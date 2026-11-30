@@ -10,7 +10,7 @@ const execFileAsync = promisify(execFile)
 export const AWAY_IDLE_MINUTES = 10
 export const AWAY_IDLE_SECONDS = AWAY_IDLE_MINUTES * 60
 /** Shared deadline (ms) for hook desktop probes, alongside ~40 ms Node startup (ADR-0094). */
-export const HOOK_PRESENCE_TIMEOUT_MS = 20
+export const HOOK_PRESENCE_TIMEOUT_MS = 200
 /** In-process reuse window (ms) for CLI / Panel / Menubar status queries (ADR-0094). */
 export const UI_PRESENCE_CACHE_MS = 5000
 const MAX_PROBE_BUFFER = 512 * 1024

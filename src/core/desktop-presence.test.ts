@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
   AWAY_IDLE_SECONDS,
+  HOOK_PRESENCE_TIMEOUT_MS,
   hasLocalDesktopPresence,
   parseMacHidIdleSeconds,
   parseMacRootConsole,
@@ -90,6 +91,7 @@ describe('Desktop Presence parsers and probe (ADR-0094)', () => {
   })
 
   it('returns probe-blocked on EPERM and probe-failed on timeouts', async () => {
+    assert.ok(HOOK_PRESENCE_TIMEOUT_MS >= 100)
     const blocked = await probeDesktopPresence({
       env: {},
       platform: 'darwin',
