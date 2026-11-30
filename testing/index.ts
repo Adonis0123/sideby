@@ -35,6 +35,8 @@ export async function withFakeHome<T>(fn: (h: FakeHome) => Promise<T>): Promise<
     NO_COLOR: '1',
     // No Update Check from tests (spec §3.23): it is a network request of sideby's own. Delete it to test checks.
     SIDEBY_NO_UPDATE_NOTIFIER: '1',
+    // WHY: ADR-0094 tests never probe the host macOS console unless explicitly injected.
+    SIDEBY_NO_DESKTOP_PRESENCE: '1',
   }
   const h: FakeHome = {
     home,

@@ -185,9 +185,15 @@ describe('menu bar script', () => {
       "'menubar', 'off', '--yes'",
       "'menubar', 'reset', ref",
       "'menubar', 'snapshot', '--json', '--cached', '--lang', lang",
+      "'menubar', 'snapshot', '--json', '--cached', '--unattended-only', '--lang', lang",
       "'menubar', 'snapshot', '--json', '--lang', lang",
       "'menubar', 'start', ref",
       "'ui', '--background'",
+      "'ui', '--background', '--page', 'unattended'",
+      "'unattended', 'off'",
+      "'unattended', 'on', '--for', '4h'",
+      "'unattended', 'pause'",
+      "'unattended', 'pause', 'off'",
     ])
     // "Use a reset…" only opens a page (ADR-0072): the menu never runs the command that uses one, and the one
     // account is asked again only by a snapshot started after the menu was opened anew.
@@ -261,5 +267,94 @@ describe('the menu bar script while the menu is open (ADR-0086)', () => {
       gone.sections[0]!.rows.map((r) => r.ref),
       ['a', 'b'],
     )
+  })
+
+  it('ignores timestamp-only changes and updates only unattended items without touching quota rows (ADR-0094)', () => {
+    const from = MENUBAR_SCRIPT.indexOf('  var uaAnchor = null, uaItems = [];')
+    const to = MENUBAR_SCRIPT.indexOf('  function build() {')
+    assert.ok(from > 0 && to > from)
+    const quotaRow = { id: 'quota-1' }
+    const footer = { id: 'footer' }
+    const sep = () => ({ sep: true })
+    const items: unknown[] = [quotaRow]
+    const anchor = sep()
+    items.push(anchor, footer)
+    const fakeMenu = {
+      items,
+      highlightedItem: quotaRow,
+      removeAllCount: 0,
+      removeCount: 0,
+      insertCount: 0,
+      indexOfItem: (x: unknown) => items.indexOf(x),
+      removeItem: (x: unknown) => {
+        fakeMenu.removeCount++
+        const i = items.indexOf(x)
+        if (i >= 0) items.splice(i, 1)
+      },
+      insertItemAtIndex: (x: unknown, idx: number) => {
+        fakeMenu.insertCount++
+        items.splice(idx, 0, x)
+      },
+    }
+    const $ = {
+      NSMenuItem: { separatorItem: sep },
+      NSMutableAttributedString: { alloc: { init: { appendAttributedString: () => {} } } },
+      NSColor: { controlAccentColor: 'accent', systemOrangeColor: 'orange', secondaryLabelColor: 'sec' },
+      NSFont: { menuFontOfSize: () => 'font' },
+    }
+    const fn = new Function(
+      '$',
+      'menu',
+      'GUTTER',
+      'makeItem',
+      'withImage',
+      'str',
+      'attrs',
+      'styled',
+      'color',
+      `${MENUBAR_SCRIPT.slice(from, to)}; uaAnchor = arguments[9]; return { uaKey, syncUaItems, getUaItems: () => uaItems }`,
+    )
+    const h = fn(
+      $,
+      fakeMenu,
+      'gutter',
+      (title: string, action: string) => ({ title, action }),
+      (mi: Record<string, unknown>, sym: string) => ({ ...mi, sym }),
+      (t: string) => t,
+      () => ({}),
+      (t: string) => t,
+      () => 'warn',
+      anchor,
+    ) as {
+      uaKey: (u: unknown) => string
+      syncUaItems: (u: unknown) => boolean
+      getUaItems: () => unknown[]
+    }
+    const u1 = {
+      state: 'asking',
+      headline: 'Asking normally',
+      detail: 'active',
+      checkedAt: '2026-11-30T00:00:00Z',
+      pendingCount: 0,
+    }
+    const u1Later = { ...u1, checkedAt: '2026-11-30T00:01:00Z' }
+    assert.equal(h.uaKey(u1), h.uaKey(u1Later))
+    assert.equal(h.syncUaItems(u1), true)
+    assert.deepEqual([fakeMenu.removeCount, fakeMenu.insertCount], [0, 2])
+    const u2 = {
+      state: 'unattended',
+      headline: 'Unattended',
+      detail: 'locked',
+      checkedAt: '2026-11-30T00:02:00Z',
+      action: { kind: 'pause', label: 'Pause 1h' },
+      pendingCount: 1,
+      pendingLabel: '1 pending decision',
+    }
+    assert.notEqual(h.uaKey(u1), h.uaKey(u2))
+    assert.equal(h.syncUaItems(u2), true)
+    assert.equal(items[0], quotaRow)
+    assert.equal(fakeMenu.highlightedItem, quotaRow)
+    assert.equal(items.at(-1), footer)
+    assert.equal(h.getUaItems().length, 4)
   })
 })

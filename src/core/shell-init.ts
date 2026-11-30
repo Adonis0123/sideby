@@ -21,7 +21,10 @@ const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
 export interface ResumeRouteFunction {
   family: string
   bin: string
-  selectVar: string
+  selectVar?: string
+  selectEnvVar?: string
+  selectFlags?: readonly string[]
+  extraPatterns?: readonly string[]
 }
 
 const SHELL_VAR = /^[A-Za-z_][A-Za-z0-9_]*$/
@@ -35,10 +38,17 @@ const SESSION_ID_GLOB = '????????-????-????-????-????????????'
  * `function name {` because zsh expands an alias of the same name in `name() {`.
  */
 function resumeRouteFunction(r: ResumeRouteFunction): string | null {
-  if (!ALIAS_NAME.test(r.bin) || RESERVED_ALIASES.has(r.bin) || !SHELL_VAR.test(r.selectVar)) return null
+  if (!ALIAS_NAME.test(r.bin) || RESERVED_ALIASES.has(r.bin)) return null
+  const envVar = r.selectVar ?? r.selectEnvVar
+  if (!envVar || !SHELL_VAR.test(envVar)) return null
   const id = SESSION_ID_GLOB
+  const patterns = [id, `--resume=${id}`, ...(r.extraPatterns ?? []).map((p) => `${p}${id}`)].join('|')
+  const flagCases = (r.selectFlags ?? []).flatMap((f) => [f, `${f}=*`]).join('|')
+  const flagSkip = flagCases
+    ? ` for a in "$@"; do case $a in ${flagCases}) command ${r.bin} "$@"; return;; esac; done;`
+    : ''
   return [
-    `function ${r.bin} { local a; if [ -z "\${${r.selectVar}-}" ]; then for a in "$@"; do case $a in ${id}|--resume=${id})`,
+    `function ${r.bin} { local a; if [ -z "\${${envVar}-}" ]; then${flagSkip} for a in "$@"; do case $a in ${patterns})`,
     ` command sideby resume ${quote(r.family)} -- "$@"; return;; esac; done; fi; command ${r.bin} "$@"; }`,
   ].join('')
 }

@@ -6,6 +6,14 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Env } from '../types.ts'
 import { editConfigUnattended } from './config.ts'
+import {
+  AWAY_IDLE_MINUTES,
+  type DesktopPresence,
+  type DesktopPresenceProbe,
+  hasLocalDesktopPresence,
+  probeDesktopPresence,
+  UI_PRESENCE_CACHE_MS,
+} from './desktop-presence.ts'
 import { UserError } from './errors.ts'
 import { ownedFolder, writeFileAtomic } from './fs-safe.ts'
 import type { Paths } from './paths.ts'
@@ -16,8 +24,10 @@ import { listPendingDecisions } from './unattended-pending.ts'
 import { RETRY_HOOK_TIMEOUT_S } from './unattended-retry.ts'
 import {
   ANSWER_WAIT_DEFAULT,
-  clearUnattendedOverride,
+  clearUnattendedOverrideUnlocked,
   clockText,
+  DEFAULT_PAUSE_MS,
+  effectiveUnattended,
   ensureUnattendedDir,
   MAX_MANUAL_MS,
   parseClock,
@@ -25,15 +35,18 @@ import {
   parseSlot,
   readUnattendedConfig,
   readUnattendedOverride,
+  readUnattendedPolicyConfig,
   scheduleStretchAt,
   slotEnd,
   UNATTENDED_ENV,
+  type UnattendedEffective,
   type UnattendedOverride,
   type UnattendedSlot,
   type UnattendedState,
   unattendedState,
   validAnswerWait,
-  writeUnattendedOverride,
+  withUnattendedOverrideLock,
+  writeUnattendedOverrideUnlocked,
 } from './unattended-state.ts'
 import { ANSWER_HOOK_TIMEOUT_S } from './unattended-wait.ts'
 
@@ -75,6 +88,16 @@ export interface UnattendedStatus extends UnattendedState {
    * message says what to do; until then the manual state and Pending Decisions are neither read nor written.
    */
   problem?: string
+  /** Ask normally during Schedule Slots while at the local console (`ADR-0094`). */
+  askWhileHere: boolean
+  /** True when an existing non-empty Schedule never set `askWhileHere` on a local macOS console (`ADR-0094`). */
+  askWhileHerePrompt?: boolean
+  /** Automatic unattended activation when local console is locked or idle (`ADR-0094`). */
+  whenAway: { enabled: boolean; idleMinutes: number }
+  /** Latest local Desktop Presence reading (`ADR-0094`). */
+  presence: DesktopPresence
+  /** Effective decision after combining Unattended Policy + Desktop Presence (`ADR-0094`). */
+  effective: UnattendedEffective
 }
 
 /** What a change did, and the command that puts back what was there. */
@@ -130,7 +153,7 @@ function coverageOf(
   return out
 }
 
-/** The full status. `env` matters only for a session started with `--unattended` and `agy` PATH checks (ADR-0089). */
+/** The full status. `env` matters only for a session started with `--unattended` and `agy` PATH checks (ADR-0089, ADR-0094). */
 export async function unattendedStatus(opts: {
   paths: Paths
   families: readonly string[]
@@ -138,13 +161,39 @@ export async function unattendedStatus(opts: {
   now?: Date
   /** Only read: old done Pending Decisions are not deleted (a read-only Panel). */
   readOnly?: boolean
+  /** Desktop Presence probe override for tests (`ADR-0094`). */
+  probeDesktop?: DesktopPresenceProbe
 }): Promise<UnattendedStatus> {
   const now = opts.now ?? new Date()
-  const { configured, schedule, answerWait } = await readUnattendedConfig(opts.paths.configFile)
+  const env = opts.env ?? process.env
+  const { configured, schedule, answerWait, askWhileHere, askWhileHereSet, whenAway } =
+    await readUnattendedPolicyConfig(opts.paths.configFile)
   const override = await readUnattendedOverride(opts.paths.stateDir)
-  const state = unattendedState({ schedule, override, now, session: opts.env?.[UNATTENDED_ENV] === '1' })
+  const session = env[UNATTENDED_ENV] === '1'
+  const state = unattendedState({ schedule, override, now, session })
   const end = slotEnd(schedule, now)
   const manual = activeManual(override, now.getTime())
+  const probe = opts.probeDesktop ?? probeDesktopPresence
+  const presence: DesktopPresence = await probe({
+    env,
+    now,
+    cacheMs: UI_PRESENCE_CACHE_MS,
+  }).catch(() => ({
+    state: 'unknown' as const,
+    reason: 'probe-failed' as const,
+    source: 'none' as const,
+    checkedAt: now.toISOString(),
+  }))
+  const effective = effectiveUnattended({
+    policy: state,
+    override,
+    askWhileHere,
+    whenAway,
+    presence,
+    session,
+  })
+  const askWhileHerePrompt =
+    schedule.length > 0 && !askWhileHereSet && (Boolean(opts.probeDesktop) || hasLocalDesktopPresence(env))
   const problem = await ownedFolder(opts.paths.stateDir, ['unattended'], { create: false }).then(
     () => undefined,
     (err: Error) => err.message,
@@ -153,7 +202,7 @@ export async function unattendedStatus(opts: {
     ? await agyUnattendedStatus({
         home: opts.paths.home,
         stateDir: opts.paths.stateDir,
-        env: opts.env ?? process.env,
+        env,
       })
     : undefined
   return {
@@ -161,8 +210,16 @@ export async function unattendedStatus(opts: {
     configured,
     schedule,
     answerWait,
+    askWhileHere,
+    ...(askWhileHerePrompt ? { askWhileHerePrompt: true } : {}),
+    whenAway: { enabled: whenAway, idleMinutes: AWAY_IDLE_MINUTES },
+    presence,
+    effective,
     pending: (await listPendingDecisions(opts.paths.stateDir, { now, prune: !opts.readOnly })).length,
-    attended: await listAttended(opts.paths.stateDir, now, { prune: !opts.readOnly }),
+    attended: await listAttended(opts.paths.stateDir, now, {
+      prune: !opts.readOnly,
+      locked: presence.locked === true,
+    }),
     coverage: coverageOf(opts.families, configured, agySetup?.status === 'enabled'),
     ...(agySetup ? { agySetup } : {}),
     ...(end !== undefined && end - now.getTime() <= MAX_MANUAL_MS
@@ -190,6 +247,36 @@ export function parseDuration(text: string): number | undefined {
   return (Number(m[1] ?? 0) * 60 + Number(m[2] ?? 0)) * 60 * 1000
 }
 
+// WHY: finite multi-day Schedule stretches span at most 7 days (+ DST hour), so restoring their default pause needs 8 days.
+const MAX_PAUSE_MS = 8 * 24 * 60 * 60 * 1000
+
+function parseUntilTime(
+  rawUntil: string,
+  now: Date,
+  maxMessage: string,
+  maxMs = MAX_MANUAL_MS,
+): { until: number } | { error: string } {
+  const t = now.getTime()
+  const clock = parseClock(rawUntil)
+  if (clock) {
+    // The day first, then the time on it, so a clock change between now and then cannot move the hour: 02:30
+    // asked at 03:45 on the day clocks go forward is 02:30 tomorrow, not 24 hours after a 02:30 that never was.
+    const [h, m] = [Number(clock.slice(0, 2)), Number(clock.slice(3))]
+    const [y, mo, d] = [now.getFullYear(), now.getMonth(), now.getDate()]
+    const today = new Date(y, mo, d, h, m).getTime()
+    return { until: today > t ? today : new Date(y, mo, d + 1, h, m).getTime() }
+  }
+  const at = /\d{4}-\d{2}-\d{2}/.test(rawUntil) ? Date.parse(rawUntil) : Number.NaN
+  if (!Number.isFinite(at))
+    return {
+      error:
+        '--until takes a time such as 07:30, or a date and time such as 2026-11-02T07:30; use one of those',
+    }
+  if (at <= t) return { error: `--until ${rawUntil} is not in the future; use a later time` }
+  if (at - t > maxMs) return { error: maxMessage }
+  return { until: at }
+}
+
 /**
  * When a manual "on" would end, or why it cannot (the message says what to do). Without a choice: until the current
  * or next Slot ends when that is within 72 hours, else 12 hours.
@@ -213,25 +300,11 @@ export function onUntil(
     return { until: t + ms }
   }
   if (choice.until !== undefined) {
-    const clock = parseClock(choice.until)
-    if (clock) {
-      // The day first, then the time on it, so a clock change between now and then cannot move the hour: 02:30
-      // asked at 03:45 on the day clocks go forward is 02:30 tomorrow, not 24 hours after a 02:30 that never was.
-      const [h, m] = [Number(clock.slice(0, 2)), Number(clock.slice(3))]
-      const [y, mo, d] = [now.getFullYear(), now.getMonth(), now.getDate()]
-      const today = new Date(y, mo, d, h, m).getTime()
-      return { until: today > t ? today : new Date(y, mo, d + 1, h, m).getTime() }
-    }
-    const at = /\d{4}-\d{2}-\d{2}/.test(choice.until) ? Date.parse(choice.until) : Number.NaN
-    if (!Number.isFinite(at))
-      return {
-        error:
-          '--until takes a time such as 07:30, or a date and time such as 2026-11-02T07:30; use one of those',
-      }
-    if (at <= t) return { error: `--until ${choice.until} is not in the future; use a later time` }
-    if (at - t > MAX_MANUAL_MS)
-      return { error: 'use an --until within 72 hours: Unattended Mode stays on at most 72 hours' }
-    return { until: at }
+    return parseUntilTime(
+      choice.until,
+      now,
+      'use an --until within 72 hours: Unattended Mode stays on at most 72 hours',
+    )
   }
   if (choice.slotEnd) {
     if (end === undefined && scheduleStretchAt(schedule, t)?.endless)
@@ -279,6 +352,7 @@ export async function turnUnattendedOn(opts: {
   until: number
   env?: Env
   now?: Date
+  probeDesktop?: DesktopPresenceProbe
 }): Promise<UnattendedChange> {
   const now = opts.now ?? new Date()
   const t = now.getTime()
@@ -287,11 +361,14 @@ export async function turnUnattendedOn(opts: {
       code: 'bad-time',
     })
   await ensureUnattendedConfig(opts.paths.configFile)
-  const before = await unattendedStatus({ ...opts, now })
-  await writeUnattendedOverride(opts.paths.stateDir, {
-    mode: 'on',
-    at: now.toISOString(),
-    until: new Date(opts.until).toISOString(),
+  let before!: UnattendedStatus
+  await withUnattendedOverrideLock(opts.paths.stateDir, async () => {
+    before = await unattendedStatus({ ...opts, now })
+    await writeUnattendedOverrideUnlocked(opts.paths.stateDir, {
+      mode: 'on',
+      at: now.toISOString(),
+      until: new Date(opts.until).toISOString(),
+    })
   })
   const status = await unattendedStatus({ ...opts, now })
   const undo = undoFor(before, now)
@@ -299,32 +376,209 @@ export async function turnUnattendedOn(opts: {
 }
 
 /**
- * Turns it off: outside a Slot it is off at once; in a Slot it pauses until that Slot ends, and the next Slot turns it
- * on as usual. Callers then run `checkUnattendedEnded`.
+ * Turns it off (`ADR-0094`): outside a Slot with `whenAway` idle/locked it pauses for 1 hour so auto-activation
+ * stops immediately; outside a Slot otherwise it is off at once; in a Slot it pauses until that Slot ends.
  */
 export async function turnUnattendedOff(opts: {
   paths: Paths
   families: readonly string[]
   env?: Env
   now?: Date
+  probeDesktop?: DesktopPresenceProbe
 }): Promise<UnattendedChange> {
   const now = opts.now ?? new Date()
   const t = now.getTime()
-  const before = await unattendedStatus({ ...opts, now })
-  if (!before.on || before.reason === 'session') return { changed: false, status: before }
-  const { schedule } = await readUnattendedConfig(opts.paths.configFile)
-  const inSlot = scheduleStretchAt(schedule, t)
-  // In a Schedule that covers every hour, the pause has no end: it lasts until the user turns it on again.
-  if (inSlot)
-    await writeUnattendedOverride(opts.paths.stateDir, {
+  let before!: UnattendedStatus
+  let changed = false
+  let pausedAway = false
+  await withUnattendedOverrideLock(opts.paths.stateDir, async () => {
+    before = await unattendedStatus({ ...opts, now })
+    const awayActiveNow = !before.on && before.effective.state === 'unattended'
+    if (before.reason === 'session' || (!before.on && !awayActiveNow)) return
+    const { schedule, askWhileHere, whenAway } = await readUnattendedPolicyConfig(opts.paths.configFile)
+    const inSlot = scheduleStretchAt(schedule, t)
+    // In a Schedule that covers every hour, the pause has no end: it lasts until the user turns it on again.
+    if (inSlot) {
+      await writeUnattendedOverrideUnlocked(opts.paths.stateDir, {
+        mode: 'pause',
+        at: now.toISOString(),
+        ...(inSlot.endless ? {} : { until: new Date(inSlot.stretch.end).toISOString() }),
+      })
+    } else {
+      // WHY: ADR-0094 evaluate post-clear policy+presence under the lock so whenAway taking over triggers a 1h pause.
+      const policyAfterClear = unattendedState({ schedule, now, session: false })
+      const effAfterClear = effectiveUnattended({
+        policy: policyAfterClear,
+        askWhileHere,
+        whenAway,
+        presence: before.presence,
+      })
+      if (effAfterClear.state === 'unattended') {
+        pausedAway = true
+        await writeUnattendedOverrideUnlocked(opts.paths.stateDir, {
+          mode: 'pause',
+          at: now.toISOString(),
+          until: new Date(t + DEFAULT_PAUSE_MS).toISOString(),
+        })
+      } else {
+        await clearUnattendedOverrideUnlocked(opts.paths.stateDir)
+      }
+    }
+    changed = true
+  })
+  if (!changed) return { changed: false, status: before }
+  const status = await unattendedStatus({ ...opts, now })
+  const undo =
+    before.reason === 'manual'
+      ? undoFor(before, now)
+      : pausedAway
+        ? 'sideby unattended pause off'
+        : undoFor(before, now)
+  return { changed: true, status, ...(undo ? { undo } : {}) }
+}
+
+/**
+ * Pauses automatic Unattended rules (Schedule Slots and `whenAway`) for `--for <duration>` or `--until <time>`, or
+ * resumes with `off` (`ADR-0094`). Without a limit: inside a Slot pauses until the Slot ends (or open-ended if 24/7);
+ * outside a Slot pauses 1 hour.
+ */
+export async function pauseUnattended(opts: {
+  paths: Paths
+  families: readonly string[]
+  for?: string
+  until?: string
+  off?: boolean
+  env?: Env
+  now?: Date
+  probeDesktop?: DesktopPresenceProbe
+}): Promise<UnattendedChange> {
+  const now = opts.now ?? new Date()
+  const t = now.getTime()
+  if (opts.off && (opts.for !== undefined || opts.until !== undefined))
+    throw new UserError('choose --for, --until, or `pause off`, not both', { code: 'bad-time' })
+  if (opts.for !== undefined && opts.until !== undefined)
+    throw new UserError('choose one of --for and --until', { code: 'bad-time' })
+  let forMs: number | undefined
+  if (opts.for !== undefined) {
+    forMs = parseDuration(opts.for)
+    if (!forMs || forMs < 60_000 || forMs > MAX_MANUAL_MS)
+      throw new UserError('--for takes hours or minutes up to 72h, such as 1h, 90m or 30m', {
+        code: 'bad-time',
+      })
+  }
+  let untilMs: number | undefined
+  if (opts.until !== undefined) {
+    const parsed = parseUntilTime(
+      opts.until,
+      now,
+      'use an --until within 8 days: auto rules pause for at most 8 days',
+      MAX_PAUSE_MS,
+    )
+    if ('error' in parsed) throw new UserError(parsed.error, { code: 'bad-time' })
+    untilMs = parsed.until
+  }
+  await ensureUnattendedConfig(opts.paths.configFile)
+  let before!: UnattendedStatus
+  let changed = false
+  let wasPausedOff = false
+  let clearedPause: UnattendedOverride | undefined
+  await withUnattendedOverrideLock(opts.paths.stateDir, async () => {
+    before = await unattendedStatus({ ...opts, now })
+    const cur = await readUnattendedOverride(opts.paths.stateDir)
+    if (opts.off) {
+      // WHY: ADR-0094 `pause off` clears only an active pause so it never cancels a concurrent manual `on`.
+      const activePause = cur?.mode === 'pause' && (!cur.until || Date.parse(cur.until) > t)
+      if (!activePause) return
+      clearedPause = cur
+      await clearUnattendedOverrideUnlocked(opts.paths.stateDir)
+      wasPausedOff = true
+      changed = true
+      return
+    }
+    const { schedule } = await readUnattendedConfig(opts.paths.configFile)
+    const inSlot = scheduleStretchAt(schedule, t)
+    let untilIso: string | undefined
+    if (forMs !== undefined) untilIso = new Date(t + forMs).toISOString()
+    else if (untilMs !== undefined) untilIso = new Date(untilMs).toISOString()
+    else if (inSlot) untilIso = inSlot.endless ? undefined : new Date(inSlot.stretch.end).toISOString()
+    else untilIso = new Date(t + DEFAULT_PAUSE_MS).toISOString()
+    if (
+      cur?.mode === 'pause' &&
+      (cur.until ?? '') === (untilIso ?? '') &&
+      (!cur.until || Date.parse(cur.until) > t)
+    )
+      return
+    await writeUnattendedOverrideUnlocked(opts.paths.stateDir, {
       mode: 'pause',
       at: now.toISOString(),
-      ...(inSlot.endless ? {} : { until: new Date(inSlot.stretch.end).toISOString() }),
+      ...(untilIso ? { until: untilIso } : {}),
     })
-  else await clearUnattendedOverride(opts.paths.stateDir)
+    changed = true
+  })
+  if (!changed) return { changed: false, status: before }
   const status = await unattendedStatus({ ...opts, now })
-  const undo = undoFor(before, now)
+  const prevUntil = clearedPause?.until ? Date.parse(clearedPause.until) : Number.NaN
+  const undo = wasPausedOff
+    ? clearedPause?.until
+      ? Number.isFinite(prevUntil) && prevUntil > t && prevUntil - t <= MAX_PAUSE_MS
+        ? `sideby unattended pause --until ${new Date(prevUntil).toISOString()}`
+        : undefined
+      : 'sideby unattended pause'
+    : before.reason === 'manual'
+      ? undoFor(before, now)
+      : 'sideby unattended pause off'
   return { changed: true, status, ...(undo ? { undo } : {}) }
+}
+
+/**
+ * Sets `config.unattended.askWhileHere` explicitly (`ADR-0094`): disabling saves `false` so later Schedule edits do
+ * not silently re-enable it.
+ */
+export async function setAskWhileHere(opts: {
+  paths: Paths
+  families: readonly string[]
+  enabled: boolean
+  env?: Env
+  now?: Date
+  probeDesktop?: DesktopPresenceProbe
+}): Promise<UnattendedChange & { before: boolean }> {
+  let before = false
+  const r = await editConfigUnattended(opts.paths.configFile, (current) => {
+    before = current?.askWhileHere === true
+    if (current && current.askWhileHere === opts.enabled) return null
+    return { ...current, askWhileHere: opts.enabled }
+  })
+  const status = await unattendedStatus(opts)
+  return {
+    changed: r.changed,
+    before,
+    status,
+    ...(r.changed ? { undo: `sideby unattended ask-while-here ${opts.enabled ? 'off' : 'on'}` } : {}),
+  }
+}
+
+/** Sets `config.unattended.whenAway` explicitly (`ADR-0094`). */
+export async function setWhenAway(opts: {
+  paths: Paths
+  families: readonly string[]
+  enabled: boolean
+  env?: Env
+  now?: Date
+  probeDesktop?: DesktopPresenceProbe
+}): Promise<UnattendedChange & { before: boolean }> {
+  let before = false
+  const r = await editConfigUnattended(opts.paths.configFile, (current) => {
+    before = current?.whenAway === true
+    if (current && current.whenAway === opts.enabled) return null
+    return { ...current, whenAway: opts.enabled }
+  })
+  const status = await unattendedStatus(opts)
+  return {
+    changed: r.changed,
+    before,
+    status,
+    ...(r.changed ? { undo: `sideby unattended when-away ${opts.enabled ? 'off' : 'on'}` } : {}),
+  }
 }
 
 const sameSlot = (a: UnattendedSlot, b: UnattendedSlot) =>
@@ -352,14 +606,19 @@ export async function addUnattendedSlot(opts: {
   at?: number
   env?: Env
   now?: Date
+  probeDesktop?: DesktopPresenceProbe
 }): Promise<UnattendedChange> {
   let index = -1
   const r = await editConfigUnattended(opts.paths.configFile, (current) => {
     const schedule = [...(current?.schedule ?? [])] as UnattendedSlot[]
     if (schedule.some((s) => sameSlot(s, opts.slot))) return null
+    const wasEmpty = schedule.length === 0
     index = opts.at === undefined ? schedule.length : Math.max(0, Math.min(schedule.length, opts.at - 1))
     schedule.splice(index, 0, opts.slot)
-    return { ...current, schedule }
+    // WHY: ADR-0094 creating the first Slot on macOS enables `askWhileHere` unless previously chosen.
+    const autoAsk =
+      wasEmpty && current?.askWhileHere === undefined && hasLocalDesktopPresence(opts.env ?? process.env)
+    return { ...current, schedule, ...(autoAsk ? { askWhileHere: true } : {}) }
   })
   const status = await unattendedStatus(opts)
   const added = r.changed && index >= 0
@@ -377,6 +636,7 @@ export async function removeUnattendedSlot(opts: {
   n: number
   env?: Env
   now?: Date
+  probeDesktop?: DesktopPresenceProbe
 }): Promise<UnattendedChange> {
   let removed: UnattendedSlot | undefined
   await editConfigUnattended(opts.paths.configFile, (current) => {
@@ -408,6 +668,7 @@ export async function setUnattendedSchedule(opts: {
   schedule: readonly unknown[]
   env?: Env
   now?: Date
+  probeDesktop?: DesktopPresenceProbe
 }): Promise<UnattendedChange & { previous: UnattendedSlot[] }> {
   const schedule = opts.schedule.map((value, i) => {
     const slot = parseSlot(value)
@@ -423,7 +684,12 @@ export async function setUnattendedSchedule(opts: {
   const r = await editConfigUnattended(opts.paths.configFile, (current) => {
     previous = (current?.schedule ?? []) as UnattendedSlot[]
     if (current && JSON.stringify(previous) === JSON.stringify(schedule)) return null
-    return { ...current, schedule }
+    const autoAsk =
+      previous.length === 0 &&
+      schedule.length > 0 &&
+      current?.askWhileHere === undefined &&
+      hasLocalDesktopPresence(opts.env ?? process.env)
+    return { ...current, schedule, ...(autoAsk ? { askWhileHere: true } : {}) }
   })
   return { changed: r.changed, status: await unattendedStatus(opts), previous }
 }
@@ -441,6 +707,7 @@ export async function setAnswerWait(opts: {
   minutes: number | null
   env?: Env
   now?: Date
+  probeDesktop?: DesktopPresenceProbe
 }): Promise<UnattendedChange & { before: number | null }> {
   if (opts.minutes !== null && !validAnswerWait(opts.minutes))
     throw new UserError(

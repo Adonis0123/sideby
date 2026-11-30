@@ -481,6 +481,27 @@ export function hiddenIn(
 }
 
 /**
+ * Whether an Account is Disabled (ADR-0095): paused via `disabled.accounts.<family>` or via a disabled Family
+ * without an explicit `keep.<family>` exception.
+ */
+export function disabledIn(
+  a: { family: string; name: string; kind?: string },
+  disabled?: {
+    families?: readonly string[]
+    accounts?: Record<string, readonly string[]>
+    keep?: Record<string, readonly string[]>
+  },
+): boolean {
+  if (!disabled) return false
+  if (disabled.accounts?.[a.family]?.includes(a.name)) return true
+  if (a.kind === 'api') return false
+  if (disabled.families?.includes(a.family)) {
+    return !disabled.keep?.[a.family]?.includes(a.name)
+  }
+  return false
+}
+
+/**
  * Pinned Accounts first (spec §3.25): the names in `pinned`, in that order, then the rest in the order they came.
  * A Same Login follows any of its pinned directories, so it stays together. Names no longer there are simply not met.
  */
@@ -2645,6 +2666,73 @@ export function uaStatusParts(s: {
 }
 
 /**
+ * Effective Unattended state and Desktop Presence controls for the Panel (`ADR-0094`), kept separate from
+ * `uaStatusParts` so the legacy status shape stays exact while the page shows asking/paused/unattended.
+ */
+export function uaEffectiveParts(s: {
+  on: boolean
+  reason: string
+  until?: string
+  slotNumber?: number
+  next?: { at: string; slotNumber?: number }
+  askWhileHere?: boolean
+  askWhileHerePrompt?: boolean
+  whenAway?: { enabled: boolean; idleMinutes?: number }
+  presence?: { state?: string; reason?: string }
+  effective?: {
+    state: 'asking' | 'paused' | 'unattended'
+    askNormally: boolean
+    reason: string
+    until?: string
+  }
+}): {
+  effectiveState: 'asking' | 'paused' | 'unattended'
+  effectiveReason: string
+  effectiveUntil: number | null
+  effectiveNoEnd: boolean
+  armedSlot: boolean
+  askingHere: boolean
+  whenAwayOn: boolean
+  askWhileHereOn: boolean
+  askWhileHerePrompt: boolean
+} {
+  const armedSlot = s.on && s.reason === 'slot'
+  const effectiveState = s.effective
+    ? s.effective.state
+    : s.on && s.reason !== 'session'
+      ? 'unattended'
+      : s.reason === 'paused'
+        ? 'paused'
+        : 'asking'
+  const effectiveReason = s.effective
+    ? s.effective.reason
+    : s.reason === 'manual'
+      ? 'manual'
+      : s.reason === 'slot'
+        ? 'slot'
+        : s.reason === 'paused'
+          ? 'paused'
+          : 'off'
+  const rawUntil = s.effective ? s.effective.until : s.until
+  const parsed = rawUntil ? Date.parse(rawUntil) : Number.NaN
+  const effectiveUntil = Number.isFinite(parsed) ? parsed : null
+  const effectiveNoEnd = effectiveState !== 'asking' && effectiveUntil === null
+  const askingHere =
+    effectiveState === 'asking' && (effectiveReason === 'here-in-slot' || effectiveReason === 'probe-failed')
+  return {
+    effectiveState,
+    effectiveReason,
+    effectiveUntil,
+    effectiveNoEnd,
+    armedSlot,
+    askingHere,
+    whenAwayOn: Boolean(s.whenAway && s.whenAway.enabled),
+    askWhileHereOn: s.askWhileHere === true,
+    askWhileHerePrompt: s.askWhileHerePrompt === true,
+  }
+}
+
+/**
  * What "Turn on now" offers (spec §3.37): until the current or next Slot ends (only when there is one within 72
  * hours), 4 hours, 12 hours, or a time the user picks. The first is chosen; without a Slot, 12 hours.
  */
@@ -2915,4 +3003,73 @@ export function sortMenu(
   }
   if (!readOnly) out.push({ kind: 'separator' }, { kind: 'action', value: 'arrange', key: 'sort.arrange' })
   return out
+}
+
+export type LaunchArgsParseResult =
+  | { ok: true; args: string[] }
+  | { ok: false; error: 'unclosed-quote' | 'trailing-escape' }
+
+/** Format default launch arguments so whitespace, quotes, backslashes, and empty tokens round-trip through {@link parseLaunchArgs}. */
+export function formatLaunchArgs(args: readonly string[] | undefined): string {
+  return (args ?? []).map((a) => (a.length === 0 || /[\s"'\\]/.test(a) ? JSON.stringify(a) : a)).join(' ')
+}
+
+/** Parse shell-like default launch arguments into tokens, validating unclosed quotes and trailing escapes. */
+export function parseLaunchArgs(text: string): LaunchArgsParseResult {
+  const out: string[] = []
+  let cur = ''
+  let hasToken = false
+  let quote: '' | "'" | '"' = ''
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i] ?? ''
+    if (quote === "'") {
+      if (ch === "'") quote = ''
+      else cur += ch
+    } else if (quote === '"') {
+      if (ch === '"') {
+        quote = ''
+      } else if (ch === '\\') {
+        if (i + 1 >= text.length) return { ok: false, error: 'trailing-escape' }
+        const next = text[++i] ?? ''
+        if (next === '"' || next === '\\' || next === '/') cur += next
+        else if (next === 'b') cur += '\b'
+        else if (next === 'f') cur += '\f'
+        else if (next === 'n') cur += '\n'
+        else if (next === 'r') cur += '\r'
+        else if (next === 't') cur += '\t'
+        else if (next === 'u') {
+          const hex = text.slice(i + 1, i + 5)
+          if (i + 4 < text.length && /^[0-9a-fA-F]{4}$/.test(hex)) {
+            cur += String.fromCharCode(Number.parseInt(hex, 16))
+            i += 4
+          } else {
+            cur += '\\u'
+          }
+        } else {
+          cur += `\\${next}`
+        }
+      } else {
+        cur += ch
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch
+      hasToken = true
+    } else if (ch === '\\') {
+      if (i + 1 >= text.length) return { ok: false, error: 'trailing-escape' }
+      cur += text[++i] ?? ''
+      hasToken = true
+    } else if (/\s/.test(ch)) {
+      if (hasToken) {
+        out.push(cur)
+        cur = ''
+        hasToken = false
+      }
+    } else {
+      cur += ch
+      hasToken = true
+    }
+  }
+  if (quote) return { ok: false, error: 'unclosed-quote' }
+  if (hasToken) out.push(cur)
+  return { ok: true, args: out }
 }

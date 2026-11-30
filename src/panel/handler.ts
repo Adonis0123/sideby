@@ -65,6 +65,7 @@ import {
   aiTaskPermissions,
   aliasArgs,
   aliasRefs,
+  type DisabledConfig,
   type DisplayConfig,
   EDITORS,
   type EditorChoice,
@@ -77,6 +78,13 @@ import {
   type PanelConfig,
 } from '../core/config.ts'
 import { openDesktopApp, withDesktopApps } from '../core/desktop-app.ts'
+import {
+  applyDisabledUndoPatch,
+  buildDisabledUndoPatch,
+  type DisabledUndoPatch,
+  isAccountDisabled,
+  planDisabledChange,
+} from '../core/disabled.ts'
 import { editSettings, isEditor } from '../core/edit-settings.ts'
 import { UserError } from '../core/errors.ts'
 import { blocked, type HandoffPlan, type PickRecord, planHandoff } from '../core/handoff.ts'
@@ -134,8 +142,11 @@ import { MIN_CALLS } from '../core/tuning.ts'
 import type { TuneApplyPlan } from '../core/tuning-apply.ts'
 import {
   onUntil,
+  pauseUnattended,
   setAnswerWait,
+  setAskWhileHere,
   setUnattendedSchedule,
+  setWhenAway,
   turnUnattendedOff,
   turnUnattendedOn,
   type UnattendedChange,
@@ -159,6 +170,7 @@ import { MENUBAR_AGENT } from '../menubar/agent.ts'
 import {
   hotkeyView,
   iconView,
+  nudgeMenubar,
   openMenuBarSettings,
   readMenubarState,
   setMenubarHotkey,
@@ -167,7 +179,14 @@ import {
 } from '../menubar/hotkey.ts'
 import { MENUBAR_SCRIPT } from '../menubar/script.ts'
 import { renderNetworkPage } from '../network/page.ts'
-import type { AccountStatus, DoctorHistory, FamilyInfo, QuotaCheckInfo, Runtime } from '../runtime.ts'
+import {
+  type AccountStatus,
+  type DoctorHistory,
+  type FamilyInfo,
+  type QuotaCheckInfo,
+  RUNTIME_DESKTOP_PRESENCE,
+  type Runtime,
+} from '../runtime.ts'
 import type { Account, FamilyDef, FamilyLogo, QuotaResult, QuotaSetupPlan, UsageResult } from '../types.ts'
 import { createChangeFeed, stateQuotaDir } from './changes.ts'
 import { type OrcaDeps, orcaTabs, switchOrcaTab, systemOrca } from './orca.ts'
@@ -517,6 +536,8 @@ export interface PanelState {
   browser?: BrowserReport
   /** Display Order (spec §3.25): config `display` as it is, an empty object when the user never dragged. */
   display: DisplayConfig
+  /** Disabled Families and Accounts (ADR-0095): paused hosts/accounts and kept API exceptions. */
+  disabled?: DisabledConfig
   /** Families that ask for Quota in a way that costs a request (spec §3.26), with their switch; absent when none. */
   quotaChecks?: QuotaCheckInfo[]
   /** Config `panel` (spec §3.29): the theme and language the Panel shows; absent when neither is set. */
@@ -584,7 +605,10 @@ export interface PanelUnattended {
 export interface PanelUnattendedChange {
   changed: boolean
   status: PanelUnattendedStatus
-  undo?: { route: '/api/unattended/on' | '/api/unattended/off'; body: Record<string, unknown> }
+  undo?: {
+    route: '/api/unattended/on' | '/api/unattended/off' | '/api/unattended/pause'
+    body: Record<string, unknown>
+  }
 }
 
 let autostartOverride: Partial<AutostartContext> = {}
@@ -811,7 +835,9 @@ export function familyPlans(
   const out: Record<string, { plan: HandoffPlan; logins: number }> = {}
   for (const [id, f] of rt.families) {
     // An Account still being read has no Quota yet; it is neither a pick nor an alternative until it has.
-    const list = accounts.filter((a) => a.family === id && !a.pending)
+    const list = accounts.filter(
+      (a) => a.family === id && !a.pending && !isAccountDisabled(a, rt.disabled?.()),
+    )
     const subs = list.filter((a) => a.kind === 'subscription')
     const logins = subs.filter((a, i) => !subs.slice(0, i).some((b) => a.sameLogin?.includes(b.ref))).length
     if (f.noHandoff || (!f.readQuota && !f.fetchQuota) || logins < 1) continue
@@ -1309,7 +1335,11 @@ async function buildState(
   const aliases = aliasesByAccount(aliasRefs(rt.config.aliases), accounts)
   // Asks in flight before the reads start: one that ends while they run may have left a row with the older numbers.
   const askingOf = () =>
-    accounts.filter((a) => quotaAsking(rt.paths.stateDir, a.family, a.name)).map((a) => a.ref)
+    accounts
+      .filter(
+        (a) => !isAccountDisabled(a, rt.disabled?.()) && quotaAsking(rt.paths.stateDir, a.family, a.name),
+      )
+      .map((a) => a.ref)
   const askingBefore = askingOf()
   // Desktop Apps (spec §3.20): one process listing for every Account, run alongside the per-Account reads.
   const [states, appProfiles] = await Promise.all([
@@ -1389,6 +1419,7 @@ async function buildState(
     env: panelEnv,
     now: ctx.now,
     readOnly: opts.readOnly,
+    probeDesktop: RUNTIME_DESKTOP_PRESENCE.get(rt),
   })
     .then((st) => withPendingIds(st, rt.paths.stateDir))
     .catch(() => undefined)
@@ -1442,6 +1473,7 @@ async function buildState(
     ...(upd ? { update: upd } : {}),
     ...(showBrowser ? { browser } : {}),
     display: rt.displayOrder(),
+    disabled: rt.disabled?.() ?? {},
     ...(asking.length ? { quotaAsking: asking } : {}),
     ...(rt.quotaChecks().length ? { quotaChecks: rt.quotaChecks() } : {}),
     ...(rt.config.panel && Object.keys(rt.config.panel).length ? { panel: rt.config.panel } : {}),
@@ -1481,6 +1513,12 @@ const SAFE_SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 function undoRequest(undo: string | undefined): PanelUnattendedChange['undo'] {
   if (undo === 'sideby unattended off') return { route: '/api/unattended/off', body: {} }
   if (undo === 'sideby unattended on') return { route: '/api/unattended/on', body: {} }
+  if (undo === 'sideby unattended pause off') return { route: '/api/unattended/pause', body: { off: true } }
+  if (undo === 'sideby unattended pause') return { route: '/api/unattended/pause', body: {} }
+  const pauseFor = undo?.startsWith('sideby unattended pause --for ') ? undo.slice(30) : undefined
+  if (pauseFor) return { route: '/api/unattended/pause', body: { for: pauseFor } }
+  const pauseUntil = undo?.startsWith('sideby unattended pause --until ') ? undo.slice(32) : undefined
+  if (pauseUntil) return { route: '/api/unattended/pause', body: { until: pauseUntil } }
   const until = undo?.startsWith('sideby unattended on --until ') ? undo.slice(29) : undefined
   return until ? { route: '/api/unattended/on', body: { until } } : undefined
 }
@@ -1508,7 +1546,13 @@ async function unattendedView(
 ): Promise<PanelUnattended> {
   const families = [...rt.families.keys()]
   const [status, decisions, accounts] = await Promise.all([
-    unattendedStatus({ paths: rt.paths, families, env: panelHostEnv(rt), readOnly }),
+    unattendedStatus({
+      paths: rt.paths,
+      families,
+      env: panelHostEnv(rt),
+      readOnly,
+      probeDesktop: RUNTIME_DESKTOP_PRESENCE.get(rt),
+    }),
     listPendingDecisions(rt.paths.stateDir, { prune: !readOnly, all: true }),
     rt.accounts(),
   ])
@@ -2334,6 +2378,17 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         return { group, changed: r.changed }
       },
     },
+    // WHY: set or clear default launch arguments for a whole Family (`families.<id>.args`, ADR-0097).
+    '/api/family/args': {
+      async run(body) {
+        const family = optString(body, 'family')?.trim()
+        if (!family) throw new HttpError(400, '"family" is required')
+        if (!Array.isArray(body.args) || !body.args.every((x) => typeof x === 'string'))
+          throw new HttpError(400, '"args" must be an array of strings')
+        const rt = await getRuntime()
+        return rt.setFamilyArgs(family, body.args)
+      },
+    },
     // An Alias for one Account: add one, or give one a new name (`replaces`); the page names the Account by ref.
     '/api/alias/set': {
       async run(body) {
@@ -2980,8 +3035,10 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           until: r.until,
           env: panelHostEnv(rt),
           now,
+          probeDesktop: RUNTIME_DESKTOP_PRESENCE.get(rt),
         })
         await noticeUnattendedEnd(rt)
+        await nudgeMenubar(autostartCtx(rt)).catch(() => false)
         return panelChange(change, rt.paths.stateDir)
       },
     },
@@ -2993,9 +3050,76 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           paths: rt.paths,
           families: [...rt.families.keys()],
           env: panelHostEnv(rt),
+          probeDesktop: RUNTIME_DESKTOP_PRESENCE.get(rt),
         })
         await noticeUnattendedEnd(rt)
+        await nudgeMenubar(autostartCtx(rt)).catch(() => false)
         return panelChange(change, rt.paths.stateDir)
+      },
+    },
+    // WHY: ADR-0094 temporary asking pause (`for` duration, `until` time, Slot end, or default 1h), or `off: true`.
+    '/api/unattended/pause': {
+      async run(body) {
+        if (body.for !== undefined && typeof body.for !== 'string')
+          throw new HttpError(400, '"for" must be a duration such as 30m, 1h or 4h', 'bad-time')
+        if (body.until !== undefined && typeof body.until !== 'string')
+          throw new HttpError(400, '"until" must be a time such as 07:30 or ISO date and time', 'bad-time')
+        if (body.off !== undefined && typeof body.off !== 'boolean')
+          throw new HttpError(400, '"off" must be true or false')
+        const rt = await getRuntime()
+        const change = await pauseUnattended({
+          paths: rt.paths,
+          families: [...rt.families.keys()],
+          ...(body.for !== undefined ? { for: body.for } : {}),
+          ...(body.until !== undefined ? { until: body.until } : {}),
+          ...(body.off !== undefined ? { off: body.off } : {}),
+          env: panelHostEnv(rt),
+          probeDesktop: RUNTIME_DESKTOP_PRESENCE.get(rt),
+        })
+        await noticeUnattendedEnd(rt)
+        await nudgeMenubar(autostartCtx(rt)).catch(() => false)
+        return panelChange(change, rt.paths.stateDir)
+      },
+    },
+    // WHY: ADR-0094 toggle `config.unattended.askWhileHere` (keep asking while at local Mac inside a Slot).
+    '/api/unattended/ask-while-here': {
+      async run(body) {
+        if (typeof body.enabled !== 'boolean') throw new HttpError(400, '"enabled" must be true or false')
+        const rt = await getRuntime()
+        const r = await setAskWhileHere({
+          paths: rt.paths,
+          families: [...rt.families.keys()],
+          enabled: body.enabled,
+          env: panelHostEnv(rt),
+          probeDesktop: RUNTIME_DESKTOP_PRESENCE.get(rt),
+        })
+        await nudgeMenubar(autostartCtx(rt)).catch(() => false)
+        return {
+          changed: r.changed,
+          before: r.before,
+          status: await withPendingIds(r.status, rt.paths.stateDir),
+        }
+      },
+    },
+    // WHY: ADR-0094 toggle `config.unattended.whenAway` (go unattended after local Mac lock or 10m idle).
+    '/api/unattended/when-away': {
+      async run(body) {
+        if (typeof body.enabled !== 'boolean') throw new HttpError(400, '"enabled" must be true or false')
+        const rt = await getRuntime()
+        const r = await setWhenAway({
+          paths: rt.paths,
+          families: [...rt.families.keys()],
+          enabled: body.enabled,
+          env: panelHostEnv(rt),
+          probeDesktop: RUNTIME_DESKTOP_PRESENCE.get(rt),
+        })
+        await noticeUnattendedEnd(rt)
+        await nudgeMenubar(autostartCtx(rt)).catch(() => false)
+        return {
+          changed: r.changed,
+          before: r.before,
+          status: await withPendingIds(r.status, rt.paths.stateDir),
+        }
       },
     },
     // The whole Schedule at once: every edit on the page writes it, and its Undo writes `previous` back.
@@ -3008,8 +3132,10 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           families: [...rt.families.keys()],
           schedule: body.schedule,
           env: panelHostEnv(rt),
+          probeDesktop: RUNTIME_DESKTOP_PRESENCE.get(rt),
         })
         await noticeUnattendedEnd(rt)
+        await nudgeMenubar(autostartCtx(rt)).catch(() => false)
         return {
           changed: r.changed,
           status: await withPendingIds(r.status, rt.paths.stateDir),
@@ -3033,7 +3159,9 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           families: [...rt.families.keys()],
           minutes,
           env: panelHostEnv(rt),
+          probeDesktop: RUNTIME_DESKTOP_PRESENCE.get(rt),
         })
+        await nudgeMenubar(autostartCtx(rt)).catch(() => false)
         return {
           changed: r.changed,
           status: await withPendingIds(r.status, rt.paths.stateDir),
@@ -3057,9 +3185,11 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
             paths: rt.paths,
             families: [...rt.families.keys()],
             env: panelHostEnv(rt),
+            probeDesktop: RUNTIME_DESKTOP_PRESENCE.get(rt),
           }),
           rt.paths.stateDir,
         )
+        await nudgeMenubar(autostartCtx(rt)).catch(() => false)
         return {
           family,
           applied: after.status === 'enabled',
@@ -3082,9 +3212,11 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
             paths: rt.paths,
             families: [...rt.families.keys()],
             env: panelHostEnv(rt),
+            probeDesktop: RUNTIME_DESKTOP_PRESENCE.get(rt),
           }),
           rt.paths.stateDir,
         )
+        await nudgeMenubar(autostartCtx(rt)).catch(() => false)
         return { family, changed: Boolean(result.changed), result, status }
       },
     },
@@ -3111,6 +3243,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
             body.done === false && (id || list)
               ? await reopenPendingDecisions(rt.paths.stateDir, list ?? [id!])
               : await markPendingDone(rt.paths.stateDir, all ? 'all' : (list ?? id!))
+          await nudgeMenubar(autostartCtx(rt)).catch(() => false)
           return { ids: changed.map((d) => d.id) }
         } catch (err) {
           throw new HttpError(400, (err as Error).message, 'no-pending')
@@ -3336,6 +3469,119 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         return { display: await rt.setDisplayOrder(display) }
       },
     },
+    // ADR-0095: Pause or resume a Family or Account from the Panel using the same planner as CLI.
+    '/api/disabled': {
+      async run(body) {
+        const rt = await getRuntime()
+        if (body.undo !== undefined) {
+          const u = body.undo as Record<string, unknown>
+          const strArr = (v: unknown): string[] | null =>
+            Array.isArray(v) && v.length <= 200 && v.every((x) => typeof x === 'string')
+              ? (v as string[])
+              : null
+          if (
+            !u ||
+            typeof u !== 'object' ||
+            Array.isArray(u) ||
+            typeof u.family !== 'string' ||
+            !rt.families.has(u.family) ||
+            (u.familyAction !== 'none' && u.familyAction !== 'add' && u.familyAction !== 'remove')
+          ) {
+            throw new HttpError(400, 'invalid disabled undo payload')
+          }
+          const addAccounts = strArr(u.addAccounts)
+          const removeAccounts = strArr(u.removeAccounts)
+          const addKeep = strArr(u.addKeep)
+          const removeKeep = strArr(u.removeKeep)
+          if (!addAccounts || !removeAccounts || !addKeep || !removeKeep) {
+            throw new HttpError(400, 'invalid disabled undo lists')
+          }
+          const patch: DisabledUndoPatch = {
+            family: u.family,
+            familyAction: u.familyAction,
+            addAccounts,
+            removeAccounts,
+            addKeep,
+            removeKeep,
+          }
+          const disabled = await rt.setDisabled((current) => applyDisabledUndoPatch(current, patch))
+          return { disabled, changed: true, undone: true }
+        }
+        const target = optString(body, 'target')
+        if (!target) throw new HttpError(400, '"target" is required')
+        if (typeof body.disable !== 'boolean') throw new HttpError(400, '"disable" must be true or false')
+        const disable = body.disable
+        const all = body.all === true
+        let keepNames: string[] | undefined
+        if (body.keep !== undefined) {
+          if (
+            !Array.isArray(body.keep) ||
+            !body.keep.every((x) => typeof x === 'string' && x.trim().length > 0)
+          )
+            throw new HttpError(400, '"keep" must be a list of account names or refs')
+          keepNames = body.keep as string[]
+        }
+        const accounts: readonly Account[] = await rt.accounts()
+        let plan!: ReturnType<typeof planDisabledChange>
+        let beforeState: DisabledConfig | undefined
+        let fam!: string
+        let buildPlan: (current: DisabledConfig | undefined) => ReturnType<typeof planDisabledChange>
+        if (rt.families.has(target)) {
+          fam = target
+          if (!disable && (keepNames !== undefined || all))
+            throw new HttpError(400, '"keep" and "all" only apply when disabling a family')
+          if (keepNames !== undefined && all) throw new HttpError(400, 'choose "keep" or "all", not both')
+          let resolvedKeep: string[] | undefined
+          if (keepNames !== undefined) {
+            resolvedKeep = []
+            for (const tok of keepNames) {
+              const byName: Account | undefined = accounts.find((x) => x.family === target && x.name === tok)
+              const acc: Account = byName ?? (await rt.resolve(tok))
+              if (acc.family !== target)
+                throw new HttpError(400, `${tok} (${acc.ref}) belongs to ${acc.family}, not ${target}`)
+              const peers = new Set([acc.ref, ...(await rt.sameLogin(acc))])
+              for (const member of accounts) if (peers.has(member.ref)) resolvedKeep.push(member.name)
+            }
+          }
+          const apiNames = accounts.filter((x) => x.family === target && x.kind === 'api').map((x) => x.name)
+          buildPlan = (current) =>
+            planDisabledChange({
+              current,
+              kind: 'family',
+              family: target,
+              target,
+              disable,
+              apiNames,
+              ...(resolvedKeep !== undefined ? { keepNames: resolvedKeep } : {}),
+              ...(all ? { all: true } : {}),
+            })
+        } else {
+          if (keepNames !== undefined || all)
+            throw new HttpError(400, '"keep" and "all" apply to a family, not an account')
+          const account = await rt.resolve(target)
+          fam = account.family
+          const peers = new Set([account.ref, ...(await rt.sameLogin(account))])
+          const names = accounts.filter((x) => peers.has(x.ref)).map((x) => x.name)
+          buildPlan = (current) =>
+            planDisabledChange({
+              current,
+              kind: 'account',
+              family: account.family,
+              target: account.ref,
+              disable,
+              accountKind: account.kind,
+              names,
+            })
+        }
+        const disabled = await rt.setDisabled((current) => {
+          beforeState = current
+          plan = buildPlan(current)
+          return plan.next
+        })
+        const undo = plan.changed ? buildDisabledUndoPatch(fam, beforeState, plan.next) : null
+        return { disabled, changed: plan.changed, kept: plan.kept, undo }
+      },
+    },
     '/api/accounts/remove': {
       async run(body) {
         const ref = optString(body, 'ref')
@@ -3491,6 +3737,113 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         if (!family) throw new HttpError(400, '"family" is required')
         const rt = await getRuntime()
         return { family, result: await rt.quotaSetup(family).teardown() }
+      },
+    },
+    // WHY: ADR-0096 Orca Antigravity Chat routing status, default account selector, and preview/confirm shim setup.
+    '/api/orca/status': {
+      writes: () => false,
+      queued: false,
+      async run() {
+        const rt = await getRuntime()
+        const home = rt.paths.home
+        const st = await rt.orcaStatus()
+        return {
+          shim: {
+            ...st.shim,
+            shimPath: tildify(st.shim.shimPath, home),
+            shimDir: tildify(st.shim.shimDir, home),
+            profileFile: tildify(st.shim.profileFile, home),
+            ...(st.shim.realAgyPath ? { realAgyPath: tildify(st.shim.realAgyPath, home) } : {}),
+            ...(st.shim.shadowedBy ? { shadowedBy: tildify(st.shim.shadowedBy, home) } : {}),
+          },
+          orca: st.orca,
+          target: st.target,
+          options: st.options,
+          agyAccountCount: st.agyAccountCount,
+          nonMainBoundCount: st.nonMainBoundCount,
+        }
+      },
+    },
+    '/api/orca/target': {
+      writes: () => true,
+      async run(body) {
+        const value = optString(body, 'value')
+        if (!value) throw new HttpError(400, '"value" is required')
+        const rt = await getRuntime()
+        try {
+          return await rt.orcaTargetApply(value)
+        } catch (err) {
+          if (err instanceof UserError) throw new HttpError(400, err.message, err.code)
+          throw err
+        }
+      },
+    },
+    '/api/orca/setup': {
+      writes: () => true,
+      async run(body) {
+        const rt = await getRuntime()
+        const home = rt.paths.home
+        try {
+          if (body.apply === true) {
+            const res = await rt.orcaSetupApply()
+            return {
+              applied: true,
+              shimPath: tildify(res.shimPath, home),
+              profileFile: tildify(res.profileFile, home),
+              shell: res.shell,
+              shimWritten: res.shimWritten,
+              profileStatus: res.profileResult.status,
+              importedLegacy: res.importedLegacy,
+              snapshottedChats: res.snapshottedChats,
+            }
+          }
+          const plan = await rt.orcaSetupPlan()
+          return {
+            applied: false,
+            changed: plan.changed,
+            shimPath: tildify(plan.shimPath, home),
+            profileFile: tildify(plan.profileFile, home),
+            profileShell: plan.profileShell,
+            block: plan.block,
+            ...(plan.realAgyPath ? { realAgyPath: tildify(plan.realAgyPath, home) } : {}),
+          }
+        } catch (err) {
+          if (err instanceof UserError) throw new HttpError(400, err.message, err.code)
+          throw err
+        }
+      },
+    },
+    '/api/orca/teardown': {
+      writes: () => true,
+      async run(body) {
+        const rt = await getRuntime()
+        const home = rt.paths.home
+        try {
+          if (body.apply === true) {
+            const res = await rt.orcaTeardownApply()
+            return {
+              applied: true,
+              shimRemoved: res.shimRemoved,
+              profileStatus: res.profileResult.status,
+              shimPath: tildify(res.shimPath, home),
+              profileFile: tildify(res.profileFile, home),
+              nonMainBoundCount: res.nonMainBoundCount,
+            }
+          }
+          const plan = await rt.orcaTeardownPlan()
+          return {
+            applied: false,
+            changed: plan.changed,
+            shimPath: tildify(plan.shimPath, home),
+            profileFile: tildify(plan.profileFile, home),
+            shimExists: plan.shimExists,
+            profileAdded: plan.profileAdded,
+            nonMainBoundCount: plan.nonMainBoundCount,
+          }
+        } catch (err) {
+          if (err instanceof UserError) throw new HttpError(400, err.message, err.code)
+          throw err
+        }
       },
     },
   }

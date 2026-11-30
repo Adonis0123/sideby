@@ -7,6 +7,7 @@ import { describe, it } from 'node:test'
 import { asBuiltin, demoFamily, demoPlugin, seedDemoMain } from '../../testing/demo.ts'
 import { withFakeHome } from '../../testing/index.ts'
 import type { LiveSession, SessionCopyAs } from '../core/live-sessions.ts'
+import { orcaShimDir } from '../core/orca-shim.ts'
 import { createRuntime } from '../runtime.ts'
 import { createPanelHandler, LIVE_SESSIONS_SOURCE, type PanelSession } from './handler.ts'
 import type { OrcaDeps } from './orca.ts'
@@ -454,6 +455,67 @@ describe('panel sessions endpoint', () => {
         assert.equal(rows.length, 1)
         assert.equal('orcaSessionId' in rows[0]!, false)
         assert.ok(!JSON.stringify(r.body).includes(secretOrcaId))
+      } finally {
+        await close(server)
+      }
+    })
+  })
+
+  it('reads Orca Chat routing status, previews/applies setup and teardown, updates target, and enforces readOnly (ADR-0096)', async () => {
+    await withFakeHome(async (h) => {
+      await h.write('.gemini/antigravity-cli/settings.json', '{}')
+      await h.write('.gemini/antigravity-cli-002/settings.json', '{}')
+      await h.write('.gemini/antigravity-cli-002/antigravity-oauth-token', 'tok-2', 0o600)
+      await h.write('.config/sideby/config.json', JSON.stringify({ aliases: { agy002: 'agy:002' } }))
+      const runtime = () =>
+        createRuntime({
+          env: h.env,
+          orcaShim: {
+            findOrcaBin: async () => '/usr/local/bin/orca',
+            runCommand: async () => ({
+              exitCode: 0,
+              stdout: '{"ok":true,"result":{"accounts":[],"chatAgySignedOut":false}}',
+            }),
+            orcaAgents: async () => ({ exitCode: 0, stdout: '{"ok":true,"result":{"agents":[]}}' }),
+            probeLoginPath: async () => `${orcaShimDir(h.path(''), h.env)}:${h.bin}`,
+          },
+        })
+      const { server, port, handler } = await serve((p) =>
+        createPanelHandler({
+          runtime,
+          allowedHosts: [`127.0.0.1:${p}`],
+          ...{
+            [LIVE_SESSIONS_SOURCE]: {
+              list: async () => ({ sessions: [], problems: [] }),
+              copyText: fakeCopy,
+              orca: noOrca,
+            },
+          },
+        }),
+      )
+      try {
+        const good = { origin: `http://127.0.0.1:${port}`, 'x-sideby-token': handler.token }
+        const st = await request(port, '/api/orca/status', good, 'POST', {})
+        assert.equal(st.status, 200)
+        assert.equal(st.body.agyAccountCount, 2)
+
+        const tgt = await request(port, '/api/orca/target', good, 'POST', { value: 'agy:002' })
+        assert.equal(tgt.status, 200)
+        assert.equal(tgt.body.target, 'agy:002')
+        assert.equal(tgt.body.changed, true)
+
+        const preview = await request(port, '/api/orca/setup', good, 'POST', { apply: false })
+        assert.equal(preview.status, 200)
+        assert.equal(preview.body.applied, false)
+        assert.equal(preview.body.changed, true)
+
+        const setupApply = await request(port, '/api/orca/setup', good, 'POST', { apply: true })
+        assert.equal(setupApply.status, 200)
+        assert.equal(setupApply.body.applied, true)
+
+        const tdApply = await request(port, '/api/orca/teardown', good, 'POST', { apply: true })
+        assert.equal(tdApply.status, 200)
+        assert.equal(tdApply.body.applied, true)
       } finally {
         await close(server)
       }

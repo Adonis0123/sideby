@@ -16,10 +16,15 @@ import { withClaudeSessionHooks } from './session-hooks.ts'
 import {
   addUnattendedSlot,
   onUntil,
+  pauseUnattended,
   removeUnattendedSlot,
+  setAskWhileHere,
+  setUnattendedSchedule,
+  setWhenAway,
   slotFromOptions,
   turnUnattendedOff,
   turnUnattendedOn,
+  unattendedStatus,
   WEEKNIGHTS,
 } from './unattended.ts'
 import { readUnattendedOverride, type UnattendedSlot } from './unattended-state.ts'
@@ -491,5 +496,244 @@ console.log(JSON.stringify([
       (slotFromOptions({ days: 'mon' }) as { error: string }).error,
       /give --days, --from and --to/,
     )
+  })
+
+  it('auto-enables askWhileHere for first macOS Slot, prompts legacy schedules, pauses whenAway on off, and protects Limit Resets (ADR-0094)', async () => {
+    await withFakeHome(async (h) => {
+      const rt = await setup(h, {})
+      await h.write('.codex/auth.json', JSON.stringify({ tokens: { id_token: '' }, account_id: 'a' }), 0o600)
+      const paths = resolvePaths(h.env)
+      const families = ['claude', 'codex']
+      const hereProbe = async () => ({
+        state: 'here' as const,
+        reason: 'active' as const,
+        source: 'macos' as const,
+        checkedAt: new Date(2026, 9, 26, 23, 30).toISOString(),
+        idleSeconds: 5,
+        locked: false,
+      })
+      const lockedProbe = async () => ({
+        state: 'away' as const,
+        reason: 'locked' as const,
+        source: 'macos' as const,
+        checkedAt: new Date(2026, 9, 26, 12, 0).toISOString(),
+        locked: true,
+      })
+
+      // WHY: ADR-0094 pre-existing schedule without askWhileHere shows one-click prompt on local desktop.
+      await h.write('.config/sideby/config.json', JSON.stringify({ unattended: { schedule: [WEEKNIGHTS] } }))
+      const legacy = await unattendedStatus({
+        paths,
+        families,
+        env: h.env,
+        now: new Date(2026, 9, 26, 23, 30),
+        probeDesktop: hereProbe,
+      })
+      assert.equal(legacy.askWhileHere, false)
+      assert.equal(legacy.askWhileHerePrompt, true)
+      assert.equal(legacy.effective.state, 'unattended')
+
+      // WHY: ADR-0094 explicit false stays false when editing slots later.
+      await setAskWhileHere({ paths, families, enabled: false, env: h.env, probeDesktop: hereProbe })
+      await addUnattendedSlot({
+        paths,
+        families,
+        slot: { days: ['sat'], start: '01:00', end: '02:00' },
+        env: h.env,
+        probeDesktop: hereProbe,
+      })
+      assert.equal(JSON.parse(await readFile(paths.configFile, 'utf8')).unattended.askWhileHere, false)
+
+      // WHY: ADR-0094 turning off during active whenAway outside a Slot creates a 1h pause with `pause off` undo.
+      await setWhenAway({ paths, families, enabled: true, env: h.env, probeDesktop: lockedProbe })
+      const tNoon = new Date(2026, 9, 26, 12, 0)
+      const offAway = await turnUnattendedOff({
+        paths,
+        families,
+        env: h.env,
+        now: tNoon,
+        probeDesktop: lockedProbe,
+      })
+      assert.equal(offAway.changed, true)
+      assert.equal(offAway.status.effective.state, 'paused')
+      assert.equal(offAway.undo, 'sideby unattended pause off')
+
+      // WHY: ADR-0094 manual `on` + active whenAway (locked or idle) outside Slot: `off` pauses 1h immediately.
+      const idleProbe = async () => ({
+        state: 'away' as const,
+        reason: 'idle' as const,
+        source: 'macos' as const,
+        checkedAt: new Date(2026, 9, 26, 12, 0).toISOString(),
+        idleSeconds: 700,
+        locked: false,
+      })
+      for (const awayProbe of [lockedProbe, idleProbe]) {
+        await turnUnattendedOn({
+          paths,
+          families,
+          until: new Date(2026, 9, 26, 15, 0).getTime(),
+          env: h.env,
+          now: tNoon,
+          probeDesktop: awayProbe,
+        })
+        const offManualAway = await turnUnattendedOff({
+          paths,
+          families,
+          env: h.env,
+          now: tNoon,
+          probeDesktop: awayProbe,
+        })
+        assert.equal(offManualAway.status.effective.state, 'paused')
+        assert.equal(offManualAway.status.effective.until, new Date(2026, 9, 26, 13, 0).toISOString())
+      }
+
+      // WHY: ADR-0094 resume (`pause off`) undo preserves custom pause deadline and endless-schedule open pauses.
+      const tPause0 = new Date(2026, 9, 26, 10, 0)
+      const tResume = new Date(2026, 9, 26, 10, 15)
+      const p90 = await pauseUnattended({
+        paths,
+        families,
+        for: '90m',
+        env: h.env,
+        now: tPause0,
+        probeDesktop: lockedProbe,
+      })
+      const p90Until = p90.status.effective.until
+      const resumed90 = await pauseUnattended({
+        paths,
+        families,
+        off: true,
+        env: h.env,
+        now: tResume,
+        probeDesktop: lockedProbe,
+      })
+      assert.equal(resumed90.undo, `sideby unattended pause --until ${p90Until}`)
+      const restored90 = await pauseUnattended({
+        paths,
+        families,
+        until: p90Until,
+        env: h.env,
+        now: tResume,
+        probeDesktop: lockedProbe,
+      })
+      assert.equal(restored90.status.effective.until, p90Until)
+
+      // WHY: ADR-0094 pause off clears pause, and never cancels concurrent manual `on`.
+      const onNow = await turnUnattendedOn({
+        paths,
+        families,
+        until: new Date(2026, 9, 26, 14, 0).getTime(),
+        env: h.env,
+        now: tNoon,
+        probeDesktop: lockedProbe,
+      })
+      assert.equal(onNow.status.effective.reason, 'manual')
+      const pauseOffNoop = await pauseUnattended({
+        paths,
+        families,
+        off: true,
+        env: h.env,
+        now: tNoon,
+        probeDesktop: lockedProbe,
+      })
+      assert.equal(pauseOffNoop.changed, false)
+      assert.equal(pauseOffNoop.status.effective.reason, 'manual')
+
+      // WHY: ADR-0094 Limit Resets stay refused inside an armed Slot even when Desktop Presence is active here.
+      await setAskWhileHere({ paths, families, enabled: true, env: h.env, probeDesktop: hereProbe })
+      const nightRt = await createRuntime({
+        env: { ...h.env, CI: undefined, SIDEBY_ACCOUNT: 'codex:main', LANG: 'en_US.UTF-8' },
+        builtins,
+        now: () => new Date(2026, 9, 26, 23, 30),
+        desktopPresence: hereProbe,
+      })
+      await turnUnattendedOff({
+        paths,
+        families,
+        env: h.env,
+        now: new Date(2026, 9, 26, 22, 0),
+        probeDesktop: hereProbe,
+      })
+      const acc = (await nightRt.accounts()).find((a) => a.ref === 'codex:main')
+      assert.ok(acc)
+      const plan = await nightRt.limitResetPlan(acc)
+      assert.match(plan.blocked ?? '', /Unattended Mode is on/)
+
+      // WHY: ADR-0094 contiguous multi-day Slot pause (>72h) also restores exact deadline on `pause off` undo.
+      const monStart = new Date(2026, 9, 26, 13, 0)
+      const monResume = new Date(2026, 9, 26, 13, 15)
+      await setUnattendedSchedule({
+        paths,
+        families,
+        schedule: [{ days: ['mon', 'tue', 'wed', 'thu', 'fri'], start: '00:00', end: '00:00' }],
+        env: h.env,
+        now: monStart,
+        probeDesktop: hereProbe,
+      })
+      const pWeek = await pauseUnattended({
+        paths,
+        families,
+        env: h.env,
+        now: monStart,
+        probeDesktop: hereProbe,
+      })
+      const weekEnd = pWeek.status.effective.until
+      assert.equal(weekEnd, new Date(2026, 9, 31, 0, 0).toISOString())
+      const rWeek = await pauseUnattended({
+        paths,
+        families,
+        off: true,
+        env: h.env,
+        now: monResume,
+        probeDesktop: hereProbe,
+      })
+      assert.equal(rWeek.undo, `sideby unattended pause --until ${weekEnd}`)
+      const backWeek = await pauseUnattended({
+        paths,
+        families,
+        until: weekEnd,
+        env: h.env,
+        now: monResume,
+        probeDesktop: hereProbe,
+      })
+      assert.equal(backWeek.status.effective.until, weekEnd)
+
+      // WHY: ADR-0094 open pause inside an endless 24/7 schedule also round-trips through `pause off` undo.
+      await setUnattendedSchedule({
+        paths,
+        families,
+        schedule: [{ days: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'], start: '00:00', end: '00:00' }],
+        env: h.env,
+        now: tPause0,
+        probeDesktop: hereProbe,
+      })
+      const pEndless = await pauseUnattended({
+        paths,
+        families,
+        env: h.env,
+        now: tPause0,
+        probeDesktop: hereProbe,
+      })
+      assert.equal(pEndless.status.effective.until, undefined)
+      const rEndless = await pauseUnattended({
+        paths,
+        families,
+        off: true,
+        env: h.env,
+        now: tResume,
+        probeDesktop: hereProbe,
+      })
+      assert.equal(rEndless.undo, 'sideby unattended pause')
+      const backEndless = await pauseUnattended({
+        paths,
+        families,
+        env: h.env,
+        now: tResume,
+        probeDesktop: hereProbe,
+      })
+      assert.equal(backEndless.status.effective.state, 'paused')
+      assert.equal(backEndless.status.effective.until, undefined)
+      void rt
+    })
   })
 })

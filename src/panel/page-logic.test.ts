@@ -35,6 +35,7 @@ import {
   foldSkips,
   foldToolCalls,
   formatDuration,
+  formatLaunchArgs,
   handoffChangeOf,
   handoffHintAccount,
   handoffTaskFacts,
@@ -72,6 +73,7 @@ import {
   panelLang,
   panelMigration,
   panelPrefs,
+  parseLaunchArgs,
   passedWindow,
   pickNowChoice,
   pinnedIn,
@@ -108,6 +110,7 @@ import {
   taskPrompt,
   toastMerge,
   uaDayRuns,
+  uaEffectiveParts,
   uaGroupByProject,
   uaGroupPending,
   uaOnChoices,
@@ -3199,6 +3202,31 @@ describe('the Unattended page (spec §3.37)', () => {
     assert.deepEqual([off.state, off.noEnd, off.next], ['off', false, { at: Date.parse(until), slot: 0 }])
     // The Panel shows the computer: a session's own --unattended is not "on" there.
     assert.equal(uaStatusParts({ on: true, reason: 'session' }).state, 'off')
+
+    // WHY: ADR-0094 uaEffectiveParts separates Policy from Desktop Presence across all three states.
+    const hereSlot = uaEffectiveParts({
+      on: true,
+      reason: 'slot',
+      until,
+      askWhileHere: true,
+      askWhileHerePrompt: false,
+      whenAway: { enabled: true, idleMinutes: 10 },
+      effective: { state: 'asking', askNormally: true, reason: 'here-in-slot', until },
+    })
+    assert.deepEqual(
+      [hereSlot.effectiveState, hereSlot.askingHere, hereSlot.whenAwayOn],
+      ['asking', true, true],
+    )
+    const awayLocked = uaEffectiveParts({
+      on: false,
+      reason: 'off',
+      whenAway: { enabled: true, idleMinutes: 10 },
+      effective: { state: 'unattended', askNormally: false, reason: 'away-locked' },
+    })
+    assert.deepEqual(
+      [awayLocked.effectiveState, awayLocked.effectiveReason, awayLocked.effectiveNoEnd],
+      ['unattended', 'away-locked', true],
+    )
   })
 
   it('offers the Slot end first when there is one, else 12 hours', () => {
@@ -3499,7 +3527,17 @@ describe('sortMenu', () => {
       const keys = sortMenu(SORTS, 'manual', false, false).flatMap((e) =>
         e.kind === 'separator' ? [] : e.kind === 'choice' && e.meta ? [e.key, e.meta] : [e.key],
       )
-      for (const k of [...keys, 'sort.button']) assert.ok(MESSAGES[lang][k], `${lang} ${k}`)
+      for (const k of [...keys, 'sort.button', 'fargs.err.unclosedQuote', 'fargs.err.trailingEscape']) {
+        assert.ok(MESSAGES[lang][k], `${lang} ${k}`)
+      }
     }
+    // WHY: inline JSON with quotes, backslashes, whitespace, and empty strings round-trips losslessly; broken input is rejected (ADR-0097 F11).
+    const sampleArgs = ['--settings={"a":"b\\\\c"}', '--flag', 'hello world', '']
+    const formatted = formatLaunchArgs(sampleArgs)
+    assert.deepEqual(parseLaunchArgs(formatted), { ok: true, args: sampleArgs })
+    assert.deepEqual(parseLaunchArgs('--flag "unclosed'), { ok: false, error: 'unclosed-quote' })
+    assert.deepEqual(parseLaunchArgs("--flag 'unclosed"), { ok: false, error: 'unclosed-quote' })
+    assert.deepEqual(parseLaunchArgs('--flag \\'), { ok: false, error: 'trailing-escape' })
+    assert.deepEqual(parseLaunchArgs('"--flag\\'), { ok: false, error: 'trailing-escape' })
   })
 })

@@ -51,6 +51,7 @@ test('projects only minimal panel fields and stays on session count without host
   main.setWorkerDepsForTest({
     readSessions: async () => ({ sessions: [SAMPLE_RAW[0]], error: null }),
     readOrcaCliAgents: async () => [],
+    readOrcaChats: async () => null,
     copyText: async () => true,
     pollIntervalMs: 0,
   })
@@ -81,9 +82,12 @@ test('projects only minimal panel fields and stays on session count without host
   const snapshot = await activeWorker.request('sessions.list')
 
   assert.equal(snapshot.error, null)
+  assert.equal(snapshot.orcaChat.supported, false)
   assert.equal(snapshot.sessions.length, 1)
   assert.deepEqual(Object.keys(snapshot.sessions[0]).sort(), [
     'account',
+    'accountBadge',
+    'bindingState',
     'cwd',
     'guessed',
     'inWorkspace',
@@ -137,6 +141,7 @@ test('falls back to session count when no Chat matches and handles sideby errors
         title: 'Sleeping chat tab',
       },
     ],
+    readOrcaChats: async () => null,
     copyText: async () => true,
     pollIntervalMs: 0,
   })
@@ -188,6 +193,7 @@ test('copies reference or id through worker and opens panel when no single focus
   main.setWorkerDepsForTest({
     readSessions: async () => ({ sessions: currentSessions, error: null }),
     readOrcaCliAgents: async () => [],
+    readOrcaChats: async () => null,
     copyText: async (text) => {
       copiedValues.push(text)
       return clipboardAvailable
@@ -282,6 +288,7 @@ test('does not guess current Chat when a workspace has both an active and an idl
   main.setWorkerDepsForTest({
     readSessions: async () => ({ sessions: SAMPLE_RAW, error: null }),
     readOrcaCliAgents: async () => [],
+    readOrcaChats: async () => null,
     copyText: async (text) => {
       copiedValues.push(text)
       return true
@@ -411,6 +418,7 @@ test('does not guess current Chat when a workspace has both an active and an idl
       readCliAgentCalls++
       return []
     },
+    readOrcaChats: async () => null,
     copyText: async () => true,
     pollIntervalMs: 0,
     eventDebounceMs: 25,
@@ -435,4 +443,130 @@ test('does not guess current Chat when a workspace has both an active and an idl
   assert.equal(readCliAgentCalls, baselineCliAgents)
   await activeWorker.request('sessions.refresh')
   assert.equal(readCliAgentCalls, baselineCliAgents + 1)
+  await activeWorker.deactivate()
+  activeWorker = undefined
+
+  // WHY: verify ADR-0096 Antigravity Chat enrichment, status bar chat-target show/hide, target switch, and tagging without leaking orcaSessionId.
+  const targetWrites = []
+  const tagCalls = []
+  const queriedBatches = []
+  let currentTarget = {
+    mode: 'auto',
+    value: 'auto',
+    resolvedAccount: 'agy:002',
+    resolvedLabel: 'agy002',
+  }
+  let taggedTitle = 'Sleep chat'
+  let agyAccountCount = 2
+  main.setWorkerDepsForTest({
+    readSessions: async () => ({ sessions: SAMPLE_RAW, error: null }),
+    readOrcaCliAgents: async () => [
+      {
+        orcaSessionId: 'sleep-agy-2222',
+        kind: 'chat',
+        agent: 'antigravity',
+        state: 'done',
+        hostId: 'local',
+        worktreeId: 'ws-1::/work/demo-repo',
+        title: taggedTitle,
+      },
+      {
+        orcaSessionId: 'sleep-claude-3333',
+        kind: 'chat',
+        agent: 'claude',
+        state: 'done',
+        hostId: 'local',
+        worktreeId: 'ws-1::/work/demo-repo',
+        title: 'Claude tab',
+      },
+    ],
+    readOrcaChats: async (ids) => {
+      queriedBatches.push(ids)
+      return {
+        schemaVersion: 1,
+        bindings: ids.map((id) =>
+          id === 'orca-chat-1'
+            ? { found: true, state: 'bound', account: 'agy:main', accountLabel: 'agy:main', canTag: true }
+            : id === 'sleep-agy-2222'
+              ? {
+                  found: true,
+                  state: 'bound',
+                  account: 'agy:002',
+                  accountLabel: 'agy002',
+                  canTag: !taggedTitle.startsWith('[agy002]'),
+                }
+              : { found: false, state: 'unbound', canTag: false },
+        ),
+        target: currentTarget,
+        options: [
+          { value: 'auto', label: 'Auto (highest quota)' },
+          { value: 'agy:main', label: 'agy:main', ref: 'agy:main', quotaSummary: '70% left' },
+          { value: 'agy:002', label: 'agy002', ref: 'agy:002', quotaSummary: '95% left' },
+        ],
+        shimActive: true,
+        orcaManagedConflict: false,
+        chatAgySignedOut: false,
+        agyAccountCount,
+      }
+    },
+    setOrcaTarget: async (val) => {
+      targetWrites.push(val)
+      currentTarget = {
+        mode: 'pinned',
+        value: val,
+        account: val,
+        resolvedAccount: val,
+        resolvedLabel: 'agy002',
+      }
+      return { ok: true, data: { target: val, label: 'agy002' } }
+    },
+    tagOrcaChat: async (oid) => {
+      tagCalls.push(oid)
+      taggedTitle = `[agy002] ${taggedTitle}`
+      return { ok: true, data: { accountLabel: 'agy002', title: taggedTitle } }
+    },
+    copyText: async () => true,
+    openPanel: async () => true,
+    pollIntervalMs: 0,
+  })
+  activeWorker = await mountWorker(main, { host })
+  const enriched = await activeWorker.request('sessions.list')
+  assert.deepEqual(queriedBatches[0], ['orca-chat-1', 'sleep-agy-2222'])
+  assert.equal(enriched.orcaChat.supported, true)
+  const sleepingBound = enriched.sessions.find((s) => s.status === 'sleeping' && s.title === 'Sleep chat')
+  assert.equal(sleepingBound.accountBadge, 'agy002')
+  assert.equal(sleepingBound.bindingState, 'bound')
+  assert.equal(sleepingBound.canTag, true)
+  assert.equal('orcaSessionId' in sleepingBound, false)
+  const targetUpdate = host
+    .callsOf('statusBar.update')
+    .filter((u) => u.id === 'chat-target')
+    .at(-1)
+  assert.equal(targetUpdate.visible, true)
+  assert.equal(targetUpdate.text, 'New Chat: Auto → agy002')
+
+  const setRes = await activeWorker.request('orca.setTarget', { value: 'agy:002' })
+  assert.equal(setRes.ok, true)
+  assert.deepEqual(targetWrites, ['agy:002'])
+  const updatedTargetBar = host
+    .callsOf('statusBar.update')
+    .filter((u) => u.id === 'chat-target')
+    .at(-1)
+  assert.equal(updatedTargetBar.text, 'New Chat: agy002')
+
+  const tagRes = await activeWorker.request('orca.tagChat', { tagKey: sleepingBound.tagKey })
+  assert.equal(tagRes.ok, true)
+  assert.deepEqual(tagCalls, ['sleep-agy-2222'])
+  const afterTag = await activeWorker.request('sessions.list')
+  const taggedRow = afterTag.sessions.find((s) => s.sessionId === sleepingBound.sessionId)
+  assert.equal(taggedRow.title, '[agy002] Sleep chat')
+  assert.equal(Boolean(taggedRow.canTag), false)
+
+  agyAccountCount = 1
+  await activeWorker.request('sessions.refresh')
+  const hiddenTargetBar = host
+    .callsOf('statusBar.update')
+    .filter((u) => u.id === 'chat-target')
+    .at(-1)
+  assert.equal(hiddenTargetBar.visible, false)
 })

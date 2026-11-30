@@ -20,6 +20,7 @@ import {
   terminals,
 } from './ask.ts'
 import { type Attachment, checkAttachmentFiles, copyAttachments, MAX_ATTACHMENTS } from './attachments.ts'
+import { isAccountDisabled } from './disabled.ts'
 import { UserError } from './errors.ts'
 import { TERMINALS } from './terminal.ts'
 
@@ -232,7 +233,10 @@ export async function taskChoices(rt: Runtime) {
   // `unknown`: the sign-in is in the Keychain, which sideby never reads (agy); offered, since only the Host can tell.
   const unknown: typeof signedIn = []
   const signedOut: typeof signedIn = []
-  const all = [...(await rt.accounts())].sort((a, b) => (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0))
+  const dis = rt.disabled()
+  const all = (await rt.accounts())
+    .filter((a) => !isAccountDisabled(a, dis))
+    .sort((a, b) => (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0))
   for (const a of all) {
     if (a.kind === 'api') {
       api.push({ ref: a.ref, label: `${a.ref} · API`, signedIn: true })

@@ -1,14 +1,19 @@
 # sideby Sessions (Orca Plugin)
 
-An Orca plugin that surfaces your running [sideby](https://github.com/Adonis0123/sideby) Live Sessions inside Orca:
+An Orca plugin that surfaces your running [sideby](https://github.com/Adonis0123/sideby) Live Sessions and Antigravity (`agy`) Chat accounts inside Orca:
 
-- **Status bar**: displays the Session Label of the focused Chat only when Orca explicitly confirms a single focused agent matching one running session (for example `agy:main · Fix login · 61230c3d`), or a short running count (`sideby · 2 sessions`) when focus cannot be confirmed so it never copies the wrong tab. Clicking it copies the confirmed session's Session Reference for another AI, or opens the `sideby Sessions` right sidebar panel directly.
-- **Sidebar panel (`sideby Sessions`)**: lists every running Live Session across accounts with its status, working directory, `Started From` badge, and one-click **Copy for AI** and **Copy session id** actions.
+- **Status bar**:
+  - **Current session (`current-session`)**: displays the focused Chat label only when Orca confirms a single focused agent, or a short running count (`sideby · 2 sessions`). Clicking copies the session reference or opens the sidebar panel.
+  - **New Antigravity Chat target (`chat-target`)**: shown automatically when two or more `agy` accounts exist (`New Chat: Auto → agy002` or `New Chat: agy002`), highlighting setup or conflict warnings when routing is not yet active. Clicking opens the sidebar picker.
+- **Sidebar panel (`sideby Sessions`)**:
+  - **New Antigravity Chat picker**: choose `Auto` (most remaining cached Gemini quota) or pin a specific `agy` account (`agy:main`, `agy002`) for newly created Antigravity Chats, with shim/conflict/sign-in callouts when needed.
+  - **Per-Chat account badges and tagging**: shows a prominent `[agy00x]` / `Pre-existing` / `Disabled` / `Missing` badge on both live and sleeping Antigravity Chats, with one-click `Tag [agy00x]` when a Chat has a custom title and one-click **Copy for AI** / **Copy ID**.
 
 ## Requirements
 
 - Orca `>=1.4.248` with Plugins turned on (**Settings -> Plugins**).
 - `sideby` installed and available on `PATH`.
+- To route new Antigravity Chats to a chosen `agy` account, run `sideby orca setup --yes` (or set it up from the sideby web panel) and restart Orca once.
 
 ## Install and enable
 
@@ -28,9 +33,9 @@ On first install, Orca exits with `approval_required` (exit code `3`) and prints
 
 ## Privacy and access
 
-- Runs `sideby sessions --json` locally without a shell and makes no network requests.
+- Runs `sideby sessions --json`, `sideby orca chats --ids-stdin --json`, `sideby orca target`, and `sideby orca tag` locally without a shell and makes no network requests.
 - Reads only Orca's focused workspace context and agent status (`workspace:read`, `agent:read`) to match a uniquely active Chat by session id (`sessionId` or `orcaSessionId`).
-- Forwards only display and copy fields (`label`, `sessionId`, `reference`, `status`, `cwd`, `startedFrom`, `guessed`, `isCurrent`) to the sidebar panel. Credentials and `orcaSessionId` never leave the worker.
+- Forwards only display, badge, target option, and copy fields (`label`, `sessionId`, `reference`, `status`, `cwd`, `startedFrom`, `guessed`, `isCurrent`, `accountBadge`, `bindingState`, `canTag`, `tagKey`) to the sidebar panel. Credentials, transcripts, PIDs, and `orcaSessionId` never leave the worker.
 
 ## Validate and test
 

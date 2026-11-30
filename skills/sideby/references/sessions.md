@@ -87,11 +87,20 @@ To turn it off ("关掉 sideby 的横带", "turn off the sideby mod"), run `side
 
 When sideby starts an interactive `agy` session (`sideby run agy:<name>`, not `-p`/`--print`, subcommands, or invocations that already pass `--settings`), it passes a session-scoped `--settings` file from sideby's state folder (writing nothing into `~/.gemini/antigravity-cli/` or any account directory) so `agy`'s status bar and title show the Session Label (`agy:main · <title> · <shortId>` or `agy002 · <title> · <shortId>`). Existing `statusLine.enabled: false`, `title.enabled: false`, `padding`, `stack_with_default`, custom commands and `accountTitle` are preserved. To turn it off ("关掉 agy 的状态栏标识", "turn off the agy mod"), run `sideby config set agyMod false --json` (`true` turns it back on).
 
-## Inside Orca: the sideby Sessions plugin
+## Inside Orca: the sideby Sessions plugin and Antigravity Chat routing
 
-sideby ships a generic Orca plugin in `mods/orca/` (Orca `>=1.4.248`). Its worker reads `sideby sessions --json`, matches the focused Orca Chat by `orcaSessionId`, shows that session's Session Label in Orca's status bar (clicking it copies the Session Reference for another AI), and provides a **sideby Sessions** sidebar panel with one-click **Copy for AI** and **Copy session id** buttons.
+sideby ships a generic Orca plugin in `mods/orca/` (Orca `>=1.4.248`). Its worker reads `sideby sessions --json`, batch-resolves Antigravity Chat account bindings via `sideby orca chats --ids-stdin --json`, shows prominent `[agy00x]` / `Pre-existing` / `Disabled` / `Missing` badges on live and sleeping Chat rows in the **sideby Sessions** sidebar panel, displays both the current session and `New Chat: <target>` (`chat-target`) in Orca's status bar, and lets users choose `Auto` or a pinned `agy` account in Orca without touching `~/.gemini` or exposing `orcaSessionId`, `pid`, or `transcript` to the panel UI.
 
-To install it from an installed `sideby` package (or `./mods/orca` in a checkout):
+To install or update the Orca plugin from an installed `sideby` package (or `./mods/orca` in a checkout):
 
 1. Run `orca plugin install "$(npm root -g)/sideby/mods/orca" --json` (exits `3` with `approval_required`, listing `trusted-worker`, `agent:read`, `workspace:read`, and the `--approve <fingerprint>` command).
 2. Show the user what access Orca asks for, and only after they agree re-run with the `--approve <fingerprint>` Orca printed.
+
+To route new Orca Antigravity Chats across `agy` accounts and inspect or change the default account:
+
+- `sideby orca status --json`: shows shim installation/PATH status (`shim.active`, `shadowed`), Orca native Antigravity conflict state (`orca.orcaManagedConflict`), whether `agy:main` is signed out in Orca (`chatAgySignedOut`), and the current `target` + cached quota `options`.
+- `sideby orca setup --json` (exits `10` with the exact shim path and profile block before `--yes`): installs `~/.local/share/sideby/shims/agy`, adds the tagged block to `$ZDOTDIR/.zlogin` (zsh) or login bash profile, imports legacy bindings, and snapshots pre-existing tabs so existing Chats stay on `agy:main`. Remind the user to restart Orca once if it is already open.
+- `sideby orca target [<auto|agy:<name>|alias>] [--yes] --json`: reads or sets `config.orca.target` (exits `10` before `--yes`). `auto` picks the enabled signed-in `agy` account with the most cached quota (`agy:main` if none has quota yet).
+- `sideby orca tag <chat-id> [--yes] --json`: adds or updates `[agy00x]` on a confirmed Chat's Orca tab title when it already has a real (non-`"Antigravity Chat"`) title (exits `10` first).
+- `sideby orca teardown --json`: previews (exit `10`) and removes (`--yes`) the shim and profile block, warning if non-main bound Chats exist.
+- All of the same controls live under **Orca Antigravity Chat** on the Panel's **Sessions** page (`/api/orca/*`), with a preview dialog and Undo. If `orca.orcaManagedConflict` is true, tell the user to turn off Orca's built-in Antigravity account switching in Orca Settings so sideby's selector takes effect.

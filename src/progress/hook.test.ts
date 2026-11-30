@@ -692,6 +692,7 @@ describe('progress hook imports', () => {
     assert.ok(seen.has(join(root, 'core/progress-state.ts')), 'the walk follows imports')
     const allowed = new Set([
       'progress/hook.ts',
+      'core/desktop-presence.ts',
       'core/progress-state.ts',
       'core/prompt-origin.ts',
       'core/handoff-chain.ts',

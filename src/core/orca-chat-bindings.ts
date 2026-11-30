@@ -1,20 +1,27 @@
-// WHY: ADR-0091 Orca Chat sticky account bindings. Orca launches `agy acp` without a conversation id on the command
-// line and sends `session/load` over stdin after startup; pinning `ORCA_AGENT_SESSION_ID` to its originating `agy`
-// account in `<stateDir>/orca-chat-accounts.json` prevents sleeping Orca Chats from waking into another account.
+// WHY: ADR-0091 & ADR-0096 Orca Chat sticky account bindings. Sharded v2 storage under `<stateDir>/orca-chat/accounts-v2/`
+// avoids legacy 256 KB truncation on rollbacks while pinning `ORCA_AGENT_SESSION_ID` to its originating `agy` account.
+import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
-import { open } from 'node:fs/promises'
+import { open, readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { classifyAgyArgs } from '../families/agy/mod.ts'
-import type { Env } from '../types.ts'
-import { ownedFolder, writeFileAtomic } from './fs-safe.ts'
+import type { Account, Env } from '../types.ts'
+import type { DisabledConfig } from './config.ts'
+import { isAccountDisabled } from './disabled.ts'
+import { lstatOrNull, ownedFolder, writeFileAtomic } from './fs-safe.ts'
 import { takeFileLock } from './lock.ts'
 import { normalizeOrcaSessionId, ORCA_AGENT_SESSION_VAR, ORCA_STRUCTURED_VAR } from './orca-chat.ts'
 
 const DIR = 'orca-chat'
-const FILE = 'accounts.json'
-const LOCK_FILE = 'accounts.lock'
+const LEGACY_FILE = 'accounts.json'
+const LEGACY_LOCK_FILE = 'accounts.lock'
+const V2_DIR = 'accounts-v2'
+const META_FILE = 'meta.json'
+const BY_ID_DIR = 'by-id'
+const LOCKS_DIR = 'locks'
 const MAX_BINDINGS = 500
-const MAX_FILE_BYTES = 256 * 1024
+const MAX_LEGACY_BYTES = 256 * 1024
+const MAX_SHARD_BYTES = 8 * 1024
 const LOCK = { staleMs: 10_000, beatMs: 2_000, maxMs: 30_000 }
 const WAIT_MS = 3_000
 const ACCOUNT_REF = /^[a-z0-9][a-z0-9-]*:[a-z0-9][a-z0-9-]*$/
@@ -25,7 +32,39 @@ export interface OrcaChatBinding {
   updatedAt: string
 }
 
-interface BindingStore {
+export type OrcaBindingOrigin = 'shim' | 'legacy' | 'pre-existing' | 'live'
+
+export interface OrcaChatBindingV2 {
+  version: 2
+  id: string
+  account: string
+  family: string
+  createdAt: string
+  updatedAt: string
+  origin?: OrcaBindingOrigin
+  accountGen?: string
+}
+
+export interface OrcaStoreMeta {
+  version: 2
+  importedLegacy?: boolean
+  setupAt?: string
+  snapshotComplete?: boolean
+}
+
+export type OrcaBindingLookup =
+  | { state: 'bound'; account: Account; binding: OrcaChatBindingV2; preExisting: boolean }
+  | { state: 'bound-disabled'; accountRef: string; account: Account; binding: OrcaChatBindingV2 }
+  | {
+      state: 'bound-missing'
+      accountRef: string
+      reason: 'removed' | 'recreated'
+      binding: OrcaChatBindingV2
+    }
+  | { state: 'unreadable'; reason: string }
+  | { state: 'unbound' }
+
+interface LegacyBindingStore {
   version: 1
   bindings: Record<string, OrcaChatBinding>
 }
@@ -42,7 +81,22 @@ export function orcaChatSessionId(env: Env, familyId: string, args: readonly str
   return classifyAgyArgs(args).subcommand === 'acp' ? id : null
 }
 
-function parseStore(raw: string): Record<string, OrcaChatBinding> {
+/** WHY: detects removed-and-recreated same-named account directories via dev:ino generation hints (ADR-0096). */
+export async function accountGeneration(dir: string): Promise<string | undefined> {
+  try {
+    const st = await stat(dir)
+    if (!st.isDirectory()) return undefined
+    return `${st.dev}:${st.ino}`
+  } catch {
+    return undefined
+  }
+}
+
+function hashChatId(id: string): string {
+  return createHash('sha256').update(id).digest('hex')
+}
+
+function parseLegacyStore(raw: string): Record<string, OrcaChatBinding> {
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
@@ -71,21 +125,492 @@ function parseStore(raw: string): Record<string, OrcaChatBinding> {
   return out
 }
 
-async function readStoreFile(file: string): Promise<Record<string, OrcaChatBinding>> {
+async function readLegacyStoreFile(file: string): Promise<Record<string, OrcaChatBinding>> {
   let fh: Awaited<ReturnType<typeof open>> | undefined
   try {
     fh = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW)
     const st = await fh.stat()
     const uid = process.getuid?.()
-    if (!st.isFile() || st.size > MAX_FILE_BYTES) return {}
+    if (!st.isFile() || st.size > MAX_LEGACY_BYTES) return {}
     if (uid !== undefined && st.uid !== uid) return {}
     if ((st.mode & 0o077) !== 0) return {}
-    return parseStore(await fh.readFile('utf8'))
+    return parseLegacyStore(await fh.readFile('utf8'))
   } catch {
     return {}
   } finally {
     await fh?.close().catch(() => {})
   }
+}
+
+const VALID_ORIGINS = new Set<OrcaBindingOrigin>(['shim', 'legacy', 'pre-existing', 'live'])
+
+function parseShard(raw: string, expectedId: string): OrcaChatBindingV2 | null {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+  const o = parsed as Record<string, unknown>
+  const id = normalizeOrcaSessionId(typeof o.id === 'string' ? o.id : undefined)
+  if (o.version !== 2 || id !== expectedId) return null
+  if (typeof o.account !== 'string' || !ACCOUNT_REF.test(o.account)) return null
+  if (typeof o.family !== 'string' || !o.family) return null
+  if (typeof o.createdAt !== 'string' || Number.isNaN(Date.parse(o.createdAt))) return null
+  if (typeof o.updatedAt !== 'string' || Number.isNaN(Date.parse(o.updatedAt))) return null
+  const origin =
+    typeof o.origin === 'string' && VALID_ORIGINS.has(o.origin as OrcaBindingOrigin)
+      ? (o.origin as OrcaBindingOrigin)
+      : undefined
+  const accountGen = typeof o.accountGen === 'string' && o.accountGen ? o.accountGen : undefined
+  return {
+    version: 2,
+    id,
+    account: o.account,
+    family: o.family,
+    createdAt: o.createdAt,
+    updatedAt: o.updatedAt,
+    ...(origin ? { origin } : {}),
+    ...(accountGen ? { accountGen } : {}),
+  }
+}
+
+async function readPrivateJson(
+  file: string,
+  maxBytes: number,
+): Promise<{ status: 'ok'; raw: string } | { status: 'missing' } | { status: 'unreadable'; reason: string }> {
+  let fh: Awaited<ReturnType<typeof open>> | undefined
+  try {
+    fh = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW)
+    const st = await fh.stat()
+    const uid = process.getuid?.()
+    if (!st.isFile()) return { status: 'unreadable', reason: 'binding record is not a regular file' }
+    if (st.size > maxBytes) return { status: 'unreadable', reason: 'binding record is unexpectedly large' }
+    if (uid !== undefined && st.uid !== uid)
+      return { status: 'unreadable', reason: 'binding record is not owned by this user' }
+    if ((st.mode & 0o077) !== 0)
+      return { status: 'unreadable', reason: 'binding record permissions must be 600' }
+    return { status: 'ok', raw: await fh.readFile('utf8') }
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') return { status: 'missing' }
+    return { status: 'unreadable', reason: (err as Error).message || 'cannot read binding record' }
+  } finally {
+    await fh?.close().catch(() => {})
+  }
+}
+
+async function readStoreMeta(v2Dir: string): Promise<OrcaStoreMeta | null> {
+  const res = await readPrivateJson(join(v2Dir, META_FILE), MAX_SHARD_BYTES)
+  if (res.status !== 'ok') return null
+  try {
+    const parsed = JSON.parse(res.raw) as Record<string, unknown>
+    if (!parsed || typeof parsed !== 'object' || parsed.version !== 2) return null
+    return {
+      version: 2,
+      ...(typeof parsed.importedLegacy === 'boolean' ? { importedLegacy: parsed.importedLegacy } : {}),
+      ...(typeof parsed.setupAt === 'string' ? { setupAt: parsed.setupAt } : {}),
+      ...(typeof parsed.snapshotComplete === 'boolean' ? { snapshotComplete: parsed.snapshotComplete } : {}),
+    }
+  } catch {
+    return null
+  }
+}
+
+async function writeStoreMeta(v2Dir: string, meta: OrcaStoreMeta): Promise<void> {
+  await writeFileAtomic(join(v2Dir, META_FILE), `${JSON.stringify(meta, null, 2)}\n`, 0o600)
+}
+
+export async function readOrcaStoreMeta(stateDir: string): Promise<OrcaStoreMeta | null> {
+  const v2Dir = await ownedFolder(stateDir, [DIR, V2_DIR], { create: false, private: true }).catch(() => null)
+  if (!v2Dir) return null
+  return readStoreMeta(v2Dir)
+}
+
+export async function writeOrcaSetupMeta(
+  stateDir: string,
+  opts: { setupAt: string; snapshotComplete: boolean },
+): Promise<void> {
+  const v2Dir = await ownedFolder(stateDir, [DIR, V2_DIR], { create: true, private: true }).catch(() => null)
+  if (!v2Dir) return
+  const existing = await readStoreMeta(v2Dir)
+  await writeStoreMeta(v2Dir, {
+    version: 2,
+    ...(existing?.importedLegacy !== undefined ? { importedLegacy: existing.importedLegacy } : {}),
+    setupAt: opts.setupAt,
+    snapshotComplete: opts.snapshotComplete,
+  })
+}
+
+async function readShardById(
+  v2Dir: string,
+  id: string,
+): Promise<
+  | { status: 'ok'; binding: OrcaChatBindingV2 }
+  | { status: 'missing' }
+  | { status: 'unreadable'; reason: string }
+> {
+  const h = hashChatId(id)
+  const bucketDir = await ownedFolder(v2Dir, [BY_ID_DIR, h.slice(0, 2)], {
+    create: false,
+    private: true,
+  }).catch((err) => ({ unsafe: (err as Error).message }))
+  if (bucketDir && typeof bucketDir === 'object' && 'unsafe' in bucketDir)
+    return { status: 'unreadable', reason: bucketDir.unsafe }
+  if (!bucketDir) return { status: 'missing' }
+  const res = await readPrivateJson(join(bucketDir, `${h}.json`), MAX_SHARD_BYTES)
+  if (res.status === 'missing') return { status: 'missing' }
+  if (res.status === 'unreadable') return res
+  const binding = parseShard(res.raw, id)
+  if (!binding) return { status: 'unreadable', reason: 'binding record is corrupted JSON' }
+  return { status: 'ok', binding }
+}
+
+async function writeShard(v2Dir: string, binding: OrcaChatBindingV2): Promise<void> {
+  const h = hashChatId(binding.id)
+  const bucketDir = await ownedFolder(v2Dir, [BY_ID_DIR, h.slice(0, 2)], { create: true, private: true })
+  if (!bucketDir) throw new Error('cannot open binding shard folder')
+  await writeFileAtomic(join(bucketDir, `${h}.json`), `${JSON.stringify(binding, null, 2)}\n`, 0o600)
+}
+
+async function resolveBoundEntry(
+  binding: OrcaChatBindingV2,
+  opts: { accounts: readonly Account[]; disabled?: DisabledConfig; checkGen?: boolean },
+): Promise<OrcaBindingLookup> {
+  const account = opts.accounts.find((a) => a.family === binding.family && a.ref === binding.account)
+  if (!account) {
+    return { state: 'bound-missing', accountRef: binding.account, reason: 'removed', binding }
+  }
+  if (opts.checkGen && binding.accountGen) {
+    const currentGen = await accountGeneration(account.dir)
+    if (currentGen && currentGen !== binding.accountGen) {
+      return { state: 'bound-missing', accountRef: binding.account, reason: 'recreated', binding }
+    }
+  }
+  if (isAccountDisabled(account, opts.disabled)) {
+    return { state: 'bound-disabled', accountRef: account.ref, account, binding }
+  }
+  return { state: 'bound', account, binding, preExisting: binding.origin === 'pre-existing' }
+}
+
+/**
+ * WHY: lock-free direct shard lookup for waking bound Chats (with read-only fallback to legacy accounts.json prior to
+ * import) returning discriminated bound/disabled/missing/unreadable/unbound states (ADR-0096).
+ */
+export async function lookupOrcaChatBinding(
+  stateDir: string,
+  orcaSessionId: string,
+  familyId: string,
+  opts: { accounts: readonly Account[]; disabled?: DisabledConfig; checkGen?: boolean },
+): Promise<OrcaBindingLookup> {
+  const id = normalizeOrcaSessionId(orcaSessionId)
+  if (!id) return { state: 'unreadable', reason: 'invalid Orca session id' }
+  let rootDir: string | null
+  try {
+    rootDir = await ownedFolder(stateDir, [DIR], { create: false, private: true })
+  } catch (err) {
+    return { state: 'unreadable', reason: (err as Error).message }
+  }
+  if (!rootDir) return { state: 'unbound' }
+
+  let v2Dir: string | null
+  try {
+    v2Dir = await ownedFolder(rootDir, [V2_DIR], { create: false, private: true })
+  } catch (err) {
+    return { state: 'unreadable', reason: (err as Error).message }
+  }
+
+  let importedLegacy = false
+  if (v2Dir) {
+    const meta = await readStoreMeta(v2Dir)
+    importedLegacy = meta?.importedLegacy === true
+    const shard = await readShardById(v2Dir, id)
+    if (shard.status === 'unreadable') return { state: 'unreadable', reason: shard.reason }
+    if (shard.status === 'ok' && shard.binding.family === familyId) {
+      return resolveBoundEntry(shard.binding, opts)
+    }
+  }
+
+  if (!importedLegacy) {
+    const legacy = await readLegacyStoreFile(join(rootDir, LEGACY_FILE))
+    const entry = legacy[id]
+    if (entry && entry.family === familyId) {
+      const migrated: OrcaChatBindingV2 = {
+        version: 2,
+        id,
+        account: entry.account,
+        family: entry.family,
+        createdAt: entry.updatedAt,
+        updatedAt: entry.updatedAt,
+        origin: 'legacy',
+      }
+      return resolveBoundEntry(migrated, opts)
+    }
+  }
+  return { state: 'unbound' }
+}
+
+/**
+ * WHY: acquires a per-Chat lock on first bind so concurrent spawns cannot overwrite an existing valid binding while
+ * replacing broken shards whose bound account no longer exists (ADR-0096).
+ */
+export async function bindOrcaChatIfAbsent(
+  stateDir: string,
+  orcaSessionId: string,
+  account: Pick<Account, 'ref' | 'family' | 'dir'>,
+  familyId: string,
+  now: Date,
+  opts: {
+    origin?: OrcaBindingOrigin
+    accountGen?: string
+    replaceIfMissingFor?: readonly Account[]
+    lockWaitMs?: number
+  } = {},
+): Promise<{ ok: true; created: boolean; binding: OrcaChatBindingV2 } | { ok: false; reason: string }> {
+  const id = normalizeOrcaSessionId(orcaSessionId)
+  if (!id || !ACCOUNT_REF.test(account.ref)) return { ok: false, reason: 'invalid Chat binding arguments' }
+  let v2Dir: string | null
+  try {
+    v2Dir = await ownedFolder(stateDir, [DIR, V2_DIR], { create: true, private: true })
+  } catch (err) {
+    return { ok: false, reason: (err as Error).message }
+  }
+  if (!v2Dir) return { ok: false, reason: 'cannot open binding directory' }
+  const locksDir = await ownedFolder(v2Dir, [LOCKS_DIR], { create: true, private: true }).catch(() => null)
+  if (!locksDir) return { ok: false, reason: 'cannot open binding locks directory' }
+  const h = hashChatId(id)
+  const release = await takeFileLock(join(locksDir, `${h}.lock`), {
+    ...LOCK,
+    wait: { timeoutMs: opts.lockWaitMs ?? WAIT_MS, pollMs: 25 },
+  }).catch(() => null)
+  if (!release) return { ok: false, reason: 'binding lock timed out' }
+  try {
+    const existing = await readShardById(v2Dir, id)
+    if (existing.status === 'unreadable') return { ok: false, reason: existing.reason }
+    if (existing.status === 'ok' && existing.binding.family === familyId) {
+      const stillExists =
+        !opts.replaceIfMissingFor ||
+        opts.replaceIfMissingFor.some((a) => a.family === familyId && a.ref === existing.binding.account)
+      if (stillExists) return { ok: true, created: false, binding: existing.binding }
+    }
+    const gen = opts.accountGen ?? (await accountGeneration(account.dir))
+    const ts = now.toISOString()
+    const binding: OrcaChatBindingV2 = {
+      version: 2,
+      id,
+      account: account.ref,
+      family: familyId,
+      createdAt: ts,
+      updatedAt: ts,
+      ...(opts.origin ? { origin: opts.origin } : { origin: 'shim' }),
+      ...(gen ? { accountGen: gen } : {}),
+    }
+    await writeShard(v2Dir, binding)
+    if (binding.origin !== 'pre-existing') {
+      await mirrorLegacyBinding(stateDir, id, account.ref, familyId, now)
+    }
+    return { ok: true, created: true, binding }
+  } catch (err) {
+    return { ok: false, reason: (err as Error).message }
+  } finally {
+    await release().catch(() => {})
+  }
+}
+
+export type EnsureOrcaBindingResult =
+  | { ok: true; created: boolean; binding: OrcaChatBindingV2 }
+  | { ok: false; code: 'disabled' | 'missing' | 'conflict' | 'unreadable' | 'lock-failed'; reason: string }
+
+/**
+ * WHY: unified fail-closed sticky-binding claim shared across `sideby run`, `sideby ag`, and ACP paths so
+ * legacy launchers never overwrite existing bindings, ignore disabled accounts, or proceed without the v2 lock (ADR-0096).
+ */
+export async function ensureOrcaChatBinding(opts: {
+  stateDir: string
+  orcaSessionId: string
+  account: Pick<Account, 'ref' | 'family' | 'dir'>
+  accounts: readonly Account[]
+  disabled?: DisabledConfig
+  now: Date
+  origin?: OrcaBindingOrigin
+  replaceIfRemoved?: boolean
+}): Promise<EnsureOrcaBindingResult> {
+  const id = normalizeOrcaSessionId(opts.orcaSessionId)
+  if (!id || !ACCOUNT_REF.test(opts.account.ref)) {
+    return { ok: false, code: 'unreadable', reason: 'invalid Orca Chat binding arguments' }
+  }
+  const lookup = await lookupOrcaChatBinding(opts.stateDir, id, opts.account.family, {
+    accounts: opts.accounts,
+    disabled: opts.disabled,
+    checkGen: true,
+  })
+  if (lookup.state === 'unreadable') {
+    return { ok: false, code: 'unreadable', reason: lookup.reason }
+  }
+  if (lookup.state === 'bound-disabled') {
+    return {
+      ok: false,
+      code: 'disabled',
+      reason: `this Orca Chat is bound to disabled account ${lookup.accountRef}; run \`sideby enable ${lookup.accountRef}\` first`,
+    }
+  }
+  if (lookup.state === 'bound-missing') {
+    if (lookup.reason === 'recreated' || !opts.replaceIfRemoved) {
+      const why = lookup.reason === 'recreated' ? 'was removed and recreated' : 'no longer exists'
+      return {
+        ok: false,
+        code: 'missing',
+        reason: `this Orca Chat is bound to ${lookup.accountRef}, which ${why}; run \`sideby orca status\` before reopening it`,
+      }
+    }
+  }
+  if (lookup.state === 'bound') {
+    if (lookup.account.ref !== opts.account.ref) {
+      return {
+        ok: false,
+        code: 'conflict',
+        reason: `Orca Chat ${id} is already bound to ${lookup.account.ref}, not ${opts.account.ref}`,
+      }
+    }
+    return { ok: true, created: false, binding: lookup.binding }
+  }
+  const res = await bindOrcaChatIfAbsent(opts.stateDir, id, opts.account, opts.account.family, opts.now, {
+    origin: opts.origin ?? 'shim',
+    ...(opts.replaceIfRemoved ? { replaceIfMissingFor: opts.accounts } : {}),
+  })
+  if (!res.ok) {
+    return {
+      ok: false,
+      code: res.reason.includes('lock') ? 'lock-failed' : 'unreadable',
+      reason: res.reason,
+    }
+  }
+  if (!res.created && res.binding.account !== opts.account.ref) {
+    return {
+      ok: false,
+      code: 'conflict',
+      reason: `Orca Chat ${id} is already bound to ${res.binding.account}, not ${opts.account.ref}`,
+    }
+  }
+  return { ok: true, created: res.created, binding: res.binding }
+}
+
+/** WHY: one-time read-only migration of legacy `accounts.json` entries into `accounts-v2/` without altering `accounts.json` (ADR-0096). */
+export async function importLegacyOrcaBindings(
+  stateDir: string,
+  accounts: readonly Account[],
+  _now: Date,
+  opts: { setupAt?: string } = {},
+): Promise<{ imported: number; skipped: number }> {
+  const rootDir = await ownedFolder(stateDir, [DIR], { create: true, private: true })
+  const v2Dir = await ownedFolder(stateDir, [DIR, V2_DIR], { create: true, private: true })
+  if (!rootDir || !v2Dir) return { imported: 0, skipped: 0 }
+  const meta = await readStoreMeta(v2Dir)
+  let imported = 0
+  let skipped = 0
+  if (!meta?.importedLegacy) {
+    const legacy = await readLegacyStoreFile(join(rootDir, LEGACY_FILE))
+    for (const [id, entry] of Object.entries(legacy)) {
+      const existing = await readShardById(v2Dir, id)
+      if (existing.status === 'ok' || existing.status === 'unreadable') {
+        skipped++
+        continue
+      }
+      const matched = accounts.find((a) => a.family === entry.family && a.ref === entry.account)
+      const gen = matched ? await accountGeneration(matched.dir) : undefined
+      await writeShard(v2Dir, {
+        version: 2,
+        id,
+        account: entry.account,
+        family: entry.family,
+        createdAt: entry.updatedAt,
+        updatedAt: entry.updatedAt,
+        origin: 'legacy',
+        ...(gen ? { accountGen: gen } : {}),
+      })
+      imported++
+    }
+  }
+  await writeStoreMeta(v2Dir, {
+    version: 2,
+    importedLegacy: true,
+    ...(opts.setupAt ? { setupAt: opts.setupAt } : meta?.setupAt ? { setupAt: meta.setupAt } : {}),
+  })
+  return { imported, skipped }
+}
+
+/** WHY: snapshots open Antigravity Chats at `setup` so previously opened tabs stay on `agy:main` rather than drifting on wake (ADR-0096). */
+export async function snapshotPreExistingChats(
+  stateDir: string,
+  entries: readonly {
+    id: string
+    account: Pick<Account, 'ref' | 'family' | 'dir'>
+    origin: 'live' | 'pre-existing'
+  }[],
+  now: Date,
+): Promise<number> {
+  let bound = 0
+  for (const e of entries) {
+    const res = await bindOrcaChatIfAbsent(stateDir, e.id, e.account, e.account.family, now, {
+      origin: e.origin,
+    })
+    if (res.ok && res.created) bound++
+  }
+  return bound
+}
+
+export async function readAllV2OrcaChatBindings(
+  stateDir: string,
+): Promise<Record<string, OrcaChatBindingV2>> {
+  const v2Dir = await ownedFolder(stateDir, [DIR, V2_DIR], { create: false, private: true }).catch(() => null)
+  if (!v2Dir) return {}
+  const byIdDir = await ownedFolder(v2Dir, [BY_ID_DIR], { create: false, private: true }).catch(() => null)
+  if (!byIdDir) return {}
+  const out: Record<string, OrcaChatBindingV2> = {}
+  const buckets = await readdir(byIdDir, { withFileTypes: true }).catch(() => [])
+  for (const b of buckets) {
+    if (!b.isDirectory()) continue
+    const bDir = join(byIdDir, b.name)
+    const files = await readdir(bDir, { withFileTypes: true }).catch(() => [])
+    for (const f of files) {
+      if (!f.isFile() || !f.name.endsWith('.json')) continue
+      const res = await readPrivateJson(join(bDir, f.name), MAX_SHARD_BYTES)
+      if (res.status !== 'ok') continue
+      try {
+        const parsed = JSON.parse(res.raw) as { id?: unknown }
+        const id = normalizeOrcaSessionId(typeof parsed.id === 'string' ? parsed.id : undefined)
+        if (!id) continue
+        const shard = parseShard(res.raw, id)
+        if (shard) out[shard.id] = shard
+      } catch {
+        // WHY: skip malformed shard during aggregate read; per-ID lookup surfaces `unreadable`.
+      }
+    }
+  }
+  return out
+}
+
+/** WHY: counts restorable managed Chats bound to non-main `agy` accounts for `teardown` warning and `status` (ADR-0096). */
+export async function countNonMainBindings(stateDir: string): Promise<number> {
+  const all = new Map<string, { account: string; origin?: OrcaBindingOrigin }>()
+  const v2 = await readAllV2OrcaChatBindings(stateDir)
+  for (const [id, b] of Object.entries(v2)) {
+    if (b.family === 'agy') all.set(id, { account: b.account, origin: b.origin })
+  }
+  const v2Dir = await ownedFolder(stateDir, [DIR, V2_DIR], { create: false, private: true }).catch(() => null)
+  const meta = v2Dir ? await readStoreMeta(v2Dir) : null
+  if (!meta?.importedLegacy) {
+    const legacy = await readAllOrcaChatBindings(stateDir)
+    for (const [id, b] of Object.entries(legacy)) {
+      if (b.family === 'agy' && !all.has(id)) all.set(id, { account: b.account, origin: 'legacy' })
+    }
+  }
+  let count = 0
+  for (const v of all.values()) {
+    if (v.account !== 'agy:main' && v.origin !== 'pre-existing') count++
+  }
+  return count
 }
 
 export async function readOrcaChatBinding(
@@ -95,11 +620,21 @@ export async function readOrcaChatBinding(
 ): Promise<string | null> {
   const id = normalizeOrcaSessionId(orcaSessionId)
   if (!id) return null
-  const dir = await ownedFolder(stateDir, [DIR], { create: false, private: true }).catch(() => null)
-  if (!dir) return null
-  const bindings = await readStoreFile(join(dir, FILE))
-  const entry = bindings[id]
-  return entry && entry.family === familyId ? entry.account : null
+  const v2Dir = await ownedFolder(stateDir, [DIR, V2_DIR], { create: false, private: true }).catch(() => null)
+  let importedLegacy = false
+  if (v2Dir) {
+    importedLegacy = (await readStoreMeta(v2Dir))?.importedLegacy === true
+    const shard = await readShardById(v2Dir, id)
+    if (shard.status === 'ok' && shard.binding.family === familyId) return shard.binding.account
+  }
+  if (!importedLegacy) {
+    const dir = await ownedFolder(stateDir, [DIR], { create: false, private: true }).catch(() => null)
+    if (!dir) return null
+    const bindings = await readLegacyStoreFile(join(dir, LEGACY_FILE))
+    const entry = bindings[id]
+    if (entry && entry.family === familyId) return entry.account
+  }
+  return null
 }
 
 function pruneBindings(bindings: Record<string, OrcaChatBinding>): Record<string, OrcaChatBinding> {
@@ -109,26 +644,25 @@ function pruneBindings(bindings: Record<string, OrcaChatBinding>): Record<string
   return Object.fromEntries(entries.slice(0, MAX_BINDINGS))
 }
 
-export async function writeOrcaChatBinding(
+async function mirrorLegacyBinding(
   stateDir: string,
-  orcaSessionId: string,
+  id: string,
   accountRef: string,
   familyId: string,
   now: Date,
 ): Promise<boolean> {
-  const id = normalizeOrcaSessionId(orcaSessionId)
-  if (!id || !ACCOUNT_REF.test(accountRef)) return false
   const dir = await ownedFolder(stateDir, [DIR], { create: true, private: true }).catch(() => null)
   if (!dir) return false
-  const release = await takeFileLock(join(dir, LOCK_FILE), {
+  const release = await takeFileLock(join(dir, LEGACY_LOCK_FILE), {
     ...LOCK,
     wait: { timeoutMs: WAIT_MS, pollMs: 50 },
   }).catch(() => null)
   if (!release) return false
   try {
-    const file = join(dir, FILE)
-    const current = await readStoreFile(file)
-    const next: BindingStore = {
+    const file = join(dir, LEGACY_FILE)
+    if ((await lstatOrNull(file))?.isSymbolicLink() === true) return false
+    const current = await readLegacyStoreFile(file)
+    const next: LegacyBindingStore = {
       version: 1,
       bindings: pruneBindings({
         ...current,
@@ -144,10 +678,73 @@ export async function writeOrcaChatBinding(
   }
 }
 
+export async function writeOrcaChatBinding(
+  stateDir: string,
+  orcaSessionId: string,
+  accountRef: string,
+  familyId: string,
+  now: Date,
+  opts: { lockWaitMs?: number } = {},
+): Promise<boolean> {
+  const id = normalizeOrcaSessionId(orcaSessionId)
+  if (!id || !ACCOUNT_REF.test(accountRef)) return false
+  const v2Dir = await ownedFolder(stateDir, [DIR, V2_DIR], { create: true, private: true }).catch(() => null)
+  if (!v2Dir) return false
+  const locksDir = await ownedFolder(v2Dir, [LOCKS_DIR], { create: true, private: true }).catch(() => null)
+  if (!locksDir) return false
+  const h = hashChatId(id)
+  const release = await takeFileLock(join(locksDir, `${h}.lock`), {
+    ...LOCK,
+    wait: { timeoutMs: opts.lockWaitMs ?? WAIT_MS, pollMs: 25 },
+  }).catch(() => null)
+  if (!release) return false
+  let ok = false
+  try {
+    const meta = await readStoreMeta(v2Dir)
+    const existing = await readShardById(v2Dir, id)
+    if (existing.status === 'unreadable') return false
+    if (
+      existing.status === 'ok' &&
+      existing.binding.family === familyId &&
+      existing.binding.account !== accountRef
+    ) {
+      return false
+    }
+    if (existing.status === 'missing' && !meta?.importedLegacy) {
+      const legacy = await readLegacyStoreFile(join(stateDir, DIR, LEGACY_FILE))
+      const entry = legacy[id]
+      if (entry && entry.family === familyId && entry.account !== accountRef) return false
+    }
+    const ts = now.toISOString()
+    await writeShard(v2Dir, {
+      version: 2,
+      id,
+      account: accountRef,
+      family: familyId,
+      createdAt: existing.status === 'ok' ? existing.binding.createdAt : ts,
+      updatedAt: ts,
+      origin: existing.status === 'ok' && existing.binding.origin ? existing.binding.origin : 'shim',
+      ...(existing.status === 'ok' && existing.binding.accountGen
+        ? { accountGen: existing.binding.accountGen }
+        : {}),
+    })
+    ok = true
+  } catch {
+    ok = false
+  } finally {
+    await release().catch(() => {})
+  }
+  if (!ok) return false
+  // WHY: keep legacy v1 file mirrored only after lock-guarded v2 write succeeds, never overwriting on lock failure (ADR-0096).
+  await mirrorLegacyBinding(stateDir, id, accountRef, familyId, now)
+  return true
+}
+
 export async function readAllOrcaChatBindings(stateDir: string): Promise<Record<string, OrcaChatBinding>> {
   const dir = await ownedFolder(stateDir, [DIR], { create: false, private: true }).catch(() => null)
   if (!dir) return {}
-  return readStoreFile(join(dir, FILE))
+  return readLegacyStoreFile(join(dir, LEGACY_FILE))
 }
 
-export const orcaChatBindingsFile = (stateDir: string): string => join(stateDir, DIR, FILE)
+export const orcaChatBindingsFile = (stateDir: string): string => join(stateDir, DIR, LEGACY_FILE)
+export const orcaChatBindingsV2Dir = (stateDir: string): string => join(stateDir, DIR, V2_DIR)

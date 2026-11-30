@@ -18,6 +18,7 @@ import {
   RelativeTime,
   Row,
   read,
+  Select,
   Separator,
   Skeleton,
   Stack,
@@ -29,6 +30,7 @@ import {
 
 type SessionStatus = 'needs-you' | 'busy' | 'idle' | 'sleeping' | 'unknown'
 type FilterTab = 'workspace' | 'all' | 'needs-you'
+type BindingState = 'bound' | 'pre-existing' | 'unbound' | 'bound-disabled' | 'bound-missing' | 'unreadable'
 
 interface PanelSession {
   label: string
@@ -43,11 +45,42 @@ interface PanelSession {
   guessed: boolean
   isCurrent: boolean
   inWorkspace?: boolean
+  accountBadge?: string
+  bindingState?: BindingState
+  canTag?: boolean
+  tagKey?: string
+}
+
+interface OrcaTargetOption {
+  value: string
+  label: string
+  ref?: string
+  disabled?: boolean
+  quotaSummary?: string
+}
+
+interface OrcaTargetSummary {
+  mode: 'auto' | 'pinned'
+  value: string
+  account?: string
+  resolvedAccount?: string
+  resolvedLabel?: string
+}
+
+interface OrcaChatSummary {
+  supported: boolean
+  target?: OrcaTargetSummary
+  options?: OrcaTargetOption[]
+  shimActive?: boolean
+  orcaManagedConflict?: boolean | null
+  chatAgySignedOut?: boolean | null
+  agyAccountCount: number
 }
 
 interface SessionsSnapshot {
   sessions: PanelSession[]
   workspaceName?: string | null
+  orcaChat?: OrcaChatSummary
   error: string | null
   updatedAt: number | null
 }
@@ -61,7 +94,7 @@ interface CopyResult {
   error?: string
 }
 
-interface CopyNotice {
+interface ActionNotice {
   tone: 'warning' | 'danger'
   title: string
   detail?: string
@@ -73,6 +106,11 @@ declare module 'orca' {
     'sessions.list': { output: SessionsSnapshot }
     'sessions.refresh': { output: SessionsSnapshot }
     'sessions.copy': { input: { sessionId: string; as: 'reference' | 'id' }; output: CopyResult }
+    'orca.setTarget': { input: { value: string }; output: { ok: boolean; target?: string; error?: string } }
+    'orca.tagChat': {
+      input: { tagKey: string }
+      output: { ok: boolean; accountLabel?: string; title?: string; error?: string }
+    }
   }
   interface PluginPanelEvents {
     'sessions.updated': SessionsSnapshot
@@ -81,6 +119,7 @@ declare module 'orca' {
 
 const sessionsAtom = atom<PanelSession[]>('sessions', [], { persist: 'plugin' })
 const workspaceNameAtom = atom<string | null>('workspaceName', null, { persist: 'plugin' })
+const orcaChatAtom = atom<OrcaChatSummary | null>('orcaChat', null, { persist: 'plugin' })
 const loadedAtom = atom(false)
 const loadingAtom = atom(false)
 const errorAtom = atom<string | null>(null)
@@ -88,7 +127,9 @@ const updatedAtAtom = atom<number | null>(null)
 const queryAtom = atom('')
 const activeTabAtom = atom<FilterTab | null>(null)
 const copiedKeyAtom = atom<string | null>(null)
-const copyNoticeAtom = atom<CopyNotice | null>(null)
+const copyNoticeAtom = atom<ActionNotice | null>(null)
+const targetSavingAtom = atom(false)
+const taggingKeyAtom = atom<string | null>(null)
 
 function statusMeta(status: SessionStatus): { text: string; tone?: 'warning' | 'accent'; muted?: boolean } {
   if (status === 'needs-you') return { text: '● Needs you', tone: 'warning' }
@@ -121,7 +162,7 @@ function displayShortId(s: PanelSession): string {
 function matchesQuery(s: PanelSession, rawQuery: string): boolean {
   const q = rawQuery.trim().toLowerCase()
   if (!q) return true
-  const haystack = [s.title, s.account, s.label, s.shortId, s.sessionId, s.cwd]
+  const haystack = [s.title, s.account, s.accountBadge, s.label, s.shortId, s.sessionId, s.cwd]
     .filter((v): v is string => typeof v === 'string' && v.length > 0)
     .join('\n')
     .toLowerCase()
@@ -134,6 +175,7 @@ function applySnapshot(snapshot: SessionsSnapshot): void {
     typeof snapshot?.workspaceName === 'string' && snapshot.workspaceName.trim()
       ? snapshot.workspaceName.trim()
       : null
+  const nextOrcaChat = snapshot?.orcaChat ?? null
   const nextError = typeof snapshot?.error === 'string' ? snapshot.error : null
   const nextUpdatedAt = typeof snapshot?.updatedAt === 'number' ? snapshot.updatedAt : null
 
@@ -141,6 +183,9 @@ function applySnapshot(snapshot: SessionsSnapshot): void {
     set(sessionsAtom, nextSessions)
   }
   if (read(workspaceNameAtom) !== nextWorkspaceName) set(workspaceNameAtom, nextWorkspaceName)
+  if (JSON.stringify(read(orcaChatAtom)) !== JSON.stringify(nextOrcaChat)) {
+    set(orcaChatAtom, nextOrcaChat)
+  }
   if (read(errorAtom) !== nextError) set(errorAtom, nextError)
   if (read(updatedAtAtom) !== nextUpdatedAt) set(updatedAtAtom, nextUpdatedAt)
   if (!read(loadedAtom)) set(loadedAtom, true)
@@ -194,19 +239,153 @@ async function copySession(sessionId: string, as: 'reference' | 'id'): Promise<v
   }
 }
 
+async function changeOrcaTarget(value: string): Promise<void> {
+  if (read(targetSavingAtom)) return
+  set(targetSavingAtom, true)
+  try {
+    const res = await plugin.request('orca.setTarget', { value })
+    if (!res.ok) {
+      set(copyNoticeAtom, {
+        tone: 'danger',
+        title: 'Could not update new Chat account',
+        detail: res.error ?? 'Check your agy accounts in sideby and try again.',
+      })
+      return
+    }
+    set(copyNoticeAtom, null)
+  } catch (err) {
+    set(copyNoticeAtom, {
+      tone: 'danger',
+      title: 'Could not update new Chat account',
+      detail: err instanceof Error ? err.message : 'Unexpected worker error.',
+    })
+  } finally {
+    set(targetSavingAtom, false)
+  }
+}
+
+async function tagChatTitle(tagKey: string): Promise<void> {
+  if (read(taggingKeyAtom)) return
+  set(taggingKeyAtom, tagKey)
+  try {
+    const res = await plugin.request('orca.tagChat', { tagKey })
+    if (!res.ok) {
+      set(copyNoticeAtom, {
+        tone: 'warning',
+        title: 'Could not tag Chat tab',
+        detail: res.error ?? 'Give the Chat a custom title first, then try again.',
+      })
+      return
+    }
+    set(copyNoticeAtom, null)
+  } catch (err) {
+    set(copyNoticeAtom, {
+      tone: 'danger',
+      title: 'Could not tag Chat tab',
+      detail: err instanceof Error ? err.message : 'Unexpected worker error.',
+    })
+  } finally {
+    set(taggingKeyAtom, null)
+  }
+}
+
 export function setup(ctx: PanelContext): void {
   set(loadedAtom, false)
   set(loadingAtom, false)
   set(errorAtom, null)
   set(copiedKeyAtom, null)
   set(copyNoticeAtom, null)
+  set(targetSavingAtom, false)
+  set(taggingKeyAtom, null)
   ctx.subscriptions.push(plugin.on('sessions.updated', (snapshot) => applySnapshot(snapshot)))
   void loadSessions('sessions.list')
+}
+
+function accountBadgeTone(state?: BindingState): 'accent' | 'neutral' | 'warning' | 'danger' {
+  if (state === 'bound') return 'accent'
+  if (state === 'bound-disabled') return 'warning'
+  if (state === 'bound-missing') return 'danger'
+  return 'neutral'
+}
+
+function renderOrcaPicker(orcaChat: OrcaChatSummary | null, targetSaving: boolean) {
+  if (!orcaChat?.supported || orcaChat.agyAccountCount <= 1) return null
+  const opts = (orcaChat.options ?? []).map((o) => ({
+    value: o.value,
+    label: o.quotaSummary ? `${o.label} (${o.quotaSummary})` : o.label,
+    disabled: Boolean(o.disabled),
+  }))
+  const target = orcaChat.target
+  const currentValue = target?.value || 'auto'
+  const resolved = target?.resolvedLabel || target?.resolvedAccount || target?.account
+  const statusTone = orcaChat.orcaManagedConflict ? 'warning' : orcaChat.shimActive ? 'success' : 'warning'
+  const statusText = orcaChat.orcaManagedConflict
+    ? 'Orca account active'
+    : orcaChat.shimActive
+      ? 'Shim active'
+      : 'Setup needed'
+  const hint =
+    target?.mode === 'auto'
+      ? resolved
+        ? `Auto currently picks ${resolved} (by cached Gemini quota).`
+        : 'Auto picks the enabled agy account with the most quota.'
+      : resolved
+        ? `New Antigravity Chats open on ${resolved}.`
+        : 'Applies to your next new Antigravity Chat.'
+
+  return (
+    <Box border radius="md" background="card" paddingX="sm" paddingY="sm" gap="xs">
+      <Row justify="between" align="center" gap="xs" wrap>
+        <Text size="xs" weight="medium">
+          New Antigravity Chat
+        </Text>
+        <Badge tone={statusTone}>{statusText}</Badge>
+      </Row>
+
+      {opts.length > 0 ? (
+        <Select
+          label="Default account for new Antigravity Chats"
+          labelHidden
+          value={currentValue}
+          options={opts}
+          disabled={targetSaving || Boolean(orcaChat.orcaManagedConflict)}
+          onChange={(next) => void changeOrcaTarget(next)}
+        />
+      ) : null}
+
+      <Text muted size="xs">
+        {hint}
+      </Text>
+
+      {orcaChat.orcaManagedConflict ? (
+        <Callout tone="warning" icon="warning" title="Orca account switching is active">
+          <Text size="xs">
+            Turn off Orca&apos;s built-in Antigravity account in Settings → Accounts so sideby controls new
+            Chats.
+          </Text>
+        </Callout>
+      ) : !orcaChat.shimActive ? (
+        <Callout tone="warning" icon="warning" title="Shim setup needed for new Chats">
+          <Text size="xs">
+            Run <Code>sideby orca setup --yes</Code> (or set it up in the sideby web panel), then restart Orca
+            once.
+          </Text>
+        </Callout>
+      ) : orcaChat.chatAgySignedOut === true ? (
+        <Callout tone="warning" icon="warning" title="Main agy:main appears signed out in Orca">
+          <Text size="xs">
+            Run <Code>sideby login agy:main</Code> so Antigravity Chat startup checks pass.
+          </Text>
+        </Callout>
+      ) : null}
+    </Box>
+  )
 }
 
 function renderSessionList(
   list: readonly PanelSession[],
   copiedKey: string | null,
+  taggingKey: string | null,
   showFolder: boolean,
   emptyTitle: string,
   emptyDescription: string,
@@ -235,14 +414,22 @@ function renderSessionList(
         const shortId = displayShortId(s)
         const title = displayTitle(s)
         const st = statusMeta(s.status)
-        const subtitle = [shortId, account, s.guessed ? 'guessed' : ''].filter(Boolean).join(' · ')
+        const showAccountInSub = !s.accountBadge || s.bindingState === 'unbound'
+        const subtitle = [shortId, showAccountInSub ? account : '', s.guessed ? 'guessed' : '']
+          .filter(Boolean)
+          .join(' · ')
         return (
           <Stack key={s.sessionId} gap="none">
             {idx > 0 ? <Separator /> : null}
             <Box paddingX="sm" paddingY="sm" gap="xs" background={s.isCurrent ? 'accent' : 'none'}>
-              <Text weight="medium" size="sm">
-                {title}
-              </Text>
+              <Row justify="between" align="center" gap="xs" wrap>
+                <Text weight="medium" size="sm">
+                  {title}
+                </Text>
+                {s.accountBadge ? (
+                  <Badge tone={accountBadgeTone(s.bindingState)}>{s.accountBadge}</Badge>
+                ) : null}
+              </Row>
 
               {showFolder && s.cwd ? (
                 <Text muted size="xs" truncate>
@@ -261,7 +448,19 @@ function renderSessionList(
                   </Text>
                 </Row>
 
-                <Row gap="xs" align="center">
+                <Row gap="xs" align="center" wrap>
+                  {s.canTag && s.tagKey && s.accountBadge ? (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      icon="edit"
+                      tooltip={`Add [${s.accountBadge}] prefix to this Chat tab title`}
+                      disabled={taggingKey === s.tagKey}
+                      onPress={() => void tagChatTitle(s.tagKey!)}
+                    >
+                      {taggingKey === s.tagKey ? 'Tagging…' : `Tag [${s.accountBadge}]`}
+                    </Button>
+                  ) : null}
                   <Button
                     size="xs"
                     variant={refCopied ? 'solid' : 'outline'}
@@ -295,6 +494,7 @@ function renderSessionList(
 export default function SidebySessionsPanel() {
   const sessions = read(sessionsAtom)
   const workspaceName = read(workspaceNameAtom)
+  const orcaChat = read(orcaChatAtom)
   const loaded = read(loadedAtom)
   const loading = read(loadingAtom)
   const error = read(errorAtom)
@@ -303,6 +503,8 @@ export default function SidebySessionsPanel() {
   const chosenTab = read(activeTabAtom)
   const copiedKey = read(copiedKeyAtom)
   const copyNotice = read(copyNoticeAtom)
+  const targetSaving = read(targetSavingAtom)
+  const taggingKey = read(taggingKeyAtom)
 
   const workspaceSessions = sessions.filter((s) => s.inWorkspace)
   const needsYouSessions = sessions.filter((s) => s.status === 'needs-you')
@@ -351,6 +553,8 @@ export default function SidebySessionsPanel() {
           onPress={() => void loadSessions('sessions.refresh')}
         />
       </Row>
+
+      {renderOrcaPicker(orcaChat, targetSaving)}
 
       {copyNotice ? (
         <Callout tone={copyNotice.tone} icon="warning" title={copyNotice.title}>
@@ -428,6 +632,7 @@ export default function SidebySessionsPanel() {
                   {renderSessionList(
                     filteredWorkspace,
                     copiedKey,
+                    taggingKey,
                     false,
                     'No matching sessions here',
                     'Try another keyword or switch to All.',
@@ -439,6 +644,7 @@ export default function SidebySessionsPanel() {
                 {renderSessionList(
                   filteredAll,
                   copiedKey,
+                  taggingKey,
                   true,
                   'No matching sessions',
                   'Try a different keyword or clear the search box.',
@@ -450,6 +656,7 @@ export default function SidebySessionsPanel() {
                   {renderSessionList(
                     filteredNeedsYou,
                     copiedKey,
+                    taggingKey,
                     true,
                     'Nothing needs your attention',
                     'Sessions waiting for input appear here.',
@@ -462,6 +669,7 @@ export default function SidebySessionsPanel() {
             renderSessionList(
               filteredAll,
               copiedKey,
+              taggingKey,
               true,
               'No matching sessions',
               'Try a different keyword or clear the search box.',

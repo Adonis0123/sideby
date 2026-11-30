@@ -11,6 +11,7 @@
 // held and delivered later still counts as a reminder.
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
+import type { DesktopPresenceProbe } from '../core/desktop-presence.ts'
 import { FILES, HANDOFF_ENV, type ReadyFile, type RunState, readJsonFile } from '../core/handoff-chain.ts'
 import { resolvePaths } from '../core/paths.ts'
 import {
@@ -60,6 +61,8 @@ export interface ProgressHookDeps {
   beforeWake?: () => Promise<void>
   /** Runs after the loop's last checks, before taking the session's lock to mark the watch woken (for tests). */
   beforeLock?: () => Promise<void>
+  /** Desktop Presence probe override for tests (`ADR-0094`). */
+  probeDesktop?: DesktopPresenceProbe
 }
 
 type Input = AsyncIterable<string | Uint8Array> | string
@@ -246,6 +249,8 @@ export async function watchWhileWaiting(
           session: env[UNATTENDED_ENV] === '1',
           sessionId,
           now,
+          env,
+          ...(deps.probeDesktop ? { probeDesktop: deps.probeDesktop } : {}),
         })
       ).on
     } catch {

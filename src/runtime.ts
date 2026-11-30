@@ -55,18 +55,25 @@ import {
   aliasProblem,
   aliasRefs,
   type Config,
+  type DisabledConfig,
   type DisplayConfig,
   editConfigClaude,
+  editConfigDisabled,
   editConfigDisplay,
+  editConfigOrca,
   editConfigQuotaCheck,
+  familyArgsOf,
   type HandoffSettings,
   handoffSettings,
   loadConfig,
   removeConfigAlias,
   removeConfigPickCommand,
+  setFamilyArgs as writeFamilyArgs,
 } from './core/config.ts'
 import { type CreateResult, createAccount } from './core/create.ts'
 import { bindDesktopDeps, checkAppData, type DesktopDeps, desktopStatuses } from './core/desktop-app.ts'
+import type { DesktopPresenceProbe } from './core/desktop-presence.ts'
+import { disabledLaunchError, isAccountDisabled, isFamilyDisabled } from './core/disabled.ts'
 import { applyFixes, type DoctorReport, runDoctor } from './core/doctor.ts'
 import { hostSettingsFile } from './core/edit-settings.ts'
 import type { TraceFetcher } from './core/egress.ts'
@@ -144,7 +151,32 @@ import {
   networkOverview,
   networkSettingsLine,
 } from './core/network.ts'
-import { type Paths, resolvePaths } from './core/paths.ts'
+import { type OrcaAgentListRunner, orcaAgents } from './core/orca-chat.ts'
+import {
+  countNonMainBindings,
+  ensureOrcaChatBinding,
+  importLegacyOrcaBindings,
+  lookupOrcaChatBinding,
+  orcaChatSessionId,
+  snapshotPreExistingChats,
+  writeOrcaSetupMeta,
+} from './core/orca-chat-bindings.ts'
+import {
+  applyOrcaSetup,
+  applyOrcaTeardown,
+  checkOrcaShimStatus,
+  formatTaggedChatTitle,
+  inspectOrcaAntigravity,
+  type LoginPathProbe,
+  type OrcaAntigravityState,
+  type OrcaCommandRunner,
+  type OrcaSetupPlan,
+  type OrcaShimStatus,
+  planOrcaSetup,
+  planOrcaTeardown,
+  tagOrcaChat,
+} from './core/orca-shim.ts'
+import { type Paths, resolvePaths, tildify } from './core/paths.ts'
 import { choosePick, type PickChoice, suggestPickName } from './core/pick-commands.ts'
 import {
   PROGRESS_FAMILIES,
@@ -357,6 +389,10 @@ export interface FamilyInfo {
   layout?: { main: string; account?: string }
   /** Hidden from the lists (spec §3.25); set by `sideby list` only, absent when shown. */
   hidden?: true
+  /** WHY: operational pause state (ADR-0095); present when the whole Family is disabled. */
+  disabled?: true
+  /** Default Host arguments passed for every account of this Family (`families.<id>.args`, ADR-0097). */
+  defaultArgs?: string[]
 }
 
 /** One Shared Item as `sideby families` reports it (spec §3.16). */
@@ -410,6 +446,8 @@ export interface AccountStatus extends Account {
   pinned?: true
   /** Hidden from the lists (spec §3.25); set by `sideby list` only, absent when shown. */
   hidden?: true
+  /** WHY: operational pause state (ADR-0095); present when this Account or its Family is disabled. */
+  disabled?: true
   /** Plugin errors met while reading this Account (for example an unreadable settings file). */
   problems?: string[]
   /**
@@ -451,6 +489,19 @@ export interface Runtime {
   familyInfo(): Promise<FamilyInfo[]>
   /** Every loaded Family with its layout, sign-in, quota support and Shared Items (config extras included). */
   familyDetails(): Promise<FamilyDetail[]>
+  /** Sets or clears default Host arguments for a Family (`families.<id>.args`, ADR-0097). */
+  setFamilyArgs(
+    familyId: string,
+    args: readonly string[],
+    opts?: { dryRun?: boolean },
+  ): Promise<{
+    family: string
+    title: string
+    before: string[]
+    after: string[]
+    changed: boolean
+    file: string
+  }>
   accounts(): Promise<Account[]>
   resolve(ref: string): Promise<Account>
   status(account: Account): Promise<AccountStatus>
@@ -544,7 +595,7 @@ export interface Runtime {
     ref: string,
     userArgs: readonly string[],
     command: 'run' | 'login',
-    opts?: { aiTask?: boolean; ignoreNetwork?: boolean; unattended?: boolean },
+    opts?: { aiTask?: boolean; ignoreNetwork?: boolean; unattended?: boolean; replaceIfRemoved?: boolean },
   ): Promise<PreparedLaunch>
   /** Network Guard's state (spec §3.35): the cached result per address, or with `check` one request per address. */
   networkStatus(opts?: { check?: boolean }): Promise<NetworkOverview>
@@ -596,8 +647,12 @@ export interface Runtime {
     familyId: string,
     userArgs: readonly string[],
   ): Promise<{ orcaSessionId: string; account: Account } | null>
-  /** Records the Account serving an Orca structured `agy acp` Chat for future wakes (ADR-0091). */
-  recordOrcaChatAccount(account: Account, userArgs: readonly string[]): Promise<void>
+  /** Records the Account serving an Orca structured `agy acp` Chat for future wakes (ADR-0091, ADR-0096). */
+  recordOrcaChatAccount(
+    account: Account,
+    userArgs: readonly string[],
+    opts?: { replaceIfRemoved?: boolean },
+  ): Promise<void>
   /**
    * The Account's Quota. For an Account of a Same Login (spec §3.21) it is the group's freshest reading, with `from`
    * naming the Account it was read from when that is another one.
@@ -648,6 +703,15 @@ export interface Runtime {
   displayOrder(): DisplayConfig
   /** Replaces the config `display`; undefined or empty removes it. Returns what the file now holds. */
   setDisplayOrder(display: DisplayConfig | undefined): Promise<DisplayConfig>
+  /** WHY: config `disabled` state (ADR-0095), or an empty object. */
+  disabled(): DisabledConfig
+  /** WHY: replaces config `disabled` (or applies an atomic mutator with concurrent retry, F09) and drops the key when empty. */
+  setDisabled(
+    disabled:
+      | DisabledConfig
+      | undefined
+      | ((current: DisabledConfig | undefined) => DisabledConfig | undefined),
+  ): Promise<DisabledConfig>
   /** The other Accounts signed in as the same login as this one (spec §3.21), in discovery order; empty when none. */
   sameLogin(account: Account): Promise<string[]>
   /** The Account's Expired Login (ADR-0071), or undefined when it has none or its Family cannot tell. */
@@ -779,7 +843,107 @@ export interface Runtime {
   ): Promise<T>
   /** Takes back exactly this Pick Record, when the start it was written for did not happen after all. */
   cancelPick(rec: PickRecord): Promise<void>
+  /** WHY: Orca Antigravity Chat routing status, options, setup/teardown, target, tag & batch lookup (ADR-0096). */
+  orcaStatus(): Promise<OrcaStatusReport>
+  orcaSetupPlan(): Promise<OrcaSetupPlan>
+  orcaSetupApply(): Promise<{
+    shimPath: string
+    profileFile: string
+    shell: Shell
+    shimWritten: boolean
+    profileResult: import('./core/orca-shim.ts').OrcaProfileSetupResult
+    importedLegacy: number
+    snapshottedChats: number
+  }>
+  orcaTeardownPlan(): Promise<{
+    shimPath: string
+    profileFile: string
+    profileShell: Shell
+    shimExists: boolean
+    profileAdded: boolean
+    profileModified: boolean
+    nonMainBoundCount: number
+    changed: boolean
+  }>
+  orcaTeardownApply(): Promise<{
+    shimRemoved: boolean
+    profileResult: import('./core/orca-shim.ts').OrcaProfileSetupResult
+    shimPath: string
+    profileFile: string
+    nonMainBoundCount: number
+  }>
+  orcaTargetPlan(value: string): Promise<{
+    current: string
+    target: string
+    changed: boolean
+    resolvedRef?: string
+    label?: string
+  }>
+  orcaTargetApply(value: string): Promise<{
+    previous: string
+    target: string
+    changed: boolean
+    resolvedRef?: string
+    label?: string
+  }>
+  orcaTagPlan(chatRef: string): Promise<{
+    sessionId: string
+    accountRef: string
+    accountLabel: string
+    currentTitle: string
+    nextTitle: string
+    changed: boolean
+  }>
+  orcaTagApply(chatRef: string): Promise<{
+    sessionId: string
+    accountRef: string
+    accountLabel: string
+    title: string
+    changed: boolean
+  }>
+  orcaResolveChats(ids: readonly string[]): Promise<{
+    bindings: Array<{
+      found: boolean
+      state: 'bound' | 'pre-existing' | 'unbound' | 'bound-disabled' | 'bound-missing' | 'unreadable'
+      account?: string
+      accountLabel?: string
+      disabled?: boolean
+      missingReason?: 'removed' | 'recreated'
+      canTag: boolean
+    }>
+    target: OrcaTargetSummary
+    options: OrcaTargetOption[]
+    shimActive: boolean
+    orcaManagedConflict: boolean | null
+    chatAgySignedOut: boolean | null
+    agyAccountCount: number
+  }>
   readContext(): ReadContext
+}
+
+export interface OrcaTargetOption {
+  value: string
+  label: string
+  ref?: string
+  disabled?: boolean
+  quotaSummary?: string
+}
+
+export interface OrcaTargetSummary {
+  mode: 'auto' | 'pinned'
+  value: string
+  account?: string
+  resolvedAccount?: string
+  resolvedLabel?: string
+}
+
+export interface OrcaStatusReport {
+  shim: OrcaShimStatus
+  orca: OrcaAntigravityState
+  target: OrcaTargetSummary
+  options: OrcaTargetOption[]
+  agyAccountCount: number
+  nonMainBoundCount: number
 }
 
 export class UnknownFamilyError extends UserError {}
@@ -864,6 +1028,15 @@ export async function createRuntime(
      */
     picks?: { liveSessions?: () => Promise<ReadonlyMap<string, number>> }
     remove?: { trash?: Trash }
+    /** WHY: internal ADR-0094 Desktop Presence probe override for tests; not part of public contract. */
+    desktopPresence?: DesktopPresenceProbe
+    /** WHY: internal ADR-0096 Orca shim/CLI overrides for tests; not part of public contract. */
+    orcaShim?: {
+      probeLoginPath?: LoginPathProbe
+      runCommand?: OrcaCommandRunner
+      findOrcaBin?: (env: Env) => Promise<string | null>
+      orcaAgents?: OrcaAgentListRunner
+    }
   } = {},
 ): Promise<Runtime> {
   const env = opts.env ?? process.env
@@ -1287,6 +1460,8 @@ export async function createRuntime(
     hint: QuotaAskHint = askHint(account),
   ): Promise<QuotaResult> => {
     if (account.kind === 'api') return { status: 'unavailable', reason: 'api-account' }
+    if (isAccountDisabled(account, config.disabled))
+      return { status: 'unavailable', reason: 'not-enabled', detail: `${account.ref} is disabled` }
     const f = familyOf(account.family)
     if (!f.readQuota && !f.fetchQuota) return { status: 'unavailable', reason: 'no-source' }
     await memos.ready()
@@ -1386,8 +1561,10 @@ export async function createRuntime(
         env,
         now: now(),
         readOnly: true,
+        ...(opts.desktopPresence ? { probeDesktop: opts.desktopPresence } : {}),
       }).catch(() => null)
-      if (st?.on)
+      // WHY: ADR-0094 keep protecting Limit Resets under any active Policy (`st.on`) as well as active `whenAway`.
+      if (st && (st.on || !st.effective.askNormally))
         return {
           why: `Unattended Mode is on, and using a limit reset cannot be undone, so it waits for the user: they can run \`sideby quota reset ${account.ref}\` themselves or use the Panel`,
           code: 'unattended',
@@ -1594,6 +1771,7 @@ export async function createRuntime(
       title: config.accountTitle === true,
       account,
       family: familyOf(account.family),
+      familyArgs: familyArgsOf(config, account.family),
       accountArgs: config.accounts?.[account.ref]?.args ?? [],
       // An alias's arguments come before the user's; the Family sees both as the user's choice (ADR-0005).
       userArgs: command === 'run' ? [...aliasArgs(aliasValue(ref)), ...userArgs] : userArgs,
@@ -1609,12 +1787,29 @@ export async function createRuntime(
       ? [...families.values()]
           .filter(
             (f) =>
-              f.selectVar &&
+              (f.selectVar || f.id === 'agy') &&
               f.resumedSession &&
               f.sessionWrittenAt &&
               list.some((a) => a.family === f.id && !a.isMain),
           )
-          .map((f) => ({ family: f.id, bin: f.bin, selectVar: f.selectVar! }))
+          .map((f) =>
+            f.id === 'agy'
+              ? {
+                  family: f.id,
+                  bin: f.bin,
+                  selectEnvVar: 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE',
+                  selectFlags: [
+                    '--app_data_dir',
+                    '-app_data_dir',
+                    '--app-data-dir',
+                    '--gemini_dir',
+                    '-gemini_dir',
+                    '--gemini-dir',
+                  ],
+                  extraPatterns: ['--conversation=', '-r='],
+                }
+              : { family: f.id, bin: f.bin, selectVar: f.selectVar! },
+          )
       : []
     return { list, aliases: { ...config.aliases, ...config.pickCommands }, routes }
   }
@@ -1650,6 +1845,122 @@ export async function createRuntime(
     }
   }
 
+  const orcaTargetView = async (): Promise<{
+    target: OrcaTargetSummary
+    options: OrcaTargetOption[]
+    agyAccounts: Account[]
+    labels: Map<string, string>
+  }> => {
+    const fresh = await loadConfig(paths.configFile).catch(() => null)
+    if (fresh) {
+      config.orca = fresh.orca
+      config.disabled = fresh.disabled
+      config.aliases = fresh.aliases
+      config.agy = fresh.agy
+    }
+    const all = await accounts()
+    const { accountLabels } = await import('./core/live-sessions.ts')
+    const labels = accountLabels(rt, all)
+    const agyAccounts = all.filter((a) => a.family === 'agy')
+    const agyDef = families.get('agy')
+    const group = config.agy?.pickGroup?.trim() || agyDef?.defaultQuotaGroup || 'Gemini Models'
+    const t = now()
+    const limits = takeoverLimits(handoffSettings(config).threshold)
+
+    const entries = await Promise.all(
+      agyAccounts.map(async (acc) => {
+        const disabled = isAccountDisabled(acc, config.disabled)
+        const login = disabled
+          ? ('unknown' as const)
+          : agyDef?.loginState
+            ? await agyDef.loginState(acc).catch(() => 'unknown' as const)
+            : ('unknown' as const)
+        const store = await readQuotaStore(quotaStoreFile(paths.stateDir, 'agy', acc.name))
+        const expiredAt = store?.loginExpiredAt ? Date.parse(store.loginExpiredAt) : Number.NaN
+        const workingAt = store?.quota?.observedAt ? Date.parse(store.quota.observedAt) : Number.NaN
+        const expired = Number.isFinite(expiredAt) && (!Number.isFinite(workingAt) || workingAt < expiredAt)
+        const quota: QuotaResult = store?.quota
+          ? { ...store.quota, fetched: true }
+          : { status: 'unavailable', reason: 'no-session' }
+        const label = labels.get(acc.ref) ?? acc.ref
+        let quotaSummary: string | undefined
+        if (store?.quota) {
+          const { matchesQuotaWindow, windowReset } = await import('./core/quota-levels.ts')
+          const open = store.quota.windows.filter(
+            (w) => matchesQuotaWindow(w, group) && !windowReset(w.resetsAt, t),
+          )
+          if (open.length) {
+            const maxUsed = Math.max(...open.map((w) => Math.min(100, Number(w.usedPercent) || 0)))
+            const left = Math.max(0, Math.round(100 - maxUsed))
+            quotaSummary = left === 0 ? 'full' : `${left}% left`
+          }
+        }
+        return { acc, label, disabled, login, expired, quota, quotaSummary }
+      }),
+    )
+
+    const eligible = entries.filter((e) => !e.disabled && e.login !== 'logged-out' && !e.expired)
+    let resolvedAccount: string | undefined
+    let resolvedLabel: string | undefined
+    if (eligible.length) {
+      const plan = planHandoff(
+        'agy',
+        eligible.map((e) => ({
+          ref: e.acc.ref,
+          name: e.acc.name,
+          isMain: e.acc.isMain,
+          kind: e.acc.kind,
+          login: e.login,
+          quota: e.quota,
+        })),
+        t,
+        { limits, lastResort: true, quotaGroup: group },
+      )
+      const picked = !plan.hasQuota ? (eligible.find((e) => e.acc.isMain) ?? eligible[0])!.acc.ref : plan.pick
+      if (picked) {
+        resolvedAccount = picked
+        resolvedLabel = labels.get(picked) ?? picked
+      }
+    }
+
+    const configured = config.orca?.target?.trim()
+    const isPinned = Boolean(configured && configured !== 'auto')
+    const target: OrcaTargetSummary = isPinned
+      ? {
+          mode: 'pinned',
+          value: configured!,
+          account: configured!,
+          resolvedAccount: configured!,
+          resolvedLabel: labels.get(configured!) ?? configured!,
+        }
+      : {
+          mode: 'auto',
+          value: 'auto',
+          ...(resolvedAccount ? { resolvedAccount, resolvedLabel } : {}),
+        }
+
+    const autoOptLabel = resolvedLabel ? `Auto → ${resolvedLabel}` : 'Auto'
+    const options: OrcaTargetOption[] = [
+      { value: 'auto', label: autoOptLabel },
+      ...entries.map((e) => ({
+        value: e.acc.ref,
+        label: e.label,
+        ref: e.acc.ref,
+        ...(e.disabled ? { disabled: true } : {}),
+        ...(e.quotaSummary ? { quotaSummary: e.quotaSummary } : {}),
+      })),
+    ]
+    return { target, options, agyAccounts, labels }
+  }
+
+  const orcaInspectDeps =
+    opts.orcaShim?.findOrcaBin || opts.orcaShim?.runCommand
+      ? {
+          ...(opts.orcaShim.findOrcaBin ? { findBin: opts.orcaShim.findOrcaBin } : {}),
+          ...(opts.orcaShim.runCommand ? { run: opts.orcaShim.runCommand } : {}),
+        }
+      : {}
+
   const rt: Runtime = {
     paths,
     config,
@@ -1681,6 +1992,8 @@ export async function createRuntime(
             ...(f.noHandoff ? { noHandoff: true as const } : {}),
             ...(rt.quotaGroup(f.id) ? { pickGroup: rt.quotaGroup(f.id) } : {}),
             ...(f.mainOnly ? { mainOnly: true as const } : {}),
+            ...(isFamilyDisabled(f.id, config.disabled) ? { disabled: true as const } : {}),
+            ...(familyArgsOf(config, f.id).length ? { defaultArgs: familyArgsOf(config, f.id) } : {}),
             layout: { main: f.layout.main, ...(f.layout.account ? { account: f.layout.account } : {}) },
           }
         }),
@@ -1712,6 +2025,22 @@ export async function createRuntime(
           })),
         }
       })
+    },
+    async setFamilyArgs(familyId, args, o = {}) {
+      const f = familyOf(familyId)
+      const r = await writeFamilyArgs(paths.configFile, f.id, args, o)
+      if (!o.dryRun) {
+        const fresh = await loadConfig(paths.configFile)
+        config.families = fresh.families
+      }
+      return {
+        family: f.id,
+        title: f.title,
+        before: r.before,
+        after: r.after,
+        changed: r.changed,
+        file: tildify(paths.configFile, paths.home),
+      }
     },
     accounts,
     async resolve(ref) {
@@ -1750,6 +2079,7 @@ export async function createRuntime(
         ...(model ? { model } : {}),
         ...(identity ? { identity } : {}),
         ...(peers.length ? { sameLogin: peers.map((p) => p.ref) } : {}),
+        ...(isAccountDisabled(account, config.disabled) ? { disabled: true as const } : {}),
         ...(problems.length ? { problems } : {}),
       }
     },
@@ -1761,6 +2091,11 @@ export async function createRuntime(
       const startArgs = startArgsOf(config, list)
       let fams: ReadonlyMap<string, FamilyDef> = families
       let scope: DoctorScope = { kind: 'all' }
+      const freshConfig = await loadConfig(paths.configFile).catch(() => null)
+      if (freshConfig) {
+        config.claude = freshConfig.claude
+        config.disabled = freshConfig.disabled
+      }
       if (o.target) {
         if (families.has(o.target)) {
           list = list.filter((a) => a.family === o.target)
@@ -1772,11 +2107,15 @@ export async function createRuntime(
           fams = new Map([[one.family, familyOf(one.family)]])
           scope = { kind: 'account', ref: one.ref }
         }
+      } else {
+        // ADR-0095: whole-setup doctor skips disabled accounts and families with no enabled accounts.
+        list = list.filter((a) => !isAccountDisabled(a, config.disabled))
+        fams = new Map([...families.entries()].filter(([id]) => list.some((a) => a.family === id)))
       }
-      // Shared Project Memory (spec §3.44): checked only while on, and only when the run includes Claude.
-      const freshMemory = await loadConfig(paths.configFile).catch(() => null)
-      if (freshMemory) config.claude = freshMemory.claude
-      const memoryOn = config.claude?.shareMemory === true && fams.has('claude')
+      // Shared Project Memory (spec §3.44): checked only while on, and only when the run includes active Claude.
+      const claudeEnabled =
+        fams.has('claude') && (!o.target ? !isFamilyDisabled('claude', config.disabled) : true)
+      const memoryOn = config.claude?.shareMemory === true && claudeEnabled
       const mctx = memoryOn ? await memoryCtx() : null
       const input = {
         home: paths.home,
@@ -1798,9 +2137,9 @@ export async function createRuntime(
         loginProblem: (a: Account) => loginProblemFor(a),
       }
       // Auto Handoff warnings (spec §3.17) join the general Findings; they never fail Doctor.
-      const all = await accounts()
+      const all = o.target ? await accounts() : list
       const withHandoff = async (r: DoctorReport): Promise<DoctorReport> => {
-        const claude = fams.get('claude')
+        const claude = claudeEnabled ? fams.get('claude') : undefined
         const extra = await handoffFindings({
           settings: handoffSettings(config),
           families: [...fams.keys()],
@@ -1819,6 +2158,89 @@ export async function createRuntime(
               all.filter((a) => a.family === 'claude'),
             ).catch(() => [])),
           )
+        // WHY: warn in Doctor when Orca's agy shim is shadowed, Orca native accounts conflict, or main is signed out (ADR-0096).
+        const agyAll = all.filter((a) => a.family === 'agy')
+        if (fams.has('agy')) {
+          const shim = await checkOrcaShimStatus({
+            home: paths.home,
+            env,
+            ...(opts.orcaShim?.probeLoginPath ? { probeLoginPath: opts.orcaShim.probeLoginPath } : {}),
+          }).catch(() => null)
+          if (agyAll.length > 1 || shim?.installed) {
+            if (shim?.profileModified) {
+              extra.push({
+                level: 'warn',
+                account: 'agy',
+                item: 'orca',
+                code: 'orca.profile-modified',
+                message: `Orca Chat profile block in ${shim.profileFile} has custom edits`,
+                hint: 'Inspect your login profile manually so sideby does not overwrite your edits',
+                source: 'core',
+                fixable: false,
+              })
+            }
+            if (shim?.shadowed) {
+              extra.push({
+                level: 'warn',
+                account: 'agy',
+                item: 'orca',
+                code: 'orca.shim-shadowed',
+                message: `Orca Chat agy shim (${shim.shimPath}) is shadowed by ${shim.shadowedBy ?? 'another agy'} on login-shell PATH`,
+                hint: 'Move the sideby orca-shim block after other PATH lines in your login shell profile',
+                source: 'core',
+                fixable: false,
+              })
+            } else if (shim?.installed && shim.profileLoaded && shim.probeStatus === 'missing-from-path') {
+              extra.push({
+                level: 'warn',
+                account: 'agy',
+                item: 'orca',
+                code: 'orca.shim-missing-from-path',
+                message: `Orca Chat agy shim directory (${shim.shimDir}) was not found on ${shim.profileShell} login PATH`,
+                hint: 'Run `sideby orca setup --yes` or check `which -a agy` in a login shell',
+                source: 'core',
+                fixable: false,
+              })
+            } else if (shim?.installed && shim.profileLoaded && shim.probeStatus === 'probe-failed') {
+              extra.push({
+                level: 'warn',
+                account: 'agy',
+                item: 'orca',
+                code: 'orca.shim-probe-failed',
+                message: `Could not verify whether ${shim.profileShell} login PATH resolves to ${shim.shimPath} first`,
+                hint: 'Run `sideby orca status` or check `which -a agy` in your login shell',
+                source: 'core',
+                fixable: false,
+              })
+            }
+            const orcaState = await inspectOrcaAntigravity(env, orcaInspectDeps).catch(() => null)
+            if (orcaState?.orcaManagedConflict) {
+              extra.push({
+                level: 'warn',
+                account: 'agy',
+                item: 'orca',
+                code: 'orca.managed-conflict',
+                message: 'Orca native Antigravity accounts are configured alongside sideby agy accounts',
+                hint: 'Disconnect Orca managed Antigravity accounts in Orca or manage Chats with sideby only',
+                source: 'core',
+                fixable: false,
+              })
+            }
+            if (agyAll.length > 1 && orcaState?.chatAgySignedOut === true) {
+              extra.push({
+                level: 'warn',
+                account: 'agy',
+                item: 'orca',
+                code: 'orca.main-signed-out',
+                message:
+                  'Main Antigravity account appears signed out in Orca; Orca checks agy:main before opening new Chats',
+                hint: 'Run `sideby login agy:main` so Orca Antigravity Chat passes startup checks',
+                source: 'core',
+                fixable: false,
+              })
+            }
+          }
+        }
         return extra.length ? { ...r, general: [...r.general, ...extra] } : r
       }
       let report = await withHandoff(await runDoctor(input))
@@ -2055,7 +2477,8 @@ export async function createRuntime(
     async familyPick(family, po = {}) {
       const f = familyOf(family)
       // API Accounts are never picked, also not as the fallback (ADR-0035).
-      const subs = (await accounts()).filter((a) => a.family === f.id && a.kind !== 'api')
+      const allSubs = (await accounts()).filter((a) => a.family === f.id && a.kind !== 'api')
+      const subs = allSubs.filter((a) => !isAccountDisabled(a, config.disabled))
       if (f.noHandoff)
         throw new UserError(
           `${f.title} quota is per model group rather than per account, so sideby cannot rank its accounts; pick one yourself: ${
@@ -2063,6 +2486,10 @@ export async function createRuntime(
           }`,
           { code: 'no-quota-source' },
         )
+      if (allSubs.length && !subs.length)
+        throw new UserError(`${f.title} is disabled; run \`sideby enable ${f.id}\` to use it again`, {
+          code: 'disabled',
+        })
       if (!subs.length)
         throw new UserError(
           `no ${f.title} subscription accounts yet; create one with \`sideby new ${f.id} --next\``,
@@ -2163,6 +2590,8 @@ export async function createRuntime(
       const fresh = await loadConfig(paths.configFile).catch(() => null)
       if (fresh) {
         config.accounts = fresh.accounts
+        config.families = fresh.families
+        config.disabled = fresh.disabled
         config.unattended = fresh.unattended
         config.ask = fresh.ask
         config.advisor = fresh.advisor
@@ -2173,6 +2602,41 @@ export async function createRuntime(
       }
       const all = await accounts()
       const inputs = launchInputs(ref, all, userArgs, command)
+      if (command === 'run' && isAccountDisabled(inputs.account, config.disabled))
+        throw disabledLaunchError(inputs.account, config.disabled)
+      if (command === 'run') {
+        const mergedArgs = [...(inputs.familyArgs ?? []), ...inputs.accountArgs, ...inputs.userArgs]
+        const chatId = orcaChatSessionId(env, inputs.account.family, mergedArgs)
+        if (chatId) {
+          const lookup = await lookupOrcaChatBinding(paths.stateDir, chatId, inputs.account.family, {
+            accounts: all,
+            disabled: config.disabled,
+            checkGen: true,
+          })
+          if (lookup.state === 'unreadable') {
+            throw new UserError(
+              `cannot read Orca Chat binding (${lookup.reason}); run \`sideby orca status\``,
+              { code: 'unreadable' },
+            )
+          }
+          if (lookup.state === 'bound-disabled') {
+            throw disabledLaunchError(lookup.account, config.disabled)
+          }
+          if (lookup.state === 'bound-missing' && (lookup.reason === 'recreated' || !opts.replaceIfRemoved)) {
+            const why = lookup.reason === 'recreated' ? 'was removed and recreated' : 'no longer exists'
+            throw new UserError(
+              `this Orca Chat is bound to ${lookup.accountRef}, which ${why}; run \`sideby orca status\` before reopening it`,
+              { code: 'missing' },
+            )
+          }
+          if (lookup.state === 'bound' && lookup.account.ref !== inputs.account.ref) {
+            throw new UserError(
+              `Orca Chat ${chatId} is already bound to ${lookup.account.ref}, not ${inputs.account.ref}`,
+              { code: 'conflict' },
+            )
+          }
+        }
+      }
       const p = await prepareLaunch({
         ...inputs,
         // Claude Code's advisor (spec §3.41, ADR-0074): unlocked in Claude subscription sessions while config says so.
@@ -2201,6 +2665,41 @@ export async function createRuntime(
         const problem = agyLaunchDirProblem(p.account, p.args)
         if (problem) throw new UserError(problem, { code: 'launch-refused' })
       }
+      if (command === 'run') {
+        const postChatId = orcaChatSessionId(env, p.family.id, p.args)
+        if (postChatId) {
+          const postLookup = await lookupOrcaChatBinding(paths.stateDir, postChatId, p.family.id, {
+            accounts: all,
+            disabled: config.disabled,
+            checkGen: true,
+          })
+          if (postLookup.state === 'unreadable') {
+            throw new UserError(
+              `cannot read Orca Chat binding (${postLookup.reason}); run \`sideby orca status\``,
+              { code: 'unreadable' },
+            )
+          }
+          if (postLookup.state === 'bound-disabled') {
+            throw disabledLaunchError(postLookup.account, config.disabled)
+          }
+          if (
+            postLookup.state === 'bound-missing' &&
+            (postLookup.reason === 'recreated' || !opts.replaceIfRemoved)
+          ) {
+            const why = postLookup.reason === 'recreated' ? 'was removed and recreated' : 'no longer exists'
+            throw new UserError(
+              `this Orca Chat is bound to ${postLookup.accountRef}, which ${why}; run \`sideby orca status\` before reopening it`,
+              { code: 'missing' },
+            )
+          }
+          if (postLookup.state === 'bound' && postLookup.account.ref !== p.account.ref) {
+            throw new UserError(
+              `Orca Chat ${postChatId} is already bound to ${postLookup.account.ref}, not ${p.account.ref}`,
+              { code: 'conflict' },
+            )
+          }
+        }
+      }
       // WHY: terminal agy statusLine/title mod via session-scoped `--settings` (ADR-0088).
       if (command === 'run' && p.family.id === 'agy' && config.agyMod !== false) {
         const agyMod = await withAgyMod(p.args, {
@@ -2228,7 +2727,13 @@ export async function createRuntime(
       return p
     },
     async unattendedStatus() {
-      return unattendedStatus({ paths, families: [...families.keys()], env, now: now() })
+      return unattendedStatus({
+        paths,
+        families: [...families.keys()],
+        env,
+        now: now(),
+        ...(opts.desktopPresence ? { probeDesktop: opts.desktopPresence } : {}),
+      })
     },
     unattendedSetup(familyId) {
       familyOf(familyId)
@@ -2306,36 +2811,143 @@ export async function createRuntime(
           ...(p.notice ? { notice: p.notice } : {}),
         }
       }
-      // A select variable already set means an Account was chosen on purpose: run the Host as it is.
-      if (family.selectVar && env[family.selectVar]) return { launch: await guarded(host) }
+      const fresh = await loadConfig(paths.configFile).catch(() => null)
+      if (fresh) config.disabled = fresh.disabled
+      const list = await accounts()
+      const main = list.find((a) => a.family === family.id && a.isMain)
+      // A select variable already set means an Account was chosen on purpose: run the Host as it is unless disabled.
+      const checkExplicitOrcaBinding = async (selected: Account | undefined) => {
+        const acpArgs = [
+          ...familyArgsOf(config, family.id),
+          ...(selected ? (config.accounts?.[selected.ref]?.args ?? []) : []),
+          ...userArgs,
+        ]
+        const explicitAcpId = orcaChatSessionId(env, family.id, acpArgs)
+        if (!explicitAcpId) return
+        const lookup = await lookupOrcaChatBinding(paths.stateDir, explicitAcpId, family.id, {
+          accounts: list,
+          disabled: config.disabled,
+          checkGen: true,
+        })
+        if (lookup.state === 'unreadable') {
+          throw new UserError(
+            `cannot read Orca Chat binding (${lookup.reason}); run \`sideby orca status\``,
+            { code: 'unreadable' },
+          )
+        }
+        if (lookup.state === 'bound-disabled') {
+          throw disabledLaunchError(lookup.account, config.disabled)
+        }
+        if (lookup.state === 'bound-missing') {
+          const why = lookup.reason === 'recreated' ? 'was removed and recreated' : 'no longer exists'
+          throw new UserError(
+            `this Orca Chat is bound to ${lookup.accountRef}, which ${why}; run \`sideby orca status\` before reopening it`,
+            { code: 'missing' },
+          )
+        }
+        if (lookup.state === 'bound' && (!selected || selected.ref !== lookup.account.ref)) {
+          throw new UserError(`Orca Chat ${explicitAcpId} is already bound to ${lookup.account.ref}`, {
+            code: 'conflict',
+          })
+        }
+      }
+      const selectDir = family.selectVar ? env[family.selectVar] : undefined
+      if (selectDir) {
+        const selected = list.find((a) => a.dir === selectDir)
+        await checkExplicitOrcaBinding(selected)
+        if (selected && isAccountDisabled(selected, config.disabled))
+          throw disabledLaunchError(selected, config.disabled)
+        if (!selected && isFamilyDisabled(family.id, config.disabled))
+          throw disabledLaunchError({ family: family.id, ref: family.id }, config.disabled)
+        return { launch: await guarded(host) }
+      }
       // WHY: agy selects accounts via --app_data_dir / AGY_CLI_FORCE_FILE_TOKEN_STORAGE rather than selectVar (ADR-0091).
       if (family.id === 'agy') {
-        const { AGY_FORCE_FILE_TOKEN_VAR, findAgyDirFlag } = await import('./families/agy/layout.ts')
+        const { AGY_FORCE_FILE_TOKEN_VAR, findAgyDirTarget } = await import('./families/agy/layout.ts')
         const { AGY_SKIP_VALUE_FLAGS } = await import('./families/agy/mod.ts')
-        if (env[AGY_FORCE_FILE_TOKEN_VAR] || findAgyDirFlag(userArgs, AGY_SKIP_VALUE_FLAGS))
+        const dirTarget = findAgyDirTarget(userArgs, AGY_SKIP_VALUE_FLAGS, paths.home)
+        if (env[AGY_FORCE_FILE_TOKEN_VAR] || dirTarget) {
+          const selected = dirTarget
+            ? dirTarget.dir
+              ? list.find((a) => a.dir === dirTarget.dir)
+              : undefined
+            : main
+          await checkExplicitOrcaBinding(selected)
+          if (selected && isAccountDisabled(selected, config.disabled))
+            throw disabledLaunchError(selected, config.disabled)
+          if (!selected && isFamilyDisabled(family.id, config.disabled))
+            throw disabledLaunchError({ family: family.id, ref: family.id }, config.disabled)
           return { launch: await guarded(host) }
+        }
       }
-      const route = await findResumeRoute(family, await accounts(), userArgs)
+      const route = await findResumeRoute(family, list, userArgs)
+      const acpArgs = [
+        ...familyArgsOf(config, family.id),
+        ...(route.account ? (config.accounts?.[route.account.ref]?.args ?? []) : []),
+        ...userArgs,
+      ]
+      const acpChatId = orcaChatSessionId(env, family.id, acpArgs)
+      const acpLookup = acpChatId
+        ? await lookupOrcaChatBinding(paths.stateDir, acpChatId, family.id, {
+            accounts: list,
+            disabled: config.disabled,
+            checkGen: true,
+          })
+        : null
+      if (acpLookup?.state === 'unreadable') {
+        throw new UserError(
+          `cannot read Orca Chat binding (${acpLookup.reason}); run \`sideby orca status\``,
+          { code: 'unreadable' },
+        )
+      }
+      if (acpLookup?.state === 'bound-disabled') {
+        throw disabledLaunchError(acpLookup.account, config.disabled)
+      }
+      if (acpLookup?.state === 'bound-missing') {
+        const why = acpLookup.reason === 'recreated' ? 'was removed and recreated' : 'no longer exists'
+        throw new UserError(
+          `this Orca Chat is bound to ${acpLookup.accountRef}, which ${why}; run \`sideby orca status\` before reopening it`,
+          { code: 'missing' },
+        )
+      }
+      if (acpLookup?.state === 'bound' && route.account && route.account.ref !== acpLookup.account.ref) {
+        throw new UserError(
+          `Orca Chat ${acpChatId} is already bound to ${acpLookup.account.ref}, not ${route.account.ref}`,
+          { code: 'conflict' },
+        )
+      }
+      const resolvedAccount = route.account ?? (acpLookup?.state === 'bound' ? acpLookup.account : undefined)
+      const target = resolvedAccount ?? main
+      if (target && isAccountDisabled(target, config.disabled))
+        throw disabledLaunchError(target, config.disabled)
+      if (!target && isFamilyDisabled(family.id, config.disabled))
+        throw disabledLaunchError({ family: family.id, ref: family.id }, config.disabled)
       const id = route.sessionId ? { sessionId: route.sessionId } : {}
       // In the Main Account with Auto Handoff on, start it as `sideby run` would (ADR-0059).
-      const asRun = route.account?.isMain && handoffSettings(config).auto
-      if (route.neverSaved && route.account && family.withoutResume) {
+      const asRun = resolvedAccount?.isMain && handoffSettings(config).auto
+      if (route.neverSaved && resolvedAccount && family.withoutResume) {
         const args = family.withoutResume(userArgs)
         if (asRun)
-          return { launch: { ...host, args }, ...id, account: route.account, newSession: true, run: { args } }
-        const launch = route.account.isMain
+          return {
+            launch: { ...host, args },
+            ...id,
+            account: resolvedAccount,
+            newSession: true,
+            run: { args },
+          }
+        const launch = resolvedAccount.isMain
           ? await guarded({ ...host, args })
-          : await rt.prepareLaunch(route.account.ref, args, 'run', ro)
-        return { launch, ...id, account: route.account, newSession: true }
+          : await rt.prepareLaunch(resolvedAccount.ref, args, 'run', ro)
+        return { launch, ...id, account: resolvedAccount, newSession: true }
       }
       if (asRun && !route.neverSaved)
-        return { launch: host, ...id, account: route.account!, run: { args: [...userArgs] } }
-      if (!route.account || route.account.isMain || route.neverSaved)
+        return { launch: host, ...id, account: resolvedAccount!, run: { args: [...userArgs] } }
+      if (!resolvedAccount || resolvedAccount.isMain || route.neverSaved)
         return { launch: await guarded(host), ...id }
       return {
-        launch: await rt.prepareLaunch(route.account.ref, userArgs, 'run', ro),
+        launch: await rt.prepareLaunch(resolvedAccount.ref, userArgs, 'run', ro),
         ...id,
-        account: route.account,
+        account: resolvedAccount,
       }
     },
     async resumeTarget(familyId, userArgs) {
@@ -2360,19 +2972,47 @@ export async function createRuntime(
       return f.defaultQuotaGroup
     },
     async orcaChatAccount(familyId, userArgs) {
-      const { orcaChatSessionId, readOrcaChatBinding } = await import('./core/orca-chat-bindings.ts')
-      const id = orcaChatSessionId(env, familyId, userArgs)
+      const id = orcaChatSessionId(env, familyId, [...familyArgsOf(config, familyId), ...userArgs])
       if (!id) return null
-      const ref = await readOrcaChatBinding(paths.stateDir, id, familyId)
-      if (!ref) return null
-      const account = (await accounts()).find((a) => a.family === familyId && a.ref === ref)
-      return account ? { orcaSessionId: id, account } : null
+      const all = await accounts()
+      const lookup = await lookupOrcaChatBinding(paths.stateDir, id, familyId, {
+        accounts: all,
+        disabled: config.disabled,
+        checkGen: true,
+      })
+      if (lookup.state === 'unreadable') {
+        throw new UserError(`cannot read Orca Chat binding (${lookup.reason}); run \`sideby orca status\``, {
+          code: 'unreadable',
+        })
+      }
+      if (lookup.state === 'bound-disabled') {
+        throw disabledLaunchError(lookup.account, config.disabled)
+      }
+      if (lookup.state === 'bound-missing') {
+        if (lookup.reason === 'recreated') {
+          throw new UserError(
+            `this Orca Chat is bound to ${lookup.accountRef}, which was removed and recreated; run \`sideby orca status\` before reopening it`,
+            { code: 'missing' },
+          )
+        }
+        return null
+      }
+      return lookup.state === 'bound' ? { orcaSessionId: id, account: lookup.account } : null
     },
-    async recordOrcaChatAccount(account, userArgs) {
-      const { orcaChatSessionId, writeOrcaChatBinding } = await import('./core/orca-chat-bindings.ts')
+    async recordOrcaChatAccount(account, userArgs, recOpts = {}) {
       const id = orcaChatSessionId(env, account.family, userArgs)
       if (!id) return
-      await writeOrcaChatBinding(paths.stateDir, id, account.ref, account.family, now())
+      const res = await ensureOrcaChatBinding({
+        stateDir: paths.stateDir,
+        orcaSessionId: id,
+        account,
+        accounts: await accounts(),
+        disabled: config.disabled,
+        now: now(),
+        origin: 'shim',
+        replaceIfRemoved: recOpts.replaceIfRemoved,
+      })
+      if (!res.ok) throw new UserError(res.reason, { code: res.code })
     },
     async quota(account, o = {}) {
       const peers = await peersOf(account)
@@ -2381,7 +3021,10 @@ export async function createRuntime(
     },
     async refreshQuota(only) {
       const list = (only ?? (await accounts())).filter(
-        (a) => a.kind === 'subscription' && families.get(a.family)?.fetchQuota,
+        (a) =>
+          a.kind === 'subscription' &&
+          families.get(a.family)?.fetchQuota &&
+          !isAccountDisabled(a, config.disabled),
       )
       // A Same Login among them is asked once (spec §3.26); an Account named alone is asked itself.
       const groups = await groupsOf(list)
@@ -2709,6 +3352,12 @@ export async function createRuntime(
       config.display = r.after
       return r.after ?? {}
     },
+    disabled: () => config.disabled ?? {},
+    async setDisabled(disabled) {
+      const r = await editConfigDisabled(paths.configFile, disabled)
+      config.disabled = r.after
+      return r.after ?? {}
+    },
     async sameLogin(account) {
       return (await peersOf(account)).map((a) => a.ref)
     },
@@ -2718,7 +3367,10 @@ export async function createRuntime(
       const ctx = readContext()
       await writeLoginMark(loginMarkFile(ctx.stateDir, account.family, account.name), ctx.now).catch(() => {})
       const checked =
-        account.kind !== 'api' && Boolean(f.fetchQuota) && quotaCheckOff(f.id, config, env) === null
+        account.kind !== 'api' &&
+        !isAccountDisabled(account, config.disabled) &&
+        Boolean(f.fetchQuota) &&
+        quotaCheckOff(f.id, config, env) === null
       if (checked) await ownQuota(account, 'force').catch(() => undefined)
       const loginProblem = await loginProblemFor(account)
       return { ...(loginProblem ? { loginProblem } : {}), checked }
@@ -2907,7 +3559,8 @@ export async function createRuntime(
     },
     async handoff(familyId, o = {}) {
       const f = familyOf(familyId)
-      const list = (await accounts()).filter((a) => a.family === f.id)
+      const allFamily = (await accounts()).filter((a) => a.family === f.id)
+      const list = allFamily.filter((a) => !isAccountDisabled(a, config.disabled))
       if (f.noHandoff)
         throw new UserError(
           `${f.title} quota is per model group rather than per account, so sideby cannot rank its accounts; pick one yourself: ${
@@ -2922,6 +3575,13 @@ export async function createRuntime(
           }`,
           { code: 'no-quota-source' },
         )
+      if (
+        (allFamily.length > 0 && list.length === 0) ||
+        (isFamilyDisabled(f.id, config.disabled) && !o.includeApi && !list.some((a) => a.kind !== 'api'))
+      )
+        throw new UserError(`${f.title} is disabled; run \`sideby enable ${f.id}\` to use it again`, {
+          code: 'disabled',
+        })
       if (list.length === 0)
         throw new UserError(`no ${f.title} accounts yet; create one with \`sideby new ${f.id} <name>\``, {
           code: 'no-accounts',
@@ -3003,8 +3663,328 @@ export async function createRuntime(
       const { dropPickRecord } = await import('./core/pick-records.ts')
       await dropPickRecord(paths.stateDir, rec).catch(() => {})
     },
+    async orcaStatus() {
+      const [shim, orca, tv, nonMainBoundCount] = await Promise.all([
+        checkOrcaShimStatus({
+          home: paths.home,
+          env,
+          ...(opts.orcaShim?.probeLoginPath ? { probeLoginPath: opts.orcaShim.probeLoginPath } : {}),
+        }),
+        inspectOrcaAntigravity(env, orcaInspectDeps),
+        orcaTargetView(),
+        countNonMainBindings(paths.stateDir),
+      ])
+      return {
+        shim,
+        orca,
+        target: tv.target,
+        options: tv.options,
+        agyAccountCount: tv.agyAccounts.length,
+        nonMainBoundCount,
+      }
+    },
+    async orcaSetupPlan() {
+      return planOrcaSetup({
+        home: paths.home,
+        env,
+        ...(opts.orcaShim?.probeLoginPath ? { probeLoginPath: opts.orcaShim.probeLoginPath } : {}),
+      })
+    },
+    async orcaSetupApply() {
+      const applied = await applyOrcaSetup({ home: paths.home, env })
+      const all = await accounts()
+      const agyAll = all.filter((a) => a.family === 'agy')
+      const legacy = await importLegacyOrcaBindings(paths.stateDir, agyAll, now(), {
+        setupAt: now().toISOString(),
+      })
+      const orca = await inspectOrcaAntigravity(env, orcaInspectDeps)
+      let snapshottedChats = 0
+      const mainAcc = agyAll.find((a) => a.isMain)
+      const [agentsMap, liveRes] = await Promise.all([
+        orcaAgents(env, opts.orcaShim?.orcaAgents ? { run: opts.orcaShim.orcaAgents } : {}).catch(() => null),
+        import('./core/live-sessions.ts')
+          .then((m) => m.listLiveSessions(rt, { only: 'agy', deadlineMs: 2_500 }))
+          .catch(() => null),
+      ])
+      const liveByOrca = new Map<string, Account>()
+      for (const s of liveRes?.sessions ?? []) {
+        if (!s.orcaSessionId) continue
+        const acc = agyAll.find((a) => a.ref === s.account)
+        if (acc) liveByOrca.set(s.orcaSessionId, acc)
+      }
+      const snapshotEntries: { id: string; account: Account; origin: 'live' | 'pre-existing' }[] = []
+      for (const [id, acc] of liveByOrca) snapshotEntries.push({ id, account: acc, origin: 'live' })
+      if (agentsMap && mainAcc && !orca.orcaManagedConflict) {
+        for (const [id, entry] of agentsMap) {
+          if (
+            entry.kind === 'chat' &&
+            (!entry.agent || entry.agent === 'antigravity') &&
+            !liveByOrca.has(id)
+          ) {
+            snapshotEntries.push({ id, account: mainAcc, origin: 'pre-existing' })
+          }
+        }
+      }
+      if (snapshotEntries.length) {
+        snapshottedChats = await snapshotPreExistingChats(paths.stateDir, snapshotEntries, now())
+      }
+      await writeOrcaSetupMeta(paths.stateDir, {
+        setupAt: now().toISOString(),
+        snapshotComplete: Boolean(agentsMap && !orca.orcaManagedConflict),
+      })
+      return {
+        shimPath: applied.shimPath,
+        profileFile: applied.profileFile,
+        shell: applied.shell,
+        shimWritten: applied.shimWritten,
+        profileResult: applied.profileResult,
+        importedLegacy: legacy.imported,
+        snapshottedChats,
+      }
+    },
+    async orcaTeardownPlan() {
+      return planOrcaTeardown({
+        home: paths.home,
+        env,
+        nonMainBoundCount: await countNonMainBindings(paths.stateDir),
+        ...(opts.orcaShim?.probeLoginPath ? { probeLoginPath: opts.orcaShim.probeLoginPath } : {}),
+      })
+    },
+    async orcaTeardownApply() {
+      const nonMainBoundCount = await countNonMainBindings(paths.stateDir)
+      const applied = await applyOrcaTeardown({ home: paths.home, env })
+      return { ...applied, nonMainBoundCount }
+    },
+    async orcaTargetPlan(value) {
+      const tv = await orcaTargetView()
+      const current = tv.target.value
+      const trimmed = value.trim()
+      if (!trimmed)
+        throw new UserError('target must be `auto` or an agy account (`agy:002`, alias)', {
+          code: 'bad-value',
+        })
+      if (trimmed.toLowerCase() === 'auto') {
+        return { current, target: 'auto', changed: current !== 'auto', resolvedRef: 'auto', label: 'Auto' }
+      }
+      const acc = await rt.resolve(trimmed)
+      if (acc.family !== 'agy') {
+        throw new UserError(
+          `${acc.ref} is a ${acc.family} account; Orca Chat target only takes an agy account or \`auto\``,
+          {
+            code: 'bad-value',
+          },
+        )
+      }
+      const label = tv.labels.get(acc.ref) ?? acc.ref
+      return { current, target: acc.ref, changed: current !== acc.ref, resolvedRef: acc.ref, label }
+    },
+    async orcaTargetApply(value) {
+      const plan = await rt.orcaTargetPlan(value)
+      const r = await editConfigOrca(paths.configFile, (cur) => ({
+        ...cur,
+        ...(plan.target === 'auto' ? { target: 'auto' } : { target: plan.target }),
+      }))
+      config.orca = r.after
+      return {
+        previous: plan.current,
+        target: plan.target,
+        changed: r.changed,
+        ...(plan.resolvedRef ? { resolvedRef: plan.resolvedRef } : {}),
+        ...(plan.label ? { label: plan.label } : {}),
+      }
+    },
+    async orcaTagPlan(chatRef) {
+      const needle = chatRef.trim()
+      if (!needle)
+        throw new UserError('give an Orca Chat id or short id (from `sideby sessions`)', {
+          code: 'bad-value',
+        })
+      const all = await accounts()
+      const agyAll = all.filter((a) => a.family === 'agy')
+      const { accountLabels } = await import('./core/live-sessions.ts')
+      const labels = accountLabels(rt, all)
+      const [agentsMap, liveRes] = await Promise.all([
+        orcaAgents(env, opts.orcaShim?.orcaAgents ? { run: opts.orcaShim.orcaAgents } : {}),
+        import('./core/live-sessions.ts')
+          .then((m) => m.listLiveSessions(rt, { only: 'agy', deadlineMs: 2_500 }))
+          .catch(() => null),
+      ])
+      const candidates = new Map<string, { title?: string; liveAccount?: Account }>()
+      if (agentsMap) {
+        for (const [id, entry] of agentsMap) {
+          if (entry.kind === 'chat' && (!entry.agent || entry.agent === 'antigravity')) {
+            candidates.set(id, { ...(entry.title ? { title: entry.title } : {}) })
+          }
+        }
+      }
+      for (const s of liveRes?.sessions ?? []) {
+        if (!s.orcaSessionId) continue
+        const acc = agyAll.find((a) => a.ref === s.account)
+        const prev = candidates.get(s.orcaSessionId)
+        candidates.set(s.orcaSessionId, {
+          ...(prev?.title || s.title ? { title: prev?.title || s.title } : {}),
+          ...(acc ? { liveAccount: acc } : {}),
+        })
+      }
+      const bareNeedle = needle.startsWith('orca_session_id:')
+        ? needle.slice('orca_session_id:'.length)
+        : needle
+      const matches = [...candidates.entries()].filter(
+        ([id]) => id === bareNeedle || id.startsWith(bareNeedle),
+      )
+      let sessionId: string
+      if (matches.length === 1) sessionId = matches[0]![0]
+      else if (matches.length > 1) {
+        throw new UserError(`multiple Orca Chats match "${needle}"; pass more characters of the id`, {
+          code: 'ambiguous',
+        })
+      } else if (/^[A-Za-z0-9._-]{8,128}$/.test(bareNeedle) && agentsMap === null) {
+        sessionId = bareNeedle
+      } else {
+        throw new UserError(`no Orca Antigravity Chat found matching "${needle}"`, { code: 'not-found' })
+      }
+      const meta = candidates.get(sessionId)
+      const freshCfg = await loadConfig(paths.configFile).catch(() => null)
+      if (freshCfg) config.disabled = freshCfg.disabled
+      const lookup = await lookupOrcaChatBinding(paths.stateDir, sessionId, 'agy', {
+        accounts: agyAll,
+        disabled: config.disabled,
+      })
+      if (lookup.state === 'bound-disabled') {
+        throw new UserError(
+          `this Orca Chat is bound to disabled account ${lookup.accountRef}; run \`sideby enable ${lookup.accountRef}\` first`,
+          { code: 'disabled' },
+        )
+      }
+      const account = lookup.state === 'bound' && !lookup.preExisting ? lookup.account : meta?.liveAccount
+      if (!account) {
+        throw new UserError(
+          'this Orca Chat has an unconfirmed account, so sideby will not tag its tab title',
+          { code: 'unconfirmed' },
+        )
+      }
+      const accountLabel = labels.get(account.ref) ?? account.ref
+      const currentTitle = meta?.title ?? ''
+      const fmt = formatTaggedChatTitle(currentTitle, accountLabel)
+      if (!fmt.ok) throw new UserError(fmt.reason, { code: 'untaggable' })
+      return {
+        sessionId,
+        accountRef: account.ref,
+        accountLabel,
+        currentTitle,
+        nextTitle: fmt.title,
+        changed: fmt.changed,
+      }
+    },
+    async orcaTagApply(chatRef) {
+      const plan = await rt.orcaTagPlan(chatRef)
+      if (!plan.changed) {
+        return {
+          sessionId: plan.sessionId,
+          accountRef: plan.accountRef,
+          accountLabel: plan.accountLabel,
+          title: plan.nextTitle,
+          changed: false,
+        }
+      }
+      const res = await tagOrcaChat(env, plan.sessionId, plan.nextTitle, orcaInspectDeps)
+      if (!res.ok) throw new UserError(res.error, { code: 'rename-failed' })
+      return {
+        sessionId: plan.sessionId,
+        accountRef: plan.accountRef,
+        accountLabel: plan.accountLabel,
+        title: res.title,
+        changed: true,
+      }
+    },
+    async orcaResolveChats(ids) {
+      if (ids.length > 100) {
+        throw new UserError('too many chat ids in one batch (maximum 100)', { code: 'too-many-ids' })
+      }
+      const [shim, orca, tv, agentsMap] = await Promise.all([
+        checkOrcaShimStatus({
+          home: paths.home,
+          env,
+          ...(opts.orcaShim?.probeLoginPath ? { probeLoginPath: opts.orcaShim.probeLoginPath } : {}),
+        }),
+        inspectOrcaAntigravity(env, orcaInspectDeps),
+        orcaTargetView(),
+        orcaAgents(env, opts.orcaShim?.orcaAgents ? { run: opts.orcaShim.orcaAgents } : {}).catch(() => null),
+      ])
+      const bindings = await Promise.all(
+        ids.map(async (id) => {
+          const lookup = await lookupOrcaChatBinding(paths.stateDir, id, 'agy', {
+            accounts: tv.agyAccounts,
+            disabled: config.disabled,
+            checkGen: true,
+          })
+          if (lookup.state === 'bound') {
+            if (lookup.preExisting) {
+              return {
+                found: true,
+                state: 'pre-existing' as const,
+                canTag: false,
+              }
+            }
+            const label = tv.labels.get(lookup.account.ref) ?? lookup.account.ref
+            const title = agentsMap?.get(id)?.title ?? ''
+            const tagCheck = title ? formatTaggedChatTitle(title, label) : { ok: false as const }
+            return {
+              found: true,
+              state: 'bound' as const,
+              account: lookup.account.ref,
+              accountLabel: label,
+              canTag: tagCheck.ok && tagCheck.changed,
+            }
+          }
+          if (lookup.state === 'bound-disabled') {
+            return {
+              found: true,
+              state: 'bound-disabled' as const,
+              account: lookup.accountRef,
+              accountLabel: tv.labels.get(lookup.accountRef) ?? lookup.accountRef,
+              disabled: true,
+              canTag: false,
+            }
+          }
+          if (lookup.state === 'bound-missing') {
+            return {
+              found: true,
+              state: 'bound-missing' as const,
+              account: lookup.accountRef,
+              missingReason: lookup.reason,
+              canTag: false,
+            }
+          }
+          if (lookup.state === 'unreadable') {
+            return {
+              found: false,
+              state: 'unreadable' as const,
+              canTag: false,
+            }
+          }
+          return {
+            found: false,
+            state: 'unbound' as const,
+            canTag: false,
+          }
+        }),
+      )
+      return {
+        bindings,
+        target: tv.target,
+        options: tv.options,
+        shimActive: shim.active,
+        orcaManagedConflict: orca.orcaManagedConflict,
+        chatAgySignedOut: orca.chatAgySignedOut,
+        agyAccountCount: tv.agyAccounts.length,
+      }
+    },
     handoffSettings: () => handoffSettings(config),
     async handoffDecision(origin, used, opts = {}) {
+      // WHY: reload config.disabled on every handoff check so mid-chain disables never pick a paused account (ADR-0095 F10).
+      const freshDisabled = await loadConfig(paths.configFile).catch(() => null)
+      if (freshDisabled) config.disabled = freshDisabled.disabled
       // An Account left for a full window comes back early when a Limit Reset the user confirmed was spent for it
       // since, and the Quota read after that spend is kept (ADR-0072, amending ADR-0060); `selectNext` then takes
       // it only when that Quota shows it under the Takeover Limit.
@@ -3020,9 +4000,23 @@ export async function createRuntime(
           return hit ? { ...u, resetUsed: true } : u
         })
       const all = await accounts()
-      const [quotas, groups] = await Promise.all([quotasOf(all), groupsOf(all)])
+      if (opts.to !== undefined) {
+        let explicit: Account | undefined
+        try {
+          explicit = resolveRef(opts.to, all, aliasRefs(config.aliases))
+        } catch {
+          explicit = undefined
+        }
+        if (explicit && isAccountDisabled(explicit, config.disabled))
+          return {
+            kind: 'none',
+            reason: `${explicit.ref} is disabled; run \`sideby enable ${explicit.family}\` to use it again`,
+          }
+      }
+      const active = all.filter((a) => a.ref === origin.ref || !isAccountDisabled(a, config.disabled))
+      const [quotas, groups] = await Promise.all([quotasOf(active), groupsOf(active)])
       const candidates = await Promise.all(
-        all.map(async (a): Promise<SelectCandidate> => {
+        active.map(async (a): Promise<SelectCandidate> => {
           const f = familyOf(a.family)
           const quota = quotas.get(a.ref)!
           const peers = groups.get(a.ref)
@@ -3036,7 +4030,13 @@ export async function createRuntime(
           try {
             receive = Boolean(
               f.handoff &&
-                (await f.handoff.eligibility(config.accounts?.[a.ref]?.args ?? [], a, env)).receive,
+                (
+                  await f.handoff.eligibility(
+                    [...familyArgsOf(config, a.family), ...(config.accounts?.[a.ref]?.args ?? [])],
+                    a,
+                    env,
+                  )
+                ).receive,
             )
           } catch {
             // a Family that cannot tell does not take over
@@ -3091,8 +4091,12 @@ export async function createRuntime(
     readContext,
   }
   if (opts.desktop) bindDesktopDeps(rt, opts.desktop)
+  if (opts.desktopPresence) RUNTIME_DESKTOP_PRESENCE.set(rt, opts.desktopPresence)
   return rt
 }
+
+/** WHY: internal ADR-0094 test-probe lookup for Panel routes without widening the public `Runtime` interface. */
+export const RUNTIME_DESKTOP_PRESENCE = new WeakMap<Runtime, DesktopPresenceProbe>()
 
 /**
  * Whether Claude's arguments ask for a headless run: `-p`/`--print`, also inside a group of short flags such as `-cp`

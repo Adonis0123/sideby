@@ -87,6 +87,18 @@ Examples:
 
 Exit: 0 moved to trash; 1 main account, live session, running desktop app, or error; 10 plan shown, rerun with --yes; 2 malformed.`,
   rm: `Alias for \`sideby remove\`. Run \`sideby remove --help\` for details.`,
+  disable: `sideby disable [<family|account|short command>] [--keep <accounts>] [--all] [--json]
+sideby enable <family|account|short command> [--json]
+
+Pause quota checks, picks, handoffs, AI Tasks and launches for a host family or account while keeping
+session history searchable and shared items intact. With no target, prints what is disabled.
+
+  --keep <a,b>  with a family, keep these comma-separated API accounts runnable as explicit exceptions
+  --all         with a family, clear any saved keep exceptions and pause every account in that family
+
+\`sideby enable\` resumes a disabled family or account and keeps any saved --keep list for a future toggle.
+Exit: 0 done or listed; 1 unknown target or bad --keep scope; 2 malformed command line.`,
+  enable: `Alias for resuming a disabled family or account. Run \`sideby disable --help\` for details.`,
   login: `sideby login <account>
 
 Run the host's own sign-in for one account: claude auth login, codex login, grok login. For pi it starts pi;
@@ -277,7 +289,7 @@ Examples:
 Exit: 0 shown, done or nothing to change; 10 a change was shown and waits for --yes; 1 refused (not macOS, sideby
 in the npx cache or a temporary folder, a file that is not sideby's) or failed; 2 malformed command line.`,
   menubar: `sideby menubar [on|off] [--yes] [--json]
-sideby menubar snapshot [--refresh] [--lang en|zh] [--json]
+sideby menubar snapshot [--refresh | --ask <account> | --cached [--refreshing-since <ISO> | --unattended-only]] [--lang en|zh] [--json]
 sideby menubar start <account> [--json]
 sideby menubar reset <account> [--json]
 sideby menubar hotkey [<keys>|off|default] [--json]
@@ -375,6 +387,9 @@ no country allowed; 2 malformed command line.`,
   unattended: `sideby unattended [status] [--json]
        sideby unattended on [--for <n>h|<n>m | --until <HH:MM|date and time> | --slot-end] [--json]
        sideby unattended off [--json]
+       sideby unattended pause [--for <n>h|<n>m | off] [--json]
+       sideby unattended ask-while-here [on|off] [--json]
+       sideby unattended when-away [on|off] [--json]
        sideby unattended setup <family> [--yes] [--json]
        sideby unattended teardown <family> [--json]
        sideby unattended schedule [add --days <days> --from HH:MM --to HH:MM [--name <name>] [--at <n>]] [--json]
@@ -385,27 +400,32 @@ no country allowed; 2 malformed command line.`,
        sideby unattended pending reopen <id> | --ids <a,b> [--json]
        sideby unattended defer "<text>" [--json]
 
-Unattended Mode: nobody is at the computer, so sessions sideby starts never stop to wait for a person. While it is on,
-a Claude or Codex session sideby started is not allowed to ask a question: the model takes the recommended option
-where it can be undone, and skips anything hard to undo (deleting, sending, publishing, deploying, paying) unless
-your own rules or project docs give standing permission for that kind of action. Each question it could not ask, and
-each thing it skipped (\`defer\`), is kept as a Pending Decision for when you are back.
+Unattended Mode: sessions sideby starts (and agy after \`setup agy\`) proceed without stopping to ask when
+Unattended Policy authorizes it and neither Desktop Presence (\`ask-while-here\`) nor an Attended Session overrides it.
+While effective unattended mode is active, a Claude, Codex or Antigravity CLI session is not allowed to ask a
+question: the model takes the recommended option where it can be undone, and skips anything hard to undo (deleting,
+sending, publishing, deploying, paying) unless your own rules or project docs give standing permission for that kind
+of action. Each question it could not ask, and each thing it skipped (\`defer\`), is kept as a Pending Decision for
+when you are back.
 In Claude sessions, a permission prompt Claude Code is about to show (a command it wants a person to confirm, also in
 a subagent) is answered with "no" and how to do it without one, and kept as a Pending Decision too. A Claude turn
 that failed for a passing reason (an overloaded server, a dropped connection, a rate limit that is not a used-up
 Quota) is started again after 1, 2, then 4 minutes; after three it is kept as a Pending Decision. Codex's own
-approval prompts are not covered.
+approval prompts are not covered, and dialogs already shown in Codex or agy before stepping away keep waiting.
 
 If nobody answers (\`wait\`): a question or permission prompt that a Claude session shows while you are there (you
 typed in it within 30 minutes, or Unattended Mode is off) waits for you. Once it has waited 10 minutes (\`wait
-<minutes>\`, 1 to 120) and Unattended Mode is on, the session goes on as above: the recommended choice where it can
-be undone, the prompt answered "no", never "yes". A turn that ended on a question in plain text goes on the same way.
-Each is kept as a Pending Decision with how long it waited. \`wait off\`: questions wait for you however long.
+<minutes>\`, 1 to 120) or the local screen stays locked continuously for 60 seconds while Unattended Policy still
+authorizes action, the session goes on as above: the recommended choice where it can be undone, the prompt answered
+"no", never "yes". A turn that ended on a question in plain text goes on the same way. Each is kept as a Pending
+Decision with how long it waited. \`wait off\`: questions wait for you however long.
 
-When it is on: during a Slot of the Schedule (local days and times; an end before the start is the next day), from
-\`on\` until the time you choose (at most 72 hours; without an option, until the current or next Slot ends, else 12
-hours), or for one session started with \`--unattended\` (\`sideby run <account> --unattended\`, also next, resume,
-short commands and pick commands). \`off\` outside a Slot turns it off; during a Slot it pauses until that Slot ends.
+When it is on: during a Slot of the Schedule (local days and times; an end before the start is the next day; with
+\`ask-while-here on\`, slots pause while your local macOS screen is unlocked with input inside 10 minutes), from \`on\`
+until the time you choose (at most 72 hours), with \`when-away on\` when your local macOS console locks or is idle
+10+ minutes outside a Slot, or for one session started with \`--unattended\`. \`pause\` pauses both automatic rules (in
+a Slot until it ends, outside a Slot for 1 hour, or \`--for <duration>\`; \`pause off\` resumes them). \`off\` outside a Slot
+turns off manual mode or pauses active \`when-away\` for 1 hour; during a Slot it pauses until that Slot ends.
 
 It covers Claude and Codex sessions sideby starts after the first use (sideby adds its hooks to them; nothing is
 written into the account folders), plus all local Antigravity CLI sessions once you run \`sideby unattended setup agy --yes\`
@@ -568,6 +588,40 @@ Examples:
   sideby families
   sideby families claude --json
 Exit: 0; 1 unknown family; 2 malformed command line.`,
+  args: `sideby args [family] [--json]
+       sideby args <family> [--yes] [--json] -- <host args...>
+       sideby args <family> --clear [--yes] [--json]
+
+Show, set or clear default Host arguments for an entire family (config \`families.<family>.args\`, ADR-0097).
+Every account of that family receives these arguments when sideby starts it, before per-account \`accounts.<ref>.args\`,
+short-command arguments and command-line arguments. AI Tasks still strip permission bypasses under default
+\`ask.permissions: checked\`.
+
+Changes preview first (exit 10); pass \`--yes\` to write config.json.
+
+Examples:
+  sideby args
+  sideby args agy --json
+  sideby args agy --yes -- --dangerously-skip-permissions
+  sideby args agy --clear --yes
+Exit: 0 shown, unchanged or written; 1 unknown family; 10 change shown and waits for --yes; 2 malformed command line.`,
+  orca: `sideby orca [status] [--json]
+       sideby orca setup [--yes] [--json]
+       sideby orca teardown [--yes] [--json]
+       sideby orca target [<auto|agy:<name>|alias>] [--yes] [--json]
+       sideby orca tag <chat-id> [--yes] [--json]
+       sideby orca chats --ids-stdin [--json]
+
+Manage Antigravity CLI (agy) account routing and labels for Orca Chats.
+
+  status              Show shim status, Orca managed-account conflict state, and New Chat target.
+  setup [--yes]       Install ~/.local/share/sideby/shims/agy and add its PATH block to your login shell.
+  teardown [--yes]    Remove the shim and its login-shell PATH block (warns about restorable non-main Chats).
+  target [<val>]      Show or set the default account for new Orca Chats (\`auto\` or \`agy:<name>\`).
+  tag <chat-id>       Add or update the [agy00x] prefix in an Orca Chat title via \`orca chat rename\`.
+  chats --ids-stdin   Batch resolve Orca Chat bindings from stdin JSON \`{"ids":[...]}\` (up to 100 ids).
+
+Exit: 0 done; 10 change preview waits for --yes; 1 error or blocked; 2 malformed arguments.`,
 }
 
 /**
@@ -589,7 +643,7 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
   try: { flags: ['json', 'yes'], valued: ['model'] },
   autostart: { flags: ['json', 'yes', 'refresh'] },
   menubar: {
-    flags: ['json', 'yes', 'refresh', 'cached'],
+    flags: ['json', 'yes', 'refresh', 'cached', 'unattended-only'],
     valued: ['lang', 'hotkey', 'hotkey-label', 'icon', 'refreshing-since', 'ask'],
   },
   config: { flags: ['json', 'yes'] },
@@ -598,6 +652,8 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
   pin: { flags: ['json'] },
   hide: { flags: ['json'] },
   unhide: { flags: ['json'] },
+  disable: { flags: ['json', 'all'], valued: ['keep'] },
+  enable: { flags: ['json'] },
   remove: { flags: ['yes', 'json'] },
   rm: { flags: ['yes', 'json'] },
   unpin: { flags: ['json'] },
@@ -626,9 +682,11 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
     flags: ['json', 'yes', 'same-family', 'no-same-family', 'other-ai', 'no-other-ai', 'api', 'no-api'],
     valued: ['brief', 'to', 'order', 'ai-order', 'prepare-at', 'threshold', 'wait-minutes', 'countdown'],
   },
-  ui: { flags: ['no-open', 'background', 'stop', 'serve-detached', 'wait'], valued: ['port'] },
+  ui: { flags: ['no-open', 'background', 'stop', 'serve-detached', 'wait'], valued: ['port', 'page'] },
   app: { flags: ['json'], valued: ['url'] },
   desktop: { flags: ['json', 'remove', 'yes'] },
+  orca: { flags: ['json', 'yes', 'ids-stdin'] },
+  'agy-shim': { flags: [] },
   sessions: { flags: ['json', 'self'], valued: ['as', 'lang'] },
   history: {
     flags: ['json', 'scripts', 'tools', 'clear'],
@@ -641,6 +699,7 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
   'shell-init': { flags: ['write', 'yes', 'undo', 'json'] },
   plugins: { flags: ['json'] },
   families: { flags: ['json'] },
+  args: { flags: ['json', 'yes', 'clear'] },
   commands: { flags: ['json'] },
   update: { flags: ['json', 'yes', 'skill'], valued: ['auto'] },
   local: { flags: ['json', 'yes'] },
@@ -663,7 +722,9 @@ function noticeAllowed(cmd: string, parsed: import('./args.ts').ParsedArgs): boo
   if (
     (cmd === 'shell-init' && parsed.positionals[0] !== 'setup') ||
     cmd === 'update' ||
-    cmd === 'update-check'
+    cmd === 'update-check' ||
+    cmd === 'agy-shim' ||
+    (cmd === 'orca' && parsed.positionals[0] === 'chats')
   )
     return false
   if (cmd === 'ask' && (parsed.flags.has('print') || parsed.flags.has('run'))) return false
@@ -817,18 +878,23 @@ export async function main(
   let ended: { emitted: Promise<void> } | undefined
   try {
     if (!spec) throw new UsageError(`unknown command "${cmd}"; run \`sideby --help\``)
-    // `run` and `resume` pass everything after the account or family through to the host, with or without `--`.
+    // `run`, `resume`, and `agy-shim` pass everything after `--` (or all host args) through to the host.
     let parsed: import('./args.ts').ParsedArgs
-    if (cmd === 'run' || cmd === 'resume') {
+    if (cmd === 'run' || cmd === 'resume' || cmd === 'agy-shim') {
       const sep = args.indexOf('--')
       const head = sep === -1 ? args : args.slice(0, sep)
       const [ref, ...more] = head
       parsed = {
-        positionals: ref ? [ref] : [],
+        positionals: cmd === 'agy-shim' ? [...(sep === -1 ? args : head)] : ref ? [ref] : [],
         flags: new Map(),
-        rest: [...more, ...(sep === -1 ? [] : args.slice(sep + 1))],
+        rest:
+          cmd === 'agy-shim'
+            ? sep === -1
+              ? []
+              : args.slice(sep + 1)
+            : [...more, ...(sep === -1 ? [] : args.slice(sep + 1))],
       }
-      if (ref === '-h' || ref === '--help') parsed.flags.set('help', true)
+      if (cmd !== 'agy-shim' && (ref === '-h' || ref === '--help')) parsed.flags.set('help', true)
     } else {
       try {
         parsed = parseArgs(args, [...spec.flags, 'help'], spec.valued ?? [])
@@ -849,12 +915,36 @@ export async function main(
       io.out(COMMAND_HELP[cmd] ?? (await generalHelp()))
       return 0
     }
+    if (cmd === 'menubar' && parsed.positionals[0] === 'snapshot' && parsed.flags.has('unattended-only')) {
+      // WHY: ADR-0094 menuWillOpen fast path skips Runtime, plugins, update checks and Pending pruning.
+      if (
+        parsed.positionals.length !== 1 ||
+        !parsed.flags.has('cached') ||
+        !wantsJson ||
+        parsed.flags.has('refresh') ||
+        parsed.flags.has('ask') ||
+        parsed.flags.has('refreshing-since') ||
+        parsed.flags.has('hotkey') ||
+        parsed.flags.has('hotkey-label') ||
+        parsed.flags.has('icon')
+      )
+        throw new UsageError(
+          'usage: sideby menubar snapshot --cached --unattended-only --json [--lang en|zh]',
+        )
+      const lang = parsed.flags.get('lang')
+      const { runMenubarUnattendedFast } = await import('../menubar/unattended-fast.ts')
+      const snap = await runMenubarUnattendedFast({
+        ...(typeof lang === 'string' ? { langFlag: lang } : {}),
+      })
+      io.out(JSON.stringify(snap, null, 2))
+      return 0
+    }
     // parseArgs keeps the last value of an option; `ask --attach` may be given several times.
     if (cmd === 'ask') (parsed as import('./commands.ts').AskArgs).attach = repeatedValues(own, 'attach')
     if (cmd === 'send') (parsed as import('./commands.ts').SendArgs).images = repeatedValues(own, 'image')
     // Offline diagnosis has no command-wide notification side effects: no ended checkpoint, update request/cache,
     // or after-command work. Other commands keep the usual behavior.
-    const offlineDiagnose = cmd === 'network' && parsed.positionals[0] === 'diagnose'
+    const offlineDiagnose = (cmd === 'network' && parsed.positionals[0] === 'diagnose') || cmd === 'agy-shim'
     // A stretch of Unattended Mode that ended is noticed when a command starts (spec §3.37); its plugin event runs
     // alongside the command and is waited for before exiting.
     if (!offlineDiagnose && cmd !== 'update-check' && !(cmd === 'ui' && parsed.flags.has('serve-detached'))) {
@@ -919,6 +1009,9 @@ async function dispatch(
     case 'hide':
     case 'unhide':
       return await cmds.cmdHide(parsed, io, cmd === 'hide')
+    case 'disable':
+    case 'enable':
+      return await cmds.cmdDisable(parsed, io, cmd === 'disable')
     case 'remove':
     case 'rm':
       return await cmds.cmdRemove(parsed, io)
@@ -958,6 +1051,10 @@ async function dispatch(
       return await cmds.cmdApp(parsed, io)
     case 'desktop':
       return await cmds.cmdDesktop(parsed, io)
+    case 'orca':
+      return await cmds.cmdOrca(parsed, io)
+    case 'agy-shim':
+      return await cmds.cmdAgyShim(parsed, io)
     case 'sessions':
       return await cmds.cmdSessions(parsed, io)
     case 'history':
@@ -986,6 +1083,8 @@ async function dispatch(
       return await cmds.cmdPlugins(parsed, io)
     case 'families':
       return await cmds.cmdFamilies(parsed, io)
+    case 'args':
+      return await cmds.cmdArgs(parsed, io)
     case 'commands':
       return cmds.cmdCommands(parsed, io)
     case 'update':

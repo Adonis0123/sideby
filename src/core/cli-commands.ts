@@ -182,6 +182,17 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     example: 'sideby families claude',
   },
   {
+    id: 'args',
+    group: 'accounts',
+    usage: 'sideby args [family] [--yes] [--json] [-- <host args...>|--clear]',
+    help: 'show, set or clear default launch arguments shared by every account of a family',
+    summary: {
+      en: 'Default launch arguments for all accounts of a tool',
+      zh: '给整个工具的所有账号设置默认启动参数',
+    },
+    example: 'sideby args agy -- --dangerously-skip-permissions',
+  },
+  {
     id: 'pin',
     group: 'accounts',
     usage: 'sideby pin|unpin <account|short command> [--json]',
@@ -200,6 +211,30 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
       zh: '在面板、状态栏和列表里隐藏某个工具或账号',
     },
     example: 'sideby hide pi',
+    feature: 'setting.order',
+  },
+  {
+    id: 'disable',
+    group: 'accounts',
+    usage: 'sideby disable [<family|account>] [--keep <accounts>] [--all] [--json]',
+    help: 'pause quota checks, picks, handoffs and launches for a tool or account while keeping history searchable',
+    summary: {
+      en: 'Pause a tool or account (with optional --keep API exceptions)',
+      zh: '暂停某个工具或账号（可用 --keep 保留 API 例外）',
+    },
+    example: 'sideby disable claude --keep claude:api',
+    feature: 'setting.order',
+  },
+  {
+    id: 'enable',
+    group: 'accounts',
+    usage: 'sideby enable <family|account> [--json]',
+    help: 'resume a disabled tool or account',
+    summary: {
+      en: 'Resume a disabled tool or account',
+      zh: '恢复已暂停的工具或账号',
+    },
+    example: 'sideby enable claude',
     feature: 'setting.order',
   },
   {
@@ -588,6 +623,41 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     feature: 'action.inbound',
   },
   {
+    id: 'orca.status',
+    group: 'sessions',
+    usage: 'sideby orca [status|setup|teardown] [--yes]',
+    help: 'show or manage the opt-in PATH shim that gives Orca Antigravity Chats per-account isolation and badges',
+    summary: {
+      en: 'Show or set up Orca Antigravity Chat account routing',
+      zh: '查看或开启 Orca Antigravity Chat 的多账号路由',
+    },
+    example: 'sideby orca status',
+    feature: 'setting.orca-target',
+  },
+  {
+    id: 'orca.target',
+    group: 'sessions',
+    usage: 'sideby orca target [<auto|agy:<name>>] [--yes]',
+    help: 'show or set which agy account new Orca Antigravity Chats start in (auto or pinned)',
+    summary: {
+      en: 'Pick which agy account new Orca Chats use by default',
+      zh: '选择新开 Orca Chat 默认使用哪个 agy 账号',
+    },
+    example: 'sideby orca target auto',
+    feature: 'setting.orca-target',
+  },
+  {
+    id: 'orca.tag',
+    group: 'sessions',
+    usage: 'sideby orca tag <chat-id> [--yes]',
+    help: 'add or update a leading [agy00x] prefix on an Orca Chat title via `orca chat rename`',
+    summary: {
+      en: 'Add an [agy00x] account tag to an Orca Chat tab title',
+      zh: '给 Orca Chat 标签页标题加上 [agy00x] 账号前缀',
+    },
+    example: 'sideby orca tag 61230c3d --yes',
+  },
+  {
     id: 'progress',
     group: 'sessions',
     usage: 'sideby progress [on|off]',
@@ -639,11 +709,35 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
   {
     id: 'unattended',
     group: 'health',
-    usage: 'sideby unattended [on|off]',
-    help: 'nobody is here: sessions sideby starts (and agy after `setup agy`) do not stop to ask; on takes --for 4h, --until 07:30 or --slot-end (setup|teardown agy, schedule add|remove|preset weeknights, pending [--project <name>] [done <id>|--ids|--all|--replied] [reopen <id>], defer "<text>"); run --unattended for one session',
-    summary: { en: 'Nobody is here: sessions do not stop to ask', zh: '无人值守：会话不停下来问你' },
+    usage: 'sideby unattended [on|off|pause]',
+    help: 'unattended automation with desktop presence: on|off, pause [--for <dur>|off], ask-while-here [on|off], when-away [on|off], setup|teardown agy, schedule …, wait …, pending …, defer "<text>"; run --unattended for one session',
+    summary: {
+      en: 'Proceed automatically when nobody is at the computer',
+      zh: '无人值守：不在电脑前时会话不卡住',
+    },
     example: 'sideby unattended on --until 07:30',
     feature: 'page.unattended',
+  },
+  {
+    id: 'unattended.pause',
+    group: 'health',
+    usage: 'sideby unattended pause [--for <dur>|--until <time>|off]',
+    help: 'temporarily pause automatic Unattended rules (Schedule and when-away), or `pause off` to resume',
+    summary: { en: 'Pause or resume automatic Unattended Mode rules', zh: '临时暂停或恢复无人值守自动规则' },
+    example: 'sideby unattended pause --for 1h',
+    feature: 'action.unattended-on',
+  },
+  {
+    id: 'unattended.presence',
+    group: 'health',
+    usage: 'sideby unattended ask-while-here|when-away [on|off]',
+    help: 'pause Schedule Slots while active on this Mac, or turn Unattended Mode on when locked or idle',
+    summary: {
+      en: 'Follow Mac activity for Schedule Slots or when stepping away',
+      zh: '按电脑在场与否自动暂停时间表或在离开后开启',
+    },
+    example: 'sideby unattended when-away on',
+    feature: 'setting.unattended-when-away',
   },
   {
     id: 'unattended.setup',
@@ -972,10 +1066,10 @@ export function cliHelp(list: readonly CliCommand[] = CLI_COMMANDS): string {
 
 const HELP_TAIL = `Options:
   --json        machine-readable output (list, new, next, alias, doctor, quota, tune, model, advisor, remote-control, handoff,
-                families, commands, plugins, app, desktop, sessions, history, send, messages, edit, browser, update, local, ask,
-                terminal, key, try, autostart, menubar, config, network, unattended, progress, trust, memory)
-  -h, --help    show this help; \`sideby <command> --help\` for new, alias, login, doctor, families, commands, desktop, edit, browser,
-                autostart, menubar, config, sessions, history, send, messages, network, unattended, progress, trust,
+                families, commands, plugins, app, desktop, orca, sessions, history, send, messages, edit, browser, update, local,
+                ask, terminal, key, try, autostart, menubar, config, network, unattended, progress, trust, memory)
+  -h, --help    show this help; \`sideby <command> --help\` for new, alias, login, doctor, families, commands, desktop, orca, edit,
+                browser, autostart, menubar, config, sessions, history, send, messages, network, unattended, progress, trust,
                 memory
   -v, --version show the version
 

@@ -7,6 +7,8 @@ import { stat } from 'node:fs/promises'
 import { basename } from 'node:path'
 
 const STATUS_BAR_ID = 'current-session'
+const CHAT_TARGET_BAR_ID = 'chat-target'
+const MAX_CHAT_BATCH = 100
 const PLUGIN_KEY = 'local.sideby-sessions'
 const PANEL_ID = 'sessions'
 const COMMAND_TIMEOUT_MS = 12_000
@@ -118,6 +120,13 @@ export function toPanelSession(raw, opts = {}) {
       ? `${account} · ${agentTitle} · ${shortId}`
       : rawLabel || (account && shortId ? `${account} · ${title} · ${shortId}` : title)
 
+  const accountBadge =
+    typeof opts === 'object' && typeof opts?.accountBadge === 'string' ? opts.accountBadge : ''
+  const bindingState =
+    typeof opts === 'object' && typeof opts?.bindingState === 'string' ? opts.bindingState : ''
+  const canTag = typeof opts === 'object' ? Boolean(opts?.canTag) : false
+  const tagKey = typeof opts === 'object' && typeof opts?.tagKey === 'string' ? opts.tagKey : ''
+
   return {
     label,
     account,
@@ -131,6 +140,10 @@ export function toPanelSession(raw, opts = {}) {
     guessed: Boolean(raw?.guessed),
     isCurrent,
     inWorkspace,
+    ...(accountBadge ? { accountBadge } : {}),
+    ...(bindingState ? { bindingState } : {}),
+    ...(canTag ? { canTag: true } : {}),
+    ...(tagKey ? { tagKey } : {}),
   }
 }
 
@@ -143,19 +156,26 @@ export function sleepingChatToPanelEntry(agent, opts = {}) {
     bareId.slice(0, 8)
   const cwd =
     cwdFromWorktreeId(agent?.worktreeId) || (typeof opts.workspacePath === 'string' ? opts.workspacePath : '')
-  const account = sleepingAgentLabel(agent?.agent)
+  const account =
+    (typeof opts.accountOverride === 'string' && opts.accountOverride.trim()) ||
+    sleepingAgentLabel(agent?.agent)
   const shortId = bareId.slice(0, 8)
   const addressableId = `${ORCA_SESSION_PREFIX}${bareId}`
   const label = `${account} · ${title} · ${shortId}`
   const reference = cwd
     ? `Orca ${account} chat ${addressableId} (${title}), working directory ${cwd}. Message it with \`sideby send ${addressableId} "<text>"\` (or \`orca orchestration send --to ${addressableId}\`) to wake it up.`
     : `Orca ${account} chat ${addressableId} (${title}). Message it with \`sideby send ${addressableId} "<text>"\` (or \`orca orchestration send --to ${addressableId}\`) to wake it up.`
+  const sessionId = `sleeping:${shortId}:${bareId.slice(-4)}`
+  const accountBadge = typeof opts.accountBadge === 'string' ? opts.accountBadge : ''
+  const bindingState = typeof opts.bindingState === 'string' ? opts.bindingState : ''
+  const canTag = Boolean(opts.canTag)
+  const tagKey = canTag ? sessionId : ''
   const panelSession = {
     label,
     account,
     title,
     shortId,
-    sessionId: `sleeping:${shortId}:${bareId.slice(-4)}`,
+    sessionId,
     reference: '',
     status: 'sleeping',
     ...(cwd ? { cwd } : {}),
@@ -163,9 +183,14 @@ export function sleepingChatToPanelEntry(agent, opts = {}) {
     guessed: false,
     isCurrent: false,
     inWorkspace: Boolean(opts.inWorkspace),
+    ...(accountBadge ? { accountBadge } : {}),
+    ...(bindingState ? { bindingState } : {}),
+    ...(canTag ? { canTag: true } : {}),
+    ...(tagKey ? { tagKey } : {}),
   }
   return {
     panelSession,
+    bareId,
     copyTarget: {
       idText: addressableId,
       referenceText: reference,
@@ -274,6 +299,39 @@ export function buildStatusBarUpdate(snapshot) {
   }
 }
 
+export function buildTargetBarUpdate(snapshot) {
+  const oc = snapshot?.orcaChat
+  if (!oc?.supported || (oc.agyAccountCount ?? 0) <= 1 || snapshot?.error) {
+    return {
+      id: CHAT_TARGET_BAR_ID,
+      text: 'New Chat: Auto',
+      icon: 'agent',
+      tone: 'neutral',
+      tooltip: 'Default agy account for new Antigravity Chats',
+      visible: false,
+    }
+  }
+  const target = oc.target
+  const chosen = target?.resolvedLabel || target?.resolvedAccount || target?.account || 'Auto'
+  const text = target?.mode === 'auto' ? `New Chat: Auto → ${chosen}` : `New Chat: ${chosen}`
+  const needsSetup = oc.orcaManagedConflict || !oc.shimActive || oc.chatAgySignedOut === true
+  const tooltip = oc.orcaManagedConflict
+    ? 'Orca native Antigravity account is active — click to open sideby Sessions'
+    : !oc.shimActive
+      ? 'Setup needed (`sideby orca setup --yes`) before new Chats use this account — click to open sideby Sessions'
+      : oc.chatAgySignedOut === true
+        ? 'Main agy:main is signed out in Orca — click to open sideby Sessions'
+        : `New Antigravity Chats open on ${chosen} — click to change in sideby Sessions`
+  return {
+    id: CHAT_TARGET_BAR_ID,
+    text,
+    icon: 'agent',
+    tone: needsSetup ? 'warning' : 'neutral',
+    tooltip,
+    visible: true,
+  }
+}
+
 function orcaBins() {
   return [process.env.ORCA_CLI_COMMAND, 'orca', '/Applications/Orca.app/Contents/Resources/bin/orca'].filter(
     (b) => typeof b === 'string' && b.length > 0,
@@ -360,6 +418,105 @@ function defaultReadOrcaCliAgents(signal) {
   return tryBin(0)
 }
 
+function defaultReadOrcaChats(ids, signal) {
+  const bin = process.env.SIDEBY_BIN || 'sideby'
+  return new Promise((resolve) => {
+    let done = false
+    let stdout = ''
+    let child
+    const finish = (val) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      resolve(val)
+    }
+    try {
+      child = spawn(bin, ['orca', 'chats', '--ids-stdin', '--json'], {
+        stdio: ['pipe', 'pipe', 'ignore'],
+        signal,
+      })
+    } catch {
+      resolve(null)
+      return
+    }
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGTERM')
+      } catch {}
+      finish(null)
+    }, COMMAND_TIMEOUT_MS)
+    timer.unref?.()
+    child.stdout?.setEncoding('utf8')
+    child.stdout?.on('data', (chunk) => {
+      if (stdout.length < 1024 * 1024) stdout += chunk
+    })
+    child.once('error', () => finish(null))
+    child.stdin?.once('error', () => {})
+    child.once('close', (code) => {
+      if (code !== 0) {
+        finish(null)
+        return
+      }
+      try {
+        const parsed = JSON.parse(stdout)
+        if (parsed?.schemaVersion !== 1 || !Array.isArray(parsed?.bindings)) {
+          finish(null)
+          return
+        }
+        finish(parsed)
+      } catch {
+        finish(null)
+      }
+    })
+    child.stdin?.end(JSON.stringify({ ids }))
+  })
+}
+
+function runSidebyJsonCommand(args, signal) {
+  const bin = process.env.SIDEBY_BIN || 'sideby'
+  return new Promise((resolve) => {
+    execFile(
+      bin,
+      args,
+      { timeout: COMMAND_TIMEOUT_MS, maxBuffer: 512 * 1024, signal },
+      (err, stdout, stderr) => {
+        if (!err) {
+          try {
+            resolve({ ok: true, data: JSON.parse(String(stdout ?? '')) })
+          } catch {
+            resolve({ ok: true, data: {} })
+          }
+          return
+        }
+        if (err.code === 'ABORT_ERR' || err.name === 'AbortError') {
+          resolve({ ok: false, error: 'Request cancelled.' })
+          return
+        }
+        if (err.code === 'ENOENT') {
+          resolve({ ok: false, error: NO_SIDEBY_MSG })
+          return
+        }
+        try {
+          const parsed = JSON.parse(String(stdout ?? ''))
+          if (typeof parsed?.error === 'string' && parsed.error) {
+            resolve({ ok: false, error: parsed.error })
+            return
+          }
+        } catch {
+          // WHY: fall back to stderr or generic message when non-JSON failure occurs.
+        }
+        resolve({ ok: false, error: String(stderr ?? '').trim() || err.message || 'sideby command failed.' })
+      },
+    )
+  })
+}
+
+const defaultSetOrcaTarget = (value, signal) =>
+  runSidebyJsonCommand(['orca', 'target', String(value), '--yes', '--json'], signal)
+
+const defaultTagOrcaChat = (orcaSessionId, signal) =>
+  runSidebyJsonCommand(['orca', 'tag', String(orcaSessionId), '--yes', '--json'], signal)
+
 function clipboardPrograms() {
   if (process.platform === 'darwin') return [['pbcopy', []]]
   if (process.platform === 'win32') return [['clip', []]]
@@ -444,6 +601,9 @@ function defaultOpenPanel() {
 let deps = {
   readSessions: defaultReadSessions,
   readOrcaCliAgents: defaultReadOrcaCliAgents,
+  readOrcaChats: defaultReadOrcaChats,
+  setOrcaTarget: defaultSetOrcaTarget,
+  tagOrcaChat: defaultTagOrcaChat,
   copyText: defaultCopyText,
   openPanel: defaultOpenPanel,
   pollIntervalMs: DEFAULT_POLL_MS,
@@ -458,6 +618,9 @@ export function setWorkerDepsForTest(overrides) {
   deps = {
     readSessions: overrides?.readSessions ?? defaultReadSessions,
     readOrcaCliAgents: overrides?.readOrcaCliAgents ?? defaultReadOrcaCliAgents,
+    readOrcaChats: overrides?.readOrcaChats ?? defaultReadOrcaChats,
+    setOrcaTarget: overrides?.setOrcaTarget ?? defaultSetOrcaTarget,
+    tagOrcaChat: overrides?.tagOrcaChat ?? defaultTagOrcaChat,
     copyText: overrides?.copyText ?? defaultCopyText,
     openPanel: overrides?.openPanel ?? defaultOpenPanel,
     pollIntervalMs: overrides?.pollIntervalMs ?? DEFAULT_POLL_MS,
@@ -479,7 +642,10 @@ export default function activate(orca) {
   let lastSnapshot = null
   let lastSnapshotJson = ''
   let lastStatusBarJson = ''
+  let lastTargetBarJson = ''
+  let targetBarShown = false
   let copyTargets = new Map()
+  let tagTargets = new Map()
   let inFlight = null
   let pendingPost = false
   let pendingRefresh = false
@@ -556,12 +722,25 @@ export default function activate(orca) {
     if (disposed) return
     const next = buildStatusBarUpdate(snapshot)
     const serialized = JSON.stringify(next)
-    if (serialized === lastStatusBarJson) return
-    lastStatusBarJson = serialized
+    if (serialized !== lastStatusBarJson) {
+      lastStatusBarJson = serialized
+      try {
+        await orca.host.call('statusBar.update', next, { signal: controller.signal })
+      } catch (err) {
+        lastStatusBarJson = ''
+        orca.log(`statusBar.update failed: ${err instanceof Error ? err.message : String(err)}`)
+      }
+    }
+    const nextTarget = buildTargetBarUpdate(snapshot)
+    if (!nextTarget.visible && !targetBarShown) return
+    const serializedTarget = JSON.stringify(nextTarget)
+    if (serializedTarget === lastTargetBarJson) return
+    lastTargetBarJson = serializedTarget
     try {
-      await orca.host.call('statusBar.update', next, { signal: controller.signal })
+      await orca.host.call('statusBar.update', nextTarget, { signal: controller.signal })
+      targetBarShown = nextTarget.visible
     } catch (err) {
-      lastStatusBarJson = ''
+      lastTargetBarJson = ''
       orca.log(`statusBar.update failed: ${err instanceof Error ? err.message : String(err)}`)
     }
   }
@@ -602,20 +781,97 @@ export default function activate(orca) {
     const rawSessions = Array.isArray(rawResult?.sessions) ? rawResult.sessions : []
     const currentId = findCurrentSessionId(rawSessions, orcaCtx.agents)
     const nextCopyTargets = new Map()
+    const nextTagTargets = new Map()
     const liveOrcaIds = new Set()
     const orderById = new Map()
 
     const validRaw = rawSessions.filter((s) => typeof s?.sessionId === 'string' && s.sessionId.length > 0)
     const transcriptTimes = await Promise.all(validRaw.map((s) => readFileCreatedMs(s.transcript)))
 
+    // WHY: collect Antigravity Chat IDs only from live `agy` sessions and local sleeping Antigravity Chats for one batch lookup (ADR-0096).
+    const chatIds = []
+    const chatIdSet = new Set()
+    for (const s of validRaw) {
+      const oid = stripOrcaPrefix(s.orcaSessionId)
+      if (!oid) continue
+      liveOrcaIds.add(oid)
+      if (s.family === 'agy' && !chatIdSet.has(oid)) {
+        chatIdSet.add(oid)
+        chatIds.push(oid)
+      }
+    }
+    const sleepingCandidates = []
+    if (!rawResult?.error && Array.isArray(cliAgents)) {
+      for (const a of cliAgents) {
+        if (a?.kind !== 'chat' || a?.hostId !== 'local') continue
+        const bareId = stripOrcaPrefix(a?.orcaSessionId)
+        if (!bareId || liveOrcaIds.has(bareId)) continue
+        const isAgyChat = !a?.agent || a.agent === 'antigravity'
+        sleepingCandidates.push({ agent: a, bareId, isAgyChat })
+        if (isAgyChat && !chatIdSet.has(bareId)) {
+          chatIdSet.add(bareId)
+          chatIds.push(bareId)
+        }
+      }
+    }
+
+    const queriedIds = chatIds.slice(0, MAX_CHAT_BATCH)
+    const chatsInfo = !rawResult?.error
+      ? await deps.readOrcaChats(queriedIds, controller.signal).catch(() => null)
+      : null
+    const bindingByOid = new Map()
+    if (chatsInfo && Array.isArray(chatsInfo.bindings)) {
+      for (let i = 0; i < queriedIds.length; i++) {
+        if (chatsInfo.bindings[i]) bindingByOid.set(queriedIds[i], chatsInfo.bindings[i])
+      }
+    }
+
     const mapped = validRaw.map((s, idx) => {
       const oid = stripOrcaPrefix(s.orcaSessionId)
-      if (oid) liveOrcaIds.add(oid)
+      const rawAccount =
+        (typeof s?.accountLabel === 'string' && s.accountLabel.trim()) ||
+        (typeof s?.account === 'string' && s.account.trim()) ||
+        ''
+      const b = s.family === 'agy' && oid ? bindingByOid.get(oid) : undefined
+      let accountBadge = ''
+      let bindingState = ''
+      let canTag = false
+      let tagKey = ''
+      if (s.family === 'agy') {
+        if (b?.state === 'bound') {
+          accountBadge = b.accountLabel || rawAccount
+          bindingState = 'bound'
+          canTag = Boolean(b.canTag)
+        } else if (b?.state === 'bound-disabled') {
+          accountBadge = `${b.accountLabel || b.account || rawAccount} (disabled)`
+          bindingState = 'bound-disabled'
+        } else if (b?.state === 'bound-missing') {
+          accountBadge = `${b.account || 'Missing'} (${b.missingReason || 'missing'})`
+          bindingState = 'bound-missing'
+        } else if (b?.state === 'pre-existing') {
+          accountBadge = rawAccount || 'Pre-existing'
+          bindingState = 'pre-existing'
+        } else if (rawAccount) {
+          accountBadge = rawAccount
+          bindingState = 'bound'
+        }
+      }
       const panelSession = toPanelSession(s, {
         isCurrent: currentId !== null && s.sessionId === currentId,
         inWorkspace: isInWorkspacePath(s.cwd, orcaCtx.workspacePath),
         agentTitle: findMatchedAgentTitle(s, orcaCtx.agents),
+        accountBadge,
+        bindingState,
+        canTag,
+        ...(canTag && oid ? { tagKey: s.sessionId } : {}),
       })
+      if (canTag && oid) {
+        tagKey = panelSession.sessionId
+        nextTagTargets.set(tagKey, {
+          orcaSessionId: oid,
+          accountLabel: b?.accountLabel || rawAccount,
+        })
+      }
       // WHY: sort by conversation creation time ascending (matching left-to-right tab opening order)
       // so rows never jump around while background chats produce output (ADR-0088).
       const createdMs =
@@ -634,42 +890,89 @@ export default function activate(orca) {
 
     // WHY: Orca sleeps idle Antigravity Chat `agy acp` processes while keeping the tab open in `orca agent list`.
     // Include local sleeping Chats so open tabs stay visible and copyable even before sending a wake-up message (ADR-0088).
-    if (!rawResult?.error && Array.isArray(cliAgents)) {
-      for (const a of cliAgents) {
-        if (a?.kind !== 'chat' || a?.hostId !== 'local') continue
-        const bareId = stripOrcaPrefix(a?.orcaSessionId)
-        if (!bareId || liveOrcaIds.has(bareId)) continue
-        const wsPath =
-          cwdFromWorktreeId(a?.worktreeId) ||
-          (typeof a?.worktreeId === 'string' ? (orcaCtx.workspaceById.get(a.worktreeId) ?? '') : '')
-        const inWs =
-          (typeof a?.worktreeId === 'string' &&
-            orcaCtx.workspaceId !== null &&
-            a.worktreeId === orcaCtx.workspaceId) ||
-          isInWorkspacePath(wsPath, orcaCtx.workspacePath)
-        const entry = sleepingChatToPanelEntry(a, { workspacePath: wsPath, inWorkspace: inWs })
-        if (!entry) continue
-        mapped.push(entry.panelSession)
-        const sleepCreated =
-          typeof a?.updatedAt === 'number' && Number.isFinite(a.updatedAt)
-            ? a.updatedAt
-            : Number.MAX_SAFE_INTEGER
-        orderById.set(entry.panelSession.sessionId, sleepCreated)
-        nextCopyTargets.set(entry.panelSession.sessionId, entry.copyTarget)
+    for (const { agent: a, bareId, isAgyChat } of sleepingCandidates) {
+      const wsPath =
+        cwdFromWorktreeId(a?.worktreeId) ||
+        (typeof a?.worktreeId === 'string' ? (orcaCtx.workspaceById.get(a.worktreeId) ?? '') : '')
+      const inWs =
+        (typeof a?.worktreeId === 'string' &&
+          orcaCtx.workspaceId !== null &&
+          a.worktreeId === orcaCtx.workspaceId) ||
+        isInWorkspacePath(wsPath, orcaCtx.workspacePath)
+      const b = isAgyChat ? bindingByOid.get(bareId) : undefined
+      let accountOverride = ''
+      let accountBadge = ''
+      let bindingState = ''
+      let canTag = false
+      if (b?.state === 'bound') {
+        accountOverride = b.accountLabel || b.account || ''
+        accountBadge = accountOverride
+        bindingState = 'bound'
+        canTag = Boolean(b.canTag)
+      } else if (b?.state === 'bound-disabled') {
+        accountOverride = b.accountLabel || b.account || ''
+        accountBadge = `${accountOverride || 'Disabled'} (disabled)`
+        bindingState = 'bound-disabled'
+      } else if (b?.state === 'bound-missing') {
+        accountBadge = `${b.account || 'Account'} (${b.missingReason || 'missing'})`
+        bindingState = 'bound-missing'
+      } else if (b?.state === 'pre-existing') {
+        accountBadge = 'Pre-existing'
+        bindingState = 'pre-existing'
+      } else if (isAgyChat && chatsInfo && (Number(chatsInfo.agyAccountCount) || 0) > 1) {
+        accountBadge = 'Unbound'
+        bindingState = 'unbound'
+      }
+      const entry = sleepingChatToPanelEntry(a, {
+        workspacePath: wsPath,
+        inWorkspace: inWs,
+        accountOverride,
+        accountBadge,
+        bindingState,
+        canTag,
+      })
+      if (!entry) continue
+      mapped.push(entry.panelSession)
+      const sleepCreated =
+        typeof a?.updatedAt === 'number' && Number.isFinite(a.updatedAt)
+          ? a.updatedAt
+          : Number.MAX_SAFE_INTEGER
+      orderById.set(entry.panelSession.sessionId, sleepCreated)
+      nextCopyTargets.set(entry.panelSession.sessionId, entry.copyTarget)
+      if (canTag) {
+        nextTagTargets.set(entry.panelSession.sessionId, {
+          orcaSessionId: bareId,
+          accountLabel: accountBadge,
+        })
       }
     }
 
     const sessions = sortSessions(mapped, orderById)
     copyTargets = nextCopyTargets
+    tagTargets = nextTagTargets
+    const orcaChat =
+      chatsInfo && !rawResult?.error
+        ? {
+            supported: true,
+            target: chatsInfo.target,
+            options: Array.isArray(chatsInfo.options) ? chatsInfo.options : [],
+            shimActive: Boolean(chatsInfo.shimActive),
+            orcaManagedConflict: chatsInfo.orcaManagedConflict ?? null,
+            chatAgySignedOut: chatsInfo.chatAgySignedOut ?? null,
+            agyAccountCount: Number(chatsInfo.agyAccountCount) || 0,
+          }
+        : { supported: false, agyAccountCount: 0 }
     const snapshot = {
       sessions,
       workspaceName: orcaCtx.workspaceName,
+      orcaChat,
       error: typeof rawResult?.error === 'string' ? rawResult.error : null,
       updatedAt: Date.now(),
     }
     const contentKey = JSON.stringify({
       sessions: snapshot.sessions,
       workspaceName: snapshot.workspaceName,
+      orcaChat: snapshot.orcaChat,
       error: snapshot.error,
     })
     const changed = contentKey !== lastSnapshotJson
@@ -780,6 +1083,38 @@ export default function activate(orca) {
     return { ok: true, copied, text, label, as }
   })
 
+  orca.panels.handle('orca.setTarget', async (input) => {
+    const value = typeof input?.value === 'string' ? input.value.trim() : ''
+    if (!value) return { ok: false, error: 'Missing account target.' }
+    const res = await deps.setOrcaTarget(value, controller.signal)
+    if (!res?.ok) {
+      return { ok: false, error: res?.error || 'Could not save default Orca Chat account.' }
+    }
+    await refresh(true)
+    return { ok: true, target: res.data?.label ?? res.data?.target ?? value }
+  })
+
+  orca.panels.handle('orca.tagChat', async (input) => {
+    const tagKey = typeof input?.tagKey === 'string' ? input.tagKey : ''
+    const target = tagTargets.get(tagKey)
+    if (!target) {
+      return {
+        ok: false,
+        error: 'Chat can no longer be tagged automatically. Give it a custom title first, or press Refresh.',
+      }
+    }
+    const res = await deps.tagOrcaChat(target.orcaSessionId, controller.signal)
+    if (!res?.ok) {
+      return { ok: false, error: res?.error || 'Could not tag Orca Chat title.' }
+    }
+    await refresh(true, undefined, true)
+    return {
+      ok: true,
+      accountLabel: res.data?.accountLabel ?? target.accountLabel,
+      title: res.data?.title ?? '',
+    }
+  })
+
   orca.commands.register('sideby-sessions.copy-current', async () => {
     const snapshot = await refresh(true, undefined, true)
     const current = snapshot.sessions.find((s) => s.isCurrent)
@@ -807,6 +1142,11 @@ export default function activate(orca) {
     if (snapshot.error) return snapshot.error
     const count = snapshot.sessions.length
     return count === 1 ? 'Refreshed: 1 session.' : `Refreshed: ${count} sessions.`
+  })
+
+  orca.commands.register('sideby-sessions.open-panel', async () => {
+    const opened = await deps.openPanel()
+    return opened ? 'Opened sideby Sessions.' : 'Could not open the sideby Sessions panel.'
   })
 
   disposables.push(

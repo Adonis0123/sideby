@@ -21,6 +21,7 @@ const INTERNAL = new Set([
   'network-hook',
   'unattended-hook',
   'progress-hook',
+  'agy-shim',
 ])
 
 const ids = (q: string) => filterCommands(q, CLI_COMMANDS, COMMAND_GROUPS).map((c) => c.id)

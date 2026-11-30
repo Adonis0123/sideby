@@ -8,7 +8,9 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { type FakeHome, withFakeHome } from '../../testing/index.ts'
+import type { DesktopPresenceProbe } from '../core/desktop-presence.ts'
 import { resolvePaths } from '../core/paths.ts'
+import { markAttended, readAttended } from '../core/unattended-attended.ts'
 import { listPendingDecisions } from '../core/unattended-pending.ts'
 import { passingFailure, readRetryStreak } from '../core/unattended-retry.ts'
 import { writeUnattendedOverride } from '../core/unattended-state.ts'
@@ -73,12 +75,26 @@ async function turnOn(h: FakeHome) {
   })
 }
 
-const run = (h: FakeHome, argv: string[], input: string, env: Record<string, string> = {}) => {
+const run = (
+  h: FakeHome,
+  argv: string[],
+  input: string,
+  env: Record<string, string> = {},
+  deps: { probeDesktop?: DesktopPresenceProbe; now?: () => Date; sleep?: (ms: number) => Promise<void> } = {},
+) => {
   const out = sink()
   const err = sink()
-  return runUnattendedHook(argv, { ...h.env, ...env }, input, { out, err }, { now: () => now }).then(
-    (code) => ({ code, err: err.lines.join(''), ...(out.lines.length ? { out: out.lines.join('') } : {}) }),
-  )
+  return runUnattendedHook(
+    argv,
+    { ...h.env, ...env },
+    input,
+    { out, err },
+    { now: deps.now ?? (() => now), ...deps },
+  ).then((code) => ({
+    code,
+    err: err.lines.join(''),
+    ...(out.lines.length ? { out: out.lines.join('') } : {}),
+  }))
 }
 const quiet = sink()
 
@@ -1085,6 +1101,7 @@ describe('unattended hook imports', () => {
     assert.ok(seen.has(join(root, 'core/unattended-state.ts')), 'the walk follows imports')
     const allowed = new Set([
       'unattended/hook.ts',
+      'core/desktop-presence.ts',
       'core/unattended-state.ts',
       'core/unattended-pending.ts',
       'core/unattended-retry.ts',
@@ -1099,5 +1116,165 @@ describe('unattended hook imports', () => {
       [...seen].map((f) => relative(root, f)).filter((f) => !allowed.has(f)),
       [],
     )
+  })
+})
+
+describe('Desktop Presence and screen lock in unattended hook (ADR-0094)', () => {
+  const slotNow = new Date(2026, 9, 26, 23, 30)
+  const slotConfig = {
+    unattended: {
+      schedule: [{ days: ['mon'], start: '23:00', end: '08:00' }],
+      askWhileHere: true,
+    },
+  }
+  const probeOf =
+    (
+      state: 'here' | 'away' | 'unknown',
+      reason: 'active' | 'locked' | 'idle' | 'not-local' | 'probe-blocked' | 'probe-failed',
+      locked = false,
+    ): DesktopPresenceProbe =>
+    async () => ({
+      state,
+      reason,
+      source: state === 'unknown' && reason === 'not-local' ? 'none' : 'macos',
+      checkedAt: slotNow.toISOString(),
+      ...(state !== 'unknown' ? { locked } : {}),
+    })
+
+  it('lets Claude, Codex and agy ask normally while local desktop is active in a Slot, and blocks when locked/away', async () => {
+    await withFakeHome(async (h) => {
+      await h.write('.config/sideby/config.json', JSON.stringify(slotConfig))
+      const here = probeOf('here', 'active', false)
+      const away = probeOf('away', 'locked', true)
+      const codexAsk = JSON.stringify({
+        hook_event_name: 'PreToolUse',
+        tool_name: 'request_user_input',
+        tool_input: { questions: [{ question: 'Proceed?' }] },
+        session_id: 'c1',
+      })
+      const agyAsk = JSON.stringify({
+        hookEventName: 'PreToolUse',
+        conversationId: 'conv-1',
+        cwd: '/tmp/proj',
+        toolCall: { id: 'tc-1', name: 'ask_question', args: { questions: [{ question: 'Proceed?' }] } },
+      })
+
+      assert.equal(
+        (await run(h, ['claude', 'PreToolUse'], ask(), {}, { probeDesktop: here, now: () => slotNow })).code,
+        0,
+      )
+      assert.equal(
+        (await run(h, ['codex', 'PreToolUse'], codexAsk, {}, { probeDesktop: here, now: () => slotNow }))
+          .code,
+        0,
+      )
+      assert.equal(
+        (
+          await run(
+            h,
+            ['codex', 'PreToolUse'],
+            codexAsk,
+            { SIDEBY_UNATTENDED: '1' },
+            { probeDesktop: here, now: () => slotNow },
+          )
+        ).code,
+        2,
+      )
+      await markAttended(resolvePaths(h.env).stateDir, { sessionId: 's1', family: 'claude' }, slotNow)
+      assert.equal(
+        (
+          await run(
+            h,
+            ['claude', 'PreToolUse'],
+            ask(),
+            { SIDEBY_UNATTENDED: '1' },
+            { probeDesktop: here, now: () => slotNow },
+          )
+        ).code,
+        0,
+      )
+      const agyHere = await run(
+        h,
+        ['agy', 'PreToolUse'],
+        agyAsk,
+        { SIDEBY_ACCOUNT: 'agy:main' },
+        { probeDesktop: here, now: () => slotNow },
+      )
+      assert.equal(agyHere.code, 0)
+      assert.equal(agyHere.out, undefined)
+
+      assert.equal(
+        (await run(h, ['claude', 'PreToolUse'], ask(), {}, { probeDesktop: away, now: () => slotNow })).code,
+        2,
+      )
+      assert.equal(
+        (await run(h, ['codex', 'PreToolUse'], codexAsk, {}, { probeDesktop: away, now: () => slotNow }))
+          .code,
+        2,
+      )
+      const agyAway = await run(
+        h,
+        ['agy', 'PreToolUse'],
+        agyAsk,
+        { SIDEBY_ACCOUNT: 'agy:main' },
+        { probeDesktop: away, now: () => slotNow },
+      )
+      assert.equal(JSON.parse(agyAway.out!).decision, 'deny')
+    })
+  })
+
+  it('activates outside a Slot when whenAway is enabled and Mac is away', async () => {
+    await withFakeHome(async (h) => {
+      await h.write('.config/sideby/config.json', JSON.stringify({ unattended: { whenAway: true } }))
+      assert.equal(
+        (
+          await run(
+            h,
+            ['claude', 'PreToolUse'],
+            ask(),
+            {},
+            { probeDesktop: probeOf('here', 'active', false) },
+          )
+        ).code,
+        0,
+      )
+      assert.equal(
+        (await run(h, ['claude', 'PreToolUse'], ask(), {}, { probeDesktop: probeOf('unknown', 'not-local') }))
+          .code,
+        0,
+      )
+      assert.equal(
+        (await run(h, ['claude', 'PreToolUse'], ask(), {}, { probeDesktop: probeOf('away', 'idle', false) }))
+          .code,
+        2,
+      )
+    })
+  })
+
+  it('suspends Attended Session while screen is locked, enables Turn Retry, and restores on unlock without deleting record', async () => {
+    await withFakeHome(async (h) => {
+      await h.write('.config/sideby/config.json', JSON.stringify({ unattended: { whenAway: true } }))
+      const stateDir = resolvePaths(h.env).stateDir
+      const tTyped = new Date(now.getTime() - 5 * 60_000)
+      await markAttended(stateDir, { sessionId: 's1', family: 'claude' }, tTyped)
+
+      const locked = probeOf('away', 'locked', true)
+      const unlocked = probeOf('here', 'active', false)
+      assert.equal((await run(h, ['claude', 'PreToolUse'], ask(), {}, { probeDesktop: locked })).code, 2)
+      assert.ok(await readAttended(stateDir, 's1', now))
+
+      const retry = await run(
+        h,
+        ['claude', 'StopFailure'],
+        JSON.stringify({ hook_event_name: 'StopFailure', session_id: 's1', error: 'server_error' }),
+        {},
+        { probeDesktop: locked, sleep: async () => {} },
+      )
+      assert.equal(retry.code, 2)
+
+      // WHY: ADR-0094 unlocking within the remaining 30-minute window asks normally again under manual/slot too.
+      await turnOn(h)
+      assert.equal((await run(h, ['claude', 'PreToolUse'], ask(), {}, { probeDesktop: unlocked })).code, 0)
+    })
   })
 })

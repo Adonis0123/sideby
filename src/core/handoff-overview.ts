@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { HOOK_FAMILIES } from '../handoff/hook.ts'
 import type { Runtime } from '../runtime.ts'
 import type { HandoffSettings } from './config.ts'
+import { isAccountDisabled } from './disabled.ts'
 import { type ChainFile, FILES, type HandoffTrigger, readJsonFile } from './handoff-chain.ts'
 import type { HandoffDecision } from './handoff-select.ts'
 
@@ -76,7 +77,10 @@ export async function handoffOverview(
       .filter((f) => f.handoff?.starts.length && HOOK_FAMILIES.includes(f.id))
       .map((f) => f.id),
   )
-  const subs = (await rt.accounts()).filter((a) => starters.has(a.family) && a.kind === 'subscription')
+  const dis = rt.disabled()
+  const subs = (await rt.accounts()).filter(
+    (a) => starters.has(a.family) && a.kind === 'subscription' && !isAccountDisabled(a, dis),
+  )
   const takeover = await Promise.all(
     subs.map(async (a) => {
       let decision: HandoffDecision

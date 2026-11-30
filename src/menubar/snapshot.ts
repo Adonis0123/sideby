@@ -1,4 +1,5 @@
-// What the Menu Bar Item shows (spec §3.31, ADR-0034), computed here so the menu bar script only draws it.
+// What the Menu Bar Item shows (spec §3.31, ADR-0034, ADR-0094), computed here so the menu bar script only draws it.
+import { AWAY_IDLE_MINUTES, type DesktopPresence } from '../core/desktop-presence.ts'
 import type { HandoffPlan } from '../core/handoff.ts'
 import {
   bindingWindow,
@@ -11,6 +12,7 @@ import {
   windowLevel,
   worseLevel,
 } from '../core/quota-levels.ts'
+import { clockText, type UnattendedEffective, type UnattendedState } from '../core/unattended-state.ts'
 import { resetDate, resetWhen } from '../panel/page-logic.ts'
 import type { Account, FamilyLogo, LoginState, QuotaResult, QuotaWindow } from '../types.ts'
 import { fill, MENUBAR_STRINGS, type MenubarLang, type MenubarStrings } from './strings.ts'
@@ -116,6 +118,17 @@ export interface MenubarSection {
   more: { title: string; rows: MenubarRow[] } | null
 }
 
+export interface MenubarUnattended {
+  state: 'asking' | 'paused' | 'unattended'
+  headline: string
+  detail: string
+  checkedAt: string
+  action?: { kind: 'on-4h' | 'pause' | 'resume' | 'off'; label: string }
+  pendingCount: number
+  pendingPartial?: boolean
+  pendingLabel?: string
+}
+
 export interface MenubarSnapshot {
   schemaVersion: 1
   /**
@@ -135,6 +148,8 @@ export interface MenubarSnapshot {
   updatedAt: string
   lang: MenubarLang
   sections: MenubarSection[]
+  /** Optional Unattended Mode status summary shown at the bottom of the menu (`ADR-0094`). */
+  unattended?: MenubarUnattended
   /** Footer words; the script fills `{n}` of `updatedMinutes` itself. */
   labels: Pick<
     MenubarStrings,
@@ -759,12 +774,109 @@ function section(
  * levels (spec §3.26). The title shows the tightest of these by Limit Use, so it turns red when some tool has nothing
  * left to hand over to, and a weekly window at 87% stays quiet.
  */
+/** Formats the compact Unattended Mode section for the Menu Bar Item (`ADR-0094`). */
+export function menubarUnattended(
+  input: {
+    policy: UnattendedState
+    whenAway: boolean
+    presence: DesktopPresence
+    effective: UnattendedEffective
+    pending: number | { count: number; partial?: boolean }
+  },
+  now: Date,
+  lang: MenubarLang,
+): MenubarUnattended {
+  const s = MENUBAR_STRINGS[lang]
+  const zh = lang === 'zh'
+  const clock = (iso: string) => clockText(Date.parse(iso), now.getTime(), zh)
+  const { policy, whenAway, presence, effective, pending } = input
+  const pendingCount = typeof pending === 'number' ? pending : pending.count
+  const pendingPartial = typeof pending === 'number' ? false : Boolean(pending.partial)
+  const pendingOut = pendingPartial
+    ? {
+        pendingCount,
+        pendingPartial: true,
+        pendingLabel:
+          pendingCount > 0 ? fill(s.uaPendingPartialSome, { n: pendingCount }) : s.uaPendingPartial,
+      }
+    : pendingCount > 0
+      ? { pendingCount, pendingLabel: fill(s.uaPending, { n: pendingCount }) }
+      : { pendingCount: 0 }
+  if (effective.state === 'asking') {
+    const headline = presence.state === 'here' ? s.uaAskingHere : s.uaAsking
+    const detail =
+      policy.reason === 'slot'
+        ? policy.until
+          ? fill(s.uaAskingSlot, { time: clock(policy.until) })
+          : s.uaAskingSlotEndless
+        : whenAway
+          ? fill(s.uaAskingWhenAway, { m: AWAY_IDLE_MINUTES })
+          : policy.next
+            ? fill(s.uaAskingNext, { time: clock(policy.next.at) })
+            : s.uaAskingIdle
+    return {
+      state: 'asking',
+      headline,
+      detail,
+      checkedAt: presence.checkedAt,
+      action: { kind: 'on-4h', label: s.uaActOn4h },
+      ...pendingOut,
+    }
+  }
+  if (effective.state === 'paused') {
+    const headline = effective.until ? fill(s.uaPausedAt, { time: clock(effective.until) }) : s.uaPausedOpen
+    return {
+      state: 'paused',
+      headline,
+      detail: s.uaPausedDetail,
+      checkedAt: presence.checkedAt,
+      action: { kind: 'resume', label: s.uaActResume },
+      ...pendingOut,
+    }
+  }
+  const headline =
+    effective.reason === 'slot-locked' || effective.reason === 'away-locked'
+      ? s.uaUnattendedLocked
+      : effective.reason === 'slot-idle' || effective.reason === 'away-idle'
+        ? s.uaUnattendedIdle
+        : effective.reason === 'manual'
+          ? s.uaUnattendedManual
+          : s.uaUnattendedSlot
+  const detail = effective.until
+    ? fill(s.uaUnattendedUntil, { time: clock(effective.until) })
+    : effective.reason.startsWith('away-')
+      ? s.uaUnattendedAwayDetail
+      : s.uaUnattendedSlotDetail
+  const action =
+    effective.reason === 'session'
+      ? undefined
+      : effective.reason === 'manual'
+        ? ({ kind: 'off', label: s.uaActOff } as const)
+        : policy.reason === 'slot'
+          ? ({
+              kind: 'pause',
+              label: effective.until
+                ? fill(s.uaActPauseUntil, { time: clock(effective.until) })
+                : s.uaActPause,
+            } as const)
+          : ({ kind: 'pause', label: s.uaActPauseHour } as const)
+  return {
+    state: 'unattended',
+    headline,
+    detail,
+    checkedAt: presence.checkedAt,
+    ...(action ? { action } : {}),
+    ...pendingOut,
+  }
+}
+
 export function menubarSnapshot(
   families: readonly MenubarFamilyInput[],
   now: Date,
   lang: MenubarLang,
   hotkey: MenubarHotkey | null = null,
   sort: MenubarSort = 'order',
+  unattended?: MenubarUnattended,
 ): MenubarSnapshot {
   const s = MENUBAR_STRINGS[lang]
   let worst: { use: number; value: number; level: QuotaLevel; ref: string; tool: string } | null = null
@@ -853,6 +965,7 @@ export function menubarSnapshot(
     updatedAt: now.toISOString(),
     lang,
     sections,
+    ...(unattended ? { unattended } : {}),
     labels: {
       recommended,
       empty,

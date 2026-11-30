@@ -114,6 +114,8 @@ export function accountEnv(family: FamilyDef, account: Account, baseEnv: Env): E
 export interface LaunchCommandOptions {
   account: Account
   family: FamilyDef
+  /** Default Host arguments from config `families.<family>.args` (ADR-0097), placed before `accountArgs`. */
+  familyArgs?: readonly string[]
   accountArgs: readonly string[]
   userArgs: readonly string[]
   command: 'run' | 'login'
@@ -146,6 +148,7 @@ export function launchCommand(opts: LaunchCommandOptions): { bin: string; args: 
     ...select,
     ...(family.defaultArgs?.(account, opts.userArgs) ?? []),
     ...keep,
+    ...(opts.familyArgs ?? []),
     ...opts.accountArgs,
     ...opts.userArgs,
   ]

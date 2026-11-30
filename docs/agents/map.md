@@ -4,7 +4,7 @@ Where each part of the code lives. Linked from `AGENTS.md` ("Read when"); the pu
 
 ```
 src/
-├── cli/          argument parsing and subcommands; I/O only, no business logic
+├── cli/          argument parsing and subcommands; I/O only, no business logic; `agy-shim.ts` is the internal ACP routing entry (ADR-0096)
 ├── core/         paths, config, account discovery, Secret File, Share Modes, doctor, create, launch, atomic writes;
 │                 handoff.ts ranks Accounts for `sideby next` (Quota Pressure in quota-levels.ts);
 │                 handoff-select.ts, handoff-run.ts, handoff-chain.ts, handoff-brief.ts, handoff-doctor.ts: Auto Handoff (§3.17)
@@ -30,6 +30,8 @@ src/
 │                 trash.ts: shared `systemTrash` / `keepInState` helper (moves to system trash or `<state>/trash/`, never deletes)
 │                 remove.ts: Account removal plan & execution (§3.46, ADR-0087): Main Account and active-session guards, trash move, config/cache cleanup
 │                 orca-chat.ts: Orca Chat CLI adapter (ADR-0088): short-timeout cached `orca agent list --json` and shell-free `orca orchestration send --body-file` with structured outcome mapping
+│                 orca-chat-bindings.ts: sharded `orca-chat/accounts-v2/` sticky Chat bindings with legacy read-only import (ADR-0091, ADR-0096)
+│                 orca-shim.ts: opt-in PATH shim + reversible login-shell PATH block, conflict & sign-out detection, and idempotent `[agy00x]` Chat tagging (ADR-0096)
 ├── agy/          the `agy-statusline` and `agy-title` internal helpers (leaf imports only, ADR-0088): Session Label formatting, ancestor PID lookup, and `<state>/agy-live/<pid>.json` writer
 ├── plugins/      loader (trust checks), hook bus, built-in account-script
 ├── families/     claude, codex, grok, pi, agy: each a Family Plugin; index.ts lists built-ins in load order

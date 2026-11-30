@@ -186,7 +186,41 @@ export async function withdrawPendingDecision(
   if (kept.at !== at.toISOString() || kept.doneAt) return
   const dir = await existingDir(stateDir)
   if (!dir || !ID.test(kept.id)) return
-  await rm(join(dir, `${kept.id}.json`), { force: true }).catch(() => {})
+  // WHY: ADR-0094 never remove a Pending Decision if another process already marked it done meanwhile.
+  const file = join(dir, `${kept.id}.json`)
+  const current = await readOne(file)
+  if (!current || current.at !== at.toISOString() || current.doneAt !== undefined) return
+  await rm(file, { force: true }).catch(() => {})
+}
+
+/**
+ * Bounded open Pending Decision counter (`ADR-0094`) for the fast Menu Bar snapshot: never creates directories,
+ * never prunes old records, and caps disk reads at `maxScan` valid entries.
+ */
+export async function countOpenPendingDecisions(
+  stateDir: string,
+  maxScan = 500,
+): Promise<{ count: number; partial: boolean }> {
+  const dir = await existingDir(stateDir)
+  if (!dir) return { count: 0, partial: false }
+  let names: string[]
+  try {
+    names = await readdir(dir)
+  } catch {
+    return { count: 0, partial: false }
+  }
+  const allIds = names
+    .filter((n) => n.endsWith('.json'))
+    .map((n) => n.slice(0, -5))
+    .filter((id) => ID.test(id))
+  const partial = allIds.length > maxScan
+  const ids = allIds.slice(0, maxScan)
+  let count = 0
+  for (const id of ids) {
+    const d = await readOne(join(dir, `${id}.json`))
+    if (d && !d.doneAt) count++
+  }
+  return { count, partial }
 }
 
 /**

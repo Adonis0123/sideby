@@ -20,8 +20,11 @@ const GENERIC_ORCA_TITLE = /^antigravity\s+chat$/i
 export interface OrcaAgentEntry {
   orcaSessionId: string
   kind?: string
+  agent?: string
   state?: string
   title?: string
+  lastAssistantMessage?: string
+  updatedAt?: number
 }
 
 export type OrcaAgentListRunner = (
@@ -66,6 +69,31 @@ export async function findOrcaBin(env: Env): Promise<string | null> {
   return null
 }
 
+function parseOrcaAgentObject(item: unknown): OrcaAgentEntry | null {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return null
+  const a = item as Record<string, unknown>
+  const id = normalizeOrcaSessionId(
+    typeof a.orcaSessionId === 'string' ? a.orcaSessionId : typeof a.id === 'string' ? a.id : undefined,
+  )
+  if (!id) return null
+  const kind = typeof a.kind === 'string' ? a.kind : undefined
+  const agent = typeof a.agent === 'string' && a.agent ? a.agent : undefined
+  const state = typeof a.state === 'string' ? a.state : typeof a.status === 'string' ? a.status : undefined
+  const rawTitle = typeof a.title === 'string' ? a.title.replace(/\s+/g, ' ').trim() : ''
+  const title = rawTitle && !GENERIC_ORCA_TITLE.test(rawTitle) ? rawTitle : undefined
+  const rawLastMsg = typeof a.lastAssistantMessage === 'string' ? a.lastAssistantMessage.trim() : ''
+  const updatedAt = typeof a.updatedAt === 'number' && Number.isFinite(a.updatedAt) ? a.updatedAt : undefined
+  return {
+    orcaSessionId: id,
+    ...(kind ? { kind } : {}),
+    ...(agent ? { agent } : {}),
+    ...(state ? { state } : {}),
+    ...(title ? { title } : {}),
+    ...(rawLastMsg ? { lastAssistantMessage: rawLastMsg } : {}),
+    ...(updatedAt !== undefined ? { updatedAt } : {}),
+  }
+}
+
 export function parseOrcaAgentList(stdout: string, exitCode: number): Map<string, OrcaAgentEntry> | null {
   if (exitCode !== 0) return null
   let parsed: unknown
@@ -81,24 +109,62 @@ export function parseOrcaAgentList(stdout: string, exitCode: number): Map<string
   if (!Array.isArray(agents)) return null
   const out = new Map<string, OrcaAgentEntry>()
   for (const item of agents) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
-    const a = item as Record<string, unknown>
-    const id = normalizeOrcaSessionId(
-      typeof a.orcaSessionId === 'string' ? a.orcaSessionId : typeof a.id === 'string' ? a.id : undefined,
-    )
-    if (!id) continue
-    const kind = typeof a.kind === 'string' ? a.kind : undefined
-    const state = typeof a.state === 'string' ? a.state : typeof a.status === 'string' ? a.status : undefined
-    const rawTitle = typeof a.title === 'string' ? a.title.replace(/\s+/g, ' ').trim() : ''
-    const title = rawTitle && !GENERIC_ORCA_TITLE.test(rawTitle) ? rawTitle : undefined
-    out.set(id, {
-      orcaSessionId: id,
-      ...(kind ? { kind } : {}),
-      ...(state ? { state } : {}),
-      ...(title ? { title } : {}),
-    })
+    const entry = parseOrcaAgentObject(item)
+    if (entry) out.set(entry.orcaSessionId, entry)
   }
   return out
+}
+
+export function parseOrcaAgentShow(
+  stdout: string,
+  exitCode: number,
+  expectedId?: string,
+): { status: 'found'; entry: OrcaAgentEntry } | { status: 'missing' } | { status: 'unrecognized' } {
+  if (exitCode !== 0) return { status: 'unrecognized' }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(stdout)
+  } catch {
+    return { status: 'unrecognized' }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { status: 'unrecognized' }
+  const top = parsed as { ok?: unknown; result?: { places?: unknown } }
+  if (top.ok !== true || !top.result || !Array.isArray(top.result.places)) {
+    return { status: 'unrecognized' }
+  }
+  for (const item of top.result.places) {
+    const entry = parseOrcaAgentObject(item)
+    if (entry && (!expectedId || entry.orcaSessionId === expectedId)) {
+      return { status: 'found', entry }
+    }
+  }
+  return { status: 'missing' }
+}
+
+export function parseOrcaAgentRead(
+  stdout: string,
+  exitCode: number,
+): { entries: { kind?: string }[] } | null {
+  if (exitCode !== 0) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(stdout)
+  } catch {
+    return null
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+  const top = parsed as { ok?: unknown; result?: { entries?: unknown } }
+  if (top.ok !== true || !top.result || !Array.isArray(top.result.entries)) return null
+  const entries: { kind?: string }[] = []
+  for (const item of top.result.entries) {
+    if (item && typeof item === 'object' && !Array.isArray(item)) {
+      const k = (item as { kind?: unknown }).kind
+      entries.push(typeof k === 'string' ? { kind: k } : {})
+    } else {
+      entries.push({})
+    }
+  }
+  return { entries }
 }
 
 interface CacheEntry {

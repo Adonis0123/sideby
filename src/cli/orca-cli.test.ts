@@ -1,0 +1,746 @@
+// WHY: ADR-0096 tests for `runAgyShim`, `sideby orca` subcommands + schema validation, and Doctor `orca.*` warnings.
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { describe, it } from 'node:test'
+import { withFakeHome } from '../../testing/index.ts'
+import {
+  accountGeneration,
+  bindOrcaChatIfAbsent,
+  orcaChatBindingsV2Dir,
+  readOrcaChatBinding,
+  writeOrcaSetupMeta,
+} from '../core/orca-chat-bindings.ts'
+import { orcaShimDir } from '../core/orca-shim.ts'
+import { quotaStoreFile, writeQuotaStore } from '../core/quota-store.ts'
+import { createRuntime } from '../runtime.ts'
+import type { Account } from '../types.ts'
+import { runAgyShim } from './agy-shim.ts'
+import { checkSchema, runMain, sideby } from './cli-test-helpers.ts'
+
+async function seedAgyAccounts(
+  h: {
+    write: (rel: string, data: string, mode?: number) => Promise<unknown>
+    path: (rel: string) => string
+    bin: string
+  },
+  opts: { with003?: boolean; signedOut002?: boolean } = {},
+) {
+  await h.write('.gemini/antigravity-cli/settings.json', '{}')
+  await h.write('.gemini/antigravity-cli-002/settings.json', '{}')
+  if (!opts.signedOut002) {
+    await h.write('.gemini/antigravity-cli-002/antigravity-oauth-token', 'tok-2', 0o600)
+  }
+  if (opts.with003) {
+    await h.write('.gemini/antigravity-cli-003/settings.json', '{}')
+    await h.write('.gemini/antigravity-cli-003/antigravity-oauth-token', 'tok-3', 0o600)
+  }
+  await h.write(
+    '.config/sideby/config.json',
+    JSON.stringify({
+      aliases: {
+        agy002: 'agy:002',
+        ...(opts.with003 ? { agy003: 'agy:003' } : {}),
+      },
+    }),
+  )
+  await writeFile(join(h.bin, 'agy'), '#!/bin/sh\necho real-agy\n', { mode: 0o755 })
+}
+
+async function seedAgyQuota(stateDir: string, name: string, usedPercent: number) {
+  await writeQuotaStore(quotaStoreFile(stateDir, 'agy', name), {
+    version: 1,
+    attemptedAt: '2026-11-30T00:00:00.000Z',
+    quota: {
+      status: 'ok',
+      observedAt: '2026-11-30T00:00:00.000Z',
+      source: 'cli',
+      windows: [
+        {
+          label: '7d',
+          name: 'Gemini Models',
+          windowMinutes: 10080,
+          usedPercent,
+          resetsAt: '2026-12-07T00:00:00.000Z',
+        },
+      ],
+    },
+  })
+}
+
+const fakeOrcaClean = {
+  findBin: async () => '/usr/local/bin/orca',
+  run: async (_bin: string, args: readonly string[]) => {
+    if (args[0] === 'account') {
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({
+          ok: true,
+          result: {
+            accounts: [],
+            activeAccountId: null,
+            selectedAccountId: null,
+            chatAgySignedOut: false,
+            chatUsesAgy: true,
+          },
+        }),
+      }
+    }
+    if (args[0] === 'agent' && args[1] === 'show') {
+      const id = args[2] ?? ''
+      if (id.startsWith('old-') || id.startsWith('unconfirmed-')) {
+        return { exitCode: 0, stdout: JSON.stringify({ ok: true, result: { places: [] } }) }
+      }
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({
+          ok: true,
+          result: {
+            places: [
+              {
+                orcaSessionId: id,
+                kind: 'chat',
+                agent: 'antigravity',
+                state: 'working',
+                title: 'Antigravity Chat',
+                lastAssistantMessage: null,
+                updatedAt: Date.now(),
+              },
+            ],
+          },
+        }),
+      }
+    }
+    if (args[0] === 'agent' && args[1] === 'read') {
+      return { exitCode: 0, stdout: JSON.stringify({ ok: true, result: { entries: [] } }) }
+    }
+    return { exitCode: 0, stdout: '{"ok":true}' }
+  },
+}
+
+describe('sideby orca CLI, agy-shim, and Doctor (ADR-0096)', () => {
+  it('routes bound and unbound Orca acp Chats by pinned target, cached quota, or fallback to main without spawning /usage', async () => {
+    await withFakeHome(async (h) => {
+      await seedAgyAccounts(h, { with003: true })
+      const stateDir = h.path('.local/state/sideby')
+      const baseEnv = { ...h.env, ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: 'chat-auto-1' }
+      const spawned: Array<{ bin: string; args: readonly string[]; account?: string; flag?: string }> = []
+      const spawner = async (bin: string, args: readonly string[], env: NodeJS.ProcessEnv) => {
+        spawned.push({ bin, args, account: env.SIDEBY_ACCOUNT, flag: env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE })
+        return 0
+      }
+      const errs: string[] = []
+      const io = { err: (s: string) => errs.push(s) }
+
+      // WHY: when no quota is cached, auto picks agy:main first and binds it to the Chat id.
+      assert.equal(
+        await runAgyShim(['acp'], io, { env: baseEnv, spawnHost: spawner, inspectOrca: fakeOrcaClean }),
+        0,
+      )
+      assert.equal(spawned.at(-1)?.account, 'agy:main')
+      assert.equal(spawned.at(-1)?.flag, undefined)
+      assert.equal(await readOrcaChatBinding(stateDir, 'chat-auto-1', 'agy'), 'agy:main')
+
+      // WHY: once cached quota shows 003 has most headroom, a new Chat picks agy:003 even when reused later.
+      await seedAgyQuota(stateDir, 'main', 80)
+      await seedAgyQuota(stateDir, '002', 60)
+      await seedAgyQuota(stateDir, '003', 10)
+      const env2 = { ...h.env, ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: 'chat-auto-2' }
+      assert.equal(
+        await runAgyShim(['acp', '--cwd', '/tmp'], io, {
+          env: env2,
+          spawnHost: spawner,
+          inspectOrca: fakeOrcaClean,
+        }),
+        0,
+      )
+      assert.equal(spawned.at(-1)?.account, 'agy:003')
+      assert.ok(spawned.at(-1)?.args.some((x) => x.startsWith('--app_data_dir=')))
+      assert.equal(spawned.at(-1)?.flag, '1')
+
+      // WHY: waking chat-auto-1 stays on agy:main regardless of new target or higher quota elsewhere.
+      assert.equal((await sideby(h, ['orca', 'target', 'agy002', '--yes', '--json'])).code, 0)
+      assert.equal(
+        await runAgyShim(['acp'], io, { env: baseEnv, spawnHost: spawner, inspectOrca: fakeOrcaClean }),
+        0,
+      )
+      assert.equal(spawned.at(-1)?.account, 'agy:main')
+
+      // WHY: a brand-new Chat obeys the pinned config.orca.target (agy:002).
+      const env3 = { ...h.env, ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: 'chat-pinned-3' }
+      assert.equal(
+        await runAgyShim(['acp'], io, { env: env3, spawnHost: spawner, inspectOrca: fakeOrcaClean }),
+        0,
+      )
+      assert.equal(spawned.at(-1)?.account, 'agy:002')
+      assert.equal(await readOrcaChatBinding(stateDir, 'chat-pinned-3', 'agy'), 'agy:002')
+
+      // WHY: configured families.agy.args reaches both existing bound Chats and brand-new Chats (ADR-0097 F12).
+      const baseCfg = JSON.parse(await readFile(h.path('.config/sideby/config.json'), 'utf8')) as Record<
+        string,
+        unknown
+      >
+      await writeFile(
+        h.path('.config/sideby/config.json'),
+        JSON.stringify({ ...baseCfg, families: { agy: { args: ['--model', 'family-model'] } } }),
+      )
+      assert.equal(
+        await runAgyShim(['acp'], io, { env: env3, spawnHost: spawner, inspectOrca: fakeOrcaClean }),
+        0,
+      )
+      assert.equal(spawned.at(-1)?.account, 'agy:002')
+      assert.ok(spawned.at(-1)?.args.includes('--model'))
+      assert.ok(spawned.at(-1)?.args.includes('family-model'))
+      assert.ok(spawned.at(-1)?.args.some((x) => x.startsWith('--app_data_dir=')))
+      const env4 = { ...h.env, ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: 'chat-family-args-new' }
+      assert.equal(
+        await runAgyShim(['acp'], io, { env: env4, spawnHost: spawner, inspectOrca: fakeOrcaClean }),
+        0,
+      )
+      assert.equal(spawned.at(-1)?.account, 'agy:002')
+      assert.ok(spawned.at(-1)?.args.includes('--model'))
+      assert.ok(spawned.at(-1)?.args.includes('family-model'))
+      assert.ok(spawned.at(-1)?.args.some((x) => x.startsWith('--app_data_dir=')))
+    })
+  })
+
+  it('fails closed on missing session id, disabled/missing/recreated/signed-out/exhausted accounts, and Orca managed conflicts', async () => {
+    await withFakeHome(async (h) => {
+      await seedAgyAccounts(h)
+      const stateDir = h.path('.local/state/sideby')
+      const acc2: Account = {
+        ref: 'agy:002',
+        family: 'agy',
+        name: '002',
+        isMain: false,
+        dir: h.path('.gemini/antigravity-cli-002'),
+        kind: 'subscription',
+      }
+      const now = new Date('2026-11-30T00:00:00Z')
+      let spawns = 0
+      const spawner = async () => {
+        spawns++
+        return 0
+      }
+      const errs: string[] = []
+      const io = { err: (s: string) => errs.push(s) }
+
+      // WHY: invalid/missing ORCA_AGENT_SESSION_ID must never silently fall back to main.
+      assert.equal(
+        await runAgyShim(['acp'], io, {
+          env: { ...h.env, ORCA_STRUCTURED_SESSION: '1' },
+          spawnHost: spawner,
+          inspectOrca: fakeOrcaClean,
+        }),
+        1,
+      )
+      assert.equal(spawns, 0)
+
+      // WHY: a restored older Chat omitted by setup snapshot stays unconfirmed under both auto and pinned targets (ADR-0096 F02).
+      await writeOrcaSetupMeta(stateDir, {
+        setupAt: new Date(Date.now() - 1_000).toISOString(),
+        snapshotComplete: true,
+      })
+      for (const modeTarget of ['auto', 'agy002']) {
+        assert.equal((await sideby(h, ['orca', 'target', modeTarget, '--yes', '--json'])).code, 0)
+        assert.equal(
+          await runAgyShim(['acp'], io, {
+            env: { ...h.env, ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: 'old-missed-1' },
+            spawnHost: spawner,
+            inspectOrca: fakeOrcaClean,
+          }),
+          1,
+        )
+        assert.equal(await readOrcaChatBinding(stateDir, 'old-missed-1', 'agy'), null)
+      }
+      assert.equal((await sideby(h, ['orca', 'target', 'auto', '--yes', '--json'])).code, 0)
+
+      // WHY: incomplete setup snapshot fails closed even when Orca `updatedAt` looks recent (ADR-0096 F02).
+      await writeOrcaSetupMeta(stateDir, {
+        setupAt: new Date(Date.now() - 10_000).toISOString(),
+        snapshotComplete: false,
+      })
+      assert.equal(
+        await runAgyShim(['acp'], io, {
+          env: { ...h.env, ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: 'chat-incomplete-snap' },
+          spawnHost: spawner,
+          inspectOrca: fakeOrcaClean,
+        }),
+        1,
+      )
+      assert.equal(await readOrcaChatBinding(stateDir, 'chat-incomplete-snap', 'agy'), null)
+      await writeOrcaSetupMeta(stateDir, {
+        setupAt: new Date(Date.now() - 1_000).toISOString(),
+        snapshotComplete: true,
+      })
+
+      // WHY: generic recent Chat stays unconfirmed if `agent read` fails (timeout/null) or returns 1 turn (ADR-0096 F02).
+      for (const [id, readRes] of [
+        ['unconfirmed-timeout', { exitCode: 1, stdout: '' }],
+        [
+          'unconfirmed-one-turn',
+          {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              ok: true,
+              result: { entries: [{ kind: 'user', text: 'earlier question' }] },
+            }),
+          },
+        ],
+      ] as const) {
+        assert.equal(
+          await runAgyShim(['acp'], io, {
+            env: { ...h.env, ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: id },
+            spawnHost: spawner,
+            inspectOrca: {
+              findBin: async () => '/usr/local/bin/orca',
+              run: async (bin, args) => {
+                if (args[0] === 'agent' && args[1] === 'show') {
+                  return {
+                    exitCode: 0,
+                    stdout: JSON.stringify({
+                      ok: true,
+                      result: {
+                        places: [
+                          {
+                            orcaSessionId: id,
+                            kind: 'chat',
+                            agent: 'antigravity',
+                            state: 'working',
+                            title: 'Antigravity Chat',
+                            lastAssistantMessage: null,
+                            updatedAt: Date.now(),
+                          },
+                        ],
+                      },
+                    }),
+                  }
+                }
+                if (args[0] === 'agent' && args[1] === 'read') return readRes
+                return fakeOrcaClean.run(bin, args)
+              },
+            },
+          }),
+          1,
+        )
+        assert.equal(await readOrcaChatBinding(stateDir, id, 'agy'), null)
+      }
+
+      // WHY: Orca native account switching rejects unreadable bindings, disabled main, and valid bound main/non-main/pre-existing Chats (ADR-0096 F03).
+      const accMain: Account = {
+        ref: 'agy:main',
+        family: 'agy',
+        name: 'main',
+        isMain: true,
+        dir: h.path('.gemini/antigravity-cli'),
+        kind: 'subscription',
+      }
+      await bindOrcaChatIfAbsent(stateDir, 'chat-nonmain', acc2, 'agy', now, { origin: 'shim' })
+      await bindOrcaChatIfAbsent(stateDir, 'chat-bound-main', accMain, 'agy', now, { origin: 'shim' })
+      await bindOrcaChatIfAbsent(stateDir, 'chat-preexisting-main', accMain, 'agy', now, {
+        origin: 'pre-existing',
+      })
+      const badHash = createHash('sha256').update('chat-bad-shard').digest('hex')
+      await mkdir(join(orcaChatBindingsV2Dir(stateDir), 'by-id', badHash.slice(0, 2)), {
+        recursive: true,
+        mode: 0o700,
+      })
+      await writeFile(
+        join(orcaChatBindingsV2Dir(stateDir), 'by-id', badHash.slice(0, 2), `${badHash}.json`),
+        '{corrupt',
+        { mode: 0o600 },
+      )
+      const orcaConflict = {
+        findBin: async () => '/usr/local/bin/orca',
+        run: async () => ({
+          exitCode: 0,
+          stdout: JSON.stringify({
+            ok: true,
+            result: { accounts: [{ id: 'x' }], activeAccountId: 'x', selectedAccountId: null },
+          }),
+        }),
+      }
+      assert.equal(
+        await runAgyShim(['acp'], io, {
+          env: { ...h.env, ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: 'chat-bad-shard' },
+          spawnHost: spawner,
+          inspectOrca: orcaConflict,
+        }),
+        1,
+      )
+      assert.equal(
+        await runAgyShim(['acp'], io, {
+          env: { ...h.env, ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: 'chat-bound-main' },
+          spawnHost: spawner,
+          inspectOrca: orcaConflict,
+        }),
+        1,
+      )
+      assert.equal(
+        await runAgyShim(['acp'], io, {
+          env: { ...h.env, ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: 'chat-preexisting-main' },
+          spawnHost: spawner,
+          inspectOrca: orcaConflict,
+        }),
+        1,
+      )
+      assert.equal(
+        await runAgyShim(['acp'], io, {
+          env: { ...h.env, ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: 'chat-nonmain' },
+          spawnHost: spawner,
+          inspectOrca: orcaConflict,
+        }),
+        1,
+      )
+      assert.equal((await sideby(h, ['disable', 'agy:main', '--json'])).code, 0)
+      assert.equal(
+        await runAgyShim(['acp'], io, {
+          env: { ...h.env, ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: 'chat-bound-main' },
+          spawnHost: spawner,
+          inspectOrca: orcaConflict,
+        }),
+        1,
+      )
+      assert.equal(
+        await runAgyShim(['acp'], io, {
+          env: { ...h.env, ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: 'chat-preexisting-main' },
+          spawnHost: spawner,
+          inspectOrca: orcaConflict,
+        }),
+        1,
+      )
+      assert.equal((await sideby(h, ['enable', 'agy:main', '--json'])).code, 0)
+      assert.equal(spawns, 0)
+
+      // Unbound under Orca native switching passes through cleanly without touching Orca's launch.
+      assert.equal(
+        await runAgyShim(['acp'], io, {
+          env: { ...h.env, ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: 'chat-unbound-native' },
+          spawnHost: spawner,
+          inspectOrca: orcaConflict,
+        }),
+        0,
+      )
+      assert.equal(spawns, 1)
+
+      // WHY: legacy `sideby run <acct> -- acp` cannot overwrite an existing sticky Chat binding (ADR-0096 F01).
+      const hNonMain = createHash('sha256').update('chat-nonmain').digest('hex')
+      const nonMainShard = join(
+        orcaChatBindingsV2Dir(stateDir),
+        'by-id',
+        hNonMain.slice(0, 2),
+        `${hNonMain}.json`,
+      )
+      const shardBeforeRun = await readFile(nonMainShard, 'utf8')
+      const legacyOverwrite = await sideby(h, ['run', 'agy:main', '--', 'acp'], {
+        ORCA_STRUCTURED_SESSION: '1',
+        ORCA_AGENT_SESSION_ID: 'chat-nonmain',
+      })
+      assert.equal(legacyOverwrite.code, 1)
+      assert.equal(await readFile(nonMainShard, 'utf8'), shardBeforeRun)
+
+      // WHY: an alias that injects `acp` cannot overwrite an existing sticky Chat binding either (ADR-0096 F01).
+      const cfgBeforeAlias = JSON.parse(await readFile(h.path('.config/sideby/config.json'), 'utf8')) as {
+        aliases?: Record<string, unknown>
+      }
+      await writeFile(
+        h.path('.config/sideby/config.json'),
+        JSON.stringify({
+          ...cfgBeforeAlias,
+          aliases: { ...(cfgBeforeAlias.aliases ?? {}), agyacp: { account: 'agy:main', args: ['acp'] } },
+        }),
+      )
+      const aliasOverwrite = await sideby(h, ['run', 'agyacp'], {
+        ORCA_STRUCTURED_SESSION: '1',
+        ORCA_AGENT_SESSION_ID: 'chat-nonmain',
+      })
+      assert.equal(aliasOverwrite.code, 1)
+      assert.equal(await readFile(nonMainShard, 'utf8'), shardBeforeRun)
+
+      // WHY: disabling agy:002 blocks waking chat-nonmain both normally and under managedActive.
+      assert.equal((await sideby(h, ['disable', 'agy:002', '--json'])).code, 0)
+      assert.equal(
+        await runAgyShim(['acp'], io, {
+          env: { ...h.env, ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: 'chat-nonmain' },
+          spawnHost: spawner,
+          inspectOrca: fakeOrcaClean,
+        }),
+        1,
+      )
+      assert.equal(
+        await runAgyShim(['acp'], io, {
+          env: { ...h.env, ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: 'chat-nonmain' },
+          spawnHost: spawner,
+          inspectOrca: orcaConflict,
+        }),
+        1,
+      )
+      assert.equal((await sideby(h, ['enable', 'agy:002', '--json'])).code, 0)
+
+      // WHY: recreating the account directory invalidates the stored generation (bound-missing -> fail).
+      await rm(acc2.dir, { recursive: true, force: true })
+      await mkdir(acc2.dir, { recursive: true })
+      await h.write('.gemini/antigravity-cli-002/settings.json', '{}')
+      await h.write('.gemini/antigravity-cli-002/antigravity-oauth-token', 'tok-2', 0o600)
+      assert.notEqual(await accountGeneration(acc2.dir), undefined)
+      assert.equal(
+        await runAgyShim(['acp'], io, {
+          env: { ...h.env, ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: 'chat-nonmain' },
+          spawnHost: spawner,
+          inspectOrca: fakeOrcaClean,
+        }),
+        1,
+      )
+
+      // WHY: pinned signed-out target fails closed; exhausted 100% quota across all enabled accounts fails closed.
+      await seedAgyQuota(stateDir, 'main', 100)
+      await seedAgyQuota(stateDir, '002', 100)
+      assert.equal(
+        await runAgyShim(['acp'], io, {
+          env: { ...h.env, ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: 'chat-exhausted' },
+          spawnHost: spawner,
+          inspectOrca: fakeOrcaClean,
+        }),
+        1,
+      )
+      assert.equal(spawns, 1)
+
+      // WHY: `sideby resume agy -- --app_data_dir=...` enforces sticky Chat bindings and disabled status (ADR-0096 F01).
+      await bindOrcaChatIfAbsent(stateDir, 'chat-resume-bound', acc2, 'agy', now, { origin: 'shim' })
+      const rtResumeConflict = await createRuntime({
+        env: { ...h.env, ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: 'chat-resume-bound' },
+      })
+      await assert.rejects(
+        () => rtResumeConflict.resumeLaunch('agy', ['--app_data_dir=antigravity-cli', 'acp']),
+        (err: { code?: string }) => err.code === 'conflict',
+      )
+      assert.equal((await sideby(h, ['disable', 'agy:002', '--json'])).code, 0)
+      const rtResumeDisabled = await createRuntime({ env: h.env })
+      await assert.rejects(
+        () => rtResumeDisabled.resumeLaunch('agy', ['--app_data_dir=antigravity-cli-002']),
+        /disabled/i,
+      )
+      assert.equal((await sideby(h, ['enable', 'agy:002', '--json'])).code, 0)
+
+      // WHY: invalid launch args on a new unbound Chat reject without writing a sticky binding (ADR-0096 F13).
+      const cfgForF13 = JSON.parse(await readFile(h.path('.config/sideby/config.json'), 'utf8')) as Record<
+        string,
+        unknown
+      >
+      await writeFile(
+        h.path('.config/sideby/config.json'),
+        JSON.stringify({ ...cfgForF13, families: { agy: { args: ['--app_data_dir=other'] } } }),
+      )
+      assert.equal((await sideby(h, ['orca', 'target', 'agy002', '--yes', '--json'])).code, 0)
+      assert.equal(
+        await runAgyShim(['acp'], io, {
+          env: { ...h.env, ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: 'chat-bad-args-unbound' },
+          spawnHost: spawner,
+          inspectOrca: fakeOrcaClean,
+        }),
+        1,
+      )
+      assert.equal(await readOrcaChatBinding(stateDir, 'chat-bad-args-unbound', 'agy'), null)
+      await writeFile(h.path('.config/sideby/config.json'), JSON.stringify({ ...cfgForF13, families: {} }))
+      await seedAgyQuota(stateDir, '002', 20)
+      assert.equal((await sideby(h, ['orca', 'target', 'agy002', '--yes', '--json'])).code, 0)
+      assert.equal(
+        await runAgyShim(['acp'], io, {
+          env: { ...h.env, ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: 'chat-bad-args-unbound' },
+          spawnHost: spawner,
+          inspectOrca: fakeOrcaClean,
+        }),
+        0,
+      )
+      assert.equal(await readOrcaChatBinding(stateDir, 'chat-bad-args-unbound', 'agy'), 'agy:002')
+      assert.equal(spawns, 2)
+    })
+  })
+
+  it('validates sideby orca exit-10 vs --yes subcommands, schemas, antigravity-only snapshotting, and disabled tag errors', async () => {
+    await withFakeHome(async (h) => {
+      await seedAgyAccounts(h)
+      const st = await sideby(h, ['orca', 'status', '--json'])
+      assert.equal(st.code, 0, st.err)
+      checkSchema('orca-status', st.out)
+
+      const setupPlan = await sideby(h, ['orca', 'setup', '--json'])
+      assert.equal(setupPlan.code, 10)
+      assert.equal(checkSchema('orca-setup', setupPlan.out).changed, true)
+
+      const setupYes = await sideby(h, ['orca', 'setup', '--yes', '--json'])
+      assert.equal(setupYes.code, 0, setupYes.err)
+      assert.equal(checkSchema('orca-setup', setupYes.out).applied, true)
+
+      // WHY: setup must report inactive/unverified when login PATH is missing the shim or probe fails (ADR-0096 F07).
+      await h.mkdir('fake-shell-missing')
+      await writeFile(
+        h.path('fake-shell-missing/zsh'),
+        `#!/bin/sh\nprintf '__SIDEBY_PATH__%s__END__\\n' "${h.path('fake-shell-missing')}"\n`,
+        { mode: 0o755 },
+      )
+      await writeFile(
+        h.path('fake-shell-missing/bash'),
+        `#!/bin/sh\nprintf '%s\\n' "${h.path('fake-shell-missing')}"\n`,
+        { mode: 0o755 },
+      )
+      const setupMissingJson = await sideby(h, ['orca', 'setup', '--json'], {
+        PATH: `${h.path('fake-shell-missing')}:${h.env.PATH ?? ''}`,
+      })
+      assert.equal(setupMissingJson.code, 0, setupMissingJson.err)
+      const setupMissingParsed = checkSchema('orca-setup', setupMissingJson.out)
+      assert.equal(setupMissingParsed.changed, false)
+      assert.equal(setupMissingParsed.alreadyActive, false)
+      assert.equal(setupMissingParsed.probeStatus, 'missing-from-path')
+
+      await h.mkdir('fake-shell-fail')
+      await writeFile(h.path('fake-shell-fail/zsh'), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+      await writeFile(h.path('fake-shell-fail/bash'), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+      const setupFailedJson = await sideby(h, ['orca', 'setup', '--json'], {
+        PATH: `${h.path('fake-shell-fail')}:${h.env.PATH ?? ''}`,
+      })
+      assert.equal(setupFailedJson.code, 0, setupFailedJson.err)
+      const setupFailedParsed = checkSchema('orca-setup', setupFailedJson.out)
+      assert.equal(setupFailedParsed.changed, false)
+      assert.equal(setupFailedParsed.alreadyActive, false)
+      assert.equal(setupFailedParsed.probeStatus, 'probe-failed')
+      const setupFailedText = await sideby(h, ['orca', 'setup'], {
+        PATH: `${h.path('fake-shell-fail')}:${h.env.PATH ?? ''}`,
+      })
+      assert.equal(setupFailedText.code, 0, setupFailedText.err)
+      assert.ok(!setupFailedText.out.includes('already set up and active'))
+
+      const tgtPlan = await sideby(h, ['orca', 'target', 'agy002', '--json'])
+      assert.equal(tgtPlan.code, 10)
+      checkSchema('orca-target', tgtPlan.out)
+      const tgtYes = await sideby(h, ['orca', 'target', 'agy002', '--yes', '--json'])
+      assert.equal(tgtYes.code, 0)
+      assert.equal(checkSchema('orca-target', tgtYes.out).applied, true)
+
+      // WHY: verify batch chat lookup schema and pre-existing snapshot ignoring non-Antigravity chats via runtime.
+      const acc2: Account = {
+        ref: 'agy:002',
+        family: 'agy',
+        name: '002',
+        isMain: false,
+        dir: h.path('.gemini/antigravity-cli-002'),
+        kind: 'subscription',
+      }
+      await bindOrcaChatIfAbsent(h.path('.local/state/sideby'), 'chat-bound-1', acc2, 'agy', new Date(), {
+        origin: 'shim',
+      })
+      const chatsRes = await runMain(['orca', 'chats', '--ids-stdin', '--json'], {
+        env: h.env,
+        input: JSON.stringify({ ids: ['chat-bound-1', 'chat-missing-2'] }),
+      })
+      assert.equal(chatsRes.code, 0, chatsRes.err)
+      const chatsJson = checkSchema('orca-chats', chatsRes.out)
+      const bindings = chatsJson.bindings as Array<{ state: string; accountLabel?: string }>
+      assert.equal(bindings[0]?.state, 'bound')
+      assert.equal(bindings[0]?.accountLabel, 'agy002')
+      assert.equal(bindings[1]?.state, 'unbound')
+
+      const renameCalls: string[][] = []
+      const rt = await createRuntime({
+        env: h.env,
+        orcaShim: {
+          findOrcaBin: async () => '/usr/local/bin/orca',
+          runCommand: async (_bin, args) => {
+            renameCalls.push([...args])
+            if (args[0] === 'account') {
+              return { exitCode: 0, stdout: JSON.stringify({ ok: true, result: { accounts: [] } }) }
+            }
+            return { exitCode: 0, stdout: '{"ok":true}' }
+          },
+          orcaAgents: async () => ({
+            exitCode: 0,
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                agents: [
+                  {
+                    orcaSessionId: 'orca_session_id:chat-bound-1',
+                    kind: 'chat',
+                    agent: 'antigravity',
+                    title: 'Fix auth',
+                  },
+                  {
+                    orcaSessionId: 'orca_session_id:pre-agy',
+                    kind: 'chat',
+                    agent: 'antigravity',
+                    title: 'Old agy',
+                  },
+                  {
+                    orcaSessionId: 'orca_session_id:claude-chat',
+                    kind: 'chat',
+                    agent: 'claude',
+                    title: 'Claude chat',
+                  },
+                ],
+              },
+            }),
+          }),
+          probeLoginPath: async () => `${orcaShimDir(h.path(''), h.env)}:${h.bin}`,
+        },
+      })
+      const appliedRt = await rt.orcaSetupApply()
+      assert.equal(appliedRt.snapshottedChats, 1)
+      assert.equal(await readOrcaChatBinding(h.path('.local/state/sideby'), 'claude-chat', 'agy'), null)
+
+      const tagPlan = await rt.orcaTagPlan('chat-bound-1')
+      assert.equal(tagPlan.nextTitle, '[agy002] Fix auth')
+      const tagRes = await rt.orcaTagApply('chat-bound-1')
+      assert.equal(tagRes.changed, true)
+      assert.ok(
+        renameCalls.some((a) => a[0] === 'chat' && a[1] === 'rename' && a.includes('[agy002] Fix auth')),
+      )
+
+      // WHY: tagging a Chat bound to a disabled account throws UserError with code `'disabled'`.
+      await sideby(h, ['disable', 'agy:002', '--json'])
+      await assert.rejects(
+        () => rt.orcaTagPlan('chat-bound-1'),
+        (err: { code?: string }) => err.code === 'disabled',
+      )
+
+      const tdPlan = await sideby(h, ['orca', 'teardown', '--json'])
+      assert.equal(tdPlan.code, 10)
+      checkSchema('orca-teardown', tdPlan.out)
+      const tdYes = await sideby(h, ['orca', 'teardown', '--yes', '--json'])
+      assert.equal(tdYes.code, 0)
+      checkSchema('orca-teardown', tdYes.out)
+    })
+  })
+
+  it('emits Doctor warnings when shim is shadowed, Orca native accounts conflict, or agy:main is signed out', async () => {
+    await withFakeHome(async (h) => {
+      await seedAgyAccounts(h)
+      await sideby(h, ['orca', 'setup', '--yes', '--json'])
+      const rt = await createRuntime({
+        env: h.env,
+        orcaShim: {
+          probeLoginPath: async () => `${h.bin}:${orcaShimDir(h.path(''), h.env)}`,
+          findOrcaBin: async () => '/usr/local/bin/orca',
+          runCommand: async () => ({
+            exitCode: 0,
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                accounts: [{ id: 'orca-1' }],
+                activeAccountId: 'orca-1',
+                selectedAccountId: 'orca-1',
+                chatAgySignedOut: true,
+                chatUsesAgy: true,
+              },
+            }),
+          }),
+        },
+      })
+      const report = await rt.doctor({ persist: false })
+      const codes = new Set(report.general.map((f) => f.code))
+      assert.equal(codes.has('orca.shim-shadowed'), true)
+      assert.equal(codes.has('orca.managed-conflict'), true)
+      assert.equal(codes.has('orca.main-signed-out'), true)
+    })
+  })
+})

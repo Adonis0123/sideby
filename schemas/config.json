@@ -131,6 +131,25 @@
       },
       "description": "Per-Account settings keyed by `<family>:<name>`."
     },
+    "families": {
+      "type": "object",
+      "patternProperties": {
+        "^.*$": {
+          "type": "object",
+          "properties": {
+            "args": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Default Host arguments sideby passes when starting any account of this family, before `accounts.<ref>.args`, alias arguments and command-line arguments (ADR-0097)."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "description": "Per-Family settings keyed by family id (such as `claude`, `codex`, `grok`, `agy`)."
+    },
     "aliases": {
       "type": "object",
       "patternProperties": {
@@ -462,6 +481,18 @@
       "additionalProperties": false,
       "description": "Antigravity CLI launches and account picking (ADR-0091)."
     },
+    "orca": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "type": "string",
+          "pattern": "^(auto|agy:[a-z0-9][a-z0-9-]*)$",
+          "description": "Default Antigravity CLI account for new Orca Chats (`auto` or `agy:<name>`, ADR-0096). Defaults to `auto`."
+        }
+      },
+      "additionalProperties": false,
+      "description": "Orca Antigravity Chat routing (ADR-0096)."
+    },
     "unattended": {
       "type": "object",
       "properties": {
@@ -547,6 +578,14 @@
             }
           ],
           "description": "Answer Wait (ADR-0077): how many minutes a question or a permission prompt shown in a Claude session sideby started waits for a person. Once it has waited this long with nobody answering and Unattended Mode is on, the session goes on as Unattended Mode would: the question with the recommended choice where it can be undone, the permission prompt refused (never allowed); each is kept as a Pending Decision. A turn that ended on a question written as text goes on the same way. `false`: never, questions wait for you. Not set: 10 minutes."
+        },
+        "askWhileHere": {
+          "type": "boolean",
+          "description": "When true (ADR-0094), sessions ask normally during Schedule Slots while the local macOS console is unlocked and had input within 10 minutes; defaults to true on first Slot creation on macOS, false when omitted on existing schedules."
+        },
+        "whenAway": {
+          "type": "boolean",
+          "description": "When true (ADR-0094), Unattended Mode activates automatically outside Schedule Slots when the local macOS console is locked or idle for 10+ minutes. False by default."
         }
       },
       "additionalProperties": false,
@@ -652,6 +691,50 @@
       },
       "additionalProperties": false,
       "description": "Display Order (spec §3.25): the order you gave families and accounts in the Panel, the accounts you pinned, and what you hid. Display only: it never changes which account a Handoff picks."
+    },
+    "disabled": {
+      "type": "object",
+      "properties": {
+        "families": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true,
+          "description": "Family ids paused from quota checks, picks, handoffs, AI Tasks and launches (ADR-0095). Session History and shared items stay intact."
+        },
+        "accounts": {
+          "type": "object",
+          "patternProperties": {
+            "^.*$": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "uniqueItems": true
+            }
+          },
+          "description": "Per family, account names paused individually (ADR-0095); same-login directories are toggled together."
+        },
+        "keep": {
+          "type": "object",
+          "patternProperties": {
+            "^.*$": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "uniqueItems": true
+            }
+          },
+          "description": "Per disabled family, API account names that stay runnable as explicit exceptions (ADR-0095). Preserved across enable/disable."
+        }
+      },
+      "additionalProperties": false,
+      "description": "Disabled Families and Accounts (ADR-0095): pauses quota fetches, picks, handoffs and launches while keeping Session History and configuration."
     },
     "quota": {
       "type": "object",

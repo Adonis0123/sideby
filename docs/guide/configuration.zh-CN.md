@@ -43,16 +43,19 @@
 | `plugins.<name>` | 单个插件的设置；`enabled` 控制开关，内置家族也适用。 |
 | `pickCommands` | 自动选号命令：短名到家族的映射（`{ "cc": "claude", "ag": "agy" }`）。每次运行启动这个家族额度最多的账号，都没有额度数据时启动主账号。与 `aliases` 共用一套名字；用 `sideby alias add <短名> --pick <family>` 添加。 |
 | `agy.pickGroup` | Antigravity CLI 自动选号时参考的模型组（`sideby next agy`、自动选号命令和面板推荐）。默认 `"Gemini Models"`。 |
+| `orca.target` | 开启 `sideby orca setup` 后，Orca 新建 Antigravity Chat 默认使用的 `agy` 账号：`"auto"`（默认，优先选本地 Gemini 缓存余量最多的已登录启用账号）或 `"agy:<name>"`。 |
 | `shellInitFile` | 可选，`{ "zsh": …, "bash": … }`，绝对路径或以 `~/` 开头。sideby 每次新增账号、新增或删除别名（`sideby new`、`sideby alias`、面板）后，都用 `sideby shell-init <shell>` 的输出重写这些文件，source 它的 shell 就能用上新命令。不是 `shell-init` 写的文件，它不会覆盖。 |
 | `accountTitle` | 可选，默认关。设为 `true` 时，启动账号会把终端标签页标题设成 `[<短命令或 ref>]`，并用 `-c tui.terminal_title=[]` 启动 Codex，让它保留这个标题（你的参数里自己设了 `tui.terminal_title` 时不加）。其他宿主可能换成自己的标题；见[在会话里显示是哪个账号](usage.zh-CN.md#在会话里显示是哪个账号)。 |
 | `ask.permissions` | 可选，默认 `"checked"`。AI Task（面板的「让 AI 帮我」、`sideby ask`）怎样启动账号：`"checked"` 去掉跳过宿主权限检查的参数，Claude Code 用 auto 模式启动；`"account"` 像 `sideby run` 一样用账号自己的参数，包括你放进去的跳过权限检查的参数。用 `sideby ask --permissions account` 改（先显示改动，加 `--yes` 才保存）。见[让 AI 帮我](panel.zh-CN.md#让-ai-帮我)。 |
 | `claudeMod` | 可选，默认开。sideby 启动 Claude Code 账号（2.1.287 及以上，不是 `-p`）时加 `--plugin-dir`，带上 sideby 的 mod：提示框上方显示 Session Label，收到消息时弹提示，多一个 `/sessions` 面板。设为 `false` 时不带。sideby 对每个装好的 claude 只问一次 `claude --version`，答案存在它的状态目录里。 |
 | `editor` | 可选，默认 `system`。`sideby edit` 和面板的「打开 settings.json」用什么打开账号的设置文件：`system` 用系统默认程序；`cursor`、`vscode`、`windsurf`、`zed` 通过编辑器自己的命令行启动它（macOS 先用应用里自带的那个，再用 PATH 上的命令，最后 `open -a`）。默认程序只弹出窗口、没打开文件时（当前版本的 Cursor 作为默认文本编辑器时只显示它的 Agents 窗口），选你的编辑器。面板里在「设置 › 设置文件用什么打开」改；`sideby edit --with <编辑器>` 只这一次用某个编辑器。 |
-| `resumeRouting` | 可选，默认关。设为 `true` 时，`shell-init` 还会生成与宿主同名的函数（`claude`、`codex`、`grok`），按 id 恢复会话时转到存有该会话的账号；见[从其他工具恢复会话](#从其他工具恢复会话)。 |
+| `resumeRouting` | 可选，默认关。设为 `true` 时，`shell-init` 还会生成与宿主同名的函数（`claude`、`codex`、`grok`、`agy`），按 id 恢复会话时转到存有该会话的账号；见[从其他工具恢复会话](#从其他工具恢复会话)。 |
 | `display` | 你在面板里排的工具和账号顺序，以及置顶的账号：`{ "families": ["codex", "claude"], "accounts": { "claude": ["003", "main"] }, "pinned": { "claude": ["work"] } }`，写账号名，不是 ref。没写进去的按原来的顺序排在后面。由面板写入，**恢复默认顺序** 删掉顺序、保留 `pinned`。只影响显示，见 [自己排顺序](usage.zh-CN.md#自己排顺序)。 |
 | `quota.check.<family>` | 设为 `false` 就不再为这个工具做需要联网的额度查询。目前只有 Grok：每个账号最多每 15 分钟问一次它的命令行，见 [Grok 额度](usage.zh-CN.md#grok-额度)。默认开启，CI 里关闭。 |
 | `unattended.schedule` | [无人值守](usage.zh-CN.md#无人值守unattended-mode)的时间表：每个时段是 `{ "name": "Weeknights", "days": ["mon", "tue", "wed", "thu", "fri"], "start": "23:00", "end": "08:00" }`，24 小时制本机时间；`end` 早于 `start` 就是到第二天早上，相等是全天。用 `sideby unattended schedule` 修改。只要有 `unattended` 这一节，sideby 启动的 Claude、Codex 会话都会加上它的 hook；`sideby config unset unattended` 就不再加。 |
-| `unattended.answerWait` | Claude 会话给你看的提问或确认框等你多少分钟（1 到 120），之后无人值守开着时会话不再等，没有回答也继续；`false` 是一直等。没设时 10。用 `sideby unattended wait <分钟>\|off` 设置。 |
+| `unattended.askWhileHere` | 可选布尔值（`ADR-0094`）。设为 `true` 时，时间表时段内只要本机 macOS 屏幕未锁且 10 分钟内有操作，就照常提问；锁屏、闲置或 SSH/非本机环境时才进入无人值守。macOS 上初次添加唯一时段且未显式设置过时会自动设为 `true`。用 `sideby unattended ask-while-here on\|off` 修改。 |
+| `unattended.whenAway` | 可选布尔值（默认 `false`，`ADR-0094`）。不在时间表时段内时，检测到本机 macOS 屏幕锁定或键鼠闲置满 10 分钟自动进入无人值守。用 `sideby unattended when-away on\|off` 修改。 |
+| `unattended.answerWait` | Claude 会话给你看的提问或确认框等你多少分钟（1 到 120），之后无人值守政策生效时会话不再等（连续锁屏满 60 秒也会提前放行，除非设成 `false`）；`false` 是一直等。没设时 10。用 `sideby unattended wait <分钟>\|off` 设置。 |
 | `extraSharedItems.<family>` | 在内置清单之外加你自己的共享项，每项要写 Share Mode（`link`、`copy`、`link-or-copy`、`link-or-local`、`local`、`local-if-api`、`info`、`json-key`）。`path` 相对于账号目录，绝对路径和 `..` 会被拒绝。 |
 
 当前 sideby 不认识的键（较新的 sideby 写的，或者拼错了）会被忽略：命令照常运行，`sideby list` 和 `sideby doctor` 会写出这个键和怎么处理（`sideby update`，或 `sideby config unset <key> --yes`）。sideby 改配置时，这些键原样留在原位。认识的键填错了值，sideby 仍会停下，写明哪个键、怎么改。sideby 0.41.2 及更早版本遇到不认识的键也会停下，所以把配置拷到旧版本之前先升级。

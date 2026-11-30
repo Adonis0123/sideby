@@ -19,6 +19,7 @@ import {
 } from './attachments.ts'
 import { editConfigAsk, editConfigTerminal } from './config.ts'
 import { depsFor } from './desktop-app.ts'
+import { disabledLaunchError, isAccountDisabled } from './disabled.ts'
 import { UserError } from './errors.ts'
 import { writeFileAtomic } from './fs-safe.ts'
 import { type HandoffCandidate, type PickRecord, planHandoff } from './handoff.ts'
@@ -53,11 +54,15 @@ export async function pickTaskAccount(
     recorded?: (rec: PickRecord) => void
   } = {},
 ): Promise<{ account: Account } | { reason: 'no-accounts' | 'none-signed-in' | 'all-full' }> {
-  const all = (await rt.accounts()).filter((a) => !opts.family || a.family === opts.family)
+  const dis = rt.disabled()
+  const all = (await rt.accounts()).filter(
+    (a) => (!opts.family || a.family === opts.family) && !isAccountDisabled(a, dis),
+  )
   if (opts.account) {
     const a = await rt.resolve(opts.account)
     if (opts.family && a.family !== opts.family)
       throw new UserError('Choose an account of the requested family; run `sideby list`.')
+    if (isAccountDisabled(a, dis)) throw disabledLaunchError(a, dis)
     // A named Account runs unless known to be signed out: an `unknown` one (a Keychain sign-in) asks in its Host.
     if (a.kind === 'api' || (await rt.status(a)).login !== 'logged-out') return { account: a }
     return { reason: 'none-signed-in' }

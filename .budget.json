@@ -401,7 +401,7 @@
     }
   },
   "tests": {
-    "total": 2182,
+    "total": 2217,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 7,
@@ -412,6 +412,7 @@
       "scripts/manifest.test.ts": 1,
       "scripts/release.test.ts": 1,
       "src/agy/statusline.test.ts": 4,
+      "src/cli/args.test.ts": 2,
       "src/cli/ask-input.test.ts": 17,
       "src/cli/ask-tasks.test.ts": 4,
       "src/cli/ask.test.ts": 3,
@@ -429,13 +430,14 @@
       "src/cli/inbound-cli.test.ts": 2,
       "src/cli/memory-cli.test.ts": 3,
       "src/cli/node-version.test.ts": 1,
+      "src/cli/orca-cli.test.ts": 4,
       "src/cli/progress-cli.test.ts": 3,
       "src/cli/remote-control-cli.test.ts": 3,
       "src/cli/resume-handoff.test.ts": 4,
       "src/cli/sessions-open-run.test.ts": 4,
       "src/cli/skill-coverage.test.ts": 1,
       "src/cli/trust-cli.test.ts": 2,
-      "src/cli/unattended-cli.test.ts": 10,
+      "src/cli/unattended-cli.test.ts": 11,
       "src/core/advisor.test.ts": 27,
       "src/core/aliases.test.ts": 15,
       "src/core/app-profiles.test.ts": 10,
@@ -450,6 +452,8 @@
       "src/core/cli-commands.test.ts": 8,
       "src/core/config.test.ts": 21,
       "src/core/desktop-app.test.ts": 24,
+      "src/core/desktop-presence.test.ts": 6,
+      "src/core/disabled.test.ts": 5,
       "src/core/edit-settings.test.ts": 11,
       "src/core/egress.test.ts": 18,
       "src/core/file-memo.test.ts": 6,
@@ -483,6 +487,8 @@
       "src/core/messages.test.ts": 19,
       "src/core/model-choice.test.ts": 8,
       "src/core/network.test.ts": 18,
+      "src/core/orca-chat-bindings.test.ts": 2,
+      "src/core/orca-shim.test.ts": 3,
       "src/core/pick-commands.test.ts": 3,
       "src/core/probe.test.ts": 5,
       "src/core/progress.test.ts": 7,
@@ -516,8 +522,8 @@
       "src/core/unattended-ended.test.ts": 11,
       "src/core/unattended-followup.test.ts": 6,
       "src/core/unattended-pending.test.ts": 8,
-      "src/core/unattended-state.test.ts": 21,
-      "src/core/unattended.test.ts": 17,
+      "src/core/unattended-state.test.ts": 22,
+      "src/core/unattended.test.ts": 18,
       "src/core/update.test.ts": 43,
       "src/core/version.test.ts": 3,
       "src/desktop/app.test.ts": 13,
@@ -563,9 +569,9 @@
       "src/handoff/levels.test.ts": 4,
       "src/handoff/messages.test.ts": 3,
       "src/handoff/readers.test.ts": 5,
-      "src/menubar/agent.test.ts": 7,
+      "src/menubar/agent.test.ts": 8,
       "src/menubar/hotkey.test.ts": 5,
-      "src/menubar/snapshot.test.ts": 37,
+      "src/menubar/snapshot.test.ts": 39,
       "src/network/hook.test.ts": 30,
       "src/panel/ai-tasks.test.ts": 15,
       "src/panel/ask-bridge.test.ts": 7,
@@ -581,8 +587,8 @@
       "src/panel/panel.test.ts": 61,
       "src/panel/portal-refresh.test.ts": 6,
       "src/panel/send.test.ts": 11,
-      "src/panel/sessions.test.ts": 6,
-      "src/panel/unattended.test.ts": 9,
+      "src/panel/sessions.test.ts": 7,
+      "src/panel/unattended.test.ts": 10,
       "src/plugins/check.test.ts": 13,
       "src/plugins/plugins.test.ts": 19,
       "src/plugins/scaffold.test.ts": 2,
@@ -591,8 +597,8 @@
       "src/quota/statusline-tap.test.ts": 10,
       "src/runtime.test.ts": 7,
       "src/unattended/attended.test.ts": 11,
-      "src/unattended/hook.test.ts": 37,
-      "src/unattended/wait.test.ts": 21
+      "src/unattended/hook.test.ts": 40,
+      "src/unattended/wait.test.ts": 23
     },
     "history": [
       {
@@ -654,6 +660,36 @@
         "reason": "ADR-0093 agy conversation database usage parser and memo tests",
         "from": 2178,
         "to": 2182
+      },
+      {
+        "date": "2026-11-29",
+        "reason": "ADR-0095: disable and enable families and accounts",
+        "from": 2182,
+        "to": 2185
+      },
+      {
+        "date": "2026-11-29",
+        "reason": "ADR-0094 desktop presence and unattended policy separation",
+        "from": 2185,
+        "to": 2202
+      },
+      {
+        "date": "2026-11-29",
+        "reason": "ADR-0094 F07 menubar unattended sync and ADR-0095 disabled tests",
+        "from": 2202,
+        "to": 2204
+      },
+      {
+        "date": "2026-11-30",
+        "reason": "ADR-0095/0096 Orca Chat agy bindings, shim, CLI, Panel routes and disabled regressions",
+        "from": 2204,
+        "to": 2215
+      },
+      {
+        "date": "2026-11-30",
+        "reason": "ADR-0097: family default launch args permissions, config writes, and CLI contract",
+        "from": 2215,
+        "to": 2217
       }
     ]
   },

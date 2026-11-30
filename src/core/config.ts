@@ -1,10 +1,11 @@
 import { mkdir, readFile } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 import { type Static, Type } from 'typebox'
 import { Value } from 'typebox/value'
 import { RENAMED_THEMES } from '../panel/themes.ts'
 import { UserError } from './errors.ts'
 import { lstatOrNull, parseJsonSafely, realpathOrNull, sha256, writeIfUnchanged } from './fs-safe.ts'
+import { takeFileLock } from './lock.ts'
 import { SHARE_MODES } from './share-mode-names.ts'
 
 const SharedItemSchema = Type.Object(
@@ -352,6 +353,23 @@ export const ConfigSchema = Type.Object(
         { description: 'Per-Account settings keyed by `<family>:<name>`.' },
       ),
     ),
+    families: Type.Optional(
+      Type.Record(
+        Type.String({ minLength: 1 }),
+        Type.Object(
+          {
+            args: Type.Optional(
+              Type.Array(Type.String(), {
+                description:
+                  'Default Host arguments sideby passes when starting any account of this family, before `accounts.<ref>.args`, alias arguments and command-line arguments (ADR-0097).',
+              }),
+            ),
+          },
+          { additionalProperties: false },
+        ),
+        { description: 'Per-Family settings keyed by family id (such as `claude`, `codex`, `grok`, `agy`).' },
+      ),
+    ),
     aliases: Type.Optional(
       Type.Record(Type.String({ pattern: '^[A-Za-z_][A-Za-z0-9_-]*$' }), AliasSchema, {
         description:
@@ -516,6 +534,23 @@ export const ConfigSchema = Type.Object(
         },
       ),
     ),
+    orca: Type.Optional(
+      Type.Object(
+        {
+          target: Type.Optional(
+            Type.String({
+              pattern: '^(auto|agy:[a-z0-9][a-z0-9-]*)$',
+              description:
+                'Default Antigravity CLI account for new Orca Chats (`auto` or `agy:<name>`, ADR-0096). Defaults to `auto`.',
+            }),
+          ),
+        },
+        {
+          additionalProperties: false,
+          description: 'Orca Antigravity Chat routing (ADR-0096).',
+        },
+      ),
+    ),
     unattended: Type.Optional(
       Type.Object(
         {
@@ -529,6 +564,18 @@ export const ConfigSchema = Type.Object(
             Type.Union([Type.Integer({ minimum: 1, maximum: 120 }), Type.Literal(false)], {
               description:
                 'Answer Wait (ADR-0077): how many minutes a question or a permission prompt shown in a Claude session sideby started waits for a person. Once it has waited this long with nobody answering and Unattended Mode is on, the session goes on as Unattended Mode would: the question with the recommended choice where it can be undone, the permission prompt refused (never allowed); each is kept as a Pending Decision. A turn that ended on a question written as text goes on the same way. `false`: never, questions wait for you. Not set: 10 minutes.',
+            }),
+          ),
+          askWhileHere: Type.Optional(
+            Type.Boolean({
+              description:
+                'When true (ADR-0094), sessions ask normally during Schedule Slots while the local macOS console is unlocked and had input within 10 minutes; defaults to true on first Slot creation on macOS, false when omitted on existing schedules.',
+            }),
+          ),
+          whenAway: Type.Optional(
+            Type.Boolean({
+              description:
+                'When true (ADR-0094), Unattended Mode activates automatically outside Schedule Slots when the local macOS console is locked or idle for 10+ minutes. False by default.',
             }),
           ),
         },
@@ -617,6 +664,36 @@ export const ConfigSchema = Type.Object(
           additionalProperties: false,
           description:
             'Display Order (spec §3.25): the order you gave families and accounts in the Panel, the accounts you pinned, and what you hid. Display only: it never changes which account a Handoff picks.',
+        },
+      ),
+    ),
+    disabled: Type.Optional(
+      Type.Object(
+        {
+          families: Type.Optional(
+            Type.Array(Type.String({ minLength: 1 }), {
+              uniqueItems: true,
+              description:
+                'Family ids paused from quota checks, picks, handoffs, AI Tasks and launches (ADR-0095). Session History and shared items stay intact.',
+            }),
+          ),
+          accounts: Type.Optional(
+            Type.Record(Type.String(), Type.Array(Type.String({ minLength: 1 }), { uniqueItems: true }), {
+              description:
+                'Per family, account names paused individually (ADR-0095); same-login directories are toggled together.',
+            }),
+          ),
+          keep: Type.Optional(
+            Type.Record(Type.String(), Type.Array(Type.String({ minLength: 1 }), { uniqueItems: true }), {
+              description:
+                'Per disabled family, API account names that stay runnable as explicit exceptions (ADR-0095). Preserved across enable/disable.',
+            }),
+          ),
+        },
+        {
+          additionalProperties: false,
+          description:
+            'Disabled Families and Accounts (ADR-0095): pauses quota fetches, picks, handoffs and launches while keeping Session History and configuration.',
         },
       ),
     ),
@@ -1158,6 +1235,66 @@ export function editConfigBrowser(
 }
 
 export type DisplayConfig = NonNullable<Config['display']>
+export type DisabledConfig = NonNullable<Config['disabled']>
+
+/** WHY: deduplicates and drops empty arrays/records so `config.disabled` stays canonical across CLI and Panel (ADR-0095). */
+export function normalizeDisabledConfig(disabled: DisabledConfig | undefined): DisabledConfig {
+  const dedupe = (list: readonly string[] | undefined) => [...new Set(list ?? [])]
+  const cleanMap = (r: Record<string, string[]> | undefined) =>
+    Object.fromEntries(
+      Object.entries(r ?? {})
+        .map(([k, v]) => [k, dedupe(v)] as const)
+        .filter(([, v]) => v.length > 0),
+    )
+  const families = dedupe(disabled?.families)
+  const accounts = cleanMap(disabled?.accounts)
+  const keep = cleanMap(disabled?.keep)
+  return {
+    ...(families.length ? { families } : {}),
+    ...(Object.keys(accounts).length ? { accounts } : {}),
+    ...(Object.keys(keep).length ? { keep } : {}),
+  }
+}
+
+/** WHY: atomically updates `config.disabled` under concurrent-change retry so parallel writes do not clobber (ADR-0095 F09). */
+export async function editConfigDisabled(
+  file: string,
+  disabled:
+    | DisabledConfig
+    | undefined
+    | ((current: DisabledConfig | undefined) => DisabledConfig | undefined),
+): Promise<{ changed: boolean; before: DisabledConfig | undefined; after: DisabledConfig | undefined }> {
+  const target = await configTarget(file)
+  await mkdir(dirname(target), { recursive: true, mode: 0o700 })
+  const release = await takeFileLock(join(dirname(target), 'config.lock'), {
+    staleMs: 10_000,
+    beatMs: 2_000,
+    maxMs: 30_000,
+    wait: { timeoutMs: 3_000, pollMs: 20 },
+  })
+  if (!release) throw new ConfigError(`${file} is busy; nothing was changed. Try again`)
+  try {
+    const maxAttempts = typeof disabled === 'function' ? 5 : 1
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await editConfigKey(file, 'disabled', 'change the setting', (current) => {
+          const next = normalizeDisabledConfig(typeof disabled === 'function' ? disabled(current) : disabled)
+          return Object.keys(next).length ? next : undefined
+        })
+      } catch (err) {
+        if (
+          attempt < maxAttempts &&
+          err instanceof ConfigError &&
+          /changed while sideby was writing it/.test(err.message)
+        )
+          continue
+        throw err
+      }
+    }
+  } finally {
+    await release().catch(() => {})
+  }
+}
 
 /**
  * The Panel's drag and drop (spec §3.25): replaces the config `display` key, or removes it when `display` is undefined
@@ -1220,7 +1357,75 @@ export function editConfigProgress(
   })
 }
 
+export type OrcaConfig = NonNullable<Config['orca']>
+
+/** WHY: writes `config.orca` and drops it when `target` returns to `auto` so config stays minimal (ADR-0096). */
+export function editConfigOrca(
+  file: string,
+  edit: (current: OrcaConfig) => OrcaConfig | undefined,
+  opts: { dryRun?: boolean } = {},
+): Promise<{ changed: boolean; before: OrcaConfig | undefined; after: OrcaConfig | undefined }> {
+  return editConfigKey(
+    file,
+    'orca',
+    'change the setting',
+    (current) => {
+      const next = edit(current ?? {})
+      if (!next) return undefined
+      const cleaned: OrcaConfig = {
+        ...next,
+        ...(next.target === undefined || next.target === 'auto' ? {} : { target: next.target }),
+      }
+      if (next.target === 'auto') delete cleaned.target
+      return Object.keys(cleaned).length ? cleaned : undefined
+    },
+    opts,
+  )
+}
+
 export type AccountsConfig = NonNullable<Config['accounts']>
+export type FamiliesConfig = NonNullable<Config['families']>
+
+/** Default Host arguments configured for a Family (`families.<id>.args`, ADR-0097). */
+export function familyArgsOf(config: Pick<Config, 'families'>, familyId: string): string[] {
+  const args = config.families?.[familyId]?.args
+  return args ? [...args] : []
+}
+
+/**
+ * Sets or clears `families.<familyId>.args` in the config file (ADR-0097). Empty `args` removes the family entry
+ * (and `families` when nothing remains). With `dryRun`, previews the change without writing.
+ */
+export async function setFamilyArgs(
+  file: string,
+  familyId: string,
+  args: readonly string[],
+  opts: { dryRun?: boolean } = {},
+): Promise<{ before: string[]; after: string[]; changed: boolean }> {
+  const clean = args.filter((a) => a.length > 0)
+  const r = await editConfigKey(
+    file,
+    'families',
+    `run \`sideby args ${familyId}\``,
+    (current) => {
+      const next: FamiliesConfig = { ...(current ?? {}) }
+      if (clean.length) next[familyId] = { ...next[familyId], args: [...clean] }
+      else if (next[familyId]) {
+        const rest = { ...next[familyId] }
+        delete rest.args
+        if (Object.keys(rest).length) next[familyId] = rest
+        else delete next[familyId]
+      }
+      return Object.keys(next).length ? next : undefined
+    },
+    opts,
+  )
+  return {
+    before: [...(r.before?.[familyId]?.args ?? [])],
+    after: [...(r.after?.[familyId]?.args ?? [])],
+    changed: r.changed,
+  }
+}
 
 /**
  * `sideby model` (spec §3.19): changes the config `accounts` key with `edit` (see `editConfigKey` for how the file is
@@ -1415,6 +1620,7 @@ type SchemaNode = {
 /** The name shown for a key the user picks, per record in the schema. */
 const PLACEHOLDERS: Record<string, string> = {
   accounts: '<family>:<name>',
+  families: '<family>',
   aliases: '<short>',
   pickCommands: '<short>',
   plugins: '<plugin>',
@@ -1423,6 +1629,8 @@ const PLACEHOLDERS: Record<string, string> = {
   'display.accounts': '<family>',
   'display.pinned': '<family>',
   'display.hidden': '<family>',
+  'disabled.accounts': '<family>',
+  'disabled.keep': '<family>',
   'quota.check': '<family>',
 }
 

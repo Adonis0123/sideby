@@ -364,25 +364,28 @@ sideby network diagnose            # 离线查看路由、TCP listener 和缓存
 
 ```sh
 sideby unattended on --until 07:30                # 也可以 --for 4h 或 --slot-end；最长 72 小时
-sideby unattended off                             # 在时段内：暂停到这一段结束
+sideby unattended off                             # 在时段内或离开生效时自动暂停
+sideby unattended pause --for 1h                  # 临时暂停时间表和离开自动开启（pause off 恢复）
+sideby unattended ask-while-here on               # 时间表时段内只要本机有人操作就照常提问
+sideby unattended when-away on                    # 锁屏或闲置满 10 分钟时自动进入无人值守
 sideby unattended schedule preset weeknights      # 周一到周五，23:00 到次日 08:00
 sideby unattended schedule add --days sat,sun --from 01:00 --to 09:00 --name "Weekend nights"
-sideby unattended                                 # 开没开、为什么、到几点、下一个时段
+sideby unattended                                 # 生效状态、政策、本机在场探测与待决定数量
 sideby unattended pending                         # 等你处理的事，按项目分组；pending done <id> 或 --all
 sideby unattended pending reopen <id>             # 把标错的恢复成待决定
 ```
 
-**Schedule（时间表）** 里的每个 **Slot（时段）** 是星期几、开始和结束时间，按本机时区；结束早于开始就是到第二天早上，重叠的时段算一段；时段连起来覆盖一周每个小时时没有结束时间，这时 `off` 会一直暂停到你再打开。`on` 不带时间时开到当前或下一个时段结束，没有时段就开 12 小时；和时段重叠时取更晚的结束时间。每次改动都会打印撤销它的命令。只想让某一个会话无人值守、不管时间表时，启动时加 `--unattended`：`sideby run <account> --unattended`、`sideby next <family> --unattended`，短命令和挑选命令后面也一样（`ccw --unattended`）。这些都可以交给你的 AI：告诉它你今晚要离开就行。
+**Schedule（时间表）** 里的每个 **Slot（时段）** 是星期几、开始和结束时间，按本机时区；结束早于开始就是到第二天早上，重叠的时段算一段；时段连起来覆盖一周每个小时时没有结束时间，这时 `off` 或 `pause` 会一直暂停到你恢复或再打开。`on` 不带时间时开到当前或下一个时段结束，没有时段就开 12 小时；手动开启的期限独立于后面重叠的时段。`ask-while-here`（macOS 上初次添加时段且未显式关闭时自动打开）让时段内只要本机屏幕未锁且 10 分钟内有操作就照常提问（绝不记录按键）；`when-away` 在时段外锁屏或闲置满 10 分钟时自动开启无人值守；`pause` 可同时暂停两条自动规则（在 `when-away` 生效时运行 `off` 会写 1 小时暂停）。每次改动都会打印撤销它的命令。只想让某一个会话无人值守、不管时间表时，启动时加 `--unattended`：`sideby run <account> --unattended`、`sideby next <family> --unattended`，短命令和挑选命令后面也一样（`ccw --unattended`）。这些都可以交给你的 AI：告诉它你今晚要离开就行。
 
-- 它覆盖你第一次用它之后 sideby 启动的 Claude 和 Codex 会话：sideby 给每个会话加上自己的 hook（Claude 走 `--settings`，Codex 走 `-c hooks`），不往账号文件夹里写任何东西。那之前已经在跑的会话不受影响；Grok、pi、桌面应用和直接运行的 `claude`、`codex` 也不受影响。自己传了 `--settings` 的 Claude 会话同样不受影响。
-- Codex 要你先信任一次这些 hook 才会运行它们：在那个账号里输入 `/hooks`，信任两个 `unattended-hook`（提问前一个，回合结束时一个）。在 Codex 里它只管提问（Codex 主要在 Plan 模式下提问）；Codex 自己的批准提示仍会等你，所以 Claude 会话受益最多。
-- hook 每次调用都现读时间表和手动状态，所以 22:30 启动的会话到 23:00 时段开始时就不再提问，不用重启。hook 自己出错时，会话就像没有这个功能时一样运行。
+- 它覆盖你第一次用它之后 sideby 启动的 Claude 和 Codex 会话：sideby 给每个会话加上自己的 hook（Claude 走 `--settings`，Codex 走 `-c hooks`），不往账号文件夹里写任何东西。运行一次 `sideby unattended setup agy --yes` 后，本机所有 Antigravity CLI（`agy`）会话的提问也会被覆盖。那之前已经在跑的会话、Grok、pi、桌面应用和直接运行的 `claude`、`codex` 不受影响；自己传了 `--settings` 的 Claude 会话同样不受影响。
+- Codex 要你先信任一次这些 hook 才会运行它们：在那个账号里输入 `/hooks`，信任两个 `unattended-hook`（提问前一个，回合结束时一个）。Codex 和 `agy` 都只管提问并跟随本机在场状态，离开前已经弹出来的框仍会等你；Claude 会话受益最全。
+- hook 每次调用都现读时间表、手动状态和本机在场探测，所以 22:30 启动的会话进入时段、锁屏或解锁时会自动切换，不用重启。hook 自己出错时，会话就像没有这个功能时一样运行。
 - 早上回来，`sideby unattended pending` 按项目（会话所在的仓库，worktree 算它的主仓库）列出它们，没人碰过的在前。多数时候你直接在会话里回复，不会去点已处理，所以 sideby 读每个会话自己的记录（Claude 和 Codex）：记下之后你在那个会话里说过话的，标成 **you wrote in the session afterwards**（之后在这个会话里说过话）。这只说明你回来过，不说明事情处理完了，所以逐条看一眼，再用 `sideby unattended pending done <id>`（几条一起用 `--ids <a,b>`）标掉；标错了用 `reopen <id>` 恢复。斜杠命令、别的会话发来的消息、后台通知和 sideby 自己的提示都不算。它只读记录、只留时间，不调模型。
 - Pending Decision 只存在本机，直到你标成已处理，标完 30 天后删除。一段无人值守结束时，sideby 通知插件一次（`unattended.ended` 事件，见[插件](plugins.zh-CN.md)），插件可以把它转给你自己的通知工具；sideby 自己不发任何通知。
-- 提前回来了？直接在想用的会话里打字就行：你在哪个 Claude 会话里打字，那个会话在你每条消息后 30 分钟内照常问你，提问和确认框都照常出现。其他会话仍然无人值守，之后也不用再打开。第一次生效时，会话里会显示一行说明。只有你打的字才算：后台任务的通知、`sideby send` 或别的会话发来的消息、sideby 启动会话时带的那条 prompt、AI 自己做的事都不算。替你往终端里打字的工具（比如 tmux `send-keys`）在 Claude Code 看来和你一样，会让那个会话算作有人在。这个版本之前启动的会话和 Codex 会话没有这个功能。`sideby unattended` 会列出这些会话；`sideby unattended off` 全部关掉。
-- 看到问题后走开了？Claude 会话给你看的提问或确认框会等你 10 分钟。到时还没人回答、无人值守又开着，会话就按上面的做法继续：能撤回的按推荐选项继续，确认框回答“否”，从不替你点“是”。回合末尾用文字提的问题也一样。每一条都会记下等了多久（“等了 10 分钟没人回答”）。无人值守关着时，问题一直等，到时段开始后再继续。`sideby unattended wait 30` 改等待时间（1 到 120 分钟），`sideby unattended wait off` 让问题一直等你。后台子 agent 的确认框和 Codex 仍然等你。
+- 提前回来了？直接在想用的会话里打字就行：你在哪个 Claude 会话里打字，那个会话在你每条消息后 30 分钟内照常问你，提问和确认框都照常出现（锁屏期间暂挂计时，解锁后接着算）。其他会话照样按无人值守政策运行，之后也不用再打开。第一次生效时，会话里会显示一行说明。只有你打的字才算：后台任务的通知、`sideby send` 或别的会话发来的消息、sideby 启动会话时带的那条 prompt、AI 自己做的事都不算。替你往终端里打字的工具（比如 tmux `send-keys`）在 Claude Code 看来和你一样，会让那个会话算作有人在。这个版本之前启动的会话和 Codex 会话没有这个功能。`sideby unattended` 会列出这些会话；`sideby unattended off` 或 `pause` 全部关掉或暂停。
+- 看到问题后走开了？Claude 会话给你看的提问或确认框会等你 10 分钟；只要设的不是 `off`（一直等），本机连续锁屏满 60 秒且无人值守政策允许时也会提前继续。到时还没人回答，会话就按上面的做法继续：能撤回的按推荐选项继续，确认框回答“否”，从不替你点“是”。回合末尾用文字提的问题也一样。每一条都会记下等了多久（“等了 10 分钟没人回答”）。无人值守政策关着时，问题一直等，到时段开始或离开电脑时再继续。`sideby unattended wait 30` 改等待时间（1 到 120 分钟），`sideby unattended wait off` 让问题一直等你。后台子 agent 的确认框和 Codex 仍然等你。
 - `sideby config unset unattended` 之后启动的会话就不再加这个 hook。
-- 面板里有单独的「无人值守」页：一句话写状态（「已开启 · 时段『工作日夜间』· 到 08:00」）；「现在开」可以选开多久（到这一段结束、4 小时、12 小时，或选一个时间）；时间表每个时段一行，星期几和时间改了就保存，每次改动都能「撤销」；因为你打过字而照常问你的会话（每个写到几点）；「没人回答时」（提问等你多久）；待你决定的事先按项目、再按会话分组，有「已处理」「回到会话」（每个项目默认只展开没人碰过的，之后说过话的折叠在下面），后面是折叠的已处理列表，可以「重新打开」；最后写受保护范围。开着时顶栏显示「无人值守 · 到 08:00」。
+- 面板里有单独的「无人值守」页（`sideby ui --page unattended`），macOS 菜单栏也同步显示状态、一键开关与待决定条数：清晰的三态卡片（「照常提问」「已暂停」「无人值守」）、「现在开」/「暂停」/「恢复自动规则」、「离开电脑时自动开启」、时间表上方的「人在电脑前时照常提问」、「照常问你的会话」、「没人回答时」、按项目分组的待你决定以及受保护范围。
 
 ## 进度提醒
 
@@ -563,7 +566,7 @@ Claude Code 会话结束这一轮、停下来等后台子代理时也会接力�
 
 其他设置也都有命令：`sideby config get` 列出全部设置和当前值，`sideby config set panel.theme dark` 改一项（先显示改动）。
 
-菜单底部写的是最近「检查」时间。每个账号的悬停说明保留额度记录时间。记录超过一小时或查询失败，额度条变灰并标为「旧数据」；但如果记录之后这台电脑没再用过这个登录，数字照常显示，悬停说明网页或其他电脑上的用量不在内。反复检查不会使旧数据变新。sideby 问不到额度的工具（一些插件工具）只在这个账号跑会话时更新，所以它们的旧数据提示写的是开一次会话，而不是点刷新。
+菜单底部写着最近「检查」时间，还会显示无人值守的当前生效状态、一键切换入口和未处理的待你决定数量（点击直达面板的「无人值守」页）。每个账号的悬停说明保留额度记录时间。记录超过一小时或查询失败，额度条变灰并标为「旧数据」；但如果记录之后这台电脑没再用过这个登录，数字照常显示，悬停说明网页或其他电脑上的用量不在内。反复检查不会使旧数据变新。sideby 问不到额度的工具（一些插件工具）只在这个账号跑会话时更新，所以它们的旧数据提示写的是开一次会话，而不是点刷新。
 
 ## 宿主说明
 
@@ -584,4 +587,4 @@ Claude Code 会话结束这一轮、停下来等后台子代理时也会接力�
 - **codex**：非 main 账号默认加 `-c cli_auth_credentials_store="file"`，让每个账号的登录存在自己的 `auth.json` 里；你的参数里已经有这个键时不加。
 - **grok**：Grok 的沙箱不允许某些路径是 symlink，所以 `hooks`、`hooks-paths` 用复制而不是链接，`trusted_folders.toml` 和 `config.toml` 是账号自己的文件。doctor 发现问题时会引用宿主的原话。
 - **pi**：账号目录多一层（`~/.pi-<name>/agent`）。`proxy.env` 只用来加载 provider key，不会让 pi 账号变成 API 账号。
-- **agy**（Antigravity CLI）：主账号留在 `~/.gemini/antigravity-cli`，沿用与桌面端共享的系统钥匙串登录（`sideby list` 里显示为未知）。副账号（`~/.gemini/antigravity-cli-<name>`，如 `sideby new agy 002 --alias agy002`）在保持真实 `HOME` 不变的前提下，通过 `--app_data_dir=antigravity-cli-<name>` 与 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` 把登录凭据独立存进本目录权限为 600 的 `antigravity-oauth-token`，同时原生共用 `~/.gemini/config/`（MCP、插件、规则和 hooks）。暂不支持 `--api` 账号和会话中途自动接力（Auto Handoff），但支持 `sideby next agy`、自动选号命令（默认建议 `ag`）和面板推荐，按主模型组排序（配置 `agy.pickGroup`，默认 `Gemini Models`）。终端按 ID 恢复（`--resume` / `--conversation` / `-r`）会自动回到存有 `conversations/<id>.db` 的账号；通过 Orca Chat 启动 `agy acp` 时会按 `ORCA_AGENT_SESSION_ID` 绑定所属账号，休眠唤醒后仍回到原账号。sideby 用 `agy [selectArgs] -p /usage --output-format json` 分别查各账号额度，不会开启模型对话。自动查询只在检测到该账号本地有对话活动后触发，按 30–45 分钟随机间隔错开，多账号串行查询并间隔 3–5 秒；空闲账号保留上次读数，直到再次使用或手动刷新（`sideby quota agy --refresh`，或在面板账号 `…` 菜单点**刷新额度**）。额度查询发现没登录时，会提示运行 `sideby login agy:<name>`，而且从不打开浏览器：agy 想打开登录页时，sideby 会停掉它，并把登录标成已过期。agy 的会话历史按账号隔离，会出现在会话历史里按标题和项目找（搜不到对话内容）；`sideby history show <id>` 给出继续它的命令。
+- **agy**（Antigravity CLI）：主账号留在 `~/.gemini/antigravity-cli`，沿用与桌面端共享的系统钥匙串登录（`sideby list` 里显示为未知）。副账号（`~/.gemini/antigravity-cli-<name>`，如 `sideby new agy 002 --alias agy002`）在保持真实 `HOME` 不变的前提下，通过 `--app_data_dir=antigravity-cli-<name>` 与 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` 把登录凭据独立存进本目录权限为 600 的 `antigravity-oauth-token`，同时原生共用 `~/.gemini/config/`（MCP、插件、规则和 hooks）。暂不支持 `--api` 账号和会话中途自动接力（Auto Handoff），但支持 `sideby next agy`、自动选号命令（默认建议 `ag`）和面板推荐，按主模型组排序（配置 `agy.pickGroup`，默认 `Gemini Models`）。终端按 ID 恢复（`--resume` / `--conversation` / `-r`）会自动回到存有 `conversations/<id>.db` 的账号。启用 `sideby orca setup --yes` 后，通过 Orca 新建的 Antigravity Chat（带 `ORCA_STRUCTURED_SESSION=1` 和 `ORCA_AGENT_SESSION_ID` 的 `agy acp`）会按你选的 `orca.target`（`auto` 或指定 `agy:<name>`，可在 Orca 的 **sideby Sessions** 侧栏、网页端「会话」页或 `sideby orca target` 中切换）启动，经由 `<state>/orca-chat/accounts-v2/` 在休眠唤醒后仍回到原账号，并在 Orca 列表里展示明显的 `[agy00x]` 账号标识；已有自定义标题的对话还可以一键加上 `[agy00x]` 前缀（`sideby orca tag`）。sideby 用 `agy [selectArgs] -p /usage --output-format json` 分别查各账号额度，不会开启模型对话。自动查询只在检测到该账号本地有对话活动后触发，按 30–45 分钟随机间隔错开，多账号串行查询并间隔 3–5 秒；空闲账号保留上次读数，直到再次使用或手动刷新（`sideby quota agy --refresh`，或在面板账号 `…` 菜单点**刷新额度**）。额度查询发现没登录时，会提示运行 `sideby login agy:<name>`，而且从不打开浏览器：agy 想打开登录页时，sideby 会停掉它，并把登录标成已过期。agy 的会话历史按账号隔离，会出现在会话历史里按标题和项目找（搜不到对话内容）；`sideby history show <id>` 给出继续它的命令。

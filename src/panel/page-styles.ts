@@ -1391,7 +1391,7 @@ ${UI_CSS}
 .page .hp-rows li { padding: 12px 16px; }
 .hp-rule-text::before { color: var(--faint); }
 :where(:root[data-width=narrow], :root[data-width=phone]) .hp-status { grid-template-columns: auto minmax(0, 1fr); }
-:where(:root[data-width=narrow], :root[data-width=phone]) .hp-status > .btn { grid-column: 1 / -1; justify-self: start; }
+:where(:root[data-width=narrow], :root[data-width=phone]) .hp-status > :is(.btn, .ua-status-actions) { grid-column: 1 / -1; justify-self: start; }
 
 /* Context tuning on its page: one surface per settings file. Now, the suggestion and what it saves are one strip like
    the Accounts summary; the per-account details sit in the card's foot. */
@@ -1418,6 +1418,13 @@ ${UI_CSS}
 .hide-btn .ic { width: 16px; height: 16px; }
 .hide-btn.is-on { color: var(--muted); }
 .hide-btn:disabled { opacity: .4; cursor: not-allowed; }
+/* ADR-0095: Paused families and accounts banner inside #accounts so users can resume in one click. */
+.disabled-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 10px 14px; margin-bottom: 12px; border: 1px solid color-mix(in srgb, var(--warn-bar) 40%, var(--border-strong)); border-radius: var(--radius-md); background: color-mix(in srgb, var(--warn-soft) 55%, var(--surface)); animation: chip-in var(--duration-base) var(--ease-out); }
+.disabled-bar-title { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 500; color: var(--warn); }
+.disabled-bar-title .ic { width: 14px; height: 14px; }
+.disabled-bar-items { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.disabled-item { display: inline-flex; align-items: center; gap: 6px; padding: 3px 4px 3px 9px; border: 1px solid var(--border-strong); border-radius: 999px; background: var(--surface); font-size: 12px; }
+.disabled-item-meta { color: var(--muted); }
 
 /* Unattended Mode (spec §3.37): the status card (green while on, amber while paused), the chooser under it, the
    Schedule's rows of day chips and times, and what sessions left for the user, grouped by session. Parts that come
@@ -1425,8 +1432,19 @@ ${UI_CSS}
 .ua-badge { gap: 8px; border-color: color-mix(in srgb, var(--ok-bar) 45%, var(--border-strong)); background: color-mix(in srgb, var(--ok-soft) 70%, var(--surface)); color: var(--ok); }
 .ua-badge .ic { width: 15px; height: 15px; }
 .ua-badge:hover { border-color: var(--ok-bar); }
+.ua-badge.is-calm { border-color: var(--border-strong); background: var(--surface-2); color: var(--muted); }
+.ua-badge.is-calm:hover { border-color: var(--btn-hover-border); color: var(--text); }
+.ua-badge.is-paused { border-color: color-mix(in srgb, var(--warn-bar) 45%, var(--border-strong)); background: color-mix(in srgb, var(--warn-soft) 65%, var(--surface)); color: var(--warn); }
+.ua-badge.is-paused:hover { border-color: var(--warn-bar); }
 .ua-status.is-paused { border-color: color-mix(in srgb, var(--warn-bar) 40%, var(--border)); background: color-mix(in srgb, var(--warn-soft) 50%, var(--surface)); }
 .ua-status.is-paused .hp-status-ic { background: var(--warn-soft); box-shadow: none; color: var(--warn); }
+.ua-status-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ua-toggle-card { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px 16px; margin: 12px 0; padding: 14px 16px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-xl); box-shadow: var(--shadow); }
+.ua-toggle-copy { flex: 1 1 260px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.ua-toggle-copy b { font-size: 14px; font-weight: 600; }
+.ua-toggle-copy p { margin: 0; }
+.ua-ask-prompt { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; margin: 0 0 12px; padding: 10px 14px; border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border)); border-radius: var(--radius-lg); background: var(--accent-soft); }
+.ua-ask-prompt span { font-size: 13px; }
 .ua-status-rest { font-weight: 500; color: var(--text); }
 .ua-chooser { max-width: 560px; margin-top: 12px; padding: 16px 16px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-xl); box-shadow: var(--shadow); }
 .ua-chooser-title { font-weight: 600; margin-bottom: 8px; }
@@ -1565,9 +1583,23 @@ input.ua-time::placeholder { color: var(--faint); }
 .cmd-none .link-btn { display: inline-flex; align-items: center; gap: 4px; }
 .find-flash { animation: find-flash var(--duration-slow) var(--ease-in) backwards; animation-delay: 1s; border-radius: var(--radius-md); }
 @keyframes find-flash { from { box-shadow: 0 0 0 6px var(--accent-soft); background: var(--accent-soft); } to { box-shadow: 0 0 0 6px transparent; background: transparent; } }
-@media (prefers-reduced-motion: reduce) { .find-flash { animation: none; } .pal-opt { transition: none; } }
+.orca-card-slot { display: block; margin-bottom: 16px; transition: opacity 150ms var(--ease-out); }
+.orca-card-slot:empty { display: none; margin-bottom: 0; }
+.orca-card { padding: 16px 20px; gap: 12px; transition: opacity 150ms var(--ease-out), border-color 150ms var(--ease-out); }
+.orca-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.orca-head h3 { margin: 0; font-size: 15px; line-height: 22px; font-weight: 600; }
+.orca-head-actions { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.orca-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; transition: opacity 150ms var(--ease-out); }
+.orca-select-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.orca-select { width: auto; min-width: 210px; max-width: 100%; }
+.orca-card .note { flex-wrap: nowrap; align-items: center; }
+.orca-card .note .ic { flex: none; }
+.orca-note-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.orca-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.orca-pre { margin: 8px 0 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-2); font-family: var(--mono); font-size: 12px; line-height: 18px; overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: reduce) { .find-flash { animation: none; } .pal-opt, .orca-card-slot, .orca-card, .orca-row { transition: none; } }
 @media (prefers-reduced-motion: reduce) {
-  .sk, .spin, .hidden-bar, .is-spinning svg, .toast, .toast.bump, .toast.toast-out, .view-in > *, .set-pane.view-in, .row.flash, .sess-row.flash, .sess-msg, .seg-badge, .card.flash, .pulse, .sess-busy .sess-dot, .menu, .menu.float-out, .dialog[open], .dialog[open]::backdrop, .enter, .fade-in, .hist-list.swap-in, .tip-body, .tip-float, .row-run.is-done .ic, .tab[aria-selected=true]::after { animation: none; }
+  .sk, .spin, .hidden-bar, .disabled-bar, .is-spinning svg, .toast, .toast.bump, .toast.toast-out, .view-in > *, .set-pane.view-in, .row.flash, .sess-row.flash, .sess-msg, .seg-badge, .card.flash, .pulse, .sess-busy .sess-dot, .menu, .menu.float-out, .dialog[open], .dialog[open]::backdrop, .enter, .fade-in, .hist-list.swap-in, .tip-body, .tip-float, .row-run.is-done .ic, .tab[aria-selected=true]::after { animation: none; }
   .bar > span, .chev, .row, .sess-row, .sess-copy, .hist-row, .hist-cont, .hist-proj, .hist-catbody, .hist-opt, .hist-list, .icon-btn, .seg-btn, .menu-item, .set-tab, .link-btn, .tag-btn, .email-btn, .btn, .chip-btn, .set-link .ic, .dialog, .dialog[open], .dialog::backdrop, .tab, .tab::before, .tab .ic, .hp-status { transition: none; }
   :is(.btn, .icon-btn, .seg-btn, .set-tab, .chip-btn):active:not(:disabled), .set-link:hover .ic, .dialog:not([open]) { transform: none; }
 }

@@ -26,6 +26,12 @@
 import { constants as fsConstants, type Stats } from 'node:fs'
 import { open, realpath } from 'node:fs/promises'
 import { isAbsolute, join, resolve, sep } from 'node:path'
+import {
+  type DesktopPresence,
+  type DesktopPresenceProbe,
+  HOOK_PRESENCE_TIMEOUT_MS,
+  probeDesktopPresence,
+} from '../core/desktop-presence.ts'
 import { lstatOrNull } from '../core/fs-safe.ts'
 import { resolvePaths } from '../core/paths.ts'
 import { hostMade, launchPrompt, sidebyMessage } from '../core/prompt-origin.ts'
@@ -56,13 +62,22 @@ import {
 } from '../core/unattended-retry.ts'
 import {
   clockText,
-  readUnattendedConfig,
+  effectivePolicyState,
+  effectiveUnattended,
+  needsPresenceForPolicy,
   readUnattendedOverride,
+  readUnattendedPolicyConfig,
   UNATTENDED_ENV,
   type UnattendedState,
   unattendedState,
 } from '../core/unattended-state.ts'
-import { lastLook, type ScreenMark, waitedMinutes, watchScreen } from '../core/unattended-wait.ts'
+import {
+  type LockWaitState,
+  lastLook,
+  type ScreenMark,
+  waitedMinutes,
+  watchScreen,
+} from '../core/unattended-wait.ts'
 
 export const UNATTENDED_HOOK_COMMAND = 'sideby unattended-hook'
 
@@ -91,6 +106,8 @@ export interface UnattendedHookDeps {
   beforeAct?: () => Promise<unknown>
   /** Answer Wait, for tests: runs after the Pending Decision is kept, before the check that may take it back. */
   afterKeep?: () => Promise<unknown>
+  /** Desktop Presence probe override for tests (`ADR-0094`). */
+  probeDesktop?: DesktopPresenceProbe
 }
 
 function prefersChinese(env: Env): boolean {
@@ -696,19 +713,43 @@ async function decide(
     const sessionId = text(parseObject(early)?.session_id, 256)
     if (sessionId) await clearRetryStreak(paths.stateDir, sessionId).catch(() => {})
   }
-  const { schedule, answerWait } = await readUnattendedConfig(paths.configFile)
+  const { schedule, answerWait, askWhileHere, whenAway } = await readUnattendedPolicyConfig(paths.configFile)
   const override = await readUnattendedOverride(paths.stateDir)
-  const state = unattendedState({ schedule, override, now, session: env[UNATTENDED_ENV] === '1' })
+  const session = env[UNATTENDED_ENV] === '1'
+  const policy = unattendedState({ schedule, override, now, session })
+  // WHY: ADR-0094 sample local desktop presence at most once per hook call and only when needed.
+  const probe = deps.probeDesktop ?? probeDesktopPresence
+  let presencePromise: Promise<DesktopPresence> | undefined
+  const getPresence = () => {
+    presencePromise ??= probe({ env, now, timeoutMs: HOOK_PRESENCE_TIMEOUT_MS }).catch(() => ({
+      state: 'unknown' as const,
+      reason: 'probe-failed' as const,
+      source: 'none' as const,
+      checkedAt: now.toISOString(),
+    }))
+    return presencePromise
+  }
+  const initPresence: DesktopPresence = needsPresenceForPolicy(policy, askWhileHere, whenAway, session)
+    ? await getPresence()
+    : { state: 'unknown', reason: 'not-local', source: 'none', checkedAt: now.toISOString() }
+  const eff = effectiveUnattended({
+    policy,
+    override,
+    askWhileHere,
+    whenAway,
+    presence: initPresence,
+    session,
+  })
+  const state = effectivePolicyState(policy, eff)
   // Answer Wait: what Claude Code shows is watched while the mode is off too, since it may come on before anyone answers.
   const watch = permission && answerWait !== null
-  if (!state.on && !watch) return undefined
+  if (eff.askNormally && !watch) return undefined
   const raw = early ?? (await readInput(input))
   const zh = prefersChinese(env)
   const account = text(env.SIDEBY_ACCOUNT, 256)
   /**
-   * An Attended Session (ADR-0075) is left alone, as when the mode is off: undefined while the session is not one.
-   * Where a `systemMessage` reaches the user (`Stop`, the ask tool's `PreToolUse`), the first such call of a stretch
-   * tells them once.
+   * An Attended Session (ADR-0075, ADR-0094) is left alone, as when the mode is off, unless confirmed local screen lock
+   * suspends it. Where a `systemMessage` reaches the user (`Stop`, ask `PreToolUse`), the first call tells them once.
    */
   const attended = async (
     sessionId: string | undefined,
@@ -717,6 +758,7 @@ async function decide(
     if (family !== 'claude' || !sessionId) return undefined
     const r = await readAttended(paths.stateDir, sessionId, now)
     if (!r) return undefined
+    if ((await getPresence()).locked === true) return undefined
     if (!tell || r.toldAt) return {}
     return {
       answer: {
@@ -800,8 +842,8 @@ async function decide(
   if (!payload) return undefined
   const payloadAccount = payload.account ?? account
   if (permission) {
-    // Asked in front of someone (an Attended Session) or while the mode is off: shown, and watched while it waits.
-    const shown = state.on ? await attended(payload.sessionId, false) : {}
+    // Asked in front of someone (an Attended Session) or while asking normally: shown, and watched while it waits.
+    const shown = !eff.askNormally ? await attended(payload.sessionId, false) : {}
     if (shown) return watch ? answerAfterWait(payload, env, now.getTime(), deps) : undefined
   } else if (payload.tool === askTool) {
     const here = await attended(payload.sessionId, true)
@@ -937,10 +979,10 @@ export async function runUnattendedHook(
 }
 
 /**
- * Whether the session is unattended right now: Unattended Mode is on, read fresh from the Schedule and the manual
- * state, and the session is not an Attended Session.
+ * Whether the session is unattended right now: effective Unattended Mode is on (Schedule, Desktop Presence, manual state
+ * and session flag, read fresh) and the session has no active unlocked Attended Session.
  */
-async function isOn(env: Env, now: Date, sessionId: string): Promise<boolean> {
+async function isOn(env: Env, now: Date, sessionId: string, deps: UnattendedHookDeps): Promise<boolean> {
   const paths = resolvePaths(env)
   return (
     await sessionUnattended({
@@ -949,19 +991,36 @@ async function isOn(env: Env, now: Date, sessionId: string): Promise<boolean> {
       session: env[UNATTENDED_ENV] === '1',
       sessionId,
       now,
+      env,
+      ...(deps.probeDesktop ? { probeDesktop: deps.probeDesktop } : {}),
     })
   ).on
 }
 
-/** Unattended Mode for the whole computer (or this `--unattended` session) at `at`, read fresh; an Attended Session counts as on. */
-async function modeAt(env: Env, at: Date): Promise<{ state: UnattendedState; answerWait: number | null }> {
+/** Effective Unattended Mode + lock state for Answer Wait at `at` (ADR-0094); Attended Session counts as on while waiting. */
+async function modeAt(
+  env: Env,
+  at: Date,
+  deps: UnattendedHookDeps,
+): Promise<{ state: UnattendedState; on: boolean; locked: boolean; answerWait: number | null }> {
   const paths = resolvePaths(env)
-  const { schedule, answerWait } = await readUnattendedConfig(paths.configFile)
+  const { schedule, answerWait, askWhileHere, whenAway } = await readUnattendedPolicyConfig(paths.configFile)
   const override = await readUnattendedOverride(paths.stateDir)
-  return {
-    state: unattendedState({ schedule, override, now: at, session: env[UNATTENDED_ENV] === '1' }),
-    answerWait,
-  }
+  const session = env[UNATTENDED_ENV] === '1'
+  const policy = unattendedState({ schedule, override, now: at, session })
+  const probe = deps.probeDesktop ?? probeDesktopPresence
+  const presence: DesktopPresence =
+    answerWait !== null
+      ? await probe({ env, now: at, timeoutMs: HOOK_PRESENCE_TIMEOUT_MS }).catch(() => ({
+          state: 'unknown' as const,
+          reason: 'probe-failed' as const,
+          source: 'none' as const,
+          checkedAt: at.toISOString(),
+        }))
+      : { state: 'unknown', reason: 'not-local', source: 'none', checkedAt: at.toISOString() }
+  const eff = effectiveUnattended({ policy, override, askWhileHere, whenAway, presence, session })
+  const state = effectivePolicyState(policy, eff)
+  return { state, on: !eff.askNormally, locked: presence.locked === true, answerWait }
 }
 
 /** The clock, the wait and the Host, as Answer Wait's watches use them. */
@@ -979,9 +1038,7 @@ function waitTools(deps: UnattendedHookDeps) {
  * mode go off, or the wait be made longer). When the dialog ended or the wait is now never, nothing is decided
  * (undefined); when the longer wait has not passed or the mode is off, it goes on watching the same dialog. A decision
  * kept before such a change is taken back. Otherwise what the hook answers with: when it went on (`at`), how long it
- * waited, the mode then, and whether the decision was kept. What is left is the moment between the last look and the
- * Host reading the answer: a person who answers then has their answer applied and a denial that comes after it
- * changes nothing (ADR-0077); a wake-up is told it is not their reply.
+ * waited, the mode then (from the final verified `lastLook`), and whether the decision was kept (`ADR-0094`).
  */
 async function actAfterWait(opts: {
   env: Env
@@ -996,9 +1053,12 @@ async function actAfterWait(opts: {
 }): Promise<{ at: Date; waited: number; state: UnattendedState; kept: boolean } | undefined> {
   const { env, deps, sessionId } = opts
   const t = waitTools(deps)
+  const lockState: LockWaitState = {}
+  let verifiedState: UnattendedState | undefined
   const settings = async () => {
-    const m = await modeAt(env, new Date(t.clock()))
-    return { wait: m.answerWait, on: m.state.on }
+    const m = await modeAt(env, new Date(t.clock()), deps)
+    verifiedState = m.state
+    return { wait: m.answerWait, on: m.on, locked: m.locked }
   }
   const look = {
     env,
@@ -1008,6 +1068,7 @@ async function actAfterWait(opts: {
     clock: t.clock,
     parentGone: t.parentGone,
     settings,
+    lockState,
     ...(opts.moved ? { moved: opts.moved } : {}),
   }
   const stateDir = resolvePaths(env).stateDir
@@ -1027,7 +1088,6 @@ async function actAfterWait(opts: {
     if (first === 'wait') continue
     const at = new Date(t.clock())
     const waited = waitedMinutes(opts.start, at.getTime())
-    const { state } = await modeAt(env, at)
     let kept: PendingDecision | undefined
     try {
       kept = await addPendingDecision(stateDir, opts.keep(at, waited), at, { dedupe: true })
@@ -1036,7 +1096,10 @@ async function actAfterWait(opts: {
     }
     await deps.afterKeep?.()
     const second = await lastLook({ ...look, mark })
-    if (second === 'act') return { at, waited, state, kept: kept !== undefined }
+    if (second === 'act') {
+      const state = verifiedState ?? (await modeAt(env, at, deps)).state
+      return { at, waited, state, kept: kept !== undefined }
+    }
     if (kept) await withdrawPendingDecision(stateDir, kept, at).catch(() => {})
     if (second === 'stop') return undefined
   }
@@ -1122,8 +1185,8 @@ async function wakeAfterWait(
   const message = typeof v.last_assistant_message === 'string' ? v.last_assistant_message : ''
   const question = sessionId ? endingQuestion(message) : undefined
   if (!sessionId || !question) return undefined
-  if ((await modeAt(env, new Date(start))).answerWait === null) return undefined
-  if (await isOn(env, new Date(start), sessionId)) return undefined
+  if ((await modeAt(env, new Date(start), deps)).answerWait === null) return undefined
+  if (await isOn(env, new Date(start), sessionId, deps)) return undefined
   const stateDir = resolvePaths(env).stateDir
   // Someone typed after this Stop: the question is answered, even when that turn already ended.
   const moved = async () => {
@@ -1223,7 +1286,7 @@ async function retryAfterFailure(
   const said = [text(v.last_assistant_message, 1000), text(v.error_details, 1000)].filter(Boolean).join(' ')
   // A later failure that is not retried (a used-up Quota, a lasting error) or comes while the mode is off still
   // takes over the session: the wait an earlier failure left must not wake it.
-  if (!error || !passingFailure(error, said) || !(await isOn(env, now, sessionId))) {
+  if (!error || !passingFailure(error, said) || !(await isOn(env, now, sessionId, deps))) {
     await clearRetryStreak(paths.stateDir, sessionId).catch(() => {})
     return undefined
   }
@@ -1251,6 +1314,6 @@ async function retryAfterFailure(
   await sleep(retryDelay(streak.count))
   if ((deps.parentGone ?? (() => process.ppid === 1))()) return undefined
   if ((await readRetryStreak(paths.stateDir, sessionId))?.token !== streak.token) return undefined
-  if (!(await isOn(env, clock(), sessionId))) return undefined
+  if (!(await isOn(env, clock(), sessionId, deps))) return undefined
   return retryMessage(error, text(v.last_assistant_message, 1000) ?? '', streak.count, prefersChinese(env))
 }

@@ -10,6 +10,7 @@ import { type DesktopAppDef, desktopDef, profileAppFor } from '../families/deskt
 import type { LoadedPlugin } from '../plugins/loader.ts'
 import type { Runtime } from '../runtime.ts'
 import type { Account, CheckResult, Env, FamilyDef, SharedItemDef } from '../types.ts'
+import { disabledLaunchError, isAccountDisabled } from './disabled.ts'
 import { UserError } from './errors.ts'
 import { lstatOrNull, statOrNull } from './fs-safe.ts'
 import { checkItem } from './share-modes.ts'
@@ -308,6 +309,7 @@ export function notInstalled(def: Pick<DesktopAppDef, 'title' | 'installUrl'>, d
 export async function openDesktopApp(rt: Runtime, ref: string): Promise<DesktopOpenResult> {
   const deps = depsFor(rt)
   const account = await rt.resolve(ref)
+  if (isAccountDisabled(account, rt.disabled())) throw disabledLaunchError(account, rt.disabled())
   const family = rt.families.get(account.family)
   const def = family ? desktopAppOf(rt.plugins, account.family) : undefined
   if (!family || !def) {

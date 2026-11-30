@@ -9,6 +9,10 @@
     "configured",
     "schedule",
     "answerWait",
+    "askWhileHere",
+    "whenAway",
+    "presence",
+    "effective",
     "pending",
     "attended",
     "coverage"
@@ -166,6 +170,190 @@
         }
       ],
       "description": "Answer Wait (ADR-0077): minutes a question or permission prompt shown in a Claude session sideby started waits for a person before, with Unattended Mode on, the session goes on without an answer. null: never. 10 when config `unattended.answerWait` is not set. Change it with `sideby unattended wait <minutes>|off`."
+    },
+    "askWhileHere": {
+      "type": "boolean",
+      "description": "When true, Schedule Slots ask normally while the local macOS graphical console has recent activity (ADR-0094)."
+    },
+    "askWhileHerePrompt": {
+      "type": "boolean",
+      "description": "Present and true when an existing non-empty Schedule has not yet recorded an explicit `askWhileHere` choice on a local desktop (ADR-0094)."
+    },
+    "whenAway": {
+      "type": "object",
+      "required": [
+        "enabled",
+        "idleMinutes"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "idleMinutes": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "description": "Whether Unattended Mode turns on automatically outside a Slot when the local macOS screen is locked or idle for `idleMinutes` (ADR-0094)."
+    },
+    "presence": {
+      "type": "object",
+      "required": [
+        "state",
+        "reason",
+        "source",
+        "checkedAt"
+      ],
+      "properties": {
+        "state": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "here"
+            },
+            {
+              "type": "string",
+              "const": "away"
+            },
+            {
+              "type": "string",
+              "const": "unknown"
+            }
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "active"
+            },
+            {
+              "type": "string",
+              "const": "locked"
+            },
+            {
+              "type": "string",
+              "const": "idle"
+            },
+            {
+              "type": "string",
+              "const": "not-local"
+            },
+            {
+              "type": "string",
+              "const": "probe-blocked"
+            },
+            {
+              "type": "string",
+              "const": "probe-failed"
+            }
+          ]
+        },
+        "source": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "macos"
+            },
+            {
+              "type": "string",
+              "const": "none"
+            }
+          ]
+        },
+        "checkedAt": {
+          "type": "string"
+        },
+        "idleSeconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "locked": {
+          "type": "boolean"
+        }
+      },
+      "description": "Local Desktop Presence probe reading used to interpret policy (ADR-0094)."
+    },
+    "effective": {
+      "type": "object",
+      "required": [
+        "state",
+        "askNormally",
+        "reason"
+      ],
+      "properties": {
+        "state": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "asking"
+            },
+            {
+              "type": "string",
+              "const": "paused"
+            },
+            {
+              "type": "string",
+              "const": "unattended"
+            }
+          ]
+        },
+        "askNormally": {
+          "type": "boolean"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "manual"
+            },
+            {
+              "type": "string",
+              "const": "session"
+            },
+            {
+              "type": "string",
+              "const": "slot"
+            },
+            {
+              "type": "string",
+              "const": "slot-locked"
+            },
+            {
+              "type": "string",
+              "const": "slot-idle"
+            },
+            {
+              "type": "string",
+              "const": "here-in-slot"
+            },
+            {
+              "type": "string",
+              "const": "probe-failed"
+            },
+            {
+              "type": "string",
+              "const": "paused"
+            },
+            {
+              "type": "string",
+              "const": "away-locked"
+            },
+            {
+              "type": "string",
+              "const": "away-idle"
+            },
+            {
+              "type": "string",
+              "const": "off"
+            }
+          ]
+        },
+        "until": {
+          "type": "string"
+        }
+      },
+      "description": "Effective unattended outcome combining Unattended Policy and Desktop Presence (`ADR-0094`), keeping manual `until` separate from overlapping later Slots."
     },
     "pending": {
       "type": "integer",

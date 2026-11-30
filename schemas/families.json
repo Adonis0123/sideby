@@ -72,6 +72,13 @@
                 "type": "string",
                 "description": "Primary model-group quota window ranked for this Family when its Quota has only per-group windows (ADR-0091)."
               },
+              "defaultArgs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Default Host arguments configured for this Family (`families.<id>.args`, ADR-0097); absent when empty."
+              },
               "mainOnly": {
                 "type": "boolean",
                 "const": true,
@@ -96,6 +103,11 @@
                 "type": "boolean",
                 "const": true,
                 "description": "Hidden from the Panel, the menu bar and the text of `sideby list` (spec §3.25). Display only; set by `sideby list`, absent when shown."
+              },
+              "disabled": {
+                "type": "boolean",
+                "const": true,
+                "description": "Paused from quota checks, picks, handoffs and launches (ADR-0095). Absent when enabled."
               }
             }
           },

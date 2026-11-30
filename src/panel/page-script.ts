@@ -27,6 +27,7 @@ import {
   codeSwapOutcome,
   columnWindows,
   dateFormatter,
+  disabledIn,
   dotsKeepKeyboard,
   enableOutcome,
   expiredLogins,
@@ -36,6 +37,7 @@ import {
   foldSkips,
   foldToolCalls,
   formatDuration,
+  formatLaunchArgs,
   handoffChangeOf,
   handoffHintAccount,
   handoffTaskFacts,
@@ -74,6 +76,7 @@ import {
   panelLang,
   panelMigration,
   panelPrefs,
+  parseLaunchArgs,
   passedWindow,
   pickNowChoice,
   pinnedIn,
@@ -110,6 +113,7 @@ import {
   taskFindings,
   toastMerge,
   uaDayRuns,
+  uaEffectiveParts,
   uaGroupByProject,
   uaGroupPending,
   uaOnChoices,
@@ -173,6 +177,8 @@ const LOGIC = [
   fixPrompt,
   foldSkips,
   formatDuration,
+  formatLaunchArgs,
+  parseLaunchArgs,
   resetWhen,
   foldToolCalls,
   highlightParts,
@@ -249,6 +255,7 @@ const LOGIC = [
   updatedAge,
   pinnedIn,
   hiddenIn,
+  disabledIn,
   widthFollower,
   widthTier,
   windowState,
@@ -256,6 +263,7 @@ const LOGIC = [
   withPinned,
   uaWhen,
   uaStatusParts,
+  uaEffectiveParts,
   uaOnChoices,
   uaPickTime,
   uaSlotNight,
@@ -729,6 +737,8 @@ const MAIN = String.raw`
     eye: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
     alert: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 8v5M12 16h.01',
     eyeOff: 'M3 3l18 18M10.6 5.1A10.8 10.8 0 0 1 12 5c6.5 0 10 7 10 7a17.6 17.6 0 0 1-3.2 4.2M6.6 6.6A17.4 17.4 0 0 0 2 12s3.5 7 10 7a10.4 10.4 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2',
+    pause: 'M10 4H6v16h4V4zM18 4h-4v16h4V4z',
+    play: 'M6 4l14 8-14 8V4z',
     trash: 'M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v6M14 11v6',
   }
   function icon(name, cls) {
@@ -1340,7 +1350,7 @@ const MAIN = String.raw`
       return { up, item }
     })
     const rm = removeItem(a)
-    const items = [pinItem(a), ...hideItems(a),
+    const items = [pinItem(a), ...hideItems(a), ...disableItems(a),
       opens.length ? '-' : null, opens.length ? { header: t('menu.groupOpen') } : null, ...opens,
       '-', { header: t('menu.groupCopy') }, run, ...(fold ? [fold] : more),
       '-', { header: t('menu.groupManage') }, refreshQuotaItem(a), resetItem(a), signInItem, key, aliasItem(a), ...dirTools(a), likeItem(a), rm ? '-' : null, rm,
@@ -1670,7 +1680,7 @@ const MAIN = String.raw`
         h('input', { type: 'checkbox', checked: Boolean(ui.showHidden), onchange: (e) => { ui.showHidden = e.target.checked; renderFamilyFilter(); renderAccounts(); refreshPopover('display') } }),
         h('span', null, t('hide.showInView', { n: hiddenCount() })))) : null)
   }
-  function hiddenCount() { return S.state ? S.state.accounts.length - visibleAccounts().length : 0 }
+  function hiddenCount() { return S.state ? S.state.accounts.filter((a) => !isDisabled(a) && isHidden(a)).length : 0 }
   function renderFamilyFilter() {
     if (!tb.family) return
     const list = S.state ? listedAccounts() : []
@@ -3109,14 +3119,90 @@ const MAIN = String.raw`
   // What the Display Order changes on screen: the accounts, and the counts and tool filter that leave Hidden ones out.
   function renderDisplayed() { renderAccounts(); renderSummary(); renderFamilyFilter(); renderPageChrome() }
 
+  // ---------- Disabled Families and Accounts (ADR-0095) ----------
+  function disabledOf() { return (S.state && S.state.disabled) || {} }
+  function famDisabled(fam) { return (disabledOf().families || []).includes(fam) }
+  function isDisabled(a) { return disabledIn(a, disabledOf()) }
+  async function undoDisable(undo) {
+    if (BOOT.readOnly || !undo) return
+    try {
+      const r = await api('/api/disabled', { undo })
+      S.state.disabled = r.disabled || {}
+      renderDisplayed()
+      toast(t('hp.undone'), { kind: 'ok' })
+      load({ silent: true })
+    } catch (e) { toast(t('disable.failed', { msg: e.message }), { kind: 'fail' }) }
+  }
+  async function toggleDisable(target, disable, label) {
+    if (BOOT.readOnly) return
+    try {
+      const r = await api('/api/disabled', { target, disable })
+      S.state.disabled = r.disabled || {}
+      renderDisplayed()
+      toast(t(disable ? 'disable.pausedToast' : 'disable.resumedToast', { target: label }), {
+        action: r.undo ? { label: t('order.undo'), run: () => undoDisable(r.undo) } : null,
+      })
+      load({ silent: true })
+    } catch (e) { toast(t('disable.failed', { msg: e.message }), { kind: 'fail' }) }
+  }
+  function disableItems(a) {
+    if (BOOT.readOnly) return []
+    const title = family(a.family).title
+    if (famDisabled(a.family)) {
+      return [
+        { icon: 'play', label: t('disable.resumeFamily', { title }), run: () => toggleDisable(a.family, false, title) },
+        { icon: 'pause', label: t('disable.account'), run: () => toggleDisable(a.ref, true, a.ref) },
+      ]
+    }
+    return [
+      { icon: 'pause', label: t('disable.account'), run: () => toggleDisable(a.ref, true, a.ref) },
+      a.kind === 'api' ? null : { icon: 'pause', label: t('disable.family', { title }), run: () => toggleDisable(a.family, true, title) },
+    ].filter(Boolean)
+  }
+  function disabledBar() {
+    const d = disabledOf()
+    const fams = d.families || []
+    const accEntries = Object.entries(d.accounts || {}).flatMap(([fam, names]) => (names || []).map((name) => ({ fam, name, ref: fam + ':' + name })))
+    if (!fams.length && !accEntries.length) return null
+    const apiActiveCounts = {}
+    const chips = fams.map((fam) => {
+      const title = family(fam).title
+      const kept = (d.keep && d.keep[fam]) ? d.keep[fam].length : 0
+      const apiCount = ((S.state && S.state.accounts) || []).filter((a) => a.family === fam && a.kind === 'api' && !isDisabled(a)).length
+      apiActiveCounts[fam] = apiCount
+      const meta = kept
+        ? tn('disable.keptCount', kept)
+        : apiCount
+          ? tn('disable.apiActive', apiCount)
+          : t('disable.subsOnly')
+      return h('span', { class: 'disabled-item', 'data-key': 'dis-fam:' + fam },
+        h('span', { class: 'mono' }, title),
+        h('span', { class: 'disabled-item-meta' }, meta),
+        BOOT.readOnly ? null : h('button', { class: 'btn btn-sm', type: 'button', onclick: () => toggleDisable(fam, false, title) }, icon('play'), t('disable.resumeBtn')))
+    }).concat(accEntries.map((item) => h('span', { class: 'disabled-item', 'data-key': 'dis-acc:' + item.ref },
+      h('span', { class: 'mono' }, item.ref),
+      BOOT.readOnly ? null : h('button', { class: 'btn btn-sm', type: 'button', onclick: () => toggleDisable(item.ref, false, item.ref) }, icon('play'), t('disable.resumeBtn')))))
+    return h('div', { class: 'disabled-bar', 'data-key': 'disabled-bar', 'data-sig': sig([fams.join(','), accEntries.map((x) => x.ref).join(','), JSON.stringify(d.keep || {}), JSON.stringify(apiActiveCounts), BOOT.readOnly, lang]) },
+      h('span', { class: 'disabled-bar-title' }, icon('pause'), t('disable.barTitle')),
+      h('div', { class: 'disabled-bar-items' }, chips))
+  }
+  function allDisabledState() {
+    return h('div', { class: 'empty empty-sm', 'data-key': 'all-disabled' },
+      h('h3', null, t('disable.allTitle')),
+      h('p', { class: 'muted' }, t('disable.allBody')))
+  }
+
   // ---------- Hidden Families and Accounts (spec §3.25) ----------
   // Display only: a hidden Account still starts, shows in History and can be picked by a Handoff.
   function isHidden(a) { return hiddenIn(a, displayOf()) }
   function famHidden(fam) { return (displayOf().hiddenFamilies || []).includes(fam) }
   function hiddenOf(fam) { return (displayOf().hidden || {})[fam] || [] }
-  function visibleAccounts() { return S.state.accounts.filter((a) => !isHidden(a)) }
+  function visibleAccounts() { return S.state.accounts.filter((a) => !isDisabled(a) && !isHidden(a)) }
   // The accounts the list shows: the arrange mode and "Show hidden" bring the hidden ones back, marked.
-  function listedAccounts() { return ui.arrange || ui.showHidden ? S.state.accounts : visibleAccounts() }
+  function listedAccounts() {
+    const active = S.state.accounts.filter((a) => !isDisabled(a))
+    return ui.arrange || ui.showHidden ? active : visibleAccounts()
+  }
   function afterHide(hide, name, undo) {
     // Hiding from the list itself makes the row go away; the toast says where it went and offers it back.
     if (hide && !ui.arrange && !ui.showHidden) toast(t('hide.done', { name }), { action: { label: t('order.undo'), run: undo } })
@@ -3472,10 +3558,15 @@ const MAIN = String.raw`
     const now = Date.now()
     $('toolbar').hidden = !all.length
     if (!all.length) { setKids(count, null); patch(box, [emptyState()].concat(appGroups())); return }
-    const hiddenN = all.length - visibleAccounts().length
+    const hiddenN = hiddenCount()
     if (!hiddenN && ui.showHidden) ui.showHidden = false
+    const disBar = disabledBar()
     const listed = listedAccounts()
-    if (!listed.length) { setKids(count, null); patch(box, [allHiddenState()].concat(appGroups())); return }
+    if (!listed.length) {
+      setKids(count, null)
+      patch(box, (disBar ? [disBar] : []).concat([hiddenN ? allHiddenState() : allDisabledState()], appGroups()))
+      return
+    }
     const shown = listed.filter((a) => (!prefs.family || a.family === prefs.family) && matchesQuery(a, ui.query, famTitle(a)) && (!ui.attention || reasonsOf(a, now).length))
     const filtered = shown.length !== listed.length
     patch(count, filtered
@@ -3506,7 +3597,7 @@ const MAIN = String.raw`
       groups.push(group(fam, sorted, listed.filter((a) => a.family === fam).length, now, cols))
     }
     box.style.setProperty('--qn', String(width))
-    patch(box, (ui.arrange ? [arrangeBar()] : []).concat(groups, tail))
+    patch(box, (disBar ? [disBar] : []).concat(ui.arrange ? [arrangeBar()] : [], groups, tail))
     if (ui.fade && !REDUCED) {
       box.classList.add('view-in')
       setTimeout(() => box.classList.remove('view-in'), 400)
@@ -3944,7 +4035,10 @@ const MAIN = String.raw`
     if (next === 'sessions' && first && !sp.opening && !ready) {
       sp.opening = true
       renderPageChrome()
-      const read = hs.mode === 'history' ? Promise.all([loadHistory(), loadProjects()]) : loadSessions()
+      const read = Promise.all([
+        hs.mode === 'history' ? Promise.all([loadHistory(), loadProjects()]) : loadSessions(),
+        loadOrcaStatus(),
+      ])
       read.finally(() => {
         sp.opening = false
         if (seq === navSeq) setPage('sessions', true)
@@ -3990,8 +4084,8 @@ const MAIN = String.raw`
     const nAccounts = S.state ? visibleAccounts().length : 0
     const handoffOn = Boolean(ahState() && ahState().settings.auto)
     // Redrawn only when something on it changes, so a refresh never replays the underline.
-    // Unattended Mode: a dot while it is on, and how many Pending Decisions wait.
-    const uaNow = S.state && S.state.unattended ? uaStatusParts(S.state.unattended).state === 'on' : false
+    // Unattended Mode: a dot while effectively unattended, and how many Pending Decisions wait.
+    const uaNow = S.state && S.state.unattended ? uaEffectiveParts(S.state.unattended).effectiveState === 'unattended' : false
     const uaWait = uaPendingCount()
     const navShape = JSON.stringify([lang, curPage, tabs, nAccounts, handoffOn, sp.opening, pasteCount(), uaNow, uaWait, ua.opening])
     if (nav._drawn !== navShape) {
@@ -4107,6 +4201,7 @@ const MAIN = String.raw`
       sp.data = data; sp.lang = asked; sp.error = null
       if (msgs && msgs.latest) noteMessages(msgs.latest, seq)
       if (Date.now() - ib.at >= INB_MS) loadInbound()
+      if (!oc.loading && (!oc.data || Date.now() - oc.at >= SESS_MS)) loadOrcaStatus()
     } catch (e) { sp.error = e }
     sp.at = Date.now()
     sp.loading = null
@@ -4331,7 +4426,194 @@ const MAIN = String.raw`
       .catch(() => {})
       .finally(() => { mn.loading = false; mn.at = Date.now() })
   }
-  function sessionsMenuOpen() { return Boolean(menu.el && menu.anchor && $('sessions-page').contains(menu.returnTo || menu.anchor)) }
+  // ---------- Orca Antigravity Chat routing (ADR-0096) ----------
+  const oc = { data: null, loading: null, error: null, at: 0, busy: false, drawn: '', dlgBusy: false, dlgMode: null, plan: null, planErr: null, el: null }
+  function orcaCardEl() {
+    if (!oc.el) oc.el = h('div', { class: 'orca-card-slot', 'data-key': 'orca-card-slot' })
+    return oc.el
+  }
+  function loadOrcaStatus() {
+    if (oc.loading) return oc.loading
+    oc.loading = (async () => {
+      try { oc.data = await api('/api/orca/status', {}); oc.error = null } catch (e) { oc.error = e }
+      oc.at = Date.now()
+      oc.loading = null
+      renderOrcaCard()
+    })()
+    return oc.loading
+  }
+  function orcaStatusMeta(d) {
+    if (d.orca && d.orca.orcaManagedConflict) return ['warn', 'orca.state.conflict']
+    if (d.shim.active) return ['ok', 'orca.state.active']
+    if (d.shim.profileModified) return ['warn', 'orca.state.modified']
+    if (d.shim.shadowed) return ['warn', 'orca.state.shadowed']
+    if (d.shim.installed && d.shim.profileLoaded && d.shim.probeStatus === 'probe-failed') {
+      return ['warn', 'orca.state.unverified']
+    }
+    if (d.shim.installed && d.shim.profileLoaded && d.shim.probeStatus === 'missing-from-path') {
+      return ['warn', 'orca.state.missingPath']
+    }
+    if (d.shim.installed && !d.shim.profileLoaded) return ['warn', 'orca.state.restart']
+    if (d.shim.installed) return ['warn', 'orca.state.restart']
+    return ['', 'orca.state.off']
+  }
+  async function saveOrcaTarget(value, undo) {
+    if (oc.busy || !value) return
+    oc.busy = true
+    renderOrcaCard()
+    try {
+      const r = await api('/api/orca/target', { value })
+      await loadOrcaStatus()
+      if (r.changed && !undo) {
+        toast(t('orca.targetSaved', { name: r.label || r.target }), {
+          kind: 'ok',
+          key: 'orca-target',
+          duration: 10000,
+          action: r.previous ? { label: t('toast.undo'), run: () => saveOrcaTarget(r.previous, true) } : null,
+        })
+      } else if (undo) {
+        toast(t('hp.undone'), { kind: 'ok', key: 'orca-target' })
+      }
+    } catch (e) {
+      toast(t('orca.targetFailed', { msg: e.message }), { kind: 'fail', key: 'orca-target' })
+    }
+    oc.busy = false
+    renderOrcaCard()
+  }
+  async function openOrcaDialog(mode) {
+    oc.dlgMode = mode
+    oc.dlgBusy = false
+    oc.plan = null
+    oc.planErr = null
+    try {
+      oc.plan = await api(mode === 'setup' ? '/api/orca/setup' : '/api/orca/teardown', { apply: false })
+    } catch (e) {
+      oc.planErr = e
+    }
+    showDialog('orca-setup')
+    renderOrcaDialog()
+  }
+  async function applyOrcaDialog() {
+    if (oc.dlgBusy || !oc.dlgMode) return
+    oc.dlgBusy = true
+    renderOrcaDialog()
+    const mode = oc.dlgMode
+    try {
+      await api(mode === 'setup' ? '/api/orca/setup' : '/api/orca/teardown', { apply: true })
+      if (dlg.kind === 'orca-setup' && dlg.el && dlg.el.open) dlg.el.close()
+      toast(t(mode === 'setup' ? 'orca.setupDone' : 'orca.teardownDone'), { kind: 'ok', key: 'orca-shim', duration: 9000 })
+      await loadOrcaStatus()
+    } catch (e) {
+      toast(t('orca.actionFailed', { msg: e.message }), { kind: 'fail', key: 'orca-shim' })
+    }
+    oc.dlgBusy = false
+    if (dlg.kind === 'orca-setup' && dlg.el && dlg.el.open) renderOrcaDialog()
+  }
+  function renderOrcaDialog() {
+    const mode = oc.dlgMode
+    const p = oc.plan
+    const body = [h('p', { class: 'small' }, t(mode === 'setup' ? 'orca.dlg.setupExplain' : 'orca.dlg.teardownExplain'))]
+    if (oc.planErr) body.push(errorNote(oc.planErr, () => openOrcaDialog(mode)))
+    else if (p) {
+      body.push(h('div', { class: 'orca-meta small' },
+        h('span', { class: 'muted' }, t('orca.dlg.shimFile') + t('punct.colon')),
+        h('code', null, p.shimPath)))
+      body.push(h('div', { class: 'orca-meta small' },
+        h('span', { class: 'muted' }, t('orca.dlg.profileFile', { shell: p.profileShell || 'zsh' }) + t('punct.colon')),
+        h('code', null, p.profileFile)))
+      if (mode === 'setup' && p.block) {
+        body.push(h('p', { class: 'muted small' }, t('orca.dlg.blockLabel') + t('punct.colon')),
+          h('pre', { class: 'orca-pre' }, p.block.trimEnd()))
+      }
+      if (!p.changed) {
+        body.push(h('p', { class: 'muted small' }, t(mode === 'setup' ? 'orca.dlg.noChange' : 'orca.dlg.nothingToRemove')))
+      } else if (mode === 'setup') {
+        body.push(h('p', { class: 'muted small' }, t('orca.dlg.restartNote')))
+      } else if (p.nonMainBoundCount > 0) {
+        body.push(h('p', { class: 'note note-warn small' }, icon('alert'), h('span', null, t('orca.dlg.teardownWarn', { n: String(p.nonMainBoundCount) }))))
+      }
+    }
+    const foot = [h('button', { class: 'btn', type: 'button', disabled: oc.dlgBusy, onclick: () => dlg.el.close() }, t('btn.close'))]
+    if (p && p.changed && !BOOT.readOnly) {
+      foot.push(h('button', { class: mode === 'setup' ? 'btn btn-primary' : 'btn btn-danger', type: 'button', disabled: oc.dlgBusy, 'aria-busy': oc.dlgBusy ? 'true' : null, onclick: applyOrcaDialog },
+        oc.dlgBusy ? spinner() : null, t(mode === 'setup' ? 'orca.dlg.applySetup' : 'orca.dlg.applyTeardown')))
+    }
+    setKids(dlg.el, dialogFrame(t(mode === 'setup' ? 'orca.dlg.setupTitle' : 'orca.dlg.teardownTitle'), null, body, foot))
+  }
+  function renderOrcaCard() {
+    const slot = orcaCardEl()
+    if (curPage !== 'sessions' || $('sessions-page').hidden || !slot.isConnected) return
+    if (sessionsMenuOpen()) return
+    const d = oc.data
+    const show = d && (d.agyAccountCount > 0 || d.shim.installed || d.shim.profileAdded)
+    const key = JSON.stringify([lang, BOOT.readOnly, oc.busy, oc.error ? oc.error.message : '', show ? d : null])
+    if (key === oc.drawn) return
+    oc.drawn = key
+    if (!d && oc.error) { setKids(slot, [errorNote(oc.error, loadOrcaStatus)]); return }
+    if (!show) { setKids(slot, []); return }
+    const [tone, statusKey] = orcaStatusMeta(d)
+    const actions = []
+    if (!BOOT.readOnly) {
+      if (!d.shim.active) {
+        actions.push(h('button', { class: 'btn btn-sm btn-primary', type: 'button', 'data-key': 'orca-setup-btn', disabled: oc.busy, onclick: () => openOrcaDialog('setup') },
+          t(d.shim.installed ? 'orca.btn.fix' : 'orca.btn.setup')))
+      }
+      if (d.shim.installed || d.shim.profileAdded) {
+        actions.push(h('button', { class: 'btn btn-sm', type: 'button', 'data-key': 'orca-teardown-btn', disabled: oc.busy, onclick: () => openOrcaDialog('teardown') },
+          t('orca.btn.teardown')))
+      }
+    }
+    const kids = [
+      h('div', { class: 'orca-head' },
+        h('h3', { id: 'h-orca-chat' }, t('orca.title')),
+        h('span', { class: 'chip chip-sm' + (tone ? ' chip-' + tone : '') }, t(statusKey)),
+        actions.length ? h('div', { class: 'orca-head-actions' }, actions) : null),
+    ]
+    if (d.agyAccountCount > 1 && d.options && d.options.length) {
+      const sel = BOOT.readOnly
+        ? h('span', { class: 'chip chip-sm' }, d.target.resolvedLabel || d.target.value)
+        : selectMenu({ class: 'orca-select', 'data-key': 'orca-target-select', 'aria-label': t('orca.targetLabel'), disabled: oc.busy,
+          onchange: (ev) => saveOrcaTarget(ev.target.value, false) },
+          d.options.map((o) => h('option', { value: o.value, selected: o.value === d.target.value, disabled: o.disabled ? true : null },
+            o.quotaSummary ? o.label + ' (' + o.quotaSummary + ')' : o.label)))
+      const hint = d.target.mode === 'auto'
+        ? (d.target.resolvedLabel ? t('orca.hint.autoIs', { name: d.target.resolvedLabel }) : t('orca.hint.auto'))
+        : t('orca.hint.pinned', { name: d.target.resolvedLabel || d.target.account || d.target.value })
+      kids.push(h('div', { class: 'orca-row' },
+        h('div', { class: 'orca-select-wrap' },
+          h('span', { class: 'small muted' }, t('orca.targetLabel') + t('punct.colon')),
+          sel),
+        h('span', { class: 'small muted' }, hint)))
+    } else if (d.agyAccountCount === 1) {
+      kids.push(h('p', { class: 'small muted' }, t('orca.hint.single')))
+    }
+    if (d.nonMainBoundCount > 0) {
+      kids.push(h('div', { class: 'orca-meta' }, h('span', { class: 'chip chip-sm' }, t('orca.boundCount', { n: String(d.nonMainBoundCount) }))))
+    }
+    const warnNote = (msg) => h('div', { class: 'note note-warn small' }, icon('alert'), h('span', { class: 'orca-note-text' }, msg))
+    if (d.orca && d.orca.orcaManagedConflict) {
+      kids.push(warnNote(t('orca.warn.conflict')))
+    } else if (d.shim.profileModified) {
+      kids.push(warnNote(t('orca.warn.modified', { file: d.shim.profileFile || 'profile' })))
+    } else if (d.shim.shadowed) {
+      kids.push(warnNote(t('orca.warn.shadowed', { by: d.shim.shadowedBy || 'agy' })))
+    } else if (d.shim.installed && d.shim.profileLoaded && d.shim.probeStatus === 'probe-failed') {
+      kids.push(warnNote(t('orca.warn.probeFailed', { shell: d.shim.profileShell || 'zsh' })))
+    } else if (d.shim.installed && d.shim.profileLoaded && d.shim.probeStatus === 'missing-from-path') {
+      kids.push(warnNote(t('orca.warn.missingPath', { dir: d.shim.shimDir || 'shims', shell: d.shim.profileShell || 'zsh' })))
+    } else if (d.agyAccountCount > 1 && !d.shim.active) {
+      kids.push(warnNote(t('orca.warn.setup')))
+    }
+    if (d.agyAccountCount > 1 && d.orca && d.orca.chatAgySignedOut === true) {
+      kids.push(warnNote(t('orca.warn.signedOut')))
+    }
+    setKids(slot, [h('section', { class: 'card orca-card', 'aria-labelledby': 'h-orca-chat' }, kids)])
+  }
+
+  function sessionsMenuOpen() {
+    const page = $('sessions-page')
+    return Boolean((menu.el && menu.anchor && page.contains(menu.returnTo || menu.anchor)) || page.querySelector('.ui-menu:popover-open'))
+  }
   function sessAgeText(s) {
     const a = sessionAge(s, Date.now())
     return a ? t(a.key, { n: a.n }) : ''
@@ -4520,6 +4802,7 @@ const MAIN = String.raw`
     // No Refresh of its own: the list renews itself every few seconds, and the header's Refresh reads it too.
     const kids = [h('div', { class: 'section-head' }, h('h2', { id: 'h-sessions' }, t('spage.title')), modeSeg())]
     kids.push(h('p', { class: 'muted small' }, t('spage.intro')))
+    kids.push(orcaCardEl())
     if (sp.error) kids.push(errorNote(sp.error, () => loadSessions()))
     if (!d && !sp.error) kids.push(h('div', { class: 'group-list sess-list', 'aria-busy': 'true' }, [0, 1, 2].map(() => h('div', { class: 'sk-row' }, h('span', { class: 'sk sk-badge' }), h('span', { class: 'sk sk-title' }), h('span', { class: 'sk sk-bar' })))))
     // With no account yet the way to a session is to add one first.
@@ -4533,6 +4816,7 @@ const MAIN = String.raw`
     kids.push(h('p', { class: 'muted small sess-ask' }, t('spage.askHint', { example }),
       inboundGroups().length ? [' ', h('button', { class: 'link-btn small', type: 'button', onclick: openInbound }, t('inb.link'))] : null))
     swapKids(box, kids)
+    renderOrcaCard()
     revealSession()
   }
   // While the page shows: a new answer every SESS_MS, a held one once its menu closed, and the ages every second.
@@ -4916,11 +5200,12 @@ const MAIN = String.raw`
     const e = historyEls()
     relabelHistory(e)
     if (!box.contains(e.root)) {
-      setKids(box, [e.head, e.intro, e.root, e.sources, e.ask])
+      setKids(box, [e.head, e.intro, orcaCardEl(), e.root, e.sources, e.ask])
       e.head._drawn = null
     }
     drawIf(e.head, JSON.stringify([lang, hs.mode, hs.opening]), () => [h('h2', { id: 'h-sessions' }, t('spage.title')), modeSeg()])
     if (e.intro.textContent !== t('hist.intro')) e.intro.textContent = t('hist.intro')
+    renderOrcaCard()
     const ask = t('spage.askHint', { example: t('hist.askEx') })
     if (e.ask.textContent !== ask) e.ask.textContent = ask
     // With no Account there is nothing to search or filter: only the note saying how to start is shown.
@@ -6633,7 +6918,7 @@ const MAIN = String.raw`
   const UA_MS = 15000
   const UA_DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
   const UA_PRESET = { name: 'Weeknights', days: ['mon', 'tue', 'wed', 'thu', 'fri'], start: '23:00', end: '08:00' }
-  const ua = { data: null, error: null, loading: null, at: 0, nextAt: 0, inflight: new Map(), opening: false, choosing: false, choice: null, time: '08:00', timeInit: '08:00', busy: false, local: null, saves: 0, rows: [], seq: 0, gone: {}, open: {}, batch: 0, showReplied: {}, showDone: false, firstUse: false, focus: null, wait: undefined, waitSaves: 0, agyPlan: null, agyBusy: false }
+  const ua = { data: null, error: null, loading: null, at: 0, nextAt: 0, inflight: new Map(), opening: false, choosing: false, choice: null, time: '08:00', timeInit: '08:00', busy: false, local: null, saves: 0, writeSeq: 0, rows: [], seq: 0, gone: {}, open: {}, batch: 0, showReplied: {}, showDone: false, firstUse: false, focus: null, wait: undefined, waitSaves: 0, agyPlan: null, agyBusy: false }
   let uaSaving = Promise.resolve()
   function uaStatusNow() { return (S.state && S.state.unattended) || null }
   // The latest status's count, less the ones being marked done right now (the page shows them gone already).
@@ -6642,6 +6927,7 @@ const MAIN = String.raw`
   }
   function loadUa() {
     if (ua.loading) return ua.loading
+    const wseq = ua.writeSeq
     ua.loading = (async () => {
       try {
         const d = await api('/api/unattended', {})
@@ -6649,8 +6935,8 @@ const MAIN = String.raw`
         ua.error = null
         ua.at = Date.now()
         ua.nextAt = ua.at + 1000
-        // What came back is newer than the state the page loaded before it.
-        uaKeepStatus(d.status)
+        // WHY: ADR-0094 only keep status from read when no user write started meanwhile.
+        if (ua.writeSeq === wseq) uaKeepStatus(d.status)
         for (const id of Object.keys(ua.gone)) if (!d.pending.some((x) => x.id === id)) delete ua.gone[id]
       } catch (e) {
         // The next try waits a full refresh round, whatever the counts say meanwhile.
@@ -6702,25 +6988,33 @@ const MAIN = String.raw`
     // 2024-01-01 was a Monday.
     return UA_DAYS.map((d, i) => dateIn(new Date(2024, 0, 1 + i), { weekday: style }))
   }
-  // The status sentence, its parts joined by dots: "On · Slot “Weeknights” · until 08:00".
+  // WHY: ADR-0094 effective three-state summary parts for card, badge and Portal ("Unattended · screen locked · Slot ...").
   function uaSentence(st) {
     const p = uaStatusParts(st)
+    const ep = uaEffectiveParts(st)
     const schedule = st.schedule || []
     const slotWord = p.slot !== null && schedule[p.slot] ? uaSlotWord(schedule[p.slot], p.slot) : null
-    // State first, then the one time that matters (until when, or when it comes on), then why.
-    if (p.state === 'on') return [t('ua.on'), p.noEnd ? t('ua.noEnd') : uaAt('until', p.until), p.byHand ? t('ua.byHand') : slotWord]
-    if (p.state === 'paused') return [t('ua.paused'), p.noEnd ? t('ua.pausedOpen') : uaAt('back', p.until)]
-    return [t('ua.off'), p.next ? uaAt('next', p.next.at) : null]
+    if (ep.effectiveState === 'unattended') {
+      const untilPart = ep.effectiveNoEnd ? t('ua.noEnd') : ep.effectiveUntil ? uaAt('until', ep.effectiveUntil) : null
+      if (ep.effectiveReason === 'manual') return [t('ua.stateUnattended'), untilPart, t('ua.byHand')]
+      if (ep.effectiveReason === 'away-locked') return [t('ua.stateUnattended'), t('ua.whyAwayLocked')]
+      if (ep.effectiveReason === 'away-idle') return [t('ua.stateUnattended'), t('ua.whyAwayIdle')]
+      if (ep.effectiveReason === 'slot-locked') return [t('ua.stateUnattended'), untilPart, slotWord ? t('ua.whySlotLocked', { slot: slotWord }) : t('ua.whyAwayLocked')]
+      if (ep.effectiveReason === 'slot-idle') return [t('ua.stateUnattended'), untilPart, slotWord ? t('ua.whySlotIdle', { slot: slotWord }) : t('ua.whyAwayIdle')]
+      return [t('ua.stateUnattended'), untilPart, slotWord]
+    }
+    if (ep.effectiveState === 'paused') return [t('ua.paused'), ep.effectiveNoEnd || !ep.effectiveUntil ? t('ua.pausedOpen') : uaAt('back', ep.effectiveUntil)]
+    if (ep.askingHere) return [t('ua.stateAsking'), ep.effectiveReason === 'probe-failed' ? t('ua.whyProbeFailed') : t('ua.whyHereSlot'), ep.effectiveUntil ? uaAt('until', ep.effectiveUntil) : null]
+    return [t('ua.stateAsking'), p.next ? uaAt('next', p.next.at) : null]
   }
 
-  // "Unattended · until 08:00" while it is on, to the page in one click. It fades in and out; a refresh with the same
-  // words leaves it alone.
+  // WHY: ADR-0094 header badge reflects effective unattended, calm armed slot, or amber pause.
   function renderUaBadge() {
     const b = $('ua-badge')
     const st = uaStatusNow()
-    const p = st && uaStatusParts(st)
-    const on = Boolean(p && p.state === 'on')
-    if (!on) {
+    const ep = st && uaEffectiveParts(st)
+    const show = Boolean(ep && (ep.effectiveState === 'unattended' || ep.effectiveState === 'paused' || ep.askingHere))
+    if (!show) {
       if (b.hidden || b._leaving) return
       b._drawn = ''
       if (!moving()) { b.hidden = true; return }
@@ -6730,13 +7024,26 @@ const MAIN = String.raw`
       return
     }
     if (b._leaving) { b._leaving.cancel(); b._leaving = null }
-    const text = p.noEnd ? t('ua.badgeOn') : t('ua.badge', { until: uaAt('until', p.until) })
-    const shape = lang + '|' + text
+    const kind = ep.effectiveState === 'paused' ? 'paused' : ep.askingHere ? 'calm' : 'on'
+    b.classList.toggle('is-calm', kind === 'calm')
+    b.classList.toggle('is-paused', kind === 'paused')
+    const text = kind === 'paused'
+      ? (ep.effectiveNoEnd || !ep.effectiveUntil ? t('ua.badgePaused') : t('ua.badgePausedUntil', { back: uaAt('back', ep.effectiveUntil) }))
+      : kind === 'calm'
+        ? t('ua.badgeArmed')
+        : ep.effectiveReason === 'away-locked'
+          ? t('ua.badgeLocked')
+          : ep.effectiveReason === 'away-idle'
+            ? t('ua.badgeIdle')
+            : (ep.effectiveNoEnd || !ep.effectiveUntil ? t('ua.badgeOn') : t('ua.badge', { until: uaAt('until', ep.effectiveUntil) }))
+    const tip = kind === 'calm' ? t('ua.badgeArmedTitle') : t('ua.badgeTitle')
+    const icName = kind === 'calm' ? 'clock' : 'moon'
+    const shape = lang + '|' + kind + '|' + text
     if (b._drawn !== shape) {
       b._drawn = shape
-      setKids(b, [icon('moon'), h('span', null, text)])
-      b.setAttribute('aria-label', text + ' · ' + t('ua.badgeTitle'))
-      b.title = t('ua.badgeTitle')
+      setKids(b, [icon(icName), h('span', null, text)])
+      b.setAttribute('aria-label', text + ' · ' + tip)
+      b.title = tip
     }
     if (b.hidden) {
       b.hidden = false
@@ -6830,16 +7137,17 @@ const MAIN = String.raw`
     const clock = uaParseClock(ua.time)
     return clock ? uaPickTime(clock, now) : null
   }
-  function uaToastFor(r) {
-    const p = uaStatusParts(r.status)
-    const text = p.state === 'on' ? (p.noEnd ? t('ua.toastOnAlways') : t('ua.toastOn', { until: uaAt('until', p.until) }))
-      : p.state === 'paused' ? (p.noEnd ? t('ua.toastPausedOpen') : t('ua.toastPaused', { back: uaAt('back', p.until) }))
-      : t('ua.toastOff')
+  function uaToastFor(r, resumed) {
+    const ep = uaEffectiveParts(r.status)
+    const text = ep.effectiveState === 'unattended' ? (ep.effectiveNoEnd || !ep.effectiveUntil ? t('ua.toastOnAlways') : t('ua.toastOn', { until: uaAt('until', ep.effectiveUntil) }))
+      : ep.effectiveState === 'paused' ? (ep.effectiveNoEnd || !ep.effectiveUntil ? t('ua.toastPausedOpen') : t('ua.toastPaused', { back: uaAt('back', ep.effectiveUntil) }))
+      : resumed ? t('ua.toastResumed') : t('ua.toastOff')
     toast(text, r.undo ? { key: 'ua', action: { label: t('toast.undo'), run: () => uaUndo(r.undo) }, duration: 10000 } : { key: 'ua' })
   }
   async function uaChange(route, body, after) {
     if (ua.busy) return
     const first = !(uaStatusNow() || {}).configured
+    ua.writeSeq++
     ua.busy = true
     renderUaPage()
     try {
@@ -6848,7 +7156,7 @@ const MAIN = String.raw`
       if (after) after()
       uaKeepStatus(r.status)
       ua.focus = 'ua-main'
-      uaToastFor(r)
+      uaToastFor(r, route === '/api/unattended/pause' && body && body.off === true)
     } catch (e) { toast(e.message, { kind: 'fail' }) }
     ua.busy = false
     uaRedraw()
@@ -6858,6 +7166,45 @@ const MAIN = String.raw`
     uaChange('/api/unattended/on', uaChoiceBody(), () => { ua.choosing = false })
   }
   function uaTurnOff() { uaChange('/api/unattended/off', {}, () => { ua.choosing = false }) }
+  function uaPauseNow() { uaChange('/api/unattended/pause', {}, () => { ua.choosing = false }) }
+  function uaResumePause() { uaChange('/api/unattended/pause', { off: true }, () => { ua.choosing = false }) }
+  // WHY: ADR-0094 optimistic switches for whenAway and askWhileHere with Undo toast.
+  async function uaSetWhenAway(enabled) {
+    const cur = uaStatusNow()
+    if (!cur || ua.busy) return
+    ua.writeSeq++
+    const prev = Object.assign({}, cur.whenAway || { enabled: false, idleMinutes: 10 })
+    cur.whenAway = Object.assign({}, prev, { enabled })
+    uaRedraw()
+    try {
+      const r = await api('/api/unattended/when-away', { enabled })
+      uaKeepStatus(r.status)
+      toast(t(enabled ? 'ua.whenAwayOnToast' : 'ua.whenAwayOffToast'), r.changed ? { key: 'ua-when-away', action: { label: t('toast.undo'), run: () => uaSetWhenAway(r.before) }, duration: 10000 } : { key: 'ua-when-away' })
+    } catch (e) {
+      if (uaStatusNow() === cur) cur.whenAway = prev
+      toast(e.message, { kind: 'fail' })
+    }
+    uaRedraw()
+  }
+  async function uaSetAskWhileHere(enabled) {
+    const cur = uaStatusNow()
+    if (!cur || ua.busy) return
+    ua.writeSeq++
+    const prevAsk = cur.askWhileHere
+    const prevPrompt = cur.askWhileHerePrompt
+    cur.askWhileHere = enabled
+    cur.askWhileHerePrompt = false
+    uaRedraw()
+    try {
+      const r = await api('/api/unattended/ask-while-here', { enabled })
+      uaKeepStatus(r.status)
+      toast(t(enabled ? 'ua.askWhileHereOnToast' : 'ua.askWhileHereOffToast'), r.changed ? { key: 'ua-ask-here', action: { label: t('toast.undo'), run: () => uaSetAskWhileHere(r.before) }, duration: 10000 } : { key: 'ua-ask-here' })
+    } catch (e) {
+      if (uaStatusNow() === cur) { cur.askWhileHere = prevAsk; cur.askWhileHerePrompt = prevPrompt }
+      toast(e.message, { kind: 'fail' })
+    }
+    uaRedraw()
+  }
   async function uaUndo(undo) {
     try {
       const r = await api(undo.route, undo.body)
@@ -6987,7 +7334,19 @@ const MAIN = String.raw`
         night ? h('span', { class: 'ua-night chip chip-sm' }, t(night === 'next' ? 'ua.overnight' : 'ua.allDay')) : null),
       h('button', { class: 'icon-btn ua-del', type: 'button', 'data-key': 'ua-del-' + r.id, 'aria-label': t('ua.remove', { slot: label }), 'data-tip': t('ua.remove', { slot: label }), disabled: off, onclick: () => uaRemove(r.id) }, icon('x')))
   }
-  function uaScheduleBlock() {
+  function uaSeg(name, cur, onPick, ro) {
+    if (ro) return h('span', { class: 'chip chip-sm' + (cur ? ' chip-ok' : '') }, t(cur ? 'ah.on' : 'ah.off'))
+    return h('div', { class: 'seg', role: 'group', 'aria-label': name, 'data-patch': '' }, [[true, t('ah.on')], [false, t('ah.off')]].map(([v, text]) =>
+      h('button', { class: 'seg-btn', type: 'button', 'aria-pressed': String(v === cur), onclick: () => { if (v !== cur) onPick(v) } }, text)))
+  }
+  function uaWhenAwayBlock(st, ep) {
+    const ro = BOOT.readOnly || Boolean(st.problem)
+    const label = t('ua.whenAway')
+    return fm('ua-when-away', h('div', { class: 'ua-toggle-card', 'data-key': 'ua-when-away', 'data-ua': 'when-away', 'data-patch': '' },
+      h('div', { class: 'ua-toggle-copy' }, h('b', null, label), h('p', { class: 'muted small' }, t('ua.whenAwayNote'))),
+      uaSeg(label, ep.whenAwayOn, uaSetWhenAway, ro)))
+  }
+  function uaScheduleBlock(st, ep) {
     const list = uaSchedule()
     const rows = uaRowsFor(list)
     const names = uaDayNames('long')
@@ -6995,6 +7354,17 @@ const MAIN = String.raw`
     const hasPreset = list.some((s) => uaSameSlot(s, UA_PRESET))
     const off = BOOT.readOnly
     const out = [h('div', { class: 'page-sec-head' }, h('h3', { class: 'page-sec' }, t('ua.schedule')), h('p', { class: 'muted small' }, t('ua.scheduleNote')))]
+    if (ep && ep.askWhileHerePrompt && !off && !st.problem) {
+      out.push(h('div', { class: 'ua-ask-prompt', 'data-key': 'ua-ask-prompt', 'data-ua': 'ask-prompt', 'data-patch': '' },
+        h('span', null, t('ua.askWhileHerePrompt')),
+        h('button', { class: 'btn btn-primary btn-sm', type: 'button', 'data-key': 'ua-ask-prompt-btn', onclick: () => uaSetAskWhileHere(true) }, t('ua.askWhileHereEnable'))))
+    }
+    if (ep && (rows.length || ep.askWhileHereOn)) {
+      const askLabel = t('ua.askWhileHere')
+      out.push(h('div', { class: 'ua-toggle-card', 'data-key': 'ua-ask-while-here', 'data-ua': 'ask-while-here', 'data-patch': '' },
+        h('div', { class: 'ua-toggle-copy' }, h('b', null, askLabel), h('p', { class: 'muted small' }, t('ua.askWhileHereNote'))),
+        uaSeg(askLabel, ep.askWhileHereOn, uaSetAskWhileHere, off || Boolean(st && st.problem))))
+    }
     out.push(rows.length
       ? h('ul', { class: 'ua-slots', 'data-key': 'ua-slots', 'data-ua': 'slots', 'data-patch': '' }, rows.map((r, i) => uaSlotRow(r, i, names, short)))
       : h('p', { class: 'note ua-empty', 'data-key': 'ua-slots-none', 'data-ua': 'slots-none' }, t('ua.scheduleEmpty')))
@@ -7213,8 +7583,8 @@ const MAIN = String.raw`
   // ---------- Attended Sessions (ADR-0075) ----------
   // While it is on: the sessions someone typed into within the last 30 minutes, which ask as usual, each with until
   // when; with none, one line that says typing in a session is all it takes. Only shown: nothing here sets it.
-  function uaHereBlock(st, p) {
-    if (p.state !== 'on' || st.problem) return []
+  function uaHereBlock(st) {
+    if (uaEffectiveParts(st).effectiveState !== 'unattended' || st.problem) return []
     const now = Date.now()
     const list = (st.attended || []).filter((x) => Date.parse(x.until) > now)
     if (!list.length) return [h('p', { class: 'note ua-here-hint', 'data-key': 'ua-here-hint', 'data-ua': 'here-hint' }, icon('messages'), t('ua.hereHint'))]
@@ -7341,8 +7711,8 @@ const MAIN = String.raw`
       const box = $('unattended-page')
       if (box.hidden || (!ua.data && !ua.error)) { if (++tries < 40) setTimeout(look, 100); return }
       const st = uaStatusNow()
-      if (what === 'on' && st && uaStatusParts(st).state !== 'on' && !BOOT.readOnly && !st.problem) { if (!ua.choosing) uaOpenChooser(); return }
-      const el = box.querySelector(what === 'on' ? '[data-key="ua-main"]' : what === 'wait' ? '[data-find="ua-wait"]' : what === 'pending' ? '.ua-pending-head' : what === 'done' ? '[data-find="ua-done"]' : '[data-find="ua-add"]') ||
+      if (what === 'on' && st && uaEffectiveParts(st).effectiveState !== 'unattended' && !BOOT.readOnly && !st.problem) { if (!ua.choosing) uaOpenChooser(); return }
+      const el = box.querySelector(what === 'on' ? '[data-key="ua-main"]' : what === 'when-away' ? '[data-find="ua-when-away"]' : what === 'wait' ? '[data-find="ua-wait"]' : what === 'pending' ? '.ua-pending-head' : what === 'done' ? '[data-find="ua-done"]' : '[data-find="ua-add"]') ||
         (what === 'done' ? box.querySelector('.ua-pending-head') : null)
       if (!el) return
       el.scrollIntoView({ behavior: REDUCED ? 'auto' : 'smooth', block: 'center' })
@@ -7368,23 +7738,39 @@ const MAIN = String.raw`
     }
     if (BOOT.readOnly) kids.push(h('p', { class: 'note', 'data-key': 'ua-ro' }, t('ua.readOnly')))
     if (st.problem) kids.push(h('div', { class: 'note note-fail', role: 'alert', 'data-key': 'ua-problem', 'data-ua': 'problem' }, t('ua.problem', { msg: st.problem })))
-    const p = uaStatusParts(st)
+    const ep = uaEffectiveParts(st)
     const parts = uaSentence(st).filter(Boolean)
     const noWrite = BOOT.readOnly || Boolean(st.problem) || ua.busy
-    // One button: on (with the chooser) while off or paused; off, or a pause inside a Slot, while on.
-    const main = p.state === 'on'
-      ? h('button', { class: 'btn', type: 'button', 'data-key': 'ua-main', disabled: noWrite, 'aria-busy': ua.busy ? 'true' : null, onclick: uaTurnOff }, ua.busy ? spinner() : null, t(p.noEnd ? 'ua.pause' : st.slotNumber ? 'ua.pauseSlot' : 'ua.turnOff'))
-      : h('button', { class: 'btn btn-primary', type: 'button', 'data-key': 'ua-main', disabled: BOOT.readOnly || Boolean(st.problem), 'aria-expanded': String(ua.choosing), 'aria-controls': 'ua-chooser', onclick: uaOpenChooser }, t('ua.turnOn'))
-    kids.push(h('div', { class: 'hp-status ua-status' + (p.state === 'on' ? ' is-on' : p.state === 'paused' ? ' is-paused' : ''), 'data-key': 'ua-status', 'data-patch': '', role: 'status' },
-      h('span', { class: 'hp-status-ic' }, icon('moon')),
+    let actions
+    if (ep.effectiveState === 'paused') {
+      actions = h('div', { class: 'ua-status-actions', 'data-patch': '' },
+        h('button', { class: 'btn btn-primary', type: 'button', 'data-key': 'ua-main', disabled: noWrite, 'aria-busy': ua.busy ? 'true' : null, onclick: uaResumePause }, ua.busy ? spinner() : null, t('ua.resumeAuto')),
+        h('button', { class: 'btn', type: 'button', 'data-key': 'ua-turn-on', disabled: BOOT.readOnly || Boolean(st.problem), 'aria-expanded': String(ua.choosing), 'aria-controls': 'ua-chooser', onclick: uaOpenChooser }, t('ua.turnOn')))
+    } else if (ep.effectiveState === 'unattended') {
+      const offLabel = ep.effectiveReason === 'manual' ? 'ua.turnOffManual'
+        : (ep.effectiveReason === 'away-locked' || ep.effectiveReason === 'away-idle') ? 'ua.pause1h'
+        : ep.effectiveNoEnd ? 'ua.pause' : 'ua.pauseSlot'
+      actions = h('button', { class: 'btn', type: 'button', 'data-key': 'ua-main', disabled: noWrite, 'aria-busy': ua.busy ? 'true' : null, onclick: uaTurnOff }, ua.busy ? spinner() : null, t(offLabel))
+    } else {
+      const onBtn = h('button', { class: 'btn btn-primary', type: 'button', 'data-key': 'ua-main', disabled: BOOT.readOnly || Boolean(st.problem), 'aria-expanded': String(ua.choosing), 'aria-controls': 'ua-chooser', onclick: uaOpenChooser }, t('ua.turnOn'))
+      actions = ep.askingHere || ep.whenAwayOn
+        ? h('div', { class: 'ua-status-actions', 'data-patch': '' },
+            onBtn,
+            h('button', { class: 'btn', type: 'button', 'data-key': 'ua-pause-btn', disabled: noWrite, 'aria-busy': ua.busy ? 'true' : null, onclick: uaPauseNow }, ua.busy ? spinner() : null, t(ep.askingHere ? 'ua.pauseSlot' : 'ua.pause1h')))
+        : onBtn
+    }
+    const statusNote = ep.effectiveState === 'unattended' ? 'ua.onNote' : ep.effectiveState === 'paused' ? 'ua.pausedNote' : ep.askingHere ? 'ua.askingHereNote' : 'ua.askingOffNote'
+    kids.push(h('div', { class: 'hp-status ua-status' + (ep.effectiveState === 'unattended' ? ' is-on' : ep.effectiveState === 'paused' ? ' is-paused' : ' is-asking'), 'data-key': 'ua-status', 'data-patch': '', role: 'status' },
+      h('span', { class: 'hp-status-ic' }, icon(ep.askingHere ? 'clock' : 'moon')),
       h('div', { class: 'hp-status-text' },
         h('b', null, parts[0], parts.length > 1 ? h('span', { class: 'ua-status-rest' }, ' · ' + parts.slice(1).join(' · ')) : null),
-        h('p', { class: 'muted' }, t(p.state === 'on' ? 'ua.onNote' : p.state === 'paused' ? 'ua.pausedNote' : 'ua.offNote'))),
-      main))
-    if (ua.choosing && p.state !== 'on') kids.push(uaChooser(st))
+        h('p', { class: 'muted' }, t(statusNote))),
+      actions))
+    if (ua.choosing && ep.effectiveState !== 'unattended') kids.push(uaChooser(st))
+    kids.push(uaWhenAwayBlock(st, ep))
     if (!st.configured || ua.firstUse) kids.push(h('p', { class: 'note ua-first', 'data-key': 'ua-first', 'data-ua': 'first' }, icon('clock'), t('ua.firstUse')))
-    kids.push(...uaHereBlock(st, p))
-    kids.push(...uaScheduleBlock())
+    kids.push(...uaHereBlock(st))
+    kids.push(...uaScheduleBlock(st, ep))
     kids.push(...uaWaitBlock(st))
     kids.push(...uaPendingBlock(st))
     kids.push(...uaCoverage(st))
@@ -7743,6 +8129,10 @@ const MAIN = String.raw`
       const names = Object.keys(S.state.pickCommands || {})
       acct.push(fm('pick', link(t('pk.title'), names.length ? names.join(', ') : t('pk.noneYet'), names.length ? 'chip-ok' : '', () => openPick(null), true)))
     }
+    if (S.state && (S.state.families || []).length) {
+      const setCount = S.state.families.filter((f) => f.defaultArgs && f.defaultArgs.length).length
+      acct.push(fm('fargs', link(t('fargs.title'), setCount ? t('fargs.count', { n: String(setCount) }) : t('fargs.noneYet'), setCount ? 'chip-ok' : '', openFamilyArgs, true)))
+    }
     if (secs.includes('rc')) acct.push(fm('rc', rcLink(leave)))
     if (secs.includes('advisor')) acct.push(fm('advisor', advLink(leave)))
     // Quota checks that ask the Host (spec §3.26): one switch per Family under one shared explanation.
@@ -7861,6 +8251,7 @@ const MAIN = String.raw`
     'unattended-wait': { run: () => uaGo('wait'), ok: () => Boolean(uaStatusNow()), nav: true },
     'unattended-pending': { run: () => uaGo('pending'), ok: () => Boolean(uaStatusNow()), nav: true },
     'unattended-pending-done': { run: () => uaGo('done'), ok: () => Boolean(uaStatusNow()), nav: true },
+    'unattended-when-away': { run: () => uaGo('when-away'), ok: () => Boolean(uaStatusNow()), nav: true },
     'limit-reset': { run: openResetPick, ok: () => resetCandidates().length > 0 },
   }
   function palHealth() {
@@ -8495,6 +8886,7 @@ const MAIN = String.raw`
     else if (dlg.kind === 'autostart') renderAutostart()
     else if (dlg.kind === 'mbset') renderMenubarSettings()
     else if (dlg.kind === 'pick' && pk) renderPick()
+    else if (dlg.kind === 'fargs' && fa) renderFamilyArgs()
     else if (dlg.kind === 'send' && sd) renderSend()
   }
   function setTheme(v) {
@@ -9709,6 +10101,87 @@ const MAIN = String.raw`
     if (pk.error) body.push(errorNote(pk.error, null))
     setKids(dlg.el, dialogFrame(t('pk.title'), null, body, [h('button', { class: 'btn', type: 'button', onclick: () => dlg.el.close() }, t('btn.close'))]))
   }
+  // Default launch arguments per Family (families.<id>.args, ADR-0097).
+  let fa = null
+  function openFamilyArgs() {
+    closeMenu()
+    fa = { busy: false, drafts: {}, error: null }
+    showDialog('fargs')
+    renderFamilyArgs()
+  }
+  async function saveFamilyArgs(fam, args, fromUndo) {
+    if (!fa) return
+    fa.busy = true
+    fa.error = null
+    renderFamilyArgs()
+    try {
+      const r = await api('/api/family/args', { family: fam, args })
+      delete fa.drafts[fam]
+      await load({ silent: true })
+      if (r.changed) {
+        const msg = r.after && r.after.length ? t('fargs.saved', { host: r.title }) : t('fargs.cleared', { host: r.title })
+        toast(msg, fromUndo ? {} : { action: { label: t('toast.undo'), run: () => saveFamilyArgs(fam, r.before || [], true) } })
+      }
+    } catch (e) { fa.error = e }
+    if (!fa) return
+    fa.busy = false
+    if (dlg.kind === 'fargs') renderFamilyArgs()
+  }
+  function renderFamilyArgs() {
+    if (!fa) return
+    const body = [h('p', { class: 'muted small' }, t('fargs.intro'))]
+    const fams = (S.state && S.state.families) || []
+    if (!fams.length) body.push(h('p', { class: 'note' }, t('fargs.none')))
+    for (const info of fams) {
+      const fam = info.id
+      const cur = info.defaultArgs || []
+      const curText = formatLaunchArgs(cur)
+      const head = h('div', { class: 'title-logo' }, badge(fam, 'sm'), h('b', null, info.title))
+      if (BOOT.readOnly) {
+        body.push(h('div', { class: 'pk-row' }, head,
+          h('p', { class: 'small' }, cur.length ? h('code', { class: 'mono' }, curText) : h('span', { class: 'muted' }, t('fargs.noneYet')))))
+        continue
+      }
+      const id = 'fargs-in-' + fam
+      const errId = id + '-err'
+      const input = h('input', {
+        id, type: 'text', class: 'mono', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false',
+        placeholder: t('fargs.ph'), disabled: fa.busy, 'aria-describedby': errId, 'aria-invalid': 'false',
+      })
+      input.value = fa.drafts[fam] !== undefined ? fa.drafts[fam] : curText
+      const errEl = h('p', { class: 'field-error', id: errId, role: 'alert' })
+      const saveBtn = h('button', { class: 'btn btn-sm btn-primary', type: 'button' }, t('fargs.save'))
+      const clearBtn = cur.length ? h('button', { class: 'btn btn-sm btn-ghost', type: 'button', disabled: fa.busy, onclick: () => saveFamilyArgs(fam, []) }, t('fargs.clear')) : null
+      const sync = () => {
+        const parsed = parseLaunchArgs(input.value)
+        if (!parsed.ok) {
+          errEl.textContent = t(parsed.error === 'unclosed-quote' ? 'fargs.err.unclosedQuote' : 'fargs.err.trailingEscape')
+          input.setAttribute('aria-invalid', 'true')
+          saveBtn.disabled = true
+          return
+        }
+        errEl.textContent = ''
+        input.setAttribute('aria-invalid', 'false')
+        const same = JSON.stringify(parsed.args) === JSON.stringify(cur)
+        saveBtn.disabled = fa.busy || same
+      }
+      const submit = () => {
+        const parsed = parseLaunchArgs(input.value)
+        if (!parsed.ok) { sync(); return }
+        if (JSON.stringify(parsed.args) !== JSON.stringify(cur)) saveFamilyArgs(fam, parsed.args)
+      }
+      input.addEventListener('input', () => { fa.drafts[fam] = input.value; sync() })
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submit() } })
+      saveBtn.addEventListener('click', submit)
+      sync()
+      body.push(h('div', { class: 'pk-row' }, head,
+        h('label', { class: 'field', for: id }, h('span', null, t('fargs.label', { host: info.title })), input),
+        errEl,
+        h('div', { class: 'actions' }, saveBtn, clearBtn)))
+    }
+    if (fa.error) body.push(errorNote(fa.error, null))
+    setKids(dlg.el, dialogFrame(t('fargs.title'), null, body, [h('button', { class: 'btn', type: 'button', onclick: () => dlg.el.close() }, t('btn.close'))]))
+  }
   // Short commands of one Account (spec §3.13): add one, rename or remove it. A terminal that loads shell-init picks
   // the change up at its next prompt, so the page says that instead of "open a new terminal".
   let al = null
@@ -9820,6 +10293,7 @@ const MAIN = String.raw`
   function renderShellSetupHosts() {
     if (dlg.kind === 'alias' && al) renderAlias()
     else if (dlg.kind === 'pick' && pk) renderPick()
+    else if (dlg.kind === 'fargs' && fa) renderFamilyArgs()
     else if (dlg.kind === 'create' && nf && nf.result) renderCreate()
   }
   function shellSetupNote() {
@@ -9835,6 +10309,7 @@ const MAIN = String.raw`
   function pickStartLabel() { const l = t('pk.start'); return /[:：]$/.test(l) && lang !== 'zh' ? l + ' ' : l }
   // In a tool's group head: the button that starts the account with the most room, or the offer to add one.
   function pickHead(fam) {
+    if (famDisabled(fam)) return null
     const name = pickOf(fam)
     // On a narrow screen only the icon and the name stay; the words are in the hover text and the label.
     if (name) return h('button', { class: 'btn btn-sm', type: 'button', title: t('pk.startTip', { name, host: family(fam).title }), 'aria-label': t('pk.startTip', { name, host: family(fam).title }), onclick: () => startPick(name) }, icon('terminal'), h('span', { class: 'hide-sm' }, pickStartLabel()), h('code', { class: 'mono' }, name))

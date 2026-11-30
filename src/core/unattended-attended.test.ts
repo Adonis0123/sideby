@@ -237,7 +237,12 @@ describe('Attended Session records', () => {
         { sessionId: 'b', family: 'claude', account: 'claude:work' },
         new Date(T0),
       )
-      const s = await unattendedStatus({ paths, families: ['claude'], now: new Date(T0 + 60_000) })
+      const s = await unattendedStatus({
+        paths,
+        families: ['claude'],
+        env: h.env,
+        now: new Date(T0 + 60_000),
+      })
       assert.deepEqual(
         s.attended.map((x) => [x.sessionId, x.until]),
         [
