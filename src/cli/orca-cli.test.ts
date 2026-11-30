@@ -125,13 +125,40 @@ describe('sideby orca CLI, agy-shim, and Doctor (ADR-0096)', () => {
       await seedAgyAccounts(h, { with003: true })
       const stateDir = h.path('.local/state/sideby')
       const baseEnv = { ...h.env, ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: 'chat-auto-1' }
-      const spawned: Array<{ bin: string; args: readonly string[]; account?: string; flag?: string }> = []
+      const spawned: Array<{
+        bin: string
+        args: readonly string[]
+        account?: string
+        flag?: string
+        shimActive?: string
+      }> = []
       const spawner = async (bin: string, args: readonly string[], env: NodeJS.ProcessEnv) => {
-        spawned.push({ bin, args, account: env.SIDEBY_ACCOUNT, flag: env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE })
+        spawned.push({
+          bin,
+          args,
+          account: env.SIDEBY_ACCOUNT,
+          flag: env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE,
+          shimActive: env.SIDEBY_AGY_SHIM_ACTIVE,
+        })
         return 0
       }
       const errs: string[] = []
       const io = { err: (s: string) => errs.push(s) }
+
+      // WHY: `acp --help`/`-help`/`--version` run in a Chat shell must pass through without creating a binding (ADR-0096).
+      for (const probeArgs of [
+        ['acp', '--help'],
+        ['acp', '-help'],
+        ['acp', '--version'],
+      ]) {
+        assert.equal(
+          await runAgyShim(probeArgs, io, { env: baseEnv, spawnHost: spawner, inspectOrca: fakeOrcaClean }),
+          0,
+        )
+        assert.equal(spawned.at(-1)?.account, undefined)
+        assert.equal(spawned.at(-1)?.shimActive, '1')
+        assert.equal(await readOrcaChatBinding(stateDir, 'chat-auto-1', 'agy'), null)
+      }
 
       // WHY: when no quota is cached, auto picks agy:main first and binds it to the Chat id.
       assert.equal(
@@ -202,6 +229,69 @@ describe('sideby orca CLI, agy-shim, and Doctor (ADR-0096)', () => {
       assert.ok(spawned.at(-1)?.args.includes('--model'))
       assert.ok(spawned.at(-1)?.args.includes('family-model'))
       assert.ok(spawned.at(-1)?.args.some((x) => x.startsWith('--app_data_dir=')))
+
+      // WHY: Orca 1.4.282 sets `title` to the first user message and records `{ kind: 'message', role: 'user' }` before spawning `agy acp`,
+      // and may return `places: []` on a new Chat or retry after startup error; both must confirm and route (ADR-0096).
+      for (const [chatId, showPlaces, readResult] of [
+        [
+          'chat-orca-first-msg',
+          [
+            {
+              orcaSessionId: 'chat-orca-first-msg',
+              kind: 'chat',
+              agent: 'antigravity',
+              state: 'working',
+              title: 'hi',
+              lastAssistantMessage: null,
+              updatedAt: Date.now(),
+            },
+          ],
+          {
+            kind: 'chat',
+            agent: 'antigravity',
+            limited: false,
+            entries: [{ kind: 'message', role: 'user', text: 'hi' }],
+          },
+        ],
+        [
+          'chat-orca-empty-places-retry',
+          [],
+          {
+            kind: 'chat',
+            agent: 'antigravity',
+            limited: false,
+            entries: [
+              { kind: 'message', role: 'user', text: 'ggello' },
+              { kind: 'error', text: 'Antigravity stopped before it finished starting.' },
+            ],
+          },
+        ],
+      ] as const) {
+        assert.equal(
+          await runAgyShim(['acp'], io, {
+            env: { ...h.env, ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: chatId },
+            spawnHost: spawner,
+            inspectOrca: {
+              findBin: async () => '/usr/local/bin/orca',
+              run: async (bin, args) => {
+                if (args[0] === 'agent' && args[1] === 'show') {
+                  return {
+                    exitCode: 0,
+                    stdout: JSON.stringify({ ok: true, result: { places: showPlaces } }),
+                  }
+                }
+                if (args[0] === 'agent' && args[1] === 'read') {
+                  return { exitCode: 0, stdout: JSON.stringify({ ok: true, result: readResult }) }
+                }
+                return fakeOrcaClean.run(bin, args)
+              },
+            },
+          }),
+          0,
+        )
+        assert.equal(spawned.at(-1)?.account, 'agy:002')
+        assert.equal(await readOrcaChatBinding(stateDir, chatId, 'agy'), 'agy:002')
+      }
     })
   })
 
@@ -275,7 +365,7 @@ describe('sideby orca CLI, agy-shim, and Doctor (ADR-0096)', () => {
         snapshotComplete: true,
       })
 
-      // WHY: generic recent Chat stays unconfirmed if `agent read` fails (timeout/null) or returns 1 turn (ADR-0096 F02).
+      // WHY: generic recent Chat stays unconfirmed if `agent read` fails, is limited, or returns prior assistant/tool turns (ADR-0096 F02).
       for (const [id, readRes] of [
         ['unconfirmed-timeout', { exitCode: 1, stdout: '' }],
         [
@@ -284,7 +374,30 @@ describe('sideby orca CLI, agy-shim, and Doctor (ADR-0096)', () => {
             exitCode: 0,
             stdout: JSON.stringify({
               ok: true,
-              result: { entries: [{ kind: 'user', text: 'earlier question' }] },
+              result: {
+                kind: 'chat',
+                agent: 'antigravity',
+                limited: false,
+                entries: [
+                  { kind: 'message', role: 'user', text: 'earlier question' },
+                  { kind: 'message', role: 'assistant', text: 'earlier reply' },
+                ],
+              },
+            }),
+          },
+        ],
+        [
+          'unconfirmed-limited-history',
+          {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                kind: 'chat',
+                agent: 'antigravity',
+                limited: true,
+                entries: [{ kind: 'message', role: 'user', text: 'hi' }],
+              },
             }),
           },
         ],

@@ -29,7 +29,7 @@ import { takeoverLimits } from '../core/quota-levels.ts'
 import { quotaStoreFile, readQuotaStore } from '../core/quota-store.ts'
 import { agyFamily, agyLaunchDirProblem } from '../families/agy/index.ts'
 import { findAgyDirFlag } from '../families/agy/layout.ts'
-import { AGY_SKIP_VALUE_FLAGS, classifyAgyArgs } from '../families/agy/mod.ts'
+import { AGY_SKIP_VALUE_FLAGS, isAgyAcpLaunch } from '../families/agy/mod.ts'
 import { AGY_DEFAULT_PICK_GROUP } from '../families/agy/quota.ts'
 import { runBounded } from '../panel/orca.ts'
 import type { Account, Env, QuotaResult } from '../types.ts'
@@ -119,6 +119,8 @@ async function runOrcaInspectCmd(
 /**
  * WHY: an unbound ID at `agy acp` time might be a restored historical Chat omitted from setup's snapshot.
  * Confirm positive evidence from Orca (`agent show`/`list`/`read` + `meta.setupAt`) before auto-picking (ADR-0096 F02).
+ * Orca 1.4.282 records the user's first message in `entries` (and sets `title` to it) before spawning `agy acp`,
+ * and may return `places: []` before the pane registers; only assistant/tool turns or `limited: true` prove prior history.
  */
 async function confirmNewUnboundOrcaChat(
   stateDir: string,
@@ -129,6 +131,10 @@ async function confirmNewUnboundOrcaChat(
 ): Promise<{ confirmed: true } | { confirmed: false; reason: string }> {
   if (agyFamily.resumedSession?.(rawArgs)) {
     return { confirmed: false, reason: 'resume flag present in launch arguments' }
+  }
+  const meta = await readOrcaStoreMeta(stateDir)
+  if (meta && meta.snapshotComplete === false) {
+    return { confirmed: false, reason: 'setup snapshot was incomplete' }
   }
   const findBin = orcaDeps?.findBin ?? findOrcaBin
   const bin = await findBin(env).catch(() => null)
@@ -145,27 +151,16 @@ async function confirmNewUnboundOrcaChat(
     const listMap = listAns ? parseOrcaAgentList(listAns.stdout, listAns.exitCode) : null
     entry = listMap?.get(sessionId)
   }
-  if (!entry) {
-    return { confirmed: false, reason: 'Orca did not confirm this Chat as newly created' }
-  }
-  if ((entry.kind && entry.kind !== 'chat') || (entry.agent && entry.agent !== 'antigravity')) {
-    return { confirmed: false, reason: 'session is not a new Antigravity Chat' }
-  }
-  if (entry.lastAssistantMessage) {
-    return { confirmed: false, reason: 'Chat already has assistant replies' }
-  }
-  if (entry.title) {
-    return { confirmed: false, reason: 'Chat already carries a custom title' }
-  }
-  if (entry.state && RESTORED_CHAT_STATES.has(entry.state)) {
-    return { confirmed: false, reason: `Chat is resuming from ${entry.state}` }
-  }
-  const meta = await readOrcaStoreMeta(stateDir)
-  if (meta?.setupAt && entry.updatedAt !== undefined && entry.updatedAt < Date.parse(meta.setupAt)) {
-    return { confirmed: false, reason: 'Chat predates sideby orca setup' }
-  }
-  if (meta && meta.snapshotComplete === false) {
-    return { confirmed: false, reason: 'setup snapshot was incomplete' }
+  if (entry) {
+    if ((entry.kind && entry.kind !== 'chat') || (entry.agent && entry.agent !== 'antigravity')) {
+      return { confirmed: false, reason: 'session is not a new Antigravity Chat' }
+    }
+    if (entry.lastAssistantMessage) {
+      return { confirmed: false, reason: 'Chat already has assistant replies' }
+    }
+    if (meta?.setupAt && entry.updatedAt !== undefined && entry.updatedAt < Date.parse(meta.setupAt)) {
+      return { confirmed: false, reason: 'Chat predates sideby orca setup' }
+    }
   }
   const readAns = await runOrcaInspectCmd(
     bin,
@@ -177,8 +172,34 @@ async function confirmNewUnboundOrcaChat(
   if (!readParsed) {
     return { confirmed: false, reason: 'cannot verify Chat history from Orca' }
   }
-  if (readParsed.entries.length > 0) {
+  if (
+    (readParsed.kind && readParsed.kind !== 'chat') ||
+    (readParsed.agent && readParsed.agent !== 'antigravity')
+  ) {
+    return { confirmed: false, reason: 'session is not a new Antigravity Chat' }
+  }
+  if (readParsed.limited === true) {
     return { confirmed: false, reason: 'Chat already has prior conversation turns' }
+  }
+  const hasOnlyPreReplyEntries = readParsed.entries.every(
+    (e) => (e.kind === 'message' && e.role === 'user') || e.kind === 'error',
+  )
+  if (!hasOnlyPreReplyEntries) {
+    return { confirmed: false, reason: 'Chat already has prior conversation turns' }
+  }
+  const hasUserPrompt = readParsed.entries.some((e) => e.kind === 'message' && e.role === 'user')
+  if (!entry) {
+    if (readParsed.kind === 'chat' && readParsed.agent === 'antigravity' && hasUserPrompt) {
+      return { confirmed: true }
+    }
+    return { confirmed: false, reason: 'Orca did not confirm this Chat as newly created' }
+  }
+  if (entry.title && !hasUserPrompt) {
+    return { confirmed: false, reason: 'Chat already carries a custom title' }
+  }
+  const hasStartupError = readParsed.entries.some((e) => e.kind === 'error')
+  if (entry.state && RESTORED_CHAT_STATES.has(entry.state) && !hasStartupError && !hasUserPrompt) {
+    return { confirmed: false, reason: `Chat is resuming from ${entry.state}` }
   }
   return { confirmed: true }
 }
@@ -221,7 +242,7 @@ export async function runAgyShim(
   // WHY: non-structured or non-ACP calls and explicit dir overrides pass straight to real `agy` (ADR-0096).
   if (
     env[ORCA_STRUCTURED_VAR] !== '1' ||
-    classifyAgyArgs(rawArgs).subcommand !== 'acp' ||
+    !isAgyAcpLaunch(rawArgs) ||
     findAgyDirFlag(rawArgs, AGY_SKIP_VALUE_FLAGS)
   ) {
     return spawner(realAgy, rawArgs, { ...env, SIDEBY_AGY_SHIM_ACTIVE: '1' })

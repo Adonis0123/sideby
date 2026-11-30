@@ -21,7 +21,7 @@ import {
 import { ORCA_HANDLE_VAR, orcaHandles, systemOrca } from '../../panel/orca.ts'
 import type { Delivery, DeliveryRequest } from '../messaging.ts'
 import { agyLiveSessions } from './live-sessions.ts'
-import { classifyAgyArgs } from './mod.ts'
+import { isAgyAcpLaunch } from './mod.ts'
 
 const AGY_SEND_DIR = 'agy-send'
 
@@ -103,7 +103,7 @@ export async function deliverAgy(req: DeliveryRequest): Promise<Delivery> {
     return paste(`${to.label} changed since it was listed; paste this line into its chat tab`)
   }
   const freshArgs = (await procs.argv(pid)) ?? hostArgs(freshProc.command)
-  if (!runsHost(freshProc.command, 'agy') || classifyAgyArgs(freshArgs).subcommand !== 'acp') {
+  if (!runsHost(freshProc.command, 'agy') || !isAgyAcpLaunch(freshArgs)) {
     return paste(`${to.label} is no longer an Orca Chat process; paste this line into its chat tab`)
   }
   const [structured, targetAgentEnv] = await Promise.all([

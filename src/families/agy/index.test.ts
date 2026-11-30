@@ -859,17 +859,27 @@ describe('Antigravity CLI pick commands, primary quota group, and Orca Chat rout
       assert.match(resumed.err, new RegExp(`session ${CONV_ID} is in agy:main; starting it there`))
       assert.equal((await readHostLog(h, 'agy'))[0]?.env.SIDEBY_ACCOUNT, 'agy:main')
 
-      // WHY: non-acp commands run inside an Orca Chat inherit ORCA_AGENT_SESSION_ID and must never bind (ADR-0091).
+      // WHY: non-acp commands and help/version probes inside an Orca Chat inherit ORCA_AGENT_SESSION_ID and must never bind (ADR-0091, ADR-0096).
       const orcaEnv = { ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: SID }
       assert.equal(orcaChatSessionId(orcaEnv, 'agy', ['-p', 'hi']), null)
+      assert.equal(orcaChatSessionId(orcaEnv, 'agy', ['acp', '--help']), null)
+      assert.equal(orcaChatSessionId(orcaEnv, 'agy', ['acp', '-h']), null)
+      assert.equal(orcaChatSessionId(orcaEnv, 'agy', ['acp', '-help']), null)
+      assert.equal(orcaChatSessionId(orcaEnv, 'agy', ['acp', '--version']), null)
+      assert.equal(orcaChatSessionId(orcaEnv, 'agy', ['acp', '-version']), null)
+      assert.equal(orcaChatSessionId(orcaEnv, 'agy', ['-h', 'acp']), null)
+      assert.equal(orcaChatSessionId(orcaEnv, 'agy', ['acp', '-p', 'hi']), null)
       assert.equal(orcaChatSessionId(orcaEnv, 'agy', ['acp', '--dangerously-skip-permissions']), SID)
+
+      const helpProbe = await sideby(h, ['run', 'agy:main', '--', 'acp', '--help'], orcaEnv)
+      assert.equal(helpProbe.code, 0, helpProbe.err)
 
       const firstChat = await sideby(h, ['run', 'ag', '--', 'acp', '--dangerously-skip-permissions'], orcaEnv)
       assert.equal(firstChat.code, 0, firstChat.err)
       assert.match(firstChat.err, /ag → agy:002/)
       const runs1 = await readHostLog(h, 'agy')
-      assert.equal(runs1[1]?.env.SIDEBY_ACCOUNT, 'agy:002')
-      assert.ok(runs1[1]?.argv.includes('--app_data_dir=antigravity-cli-002'))
+      assert.equal(runs1[2]?.env.SIDEBY_ACCOUNT, 'agy:002')
+      assert.ok(runs1[2]?.argv.includes('--app_data_dir=antigravity-cli-002'))
 
       // Flip quota so agy:main has far more room; waking the same Orca Chat must still return to agy:002.
       await seedQuota(h, {
@@ -879,13 +889,13 @@ describe('Antigravity CLI pick commands, primary quota group, and Orca Chat rout
       const woken = await sideby(h, ['run', 'ag', '--', 'acp', '--dangerously-skip-permissions'], orcaEnv)
       assert.equal(woken.code, 0, woken.err)
       assert.match(woken.err, new RegExp(`Orca chat ${SID} is in agy:002; starting it there`))
-      assert.equal((await readHostLog(h, 'agy'))[2]?.env.SIDEBY_ACCOUNT, 'agy:002')
+      assert.equal((await readHostLog(h, 'agy'))[3]?.env.SIDEBY_ACCOUNT, 'agy:002')
 
       // A shell command inside that Orca Chat (no `acp`) still picks by current quota (agy:main).
       const insideShell = await sideby(h, ['run', 'ag', '--', '-p', 'hi'], orcaEnv)
       assert.equal(insideShell.code, 0, insideShell.err)
       assert.match(insideShell.err, /ag → agy:main/)
-      assert.equal((await readHostLog(h, 'agy'))[3]?.env.SIDEBY_ACCOUNT, 'agy:main')
+      assert.equal((await readHostLog(h, 'agy'))[4]?.env.SIDEBY_ACCOUNT, 'agy:main')
 
       // Removing the bound account makes the next wake pick fresh and rebind cleanly.
       await rm(h.path('.gemini/antigravity-cli-002'), { recursive: true, force: true })

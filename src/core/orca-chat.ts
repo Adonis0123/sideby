@@ -141,10 +141,19 @@ export function parseOrcaAgentShow(
   return { status: 'missing' }
 }
 
-export function parseOrcaAgentRead(
-  stdout: string,
-  exitCode: number,
-): { entries: { kind?: string }[] } | null {
+export interface OrcaAgentReadEntry {
+  kind?: string
+  role?: string
+}
+
+export interface OrcaAgentReadResult {
+  kind?: string
+  agent?: string
+  limited?: boolean
+  entries: OrcaAgentReadEntry[]
+}
+
+export function parseOrcaAgentRead(stdout: string, exitCode: number): OrcaAgentReadResult | null {
   if (exitCode !== 0) return null
   let parsed: unknown
   try {
@@ -153,18 +162,29 @@ export function parseOrcaAgentRead(
     return null
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
-  const top = parsed as { ok?: unknown; result?: { entries?: unknown } }
+  const top = parsed as {
+    ok?: unknown
+    result?: { kind?: unknown; agent?: unknown; limited?: unknown; entries?: unknown }
+  }
   if (top.ok !== true || !top.result || !Array.isArray(top.result.entries)) return null
-  const entries: { kind?: string }[] = []
+  const entries: OrcaAgentReadEntry[] = []
   for (const item of top.result.entries) {
     if (item && typeof item === 'object' && !Array.isArray(item)) {
-      const k = (item as { kind?: unknown }).kind
-      entries.push(typeof k === 'string' ? { kind: k } : {})
+      const o = item as { kind?: unknown; role?: unknown }
+      entries.push({
+        ...(typeof o.kind === 'string' ? { kind: o.kind } : {}),
+        ...(typeof o.role === 'string' ? { role: o.role } : {}),
+      })
     } else {
       entries.push({})
     }
   }
-  return { entries }
+  return {
+    ...(typeof top.result.kind === 'string' ? { kind: top.result.kind } : {}),
+    ...(typeof top.result.agent === 'string' ? { agent: top.result.agent } : {}),
+    ...(typeof top.result.limited === 'boolean' ? { limited: top.result.limited } : {}),
+    entries,
+  }
 }
 
 interface CacheEntry {

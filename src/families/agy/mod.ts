@@ -87,7 +87,14 @@ export function classifyAgyArgs(argv: readonly string[]): AgyArgInfo {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!
     if (a === '--') break
-    if (a === '-h' || a === '--help' || a === '-v' || a === '--version') {
+    if (
+      a === '-h' ||
+      a === '-help' ||
+      a === '--help' ||
+      a === '-v' ||
+      a === '-version' ||
+      a === '--version'
+    ) {
       helpOrVersion = true
       continue
     }
@@ -118,6 +125,12 @@ export function classifyAgyArgs(argv: readonly string[]): AgyArgInfo {
     hasSettings,
     ...(subcommand ? { subcommand } : {}),
   }
+}
+
+/** WHY: only real `agy acp` sessions (not `--help`/`--version`/headless probes) own an Orca Chat binding (ADR-0096). */
+export function isAgyAcpLaunch(argv: readonly string[]): boolean {
+  const info = classifyAgyArgs(argv)
+  return info.subcommand === 'acp' && !info.helpOrVersion && !info.headless
 }
 
 export function sidebyAgyHelperCommand(

@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { open, readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { classifyAgyArgs } from '../families/agy/mod.ts'
+import { isAgyAcpLaunch } from '../families/agy/mod.ts'
 import type { Account, Env } from '../types.ts'
 import type { DisabledConfig } from './config.ts'
 import { isAccountDisabled } from './disabled.ts'
@@ -78,7 +78,7 @@ export function orcaChatSessionId(env: Env, familyId: string, args: readonly str
   if (env[ORCA_STRUCTURED_VAR] !== '1') return null
   const id = normalizeOrcaSessionId(env[ORCA_AGENT_SESSION_VAR])
   if (!id) return null
-  return classifyAgyArgs(args).subcommand === 'acp' ? id : null
+  return isAgyAcpLaunch(args) ? id : null
 }
 
 /** WHY: detects removed-and-recreated same-named account directories via dev:ino:birthtimeNs generation hints (ADR-0096). */
