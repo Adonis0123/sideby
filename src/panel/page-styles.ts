@@ -817,7 +817,7 @@ textarea::placeholder { color: var(--faint); }
 .ask-file-x { position: absolute; top: 2px; right: 2px; width: 22px; height: 22px; background: var(--surface); }
 .ask-file-retry { position: absolute; top: 2px; right: 26px; width: 22px; height: 22px; background: var(--surface); }
 .dialog.drop-on { outline: 2px dashed var(--focus); outline-offset: -6px; }
-.ask-pick {display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+.ask-pick {display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
 .ask-setup .link-btn { display: inline-flex; align-items: center; gap: 8px; }
 .ask-setup .ic { width: 14px; height: 14px; }
 .fam-other { background: transparent; color: inherit; font: inherit; text-align: left; border-style: dashed; }
@@ -1250,9 +1250,10 @@ ${UI_CSS}
 .hist-age { white-space: nowrap; }
 .hist-snip { color: var(--muted); font-size: 12px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
 .hist mark, .hv-msgs mark { background: var(--accent-soft); color: var(--text); border-radius: var(--radius-sm); padding: 0 0; }
-.hist-cont { min-width: 6.5em; justify-content: center; transition: background-color var(--duration-fast), border-color var(--duration-fast), color var(--duration-fast); }
+.hist-cont, .hist-chat { justify-content: center; transition: background-color var(--duration-fast), border-color var(--duration-fast), color var(--duration-fast); }
+.hist-cont { min-width: 6.5em; }
 .hist-cont.is-copied { background: var(--ok-soft); border-color: transparent; color: var(--ok); }
-.hist-cont .ic { width: 14px; height: 14px; }
+.hist-cont .ic, .hist-chat .ic { width: 14px; height: 14px; }
 .hist-tail { display: flex; justify-content: center; }
 .hist-tail:empty { display: none; }
 .hist-tail p { margin: 0; }

@@ -1,0 +1,149 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sideby/history-open.json",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "sessionId",
+    "account",
+    "family",
+    "terminal",
+    "surface",
+    "opened",
+    "continueCommand"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "sessionId": {
+      "type": "string"
+    },
+    "account": {
+      "type": "string"
+    },
+    "family": {
+      "type": "string"
+    },
+    "terminal": {
+      "type": "string"
+    },
+    "surface": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "chat"
+        },
+        {
+          "type": "string",
+          "const": "terminal"
+        }
+      ]
+    },
+    "opened": {
+      "type": "boolean"
+    },
+    "continueCommand": {
+      "type": "string"
+    },
+    "command": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "orcaSessionId": {
+      "type": "string"
+    },
+    "worktreeFallback": {
+      "type": "boolean"
+    },
+    "reason": {
+      "type": "string",
+      "enum": [
+        "no-accounts",
+        "none-signed-in",
+        "all-full",
+        "not-installed",
+        "automation-denied",
+        "npx-cache",
+        "unsafe-path",
+        "orca-managed-conflict",
+        "orca-shim-inactive",
+        "failed",
+        "unsupported-platform"
+      ]
+    },
+    "detail": {
+      "type": "string"
+    },
+    "_notice": {
+      "type": "object",
+      "properties": {
+        "update": {
+          "type": "object",
+          "required": [
+            "current",
+            "latest",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "current": {
+              "type": "string"
+            },
+            "latest": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "Run it after the user agrees: it shows the plan and exits 10; then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        },
+        "skill": {
+          "type": "object",
+          "required": [
+            "installed",
+            "current",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "installed": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The skill's version; null when it has none."
+            },
+            "current": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "`sideby update`, which updates the skill with sideby: run it after the user agrees; it shows the plan and exits 10, then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "description": "Not the answer to the task: mention it briefly afterwards and offer to update."
+    }
+  },
+  "title": "sideby history open --json"
+}

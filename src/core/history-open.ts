@@ -1,0 +1,193 @@
+// WHY: ADR-0098 opens a historical session in Orca Chat (for `agy`, launching a new Chat on the owning account
+// with a continuation prompt pointing to its transcript) or in-place in a terminal (`sideby history open`).
+import { join } from 'node:path'
+import { agyTranscriptPath } from '../families/agy/live-sessions.ts'
+import type { Runtime } from '../runtime.ts'
+import { type AiTaskReason, openResumeInTerminal, taskLang, terminals } from './ask.ts'
+import { type OrcaSurface, orcaSurfaceOf } from './config.ts'
+import { disabledLaunchError, isAccountDisabled } from './disabled.ts'
+import { UserError } from './errors.ts'
+import { lstatOrNull } from './fs-safe.ts'
+import { type HistorySession, historyShow, SAFE_ID } from './history.ts'
+import { launchAgyInOrcaChat } from './orca-chat-launch.ts'
+
+export interface HistoryOpenOptions {
+  id: string
+  account?: string
+  terminal?: string
+  surface?: OrcaSurface
+  lang?: string
+}
+
+export interface HistoryOpenResult {
+  schemaVersion: 1
+  sessionId: string
+  account: string
+  family: string
+  terminal: string
+  surface: OrcaSurface
+  opened: boolean
+  continueCommand: string
+  command?: string | null
+  orcaSessionId?: string
+  worktreeFallback?: boolean
+  reason?: AiTaskReason
+  detail?: string
+}
+
+export function historyContinuationPrompt(
+  session: Pick<HistorySession, 'sessionId' | 'title' | 'accountLabel' | 'cwd' | 'cwdGone' | 'resumeCommand'>,
+  opts: { transcriptPath?: string; transcriptExists: boolean; fullTranscriptPath?: string; lang: string },
+): string {
+  const zh = opts.lang === 'zh'
+  const title = session.title || session.sessionId.slice(0, 8)
+  const lines: string[] = []
+  if (zh) {
+    lines.push(
+      `请帮我接续之前的 Antigravity 历史对话「${title}」（会话 ID：${session.sessionId}，账号：${session.accountLabel}）。`,
+    )
+    if (session.cwd) {
+      lines.push(`原工作目录：${session.cwd}${session.cwdGone ? '（该目录已不存在）' : ''}`)
+    }
+    if (opts.transcriptPath && opts.transcriptExists) {
+      lines.push(`历史对话记录文件：${opts.transcriptPath}`)
+      if (opts.fullTranscriptPath) lines.push(`完整记录文件（按需查阅被截断行）：${opts.fullTranscriptPath}`)
+      lines.push(
+        '请先读取上述 transcript.jsonl 了解上下文和上次停下的位置，用几句话简要总结现状，然后等我继续指示。不要在确认前修改文件。',
+      )
+    } else {
+      lines.push(
+        '该历史对话没有找到可读的 transcript.jsonl 文件。请告知我目前没有本地文字记录，并等待我补充背景，或提示我用终端原地恢复命令：',
+      )
+      if (session.resumeCommand) lines.push(session.resumeCommand)
+    }
+  } else {
+    lines.push(
+      `Continue the previous Antigravity conversation "${title}" (conversation ID: ${session.sessionId}, account: ${session.accountLabel}).`,
+    )
+    if (session.cwd) {
+      lines.push(
+        `Original working directory: ${session.cwd}${session.cwdGone ? ' (folder no longer exists)' : ''}`,
+      )
+    }
+    if (opts.transcriptPath && opts.transcriptExists) {
+      lines.push(`Transcript file: ${opts.transcriptPath}`)
+      if (opts.fullTranscriptPath)
+        lines.push(`Full transcript (for truncated entries if needed): ${opts.fullTranscriptPath}`)
+      lines.push(
+        'Read the transcript.jsonl file first to recover the context and where we left off, give a brief summary of the current state, and wait for my next instruction before editing any files.',
+      )
+    } else {
+      lines.push(
+        'No readable transcript.jsonl file was found for this conversation. Let me know no text transcript is available and wait for context, or remind me of the terminal resume command:',
+      )
+      if (session.resumeCommand) lines.push(session.resumeCommand)
+    }
+  }
+  return lines.join('\n')
+}
+
+export async function openHistorySession(rt: Runtime, opts: HistoryOpenOptions): Promise<HistoryOpenResult> {
+  const shown = await historyShow(rt, opts.id, {
+    ...(opts.account ? { account: opts.account } : {}),
+    limit: 1,
+  })
+  const session = shown.session
+  if (!SAFE_ID.test(session.sessionId)) {
+    throw new UserError(
+      `Session id "${session.sessionId}" cannot be resumed automatically; copy the command instead.`,
+      {
+        code: 'unsafe-session-id',
+      },
+    )
+  }
+  const acct = await rt.resolve(session.account)
+  const dis = rt.disabled()
+  if (isAccountDisabled(acct, dis)) throw disabledLaunchError(acct, dis)
+  if (acct.kind !== 'api' && (await rt.status(acct)).login === 'logged-out') {
+    throw new UserError(`${acct.ref} is not signed in; run \`sideby login ${acct.ref}\` first.`, {
+      code: 'logged-out',
+    })
+  }
+
+  const choices = await terminals(rt)
+  let terminal = opts.terminal ?? choices.guess.id
+  if (opts.surface === 'chat') {
+    if (acct.family !== 'agy') {
+      throw new UserError(
+        'Orca Chat continuation is currently supported for Antigravity CLI (agy) sessions only; use --surface terminal or omit --surface.',
+        { code: 'unsupported-surface' },
+      )
+    }
+    if (opts.terminal && opts.terminal !== 'orca') {
+      throw new UserError('Orca Chat mode requires --terminal orca.', { code: 'unsupported-surface' })
+    }
+    terminal = 'orca'
+  }
+  const surface: OrcaSurface =
+    opts.surface ?? (acct.family === 'agy' && terminal === 'orca' ? orcaSurfaceOf(rt.config) : 'terminal')
+
+  if (surface === 'chat') {
+    const transcriptPath = agyTranscriptPath(acct.dir, session.sessionId)
+    const fullPath = join(
+      acct.dir,
+      'brain',
+      session.sessionId,
+      '.system_generated',
+      'logs',
+      'transcript_full.jsonl',
+    )
+    const [tStat, fStat] = await Promise.all([lstatOrNull(transcriptPath), lstatOrNull(fullPath)])
+    const transcriptExists = Boolean(tStat?.isFile() && !tStat.isSymbolicLink())
+    const fullExists = Boolean(fStat?.isFile() && !fStat.isSymbolicLink())
+    const prompt = historyContinuationPrompt(session, {
+      transcriptPath,
+      transcriptExists,
+      ...(fullExists ? { fullTranscriptPath: fullPath } : {}),
+      lang: taskLang(rt, opts.lang),
+    })
+    const res = await launchAgyInOrcaChat(rt, {
+      account: acct,
+      prompt,
+      ...(session.cwd && !session.cwdGone ? { cwd: session.cwd, preferCwd: true } : { preferCwd: false }),
+      aiTask: false,
+      installed: choices.installed,
+    })
+    return {
+      schemaVersion: 1,
+      sessionId: session.sessionId,
+      account: acct.ref,
+      family: acct.family,
+      terminal: 'orca',
+      surface: 'chat',
+      opened: res.ok,
+      continueCommand: session.continueCommand,
+      ...(res.ok
+        ? {
+            ...(res.orcaSessionId ? { orcaSessionId: res.orcaSessionId } : {}),
+            worktreeFallback: res.worktreeFallback,
+          }
+        : { reason: res.reason, detail: res.detail }),
+    }
+  }
+
+  const cwd = session.cwd && !session.cwdGone ? session.cwd : rt.paths.home
+  const opened = await openResumeInTerminal(rt, {
+    account: acct.ref,
+    sessionId: session.sessionId,
+    cwd,
+    terminal,
+  })
+  return {
+    schemaVersion: 1,
+    sessionId: session.sessionId,
+    account: acct.ref,
+    family: acct.family,
+    terminal: opened.terminal,
+    surface: 'terminal',
+    opened: opened.opened,
+    continueCommand: session.continueCommand,
+    command: opened.command,
+    ...(!opened.opened ? { reason: opened.reason, detail: opened.detail } : {}),
+  }
+}

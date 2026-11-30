@@ -492,10 +492,23 @@
         "autoTag": {
           "type": "boolean",
           "description": "Automatically prefix new Orca Antigravity Chat tab titles with `[agy00x]` on first start (ADR-0096). Defaults to `false`."
+        },
+        "surface": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "chat"
+            },
+            {
+              "type": "string",
+              "const": "terminal"
+            }
+          ],
+          "description": "How Orca opens Antigravity CLI AI Tasks and historical session continuations (`chat` or `terminal`, ADR-0098). Defaults to `chat`."
         }
       },
       "additionalProperties": false,
-      "description": "Orca Antigravity Chat routing (ADR-0096)."
+      "description": "Orca Antigravity Chat routing (ADR-0096, ADR-0098)."
     },
     "unattended": {
       "type": "object",

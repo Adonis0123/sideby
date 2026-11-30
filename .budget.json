@@ -401,7 +401,7 @@
     }
   },
   "tests": {
-    "total": 2217,
+    "total": 2222,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 7,
@@ -488,6 +488,7 @@
       "src/core/model-choice.test.ts": 8,
       "src/core/network.test.ts": 18,
       "src/core/orca-chat-bindings.test.ts": 2,
+      "src/core/orca-chat-launch.test.ts": 5,
       "src/core/orca-shim.test.ts": 3,
       "src/core/pick-commands.test.ts": 3,
       "src/core/probe.test.ts": 5,
@@ -690,6 +691,12 @@
         "reason": "ADR-0097: family default launch args permissions, config writes, and CLI contract",
         "from": 2215,
         "to": 2217
+      },
+      {
+        "date": "2026-11-30",
+        "reason": "ADR-0098: prompt-hash intent writes, agy-shim permission enforcement, fail-closed Orca Chat launch, and history open",
+        "from": 2217,
+        "to": 2222
       }
     ]
   },

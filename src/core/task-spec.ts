@@ -20,6 +20,7 @@ import {
   terminals,
 } from './ask.ts'
 import { type Attachment, checkAttachmentFiles, copyAttachments, MAX_ATTACHMENTS } from './attachments.ts'
+import { type OrcaSurface, orcaSurfaceOf } from './config.ts'
 import { isAccountDisabled } from './disabled.ts'
 import { UserError } from './errors.ts'
 import { TERMINALS } from './terminal.ts'
@@ -45,6 +46,7 @@ interface SpecCommon {
   lang?: 'en' | 'zh'
   account?: string
   terminal?: string
+  surface?: OrcaSurface
   remember?: boolean
   files?: string[]
 }
@@ -55,7 +57,7 @@ export type TaskSpec =
 const invalid = (message: string) =>
   new SpecError('spec-invalid', `${message}; fix the Task Spec and send it again.`)
 
-const COMMON = ['specVersion', 'lang', 'account', 'terminal', 'remember', 'files']
+const COMMON = ['specVersion', 'lang', 'account', 'terminal', 'surface', 'remember', 'files']
 
 /** Reads a Task Spec from `input` (stdin), refusing more than MAX_SPEC_BYTES before it is all read. */
 export async function readSpecText(input: AsyncIterable<Buffer | string>): Promise<string> {
@@ -112,6 +114,11 @@ export function parseTaskSpec(text: string): TaskSpec {
   }
   if (common.terminal && !TERMINALS.some((t) => t.id === common.terminal))
     throw invalid(`"terminal" must be one of ${TERMINALS.map((t) => t.id).join(', ')}`)
+  if (o.surface !== undefined && o.surface !== null) {
+    if (o.surface !== 'chat' && o.surface !== 'terminal')
+      throw invalid('"surface" must be "chat" or "terminal"')
+    common.surface = o.surface
+  }
   if (o.remember !== undefined && o.remember !== null) {
     if (typeof o.remember !== 'boolean') throw invalid('"remember" must be true or false')
     common.remember = o.remember
@@ -176,6 +183,7 @@ function nativeInput(spec: Extract<TaskSpec, { native: unknown }>): AiTaskInput 
     ...(spec.lang ? { lang: spec.lang } : {}),
     ...(spec.account ? { account: spec.account } : {}),
     ...(spec.terminal ? { terminal: spec.terminal } : {}),
+    ...(spec.surface ? { surface: spec.surface } : {}),
     ...(spec.remember ? { remember: spec.remember } : {}),
     ...(spec.files ? { files: spec.files } : {}),
   }
@@ -255,6 +263,7 @@ export async function taskChoices(rt: Runtime) {
     accounts: [...signedIn, ...api, ...unknown, ...signedOut],
     terminal: t.guess.id,
     terminals: t.installed.map((i) => ({ id: i.id, label: name(i.id) })),
+    orcaSurface: orcaSurfaceOf(rt.config),
     reason: 'reason' in pick ? pick.reason : null,
     detail: 'reason' in pick ? PICK_DETAIL[pick.reason] : null,
   }

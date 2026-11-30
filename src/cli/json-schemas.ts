@@ -3158,8 +3158,10 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
     task: Type.Union([Str, Type.Null()]),
     account: Type.Union([Str, Type.Null()]),
     terminal: Type.Union([Str, Type.Null()]),
+    surface: Type.Optional(Type.Union([Type.Literal('chat'), Type.Literal('terminal')])),
     opened: Type.Boolean(),
     command: Type.Union([Str, Type.Null()]),
+    orcaSessionId: Type.Optional(Str),
     removedSecrets: Type.Boolean(),
     reason: Type.Optional(
       Type.String({
@@ -3171,6 +3173,8 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
           'automation-denied',
           'npx-cache',
           'unsafe-path',
+          'orca-managed-conflict',
+          'orca-shim-inactive',
           'failed',
           'unsupported-platform',
         ],
@@ -3219,6 +3223,11 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
       terminals: Type.Array(Type.Object({ id: Str, label: Str }), {
         description: 'The supported terminals installed here.',
       }),
+      orcaSurface: Type.Optional(
+        Type.Union([Type.Literal('chat'), Type.Literal('terminal')], {
+          description: 'How Orca opens Antigravity CLI (agy) AI Tasks by default: chat or terminal.',
+        }),
+      ),
       reason: Type.Union([Type.String({ enum: ['no-accounts', 'none-signed-in', 'all-full'] }), Type.Null()]),
       detail: Type.Union([Type.String({ description: 'What to do next, for a person.' }), Type.Null()]),
     },
@@ -3248,6 +3257,7 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
     schemaVersion: Version,
     preferred: Type.Union([Str, Type.Null()]),
     guess: Type.Object({ id: Str, source: Type.String({ enum: ['config', 'env', 'default'] }) }),
+    orcaSurface: Type.Optional(Type.Union([Type.Literal('chat'), Type.Literal('terminal')])),
     installed: Type.Array(
       Type.Object({ id: Str, appPath: Type.Optional(Str), executable: Type.Optional(Str) }),
     ),
@@ -3575,6 +3585,7 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
         }),
       ),
       autoTag: Type.Boolean(),
+      surface: Type.Union([Type.Literal('chat'), Type.Literal('terminal')]),
       agyAccountCount: Type.Integer(),
       nonMainBoundCount: Type.Integer(),
     },
@@ -3671,6 +3682,51 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
       applied: Type.Boolean(),
     },
     { title: 'sideby orca auto-tag --json' },
+  ),
+  'orca-surface': Type.Object(
+    {
+      schemaVersion: Version,
+      surface: Type.Union([Type.Literal('chat'), Type.Literal('terminal')]),
+      current: Type.Optional(Type.Union([Type.Literal('chat'), Type.Literal('terminal')])),
+      previous: Type.Optional(Type.Union([Type.Literal('chat'), Type.Literal('terminal')])),
+      changed: Type.Boolean(),
+      applied: Type.Boolean(),
+    },
+    { title: 'sideby orca surface --json' },
+  ),
+  'history-open': Type.Object(
+    {
+      schemaVersion: Version,
+      sessionId: Str,
+      account: Str,
+      family: Str,
+      terminal: Str,
+      surface: Type.Union([Type.Literal('chat'), Type.Literal('terminal')]),
+      opened: Type.Boolean(),
+      continueCommand: Str,
+      command: Type.Optional(Type.Union([Str, Type.Null()])),
+      orcaSessionId: Type.Optional(Str),
+      worktreeFallback: Type.Optional(Type.Boolean()),
+      reason: Type.Optional(
+        Type.String({
+          enum: [
+            'no-accounts',
+            'none-signed-in',
+            'all-full',
+            'not-installed',
+            'automation-denied',
+            'npx-cache',
+            'unsafe-path',
+            'orca-managed-conflict',
+            'orca-shim-inactive',
+            'failed',
+            'unsupported-platform',
+          ],
+        }),
+      ),
+      detail: Type.Optional(Str),
+    },
+    { title: 'sideby history open --json' },
   ),
   'orca-tag': Type.Object(
     {

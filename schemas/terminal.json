@@ -44,6 +44,18 @@
         }
       }
     },
+    "orcaSurface": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "chat"
+        },
+        {
+          "type": "string",
+          "const": "terminal"
+        }
+      ]
+    },
     "installed": {
       "type": "array",
       "items": {

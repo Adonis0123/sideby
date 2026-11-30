@@ -75,6 +75,19 @@
       },
       "description": "The supported terminals installed here."
     },
+    "orcaSurface": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "chat"
+        },
+        {
+          "type": "string",
+          "const": "terminal"
+        }
+      ],
+      "description": "How Orca opens Antigravity CLI (agy) AI Tasks by default: chat or terminal."
+    },
     "reason": {
       "anyOf": [
         {

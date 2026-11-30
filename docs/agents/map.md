@@ -31,6 +31,8 @@ src/
 │                 remove.ts: Account removal plan & execution (§3.46, ADR-0087): Main Account and active-session guards, trash move, config/cache cleanup
 │                 orca-chat.ts: Orca Chat CLI adapter (ADR-0088): short-timeout cached `orca agent list --json` and shell-free `orca orchestration send --body-file` with structured outcome mapping
 │                 orca-chat-bindings.ts: sharded `orca-chat/accounts-v2/` sticky Chat bindings with legacy read-only import (ADR-0091, ADR-0096)
+│                 orca-chat-launch.ts: one-shot prompt-hash intents (`orca-chat/intents/`) and `orca agent launch --surface chat` launcher for `agy` AI Tasks and history continuation (ADR-0098)
+│                 history-open.ts: opens historical sessions in Orca Chat (`agy` continuation with transcript path) or in a terminal (`sideby history open`, ADR-0098)
 │                 orca-shim.ts: opt-in PATH shim + reversible login-shell PATH block, conflict & sign-out detection, and idempotent `[agy00x]` Chat tagging (ADR-0096)
 ├── agy/          the `agy-statusline` and `agy-title` internal helpers (leaf imports only, ADR-0088): Session Label formatting, ancestor PID lookup, and `<state>/agy-live/<pid>.json` writer
 ├── plugins/      loader (trust checks), hook bus, built-in account-script

@@ -145,6 +145,7 @@ export interface OrcaAgentReadEntry {
   kind?: string
   role?: string
   text?: string
+  shortened?: boolean
 }
 
 export interface OrcaAgentReadResult {
@@ -171,11 +172,12 @@ export function parseOrcaAgentRead(stdout: string, exitCode: number): OrcaAgentR
   const entries: OrcaAgentReadEntry[] = []
   for (const item of top.result.entries) {
     if (item && typeof item === 'object' && !Array.isArray(item)) {
-      const o = item as { kind?: unknown; role?: unknown; text?: unknown }
+      const o = item as { kind?: unknown; role?: unknown; text?: unknown; shortened?: unknown }
       entries.push({
         ...(typeof o.kind === 'string' ? { kind: o.kind } : {}),
         ...(typeof o.role === 'string' ? { role: o.role } : {}),
         ...(typeof o.text === 'string' ? { text: o.text } : {}),
+        ...(o.shortened === true ? { shortened: true } : {}),
       })
     } else {
       entries.push({})

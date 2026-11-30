@@ -587,6 +587,18 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     summary: { en: 'Read one past session', zh: '阅读一个历史会话' },
   },
   {
+    id: 'history.open',
+    group: 'sessions',
+    usage: 'sideby history open <id> [--surface chat|terminal]',
+    help: 'continue a past session in Orca Chat (for agy) or resume it in a terminal',
+    summary: {
+      en: 'Open a past session in Orca Chat or a terminal',
+      zh: '在 Orca Chat 或终端中打开并继续一个历史会话',
+    },
+    example: 'sideby history open 61230c3d --surface chat',
+    feature: 'page.sessions',
+  },
+  {
     id: 'history.index',
     group: 'sessions',
     usage: 'sideby history index [--clear]',
@@ -644,6 +656,18 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
       zh: '选择新开 Orca Chat 默认使用哪个 agy 账号',
     },
     example: 'sideby orca target auto',
+    feature: 'setting.orca-target',
+  },
+  {
+    id: 'orca.surface',
+    group: 'sessions',
+    usage: 'sideby orca surface [chat|terminal] [--yes]',
+    help: 'choose whether Orca opens agy AI Tasks and historical sessions in Chat or Terminal mode',
+    summary: {
+      en: 'Choose Chat or Terminal mode when Orca opens agy tasks and history',
+      zh: '选择 Orca 打开 agy 任务和历史对话时使用 Chat 还是终端模式',
+    },
+    example: 'sideby orca surface chat --yes',
     feature: 'setting.orca-target',
   },
   {

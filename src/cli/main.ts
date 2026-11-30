@@ -14,7 +14,7 @@ async function generalHelp(): Promise<string> {
 
 /** `sideby <command> --help` for the commands agents use to set up and repair accounts (spec §3.16). */
 const COMMAND_HELP: Record<string, string> = {
-  ask: 'sideby ask [<text>] [--task free|fix|quota|account|host|plugin|terminal|handoff|theme|menubar|hotkey|network] [--account <ref>] [--terminal <id>] [--attach <file>]... [--print] [--json]\nsideby ask --run <id> [--state-dir <dir>]\nsideby ask --spec - [--print] --json\nsideby ask --choices --json\nsideby ask --permissions [checked|account] [--yes] [--json]\nOpen a task in your terminal. --spec reads a Task Spec (one JSON object, at most 1 MB) from stdin, as a Portal sends it; --choices lists the accounts and terminals a task can use. --attach adds an image (PNG, JPEG, GIF, WebP; up to 20 MB) or a video (MP4, MOV, WebM; up to 200 MB), at most 5. --print prints only the prompt. If opening fails, paste the command into a terminal.',
+  ask: 'sideby ask [<text>] [--task free|fix|quota|account|host|plugin|terminal|handoff|theme|menubar|hotkey|network] [--account <ref>] [--terminal <id>] [--surface chat|terminal] [--attach <file>]... [--print] [--json]\nsideby ask --run <id> [--state-dir <dir>]\nsideby ask --spec - [--print] --json\nsideby ask --choices --json\nsideby ask --permissions [checked|account] [--yes] [--json]\nOpen a task in your terminal (or Orca Chat for agy accounts when Orca is selected). --surface chat|terminal overrides config orca.surface for this run. --spec reads a Task Spec (one JSON object, at most 1 MB) from stdin, as a Portal sends it; --choices lists the accounts and terminals a task can use. --attach adds an image (PNG, JPEG, GIF, WebP; up to 20 MB) or a video (MP4, MOV, WebM; up to 200 MB), at most 5. --print prints only the prompt. If opening fails, paste the command into a terminal.',
   terminal:
     "sideby terminal [--set <id>|--custom '<program> … {cwd} … {cmd}'|--unset] [--json]\nList terminals or save your preference; --custom saves and selects your own launch command.",
   key: 'sideby key <account> [--var <NAME>] [--json]\nEnter an API key without echo. Run in a terminal or use the Panel key box.',
@@ -180,6 +180,7 @@ in no run (or its report changed or did not open); 2 malformed command line.`,
                 [--account <account>] [--since today|7d|30d|all] [--group project|category|account|family|day|none]
                 [--scripts] [--tools] [--limit <n>] [--offset <n>] [--json]
        sideby history show <session-id> [--account <account>] [--before <n>] [--limit <n>] [--json]
+       sideby history open <session-id> [--account <account>] [--terminal <id>] [--surface chat|terminal] [--json]
        sideby history projects [--family <id>] [--account <account>] [--since <s>] [--scripts] [--json]
        sideby history index [--clear] [--json]
 
@@ -610,16 +611,18 @@ Exit: 0 shown, unchanged or written; 1 unknown family; 10 change shown and waits
        sideby orca teardown [--yes] [--json]
        sideby orca target [<auto|agy:<name>|alias>] [--yes] [--json]
        sideby orca auto-tag [on|off] [--yes] [--json]
+       sideby orca surface [chat|terminal] [--yes] [--json]
        sideby orca tag <chat-id> [--yes] [--json]
        sideby orca chats --ids-stdin [--json]
 
 Manage Antigravity CLI (agy) account routing and labels for Orca Chats.
 
-  status              Show shim status, Orca managed-account conflict state, and New Chat target.
+  status              Show shim status, Orca managed-account conflict state, New Chat target, and launch surface.
   setup [--yes]       Install ~/.local/share/sideby/shims/agy and add its PATH block to your login shell.
   teardown [--yes]    Remove the shim and its login-shell PATH block (warns about restorable non-main Chats).
   target [<val>]      Show or set the default account for new Orca Chats (\`auto\` or \`agy:<name>\`).
   auto-tag [on|off]   Show or toggle automatic [agy00x] title prefixing for newly created Orca Chats.
+  surface [chat|terminal] Show or set whether Orca opens agy AI Tasks and history in Chat or Terminal mode.
   tag <chat-id>       Add or update the [agy00x] prefix in an Orca Chat title via \`orca chat rename\`.
   chats --ids-stdin   Batch resolve Orca Chat bindings from stdin JSON \`{"ids":[...]}\` (up to 100 ids).
 
@@ -638,7 +641,7 @@ export function nodeTooOld(version = process.versions.node): boolean {
 const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
   ask: {
     flags: ['json', 'print', 'choices', 'permissions', 'yes'],
-    valued: ['task', 'account', 'terminal', 'run', 'state-dir', 'attach', 'spec'],
+    valued: ['task', 'account', 'terminal', 'surface', 'run', 'state-dir', 'attach', 'spec'],
   },
   terminal: { flags: ['json', 'unset'], valued: ['set', 'custom'] },
   key: { flags: ['json'], valued: ['var'] },
@@ -692,7 +695,20 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
   sessions: { flags: ['json', 'self'], valued: ['as', 'lang'] },
   history: {
     flags: ['json', 'scripts', 'tools', 'clear'],
-    valued: ['project', 'category', 'group', 'family', 'account', 'since', 'limit', 'offset', 'before'],
+    valued: [
+      'project',
+      'category',
+      'group',
+      'family',
+      'account',
+      'since',
+      'limit',
+      'offset',
+      'before',
+      'terminal',
+      'surface',
+      'lang',
+    ],
   },
   send: { flags: ['json'], valued: ['image', 'lang'] },
   messages: { flags: ['json', 'yes'], valued: ['to', 'limit'] },

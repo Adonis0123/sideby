@@ -4503,6 +4503,29 @@ const MAIN = String.raw`
     oc.busy = false
     renderOrcaCard()
   }
+  async function saveOrcaSurface(surface, undo) {
+    if (oc.busy || (surface !== 'chat' && surface !== 'terminal')) return
+    oc.busy = true
+    renderOrcaCard()
+    try {
+      const r = await api('/api/orca/surface', { surface })
+      await loadOrcaStatus()
+      if (r.changed && !undo) {
+        toast(t('orca.surfaceSaved', { mode: t('orca.surface.' + r.surface) }), {
+          kind: 'ok',
+          key: 'orca-surface',
+          duration: 10000,
+          action: r.previous ? { label: t('toast.undo'), run: () => saveOrcaSurface(r.previous, true) } : null,
+        })
+      } else if (undo) {
+        toast(t('hp.undone'), { kind: 'ok', key: 'orca-surface' })
+      }
+    } catch (e) {
+      toast(t('orca.surfaceFailed', { msg: e.message }), { kind: 'fail', key: 'orca-surface' })
+    }
+    oc.busy = false
+    renderOrcaCard()
+  }
   async function openOrcaDialog(mode) {
     oc.dlgMode = mode
     oc.dlgBusy = false
@@ -4620,6 +4643,19 @@ const MAIN = String.raw`
         h('span', { class: 'small muted' }, t('orca.autoTagHint'))))
     } else if (d.agyAccountCount === 1) {
       kids.push(h('p', { class: 'small muted' }, t('orca.hint.single')))
+    }
+    if (d.agyAccountCount > 0) {
+      const surface = d.surface === 'terminal' ? 'terminal' : 'chat'
+      const surfaceCtrl = BOOT.readOnly
+        ? h('span', { class: 'chip chip-sm' }, t('orca.surface.' + surface))
+        : h('div', { class: 'seg', role: 'group', 'aria-label': t('orca.surfaceLabel') },
+          [['chat', t('orca.surface.chat')], ['terminal', t('orca.surface.terminal')]].map(([v, text]) =>
+            h('button', { class: 'seg-btn', type: 'button', 'data-key': 'orca-surface-' + v, disabled: oc.busy, 'aria-pressed': String(surface === v), onclick: () => { if (surface !== v) saveOrcaSurface(v, false) } }, text)))
+      kids.push(h('div', { class: 'orca-row' },
+        h('div', { class: 'orca-select-wrap' },
+          h('span', { class: 'small muted' }, t('orca.surfaceLabel') + t('punct.colon')),
+          surfaceCtrl),
+        h('span', { class: 'small muted' }, t('orca.surfaceHint'))))
     }
     if (d.nonMainBoundCount > 0) {
       kids.push(h('div', { class: 'orca-meta' }, h('span', { class: 'chip chip-sm' }, t('orca.boundCount', { n: String(d.nonMainBoundCount) }))))
@@ -5497,16 +5533,55 @@ const MAIN = String.raw`
   // One list for the row's "…" button and its right-click menu (spec §3.27), in the order of how often each is used.
   // at is the row's own "…" button: a right-click menu opens at a point that is gone once the menu closes.
   function historyItems(at, s) {
-    return [
+    const out = [
       { icon: 'eye', label: t('hist.open'), run: () => openHistoryView(s, at) },
-      { icon: 'terminal', label: t('hist.continue'), run: () => sessCopy(at, s.continueCommand, () => toast(t('hist.copiedContinue'), { key: 'hist-copy' })) },
+    ]
+    if (!BOOT.readOnly && s.family === 'agy') {
+      out.push({ icon: 'tabSessions', label: t('hist.openChat'), run: () => openHistoryIn(s, 'chat', at) })
+    }
+    if (!BOOT.readOnly) {
+      out.push({ icon: 'terminal', label: t('hist.openTerm'), run: () => openHistoryIn(s, 'terminal', at) })
+    }
+    out.push(
+      { icon: 'copy', label: t('hist.continue'), run: () => sessCopy(at, s.continueCommand, () => toast(t('hist.copiedContinue'), { key: 'hist-copy' })) },
       '-',
       { icon: 'copy', label: t('spage.copyAi'), run: () => sessCopy(at, s.reference, () => toast(t('spage.copiedToast'))) },
       { icon: 'copy', label: t('spage.copyId'), hint: s.sessionId.slice(0, 8), run: () => sessCopy(at, s.sessionId, () => toast(t('toast.copied', { text: s.sessionId.slice(0, 8) }))) },
-    ]
+    )
+    return out
   }
   function historyMenu(anchor, s, at) {
     openMenu(anchor, historyItems(at || anchor, s), t('hist.more', { title: s.title || t('hist.untitled') }))
+  }
+  async function openHistoryIn(s, surface, btn) {
+    if (BOOT.readOnly) return
+    if (btn && btn.getAttribute('aria-busy') === 'true') return
+    if (btn) { btn.setAttribute('aria-busy', 'true'); btn.disabled = true; btn.prepend(spinner()) }
+    try {
+      const r = await api('/api/history/open', { id: s.sessionId, account: s.account, surface, lang })
+      if (r.opened) {
+        if (r.surface === 'chat') {
+          toast(t('hist.openedChat', { ref: r.account }), { kind: 'ok', key: 'hist-open' })
+          if (r.worktreeFallback) toast(t('hist.openedChatFallback'), { kind: 'info', key: 'hist-open-wt' })
+        } else {
+          toast(t('hist.openedTerm', { terminal: termName(r.terminal), ref: r.account }), { kind: 'ok', key: 'hist-open' })
+        }
+        return
+      }
+      const cmd = r.continueCommand || s.continueCommand
+      if (cmd) copyText(cmd, t('hist.copiedContinue')).catch(() => {})
+      toast(r.detail || t('hist.openFailed'), { kind: 'fail', key: 'hist-open', duration: 9000 })
+    } catch (e) {
+      if (s.continueCommand) copyText(s.continueCommand, t('hist.copiedContinue')).catch(() => {})
+      toast(e.message || t('hist.openFailed'), { kind: 'fail', key: 'hist-open', duration: 9000 })
+    } finally {
+      if (btn) {
+        btn.removeAttribute('aria-busy')
+        btn.disabled = false
+        const sp = btn.querySelector('.spin')
+        if (sp) sp.remove()
+      }
+    }
   }
   // The button itself says it copied; a toast would only repeat it far from where the user looks.
   function copyContinue(btn, s) {
@@ -5527,6 +5602,10 @@ const MAIN = String.raw`
     more.addEventListener('click', () => historyMenu(more, s))
     const view = h('button', { class: 'icon-btn hist-view', type: 'button', 'data-key': 'hist-view-' + k, 'aria-label': t('hist.openLabel', { title }), 'data-tip': t('hist.viewShort') }, icon('eye'))
     view.addEventListener('click', () => openHistoryView(s, view))
+    const openChat = !BOOT.readOnly && s.family === 'agy'
+      ? h('button', { class: 'btn btn-sm hist-chat', type: 'button', 'data-key': 'hist-chat-' + k, 'aria-label': t('hist.openChatFor', { title }), 'data-tip': t('hist.openChatTip') }, icon('tabSessions'), h('span', null, t('hist.openChatShort')))
+      : null
+    if (openChat) openChat.addEventListener('click', () => openHistoryIn(s, 'chat', openChat))
     const cont = h('button', { class: 'btn btn-sm hist-cont', type: 'button', 'data-key': 'hist-cont-' + k, 'aria-label': t('hist.continueFor', { title }), 'data-tip': t(s.cwdGone ? 'hist.continueGoneTip' : 'hist.continueTip') }, icon('terminal'), h('span', null, t('hist.continueShort')))
     cont.addEventListener('click', () => copyContinue(cont, s))
     const row = h('div', { class: 'hist-row' + (s.live ? ' is-live' : ''), role: 'listitem', 'data-key': 'hr-' + k, 'data-sig': sig([s.continueCommand, s.reference, s.cwd, s.updatedAt, Boolean(noProject)]), 'data-enter': 'h-' + k },
@@ -5546,7 +5625,7 @@ const MAIN = String.raw`
         ]))),
         s.snippet && !sameText(s.snippet, s.title) ? h('div', { class: 'hist-snip' }, highlighted(s.snippet, words))
           : s.preview ? h('div', { class: 'hist-snip' }, s.preview) : null),
-      h('div', { class: 'sess-actions' }, view, cont, more))
+      h('div', { class: 'sess-actions' }, view, openChat, cont, more))
     // A click on the row's empty space reads the conversation too; text being selected stays a selection.
     row.addEventListener('click', (ev) => {
       if (ev.target.closest('button, a, input, .chip, .hist-live') || String(window.getSelection ? window.getSelection() : '')) return
@@ -5793,9 +5872,14 @@ const MAIN = String.raw`
     ]
     const ai = h('button', { class: 'btn', type: 'button' }, icon('copy'), h('span', null, t('spage.copyAi')))
     ai.addEventListener('click', () => sessCopy(ai, s.reference, () => toast(t('spage.copiedToast'))))
-    const cont = h('button', { class: 'btn btn-primary', type: 'button', 'data-tip': t(s.cwdGone ? 'hist.continueGoneTip' : 'hist.continueTip') }, icon('terminal'), h('span', null, t('hist.continue')))
+    const isAgyChat = !BOOT.readOnly && s.family === 'agy'
+    const cont = h('button', { class: isAgyChat ? 'btn' : 'btn btn-primary', type: 'button', 'data-tip': t(s.cwdGone ? 'hist.continueGoneTip' : 'hist.continueTip') }, icon('terminal'), h('span', null, t('hist.continue')))
     cont.addEventListener('click', () => copyContinue(cont, s))
-    setKids(dlg.el, dialogFrame(s.title || t('hist.untitled'), s.family, body, [ai, cont]))
+    const openChat = isAgyChat
+      ? h('button', { class: 'btn btn-primary', type: 'button', 'data-tip': t('hist.openChatTip') }, icon('tabSessions'), h('span', null, t('hist.openChat')))
+      : null
+    if (openChat) openChat.addEventListener('click', () => openHistoryIn(s, 'chat', openChat))
+    setKids(dlg.el, dialogFrame(s.title || t('hist.untitled'), s.family, body, [ai, cont, openChat].filter(Boolean)))
   }
 
   // ---------- send to a session (spec §3.32 step 2) ----------
@@ -9279,6 +9363,15 @@ const MAIN = String.raw`
     const f = list.find((x) => x.id === id)
     return f ? f.name : TERM_NAMES[id] || id
   }
+  function askIsOrcaAgy() {
+    if (!ak || ak.terminal !== 'orca' || !ak.account) return false
+    const acct = S.state && S.state.accounts.find((x) => x.ref === ak.account)
+    return acct ? acct.family === 'agy' : ak.account.startsWith('agy:')
+  }
+  function askTargetName(terminalId, surface) {
+    if (terminalId === 'orca' && surface === 'chat') return t('ask.surface.chat')
+    return termName(terminalId || 'terminal')
+  }
   function askBody() {
     const body = { task: ak.task, lang }
     const fixed = ak.task === 'network-diagnose'
@@ -9287,6 +9380,7 @@ const MAIN = String.raw`
     if (ak.context) body.context = ak.context
     if (ak.account && ak.accountChanged) body.account = ak.account
     if (ak.terminal && ak.terminalChanged) body.terminal = ak.terminal
+    if (askIsOrcaAgy() && ak.surface) body.surface = ak.surface
     const ids = ak.files.filter((f) => f.status === 'ready').map((f) => f.id)
     if (!fixed && ids.length) body.attachments = ids
     return body
@@ -9296,7 +9390,7 @@ const MAIN = String.raw`
     closeMenu()
     // In a Portal that offers AI Tasks itself (createPanelHandler's ask bridge), the task goes to its dialog.
     if (askBridge(BOOT, opts, window)) return
-    ak = { task: opts.task || 'free', text: opts.text || '', context: opts.context || null, account: null, accountChanged: false, terminal: null, terminalChanged: false, pick: null, reason: null, terms: null, loading: true, busy: false, result: null, error: null, removed: false, files: [], els: {}, prompt: null, promptChanged: false }
+    ak = { task: opts.task || 'free', text: opts.text || '', context: opts.context || null, account: null, accountChanged: false, terminal: null, terminalChanged: false, surface: null, surfaceChanged: false, pick: null, reason: null, terms: null, loading: true, busy: false, result: null, error: null, removed: false, files: [], els: {}, prompt: null, promptChanged: false }
     showDialog('ask')
     hookDrops()
     const mine = ak
@@ -9322,6 +9416,7 @@ const MAIN = String.raw`
       if (!ak.accountChanged) ak.account = pick.account
       ak.terms = terms
       if (terms && !ak.terminalChanged) ak.terminal = terms.guess.id
+      if (terms && !ak.surfaceChanged) ak.surface = terms.orcaSurface || 'chat'
     } catch (e) { if (ak === mine) ak.error = e }
     if (ak !== mine) return
     ak.loading = false
@@ -9549,18 +9644,28 @@ const MAIN = String.raw`
       sel.addEventListener('change', () => { ak.terminal = sel.value; ak.terminalChanged = true; renderAsk() })
       rows.push(h('label', { class: 'field', for: 'ak-term' }, h('span', null, t('ask.terminal')), sel))
     }
+    if (askIsOrcaAgy()) {
+      const sel = selectMenu({ id: 'ak-surface', 'aria-label': t('ask.surface') }, [
+        h('option', { value: 'chat' }, t('ask.surface.chat')),
+        h('option', { value: 'terminal' }, t('ask.surface.terminal')),
+      ])
+      sel.value = ak.surface || 'chat'
+      sel.addEventListener('change', () => { ak.surface = sel.value; ak.surfaceChanged = true; renderAsk() })
+      rows.push(h('label', { class: 'field', for: 'ak-surface' }, h('span', null, t('ask.surface')), sel))
+    }
     if (rows.length) out.push(h('div', { class: 'ask-pick' }, rows))
     if (ak.account) {
       // After the confirm line: the checks stay on (ADR-0031), or the Account's own arguments are used (ADR-0070).
       const acct = S.state && S.state.accounts.find((x) => x.ref === ak.account)
       const note = acct ? askPermissionNote(S.state, acct.family) : null
-      out.push(h('p', { class: 'small' }, t('ask.confirm', { terminal: termName(ak.terminal || 'terminal'), ref: ak.account }) + (note ? ' ' + t(note) : '')))
+      const target = askTargetName(ak.terminal || 'terminal', askIsOrcaAgy() ? (ak.surface || 'chat') : 'terminal')
+      out.push(h('p', { class: 'small' }, t('ask.confirm', { terminal: target, ref: ak.account }) + (note ? ' ' + t(note) : '')))
     }
     return out
   }
   function askResult() {
     const r = ak.result
-    const term = termName(r.terminal || ak.terminal || 'terminal')
+    const term = askTargetName(r.terminal || ak.terminal || 'terminal', r.surface)
     return [
       h('div', { class: 'note note-warn' }, h('b', null, t('ask.failed', { terminal: term })), h('span', { class: 'note-line' }, t('ask.paste'))),
       codeCopy(r.command),
@@ -9586,8 +9691,9 @@ const MAIN = String.raw`
       body.push(ak.task === 'network-diagnose' ? askFixedPrompt() : askTextField(), askConfirm(), askYourself())
       const canOpen = !BOOT.readOnly && !ak.loading && !ak.error && ak.account
       if (canOpen) {
-        const term = termName(ak.terminal || 'terminal')
-        foot.push(h('button', { class: 'btn btn-primary', type: 'button', disabled: ak.busy, 'aria-busy': ak.busy ? 'true' : null, onclick: askOpen }, ak.busy ? spinner() : icon('terminal'), ak.busy ? t(ak.files.some((f) => f.status === 'uploading') ? 'ask.attachWaiting' : 'ask.opening') : t('ask.open', { terminal: term })))
+        const isChat = askIsOrcaAgy() && (ak.surface || 'chat') === 'chat'
+        const term = askTargetName(ak.terminal || 'terminal', isChat ? 'chat' : 'terminal')
+        foot.push(h('button', { class: 'btn btn-primary', type: 'button', disabled: ak.busy, 'aria-busy': ak.busy ? 'true' : null, onclick: askOpen }, ak.busy ? spinner() : icon(isChat ? 'tabSessions' : 'terminal'), ak.busy ? t(ak.files.some((f) => f.status === 'uploading') ? 'ask.attachWaiting' : 'ask.opening') : t('ask.open', { terminal: term })))
       } else if (!ak.loading || BOOT.readOnly) {
         foot.push(h('button', { class: 'btn btn-primary', type: 'button', disabled: ak.busy, onclick: askCopyPrompt }, icon('copy'), t('ask.copyPrompt')))
       }
@@ -9633,7 +9739,7 @@ const MAIN = String.raw`
       if (ak !== mine || dlg.kind !== 'ask') return
       ak.busy = false
       if (r.opened) {
-        toast(t('ask.opened', { terminal: termName(r.terminal), ref: r.account }))
+        toast(t('ask.opened', { terminal: askTargetName(r.terminal, r.surface), ref: r.account }))
         if (r.removedSecrets) toast(t('ask.keyRemoved'), { kind: 'info' })
         dlg.el.close()
         return

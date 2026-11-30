@@ -66,6 +66,8 @@ import {
   type HandoffSettings,
   handoffSettings,
   loadConfig,
+  type OrcaSurface,
+  orcaSurfaceOf,
   removeConfigAlias,
   removeConfigPickCommand,
   setFamilyArgs as writeFamilyArgs,
@@ -896,6 +898,16 @@ export interface Runtime {
     autoTag: boolean
     changed: boolean
   }>
+  orcaSurfacePlan(surface: OrcaSurface): Promise<{
+    current: OrcaSurface
+    surface: OrcaSurface
+    changed: boolean
+  }>
+  orcaSurfaceApply(surface: OrcaSurface): Promise<{
+    previous: OrcaSurface
+    surface: OrcaSurface
+    changed: boolean
+  }>
   orcaTagPlan(chatRef: string): Promise<{
     sessionId: string
     accountRef: string
@@ -954,6 +966,7 @@ export interface OrcaStatusReport {
   target: OrcaTargetSummary
   options: OrcaTargetOption[]
   autoTag: boolean
+  surface: OrcaSurface
   agyAccountCount: number
   nonMainBoundCount: number
 }
@@ -3692,6 +3705,7 @@ export async function createRuntime(
         target: tv.target,
         options: tv.options,
         autoTag: Boolean(config.orca?.autoTag),
+        surface: orcaSurfaceOf(config),
         agyAccountCount: tv.agyAccounts.length,
         nonMainBoundCount,
       }
@@ -3817,6 +3831,18 @@ export async function createRuntime(
       const r = await editConfigOrca(paths.configFile, (cur) => ({ ...cur, autoTag: enabled }))
       config.orca = r.after
       return { previous: plan.current, autoTag: enabled, changed: r.changed }
+    },
+    async orcaSurfacePlan(surface) {
+      const fresh = await loadConfig(paths.configFile).catch(() => null)
+      if (fresh) config.orca = fresh.orca
+      const current = orcaSurfaceOf(config)
+      return { current, surface, changed: current !== surface }
+    },
+    async orcaSurfaceApply(surface) {
+      const plan = await rt.orcaSurfacePlan(surface)
+      const r = await editConfigOrca(paths.configFile, (cur) => ({ ...cur, surface }))
+      config.orca = r.after
+      return { previous: plan.current, surface, changed: r.changed }
     },
     async orcaTagPlan(chatRef) {
       const needle = chatRef.trim()

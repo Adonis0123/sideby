@@ -1703,6 +1703,7 @@ async function terminalsView(rt: Runtime) {
     installed: r.installed.map((t) => t.id),
     preferred: r.preferred,
     guess: r.guess,
+    orcaSurface: r.orcaSurface,
     custom: rt.config.terminal?.custom ?? null,
     terminals: r.terminals.map((t) => ({ id: t.id, name: t.name, installed: t.installed })),
   }
@@ -1728,6 +1729,9 @@ function askInput(body: Record<string, unknown>): AiTaskInput {
   const terminal = optString(body, 'terminal')
   if (terminal && !TERMINALS.some((t) => t.id === terminal))
     throw new HttpError(400, 'unknown terminal; pick one from the list')
+  const surface = optString(body, 'surface')
+  if (surface && surface !== 'chat' && surface !== 'terminal')
+    throw new HttpError(400, '"surface" must be "chat" or "terminal"')
   const context = askContext(body)
   const uploads = body.attachments
   if (
@@ -1747,6 +1751,7 @@ function askInput(body: Record<string, unknown>): AiTaskInput {
     ...(lang ? { lang } : {}),
     ...(account ? { account } : {}),
     ...(terminal ? { terminal } : {}),
+    ...(surface ? { surface: surface as 'chat' | 'terminal' } : {}),
   }
 }
 
@@ -2165,10 +2170,23 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
               { taskId: newTaskId(), ...actual, attachments: [] },
             ),
           )
-          const { account: _account, ...withoutAccount } = result
+          const {
+            account: _account,
+            orcaSessionId: _oid,
+            ...withoutAccount
+          } = result as typeof result & {
+            orcaSessionId?: string
+          }
           return withoutAccount
         }
-        return opened(await startAiTask(rt, { ...input, remember: Boolean(input.account || input.terminal) }))
+        const res = opened(
+          await startAiTask(rt, {
+            ...input,
+            remember: Boolean(input.account || input.terminal || input.surface),
+          }),
+        )
+        const { orcaSessionId: _oid, ...safe } = res as typeof res & { orcaSessionId?: string }
+        return safe
       },
     },
     // Runs `sideby login <ref>` in the person's terminal; no AI is involved (spec §3.28 "登录").
@@ -2704,6 +2722,36 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           ...(account ? { account } : {}),
         })
         return { ...r, session: historyView(r.session, home, lang) }
+      },
+    },
+    // WHY: ADR-0098 opens a historical session in Orca Chat (for agy) or in-place in a terminal, omitting raw orcaSessionId.
+    '/api/history/open': {
+      writes: () => true,
+      queued: false,
+      async run(body) {
+        const id = optString(body, 'id')
+        if (!id) throw new HttpError(400, '"id" is required')
+        const account = optString(body, 'account')
+        const terminal = optString(body, 'terminal')
+        if (terminal && !TERMINALS.some((t) => t.id === terminal))
+          throw new HttpError(400, 'unknown terminal; pick one from the list')
+        const surface = optString(body, 'surface')
+        if (surface && surface !== 'chat' && surface !== 'terminal')
+          throw new HttpError(400, '"surface" must be "chat" or "terminal"')
+        const lang = body.lang === 'zh' ? 'zh' : body.lang === 'en' ? 'en' : undefined
+        const rt = await getRuntime()
+        const { openHistorySession } = await import('../core/history-open.ts')
+        const r = opened(
+          await openHistorySession(rt, {
+            id,
+            ...(account ? { account } : {}),
+            ...(terminal ? { terminal } : {}),
+            ...(surface ? { surface: surface as 'chat' | 'terminal' } : {}),
+            ...(lang ? { lang } : {}),
+          }),
+        )
+        const { orcaSessionId: _oid, ...safe } = r
+        return safe
       },
     },
     // "Also search tool output": reads the record files at that moment and keeps nothing (ADR-0042). The page starts
@@ -3760,6 +3808,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           target: st.target,
           options: st.options,
           autoTag: st.autoTag,
+          surface: st.surface,
           agyAccountCount: st.agyAccountCount,
           nonMainBoundCount: st.nonMainBoundCount,
         }
@@ -3785,6 +3834,16 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         if (typeof body.enabled !== 'boolean') throw new HttpError(400, '"enabled" must be a boolean')
         const rt = await getRuntime()
         return await rt.orcaAutoTagApply(body.enabled)
+      },
+    },
+    '/api/orca/surface': {
+      writes: () => true,
+      async run(body) {
+        const surface = optString(body, 'surface')
+        if (surface !== 'chat' && surface !== 'terminal')
+          throw new HttpError(400, '"surface" must be "chat" or "terminal"')
+        const rt = await getRuntime()
+        return await rt.orcaSurfaceApply(surface)
       },
     },
     '/api/orca/setup': {

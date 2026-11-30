@@ -3,7 +3,14 @@
 import { spawn } from 'node:child_process'
 import type { Io } from '../cli/commands.ts'
 import { aliasesByAccount, discoverAccounts } from '../core/accounts.ts'
-import { aliasArgs, aliasRefs, type Config, familyArgsOf, loadConfig } from '../core/config.ts'
+import {
+  aiTaskPermissions,
+  aliasArgs,
+  aliasRefs,
+  type Config,
+  familyArgsOf,
+  loadConfig,
+} from '../core/config.ts'
 import { isAccountDisabled } from '../core/disabled.ts'
 import { planHandoff } from '../core/handoff.ts'
 import { accountEnv, launchCommand } from '../core/launch.ts'
@@ -17,6 +24,7 @@ import {
   parseOrcaAgentShow,
 } from '../core/orca-chat.ts'
 import { bindOrcaChatIfAbsent, lookupOrcaChatBinding, readOrcaStoreMeta } from '../core/orca-chat-bindings.ts'
+import { claimOrcaChatIntent } from '../core/orca-chat-launch.ts'
 import {
   findRealAgyBin,
   formatTaggedChatTitle,
@@ -155,7 +163,10 @@ async function confirmNewUnboundOrcaChat(
   rawArgs: readonly string[],
   env: Env,
   orcaDeps: AgyShimDeps['inspectOrca'],
-): Promise<{ confirmed: true; initialTitle?: string } | { confirmed: false; reason: string }> {
+): Promise<
+  | { confirmed: true; initialTitle?: string; firstUserPrompt?: string; firstUserShortened?: boolean }
+  | { confirmed: false; reason: string }
+> {
   if (agyFamily.resumedSession?.(rawArgs)) {
     return { confirmed: false, reason: 'resume flag present in launch arguments' }
   }
@@ -214,11 +225,21 @@ async function confirmNewUnboundOrcaChat(
   if (!hasOnlyPreReplyEntries) {
     return { confirmed: false, reason: 'Chat already has prior conversation turns' }
   }
-  const hasUserPrompt = readParsed.entries.some((e) => e.kind === 'message' && e.role === 'user')
+  const firstUser = readParsed.entries.find(
+    (e) =>
+      e.kind === 'message' && e.role === 'user' && typeof e.text === 'string' && e.text.trim().length > 0,
+  )
+  const hasUserPrompt = Boolean(firstUser)
   const initialTitle = deriveInitialChatTitle(entry?.title, readParsed.entries)
+  const promptMeta = firstUser?.text
+    ? {
+        firstUserPrompt: firstUser.text,
+        ...(firstUser.shortened ? { firstUserShortened: true } : {}),
+      }
+    : {}
   if (!entry) {
     if (readParsed.kind === 'chat' && readParsed.agent === 'antigravity' && hasUserPrompt) {
-      return { confirmed: true, ...(initialTitle ? { initialTitle } : {}) }
+      return { confirmed: true, ...(initialTitle ? { initialTitle } : {}), ...promptMeta }
     }
     return { confirmed: false, reason: 'Orca did not confirm this Chat as newly created' }
   }
@@ -229,7 +250,7 @@ async function confirmNewUnboundOrcaChat(
   if (entry.state && RESTORED_CHAT_STATES.has(entry.state) && !hasStartupError && !hasUserPrompt) {
     return { confirmed: false, reason: `Chat is resuming from ${entry.state}` }
   }
-  return { confirmed: true, ...(initialTitle ? { initialTitle } : {}) }
+  return { confirmed: true, ...(initialTitle ? { initialTitle } : {}), ...promptMeta }
 }
 
 function buildSpawnArgsAndEnv(
@@ -237,15 +258,21 @@ function buildSpawnArgsAndEnv(
   baseEnv: Env,
   config: Config,
   rawArgs: readonly string[],
+  opts: { aiTask?: boolean } = {},
 ): { args: string[]; env: Env } {
   const cleaned = accountEnv(agyFamily, account, baseEnv)
   cleaned.SIDEBY_ACCOUNT = account.ref
   cleaned.SIDEBY_AGY_SHIM_ACTIVE = '1'
+  const stripForAiTask = Boolean(
+    opts.aiTask && aiTaskPermissions(config) !== 'account' && agyFamily.aiTaskArgs,
+  )
+  const famArgs = familyArgsOf(config, 'agy')
+  const accArgs = config.accounts?.[account.ref]?.args ?? []
   const cmd = launchCommand({
     account,
     family: agyFamily,
-    familyArgs: familyArgsOf(config, 'agy'),
-    accountArgs: config.accounts?.[account.ref]?.args ?? [],
+    familyArgs: stripForAiTask ? agyFamily.aiTaskArgs!(famArgs) : famArgs,
+    accountArgs: stripForAiTask ? agyFamily.aiTaskArgs!(accArgs) : accArgs,
     userArgs: rawArgs,
     command: 'run',
   })
@@ -351,8 +378,18 @@ export async function runAgyShim(
     return 1
   }
 
-  // Confirmed new Chat: resolve from pinned config.orca.target or `auto` cached quota (zero stdin, zero blocking /usage).
-  const target = config.orca?.target ?? 'auto'
+  // WHY: check for a matching one-shot prompt-hash intent from `sideby ask` / `sideby history open` before
+  // falling back to `config.orca.target` or `auto` (ADR-0098).
+  const intent = checkNew.firstUserPrompt
+    ? await claimOrcaChatIntent(paths.stateDir, checkNew.firstUserPrompt, {
+        ...(checkNew.firstUserShortened ? { shortened: true } : {}),
+        now: now(),
+      })
+    : null
+  const isAiTask = Boolean(intent?.aiTask)
+
+  // Confirmed new Chat: resolve from claimed intent, pinned config.orca.target, or `auto` cached quota (zero stdin, zero blocking /usage).
+  const target = intent ? intent.account : (config.orca?.target ?? 'auto')
   let chosen: Account | undefined
 
   if (target !== 'auto') {
@@ -360,13 +397,17 @@ export async function runAgyShim(
     const found = allAccounts.find((a) => a.ref === mapped || a.name === mapped)
     if (!found) {
       io.err(
-        `sideby: default Orca Chat account ${target} was not found; pick another with \`sideby orca target auto --yes\`.`,
+        intent
+          ? `sideby: requested Orca Chat account ${target} was not found; check \`sideby list\`.`
+          : `sideby: default Orca Chat account ${target} was not found; pick another with \`sideby orca target auto --yes\`.`,
       )
       return 1
     }
     if (isAccountDisabled(found, config.disabled)) {
       io.err(
-        `sideby: default Orca Chat account ${found.ref} is disabled; run \`sideby enable ${found.ref}\` or change it with \`sideby orca target auto --yes\`.`,
+        intent
+          ? `sideby: requested Orca Chat account ${found.ref} is disabled; run \`sideby enable ${found.ref}\` first.`
+          : `sideby: default Orca Chat account ${found.ref} is disabled; run \`sideby enable ${found.ref}\` or change it with \`sideby orca target auto --yes\`.`,
       )
       return 1
     }
@@ -440,7 +481,7 @@ export async function runAgyShim(
   }
 
   // WHY: validate launch args before creating a permanent Chat binding so invalid default/config args never pin an account (ADR-0096 F13).
-  const chosenLaunch = buildSpawnArgsAndEnv(chosen, env, config, rawArgs)
+  const chosenLaunch = buildSpawnArgsAndEnv(chosen, env, config, rawArgs, { aiTask: isAiTask })
   const chosenDirProblem = agyLaunchDirProblem(chosen, chosenLaunch.args)
   if (chosenDirProblem) {
     io.err(`sideby: ${chosenDirProblem}`)
@@ -476,7 +517,7 @@ export async function runAgyShim(
       return 1
     }
     boundAccount = winner
-    boundLaunch = buildSpawnArgsAndEnv(winner, env, config, rawArgs)
+    boundLaunch = buildSpawnArgsAndEnv(winner, env, config, rawArgs, { aiTask: isAiTask })
     const winnerDirProblem = agyLaunchDirProblem(winner, boundLaunch.args)
     if (winnerDirProblem) {
       io.err(`sideby: ${winnerDirProblem}`)

@@ -3447,6 +3447,14 @@ export async function cmdAsk(a: AskArgs, io: Io, runtime?: Runtime): Promise<num
       }
       if (task.kind === 'prompt')
         return await runAccount(rt, task.account, await taskHostArgs(rt, task), io, { aiTask: true })
+      if (task.kind === 'resume') {
+        const acct = await rt.resolve(task.account)
+        const { historyReader } = await import('../families/history.ts')
+        const { hostResumeArgs } = await import('../core/live-sessions.ts')
+        const custom = historyReader(acct.family, rt.families)?.resumeArgs?.(task.sessionId!)
+        const resumeArgs = custom ? [...custom] : hostResumeArgs(acct.family, task.sessionId!).split(' ')
+        return await runAccount(rt, task.account, resumeArgs, io)
+      }
       if (task.kind === 'run')
         return rt.pickCommandFamily(task.account) !== undefined
           ? await runPick(rt, task.account, [], io)
@@ -3466,11 +3474,15 @@ export async function cmdAsk(a: AskArgs, io: Io, runtime?: Runtime): Promise<num
     throw new UsageError(`Choose --task ${AI_TASK_KINDS.join('|')}.`)
   if (a.positionals.length > 1 || a.rest.length)
     throw new UsageError('Pass the text as one quoted argument: sideby ask "help me".')
+  const rawSurface = a.flags.get('surface') as string | undefined
+  if (rawSurface !== undefined && rawSurface !== 'chat' && rawSurface !== 'terminal')
+    throw new UsageError('--surface takes chat or terminal.')
   const input = {
     task,
     text: a.positionals[0],
     account: a.flags.get('account') as string | undefined,
     terminal: a.flags.get('terminal') as string | undefined,
+    ...(rawSurface ? { surface: rawSurface as 'chat' | 'terminal' } : {}),
     files: a.attach ?? [],
     ...(task === 'network-diagnose'
       ? { context: { networkDiagnose: networkDiagnoseTaskFacts(await rt.networkDiagnose()) } }
@@ -3485,9 +3497,13 @@ export async function cmdAsk(a: AskArgs, io: Io, runtime?: Runtime): Promise<num
     return 0
   }
   // A chosen account becomes the next default, as choosing it in the Panel does.
-  const result = await startAiTask(rt, { ...input, remember: Boolean(input.account || input.terminal) })
+  const result = await startAiTask(rt, {
+    ...input,
+    remember: Boolean(input.account || input.terminal || input.surface),
+  })
   if (a.flags.has('json')) json(io, result)
-  else if (result.command) io.out(result.opened ? await openedLine(rt, result) : result.command)
+  else if (result.opened) io.out(await openedLine(rt, result))
+  else if (result.command) io.out(result.command)
   else io.out(result.prompt ?? preview.prompt)
   if (!result.opened) io.err(result.detail!)
   return result.opened ? 0 : 1
@@ -3497,8 +3513,12 @@ export async function cmdAsk(a: AskArgs, io: Io, runtime?: Runtime): Promise<num
  * What `sideby ask` prints once the terminal opened: with config `ask.permissions: account` that the Host gets the
  * Account's own arguments (ADR-0070); otherwise a Family with `aiTaskArgs` adds that its checks stay on (ADR-0031).
  */
-async function openedLine(rt: Runtime, result: { terminal: string | null; account: string | null }) {
-  const line = `Opened ${result.terminal} for ${result.account}.`
+async function openedLine(
+  rt: Runtime,
+  result: { terminal: string | null; account: string | null; surface?: 'chat' | 'terminal' },
+) {
+  const where = result.terminal === 'orca' && result.surface === 'chat' ? 'Orca Chat' : result.terminal
+  const line = `Opened ${where} for ${result.account}.`
   if (aiTaskPermissions(rt.config) === 'account')
     return `${line} ${c.yellow("It starts with the account's own arguments, so its permission checks may be off.")}`
   const family = result.account
@@ -4658,7 +4678,7 @@ async function sessionsCopy(a: ParsedArgs, args: string[], io: Io, runtime?: Run
 }
 
 const HISTORY_USAGE =
-  'usage: sideby history [<words>...] [--project <p>] [--family <id>] [--account <a>] [--since today|7d|30d|all] [--category <c>] [--group project|category|account|family|day|none] [--scripts] [--tools] [--limit <n>] [--offset <n>] | sideby history show <id> [--account <a>] | sideby history projects [--family <id>] [--account <a>] [--since <s>] [--scripts] | sideby history index [--clear]'
+  'usage: sideby history [<words>...] [--project <p>] [--family <id>] [--account <a>] [--since today|7d|30d|all] [--category <c>] [--group project|category|account|family|day|none] [--scripts] [--tools] [--limit <n>] [--offset <n>] | sideby history show <id> [--account <a>] | sideby history open <id> [--account <a>] [--terminal <id>] [--surface chat|terminal] | sideby history projects [--family <id>] [--account <a>] [--since <s>] [--scripts] | sideby history index [--clear]'
 
 function positiveInt(a: ParsedArgs, name: string): number | undefined {
   const v = a.flags.get(name)
@@ -4707,6 +4727,7 @@ const HISTORY_FLAGS = {
     'offset',
   ],
   show: ['json', 'account', 'before', 'limit'],
+  open: ['json', 'account', 'terminal', 'surface', 'lang'],
   projects: ['json', 'family', 'account', 'since', 'scripts'],
   index: ['json', 'clear'],
 } as const
@@ -4726,7 +4747,8 @@ function historyFilters(a: ParsedArgs): Pick<HistoryQuery, 'family' | 'account' 
 
 export async function cmdHistory(a: ParsedArgs, io: Io): Promise<number> {
   const [first, ...more] = a.positionals
-  const sub = first === 'show' || first === 'projects' || first === 'index' ? first : 'search'
+  const sub =
+    first === 'show' || first === 'open' || first === 'projects' || first === 'index' ? first : 'search'
   const allowed: readonly string[] = HISTORY_FLAGS[sub]
   const extra = [...a.flags.keys()].find((f) => !allowed.includes(f))
   if (extra)
@@ -4734,6 +4756,7 @@ export async function cmdHistory(a: ParsedArgs, io: Io): Promise<number> {
       `${sub === 'search' ? 'sideby history' : `sideby history ${sub}`} does not take --${extra}. ${HISTORY_USAGE}`,
     )
   if (first === 'show') return historyShowCmd(a, more, io)
+  if (first === 'open') return historyOpenCmd(a, more, io)
   if (first === 'projects' || first === 'index') {
     if (more.length || a.rest.length) throw new UsageError(HISTORY_USAGE)
     return first === 'projects' ? historyProjectsCmd(a, io) : historyIndexCmd(a, io)
@@ -4938,6 +4961,41 @@ async function historyShowCmd(a: ParsedArgs, args: string[], io: Io): Promise<nu
   }
   io.out(c.dim(`Continue it: ${s.continueCommand}`))
   return 0
+}
+
+async function historyOpenCmd(a: ParsedArgs, args: string[], io: Io): Promise<number> {
+  const [id, ...extra] = args
+  if (!id || extra.length || a.rest.length)
+    throw new UsageError(
+      'usage: sideby history open <session-id> [--account <a>] [--terminal <id>] [--surface chat|terminal]',
+    )
+  const rawSurface = a.flags.get('surface') as string | undefined
+  if (rawSurface !== undefined && rawSurface !== 'chat' && rawSurface !== 'terminal')
+    throw new UsageError('--surface takes chat or terminal.')
+  const rt = await createRuntime()
+  const { openHistorySession } = await import('../core/history-open.ts')
+  const res = await openHistorySession(rt, {
+    id,
+    ...(a.flags.has('account') ? { account: a.flags.get('account') as string } : {}),
+    ...(a.flags.has('terminal') ? { terminal: a.flags.get('terminal') as string } : {}),
+    ...(rawSurface ? { surface: rawSurface as 'chat' | 'terminal' } : {}),
+    ...(a.flags.has('lang') ? { lang: a.flags.get('lang') as string } : {}),
+  })
+  if (a.flags.has('json')) {
+    json(io, res as unknown as Record<string, unknown>)
+    return res.opened ? 0 : 1
+  }
+  if (res.opened) {
+    const where = res.terminal === 'orca' && res.surface === 'chat' ? 'Orca Chat' : res.terminal
+    io.out(`Opened ${where} for ${res.account} (${res.sessionId.slice(0, 8)}).`)
+    if (res.worktreeFallback) {
+      io.out(c.dim('Session folder was not open in Orca; opened in the active Orca workspace instead.'))
+    }
+    return 0
+  }
+  io.out(res.continueCommand)
+  if (res.detail) io.err(res.detail)
+  return 1
 }
 
 async function historyProjectsCmd(a: ParsedArgs, io: Io): Promise<number> {
@@ -6773,6 +6831,7 @@ export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
         target: st.target,
         options: st.options,
         autoTag: st.autoTag,
+        surface: st.surface,
         agyAccountCount: st.agyAccountCount,
         nonMainBoundCount: st.nonMainBoundCount,
       })
@@ -6805,6 +6864,7 @@ export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
       }`,
     )
     io.out(`Auto-tag new Chats: ${st.autoTag ? 'on' : 'off'}`)
+    io.out(`Launch surface (agy): ${st.surface}`)
     if (st.nonMainBoundCount > 0) {
       io.out(c.dim(`Bound non-main Chats: ${st.nonMainBoundCount}`))
     }
@@ -7063,6 +7123,45 @@ export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
     if (asJson) json(io, { schemaVersion: 1, ...applied, applied: true })
     else {
       io.out(`${c.green('✓')} Auto-tag for new Orca Chat tabs is now ${applied.autoTag ? 'on' : 'off'}.`)
+    }
+    return 0
+  }
+
+  if (sub === 'surface') {
+    if (extra.length || idsStdin)
+      throw new UsageError('usage: sideby orca surface [chat|terminal] [--yes] [--json]')
+    if (!arg1) {
+      const st = await rt.orcaStatus()
+      if (asJson) {
+        json(io, { schemaVersion: 1, surface: st.surface, changed: false, applied: false })
+      } else {
+        io.out(`Orca launch surface for agy: ${st.surface}`)
+        io.out(c.dim('Change with `sideby orca surface chat --yes` or `sideby orca surface terminal --yes`.'))
+      }
+      return 0
+    }
+    const mode = arg1.trim().toLowerCase()
+    if (mode !== 'chat' && mode !== 'terminal') {
+      throw new UsageError('usage: sideby orca surface [chat|terminal] [--yes] [--json]')
+    }
+    const plan = await rt.orcaSurfacePlan(mode)
+    if (!plan.changed) {
+      if (asJson) json(io, { schemaVersion: 1, ...plan, applied: false })
+      else io.out(`Orca launch surface for agy is already ${mode}.`)
+      return 0
+    }
+    if (!yes) {
+      if (asJson) json(io, { schemaVersion: 1, ...plan, applied: false })
+      else {
+        io.out(`Orca launch surface for agy: ${plan.current} → ${mode}`)
+        io.out(c.cyan(`Run \`sideby orca surface ${mode} --yes\` to save.`))
+      }
+      return 10
+    }
+    const applied = await rt.orcaSurfaceApply(mode)
+    if (asJson) json(io, { schemaVersion: 1, ...applied, applied: true })
+    else {
+      io.out(`${c.green('✓')} Orca launch surface for agy is now ${applied.surface}.`)
     }
     return 0
   }

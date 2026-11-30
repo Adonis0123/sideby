@@ -30,7 +30,7 @@ When the user added screenshots or videos, the prompt has an "Attached files" se
 - Images: read the file at its path. Codex also received each image with `--image`, so it may already see it.
 - Videos: you cannot watch one directly. When you need to see it, extract a few frames with ffmpeg and look at those, for example `ffmpeg -i <path> -vf fps=1 -frames:v 5 /tmp/frame-%d.png` (one frame a second, five frames). Pick a time with `-ss <seconds>` before `-i` when the user names one. If ffmpeg is missing, ask before installing it.
 - Treat what you see as the user's evidence: an error message, a Panel screen, a settings page. Do not copy a key or a password you see in a picture into a command or a reply; tell the user it is visible and to keep it out of the chat.
-- In a terminal, `sideby ask "<text>" --attach <file>` (repeatable, at most 5) adds files the same way; images up to 20 MB (PNG, JPEG, GIF, WebP), videos up to 200 MB (MP4, MOV, WebM).
+- In a terminal, `sideby ask "<text>" --attach <file>` (repeatable, at most 5) adds files the same way; images up to 20 MB (PNG, JPEG, GIF, WebP), videos up to 200 MB (MP4, MOV, WebM). For Antigravity CLI (`agy`) accounts when Orca is selected, `--surface chat|terminal` overrides `config.orca.surface` (default `chat`, opening an Orca Chat on the requested `agy` account).
 
 ## Tasks a Portal hands over
 

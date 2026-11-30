@@ -9,6 +9,7 @@
     "target",
     "options",
     "autoTag",
+    "surface",
     "agyAccountCount",
     "nonMainBoundCount"
   ],
@@ -264,6 +265,18 @@
     },
     "autoTag": {
       "type": "boolean"
+    },
+    "surface": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "chat"
+        },
+        {
+          "type": "string",
+          "const": "terminal"
+        }
+      ]
     },
     "agyAccountCount": {
       "type": "integer"

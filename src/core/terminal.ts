@@ -444,7 +444,7 @@ end tell`,
           'create',
           '--worktree',
           opts.orcaWorktree ?? 'active',
-          ...(opts.orcaWorktree ? ['--shell', 'wsl.exe'] : []),
+          ...(opts.wslDistro && opts.orcaWorktree ? ['--shell', 'wsl.exe'] : []),
           '--command',
           command,
           '--title',
@@ -559,8 +559,17 @@ export async function openTerminal(
     opts = { ...opts, orcaWorktree: worktree }
   }
   try {
-    const launch = launchArgs(id, { ...opts, ...installed })
-    const result = await exec(launch.file, launch.args)
+    let launch = launchArgs(id, { ...opts, ...installed })
+    let result = await exec(launch.file, launch.args)
+    // WHY: when invoked from a background daemon (cwd outside any Orca workspace), `--worktree active` fails with
+    // `selector_not_found`; retry once against the most recently active non-archived macOS worktree.
+    if (result.code !== 0 && id === 'orca' && platform === 'darwin' && !opts.orcaWorktree) {
+      const fallbackWt = await orcaMacWorktree(installed?.executable ?? 'orca', exec)
+      if (fallbackWt) {
+        launch = launchArgs(id, { ...opts, ...installed, orcaWorktree: fallbackWt })
+        result = await exec(launch.file, launch.args)
+      }
+    }
     if (result.code === 0) {
       // `orca terminal create --focus` only switches tabs inside Orca; bring its window to the front too.
       const bundleId = id === 'orca' ? TERMINALS.find((t) => t.id === 'orca')?.bundleId : null
@@ -605,6 +614,29 @@ export async function wslDistro(env: Env, exec: DesktopDeps['exec']): Promise<st
  * Orca's Windows CLI resolves `--worktree active` from its current folder only, so from WSL sideby picks the worktree
  * of this distribution (`\\wsl.localhost\<distribution>\…`) that Orca used last. Undefined when there is none.
  */
+async function orcaMacWorktree(orca: string, exec: DesktopDeps['exec']): Promise<string | undefined> {
+  try {
+    const r = await exec(orca, ['worktree', 'list', '--json'])
+    if (r.code !== 0) return undefined
+    const list = (JSON.parse(r.stdout)?.result?.worktrees ?? []) as {
+      id?: unknown
+      path?: unknown
+      lastActivityAt?: unknown
+      isArchived?: unknown
+    }[]
+    let best: { id: string; at: number } | undefined
+    for (const w of list) {
+      if (w.isArchived === true || typeof w.id !== 'string' || typeof w.path !== 'string') continue
+      if (!w.path.startsWith('/')) continue
+      const at = typeof w.lastActivityAt === 'number' ? w.lastActivityAt : 0
+      if (!best || at > best.at) best = { id: w.id, at }
+    }
+    return best && `id:${best.id}`
+  } catch {
+    return undefined
+  }
+}
+
 async function orcaWslWorktree(
   orca: string,
   distro: string | undefined,

@@ -550,10 +550,16 @@ export const ConfigSchema = Type.Object(
                 'Automatically prefix new Orca Antigravity Chat tab titles with `[agy00x]` on first start (ADR-0096). Defaults to `false`.',
             }),
           ),
+          surface: Type.Optional(
+            Type.Union([Type.Literal('chat'), Type.Literal('terminal')], {
+              description:
+                'How Orca opens Antigravity CLI AI Tasks and historical session continuations (`chat` or `terminal`, ADR-0098). Defaults to `chat`.',
+            }),
+          ),
         },
         {
           additionalProperties: false,
-          description: 'Orca Antigravity Chat routing (ADR-0096).',
+          description: 'Orca Antigravity Chat routing (ADR-0096, ADR-0098).',
         },
       ),
     ),
@@ -1364,8 +1370,14 @@ export function editConfigProgress(
 }
 
 export type OrcaConfig = NonNullable<Config['orca']>
+export type OrcaSurface = 'chat' | 'terminal'
 
-/** WHY: writes `config.orca` and drops default values (`target: 'auto'`, `autoTag: false`) so config stays minimal (ADR-0096). */
+/** Effective Orca launch surface for `agy` AI Tasks and history opens (`chat` by default, ADR-0098). */
+export function orcaSurfaceOf(config: Pick<Config, 'orca'> | undefined): OrcaSurface {
+  return config?.orca?.surface === 'terminal' ? 'terminal' : 'chat'
+}
+
+/** WHY: writes `config.orca` and drops defaults (`target: 'auto'`, `autoTag: false`, `surface: 'chat'`) so config stays minimal (ADR-0096, ADR-0098). */
 export function editConfigOrca(
   file: string,
   edit: (current: OrcaConfig) => OrcaConfig | undefined,
@@ -1384,6 +1396,7 @@ export function editConfigOrca(
       }
       if (next.target === 'auto') delete cleaned.target
       if (!next.autoTag) delete cleaned.autoTag
+      if (!next.surface || next.surface === 'chat') delete cleaned.surface
       return Object.keys(cleaned).length ? cleaned : undefined
     },
     opts,

@@ -17,12 +17,14 @@ import {
   stagedAttachments,
   takeStaged,
 } from './attachments.ts'
-import { editConfigAsk, editConfigTerminal } from './config.ts'
+import { editConfigAsk, editConfigTerminal, type OrcaSurface, orcaSurfaceOf } from './config.ts'
 import { depsFor } from './desktop-app.ts'
 import { disabledLaunchError, isAccountDisabled } from './disabled.ts'
 import { UserError } from './errors.ts'
 import { writeFileAtomic } from './fs-safe.ts'
 import { type HandoffCandidate, type PickRecord, planHandoff } from './handoff.ts'
+import { SAFE_ID } from './history.ts'
+import { launchAgyInOrcaChat } from './orca-chat-launch.ts'
 import { type Paths, resolvePaths } from './paths.ts'
 import { type ProbeDeps, runProbe, spawnProbe } from './probe.ts'
 import { takeoverLimits } from './quota-levels.ts'
@@ -104,10 +106,11 @@ export async function pickTaskAccount(
 }
 
 export interface TaskFile {
-  /** `run` starts the Host as `sideby run` does, from the Menu Bar Item (spec §3.31). */
-  kind: 'prompt' | 'login' | 'run'
+  /** `run` starts the Host as `sideby run` does (spec §3.31); `resume` opens a historical session in a terminal (ADR-0098). */
+  kind: 'prompt' | 'login' | 'run' | 'resume'
   account: string
   prompt?: string
+  sessionId?: string
   cwd: string
   /** The Panel's paths when it wrote the task; `ask --run` starts the Host with the same HOME, config and state. */
   home?: string
@@ -294,11 +297,12 @@ export async function readTask(
       const task = JSON.parse(await handle.readFile('utf8'))
       if (
         !task ||
-        !['prompt', 'login', 'run'].includes(task.kind) ||
+        !['prompt', 'login', 'run', 'resume'].includes(task.kind) ||
         typeof task.account !== 'string' ||
         typeof task.cwd !== 'string' ||
         !isAbsolute(task.cwd) ||
         (task.kind === 'prompt' && typeof task.prompt !== 'string') ||
+        (task.kind === 'resume' && (typeof task.sessionId !== 'string' || !SAFE_ID.test(task.sessionId))) ||
         (task.attachments !== undefined && !validAttachments(task.attachments)) ||
         (task.cwdInHome !== undefined && task.cwdInHome !== true) ||
         // Paths are all there or all absent (a task written before they were recorded), and the state folder is the
@@ -338,6 +342,7 @@ export async function terminals(rt: Runtime) {
     installed,
     preferred: rt.config.terminal?.preferred ?? null,
     guess: guessTerminal({ preferred: rt.config.terminal?.preferred, env: rt.env, installed }),
+    orcaSurface: orcaSurfaceOf(rt.config),
     terminals: TERMINALS.map((t) => ({ ...t, installed: installed.some((i) => i.id === t.id) })),
   }
 }
@@ -373,6 +378,8 @@ export interface AiTaskInput {
   account?: string
   family?: string
   terminal?: string
+  /** Orca launch surface for `agy` AI Tasks (`chat` or `terminal`, ADR-0098). */
+  surface?: OrcaSurface
   /** With an explicit `account`: save it as `ask.account`, the next default. */
   remember?: boolean
   /** Panel uploads (`/api/ask/attach` ids) to attach. */
@@ -487,6 +494,8 @@ export type AiTaskReason =
   | 'automation-denied'
   | 'npx-cache'
   | 'unsafe-path'
+  | 'orca-managed-conflict'
+  | 'orca-shim-inactive'
   | 'failed'
   | 'unsupported-platform'
 
@@ -499,12 +508,13 @@ export const PICK_DETAIL: Record<'no-accounts' | 'none-signed-in' | 'all-full', 
     'Every account has used its quota: wait for a reset (`sideby quota`), or paste the prompt into any AI.',
 }
 
-async function openTask(
+async function openTerminalTask(
   rt: Runtime,
   task: TaskFile,
   terminal?: string,
   launcher: AskLauncher = askLauncher(),
   taskId: string = newTaskId(),
+  surface?: OrcaSurface,
 ) {
   const choices = await terminals(rt)
   const id = terminal ?? choices.guess.id
@@ -549,6 +559,7 @@ async function openTask(
     task: taskId,
     account: task.account,
     terminal: id,
+    ...(surface ? { surface } : {}),
     opened: result.ok,
     command,
     ...(!result.ok
@@ -561,6 +572,84 @@ async function openTask(
         }
       : {}),
   }
+}
+
+async function openTask(
+  rt: Runtime,
+  task: TaskFile,
+  terminal?: string,
+  launcher: AskLauncher = askLauncher(),
+  taskId: string = newTaskId(),
+  opts: { accountObj?: Account; surface?: OrcaSurface; explicitTerminal?: boolean } = {},
+) {
+  const choices = await terminals(rt)
+  let id = terminal ?? choices.guess.id
+  if (opts.surface === 'chat' && id !== 'orca') {
+    if (opts.explicitTerminal) {
+      throw new UserError('Orca Chat mode requires --terminal orca.', { code: 'unsupported-surface' })
+    }
+    id = 'orca'
+  }
+  if (!TERMINALS.some((t) => t.id === id))
+    throw new UserError(
+      `Unknown terminal; choose one of ${TERMINALS.map((t) => t.id).join(', ')}, or run \`sideby terminal\` to see which are installed.`,
+    )
+  const effectiveSurface: OrcaSurface | undefined =
+    task.kind === 'prompt' && id === 'orca' && opts.accountObj?.family === 'agy'
+      ? (opts.surface ?? orcaSurfaceOf(rt.config))
+      : undefined
+  if (opts.surface === 'chat' && opts.accountObj && opts.accountObj.family !== 'agy') {
+    throw new UserError(
+      'Orca Chat mode is only available for Antigravity CLI (agy) accounts; omit --surface chat or choose an agy account.',
+      { code: 'unsupported-surface' },
+    )
+  }
+  if (effectiveSurface === 'chat' && opts.accountObj) {
+    if (task.cwdInHome) {
+      const now = await realCwdInHome(task.cwd, rt.paths.home)
+      if ('why' in now) throw movedCwdError(now.why)
+      if (now.real !== task.cwd) throw movedCwdError('points somewhere else')
+    }
+    const problem = launcherProblem(launcher, rt.paths.stateDir)
+    const command = askRunCommand(
+      taskId,
+      rt.paths.stateDir,
+      problem?.reason === 'unsafe-path' ? null : launcher,
+    )
+    const chatRes = await launchAgyInOrcaChat(rt, {
+      account: opts.accountObj,
+      prompt: task.prompt ?? '',
+      cwd: task.cwd,
+      preferCwd: Boolean(task.cwdInHome),
+      aiTask: true,
+      installed: choices.installed,
+    })
+    if (chatRes.ok) {
+      return {
+        schemaVersion: 1 as const,
+        task: null as string | null,
+        account: task.account,
+        terminal: id,
+        surface: 'chat' as OrcaSurface,
+        opened: true,
+        command: null as string | null,
+        ...(chatRes.orcaSessionId ? { orcaSessionId: chatRes.orcaSessionId } : {}),
+      }
+    }
+    await writeTask(task, rt.paths, taskId)
+    return {
+      schemaVersion: 1 as const,
+      task: taskId as string | null,
+      account: task.account,
+      terminal: id,
+      surface: 'chat' as OrcaSurface,
+      opened: false,
+      command: command as string | null,
+      reason: chatRes.reason as AiTaskReason,
+      detail: chatRes.detail,
+    }
+  }
+  return openTerminalTask(rt, task, id, launcher, taskId, effectiveSurface)
 }
 export async function startAiTask(rt: Runtime, input: AiTaskInput) {
   // Checks the task before any attachment is moved or copied.
@@ -577,7 +666,7 @@ export async function startAiTask(rt: Runtime, input: AiTaskInput) {
  */
 export async function openPromptTask(
   rt: Runtime,
-  input: Pick<AiTaskInput, 'account' | 'family' | 'terminal' | 'remember'>,
+  input: Pick<AiTaskInput, 'account' | 'family' | 'terminal' | 'surface' | 'remember'>,
   written: {
     taskId: string
     prompt: string
@@ -619,6 +708,13 @@ export async function openPromptTask(
     // A terminal the person picked is kept as their preferred one, as `sideby terminal --set` would.
     if (input.remember && input.terminal && rt.config.terminal?.preferred !== input.terminal)
       await setPreferredTerminal(rt, input.terminal)
+    if (
+      input.remember &&
+      input.surface &&
+      pick.account.family === 'agy' &&
+      orcaSurfaceOf(rt.config) !== input.surface
+    )
+      await rt.orcaSurfaceApply(input.surface)
   } catch (err) {
     // Nothing starts, so the pick's record is taken back (ADR-0083).
     if (rec) await rt.cancelPick(rec)
@@ -633,7 +729,11 @@ export async function openPromptTask(
   }
   if (attachments.length) task.attachments = attachments.map(({ path, kind }) => ({ path, kind }))
   // A terminal that did not open starts nothing: the pick's record is taken back (ADR-0083).
-  const opened = await openTask(rt, task, input.terminal, undefined, taskId).catch(async (err) => {
+  const opened = await openTask(rt, task, input.terminal, undefined, taskId, {
+    accountObj: pick.account,
+    ...(input.surface ? { surface: input.surface } : {}),
+    explicitTerminal: Boolean(input.terminal),
+  }).catch(async (err) => {
     if (rec) await rt.cancelPick(rec)
     throw err
   })
@@ -642,13 +742,26 @@ export async function openPromptTask(
 }
 export async function openLoginInTerminal(rt: Runtime, ref: string) {
   const account = await rt.resolve(ref)
-  return openTask(rt, { kind: 'login', account: account.ref, cwd: await taskWorkDir(rt.paths) })
+  return openTerminalTask(rt, { kind: 'login', account: account.ref, cwd: await taskWorkDir(rt.paths) })
 }
 
 /** Starts an Account in the Preferred Terminal as `sideby run` would, in the HOME folder (spec §3.31). */
 export async function openRunInTerminal(rt: Runtime, ref: string) {
   const account = await rt.resolve(ref)
-  return openTask(rt, { kind: 'run', account: account.ref, cwd: rt.paths.home })
+  return openTerminalTask(rt, { kind: 'run', account: account.ref, cwd: rt.paths.home })
+}
+
+/** Opens a historical session in a terminal via `sideby ask --run` (`kind: 'resume'`, ADR-0098). */
+export async function openResumeInTerminal(
+  rt: Runtime,
+  opts: { account: string; sessionId: string; cwd: string; terminal?: string },
+) {
+  const account = await rt.resolve(opts.account)
+  return openTerminalTask(
+    rt,
+    { kind: 'resume', account: account.ref, sessionId: opts.sessionId, cwd: opts.cwd },
+    opts.terminal,
+  )
 }
 
 /** The probe arguments for `model`, or the plain probe; refuses a model the Family cannot choose or a malformed name. */
