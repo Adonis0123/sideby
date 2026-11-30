@@ -59,6 +59,7 @@ export const grokFamily: FamilyDef = {
   },
   settingsFile: 'config.toml',
   sharedItems: [
+    { path: 'AGENTS.md', mode: 'link' },
     { path: 'skills', mode: 'link' },
     { path: 'installed-plugins', mode: 'link' },
     { path: 'hooks', mode: 'copy', hostMessage: HOOKS_DIR_MESSAGE },
