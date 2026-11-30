@@ -2,8 +2,8 @@
 // `agy acp` Chats. Never reads stdin or runs blocking `/usage` probes; enforces fail-closed account isolation.
 import { spawn } from 'node:child_process'
 import type { Io } from '../cli/commands.ts'
-import { discoverAccounts } from '../core/accounts.ts'
-import { aliasRefs, type Config, familyArgsOf, loadConfig } from '../core/config.ts'
+import { aliasesByAccount, discoverAccounts } from '../core/accounts.ts'
+import { aliasArgs, aliasRefs, type Config, familyArgsOf, loadConfig } from '../core/config.ts'
 import { isAccountDisabled } from '../core/disabled.ts'
 import { planHandoff } from '../core/handoff.ts'
 import { accountEnv, launchCommand } from '../core/launch.ts'
@@ -19,9 +19,11 @@ import {
 import { bindOrcaChatIfAbsent, lookupOrcaChatBinding, readOrcaStoreMeta } from '../core/orca-chat-bindings.ts'
 import {
   findRealAgyBin,
+  formatTaggedChatTitle,
   inspectOrcaAntigravity,
   type OrcaAntigravityState,
   type OrcaCommandRunner,
+  tagOrcaChat,
 } from '../core/orca-shim.ts'
 import { resolvePaths } from '../core/paths.ts'
 import { withPickRecords } from '../core/pick-records.ts'
@@ -116,6 +118,31 @@ async function runOrcaInspectCmd(
   }
 }
 
+const MAX_AUTO_TAG_TITLE_CHARS = 60
+
+function deriveInitialChatTitle(
+  showTitle: string | undefined,
+  entries: readonly { kind?: string; role?: string; text?: string }[],
+): string | undefined {
+  if (showTitle) return showTitle
+  for (const e of entries) {
+    if (e.kind !== 'message' || e.role !== 'user' || typeof e.text !== 'string') continue
+    const clean = e.text.replace(/\s+/g, ' ').trim()
+    if (!clean) continue
+    return clean.length > MAX_AUTO_TAG_TITLE_CHARS
+      ? `${clean.slice(0, MAX_AUTO_TAG_TITLE_CHARS).trimEnd()}…`
+      : clean
+  }
+  return undefined
+}
+
+function resolveShimAccountLabel(account: Account, allAccounts: readonly Account[], config: Config): string {
+  const byAccount = aliasesByAccount(aliasRefs(config.aliases), allAccounts)
+  const names = byAccount.get(account.ref) ?? []
+  const plain = names.filter((n) => aliasArgs(config.aliases?.[n]).length === 0)
+  return plain[0] ?? names[0] ?? account.ref
+}
+
 /**
  * WHY: an unbound ID at `agy acp` time might be a restored historical Chat omitted from setup's snapshot.
  * Confirm positive evidence from Orca (`agent show`/`list`/`read` + `meta.setupAt`) before auto-picking (ADR-0096 F02).
@@ -128,7 +155,7 @@ async function confirmNewUnboundOrcaChat(
   rawArgs: readonly string[],
   env: Env,
   orcaDeps: AgyShimDeps['inspectOrca'],
-): Promise<{ confirmed: true } | { confirmed: false; reason: string }> {
+): Promise<{ confirmed: true; initialTitle?: string } | { confirmed: false; reason: string }> {
   if (agyFamily.resumedSession?.(rawArgs)) {
     return { confirmed: false, reason: 'resume flag present in launch arguments' }
   }
@@ -188,9 +215,10 @@ async function confirmNewUnboundOrcaChat(
     return { confirmed: false, reason: 'Chat already has prior conversation turns' }
   }
   const hasUserPrompt = readParsed.entries.some((e) => e.kind === 'message' && e.role === 'user')
+  const initialTitle = deriveInitialChatTitle(entry?.title, readParsed.entries)
   if (!entry) {
     if (readParsed.kind === 'chat' && readParsed.agent === 'antigravity' && hasUserPrompt) {
-      return { confirmed: true }
+      return { confirmed: true, ...(initialTitle ? { initialTitle } : {}) }
     }
     return { confirmed: false, reason: 'Orca did not confirm this Chat as newly created' }
   }
@@ -201,7 +229,7 @@ async function confirmNewUnboundOrcaChat(
   if (entry.state && RESTORED_CHAT_STATES.has(entry.state) && !hasStartupError && !hasUserPrompt) {
     return { confirmed: false, reason: `Chat is resuming from ${entry.state}` }
   }
-  return { confirmed: true }
+  return { confirmed: true, ...(initialTitle ? { initialTitle } : {}) }
 }
 
 function buildSpawnArgsAndEnv(
@@ -426,6 +454,7 @@ export async function runAgyShim(
     io.err(`sideby: failed to save Orca Chat binding (${bindRes.reason}).`)
     return 1
   }
+  let boundAccount = chosen
   let boundLaunch = chosenLaunch
   if (!bindRes.created && bindRes.binding.account !== chosen.ref) {
     const winner = allAccounts.find((a) => a.ref === bindRes.binding.account)
@@ -446,6 +475,7 @@ export async function runAgyShim(
       )
       return 1
     }
+    boundAccount = winner
     boundLaunch = buildSpawnArgsAndEnv(winner, env, config, rawArgs)
     const winnerDirProblem = agyLaunchDirProblem(winner, boundLaunch.args)
     if (winnerDirProblem) {
@@ -453,5 +483,15 @@ export async function runAgyShim(
       return 1
     }
   }
-  return spawner(realAgy, boundLaunch.args, boundLaunch.env)
+  // WHY: best-effort opt-in auto-tag runs concurrently with `agy acp` only when a brand-new Chat creates its binding (ADR-0096).
+  let autoTagTask: Promise<unknown> = Promise.resolve()
+  if (config.orca?.autoTag && bindRes.created && checkNew.initialTitle) {
+    const accountLabel = resolveShimAccountLabel(boundAccount, allAccounts, config)
+    const formatted = formatTaggedChatTitle(checkNew.initialTitle, accountLabel)
+    if (formatted.ok && formatted.changed) {
+      autoTagTask = tagOrcaChat(env, sessionId, formatted.title, deps.inspectOrca).catch(() => {})
+    }
+  }
+  const [exitCode] = await Promise.all([spawner(realAgy, boundLaunch.args, boundLaunch.env), autoTagTask])
+  return exitCode
 }

@@ -448,6 +448,7 @@ test('does not guess current Chat when a workspace has both an active and an idl
 
   // WHY: verify ADR-0096 Antigravity Chat enrichment, status bar chat-target show/hide, target switch, and tagging without leaking orcaSessionId.
   const targetWrites = []
+  const autoTagWrites = []
   const tagCalls = []
   const queriedBatches = []
   let currentTarget = {
@@ -456,6 +457,7 @@ test('does not guess current Chat when a workspace has both an active and an idl
     resolvedAccount: 'agy:002',
     resolvedLabel: 'agy002',
   }
+  let autoTag = false
   let taggedTitle = 'Sleep chat'
   let agyAccountCount = 2
   main.setWorkerDepsForTest({
@@ -503,6 +505,7 @@ test('does not guess current Chat when a workspace has both an active and an idl
           { value: 'agy:main', label: 'agy:main', ref: 'agy:main', quotaSummary: '70% left' },
           { value: 'agy:002', label: 'agy002', ref: 'agy:002', quotaSummary: '95% left' },
         ],
+        autoTag,
         shimActive: true,
         orcaManagedConflict: false,
         chatAgySignedOut: false,
@@ -519,6 +522,11 @@ test('does not guess current Chat when a workspace has both an active and an idl
         resolvedLabel: 'agy002',
       }
       return { ok: true, data: { target: val, label: 'agy002' } }
+    },
+    setOrcaAutoTag: async (enabled) => {
+      autoTagWrites.push(enabled)
+      autoTag = enabled
+      return { ok: true, data: { autoTag: enabled } }
     },
     tagOrcaChat: async (oid) => {
       tagCalls.push(oid)
@@ -553,6 +561,13 @@ test('does not guess current Chat when a workspace has both an active and an idl
     .filter((u) => u.id === 'chat-target')
     .at(-1)
   assert.equal(updatedTargetBar.text, 'New Chat: agy002')
+
+  const autoTagRes = await activeWorker.request('orca.setAutoTag', { enabled: true })
+  assert.equal(autoTagRes.ok, true)
+  assert.equal(autoTagRes.autoTag, true)
+  assert.deepEqual(autoTagWrites, [true])
+  const afterAutoTag = await activeWorker.request('sessions.list')
+  assert.equal(afterAutoTag.orcaChat.autoTag, true)
 
   const tagRes = await activeWorker.request('orca.tagChat', { tagKey: sleepingBound.tagKey })
   assert.equal(tagRes.ok, true)

@@ -4480,6 +4480,29 @@ const MAIN = String.raw`
     oc.busy = false
     renderOrcaCard()
   }
+  async function saveOrcaAutoTag(enabled, undo) {
+    if (oc.busy) return
+    oc.busy = true
+    renderOrcaCard()
+    try {
+      const r = await api('/api/orca/auto-tag', { enabled: Boolean(enabled) })
+      await loadOrcaStatus()
+      if (r.changed && !undo) {
+        toast(t(r.autoTag ? 'orca.autoTagOn' : 'orca.autoTagOff'), {
+          kind: 'ok',
+          key: 'orca-auto-tag',
+          duration: 10000,
+          action: { label: t('toast.undo'), run: () => saveOrcaAutoTag(r.previous, true) },
+        })
+      } else if (undo) {
+        toast(t('hp.undone'), { kind: 'ok', key: 'orca-auto-tag' })
+      }
+    } catch (e) {
+      toast(t('orca.autoTagFailed', { msg: e.message }), { kind: 'fail', key: 'orca-auto-tag' })
+    }
+    oc.busy = false
+    renderOrcaCard()
+  }
   async function openOrcaDialog(mode) {
     oc.dlgMode = mode
     oc.dlgBusy = false
@@ -4584,6 +4607,17 @@ const MAIN = String.raw`
           h('span', { class: 'small muted' }, t('orca.targetLabel') + t('punct.colon')),
           sel),
         h('span', { class: 'small muted' }, hint)))
+      const autoTagOn = Boolean(d.autoTag)
+      const autoTagCtrl = BOOT.readOnly
+        ? h('span', { class: 'chip chip-sm' }, t(autoTagOn ? 'ah.on' : 'ah.off'))
+        : h('div', { class: 'seg', role: 'group', 'aria-label': t('orca.autoTagLabel') },
+          [[true, t('ah.on')], [false, t('ah.off')]].map(([v, text]) =>
+            h('button', { class: 'seg-btn', type: 'button', 'data-key': 'orca-autotag-' + v, disabled: oc.busy, 'aria-pressed': String(autoTagOn === v), onclick: () => { if (autoTagOn !== v) saveOrcaAutoTag(v, false) } }, text)))
+      kids.push(h('div', { class: 'orca-row' },
+        h('div', { class: 'orca-select-wrap' },
+          h('span', { class: 'small muted' }, t('orca.autoTagLabel') + t('punct.colon')),
+          autoTagCtrl),
+        h('span', { class: 'small muted' }, t('orca.autoTagHint'))))
     } else if (d.agyAccountCount === 1) {
       kids.push(h('p', { class: 'small muted' }, t('orca.hint.single')))
     }

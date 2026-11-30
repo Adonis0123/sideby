@@ -886,6 +886,16 @@ export interface Runtime {
     resolvedRef?: string
     label?: string
   }>
+  orcaAutoTagPlan(enabled: boolean): Promise<{
+    current: boolean
+    autoTag: boolean
+    changed: boolean
+  }>
+  orcaAutoTagApply(enabled: boolean): Promise<{
+    previous: boolean
+    autoTag: boolean
+    changed: boolean
+  }>
   orcaTagPlan(chatRef: string): Promise<{
     sessionId: string
     accountRef: string
@@ -913,6 +923,7 @@ export interface Runtime {
     }>
     target: OrcaTargetSummary
     options: OrcaTargetOption[]
+    autoTag: boolean
     shimActive: boolean
     orcaManagedConflict: boolean | null
     chatAgySignedOut: boolean | null
@@ -942,6 +953,7 @@ export interface OrcaStatusReport {
   orca: OrcaAntigravityState
   target: OrcaTargetSummary
   options: OrcaTargetOption[]
+  autoTag: boolean
   agyAccountCount: number
   nonMainBoundCount: number
 }
@@ -3679,6 +3691,7 @@ export async function createRuntime(
         orca,
         target: tv.target,
         options: tv.options,
+        autoTag: Boolean(config.orca?.autoTag),
         agyAccountCount: tv.agyAccounts.length,
         nonMainBoundCount,
       }
@@ -3792,6 +3805,18 @@ export async function createRuntime(
         ...(plan.resolvedRef ? { resolvedRef: plan.resolvedRef } : {}),
         ...(plan.label ? { label: plan.label } : {}),
       }
+    },
+    async orcaAutoTagPlan(enabled) {
+      const fresh = await loadConfig(paths.configFile).catch(() => null)
+      if (fresh) config.orca = fresh.orca
+      const current = Boolean(config.orca?.autoTag)
+      return { current, autoTag: enabled, changed: current !== enabled }
+    },
+    async orcaAutoTagApply(enabled) {
+      const plan = await rt.orcaAutoTagPlan(enabled)
+      const r = await editConfigOrca(paths.configFile, (cur) => ({ ...cur, autoTag: enabled }))
+      config.orca = r.after
+      return { previous: plan.current, autoTag: enabled, changed: r.changed }
     },
     async orcaTagPlan(chatRef) {
       const needle = chatRef.trim()
@@ -3974,6 +3999,7 @@ export async function createRuntime(
         bindings,
         target: tv.target,
         options: tv.options,
+        autoTag: Boolean(config.orca?.autoTag),
         shimActive: shim.active,
         orcaManagedConflict: orca.orcaManagedConflict,
         chatAgySignedOut: orca.chatAgySignedOut,

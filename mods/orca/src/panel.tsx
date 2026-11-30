@@ -71,6 +71,7 @@ interface OrcaChatSummary {
   supported: boolean
   target?: OrcaTargetSummary
   options?: OrcaTargetOption[]
+  autoTag?: boolean
   shimActive?: boolean
   orcaManagedConflict?: boolean | null
   chatAgySignedOut?: boolean | null
@@ -107,6 +108,10 @@ declare module 'orca' {
     'sessions.refresh': { output: SessionsSnapshot }
     'sessions.copy': { input: { sessionId: string; as: 'reference' | 'id' }; output: CopyResult }
     'orca.setTarget': { input: { value: string }; output: { ok: boolean; target?: string; error?: string } }
+    'orca.setAutoTag': {
+      input: { enabled: boolean }
+      output: { ok: boolean; autoTag?: boolean; error?: string }
+    }
     'orca.tagChat': {
       input: { tagKey: string }
       output: { ok: boolean; accountLabel?: string; title?: string; error?: string }
@@ -129,6 +134,7 @@ const activeTabAtom = atom<FilterTab | null>(null)
 const copiedKeyAtom = atom<string | null>(null)
 const copyNoticeAtom = atom<ActionNotice | null>(null)
 const targetSavingAtom = atom(false)
+const autoTagSavingAtom = atom(false)
 const taggingKeyAtom = atom<string | null>(null)
 
 function statusMeta(status: SessionStatus): { text: string; tone?: 'warning' | 'accent'; muted?: boolean } {
@@ -264,6 +270,31 @@ async function changeOrcaTarget(value: string): Promise<void> {
   }
 }
 
+async function toggleOrcaAutoTag(enabled: boolean): Promise<void> {
+  if (read(autoTagSavingAtom)) return
+  set(autoTagSavingAtom, true)
+  try {
+    const res = await plugin.request('orca.setAutoTag', { enabled })
+    if (!res.ok) {
+      set(copyNoticeAtom, {
+        tone: 'danger',
+        title: 'Could not update auto-tag setting',
+        detail: res.error ?? 'Check your sideby setup and try again.',
+      })
+      return
+    }
+    set(copyNoticeAtom, null)
+  } catch (err) {
+    set(copyNoticeAtom, {
+      tone: 'danger',
+      title: 'Could not update auto-tag setting',
+      detail: err instanceof Error ? err.message : 'Unexpected worker error.',
+    })
+  } finally {
+    set(autoTagSavingAtom, false)
+  }
+}
+
 async function tagChatTitle(tagKey: string): Promise<void> {
   if (read(taggingKeyAtom)) return
   set(taggingKeyAtom, tagKey)
@@ -296,6 +327,7 @@ export function setup(ctx: PanelContext): void {
   set(copiedKeyAtom, null)
   set(copyNoticeAtom, null)
   set(targetSavingAtom, false)
+  set(autoTagSavingAtom, false)
   set(taggingKeyAtom, null)
   ctx.subscriptions.push(plugin.on('sessions.updated', (snapshot) => applySnapshot(snapshot)))
   void loadSessions('sessions.list')
@@ -308,7 +340,7 @@ function accountBadgeTone(state?: BindingState): 'accent' | 'neutral' | 'warning
   return 'neutral'
 }
 
-function renderOrcaPicker(orcaChat: OrcaChatSummary | null, targetSaving: boolean) {
+function renderOrcaPicker(orcaChat: OrcaChatSummary | null, targetSaving: boolean, autoTagSaving: boolean) {
   if (!orcaChat?.supported || orcaChat.agyAccountCount <= 1) return null
   const opts = (orcaChat.options ?? []).map((o) => ({
     value: o.value,
@@ -356,6 +388,21 @@ function renderOrcaPicker(orcaChat: OrcaChatSummary | null, targetSaving: boolea
       <Text muted size="xs">
         {hint}
       </Text>
+
+      <Row justify="between" align="center" gap="xs">
+        <Text muted size="xs">
+          Auto-tag new tabs with [agy00x]
+        </Text>
+        <Button
+          size="xs"
+          variant={orcaChat.autoTag ? 'solid' : 'outline'}
+          icon="edit"
+          disabled={autoTagSaving}
+          onPress={() => void toggleOrcaAutoTag(!orcaChat.autoTag)}
+        >
+          {autoTagSaving ? 'Saving…' : orcaChat.autoTag ? 'On' : 'Off'}
+        </Button>
+      </Row>
 
       {orcaChat.orcaManagedConflict ? (
         <Callout tone="warning" icon="warning" title="Orca account switching is active">
@@ -504,6 +551,7 @@ export default function SidebySessionsPanel() {
   const copiedKey = read(copiedKeyAtom)
   const copyNotice = read(copyNoticeAtom)
   const targetSaving = read(targetSavingAtom)
+  const autoTagSaving = read(autoTagSavingAtom)
   const taggingKey = read(taggingKeyAtom)
 
   const workspaceSessions = sessions.filter((s) => s.inWorkspace)
@@ -554,7 +602,7 @@ export default function SidebySessionsPanel() {
         />
       </Row>
 
-      {renderOrcaPicker(orcaChat, targetSaving)}
+      {renderOrcaPicker(orcaChat, targetSaving, autoTagSaving)}
 
       {copyNotice ? (
         <Callout tone={copyNotice.tone} icon="warning" title={copyNotice.title}>

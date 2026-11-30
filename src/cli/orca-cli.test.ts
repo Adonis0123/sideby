@@ -232,7 +232,10 @@ describe('sideby orca CLI, agy-shim, and Doctor (ADR-0096)', () => {
 
       // WHY: Orca 1.4.282 sets `title` to the first user message and records `{ kind: 'message', role: 'user' }` before spawning `agy acp`,
       // and may return `places: []` on a new Chat or retry after startup error; both must confirm and route (ADR-0096).
-      for (const [chatId, showPlaces, readResult] of [
+      // With `config.orca.autoTag` on, brand-new Chats also trigger best-effort `orca chat rename` concurrently without blocking launch.
+      assert.equal((await sideby(h, ['orca', 'auto-tag', 'on', '--yes', '--json'])).code, 0)
+      const renamedCalls: Array<{ session: string; name: string }> = []
+      for (const [chatId, showPlaces, readResult, expectedName, failRename] of [
         [
           'chat-orca-first-msg',
           [
@@ -252,6 +255,8 @@ describe('sideby orca CLI, agy-shim, and Doctor (ADR-0096)', () => {
             limited: false,
             entries: [{ kind: 'message', role: 'user', text: 'hi' }],
           },
+          '[agy002] hi',
+          false,
         ],
         [
           'chat-orca-empty-places-retry',
@@ -265,6 +270,8 @@ describe('sideby orca CLI, agy-shim, and Doctor (ADR-0096)', () => {
               { kind: 'error', text: 'Antigravity stopped before it finished starting.' },
             ],
           },
+          '[agy002] ggello',
+          true,
         ],
       ] as const) {
         assert.equal(
@@ -283,6 +290,14 @@ describe('sideby orca CLI, agy-shim, and Doctor (ADR-0096)', () => {
                 if (args[0] === 'agent' && args[1] === 'read') {
                   return { exitCode: 0, stdout: JSON.stringify({ ok: true, result: readResult }) }
                 }
+                if (args[0] === 'chat' && args[1] === 'rename') {
+                  const sIdx = args.indexOf('--session')
+                  const nIdx = args.indexOf('--name')
+                  renamedCalls.push({ session: args[sIdx + 1] ?? '', name: args[nIdx + 1] ?? '' })
+                  return failRename
+                    ? { exitCode: 1, stdout: '{"ok":false,"error":{"message":"boom"}}' }
+                    : { exitCode: 0, stdout: '{"ok":true}' }
+                }
                 return fakeOrcaClean.run(bin, args)
               },
             },
@@ -291,7 +306,28 @@ describe('sideby orca CLI, agy-shim, and Doctor (ADR-0096)', () => {
         )
         assert.equal(spawned.at(-1)?.account, 'agy:002')
         assert.equal(await readOrcaChatBinding(stateDir, chatId, 'agy'), 'agy:002')
+        assert.deepEqual(renamedCalls.at(-1), { session: chatId, name: expectedName })
       }
+      // WHY: waking an already-bound Chat must never re-run auto-tag rename (ADR-0096).
+      const renamesBeforeWake = renamedCalls.length
+      assert.equal(
+        await runAgyShim(['acp'], io, {
+          env: { ...h.env, ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: 'chat-orca-first-msg' },
+          spawnHost: spawner,
+          inspectOrca: {
+            findBin: async () => '/usr/local/bin/orca',
+            run: async (bin, args) => {
+              if (args[0] === 'chat' && args[1] === 'rename') {
+                renamedCalls.push({ session: 'unexpected', name: 'unexpected' })
+              }
+              return fakeOrcaClean.run(bin, args)
+            },
+          },
+        }),
+        0,
+      )
+      assert.equal(renamedCalls.length, renamesBeforeWake)
+      assert.equal((await sideby(h, ['orca', 'auto-tag', 'off', '--yes', '--json'])).code, 0)
     })
   })
 
@@ -732,6 +768,19 @@ describe('sideby orca CLI, agy-shim, and Doctor (ADR-0096)', () => {
       const tgtYes = await sideby(h, ['orca', 'target', 'agy002', '--yes', '--json'])
       assert.equal(tgtYes.code, 0)
       assert.equal(checkSchema('orca-target', tgtYes.out).applied, true)
+
+      const autoTagRead = await sideby(h, ['orca', 'auto-tag', '--json'])
+      assert.equal(autoTagRead.code, 0, autoTagRead.err)
+      assert.equal(checkSchema('orca-auto-tag', autoTagRead.out).autoTag, false)
+      const autoTagPlan = await sideby(h, ['orca', 'auto-tag', 'on', '--json'])
+      assert.equal(autoTagPlan.code, 10)
+      assert.equal(checkSchema('orca-auto-tag', autoTagPlan.out).changed, true)
+      const autoTagOn = await sideby(h, ['orca', 'auto-tag', 'on', '--yes', '--json'])
+      assert.equal(autoTagOn.code, 0, autoTagOn.err)
+      assert.equal(checkSchema('orca-auto-tag', autoTagOn.out).autoTag, true)
+      const autoTagOff = await sideby(h, ['orca', 'auto-tag', 'off', '--yes', '--json'])
+      assert.equal(autoTagOff.code, 0, autoTagOff.err)
+      assert.equal(checkSchema('orca-auto-tag', autoTagOff.out).autoTag, false)
 
       // WHY: verify batch chat lookup schema and pre-existing snapshot ignoring non-Antigravity chats via runtime.
       const acc2: Account = {

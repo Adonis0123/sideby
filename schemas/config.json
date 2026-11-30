@@ -488,6 +488,10 @@
           "type": "string",
           "pattern": "^(auto|agy:[a-z0-9][a-z0-9-]*)$",
           "description": "Default Antigravity CLI account for new Orca Chats (`auto` or `agy:<name>`, ADR-0096). Defaults to `auto`."
+        },
+        "autoTag": {
+          "type": "boolean",
+          "description": "Automatically prefix new Orca Antigravity Chat tab titles with `[agy00x]` on first start (ADR-0096). Defaults to `false`."
         }
       },
       "additionalProperties": false,

@@ -498,11 +498,20 @@ describe('panel sessions endpoint', () => {
         const st = await request(port, '/api/orca/status', good, 'POST', {})
         assert.equal(st.status, 200)
         assert.equal(st.body.agyAccountCount, 2)
+        assert.equal(st.body.autoTag, false)
 
         const tgt = await request(port, '/api/orca/target', good, 'POST', { value: 'agy:002' })
         assert.equal(tgt.status, 200)
         assert.equal(tgt.body.target, 'agy:002')
         assert.equal(tgt.body.changed, true)
+
+        const autoOn = await request(port, '/api/orca/auto-tag', good, 'POST', { enabled: true })
+        assert.equal(autoOn.status, 200)
+        assert.equal(autoOn.body.autoTag, true)
+        assert.equal(autoOn.body.previous, false)
+        assert.equal(autoOn.body.changed, true)
+        const stAfterAuto = await request(port, '/api/orca/status', good, 'POST', {})
+        assert.equal(stAfterAuto.body.autoTag, true)
 
         const preview = await request(port, '/api/orca/setup', good, 'POST', { apply: false })
         assert.equal(preview.status, 200)

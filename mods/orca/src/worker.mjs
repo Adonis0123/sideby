@@ -514,6 +514,9 @@ function runSidebyJsonCommand(args, signal) {
 const defaultSetOrcaTarget = (value, signal) =>
   runSidebyJsonCommand(['orca', 'target', String(value), '--yes', '--json'], signal)
 
+const defaultSetOrcaAutoTag = (enabled, signal) =>
+  runSidebyJsonCommand(['orca', 'auto-tag', enabled ? 'on' : 'off', '--yes', '--json'], signal)
+
 const defaultTagOrcaChat = (orcaSessionId, signal) =>
   runSidebyJsonCommand(['orca', 'tag', String(orcaSessionId), '--yes', '--json'], signal)
 
@@ -603,6 +606,7 @@ let deps = {
   readOrcaCliAgents: defaultReadOrcaCliAgents,
   readOrcaChats: defaultReadOrcaChats,
   setOrcaTarget: defaultSetOrcaTarget,
+  setOrcaAutoTag: defaultSetOrcaAutoTag,
   tagOrcaChat: defaultTagOrcaChat,
   copyText: defaultCopyText,
   openPanel: defaultOpenPanel,
@@ -620,6 +624,7 @@ export function setWorkerDepsForTest(overrides) {
     readOrcaCliAgents: overrides?.readOrcaCliAgents ?? defaultReadOrcaCliAgents,
     readOrcaChats: overrides?.readOrcaChats ?? defaultReadOrcaChats,
     setOrcaTarget: overrides?.setOrcaTarget ?? defaultSetOrcaTarget,
+    setOrcaAutoTag: overrides?.setOrcaAutoTag ?? defaultSetOrcaAutoTag,
     tagOrcaChat: overrides?.tagOrcaChat ?? defaultTagOrcaChat,
     copyText: overrides?.copyText ?? defaultCopyText,
     openPanel: overrides?.openPanel ?? defaultOpenPanel,
@@ -956,6 +961,7 @@ export default function activate(orca) {
             supported: true,
             target: chatsInfo.target,
             options: Array.isArray(chatsInfo.options) ? chatsInfo.options : [],
+            autoTag: Boolean(chatsInfo.autoTag),
             shimActive: Boolean(chatsInfo.shimActive),
             orcaManagedConflict: chatsInfo.orcaManagedConflict ?? null,
             chatAgySignedOut: chatsInfo.chatAgySignedOut ?? null,
@@ -1092,6 +1098,16 @@ export default function activate(orca) {
     }
     await refresh(true)
     return { ok: true, target: res.data?.label ?? res.data?.target ?? value }
+  })
+
+  orca.panels.handle('orca.setAutoTag', async (input) => {
+    if (typeof input?.enabled !== 'boolean') return { ok: false, error: 'Missing auto-tag state.' }
+    const res = await deps.setOrcaAutoTag(input.enabled, controller.signal)
+    if (!res?.ok) {
+      return { ok: false, error: res?.error || 'Could not update auto-tag setting.' }
+    }
+    await refresh(true)
+    return { ok: true, autoTag: Boolean(res.data?.autoTag ?? input.enabled) }
   })
 
   orca.panels.handle('orca.tagChat', async (input) => {

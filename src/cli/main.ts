@@ -609,6 +609,7 @@ Exit: 0 shown, unchanged or written; 1 unknown family; 10 change shown and waits
        sideby orca setup [--yes] [--json]
        sideby orca teardown [--yes] [--json]
        sideby orca target [<auto|agy:<name>|alias>] [--yes] [--json]
+       sideby orca auto-tag [on|off] [--yes] [--json]
        sideby orca tag <chat-id> [--yes] [--json]
        sideby orca chats --ids-stdin [--json]
 
@@ -618,6 +619,7 @@ Manage Antigravity CLI (agy) account routing and labels for Orca Chats.
   setup [--yes]       Install ~/.local/share/sideby/shims/agy and add its PATH block to your login shell.
   teardown [--yes]    Remove the shim and its login-shell PATH block (warns about restorable non-main Chats).
   target [<val>]      Show or set the default account for new Orca Chats (\`auto\` or \`agy:<name>\`).
+  auto-tag [on|off]   Show or toggle automatic [agy00x] title prefixing for newly created Orca Chats.
   tag <chat-id>       Add or update the [agy00x] prefix in an Orca Chat title via \`orca chat rename\`.
   chats --ids-stdin   Batch resolve Orca Chat bindings from stdin JSON \`{"ids":[...]}\` (up to 100 ids).
 

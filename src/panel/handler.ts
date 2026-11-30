@@ -3759,6 +3759,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           orca: st.orca,
           target: st.target,
           options: st.options,
+          autoTag: st.autoTag,
           agyAccountCount: st.agyAccountCount,
           nonMainBoundCount: st.nonMainBoundCount,
         }
@@ -3776,6 +3777,14 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           if (err instanceof UserError) throw new HttpError(400, err.message, err.code)
           throw err
         }
+      },
+    },
+    '/api/orca/auto-tag': {
+      writes: () => true,
+      async run(body) {
+        if (typeof body.enabled !== 'boolean') throw new HttpError(400, '"enabled" must be a boolean')
+        const rt = await getRuntime()
+        return await rt.orcaAutoTagApply(body.enabled)
       },
     },
     '/api/orca/setup': {

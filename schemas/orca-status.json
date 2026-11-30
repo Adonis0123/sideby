@@ -8,6 +8,7 @@
     "orca",
     "target",
     "options",
+    "autoTag",
     "agyAccountCount",
     "nonMainBoundCount"
   ],
@@ -260,6 +261,9 @@
           }
         }
       }
+    },
+    "autoTag": {
+      "type": "boolean"
     },
     "agyAccountCount": {
       "type": "integer"

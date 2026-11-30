@@ -3574,6 +3574,7 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
           quotaSummary: Type.Optional(Str),
         }),
       ),
+      autoTag: Type.Boolean(),
       agyAccountCount: Type.Integer(),
       nonMainBoundCount: Type.Integer(),
     },
@@ -3660,6 +3661,17 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
     },
     { title: 'sideby orca target --json' },
   ),
+  'orca-auto-tag': Type.Object(
+    {
+      schemaVersion: Version,
+      autoTag: Type.Boolean(),
+      current: Type.Optional(Type.Boolean()),
+      previous: Type.Optional(Type.Boolean()),
+      changed: Type.Boolean(),
+      applied: Type.Boolean(),
+    },
+    { title: 'sideby orca auto-tag --json' },
+  ),
   'orca-tag': Type.Object(
     {
       schemaVersion: Version,
@@ -3710,6 +3722,7 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
           quotaSummary: Type.Optional(Str),
         }),
       ),
+      autoTag: Type.Boolean(),
       shimActive: Type.Boolean(),
       orcaManagedConflict: Type.Union([Type.Boolean(), Type.Null()]),
       chatAgySignedOut: Type.Union([Type.Boolean(), Type.Null()]),

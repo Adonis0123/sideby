@@ -6772,6 +6772,7 @@ export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
         orca: st.orca,
         target: st.target,
         options: st.options,
+        autoTag: st.autoTag,
         agyAccountCount: st.agyAccountCount,
         nonMainBoundCount: st.nonMainBoundCount,
       })
@@ -6803,6 +6804,7 @@ export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
             : 'Auto'
       }`,
     )
+    io.out(`Auto-tag new Chats: ${st.autoTag ? 'on' : 'off'}`)
     if (st.nonMainBoundCount > 0) {
       io.out(c.dim(`Bound non-main Chats: ${st.nonMainBoundCount}`))
     }
@@ -7023,6 +7025,45 @@ export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
     const applied = await rt.orcaTargetApply(arg1)
     if (asJson) json(io, { schemaVersion: 1, ...applied, applied: true })
     else io.out(`${c.green('✓')} New Orca Chats default to ${applied.label ?? applied.target}.`)
+    return 0
+  }
+
+  if (sub === 'auto-tag') {
+    if (extra.length || idsStdin)
+      throw new UsageError('usage: sideby orca auto-tag [on|off] [--yes] [--json]')
+    if (!arg1) {
+      const st = await rt.orcaStatus()
+      if (asJson) {
+        json(io, { schemaVersion: 1, autoTag: st.autoTag, changed: false, applied: false })
+      } else {
+        io.out(st.autoTag ? 'on' : 'off')
+      }
+      return 0
+    }
+    const mode = arg1.trim().toLowerCase()
+    if (mode !== 'on' && mode !== 'off') {
+      throw new UsageError('usage: sideby orca auto-tag [on|off] [--yes] [--json]')
+    }
+    const enabled = mode === 'on'
+    const plan = await rt.orcaAutoTagPlan(enabled)
+    if (!plan.changed) {
+      if (asJson) json(io, { schemaVersion: 1, ...plan, applied: false })
+      else io.out(`Auto-tag for new Orca Chats is already ${enabled ? 'on' : 'off'}.`)
+      return 0
+    }
+    if (!yes) {
+      if (asJson) json(io, { schemaVersion: 1, ...plan, applied: false })
+      else {
+        io.out(`Auto-tag new Orca Chat tabs with [agy00x]: ${plan.current ? 'on' : 'off'} → ${mode}`)
+        io.out(c.cyan(`Run \`sideby orca auto-tag ${mode} --yes\` to save.`))
+      }
+      return 10
+    }
+    const applied = await rt.orcaAutoTagApply(enabled)
+    if (asJson) json(io, { schemaVersion: 1, ...applied, applied: true })
+    else {
+      io.out(`${c.green('✓')} Auto-tag for new Orca Chat tabs is now ${applied.autoTag ? 'on' : 'off'}.`)
+    }
     return 0
   }
 

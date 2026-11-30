@@ -544,6 +544,12 @@ export const ConfigSchema = Type.Object(
                 'Default Antigravity CLI account for new Orca Chats (`auto` or `agy:<name>`, ADR-0096). Defaults to `auto`.',
             }),
           ),
+          autoTag: Type.Optional(
+            Type.Boolean({
+              description:
+                'Automatically prefix new Orca Antigravity Chat tab titles with `[agy00x]` on first start (ADR-0096). Defaults to `false`.',
+            }),
+          ),
         },
         {
           additionalProperties: false,
@@ -1359,7 +1365,7 @@ export function editConfigProgress(
 
 export type OrcaConfig = NonNullable<Config['orca']>
 
-/** WHY: writes `config.orca` and drops it when `target` returns to `auto` so config stays minimal (ADR-0096). */
+/** WHY: writes `config.orca` and drops default values (`target: 'auto'`, `autoTag: false`) so config stays minimal (ADR-0096). */
 export function editConfigOrca(
   file: string,
   edit: (current: OrcaConfig) => OrcaConfig | undefined,
@@ -1377,6 +1383,7 @@ export function editConfigOrca(
         ...(next.target === undefined || next.target === 'auto' ? {} : { target: next.target }),
       }
       if (next.target === 'auto') delete cleaned.target
+      if (!next.autoTag) delete cleaned.autoTag
       return Object.keys(cleaned).length ? cleaned : undefined
     },
     opts,

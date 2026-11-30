@@ -153,6 +153,7 @@ test('renders error callout with retry and updates when worker posts sessions.up
 
 test('lets user pick default new Antigravity Chat account, tag Chats, and shows shim warning', async () => {
   const targetUpdates: string[] = []
+  const autoTagUpdates: boolean[] = []
   const taggedKeys: string[] = []
   const host = mockHost({
     requests: {
@@ -172,6 +173,7 @@ test('lets user pick default new Antigravity Chat account, tag Chats, and shows 
             { value: 'agy:main', label: 'agy:main', ref: 'agy:main', quotaSummary: '60% left' },
             { value: 'agy:002', label: 'agy002', ref: 'agy:002', quotaSummary: '95% left' },
           ],
+          autoTag: false,
           shimActive: false,
           orcaManagedConflict: false,
           chatAgySignedOut: false,
@@ -184,6 +186,11 @@ test('lets user pick default new Antigravity Chat account, tag Chats, and shows 
         const val = (input as { value: string }).value
         targetUpdates.push(val)
         return { ok: true, target: val }
+      },
+      'orca.setAutoTag': (input) => {
+        const enabled = (input as { enabled: boolean }).enabled
+        autoTagUpdates.push(enabled)
+        return { ok: true, autoTag: enabled }
       },
       'orca.tagChat': (input) => {
         const key = (input as { tagKey: string }).tagKey
@@ -199,6 +206,9 @@ test('lets user pick default new Antigravity Chat account, tag Chats, and shows 
 
   await panel.select({ type: 'Select', label: 'Default account for new Antigravity Chats' }, 'agy:002')
   assert.deepEqual(targetUpdates, ['agy:002'])
+
+  await panel.press({ role: 'button', text: 'Off' })
+  assert.deepEqual(autoTagUpdates, [true])
 
   await panel.press({ role: 'button', text: 'Tag [agy:main]' })
   assert.deepEqual(taggedKeys, [SESSIONS[0].tagKey])
