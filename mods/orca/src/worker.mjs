@@ -14,6 +14,9 @@ const ORCA_LIST_TIMEOUT_MS = 4_500
 const CLIPBOARD_TIMEOUT_MS = 3_000
 const OPEN_PANEL_TIMEOUT_MS = 4_000
 const DEFAULT_POLL_MS = 15_000
+const DEFAULT_EVENT_DEBOUNCE_MS = 1_500
+const DEFAULT_EVENT_MIN_GAP_MS = 4_000
+const DEFAULT_CLI_AGENTS_CACHE_MS = 15_000
 const FRESH_SNAPSHOT_MS = 2_500
 const MAX_LABEL_LEN = 64
 const VALID_STATUSES = new Set(['needs-you', 'busy', 'idle', 'sleeping', 'unknown'])
@@ -444,6 +447,9 @@ let deps = {
   copyText: defaultCopyText,
   openPanel: defaultOpenPanel,
   pollIntervalMs: DEFAULT_POLL_MS,
+  eventDebounceMs: DEFAULT_EVENT_DEBOUNCE_MS,
+  eventMinGapMs: DEFAULT_EVENT_MIN_GAP_MS,
+  cliAgentsCacheMs: DEFAULT_CLI_AGENTS_CACHE_MS,
 }
 
 // WHY: injectable seams let worker unit tests verify matching, projection, and copy paths without
@@ -455,6 +461,9 @@ export function setWorkerDepsForTest(overrides) {
     copyText: overrides?.copyText ?? defaultCopyText,
     openPanel: overrides?.openPanel ?? defaultOpenPanel,
     pollIntervalMs: overrides?.pollIntervalMs ?? DEFAULT_POLL_MS,
+    eventDebounceMs: overrides?.eventDebounceMs ?? DEFAULT_EVENT_DEBOUNCE_MS,
+    eventMinGapMs: overrides?.eventMinGapMs ?? DEFAULT_EVENT_MIN_GAP_MS,
+    cliAgentsCacheMs: overrides?.cliAgentsCacheMs ?? DEFAULT_CLI_AGENTS_CACHE_MS,
   }
 }
 
@@ -474,6 +483,11 @@ export default function activate(orca) {
   let inFlight = null
   let pendingPost = false
   let pendingRefresh = false
+  let pendingForceCli = false
+  let lastRefreshEndMs = 0
+  let lastCliAgents = []
+  let lastCliAgentsAt = 0
+  let eventTimer = null
   let disposed = false
 
   async function readOrcaContext(overrideContext) {
@@ -552,11 +566,28 @@ export default function activate(orca) {
     }
   }
 
-  async function runRefresh(postToPanels, overrideContext) {
+  async function readCliAgentsCached(force) {
+    const cacheMs = deps.cliAgentsCacheMs
+    if (!force && cacheMs > 0 && lastCliAgentsAt > 0 && Date.now() - lastCliAgentsAt < cacheMs) {
+      return lastCliAgents
+    }
+    try {
+      const list = await deps.readOrcaCliAgents(controller.signal)
+      if (!disposed && !controller.signal.aborted) {
+        lastCliAgents = Array.isArray(list) ? list : []
+        lastCliAgentsAt = Date.now()
+      }
+      return Array.isArray(list) ? list : []
+    } catch {
+      return []
+    }
+  }
+
+  async function runRefresh(postToPanels, overrideContext, forceCliAgents = false) {
     const [rawResult, orcaCtx, cliAgents] = await Promise.all([
       deps.readSessions(controller.signal),
       readOrcaContext(overrideContext),
-      deps.readOrcaCliAgents(controller.signal).catch(() => []),
+      readCliAgentsCached(forceCliAgents),
     ])
     if (disposed || rawResult?.aborted) {
       return (
@@ -651,10 +682,15 @@ export default function activate(orca) {
     return snapshot
   }
 
-  async function refresh(postToPanels, overrideContext) {
+  async function refresh(postToPanels, overrideContext, forceCliAgents = false) {
+    if (eventTimer) {
+      clearTimeout(eventTimer)
+      eventTimer = null
+    }
     if (inFlight) {
       pendingRefresh = true
       pendingPost = pendingPost || postToPanels
+      pendingForceCli = pendingForceCli || forceCliAgents
       await inFlight
       if (disposed) {
         return (
@@ -677,24 +713,43 @@ export default function activate(orca) {
         )
       }
       const nextPost = pendingPost
+      const nextForceCli = pendingForceCli
       pendingRefresh = false
       pendingPost = false
-      return refresh(nextPost, overrideContext)
+      pendingForceCli = false
+      return refresh(nextPost, overrideContext, nextForceCli)
     }
-    inFlight = runRefresh(postToPanels, overrideContext).finally(() => {
+    inFlight = runRefresh(postToPanels, overrideContext, forceCliAgents).finally(() => {
+      lastRefreshEndMs = Date.now()
       inFlight = null
     })
     return inFlight
   }
 
+  // WHY: `agent.status.changed` fires rapidly across concurrent Chats; debounce and enforce a minimum gap so
+  // background status churn never turns 15 s polling into a back-to-back subprocess loop (ADR-0088).
+  function scheduleEventRefresh() {
+    if (disposed || eventTimer) return
+    const elapsed = lastRefreshEndMs > 0 ? Date.now() - lastRefreshEndMs : deps.eventMinGapMs
+    const waitMs = Math.max(deps.eventDebounceMs, deps.eventMinGapMs - elapsed, 0)
+    if (waitMs === 0) {
+      void refresh(true)
+      return
+    }
+    eventTimer = setTimeout(() => {
+      eventTimer = null
+      if (!disposed) void refresh(true)
+    }, waitMs)
+    eventTimer.unref?.()
+  }
+
   orca.panels.handle('sessions.list', async () => {
     if (lastSnapshot && Date.now() - lastSnapshot.updatedAt < FRESH_SNAPSHOT_MS) {
-      void refresh(true)
       return lastSnapshot
     }
     return refresh(false)
   })
-  orca.panels.handle('sessions.refresh', async () => refresh(true))
+  orca.panels.handle('sessions.refresh', async () => refresh(true, undefined, true))
   orca.panels.handle('sessions.copy', async (input) => {
     const sessionId = typeof input?.sessionId === 'string' ? input.sessionId : ''
     const as = input?.as === 'id' ? 'id' : 'reference'
@@ -726,7 +781,7 @@ export default function activate(orca) {
   })
 
   orca.commands.register('sideby-sessions.copy-current', async () => {
-    const snapshot = await refresh(true)
+    const snapshot = await refresh(true, undefined, true)
     const current = snapshot.sessions.find((s) => s.isCurrent)
     if (current) {
       const target = copyTargets.get(current.sessionId)
@@ -748,15 +803,15 @@ export default function activate(orca) {
   })
 
   orca.commands.register('sideby-sessions.refresh', async () => {
-    const snapshot = await refresh(true)
+    const snapshot = await refresh(true, undefined, true)
     if (snapshot.error) return snapshot.error
     const count = snapshot.sessions.length
     return count === 1 ? 'Refreshed: 1 session.' : `Refreshed: ${count} sessions.`
   })
 
   disposables.push(
-    orca.events.on('agent.status.changed', async () => {
-      await refresh(true)
+    orca.events.on('agent.status.changed', () => {
+      scheduleEventRefresh()
     }),
   )
 
@@ -778,6 +833,10 @@ export default function activate(orca) {
     disposed = true
     controller.abort()
     if (timer) clearInterval(timer)
+    if (eventTimer) {
+      clearTimeout(eventTimer)
+      eventTimer = null
+    }
     for (const d of disposables) d?.dispose?.()
     activeCleanup = null
   }

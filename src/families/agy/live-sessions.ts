@@ -36,7 +36,7 @@ import { AGY_NON_INTERACTIVE_SUBCOMMANDS, AGY_SKIP_VALUE_FLAGS, classifyAgyArgs 
 
 export const AGY_LIVE_FRESH_MS = 120_000
 const LIVE_FILE_MAX_BYTES = 16 * 1024
-const OPEN_FILES_CONCURRENCY = 4
+const OPEN_FILES_CONCURRENCY = 32
 const MAX_CANDIDATES_PER_PROC = 64
 const CONV_DB = /^conversations\/([A-Za-z0-9_-]{1,128})\.db$/
 const BRAIN_ENTRY = /^brain\/([A-Za-z0-9_-]{1,128})(?:\/|$)/

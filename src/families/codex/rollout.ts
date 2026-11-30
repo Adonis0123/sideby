@@ -6,6 +6,7 @@ import { readdir, stat } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { createInterface } from 'node:readline'
 import { FileMemo, type FileStats } from '../../core/file-memo.ts'
+import { mapLimit } from '../../core/live-sessions-procs.ts'
 import { USAGE_DAYS } from '../../core/quota-levels.ts'
 import { dailyBuckets } from '../../core/usage-days.ts'
 import type { QuotaResult, QuotaWindow, UsageResult } from '../../types.ts'
@@ -33,18 +34,19 @@ export async function listRollouts(dir: string): Promise<RolloutFile[]> {
   } catch {
     return []
   }
-  const out: RolloutFile[] = []
-  for (const e of entries) {
-    if (!e.isFile() || !ROLLOUT.test(e.name)) continue
-    const path = join(e.parentPath, e.name)
+  const paths = entries
+    .filter((e) => e.isFile() && ROLLOUT.test(e.name))
+    .map((e) => join(e.parentPath, e.name))
+  // WHY: stat rollout files with bounded concurrency while keeping every directory in scope for resumed older sessions.
+  const rows = await mapLimit(paths, 32, async (path): Promise<RolloutFile | null> => {
     try {
       const st = await stat(path)
-      out.push({ path, mtimeMs: st.mtimeMs, stats: st })
+      return { path, mtimeMs: st.mtimeMs, stats: st }
     } catch {
-      // removed while scanning
+      return null
     }
-  }
-  return out.sort((a, b) => b.mtimeMs - a.mtimeMs)
+  })
+  return rows.filter((r): r is RolloutFile => r !== null).sort((a, b) => b.mtimeMs - a.mtimeMs)
 }
 
 /**
@@ -203,40 +205,6 @@ export function fileTokens(events: { total: Totals; turn: Totals | null }[]): To
   return fileDeltas(events).reduce(plus, ZERO)
 }
 
-/** The newest `turn_context` of a rollout: the model and effort its last turn ran with. */
-async function lastContext(
-  file: string,
-  read: { failed: boolean },
-): Promise<{ at: number; model?: string; effort?: string } | null> {
-  const lines = createInterface({ input: createReadStream(file), crlfDelay: Number.POSITIVE_INFINITY })
-  let best: { at: number; model?: string; effort?: string } | null = null
-  try {
-    for await (const line of lines) {
-      if (!line.includes('turn_context')) continue
-      let o: unknown
-      try {
-        o = JSON.parse(line)
-      } catch {
-        continue
-      }
-      if (!isObj(o) || o.type !== 'turn_context' || !isObj(o.payload)) continue
-      const at = typeof o.timestamp === 'string' ? Date.parse(o.timestamp) : Number.NaN
-      if (!Number.isFinite(at) || (best && at < best.at)) continue
-      const { model, effort } = o.payload
-      best = {
-        at,
-        ...(typeof model === 'string' && model ? { model } : {}),
-        ...(typeof effort === 'string' && effort ? { effort } : {}),
-      }
-    }
-  } catch {
-    read.failed = true
-  } finally {
-    lines.close()
-  }
-  return best
-}
-
 interface FileUsage {
   /** Time of every `token_count` event, with or without totals. */
   times: number[]
@@ -250,12 +218,41 @@ async function fileUsage(file: string): Promise<FileUsage> {
   const read = { failed: false }
   const times: number[] = []
   const events: FileUsage['events'] = []
-  for await (const { at, payload } of tokenCounts(file, read)) {
-    times.push(at)
-    const t = totals(payload)
-    if (t) events.push({ at, ...t })
+  let context: FileUsage['context'] = null
+  // WHY: read both token_count and turn_context in a single pass over the rollout instead of streaming the file twice.
+  const lines = createInterface({ input: createReadStream(file), crlfDelay: Number.POSITIVE_INFINITY })
+  try {
+    for await (const line of lines) {
+      const hasToken = line.includes('token_count')
+      const hasTurn = line.includes('turn_context')
+      if (!hasToken && !hasTurn) continue
+      let o: unknown
+      try {
+        o = JSON.parse(line)
+      } catch {
+        continue
+      }
+      if (!isObj(o) || !isObj(o.payload)) continue
+      const at = typeof o.timestamp === 'string' ? Date.parse(o.timestamp) : Number.NaN
+      if (!Number.isFinite(at)) continue
+      if (hasToken && o.payload.type === 'token_count') {
+        times.push(at)
+        const t = totals(o.payload)
+        if (t) events.push({ at, ...t })
+      } else if (hasTurn && o.type === 'turn_context' && (!context || at >= context.at)) {
+        const { model, effort } = o.payload
+        context = {
+          at,
+          ...(typeof model === 'string' && model ? { model } : {}),
+          ...(typeof effort === 'string' && effort ? { effort } : {}),
+        }
+      }
+    }
+  } catch {
+    read.failed = true
+  } finally {
+    lines.close()
   }
-  const context = await lastContext(file, read)
   return { times, events, deltas: fileDeltas(events), context, failed: read.failed }
 }
 

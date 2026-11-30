@@ -2,6 +2,7 @@
 // writes `run-<runId>.json` under `<state>/handoffs/<chain>/`, and run ids start with the time, so sorting them sorts
 // the hops. Read-only and best effort: only the `sessionId` of run files is read (never a Brief or another chain
 // file), a file that cannot be read or parsed is skipped, and nothing is written. Imports Node built-ins only.
+import type { Dirent } from 'node:fs'
 import { lstat, readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -18,10 +19,11 @@ export type HandoffChain = readonly HandoffHop[]
 /** A run file bigger than this is not a hop sideby wrote; it is skipped. */
 const RUN_MAX_BYTES = 256 * 1024
 const RUN_FILE = /^run-.+\.json$/
+const READ_CONCURRENCY = 16
 
-async function names(dir: string): Promise<string[]> {
+async function entries(dir: string): Promise<Dirent[]> {
   try {
-    return await readdir(dir)
+    return await readdir(dir, { withFileTypes: true })
   } catch {
     return []
   }
@@ -49,22 +51,36 @@ function runTime(name: string): number {
 /** Every Handoff chain under `<stateDir>/handoffs`, each its hops in run-id order; links are not followed. */
 export async function readHandoffChains(stateDir: string): Promise<HandoffHop[][]> {
   const root = join(stateDir, 'handoffs')
-  const chains: HandoffHop[][] = []
-  for (const name of (await names(root)).sort()) {
-    const dir = join(root, name)
-    const st = await lstat(dir).catch(() => undefined)
-    if (!st?.isDirectory()) continue
-    const runs = (await names(dir)).filter((n) => RUN_FILE.test(n)).sort()
-    const hops: HandoffHop[] = []
-    for (const run of runs) {
-      const sessionId = await hopSession(join(dir, run))
-      // A session that keeps its hop over two run files (a resumed wait) is one hop.
-      if (sessionId && sessionId !== hops[hops.length - 1]?.sessionId)
-        hops.push({ sessionId, at: runTime(run) })
+  // WHY: Dirent.isDirectory() returns false for symlinks, saving one lstat per chain dir while keeping no-follow safety.
+  const dirNames = (await entries(root))
+    .filter((d) => d.isDirectory())
+    .map((d) => d.name)
+    .sort()
+  if (!dirNames.length) return []
+  const perDir: (HandoffHop[] | undefined)[] = new Array(dirNames.length)
+  let next = 0
+  const worker = async () => {
+    while (next < dirNames.length) {
+      const idx = next++
+      const dir = join(root, dirNames[idx]!)
+      const runs = (await entries(dir))
+        .filter((e) => e.isFile() && RUN_FILE.test(e.name))
+        .map((e) => e.name)
+        .sort()
+      if (!runs.length) continue
+      const ids = await Promise.all(runs.map((run) => hopSession(join(dir, run))))
+      const hops: HandoffHop[] = []
+      for (let i = 0; i < runs.length; i++) {
+        const sessionId = ids[i]
+        // A session that keeps its hop over two run files (a resumed wait) is one hop.
+        if (sessionId && sessionId !== hops[hops.length - 1]?.sessionId)
+          hops.push({ sessionId, at: runTime(runs[i]!) })
+      }
+      if (hops.length) perDir[idx] = hops
     }
-    if (hops.length) chains.push(hops)
   }
-  return chains
+  await Promise.all(Array.from({ length: Math.min(READ_CONCURRENCY, dirNames.length) }, worker))
+  return perDir.filter((c): c is HandoffHop[] => c !== undefined)
 }
 
 /**

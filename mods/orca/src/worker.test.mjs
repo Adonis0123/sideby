@@ -395,4 +395,44 @@ test('does not guess current Chat when a workspace has both an active and an idl
   assert.equal(alreadyUtf8.LC_CTYPE, undefined)
   const linux = main.clipboardEnv('wl-copy', { PATH: '/usr/bin' })
   assert.equal(linux.LC_CTYPE, undefined)
+
+  // WHY: verify bursty `agent.status.changed` events coalesce into one refresh and cliAgents cache is reused
+  // between background refreshes while explicit `sessions.refresh` bypasses it (ADR-0088).
+  await activeWorker.deactivate()
+  activeWorker = undefined
+  let readSessionCalls = 0
+  let readCliAgentCalls = 0
+  main.setWorkerDepsForTest({
+    readSessions: async () => {
+      readSessionCalls++
+      return { sessions: SAMPLE_RAW, error: null }
+    },
+    readOrcaCliAgents: async () => {
+      readCliAgentCalls++
+      return []
+    },
+    copyText: async () => true,
+    pollIntervalMs: 0,
+    eventDebounceMs: 25,
+    eventMinGapMs: 40,
+    cliAgentsCacheMs: 60_000,
+  })
+  activeWorker = await mountWorker(main, { host })
+  await activeWorker.request('sessions.list')
+  const baselineSessions = readSessionCalls
+  const baselineCliAgents = readCliAgentCalls
+  for (let i = 0; i < 5; i++) {
+    await activeWorker.emit('agent.status.changed', {
+      workspaceId: 'ws-1',
+      paneKey: 'tab-1:pane-1',
+      state: 'working',
+      receivedAt: 2000 + i,
+      sessionId: SAMPLE_RAW[0].sessionId,
+    })
+  }
+  await new Promise((r) => setTimeout(r, 80))
+  assert.equal(readSessionCalls, baselineSessions + 1)
+  assert.equal(readCliAgentCalls, baselineCliAgents)
+  await activeWorker.request('sessions.refresh')
+  assert.equal(readCliAgentCalls, baselineCliAgents + 1)
 })

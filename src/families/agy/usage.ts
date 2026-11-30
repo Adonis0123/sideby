@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url'
 import { FileMemo, type FileStats } from '../../core/file-memo.ts'
 import { lstatOrNull } from '../../core/fs-safe.ts'
 import { loadSqlite } from '../../core/history-index.ts'
+import { mapLimit } from '../../core/live-sessions-procs.ts'
 import { USAGE_DAYS } from '../../core/quota-levels.ts'
 import { dailyBuckets } from '../../core/usage-days.ts'
 import type { Account, ReadContext, UsageResult } from '../../types.ts'
@@ -266,16 +267,19 @@ async function listConversationDbs(accountDir: string): Promise<ConversationFile
   } catch {
     return []
   }
-  const out: ConversationFile[] = []
-  for (const e of entries) {
-    if (!e.isFile() || !e.name.endsWith('.db')) continue
-    const file = join(dir, e.name)
+  const fileNames = new Set(entries.filter((e) => e.isFile()).map((e) => e.name))
+  const dbNames = [...fileNames].filter((name) => name.endsWith('.db'))
+  // WHY: skip lstat on absent `-wal`/`-shm` sidecars using the directory listing we already read, and stat in parallel.
+  const rows = await mapLimit(dbNames, 32, async (name): Promise<ConversationFile | null> => {
+    const file = join(dir, name)
+    const hasWal = fileNames.has(`${name}-wal`)
+    const hasShm = fileNames.has(`${name}-shm`)
     const [dbSt, walSt, shmSt] = await Promise.all([
       lstatOrNull(file),
-      lstatOrNull(`${file}-wal`),
-      lstatOrNull(`${file}-shm`),
+      hasWal ? lstatOrNull(`${file}-wal`) : Promise.resolve(null),
+      hasShm ? lstatOrNull(`${file}-shm`) : Promise.resolve(null),
     ])
-    if (!dbSt?.isFile() || dbSt.isSymbolicLink()) continue
+    if (!dbSt?.isFile() || dbSt.isSymbolicLink()) return null
     const walFile = walSt?.isFile() && !walSt.isSymbolicLink() ? walSt : null
     const shmFile = shmSt?.isFile() && !shmSt.isSymbolicLink() ? shmSt : null
     // WHY: ADR-0093 active SQLite WAL writes grow `-wal` before checkpointing `.db`, so combine both stats into the memo key and mtime filter.
@@ -287,9 +291,9 @@ async function listConversationDbs(accountDir: string): Promise<ConversationFile
           ino: dbSt.ino,
         }
       : dbSt
-    out.push({ path: file, stats, live: Boolean(walFile && shmFile) })
-  }
-  return out
+    return { path: file, stats, live: Boolean(walFile && shmFile) }
+  })
+  return rows.filter((r): r is ConversationFile => r !== null)
 }
 
 export const agyUsageMemo = new FileMemo<ParsedConversationDb>({ name: 'agy-usage', version: 1 })

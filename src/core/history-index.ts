@@ -68,6 +68,13 @@ export interface SessionInput {
   session: ParsedSession
 }
 
+export interface PutItem {
+  account: string
+  path: string
+  sig: string
+  input?: SessionInput
+}
+
 export interface Filters {
   project?: string
   /** Any of these Projects (a Project Category). */
@@ -268,52 +275,61 @@ export class HistoryIndex {
     this.#q('DELETE FROM sessions WHERE id = ?').run(old.id)
   }
 
+  #writeOne({ account, path, sig, input }: PutItem): void {
+    this.#dropSession(path)
+    this.#q('INSERT OR REPLACE INTO files(path, account, sig, state) VALUES (?, ?, ?, ?)').run(
+      path,
+      account,
+      sig,
+      input ? 'ok' : 'empty',
+    )
+    if (!input) return
+    const s = input.session
+    const time = (iso?: string) => (iso ? Date.parse(iso) || 0 : 0)
+    const r = this.#q(
+      `INSERT INTO sessions(path, account, account_label, family, session_id, cwd, project, cwd_gone, title,
+        title_from, first_prompt, branch, model, started_at, updated_at, messages, script, parent)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      path,
+      account,
+      input.accountLabel,
+      input.family,
+      s.sessionId,
+      s.cwd ?? '',
+      input.project,
+      input.cwdGone ? 1 : 0,
+      s.title ?? '',
+      s.titleFrom,
+      cutText(s.prompts[0] ?? '', 2000),
+      s.branch ?? '',
+      s.model ?? '',
+      time(s.startedAt),
+      time(s.updatedAt) || time(s.startedAt),
+      s.messages,
+      s.script ? 1 : 0,
+      s.parent ?? '',
+    )
+    this.#q('INSERT INTO text(rowid, title, place, prompts, replies) VALUES (?, ?, ?, ?, ?)').run(
+      Number(r.lastInsertRowid),
+      s.title ?? '',
+      placeText(input.project, s.cwd ?? '', s.branch ?? '', input.accountLabel, input.account),
+      this.keepText ? s.prompts.join('\n') : '',
+      this.keepText ? s.replies.join('\n') : '',
+    )
+  }
+
   /** Stores one record file: its Session, or that it holds none (`session` undefined). */
   put(account: string, path: string, sig: string, input?: SessionInput): void {
+    this.putBatch([{ account, path, sig, ...(input ? { input } : {}) }])
+  }
+
+  /** WHY: commit multiple parsed record files in one SQLite transaction to avoid per-file WAL/FTS5 sync overhead. */
+  putBatch(items: readonly PutItem[]): void {
+    if (!items.length) return
     this.db.exec('BEGIN IMMEDIATE')
     try {
-      this.#dropSession(path)
-      this.#q('INSERT OR REPLACE INTO files(path, account, sig, state) VALUES (?, ?, ?, ?)').run(
-        path,
-        account,
-        sig,
-        input ? 'ok' : 'empty',
-      )
-      if (input) {
-        const s = input.session
-        const time = (iso?: string) => (iso ? Date.parse(iso) || 0 : 0)
-        const r = this.#q(
-          `INSERT INTO sessions(path, account, account_label, family, session_id, cwd, project, cwd_gone, title,
-            title_from, first_prompt, branch, model, started_at, updated_at, messages, script, parent)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        ).run(
-          path,
-          account,
-          input.accountLabel,
-          input.family,
-          s.sessionId,
-          s.cwd ?? '',
-          input.project,
-          input.cwdGone ? 1 : 0,
-          s.title ?? '',
-          s.titleFrom,
-          cutText(s.prompts[0] ?? '', 2000),
-          s.branch ?? '',
-          s.model ?? '',
-          time(s.startedAt),
-          time(s.updatedAt) || time(s.startedAt),
-          s.messages,
-          s.script ? 1 : 0,
-          s.parent ?? '',
-        )
-        this.#q('INSERT INTO text(rowid, title, place, prompts, replies) VALUES (?, ?, ?, ?, ?)').run(
-          Number(r.lastInsertRowid),
-          s.title ?? '',
-          placeText(input.project, s.cwd ?? '', s.branch ?? '', input.accountLabel, input.account),
-          this.keepText ? s.prompts.join('\n') : '',
-          this.keepText ? s.replies.join('\n') : '',
-        )
-      }
+      for (const item of items) this.#writeOne(item)
       this.db.exec('COMMIT')
       this.version++
     } catch (err) {

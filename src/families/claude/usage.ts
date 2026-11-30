@@ -6,6 +6,7 @@ import { readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { FileMemo } from '../../core/file-memo.ts'
+import { mapLimit } from '../../core/live-sessions-procs.ts'
 import { USAGE_DAYS } from '../../core/quota-levels.ts'
 import { dailyBuckets } from '../../core/usage-days.ts'
 import type { Account, ReadContext, UsageResult } from '../../types.ts'
@@ -30,11 +31,17 @@ export async function listJsonl(dir: string, out: string[] = []): Promise<string
   } catch {
     return out
   }
+  const subDirs = entries.filter((e) => e.isDirectory()).map((e) => join(dir, e.name))
+  // WHY: walk subdirs concurrently but reassemble in original depth-first entry order for last-line-wins parity.
+  const nested = subDirs.length ? await mapLimit(subDirs, 16, (sub) => listJsonl(sub, [])) : []
+  let dirIdx = 0
   for (const e of entries) {
-    const p = join(dir, e.name)
     // Dirent types do not follow symlinks, so a linked directory can never loop the walk.
-    if (e.isDirectory()) await listJsonl(p, out)
-    else if (e.isFile() && e.name.endsWith('.jsonl')) out.push(p)
+    if (e.isDirectory()) {
+      for (const p of nested[dirIdx++]!) out.push(p)
+    } else if (e.isFile() && e.name.endsWith('.jsonl')) {
+      out.push(join(dir, e.name))
+    }
   }
   return out
 }
@@ -127,9 +134,15 @@ export async function readClaudeUsage(account: Account, ctx: ReadContext): Promi
   let parsed = 0
   const memo = claudeUsageMemo.pass(account.dir)
 
-  for (const file of files) {
-    const st = await stat(file).catch(() => null)
-    if (!st || st.mtimeMs < since) continue
+  // WHY: stat session logs concurrently while preserving file order for deterministic last-line-wins deduplication.
+  const recent = (
+    await mapLimit(files, 32, async (file) => {
+      const st = await stat(file).catch(() => null)
+      return st && st.mtimeMs >= since ? { file, st } : null
+    })
+  ).filter((x): x is { file: string; st: import('node:fs').Stats } => x !== null)
+
+  for (const { file, st } of recent) {
     const p = await memo.get(
       file,
       st,
