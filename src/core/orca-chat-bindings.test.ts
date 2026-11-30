@@ -1,7 +1,7 @@
 // WHY: ADR-0096 tests for sharded Orca Chat bindings (`accounts-v2/`), generation drift, locks, migration, and counts.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { chmod, readFile, rm, symlink } from 'node:fs/promises'
+import { chmod, readFile, rename, rm, symlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { withFakeHome } from '../../testing/index.ts'
@@ -74,7 +74,8 @@ describe('orca chat bindings v2 (ADR-0096)', () => {
       // WHY: removing and recreating the same-named account dir rotates dev:ino, detecting stale Chat bindings.
       const oldGen = await accountGeneration(winnerAcc.dir)
       assert.ok(oldGen)
-      await rm(winnerAcc.dir, { recursive: true, force: true })
+      const removedDir = `${winnerAcc.dir}.removed`
+      await rename(winnerAcc.dir, removedDir)
       const removedLook = await lookupOrcaChatBinding(stateDir, 'chat-race-1', 'agy', {
         accounts: winner === main.ref ? [acc2] : [main],
         checkGen: true,
@@ -88,6 +89,7 @@ describe('orca chat bindings v2 (ADR-0096)', () => {
           : '.gemini/antigravity-cli-002/settings.json',
         '{}',
       )
+      await rm(removedDir, { recursive: true, force: true })
       const recreatedLook = await lookupOrcaChatBinding(stateDir, 'chat-race-1', 'agy', {
         accounts: [main, acc2],
         checkGen: true,

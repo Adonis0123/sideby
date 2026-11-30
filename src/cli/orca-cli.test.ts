@@ -1,7 +1,7 @@
 // WHY: ADR-0096 tests for `runAgyShim`, `sideby orca` subcommands + schema validation, and Doctor `orca.*` warnings.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { withFakeHome } from '../../testing/index.ts'
@@ -478,9 +478,11 @@ describe('sideby orca CLI, agy-shim, and Doctor (ADR-0096)', () => {
       )
       assert.equal((await sideby(h, ['enable', 'agy:002', '--json'])).code, 0)
 
-      // WHY: recreating the account directory invalidates the stored generation (bound-missing -> fail).
-      await rm(acc2.dir, { recursive: true, force: true })
+      // WHY: recreating the account directory invalidates the stored generation (bound-missing -> fail), pinning the old inode while creating the new dir on Linux ext4.
+      const oldDir = `${acc2.dir}.removed`
+      await rename(acc2.dir, oldDir)
       await mkdir(acc2.dir, { recursive: true })
+      await rm(oldDir, { recursive: true, force: true })
       await h.write('.gemini/antigravity-cli-002/settings.json', '{}')
       await h.write('.gemini/antigravity-cli-002/antigravity-oauth-token', 'tok-2', 0o600)
       assert.notEqual(await accountGeneration(acc2.dir), undefined)

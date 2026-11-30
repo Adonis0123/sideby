@@ -81,15 +81,22 @@ export function orcaChatSessionId(env: Env, familyId: string, args: readonly str
   return classifyAgyArgs(args).subcommand === 'acp' ? id : null
 }
 
-/** WHY: detects removed-and-recreated same-named account directories via dev:ino generation hints (ADR-0096). */
+/** WHY: detects removed-and-recreated same-named account directories via dev:ino:birthtimeNs generation hints (ADR-0096). */
 export async function accountGeneration(dir: string): Promise<string | undefined> {
   try {
-    const st = await stat(dir)
+    const st = await stat(dir, { bigint: true })
     if (!st.isDirectory()) return undefined
-    return `${st.dev}:${st.ino}`
+    return st.birthtimeNs > 0n ? `${st.dev}:${st.ino}:${st.birthtimeNs}` : `${st.dev}:${st.ino}`
   } catch {
     return undefined
   }
+}
+
+function sameAccountGeneration(stored: string, current: string): boolean {
+  if (stored === current) return true
+  if (stored.split(':').length === 2 && current.startsWith(`${stored}:`)) return true
+  if (current.split(':').length === 2 && stored.startsWith(`${current}:`)) return true
+  return false
 }
 
 function hashChatId(id: string): string {
@@ -284,7 +291,7 @@ async function resolveBoundEntry(
   }
   if (opts.checkGen && binding.accountGen) {
     const currentGen = await accountGeneration(account.dir)
-    if (currentGen && currentGen !== binding.accountGen) {
+    if (currentGen && !sameAccountGeneration(binding.accountGen, currentGen)) {
       return { state: 'bound-missing', accountRef: binding.account, reason: 'recreated', binding }
     }
   }
