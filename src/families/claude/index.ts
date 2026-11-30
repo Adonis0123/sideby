@@ -127,7 +127,15 @@ export const claudeFamily: FamilyDef = {
   settingsFile: 'settings.json',
   sharedItems: [
     ...LINKED.map((path): SharedItemDef => ({ path, mode: 'link' })),
-    { path: '.claude.json', mode: 'json-key', key: 'mcpServers', mainPath: '.claude.json', credential: true },
+    {
+      path: '.claude.json',
+      mode: 'json-key',
+      key: 'mcpServers',
+      mergeEntries: true,
+      keepExtraEntries: true,
+      mainPath: '.claude.json',
+      credential: true,
+    },
   ],
   login: {
     args: ['auth', 'login'],

@@ -504,7 +504,11 @@ export async function checkAppData(
     // it saves its preferences: not the user's doing, and a new link would be replaced again. With a `key`, only
     // that key has to match the main file; `--fix` syncs it inside the App Data.
     const own = res.results.some((r) => r.code === 'link.real-file')
-    if (own && f.key) res = await checkItem({ ...ctx, item: { path: f.path, mode: 'json-key', key: f.key } })
+    if (own && f.key)
+      res = await checkItem({
+        ...ctx,
+        item: { path: f.path, mode: 'json-key', key: f.key, mergeEntries: true },
+      })
     for (const r of res.results) {
       if (r.level === 'ok') continue
       const mine: Partial<CheckResult> =

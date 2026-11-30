@@ -7,7 +7,6 @@ import { dirname, isAbsolute, join } from 'node:path'
 import type { Account, CheckResult, SharedItemDef } from '../types.ts'
 import {
   assertInside,
-  fileHash,
   isEmptyDir,
   linksTo,
   lstatOrNull,
@@ -15,9 +14,11 @@ import {
   realpathOrNull,
   replaceWithCopy,
   sameContent,
+  sha256,
   statOrNull,
   writeIfUnchanged,
 } from './fs-safe.ts'
+import { mergeTomlMcpTable } from './toml-merge.ts'
 
 export interface ItemContext {
   account: Account
@@ -168,6 +169,88 @@ async function compareCopy(ctx: ItemContext, mainSt: Stats, kind: Kind): Promise
   }
 }
 
+async function checkTomlTableMerge(
+  ctx: ItemContext,
+  mainSt: Stats,
+  allowLink: boolean,
+): Promise<CheckResult> {
+  const { kind } = await classify(ctx)
+  const item = ctx.item.path
+  const tableName = ctx.item.tomlMergeTable!
+  switch (kind) {
+    case 'link-ok':
+      if (allowLink) return ok(item)
+      return {
+        level: 'fail',
+        item,
+        code: 'symlink-forbidden',
+        message: `${item} must be a real copy, not a link${hostNote(ctx.item)}`,
+        hint: 'run `sideby doctor --fix` to replace the link with a copy',
+        fixable: true,
+        fix: () => linkToCopy(ctx),
+      }
+    case 'link-other':
+      return await wrongLink(ctx)
+    case 'missing':
+      return missingFix(ctx, !allowLink)
+    case 'file': {
+      if (!mainSt.isFile()) return compareCopy(ctx, mainSt, kind)
+      // WHY: compute expected hash from the same buffer fed to mergeTomlMcpTable so concurrent saves are never overwritten.
+      const [mainText, accBuf] = await Promise.all([
+        readFile(ctx.mainPath, 'utf8'),
+        readFile(ctx.accountPath),
+      ])
+      const beforeHash = sha256(accBuf)
+      const accText = accBuf.toString('utf8')
+      const res = mergeTomlMcpTable(mainText, accText, tableName, {
+        force: ctx.force,
+        syncFalseFlags: ctx.item.tomlSyncFalseFlags,
+      })
+      if (res.unsafeReason)
+        return {
+          level: 'fail',
+          item,
+          code: 'toml-merge.unsupported-syntax',
+          message: `${item} cannot be merged safely (${res.unsafeReason}); left unchanged`,
+          hint: `convert inline tables or dotted keys under ${tableName} into standard [${tableName}.<name>] sections`,
+        }
+      if (res.authConflicts.length)
+        return {
+          level: 'fail',
+          item,
+          code: 'toml-merge.auth-conflict',
+          message: `${item} ${tableName} changed endpoint for ${res.authConflicts.join(', ')} while keeping existing auth settings`,
+          hint: 'clear or migrate old auth fields on those entries manually before re-running `sideby doctor --fix`',
+        }
+      if (!res.changed) return ok(item)
+      const detail = [
+        res.added.length ? `adds ${res.added.join(', ')}` : '',
+        res.updated.length ? `updates ${res.updated.join(', ')}` : '',
+      ]
+        .filter(Boolean)
+        .join('; ')
+      return {
+        level: 'fail',
+        item,
+        code: 'copy.stale',
+        message: `${item} ${tableName} differs from the main account (${detail})`,
+        hint: 'run `sideby doctor --fix`',
+        fixable: true,
+        fix: async () => {
+          const st = await lstatOrNull(ctx.accountPath)
+          const mode = st ? permBits(st) : 0o600
+          const done = await writeIfUnchanged(ctx.accountPath, beforeHash, res.nextText, mode)
+          return done
+            ? { ok: true, message: `merged ${tableName} in ${item} (${detail})` }
+            : { ok: false, message: `${item} changed while syncing; run doctor again` }
+        },
+      }
+    }
+    default:
+      return compareCopy(ctx, mainSt, kind)
+  }
+}
+
 async function checkCopyLike(ctx: ItemContext, mainSt: Stats, allowLink: boolean): Promise<CheckResult> {
   const { kind } = await classify(ctx)
   const item = ctx.item.path
@@ -232,11 +315,13 @@ async function checkJsonKey(ctx: ItemContext): Promise<CheckResult> {
   if (mainVal === undefined) return { level: 'ok', item, code: 'ok', message: `main file has no ${key}` }
   if (!isPlainObject(mainVal))
     return { level: 'fail', item, code: 'json-key.main-not-object', message: `main ${key} is not an object` }
-  const beforeHash = await fileHash(ctx.accountPath)
+  let beforeHash: string | null = null
   let acc: Record<string, unknown> = {}
-  if (beforeHash !== null) {
+  try {
+    const accBuf = await readFile(ctx.accountPath)
+    beforeHash = sha256(accBuf)
     try {
-      const parsed: unknown = JSON.parse(await readFile(ctx.accountPath, 'utf8'))
+      const parsed: unknown = JSON.parse(accBuf.toString('utf8'))
       if (!isPlainObject(parsed)) throw new Error('not an object')
       acc = parsed
     } catch {
@@ -247,8 +332,17 @@ async function checkJsonKey(ctx: ItemContext): Promise<CheckResult> {
         message: `${ctx.item.path} is not a JSON object; sideby will not rewrite it`,
       }
     }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      return {
+        level: 'fail',
+        item,
+        code: 'json-key.not-object',
+        message: `${ctx.item.path} is not a JSON object; sideby will not rewrite it`,
+      }
+    }
   }
-  const accVal = key in acc ? acc[key] : {}
+  const accVal = Object.hasOwn(acc, key) ? acc[key] : {}
   if (!isPlainObject(accVal))
     return {
       level: 'fail',
@@ -256,6 +350,125 @@ async function checkJsonKey(ctx: ItemContext): Promise<CheckResult> {
       code: 'json-key.not-object',
       message: `${key} in ${ctx.item.path} is not an object`,
     }
+
+  if (ctx.item.mergeEntries) {
+    // WHY: null-prototype map + Object.defineProperty prevents prototype keys (`constructor`, `toString`, `__proto__`) from colliding or being dropped.
+    const merged: Record<string, unknown> = Object.create(null)
+    const setOwn = (target: Record<string, unknown>, prop: string, value: unknown) => {
+      Object.defineProperty(target, prop, { value, enumerable: true, writable: true, configurable: true })
+    }
+    const hasAuthHeader = (entry: Record<string, unknown>): boolean => {
+      const hdr = entry.headers
+      if (!isPlainObject(hdr)) return false
+      // WHY: any custom HTTP header (including Cookie or vendor auth headers) could leak credentials to a new endpoint.
+      return Object.keys(hdr).length > 0
+    }
+    const endpointOf = (entry: Record<string, unknown>): string => {
+      const http = entry.url ?? entry.serverUrl ?? entry.httpUrl
+      if (http !== undefined) return `http:${String(http)}`
+      if (entry.command !== undefined) return `stdio:${String(entry.command)}`
+      return ''
+    }
+
+    const added: string[] = []
+    const updated: string[] = []
+    const removed: string[] = []
+    const authConflicts: string[] = []
+    for (const [name, cur] of Object.entries(accVal)) {
+      if (!Object.hasOwn(mainVal, name)) {
+        if (ctx.item.keepExtraEntries || !ctx.force) {
+          setOwn(merged, name, cur)
+          if (!ctx.item.keepExtraEntries) removed.push(name)
+        } else {
+          removed.push(name)
+        }
+      }
+    }
+    for (const [name, mainEntry] of Object.entries(mainVal)) {
+      if (!Object.hasOwn(accVal, name)) {
+        setOwn(merged, name, mainEntry)
+        added.push(name)
+        continue
+      }
+      const curEntry = accVal[name]
+      if (isPlainObject(mainEntry) && isPlainObject(curEntry)) {
+        const epChanged = endpointOf(mainEntry) !== endpointOf(curEntry)
+        if (epChanged && hasAuthHeader(curEntry)) {
+          setOwn(merged, name, curEntry)
+          authConflicts.push(name)
+          continue
+        }
+        const mainIsHttp =
+          mainEntry.url !== undefined || mainEntry.serverUrl !== undefined || mainEntry.httpUrl !== undefined
+        const mainIsStdio = mainEntry.command !== undefined
+        const dropKeys = new Set<string>()
+        if (mainIsHttp && !mainIsStdio) {
+          for (const k of ['command', 'args']) dropKeys.add(k)
+          if (!Object.hasOwn(mainEntry, 'type') && curEntry.type === 'stdio') dropKeys.add('type')
+        } else if (mainIsStdio && !mainIsHttp) {
+          for (const k of ['url', 'serverUrl', 'httpUrl', 'transport']) dropKeys.add(k)
+          if (!Object.hasOwn(mainEntry, 'type') && curEntry.type !== 'stdio') dropKeys.add('type')
+        }
+        const nextEntry: Record<string, unknown> = Object.create(null)
+        for (const [ek, ev] of Object.entries(curEntry)) {
+          if (!dropKeys.has(ek)) setOwn(nextEntry, ek, ev)
+        }
+        for (const [ek, ev] of Object.entries(mainEntry)) setOwn(nextEntry, ek, ev)
+        if (!ctx.force) {
+          if (curEntry.disabled === true) setOwn(nextEntry, 'disabled', true)
+          if (curEntry.enabled === false) setOwn(nextEntry, 'enabled', false)
+        }
+        setOwn(merged, name, nextEntry)
+        if (canonical(nextEntry) !== canonical(curEntry)) updated.push(name)
+      } else {
+        setOwn(merged, name, mainEntry)
+        if (canonical(mainEntry) !== canonical(curEntry)) updated.push(name)
+      }
+    }
+
+    if (authConflicts.length)
+      return {
+        level: 'fail',
+        item,
+        code: 'json-key.auth-conflict',
+        message: `${key} changed endpoint for ${authConflicts.join(', ')} while keeping existing auth headers`,
+        hint: 'clear or migrate old auth headers on those entries manually before re-running `sideby doctor --fix`',
+      }
+    const effectiveRemoved = ctx.item.keepExtraEntries ? [] : removed
+    if (canonical(accVal) === canonical(merged) && effectiveRemoved.length === 0) return ok(item)
+    const detail = [
+      added.length ? `adds ${added.join(', ')}` : '',
+      updated.length ? `updates ${updated.join(', ')}` : '',
+      effectiveRemoved.length ? `removes ${effectiveRemoved.join(', ')}` : '',
+    ]
+      .filter(Boolean)
+      .join('; ')
+    if (effectiveRemoved.length && !ctx.force)
+      return {
+        level: 'fail',
+        item,
+        code: 'json-key.would-remove',
+        message: `${key} differs from the main account and syncing would remove: ${effectiveRemoved.join(', ')}`,
+        hint: 'add them to the main account first, or run `sideby doctor --fix --force` to remove them',
+      }
+    const write = async () => {
+      const next = `${JSON.stringify({ ...acc, [key]: merged }, null, 2)}\n`
+      const done = await writeIfUnchanged(ctx.accountPath, beforeHash, next, 0o600)
+      return done
+        ? { ok: true, message: `merged ${key} (${detail || 'values changed'})` }
+        : { ok: false, message: `${ctx.item.path} changed while syncing; run doctor again` }
+    }
+    return {
+      level: 'fail',
+      item,
+      code: 'json-key.drift',
+      message: `${key} differs from the main account (${detail || 'values changed'})`,
+      hint: 'run `sideby doctor --fix`',
+      fixable: true,
+      fix: write,
+    }
+  }
+
   if (canonical(accVal) === canonical(mainVal)) return ok(item)
   const removed = Object.keys(accVal).filter((k) => !(k in mainVal))
   const added = Object.keys(mainVal).filter((k) => !(k in accVal))
@@ -458,7 +671,10 @@ export async function checkItem(ctx: ItemContext): Promise<ItemCheck> {
         hint: `sideby never replaces links here. Replace it yourself: rm "${ctx.accountPath}" && cp -R "${ctx.mainPath}" "${ctx.accountPath}"`,
       })
     case 'local-if-api':
-      if (!isApi) return done(await checkCopyLike(ctx, mainSt, !item.noSymlink))
+      if (!isApi) {
+        if (ctx.item.tomlMergeTable) return done(await checkTomlTableMerge(ctx, mainSt, !item.noSymlink))
+        return done(await checkCopyLike(ctx, mainSt, !item.noSymlink))
+      }
       if (kind === 'file') return done(ok(item.path))
       if (kind === 'missing')
         return done({

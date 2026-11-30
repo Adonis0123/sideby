@@ -65,7 +65,14 @@ export const grokFamily: FamilyDef = {
     { path: 'hooks', mode: 'copy', hostMessage: HOOKS_DIR_MESSAGE },
     { path: 'hooks-paths', mode: 'copy', hostMessage: REAL_FILE_MESSAGE },
     { path: 'trusted_folders.toml', mode: 'local', hostMessage: REAL_FILE_MESSAGE },
-    { path: 'config.toml', mode: 'local-if-api', noSymlink: true, hostMessage: REAL_FILE_MESSAGE },
+    {
+      path: 'config.toml',
+      mode: 'local-if-api',
+      noSymlink: true,
+      tomlMergeTable: 'mcp_servers',
+      tomlSyncFalseFlags: ['compat.claude.mcps', 'compat.cursor.mcps'],
+      hostMessage: REAL_FILE_MESSAGE,
+    },
     { path: 'auth.json', mode: 'info', noSymlink: true, credential: true, hostMessage: AUTH_MESSAGE },
   ],
   login: {

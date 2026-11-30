@@ -1,6 +1,9 @@
-import { readFile, stat } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { open, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
+import { lstatOrNull, permBits, sha256, writeIfUnchanged } from '../../core/fs-safe.ts'
 import { identityFromJsonFile, identityOf, jwtEmail } from '../../core/identity.ts'
+import { hasCodexSharedKeychainMcpRisk, setTomlTopLevelKey } from '../../core/toml-merge.ts'
 import type { Account, FamilyDef, LoginState, Plugin } from '../../types.ts'
 import { BUILTIN_LOGOS } from '../logos.ts'
 import { nestedFileWrittenAt, resumeSubcommandSession } from '../shared/sessions.ts'
@@ -67,7 +70,7 @@ export const codexFamily: FamilyDef = {
     { path: 'plugins', mode: 'link' },
     { path: 'rules', mode: 'link' },
     { path: 'skills', mode: 'link' },
-    { path: 'config.toml', mode: 'local-if-api' },
+    { path: 'config.toml', mode: 'local-if-api', tomlMergeTable: 'mcp_servers' },
     { path: 'auth.json', mode: 'info', credential: true },
   ],
   login: {
@@ -102,9 +105,74 @@ export const codexFamily: FamilyDef = {
   handoff: codexHandoff,
 }
 
+async function readBoundedRegularFile(filePath: string, maxBytes = 262_144): Promise<string | undefined> {
+  // WHY: O_NONBLOCK + isFile() prevents doctor.check from hanging on a FIFO while still following valid symlinks.
+  const fh = await open(filePath, constants.O_RDONLY | constants.O_NONBLOCK)
+  try {
+    const st = await fh.stat()
+    if (!st.isFile()) return undefined
+    const buf = Buffer.alloc(Math.min(st.size || maxBytes, maxBytes))
+    const { bytesRead } = await fh.read(buf, 0, buf.length, 0)
+    return buf.subarray(0, bytesRead).toString('utf8')
+  } finally {
+    await fh.close()
+  }
+}
+
 export const codexPlugin: Plugin = {
   name: 'codex',
   register(api) {
     api.family(codexFamily)
+    api.on('doctor.check', { family: 'codex' }, async ({ account }) => {
+      if (account.isMain) return []
+      const cfgPath = join(account.dir, 'config.toml')
+      let text: string | undefined
+      try {
+        text = await readBoundedRegularFile(cfgPath)
+        if (!text || !hasCodexSharedKeychainMcpRisk(text)) return []
+      } catch {
+        return []
+      }
+      const lst = await lstatOrNull(cfgPath)
+      const isRealFile = Boolean(lst?.isFile() && !lst.isSymbolicLink())
+      if (isRealFile) {
+        const beforeHash = sha256(Buffer.from(text, 'utf8'))
+        const mode = lst ? permBits(lst) : 0o600
+        return [
+          {
+            level: 'warn',
+            item: 'config.toml#mcp_servers',
+            code: 'codex.mcp-oauth-keyring-shared',
+            message:
+              'config.toml enables remote HTTP MCP servers without mcp_oauth_credentials_store = "file"; macOS Keychain ("Codex MCP Credentials") may be shared across CODEX_HOME accounts',
+            hint: 'run `sideby doctor --fix` to set mcp_oauth_credentials_store = "file" on this account',
+            fixable: true,
+            fix: async () => {
+              const curLst = await lstatOrNull(cfgPath)
+              if (!curLst?.isFile() || curLst.isSymbolicLink()) {
+                return { ok: false, message: 'config.toml is no longer a regular file; skipped' }
+              }
+              const patched = setTomlTopLevelKey(text, 'mcp_oauth_credentials_store', '"file"')
+              if (!patched.changed)
+                return { ok: true, message: 'mcp_oauth_credentials_store already set to "file"' }
+              const ok = await writeIfUnchanged(cfgPath, beforeHash, patched.nextText, mode)
+              return ok
+                ? { ok: true, message: 'set mcp_oauth_credentials_store = "file" in config.toml' }
+                : { ok: false, message: 'config.toml changed while updating; run doctor again' }
+            },
+          },
+        ]
+      }
+      return [
+        {
+          level: 'warn',
+          item: 'config.toml#mcp_servers',
+          code: 'codex.mcp-oauth-keyring-shared',
+          message:
+            'config.toml enables remote HTTP MCP servers without mcp_oauth_credentials_store = "file"; macOS Keychain ("Codex MCP Credentials") may be shared across CODEX_HOME accounts',
+          hint: 'verify per-account OAuth isolation in Codex, or route approved delegated OAuth servers through a Shared Auth Facade',
+        },
+      ]
+    })
   },
 }
