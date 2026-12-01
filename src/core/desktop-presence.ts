@@ -9,6 +9,13 @@ const execFileAsync = promisify(execFile)
 /** Inactivity minutes before local Desktop Presence counts as idle/away (ADR-0094). */
 export const AWAY_IDLE_MINUTES = 10
 export const AWAY_IDLE_SECONDS = AWAY_IDLE_MINUTES * 60
+/**
+ * WHY: ADR-0100 a lock held for less than this, judged by HID idle time (locking takes a key or a pointer move), is a
+ * person stepping away briefly: it does not count as away. Below ActivityWatch's 3-minute AFK default it would flag
+ * normal pauses; 5 minutes matches macOS's common "require password after 5 minutes".
+ */
+export const LOCK_GRACE_MINUTES = 5
+export const LOCK_GRACE_SECONDS = LOCK_GRACE_MINUTES * 60
 /** Shared deadline (ms) for hook desktop probes, alongside ~40 ms Node startup (ADR-0094). */
 export const HOOK_PRESENCE_TIMEOUT_MS = 200
 /** In-process reuse window (ms) for CLI / Panel / Menubar status queries (ADR-0094). */
@@ -19,6 +26,7 @@ export type DesktopPresenceState = 'here' | 'away' | 'unknown'
 export type DesktopPresenceReason =
   | 'active'
   | 'locked'
+  | 'locked-briefly'
   | 'idle'
   | 'not-local'
   | 'probe-blocked'
@@ -31,6 +39,14 @@ export interface DesktopPresence {
   checkedAt: string
   idleSeconds?: number
   locked?: boolean
+}
+
+/**
+ * Whether a lock counts as the person being away (ADR-0094, ADR-0100): confirmed locked past the grace, or locked with
+ * the idle probe failed. `locked` alone is the console's state, also true for a brief lock.
+ */
+export function countedLock(p: Pick<DesktopPresence, 'locked' | 'reason'>): boolean {
+  return p.locked === true && p.reason === 'locked'
 }
 
 export type DesktopPresenceProbe = (opts?: {
@@ -238,8 +254,23 @@ export async function probeDesktopPresence(
     const idleSeconds = idleOut !== undefined ? parseMacHidIdleSeconds(idleOut) : undefined
     if (consoleState && !consoleState.owned) {
       result = { state: 'unknown', reason: 'not-local', source: 'none', checkedAt }
+    } else if (
+      consoleState?.owned &&
+      consoleState.locked &&
+      idleSeconds !== undefined &&
+      idleSeconds < LOCK_GRACE_SECONDS
+    ) {
+      // WHY: ADR-0100 a short lock is not away: `countedLock` is false, so Attended Sessions and Answer Wait carry on.
+      result = {
+        state: 'here',
+        reason: 'locked-briefly',
+        source: 'macos',
+        checkedAt,
+        idleSeconds,
+        locked: true,
+      }
     } else if (consoleState?.owned && consoleState.locked) {
-      // WHY: confirmed local screen lock resolves as away/locked even if the idle probe timed out (ADR-0094).
+      // WHY: confirmed local screen lock held past the grace, or with the idle probe timed out, is away (ADR-0094, ADR-0100).
       result = {
         state: 'away',
         reason: 'locked',

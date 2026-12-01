@@ -2139,7 +2139,7 @@ const en = {
   'ua.offNote':
     'When it is on, sessions sideby starts do not stop to wait for you: no questions, and no prompts asking you to confirm a step.',
   'ua.askingHereNote':
-    'A Schedule Slot is open, and you are active at this Mac, so sessions ask you as usual. Lock the screen or step away for 10 minutes and Unattended Mode takes over.',
+    'A Schedule Slot is open, and you are active at this Mac, so sessions ask you as usual. Stay locked for 5 minutes or away for 10 and Unattended Mode takes over.',
   'ua.askingOffNote':
     'Sessions sideby starts ask you as usual. Turn Unattended Mode on before you step away, set a Schedule, or turn it on automatically when you lock or leave your Mac.',
   'ua.pausedNote': 'Until then, sessions ask you as usual. Resume automatic rules or turn it on now.',
@@ -2178,12 +2178,12 @@ const en = {
   'ua.badgeTitle': 'Sessions sideby starts do not stop to ask you. Open the Unattended page.',
   'ua.whenAway': 'Turn on when away from this Mac',
   'ua.whenAwayNote':
-    'Outside a Schedule Slot, start Unattended Mode when your Mac screen locks or stays idle for 10 minutes.',
-  'ua.whenAwayOnToast': 'Unattended Mode now turns on when your Mac is locked or idle.',
+    "Outside a Schedule Slot, start Unattended Mode when your Mac stays locked for 5 minutes or idle for 10. A Claude session's question still shows first and waits for you.",
+  'ua.whenAwayOnToast': 'Unattended Mode now turns on after 5 minutes locked or 10 minutes idle.',
   'ua.whenAwayOffToast': 'Turned off automatic Unattended Mode when away.',
   'ua.askWhileHere': 'Ask normally while at this Mac',
   'ua.askWhileHereNote':
-    'During a Schedule Slot, keep asking normally while your Mac is unlocked and used within 10 minutes.',
+    'During a Schedule Slot, keep asking normally while you use your Mac. A lock shorter than 5 minutes still counts as here.',
   'ua.askWhileHerePrompt': 'Keep sessions asking normally when you work late during a Schedule Slot?',
   'ua.askWhileHereEnable': 'Enable',
   'ua.askWhileHereOnToast': 'Schedule Slots now ask normally while you are at this Mac.',
@@ -4362,7 +4362,7 @@ const zh: Record<MessageKey, string> = {
     'sideby 启动的会话不会停下来等你：提问按推荐继续；Claude Code 要你确认的操作直接拒绝，会话换个做法或跳过；Claude 回合因为服务器或网络的暂时问题中断时，自动接着跑，最多 3 次。跳过的记在下面。',
   'ua.offNote': '开着时，sideby 启动的会话不停下来等你：不提问，也不弹要你确认的框。',
   'ua.askingHereNote':
-    '当前在时间表时段内，检测到你在电脑前，会话照常提问。锁屏或离开 10 分钟后自动进入无人值守。',
+    '当前在时间表时段内，检测到你在电脑前，会话照常提问。锁屏满 5 分钟或离开满 10 分钟后自动进入无人值守。',
   'ua.askingOffNote': 'sideby 启动的会话照常问你。离开前可立即开启、设时间表，或开启离开电脑时自动接管。',
   'ua.pausedNote': '在那之前，会话照常问你。点“恢复自动规则”或现在手动开启。',
   'ua.turnOn': '现在开',
@@ -4398,11 +4398,12 @@ const zh: Record<MessageKey, string> = {
   'ua.badgePausedUntil': '已暂停 · {back}',
   'ua.badgeTitle': 'sideby 启动的会话不会停下来问你。打开无人值守页。',
   'ua.whenAway': '离开电脑时自动开启',
-  'ua.whenAwayNote': '不在时间表时段内时，锁屏或键鼠闲置满 10 分钟自动进入无人值守。',
-  'ua.whenAwayOnToast': '锁屏或闲置满 10 分钟时将自动开启无人值守。',
+  'ua.whenAwayNote':
+    '不在时间表时段内时，锁屏满 5 分钟或键鼠闲置满 10 分钟自动进入无人值守。Claude 会话的问题仍会先显示出来等你。',
+  'ua.whenAwayOnToast': '锁屏满 5 分钟或闲置满 10 分钟时将自动开启无人值守。',
   'ua.whenAwayOffToast': '已关闭离开电脑时自动开启。',
   'ua.askWhileHere': '人在电脑前时照常提问',
-  'ua.askWhileHereNote': '时间表时段内，只要本机未锁屏且 10 分钟内有操作，就继续照常提问。',
+  'ua.askWhileHereNote': '时间表时段内，你在用电脑就照常提问。锁屏不到 5 分钟仍算你在。',
   'ua.askWhileHerePrompt': '在时间表时段内加班操作电脑时，要让会话照常提问吗？',
   'ua.askWhileHereEnable': '一键开启',
   'ua.askWhileHereOnToast': '时间表时段内你在电脑前时将照常提问。',

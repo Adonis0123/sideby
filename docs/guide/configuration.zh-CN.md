@@ -54,8 +54,8 @@
 | `quota.check.<family>` | 设为 `false` 就不再为这个工具做需要联网的额度查询。目前只有 Grok：每个账号最多每 15 分钟问一次它的命令行，见 [Grok 额度](usage.zh-CN.md#grok-额度)。默认开启，CI 里关闭。 |
 | `unattended.schedule` | [无人值守](usage.zh-CN.md#无人值守unattended-mode)的时间表：每个时段是 `{ "name": "Weeknights", "days": ["mon", "tue", "wed", "thu", "fri"], "start": "23:00", "end": "08:00" }`，24 小时制本机时间；`end` 早于 `start` 就是到第二天早上，相等是全天。用 `sideby unattended schedule` 修改。只要有 `unattended` 这一节，sideby 启动的 Claude、Codex 会话都会加上它的 hook；`sideby config unset unattended` 就不再加。 |
 | `unattended.askWhileHere` | 可选布尔值（`ADR-0094`）。设为 `true` 时，时间表时段内只要本机 macOS 屏幕未锁且 10 分钟内有操作，就照常提问；锁屏、闲置或 SSH/非本机环境时才进入无人值守。macOS 上初次添加唯一时段且未显式设置过时会自动设为 `true`。用 `sideby unattended ask-while-here on\|off` 修改。 |
-| `unattended.whenAway` | 可选布尔值（默认 `false`，`ADR-0094`）。不在时间表时段内时，检测到本机 macOS 屏幕锁定或键鼠闲置满 10 分钟自动进入无人值守。用 `sideby unattended when-away on\|off` 修改。 |
-| `unattended.answerWait` | Claude 会话给你看的提问或确认框等你多少分钟（1 到 120），之后无人值守政策生效时会话不再等（连续锁屏满 60 秒也会提前放行，除非设成 `false`）；`false` 是一直等。没设时 10。用 `sideby unattended wait <分钟>\|off` 设置。 |
+| `unattended.whenAway` | 可选布尔值（默认 `false`，`ADR-0094`）。不在时间表时段内时，检测到本机 macOS 屏幕锁定满 5 分钟或键鼠闲置满 10 分钟自动进入无人值守；这时 Claude 主会话的问题仍先显示出来，按 `answerWait` 等你（`ADR-0100`）。用 `sideby unattended when-away on\|off` 修改。 |
+| `unattended.answerWait` | Claude 会话给你看的提问或确认框等你多少分钟（1 到 120），之后无人值守政策生效时会话不再等（锁屏已满 5 分钟后再连续锁屏 60 秒也会提前放行，除非设成 `false`）；`false` 是一直等。没设时 10。用 `sideby unattended wait <分钟>\|off` 设置。 |
 | `extraSharedItems.<family>` | 在内置清单之外加你自己的共享项，每项要写 Share Mode（`link`、`copy`、`link-or-copy`、`link-or-local`、`local`、`local-if-api`、`info`、`json-key`）。`path` 相对于账号目录，绝对路径和 `..` 会被拒绝。 |
 
 当前 sideby 不认识的键（较新的 sideby 写的，或者拼错了）会被忽略：命令照常运行，`sideby list` 和 `sideby doctor` 会写出这个键和怎么处理（`sideby update`，或 `sideby config unset <key> --yes`）。sideby 改配置时，这些键原样留在原位。认识的键填错了值，sideby 仍会停下，写明哪个键、怎么改。sideby 0.41.2 及更早版本遇到不认识的键也会停下，所以把配置拷到旧版本之前先升级。

@@ -5856,15 +5856,17 @@ function presenceLine(s: import('../core/unattended.ts').UnattendedStatus): stri
   const when =
     p.reason === 'locked'
       ? 'away (screen locked)'
-      : p.reason === 'idle'
-        ? `away (idle ${Math.floor((p.idleSeconds ?? 0) / 60)}m)`
-        : p.reason === 'active'
-          ? 'here (recent input, unlocked)'
-          : p.reason === 'probe-blocked'
-            ? 'unknown (console probe blocked by sandbox)'
-            : p.reason === 'probe-failed'
-              ? 'unknown (local console probe failed)'
-              : 'unknown (not a local graphical console)'
+      : p.reason === 'locked-briefly'
+        ? 'here (screen locked a moment ago, not counted as away yet)'
+        : p.reason === 'idle'
+          ? `away (idle ${Math.floor((p.idleSeconds ?? 0) / 60)}m)`
+          : p.reason === 'active'
+            ? 'here (recent input, unlocked)'
+            : p.reason === 'probe-blocked'
+              ? 'unknown (console probe blocked by sandbox)'
+              : p.reason === 'probe-failed'
+                ? 'unknown (local console probe failed)'
+                : 'unknown (not a local graphical console)'
   return `Desktop presence: ${when}  ${c.dim(`ask-while-here: ${s.askWhileHere ? 'on' : 'off'} · when-away: ${s.whenAway.enabled ? `on (${s.whenAway.idleMinutes}m)` : 'off'}`)}`
 }
 

@@ -97,6 +97,12 @@ const run = (
   }))
 }
 const quiet = sink()
+/** Claude Code's record of the Host process (the hook's parent), which Answer Wait watches. */
+const sessionRecord = (h: FakeHome) =>
+  h.write(
+    `.claude/sessions/${process.ppid}.json`,
+    JSON.stringify({ pid: process.ppid, sessionId: 's1', status: 'busy', updatedAt: 1, statusUpdatedAt: 1 }),
+  )
 
 describe('unattended hook', () => {
   it('allows everything, silently, while Unattended Mode is off', async () => {
@@ -1243,11 +1249,22 @@ describe('Desktop Presence and screen lock in unattended hook (ADR-0094)', () =>
           .code,
         0,
       )
-      assert.equal(
-        (await run(h, ['claude', 'PreToolUse'], ask(), {}, { probeDesktop: probeOf('away', 'idle', false) }))
-          .code,
-        2,
+      // WHY: ADR-0100 away by Desktop Presence alone: the main session's question is shown and Answer Wait decides;
+      // a subagent's (not shown until the hooks return) and any with the wait set to never are refused at once.
+      const idle = { probeDesktop: probeOf('away', 'idle', false) }
+      // No session record to watch: nobody could decide later, so it is refused now.
+      assert.equal((await run(h, ['claude', 'PreToolUse'], ask(), {}, idle)).code, 2)
+      await sessionRecord(h)
+      assert.equal((await run(h, ['claude', 'PreToolUse'], ask(), {}, idle)).code, 0)
+      const sub = JSON.stringify({ ...JSON.parse(ask()), agent_id: 'a1' })
+      const subRun = await run(h, ['claude', 'PreToolUse'], sub, {}, idle)
+      assert.equal(subRun.code, 2)
+      assert.match(subRun.err, /until the user is back/)
+      await h.write(
+        '.config/sideby/config.json',
+        JSON.stringify({ unattended: { whenAway: true, answerWait: false } }),
       )
+      assert.equal((await run(h, ['claude', 'PreToolUse'], ask(), {}, idle)).code, 2)
     })
   })
 
@@ -1259,9 +1276,14 @@ describe('Desktop Presence and screen lock in unattended hook (ADR-0094)', () =>
       await markAttended(stateDir, { sessionId: 's1', family: 'claude' }, tTyped)
 
       const locked = probeOf('away', 'locked', true)
+      await sessionRecord(h)
       const unlocked = probeOf('here', 'active', false)
-      assert.equal((await run(h, ['claude', 'PreToolUse'], ask(), {}, { probeDesktop: locked })).code, 2)
+      // WHY: ADR-0100 locked past the grace: the question is shown and Answer Wait ends it after 60 s of lock.
+      assert.equal((await run(h, ['claude', 'PreToolUse'], ask(), {}, { probeDesktop: locked })).code, 0)
       assert.ok(await readAttended(stateDir, 's1', now))
+      // A counted lock still suspends the Attended Session when the user turned the mode on.
+      await turnOn(h)
+      assert.equal((await run(h, ['claude', 'PreToolUse'], ask(), {}, { probeDesktop: locked })).code, 2)
 
       const retry = await run(
         h,

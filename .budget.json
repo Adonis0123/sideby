@@ -401,7 +401,7 @@
     }
   },
   "tests": {
-    "total": 2228,
+    "total": 2229,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 7,
@@ -452,7 +452,7 @@
       "src/core/cli-commands.test.ts": 8,
       "src/core/config.test.ts": 21,
       "src/core/desktop-app.test.ts": 24,
-      "src/core/desktop-presence.test.ts": 6,
+      "src/core/desktop-presence.test.ts": 7,
       "src/core/disabled.test.ts": 5,
       "src/core/edit-settings.test.ts": 11,
       "src/core/egress.test.ts": 6,
@@ -710,6 +710,12 @@
         "reason": "exit IP limit: user-requested tests and reproductions of review findings, each fails without its fix",
         "from": 2226,
         "to": 2228
+      },
+      {
+        "date": "2026-12-01",
+        "reason": "allowIp: CLI writes, hook and Held fail-closed cases reproduce bugs or cover config writes",
+        "from": 2228,
+        "to": 2229
       }
     ]
   },

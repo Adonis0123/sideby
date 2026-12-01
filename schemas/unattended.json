@@ -194,7 +194,7 @@
           "minimum": 1
         }
       },
-      "description": "Whether Unattended Mode turns on automatically outside a Slot when the local macOS screen is locked or idle for `idleMinutes` (ADR-0094)."
+      "description": "Whether Unattended Mode turns on automatically outside a Slot when the local macOS screen has been locked for 5 minutes or idle for `idleMinutes` (ADR-0094, ADR-0100)."
     },
     "presence": {
       "type": "object",
@@ -230,6 +230,10 @@
             {
               "type": "string",
               "const": "locked"
+            },
+            {
+              "type": "string",
+              "const": "locked-briefly"
             },
             {
               "type": "string",
