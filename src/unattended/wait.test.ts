@@ -631,6 +631,39 @@ describe('Answer Wait with continuous screen lock and done protection (ADR-0094)
       })
       assert.equal(never.waits, 0)
     })
+
+    // WHY: ADR-0100 away by `whenAway` alone: shown first, refused only after the wait, with the reason; a script is not.
+    await withFakeHome(async (h) => {
+      await h.write('.config/sideby/config.json', JSON.stringify({ unattended: { whenAway: true } }))
+      const idle: DesktopPresenceProbe = async () => ({
+        state: 'away',
+        reason: 'idle',
+        source: 'macos',
+        checkedAt: new Date(T0).toISOString(),
+        idleSeconds: 900,
+        locked: false,
+      })
+      await screen(h, 'waiting', T0)
+      const asked = await run(h, ['claude', 'PermissionRequest'], request('AskUserQuestion'), {
+        probeDesktop: idle,
+      })
+      const d = JSON.parse(asked.out).hookSpecificOutput.decision
+      assert.equal(d.behavior, 'deny')
+      assert.ok(asked.minutes >= 10 && asked.minutes < 10.1, `went on after ${asked.minutes} minutes`)
+      assert.match(d.message, /until the user is back/)
+      await screen(h, 'idle', T0)
+      const woke = await run(h, ['claude', 'StopWait'], stop('I can use React or Vue. Should I use React?'), {
+        probeDesktop: idle,
+      })
+      assert.equal(woke.code, 2)
+      assert.match(woke.err, /until the user is back/)
+      const script = await run(h, ['claude', 'PermissionRequest'], request('AskUserQuestion'), {
+        probeDesktop: idle,
+        env: { CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' },
+      })
+      assert.equal(script.waits, 0)
+      assert.equal(JSON.parse(script.out).hookSpecificOutput.decision.behavior, 'deny')
+    })
   })
 
   it('withdrawPendingDecision leaves a record intact if it was already marked done', async () => {

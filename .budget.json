@@ -401,7 +401,7 @@
     }
   },
   "tests": {
-    "total": 2226,
+    "total": 2227,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 7,
@@ -452,7 +452,7 @@
       "src/core/cli-commands.test.ts": 8,
       "src/core/config.test.ts": 21,
       "src/core/desktop-app.test.ts": 24,
-      "src/core/desktop-presence.test.ts": 6,
+      "src/core/desktop-presence.test.ts": 7,
       "src/core/disabled.test.ts": 5,
       "src/core/edit-settings.test.ts": 11,
       "src/core/egress.test.ts": 18,
@@ -704,6 +704,12 @@
         "reason": "MCP multi-account config writes, auth conflict guards, and TOML/JSON merge logic (ADR-0007)",
         "from": 2222,
         "to": 2226
+      },
+      {
+        "date": "2026-12-01",
+        "reason": "reproduces ADR-0099 bug: a 2-minute screen lock counted as away and refused a question",
+        "from": 2226,
+        "to": 2227
       }
     ]
   },

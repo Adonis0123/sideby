@@ -368,7 +368,7 @@ sideby unattended on --until 07:30                # 也可以 --for 4h 或 --slo
 sideby unattended off                             # 在时段内或离开生效时自动暂停
 sideby unattended pause --for 1h                  # 临时暂停时间表和离开自动开启（pause off 恢复）
 sideby unattended ask-while-here on               # 时间表时段内只要本机有人操作就照常提问
-sideby unattended when-away on                    # 锁屏或闲置满 10 分钟时自动进入无人值守
+sideby unattended when-away on                    # 锁屏满 5 分钟或闲置满 10 分钟时自动进入无人值守
 sideby unattended schedule preset weeknights      # 周一到周五，23:00 到次日 08:00
 sideby unattended schedule add --days sat,sun --from 01:00 --to 09:00 --name "Weekend nights"
 sideby unattended                                 # 生效状态、政策、本机在场探测与待决定数量
@@ -383,8 +383,8 @@ sideby unattended pending reopen <id>             # 把标错的恢复成待决�
 - hook 每次调用都现读时间表、手动状态和本机在场探测，所以 22:30 启动的会话进入时段、锁屏或解锁时会自动切换，不用重启。hook 自己出错时，会话就像没有这个功能时一样运行。
 - 早上回来，`sideby unattended pending` 按项目（会话所在的仓库，worktree 算它的主仓库）列出它们，没人碰过的在前。多数时候你直接在会话里回复，不会去点已处理，所以 sideby 读每个会话自己的记录（Claude 和 Codex）：记下之后你在那个会话里说过话的，标成 **you wrote in the session afterwards**（之后在这个会话里说过话）。这只说明你回来过，不说明事情处理完了，所以逐条看一眼，再用 `sideby unattended pending done <id>`（几条一起用 `--ids <a,b>`）标掉；标错了用 `reopen <id>` 恢复。斜杠命令、别的会话发来的消息、后台通知和 sideby 自己的提示都不算。它只读记录、只留时间，不调模型。
 - Pending Decision 只存在本机，直到你标成已处理，标完 30 天后删除。一段无人值守结束时，sideby 通知插件一次（`unattended.ended` 事件，见[插件](plugins.zh-CN.md)），插件可以把它转给你自己的通知工具；sideby 自己不发任何通知。
-- 提前回来了？直接在想用的会话里打字就行：你在哪个 Claude 会话里打字，那个会话在你每条消息后 30 分钟内照常问你，提问和确认框都照常出现（锁屏期间暂挂计时，解锁后接着算）。其他会话照样按无人值守政策运行，之后也不用再打开。第一次生效时，会话里会显示一行说明。只有你打的字才算：后台任务的通知、`sideby send` 或别的会话发来的消息、sideby 启动会话时带的那条 prompt、AI 自己做的事都不算。替你往终端里打字的工具（比如 tmux `send-keys`）在 Claude Code 看来和你一样，会让那个会话算作有人在。这个版本之前启动的会话和 Codex 会话没有这个功能。`sideby unattended` 会列出这些会话；`sideby unattended off` 或 `pause` 全部关掉或暂停。
-- 看到问题后走开了？Claude 会话给你看的提问或确认框会等你 10 分钟；只要设的不是 `off`（一直等），本机连续锁屏满 60 秒且无人值守政策允许时也会提前继续。到时还没人回答，会话就按上面的做法继续：能撤回的按推荐选项继续，确认框回答“否”，从不替你点“是”。回合末尾用文字提的问题也一样。每一条都会记下等了多久（“等了 10 分钟没人回答”）。无人值守政策关着时，问题一直等，到时段开始或离开电脑时再继续。`sideby unattended wait 30` 改等待时间（1 到 120 分钟），`sideby unattended wait off` 让问题一直等你。后台子 agent 的确认框和 Codex 仍然等你。
+- 提前回来了？直接在想用的会话里打字就行：你在哪个 Claude 会话里打字，那个会话在你每条消息后 30 分钟内照常问你，提问和确认框都照常出现（锁屏满 5 分钟后暂挂计时，解锁后接着算；锁屏不到 5 分钟不受影响）。其他会话照样按无人值守政策运行，之后也不用再打开。第一次生效时，会话里会显示一行说明。只有你打的字才算：后台任务的通知、`sideby send` 或别的会话发来的消息、sideby 启动会话时带的那条 prompt、AI 自己做的事都不算。替你往终端里打字的工具（比如 tmux `send-keys`）在 Claude Code 看来和你一样，会让那个会话算作有人在。这个版本之前启动的会话和 Codex 会话没有这个功能。`sideby unattended` 会列出这些会话；`sideby unattended off` 或 `pause` 全部关掉或暂停。
+- 看到问题后走开了？Claude 会话给你看的提问或确认框会等你 10 分钟；只要设的不是 `off`（一直等），本机锁屏已满 5 分钟、之后又连续锁屏 60 秒，且无人值守政策允许时也会提前继续。到时还没人回答，会话就按上面的做法继续：能撤回的按推荐选项继续，确认框回答“否”，从不替你点“是”。回合末尾用文字提的问题也一样。每一条都会记下等了多久（“等了 10 分钟没人回答”）。无人值守政策关着时，问题一直等，到时段开始或离开电脑时再继续。`sideby unattended wait 30` 改等待时间（1 到 120 分钟），`sideby unattended wait off` 让问题一直等你。后台子 agent 的确认框和 Codex 仍然等你。开了 `when-away` 且不在时段内时，问题不会没显示就被拒：它先显示出来照上面这样等，会话读到的说明也写明你回来就恢复。
 - `sideby config unset unattended` 之后启动的会话就不再加这个 hook。
 - 面板里有单独的「无人值守」页（`sideby ui --page unattended`），macOS 菜单栏也同步显示状态、一键开关与待决定条数：清晰的三态卡片（「照常提问」「已暂停」「无人值守」）、「现在开」/「暂停」/「恢复自动规则」、「离开电脑时自动开启」、时间表上方的「人在电脑前时照常提问」、「照常问你的会话」、「没人回答时」、按项目分组的待你决定以及受保护范围。
 

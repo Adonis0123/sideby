@@ -5,6 +5,7 @@ import {
   AWAY_IDLE_SECONDS,
   HOOK_PRESENCE_TIMEOUT_MS,
   hasLocalDesktopPresence,
+  LOCK_GRACE_SECONDS,
   parseMacHidIdleSeconds,
   parseMacRootConsole,
   probeDesktopPresence,
@@ -178,6 +179,22 @@ describe('Desktop Presence parsers and probe (ADR-0094)', () => {
       }),
     })
     assert.deepEqual([idle.state, idle.reason, idle.idleSeconds], ['away', 'idle', AWAY_IDLE_SECONDS])
+  })
+
+  it('does not count a lock held under the grace as away (ADR-0100)', async () => {
+    const lockedFor = (seconds: number) =>
+      probeDesktopPresence({
+        env: {},
+        platform: 'darwin',
+        uid: 501,
+        exec: async (_file, args) => ({
+          stdout: args.includes('Root') ? rootSample({ rootLocked: 'Yes' }) : hidSample(seconds),
+        }),
+      })
+    const brief = await lockedFor(11)
+    assert.deepEqual([brief.state, brief.reason, brief.locked], ['here', 'locked-briefly', true])
+    const long = await lockedFor(LOCK_GRACE_SECONDS)
+    assert.deepEqual([long.state, long.reason, long.locked], ['away', 'locked', true])
   })
 
   it('reuses cached readings within 5 seconds when opted into cacheMs without mock exec', async () => {

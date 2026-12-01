@@ -13,6 +13,7 @@ import { type FileHandle, open, readdir, realpath, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import {
+  countedLock,
   type DesktopPresence,
   type DesktopPresenceProbe,
   HOOK_PRESENCE_TIMEOUT_MS,
@@ -452,7 +453,7 @@ export async function sessionUnattended(opts: {
     presence,
     session: opts.session,
   })
-  const attended = presence.locked === true ? undefined : rawAttended
+  const attended = countedLock(presence) ? undefined : rawAttended
   const state = effectivePolicyState(policy, eff)
   return {
     on: !eff.askNormally && !attended,

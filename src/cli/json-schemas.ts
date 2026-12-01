@@ -2610,7 +2610,7 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
         },
         {
           description:
-            'Whether Unattended Mode turns on automatically outside a Slot when the local macOS screen is locked or idle for `idleMinutes` (ADR-0094).',
+            'Whether Unattended Mode turns on automatically outside a Slot when the local macOS screen has been locked for 5 minutes or idle for `idleMinutes` (ADR-0094, ADR-0100).',
         },
       ),
       presence: Type.Object(
@@ -2619,6 +2619,7 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
           reason: Type.Union([
             Type.Literal('active'),
             Type.Literal('locked'),
+            Type.Literal('locked-briefly'),
             Type.Literal('idle'),
             Type.Literal('not-local'),
             Type.Literal('probe-blocked'),

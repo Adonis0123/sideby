@@ -8,6 +8,7 @@ import type { Env } from '../types.ts'
 import { editConfigUnattended } from './config.ts'
 import {
   AWAY_IDLE_MINUTES,
+  countedLock,
   type DesktopPresence,
   type DesktopPresenceProbe,
   hasLocalDesktopPresence,
@@ -218,7 +219,7 @@ export async function unattendedStatus(opts: {
     pending: (await listPendingDecisions(opts.paths.stateDir, { now, prune: !opts.readOnly })).length,
     attended: await listAttended(opts.paths.stateDir, now, {
       prune: !opts.readOnly,
-      locked: presence.locked === true,
+      locked: countedLock(presence),
     }),
     coverage: coverageOf(opts.families, configured, agySetup?.status === 'enabled'),
     ...(agySetup ? { agySetup } : {}),

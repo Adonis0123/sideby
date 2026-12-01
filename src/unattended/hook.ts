@@ -27,6 +27,8 @@ import { constants as fsConstants, type Stats } from 'node:fs'
 import { open, realpath } from 'node:fs/promises'
 import { isAbsolute, join, resolve, sep } from 'node:path'
 import {
+  AWAY_IDLE_MINUTES,
+  countedLock,
   type DesktopPresence,
   type DesktopPresenceProbe,
   HOOK_PRESENCE_TIMEOUT_MS,
@@ -68,12 +70,14 @@ import {
   readUnattendedOverride,
   readUnattendedPolicyConfig,
   UNATTENDED_ENV,
+  type UnattendedEffective,
   type UnattendedState,
   unattendedState,
 } from '../core/unattended-state.ts'
 import {
   type LockWaitState,
   lastLook,
+  readScreen,
   type ScreenMark,
   waitedMinutes,
   watchScreen,
@@ -395,6 +399,33 @@ export function questionText(input: Record<string, unknown>): string {
   return parts.join('\n\n') || JSON.stringify(input)
 }
 
+/** Why Desktop Presence alone, outside any Slot (`whenAway`), made the session unattended (ADR-0100). */
+export type AwayCause = 'locked' | 'idle'
+
+/** The away cause of an effective state: only `whenAway`'s, since a Slot's own end says more (ADR-0100). */
+export function awayCause(eff: Pick<UnattendedEffective, 'reason'>): AwayCause | undefined {
+  return eff.reason === 'away-locked' ? 'locked' : eff.reason === 'away-idle' ? 'idle' : undefined
+}
+
+/** How long the mode is on, as the refusal notes say it. */
+function whenText(state: UnattendedState, now: Date, zh: boolean, away: AwayCause | undefined): string {
+  const until = state.until ? clockText(Date.parse(state.until), now.getTime(), zh) : undefined
+  const session = state.reason === 'session'
+  if (zh) {
+    if (session) return '（这个会话）'
+    if (until) return `（到 ${until}）`
+    if (away === 'locked') return '（用户锁屏离开了，回来就恢复）'
+    if (away === 'idle') return `（电脑 ${AWAY_IDLE_MINUTES} 分钟以上没人用，用户回来就恢复）`
+    return '（没有结束时间）'
+  }
+  if (session) return 'for this session'
+  if (until) return `until ${until}`
+  if (away === 'locked') return 'while the screen is locked, until the user is back'
+  if (away === 'idle')
+    return `while nobody has used this computer for ${AWAY_IDLE_MINUTES} minutes or more, until the user is back`
+  return 'with no end set'
+}
+
 /**
  * What the model reads instead of an answer. `waited`: the question was on screen this many minutes with nobody
  * answering (Answer Wait); the session shows the text too, so it opens with what happened for the person coming back.
@@ -405,18 +436,16 @@ export function questionReason(
   zh: boolean,
   kept: boolean,
   waited?: number,
+  away?: AwayCause,
 ): string {
-  const until = state.until ? clockText(Date.parse(state.until), now.getTime(), zh) : undefined
-  const session = state.reason === 'session'
+  const when = whenText(state, now, zh, away)
   if (zh) {
-    const when = session ? '（这个会话）' : until ? `（到 ${until}）` : '（没有结束时间）'
     const keep = kept ? 'sideby 已把这个问题记下，等用户回来看' : 'sideby 没能记下这个问题，请写进最终汇报'
     const head = waited
       ? `${waited} 分钟没人回答：sideby 无人值守已开启${when}，会话不再等回答，${keep}。`
       : `未显示：sideby 无人值守已开启${when}，现在没人能回答，${keep}。`
     return `${head}不要再问。能撤回的选择按推荐的选项继续，在最终汇报里写出这个问题和你的选择。删除、对外发送或发布、部署、付费等难撤回的操作不要做：跳过它，运行 \`sideby unattended defer "<一句话>"\` 记下，再继续做其余的事。用户自己的规则或项目文档已对这类操作常设授权的，照那份授权做。`
   }
-  const when = session ? 'for this session' : until ? `until ${until}` : 'with no end set'
   const keep = kept
     ? 'sideby kept this question for the user to look at later'
     : 'sideby could not keep this question, so put it in your final report'
@@ -537,18 +566,16 @@ export function stopReason(
   zh: boolean,
   kept: boolean,
   waited?: number,
+  away?: AwayCause,
 ): string {
-  const until = state.until ? clockText(Date.parse(state.until), now.getTime(), zh) : undefined
-  const session = state.reason === 'session'
+  const when = whenText(state, now, zh, away)
   if (zh) {
-    const when = session ? '（这个会话）' : until ? `（到 ${until}）` : '（没有结束时间）'
     const keep = kept ? 'sideby 已把你的问题记下，等用户回来看' : 'sideby 没能记下你的问题，请写进最终汇报'
     const head = waited
       ? `${waited} 分钟没人回复你的问题：sideby 无人值守已开启${when}，${keep}。这条不是用户的回复。`
       : `没人能回答：sideby 无人值守已开启${when}，${keep}。`
     return `${head}不要等回复，也不要再问。能撤回的选择按推荐的选项继续，一直做到完。删除、对外发送或发布、部署、付费等难撤回的操作不要做：跳过它，运行 \`sideby unattended defer "<一句话>"\` 记下，再做完其余的事。用户自己的规则或项目文档已对这类操作常设授权的，照那份授权做。最后写一份最终汇报，列出你做的每个选择和记下的每件事，不提任何问题。`
   }
-  const when = session ? 'for this session' : until ? `until ${until}` : 'with no end set'
   const keep = kept
     ? 'sideby kept your question for the user to look at later'
     : 'sideby could not keep your question, so put it in your final report'
@@ -654,9 +681,14 @@ export function permissionText(tool: string, input: Record<string, unknown>): st
  * What the model reads instead of the permission prompt Claude Code would have shown. `waited`: the prompt was on
  * screen this many minutes with nobody answering (Answer Wait).
  */
-export function permissionReason(state: UnattendedState, now: Date, kept: boolean, waited?: number): string {
-  const until = state.until ? clockText(Date.parse(state.until), now.getTime(), false) : undefined
-  const when = state.reason === 'session' ? 'for this session' : until ? `until ${until}` : 'with no end set'
+export function permissionReason(
+  state: UnattendedState,
+  now: Date,
+  kept: boolean,
+  waited?: number,
+  away?: AwayCause,
+): string {
+  const when = whenText(state, now, false, away)
   const keep = kept ? ' sideby kept this request for the user to look at later.' : ''
   const head = waited
     ? `Not allowed: nobody confirmed this action in ${minutesText(waited)}, and sideby's Unattended Mode is on ${when}.`
@@ -741,6 +773,17 @@ async function decide(
     session,
   })
   const state = effectivePolicyState(policy, eff)
+  const away = awayCause(eff)
+  // WHY: ADR-0100 away judged only by Desktop Presence is a guess: Claude's main session shows the question and lets
+  // Answer Wait decide, so a person back within the wait still answers it. A script (`claude -p`, the Agent SDK:
+  // `CLAUDE_CODE_ENTRYPOINT` `sdk-*`) shows no dialog, so it is refused at once as before.
+  const script = (env.CLAUDE_CODE_ENTRYPOINT ?? '').startsWith('sdk-')
+  const showThenWait = family === 'claude' && away !== undefined && answerWait !== null && !script
+  // WHY: ADR-0100 held only where Answer Wait can watch the session record; otherwise nobody would ever decide.
+  const canWait = async (sessionId: string | undefined) =>
+    showThenWait &&
+    sessionId !== undefined &&
+    (await readScreen(env, waitTools(deps).pid, sessionId)) !== undefined
   // Answer Wait: what Claude Code shows is watched while the mode is off too, since it may come on before anyone answers.
   const watch = permission && answerWait !== null
   if (eff.askNormally && !watch) return undefined
@@ -758,7 +801,7 @@ async function decide(
     if (family !== 'claude' || !sessionId) return undefined
     const r = await readAttended(paths.stateDir, sessionId, now)
     if (!r) return undefined
-    if ((await getPresence()).locked === true) return undefined
+    if (countedLock(await getPresence())) return undefined
     if (!tell || r.toldAt) return {}
     return {
       answer: {
@@ -817,7 +860,7 @@ async function decide(
       if (!question) return undefined
       return {
         json: (reason) => ({ decision: 'continue', reason }),
-        reason: (kept) => stopReason(state, now, zh, kept),
+        reason: (kept) => stopReason(state, now, zh, kept, undefined, away),
         keep: () =>
           addPendingDecision(paths.stateDir, { kind: 'question', ...agyWhere, text: question }, now, {
             dedupe: true,
@@ -826,12 +869,14 @@ async function decide(
     }
     // Once per stop: a turn the hook already kept going ends as the model leaves it.
     if (v.stop_hook_active !== false) return undefined
+    // The turn ends on its question; `StopWait` wakes it if nobody replies in time (ADR-0100).
+    if (v.agent_id === undefined && (await canWait(text(v.session_id, 256)))) return undefined
     const message = typeof v.last_assistant_message === 'string' ? v.last_assistant_message : ''
     const question = endingQuestion(message)
     if (!question) return undefined
     return {
       json: (reason) => ({ decision: 'block', reason }),
-      reason: (kept) => stopReason(state, now, zh, kept),
+      reason: (kept) => stopReason(state, now, zh, kept, undefined, away),
       keep: () =>
         addPendingDecision(paths.stateDir, { kind: 'question', ...where, text: question }, now, {
           dedupe: true,
@@ -843,18 +888,21 @@ async function decide(
   const payloadAccount = payload.account ?? account
   if (permission) {
     // Asked in front of someone (an Attended Session) or while asking normally: shown, and watched while it waits.
-    const shown = !eff.askNormally ? await attended(payload.sessionId, false) : {}
+    const held = !payload.agentId && (await canWait(payload.sessionId))
+    const shown = !eff.askNormally && !held ? await attended(payload.sessionId, false) : {}
     if (shown) return watch ? answerAfterWait(payload, env, now.getTime(), deps) : undefined
   } else if (payload.tool === askTool) {
     const here = await attended(payload.sessionId, true)
     if (here) return here.answer
+    // Shown; its `PermissionRequest` waits (ADR-0077). A subagent's is not shown until the hooks return, so it is refused.
+    if (!payload.agentId && (await canWait(payload.sessionId))) return undefined
   }
   if (permission)
     return {
       json: (message) => ({
         hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'deny', message } },
       }),
-      reason: (kept) => permissionReason(state, now, kept),
+      reason: (kept) => permissionReason(state, now, kept, undefined, away),
       keep: () =>
         addPendingDecision(
           paths.stateDir,
@@ -876,7 +924,7 @@ async function decide(
     const question = questionText(payload.input)
     return {
       ...(family === 'agy' ? { json: (reason: string) => ({ decision: 'deny', reason }) } : {}),
-      reason: (kept) => questionReason(state, now, zh, kept),
+      reason: (kept) => questionReason(state, now, zh, kept, undefined, away),
       keep: () =>
         addPendingDecision(
           paths.stateDir,
@@ -982,19 +1030,23 @@ export async function runUnattendedHook(
  * Whether the session is unattended right now: effective Unattended Mode is on (Schedule, Desktop Presence, manual state
  * and session flag, read fresh) and the session has no active unlocked Attended Session.
  */
-async function isOn(env: Env, now: Date, sessionId: string, deps: UnattendedHookDeps): Promise<boolean> {
+async function isOn(
+  env: Env,
+  now: Date,
+  sessionId: string,
+  deps: UnattendedHookDeps,
+): Promise<{ on: boolean; away: AwayCause | undefined }> {
   const paths = resolvePaths(env)
-  return (
-    await sessionUnattended({
-      stateDir: paths.stateDir,
-      configFile: paths.configFile,
-      session: env[UNATTENDED_ENV] === '1',
-      sessionId,
-      now,
-      env,
-      ...(deps.probeDesktop ? { probeDesktop: deps.probeDesktop } : {}),
-    })
-  ).on
+  const r = await sessionUnattended({
+    stateDir: paths.stateDir,
+    configFile: paths.configFile,
+    session: env[UNATTENDED_ENV] === '1',
+    sessionId,
+    now,
+    env,
+    ...(deps.probeDesktop ? { probeDesktop: deps.probeDesktop } : {}),
+  })
+  return { on: r.on, away: awayCause(r.effective) }
 }
 
 /** Effective Unattended Mode + lock state for Answer Wait at `at` (ADR-0094); Attended Session counts as on while waiting. */
@@ -1002,7 +1054,13 @@ async function modeAt(
   env: Env,
   at: Date,
   deps: UnattendedHookDeps,
-): Promise<{ state: UnattendedState; on: boolean; locked: boolean; answerWait: number | null }> {
+): Promise<{
+  state: UnattendedState
+  away: AwayCause | undefined
+  on: boolean
+  locked: boolean
+  answerWait: number | null
+}> {
   const paths = resolvePaths(env)
   const { schedule, answerWait, askWhileHere, whenAway } = await readUnattendedPolicyConfig(paths.configFile)
   const override = await readUnattendedOverride(paths.stateDir)
@@ -1020,7 +1078,7 @@ async function modeAt(
       : { state: 'unknown', reason: 'not-local', source: 'none', checkedAt: at.toISOString() }
   const eff = effectiveUnattended({ policy, override, askWhileHere, whenAway, presence, session })
   const state = effectivePolicyState(policy, eff)
-  return { state, on: !eff.askNormally, locked: presence.locked === true, answerWait }
+  return { state, away: awayCause(eff), on: !eff.askNormally, locked: countedLock(presence), answerWait }
 }
 
 /** The clock, the wait and the Host, as Answer Wait's watches use them. */
@@ -1050,14 +1108,16 @@ async function actAfterWait(opts: {
   shownBy?: number
   moved?: () => Promise<boolean>
   keep: (at: Date, waited: number) => PendingInput
-}): Promise<{ at: Date; waited: number; state: UnattendedState; kept: boolean } | undefined> {
+}): Promise<
+  { at: Date; waited: number; state: UnattendedState; away: AwayCause | undefined; kept: boolean } | undefined
+> {
   const { env, deps, sessionId } = opts
   const t = waitTools(deps)
   const lockState: LockWaitState = {}
-  let verifiedState: UnattendedState | undefined
+  let verified: { state: UnattendedState; away: AwayCause | undefined } | undefined
   const settings = async () => {
     const m = await modeAt(env, new Date(t.clock()), deps)
-    verifiedState = m.state
+    verified = { state: m.state, away: m.away }
     return { wait: m.answerWait, on: m.on, locked: m.locked }
   }
   const look = {
@@ -1097,8 +1157,8 @@ async function actAfterWait(opts: {
     await deps.afterKeep?.()
     const second = await lastLook({ ...look, mark })
     if (second === 'act') {
-      const state = verifiedState ?? (await modeAt(env, at, deps)).state
-      return { at, waited, state, kept: kept !== undefined }
+      const { state, away } = verified ?? (await modeAt(env, at, deps))
+      return { at, waited, state, away, kept: kept !== undefined }
     }
     if (kept) await withdrawPendingDecision(stateDir, kept, at).catch(() => {})
     if (second === 'stop') return undefined
@@ -1147,7 +1207,7 @@ async function answerAfterWait(
         : { kind: 'permission', ...where, text: permissionText(payload.tool, payload.input), waited },
   })
   if (!done) return undefined
-  const { at, waited, state, kept } = done
+  const { at, waited, state, away, kept } = done
   const deny = (message: string) => ({
     hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'deny', message } },
   })
@@ -1156,8 +1216,8 @@ async function answerAfterWait(
     json: deny,
     reason: () =>
       question
-        ? questionReason(state, at, prefersChinese(env), kept, waited)
-        : permissionReason(state, at, kept, waited),
+        ? questionReason(state, at, prefersChinese(env), kept, waited, away)
+        : permissionReason(state, at, kept, waited, away),
   }
 }
 
@@ -1186,7 +1246,9 @@ async function wakeAfterWait(
   const question = sessionId ? endingQuestion(message) : undefined
   if (!sessionId || !question) return undefined
   if ((await modeAt(env, new Date(start), deps)).answerWait === null) return undefined
-  if (await isOn(env, new Date(start), sessionId, deps)) return undefined
+  // On already: the first `Stop` entry kept the turn going, unless only Desktop Presence put it on (ADR-0100).
+  const mode = await isOn(env, new Date(start), sessionId, deps)
+  if (mode.on && (!mode.away || (env.CLAUDE_CODE_ENTRYPOINT ?? '').startsWith('sdk-'))) return undefined
   const stateDir = resolvePaths(env).stateDir
   // Someone typed after this Stop: the question is answered, even when that turn already ended.
   const moved = async () => {
@@ -1213,7 +1275,7 @@ async function wakeAfterWait(
     }),
   })
   if (!done) return undefined
-  return stopReason(done.state, done.at, prefersChinese(env), done.kept, done.waited)
+  return stopReason(done.state, done.at, prefersChinese(env), done.kept, done.waited, done.away)
 }
 
 /** A prompt id as Claude Code writes it; anything else is not looked for. */
@@ -1286,7 +1348,7 @@ async function retryAfterFailure(
   const said = [text(v.last_assistant_message, 1000), text(v.error_details, 1000)].filter(Boolean).join(' ')
   // A later failure that is not retried (a used-up Quota, a lasting error) or comes while the mode is off still
   // takes over the session: the wait an earlier failure left must not wake it.
-  if (!error || !passingFailure(error, said) || !(await isOn(env, now, sessionId, deps))) {
+  if (!error || !passingFailure(error, said) || !(await isOn(env, now, sessionId, deps)).on) {
     await clearRetryStreak(paths.stateDir, sessionId).catch(() => {})
     return undefined
   }
@@ -1314,6 +1376,6 @@ async function retryAfterFailure(
   await sleep(retryDelay(streak.count))
   if ((deps.parentGone ?? (() => process.ppid === 1))()) return undefined
   if ((await readRetryStreak(paths.stateDir, sessionId))?.token !== streak.token) return undefined
-  if (!(await isOn(env, clock(), sessionId, deps))) return undefined
+  if (!(await isOn(env, clock(), sessionId, deps)).on) return undefined
   return retryMessage(error, text(v.last_assistant_message, 1000) ?? '', streak.count, prefersChinese(env))
 }
