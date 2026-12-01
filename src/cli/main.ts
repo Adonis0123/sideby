@@ -359,6 +359,9 @@ does not take, or the file changed meanwhile; 2 malformed command line.`,
   network: `sideby network [check|diagnose] [--json]
        sideby network allow <country>... [--yes] [--json]
        sideby network on|off [--yes] [--json]
+       sideby network ip [--json]
+       sideby network ip lock|clear [--yes] [--json]
+       sideby network ip add|remove <ip>... [--yes] [--json]
 
 Network check: before sideby starts a Claude or Codex account, and before each prompt and tool call in a session
 it started, check the country the requests leave from. When it is not one you allowed, or cannot be told within 3
@@ -367,13 +370,20 @@ or a node in the wrong country; it does not make use from an unsupported region 
 
 sideby asks the vendor's own https://api.anthropic.com or chatgpt.com /cdn-cgi/trace, through the
 account's proxy settings, with no credential, account or identity, and keeps only the country and a hash of the
-address. Results are reused for 60 seconds. Off by default; off in CI. Sessions started without sideby (running
-claude or codex directly) are not checked. API accounts are never checked.
+address in its cache. Results are reused for 60 seconds. Off by default; off in CI. Sessions started without sideby
+(running claude or codex directly) are not checked. API accounts are never checked.
+
+Optionally the exit IP can be limited too: with a list of allowed IPs, requests go through only when the country is
+allowed and the exit IP is one of them. The list is kept in clear in the settings file; block messages never show an
+address. An empty list (the default) means any IP.
 
 network        shows the setting and the newest result per address (no request)
 network check  asks every address now
 network diagnose  offline and read-only: redacted proxy or direct, local TCP listener, and cached Guard state
 allow          sets the allowed countries (two letters, such as US JP); on and off turn it on and off
+ip             lists the allowed exit IPs (no request)
+ip lock        asks api.anthropic.com and chatgpt.com for the current exit IP and adds it (both, when they differ)
+ip add|remove  adds or removes exit IPs you type; ip clear removes them all (any IP again)
 Only a loopback listener is probed; remote proxies are not resolved or connected.
 A reachable TCP listener does not prove the proxy protocol works. SOCKS is shown but Guard supports HTTP CONNECT only.
 To skip it once: sideby run <account> --ignore-network (also sideby next --ignore-network).
@@ -381,10 +391,11 @@ To skip it once: sideby run <account> --ignore-network (also sideby next --ignor
 Examples:
   sideby network allow US JP --yes
   sideby network on --yes
+  sideby network ip lock --yes
   sideby network check
   sideby network diagnose --json
-Exit: 0 shown or changed; 10 a change was shown and waits for --yes; 1 a country code that is not one, or on with
-no country allowed; 2 malformed command line.`,
+Exit: 0 shown or changed; 10 a change was shown and waits for --yes; 1 a country code or IP address that is not one,
+on with no country allowed, or ip lock that could not find the current exit IP; 2 malformed command line.`,
   unattended: `sideby unattended [status] [--json]
        sideby unattended on [--for <n>h|<n>m | --until <HH:MM|date and time> | --slot-end] [--json]
        sideby unattended off [--json]

@@ -2339,6 +2339,10 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
       allow: Type.Array(Str, {
         description: 'Allowed countries (ISO 3166-1 alpha-2), `allow` in the settings file.',
       }),
+      allowIp: Type.Array(Str, {
+        description:
+          'Allowed exit IP addresses, `allowIp` in the settings file: while on, a request passes only when its country is allowed and, when this is not empty, its exit address is one of these. Empty: any address.',
+      }),
       active: Type.Boolean({
         description: 'It checks Launches now: switched on, a country allowed, and not in CI.',
       }),
@@ -2384,6 +2388,9 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
           error: Type.Optional(Type.String({ description: 'Why the newest check could not tell.' })),
           ipChanged: Type.Boolean({
             description: 'The exit address changed in the last day (a notice only).',
+          }),
+          blockedByIp: Type.Boolean({
+            description: 'Blocked because the exit address is not in `allowIp` while the country is allowed.',
           }),
         }),
       ),
@@ -2538,10 +2545,42 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
       file: Type.String({
         description: 'The settings file changed (ADR-0099: the shared Network Guard file).',
       }),
-      before: Type.Object({ guard: Type.Boolean(), allow: Type.Array(Str) }),
-      after: Type.Object({ guard: Type.Boolean(), allow: Type.Array(Str) }),
+      before: Type.Object({ guard: Type.Boolean(), allow: Type.Array(Str), allowIp: Type.Array(Str) }),
+      after: Type.Object({ guard: Type.Boolean(), allow: Type.Array(Str), allowIp: Type.Array(Str) }),
+      exits: Type.Optional(
+        Type.Array(
+          Type.Object({
+            url: Type.String({ description: 'The `/cdn-cgi/trace` address asked.' }),
+            ip: Type.Optional(Type.String({ description: 'The exit address it saw now.' })),
+            loc: Type.Optional(Type.String({ description: 'The country it saw now.' })),
+            error: Type.Optional(Type.String({ description: 'Why it could not tell.' })),
+          }),
+          {
+            description:
+              '`ip lock` only: what each trace address saw now; every address found is added (two when the proxy sends the vendors through different nodes).',
+          },
+        ),
+      ),
     },
-    { title: 'sideby network on|off|allow --json' },
+    { title: 'sideby network on|off|allow|ip lock|add|remove|clear --json' },
+  ),
+  'network-ip': Type.Object(
+    {
+      schemaVersion: Version,
+      allowIp: Type.Array(Str, {
+        description: 'Allowed exit IP addresses (`allowIp` in the settings file); empty: any address.',
+      }),
+      guard: Type.Boolean({ description: 'Network Guard is switched on; the list applies only then.' }),
+      active: Type.Boolean({ description: 'It checks Launches now: on and not in CI.' }),
+      file: Type.String({ description: 'The shared settings file.' }),
+      problem: Type.Optional(
+        Type.Object({
+          state: Type.Union([Type.Literal('newer'), Type.Literal('unreadable')]),
+          reason: Type.String(),
+        }),
+      ),
+    },
+    { title: 'sideby network ip --json' },
   ),
   unattended: Type.Object(
     {

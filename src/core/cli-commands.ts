@@ -722,7 +722,7 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     id: 'network',
     group: 'health',
     usage: 'sideby network [check]',
-    help: 'stop Claude and Codex when requests would leave from a country you did not allow (network on|off|allow <CC>... [--yes])',
+    help: 'stop Claude and Codex when requests would leave from a country, or optionally an exit IP, you did not allow (network on|off|allow <CC>... | network ip lock [--yes])',
     summary: {
       en: 'Stop Claude and Codex when requests leave from a country you did not allow',
       zh: '请求从你没允许的国家或地区发出时，拦下 Claude 和 Codex',

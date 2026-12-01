@@ -338,18 +338,21 @@ sideby network on --yes            # 打开
 sideby network                     # 查看设置和每个地址最近的结果
 sideby network check               # 现在查一次
 sideby network diagnose            # 离线查看路由、TCP listener 和缓存 Guard 状态
+sideby network ip lock --yes       # 可选：再限定只允许现在这个出口 IP
 ```
+
+**出口 IP 限制（可选）。** 只查地区时，代理换到同一地区的另一个节点不会被发现。想连这种情况也拦下，就列出允许的出口 IP：列了以后，地区允许、并且出口 IP 是其中之一才放行；列表为空（默认）表示不限 IP。面板对话框里显示你现在的出口 IP，带**加入当前 IP**，有一个输入框可以手动填，已允许的 IP 显示成小块，点一下删除。在终端里，`sideby network ip lock --yes` 向 `api.anthropic.com` 和 `chatgpt.com` 查你现在的 IP 并加进去（代理让两者走不同节点时两个都加）；`sideby network ip add <ip> --yes`、`ip remove <ip> --yes`、`ip clear --yes` 改列表，`sideby network ip` 查看列表。拦截提示里不会显示 IP，只说出口 IP 不在你的列表里，并给出 `sideby network ip lock`。列表只在检查开着时生效，最多 20 个，关着时也可以改。列表里有不是 IP 的值时，检查开着就会全部拦下；用 `sideby network ip remove '<值>' --yes` 删掉。
 
 面板里的**诊断连接**，或 `sideby network diagnose --json`，只能手动触发，而且只读。它不发 trace，只显示当前选中的脱敏代理（只留协议、主机和端口，无代理显示 `direct`）、本地回环地址的 TCP listener 结果和缓存 Guard 结果及检查时间。它不解析或连接远程代理，非 HTTP 代理未写端口时不猜默认端口；CLI 还跳过通用更新检查和 Unattended ended 通知的联网或写盘副作用。Clash、v2rayN 或其他代理软件的 direct、HTTP、SOCKS 设置都按同一方式识别。listener 能连上不代表 HTTP CONNECT、SOCKS 或上游代理可用。Guard 只支持 HTTP CONNECT；SOCKS 或 HTTPS 路由标为 `guardSupport: "unsupported"` 时，请配置 HTTP 代理或使用直连，sideby 不会自行切换出口。**让 AI 诊断**打开独立的固定只读任务，只带这些 facts；直接运行 `sideby ask --task network-diagnose` 也会现场生成同一组 facts。预览和任务文件写入前会清除 URL userinfo，不带无关上下文或安装、写入命令，也不修改网络设置或代码。打开网络对话框时原有的自动在线检查保持不变。
 
 打开后，sideby 在启动 Claude 或 Codex 账号前，以及它启动的会话里每条消息、每次工具调用前都会检查。地区不在允许范围内，或者查不出来（代理没开、断网），这次启动、这条消息或这次工具调用就会被拦下，并说明原因和怎么办。会话中查不出时会先重试，最多约 30 秒，免得短暂断网把后台任务的完成通知这类工具不会重发的消息拦掉。这类消息在 Claude 会话里还是被拦了的话，sideby 会先扣住，等网络恢复后再交给会话，会话不会白等；面板顶部会出现横幅，带**重新检查**按钮。临时跳过一次：`sideby run <账号> --ignore-network`。不想检查了就运行 `sideby network off --yes`（或在面板里关掉），正在运行的会话也会马上放行，会话里的拦截提示也会这样说。不知道该允许哪些地区，或者被拦了不知道为什么？点对话框或横幅上的**让 AI 帮我**，会用你自己的 AI 开一个任务：它先查你现在在哪，再问你允许哪些地区，你同意后才改设置。
 
-- sideby 带着账号的代理设置，访问服务商自己的 `/cdn-cgi/trace`（`api.anthropic.com`、`chatgpt.com`），所以检查和真实请求走同一条路。请求不带任何凭证、账号或身份，只保留国家或地区和地址的哈希。结果 60 秒内复用，大多数消息不用等；换 Wi-Fi、开关 VPN 能马上发现，代理软件里切换节点约一分钟内发现。
+- sideby 带着账号的代理设置，访问服务商自己的 `/cdn-cgi/trace`（`api.anthropic.com`、`chatgpt.com`），所以检查和真实请求走同一条路。请求不带任何凭证、账号或身份，缓存只保留国家或地区和地址的哈希；你允许的出口 IP 以原文存在设置文件里。结果 60 秒内复用，大多数消息不用等；换 Wi-Fi、开关 VPN 能马上发现，代理软件里切换节点约一分钟内发现。
 - 只检查 sideby 启动的会话。直接运行 `claude` 或 `codex` 不检查。
 - Codex 要先信任 hook 才会在会话中检查：在那个账号里输入 `/hooks`，信任 `network-hook`。之前只在启动前检查。自己带了 `--settings` 启动的 Claude 会话也只在启动前检查。
 - API 账号（用密钥登录的账号，不管接口指向哪里）一律不检查。支持 `http://` 代理；SOCKS 代理没法通过它检查，按“查不出”处理。
-- 同一地区内出口 IP 变了，只提示，不拦截。
-- 开关和允许的地区存在 `~/.config/network-guard/config.json`，其他网络检查工具可以共用这份文件，结果存在 `~/.cache/network-guard/`。旧版 sideby 的设置会在第一次运行时搬过去，只搬一次；之后删掉这个文件，检查就是关着的。请用 `sideby network` 或面板修改，不要手工改文件。
+- 同一地区内出口 IP 变了，只提示，不拦截；列了允许的出口 IP 时除外。
+- 开关、允许的地区和允许的出口 IP 存在 `~/.config/network-guard/config.json`，其他网络检查工具可以共用这份文件，结果存在 `~/.cache/network-guard/`。旧版 sideby 的设置会在第一次运行时搬过去，只搬一次；之后删掉这个文件，检查就是关着的。请用 `sideby network` 或面板修改，不要手工改文件。
 
 ## 无人值守（Unattended Mode）
 

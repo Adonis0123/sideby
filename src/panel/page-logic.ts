@@ -1560,17 +1560,21 @@ export function stripSecrets(text: string): { text: string; removed: boolean } {
 export function networkTaskFacts(n: {
   guard: boolean
   allow: readonly string[]
+  allowIp?: readonly string[]
   targets: readonly {
     url: string
     status: string
     loc?: string
     checkedAt?: string
     error?: string
+    blockedByIp?: boolean
     accounts: readonly string[]
   }[]
   accounts: readonly { ref: string; skip?: string }[]
 }): string[] {
   const out = [`guard: ${n.guard ? 'on' : 'off'}`, `allow: ${n.allow.join(', ') || 'none'}`]
+  // ADR-0099 amendment: how many exit addresses are allowed, never which: the facts go into a prompt.
+  if (n.allowIp?.length) out.push(`exit IP limited to ${n.allowIp.length} address(es) (not shown)`)
   for (const t of n.targets) {
     let host = t.url
     try {
@@ -1579,7 +1583,7 @@ export function networkTaskFacts(n: {
       // keep the URL
     }
     out.push(
-      `${host}: ${t.status}${t.loc ? `, country ${t.loc}` : ''}${t.checkedAt ? `, checked ${t.checkedAt}` : ''}${t.error ? `, ${t.error}` : ''} (${t.accounts.join(', ')})`,
+      `${host}: ${t.status}${t.blockedByIp ? ' (exit IP not in the allowed list)' : ''}${t.loc ? `, country ${t.loc}` : ''}${t.checkedAt ? `, checked ${t.checkedAt}` : ''}${t.error ? `, ${t.error}` : ''} (${t.accounts.join(', ')})`,
     )
   }
   for (const a of n.accounts) if (a.skip) out.push(`${a.ref}: not checked here (${a.skip})`)

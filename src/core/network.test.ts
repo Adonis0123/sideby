@@ -5,11 +5,12 @@ import { readdir, readFile } from 'node:fs/promises'
 import { describe, it } from 'node:test'
 import { Value } from 'typebox/value'
 import { diffSnapshots, type FakeHome, snapshot, withFakeHome } from '../../testing/index.ts'
-import { takeIgnoreNetwork } from '../cli/commands.ts'
+import { parseArgs } from '../cli/args.ts'
+import { cmdNetwork, takeIgnoreNetwork } from '../cli/commands.ts'
 import { OUTPUT_SCHEMAS } from '../cli/json-schemas.ts'
 import { claudePlugin } from '../families/claude/index.ts'
 import { codexPlugin } from '../families/codex/index.ts'
-import { createRuntime } from '../runtime.ts'
+import { createRuntime, type Runtime } from '../runtime.ts'
 import { editConfigPath, settableKeys } from './config.ts'
 import {
   DECIDED_BY_ENV,
@@ -326,7 +327,7 @@ describe('settings', () => {
       await assert.rejects(readFile(file, 'utf8'), { code: 'ENOENT' })
       await setNetwork(h.env, { allow: ['us', 'jp'] }, { apply: true })
       const on = await setNetwork(h.env, { guard: true }, { apply: true })
-      assert.deepEqual(on.after, { guard: true, allow: ['US', 'JP'] })
+      assert.deepEqual(on.after, { guard: true, allow: ['US', 'JP'], allowIp: [] })
       assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), {
         version: 1,
         guard: true,
@@ -335,7 +336,7 @@ describe('settings', () => {
       assert.ok(Value.Check(OUTPUT_SCHEMAS['network-set']!, { schemaVersion: 1, ...on }))
       await assert.rejects(setNetwork(h.env, { allow: [] }, { apply: true }), /turn it off first/)
       const off = await setNetwork(h.env, { guard: false }, { apply: true })
-      assert.deepEqual(off.after, { guard: false, allow: ['US', 'JP'] })
+      assert.deepEqual(off.after, { guard: false, allow: ['US', 'JP'], allowIp: [] })
       // ADR-0099: sideby's own config is no longer written.
       assert.equal(await readFile(config, 'utf8'), '{}')
     })
@@ -352,7 +353,7 @@ describe('settings', () => {
       }
       const r = await setNetwork(h.env, { guard: true }, { apply: true, write: otherWriterFirst })
       assert.equal(calls, 2)
-      assert.deepEqual(r.after, { guard: true, allow: ['SG'] })
+      assert.deepEqual(r.after, { guard: true, allow: ['SG'], allowIp: [] })
       assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { version: 1, guard: true, allow: ['SG'] })
       const alwaysChanged: typeof writeGuardConfig = async () => 'conflict'
       await assert.rejects(setNetwork(h.env, { guard: false }, { apply: true, write: alwaysChanged }), {
@@ -369,7 +370,7 @@ describe('settings', () => {
         JSON.stringify({ network: { guard: true, allow: ['US'] } }),
       )
       const preview = await setNetwork(h.env, { allow: ['JP'] }, { apply: false })
-      assert.deepEqual(preview.before, { guard: true, allow: ['US'] })
+      assert.deepEqual(preview.before, { guard: true, allow: ['US'], allowIp: [] })
       await assert.rejects(readFile(guardConfigPath(h.env), 'utf8'), { code: 'ENOENT' })
       await assert.rejects(readFile(migratedMarkPath(h.env), 'utf8'), { code: 'ENOENT' })
       await assert.rejects(editConfigPath(config, 'network.guard', false), { code: 'network-moved' })
@@ -453,6 +454,173 @@ describe('settings', () => {
         error: 'ECONNREFUSED',
       })
       assert.doesNotMatch(JSON.stringify(p), /user|password|private/)
+    })
+  })
+})
+
+/** `sideby network <argv>` in this process, against `rt`. */
+async function network(rt: Runtime, argv: string[]) {
+  const out: string[] = []
+  const code = await cmdNetwork(
+    parseArgs(argv, ['json', 'yes']),
+    { out: (s) => out.push(s), err: () => {} },
+    rt,
+  )
+  return { code, out: out.join('\n') }
+}
+
+describe('the exit IP limit (ADR-0099 amendment)', () => {
+  it('refuses a Launch from an address outside allowIp without naming one, and keeps addresses out of the session', async () => {
+    await withFakeHome(async (h) => {
+      const { rt } = await setup(h, undefined)
+      const file = guardConfigPath(h.env)
+      await writeGuardConfig(file, { guard: true, allow: ['US'], allowIp: ['198.51.100.9'] })
+      await assert.rejects(rt.prepareLaunch('claude:001', [], 'run'), (err: unknown) => {
+        assert.equal((err as UserError).code, 'network-blocked')
+        assert.match((err as UserError).message, /not in the allowed list/)
+        assert.match((err as UserError).message, /sideby network ip lock/)
+        assert.doesNotMatch((err as UserError).message, /203\.0\.113\.7|198\.51\.100\.9/)
+        return true
+      })
+      const s = await rt.networkStatus()
+      assert.deepEqual(s.allowIp, ['198.51.100.9'])
+      const anthropic = s.targets.find((t) => t.url === TRACE.anthropic)
+      assert.equal(anthropic?.status, 'blocked')
+      assert.equal(anthropic?.blockedByIp, true)
+      assert.ok(Value.Check(OUTPUT_SCHEMAS.network!, { schemaVersion: 1, ...s }))
+      await writeGuardConfig(file, { guard: true, allow: ['US'], allowIp: ['203.0.113.7'] })
+      const p = await rt.prepareLaunch('claude:001', [], 'run')
+      assert.ok(!Object.values(p.env).some((v) => v?.includes('203.0.113.7')))
+    })
+  })
+
+  it('`ip lock` adds every address the vendors see, previews first, and changes nothing when none answers', async () => {
+    await withFakeHome(async (h) => {
+      await h.write('.claude/settings.json', '{}')
+      await h.write('.codex/auth.json', '{}', 0o600)
+      await h.write('.codex/config.toml', '')
+      const answers: Record<string, string> = {
+        [TRACE.anthropic]: 'ip=203.0.113.7\nloc=US\n',
+        [TRACE.chatgpt]: 'ip=2001:DB8::7\nloc=US\n',
+      }
+      let down = false
+      const fetcher = async (url: string) => {
+        if (down) throw new Error('timeout')
+        return answers[url]!
+      }
+      const rt = await createRuntime({
+        env: { ...h.env, LANG: 'en_US.UTF-8' },
+        builtins,
+        network: { fetcher, print: 'p' },
+      })
+      const file = guardConfigPath(h.env)
+      const preview = await network(rt, ['ip', 'lock', '--json'])
+      assert.equal(preview.code, 10)
+      const shown = JSON.parse(preview.out)
+      assert.deepEqual(shown.after.allowIp, ['203.0.113.7', '2001:db8::7'])
+      assert.deepEqual(
+        shown.exits.map((x: { ip?: string }) => x.ip),
+        ['203.0.113.7', '2001:db8::7'],
+      )
+      assert.ok(Value.Check(OUTPUT_SCHEMAS['network-set']!, shown))
+      await assert.rejects(readFile(file, 'utf8'), { code: 'ENOENT' })
+      const done = await network(rt, ['ip', 'lock', '--yes'])
+      assert.equal(done.code, 0)
+      assert.match(done.out, /added 203\.0\.113\.7, 2001:db8::7/)
+      const written = await readFile(file, 'utf8')
+      assert.deepEqual(JSON.parse(written), {
+        version: 1,
+        guard: false,
+        allow: [],
+        allowIp: ['203.0.113.7', '2001:db8::7'],
+      })
+      down = true
+      await assert.rejects(network(rt, ['ip', 'lock', '--yes']), { code: 'network-unknown' })
+      assert.equal(await readFile(file, 'utf8'), written)
+    })
+  })
+
+  it('`ip add|remove|clear` change only the address list, also while off, and a retry keeps another writer’s address', async () => {
+    await withFakeHome(async (h) => {
+      const { rt } = await setup(h, undefined)
+      const file = guardConfigPath(h.env)
+      await setNetwork(h.env, { allow: ['US'] }, { apply: true })
+      assert.equal((await network(rt, ['ip', 'add', '198.51.100.9', '2001:DB8::7'])).code, 10)
+      assert.equal((await network(rt, ['ip', 'add', '198.51.100.9', '2001:DB8::7', '--yes'])).code, 0)
+      assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).allowIp, ['198.51.100.9', '2001:db8::7'])
+      await assert.rejects(network(rt, ['ip', 'add', '198.51.100.300', '--yes']), { code: 'network-bad-ip' })
+      let calls = 0
+      const otherWriterFirst: typeof writeGuardConfig = async (f, c, o) => {
+        if (calls++ === 0)
+          await writeGuardConfig(f, {
+            guard: false,
+            allow: ['US'],
+            allowIp: ['198.51.100.9', '203.0.113.50'],
+          })
+        return writeGuardConfig(f, c, o)
+      }
+      const r = await setNetwork(
+        h.env,
+        { allowIp: { add: ['203.0.113.60'] } },
+        { apply: true, write: otherWriterFirst },
+      )
+      assert.equal(calls, 2)
+      assert.deepEqual(r.after.allowIp, ['198.51.100.9', '203.0.113.50', '203.0.113.60'])
+      const listed = JSON.parse((await network(rt, ['ip', '--json'])).out)
+      assert.deepEqual(listed.allowIp, r.after.allowIp)
+      assert.ok(Value.Check(OUTPUT_SCHEMAS['network-ip']!, listed))
+      assert.equal((await network(rt, ['ip', 'remove', '203.0.113.50', '--yes'])).code, 0)
+      assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).allowIp, ['198.51.100.9', '203.0.113.60'])
+      assert.equal((await network(rt, ['ip', 'clear'])).code, 10)
+      assert.equal((await network(rt, ['ip', 'clear', '--yes'])).code, 0)
+      assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { version: 1, guard: false, allow: ['US'] })
+    })
+  })
+})
+
+describe('exit IP list repairs and limits (ADR-0099 amendment)', () => {
+  it('refuses to turn the check on over a value that is not an address, and `ip remove` takes it out', async () => {
+    await withFakeHome(async (h) => {
+      const { rt } = await setup(h, undefined)
+      const file = guardConfigPath(h.env)
+      const config = JSON.stringify({
+        version: 1,
+        guard: false,
+        allow: ['US'],
+        allowIp: ['198.51.100.9', 'oops'],
+      })
+      await h.write(file.slice(h.home.length + 1), config)
+      await assert.rejects(setNetwork(h.env, { guard: true }, { apply: true }), (err: unknown) => {
+        assert.equal((err as UserError).code, 'network-bad-ip')
+        assert.match((err as UserError).message, /"oops"/)
+        assert.match((err as UserError).message, /sideby network ip remove/)
+        return true
+      })
+      assert.equal(await readFile(file, 'utf8'), config)
+      assert.equal((await network(rt, ['ip', 'remove', 'oops', '--yes'])).code, 0)
+      assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).allowIp, ['198.51.100.9'])
+      assert.equal((await setNetwork(h.env, { guard: true }, { apply: true })).applied, true)
+      const on = JSON.parse(await readFile(file, 'utf8'))
+      await h.write(
+        file.slice(h.home.length + 1),
+        JSON.stringify({ ...on, allowIp: ['198.51.100.9', 'again'] }),
+      )
+      assert.equal((await network(rt, ['ip', 'remove', 'again', '--yes'])).code, 0)
+      assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { ...on, allowIp: ['198.51.100.9'] })
+    })
+  })
+
+  it('allows at most 20 addresses: over the limit only a removal goes through', async () => {
+    await withFakeHome(async (h) => {
+      const { rt } = await setup(h, undefined)
+      const file = guardConfigPath(h.env)
+      const ips = Array.from({ length: 22 }, (_, i) => `198.51.100.${i + 1}`)
+      await writeGuardConfig(file, { guard: false, allow: ['US'], allowIp: ips.slice(0, 20) })
+      await assert.rejects(network(rt, ['ip', 'add', '203.0.113.7', '--yes']), { code: 'network-ip-limit' })
+      await writeGuardConfig(file, { guard: false, allow: ['US'], allowIp: ips })
+      assert.equal((await network(rt, ['ip', 'remove', '198.51.100.1', '--yes'])).code, 0)
+      assert.equal(JSON.parse(await readFile(file, 'utf8')).allowIp.length, 21)
+      await assert.rejects(network(rt, ['ip', 'add', '203.0.113.7', '--yes']), { code: 'network-ip-limit' })
     })
   })
 })

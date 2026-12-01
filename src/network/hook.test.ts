@@ -203,19 +203,22 @@ describe('network hook', () => {
     })
   })
 
-  it('treats a missing config as off, and keeps the started-with list when config is not JSON', async () => {
+  it('treats a missing config as off, and blocks without asking when config is not JSON (ADR-0099 amendment)', async () => {
     await withFakeHome(async (h) => {
       const env = sessionEnv(h.path('net'), 'US')
       await writeFile(guardFile(env), '{ not json')
       const broken = sink()
+      let asked = 0
+      const fetcher = async () => {
+        asked++
+        return trace('US')()
+      }
       assert.equal(
-        await runNetworkHook(['claude', 'UserPromptSubmit'], env, broken, {
-          fetcher: trace('HK'),
-          print: 'p',
-        }),
+        await runNetworkHook(['claude', 'UserPromptSubmit'], env, broken, { fetcher, print: 'p' }),
         2,
       )
-      assert.match(broken.lines.join(''), /美国（US）/)
+      assert.equal(asked, 0)
+      assert.match(broken.lines.join(''), /读不了/)
       const gone = sink()
       const noConfig = { ...env, XDG_CONFIG_HOME: h.path('no-config') }
       assert.equal(
@@ -247,6 +250,46 @@ describe('network hook', () => {
       const held = await markers(env[NETWORK_ENV.dir])
       assert.equal(held.length, 1)
       assert.equal(await readFile(join(env[NETWORK_ENV.dir], 'held', held[0]!), 'utf8'), 'blocked')
+    })
+  })
+
+  it('passes only an exit IP in allowIp, and says a block is about the address without naming one (ADR-0099 amendment)', async () => {
+    await withFakeHome(async (h) => {
+      const env = sessionEnv(h.path('net'), 'US')
+      await writeGuard(env, { guard: true, allow: ['US'], allowIp: ['198.51.100.9'] })
+      const bad = sink()
+      assert.equal(
+        await runNetworkHook(['claude', 'UserPromptSubmit'], env, bad, { fetcher: trace('US'), print: 'p' }),
+        2,
+      )
+      const text = bad.lines.join('')
+      assert.match(text, /出口 IP 不在允许的 IP 里/)
+      assert.match(text, /sideby network ip lock/)
+      assert.doesNotMatch(text, /203\.0\.113\.7|198\.51\.100\.9/)
+      await writeGuard(env, { guard: true, allow: ['US'], allowIp: ['198.51.100.9', '203.0.113.7'] })
+      const ok = sink()
+      assert.equal(
+        await runNetworkHook(['codex', 'PreToolUse'], env, ok, { fetcher: trace('US'), print: 'p' }),
+        0,
+      )
+      assert.deepEqual(ok.lines, [])
+    })
+  })
+
+  it('blocks without asking when allowIp in the running settings is not a list of addresses (ADR-0099 amendment)', async () => {
+    await withFakeHome(async (h) => {
+      const env = sessionEnv(h.path('net'), 'US')
+      await writeGuard(env, { guard: true, allow: ['US'], allowIp: ['not an address'] })
+      let asked = 0
+      const err = sink()
+      const fetcher = async () => {
+        asked++
+        return trace('US')()
+      }
+      assert.equal(await runNetworkHook(['claude', 'UserPromptSubmit'], env, err, { fetcher, print: 'p' }), 2)
+      assert.equal(asked, 0)
+      assert.match(err.lines.join(''), /allowIp is not a list of IP addresses/)
+      assert.match(err.lines.join(''), /sideby network ip clear --yes/)
     })
   })
 
@@ -454,6 +497,62 @@ describe('network hook: a prompt the Host made itself (spec §3.35)', () => {
       assert.deepEqual(held.lines, [])
       assert.deepEqual(time.waits, [15_000, 30_000, 60_000, 60_000, 60_000])
       assert.equal(asked, 4)
+    })
+  })
+
+  it('hands a held notification over only from an exit IP in allowIp (ADR-0099 amendment)', async () => {
+    await withFakeHome(async (h) => {
+      const env = sessionEnv(h.path('net'), 'US')
+      await writeGuard(env, { guard: true, allow: ['US'], allowIp: ['198.51.100.9'] })
+      await runNetworkHook(['claude', 'UserPromptSubmit'], env, sink(), {
+        fetcher: trace('US'),
+        print: 'p',
+        input: promptInput(NOTIFICATION),
+      })
+      const time = fakeTime()
+      const ips = ['203.0.113.7', '198.51.100.9']
+      let asked = 0
+      const held = sink()
+      const code = await runNetworkHook(['claude', 'Held'], env, held, {
+        fetcher: async () => `ip=${ips[asked++] ?? '198.51.100.9'}\nloc=US\n`,
+        print: 'p',
+        now: time.now,
+        sleep: time.sleep,
+        parentGone: () => false,
+        input: promptInput(NOTIFICATION),
+      })
+      assert.equal(code, 2)
+      assert.equal(asked, 2)
+      assert.ok(held.lines.join('').includes(NOTIFICATION))
+    })
+  })
+
+  it('keeps a held notification, asking nothing, while the settings cannot be read (ADR-0099 amendment)', async () => {
+    await withFakeHome(async (h) => {
+      const env = sessionEnv(h.path('net'), 'US')
+      await runNetworkHook(['claude', 'UserPromptSubmit'], env, sink(), {
+        fetcher: trace('HK'),
+        print: 'p',
+        input: promptInput(NOTIFICATION),
+      })
+      await writeGuard(env, { guard: true, allow: ['US'], allowIp: ['not an address'] })
+      const time = fakeTime()
+      let asked = 0
+      const held = sink()
+      const code = await runNetworkHook(['claude', 'Held'], env, held, {
+        fetcher: async () => {
+          asked++
+          return trace('US')()
+        },
+        print: 'p',
+        now: time.now,
+        sleep: time.sleep,
+        parentGone: () => time.waits.length >= 3,
+        input: promptInput(NOTIFICATION),
+      })
+      assert.equal(code, 0)
+      assert.equal(asked, 0)
+      assert.deepEqual(held.lines, [])
     })
   })
 

@@ -9046,11 +9046,29 @@ const MAIN = String.raw`
   function openNet() {
     const n = netState()
     if (!n) return
-    net = { guard: n.guard, allow: [...n.allow], checking: false, diagnosing: false, diagnosis: null }
+    net = { guard: n.guard, allow: [...n.allow], allowIp: [...(n.allowIp || [])], checking: false, diagnosing: false, diagnosis: null, exits: null, exitsLoading: false }
     showDialog('net')
     renderNet()
     // Opening it answers "where am I now" at once, unless a result is fresh.
     if (!n.targets.some((x) => x.checkedAt && Date.now() - Date.parse(x.checkedAt) < 60000)) netCheck()
+    netExits()
+  }
+  // ADR-0099 amendment: the current exit address in clear, asked when the dialog opens, kept in the dialog only.
+  async function netExits() {
+    const mine = net
+    if (!mine) return
+    mine.exitsLoading = true
+    if (dlg.kind === 'net') renderNet()
+    try {
+      const r = await api('/api/network/ip', {})
+      if (net !== mine) return
+      mine.exits = r.exits
+    } catch (e) {
+      if (net !== mine) return
+      toast(t('net.checkFailed', { msg: e.message }), { kind: 'fail' })
+    }
+    mine.exitsLoading = false
+    if (dlg.kind === 'net') renderNet()
   }
   async function netCheck() {
     if (!net) net = { guard: false, allow: [], checking: false }
@@ -9103,6 +9121,75 @@ const MAIN = String.raw`
       if (dlg.kind === 'net') renderNet()
     })
   }
+  // ADR-0099 amendment: the allowed exit addresses change at once, in click order, shown before the write. Each write
+  // says what to add or take out (or to add the current address) and the server merges it into the file as it is now,
+  // so an address removed elsewhere since the dialog opened never comes back; undo reverses only what that write did.
+  let netIpPending = 0
+  function netIpApply(change, opts) {
+    opts = opts || {}
+    const body = change.lock ? { allowIpLock: true } : change.add ? { allowIpAdd: change.add } : { allowIpRemove: change.remove }
+    const adding = change.lock ? netCurrentIps() : change.add || []
+    net.allowIp = change.remove ? net.allowIp.filter((x) => !change.remove.includes(x)) : [...net.allowIp, ...adding.filter((x) => !net.allowIp.includes(x))]
+    netIpPending++
+    renderNet()
+    netSaving = netSaving.then(async () => {
+      try {
+        const r = await api('/api/network/settings', Object.assign({ confirm: true }, body))
+        await load({ silent: true })
+        if (r.exits && net) net.exits = r.exits
+        const added = r.after.allowIp.filter((x) => !r.before.allowIp.includes(x))
+        const removed = r.before.allowIp.filter((x) => !r.after.allowIp.includes(x))
+        const undo = added.length ? { remove: added } : removed.length ? { add: removed } : null
+        const text = opts.undone ? t('net.undone') : r.after.allowIp.length ? t('net.savedIp', { n: r.after.allowIp.length }) : t('net.savedIpNone')
+        toast(text, opts.undone || !undo ? { key: 'net' } : { key: 'net', action: { label: t('toast.undo'), run: () => netIpApply(undo, { undone: true }) }, duration: 10000 })
+        if (opts.done) opts.done()
+      } catch (e) {
+        toast(e.message, { kind: 'fail' })
+      }
+      const n = netState()
+      if (--netIpPending === 0 && n && net) net.allowIp = [...(n.allowIp || [])]
+      if (dlg.kind === 'net') renderNet()
+    })
+  }
+  function netCurrentIps() { return net && net.exits ? [...new Set(net.exits.map((x) => x.ip).filter(Boolean))] : [] }
+  // A typo is caught here, before it shows as a chip; the server still decides (and spells IPv6 its one way).
+  function netLooksLikeIp(v) {
+    const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(v)
+    if (m) return m.slice(1).every((x) => Number(x) <= 255)
+    return v.includes(':') && /^[0-9a-fA-F:.]+$/.test(v)
+  }
+  function netIpAdd(e) {
+    e.preventDefault()
+    const input = e.currentTarget.elements.ip
+    const v = input.value.trim()
+    if (!v) return
+    if (!netLooksLikeIp(v)) { toast(t('net.ipBad', { ip: v }), { kind: 'fail' }); return }
+    if (net.allowIp.includes(v)) { input.value = ''; return }
+    netIpApply({ add: [v] }, { done: () => { input.value = '' } })
+  }
+  function netIpRows() {
+    const ips = net.allowIp
+    const current = netCurrentIps()
+    const missing = current.filter((ip) => !ips.includes(ip))
+    const chips = h('div', { class: 'net-countries', role: 'group', 'aria-label': t('net.ip'), 'data-patch': '' }, ips.length ? ips.map((ip) =>
+      h('button', { class: 'net-cty mono', type: 'button', 'data-key': 'net-ip-' + ip, disabled: BOOT.readOnly, 'aria-label': t('net.ipRemove', { ip }), title: t('net.ipRemove', { ip }), onclick: () => netIpApply({ remove: [ip] }) },
+        ip, current.includes(ip) ? h('span', { class: 'chip chip-sm' }, t('net.current')) : null, icon('x'))) : [h('span', { class: 'small muted' }, t('net.ipNone'))])
+    const now = net.exits ? net.exits.map((x) => new URL(x.url).hostname + ': ' + (x.ip || t('net.unknown') + (x.error ? ' (' + x.error + ')' : ''))).join(' · ')
+      : net.exitsLoading ? t('net.ipAsking') : t('net.ipNotAsked')
+    return [
+      h('div', { class: 'set-label' }, t('net.ip')),
+      h('p', { class: 'small muted' }, t('net.ipHint')),
+      chips,
+      h('div', { class: 'set-row' }, h('span', { class: 'set-label' }, t('net.ipNow')),
+        h('div', { class: 'row-actions' },
+          h('button', { class: 'btn btn-sm', type: 'button', 'data-key': 'net-ip-refresh', disabled: net.exitsLoading, 'aria-busy': net.exitsLoading ? 'true' : null, onclick: netExits }, net.exitsLoading ? spinner() : icon('refresh'), t('net.recheck')),
+          h('button', { class: 'btn btn-sm', type: 'button', 'data-key': 'net-ip-lock', disabled: BOOT.readOnly || !missing.length, onclick: () => netIpApply({ lock: true }) }, icon('plus'), t('net.ipLock')))),
+      h('p', { class: 'small muted mono', 'data-key': 'net-ip-now' }, now),
+      h('form', { class: 'row-actions', 'data-key': 'net-ip-form', novalidate: true, onsubmit: netIpAdd },
+        h('input', { name: 'ip', type: 'text', class: 'mono', css: { flex: '1 1 12rem', width: 'auto', 'min-width': '0' }, autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', maxlength: '45', placeholder: '203.0.113.7', 'aria-label': t('net.ipAddLabel'), disabled: BOOT.readOnly }),
+        h('button', { class: 'btn btn-sm', type: 'submit', disabled: BOOT.readOnly }, icon('plus'), t('net.ipAdd'))),
+    ]
+  }
   function renderNet() {
     const n = netState()
     if (!n || !net) return
@@ -9122,7 +9209,7 @@ const MAIN = String.raw`
       const [cls, label] = n.allow.length || x.status === 'not-checked' ? status(x) : ['', t('net.seen')]
       return h('li', { class: 'rc-row', 'data-key': 'net-row-' + x.url },
         h('div', null, h('code', null, new URL(x.url).hostname), ' ', x.loc ? h('b', null, netCountry(x.loc)) : null, ' ', h('span', { class: 'chip chip-sm ' + cls }, label)),
-        h('div', { class: 'muted small' }, [x.checkedAt ? t('net.checked', { when: ago(x.checkedAt) }) : null, x.error || null, x.accounts.join(', ')].filter(Boolean).join(' · ')),
+        h('div', { class: 'muted small' }, [x.checkedAt ? t('net.checked', { when: ago(x.checkedAt) }) : null, x.blockedByIp ? t('net.ipBlocked') : null, x.error || null, x.accounts.join(', ')].filter(Boolean).join(' · ')),
         x.ipChanged ? h('div', { class: 'muted small' }, t('net.ipChanged')) : null)
     })
     const skipped = n.accounts.filter((a) => a.skip === 'third-party' || a.skip === 'at-launch' || a.skip === 'api')
@@ -9145,6 +9232,7 @@ const MAIN = String.raw`
       h('div', { class: 'set-label' }, t('net.allow')),
       countries,
       !net.allow.length ? h('p', { class: 'small muted', 'data-enter': 'net-pick' }, t('net.pickFirst')) : null,
+      netIpRows(),
       h('div', { class: 'set-row' }, h('span', { class: 'set-label' }, t('net.now')),
         h('button', { class: 'btn btn-sm', type: 'button', 'data-key': 'net-check', disabled: net.checking, 'aria-busy': net.checking ? 'true' : null, onclick: netCheck }, net.checking ? spinner() : icon('refresh'), t('net.recheck'))),
       rows.length ? h('ul', { class: 'rc-list', 'data-patch': '' }, rows) : h('p', { class: 'small muted' }, t('net.noTargets')),
@@ -9182,6 +9270,7 @@ const MAIN = String.raw`
     if (!x) return null
     const n = netState()
     const text = x.status === 'settings' ? netSettingsText(n)
+      : x.status === 'blocked' && x.blockedByIp ? t('net.bannerBlockedIp')
       : x.status === 'blocked'
       ? t('net.bannerBlocked', { cty: netCountry(x.loc), allow: netList(n.allow.map(netCountry)) })
       : t('net.bannerUnknown', { why: x.error || '' })

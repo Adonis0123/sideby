@@ -22,6 +22,7 @@ type Env = Record<string, string | undefined>
 /** What `network-hook` reads from the session's environment; set by sideby at Launch. */
 export const NETWORK_ENV = {
   url: 'SIDEBY_NETWORK_URL',
+  /** The countries at Launch. ADR-0099 amendment: the hook no longer falls back to it; kept for an older sideby's hook. */
   allow: 'SIDEBY_NETWORK_ALLOW',
   /** `<state>/network`, sideby's own folder (`Held` decisions); the cache is the shared one (ADR-0099). */
   dir: 'SIDEBY_NETWORK_DIR',
@@ -49,8 +50,18 @@ async function oldNetworkSetting(
   return { guard: net.guard === true && allow.length > 0, allow }
 }
 
-/** ADR-0099: lstat, since a missing file and one that says off read the same. */
-const present = async (file: string) => Boolean(await lstat(file).catch(() => null))
+/**
+ * ADR-0099: lstat, since a missing file and one that says off read the same. Only ENOENT is missing: any other error
+ * (EACCES on the folder) reads as present, so the read that follows reports the file unreadable instead of off.
+ */
+const present = async (file: string) => {
+  try {
+    await lstat(file)
+    return true
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== 'ENOENT'
+  }
+}
 
 /** ADR-0099: the mark that config `network` was moved once: `<state>/network/config-migrated`, holding the time. */
 export const migratedMarkPath = (env: Env): string =>
@@ -82,7 +93,7 @@ export async function migrateNetworkConfig(
   }
   const old = await oldNetworkSetting(configFile)
   if (!old) return undefined
-  const moved: GuardConfig = { state: old.guard ? 'on' : 'off', allow: old.allow }
+  const moved: GuardConfig = { state: old.guard ? 'on' : 'off', allow: old.allow, allowIp: [] }
   const body = { version: GUARD_CONFIG_VERSION, guard: old.guard, allow: old.allow }
   try {
     await mkdir(dirname(guardFile), { recursive: true, mode: 0o700 })
@@ -112,7 +123,9 @@ export async function readNetworkGuard(env: Env, opts: { migrate?: boolean } = {
   if (opts.migrate) return (await migrateNetworkConfig(configFile, file, markFile)) ?? readGuardConfig(file)
   if ((await present(markFile)) || (await present(file))) return readGuardConfig(file)
   const old = await oldNetworkSetting(configFile)
-  return old ? { state: old.guard ? 'on' : 'off', allow: old.allow } : { state: 'off', allow: [] }
+  return old
+    ? { state: old.guard ? 'on' : 'off', allow: old.allow, allowIp: [] }
+    : { state: 'off', allow: [], allowIp: [] }
 }
 
 /**
@@ -130,13 +143,13 @@ export function configProblemMessage(
     const what =
       g.state === 'newer'
         ? `已拦截：网络检查的设置文件 \`${file}\` 是更新的格式（版本 ${g.version}），这个 sideby 读不懂，没法判断网络出口是否允许。升级 sideby（\`sideby update\`）后${next}。`
-        : `已拦截：网络检查的设置文件 \`${file}\` 读不了（${g.reason}），没法判断网络出口是否允许。修好这个文件或把它移走，然后${next}。`
+        : `已拦截：网络检查的设置文件 \`${file}\` 读不了（${g.reason}），没法判断网络出口是否允许。${g.allowIp ? '删掉 allowIp 里不是 IP 的值（`sideby network ip remove <值> --yes`，或 `sideby network ip clear --yes`）' : '修好这个文件或把它移走'}，然后${next}。`
     return opts.at === 'launch' ? `${what}临时跳过：\`${skip}\`。` : what
   }
   const next = { launch: 'start again', prompt: 'send the message again', tool: 'let it continue' }[opts.at]
   const what =
     g.state === 'newer'
       ? `Blocked: Network Guard's settings file \`${file}\` has a newer format (version ${g.version}) than this sideby understands, so it cannot tell whether this network's exit is allowed. Update sideby (\`sideby update\`), then ${next}.`
-      : `Blocked: Network Guard's settings file \`${file}\` cannot be read (${g.reason}), so sideby cannot tell whether this network's exit is allowed. Fix the file or move it away, then ${next}.`
+      : `Blocked: Network Guard's settings file \`${file}\` cannot be read (${g.reason}), so sideby cannot tell whether this network's exit is allowed. ${g.allowIp ? 'Take the values that are not IP addresses out of allowIp (`sideby network ip remove <value> --yes`, or `sideby network ip clear --yes`)' : 'Fix the file or move it away'}, then ${next}.`
   return opts.at === 'launch' ? `${what} To skip once: \`${skip}\`.` : what
 }

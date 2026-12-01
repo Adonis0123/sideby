@@ -6,6 +6,7 @@
     "schemaVersion",
     "guard",
     "allow",
+    "allowIp",
     "active",
     "ci",
     "targets",
@@ -26,6 +27,13 @@
         "type": "string"
       },
       "description": "Allowed countries (ISO 3166-1 alpha-2), `allow` in the settings file."
+    },
+    "allowIp": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Allowed exit IP addresses, `allowIp` in the settings file: while on, a request passes only when its country is allowed and, when this is not empty, its exit address is one of these. Empty: any address."
     },
     "active": {
       "type": "boolean",
@@ -72,7 +80,8 @@
           "url",
           "accounts",
           "status",
-          "ipChanged"
+          "ipChanged",
+          "blockedByIp"
         ],
         "properties": {
           "url": {
@@ -122,6 +131,10 @@
           "ipChanged": {
             "type": "boolean",
             "description": "The exit address changed in the last day (a notice only)."
+          },
+          "blockedByIp": {
+            "type": "boolean",
+            "description": "Blocked because the exit address is not in `allowIp` while the country is allowed."
           }
         }
       }

@@ -401,7 +401,7 @@
     }
   },
   "tests": {
-    "total": 2226,
+    "total": 2228,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 7,
@@ -455,7 +455,7 @@
       "src/core/desktop-presence.test.ts": 6,
       "src/core/disabled.test.ts": 5,
       "src/core/edit-settings.test.ts": 11,
-      "src/core/egress.test.ts": 18,
+      "src/core/egress.test.ts": 6,
       "src/core/file-memo.test.ts": 6,
       "src/core/handoff-brief.test.ts": 7,
       "src/core/handoff-chain.test.ts": 4,
@@ -487,7 +487,7 @@
       "src/core/messages-review.test.ts": 10,
       "src/core/messages.test.ts": 19,
       "src/core/model-choice.test.ts": 8,
-      "src/core/network.test.ts": 18,
+      "src/core/network.test.ts": 26,
       "src/core/orca-chat-bindings.test.ts": 2,
       "src/core/orca-chat-launch.test.ts": 5,
       "src/core/orca-shim.test.ts": 3,
@@ -574,14 +574,14 @@
       "src/menubar/agent.test.ts": 8,
       "src/menubar/hotkey.test.ts": 5,
       "src/menubar/snapshot.test.ts": 39,
-      "src/network/hook.test.ts": 30,
+      "src/network/hook.test.ts": 35,
       "src/panel/ai-tasks.test.ts": 15,
       "src/panel/ask-bridge.test.ts": 7,
       "src/panel/background.test.ts": 5,
       "src/panel/changes.test.ts": 4,
       "src/panel/expired-login.test.ts": 3,
       "src/panel/history.test.ts": 3,
-      "src/panel/network-page.test.ts": 5,
+      "src/panel/network-page.test.ts": 6,
       "src/panel/open-bridge.test.ts": 5,
       "src/panel/orca.test.ts": 5,
       "src/panel/page-logic.test.ts": 215,
@@ -704,6 +704,12 @@
         "reason": "MCP multi-account config writes, auth conflict guards, and TOML/JSON merge logic (ADR-0007)",
         "from": 2222,
         "to": 2226
+      },
+      {
+        "date": "2026-12-01",
+        "reason": "exit IP limit: user-requested tests and reproductions of review findings, each fails without its fix",
+        "from": 2226,
+        "to": 2228
       }
     ]
   },

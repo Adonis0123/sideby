@@ -113,7 +113,13 @@ import {
 } from '../core/live-sessions.ts'
 import { listMessages, type MessageReceipt, sendMessage } from '../core/messages.ts'
 import { type AccountModel, accountModel, setAccountModel } from '../core/model-choice.ts'
-import { GUARDED_FAMILIES, type NetworkChange, type NetworkOverview, setNetwork } from '../core/network.ts'
+import {
+  GUARDED_FAMILIES,
+  lockIps,
+  type NetworkChange,
+  type NetworkOverview,
+  setNetwork,
+} from '../core/network.ts'
 import { tildify } from '../core/paths.ts'
 import { readPickRecords } from '../core/pick-records.ts'
 import { PROGRESS_FAMILIES, type ProgressView } from '../core/progress.ts'
@@ -3306,6 +3312,14 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         return (await getRuntime()).networkStatus({ check: true })
       },
     },
+    // ADR-0099 amendment: the current exit address of each trace address, in clear, for "Add current IP". Asked only
+    // when the dialog wants it, never in the polled state; like a check it changes only the shared cache.
+    '/api/network/ip': {
+      writes: () => false,
+      async run() {
+        return { exits: await (await getRuntime()).networkExits() }
+      },
+    },
     // Manual offline diagnosis: cached Guard state and a local TCP probe, never an online trace.
     '/api/network/diagnose': {
       writes: () => false,
@@ -3329,9 +3343,25 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
             throw new HttpError(400, '"allow" must be a list of country codes')
           change.allow = body.allow as string[]
         }
+        // ADR-0099 amendment: exit addresses change by what is added or taken out, merged into the file as it is
+        // now, so a Panel opened before another change never puts back an address that was removed meanwhile.
+        const ipOps = ['allowIpAdd', 'allowIpRemove', 'allowIpLock'].filter((k) => body[k] !== undefined)
+        if (ipOps.length > 1)
+          throw new HttpError(400, 'give only one of allowIpAdd, allowIpRemove or allowIpLock')
+        for (const k of ['allowIpAdd', 'allowIpRemove'] as const) {
+          const v = body[k]
+          if (v === undefined) continue
+          if (!Array.isArray(v) || !v.length || !v.every((x) => typeof x === 'string'))
+            throw new HttpError(400, `"${k}" must be a list of IP addresses`)
+          change.allowIp = k === 'allowIpAdd' ? { add: v as string[] } : { remove: v as string[] }
+        }
+        if (body.allowIpLock !== undefined && body.allowIpLock !== true)
+          throw new HttpError(400, '"allowIpLock" must be true')
         const rt = await getRuntime()
+        const exits = body.allowIpLock === true ? await rt.networkExits() : undefined
+        if (exits) change.allowIp = { add: lockIps(exits) }
         const r = await setNetwork(rt.env, change, { apply: optBool(body, 'confirm') })
-        return { ...r, file: tildify(r.file, rt.paths.home) }
+        return { ...r, file: tildify(r.file, rt.paths.home), ...(exits ? { exits } : {}) }
       },
     },
     // Browser Sign-ins on or off (spec §3.24): config `browser.signIns`, shown first like every config change.

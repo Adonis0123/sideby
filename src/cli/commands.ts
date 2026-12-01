@@ -5532,14 +5532,15 @@ export async function cmdTheme(a: ParsedArgs, io: Io): Promise<number> {
 
 /**
  * `sideby network`: Network Guard (spec §3.35). Without a subcommand shows the switch, the allowed countries and the
- * newest result per address from the cache; `check` asks each address now; `on`, `off` and `allow` change the shared
- * settings file (ADR-0099) after a preview (exit 10 without `--yes`).
+ * newest result per address from the cache; `check` asks each address now; `on`, `off`, `allow` and `ip` change the
+ * shared settings file (ADR-0099) after a preview (exit 10 without `--yes`).
  */
-export async function cmdNetwork(a: ParsedArgs, io: Io): Promise<number> {
+export async function cmdNetwork(a: ParsedArgs, io: Io, runtime?: Runtime): Promise<number> {
   const [sub, ...rest] = a.positionals
   const { setNetwork } = await import('../core/network.ts')
-  const rt = await createRuntime()
+  const rt = runtime ?? (await createRuntime())
   const asJson = a.flags.has('json')
+  if (sub === 'ip') return networkIp(rt, rest, a, io)
   if (sub === 'diagnose') {
     if (rest.length || a.rest.length) throw new UsageError('usage: sideby network diagnose [--json]')
     const d = await rt.networkDiagnose()
@@ -5610,7 +5611,7 @@ export async function cmdNetwork(a: ParsedArgs, io: Io): Promise<number> {
   }
   if ((sub !== undefined && sub !== 'check') || rest.length || a.rest.length)
     throw new UsageError(
-      'usage: sideby network [check|diagnose] | sideby network on|off [--yes] | sideby network allow <country>... [--yes]',
+      'usage: sideby network [check|diagnose] | sideby network on|off [--yes] | sideby network allow <country>... [--yes] | sideby network ip [lock|add|remove|clear]',
     )
   const s = await rt.networkStatus(sub === 'check' ? { check: true } : {})
   if (asJson) {
@@ -5624,13 +5625,15 @@ export async function cmdNetwork(a: ParsedArgs, io: Io): Promise<number> {
       : s.guard
         ? c.yellow(s.ci ? 'on, but not in CI' : 'on')
         : c.dim('off')
-  io.out(`Network check: ${state}${s.allow.length ? `, allowed: ${s.allow.join(', ')}` : ''}`)
+  io.out(
+    `Network check: ${state}${s.allow.length ? `, allowed: ${s.allow.join(', ')}` : ''}${s.allowIp.length ? `, exit IP limited to ${s.allowIp.length}` : ''}`,
+  )
   if (s.problem)
     io.out(
       c.yellow(
         s.problem.state === 'newer'
           ? `${tildify(s.file, rt.paths.home)} has a newer format (${s.problem.reason}) than this sideby understands: until you update sideby (\`sideby update\`), Claude and Codex subscription accounts are refused and messages in sessions sideby started are stopped. API accounts are not affected.`
-          : `${tildify(s.file, rt.paths.home)} cannot be read (${s.problem.reason}): until it is fixed or moved away, Claude and Codex subscription accounts are refused; sessions already running keep the countries they started with, and API accounts are not affected.`,
+          : `${tildify(s.file, rt.paths.home)} cannot be read (${s.problem.reason}): until it is fixed or moved away, Claude and Codex subscription accounts are refused and messages in sessions sideby started are stopped. API accounts are not affected.`,
       ),
     )
   else io.out(c.dim(`Settings: ${tildify(s.file, rt.paths.home)}`))
@@ -5654,6 +5657,7 @@ export async function cmdNetwork(a: ParsedArgs, io: Io): Promise<number> {
             [
               t.checkedAt ? `checked ${clock(t.checkedAt, now)}` : '',
               t.error ?? '',
+              t.blockedByIp ? 'exit IP not in the allowed list' : '',
               t.ipChanged ? 'exit address changed in the last day' : '',
               t.accounts.join(', '),
             ]
@@ -5686,6 +5690,102 @@ export async function cmdNetwork(a: ParsedArgs, io: Io): Promise<number> {
   else if (!s.problem && sub !== 'check') io.out(c.dim('Check now with `sideby network check`.'))
   io.out(c.dim('Sessions started without sideby (running `claude` or `codex` directly) are not checked.'))
   return 0
+}
+
+const NETWORK_IP_USAGE =
+  'usage: sideby network ip [--json] | sideby network ip lock [--yes] | sideby network ip add|remove <ip>... [--yes] | sideby network ip clear [--yes]'
+
+/**
+ * `sideby network ip` (spec §3.35, ADR-0099 amendment): the exit addresses allowed besides the country. Without a
+ * subcommand lists them (no request); `lock` asks both vendors' trace addresses for the current one and adds it;
+ * `add`, `remove` and `clear` change the list. Changes are previewed (exit 10) until `--yes`, also while the check is off.
+ */
+async function networkIp(rt: Runtime, args: string[], a: ParsedArgs, io: Io): Promise<number> {
+  const { lockIps, setNetwork } = await import('../core/network.ts')
+  const [op, ...ips] = args
+  const asJson = a.flags.has('json')
+  if (a.rest.length) throw new UsageError(NETWORK_IP_USAGE)
+  const shownIps = (list: readonly string[]) => list.join(', ') || 'any (no IP limit)'
+  if (op === undefined) {
+    const s = await rt.networkStatus()
+    if (asJson) {
+      json(io, {
+        allowIp: s.allowIp,
+        guard: s.guard,
+        active: s.active,
+        file: s.file,
+        ...(s.problem ? { problem: s.problem } : {}),
+      })
+      return 0
+    }
+    io.out(`Allowed exit IPs: ${shownIps(s.allowIp)}`)
+    if (s.problem)
+      io.out(
+        c.yellow(
+          `${tildify(s.file, rt.paths.home)} cannot be used (${s.problem.reason}); see \`sideby network\`.`,
+        ),
+      )
+    else io.out(c.dim(`Settings: ${tildify(s.file, rt.paths.home)}`))
+    if (!s.guard && s.allowIp.length)
+      io.out(c.dim('The list applies while the network check is on (`sideby network on --yes`).'))
+    io.out(
+      c.cyan(
+        s.allowIp.length
+          ? 'Add the current exit IP with `sideby network ip lock --yes`, or remove one with `sideby network ip remove <ip> --yes`.'
+          : 'Allow only the current exit IP with `sideby network ip lock --yes`.',
+      ),
+    )
+    return 0
+  }
+  if (op !== 'lock' && op !== 'add' && op !== 'remove' && op !== 'clear')
+    throw new UsageError(NETWORK_IP_USAGE)
+  if ((op === 'lock' || op === 'clear') && ips.length) throw new UsageError(NETWORK_IP_USAGE)
+  if ((op === 'add' || op === 'remove') && !ips.length)
+    throw new UsageError(
+      `usage: sideby network ip ${op} <ip>... [--yes] (for example: sideby network ip ${op} 203.0.113.7)`,
+    )
+  const exits = op === 'lock' ? await rt.networkExits() : undefined
+  const found = exits ? lockIps(exits) : []
+  const change =
+    op === 'clear' ? { set: [] } : op === 'remove' ? { remove: ips } : { add: op === 'lock' ? found : ips }
+  const r = await setNetwork(rt.env, { allowIp: change }, { apply: a.flags.has('yes') })
+  if (asJson) {
+    json(io, exits ? { ...r, exits } : r)
+    return r.changed && !r.applied ? 10 : 0
+  }
+  for (const x of exits ?? [])
+    io.out(
+      `${new URL(x.url).hostname}: ${x.ip ? `exit IP ${x.ip}${x.loc ? ` (${x.loc})` : ''}` : c.yellow(`could not tell (${x.error ?? 'no answer'}); run \`sideby network ip lock\` again later to add it too`)}`,
+    )
+  const added = r.after.allowIp.filter((ip) => !r.before.allowIp.includes(ip))
+  const removed = r.before.allowIp.filter((ip) => !r.after.allowIp.includes(ip))
+  if (!r.changed)
+    io.out(
+      op === 'lock' || op === 'add'
+        ? 'Nothing to change: already allowed.'
+        : op === 'remove'
+          ? 'Nothing to change: not in the list.'
+          : 'Nothing to change: the exit IP is not limited.',
+    )
+  else if (!r.applied) {
+    io.out(
+      `Change to ${tildify(r.file, rt.paths.home)}: allowed exit IPs ${shownIps(r.before.allowIp)} → ${shownIps(r.after.allowIp)}`,
+    )
+    if (!r.before.allowIp.length && r.after.guard)
+      io.out(
+        c.dim(
+          'While the network check is on, requests then go through only when the country is allowed and the exit IP is one of these.',
+        ),
+      )
+    io.out(c.cyan(`Apply it with \`sideby network ip ${args.join(' ')} --yes\`.`))
+  } else {
+    if (added.length) io.out(`${c.green('✓')} added ${added.join(', ')}.`)
+    if (removed.length) io.out(`${c.green('✓')} removed ${removed.join(', ')}.`)
+    io.out(`Allowed exit IPs: ${shownIps(r.after.allowIp)}`)
+  }
+  if (r.changed && !r.after.guard && r.after.allowIp.length)
+    io.out(c.dim('The list applies while the network check is on (`sideby network on --yes`).'))
+  return r.changed && !r.applied ? 10 : 0
 }
 
 /** The family a `defer` from inside a session comes from: its Account, else the Host's own variables. */

@@ -146,9 +146,11 @@ import {
   ipChangedLine,
   type ListenerProbe,
   type NetworkDiagnosis,
+  type NetworkExit,
   type NetworkOverview,
   type NetworkSystemDeps,
   networkDiagnose,
+  networkExits,
   networkHookPart,
   networkOverview,
   networkSettingsLine,
@@ -603,6 +605,8 @@ export interface Runtime {
   networkStatus(opts?: { check?: boolean }): Promise<NetworkOverview>
   /** Offline route, TCP listener and cached Guard diagnosis; never sends a trace. */
   networkDiagnose(): Promise<NetworkDiagnosis>
+  /** The exit address each trace address sees now, in clear (ADR-0099 amendment): one request per address. */
+  networkExits(): Promise<NetworkExit[]>
   /**
    * Unattended Mode (spec §3.37): whether it is on and why, until when, the Schedule, the open Pending Decisions and
    * which Families' sessions it covers. Read fresh on every call.
@@ -2779,6 +2783,16 @@ export async function createRuntime(
         env,
         envFor: async (a) => accountEnv(familyOf(a.family), a, env),
         ...(o.check ? { check: true } : {}),
+        ...(opts.network?.fetcher ? { fetcher: opts.network.fetcher } : {}),
+        ...(opts.network?.print ? { print: opts.network.print } : {}),
+        now,
+      })
+    },
+    async networkExits() {
+      return networkExits({
+        accounts: await accounts(),
+        env,
+        envFor: async (a) => accountEnv(familyOf(a.family), a, env),
         ...(opts.network?.fetcher ? { fetcher: opts.network.fetcher } : {}),
         ...(opts.network?.print ? { print: opts.network.print } : {}),
         now,

@@ -11,16 +11,20 @@ import {
 } from 'network-portal'
 import type { Account, Env } from '../types.ts'
 import {
+  blockedByIp,
   blockMessage,
   cacheKey,
   configProblemMessage,
   type EgressEntry,
   type EgressStatus,
+  fetchTrace,
   type GuardConfig,
   guardCacheDir,
   guardConfigPath,
   judge,
   NETWORK_ENV,
+  normalizeIp,
+  parseTrace,
   prefersChinese,
   readEntry,
   readGuardConfigWithDigest,
@@ -135,13 +139,14 @@ export async function guardLaunch(opts: {
     throw new UserError(configProblemMessage(guard, shownGuardFile(opts.env), { at: 'launch', zh, ref }), {
       code: 'network-unknown',
     })
-  const allow = guard.allow
+  const { allow, allowIp } = guard
   const dir = networkDir(opts.stateDir)
   await mkdir(dir, { recursive: true, mode: 0o700 })
   const v = await verdict({
     url: target.url,
     env: opts.env,
     allow,
+    allowIp,
     dir: guardCacheDir(opts.env),
     moment: 'launch',
     ...(opts.fetcher ? { fetcher: opts.fetcher } : {}),
@@ -150,11 +155,15 @@ export async function guardLaunch(opts: {
   })
   if (v.status !== 'ok')
     throw new UserError(
-      blockMessage(v, allow, { ref, at: 'launch', zh, proxy: routeLabel(target.url, opts.env) }),
+      blockMessage(v, allow, { ref, at: 'launch', zh, proxy: routeLabel(target.url, opts.env), allowIp }),
       { code: v.status === 'blocked' ? 'network-blocked' : 'network-unknown' },
     )
   return {
-    env: { [NETWORK_ENV.url]: target.url, [NETWORK_ENV.allow]: allow.join(','), [NETWORK_ENV.dir]: dir },
+    env: {
+      [NETWORK_ENV.url]: target.url,
+      [NETWORK_ENV.allow]: allow.join(','),
+      [NETWORK_ENV.dir]: dir,
+    },
     verdict: v,
   }
 }
@@ -310,6 +319,40 @@ export interface NetworkTargetStatus {
   error?: string
   /** The address changed in the last day. */
   ipChanged: boolean
+  /** ADR-0099 amendment: blocked because the address is not in `allowIp` while the country is allowed. */
+  blockedByIp: boolean
+}
+
+/** The address each checked Account's requests take, with the environment of the first Account checked there. */
+async function checkedTargets(
+  accounts: readonly Account[],
+  envFor: (account: Account) => Promise<Env>,
+  fallback: Env,
+): Promise<{ byUrl: Map<string, { accounts: string[]; env: Env }>; rows: NetworkAccountRow[] }> {
+  const byUrl = new Map<string, { accounts: string[]; env: Env }>()
+  const rows: NetworkAccountRow[] = []
+  for (const a of accounts) {
+    if (!(GUARDED_FAMILIES as readonly string[]).includes(a.family)) continue
+    // API Accounts are never checked (ADR-0079), and their Secret File is not read for this.
+    if (a.kind === 'api') {
+      rows.push({ ref: a.ref, skip: 'api' })
+      continue
+    }
+    let env: Env
+    try {
+      env = await envFor(a)
+    } catch {
+      env = fallback
+    }
+    const t = networkTarget(a, env)
+    if ('url' in t) {
+      const got = byUrl.get(t.url) ?? { accounts: [], env }
+      got.accounts.push(a.ref)
+      byUrl.set(t.url, got)
+      rows.push({ ref: a.ref, url: t.url })
+    } else rows.push({ ref: a.ref, skip: t.skip })
+  }
+  return { byUrl, rows }
 }
 
 /**
@@ -328,6 +371,8 @@ export async function networkOverview(opts: {
 }): Promise<{
   guard: boolean
   allow: string[]
+  /** ADR-0099 amendment: the exit addresses allowed besides the country; empty means any. */
+  allowIp: string[]
   active: boolean
   ci: boolean
   file: string
@@ -336,31 +381,11 @@ export async function networkOverview(opts: {
   accounts: NetworkAccountRow[]
 }> {
   const guard = await readNetworkGuard(opts.env)
-  const allow = 'allow' in guard ? guard.allow : []
+  const usable = guard.state === 'on' || guard.state === 'off'
+  const allow = usable ? guard.allow : []
+  const allowIp = usable ? guard.allowIp : []
   const dir = guardCacheDir(opts.env)
-  const byUrl = new Map<string, { accounts: string[]; env: Env }>()
-  const accounts: NetworkAccountRow[] = []
-  for (const a of opts.accounts) {
-    if (!(GUARDED_FAMILIES as readonly string[]).includes(a.family)) continue
-    // API Accounts are never checked (ADR-0079), and their Secret File is not read for this.
-    if (a.kind === 'api') {
-      accounts.push({ ref: a.ref, skip: 'api' })
-      continue
-    }
-    let env: Env
-    try {
-      env = await opts.envFor(a)
-    } catch {
-      env = opts.env
-    }
-    const t = networkTarget(a, env)
-    if ('url' in t) {
-      const got = byUrl.get(t.url) ?? { accounts: [], env }
-      got.accounts.push(a.ref)
-      byUrl.set(t.url, got)
-      accounts.push({ ref: a.ref, url: t.url })
-    } else accounts.push({ ref: a.ref, skip: t.skip })
-  }
+  const { byUrl, rows: accounts } = await checkedTargets(opts.accounts, opts.envFor, opts.env)
   const now = (opts.now?.() ?? new Date()).getTime()
   const targets: NetworkTargetStatus[] = []
   for (const [url, { accounts: refs, env }] of byUrl) {
@@ -381,17 +406,19 @@ export async function networkOverview(opts: {
     targets.push({
       url,
       accounts: refs,
-      status: entry ? judge(entry, allow) : 'not-checked',
+      status: entry ? judge(entry, allow, allowIp) : 'not-checked',
       ...(entry?.loc ? { loc: entry.loc } : {}),
       ...(entry ? { checkedAt: entry.checkedAt } : {}),
       ...(entry?.error ? { error: entry.error } : {}),
       ipChanged: changed,
+      blockedByIp: entry ? blockedByIp(entry, allow, allowIp) : false,
     })
   }
   const ci = inCi(opts.env)
   return {
     guard: guard.state === 'on',
     allow,
+    allowIp,
     active: guard.state === 'on' && !ci,
     ci,
     file: guardConfigPath(opts.env),
@@ -406,6 +433,71 @@ export async function networkOverview(opts: {
 }
 
 export type NetworkOverview = Awaited<ReturnType<typeof networkOverview>>
+
+/** One trace address and the exit address it sees now, in clear; `error` when it could not tell. */
+export interface NetworkExit {
+  url: string
+  ip?: string
+  loc?: string
+  error?: string
+}
+
+/**
+ * ADR-0099 amendment: the exit address each vendor sees now, for `sideby network ip lock` and the Panel's "Add
+ * current IP". Both trace addresses are asked, since a proxy may send them through different nodes, each with the
+ * environment its Accounts are checked with (the process's when none is), so a locked address is the one the check
+ * will see. The answers refresh the shared cache, which still keeps only a hash of the address.
+ */
+export async function networkExits(opts: {
+  accounts: readonly Account[]
+  env: Env
+  envFor: (account: Account) => Promise<Env>
+  fetcher?: TraceFetcher
+  now?: () => Date
+  print?: string
+}): Promise<NetworkExit[]> {
+  const { byUrl } = await checkedTargets(opts.accounts, opts.envFor, opts.env)
+  const dir = guardCacheDir(opts.env)
+  return Promise.all(
+    [TRACE.anthropic, TRACE.chatgpt].map(async (url): Promise<NetworkExit> => {
+      let text = ''
+      const fetcher: TraceFetcher = async (...args) => {
+        text = await (opts.fetcher ?? fetchTrace)(...args)
+        return text
+      }
+      const { entry } = await refresh({
+        url,
+        env: byUrl.get(url)?.env ?? opts.env,
+        dir,
+        fetcher,
+        ...(opts.now ? { now: opts.now } : {}),
+        ...(opts.print ? { print: opts.print } : {}),
+      })
+      const ip = normalizeIp(parseTrace(text).ip)
+      const error = ip ? entry.error : (entry.error ?? 'the answer named no address')
+      return {
+        url,
+        ...(ip ? { ip } : {}),
+        ...(entry.loc ? { loc: entry.loc } : {}),
+        ...(error ? { error } : {}),
+      }
+    }),
+  )
+}
+
+/**
+ * The addresses `ip lock` adds: each one a trace address saw, once. Refused when none answered, so nothing is written
+ * from a check that could not tell.
+ */
+export function lockIps(exits: readonly NetworkExit[]): string[] {
+  const found = [...new Set(exits.flatMap((x) => (x.ip ? [x.ip] : [])))]
+  if (!found.length)
+    throw new UserError(
+      `Could not find the current exit IP (${exits.map((x) => `${new URL(x.url).hostname}: ${x.error ?? 'no answer'}`).join('; ')}); nothing was changed. Check that the proxy is on, then run \`sideby network ip lock\` again.`,
+      { code: 'network-unknown' },
+    )
+  return found
+}
 
 /** The package owns generic probes; sideby supplies only its accounts and cached Guard state. */
 export async function networkDiagnose(
@@ -438,6 +530,53 @@ export async function networkDiagnose(
 export interface NetworkChange {
   guard?: boolean
   allow?: string[]
+  /** ADR-0099 amendment: addresses added to or taken out of `allowIp`, or the whole list (`set`; `[]` clears it). */
+  allowIp?: { add: string[] } | { remove: string[] } | { set: string[] }
+}
+
+/** ADR-0099 amendment: the most exit addresses `allowIp` takes, the same as the coco-skills plugin's settings page. */
+export const MAX_ALLOW_IP = 20
+
+const notAnIp = (raw: string) =>
+  new UserError(
+    `"${raw}" is not an IP address; give one such as 203.0.113.7 or 2001:db8::7, or run \`sideby network ip lock\` to add the current one.`,
+    { code: 'network-bad-ip' },
+  )
+
+/** Exit addresses as the settings file keeps them: one spelling each (`normalizeIp`), each once, in the order given. */
+export function normalizeIps(ips: readonly string[]): string[] {
+  const out: string[] = []
+  for (const raw of ips) {
+    const ip = normalizeIp(raw)
+    if (!ip) throw notAnIp(raw)
+    if (!out.includes(ip)) out.push(ip)
+  }
+  return out
+}
+
+/**
+ * The values under `allowIp` in the file that are not addresses (the whole value when it is not a list), as written.
+ * The parsed config drops them while the check is off, so turning it on, or taking one out, needs the file itself.
+ */
+async function badAllowIp(file: string): Promise<string[]> {
+  let raw: unknown
+  try {
+    raw = (JSON.parse(await readFile(file, 'utf8')) as { allowIp?: unknown } | null)?.allowIp
+  } catch {
+    return []
+  }
+  if (raw === undefined) return []
+  const shown = (x: unknown) => (typeof x === 'string' ? x : JSON.stringify(x))
+  if (!Array.isArray(raw)) return [shown(raw)]
+  return raw.filter((x) => normalizeIp(x) === undefined).map(shown)
+}
+
+/** `allowIp` after `change`, worked out again from each read of the file so a retry never drops another writer's. */
+function nextAllowIp(current: string[], change: NetworkChange['allowIp'], ips: string[]): string[] {
+  if (!change) return current
+  if ('set' in change) return ips
+  if ('add' in change) return [...current, ...ips.filter((ip) => !current.includes(ip))]
+  return current.filter((ip) => !ips.includes(ip))
 }
 
 /** Country codes as config keeps them: upper case, two letters, each once, in the order given. */
@@ -456,7 +595,7 @@ export function normalizeAllow(codes: readonly string[]): string[] {
 }
 
 /**
- * `sideby network on|off|allow` and the Panel's network check (spec §3.35): changes the shared settings file
+ * `sideby network on|off|allow|ip` and the Panel's network check (spec §3.35): changes the shared settings file
  * (ADR-0099), shown first (`apply: false`, which writes nothing) and written with `apply`. Turning it on with no allowed
  * country is refused, and so is a file this sideby cannot read or would downgrade. The write goes through only over the
  * bytes it was computed from; when someone changed the file meanwhile it reads again and tries once more, then refuses,
@@ -470,10 +609,22 @@ export async function setNetwork(
   changed: boolean
   applied: boolean
   file: string
-  before: { guard: boolean; allow: string[] }
-  after: { guard: boolean; allow: string[] }
+  before: { guard: boolean; allow: string[]; allowIp: string[] }
+  after: { guard: boolean; allow: string[]; allowIp: string[] }
 }> {
   const allow = change.allow ? normalizeAllow(change.allow) : undefined
+  const ipChange = change.allowIp
+  const given = ipChange
+    ? 'set' in ipChange
+      ? ipChange.set
+      : 'add' in ipChange
+        ? ipChange.add
+        : ipChange.remove
+    : []
+  // `remove` also takes a value that is not an address, to take a typo out of the file; it is checked per read below.
+  const removing = Boolean(ipChange && 'remove' in ipChange)
+  const ips = removing ? [...new Set(given.flatMap((x) => normalizeIp(x) ?? []))] : normalizeIps(given)
+  const typos = removing ? given.filter((x) => normalizeIp(x) === undefined) : []
   const file = guardConfigPath(env)
   const shown = shownGuardFile(env)
   // ADR-0099: only a write moves config `network`; a preview reads it as it would be moved.
@@ -488,13 +639,27 @@ export async function setNetwork(
         `${shown} has a newer format (version ${cur.version}) than this sideby understands, and writing it would undo that; update sideby with \`sideby update\`, then try again.`,
         { code: 'network-config' },
       )
-    if (cur.state === 'unreadable')
+    // ADR-0099 amendment: a list with a value that is not an address, while on, can still be repaired or turned off.
+    const badList = cur.state === 'unreadable' && cur.allow !== undefined && cur.allowIp !== undefined
+    if (cur.state === 'unreadable' && !(badList && (ipChange || change.guard === false)))
       throw new UserError(
-        `${shown} cannot be read (${cur.reason}); fix the file or move it away, then try again.`,
+        badList
+          ? `${shown} has values under allowIp that are not IP addresses; take them out with \`sideby network ip remove <value> --yes\` (or \`sideby network ip clear --yes\`), or turn the check off, then try again.`
+          : `${shown} cannot be read (${cur.reason}); fix the file or move it away, then try again.`,
         { code: 'network-config' },
       )
-    const before = { guard: cur.state === 'on', allow: cur.allow }
-    const after = { guard: change.guard ?? before.guard, allow: allow ?? before.allow }
+    const bad = await badAllowIp(file)
+    const unknown = typos.filter((x) => !bad.includes(x))
+    if (unknown.length) throw notAnIp(unknown[0]!)
+    const before =
+      cur.state === 'unreadable'
+        ? { guard: (cur.allow ?? []).length > 0, allow: cur.allow ?? [], allowIp: cur.allowIp ?? [] }
+        : { guard: cur.state === 'on', allow: cur.allow, allowIp: cur.allowIp }
+    const after = {
+      guard: change.guard ?? before.guard,
+      allow: allow ?? before.allow,
+      allowIp: nextAllowIp(before.allowIp, ipChange, ips),
+    }
     // Refused before anything is written.
     if (after.guard && !after.allow.length)
       throw new UserError(
@@ -503,11 +668,31 @@ export async function setNetwork(
           : 'Network checking is on, so at least one country must stay allowed; turn it off first with `sideby network off`.',
         { code: 'network-allow-empty' },
       )
-    const changed = after.guard !== before.guard || after.allow.join(',') !== before.allow.join(',')
+    // Writing the list drops every value that is not an address, so an IP change with such values always writes.
+    const ipChanged = after.allowIp.join(',') !== before.allowIp.join(',') || Boolean(ipChange && bad.length)
+    if (after.guard && !ipChange && bad.length)
+      throw new UserError(
+        `${shown} has ${bad.map((x) => `"${x}"`).join(', ')} under allowIp, which ${bad.length > 1 ? 'are' : 'is'} not an IP address; with the check on, every Claude and Codex start would be refused. Take ${bad.length > 1 ? 'them' : 'it'} out with \`sideby network ip remove <value> --yes\` (or \`sideby network ip clear --yes\`), then turn the check on.`,
+        { code: 'network-bad-ip' },
+      )
+    // ADR-0099 amendment: over the limit a change may only take addresses away, so an overfull file can still shrink.
+    if (after.allowIp.length > MAX_ALLOW_IP && after.allowIp.some((ip) => !before.allowIp.includes(ip)))
+      throw new UserError(
+        `at most ${MAX_ALLOW_IP} exit IPs can be allowed, and this would make ${after.allowIp.length}; remove some first with \`sideby network ip remove <ip> --yes\`.`,
+        { code: 'network-ip-limit' },
+      )
+    const changed =
+      ipChanged || after.guard !== before.guard || after.allow.join(',') !== before.allow.join(',')
     if (!opts.apply || !changed) return { changed, applied: false, file, before, after }
     let wrote: 'written' | 'conflict'
     try {
-      wrote = await (opts.write ?? writeGuardConfig)(file, after, { expect: read.digest })
+      // ADR-0099 amendment: `allowIp` is written only when it changes, so other changes keep the file's list as it is.
+      const body = {
+        guard: after.guard,
+        allow: after.allow,
+        ...(ipChanged ? { allowIp: after.allowIp } : {}),
+      }
+      wrote = await (opts.write ?? writeGuardConfig)(file, body, { expect: read.digest })
     } catch (err) {
       throw new UserError(
         `could not write ${shown}: ${(err as Error).message.split(file).join(shown)}; check that the file and its folder are yours, then try again.`,

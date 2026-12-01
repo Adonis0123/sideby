@@ -1847,11 +1847,12 @@ const en = {
   'net.notChecked': 'not checked yet',
   'net.seen': 'seen',
   'net.checked': 'checked {when}',
-  'net.ipChanged': 'The exit address changed in the last day (same check; nothing is blocked for that).',
+  'net.ipChanged':
+    'The exit address changed in the last day (nothing is blocked for that unless exit IPs are listed).',
   'net.noTargets': 'No Claude or Codex account is checked here.',
   'net.skipped': '{refs}: API accounts are not checked.',
   'net.notCovered':
-    'Only sessions sideby starts are checked; running claude or codex directly is not. sideby asks the vendor’s own /cdn-cgi/trace with your proxy settings and no credential, and keeps only the country.',
+    'Only sessions sideby starts are checked; running claude or codex directly is not. sideby asks the vendor’s own /cdn-cgi/trace with your proxy settings and no credential, and keeps only the country (an exit IP you allow is kept in the settings file).',
   'net.savedOn': 'Network check is on.',
   'net.savedAllow': 'Allowed: {list}.',
   'net.none': 'no country yet',
@@ -1861,6 +1862,23 @@ const en = {
   'net.bannerTitle': 'Wrong network.',
   'net.bannerBlocked':
     'Requests now leave from {cty}, not from {allow}. sideby will stop new sessions and messages until the proxy is right.',
+  'net.bannerBlockedIp':
+    'Requests leave from an allowed country but from an exit IP that is not in your list; the proxy may have switched nodes. sideby will stop new sessions and messages until it is right, or until you add the current IP.',
+  'net.ip': 'Exit IPs your requests may leave from (optional)',
+  'net.ipHint':
+    'Empty means any IP. With IPs here, requests go through only when the country is allowed and the exit IP is one of them. Messages that block never show an IP.',
+  'net.ipNone': 'Any IP',
+  'net.ipNow': 'Current exit IP',
+  'net.ipAsking': 'Asking…',
+  'net.ipNotAsked': 'Not asked yet.',
+  'net.ipLock': 'Add current IP',
+  'net.ipAdd': 'Add',
+  'net.ipAddLabel': 'IP address to allow',
+  'net.ipRemove': 'Remove {ip}',
+  'net.ipBad': '"{ip}" is not an IP address; type one such as 203.0.113.7, or use Add current IP.',
+  'net.ipBlocked': 'exit IP not in the list',
+  'net.savedIp': 'Exit IP limit: {n} allowed.',
+  'net.savedIpNone': 'Exit IP limit removed: any IP.',
   'net.bannerUnknown':
     'sideby cannot tell where requests leave from ({why}); the proxy may be off. Sessions and messages are stopped until it can.',
   'net.listSep': ', ',
@@ -1869,7 +1887,7 @@ const en = {
   'net.problemNewer':
     'The network check settings in {file} have a newer format ({why}) than this sideby understands. Until you update sideby (sideby update), it will not start Claude or Codex subscription accounts and stops messages in the sessions it started; API accounts are not affected.',
   'net.problemUnreadable':
-    'sideby cannot read the network check settings in {file} ({why}). Until the file is fixed or moved away, it will not start Claude or Codex subscription accounts; sessions already running keep the countries they started with, and API accounts are not affected.',
+    'sideby cannot read the network check settings in {file} ({why}). Until the file is fixed or moved away, it will not start Claude or Codex subscription accounts and stops messages in the sessions it started; API accounts are not affected.',
   'ai.ask.network': 'Stop Claude and Codex when my network is not in the US or Japan.',
   'net.cty.US': 'United States',
   'net.cty.JP': 'Japan',
@@ -4073,11 +4091,11 @@ const zh: Record<MessageKey, string> = {
   'net.notChecked': '还没查过',
   'net.seen': '查到',
   'net.checked': '{when}查过',
-  'net.ipChanged': '出口 IP 最近一天变过（不会因此拦截）。',
+  'net.ipChanged': '出口 IP 最近一天变过（没列允许的出口 IP 时不会因此拦截）。',
   'net.noTargets': '这里没有要检查的 Claude 或 Codex 账号。',
   'net.skipped': '{refs}：API 账号不检查。',
   'net.notCovered':
-    '只检查 sideby 启动的会话，直接运行 claude 或 codex 不检查。sideby 带着你的代理设置访问服务商自己的 /cdn-cgi/trace，不带任何凭证，只保留国家或地区。',
+    '只检查 sideby 启动的会话，直接运行 claude 或 codex 不检查。sideby 带着你的代理设置访问服务商自己的 /cdn-cgi/trace，不带任何凭证，只保留国家或地区（你允许的出口 IP 存在设置文件里）。',
   'net.savedOn': '网络检查已打开。',
   'net.savedAllow': '允许的地区：{list}。',
   'net.none': '还没有选',
@@ -4086,6 +4104,22 @@ const zh: Record<MessageKey, string> = {
   'net.checkFailed': '没能检查：{msg}',
   'net.bannerTitle': '网络不对。',
   'net.bannerBlocked': '现在请求从{cty}发出，不在{allow}里。代理恢复前，sideby 会拦下新会话和消息。',
+  'net.bannerBlockedIp':
+    '请求从允许的地区发出，但出口 IP 不在你的列表里，代理可能换了节点。恢复之前，或者把当前 IP 加进列表之前，sideby 会拦下新会话和消息。',
+  'net.ip': '允许请求从这些出口 IP 发出（可选）',
+  'net.ipHint': '留空表示不限 IP。填了以后，地区允许、并且出口 IP 是其中之一才放行。拦截提示里不会显示 IP。',
+  'net.ipNone': '不限 IP',
+  'net.ipNow': '当前出口 IP',
+  'net.ipAsking': '正在查…',
+  'net.ipNotAsked': '还没查。',
+  'net.ipLock': '加入当前 IP',
+  'net.ipAdd': '添加',
+  'net.ipAddLabel': '要允许的 IP 地址',
+  'net.ipRemove': '删除 {ip}',
+  'net.ipBad': '“{ip}”不是 IP 地址；填一个像 203.0.113.7 这样的，或者点「加入当前 IP」。',
+  'net.ipBlocked': '出口 IP 不在列表里',
+  'net.savedIp': '出口 IP 限制：允许 {n} 个。',
+  'net.savedIpNone': '已取消出口 IP 限制：不限 IP。',
   'net.bannerUnknown':
     'sideby 查不出请求从哪里发出（{why}），代理可能没开。能查出来之前，会话和消息都会被拦下。',
   'net.listSep': '、',
@@ -4094,7 +4128,7 @@ const zh: Record<MessageKey, string> = {
   'net.problemNewer':
     '{file} 里的网络检查设置是更新的格式（{why}），这个 sideby 读不懂。升级 sideby（sideby update）之前，Claude 和 Codex 订阅账号不能启动，sideby 启动的会话里的消息也会被拦下；API 账号不受影响。',
   'net.problemUnreadable':
-    'sideby 读不了 {file} 里的网络检查设置（{why}）。修好或移走这个文件之前，Claude 和 Codex 订阅账号不能启动；已经在运行的会话沿用启动时的地区，API 账号不受影响。',
+    'sideby 读不了 {file} 里的网络检查设置（{why}）。修好或移走这个文件之前，Claude 和 Codex 订阅账号不能启动，sideby 启动的会话里的消息也会被拦下；API 账号不受影响。',
   'ai.ask.network': '网络不在美国或日本时，别让 Claude 和 Codex 用。',
   'net.cty.US': '美国',
   'net.cty.JP': '日本',
