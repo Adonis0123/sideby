@@ -12,11 +12,14 @@ import { setTimeout as delay } from 'node:timers/promises'
 import {
   blockMessage,
   type CheckMoment,
+  configProblemMessage,
+  guardCacheDir,
+  guardConfigPath,
   inCi,
   judge,
   NETWORK_ENV,
   prefersChinese,
-  readNetworkConfig,
+  readNetworkGuard,
   refresh,
   routeLabel,
   type Sleep,
@@ -24,7 +27,7 @@ import {
   verdict,
 } from '../core/egress.ts'
 import { ownedFolder, readSmallFile, sha256, writeFileAtomic } from '../core/fs-safe.ts'
-import { resolvePaths } from '../core/paths.ts'
+import { resolvePaths, tildify } from '../core/paths.ts'
 import { HELD_CLOSE, HELD_OPEN, hookWakeUp, hostMade } from '../core/prompt-origin.ts'
 
 export const NETWORK_HOOK_COMMAND = 'sideby network-hook'
@@ -203,17 +206,19 @@ export async function runNetworkHook(
   if (!url || !dir) return 0
   // In CI Network Guard makes no request (AGENTS.md, spec §3.35), also when a session's variables reach it there.
   if (inCi(env)) return 0
-  // The switch and the list as config says now, so turning the check off or allowing a country in the Panel or with
-  // `sideby network` reaches sessions already running. When config cannot be read, the list the session started with.
-  const current = await readNetworkConfig(resolvePaths(env).configFile)
+  // The switch and the list as the shared settings file says now (ADR-0099), so turning the check off or allowing a
+  // country in the Panel or with `sideby network` reaches sessions already running. When the file cannot be read, the
+  // list the session started with; a newer format blocks as "cannot tell".
+  const current = await readNetworkGuard(env)
   // `Held` goes on when the check is off: a prompt blocked a moment before the switch still has to be handed over.
-  const off = Boolean(current && !current.guard)
+  const off = current.state === 'off'
   if (off && event !== 'Held') return 0
-  const allow = current?.allow ?? (env[NETWORK_ENV.allow] ?? '').split(',').filter(Boolean)
+  const started = (env[NETWORK_ENV.allow] ?? '').split(',').filter(Boolean)
+  const allow = current.state === 'on' ? current.allow : started
   const common = {
     url,
     env,
-    dir,
+    dir: guardCacheDir(env),
     ...(deps.fetcher ? { fetcher: deps.fetcher } : {}),
     ...(deps.now ? { now: deps.now } : {}),
     ...(deps.print ? { print: deps.print } : {}),
@@ -247,10 +252,12 @@ export async function runNetworkHook(
       if (clock() - asked + wait > HELD_BUDGET_MS) return 0
       await sleep(wait)
       if (parentGone()) return 0
-      // As for every check: config as it is now, and the session's own list when config cannot be read.
-      const now = await readNetworkConfig(resolvePaths(env).configFile)
-      if (now && !now.guard) return deliver()
-      const list = now?.allow ?? allow
+      // As for every check: the settings as they are now, and the session's own list when they cannot be read.
+      const now = await readNetworkGuard(env)
+      if (now.state === 'off') return deliver()
+      // ADR-0099: a newer format cannot tell, so the message stays held and nothing is asked.
+      if (now.state === 'newer') continue
+      const list = now.state === 'on' ? now.allow : started
       // Only a new answer that passes hands the message over; `refresh` never throws.
       if (judge((await refresh(common)).entry, list) === 'ok') return deliver()
     }
@@ -261,6 +268,12 @@ export async function runNetworkHook(
   const made = event === 'UserPromptSubmit' ? await hostMadePrompt(deps.input, deps.inputWaitMs) : undefined
   const decided = async (d: Decision) => {
     if (made) await keepDecision(dir, made.id, d, clock())
+  }
+  if (current.state === 'newer') {
+    await decided('blocked')
+    const file = tildify(guardConfigPath(env), resolvePaths(env).home)
+    err.write(`${configProblemMessage(current, file, { at: moment, zh: prefersChinese(env) })}\n`)
+    return 2
   }
   try {
     const v = await verdict({

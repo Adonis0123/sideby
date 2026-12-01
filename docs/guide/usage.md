@@ -349,6 +349,7 @@ While it is on, sideby checks before it starts a Claude or Codex account, and be
 - Codex runs the hook only after you trust it once: type `/hooks` in that account and trust `network-hook`. Until then Codex is checked only before it starts. A Claude session started with its own `--settings` is also checked only before it starts.
 - API accounts (signed in with a key, on any endpoint) are never checked. An `http://` proxy is supported; a SOCKS proxy cannot be checked through and is treated as "cannot tell".
 - A changed exit address in the same country is only a notice.
+- The switch and the countries are kept in `~/.config/network-guard/config.json`, a file other network check tools can share, and results in `~/.cache/network-guard/`. A setting from an older sideby is moved there once, the first time; if you delete the file later, the check is off. Change it with `sideby network` or the panel rather than by hand.
 
 ## Unattended Mode
 

@@ -1866,6 +1866,10 @@ const en = {
   'net.listSep': ', ',
   'net.listLast': ' or ',
   'net.keepOne': 'Network check is on, so keep at least one country, or turn it off first.',
+  'net.problemNewer':
+    'The network check settings in {file} have a newer format ({why}) than this sideby understands. Until you update sideby (sideby update), it will not start Claude or Codex subscription accounts and stops messages in the sessions it started; API accounts are not affected.',
+  'net.problemUnreadable':
+    'sideby cannot read the network check settings in {file} ({why}). Until the file is fixed or moved away, it will not start Claude or Codex subscription accounts; sessions already running keep the countries they started with, and API accounts are not affected.',
   'ai.ask.network': 'Stop Claude and Codex when my network is not in the US or Japan.',
   'net.cty.US': 'United States',
   'net.cty.JP': 'Japan',
@@ -4087,6 +4091,10 @@ const zh: Record<MessageKey, string> = {
   'net.listSep': '、',
   'net.listLast': '、',
   'net.keepOne': '网络检查开着，至少留一个地区；不想检查就先关掉。',
+  'net.problemNewer':
+    '{file} 里的网络检查设置是更新的格式（{why}），这个 sideby 读不懂。升级 sideby（sideby update）之前，Claude 和 Codex 订阅账号不能启动，sideby 启动的会话里的消息也会被拦下；API 账号不受影响。',
+  'net.problemUnreadable':
+    'sideby 读不了 {file} 里的网络检查设置（{why}）。修好或移走这个文件之前，Claude 和 Codex 订阅账号不能启动；已经在运行的会话沿用启动时的地区，API 账号不受影响。',
   'ai.ask.network': '网络不在美国或日本时，别让 Claude 和 Codex 用。',
   'net.cty.US': '美国',
   'net.cty.JP': '日本',

@@ -78,7 +78,7 @@ import type { DesktopPresenceProbe } from './core/desktop-presence.ts'
 import { disabledLaunchError, isAccountDisabled, isFamilyDisabled } from './core/disabled.ts'
 import { applyFixes, type DoctorReport, runDoctor } from './core/doctor.ts'
 import { hostSettingsFile } from './core/edit-settings.ts'
-import type { TraceFetcher } from './core/egress.ts'
+import { DECIDED_BY_ENV, decidedByMark, readNetworkGuard, type TraceFetcher } from './core/egress.ts'
 import { UserError } from './core/errors.ts'
 import {
   activePicks,
@@ -1123,7 +1123,6 @@ export async function createRuntime(
     const g = await guardLaunch({
       account: p.account,
       env: p.env,
-      config,
       stateDir: paths.stateDir,
       ...(p.env.SIDEBY_LABEL ? { label: p.env.SIDEBY_LABEL } : {}),
       ...(opts.network?.fetcher ? { fetcher: opts.network.fetcher } : {}),
@@ -2777,8 +2776,6 @@ export async function createRuntime(
     async networkStatus(o = {}) {
       return networkOverview({
         accounts: await accounts(),
-        config,
-        stateDir: paths.stateDir,
         env,
         envFor: async (a) => accountEnv(familyOf(a.family), a, env),
         ...(o.check ? { check: true } : {}),
@@ -2790,8 +2787,6 @@ export async function createRuntime(
     async networkDiagnose() {
       return networkDiagnose({
         accounts: await accounts(),
-        config,
-        stateDir: paths.stateDir,
         env,
         envFor: async (a) => accountEnv(familyOf(a.family), a, env),
         ...(opts.network?.probe ? { probe: opts.network.probe } : {}),
@@ -2809,7 +2804,13 @@ export async function createRuntime(
         throw new UserError(
           `${family.title} sessions cannot be routed; start an account yourself with \`sideby run <account> -- …\``,
         )
-      const host: HostLaunch = { family, bin: family.bin, args: [...userArgs], env }
+      // ADR-0099: the Host run unchanged is a Launch too, so other guards leave its Egress to sideby.
+      const host: HostLaunch = {
+        family,
+        bin: family.bin,
+        args: [...userArgs],
+        env: { ...env, [DECIDED_BY_ENV]: decidedByMark(process.pid) },
+      }
       // The Host run unchanged still talks to its vendor: Network Guard checks it as the Main Account (spec §3.35), and
       // it is a session sideby starts, so Unattended Mode covers it (§3.37).
       const guarded = async (start: HostLaunch): Promise<HostLaunch> => {
@@ -2818,7 +2819,7 @@ export async function createRuntime(
           family.id === 'claude' && !claudeHeadless(start.args)
             ? { ...start, args: withOrcaAgentView(start.args, start.env) }
             : start
-        const net = !ro.ignoreNetwork && guardOn(config, h.env)
+        const net = !ro.ignoreNetwork && guardOn(await readNetworkGuard(env), h.env)
         const unattended = Boolean(ro.unattended) || config.unattended !== undefined
         const progress = validEvery(config.progress?.every) && PROGRESS_FAMILIES.includes(family.id)
         if (!net && !unattended && !progress) return h

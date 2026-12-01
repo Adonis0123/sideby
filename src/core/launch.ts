@@ -5,6 +5,7 @@ import { delimiter, join } from 'node:path'
 import type { HookBus } from '../plugins/bus.ts'
 import type { Account, Env, FamilyDef } from '../types.ts'
 import { apiBetasEnv, unlockAdvisorEnv } from './advisor.ts'
+import { DECIDED_BY_ENV, decidedByMark } from './egress.ts'
 import { lstatOrNull, realpathOrNull } from './fs-safe.ts'
 import { LAUNCH_PROMPTS_ENV, launchPromptMarks } from './prompt-origin.ts'
 import { readSecretFile } from './secret-file.ts'
@@ -190,6 +191,10 @@ export async function prepareLaunch(
   // inherited from another sideby Launch never leaks through.
   env.SIDEBY_ACCOUNT = account.ref
   env.SIDEBY_LABEL = opts.label || account.ref
+  // ADR-0099: sideby decides this session's Egress, checked or not (off, an API Account, `--ignore-network`), so a
+  // guard that does not start sessions leaves it alone. The pid is this process, the Host's parent: a Host started
+  // inside the session inherits the variable but has another parent, and that guard checks it.
+  env[DECIDED_BY_ENV] = decidedByMark(process.pid)
   // Before the Plugins' `launch.before`, so a Plugin sees it and may take it out again.
   if (opts.advisorUnlock && opts.command === 'run') unlockAdvisorEnv(env, family.id, account)
 

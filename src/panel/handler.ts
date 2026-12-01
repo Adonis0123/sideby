@@ -1327,9 +1327,10 @@ async function buildState(
     opts.updates ? updateState(rt, opts.readOnly).catch(() => undefined) : Promise.resolve(undefined),
   ])
   const health = healthByAccount(history)
-  const network = accounts.some((a) => (GUARDED_FAMILIES as readonly string[]).includes(a.family))
+  const status = accounts.some((a) => (GUARDED_FAMILIES as readonly string[]).includes(a.family))
     ? await rt.networkStatus().catch(() => undefined)
     : undefined
+  const network = status && { ...status, file: tildify(status.file, rt.paths.home) }
   for (const map of [opts.readings.going, opts.readings.last])
     for (const ref of map.keys()) if (!accounts.some((a) => a.ref === ref)) map.delete(ref)
   const aliases = aliasesByAccount(aliasRefs(rt.config.aliases), accounts)
@@ -3313,7 +3314,8 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         return view === 'network' ? rememberNetworkFacts(diagnosis) : diagnosis
       },
     },
-    // Network Guard's switch and countries (spec §3.35): config `network`, shown first like every config change.
+    // Network Guard's switch and countries (spec §3.35): the shared settings file (ADR-0099), shown first like every
+    // config change.
     '/api/network/settings': {
       writes: (body) => body.confirm === true,
       async run(body) {
@@ -3328,7 +3330,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           change.allow = body.allow as string[]
         }
         const rt = await getRuntime()
-        const r = await setNetwork(rt.paths.configFile, change, { apply: optBool(body, 'confirm') })
+        const r = await setNetwork(rt.env, change, { apply: optBool(body, 'confirm') })
         return { ...r, file: tildify(r.file, rt.paths.home) }
       },
     },

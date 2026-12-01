@@ -5532,8 +5532,8 @@ export async function cmdTheme(a: ParsedArgs, io: Io): Promise<number> {
 
 /**
  * `sideby network`: Network Guard (spec §3.35). Without a subcommand shows the switch, the allowed countries and the
- * newest result per address from the cache; `check` asks each address now; `on`, `off` and `allow` change config
- * `network` after a preview (exit 10 without `--yes`).
+ * newest result per address from the cache; `check` asks each address now; `on`, `off` and `allow` change the shared
+ * settings file (ADR-0099) after a preview (exit 10 without `--yes`).
  */
 export async function cmdNetwork(a: ParsedArgs, io: Io): Promise<number> {
   const [sub, ...rest] = a.positionals
@@ -5588,7 +5588,7 @@ export async function cmdNetwork(a: ParsedArgs, io: Io): Promise<number> {
         'usage: sideby network allow <country>... [--yes] (for example: sideby network allow US JP)',
       )
     const change = sub === 'allow' ? { allow: rest } : { guard: sub === 'on' }
-    const r = await setNetwork(rt.paths.configFile, change, { apply: a.flags.has('yes') })
+    const r = await setNetwork(rt.env, change, { apply: a.flags.has('yes') })
     if (asJson) json(io, r)
     else if (!r.changed) io.out('Nothing to change.')
     else if (!r.applied) {
@@ -5617,12 +5617,23 @@ export async function cmdNetwork(a: ParsedArgs, io: Io): Promise<number> {
     json(io, s)
     return 0
   }
-  const state = s.active
-    ? c.green('on')
-    : s.guard
-      ? c.yellow(s.ci ? 'on, but not in CI' : 'on')
-      : c.dim('off')
+  const state = s.problem
+    ? c.red('settings cannot be used')
+    : s.active
+      ? c.green('on')
+      : s.guard
+        ? c.yellow(s.ci ? 'on, but not in CI' : 'on')
+        : c.dim('off')
   io.out(`Network check: ${state}${s.allow.length ? `, allowed: ${s.allow.join(', ')}` : ''}`)
+  if (s.problem)
+    io.out(
+      c.yellow(
+        s.problem.state === 'newer'
+          ? `${tildify(s.file, rt.paths.home)} has a newer format (${s.problem.reason}) than this sideby understands: until you update sideby (\`sideby update\`), Claude and Codex subscription accounts are refused and messages in sessions sideby started are stopped. API accounts are not affected.`
+          : `${tildify(s.file, rt.paths.home)} cannot be read (${s.problem.reason}): until it is fixed or moved away, Claude and Codex subscription accounts are refused; sessions already running keep the countries they started with, and API accounts are not affected.`,
+      ),
+    )
+  else io.out(c.dim(`Settings: ${tildify(s.file, rt.paths.home)}`))
   const now = rt.readContext().now
   const mark = {
     ok: c.green('ok'),
@@ -5663,7 +5674,8 @@ export async function cmdNetwork(a: ParsedArgs, io: Io): Promise<number> {
     }
     for (const x of skipped) io.out(c.dim(`  ${x.ref}: ${why[x.skip!]}`))
   }
-  if (!s.guard)
+  // ADR-0099: a settings file that cannot be used was explained above, and switching cannot write it.
+  if (!s.problem && !s.guard)
     io.out(
       c.cyan(
         s.allow.length
@@ -5671,7 +5683,7 @@ export async function cmdNetwork(a: ParsedArgs, io: Io): Promise<number> {
           : 'Choose the countries your requests may leave from, then turn it on: `sideby network allow US JP --yes` and `sideby network on --yes`.',
       ),
     )
-  else if (sub !== 'check') io.out(c.dim('Check now with `sideby network check`.'))
+  else if (!s.problem && sub !== 'check') io.out(c.dim('Check now with `sideby network check`.'))
   io.out(c.dim('Sessions started without sideby (running `claude` or `codex` directly) are not checked.'))
   return 0
 }

@@ -2,7 +2,9 @@
 
 Network Guard (spec §3.35, ADR-0053) checks the country a Host's requests leave from (its Egress): before sideby starts a Claude or Codex account, and before each prompt and tool call in a session sideby started. When the country is not one the user allows, or cannot be told, it stops and says what to do; inside a session it first asks again for up to about 30 seconds. It guards against a proxy that stopped or a node in the wrong country. It does not make use from a region the vendor does not support allowed; say so if the user seems to expect that, and never help hide where they are (time zone, fingerprints).
 
-The reusable proxy, offline diagnosis, system probes, Network page/controller and fixed diagnostic facts live in https://github.com/Adonis0123/network-portal. sideby supplies Guard targets and cached status, and keeps its account model, Guard cache, fail-closed trace and hooks, Runtime, CLI, JSON schemas and Panel security/theme integration. The package does not read accounts, sideby config or the Guard cache.
+The reusable proxy, offline diagnosis, system probes, Network page/controller and fixed diagnostic facts live in https://github.com/Adonis0123/network-portal, and so does the check itself (`network-portal/egress`: trace, verdict, cache, retries, block messages). sideby supplies Guard targets and keeps its account model, Launch check, hooks, `Held`, Runtime, CLI, JSON schemas and Panel security/theme integration. The package never reads accounts or sideby config.
+
+The switch and the allowed countries live in a settings file shared with other Network Guard tools: `~/.config/network-guard/config.json` (`$XDG_CONFIG_HOME/network-guard/config.json`), and results in `~/.cache/network-guard/`. sideby moved its old config `network` there once (it keeps a mark so it never does it again; a deleted file then means off); that section is no longer read. Change it only through `sideby network` or the Panel, never by editing the file. `sideby network --json` gives the path as `file`, and `problem` when the file cannot be used (`newer`: tell the user to run `sideby update`; `unreadable`: show them the file and its `reason`); Claude and Codex accounts are refused until then.
 
 ## See where requests leave from
 
@@ -25,7 +27,7 @@ sideby network allow US JP --json   # exit 10 with the change; rerun with --yes 
 sideby network on --json            # exit 10; rerun with --yes after they agree
 ```
 
-`on` is refused while no country is allowed (`network-allow-empty`). `sideby network off --yes --json` turns it off. Codes are two letters (ISO 3166-1 alpha-2): US, JP, SG, GB, DE.
+`on` is refused while no country is allowed (`network-allow-empty`), and any change is refused while the settings file cannot be used (`network-config`; the message names the file and what to do). When another tool changed the file meanwhile, sideby reads it again and retries once, then fails with `network-conflict`: rerun the command. `sideby config set network.*` fails with `network-moved`; use `sideby network on|off|allow`. `sideby network off --yes --json` turns it off. Codes are two letters (ISO 3166-1 alpha-2): US, JP, SG, GB, DE.
 
 Tell the user, once:
 - Only sessions sideby starts are checked (`sideby run`, short commands, `sideby next`, Auto Handoff, AI Tasks). Running `claude` or `codex` directly is not.

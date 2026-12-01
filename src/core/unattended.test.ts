@@ -9,6 +9,7 @@ import { diffSnapshots, type FakeHome, snapshot, withFakeHome } from '../../test
 import { claudePlugin } from '../families/claude/index.ts'
 import { codexPlugin } from '../families/codex/index.ts'
 import { createRuntime } from '../runtime.ts'
+import { DECIDED_BY_ENV, decidedByMark } from './egress.ts'
 import { hostEnv } from './launch.ts'
 import { resolvePaths } from './paths.ts'
 import { launchPrompt, launchPromptMarks } from './prompt-origin.ts'
@@ -283,7 +284,7 @@ describe('Launch', () => {
       assert.ok(r.launch.args.includes('--settings'))
       const off = await setup(h, {})
       const plain = await off.resumeLaunch('claude', [])
-      assert.equal(plain.launch.env, off.env)
+      assert.deepEqual(plain.launch.env, { ...off.env, [DECIDED_BY_ENV]: decidedByMark(process.pid) })
     })
   })
 })

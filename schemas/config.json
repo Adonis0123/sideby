@@ -423,7 +423,7 @@
       "properties": {
         "guard": {
           "type": "boolean",
-          "description": "Network Guard: before a Launch and before each prompt and tool call in a session sideby starts, check the country Claude Code's and Codex's requests leave from, and stop when it is not in `allow` or cannot be told. Asks the vendor's own `/cdn-cgi/trace` through the Host's proxy settings, with no credential. Off by default."
+          "description": "No longer read (ADR-0099): Network Guard's switch now lives in `~/.config/network-guard/config.json` (`$XDG_CONFIG_HOME/network-guard/config.json`), set with `sideby network on|off`. sideby copies this value there once when that file does not exist; it stays here for older sideby versions."
         },
         "allow": {
           "type": "array",
@@ -432,11 +432,11 @@
             "pattern": "^[A-Z]{2}$"
           },
           "uniqueItems": true,
-          "description": "Countries (ISO 3166-1 alpha-2, such as `US` or `JP`) a Host may send requests from. Network Guard cannot be turned on while it is empty."
+          "description": "No longer read (ADR-0099): the allowed countries now live in `~/.config/network-guard/config.json`, set with `sideby network allow`. sideby copies this list there once when that file does not exist."
         }
       },
       "additionalProperties": false,
-      "description": "Network Guard (spec §3.35, ADR-0053)."
+      "description": "Network Guard as older sideby versions keep it (spec §3.35, ADR-0053); no longer read since ADR-0099."
     },
     "advisor": {
       "type": "object",

@@ -10,7 +10,17 @@ import { OUTPUT_SCHEMAS } from '../cli/json-schemas.ts'
 import { claudePlugin } from '../families/claude/index.ts'
 import { codexPlugin } from '../families/codex/index.ts'
 import { createRuntime } from '../runtime.ts'
-import { NETWORK_ENV, RETRY_BUDGET_MS, redactedProxy } from './egress.ts'
+import { editConfigPath, settableKeys } from './config.ts'
+import {
+  DECIDED_BY_ENV,
+  decidedByMark,
+  guardConfigPath,
+  migratedMarkPath,
+  NETWORK_ENV,
+  RETRY_BUDGET_MS,
+  redactedProxy,
+  writeGuardConfig,
+} from './egress.ts'
 import { UserError } from './errors.ts'
 import {
   networkTarget,
@@ -183,7 +193,7 @@ describe('Launch', () => {
         assert.doesNotMatch(message, /user|password|private|token|secret/)
         return true
       })
-      const dir = `${rt.paths.stateDir}/network`
+      const dir = h.path('.cache', 'network-guard')
       for (const file of await readdir(dir)) {
         const text = await readFile(`${dir}/${file}`, 'utf8')
         assert.doesNotMatch(text, /user|password|private|token|secret|10809/)
@@ -243,13 +253,29 @@ describe('Launch', () => {
   })
 })
 
+describe('the decided-by mark (ADR-0099)', () => {
+  it('is in every Launch environment, checked or not: an API Account, --ignore-network, the Host run unchanged', async () => {
+    await withFakeHome(async (h) => {
+      const { rt, asked } = await setup(h, { guard: true, allow: ['US'] }, 'HK')
+      const launches = [
+        await rt.prepareLaunch('claude:api', [], 'run'),
+        await rt.prepareLaunch('claude:001', [], 'run', { ignoreNetwork: true }),
+        (await rt.resumeLaunch('claude', [], { ignoreNetwork: true })).launch,
+      ]
+      // The Host's parent is this process: another guard ties the mark to it (network-portal decidedBySideby).
+      for (const p of launches) assert.equal(p.env[DECIDED_BY_ENV], `sideby:${process.pid}`)
+      assert.deepEqual(asked, [])
+    })
+  })
+})
+
 describe('the Host run unchanged (`sideby resume`)', () => {
   it('is checked as the Main Account, and left as it is while off', async () => {
     await withFakeHome(async (h) => {
       const { rt } = await setup(h, { guard: true, allow: ['US'] }, 'HK')
       await assert.rejects(rt.resumeLaunch('claude', []), /exits in HK/)
       const skipped = await rt.resumeLaunch('claude', [], { ignoreNetwork: true })
-      assert.equal(skipped.launch.env, rt.env)
+      assert.deepEqual(skipped.launch.env, { ...rt.env, [DECIDED_BY_ENV]: decidedByMark(process.pid) })
     })
   })
 })
@@ -288,21 +314,68 @@ describe('settings', () => {
     assert.throws(() => normalizeAllow(['USA']), /not a country code/)
   })
 
-  it('shows first, writes with apply, and refuses on with no country', async () => {
+  it('shows first, writes the shared settings file with apply, and refuses on with no country', async () => {
     await withFakeHome(async (h) => {
-      const file = await h.write('.config/sideby/config.json', '{}')
-      await assert.rejects(setNetwork(file, { guard: true }, { apply: true }), /Choose the countries first/)
-      const preview = await setNetwork(file, { allow: ['us', 'jp'] }, { apply: false })
+      const config = await h.write('.config/sideby/config.json', '{}')
+      const file = guardConfigPath(h.env)
+      await assert.rejects(setNetwork(h.env, { guard: true }, { apply: true }), /Choose the countries first/)
+      const preview = await setNetwork(h.env, { allow: ['us', 'jp'] }, { apply: false })
       assert.equal(preview.changed, true)
       assert.equal(preview.applied, false)
-      assert.equal(await readFile(file, 'utf8'), '{}')
-      await setNetwork(file, { allow: ['us', 'jp'] }, { apply: true })
-      const on = await setNetwork(file, { guard: true }, { apply: true })
+      assert.equal(preview.file, file)
+      await assert.rejects(readFile(file, 'utf8'), { code: 'ENOENT' })
+      await setNetwork(h.env, { allow: ['us', 'jp'] }, { apply: true })
+      const on = await setNetwork(h.env, { guard: true }, { apply: true })
       assert.deepEqual(on.after, { guard: true, allow: ['US', 'JP'] })
+      assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), {
+        version: 1,
+        guard: true,
+        allow: ['US', 'JP'],
+      })
       assert.ok(Value.Check(OUTPUT_SCHEMAS['network-set']!, { schemaVersion: 1, ...on }))
-      await assert.rejects(setNetwork(file, { allow: [] }, { apply: true }), /turn it off first/)
-      const off = await setNetwork(file, { guard: false }, { apply: true })
+      await assert.rejects(setNetwork(h.env, { allow: [] }, { apply: true }), /turn it off first/)
+      const off = await setNetwork(h.env, { guard: false }, { apply: true })
       assert.deepEqual(off.after, { guard: false, allow: ['US', 'JP'] })
+      // ADR-0099: sideby's own config is no longer written.
+      assert.equal(await readFile(config, 'utf8'), '{}')
+    })
+  })
+
+  it('reads again after someone changed the file meanwhile, and never reports a value it did not write', async () => {
+    await withFakeHome(async (h) => {
+      const file = guardConfigPath(h.env)
+      await setNetwork(h.env, { allow: ['US'] }, { apply: true })
+      let calls = 0
+      const otherWriterFirst: typeof writeGuardConfig = async (f, c, o) => {
+        if (calls++ === 0) await writeGuardConfig(f, { guard: false, allow: ['SG'] })
+        return writeGuardConfig(f, c, o)
+      }
+      const r = await setNetwork(h.env, { guard: true }, { apply: true, write: otherWriterFirst })
+      assert.equal(calls, 2)
+      assert.deepEqual(r.after, { guard: true, allow: ['SG'] })
+      assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { version: 1, guard: true, allow: ['SG'] })
+      const alwaysChanged: typeof writeGuardConfig = async () => 'conflict'
+      await assert.rejects(setNetwork(h.env, { guard: false }, { apply: true, write: alwaysChanged }), {
+        code: 'network-conflict',
+      })
+      assert.equal(JSON.parse(await readFile(file, 'utf8')).guard, true)
+    })
+  })
+
+  it('moves config `network` only when it writes, and refuses `config set network.*`', async () => {
+    await withFakeHome(async (h) => {
+      const config = await h.write(
+        '.config/sideby/config.json',
+        JSON.stringify({ network: { guard: true, allow: ['US'] } }),
+      )
+      const preview = await setNetwork(h.env, { allow: ['JP'] }, { apply: false })
+      assert.deepEqual(preview.before, { guard: true, allow: ['US'] })
+      await assert.rejects(readFile(guardConfigPath(h.env), 'utf8'), { code: 'ENOENT' })
+      await assert.rejects(readFile(migratedMarkPath(h.env), 'utf8'), { code: 'ENOENT' })
+      await assert.rejects(editConfigPath(config, 'network.guard', false), { code: 'network-moved' })
+      assert.ok(!settableKeys({}).some((k) => k.key.startsWith('network')))
+      await editConfigPath(config, 'network', undefined)
+      assert.deepEqual(JSON.parse(await readFile(config, 'utf8')), {})
     })
   })
 

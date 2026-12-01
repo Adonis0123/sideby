@@ -349,6 +349,7 @@ sideby network diagnose            # 离线查看路由、TCP listener 和缓存
 - Codex 要先信任 hook 才会在会话中检查：在那个账号里输入 `/hooks`，信任 `network-hook`。之前只在启动前检查。自己带了 `--settings` 启动的 Claude 会话也只在启动前检查。
 - API 账号（用密钥登录的账号，不管接口指向哪里）一律不检查。支持 `http://` 代理；SOCKS 代理没法通过它检查，按“查不出”处理。
 - 同一地区内出口 IP 变了，只提示，不拦截。
+- 开关和允许的地区存在 `~/.config/network-guard/config.json`，其他网络检查工具可以共用这份文件，结果存在 `~/.cache/network-guard/`。旧版 sideby 的设置会在第一次运行时搬过去，只搬一次；之后删掉这个文件，检查就是关着的。请用 `sideby network` 或面板修改，不要手工改文件。
 
 ## 无人值守（Unattended Mode）
 

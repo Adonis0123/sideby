@@ -37,20 +37,28 @@ const fakeTime = (start = Date.parse('2026-10-29T00:00:00Z')) => {
   }
 }
 
-/** A session started with Network Guard on, and config that still says so (tests change it to see the hook follow). */
+/** The shared settings file a session's hook reads (ADR-0099). */
+const guardFile = (env: { XDG_CONFIG_HOME: string }) =>
+  join(env.XDG_CONFIG_HOME, 'network-guard', 'config.json')
+const writeGuard = (env: { XDG_CONFIG_HOME: string }, guard: object, pad = '') =>
+  writeFile(guardFile(env), `${JSON.stringify({ version: 1, ...guard })}${pad}`)
+
+/** A session started with Network Guard on, and settings that still say so (tests change them to see the hook follow). */
 const sessionEnv = (dir: string, allow = 'US,JP') => {
-  // Config is read from here, never from the real HOME.
+  // Settings, cache and sideby's state are read from here, never from the real HOME.
   const config = join(dir, 'config')
-  mkdirSync(join(config, 'sideby'), { recursive: true })
+  mkdirSync(join(config, 'network-guard'), { recursive: true })
   writeFileSync(
-    join(config, 'sideby', 'config.json'),
-    JSON.stringify({ network: { guard: true, allow: allow.split(',') } }),
+    join(config, 'network-guard', 'config.json'),
+    JSON.stringify({ version: 1, guard: true, allow: allow.split(',') }),
   )
   return {
     [NETWORK_ENV.url]: 'https://api.anthropic.com/cdn-cgi/trace',
     [NETWORK_ENV.allow]: allow,
     [NETWORK_ENV.dir]: dir,
     XDG_CONFIG_HOME: config,
+    XDG_CACHE_HOME: join(dir, 'cache'),
+    XDG_STATE_HOME: join(dir, 'state'),
     SIDEBY_LABEL: 'cc008',
     LANG: 'zh_CN.UTF-8',
   }
@@ -151,16 +159,14 @@ describe('network hook', () => {
   it('follows config as it is now: off lets everything through, a newly allowed country passes', async () => {
     await withFakeHome(async (h) => {
       const env = sessionEnv(h.path('net'), 'US')
-      const configFile = join(env.XDG_CONFIG_HOME, 'sideby', 'config.json')
-      await mkdir(dirname(configFile), { recursive: true })
-      await writeFile(configFile, JSON.stringify({ network: { allow: ['US'] } }))
+      await writeGuard(env, { allow: ['US'] })
       const off = sink()
       assert.equal(
         await runNetworkHook(['claude', 'UserPromptSubmit'], env, off, { fetcher: trace('HK'), print: 'p' }),
         0,
       )
       assert.deepEqual(off.lines, [])
-      await writeFile(configFile, JSON.stringify({ network: { guard: true, allow: ['US', 'SG'] } }))
+      await writeGuard(env, { guard: true, allow: ['US', 'SG'] })
       const sg = sink()
       assert.equal(
         await runNetworkHook(['claude', 'PreToolUse'], env, sg, { fetcher: trace('SG'), print: 'p' }),
@@ -168,7 +174,7 @@ describe('network hook', () => {
       )
       const hk = sink()
       assert.equal(
-        await runNetworkHook(['claude', 'PreToolUse'], { ...env, [NETWORK_ENV.dir]: h.path('net-hk') }, hk, {
+        await runNetworkHook(['claude', 'PreToolUse'], { ...env, XDG_CACHE_HOME: h.path('net-hk') }, hk, {
           fetcher: trace('HK'),
           print: 'p',
         }),
@@ -191,11 +197,7 @@ describe('network hook', () => {
         0,
       )
       assert.equal(asked, 0)
-      const configFile = join(env.XDG_CONFIG_HOME, 'sideby', 'config.json')
-      await writeFile(
-        configFile,
-        `${JSON.stringify({ network: { allow: ['US'] } })}${' '.repeat(5 * 1024 * 1024)}`,
-      )
+      await writeGuard(env, { allow: ['US'] }, ' '.repeat(5 * 1024 * 1024))
       assert.equal(await runNetworkHook(['claude', 'PreToolUse'], env, sink(), { fetcher, print: 'p' }), 0)
       assert.equal(asked, 0)
     })
@@ -204,8 +206,7 @@ describe('network hook', () => {
   it('treats a missing config as off, and keeps the started-with list when config is not JSON', async () => {
     await withFakeHome(async (h) => {
       const env = sessionEnv(h.path('net'), 'US')
-      const configFile = join(env.XDG_CONFIG_HOME, 'sideby', 'config.json')
-      await writeFile(configFile, '{ not json')
+      await writeFile(guardFile(env), '{ not json')
       const broken = sink()
       assert.equal(
         await runNetworkHook(['claude', 'UserPromptSubmit'], env, broken, {
@@ -225,6 +226,27 @@ describe('network hook', () => {
         0,
       )
       assert.deepEqual(gone.lines, [])
+    })
+  })
+
+  it('blocks as "cannot tell" on a newer settings format, asks nothing and keeps a notification held (ADR-0099)', async () => {
+    await withFakeHome(async (h) => {
+      const env = sessionEnv(h.path('net'), 'US')
+      await writeGuard(env, { version: 2, guard: true, allow: ['US'] })
+      const noRequest = async () => assert.fail('a newer format asks nothing')
+      for (const event of ['UserPromptSubmit', 'PreToolUse']) {
+        const err = sink()
+        assert.equal(await runNetworkHook(['claude', event], env, err, { fetcher: noRequest, print: 'p' }), 2)
+        assert.match(err.lines.join(''), /版本 2/)
+        assert.match(err.lines.join(''), /sideby update/)
+      }
+      await runNetworkHook(['claude', 'UserPromptSubmit'], env, sink(), {
+        fetcher: noRequest,
+        input: promptInput(NOTIFICATION),
+      })
+      const held = await markers(env[NETWORK_ENV.dir])
+      assert.equal(held.length, 1)
+      assert.equal(await readFile(join(env[NETWORK_ENV.dir], 'held', held[0]!), 'utf8'), 'blocked')
     })
   })
 
@@ -548,10 +570,7 @@ describe('network hook: a prompt the Host made itself (spec §3.35)', () => {
       const code = await runNetworkHook(['claude', 'Held'], { ...env, LANG: 'en_US.UTF-8' }, held, {
         fetcher: async () => assert.fail('off makes no request'),
         sleep: async () => {
-          await writeFile(
-            join(env.XDG_CONFIG_HOME, 'sideby', 'config.json'),
-            JSON.stringify({ network: { guard: false, allow: ['US'] } }),
-          )
+          await writeGuard(env, { guard: false, allow: ['US'] })
         },
         parentGone: () => false,
         input: promptInput(NOTIFICATION),
@@ -570,10 +589,7 @@ describe('network hook: a prompt the Host made itself (spec §3.35)', () => {
         print: 'p',
         input: promptInput(NOTIFICATION),
       })
-      await writeFile(
-        join(env.XDG_CONFIG_HOME, 'sideby', 'config.json'),
-        JSON.stringify({ network: { guard: false, allow: ['US'] } }),
-      )
+      await writeGuard(env, { guard: false, allow: ['US'] })
       const held = sink()
       const code = await runNetworkHook(['claude', 'Held'], env, held, {
         fetcher: async () => assert.fail('off makes no request'),

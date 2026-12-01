@@ -2333,14 +2333,34 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
   network: Type.Object(
     {
       schemaVersion: Version,
-      guard: Type.Boolean({ description: 'Config `network.guard`: Network Guard is switched on.' }),
+      guard: Type.Boolean({
+        description: 'Network Guard is switched on with a country allowed (`guard` in the settings file).',
+      }),
       allow: Type.Array(Str, {
-        description: 'Allowed countries (ISO 3166-1 alpha-2), config `network.allow`.',
+        description: 'Allowed countries (ISO 3166-1 alpha-2), `allow` in the settings file.',
       }),
       active: Type.Boolean({
         description: 'It checks Launches now: switched on, a country allowed, and not in CI.',
       }),
       ci: Type.Boolean({ description: 'Running in CI, where it makes no request and checks nothing.' }),
+      file: Type.Optional(
+        Type.String({
+          description:
+            'The settings file, shared with other Network Guard tools (ADR-0099): `$XDG_CONFIG_HOME/network-guard/config.json`, default `~/.config/network-guard/config.json`.',
+        }),
+      ),
+      problem: Type.Optional(
+        Type.Object(
+          {
+            state: Type.Union([Type.Literal('newer'), Type.Literal('unreadable')]),
+            reason: Type.String(),
+          },
+          {
+            description:
+              'The settings file cannot be used: newer (a format this sideby does not know; update sideby) or unreadable. Claude and Codex subscription Launches are refused meanwhile, and `guard` and `allow` read off.',
+          },
+        ),
+      ),
       targets: Type.Array(
         Type.Object({
           url: Type.String({ description: 'The `/cdn-cgi/trace` address asked.' }),
@@ -2515,7 +2535,9 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
       applied: Type.Boolean({
         description: 'False when only the change was shown; run again with --yes (exit 10).',
       }),
-      file: Type.String({ description: 'The config file changed.' }),
+      file: Type.String({
+        description: 'The settings file changed (ADR-0099: the shared Network Guard file).',
+      }),
       before: Type.Object({ guard: Type.Boolean(), allow: Type.Array(Str) }),
       after: Type.Object({ guard: Type.Boolean(), allow: Type.Array(Str) }),
     },

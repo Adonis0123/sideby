@@ -9024,9 +9024,14 @@ const MAIN = String.raw`
   const NET_COMMON = ['US', 'JP', 'SG', 'GB', 'DE', 'FR', 'NL', 'CA', 'AU', 'KR', 'TW', 'HK']
   let net = null
   function netState() { return S.state && S.state.network }
+  // A settings file sideby cannot use stops sessions too (ADR-0099), so it shows where a wrong exit would.
   function netProblem() {
     const n = netState()
+    if (n && n.problem && !n.ci) return { status: 'settings' }
     return n && n.active ? n.targets.find((x) => x.status === 'blocked' || x.status === 'unknown') || null : null
+  }
+  function netSettingsText(n) {
+    return t(n.problem.state === 'newer' ? 'net.problemNewer' : 'net.problemUnreadable', { file: n.file, why: n.problem.reason })
   }
   function netCountry(code) {
     const name = t('net.cty.' + code)
@@ -9132,6 +9137,7 @@ const MAIN = String.raw`
         x.guardSupport === 'invalid' ? h('div', { class: 'small warn' }, t('net.diagnoseInvalid')) : null)
     }) : []
     const body = [
+      n.problem ? h('p', { class: 'small warn', 'data-enter': 'net-problem' }, netSettingsText(n)) : null,
       h('p', { class: 'small' }, t('net.explain')),
       h('div', { class: 'row-actions' },
         h('button', { class: 'btn btn-sm', type: 'button', 'data-key': 'net-ask', onclick: askNetwork }, icon('bot'), t('ask.title.network'))),
@@ -9175,7 +9181,8 @@ const MAIN = String.raw`
     const x = netProblem()
     if (!x) return null
     const n = netState()
-    const text = x.status === 'blocked'
+    const text = x.status === 'settings' ? netSettingsText(n)
+      : x.status === 'blocked'
       ? t('net.bannerBlocked', { cty: netCountry(x.loc), allow: netList(n.allow.map(netCountry)) })
       : t('net.bannerUnknown', { why: x.error || '' })
     return h('div', { class: 'banner banner-warn', role: 'status', 'data-enter': 'net-banner' },

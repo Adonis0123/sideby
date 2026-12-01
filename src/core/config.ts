@@ -460,18 +460,22 @@ export const ConfigSchema = Type.Object(
           guard: Type.Optional(
             Type.Boolean({
               description:
-                "Network Guard: before a Launch and before each prompt and tool call in a session sideby starts, check the country Claude Code's and Codex's requests leave from, and stop when it is not in `allow` or cannot be told. Asks the vendor's own `/cdn-cgi/trace` through the Host's proxy settings, with no credential. Off by default.",
+                "No longer read (ADR-0099): Network Guard's switch now lives in `~/.config/network-guard/config.json` (`$XDG_CONFIG_HOME/network-guard/config.json`), set with `sideby network on|off`. sideby copies this value there once when that file does not exist; it stays here for older sideby versions.",
             }),
           ),
           allow: Type.Optional(
             Type.Array(Type.String({ pattern: '^[A-Z]{2}$' }), {
               uniqueItems: true,
               description:
-                'Countries (ISO 3166-1 alpha-2, such as `US` or `JP`) a Host may send requests from. Network Guard cannot be turned on while it is empty.',
+                'No longer read (ADR-0099): the allowed countries now live in `~/.config/network-guard/config.json`, set with `sideby network allow`. sideby copies this list there once when that file does not exist.',
             }),
           ),
         },
-        { additionalProperties: false, description: 'Network Guard (spec §3.35, ADR-0053).' },
+        {
+          additionalProperties: false,
+          description:
+            'Network Guard as older sideby versions keep it (spec §3.35, ADR-0053); no longer read since ADR-0099.',
+        },
       ),
     ),
     advisor: Type.Optional(
@@ -1171,20 +1175,6 @@ export function editConfigUpdate(
   return editConfigKey(file, 'update', 'change the setting', (current) => edit(current ?? {}), opts)
 }
 
-export type NetworkConfig = NonNullable<Config['network']>
-
-/**
- * `sideby network on|off|allow` and the Panel's network check (spec §3.35): changes the config `network` key with
- * `edit` (see `editConfigKey` for how the file is written). With `dryRun`, shows the change without writing.
- */
-export function editConfigNetwork(
-  file: string,
-  edit: (current: NetworkConfig) => NetworkConfig,
-  opts: { dryRun?: boolean } = {},
-): Promise<{ changed: boolean; before: NetworkConfig | undefined; after: NetworkConfig | undefined }> {
-  return editConfigKey(file, 'network', 'change the setting', (current) => edit(current ?? {}), opts)
-}
-
 export type AdvisorConfig = NonNullable<Config['advisor']>
 
 /**
@@ -1694,8 +1684,10 @@ export function settableKeys(config: Config): SettableKey[] {
     const key = path.join('.')
     const here = node.description ?? meaning
     if (node.properties) {
+      // ADR-0099: `network` is kept for older sideby versions only; `sideby network` sets it.
       for (const [name, child] of Object.entries(node.properties))
-        if (name !== '$schema') walk(child, [...path, name], here)
+        if (name !== '$schema' && !(path.length === 0 && name === 'network'))
+          walk(child, [...path, name], here)
       return
     }
     const pattern = node.patternProperties && Object.values(node.patternProperties)[0]
@@ -1850,6 +1842,12 @@ export async function editConfigPath(
 ): Promise<ConfigChange> {
   // A key this sideby does not know (ADR-0080) can only be removed, and only where the file has it.
   const segs = key.split('.')
+  // ADR-0099: setting the old section would change nothing, since it is no longer read.
+  if (segs[0] === 'network' && value !== undefined)
+    throw new ConfigError(
+      "Network Guard's switch and countries moved to ~/.config/network-guard/config.json, so config `network` is no longer read; use `sideby network on|off` or `sideby network allow <country>...`",
+      { code: 'network-moved' },
+    )
   if (
     value === undefined &&
     key &&

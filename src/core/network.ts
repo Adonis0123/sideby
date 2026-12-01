@@ -1,5 +1,6 @@
 // Network Guard (spec §3.35, ADR-0053): which address each Account's Egress is checked at, the check before a
-// Launch, and the hooks that keep checking inside a session sideby starts. The check itself is core/egress.ts.
+// Launch, and the hooks that keep checking inside a session sideby starts. The check itself and the shared settings
+// file are network-portal/egress, through core/egress.ts (ADR-0099).
 import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
@@ -9,24 +10,32 @@ import {
   type NetworkSystemDeps,
 } from 'network-portal'
 import type { Account, Env } from '../types.ts'
-import type { Config } from './config.ts'
 import {
   blockMessage,
   cacheKey,
+  configProblemMessage,
   type EgressEntry,
   type EgressStatus,
+  type GuardConfig,
+  guardCacheDir,
+  guardConfigPath,
   judge,
   NETWORK_ENV,
   prefersChinese,
   readEntry,
+  readGuardConfigWithDigest,
+  readNetworkGuard,
   refresh,
   routeLabel,
+  TRACE,
   type TraceFetcher,
   type Verdict,
   verdict,
+  writeGuardConfig,
 } from './egress.ts'
 import { UserError } from './errors.ts'
 import { writeFileAtomic } from './fs-safe.ts'
+import { resolvePaths, tildify } from './paths.ts'
 import { type SessionHookPart, sessionHookArgs, sidebyHookCommand, withClaudeHooks } from './session-hooks.ts'
 import { inCi } from './update.ts'
 
@@ -49,10 +58,7 @@ export {
 /** Families Network Guard covers in v1. */
 export const GUARDED_FAMILIES = ['claude', 'codex'] as const
 
-export const TRACE = {
-  anthropic: 'https://api.anthropic.com/cdn-cgi/trace',
-  chatgpt: 'https://chatgpt.com/cdn-cgi/trace',
-} as const
+export { TRACE }
 
 /** Where an Account's Egress is checked, or why it is not. */
 export type NetworkTarget = { url: string } | { skip: 'not-covered' | 'third-party' | 'api' }
@@ -82,12 +88,19 @@ export function networkTarget(account: Pick<Account, 'family' | 'kind'>, env: En
   return { url: TRACE.chatgpt }
 }
 
+/** sideby's own Network Guard folder: `Held` decisions and session settings files; the cache is shared (ADR-0099). */
 export const networkDir = (stateDir: string) => join(stateDir, 'network')
 
-/** Network Guard is on: the switch, a non-empty list, and not in CI (where it makes no request). */
-export function guardOn(config: Pick<Config, 'network'>, env: Env): boolean {
-  return Boolean(config.network?.guard && config.network.allow?.length && !inCi(env))
+/**
+ * Network Guard decides Launches: switched on with a country allowed, or a settings file it cannot use (which refuses
+ * them, ADR-0099), and not in CI (where it makes no request).
+ */
+export function guardOn(guard: GuardConfig, env: Env): boolean {
+  return guard.state !== 'off' && !inCi(env)
 }
+
+/** The shared settings file for messages: `~/…` under HOME. */
+const shownGuardFile = (env: Env) => tildify(guardConfigPath(env), resolvePaths(env).home)
 
 export interface LaunchGuardResult {
   /** Variables `network-hook` reads, to add to the Host's environment. */
@@ -97,29 +110,39 @@ export interface LaunchGuardResult {
 
 /**
  * The check before a Launch (spec §3.35): throws a UserError that says what to do when the Egress is outside the
- * list or cannot be told; returns what the session's hooks need, or null when this Launch is not guarded.
+ * list or cannot be told, or the settings file cannot be used; returns what the session's hooks need, or null when
+ * this Launch is not guarded. The settings are read on every call, so a long-lived caller (the Panel, an Auto Handoff
+ * chain) follows each change.
  */
 export async function guardLaunch(opts: {
   account: Account
   env: Env
-  config: Pick<Config, 'network'>
   stateDir: string
   label?: string
   fetcher?: TraceFetcher
   now?: () => Date
   print?: string
 }): Promise<LaunchGuardResult | null> {
-  if (!guardOn(opts.config, opts.env)) return null
+  if (inCi(opts.env)) return null
+  // ADR-0079: an Account that is never checked is never stopped by a settings file either.
   const target = networkTarget(opts.account, opts.env)
   if (!('url' in target)) return null
-  const allow = opts.config.network?.allow ?? []
+  const guard = await readNetworkGuard(opts.env, { migrate: true })
+  if (guard.state === 'off') return null
+  const ref = opts.label || opts.account.ref
+  const zh = prefersChinese(opts.env)
+  if (guard.state !== 'on')
+    throw new UserError(configProblemMessage(guard, shownGuardFile(opts.env), { at: 'launch', zh, ref }), {
+      code: 'network-unknown',
+    })
+  const allow = guard.allow
   const dir = networkDir(opts.stateDir)
   await mkdir(dir, { recursive: true, mode: 0o700 })
   const v = await verdict({
     url: target.url,
     env: opts.env,
     allow,
-    dir,
+    dir: guardCacheDir(opts.env),
     moment: 'launch',
     ...(opts.fetcher ? { fetcher: opts.fetcher } : {}),
     ...(opts.now ? { now: opts.now } : {}),
@@ -127,12 +150,7 @@ export async function guardLaunch(opts: {
   })
   if (v.status !== 'ok')
     throw new UserError(
-      blockMessage(v, allow, {
-        ref: opts.label || opts.account.ref,
-        at: 'launch',
-        zh: prefersChinese(opts.env),
-        proxy: routeLabel(target.url, opts.env),
-      }),
+      blockMessage(v, allow, { ref, at: 'launch', zh, proxy: routeLabel(target.url, opts.env) }),
       { code: v.status === 'blocked' ? 'network-blocked' : 'network-unknown' },
     )
   return {
@@ -295,13 +313,12 @@ export interface NetworkTargetStatus {
 }
 
 /**
- * What `sideby network` and the Panel show (spec §3.35): per address, the newest cached result, and per Account
- * where it is checked or why not. Reads only the cache; `check` asks every address now.
+ * What `sideby network` and the Panel show (spec §3.35): the shared settings file and what it says, per address the
+ * newest cached result, and per Account where it is checked or why not. Reads only the cache; `check` asks every
+ * address now. A settings file that cannot be used is reported (`problem`), never thrown.
  */
 export async function networkOverview(opts: {
   accounts: readonly Account[]
-  config: Pick<Config, 'network'>
-  stateDir: string
   env: Env
   envFor: (account: Account) => Promise<Env>
   check?: boolean
@@ -313,11 +330,14 @@ export async function networkOverview(opts: {
   allow: string[]
   active: boolean
   ci: boolean
+  file: string
+  problem?: { state: 'newer' | 'unreadable'; reason: string }
   targets: NetworkTargetStatus[]
   accounts: NetworkAccountRow[]
 }> {
-  const allow = opts.config.network?.allow ?? []
-  const dir = networkDir(opts.stateDir)
+  const guard = await readNetworkGuard(opts.env)
+  const allow = 'allow' in guard ? guard.allow : []
+  const dir = guardCacheDir(opts.env)
   const byUrl = new Map<string, { accounts: string[]; env: Env }>()
   const accounts: NetworkAccountRow[] = []
   for (const a of opts.accounts) {
@@ -343,7 +363,6 @@ export async function networkOverview(opts: {
   }
   const now = (opts.now?.() ?? new Date()).getTime()
   const targets: NetworkTargetStatus[] = []
-  if (opts.check) await mkdir(dir, { recursive: true, mode: 0o700 })
   for (const [url, { accounts: refs, env }] of byUrl) {
     let entry: EgressEntry | null
     if (opts.check) {
@@ -369,11 +388,18 @@ export async function networkOverview(opts: {
       ipChanged: changed,
     })
   }
+  const ci = inCi(opts.env)
   return {
-    guard: Boolean(opts.config.network?.guard),
+    guard: guard.state === 'on',
     allow,
-    active: guardOn(opts.config, opts.env),
-    ci: inCi(opts.env),
+    active: guard.state === 'on' && !ci,
+    ci,
+    file: guardConfigPath(opts.env),
+    ...(guard.state === 'newer'
+      ? { problem: { state: 'newer' as const, reason: `version ${guard.version}` } }
+      : guard.state === 'unreadable'
+        ? { problem: { state: 'unreadable' as const, reason: guard.reason } }
+        : {}),
     targets,
     accounts,
   }
@@ -430,13 +456,16 @@ export function normalizeAllow(codes: readonly string[]): string[] {
 }
 
 /**
- * `sideby network on|off|allow` and the Panel's network check (spec §3.35): changes config `network`, shown first
- * (`apply: false`) and written with `apply`. Turning it on with no allowed country is refused.
+ * `sideby network on|off|allow` and the Panel's network check (spec §3.35): changes the shared settings file
+ * (ADR-0099), shown first (`apply: false`, which writes nothing) and written with `apply`. Turning it on with no allowed
+ * country is refused, and so is a file this sideby cannot read or would downgrade. The write goes through only over the
+ * bytes it was computed from; when someone changed the file meanwhile it reads again and tries once more, then refuses,
+ * so `applied` always describes what the file now says.
  */
 export async function setNetwork(
-  configFile: string,
+  env: Env,
   change: NetworkChange,
-  opts: { apply: boolean },
+  opts: { apply: boolean; write?: typeof writeGuardConfig },
 ): Promise<{
   changed: boolean
   applied: boolean
@@ -444,39 +473,52 @@ export async function setNetwork(
   before: { guard: boolean; allow: string[] }
   after: { guard: boolean; allow: string[] }
 }> {
-  const { editConfigNetwork } = await import('./config.ts')
   const allow = change.allow ? normalizeAllow(change.allow) : undefined
-  const r = await editConfigNetwork(
-    configFile,
-    (cur) => {
-      const next = { ...cur }
-      if (allow) {
-        if (allow.length) next.allow = allow
-        else delete next.allow
-      }
-      if (change.guard === true) next.guard = true
-      if (change.guard === false) delete next.guard
-      // Refused before anything is written.
-      if (next.guard && !next.allow?.length)
-        throw new UserError(
-          change.guard
-            ? 'Choose the countries first: `sideby network allow US JP` (the countries your requests may leave from), then `sideby network on`.'
-            : 'Network checking is on, so at least one country must stay allowed; turn it off first with `sideby network off`.',
-          { code: 'network-allow-empty' },
-        )
-      return next
-    },
-    { dryRun: !opts.apply },
-  )
-  const view = (c: { guard?: boolean; allow?: string[] } | undefined) => ({
-    guard: Boolean(c?.guard),
-    allow: c?.allow ?? [],
-  })
-  return {
-    changed: r.changed,
-    applied: opts.apply && r.changed,
-    file: configFile,
-    before: view(r.before),
-    after: view(r.after),
+  const file = guardConfigPath(env)
+  const shown = shownGuardFile(env)
+  // ADR-0099: only a write moves config `network`; a preview reads it as it would be moved.
+  if (opts.apply) await readNetworkGuard(env, { migrate: true })
+  for (let attempt = 1; ; attempt++) {
+    const read = opts.apply
+      ? await readGuardConfigWithDigest(file)
+      : { config: await readNetworkGuard(env), digest: undefined }
+    const cur = read.config
+    if (cur.state === 'newer')
+      throw new UserError(
+        `${shown} has a newer format (version ${cur.version}) than this sideby understands, and writing it would undo that; update sideby with \`sideby update\`, then try again.`,
+        { code: 'network-config' },
+      )
+    if (cur.state === 'unreadable')
+      throw new UserError(
+        `${shown} cannot be read (${cur.reason}); fix the file or move it away, then try again.`,
+        { code: 'network-config' },
+      )
+    const before = { guard: cur.state === 'on', allow: cur.allow }
+    const after = { guard: change.guard ?? before.guard, allow: allow ?? before.allow }
+    // Refused before anything is written.
+    if (after.guard && !after.allow.length)
+      throw new UserError(
+        change.guard
+          ? 'Choose the countries first: `sideby network allow US JP` (the countries your requests may leave from), then `sideby network on`.'
+          : 'Network checking is on, so at least one country must stay allowed; turn it off first with `sideby network off`.',
+        { code: 'network-allow-empty' },
+      )
+    const changed = after.guard !== before.guard || after.allow.join(',') !== before.allow.join(',')
+    if (!opts.apply || !changed) return { changed, applied: false, file, before, after }
+    let wrote: 'written' | 'conflict'
+    try {
+      wrote = await (opts.write ?? writeGuardConfig)(file, after, { expect: read.digest })
+    } catch (err) {
+      throw new UserError(
+        `could not write ${shown}: ${(err as Error).message.split(file).join(shown)}; check that the file and its folder are yours, then try again.`,
+        { code: 'network-config' },
+      )
+    }
+    if (wrote === 'written') return { changed, applied: true, file, before, after }
+    if (attempt >= 2)
+      throw new UserError(
+        `${shown} kept changing while sideby was writing it, so nothing was changed; check what changes it, then try again.`,
+        { code: 'network-conflict' },
+      )
   }
 }
