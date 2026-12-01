@@ -9186,7 +9186,7 @@ const MAIN = String.raw`
           h('button', { class: 'btn btn-sm', type: 'button', 'data-key': 'net-ip-lock', disabled: BOOT.readOnly || !missing.length, onclick: () => netIpApply({ lock: true }) }, icon('plus'), t('net.ipLock')))),
       h('p', { class: 'small muted mono', 'data-key': 'net-ip-now' }, now),
       h('form', { class: 'row-actions', 'data-key': 'net-ip-form', novalidate: true, onsubmit: netIpAdd },
-        h('input', { name: 'ip', type: 'text', class: 'mono', css: { flex: '1 1 12rem', width: 'auto', 'min-width': '0' }, autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', maxlength: '45', placeholder: '203.0.113.7', 'aria-label': t('net.ipAddLabel'), disabled: BOOT.readOnly }),
+        h('input', { name: 'ip', type: 'text', class: 'mono', css: { flex: '1 1 12rem', width: 'auto', 'min-width': '0' }, autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', maxlength: '45', placeholder: t('net.ipPlaceholder'), 'aria-label': t('net.ipAddLabel'), disabled: BOOT.readOnly }),
         h('button', { class: 'btn btn-sm', type: 'submit', disabled: BOOT.readOnly }, icon('plus'), t('net.ipAdd'))),
     ]
   }
