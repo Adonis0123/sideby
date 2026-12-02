@@ -767,11 +767,11 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
   {
     id: 'unattended.setup',
     group: 'health',
-    usage: 'sideby unattended setup|teardown agy [--yes]',
-    help: 'preview and add (or remove) sideby-unattended in ~/.gemini/config/hooks.json so Unattended Mode covers Antigravity CLI questions',
+    usage: 'sideby unattended setup|teardown agy|grok [--yes]',
+    help: 'preview and add (or remove) sideby-unattended in ~/.gemini/config/hooks.json (agy) or ~/.grok/hooks/sideby-unattended.json (grok) so Unattended Mode covers their questions',
     summary: {
-      en: 'Set up or remove Unattended Mode for Antigravity CLI',
-      zh: '为 Antigravity CLI 启用或移除无人值守',
+      en: 'Set up or remove Unattended Mode for Antigravity CLI or Grok Build',
+      zh: '为 Antigravity CLI 或 Grok Build 启用或移除无人值守',
     },
     example: 'sideby unattended setup agy',
     feature: 'page.unattended',

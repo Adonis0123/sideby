@@ -156,4 +156,4 @@ Never fork, commit or open a pull request without that yes.
 The full routing rows, with every example phrase and command.
 
 - **A Portal starts AI Tasks through sideby, or one of its tasks failed (`spec-version`, `bad-cwd`, "which account would it use?")**: `sideby ask --choices --json`, `sideby ask --spec - --print --json` (read only)
-- **Let AI Tasks start with the account's own arguments, including its permission bypass, or turn their permission checks back on ("AI 任务也跳过权限确认", "let Ask AI use my --dangerously-skip-permissions", "AI 任务的权限检查打开")**: `sideby ask --permissions --json`; `sideby ask --permissions account\|checked --json` (exits 10 with the change; rerun with `--yes` only after a clear yes; never on your own)
+- **Let AI Tasks start with the account's own arguments, including its permission bypass, or turn their permission checks back on ("AI 任务也跳过权限确认", "let Ask AI use my --dangerously-skip-permissions", "AI 任务的权限检查打开")**: `sideby ask --permissions --json`; `sideby ask --permissions account|checked --json` (exits 10 with the change; rerun with `--yes` only after a clear yes; never on your own)

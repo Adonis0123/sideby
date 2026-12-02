@@ -111,8 +111,8 @@ Use `sideby args` to set Host arguments shared by every account of a family (sto
 
 The full routing rows, with every example phrase and command.
 
-- **Pause or resume a tool's subscription accounts ("暂停 Claude", "pause claude subscriptions", "re-enable claude")**: `sideby disable <family\|ref> [--keep <accounts>] [--all] --json`, `sideby enable <family\|ref> --json`, `sideby disable --json`
-- **Remove a non-main account ("delete cc002", "remove claude:work", "删除这个废弃账号")**: `sideby remove <ref\|alias> --json` (alias `sideby rm`, exits 10 with the plan; show it and ask the user), then `--yes --json`
+- **Pause or resume a tool's subscription accounts ("暂停 Claude", "pause claude subscriptions", "re-enable claude")**: `sideby disable <family|ref> [--keep <accounts>] [--all] --json`, `sideby enable <family|ref> --json`, `sideby disable --json`
+- **Remove a non-main account ("delete cc002", "remove claude:work", "删除这个废弃账号")**: `sideby remove <ref|alias> --json` (alias `sideby rm`, exits 10 with the plan; show it and ask the user), then `--yes --json`
 - **Sign an account in again or switch it to another login ("换个账号登录", "两个目录登录的是同一个号", "sign claude:work in with another account")**: `sideby list --json` (`identity`, `sameLogin`), then give the user `sideby login <ref>`
 - **Sign in again an account whose sign-in expired ("re-login cc003", "重新登录 cc003", "登录过期了帮我重新登录")**: `sideby list --json` (`loginProblem`), then give the user `sideby login <ref>`
 - **Rename or remove a short command ("把别名 cc-relay 改成 relay")**: `sideby alias rename <old> <new> --json`, `sideby alias rm <short> --json`

@@ -362,12 +362,14 @@ async function readAgyTranscriptTail(realFile: string, lst: Stats): Promise<stri
 function parsePayload(raw: string): Payload | undefined {
   try {
     const v = parseObject(raw)
-    // Grok Build sends camelCase names (ADR-0104); Claude Code and Codex snake_case.
-    const tool = v?.tool_name ?? v?.toolName
+    // ADR-0104: Grok Build sends camelCase keys with its own tool names, plus snake_case aliases that may carry
+    // Claude-style names, so its camelCase one is read first; Claude Code and Codex send snake_case only.
+    const named = v?.toolName ?? v?.tool_name
+    const tool = named === 'AskUserQuestion' && v?.toolName !== undefined ? 'ask_user_question' : named
     if (!v || typeof tool !== 'string') return undefined
-    const rawInput = v.tool_input ?? v.toolInput
+    const rawInput = v.toolInput ?? v.tool_input
     const input = rawInput && typeof rawInput === 'object' ? (rawInput as Record<string, unknown>) : {}
-    const sessionId = text(v.session_id ?? v.sessionId, 256)
+    const sessionId = text(v.sessionId ?? v.session_id, 256)
     const cwd = text(v.cwd ?? v.workspaceRoot)
     // Kept only when plain: anything else from the Host is left out.
     const plain = (x: unknown) => (typeof x === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(x) ? x : undefined)

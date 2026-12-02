@@ -55,6 +55,6 @@ The full routing rows, with every example phrase and command.
 
 - **Install sideby, or set up a new account ("add cc008")**: `sideby --version`, `sideby list --json`, `sideby new <family> --next --json`
 - **Short commands say "command not found" in a new terminal ("cc 用不了", "短命令不生效")**: `sideby shell-init setup --json` (exit 10 first)
-- **See or set the model and effort an account starts with ("用哪个模型", "set effort to high for cc002")**: `sideby model <acct> --json`; `sideby model <acct> <model\|default> --effort <level\|default>` (exit 10 first, then `--yes` after the user agrees)
+- **See or set the model and effort an account starts with ("用哪个模型", "set effort to high for cc002")**: `sideby model <acct> --json`; `sideby model <acct> <model|default> --effort <level|default>` (exit 10 first, then `--yes` after the user agrees)
 - **Stop Claude sessions from connecting to claude.ai / the Claude app by themselves ("关闭 remote control", "别让别人远程看到对话") for every account**: `sideby remote-control --json`, then `sideby remote-control off` (exits 10 with the change; rerun with `--yes` after they agree); `sideby remote-control undo` puts it back; `sideby remote-control on` turns it back on the same way (only when they ask for it)
 - **See everything at once**: `sideby ui` (local panel on `127.0.0.1:17420`; `--no-open` prints the address)

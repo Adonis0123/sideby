@@ -1357,6 +1357,7 @@ describe('grok unattended hook (ADR-0104)', () => {
         sessionId: 'g-1',
         workspaceRoot: '/work/g',
         toolName: 'ask_user_question',
+        tool_name: 'AskUserQuestion',
         toolInput: { questions: [{ question: 'Delete the old API now?', options: [{ label: 'Yes' }] }] },
       })
       await h.write('.config/sideby/config.json', '{"unattended":{}}')

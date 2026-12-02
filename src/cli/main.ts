@@ -441,8 +441,9 @@ turns off manual mode or pauses active \`when-away\` for 1 hour; during a Slot i
 
 It covers Claude and Codex sessions sideby starts after the first use (sideby adds its hooks to them; nothing is
 written into the account folders), plus all local Antigravity CLI sessions once you run \`sideby unattended setup agy --yes\`
-(adds one named key to ~/.gemini/config/hooks.json; undo with \`sideby unattended teardown agy\`). Codex runs the hooks
-once you trust both \`unattended-hook\` entries in /hooks. Grok, pi, desktop apps and Claude/Codex sessions started
+(adds one named key to ~/.gemini/config/hooks.json; undo with \`sideby unattended teardown agy\`), and Grok Build
+sessions once you run \`sideby unattended setup grok --yes\` (adds ~/.grok/hooks/sideby-unattended.json). Codex runs the hooks
+once you trust both \`unattended-hook\` entries in /hooks. pi, desktop apps and Claude/Codex sessions started
 without sideby are not covered. Pending Decisions stay on this computer; \`pending done\` marks them done, and they are
 deleted 30 days later. \`defer\` keeps a line from inside a session ("deploy left for the user").
 
@@ -464,6 +465,7 @@ Examples:
   sideby unattended pending --project shop
   sideby unattended pending reopen <id>
   sideby unattended setup agy
+  sideby unattended setup grok
   sideby unattended defer "deleting the old branch is left for the user"
 Exit: 0 shown or done; 10 setup preview waits for --yes; 1 no such Slot or Pending Decision, or blocked setup; 2 a time or option it does not take (the message says
 which to use).`,
