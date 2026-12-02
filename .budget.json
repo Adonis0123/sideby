@@ -401,7 +401,7 @@
     }
   },
   "tests": {
-    "total": 2233,
+    "total": 2234,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 7,
@@ -491,6 +491,7 @@
       "src/core/orca-chat-bindings.test.ts": 2,
       "src/core/orca-chat-launch.test.ts": 5,
       "src/core/orca-shim.test.ts": 3,
+      "src/core/orca-terminals.test.ts": 1,
       "src/core/pick-commands.test.ts": 3,
       "src/core/probe.test.ts": 5,
       "src/core/progress.test.ts": 7,
@@ -734,6 +735,12 @@
         "reason": "Grok expired login (ADR-0071 Amendment): reproduces a bug, fails without the fix",
         "from": 2232,
         "to": 2233
+      },
+      {
+        "date": "2026-12-02",
+        "reason": "sessions --json orcaTerminal (ADR-0101): user asked for it; pure logic with fake OrcaDeps",
+        "from": 2233,
+        "to": 2234
       }
     ]
   },

@@ -4521,7 +4521,17 @@ export async function cmdSessions(a: ParsedArgs, io: Io, runtime?: Runtime): Pro
   const handed = withHandoffs(await readHandoffChains(rt.paths.stateDir), r.sessions)
   const sessions = await withRuns(rt.env, rt.paths.home, handed)
   if (a.flags.has('json')) {
-    json(io, { sessions, problems: r.problems })
+    const [{ orcaTerminals }, { systemOrca }] = await Promise.all([
+      import('../core/orca-terminals.ts'),
+      import('../panel/orca.ts'),
+    ])
+    const tabs = await orcaTerminals(systemOrca(rt.env), sessions)
+    json(io, {
+      sessions: sessions.map((s) =>
+        tabs.has(s.sessionId) ? { ...s, orcaTerminal: tabs.get(s.sessionId) } : s,
+      ),
+      problems: r.problems,
+    })
     return 0
   }
   for (const p of r.problems) io.err(c.yellow(`sideby: ${p}`))

@@ -2012,6 +2012,12 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
                 'Confirmed Orca Chat session id for a local Orca `agy acp` Chat (ADR-0088). Exposed by CLI `sideby sessions --json` only; omitted by the browser Panel.',
             }),
           ),
+          orcaTerminal: Type.Optional(
+            Type.String({
+              description:
+                "The handle (`term_<uuid>`) of the live Orca terminal the session runs in, from its process's ORCA_TERMINAL_HANDLE and confirmed in Orca's own terminal list (ADR-0101). Exposed by CLI `sideby sessions --json` only; never on a Panel page.",
+            }),
+          ),
           reference: Type.String({
             description:
               'The Session Reference in English: one sentence that points another AI at the session and its record.',
