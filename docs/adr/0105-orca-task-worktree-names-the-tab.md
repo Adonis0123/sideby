@@ -14,7 +14,7 @@ Orca 1.4.287 answers `orca worktree show --worktree current --json` for the work
 
 ## Decision
 
-1. When the Host process sideby started carries `ORCA_TERMINAL_HANDLE`, the tab title watch asks Orca once as it starts, with `orca worktree show --worktree current --json` run in the Host's working directory, without a shell. It waits at most 2 seconds (less than the first look at the session), never retries and never polls.
+1. When the Host process sideby started carries `ORCA_TERMINAL_HANDLE`, the tab title watch asks Orca once as it starts, with `orca worktree show --worktree current --json` run without a shell in the directory sideby starts the Host in (a Host flag that changes directory, such as Codex's `-C`, is not followed). It waits at most 2 seconds (less than the first look at the session), then stops the `orca` process (SIGKILL 1 second later if it is still there); it never retries and never polls.
 2. When Orca answers `ok: true` with `cliProvenance.kind = "created-by-cli"`, `isMainWorktree: false` and a non-empty `displayName`, that name takes the place of the Host's own title in the tab: `[<account> · <worktree display name> · <short id>]`. The name comes from the orchestrator, so sideby still invents none.
 3. A name the user gave the session wins. Today only Claude Code says so (`name` with a `nameSource` other than `derived`: `/rename`, `-n`); a Family reader marks it `titleFromUser`. Codex's `thread_name`, Grok's `generated_title` and the titles of agy and pi count as the Host's automatic title.
 4. Anything else (no handle, Orca missing, silent, failing or answering another shape, the main worktree, a worktree not created by the CLI) leaves the title as before.

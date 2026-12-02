@@ -776,7 +776,7 @@
         "to": 2243
       },
       {
-        "date": "2026-12-02",
+        "date": "2026-12-03",
         "reason": "ADR-0105: Orca task worktree names the tab title; pure parsing of Orca's answer and the title rule, each fails without the change",
         "from": 2243,
         "to": 2246

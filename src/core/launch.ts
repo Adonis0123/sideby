@@ -292,7 +292,7 @@ export function spawnHost(p: HostLaunch): { child: ChildProcess; exited: Promise
       .then(async (m) => {
         // ADR-0105: Orca is asked only when the Host runs in one of its terminals.
         const orca = p.env.ORCA_TERMINAL_HANDLE
-          ? (await import('../panel/orca.ts')).systemOrca(p.env)
+          ? (await import('../panel/orca.ts')).systemOrca(p.env, { timeoutMs: m.ORCA_NAME_MS })
           : undefined
         if (ended) return
         stopTitle = m.watchSessionTitle({
