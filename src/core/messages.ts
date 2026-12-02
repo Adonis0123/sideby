@@ -467,6 +467,7 @@ async function sendOpened(
           fromUser: opts.fromUser,
           senderConflict,
           targetProcStart,
+          listed: listed.sessions,
         }),
       to,
       listDeps,
@@ -539,6 +540,7 @@ async function deliver(
     fromUser: boolean
     senderConflict: boolean
     targetProcStart?: number
+    listed?: readonly LiveSession[]
   },
 ): Promise<Delivery> {
   if (meta.senderConflict)
@@ -573,6 +575,7 @@ async function deliver(
     fromUser: meta.fromUser,
     senderConflict: meta.senderConflict,
     ...(meta.targetProcStart !== undefined ? { targetProcStart: meta.targetProcStart } : {}),
+    ...(meta.listed ? { listed: meta.listed } : {}),
     text: deliveredText(r.id, r.from, text, r.attachments, reply),
     pasteText: r.pasteText,
     // A fresh look at the processes: the screenshots were copied since the listing, and the session may have ended.

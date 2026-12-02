@@ -278,7 +278,22 @@ function extractHeldWarning(top: Record<string, unknown>): string | undefined {
     check(top.warning) ||
     check(top.warnings)
   ) {
-    return 'Orca accepted the message, but delivery to the recipient is currently held (recipient_delivery_held)'
+    const said = heldMessage([res?.warnings, res?.warning, top.warnings, top.warning])
+    return `Orca accepted the message, but delivery to the recipient is currently held (recipient_delivery_held)${said ? `: ${said}` : ''}`
+  }
+  return undefined
+}
+
+/** Orca's own words for a held delivery (ADR-0103: its `message` says what the recipient waits on), on one bounded line. */
+function heldMessage(places: unknown[]): string | undefined {
+  for (const place of places) {
+    for (const w of Array.isArray(place) ? place : [place]) {
+      if (!w || typeof w !== 'object' || Array.isArray(w)) continue
+      const o = w as Record<string, unknown>
+      if (o.code !== 'recipient_delivery_held' || typeof o.message !== 'string') continue
+      const line = o.message.replace(/\s+/g, ' ').trim()
+      if (line) return line.length > 300 ? `${line.slice(0, 299)}…` : line
+    }
   }
   return undefined
 }

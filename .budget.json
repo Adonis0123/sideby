@@ -401,7 +401,7 @@
     }
   },
   "tests": {
-    "total": 2236,
+    "total": 2238,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 7,
@@ -564,6 +564,7 @@
       "src/families/grok/index.test.ts": 6,
       "src/families/grok/quota.test.ts": 12,
       "src/families/grok/same-login.test.ts": 3,
+      "src/families/orca-terminal.test.ts": 2,
       "src/families/pi/history.test.ts": 3,
       "src/families/pi/index.test.ts": 3,
       "src/families/shared/history-text.test.ts": 5,
@@ -753,6 +754,12 @@
         "reason": "shownQuota fetchError timing (review N2): pure logic callable without rendering",
         "from": 2235,
         "to": 2236
+      },
+      {
+        "date": "2026-12-02",
+        "reason": "ADR-0103: sideby send delivers to Grok/pi through their Orca terminal; permission gate (verified sender, unshared handle) and Orca outcome mapping",
+        "from": 2236,
+        "to": 2238
       }
     ]
   },

@@ -39,6 +39,7 @@ src/
 ├── families/     claude, codex, grok, pi, agy: each a Family Plugin; index.ts lists built-ins in load order
 │                 agy/ is a multi-account Family via `--app_data_dir` + `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` (ADR-0090, superseding ADR-0047 for agy); agy/quota.ts asks `agy -p /usage` for its Quota (ADR-0048); agy/mod.ts, agy/live-sessions.ts and agy/deliver.ts implement terminal `--settings` labels, per-Account Live Sessions and optional Orca Chat delivery (ADR-0088)
 │                 logos.ts holds the built-in marks each FamilyDef sets as `logo`
+│                 messaging.ts lists each Family's Message channel; orca-terminal.ts delivers to Grok Build and pi through the Orca terminal they run in, orca-sender.ts verifies the Orca sender (ADR-0103)
 │                 claude/ reads quota from the tap cache and asks `claude -p /usage` for it (quota-fetch.ts, ADR-0063), usage from projects/**/*.jsonl;
 │                 codex/rollout.ts reads quota and usage from sessions/**/rollout-*.jsonl;
 │                 grok/quota.ts asks the grok CLI for its Quota, grok/quota-log.ts reads the Quota Grok logs (ADR-0025);
