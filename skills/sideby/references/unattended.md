@@ -44,7 +44,7 @@ sideby unattended schedule remove 2 --json            # the number `sideby unatt
 
 ## One session only
 
-`sideby run <account> --unattended` (also `sideby next <family> --unattended`, `sideby resume`, short commands and pick commands) makes that one session unattended whatever the Schedule says. Give the user the command; do not start an interactive session yourself.
+`sideby run <account> --unattended` (also `sideby next <family> --unattended`, `sideby resume`, short commands and pick commands) makes that one session unattended whatever the Schedule says. Give the user the command; do not start an interactive session in your own shell. A fresh pane a terminal manager opened for a task the user authorized you to dispatch is the exception (SKILL.md, hard rules).
 
 ## When a session was refused a question or a permission
 

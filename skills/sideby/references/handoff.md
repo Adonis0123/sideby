@@ -74,7 +74,7 @@ Before you delegate work to another account (for example a review in a headless 
 ## Never
 
 - Switch accounts by editing config or environment, copy session files between account directories, or read any credential.
-- Start an interactive session for the user.
+- Start an interactive session in your own shell, or for the user. The one place you may type `sideby run <ref> -- …` or `sideby next <family> -- …` is a fresh pane a terminal manager opened for a task the user authorized you to dispatch (SKILL.md, hard rules).
 
 ## Settings and overview
 
