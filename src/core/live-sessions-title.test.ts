@@ -49,6 +49,7 @@ async function firstTitle(h: FakeHome, orca?: Pick<OrcaDeps, 'run'>): Promise<st
     accountLabel: 'cc002',
     pid: 901,
     deps,
+    env: { ...process.env, ORCA_TERMINAL_HANDLE: 'term_0a1b2c3d-1111-4111-8111-111111111111' },
     write: (t) => written.push(t),
     ...(orca ? { orca } : {}),
     orcaMs: 20,

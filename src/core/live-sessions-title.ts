@@ -85,7 +85,7 @@ export function watchSessionTitle(o: TitleWatchOptions): () => void {
   let current: AbortController | undefined
   const worktreeName: Promise<string | undefined> = o.orca
     ? Promise.race([
-        orcaWorktreeName(o.orca),
+        orcaWorktreeName(o.orca, o.env ?? process.env),
         new Promise<undefined>((r) => setTimeout(() => r(undefined), o.orcaMs ?? ORCA_NAME_MS).unref()),
       ])
     : Promise.resolve(undefined)

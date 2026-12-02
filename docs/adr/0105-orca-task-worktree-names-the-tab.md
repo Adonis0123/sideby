@@ -8,7 +8,7 @@ Amends ADR-0039 (Session Label and tab title, spec §3.32).
 
 With config `accountTitle`, sideby sets a Host's terminal title to `[<account>]` and grows it into the Session Label `[<account> · <Host's own title> · <short id>]`. sideby never invents the title.
 
-An orchestrator that starts a worker in Orca creates a worktree for the task (`orca worktree create --name <task> ...`) and types `sideby run <account> --` into its first terminal (observed with Orca CLI 1.4.287 on 2026-12-03). The tab then shows the account and the Host's automatic title; the task's name is lost, and an `orca terminal rename` is overwritten by sideby's next title.
+An orchestrator that starts a worker in Orca creates a worktree for the task (`orca worktree create --name <task> ...`) and types `sideby run <account> --` into its first terminal (observed with Orca CLI 1.4.287 on 2026-12-02; the answers below were checked with the same version on 2026-12-03). The tab then shows the account and the Host's automatic title; the task's name is lost, and an `orca terminal rename` is overwritten by sideby's next title.
 
 Orca 1.4.287 answers `orca worktree show --worktree current --json` for the worktree that contains the directory the CLI runs in, with `isMainWorktree`, `displayName` and `cliProvenance` (`{ "kind": "created-by-cli", ... }` for a worktree its CLI created, `null` for the main worktree and ones a person made in the app).
 

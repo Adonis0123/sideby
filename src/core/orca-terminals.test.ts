@@ -52,13 +52,16 @@ describe('Orca worktree name for the tab title (ADR-0105)', () => {
     displayName: 'lane-x-fake-task',
     cliProvenance: { kind: 'created-by-cli' },
   }
-  const ask = async (reply: () => Promise<{ exitCode: number; stdout: string }>) => {
+  const ask = async (
+    reply: () => Promise<{ exitCode: number; stdout: string }>,
+    env: Record<string, string> = { ORCA_TERMINAL_HANDLE: LIVE },
+  ) => {
     const calls: string[][] = []
     const run: OrcaDeps['run'] = (args) => {
       calls.push(args)
       return reply()
     }
-    return { name: await orcaWorktreeName({ run }), calls }
+    return { name: await orcaWorktreeName({ run }, env), calls }
   }
 
   it('names only a worktree Orca CLI created that is not the main one', async () => {
@@ -75,5 +78,6 @@ describe('Orca worktree name for the tab title (ADR-0105)', () => {
       async () => Promise.reject(new Error('Orca is not installed')),
     ])
       assert.equal((await ask(reply)).name, undefined)
+    assert.deepEqual(await ask(async () => answer(task), {}), { name: undefined, calls: [] })
   })
 })
