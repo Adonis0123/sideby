@@ -21,6 +21,7 @@ import type { Paths } from './paths.ts'
 import { type SessionHookPart, sidebyHookCommand } from './session-hooks.ts'
 import { type AgyUnattendedSummary, agyUnattendedStatus } from './unattended-agy.ts'
 import { ATTENDED_HOOK_TIMEOUT_S, type AttendedSession, listAttended } from './unattended-attended.ts'
+import { grokUnattendedStatus } from './unattended-grok.ts'
 import { listPendingDecisions } from './unattended-pending.ts'
 import { RETRY_HOOK_TIMEOUT_S } from './unattended-retry.ts'
 import {
@@ -80,6 +81,8 @@ export interface UnattendedStatus extends UnattendedState {
   coverage: Record<string, UnattendedCoverage>
   /** Antigravity CLI global hook setup status when `agy` is a known Family (ADR-0089). */
   agySetup?: AgyUnattendedSummary
+  /** Grok Build hook file status when `grok` is a known Family (ADR-0104). */
+  grokSetup?: AgyUnattendedSummary
   /** When `on --slot-end` would end: the end of the current or next Slot, when that is within 72 hours. */
   slotEnd?: string
   /** The manual state in effect now: on until, or paused until. */
@@ -136,12 +139,13 @@ function coverageOf(
   families: readonly string[],
   configured: boolean,
   agyEnabled = false,
+  grokEnabled = false,
 ): Record<string, UnattendedCoverage> {
   const out: Record<string, UnattendedCoverage> = {}
   for (const f of families)
     out[f] =
-      f === 'agy'
-        ? agyEnabled
+      f === 'agy' || f === 'grok'
+        ? (f === 'agy' ? agyEnabled : grokEnabled)
           ? 'covered'
           : 'not-covered'
         : !configured
@@ -206,6 +210,9 @@ export async function unattendedStatus(opts: {
         env,
       })
     : undefined
+  const grokSetup = opts.families.includes('grok')
+    ? await grokUnattendedStatus({ home: opts.paths.home, env })
+    : undefined
   return {
     ...state,
     configured,
@@ -221,8 +228,14 @@ export async function unattendedStatus(opts: {
       prune: !opts.readOnly,
       locked: countedLock(presence),
     }),
-    coverage: coverageOf(opts.families, configured, agySetup?.status === 'enabled'),
+    coverage: coverageOf(
+      opts.families,
+      configured,
+      agySetup?.status === 'enabled',
+      grokSetup?.status === 'enabled',
+    ),
     ...(agySetup ? { agySetup } : {}),
+    ...(grokSetup ? { grokSetup } : {}),
     ...(end !== undefined && end - now.getTime() <= MAX_MANUAL_MS
       ? { slotEnd: new Date(end).toISOString() }
       : {}),

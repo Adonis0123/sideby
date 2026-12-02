@@ -5931,7 +5931,7 @@ function printUnattended(
   else
     io.out(
       c.dim(
-        'Covers Claude sessions sideby starts (questions, permission prompts and MCP forms), and new questions in Codex sessions once you trust both `unattended-hook` entries in /hooks (dialogs already shown before stepping away, and Codex approvals, keep waiting). Not Grok, pi, desktop apps or Claude/Codex sessions started without sideby.',
+        'Covers Claude sessions sideby starts (questions, permission prompts and MCP forms), and new questions in Codex sessions once you trust both `unattended-hook` entries in /hooks (dialogs already shown before stepping away, and Codex approvals, keep waiting). Not pi, desktop apps or Claude/Codex sessions started without sideby.',
       ),
     )
   if (s.agySetup) {
@@ -5948,6 +5948,21 @@ function printUnattended(
         ),
       )
     else io.out(c.yellow(`Antigravity CLI: ${s.agySetup.message}`))
+  }
+  if (s.grokSetup) {
+    if (s.grokSetup.status === 'enabled')
+      io.out(
+        c.dim(
+          `Grok Build: covered for new questions (every Grok session of the Main Account via ${s.grokSetup.file}; remove with \`sideby unattended teardown grok\`).`,
+        ),
+      )
+    else if (s.grokSetup.status === 'ready')
+      io.out(
+        c.dim(
+          'Grok Build: not set up yet. Run `sideby unattended setup grok` (shows the change first) to cover Grok questions.',
+        ),
+      )
+    else io.out(c.yellow(`Grok Build: ${s.grokSetup.message}`))
   }
 }
 
@@ -6466,7 +6481,7 @@ export async function cmdUnattended(a: ParsedArgs, io: Io): Promise<number> {
     allow(...(sub === 'setup' ? ['yes'] : []))
     if (rest.length !== 1)
       throw new UsageError(
-        `usage: sideby unattended ${sub} <family>${sub === 'setup' ? ' [--yes]' : ''} [--json] (for example: sideby unattended ${sub} agy)`,
+        `usage: sideby unattended ${sub} <family>${sub === 'setup' ? ' [--yes]' : ''} [--json] (for example: sideby unattended ${sub} agy, or grok)`,
       )
     const familyId = rest[0]!
     if (!rt.unattendedSetup)

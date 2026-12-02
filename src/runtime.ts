@@ -264,6 +264,7 @@ import {
   unattendedStatus,
 } from './core/unattended.ts'
 import { type AgyUnattendedSetup, agyUnattendedSetup, agyUnattendedStatus } from './core/unattended-agy.ts'
+import { grokUnattendedSetup } from './core/unattended-grok.ts'
 import { UNATTENDED_ENV } from './core/unattended-state.ts'
 import { inCi } from './core/update.ts'
 import { packageVersion } from './core/version.ts'
@@ -2806,9 +2807,10 @@ export async function createRuntime(
     },
     unattendedSetup(familyId) {
       familyOf(familyId)
+      if (familyId === 'grok') return grokUnattendedSetup({ home: paths.home, env })
       if (familyId !== 'agy')
         throw new UserError(
-          `\`sideby unattended setup\` is only needed for agy (Claude and Codex get hooks automatically when sideby starts them)`,
+          `\`sideby unattended setup\` is only needed for agy and grok (Claude and Codex get hooks automatically when sideby starts them)`,
           { code: 'no-setup' },
         )
       return agyUnattendedSetup({ home: paths.home, stateDir: paths.stateDir, env })

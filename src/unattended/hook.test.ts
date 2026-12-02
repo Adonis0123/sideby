@@ -539,7 +539,6 @@ describe('unattended hook at the end of a turn', () => {
         await run(h, ['claude', 'Stop'], JSON.stringify({ last_assistant_message: 'Should I go on?' })),
         { code: 0, err: '' },
       )
-      assert.deepEqual(await run(h, ['grok', 'Stop'], stopInput(ASKED)), { code: 0, err: '' })
       assert.deepEqual(await listPendingDecisions(resolvePaths(h.env).stateDir), [])
     })
   })
@@ -1347,5 +1346,49 @@ describe('unattended hook and Orca', () => {
     ]
     for (const [prompt, handle, line, want] of cases)
       await withFakeHome(async (h) => assert.equal(await counted(h, prompt, handle, line), want, prompt))
+  })
+})
+
+describe('grok unattended hook (ADR-0104)', () => {
+  it('denies ask_user_question with a PreToolUse decision and keeps a turn ending on a question going once', async () => {
+    await withFakeHome(async (h) => {
+      const ask = JSON.stringify({
+        hookEventName: 'PreToolUse',
+        sessionId: 'g-1',
+        workspaceRoot: '/work/g',
+        toolName: 'ask_user_question',
+        toolInput: { questions: [{ question: 'Delete the old API now?', options: [{ label: 'Yes' }] }] },
+      })
+      await h.write('.config/sideby/config.json', '{"unattended":{}}')
+      assert.deepEqual(await run(h, ['grok', 'PreToolUse'], ask), { code: 0, err: '' })
+
+      await turnOn(h)
+      const r = await run(h, ['grok', 'PreToolUse'], ask)
+      assert.equal(r.code, 0)
+      const out = JSON.parse(r.out ?? '{}') as {
+        hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string }
+      }
+      assert.equal(out.hookSpecificOutput?.permissionDecision, 'deny')
+      assert.match(out.hookSpecificOutput?.permissionDecisionReason ?? '', /Unattended Mode is on/)
+
+      const stop = (active: boolean) =>
+        JSON.stringify({
+          sessionId: 'g-1',
+          workspaceRoot: '/work/g',
+          stopHookActive: active,
+          lastAssistantMessage: ASKED,
+        })
+      const s = await run(h, ['grok', 'Stop'], stop(false))
+      assert.equal((JSON.parse(s.out ?? '{}') as { decision?: string }).decision, 'block')
+      assert.deepEqual(await run(h, ['grok', 'Stop'], stop(true)), { code: 0, err: '' })
+      const kept = await listPendingDecisions(resolvePaths(h.env).stateDir, { now })
+      assert.deepEqual(
+        kept.map((d) => [d.family, d.sessionId, d.cwd]),
+        [
+          ['grok', 'g-1', '/work/g'],
+          ['grok', 'g-1', '/work/g'],
+        ],
+      )
+    })
   })
 })

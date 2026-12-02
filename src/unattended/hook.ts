@@ -96,6 +96,7 @@ export const ASK_TOOLS: Readonly<Record<string, string>> = {
   claude: 'AskUserQuestion',
   codex: 'request_user_input',
   agy: 'ask_question',
+  grok: 'ask_user_question',
 }
 
 const AGY_TRANSCRIPT_TAIL = 2 * 1024 * 1024
@@ -361,17 +362,19 @@ async function readAgyTranscriptTail(realFile: string, lst: Stats): Promise<stri
 function parsePayload(raw: string): Payload | undefined {
   try {
     const v = parseObject(raw)
-    if (!v || typeof v.tool_name !== 'string') return undefined
-    const input =
-      v.tool_input && typeof v.tool_input === 'object' ? (v.tool_input as Record<string, unknown>) : {}
-    const sessionId = text(v.session_id, 256)
-    const cwd = text(v.cwd)
+    // Grok Build sends camelCase names (ADR-0104); Claude Code and Codex snake_case.
+    const tool = v?.tool_name ?? v?.toolName
+    if (!v || typeof tool !== 'string') return undefined
+    const rawInput = v.tool_input ?? v.toolInput
+    const input = rawInput && typeof rawInput === 'object' ? (rawInput as Record<string, unknown>) : {}
+    const sessionId = text(v.session_id ?? v.sessionId, 256)
+    const cwd = text(v.cwd ?? v.workspaceRoot)
     // Kept only when plain: anything else from the Host is left out.
     const plain = (x: unknown) => (typeof x === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(x) ? x : undefined)
     const agentId = plain(v.agent_id)
     const agentType = plain(v.agent_type)
     return {
-      tool: v.tool_name,
+      tool,
       input,
       ...(sessionId ? { sessionId } : {}),
       ...(cwd ? { cwd } : {}),
@@ -821,11 +824,16 @@ async function decide(
     const v = parseObject(raw)
     if (!v) return undefined
     const isAgy = family === 'agy'
-    const sessionId = isAgy ? text(v.conversationId, 256) : text(v.session_id, 256)
+    const isGrok = family === 'grok'
+    const sessionId = isAgy
+      ? text(v.conversationId, 256)
+      : text(isGrok ? (v.sessionId ?? v.session_id) : v.session_id, 256)
     const here = await attended(sessionId, stop)
     if (here) return here.answer
     const cwd =
-      text(v.cwd) ?? (isAgy && Array.isArray(v.workspacePaths) ? text(v.workspacePaths[0]) : undefined)
+      text(v.cwd) ??
+      (isAgy && Array.isArray(v.workspacePaths) ? text(v.workspacePaths[0]) : undefined) ??
+      (isGrok ? text(v.workspaceRoot) : undefined)
     const where = {
       family,
       ...(account ? { account } : {}),
@@ -869,6 +877,21 @@ async function decide(
         reason: (kept) => stopReason(state, now, zh, kept, undefined, away),
         keep: () =>
           addPendingDecision(paths.stateDir, { kind: 'question', ...agyWhere, text: question }, now, {
+            dedupe: true,
+          }),
+      }
+    }
+    if (isGrok) {
+      // ADR-0104: once per stop, like Claude; Grok names the flag `stopHookActive`.
+      if ((v.stopHookActive ?? v.stop_hook_active) === true) return undefined
+      const said = v.lastAssistantMessage ?? v.last_assistant_message
+      const question = endingQuestion(typeof said === 'string' ? said : '')
+      if (!question) return undefined
+      return {
+        json: (reason) => ({ decision: 'block', reason }),
+        reason: (kept) => stopReason(state, now, zh, kept, undefined, away),
+        keep: () =>
+          addPendingDecision(paths.stateDir, { kind: 'question', ...where, text: question }, now, {
             dedupe: true,
           }),
       }
@@ -930,6 +953,17 @@ async function decide(
     const question = questionText(payload.input)
     return {
       ...(family === 'agy' ? { json: (reason: string) => ({ decision: 'deny', reason }) } : {}),
+      ...(family === 'grok'
+        ? {
+            json: (reason: string) => ({
+              hookSpecificOutput: {
+                hookEventName: 'PreToolUse',
+                permissionDecision: 'deny',
+                permissionDecisionReason: reason,
+              },
+            }),
+          }
+        : {}),
       reason: (kept) => questionReason(state, now, zh, kept, undefined, away),
       keep: () =>
         addPendingDecision(

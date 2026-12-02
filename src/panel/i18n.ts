@@ -2291,6 +2291,16 @@ const en = {
   'ua.agyEnabledToast': 'Antigravity CLI is now covered by Unattended Mode.',
   'ua.agyRemovedToast': 'Removed sideby’s hook from Antigravity CLI.',
   'ua.agySetupFailed': 'Could not update Antigravity CLI hooks: {msg}',
+  'ua.grokCovered':
+    'Grok Build: covered for questions in every Grok session of the main account via {file} (follows Desktop Presence; prompts already open before you step away still wait).',
+  'ua.grokReady':
+    'Grok Build: questions can be covered in every Grok session of the main account after a one-time hook setup.',
+  'ua.grokBlocked': 'Grok Build: cannot set up hook ({msg}).',
+  'ua.grokPreviewNote':
+    'Adds one file, {file}, so Unattended Mode covers questions in Grok Build sessions. You can remove it any time.',
+  'ua.grokEnabledToast': 'Grok Build is now covered by Unattended Mode.',
+  'ua.grokRemovedToast': 'Removed sideby’s hook from Grok Build.',
+  'ua.grokSetupFailed': 'Could not update Grok Build hooks: {msg}',
   'ua.notSupported': '{hosts}: not supported yet.',
   'ua.listSep': ', ',
   'ua.readOnly': 'Read-only view. Use sideby unattended to change it.',
@@ -4507,6 +4517,14 @@ const zh: Record<MessageKey, string> = {
   'ua.agyEnabledToast': '已为 Antigravity CLI 启用无人值守。',
   'ua.agyRemovedToast': '已从 Antigravity CLI 移除无人值守 hook。',
   'ua.agySetupFailed': '没能更新 Antigravity CLI 的 hooks：{msg}',
+  'ua.grokCovered':
+    'Grok Build：已通过 {file} 覆盖主账号所有 Grok 会话的提问（跟随本机在场状态；离开前已弹出的对话仍会等人）。',
+  'ua.grokReady': 'Grok Build：一次性安装 hook 后，即可覆盖主账号所有 Grok 会话的提问。',
+  'ua.grokBlocked': 'Grok Build：暂时无法安装 hook（{msg}）。',
+  'ua.grokPreviewNote': '将新增一个文件 {file}，让无人值守覆盖 Grok Build 会话的提问，可随时移除。',
+  'ua.grokEnabledToast': '已为 Grok Build 启用无人值守。',
+  'ua.grokRemovedToast': '已从 Grok Build 移除无人值守 hook。',
+  'ua.grokSetupFailed': '没能更新 Grok Build 的 hooks：{msg}',
   'ua.notSupported': '{hosts}：暂不支持。',
   'ua.listSep': '、',
   'ua.readOnly': '只读视图。修改请用 sideby unattended 命令。',

@@ -2727,7 +2727,7 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
         Type.Union([Type.Literal('covered'), Type.Literal('needs-trust'), Type.Literal('not-covered')]),
         {
           description:
-            'Per family: covered (sessions get the hook), needs-trust (Codex runs it once the user trusts it in /hooks), not-covered (no hook sideby can add, not yet set up for agy, or the feature was never used).',
+            'Per family: covered (sessions get the hook), needs-trust (Codex runs it once the user trusts it in /hooks), not-covered (no hook sideby can add, not yet set up for agy or grok, or the feature was never used).',
         },
       ),
       agySetup: Type.Optional(
@@ -2740,6 +2740,19 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
           {
             description:
               'Antigravity CLI global hooks.json status (ADR-0089): enabled once `sideby unattended setup agy --yes` added `sideby-unattended`, ready when it can be added, blocked with what to fix.',
+          },
+        ),
+      ),
+      grokSetup: Type.Optional(
+        Type.Object(
+          {
+            status: Type.Union([Type.Literal('enabled'), Type.Literal('ready'), Type.Literal('blocked')]),
+            file: Str,
+            message: Str,
+          },
+          {
+            description:
+              'Grok Build hook file status (ADR-0104): enabled once `sideby unattended setup grok --yes` added `~/.grok/hooks/sideby-unattended.json`, ready when it can be added, blocked with what to fix.',
           },
         ),
       ),
