@@ -71,15 +71,19 @@ const ORCA_DISPATCH = /--dispatch-id\s+ctx_[0-9a-z]+/i
 /**
  * Whether Orca's orchestration typed the text into the session's terminal: a worker's dispatch preamble or a notice
  * such as "You have 1 orchestration message. Run `orca orchestration check … --terminal term_<uuid>`." Claude Code
- * records both as typed by a person. Given the session's own handle (`ORCA_HANDLE_ENV`), only text that names that
- * handle and orchestration is Orca's, so a handle of another terminal leaves the text typed. Without one, the shape
- * decides: an `orca orchestration` command together with a terminal handle or a dispatch id. A person's message that
- * only mentions Orca has neither and stays typed.
+ * records both as typed by a person. The shape always decides: an `orca orchestration` command together with a
+ * terminal handle (any terminal's, so a stale or another terminal's handle stays Orca's) or a dispatch id. The session's
+ * own handle (`ORCA_HANDLE_ENV`) only adds to it: text that names that handle and orchestration is Orca's too. A
+ * person's message that only mentions Orca has neither and stays typed.
  */
 export function orcaInjected(text: string, handle?: string): boolean {
-  if (handle !== undefined && ORCA_HANDLE.test(handle))
-    return text.includes('orchestration') && text.includes(handle)
-  return ORCA_COMMAND.test(text) && (ORCA_HANDLE_IN.test(text) || ORCA_DISPATCH.test(text))
+  if (ORCA_COMMAND.test(text) && (ORCA_HANDLE_IN.test(text) || ORCA_DISPATCH.test(text))) return true
+  return (
+    handle !== undefined &&
+    ORCA_HANDLE.test(handle) &&
+    text.includes('orchestration') &&
+    text.includes(handle)
+  )
 }
 
 /**

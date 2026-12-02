@@ -32,22 +32,37 @@ describe('prompt origin', () => {
   it("tells text Orca's orchestration typed into the terminal from a person's message about Orca", () => {
     const own = 'term_0a1b2c3d-1111-4222-8333-444455556666'
     const other = 'term_9f8e7d6c-aaaa-4bbb-8ccc-dddd0000eeee'
+    // WHY: ADR-0075 Amendment: the dispatch preamble as Orca CLI 1.4.287 typed it on 2026-12-02, cut short, ids made up.
     const preamble = [
-      'Please carry out this task by following the brief I pasted below.',
+      'Please carry out this task from my Orca coordinator by following the brief I pasted below.',
       '<pasted_content id="ab12">',
       'You are working inside Orca, a multi-agent IDE. You are a dispatched worker.',
+      'Your coordinator receives mail you send with no recipient.',
       'Your task ID is: task_0123456789ab',
+      '=== CLI COMMANDS ===',
+      '```sh',
+      '  # When Orca says you have messages, read them:',
       `  orca orchestration check --terminal ${own}`,
-      `  orca orchestration send --from ${own} --type worker_done --task-id task_0123456789ab --dispatch-id ctx_abc123`,
+      `  orca orchestration send --from ${own} --type worker_done --subject "<short status>" --task-id task_0123456789ab --dispatch-id ctx_abc123 --outcome succeeded`,
+      '```',
+      '=== TASK ===',
+      'Fix the login page.',
       '</pasted_content id="ab12">',
     ].join('\n')
     const notice = `\nYou have 1 orchestration message. Run \`orca orchestration check --run run_ab12 --terminal ${own}\`.`
-    for (const t of [preamble, notice]) {
-      assert.equal(orcaInjected(t), true)
-      assert.equal(orcaInjected(t, own), true)
-      assert.equal(orcaInjected(t, other), false)
-    }
-    assert.equal(orcaInjected('orca orchestration send --type status --dispatch-id ctx_abc123'), true)
+    // A stale handle, or another terminal's, leaves Orca's text Orca's.
+    for (const t of [preamble, notice])
+      for (const handle of [undefined, own, other, 'not-a-handle'])
+        assert.equal(orcaInjected(t, handle), true)
+    const dispatchOnly = 'orca orchestration send --dispatch-id ctx_abc123'
+    assert.equal(orcaInjected(dispatchOnly), true)
+    assert.equal(orcaInjected(dispatchOnly, own), true)
+    // The session's own handle adds text that names it without the full command.
+    const ownOnly = `You have 1 orchestration message for ${own}.`
+    assert.deepEqual(
+      [orcaInjected(ownOnly, own), orcaInjected(ownOnly, other), orcaInjected(ownOnly)],
+      [true, false, false],
+    )
     for (const t of ['let orca run the review in another pane', 'what does orca orchestration check do?'])
       assert.equal(orcaInjected(t) || orcaInjected(t, own), false, t)
   })
