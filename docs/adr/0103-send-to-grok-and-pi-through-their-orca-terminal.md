@@ -14,7 +14,7 @@ Orca CLI 1.4.287 (2026-12-03) takes a terminal handle as a recipient: `orca orch
 - When Orca cannot tell the agent yet, the answer is still `ok: true`, with `warnings: [{ code: "recipient_delivery_held", recipient, message }]`. `message` says what the delivery waits on: a prompt that needs a person, text typed but not sent, a terminal still restoring, or an agent Orca cannot yet verify.
 - Without a sender identity Orca borrows an unrelated terminal or refuses (ADR-0088).
 
-Which `--type` wakes the agent: Orca CLI 1.4.287's `orca orchestration send --help` says "Status never wakes … to make one act, or to pass on your owner's decision or an instruction, send a question or handoff", and adds that only "between a worker and its coordinator, every send wakes the other, status included". A sideby Message to a plain Grok or pi terminal is neither, so it goes as a `handoff`. A live send to a Grok or pi terminal, to record the exact text the agent sees, is still pending.
+Which `--type` wakes the agent: Orca CLI 1.4.287's `orca orchestration send --help` says "Status never wakes … to make one act, or to pass on your owner's decision or an instruction, send a question or handoff", and adds that only "between a worker and its coordinator, every send wakes the other, status included". A sideby Message to a plain Grok or pi terminal is neither, so it goes as a `handoff`. Verified live (Orca CLI 1.4.287, Grok Build 1.0.98, 2026-12-03): a `--type handoff` send to an idle Grok Build terminal woke it; Orca typed `You have 1 orchestration message. Run \`orca orchestration check --terminal <handle>\`.` into its prompt, Grok ran that command, read the body and answered it. pi was not tried; it receives the same typed notice.
 
 ## Decision
 
