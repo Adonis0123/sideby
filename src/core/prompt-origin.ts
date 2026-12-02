@@ -1,6 +1,6 @@
 // What sideby can tell about who wrote a prompt from the prompt alone (spec §3.35, §3.37 "有人在的会话", ADR-0075): a
-// prompt Claude Code made itself, a Message `sideby send` delivered, and a prompt sideby passed on the Host's command
-// line. A leaf module (Node built-ins only): `network-hook` and `unattended-hook` run it before every prompt.
+// prompt Claude Code made itself, a Message `sideby send` delivered, a prompt sideby passed on the Host's command
+// line, and text Orca's orchestration typed into the terminal. A leaf module (Node built-ins only): `network-hook` and `unattended-hook` run it before every prompt.
 import { createHash } from 'node:crypto'
 
 /** A prompt Claude Code made itself starts with this (a background task's notification, a hook's wake-up). */
@@ -57,6 +57,30 @@ const SIDEBY_MESSAGE = /\bsideby message [0-9a-f]{8}\b/
 
 /** Whether the prompt is, or points to, a Message `sideby send` kept. */
 export const sidebyMessage = (prompt: string): boolean => SIDEBY_MESSAGE.test(prompt)
+
+/**
+ * Set by Orca in the environment of every terminal it opens: that terminal's handle (`term_<uuid>`; Orca CLI 1.4.287,
+ * 2026-12-02). Its orchestration types into the terminal by this handle.
+ */
+export const ORCA_HANDLE_ENV = 'ORCA_TERMINAL_HANDLE'
+const ORCA_HANDLE = /^term_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const ORCA_HANDLE_IN = /\bterm_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i
+const ORCA_COMMAND = /\borca\s+orchestration\b/
+const ORCA_DISPATCH = /--dispatch-id\s+ctx_[0-9a-z]+/i
+
+/**
+ * Whether Orca's orchestration typed the text into the session's terminal: a worker's dispatch preamble or a notice
+ * such as "You have 1 orchestration message. Run `orca orchestration check … --terminal term_<uuid>`." Claude Code
+ * records both as typed by a person. Given the session's own handle (`ORCA_HANDLE_ENV`), only text that names that
+ * handle and orchestration is Orca's, so a handle of another terminal leaves the text typed. Without one, the shape
+ * decides: an `orca orchestration` command together with a terminal handle or a dispatch id. A person's message that
+ * only mentions Orca has neither and stays typed.
+ */
+export function orcaInjected(text: string, handle?: string): boolean {
+  if (handle !== undefined && ORCA_HANDLE.test(handle))
+    return text.includes('orchestration') && text.includes(handle)
+  return ORCA_COMMAND.test(text) && (ORCA_HANDLE_IN.test(text) || ORCA_DISPATCH.test(text))
+}
 
 /**
  * Set in the environment of a Claude session that has `unattended-hook`: the marks of the prompts sideby put on its

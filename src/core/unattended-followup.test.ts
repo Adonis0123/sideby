@@ -402,9 +402,16 @@ describe('Pending Decisions by Project, with replies in the session (ADR-0078)',
       '  ',
       'see (sideby message 0a1b2c3d)',
       '<task-notification>x',
+      'You are a dispatched worker.\n  orca orchestration ask --from term_0a1b2c3d-1111-4222-8333-444455556666',
+      '\nYou have 1 orchestration message. Run `orca orchestration check --terminal term_0a1b2c3d-1111-4222-8333-444455556666`.',
     ])
       assert.equal(typedReply(text), false, text)
-    for (const text of ['go with the recommendation', '按推荐的来', '[Image #1] 这里空白太多'])
+    for (const text of [
+      'go with the recommendation',
+      '按推荐的来',
+      '[Image #1] 这里空白太多',
+      'ask orca to open a pane',
+    ])
       assert.equal(typedReply(text), true, text)
   })
 })

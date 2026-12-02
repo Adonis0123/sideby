@@ -67,7 +67,7 @@ A Claude session the user types into asks as usual again for 30 minutes after ea
 - See which sessions it covers now, plus Desktop Presence (`presence`) and resolved policy (`effective`): `sideby unattended --json` (`attended`, `askWhileHere`, `whenAway`).
 - Control desktop-presence policy: `sideby unattended ask-while-here [on|off] --json`, `sideby unattended when-away [on|off] --json`, `sideby unattended pause [--for <dur>|--until <time>|off] --json`.
 - Only a prompt the user typed counts: not a background task's notification, not a Message from `sideby send` or another session, not the prompt sideby put on the command line, and not your own tool calls. There is no command to set an Attended Session directly: if the user wants questions everywhere during a Slot, enable `ask-while-here on`, pause with `sideby unattended pause --json`, or turn manual mode off with `sideby unattended off --json`.
-- Typing into a terminal by automation (tmux `send-keys`) looks like a person to Claude Code and counts for that one session. Sessions started before this sideby version, and Codex sessions, do not have Attended Sessions.
+- Typing into a terminal by automation (tmux `send-keys`) looks like a person to Claude Code and counts for that one session. The exception is Orca's orchestration: a worker's dispatch preamble and the "You have 1 orchestration message" notices are recognized and never count, nor do they mark a Pending Decision replied (ADR-0075 and ADR-0078 Amendments). Sessions started before this sideby version, and Codex sessions, do not have Attended Sessions.
 
 ## If nobody answers: questions go on after a wait
 

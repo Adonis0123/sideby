@@ -401,7 +401,7 @@
     }
   },
   "tests": {
-    "total": 2229,
+    "total": 2231,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 7,
@@ -495,7 +495,7 @@
       "src/core/probe.test.ts": 5,
       "src/core/progress.test.ts": 7,
       "src/core/project-categories.test.ts": 4,
-      "src/core/prompt-origin.test.ts": 6,
+      "src/core/prompt-origin.test.ts": 7,
       "src/core/quota-fetch.test.ts": 29,
       "src/core/quota-levels.test.ts": 10,
       "src/core/quota-store.test.ts": 4,
@@ -599,7 +599,7 @@
       "src/quota/statusline-tap.test.ts": 10,
       "src/runtime.test.ts": 7,
       "src/unattended/attended.test.ts": 11,
-      "src/unattended/hook.test.ts": 40,
+      "src/unattended/hook.test.ts": 41,
       "src/unattended/wait.test.ts": 23
     },
     "history": [
@@ -716,6 +716,12 @@
         "reason": "allowIp: CLI writes, hook and Held fail-closed cases reproduce bugs or cover config writes",
         "from": 2228,
         "to": 2229
+      },
+      {
+        "date": "2026-12-02",
+        "reason": "Orca orchestration text counted as typed (ADR-0075/0078 Amendments): pure-logic detector test and a hook test that fails without the fix",
+        "from": 2229,
+        "to": 2231
       }
     ]
   },

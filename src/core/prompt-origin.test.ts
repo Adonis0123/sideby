@@ -8,6 +8,7 @@ import {
   LAUNCH_PROMPTS_ENV,
   launchPrompt,
   launchPromptMarks,
+  orcaInjected,
   PROGRESS_MARK,
   progressWakeUp,
   sidebyMessage,
@@ -26,6 +27,29 @@ describe('prompt origin', () => {
     assert.equal(sidebyMessage(pasteLine('0a47374f', '/s/m.md', 1, 'en')), true)
     assert.equal(sidebyMessage(pasteLine('0a47374f', '/s/m.md', 0, 'zh')), true)
     assert.equal(sidebyMessage('send a sideby message to claude:work'), false)
+  })
+
+  it("tells text Orca's orchestration typed into the terminal from a person's message about Orca", () => {
+    const own = 'term_0a1b2c3d-1111-4222-8333-444455556666'
+    const other = 'term_9f8e7d6c-aaaa-4bbb-8ccc-dddd0000eeee'
+    const preamble = [
+      'Please carry out this task by following the brief I pasted below.',
+      '<pasted_content id="ab12">',
+      'You are working inside Orca, a multi-agent IDE. You are a dispatched worker.',
+      'Your task ID is: task_0123456789ab',
+      `  orca orchestration check --terminal ${own}`,
+      `  orca orchestration send --from ${own} --type worker_done --task-id task_0123456789ab --dispatch-id ctx_abc123`,
+      '</pasted_content id="ab12">',
+    ].join('\n')
+    const notice = `\nYou have 1 orchestration message. Run \`orca orchestration check --run run_ab12 --terminal ${own}\`.`
+    for (const t of [preamble, notice]) {
+      assert.equal(orcaInjected(t), true)
+      assert.equal(orcaInjected(t, own), true)
+      assert.equal(orcaInjected(t, other), false)
+    }
+    assert.equal(orcaInjected('orca orchestration send --type status --dispatch-id ctx_abc123'), true)
+    for (const t of ['let orca run the review in another pane', 'what does orca orchestration check do?'])
+      assert.equal(orcaInjected(t) || orcaInjected(t, own), false, t)
   })
 
   it('marks every argument that may be a prompt, and finds a prompt among them however its spaces were tidied', () => {

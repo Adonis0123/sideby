@@ -36,7 +36,13 @@ import {
 } from '../core/desktop-presence.ts'
 import { lstatOrNull } from '../core/fs-safe.ts'
 import { resolvePaths } from '../core/paths.ts'
-import { hostMade, launchPrompt, sidebyMessage } from '../core/prompt-origin.ts'
+import {
+  hostMade,
+  launchPrompt,
+  ORCA_HANDLE_ENV,
+  orcaInjected,
+  sidebyMessage,
+} from '../core/prompt-origin.ts'
 import {
   ATTENDED_MS,
   markAttended,
@@ -1284,7 +1290,7 @@ const PROMPT_ID = /^[A-Za-z0-9_.:-]{1,128}$/
 /**
  * Claude's background `UserPromptSubmit` entry (spec §3.37 "有人在的会话", ADR-0075): makes the session an Attended
  * Session when a person typed the prompt. Not counted: a prompt Claude Code made itself, a Message `sideby send`
- * delivered, a prompt sideby put on the command line (or a session whose launch did not say which those are), a
+ * delivered, text Orca's orchestration typed into the terminal (ADR-0075 Amendment), a prompt sideby put on the command line (or a session whose launch did not say which those are), a
  * subagent's, and any prompt whose line in the session's own transcript does not say `human` within the wait. The
  * transcript line decides, not the input: its text is checked as the prompt is, and its time is when the stretch is
  * counted from, so an input made by hand that names another file, the launch's prompt or an old prompt marks nothing
@@ -1302,7 +1308,8 @@ async function notePrompt(
   const prompt = typeof v.prompt === 'string' ? v.prompt : undefined
   const transcript = typeof v.transcript_path === 'string' ? v.transcript_path : undefined
   if (!sessionId || !promptId || prompt === undefined || !transcript) return
-  const notTyped = (s: string) => hostMade(s) || sidebyMessage(s) || launchPrompt(s, env)
+  const notTyped = (s: string) =>
+    hostMade(s) || sidebyMessage(s) || launchPrompt(s, env) || orcaInjected(s, env[ORCA_HANDLE_ENV])
   if (notTyped(prompt) || !(await ownTranscript(transcript, sessionId, env))) return
   const clock = deps.now ?? (() => new Date())
   const line = await promptOrigin(transcript, promptId, {
