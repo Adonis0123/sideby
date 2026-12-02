@@ -652,7 +652,7 @@ export function shownQuota(
   const own = local?.status === 'ok' ? local : null
   if (fetched && own) {
     if (localFallbackOnly || Date.parse(own.observedAt) <= Date.parse(fetched.observedAt)) return fetched
-    // A failed ask after the local reading still says why that reading is old; one before it no longer matters.
+    // WHY: a failed ask after the local reading says why that reading is old; an earlier one no longer matters.
     const failure =
       kept?.error && Date.parse(kept.attemptedAt) > Date.parse(own.observedAt)
         ? { fetchError: kept.error }

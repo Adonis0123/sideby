@@ -6,9 +6,9 @@ import { orcaTerminals } from './orca-terminals.ts'
 const LIVE = 'term_0a1b2c3d-1111-4111-8111-111111111111'
 const GONE = 'term_0a1b2c3d-2222-4222-8222-222222222222'
 
-/** An Orca whose live terminals are `live`, processes whose ORCA_TERMINAL_HANDLE is `envs[pid]`, and its CLI calls. */
 function fakeOrca(live: string[], envs: Record<number, string>) {
   const calls: string[][] = []
+  const reads: number[] = []
   const deps: OrcaDeps = {
     run: async (args) => {
       calls.push(args)
@@ -17,9 +17,12 @@ function fakeOrca(live: string[], envs: Record<number, string>) {
         stdout: JSON.stringify({ ok: true, result: { terminals: live.map((handle) => ({ handle })) } }),
       }
     },
-    envVar: async (pid, name) => (name === 'ORCA_TERMINAL_HANDLE' ? envs[pid] : undefined),
+    envVar: async (pid, name) => {
+      reads.push(pid)
+      return name === 'ORCA_TERMINAL_HANDLE' ? envs[pid] : undefined
+    },
   }
-  return { deps, calls }
+  return { deps, calls, reads }
 }
 
 describe('Orca terminals for sessions --json (ADR-0101)', () => {
@@ -32,6 +35,7 @@ describe('Orca terminals for sessions --json (ADR-0101)', () => {
     ]
     const orca = fakeOrca([LIVE], { 101: LIVE, 102: GONE })
     assert.deepEqual([...(await orcaTerminals(orca.deps, sessions))], [['in-orca', LIVE]])
+    assert.deepEqual(orca.reads, [101, 102, 103])
     const none = fakeOrca([LIVE], {})
     assert.equal((await orcaTerminals(none.deps, sessions)).size, 0)
     assert.equal(none.calls.length, 0)

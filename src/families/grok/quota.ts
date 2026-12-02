@@ -17,12 +17,12 @@ const RETRY_MS = 1500
 const METHOD_NOT_FOUND = -32601
 const AUTH_REQUIRED = -32000
 
-/** A failed answer; its type keeps `loginExpired`, which only the unavailable variant has. */
+/** WHY: the unavailable variant, the only one that may carry `loginExpired` (ADR-0071). */
 type FailedQuota = Extract<QuotaResult, { status: 'unavailable' }>
 
 const failed = (detail: string): FailedQuota => ({ status: 'unavailable', reason: 'fetch-failed', detail })
 
-/** Whether Grok's error says that billing needs a grok.com sign-in: the login is an API key, not a subscription. */
+/** WHY: Grok's grok.com text means an API-key login, which has no subscription Quota: not an expired login. */
 const mentionsGrokCom = (error: { data?: unknown; message?: unknown }): boolean =>
   `${typeof error.data === 'string' ? error.data : ''} ${typeof error.message === 'string' ? error.message : ''}`.includes(
     'grok.com',
@@ -99,9 +99,11 @@ export async function fetchGrokQuota(account: Account, ctx: QuotaFetchContext): 
         if (msg?.id !== id) return
         if (msg.error && typeof msg.error === 'object') {
           const error = msg.error as Record<string, unknown>
+          const signIn = error.code === AUTH_REQUIRED && !mentionsGrokCom(error)
           // A login whose token just expired fails once: Grok sends the old token and refreshes it as it starts
-          // (seen 2026-10-17), so the same process is asked once more after a moment.
-          if (id === 1 && error.code !== METHOD_NOT_FOUND && error.code !== AUTH_REQUIRED) {
+          // (seen 2026-10-17), so the same process is asked once more after a moment. A sign-in request is asked
+          // again too, so one passing -32000 never marks the login expired (ADR-0071).
+          if (id === 1 && error.code !== METHOD_NOT_FOUND && (error.code !== AUTH_REQUIRED || signIn)) {
             id = 2
             setTimeout(() => {
               if (!done) ask()
@@ -109,9 +111,9 @@ export async function fetchGrokQuota(account: Account, ctx: QuotaFetchContext): 
             return
           }
           const r = failed(errorDetail(account, error))
-          // Grok asks for a sign-in while auth.json is still there: its login expired (ADR-0071; Grok Build 1.0.98,
-          // 2026-12-03, every ask of the process failed alike). An API-key login (the grok.com text) is another problem.
-          settle(error.code === AUTH_REQUIRED && !mentionsGrokCom(error) ? { ...r, loginExpired: true } : r)
+          // Grok asked twice for a sign-in while auth.json is still there: its login expired (ADR-0071; Grok Build
+          // 1.0.98, 2026-12-03).
+          settle(signIn ? { ...r, loginExpired: true } : r)
           return
         }
         const q = grokQuota(msg.result, ctx.now.toISOString(), 'grok agent')

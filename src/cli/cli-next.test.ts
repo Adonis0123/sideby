@@ -71,7 +71,7 @@ describe('next (Handoff, spec §3.13)', () => {
       await cache(h, 'main', 95, 40)
       await cache(h, 'work', 30, 50)
       await cache(h, 'lab', 10, 20)
-      // A name is this family's account, even where another family has one of the same name.
+      // ADR-0102: a name is this family's account, even where another family has one of the same name.
       await h.write('.codex/config.toml', '')
       await h.write('.codex/auth.json', '{}', 0o600)
       const j = await sideby(h, ['next', 'claude', '--among', 'main, work', '--dry-run', '--json'])

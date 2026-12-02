@@ -20,7 +20,7 @@ describe('hook messages', () => {
       /Copy any standing permission or limit the user gave word for word, saying where it comes from/,
     )
     assert.match(m, /add no limit the user did not give/)
-    // An orchestrator's ids and report commands survive the switch, so the next account can still report back.
+    // ADR-0010: an orchestrator's ids and report commands survive the switch, so the next account can report back.
     assert.match(m, /copy its task and dispatch ids, its terminal handle and the commands it gives/)
   })
 

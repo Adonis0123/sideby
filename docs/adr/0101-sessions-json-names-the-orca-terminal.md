@@ -21,4 +21,4 @@ Options considered:
 ## Consequences
 
 - `schemas/sessions.json`, `llms.txt` and the skill's `references/sessions.md` describe the field.
-- `sideby sessions --json` asks Orca once (5-second bound, `runBounded`) when some session runs in an Orca terminal; otherwise it adds only one batched read of the session processes' environment (`ps eww`).
+- `sideby sessions --json` reads the session processes' environment once (one batched `ps eww`) and hands those handles to `orcaTabs()`, which then reads nothing again; it asks Orca once (5-second bound, `runBounded`) only when some session runs in an Orca terminal. Measured on macOS on 2026-12-03 with 12 live sessions, all in Orca terminals: about 0.3 s more than the text listing.

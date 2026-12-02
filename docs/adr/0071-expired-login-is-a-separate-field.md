@@ -29,7 +29,7 @@ Options considered:
 
 A Grok login can stop working while `auth.json` stays in place. sideby still read the Account as `logged-in`, with no `loginProblem`, and `sideby next grok` could pick an Account that stops at Grok's sign-in screen. Observed with Grok Build 1.0.98 on 2026-12-03: for such an Account, `grok agent --no-leader stdio` answers `_x.ai/billing` with error `-32000` (ACP's auth required), with no `grok.com` in the answer, and a second ask 3 s later in the same process answers the same. Another Account on the same machine answered normally.
 
-- Grok's `fetchQuota` sets `loginExpired: true` for that answer. The `grok.com` variant stays a plain failure, since it means an API-key login, which has no subscription Quota.
+- Grok's `fetchQuota` asks once more in the same process after 1.5 s when the first answer is that sign-in request, and sets `loginExpired: true` only when the second answer is one too; one passing `-32000` followed by a good answer marks nothing. The `grok.com` variant stays a plain failure, since it means an API-key login, which has no subscription Quota.
 - Grok gains `readLoginEvents`. It reports no `expiredAt`. Its `workingAt` is the time of the newest billing line Grok wrote into `logs/unified.jsonl` (the line §3.26 already reads), since Grok fetched billing with that login. `auth.json` is still only checked as a file.
 - The shown Quota keeps `fetchError` when a local reading is newer than the kept answer but older than the failed ask. Before, that path dropped it, and the user saw a weeks-old `ok` reading with no error.
 

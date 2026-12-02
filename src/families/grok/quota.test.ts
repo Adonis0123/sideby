@@ -36,7 +36,7 @@ const billing = (pct: number, end = END) => ({
 
 /**
  * A fake `grok` that records how it was started and the request it read, then answers as `<bin>/grok.mode` says:
- * `ok`, `notfound`, `auth`, `apikey`, `garbage`, `exit` or `hang`.
+ * `ok`, `notfound`, `auth`, `apikey`, `garbage`, `exit`, `hang`, `expired` or `authonce`.
  */
 async function fakeGrok(h: FakeHome, mode = 'ok', pct = 6): Promise<void> {
   await writeFile(join(h.bin, 'grok.mode'), mode)
@@ -80,8 +80,9 @@ process.stdin.on('data', (d) => {
     buf = buf.slice(i + 1)
     rec({ req })
     if (mode === 'hang') continue
-    // expired: the first ask fails as with an expired token, the next one answers.
-    const answer = mode === 'expired' ? (req.id === 1 ? answers.internal : answers.ok) : answers[mode]
+    // expired, authonce: the first ask fails (as with an expired token, or one passing sign-in request), the next answers.
+    const once = { expired: answers.internal, authonce: answers.auth }[mode]
+    const answer = once ? (req.id === 1 ? once : answers.ok) : answers[mode]
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, ...answer }) + '\\n')
   }
 })
@@ -218,18 +219,22 @@ describe('Grok quota (spec §3.26)', () => {
   })
 
   it('asks once more in the same Grok when the first answer fails, as after an expired token', async () => {
-    await withFakeHome(async (h) => {
-      await seed(h)
-      await fakeGrok(h, 'expired')
-      const rt = await createRuntime({ env: h.env, builtins })
-      const q = await rt.quota(await rt.resolve('grok:main'))
-      assert.equal(q.status === 'ok' && q.windows[0]?.usedPercent, 6)
-      assert.equal(await starts(h), 1)
-      assert.deepEqual(
-        (await grokLog(h)).filter((r) => r.req).map((r) => (r.req as { id: number }).id),
-        [1, 2],
-      )
-    })
+    for (const mode of ['expired', 'authonce'])
+      await withFakeHome(async (h) => {
+        await seed(h)
+        await fakeGrok(h, mode)
+        const rt = await createRuntime({ env: h.env, builtins })
+        const main = await rt.resolve('grok:main')
+        const q = await rt.quota(main)
+        assert.equal(q.status === 'ok' && q.windows[0]?.usedPercent, 6, mode)
+        assert.equal(await starts(h), 1, mode)
+        assert.deepEqual(
+          (await grokLog(h)).filter((r) => r.req).map((r) => (r.req as { id: number }).id),
+          [1, 2],
+          mode,
+        )
+        assert.equal((await rt.status(main)).loginProblem, undefined, mode)
+      })
   })
 
   it('marks the login expired when Grok asks for a sign-in, so list, quota and next all see it', async () => {
@@ -239,12 +244,12 @@ describe('Grok quota (spec §3.26)', () => {
       const rt = await createRuntime({ env: h.env, builtins })
       const work = await rt.resolve('grok:work')
       await rt.quota(work)
-      // Grok wrote a billing line after that answer, then its sign-in expired.
+      // WHY: a billing line newer than the kept answer, then the sign-in expires: the local-reading path (ADR-0071).
       await h.write(
         '.grok-work/logs/unified.jsonl',
         `${logLine(new Date().toISOString(), GROK_BILLING_MSG, { config: billing(30).config })}\n`,
       )
-      // An API-key login asks for grok.com instead: not an expired subscription login.
+      // ADR-0071: an API-key login asks for grok.com instead, which is not an expired subscription login.
       const main = await rt.resolve('grok:main')
       await fakeGrok(h, 'apikey')
       await rt.refreshQuota([main])
