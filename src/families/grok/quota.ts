@@ -17,7 +17,10 @@ const RETRY_MS = 1500
 const METHOD_NOT_FOUND = -32601
 const AUTH_REQUIRED = -32000
 
-const failed = (detail: string): QuotaResult => ({ status: 'unavailable', reason: 'fetch-failed', detail })
+/** A failed answer; its type keeps `loginExpired`, which only the unavailable variant has. */
+type FailedQuota = Extract<QuotaResult, { status: 'unavailable' }>
+
+const failed = (detail: string): FailedQuota => ({ status: 'unavailable', reason: 'fetch-failed', detail })
 
 /** Whether Grok's error says that billing needs a grok.com sign-in: the login is an API key, not a subscription. */
 const mentionsGrokCom = (error: { data?: unknown; message?: unknown }): boolean =>
