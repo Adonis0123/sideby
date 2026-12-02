@@ -56,3 +56,10 @@ Quota is only as fresh as each account's last session; `observedAt` says when it
 ## Context tuning
 
 `sideby tune [ref|family] --json` estimates, per model, the auto-compact threshold that spends the fewest tokens, from the account's last 7 days of local sessions. It is read-only and an estimate: each model has `reason` (`suggested` carries `suggestion.threshold`; the others say why there is none: `insufficient-calls`, `no-compactions`, `no-optimum` (the model window is below 100K, the lowest size Claude Code accepts), `unknown-model`, `already-best`, `observe-only`). Only Claude gets suggestions; Codex is observation only; Grok and pi return `no-source`. The analysis changes nothing. To use a suggestion run `sideby tune apply <ref> [tokens]`: it prints the file, the change and every account sharing that file (a linked `settings.json` is one shared file) and exits 10. Show that to the user in plain words, and only after a yes rerun with `--yes`. `sideby tune undo <ref> --yes` puts the old value back. Do not hand-edit `settings.json` for the user.
+
+## Tasks and commands from SKILL.md
+
+The full routing rows, with every example phrase and command.
+
+- **Check whose sign-in expired ("which login expired", "哪个账号登录过期了", "登录过期", "Login reached its time limit", "Please run /login")**: `sideby list --json` (`loginProblem`), `sideby doctor --json` (`login.expired`)
+- **Tune the auto-compact threshold ("which compaction setting costs the fewest tokens"), use the suggestion or undo it**: `sideby tune --json`, `sideby tune apply` (exit 10 first), `sideby tune undo`

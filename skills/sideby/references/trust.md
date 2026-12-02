@@ -26,3 +26,9 @@ Never show other entries of a `.claude.json`: it holds the login. `sideby trust 
 ## When a copy was skipped
 
 A launch line that starts `sideby: claude:work was not given claude:main's trust of …` names why (the file is a link, is not valid JSON, changed while sideby wrote it, or the account has not been started yet, so it has no `.claude.json`). Claude Code then asks as before. Read the reason to the user; a file that changed is usually fine on the next start.
+
+## Tasks and commands from SKILL.md
+
+The full routing rows, with every example phrase and command.
+
+- **Claude asks "Is this a project you created or one you trust?" (Quick safety check, Accessing workspace) in one account although another of the user's Claude accounts already trusts the folder, or a handoff ended at that question ("别的账号已经信任过了还问", "每个账号都要点一次信任", "stop asking me to trust this folder in every account", "接力时卡在信任文件夹")**: `sideby trust --json` (setting, and while on, `--dir <folder>` shows each account's trust as booleans), then `sideby trust on --json` (exits 10 with the change; rerun with `--yes` after they agree); `sideby trust undo` (exits 10 first) takes the copies back; `sideby trust off` keeps them
