@@ -142,7 +142,7 @@ To give one of them a login of its own, click **Use another account** on its lin
 
 ### Sign-in expired
 
-A Claude Code login can expire while the account still looks signed in: Claude Code then answers `Login reached its time limit · Please run /login` in the next session. sideby notices this from the account's own session records (the last part of its 20 newest sessions) and from its quota check, never from a token:
+A Claude Code login can expire while the account still looks signed in: Claude Code then answers `Login reached its time limit · Please run /login` in the next session. sideby notices this from the account's own session records (the last part of its 20 newest sessions) and from its quota check, never from a token. A Grok login can expire the same way: Grok then stops at its sign-in screen, and its quota check asks for a new sign-in, which sideby reads as an expired login:
 
 - `sideby list` shows `expired` in the LOGIN column and a line ``claude:work: sign-in expired; sign in again with `sideby login claude:work` ``; `--json` has `loginProblem: { "kind": "expired", "since": … }`.
 - `sideby doctor` warns `login.expired` with the same command; `--fix` cannot fix it, and warnings alone still exit 0.

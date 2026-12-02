@@ -401,7 +401,7 @@
     }
   },
   "tests": {
-    "total": 2232,
+    "total": 2233,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 7,
@@ -561,7 +561,7 @@
       "src/families/grok/handoff.test.ts": 9,
       "src/families/grok/history.test.ts": 6,
       "src/families/grok/index.test.ts": 6,
-      "src/families/grok/quota.test.ts": 11,
+      "src/families/grok/quota.test.ts": 12,
       "src/families/grok/same-login.test.ts": 3,
       "src/families/pi/history.test.ts": 3,
       "src/families/pi/index.test.ts": 3,
@@ -728,6 +728,12 @@
         "reason": "pending-replies cache bump: an entry cached under the old version, holding an Orca notice time, is read again (fails at version 2)",
         "from": 2231,
         "to": 2232
+      },
+      {
+        "date": "2026-12-02",
+        "reason": "Grok expired login (ADR-0071 Amendment): reproduces a bug, fails without the fix",
+        "from": 2232,
+        "to": 2233
       }
     ]
   },

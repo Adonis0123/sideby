@@ -196,7 +196,7 @@ describe('Grok quota (spec §3.26)', () => {
   it('says why there is no quota, and what to do, without repeating what Grok said', async () => {
     const cases: [string, RegExp][] = [
       ['notfound', /cannot report the quota; update Grok/],
-      ['auth', /run `sideby login grok:main`/],
+      ['auth', /expired; run `sideby login grok:main`/],
       ['apikey', /API key, which has no subscription quota/],
       ['garbage', /does not recognise/],
       ['exit', /exited without answering/],
@@ -229,6 +229,35 @@ describe('Grok quota (spec §3.26)', () => {
         (await grokLog(h)).filter((r) => r.req).map((r) => (r.req as { id: number }).id),
         [1, 2],
       )
+    })
+  })
+
+  it('marks the login expired when Grok asks for a sign-in, so list, quota and next all see it', async () => {
+    await withFakeHome(async (h) => {
+      await seed(h, 'work')
+      await fakeGrok(h, 'ok', 20)
+      const rt = await createRuntime({ env: h.env, builtins })
+      const work = await rt.resolve('grok:work')
+      await rt.quota(work)
+      // Grok wrote a billing line after that answer, then its sign-in expired.
+      await h.write(
+        '.grok-work/logs/unified.jsonl',
+        `${logLine(new Date().toISOString(), GROK_BILLING_MSG, { config: billing(30).config })}\n`,
+      )
+      // An API-key login asks for grok.com instead: not an expired subscription login.
+      const main = await rt.resolve('grok:main')
+      await fakeGrok(h, 'apikey')
+      await rt.refreshQuota([main])
+      assert.equal((await rt.status(main)).loginProblem, undefined)
+      await fakeGrok(h, 'auth')
+      await rt.refreshQuota([work])
+      const q = await rt.quota(work)
+      assert.equal(q.status === 'ok' && q.windows[0]?.usedPercent, 30)
+      assert.match((q.status === 'ok' && q.fetchError) || '', /sign-in for this account has expired/)
+      assert.equal((await rt.status(work)).loginProblem?.kind, 'expired')
+      const plan = await rt.handoff('grok')
+      assert.equal(plan.accounts.find((e) => e.ref === 'grok:work')?.skip?.reason, 'login-expired')
+      assert.notEqual(plan.pick, 'grok:work')
     })
   })
 

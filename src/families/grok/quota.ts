@@ -19,15 +19,20 @@ const AUTH_REQUIRED = -32000
 
 const failed = (detail: string): QuotaResult => ({ status: 'unavailable', reason: 'fetch-failed', detail })
 
+/** Whether Grok's error says that billing needs a grok.com sign-in: the login is an API key, not a subscription. */
+const mentionsGrokCom = (error: { data?: unknown; message?: unknown }): boolean =>
+  `${typeof error.data === 'string' ? error.data : ''} ${typeof error.message === 'string' ? error.message : ''}`.includes(
+    'grok.com',
+  )
+
 /** Why an error answer gave no Quota, and what to do. Grok's own message is never repeated (only matched). */
 function errorDetail(account: Account, error: { code?: unknown; data?: unknown; message?: unknown }): string {
   if (error.code === METHOD_NOT_FOUND)
     return 'this Grok version cannot report the quota; update Grok, then refresh'
   if (error.code === AUTH_REQUIRED) {
-    const text = `${typeof error.data === 'string' ? error.data : ''} ${typeof error.message === 'string' ? error.message : ''}`
-    if (text.includes('grok.com'))
+    if (mentionsGrokCom(error))
       return 'this account is signed in with an API key, which has no subscription quota'
-    return `Grok is not signed in for this account; run \`sideby login ${account.ref}\``
+    return `Grok's sign-in for this account has expired; run \`sideby login ${account.ref}\``
   }
   return `Grok could not get the quota from xAI (error ${typeof error.code === 'number' ? error.code : 'unknown'}); sideby asks again later, or start Grok in this account once`
 }
@@ -100,7 +105,10 @@ export async function fetchGrokQuota(account: Account, ctx: QuotaFetchContext): 
             }, RETRY_MS).unref()
             return
           }
-          settle(failed(errorDetail(account, error)))
+          const r = failed(errorDetail(account, error))
+          // Grok asks for a sign-in while auth.json is still there: its login expired (ADR-0071; Grok Build 1.0.98,
+          // 2026-12-03, every ask of the process failed alike). An API-key login (the grok.com text) is another problem.
+          settle(error.code === AUTH_REQUIRED && !mentionsGrokCom(error) ? { ...r, loginExpired: true } : r)
           return
         }
         const q = grokQuota(msg.result, ctx.now.toISOString(), 'grok agent')
