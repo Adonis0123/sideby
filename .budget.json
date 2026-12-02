@@ -401,7 +401,7 @@
     }
   },
   "tests": {
-    "total": 2231,
+    "total": 2232,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 7,
@@ -522,7 +522,7 @@
       "src/core/unattended-agy.test.ts": 3,
       "src/core/unattended-attended.test.ts": 11,
       "src/core/unattended-ended.test.ts": 11,
-      "src/core/unattended-followup.test.ts": 6,
+      "src/core/unattended-followup.test.ts": 7,
       "src/core/unattended-pending.test.ts": 8,
       "src/core/unattended-state.test.ts": 22,
       "src/core/unattended.test.ts": 18,
@@ -722,6 +722,12 @@
         "reason": "Orca orchestration text counted as typed (ADR-0075/0078 Amendments): pure-logic detector test and a hook test that fails without the fix",
         "from": 2229,
         "to": 2231
+      },
+      {
+        "date": "2026-12-02",
+        "reason": "pending-replies cache bump: an entry cached under the old version, holding an Orca notice time, is read again (fails at version 2)",
+        "from": 2231,
+        "to": 2232
       }
     ]
   },

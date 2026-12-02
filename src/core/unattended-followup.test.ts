@@ -3,7 +3,7 @@
 // the user's reply in a Claude or Codex session record (sideby's and Claude Code's own lines do not), and that only
 // times are kept and no Host file is written.
 import assert from 'node:assert/strict'
-import { readFile, utimes } from 'node:fs/promises'
+import { readFile, utimes, writeFile } from 'node:fs/promises'
 import { describe, it } from 'node:test'
 import { diffSnapshots, type FakeHome, snapshot, withFakeHome } from '../../testing/index.ts'
 import {
@@ -19,6 +19,7 @@ import {
 import { reminderMessage } from '../progress/hook.ts'
 import type { Account } from '../types.ts'
 import { permissionReason, questionReason, stopReason } from '../unattended/hook.ts'
+import { persistedMemos } from './file-memo.ts'
 import { memoCachePath, memoStore, resetMemoStores } from './memo-store.ts'
 import { pendingOverview, pendingProjectsNamed, typedReply } from './unattended-followup.ts'
 import { addPendingDecision, markPendingDone, type PendingDecision } from './unattended-pending.ts'
@@ -252,6 +253,38 @@ describe('Pending Decisions by Project, with replies in the session (ADR-0078)',
           ['replied', undefined],
         ],
       )
+    })
+  })
+
+  it("reads a record again when its cached reply times come from before Orca's notices stopped counting", async () => {
+    await withFakeHome(async (h) => {
+      resetMemoStores()
+      persistedMemos.get('pending-replies')?.clear()
+      const state = h.path('.local/state/sideby')
+      const sid = '5e550009-0000-4000-8000-000000000009'
+      const notice =
+        '\nYou have 1 orchestration message. Run `orca orchestration check --terminal term_0a1b2c3d-1111-4222-8333-444455556666`.'
+      await h.write(`.claude/projects/-x/${sid}.jsonl`, jsonl([user(sid, 3, notice)]))
+      const d = await addPendingDecision(
+        state,
+        { kind: 'question', family: 'claude', account: 'claude:main', sessionId: sid, text: 'Which?' },
+        min(1),
+      )
+      const overview = async () =>
+        (await pendingOverview({ decisions: [d], accounts: [account(h, 'claude', 'main')], stateDir: state }))
+          .rows[0]!.state
+      assert.equal(await overview(), 'open')
+      await memoStore(state).save()
+      // WHY: ADR-0078 Amendment: a cache from the version that counted the notice holds its time for the same file.
+      const cache = JSON.parse(await readFile(memoCachePath(state), 'utf8'))
+      const memo = cache.memos['pending-replies']
+      for (const files of Object.values(memo.data) as Record<string, [string, number[]]>[])
+        for (const entry of Object.values(files)) entry[1] = [min(3).getTime()]
+      memo.version = 2
+      await writeFile(memoCachePath(state), JSON.stringify(cache))
+      resetMemoStores()
+      persistedMemos.get('pending-replies')?.clear()
+      assert.equal(await overview(), 'open')
     })
   })
 

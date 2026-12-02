@@ -64,7 +64,7 @@ export interface PendingOverview {
  * The times of the messages the user typed in each session record, by file version. Kept in the memo cache file with
  * the usage readers' memos (times only), so a restarted Panel does not read every record again.
  */
-const replyMemo = new FileMemo<number[]>({ name: 'pending-replies', version: 2 })
+const replyMemo = new FileMemo<number[]>({ name: 'pending-replies', version: 3 })
 const MEMO_SCOPE = 'pending-replies'
 
 /**

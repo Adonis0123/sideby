@@ -1304,38 +1304,48 @@ describe('Desktop Presence and screen lock in unattended hook (ADR-0094)', () =>
 describe('unattended hook and Orca', () => {
   /**
    * Submits `prompt` to session s1 through the background `UserPromptSubmit` entry, in a terminal with Orca handle
-   * `handle`; the transcript says `human`, as Claude Code records what Orca types. Returns whether it was counted.
+   * `handle` (none: not an Orca terminal); the transcript line says `human`, as Claude Code records what Orca types,
+   * and holds `line` (default: the prompt). Returns whether it was counted.
    */
-  async function counted(h: FakeHome, prompt: string, handle: string): Promise<boolean> {
+  async function counted(h: FakeHome, prompt: string, handle?: string, line = prompt): Promise<boolean> {
     const file = h.path('.claude', 'projects', 'p', 's1.jsonl')
     await h.write('.claude/projects/p/s1.jsonl', '{"type":"mode"}\n')
     let t = now.getTime()
-    const line = {
+    const rec = {
       type: 'user',
       promptId: 'p1',
       origin: { kind: 'human' },
-      message: { role: 'user', content: prompt },
+      message: { role: 'user', content: line },
     }
     const input = { session_id: 's1', transcript_path: file, cwd: '/work', prompt_id: 'p1', prompt }
-    const env = { ...h.env, SIDEBY_LAUNCH_PROMPTS: '', ORCA_TERMINAL_HANDLE: handle }
+    const env = { ...h.env, SIDEBY_LAUNCH_PROMPTS: '', ...(handle ? { ORCA_TERMINAL_HANDLE: handle } : {}) }
     const io = { out: sink(), err: sink() }
     await runUnattendedHook(['claude', 'UserPromptSubmit'], env, JSON.stringify(input), io, {
       now: () => new Date(t),
       sleep: async (ms) => {
-        await appendFile(file, `${JSON.stringify({ ...line, timestamp: new Date(t).toISOString() })}\n`)
+        await appendFile(file, `${JSON.stringify({ ...rec, timestamp: new Date(t).toISOString() })}\n`)
         t += ms
       },
     })
     return (await readAttended(resolvePaths(h.env).stateDir, 's1', new Date(t))) !== undefined
   }
 
-  it("does not count what Orca typed into this terminal, and counts a person's words (ADR-0075 Amendment)", async () => {
+  it("does not count what Orca typed into the terminal, and counts a person's words (ADR-0075 Amendment)", async () => {
     const own = 'term_0a1b2c3d-1111-4222-8333-444455556666'
     const other = 'term_9f8e7d6c-aaaa-4bbb-8ccc-dddd0000eeee'
     const notice = (handle: string) =>
       `\nYou have 1 orchestration message. Run \`orca orchestration check --run run_ab12 --terminal ${handle}\`.`
-    await withFakeHome(async (h) => assert.equal(await counted(h, notice(own), own), false))
-    await withFakeHome(async (h) => assert.equal(await counted(h, notice(other), own), true))
-    await withFakeHome(async (h) => assert.equal(await counted(h, 'ask orca for a second pane', own), true))
+    const cases: [string, string | undefined, string | undefined, boolean][] = [
+      [notice(own), own, undefined, false],
+      // A stale handle, or another terminal's, in Orca's notice still does not count.
+      [notice(other), own, undefined, false],
+      // No Orca handle in the environment: the shape alone decides.
+      [notice(own), undefined, undefined, false],
+      // The transcript line decides: a plain prompt whose line is Orca's notice does not count.
+      ['go on', own, notice(own), false],
+      ['ask orca for a second pane', own, undefined, true],
+    ]
+    for (const [prompt, handle, line, want] of cases)
+      await withFakeHome(async (h) => assert.equal(await counted(h, prompt, handle, line), want, prompt))
   })
 })
