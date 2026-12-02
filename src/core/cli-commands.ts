@@ -298,7 +298,8 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
   {
     id: 'next',
     group: 'start',
-    usage: 'sideby next <family> [--dry-run] [--include-api] [--ignore-network] [--unattended] [-- args]',
+    usage:
+      'sideby next <family> [--among <ref,ref,...>] [--dry-run] [--include-api] [--ignore-network] [--unattended] [-- args]',
     help: 'recommend the account with the most quota left (claude, codex, grok) and start it; --dry-run only recommends',
     summary: { en: 'Start the account with the most quota left', zh: '启动剩余额度最多的账号' },
     example: 'sideby next claude',

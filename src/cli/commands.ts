@@ -1112,14 +1112,24 @@ export async function cmdNext(a: ParsedArgs, io: Io): Promise<number> {
   const [family, ...extra] = a.positionals
   if (!family || extra.length)
     throw new UsageError(
-      'usage: sideby next <family> [--dry-run] [--include-api] [--ignore-network] [--unattended] [-- host args]',
+      'usage: sideby next <family> [--among <ref,ref,...>] [--dry-run] [--include-api] [--ignore-network] [--unattended] [-- host args]',
     )
   const includeApi = a.flags.has('include-api')
+  // An orchestrator's allow-list (ADR-0102): only these Accounts are ranked and may be started.
+  const amongFlag = a.flags.get('among')
+  const among =
+    amongFlag === undefined
+      ? undefined
+      : String(amongFlag === true ? '' : amongFlag)
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
   const rt = await createRuntime()
   // A preview (`--json`, `--dry-run`) reads the Pick Records; a start writes one for its pick (ADR-0083).
   const preview = a.flags.has('json') || a.flags.has('dry-run')
   const plan = await rt.handoff(family, {
     includeApi,
+    ...(among ? { among } : {}),
     picks: preview ? 'read' : (p) => (p.pick && p.hasQuota ? p.pick : null),
   })
   if (a.flags.has('json')) {
@@ -1180,8 +1190,10 @@ export async function cmdNext(a: ParsedArgs, io: Io): Promise<number> {
       .map((e) => `sideby login ${e.ref}`)
     const apiLeft = !includeApi && plan.accounts.some((e) => e.state === 'api')
     const why = plan.earliestReset
-      ? `every signed-in ${family} account has used up its quota; ${plan.earliestReset.ref} is back ${resetWhen(plan.earliestReset.at, now.getTime(), 'en')}`
-      : `no ${family} account can be used now`
+      ? `every signed-in ${among ? 'listed ' : ''}${family} account has used up its quota; ${plan.earliestReset.ref} is back ${resetWhen(plan.earliestReset.at, now.getTime(), 'en')}`
+      : among
+        ? `none of the listed ${family} accounts can be used now`
+        : `no ${family} account can be used now`
     const same = plan.accounts.filter((e) => e.sameLoginAs).map((e) => e.ref)
     const sameNote = same.length ? `; ${same.join(', ')} share the quota of ${plan.from}` : ''
     const next = [

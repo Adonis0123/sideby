@@ -498,6 +498,7 @@ Sessions started with plain `claude`, or by an app that picks the account itself
 sideby next claude              # pick the account with the most quota left and start it
 sideby next codex --dry-run     # only show the pick
 sideby next claude -- --model opus  # Host arguments go after --
+sideby next claude --among work,lab  # pick only from these accounts
 ```
 
 `next` ranks the family's accounts by how close each one is to its limits, starts the one furthest from them, and lists the rest with why they were left out:

@@ -498,6 +498,7 @@ sideby memory off --yes          # 不再共用；已经在主账号里的记忆
 sideby next claude              # 选剩余额度最多的账号并启动
 sideby next codex --dry-run     # 只看推荐
 sideby next claude -- --model opus  # 宿主参数放在 -- 之后
+sideby next claude --among work,lab  # 只在这几个账号里选
 ```
 
 `next` 按每个账号离自己上限有多近排序，启动离上限最远的那个，并列出其余账号和没选它们的原因：

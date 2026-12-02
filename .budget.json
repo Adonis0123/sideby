@@ -401,7 +401,7 @@
     }
   },
   "tests": {
-    "total": 2234,
+    "total": 2235,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 7,
@@ -419,7 +419,7 @@
       "src/cli/cli-commands.test.ts": 15,
       "src/cli/cli-config.test.ts": 10,
       "src/cli/cli-handoff.test.ts": 20,
-      "src/cli/cli-next.test.ts": 13,
+      "src/cli/cli-next.test.ts": 14,
       "src/cli/cli-parity.test.ts": 4,
       "src/cli/cli-run.test.ts": 17,
       "src/cli/cli-sessions.test.ts": 10,
@@ -741,6 +741,12 @@
         "reason": "sessions --json orcaTerminal (ADR-0101): user asked for it; pure logic with fake OrcaDeps",
         "from": 2233,
         "to": 2234
+      },
+      {
+        "date": "2026-12-02",
+        "reason": "next --among (ADR-0102): user asked for it",
+        "from": 2234,
+        "to": 2235
       }
     ]
   },

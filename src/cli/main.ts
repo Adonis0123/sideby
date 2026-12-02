@@ -677,7 +677,7 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
   run: { flags: [] },
   resume: { flags: [] },
   login: { flags: [] },
-  next: { flags: ['dry-run', 'include-api', 'json', 'ignore-network', 'unattended'] },
+  next: { flags: ['dry-run', 'include-api', 'json', 'ignore-network', 'unattended'], valued: ['among'] },
   network: { flags: ['json', 'yes'] },
   unattended: {
     flags: ['json', 'all', 'slot-end', 'replied', 'yes'],

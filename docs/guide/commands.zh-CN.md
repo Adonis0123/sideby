@@ -10,7 +10,7 @@
 | `sideby list` | 列出账号、类型（main、sub 或 api）、登录态、模型和目录；读取时遇到的问题输出到 stderr。隐藏的工具和账号不列出（`--all` 会列出，标 `(hidden)`） | 0 |
 | `sideby hide\|unhide <family\|account>` | 把整个工具，或一个账号连同它的 Same Login，从面板、菜单栏和 `sideby list` 里隐藏，或取消隐藏。只影响显示：照常能启动，照常能接班 | 0；1 账号不存在，或要单独显示隐藏工具里的一个账号 |
 | `sideby run <acct> [-- args]` | 用某个账号启动宿主 | 宿主的退出码；被信号 n 终止时为 128+n |
-| `sideby next <family> [--dry-run] [--include-api] [-- args]` | 推荐剩余额度最多的账号（Claude、Codex）并启动；`--dry-run` 只推荐 | 宿主的退出码；`--dry-run` 或 `--json` 有推荐时为 0；没有可用账号、都还没有额度数据、家族没有额度来源或没有账号为 1 |
+| `sideby next <family> [--among <ref,ref,...>] [--dry-run] [--include-api] [-- args]` | 推荐剩余额度最多的账号（Claude、Codex）并启动；`--dry-run` 只推荐；`--among` 只在列出的账号里选 | 宿主的退出码；`--dry-run` 或 `--json` 有推荐时为 0；没有可用账号、都还没有额度数据、家族没有额度来源或没有账号为 1 |
 | `sideby new <family> <name>\|--next [--api [--vendor <slug>]] [--alias <short>]` | 新建账号并铺好共享项；`--next` 自动选下一个空闲的名字和短命令（`cc008`）；API 账号的短命令用 `--vendor ds` 按厂商起名（`cc-ds`），不编号；`--alias` 同时把 `cc008` 这样的短命令加进 `aliases` | 0；部分失败或短命令没加上为 1 |
 | `sideby commands` | 按任务列出所有命令，常用的在前，每条一句说明和一个例子（面板的“命令”对话框和 `sideby --help` 用同一份列表） | 0 |
 | `sideby commands <词>` | 某个页面、设置或操作在面板哪里，以及做同一件事的命令（只读；面板的搜索用同一份列表） | 0，没有匹配也是 |

@@ -69,7 +69,7 @@ When the user asks what the rules are, when it switches, who takes over, or whet
 
 ## Picking an account for a subtask
 
-Before you delegate work to another account (for example a review in a headless run), run `sideby next <family> --json` and use its `pick`, so the subtask lands on the account with the most room. Prefer an account of the same family for speed; running two subscriptions of one vendor at once carries the same vendor risk as `sameFamily`, so say so. A headless run such as `sideby run <pick> -- -p "<task>"` is yours to start only when the user asked for the delegation.
+Before you delegate work to another account (for example a review in a headless run), run `sideby next <family> --json` and use its `pick`, so the subtask lands on the account with the most room. When only some accounts may be used (an orchestrator's or the user's allow-list), add `--among <ref,ref,...>`: the pick then comes only from those, with the same rules. An item that is not an enabled account of that family is an error (`code: bad-value`) that lists the valid refs; fix the list, do not drop the option. Prefer an account of the same family for speed; running two subscriptions of one vendor at once carries the same vendor risk as `sameFamily`, so say so. A headless run such as `sideby run <pick> -- -p "<task>"` is yours to start only when the user asked for the delegation.
 
 ## Never
 

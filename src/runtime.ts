@@ -807,6 +807,11 @@ export interface Runtime {
       picks?: 'read' | ((plan: HandoffPlan) => string | null)
       /** Gets the Pick Record written, the token `cancelPick` takes back when the start does not happen. */
       recorded?: (rec: PickRecord) => void
+      /**
+       * Only these Accounts (refs, names or short commands) may be ranked and picked (`next --among`, ADR-0102). One
+       * that is unknown, of another Family or disabled is an error naming the valid ones.
+       */
+      among?: readonly string[]
     },
   ): Promise<HandoffPlan>
   /** The config `handoff` settings with every default filled in (spec §3.17). */
@@ -1693,6 +1698,42 @@ export async function createRuntime(
     } catch {
       return 'unknown'
     }
+  }
+
+  /**
+   * The refs `next --among` allows (ADR-0102): each item is a ref, a name or a short command, as `sideby run` takes
+   * it. One that names no enabled Account of this Family, or an empty list, is an error that names the valid ones.
+   */
+  const amongRefs = (
+    items: readonly string[],
+    enabled: readonly Account[],
+    all: readonly Account[],
+    f: FamilyDef,
+  ): Set<string> => {
+    const valid = new Set(enabled.map((a) => a.ref))
+    const out = new Set<string>()
+    const bad: string[] = []
+    for (const item of items) {
+      let ref: string | undefined
+      try {
+        // WHY: names resolve within the Family, so `main` is this Family's main Account and not ambiguous.
+        ref = resolveRef(
+          item,
+          all.filter((a) => a.family === f.id),
+          aliasRefs(config.aliases),
+        ).ref
+      } catch {
+        ref = undefined
+      }
+      if (ref && valid.has(ref)) out.add(ref)
+      else bad.push(item)
+    }
+    if (bad.length || !out.size)
+      throw new UserError(
+        `${bad.length ? `--among: ${bad.join(', ')} ${bad.length > 1 ? 'are not' : 'is not an'} enabled ${f.title} account${bad.length > 1 ? 's' : ''}` : '--among names no account'}; use a comma list of ${[...valid].join(', ')}`,
+        { code: 'bad-value' },
+      )
+    return out
   }
 
   /**
@@ -3626,6 +3667,7 @@ export async function createRuntime(
         throw new UserError(`no ${f.title} accounts yet; create one with \`sideby new ${f.id} <name>\``, {
           code: 'no-accounts',
         })
+      const among = o.among ? amongRefs(o.among, list, await accounts(), f) : undefined
       // Login state, Quota and Same Login (spec §3.21): no model or Host lookups are needed to rank.
       const [quotas, groups] = await Promise.all([quotasOf(list, o.fetch), groupsOf(list)])
       const candidates = await Promise.all(
@@ -3651,11 +3693,12 @@ export async function createRuntime(
       // The Takeover Limits follow the user's Handoff Threshold, so `sideby next` and Auto Handoff agree on "full".
       // A start the user asks for may still go past them (a Last Resort, spec §3.13); Auto Handoff never does.
       const limits = takeoverLimits(handoffSettings(config).threshold)
-      const { picks: mode, recorded, ...rest } = o
+      const { picks: mode, recorded, among: _among, ...rest } = o
       const quotaGroup = rt.quotaGroup(f.id)
       const plan = (list: typeof candidates, picks?: readonly PickRecord[]) =>
         planHandoff(f.id, list, readContext().now, {
           ...rest,
+          ...(among ? { among } : {}),
           limits,
           lastResort: true,
           ...(quotaGroup ? { quotaGroup } : {}),
