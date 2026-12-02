@@ -359,13 +359,13 @@ async function readAgyTranscriptTail(realFile: string, lst: Stats): Promise<stri
   }
 }
 
-function parsePayload(raw: string): Payload | undefined {
+function parsePayload(raw: string, family: string): Payload | undefined {
   try {
     const v = parseObject(raw)
     // ADR-0104: Grok Build sends camelCase keys with its own tool names, plus snake_case aliases that may carry
     // Claude-style names, so its camelCase one is read first; Claude Code and Codex send snake_case only.
     const named = v?.toolName ?? v?.tool_name
-    const tool = named === 'AskUserQuestion' && v?.toolName !== undefined ? 'ask_user_question' : named
+    const tool = named === 'AskUserQuestion' && family === 'grok' ? 'ask_user_question' : named
     if (!v || typeof tool !== 'string') return undefined
     const rawInput = v.toolInput ?? v.tool_input
     const input = rawInput && typeof rawInput === 'object' ? (rawInput as Record<string, unknown>) : {}
@@ -884,8 +884,8 @@ async function decide(
       }
     }
     if (isGrok) {
-      // ADR-0104: once per stop, like Claude; Grok names the flag `stopHookActive`.
-      if ((v.stopHookActive ?? v.stop_hook_active) === true) return undefined
+      // ADR-0104: once per stop, like Claude; Grok names the flag `stopHookActive`. Without it the turn ends.
+      if ((v.stopHookActive ?? v.stop_hook_active) !== false) return undefined
       const said = v.lastAssistantMessage ?? v.last_assistant_message
       const question = endingQuestion(typeof said === 'string' ? said : '')
       if (!question) return undefined
@@ -914,7 +914,7 @@ async function decide(
         }),
     }
   }
-  const payload = family === 'agy' ? await parseAgyPayload(raw, env, paths.home) : parsePayload(raw)
+  const payload = family === 'agy' ? await parseAgyPayload(raw, env, paths.home) : parsePayload(raw, family)
   if (!payload) return undefined
   const payloadAccount = payload.account ?? account
   if (permission) {

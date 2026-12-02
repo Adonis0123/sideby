@@ -88,8 +88,9 @@ export async function deliverOrcaTerminal(req: DeliveryRequest, noChannel: strin
     terminal,
     '--from',
     sender.from,
+    // WHY: ADR-0103. Orca CLI 1.4.287's help: "Status never wakes"; a handoff is what makes the agent there act.
     '--type',
-    'status',
+    'handoff',
     '--subject',
     subject,
     '--body-file',

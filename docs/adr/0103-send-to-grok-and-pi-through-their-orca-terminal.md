@@ -14,7 +14,7 @@ Orca CLI 1.4.287 (2026-12-03) takes a terminal handle as a recipient: `orca orch
 - When Orca cannot tell the agent yet, the answer is still `ok: true`, with `warnings: [{ code: "recipient_delivery_held", recipient, message }]`. `message` says what the delivery waits on: a prompt that needs a person, text typed but not sent, a terminal still restoring, or an agent Orca cannot yet verify.
 - Without a sender identity Orca borrows an unrelated terminal or refuses (ADR-0088).
 
-`UNVERIFIED`: that a `--type status` message triggers the terminal notice, and the exact text the agent sees. Orca's help says "Status never wakes" about work status between bots and workers. Its pointer delivery for a plain terminal filters only the types a waiting reader asked for. Check this with a live send before building more on it.
+Which `--type` wakes the agent: Orca CLI 1.4.287's `orca orchestration send --help` says "Status never wakes … to make one act, or to pass on your owner's decision or an instruction, send a question or handoff", and adds that only "between a worker and its coordinator, every send wakes the other, status included". A sideby Message to a plain Grok or pi terminal is neither, so it goes as a `handoff`. A live send to a Grok or pi terminal, to record the exact text the agent sees, is still pending.
 
 ## Decision
 
@@ -24,14 +24,15 @@ Orca CLI 1.4.287 (2026-12-03) takes a terminal handle as a recipient: `orca orch
    - the process still runs, and its start time is the one listed;
    - Orca still lists the handle;
    - the sender is a verified Orca terminal or Chat (the ADR-0088 rule, now shared in `families/orca-sender.ts`), and it is not the target's own terminal.
-2. The command is `orca orchestration send --to <handle> --from <sender> --type status --subject "sideby message <id> …" --body-file <file> --json --full`, run without a shell under the ADR-0088 timeout. The body file is the standard delivered text in a mode-600 file under `<state>/orca-send/`, removed when the command ends; the Message itself stays in `<state>/messages/`. sideby never types into the terminal itself (`orca terminal send`, ADR-0039 item 4).
+2. The command is `orca orchestration send --to <handle> --from <sender> --type handoff --subject "sideby message <id> …" --body-file <file> --json --full`, run without a shell under the ADR-0088 timeout. The body file is the standard delivered text in a mode-600 file under `<state>/orca-send/`, removed when the command ends; the Message itself stays in `<state>/messages/`. sideby never types into the terminal itself (`orca terminal send`, ADR-0039 item 4).
 3. Outcomes follow ADR-0088: `ok: true` is `delivered`; a held delivery keeps `recipient_delivery_held` and Orca's own `message` (one line, at most 300 characters) in `note`, and stays `delivered`, because Orca delivers it later and a paste would deliver it twice (ADR-0065); a refusal that proves nothing entered Orca is `paste-needed`; a timeout or unclear answer after the send started is `unknown`. This also adds Orca's `message` to the held note of an Antigravity Orca Chat.
 4. Outside an Orca terminal, the note stays "Grok Build cannot receive messages directly yet" (pi likewise).
 
 Options considered:
 
 - Typing the line into the terminal with `orca terminal send`. Rejected: it can land in a prompt or half-typed text, and ADR-0039 item 4 forbids typing into another session.
-- Sending with `--type question` or `handoff`. Rejected: both tell the recipient to answer or take over, and a sideby Message asks for neither.
+- Sending with `--type status`, as ADR-0088 does for an Orca Chat. Rejected: Orca's help says status never wakes a plain terminal's agent, so the Message would wait unread while sideby reports it `delivered`.
+- Sending with `--type question`. Rejected: Orca then expects an answer by mail, and a sideby Message asks for none; `handoff` is Orca's type for passing on an instruction.
 - Delivering when the handle is shared with another session. Rejected: Orca's mailbox belongs to the terminal, so the wrong agent could read it.
 
 ## Consequences

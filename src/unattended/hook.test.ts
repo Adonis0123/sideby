@@ -352,7 +352,6 @@ describe('unattended hook', () => {
       await turnOn(h)
       assert.deepEqual(await run(h, ['claude', 'PreToolUse'], 'not json'), { code: 0, err: '' })
       assert.deepEqual(await run(h, ['claude', 'Stop'], ask()), { code: 0, err: '' })
-      assert.deepEqual(await run(h, ['grok', 'PreToolUse'], ask()), { code: 0, err: '' })
       assert.deepEqual(await run(h, [], ask()), { code: 0, err: '' })
       await h.write('.config/sideby/config.json', '{broken')
       await h.write('.local/state/sideby/unattended/override.json', '[]')
@@ -1390,6 +1389,17 @@ describe('grok unattended hook (ADR-0104)', () => {
           ['grok', 'g-1', '/work/g'],
         ],
       )
+    })
+  })
+
+  it("refuses an ask named only in Claude's snake_case spelling and lets a Stop without stopHookActive end", async () => {
+    await withFakeHome(async (h) => {
+      await turnOn(h)
+      const r = await run(h, ['grok', 'PreToolUse'], ask())
+      assert.equal(r.code, 0)
+      assert.equal(JSON.parse(r.out ?? '{}').hookSpecificOutput?.permissionDecision, 'deny')
+      const stop = JSON.stringify({ sessionId: 'g-2', workspaceRoot: '/work/g', lastAssistantMessage: ASKED })
+      assert.deepEqual(await run(h, ['grok', 'Stop'], stop), { code: 0, err: '' })
     })
   })
 })

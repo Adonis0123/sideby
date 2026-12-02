@@ -401,7 +401,7 @@
     }
   },
   "tests": {
-    "total": 2240,
+    "total": 2243,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 7,
@@ -524,7 +524,7 @@
       "src/core/unattended-attended.test.ts": 11,
       "src/core/unattended-ended.test.ts": 11,
       "src/core/unattended-followup.test.ts": 7,
-      "src/core/unattended-grok.test.ts": 1,
+      "src/core/unattended-grok.test.ts": 2,
       "src/core/unattended-pending.test.ts": 8,
       "src/core/unattended-state.test.ts": 22,
       "src/core/unattended.test.ts": 18,
@@ -565,7 +565,7 @@
       "src/families/grok/index.test.ts": 6,
       "src/families/grok/quota.test.ts": 12,
       "src/families/grok/same-login.test.ts": 3,
-      "src/families/orca-terminal.test.ts": 2,
+      "src/families/orca-terminal.test.ts": 3,
       "src/families/pi/history.test.ts": 3,
       "src/families/pi/index.test.ts": 3,
       "src/families/shared/history-text.test.ts": 5,
@@ -602,7 +602,7 @@
       "src/quota/statusline-tap.test.ts": 10,
       "src/runtime.test.ts": 7,
       "src/unattended/attended.test.ts": 11,
-      "src/unattended/hook.test.ts": 42,
+      "src/unattended/hook.test.ts": 43,
       "src/unattended/wait.test.ts": 23
     },
     "history": [
@@ -767,6 +767,12 @@
         "reason": "ADR-0104: unattended setup grok writes a Host file (preview, --yes, byte-for-byte teardown) and the grok hook refuses questions",
         "from": 2238,
         "to": 2240
+      },
+      {
+        "date": "2026-12-02",
+        "reason": "Batch C review N1-N4/N6: each new test reproduces a reviewed bug by failing first (unreadable Grok hook file, stale grok coverage, shared Orca terminal, snake_case-only Grok ask, Stop without stopHookActive)",
+        "from": 2240,
+        "to": 2243
       }
     ]
   },

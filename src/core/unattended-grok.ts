@@ -28,12 +28,13 @@ export function grokUnattendedFileText(): string {
 
 export const grokUnattendedFile = (home: string): string => join(home, '.grok', 'hooks', GROK_UNATTENDED_FILE)
 
-async function textOrNull(path: string): Promise<string | null> {
+/** The file's text, `null` when it is missing, or the error code that kept it from being read. */
+async function readHookFile(path: string): Promise<{ text: string | null } | { error: string }> {
   try {
-    return await readFile(path, 'utf8')
+    return { text: await readFile(path, 'utf8') }
   } catch (err) {
-    if (err instanceof Error && 'code' in err && err.code === 'ENOENT') return null
-    throw err
+    const code = err instanceof Error && 'code' in err && typeof err.code === 'string' ? err.code : 'error'
+    return code === 'ENOENT' ? { text: null } : { error: code }
   }
 }
 
@@ -43,8 +44,24 @@ export function grokUnattendedSetup(opts: { home: string; env: Env }): AgyUnatte
   const shown = tildify(file, opts.home)
   const want = grokUnattendedFileText()
   const plan = async (): Promise<QuotaSetupPlan> => {
-    const have = await textOrNull(file)
-    if (have === want) return { status: 'enabled', file, diff: '', message: `already set up in ${shown}` }
+    const read = await readHookFile(file)
+    if ('error' in read)
+      return {
+        status: 'blocked',
+        file,
+        diff: '',
+        message: `${shown} cannot be read (${read.error}); fix it and retry`,
+      }
+    const have = read.text
+    const problem = await sidebyBinProblem(
+      opts.env,
+      'Grok runs `sideby unattended-hook` when its model asks you something',
+    )
+    // Checked also when the file is in place, so `coverage.grok` stays truthful once `sideby` leaves PATH.
+    if (have === want)
+      return problem
+        ? { status: 'blocked', file, diff: '', message: `${shown} is in place, but ${problem}` }
+        : { status: 'enabled', file, diff: '', message: `already set up in ${shown}` }
     if (have !== null)
       return {
         status: 'blocked',
@@ -52,10 +69,6 @@ export function grokUnattendedSetup(opts: { home: string; env: Env }): AgyUnatte
         diff: '',
         message: `${shown} exists and is not sideby's; move it away and retry`,
       }
-    const problem = await sidebyBinProblem(
-      opts.env,
-      'Grok runs `sideby unattended-hook` when its model asks you something',
-    )
     if (problem) return { status: 'blocked', file, diff: '', message: problem }
     const added = want
       .trimEnd()
@@ -82,7 +95,14 @@ export function grokUnattendedSetup(opts: { home: string; env: Env }): AgyUnatte
       return { ...p, status: 'enabled', changed: true }
     },
     async teardown() {
-      const have = await textOrNull(file)
+      const read = await readHookFile(file)
+      if ('error' in read)
+        return {
+          ok: false,
+          message: `${shown} cannot be read (${read.error}); fix it and retry`,
+          changed: false,
+        }
+      const have = read.text
       if (have === null)
         return { ok: true, message: `${shown} is not there; nothing to undo`, changed: false }
       if (have !== want)

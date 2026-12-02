@@ -12,6 +12,7 @@ import { createRuntime } from '../runtime.ts'
 
 const START = Date.UTC(2026, 11, 3, 9, 0, 0)
 const ID_G = '01a14d11-4444-4444-8444-444444444444'
+const ID_G2 = '02b25e22-5555-4555-8555-555555555555'
 const TARGET = 'term_11111111-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const SENDER = 'term_22222222-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 
@@ -59,14 +60,14 @@ describe('sideby send to a Grok Build session in an Orca terminal (ADR-0103)', (
       assert.equal(r.status, 'delivered')
       assert.match(r.note ?? '', /recipient_delivery_held\): Queued\. .* has not settled at its prompt/)
       const at = (flag: string) => args[args.indexOf(flag) + 1]
-      assert.deepEqual([at('--to'), at('--from'), at('--type')], [TARGET, SENDER, 'status'])
+      assert.deepEqual([at('--to'), at('--from'), at('--type')], [TARGET, SENDER, 'handoff'])
       assert.match(body, new RegExp(`^# sideby message ${r.id}|sideby message ${r.id}`))
       assert.match(body, /Build passed/)
       assert.equal(existsSync(bodyFile), false)
     })
   })
 
-  it('asks for a paste when the terminal is shared, Orca does not list it, or the Panel sends', async () => {
+  it('asks for a paste when Orca does not list the terminal, the Panel sends, or the sender is that terminal', async () => {
     await withFakeHome(async (h) => {
       let sends = 0
       const runOrcaSend: MessageDeps['runOrcaSend'] = async () => {
@@ -113,6 +114,45 @@ describe('sideby send to a Grok Build session in an Orca terminal (ADR-0103)', (
       )
       assert.equal(same.status, 'paste-needed')
       assert.match(same.note ?? '', /runs in the terminal this message comes from/)
+      assert.equal(sends, 0)
+    })
+  })
+
+  it('asks for a paste when another listed session runs in the same Orca terminal', async () => {
+    await withFakeHome(async (h) => {
+      await grokIn(h, {})
+      await h.write(
+        '.grok/active_sessions.json',
+        JSON.stringify([
+          { session_id: ID_G, pid: 555, pid_start: START * 1000, cwd: '/work/g' },
+          { session_id: ID_G2, pid: 556, pid_start: START * 1000, cwd: '/work/h' },
+        ]),
+      )
+      const list: ProcessInfo[] = [
+        { pid: 555, ppid: 1, startMs: START, command: 'grok' },
+        { pid: 556, ppid: 1, startMs: START, command: 'grok' },
+      ]
+      let sends = 0
+      const r = await sendMessage(
+        await createRuntime({ env: { ...h.env, [ORCA_HANDLE_VAR]: SENDER } }),
+        ID_G,
+        { text: 'x' },
+        {
+          procs: {
+            processes: async () => list,
+            envVar: async (_pid, name) => (name === ORCA_HANDLE_VAR ? TARGET : undefined),
+            openFiles: async () => [],
+          },
+          selfPid: 999_999,
+          orcaHandles: async () => new Set([TARGET, SENDER]),
+          runOrcaSend: async () => {
+            sends++
+            return { exitCode: 0, stdout: '{"ok":true}' }
+          },
+        },
+      )
+      assert.equal(r.status, 'paste-needed')
+      assert.match(r.note ?? '', /another session runs in the same Orca terminal/)
       assert.equal(sends, 0)
     })
   })
