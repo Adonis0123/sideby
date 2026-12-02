@@ -83,14 +83,18 @@ export async function claudeSessionTitle(
   accountDir: string,
   rec: SessionRecord,
   sessionId: string,
-): Promise<{ title?: string; transcript?: string }> {
+): Promise<{ title?: string; titleFromUser?: boolean; transcript?: string }> {
   const cwd = str(rec.cwd)
   const candidate = cwd ? claudeTranscript(accountDir, cwd, sessionId) : undefined
   const transcript = candidate && (await statOrNull(candidate).catch(() => null)) ? candidate : undefined
   const named = rec.nameSource !== 'derived' ? str(rec.name) : undefined
   const aiTitle = named || !transcript ? undefined : await claudeAiTitle(transcript).catch(() => undefined)
   const title = named ?? aiTitle ?? str(rec.name) ?? (cwd ? basename(cwd) : undefined)
-  return { ...(title ? { title } : {}), ...(transcript ? { transcript } : {}) }
+  return {
+    ...(title ? { title } : {}),
+    ...(named ? { titleFromUser: true } : {}),
+    ...(transcript ? { transcript } : {}),
+  }
 }
 
 export const claudeLiveSessions: LiveSessionReader = {
@@ -131,11 +135,12 @@ export const claudeLiveSessions: LiveSessionReader = {
       }
       if (!recordRunsOn(rec, proc)) continue
       const cwd = str(rec.cwd)
-      const { title, transcript } = await claudeSessionTitle(account.dir, rec, sessionId)
+      const { title, titleFromUser, transcript } = await claudeSessionTitle(account.dir, rec, sessionId)
       const startedFrom = claudeStartedFrom(rec.entrypoint)
       out.push({
         sessionId,
         ...(title ? { title } : {}),
+        ...(titleFromUser ? { titleFromUser } : {}),
         status: claudeStatus(rec.status),
         ...(cwd ? { cwd } : {}),
         pid,

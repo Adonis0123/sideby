@@ -72,7 +72,7 @@ Each entry of `sessions` has `title` (the Session Title: the user's own name, el
 
 ## Tab titles
 
-With config `accountTitle` on (`references/badge.md`), the title of a tab sideby started grows from `[cc002]` to `[cc002 · knip cleanup · 61230c3d]` once the session shows up, and follows a rename within about 10 seconds.
+With config `accountTitle` on (`references/badge.md`), the title of a tab sideby started grows from `[cc002]` to `[cc002 · knip cleanup · 61230c3d]` once the session shows up, and follows a rename within about 10 seconds. When the tab is an Orca terminal in a worktree an orchestrator created with `orca worktree create` (not the repository's main worktree), the worktree's name stands in place of the host's own title, as in `[cc002 · lane-b-task · 61230c3d]`; a name the user gave the session (`/rename`) still wins. To name such a tab, name the worktree; `orca terminal rename` is overwritten. `sideby sessions` keeps the host's title.
 
 ## Inside Claude Code: the sideby mod
 

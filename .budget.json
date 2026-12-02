@@ -401,7 +401,7 @@
     }
   },
   "tests": {
-    "total": 2240,
+    "total": 2243,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 7,
@@ -477,6 +477,7 @@
       "src/core/live-sessions-edges.test.ts": 9,
       "src/core/live-sessions-procs.test.ts": 2,
       "src/core/live-sessions-round2.test.ts": 9,
+      "src/core/live-sessions-title.test.ts": 2,
       "src/core/live-sessions.test.ts": 14,
       "src/core/local-build.test.ts": 12,
       "src/core/lock.test.ts": 14,
@@ -491,7 +492,7 @@
       "src/core/orca-chat-bindings.test.ts": 2,
       "src/core/orca-chat-launch.test.ts": 5,
       "src/core/orca-shim.test.ts": 3,
-      "src/core/orca-terminals.test.ts": 1,
+      "src/core/orca-terminals.test.ts": 2,
       "src/core/pick-commands.test.ts": 3,
       "src/core/probe.test.ts": 5,
       "src/core/progress.test.ts": 7,
@@ -767,6 +768,12 @@
         "reason": "ADR-0104: unattended setup grok writes a Host file (preview, --yes, byte-for-byte teardown) and the grok hook refuses questions",
         "from": 2238,
         "to": 2240
+      },
+      {
+        "date": "2026-12-02",
+        "reason": "ADR-0105: Orca task worktree names the tab title; pure parsing of Orca's answer and the title rule, each fails without the change",
+        "from": 2240,
+        "to": 2243
       }
     ]
   },
