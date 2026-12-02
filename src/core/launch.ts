@@ -289,10 +289,15 @@ export function spawnHost(p: HostLaunch): { child: ChildProcess; exited: Promise
     const watch = { account: p.account!, accountLabel: p.env.SIDEBY_LABEL || p.account!.ref, pid: host.pid }
     // Loaded only here, so a Launch without the title pays nothing for it.
     import('./live-sessions-title.ts')
-      .then((m) => {
+      .then(async (m) => {
+        // ADR-0105: Orca is asked only when the Host runs in one of its terminals.
+        const orca = p.env.ORCA_TERMINAL_HANDLE
+          ? (await import('../panel/orca.ts')).systemOrca(p.env)
+          : undefined
         if (ended) return
         stopTitle = m.watchSessionTitle({
           ...watch,
+          ...(orca ? { orca } : {}),
           write: (t) => process.stdout.write(`\x1b]0;${t}\x07`),
         })
       })

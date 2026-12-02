@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { OrcaDeps } from '../panel/orca.ts'
-import { orcaTerminals } from './orca-terminals.ts'
+import { orcaTerminals, orcaWorktreeName } from './orca-terminals.ts'
 
 const LIVE = 'term_0a1b2c3d-1111-4111-8111-111111111111'
 const GONE = 'term_0a1b2c3d-2222-4222-8222-222222222222'
@@ -39,5 +39,45 @@ describe('Orca terminals for sessions --json (ADR-0101)', () => {
     const none = fakeOrca([LIVE], {})
     assert.equal((await orcaTerminals(none.deps, sessions)).size, 0)
     assert.equal(none.calls.length, 0)
+  })
+})
+
+describe('Orca worktree name for the tab title (ADR-0105)', () => {
+  const answer = (worktree: Record<string, unknown>, ok = true) => ({
+    exitCode: 0,
+    stdout: JSON.stringify({ ok, result: { worktree } }),
+  })
+  const task = {
+    isMainWorktree: false,
+    displayName: 'lane-x-fake-task',
+    cliProvenance: { kind: 'created-by-cli' },
+  }
+  const ask = async (
+    reply: () => Promise<{ exitCode: number; stdout: string }>,
+    env: Record<string, string> = { ORCA_TERMINAL_HANDLE: LIVE },
+  ) => {
+    const calls: string[][] = []
+    const run: OrcaDeps['run'] = (args) => {
+      calls.push(args)
+      return reply()
+    }
+    return { name: await orcaWorktreeName({ run }, env), calls }
+  }
+
+  it('names only a worktree Orca CLI created that is not the main one', async () => {
+    const got = await ask(async () => answer(task))
+    assert.equal(got.name, 'lane-x-fake-task')
+    assert.deepEqual(got.calls, [['worktree', 'show', '--worktree', 'current', '--json']])
+    for (const reply of [
+      async () => answer({ ...task, isMainWorktree: true }),
+      async () => answer({ ...task, cliProvenance: null }),
+      async () => answer({ ...task, displayName: ' ' }),
+      async () => answer(task, false),
+      async () => ({ ...answer(task), exitCode: 1 }),
+      async () => ({ exitCode: 0, stdout: 'not json' }),
+      async () => Promise.reject(new Error('Orca is not installed')),
+    ])
+      assert.equal((await ask(reply)).name, undefined)
+    assert.deepEqual(await ask(async () => answer(task), {}), { name: undefined, calls: [] })
   })
 })

@@ -2,9 +2,11 @@
 // the Account's Live Session for this Host process shows up. Runs only in the `sideby` process that started the
 // Host, never in `statusline-tap` or `handoff-hook`.
 import { liveSessionReader } from '../families/live-sessions.ts'
+import type { OrcaDeps } from '../panel/orca.ts'
 import type { Account } from '../types.ts'
 import { sessionLabel } from './live-sessions.ts'
 import { type LiveSessionDeps, type ProcessInfo, processView, systemDeps } from './live-sessions-procs.ts'
+import { orcaWorktreeName } from './orca-terminals.ts'
 import { resolvePaths } from './paths.ts'
 
 export const TITLE_EVERY_MS = 10_000
@@ -12,6 +14,8 @@ export const TITLE_EVERY_MS = 10_000
 export const TITLE_FIRST_MS = 3_000
 /** One check gives up after this long, so a slow `ps` or `lsof` never piles up behind the next one. */
 export const TITLE_DEADLINE_MS = 8_000
+/** How long the one question to Orca may take: less than the first look, so the first title is already the final one. */
+export const ORCA_NAME_MS = 2_000
 
 export interface TitleWatchOptions {
   account: Account
@@ -23,6 +27,12 @@ export interface TitleWatchOptions {
   write(title: string): void
   deps?: LiveSessionDeps
   env?: Record<string, string | undefined>
+  /**
+   * Orca, only when the Host runs in an Orca terminal (ADR-0105): asked once, when the watch starts, for the name of
+   * the worktree an orchestrator created for this task.
+   */
+  orca?: Pick<OrcaDeps, 'run'>
+  orcaMs?: number
   everyMs?: number
   firstMs?: number
   deadlineMs?: number
@@ -39,9 +49,12 @@ function under(pid: number, root: number, procs: readonly ProcessInfo[]): boolea
   return false
 }
 
-/** The title for the Live Session of the Host process `pid`, or undefined while it has none. */
+/**
+ * The title for the Live Session of the Host process `pid`, or undefined while it has none. `worktreeName` (ADR-0105)
+ * takes the place of the Host's own title, except a name the user gave the session.
+ */
 export async function sessionTitleOf(
-  o: Pick<TitleWatchOptions, 'account' | 'accountLabel' | 'pid' | 'deps' | 'env'>,
+  o: Pick<TitleWatchOptions, 'account' | 'accountLabel' | 'pid' | 'deps' | 'env'> & { worktreeName?: string },
   signal?: AbortSignal,
 ): Promise<string | undefined> {
   const reader = liveSessionReader(o.account.family)
@@ -56,7 +69,9 @@ export async function sessionTitleOf(
   })
   // A guess is not tied to a process: it may be another tab's session.
   const mine = raw.find((s) => !s.guessed && s.pid !== undefined && under(s.pid, o.pid, list))
-  return mine ? clean(`[${sessionLabel(o.accountLabel, mine.title ?? '', mine.sessionId)}]`) : undefined
+  if (!mine) return undefined
+  const title = (!mine.titleFromUser && o.worktreeName) || mine.title || ''
+  return clean(`[${sessionLabel(o.accountLabel, title, mine.sessionId)}]`)
 }
 
 /**
@@ -68,6 +83,12 @@ export function watchSessionTitle(o: TitleWatchOptions): () => void {
   let busy = false
   let stopped = false
   let current: AbortController | undefined
+  const worktreeName: Promise<string | undefined> = o.orca
+    ? Promise.race([
+        orcaWorktreeName(o.orca, o.env ?? process.env),
+        new Promise<undefined>((r) => setTimeout(() => r(undefined), o.orcaMs ?? ORCA_NAME_MS).unref()),
+      ])
+    : Promise.resolve(undefined)
   const check = async () => {
     if (busy || stopped) return
     busy = true
@@ -80,7 +101,11 @@ export function watchSessionTitle(o: TitleWatchOptions): () => void {
         ctl.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true }),
       )
       aborted.catch(() => {})
-      const title = await Promise.race([sessionTitleOf(o, ctl.signal), aborted])
+      const name = await worktreeName
+      const title = await Promise.race([
+        sessionTitleOf({ ...o, ...(name ? { worktreeName: name } : {}) }, ctl.signal),
+        aborted,
+      ])
       if (!stopped && !ctl.signal.aborted && title && title !== last) {
         last = title
         o.write(title)
