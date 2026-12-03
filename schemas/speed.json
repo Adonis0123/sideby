@@ -90,10 +90,23 @@
                       "const": "blocked"
                     }
                   ],
-                  "description": "on: sideby's status line is there; off: not there (setup adds it); taken: the account has its own status line, so it is skipped; blocked: sideby cannot change the file safely (see message)."
+                  "description": "on: the speed shows there; off: not yet (setup adds it); taken: the account's own status line is built in, turned off or an inline table, which sideby cannot add the speed to, so it is skipped; blocked: sideby cannot change the file safely (see message)."
                 },
                 "message": {
                   "type": "string"
+                },
+                "kind": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "const": "add"
+                    },
+                    {
+                      "type": "string",
+                      "const": "wrap"
+                    }
+                  ],
+                  "description": "add: sideby's own status line block; wrap: the account's own status line command keeps running inside sideby's, which adds the speed under its output (ADR-0110)."
                 },
                 "diff": {
                   "type": "string"

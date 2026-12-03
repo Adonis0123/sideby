@@ -1,7 +1,7 @@
 // WHY: ADR-0109. The speed is pure arithmetic over Grok's status line input and its log's phase lines; these pin the
 // timing rules (writing phases only, fail closed) and that the entry stays a leaf Grok can run several times a second.
 import assert from 'node:assert/strict'
-import { readFile, stat } from 'node:fs/promises'
+import { chmod, readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, relative, resolve } from 'node:path'
 import { Readable, Writable } from 'node:stream'
 import { describe, it } from 'node:test'
@@ -136,6 +136,55 @@ describe('sideby speed-line grok', () => {
       )
       assert.equal((await stat(file)).mode & 0o777, 0o600)
       assert.equal(await run({ session_id: '../escape', context_window: {} }), '\x1b[2m– tokens/s\x1b[0m\n')
+    })
+  })
+
+  it("runs the account's own status line command: its output byte for byte, then the speed, within the limit", async () => {
+    await withFakeHome(async (h) => {
+      // WHY: ADR-0110. What Grok would have shown stays as it was, also when the command fails or is too slow.
+      const theirs = Buffer.from('mine \x1b[32m✓\x1b[0m\nsecond line\n')
+      await writeFile(h.path('out.txt'), theirs)
+      const env = { ...h.env, GROK_HOME: h.path('.grok'), LANG: 'en_US.UTF-8' }
+      const run = async (command: string, input = '{"session_id":"s1"}\n', limit = 2000, code = 0) => {
+        const chunks: Buffer[] = []
+        const sink = new Writable({
+          write(c, _e, done) {
+            chunks.push(Buffer.from(c))
+            done()
+          },
+        })
+        const b64 = Buffer.from(JSON.stringify({ line: 'command = "x"', command })).toString('base64')
+        const argv = ['grok', '--orig-b64', b64]
+        assert.equal(await runSpeedLine(argv, env, Readable.from([input]), sink, Date.now, limit), code)
+        return Buffer.concat(chunks)
+      }
+      const speed = '\x1b[2m– tokens/s\x1b[0m\n'
+      assert.deepEqual(await run(`cat '${h.path('out.txt')}'`), Buffer.concat([theirs, Buffer.from(speed)]))
+      assert.equal(
+        String(await run('cat', '{"session_id":"s1","x":1}\n')),
+        `{"session_id":"s1","x":1}\n${speed}`,
+      )
+      assert.equal(
+        String(await run("printf '1\\n2\\n3\\n4\\n5\\n'")),
+        '1\n2\n3\n4\n5 \x1b[2m· – tokens/s\x1b[0m\n',
+      )
+      assert.equal(String(await run("printf 'mine\\n'; exit 3")), `mine\n${speed}`)
+      assert.equal(String(await run('exit 4')), `[status line: exit 4]\n${speed}`)
+      // WHY: Grok keeps the last row when a timer run fails, so such a failure must reach Grok as one.
+      assert.equal(
+        String(await run('exit 4', '{"session_id":"s1","trigger":"refresh_interval"}\n', 2000, 1)),
+        '',
+      )
+      // WHY: a command that names an executable file runs it directly, as Grok does, even with a space in its path.
+      await writeFile(h.path('my row.sh'), "#!/bin/sh\nprintf 'row\\n'\n")
+      await chmod(h.path('my row.sh'), 0o755)
+      assert.equal(String(await run(h.path('my row.sh'))), `row\n${speed}`)
+      const t = Date.now()
+      assert.equal(
+        String(await run("printf 'early\\n'; exec /bin/sleep 5", undefined, 300)),
+        `early\n${speed}`,
+      )
+      assert.ok(Date.now() - t < 3000, 'a slow command is stopped at the limit')
     })
   })
 

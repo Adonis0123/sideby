@@ -2338,7 +2338,8 @@ const en = {
   'sp.modOn.pi': "Shows in pi's footer, in sessions sideby starts.",
   'sp.modOff': 'Turned off. To turn it on, run {cmd} or ask your AI.',
   'sp.grokOn': 'Shows in the status line under the prompt, in every Grok session.',
-  'sp.grokOff': 'Not set up yet. Set up adds a status line to each Grok account; nothing else changes.',
+  'sp.grokOff':
+    "Not set up yet. Set up adds the speed to each Grok account's status line; an account's own status line command keeps working, and nothing else changes.",
   'sp.grokPartly': 'Set up in some Grok accounts. Set up adds it to the others.',
   'sp.grokOnSome':
     'Shows in the status line under the prompt. An account that keeps its own status line shows no speed; see below.',
@@ -2346,9 +2347,14 @@ const en = {
   'sp.no.codex': 'Not yet: sideby cannot add it to Codex yet.',
   'sp.no.agy': 'Not possible: Antigravity CLI does not tell its status line how many tokens were written.',
   'sp.acc.off': '{account}: not set up yet; Set up adds a status line at the end of {file}',
+  'sp.acc.offWrap':
+    '{account}: not set up yet; Set up keeps your own status line in {file} and adds the speed under it',
+  'sp.acc.onWrap': '{account}: shows the speed under your own status line ({file})',
+  'sp.wrapNote':
+    "Your own status line command stays: it runs inside sideby's, which shows its output unchanged and adds the speed on the line under it.",
   'sp.acc.on': '{account}: shows the speed ({file})',
   'sp.acc.taken':
-    '{account}: keeps the status line it already has in {file}, because Grok shows only one, so it shows no speed. To show the speed there instead, delete the [ui.status_line] section from that file and set up again.',
+    '{account}: keeps the status line it has in {file}. sideby can add the speed only to a status line that runs a command written on one line, and this one does not, so it shows no speed. To show the speed there instead, delete the [ui.status_line] section from that file and set up again.',
   'sp.setup': 'Set up…',
   'sp.remove': 'Remove',
   'sp.add': 'Add',
@@ -4609,16 +4615,20 @@ const zh: Record<MessageKey, string> = {
   'sp.modOn.pi': '显示在 pi 底部，sideby 启动的会话里都有。',
   'sp.modOff': '已关闭。要打开，运行 {cmd}，或问你的 AI。',
   'sp.grokOn': '显示在输入框下方的状态栏，每个 Grok 会话都有。',
-  'sp.grokOff': '还没设置。设置会给每个 Grok 账号加一个状态栏，别的都不变。',
+  'sp.grokOff':
+    '还没设置。设置会给每个 Grok 账号的状态栏加上速度；账号自己的状态栏命令照常运行，别的都不变。',
   'sp.grokPartly': '部分 Grok 账号已设置，点「设置」加到其余账号。',
   'sp.grokOnSome': '显示在输入框下方的状态栏。保留自己状态栏的账号不显示速度，见下方。',
   'sp.grokNone': '现在没有能加的 Grok 账号，原因写在下面每个账号后面。',
   'sp.no.codex': '暂不支持：sideby 还没法加到 Codex 里。',
   'sp.no.agy': '做不到：Antigravity CLI 不告诉状态栏输出了多少 token。',
   'sp.acc.off': '{account}：还没设置，「设置」会在 {file} 末尾加一个状态栏',
+  'sp.acc.offWrap': '{account}：还没设置，「设置」会保留 {file} 里你自己的状态栏，在它下面加上速度',
+  'sp.acc.onWrap': '{account}：在你自己的状态栏下面显示速度（{file}）',
+  'sp.wrapNote': '你自己的状态栏命令保留不变：它在 sideby 的命令里运行，输出原样显示，速度加在下一行。',
   'sp.acc.on': '{account}：已显示速度（{file}）',
   'sp.acc.taken':
-    '{account}：保留 {file} 里已有的状态栏（Grok 只显示一个），所以不显示速度。想在这个账号看速度，删掉那个文件里的 [ui.status_line] 一节，再设置一次。',
+    '{account}：保留 {file} 里的状态栏。sideby 只能给运行一行命令的状态栏加速度，这个不是，所以不显示速度。想在这个账号看速度，删掉那个文件里的 [ui.status_line] 一节，再设置一次。',
   'sp.setup': '设置…',
   'sp.remove': '移除',
   'sp.add': '添加',

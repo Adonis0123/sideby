@@ -496,8 +496,9 @@ Show the output speed (\`62 tokens/s\`) inside your AI sessions. Without a subco
 of, whether its sessions show it. Claude Code and pi show it in sessions sideby starts (config claudeMod, piMod; on by
 default). Grok Build shows it in its status line once \`sideby speed setup grok\` adds that to each Grok account's
 config.toml: the speed of each finished turn, output tokens over the time the model spent writing them (thinking
-included; waiting for the first token, hooks and tools left out). An account that already has its own status line is
-skipped, since Grok shows only one. Setup changes nothing else in the files; \`teardown\` takes those lines back out.
+included; waiting for the first token, hooks and tools left out). An account whose own status line runs a command keeps
+it: that command runs inside sideby's, its output unchanged, with the speed on the line under it; a built-in or
+turned-off one is skipped. Setup changes nothing else in the files; \`teardown\` takes those lines back out.
 Both show the change first and make it with --yes; Grok shows the change after it restarts. Name accounts to change
 only those (an undo passes back the accountsChanged of the step it undoes). Codex and Antigravity CLI cannot show it
 yet.

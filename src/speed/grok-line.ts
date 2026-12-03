@@ -1,7 +1,10 @@
 // WHY: ADR-0109, spec §3.52. Entry for `sideby speed-line grok`, the status line command `sideby speed setup grok`
 // writes into each Grok Account's config.toml. Grok runs it on every status line refresh, about three times a second
 // while a turn runs (Grok Build 2.0.9), so it imports only Node built-ins and leaf modules, never the Runtime or a
-// Family index. It prints one line and always exits 0: a silent non-zero exit paints `[status line: exit N]`.
+// Family index. It prints one line and exits 0: a silent non-zero exit paints `[status line: exit N]`. With
+// `--orig-b64` (ADR-0110) it runs the Account's own status line command first and prints its output before the speed.
+import { spawn } from 'node:child_process'
+import { accessSync, constants, statSync } from 'node:fs'
 import { open, readdir, rm, stat } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { ownedFolder, readSmallFile, writeFileAtomic } from '../core/fs-safe.ts'
@@ -312,17 +315,153 @@ const PENDING_MS = 10_000
 const SEEN_EVERY_MS = 1000
 const SEEN_SLACK_MS = 1500
 
+// WHY: ADR-0110. Grok stops a status line run after 10 s; the user's own command gets 8 s, so Node's start and the
+// speed read fit in the rest and the row never reads `[status line: timed out]` because of sideby.
+const ORIG_TIMEOUT_MS = 8000
+// WHY: Grok truncates a status line's stdout past 64 KiB and stops the script; so does the wrapper.
+const ORIG_MAX = 64 * 1024
+const MAX_ROWS = 5
+
+/** ADR-0110: the user's own status line command carried in `--orig-b64`, or null when it cannot be read. */
+export function origCommand(b64: string | undefined): string | null {
+  try {
+    const j = JSON.parse(Buffer.from(b64 ?? '', 'base64').toString('utf8')) as { command?: unknown }
+    return typeof j.command === 'string' && j.command.trim() ? j.command : null
+  } catch {
+    return null
+  }
+}
+
+export interface OriginalRun {
+  out: Buffer
+  code: number | null
+  signal: string | null
+  timedOut: boolean
+  failed?: string
+}
+
+/**
+ * ADR-0110: runs the user's own status line command as Grok runs one: a shell command line under `sh -c`, the same
+ * stdin, environment and working directory, its stderr passed through (Grok never paints it). Whatever it leaves
+ * running is killed when it exits, as Grok does; after `timeoutMs` it is stopped and what it printed so far is kept.
+ */
+export function runOriginal(
+  command: string,
+  input: string,
+  env: Env,
+  timeoutMs: number,
+): Promise<OriginalRun> {
+  // WHY: Grok runs a command that names an executable file directly, spaces and all, and anything else under `sh -c`;
+  // `"$0"` runs the file without splitting it, and the shell still runs a script whose `#!` line is missing.
+  const exe = executable(command, env)
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = []
+    let size = 0
+    let timedOut = false
+    let settled = false
+    const finish = (r: Omit<OriginalRun, 'out' | 'timedOut'>) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      clearTimeout(hard)
+      resolve({ out: Buffer.concat(chunks), timedOut, ...r })
+    }
+    let child: ReturnType<typeof spawn>
+    try {
+      const args = exe ? ['-c', '"$0"', exe] : ['-c', command]
+      child = spawn('/bin/sh', args, { env, stdio: ['pipe', 'pipe', 'inherit'], detached: true })
+    } catch (err) {
+      resolve({ out: Buffer.alloc(0), code: null, signal: null, timedOut, failed: (err as Error).message })
+      return
+    }
+    const kill = () => {
+      try {
+        if (child.pid) process.kill(-child.pid, 'SIGKILL')
+      } catch {
+        // already gone
+      }
+    }
+    const timer = setTimeout(() => {
+      timedOut = true
+      kill()
+    }, timeoutMs)
+    // WHY: a job that left the process group can hold stdout open after the kill; the row cannot wait for it.
+    const hard = setTimeout(() => {
+      child.stdout?.destroy()
+      finish({ code: null, signal: null })
+    }, timeoutMs + 500)
+    child.stdout?.on('data', (b: Buffer) => {
+      if (size < ORIG_MAX) chunks.push(b.subarray(0, ORIG_MAX - size))
+      size += b.length
+      if (size >= ORIG_MAX) kill()
+    })
+    child.on('exit', kill)
+    child.on('error', (err) => finish({ code: null, signal: null, failed: err.message }))
+    child.on('close', (code, signal) => finish({ code, signal }))
+    child.stdin?.on('error', () => {})
+    child.stdin?.end(input)
+  })
+}
+
+/** The file a command names, `~/` expanded as Grok does, when it is an executable file; null otherwise. */
+function executable(command: string, env: Env): string | null {
+  const path = command.startsWith('~/') && env.HOME ? join(env.HOME, command.slice(2)) : command
+  if (!path.includes('/')) return null
+  try {
+    accessSync(path, constants.X_OK)
+    return statSync(path).isFile() ? path : null
+  } catch {
+    return null
+  }
+}
+
+const dim = (text: string) => `\x1b[2m${text}\x1b[0m`
+
+/**
+ * ADR-0110: the row for a wrapped status line: the user's output byte for byte, then the speed on a line of its own.
+ * Grok shows at most five lines, so past four the speed goes at the end of the last one instead. With no output,
+ * Grok's own words for what happened stand in for it, as the row would have shown them without sideby.
+ */
+export function withOriginal(r: OriginalRun, speed: string): Buffer {
+  if (!r.out.length) {
+    const note = r.failed
+      ? `[status line: could not start the script: ${r.failed}]`
+      : r.timedOut
+        ? '[status line: timed out]'
+        : r.signal
+          ? '[status line: killed by signal]'
+          : r.code
+            ? `[status line: exit ${r.code}]`
+            : ''
+    return Buffer.from(`${note ? `${note}\n` : ''}${dim(speed)}\n`)
+  }
+  const body = r.out.at(-1) === 0x0a ? r.out.subarray(0, -1) : r.out
+  if (body.toString('utf8').split('\n').length < MAX_ROWS)
+    return Buffer.concat([body, Buffer.from(`\n${dim(speed)}\n`)])
+  return Buffer.concat([body, Buffer.from(` ${dim(`· ${speed}`)}\n`)])
+}
+
 export async function runSpeedLine(
   argv: readonly string[],
   env: Env,
   stdin: AsyncIterable<Uint8Array | string> & { isTTY?: boolean },
   stdout: NodeJS.WritableStream,
   now: () => number = Date.now,
+  origTimeoutMs = ORIG_TIMEOUT_MS,
 ): Promise<number> {
   let shown: number | undefined
+  let text = ''
   try {
-    if (argv[0] === 'grok' && !stdin.isTTY) {
-      const input = parseInput(await readStdin(stdin))
+    if (!stdin.isTTY) text = await readStdin(stdin)
+  } catch {
+    // WHY: without input the speed stays as it was; a wrapped command still runs.
+  }
+  const wraps = argv[0] === 'grok' && argv[1] === '--orig-b64'
+  const command = wraps ? origCommand(argv[2]) : null
+  const ran = command === null ? null : runOriginal(command, text, env, origTimeoutMs)
+  try {
+    if (argv[0] === 'grok' && text) {
+      const input = parseInput(text)
       if (input) {
         const dir = await ownedFolder(resolvePaths(env).stateDir, ['speed', 'grok'], { create: true })
         const file = join(dir!, `${input.sessionId}.json`)
@@ -372,6 +511,19 @@ export async function runSpeedLine(
   } catch {
     // WHY: the row must never show an error for this; the last known value (or the placeholder) is printed below.
   }
-  stdout.write(`\x1b[2m${speedText(shown, env)}\x1b[0m\n`)
+  const speed = speedText(shown, env)
+  if (ran) {
+    const r = await ran
+    // WHY: Grok keeps the last row when a `refresh_interval` run fails; a failure of the user's command on such a run
+    // is passed on as one, printing nothing, instead of painting the failure over their row.
+    if (
+      !r.out.length &&
+      (r.code || r.signal || r.timedOut || r.failed) &&
+      /"trigger"\s*:\s*"refresh_interval"/.test(text)
+    )
+      return 1
+    stdout.write(withOriginal(r, speed))
+  } else if (wraps) stdout.write(`[status line: sideby could not read the command it runs]\n${dim(speed)}\n`)
+  else stdout.write(`${dim(speed)}\n`)
   return 0
 }

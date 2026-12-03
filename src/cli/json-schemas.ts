@@ -1014,10 +1014,16 @@ const SpeedAccount = Type.Object({
     [Type.Literal('on'), Type.Literal('off'), Type.Literal('taken'), Type.Literal('blocked')],
     {
       description:
-        "on: sideby's status line is there; off: not there (setup adds it); taken: the account has its own status line, so it is skipped; blocked: sideby cannot change the file safely (see message).",
+        "on: the speed shows there; off: not yet (setup adds it); taken: the account's own status line is built in, turned off or an inline table, which sideby cannot add the speed to, so it is skipped; blocked: sideby cannot change the file safely (see message).",
     },
   ),
   message: Type.String(),
+  kind: Type.Optional(
+    Type.Union([Type.Literal('add'), Type.Literal('wrap')], {
+      description:
+        "add: sideby's own status line block; wrap: the account's own status line command keeps running inside sideby's, which adds the speed under its output (ADR-0110).",
+    }),
+  ),
   diff: Type.Optional(Type.String()),
 })
 

@@ -52,7 +52,7 @@ Claude Code 2.1.287 及以上不用配这些：sideby 启动它时带上自己�
 
 sideby 在终端里启动 pi 给你用时（输出没有重定向，不是 `-p`、`--mode json|rpc`，也不是 `pi list` 这类子命令；终端重启后能恢复程序、会设 `OSC7577_TOKEN` 的终端除外），用 `-e` 带上自己的 extension（不往账号里写东西）：pi 底部状态区显示本次提问的回复输出速度（`62 token/秒`：输出 token，含思考，除以回复流出来用的时间）。第一次有够长的回复后才出现。不想要时在[配置](configuration.zh-CN.md)里设 `"piMod": false`。
 
-Grok Build 只能在状态栏里显示速度，它启动时从每个账号自己的 `config.toml` 读状态栏。`sideby speed setup grok` 先显示要在每个 Grok 账号 `config.toml` 末尾加的状态栏（一行注释和一个 `[ui.status_line]` 表；退出码 10），加 `--yes` 才写入；Grok 重启后，每个会话在输入框下方显示每轮结束时的速度（`62 token/秒`：输出 token，含思考，除以模型写这些 token 的时间，不含等第一个 token、hooks 和工具）。已有自己状态栏的账号保留它、不显示速度，因为 Grok 只显示一个；想在那里显示速度，删掉那个文件里的 `[ui.status_line]` 一节，再设置一次。文件里别的都不变，`sideby speed teardown grok --yes` 会把这几行拿掉。在 `grok` 后面写账号名，就只改这几个账号。`sideby speed` 列出你的各个 AI 是否显示速度；面板「设置」里的「输出速度」也一样。Codex 和 Antigravity CLI 暂时显示不了。
+Grok Build 只能在状态栏里显示速度，它启动时从每个账号自己的 `config.toml` 读状态栏。`sideby speed setup grok` 先显示要在每个 Grok 账号 `config.toml` 末尾加的状态栏（一行注释和一个 `[ui.status_line]` 表；退出码 10），加 `--yes` 才写入；Grok 重启后，每个会话在输入框下方显示每轮结束时的速度（`62 token/秒`：输出 token，含思考，除以模型写这些 token 的时间，不含等第一个 token、hooks 和工具）。已有自己状态栏命令的账号保留它：setup 让这个命令在 sideby 的命令里运行，输出原样显示，速度加在下一行（预览显示被换掉的那一行 `command`，你的命令存在新的那一行里）。Grok 自带的状态栏和关着的状态栏加不了速度，原样不动；想在那里显示速度，删掉那个文件里的 `[ui.status_line]` 一节，再设置一次。文件里别的都不变，`sideby speed teardown grok --yes` 会把这几行拿掉，把你自己的那一行 `command` 原样放回。在 `grok` 后面写账号名，就只改这几个账号。`sideby speed` 列出你的各个 AI 是否显示速度；面板「设置」里的「输出速度」也一样。Codex 和 Antigravity CLI 暂时显示不了。
 
 ## API 账号
 

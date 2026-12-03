@@ -812,18 +812,13 @@ export function hasCodexSharedKeychainMcpRisk(tomlText: string): boolean {
 const startsWithPath = (a: readonly string[], b: readonly string[]) =>
   a.length >= b.length && b.every((part, i) => a[i] === part)
 
-/**
- * ADR-0109: whether a TOML file already uses the table at `path` before sideby appends `[path]` to its end: `defined`
- * when a table, subtable, key or inline value sits at or under it; `unsafe` with the reason when appending could break
- * the file (a parent set inline or as an array of tables, a line this scanner cannot read, a value that never closes).
- * A scanner, not a parser: whatever it cannot classify is `unsafe`.
- */
-export function tomlTableUse(
-  text: string,
-  path: readonly string[],
-): { use: 'absent' | 'defined' } | { use: 'unsafe'; reason: string } {
-  const lines = text.split(/\r?\n/)
-  const unsafe = (reason: string) => ({ use: 'unsafe' as const, reason })
+type TomlEvent =
+  | { kind: 'header'; parts: string[]; isArray: boolean }
+  | { kind: 'key'; full: string[]; line: number; end: number; value: string }
+  | { kind: 'unsafe'; reason: string }
+
+/** ADR-0109: headers and keys of a TOML file in order, ending at the first line this scanner cannot classify. */
+function* scanToml(lines: readonly string[]): Generator<TomlEvent> {
   let header: string[] = []
   let i = 0
   while (i < lines.length) {
@@ -836,30 +831,105 @@ export function tomlTableUse(
     const arrayHead = ARRAY_HEADER_RE.exec(ln)
     const head = arrayHead ?? TABLE_HEADER_RE.exec(ln)
     if (head) {
-      const isArray = arrayHead !== null
       const parts = strictKeyParts(head[1]!)
-      if (!parts) return unsafe(`line ${i + 1} is a table header sideby cannot read`)
-      if (startsWithPath(parts, path)) return { use: 'defined' }
-      if (isArray && startsWithPath(path, parts)) return unsafe(`${parts.join('.')} is an array of tables`)
+      if (!parts)
+        return yield { kind: 'unsafe', reason: `line ${i + 1} is a table header sideby cannot read` }
+      yield { kind: 'header', parts, isArray: arrayHead !== null }
       header = parts
       i++
       continue
     }
     const m = KEY_LINE_RE.exec(ln)
-    if (!m) return unsafe(`line ${i + 1} is not a key or a table header sideby can read`)
-    const span = keySpan(lines, i, lines.length)
-    if (!span.closed) return unsafe(`the value on line ${i + 1} never ends`)
+    if (!m)
+      return yield { kind: 'unsafe', reason: `line ${i + 1} is not a key or a table header sideby can read` }
+    const span = keySpan(lines as string[], i, lines.length)
+    if (!span.closed) return yield { kind: 'unsafe', reason: `the value on line ${i + 1} never ends` }
     const key = strictKeyParts(m[2]!)
-    if (!key) return unsafe(`line ${i + 1} has a key sideby cannot read`)
-    const full = [...header, ...key]
-    if (startsWithPath(full, path)) return { use: 'defined' }
-    if (startsWithPath(path, full)) {
-      const value = lines.slice(i, span.end).join('\n')
-      return new RegExp(`\\b${path[full.length]}\\b`).test(value)
-        ? { use: 'defined' }
-        : unsafe(`${full.join('.')} is set inline, so a [${path.join('.')}] table cannot be added`)
-    }
+    if (!key) return yield { kind: 'unsafe', reason: `line ${i + 1} has a key sideby cannot read` }
+    yield { kind: 'key', full: [...header, ...key], line: i, end: span.end, value: m[3]! }
     i = span.end
   }
+}
+
+/**
+ * ADR-0109: whether a TOML file already uses the table at `path` before sideby appends `[path]` to its end: `defined`
+ * when a table, subtable, key or inline value sits at or under it; `unsafe` with the reason when appending could break
+ * the file (a parent set inline or as an array of tables, a line this scanner cannot read, a value that never closes).
+ * A scanner, not a parser: whatever it cannot classify is `unsafe`.
+ */
+export function tomlTableUse(
+  text: string,
+  path: readonly string[],
+): { use: 'absent' | 'defined' } | { use: 'unsafe'; reason: string } {
+  const lines = text.split(/\r?\n/)
+  for (const e of scanToml(lines)) {
+    if (e.kind === 'unsafe') return { use: 'unsafe', reason: e.reason }
+    if (e.kind === 'header') {
+      if (startsWithPath(e.parts, path)) return { use: 'defined' }
+      if (e.isArray && startsWithPath(path, e.parts))
+        return { use: 'unsafe', reason: `${e.parts.join('.')} is an array of tables` }
+      continue
+    }
+    if (startsWithPath(e.full, path)) return { use: 'defined' }
+    if (startsWithPath(path, e.full)) {
+      const value = lines.slice(e.line, e.end).join('\n')
+      return new RegExp(`\\b${path[e.full.length]}\\b`).test(value)
+        ? { use: 'defined' }
+        : {
+            use: 'unsafe',
+            reason: `${e.full.join('.')} is set inline, so a [${path.join('.')}] table cannot be added`,
+          }
+    }
+  }
   return { use: 'absent' }
+}
+
+/**
+ * ADR-0110: where the key at `path` is written: `line` with its 0-based line index (its value on that line, as
+ * written), `inline` when a parent of it is a value (an inline table), `none`, or `unsafe` as in `tomlTableUse`.
+ */
+export function tomlKeyAt(
+  text: string,
+  path: readonly string[],
+):
+  | { at: 'line'; line: number; end: number; value: string }
+  | { at: 'inline' | 'none' }
+  | { at: 'unsafe'; reason: string } {
+  for (const e of scanToml(text.split(/\r?\n/))) {
+    if (e.kind === 'unsafe') return { at: 'unsafe', reason: e.reason }
+    if (e.kind !== 'key') continue
+    if (e.full.length === path.length && startsWithPath(e.full, path))
+      return { at: 'line', line: e.line, end: e.end, value: e.value }
+    if (e.full.length < path.length && startsWithPath(path, e.full)) return { at: 'inline' }
+  }
+  return { at: 'none' }
+}
+
+/** ADR-0110: a key line's indent and key as written, or null when the line is not `key = value`. */
+export function tomlKeyLine(line: string): { indent: string; key: string } | null {
+  const m = KEY_LINE_RE.exec(line)
+  return m ? { indent: m[1]!, key: m[2]! } : null
+}
+
+/**
+ * ADR-0110: the text of a one-line basic or literal string value (what follows `=`), with only blanks or a comment
+ * after it; null for anything else, a multi-line string included.
+ */
+export function tomlLineString(value: string): string | null {
+  const v = value.trimStart()
+  let body: string | null = null
+  let rest = ''
+  if (v.startsWith('"') && !v.startsWith('"""')) {
+    let i = 1
+    while (i < v.length && v[i] !== '"') i += v[i] === '\\' ? 2 : 1
+    if (i >= v.length) return null
+    body = decodeBasic(v.slice(1, i))
+    rest = v.slice(i + 1)
+  } else if (v.startsWith("'") && !v.startsWith("'''")) {
+    const end = v.indexOf("'", 1)
+    if (end < 0) return null
+    body = v.slice(1, end)
+    rest = v.slice(end + 1)
+  }
+  return body !== null && /^\s*(?:#.*)?$/.test(rest) ? body : null
 }

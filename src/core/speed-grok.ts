@@ -1,6 +1,7 @@
-// WHY: ADR-0109, spec §3.52. Grok Build reads `[ui.status_line]` only from each Account's own config.toml, so the
-// output speed reaches Grok through one block sideby appends to that file after the user confirms it. No other byte
-// of the file changes, and teardown takes back exactly that block while it is still there as written.
+// WHY: ADR-0109, ADR-0110, spec §3.52. Grok Build reads `[ui.status_line]` only from each Account's own config.toml,
+// so the output speed reaches Grok through that file after the user confirms it: one block appended where there is
+// no status line, or the user's own `command` line run inside sideby's where there is one. No other byte changes, and
+// teardown takes back exactly what setup wrote while it is still there as written.
 import { readFile, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Env } from '../types.ts'
@@ -8,7 +9,7 @@ import { UserError } from './errors.ts'
 import { lstatOrNull, sha256, writeIfUnchanged } from './fs-safe.ts'
 import { sidebyBinProblem } from './launch.ts'
 import { tildify } from './paths.ts'
-import { tomlTableUse } from './toml-merge.ts'
+import { tomlKeyAt, tomlKeyLine, tomlLineString, tomlTableUse } from './toml-merge.ts'
 
 export const SPEED_LINE_COMMAND = 'sideby speed-line grok'
 
@@ -36,7 +37,7 @@ command = "${SPEED_LINE_COMMAND}"
 export const SPEED_BLOCK = speedBlock('plain')
 const KINDS: SpeedBlockKind[] = ['plain', 'newline', 'created']
 
-/** `on`: sideby's block is there; `off`: setup would add it; `taken`: the Account has its own status line. */
+/** `on`: the speed is there; `off`: setup would add it; `taken`: the Account's own status line cannot carry it. */
 export type SpeedAccountStatus = 'on' | 'off' | 'taken' | 'blocked'
 
 export interface SpeedAccountPlan {
@@ -44,7 +45,9 @@ export interface SpeedAccountPlan {
   file: string
   status: SpeedAccountStatus
   message: string
-  /** The lines setup adds or teardown removes, never a line of the user's own. */
+  /** `add`: sideby's own status line block; `wrap`: the user's own status line command, run inside sideby's. */
+  kind?: 'add' | 'wrap'
+  /** The lines setup adds or teardown removes; of the user's own lines, only the status line command it wraps. */
   diff?: string
 }
 
@@ -84,6 +87,106 @@ function findBlock(text: string): { kind: SpeedBlockKind; at: number } | 'twice'
   return kind ? { kind, at: text.indexOf(speedBlock(kind)) } : null
 }
 
+/**
+ * ADR-0110: the comment line setup puts above the `command` line it wraps. The new line carries the user's own line
+ * and command as base64 JSON, so teardown puts the line back byte for byte without any record.
+ */
+export const WRAP_NOTE =
+  '# Added by `sideby speed setup grok`: your status line command runs inside the next line, which adds the output speed under it. Undo with `sideby speed teardown grok`.'
+
+interface WrapOriginal {
+  line: string
+  command: string
+}
+
+/** The two lines setup writes in place of the user's `command` line, joined by the file's own line break. */
+export function wrapLines(orig: WrapOriginal, eol: string): string | null {
+  const k = tomlKeyLine(orig.line)
+  if (!k) return null
+  const b64 = Buffer.from(JSON.stringify(orig)).toString('base64')
+  return `${k.indent}${WRAP_NOTE}${eol}${k.indent}${k.key} = "${SPEED_LINE_COMMAND} --orig-b64 ${b64}"`
+}
+
+function decodeWrap(b64: string | undefined): WrapOriginal | null {
+  try {
+    const j = JSON.parse(Buffer.from(b64 ?? '', 'base64').toString('utf8')) as Record<string, unknown>
+    return typeof j.line === 'string' && typeof j.command === 'string' && !/[\r\n]/.test(j.line)
+      ? { line: j.line, command: j.command }
+      : null
+  } catch {
+    return null
+  }
+}
+
+/** Where the line starting at `start` ends, without its line break, and that break. */
+function lineFrom(text: string, start: number): { end: number; eol: string } {
+  const nl = text.indexOf('\n', start)
+  if (nl < 0) return { end: text.length, eol: '' }
+  const end = nl > start && text[nl - 1] === '\r' ? nl - 1 : nl
+  return { end, eol: text.slice(end, nl + 1) }
+}
+
+/** The wrap setup wrote, once and as written; `changed` (with the user's line when it can be read) otherwise. */
+function findWrap(
+  text: string,
+): { start: number; end: number; orig: WrapOriginal } | { changed: WrapOriginal | null } | 'twice' | null {
+  const n = count(text, WRAP_NOTE)
+  if (n > 1) return 'twice'
+  if (!n) return null
+  const at = text.indexOf(WRAP_NOTE)
+  const start = text.lastIndexOf('\n', at - 1) + 1
+  const note = lineFrom(text, at)
+  if (!note.eol) return { changed: null }
+  const next = note.end + note.eol.length
+  const { end } = lineFrom(text, next)
+  const orig = decodeWrap(/--orig-b64 ([A-Za-z0-9+/=]+)"/.exec(text.slice(next, end))?.[1])
+  if (!orig) return { changed: null }
+  return wrapLines(orig, note.eol) === text.slice(start, end) ? { start, end, orig } : { changed: orig }
+}
+
+const wrapChanged = (file: string, orig: WrapOriginal | null) =>
+  `the status line sideby changed in ${file} was edited since, so sideby leaves it${orig ? `; to undo it by hand, replace sideby's comment line and the line under it with your own: ${orig.line}` : ''}`
+
+/**
+ * ADR-0110: what setup does with an Account whose `config.toml` already defines `ui.status_line`: wrap its one-line
+ * `command`, leave it (`taken`, with why), or nothing to do because the command already is the speed line.
+ */
+function wrapPlan(
+  text: string,
+  file: string,
+): { taken: string } | { blocked: string } | { on: string } | { after: string; diff: string } {
+  const type = tomlKeyAt(text, ['ui', 'status_line', 'type'])
+  const cmd = tomlKeyAt(text, ['ui', 'status_line', 'command'])
+  for (const k of [type, cmd])
+    if (k.at === 'unsafe')
+      return { blocked: `sideby cannot read the status line in ${file} safely: ${k.reason}` }
+  const taken = (why: string) => ({
+    taken: `${file} has its own status line (${why}), which sideby can add the speed to only when it runs a command, so this account keeps it and shows no speed; to show the speed there instead, delete the [ui.status_line] section from it and run \`sideby speed setup grok\` again`,
+  })
+  if (type.at === 'inline' || cmd.at === 'inline') return taken('written as an inline table')
+  const t = type.at === 'line' ? tomlLineString(type.value) : null
+  if (t !== 'command')
+    return taken(t === 'builtin' ? "Grok's built-in one" : t ? `type = "${t}"` : 'no type = "command"')
+  const command = cmd.at === 'line' ? tomlLineString(cmd.value) : null
+  if (cmd.at !== 'line' || command === null) return taken('its command is not a one-line string')
+  if (command.trim().startsWith(SPEED_LINE_COMMAND))
+    return { on: `already runs \`${SPEED_LINE_COMMAND}\` (${file})` }
+  let start = 0
+  for (let i = 0; i < cmd.line; i++) start = text.indexOf('\n', start) + 1
+  const { end, eol } = lineFrom(text, start)
+  const orig = { line: text.slice(start, end), command }
+  const wrapped = wrapLines(orig, eol || '\n')
+  const after = wrapped === null ? null : `${text.slice(0, start)}${wrapped}${text.slice(end)}`
+  const check = after === null ? null : findWrap(after)
+  // WHY: the scan must find the wrap it is about to write, or the file is not what the scan thinks it is.
+  if (!after || !check || check === 'twice' || 'changed' in check || check.orig.line !== orig.line)
+    return { blocked: `sideby cannot change the status line in ${file} safely` }
+  return {
+    after,
+    diff: `--- ${file}\n+++ ${file}\n@@ [ui.status_line]: your command keeps running, inside sideby's @@\n-${orig.line}\n${lines(`${wrapped}\n`.replace(/\r/g, ''), '+')}\n`,
+  }
+}
+
 async function readConfig(file: string): Promise<{ text: string | null } | { error: string }> {
   const st = await lstatOrNull(file)
   if (!st) return { text: null }
@@ -118,17 +221,40 @@ async function planAccount(a: SpeedGrokAccount, home: string): Promise<AccountWo
     )
   const found = text === null ? null : findBlock(text)
   if (found === 'twice') return blocked(`${file} has sideby's status line block twice; delete one`)
-  if (found) return { path, plan: { ...base, status: 'on', message: `shows the speed (${file})` } }
-  const use = tomlTableUse(text ?? '', ['ui', 'status_line'])
-  if (use.use === 'defined')
+  if (found)
+    return { path, plan: { ...base, status: 'on', kind: 'add', message: `shows the speed (${file})` } }
+  const wrap = text === null ? null : findWrap(text)
+  if (wrap === 'twice') return blocked(`${file} has sideby's status line comment twice; delete one`)
+  if (wrap && 'changed' in wrap) return blocked(wrapChanged(file, wrap.changed))
+  if (wrap)
     return {
       path,
       plan: {
         ...base,
-        status: 'taken',
-        message: `${file} already has its own status line, and Grok shows only one, so this account keeps it and shows no speed; to show the speed there instead, delete the [ui.status_line] section from it and run \`sideby speed setup grok\` again`,
+        status: 'on',
+        kind: 'wrap',
+        message: `shows the speed under your own status line (${file})`,
       },
     }
+  const use = tomlTableUse(text ?? '', ['ui', 'status_line'])
+  if (use.use === 'defined') {
+    const w = wrapPlan(text ?? '', file)
+    if ('taken' in w) return { path, plan: { ...base, status: 'taken', message: w.taken } }
+    if ('blocked' in w) return blocked(w.blocked)
+    if ('on' in w) return { path, plan: { ...base, status: 'on', kind: 'add', message: w.on } }
+    return {
+      path,
+      before: text,
+      after: w.after,
+      plan: {
+        ...base,
+        status: 'off',
+        kind: 'wrap',
+        message: `keeps your own status line command in ${file} and adds the speed under its output`,
+        diff: w.diff,
+      },
+    }
+  }
   if (use.use === 'unsafe') return blocked(`sideby cannot add a status line to ${file} safely: ${use.reason}`)
   const kind: SpeedBlockKind = text === null ? 'created' : text && !text.endsWith('\n') ? 'newline' : 'plain'
   const sep = kind === 'newline' ? '\n\n' : text ? '\n' : ''
@@ -146,6 +272,7 @@ async function planAccount(a: SpeedGrokAccount, home: string): Promise<AccountWo
     plan: {
       ...base,
       status: 'off',
+      kind: 'add',
       message:
         text === null
           ? `creates ${file} with only the status line`
@@ -163,6 +290,25 @@ async function teardownAccount(a: SpeedGrokAccount, home: string): Promise<Accou
   const read = await readConfig(path)
   if ('error' in read) return blocked(`${file} ${read.error}`)
   const text = read.text ?? ''
+  const wrap = findWrap(text)
+  if (wrap === 'twice')
+    return blocked(`${file} has sideby's status line comment twice; delete one, then run teardown again`)
+  if (wrap && 'changed' in wrap) return blocked(wrapChanged(file, wrap.changed))
+  if (wrap) {
+    const added = text.slice(wrap.start, wrap.end).replace(/\r/g, '')
+    return {
+      path,
+      before: text,
+      after: `${text.slice(0, wrap.start)}${wrap.orig.line}${text.slice(wrap.end)}`,
+      plan: {
+        ...base,
+        status: 'on',
+        kind: 'wrap',
+        message: `puts your own status line command back in ${file}`,
+        diff: `--- ${file}\n+++ ${file}\n@@ [ui.status_line] @@\n${lines(`${added}\n`, '-')}\n+${wrap.orig.line}\n`,
+      },
+    }
+  }
   const found = findBlock(text)
   if (found === 'twice')
     return blocked(`${file} has sideby's status line block twice; delete one, then run teardown again`)
@@ -197,6 +343,7 @@ async function teardownAccount(a: SpeedGrokAccount, home: string): Promise<Accou
     plan: {
       ...base,
       status: 'on',
+      kind: 'add',
       message: drop
         ? `deletes ${file}, which setup created`
         : `removes the status line sideby added to ${file}`,
@@ -215,7 +362,7 @@ export function speedGrokSetup(opts: {
   accounts: () => Promise<SpeedGrokAccount[]>
 }) {
   const summary =
-    "Adds a status line to each Grok Account's config.toml that shows the output speed of every finished turn. Nothing else in the files changes; teardown takes the lines back out."
+    "Adds the output speed of every finished turn to each Grok Account's status line: a status line of its own in config.toml where there is none, or under the output of the status line command the account already has, which keeps running. Nothing else in the files changes; teardown puts them back."
   // `only`: account refs, so an undo reverses just the Accounts the step it undoes changed.
   const pick = async (only?: readonly string[]) => {
     const all = await opts.accounts()
@@ -247,7 +394,7 @@ export function speedGrokSetup(opts: {
     if (todo.length)
       return result(
         'ready',
-        `adds a status line that shows the output speed to ${many(todo)}; Grok shows it after it restarts; undo with \`sideby speed teardown grok\``,
+        `adds the output speed to the status line of ${many(todo)}; Grok shows it after it restarts; undo with \`sideby speed teardown grok\``,
         todo.map((p) => p.diff).join('\n'),
       )
     if (on.length) return result('enabled', `already set up in ${many(on)}`)
@@ -296,7 +443,13 @@ export function speedGrokSetup(opts: {
         failed.push(w.plan.file)
         continue
       }
-      w.plan = { ...w.plan, status: to, message: `${said} (${w.plan.file})` }
+      const own =
+        w.plan.kind !== 'wrap'
+          ? said
+          : to === 'on'
+            ? 'shows the speed under your own status line'
+            : 'your own status line command is back'
+      w.plan = { ...w.plan, status: to, message: `${own} (${w.plan.file})` }
       changed.push(w.plan.account)
     }
     return { changed, failed }

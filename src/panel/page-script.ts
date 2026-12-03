@@ -8171,8 +8171,9 @@ const MAIN = String.raw`
   }
   function speedAccountLine(a) {
     const file = h('code', null, a.file)
-    if (a.status === 'off') return tx('sp.acc.off', { account: h('b', null, a.account), file })
-    if (a.status === 'on') return tx('sp.acc.on', { account: h('b', null, a.account), file })
+    const wrap = a.kind === 'wrap' ? 'Wrap' : ''
+    if (a.status === 'off') return tx('sp.acc.off' + wrap, { account: h('b', null, a.account), file })
+    if (a.status === 'on') return tx('sp.acc.on' + wrap, { account: h('b', null, a.account), file })
     if (a.status === 'taken') return tx('sp.acc.taken', { account: h('b', null, a.account), file })
     return [h('b', null, a.account), ' · ', a.message]
   }
@@ -8198,6 +8199,7 @@ const MAIN = String.raw`
           canRemove ? h('button', { class: 'link-btn small', type: 'button', 'data-key': 'sp-remove', disabled: spd.busy, onclick: () => speedWrite('/api/speed/teardown', false) }, t('sp.remove')) : null))
       const plan = spd.plan
       const body = plan ? [
+        plan.accounts.some((a) => a.status === 'off' && a.kind === 'wrap') ? h('p', { class: 'small' }, t('sp.wrapNote')) : null,
         diffView(plan.diff.replace(/\n$/, ''), 'diff-wrap'),
         h('div', { class: 'row-actions', 'data-patch': '' },
           h('button', { class: 'btn btn-primary btn-sm', type: 'button', 'data-key': 'sp-confirm', disabled: spd.busy || !spd.open, onclick: () => speedWrite('/api/speed/setup', false) }, spd.busy && spd.open ? spinner() : null, t('sp.add')),

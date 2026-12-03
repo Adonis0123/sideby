@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { diffSnapshots, snapshot, withFakeHome } from '../../testing/index.ts'
 import { checkSchema, sideby } from '../cli/cli-test-helpers.ts'
-import { SPEED_BLOCK, speedBlock } from './speed-grok.ts'
+import { SPEED_BLOCK, speedBlock, wrapLines } from './speed-grok.ts'
 import { tomlTableUse } from './toml-merge.ts'
 
 const PATH = ['ui', 'status_line']
@@ -37,21 +37,24 @@ describe('tomlTableUse (ADR-0109)', () => {
   })
 })
 
-describe('sideby speed setup grok (ADR-0109)', () => {
-  it('previews, appends only its block with --yes, skips a taken account, and teardown restores every byte', async () => {
+describe('sideby speed setup grok (ADR-0109, ADR-0110)', () => {
+  it('previews, appends its block or wraps an own command with --yes, skips a built-in one, and teardown restores every byte', async () => {
     await withFakeHome(async (h) => {
       await h.write('.grok/config.toml', 'model = "grok-code"')
       await h.write('.grok-work/config.toml', '# mine\n[mcp_servers.a]\ncommand = "a"\n', 0o600)
       const own = '[ui]\ntheme = "dark"\n\n[ui.status_line]\ntype = "builtin"\n'
       await h.write('.grok-own/config.toml', own)
+      const mine = "command = '~/bin/my line.sh' # mine"
+      const cmd = (line: string) => `[ui.status_line]\r\ntype = "command"\r\n${line}\r\npadding = 1\r\n`
+      await h.write('.grok-cmd/config.toml', cmd(mine))
       await writeFile(join(h.bin, 'sideby'), '#!/bin/sh\n')
       await chmod(join(h.bin, 'sideby'), 0o755)
-      const dirs = ['.grok', '.grok-work', '.grok-own']
+      const dirs = ['.grok', '.grok-work', '.grok-own', '.grok-cmd']
       const before = await Promise.all(dirs.map((d) => snapshot(h.path(d))))
       const same = async () =>
         assert.deepEqual(
           await Promise.all(dirs.map(async (d, i) => diffSnapshots(before[i]!, await snapshot(h.path(d))))),
-          [[], [], []],
+          [[], [], [], []],
         )
 
       const preview = await sideby(h, ['speed', 'setup', 'grok', '--json'])
@@ -63,11 +66,13 @@ describe('sideby speed setup grok (ADR-0109)', () => {
         plan.accounts.map((a) => [a.account, a.status]),
         [
           ['grok:main', 'off'],
+          ['grok:cmd', 'off'],
           ['grok:own', 'taken'],
           ['grok:work', 'off'],
         ],
       )
-      assert.doesNotMatch(preview.out, /mcp_servers|grok-code/)
+      assert.doesNotMatch(preview.out, /mcp_servers|grok-code|padding/)
+      assert.match(preview.out, /-command = '~\/bin\/my line.sh' # mine/)
       await same()
 
       assert.equal((await sideby(h, ['speed', 'setup', 'grok', '--yes', '--json'])).code, 0)
@@ -80,6 +85,10 @@ describe('sideby speed setup grok (ADR-0109)', () => {
         `# mine\n[mcp_servers.a]\ncommand = "a"\n\n${SPEED_BLOCK}`,
       )
       assert.equal(await readFile(h.path('.grok-own/config.toml'), 'utf8'), own)
+      assert.equal(
+        await readFile(h.path('.grok-cmd/config.toml'), 'utf8'),
+        cmd(wrapLines({ line: mine, command: '~/bin/my line.sh' }, '\r\n')!),
+      )
       const status = checkSchema('speed', (await sideby(h, ['speed', '--json'])).out) as {
         hosts: { family: string; status: string }[]
       }
