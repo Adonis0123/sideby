@@ -48,7 +48,7 @@ sideby 每次启动账号，都给宿主设两个变量：`SIDEBY_ACCOUNT`（ref
 
 开了 `sideby quota setup claude` 时，状态栏命令是 `sideby statusline-tap --orig-b64 …`：改它运行的那个脚本，不要改这条命令。原来没有状态栏、想加一个时，先 `sideby quota teardown claude`，设好 `statusLine`，再 `sideby quota setup claude --yes`。
 
-Claude Code 2.1.287 及以上不用配这些：sideby 启动它时带上自己的 mod（`--plugin-dir`，不往账号里写东西），提示框上方一行淡色字显示 Session Label（`cc002 · knip cleanup · 61230c3d`），收到[消息](commands.zh-CN.md)时弹提示，并多一个 `/sessions`：右侧面板列出所有正在运行的会话，带「复制给 AI」按钮（完整标签和面板按名字调用 `sideby`，所以要把 sideby 装到终端找得到的地方，不能只靠 npx）。不想要时在[配置](configuration.zh-CN.md)里设 `"claudeMod": false`。
+Claude Code 2.1.287 及以上不用配这些：sideby 启动它时带上自己的 mod（`--plugin-dir`，不往账号里写东西），提示框上方一行淡色字显示 Session Label 和本轮输出速度（`cc002 · knip cleanup · 61230c3d · 62 token/秒`），收到[消息](commands.zh-CN.md)时弹提示，并多一个 `/sessions`：右侧面板列出所有正在运行的会话，带「复制给 AI」按钮（完整标签和面板按名字调用 `sideby`，所以要把 sideby 装到终端找得到的地方，不能只靠 npx）。不想要时在[配置](configuration.zh-CN.md)里设 `"claudeMod": false`。
 
 ## API 账号
 

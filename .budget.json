@@ -401,9 +401,9 @@
     }
   },
   "tests": {
-    "total": 2260,
+    "total": 2261,
     "files": {
-      "mods/claude/hooks/register.test.ts": 7,
+      "mods/claude/hooks/register.test.ts": 8,
       "scripts/budget.test.ts": 7,
       "scripts/chrome.test.ts": 4,
       "scripts/demo-mark.test.ts": 3,
@@ -807,6 +807,12 @@
         "reason": "ADR-0108 collapse list: the strictest-mode merge and Codex's own off list at Launch; fails without either",
         "from": 2259,
         "to": 2260
+      },
+      {
+        "date": "2026-12-03",
+        "reason": "mod now sits in the model response stream (turn.step): guards that every piece passes on unchanged and the speed math (pure sums over a fake clock)",
+        "from": 2260,
+        "to": 2261
       }
     ]
   },

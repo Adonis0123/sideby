@@ -78,7 +78,7 @@ With config `accountTitle` on (`references/badge.md`), the title of a tab sideby
 
 When sideby starts a Claude Code account (Claude Code 2.1.287 or later, not `-p`), it loads its own mod with `--plugin-dir`; nothing is written into the account. In that session:
 
-- A dim line above the prompt shows this session's Session Label (`cc002 · knip cleanup · 61230c3d`), so the user can tell tabs apart.
+- A dim line above the prompt shows this session's Session Label (`cc002 · knip cleanup · 61230c3d`), so the user can tell tabs apart, and the current turn's output speed (`62 tokens/s`: output tokens, thinking included, over the time the model's replies took to stream, subagents left out; it appears after the first reply long enough to time).
 - A Message sent with `sideby send` raises a toast ("Message from cc001 · …").
 - `/sessions` opens a "Sessions" pane with every running session, refreshed every 5 seconds, each with "Copy for AI" (the Session Reference) and "Copy id". When the user asks to see all sessions while in Claude Code ("在这里看所有会话", "show my sessions in Claude Code"), tell them to type `/sessions`.
 

@@ -48,7 +48,7 @@ Every time sideby starts an account it sets two variables for the Host: `SIDEBY_
 
 With `sideby quota setup claude` on, the status line command is `sideby statusline-tap --orig-b64 …`: edit the script it runs, not that command. To add a status line where there was none, run `sideby quota teardown claude`, set `statusLine`, then `sideby quota setup claude --yes` again.
 
-Claude Code 2.1.287 or later needs none of this: sideby starts it with its own mod (`--plugin-dir`, nothing is written into the account), which shows the Session Label (`cc002 · knip cleanup · 61230c3d`) in a dim line above the prompt, raises a toast when a [Message](commands.md) arrives, and adds `/sessions`, a pane with every running session and buttons that copy one for another AI (the band's full label and the pane run `sideby` by name, so install sideby where the terminal finds it, not only through npx). Set `"claudeMod": false` in the [config](configuration.md) to start without it.
+Claude Code 2.1.287 or later needs none of this: sideby starts it with its own mod (`--plugin-dir`, nothing is written into the account), which shows the Session Label and the current turn's output speed (`cc002 · knip cleanup · 61230c3d · 62 tokens/s`) in a dim line above the prompt, raises a toast when a [Message](commands.md) arrives, and adds `/sessions`, a pane with every running session and buttons that copy one for another AI (the band's full label and the pane run `sideby` by name, so install sideby where the terminal finds it, not only through npx). Set `"claudeMod": false` in the [config](configuration.md) to start without it.
 
 ## API accounts
 
