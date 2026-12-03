@@ -415,6 +415,12 @@ export const ConfigSchema = Type.Object(
           "Show the Session Label in Antigravity CLI's status bar and title via session-scoped `--settings` when sideby starts `agy` interactively (ADR-0088). On by default; false turns it off.",
       }),
     ),
+    piMod: Type.Optional(
+      Type.Boolean({
+        description:
+          "Load sideby's pi extension (`-e`) when sideby starts pi interactively: the current prompt's output speed in pi's footer. On by default; false turns it off.",
+      }),
+    ),
     resumeRouting: Type.Optional(
       Type.Boolean({
         description:

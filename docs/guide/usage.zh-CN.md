@@ -50,6 +50,8 @@ sideby 每次启动账号，都给宿主设两个变量：`SIDEBY_ACCOUNT`（ref
 
 Claude Code 2.1.287 及以上不用配这些：sideby 启动它时带上自己的 mod（`--plugin-dir`，不往账号里写东西），提示框上方一行淡色字显示 Session Label 和本轮输出速度（`cc002 · knip cleanup · 61230c3d · 62 token/秒`），收到[消息](commands.zh-CN.md)时弹提示，并多一个 `/sessions`：右侧面板列出所有正在运行的会话，带「复制给 AI」按钮（完整标签和面板按名字调用 `sideby`，所以要把 sideby 装到终端找得到的地方，不能只靠 npx）。不想要时在[配置](configuration.zh-CN.md)里设 `"claudeMod": false`。
 
+sideby 在终端里启动 pi 给你用时（输出没有重定向，不是 `-p`、`--mode json|rpc`，也不是 `pi list` 这类子命令；终端重启后能恢复程序、会设 `OSC7577_TOKEN` 的终端除外），用 `-e` 带上自己的 extension（不往账号里写东西）：pi 底部状态区显示本次提问的回复输出速度（`62 token/秒`：输出 token，含思考，除以回复流出来用的时间）。第一次有够长的回复后才出现。不想要时在[配置](configuration.zh-CN.md)里设 `"piMod": false`。
+
 ## API 账号
 
 ```sh

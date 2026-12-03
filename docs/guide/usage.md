@@ -50,6 +50,8 @@ With `sideby quota setup claude` on, the status line command is `sideby statusli
 
 Claude Code 2.1.287 or later needs none of this: sideby starts it with its own mod (`--plugin-dir`, nothing is written into the account), which shows the Session Label and the current turn's output speed (`cc002 · knip cleanup · 61230c3d · 62 tokens/s`) in a dim line above the prompt, raises a toast when a [Message](commands.md) arrives, and adds `/sessions`, a pane with every running session and buttons that copy one for another AI (the band's full label and the pane run `sideby` by name, so install sideby where the terminal finds it, not only through npx). Set `"claudeMod": false` in the [config](configuration.md) to start without it.
 
+When sideby starts pi in a terminal for you to work in (not with output redirected, `-p`, `--mode json|rpc` or a subcommand such as `pi list`; not in a terminal that restores programs after a restart, which sets `OSC7577_TOKEN`), it loads its own extension with `-e` (nothing is written into the account): pi's footer shows the output speed of the replies to your current prompt (`62 tokens/s`: output tokens, thinking included, over the time the replies took to stream). It appears after the first reply long enough to time. Set `"piMod": false` in the [config](configuration.md) to start pi without it.
+
 ## API accounts
 
 ```sh

@@ -287,6 +287,7 @@ import { claudeJsonOf } from './families/claude/index.ts'
 import { withClaudeMod, withOrcaAgentView } from './families/claude/mod.ts'
 import { BUILTIN_PLUGINS } from './families/index.ts'
 import { LOGIN_KEY_READERS } from './families/login-keys.ts'
+import { piModFile, withPiMod } from './families/pi/mod.ts'
 import { hasOption } from './families/shared/handoff-args.ts'
 import { HookBus } from './plugins/bus.ts'
 import { type BuiltinPlugin, type LoadedPlugin, loadPlugins, type PluginLoadError } from './plugins/loader.ts'
@@ -1089,6 +1090,11 @@ export async function createRuntime(
     remove?: { trash?: Trash }
     /** WHY: internal ADR-0094 Desktop Presence probe override for tests; not part of public contract. */
     desktopPresence?: DesktopPresenceProbe
+    /**
+     * WHY: internal, for tests: whether a Host sideby starts gets a terminal on stdin and stdout (it inherits sideby's
+     * own), which decides sideby's pi extension (spec §3.32 step 3b). Not part of the plugin or Portal contract.
+     */
+    hostTerminal?: () => boolean
     /** WHY: internal ADR-0096 Orca shim/CLI overrides for tests; not part of public contract. */
     orcaShim?: {
       probeLoginPath?: LoginPathProbe
@@ -1099,6 +1105,7 @@ export async function createRuntime(
   } = {},
 ): Promise<Runtime> {
   const env = opts.env ?? process.env
+  const hostTerminal = opts.hostTerminal ?? (() => Boolean(process.stdin.isTTY && process.stdout.isTTY))
   const paths = resolvePaths(env)
   const memos = memoStore(paths.stateDir)
   const config = await loadConfig(paths.configFile)
@@ -2717,6 +2724,7 @@ export async function createRuntime(
         config.advisor = fresh.advisor
         config.claude = fresh.claude
         config.agyMod = fresh.agyMod
+        config.piMod = fresh.piMod
         // Progress Reminders turned on, off or to another interval reach the next session a chain starts too.
         config.progress = fresh.progress
         config.skillScopes = fresh.skillScopes
@@ -2778,6 +2786,12 @@ export async function createRuntime(
           bin: await which(p.bin, p.env),
           env: p.env,
           stateDir: paths.stateDir,
+        })
+      // WHY: sideby's pi extension (spec §3.32 step 3b): a view only, so it too comes after every `launch.before`.
+      if (command === 'run' && p.family.id === 'pi' && config.piMod !== false)
+        p.args = withPiMod(p.args, piModFile(), {
+          tty: hostTerminal(),
+          env: p.env,
         })
       // WHY: Orca's agent-view plugin (spec §3.32 step 3): whatever `claudeMod` says, since Orca's subagent view needs it.
       if (command === 'run' && p.family.id === 'claude' && !claudeHeadless(p.args))

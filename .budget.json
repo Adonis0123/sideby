@@ -401,7 +401,7 @@
     }
   },
   "tests": {
-    "total": 2261,
+    "total": 2263,
     "files": {
       "mods/claude/hooks/register.test.ts": 8,
       "scripts/budget.test.ts": 7,
@@ -572,6 +572,7 @@
       "src/families/orca-terminal.test.ts": 3,
       "src/families/pi/history.test.ts": 3,
       "src/families/pi/index.test.ts": 3,
+      "src/families/pi/mod.test.ts": 2,
       "src/families/shared/history-text.test.ts": 5,
       "src/families/shared/toml.test.ts": 4,
       "src/handoff/hook.test.ts": 31,
@@ -813,6 +814,12 @@
         "reason": "mod now sits in the model response stream (turn.step): guards that every piece passes on unchanged and the speed math (pure sums over a fake clock)",
         "from": 2260,
         "to": 2261
+      },
+      {
+        "date": "2026-12-03",
+        "reason": "pi extension: the Launch argument rules (interactive only, piMod false, subcommands) and the speed math over a fake clock; both pure logic",
+        "from": 2261,
+        "to": 2263
       }
     ]
   },
