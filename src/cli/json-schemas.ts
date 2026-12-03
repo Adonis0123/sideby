@@ -3044,6 +3044,116 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
     },
     { title: 'sideby memory on|off --json' },
   ),
+  skills: Type.Object(
+    {
+      schemaVersion: Version,
+      action: Type.Literal('status'),
+      scopes: Type.Array(
+        Type.Object({
+          name: Str,
+          paths: Type.Array(Str, { description: 'As written in config `skillScopes`: absolute or `~/`.' }),
+          skills: Type.Array(Str),
+        }),
+        { description: 'Config `skillScopes` (spec §3.49), in order; empty when none is set.' },
+      ),
+      repoSkills: Type.Array(
+        Type.Object({
+          root: Type.String({ description: 'As written in config `repoSkills`: absolute or `~/`.' }),
+          others: Type.Union(
+            [Type.Literal('user-invocable-only'), Type.Literal('name-only'), Type.Literal('off')],
+            { description: 'How Claude Code lists the on-demand skills (Codex turns them off).' },
+          ),
+          kept: Type.Integer({
+            description: "How many skills the root's own checkout ships that `keep` lists.",
+          }),
+          onDemand: Type.Array(Str, {
+            description: "The skills the root's own checkout ships outside `keep`, sorted.",
+          }),
+          collapse: Type.Record(
+            Str,
+            Type.Union([Type.Literal('name-only'), Type.Literal('user-invocable-only'), Type.Literal('off')]),
+            {
+              description:
+                "The entry's `collapse` as written (spec §3.51, ADR-0108): skills listed less in this repository's sessions, each at its mode; empty when it has none.",
+            },
+          ),
+          keptCollapsed: Type.Integer({
+            description: 'How many of the `kept` skills `collapse` names (listed less after all; ADR-0108).',
+          }),
+          why: Type.Optional(
+            Type.String({
+              description: 'Why its skill folders were not read (then `kept` is 0 and `onDemand` empty).',
+            }),
+          ),
+        }),
+        { description: 'Config `repoSkills` (spec §3.50, ADR-0107), in order; empty when none is set.' },
+      ),
+      families: Type.Array(Str, {
+        description: 'The families whose sessions a skill scope changes (`claude`, `codex`).',
+      }),
+      dir: Type.Object(
+        {
+          path: Type.String({ description: 'The folder asked about (`--dir`, default the current one).' }),
+          project: Type.Optional(
+            Type.String({ description: "The git repository's main checkout the folder belongs to." }),
+          ),
+          hidden: Type.Array(Str, {
+            description: 'Skills a Claude Code or Codex session sideby starts there does not see, sorted.',
+          }),
+          scopes: Type.Optional(Type.Array(Str, { description: 'The scopes those skills come from.' })),
+          why: Type.Optional(Type.String({ description: 'Why every skill stays visible there.' })),
+          repo: Type.Optional(
+            Type.Object(
+              {
+                root: Type.String({
+                  description: 'The `repoSkills` entry that names the project, as written.',
+                }),
+                checkout: Type.String({
+                  description: "The checkout whose skill folders were listed (a worktree's own).",
+                }),
+                others: Type.Union([
+                  Type.Literal('user-invocable-only'),
+                  Type.Literal('name-only'),
+                  Type.Literal('off'),
+                ]),
+                onDemand: Type.Array(Str, {
+                  description:
+                    'Skills a session there gets at `others`, sorted; ones in `hidden` are not repeated.',
+                }),
+                collapse: Type.Record(
+                  Str,
+                  Type.Union([
+                    Type.Literal('name-only'),
+                    Type.Literal('user-invocable-only'),
+                    Type.Literal('off'),
+                  ]),
+                  { description: "The entry's `collapse` as written (ADR-0108)." },
+                ),
+              },
+              {
+                description:
+                  'Present when a `repoSkills` entry names the project and its skill folders were read.',
+              },
+            ),
+          ),
+          overrides: Type.Record(
+            Str,
+            Type.Union([Type.Literal('name-only'), Type.Literal('user-invocable-only'), Type.Literal('off')]),
+            {
+              description:
+                "Claude Code's `skillOverrides` a session sideby starts there gets: `hidden` at `off`, on-demand skills at `others`, `collapse` at its modes, the strictest winning (ADR-0108).",
+            },
+          ),
+          codexOff: Type.Array(Str, {
+            description:
+              'Skills a Codex session sideby starts there gets as `enabled=false`, sorted: every one of `overrides` but a name-only skill the checkout does not ship (ADR-0108).',
+          }),
+        },
+        { description: 'What a session sideby starts in the folder hides.' },
+      ),
+    },
+    { title: 'sideby skills [--dir <path>] --json' },
+  ),
   browser: Type.Object(
     {
       schemaVersion: Version,

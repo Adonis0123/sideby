@@ -234,6 +234,19 @@ import {
   writeShellInitFile,
   writeShellInitStamp,
 } from './core/shell-init.ts'
+import {
+  codexFolder,
+  codexSetsSkills,
+  type RepoLayer,
+  type RepoSkills,
+  repoLayers,
+  type SessionSkills,
+  SKILL_SCOPE_FAMILIES,
+  type SkillScope,
+  sessionSkills,
+  skillScopeHookPart,
+  skillScopeOwnLines,
+} from './core/skill-scopes.ts'
 import { systemTrash as systemTrashIn } from './core/trash.ts'
 import {
   groupSuggestion,
@@ -793,6 +806,17 @@ export interface Runtime {
   /** The setting and the folds Doctor recorded, from the config and sideby's own records only (no Account folder). */
   memoryOverview(): Promise<{ on: boolean; folded: FoldRecord[] }>
   /**
+   * ADR-0106: config `skillScopes` (spec §3.49) and, with `dir`, which skills a Claude Code or Codex session sideby
+   * starts in that folder hides. ADR-0107: config `repoSkills` (spec §3.50) with what each root ships, and, with
+   * `dir`, the on-demand skills there. Reads the config, `.git` files and the names of the skill folders of the
+   * checkouts; no Host folder.
+   */
+  skillScopes(dir?: string): Promise<{
+    scopes: SkillScope[]
+    repoSkills: RepoLayer[]
+    dir?: { path: string; skills: SessionSkills }
+  }>
+  /**
    * Which Account of a Family to move on to (spec §3.13), for a start the user asks for: past the Takeover Limit it
    * falls back to the least used Account under 100% (`tight`). Throws a UserError with code `no-quota-source`
    * when the Family cannot tell, `no-accounts` when it has none. `fetch` is as for `quota`; `never` reads only the kept
@@ -1227,6 +1251,30 @@ export async function createRuntime(
     return memoryHookPart(t.dir)
   }
 
+  /**
+   * ADR-0106: Skill Scopes (spec §3.49) on a session `rt.prepareLaunch` prepares, headless ones too: the skills whose
+   * scopes do not hold the session's Project are hidden. ADR-0107: in a repository config `repoSkills` names, the
+   * skills its checkout ships outside `keep` go in the same part at the entry's mode. ADR-0108: so do the skills its
+   * `collapse` names; Codex gets only `codexOff`. Nothing for another Family, a folder sideby cannot tell, or where
+   * the user's own `--settings` (Claude) or `skills.config` (Codex) leaves no room; then the notice says so.
+   */
+  const skillScopesPrepared = async (p: PreparedLaunch): Promise<SessionHookPart | null> => {
+    const scopes = config.skillScopes ?? []
+    const repos = config.repoSkills ?? []
+    if ((!scopes.length && !repos.length) || !SKILL_SCOPE_FAMILIES.includes(p.family.id)) return null
+    const codex = p.family.id === 'codex'
+    const cwd = opts.trust?.cwd?.() ?? process.cwd()
+    const folder = codex ? codexFolder(p.args, cwd) : cwd
+    const v = await sessionSkills(scopes, repos, folder, paths.home).catch(() => null)
+    if (!v || !(codex ? v.codexOff.length : Object.keys(v.overrides).length)) return null
+    if (codex ? codexSetsSkills(p.args) : hasOption(p.args, ['--settings'])) {
+      const hidden = v.scope.status === 'hide' ? v.scope.skills.length : 0
+      addNotice(p, skillScopeOwnLines(p.env, p.family.id, hidden, v.onDemand.length, v.collapsed.length))
+      return null
+    }
+    return skillScopeHookPart(v.overrides, v.codexOff)
+  }
+
   /** What Doctor's Shared Project Memory check and Fix use (spec §3.44, ADR-0081). */
   const memoryCtx = async (): Promise<MemoryDoctorContext> => {
     const { accountLabels, sessionLabel } = await import('./core/live-sessions.ts')
@@ -1258,20 +1306,22 @@ export async function createRuntime(
   }
 
   /**
-   * Network Guard, Unattended Mode, Progress Reminders and Shared Project Memory on a prepared Launch, in that order;
-   * all but Network Guard only for a session (`run`).
+   * Network Guard, Unattended Mode, Progress Reminders, Shared Project Memory and Skill Scopes on a prepared Launch, in
+   * that order; all but Network Guard only for a session (`run`), Skill Scopes only when `rt.prepareLaunch` asks (a resume
+   * handed to the Host unchanged keeps every skill, ADR-0106).
    */
   const sessionReady = async (
     p: PreparedLaunch,
     session: boolean,
-    o: { ignoreNetwork?: boolean; unattended?: boolean },
+    o: { ignoreNetwork?: boolean; unattended?: boolean; skillScopes?: boolean },
   ): Promise<void> => {
     const parts: (SessionHookPart | null)[] = []
     if (!o.ignoreNetwork) parts.push(await guardPrepared(p, session))
     if (session) parts.push(await unattendedPrepared(p, Boolean(o.unattended)))
     if (session) parts.push(progressPrepared(p))
-    // Last: its file name says which Project's folder it holds.
+    // Last, ADR-0106: their file names say which Project's folder and which hidden skills they hold.
     if (session) parts.push(await memoryPrepared(p))
+    if (session && o.skillScopes) parts.push(await skillScopesPrepared(p))
     await addSessionHooks(p, parts)
   }
 
@@ -2669,6 +2719,8 @@ export async function createRuntime(
         config.agyMod = fresh.agyMod
         // Progress Reminders turned on, off or to another interval reach the next session a chain starts too.
         config.progress = fresh.progress
+        config.skillScopes = fresh.skillScopes
+        config.repoSkills = fresh.repoSkills
       }
       const all = await accounts()
       const inputs = launchInputs(ref, all, userArgs, command)
@@ -2785,7 +2837,7 @@ export async function createRuntime(
       }
       // Network Guard (spec §3.35) and Unattended Mode (§3.37): last, on the environment the Host gets, so the check
       // takes the Host's route.
-      await sessionReady(p, command === 'run', opts)
+      await sessionReady(p, command === 'run', { ...opts, skillScopes: true })
       // Carried trust (spec §3.43): only once nothing refused the Launch, for a session a person works in.
       if (
         command === 'run' &&
@@ -3619,6 +3671,22 @@ export async function createRuntime(
       const fresh = await loadConfig(paths.configFile).catch(() => null)
       if (fresh) config.claude = fresh.claude
       return { on: config.claude?.shareMemory === true, folded: await readFolds(paths.stateDir) }
+    },
+    async skillScopes(dir) {
+      const fresh = await loadConfig(paths.configFile).catch(() => null)
+      if (fresh) {
+        config.skillScopes = fresh.skillScopes
+        config.repoSkills = fresh.repoSkills
+      }
+      const scopes = config.skillScopes ?? []
+      const repos: RepoSkills[] = config.repoSkills ?? []
+      const repoSkills = await repoLayers(repos, paths.home)
+      if (dir === undefined) return { scopes, repoSkills }
+      return {
+        scopes,
+        repoSkills,
+        dir: { path: dir, skills: await sessionSkills(scopes, repos, dir, paths.home) },
+      }
     },
     async advisorUnlock(on) {
       const r = await setAdvisorUnlock(paths.configFile, on)

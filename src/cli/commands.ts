@@ -81,6 +81,7 @@ import {
 } from '../core/remote-control.ts'
 import { SEARCH_CATALOG, searchCatalog } from '../core/search-catalog.ts'
 import { SHELLS, type Shell, type ShellInitWrite } from '../core/shell-init.ts'
+import { SKILL_SCOPE_FAMILIES } from '../core/skill-scopes.ts'
 import type { TuneApplyPlan } from '../core/tuning-apply.ts'
 import { clockText, daysText } from '../core/unattended-state.ts'
 import { MODEL_NAME } from '../families/shared/model-args.ts'
@@ -6295,6 +6296,104 @@ export async function cmdMemory(a: ParsedArgs, io: Io): Promise<number> {
     )
   }
   if (st.on) io.out(c.dim(offNote))
+  return 0
+}
+
+/**
+ * ADR-0106: `sideby skills [--dir <path>]` (spec §3.49): the Skill Scopes, and what a session in a folder hides.
+ * ADR-0107: also config `repoSkills` (spec §3.50), each root with how many skills it keeps and lists on demand.
+ * ADR-0108: each root's `collapse` (spec §3.51), and what Claude Code and Codex get in the folder.
+ */
+export async function cmdSkills(a: ParsedArgs, io: Io): Promise<number> {
+  const usage = 'usage: sideby skills [--dir <path>] [--json]'
+  if (a.positionals.length || a.rest.length) throw new UsageError(usage)
+  const dirFlag = a.flags.get('dir')
+  if (dirFlag === true) throw new UsageError(`--dir takes a folder; ${usage}`)
+  const rt = await createRuntime()
+  const show = (p: string) => tilde(p, rt.paths.home)
+  const dir = typeof dirFlag === 'string' ? resolve(dirFlag) : process.cwd()
+  const st = await rt.skillScopes(dir)
+  const { scope: v, repo, onDemand, collapsed, overrides, codexOff } = st.dir!.skills
+  if (a.flags.has('json')) {
+    json(io, {
+      action: 'status',
+      scopes: st.scopes,
+      repoSkills: st.repoSkills,
+      families: [...SKILL_SCOPE_FAMILIES],
+      dir: {
+        path: show(dir),
+        ...(v.project ? { project: show(v.project) } : {}),
+        hidden: v.status === 'hide' ? v.skills : [],
+        ...(v.status === 'hide' ? { scopes: v.scopes } : { why: show(v.why) }),
+        ...(repo.status === 'on-demand'
+          ? {
+              repo: {
+                root: repo.root,
+                checkout: show(repo.checkout),
+                others: repo.others,
+                onDemand,
+                collapse: repo.collapse,
+              },
+            }
+          : {}),
+        overrides,
+        codexOff,
+      },
+    })
+    return 0
+  }
+  const example = `sideby config set skillScopes '[{"name":"work","paths":["~/work"],"skills":["deploy"]}]'`
+  const others =
+    'sideby changes only Claude Code and Codex sessions it starts; other tools (Grok Build, Antigravity CLI, pi) keep their skills as they are, unless a skill manager turns some off in that tool everywhere.'
+  if (!st.scopes.length && !st.repoSkills.length) {
+    io.out('No skill scopes yet: every skill shows in every project.')
+    io.out(
+      c.dim(
+        'A skill scope keeps some skills to some folders: Claude Code and Codex sessions sideby starts in a git project outside them do not see those skills.',
+      ),
+    )
+    io.out(c.cyan(`Add one with \`${example}\` (it shows the change first), or ask your AI.`))
+    return 0
+  }
+  if (st.scopes.length) {
+    io.out('Skill scopes (Claude Code and Codex sessions sideby starts):')
+    for (const s of st.scopes)
+      io.out(`  ${s.name}  ${s.paths.join(', ')}  ${c.dim(`→ ${s.skills.join(', ') || '(no skills)'}`)}`)
+    io.out(
+      v.status === 'hide'
+        ? `Here (${show(v.project)}): hides ${v.skills.length} ${v.skills.length === 1 ? 'skill' : 'skills'}: ${v.skills.join(', ')}`
+        : `Here (${show(dir)}): ${c.dim(`every skill stays visible (${show(v.why)})`)}`,
+    )
+  }
+  if (st.repoSkills.length) {
+    io.out('Repository skills on demand (skills a repository ships that the AI sees only when needed):')
+    for (const r of st.repoSkills)
+      io.out(
+        r.why
+          ? `  ${r.root}  ${c.dim(`(${r.why})`)}`
+          : `  ${r.root}  ${r.kept} kept, ${r.onDemand.length} on demand${Object.keys(r.collapse).length ? `, ${Object.keys(r.collapse).length} collapsed` : ''}  ${c.dim(`(${r.others})`)}`,
+      )
+    if (repo.status === 'on-demand') {
+      io.out(
+        `Here (${show(repo.checkout)}): ${onDemand.length} on demand${onDemand.length ? `: ${onDemand.join(', ')}` : ''}`,
+      )
+      if (collapsed.length)
+        io.out(
+          `Collapsed here: ${collapsed.map((k) => `${k} (${overrides[k]})`).join(', ')}${c.dim(`; Codex turns off ${codexOff.length} in all`)}`,
+        )
+    }
+  }
+  io.out(c.dim(others))
+  io.out(
+    c.dim(
+      'Sessions sideby does not start (plain `claude`, a resume of a main-account session, other apps) keep every skill.',
+    ),
+  )
+  io.out(
+    c.dim(
+      `Change them with \`sideby config set skillScopes '<json list>'\` or \`sideby config set repoSkills '<json list>'\`.`,
+    ),
+  )
   return 0
 }
 

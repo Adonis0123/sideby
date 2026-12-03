@@ -1,0 +1,335 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sideby/skills.json",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "action",
+    "scopes",
+    "repoSkills",
+    "families",
+    "dir"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "action": {
+      "type": "string",
+      "const": "status"
+    },
+    "scopes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "paths",
+          "skills"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "As written in config `skillScopes`: absolute or `~/`."
+          },
+          "skills": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "description": "Config `skillScopes` (spec §3.49), in order; empty when none is set."
+    },
+    "repoSkills": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "root",
+          "others",
+          "kept",
+          "onDemand",
+          "collapse",
+          "keptCollapsed"
+        ],
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "As written in config `repoSkills`: absolute or `~/`."
+          },
+          "others": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "user-invocable-only"
+              },
+              {
+                "type": "string",
+                "const": "name-only"
+              },
+              {
+                "type": "string",
+                "const": "off"
+              }
+            ],
+            "description": "How Claude Code lists the on-demand skills (Codex turns them off)."
+          },
+          "kept": {
+            "type": "integer",
+            "description": "How many skills the root's own checkout ships that `keep` lists."
+          },
+          "onDemand": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The skills the root's own checkout ships outside `keep`, sorted."
+          },
+          "collapse": {
+            "type": "object",
+            "patternProperties": {
+              "^.*$": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "const": "name-only"
+                  },
+                  {
+                    "type": "string",
+                    "const": "user-invocable-only"
+                  },
+                  {
+                    "type": "string",
+                    "const": "off"
+                  }
+                ]
+              }
+            },
+            "description": "The entry's `collapse` as written (spec §3.51, ADR-0108): skills listed less in this repository's sessions, each at its mode; empty when it has none."
+          },
+          "keptCollapsed": {
+            "type": "integer",
+            "description": "How many of the `kept` skills `collapse` names (listed less after all; ADR-0108)."
+          },
+          "why": {
+            "type": "string",
+            "description": "Why its skill folders were not read (then `kept` is 0 and `onDemand` empty)."
+          }
+        }
+      },
+      "description": "Config `repoSkills` (spec §3.50, ADR-0107), in order; empty when none is set."
+    },
+    "families": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The families whose sessions a skill scope changes (`claude`, `codex`)."
+    },
+    "dir": {
+      "type": "object",
+      "required": [
+        "path",
+        "hidden",
+        "overrides",
+        "codexOff"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "The folder asked about (`--dir`, default the current one)."
+        },
+        "project": {
+          "type": "string",
+          "description": "The git repository's main checkout the folder belongs to."
+        },
+        "hidden": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Skills a Claude Code or Codex session sideby starts there does not see, sorted."
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The scopes those skills come from."
+        },
+        "why": {
+          "type": "string",
+          "description": "Why every skill stays visible there."
+        },
+        "repo": {
+          "type": "object",
+          "required": [
+            "root",
+            "checkout",
+            "others",
+            "onDemand",
+            "collapse"
+          ],
+          "properties": {
+            "root": {
+              "type": "string",
+              "description": "The `repoSkills` entry that names the project, as written."
+            },
+            "checkout": {
+              "type": "string",
+              "description": "The checkout whose skill folders were listed (a worktree's own)."
+            },
+            "others": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "const": "user-invocable-only"
+                },
+                {
+                  "type": "string",
+                  "const": "name-only"
+                },
+                {
+                  "type": "string",
+                  "const": "off"
+                }
+              ]
+            },
+            "onDemand": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Skills a session there gets at `others`, sorted; ones in `hidden` are not repeated."
+            },
+            "collapse": {
+              "type": "object",
+              "patternProperties": {
+                "^.*$": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "const": "name-only"
+                    },
+                    {
+                      "type": "string",
+                      "const": "user-invocable-only"
+                    },
+                    {
+                      "type": "string",
+                      "const": "off"
+                    }
+                  ]
+                }
+              },
+              "description": "The entry's `collapse` as written (ADR-0108)."
+            }
+          },
+          "description": "Present when a `repoSkills` entry names the project and its skill folders were read."
+        },
+        "overrides": {
+          "type": "object",
+          "patternProperties": {
+            "^.*$": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "const": "name-only"
+                },
+                {
+                  "type": "string",
+                  "const": "user-invocable-only"
+                },
+                {
+                  "type": "string",
+                  "const": "off"
+                }
+              ]
+            }
+          },
+          "description": "Claude Code's `skillOverrides` a session sideby starts there gets: `hidden` at `off`, on-demand skills at `others`, `collapse` at its modes, the strictest winning (ADR-0108)."
+        },
+        "codexOff": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Skills a Codex session sideby starts there gets as `enabled=false`, sorted: every one of `overrides` but a name-only skill the checkout does not ship (ADR-0108)."
+        }
+      },
+      "description": "What a session sideby starts in the folder hides."
+    },
+    "_notice": {
+      "type": "object",
+      "properties": {
+        "update": {
+          "type": "object",
+          "required": [
+            "current",
+            "latest",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "current": {
+              "type": "string"
+            },
+            "latest": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "Run it after the user agrees: it shows the plan and exits 10; then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        },
+        "skill": {
+          "type": "object",
+          "required": [
+            "installed",
+            "current",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "installed": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The skill's version; null when it has none."
+            },
+            "current": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "`sideby update`, which updates the skill with sideby: run it after the user agrees; it shows the plan and exits 10, then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "description": "Not the answer to the task: mention it briefly afterwards and offer to update."
+    }
+  },
+  "title": "sideby skills [--dir <path>] --json"
+}

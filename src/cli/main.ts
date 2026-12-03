@@ -542,6 +542,45 @@ Examples:
   sideby memory --dir ~/code/app
   sideby doctor claude --fix
 Exit: 0 shown or done; 10 a change was shown and waits for --yes; 2 malformed command line.`,
+  skills: `sideby skills [--dir <path>] [--json]
+
+Show your skill scopes: skills that belong to some folders only. A Claude Code or Codex session sideby starts (sideby
+run, short commands, pick commands, next, Auto Handoff, AI Tasks, headless runs too) in a git repository outside
+every path of the scopes that list a skill does not see that skill: Claude Code gets skillOverrides "off" in sideby's
+own --settings file, Codex gets -c skills.config=[{name=...,enabled=false}]. The project is the repository's main
+checkout (a linked worktree counts as its main checkout, wherever it lives); a Codex -C/--cd folder counts instead of
+the current one. sideby never runs git in the folder.
+
+Repository skills on demand (config repoSkills): for a repository whose main checkout is an entry's root, a session
+sideby starts in it or in one of its worktrees lists the folder names in that checkout's own .claude/skills and
+.agents/skills (a worktree its own); those not in keep go to Claude Code as skillOverrides at the entry's others
+(user-invocable-only by default: the AI does not see them, /<name> still runs them; or name-only, or off) and to
+Codex as enabled=false, in the same --settings file and the same -c as the scopes. A skill a scope turns off stays
+off. When the folders cannot be read, nothing is added.
+
+An entry's collapse ({"<skill>": "name-only" | "user-invocable-only" | "off"}) lists any skill less in that
+repository and its worktrees: your own, a scoped one, or one it ships (even one in keep). Where lists name one skill,
+the strictest mode wins (off, then user-invocable-only, then name-only). Codex has no name-only: a name-only skill the
+checkout does not ship stays listed there; the others are enabled=false.
+
+Every skill stays visible outside any git repository, where sideby cannot tell the project (a submodule, a separate
+git folder), in a session given its own --settings (Claude) or -c skills.config (Codex; the launch says so), and in
+sessions sideby does not start (plain claude, a resume of a main-account session, other apps); a resume routed to
+the account holding the session hides as usual. sideby changes only Claude Code and Codex sessions: other tools
+(Grok Build, Antigravity CLI, pi) keep their skills as they are, unless a skill manager turns some off in that tool
+everywhere.
+
+Without options: the scopes, the repoSkills roots (how many skills each keeps and lists on demand) and what a session
+in the current folder (--dir) gets. Change them with sideby config set skillScopes '<json list>' or sideby config set
+repoSkills '<json list>' (it shows the change first and makes it with --yes); entries are
+{"name": "work", "paths": ["~/work"], "skills": ["deploy"]} and
+{"root": "~/work/api", "keep": ["deploy"], "others": "user-invocable-only", "collapse": {"lint": "name-only"}}.
+
+Examples:
+  sideby skills --dir ~/code/app
+  sideby config set skillScopes '[{"name":"work","paths":["~/work"],"skills":["deploy"]}]'
+  sideby config set repoSkills '[{"root":"~/work/api","keep":["deploy"]}]'
+Exit: 0 shown; 2 malformed command line.`,
   browser: `sideby browser [--enable|--disable] [--yes] [--json]
        sideby browser open <account> [--profile <folder|name>] [--json]
        sideby browser set <account> <folder|name> [--json]
@@ -688,6 +727,7 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
   progress: { flags: ['json'], valued: ['every'] },
   trust: { flags: ['json', 'yes'], valued: ['dir'] },
   memory: { flags: ['json', 'yes'], valued: ['dir'] },
+  skills: { flags: ['json'], valued: ['dir'] },
   new: { flags: ['api', 'json', 'next'], valued: ['alias', 'vendor'] },
   alias: { flags: ['json', 'yes'], valued: ['pick'] },
   doctor: { flags: ['fix', 'force', 'json'] },
@@ -1108,6 +1148,8 @@ async function dispatch(
       return await cmds.cmdTrust(parsed, io)
     case 'memory':
       return await cmds.cmdMemory(parsed, io)
+    case 'skills':
+      return await cmds.cmdSkills(parsed, io)
     case 'shell-init':
       return await cmds.cmdShellInit(parsed, io)
     case 'plugins':

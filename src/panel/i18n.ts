@@ -2370,6 +2370,29 @@ const en = {
     "Shared memory is on. Claude accounts sideby starts from now on use the main account's memory; Fix all moves what they already wrote.",
   'mm.offToast': 'Shared memory is off. Memory already in the main account stays.',
   'mm.failed': 'Could not change shared memory: {msg}. Try again, or run sideby memory in a terminal.',
+  'ai.ask.scopes': 'Keep my work skills to my work projects, and hide them everywhere else.',
+  'sk.title': 'Skill scopes',
+  'sk.hint':
+    'Some skills belong to some projects only. A skill scope hides them in Claude Code and Codex sessions sideby starts in other projects, so they take no room and are never picked there.',
+  'sk.none': 'No skill scopes yet: every skill shows in every project.',
+  'sk.count.one': '1 skill',
+  'sk.count.other': '{n} skills',
+  'sk.what':
+    'A project is the git repository a session works in (a worktree counts as its main repository). Outside the folders of a scope, its skills are hidden; inside, they show as usual.',
+  'sk.left':
+    'sideby changes only the Claude Code and Codex sessions it starts. Other tools (Grok Build, Antigravity CLI, pi) keep their skills as they are, unless a skill manager turns some off there for every project. Outside any git repository, and in sessions sideby does not start, every skill shows.',
+  'sk.repo.title': 'Repository skills on demand',
+  'sk.repo.count': '{kept} kept · {on} on demand',
+  'sk.repo.countCollapsed': '{kept} kept · {on} on demand · {col} collapsed',
+  'sk.repo.collapse':
+    "A repository's collapse list names any skill (your own, a scoped one, one it ships) to list less there: name only, /name only, or hidden. Codex has no name-only, so your own skills set to name only stay listed in Codex.",
+  'sk.repo.unread': 'Its skill folders cannot be read, so nothing changes there',
+  'sk.repo.mode.user-invocable-only':
+    'The rest: Claude Code runs them only when you type /name; Codex hides them',
+  'sk.repo.mode.name-only': 'The rest: Claude Code lists their names only; Codex hides them',
+  'sk.repo.mode.off': 'The rest: hidden in Claude Code and Codex',
+  'sk.repo.what':
+    "In these repositories (and their worktrees), the skills the repository ships stay listed only when kept; the others leave the AI's list until you need them. A worktree uses its own skill folders.",
 }
 
 export type MessageKey = keyof typeof en
@@ -4587,6 +4610,28 @@ const zh: Record<MessageKey, string> = {
     '已打开共享记忆。之后 sideby 启动的 Claude 账号用主账号的记忆；「全部修复」会把它们已经写下的移过来。',
   'mm.offToast': '已关闭共享记忆。已经在主账号里的记忆保留。',
   'mm.failed': '没能改共享记忆：{msg}。可以再试一次，或在终端运行 sideby memory。',
+  'ai.ask.scopes': '让我的工作技能只在工作项目里出现，其他地方都隐藏。',
+  'sk.title': '技能范围',
+  'sk.hint':
+    '有些技能只属于某些项目。技能范围会在 sideby 启动的 Claude Code 和 Codex 会话里，把它们在别的项目里藏起来，不占位置，也不会被误用。',
+  'sk.none': '还没有技能范围：每个项目里都显示全部技能。',
+  'sk.count.one': '1 个技能',
+  'sk.count.other': '{n} 个技能',
+  'sk.what':
+    '项目指会话所在的 git 仓库（worktree 算它的主仓库）。在范围的文件夹之外，它的技能会隐藏；在里面照常显示。',
+  'sk.left':
+    'sideby 只改它启动的 Claude Code 和 Codex 会话。其他工具（Grok Build、Antigravity CLI、pi）的技能维持原样，除非技能管理器在那个工具里对所有项目关掉一些。不在任何 git 仓库里、或不是 sideby 启动的会话，显示全部技能。',
+  'sk.repo.title': '仓库技能按需开启',
+  'sk.repo.count': '常驻 {kept} · 按需 {on}',
+  'sk.repo.countCollapsed': '常驻 {kept} · 按需 {on} · 收起 {col}',
+  'sk.repo.collapse':
+    '仓库的收起清单可以点名任何技能（你自己的、技能范围里的、仓库自带的），在这个仓库里少列一些：只列名字、只能 /名字 运行，或隐藏。Codex 没有「只列名字」，你自己的技能设成只列名字时，Codex 里照常列出。',
+  'sk.repo.unread': '读不到它的技能文件夹，这里什么都不改',
+  'sk.repo.mode.user-invocable-only': '其余的：Claude Code 里只在你输入 /名字 时运行；Codex 里隐藏',
+  'sk.repo.mode.name-only': '其余的：Claude Code 里只列名字；Codex 里隐藏',
+  'sk.repo.mode.off': '其余的：Claude Code 和 Codex 里都隐藏',
+  'sk.repo.what':
+    '在这些仓库（和它们的 worktree）里，仓库自带的技能只有常驻的照常列出，其余的先不放进 AI 的列表，需要时再用。worktree 用它自己的技能文件夹。',
 }
 
 export const MESSAGES: Record<PanelLang, Record<string, string>> = { en, zh }

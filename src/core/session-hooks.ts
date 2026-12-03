@@ -23,6 +23,8 @@ export interface SessionHookPart {
    * ADR-0081). Claude only.
    */
   settings?: Record<string, unknown>
+  /** ADR-0106: other Codex `-c` values it adds, one per key, such as `skills.config=[…]` (Skill Scopes). Codex only. */
+  codexConfig?: string[]
   /** Added to the file's name when `settings` differ per Launch, so two Launches never share one file. */
   fileKey?: string
 }
@@ -92,7 +94,10 @@ export async function sessionHookArgs(
     const events = new Map<string, string[]>()
     for (const p of parts)
       for (const [e, list] of Object.entries(p.codex)) events.set(e, [...(events.get(e) ?? []), ...list])
-    return [...events].flatMap(([e, list]) => ['-c', `hooks.${e}=[${list.join(',')}]`])
+    return [
+      ...[...events].flatMap(([e, list]) => ['-c', `hooks.${e}=[${list.join(',')}]`]),
+      ...parts.flatMap((p) => (p.codexConfig ?? []).flatMap((v) => ['-c', v])),
+    ]
   }
   return []
 }

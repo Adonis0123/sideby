@@ -50,6 +50,7 @@ Account refs are `<family>:<name>`; a bare `<name>` works only when it is unique
 | See every session from inside Claude Code ("在这里看所有会话"), or turn off the label line and `/sessions` pane sideby adds to Claude Code or the status bar label sideby adds to Antigravity CLI ("关掉 sideby 的横带") | `/sessions`, `sideby config set claudeMod false --json` … | `references/sessions.md` |
 | Know what accounts share and what stays separate | `sideby families <family> --json` | `references/sharing.md` |
 | Share Claude's project memory between accounts, or another account does not remember what one learned about a project ("别的账号不记得这个项目") | `sideby memory --json`, `--dir <folder>` … | `references/sharing.md` |
+| Keep some skills to some projects ("公司技能只在公司仓库里出现", "个人项目里别显示这些技能"), or a skill is missing in one project ("这个项目里怎么没有 deploy 技能"); a repository ships too many skills ("仓库自带的技能太多", "仓库技能按需开启"), or some skills should be listed less in one repository ("这个仓库里只留下关键的技能", "收起这些技能") | `sideby skills --dir <folder> --json`, `skillScopes`, `repoSkills` … | `references/sharing.md` |
 | See accounts, health, quota and usage | `sideby list --json`, `sideby doctor --json`, `sideby quota --json` | `references/diagnose.md` |
 | Check whose sign-in expired ("which login expired") | `sideby list --json`, `loginProblem` … | `references/diagnose.md` |
 | Pin accounts or arrange their Display Order | `sideby order --json`, `sideby pin <ref> --json` … | `references/panel.md` |

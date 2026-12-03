@@ -27,6 +27,11 @@ src/
 │                 claude-memory.ts: Shared Project Memory (§3.44, ADR-0081): the Main Account's memory folder of a Project for
 │                 a Launch (`memoryPrepared` in runtime.ts puts it into sideby's `--settings`), Doctor's fold of an Account's
 │                 own memory, the index and folder-name warnings, `sideby memory`
+│                 skill-scopes.ts: Skill Scopes (§3.49, ADR-0106): which listed skills a session hides by its Project
+│                 (`skillScopesPrepared` in runtime.ts adds them to sideby's `--settings` or Codex `-c`), `sideby skills`;
+│                 Repository skills on demand (§3.50, ADR-0107): config `repoSkills`, the skill folder names of a
+│                 session's own checkout outside `keep`, merged into the same part; an entry's Collapse List
+│                 (§3.51, ADR-0108), the strictest mode winning, Codex's own `codexOff`
 │                 trash.ts: shared `systemTrash` / `keepInState` helper (moves to system trash or `<state>/trash/`, never deletes)
 │                 remove.ts: Account removal plan & execution (§3.46, ADR-0087): Main Account and active-session guards, trash move, config/cache cleanup
 │                 orca-chat.ts: Orca Chat CLI adapter (ADR-0088): short-timeout cached `orca agent list --json` and shell-free `orca orchestration send --body-file` with structured outcome mapping

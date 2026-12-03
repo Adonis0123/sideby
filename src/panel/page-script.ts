@@ -8153,6 +8153,39 @@ const MAIN = String.raw`
       out.push(h('p', { class: 'small' }, h('button', { class: 'link-btn small', type: 'button', 'data-key': 'mm-ask', onclick: () => openAsk({ text: t('ai.ask.memory') }) }, t('adv.ask'))))
     return out
   }
+  // ADR-0106: Skill Scopes (spec §3.49), read-only here: each scope from config skillScopes, what it does, what it
+  // leaves alone, and the AI (or sideby config set skillScopes) to change them. ADR-0107: each repoSkills root (spec
+  // §3.50) with how many of its skills stay listed and how many wait until needed. ADR-0108: and how many its
+  // collapse list names (spec §3.51).
+  function scopesItems() {
+    const list = S.state.skillScopes.scopes
+    const repos = S.state.skillScopes.repoSkills || []
+    const colCount = (r) => Object.keys(r.collapse || {}).length
+    const out = []
+    const put = (el) => out.push(out.length ? el : fm('scopes', el))
+    if (!list.length && !repos.length) put(h('p', { class: 'small' }, t('sk.none')))
+    list.forEach((sc) => {
+      put(h('div', { class: 'set-row' },
+        h('div', { class: 'set-text' }, h('span', { class: 'set-label' }, sc.name), h('span', { class: 'set-hint' }, sc.paths.join(', '))),
+        h('span', { class: 'chip chip-sm' }, tn('sk.count', sc.skills.length))))
+      if (sc.skills.length) out.push(h('p', { class: 'small muted' }, sc.skills.join(', ')))
+    })
+    if (repos.length) put(h('p', { class: 'small' }, t('sk.repo.title')))
+    repos.forEach((r) => {
+      out.push(h('div', { class: 'set-row' },
+        h('div', { class: 'set-text' },
+          h('span', { class: 'set-label', css: { 'white-space': 'normal', 'overflow-wrap': 'anywhere' } }, r.root),
+          h('span', { class: 'set-hint' }, r.why ? t('sk.repo.unread') : t('sk.repo.mode.' + r.others))),
+        r.why ? null : h('span', { class: 'chip chip-sm' }, colCount(r)
+          ? t('sk.repo.countCollapsed', { kept: r.kept - (r.keptCollapsed || 0), on: r.onDemand.length, col: colCount(r) })
+          : t('sk.repo.count', { kept: r.kept, on: r.onDemand.length }))))
+    })
+    out.push(h('ul', { class: 'pr-notes' }, h('li', null, t('sk.what')), repos.length ? h('li', null, t('sk.repo.what')) : null,
+      repos.some(colCount) ? h('li', null, t('sk.repo.collapse')) : null, h('li', null, t('sk.left'))))
+    if (!BOOT.readOnly && !askBridged(BOOT, window))
+      out.push(h('p', { class: 'small' }, h('button', { class: 'link-btn small', type: 'button', 'data-key': 'sk-ask', onclick: () => openAsk({ text: t('ai.ask.scopes') }) }, t('adv.ask'))))
+    return out
+  }
   function famTitleOf(fam) { const f = S.state && S.state.families.find((x) => x.id === fam); return f ? f.title : fam }
   // One header button opens the settings; settingsSections() lists the sections that have something to show
   // right now, and the button hides when none do. A dot on it says Remote Control starts by itself, so that state stays visible after its banner is gone.
@@ -8171,6 +8204,7 @@ const MAIN = String.raw`
     if (S.state && S.state.progress) out.push('progress')
     if (S.state && S.state.trust) out.push('trust')
     if (S.state && S.state.memory) out.push('memory')
+    if (S.state && S.state.skillScopes) out.push('scopes')
     return out
   }
   function renderSettingsButton() {
@@ -8219,7 +8253,7 @@ const MAIN = String.raw`
     return setLink(leave, t('ai.title'), t(skillInstalled() ? 'ai.installed' : 'ai.notInstalled'), skillInstalled() ? 'chip-ok' : '', () => openAsk(), true)
   }
   // The dialog's sections, in order: General, Menu bar, Accounts, Quota checks, Auto Handoff, Progress updates,
-  // Folder trust, Shared memory, Network check, Let AI help. Each is
+  // Folder trust, Shared memory, Skill scopes (ADR-0106), Network check, Let AI help. Each is
   // { id, title, items, foot }: foot is the one line that explains the whole section.
   function settingsGroups(leave) {
     const secs = settingsSections()
@@ -8293,6 +8327,7 @@ const MAIN = String.raw`
       { id: 'progress', title: t('pr.title'), items: secs.includes('progress') ? progressItems() : [], foot: t('pr.hint') },
       { id: 'trust', title: t('tr.title'), items: secs.includes('trust') ? trustItems() : [], foot: t('tr.hint') },
       { id: 'memory', title: t('mm.title'), items: secs.includes('memory') ? memoryItems() : [], foot: t('mm.hint') },
+      { id: 'scopes', title: t('sk.title'), items: secs.includes('scopes') ? scopesItems() : [], foot: t('sk.hint') },
       { id: 'network', title: t('net.title'), items: netItems, foot: t('net.hint') },
       { id: 'ai', title: t('set.g.ai'), items: ai, foot: t('set.aiHint') },
     ].filter((g) => g.items.length)

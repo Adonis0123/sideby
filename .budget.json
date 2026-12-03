@@ -401,7 +401,7 @@
     }
   },
   "tests": {
-    "total": 2246,
+    "total": 2260,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 7,
@@ -436,6 +436,7 @@
       "src/cli/resume-handoff.test.ts": 4,
       "src/cli/sessions-open-run.test.ts": 4,
       "src/cli/skill-coverage.test.ts": 1,
+      "src/cli/skills-cli.test.ts": 1,
       "src/cli/trust-cli.test.ts": 2,
       "src/cli/unattended-cli.test.ts": 11,
       "src/core/advisor.test.ts": 27,
@@ -515,6 +516,8 @@
       "src/core/share-modes.test.ts": 19,
       "src/core/shell-setup.test.ts": 4,
       "src/core/skill-check.test.ts": 8,
+      "src/core/skill-scopes-launch.test.ts": 10,
+      "src/core/skill-scopes.test.ts": 3,
       "src/core/skill-version.test.ts": 2,
       "src/core/task-spec.test.ts": 9,
       "src/core/terminal.test.ts": 20,
@@ -780,6 +783,30 @@
         "reason": "ADR-0105: Orca task worktree names the tab title; pure parsing of Orca's answer and the title rule, each fails without the change",
         "from": 2243,
         "to": 2246
+      },
+      {
+        "date": "2026-12-03",
+        "reason": "Skill Scopes (ADR-0106): the maintainer asked for launch tests of skillScopes; they cover when Claude/Codex sessions hide skills and the config write",
+        "from": 2246,
+        "to": 2253
+      },
+      {
+        "date": "2026-12-03",
+        "reason": "Skill Scopes (ADR-0106) review fixes: each test fails without its fix (Codex -C/-c forms clap takes, scope paths by real path with links before ..); pure logic",
+        "from": 2253,
+        "to": 2256
+      },
+      {
+        "date": "2026-12-03",
+        "reason": "Repository skills on demand (ADR-0107): the maintainer asked for launch tests of repoSkills (keep/others, a worktree's own folders, merge with skillScopes, unreadable folders stay visible); each fails without the change",
+        "from": 2256,
+        "to": 2259
+      },
+      {
+        "date": "2026-12-03",
+        "reason": "ADR-0108 collapse list: the strictest-mode merge and Codex's own off list at Launch; fails without either",
+        "from": 2259,
+        "to": 2260
       }
     ]
   },

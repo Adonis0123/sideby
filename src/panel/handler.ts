@@ -131,6 +131,7 @@ import { openRunBoard, withRuns } from '../core/run-link.ts'
 import { SECRET_VAR_NAME, secretVarFor, setSecret } from '../core/secret-file.ts'
 import { readHandoffChains, withHandoffs } from '../core/session-handoffs.ts'
 import { SKILL_INSTALL } from '../core/skill-check.ts'
+import { type RepoLayer, SKILL_SCOPE_FAMILIES, type SkillScope } from '../core/skill-scopes.ts'
 import { TERMINALS } from '../core/terminal.ts'
 import {
   checkThemeData,
@@ -565,6 +566,12 @@ export interface PanelState {
    * Accounts, unless it is on or Doctor moved something.
    */
   memory?: PanelMemory
+  /**
+   * ADR-0106: Skill Scopes (spec §3.49), as config `skillScopes` writes them; ADR-0107: config `repoSkills` (spec
+   * §3.50) with how many skills each root's checkout keeps and lists on demand (only folder names are read). Absent
+   * without Claude or Codex Accounts, unless some are set.
+   */
+  skillScopes?: { scopes: SkillScope[]; repoSkills: RepoLayer[] }
 }
 
 export interface PanelTrust {
@@ -1434,6 +1441,7 @@ async function buildState(
   const progress = accounts.some((a) => PROGRESS_FAMILIES.includes(a.family)) ? rt.progressView() : undefined
   const trust = await panelTrust(rt, accounts).catch(() => undefined)
   const memory = await panelMemory(rt, accounts).catch(() => undefined)
+  const skillScopes = await panelSkillScopes(rt, accounts).catch(() => undefined)
   const permissions = aiTaskPermissions(rt.config)
   return {
     schemaVersion: 1,
@@ -1489,7 +1497,22 @@ async function buildState(
     ...(progress ? { progress } : {}),
     ...(trust ? { trust } : {}),
     ...(memory ? { memory } : {}),
+    ...(skillScopes ? { skillScopes } : {}),
   }
+}
+
+/**
+ * ADR-0106, ADR-0107: the Panel's view of Skill Scopes and `repoSkills` (spec §3.49, §3.50), from the config and the
+ * names of each root's skill folders; undefined when nothing to show.
+ */
+async function panelSkillScopes(
+  rt: Runtime,
+  accounts: readonly Account[],
+): Promise<{ scopes: SkillScope[]; repoSkills: RepoLayer[] } | undefined> {
+  const { scopes, repoSkills } = await rt.skillScopes()
+  if (!scopes.length && !repoSkills.length && !accounts.some((a) => SKILL_SCOPE_FAMILIES.includes(a.family)))
+    return undefined
+  return { scopes, repoSkills }
 }
 
 /** The Panel's view of Shared Project Memory (spec §3.44), or undefined when there is nothing to show. */

@@ -160,6 +160,18 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     feature: 'setting.memory',
   },
   {
+    id: 'skills',
+    group: 'accounts',
+    usage: 'sideby skills [--dir <path>]',
+    help: 'show your skill scopes: skills that Claude Code and Codex sessions sideby starts see only in the git projects under their folders, your repository skills on demand (repoSkills: how many each repository keeps and lists only when needed, and the skills its collapse list lists less there), and what a session in a folder gets (change them with sideby config set skillScopes or repoSkills)',
+    summary: {
+      en: 'Keep some skills to the projects they belong to',
+      zh: '让一些技能只在它们所属的项目里出现',
+    },
+    example: 'sideby skills --dir ~/code/app',
+    feature: 'setting.skill-scopes',
+  },
+  {
     id: 'edit',
     group: 'accounts',
     usage: 'sideby edit <account> [--path] [--with <editor>]',
@@ -1092,10 +1104,11 @@ export function cliHelp(list: readonly CliCommand[] = CLI_COMMANDS): string {
 const HELP_TAIL = `Options:
   --json        machine-readable output (list, new, next, alias, doctor, quota, tune, model, advisor, remote-control, handoff,
                 families, commands, plugins, app, desktop, orca, sessions, history, send, messages, edit, browser, update, local,
-                ask, terminal, key, try, autostart, menubar, config, network, unattended, progress, trust, memory)
+                ask, terminal, key, try, autostart, menubar, config, network, unattended, progress, trust, memory,
+                skills)
   -h, --help    show this help; \`sideby <command> --help\` for new, alias, login, doctor, families, commands, desktop, orca, edit,
                 browser, autostart, menubar, config, sessions, history, send, messages, network, unattended, progress, trust,
-                memory
+                memory, skills
   -v, --version show the version
 
 An <account> is <family>:<name> (claude:work) or just <name> when it is unique.
