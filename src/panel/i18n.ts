@@ -2350,11 +2350,24 @@ const en = {
   'sp.acc.offWrap':
     '{account}: not set up yet; Set up keeps your own status line in {file} and adds the speed under it',
   'sp.acc.onWrap': '{account}: shows the speed under your own status line ({file})',
-  'sp.wrapNote':
-    "Your own status line command stays: it runs inside sideby's, which shows its output unchanged and adds the speed on the line under it.",
+  'sp.prev.wrap':
+    '{account}: your status line command {command} keeps running. sideby runs it, shows its output as before and adds the speed on the line below.',
+  'sp.prev.add': '{account}: gets a status line of its own, with the speed, at the end of {file}.',
+  'sp.showChange': 'Show the exact change',
+  'sp.hideChange': 'Hide the exact change',
   'sp.acc.on': '{account}: shows the speed ({file})',
   'sp.acc.taken':
-    '{account}: keeps the status line it has in {file}. sideby can add the speed only to a status line that runs a command written on one line, and this one does not, so it shows no speed. To show the speed there instead, delete the [ui.status_line] section from that file and set up again.',
+    '{account}: keeps the status line it has in {file}, which sideby cannot add the speed to, so it shows no speed. To show the speed there instead, delete the [ui.status_line] section from that file and set up again.',
+  'sp.acc.taken.builtin':
+    "{account}: uses Grok's own built-in status line (set in {file}), which Grok draws itself, so sideby cannot add the speed to it. To see the speed instead, delete the [ui.status_line] section from that file and set up again; the built-in items then go away.",
+  'sp.acc.taken.off':
+    '{account}: has its status line turned off in {file}, so it shows no speed. To see the speed, delete the [ui.status_line] section from that file and set up again.',
+  'sp.acc.taken.inline':
+    '{account}: its status line in {file} is written on one line (status_line = { … }), which sideby cannot change safely. To see the speed, write it as a [ui.status_line] table and set up again.',
+  'sp.acc.taken.multiline':
+    '{account}: its status line command in {file} spans several lines, which sideby cannot change safely. To see the speed, put the command on one line and set up again.',
+  'sp.acc.taken.empty':
+    '{account}: its status line in {file} has an empty command, so there is nothing to run. To see the speed, delete the [ui.status_line] section from that file and set up again.',
   'sp.setup': 'Set up…',
   'sp.remove': 'Remove',
   'sp.add': 'Add',
@@ -4625,10 +4638,24 @@ const zh: Record<MessageKey, string> = {
   'sp.acc.off': '{account}：还没设置，「设置」会在 {file} 末尾加一个状态栏',
   'sp.acc.offWrap': '{account}：还没设置，「设置」会保留 {file} 里你自己的状态栏，在它下面加上速度',
   'sp.acc.onWrap': '{account}：在你自己的状态栏下面显示速度（{file}）',
-  'sp.wrapNote': '你自己的状态栏命令保留不变：它在 sideby 的命令里运行，输出原样显示，速度加在下一行。',
+  'sp.prev.wrap':
+    '{account}：你的状态栏命令 {command} 照常运行。sideby 运行它，输出和原来一样，速度加在下面一行。',
+  'sp.prev.add': '{account}：在 {file} 末尾加一个自己的状态栏，显示速度。',
+  'sp.showChange': '显示具体改动',
+  'sp.hideChange': '收起具体改动',
   'sp.acc.on': '{account}：已显示速度（{file}）',
   'sp.acc.taken':
-    '{account}：保留 {file} 里的状态栏。sideby 只能给运行一行命令的状态栏加速度，这个不是，所以不显示速度。想在这个账号看速度，删掉那个文件里的 [ui.status_line] 一节，再设置一次。',
+    '{account}：保留 {file} 里的状态栏，sideby 没法给它加速度，所以不显示速度。想在这个账号看速度，删掉那个文件里的 [ui.status_line] 一节，再设置一次。',
+  'sp.acc.taken.builtin':
+    '{account}：用的是 Grok 自带的状态栏（在 {file} 里设置），由 Grok 自己画，sideby 没法往里加速度。想看速度，删掉那个文件里的 [ui.status_line] 一节，再设置一次；自带的那些项会随之消失。',
+  'sp.acc.taken.off':
+    '{account}：在 {file} 里把状态栏关了，所以不显示速度。想看速度，删掉那个文件里的 [ui.status_line] 一节，再设置一次。',
+  'sp.acc.taken.inline':
+    '{account}：{file} 里的状态栏写在一行里（status_line = { … }），sideby 没法安全地改。想看速度，把它改写成 [ui.status_line] 表，再设置一次。',
+  'sp.acc.taken.multiline':
+    '{account}：{file} 里的状态栏命令分成了好几行，sideby 没法安全地改。想看速度，把命令写到一行里，再设置一次。',
+  'sp.acc.taken.empty':
+    '{account}：{file} 里的状态栏命令是空的，没有东西可运行。想看速度，删掉那个文件里的 [ui.status_line] 一节，再设置一次。',
   'sp.setup': '设置…',
   'sp.remove': '移除',
   'sp.add': '添加',

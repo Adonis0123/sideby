@@ -767,6 +767,7 @@ a.btn:hover { text-decoration: none; }
 .diff span { display: block; padding: 0 12px; white-space: pre; }
 .diff .add { background: var(--ok-soft); color: var(--ok); } .diff .del { background: var(--fail-soft); color: var(--fail); } .diff .hunk { color: var(--faint); }
 .diff-wrap span { white-space: pre-wrap; overflow-wrap: anywhere; }
+.set-row > .chip { flex-shrink: 0; white-space: nowrap; }
 .filter-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 8px 12px; margin-bottom: 4px; border-radius: var(--radius-md); background: var(--surface-2); }
 .findings { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .more-findings { margin-top: 12px; }

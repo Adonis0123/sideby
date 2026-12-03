@@ -321,6 +321,7 @@ const ORIG_TIMEOUT_MS = 8000
 // WHY: Grok truncates a status line's stdout past 64 KiB and stops the script; so does the wrapper.
 const ORIG_MAX = 64 * 1024
 const MAX_ROWS = 5
+const EXIT_DRAIN_MS = 150
 
 /** ADR-0110: the user's own status line command carried in `--orig-b64`, or null when it cannot be read. */
 export function origCommand(b64: string | undefined): string | null {
@@ -359,43 +360,56 @@ export function runOriginal(
     let size = 0
     let timedOut = false
     let settled = false
-    const finish = (r: Omit<OriginalRun, 'out' | 'timedOut'>) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      clearTimeout(hard)
-      resolve({ out: Buffer.concat(chunks), timedOut, ...r })
-    }
-    let child: ReturnType<typeof spawn>
-    try {
-      const args = exe ? ['-c', '"$0"', exe] : ['-c', command]
-      child = spawn('/bin/sh', args, { env, stdio: ['pipe', 'pipe', 'inherit'], detached: true })
-    } catch (err) {
-      resolve({ out: Buffer.alloc(0), code: null, signal: null, timedOut, failed: (err as Error).message })
-      return
-    }
+    let child: ReturnType<typeof spawn> | undefined
     const kill = () => {
       try {
-        if (child.pid) process.kill(-child.pid, 'SIGKILL')
+        if (child?.pid) process.kill(-child.pid, 'SIGKILL')
       } catch {
         // already gone
       }
     }
+    // WHY: the command runs in a process group of its own, so a wrapper stopped by Grok or a terminal takes it along.
+    const onSignal = (signal: NodeJS.Signals) => {
+      kill()
+      process.removeListener(signal, onSignal)
+      process.kill(process.pid, signal)
+    }
+    const SIGNALS: NodeJS.Signals[] = ['SIGTERM', 'SIGINT', 'SIGHUP']
+    for (const sig of SIGNALS) process.on(sig, onSignal)
+    process.on('exit', kill)
+    const finish = (r: Omit<OriginalRun, 'out' | 'timedOut'>) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      clearTimeout(drain)
+      for (const sig of SIGNALS) process.removeListener(sig, onSignal)
+      process.removeListener('exit', kill)
+      kill()
+      child?.stdout?.destroy()
+      resolve({ out: Buffer.concat(chunks), timedOut, ...r })
+    }
+    try {
+      const args = exe ? ['-c', '"$0"', exe] : ['-c', command]
+      child = spawn('/bin/sh', args, { env, stdio: ['pipe', 'pipe', 'inherit'], detached: true })
+    } catch (err) {
+      finish({ code: null, signal: null, failed: (err as Error).message })
+      return
+    }
     const timer = setTimeout(() => {
       timedOut = true
-      kill()
+      finish({ code: null, signal: 'SIGKILL' })
     }, timeoutMs)
-    // WHY: a job that left the process group can hold stdout open after the kill; the row cannot wait for it.
-    const hard = setTimeout(() => {
-      child.stdout?.destroy()
-      finish({ code: null, signal: null })
-    }, timeoutMs + 500)
+    let drain: ReturnType<typeof setTimeout> | undefined
     child.stdout?.on('data', (b: Buffer) => {
       if (size < ORIG_MAX) chunks.push(b.subarray(0, ORIG_MAX - size))
       size += b.length
       if (size >= ORIG_MAX) kill()
     })
-    child.on('exit', kill)
+    // WHY: the run ends when the command exits, as in Grok; output still in the pipe is read for a moment, and a job
+    // it left behind holding stdout open does not keep the row waiting.
+    child.on('exit', (code, signal) => {
+      drain = setTimeout(() => finish({ code, signal }), EXIT_DRAIN_MS)
+    })
     child.on('error', (err) => finish({ code: null, signal: null, failed: err.message }))
     child.on('close', (code, signal) => finish({ code, signal }))
     child.stdin?.on('error', () => {})
@@ -403,9 +417,20 @@ export function runOriginal(
   })
 }
 
-/** The file a command names, `~/` expanded as Grok does, when it is an executable file; null otherwise. */
+/**
+ * The file a command names when it is an executable file, read as Grok reads `command`: a `~/` prefix is the home
+ * folder and `$NAME` or `${NAME}` is filled from the environment (a name that is not set stays as written). Null
+ * otherwise, and the command goes to the shell as written.
+ */
 function executable(command: string, env: Env): string | null {
-  const path = command.startsWith('~/') && env.HOME ? join(env.HOME, command.slice(2)) : command
+  const filled = command.replace(
+    /\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g,
+    (all, a, b) => {
+      const v = env[(a ?? b) as string]
+      return v === undefined ? all : v
+    },
+  )
+  const path = filled.startsWith('~/') && env.HOME ? join(env.HOME, filled.slice(2)) : filled
   if (!path.includes('/')) return null
   try {
     accessSync(path, constants.X_OK)
@@ -419,7 +444,7 @@ const dim = (text: string) => `\x1b[2m${text}\x1b[0m`
 
 /**
  * ADR-0110: the row for a wrapped status line: the user's output byte for byte, then the speed on a line of its own.
- * Grok shows at most five lines, so past four the speed goes at the end of the last one instead. With no output,
+ * Grok shows at most five lines, so from five on the speed goes at the end of the last line Grok shows instead. With no output,
  * Grok's own words for what happened stand in for it, as the row would have shown them without sideby.
  */
 export function withOriginal(r: OriginalRun, speed: string): Buffer {
@@ -436,9 +461,19 @@ export function withOriginal(r: OriginalRun, speed: string): Buffer {
     return Buffer.from(`${note ? `${note}\n` : ''}${dim(speed)}\n`)
   }
   const body = r.out.at(-1) === 0x0a ? r.out.subarray(0, -1) : r.out
-  if (body.toString('utf8').split('\n').length < MAX_ROWS)
-    return Buffer.concat([body, Buffer.from(`\n${dim(speed)}\n`)])
-  return Buffer.concat([body, Buffer.from(` ${dim(`· ${speed}`)}\n`)])
+  const rows = body.toString('utf8').split('\n').length
+  if (rows < MAX_ROWS) return Buffer.concat([body, Buffer.from(`\n${dim(speed)}\n`)])
+  // WHY: of more than five lines Grok shows four and `… N more`, so the speed goes at the end of the last line shown.
+  const last = rows === MAX_ROWS ? MAX_ROWS : MAX_ROWS - 1
+  let at = -1
+  for (let i = 0; i < last; i++) at = body.indexOf(0x0a, at + 1)
+  const cut = at < 0 ? body.length : at
+  return Buffer.concat([
+    body.subarray(0, cut),
+    Buffer.from(` ${dim(`· ${speed}`)}`),
+    body.subarray(cut),
+    Buffer.from('\n'),
+  ])
 }
 
 export async function runSpeedLine(

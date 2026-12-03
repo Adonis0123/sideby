@@ -37,6 +37,12 @@ command = "${SPEED_LINE_COMMAND}"
 export const SPEED_BLOCK = speedBlock('plain')
 const KINDS: SpeedBlockKind[] = ['plain', 'newline', 'created']
 
+/**
+ * ADR-0110: `builtin` Grok draws the row itself; `off` it is turned off (or has no `type = "command"`); `inline` it is
+ * written as `status_line = { … }`; `multiline` its command spans lines; `empty` its command is blank.
+ */
+export type SpeedTakenReason = 'builtin' | 'off' | 'inline' | 'multiline' | 'empty'
+
 /** `on`: the speed is there; `off`: setup would add it; `taken`: the Account's own status line cannot carry it. */
 export type SpeedAccountStatus = 'on' | 'off' | 'taken' | 'blocked'
 
@@ -47,6 +53,10 @@ export interface SpeedAccountPlan {
   message: string
   /** `add`: sideby's own status line block; `wrap`: the user's own status line command, run inside sideby's. */
   kind?: 'add' | 'wrap'
+  /** `wrap`: the user's own status line command, which keeps running. */
+  command?: string
+  /** `taken`: why the Account's own status line cannot carry the speed. */
+  reason?: SpeedTakenReason
   /** The lines setup adds or teardown removes; of the user's own lines, only the status line command it wraps. */
   diff?: string
 }
@@ -154,21 +164,45 @@ const wrapChanged = (file: string, orig: WrapOriginal | null) =>
 function wrapPlan(
   text: string,
   file: string,
-): { taken: string } | { blocked: string } | { on: string } | { after: string; diff: string } {
+):
+  | { taken: string; reason: SpeedTakenReason }
+  | { blocked: string }
+  | { on: string }
+  | { after: string; diff: string; command: string } {
   const type = tomlKeyAt(text, ['ui', 'status_line', 'type'])
   const cmd = tomlKeyAt(text, ['ui', 'status_line', 'command'])
   for (const k of [type, cmd])
     if (k.at === 'unsafe')
       return { blocked: `sideby cannot read the status line in ${file} safely: ${k.reason}` }
-  const taken = (why: string) => ({
-    taken: `${file} has its own status line (${why}), which sideby can add the speed to only when it runs a command, so this account keeps it and shows no speed; to show the speed there instead, delete the [ui.status_line] section from it and run \`sideby speed setup grok\` again`,
-  })
-  if (type.at === 'inline' || cmd.at === 'inline') return taken('written as an inline table')
+  const again = 'and run `sideby speed setup grok` again'
+  const taken = (reason: SpeedTakenReason, why: string) => ({ reason, taken: `${why} ${again}` })
+  if (type.at === 'inline' || cmd.at === 'inline')
+    return taken(
+      'inline',
+      `${file} writes its status line on one line (status_line = { … }), which sideby cannot change safely, so this account shows no speed; to show it, write the status line as a [ui.status_line] table`,
+    )
   const t = type.at === 'line' ? tomlLineString(type.value) : null
+  if (t === 'builtin')
+    return taken(
+      'builtin',
+      `${file} uses Grok's own built-in status line, which Grok draws itself and sideby cannot add to, so this account shows no speed; to show it instead (the built-in items go away), delete the [ui.status_line] section from it`,
+    )
   if (t !== 'command')
-    return taken(t === 'builtin' ? "Grok's built-in one" : t ? `type = "${t}"` : 'no type = "command"')
+    return taken(
+      'off',
+      `${file} has its status line turned off${t ? ` (type = "${t}")` : ' (no type = "command")'}, so this account shows no speed; to show it, delete the [ui.status_line] section from it`,
+    )
   const command = cmd.at === 'line' ? tomlLineString(cmd.value) : null
-  if (cmd.at !== 'line' || command === null) return taken('its command is not a one-line string')
+  if (cmd.at === 'line' && command !== null && !command.trim())
+    return taken(
+      'empty',
+      `the status line in ${file} has an empty command, so there is nothing to run and this account shows no speed; to show it, delete the [ui.status_line] section from it`,
+    )
+  if (cmd.at !== 'line' || command === null)
+    return taken(
+      'multiline',
+      `the status line command in ${file} is not written on one line, which sideby cannot change safely, so this account shows no speed; to show it, put the command on one line`,
+    )
   if (command.trim().startsWith(SPEED_LINE_COMMAND))
     return { on: `already runs \`${SPEED_LINE_COMMAND}\` (${file})` }
   let start = 0
@@ -183,6 +217,7 @@ function wrapPlan(
     return { blocked: `sideby cannot change the status line in ${file} safely` }
   return {
     after,
+    command,
     diff: `--- ${file}\n+++ ${file}\n@@ [ui.status_line]: your command keeps running, inside sideby's @@\n-${orig.line}\n${lines(`${wrapped}\n`.replace(/\r/g, ''), '+')}\n`,
   }
 }
@@ -233,13 +268,14 @@ async function planAccount(a: SpeedGrokAccount, home: string): Promise<AccountWo
         ...base,
         status: 'on',
         kind: 'wrap',
+        command: wrap.orig.command,
         message: `shows the speed under your own status line (${file})`,
       },
     }
   const use = tomlTableUse(text ?? '', ['ui', 'status_line'])
   if (use.use === 'defined') {
     const w = wrapPlan(text ?? '', file)
-    if ('taken' in w) return { path, plan: { ...base, status: 'taken', message: w.taken } }
+    if ('taken' in w) return { path, plan: { ...base, status: 'taken', reason: w.reason, message: w.taken } }
     if ('blocked' in w) return blocked(w.blocked)
     if ('on' in w) return { path, plan: { ...base, status: 'on', kind: 'add', message: w.on } }
     return {
@@ -250,6 +286,7 @@ async function planAccount(a: SpeedGrokAccount, home: string): Promise<AccountWo
         ...base,
         status: 'off',
         kind: 'wrap',
+        command: w.command,
         message: `keeps your own status line command in ${file} and adds the speed under its output`,
         diff: w.diff,
       },

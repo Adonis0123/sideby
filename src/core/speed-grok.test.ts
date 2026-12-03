@@ -60,7 +60,7 @@ describe('sideby speed setup grok (ADR-0109, ADR-0110)', () => {
       const preview = await sideby(h, ['speed', 'setup', 'grok', '--json'])
       assert.equal(preview.code, 10)
       const plan = checkSchema('speed-setup', preview.out).plan as {
-        accounts: { account: string; status: string }[]
+        accounts: { account: string; status: string; reason?: string; command?: string }[]
       }
       assert.deepEqual(
         plan.accounts.map((a) => [a.account, a.status]),
@@ -70,6 +70,10 @@ describe('sideby speed setup grok (ADR-0109, ADR-0110)', () => {
           ['grok:own', 'taken'],
           ['grok:work', 'off'],
         ],
+      )
+      assert.deepEqual(
+        plan.accounts.map((a) => a.reason ?? a.command ?? null),
+        [null, '~/bin/my line.sh', 'builtin', null],
       )
       assert.doesNotMatch(preview.out, /mcp_servers|grok-code|padding/)
       assert.match(preview.out, /-command = '~\/bin\/my line.sh' # mine/)

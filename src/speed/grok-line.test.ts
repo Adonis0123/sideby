@@ -144,7 +144,7 @@ describe('sideby speed-line grok', () => {
       // WHY: ADR-0110. What Grok would have shown stays as it was, also when the command fails or is too slow.
       const theirs = Buffer.from('mine \x1b[32m✓\x1b[0m\nsecond line\n')
       await writeFile(h.path('out.txt'), theirs)
-      const env = { ...h.env, GROK_HOME: h.path('.grok'), LANG: 'en_US.UTF-8' }
+      const env = { ...h.env, GROK_HOME: h.path('.grok'), LANG: 'en_US.UTF-8', SCRIPTS: h.path('my dir') }
       const run = async (command: string, input = '{"session_id":"s1"}\n', limit = 2000, code = 0) => {
         const chunks: Buffer[] = []
         const sink = new Writable({
@@ -168,6 +168,11 @@ describe('sideby speed-line grok', () => {
         String(await run("printf '1\\n2\\n3\\n4\\n5\\n'")),
         '1\n2\n3\n4\n5 \x1b[2m· – tokens/s\x1b[0m\n',
       )
+      // WHY: of more than five lines Grok shows four and `… N more`; the speed stays on a line it shows.
+      assert.equal(
+        String(await run("printf '1\\n2\\n3\\n4\\n5\\n6\\n'")),
+        '1\n2\n3\n4 \x1b[2m· – tokens/s\x1b[0m\n5\n6\n',
+      )
       assert.equal(String(await run("printf 'mine\\n'; exit 3")), `mine\n${speed}`)
       assert.equal(String(await run('exit 4')), `[status line: exit 4]\n${speed}`)
       // WHY: Grok keeps the last row when a timer run fails, so such a failure must reach Grok as one.
@@ -176,9 +181,15 @@ describe('sideby speed-line grok', () => {
         '',
       )
       // WHY: a command that names an executable file runs it directly, as Grok does, even with a space in its path.
-      await writeFile(h.path('my row.sh'), "#!/bin/sh\nprintf 'row\\n'\n")
-      await chmod(h.path('my row.sh'), 0o755)
-      assert.equal(String(await run(h.path('my row.sh'))), `row\n${speed}`)
+      await h.write('my dir/row.sh', "#!/bin/sh\nprintf 'row\\n'\n")
+      await chmod(h.path('my dir/row.sh'), 0o755)
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell variable as written in Grok's config.toml
+      for (const named of [h.path('my dir/row.sh'), '$SCRIPTS/row.sh', '${SCRIPTS}/row.sh'])
+        assert.equal(String(await run(named)), `row\n${speed}`, named)
+      // WHY: the run ends when the command exits; a job it left holding stdout must not keep the row waiting.
+      const u = Date.now()
+      assert.equal(String(await run("printf 'bg\\n'; /bin/sleep 5 & exit 0")), `bg\n${speed}`)
+      assert.ok(Date.now() - u < 1500, 'a background job does not hold the row')
       const t = Date.now()
       assert.equal(
         String(await run("printf 'early\\n'; exec /bin/sleep 5", undefined, 300)),

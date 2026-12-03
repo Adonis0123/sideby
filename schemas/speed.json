@@ -108,6 +108,35 @@
                   ],
                   "description": "add: sideby's own status line block; wrap: the account's own status line command keeps running inside sideby's, which adds the speed under its output (ADR-0110)."
                 },
+                "command": {
+                  "type": "string",
+                  "description": "wrap: the account's own status line command, which keeps running."
+                },
+                "reason": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "const": "builtin"
+                    },
+                    {
+                      "type": "string",
+                      "const": "off"
+                    },
+                    {
+                      "type": "string",
+                      "const": "inline"
+                    },
+                    {
+                      "type": "string",
+                      "const": "multiline"
+                    },
+                    {
+                      "type": "string",
+                      "const": "empty"
+                    }
+                  ],
+                  "description": "taken: builtin (Grok draws the row itself), off (turned off, or no type = \"command\"), inline (status_line = { … }), multiline (the command spans lines) or empty (a blank command)."
+                },
                 "diff": {
                   "type": "string"
                 }

@@ -1024,6 +1024,24 @@ const SpeedAccount = Type.Object({
         "add: sideby's own status line block; wrap: the account's own status line command keeps running inside sideby's, which adds the speed under its output (ADR-0110).",
     }),
   ),
+  command: Type.Optional(
+    Type.String({ description: "wrap: the account's own status line command, which keeps running." }),
+  ),
+  reason: Type.Optional(
+    Type.Union(
+      [
+        Type.Literal('builtin'),
+        Type.Literal('off'),
+        Type.Literal('inline'),
+        Type.Literal('multiline'),
+        Type.Literal('empty'),
+      ],
+      {
+        description:
+          'taken: builtin (Grok draws the row itself), off (turned off, or no type = "command"), inline (status_line = { … }), multiline (the command spans lines) or empty (a blank command).',
+      },
+    ),
+  ),
   diff: Type.Optional(Type.String()),
 })
 

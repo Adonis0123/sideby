@@ -8124,7 +8124,7 @@ const MAIN = String.raw`
   // Output speed (spec §3.52, ADR-0109): one row per Host the user has. Grok's row sets up its status line: the plan is
   // read before it opens, applied after Add, and the toast's Undo reverses only the Accounts that step changed.
   // open is kept apart from plan so the preview keeps its content while it eases shut.
-  const spd = { busy: false, open: false, plan: null }
+  const spd = { busy: false, open: false, plan: null, exact: false }
   function speedChanged(r) {
     if (r && r.speed && S.state) S.state.speed = r.speed
     refreshSettings()
@@ -8137,7 +8137,7 @@ const MAIN = String.raw`
     refreshSettings()
     try {
       const r = await api('/api/speed/setup', { family: 'grok' })
-      if (r.plan && r.plan.status === 'ready') Object.assign(spd, { plan: r.plan, open: true })
+      if (r.plan && r.plan.status === 'ready') Object.assign(spd, { plan: r.plan, open: true, exact: false })
       else toast(r.plan && r.plan.status === 'enabled' ? t('sp.already') : t('sp.failed', { msg: (r.plan && r.plan.message) || 'blocked' }), { kind: r.plan && r.plan.status === 'enabled' ? 'ok' : 'fail' })
     } catch (e) { toast(t('sp.failed', { msg: e.message }), { kind: 'fail' }) }
     spd.busy = false
@@ -8174,7 +8174,7 @@ const MAIN = String.raw`
     const wrap = a.kind === 'wrap' ? 'Wrap' : ''
     if (a.status === 'off') return tx('sp.acc.off' + wrap, { account: h('b', null, a.account), file })
     if (a.status === 'on') return tx('sp.acc.on' + wrap, { account: h('b', null, a.account), file })
-    if (a.status === 'taken') return tx('sp.acc.taken', { account: h('b', null, a.account), file })
+    if (a.status === 'taken') return tx(a.reason ? 'sp.acc.taken.' + a.reason : 'sp.acc.taken', { account: h('b', null, a.account), file })
     return [h('b', null, a.account), ' · ', a.message]
   }
   function speedItems() {
@@ -8198,9 +8198,17 @@ const MAIN = String.raw`
           canAdd ? h('button', { class: 'btn btn-sm', type: 'button', 'data-key': 'sp-setup', 'aria-expanded': String(spd.open), 'aria-busy': spd.busy && !spd.open ? 'true' : null, disabled: spd.busy || Boolean(x.problem), onclick: speedPreview }, spd.busy && !spd.open ? spinner() : null, t('sp.setup')) : null,
           canRemove ? h('button', { class: 'link-btn small', type: 'button', 'data-key': 'sp-remove', disabled: spd.busy, onclick: () => speedWrite('/api/speed/teardown', false) }, t('sp.remove')) : null))
       const plan = spd.plan
+      // A wrapped account's diff shows its own line as removed; the plain words come first so it does not read as lost.
+      const wraps = Boolean(plan) && plan.accounts.some((a) => a.status === 'off' && a.kind === 'wrap')
+      const diff = plan ? diffView(plan.diff.replace(/\n$/, ''), 'diff-wrap') : null
       const body = plan ? [
-        plan.accounts.some((a) => a.status === 'off' && a.kind === 'wrap') ? h('p', { class: 'small' }, t('sp.wrapNote')) : null,
-        diffView(plan.diff.replace(/\n$/, ''), 'diff-wrap'),
+        wraps ? h('ul', { class: 'pr-notes' }, plan.accounts.filter((a) => a.status === 'off').map((a) => h('li', { 'data-key': 'sp-prev-' + a.account },
+          a.kind === 'wrap'
+            ? tx('sp.prev.wrap', { account: h('b', null, a.account), command: h('code', null, a.command || '') })
+            : tx('sp.prev.add', { account: h('b', null, a.account), file: h('code', null, a.file) })))) : diff,
+        wraps ? h('p', { class: 'small' }, h('button', { class: 'link-btn small', type: 'button', 'data-key': 'sp-exact', 'aria-expanded': String(spd.exact), disabled: !spd.open, onclick: () => { spd.exact = !spd.exact; refreshSettings() } }, t(spd.exact ? 'sp.hideChange' : 'sp.showChange'))) : null,
+        wraps ? h('div', { class: 'reveal' + (spd.exact ? ' is-open' : ''), 'data-patch': '', 'data-key': 'sp-exact-diff', inert: spd.exact ? undefined : true },
+          h('div', { class: 'reveal-in', 'data-patch': '' }, diff)) : null,
         h('div', { class: 'row-actions', 'data-patch': '' },
           h('button', { class: 'btn btn-primary btn-sm', type: 'button', 'data-key': 'sp-confirm', disabled: spd.busy || !spd.open, onclick: () => speedWrite('/api/speed/setup', false) }, spd.busy && spd.open ? spinner() : null, t('sp.add')),
           h('button', { class: 'link-btn small', type: 'button', disabled: spd.busy || !spd.open, onclick: () => { spd.open = false; refreshSettings() } }, t('btn.cancel')))] : []
