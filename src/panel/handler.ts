@@ -132,6 +132,7 @@ import { SECRET_VAR_NAME, secretVarFor, setSecret } from '../core/secret-file.ts
 import { readHandoffChains, withHandoffs } from '../core/session-handoffs.ts'
 import { SKILL_INSTALL } from '../core/skill-check.ts'
 import { type RepoLayer, SKILL_SCOPE_FAMILIES, type SkillScope } from '../core/skill-scopes.ts'
+import type { SpeedOverview } from '../core/speed.ts'
 import { TERMINALS } from '../core/terminal.ts'
 import {
   checkThemeData,
@@ -572,6 +573,11 @@ export interface PanelState {
    * without Claude or Codex Accounts, unless some are set.
    */
   skillScopes?: { scopes: SkillScope[]; repoSkills: RepoLayer[] }
+  /**
+   * Output speed (spec §3.52, ADR-0109): per Host the user has, whether its sessions show it, and each Grok Account's
+   * status line (scanned, never quoted). Absent without Claude Code, pi or Grok Build Accounts.
+   */
+  speed?: SpeedOverview
 }
 
 export interface PanelTrust {
@@ -1084,6 +1090,16 @@ function optBool(body: Record<string, unknown>, key: string): boolean {
   return v
 }
 
+/** `/api/speed/*`: the family, the optional `accounts` refs and that family's setup. */
+function speedRoute(body: Record<string, unknown>, rt: Runtime) {
+  const family = optString(body, 'family')
+  if (!family) throw new HttpError(400, '"family" is required')
+  const v = body.accounts
+  if (v !== undefined && v !== null && (!Array.isArray(v) || !v.every((x) => typeof x === 'string')))
+    throw new HttpError(400, '"accounts" must be a list of account names')
+  return { family, only: (v ?? undefined) as string[] | undefined, setup: rt.speedSetup(family) }
+}
+
 type Settled<T> = { value?: T; error?: string }
 
 function settle<T>(p: Promise<T>): Promise<Settled<T>> {
@@ -1442,6 +1458,9 @@ async function buildState(
   const trust = await panelTrust(rt, accounts).catch(() => undefined)
   const memory = await panelMemory(rt, accounts).catch(() => undefined)
   const skillScopes = await panelSkillScopes(rt, accounts).catch(() => undefined)
+  const speed = accounts.some((a) => SPEED_FAMILIES.includes(a.family))
+    ? await rt.speedStatus(accounts).catch(() => undefined)
+    : undefined
   const permissions = aiTaskPermissions(rt.config)
   return {
     schemaVersion: 1,
@@ -1498,8 +1517,12 @@ async function buildState(
     ...(trust ? { trust } : {}),
     ...(memory ? { memory } : {}),
     ...(skillScopes ? { skillScopes } : {}),
+    ...(speed ? { speed } : {}),
   }
 }
+
+/** The Hosts whose Accounts make the Panel show its "Output speed" settings (spec §3.52). */
+const SPEED_FAMILIES = ['claude', 'pi', 'grok']
 
 /**
  * ADR-0106, ADR-0107: the Panel's view of Skill Scopes and `repoSkills` (spec §3.49, §3.50), from the config and the
@@ -3296,6 +3319,44 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         )
         await nudgeMenubar(autostartCtx(rt)).catch(() => false)
         return { family, changed: Boolean(result.changed), result, status }
+      },
+    },
+    // ADR-0109: the speed status line of each Grok Account; without `confirm` the plan, with it the change. `accounts`
+    // limits it to those refs, so the toast's Undo reverses only the Accounts the step it undoes changed.
+    '/api/speed/setup': {
+      writes: (body) => body.confirm === true,
+      async run(body) {
+        const rt = await getRuntime()
+        const { family, only, setup } = speedRoute(body, rt)
+        if (body.confirm !== true)
+          return { family, applied: false, changed: false, plan: await setup.plan(only) }
+        const after = await setup.apply(only)
+        return {
+          family,
+          applied: after.status === 'enabled',
+          changed: after.changed,
+          accountsChanged: after.accountsChanged,
+          plan: after,
+          speed: await rt.speedStatus(),
+        }
+      },
+    },
+    '/api/speed/teardown': {
+      writes: (body) => body.confirm === true,
+      async run(body) {
+        const rt = await getRuntime()
+        const { family, only, setup } = speedRoute(body, rt)
+        if (body.confirm !== true)
+          return { family, applied: false, changed: false, plan: await setup.teardownPlan(only) }
+        const after = await setup.teardown(only)
+        return {
+          family,
+          applied: after.status === 'enabled',
+          changed: after.changed,
+          accountsChanged: after.accountsChanged,
+          plan: after,
+          speed: await rt.speedStatus(),
+        }
       },
     },
     // Marks one Pending Decision done (or every open one with `all`, or the `ids` the page showed: a Project's replied

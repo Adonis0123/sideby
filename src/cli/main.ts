@@ -488,6 +488,20 @@ Examples:
   sideby progress on --every 15
   sideby progress off
 Exit: 0 shown or done (also when nothing changed); 2 an interval or option it does not take.`,
+  speed: `sideby speed [--json]
+       sideby speed setup grok [<account>...] [--yes] [--json]
+       sideby speed teardown grok [<account>...] [--yes] [--json]
+
+Show the output speed (\`62 tokens/s\`) inside your AI sessions. Without a subcommand: for each AI you have an account
+of, whether its sessions show it. Claude Code and pi show it in sessions sideby starts (config claudeMod, piMod; on by
+default). Grok Build shows it in its status line once \`sideby speed setup grok\` adds that to each Grok account's
+config.toml: the speed of each finished turn, output tokens over the time the model spent writing them (thinking
+included; waiting for the first token, hooks and tools left out). An account that already has its own status line is
+skipped, since Grok shows only one. Setup changes nothing else in the files; \`teardown\` takes those lines back out.
+Both show the change first and make it with --yes; Grok shows the change after it restarts. Name accounts to change
+only those (an undo passes back the accountsChanged of the step it undoes). Codex and Antigravity CLI cannot show it
+yet.
+Exit: 0 shown or done; 10 a change was shown and waits for --yes; 1 nothing could be changed (the reason is printed).`,
   trust: `sideby trust [--dir <path>] [--json]
        sideby trust on|off [--yes] [--json]
        sideby trust undo [--yes] [--json]
@@ -726,6 +740,7 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
   },
   progress: { flags: ['json'], valued: ['every'] },
   trust: { flags: ['json', 'yes'], valued: ['dir'] },
+  speed: { flags: ['json', 'yes'] },
   memory: { flags: ['json', 'yes'], valued: ['dir'] },
   skills: { flags: ['json'], valued: ['dir'] },
   new: { flags: ['api', 'json', 'next'], valued: ['alias', 'vendor'] },
@@ -915,6 +930,11 @@ export async function main(
   if (first === 'unattended-hook') {
     const { runUnattendedHook } = await import('../unattended/hook.ts')
     return runUnattendedHook(rest, process.env, process.stdin, { out: process.stdout, err: process.stderr })
+  }
+  // ADR-0109: Grok runs the speed line on every status line refresh, several times a second during a turn; same fast path.
+  if (first === 'speed-line') {
+    const { runSpeedLine } = await import('../speed/grok-line.ts')
+    return runSpeedLine(rest, process.env, process.stdin, process.stdout)
   }
   // Progress Reminders' hook runs after every turn and on every prompt in the background (spec §3.42); same fast path.
   if (first === 'progress-hook') {
@@ -1146,6 +1166,8 @@ async function dispatch(
       return await cmds.cmdProgress(parsed, io)
     case 'trust':
       return await cmds.cmdTrust(parsed, io)
+    case 'speed':
+      return await cmds.cmdSpeed(parsed, io)
     case 'memory':
       return await cmds.cmdMemory(parsed, io)
     case 'skills':

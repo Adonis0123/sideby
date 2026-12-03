@@ -6195,6 +6195,83 @@ export async function cmdTrust(a: ParsedArgs, io: Io): Promise<number> {
   return 0
 }
 
+/**
+ * `sideby speed` (spec §3.52, ADR-0109): whether each Host shows the output speed; `setup|teardown grok [<account>...]`
+ * change it, in every Grok account or only the ones named.
+ */
+export async function cmdSpeed(a: ParsedArgs, io: Io): Promise<number> {
+  const [sub, ...rest] = a.positionals
+  const asJson = a.flags.has('json')
+  const usage =
+    'usage: sideby speed [--json] | sideby speed setup|teardown grok [<account>...] [--yes] [--json]'
+  const change = sub === 'setup' || sub === 'teardown'
+  if (
+    a.rest.length ||
+    (sub !== undefined && sub !== 'status' && !change) ||
+    (change ? !rest.length : rest.length)
+  )
+    throw new UsageError(usage)
+  for (const k of a.flags.keys())
+    if (k !== 'json' && !(k === 'yes' && change))
+      throw new UsageError(`--${k} does not go with \`sideby speed ${sub ?? ''}\`; ${usage}`)
+  const rt = await createRuntime()
+  if (!change) {
+    const st = await rt.speedStatus()
+    if (asJson) {
+      json(io, st)
+      return 0
+    }
+    if (!st.hosts.length) io.out('No accounts yet; add one with `sideby new <family> <name>`.')
+    const word = {
+      on: c.green('on'),
+      off: c.yellow('off'),
+      partly: c.yellow('partly'),
+      unsupported: c.dim('—'),
+    }
+    for (const h of st.hosts) {
+      io.out(`${c.bold(h.title)}: ${word[h.status]} ${c.dim(h.how)}`)
+      for (const x of h.accounts ?? []) io.out(`  ${x.account} ${x.status} ${c.dim(x.message)}`)
+      if (h.problem) io.out(c.yellow(`  ${h.problem}`))
+    }
+    return 0
+  }
+  const [family, ...named] = rest as [string, ...string[]]
+  const setup = rt.speedSetup(family)
+  const only = named.length
+    ? (await Promise.all(named.map((r) => rt.resolve(r)))).map((x) => x.ref)
+    : undefined
+  const apply = a.flags.has('yes')
+  const plan = sub === 'setup' ? await setup.plan(only) : await setup.teardownPlan(only)
+  if (plan.status !== 'ready' || !apply) {
+    if (asJson) json(io, { action: sub, family, applied: false, plan })
+    else {
+      io.out(plan.message)
+      for (const x of plan.accounts)
+        if ((x.status !== 'off' || sub === 'setup') && x.message !== plan.message)
+          io.out(`  ${x.account}: ${c.dim(x.message)}`)
+      if (plan.status === 'ready') {
+        io.out(`\n${sub === 'setup' ? `${setup.summary}\n` : ''}Changes:\n`)
+        io.out(plan.diff)
+        io.out(
+          c.cyan(
+            `\nApply it with \`sideby speed ${sub} ${[family, ...named].join(' ')} --yes\`${sub === 'setup' ? `; undo any time with \`sideby speed teardown ${family}\`` : ''}.`,
+          ),
+        )
+      }
+    }
+    // 10: the change is shown and waits for the user's yes (spec §3.9); agents ask before adding --yes.
+    return plan.status === 'blocked' ? 1 : plan.status === 'ready' ? 10 : 0
+  }
+  const after = sub === 'setup' ? await setup.apply(only) : await setup.teardown(only)
+  if (asJson) json(io, { action: sub, family, applied: after.changed, plan: after })
+  else {
+    io.out(`${after.status === 'enabled' ? c.green('✓') : c.red('✗')} ${after.message}`)
+    for (const x of after.accounts)
+      if (x.message !== after.message) io.out(`  ${x.account}: ${c.dim(x.message)}`)
+  }
+  return after.status === 'enabled' ? 0 : 1
+}
+
 /** `sideby memory [status|on|off]` (spec §3.44, ADR-0081): Shared Project Memory between Claude accounts. */
 export async function cmdMemory(a: ParsedArgs, io: Io): Promise<number> {
   const [sub, ...rest] = a.positionals

@@ -1,0 +1,177 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sideby/speed.json",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "hosts"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "hosts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "family",
+          "title",
+          "status",
+          "how"
+        ],
+        "properties": {
+          "family": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "on"
+              },
+              {
+                "type": "string",
+                "const": "off"
+              },
+              {
+                "type": "string",
+                "const": "partly"
+              },
+              {
+                "type": "string",
+                "const": "unsupported"
+              }
+            ],
+            "description": "on: sessions show the output speed (Grok: every account setup can change has it; one that keeps its own status line shows no speed); off: they could, once turned on or set up; partly: some Grok accounts have it and setup can add it to the others; unsupported: this AI cannot show it yet."
+          },
+          "how": {
+            "type": "string",
+            "description": "Where it shows, or what to do next."
+          },
+          "accounts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "account",
+                "file",
+                "status",
+                "message"
+              ],
+              "properties": {
+                "account": {
+                  "type": "string"
+                },
+                "file": {
+                  "type": "string",
+                  "description": "The account's config.toml, with ~ for the home folder."
+                },
+                "status": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "const": "on"
+                    },
+                    {
+                      "type": "string",
+                      "const": "off"
+                    },
+                    {
+                      "type": "string",
+                      "const": "taken"
+                    },
+                    {
+                      "type": "string",
+                      "const": "blocked"
+                    }
+                  ],
+                  "description": "on: sideby's status line is there; off: not there (setup adds it); taken: the account has its own status line, so it is skipped; blocked: sideby cannot change the file safely (see message)."
+                },
+                "message": {
+                  "type": "string"
+                },
+                "diff": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Grok Build: each account's status line."
+          },
+          "problem": {
+            "type": "string",
+            "description": "Grok Build: why setup cannot run now, such as sideby missing from PATH."
+          }
+        }
+      },
+      "description": "Each AI you have an account of (spec §3.52, ADR-0109)."
+    },
+    "_notice": {
+      "type": "object",
+      "properties": {
+        "update": {
+          "type": "object",
+          "required": [
+            "current",
+            "latest",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "current": {
+              "type": "string"
+            },
+            "latest": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "Run it after the user agrees: it shows the plan and exits 10; then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        },
+        "skill": {
+          "type": "object",
+          "required": [
+            "installed",
+            "current",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "installed": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The skill's version; null when it has none."
+            },
+            "current": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "`sideby update`, which updates the skill with sideby: run it after the user agrees; it shows the plan and exits 10, then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "description": "Not the answer to the task: mention it briefly afterwards and offer to update."
+    }
+  },
+  "title": "sideby speed --json"
+}

@@ -148,6 +148,18 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     feature: 'setting.trust',
   },
   {
+    id: 'speed',
+    group: 'accounts',
+    usage: 'sideby speed [setup|teardown grok [<account>...]] [--yes]',
+    help: 'show the output speed (tokens per second) inside your AI sessions: whether each AI shows it (Claude Code and pi do in sessions sideby starts), and setup|teardown grok to add it to (or take it out of) the status line of each Grok account, shown first',
+    summary: {
+      en: 'Show how many tokens per second the AI writes, inside the session',
+      zh: '在会话里显示 AI 每秒输出多少 token',
+    },
+    example: 'sideby speed setup grok',
+    feature: 'setting.speed',
+  },
+  {
     id: 'memory',
     group: 'accounts',
     usage: 'sideby memory [on|off] [--dir <path>] [--yes]',

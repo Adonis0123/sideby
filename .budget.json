@@ -401,7 +401,7 @@
     }
   },
   "tests": {
-    "total": 2263,
+    "total": 2269,
     "files": {
       "mods/claude/hooks/register.test.ts": 8,
       "scripts/budget.test.ts": 7,
@@ -519,6 +519,7 @@
       "src/core/skill-scopes-launch.test.ts": 10,
       "src/core/skill-scopes.test.ts": 3,
       "src/core/skill-version.test.ts": 2,
+      "src/core/speed-grok.test.ts": 2,
       "src/core/task-spec.test.ts": 9,
       "src/core/terminal.test.ts": 20,
       "src/core/themes.test.ts": 8,
@@ -606,6 +607,7 @@
       "src/quota/claude-statusline.test.ts": 10,
       "src/quota/statusline-tap.test.ts": 10,
       "src/runtime.test.ts": 7,
+      "src/speed/grok-line.test.ts": 4,
       "src/unattended/attended.test.ts": 11,
       "src/unattended/hook.test.ts": 43,
       "src/unattended/wait.test.ts": 23
@@ -820,6 +822,12 @@
         "reason": "pi extension: the Launch argument rules (interactive only, piMod false, subcommands) and the speed math over a fake clock; both pure logic",
         "from": 2261,
         "to": 2263
+      },
+      {
+        "date": "2026-12-03",
+        "reason": "ADR-0109: data writes into each Grok config.toml (setup/teardown byte for byte) and pure logic (TOML table scan, Grok turn speed math, the speed line's leaf imports)",
+        "from": 2263,
+        "to": 2269
       }
     ]
   },

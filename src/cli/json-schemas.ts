@@ -1006,6 +1006,21 @@ const HistoryCategories = Type.Object(
   { description: 'Set when a plugin sorts Projects into Project Categories (ADR-0044).' },
 )
 
+/** One Grok account's speed status line (spec §3.52, ADR-0109). */
+const SpeedAccount = Type.Object({
+  account: Type.String(),
+  file: Type.String({ description: "The account's config.toml, with ~ for the home folder." }),
+  status: Type.Union(
+    [Type.Literal('on'), Type.Literal('off'), Type.Literal('taken'), Type.Literal('blocked')],
+    {
+      description:
+        "on: sideby's status line is there; off: not there (setup adds it); taken: the account has its own status line, so it is skipped; blocked: sideby cannot change the file safely (see message).",
+    },
+  ),
+  message: Type.String(),
+  diff: Type.Optional(Type.String()),
+})
+
 export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
   pin: PinResult,
   unpin: PinResult,
@@ -2924,6 +2939,63 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
       ),
     },
     { title: 'sideby trust [--dir <path>] --json' },
+  ),
+  speed: Type.Object(
+    {
+      schemaVersion: Version,
+      hosts: Type.Array(
+        Type.Object({
+          family: Type.String(),
+          title: Type.String(),
+          status: Type.Union(
+            [Type.Literal('on'), Type.Literal('off'), Type.Literal('partly'), Type.Literal('unsupported')],
+            {
+              description:
+                'on: sessions show the output speed (Grok: every account setup can change has it; one that keeps its own status line shows no speed); off: they could, once turned on or set up; partly: some Grok accounts have it and setup can add it to the others; unsupported: this AI cannot show it yet.',
+            },
+          ),
+          how: Type.String({ description: 'Where it shows, or what to do next.' }),
+          accounts: Type.Optional(
+            Type.Array(SpeedAccount, { description: "Grok Build: each account's status line." }),
+          ),
+          problem: Type.Optional(
+            Type.String({
+              description: 'Grok Build: why setup cannot run now, such as sideby missing from PATH.',
+            }),
+          ),
+        }),
+        { description: 'Each AI you have an account of (spec §3.52, ADR-0109).' },
+      ),
+    },
+    { title: 'sideby speed --json' },
+  ),
+  'speed-setup': Type.Object(
+    {
+      schemaVersion: Version,
+      action: Type.Union([Type.Literal('setup'), Type.Literal('teardown')]),
+      family: Type.String(),
+      applied: Type.Boolean({
+        description:
+          'True when files were changed; false when only the change was shown (exit 10) or nothing could be.',
+      }),
+      plan: Type.Object({
+        status: Type.Union([Type.Literal('ready'), Type.Literal('enabled'), Type.Literal('blocked')], {
+          description:
+            'ready: there is something to change (shown in diff); enabled: nothing left to do; blocked: see message and each account.',
+        }),
+        message: Type.String(),
+        diff: Type.String({ description: 'The lines added or removed per file; never a line of your own.' }),
+        accounts: Type.Array(SpeedAccount),
+        changed: Type.Optional(Type.Boolean()),
+        accountsChanged: Type.Optional(
+          Type.Array(Type.String(), {
+            description:
+              'After --yes: the accounts this call changed. Passing them to the opposite command undoes only them.',
+          }),
+        ),
+      }),
+    },
+    { title: 'sideby speed setup|teardown grok [<account>...] --json' },
   ),
   'trust-set': Type.Object(
     {

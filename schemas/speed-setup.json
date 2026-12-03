@@ -1,0 +1,193 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sideby/speed-setup.json",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "action",
+    "family",
+    "applied",
+    "plan"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "action": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "setup"
+        },
+        {
+          "type": "string",
+          "const": "teardown"
+        }
+      ]
+    },
+    "family": {
+      "type": "string"
+    },
+    "applied": {
+      "type": "boolean",
+      "description": "True when files were changed; false when only the change was shown (exit 10) or nothing could be."
+    },
+    "plan": {
+      "type": "object",
+      "required": [
+        "status",
+        "message",
+        "diff",
+        "accounts"
+      ],
+      "properties": {
+        "status": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "ready"
+            },
+            {
+              "type": "string",
+              "const": "enabled"
+            },
+            {
+              "type": "string",
+              "const": "blocked"
+            }
+          ],
+          "description": "ready: there is something to change (shown in diff); enabled: nothing left to do; blocked: see message and each account."
+        },
+        "message": {
+          "type": "string"
+        },
+        "diff": {
+          "type": "string",
+          "description": "The lines added or removed per file; never a line of your own."
+        },
+        "accounts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "account",
+              "file",
+              "status",
+              "message"
+            ],
+            "properties": {
+              "account": {
+                "type": "string"
+              },
+              "file": {
+                "type": "string",
+                "description": "The account's config.toml, with ~ for the home folder."
+              },
+              "status": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "const": "on"
+                  },
+                  {
+                    "type": "string",
+                    "const": "off"
+                  },
+                  {
+                    "type": "string",
+                    "const": "taken"
+                  },
+                  {
+                    "type": "string",
+                    "const": "blocked"
+                  }
+                ],
+                "description": "on: sideby's status line is there; off: not there (setup adds it); taken: the account has its own status line, so it is skipped; blocked: sideby cannot change the file safely (see message)."
+              },
+              "message": {
+                "type": "string"
+              },
+              "diff": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "changed": {
+          "type": "boolean"
+        },
+        "accountsChanged": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "After --yes: the accounts this call changed. Passing them to the opposite command undoes only them."
+        }
+      }
+    },
+    "_notice": {
+      "type": "object",
+      "properties": {
+        "update": {
+          "type": "object",
+          "required": [
+            "current",
+            "latest",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "current": {
+              "type": "string"
+            },
+            "latest": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "Run it after the user agrees: it shows the plan and exits 10; then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        },
+        "skill": {
+          "type": "object",
+          "required": [
+            "installed",
+            "current",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "installed": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The skill's version; null when it has none."
+            },
+            "current": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "`sideby update`, which updates the skill with sideby: run it after the user agrees; it shows the plan and exits 10, then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "description": "Not the answer to the task: mention it briefly afterwards and offer to update."
+    }
+  },
+  "title": "sideby speed setup|teardown grok [<account>...] --json"
+}

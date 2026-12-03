@@ -247,6 +247,8 @@ import {
   skillScopeHookPart,
   skillScopeOwnLines,
 } from './core/skill-scopes.ts'
+import { type SpeedOverview, speedOverview } from './core/speed.ts'
+import { type SpeedGrokSetup, speedGrokSetup } from './core/speed-grok.ts'
 import { systemTrash as systemTrashIn } from './core/trash.ts'
 import {
   groupSuggestion,
@@ -629,6 +631,10 @@ export interface Runtime {
   unattendedStatus(): Promise<UnattendedStatus>
   /** Plan, apply and teardown for a Family that installs Unattended Mode into its global hooks file (ADR-0089). */
   unattendedSetup?(family: string): AgyUnattendedSetup
+  /** Output speed (spec §3.52, ADR-0109): for each Host the user has an Account of, whether its sessions show it. */
+  speedStatus(known?: readonly Account[]): Promise<SpeedOverview>
+  /** Plan, apply and teardown of the speed status line in each Grok Account (ADR-0109); a UserError for another Family. */
+  speedSetup(family: string): SpeedGrokSetup
   /**
    * Runs every Plugin's `unattended.ended` hook for one stretch that ended; a failing Plugin affects only itself and is
    * returned with its error.
@@ -1374,6 +1380,18 @@ export async function createRuntime(
     for (const f of families.values()) out.push(...(await discoverAccounts(f, paths.home, ignore)))
     return out
   }
+
+  /** ADR-0109: the Grok speed status line over every Grok Account, the Main one first. */
+  const grokSpeed = (known?: readonly Account[]) =>
+    speedGrokSetup({
+      home: paths.home,
+      env,
+      accounts: async () =>
+        (known ?? (await accounts()))
+          .filter((a) => a.family === 'grok')
+          .sort((a, b) => Number(b.isMain) - Number(a.isMain))
+          .map((a) => ({ ref: a.ref, dir: a.dir, isMain: a.isMain })),
+    })
 
   /** Same Login groups (spec §3.21) among `list`: ref → the other refs. Only Families that group take part. */
   const groupsOf = async (list: readonly Account[]): Promise<Map<string, string[]>> => {
@@ -2880,6 +2898,31 @@ export async function createRuntime(
           { code: 'no-setup' },
         )
       return agyUnattendedSetup({ home: paths.home, stateDir: paths.stateDir, env })
+    },
+    async speedStatus(known) {
+      const fresh = await loadConfig(paths.configFile).catch(() => null)
+      const all = known ?? (await accounts())
+      const have = [...new Set(all.map((a) => a.family))].flatMap((id) => {
+        const f = families.get(id)
+        return f ? [{ id, title: f.title }] : []
+      })
+      return speedOverview({
+        families: have,
+        claudeMod: (fresh ?? config).claudeMod !== false,
+        piMod: (fresh ?? config).piMod !== false,
+        grokPlan: () => grokSpeed(all).plan(),
+      })
+    },
+    speedSetup(familyId) {
+      familyOf(familyId)
+      if (familyId !== 'grok')
+        throw new UserError(
+          familyId === 'claude' || familyId === 'pi'
+            ? `${familyOf(familyId).title} needs no setup: sessions sideby starts show the speed (config ${familyId === 'claude' ? 'claudeMod' : 'piMod'})`
+            : `${familyOf(familyId).title} cannot show the output speed yet; \`sideby speed\` says why`,
+          { code: 'no-setup' },
+        )
+      return grokSpeed()
     },
     async unattendedEnded(ctx) {
       return (await bus.runIsolated('unattended.ended', '', ctx))

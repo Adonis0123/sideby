@@ -6366,8 +6366,8 @@ const MAIN = String.raw`
 
   // Quota setup: preview the diff, apply, then offer Undo (teardown) in the toast.
   let qs = null
-  function diffView(diff) {
-    return h('pre', { class: 'diff' }, diff.split('\n').map((l) => h('span', {
+  function diffView(diff, cls) {
+    return h('pre', { class: 'diff' + (cls ? ' ' + cls : '') }, diff.split('\n').map((l) => h('span', {
       class: l.startsWith('@@') ? 'hunk' : l.startsWith('+') && !l.startsWith('+++') ? 'add' : l.startsWith('-') && !l.startsWith('---') ? 'del' : null,
     }, l || ' ')))
   }
@@ -8085,7 +8085,7 @@ const MAIN = String.raw`
       const stuck = items.filter((x) => x.status === 'blocked' || x.status === 'busy')
       if (stuck.length) toast(t('tr.notRemoved', { msg: stuck.map((x) => x.why || x.path).join('; ') }), { kind: 'fail' })
       else toast(tn('tr.removed', done))
-      Object.assign(tu, { open: false, items: null })
+      tu.open = false
     } catch (e) { toast(t('tr.notRemoved', { msg: e.message }), { kind: 'fail' }) }
     tu.busy = false
     refreshSettings()
@@ -8119,6 +8119,95 @@ const MAIN = String.raw`
     }
     if (!BOOT.readOnly && !askBridged(BOOT, window))
       out.push(h('p', { class: 'small' }, h('button', { class: 'link-btn small', type: 'button', 'data-key': 'tr-ask', onclick: () => openAsk({ text: t('ai.ask.trust') }) }, t('adv.ask'))))
+    return out
+  }
+  // Output speed (spec §3.52, ADR-0109): one row per Host the user has. Grok's row sets up its status line: the plan is
+  // read before it opens, applied after Add, and the toast's Undo reverses only the Accounts that step changed.
+  // open is kept apart from plan so the preview keeps its content while it eases shut.
+  const spd = { busy: false, open: false, plan: null }
+  function speedChanged(r) {
+    if (r && r.speed && S.state) S.state.speed = r.speed
+    refreshSettings()
+    load({ silent: true })
+  }
+  async function speedPreview() {
+    if (spd.busy) return
+    if (spd.open) { spd.open = false; refreshSettings(); return }
+    spd.busy = true
+    refreshSettings()
+    try {
+      const r = await api('/api/speed/setup', { family: 'grok' })
+      if (r.plan && r.plan.status === 'ready') Object.assign(spd, { plan: r.plan, open: true })
+      else toast(r.plan && r.plan.status === 'enabled' ? t('sp.already') : t('sp.failed', { msg: (r.plan && r.plan.message) || 'blocked' }), { kind: r.plan && r.plan.status === 'enabled' ? 'ok' : 'fail' })
+    } catch (e) { toast(t('sp.failed', { msg: e.message }), { kind: 'fail' }) }
+    spd.busy = false
+    refreshSettings()
+  }
+  // accounts: only these refs (an Undo); without it, every Grok account.
+  async function speedWrite(path, undone, accounts) {
+    if (spd.busy) return
+    spd.busy = true
+    refreshSettings()
+    const add = path === '/api/speed/setup'
+    try {
+      const r = await api(path, accounts ? { family: 'grok', confirm: true, accounts } : { family: 'grok', confirm: true })
+      spd.open = false
+      const done = r.accountsChanged || []
+      if (r.applied) toast(undone ? t('sp.undone') : t(add ? 'sp.added' : 'sp.removed'), !undone && done.length ? { key: 'sp', action: { label: t('toast.undo'), run: () => speedWrite(add ? '/api/speed/teardown' : '/api/speed/setup', true, done) }, duration: 10000 } : { key: 'sp' })
+      else toast(t('sp.failed', { msg: (r.plan && r.plan.message) || 'blocked' }), { kind: 'fail' })
+      spd.busy = false
+      speedChanged(r)
+    } catch (e) { spd.busy = false; toast(t('sp.failed', { msg: e.message }), { kind: 'fail' }); refreshSettings() }
+  }
+  // The words come from here, by Host and state; only a reason sideby could not foresee is the server's own text.
+  function speedHow(x) {
+    if (x.status === 'unsupported') return t('sp.no.' + x.family)
+    if (x.family === 'grok') {
+      const accts = x.accounts || []
+      if (x.status === 'on') return t(accts.every((a) => a.status === 'on') ? 'sp.grokOn' : 'sp.grokOnSome')
+      return t(x.status === 'partly' ? 'sp.grokPartly' : accts.some((a) => a.status === 'off') ? 'sp.grokOff' : 'sp.grokNone')
+    }
+    return t(x.status === 'on' ? 'sp.modOn.' + x.family : 'sp.modOff', { cmd: 'sideby config set ' + (x.family === 'claude' ? 'claudeMod' : 'piMod') + ' true --yes' })
+  }
+  function speedAccountLine(a) {
+    const file = h('code', null, a.file)
+    if (a.status === 'off') return tx('sp.acc.off', { account: h('b', null, a.account), file })
+    if (a.status === 'on') return tx('sp.acc.on', { account: h('b', null, a.account), file })
+    if (a.status === 'taken') return tx('sp.acc.taken', { account: h('b', null, a.account), file })
+    return [h('b', null, a.account), ' · ', a.message]
+  }
+  function speedItems() {
+    const hosts = S.state.speed.hosts
+    const out = []
+    hosts.forEach((x, i) => {
+      const chip = x.status === 'on' ? ['chip-ok', t('ah.on')] : x.status === 'partly' ? ['chip-warn', t('sp.partly')] : x.status === 'off' ? ['', t('ah.off')] : ['', t('sp.unsupported')]
+      const row = h('div', { class: 'set-row', 'data-patch': '', 'data-key': 'sp-' + x.family },
+        h('div', { class: 'set-text' }, h('span', { class: 'set-label' }, x.title), h('span', { class: 'set-hint' }, speedHow(x))),
+        h('span', { class: 'chip chip-sm ' + chip[0] }, chip[1]))
+      out.push(i ? row : fm('speed', row))
+      if (x.family !== 'grok') return
+      const accts = x.accounts || []
+      const canAdd = accts.some((a) => a.status === 'off')
+      const canRemove = accts.some((a) => a.status === 'on')
+      if (accts.length > 1 || accts.some((a) => a.status === 'taken' || a.status === 'blocked'))
+        out.push(h('ul', { class: 'pr-notes', 'data-patch': '' }, accts.map((a) => h('li', { 'data-key': 'sp-acc-' + a.account }, speedAccountLine(a)))))
+      if (x.problem) out.push(h('p', { class: 'small' }, t('sp.failed', { msg: x.problem })))
+      if (!BOOT.readOnly && (canAdd || canRemove))
+        out.push(h('div', { class: 'row-actions', 'data-patch': '' },
+          canAdd ? h('button', { class: 'btn btn-sm', type: 'button', 'data-key': 'sp-setup', 'aria-expanded': String(spd.open), 'aria-busy': spd.busy && !spd.open ? 'true' : null, disabled: spd.busy || Boolean(x.problem), onclick: speedPreview }, spd.busy && !spd.open ? spinner() : null, t('sp.setup')) : null,
+          canRemove ? h('button', { class: 'link-btn small', type: 'button', 'data-key': 'sp-remove', disabled: spd.busy, onclick: () => speedWrite('/api/speed/teardown', false) }, t('sp.remove')) : null))
+      const plan = spd.plan
+      const body = plan ? [
+        diffView(plan.diff.replace(/\n$/, ''), 'diff-wrap'),
+        h('div', { class: 'row-actions', 'data-patch': '' },
+          h('button', { class: 'btn btn-primary btn-sm', type: 'button', 'data-key': 'sp-confirm', disabled: spd.busy || !spd.open, onclick: () => speedWrite('/api/speed/setup', false) }, spd.busy && spd.open ? spinner() : null, t('sp.add')),
+          h('button', { class: 'link-btn small', type: 'button', disabled: spd.busy || !spd.open, onclick: () => { spd.open = false; refreshSettings() } }, t('btn.cancel')))] : []
+      if (!BOOT.readOnly)
+        out.push(h('div', { class: 'reveal' + (spd.open ? ' is-open' : ''), 'data-patch': '', 'data-key': 'sp-plan', inert: spd.open ? undefined : true },
+          h('div', { class: 'reveal-in', 'data-patch': '' }, body)))
+    })
+    if (!BOOT.readOnly && !askBridged(BOOT, window))
+      out.push(h('p', { class: 'small' }, h('button', { class: 'link-btn small', type: 'button', 'data-key': 'sp-ask', onclick: () => openAsk({ text: t('ai.ask.speed') }) }, t('adv.ask'))))
     return out
   }
   // Shared Project Memory (spec §3.44, ADR-0081): the switch writes config claude.shareMemory at once (the words beside
@@ -8202,6 +8291,7 @@ const MAIN = String.raw`
     if (S.state && (S.state.quotaChecks || []).length) out.push('checks')
     if (S.state && S.state.network) out.push('net')
     if (S.state && S.state.progress) out.push('progress')
+    if (S.state && S.state.speed && S.state.speed.hosts.length) out.push('speed')
     if (S.state && S.state.trust) out.push('trust')
     if (S.state && S.state.memory) out.push('memory')
     if (S.state && S.state.skillScopes) out.push('scopes')
@@ -8253,7 +8343,7 @@ const MAIN = String.raw`
     return setLink(leave, t('ai.title'), t(skillInstalled() ? 'ai.installed' : 'ai.notInstalled'), skillInstalled() ? 'chip-ok' : '', () => openAsk(), true)
   }
   // The dialog's sections, in order: General, Menu bar, Accounts, Quota checks, Auto Handoff, Progress updates,
-  // Folder trust, Shared memory, Skill scopes (ADR-0106), Network check, Let AI help. Each is
+  // Output speed (ADR-0109), Folder trust, Shared memory, Skill scopes (ADR-0106), Network check, Let AI help. Each is
   // { id, title, items, foot }: foot is the one line that explains the whole section.
   function settingsGroups(leave) {
     const secs = settingsSections()
@@ -8325,6 +8415,7 @@ const MAIN = String.raw`
       { id: 'quota', title: t('set.g.quota'), items: checks, foot: t('set.quotaChecksHint', { n: every }) },
       { id: 'handoff', title: t('ah.button'), items: [ahLink(leave)].filter(Boolean), foot: t('set.ahHint') },
       { id: 'progress', title: t('pr.title'), items: secs.includes('progress') ? progressItems() : [], foot: t('pr.hint') },
+      { id: 'speed', title: t('sp.title'), items: secs.includes('speed') ? speedItems() : [], foot: t('sp.hint') },
       { id: 'trust', title: t('tr.title'), items: secs.includes('trust') ? trustItems() : [], foot: t('tr.hint') },
       { id: 'memory', title: t('mm.title'), items: secs.includes('memory') ? memoryItems() : [], foot: t('mm.hint') },
       { id: 'scopes', title: t('sk.title'), items: secs.includes('scopes') ? scopesItems() : [], foot: t('sk.hint') },
@@ -9057,7 +9148,7 @@ const MAIN = String.raw`
     return Boolean(u && u.skillUpdate && u.skillUpdate.installed && u.skillUpdate.installed.length)
   }
   // Example phrases: a click puts one in the Let AI do it box (spec §3.28).
-  const AI_ASKS = ['ai.ask.quota', 'ai.ask.reset', 'ai.ask.pick', 'ai.ask.new', 'ai.ask.api', 'ai.ask.pin', 'ai.ask.hide', 'ai.ask.relogin', 'ai.ask.expired', 'ai.ask.fix', 'ai.ask.handoff', 'ai.ask.handoffRules', 'ai.ask.session', 'ai.ask.history', 'ai.ask.send', 'ai.ask.inbound', 'ai.ask.menubar', 'ai.ask.rc', 'ai.ask.advisor', 'ai.ask.trust', 'ai.ask.memory', 'ai.ask.network', 'ai.ask.unattended', 'ai.ask.pending', 'ai.ask.progress', 'ai.ask.theme', 'ai.ask.find', 'ai.ask.commands', 'ai.ask.tool']
+  const AI_ASKS = ['ai.ask.quota', 'ai.ask.reset', 'ai.ask.pick', 'ai.ask.new', 'ai.ask.api', 'ai.ask.pin', 'ai.ask.hide', 'ai.ask.relogin', 'ai.ask.expired', 'ai.ask.fix', 'ai.ask.handoff', 'ai.ask.handoffRules', 'ai.ask.session', 'ai.ask.history', 'ai.ask.send', 'ai.ask.inbound', 'ai.ask.menubar', 'ai.ask.rc', 'ai.ask.advisor', 'ai.ask.trust', 'ai.ask.speed', 'ai.ask.memory', 'ai.ask.network', 'ai.ask.unattended', 'ai.ask.pending', 'ai.ask.progress', 'ai.ask.theme', 'ai.ask.find', 'ai.ask.commands', 'ai.ask.tool']
   // Network Guard (spec §3.35): one dialog with the switch, the allowed countries and the newest result per address.
   // Countries are never ticked for the user, the current one included: a wrong network would allow itself.
   const NET_COMMON = ['US', 'JP', 'SG', 'GB', 'DE', 'FR', 'NL', 'CA', 'AU', 'KR', 'TW', 'HK']
