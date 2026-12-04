@@ -104,6 +104,9 @@ import { runAgyShim } from './agy-shim.ts'
 import { type ParsedArgs, UsageError } from './args.ts'
 import { ago, c, clock, compactNumber, quotaText, table, truncate, tuningLines, usageText } from './format.ts'
 
+/** A change was shown and waits for `--yes` (AGENTS.md, Output contract). */
+export const EXIT_PREVIEW = 10
+
 export interface Io {
   out(s: string): void
   err(s: string): void
@@ -543,7 +546,7 @@ export async function cmdRemove(a: ParsedArgs, io: Io): Promise<number> {
         removed: false,
         next: `sideby remove ${plan.ref} --yes`,
       })
-      return 10
+      return EXIT_PREVIEW
     }
     const lines = [
       `Plan to remove ${plan.ref} (moves to trash, never permanently deleted):`,
@@ -555,7 +558,7 @@ export async function cmdRemove(a: ParsedArgs, io: Io): Promise<number> {
       lines.push(`  Same login kept: ${plan.sameLogin.join(', ')} (only ${plan.ref} will be moved)`)
     lines.push('', `Run \`sideby remove ${plan.ref} --yes\` to move it to the trash.`)
     io.out(lines.join('\n'))
-    return 10
+    return EXIT_PREVIEW
   }
   const result = await rt.removeAccount(target)
   if (asJson) {
@@ -1343,7 +1346,7 @@ async function cmdTuneChange(a: ParsedArgs, io: Io, action: 'apply' | 'undo'): P
         io.out(
           `Undo: auto-compact size ${info.applied === null ? 'the default' : compactNumber(info.applied)} -> ${info.previous === null ? 'the default' : compactNumber(info.previous)} in ${tilde(info.file, home)}\nRun again with --yes to undo.`,
         )
-      return 10
+      return EXIT_PREVIEW
     }
     const r = await rt.tuneUndo(account)
     if (wantJson) out({ applied: r.ok, message: r.message })
@@ -1383,7 +1386,7 @@ async function cmdTuneChange(a: ParsedArgs, io: Io, action: 'apply' | 'undo'): P
           'Run again with --yes to apply.',
         ].join('\n'),
       )
-    return 10
+    return EXIT_PREVIEW
   }
   const r = await rt.tuneApply(account, value)
   if (wantJson)
@@ -1503,7 +1506,7 @@ export async function cmdRemoteControl(a: ParsedArgs, io: Io, runtime?: Runtime)
       )
       io.out(`Run again with --yes to ${verb}.`)
     }
-    return 10
+    return EXIT_PREVIEW
   }
   const r = await apply()
   const results = r.results.map((x) => ({ ...x, file: tildify(x.file, home) }))
@@ -1664,7 +1667,7 @@ export async function cmdAdvisor(a: ParsedArgs, io: Io, runtime?: Runtime): Prom
         )
         io.out(`Run again with --yes to turn it ${arg}.`)
       }
-      return 10
+      return EXIT_PREVIEW
     }
     const r = await rt.advisorUnlock(on)
     if (wantJson) out({ to: arg, applied: r.ok, unlock: r.unlock, message: r.message })
@@ -1780,7 +1783,7 @@ export async function cmdAdvisor(a: ParsedArgs, io: Io, runtime?: Runtime): Prom
       )
       io.out(`Run again with --yes to ${verb}.`)
     }
-    return 10
+    return EXIT_PREVIEW
   }
   const r = choice
     ? await rt.advisorSet(choice, accountRef ? { account: accountRef } : {})
@@ -1878,7 +1881,7 @@ export async function cmdModel(a: ParsedArgs, io: Io): Promise<number> {
     io.out(
       `Saved. New sessions of ${account.ref} started with sideby use: ${r.args.join(' ') || 'the host defaults'}`,
     )
-  return r.changed && !yes ? 10 : 0
+  return r.changed && !yes ? EXIT_PREVIEW : 0
 }
 
 /** `sideby tune [account|family]`: estimated Compaction Threshold per model (spec §3.18). */
@@ -2163,7 +2166,7 @@ export async function cmdQuotaReset(a: ParsedArgs, io: Io, runtime?: Runtime): P
       )
     }
     // 10: the plan is shown and waits for the user's yes (spec §3.9); agents ask before adding --yes.
-    return plan.canUse ? 10 : 1
+    return plan.canUse ? EXIT_PREVIEW : 1
   }
   let operationId = operation
   if (operationId === undefined) {
@@ -2238,7 +2241,7 @@ async function runSetup(
       }
     }
     // 10: the change is shown and waits for the user's yes (spec §3.9); agents ask before adding --yes.
-    return plan.status === 'blocked' ? 1 : plan.status === 'ready' ? 10 : 0
+    return plan.status === 'blocked' ? 1 : plan.status === 'ready' ? EXIT_PREVIEW : 0
   }
   const after = await setup.apply()
   if (a.flags.has('json')) json(io, { family: familyId, applied: after.status === 'enabled', plan: after })
@@ -2453,7 +2456,7 @@ async function cmdHandoffSwitch(a: ParsedArgs, io: Io, sub: 'enable' | 'disable'
     }
   }
   // 10: the change is shown and waits for the user's yes, as for `quota setup`.
-  return r.changed && !r.applied ? 10 : 0
+  return r.changed && !r.applied ? EXIT_PREVIEW : 0
 }
 
 /** `sideby handoff ready|setup|teardown` (spec §3.17). */
@@ -2794,7 +2797,7 @@ async function cmdUpdateSkill(a: ParsedArgs, io: Io): Promise<number> {
       cliLine()
       io.out(c.cyan('\nRun it with `sideby update --skill --yes`.'))
     }
-    return 10
+    return EXIT_PREVIEW
   }
   if (!asJson) io.out(c.dim(`$ ${sk.command}`))
   const r = await u.applySkillOnly(
@@ -2851,7 +2854,7 @@ export async function cmdUpdate(a: ParsedArgs, io: Io): Promise<number> {
           io.out(`\nUpdating ${skillLine(sk)}`)
           io.out(c.cyan('\nRun it with `sideby update --yes`.'))
         }
-        return 10
+        return EXIT_PREVIEW
       }
       if (!asJson) io.out(c.dim(`$ ${sk.command}`))
       const r = await u.applySkillOnly(
@@ -2895,7 +2898,7 @@ export async function cmdUpdate(a: ParsedArgs, io: Io): Promise<number> {
       if (sk?.outdated) io.out(`Then ${skillLine(sk)}`)
       io.out(c.cyan('\nRun it with `sideby update --yes`.'))
     }
-    return 10
+    return EXIT_PREVIEW
   }
   if (!asJson) io.out(c.dim(`$ ${plan.command}`))
   const r = await u.applyUpdate(paths, plan, process.env, {
@@ -3010,7 +3013,7 @@ export async function cmdLocal(a: ParsedArgs, io: Io): Promise<number> {
       )
       io.out(c.cyan(`\nRun it with \`sideby local ${sub} --yes\`.`))
     }
-    return 10
+    return EXIT_PREVIEW
   }
   const { backgroundPanelPort } = await import('../panel/background.ts')
   const paths = resolvePaths(process.env)
@@ -3204,7 +3207,7 @@ export async function cmdBrowser(a: ParsedArgs, io: Io): Promise<number> {
       io.out(`\nChange to ${tildify(r.file, home)}: browser.signIns ${enable ? 'off → on' : 'on → off'}`)
       io.out(c.cyan(`Apply it with \`sideby browser --${enable ? 'enable' : 'disable'} --yes\`.`))
     } else io.out(`${c.green('✓')} finding browser sign-ins is ${enable ? 'on' : 'off'}.`)
-    return r.changed && !r.applied ? 10 : 0
+    return r.changed && !r.applied ? EXIT_PREVIEW : 0
   }
   const accounts = await rt.accounts()
   const r = await browserReport(rt, accounts)
@@ -3287,7 +3290,7 @@ export async function cmdAlias(a: ParsedArgs, io: Io): Promise<number> {
         : await rt.removeAlias(alias)
   if (a.flags.has('json')) {
     json(io, res)
-    return res.status === 'confirm' ? 10 : res.ok ? 0 : 1
+    return res.status === 'confirm' ? EXIT_PREVIEW : res.ok ? 0 : 1
   }
   if (res.status === 'confirm') {
     io.out(
@@ -3299,7 +3302,7 @@ export async function cmdAlias(a: ParsedArgs, io: Io): Promise<number> {
         `${c.yellow('!')} ${res.alias} is already a command (${res.shadows}): in your shell, typing ${res.alias} would start ${res.family} instead.`,
       )
     io.out(`Run again with --yes to add it${res.shadows ? ' anyway, or pick another name' : ''}.`)
-    return 10
+    return EXIT_PREVIEW
   }
   const starts =
     res.kind === 'pick'
@@ -3599,7 +3602,7 @@ async function cmdAskPermissions(a: AskArgs, io: Io, runtime?: Runtime): Promise
     )
     io.out(c.cyan(`Apply it with \`sideby ask --permissions ${after} --yes\`.`))
   } else io.out(`${c.green('✓')} AI Tasks now ${PERMISSION_WORDS[after]}.`)
-  return r.changed && !yes ? 10 : 0
+  return r.changed && !yes ? EXIT_PREVIEW : 0
 }
 
 const PERMISSION_WORDS = {
@@ -3795,7 +3798,7 @@ export async function cmdTry(a: ParsedArgs, io: Io): Promise<number> {
       io.out(
         `This spends a few tokens: ${command.map((v) => JSON.stringify(v)).join(' ')}. Run again with --yes to continue.`,
       )
-    return 10
+    return EXIT_PREVIEW
   }
   const { account: done, command: _command, ...result } = await tryAccount(rt, ref, undefined, model)
   if (a.flags.has('json')) json(io, { account: done, confirmed: true, ...result })
@@ -3887,7 +3890,7 @@ export async function cmdAutostart(a: ParsedArgs, io: Io): Promise<number> {
           : 'Run again with --yes to turn it off.',
       )
     }
-    return 10
+    return EXIT_PREVIEW
   }
   const r = await applyAutostart(ctx, plan)
   if (wantJson)
@@ -4348,7 +4351,7 @@ export async function cmdMenubar(a: ParsedArgs, io: Io): Promise<number> {
           ? `This adds a login item at ${path} that shows your quota in the menu bar and starts at login. Run \`sideby menubar on --yes\` to turn it on.`
           : `This removes ${path} and hides the menu bar item. Run \`sideby menubar off --yes\` to turn it off.`,
       )
-    return 10
+    return EXIT_PREVIEW
   }
   const r = await applyAutostart(ctx, plan, MENUBAR_AGENT)
   if (wantJson)
@@ -4479,7 +4482,7 @@ export async function cmdConfig(a: ParsedArgs, io: Io): Promise<number> {
     io.out(`${key}: ${shownValue(r.before)} → ${shownValue(r.after)}`)
     io.out(yes ? `Saved to ${shownFile}.` : 'Run again with --yes to save it.')
   }
-  return r.changed && !yes ? 10 : 0
+  return r.changed && !yes ? EXIT_PREVIEW : 0
 }
 
 const SESSION_STATUS: Record<string, string> = {
@@ -5340,7 +5343,7 @@ async function messagesInbound(a: ParsedArgs, args: string[], io: Io, runtime?: 
         )
       io.out(`Run again with --yes to ${verb}.`)
     }
-    return 10
+    return EXIT_PREVIEW
   }
   const r = await apply()
   const results = r.results.map((x) => ({ ...x, file: tildify(x.file, home) }))
@@ -5490,7 +5493,7 @@ export async function cmdTheme(a: ParsedArgs, io: Io): Promise<number> {
         io.out(
           `${tilde(dest, paths.home)} already exists. Replace it with \`sideby theme import ${target} --yes\`.`,
         )
-      return 10
+      return EXIT_PREVIEW
     }
     let path: string
     try {
@@ -5535,7 +5538,7 @@ export async function cmdTheme(a: ParsedArgs, io: Io): Promise<number> {
       if (wantJson) json(io, { id: target, removed: false })
       else
         io.out(`This deletes the Theme File ${target}. Run \`sideby theme remove ${target} --yes\` to do it.`)
-      return 10
+      return EXIT_PREVIEW
     }
     let r: { path: string; wasActive: boolean }
     try {
@@ -5630,7 +5633,7 @@ export async function cmdNetwork(a: ParsedArgs, io: Io, runtime?: Runtime): Prom
       io.out(
         `${c.green('✓')} network check ${r.after.guard ? 'on' : 'off'}, allowed: ${r.after.allow.join(', ') || 'none'}.`,
       )
-    return r.changed && !r.applied ? 10 : 0
+    return r.changed && !r.applied ? EXIT_PREVIEW : 0
   }
   if ((sub !== undefined && sub !== 'check') || rest.length || a.rest.length)
     throw new UsageError(
@@ -5774,7 +5777,7 @@ async function networkIp(rt: Runtime, args: string[], a: ParsedArgs, io: Io): Pr
   const r = await setNetwork(rt.env, { allowIp: change }, { apply: a.flags.has('yes') })
   if (asJson) {
     json(io, exits ? { ...r, exits } : r)
-    return r.changed && !r.applied ? 10 : 0
+    return r.changed && !r.applied ? EXIT_PREVIEW : 0
   }
   for (const x of exits ?? [])
     io.out(
@@ -5808,7 +5811,7 @@ async function networkIp(rt: Runtime, args: string[], a: ParsedArgs, io: Io): Pr
   }
   if (r.changed && !r.after.guard && r.after.allowIp.length)
     io.out(c.dim('The list applies while the network check is on (`sideby network on --yes`).'))
-  return r.changed && !r.applied ? 10 : 0
+  return r.changed && !r.applied ? EXIT_PREVIEW : 0
 }
 
 /** The family a `defer` from inside a session comes from: its Account, else the Host's own variables. */
@@ -6100,7 +6103,7 @@ export async function cmdTrust(a: ParsedArgs, io: Io): Promise<number> {
         ),
       )
     }
-    return r.changed && !r.applied ? 10 : 0
+    return r.changed && !r.applied ? EXIT_PREVIEW : 0
   }
   if (sub === 'undo') {
     const apply = a.flags.has('yes')
@@ -6136,7 +6139,7 @@ export async function cmdTrust(a: ParsedArgs, io: Io): Promise<number> {
       if (apply && stuck.length)
         io.out(c.cyan('Fix what is named above, then run `sideby trust undo --yes` again.'))
     }
-    if (!apply) return todo.length ? 10 : 0
+    if (!apply) return todo.length ? EXIT_PREVIEW : 0
     return stuck.length ? 1 : 0
   }
   const dirFlag = a.flags.get('dir')
@@ -6260,7 +6263,7 @@ export async function cmdSpeed(a: ParsedArgs, io: Io): Promise<number> {
       }
     }
     // 10: the change is shown and waits for the user's yes (spec §3.9); agents ask before adding --yes.
-    return plan.status === 'blocked' ? 1 : plan.status === 'ready' ? 10 : 0
+    return plan.status === 'blocked' ? 1 : plan.status === 'ready' ? EXIT_PREVIEW : 0
   }
   const after = sub === 'setup' ? await setup.apply(only) : await setup.teardown(only)
   if (asJson) json(io, { action: sub, family, applied: after.changed, plan: after })
@@ -6318,7 +6321,7 @@ export async function cmdMemory(a: ParsedArgs, io: Io): Promise<number> {
         ),
       )
     }
-    return r.changed && !r.applied ? 10 : 0
+    return r.changed && !r.applied ? EXIT_PREVIEW : 0
   }
   const dirFlag = a.flags.get('dir')
   if (dirFlag === true) throw new UsageError(`--dir takes a folder; ${usage}`)
@@ -7423,7 +7426,7 @@ export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
         io.out(plan.block.trimEnd())
         io.out(c.cyan('\nRun `sideby orca setup --yes` to apply (then restart Orca if already open).'))
       }
-      return 10
+      return EXIT_PREVIEW
     }
     const res = await rt.orcaSetupApply()
     if (asJson) {
@@ -7493,7 +7496,7 @@ export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
         }
         io.out(c.cyan('\nRun `sideby orca teardown --yes` to remove.'))
       }
-      return 10
+      return EXIT_PREVIEW
     }
     const res = await rt.orcaTeardownApply()
     if (asJson) {
@@ -7543,7 +7546,7 @@ export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
         io.out(`Change Orca Chat default account: ${plan.current} → ${plan.target}`)
         io.out(c.cyan(`Run \`sideby orca target ${arg1} --yes\` to save.`))
       }
-      return 10
+      return EXIT_PREVIEW
     }
     const applied = await rt.orcaTargetApply(arg1)
     if (asJson) json(io, { schemaVersion: 1, ...applied, applied: true })
@@ -7580,7 +7583,7 @@ export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
         io.out(`Auto-tag new Orca Chat tabs with [agy00x]: ${plan.current ? 'on' : 'off'} → ${mode}`)
         io.out(c.cyan(`Run \`sideby orca auto-tag ${mode} --yes\` to save.`))
       }
-      return 10
+      return EXIT_PREVIEW
     }
     const applied = await rt.orcaAutoTagApply(enabled)
     if (asJson) json(io, { schemaVersion: 1, ...applied, applied: true })
@@ -7619,7 +7622,7 @@ export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
         io.out(`Orca launch surface for agy: ${plan.current} → ${mode}`)
         io.out(c.cyan(`Run \`sideby orca surface ${mode} --yes\` to save.`))
       }
-      return 10
+      return EXIT_PREVIEW
     }
     const applied = await rt.orcaSurfaceApply(mode)
     if (asJson) json(io, { schemaVersion: 1, ...applied, applied: true })
@@ -7664,7 +7667,7 @@ export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
         io.out(`Rename Chat (${plan.accountRef}): "${plan.currentTitle}" → "${plan.nextTitle}"`)
         io.out(c.cyan(`Run \`sideby orca tag ${arg1} --yes\` to apply.`))
       }
-      return 10
+      return EXIT_PREVIEW
     }
     const applied = await rt.orcaTagApply(arg1)
     if (asJson) {
@@ -7796,5 +7799,5 @@ export async function cmdArgs(a: ParsedArgs, io: Io, runtime?: Runtime): Promise
       io.out(c.cyan(`Apply it with \`${cmd}\`.`))
     }
   }
-  return r.changed && !wantYes ? 10 : 0
+  return r.changed && !wantYes ? EXIT_PREVIEW : 0
 }

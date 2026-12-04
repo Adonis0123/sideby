@@ -10,7 +10,7 @@ Design every feature for a beginner. The first screen is simple, the default pat
 
 Every interaction feels smooth, never abrupt. Menus, popovers and dialogs ease in and out; a row, field or note that appears or goes away grows or fades instead of snapping the layout. Read what a view needs before it opens, so it opens at its final size instead of growing as answers arrive. A refresh that brings the same answer redraws nothing, and a redraw keeps focus and never closes a list or a field the user has open. Short (about 120 to 200 ms), and none under `prefers-reduced-motion`. Before handing work back, click through the change once at normal speed and fix whatever jumps, flickers or opens and closes by itself.
 
-Every user-facing feature lands in three places in the same change: the Panel, a `sideby` command (with `--json`), and the shipped skill (`skills/sideby/`: a routing row in SKILL.md and its use in a reference file), so a user can click it, type it, or ask their AI for it. Only entries sideby runs itself are exempt (`statusline-tap`, `handoff-hook`, `update-check`, `speed-line`); a CLI-only option that tunes something the Panel already shows needs no new button. The Panel tells users they can ask their AI instead (Settings, "Ask your AI to do it", and hints where a task starts). A feature that exists only as a button, or only as a command, is unfinished. `src/cli/skill-coverage.test.ts` fails when a dispatched command is missing from the skill.
+Every user-facing feature lands in three places in the same change: the Panel, a `sideby` command (with `--json`), and the shipped skill (`skills/sideby/`: a routing row in SKILL.md and its use in a reference file), so a user can click it, type it, or ask their AI for it. Only entries sideby runs itself are exempt: the hook entries `src/cli/main.ts` dispatches before its command switch (`statusline-tap`, `handoff-hook`, `network-hook`, `unattended-hook`, `progress-hook`, `speed-line`, `agy-statusline`, `agy-title`) and `INTERNAL` in `src/cli/skill-coverage.test.ts`; a CLI-only option that tunes something the Panel already shows needs no new button. The Panel tells users they can ask their AI instead (Settings, "Ask your AI to do it", and hints where a task starts). A feature that exists only as a button, or only as a command, is unfinished. `src/cli/skill-coverage.test.ts` fails when a dispatched command is missing from the skill.
 
 ## Write for every user
 
@@ -40,7 +40,7 @@ Before you commit, read your diff once for these.
 | Rebuild the Design System on claude.ai (tokens, `bundle.css`, logos, guides) | `pnpm design-system`, then `/design-sync` in Claude Code with `design-system/dist/`. Values come from `src/panel/themes.ts`, `theme.ts`, `page-styles.ts` and `src/core/brand-mark.ts`; prose, previews and token usage notes from `design-system/`. Never edit the system on the page: the next sync replaces it |
 | Check publish contents | `npm pack --dry-run` (no `.ts` sources except `.d.ts`) |
 | Claude mod tests (not in `pnpm check`: they need Claude Code 2.1.287+) | `claude plugin test mods/claude` and `claude plugin validate mods/claude` |
-| Demo HOME for manual testing | `node scripts/demo-home.ts <dir> [normal\|empty\|error\|slow]` |
+| Demo HOME for manual testing | `node scripts/demo-home.ts <dir> [normal\|empty\|error\|slow\|resets]` |
 | README media and copy that may be stale | `node scripts/readme-assets.ts` (then the `readme-assets` skill) |
 
 Tests run the `.ts` sources directly with Node 22.18+; no build is needed. Run `pnpm check` before you hand work back, then `pnpm local` so the maintainer sees the change in the Panel and CLI they already use (it switches only a build that compiles, starts and can read the user's config; say so if it failed).
@@ -122,14 +122,14 @@ Shared Item paths must be relative and stay inside the account directory: config
 
 - Every `--json` output has `schemaVersion: 1`, and an optional `_notice` (`update`, `skill`; spec §3.23) that never changes the result. A `--json` error is `{ schemaVersion, error, code }` (plus `_notice`); `error` stays a string. Adding a field keeps the version; removing, renaming or changing meaning bumps it and needs an ADR.
 - Every user-facing error says what to do next.
-- Exit code 10 means a change was shown and waits for `--yes` (`quota setup`, `quota reset`, `handoff setup`, `unattended setup`, `orca setup`, `update`, `browser --enable|--disable`, `network on|off|allow`, `network ip lock|add|remove|clear`, `advisor <model>|off|undo`, `advisor unlock`, `trust on|off|undo`, `memory on|off`, `speed setup|teardown` and `remove`). Doctor never uses it: it exits 1 only for `fail` Findings.
+- Exit code 10 (`EXIT_PREVIEW` in `src/cli/commands.ts`) means a change was shown and waits for `--yes`; every command that previews a change uses it. Doctor never uses it: it exits 1 only for `fail` Findings.
 
 ## Tests
 
 - Add a test only when the user asked for it; it covers money, credits, permissions, data writes or migrations; it reproduces a bug by failing first; or it tests pure logic callable without rendering. Test one behaviour in one layer. `pnpm budget` fails when the test count grows; record the reason with `pnpm budget --raise-tests "<reason>"`.
 - A full-line comment counts against the same budget unless its block carries `WHY:`, `ADR-<n>` or `HACK(<issue>)`. There is no raise flag for comments.
 - Use only `withFakeHome` and `fakeHost` from `testing/`. A test that could touch the real HOME, real Host binaries or the network is wrong; `withFakeHome` fails if it resolves inside the real HOME.
-- One test file per Share Mode and per family. Each "never do" case compares Main Account hashes, symlink targets and credential hashes before and after `--fix`.
+- Each Share Mode has its cases in `src/core/share-modes.test.ts`, and each family has its own test file. Each "never do" case compares Main Account hashes, symlink targets and credential hashes before and after `--fix`.
 - Write paths: snapshot the fake Host directories before and after (`snapshot`, `diffSnapshots`) and assert no unexpected writes.
 - Fixtures live under `fixtures/` with fake values only; leak-check rejects real credentials, home paths and credential-shaped files elsewhere.
 - Test CLI behaviour in-process first: `sideby()` (or `runMain`) from `src/cli/cli-test-helpers.ts` runs `main()` in the test process against a fake HOME, or call the `cmd*` function with parsed arguments, as `src/cli/sessions-open-run.test.ts` does. `sidebySpawn` (`spawnMain`) runs a real child process: use it for one smoke test per command (its exit code and `--json` shape) and where only a child process behaves right (what the bin entry does, a server in the test process that sideby connects to, signals sent to sideby). `SIDEBY_TEST_SPAWN=1` spawns every call, to tell an in-process difference from a real failure. Split a test file that takes more than about 15 s on its own.

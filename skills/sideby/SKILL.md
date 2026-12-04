@@ -105,7 +105,7 @@ Account refs are `<family>:<name>`; a bare `<name>` works only when it is unique
 | See everything at once | `sideby ui`, `127.0.0.1:17420` … | — |
 | Start an account | give them `sideby run <ref> [-- host args]` | — |
 
-The Run column names the first command; each reference's "Tasks and commands from SKILL.md" section has the full list and all the example phrases. Read only the reference the task needs.
+The Run column names the first command; most references have a "Tasks and commands from SKILL.md" section with the full list and all the example phrases. Read only the reference the task needs.
 
 ## Launching and the panel
 
