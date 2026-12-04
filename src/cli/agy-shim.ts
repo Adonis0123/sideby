@@ -1,6 +1,7 @@
 // WHY: ADR-0096 internal ACP routing entrypoint invoked by `~/.local/share/sideby/shims/agy` for structured Orca
 // `agy acp` Chats. Never reads stdin or runs blocking `/usage` probes; enforces fail-closed account isolation.
 import { spawn } from 'node:child_process'
+import type { Readable, Writable } from 'node:stream'
 import type { Io } from '../cli/commands.ts'
 import { aliasesByAccount, discoverAccounts } from '../core/accounts.ts'
 import {
@@ -18,6 +19,7 @@ import {
   findOrcaBin,
   normalizeOrcaSessionId,
   ORCA_AGENT_SESSION_VAR,
+  ORCA_SHARED_SERVER_VAR,
   ORCA_STRUCTURED_VAR,
   parseOrcaAgentList,
   parseOrcaAgentRead,
@@ -43,6 +45,7 @@ import { AGY_SKIP_VALUE_FLAGS, isAgyAcpLaunch } from '../families/agy/mod.ts'
 import { AGY_DEFAULT_PICK_GROUP } from '../families/agy/quota.ts'
 import { runBounded } from '../panel/orca.ts'
 import type { Account, Env, QuotaResult } from '../types.ts'
+import { type AcpBackendSpawner, runAgyAcpProxy } from './agy-acp-proxy.ts'
 
 export type AgyShimSpawner = (bin: string, args: readonly string[], env: Env) => Promise<number>
 
@@ -52,6 +55,11 @@ export interface AgyShimDeps {
   spawnHost?: AgyShimSpawner
   inspectOrca?: { findBin?: (env: Env) => Promise<string | null>; run?: OrcaCommandRunner }
   liveSessions?: () => Promise<ReadonlyMap<string, number>>
+  acpProxy?: {
+    clientIn?: Readable
+    clientOut?: Writable
+    spawnBackend?: AcpBackendSpawner
+  }
 }
 
 function defaultSpawnHost(bin: string, args: readonly string[], env: Env): Promise<number> {
@@ -279,6 +287,115 @@ function buildSpawnArgsAndEnv(
   return { args: cmd.args, env: cleaned }
 }
 
+async function pickAgyAccountForChat(opts: {
+  target: string
+  fromIntent: boolean
+  allAccounts: readonly Account[]
+  config: Config
+  stateDir: string
+  now: () => Date
+  liveSessions?: () => Promise<ReadonlyMap<string, number>>
+  extraLive?: ReadonlyMap<string, number>
+}): Promise<{ ok: true; account: Account } | { ok: false; error: string }> {
+  const { target, fromIntent, allAccounts, config, stateDir, now } = opts
+  if (target !== 'auto') {
+    const mapped = aliasRefs(config.aliases)[target] ?? target
+    const found = allAccounts.find((a) => a.ref === mapped || a.name === mapped)
+    if (!found) {
+      return {
+        ok: false,
+        error: fromIntent
+          ? `sideby: requested Orca Chat account ${target} was not found; check \`sideby list\`.`
+          : `sideby: default Orca Chat account ${target} was not found; pick another with \`sideby orca target auto --yes\`.`,
+      }
+    }
+    if (isAccountDisabled(found, config.disabled)) {
+      return {
+        ok: false,
+        error: fromIntent
+          ? `sideby: requested Orca Chat account ${found.ref} is disabled; run \`sideby enable ${found.ref}\` first.`
+          : `sideby: default Orca Chat account ${found.ref} is disabled; run \`sideby enable ${found.ref}\` or change it with \`sideby orca target auto --yes\`.`,
+      }
+    }
+    const st = await cachedAgyState(stateDir, found)
+    if (st.login === 'logged-out' || st.expired) {
+      return {
+        ok: false,
+        error: `sideby: ${found.ref} is not signed in; run \`sideby login ${found.ref}\` or switch target.`,
+      }
+    }
+    return { ok: true, account: found }
+  }
+
+  const states = await Promise.all(
+    allAccounts.map(async (acc) => ({ acc, st: await cachedAgyState(stateDir, acc) })),
+  )
+  const eligible = states.filter(
+    ({ acc, st }) => !isAccountDisabled(acc, config.disabled) && st.login !== 'logged-out' && !st.expired,
+  )
+  if (eligible.length === 0) {
+    return {
+      ok: false,
+      error:
+        'sideby: no enabled, signed-in agy account is available for a new Orca Chat; check `sideby list` or `sideby login`.',
+    }
+  }
+  const group = config.agy?.pickGroup?.trim() || AGY_DEFAULT_PICK_GROUP
+  const threshold = config.handoff?.threshold ?? 95
+  const limits = takeoverLimits(threshold)
+  const baseLive = opts.liveSessions
+    ? await opts.liveSessions().catch(() => new Map<string, number>())
+    : new Map<string, number>()
+  const live = new Map<string, number>(baseLive)
+  if (opts.extraLive) {
+    for (const [ref, count] of opts.extraLive) {
+      live.set(ref, Math.max(live.get(ref) ?? 0, count))
+    }
+  }
+  const pickedRef = await withPickRecords(
+    stateDir,
+    now,
+    true,
+    async (picks) => {
+      const plan = planHandoff(
+        'agy',
+        eligible.map(({ acc, st }) => ({
+          ref: acc.ref,
+          name: acc.name,
+          isMain: acc.isMain,
+          kind: acc.kind,
+          login: st.login,
+          quota: st.quota,
+          liveSessions: live.get(acc.ref) ?? 0,
+        })),
+        now(),
+        { limits, lastResort: true, quotaGroup: group, picks, live },
+      )
+      if (!plan.hasQuota) {
+        return (eligible.find(({ acc }) => acc.isMain) ?? eligible[0])!.acc.ref
+      }
+      return plan.pick
+    },
+    (ref, picks) => {
+      if (!ref) return null
+      const liveAtPick = (live.get(ref) ?? 0) + picks.filter((r) => r.ref === ref).length
+      return { ref, liveAtPick }
+    },
+  )
+  if (!pickedRef) {
+    return {
+      ok: false,
+      error:
+        'sideby: all enabled agy accounts are at 100% cached quota; refresh with `sideby quota agy --refresh` or pick one with `sideby orca target`.',
+    }
+  }
+  const chosen = eligible.find(({ acc }) => acc.ref === pickedRef)?.acc
+  if (!chosen) {
+    return { ok: false, error: 'sideby: could not pick an agy account for this new Orca Chat.' }
+  }
+  return { ok: true, account: chosen }
+}
+
 export async function runAgyShim(
   rawArgs: readonly string[],
   io: Pick<Io, 'err'>,
@@ -301,6 +418,51 @@ export async function runAgyShim(
     findAgyDirFlag(rawArgs, AGY_SKIP_VALUE_FLAGS)
   ) {
     return spawner(realAgy, rawArgs, { ...env, SIDEBY_AGY_SHIM_ACTIVE: '1' })
+  }
+
+  // WHY: Orca 1.4.290+ shared ACP server strips ORCA_AGENT_SESSION_ID and sets ORCA_SHARED_TOOL_PROCESS_PROVIDER.
+  // Multiplex across per-account `agy acp` backends when extra agy accounts exist; pass straight through otherwise.
+  if (env[ORCA_SHARED_SERVER_VAR]?.trim() && !env[ORCA_AGENT_SESSION_VAR]) {
+    const config = await loadConfig(paths.configFile)
+    const allAccounts = await discoverAccounts(agyFamily, paths.home, new Set(config.ignore ?? []))
+    const orcaState: OrcaAntigravityState = await inspectOrcaAntigravity(env, deps.inspectOrca)
+    if (orcaState.managedActive || (allAccounts.length <= 1 && (!allAccounts[0] || allAccounts[0].isMain))) {
+      return spawner(realAgy, rawArgs, { ...env, SIDEBY_AGY_SHIM_ACTIVE: '1' })
+    }
+    return runAgyAcpProxy({
+      realAgy,
+      rawArgs,
+      baseEnv: env,
+      io,
+      ...deps.acpProxy,
+      loadContext: async () => {
+        const cfg = await loadConfig(paths.configFile)
+        const accs = await discoverAccounts(agyFamily, paths.home, new Set(cfg.ignore ?? []))
+        return { config: cfg, accounts: accs }
+      },
+      buildLaunch: (account, cfg) => buildSpawnArgsAndEnv(account, env, cfg, rawArgs),
+      checkAccountReady: async (account, cfg) => {
+        if (isAccountDisabled(account, cfg.disabled)) {
+          return `sideby: ${account.ref} is disabled; run \`sideby enable ${account.ref}\` to resume this Chat.`
+        }
+        const st = await cachedAgyState(paths.stateDir, account)
+        if (st.login === 'logged-out' || st.expired) {
+          return `sideby: ${account.ref} is not signed in; run \`sideby login ${account.ref}\` and reopen this Chat.`
+        }
+        return null
+      },
+      pickAccountForNew: (accs, cfg, extraLive) =>
+        pickAgyAccountForChat({
+          target: cfg.orca?.target ?? 'auto',
+          fromIntent: false,
+          allAccounts: accs,
+          config: cfg,
+          stateDir: paths.stateDir,
+          now,
+          liveSessions: deps.liveSessions,
+          extraLive,
+        }),
+    })
   }
 
   const sessionId = normalizeOrcaSessionId(env[ORCA_AGENT_SESSION_VAR])
@@ -388,97 +550,22 @@ export async function runAgyShim(
     : null
   const isAiTask = Boolean(intent?.aiTask)
 
-  // Confirmed new Chat: resolve from claimed intent, pinned config.orca.target, or `auto` cached quota (zero stdin, zero blocking /usage).
+  // WHY: resolve from claimed intent, pinned config.orca.target, or `auto` cached quota (zero stdin, zero blocking /usage).
   const target = intent ? intent.account : (config.orca?.target ?? 'auto')
-  let chosen: Account | undefined
-
-  if (target !== 'auto') {
-    const mapped = aliasRefs(config.aliases)[target] ?? target
-    const found = allAccounts.find((a) => a.ref === mapped || a.name === mapped)
-    if (!found) {
-      io.err(
-        intent
-          ? `sideby: requested Orca Chat account ${target} was not found; check \`sideby list\`.`
-          : `sideby: default Orca Chat account ${target} was not found; pick another with \`sideby orca target auto --yes\`.`,
-      )
-      return 1
-    }
-    if (isAccountDisabled(found, config.disabled)) {
-      io.err(
-        intent
-          ? `sideby: requested Orca Chat account ${found.ref} is disabled; run \`sideby enable ${found.ref}\` first.`
-          : `sideby: default Orca Chat account ${found.ref} is disabled; run \`sideby enable ${found.ref}\` or change it with \`sideby orca target auto --yes\`.`,
-      )
-      return 1
-    }
-    const st = await cachedAgyState(paths.stateDir, found)
-    if (st.login === 'logged-out' || st.expired) {
-      io.err(`sideby: ${found.ref} is not signed in; run \`sideby login ${found.ref}\` or switch target.`)
-      return 1
-    }
-    chosen = found
-  } else {
-    const states = await Promise.all(
-      allAccounts.map(async (acc) => ({ acc, st: await cachedAgyState(paths.stateDir, acc) })),
-    )
-    const eligible = states.filter(
-      ({ acc, st }) => !isAccountDisabled(acc, config.disabled) && st.login !== 'logged-out' && !st.expired,
-    )
-    if (eligible.length === 0) {
-      io.err(
-        'sideby: no enabled, signed-in agy account is available for a new Orca Chat; check `sideby list` or `sideby login`.',
-      )
-      return 1
-    }
-    const group = config.agy?.pickGroup?.trim() || AGY_DEFAULT_PICK_GROUP
-    const threshold = config.handoff?.threshold ?? 95
-    const limits = takeoverLimits(threshold)
-    const live = deps.liveSessions
-      ? await deps.liveSessions().catch(() => new Map<string, number>())
-      : new Map()
-    const pickedRef = await withPickRecords(
-      paths.stateDir,
-      now,
-      true,
-      async (picks) => {
-        const plan = planHandoff(
-          'agy',
-          eligible.map(({ acc, st }) => ({
-            ref: acc.ref,
-            name: acc.name,
-            isMain: acc.isMain,
-            kind: acc.kind,
-            login: st.login,
-            quota: st.quota,
-            liveSessions: live.get(acc.ref) ?? 0,
-          })),
-          now(),
-          { limits, lastResort: true, quotaGroup: group, picks, live },
-        )
-        if (!plan.hasQuota) {
-          return (eligible.find(({ acc }) => acc.isMain) ?? eligible[0])!.acc.ref
-        }
-        return plan.pick
-      },
-      (ref, picks) => {
-        if (!ref) return null
-        const liveAtPick = (live.get(ref) ?? 0) + picks.filter((r) => r.ref === ref).length
-        return { ref, liveAtPick }
-      },
-    )
-    if (!pickedRef) {
-      io.err(
-        'sideby: all enabled agy accounts are at 100% cached quota; refresh with `sideby quota agy --refresh` or pick one with `sideby orca target`.',
-      )
-      return 1
-    }
-    chosen = eligible.find(({ acc }) => acc.ref === pickedRef)?.acc
-  }
-
-  if (!chosen) {
-    io.err('sideby: could not pick an agy account for this new Orca Chat.')
+  const picked = await pickAgyAccountForChat({
+    target,
+    fromIntent: Boolean(intent),
+    allAccounts,
+    config,
+    stateDir: paths.stateDir,
+    now,
+    liveSessions: deps.liveSessions,
+  })
+  if (!picked.ok) {
+    io.err(picked.error)
     return 1
   }
+  const chosen = picked.account
 
   // WHY: validate launch args before creating a permanent Chat binding so invalid default/config args never pin an account (ADR-0096 F13).
   const chosenLaunch = buildSpawnArgsAndEnv(chosen, env, config, rawArgs, { aiTask: isAiTask })
