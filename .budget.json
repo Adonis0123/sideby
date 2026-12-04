@@ -401,7 +401,7 @@
     }
   },
   "tests": {
-    "total": 2270,
+    "total": 2272,
     "files": {
       "mods/claude/hooks/register.test.ts": 8,
       "scripts/budget.test.ts": 7,
@@ -492,6 +492,7 @@
       "src/core/network.test.ts": 26,
       "src/core/orca-chat-bindings.test.ts": 2,
       "src/core/orca-chat-launch.test.ts": 5,
+      "src/core/orca-open.test.ts": 2,
       "src/core/orca-shim.test.ts": 3,
       "src/core/orca-terminals.test.ts": 2,
       "src/core/pick-commands.test.ts": 3,
@@ -834,6 +835,12 @@
         "reason": "ADR-0110: the Grok speed line runs the account's own status line command; one test pins byte-for-byte output, failure notes and the time limit",
         "from": 2269,
         "to": 2270
+      },
+      {
+        "date": "2026-12-04",
+        "reason": "orca open: pure logic with a fake Orca run (checks before create, first non-orphaned terminal, nothing sent without one)",
+        "from": 2270,
+        "to": 2272
       }
     ]
   },

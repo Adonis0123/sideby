@@ -672,6 +672,17 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     feature: 'setting.orca-target',
   },
   {
+    id: 'orca.open',
+    group: 'sessions',
+    usage: 'sideby orca open <account|family> --name <worktree> [--brief <file>] [--dry-run]',
+    help: "start a session in a new Orca worktree of this repository, in the worktree's own first terminal; --brief makes reading that file the first message",
+    summary: {
+      en: 'Open a new session in its own Orca worktree',
+      zh: '在 Orca 里新开一个 worktree 和会话',
+    },
+    example: 'sideby orca open claude --name fix-login --dry-run',
+  },
+  {
     id: 'orca.target',
     group: 'sessions',
     usage: 'sideby orca target [<auto|agy:<name>>] [--yes]',

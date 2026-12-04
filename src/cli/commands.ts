@@ -7130,10 +7130,119 @@ async function readOrcaChatIdsStdin(): Promise<string[]> {
 /**
  * `sideby orca status|setup|teardown|target|tag|chats` (ADR-0096): manage Orca Antigravity Chat routing and labels.
  */
+/** `sideby orca open` (ADR-0111, spec §3.53): a session of one Account, or of a Family's pick, in a new Orca worktree. */
+async function cmdOrcaOpen(
+  a: ParsedArgs,
+  io: Io,
+  target: string | undefined,
+  extra: string[],
+): Promise<number> {
+  const name = a.flags.get('name')
+  const repoFlag = a.flags.get('repo')
+  const briefFlag = a.flags.get('brief')
+  if (
+    !target ||
+    extra.length ||
+    typeof name !== 'string' ||
+    repoFlag === true ||
+    briefFlag === true ||
+    a.flags.has('yes') ||
+    a.flags.has('ids-stdin')
+  )
+    throw new UsageError(
+      'usage: sideby orca open <account|family> --name <worktree> [--repo <folder>] [--brief <file>] [--dry-run] [--json]',
+    )
+  const [{ askLauncher, launcherProblem, quote, safePath }, { orcaOpen }, { systemOrca }] = await Promise.all(
+    [import('../core/terminal.ts'), import('../core/orca-open.ts'), import('../panel/orca.ts')],
+  )
+  const rt = await createRuntime()
+  const launcher = askLauncher()
+  const problem = launcherProblem(launcher)
+  if (problem) throw new UserError(problem.detail)
+  const familyId = rt.families.has(target) ? target : rt.pickCommandFamily(target)
+  let family: string
+  let words: string[]
+  let pick: string | undefined
+  if (familyId !== undefined) {
+    const plan = await rt.handoff(familyId, { picks: 'read' })
+    if (!plan.pick || !plan.hasQuota)
+      throw new UserError(
+        `no ${familyId} account can be picked now (\`sideby next ${familyId} --json\` says why); name an account instead: sideby orca open <account> --name ${name}`,
+      )
+    family = familyId
+    pick = plan.pick
+    words = ['next', familyId]
+  } else {
+    const account = await rt.resolve(target)
+    if ((await rt.status(account)).login === 'logged-out')
+      throw new UserError(
+        `${account.ref} is signed out; the user signs in with \`sideby login ${account.ref}\` in their own terminal, then try again`,
+      )
+    family = account.family
+    words = ['run', account.ref]
+  }
+  let hostArgs: string[] = []
+  if (typeof briefFlag === 'string') {
+    const brief = resolve(briefFlag)
+    const info = await stat(brief).catch(() => undefined)
+    if (!info?.isFile()) throw new UserError(`no brief file at ${brief}; write the brief there first`)
+    // WHY: the path goes into a line a shell reads; one it could read another way is refused, not escaped.
+    if (!safePath(brief))
+      throw new UserError(
+        `the brief path ${brief} has a character a terminal may misread; move the brief to a plain folder`,
+      )
+    const handoff = rt.families.get(family)?.handoff
+    if (!handoff)
+      throw new UserError(
+        `${family} cannot take a first message from sideby; leave out --brief and paste it into the session`,
+      )
+    hostArgs = handoff.promptArgs(`Read ${brief} and follow it.`)
+  }
+  const word = (s: string) => (/^[A-Za-z0-9_:./@%+=,-]+$/.test(s) ? s : quote(s))
+  const command = [launcher.node, launcher.entry, ...words, ...(hostArgs.length ? ['--', ...hostArgs] : [])]
+    .map(word)
+    .join(' ')
+  const repo = resolve(typeof repoFlag === 'string' ? repoFlag : process.cwd())
+  const orca = systemOrca(rt.env)
+  const out = await orcaOpen(
+    {
+      orca: orca.run,
+      createOrca: systemOrca(rt.env, { timeoutMs: 120_000 }).run,
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    },
+    { repo, name, command, dryRun: a.flags.has('dry-run') },
+  )
+  const home = rt.paths.home
+  if (a.flags.has('json')) {
+    json(io, {
+      schemaVersion: 1,
+      ...out,
+      repo: tildify(out.repo, home),
+      ...(out.worktree ? { worktree: tildify(out.worktree, home) } : {}),
+      family,
+      ...(pick ? { pick } : {}),
+    })
+    return 0
+  }
+  if (out.dryRun) {
+    io.out(
+      `Would create the Orca worktree "${out.name}" of ${tildify(out.repo, home)} and run in its first terminal:`,
+    )
+    io.out(`  ${out.command}`)
+    return 0
+  }
+  io.out(
+    c.green(`Started a session in the Orca worktree "${out.name}" (${tildify(out.worktree ?? '', home)}).`),
+  )
+  io.out(c.dim('Open it in Orca to watch; the worktree stays until you remove it in Orca.'))
+  return 0
+}
+
 export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
   if (a.rest.length) throw new UsageError('run `sideby orca --help` for usage')
   const [rawSub, arg1, ...extra] = a.positionals
   const sub = rawSub ?? 'status'
+  if (sub === 'open') return cmdOrcaOpen(a, io, arg1, extra)
   const asJson = a.flags.has('json')
   const yes = a.flags.has('yes')
   const idsStdin = a.flags.has('ids-stdin')

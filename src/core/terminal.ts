@@ -248,7 +248,7 @@ export function askLauncher(): AskLauncher {
 // (fish treats a backslash inside single quotes as an escape).
 // Built from a string: a regex literal with control characters reads as a typo to linters.
 const CONTROL = new RegExp(String.raw`[\x00-\x1f\x7f]`)
-const safePath = (path: string) => path.startsWith('/') && !path.includes('\\') && !CONTROL.test(path)
+export const safePath = (path: string) => path.startsWith('/') && !path.includes('\\') && !CONTROL.test(path)
 
 /** Why the terminal cannot run this launcher, or null when it can. */
 export function launcherProblem(
@@ -314,7 +314,7 @@ export interface TerminalCommand {
   args: string[]
 }
 
-function quote(value: string): string {
+export function quote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`
 }
 // AppleScript string literals know only \\ and \" as escapes; a control character is refused, not encoded.

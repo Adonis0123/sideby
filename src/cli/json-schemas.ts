@@ -3981,6 +3981,30 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
     },
     { title: 'sideby orca surface --json' },
   ),
+  'orca-open': Type.Object(
+    {
+      schemaVersion: Version,
+      repo: Type.String({
+        description: 'The repository folder registered in Orca, with ~ for the home folder.',
+      }),
+      name: Str,
+      command: Type.String({
+        description: 'The line typed (or, with --dry-run, to be typed) into the new terminal.',
+      }),
+      dryRun: Type.Boolean(),
+      worktree: Type.Optional(
+        Type.String({ description: 'The new worktree folder, with ~ for the home folder.' }),
+      ),
+      terminal: Type.Optional(
+        Type.String({ description: 'The Orca handle of the terminal the line went to.' }),
+      ),
+      family: Str,
+      pick: Type.Optional(
+        Type.String({ description: 'For a family: the account `sideby next` would start now.' }),
+      ),
+    },
+    { title: 'sideby orca open --json' },
+  ),
   'history-open': Type.Object(
     {
       schemaVersion: Version,
