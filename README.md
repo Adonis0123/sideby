@@ -120,7 +120,7 @@ sideby starts the official binary on your `PATH` and never patches it. Tested ve
 
 ## Platforms
 
-macOS and Linux. CI runs the suite on `ubuntu-latest` and `macos-latest`, Node 22 and 24. **Windows is untested.** `sideby app` only installs a launcher on macOS and Linux. Linked items are symlinks, `sideby shell-init` prints bash and zsh functions, and the Claude quota wrapper runs `/bin/sh`.
+macOS and Linux. CI runs the suite on `ubuntu-latest` with Node 22 and 24, and on `macos-latest` with Node 24. **Windows is untested.** `sideby app` only installs a launcher on macOS and Linux. Linked items are symlinks, `sideby shell-init` prints bash and zsh functions, and the Claude quota wrapper runs `/bin/sh`.
 
 ## Roadmap
 

@@ -21,6 +21,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         node: [22.x, 24.x]
+        # WHY: macOS runners queue (10-15 min seen); node 22 is still covered on ubuntu.
+        exclude:
+          - os: macos-latest
+            node: 22.x
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -120,7 +120,7 @@ sideby 启动 `PATH` 上的官方程序，从不修改它。测试过的版本�
 
 ## 平台
 
-在 macOS 和 Linux 上用过。CI 跑的是 `ubuntu-latest` 和 `macos-latest`，Node 22 和 24。**Windows 还没测过。** `sideby app` 只在 macOS 和 Linux 上装启动器。用链接共享的项是符号链接，`sideby shell-init` 只生成 bash 和 zsh 函数，Claude 的额度包装跑的是 `/bin/sh`。
+在 macOS 和 Linux 上用过。CI 在 `ubuntu-latest` 上跑 Node 22 和 24，在 `macos-latest` 上跑 Node 24。**Windows 还没测过。** `sideby app` 只在 macOS 和 Linux 上装启动器。用链接共享的项是符号链接，`sideby shell-init` 只生成 bash 和 zsh 函数，Claude 的额度包装跑的是 `/bin/sh`。
 
 ## 路线图
 
