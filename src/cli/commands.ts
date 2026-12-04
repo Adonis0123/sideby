@@ -7127,9 +7127,6 @@ async function readOrcaChatIdsStdin(): Promise<string[]> {
   return ids as string[]
 }
 
-/**
- * `sideby orca status|setup|teardown|target|tag|chats` (ADR-0096): manage Orca Antigravity Chat routing and labels.
- */
 /** `sideby orca open` (ADR-0111, spec §3.53): a session of one Account, or of a Family's pick, in a new Orca worktree. */
 async function cmdOrcaOpen(
   a: ParsedArgs,
@@ -7238,6 +7235,9 @@ async function cmdOrcaOpen(
   return 0
 }
 
+/**
+ * `sideby orca status|setup|teardown|target|tag|chats` (ADR-0096): manage Orca Antigravity Chat routing and labels.
+ */
 export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
   if (a.rest.length) throw new UsageError('run `sideby orca --help` for usage')
   const [rawSub, arg1, ...extra] = a.positionals
