@@ -7149,9 +7149,15 @@ async function cmdOrcaOpen(
     throw new UsageError(
       'usage: sideby orca open <account|family> --name <worktree> [--repo <folder>] [--brief <file>] [--dry-run] [--json]',
     )
-  const [{ askLauncher, launcherProblem, quote, safePath }, { orcaOpen }, { systemOrca }] = await Promise.all(
-    [import('../core/terminal.ts'), import('../core/orca-open.ts'), import('../panel/orca.ts')],
-  )
+  const [
+    { askLauncher, launcherProblem, quote, safePath },
+    { orcaOpen, DEFAULT_OPEN_LIMIT },
+    { systemOrca },
+  ] = await Promise.all([
+    import('../core/terminal.ts'),
+    import('../core/orca-open.ts'),
+    import('../panel/orca.ts'),
+  ])
   const rt = await createRuntime()
   const launcher = askLauncher()
   const problem = launcherProblem(launcher)
@@ -7207,7 +7213,14 @@ async function cmdOrcaOpen(
       createOrca: systemOrca(rt.env, { timeoutMs: 120_000 }).run,
       sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     },
-    { repo, name, command, dryRun: a.flags.has('dry-run') },
+    {
+      repo,
+      name,
+      command,
+      dryRun: a.flags.has('dry-run'),
+      stateDir: rt.paths.stateDir,
+      limit: rt.config.orca?.openLimit ?? DEFAULT_OPEN_LIMIT,
+    },
   )
   const home = rt.paths.home
   if (a.flags.has('json')) {
@@ -7216,6 +7229,10 @@ async function cmdOrcaOpen(
       ...out,
       repo: tildify(out.repo, home),
       ...(out.worktree ? { worktree: tildify(out.worktree, home) } : {}),
+      opened: {
+        limit: out.opened.limit,
+        worktrees: out.opened.worktrees.map((w) => ({ ...w, worktree: tildify(w.worktree, home) })),
+      },
       family,
       ...(pick ? { pick } : {}),
     })
@@ -7226,6 +7243,8 @@ async function cmdOrcaOpen(
       `Would create the Orca worktree "${out.name}" of ${tildify(out.repo, home)} and run in its first terminal:`,
     )
     io.out(`  ${out.command}`)
+    const limit = out.opened.limit ? ` of at most ${out.opened.limit}` : ''
+    io.out(c.dim(`Worktrees sideby opened that are still in Orca: ${out.opened.worktrees.length}${limit}.`))
     return 0
   }
   io.out(

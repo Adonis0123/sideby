@@ -3,9 +3,12 @@
 // `orca agent launch` in a worktree Orca has not shown yet can end up `orphaned` (outside the tab layout), so this
 // never opens one: it types into the worktree's own first terminal. Every check that can fail runs before the
 // worktree exists; a later failure names the worktree and leaves it, never removes it.
-import { realpath } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { readdir, realpath, rm } from 'node:fs/promises'
+import { join } from 'node:path'
 import type { OrcaDeps } from '../panel/orca.ts'
 import { UserError } from './errors.ts'
+import { ownedFolder, readSmallFile, writeFileAtomic } from './fs-safe.ts'
 
 /** ADR-0111: a worktree name Orca and a tab title take as is. */
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
@@ -17,6 +20,18 @@ export interface OrcaOpenInput {
   /** The one line typed into the new terminal; built and checked by the caller. */
   command: string
   dryRun?: boolean
+  /** sideby's state folder, where each worktree this command made is recorded (ADR-0111 amendment). */
+  stateDir: string
+  /** How many such worktrees may exist at once; 0 for no limit. */
+  limit: number
+  now?: Date
+}
+
+/** One worktree `sideby orca open` made that Orca still lists (ADR-0111 amendment). */
+export interface OpenedWorktree {
+  name: string
+  worktree: string
+  at: string
 }
 
 export interface OrcaOpenResult {
@@ -26,6 +41,8 @@ export interface OrcaOpenResult {
   dryRun: boolean
   worktree?: string
   terminal?: string
+  /** The worktrees this command made that Orca still lists, this one included once made, and the limit. */
+  opened: { limit: number; worktrees: OpenedWorktree[] }
 }
 
 export interface OrcaOpenDeps {
@@ -55,6 +72,27 @@ async function real(path: string): Promise<string> {
   return realpath(path).catch(() => path)
 }
 
+/** DEFAULT for config `orca.openLimit` (ADR-0111 amendment). */
+export const DEFAULT_OPEN_LIMIT = 3
+const PARTS = ['orca-open'] as const
+const recordFile = (dir: string, worktree: string) =>
+  join(dir, `${createHash('sha256').update(worktree).digest('hex').slice(0, 16)}.json`)
+
+async function readRecords(stateDir: string): Promise<(OpenedWorktree & { file: string })[]> {
+  const dir = await ownedFolder(stateDir, PARTS, { create: false }).catch(() => null)
+  if (!dir) return []
+  const out: (OpenedWorktree & { file: string })[] = []
+  for (const n of (await readdir(dir).catch(() => [] as string[])).filter((x) => x.endsWith('.json'))) {
+    const file = join(dir, n)
+    try {
+      const v = JSON.parse((await readSmallFile(file, 64 * 1024)) ?? '') as Record<string, unknown>
+      if (typeof v.name === 'string' && typeof v.worktree === 'string' && typeof v.at === 'string')
+        out.push({ name: v.name, worktree: v.worktree, at: v.at, file })
+    } catch {}
+  }
+  return out.sort((a, b) => a.at.localeCompare(b.at))
+}
+
 /** ADR-0111: the checks, then the worktree, its first terminal and the one typed line. */
 export async function orcaOpen(deps: OrcaOpenDeps, input: OrcaOpenInput): Promise<OrcaOpenResult> {
   if (!NAME.test(input.name))
@@ -72,14 +110,18 @@ export async function orcaOpen(deps: OrcaOpenDeps, input: OrcaOpenInput): Promis
   const runtime = status?.runtime as { reachable?: unknown } | undefined
   if (runtime?.reachable !== true)
     throw new UserError('Orca is not running or did not answer; open Orca and try again')
+  let treesRead: Promise<unknown> | undefined
+  const trees = () => {
+    treesRead ??= run(['worktree', 'list', '--limit', '1000']).then((r) => r?.worktrees)
+    return treesRead
+  }
   const dir = await real(input.repo)
   const inside = (root: string) => dir === root || dir.startsWith(`${root}/`)
   const repos = list((await run(['repo', 'list']))?.repos)
   let repo: Record<string, unknown> | undefined
   for (const r of repos) if (typeof r.path === 'string' && inside(await real(r.path))) repo = r
   if (!repo) {
-    const trees = list((await run(['worktree', 'list', '--limit', '1000']))?.worktrees)
-    for (const w of trees)
+    for (const w of list(await trees()))
       if (typeof w.path === 'string' && inside(await real(w.path)))
         repo = repos.find((r) => r.id === w.repoId)
   }
@@ -88,8 +130,30 @@ export async function orcaOpen(deps: OrcaOpenDeps, input: OrcaOpenInput): Promis
       `Orca does not know the repository of ${input.repo}; add it with \`orca repo add --path <repository folder>\` (or in Orca), then run this from a folder of that repository or pass --repo <folder>`,
     )
   const repoDir = repo.path
+  // ADR-0111 amendment: a worktree counts while Orca lists it (kept for the user too); a record of one it no longer
+  // lists is dropped. When Orca's list cannot be read, every record counts.
+  const records = await readRecords(input.stateDir)
+  let opened: OpenedWorktree[] = records
+  if (records.length) {
+    const listed = await trees()
+    if (Array.isArray(listed)) {
+      const live = new Set<string>()
+      for (const w of list(listed))
+        if (typeof w.path === 'string' && w.isArchived !== true) live.add(await real(w.path))
+      opened = []
+      for (const r of records)
+        if (live.has(await real(r.worktree))) opened.push(r)
+        else await rm(r.file, { force: true })
+    }
+  }
+  opened = opened.map(({ name, worktree, at }) => ({ name, worktree, at }))
+  if (input.limit > 0 && opened.length >= input.limit)
+    throw new UserError(
+      `${opened.length} worktrees sideby opened are still in Orca (${opened.map((o) => o.name).join(', ')}), and the limit is ${input.limit}; ask the user to remove the finished ones in Orca, or to raise the limit with \`sideby config set orca.openLimit <n>\` (0 for none)`,
+      { code: 'open-limit' },
+    )
   const base = { repo: repoDir, name: input.name, command: input.command }
-  if (input.dryRun) return { ...base, dryRun: true }
+  if (input.dryRun) return { ...base, dryRun: true, opened: { limit: input.limit, worktrees: opened } }
 
   const created = await run(
     ['worktree', 'create', '--repo', `id:${repo.id}`, '--name', input.name, '--no-parent'],
@@ -100,6 +164,14 @@ export async function orcaOpen(deps: OrcaOpenDeps, input: OrcaOpenInput): Promis
     throw new UserError(
       `Orca did not create the worktree "${input.name}"; look in Orca (the name may be taken), or try another --name`,
     )
+  const made = { name: input.name, worktree, at: (input.now ?? new Date()).toISOString() }
+  // WHY: the worktree exists now; a record that cannot be written only leaves it out of the count.
+  await ownedFolder(input.stateDir, PARTS, { create: true, private: true })
+    .then(async (d) => {
+      if (d) await writeFileAtomic(recordFile(d, worktree), `${JSON.stringify(made)}\n`, 0o600)
+    })
+    .catch(() => {})
+  opened = [...opened, made]
   let terminal: string | undefined
   for (let i = 0; i < 20 && !terminal; i++) {
     if (i) await deps.sleep(500)
@@ -117,5 +189,5 @@ export async function orcaOpen(deps: OrcaOpenDeps, input: OrcaOpenInput): Promis
     throw new UserError(
       `Orca did not take the command in the worktree ${worktree}; open it in Orca and run this in its terminal: ${input.command}`,
     )
-  return { ...base, dryRun: false, worktree, terminal }
+  return { ...base, dryRun: false, worktree, terminal, opened: { limit: input.limit, worktrees: opened } }
 }

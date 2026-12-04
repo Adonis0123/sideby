@@ -637,10 +637,18 @@ export const ConfigSchema = Type.Object(
                 'How Orca opens Antigravity CLI AI Tasks and historical session continuations (`chat` or `terminal`, ADR-0098). Defaults to `chat`.',
             }),
           ),
+          openLimit: Type.Optional(
+            Type.Integer({
+              minimum: 0,
+              maximum: 50,
+              description:
+                'How many worktrees `sideby orca open` made may be in Orca at once; 0 for no limit (ADR-0111). Defaults to 3.',
+            }),
+          ),
         },
         {
           additionalProperties: false,
-          description: 'Orca Antigravity Chat routing (ADR-0096, ADR-0098).',
+          description: 'Orca Antigravity Chat routing and `sideby orca open` (ADR-0096, ADR-0098, ADR-0111).',
         },
       ),
     ),

@@ -4002,6 +4002,16 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
       pick: Type.Optional(
         Type.String({ description: 'For a family: the account `sideby next` would start now.' }),
       ),
+      opened: Type.Object(
+        {
+          limit: Type.Integer({ description: 'config orca.openLimit (default 3); 0 means no limit.' }),
+          worktrees: Type.Array(Type.Object({ name: Str, worktree: Str, at: Str }), {
+            description:
+              'Worktrees this command made that Orca still lists, oldest first; after a real open it includes the new one.',
+          }),
+        },
+        { description: 'The limit on worktrees sideby orca open made that are in Orca at once (ADR-0111).' },
+      ),
     },
     { title: 'sideby orca open --json' },
   ),
