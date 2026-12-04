@@ -21,6 +21,8 @@ export interface OrcaOpenInput {
   command: string
   /** The worktree's display name in Orca, which the tab title then shows (ADR-0105); the name when absent. */
   title?: string
+  /** The git branch for the worktree; Orca's default (`<user>/<name>`) when absent. */
+  branch?: string
   dryRun?: boolean
   /** sideby's state folder, where each worktree this command made is recorded (ADR-0111 amendment). */
   stateDir: string
@@ -111,6 +113,14 @@ export async function orcaOpen(deps: OrcaOpenDeps, input: OrcaOpenInput): Promis
     throw new UserError(
       'a --title is one line of at most 80 characters, such as "查 CI 为什么慢" or "Fix login"',
     )
+  const branch = input.branch
+  if (
+    branch !== undefined &&
+    (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/.test(branch) || /\.\.|\/\/|\/\.|[/.]$|\.lock(\/|$)/.test(branch))
+  )
+    throw new UserError(
+      `"${branch}" cannot name a branch; use letters, digits, ".", "_", "-" and "/" between parts, such as feat/fix-login`,
+    )
   const run = async (args: string[], create = false) => {
     try {
       return answer(await (create ? (deps.createOrca ?? deps.orca) : deps.orca)([...args, '--json']))
@@ -168,13 +178,22 @@ export async function orcaOpen(deps: OrcaOpenDeps, input: OrcaOpenInput): Promis
   if (input.dryRun) return { ...base, dryRun: true, opened: { limit: input.limit, worktrees: opened } }
 
   const created = await run(
-    ['worktree', 'create', '--repo', `id:${repo.id}`, '--name', input.name, '--no-parent'],
+    [
+      'worktree',
+      'create',
+      '--repo',
+      `id:${repo.id}`,
+      '--name',
+      input.name,
+      ...(branch ? ['--branch', branch] : []),
+      '--no-parent',
+    ],
     true,
   )
   const worktree = (created?.worktree as { path?: unknown } | undefined)?.path
   if (typeof worktree !== 'string' || !worktree)
     throw new UserError(
-      `Orca did not create the worktree "${input.name}"; look in Orca (the name may be taken), or try another --name`,
+      `Orca did not create the worktree "${input.name}"; look in Orca (the name${branch ? ' or the branch' : ''} may be taken), or try another --name${branch ? ' or --branch' : ''}`,
     )
   const made = { name: input.name, worktree, at: (input.now ?? new Date()).toISOString() }
   // WHY: the worktree exists now; a record that cannot be written only leaves it out of the count.

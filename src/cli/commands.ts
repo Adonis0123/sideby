@@ -7138,6 +7138,7 @@ async function cmdOrcaOpen(
   const repoFlag = a.flags.get('repo')
   const briefFlag = a.flags.get('brief')
   const titleFlag = a.flags.get('title')
+  const branchFlag = a.flags.get('branch')
   if (
     !target ||
     extra.length ||
@@ -7145,11 +7146,12 @@ async function cmdOrcaOpen(
     repoFlag === true ||
     briefFlag === true ||
     titleFlag === true ||
+    branchFlag === true ||
     a.flags.has('yes') ||
     a.flags.has('ids-stdin')
   )
     throw new UsageError(
-      'usage: sideby orca open <account|family> --name <worktree> [--title <text>] [--repo <folder>] [--brief <file>] [--dry-run] [--json]',
+      'usage: sideby orca open <account|family> --name <worktree> [--title <text>] [--branch <name>] [--repo <folder>] [--brief <file>] [--dry-run] [--json]',
     )
   const [
     { askLauncher, launcherProblem, quote, safePath },
@@ -7220,6 +7222,7 @@ async function cmdOrcaOpen(
       name,
       command,
       ...(typeof titleFlag === 'string' ? { title: titleFlag } : {}),
+      ...(typeof branchFlag === 'string' ? { branch: branchFlag } : {}),
       dryRun: a.flags.has('dry-run'),
       stateDir: rt.paths.stateDir,
       limit: rt.config.orca?.openLimit ?? DEFAULT_OPEN_LIMIT,

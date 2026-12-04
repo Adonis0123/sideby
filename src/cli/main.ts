@@ -681,7 +681,7 @@ Exit: 0 shown, unchanged or written; 1 unknown family; 10 change shown and waits
        sideby orca surface [chat|terminal] [--yes] [--json]
        sideby orca tag <chat-id> [--yes] [--json]
        sideby orca chats --ids-stdin [--json]
-       sideby orca open <account|family> --name <worktree> [--title <text>] [--repo <folder>] [--brief <file>] [--dry-run] [--json]
+       sideby orca open <account|family> --name <worktree> [--title <text>] [--branch <name>] [--repo <folder>] [--brief <file>] [--dry-run] [--json]
 
 Manage Antigravity CLI (agy) account routing and labels for Orca Chats, and open a session in a new Orca worktree.
 
@@ -696,7 +696,7 @@ Manage Antigravity CLI (agy) account routing and labels for Orca Chats, and open
   open <account|family> --name <worktree>
                       Create an Orca worktree of this repository (or --repo) and start the account, or the family's
                       pick, in its first terminal. --title <text> sets the worktree's display name in Orca first, so
-                      the tab shows it. --brief <file> makes "Read <file> and follow it." the first message.
+                      the tab shows it. --branch <name> picks the git branch (Orca's default otherwise). --brief <file> makes "Read <file> and follow it." the first message.
                       --dry-run checks everything and shows the command without creating anything.
 
 Exit: 0 done; 10 change preview waits for --yes; 1 error or blocked; 2 malformed arguments.`,
@@ -765,7 +765,10 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
   ui: { flags: ['no-open', 'background', 'stop', 'serve-detached', 'wait'], valued: ['port', 'page'] },
   app: { flags: ['json'], valued: ['url'] },
   desktop: { flags: ['json', 'remove', 'yes'] },
-  orca: { flags: ['json', 'yes', 'ids-stdin', 'dry-run'], valued: ['name', 'title', 'repo', 'brief'] },
+  orca: {
+    flags: ['json', 'yes', 'ids-stdin', 'dry-run'],
+    valued: ['name', 'title', 'branch', 'repo', 'brief'],
+  },
   'agy-shim': { flags: [] },
   sessions: { flags: ['json', 'self'], valued: ['as', 'lang'] },
   history: {

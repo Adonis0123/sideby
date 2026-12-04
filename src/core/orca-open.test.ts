@@ -52,6 +52,16 @@ describe('sideby orca open (ADR-0111)', () => {
         }),
         /--title is one line/,
       )
+      await assert.rejects(
+        orcaOpen(unknown.deps, {
+          ...at,
+          repo: REPO,
+          name: 'fix-login',
+          branch: 'feat/../x',
+          command: COMMAND,
+        }),
+        /cannot name a branch/,
+      )
       assert.ok(!created(unknown.calls))
 
       const dry = fakeOrca([])
@@ -76,6 +86,7 @@ describe('sideby orca open (ADR-0111)', () => {
         repo: `${REPO}/src`,
         name: 'fix-login',
         title: '查 CI 为什么慢',
+        branch: 'feat/fix-login',
         command: COMMAND,
       })
       assert.deepEqual([out.worktree, out.terminal, out.title], [WT, 'term_tab', '查 CI 为什么慢'])
@@ -90,7 +101,18 @@ describe('sideby orca open (ADR-0111)', () => {
       )
       assert.deepEqual(
         ok.calls.find(([a, b]) => a === 'worktree' && b === 'create'),
-        ['worktree', 'create', '--repo', 'id:r1', '--name', 'fix-login', '--no-parent', '--json'],
+        [
+          'worktree',
+          'create',
+          '--repo',
+          'id:r1',
+          '--name',
+          'fix-login',
+          '--branch',
+          'feat/fix-login',
+          '--no-parent',
+          '--json',
+        ],
       )
       assert.deepEqual(ok.calls.at(-1), [
         'terminal',
