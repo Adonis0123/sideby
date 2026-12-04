@@ -3998,6 +3998,9 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
       terminal: Type.Optional(
         Type.String({ description: 'The Orca handle of the terminal the line went to.' }),
       ),
+      title: Type.Optional(
+        Type.String({ description: 'The display name Orca confirmed before the session started (--title).' }),
+      ),
       family: Str,
       pick: Type.Optional(
         Type.String({ description: 'For a family: the account `sideby next` would start now.' }),

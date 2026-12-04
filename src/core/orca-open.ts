@@ -19,6 +19,8 @@ export interface OrcaOpenInput {
   name: string
   /** The one line typed into the new terminal; built and checked by the caller. */
   command: string
+  /** The worktree's display name in Orca, which the tab title then shows (ADR-0105); the name when absent. */
+  title?: string
   dryRun?: boolean
   /** sideby's state folder, where each worktree this command made is recorded (ADR-0111 amendment). */
   stateDir: string
@@ -41,6 +43,8 @@ export interface OrcaOpenResult {
   dryRun: boolean
   worktree?: string
   terminal?: string
+  /** Set when Orca confirmed the display name before the session started. */
+  title?: string
   /** The worktrees this command made that Orca still lists, this one included once made, and the limit. */
   opened: { limit: number; worktrees: OpenedWorktree[] }
 }
@@ -98,6 +102,14 @@ export async function orcaOpen(deps: OrcaOpenDeps, input: OrcaOpenInput): Promis
   if (!NAME.test(input.name))
     throw new UserError(
       `"${input.name}" cannot name a worktree; use letters, digits, ".", "_" or "-" (at most 64), such as fix-login`,
+    )
+  const title = input.title?.trim()
+  if (
+    input.title !== undefined &&
+    (!title || [...title].length > 80 || [...title].some((ch) => ch.charCodeAt(0) < 32 || ch === '\x7f'))
+  )
+    throw new UserError(
+      'a --title is one line of at most 80 characters, such as "查 CI 为什么慢" or "Fix login"',
     )
   const run = async (args: string[], create = false) => {
     try {
@@ -172,6 +184,10 @@ export async function orcaOpen(deps: OrcaOpenDeps, input: OrcaOpenInput): Promis
     })
     .catch(() => {})
   opened = [...opened, made]
+  // ADR-0111 amendment: sideby reads the display name once, when the session starts, so it is set before the line goes.
+  const titled =
+    title !== undefined &&
+    (await run(['worktree', 'set', '--worktree', `path:${worktree}`, '--display-name', title])) !== undefined
   let terminal: string | undefined
   for (let i = 0; i < 20 && !terminal; i++) {
     if (i) await deps.sleep(500)
@@ -189,5 +205,12 @@ export async function orcaOpen(deps: OrcaOpenDeps, input: OrcaOpenInput): Promis
     throw new UserError(
       `Orca did not take the command in the worktree ${worktree}; open it in Orca and run this in its terminal: ${input.command}`,
     )
-  return { ...base, dryRun: false, worktree, terminal, opened: { limit: input.limit, worktrees: opened } }
+  return {
+    ...base,
+    dryRun: false,
+    worktree,
+    terminal,
+    ...(titled ? { title } : {}),
+    opened: { limit: input.limit, worktrees: opened },
+  }
 }

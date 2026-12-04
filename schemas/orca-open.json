@@ -38,6 +38,10 @@
       "type": "string",
       "description": "The Orca handle of the terminal the line went to."
     },
+    "title": {
+      "type": "string",
+      "description": "The display name Orca confirmed before the session started (--title)."
+    },
     "family": {
       "type": "string"
     },

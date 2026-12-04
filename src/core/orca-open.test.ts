@@ -21,6 +21,7 @@ function fakeOrca(terminals: object[][], worktrees: object[] = []) {
     if (a === 'worktree' && b === 'create') return reply({ worktree: { path: WT } })
     if (a === 'terminal' && b === 'list') return reply({ terminals: terminals.shift() ?? [] })
     if (a === 'terminal' && b === 'send') return reply({ accepted: true })
+    if (a === 'worktree' && b === 'set') return reply({ worktree: { path: WT } })
     return { exitCode: 1, stdout: '' }
   }
   return { calls, deps: { orca: run, sleep: async () => {} } }
@@ -41,6 +42,16 @@ describe('sideby orca open (ADR-0111)', () => {
         orcaOpen(unknown.deps, { ...at, repo: REPO, name: 'fix login', command: COMMAND }),
         /cannot name/,
       )
+      await assert.rejects(
+        orcaOpen(unknown.deps, {
+          ...at,
+          repo: REPO,
+          name: 'fix-login',
+          title: 'two\nlines',
+          command: COMMAND,
+        }),
+        /--title is one line/,
+      )
       assert.ok(!created(unknown.calls))
 
       const dry = fakeOrca([])
@@ -60,8 +71,23 @@ describe('sideby orca open (ADR-0111)', () => {
       const orphan = { handle: 'term_orphan', orphaned: true, writable: true }
       const tab = { handle: 'term_tab', orphaned: false, writable: true }
       const ok = fakeOrca([[], [orphan], [orphan, tab]])
-      const out = await orcaOpen(ok.deps, { ...at, repo: `${REPO}/src`, name: 'fix-login', command: COMMAND })
-      assert.deepEqual([out.worktree, out.terminal], [WT, 'term_tab'])
+      const out = await orcaOpen(ok.deps, {
+        ...at,
+        repo: `${REPO}/src`,
+        name: 'fix-login',
+        title: '查 CI 为什么慢',
+        command: COMMAND,
+      })
+      assert.deepEqual([out.worktree, out.terminal, out.title], [WT, 'term_tab', '查 CI 为什么慢'])
+      // The display name is set before the line goes: sideby reads it once, when the session starts (ADR-0105).
+      const order = ok.calls.map(([a, b]) => `${a} ${b}`)
+      assert.ok(
+        order.indexOf('worktree set') > 0 && order.indexOf('worktree set') < order.indexOf('terminal send'),
+      )
+      assert.deepEqual(
+        ok.calls.find(([a, b]) => a === 'worktree' && b === 'set'),
+        ['worktree', 'set', '--worktree', `path:${WT}`, '--display-name', '查 CI 为什么慢', '--json'],
+      )
       assert.deepEqual(
         ok.calls.find(([a, b]) => a === 'worktree' && b === 'create'),
         ['worktree', 'create', '--repo', 'id:r1', '--name', 'fix-login', '--no-parent', '--json'],

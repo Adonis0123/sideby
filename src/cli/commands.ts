@@ -7137,17 +7137,19 @@ async function cmdOrcaOpen(
   const name = a.flags.get('name')
   const repoFlag = a.flags.get('repo')
   const briefFlag = a.flags.get('brief')
+  const titleFlag = a.flags.get('title')
   if (
     !target ||
     extra.length ||
     typeof name !== 'string' ||
     repoFlag === true ||
     briefFlag === true ||
+    titleFlag === true ||
     a.flags.has('yes') ||
     a.flags.has('ids-stdin')
   )
     throw new UsageError(
-      'usage: sideby orca open <account|family> --name <worktree> [--repo <folder>] [--brief <file>] [--dry-run] [--json]',
+      'usage: sideby orca open <account|family> --name <worktree> [--title <text>] [--repo <folder>] [--brief <file>] [--dry-run] [--json]',
     )
   const [
     { askLauncher, launcherProblem, quote, safePath },
@@ -7217,6 +7219,7 @@ async function cmdOrcaOpen(
       repo,
       name,
       command,
+      ...(typeof titleFlag === 'string' ? { title: titleFlag } : {}),
       dryRun: a.flags.has('dry-run'),
       stateDir: rt.paths.stateDir,
       limit: rt.config.orca?.openLimit ?? DEFAULT_OPEN_LIMIT,
@@ -7250,6 +7253,8 @@ async function cmdOrcaOpen(
   io.out(
     c.green(`Started a session in the Orca worktree "${out.name}" (${tildify(out.worktree ?? '', home)}).`),
   )
+  if (typeof titleFlag === 'string' && !out.title)
+    io.out(c.yellow('Orca did not take the title; the tab shows the worktree name instead.'))
   io.out(c.dim('Open it in Orca to watch; the worktree stays until you remove it in Orca.'))
   return 0
 }
