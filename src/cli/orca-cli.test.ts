@@ -515,11 +515,19 @@ describe('sideby orca CLI, agy-shim, and Doctor (ADR-0096)', () => {
       const promptRes = await nextClientMsg((m) => m.id === 4)
       assert.deepEqual(promptRes.result, { stopReason: 'end_turn', owner: 'agy:002' })
 
+      // WHY: a stale loginExpiredAt from a transient `/usage` probe must not block session/load or live session/prompt.
+      await writeQuotaStore(quotaStoreFile(stateDir, 'agy', '002'), {
+        version: 1,
+        attemptedAt: '2026-12-04T13:23:01.000Z',
+        loginExpiredAt: '2026-12-04T13:23:01.000Z',
+        quota: { status: 'ok', windows: [], observedAt: '2026-12-04T13:00:00.000Z', source: 'agy /usage' },
+      })
       clientIn.write(
         `${JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'session/load', params: { sessionId: 'existing-002' } })}\n`,
       )
       const loadRes = await nextClientMsg((m) => m.id === 5)
       assert.deepEqual(loadRes.result, { sessionId: 'existing-002', owner: 'agy:002' })
+      await rm(quotaStoreFile(stateDir, 'agy', '002'), { force: true })
 
       clientIn.end()
       assert.equal(await proxyDone, 0)

@@ -445,8 +445,10 @@ export async function runAgyShim(
         if (isAccountDisabled(account, cfg.disabled)) {
           return `sideby: ${account.ref} is disabled; run \`sideby enable ${account.ref}\` to resume this Chat.`
         }
+        // WHY: only block existing/resuming Chats when the token file is actually absent; a transient `/usage`
+        // probe setting `loginExpiredAt` must not kill a working session (real `agy acp` reports real auth errors).
         const st = await cachedAgyState(paths.stateDir, account)
-        if (st.login === 'logged-out' || st.expired) {
+        if (st.login === 'logged-out') {
           return `sideby: ${account.ref} is not signed in; run \`sideby login ${account.ref}\` and reopen this Chat.`
         }
         return null

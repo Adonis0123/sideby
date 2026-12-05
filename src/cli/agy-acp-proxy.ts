@@ -382,6 +382,14 @@ export async function runAgyAcpProxy(opts: AgyAcpProxyOpts): Promise<number> {
   }
 
   const resolveExistingSessionBackend = async (sessionId: string | undefined): Promise<BackendHandle> => {
+    if (sessionId) {
+      const mappedRef = sessionToAccount.get(sessionId)
+      const running = mappedRef ? backends.get(mappedRef) : undefined
+      if (running && !running.closed) {
+        await running.ready
+        return running
+      }
+    }
     const { config, accounts } = await opts.loadContext()
     let targetAccount: Account | undefined
     if (sessionId) {
