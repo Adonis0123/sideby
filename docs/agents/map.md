@@ -20,7 +20,8 @@ src/
 │                 itself is `limitResetPlan` and `limitResetUse` in runtime.ts
 │                 update.ts: Update Check, Update Notice, Install Method, `sideby update` and Auto Update (§3.23)
 │                 run-link.ts: the Run a Live Session works for, from an orchestrator's Session Index (§3.32 step 2b)
-│                 session-select.ts: which Live Session a target names, for `sessions copy`, `sessions open-run` and `send`
+│                 session-select.ts: which Live Session a target names, for `sessions copy`, `sessions open`, `sessions open-run` and `send`
+│                 session-open.ts: `sideby sessions open` (ADR-0113): a session's Orca tab, else its Orca worktree
 │                 desktop-app.ts: `sideby desktop`, open a Family's Desktop App per Account (§3.20); definitions in families/desktop.ts (internal)
 │                 browser-profiles.ts: `sideby browser`, Browser Sign-ins from Chrome's Local Storage key names (§3.24); leveldb-keys.ts reads them; websites in families/browser.ts (internal)
 │                 claude-trust.ts: carried trust between Claude Accounts (§3.43, ADR-0078): which key trusts a folder, the one-field copy at Launch (`carryAtLaunch` in runtime.ts), its records and `sideby trust undo`

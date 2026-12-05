@@ -585,3 +585,66 @@ test('does not guess current Chat when a workspace has both an active and an idl
     .at(-1)
   assert.equal(hiddenTargetBar.visible, false)
 })
+
+test('opens a session in its Orca tab or workspace without sending the handle to the panel', async () => {
+  const opened = []
+  const raw = [
+    { ...SAMPLE_RAW[1], orcaTerminal: 'term_fake-1111', cwd: '/work/demo-repo/src' },
+    { ...SAMPLE_RAW[1], sessionId: 'b5c6d7e8-3333-4333-8333-333333333333', cwd: '/work/demo-repo/pkg' },
+    { ...SAMPLE_RAW[1], sessionId: 'c6d7e8f9-4444-4444-8444-444444444444', cwd: '/elsewhere' },
+  ]
+  main.setWorkerDepsForTest({
+    readSessions: async () => ({ sessions: raw, error: null }),
+    readOrcaCliAgents: async () => [],
+    readOrcaChats: async () => null,
+    openInOrca: async (target) => {
+      opened.push(target)
+      return target.kind === 'tab' ? { ok: false, gone: true } : { ok: true }
+    },
+    pollIntervalMs: 0,
+  })
+  const host = mockHost({
+    results: {
+      'workspace.readContext': {
+        workspaceId: 'ws-1',
+        branch: 'main',
+        displayName: 'demo-repo',
+        terminals: [],
+      },
+      'workspace.list': {
+        workspaces: [
+          {
+            id: 'ws-1',
+            kind: 'worktree',
+            name: 'demo-repo',
+            path: '/work/demo-repo',
+            branch: 'main',
+            hostId: 'local',
+          },
+        ],
+        truncated: false,
+      },
+      'agents.list': { agents: [] },
+    },
+  })
+  activeWorker = await mountWorker(main, { host })
+  const snapshot = await activeWorker.request('sessions.list')
+  const kinds = Object.fromEntries(snapshot.sessions.map((s) => [s.sessionId, s.openKind ?? null]))
+  assert.deepEqual(kinds, {
+    [raw[0].sessionId]: 'tab',
+    [raw[1].sessionId]: 'workspace',
+    [raw[2].sessionId]: null,
+  })
+  assert.equal(JSON.stringify(snapshot).includes('term_fake-1111'), false)
+
+  const gone = await activeWorker.request('sessions.open', { sessionId: raw[0].sessionId })
+  assert.deepEqual(gone, { ok: false, gone: true, error: 'That tab is closed. List refreshed.' })
+  const ws = await activeWorker.request('sessions.open', { sessionId: raw[1].sessionId })
+  assert.deepEqual(ws, { ok: true, kind: 'workspace' })
+  const none = await activeWorker.request('sessions.open', { sessionId: raw[2].sessionId })
+  assert.equal(none.ok, false)
+  assert.deepEqual(opened, [
+    { kind: 'tab', handle: 'term_fake-1111' },
+    { kind: 'workspace', path: '/work/demo-repo' },
+  ])
+})

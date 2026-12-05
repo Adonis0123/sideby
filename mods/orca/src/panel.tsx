@@ -1,7 +1,7 @@
-// ADR-0088: Orca TSX components sidebar panel for sideby Live Sessions. Uses a compact,
-// hairline-separated list that matches Orca's native sidebar density, persists the last
-// snapshot to avoid blank reloads, supports workspace/attention tabs and live search, and
-// confirms copy actions in-place without layout shift.
+// ADR-0088, ADR-0113: Orca TSX components sidebar panel for sideby Live Sessions. Uses a compact,
+// hairline-separated two-line list that matches Orca's native sidebar density, persists the last
+// snapshot to avoid blank reloads, supports workspace/attention tabs and live search, jumps to a
+// session's Orca tab (or its workspace), and confirms actions in-place without layout shift.
 import {
   atom,
   Badge,
@@ -49,6 +49,7 @@ interface PanelSession {
   bindingState?: BindingState
   canTag?: boolean
   tagKey?: string
+  openKind?: 'tab' | 'workspace'
 }
 
 interface OrcaTargetOption {
@@ -107,6 +108,10 @@ declare module 'orca' {
     'sessions.list': { output: SessionsSnapshot }
     'sessions.refresh': { output: SessionsSnapshot }
     'sessions.copy': { input: { sessionId: string; as: 'reference' | 'id' }; output: CopyResult }
+    'sessions.open': {
+      input: { sessionId: string }
+      output: { ok: boolean; kind?: 'tab' | 'workspace'; gone?: boolean; error?: string }
+    }
     'orca.setTarget': { input: { value: string }; output: { ok: boolean; target?: string; error?: string } }
     'orca.setAutoTag': {
       input: { enabled: boolean }
@@ -136,6 +141,9 @@ const copyNoticeAtom = atom<ActionNotice | null>(null)
 const targetSavingAtom = atom(false)
 const autoTagSavingAtom = atom(false)
 const taggingKeyAtom = atom<string | null>(null)
+const openingIdAtom = atom<string | null>(null)
+const openedIdAtom = atom<string | null>(null)
+const OPENED_MS = 1500
 
 function statusMeta(status: SessionStatus): { text: string; tone?: 'warning' | 'accent'; muted?: boolean } {
   if (status === 'needs-you') return { text: '● Needs you', tone: 'warning' }
@@ -143,10 +151,6 @@ function statusMeta(status: SessionStatus): { text: string; tone?: 'warning' | '
   if (status === 'idle') return { text: '○ Idle', muted: true }
   if (status === 'sleeping') return { text: '○ Sleeping', muted: true }
   return { text: '○ Running', muted: true }
-}
-
-function shortPath(cwd: string): string {
-  return cwd.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, '~')
 }
 
 function displayTitle(s: PanelSession): string {
@@ -161,8 +165,12 @@ function displayAccount(s: PanelSession): string {
   return parts.length >= 2 ? parts[0].trim() : ''
 }
 
-function displayShortId(s: PanelSession): string {
-  return s.shortId?.trim() || s.sessionId.slice(0, 8)
+/** The last folder of a path, or `repo / leaf` for a worktree under `.worktrees`; the full path stays searchable. */
+function shortFolder(cwd: string): string {
+  const parts = cwd.replace(/\/+$/, '').split('/').filter(Boolean)
+  const wt = parts.lastIndexOf('.worktrees')
+  if (wt > 0 && parts.length > wt + 1) return `${parts[wt - 1]} / ${parts[parts.length - 1]}`
+  return parts[parts.length - 1] ?? cwd
 }
 
 function matchesQuery(s: PanelSession, rawQuery: string): boolean {
@@ -197,18 +205,28 @@ function applySnapshot(snapshot: SessionsSnapshot): void {
   if (!read(loadedAtom)) set(loadedAtom, true)
 }
 
-async function loadSessions(method: 'sessions.list' | 'sessions.refresh'): Promise<void> {
+const LOAD_RETRIES = 3
+const LOAD_RETRY_MS = 1500
+
+async function loadSessions(method: 'sessions.list' | 'sessions.refresh', attempt = 0): Promise<void> {
   if (read(loadingAtom)) return
   set(loadingAtom, true)
+  let retry = false
   try {
     const snapshot = await plugin.request(method)
     applySnapshot(snapshot)
   } catch (err) {
-    set(errorAtom, err instanceof Error ? err.message : 'Could not reach the sideby worker.')
-    set(loadedAtom, true)
+    // WHY: a worker that is restarting (plugin update, Orca reload) drops the first request, and the worker only
+    // posts again when its data changes, so retry quietly before showing an error (ADR-0113).
+    if (attempt < LOAD_RETRIES) retry = true
+    else {
+      set(errorAtom, err instanceof Error ? err.message : 'Could not reach the sideby worker.')
+      set(loadedAtom, true)
+    }
   } finally {
     set(loadingAtom, false)
   }
+  if (retry) setTimeout(() => void loadSessions(method, attempt + 1), LOAD_RETRY_MS)
 }
 
 async function copySession(sessionId: string, as: 'reference' | 'id'): Promise<void> {
@@ -242,6 +260,35 @@ async function copySession(sessionId: string, as: 'reference' | 'id'): Promise<v
       title: 'Could not copy session',
       detail: err instanceof Error ? err.message : 'Unexpected worker error.',
     })
+  }
+}
+
+async function openSession(sessionId: string): Promise<void> {
+  if (read(openingIdAtom)) return
+  set(openingIdAtom, sessionId)
+  try {
+    const res = await plugin.request('sessions.open', { sessionId })
+    if (!res.ok) {
+      set(openedIdAtom, null)
+      set(copyNoticeAtom, {
+        tone: 'warning',
+        title: res.error ?? 'Orca did not switch. Make sure Orca is open, then try again.',
+      })
+      return
+    }
+    set(copyNoticeAtom, null)
+    set(openedIdAtom, sessionId)
+    setTimeout(() => {
+      if (read(openedIdAtom) === sessionId) set(openedIdAtom, null)
+    }, OPENED_MS)
+  } catch (err) {
+    set(copyNoticeAtom, {
+      tone: 'danger',
+      title: 'Could not open the session',
+      detail: err instanceof Error ? err.message : 'Unexpected worker error.',
+    })
+  } finally {
+    set(openingIdAtom, null)
   }
 }
 
@@ -329,12 +376,14 @@ export function setup(ctx: PanelContext): void {
   set(targetSavingAtom, false)
   set(autoTagSavingAtom, false)
   set(taggingKeyAtom, null)
+  set(openingIdAtom, null)
+  set(openedIdAtom, null)
   ctx.subscriptions.push(plugin.on('sessions.updated', (snapshot) => applySnapshot(snapshot)))
   void loadSessions('sessions.list')
 }
 
 function accountBadgeTone(state?: BindingState): 'accent' | 'neutral' | 'warning' | 'danger' {
-  if (state === 'bound') return 'accent'
+  if (state === 'bound') return 'neutral'
   if (state === 'bound-disabled') return 'warning'
   if (state === 'bound-missing') return 'danger'
   return 'neutral'
@@ -354,7 +403,7 @@ function renderOrcaPicker(orcaChat: OrcaChatSummary | null, targetSaving: boolea
   const statusText = orcaChat.orcaManagedConflict
     ? 'Orca account active'
     : orcaChat.shimActive
-      ? 'Shim active'
+      ? 'Ready'
       : 'Setup needed'
   const hint =
     target?.mode === 'auto'
@@ -391,7 +440,7 @@ function renderOrcaPicker(orcaChat: OrcaChatSummary | null, targetSaving: boolea
 
       <Row justify="between" align="center" gap="xs">
         <Text muted size="xs">
-          Auto-tag new tabs with [agy00x]
+          Add [agy00x] to new tab titles
         </Text>
         <Button
           size="xs"
@@ -450,84 +499,88 @@ function renderSessionList(
     )
   }
 
+  const openingId = read(openingIdAtom)
+  const openedId = read(openedIdAtom)
   return (
     <Box border radius="md" background="card" gap="none">
       {list.map((s, idx) => {
-        const refKey = `reference:${s.sessionId}`
-        const idKey = `id:${s.sessionId}`
-        const refCopied = copiedKey === refKey
-        const idCopied = copiedKey === idKey
+        const refCopied = copiedKey === `reference:${s.sessionId}`
         const account = displayAccount(s)
-        const shortId = displayShortId(s)
         const title = displayTitle(s)
         const st = statusMeta(s.status)
         const showAccountInSub = !s.accountBadge || s.bindingState === 'unbound'
-        const subtitle = [shortId, showAccountInSub ? account : '', s.guessed ? 'guessed' : '']
+        const opening = openingId === s.sessionId
+        const opened = openedId === s.sessionId
+        // WHY: Orca's Row does not shrink a truncated Text, so anything long gets a line of its own and the status
+        // line holds only short words (ADR-0113).
+        const details = [
+          showAccountInSub ? account : '',
+          showFolder && s.cwd ? shortFolder(s.cwd) : '',
+          s.guessed ? 'guessed' : '',
+          !s.openKind && s.status !== 'sleeping' ? 'not in Orca' : '',
+        ]
           .filter(Boolean)
           .join(' · ')
         return (
           <Stack key={s.sessionId} gap="none">
             {idx > 0 ? <Separator /> : null}
-            <Box paddingX="sm" paddingY="sm" gap="xs" background={s.isCurrent ? 'accent' : 'none'}>
-              <Row justify="between" align="center" gap="xs" wrap>
-                <Text weight="medium" size="sm">
-                  {title}
-                </Text>
-                {s.accountBadge ? (
-                  <Badge tone={accountBadgeTone(s.bindingState)}>{s.accountBadge}</Badge>
-                ) : null}
-              </Row>
-
-              {showFolder && s.cwd ? (
+            <Box paddingX="sm" paddingY="xs" gap="xs" background={s.isCurrent ? 'accent' : 'none'}>
+              <Text weight="medium" size="sm" truncate>
+                {title}
+              </Text>
+              {details ? (
                 <Text muted size="xs" truncate>
-                  {shortPath(s.cwd)}
+                  {details}
                 </Text>
               ) : null}
 
-              <Row justify="between" align="center" gap="xs" wrap>
-                <Row gap="xs" align="center" wrap>
+              <Row justify="between" align="center" gap="xs">
+                <Row gap="xs" align="center">
                   <Text size="xs" weight="medium" tone={st.tone} muted={st.muted}>
                     {st.text}
                   </Text>
-                  {s.isCurrent ? <Badge tone="accent">This chat</Badge> : null}
-                  <Text muted size="xs">
-                    {subtitle}
-                  </Text>
+                  {s.isCurrent ? <Badge tone="accent">Current</Badge> : null}
+                  {s.accountBadge ? (
+                    <Badge tone={accountBadgeTone(s.bindingState)}>{s.accountBadge}</Badge>
+                  ) : null}
                 </Row>
-
-                <Row gap="xs" align="center" wrap>
+                <Row gap="none" align="center">
                   {s.canTag && s.tagKey && s.accountBadge ? (
+                    <IconButton
+                      icon="edit"
+                      label={`Add [${s.accountBadge}] to this Chat tab title`}
+                      size="xs"
+                      variant="ghost"
+                      disabled={taggingKey === s.tagKey}
+                      onPress={() => void tagChatTitle(s.tagKey!)}
+                    />
+                  ) : null}
+                  {s.openKind && !s.isCurrent ? (
                     <Button
                       size="xs"
                       variant="ghost"
-                      icon="edit"
-                      tooltip={`Add [${s.accountBadge}] prefix to this Chat tab title`}
-                      disabled={taggingKey === s.tagKey}
-                      onPress={() => void tagChatTitle(s.tagKey!)}
+                      tone={opened ? 'success' : undefined}
+                      icon={opened ? 'check' : s.openKind === 'tab' ? 'terminal' : 'folder'}
+                      tooltip={
+                        s.openKind === 'tab'
+                          ? 'Switch to this terminal tab in Orca'
+                          : "Open this worktree in Orca (its tab can't be focused directly)"
+                      }
+                      disabled={opening}
+                      onPress={() => void openSession(s.sessionId)}
                     >
-                      {taggingKey === s.tagKey ? 'Tagging…' : `Tag [${s.accountBadge}]`}
+                      {s.openKind === 'tab' ? 'Open' : 'Workspace'}
                     </Button>
                   ) : null}
-                  <Button
-                    size="xs"
-                    variant={refCopied ? 'solid' : 'outline'}
-                    tone={refCopied ? 'success' : undefined}
+                  <IconButton
                     icon={refCopied ? 'check' : 'copy'}
-                    tooltip="Copy for AI — paste into another chat to reference or message this session"
-                    onPress={() => void copySession(s.sessionId, 'reference')}
-                  >
-                    {refCopied ? 'Copied' : 'Copy'}
-                  </Button>
-                  <Button
+                    label="Copy session summary and ID"
+                    tooltip={refCopied ? 'Copied' : 'Copy session summary and ID for another AI'}
                     size="xs"
-                    variant={idCopied ? 'outline' : 'ghost'}
-                    tone={idCopied ? 'success' : undefined}
-                    icon={idCopied ? 'check' : undefined}
-                    tooltip="Copy bare session ID"
-                    onPress={() => void copySession(s.sessionId, 'id')}
-                  >
-                    {idCopied ? 'Copied' : 'ID'}
-                  </Button>
+                    variant="ghost"
+                    tone={refCopied ? 'success' : undefined}
+                    onPress={() => void copySession(s.sessionId, 'reference')}
+                  />
                 </Row>
               </Row>
             </Box>
@@ -645,7 +698,7 @@ export default function SidebySessionsPanel() {
         <EmptyState
           icon="terminal"
           title="No running sessions"
-          description="Start an account with sideby run, or open a local Agent Chat in Orca, and it will appear here."
+          description="Start an AI with sideby run, or open a Chat in Orca, and it will show up here."
         >
           <Button
             size="xs"
@@ -665,7 +718,7 @@ export default function SidebySessionsPanel() {
             label="Filter sessions"
             labelHidden
             value={query}
-            placeholder="Search title, folder, or id…"
+            placeholder="Search title, folder, or account…"
             onChange={(value) => set(queryAtom, value)}
           />
 
@@ -688,17 +741,6 @@ export default function SidebySessionsPanel() {
                   )}
                 </Tab>
               ) : null}
-              <Tab value="all" label={`All (${sessions.length})`}>
-                {renderSessionList(
-                  filteredAll,
-                  copiedKey,
-                  taggingKey,
-                  true,
-                  'No matching sessions',
-                  'Try a different keyword or clear the search box.',
-                  hasQuery,
-                )}
-              </Tab>
               {hasNeedsYouGroup ? (
                 <Tab value="needs-you" label={`Needs you (${needsYouSessions.length})`}>
                   {renderSessionList(
@@ -712,6 +754,17 @@ export default function SidebySessionsPanel() {
                   )}
                 </Tab>
               ) : null}
+              <Tab value="all" label={`All (${sessions.length})`}>
+                {renderSessionList(
+                  filteredAll,
+                  copiedKey,
+                  taggingKey,
+                  true,
+                  'No matching sessions',
+                  'Try a different keyword or clear the search box.',
+                  hasQuery,
+                )}
+              </Tab>
             </Tabs>
           ) : (
             renderSessionList(
@@ -727,12 +780,9 @@ export default function SidebySessionsPanel() {
         </Stack>
       ) : null}
 
-      {(loaded || sessions.length > 0) && sessions.length > 0 ? (
-        <Row justify="between" align="center" gap="xs" wrap>
-          <Text muted size="xs">
-            Paste Copy into another chat, or type /id inside any chat.
-          </Text>
-          {updatedAt ? <RelativeTime at={updatedAt} muted /> : null}
+      {sessions.length > 0 && updatedAt ? (
+        <Row justify="end" align="center">
+          <RelativeTime at={Math.min(updatedAt, Date.now() - 1000)} muted />
         </Row>
       ) : null}
     </Stack>

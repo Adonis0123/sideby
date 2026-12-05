@@ -2169,6 +2169,29 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
     },
     { title: 'sideby sessions restart --json' },
   ),
+  'sessions-open': Type.Object(
+    {
+      schemaVersion: Version,
+      focused: Type.Union([Type.Literal('tab'), Type.Literal('workspace')], {
+        description:
+          'tab: Orca now shows the terminal tab the session runs in. workspace: its tab could not be found, so Orca shows the workspace its folder belongs to. A session outside Orca is an error (code not-in-orca) instead.',
+      }),
+      workspace: Type.Optional(
+        Type.String({
+          description: 'With focused workspace: the Orca workspace opened, with the home folder as ~.',
+        }),
+      ),
+      sessionId: Str,
+      label: Type.String({ description: 'The Session Label of the session brought to the front.' }),
+      handedOverFrom: Type.Optional(
+        Type.String({
+          description:
+            'The session id that was named, when an Auto Handoff chain led from it to this session (ADR-0057).',
+        }),
+      ),
+    },
+    { title: 'sideby sessions open --json' },
+  ),
   'sessions-open-run': Type.Object(
     {
       schemaVersion: Version,

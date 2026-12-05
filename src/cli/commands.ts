@@ -4518,6 +4518,7 @@ function copyLang(a: ParsedArgs, env: Record<string, string | undefined>): 'en' 
 /**
  * `sideby sessions [<account>|<family>]`: the Live Sessions of every Account (spec §3.32);
  * `sideby sessions copy <account|session-id> [--as reference|id|resume]` copies one of them for another AI;
+ * `sideby sessions open <account|session-id>` brings one to the front in Orca (ADR-0113);
  * `sideby sessions open-run <account|session-id>` opens the Run Board of one (spec §3.32 step 2b);
  * `sideby sessions restart` restarts idle ones in their Orca terminal (spec §3.54, ADR-0112).
  */
@@ -4525,10 +4526,11 @@ export async function cmdSessions(a: ParsedArgs, io: Io, runtime?: Runtime): Pro
   const [first, ...more] = a.positionals
   if (first === 'copy') return sessionsCopy(a, more, io, runtime)
   if (first === 'open-run') return sessionsOpenRun(a, more, io, runtime)
+  if (first === 'open') return sessionsOpen(a, more, io, runtime)
   if (first === 'restart') return sessionsRestart(a, more, io, runtime)
   if (more.length || a.rest.length)
     throw new UsageError(
-      'usage: sideby sessions [<account>|<family>] | sideby sessions copy <account|session-id> | sideby sessions open-run <account|session-id> | sideby sessions restart <session-id|account|family>... | --all',
+      'usage: sideby sessions [<account>|<family>] | sideby sessions copy <account|session-id> | sideby sessions open <account|session-id> | sideby sessions open-run <account|session-id> | sideby sessions restart <session-id|account|family>... | --all',
     )
   const rt = runtime ?? (await createRuntime())
   const { listLiveSessions, sessionLabel, startedFromName } = await import('../core/live-sessions.ts')
@@ -4720,6 +4722,40 @@ async function sessionsRestart(a: ParsedArgs, targets: string[], io: Io, runtime
     if (!dryRun) io.out('Run again with --yes to restart them.')
   }
   return code
+}
+
+async function sessionsOpen(a: ParsedArgs, args: string[], io: Io, runtime?: Runtime): Promise<number> {
+  const [target, ...extra] = args
+  if (!target || extra.length || a.rest.length)
+    throw new UsageError('usage: sideby sessions open <account|session-id>')
+  const rt = runtime ?? (await createRuntime())
+  const [{ selectSession }, { focusSession }, { systemOrca }] = await Promise.all([
+    import('../core/session-select.ts'),
+    import('../core/session-open.ts'),
+    import('../panel/orca.ts'),
+  ])
+  const { session: s, handedOverFrom } = await selectSession(rt, target, {
+    next: { verb: 'bring to the front', command: (id) => `sideby sessions open ${id}` },
+    onListed: listedProblems(a, io),
+  })
+  const r = await focusSession(systemOrca(rt.env), s)
+  const workspace = r.focused === 'workspace' ? tildify(r.workspace, rt.paths.home) : undefined
+  if (a.flags.has('json')) {
+    json(io, {
+      focused: r.focused,
+      ...(workspace ? { workspace } : {}),
+      sessionId: s.sessionId,
+      label: s.label,
+      ...(handedOverFrom ? { handedOverFrom } : {}),
+    })
+    return 0
+  }
+  if (handedOverFrom) io.out(handedOverLine(handedOverFrom, s.label, 'bringing it to the front'))
+  if (workspace) {
+    io.out(`${c.green('✓')} opened the Orca workspace of ${c.bold(s.label)}`)
+    io.out(c.dim(`  ${workspace} (its own tab could not be found; pick it in the workspace)`))
+  } else io.out(`${c.green('✓')} switched Orca to the tab of ${c.bold(s.label)}`)
+  return 0
 }
 
 async function sessionsOpenRun(a: ParsedArgs, args: string[], io: Io, runtime?: Runtime): Promise<number> {

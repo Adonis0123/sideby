@@ -31,6 +31,14 @@ When `copied` is false there is no clipboard program (pbcopy on macOS, wl-copy o
 
 When you are the other AI and get a Session Reference, read the record it names for the context; do not copy files between accounts.
 
+## Go to a session in Orca
+
+Run this only when the user asked to switch to a session ("切到 cc002 那个会话", "open that session"): it moves their Orca window.
+
+- `sideby sessions open <account|session-id> --json` picks the session the way `sessions copy` does. `focused: "tab"` means Orca now shows the terminal tab it runs in; `focused: "workspace"` means its tab could not be found (an Orca Chat, a Codex session sideby cannot tie to a program, a session started outside an Orca terminal), so Orca shows the worktree its folder is in (`workspace`). Tell the user which one happened.
+- Exit 1 with `code: "not-in-orca"`: the session runs outside Orca (another terminal app). Tell the user to switch to that app, or offer `sideby sessions copy`.
+- In Orca, the **sideby Sessions** sidebar has the same as an **Open** (or **Workspace**) button on each row.
+
 ## Tell a session something (Messages)
 
 When the user asks you to tell another session something ("告诉 cc002 测试过了，可以发版", "send this screenshot to cc003"), run `sideby send <account|session> "<text>" --json` yourself; add `--image <path>` once per screenshot (PNG, JPEG, GIF or WebP, up to 20 MB); a screenshot alone, without text, is fine. `<account>` works when that account runs one session now; otherwise use the session id or its first 8 characters from `sideby sessions --json`. Use `sideby send` also when Claude Code's own `ListAgents` / `SendMessage` do not list the session: they see only sessions of the same account, `sideby send` reaches every account. A session id recorded before an Auto Handoff (in a Run ledger or a Brief) still works: sideby follows the handoff to the session that carries the task now and says so (`handedOverFrom` in `--json`). Never guess a recipient by its folder or repository name; when you cannot tell which session it is, list `sideby sessions --json` and ask. Write the text the way the user meant it, addressed to the other AI; do not paste your whole conversation, point at files by path.
@@ -146,6 +154,7 @@ To route new Orca Antigravity Chats across `agy` accounts and inspect or change 
 - `sideby orca surface [chat|terminal] [--yes] --json`: reads or sets `config.orca.surface` (default `chat`; exits `10` before `--yes`). Controls whether Orca opens `agy` AI Tasks (`sideby ask`) and historical sessions (`sideby history open`) in Orca Chat or in an Orca terminal. Non-main `agy` accounts require an active `sideby orca setup` shim for Chat mode (fail-closed otherwise).
 - `sideby orca tag <chat-id> [--yes] --json`: adds or updates `[agy00x]` on a confirmed Chat's Orca tab title when it already has a real (non-`"Antigravity Chat"`) title (exits `10` first).
 - `sideby orca teardown --json`: previews (exit `10`) and removes (`--yes`) the shim and profile block, warning if non-main bound Chats exist.
+- Each row of the **sideby Sessions** sidebar has **Open** (its exact Orca tab) or **Workspace** (only its worktree can be shown) and a Copy icon button; see "Go to a session in Orca" above.
 - All of the same controls live under **Orca Antigravity Chat** on the Panel's **Sessions** page (`/api/orca/*`), with a preview dialog and Undo. If `orca.orcaManagedConflict` is true, tell the user to turn off Orca's built-in Antigravity account switching in Orca Settings so sideby's selector takes effect.
 
 ## Tasks and commands from SKILL.md

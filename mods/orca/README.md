@@ -7,7 +7,8 @@ An Orca plugin that surfaces your running [sideby](https://github.com/Adonis0123
   - **New Antigravity Chat target (`chat-target`)**: shown automatically when two or more `agy` accounts exist (`New Chat: Auto → agy002` or `New Chat: agy002`), highlighting setup or conflict warnings when routing is not yet active. Clicking opens the sidebar picker.
 - **Sidebar panel (`sideby Sessions`)**:
   - **New Antigravity Chat picker**: choose `Auto` (most remaining cached Gemini quota) or pin a specific `agy` account (`agy:main`, `agy002`) for newly created Antigravity Chats, with shim/conflict/sign-in callouts when needed.
-  - **Per-Chat account badges and tagging**: shows a prominent `[agy00x]` / `Pre-existing` / `Disabled` / `Missing` badge on both live and sleeping Antigravity Chats, with one-click `Tag [agy00x]` when a Chat has a custom title and one-click **Copy for AI** / **Copy ID**.
+  - **Open a session**: each row has **Open**, which switches Orca to the terminal tab the session runs in, or **Workspace** when only its worktree can be shown (Orca Chats, sessions sideby cannot tie to a terminal). Sessions outside Orca are marked "not in Orca". The same as `sideby sessions open <account|session-id>`.
+  - **Per-Chat account badges and tagging**: shows a prominent `[agy00x]` / `Pre-existing` / `Disabled` / `Missing` badge on both live and sleeping Antigravity Chats, with one-click `Tag [agy00x]` when a Chat has a custom title and a Copy button that copies the session summary with its id for another AI.
 
 ## Requirements
 
@@ -33,9 +34,9 @@ On first install, Orca exits with `approval_required` (exit code `3`) and prints
 
 ## Privacy and access
 
-- Runs `sideby sessions --json`, `sideby orca chats --ids-stdin --json`, `sideby orca target`, and `sideby orca tag` locally without a shell and makes no network requests.
+- Runs `sideby sessions --json`, `sideby orca chats --ids-stdin --json`, `sideby orca target`, `sideby orca tag`, and, when you press Open or Workspace, `orca terminal switch` or `orca worktree activate`, locally without a shell, and makes no network requests.
 - Reads only Orca's focused workspace context and agent status (`workspace:read`, `agent:read`) to match a uniquely active Chat by session id (`sessionId` or `orcaSessionId`).
-- Forwards only display, badge, target option, and copy fields (`label`, `sessionId`, `reference`, `status`, `cwd`, `startedFrom`, `guessed`, `isCurrent`, `accountBadge`, `bindingState`, `canTag`, `tagKey`) to the sidebar panel. Credentials, transcripts, PIDs, and `orcaSessionId` never leave the worker.
+- Forwards only display, badge, target option, and copy fields (`label`, `sessionId`, `reference`, `status`, `cwd`, `startedFrom`, `guessed`, `isCurrent`, `accountBadge`, `bindingState`, `canTag`, `tagKey`, `openKind`) to the sidebar panel. Credentials, transcripts, PIDs, Orca terminal handles and `orcaSessionId` never leave the worker.
 
 ## Validate and test
 

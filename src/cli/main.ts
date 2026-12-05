@@ -153,6 +153,7 @@ installed, a bad window name, or the app did not open; 10 --remove without --yes
   sessions: `sideby sessions [<account>|<family>] [--json]
        sideby sessions copy <account|session-id> [--as reference|id|resume] [--lang en|zh] [--json]
        sideby sessions copy --self [--as reference|id|resume] [--lang en|zh] [--json]
+       sideby sessions open <account|session-id> [--json]
        sideby sessions open-run <account|session-id> [--json]
        sideby sessions restart <session-id|account|family>... | --all [--yes] [--dry-run] [--json]
 
@@ -165,6 +166,10 @@ copy puts one session on the clipboard (pbcopy on macOS, wl-copy or xclip on Lin
 by default a Session Reference, one sentence that points another AI at the session's record; --as id copies the bare
 id, --as resume the command that resumes it. The reference follows your locale; --lang chooses.
 When an account runs several sessions, copy lists them: copy one by its id.
+
+open brings a session to the front in Orca: the terminal tab it runs in, or, when that tab cannot be found (an Orca
+Chat, a Codex session sideby cannot tie to a program), the Orca workspace its folder belongs to. A session that runs
+outside Orca exits 1 and says so. It picks the session the way copy does.
 
 open-run opens the run report (Run Board) of the task a session works for, when a local orchestrator such as the
 agent-dispatch skill says so, with the default program. It picks the session the way copy does.
@@ -180,8 +185,9 @@ Examples:
   sideby sessions cc002 --json
   sideby sessions copy cc002
   sideby sessions copy 61230c3d --as resume
+  sideby sessions open cc002
   sideby sessions open-run cc002
-Exit: 0 listed, copied or opened; 1 no such account or running session, several to choose from, or the session is
+Exit: 0 listed, copied or opened; 1 no such account or running session, several to choose from, not in Orca, or the session is
 in no run (or its report changed or did not open); 2 malformed command line.`,
   history: `sideby history [<words>...] [--project <path|name>] [--category <name>] [--family <id>]
                 [--account <account>] [--since today|7d|30d|all] [--group project|category|account|family|day|none]

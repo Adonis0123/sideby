@@ -15,6 +15,9 @@ const COMMAND_TIMEOUT_MS = 12_000
 const ORCA_LIST_TIMEOUT_MS = 4_500
 const CLIPBOARD_TIMEOUT_MS = 3_000
 const OPEN_PANEL_TIMEOUT_MS = 4_000
+const OPEN_SESSION_TIMEOUT_MS = 6_000
+// ADR-0113: Orca's error codes when the tab or worktree a jump names is gone (Orca 1.4.290, 2026-12-05).
+const GONE_CODES = new Set(['terminal_handle_stale', 'terminal_not_found', 'selector_not_found'])
 const DEFAULT_POLL_MS = 15_000
 const DEFAULT_EVENT_DEBOUNCE_MS = 1_500
 const DEFAULT_EVENT_MIN_GAP_MS = 4_000
@@ -48,9 +51,18 @@ function stripOrcaPrefix(id) {
   return id.startsWith(ORCA_SESSION_PREFIX) ? id.slice(ORCA_SESSION_PREFIX.length) : id
 }
 
+// WHY: with config accountTitle sideby names the tab `[<account> · <title> · <id>]`; the row already shows the account,
+// so only the middle is the title (ADR-0113). A trailing `…` is Orca cutting the tab title short.
 function cleanTitle(raw) {
   if (typeof raw !== 'string') return ''
-  const s = raw.replace(/\s+/g, ' ').trim()
+  let s = raw.replace(/\s+/g, ' ').trim()
+  const label = /^\[(.+?)\]?…?$/.exec(s)
+  if (label && s.startsWith('[')) {
+    const parts = label[1].split(' · ')
+    if (parts.length >= 3) s = parts.slice(1, -1).join(' · ').trim()
+    else if (parts.length === 2) s = parts[1].trim()
+    else if (/^\S+$/.test(label[1])) s = ''
+  }
   if (!s || GENERIC_ORCA_TITLE.test(s)) return ''
   return s
 }
@@ -126,6 +138,10 @@ export function toPanelSession(raw, opts = {}) {
     typeof opts === 'object' && typeof opts?.bindingState === 'string' ? opts.bindingState : ''
   const canTag = typeof opts === 'object' ? Boolean(opts?.canTag) : false
   const tagKey = typeof opts === 'object' && typeof opts?.tagKey === 'string' ? opts.tagKey : ''
+  const openKind =
+    typeof opts === 'object' && (opts?.openKind === 'tab' || opts?.openKind === 'workspace')
+      ? opts.openKind
+      : ''
 
   return {
     label,
@@ -144,7 +160,27 @@ export function toPanelSession(raw, opts = {}) {
     ...(bindingState ? { bindingState } : {}),
     ...(canTag ? { canTag: true } : {}),
     ...(tagKey ? { tagKey } : {}),
+    ...(openKind ? { openKind } : {}),
   }
+}
+
+/** ADR-0113: the deepest workspace path containing `cwd`, or '' (`orca worktree activate` needs the exact path). */
+export function deepestWorkspace(cwd, paths) {
+  const dir = normalizePath(cwd)
+  let best = ''
+  if (!dir) return best
+  for (const p of paths) {
+    const w = normalizePath(p)
+    if (w && (dir === w || dir.startsWith(`${w}/`)) && w.length > best.length) best = w
+  }
+  return best
+}
+
+export function openTargetFor(raw, workspacePaths) {
+  const handle = typeof raw?.orcaTerminal === 'string' ? raw.orcaTerminal.trim() : ''
+  if (handle) return { kind: 'tab', handle }
+  const path = deepestWorkspace(raw?.cwd, workspacePaths)
+  return path ? { kind: 'workspace', path } : null
 }
 
 export function sleepingChatToPanelEntry(agent, opts = {}) {
@@ -187,6 +223,7 @@ export function sleepingChatToPanelEntry(agent, opts = {}) {
     ...(bindingState ? { bindingState } : {}),
     ...(canTag ? { canTag: true } : {}),
     ...(tagKey ? { tagKey } : {}),
+    ...(cwd ? { openKind: 'workspace' } : {}),
   }
   return {
     panelSession,
@@ -601,6 +638,47 @@ function defaultOpenPanel() {
   return tryBin(0)
 }
 
+// WHY: the worker runs the Orca CLI with the handle it already holds instead of `sideby sessions open`, so a click
+// does not wait for sideby to list every session again; the result is the same command the CLI runs (ADR-0113).
+function defaultOpenInOrca(target) {
+  const args =
+    target.kind === 'tab'
+      ? ['terminal', 'switch', '--terminal', target.handle, '--json']
+      : ['worktree', 'activate', '--worktree', `path:${target.path}`, '--json']
+  const bins = orcaBins()
+  const tryBin = (idx) => {
+    if (idx >= bins.length) return Promise.resolve({ ok: false, gone: false })
+    return new Promise((resolve) => {
+      execFile(
+        bins[idx],
+        args,
+        { timeout: OPEN_SESSION_TIMEOUT_MS, maxBuffer: 256 * 1024 },
+        (err, stdout) => {
+          let parsed = null
+          try {
+            parsed = JSON.parse(String(stdout ?? ''))
+          } catch {}
+          if (parsed?.ok === true && !err) {
+            resolve({ ok: true })
+            return
+          }
+          const code = parsed?.error?.code
+          if (typeof code === 'string') {
+            resolve({ ok: false, gone: GONE_CODES.has(code) })
+            return
+          }
+          if (err?.code === 'ENOENT') {
+            resolve(tryBin(idx + 1))
+            return
+          }
+          resolve({ ok: false, gone: false })
+        },
+      )
+    })
+  }
+  return tryBin(0)
+}
+
 let deps = {
   readSessions: defaultReadSessions,
   readOrcaCliAgents: defaultReadOrcaCliAgents,
@@ -610,6 +688,7 @@ let deps = {
   tagOrcaChat: defaultTagOrcaChat,
   copyText: defaultCopyText,
   openPanel: defaultOpenPanel,
+  openInOrca: defaultOpenInOrca,
   pollIntervalMs: DEFAULT_POLL_MS,
   eventDebounceMs: DEFAULT_EVENT_DEBOUNCE_MS,
   eventMinGapMs: DEFAULT_EVENT_MIN_GAP_MS,
@@ -628,6 +707,7 @@ export function setWorkerDepsForTest(overrides) {
     tagOrcaChat: overrides?.tagOrcaChat ?? defaultTagOrcaChat,
     copyText: overrides?.copyText ?? defaultCopyText,
     openPanel: overrides?.openPanel ?? defaultOpenPanel,
+    openInOrca: overrides?.openInOrca ?? defaultOpenInOrca,
     pollIntervalMs: overrides?.pollIntervalMs ?? DEFAULT_POLL_MS,
     eventDebounceMs: overrides?.eventDebounceMs ?? DEFAULT_EVENT_DEBOUNCE_MS,
     eventMinGapMs: overrides?.eventMinGapMs ?? DEFAULT_EVENT_MIN_GAP_MS,
@@ -651,6 +731,7 @@ export default function activate(orca) {
   let targetBarShown = false
   let copyTargets = new Map()
   let tagTargets = new Map()
+  let openTargets = new Map()
   let inFlight = null
   let pendingPost = false
   let pendingRefresh = false
@@ -693,14 +774,13 @@ export default function activate(orca) {
 
     let workspacePath = null
     const workspaceById = new Map()
+    const workspacePaths = []
     let agents = []
 
     const [wsListRes, agentsRes] = await Promise.all([
-      workspaceId
-        ? orca.host
-            .call('workspace.list', { includeStatus: false }, { signal: controller.signal })
-            .catch(() => null)
-        : Promise.resolve(null),
+      orca.host
+        .call('workspace.list', { includeStatus: false }, { signal: controller.signal })
+        .catch(() => null),
       workspaceId
         ? orca.host.call('agents.list', { workspaceId }, { signal: controller.signal }).catch(() => null)
         : Promise.resolve(null),
@@ -710,6 +790,7 @@ export default function activate(orca) {
       for (const w of wsListRes.workspaces) {
         if (typeof w?.id === 'string' && typeof w?.path === 'string' && w.path) {
           workspaceById.set(w.id, w.path)
+          if (w.hostId === 'local' || w.hostId === null || w.hostId === undefined) workspacePaths.push(w.path)
         }
       }
       const ws = wsListRes.workspaces.find((w) => w?.id === workspaceId)
@@ -720,7 +801,7 @@ export default function activate(orca) {
       agents = agentsRes.agents
     }
 
-    return { workspaceId, workspaceName, workspacePath, workspaceById, agents }
+    return { workspaceId, workspaceName, workspacePath, workspaceById, workspacePaths, agents }
   }
 
   async function updateStatusBar(snapshot) {
@@ -787,6 +868,7 @@ export default function activate(orca) {
     const currentId = findCurrentSessionId(rawSessions, orcaCtx.agents)
     const nextCopyTargets = new Map()
     const nextTagTargets = new Map()
+    const nextOpenTargets = new Map()
     const liveOrcaIds = new Set()
     const orderById = new Map()
 
@@ -861,7 +943,10 @@ export default function activate(orca) {
           bindingState = 'bound'
         }
       }
+      const openTarget = openTargetFor(s, orcaCtx.workspacePaths)
+      if (openTarget) nextOpenTargets.set(s.sessionId, openTarget)
       const panelSession = toPanelSession(s, {
+        openKind: openTarget?.kind,
         isCurrent: currentId !== null && s.sessionId === currentId,
         inWorkspace: isInWorkspacePath(s.cwd, orcaCtx.workspacePath),
         agentTitle: findMatchedAgentTitle(s, orcaCtx.agents),
@@ -938,6 +1023,12 @@ export default function activate(orca) {
       })
       if (!entry) continue
       mapped.push(entry.panelSession)
+      if (entry.panelSession.cwd) {
+        nextOpenTargets.set(entry.panelSession.sessionId, {
+          kind: 'workspace',
+          path: deepestWorkspace(entry.panelSession.cwd, orcaCtx.workspacePaths) || entry.panelSession.cwd,
+        })
+      }
       const sleepCreated =
         typeof a?.updatedAt === 'number' && Number.isFinite(a.updatedAt)
           ? a.updatedAt
@@ -955,6 +1046,7 @@ export default function activate(orca) {
     const sessions = sortSessions(mapped, orderById)
     copyTargets = nextCopyTargets
     tagTargets = nextTagTargets
+    openTargets = nextOpenTargets
     const orcaChat =
       chatsInfo && !rawResult?.error
         ? {
@@ -1089,6 +1181,26 @@ export default function activate(orca) {
     return { ok: true, copied, text, label, as }
   })
 
+  orca.panels.handle('sessions.open', async (input) => {
+    const sessionId = typeof input?.sessionId === 'string' ? input.sessionId : ''
+    const target = openTargets.get(sessionId)
+    if (!target) {
+      return { ok: false, error: 'This session does not run in Orca. Switch to the app it runs in.' }
+    }
+    const res = await deps.openInOrca(target)
+    if (res?.ok) return { ok: true, kind: target.kind }
+    void refresh(true, undefined, true)
+    return {
+      ok: false,
+      gone: Boolean(res?.gone),
+      error: res?.gone
+        ? target.kind === 'tab'
+          ? 'That tab is closed. List refreshed.'
+          : 'That workspace is gone from Orca. List refreshed.'
+        : 'Orca did not switch. Make sure Orca is open, then try again.',
+    }
+  })
+
   orca.panels.handle('orca.setTarget', async (input) => {
     const value = typeof input?.value === 'string' ? input.value.trim() : ''
     if (!value) return { ok: false, error: 'Missing account target.' }
@@ -1197,7 +1309,8 @@ export default function activate(orca) {
     activeCleanup = null
   }
 
-  void refresh(false)
+  // WHY: a panel left open across a worker restart is waiting for a push, not asking again (ADR-0113).
+  void refresh(true)
 }
 
 export function deactivate() {
