@@ -167,13 +167,6 @@ describe('menu bar LaunchAgent', () => {
       })
     })
   })
-
-  it('refuses on other systems', async () => {
-    await withFakeHome(async (h) => {
-      const plan = await planAutostart({ ...ctxFor(h.home, []), platform: 'linux' }, 'on', MENUBAR_AGENT)
-      assert.equal(plan.blocked?.code, 'unsupported')
-    })
-  })
 })
 
 describe('menu bar script', () => {

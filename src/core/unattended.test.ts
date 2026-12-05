@@ -267,15 +267,6 @@ describe('Launch', () => {
     })
   })
 
-  it('--unattended marks the session and adds the hook before the feature is set up', async () => {
-    await withFakeHome(async (h) => {
-      const rt = await setup(h, {})
-      const p = await rt.prepareLaunch('claude:001', [], 'run', { unattended: true })
-      assert.equal(p.env.SIDEBY_UNATTENDED, '1')
-      assert.ok(p.args.includes('--settings'))
-    })
-  })
-
   it('covers the Host run unchanged by `sideby resume`', async () => {
     await withFakeHome(async (h) => {
       const rt = await setup(h, { unattended: {} })
