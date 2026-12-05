@@ -4518,15 +4518,17 @@ function copyLang(a: ParsedArgs, env: Record<string, string | undefined>): 'en' 
 /**
  * `sideby sessions [<account>|<family>]`: the Live Sessions of every Account (spec §3.32);
  * `sideby sessions copy <account|session-id> [--as reference|id|resume]` copies one of them for another AI;
- * `sideby sessions open-run <account|session-id>` opens the Run Board of one (spec §3.32 step 2b).
+ * `sideby sessions open-run <account|session-id>` opens the Run Board of one (spec §3.32 step 2b);
+ * `sideby sessions restart` restarts idle ones in their Orca terminal (spec §3.54, ADR-0112).
  */
 export async function cmdSessions(a: ParsedArgs, io: Io, runtime?: Runtime): Promise<number> {
   const [first, ...more] = a.positionals
   if (first === 'copy') return sessionsCopy(a, more, io, runtime)
   if (first === 'open-run') return sessionsOpenRun(a, more, io, runtime)
+  if (first === 'restart') return sessionsRestart(a, more, io, runtime)
   if (more.length || a.rest.length)
     throw new UsageError(
-      'usage: sideby sessions [<account>|<family>] | sideby sessions copy <account|session-id> | sideby sessions open-run <account|session-id>',
+      'usage: sideby sessions [<account>|<family>] | sideby sessions copy <account|session-id> | sideby sessions open-run <account|session-id> | sideby sessions restart <session-id|account|family>... | --all',
     )
   const rt = runtime ?? (await createRuntime())
   const { listLiveSessions, sessionLabel, startedFromName } = await import('../core/live-sessions.ts')
@@ -4603,6 +4605,122 @@ const listedProblems =
   (l: { problems: string[] }): void => {
     if (!a.flags.has('json')) for (const p of l.problems) io.err(c.yellow(`sideby: ${p}`))
   }
+
+const RESTART_OUTCOME: Record<string, string> = {
+  planned: 'will restart',
+  skipped: 'skipped',
+  restarted: 'restarted',
+  unconfirmed: 'typed, not confirmed',
+  failed: 'failed',
+}
+
+/** Skip reasons that the user clears in the session itself; the others get the line to run by hand. */
+const RESTART_LATER = new Set([
+  'busy',
+  'waits-for-you',
+  'message-waiting',
+  'input-not-empty',
+  'background-work',
+  'screen-unreadable',
+  'changed',
+  'in-progress',
+  'disabled',
+])
+
+/** `sideby sessions restart` (spec §3.54, ADR-0112): idle Claude sessions in Orca, ended with /exit and resumed. */
+async function sessionsRestart(a: ParsedArgs, targets: string[], io: Io, runtime?: Runtime): Promise<number> {
+  const all = a.flags.has('all')
+  if ((all && targets.length) || (!all && !targets.length) || a.rest.length)
+    throw new UsageError(
+      'usage: sideby sessions restart <session-id|account|family>... | --all [--yes] [--dry-run] [--json]',
+    )
+  const dryRun = a.flags.has('dry-run')
+  const apply = a.flags.has('yes') && !dryRun
+  const rt = runtime ?? (await createRuntime())
+  const [{ restartSessions, restartChecks }, { listLiveSessions }, orcaMod, terminal, { systemDeps }] =
+    await Promise.all([
+      import('../core/session-restart.ts'),
+      import('../core/live-sessions.ts'),
+      import('../panel/orca.ts'),
+      import('../core/terminal.ts'),
+      import('../core/live-sessions-procs.ts'),
+    ])
+  const launcher = terminal.askLauncher()
+  const problem = terminal.launcherProblem(launcher)
+  if (problem) throw new UserError(problem.detail)
+  const procs = systemDeps(rt.env)
+  const handle = rt.env[orcaMod.ORCA_HANDLE_VAR]
+  const items = await restartSessions(
+    {
+      orca: orcaMod.systemOrca(rt.env),
+      processes: () => procs.processes(),
+      sessions: () => listLiveSessions(rt),
+      accountRef: (w) =>
+        rt.resolve(w).then(
+          (x) => x.ref,
+          () => undefined,
+        ),
+      launcher,
+      caller: { ...(handle ? { handle } : {}), pid: process.pid },
+      ...restartChecks(rt),
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    },
+    {
+      // WHY: a Pick Command (`cc`) names its Family's sessions, as `sideby sessions cc` would.
+      targets: targets.map((t) => (/^[0-9a-f-]{8,}$/.test(t) ? t : (rt.pickCommandFamily(t) ?? t))),
+      all,
+      apply,
+      families: new Set(rt.families.keys()),
+    },
+  )
+  const planned = items.filter((i) => i.outcome === 'planned')
+  const tried = items.filter((i) => i.outcome !== 'skipped')
+  const code = dryRun
+    ? 0
+    : !apply
+      ? planned.length
+        ? EXIT_PREVIEW
+        : 1
+      : tried.length && tried.every((i) => i.outcome === 'restarted')
+        ? 0
+        : 1
+  if (a.flags.has('json')) {
+    json(io, { dryRun, applied: apply, sessions: items })
+    return code
+  }
+  if (!items.length) {
+    io.out('No sessions are running now; nothing to restart.')
+    return code
+  }
+  const result = (o: string) =>
+    o === 'restarted'
+      ? c.green(RESTART_OUTCOME[o]!)
+      : o === 'planned'
+        ? RESTART_OUTCOME[o]!
+        : c.yellow(RESTART_OUTCOME[o]!)
+  io.out(
+    table(
+      items.map((i) => [
+        c.bold(i.label),
+        result(i.outcome),
+        i.newPid !== undefined ? `pid ${i.pid} → ${i.newPid}` : (i.detail ?? ''),
+      ]),
+      ['SESSION', 'RESULT', ''],
+    ),
+  )
+  for (const i of items) {
+    if (i.outcome === 'skipped' && i.command && !RESTART_LATER.has(i.reason ?? ''))
+      io.out(c.dim(`  ${i.label}: end it, then run  ${i.command}`))
+    if (i.reason === 'shell-busy' || i.reason === 'resume-not-sent')
+      io.out(`  ${i.label}: run this in its Orca tab:  ${i.command}`)
+  }
+  if (!apply && planned.length) {
+    io.out('Each one gets /exit in its Orca tab, then this line in the same tab:')
+    for (const i of planned) io.out(c.dim(`  ${i.command}`))
+    if (!dryRun) io.out('Run again with --yes to restart them.')
+  }
+  return code
+}
 
 async function sessionsOpenRun(a: ParsedArgs, args: string[], io: Io, runtime?: Runtime): Promise<number> {
   const [target, ...extra] = args

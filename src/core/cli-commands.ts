@@ -595,6 +595,17 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     },
   },
   {
+    id: 'sessions.restart',
+    group: 'sessions',
+    usage: 'sideby sessions restart <session-id|account|family>... [--yes] [--dry-run]',
+    help: 'restart idle Claude Code sessions in their Orca tabs so they load a new plugin or setting',
+    summary: {
+      en: 'Restart idle Claude sessions in their Orca tabs',
+      zh: '在 Orca 标签页里重启空闲的 Claude 会话',
+    },
+    example: 'sideby sessions restart cc002 --dry-run',
+  },
+  {
     id: 'history',
     group: 'sessions',
     usage: 'sideby history [<words>...]',

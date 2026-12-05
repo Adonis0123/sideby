@@ -131,6 +131,27 @@
             "type": "string",
             "description": "Confirmed Orca Chat session id for a local Orca `agy acp` Chat (ADR-0088). Exposed by CLI `sideby sessions --json` only; omitted by the browser Panel."
           },
+          "hostStatus": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "needs-you"
+              },
+              {
+                "type": "string",
+                "const": "busy"
+              },
+              {
+                "type": "string",
+                "const": "idle"
+              },
+              {
+                "type": "string",
+                "const": "unknown"
+              }
+            ],
+            "description": "The host's own status, only where something sideby keeps (a Pending Decision, a Message) changed `status` (ADR-0112)."
+          },
           "orcaTerminal": {
             "type": "string",
             "description": "The handle (`term_<uuid>`) of the live Orca terminal the session runs in, from its process's ORCA_TERMINAL_HANDLE and confirmed in Orca's own terminal list (ADR-0101). Exposed by CLI `sideby sessions --json` only; never on a Panel page."

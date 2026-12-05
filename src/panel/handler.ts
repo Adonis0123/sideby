@@ -2912,6 +2912,56 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         return { switched: true }
       },
     },
+    // Restarts one idle Claude Code session in its Orca tab (spec §3.54, ADR-0112). The page sends only the Session id;
+    // without `apply` it gets the plan, and with it the server plans again and restarts. The handle never leaves here.
+    '/api/sessions/restart': {
+      queued: false,
+      async run(body) {
+        const id = optString(body, 'sessionId')
+        if (!id) throw new HttpError(400, '"sessionId" is required')
+        const rt = await getRuntime()
+        const account = optString(body, 'account')
+        if (!account) throw new HttpError(400, '"account" is required')
+        const [{ restartSessions, restartChecks }, { askLauncher, launcherProblem }, { systemDeps }] =
+          await Promise.all([
+            import('../core/session-restart.ts'),
+            import('../core/terminal.ts'),
+            import('../core/live-sessions-procs.ts'),
+          ])
+        const launcher = askLauncher()
+        const problem = launcherProblem(launcher)
+        if (problem) throw new HttpError(409, problem.detail)
+        const procs = systemDeps(rt.env)
+        const [item] = await restartSessions(
+          {
+            orca: orcaOf(rt),
+            processes: () => procs.processes(),
+            sessions: () => liveSessions(rt),
+            accountRef: (w) =>
+              rt.resolve(w).then(
+                (x) => x.ref,
+                () => undefined,
+              ),
+            launcher,
+            caller: { pid: process.pid },
+            ...restartChecks(rt),
+            sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+          },
+          {
+            targets: [],
+            all: false,
+            apply: body.apply === true,
+            families: new Set(rt.families.keys()),
+            exact: { sessionId: id, account },
+          },
+        )
+        if (!item) throw new HttpError(404, 'This session is no longer running; refresh the list.')
+        // WHY: the line is shown only where the user must type it: the session ended but nothing started it again.
+        const manual = item.reason === 'shell-busy' || item.reason === 'resume-not-sent'
+        const { command, detail: _detail, ...shown } = item
+        return manual && command ? { ...shown, command } : shown
+      },
+    },
     // Opens the Run Board of a Session (spec §3.32 step 2b, ADR-0041). The page sends only the Session id: the board
     // file is found again here, from the Session Index, and checked again. It starts a program, so a read-only Panel
     // refuses it (writes defaults to true).

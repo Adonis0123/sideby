@@ -4749,6 +4749,59 @@ const MAIN = String.raw`
       loadSessions()
     }
   }
+  // Restart one idle Claude Code session in its Orca tab (spec §3.54, ADR-0112): the server plans, the dialog says what
+  // happens or why it cannot, and only a confirmed second call types /exit and the resume line into the tab.
+  const restartUi = { s: null, plan: null, err: null, busy: false }
+  async function openRestart(s) {
+    restartUi.s = s
+    restartUi.plan = null
+    restartUi.err = null
+    restartUi.busy = false
+    try { restartUi.plan = await api('/api/sessions/restart', { sessionId: s.sessionId, account: s.account }) } catch (e) { restartUi.err = e }
+    showDialog('restart')
+    renderRestart()
+  }
+  async function applyRestart() {
+    if (restartUi.busy || !restartUi.s) return
+    restartUi.busy = true
+    renderRestart()
+    const s = restartUi.s
+    try {
+      const r = await api('/api/sessions/restart', { sessionId: s.sessionId, account: s.account, apply: true })
+      // The session ended but did not start again: the dialog stays, with the line to run in its tab.
+      if (r.command) { restartUi.plan = r; restartUi.busy = false; if (dlg.kind === 'restart' && dlg.el.open) renderRestart(); loadSessions(); return }
+      if (dlg.kind === 'restart' && dlg.el.open) { restartUi.busy = false; dlg.el.close() }
+      const ok = r.outcome === 'restarted'
+      toast(ok ? t('restart.done', { label: s.label }) : r.outcome === 'unconfirmed' ? t('restart.unconfirmed') : restartWhy(r), { kind: ok ? 'ok' : 'fail', key: 'sess-restart', duration: 9000 })
+    } catch (e) {
+      toast(e.message, { kind: 'fail', key: 'sess-restart' })
+    }
+    restartUi.busy = false
+    if (dlg.kind === 'restart' && dlg.el.open) renderRestart()
+    loadSessions()
+  }
+  function restartWhy(r) {
+    return t('restart.why.' + (r.reason || ''))
+  }
+  function renderRestart() {
+    const p = restartUi.plan
+    const body = []
+    if (restartUi.err) body.push(errorNote(restartUi.err, () => openRestart(restartUi.s)))
+    else if (p && p.outcome === 'planned') {
+      body.push(h('p', { class: 'small' }, t('restart.explain')))
+      body.push(h('p', { class: 'muted small' }, t('restart.keeps')))
+      // The line is there from the start, so the dialog keeps its size when the restart begins.
+      body.push(h('p', { class: 'muted small', css: { visibility: restartUi.busy ? 'visible' : 'hidden' } }, spinner(), ' ', t('restart.busy')))
+    } else {
+      body.push(h('p', { class: 'note note-warn small' }, icon('alert'), h('span', null, restartWhy(p))))
+      if (p && p.command) body.push(h('pre', { class: 'orca-pre mono' }, p.command))
+    }
+    const foot = [h('button', { class: 'btn', type: 'button', disabled: restartUi.busy, onclick: () => dlg.el.close() }, t(p && p.outcome === 'planned' ? 'btn.cancel' : 'btn.close'))]
+    if (p && p.outcome === 'planned')
+      foot.push(h('button', { class: 'btn btn-primary', type: 'button', 'data-key': 'restart-apply', disabled: restartUi.busy, 'aria-busy': restartUi.busy ? 'true' : null, onclick: applyRestart }, restartUi.busy ? spinner() : null, t('restart.apply')))
+    dlg.busy = restartUi.busy
+    setKids(dlg.el, dialogFrame(t('restart.title', { label: restartUi.s.label }), restartUi.s.family, body, foot))
+  }
   function runChip(s) {
     const run = s.run
     if (!run || !run.title || BOOT.readOnly) return null
@@ -4773,6 +4826,7 @@ const MAIN = String.raw`
     const more = h('button', { class: 'icon-btn more', type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'data-key': 'sess-more-' + s.sessionId, 'aria-label': t('spage.more', { label: s.label || p.account }), 'data-tip': t('menu.title') }, icon('more'))
     const liveMenu = (a) => openMenu(a, [
       s.orca && !BOOT.readOnly ? { icon: 'link', label: t('spage.jump'), run: () => jumpToOrca(s) } : null,
+      s.orca && s.family === 'claude' && !BOOT.readOnly ? { icon: 'refresh', label: t('spage.restart'), run: () => openRestart(s) } : null,
       s.orca && !BOOT.readOnly ? '-' : null,
       { icon: 'copy', label: t('spage.copyAi'), run: () => copyForAi(copyBtn, s) },
       BOOT.readOnly ? null : { icon: 'send', label: t('spage.send'), run: () => openSend(s) },
@@ -9158,7 +9212,7 @@ const MAIN = String.raw`
     return Boolean(u && u.skillUpdate && u.skillUpdate.installed && u.skillUpdate.installed.length)
   }
   // Example phrases: a click puts one in the Let AI do it box (spec §3.28).
-  const AI_ASKS = ['ai.ask.quota', 'ai.ask.reset', 'ai.ask.pick', 'ai.ask.new', 'ai.ask.api', 'ai.ask.pin', 'ai.ask.hide', 'ai.ask.relogin', 'ai.ask.expired', 'ai.ask.fix', 'ai.ask.handoff', 'ai.ask.handoffRules', 'ai.ask.session', 'ai.ask.history', 'ai.ask.send', 'ai.ask.inbound', 'ai.ask.menubar', 'ai.ask.rc', 'ai.ask.advisor', 'ai.ask.trust', 'ai.ask.speed', 'ai.ask.memory', 'ai.ask.network', 'ai.ask.unattended', 'ai.ask.pending', 'ai.ask.progress', 'ai.ask.theme', 'ai.ask.find', 'ai.ask.commands', 'ai.ask.tool']
+  const AI_ASKS = ['ai.ask.quota', 'ai.ask.reset', 'ai.ask.pick', 'ai.ask.new', 'ai.ask.api', 'ai.ask.pin', 'ai.ask.hide', 'ai.ask.relogin', 'ai.ask.expired', 'ai.ask.fix', 'ai.ask.handoff', 'ai.ask.handoffRules', 'ai.ask.session', 'ai.ask.restart', 'ai.ask.history', 'ai.ask.send', 'ai.ask.inbound', 'ai.ask.menubar', 'ai.ask.rc', 'ai.ask.advisor', 'ai.ask.trust', 'ai.ask.speed', 'ai.ask.memory', 'ai.ask.network', 'ai.ask.unattended', 'ai.ask.pending', 'ai.ask.progress', 'ai.ask.theme', 'ai.ask.find', 'ai.ask.commands', 'ai.ask.tool']
   // Network Guard (spec §3.35): one dialog with the switch, the allowed countries and the newest result per address.
   // Countries are never ticked for the user, the current one included: a wrong network would allow itself.
   const NET_COMMON = ['US', 'JP', 'SG', 'GB', 'DE', 'FR', 'NL', 'CA', 'AU', 'KR', 'TW', 'HK']

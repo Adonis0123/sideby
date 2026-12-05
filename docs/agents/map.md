@@ -37,6 +37,7 @@ src/
 │                 orca-chat.ts: Orca Chat CLI adapter (ADR-0088): short-timeout cached `orca agent list --json` and shell-free `orca orchestration send --body-file` with structured outcome mapping
 │                 orca-chat-bindings.ts: sharded `orca-chat/accounts-v2/` sticky Chat bindings with legacy read-only import (ADR-0091, ADR-0096)
 │                 orca-chat-launch.ts: one-shot prompt-hash intents (`orca-chat/intents/`) and `orca agent launch --surface chat` launcher for `agy` AI Tasks and history continuation (ADR-0098)
+│                 session-restart.ts: `sideby sessions restart` (ADR-0112): the checks (process tree, Orca screen), the resume line, /exit then the line
 │                 orca-open.ts: `sideby orca open` (ADR-0111): checks, `orca worktree create`, the worktree's first non-orphaned terminal, one `orca terminal send`
 │                 history-open.ts: opens historical sessions in Orca Chat (`agy` continuation with transcript path) or in a terminal (`sideby history open`, ADR-0098)
 │                 orca-shim.ts: opt-in PATH shim + reversible login-shell PATH block, conflict & sign-out detection, and idempotent `[agy00x]` Chat tagging (ADR-0096)

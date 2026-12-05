@@ -154,6 +154,7 @@ installed, a bad window name, or the app did not open; 10 --remove without --yes
        sideby sessions copy <account|session-id> [--as reference|id|resume] [--lang en|zh] [--json]
        sideby sessions copy --self [--as reference|id|resume] [--lang en|zh] [--json]
        sideby sessions open-run <account|session-id> [--json]
+       sideby sessions restart <session-id|account|family>... | --all [--yes] [--dry-run] [--json]
 
 List the sessions every account runs now (Claude Code, Codex, Grok Build, pi): each row shows the Session Label
 (account · the host's own title · first 8 of the id), whether it needs you, its directory and when it started.
@@ -167,6 +168,12 @@ When an account runs several sessions, copy lists them: copy one by its id.
 
 open-run opens the run report (Run Board) of the task a session works for, when a local orchestrator such as the
 agent-dispatch skill says so, with the default program. It picks the session the way copy does.
+
+restart restarts idle Claude Code sessions in their Orca tabs, so they load a new plugin, hook, setting or sideby
+version: it types /exit, waits for the session to end, then types the same sideby run <account> -- … --resume <id>
+line into that tab. Only sessions started from a shell with sideby run, resume or next, idle, with nothing typed in
+their input box; the others are listed with the reason. Without --yes it shows the plan (exit 10, or 1 when none can
+be restarted); --dry-run shows it and exits 0; with --yes it exits 0 when every planned session came back, else 1.
 
 Examples:
   sideby sessions
@@ -589,7 +596,7 @@ Without options: the scopes, the repoSkills roots (how many skills each keeps an
 in the current folder (--dir) gets. Change them with sideby config set skillScopes '<json list>' or sideby config set
 repoSkills '<json list>' (it shows the change first and makes it with --yes); entries are
 {"name": "work", "paths": ["~/work"], "skills": ["deploy"]} and
-{"root": "~/work/api", "keep": ["deploy"], "others": "user-invocable-only", "collapse": {"lint": "name-only"}}.
+{"root": "~/work/api", "keep": ["deploy"], "others": "user-invocable-only", "collapse": "lint": "name-only"}.
 
 Examples:
   sideby skills --dir ~/code/app
@@ -770,7 +777,7 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
     valued: ['name', 'title', 'branch', 'repo', 'brief'],
   },
   'agy-shim': { flags: [] },
-  sessions: { flags: ['json', 'self'], valued: ['as', 'lang'] },
+  sessions: { flags: ['json', 'self', 'yes', 'dry-run', 'all'], valued: ['as', 'lang'] },
   history: {
     flags: ['json', 'scripts', 'tools', 'clear'],
     valued: [

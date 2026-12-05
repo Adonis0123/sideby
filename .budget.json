@@ -401,7 +401,7 @@
     }
   },
   "tests": {
-    "total": 2244,
+    "total": 2249,
     "files": {
       "mods/claude/hooks/register.test.ts": 8,
       "scripts/budget.test.ts": 7,
@@ -512,6 +512,7 @@
       "src/core/search-catalog.test.ts": 7,
       "src/core/secret-file.test.ts": 11,
       "src/core/session-hooks.test.ts": 2,
+      "src/core/session-restart.test.ts": 5,
       "src/core/session-select.test.ts": 8,
       "src/core/session-status.test.ts": 17,
       "src/core/share-modes.test.ts": 19,
@@ -847,6 +848,12 @@
         "reason": "llms.txt command coverage and EXIT_PREVIEW checks replace hand-kept lists in AGENTS.md and llms.txt",
         "from": 2272,
         "to": 2274
+      },
+      {
+        "date": "2026-12-05",
+        "reason": "sessions restart (ADR-0112): pure logic for the screen check, the rebuilt resume line, and typing nothing after /exit until the Host ended",
+        "from": 2244,
+        "to": 2249
       }
     ]
   },

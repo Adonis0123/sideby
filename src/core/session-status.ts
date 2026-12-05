@@ -77,15 +77,23 @@ export function signalsOf(s: StatusTarget, kept: SessionAttention): StatusSignal
   }
 }
 
-/** Each Session with the status the table gives it; `reason` is set only on `needs-you`, and dropped otherwise. */
-export function withStatus<T extends StatusTarget & { reason?: NeedsYouReason }>(
-  sessions: readonly T[],
-  kept: SessionAttention,
-): T[] {
+/**
+ * Each Session with the status the table gives it; `reason` is set only on `needs-you`, and dropped otherwise.
+ * `hostStatus` keeps the Host's own word where a record of sideby's changed it (ADR-0112).
+ */
+export function withStatus<
+  T extends StatusTarget & { reason?: NeedsYouReason; hostStatus?: LiveSessionStatus },
+>(sessions: readonly T[], kept: SessionAttention): T[] {
   return sessions.map((s) => {
-    const { reason: _old, ...rest } = s
-    const r = sessionStatus(signalsOf(s, kept))
-    return { ...rest, status: r.status, ...(r.reason ? { reason: r.reason } : {}) } as T
+    const { reason: _old, hostStatus: _host, ...rest } = s
+    const host = s.hostStatus ?? s.status
+    const r = sessionStatus(signalsOf({ ...s, status: host }, kept))
+    return {
+      ...rest,
+      status: r.status,
+      ...(r.reason ? { reason: r.reason } : {}),
+      ...(r.status !== host ? { hostStatus: host } : {}),
+    } as T
   })
 }
 
