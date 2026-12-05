@@ -11,6 +11,7 @@ describe('sideby update (spec §3.23)', () => {
     const server = createServer((req, res) => {
       res.writeHead(req.url === '/-/package/sideby/dist-tags' ? 200 : 404, {
         'content-type': 'application/json',
+        connection: 'close',
       })
       res.end(JSON.stringify({ latest }))
     })
@@ -24,7 +25,7 @@ describe('sideby update (spec §3.23)', () => {
       const { packageVersion } = await import('../core/version.ts')
       const same = await fakeRegistry(packageVersion())
       try {
-        const r = await sidebySpawn(h, ['update', '--json'], { SIDEBY_UPDATE_REGISTRY: same.url })
+        const r = await sideby(h, ['update', '--json'], { SIDEBY_UPDATE_REGISTRY: same.url })
         assert.equal(r.code, 0, r.err)
         const data = checkSchema('update', r.out)
         assert.equal(data.available, false)
@@ -41,10 +42,10 @@ describe('sideby update (spec §3.23)', () => {
           [data.available, data.canRun, data.command],
           [true, false, 'git pull && pnpm install'],
         )
-        const text = await sidebySpawn(h, ['update'], { SIDEBY_UPDATE_REGISTRY: newer.url })
+        const text = await sideby(h, ['update'], { SIDEBY_UPDATE_REGISTRY: newer.url })
         assert.match(text.err, /cannot update itself: it runs from a source checkout/)
         // The cache now knows 99.0.0, but without a terminal no command prints a notice.
-        const list = await sidebySpawn(h, ['list'], { SIDEBY_NO_UPDATE_NOTIFIER: '' })
+        const list = await sideby(h, ['list'], { SIDEBY_NO_UPDATE_NOTIFIER: '' })
         assert.doesNotMatch(list.err, /is available/)
       } finally {
         await newer.close()

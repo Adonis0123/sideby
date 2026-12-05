@@ -49,7 +49,7 @@ describe('next (Handoff, spec §3.13)', () => {
       await claudeAccounts(h)
       await cache(h, 'main', 95, 40)
       await cache(h, 'work', 30, 50)
-      const dry = await sidebySpawn(h, ['next', 'claude', '--dry-run'])
+      const dry = await sideby(h, ['next', 'claude', '--dry-run'])
       assert.equal(dry.code, 0, dry.err)
       assert.match(dry.out, /Next: claude:work/)
       assert.match(dry.out, /sideby run claude:work/)
