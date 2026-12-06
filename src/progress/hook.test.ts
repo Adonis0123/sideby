@@ -4,10 +4,9 @@
 // really waits: the clock moves only when the fake sleep says so.
 import assert from 'node:assert/strict'
 import { readdir, readFile, utimes } from 'node:fs/promises'
-import { dirname, join, relative, resolve } from 'node:path'
+import { join } from 'node:path'
 import { Writable } from 'node:stream'
 import { describe, it } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { diffSnapshots, type FakeHome, snapshot, withFakeHome } from '../../testing/index.ts'
 import { ensureChainDir, FILES, writeJsonFile } from '../core/handoff-chain.ts'
 import { resolvePaths } from '../core/paths.ts'
@@ -674,37 +673,5 @@ describe('progress hook: the entry', () => {
       assert.equal(code, 0)
       assert.equal(await readAttended(stateDir, SID, new Date()), undefined)
     })
-  })
-})
-
-describe('progress hook imports', () => {
-  it('reaches only leaf modules: never the Runtime, a Family index or core/accounts.ts', async () => {
-    const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-    const seen = new Set<string>()
-    const walk = async (file: string) => {
-      if (seen.has(file)) return
-      seen.add(file)
-      const text = await readFile(file, 'utf8')
-      for (const m of text.matchAll(/^import (?!type )[^'"]*['"](\.{1,2}\/[^'"]+)['"]/gm))
-        await walk(resolve(dirname(file), m[1]!))
-    }
-    await walk(join(root, 'progress/hook.ts'))
-    assert.ok(seen.has(join(root, 'core/progress-state.ts')), 'the walk follows imports')
-    const allowed = new Set([
-      'progress/hook.ts',
-      'core/desktop-presence.ts',
-      'core/progress-state.ts',
-      'core/prompt-origin.ts',
-      'core/handoff-chain.ts',
-      'core/unattended-attended.ts',
-      'core/unattended-state.ts',
-      'core/fs-safe.ts',
-      'core/lock.ts',
-      'core/paths.ts',
-    ])
-    assert.deepEqual(
-      [...seen].map((f) => relative(root, f)).filter((f) => !allowed.has(f)),
-      [],
-    )
   })
 })

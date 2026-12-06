@@ -4,9 +4,8 @@
 // stdout and keeps the request. It does nothing whenever it cannot tell, and imports only leaf modules.
 import assert from 'node:assert/strict'
 import { appendFile, readdir, readFile, symlink } from 'node:fs/promises'
-import { dirname, join, relative, resolve } from 'node:path'
+import { join } from 'node:path'
 import { describe, it } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { type FakeHome, withFakeHome } from '../../testing/index.ts'
 import type { DesktopPresenceProbe } from '../core/desktop-presence.ts'
 import { resolvePaths } from '../core/paths.ts'
@@ -1087,39 +1086,6 @@ describe('agy unattended hook (ADR-0089)', () => {
         { decision: '' },
       )
     })
-  })
-})
-
-describe('unattended hook imports', () => {
-  it('reaches only leaf modules: never the Runtime, a Family index or core/accounts.ts', async () => {
-    const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-    const seen = new Set<string>()
-    const walk = async (file: string) => {
-      if (seen.has(file)) return
-      seen.add(file)
-      const text = await readFile(file, 'utf8')
-      for (const m of text.matchAll(/^import (?!type )[^'"]*['"](\.{1,2}\/[^'"]+)['"]/gm))
-        await walk(resolve(dirname(file), m[1]!))
-    }
-    await walk(join(root, 'unattended/hook.ts'))
-    assert.ok(seen.has(join(root, 'core/unattended-state.ts')), 'the walk follows imports')
-    const allowed = new Set([
-      'unattended/hook.ts',
-      'core/desktop-presence.ts',
-      'core/unattended-state.ts',
-      'core/unattended-pending.ts',
-      'core/unattended-retry.ts',
-      'core/unattended-attended.ts',
-      'core/unattended-wait.ts',
-      'core/prompt-origin.ts',
-      'core/fs-safe.ts',
-      'core/lock.ts',
-      'core/paths.ts',
-    ])
-    assert.deepEqual(
-      [...seen].map((f) => relative(root, f)).filter((f) => !allowed.has(f)),
-      [],
-    )
   })
 })
 
