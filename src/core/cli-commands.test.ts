@@ -21,6 +21,7 @@ const INTERNAL = new Set([
   'network-hook',
   'unattended-hook',
   'progress-hook',
+  'speed-line',
   'agy-shim',
 ])
 
@@ -44,6 +45,31 @@ describe('Command List', () => {
     assert.ok(
       !listed.has('update-check') && !listed.has('statusline-tap'),
       'internal entries stay out of the list',
+    )
+    const cmdsBlock = main.match(
+      /const COMMANDS: Record<string, \{ flags: string\[\]; valued\?: string\[\] \}> = \{([\s\S]*?)\n\}/,
+    )
+    assert.ok(cmdsBlock?.[1], 'the COMMANDS option table in src/cli/main.ts was not found')
+    const parsedFlags = new Map<string, Set<string>>()
+    for (const m of cmdsBlock[1].matchAll(/^\s+(?:'([^']+)'|([a-z-]+)):\s*\{([\s\S]*?)\},$/gm)) {
+      const name = (m[1] ?? m[2])!
+      parsedFlags.set(name, new Set([...m[3]!.matchAll(/'([a-z0-9-]+)'/g)].map((x) => x[1]!)))
+    }
+    const unknownFlags: string[] = []
+    for (const c of CLI_COMMANDS) {
+      const cmd = commandWords(c.usage)[0]
+      if (!cmd || cmd === 'run' || cmd === 'resume' || !parsedFlags.has(cmd)) continue
+      const known = parsedFlags.get(cmd)!
+      const beforeDash = c.usage.split(' -- ')[0] ?? c.usage
+      for (const fm of beforeDash.matchAll(/--([a-z][a-z0-9-]*)/g)) {
+        const fl = fm[1]!
+        if (fl !== 'help' && fl !== 'version' && !known.has(fl)) unknownFlags.push(`${c.id}: --${fl}`)
+      }
+    }
+    assert.deepEqual(
+      unknownFlags,
+      [],
+      `CLI_COMMANDS documents flags not parsed in src/cli/main.ts COMMANDS: ${unknownFlags.join(', ')}`,
     )
   })
 

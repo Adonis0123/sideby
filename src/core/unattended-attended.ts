@@ -8,8 +8,7 @@
 // named by a hash of the session id; every level must be a real folder of the user that nobody else can write to
 // (`ownedFolder`, as for Pending Decisions). Nothing of the prompt is kept. A record is read and written back under a lock
 // of its own (`<hash>.lock` beside it), so a told mark never puts back an older `at` a prompt has just renewed.
-import { constants } from 'node:fs'
-import { type FileHandle, open, readdir, realpath, rm } from 'node:fs/promises'
+import { type FileHandle, readdir, realpath, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import {
@@ -19,7 +18,7 @@ import {
   HOOK_PRESENCE_TIMEOUT_MS,
   probeDesktopPresence,
 } from './desktop-presence.ts'
-import { ownedFolder, readSmallFile, sha256, writeFileAtomic } from './fs-safe.ts'
+import { openRegularFile, ownedFolder, readSmallFile, sha256, writeFileAtomic } from './fs-safe.ts'
 import { takeFileLock } from './lock.ts'
 import {
   effectivePolicyState,
@@ -319,13 +318,10 @@ export async function promptOrigin(
   let rest = ''
   let read = 0
   for (;;) {
-    const fh = await open(transcript, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(
-      () => undefined,
-    )
-    if (fh) {
+    const opened = await openRegularFile(transcript)
+    if (opened.ok) {
+      const { handle: fh, stat: st } = opened
       try {
-        const st = await fh.stat()
-        if (!st.isFile()) return undefined
         // A transcript that did not exist yet when the hook started (a new session's first prompt) is read whole.
         if (offset === undefined) offset = await lineStart(fh, Math.max(0, st.size - ORIGIN_BACK_BYTES))
         if (st.size < offset) [offset, rest] = [0, '']
@@ -347,7 +343,8 @@ export async function promptOrigin(
       } finally {
         await fh.close().catch(() => {})
       }
-    } else offset ??= 0
+    } else if (opened.reason === 'not-file') return undefined
+    else offset ??= 0
     if (clock() - start >= ORIGIN_WAIT_MS) return undefined
     await sleep(ORIGIN_POLL_MS)
   }

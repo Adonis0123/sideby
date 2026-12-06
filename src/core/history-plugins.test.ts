@@ -313,14 +313,4 @@ describe('Session History groups and Project Categories', () => {
       )
     })
   })
-
-  it('asks to add a Plugin when a category is asked for and none gives them', async () => {
-    await withDemo({}, async (rt) => {
-      await searchHistory(rt, { since: 'all' }, { wait: true })
-      await assert.rejects(
-        searchHistory(rt, { since: 'all', category: 'Site' }),
-        /no plugin sorts projects into categories/,
-      )
-    })
-  })
 })

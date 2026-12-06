@@ -234,6 +234,21 @@ import {
   writeShellInitFile,
   writeShellInitStamp,
 } from './core/shell-init.ts'
+import {
+  codexFolder,
+  codexSetsSkills,
+  type RepoLayer,
+  type RepoSkills,
+  repoLayers,
+  type SessionSkills,
+  SKILL_SCOPE_FAMILIES,
+  type SkillScope,
+  sessionSkills,
+  skillScopeHookPart,
+  skillScopeOwnLines,
+} from './core/skill-scopes.ts'
+import { type SpeedOverview, speedOverview } from './core/speed.ts'
+import { type SpeedGrokSetup, speedGrokSetup } from './core/speed-grok.ts'
 import { systemTrash as systemTrashIn } from './core/trash.ts'
 import {
   groupSuggestion,
@@ -254,16 +269,18 @@ import {
   undoTune,
 } from './core/tuning-apply.ts'
 import {
-  agyUnattendedNeedSetupLine,
   codexUnattendedTrustLine,
-  UNATTENDED_FAMILIES,
+  UNATTENDED_SETUP_FAMILIES,
+  UNATTENDED_SUPPORT,
   type UnattendedStatus,
   unattendedFamilyLine,
   unattendedHookPart,
+  unattendedNeedSetupLine,
   unattendedSettingsLine,
   unattendedStatus,
 } from './core/unattended.ts'
-import { type AgyUnattendedSetup, agyUnattendedSetup, agyUnattendedStatus } from './core/unattended-agy.ts'
+import { type AgyUnattendedSetup, agyUnattendedSetup } from './core/unattended-agy.ts'
+import { grokUnattendedSetup } from './core/unattended-grok.ts'
 import { UNATTENDED_ENV } from './core/unattended-state.ts'
 import { inCi } from './core/update.ts'
 import { packageVersion } from './core/version.ts'
@@ -273,6 +290,7 @@ import { claudeJsonOf } from './families/claude/index.ts'
 import { withClaudeMod, withOrcaAgentView } from './families/claude/mod.ts'
 import { BUILTIN_PLUGINS } from './families/index.ts'
 import { LOGIN_KEY_READERS } from './families/login-keys.ts'
+import { piModFile, withPiMod } from './families/pi/mod.ts'
 import { hasOption } from './families/shared/handoff-args.ts'
 import { HookBus } from './plugins/bus.ts'
 import { type BuiltinPlugin, type LoadedPlugin, loadPlugins, type PluginLoadError } from './plugins/loader.ts'
@@ -614,6 +632,10 @@ export interface Runtime {
   unattendedStatus(): Promise<UnattendedStatus>
   /** Plan, apply and teardown for a Family that installs Unattended Mode into its global hooks file (ADR-0089). */
   unattendedSetup?(family: string): AgyUnattendedSetup
+  /** Output speed (spec §3.52, ADR-0109): for each Host the user has an Account of, whether its sessions show it. */
+  speedStatus(known?: readonly Account[]): Promise<SpeedOverview>
+  /** Plan, apply and teardown of the speed status line in each Grok Account (ADR-0109); a UserError for another Family. */
+  speedSetup(family: string): SpeedGrokSetup
   /**
    * Runs every Plugin's `unattended.ended` hook for one stretch that ended; a failing Plugin affects only itself and is
    * returned with its error.
@@ -792,6 +814,17 @@ export interface Runtime {
   /** The setting and the folds Doctor recorded, from the config and sideby's own records only (no Account folder). */
   memoryOverview(): Promise<{ on: boolean; folded: FoldRecord[] }>
   /**
+   * ADR-0106: config `skillScopes` (spec §3.49) and, with `dir`, which skills a Claude Code or Codex session sideby
+   * starts in that folder hides. ADR-0107: config `repoSkills` (spec §3.50) with what each root ships, and, with
+   * `dir`, the on-demand skills there. Reads the config, `.git` files and the names of the skill folders of the
+   * checkouts; no Host folder.
+   */
+  skillScopes(dir?: string): Promise<{
+    scopes: SkillScope[]
+    repoSkills: RepoLayer[]
+    dir?: { path: string; skills: SessionSkills }
+  }>
+  /**
    * Which Account of a Family to move on to (spec §3.13), for a start the user asks for: past the Takeover Limit it
    * falls back to the least used Account under 100% (`tight`). Throws a UserError with code `no-quota-source`
    * when the Family cannot tell, `no-accounts` when it has none. `fetch` is as for `quota`; `never` reads only the kept
@@ -807,6 +840,11 @@ export interface Runtime {
       picks?: 'read' | ((plan: HandoffPlan) => string | null)
       /** Gets the Pick Record written, the token `cancelPick` takes back when the start does not happen. */
       recorded?: (rec: PickRecord) => void
+      /**
+       * Only these Accounts (refs, names or short commands) may be ranked and picked (`next --among`, ADR-0102). One
+       * that is unknown, of another Family or disabled is an error naming the valid ones.
+       */
+      among?: readonly string[]
     },
   ): Promise<HandoffPlan>
   /** The config `handoff` settings with every default filled in (spec §3.17). */
@@ -1059,6 +1097,11 @@ export async function createRuntime(
     remove?: { trash?: Trash }
     /** WHY: internal ADR-0094 Desktop Presence probe override for tests; not part of public contract. */
     desktopPresence?: DesktopPresenceProbe
+    /**
+     * WHY: internal, for tests: whether a Host sideby starts gets a terminal on stdin and stdout (it inherits sideby's
+     * own), which decides sideby's pi extension (spec §3.32 step 3b). Not part of the plugin or Portal contract.
+     */
+    hostTerminal?: () => boolean
     /** WHY: internal ADR-0096 Orca shim/CLI overrides for tests; not part of public contract. */
     orcaShim?: {
       probeLoginPath?: LoginPathProbe
@@ -1069,6 +1112,7 @@ export async function createRuntime(
   } = {},
 ): Promise<Runtime> {
   const env = opts.env ?? process.env
+  const hostTerminal = opts.hostTerminal ?? (() => Boolean(process.stdin.isTTY && process.stdout.isTTY))
   const paths = resolvePaths(env)
   const memos = memoStore(paths.stateDir)
   const config = await loadConfig(paths.configFile)
@@ -1150,6 +1194,12 @@ export async function createRuntime(
     return part
   }
 
+  const unattendedSetupFor = (familyId: string): AgyUnattendedSetup | undefined => {
+    if (familyId === 'grok') return grokUnattendedSetup({ home: paths.home, env })
+    if (familyId === 'agy') return agyUnattendedSetup({ home: paths.home, stateDir: paths.stateDir, env })
+    return undefined
+  }
+
   /**
    * Unattended Mode on a session sideby starts (spec §3.37): its hook once the config has an `unattended` section, or
    * when the run asks for it (`--unattended`, which also marks the session as on whatever the Schedule says).
@@ -1157,15 +1207,28 @@ export async function createRuntime(
   const unattendedPrepared = async (p: PreparedLaunch, asked: boolean): Promise<SessionHookPart | null> => {
     if (asked) p.env[UNATTENDED_ENV] = '1'
     if (!asked && config.unattended === undefined) return null
-    if (p.family.id === 'agy') {
-      if (asked) {
-        const st = await agyUnattendedStatus({ home: paths.home, stateDir: paths.stateDir, env })
-        if (st.status !== 'enabled') addNotice(p, [agyUnattendedNeedSetupLine(p.env)])
-      }
+    const support = UNATTENDED_SUPPORT[p.family.id]
+    if (!support) {
+      if (asked) addNotice(p, [unattendedFamilyLine(p.family.id, p.env)])
       return null
     }
-    if (!UNATTENDED_FAMILIES.includes(p.family.id)) {
-      if (asked) addNotice(p, [unattendedFamilyLine(p.family.id, p.env)])
+    if (support.mode === 'setup') {
+      if (asked) {
+        // WHY: Grok picks the Account through `GROK_HOME`, and setup writes only the Main Account's file (ADR-0104).
+        const setup =
+          p.family.id === 'grok'
+            ? grokUnattendedSetup({ home: paths.home, env, accountDir: p.account.dir })
+            : unattendedSetupFor(p.family.id)
+        const st = setup ? await setup.plan() : undefined
+        if (st?.status !== 'enabled')
+          addNotice(p, [
+            unattendedNeedSetupLine(
+              p.family.id,
+              p.env,
+              p.family.id === 'grok' && !p.account.isMain ? p.account.ref : undefined,
+            ),
+          ])
+      }
       return null
     }
     if (p.family.id === 'claude' && hasOption(p.args, ['--settings'])) {
@@ -1221,6 +1284,30 @@ export async function createRuntime(
     return memoryHookPart(t.dir)
   }
 
+  /**
+   * ADR-0106: Skill Scopes (spec §3.49) on a session `rt.prepareLaunch` prepares, headless ones too: the skills whose
+   * scopes do not hold the session's Project are hidden. ADR-0107: in a repository config `repoSkills` names, the
+   * skills its checkout ships outside `keep` go in the same part at the entry's mode. ADR-0108: so do the skills its
+   * `collapse` names; Codex gets only `codexOff`. Nothing for another Family, a folder sideby cannot tell, or where
+   * the user's own `--settings` (Claude) or `skills.config` (Codex) leaves no room; then the notice says so.
+   */
+  const skillScopesPrepared = async (p: PreparedLaunch): Promise<SessionHookPart | null> => {
+    const scopes = config.skillScopes ?? []
+    const repos = config.repoSkills ?? []
+    if ((!scopes.length && !repos.length) || !SKILL_SCOPE_FAMILIES.includes(p.family.id)) return null
+    const codex = p.family.id === 'codex'
+    const cwd = opts.trust?.cwd?.() ?? process.cwd()
+    const folder = codex ? codexFolder(p.args, cwd) : cwd
+    const v = await sessionSkills(scopes, repos, folder, paths.home).catch(() => null)
+    if (!v || !(codex ? v.codexOff.length : Object.keys(v.overrides).length)) return null
+    if (codex ? codexSetsSkills(p.args) : hasOption(p.args, ['--settings'])) {
+      const hidden = v.scope.status === 'hide' ? v.scope.skills.length : 0
+      addNotice(p, skillScopeOwnLines(p.env, p.family.id, hidden, v.onDemand.length, v.collapsed.length))
+      return null
+    }
+    return skillScopeHookPart(v.overrides, v.codexOff)
+  }
+
   /** What Doctor's Shared Project Memory check and Fix use (spec §3.44, ADR-0081). */
   const memoryCtx = async (): Promise<MemoryDoctorContext> => {
     const { accountLabels, sessionLabel } = await import('./core/live-sessions.ts')
@@ -1252,20 +1339,22 @@ export async function createRuntime(
   }
 
   /**
-   * Network Guard, Unattended Mode, Progress Reminders and Shared Project Memory on a prepared Launch, in that order;
-   * all but Network Guard only for a session (`run`).
+   * Network Guard, Unattended Mode, Progress Reminders, Shared Project Memory and Skill Scopes on a prepared Launch, in
+   * that order; all but Network Guard only for a session (`run`), Skill Scopes only when `rt.prepareLaunch` asks (a resume
+   * handed to the Host unchanged keeps every skill, ADR-0106).
    */
   const sessionReady = async (
     p: PreparedLaunch,
     session: boolean,
-    o: { ignoreNetwork?: boolean; unattended?: boolean },
+    o: { ignoreNetwork?: boolean; unattended?: boolean; skillScopes?: boolean },
   ): Promise<void> => {
     const parts: (SessionHookPart | null)[] = []
     if (!o.ignoreNetwork) parts.push(await guardPrepared(p, session))
     if (session) parts.push(await unattendedPrepared(p, Boolean(o.unattended)))
     if (session) parts.push(progressPrepared(p))
-    // Last: its file name says which Project's folder it holds.
+    // Last, ADR-0106: their file names say which Project's folder and which hidden skills they hold.
     if (session) parts.push(await memoryPrepared(p))
+    if (session && o.skillScopes) parts.push(await skillScopesPrepared(p))
     await addSessionHooks(p, parts)
   }
 
@@ -1311,6 +1400,18 @@ export async function createRuntime(
     for (const f of families.values()) out.push(...(await discoverAccounts(f, paths.home, ignore)))
     return out
   }
+
+  /** ADR-0109: the Grok speed status line over every Grok Account, the Main one first. */
+  const grokSpeed = (known?: readonly Account[]) =>
+    speedGrokSetup({
+      home: paths.home,
+      env,
+      accounts: async () =>
+        (known ?? (await accounts()))
+          .filter((a) => a.family === 'grok')
+          .sort((a, b) => Number(b.isMain) - Number(a.isMain))
+          .map((a) => ({ ref: a.ref, dir: a.dir, isMain: a.isMain })),
+    })
 
   /** Same Login groups (spec §3.21) among `list`: ref → the other refs. Only Families that group take part. */
   const groupsOf = async (list: readonly Account[]): Promise<Map<string, string[]>> => {
@@ -1693,6 +1794,42 @@ export async function createRuntime(
     } catch {
       return 'unknown'
     }
+  }
+
+  /**
+   * The refs `next --among` allows (ADR-0102): each item is a ref, a name or a short command, as `sideby run` takes
+   * it. One that names no enabled Account of this Family, or an empty list, is an error that names the valid ones.
+   */
+  const amongRefs = (
+    items: readonly string[],
+    enabled: readonly Account[],
+    all: readonly Account[],
+    f: FamilyDef,
+  ): Set<string> => {
+    const valid = new Set(enabled.map((a) => a.ref))
+    const out = new Set<string>()
+    const bad: string[] = []
+    for (const item of items) {
+      let ref: string | undefined
+      try {
+        // WHY: names resolve within the Family, so `main` is this Family's main Account and not ambiguous.
+        ref = resolveRef(
+          item,
+          all.filter((a) => a.family === f.id),
+          aliasRefs(config.aliases),
+        ).ref
+      } catch {
+        ref = undefined
+      }
+      if (ref && valid.has(ref)) out.add(ref)
+      else bad.push(item)
+    }
+    if (bad.length || !out.size)
+      throw new UserError(
+        `${bad.length ? `--among: ${bad.join(', ')} ${bad.length > 1 ? 'are not' : 'is not an'} enabled ${f.title} account${bad.length > 1 ? 's' : ''}` : '--among names no account'}; use a comma list of ${[...valid].join(', ')}`,
+        { code: 'bad-value' },
+      )
+    return out
   }
 
   /**
@@ -2625,8 +2762,11 @@ export async function createRuntime(
         config.advisor = fresh.advisor
         config.claude = fresh.claude
         config.agyMod = fresh.agyMod
+        config.piMod = fresh.piMod
         // Progress Reminders turned on, off or to another interval reach the next session a chain starts too.
         config.progress = fresh.progress
+        config.skillScopes = fresh.skillScopes
+        config.repoSkills = fresh.repoSkills
       }
       const all = await accounts()
       const inputs = launchInputs(ref, all, userArgs, command)
@@ -2684,6 +2824,12 @@ export async function createRuntime(
           bin: await which(p.bin, p.env),
           env: p.env,
           stateDir: paths.stateDir,
+        })
+      // WHY: sideby's pi extension (spec §3.32 step 3b): a view only, so it too comes after every `launch.before`.
+      if (command === 'run' && p.family.id === 'pi' && config.piMod !== false)
+        p.args = withPiMod(p.args, piModFile(), {
+          tty: hostTerminal(),
+          env: p.env,
         })
       // WHY: Orca's agent-view plugin (spec §3.32 step 3): whatever `claudeMod` says, since Orca's subagent view needs it.
       if (command === 'run' && p.family.id === 'claude' && !claudeHeadless(p.args))
@@ -2743,7 +2889,7 @@ export async function createRuntime(
       }
       // Network Guard (spec §3.35) and Unattended Mode (§3.37): last, on the environment the Host gets, so the check
       // takes the Host's route.
-      await sessionReady(p, command === 'run', opts)
+      await sessionReady(p, command === 'run', { ...opts, skillScopes: true })
       // Carried trust (spec §3.43): only once nothing refused the Launch, for a session a person works in.
       if (
         command === 'run' &&
@@ -2765,12 +2911,38 @@ export async function createRuntime(
     },
     unattendedSetup(familyId) {
       familyOf(familyId)
-      if (familyId !== 'agy')
+      const setup = unattendedSetupFor(familyId)
+      if (!setup)
         throw new UserError(
-          `\`sideby unattended setup\` is only needed for agy (Claude and Codex get hooks automatically when sideby starts them)`,
+          `\`sideby unattended setup\` is only needed for ${UNATTENDED_SETUP_FAMILIES.join(' and ')} (Claude and Codex get hooks automatically when sideby starts them)`,
           { code: 'no-setup' },
         )
-      return agyUnattendedSetup({ home: paths.home, stateDir: paths.stateDir, env })
+      return setup
+    },
+    async speedStatus(known) {
+      const fresh = await loadConfig(paths.configFile).catch(() => null)
+      const all = known ?? (await accounts())
+      const have = [...new Set(all.map((a) => a.family))].flatMap((id) => {
+        const f = families.get(id)
+        return f ? [{ id, title: f.title }] : []
+      })
+      return speedOverview({
+        families: have,
+        claudeMod: (fresh ?? config).claudeMod !== false,
+        piMod: (fresh ?? config).piMod !== false,
+        grokPlan: () => grokSpeed(all).plan(),
+      })
+    },
+    speedSetup(familyId) {
+      familyOf(familyId)
+      if (familyId !== 'grok')
+        throw new UserError(
+          familyId === 'claude' || familyId === 'pi'
+            ? `${familyOf(familyId).title} needs no setup: sessions sideby starts show the speed (config ${familyId === 'claude' ? 'claudeMod' : 'piMod'})`
+            : `${familyOf(familyId).title} cannot show the output speed yet; \`sideby speed\` says why`,
+          { code: 'no-setup' },
+        )
+      return grokSpeed()
     },
     async unattendedEnded(ctx) {
       return (await bus.runIsolated('unattended.ended', '', ctx))
@@ -2917,6 +3089,12 @@ export async function createRuntime(
             throw disabledLaunchError(selected, config.disabled)
           if (!selected && isFamilyDisabled(family.id, config.disabled))
             throw disabledLaunchError({ family: family.id, ref: family.id }, config.disabled)
+          // WHY: without a dir flag agy runs Main, whose login is in the keychain; the variable an extra Account's
+          // session passed on would make it ask to sign in (ADR-0090).
+          if (!dirTarget) {
+            const { [AGY_FORCE_FILE_TOKEN_VAR]: _inherited, ...mainEnv } = host.env
+            return { launch: await guarded({ ...host, env: mainEnv }) }
+          }
           return { launch: await guarded(host) }
         }
       }
@@ -3577,6 +3755,22 @@ export async function createRuntime(
       if (fresh) config.claude = fresh.claude
       return { on: config.claude?.shareMemory === true, folded: await readFolds(paths.stateDir) }
     },
+    async skillScopes(dir) {
+      const fresh = await loadConfig(paths.configFile).catch(() => null)
+      if (fresh) {
+        config.skillScopes = fresh.skillScopes
+        config.repoSkills = fresh.repoSkills
+      }
+      const scopes = config.skillScopes ?? []
+      const repos: RepoSkills[] = config.repoSkills ?? []
+      const repoSkills = await repoLayers(repos, paths.home)
+      if (dir === undefined) return { scopes, repoSkills }
+      return {
+        scopes,
+        repoSkills,
+        dir: { path: dir, skills: await sessionSkills(scopes, repos, dir, paths.home) },
+      }
+    },
     async advisorUnlock(on) {
       const r = await setAdvisorUnlock(paths.configFile, on)
       await reloadAdvisorConfig()
@@ -3626,6 +3820,7 @@ export async function createRuntime(
         throw new UserError(`no ${f.title} accounts yet; create one with \`sideby new ${f.id} <name>\``, {
           code: 'no-accounts',
         })
+      const among = o.among ? amongRefs(o.among, list, await accounts(), f) : undefined
       // Login state, Quota and Same Login (spec §3.21): no model or Host lookups are needed to rank.
       const [quotas, groups] = await Promise.all([quotasOf(list, o.fetch), groupsOf(list)])
       const candidates = await Promise.all(
@@ -3651,11 +3846,12 @@ export async function createRuntime(
       // The Takeover Limits follow the user's Handoff Threshold, so `sideby next` and Auto Handoff agree on "full".
       // A start the user asks for may still go past them (a Last Resort, spec §3.13); Auto Handoff never does.
       const limits = takeoverLimits(handoffSettings(config).threshold)
-      const { picks: mode, recorded, ...rest } = o
+      const { picks: mode, recorded, among: _among, ...rest } = o
       const quotaGroup = rt.quotaGroup(f.id)
       const plan = (list: typeof candidates, picks?: readonly PickRecord[]) =>
         planHandoff(f.id, list, readContext().now, {
           ...rest,
+          ...(among ? { among } : {}),
           limits,
           lastResort: true,
           ...(quotaGroup ? { quotaGroup } : {}),

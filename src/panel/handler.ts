@@ -77,7 +77,7 @@ import {
   loadConfig,
   type PanelConfig,
 } from '../core/config.ts'
-import { openDesktopApp, withDesktopApps } from '../core/desktop-app.ts'
+import { depsFor, openDesktopApp, withDesktopApps } from '../core/desktop-app.ts'
 import {
   applyDisabledUndoPatch,
   buildDisabledUndoPatch,
@@ -120,6 +120,16 @@ import {
   type NetworkOverview,
   setNetwork,
 } from '../core/network.ts'
+import {
+  LAUNCH_AGENTS,
+  launchedRecently,
+  markLaunched,
+  orcaToFront,
+  readLaunchLink,
+  recordPanelAddress,
+  runLaunch,
+  runSwitch,
+} from '../core/orca-launch-link.ts'
 import { tildify } from '../core/paths.ts'
 import { readPickRecords } from '../core/pick-records.ts'
 import { PROGRESS_FAMILIES, type ProgressView } from '../core/progress.ts'
@@ -131,6 +141,8 @@ import { openRunBoard, withRuns } from '../core/run-link.ts'
 import { SECRET_VAR_NAME, secretVarFor, setSecret } from '../core/secret-file.ts'
 import { readHandoffChains, withHandoffs } from '../core/session-handoffs.ts'
 import { SKILL_INSTALL } from '../core/skill-check.ts'
+import { type RepoLayer, SKILL_SCOPE_FAMILIES, type SkillScope } from '../core/skill-scopes.ts'
+import type { SpeedOverview } from '../core/speed.ts'
 import { TERMINALS } from '../core/terminal.ts'
 import {
   checkThemeData,
@@ -195,6 +207,7 @@ import {
 } from '../runtime.ts'
 import type { Account, FamilyDef, FamilyLogo, QuotaResult, QuotaSetupPlan, UsageResult } from '../types.ts'
 import { createChangeFeed, stateQuotaDir } from './changes.ts'
+import { type LaunchPageLang, renderLaunchPage } from './launch-page.ts'
 import { type OrcaDeps, orcaTabs, switchOrcaTab, systemOrca } from './orca.ts'
 import { renderPage } from './page.ts'
 import { AI_TASK_KINDS, networkDiagnoseTaskFacts } from './page-logic.ts'
@@ -565,6 +578,17 @@ export interface PanelState {
    * Accounts, unless it is on or Doctor moved something.
    */
   memory?: PanelMemory
+  /**
+   * ADR-0106: Skill Scopes (spec §3.49), as config `skillScopes` writes them; ADR-0107: config `repoSkills` (spec
+   * §3.50) with how many skills each root's checkout keeps and lists on demand (only folder names are read). Absent
+   * without Claude or Codex Accounts, unless some are set.
+   */
+  skillScopes?: { scopes: SkillScope[]; repoSkills: RepoLayer[] }
+  /**
+   * Output speed (spec §3.52, ADR-0109): per Host the user has, whether its sessions show it, and each Grok Account's
+   * status line (scanned, never quoted). Absent without Claude Code, pi or Grok Build Accounts.
+   */
+  speed?: SpeedOverview
 }
 
 export interface PanelTrust {
@@ -1077,6 +1101,16 @@ function optBool(body: Record<string, unknown>, key: string): boolean {
   return v
 }
 
+/** `/api/speed/*`: the family, the optional `accounts` refs and that family's setup. */
+function speedRoute(body: Record<string, unknown>, rt: Runtime) {
+  const family = optString(body, 'family')
+  if (!family) throw new HttpError(400, '"family" is required')
+  const v = body.accounts
+  if (v !== undefined && v !== null && (!Array.isArray(v) || !v.every((x) => typeof x === 'string')))
+    throw new HttpError(400, '"accounts" must be a list of account names')
+  return { family, only: (v ?? undefined) as string[] | undefined, setup: rt.speedSetup(family) }
+}
+
 type Settled<T> = { value?: T; error?: string }
 
 function settle<T>(p: Promise<T>): Promise<Settled<T>> {
@@ -1434,6 +1468,10 @@ async function buildState(
   const progress = accounts.some((a) => PROGRESS_FAMILIES.includes(a.family)) ? rt.progressView() : undefined
   const trust = await panelTrust(rt, accounts).catch(() => undefined)
   const memory = await panelMemory(rt, accounts).catch(() => undefined)
+  const skillScopes = await panelSkillScopes(rt, accounts).catch(() => undefined)
+  const speed = accounts.some((a) => SPEED_FAMILIES.includes(a.family))
+    ? await rt.speedStatus(accounts).catch(() => undefined)
+    : undefined
   const permissions = aiTaskPermissions(rt.config)
   return {
     schemaVersion: 1,
@@ -1489,7 +1527,26 @@ async function buildState(
     ...(progress ? { progress } : {}),
     ...(trust ? { trust } : {}),
     ...(memory ? { memory } : {}),
+    ...(skillScopes ? { skillScopes } : {}),
+    ...(speed ? { speed } : {}),
   }
+}
+
+/** The Hosts whose Accounts make the Panel show its "Output speed" settings (spec §3.52). */
+const SPEED_FAMILIES = ['claude', 'pi', 'grok']
+
+/**
+ * ADR-0106, ADR-0107: the Panel's view of Skill Scopes and `repoSkills` (spec §3.49, §3.50), from the config and the
+ * names of each root's skill folders; undefined when nothing to show.
+ */
+async function panelSkillScopes(
+  rt: Runtime,
+  accounts: readonly Account[],
+): Promise<{ scopes: SkillScope[]; repoSkills: RepoLayer[] } | undefined> {
+  const { scopes, repoSkills } = await rt.skillScopes()
+  if (!scopes.length && !repoSkills.length && !accounts.some((a) => SKILL_SCOPE_FAMILIES.includes(a.family)))
+    return undefined
+  return { scopes, repoSkills }
 }
 
 /** The Panel's view of Shared Project Memory (spec §3.44), or undefined when there is nothing to show. */
@@ -1946,6 +2003,25 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
     ])
   const copyText = sessionsSource?.copyText ?? sessionCopyText
   const orcaOf = (rt: Runtime) => sessionsSource?.orca ?? systemOrca(rt.env)
+  // WHY: `orca agent launch` may create a terminal and start the agent before it answers; 5 s is too short.
+  const launchOrcaOf = (rt: Runtime) => sessionsSource?.orca ?? systemOrca(rt.env, { timeoutMs: 120_000 })
+  // One-time confirmations for Orca Launch Link pages (spec §3.55, ADR-0114): issued with each page, bound to its
+  // link, used up by one POST. They add to the Panel token; they never replace it.
+  const confirmations = new Map<string, { id: string; at: number }>()
+  const CONFIRM_MS = 60 * 60 * 1000
+  const issueConfirm = (id: string) => {
+    const now = Date.now()
+    for (const [k, v] of confirmations) if (now - v.at > CONFIRM_MS) confirmations.delete(k)
+    while (confirmations.size >= 64) confirmations.delete(confirmations.keys().next().value!)
+    const value = randomBytes(24).toString('base64url')
+    confirmations.set(value, { id, at: now })
+    return value
+  }
+  const takeConfirm = (value: string, id: string) => {
+    const found = confirmations.get(value)
+    confirmations.delete(value)
+    return !!found && found.id === id && Date.now() - found.at <= CONFIRM_MS
+  }
   const sendTo = sessionsSource?.send ?? sendMessage
   const messages = sessionsSource?.messages ?? listMessages
   // Session History loads node:sqlite only when the page first asks for it.
@@ -2121,6 +2197,56 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
       throw new HttpError(400, 'the fixed network diagnosis requires networkDiagnose facts')
   }
   const routes: Record<string, Route> = {
+    // Orca Launch Links (spec §3.55, ADR-0114): the confirmation page's button. Origin, Host, the Panel token and
+    // read-only are checked before this runs; the one-time confirmation is checked here.
+    '/api/orca/launch': {
+      queued: false,
+      async run(body) {
+        const id = optString(body, 'id')
+        const confirm = optString(body, 'confirm')
+        if (!id || !confirm) throw new HttpError(400, '"id" and "confirm" are required')
+        if (!takeConfirm(confirm, id))
+          throw new HttpError(
+            403,
+            'This confirmation is used or too old; reload the page and confirm again.',
+            'bad-confirm',
+          )
+        const rt = await getRuntime()
+        const found = await readLaunchLink(rt.paths.stateDir, id)
+        if (found.state !== 'ok')
+          throw new HttpError(
+            found.state === 'expired' ? 410 : 404,
+            found.state === 'expired'
+              ? 'This link has expired; nothing was started.'
+              : 'This link is unknown here.',
+            found.state,
+          )
+        const next = issueConfirm(id)
+        // ADR-0115: what runs comes from the stored link, never from the request. Showing a terminal is idempotent,
+        // so it has no guard window.
+        if (found.link.action === 'switch') {
+          try {
+            const result = await runSwitch(orcaOf(rt).run, () => orcaToFront(depsFor(rt)), found.link)
+            return { ...result, next }
+          } catch (err) {
+            if (!(err instanceof UserError)) throw err
+            return { switched: false, error: err.message, ...(err.code ? { code: err.code } : {}), next }
+          }
+        }
+        // WHY: the page starts the agent as soon as it opens, so a reload or a second click on the card button
+        // within the guard window would start a duplicate; the person asks for another with "force".
+        if (body.force !== true && launchedRecently(found.link))
+          return { launched: false, code: 'recent', at: found.link.lastLaunchedAt, next }
+        try {
+          const result = await runLaunch(launchOrcaOf(rt).run, found.link)
+          await markLaunched(rt.paths.stateDir, found.link).catch(() => {})
+          return { ...result, next }
+        } catch (err) {
+          if (!(err instanceof UserError)) throw err
+          return { launched: false, error: err.message, ...(err.code ? { code: err.code } : {}), next }
+        }
+      },
+    },
     // AI Tasks (spec §3.28, ADR-0027).
     // Frees a staged upload the person removed from the dialog, so it stops counting toward the staging limit.
     '/api/ask/attach/remove': {
@@ -2866,6 +2992,56 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         return { switched: true }
       },
     },
+    // Restarts one idle Claude Code session in its Orca tab (spec §3.54, ADR-0112). The page sends only the Session id;
+    // without `apply` it gets the plan, and with it the server plans again and restarts. The handle never leaves here.
+    '/api/sessions/restart': {
+      queued: false,
+      async run(body) {
+        const id = optString(body, 'sessionId')
+        if (!id) throw new HttpError(400, '"sessionId" is required')
+        const rt = await getRuntime()
+        const account = optString(body, 'account')
+        if (!account) throw new HttpError(400, '"account" is required')
+        const [{ restartSessions, restartChecks }, { askLauncher, launcherProblem }, { systemDeps }] =
+          await Promise.all([
+            import('../core/session-restart.ts'),
+            import('../core/terminal.ts'),
+            import('../core/live-sessions-procs.ts'),
+          ])
+        const launcher = askLauncher()
+        const problem = launcherProblem(launcher)
+        if (problem) throw new HttpError(409, problem.detail)
+        const procs = systemDeps(rt.env)
+        const [item] = await restartSessions(
+          {
+            orca: orcaOf(rt),
+            processes: () => procs.processes(),
+            sessions: () => liveSessions(rt),
+            accountRef: (w) =>
+              rt.resolve(w).then(
+                (x) => x.ref,
+                () => undefined,
+              ),
+            launcher,
+            caller: { pid: process.pid },
+            ...restartChecks(rt),
+            sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+          },
+          {
+            targets: [],
+            all: false,
+            apply: body.apply === true,
+            families: new Set(rt.families.keys()),
+            exact: { sessionId: id, account },
+          },
+        )
+        if (!item) throw new HttpError(404, 'This session is no longer running; refresh the list.')
+        // WHY: the line is shown only where the user must type it: the session ended but nothing started it again.
+        const manual = item.reason === 'shell-busy' || item.reason === 'resume-not-sent'
+        const { command, detail: _detail, ...shown } = item
+        return manual && command ? { ...shown, command } : shown
+      },
+    },
     // Opens the Run Board of a Session (spec §3.32 step 2b, ADR-0041). The page sends only the Session id: the board
     // file is found again here, from the Session Index, and checked again. It starts a program, so a read-only Panel
     // refuses it (writes defaults to true).
@@ -3273,6 +3449,44 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         )
         await nudgeMenubar(autostartCtx(rt)).catch(() => false)
         return { family, changed: Boolean(result.changed), result, status }
+      },
+    },
+    // ADR-0109: the speed status line of each Grok Account; without `confirm` the plan, with it the change. `accounts`
+    // limits it to those refs, so the toast's Undo reverses only the Accounts the step it undoes changed.
+    '/api/speed/setup': {
+      writes: (body) => body.confirm === true,
+      async run(body) {
+        const rt = await getRuntime()
+        const { family, only, setup } = speedRoute(body, rt)
+        if (body.confirm !== true)
+          return { family, applied: false, changed: false, plan: await setup.plan(only) }
+        const after = await setup.apply(only)
+        return {
+          family,
+          applied: after.status === 'enabled',
+          changed: after.changed,
+          accountsChanged: after.accountsChanged,
+          plan: after,
+          speed: await rt.speedStatus(),
+        }
+      },
+    },
+    '/api/speed/teardown': {
+      writes: (body) => body.confirm === true,
+      async run(body) {
+        const rt = await getRuntime()
+        const { family, only, setup } = speedRoute(body, rt)
+        if (body.confirm !== true)
+          return { family, applied: false, changed: false, plan: await setup.teardownPlan(only) }
+        const after = await setup.teardown(only)
+        return {
+          family,
+          applied: after.status === 'enabled',
+          changed: after.changed,
+          accountsChanged: after.accountsChanged,
+          plan: after,
+          speed: await rt.speedStatus(),
+        }
       },
     },
     // Marks one Pending Decision done (or every open one with `all`, or the `ids` the page showed: a Project's replied
@@ -4029,8 +4243,80 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         throw new HttpError(404, 'not found')
 
       if (method === 'GET' || method === 'HEAD') {
+        const launch = view === 'accounts' ? /^\/launch\/([^/]{1,64})$/.exec(sub) : null
+        if (launch) {
+          // An Orca Launch Link (spec §3.55, ADR-0114, ADR-0115): a GET only shows what the button would do.
+          const nonce = randomBytes(16).toString('base64')
+          const rt = await getRuntime()
+          const found = await readLaunchLink(rt.paths.stateDir, launch[1]!)
+          const configured = lang === 'auto' ? rt.config.panel?.language : lang
+          const pageLang: LaunchPageLang =
+            configured === 'zh' || configured === 'en'
+              ? configured
+              : /^zh\b/i.test(String(req.headers['accept-language'] ?? ''))
+                ? 'zh'
+                : 'en'
+          res.writeHead(found.state === 'ok' ? 200 : found.state === 'expired' ? 410 : 404, {
+            'content-type': 'text/html; charset=utf-8',
+            'cache-control': 'no-store',
+            'x-content-type-options': 'nosniff',
+            'referrer-policy': 'no-referrer',
+            'content-security-policy': [
+              "default-src 'none'",
+              `script-src 'nonce-${nonce}'`,
+              `style-src 'nonce-${nonce}'`,
+              "connect-src 'self'",
+              "img-src 'self' data:",
+              "base-uri 'none'",
+              "form-action 'none'",
+              "frame-ancestors 'self'",
+            ].join('; '),
+          })
+          if (method === 'HEAD') {
+            res.end()
+            return true
+          }
+          const link = found.state === 'ok' ? found.link : undefined
+          res.end(
+            renderLaunchPage({
+              basePath,
+              nonce,
+              theme,
+              lang: pageLang,
+              state: found.state,
+              ...(link
+                ? {
+                    id: link.id,
+                    token,
+                    confirm: issueConfirm(link.id),
+                    expiresAt: link.expiresAt,
+                    ...(link.title ? { title: link.title } : {}),
+                    ...(link.action === 'switch'
+                      ? {
+                          action: 'switch' as const,
+                          terminal: link.terminalTitle ?? link.terminal,
+                          ...(link.worktree ? { repo: tildify(link.worktree, rt.paths.home) } : {}),
+                        }
+                      : {
+                          repo: tildify(link.repo, rt.paths.home),
+                          agent: `${link.agent} (Orca: ${LAUNCH_AGENTS[link.agent]})`,
+                          prompt: link.prompt,
+                        }),
+                  }
+                : {}),
+            }),
+          )
+          return true
+        }
         if (sub === '/' || sub === '/index.html') {
           const nonce = randomBytes(16).toString('base64')
+          // ADR-0114: where this Panel is opened, so `sideby orca launch-link` links to it.
+          const address = `http://${host}${basePath}`
+          if (view === 'accounts' && !readOnly && method === 'GET') {
+            void getRuntime()
+              .then((rt) => recordPanelAddress(rt.paths.stateDir, address))
+              .catch(() => {})
+          }
           // The theme and language in config (spec §3.29), so the first paint has them; a config that cannot be
           // read leaves the defaults, and /api/state reports the problem.
           const panel =

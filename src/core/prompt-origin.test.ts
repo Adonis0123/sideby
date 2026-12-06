@@ -8,6 +8,7 @@ import {
   LAUNCH_PROMPTS_ENV,
   launchPrompt,
   launchPromptMarks,
+  orcaInjected,
   PROGRESS_MARK,
   progressWakeUp,
   sidebyMessage,
@@ -26,6 +27,44 @@ describe('prompt origin', () => {
     assert.equal(sidebyMessage(pasteLine('0a47374f', '/s/m.md', 1, 'en')), true)
     assert.equal(sidebyMessage(pasteLine('0a47374f', '/s/m.md', 0, 'zh')), true)
     assert.equal(sidebyMessage('send a sideby message to claude:work'), false)
+  })
+
+  it("tells text Orca's orchestration typed into the terminal from a person's message about Orca", () => {
+    const own = 'term_0a1b2c3d-1111-4222-8333-444455556666'
+    const other = 'term_9f8e7d6c-aaaa-4bbb-8ccc-dddd0000eeee'
+    // WHY: ADR-0075 Amendment: the dispatch preamble as Orca CLI 1.4.287 typed it on 2026-12-02, cut short, ids made up.
+    const preamble = [
+      'Please carry out this task from my Orca coordinator by following the brief I pasted below.',
+      '<pasted_content id="ab12">',
+      'You are working inside Orca, a multi-agent IDE. You are a dispatched worker.',
+      'Your coordinator receives mail you send with no recipient.',
+      'Your task ID is: task_0123456789ab',
+      '=== CLI COMMANDS ===',
+      '```sh',
+      '  # When Orca says you have messages, read them:',
+      `  orca orchestration check --terminal ${own}`,
+      `  orca orchestration send --from ${own} --type worker_done --subject "<short status>" --task-id task_0123456789ab --dispatch-id ctx_abc123 --outcome succeeded`,
+      '```',
+      '=== TASK ===',
+      'Fix the login page.',
+      '</pasted_content id="ab12">',
+    ].join('\n')
+    const notice = `\nYou have 1 orchestration message. Run \`orca orchestration check --run run_ab12 --terminal ${own}\`.`
+    // A stale handle, or another terminal's, leaves Orca's text Orca's.
+    for (const t of [preamble, notice])
+      for (const handle of [undefined, own, other, 'not-a-handle'])
+        assert.equal(orcaInjected(t, handle), true)
+    const dispatchOnly = 'orca orchestration send --dispatch-id ctx_abc123'
+    assert.equal(orcaInjected(dispatchOnly), true)
+    assert.equal(orcaInjected(dispatchOnly, own), true)
+    // The session's own handle adds text that names it without the full command.
+    const ownOnly = `You have 1 orchestration message for ${own}.`
+    assert.deepEqual(
+      [orcaInjected(ownOnly, own), orcaInjected(ownOnly, other), orcaInjected(ownOnly)],
+      [true, false, false],
+    )
+    for (const t of ['let orca run the review in another pane', 'what does orca orchestration check do?'])
+      assert.equal(orcaInjected(t) || orcaInjected(t, own), false, t)
   })
 
   it('marks every argument that may be a prompt, and finds a prompt among them however its spaces were tidied', () => {

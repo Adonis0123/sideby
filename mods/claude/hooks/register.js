@@ -1,7 +1,9 @@
 // sideby's Claude Code mod (spec §3.32 step 3, ADR-0039). `sideby run` loads it with `--plugin-dir` on Claude Code
 // 2.1.287 or later. It only shows things and reads `sideby sessions --json`: a band above the prompt with this
-// session's Session Label, a toast when a sideby Message arrives, and a `/sessions` pane of every running session
-// with buttons that copy one for another AI. It changes no prompt, tool call or file.
+// session's Session Label and the turn's output speed, a toast when a sideby Message arrives, and a `/sessions` pane
+// of every running session with buttons that copy one for another AI. It changes no prompt, response, tool call or
+// file: the speed comes from watching the model's responses pass through unchanged, keeping only token counts and
+// times.
 
 const PANE = 'sideby-sessions'
 /** The first line `sideby send` gives every Message it delivers (spec §3.32 step 2). */
@@ -13,6 +15,9 @@ const LABEL_SETTLED_MS = 5 * 60_000
 /** How many looks in a row must bring the same label before it counts as settled. */
 const LABEL_SAME_LOOKS = 2
 const PANE_EVERY_MS = 5_000
+/** WHY: a reply this short streams in one burst, so its time says nothing about the model's speed. */
+const SPEED_MIN_TOKENS = 50
+const SPEED_MIN_MS = 500
 
 const TEXT = {
   en: {
@@ -32,6 +37,7 @@ const TEXT = {
     status: { 'needs-you': 'needs you', busy: 'working', idle: 'idle', unknown: 'running' },
     ago: (m) => (m < 1 ? 'just now' : m < 60 ? `${m} min ago` : `${Math.floor(m / 60)} h ago`),
     hint: 'Click "Copy for AI" and paste it into another session, so that session can read this one.',
+    speed: (n) => `${n} tokens/s`,
   },
   zh: {
     command: '查看各账号正在运行的会话（sideby）',
@@ -50,6 +56,7 @@ const TEXT = {
     status: { 'needs-you': '需要你处理', busy: '运行中', idle: '空闲', unknown: '在运行' },
     ago: (m) => (m < 1 ? '刚刚' : m < 60 ? `${m} 分钟前` : `${Math.floor(m / 60)} 小时前`),
     hint: '点「复制给 AI」，贴到另一个会话，对方就能读到这个会话。',
+    speed: (n) => `${n} token/秒`,
   },
 }
 const DOT = { 'needs-you': '!', busy: '●', idle: '○', unknown: '·' }
@@ -67,6 +74,10 @@ let lastLabelLook = 0
 let list = { loaded: false, sessions: [] }
 let reading = false
 let tick
+/** Output tokens per second of the main loop's latest timed turn, rounded; what the band shows. */
+let speed
+/** The turn being timed: its output tokens and the milliseconds its responses took to stream, summed over its steps. */
+let timing = { turnId: undefined, tokens: 0, ms: 0 }
 
 /** Runs `sideby <args> --json` and returns its answer; throws with sideby's own message when it fails. */
 async function sideby($, args) {
@@ -108,6 +119,35 @@ async function lookLabel($, force = false) {
   } catch {
     // The short label stays; the next turn tries again.
   }
+}
+
+/** How long, within `from`..`to`, tools the API ran itself were running; overlapping calls count once. */
+function serverMs(uses, from, to) {
+  const spans = uses
+    .map((t) => [Math.max(t.startedAt, from), Math.min(t.endedAt ?? to, to)])
+    .filter(([a, b]) => b > a)
+    .sort((x, y) => x[0] - y[0])
+  let sum = 0
+  let end = from
+  for (const [a, b] of spans) {
+    if (b <= end) continue
+    sum += b - Math.max(a, end)
+    end = b
+  }
+  return sum
+}
+
+/** Adds one main-loop response to its turn's sums and redraws the band when the shown speed changes. */
+function timed($, turnId, tokens, ms) {
+  if (!(Number.isFinite(tokens) && tokens >= 0 && Number.isFinite(ms) && ms > 0)) return
+  if (timing.turnId !== turnId) timing = { turnId, tokens: 0, ms: 0 }
+  timing.tokens += tokens
+  timing.ms += ms
+  if (timing.tokens < SPEED_MIN_TOKENS || timing.ms < SPEED_MIN_MS) return
+  const next = Math.round((timing.tokens * 1000) / timing.ms)
+  if (next === speed) return
+  speed = next
+  $.ui.invalidate('ui.render')
 }
 
 async function paneIsOpen($) {
@@ -199,6 +239,44 @@ export function register(on) {
     return next(e)
   }).catch((_$, e, next) => next(e))
 
+  // The time runs from the response's first piece to its end, less the time tools the API ran itself (the advisor)
+  // took, so neither waiting for the first token nor a server tool counts. The output tokens include thinking the
+  // screen may hide. Subagents' steps are left out: the band is this session's. The clock is read without holding a
+  // piece back, and nothing after the stream can fail it: the response always passes on as it came.
+  try {
+    on('turn.step', async function* ($, e, next) {
+      const stream = next(e)
+      const main = e.agentId === undefined
+      let first
+      let stop
+      let result
+      // WHY: the result is the stream's return value, which `for await` drops.
+      for (;;) {
+        const piece = await stream.next()
+        if (piece.done) {
+          result = piece.value
+          break
+        }
+        const c = piece.value
+        if (main && c.kind === 'stop') {
+          if (first && c.usage) stop = { at: $.clock.now(), tokens: c.usage.output_tokens }
+        } else if (main && !first) first = $.clock.now()
+        yield c
+      }
+      if (stop) {
+        try {
+          const [from, to] = await Promise.all([first, stop.at])
+          timed($, e.turnId, stop.tokens, to - from - serverMs(result?.serverToolUses ?? [], from, to))
+        } catch {
+          // The band keeps the last speed.
+        }
+      }
+      return result
+    })
+  } catch {
+    // WHY: an engine that does not know `turn.step` must still get the label and `/sessions`.
+  }
+
   on('command.run', { command: 'sessions' }, async ($) => {
     await openPane($)
     return { text: text.opened }
@@ -207,7 +285,8 @@ export function register(on) {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (!label || e.props.hasSurvey) return next(e)
     const { Box, Text } = $.ui.resolve(e)
-    return h(Box, null, h(Text, { dimColor: true }, label))
+    const line = speed === undefined ? label : `${label} · ${text.speed(speed)}`
+    return h(Box, null, h(Text, { dimColor: true }, line))
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {

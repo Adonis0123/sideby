@@ -23,8 +23,8 @@
 // how a session behaves without the feature (unlike `network-hook`, which blocks when it cannot tell). Once the
 // decision is to refuse, it refuses: keeping the Pending Decision and writing the reason are best effort, and their
 // failure neither allows the call nor adds any output of its own.
-import { constants as fsConstants, type Stats } from 'node:fs'
-import { open, realpath } from 'node:fs/promises'
+import type { Stats } from 'node:fs'
+import { realpath } from 'node:fs/promises'
 import { isAbsolute, join, resolve, sep } from 'node:path'
 import {
   AWAY_IDLE_MINUTES,
@@ -34,9 +34,16 @@ import {
   HOOK_PRESENCE_TIMEOUT_MS,
   probeDesktopPresence,
 } from '../core/desktop-presence.ts'
-import { lstatOrNull } from '../core/fs-safe.ts'
+import { lstatOrNull, openRegularFile } from '../core/fs-safe.ts'
+import { prefersChinese, readStreamText } from '../core/leaf-util.ts'
 import { resolvePaths } from '../core/paths.ts'
-import { hostMade, launchPrompt, sidebyMessage } from '../core/prompt-origin.ts'
+import {
+  hostMade,
+  launchPrompt,
+  ORCA_HANDLE_ENV,
+  orcaInjected,
+  sidebyMessage,
+} from '../core/prompt-origin.ts'
 import {
   ATTENDED_MS,
   markAttended,
@@ -54,9 +61,9 @@ import {
 } from '../core/unattended-pending.ts'
 import {
   clearRetryStreak,
+  confirmRetryWake,
   countFailure,
   passingFailure,
-  RETRY_LIMIT,
   readRetryStreak,
   retryDelay,
   retryGaveUpText,
@@ -90,6 +97,7 @@ export const ASK_TOOLS: Readonly<Record<string, string>> = {
   claude: 'AskUserQuestion',
   codex: 'request_user_input',
   agy: 'ask_question',
+  grok: 'ask_user_question',
 }
 
 const AGY_TRANSCRIPT_TAIL = 2 * 1024 * 1024
@@ -112,23 +120,11 @@ export interface UnattendedHookDeps {
   afterKeep?: () => Promise<unknown>
   /** Desktop Presence probe override for tests (`ADR-0094`). */
   probeDesktop?: DesktopPresenceProbe
+  lockWait?: { timeoutMs: number; pollMs: number }
 }
 
-function prefersChinese(env: Env): boolean {
-  return /^zh/i.test(env.LC_ALL || env.LC_MESSAGES || env.LANG || '')
-}
-
-async function readInput(input: AsyncIterable<string | Uint8Array> | string): Promise<string> {
-  if (typeof input === 'string') return input
-  const chunks: Buffer[] = []
-  let size = 0
-  for await (const chunk of input) {
-    const b = typeof chunk === 'string' ? Buffer.from(chunk) : Buffer.from(chunk)
-    size += b.length
-    if (size > STDIN_MAX) return ''
-    chunks.push(b)
-  }
-  return Buffer.concat(chunks).toString('utf8')
+function readInput(input: AsyncIterable<string | Uint8Array> | string): Promise<string> {
+  return readStreamText(input, { maxBytes: STDIN_MAX, onOverflow: 'empty' })
 }
 
 interface Payload {
@@ -314,12 +310,11 @@ async function parseAgyPayload(raw: string, env: Env, home: string): Promise<Pay
 
 /** WHY: ADR-0089 / ADR-0090 `agy` Stop omits `lastAssistantMessage`; read only the tail of a verified `.jsonl` inside `~/.gemini/antigravity-cli[-<name>]/` with fd identity checks. */
 async function readAgyTranscriptTail(realFile: string, lst: Stats): Promise<string | undefined> {
-  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0)
-  let fh: Awaited<ReturnType<typeof open>> | undefined
+  const opened = await openRegularFile(realFile)
+  if (!opened.ok) return undefined
+  const { handle: fh, stat: st } = opened
   try {
-    fh = await open(realFile, flags)
-    const st = await fh.stat()
-    if (!st.isFile() || st.dev !== lst.dev || st.ino !== lst.ino) return undefined
+    if (st.dev !== lst.dev || st.ino !== lst.ino) return undefined
     const len = Math.min(st.size, AGY_TRANSCRIPT_TAIL)
     if (len <= 0) return undefined
     const buf = Buffer.alloc(len)
@@ -348,24 +343,28 @@ async function readAgyTranscriptTail(realFile: string, lst: Stats): Promise<stri
   } catch {
     return undefined
   } finally {
-    await fh?.close().catch(() => {})
+    await fh.close().catch(() => {})
   }
 }
 
-function parsePayload(raw: string): Payload | undefined {
+function parsePayload(raw: string, family: string): Payload | undefined {
   try {
     const v = parseObject(raw)
-    if (!v || typeof v.tool_name !== 'string') return undefined
-    const input =
-      v.tool_input && typeof v.tool_input === 'object' ? (v.tool_input as Record<string, unknown>) : {}
-    const sessionId = text(v.session_id, 256)
-    const cwd = text(v.cwd)
+    // ADR-0104: Grok Build sends camelCase keys with its own tool names, plus snake_case aliases that may carry
+    // Claude-style names, so its camelCase one is read first; Claude Code and Codex send snake_case only.
+    const named = v?.toolName ?? v?.tool_name
+    const tool = named === 'AskUserQuestion' && family === 'grok' ? 'ask_user_question' : named
+    if (!v || typeof tool !== 'string') return undefined
+    const rawInput = v.toolInput ?? v.tool_input
+    const input = rawInput && typeof rawInput === 'object' ? (rawInput as Record<string, unknown>) : {}
+    const sessionId = text(v.sessionId ?? v.session_id, 256)
+    const cwd = text(v.cwd ?? v.workspaceRoot)
     // Kept only when plain: anything else from the Host is left out.
     const plain = (x: unknown) => (typeof x === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(x) ? x : undefined)
     const agentId = plain(v.agent_id)
     const agentType = plain(v.agent_type)
     return {
-      tool: v.tool_name,
+      tool,
       input,
       ...(sessionId ? { sessionId } : {}),
       ...(cwd ? { cwd } : {}),
@@ -743,7 +742,13 @@ async function decide(
   if (stop && family === 'claude') {
     early = await readInput(input)
     const sessionId = text(parseObject(early)?.session_id, 256)
-    if (sessionId) await clearRetryStreak(paths.stateDir, sessionId).catch(() => {})
+    if (sessionId)
+      await clearRetryStreak(
+        paths.stateDir,
+        sessionId,
+        now,
+        deps.lockWait ? { lockWait: deps.lockWait } : undefined,
+      ).catch(() => {})
   }
   const { schedule, answerWait, askWhileHere, whenAway } = await readUnattendedPolicyConfig(paths.configFile)
   const override = await readUnattendedOverride(paths.stateDir)
@@ -815,11 +820,16 @@ async function decide(
     const v = parseObject(raw)
     if (!v) return undefined
     const isAgy = family === 'agy'
-    const sessionId = isAgy ? text(v.conversationId, 256) : text(v.session_id, 256)
+    const isGrok = family === 'grok'
+    const sessionId = isAgy
+      ? text(v.conversationId, 256)
+      : text(isGrok ? (v.sessionId ?? v.session_id) : v.session_id, 256)
     const here = await attended(sessionId, stop)
     if (here) return here.answer
     const cwd =
-      text(v.cwd) ?? (isAgy && Array.isArray(v.workspacePaths) ? text(v.workspacePaths[0]) : undefined)
+      text(v.cwd) ??
+      (isAgy && Array.isArray(v.workspacePaths) ? text(v.workspacePaths[0]) : undefined) ??
+      (isGrok ? text(v.workspaceRoot) : undefined)
     const where = {
       family,
       ...(account ? { account } : {}),
@@ -867,6 +877,21 @@ async function decide(
           }),
       }
     }
+    if (isGrok) {
+      // ADR-0104: once per stop, like Claude; Grok names the flag `stopHookActive`. Without it the turn ends.
+      if ((v.stopHookActive ?? v.stop_hook_active) !== false) return undefined
+      const said = v.lastAssistantMessage ?? v.last_assistant_message
+      const question = endingQuestion(typeof said === 'string' ? said : '')
+      if (!question) return undefined
+      return {
+        json: (reason) => ({ decision: 'block', reason }),
+        reason: (kept) => stopReason(state, now, zh, kept, undefined, away),
+        keep: () =>
+          addPendingDecision(paths.stateDir, { kind: 'question', ...where, text: question }, now, {
+            dedupe: true,
+          }),
+      }
+    }
     // Once per stop: a turn the hook already kept going ends as the model leaves it.
     if (v.stop_hook_active !== false) return undefined
     // The turn ends on its question; `StopWait` wakes it if nobody replies in time (ADR-0100).
@@ -883,7 +908,7 @@ async function decide(
         }),
     }
   }
-  const payload = family === 'agy' ? await parseAgyPayload(raw, env, paths.home) : parsePayload(raw)
+  const payload = family === 'agy' ? await parseAgyPayload(raw, env, paths.home) : parsePayload(raw, family)
   if (!payload) return undefined
   const payloadAccount = payload.account ?? account
   if (permission) {
@@ -924,6 +949,17 @@ async function decide(
     const question = questionText(payload.input)
     return {
       ...(family === 'agy' ? { json: (reason: string) => ({ decision: 'deny', reason }) } : {}),
+      ...(family === 'grok'
+        ? {
+            json: (reason: string) => ({
+              hookSpecificOutput: {
+                hookEventName: 'PreToolUse',
+                permissionDecision: 'deny',
+                permissionDecisionReason: reason,
+              },
+            }),
+          }
+        : {}),
       reason: (kept) => questionReason(state, now, zh, kept, undefined, away),
       keep: () =>
         addPendingDecision(
@@ -1284,7 +1320,7 @@ const PROMPT_ID = /^[A-Za-z0-9_.:-]{1,128}$/
 /**
  * Claude's background `UserPromptSubmit` entry (spec §3.37 "有人在的会话", ADR-0075): makes the session an Attended
  * Session when a person typed the prompt. Not counted: a prompt Claude Code made itself, a Message `sideby send`
- * delivered, a prompt sideby put on the command line (or a session whose launch did not say which those are), a
+ * delivered, text Orca's orchestration typed into the terminal (ADR-0075 Amendment), a prompt sideby put on the command line (or a session whose launch did not say which those are), a
  * subagent's, and any prompt whose line in the session's own transcript does not say `human` within the wait. The
  * transcript line decides, not the input: its text is checked as the prompt is, and its time is when the stretch is
  * counted from, so an input made by hand that names another file, the launch's prompt or an old prompt marks nothing
@@ -1302,7 +1338,8 @@ async function notePrompt(
   const prompt = typeof v.prompt === 'string' ? v.prompt : undefined
   const transcript = typeof v.transcript_path === 'string' ? v.transcript_path : undefined
   if (!sessionId || !promptId || prompt === undefined || !transcript) return
-  const notTyped = (s: string) => hostMade(s) || sidebyMessage(s) || launchPrompt(s, env)
+  const notTyped = (s: string) =>
+    hostMade(s) || sidebyMessage(s) || launchPrompt(s, env) || orcaInjected(s, env[ORCA_HANDLE_ENV])
   if (notTyped(prompt) || !(await ownTranscript(transcript, sessionId, env))) return
   const clock = deps.now ?? (() => new Date())
   const line = await promptOrigin(transcript, promptId, {
@@ -1338,25 +1375,26 @@ async function retryAfterFailure(
   deps: UnattendedHookDeps,
 ): Promise<string | undefined> {
   const clock = deps.now ?? (() => new Date())
-  const now = clock()
+  const entered = clock()
   const v = parseObject(await readInput(input))
   if (!v) return undefined
   const sessionId = text(v.session_id, 256)
   if (!sessionId) return undefined
   const paths = resolvePaths(env)
+  const lockOpts = deps.lockWait ? { lockWait: deps.lockWait } : undefined
   const error = typeof v.error === 'string' ? v.error : undefined
   const said = [text(v.last_assistant_message, 1000), text(v.error_details, 1000)].filter(Boolean).join(' ')
   // A later failure that is not retried (a used-up Quota, a lasting error) or comes while the mode is off still
   // takes over the session: the wait an earlier failure left must not wake it.
-  if (!error || !passingFailure(error, said) || !(await isOn(env, now, sessionId, deps)).on) {
-    await clearRetryStreak(paths.stateDir, sessionId).catch(() => {})
+  if (!error || !passingFailure(error, said) || !(await isOn(env, entered, sessionId, deps)).on) {
+    await clearRetryStreak(paths.stateDir, sessionId, entered, lockOpts).catch(() => {})
     return undefined
   }
-  const streak = await countFailure(paths.stateDir, sessionId, now)
-  if (streak.count > RETRY_LIMIT) {
+  const counted = await countFailure(paths.stateDir, sessionId, entered, lockOpts)
+  if (counted.status === 'superseded') return undefined
+  if (counted.status === 'gave-up') {
     const account = text(env.SIDEBY_ACCOUNT, 256)
     const cwd = text(v.cwd)
-    await clearRetryStreak(paths.stateDir, sessionId).catch(() => {})
     await addPendingDecision(
       paths.stateDir,
       {
@@ -1367,15 +1405,17 @@ async function retryAfterFailure(
         ...(cwd ? { cwd } : {}),
         text: retryGaveUpText(error, text(v.last_assistant_message, 1000) ?? ''),
       },
-      now,
+      entered,
       { dedupe: true },
     ).catch(() => {})
     return undefined
   }
+  const { streak } = counted
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
   await sleep(retryDelay(streak.count))
   if ((deps.parentGone ?? (() => process.ppid === 1))()) return undefined
   if ((await readRetryStreak(paths.stateDir, sessionId))?.token !== streak.token) return undefined
   if (!(await isOn(env, clock(), sessionId, deps)).on) return undefined
+  if (!(await confirmRetryWake(paths.stateDir, sessionId, streak.token, clock(), lockOpts))) return undefined
   return retryMessage(error, text(v.last_assistant_message, 1000) ?? '', streak.count, prefersChinese(env))
 }

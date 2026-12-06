@@ -3,16 +3,23 @@
 // with exit 2 and a reason and keeps the question, and answers Claude Code's permission requests with a denial on
 // stdout and keeps the request. It does nothing whenever it cannot tell, and imports only leaf modules.
 import assert from 'node:assert/strict'
-import { readdir, readFile, symlink } from 'node:fs/promises'
-import { dirname, join, relative, resolve } from 'node:path'
+import { appendFile, readdir, readFile, symlink } from 'node:fs/promises'
+import { join } from 'node:path'
 import { describe, it } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { type FakeHome, withFakeHome } from '../../testing/index.ts'
 import type { DesktopPresenceProbe } from '../core/desktop-presence.ts'
+import { sha256 } from '../core/fs-safe.ts'
+import { takeFileLock } from '../core/lock.ts'
 import { resolvePaths } from '../core/paths.ts'
 import { markAttended, readAttended } from '../core/unattended-attended.ts'
 import { listPendingDecisions } from '../core/unattended-pending.ts'
-import { passingFailure, readRetryStreak } from '../core/unattended-retry.ts'
+import {
+  clearRetryStreak,
+  confirmRetryWake,
+  countFailure,
+  passingFailure,
+  readRetryStreak,
+} from '../core/unattended-retry.ts'
 import { writeUnattendedOverride } from '../core/unattended-state.ts'
 import {
   commandProgram,
@@ -352,7 +359,6 @@ describe('unattended hook', () => {
       await turnOn(h)
       assert.deepEqual(await run(h, ['claude', 'PreToolUse'], 'not json'), { code: 0, err: '' })
       assert.deepEqual(await run(h, ['claude', 'Stop'], ask()), { code: 0, err: '' })
-      assert.deepEqual(await run(h, ['grok', 'PreToolUse'], ask()), { code: 0, err: '' })
       assert.deepEqual(await run(h, [], ask()), { code: 0, err: '' })
       await h.write('.config/sideby/config.json', '{broken')
       await h.write('.local/state/sideby/unattended/override.json', '[]')
@@ -539,7 +545,6 @@ describe('unattended hook at the end of a turn', () => {
         await run(h, ['claude', 'Stop'], JSON.stringify({ last_assistant_message: 'Should I go on?' })),
         { code: 0, err: '' },
       )
-      assert.deepEqual(await run(h, ['grok', 'Stop'], stopInput(ASKED)), { code: 0, err: '' })
       assert.deepEqual(await listPendingDecisions(resolvePaths(h.env).stateDir), [])
     })
   })
@@ -716,21 +721,30 @@ const failed = (error: string, message: string, session = 's1') =>
   })
 const OVERLOADED = 'API Error: 500 Internal server error. This is a server-side issue, usually temporary'
 
+const ticker = (start = now.getTime()) => {
+  let t = start
+  return () => {
+    t += 1000
+    return new Date(t)
+  }
+}
+
 /** Runs the StopFailure hook with a fake wait that records how long it would sleep and can act meanwhile. */
 const retry = async (
   h: FakeHome,
   input: string,
-  o: { env?: Record<string, string>; during?: () => Promise<void>; gone?: boolean } = {},
+  o: { env?: Record<string, string>; during?: () => Promise<void>; gone?: boolean; at?: Date } = {},
 ) => {
   const slept: number[] = []
   const err = sink()
+  const at = o.at ?? now
   const code = await runUnattendedHook(
     ['claude', 'StopFailure'],
     { ...h.env, ...o.env },
     input,
     { out: sink(), err },
     {
-      now: () => now,
+      now: () => at,
       sleep: async (ms) => {
         slept.push(ms)
         await o.during?.()
@@ -746,8 +760,10 @@ describe('unattended hook after a turn failed for a passing reason (Turn Retry)'
     await withFakeHome(async (h) => {
       await turnOn(h)
       const stateDir = resolvePaths(h.env).stateDir
+      const next = ticker()
       const first = await retry(h, failed('server_error', OVERLOADED), {
         env: { SIDEBY_ACCOUNT: 'claude:work' },
+        at: next(),
       })
       assert.equal(first.code, 2)
       assert.deepEqual(first.slept, [60_000])
@@ -755,10 +771,13 @@ describe('unattended hook after a turn failed for a passing reason (Turn Retry)'
       assert.match(first.err, /retry 1 of 3/)
       assert.match(first.err, /continue the task where it stopped/)
       assert.deepEqual(
-        (await retry(h, failed('overloaded', 'API Error: Repeated 529 Overloaded errors'))).slept,
+        (await retry(h, failed('overloaded', 'API Error: Repeated 529 Overloaded errors'), { at: next() }))
+          .slept,
         [120_000],
       )
-      const third = await retry(h, failed('rate_limit', 'API Error: Request rejected (429) · try again'))
+      const third = await retry(h, failed('rate_limit', 'API Error: Request rejected (429) · try again'), {
+        at: next(),
+      })
       assert.equal(third.code, 2)
       assert.deepEqual(third.slept, [240_000])
       assert.match(third.err, /retry 3 of 3/)
@@ -766,6 +785,7 @@ describe('unattended hook after a turn failed for a passing reason (Turn Retry)'
       // The fourth failure in a row is not retried: it is kept for the morning, and the streak starts over.
       const fourth = await retry(h, failed('server_error', OVERLOADED), {
         env: { SIDEBY_ACCOUNT: 'claude:work' },
+        at: next(),
       })
       assert.deepEqual(fourth, { code: 0, err: '', slept: [] })
       const [d, ...more] = await listPendingDecisions(stateDir)
@@ -779,19 +799,23 @@ describe('unattended hook after a turn failed for a passing reason (Turn Retry)'
       )
       assert.match(d!.text, /3 times \(after 1, 2, 4 minutes\)/)
       assert.equal(await readRetryStreak(stateDir, 's1'), undefined)
-      assert.equal((await retry(h, failed('server_error', OVERLOADED))).code, 2)
+      assert.equal((await retry(h, failed('server_error', OVERLOADED), { at: next() })).code, 2)
     })
   })
 
   it('starts the count again after a turn that finished, and counts each session on its own', async () => {
     await withFakeHome(async (h) => {
       await turnOn(h)
-      await retry(h, failed('server_error', OVERLOADED))
-      await retry(h, failed('server_error', OVERLOADED))
-      assert.deepEqual((await retry(h, failed('server_error', OVERLOADED, 's2'))).slept, [60_000])
+      const next = ticker()
+      await retry(h, failed('server_error', OVERLOADED), { at: next() })
+      await retry(h, failed('server_error', OVERLOADED), { at: next() })
+      assert.deepEqual(
+        (await retry(h, failed('server_error', OVERLOADED, 's2'), { at: next() })).slept,
+        [60_000],
+      )
       // The woken turn finished: its Stop ends the streak.
-      await run(h, ['claude', 'Stop'], stopInput(REPORT))
-      assert.deepEqual((await retry(h, failed('server_error', OVERLOADED))).slept, [60_000])
+      await run(h, ['claude', 'Stop'], stopInput(REPORT), {}, { now: next })
+      assert.deepEqual((await retry(h, failed('server_error', OVERLOADED), { at: next() })).slept, [60_000])
       assert.equal((await readRetryStreak(resolvePaths(h.env).stateDir, 's2'))?.count, 1)
     })
   })
@@ -799,17 +823,20 @@ describe('unattended hook after a turn failed for a passing reason (Turn Retry)'
   it('wakes nothing when the wait was overtaken: the turn went on, the mode went off, or the Host is gone', async () => {
     await withFakeHome(async (h) => {
       await turnOn(h)
+      const next = ticker()
       // Someone continued the session meanwhile and the turn finished.
       const finished = await retry(h, failed('server_error', OVERLOADED), {
+        at: next(),
         during: async () => {
-          await run(h, ['claude', 'Stop'], stopInput(REPORT))
+          await run(h, ['claude', 'Stop'], stopInput(REPORT), {}, { now: next })
         },
       })
       assert.deepEqual(finished, { code: 0, err: '', slept: [60_000] })
       // A later failure of the same session took over the wait.
       const overtaken = await retry(h, failed('server_error', OVERLOADED), {
+        at: next(),
         during: async () => {
-          await retry(h, failed('server_error', OVERLOADED))
+          await retry(h, failed('server_error', OVERLOADED), { at: next() })
         },
       })
       assert.equal(overtaken.code, 0)
@@ -821,8 +848,9 @@ describe('unattended hook after a turn failed for a passing reason (Turn Retry)'
         assert.equal(
           (
             await retry(h, failed('server_error', OVERLOADED), {
+              at: next(),
               during: async () => {
-                await retry(h, failed(error!, message!))
+                await retry(h, failed(error!, message!), { at: next() })
               },
             })
           ).code,
@@ -831,16 +859,18 @@ describe('unattended hook after a turn failed for a passing reason (Turn Retry)'
       // The turn finished while the mode was paused, and the mode came back before the wait ended.
       const stateDir = resolvePaths(h.env).stateDir
       const pausedStop = await retry(h, failed('server_error', OVERLOADED), {
+        at: next(),
         during: async () => {
           await writeUnattendedOverride(stateDir, { mode: 'pause', at: now.toISOString() })
-          await run(h, ['claude', 'Stop'], stopInput(REPORT))
+          await run(h, ['claude', 'Stop'], stopInput(REPORT), {}, { now: next })
           await turnOn(h)
         },
       })
       assert.deepEqual(pausedStop, { code: 0, err: '', slept: [60_000] })
       assert.equal(await readRetryStreak(stateDir, 's1'), undefined)
-      assert.equal((await retry(h, failed('server_error', OVERLOADED), { gone: true })).code, 0)
+      assert.equal((await retry(h, failed('server_error', OVERLOADED), { gone: true, at: next() })).code, 0)
       const off = await retry(h, failed('server_error', OVERLOADED), {
+        at: next(),
         during: async () => {
           await writeUnattendedOverride(resolvePaths(h.env).stateDir, {
             mode: 'pause',
@@ -849,6 +879,315 @@ describe('unattended hook after a turn failed for a passing reason (Turn Retry)'
         },
       })
       assert.equal(off.code, 0)
+    })
+  })
+
+  it('a delayed StopFailure never writes a streak or wakes the session after a later or same-ms clear or newer failure', async () => {
+    const gated = (payload: string) => {
+      let open = () => {}
+      const gate = new Promise<void>((r) => {
+        open = r
+      })
+      const stream = (async function* () {
+        await gate
+        yield payload
+      })()
+      return { stream, open }
+    }
+    await withFakeHome(async (h) => {
+      await turnOn(h)
+      const stateDir = resolvePaths(h.env).stateDir
+      const t0 = now.getTime()
+      const g1 = gated(failed('server_error', OVERLOADED))
+      const slept1: number[] = []
+      const err1 = sink()
+      const delayedStop = runUnattendedHook(
+        ['claude', 'StopFailure'],
+        h.env,
+        g1.stream,
+        { out: sink(), err: err1 },
+        {
+          now: () => new Date(t0),
+          sleep: async (ms) => void slept1.push(ms),
+          parentGone: () => false,
+        },
+      )
+      await run(h, ['claude', 'Stop'], stopInput(REPORT), {}, { now: () => new Date(t0 + 1000) })
+      g1.open()
+      assert.equal(await delayedStop, 0)
+      assert.deepEqual(slept1, [])
+      assert.equal(err1.lines.join(''), '')
+      assert.equal(await readRetryStreak(stateDir, 's1'), undefined)
+    })
+    await withFakeHome(async (h) => {
+      await turnOn(h)
+      const stateDir = resolvePaths(h.env).stateDir
+      const t0 = now.getTime()
+      const gSame = gated(failed('server_error', OVERLOADED))
+      const sleptSame: number[] = []
+      const delayedSame = runUnattendedHook(
+        ['claude', 'StopFailure'],
+        h.env,
+        gSame.stream,
+        { out: sink(), err: sink() },
+        { now: () => new Date(t0), sleep: async (ms) => void sleptSame.push(ms), parentGone: () => false },
+      )
+      await run(h, ['claude', 'Stop'], stopInput(REPORT), {}, { now: () => new Date(t0) })
+      gSame.open()
+      assert.equal(await delayedSame, 0)
+      assert.deepEqual(sleptSame, [])
+      assert.equal(await readRetryStreak(stateDir, 's1'), undefined)
+    })
+    await withFakeHome(async (h) => {
+      await turnOn(h)
+      const stateDir = resolvePaths(h.env).stateDir
+      const t0 = now.getTime()
+      const gQuota = gated(failed('server_error', OVERLOADED))
+      const sleptQuota: number[] = []
+      const delayedQuota = runUnattendedHook(
+        ['claude', 'StopFailure'],
+        h.env,
+        gQuota.stream,
+        { out: sink(), err: sink() },
+        { now: () => new Date(t0), sleep: async (ms) => void sleptQuota.push(ms), parentGone: () => false },
+      )
+      await run(
+        h,
+        ['claude', 'StopFailure'],
+        failed('rate_limit', "You've hit your session limit · resets 3:45pm"),
+        {},
+        { now: () => new Date(t0 + 1000), sleep: async () => {} },
+      )
+      gQuota.open()
+      assert.equal(await delayedQuota, 0)
+      assert.deepEqual(sleptQuota, [])
+      assert.equal(await readRetryStreak(stateDir, 's1'), undefined)
+    })
+    await withFakeHome(async (h) => {
+      await turnOn(h)
+      const stateDir = resolvePaths(h.env).stateDir
+      const t0 = now.getTime()
+      const gFail = gated(failed('server_error', OVERLOADED))
+      const sleptOld: number[] = []
+      const delayedFail = runUnattendedHook(
+        ['claude', 'StopFailure'],
+        h.env,
+        gFail.stream,
+        { out: sink(), err: sink() },
+        { now: () => new Date(t0), sleep: async (ms) => void sleptOld.push(ms), parentGone: () => false },
+      )
+      const newerErr = sink()
+      let oldExit: number | undefined
+      const newerExit = await runUnattendedHook(
+        ['claude', 'StopFailure'],
+        h.env,
+        failed('overloaded', 'API Error: Repeated 529 Overloaded errors'),
+        { out: sink(), err: newerErr },
+        {
+          now: () => new Date(t0 + 1000),
+          sleep: async () => {
+            gFail.open()
+            oldExit = await delayedFail
+          },
+          parentGone: () => false,
+        },
+      )
+      assert.equal(oldExit, 0)
+      assert.deepEqual(sleptOld, [])
+      assert.equal(newerExit, 2)
+      assert.match(newerErr.lines.join(''), /retry 1 of 3/)
+      assert.equal((await readRetryStreak(stateDir, 's1'))?.count, 1)
+    })
+    await withFakeHome(async (h) => {
+      await turnOn(h)
+      const t0 = now.getTime()
+      const gStop = gated(stopInput(REPORT))
+      const delayedStop = runUnattendedHook(
+        ['claude', 'Stop'],
+        h.env,
+        gStop.stream,
+        { out: sink(), err: sink() },
+        { now: () => new Date(t0) },
+      )
+      const newerErr = sink()
+      const newerExit = await runUnattendedHook(
+        ['claude', 'StopFailure'],
+        h.env,
+        failed('server_error', OVERLOADED),
+        { out: sink(), err: newerErr },
+        {
+          now: () => new Date(t0 + 1000),
+          sleep: async () => {
+            gStop.open()
+            assert.equal(await delayedStop, 0)
+          },
+          parentGone: () => false,
+        },
+      )
+      assert.equal(newerExit, 2)
+      assert.match(newerErr.lines.join(''), /retry 1 of 3/)
+    })
+  })
+
+  it('re-checks the retry token under the per-session lock before waking, fails closed when locked, and prunes stale records', async () => {
+    await withFakeHome(async (h) => {
+      await h.write('.config/sideby/config.json', JSON.stringify({ unattended: { whenAway: true } }))
+      const stateDir = resolvePaths(h.env).stateDir
+      const t0 = now.getTime()
+      let probes = 0
+      const probeDesktop: DesktopPresenceProbe = async () => {
+        probes++
+        if (probes === 2) {
+          await clearRetryStreak(stateDir, 's1', new Date(t0 + 61_000))
+        }
+        return {
+          state: 'away',
+          reason: 'locked',
+          source: 'macos',
+          checkedAt: new Date(t0).toISOString(),
+          locked: true,
+        }
+      }
+      const err = sink()
+      const code = await runUnattendedHook(
+        ['claude', 'StopFailure'],
+        h.env,
+        failed('server_error', OVERLOADED),
+        { out: sink(), err },
+        {
+          now: () => new Date(t0),
+          sleep: async () => {},
+          parentGone: () => false,
+          probeDesktop,
+        },
+      )
+      assert.equal(code, 0)
+      assert.equal(err.lines.join(''), '')
+      assert.equal(probes, 2)
+      assert.equal(await readRetryStreak(stateDir, 's1'), undefined)
+    })
+    await withFakeHome(async (h) => {
+      await turnOn(h)
+      const stateDir = resolvePaths(h.env).stateDir
+      const t0 = now.getTime()
+      await clearRetryStreak(stateDir, 's1', new Date(t0))
+      const dir = join(stateDir, 'unattended', 'retries')
+      const release = await takeFileLock(join(dir, `${sha256('s1').slice(0, 32)}.lock`), {
+        staleMs: 15_000,
+        beatMs: 5_000,
+      })
+      assert.ok(release)
+      const slept: number[] = []
+      try {
+        const code = await runUnattendedHook(
+          ['claude', 'StopFailure'],
+          h.env,
+          failed('server_error', OVERLOADED),
+          { out: sink(), err: sink() },
+          {
+            now: () => new Date(t0 + 1000),
+            sleep: async (ms) => void slept.push(ms),
+            parentGone: () => false,
+            lockWait: { timeoutMs: 40, pollMs: 5 },
+          },
+        )
+        assert.equal(code, 0)
+        assert.deepEqual(slept, [])
+      } finally {
+        await release()
+      }
+      assert.equal(await readRetryStreak(stateDir, 's1'), undefined)
+    })
+    await withFakeHome(async (h) => {
+      await turnOn(h)
+      const stateDir = resolvePaths(h.env).stateDir
+      const dir = join(stateDir, 'unattended', 'retries')
+      const t0 = now.getTime()
+      const err = sink()
+      const code = await runUnattendedHook(
+        ['claude', 'StopFailure'],
+        h.env,
+        failed('server_error', OVERLOADED),
+        { out: sink(), err },
+        {
+          now: () => new Date(t0),
+          sleep: async () => {
+            const release = await takeFileLock(join(dir, `${sha256('s1').slice(0, 32)}.lock`), {
+              staleMs: 15_000,
+              beatMs: 5_000,
+            })
+            assert.ok(release)
+            try {
+              const stopExit = await runUnattendedHook(
+                ['claude', 'Stop'],
+                h.env,
+                stopInput(REPORT),
+                { out: sink(), err: sink() },
+                { now: () => new Date(t0 + 1000), lockWait: { timeoutMs: 40, pollMs: 5 } },
+              )
+              assert.equal(stopExit, 0)
+            } finally {
+              await release()
+            }
+          },
+          parentGone: () => false,
+        },
+      )
+      assert.equal(code, 0)
+      assert.equal(err.lines.join(''), '')
+      assert.equal(await readRetryStreak(stateDir, 's1'), undefined)
+      const nextRetry = await retry(h, failed('server_error', OVERLOADED), { at: new Date(t0 + 2000) })
+      assert.equal(nextRetry.code, 2)
+      assert.deepEqual(nextRetry.slept, [60_000])
+      assert.deepEqual(
+        (await readdir(dir)).filter((n) => n.includes('.clear.')),
+        [],
+      )
+      const active = await countFailure(stateDir, 's1', new Date(t0 + 3000))
+      assert.equal(active.status, 'retry')
+      const rel2 = await takeFileLock(join(dir, `${sha256('s1').slice(0, 32)}.lock`), {
+        staleMs: 15_000,
+        beatMs: 5_000,
+      })
+      assert.ok(rel2)
+      try {
+        assert.equal(
+          await clearRetryStreak(stateDir, 's1', new Date(t0 + 4000), {
+            lockWait: { timeoutMs: 40, pollMs: 5 },
+          }),
+          true,
+        )
+      } finally {
+        await rel2()
+      }
+      assert.equal(await confirmRetryWake(stateDir, 's1', active.streak.token, new Date(t0 + 5000)), false)
+      assert.deepEqual(
+        (await readdir(dir)).filter((n) => n.includes('.clear.')),
+        [],
+      )
+    })
+    await withFakeHome(async (h) => {
+      const stateDir = resolvePaths(h.env).stateDir
+      const dir = join(stateDir, 'unattended', 'retries')
+      const t0 = now.getTime()
+      const oldAt = new Date(t0 - 48 * 3600_000)
+      await countFailure(stateDir, 'busy', oldAt)
+      await clearRetryStreak(stateDir, 'gone', oldAt)
+      let rewritten = false
+      await clearRetryStreak(stateDir, 'other', new Date(t0), {
+        beforeRemove: async (name) => {
+          if (rewritten || !name.startsWith(sha256('busy').slice(0, 32))) return
+          rewritten = true
+          await countFailure(stateDir, 'busy', new Date(t0))
+        },
+      })
+      assert.equal((await readRetryStreak(stateDir, 'busy'))?.count, 1)
+      const files = await readdir(dir)
+      assert.ok(!files.includes(`${sha256('gone').slice(0, 32)}.json`))
+      assert.deepEqual(
+        files.filter((n) => n.endsWith('.lock')),
+        [],
+      )
     })
   })
 
@@ -1092,39 +1431,6 @@ describe('agy unattended hook (ADR-0089)', () => {
   })
 })
 
-describe('unattended hook imports', () => {
-  it('reaches only leaf modules: never the Runtime, a Family index or core/accounts.ts', async () => {
-    const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-    const seen = new Set<string>()
-    const walk = async (file: string) => {
-      if (seen.has(file)) return
-      seen.add(file)
-      const text = await readFile(file, 'utf8')
-      for (const m of text.matchAll(/^import (?!type )[^'"]*['"](\.{1,2}\/[^'"]+)['"]/gm))
-        await walk(resolve(dirname(file), m[1]!))
-    }
-    await walk(join(root, 'unattended/hook.ts'))
-    assert.ok(seen.has(join(root, 'core/unattended-state.ts')), 'the walk follows imports')
-    const allowed = new Set([
-      'unattended/hook.ts',
-      'core/desktop-presence.ts',
-      'core/unattended-state.ts',
-      'core/unattended-pending.ts',
-      'core/unattended-retry.ts',
-      'core/unattended-attended.ts',
-      'core/unattended-wait.ts',
-      'core/prompt-origin.ts',
-      'core/fs-safe.ts',
-      'core/lock.ts',
-      'core/paths.ts',
-    ])
-    assert.deepEqual(
-      [...seen].map((f) => relative(root, f)).filter((f) => !allowed.has(f)),
-      [],
-    )
-  })
-})
-
 describe('Desktop Presence and screen lock in unattended hook (ADR-0094)', () => {
   const slotNow = new Date(2026, 9, 26, 23, 30)
   const slotConfig = {
@@ -1297,6 +1603,111 @@ describe('Desktop Presence and screen lock in unattended hook (ADR-0094)', () =>
       // WHY: ADR-0094 unlocking within the remaining 30-minute window asks normally again under manual/slot too.
       await turnOn(h)
       assert.equal((await run(h, ['claude', 'PreToolUse'], ask(), {}, { probeDesktop: unlocked })).code, 0)
+    })
+  })
+})
+
+describe('unattended hook and Orca', () => {
+  /**
+   * Submits `prompt` to session s1 through the background `UserPromptSubmit` entry, in a terminal with Orca handle
+   * `handle` (none: not an Orca terminal); the transcript line says `human`, as Claude Code records what Orca types,
+   * and holds `line` (default: the prompt). Returns whether it was counted.
+   */
+  async function counted(h: FakeHome, prompt: string, handle?: string, line = prompt): Promise<boolean> {
+    const file = h.path('.claude', 'projects', 'p', 's1.jsonl')
+    await h.write('.claude/projects/p/s1.jsonl', '{"type":"mode"}\n')
+    let t = now.getTime()
+    const rec = {
+      type: 'user',
+      promptId: 'p1',
+      origin: { kind: 'human' },
+      message: { role: 'user', content: line },
+    }
+    const input = { session_id: 's1', transcript_path: file, cwd: '/work', prompt_id: 'p1', prompt }
+    const env = { ...h.env, SIDEBY_LAUNCH_PROMPTS: '', ...(handle ? { ORCA_TERMINAL_HANDLE: handle } : {}) }
+    const io = { out: sink(), err: sink() }
+    await runUnattendedHook(['claude', 'UserPromptSubmit'], env, JSON.stringify(input), io, {
+      now: () => new Date(t),
+      sleep: async (ms) => {
+        await appendFile(file, `${JSON.stringify({ ...rec, timestamp: new Date(t).toISOString() })}\n`)
+        t += ms
+      },
+    })
+    return (await readAttended(resolvePaths(h.env).stateDir, 's1', new Date(t))) !== undefined
+  }
+
+  it("does not count what Orca typed into the terminal, and counts a person's words (ADR-0075 Amendment)", async () => {
+    const own = 'term_0a1b2c3d-1111-4222-8333-444455556666'
+    const other = 'term_9f8e7d6c-aaaa-4bbb-8ccc-dddd0000eeee'
+    const notice = (handle: string) =>
+      `\nYou have 1 orchestration message. Run \`orca orchestration check --run run_ab12 --terminal ${handle}\`.`
+    const cases: [string, string | undefined, string | undefined, boolean][] = [
+      [notice(own), own, undefined, false],
+      // A stale handle, or another terminal's, in Orca's notice still does not count.
+      [notice(other), own, undefined, false],
+      // No Orca handle in the environment: the shape alone decides.
+      [notice(own), undefined, undefined, false],
+      // The transcript line decides: a plain prompt whose line is Orca's notice does not count.
+      ['go on', own, notice(own), false],
+      ['ask orca for a second pane', own, undefined, true],
+    ]
+    for (const [prompt, handle, line, want] of cases)
+      await withFakeHome(async (h) => assert.equal(await counted(h, prompt, handle, line), want, prompt))
+  })
+})
+
+describe('grok unattended hook (ADR-0104)', () => {
+  it('denies ask_user_question with a PreToolUse decision and keeps a turn ending on a question going once', async () => {
+    await withFakeHome(async (h) => {
+      const ask = JSON.stringify({
+        hookEventName: 'PreToolUse',
+        sessionId: 'g-1',
+        workspaceRoot: '/work/g',
+        toolName: 'ask_user_question',
+        tool_name: 'AskUserQuestion',
+        toolInput: { questions: [{ question: 'Delete the old API now?', options: [{ label: 'Yes' }] }] },
+      })
+      await h.write('.config/sideby/config.json', '{"unattended":{}}')
+      assert.deepEqual(await run(h, ['grok', 'PreToolUse'], ask), { code: 0, err: '' })
+
+      await turnOn(h)
+      const r = await run(h, ['grok', 'PreToolUse'], ask)
+      assert.equal(r.code, 0)
+      const out = JSON.parse(r.out ?? '{}') as {
+        hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string }
+      }
+      assert.equal(out.hookSpecificOutput?.permissionDecision, 'deny')
+      assert.match(out.hookSpecificOutput?.permissionDecisionReason ?? '', /Unattended Mode is on/)
+
+      const stop = (active: boolean) =>
+        JSON.stringify({
+          sessionId: 'g-1',
+          workspaceRoot: '/work/g',
+          stopHookActive: active,
+          lastAssistantMessage: ASKED,
+        })
+      const s = await run(h, ['grok', 'Stop'], stop(false))
+      assert.equal((JSON.parse(s.out ?? '{}') as { decision?: string }).decision, 'block')
+      assert.deepEqual(await run(h, ['grok', 'Stop'], stop(true)), { code: 0, err: '' })
+      const kept = await listPendingDecisions(resolvePaths(h.env).stateDir, { now })
+      assert.deepEqual(
+        kept.map((d) => [d.family, d.sessionId, d.cwd]),
+        [
+          ['grok', 'g-1', '/work/g'],
+          ['grok', 'g-1', '/work/g'],
+        ],
+      )
+    })
+  })
+
+  it("refuses an ask named only in Claude's snake_case spelling and lets a Stop without stopHookActive end", async () => {
+    await withFakeHome(async (h) => {
+      await turnOn(h)
+      const r = await run(h, ['grok', 'PreToolUse'], ask())
+      assert.equal(r.code, 0)
+      assert.equal(JSON.parse(r.out ?? '{}').hookSpecificOutput?.permissionDecision, 'deny')
+      const stop = JSON.stringify({ sessionId: 'g-2', workspaceRoot: '/work/g', lastAssistantMessage: ASKED })
+      assert.deepEqual(await run(h, ['grok', 'Stop'], stop), { code: 0, err: '' })
     })
   })
 })

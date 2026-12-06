@@ -27,6 +27,7 @@ import {
   verdict,
 } from '../core/egress.ts'
 import { ownedFolder, readSmallFile, sha256, writeFileAtomic } from '../core/fs-safe.ts'
+import { readStreamText } from '../core/leaf-util.ts'
 import { resolvePaths, tildify } from '../core/paths.ts'
 import { HELD_CLOSE, HELD_OPEN, hookWakeUp, hostMade } from '../core/prompt-origin.ts'
 
@@ -74,35 +75,8 @@ const HELD_MAX_CHARS = 8000
 
 type Decision = 'ok' | 'blocked'
 
-async function readInput(input: NetworkHookDeps['input'], waitMs = STDIN_WAIT_MS): Promise<string> {
-  if (input === undefined) return ''
-  if (typeof input === 'string') return input
-  const read = (async () => {
-    const chunks: Buffer[] = []
-    let size = 0
-    for await (const chunk of input) {
-      const b = Buffer.from(chunk)
-      size += b.length
-      if (size > STDIN_MAX) return ''
-      chunks.push(b)
-    }
-    return Buffer.concat(chunks).toString('utf8')
-  })()
-  read.catch(() => {})
-  // A Host that never ends the input must not keep the check from starting.
-  let timer: NodeJS.Timeout | undefined
-  const late = new Promise<string>((resolve) => {
-    timer = setTimeout(() => {
-      // Let go of the stream too: an open stdin would keep the process alive after the hook has decided.
-      ;(input as { destroy?: () => unknown }).destroy?.()
-      resolve('')
-    }, waitMs)
-  })
-  try {
-    return await Promise.race([read, late])
-  } finally {
-    clearTimeout(timer)
-  }
+function readInput(input: NetworkHookDeps['input'], waitMs = STDIN_WAIT_MS): Promise<string> {
+  return readStreamText(input, { maxBytes: STDIN_MAX, onOverflow: 'empty', timeoutMs: waitMs })
 }
 
 /** The prompt and its id when the Host made the prompt itself; undefined for a typed prompt or unreadable input. */

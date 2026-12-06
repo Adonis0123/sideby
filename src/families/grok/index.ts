@@ -87,6 +87,12 @@ export const grokFamily: FamilyDef = {
       return (err as NodeJS.ErrnoException).code === 'ENOENT' ? 'logged-out' : 'unknown'
     }
   },
+  // Grok keeps no record of a failed sign-in that sideby reads: only its own answer to the Quota ask marks the login
+  // expired (`loginExpired`, ADR-0071). A billing line in its log is one Grok fetched with that login, so it works.
+  async readLoginEvents(account) {
+    const q = await readGrokLogQuota(account.dir)
+    return q?.status === 'ok' ? { workingAt: q.observedAt } : {}
+  },
   model: readModel,
   identity: grokIdentity,
   // Quota (spec §3.26, ADR-0025): Grok's own billing lines in its log, and its CLI asked at most every 15 minutes.

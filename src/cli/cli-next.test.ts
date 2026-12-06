@@ -49,7 +49,7 @@ describe('next (Handoff, spec §3.13)', () => {
       await claudeAccounts(h)
       await cache(h, 'main', 95, 40)
       await cache(h, 'work', 30, 50)
-      const dry = await sidebySpawn(h, ['next', 'claude', '--dry-run'])
+      const dry = await sideby(h, ['next', 'claude', '--dry-run'])
       assert.equal(dry.code, 0, dry.err)
       assert.match(dry.out, /Next: claude:work/)
       assert.match(dry.out, /sideby run claude:work/)
@@ -61,6 +61,30 @@ describe('next (Handoff, spec §3.13)', () => {
         plan.accounts.map((a) => `${a.ref} ${a.state}`),
         ['claude:work ready', 'claude:lab unknown', 'claude:main full'],
       )
+      assert.deepEqual(await readHostLog(h, 'claude'), [])
+    })
+  })
+
+  it('--among ranks only the listed accounts, and names the valid ones for a bad ref (ADR-0102)', async () => {
+    await withFakeHome(async (h) => {
+      await claudeAccounts(h)
+      await cache(h, 'main', 95, 40)
+      await cache(h, 'work', 30, 50)
+      await cache(h, 'lab', 10, 20)
+      // ADR-0102: a name is this family's account, even where another family has one of the same name.
+      await h.write('.codex/config.toml', '')
+      await h.write('.codex/auth.json', '{}', 0o600)
+      const j = await sideby(h, ['next', 'claude', '--among', 'main, work', '--dry-run', '--json'])
+      assert.equal(j.code, 0, j.err)
+      const plan = checkSchema('next', j.out) as { pick: string; accounts: { ref: string }[] }
+      assert.equal(plan.pick, 'claude:work')
+      assert.deepEqual(plan.accounts.map((a) => a.ref).sort(), ['claude:main', 'claude:work'])
+      const bad = await sideby(h, ['next', 'claude', '--among', 'work,codex:main,nobody', '--json'])
+      assert.equal(bad.code, 1)
+      const err = checkSchema('error', bad.out) as { error: string; code: string }
+      assert.equal(err.code, 'bad-value')
+      assert.match(err.error, /codex:main, nobody are not enabled Claude Code accounts/)
+      assert.match(err.error, /use a comma list of claude:main, claude:lab, claude:work$/)
       assert.deepEqual(await readHostLog(h, 'claude'), [])
     })
   })

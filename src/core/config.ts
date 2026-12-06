@@ -5,6 +5,7 @@ import { Value } from 'typebox/value'
 import { RENAMED_THEMES } from '../panel/themes.ts'
 import { UserError } from './errors.ts'
 import { lstatOrNull, parseJsonSafely, realpathOrNull, sha256, writeIfUnchanged } from './fs-safe.ts'
+import { isPlainObject as isObj } from './leaf-util.ts'
 import { takeFileLock } from './lock.ts'
 import { SHARE_MODES } from './share-mode-names.ts'
 
@@ -415,6 +416,12 @@ export const ConfigSchema = Type.Object(
           "Show the Session Label in Antigravity CLI's status bar and title via session-scoped `--settings` when sideby starts `agy` interactively (ADR-0088). On by default; false turns it off.",
       }),
     ),
+    piMod: Type.Optional(
+      Type.Boolean({
+        description:
+          "Load sideby's pi extension (`-e`) when sideby starts pi interactively: the current prompt's output speed in pi's footer. On by default; false turns it off.",
+      }),
+    ),
     resumeRouting: Type.Optional(
       Type.Boolean({
         description:
@@ -520,6 +527,77 @@ export const ConfigSchema = Type.Object(
         },
       ),
     ),
+    skillScopes: Type.Optional(
+      Type.Array(
+        Type.Object(
+          {
+            name: Type.String({
+              pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$',
+              description: 'A short name for the scope, such as `work`.',
+            }),
+            paths: Type.Array(Type.String({ pattern: '^(~|~/.*|/.*)$' }), {
+              minItems: 1,
+              description:
+                'Folders the skills belong to: absolute, or starting with `~/`. A project inside one of them (its main checkout, for a git worktree) sees the skills.',
+            }),
+            skills: Type.Array(Type.String({ pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }), {
+              description: 'Skill names, as the Host lists them (`deploy`, `my-plugin:review`).',
+            }),
+          },
+          { additionalProperties: false },
+        ),
+        {
+          description:
+            "Skill Scopes (spec §3.49, ADR-0106): skills that belong to some folders only. A Claude Code or Codex session sideby starts in a git repository outside every path of the scopes that list a skill does not see that skill (Claude: `skillOverrides` in sideby's `--settings`; Codex: `-c skills.config`). Outside any git repository, in a folder sideby cannot tell and in sessions sideby does not start, every skill stays visible; other tools are left as they are (a skill manager may turn skills off there for every project). Not set: nothing is hidden.",
+        },
+      ),
+    ),
+    repoSkills: Type.Optional(
+      Type.Array(
+        Type.Object(
+          {
+            root: Type.String({
+              pattern: '^(~|~/.*|/.*)$',
+              description:
+                "A git repository's main checkout: absolute, or starting with `~/`. Sessions in it or in any of its worktrees get this entry.",
+            }),
+            keep: Type.Array(Type.String({ pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }), {
+              description:
+                "The repository's skills that stay listed as usual (folder names under `.claude/skills` or `.agents/skills`).",
+            }),
+            others: Type.Optional(
+              Type.Union(
+                [Type.Literal('user-invocable-only'), Type.Literal('name-only'), Type.Literal('off')],
+                {
+                  description:
+                    'How Claude Code lists the rest: `user-invocable-only` (default; the AI does not see it, `/<name>` still runs it), `name-only` (its name without the description) or `off`. Codex turns the rest off whatever this says.',
+                },
+              ),
+            ),
+            collapse: Type.Optional(
+              Type.Record(
+                Type.String({ pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }),
+                Type.Union([
+                  Type.Literal('name-only'),
+                  Type.Literal('user-invocable-only'),
+                  Type.Literal('off'),
+                ]),
+                {
+                  additionalProperties: false,
+                  description:
+                    "Skills listed less in this repository's sessions (spec §3.51, ADR-0108), each at its own mode: any skill, your own, a scoped one or one the repository ships (even one in `keep`). Where several lists name a skill the strictest mode wins (`off` over `user-invocable-only` over `name-only`). Codex has no name-only: a name-only skill the checkout does not ship stays listed there; every other one is turned off.",
+                },
+              ),
+            ),
+          },
+          { additionalProperties: false },
+        ),
+        {
+          description:
+            "Repository skills on demand (spec §3.50, ADR-0107): for a git repository whose main checkout is an entry's `root`, a Claude Code or Codex session sideby starts in it, or in one of its worktrees, lists the skills the session's own checkout ships in `.claude/skills` and `.agents/skills` (folder names only) and keeps those outside `keep` out of the AI's list (Claude: `skillOverrides` at `others` in sideby's `--settings`; Codex: `-c skills.config` with `enabled=false`). An entry's `collapse` lists any skill less there, each at its own mode (ADR-0108). A skill a Skill Scope turns off stays off. When the folders cannot be read, in other tools and in sessions sideby does not start, every skill stays listed. A skill manager usually writes the whole list. Not set: nothing changes.",
+        },
+      ),
+    ),
     agy: Type.Optional(
       Type.Object(
         {
@@ -560,10 +638,18 @@ export const ConfigSchema = Type.Object(
                 'How Orca opens Antigravity CLI AI Tasks and historical session continuations (`chat` or `terminal`, ADR-0098). Defaults to `chat`.',
             }),
           ),
+          openLimit: Type.Optional(
+            Type.Integer({
+              minimum: 0,
+              maximum: 50,
+              description:
+                'How many worktrees `sideby orca open` made may be in Orca at once; 0 for no limit (ADR-0111). Defaults to 3.',
+            }),
+          ),
         },
         {
           additionalProperties: false,
-          description: 'Orca Antigravity Chat routing (ADR-0096, ADR-0098).',
+          description: 'Orca Antigravity Chat routing and `sideby orca open` (ADR-0096, ADR-0098, ADR-0111).',
         },
       ),
     ),
@@ -773,9 +859,6 @@ export class ConfigError extends UserError {}
 
 // ---- Keys this sideby does not know (spec §3.10, ADR-0080). A newer sideby, or a typo, may leave a key the schema
 // does not have. Reading ignores it and reports it; writing keeps it where it was; only `config set` refuses a new one.
-
-const isObj = (v: unknown): v is Record<string, unknown> =>
-  typeof v === 'object' && v !== null && !Array.isArray(v)
 
 /**
  * The node whose keys are walked; none inside a union. An alias is a ref or `{ account, args }`, and anything else in

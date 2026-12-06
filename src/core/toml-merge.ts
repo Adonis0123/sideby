@@ -21,22 +21,58 @@ const KEY_LINE_RE =
   /^(\s*)((?:(?:"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+)\s*\.\s*)*(?:"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+))\s*=\s*(.*)$/
 const BARE_KEY_RE = /^[A-Za-z0-9_-]+$/
 
-function decodeQuotedSegment(raw: string): string {
-  const s = raw.trim()
-  if (s.length >= 2 && s[0] === '"' && s.at(-1) === '"') {
-    try {
-      const parsed: unknown = JSON.parse(s)
-      if (typeof parsed === 'string') return parsed
-    } catch {
-      // fall through
+const SIMPLE_ESCAPES: Record<string, string> = {
+  b: '\b',
+  t: '\t',
+  n: '\n',
+  f: '\f',
+  r: '\r',
+  e: '\x1b',
+  '"': '"',
+  '\\': '\\',
+}
+const HEX_ESCAPES: Record<string, number> = { x: 2, u: 4, U: 8 }
+
+/** A TOML basic string's body with its escapes decoded (TOML 1.0, plus 1.1's `\e` and `\xHH`); null if one is invalid. */
+function decodeBasic(body: string): string | null {
+  let out = ''
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i]!
+    if (ch !== '\\') {
+      out += ch
+      continue
     }
-    return s.slice(1, -1)
+    const e = body[++i] ?? ''
+    const simple = SIMPLE_ESCAPES[e]
+    if (simple !== undefined) {
+      out += simple
+      continue
+    }
+    const n = HEX_ESCAPES[e]
+    const hex = n ? body.slice(i + 1, i + 1 + n) : ''
+    if (!n || hex.length !== n || !/^[0-9A-Fa-f]+$/.test(hex)) return null
+    const cp = Number.parseInt(hex, 16)
+    if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return null
+    out += String.fromCodePoint(cp)
+    i += n
   }
+  return out
+}
+
+/** One key or header segment without its quotes; null when a basic string holds an invalid escape. */
+function decodeSegment(raw: string): string | null {
+  const s = raw.trim()
+  if (s.length >= 2 && s[0] === '"' && s.at(-1) === '"') return decodeBasic(s.slice(1, -1))
   if (s.length >= 2 && s[0] === "'" && s.at(-1) === "'") return s.slice(1, -1)
   return s
 }
 
-function parseHeaderParts(raw: string): string[] {
+function decodeQuotedSegment(raw: string): string {
+  return decodeSegment(raw) ?? raw.trim().slice(1, -1)
+}
+
+/** The dot-separated segments of a key or header, still quoted; a dot inside quotes does not split. */
+function keySegments(raw: string): string[] {
   const parts: string[] = []
   let cur = ''
   let quote: string | null = null
@@ -60,33 +96,35 @@ function parseHeaderParts(raw: string): string[] {
       quote = ch
       cur += ch
     } else if (ch === '.') {
-      const seg = decodeQuotedSegment(cur)
-      if (seg.length > 0) parts.push(seg)
+      parts.push(cur)
       cur = ''
     } else {
       cur += ch
     }
   }
-  const tail = decodeQuotedSegment(cur)
-  if (tail.length > 0) parts.push(tail)
+  parts.push(cur)
   return parts
 }
 
+function parseHeaderParts(raw: string): string[] {
+  return keySegments(raw)
+    .map(decodeQuotedSegment)
+    .filter((seg) => seg.length > 0)
+}
+
+/** ADR-0109: like `parseHeaderParts`, but null when a segment is empty or cannot be decoded, so the caller fails closed. */
+function strictKeyParts(raw: string): string[] | null {
+  const out: string[] = []
+  for (const seg of keySegments(raw)) {
+    const v = seg.trim() ? decodeSegment(seg) : null
+    if (v === null) return null
+    out.push(v)
+  }
+  return out
+}
+
 function unquoteKey(raw: string): string {
-  const s = raw.trim()
-  if (s.length >= 2 && s[0] === '"' && s.at(-1) === '"') {
-    try {
-      const parsed: unknown = JSON.parse(s)
-      if (typeof parsed === 'string') return parsed
-    } catch {
-      // fall back to simple strip below
-    }
-    return s.slice(1, -1)
-  }
-  if (s.length >= 2 && s[0] === "'" && s.at(-1) === "'") {
-    return s.slice(1, -1)
-  }
-  return s
+  return decodeQuotedSegment(raw)
 }
 
 function formatSegment(seg: string): string {
@@ -175,6 +213,10 @@ function splitSections(lines: string[]): TomlSection[] {
 }
 
 function keySpanEnd(lines: string[], start: number, sectionEnd: number): number {
+  return keySpan(lines, start, sectionEnd).end
+}
+
+function keySpan(lines: string[], start: number, sectionEnd: number): { end: number; closed: boolean } {
   let depth = 0
   let ml: '"""' | "'''" | null = null
   let i = start
@@ -229,9 +271,9 @@ function keySpanEnd(lines: string[], start: number, sectionEnd: number): number 
       idx++
     }
     i++
-    if (depth === 0 && ml === null) break
+    if (depth === 0 && ml === null) return { end: i, closed: true }
   }
-  return i
+  return { end: i, closed: false }
 }
 
 function detectUnsafeConstructs(
@@ -765,4 +807,129 @@ export function hasCodexSharedKeychainMcpRisk(tomlText: string): boolean {
     }
   }
   return false
+}
+
+const startsWithPath = (a: readonly string[], b: readonly string[]) =>
+  a.length >= b.length && b.every((part, i) => a[i] === part)
+
+type TomlEvent =
+  | { kind: 'header'; parts: string[]; isArray: boolean }
+  | { kind: 'key'; full: string[]; line: number; end: number; value: string }
+  | { kind: 'unsafe'; reason: string }
+
+/** ADR-0109: headers and keys of a TOML file in order, ending at the first line this scanner cannot classify. */
+function* scanToml(lines: readonly string[]): Generator<TomlEvent> {
+  let header: string[] = []
+  let i = 0
+  while (i < lines.length) {
+    const ln = lines[i]!
+    const trimmed = ln.trim()
+    if (trimmed === '' || trimmed.startsWith('#')) {
+      i++
+      continue
+    }
+    const arrayHead = ARRAY_HEADER_RE.exec(ln)
+    const head = arrayHead ?? TABLE_HEADER_RE.exec(ln)
+    if (head) {
+      const parts = strictKeyParts(head[1]!)
+      if (!parts)
+        return yield { kind: 'unsafe', reason: `line ${i + 1} is a table header sideby cannot read` }
+      yield { kind: 'header', parts, isArray: arrayHead !== null }
+      header = parts
+      i++
+      continue
+    }
+    const m = KEY_LINE_RE.exec(ln)
+    if (!m)
+      return yield { kind: 'unsafe', reason: `line ${i + 1} is not a key or a table header sideby can read` }
+    const span = keySpan(lines as string[], i, lines.length)
+    if (!span.closed) return yield { kind: 'unsafe', reason: `the value on line ${i + 1} never ends` }
+    const key = strictKeyParts(m[2]!)
+    if (!key) return yield { kind: 'unsafe', reason: `line ${i + 1} has a key sideby cannot read` }
+    yield { kind: 'key', full: [...header, ...key], line: i, end: span.end, value: m[3]! }
+    i = span.end
+  }
+}
+
+/**
+ * ADR-0109: whether a TOML file already uses the table at `path` before sideby appends `[path]` to its end: `defined`
+ * when a table, subtable, key or inline value sits at or under it; `unsafe` with the reason when appending could break
+ * the file (a parent set inline or as an array of tables, a line this scanner cannot read, a value that never closes).
+ * A scanner, not a parser: whatever it cannot classify is `unsafe`.
+ */
+export function tomlTableUse(
+  text: string,
+  path: readonly string[],
+): { use: 'absent' | 'defined' } | { use: 'unsafe'; reason: string } {
+  const lines = text.split(/\r?\n/)
+  for (const e of scanToml(lines)) {
+    if (e.kind === 'unsafe') return { use: 'unsafe', reason: e.reason }
+    if (e.kind === 'header') {
+      if (startsWithPath(e.parts, path)) return { use: 'defined' }
+      if (e.isArray && startsWithPath(path, e.parts))
+        return { use: 'unsafe', reason: `${e.parts.join('.')} is an array of tables` }
+      continue
+    }
+    if (startsWithPath(e.full, path)) return { use: 'defined' }
+    if (startsWithPath(path, e.full)) {
+      const value = lines.slice(e.line, e.end).join('\n')
+      return new RegExp(`\\b${path[e.full.length]}\\b`).test(value)
+        ? { use: 'defined' }
+        : {
+            use: 'unsafe',
+            reason: `${e.full.join('.')} is set inline, so a [${path.join('.')}] table cannot be added`,
+          }
+    }
+  }
+  return { use: 'absent' }
+}
+
+/**
+ * ADR-0110: where the key at `path` is written: `line` with its 0-based line index (its value on that line, as
+ * written), `inline` when a parent of it is a value (an inline table), `none`, or `unsafe` as in `tomlTableUse`.
+ */
+export function tomlKeyAt(
+  text: string,
+  path: readonly string[],
+):
+  | { at: 'line'; line: number; end: number; value: string }
+  | { at: 'inline' | 'none' }
+  | { at: 'unsafe'; reason: string } {
+  for (const e of scanToml(text.split(/\r?\n/))) {
+    if (e.kind === 'unsafe') return { at: 'unsafe', reason: e.reason }
+    if (e.kind !== 'key') continue
+    if (e.full.length === path.length && startsWithPath(e.full, path))
+      return { at: 'line', line: e.line, end: e.end, value: e.value }
+    if (e.full.length < path.length && startsWithPath(path, e.full)) return { at: 'inline' }
+  }
+  return { at: 'none' }
+}
+
+/** ADR-0110: a key line's indent and key as written, or null when the line is not `key = value`. */
+export function tomlKeyLine(line: string): { indent: string; key: string } | null {
+  const m = KEY_LINE_RE.exec(line)
+  return m ? { indent: m[1]!, key: m[2]! } : null
+}
+
+/**
+ * ADR-0110: the text of a one-line basic or literal string value (what follows `=`), with only blanks or a comment
+ * after it; null for anything else, a multi-line string included.
+ */
+export function tomlLineString(value: string): string | null {
+  const v = value.trimStart()
+  let body: string | null = null
+  let rest = ''
+  if (v.startsWith('"') && !v.startsWith('"""')) {
+    let i = 1
+    while (i < v.length && v[i] !== '"') i += v[i] === '\\' ? 2 : 1
+    if (i >= v.length) return null
+    body = decodeBasic(v.slice(1, i))
+    rest = v.slice(i + 1)
+  } else if (v.startsWith("'") && !v.startsWith("'''")) {
+    const end = v.indexOf("'", 1)
+    if (end < 0) return null
+    body = v.slice(1, end)
+    rest = v.slice(end + 1)
+  }
+  return body !== null && /^\s*(?:#.*)?$/.test(rest) ? body : null
 }

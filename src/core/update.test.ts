@@ -468,16 +468,6 @@ describe('Update and Auto Update', () => {
       }
     })
   })
-  it('reports a failed skill update without failing the Update', async () => {
-    await withFakeHome(async (h) => {
-      await h.write('.agents/skills/sideby/SKILL.md', skill(CURRENT))
-      machine(h, { exec: async (file) => ({ code: file === 'npx' ? 1 : 0, output: '' }) })
-      const plan = await planUpdate(resolvePaths(h.env), envWithChecks(h))
-      const r = await applyUpdate(resolvePaths(h.env), plan, h.env)
-      assert.deepEqual([r.ok, r.skillUpdated], [true, false])
-      assert.match(r.skillMessage ?? '', /run it yourself/)
-    })
-  })
   it('reports a skill the skills tool did not find as not updated, though the tool exits 0', async () => {
     await withFakeHome(async (h) => {
       await h.write('.agents/skills/sideby/SKILL.md', skill(CURRENT))

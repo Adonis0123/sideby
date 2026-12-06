@@ -15,6 +15,8 @@ export interface RawLiveSession {
   sessionId: string
   /** The Host's own title, when its files give one. */
   title?: string
+  /** The title is a name the user gave (Claude Code's `/rename` or `-n`), not one the Host made up (ADR-0105). */
+  titleFromUser?: boolean
   status: LiveSessionStatus
   cwd?: string
   pid?: number

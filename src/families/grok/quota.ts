@@ -17,17 +17,25 @@ const RETRY_MS = 1500
 const METHOD_NOT_FOUND = -32601
 const AUTH_REQUIRED = -32000
 
-const failed = (detail: string): QuotaResult => ({ status: 'unavailable', reason: 'fetch-failed', detail })
+/** WHY: the unavailable variant, the only one that may carry `loginExpired` (ADR-0071). */
+type FailedQuota = Extract<QuotaResult, { status: 'unavailable' }>
+
+const failed = (detail: string): FailedQuota => ({ status: 'unavailable', reason: 'fetch-failed', detail })
+
+/** WHY: Grok's grok.com text means an API-key login, which has no subscription Quota: not an expired login. */
+const mentionsGrokCom = (error: { data?: unknown; message?: unknown }): boolean =>
+  `${typeof error.data === 'string' ? error.data : ''} ${typeof error.message === 'string' ? error.message : ''}`.includes(
+    'grok.com',
+  )
 
 /** Why an error answer gave no Quota, and what to do. Grok's own message is never repeated (only matched). */
 function errorDetail(account: Account, error: { code?: unknown; data?: unknown; message?: unknown }): string {
   if (error.code === METHOD_NOT_FOUND)
     return 'this Grok version cannot report the quota; update Grok, then refresh'
   if (error.code === AUTH_REQUIRED) {
-    const text = `${typeof error.data === 'string' ? error.data : ''} ${typeof error.message === 'string' ? error.message : ''}`
-    if (text.includes('grok.com'))
+    if (mentionsGrokCom(error))
       return 'this account is signed in with an API key, which has no subscription quota'
-    return `Grok is not signed in for this account; run \`sideby login ${account.ref}\``
+    return `Grok's sign-in for this account has expired; run \`sideby login ${account.ref}\``
   }
   return `Grok could not get the quota from xAI (error ${typeof error.code === 'number' ? error.code : 'unknown'}); sideby asks again later, or start Grok in this account once`
 }
@@ -91,16 +99,21 @@ export async function fetchGrokQuota(account: Account, ctx: QuotaFetchContext): 
         if (msg?.id !== id) return
         if (msg.error && typeof msg.error === 'object') {
           const error = msg.error as Record<string, unknown>
+          const signIn = error.code === AUTH_REQUIRED && !mentionsGrokCom(error)
           // A login whose token just expired fails once: Grok sends the old token and refreshes it as it starts
-          // (seen 2026-10-17), so the same process is asked once more after a moment.
-          if (id === 1 && error.code !== METHOD_NOT_FOUND && error.code !== AUTH_REQUIRED) {
+          // (seen 2026-10-17), so the same process is asked once more after a moment. A sign-in request is asked
+          // again too, so one passing -32000 never marks the login expired (ADR-0071).
+          if (id === 1 && error.code !== METHOD_NOT_FOUND && (error.code !== AUTH_REQUIRED || signIn)) {
             id = 2
             setTimeout(() => {
               if (!done) ask()
             }, RETRY_MS).unref()
             return
           }
-          settle(failed(errorDetail(account, error)))
+          const r = failed(errorDetail(account, error))
+          // Grok asked twice for a sign-in while auth.json is still there: its login expired (ADR-0071; Grok Build
+          // 1.0.98, 2026-12-03).
+          settle(signIn ? { ...r, loginExpired: true } : r)
           return
         }
         const q = grokQuota(msg.result, ctx.now.toISOString(), 'grok agent')

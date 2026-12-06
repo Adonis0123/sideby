@@ -6,6 +6,7 @@ import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { FileMemo } from '../../core/file-memo.ts'
+import { isPlainObject as isObj } from '../../core/leaf-util.ts'
 import { USAGE_DAYS } from '../../core/quota-levels.ts'
 import {
   type Compaction,
@@ -20,8 +21,6 @@ import { listRollouts } from './rollout.ts'
 const DAY_MS = 86_400_000
 const CONFIG_MAX_BYTES = 1_000_000
 
-type Obj = Record<string, unknown>
-const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v)
 const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0)
 
 /** What one rollout contributes: per `token_count` the context size, and each compaction's before and after. */

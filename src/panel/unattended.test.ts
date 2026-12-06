@@ -393,9 +393,10 @@ describe('the Unattended page (spec §3.37)', () => {
         )
         assert.equal((await p.post('/api/unattended/pending', { ids: [] })).status, 400)
         assert.equal((await p.post('/api/unattended/pending', { ids: [1] })).status, 400)
-        assert.deepEqual((await p.post('/api/unattended/pending', { ids: [a.id, b.id] })).body, {
-          ids: [a.id, b.id],
-        })
+        // WHY: a and b can share a millisecond, and then their order follows the random id suffix.
+        const ids = async (body: object) =>
+          ((await p.post('/api/unattended/pending', body)).body as { ids: string[] }).ids.sort()
+        assert.deepEqual(await ids({ ids: [a.id, b.id] }), [a.id, b.id].sort())
         assert.equal((await p.state()).unattended!.pending, 1)
         // The done list holds them, so one marked by mistake can be reopened; Projects count only open ones.
         const marked = (await p.post('/api/unattended')).body as unknown as PanelUnattended
@@ -408,12 +409,8 @@ describe('the Unattended page (spec §3.37)', () => {
         // A list marks only what is still open, and answers with those.
         assert.deepEqual((await p.post('/api/unattended/pending', { ids: [a.id] })).body, { ids: [] })
         // The toast's undo opens both again, in one request; again, nothing more opens.
-        assert.deepEqual((await p.post('/api/unattended/pending', { ids: [a.id, b.id], done: false })).body, {
-          ids: [a.id, b.id],
-        })
-        assert.deepEqual((await p.post('/api/unattended/pending', { ids: [a.id, b.id], done: false })).body, {
-          ids: [],
-        })
+        assert.deepEqual(await ids({ ids: [a.id, b.id], done: false }), [a.id, b.id].sort())
+        assert.deepEqual(await ids({ ids: [a.id, b.id], done: false }), [])
         const back = (await p.post('/api/unattended')).body as unknown as PanelUnattended
         assert.deepEqual([back.pending.length, back.done.length], [3, 0])
       } finally {

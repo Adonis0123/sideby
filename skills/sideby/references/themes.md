@@ -45,3 +45,9 @@ sideby theme remove <name> --yes --json       # delete a Theme File; the Panel g
 ```
 
 A Portal that embeds the Panel can set colors itself (`PanelTheme`). They show until the user picks a Theme; a picked Theme wins over them. When the user wants the Portal's colors back there, run `sideby theme use default`.
+
+## Tasks and commands from SKILL.md
+
+The full routing rows, with every example phrase and command.
+
+- **Change the Panel's colors or Theme ("换个主题", "面板颜色太丑", "make the Panel green", "按我公司的品牌色配一套"), check one, or go back**: `sideby theme --json`, `sideby theme use <name>` / `use --undo`, `sideby theme check <file> --json`, `sideby theme preview <file>`, `sideby theme import <file>` (exit 10 when the name exists)
