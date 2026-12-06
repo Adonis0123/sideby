@@ -401,7 +401,7 @@
     }
   },
   "tests": {
-    "total": 2257,
+    "total": 2260,
     "files": {
       "mods/claude/hooks/register.test.ts": 8,
       "scripts/budget.test.ts": 7,
@@ -608,13 +608,13 @@
       "src/plugins/check.test.ts": 13,
       "src/plugins/plugins.test.ts": 19,
       "src/plugins/scaffold.test.ts": 2,
-      "src/progress/hook.test.ts": 22,
+      "src/progress/hook.test.ts": 23,
       "src/quota/claude-statusline.test.ts": 10,
       "src/quota/statusline-tap.test.ts": 10,
       "src/runtime.test.ts": 7,
       "src/speed/grok-line.test.ts": 5,
       "src/unattended/attended.test.ts": 11,
-      "src/unattended/hook.test.ts": 43,
+      "src/unattended/hook.test.ts": 45,
       "src/unattended/wait.test.ts": 23
     },
     "history": [
@@ -881,6 +881,12 @@
         "reason": "PR 1 hotfix regression checks, each verified failing before its fix: leak-check fail-closed with directory symlinks, grok --unattended coverage and notice parity per account, disable --help/--keep drift",
         "from": 2254,
         "to": 2257
+      },
+      {
+        "date": "2026-12-06",
+        "reason": "reproduces Turn Retry unlocked/tombstone/wake concurrency races and progress writeWatch same-millisecond clobber by failing first",
+        "from": 2257,
+        "to": 2260
       }
     ]
   },
