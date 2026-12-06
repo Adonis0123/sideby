@@ -331,6 +331,38 @@ describe('Antigravity CLI Live Sessions (ADR-0088)', () => {
     })
   })
 
+  it('lists every Chat of an Orca shared agy acp process from orca-sessions file names (ADR-0117)', async () => {
+    await withFakeHome(async (h) => {
+      await seedSummaryDb(h, [
+        { id: ID1, title: 'First chat', updatedAt: '2026-11-26 10:01:00+00:00', workspaces: ['/work/a'] },
+        { id: ID2, title: 'Second chat', updatedAt: '2026-11-26 10:02:00+00:00', workspaces: ['/work/b'] },
+      ])
+      await h.write(`${MAIN}/conversations/${ID1}.db`, 'sqlite')
+      await h.write(`${MAIN}/conversations/${ID2}.db`, 'sqlite')
+      for (const id of [ID1, ID2, ID3]) await h.write(`${MAIN}/orca-sessions/${id}.json`, '{}', 0o600)
+      const rt = await createRuntime({ env: h.env, builtins, now: () => NOW })
+      const r = await listLiveSessions(
+        rt,
+        {},
+        {
+          processes: async () => [proc(501, 'agy acp')],
+          envVar: async (_pid, name) =>
+            name === ORCA_STRUCTURED_VAR
+              ? '1'
+              : name === 'ORCA_SHARED_TOOL_PROCESS_PROVIDER'
+                ? 'antigravity'
+                : undefined,
+          openFiles: async () => [],
+        },
+      )
+      const rows = r.sessions.map((s) => [s.sessionId, s.pid, s.guessed, s.title, s.startedFrom])
+      assert.deepEqual(rows.sort(), [
+        [ID1, 501, false, 'First chat', 'orca'],
+        [ID2, 501, false, 'Second chat', 'orca'],
+      ])
+    })
+  })
+
   it('attributes concurrent agy main and extra accounts strictly by --app_data_dir and live account (ADR-0090)', async () => {
     await withFakeHome(async (h) => {
       const subDir = '.gemini/antigravity-cli-002'

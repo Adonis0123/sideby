@@ -56,9 +56,14 @@ async function on(h: FakeHome, every = 10, extra: object = {}) {
 
 /** A clock that moves only when the hook sleeps; `onSleep` runs after each move, with the minutes passed so far. */
 function fake(
-  opts: { onSleep?: (minutes: number) => Promise<void>; parentGone?: () => boolean; id?: string } = {},
+  opts: {
+    onSleep?: (minutes: number) => Promise<void>
+    parentGone?: () => boolean
+    id?: string
+    start?: number
+  } = {},
 ) {
-  const start = Date.now()
+  const start = opts.start ?? Date.now()
   let t = start
   let n = 0
   const deps: ProgressHookDeps & { readonly sleeps: number; readonly minutes: number } = {
@@ -218,7 +223,11 @@ describe('progress hook: Stop', () => {
       const f = fake({
         onSleep: async (m) => {
           if (m !== 1) return
-          next = watchWhileWaiting(stopInput({ promptId: 'p-2' }), h.env, fake({ id: 'w2' }))
+          next = watchWhileWaiting(
+            stopInput({ promptId: 'p-2' }),
+            h.env,
+            fake({ id: 'w2', start: f.now!().getTime() }),
+          )
           while ((await readWatch(stateDir, SID))?.id !== 'w2') await new Promise((r) => setTimeout(r, 1))
         },
       })
@@ -232,7 +241,11 @@ describe('progress hook: Stop', () => {
       const g = fake({
         onSleep: async (m) => {
           if (m === 2)
-            await watchWhileWaiting(stopInput({ promptId: 'p-note', tasks: [] }), h.env, fake({ id: 'w2' }))
+            await watchWhileWaiting(
+              stopInput({ promptId: 'p-note', tasks: [] }),
+              h.env,
+              fake({ id: 'w2', start: g.now!().getTime() }),
+            )
         },
       })
       assert.deepEqual(await watchWhileWaiting(stopInput(), h.env, g), { exit: 0 })
@@ -282,7 +295,11 @@ describe('progress hook: Stop', () => {
         ...fake({ id: 'w1' }),
         // Between this watch's last check and its wake-up mark, the next turn's Stop replaces the record.
         beforeWake: async () => {
-          next = watchWhileWaiting(stopInput({ promptId: 'p-2' }), h.env, fake({ id: 'w2' }))
+          next = watchWhileWaiting(
+            stopInput({ promptId: 'p-2' }),
+            h.env,
+            fake({ id: 'w2', start: f.now!().getTime() }),
+          )
           await new Promise((r) => setTimeout(r, 100))
         },
       }
@@ -375,6 +392,58 @@ describe('progress hook: Stop', () => {
     })
   })
 
+  it('a delayed Stop with the same millisecond timestamp never replaces a newer distinct watch', async () => {
+    await withFakeHome(async (h) => {
+      await on(h, 10)
+      const { stateDir } = resolvePaths(h.env)
+      const at = new Date(Date.now()).toISOString()
+      assert.equal(await writeWatch(stateDir, SID, { id: 'w2', since: at, at }), true)
+      assert.equal(await writeWatch(stateDir, SID, { id: 'w1', since: at, at }), false)
+      assert.equal((await readWatch(stateDir, SID))?.id, 'w2')
+      assert.equal(await writeWatch(stateDir, SID, { id: 'w2', since: at, at }), true)
+
+      let open = () => {}
+      const gate = new Promise<void>((r) => {
+        open = r
+      })
+      const input = (async function* () {
+        await gate
+        yield JSON.stringify(stopInput({ promptId: 'p-1' }))
+      })()
+      const tiedAt = new Date(Date.parse(at) + 1000)
+      const fa = { ...fake({ id: 'w-old' }), entered: tiedAt, now: () => tiedAt }
+      const err: string[] = []
+      const first = runProgressHook(
+        ['claude', 'Stop'],
+        h.env,
+        input,
+        { err: { write: (s) => err.push(s) } },
+        fa,
+      )
+      let firstExit: number | undefined
+      let t = tiedAt.getTime()
+      const second = await watchWhileWaiting(stopInput({ promptId: 'p-2' }), h.env, {
+        id: 'w-new',
+        entered: tiedAt,
+        now: () => new Date(t),
+        sleep: async (ms) => {
+          const prev = t
+          t += ms
+          if (prev === tiedAt.getTime()) {
+            open()
+            firstExit = await first
+          }
+        },
+        parentGone: () => false,
+      })
+      assert.equal(second.exit, 2)
+      assert.equal(firstExit, 0)
+      assert.deepEqual(err, [])
+      assert.equal(fa.sleeps, 0)
+      assert.equal((await readWatch(stateDir, SID))?.id, 'w-new')
+    })
+  })
+
   it('a prompt sent between the last check and the wake-up drops the reminder, which would only queue behind it', async () => {
     await withFakeHome(async (h) => {
       await on(h, 10)
@@ -446,8 +515,8 @@ describe('progress hook: Stop', () => {
         beforeRemove: async (name) => {
           if (rewritten || !name.startsWith(hashOf('busy'))) return
           rewritten = true
-          await writeWatch(stateDir, 'busy', { ...watch, id: 'new' })
           const later = new Date(now.getTime() + 1000)
+          await writeWatch(stateDir, 'busy', { ...watch, id: 'new', at: later.toISOString() })
           await writePromptRecord(
             stateDir,
             'busy',

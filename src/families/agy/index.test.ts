@@ -225,7 +225,7 @@ describe('Antigravity CLI family (ADR-0090)', () => {
       assert.equal(created.account.ref, 'agy:work')
       assert.equal((await stat(created.account.dir)).mode & 0o777, 0o700)
       const sharedPaths = created.steps.map((s) => s.item)
-      assert.deepEqual(sharedPaths, ['settings.json', 'skills'])
+      assert.deepEqual(sharedPaths, ['settings.json', 'skills', 'orca-sessions'])
       await assert.rejects(stat(join(created.account.dir, 'conversations')))
 
       await h.write(`.gemini/antigravity-cli-work/${AGY_OAUTH_TOKEN_FILE}`, 'secret-tok', 0o644)

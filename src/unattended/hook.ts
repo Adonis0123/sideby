@@ -61,9 +61,9 @@ import {
 } from '../core/unattended-pending.ts'
 import {
   clearRetryStreak,
+  confirmRetryWake,
   countFailure,
   passingFailure,
-  RETRY_LIMIT,
   readRetryStreak,
   retryDelay,
   retryGaveUpText,
@@ -120,6 +120,7 @@ export interface UnattendedHookDeps {
   afterKeep?: () => Promise<unknown>
   /** Desktop Presence probe override for tests (`ADR-0094`). */
   probeDesktop?: DesktopPresenceProbe
+  lockWait?: { timeoutMs: number; pollMs: number }
 }
 
 function readInput(input: AsyncIterable<string | Uint8Array> | string): Promise<string> {
@@ -741,7 +742,13 @@ async function decide(
   if (stop && family === 'claude') {
     early = await readInput(input)
     const sessionId = text(parseObject(early)?.session_id, 256)
-    if (sessionId) await clearRetryStreak(paths.stateDir, sessionId).catch(() => {})
+    if (sessionId)
+      await clearRetryStreak(
+        paths.stateDir,
+        sessionId,
+        now,
+        deps.lockWait ? { lockWait: deps.lockWait } : undefined,
+      ).catch(() => {})
   }
   const { schedule, answerWait, askWhileHere, whenAway } = await readUnattendedPolicyConfig(paths.configFile)
   const override = await readUnattendedOverride(paths.stateDir)
@@ -1368,25 +1375,26 @@ async function retryAfterFailure(
   deps: UnattendedHookDeps,
 ): Promise<string | undefined> {
   const clock = deps.now ?? (() => new Date())
-  const now = clock()
+  const entered = clock()
   const v = parseObject(await readInput(input))
   if (!v) return undefined
   const sessionId = text(v.session_id, 256)
   if (!sessionId) return undefined
   const paths = resolvePaths(env)
+  const lockOpts = deps.lockWait ? { lockWait: deps.lockWait } : undefined
   const error = typeof v.error === 'string' ? v.error : undefined
   const said = [text(v.last_assistant_message, 1000), text(v.error_details, 1000)].filter(Boolean).join(' ')
   // A later failure that is not retried (a used-up Quota, a lasting error) or comes while the mode is off still
   // takes over the session: the wait an earlier failure left must not wake it.
-  if (!error || !passingFailure(error, said) || !(await isOn(env, now, sessionId, deps)).on) {
-    await clearRetryStreak(paths.stateDir, sessionId).catch(() => {})
+  if (!error || !passingFailure(error, said) || !(await isOn(env, entered, sessionId, deps)).on) {
+    await clearRetryStreak(paths.stateDir, sessionId, entered, lockOpts).catch(() => {})
     return undefined
   }
-  const streak = await countFailure(paths.stateDir, sessionId, now)
-  if (streak.count > RETRY_LIMIT) {
+  const counted = await countFailure(paths.stateDir, sessionId, entered, lockOpts)
+  if (counted.status === 'superseded') return undefined
+  if (counted.status === 'gave-up') {
     const account = text(env.SIDEBY_ACCOUNT, 256)
     const cwd = text(v.cwd)
-    await clearRetryStreak(paths.stateDir, sessionId).catch(() => {})
     await addPendingDecision(
       paths.stateDir,
       {
@@ -1397,15 +1405,17 @@ async function retryAfterFailure(
         ...(cwd ? { cwd } : {}),
         text: retryGaveUpText(error, text(v.last_assistant_message, 1000) ?? ''),
       },
-      now,
+      entered,
       { dedupe: true },
     ).catch(() => {})
     return undefined
   }
+  const { streak } = counted
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
   await sleep(retryDelay(streak.count))
   if ((deps.parentGone ?? (() => process.ppid === 1))()) return undefined
   if ((await readRetryStreak(paths.stateDir, sessionId))?.token !== streak.token) return undefined
   if (!(await isOn(env, clock(), sessionId, deps)).on) return undefined
+  if (!(await confirmRetryWake(paths.stateDir, sessionId, streak.token, clock(), lockOpts))) return undefined
   return retryMessage(error, text(v.last_assistant_message, 1000) ?? '', streak.count, prefersChinese(env))
 }
