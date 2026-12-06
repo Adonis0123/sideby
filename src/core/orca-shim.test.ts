@@ -171,7 +171,7 @@ describe('orca shim, shell routing, and Chat title helpers (ADR-0096)', () => {
       const realAgy = join(h.bin, 'agy')
       await writeFile(
         realAgy,
-        `#!/bin/sh\nprintf "REAL:%s:%s\\n" "\${SIDEBY_AGY_SHIM_ACTIVE:-}" "$*" >> "${logFile}"\n`,
+        `#!/bin/sh\nprintf "REAL:%s:%s:%s\\n" "\${SIDEBY_AGY_SHIM_ACTIVE:-}" "\${AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-}" "$*" >> "${logFile}"\n`,
         { mode: 0o755 },
       )
       const fakeSideby = h.path('fake-sideby.sh')
@@ -191,15 +191,20 @@ describe('orca shim, shell routing, and Chat title helpers (ADR-0096)', () => {
       await runFile(shimFile, ['-r', 'prev', '--model', 'm1', 'acp'], {
         env: { ...testEnv, ORCA_STRUCTURED_SESSION: '1' },
       })
+      const inherited = { ...testEnv, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1', SIDEBY_AGY_SHIM_ACTIVE: '1' }
+      await runFile(shimFile, ['-p', '--app_data_dir'], { env: inherited })
+      await runFile(shimFile, ['--app_data_dir=antigravity-cli-work', '-p', 'hi'], { env: inherited })
 
       const lines = (await readFile(logFile, 'utf8')).trim().split('\n')
       assert.deepEqual(lines, [
-        'REAL:1:--version',
-        'REAL:1:acp',
+        'REAL:1::--version',
+        'REAL:1::acp',
         'SHIM:agy-shim -- acp',
-        'REAL:1:-- acp',
-        'REAL:1:acp --app_data_dir /tmp/custom',
+        'REAL:1::-- acp',
+        'REAL:1::acp --app_data_dir /tmp/custom',
         'SHIM:agy-shim -- -r prev --model m1 acp',
+        'REAL:1::-p --app_data_dir',
+        'REAL:1:1:--app_data_dir=antigravity-cli-work -p hi',
       ])
 
       const conflict = parseOrcaAntigravityInspect(

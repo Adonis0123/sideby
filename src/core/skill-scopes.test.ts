@@ -8,7 +8,7 @@ import { codexFolder, codexSetsSkills, scopeVerdict } from './skill-scopes.ts'
 
 describe('skill scopes: Codex options and scope paths', () => {
   it('reads the folder from every -C / --cd form, the last one before `--` winning', () => {
-    const cwd = '/home/me/own'
+    const cwd = '/work/me/own'
     for (const args of [
       ['-C', '/w/api'],
       ['-C/w/api'],
@@ -19,7 +19,7 @@ describe('skill scopes: Codex options and scope paths', () => {
       ['-C', '/elsewhere', 'exec', '-C/w/api', 'hi'],
     ])
       assert.equal(codexFolder(args, cwd), '/w/api', args.join(' '))
-    assert.equal(codexFolder(['exec', '-C', '../w'], cwd), '/home/me/w')
+    assert.equal(codexFolder(['exec', '-C', '../w'], cwd), '/work/me/w')
     assert.equal(codexFolder(['exec', '--', '-C/w/api'], cwd), cwd)
     assert.equal(codexFolder(['-c', 'model="o3"', 'exec'], cwd), cwd)
   })

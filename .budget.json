@@ -401,13 +401,14 @@
     }
   },
   "tests": {
-    "total": 2256,
+    "total": 2260,
     "files": {
       "mods/claude/hooks/register.test.ts": 8,
       "scripts/budget.test.ts": 7,
       "scripts/chrome.test.ts": 4,
       "scripts/demo-mark.test.ts": 3,
       "scripts/design-system.test.ts": 6,
+      "scripts/leak-check.test.ts": 1,
       "scripts/local.test.ts": 9,
       "scripts/manifest.test.ts": 1,
       "scripts/release.test.ts": 1,
@@ -454,7 +455,7 @@
       "src/core/config.test.ts": 21,
       "src/core/desktop-app.test.ts": 24,
       "src/core/desktop-presence.test.ts": 7,
-      "src/core/disabled.test.ts": 5,
+      "src/core/disabled.test.ts": 6,
       "src/core/edit-settings.test.ts": 11,
       "src/core/egress.test.ts": 6,
       "src/core/file-memo.test.ts": 6,
@@ -532,7 +533,7 @@
       "src/core/unattended-attended.test.ts": 11,
       "src/core/unattended-ended.test.ts": 11,
       "src/core/unattended-followup.test.ts": 7,
-      "src/core/unattended-grok.test.ts": 2,
+      "src/core/unattended-grok.test.ts": 3,
       "src/core/unattended-pending.test.ts": 8,
       "src/core/unattended-state.test.ts": 22,
       "src/core/unattended.test.ts": 17,
@@ -542,7 +543,7 @@
       "src/families/agy/deliver.test.ts": 6,
       "src/families/agy/history.test.ts": 5,
       "src/families/agy/index.test.ts": 18,
-      "src/families/agy/live-sessions.test.ts": 5,
+      "src/families/agy/live-sessions.test.ts": 6,
       "src/families/agy/mod.test.ts": 3,
       "src/families/agy/usage.test.ts": 4,
       "src/families/claude/ai-task.test.ts": 3,
@@ -871,9 +872,21 @@
       },
       {
         "date": "2026-12-06",
-        "reason": "reproduces Turn Retry unlocked/tombstone/wake concurrency races and progress writeWatch same-millisecond clobber by failing first",
+        "reason": "agy shared Orca acp process lists every Chat; reproduces no-session bug by failing first",
         "from": 2253,
-        "to": 2256
+        "to": 2254
+      },
+      {
+        "date": "2026-12-06",
+        "reason": "PR 1 hotfix regression checks, each verified failing before its fix: leak-check fail-closed with directory symlinks, grok --unattended coverage and notice parity per account, disable --help/--keep drift",
+        "from": 2254,
+        "to": 2257
+      },
+      {
+        "date": "2026-12-06",
+        "reason": "reproduces Turn Retry unlocked/tombstone/wake concurrency races and progress writeWatch same-millisecond clobber by failing first",
+        "from": 2257,
+        "to": 2260
       }
     ]
   },
