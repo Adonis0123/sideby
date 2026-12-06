@@ -16,6 +16,7 @@ import {
   type WaitingFile,
   writeJsonFile,
 } from '../core/handoff-chain.ts'
+import { readStreamText } from '../core/leaf-util.ts'
 import { resolvePaths } from '../core/paths.ts'
 import { progressReminderTurn } from '../core/progress-state.ts'
 import { claudeHookReader } from '../families/claude/handoff-hook.ts'
@@ -52,14 +53,8 @@ const EVENTS = new Set<string>(['SessionStart', 'PostToolUse', 'Stop', 'StopFail
 export const WATCH_EVERY_MS = 15_000
 export const WATCH_FOR_MS = (4 * 60 + 55) * 60_000
 
-async function readAll(stream: AsyncIterable<Uint8Array | string>): Promise<string> {
-  const chunks: Buffer[] = []
-  try {
-    for await (const c of stream) chunks.push(typeof c === 'string' ? Buffer.from(c) : Buffer.from(c))
-  } catch {
-    // keep what arrived
-  }
-  return Buffer.concat(chunks).toString('utf8')
+function readAll(stream: AsyncIterable<Uint8Array | string>): Promise<string> {
+  return readStreamText(stream, { partialOnError: true })
 }
 
 const contextOutput = (text: string, hookEventName: 'SessionStart' | 'PostToolUse' = 'PostToolUse') => ({

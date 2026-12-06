@@ -6,19 +6,17 @@ import { execFile } from 'node:child_process'
 import { existsSync, statSync } from 'node:fs'
 import { mkdir, readFile, realpath, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { writeFileAtomic } from '../../core/fs-safe.ts'
+import { packageRoot } from '../../core/version.ts'
 import type { Env } from '../../types.ts'
 
 export const MOD_MIN_VERSION = '2.1.287'
 
-/** The mod folder: three levels above this file in a checkout, four in the published `dist/src`. */
+/** The mod folder in the sideby package this code runs from, or undefined when the package has none. */
 export function claudeModDir(): string | undefined {
-  for (const rel of ['../../../mods/claude', '../../../../mods/claude']) {
-    const dir = fileURLToPath(new URL(rel, import.meta.url))
-    if (existsSync(join(dir, '.claude-plugin', 'plugin.json'))) return dir
-  }
-  return undefined
+  const root = packageRoot()
+  const dir = root && join(root, 'mods', 'claude')
+  return dir && existsSync(join(dir, '.claude-plugin', 'plugin.json')) ? dir : undefined
 }
 
 /** `2.1.304` from `claude --version` output such as `2.1.304 (Claude Code)`. */

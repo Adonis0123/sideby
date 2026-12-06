@@ -37,3 +37,48 @@ Before turning it on, tell the user in one line each:
 - In the Panel it is **Settings › Shared memory**.
 
 Never read or quote the memory files' text to answer: `sideby memory --json` gives names and counts only.
+
+## Skill scopes (Claude Code and Codex)
+
+A skill scope keeps some skills to some folders (spec §3.49, ADR-0106). A Claude Code or Codex session sideby starts in a git repository outside every path of the scopes that list a skill does not see that skill, so it takes no room in the skill list and is never picked there. Inside, the skills show as usual. Nothing is hidden until the user sets one.
+
+```sh
+sideby skills --json                       # { scopes[], repoSkills[], families, dir: { path, project?, hidden[], scopes?, why?, repo?, overrides, codexOff[] } }
+sideby skills --dir ~/code/app --json      # what a session started in that folder hides
+sideby config set skillScopes '[{"name":"work","paths":["~/work"],"skills":["deploy","tickets"]}]' --json
+                                           # exit 10: the change; run again with --yes after the user agrees
+sideby config unset skillScopes --json     # exit 10, then --yes: nothing hidden any more
+```
+
+Tell the user in one line each before changing it:
+- The project is the git repository's main checkout: a worktree counts as its main repository, wherever the worktree lives; a Codex `-C`/`--cd` folder counts instead of the current one. `paths` are absolute or start with `~/`.
+- A skill listed by two scopes shows wherever either scope holds the project.
+- Claude Code gets `skillOverrides` set to `off` in sideby's own `--settings` file; Codex gets `-c skills.config=[{name=…,enabled=false}]`, next to its own `config.toml` entries. Every session sideby starts gets it, headless runs (`-p`, `codex exec`) and AI Tasks included.
+- Every skill still shows outside any git repository, where sideby cannot tell the project (a submodule, a separate git folder), in a session given its own `--settings` or `-c skills.config` (the launch says so), and in sessions sideby does not start (plain `claude`, a resume of a main-account session, other apps). A resume routed to the account holding the session hides as usual.
+- sideby changes only Claude Code and Codex sessions. Other tools (Grok Build, Antigravity CLI, pi) keep their skills as they are, unless a skill manager turns some off in that tool for every project.
+- `sideby config set skillScopes` replaces the whole list: read it first with `sideby config get skillScopes --json` and send the list with the change.
+- In the Panel it is **Settings › Skill scopes** (read-only there; changes go through the AI or the command above).
+
+### Repository skills on demand
+
+A repository can ship many skills of its own (`.claude/skills`, `.agents/skills`). Config `repoSkills` (spec §3.50, ADR-0107) keeps the ones the user uses and takes the rest out of the AI's list until needed, in Claude Code and Codex sessions sideby starts in that repository or one of its worktrees. Usually a skill manager that counts use writes it; set it by hand only when the user asks.
+
+```sh
+sideby skills --dir ~/work/api --json      # repoSkills[]: { root, others, kept, onDemand[], collapse, keptCollapsed, why? }; dir.repo: { root, checkout, others, onDemand[], collapse }
+sideby config set repoSkills '[{"root":"~/work/api","keep":["deploy"],"others":"user-invocable-only","collapse":{"lint":"name-only"}}]' --json
+                                           # exit 10: the change; run again with --yes after the user agrees
+```
+
+Tell the user in one line each before changing it:
+- `root` is the repository's main checkout. A worktree uses its own `.claude/skills` and `.agents/skills` (folder names only) against the main checkout's entry.
+- `others`: `user-invocable-only` (default; the AI does not see them, `/<name>` still runs them in Claude Code), `name-only` (names without descriptions) or `off`. Codex turns them off whatever `others` says.
+- A skill a skill scope turns off stays off. Nothing changes when the skill folders cannot be read.
+- `collapse` (spec §3.51, ADR-0108; "只留下关键的", "这些技能在这个仓库里收起来", "collapse these skills here") lists any skill less in that repository and its worktrees, each at its own mode: the user's own skills, scoped ones, or ones the repository ships, even kept ones. The strictest mode wins where lists name one skill. Codex has no name-only: a name-only skill the checkout does not ship stays listed there, every other one is turned off. `dir.overrides` is what Claude Code gets there, `dir.codexOff` what Codex turns off.
+- `sideby config set repoSkills` replaces the whole list; read it first with `sideby config get repoSkills --json`.
+
+## Tasks and commands from SKILL.md
+
+The full routing rows, with every example phrase and command.
+
+- **Keep some skills to some projects ("公司技能只在公司仓库里出现", "个人项目里别显示这些技能", "hide my work skills in personal projects", "这个项目里怎么没有 deploy 技能")**: `sideby skills --dir <folder> --json` (the scopes and what a session there hides), then `sideby config get skillScopes --json`, then `sideby config set skillScopes '<whole list>' --json` (exits 10 with the change; rerun with `--yes` after they agree); a repository ships too many skills ("仓库自带的技能太多", "仓库技能按需开启", "only show the repo skills I use"): `sideby skills --dir <repo> --json` (its `repoSkills` entry and on-demand list), then `sideby config get repoSkills --json` and `sideby config set repoSkills '<whole list>' --json` (exits 10; `--yes` after they agree)
+- **Share Claude's project memory between accounts, or another account does not remember what one learned about a project ("别的账号不记得这个项目", "多账号共享 memory", "让所有 Claude 账号共用记忆", "share memory between my Claude accounts", "cc008 doesn't know what cc002 learned")**: `sideby memory --json` (setting, and while on, where `--dir <folder>`'s memory goes and which projects still wait to be moved), then `sideby memory on --json` (exits 10 with the change; rerun with `--yes` after they agree), then `sideby doctor claude --json` and `--fix` after they agree; `sideby memory off` keeps what is in the main account

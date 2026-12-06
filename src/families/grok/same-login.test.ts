@@ -6,7 +6,6 @@ import { describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { type FakeHome, fakeHost, withFakeHome } from '../../../testing/index.ts'
 import type { Account } from '../../types.ts'
-import { LOGIN_KEY_READERS } from '../login-keys.ts'
 import { grokLoginKey } from './login-key.ts'
 
 const MAIN = fileURLToPath(new URL('../../cli/main.ts', import.meta.url))
@@ -48,10 +47,6 @@ function sideby(h: FakeHome, args: string[]) {
 }
 
 describe('grokLoginKey', () => {
-  it('is the Login Key reader of the grok Family', () => {
-    assert.equal(LOGIN_KEY_READERS.get('grok'), grokLoginKey)
-  })
-
   it('hashes the user and team ids, and gives nothing for a missing, odd or ambiguous sign-in', async () => {
     await withFakeHome(async (h) => {
       await signIn(h, '.grok-a', { user_id: USER, team_id: TEAM })

@@ -305,6 +305,27 @@ const ENTRIES: SearchEntry[] = [
     cliCommand: 'sideby trust',
   },
   {
+    id: 'setting.speed',
+    kind: 'setting',
+    title: { en: 'Output speed', zh: '输出速度' },
+    synonyms: [
+      'speed',
+      'tokens per second',
+      'tokens/s',
+      'tps',
+      'output speed',
+      'status line',
+      'grok status line',
+      '速度',
+      '输出速度',
+      '每秒 token',
+      '状态栏',
+    ],
+    panel: at(SET, { en: 'Output speed', zh: '输出速度' }),
+    target: { settings: 'speed', find: 'speed' },
+    cliCommand: 'sideby speed',
+  },
+  {
     id: 'setting.memory',
     kind: 'setting',
     title: { en: 'Shared memory', zh: '共享记忆' },
@@ -325,6 +346,35 @@ const ENTRIES: SearchEntry[] = [
     panel: at(SET, { en: 'Shared memory', zh: '共享记忆' }),
     target: { settings: 'memory', find: 'memory' },
     cliCommand: 'sideby memory',
+  },
+  {
+    id: 'setting.skill-scopes',
+    kind: 'setting',
+    title: { en: 'Skill scopes', zh: '技能范围' },
+    synonyms: [
+      'skills',
+      'skill scope',
+      'hide skills',
+      'company skills',
+      'work skills',
+      'skillOverrides',
+      'skills.config',
+      'repoSkills',
+      'repository skills',
+      'on-demand skills',
+      'collapse skills',
+      '技能',
+      '仓库技能',
+      '按需技能',
+      '收起技能',
+      '技能范围',
+      '隐藏技能',
+      '公司技能',
+      '按项目显示技能',
+    ],
+    panel: at(SET, { en: 'Skill scopes', zh: '技能范围' }),
+    target: { settings: 'scopes', find: 'scopes' },
+    cliCommand: 'sideby skills',
   },
   {
     id: 'setting.quota-checks',
@@ -680,7 +730,7 @@ export function catalogMatchLevel(text: string, q: string): number {
   const s = catalogNorm(text)
   if (s === q) return 0
   if (s.startsWith(q)) return 1
-  if (s.split(/[\s,→()/-]+/).some((w) => w && w.startsWith(q))) return 2
+  if (s.split(/[\s,→()/-]+/).some((w) => w !== '' && w.startsWith(q))) return 2
   return s.includes(q) ? 3 : -1
 }
 

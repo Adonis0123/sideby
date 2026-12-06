@@ -27,7 +27,7 @@ Then:
 - **Subscription account**: tell the user to run `sideby login claude:work` in their own terminal (for pi, `sideby login pi:<name>` starts pi; then they type `/login`). Do not run it for them.
 - **API account**: tell the user to run `sideby key <ref>` in their own terminal (or click **Enter key** in the Panel), which writes the key without showing it, or to open the `proxy.env` path printed by `new` in their editor. Never ask for the key or read the file yourself. It then shows `login: "not-needed"`.
 - **pi**: a `proxy.env` in a pi account only loads provider keys; the account stays a subscription account and still needs `/login`.
-- **agy** (Antigravity CLI): subscription accounts only (`sideby new agy <name> --alias agy002` creates `~/.gemini/antigravity-cli-<name>` sharing `settings.json`, `skills`, and `~/.gemini/config/`, while keeping `antigravity-oauth-token`, sessions, and history separate). Non-main accounts run with `--app_data_dir=antigravity-cli-<name>` and `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, leaving real `HOME` and the main system keychain untouched (`sideby login agy:<name>` starts `agy` for Google OAuth sign-in). `sideby new agy … --api` is refused (`code: "create-refused"`). Do not work around this by changing `HOME` or linking keychains.
+- **agy** (Antigravity CLI): subscription accounts only (`sideby new agy <name> --alias agy002` creates `~/.gemini/antigravity-cli-<name>` sharing `settings.json`, `skills`, `orca-sessions` (Orca Chat identity files) and `~/.gemini/config/`, while keeping `antigravity-oauth-token`, sessions, and history separate). Non-main accounts run with `--app_data_dir=antigravity-cli-<name>` and `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, leaving real `HOME` and the main system keychain untouched (`sideby login agy:<name>` starts `agy` for Google OAuth sign-in). `sideby new agy … --api` is refused (`code: "create-refused"`). Do not work around this by changing `HOME` or linking keychains.
 - Afterwards: `sideby doctor <ref> --json` to confirm the new account is healthy, then the user starts it with `sideby run <ref>`.
 
 ## Switch an account to another login
@@ -101,3 +101,20 @@ Use `sideby args` to set Host arguments shared by every account of a family (sto
 - Clear: `sideby args <family> --clear --json` exits 10 first, then `--yes`.
 - Precedence: family defaults come before per-account `accounts.<ref>.args`, short-command arguments and command-line arguments, so per-account or one-off overrides still win. Under default `ask.permissions: checked`, AI Tasks still strip permission-bypass flags from family defaults.
 
+## Antigravity CLI (`agy`) accounts
+
+(Moved from SKILL.md.)
+
+`agy:main` lives at `~/.gemini/antigravity-cli` (system keychain login); extra `agy` accounts (`sideby new agy <name> --alias agy002`) live at `~/.gemini/antigravity-cli-<name>`, keep real `HOME` and share `~/.gemini/config/`, and isolate via `--app_data_dir` and `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`. Never pass `--api` for `agy` (refused) and do not enable mid-session Auto Handoff for `agy`; its quota comes from `agy [selectArgs] -p /usage` per model group, and `sideby next agy` / pick commands (default `ag`) rank by `agy.pickGroup` (default `Gemini Models`).
+
+## Tasks and commands from SKILL.md
+
+The full routing rows, with every example phrase and command.
+
+- **Pause or resume a tool's subscription accounts ("暂停 Claude", "pause claude subscriptions", "re-enable claude")**: `sideby disable <family|ref> [--keep <accounts>] [--all] --json`, `sideby enable <family|ref> --json`, `sideby disable --json`
+- **Remove a non-main account ("delete cc002", "remove claude:work", "删除这个废弃账号")**: `sideby remove <ref|alias> --json` (alias `sideby rm`, exits 10 with the plan; show it and ask the user), then `--yes --json`
+- **Sign an account in again or switch it to another login ("换个账号登录", "两个目录登录的是同一个号", "sign claude:work in with another account")**: `sideby list --json` (`identity`, `sameLogin`), then give the user `sideby login <ref>`
+- **Sign in again an account whose sign-in expired ("re-login cc003", "重新登录 cc003", "登录过期了帮我重新登录")**: `sideby list --json` (`loginProblem`), then give the user `sideby login <ref>`
+- **Rename or remove a short command ("把别名 cc-relay 改成 relay")**: `sideby alias rename <old> <new> --json`, `sideby alias rm <short> --json`
+- **One command that always starts the account with the most quota left ("加个 cc", "自动挑额度最多的账号启动", "start whichever has room")**: `sideby alias add <short> --pick <family> --json` (exit 10 first), `sideby alias list --json`
+- **Set or clear default launch arguments for every account of a tool ("给所有 agy 账号默认加 --dangerously-skip-permissions", "set default launch args for agy", "默认 yolo 模式")**: `sideby args [family] --json`, `sideby args <family> --json -- <args...>` (exit 10 first, then `--yes`), `sideby args <family> --clear --json` (exit 10 first)

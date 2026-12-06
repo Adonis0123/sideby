@@ -206,6 +206,10 @@ describe('planHandoff', () => {
     assert.equal(plan.pick, 'claude:001', 'main would win the tie, but it shares the quota of 001')
     // Without a current Account nothing is skipped.
     assert.equal(planHandoff('claude', [main, one, work], NOW).pick, 'claude:main')
+    const borrowed = { ...quota([30, 2]), from: 'claude:001' } as QuotaResult
+    const lone = planHandoff('claude', [cand('main', borrowed)], NOW)
+    assert.equal(lone.pick, 'claude:main')
+    assert.equal(lone.accounts[0]?.quotaFrom, 'claude:001')
     // Only the same login left: the current one itself is full, so nothing can be picked.
     const full = quota([95, 2])
     const p2 = planHandoff(
@@ -215,12 +219,6 @@ describe('planHandoff', () => {
       { from: 'claude:001' },
     )
     assert.equal(p2.pick, null)
-  })
-
-  it('reports where a shared Quota was read from', () => {
-    const borrowed = { ...quota([30, 2]), from: 'claude:001' } as QuotaResult
-    const plan = planHandoff('claude', [cand('main', borrowed)], NOW)
-    assert.equal(plan.accounts[0]?.quotaFrom, 'claude:001')
   })
 
   it('a Last Resort picks the least used full Account under 100%, ahead of API, and marks the plan tight', () => {

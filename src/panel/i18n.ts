@@ -1509,12 +1509,51 @@ const en = {
   'hv.empty': 'This session has no messages to show.',
   'hv.readOnly': 'Read only. To go on, copy the command and paste it in a terminal.',
   'spage.jump': 'Go to its Orca tab',
+  'spage.restart': 'Restart session',
+  'restart.title': 'Restart {label}?',
+  'restart.explain':
+    'sideby will close Claude Code in its Orca tab, wait for it to exit, and reopen the same session there.',
+  'restart.keeps':
+    'Your conversation, account, and settings stay as they are. Use this to pick up new plugins, settings, or a sideby update.',
+  'restart.apply': 'Restart',
+  'restart.busy': 'Restarting in its Orca tab... This can take up to a minute.',
+  'restart.done': '{label} restarted.',
+  'restart.unconfirmed': 'Restart command sent, but the session has not shown up yet. Check its Orca tab.',
+  'restart.why.not-supported': 'Only Claude Code sessions can be restarted here for now.',
+  'restart.why.guessed': 'sideby could not tell which running program belongs to this session.',
+  'restart.why.not-in-orca': 'This session is not running in an Orca tab.',
+  'restart.why.shared-terminal': 'Another session is running in the same Orca tab.',
+  'restart.why.this-session': 'This session asked for the restart, so it cannot restart itself.',
+  'restart.why.busy': 'This session is busy right now. Try again when it finishes.',
+  'restart.why.waits-for-you': 'This session is waiting for your reply. Answer it first.',
+  'restart.why.message-waiting': 'A message is waiting for you in this session. Handle it first.',
+  'restart.why.not-from-shell':
+    'This session was not started from a terminal command, so closing it would close the Orca tab. Restart it yourself.',
+  'restart.why.args-unclear':
+    'sideby cannot repeat the exact start command (for example, it opened with a first message). Restart it yourself.',
+  'restart.why.screen-unreadable':
+    "sideby could not read the session's input box. Check its Orca tab and try again.",
+  'restart.why.input-not-empty': 'There is text in the input box. Send or clear it, then try again.',
+  'restart.why.background-work':
+    'This session has background tasks running that a restart would stop. Try again when they finish.',
+  'restart.why.changed': 'The session changed while sideby was checking. Try again.',
+  'restart.why.send-failed': 'Orca did not accept the restart commands. Check the Orca tab and try again.',
+  'restart.why.did-not-exit':
+    'Claude Code did not close after /exit, so sideby stopped there. Check the Orca tab.',
+  'restart.why.disabled':
+    "This session's account is turned off in sideby, so sideby could not start it again. Turn the account back on first.",
+  'restart.why.in-progress': 'This session is already restarting. Wait for it to finish.',
+  'restart.why.shell-busy':
+    'Claude Code closed, but the Orca tab did not return to a terminal prompt, so sideby typed nothing. Run the command below in that tab to start the session again.',
+  'restart.why.resume-not-sent':
+    'Claude Code closed, but Orca did not accept the start command. Run the command below in the Orca tab.',
   'spage.askOne': "Tell {name}'s session that the tests pass.",
   'spage.askAny': 'Tell my running session that the tests pass.',
   'spage.copyFailTitle': 'Copy this by hand',
   'spage.copyFail':
     'The browser did not let sideby copy. The text is selected below: press {keys} to copy it.',
   'ai.ask.session': "Copy cc002's current session for another AI.",
+  'ai.ask.restart': 'Restart my idle Claude sessions so they load the new plugin.',
   'ai.ask.send': 'Tell cc002 to run the tests again and send me the result.',
   'ai.ask.inbound': 'Let my Claude sessions get messages without me approving each one.',
   'spage.send': 'Send to it',
@@ -1873,6 +1912,7 @@ const en = {
   'net.ipNotAsked': 'Not asked yet.',
   'net.ipLock': 'Add current IP',
   'net.ipAdd': 'Add',
+  'net.ipPlaceholder': 'e.g. 203.0.113.7',
   'net.ipAddLabel': 'IP address to allow',
   'net.ipRemove': 'Remove {ip}',
   'net.ipBad': '"{ip}" is not an IP address; type one such as 203.0.113.7, or use Add current IP.',
@@ -2290,6 +2330,16 @@ const en = {
   'ua.agyEnabledToast': 'Antigravity CLI is now covered by Unattended Mode.',
   'ua.agyRemovedToast': 'Removed sideby’s hook from Antigravity CLI.',
   'ua.agySetupFailed': 'Could not update Antigravity CLI hooks: {msg}',
+  'ua.grokCovered':
+    'Grok Build: covered for questions in every Grok session of the main account via {file} (follows Desktop Presence; prompts already open before you step away still wait).',
+  'ua.grokReady':
+    'Grok Build: questions can be covered in every Grok session of the main account after a one-time hook setup.',
+  'ua.grokBlocked': 'Grok Build: cannot set up hook ({msg}).',
+  'ua.grokPreviewNote':
+    'Adds one file, {file}, so Unattended Mode covers questions in Grok Build sessions. You can remove it any time.',
+  'ua.grokEnabledToast': 'Grok Build is now covered by Unattended Mode.',
+  'ua.grokRemovedToast': 'Removed sideby’s hook from Grok Build.',
+  'ua.grokSetupFailed': 'Could not update Grok Build hooks: {msg}',
   'ua.notSupported': '{hosts}: not supported yet.',
   'ua.listSep': ', ',
   'ua.readOnly': 'Read-only view. Use sideby unattended to change it.',
@@ -2317,6 +2367,54 @@ const en = {
     'Could not change progress updates: {msg}. It is back as it was; try again, or run sideby progress in a terminal.',
   'ai.ask.trust':
     'Stop Claude asking whether I trust a folder in one account when another of my accounts already trusts it.',
+  'ai.ask.speed': 'Show how many tokens per second the AI writes in my Grok sessions too.',
+  'sp.title': 'Output speed',
+  'sp.hint':
+    'How many tokens per second the AI writes, shown inside the session after each answer. Thinking counts; waiting for the first word, hooks and tools do not.',
+  'sp.partly': 'Some',
+  'sp.unsupported': 'Not yet',
+  'sp.modOn.claude': 'Shows on the line above the prompt, in sessions sideby starts.',
+  'sp.modOn.pi': "Shows in pi's footer, in sessions sideby starts.",
+  'sp.modOff': 'Turned off. To turn it on, run {cmd} or ask your AI.',
+  'sp.grokOn': 'Shows in the status line under the prompt, in every Grok session.',
+  'sp.grokOff':
+    "Not set up yet. Set up adds the speed to each Grok account's status line; an account's own status line command keeps working, and nothing else changes.",
+  'sp.grokPartly': 'Set up in some Grok accounts. Set up adds it to the others.',
+  'sp.grokOnSome':
+    'Shows in the status line under the prompt. An account that keeps its own status line shows no speed; see below.',
+  'sp.grokNone': 'No Grok account can take it now; why is under each account.',
+  'sp.no.codex': 'Not yet: sideby cannot add it to Codex yet.',
+  'sp.no.agy': 'Not possible: Antigravity CLI does not tell its status line how many tokens were written.',
+  'sp.acc.off': '{account}: not set up yet; Set up adds a status line at the end of {file}',
+  'sp.acc.offWrap':
+    '{account}: not set up yet; Set up keeps your own status line in {file} and adds the speed under it',
+  'sp.acc.onWrap': '{account}: shows the speed under your own status line ({file})',
+  'sp.prev.wrap':
+    '{account}: your status line command {command} keeps running. sideby runs it, shows its output as before and adds the speed on the line below.',
+  'sp.prev.add': '{account}: gets a status line of its own, with the speed, at the end of {file}.',
+  'sp.showChange': 'Show the exact change',
+  'sp.hideChange': 'Hide the exact change',
+  'sp.acc.on': '{account}: shows the speed ({file})',
+  'sp.acc.taken':
+    '{account}: keeps the status line it has in {file}, which sideby cannot add the speed to, so it shows no speed. To show the speed there instead, delete the [ui.status_line] section from that file and set up again.',
+  'sp.acc.taken.builtin':
+    "{account}: uses Grok's own built-in status line (set in {file}), which Grok draws itself, so sideby cannot add the speed to it. To see the speed instead, delete the [ui.status_line] section from that file and set up again; the built-in items then go away.",
+  'sp.acc.taken.off':
+    '{account}: has its status line turned off in {file}, so it shows no speed. To see the speed, delete the [ui.status_line] section from that file and set up again.',
+  'sp.acc.taken.inline':
+    '{account}: its status line in {file} is written on one line (status_line = { … }), which sideby cannot change safely. To see the speed, write it as a [ui.status_line] table and set up again.',
+  'sp.acc.taken.multiline':
+    '{account}: its status line command in {file} spans several lines, which sideby cannot change safely. To see the speed, put the command on one line and set up again.',
+  'sp.acc.taken.empty':
+    '{account}: its status line in {file} has an empty command, so there is nothing to run. To see the speed, delete the [ui.status_line] section from that file and set up again.',
+  'sp.setup': 'Set up…',
+  'sp.remove': 'Remove',
+  'sp.add': 'Add',
+  'sp.added': 'Added. Restart Grok to see the speed under the prompt.',
+  'sp.removed': 'Removed. Grok stops showing the speed after it restarts.',
+  'sp.undone': 'Undone.',
+  'sp.already': 'Already set up.',
+  'sp.failed': 'Could not change the Grok status line: {msg}',
   'tr.title': 'Folder trust',
   'tr.hint':
     'Claude Code asks each account once whether you trust a folder, and pressing Enter at that question ends the session. sideby can reuse the answer you already gave in another account.',
@@ -2359,6 +2457,29 @@ const en = {
     "Shared memory is on. Claude accounts sideby starts from now on use the main account's memory; Fix all moves what they already wrote.",
   'mm.offToast': 'Shared memory is off. Memory already in the main account stays.',
   'mm.failed': 'Could not change shared memory: {msg}. Try again, or run sideby memory in a terminal.',
+  'ai.ask.scopes': 'Keep my work skills to my work projects, and hide them everywhere else.',
+  'sk.title': 'Skill scopes',
+  'sk.hint':
+    'Some skills belong to some projects only. A skill scope hides them in Claude Code and Codex sessions sideby starts in other projects, so they take no room and are never picked there.',
+  'sk.none': 'No skill scopes yet: every skill shows in every project.',
+  'sk.count.one': '1 skill',
+  'sk.count.other': '{n} skills',
+  'sk.what':
+    'A project is the git repository a session works in (a worktree counts as its main repository). Outside the folders of a scope, its skills are hidden; inside, they show as usual.',
+  'sk.left':
+    'sideby changes only the Claude Code and Codex sessions it starts. Other tools (Grok Build, Antigravity CLI, pi) keep their skills as they are, unless a skill manager turns some off there for every project. Outside any git repository, and in sessions sideby does not start, every skill shows.',
+  'sk.repo.title': 'Repository skills on demand',
+  'sk.repo.count': '{kept} kept · {on} on demand',
+  'sk.repo.countCollapsed': '{kept} kept · {on} on demand · {col} collapsed',
+  'sk.repo.collapse':
+    "A repository's collapse list names any skill (your own, a scoped one, one it ships) to list less there: name only, /name only, or hidden. Codex has no name-only, so your own skills set to name only stay listed in Codex.",
+  'sk.repo.unread': 'Its skill folders cannot be read, so nothing changes there',
+  'sk.repo.mode.user-invocable-only':
+    'The rest: Claude Code runs them only when you type /name; Codex hides them',
+  'sk.repo.mode.name-only': 'The rest: Claude Code lists their names only; Codex hides them',
+  'sk.repo.mode.off': 'The rest: hidden in Claude Code and Codex',
+  'sk.repo.what':
+    "In these repositories (and their worktrees), the skills the repository ships stay listed only when kept; the others leave the AI's list until you need them. A worktree uses its own skill folders.",
 }
 
 export type MessageKey = keyof typeof en
@@ -3774,11 +3895,43 @@ const zh: Record<MessageKey, string> = {
   'hv.empty': '这个会话没有可显示的消息。',
   'hv.readOnly': '只读。要接着聊，复制命令粘贴到终端。',
   'spage.jump': '跳到它的 Orca 标签页',
+  'spage.restart': '重启会话',
+  'restart.title': '重启 {label}？',
+  'restart.explain': 'sideby 会在对应的 Orca 标签页里先关闭 Claude Code，等它退出后，再用原会话重新打开。',
+  'restart.keeps': '对话记录、账号和设置都会保留。装完插件、改完设置或更新 sideby 后，重启即可生效。',
+  'restart.apply': '重启',
+  'restart.busy': '正在 Orca 标签页中重启，最多可能需要一分钟…',
+  'restart.done': '已重启 {label}。',
+  'restart.unconfirmed': '已发送启动命令，但还没看到会话恢复。请查看对应的 Orca 标签页。',
+  'restart.why.not-supported': '目前只支持在这里重启 Claude Code 会话。',
+  'restart.why.guessed': 'sideby 无法确认这个会话对应的是哪个运行中的程序。',
+  'restart.why.not-in-orca': '这个会话没有在 Orca 标签页里运行。',
+  'restart.why.shared-terminal': '同一个 Orca 标签页里还运行着另一个会话。',
+  'restart.why.this-session': '这个会话正发起重启，不能重启自己。',
+  'restart.why.busy': '这个会话正在运行，等它完成后再试。',
+  'restart.why.waits-for-you': '这个会话正在等你回复，请先回复后再重启。',
+  'restart.why.message-waiting': '这个会话里有消息等你处理，请先处理完再重启。',
+  'restart.why.not-from-shell': '这个会话不是从终端命令启动的，退出后 Orca 标签页会直接关闭。请手动重启。',
+  'restart.why.args-unclear': 'sideby 无法还原它原本的启动命令（比如启动时带了首条消息）。请手动重启。',
+  'restart.why.screen-unreadable': 'sideby 看不清这个会话的输入框。请查看 Orca 标签页后再试。',
+  'restart.why.input-not-empty': '输入框里还有未发送的内容。请先发送或清空，再试一次。',
+  'restart.why.background-work': '这个会话有后台任务在跑，重启会把它们中断。等任务结束后再试。',
+  'restart.why.changed': 'sideby 检查时会话状态变了，请再试一次。',
+  'restart.why.send-failed': 'Orca 没有收到重启命令。请查看 Orca 标签页后再试。',
+  'restart.why.did-not-exit':
+    '发送 /exit 后 Claude Code 没有退出，sideby 已停止后续操作。请查看 Orca 标签页。',
+  'restart.why.disabled': '这个会话的账号在 sideby 中已停用，无法重新启动。请先重新启用该账号。',
+  'restart.why.in-progress': '这个会话正在重启，请等它完成。',
+  'restart.why.shell-busy':
+    'Claude Code 已退出，但 Orca 标签页没有回到终端提示符，sideby 没有输入命令。请在该标签页运行下面的命令重新启动会话。',
+  'restart.why.resume-not-sent':
+    'Claude Code 已退出，但 Orca 没有接收启动命令。请在 Orca 标签页运行下面的命令。',
   'spage.askOne': '告诉 {name} 的会话测试已经通过了。',
   'spage.askAny': '告诉正在跑的那个会话测试已经通过了。',
   'spage.copyFailTitle': '请手动复制',
   'spage.copyFail': '浏览器没让 sideby 自动复制。下面的文字已选中，按 {keys} 复制。',
   'ai.ask.session': '把 cc002 当前的会话复制给另一个 AI。',
+  'ai.ask.restart': '把空闲的 Claude 会话都重启一下，让新插件生效。',
   'ai.ask.send': '告诉 cc002 再跑一遍测试，把结果发给我。',
   'ai.ask.inbound': '让我的 Claude 会话直接收消息，不用每条都批准。',
   'spage.send': '发给它',
@@ -4114,6 +4267,7 @@ const zh: Record<MessageKey, string> = {
   'net.ipNotAsked': '还没查。',
   'net.ipLock': '加入当前 IP',
   'net.ipAdd': '添加',
+  'net.ipPlaceholder': '如 203.0.113.7',
   'net.ipAddLabel': '要允许的 IP 地址',
   'net.ipRemove': '删除 {ip}',
   'net.ipBad': '“{ip}”不是 IP 地址；填一个像 203.0.113.7 这样的，或者点「加入当前 IP」。',
@@ -4505,6 +4659,14 @@ const zh: Record<MessageKey, string> = {
   'ua.agyEnabledToast': '已为 Antigravity CLI 启用无人值守。',
   'ua.agyRemovedToast': '已从 Antigravity CLI 移除无人值守 hook。',
   'ua.agySetupFailed': '没能更新 Antigravity CLI 的 hooks：{msg}',
+  'ua.grokCovered':
+    'Grok Build：已通过 {file} 覆盖主账号所有 Grok 会话的提问（跟随本机在场状态；离开前已弹出的对话仍会等人）。',
+  'ua.grokReady': 'Grok Build：一次性安装 hook 后，即可覆盖主账号所有 Grok 会话的提问。',
+  'ua.grokBlocked': 'Grok Build：暂时无法安装 hook（{msg}）。',
+  'ua.grokPreviewNote': '将新增一个文件 {file}，让无人值守覆盖 Grok Build 会话的提问，可随时移除。',
+  'ua.grokEnabledToast': '已为 Grok Build 启用无人值守。',
+  'ua.grokRemovedToast': '已从 Grok Build 移除无人值守 hook。',
+  'ua.grokSetupFailed': '没能更新 Grok Build 的 hooks：{msg}',
   'ua.notSupported': '{hosts}：暂不支持。',
   'ua.listSep': '、',
   'ua.readOnly': '只读视图。修改请用 sideby unattended 命令。',
@@ -4528,6 +4690,51 @@ const zh: Record<MessageKey, string> = {
   'pr.offToast': '已关闭进度提醒。',
   'pr.failed': '没能改进度提醒：{msg}。已恢复原样；可以再试一次，或在终端运行 sideby progress。',
   'ai.ask.trust': '我的一个 Claude 账号已经信任过的文件夹，别让其他账号再问我信不信任。',
+  'ai.ask.speed': '让我的 Grok 会话里也显示 AI 每秒输出多少 token。',
+  'sp.title': '输出速度',
+  'sp.hint': 'AI 每秒输出多少 token，每次回答完显示在会话里。思考算在内；等第一个字、hooks 和工具不算。',
+  'sp.partly': '部分',
+  'sp.unsupported': '暂不支持',
+  'sp.modOn.claude': '显示在输入框上方那一行，sideby 启动的会话里都有。',
+  'sp.modOn.pi': '显示在 pi 底部，sideby 启动的会话里都有。',
+  'sp.modOff': '已关闭。要打开，运行 {cmd}，或问你的 AI。',
+  'sp.grokOn': '显示在输入框下方的状态栏，每个 Grok 会话都有。',
+  'sp.grokOff':
+    '还没设置。设置会给每个 Grok 账号的状态栏加上速度；账号自己的状态栏命令照常运行，别的都不变。',
+  'sp.grokPartly': '部分 Grok 账号已设置，点「设置」加到其余账号。',
+  'sp.grokOnSome': '显示在输入框下方的状态栏。保留自己状态栏的账号不显示速度，见下方。',
+  'sp.grokNone': '现在没有能加的 Grok 账号，原因写在下面每个账号后面。',
+  'sp.no.codex': '暂不支持：sideby 还没法加到 Codex 里。',
+  'sp.no.agy': '做不到：Antigravity CLI 不告诉状态栏输出了多少 token。',
+  'sp.acc.off': '{account}：还没设置，「设置」会在 {file} 末尾加一个状态栏',
+  'sp.acc.offWrap': '{account}：还没设置，「设置」会保留 {file} 里你自己的状态栏，在它下面加上速度',
+  'sp.acc.onWrap': '{account}：在你自己的状态栏下面显示速度（{file}）',
+  'sp.prev.wrap':
+    '{account}：你的状态栏命令 {command} 照常运行。sideby 运行它，输出和原来一样，速度加在下面一行。',
+  'sp.prev.add': '{account}：在 {file} 末尾加一个自己的状态栏，显示速度。',
+  'sp.showChange': '显示具体改动',
+  'sp.hideChange': '收起具体改动',
+  'sp.acc.on': '{account}：已显示速度（{file}）',
+  'sp.acc.taken':
+    '{account}：保留 {file} 里的状态栏，sideby 没法给它加速度，所以不显示速度。想在这个账号看速度，删掉那个文件里的 [ui.status_line] 一节，再设置一次。',
+  'sp.acc.taken.builtin':
+    '{account}：用的是 Grok 自带的状态栏（在 {file} 里设置），由 Grok 自己画，sideby 没法往里加速度。想看速度，删掉那个文件里的 [ui.status_line] 一节，再设置一次；自带的那些项会随之消失。',
+  'sp.acc.taken.off':
+    '{account}：在 {file} 里把状态栏关了，所以不显示速度。想看速度，删掉那个文件里的 [ui.status_line] 一节，再设置一次。',
+  'sp.acc.taken.inline':
+    '{account}：{file} 里的状态栏写在一行里（status_line = { … }），sideby 没法安全地改。想看速度，把它改写成 [ui.status_line] 表，再设置一次。',
+  'sp.acc.taken.multiline':
+    '{account}：{file} 里的状态栏命令分成了好几行，sideby 没法安全地改。想看速度，把命令写到一行里，再设置一次。',
+  'sp.acc.taken.empty':
+    '{account}：{file} 里的状态栏命令是空的，没有东西可运行。想看速度，删掉那个文件里的 [ui.status_line] 一节，再设置一次。',
+  'sp.setup': '设置…',
+  'sp.remove': '移除',
+  'sp.add': '添加',
+  'sp.added': '已添加。重启 Grok 就能在输入框下方看到速度。',
+  'sp.removed': '已移除。Grok 重启后不再显示速度。',
+  'sp.undone': '已撤销。',
+  'sp.already': '已经设置好了。',
+  'sp.failed': '没能修改 Grok 的状态栏：{msg}',
   'tr.title': '文件夹信任',
   'tr.hint':
     'Claude Code 会在每个账号里问一次你是否信任某个文件夹，在这个问题上直接按回车会结束会话。sideby 可以沿用你在另一个账号里已经给过的回答。',
@@ -4567,6 +4774,28 @@ const zh: Record<MessageKey, string> = {
     '已打开共享记忆。之后 sideby 启动的 Claude 账号用主账号的记忆；「全部修复」会把它们已经写下的移过来。',
   'mm.offToast': '已关闭共享记忆。已经在主账号里的记忆保留。',
   'mm.failed': '没能改共享记忆：{msg}。可以再试一次，或在终端运行 sideby memory。',
+  'ai.ask.scopes': '让我的工作技能只在工作项目里出现，其他地方都隐藏。',
+  'sk.title': '技能范围',
+  'sk.hint':
+    '有些技能只属于某些项目。技能范围会在 sideby 启动的 Claude Code 和 Codex 会话里，把它们在别的项目里藏起来，不占位置，也不会被误用。',
+  'sk.none': '还没有技能范围：每个项目里都显示全部技能。',
+  'sk.count.one': '1 个技能',
+  'sk.count.other': '{n} 个技能',
+  'sk.what':
+    '项目指会话所在的 git 仓库（worktree 算它的主仓库）。在范围的文件夹之外，它的技能会隐藏；在里面照常显示。',
+  'sk.left':
+    'sideby 只改它启动的 Claude Code 和 Codex 会话。其他工具（Grok Build、Antigravity CLI、pi）的技能维持原样，除非技能管理器在那个工具里对所有项目关掉一些。不在任何 git 仓库里、或不是 sideby 启动的会话，显示全部技能。',
+  'sk.repo.title': '仓库技能按需开启',
+  'sk.repo.count': '常驻 {kept} · 按需 {on}',
+  'sk.repo.countCollapsed': '常驻 {kept} · 按需 {on} · 收起 {col}',
+  'sk.repo.collapse':
+    '仓库的收起清单可以点名任何技能（你自己的、技能范围里的、仓库自带的），在这个仓库里少列一些：只列名字、只能 /名字 运行，或隐藏。Codex 没有「只列名字」，你自己的技能设成只列名字时，Codex 里照常列出。',
+  'sk.repo.unread': '读不到它的技能文件夹，这里什么都不改',
+  'sk.repo.mode.user-invocable-only': '其余的：Claude Code 里只在你输入 /名字 时运行；Codex 里隐藏',
+  'sk.repo.mode.name-only': '其余的：Claude Code 里只列名字；Codex 里隐藏',
+  'sk.repo.mode.off': '其余的：Claude Code 和 Codex 里都隐藏',
+  'sk.repo.what':
+    '在这些仓库（和它们的 worktree）里，仓库自带的技能只有常驻的照常列出，其余的先不放进 AI 的列表，需要时再用。worktree 用它自己的技能文件夹。',
 }
 
 export const MESSAGES: Record<PanelLang, Record<string, string>> = { en, zh }

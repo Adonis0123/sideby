@@ -102,6 +102,9 @@ export const agyFamily: FamilyDef = {
   sharedItems: [
     { path: 'settings.json', mode: 'link-or-local' },
     { path: 'skills', mode: 'link' },
+    // WHY: Orca writes a shared `agy acp` Chat's caller identity under Main's folder while the Chat's tools look for it
+    // under the Account agy runs (Orca 1.4.292, ADR-0117).
+    { path: 'orca-sessions', mode: 'link' },
     { path: AGY_OAUTH_TOKEN_FILE, mode: 'info', credential: true, noSymlink: true },
   ],
   settingsFile: 'settings.json',

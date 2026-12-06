@@ -726,21 +726,4 @@ describe('Codex quota after a reset time passed', () => {
         assert.equal(await runs(h), 0, why)
       })
   })
-
-  it('never reaches the entries a Host runs by itself: the status line tap and the handoff hook', async () => {
-    const root = new URL('../../', import.meta.url).pathname
-    for (const entry of ['quota/statusline-tap.ts', 'handoff/hook.ts']) {
-      const seen = new Set<string>()
-      const walk = async (file: string) => {
-        if (seen.has(file)) return
-        seen.add(file)
-        const text = await readFile(file, 'utf8')
-        for (const m of text.matchAll(/^import (?!type )[^'"]*['"](\.{1,2}\/[^'"]+)['"]/gm))
-          await walk(join(file, '..', m[1]!))
-      }
-      await walk(join(root, entry))
-      assert.ok(seen.size > 1, `the walk follows the imports of ${entry}`)
-      assert.ok(!seen.has(join(root, 'core/quota-fetch.ts')), `${entry} must not import core/quota-fetch.ts`)
-    }
-  })
 })

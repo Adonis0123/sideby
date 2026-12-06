@@ -349,6 +349,11 @@ export function planHandoff(
     live?: LiveCounts
     /** WHY: select a primary model-group window for Families without account-wide windows (ADR-0091). */
     quotaGroup?: string
+    /**
+     * WHY: an orchestrator's allow-list (`next --among`, ADR-0102). Only these refs are ranked or listed; the others
+     * still count for the current Account's Same Login and for login loads.
+     */
+    among?: ReadonlySet<string>
   } = {},
 ): HandoffPlan {
   const limits = opts.limits ?? DEFAULT_TAKEOVER_LIMITS
@@ -366,6 +371,7 @@ export function planHandoff(
   // first.
   const rank = (e: HandoffEntry) => (opts.lastResort && lastResortOk(e) ? 1.5 : ORDER[e.state])
   const accounts = candidates
+    .filter((c) => !opts.among || opts.among.has(c.ref))
     .map((c) => {
       const e = entry(c, now, limits, Boolean(opts.lastResort), load(c), opts.quotaGroup)
       return current?.sameLogin?.includes(c.ref) ? { ...e, sameLoginAs: current.ref } : e

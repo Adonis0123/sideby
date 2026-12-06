@@ -20,7 +20,7 @@ import { FileMemo } from './file-memo.ts'
 import { SAFE_ID } from './history.ts'
 import { ProjectResolver, projectNames, projectsNamed } from './history-project.ts'
 import { memoStore } from './memo-store.ts'
-import { hostMade, PROGRESS_MARK, sidebyMessage } from './prompt-origin.ts'
+import { hostMade, orcaInjected, PROGRESS_MARK, sidebyMessage } from './prompt-origin.ts'
 import type { PendingDecision } from './unattended-pending.ts'
 
 /**
@@ -64,7 +64,7 @@ export interface PendingOverview {
  * The times of the messages the user typed in each session record, by file version. Kept in the memo cache file with
  * the usage readers' memos (times only), so a restarted Panel does not read every record again.
  */
-const replyMemo = new FileMemo<number[]>({ name: 'pending-replies', version: 2 })
+const replyMemo = new FileMemo<number[]>({ name: 'pending-replies', version: 3 })
 const MEMO_SCOPE = 'pending-replies'
 
 /**
@@ -83,7 +83,8 @@ export const SIDEBY_NOTE_MARKS: readonly string[] = [
 
 /**
  * Lines a person did not type as a reply: a slash command, a `!` shell line, a summary of an earlier conversation,
- * and sideby's own notes, should a Host keep one as the user's: Auto Handoff's all start with `sideby: `, and the first
+ * text Orca's orchestration typed into the terminal (`orcaInjected`), and sideby's own notes, should a Host keep one as
+ * the user's: Auto Handoff's all start with `sideby: `, and the first
  * prompt of the session a task was handed to starts the same way every time (src/handoff/messages.ts).
  */
 const NOT_TYPED =
@@ -95,7 +96,7 @@ const NOT_TYPED =
  */
 export function typedReply(text: string): boolean {
   if (!text.trim() || NOT_TYPED.test(text)) return false
-  if (hostMade(text) || sidebyMessage(text)) return false
+  if (hostMade(text) || sidebyMessage(text) || orcaInjected(text)) return false
   return !SIDEBY_NOTE_MARKS.some((m) => text.includes(m))
 }
 

@@ -27,6 +27,7 @@ const SESSIONS = [
     bindingState: 'bound',
     canTag: true,
     tagKey: '61230c3d-1111-4111-8111-111111111111',
+    openKind: 'tab',
   },
   {
     label: 'codex:main · Lint pass · 99887766',
@@ -40,6 +41,7 @@ const SESSIONS = [
     guessed: true,
     isCurrent: false,
     inWorkspace: false,
+    openKind: 'workspace',
   },
 ]
 
@@ -62,8 +64,10 @@ test('shows empty state cleanly when no sessions are running', async () => {
   assert.deepEqual(panel.refusals, [])
 })
 
-test('renders workspace tabs, copies reference in-place, and falls back when clipboard is unavailable', async () => {
+test('renders workspace tabs, opens sessions in Orca, copies in-place, and falls back without a clipboard', async () => {
   const calls: Array<{ sessionId: string; as: string }> = []
+  const opened: string[] = []
+  let copiedOnce = false
   const host = mockHost({
     requests: {
       'sessions.list': () => ({
@@ -72,10 +76,18 @@ test('renders workspace tabs, copies reference in-place, and falls back when cli
         error: null,
         updatedAt: 1_700_000_000_000,
       }),
+      'sessions.open': (input) => {
+        const { sessionId } = input as { sessionId: string }
+        opened.push(sessionId)
+        return sessionId === SESSIONS[1].sessionId
+          ? { ok: true, kind: 'workspace' }
+          : { ok: false, gone: true, error: 'That tab is closed. List refreshed.' }
+      },
       'sessions.copy': (input) => {
         const req = input as { sessionId: string; as: 'reference' | 'id' }
         calls.push(req)
-        if (req.as === 'reference') {
+        if (!copiedOnce) {
+          copiedOnce = true
           return {
             ok: true,
             copied: true,
@@ -89,7 +101,7 @@ test('renders workspace tabs, copies reference in-place, and falls back when cli
           copied: false,
           text: SESSIONS[0].sessionId,
           label: SESSIONS[0].label,
-          as: 'id',
+          as: 'reference',
         }
       },
     },
@@ -99,22 +111,24 @@ test('renders workspace tabs, copies reference in-place, and falls back when cli
 
   assert.ok(panel.find({ text: 'Fix login' }))
   assert.ok(panel.find({ type: 'Badge', text: 'agy:main' }))
-  assert.ok(panel.find({ text: '61230c3d' }))
-  assert.ok(panel.find({ text: 'This chat' }))
+  assert.ok(panel.find({ text: 'Current' }))
+  // WHY: the current session needs no jump button; a session elsewhere gets one (ADR-0113).
+  assert.equal(panel.find({ role: 'button', text: 'Open' }), null)
 
-  const copyRefButtons = panel.findAll({ role: 'button', text: 'Copy' })
-  assert.ok(copyRefButtons.length >= 1)
-  await panel.press(copyRefButtons[0])
+  await panel.select({ type: 'Tabs' }, 'all')
+  await panel.press(panel.find({ role: 'button', text: 'Workspace' })!)
+  assert.deepEqual(opened, [SESSIONS[1].sessionId])
+  assert.equal(panel.find({ type: 'Callout' }), null)
+
+  const copyButtons = panel.findAll({ role: 'button', label: 'Copy session summary and ID' })
+  assert.ok(copyButtons.length >= 1)
+  await panel.press(copyButtons[0])
   assert.deepEqual(calls[0], { sessionId: SESSIONS[0].sessionId, as: 'reference' })
   // WHY: successful copy updates the button in-place without inserting a top Callout that shifts layout.
   assert.equal(panel.find({ type: 'Callout' }), null)
-  assert.ok(panel.find({ role: 'button', text: 'Copied' }))
 
-  const copyIdButtons = panel.findAll({ role: 'button', text: 'ID' })
-  await panel.press(copyIdButtons[0])
-  assert.deepEqual(calls[1], { sessionId: SESSIONS[0].sessionId, as: 'id' })
+  await panel.press(panel.findAll({ role: 'button', label: 'Copy session summary and ID' })[0])
   assert.equal(panel.find({ type: 'Callout' })?.props.title, 'Copy manually (no clipboard tool found)')
-  assert.ok(panel.find({ text: SESSIONS[0].sessionId }))
 
   assert.deepEqual(panel.errors, [])
   assert.deepEqual(panel.warnings, [])
@@ -210,7 +224,7 @@ test('lets user pick default new Antigravity Chat account, tag Chats, and shows 
   await panel.press({ role: 'button', text: 'Off' })
   assert.deepEqual(autoTagUpdates, [true])
 
-  await panel.press({ role: 'button', text: 'Tag [agy:main]' })
+  await panel.press({ role: 'button', label: 'Add [agy:main] to this Chat tab title' })
   assert.deepEqual(taggedKeys, [SESSIONS[0].tagKey])
 
   assert.deepEqual(panel.errors, [])

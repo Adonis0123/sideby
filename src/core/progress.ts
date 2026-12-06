@@ -3,6 +3,7 @@
 // show and change. The hook itself is src/progress/hook.ts; its state is core/progress-state.ts.
 import type { Env } from '../types.ts'
 import { type Config, editConfigProgress } from './config.ts'
+import { prefersChinese } from './leaf-util.ts'
 import {
   PROGRESS_CHOICES,
   PROGRESS_DEFAULT,
@@ -52,10 +53,6 @@ export function progressHookPart(): SessionHookPart {
     },
     codex: {},
   }
-}
-
-function prefersChinese(env: Env): boolean {
-  return /^zh/i.test(env.LC_ALL || env.LC_MESSAGES || env.LANG || '')
 }
 
 /** The line a Claude Launch prints when the user's own `--settings` leaves no room for the hooks. */

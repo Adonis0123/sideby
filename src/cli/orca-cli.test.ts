@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { PassThrough } from 'node:stream'
 import { describe, it } from 'node:test'
 import { withFakeHome } from '../../testing/index.ts'
 import {
@@ -16,6 +17,7 @@ import { orcaShimDir } from '../core/orca-shim.ts'
 import { quotaStoreFile, writeQuotaStore } from '../core/quota-store.ts'
 import { createRuntime } from '../runtime.ts'
 import type { Account } from '../types.ts'
+import type { AcpBackendProcess } from './agy-acp-proxy.ts'
 import { runAgyShim } from './agy-shim.ts'
 import { checkSchema, runMain, sideby } from './cli-test-helpers.ts'
 
@@ -362,6 +364,186 @@ describe('sideby orca CLI, agy-shim, and Doctor (ADR-0096)', () => {
         1,
       )
       assert.equal(spawns, 0)
+
+      // WHY: Orca 1.4.290+ shared ACP server strips ORCA_AGENT_SESSION_ID and sets ORCA_SHARED_TOOL_PROCESS_PROVIDER;
+      // with multiple agy accounts, runAgyShim starts the ACP multiplexing proxy to route per-session across accounts.
+      await h.write('.gemini/antigravity-cli-002/conversations/existing-002.db', 'sqlite')
+      assert.equal((await sideby(h, ['orca', 'target', 'agy002', '--yes', '--json'])).code, 0)
+      const clientIn = new PassThrough()
+      const clientOut = new PassThrough()
+      const clientMsgs: Array<Record<string, unknown>> = []
+      let clientWaiter: (() => void) | null = null
+      let clientBuf = ''
+      clientOut.setEncoding('utf8')
+      clientOut.on('data', (chunk: string) => {
+        clientBuf += chunk
+        for (;;) {
+          const nl = clientBuf.indexOf('\n')
+          if (nl === -1) break
+          const line = clientBuf.slice(0, nl).trim()
+          clientBuf = clientBuf.slice(nl + 1)
+          if (line) {
+            clientMsgs.push(JSON.parse(line) as Record<string, unknown>)
+            clientWaiter?.()
+            clientWaiter = null
+          }
+        }
+      })
+      const nextClientMsg = async (pred: (m: Record<string, unknown>) => boolean) => {
+        for (;;) {
+          const idx = clientMsgs.findIndex(pred)
+          if (idx !== -1) return clientMsgs.splice(idx, 1)[0]!
+          await new Promise<void>((r) => {
+            clientWaiter = r
+          })
+        }
+      }
+
+      const spawnedBackends: Array<{
+        account: string
+        args: readonly string[]
+        methods: string[]
+        permReplies: Array<Record<string, unknown>>
+      }> = []
+      const spawnBackend = (
+        _bin: string,
+        args: readonly string[],
+        env: Record<string, string | undefined>,
+      ): AcpBackendProcess => {
+        const stdin = new PassThrough()
+        const stdout = new PassThrough()
+        const rec = {
+          account: env.SIDEBY_ACCOUNT ?? 'unknown',
+          args: [...args],
+          methods: [] as string[],
+          permReplies: [] as Array<Record<string, unknown>>,
+        }
+        spawnedBackends.push(rec)
+        let exitCb: ((code: number | null, signal: NodeJS.Signals | null) => void) | undefined
+        let buf = ''
+        stdin.setEncoding('utf8')
+        stdin.on('data', (chunk: string) => {
+          buf += chunk
+          for (;;) {
+            const nl = buf.indexOf('\n')
+            if (nl === -1) break
+            const line = buf.slice(0, nl).trim()
+            buf = buf.slice(nl + 1)
+            if (!line) continue
+            const msg = JSON.parse(line) as Record<string, unknown>
+            if (typeof msg.method === 'string') {
+              rec.methods.push(msg.method)
+              if (msg.method === 'initialize') {
+                stdout.write(
+                  `${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { agentInfo: { name: rec.account } } })}\n`,
+                )
+              } else if (msg.method === 'authenticate') {
+                stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true } })}\n`)
+              } else if (msg.method === 'session/new') {
+                stdout.write(
+                  `${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: `sid-${rec.account}` } })}\n`,
+                )
+              } else if (msg.method === 'session/load') {
+                const p = msg.params as { sessionId?: string }
+                stdout.write(
+                  `${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: p.sessionId, owner: rec.account } })}\n`,
+                )
+              } else if (msg.method === 'session/prompt') {
+                const p = msg.params as { sessionId?: string }
+                stdout.write(
+                  `${JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: p.sessionId, text: 'hi' } })}\n`,
+                )
+                stdout.write(
+                  `${JSON.stringify({ jsonrpc: '2.0', id: 77, method: 'session/request_permission', params: { sessionId: p.sessionId } })}\n`,
+                )
+                stdout.write(
+                  `${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn', owner: rec.account } })}\n`,
+                )
+              }
+            } else if (msg.id !== undefined) {
+              rec.permReplies.push(msg)
+            }
+          }
+        })
+        return {
+          stdin,
+          stdout,
+          kill: () => exitCb?.(0, 'SIGTERM'),
+          onExit: (cb) => {
+            exitCb = cb
+          },
+        }
+      }
+
+      const proxyDone = runAgyShim(['acp'], io, {
+        env: {
+          ...h.env,
+          ORCA_STRUCTURED_SESSION: '1',
+          ORCA_SHARED_TOOL_PROCESS_PROVIDER: 'antigravity',
+        },
+        spawnHost: spawner,
+        inspectOrca: fakeOrcaClean,
+        acpProxy: { clientIn, clientOut, spawnBackend },
+      })
+
+      clientIn.write(
+        `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1 } })}\n`,
+      )
+      const initRes = await nextClientMsg((m) => m.id === 1)
+      assert.deepEqual(initRes.result, { agentInfo: { name: 'agy:main' } })
+
+      clientIn.write(
+        `${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'authenticate', params: { methodId: 'oauth' } })}\n`,
+      )
+      await nextClientMsg((m) => m.id === 2)
+
+      clientIn.write(
+        `${JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'session/new', params: { cwd: '/tmp' } })}\n`,
+      )
+      const newRes = await nextClientMsg((m) => m.id === 3)
+      assert.deepEqual(newRes.result, { sessionId: 'sid-agy:002' })
+
+      clientIn.write(
+        `${JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'session/prompt', params: { sessionId: 'sid-agy:002', prompt: [] } })}\n`,
+      )
+      const updateMsg = await nextClientMsg((m) => m.method === 'session/update')
+      assert.deepEqual(updateMsg.params, { sessionId: 'sid-agy:002', text: 'hi' })
+      const permReq = await nextClientMsg((m) => m.method === 'session/request_permission')
+      clientIn.write(
+        `${JSON.stringify({ jsonrpc: '2.0', id: permReq.id, result: { outcome: { outcome: 'selected' } } })}\n`,
+      )
+      const promptRes = await nextClientMsg((m) => m.id === 4)
+      assert.deepEqual(promptRes.result, { stopReason: 'end_turn', owner: 'agy:002' })
+
+      // WHY: a stale loginExpiredAt from a transient `/usage` probe must not block session/load or live session/prompt.
+      await writeQuotaStore(quotaStoreFile(stateDir, 'agy', '002'), {
+        version: 1,
+        attemptedAt: '2026-12-04T13:23:01.000Z',
+        loginExpiredAt: '2026-12-04T13:23:01.000Z',
+        quota: { status: 'ok', windows: [], observedAt: '2026-12-04T13:00:00.000Z', source: 'agy /usage' },
+      })
+      clientIn.write(
+        `${JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'session/load', params: { sessionId: 'existing-002' } })}\n`,
+      )
+      const loadRes = await nextClientMsg((m) => m.id === 5)
+      assert.deepEqual(loadRes.result, { sessionId: 'existing-002', owner: 'agy:002' })
+      await rm(quotaStoreFile(stateDir, 'agy', '002'), { force: true })
+
+      clientIn.end()
+      assert.equal(await proxyDone, 0)
+      assert.equal(spawnedBackends.length, 2)
+      const b002 = spawnedBackends.find((b) => b.account === 'agy:002')!
+      assert.ok(b002.args.some((a) => a.startsWith('--app_data_dir=') && a.includes('antigravity-cli-002')))
+      assert.deepEqual(b002.methods.slice(0, 5), [
+        'initialize',
+        'authenticate',
+        'session/new',
+        'session/prompt',
+        'session/load',
+      ])
+      assert.equal(b002.permReplies.length, 1)
+      assert.equal(b002.permReplies[0]!.id, 77)
+      assert.equal((await sideby(h, ['orca', 'target', 'auto', '--yes', '--json'])).code, 0)
 
       // WHY: a restored older Chat omitted by setup snapshot stays unconfirmed under both auto and pinned targets (ADR-0096 F02).
       await writeOrcaSetupMeta(stateDir, {

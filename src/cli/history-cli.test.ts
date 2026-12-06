@@ -187,7 +187,7 @@ describe('sideby history --json', () => {
       await seed(h)
       await h.write('.claude-work/settings.json', '{}')
       await symlink(h.path('.claude/projects'), h.path('.claude-work/projects'))
-      const r = checked('history', (await sidebySpawn(h, ['history', '--json'])).out)
+      const r = checked('history', (await sideby(h, ['history', '--json'])).out)
       assert.equal((r.sessions as unknown[]).length, 1)
       const show = await sidebySpawn(h, ['history', 'show', SID.slice(0, 8), '--json'])
       assert.equal(show.code, 0, show.out)
