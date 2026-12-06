@@ -401,7 +401,7 @@
     }
   },
   "tests": {
-    "total": 2253,
+    "total": 2256,
     "files": {
       "mods/claude/hooks/register.test.ts": 8,
       "scripts/budget.test.ts": 7,
@@ -607,13 +607,13 @@
       "src/plugins/check.test.ts": 13,
       "src/plugins/plugins.test.ts": 19,
       "src/plugins/scaffold.test.ts": 2,
-      "src/progress/hook.test.ts": 22,
+      "src/progress/hook.test.ts": 23,
       "src/quota/claude-statusline.test.ts": 10,
       "src/quota/statusline-tap.test.ts": 10,
       "src/runtime.test.ts": 7,
       "src/speed/grok-line.test.ts": 5,
       "src/unattended/attended.test.ts": 11,
-      "src/unattended/hook.test.ts": 43,
+      "src/unattended/hook.test.ts": 45,
       "src/unattended/wait.test.ts": 23
     },
     "history": [
@@ -868,6 +868,12 @@
         "reason": "Orca Launch Links that switch to a terminal (ADR-0115): the user asked for tests; pure link logic and the Panel's confirmed-POST permission path",
         "from": 2251,
         "to": 2253
+      },
+      {
+        "date": "2026-12-06",
+        "reason": "reproduces Turn Retry unlocked/tombstone/wake concurrency races and progress writeWatch same-millisecond clobber by failing first",
+        "from": 2253,
+        "to": 2256
       }
     ]
   },
