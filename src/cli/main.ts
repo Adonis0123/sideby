@@ -90,11 +90,13 @@ Exit: 0 moved to trash; 1 main account, live session, running desktop app, or er
   disable: `sideby disable [<family|account|short command>] [--keep <accounts>] [--all] [--json]
 sideby enable <family|account|short command> [--json]
 
-Pause quota checks, picks, handoffs, AI Tasks and launches for a host family or account while keeping
-session history searchable and shared items intact. With no target, prints what is disabled.
+Pause quota checks, picks, handoffs, AI Tasks and launches for a host family's subscription accounts
+(or one account) while keeping session history searchable and shared items intact. API accounts stay
+active automatically when a family is paused; disable them individually by account ref. With no target,
+prints what is disabled.
 
-  --keep <a,b>  with a family, keep these comma-separated API accounts runnable as explicit exceptions
-  --all         with a family, clear any saved keep exceptions and pause every account in that family
+  --keep <a,b>  with a family, keep these comma-separated subscription accounts runnable as exceptions
+  --all         with a family, clear any saved keep exceptions and pause every subscription account
 
 \`sideby enable\` resumes a disabled family or account and keeps any saved --keep list for a future toggle.
 Exit: 0 done or listed; 1 unknown target or bad --keep scope; 2 malformed command line.`,
