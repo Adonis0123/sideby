@@ -17,6 +17,7 @@ import {
 } from './desktop-presence.ts'
 import { UserError } from './errors.ts'
 import { ownedFolder, writeFileAtomic } from './fs-safe.ts'
+import { prefersChinese, shellQuote as quote } from './leaf-util.ts'
 import type { Paths } from './paths.ts'
 import { type SessionHookPart, sidebyHookCommand } from './session-hooks.ts'
 import { type AgyUnattendedSummary, agyUnattendedStatus } from './unattended-agy.ts'
@@ -52,12 +53,27 @@ import {
 } from './unattended-state.ts'
 import { ANSWER_HOOK_TIMEOUT_S } from './unattended-wait.ts'
 
-/** Families whose sessions Unattended Mode covers in v1. */
-export const UNATTENDED_FAMILIES: readonly string[] = ['claude', 'codex']
+/** How Unattended Mode reaches each supported Family (ADR-0089, ADR-0104). */
+export type UnattendedModeKind = 'inject' | 'setup'
+
+export const UNATTENDED_SUPPORT: Readonly<Record<string, { mode: UnattendedModeKind; label: string }>> = {
+  claude: { mode: 'inject', label: 'Claude' },
+  codex: { mode: 'inject', label: 'Codex' },
+  agy: { mode: 'setup', label: 'Antigravity CLI' },
+  grok: { mode: 'setup', label: 'Grok Build' },
+}
+
+export const UNATTENDED_FAMILIES: readonly string[] = Object.entries(UNATTENDED_SUPPORT)
+  .filter(([, v]) => v.mode === 'inject')
+  .map(([id]) => id)
+
+export const UNATTENDED_SETUP_FAMILIES: readonly string[] = Object.entries(UNATTENDED_SUPPORT)
+  .filter(([, v]) => v.mode === 'setup')
+  .map(([id]) => id)
 
 /**
- * covered: sessions sideby starts get the hook; needs-trust: they get it, and Codex runs it once the user trusts it in
- * `/hooks`; not-covered: the Family has no hook sideby can add (Grok, pi), or the feature was never used.
+ * covered: sessions get the hook; needs-trust: they get it, and Codex runs it once the user trusts it in
+ * `/hooks`; not-covered: the Family has no hook sideby can add, its setup is not active, or the feature was never used.
  */
 export type UnattendedCoverage = 'covered' | 'needs-trust' | 'not-covered'
 
@@ -121,10 +137,6 @@ export const WEEKNIGHTS: UnattendedSlot = {
   end: '08:00',
 }
 
-function quote(arg: string): string {
-  return /^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`
-}
-
 /** Whether the manual state is in effect at `now`: started, not yet over. */
 function activeManual(o: UnattendedOverride | undefined, now: number): UnattendedOverride | undefined {
   if (!o) return undefined
@@ -138,23 +150,22 @@ function activeManual(o: UnattendedOverride | undefined, now: number): Unattende
 function coverageOf(
   families: readonly string[],
   configured: boolean,
-  agyEnabled = false,
-  grokEnabled = false,
+  setupEnabled: Readonly<Record<string, boolean>> = {},
 ): Record<string, UnattendedCoverage> {
   const out: Record<string, UnattendedCoverage> = {}
-  for (const f of families)
+  for (const f of families) {
+    const support = UNATTENDED_SUPPORT[f]
     out[f] =
-      f === 'agy' || f === 'grok'
-        ? (f === 'agy' ? agyEnabled : grokEnabled)
+      support?.mode === 'setup'
+        ? setupEnabled[f]
           ? 'covered'
           : 'not-covered'
-        : !configured
+        : !configured || !support
           ? 'not-covered'
-          : f === 'claude'
-            ? 'covered'
-            : f === 'codex'
-              ? 'needs-trust'
-              : 'not-covered'
+          : f === 'codex'
+            ? 'needs-trust'
+            : 'covered'
+  }
   return out
 }
 
@@ -228,12 +239,10 @@ export async function unattendedStatus(opts: {
       prune: !opts.readOnly,
       locked: countedLock(presence),
     }),
-    coverage: coverageOf(
-      opts.families,
-      configured,
-      agySetup?.status === 'enabled',
-      grokSetup?.status === 'enabled',
-    ),
+    coverage: coverageOf(opts.families, configured, {
+      agy: agySetup?.status === 'enabled',
+      grok: grokSetup?.status === 'enabled',
+    }),
     ...(agySetup ? { agySetup } : {}),
     ...(grokSetup ? { grokSetup } : {}),
     ...(end !== undefined && end - now.getTime() <= MAX_MANUAL_MS
@@ -819,10 +828,6 @@ export function unattendedHookPart(): SessionHookPart {
   }
 }
 
-function prefersChinese(env: Env): boolean {
-  return /^zh/i.test(env.LC_ALL || env.LC_MESSAGES || env.LANG || '')
-}
-
 /** The line a Claude Launch prints when the user's own `--settings` leaves no room for the hook. */
 export function unattendedSettingsLine(env: Env): string {
   return prefersChinese(env)
@@ -830,18 +835,33 @@ export function unattendedSettingsLine(env: Env): string {
     : 'sideby: `--settings` is already given, so Unattended Mode does not cover this session (its hook goes in through `--settings`).'
 }
 
-/** The line a Launch prints when `--unattended` asks for a Family Unattended Mode does not cover (ADR-0089). */
-export function unattendedFamilyLine(family: string, env: Env): string {
-  return prefersChinese(env)
-    ? `sideby：无人值守只管 Claude、Codex 和 Antigravity CLI 会话，这个 ${family} 会话不受影响。`
-    : `sideby: Unattended Mode covers Claude, Codex and Antigravity CLI sessions only; this ${family} session is not covered.`
+function joinList(items: readonly string[], conj: string, sep: string): string {
+  if (items.length <= 1) return items[0] ?? ''
+  return `${items.slice(0, -1).join(sep)}${conj}${items.at(-1)}`
 }
 
-/** The line an `agy --unattended` Launch prints when `~/.gemini/config/hooks.json` is not set up yet (ADR-0089). */
-export function agyUnattendedNeedSetupLine(env: Env): string {
+/** The line a Launch prints when `--unattended` asks for a Family Unattended Mode does not cover (ADR-0089, ADR-0104). */
+export function unattendedFamilyLine(family: string, env: Env): string {
+  const labels = Object.values(UNATTENDED_SUPPORT).map((v) => v.label)
   return prefersChinese(env)
-    ? 'sideby：Antigravity CLI 还没装无人值守 hook；先运行 `sideby unattended setup agy` 安装后，无人值守才会对 agy 会话生效。'
-    : 'sideby: Antigravity CLI Unattended Mode is not set up yet; run `sideby unattended setup agy` so Unattended Mode covers agy sessions.'
+    ? `sideby：无人值守只管 ${joinList(labels, ' 和 ', '、')} 会话，这个 ${family} 会话不受影响。`
+    : `sideby: Unattended Mode covers ${joinList(labels, ' and ', ', ')} sessions only; this ${family} session is not covered.`
+}
+
+/** The line a `--unattended` Launch prints when a setup-based Family's hook is not installed yet (ADR-0089, ADR-0104). */
+export function unattendedNeedSetupLine(family: string, env: Env, account?: string): string {
+  const label = UNATTENDED_SUPPORT[family]?.label ?? family
+  if (account)
+    return prefersChinese(env)
+      ? `sideby：${account} 还没有无人值守 hook；先运行 \`sideby unattended setup ${family}\`，再运行 \`sideby doctor ${family} --fix\` 复制到这个账号，无人值守才会对它生效。`
+      : `sideby: ${account} has no Unattended Mode hook yet; run \`sideby unattended setup ${family}\`, then \`sideby doctor ${family} --fix\` to copy it to this account, so Unattended Mode covers its sessions.`
+  return prefersChinese(env)
+    ? `sideby：${label} 还没装无人值守 hook；先运行 \`sideby unattended setup ${family}\` 安装后，无人值守才会对 ${family} 会话生效。`
+    : `sideby: ${label} Unattended Mode is not set up yet; run \`sideby unattended setup ${family}\` so Unattended Mode covers ${family} sessions.`
+}
+
+export function agyUnattendedNeedSetupLine(env: Env): string {
+  return unattendedNeedSetupLine('agy', env)
 }
 
 /**

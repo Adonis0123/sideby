@@ -5,13 +5,14 @@ import { mkdir, readFile, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Account } from '../types.ts'
 import { lstatOrNull, realpathOrNull, sha256, writeFileAtomic, writeIfUnchanged } from './fs-safe.ts'
+import { isPlainObject } from './leaf-util.ts'
 import { takeFileLock } from './lock.ts'
 
 const MAX_BYTES = 5_000_000
 
 export type Json = Record<string, unknown>
 
-export const isObj = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v)
+export const isObj = isPlainObject as (v: unknown) => v is Json
 
 function detectIndent(text: string): string | number {
   const m = /^([ \t]+)"/m.exec(text)

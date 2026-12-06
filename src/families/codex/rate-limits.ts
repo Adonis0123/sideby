@@ -1,11 +1,12 @@
 // Codex `rate_limits` in rollout `token_count` events: the windows the Quota reader and the handoff hook share.
 // The hook runs on every tool call, so this module imports only Node built-ins (spec §3.17).
 import { open } from 'node:fs/promises'
+import { isPlainObject } from '../../core/leaf-util.ts'
 import type { QuotaWindow } from '../../types.ts'
 
 type Obj = Record<string, unknown>
 
-export const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v)
+export const isObj = isPlainObject
 export const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
 
 const MAX_RESETS_AT_SECONDS = 1e11

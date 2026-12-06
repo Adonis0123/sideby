@@ -241,12 +241,12 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     id: 'disable',
     group: 'accounts',
     usage: 'sideby disable [<family|account>] [--keep <accounts>] [--all] [--json]',
-    help: 'pause quota checks, picks, handoffs and launches for a tool or account while keeping history searchable',
+    help: "pause quota checks, picks, handoffs and launches for a tool's subscriptions or an account while keeping history searchable",
     summary: {
-      en: 'Pause a tool or account (with optional --keep API exceptions)',
-      zh: '暂停某个工具或账号（可用 --keep 保留 API 例外）',
+      en: 'Pause a tool or account (API accounts stay active; --keep for subscription exceptions)',
+      zh: '暂停某个工具或账号（API 账号默认保持可用，可用 --keep 保留订阅例外）',
     },
-    example: 'sideby disable claude --keep claude:api',
+    example: 'sideby disable claude --keep claude:work',
     feature: 'setting.order',
   },
   {

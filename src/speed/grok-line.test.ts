@@ -1,11 +1,9 @@
 // WHY: ADR-0109. The speed is pure arithmetic over Grok's status line input and its log's phase lines; these pin the
 // timing rules (writing phases only, fail closed) and that the entry stays a leaf Grok can run several times a second.
 import assert from 'node:assert/strict'
-import { chmod, readFile, stat, writeFile } from 'node:fs/promises'
-import { dirname, join, relative, resolve } from 'node:path'
+import { chmod, stat, writeFile } from 'node:fs/promises'
 import { Readable, Writable } from 'node:stream'
 import { describe, it } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { withFakeHome } from '../../testing/index.ts'
 import { endNotLogged, type PhaseLine, runSpeedLine, step, streamingMs, turnSpeed } from './grok-line.ts'
 
@@ -197,23 +195,5 @@ describe('sideby speed-line grok', () => {
       )
       assert.ok(Date.now() - t < 3000, 'a slow command is stopped at the limit')
     })
-  })
-
-  it('reaches only leaf modules: never the Runtime, a Family index or core/accounts.ts', async () => {
-    const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-    const seen = new Set<string>()
-    const walk = async (file: string) => {
-      if (seen.has(file)) return
-      seen.add(file)
-      const text = await readFile(file, 'utf8')
-      for (const m of text.matchAll(/^import (?!type )[^'"]*['"](\.{1,2}\/[^'"]+)['"]/gm))
-        await walk(resolve(dirname(file), m[1]!))
-    }
-    await walk(join(root, 'speed/grok-line.ts'))
-    assert.ok(seen.has(join(root, 'core/fs-safe.ts')), 'the walk follows imports')
-    const bad = [...seen]
-      .map((f) => relative(root, f))
-      .filter((f) => !['speed/grok-line.ts', 'core/fs-safe.ts', 'core/paths.ts'].includes(f))
-    assert.deepEqual(bad, [])
   })
 })

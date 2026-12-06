@@ -23,8 +23,8 @@
 // how a session behaves without the feature (unlike `network-hook`, which blocks when it cannot tell). Once the
 // decision is to refuse, it refuses: keeping the Pending Decision and writing the reason are best effort, and their
 // failure neither allows the call nor adds any output of its own.
-import { constants as fsConstants, type Stats } from 'node:fs'
-import { open, realpath } from 'node:fs/promises'
+import type { Stats } from 'node:fs'
+import { realpath } from 'node:fs/promises'
 import { isAbsolute, join, resolve, sep } from 'node:path'
 import {
   AWAY_IDLE_MINUTES,
@@ -34,7 +34,8 @@ import {
   HOOK_PRESENCE_TIMEOUT_MS,
   probeDesktopPresence,
 } from '../core/desktop-presence.ts'
-import { lstatOrNull } from '../core/fs-safe.ts'
+import { lstatOrNull, openRegularFile } from '../core/fs-safe.ts'
+import { prefersChinese, readStreamText } from '../core/leaf-util.ts'
 import { resolvePaths } from '../core/paths.ts'
 import {
   hostMade,
@@ -60,9 +61,9 @@ import {
 } from '../core/unattended-pending.ts'
 import {
   clearRetryStreak,
+  confirmRetryWake,
   countFailure,
   passingFailure,
-  RETRY_LIMIT,
   readRetryStreak,
   retryDelay,
   retryGaveUpText,
@@ -119,23 +120,11 @@ export interface UnattendedHookDeps {
   afterKeep?: () => Promise<unknown>
   /** Desktop Presence probe override for tests (`ADR-0094`). */
   probeDesktop?: DesktopPresenceProbe
+  lockWait?: { timeoutMs: number; pollMs: number }
 }
 
-function prefersChinese(env: Env): boolean {
-  return /^zh/i.test(env.LC_ALL || env.LC_MESSAGES || env.LANG || '')
-}
-
-async function readInput(input: AsyncIterable<string | Uint8Array> | string): Promise<string> {
-  if (typeof input === 'string') return input
-  const chunks: Buffer[] = []
-  let size = 0
-  for await (const chunk of input) {
-    const b = typeof chunk === 'string' ? Buffer.from(chunk) : Buffer.from(chunk)
-    size += b.length
-    if (size > STDIN_MAX) return ''
-    chunks.push(b)
-  }
-  return Buffer.concat(chunks).toString('utf8')
+function readInput(input: AsyncIterable<string | Uint8Array> | string): Promise<string> {
+  return readStreamText(input, { maxBytes: STDIN_MAX, onOverflow: 'empty' })
 }
 
 interface Payload {
@@ -321,12 +310,11 @@ async function parseAgyPayload(raw: string, env: Env, home: string): Promise<Pay
 
 /** WHY: ADR-0089 / ADR-0090 `agy` Stop omits `lastAssistantMessage`; read only the tail of a verified `.jsonl` inside `~/.gemini/antigravity-cli[-<name>]/` with fd identity checks. */
 async function readAgyTranscriptTail(realFile: string, lst: Stats): Promise<string | undefined> {
-  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0)
-  let fh: Awaited<ReturnType<typeof open>> | undefined
+  const opened = await openRegularFile(realFile)
+  if (!opened.ok) return undefined
+  const { handle: fh, stat: st } = opened
   try {
-    fh = await open(realFile, flags)
-    const st = await fh.stat()
-    if (!st.isFile() || st.dev !== lst.dev || st.ino !== lst.ino) return undefined
+    if (st.dev !== lst.dev || st.ino !== lst.ino) return undefined
     const len = Math.min(st.size, AGY_TRANSCRIPT_TAIL)
     if (len <= 0) return undefined
     const buf = Buffer.alloc(len)
@@ -355,7 +343,7 @@ async function readAgyTranscriptTail(realFile: string, lst: Stats): Promise<stri
   } catch {
     return undefined
   } finally {
-    await fh?.close().catch(() => {})
+    await fh.close().catch(() => {})
   }
 }
 
@@ -754,7 +742,13 @@ async function decide(
   if (stop && family === 'claude') {
     early = await readInput(input)
     const sessionId = text(parseObject(early)?.session_id, 256)
-    if (sessionId) await clearRetryStreak(paths.stateDir, sessionId).catch(() => {})
+    if (sessionId)
+      await clearRetryStreak(
+        paths.stateDir,
+        sessionId,
+        now,
+        deps.lockWait ? { lockWait: deps.lockWait } : undefined,
+      ).catch(() => {})
   }
   const { schedule, answerWait, askWhileHere, whenAway } = await readUnattendedPolicyConfig(paths.configFile)
   const override = await readUnattendedOverride(paths.stateDir)
@@ -1381,25 +1375,26 @@ async function retryAfterFailure(
   deps: UnattendedHookDeps,
 ): Promise<string | undefined> {
   const clock = deps.now ?? (() => new Date())
-  const now = clock()
+  const entered = clock()
   const v = parseObject(await readInput(input))
   if (!v) return undefined
   const sessionId = text(v.session_id, 256)
   if (!sessionId) return undefined
   const paths = resolvePaths(env)
+  const lockOpts = deps.lockWait ? { lockWait: deps.lockWait } : undefined
   const error = typeof v.error === 'string' ? v.error : undefined
   const said = [text(v.last_assistant_message, 1000), text(v.error_details, 1000)].filter(Boolean).join(' ')
   // A later failure that is not retried (a used-up Quota, a lasting error) or comes while the mode is off still
   // takes over the session: the wait an earlier failure left must not wake it.
-  if (!error || !passingFailure(error, said) || !(await isOn(env, now, sessionId, deps)).on) {
-    await clearRetryStreak(paths.stateDir, sessionId).catch(() => {})
+  if (!error || !passingFailure(error, said) || !(await isOn(env, entered, sessionId, deps)).on) {
+    await clearRetryStreak(paths.stateDir, sessionId, entered, lockOpts).catch(() => {})
     return undefined
   }
-  const streak = await countFailure(paths.stateDir, sessionId, now)
-  if (streak.count > RETRY_LIMIT) {
+  const counted = await countFailure(paths.stateDir, sessionId, entered, lockOpts)
+  if (counted.status === 'superseded') return undefined
+  if (counted.status === 'gave-up') {
     const account = text(env.SIDEBY_ACCOUNT, 256)
     const cwd = text(v.cwd)
-    await clearRetryStreak(paths.stateDir, sessionId).catch(() => {})
     await addPendingDecision(
       paths.stateDir,
       {
@@ -1410,15 +1405,17 @@ async function retryAfterFailure(
         ...(cwd ? { cwd } : {}),
         text: retryGaveUpText(error, text(v.last_assistant_message, 1000) ?? ''),
       },
-      now,
+      entered,
       { dedupe: true },
     ).catch(() => {})
     return undefined
   }
+  const { streak } = counted
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
   await sleep(retryDelay(streak.count))
   if ((deps.parentGone ?? (() => process.ppid === 1))()) return undefined
   if ((await readRetryStreak(paths.stateDir, sessionId))?.token !== streak.token) return undefined
   if (!(await isOn(env, clock(), sessionId, deps)).on) return undefined
+  if (!(await confirmRetryWake(paths.stateDir, sessionId, streak.token, clock(), lockOpts))) return undefined
   return retryMessage(error, text(v.last_assistant_message, 1000) ?? '', streak.count, prefersChinese(env))
 }

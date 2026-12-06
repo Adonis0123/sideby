@@ -29,7 +29,7 @@ A new account starts with the Main Account's skills, hooks, rules and settings. 
 | Codex | `AGENTS.md`, `hooks.json`, `plugins`, `rules`, `skills`; `config.toml` of a subscription account | — | sign-in (`auth.json`), sessions, history; `config.toml` of an API account |
 | Grok Build | `skills`, `installed-plugins` | `hooks`, `hooks-paths`, and `config.toml` of a subscription account: Grok refuses links there | sign-in (`auth.json`), `trusted_folders.toml` (copied once, then yours), sessions; `config.toml` of an API account |
 | pi | `AGENTS.md` | — | sign-in (`auth.json`), sessions, everything else |
-| Antigravity CLI | `settings.json` (or the account's own), `skills` | — | sign-in (`antigravity-oauth-token` for extra accounts; OS keychain for `main`), sessions, history |
+| Antigravity CLI | `settings.json` (or the account's own), `skills`, `orca-sessions` (Orca Chats) | — | sign-in (`antigravity-oauth-token` for extra accounts; OS keychain for `main`), sessions, history |
 
 - **Linked**: change it once in the Main Account and every account sees it.
 - **Copied or synced**: `sideby doctor --fix` brings the copy back in line when the Main Account's changes.

@@ -58,6 +58,7 @@ import {
 } from '../core/handoff-status.ts'
 import type { HistoryQuery, HistoryResult } from '../core/history.ts'
 import { installHint, runHost } from '../core/launch.ts'
+import { shellQuote } from '../core/leaf-util.ts'
 import { LimitResetError, type LimitResetPlan, pruneLimitResetRecords } from '../core/limit-reset.ts'
 import { type LoginSnapshot, loginAfterLine, loginBeforeLine } from '../core/login-check.ts'
 import { accountModel, type ModelChange, setAccountModel } from '../core/model-choice.ts'
@@ -1104,11 +1105,6 @@ export async function cmdResume(a: ParsedArgs, io: Io, runtime?: Runtime): Promi
   else if (route.account)
     io.err(c.dim(`sideby: session ${route.sessionId} is in ${route.account.ref}; starting it there`))
   return whileRunning(rt, () => runHost(route.launch))
-}
-
-/** Quotes a Host argument for a command line the user may paste; plain words stay as they are. */
-function shellQuote(arg: string): string {
-  return /^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`
 }
 
 /** `sideby next <family>`: recommend the Account with the most room, then start it (spec §3.13). */

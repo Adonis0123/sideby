@@ -29,7 +29,7 @@ EMAIL 是账号登录的身份，取自宿主的登录文件（Claude Code、Cod
 | Codex | `AGENTS.md`、`hooks.json`、`plugins`、`rules`、`skills`；订阅账号的 `config.toml` | — | 登录（`auth.json`）、会话、历史；API 账号的 `config.toml` |
 | Grok Build | `skills`、`installed-plugins` | `hooks`、`hooks-paths`，以及订阅账号的 `config.toml`：Grok 不接受这些位置是链接 | 登录（`auth.json`）、`trusted_folders.toml`（复制一次，之后归账号自己）、会话；API 账号的 `config.toml` |
 | pi | `AGENTS.md` | — | 登录（`auth.json`）、会话和其他一切 |
-| Antigravity CLI | `settings.json`（或账号自己的）、`skills` | — | 登录（`main` 在系统钥匙串，其余账号在 `antigravity-oauth-token`）、会话、历史 |
+| Antigravity CLI | `settings.json`（或账号自己的）、`skills`、`orca-sessions`（Orca Chat 用） | — | 登录（`main` 在系统钥匙串，其余账号在 `antigravity-oauth-token`）、会话、历史 |
 
 - **链接**：在主账号改一次，所有账号都生效。
 - **复制或同步**：主账号的改了之后，`sideby doctor --fix` 把副本对齐。

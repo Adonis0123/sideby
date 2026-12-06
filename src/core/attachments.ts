@@ -1,10 +1,10 @@
 // Attachments of an AI Task (spec §3.28 "附件"): images and videos the user adds to a task. The type comes from the
 // first bytes of the file only, never from its name or a browser's guess; sideby names the saved files itself.
 import { randomBytes } from 'node:crypto'
-import { constants } from 'node:fs'
-import { chmod, lstat, mkdir, open, readdir, realpath, rename, rm, unlink } from 'node:fs/promises'
+import { chmod, lstat, mkdir, readdir, realpath, rename, rm, unlink } from 'node:fs/promises'
 import { join, relative, resolve, sep } from 'node:path'
 import { UserError } from './errors.ts'
+import { openRegularFile, openWriteNoFollow } from './fs-safe.ts'
 import type { Paths } from './paths.ts'
 
 export type AttachmentKind = 'image' | 'video'
@@ -205,11 +205,7 @@ async function saveStream(
   budget = Number.POSITIVE_INFINITY,
 ): Promise<{ path: string; type: FileType; bytes: number }> {
   const tmp = join(dir, `.${name}.${randomBytes(6).toString('hex')}.tmp`)
-  const fh = await open(
-    tmp,
-    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
-    0o600,
-  )
+  const fh = await openWriteNoFollow(tmp, { exclusive: true, mode: 0o600 })
   let bytes = 0
   let head = Buffer.alloc(0)
   let type: FileType | null = null
@@ -252,24 +248,19 @@ async function saveStream(
 /** Opens one of the user's files for `--attach`: a regular file, not a link. */
 async function openUserFile(file: string) {
   const path = resolve(file)
-  let fh: Awaited<ReturnType<typeof open>>
-  try {
-    fh = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code
-    throw new UserError(
-      code === 'ELOOP'
-        ? `${path} is a link; attach the file itself.`
-        : `Cannot read ${path}; check the path and rerun \`sideby ask\`.`,
-      { code: code === 'ELOOP' ? 'attachment-link' : 'attachment-missing' },
-    )
+  const opened = await openRegularFile(path)
+  if (!opened.ok) {
+    if (opened.reason === 'symlink')
+      throw new UserError(`${path} is a link; attach the file itself.`, { code: 'attachment-link' })
+    if (opened.reason === 'not-file')
+      throw new UserError(`${path} is not a file; attach an image or a video.`, {
+        code: 'attachment-missing',
+      })
+    throw new UserError(`Cannot read ${path}; check the path and rerun \`sideby ask\`.`, {
+      code: 'attachment-missing',
+    })
   }
-  const s = await fh.stat()
-  if (!s.isFile()) {
-    await fh.close()
-    throw new UserError(`${path} is not a file; attach an image or a video.`, { code: 'attachment-missing' })
-  }
-  return { path, fh, size: s.size }
+  return { path, fh: opened.handle, size: opened.stat.size }
 }
 
 /**

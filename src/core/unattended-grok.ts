@@ -39,8 +39,14 @@ async function readHookFile(path: string): Promise<{ text: string | null } | { e
 }
 
 /** Plan, apply and teardown for Grok Build's Unattended Mode hook file (spec §3.37, ADR-0104). */
-export function grokUnattendedSetup(opts: { home: string; env: Env }): AgyUnattendedSetup {
-  const file = grokUnattendedFile(opts.home)
+export function grokUnattendedSetup(opts: {
+  home: string
+  env: Env
+  accountDir?: string
+}): AgyUnattendedSetup {
+  const file = opts.accountDir
+    ? join(opts.accountDir, 'hooks', GROK_UNATTENDED_FILE)
+    : grokUnattendedFile(opts.home)
   const shown = tildify(file, opts.home)
   const want = grokUnattendedFileText()
   const plan = async (): Promise<QuotaSetupPlan> => {

@@ -7,7 +7,7 @@ src/
 ├── cli/          argument parsing and subcommands; I/O only, no business logic; `agy-shim.ts` is the internal ACP routing entry (ADR-0096)
 ├── core/         shared business logic (every non-test module is listed below; checked by `src/cli/skill-coverage.test.ts`):
 │                 Basics & accounts:
-│                   paths.ts, version.ts, fs-safe.ts (O_NOFOLLOW/ownedFolder/atomic writes), lock.ts (PID-aware lock files), errors.ts,
+│                   paths.ts, version.ts, fs-safe.ts (O_NOFOLLOW/ownedFolder/atomic writes), lock.ts (PID-aware lock files), leaf-util.ts (zero-dependency helpers for hooks), errors.ts,
 │                   config.ts, accounts.ts (discovery), account-name.ts (leaf validator), secret-file.ts (`proxy.env`),
 │                   create.ts (`sideby new`), remove.ts (trash move + cleanup, ADR-0087), trash.ts (`systemTrash`/`keepInState`),
 │                   disabled.ts (paused Families/Accounts, ADR-0095), same-login.ts (Login Key & clustering, ADR-0016),

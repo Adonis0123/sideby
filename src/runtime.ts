@@ -269,16 +269,17 @@ import {
   undoTune,
 } from './core/tuning-apply.ts'
 import {
-  agyUnattendedNeedSetupLine,
   codexUnattendedTrustLine,
-  UNATTENDED_FAMILIES,
+  UNATTENDED_SETUP_FAMILIES,
+  UNATTENDED_SUPPORT,
   type UnattendedStatus,
   unattendedFamilyLine,
   unattendedHookPart,
+  unattendedNeedSetupLine,
   unattendedSettingsLine,
   unattendedStatus,
 } from './core/unattended.ts'
-import { type AgyUnattendedSetup, agyUnattendedSetup, agyUnattendedStatus } from './core/unattended-agy.ts'
+import { type AgyUnattendedSetup, agyUnattendedSetup } from './core/unattended-agy.ts'
 import { grokUnattendedSetup } from './core/unattended-grok.ts'
 import { UNATTENDED_ENV } from './core/unattended-state.ts'
 import { inCi } from './core/update.ts'
@@ -1193,6 +1194,12 @@ export async function createRuntime(
     return part
   }
 
+  const unattendedSetupFor = (familyId: string): AgyUnattendedSetup | undefined => {
+    if (familyId === 'grok') return grokUnattendedSetup({ home: paths.home, env })
+    if (familyId === 'agy') return agyUnattendedSetup({ home: paths.home, stateDir: paths.stateDir, env })
+    return undefined
+  }
+
   /**
    * Unattended Mode on a session sideby starts (spec §3.37): its hook once the config has an `unattended` section, or
    * when the run asks for it (`--unattended`, which also marks the session as on whatever the Schedule says).
@@ -1200,15 +1207,28 @@ export async function createRuntime(
   const unattendedPrepared = async (p: PreparedLaunch, asked: boolean): Promise<SessionHookPart | null> => {
     if (asked) p.env[UNATTENDED_ENV] = '1'
     if (!asked && config.unattended === undefined) return null
-    if (p.family.id === 'agy') {
-      if (asked) {
-        const st = await agyUnattendedStatus({ home: paths.home, stateDir: paths.stateDir, env })
-        if (st.status !== 'enabled') addNotice(p, [agyUnattendedNeedSetupLine(p.env)])
-      }
+    const support = UNATTENDED_SUPPORT[p.family.id]
+    if (!support) {
+      if (asked) addNotice(p, [unattendedFamilyLine(p.family.id, p.env)])
       return null
     }
-    if (!UNATTENDED_FAMILIES.includes(p.family.id)) {
-      if (asked) addNotice(p, [unattendedFamilyLine(p.family.id, p.env)])
+    if (support.mode === 'setup') {
+      if (asked) {
+        // WHY: Grok picks the Account through `GROK_HOME`, and setup writes only the Main Account's file (ADR-0104).
+        const setup =
+          p.family.id === 'grok'
+            ? grokUnattendedSetup({ home: paths.home, env, accountDir: p.account.dir })
+            : unattendedSetupFor(p.family.id)
+        const st = setup ? await setup.plan() : undefined
+        if (st?.status !== 'enabled')
+          addNotice(p, [
+            unattendedNeedSetupLine(
+              p.family.id,
+              p.env,
+              p.family.id === 'grok' && !p.account.isMain ? p.account.ref : undefined,
+            ),
+          ])
+      }
       return null
     }
     if (p.family.id === 'claude' && hasOption(p.args, ['--settings'])) {
@@ -2891,13 +2911,13 @@ export async function createRuntime(
     },
     unattendedSetup(familyId) {
       familyOf(familyId)
-      if (familyId === 'grok') return grokUnattendedSetup({ home: paths.home, env })
-      if (familyId !== 'agy')
+      const setup = unattendedSetupFor(familyId)
+      if (!setup)
         throw new UserError(
-          `\`sideby unattended setup\` is only needed for agy and grok (Claude and Codex get hooks automatically when sideby starts them)`,
+          `\`sideby unattended setup\` is only needed for ${UNATTENDED_SETUP_FAMILIES.join(' and ')} (Claude and Codex get hooks automatically when sideby starts them)`,
           { code: 'no-setup' },
         )
-      return agyUnattendedSetup({ home: paths.home, stateDir: paths.stateDir, env })
+      return setup
     },
     async speedStatus(known) {
       const fresh = await loadConfig(paths.configFile).catch(() => null)
@@ -3069,6 +3089,12 @@ export async function createRuntime(
             throw disabledLaunchError(selected, config.disabled)
           if (!selected && isFamilyDisabled(family.id, config.disabled))
             throw disabledLaunchError({ family: family.id, ref: family.id }, config.disabled)
+          // WHY: without a dir flag agy runs Main, whose login is in the keychain; the variable an extra Account's
+          // session passed on would make it ask to sign in (ADR-0090).
+          if (!dirTarget) {
+            const { [AGY_FORCE_FILE_TOKEN_VAR]: _inherited, ...mainEnv } = host.env
+            return { launch: await guarded({ ...host, env: mainEnv }) }
+          }
           return { launch: await guarded(host) }
         }
       }

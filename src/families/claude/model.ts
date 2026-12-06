@@ -2,13 +2,12 @@
 // `effortLevel` and `modelSettings.<model>.effortLevel` of the Account's `settings.json`.
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
+import { isPlainObject as isObj } from '../../core/leaf-util.ts'
 import type { Account, FamilyModelChoice, ModelChoice } from '../../types.ts'
 import { takeFlag } from '../shared/model-args.ts'
 
 const MAX_BYTES = 1_000_000
 const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined)
-const isObj = (v: unknown): v is Record<string, unknown> =>
-  typeof v === 'object' && v !== null && !Array.isArray(v)
 
 async function configured(account: Account, model?: string, lastModel?: string): Promise<ModelChoice> {
   try {

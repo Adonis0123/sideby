@@ -1,13 +1,13 @@
 // The History Index (spec §3.33, ADR-0042): a SQLite database in sideby's state folder, through `node:sqlite`, with
 // one row per record file and one per Session, and an FTS5 `trigram` table over each Session's title, place, prompts
 // and replies. It holds no tool output, injected context or credential; it is rebuilt from the Hosts' files.
-import { constants } from 'node:fs'
-import { chmod, lstat, mkdir, open as openFile, rm } from 'node:fs/promises'
+import { chmod, lstat, mkdir, rm } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import type { DatabaseSync, StatementSync } from 'node:sqlite'
 import type { ParsedSession, TitleSource } from '../families/history.ts'
 import { cutText } from '../families/shared/history-text.ts'
 import { UserError } from './errors.ts'
+import { openWriteNoFollow } from './fs-safe.ts'
 
 /** Bumped whenever the tables or what a reader stores changes; an older database is dropped and rebuilt. */
 const SCHEMA = 4
@@ -145,11 +145,7 @@ async function plainFile(path: string): Promise<void> {
         `${path + suffix} is a link or not a plain file, so sideby leaves it alone; run \`sideby history index --clear\` to remove it`,
       )
   }
-  const fh = await openFile(
-    path,
-    constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW,
-    0o600,
-  )
+  const fh = await openWriteNoFollow(path, { append: true, mode: 0o600 })
   try {
     await fh.chmod(0o600)
   } finally {

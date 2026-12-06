@@ -8,6 +8,7 @@ import { accessSync, constants, statSync } from 'node:fs'
 import { open, readdir, rm, stat } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { ownedFolder, readSmallFile, writeFileAtomic } from '../core/fs-safe.ts'
+import { readStreamText } from '../core/leaf-util.ts'
 import { resolvePaths } from '../core/paths.ts'
 import type { Env } from '../types.ts'
 
@@ -289,16 +290,8 @@ async function prune(dir: string, now: number): Promise<void> {
   }
 }
 
-async function readStdin(stdin: AsyncIterable<Uint8Array | string>): Promise<string> {
-  const chunks: Buffer[] = []
-  let size = 0
-  for await (const c of stdin) {
-    const b = typeof c === 'string' ? Buffer.from(c) : Buffer.from(c)
-    size += b.length
-    if (size > MAX_STDIN) break
-    chunks.push(b)
-  }
-  return Buffer.concat(chunks).toString('utf8')
+function readStdin(stdin: AsyncIterable<Uint8Array | string>): Promise<string> {
+  return readStreamText(stdin, { maxBytes: MAX_STDIN, onOverflow: 'truncate' })
 }
 
 const same = (a: SpeedState, b: SpeedState) =>

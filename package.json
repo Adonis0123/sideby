@@ -1,6 +1,6 @@
 {
   "name": "sideby",
-  "version": "0.65.0",
+  "version": "0.65.1",
   "description": "Run work, personal and API-key accounts at the same time, without their configs drifting apart.",
   "license": "MIT",
   "author": "Adonis0123 (https://github.com/Adonis0123)",
@@ -68,7 +68,7 @@
     "local": "node scripts/local.ts",
     "release": "node scripts/release.ts",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.panel.json --noEmit",
-    "lint": "biome check .",
+    "lint": "biome check --error-on-warnings .",
     "format": "biome check --write .",
     "test": "node --test --test-concurrency=4 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/test-time-reporter.ts --test-reporter-destination=stderr \"src/**/*.test.ts\" \"testing/**/*.test.ts\" \"scripts/**/*.test.ts\"",
     "schemas": "node src/cli/schemas.ts",
