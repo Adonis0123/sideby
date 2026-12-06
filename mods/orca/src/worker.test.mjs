@@ -648,3 +648,26 @@ test('opens a session in its Orca tab or workspace without sending the handle to
     { kind: 'workspace', path: '/work/demo-repo' },
   ])
 })
+
+test('maps a past session to the button it gets and keeps transcript paths and commands out (ADR-0116)', () => {
+  const base = {
+    sessionId: 'a4b5c6d7-2222-4222-8222-222222222222',
+    account: 'claude:work',
+    accountLabel: 'claude:work',
+    family: 'claude',
+    title: 'Release notes',
+    cwd: '/work/demo-repo',
+    transcript: '/fake/home/.claude-work/projects/x.jsonl',
+    resumeCommand: 'sideby run claude:work -- --resume a4b5c6d7',
+    snippet: 'write   the\nrelease notes',
+  }
+  const inOrca = new Map([[base.sessionId, { kind: 'tab', handle: 'term_1' }]])
+  assert.equal(main.toPanelHistoryRow({ ...base, live: true }, inOrca).action, 'open')
+  assert.equal(main.toPanelHistoryRow({ ...base, live: true }, new Map()).action, 'elsewhere')
+  const past = main.toPanelHistoryRow({ ...base, live: false }, inOrca)
+  assert.equal(past.action, 'resume')
+  assert.equal(past.snippet, 'write the release notes')
+  assert.equal('transcript' in past || 'resumeCommand' in past || 'continueCommand' in past, false)
+  assert.equal(main.toPanelHistoryRow({ live: false }, inOrca), null)
+  assert.deepEqual(main.historyWords('  "fix login"  show '), ['"fix', 'login"', 'show'])
+})

@@ -16,6 +16,9 @@ const ORCA_LIST_TIMEOUT_MS = 4_500
 const CLIPBOARD_TIMEOUT_MS = 3_000
 const OPEN_PANEL_TIMEOUT_MS = 4_000
 const OPEN_SESSION_TIMEOUT_MS = 6_000
+const HISTORY_LIMIT = 20
+const HISTORY_SEARCH_TIMEOUT_MS = 20_000
+const HISTORY_RESUME_TIMEOUT_MS = 30_000
 // ADR-0113: Orca's error codes when the tab or worktree a jump names is gone (Orca 1.4.290, 2026-12-05).
 const GONE_CODES = new Set(['terminal_handle_stale', 'terminal_not_found', 'selector_not_found'])
 const DEFAULT_POLL_MS = 15_000
@@ -181,6 +184,42 @@ export function openTargetFor(raw, workspacePaths) {
   if (handle) return { kind: 'tab', handle }
   const path = deepestWorkspace(raw?.cwd, workspacePaths)
   return path ? { kind: 'workspace', path } : null
+}
+
+/**
+ * ADR-0116: one `sideby history --json` row as the panel sees it, with the action its main button takes: `open`
+ * (running in Orca, same path as ADR-0113), `elsewhere` (running outside Orca: resuming would start a second copy) or
+ * `resume` (`sideby history open --terminal orca`). Transcript paths and resume commands stay in the worker.
+ */
+export function toPanelHistoryRow(raw, openTargets) {
+  const sessionId = typeof raw?.sessionId === 'string' ? raw.sessionId : ''
+  if (!sessionId) return null
+  const live = raw?.live === true
+  const action = live ? (openTargets?.has(sessionId) ? 'open' : 'elsewhere') : 'resume'
+  const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : '')
+  const title = str(raw?.title) || extractShortId(sessionId)
+  const snippet = str(raw?.snippet) || str(raw?.preview)
+  return {
+    sessionId,
+    title,
+    accountLabel: str(raw?.accountLabel) || str(raw?.account),
+    family: str(raw?.family),
+    ...(str(raw?.projectName) ? { projectName: str(raw.projectName) } : {}),
+    ...(str(raw?.cwd) ? { cwd: str(raw.cwd) } : {}),
+    ...(str(raw?.updatedAt) ? { updatedAt: str(raw.updatedAt) } : {}),
+    ...(snippet ? { snippet: snippet.replace(/\s+/g, ' ').slice(0, 240) } : {}),
+    live,
+    action,
+  }
+}
+
+/** Splits the search box into `sideby history` words; quotes stay in the words, so a "quoted phrase" still matches as one. */
+export function historyWords(query) {
+  return String(query ?? '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 12)
 }
 
 export function sleepingChatToPanelEntry(agent, opts = {}) {
@@ -509,42 +548,37 @@ function defaultReadOrcaChats(ids, signal) {
   })
 }
 
-function runSidebyJsonCommand(args, signal) {
+function runSidebyJsonCommand(args, signal, timeout = COMMAND_TIMEOUT_MS) {
   const bin = process.env.SIDEBY_BIN || 'sideby'
   return new Promise((resolve) => {
-    execFile(
-      bin,
-      args,
-      { timeout: COMMAND_TIMEOUT_MS, maxBuffer: 512 * 1024, signal },
-      (err, stdout, stderr) => {
-        if (!err) {
-          try {
-            resolve({ ok: true, data: JSON.parse(String(stdout ?? '')) })
-          } catch {
-            resolve({ ok: true, data: {} })
-          }
-          return
-        }
-        if (err.code === 'ABORT_ERR' || err.name === 'AbortError') {
-          resolve({ ok: false, error: 'Request cancelled.' })
-          return
-        }
-        if (err.code === 'ENOENT') {
-          resolve({ ok: false, error: NO_SIDEBY_MSG })
-          return
-        }
+    execFile(bin, args, { timeout, maxBuffer: 2 * 1024 * 1024, signal }, (err, stdout, stderr) => {
+      if (!err) {
         try {
-          const parsed = JSON.parse(String(stdout ?? ''))
-          if (typeof parsed?.error === 'string' && parsed.error) {
-            resolve({ ok: false, error: parsed.error })
-            return
-          }
+          resolve({ ok: true, data: JSON.parse(String(stdout ?? '')) })
         } catch {
-          // WHY: fall back to stderr or generic message when non-JSON failure occurs.
+          resolve({ ok: true, data: {} })
         }
-        resolve({ ok: false, error: String(stderr ?? '').trim() || err.message || 'sideby command failed.' })
-      },
-    )
+        return
+      }
+      if (err.code === 'ABORT_ERR' || err.name === 'AbortError') {
+        resolve({ ok: false, error: 'Request cancelled.' })
+        return
+      }
+      if (err.code === 'ENOENT') {
+        resolve({ ok: false, error: NO_SIDEBY_MSG })
+        return
+      }
+      try {
+        const parsed = JSON.parse(String(stdout ?? ''))
+        if (typeof parsed?.error === 'string' && parsed.error) {
+          resolve({ ok: false, error: parsed.error })
+          return
+        }
+      } catch {
+        // WHY: fall back to stderr or generic message when non-JSON failure occurs.
+      }
+      resolve({ ok: false, error: String(stderr ?? '').trim() || err.message || 'sideby command failed.' })
+    })
   })
 }
 
@@ -556,6 +590,28 @@ const defaultSetOrcaAutoTag = (enabled, signal) =>
 
 const defaultTagOrcaChat = (orcaSessionId, signal) =>
   runSidebyJsonCommand(['orca', 'tag', String(orcaSessionId), '--yes', '--json'], signal)
+
+const defaultSearchHistory = (words, signal) =>
+  runSidebyJsonCommand(
+    ['history', '--limit', String(HISTORY_LIMIT), '--json', '--', ...words],
+    signal,
+    HISTORY_SEARCH_TIMEOUT_MS,
+  )
+
+const defaultResumeHistory = (sessionId, account, signal) =>
+  runSidebyJsonCommand(
+    [
+      'history',
+      'open',
+      sessionId,
+      ...(account ? ['--account', account] : []),
+      '--terminal',
+      'orca',
+      '--json',
+    ],
+    signal,
+    HISTORY_RESUME_TIMEOUT_MS,
+  )
 
 function clipboardPrograms() {
   if (process.platform === 'darwin') return [['pbcopy', []]]
@@ -689,6 +745,8 @@ let deps = {
   copyText: defaultCopyText,
   openPanel: defaultOpenPanel,
   openInOrca: defaultOpenInOrca,
+  searchHistory: defaultSearchHistory,
+  resumeHistory: defaultResumeHistory,
   pollIntervalMs: DEFAULT_POLL_MS,
   eventDebounceMs: DEFAULT_EVENT_DEBOUNCE_MS,
   eventMinGapMs: DEFAULT_EVENT_MIN_GAP_MS,
@@ -708,6 +766,8 @@ export function setWorkerDepsForTest(overrides) {
     copyText: overrides?.copyText ?? defaultCopyText,
     openPanel: overrides?.openPanel ?? defaultOpenPanel,
     openInOrca: overrides?.openInOrca ?? defaultOpenInOrca,
+    searchHistory: overrides?.searchHistory ?? defaultSearchHistory,
+    resumeHistory: overrides?.resumeHistory ?? defaultResumeHistory,
     pollIntervalMs: overrides?.pollIntervalMs ?? DEFAULT_POLL_MS,
     eventDebounceMs: overrides?.eventDebounceMs ?? DEFAULT_EVENT_DEBOUNCE_MS,
     eventMinGapMs: overrides?.eventMinGapMs ?? DEFAULT_EVENT_MIN_GAP_MS,
@@ -732,6 +792,8 @@ export default function activate(orca) {
   let copyTargets = new Map()
   let tagTargets = new Map()
   let openTargets = new Map()
+  let historyTargets = new Map()
+  let historySearch = null
   let inFlight = null
   let pendingPost = false
   let pendingRefresh = false
@@ -1157,6 +1219,12 @@ export default function activate(orca) {
     if (!sessionId) {
       return { ok: false, copied: false, text: '', as, error: 'Missing session id.' }
     }
+    const past = historyTargets.get(sessionId)
+    if (past && !copyTargets.has(sessionId)) {
+      const text = as === 'id' ? sessionId : past.reference || sessionId
+      const copied = await deps.copyText(text)
+      return { ok: true, copied, text, label: past.title, as }
+    }
     const snapshot = lastSnapshot ?? (await refresh(false))
     const target = copyTargets.get(sessionId)
     const found = snapshot.sessions.find((s) => s.sessionId === sessionId)
@@ -1199,6 +1267,64 @@ export default function activate(orca) {
           : 'That workspace is gone from Orca. List refreshed.'
         : 'Orca did not switch. Make sure Orca is open, then try again.',
     }
+  })
+
+  orca.panels.handle('history.search', async (input) => {
+    const words = historyWords(input?.query)
+    historySearch?.abort()
+    if (words.length === 0) return { ok: true, rows: [], total: 0 }
+    const search = new AbortController()
+    historySearch = search
+    const onStop = () => search.abort()
+    controller.signal.addEventListener('abort', onStop, { once: true })
+    try {
+      const res = await deps.searchHistory(words, search.signal)
+      if (search.signal.aborted) return { ok: false, cancelled: true }
+      if (!res?.ok) return { ok: false, error: res?.error || 'sideby history failed.' }
+      const raw = Array.isArray(res.data?.sessions) ? res.data.sessions : []
+      const rows = []
+      for (const r of raw) {
+        const row = toPanelHistoryRow(r, openTargets)
+        if (!row) continue
+        historyTargets.set(row.sessionId, {
+          title: row.title,
+          account: typeof r.account === 'string' ? r.account : '',
+          reference: typeof r.reference === 'string' ? r.reference : '',
+          continueCommand: typeof r.continueCommand === 'string' ? r.continueCommand : '',
+        })
+        rows.push(row)
+      }
+      if (historyTargets.size > 500) historyTargets = new Map([...historyTargets].slice(-200))
+      const state = typeof res.data?.index?.state === 'string' ? res.data.index.state : ''
+      const p = res.data?.index?.progress
+      const progress =
+        state && state !== 'ready' && Number(p?.total) > 0
+          ? Math.min(100, Math.round((Number(p.done) / Number(p.total)) * 100))
+          : undefined
+      return {
+        ok: true,
+        rows,
+        total: Number.isFinite(res.data?.total) ? res.data.total : rows.length,
+        ...(progress !== undefined ? { indexProgress: progress } : {}),
+      }
+    } finally {
+      controller.signal.removeEventListener('abort', onStop)
+      if (historySearch === search) historySearch = null
+    }
+  })
+
+  orca.panels.handle('history.resume', async (input) => {
+    const sessionId = typeof input?.sessionId === 'string' ? input.sessionId : ''
+    const target = historyTargets.get(sessionId)
+    if (!target) return { ok: false, error: 'Search again: this result is no longer known.' }
+    const res = await deps.resumeHistory(sessionId, target.account, controller.signal)
+    if (res?.ok && res.data?.opened === true) {
+      void refresh(true, undefined, true)
+      return { ok: true, surface: res.data.surface === 'chat' ? 'chat' : 'terminal' }
+    }
+    const why =
+      (res?.ok ? res.data?.detail || res.data?.reason : res?.error) || 'Orca did not open the session.'
+    return { ok: false, error: String(why), continueCommand: target.continueCommand }
   })
 
   orca.panels.handle('orca.setTarget', async (input) => {

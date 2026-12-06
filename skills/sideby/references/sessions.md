@@ -167,6 +167,7 @@ To route new Orca Antigravity Chats across `agy` accounts and inspect or change 
 - `sideby orca tag <chat-id> [--yes] --json`: adds or updates `[agy00x]` on a confirmed Chat's Orca tab title when it already has a real (non-`"Antigravity Chat"`) title (exits `10` first).
 - `sideby orca teardown --json`: previews (exit `10`) and removes (`--yes`) the shim and profile block, warning if non-main bound Chats exist.
 - Each row of the **sideby Sessions** sidebar has **Open** (its exact Orca tab) or **Workspace** (only its worktree can be shown) and a Copy icon button; see "Go to a session in Orca" above.
+- The sidebar's search box also searches past sessions of every account and AI (the History Index, as `sideby history <words>`): **Open** for one running in Orca, **Resume** for one that ended (as `sideby history open <id> --terminal orca`), copy only for one running outside Orca. When a user asks how to find a session from inside Orca, point them there; when they ask you to find it, run `sideby history <words> --json` yourself.
 - All of the same controls live under **Orca Antigravity Chat** on the Panel's **Sessions** page (`/api/orca/*`), with a preview dialog and Undo. If `orca.orcaManagedConflict` is true, tell the user to turn off Orca's built-in Antigravity account switching in Orca Settings so sideby's selector takes effect.
 
 ## Tasks and commands from SKILL.md
