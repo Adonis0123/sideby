@@ -22,6 +22,9 @@ Everything needed already exists: `sideby history <words> --json` searches every
 
 ## Consequences
 
+- `sideby history --json` answers only once a cold History Index is built, so the worker waits up to 120 s and the panel says "Building the search index…" after 4 s, without a percentage; a percentage appears only when an answer reports `index.state` other than `ready`.
+- Rows are keyed by Account and session id: the same id can exist in two Accounts, and Open, Resume, copy and the running-list check each use the row's own Account.
+
 - A resumed session's tab opens in the workspace the user is looking at, not necessarily the one of its folder (Orca 1.4.291, 2026-12-06: `orca terminal create --worktree active`). The terminal still runs in the session's folder; opening it in the matching worktree is left open.
 
 - The plugin forwards conversation text (snippets) to its panel for the first time; `mods/orca/README.md` says so under "Privacy and access". A user who turned the History Index off (`history.index: false`) gets title and folder matches only, as in `sideby history`.

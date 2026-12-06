@@ -17,7 +17,9 @@ const CLIPBOARD_TIMEOUT_MS = 3_000
 const OPEN_PANEL_TIMEOUT_MS = 4_000
 const OPEN_SESSION_TIMEOUT_MS = 6_000
 const HISTORY_LIMIT = 20
-const HISTORY_SEARCH_TIMEOUT_MS = 20_000
+// WHY: `sideby history --json` answers only after a cold History Index is built, which can take about a minute.
+const HISTORY_SEARCH_TIMEOUT_MS = 120_000
+const RESUME_GUARD_MS = 120_000
 const HISTORY_RESUME_TIMEOUT_MS = 30_000
 // ADR-0113: Orca's error codes when the tab or worktree a jump names is gone (Orca 1.4.290, 2026-12-05).
 const GONE_CODES = new Set(['terminal_handle_stale', 'terminal_not_found', 'selector_not_found'])
@@ -191,15 +193,18 @@ export function openTargetFor(raw, workspacePaths) {
  * (running in Orca, same path as ADR-0113), `elsewhere` (running outside Orca: resuming would start a second copy) or
  * `resume` (`sideby history open --terminal orca`). Transcript paths and resume commands stay in the worker.
  */
-export function toPanelHistoryRow(raw, openTargets) {
+export function toPanelHistoryRow(raw, openTargets, openAccounts) {
   const sessionId = typeof raw?.sessionId === 'string' ? raw.sessionId : ''
   if (!sessionId) return null
   const live = raw?.live === true
-  const action = live ? (openTargets?.has(sessionId) ? 'open' : 'elsewhere') : 'resume'
+  const owner = openAccounts?.get(sessionId)
+  const inOrca = openTargets?.has(sessionId) && (!owner || owner === raw?.account)
+  const action = live ? (inOrca ? 'open' : 'elsewhere') : 'resume'
   const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : '')
   const title = str(raw?.title) || extractShortId(sessionId)
   const snippet = str(raw?.snippet) || str(raw?.preview)
   return {
+    key: historyKey({ account: str(raw?.account), sessionId }),
     sessionId,
     title,
     accountLabel: str(raw?.accountLabel) || str(raw?.account),
@@ -219,7 +224,18 @@ export function historyWords(query) {
     .trim()
     .split(/\s+/)
     .filter(Boolean)
-    .slice(0, 12)
+}
+
+/** The key of one past-session row: the same id can exist in two Accounts (a copied or linked record), ADR-0116. */
+export function historyKey(row) {
+  return `${row?.account ?? ''}\u0000${row?.sessionId ?? ''}`
+}
+
+/** What the panel may show when the clipboard is unavailable: no transcript path, no command (ADR-0116). */
+export function safeHistoryReference(row) {
+  const short = extractShortId(row.sessionId) || row.sessionId
+  const where = row.cwd ? `, working directory ${row.cwd}` : ''
+  return `${row.accountLabel}'s session ${short} (${row.title})${where}. Find it with: sideby history show ${row.sessionId}`
 }
 
 export function sleepingChatToPanelEntry(agent, opts = {}) {
@@ -453,7 +469,10 @@ function defaultReadSessions(signal) {
             resolve({ sessions: [], error: BAD_OUTPUT_MSG })
             return
           }
-          resolve({ sessions: parsed.sessions, error: null })
+          const problems = Array.isArray(parsed.problems)
+            ? parsed.problems.filter((p) => typeof p === 'string')
+            : []
+          resolve({ sessions: parsed.sessions, error: null, problems })
         } catch {
           resolve({ sessions: [], error: BAD_OUTPUT_MSG })
         }
@@ -572,6 +591,11 @@ function runSidebyJsonCommand(args, signal, timeout = COMMAND_TIMEOUT_MS) {
         const parsed = JSON.parse(String(stdout ?? ''))
         if (typeof parsed?.error === 'string' && parsed.error) {
           resolve({ ok: false, error: parsed.error })
+          return
+        }
+        if (parsed && typeof parsed === 'object') {
+          const why = [parsed.detail, parsed.reason].find((v) => typeof v === 'string' && v)
+          resolve({ ok: false, error: why || String(stderr ?? '').trim() || err.message, data: parsed })
           return
         }
       } catch {
@@ -793,6 +817,10 @@ export default function activate(orca) {
   let tagTargets = new Map()
   let openTargets = new Map()
   let historyTargets = new Map()
+  let openAccounts = new Map()
+  let liveKeys = new Set()
+  let sessionProblems = []
+  const resuming = new Map()
   let historySearch = null
   let inFlight = null
   let pendingPost = false
@@ -916,6 +944,9 @@ export default function activate(orca) {
       readOrcaContext(overrideContext),
       readCliAgentsCached(forceCliAgents),
     ])
+    if (!disposed && !rawResult?.aborted) {
+      sessionProblems = Array.isArray(rawResult?.problems) ? rawResult.problems : []
+    }
     if (disposed || rawResult?.aborted) {
       return (
         lastSnapshot ?? {
@@ -931,6 +962,8 @@ export default function activate(orca) {
     const nextCopyTargets = new Map()
     const nextTagTargets = new Map()
     const nextOpenTargets = new Map()
+    const nextOpenAccounts = new Map()
+    const nextLiveKeys = new Set()
     const liveOrcaIds = new Set()
     const orderById = new Map()
 
@@ -1007,6 +1040,10 @@ export default function activate(orca) {
       }
       const openTarget = openTargetFor(s, orcaCtx.workspacePaths)
       if (openTarget) nextOpenTargets.set(s.sessionId, openTarget)
+      if (typeof s.account === 'string' && s.account) {
+        if (openTarget) nextOpenAccounts.set(s.sessionId, s.account)
+        nextLiveKeys.add(historyKey(s))
+      }
       const panelSession = toPanelSession(s, {
         openKind: openTarget?.kind,
         isCurrent: currentId !== null && s.sessionId === currentId,
@@ -1109,6 +1146,8 @@ export default function activate(orca) {
     copyTargets = nextCopyTargets
     tagTargets = nextTagTargets
     openTargets = nextOpenTargets
+    openAccounts = nextOpenAccounts
+    liveKeys = nextLiveKeys
     const orcaChat =
       chatsInfo && !rawResult?.error
         ? {
@@ -1219,12 +1258,6 @@ export default function activate(orca) {
     if (!sessionId) {
       return { ok: false, copied: false, text: '', as, error: 'Missing session id.' }
     }
-    const past = historyTargets.get(sessionId)
-    if (past && !copyTargets.has(sessionId)) {
-      const text = as === 'id' ? sessionId : past.reference || sessionId
-      const copied = await deps.copyText(text)
-      return { ok: true, copied, text, label: past.title, as }
-    }
     const snapshot = lastSnapshot ?? (await refresh(false))
     const target = copyTargets.get(sessionId)
     const found = snapshot.sessions.find((s) => s.sessionId === sessionId)
@@ -1283,18 +1316,22 @@ export default function activate(orca) {
       if (!res?.ok) return { ok: false, error: res?.error || 'sideby history failed.' }
       const raw = Array.isArray(res.data?.sessions) ? res.data.sessions : []
       const rows = []
+      const targets = new Map()
       for (const r of raw) {
-        const row = toPanelHistoryRow(r, openTargets)
+        const row = toPanelHistoryRow(r, openTargets, openAccounts)
         if (!row) continue
-        historyTargets.set(row.sessionId, {
-          title: row.title,
+        if (row.action === 'resume' && Date.now() - (resuming.get(row.key) ?? 0) < RESUME_GUARD_MS)
+          row.action = 'started'
+        targets.set(row.key, {
+          row,
           account: typeof r.account === 'string' ? r.account : '',
           reference: typeof r.reference === 'string' ? r.reference : '',
           continueCommand: typeof r.continueCommand === 'string' ? r.continueCommand : '',
         })
         rows.push(row)
       }
-      if (historyTargets.size > 500) historyTargets = new Map([...historyTargets].slice(-200))
+      // WHY: the panel shows only the newest page, so only its rows need a target.
+      historyTargets = targets
       const state = typeof res.data?.index?.state === 'string' ? res.data.index.state : ''
       const p = res.data?.index?.progress
       const progress =
@@ -1313,18 +1350,77 @@ export default function activate(orca) {
     }
   })
 
-  orca.panels.handle('history.resume', async (input) => {
-    const sessionId = typeof input?.sessionId === 'string' ? input.sessionId : ''
-    const target = historyTargets.get(sessionId)
+  orca.panels.handle('history.copy', async (input) => {
+    const target = historyTargets.get(typeof input?.key === 'string' ? input.key : '')
+    if (!target)
+      return { ok: false, copied: false, text: '', error: 'Search again: this result is no longer known.' }
+    const copied = await deps.copyText(target.reference || safeHistoryReference(target.row))
+    return { ok: true, copied, text: copied ? '' : safeHistoryReference(target.row), label: target.row.title }
+  })
+
+  orca.panels.handle('history.open', async (input) => {
+    const target = historyTargets.get(typeof input?.key === 'string' ? input.key : '')
     if (!target) return { ok: false, error: 'Search again: this result is no longer known.' }
+    const { sessionId } = target.row
+    const open = openTargets.get(sessionId)
+    const owner = openAccounts.get(sessionId)
+    if (!open || (owner && owner !== target.account)) {
+      return { ok: false, error: 'This session does not run in Orca now. Search again.' }
+    }
+    const res = await deps.openInOrca(open)
+    if (res?.ok) return { ok: true, kind: open.kind }
+    void refresh(true, undefined, true)
+    return {
+      ok: false,
+      error: res?.gone
+        ? 'That tab is closed. Search again.'
+        : 'Orca did not switch. Make sure Orca is open, then try again.',
+    }
+  })
+
+  orca.panels.handle('history.resume', async (input) => {
+    const key = typeof input?.key === 'string' ? input.key : ''
+    const target = historyTargets.get(key)
+    if (!target) return { ok: false, error: 'Search again: this result is no longer known.' }
+    const { sessionId } = target.row
+    const since = resuming.get(key)
+    if (since && Date.now() - since < RESUME_GUARD_MS) {
+      return { ok: false, started: true, error: 'It was just started. Find its tab in Orca.' }
+    }
+    resuming.set(key, Date.now())
+    // WHY: a session started after the search ran would be started a second time (ADR-0116).
+    const fresh = await refresh(true, undefined, true)
+    if (fresh.error) {
+      resuming.delete(key)
+      return { ok: false, error: `Could not check whether it is running already: ${fresh.error}` }
+    }
+    // WHY: `sideby sessions` names an Account it could not finish reading, or says it could not list processes; its
+    // running sessions may then be missing from the list (ADR-0116).
+    const unsure = sessionProblems.find(
+      (p) => p.includes('running programs') || (target.account && p.includes(target.account)),
+    )
+    if (unsure) {
+      resuming.delete(key)
+      return { ok: false, error: `Could not tell whether it is running already: ${unsure}` }
+    }
+    if (liveKeys.has(key)) {
+      resuming.delete(key)
+      return { ok: false, started: true, error: 'It is running already. Search again to get Open.' }
+    }
     const res = await deps.resumeHistory(sessionId, target.account, controller.signal)
     if (res?.ok && res.data?.opened === true) {
+      target.row.action = 'started'
       void refresh(true, undefined, true)
       return { ok: true, surface: res.data.surface === 'chat' ? 'chat' : 'terminal' }
     }
+    resuming.delete(key)
     const why =
       (res?.ok ? res.data?.detail || res.data?.reason : res?.error) || 'Orca did not open the session.'
-    return { ok: false, error: String(why), continueCommand: target.continueCommand }
+    const continueCommand =
+      typeof res?.data?.continueCommand === 'string' && res.data.continueCommand
+        ? res.data.continueCommand
+        : target.continueCommand
+    return { ok: false, error: String(why), continueCommand }
   })
 
   orca.panels.handle('orca.setTarget', async (input) => {

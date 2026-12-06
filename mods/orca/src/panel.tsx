@@ -79,9 +79,10 @@ interface OrcaChatSummary {
   agyAccountCount: number
 }
 
-type PastAction = 'open' | 'elsewhere' | 'resume'
+type PastAction = 'open' | 'elsewhere' | 'resume' | 'started'
 
 interface PastSession {
+  key: string
   sessionId: string
   title: string
   accountLabel: string
@@ -146,8 +147,19 @@ declare module 'orca' {
     }
     'history.search': { input: { query: string }; output: HistorySearchResult }
     'history.resume': {
-      input: { sessionId: string }
-      output: { ok: boolean; surface?: 'chat' | 'terminal'; error?: string; continueCommand?: string }
+      input: { key: string }
+      output: {
+        ok: boolean
+        started?: boolean
+        surface?: 'chat' | 'terminal'
+        error?: string
+        continueCommand?: string
+      }
+    }
+    'history.copy': { input: { key: string }; output: CopyResult }
+    'history.open': {
+      input: { key: string }
+      output: { ok: boolean; kind?: 'tab' | 'workspace'; error?: string }
     }
     'orca.setTarget': { input: { value: string }; output: { ok: boolean; target?: string; error?: string } }
     'orca.setAutoTag': {
@@ -186,6 +198,9 @@ const pastAtom = atom<PastResults | null>(null)
 const pastLoadingAtom = atom(false)
 const resumingIdAtom = atom<string | null>(null)
 const resumedIdAtom = atom<string | null>(null)
+const startedKeysAtom = atom<string[]>([])
+const pastSlowAtom = atom(false)
+const SLOW_SEARCH_MS = 4000
 const SEARCH_DEBOUNCE_MS = 300
 let searchTimer: ReturnType<typeof setTimeout> | null = null
 let searchSeq = 0
@@ -348,7 +363,11 @@ function changeQuery(value: string): void {
     return
   }
   set(pastLoadingAtom, true)
+  if (read(pastSlowAtom)) set(pastSlowAtom, false)
   searchTimer = setTimeout(() => void searchPast(q, seq), SEARCH_DEBOUNCE_MS)
+  setTimeout(() => {
+    if (seq === searchSeq && read(pastLoadingAtom)) set(pastSlowAtom, true)
+  }, SLOW_SEARCH_MS)
 }
 
 async function searchPast(query: string, seq: number): Promise<void> {
@@ -374,16 +393,35 @@ async function searchPast(query: string, seq: number): Promise<void> {
     }
   }
   if (JSON.stringify(read(pastAtom)) !== JSON.stringify(next)) set(pastAtom, next)
+  // WHY: the worker keeps its own guard window and answers `started` inside it; a row it calls `resume` again has ended.
+  const ended = new Set(next.rows.filter((r) => r.action === 'resume').map((r) => r.key))
+  const keys = read(startedKeysAtom)
+  if (keys.some((k) => ended.has(k)))
+    set(
+      startedKeysAtom,
+      keys.filter((k) => !ended.has(k)),
+    )
   set(pastLoadingAtom, false)
+  if (read(pastSlowAtom)) set(pastSlowAtom, false)
+}
+
+function markStarted(key: string): void {
+  const keys = read(startedKeysAtom)
+  if (!keys.includes(key)) set(startedKeysAtom, [...keys, key])
 }
 
 async function resumePast(row: PastSession): Promise<void> {
   if (read(resumingIdAtom)) return
-  set(resumingIdAtom, row.sessionId)
+  set(resumingIdAtom, row.key)
   try {
-    const res = await plugin.request('history.resume', { sessionId: row.sessionId })
+    const res = await plugin.request('history.resume', { key: row.key })
     if (!res.ok) {
       set(resumedIdAtom, null)
+      if (res.started) {
+        markStarted(row.key)
+        set(copyNoticeAtom, { tone: 'warning', title: res.error ?? 'It is running already.' })
+        return
+      }
       set(copyNoticeAtom, {
         tone: 'warning',
         title: `Could not resume "${row.title}" in Orca`,
@@ -395,9 +433,10 @@ async function resumePast(row: PastSession): Promise<void> {
       return
     }
     set(copyNoticeAtom, null)
-    set(resumedIdAtom, row.sessionId)
+    markStarted(row.key)
+    set(resumedIdAtom, row.key)
     setTimeout(() => {
-      if (read(resumedIdAtom) === row.sessionId) set(resumedIdAtom, null)
+      if (read(resumedIdAtom) === row.key) set(resumedIdAtom, null)
     }, OPENED_MS)
   } catch (err) {
     set(copyNoticeAtom, {
@@ -407,6 +446,57 @@ async function resumePast(row: PastSession): Promise<void> {
     })
   } finally {
     set(resumingIdAtom, null)
+  }
+}
+
+async function openPast(row: PastSession): Promise<void> {
+  if (read(resumingIdAtom)) return
+  set(resumingIdAtom, row.key)
+  try {
+    const res = await plugin.request('history.open', { key: row.key })
+    if (!res.ok) {
+      set(copyNoticeAtom, { tone: 'warning', title: res.error ?? 'Orca did not switch.' })
+      return
+    }
+    set(copyNoticeAtom, null)
+    set(resumedIdAtom, row.key)
+    setTimeout(() => {
+      if (read(resumedIdAtom) === row.key) set(resumedIdAtom, null)
+    }, OPENED_MS)
+  } catch (err) {
+    set(copyNoticeAtom, {
+      tone: 'danger',
+      title: 'Could not open the session',
+      detail: err instanceof Error ? err.message : 'Unexpected worker error.',
+    })
+  } finally {
+    set(resumingIdAtom, null)
+  }
+}
+
+async function copyPast(row: PastSession): Promise<void> {
+  const key = `past:${row.key}`
+  try {
+    const res = await plugin.request('history.copy', { key: row.key })
+    if (res.ok && res.copied) {
+      set(copyNoticeAtom, null)
+      set(copiedKeyAtom, key)
+      return
+    }
+    set(copiedKeyAtom, null)
+    set(
+      copyNoticeAtom,
+      res.ok
+        ? { tone: 'warning', title: 'Copy manually (no clipboard tool found)', fallbackText: res.text }
+        : { tone: 'danger', title: 'Could not copy session', detail: res.error ?? 'Search again and retry.' },
+    )
+  } catch (err) {
+    set(copiedKeyAtom, null)
+    set(copyNoticeAtom, {
+      tone: 'danger',
+      title: 'Could not copy session',
+      detail: err instanceof Error ? err.message : 'Unexpected worker error.',
+    })
   }
 }
 
@@ -731,11 +821,15 @@ function familyName(family: string): string {
 function renderPastSessions(
   past: PastResults | null,
   loading: boolean,
-  hiddenIds: ReadonlySet<string>,
+  shownLive: ReadonlySet<string>,
   copiedKey: string | null,
+  slow: boolean,
 ) {
   if (!past && !loading) return null
-  const rows = (past?.rows ?? []).filter((r) => !hiddenIds.has(r.sessionId))
+  const started = new Set(read(startedKeysAtom))
+  const rows = (past?.rows ?? [])
+    .filter((r) => !shownLive.has(`${r.accountLabel}\u0000${r.sessionId}`))
+    .map((r) => (r.action === 'resume' && started.has(r.key) ? { ...r, action: 'started' as const } : r))
   const count =
     past && !past.error
       ? past.total > past.rows.length
@@ -761,7 +855,7 @@ function renderPastSessions(
         </Row>
         {loading ? (
           <Text size="xs" muted>
-            Searching…
+            {slow ? 'Building the search index…' : 'Searching…'}
           </Text>
         ) : past?.indexProgress !== undefined ? (
           <Text size="xs" muted>
@@ -791,7 +885,7 @@ function renderPastSessions(
       ) : rows.length > 0 ? (
         <Box border radius="md" background="card" gap="none">
           {rows.map((r, idx) => {
-            const copied = copiedKey === `reference:${r.sessionId}`
+            const copied = copiedKey === `past:${r.key}`
             const where = [
               r.accountLabel,
               r.cwd ? shortFolder(r.cwd) : (r.projectName ?? ''),
@@ -800,10 +894,10 @@ function renderPastSessions(
               .filter(Boolean)
               .join(' · ')
             const updatedMs = r.updatedAt ? Date.parse(r.updatedAt) : Number.NaN
-            const busy = resumingId === r.sessionId || openingId === r.sessionId
-            const done = resumedId === r.sessionId || openedId === r.sessionId
+            const busy = resumingId === r.key || openingId === r.sessionId
+            const done = resumedId === r.key || openedId === r.sessionId
             return (
-              <Stack key={r.sessionId} gap="none">
+              <Stack key={r.key} gap="none">
                 {idx > 0 ? <Separator /> : null}
                 <Box paddingX="sm" paddingY="xs" gap="xs">
                   <Text weight="medium" size="sm" truncate>
@@ -840,22 +934,26 @@ function renderPastSessions(
                           icon={done ? 'check' : 'terminal'}
                           tooltip="Switch to this session in Orca"
                           disabled={busy}
-                          onPress={() => void openSession(r.sessionId)}
+                          onPress={() => void openPast(r)}
                         >
                           Open
                         </Button>
-                      ) : r.action === 'resume' ? (
+                      ) : r.action === 'resume' || (r.action === 'started' && done) ? (
                         <Button
                           size="xs"
                           variant="ghost"
                           tone={done ? 'success' : undefined}
                           icon={done ? 'check' : 'play'}
                           tooltip="Continue this session in Orca, in its folder and account"
-                          disabled={busy || Boolean(resumingId)}
+                          disabled={busy || done || Boolean(resumingId)}
                           onPress={() => void resumePast(r)}
                         >
                           {busy ? 'Opening…' : 'Resume'}
                         </Button>
+                      ) : r.action === 'started' ? (
+                        <Text size="xs" muted>
+                          Started
+                        </Text>
                       ) : null}
                       <IconButton
                         icon={copied ? 'check' : 'copy'}
@@ -864,7 +962,7 @@ function renderPastSessions(
                         size="xs"
                         variant="ghost"
                         tone={copied ? 'success' : undefined}
-                        onPress={() => void copySession(r.sessionId, 'reference')}
+                        onPress={() => void copyPast(r)}
                       />
                     </Row>
                   </Row>
@@ -922,7 +1020,7 @@ export default function SidebySessionsPanel() {
       : effectiveTab === 'needs-you'
         ? filteredNeedsYou
         : filteredAll
-  const shownIds = new Set(visibleLive.map((s) => s.sessionId))
+  const shownLive = new Set(visibleLive.map((s) => `${displayAccount(s)}\u0000${s.sessionId}`))
   const shortWorkspace =
     workspaceName && workspaceName.length > 10 ? `${workspaceName.slice(0, 9)}…` : workspaceName
   const workspaceTabLabel = shortWorkspace
@@ -1078,7 +1176,7 @@ export default function SidebySessionsPanel() {
         </Stack>
       ) : null}
 
-      {renderPastSessions(past, pastLoading, shownIds, copiedKey)}
+      {renderPastSessions(past, pastLoading, shownLive, copiedKey, read(pastSlowAtom))}
 
       {sessions.length > 0 && updatedAt ? (
         <Row justify="end" align="center">
