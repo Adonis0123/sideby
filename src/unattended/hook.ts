@@ -23,8 +23,8 @@
 // how a session behaves without the feature (unlike `network-hook`, which blocks when it cannot tell). Once the
 // decision is to refuse, it refuses: keeping the Pending Decision and writing the reason are best effort, and their
 // failure neither allows the call nor adds any output of its own.
-import { constants as fsConstants, type Stats } from 'node:fs'
-import { open, realpath } from 'node:fs/promises'
+import type { Stats } from 'node:fs'
+import { realpath } from 'node:fs/promises'
 import { isAbsolute, join, resolve, sep } from 'node:path'
 import {
   AWAY_IDLE_MINUTES,
@@ -34,7 +34,7 @@ import {
   HOOK_PRESENCE_TIMEOUT_MS,
   probeDesktopPresence,
 } from '../core/desktop-presence.ts'
-import { lstatOrNull } from '../core/fs-safe.ts'
+import { lstatOrNull, openRegularFile } from '../core/fs-safe.ts'
 import { resolvePaths } from '../core/paths.ts'
 import {
   hostMade,
@@ -321,12 +321,11 @@ async function parseAgyPayload(raw: string, env: Env, home: string): Promise<Pay
 
 /** WHY: ADR-0089 / ADR-0090 `agy` Stop omits `lastAssistantMessage`; read only the tail of a verified `.jsonl` inside `~/.gemini/antigravity-cli[-<name>]/` with fd identity checks. */
 async function readAgyTranscriptTail(realFile: string, lst: Stats): Promise<string | undefined> {
-  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0)
-  let fh: Awaited<ReturnType<typeof open>> | undefined
+  const opened = await openRegularFile(realFile)
+  if (!opened.ok) return undefined
+  const { handle: fh, stat: st } = opened
   try {
-    fh = await open(realFile, flags)
-    const st = await fh.stat()
-    if (!st.isFile() || st.dev !== lst.dev || st.ino !== lst.ino) return undefined
+    if (st.dev !== lst.dev || st.ino !== lst.ino) return undefined
     const len = Math.min(st.size, AGY_TRANSCRIPT_TAIL)
     if (len <= 0) return undefined
     const buf = Buffer.alloc(len)
@@ -355,7 +354,7 @@ async function readAgyTranscriptTail(realFile: string, lst: Stats): Promise<stri
   } catch {
     return undefined
   } finally {
-    await fh?.close().catch(() => {})
+    await fh.close().catch(() => {})
   }
 }
 

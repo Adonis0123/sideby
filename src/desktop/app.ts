@@ -2,11 +2,10 @@
 // Linux a .desktop entry. The launcher runs the recorded Node and sideby entry with `ui --background`, or with
 // `--url` just opens that address. Every file carries APP_MARKER, and uninstall removes only marked files.
 import { execFile } from 'node:child_process'
-import { constants } from 'node:fs'
-import { chmod, mkdir, mkdtemp, open, rename, rm, rmdir, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rename, rm, rmdir, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
 import { UserError } from '../core/errors.ts'
-import { lstatOrNull, writeFileAtomic } from '../core/fs-safe.ts'
+import { lstatOrNull, readRegularFile, writeFileAtomic } from '../core/fs-safe.ts'
 import type { Env } from '../types.ts'
 import { APP_MARKER, encodeIcns, ICONSET, iconPng, iconSvg } from './icon.ts'
 
@@ -208,14 +207,13 @@ function markerTest(entry: string): (data: Buffer) => boolean {
   return (d) => d.toString('utf8').split('\n', 2)[1]?.startsWith(`# ${APP_MARKER}: `) === true
 }
 
+const MAX_APP_FILE_BYTES = 4 * 1024 * 1024
+
 /** Reads a regular file without following a symlink, however the path changed since it was checked. */
 async function readNoFollow(path: string): Promise<Buffer> {
-  const fh = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
-  try {
-    return await fh.readFile()
-  } finally {
-    await fh.close()
-  }
+  const res = await readRegularFile(path, { maxBytes: MAX_APP_FILE_BYTES })
+  if (!res.ok) throw res.error ?? new Error(`cannot read ${path}: ${res.reason}`)
+  return res.data
 }
 
 type Ownership = { state: 'absent' } | { state: 'ours' } | { state: 'foreign'; path: string; reason: string }

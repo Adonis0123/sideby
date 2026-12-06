@@ -2,13 +2,12 @@
 // AI Tasks and historical session continuations. Never stores raw prompt text on disk; enforces fail-closed
 // account isolation before launching Orca Chat.
 import { randomBytes } from 'node:crypto'
-import { constants } from 'node:fs'
-import { lstat, open, readdir, realpath, rename, unlink } from 'node:fs/promises'
+import { lstat, readdir, realpath, rename, unlink } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
 import type { Runtime } from '../runtime.ts'
 import type { Account } from '../types.ts'
 import { depsFor } from './desktop-app.ts'
-import { ownedFolder, sha256, writeFileAtomic } from './fs-safe.ts'
+import { ownedFolder, readRegularFile, sha256, writeFileAtomic } from './fs-safe.ts'
 import { findOrcaBin, normalizeOrcaSessionId } from './orca-chat.ts'
 import { type InstalledTerminal, TERMINALS, wslDistro } from './terminal.ts'
 
@@ -120,20 +119,13 @@ function parseIntent(raw: string): OrcaChatIntent | null {
 }
 
 async function readPrivateIntent(file: string): Promise<OrcaChatIntent | null> {
-  let fh: Awaited<ReturnType<typeof open>> | undefined
-  try {
-    fh = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-    const st = await fh.stat()
-    const uid = process.getuid?.()
-    if (!st.isFile() || st.size > MAX_INTENT_BYTES) return null
-    if (uid !== undefined && st.uid !== uid) return null
-    if ((st.mode & 0o077) !== 0) return null
-    return parseIntent(await fh.readFile('utf8'))
-  } catch {
-    return null
-  } finally {
-    await fh?.close().catch(() => {})
-  }
+  const res = await readRegularFile(file, {
+    maxBytes: MAX_INTENT_BYTES,
+    checkOwner: true,
+    privateMode: true,
+    encoding: 'utf8',
+  })
+  return res.ok ? parseIntent(res.data) : null
 }
 
 async function tryClaimIntentFile(file: string, nowMs: number): Promise<OrcaChatIntent | null> {

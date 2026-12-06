@@ -2,14 +2,14 @@
 // the orchestrator's optional Session Index, and its Run Board, a static HTML file in the orchestrator's state
 // folder. Read-only and best effort: no index, one too big, of another version or that does not parse, or a board
 // file that does not check out, all mean "no Run" and nothing else changes. No network request.
-import { constants } from 'node:fs'
-import { lstat, open, realpath } from 'node:fs/promises'
+import { lstat, realpath } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Runtime } from '../runtime.ts'
 import type { Env } from '../types.ts'
 import { openWithDefault } from './edit-settings.ts'
 import { UserError } from './errors.ts'
+import { readRegularFile } from './fs-safe.ts'
 import { earlierHops, readHandoffChains } from './session-handoffs.ts'
 
 /** One Run a Session works for, as the index names it. */
@@ -96,20 +96,8 @@ export function parseSessionIndex(json: string): Map<string, RunEntry[]> | undef
 
 /** Reads the Session Index; undefined when there is none or it cannot be used. Never follows a link at the file. */
 export async function readSessionIndex(path: string): Promise<Map<string, RunEntry[]> | undefined> {
-  let fh: Awaited<ReturnType<typeof open>> | undefined
-  try {
-    fh = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-    const st = await fh.stat()
-    if (!st.isFile() || st.size > INDEX_MAX_BYTES) return undefined
-    const buf = Buffer.alloc(INDEX_MAX_BYTES + 1)
-    const { bytesRead } = await fh.read(buf, 0, buf.length, 0)
-    if (bytesRead > INDEX_MAX_BYTES) return undefined
-    return parseSessionIndex(buf.subarray(0, bytesRead).toString('utf8'))
-  } catch {
-    return undefined
-  } finally {
-    await fh?.close().catch(() => {})
-  }
+  const res = await readRegularFile(path, { maxBytes: INDEX_MAX_BYTES, encoding: 'utf8' })
+  return res.ok ? parseSessionIndex(res.data) : undefined
 }
 
 export interface BoardCheck {

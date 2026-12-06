@@ -1,12 +1,11 @@
 // WHY: ADR-0089 explicit global hook setup for Antigravity CLI (`agy`). Because `agy --settings` never loads
 // lifecycle hooks, sideby manages one named top-level key (`sideby-unattended`) inside `~/.gemini/config/hooks.json`
 // after user confirmation, preserving every other key, indentation, trailing newline and file mode.
-import { constants as fsConstants } from 'node:fs'
-import { mkdir, open, realpath, rm } from 'node:fs/promises'
+import { type FileHandle, mkdir, realpath, rm } from 'node:fs/promises'
 import { join, sep } from 'node:path'
 import type { Env, QuotaSetup, QuotaSetupPlan } from '../types.ts'
 import { isObj, type Json, lockedSettingsChange, render } from './claude-settings-file.ts'
-import { lstatOrNull, sha256, writeIfUnchanged } from './fs-safe.ts'
+import { lstatOrNull, openWriteNoFollow, readRegularFile, sha256, writeIfUnchanged } from './fs-safe.ts'
 import { sidebyBinProblem } from './launch.ts'
 import { tildify } from './paths.ts'
 
@@ -95,34 +94,22 @@ async function checkParentDirs(home: string, create: boolean): Promise<string | 
 async function readHooksFile(home: string, file: string): Promise<ReadHooksResult> {
   const parentErr = await checkParentDirs(home, false)
   if (parentErr) return { kind: 'blocked', reason: parentErr }
-  const lst = await lstatOrNull(file)
-  if (!lst) return { kind: 'missing' }
-  if (lst.isSymbolicLink()) return { kind: 'blocked', reason: 'it is a symbolic link' }
-  if (!lst.isFile()) return { kind: 'blocked', reason: 'it is not a regular file' }
-  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0)
-  let fh: Awaited<ReturnType<typeof open>> | undefined
-  try {
-    fh = await open(file, flags)
-    const st = await fh.stat()
-    if (!st.isFile()) return { kind: 'blocked', reason: 'it is not a regular file' }
-    if (st.size > MAX_BYTES) return { kind: 'blocked', reason: 'it is too large to be a hooks file' }
-    const text = await fh.readFile('utf8')
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(text)
-    } catch {
-      return { kind: 'blocked', reason: 'it is not valid JSON' }
-    }
-    if (!isObj(parsed)) return { kind: 'blocked', reason: 'it is not a JSON object' }
-    return { kind: 'ok', text, obj: parsed, mode: st.mode & 0o777 }
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code
-    if (code === 'ENOENT') return { kind: 'missing' }
-    if (code === 'ELOOP') return { kind: 'blocked', reason: 'it is a symbolic link' }
-    return { kind: 'blocked', reason: `it could not be read (${code ?? 'error'})` }
-  } finally {
-    await fh?.close().catch(() => {})
+  const res = await readRegularFile(file, { maxBytes: MAX_BYTES, encoding: 'utf8' })
+  if (!res.ok) {
+    if (res.reason === 'missing') return { kind: 'missing' }
+    if (res.reason === 'symlink') return { kind: 'blocked', reason: 'it is a symbolic link' }
+    if (res.reason === 'not-file') return { kind: 'blocked', reason: 'it is not a regular file' }
+    if (res.reason === 'too-large') return { kind: 'blocked', reason: 'it is too large to be a hooks file' }
+    return { kind: 'blocked', reason: `it could not be read (${res.code ?? 'error'})` }
   }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(res.data)
+  } catch {
+    return { kind: 'blocked', reason: 'it is not valid JSON' }
+  }
+  if (!isObj(parsed)) return { kind: 'blocked', reason: 'it is not a JSON object' }
+  return { kind: 'ok', text: res.data, obj: parsed, mode: res.stat.mode & 0o777 }
 }
 
 /** WHY: copy own keys via null-prototype object so even a literal `"__proto__"` key survives teardown (ADR-0089). */
@@ -286,11 +273,9 @@ export function agyUnattendedSetup(opts: { home: string; stateDir: string; env: 
             return null
           }
           const body = `${JSON.stringify({ [AGY_UNATTENDED_KEY]: entry }, null, 2)}\n`
-          const flags =
-            fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0)
-          let fh: Awaited<ReturnType<typeof open>> | undefined
+          let fh: FileHandle | undefined
           try {
-            fh = await open(file, flags, 0o600)
+            fh = await openWriteNoFollow(file, { exclusive: true, mode: 0o600 })
             await fh.writeFile(body, 'utf8')
             await fh.sync()
           } catch (err) {

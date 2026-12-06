@@ -1,6 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { constants } from 'node:fs'
-import { lstat, mkdtemp, open, readdir, realpath, rm, stat, unlink } from 'node:fs/promises'
+import { lstat, mkdtemp, readdir, realpath, rm, stat, unlink } from 'node:fs/promises'
 import { userInfo } from 'node:os'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { MODEL_NAME, takeFlag } from '../families/shared/model-args.ts'
@@ -21,7 +20,7 @@ import { editConfigAsk, editConfigTerminal, type OrcaSurface, orcaSurfaceOf } fr
 import { depsFor } from './desktop-app.ts'
 import { disabledLaunchError, isAccountDisabled } from './disabled.ts'
 import { UserError } from './errors.ts'
-import { writeFileAtomic } from './fs-safe.ts'
+import { readRegularFile, writeFileAtomic } from './fs-safe.ts'
 import { type HandoffCandidate, type PickRecord, planHandoff } from './handoff.ts'
 import { SAFE_ID } from './history.ts'
 import { launchAgyInOrcaChat } from './orca-chat-launch.ts'
@@ -283,42 +282,35 @@ export async function readTask(
   if (!/^[a-f0-9]{16}$/.test(id)) throw invalid()
   const file = join(paths.stateDir, 'ask', `${id}.json`)
   try {
-    const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-    try {
-      const s = await handle.stat()
-      if (
-        !s.isFile() ||
-        s.uid !== process.getuid?.() ||
-        (s.mode & 0o7777) !== 0o600 ||
-        Date.now() - s.mtimeMs > TASK_TTL_MS ||
-        s.size > 1024 * 1024
+    const res = await readRegularFile(file, {
+      maxBytes: 1024 * 1024,
+      checkOwner: true,
+      exactMode: 0o600,
+      encoding: 'utf8',
+    })
+    if (!res.ok || Date.now() - res.stat.mtimeMs > TASK_TTL_MS) throw invalid()
+    const task = JSON.parse(res.data)
+    if (
+      !task ||
+      !['prompt', 'login', 'run', 'resume'].includes(task.kind) ||
+      typeof task.account !== 'string' ||
+      typeof task.cwd !== 'string' ||
+      !isAbsolute(task.cwd) ||
+      (task.kind === 'prompt' && typeof task.prompt !== 'string') ||
+      (task.kind === 'resume' && (typeof task.sessionId !== 'string' || !SAFE_ID.test(task.sessionId))) ||
+      (task.attachments !== undefined && !validAttachments(task.attachments)) ||
+      (task.cwdInHome !== undefined && task.cwdInHome !== true) ||
+      // Paths are all there or all absent (a task written before they were recorded), and the state folder is the
+      // one the task was read from.
+      !(
+        (task.home === undefined && task.configDir === undefined && task.stateDir === undefined) ||
+        ([task.home, task.configDir, task.stateDir].every((p) => typeof p === 'string' && isAbsolute(p)) &&
+          task.stateDir === paths.stateDir)
       )
-        throw invalid()
-      const task = JSON.parse(await handle.readFile('utf8'))
-      if (
-        !task ||
-        !['prompt', 'login', 'run', 'resume'].includes(task.kind) ||
-        typeof task.account !== 'string' ||
-        typeof task.cwd !== 'string' ||
-        !isAbsolute(task.cwd) ||
-        (task.kind === 'prompt' && typeof task.prompt !== 'string') ||
-        (task.kind === 'resume' && (typeof task.sessionId !== 'string' || !SAFE_ID.test(task.sessionId))) ||
-        (task.attachments !== undefined && !validAttachments(task.attachments)) ||
-        (task.cwdInHome !== undefined && task.cwdInHome !== true) ||
-        // Paths are all there or all absent (a task written before they were recorded), and the state folder is the
-        // one the task was read from.
-        !(
-          (task.home === undefined && task.configDir === undefined && task.stateDir === undefined) ||
-          ([task.home, task.configDir, task.stateDir].every((p) => typeof p === 'string' && isAbsolute(p)) &&
-            task.stateDir === paths.stateDir)
-        )
-      )
-        throw invalid()
-      await unlink(file)
-      return task
-    } finally {
-      await handle.close()
-    }
+    )
+      throw invalid()
+    await unlink(file)
+    return task
   } catch {
     throw invalid()
   }
