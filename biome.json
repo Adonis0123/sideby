@@ -1,5 +1,5 @@
 {
-  "$schema": "https://biomejs.dev/schemas/2.6.4/schema.json",
+  "$schema": "https://biomejs.dev/schemas/2.6.9/schema.json",
   "vcs": {
     "enabled": true,
     "clientKind": "git",
@@ -14,6 +14,8 @@
       "!src/panel/ui",
       "!src/panel/ui-css.source.json",
       "!.agents/skills",
+      "!.claude/skills/npm-publish-guide",
+      "!.claude/skills/npm-version-guide",
       "!.worktrees"
     ]
   },
