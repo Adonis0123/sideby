@@ -160,6 +160,13 @@ describe('resumeLaunch', () => {
       assert.equal(agy.account?.ref, 'agy:002')
       assert.ok(agy.launch.args.includes('--app_data_dir=antigravity-cli-002'))
       assert.equal(agy.launch.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '1')
+      // WHY: a bare `agy` started inside an extra Account's session runs Main, so the inherited variable must go.
+      const inner = await createRuntime({
+        env: { ...h.env, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' },
+        builtins,
+      })
+      const plain = await inner.resumeLaunch('agy', ['-p', 'hi'])
+      assert.equal(plain.launch.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, undefined)
     })
   })
 

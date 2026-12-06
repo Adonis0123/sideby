@@ -401,7 +401,7 @@
     }
   },
   "tests": {
-    "total": 2253,
+    "total": 2254,
     "files": {
       "mods/claude/hooks/register.test.ts": 8,
       "scripts/budget.test.ts": 7,
@@ -542,7 +542,7 @@
       "src/families/agy/deliver.test.ts": 6,
       "src/families/agy/history.test.ts": 5,
       "src/families/agy/index.test.ts": 18,
-      "src/families/agy/live-sessions.test.ts": 5,
+      "src/families/agy/live-sessions.test.ts": 6,
       "src/families/agy/mod.test.ts": 3,
       "src/families/agy/usage.test.ts": 4,
       "src/families/claude/ai-task.test.ts": 3,
@@ -868,6 +868,12 @@
         "reason": "Orca Launch Links that switch to a terminal (ADR-0115): the user asked for tests; pure link logic and the Panel's confirmed-POST permission path",
         "from": 2251,
         "to": 2253
+      },
+      {
+        "date": "2026-12-06",
+        "reason": "agy shared Orca acp process lists every Chat; reproduces no-session bug by failing first",
+        "from": 2253,
+        "to": 2254
       }
     ]
   },
