@@ -166,7 +166,11 @@ describe('Panel ask bridge', () => {
     // No entry opens the dialog any other way.
     assert.equal(PAGE_SCRIPT.split("showDialog('ask')").length, 2)
     for (const task of AI_TASK_KINDS.filter((t) => t !== 'free'))
-      assert.match(PAGE_SCRIPT, new RegExp(`openAsk\\(\\{\\s*task: '${task}'`), `the ${task} entry uses openAsk`)
+      assert.match(
+        PAGE_SCRIPT,
+        new RegExp(`openAsk\\(\\{\\s*task: '${task}'`),
+        `the ${task} entry uses openAsk`,
+      )
   })
 
   it('does not submit a fixed diagnosis when its delayed prompt check finishes after the dialog closes', async () => {

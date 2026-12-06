@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { CLI_COMMANDS } from '../core/cli-commands.ts'
 import { BUILTIN_PLUGINS } from '../families/index.ts'
-import type { PluginApi } from '../types.ts'
+import type { FamilyDef, PluginApi } from '../types.ts'
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url))
 
@@ -60,7 +60,7 @@ test('SKILL.md, COMMAND_HELP and CLI_COMMANDS list every built-in family', async
   for (const b of BUILTIN_PLUGINS) {
     if (!b.defaultEnabled) continue
     b.plugin.register({
-      family(def) {
+      family(def: FamilyDef) {
         families.push({ id: def.id, mainDir: def.layout.main })
       },
       on() {},
