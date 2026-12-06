@@ -89,6 +89,10 @@ describe('sideby unattended setup grok (ADR-0104)', () => {
       assert.equal(afterSetup.env.SIDEBY_UNATTENDED, '1')
       assert.equal(afterSetup.notice, undefined)
 
+      await h.write('.grok-work/config.toml', '')
+      const other = await rt.prepareLaunch('grok:work', [], 'run', { unattended: true })
+      assert.match(other.notice ?? '', /sideby doctor grok --fix/)
+
       for (const f of rt.families.values()) {
         let hasSetup = false
         try {

@@ -856,8 +856,12 @@ export function unattendedFamilyLine(family: string, env: Env): string {
 }
 
 /** The line a `--unattended` Launch prints when a setup-based Family's hook is not installed yet (ADR-0089, ADR-0104). */
-export function unattendedNeedSetupLine(family: string, env: Env): string {
+export function unattendedNeedSetupLine(family: string, env: Env, account?: string): string {
   const label = UNATTENDED_SUPPORT[family]?.label ?? family
+  if (account)
+    return prefersChinese(env)
+      ? `sideby：${account} 还没有无人值守 hook；先运行 \`sideby unattended setup ${family}\`，再运行 \`sideby doctor ${family} --fix\` 复制到这个账号，无人值守才会对它生效。`
+      : `sideby: ${account} has no Unattended Mode hook yet; run \`sideby unattended setup ${family}\`, then \`sideby doctor ${family} --fix\` to copy it to this account, so Unattended Mode covers its sessions.`
   return prefersChinese(env)
     ? `sideby：${label} 还没装无人值守 hook；先运行 \`sideby unattended setup ${family}\` 安装后，无人值守才会对 ${family} 会话生效。`
     : `sideby: ${label} Unattended Mode is not set up yet; run \`sideby unattended setup ${family}\` so Unattended Mode covers ${family} sessions.`

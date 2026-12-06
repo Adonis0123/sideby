@@ -1214,9 +1214,20 @@ export async function createRuntime(
     }
     if (support.mode === 'setup') {
       if (asked) {
-        const setup = unattendedSetupFor(p.family.id)
+        // WHY: Grok picks the Account through `GROK_HOME`, and setup writes only the Main Account's file (ADR-0104).
+        const setup =
+          p.family.id === 'grok'
+            ? grokUnattendedSetup({ home: paths.home, env, accountDir: p.account.dir })
+            : unattendedSetupFor(p.family.id)
         const st = setup ? await setup.plan() : undefined
-        if (st?.status !== 'enabled') addNotice(p, [unattendedNeedSetupLine(p.family.id, p.env)])
+        if (st?.status !== 'enabled')
+          addNotice(p, [
+            unattendedNeedSetupLine(
+              p.family.id,
+              p.env,
+              p.family.id === 'grok' && !p.account.isMain ? p.account.ref : undefined,
+            ),
+          ])
       }
       return null
     }
