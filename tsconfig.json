@@ -15,5 +15,6 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src", "testing", "scripts"]
+  "include": ["src", "testing", "scripts"],
+  "exclude": ["src/panel/client"]
 }

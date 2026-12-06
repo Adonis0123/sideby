@@ -193,7 +193,12 @@ test('AppleScript gets only the fixed command, escaped for AppleScript, and neve
     assert.ok(!script.includes('touch'))
     assert.ok(!script.includes(' cd '))
     // A control character would not compile in AppleScript; the script has none but its own newlines.
-    assert.ok(!new RegExp(String.raw`[\x00-\x09\x0b-\x1f\x7f]`).test(script))
+    assert.ok(
+      ![...script].some((c) => {
+        const code = c.charCodeAt(0)
+        return (code <= 0x1f && code !== 0x0a) || code === 0x7f
+      }),
+    )
     const literal = script.match(/(?:do script|write text) ("(?:\\.|[^"\\])*")/)?.[1]
     assert.ok(literal)
     // Only \\ and \" are AppleScript escapes, so JSON reads this literal back the same way.

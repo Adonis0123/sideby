@@ -29,7 +29,7 @@ EMAIL 是账号登录的身份，取自宿主的登录文件（Claude Code、Cod
 | Codex | `AGENTS.md`、`hooks.json`、`plugins`、`rules`、`skills`；订阅账号的 `config.toml` | — | 登录（`auth.json`）、会话、历史；API 账号的 `config.toml` |
 | Grok Build | `skills`、`installed-plugins` | `hooks`、`hooks-paths`，以及订阅账号的 `config.toml`：Grok 不接受这些位置是链接 | 登录（`auth.json`）、`trusted_folders.toml`（复制一次，之后归账号自己）、会话；API 账号的 `config.toml` |
 | pi | `AGENTS.md` | — | 登录（`auth.json`）、会话和其他一切 |
-| Antigravity CLI | `settings.json`（或账号自己的）、`skills` | — | 登录（`main` 在系统钥匙串，其余账号在 `antigravity-oauth-token`）、会话、历史 |
+| Antigravity CLI | `settings.json`（或账号自己的）、`skills`、`orca-sessions`（Orca Chat 用） | — | 登录（`main` 在系统钥匙串，其余账号在 `antigravity-oauth-token`）、会话、历史 |
 
 - **链接**：在主账号改一次，所有账号都生效。
 - **复制或同步**：主账号的改了之后，`sideby doctor --fix` 把副本对齐。
@@ -99,6 +99,19 @@ sideby doctor --fix      # 执行安全的修复
 
 只有 warn 时退出码为 0，有任何 fail 时为 1。
 
+### Codex MCP OAuth 告警
+
+如果非主账号 Codex 的 `config.toml` 启用了远程 HTTP MCP 服务器（`mcp_servers` 中带 `http://` 或 `https://` 的 `url`，且未设 `enabled = false`），且顶层未设置 `mcp_oauth_credentials_store = "file"`，Doctor 会在 `config.toml#mcp_servers` 报 `codex.mcp-oauth-keyring-shared` 告警。
+
+Codex 的 `mcp_oauth_credentials_store` 默认是 `"auto"`（可选 `"auto"`、`"keyring"`、`"file"`），会优先把 MCP OAuth 凭据存进系统钥匙串（例如 macOS 钥匙串里的 `"Codex MCP Credentials"`），不同 `CODEX_HOME` 账号可能共用同一份钥匙串条目而没有隔离。这项配置只影响 MCP OAuth 凭据；Codex 自身的 CLI 登录是分开的（`cli_auth_credentials_store`，sideby 启动非主账号时已默认设为 `"file"`，让每个账号各自使用自己的 `auth.json`）。
+
+处理方式取决于这个账号的 `config.toml` 是普通文件还是符号链接：
+
+- **普通文件**（API 账号，或自己单独维护 `config.toml` 的非主账号）：Doctor 会把该告警标为 `fixable: true`。运行 `sideby doctor codex --fix`，即可在该账号自己的 `config.toml` 顶层写入 `mcp_oauth_credentials_store = "file"`（仅在它仍是普通文件且自 Doctor 读取后未被修改时写入）。
+- **指向主账号的符号链接**（Codex 订阅账号的默认形态）：Doctor 会把该告警标为 `fixable: false`，绝不透过符号链接写入 `~/.codex/config.toml`。先核对哪些 Codex 账号链接到了主账号的 `config.toml`。如果希望保留共享符号链接并改为按账号文件隔离，可在主账号的 `config.toml` 顶层设置 `mcp_oauth_credentials_store = "file"`（通过 Codex 配置接口或编辑 `~/.codex/config.toml`）：所有共享这份配置的账号都会采用该设置，同时各自的 `CODEX_HOME` 仍决定各账号 MCP OAuth 凭据文件的实际位置。原本存在系统钥匙串里的授权不会自动迁移，使用者可能需要在对应账号重新授权受影响的远程 MCP 服务器。（或者按 Doctor 提示，把经批准的委托 OAuth 服务器接入 Shared Auth Facade。）
+
+改完后再运行 `sideby doctor codex`，确认告警消失且符号链接保持原样。
+
 ## Claude 额度
 
 sideby 直接问 Claude Code 每个订阅账号的额度，不用任何设置：
@@ -146,14 +159,14 @@ Claude Code 每次刷新都会运行这个包装命令，所以 `sideby` 不在 
 
 ### 登录已过期
 
-Claude Code 的登录可能已经过期，但账号看起来仍是已登录：下一次会话里 Claude Code 会回答 `Login reached its time limit · Please run /login`。sideby 从这个账号自己的会话记录（最新 20 个会话的末尾部分）和额度查询里发现它，从不读 token。Grok 的登录也会这样过期：Grok 会停在登录页，它的额度查询要求重新登录，sideby 把这当作登录已过期：
+Claude Code 的登录可能已经过期，但账号看起来仍是已登录：下一次会话里 Claude Code 会回答 `Login reached its time limit · Please run /login`。sideby 从这个账号自己的会话记录（最新 20 个会话的末尾部分）和额度查询里发现它，从不读 token。Grok 和 Antigravity CLI（`agy`）的登录也会这样过期：它们的额度查询要求重新登录，sideby 把这当作登录已过期：
 
 - `sideby list` 的 LOGIN 列显示 `expired`，表后多一行 ``claude:work: sign-in expired; sign in again with `sideby login claude:work` ``；`--json` 带 `loginProblem: { "kind": "expired", "since": … }`。
 - `sideby doctor` 报 warn `login.expired`，给出同一条命令；`--fix` 修不了它，只有 warn 时退出码仍是 0。
 - 面板在那一行标 **登录已过期**，旁边是 **重新登录**（在你的终端里打开 `sideby login <账号>`）；只要有账号过期，顶部就有一条横幅。两个目录同一个登录合成一行时，会写明是哪个目录过期。状态栏在该账号旁标 **⚠ 登录已过期**。
 - `sideby next`、挑选命令（pick command）、面板推荐和自动接力在它恢复前都跳过它。
 
-账号下一次会话成功或额度查询成功后，标记自动消失。`sideby login`（或 **重新登录**）正常结束后，如果额度查询开着，sideby 立刻查一次这个账号的额度，并打印 `claude:work is signed in again`；否则面板显示 **已重新登录，等待确认**，直到下一次会话确认。只有 Claude Code 自己说 “Login reached its time limit” 才算，会话里和额度查询的回答里都一样：只有 `/login` 提示、“Not logged in” 或 “Invalid API key” 不算过期。API 账号从不检查，目前只检查 Claude Code。
+账号下一次会话成功或额度查询成功后，标记自动消失。`sideby login`（或 **重新登录**）正常结束后，如果额度查询开着，sideby 立刻查一次这个账号的额度，并打印 `claude:work is signed in again`；否则面板显示 **已重新登录，等待确认**，直到下一次会话确认。对 Claude Code 来说，只有它自己说 “Login reached its time limit” 才算，会话里和额度查询的回答里都一样：只有 `/login` 提示、“Not logged in” 或 “Invalid API key” 不算过期。API 账号从不检查，目前检查 Claude Code、Grok 和 Antigravity CLI（`agy`）。
 
 ## Codex 额度
 

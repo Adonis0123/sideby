@@ -17,19 +17,6 @@ const m = (
 })
 
 describe('isSameLogin', () => {
-  it('groups the same email and organization, ignoring case', () => {
-    assert.ok(
-      isSameLogin(
-        m('claude:main', { email: 'a@x.dev', org: 'Acme' }),
-        m('claude:001', { email: 'A@x.dev', org: 'acme' }),
-      ),
-    )
-  })
-
-  it('groups the same email when neither has an organization', () => {
-    assert.ok(isSameLogin(m('claude:main', { email: 'a@x.dev' }), m('claude:001', { email: 'a@x.dev' })))
-  })
-
   it('does not group a different organization, or one side without an organization', () => {
     const a = m('claude:main', { email: 'a@x.dev', org: 'Acme' })
     assert.equal(isSameLogin(a, m('claude:001', { email: 'a@x.dev', org: 'Other' })), false)

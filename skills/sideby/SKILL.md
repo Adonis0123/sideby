@@ -1,8 +1,8 @@
 ---
 name: sideby
-description: "Manage multi-account AI CLIs (Claude/Codex/Grok/pi): add accounts, check quota, find/message cross-account sessions, repair symlinks. Triggers: 多账号、查额度、用 cc00x 继续、找会话."
+description: "Manage multi-account AI CLIs (Claude/Codex/Grok/pi/agy): add accounts, check quota, find/message cross-account sessions, repair symlinks. Triggers: 多账号、查额度、用 cc00x 继续、找会话."
 metadata:
-  version: "0.59.0"
+  version: "0.65.1"
   requires:
     bins: [sideby, node]
   cliHelp: sideby --help
@@ -10,7 +10,7 @@ metadata:
 
 # sideby
 
-`sideby` runs each AI coding account from its own directory (`~/.claude-work`, `~/.codex-api`, ...) and keeps skills, hooks and rules shared with the Main Account (`~/.claude`, `~/.codex`, `~/.grok`, `~/.pi/agent`). Requires Node 22.18+. If `sideby` is not installed, follow `references/setup.md`; `sideby <command> --help` shows examples for `new`, `alias`, `login`, `doctor` and `families`.
+`sideby` runs each AI coding account from its own directory (`~/.claude-work`, `~/.codex-api`, ...) and keeps skills, hooks and rules shared with the Main Account (`~/.claude`, `~/.codex`, `~/.grok`, `~/.pi/agent`, `~/.gemini/antigravity-cli`). Requires Node 22.18+. If `sideby` is not installed, follow `references/setup.md`; `sideby <command> --help` shows examples for `new`, `alias`, `login`, `doctor` and `families`.
 
 Do every step you can yourself. Only browser sign-in, secrets and interactive sessions belong to the user: hand each to them as exactly one line to run (in Claude Code they can type `! <command>`), then continue once they say it is done.
 
@@ -22,6 +22,7 @@ Do every step you can yourself. Only browser sign-in, secrets and interactive se
 - **Never start a Host session from your shell.** `sideby run`, `sideby next` (without `--dry-run`), `sideby login` and `sideby ask` open an interactive session; give the user the command instead. An AI Task is started by the user, from the Panel or with `sideby ask`; never run `sideby ask` (or `sideby ask --spec -`) to start another session on your own (`sideby ask --print`, `sideby ask --spec - --print` and `sideby ask --choices` only read and are fine).
   The one exception: when the user has explicitly asked you to dispatch work to other accounts, you may start non-interactive worker runs with `sideby run <ref> -- <the Host's headless flags>` (Claude `-p`, Codex `exec`, Grok `--prompt-file`), with stdin closed and output redirected to a file. Never `login`, `ask`, `next` or an interactive `run` in your own shell for this, and the next rule still holds: a worker never moves the user's own sessions.
   The second exception: when the user asked for a new session ("open a new session for this", "新开一个会话") or has authorized dispatch, you may start `sideby run <ref> -- …` or `sideby next <family> -- …` in a fresh terminal pane that a terminal manager opened for that task, so the user can watch it. In Orca, use `sideby orca open <account|family> --name <task> [--brief <file>]` (`references/sessions.md`, "Open a new session in Orca"): it creates the worktree and types the command into its own first terminal; do not open terminals with `orca terminal create --command` or `orca agent launch` for this. Still never start an interactive Host in your own shell, never `login` or `ask`, never add a flag that loosens permissions (such as `--dangerously-skip-permissions`), and never move or reuse a session the user already has. How such workers are sized and reviewed belongs to the `agent-dispatch` skill; which account to pick is in `references/handoff.md`.
+  The third exception: when the user asks to restart sessions they already run ("重启一下这几个会话", "restart my sessions so they load the new plugin"), use `sideby sessions restart <session|account|family>... --json` (`references/sessions.md`, "Restart sessions"): it exits 10 with the plan, and only after the user agrees do you run it again with `--yes`. Never type `/exit` or a `sideby run` line into their terminals yourself.
 - **Never switch, rotate or proxy accounts yourself.** Do not work around sideby by editing config, copying session files or moving credentials. `sideby next` only recommends. Moving a running task on its own is Auto Handoff, which the user turns on: use `sideby handoff enable` (exit 10, then their yes), never hand-edit `config.json`. Inside such a session (the environment has `SIDEBY_HANDOFF_RUN`), when the user wants the task to go on in another account ("用 cc008 继续", "交回 cc008"), do not hand them a command to start it: update the brief, run `sideby handoff ready --to <account>`, tell them the account it prints, and end your turn; sideby starts that account in the same terminal.
 - **Say what you change.** Read-only commands first. What the user asked for (the account they asked to create, its short command, the shell line that makes it work) you do, saying what you do. Changes they did not ask for (`doctor --fix` on other accounts, `quota setup`, `app install`) wait until they have seen the change and agreed.
 - Do not edit Host config files (`settings.json`, `config.toml`, symlinks in account directories) by hand when a `sideby` command does the job.
@@ -42,7 +43,11 @@ Account refs are `<family>:<name>`; a bare `<name>` works only when it is unique
 | Install sideby, or set up a new account ("add cc008") | `sideby --version`, `sideby list --json` … | `references/setup.md` |
 | Show which account a session is (`[cc001]` in the status line or tab title) | `sideby list --json` for the labels | `references/badge.md` |
 | Find which session an account is running now ("cc002 现在在干嘛"), or copy one for another AI ("复制 cc002 的会话 id"); which Run (dispatched task) a session works for ("cc002 在哪个任务里"); which account an Orca chat or another app's session runs in ("这个 Orca 对话用的是哪个账号") | `sideby sessions [<account>\|<family>] --json` … | `references/sessions.md` |
-| Open a new session for a side task in Orca, in its own worktree and tab, on one of the user's accounts ("帮我新开一个会话做这个", "open a new session in Orca for this") — only when the user asked for it or authorized dispatch | `sideby orca open <account\|family> --name <task> [--brief <file>] --dry-run --json`, then without `--dry-run` … | `references/sessions.md` |
+| Switch to or open a running session in Orca ("切到 cc002 那个会话", "带我去那个会话", "open cc002's session") — only when the user asked to switch | `sideby sessions open <account\|session-id> --json` (`focused: tab` or `workspace`; exit 1 `not-in-orca` when it runs outside Orca) | `references/sessions.md` |
+| Restart running sessions so they load a new plugin, hook, setting or sideby version ("帮我把这几个会话重启一下", "restart cc002") | `sideby sessions restart <session-id\|account\|family>... --json` (exits 10 with the plan), then `--yes` after the user agrees | `references/sessions.md` |
+| Open a new session for a side task in Orca, in its own worktree and tab, on one of the user's accounts ("帮我新开一个会话做这个", "open a new session in Orca for this") — only when the user asked for it or authorized dispatch | `sideby orca open <account\|family> --name <task> [--title <short title>] [--brief <file>] --dry-run --json`, then without `--dry-run` … | `references/sessions.md` |
+| Make a button link for a chat card (a worktree reminder) that starts an agent in an Orca worktree with a prompt when the user opens it ("卡片上加一个在 Orca 处理的按钮", "make a link that opens this in Orca") | `sideby orca launch-link --repo <worktree> --prompt-file <file> [--agent claude] [--title <text>] --json` (`url`, `id`, `expiresAt`; never open the link yourself) | `references/sessions.md` |
+| Make a button link for a reminder card that takes the user back to the Orca terminal a session runs in ("提醒卡片加一个在 Orca 打开的按钮", "link to switch Orca to that terminal") | `sideby orca launch-link --switch-terminal <term_handle> [--title <text>] --json` (handle from `ORCA_TERMINAL_HANDLE` or `orca terminal list`; never open the link yourself) | `references/sessions.md` |
 | Set which `agy` account new Orca Antigravity Chats open on ("Orca 里面新建 Chat 怎么选 agy002"), choose whether Orca opens `agy` AI Tasks & history in Chat or Terminal mode ("agy 用 Orca Chat 打开"), see routing/conflict state, or prefix a Chat's Orca tab title with `[agy00x]` ("给 Orca Chat 标题加上 agy 账号标识") | `sideby orca status --json`, `sideby orca setup --json` … | `references/sessions.md` |
 | Find where a setting, page or feature of sideby lives ("语言在哪改") — not sessions: for those use `sideby history` | `sideby commands <words> --json`, `cliCommand` … | `references/panel.md` |
 | See which commands sideby has ("有哪些命令") | `sideby commands --json`, `usage` … | `references/panel.md` |
@@ -105,7 +110,7 @@ Account refs are `<family>:<name>`; a bare `<name>` works only when it is unique
 | See everything at once | `sideby ui`, `127.0.0.1:17420` … | — |
 | Start an account | give them `sideby run <ref> [-- host args]` | — |
 
-The Run column names the first command; each reference's "Tasks and commands from SKILL.md" section has the full list and all the example phrases. Read only the reference the task needs.
+The Run column names the first command; most references have a "Tasks and commands from SKILL.md" section with the full list and all the example phrases. Read only the reference the task needs.
 
 ## Launching and the panel
 

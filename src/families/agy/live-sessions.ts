@@ -2,11 +2,10 @@
 // listing). Prefers `<state>/agy-live/<pid>.json` for `sideby run agy`, resolves plain `agy` and local Orca
 // `agy acp` via bounded-concurrency `openFiles` + one batched read-only `conversation_summaries.db` query, guards
 // ambiguity/collisions with `guessed: true`, and enriches Orca Chat via a short-timeout cached `orca agent list`.
-import { constants } from 'node:fs'
-import { open } from 'node:fs/promises'
+import { access, readdir } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { AGY_ACCOUNT_REF_RE, AGY_LIVE_DIR, type AgyLiveRecord, isPlainAgyId } from '../../agy/statusline.ts'
-import { ownedFolder } from '../../core/fs-safe.ts'
+import { ownedFolder, readRegularFile } from '../../core/fs-safe.ts'
 import type { LiveSessionStatus } from '../../core/live-sessions.ts'
 import {
   hostArgs,
@@ -40,6 +39,31 @@ const OPEN_FILES_CONCURRENCY = 32
 const MAX_CANDIDATES_PER_PROC = 64
 const CONV_DB = /^conversations\/([A-Za-z0-9_-]{1,128})\.db$/
 const BRAIN_ENTRY = /^brain\/([A-Za-z0-9_-]{1,128})(?:\/|$)/
+export const ORCA_SHARED_PROVIDER_VAR = 'ORCA_SHARED_TOOL_PROCESS_PROVIDER'
+const ORCA_SESSIONS_DIR = 'orca-sessions'
+const ORCA_SESSION_FILE = /^([A-Za-z0-9_-]{1,128})\.json$/
+
+/**
+ * WHY: ADR-0117. Orca 1.4.292 runs one `agy acp` process per Account for all its Chats and publishes each running
+ * Chat as `orca-sessions/<conversation id>.json` under the Main Account's folder. Only the file names are read
+ * (the files hold Orca's tokens); a name counts for this Account when its `conversations/<id>.db` is here.
+ */
+export async function agySharedChatIds(account: Pick<Account, 'dir' | 'isMain'>): Promise<string[]> {
+  const mainDir = account.isMain ? account.dir : join(dirname(account.dir), 'antigravity-cli')
+  const names = await readdir(join(mainDir, ORCA_SESSIONS_DIR)).catch(() => [] as string[])
+  const ids: string[] = []
+  for (const name of names) {
+    const id = ORCA_SESSION_FILE.exec(name)?.[1]
+    if (!id || !isPlainAgyId(id)) continue
+    const here = await access(join(account.dir, 'conversations', `${id}.db`)).then(
+      () => true,
+      () => false,
+    )
+    if (here) ids.push(id)
+    if (ids.length >= MAX_CANDIDATES_PER_PROC) break
+  }
+  return ids.sort()
+}
 
 /** WHY: deterministic expected transcript path for verified non-guessed agy sessions, even before creation (ADR-0088). */
 export const agyTranscriptPath = (accountDir: string, conversationId: string): string =>
@@ -122,16 +146,15 @@ function isInteractiveOrAcp(argv: readonly string[]): { keep: boolean; isAcp: bo
 
 async function readLiveRecord(liveDir: string, proc: ProcessInfo): Promise<AgyLiveRecord | null> {
   const file = join(liveDir, `${proc.pid}.json`)
-  let fh: Awaited<ReturnType<typeof open>> | undefined
+  const res = await readRegularFile(file, {
+    maxBytes: LIVE_FILE_MAX_BYTES,
+    checkOwner: true,
+    privateMode: true,
+    encoding: 'utf8',
+  })
+  if (!res.ok) return null
   try {
-    fh = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-    const st = await fh.stat()
-    const uid = process.getuid?.()
-    if (!st.isFile() || st.size > LIVE_FILE_MAX_BYTES) return null
-    if (uid !== undefined && st.uid !== uid) return null
-    if ((st.mode & 0o077) !== 0) return null
-    const raw = await fh.readFile('utf8')
-    const parsed = JSON.parse(raw) as Record<string, unknown>
+    const parsed = JSON.parse(res.data) as Record<string, unknown>
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
     if (parsed.version !== 1) return null
     if (parsed.pid !== proc.pid) return null
@@ -155,8 +178,6 @@ async function readLiveRecord(liveDir: string, proc: ProcessInfo): Promise<AgyLi
     }
   } catch {
     return null
-  } finally {
-    await fh?.close().catch(() => {})
   }
 }
 
@@ -198,6 +219,7 @@ interface DiscoveredProc {
   live?: AgyLiveRecord
   startedFrom?: 'orca'
   rawOrcaSessionId?: string
+  sharedIds?: string[]
   dbCandidates: string[]
   brainCandidates: string[]
 }
@@ -266,11 +288,24 @@ export const agyLiveSessions: LiveSessionReader = {
       OPEN_FILES_CONCURRENCY,
       async ({ proc, isAcp, preLive }) => {
         const live = preLive && (!preLive.account || preLive.account === account.ref) ? preLive : undefined
-        const [structured, agentEnv, termHandle] = await Promise.all([
+        const [structured, agentEnv, termHandle, sharedProvider] = await Promise.all([
           procs.envVar(proc.pid, ORCA_STRUCTURED_VAR).catch(() => undefined),
           procs.envVar(proc.pid, ORCA_AGENT_SESSION_VAR).catch(() => undefined),
           procs.envVar(proc.pid, ORCA_HANDLE_VAR).catch(() => undefined),
+          procs.envVar(proc.pid, ORCA_SHARED_PROVIDER_VAR).catch(() => undefined),
         ])
+        if (isAcp && structured === '1' && sharedProvider === 'antigravity') {
+          const sharedIds = await agySharedChatIds(account)
+          if (sharedIds.length)
+            return {
+              proc,
+              isAcp,
+              startedFrom: 'orca' as const,
+              sharedIds,
+              dbCandidates: sharedIds,
+              brainCandidates: [],
+            }
+        }
         const rawOrcaSessionId = isAcp && structured === '1' ? normalizeOrcaSessionId(agentEnv) : undefined
         const startedFrom: 'orca' | undefined =
           rawOrcaSessionId || (structured !== '1' && Boolean(termHandle)) ? 'orca' : undefined
@@ -327,6 +362,25 @@ export const agyLiveSessions: LiveSessionReader = {
     }[] = []
 
     for (const d of discovered) {
+      if (d.sharedIds) {
+        const startedAt = isoOf(d.proc.startMs)
+        for (const id of d.sharedIds) {
+          const row = summaries.get(id)
+          const title = row?.title || (row?.cwd ? basename(row.cwd) : undefined)
+          resolved.push({
+            sessionId: id,
+            ...(title ? { title } : {}),
+            status: 'unknown',
+            ...(row?.cwd ? { cwd: row.cwd } : {}),
+            pid: d.proc.pid,
+            ...(startedAt ? { startedAt } : {}),
+            ...(row?.updatedAt ? { updatedAt: row.updatedAt } : {}),
+            guessed: false,
+            startedFrom: 'orca',
+          })
+        }
+        continue
+      }
       let sessionId: string | undefined
       let guessed = false
       let dbRow: AgySummaryRow | undefined

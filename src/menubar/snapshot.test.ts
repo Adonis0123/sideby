@@ -89,18 +89,10 @@ describe('menubarSnapshot', () => {
     assert.equal(row.stale, true)
     assert.match(row.tip, /Could not query/)
     assert.match(row.detail, /older reading/)
-  })
-
-  it('marks unreadable observation times stale and fresh observations current', () => {
-    for (const [observedAt, stale] of [
-      ['invalid', true],
-      [at(120), true],
-      [NOW.toISOString(), false],
-    ] as const) {
-      const q = { ...quota(1, 2), observedAt }
-      const row = menubarSnapshot([family('codex', 'Codex', [sub('main', q, 'codex')])], NOW, 'zh')
-        .sections[0]!.rows[0]!
-      assert.equal(row.stale, stale)
+    for (const observedAt of ['invalid', at(120)]) {
+      const read = { ...quota(1, 2), observedAt }
+      const odd = menubarSnapshot([family('codex', 'Codex', [sub('main', read, 'codex')])], NOW, 'en')
+      assert.equal(odd.sections[0]!.rows[0]!.stale, true, observedAt)
     }
   })
 

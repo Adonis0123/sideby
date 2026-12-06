@@ -9,6 +9,7 @@ import { which } from './launch.ts'
 
 export const ORCA_STRUCTURED_VAR = 'ORCA_STRUCTURED_SESSION'
 export const ORCA_AGENT_SESSION_VAR = 'ORCA_AGENT_SESSION_ID'
+export const ORCA_SHARED_SERVER_VAR = 'ORCA_SHARED_TOOL_PROCESS_PROVIDER'
 export const ORCA_SESSION_PREFIX = 'orca_session_id:'
 export const ORCA_AGENT_LIST_TIMEOUT_MS = 4_500
 export const ORCA_AGENT_CACHE_MS = 5_000

@@ -19,7 +19,7 @@ import {
 } from '../../core/orca-chat.ts'
 import type { Delivery, DeliveryRequest } from '../messaging.ts'
 import { verifyOrcaSender } from '../orca-sender.ts'
-import { agyLiveSessions } from './live-sessions.ts'
+import { agyLiveSessions, ORCA_SHARED_PROVIDER_VAR } from './live-sessions.ts'
 import { isAgyAcpLaunch } from './mod.ts'
 
 const AGY_SEND_DIR = 'agy-send'
@@ -34,6 +34,12 @@ export async function deliverAgy(req: DeliveryRequest): Promise<Delivery> {
     )
   }
   if (!to.orcaSessionId) {
+    // WHY: ADR-0117. A Chat of Orca's shared `agy acp` process has no Orca session id sideby can read.
+    const shared = await procs.envVar(pid, ORCA_SHARED_PROVIDER_VAR).catch(() => undefined)
+    if (shared === 'antigravity')
+      return paste(
+        'Orca runs this Antigravity CLI chat in a shared process sideby cannot message; paste the line into its chat',
+      )
     return paste(
       'Antigravity CLI cannot receive messages directly outside an Orca Chat; paste the line into its tab',
     )

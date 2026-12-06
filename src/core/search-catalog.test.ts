@@ -25,10 +25,6 @@ describe('searchCatalog', () => {
     entry('c', 'Theme', '颜色'),
   ]
 
-  it('ranks exact before prefix before contains', () => {
-    assert.deepEqual(ids('theme', cat), ['c', 'b', 'a'])
-  })
-
   it('ignores case and spacing, and searches both languages', () => {
     assert.deepEqual(ids('  THEME  ', cat), ['c', 'b', 'a'])
     assert.deepEqual(ids('主题', cat), ['b'])
@@ -78,22 +74,25 @@ describe('Search Catalog', () => {
       if ('page' in t)
         assert.ok(t.page === 'accounts' || PAGE_SCRIPT.includes(`'#${t.page}'`), `page ${t.page} has a hash`)
       else if ('settings' in t) {
-        assert.ok(
-          PAGE_SCRIPT.includes(`{ id: '${t.settings}', title:`),
+        assert.match(
+          PAGE_SCRIPT,
+          new RegExp(`\\{\\s*id: '${t.settings}',\\s*title:`),
           `${e.id}: settings section ${t.settings}`,
         )
-        assert.ok(
-          PAGE_SCRIPT.includes(`fm('${t.find}',`),
+        assert.match(
+          PAGE_SCRIPT,
+          new RegExp(`fm\\(\\s*'${t.find}',`),
           `${e.id}: a settings row marked fm('${t.find}', …)`,
         )
       } else if ('display' in t)
-        assert.ok(
-          PAGE_SCRIPT.includes(`fm('${t.display}',`),
+        assert.match(
+          PAGE_SCRIPT,
+          new RegExp(`fm\\(\\s*'${t.display}',`),
           `${e.id}: a Display row marked fm('${t.display}', …)`,
         )
       else
         assert.ok(
-          new RegExp(`^ {4}'?${t.action}'?: \\{ run: `, 'm').test(actionKeys),
+          new RegExp(`^ {4}'?${t.action}'?: \\{\\s*run: `, 'm').test(actionKeys),
           `${e.id}: PALETTE_ACTIONS has ${t.action}`,
         )
     }

@@ -12,10 +12,9 @@ describe('config get|set|unset (spec §3.29)', () => {
       assert.equal(preview.code, 10)
       assert.match(preview.out, /panel\.theme: \(not set\) → "dark"/)
       await assert.rejects(readFile(file, 'utf8'))
-      const done = checkSchema(
-        'config-set',
-        (await sideby(h, ['config', 'set', 'panel.theme', 'dark', '--yes', '--json'])).out,
-      )
+      const set = await sidebySpawn(h, ['config', 'set', 'panel.theme', 'dark', '--yes', '--json'])
+      assert.equal(set.code, 0)
+      const done = checkSchema('config-set', set.out)
       assert.deepEqual([done.applied, done.after], [true, 'dark'])
       assert.equal(JSON.parse(await readFile(file, 'utf8')).panel.theme, 'dark')
       const one = checkSchema('config-get', (await sideby(h, ['config', 'get', 'panel.theme', '--json'])).out)
@@ -59,7 +58,7 @@ describe('config get|set|unset (spec §3.29)', () => {
     await withFakeHome(async (h) => {
       await fakeHost(h, 'claude')
       await h.mkdir('.claude/skills')
-      const order = await sidebySpawn(h, [
+      const order = await sideby(h, [
         'config',
         'set',
         'handoff.families.claude',
@@ -68,13 +67,13 @@ describe('config get|set|unset (spec §3.29)', () => {
       ])
       assert.equal(order.code, 1)
       assert.equal(checkSchema('error', order.out).code, 'unknown-account')
-      const family = await sidebySpawn(h, ['config', 'set', 'handoff.familyOrder', '["nope"]'])
+      const family = await sideby(h, ['config', 'set', 'handoff.familyOrder', '["nope"]'])
       assert.equal(family.code, 1)
       assert.match(family.err, /unknown family "nope"/)
-      const cross = await sidebySpawn(h, ['config', 'set', 'handoff.crossOrganization', '["ghost"]'])
+      const cross = await sideby(h, ['config', 'set', 'handoff.crossOrganization', '["ghost"]'])
       assert.equal(cross.code, 1)
       assert.match(cross.err, /ghost is not an account/)
-      const ok = await sidebySpawn(h, ['config', 'set', 'handoff.crossOrganization', '["claude:main"]'])
+      const ok = await sideby(h, ['config', 'set', 'handoff.crossOrganization', '["claude:main"]'])
       assert.equal(ok.code, 10)
     })
   })

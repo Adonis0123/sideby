@@ -82,6 +82,8 @@ cc-switch's docs describe that switch: it writes the live settings file ([README
 |---|---|---|
 | Find any past session of any account by what you remember, grouped by project, read it and continue it where it was | **Sessions › History** in the panel, or `sideby history "fix login" --project .` | [History](docs/guide/panel.md#history) |
 | See what every account is running right now and copy one session for another AI | **Sessions › Running** in the panel, or `sideby sessions` | [Sessions](docs/guide/panel.md#sessions) |
+| Restart idle Claude Code sessions in their Orca tabs so they load a new plugin or setting | **Restart session** in a session's **…** menu, or `sideby sessions restart` | [Commands](docs/guide/commands.md) |
+| Put a button on a chat card that starts an agent in an Orca worktree, or takes you back to a running Orca terminal, when you open it | `sideby orca launch-link` (`--switch-terminal` for a terminal); opening the link acts from a panel page | [Commands](docs/guide/commands.md) |
 | Send a running session a message, screenshots included | **Send to it** on a running session, or `sideby send claude:work "run the tests"` | [Send to a session](docs/guide/panel.md#send-to-a-session) |
 | Hand a task to your own AI from the panel: set up an account, fix a problem, support a new tool | **Let AI do it** in the panel, or `sideby ask` | [Let AI do it](docs/guide/panel.md#let-ai-do-it) |
 | See quota at a glance in the macOS menu bar | **Settings › Startup** in the panel, or `sideby menubar on` | [Quota in the menu bar](docs/guide/usage.md#quota-in-the-menu-bar) |

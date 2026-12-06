@@ -24,8 +24,9 @@ const COMMAND_HELP: Record<string, string> = {
   new: `sideby new <family> <name> [--api [--vendor <slug>]] [--alias <short>] [--json]
 sideby new <family> --next [--api [--vendor <slug>]] [--alias <short>] [--json]
 
-Create an account directory (~/.claude-<name>, ~/.codex-<name>, ~/.grok-<name>, ~/.pi-<name>/agent) and link or
-copy the main account's shared items into it. \`sideby families <family>\` lists them.
+Create an account directory (~/.claude-<name>, ~/.codex-<name>, ~/.grok-<name>, ~/.pi-<name>/agent,
+~/.gemini/antigravity-cli-<name> for agy) and link or copy the main account's shared items into it.
+\`sideby families <family>\` lists them.
 
   --next          pick the name: the next number after the highest numbered account (001…007 → 008), else work;
                   without --alias, also add a short command that follows your existing ones (cc007 → cc008)
@@ -90,20 +91,23 @@ Exit: 0 moved to trash; 1 main account, live session, running desktop app, or er
   disable: `sideby disable [<family|account|short command>] [--keep <accounts>] [--all] [--json]
 sideby enable <family|account|short command> [--json]
 
-Pause quota checks, picks, handoffs, AI Tasks and launches for a host family or account while keeping
-session history searchable and shared items intact. With no target, prints what is disabled.
+Pause quota checks, picks, handoffs, AI Tasks and launches for a host family's subscription accounts
+(or one account) while keeping session history searchable and shared items intact. API accounts stay
+active automatically when a family is paused; disable them individually by account ref. With no target,
+prints what is disabled.
 
-  --keep <a,b>  with a family, keep these comma-separated API accounts runnable as explicit exceptions
-  --all         with a family, clear any saved keep exceptions and pause every account in that family
+  --keep <a,b>  with a family, keep these comma-separated subscription accounts runnable as exceptions
+  --all         with a family, clear any saved keep exceptions and pause every subscription account
 
 \`sideby enable\` resumes a disabled family or account and keeps any saved --keep list for a future toggle.
 Exit: 0 done or listed; 1 unknown target or bad --keep scope; 2 malformed command line.`,
   enable: `Alias for resuming a disabled family or account. Run \`sideby disable --help\` for details.`,
   login: `sideby login <account>
 
-Run the host's own sign-in for one account: claude auth login, codex login, grok login. For pi it starts pi;
-then type /login. It opens a browser and needs the person who owns the account, so an agent hands this
-line to the user instead of running it (in Claude Code: ! sideby login claude:008).
+Run the host's own sign-in for one account: claude auth login, codex login, grok login. For pi and agy it starts
+the host (in pi, type /login; in agy, sign in with Google in the browser). It opens a browser and needs the person
+who owns the account, so an agent hands this line to the user instead of running it (in Claude Code:
+! sideby login claude:008).
 
 sideby never reads, copies or stores the credentials the host writes.
 Exit: the host's exit code.`,
@@ -153,7 +157,9 @@ installed, a bad window name, or the app did not open; 10 --remove without --yes
   sessions: `sideby sessions [<account>|<family>] [--json]
        sideby sessions copy <account|session-id> [--as reference|id|resume] [--lang en|zh] [--json]
        sideby sessions copy --self [--as reference|id|resume] [--lang en|zh] [--json]
+       sideby sessions open <account|session-id> [--json]
        sideby sessions open-run <account|session-id> [--json]
+       sideby sessions restart <session-id|account|family>... | --all [--yes] [--dry-run] [--json]
 
 List the sessions every account runs now (Claude Code, Codex, Grok Build, pi): each row shows the Session Label
 (account · the host's own title · first 8 of the id), whether it needs you, its directory and when it started.
@@ -165,16 +171,27 @@ by default a Session Reference, one sentence that points another AI at the sessi
 id, --as resume the command that resumes it. The reference follows your locale; --lang chooses.
 When an account runs several sessions, copy lists them: copy one by its id.
 
+open brings a session to the front in Orca: the terminal tab it runs in, or, when that tab cannot be found (an Orca
+Chat, a Codex session sideby cannot tie to a program), the Orca workspace its folder belongs to. A session that runs
+outside Orca exits 1 and says so. It picks the session the way copy does.
+
 open-run opens the run report (Run Board) of the task a session works for, when a local orchestrator such as the
 agent-dispatch skill says so, with the default program. It picks the session the way copy does.
+
+restart restarts idle Claude Code sessions in their Orca tabs, so they load a new plugin, hook, setting or sideby
+version: it types /exit, waits for the session to end, then types the same sideby run <account> -- … --resume <id>
+line into that tab. Only sessions started from a shell with sideby run, resume or next, idle, with nothing typed in
+their input box; the others are listed with the reason. Without --yes it shows the plan (exit 10, or 1 when none can
+be restarted); --dry-run shows it and exits 0; with --yes it exits 0 when every planned session came back, else 1.
 
 Examples:
   sideby sessions
   sideby sessions cc002 --json
   sideby sessions copy cc002
   sideby sessions copy 61230c3d --as resume
+  sideby sessions open cc002
   sideby sessions open-run cc002
-Exit: 0 listed, copied or opened; 1 no such account or running session, several to choose from, or the session is
+Exit: 0 listed, copied or opened; 1 no such account or running session, several to choose from, not in Orca, or the session is
 in no run (or its report changed or did not open); 2 malformed command line.`,
   history: `sideby history [<words>...] [--project <path|name>] [--category <name>] [--family <id>]
                 [--account <account>] [--since today|7d|30d|all] [--group project|category|account|family|day|none]
@@ -252,8 +269,8 @@ Exit: 0 listed or changed; 1 a file could not be changed or nothing was changed;
 command line.`,
   edit: `sideby edit <account> [--path] [--with <editor>] [--json]
 
-Open the account's own settings file in your editor: settings.json for claude and pi accounts, config.toml for codex
-and grok accounts. By default it opens with the system's default program (the default text editor on macOS, the
+Open the account's own settings file in your editor: settings.json for claude, pi and agy accounts, config.toml for
+codex and grok accounts. By default it opens with the system's default program (the default text editor on macOS, the
 Windows default program on WSL, xdg-open on other Linux). Config editor (cursor, vscode, windsurf or zed; system is
 the default) opens it in that editor instead, through the editor's own command line; --with <editor> does so once.
 --path only prints where the file is.
@@ -589,7 +606,7 @@ Without options: the scopes, the repoSkills roots (how many skills each keeps an
 in the current folder (--dir) gets. Change them with sideby config set skillScopes '<json list>' or sideby config set
 repoSkills '<json list>' (it shows the change first and makes it with --yes); entries are
 {"name": "work", "paths": ["~/work"], "skills": ["deploy"]} and
-{"root": "~/work/api", "keep": ["deploy"], "others": "user-invocable-only", "collapse": {"lint": "name-only"}}.
+{"root": "~/work/api", "keep": ["deploy"], "others": "user-invocable-only", "collapse": "lint": "name-only"}.
 
 Examples:
   sideby skills --dir ~/code/app
@@ -681,7 +698,9 @@ Exit: 0 shown, unchanged or written; 1 unknown family; 10 change shown and waits
        sideby orca surface [chat|terminal] [--yes] [--json]
        sideby orca tag <chat-id> [--yes] [--json]
        sideby orca chats --ids-stdin [--json]
-       sideby orca open <account|family> --name <worktree> [--repo <folder>] [--brief <file>] [--dry-run] [--json]
+       sideby orca open <account|family> --name <worktree> [--title <text>] [--branch <name>] [--repo <folder>] [--brief <file>] [--dry-run] [--json]
+       sideby orca launch-link --repo <folder> --prompt-file <file> [--agent claude] [--title <text>] [--ttl-days 7] [--json]
+       sideby orca launch-link --switch-terminal <term_handle> [--title <text>] [--ttl-days 7] [--json]
 
 Manage Antigravity CLI (agy) account routing and labels for Orca Chats, and open a session in a new Orca worktree.
 
@@ -695,8 +714,16 @@ Manage Antigravity CLI (agy) account routing and labels for Orca Chats, and open
   chats --ids-stdin   Batch resolve Orca Chat bindings from stdin JSON \`{"ids":[...]}\` (up to 100 ids).
   open <account|family> --name <worktree>
                       Create an Orca worktree of this repository (or --repo) and start the account, or the family's
-                      pick, in its first terminal. --brief <file> makes "Read <file> and follow it." the first message.
+                      pick, in its first terminal. --title <text> sets the worktree's display name in Orca first, so
+                      the tab shows it. --branch <name> picks the git branch (Orca's default otherwise). --brief <file> makes "Read <file> and follow it." the first message.
                       --dry-run checks everything and shows the command without creating anything.
+  launch-link --repo <folder> --prompt-file <file>
+                      Register a launch and print a link to it, for a chat card's button. Opening the link shows
+                      a confirmation page in the Panel; its button starts the agent (--agent: claude, codex, grok, pi
+                      or agy) in that Orca worktree with the prompt. The link works until --ttl-days (1-30, default 7).
+  launch-link --switch-terminal <term_handle>
+                      Instead, a link that switches Orca to that running terminal (a handle from
+                      \`orca terminal list\`) and brings Orca to the front; it starts and types nothing.
 
 Exit: 0 done; 10 change preview waits for --yes; 1 error or blocked; 2 malformed arguments.`,
 }
@@ -764,9 +791,22 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
   ui: { flags: ['no-open', 'background', 'stop', 'serve-detached', 'wait'], valued: ['port', 'page'] },
   app: { flags: ['json'], valued: ['url'] },
   desktop: { flags: ['json', 'remove', 'yes'] },
-  orca: { flags: ['json', 'yes', 'ids-stdin', 'dry-run'], valued: ['name', 'repo', 'brief'] },
+  orca: {
+    flags: ['json', 'yes', 'ids-stdin', 'dry-run'],
+    valued: [
+      'name',
+      'title',
+      'branch',
+      'repo',
+      'brief',
+      'prompt-file',
+      'agent',
+      'ttl-days',
+      'switch-terminal',
+    ],
+  },
   'agy-shim': { flags: [] },
-  sessions: { flags: ['json', 'self'], valued: ['as', 'lang'] },
+  sessions: { flags: ['json', 'self', 'yes', 'dry-run', 'all'], valued: ['as', 'lang'] },
   history: {
     flags: ['json', 'scripts', 'tools', 'clear'],
     valued: [

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Env } from '../types.ts'
 import type { DesktopDeps } from './desktop-app.ts'
+import { singleQuote } from './leaf-util.ts'
 import { askWindowsDirs, type WindowsExec } from './windows-dirs.ts'
 
 export type TerminalId =
@@ -246,9 +247,15 @@ export function askLauncher(): AskLauncher {
 
 // A path the terminal's shell reads exactly: absolute, and no control character, newline or backslash
 // (fish treats a backslash inside single quotes as an escape).
-// Built from a string: a regex literal with control characters reads as a typo to linters.
-const CONTROL = new RegExp(String.raw`[\x00-\x1f\x7f]`)
-export const safePath = (path: string) => path.startsWith('/') && !path.includes('\\') && !CONTROL.test(path)
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f) return true
+  }
+  return false
+}
+export const safePath = (path: string) =>
+  path.startsWith('/') && !path.includes('\\') && !hasControlChar(path)
 
 /** Why the terminal cannot run this launcher, or null when it can. */
 export function launcherProblem(
@@ -314,12 +321,10 @@ export interface TerminalCommand {
   args: string[]
 }
 
-export function quote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`
-}
+export const quote = singleQuote
 // AppleScript string literals know only \\ and \" as escapes; a control character is refused, not encoded.
 function appleString(value: string): string {
-  if (CONTROL.test(value)) throw new Error('Invalid task command; create the AI task again.')
+  if (hasControlChar(value)) throw new Error('Invalid task command; create the AI task again.')
   return `"${value.replace(/[\\"]/g, (c) => `\\${c}`)}"`
 }
 

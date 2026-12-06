@@ -155,7 +155,7 @@ describe('first run with Claude Code', () => {
       assert.equal(r.code, 0)
       assert.match(r.out, /claude:main/)
       assert.match(r.out, /sideby new <family> <name>/)
-      const off = await sidebySpawn(h, ['quota', 'teardown', 'claude', '--json'])
+      const off = await sideby(h, ['quota', 'teardown', 'claude', '--json'])
       assert.equal(off.code, 1)
       checkSchema('quota-teardown', off.out)
       const plan = await sidebySpawn(h, ['quota', 'setup', 'claude', '--json'])

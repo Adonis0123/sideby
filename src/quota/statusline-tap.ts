@@ -4,6 +4,7 @@
 // Nothing about the cache may change what the original command receives, prints or returns.
 import { spawn } from 'node:child_process'
 import { constants } from 'node:os'
+import { readStreamBuffer } from '../core/leaf-util.ts'
 import {
   accountNameFromEnv,
   type ClaudeQuotaCache,
@@ -36,14 +37,8 @@ function originalCommand(argv: readonly string[]): string | null {
 }
 
 /** Reads the whole stream; on a read error returns what arrived so far instead of nothing. */
-async function readAll(stream: AsyncIterable<Uint8Array | string>): Promise<Buffer> {
-  const chunks: Buffer[] = []
-  try {
-    for await (const c of stream) chunks.push(typeof c === 'string' ? Buffer.from(c) : Buffer.from(c))
-  } catch {
-    // keep the partial input
-  }
-  return Buffer.concat(chunks)
+function readAll(stream: AsyncIterable<Uint8Array | string>): Promise<Buffer> {
+  return readStreamBuffer(stream, { partialOnError: true })
 }
 
 function runOriginal(

@@ -89,7 +89,7 @@ describe('sideby sessions (spec §3.32)', () => {
       await from(4101, 'orca')
       await from(4102, 'cli')
       await fakeMachine(h, [4101, 4102])
-      const human = await sidebySpawn(h, ['sessions'])
+      const human = await sideby(h, ['sessions'])
       assert.equal(human.code, 0, human.err)
       assert.match(human.out, /cc002 · knip cleanup · 61230c3d · Orca\s+needs you/)
       assert.match(human.out, /cc002 · release notes · 0799701d\s+idle/)

@@ -5,6 +5,7 @@ import { mkdir, readFile, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { lstatOrNull, realpathOrNull, sha256, writeFileAtomic, writeIfUnchanged } from '../core/fs-safe.ts'
 import { sidebyBinProblem } from '../core/launch.ts'
+import { isPlainObject } from '../core/leaf-util.ts'
 import { tildify } from '../core/paths.ts'
 import { CLAUDE_MAIN_DIR } from '../families/claude/layout.ts'
 import type { QuotaSetup, QuotaSetupPlan, ReadContext } from '../types.ts'
@@ -35,10 +36,6 @@ export function wrapCommand(original: string | undefined): string {
   return original?.trim()
     ? `${TAP_COMMAND} ${ORIG_FLAG} ${Buffer.from(original, 'utf8').toString('base64')}`
     : TAP_COMMAND
-}
-
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
 /**

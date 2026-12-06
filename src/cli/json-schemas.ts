@@ -2051,6 +2051,20 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
                 'Confirmed Orca Chat session id for a local Orca `agy acp` Chat (ADR-0088). Exposed by CLI `sideby sessions --json` only; omitted by the browser Panel.',
             }),
           ),
+          hostStatus: Type.Optional(
+            Type.Union(
+              [
+                Type.Literal('needs-you'),
+                Type.Literal('busy'),
+                Type.Literal('idle'),
+                Type.Literal('unknown'),
+              ],
+              {
+                description:
+                  "The host's own status, only where something sideby keeps (a Pending Decision, a Message) changed `status` (ADR-0112).",
+              },
+            ),
+          ),
           orcaTerminal: Type.Optional(
             Type.String({
               description:
@@ -2108,6 +2122,75 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
       }),
     },
     { title: 'sideby sessions --json' },
+  ),
+  'sessions-restart': Type.Object(
+    {
+      schemaVersion: Version,
+      dryRun: Type.Boolean({ description: 'True with --dry-run: only the plan, exit 0.' }),
+      applied: Type.Boolean({ description: 'True with --yes: the planned sessions were restarted.' }),
+      sessions: Type.Array(
+        Type.Object({
+          sessionId: Str,
+          label: Str,
+          account: Str,
+          family: Str,
+          outcome: Type.Union(
+            [
+              Type.Literal('planned'),
+              Type.Literal('skipped'),
+              Type.Literal('restarted'),
+              Type.Literal('unconfirmed'),
+              Type.Literal('failed'),
+            ],
+            {
+              description:
+                'planned: will restart (preview); skipped: a check failed, see reason; restarted: back with the same id on newPid; unconfirmed: the line was typed but the session did not show in time; failed: see reason.',
+            },
+          ),
+          reason: Type.Optional(
+            Type.String({
+              description:
+                'Why it was skipped or failed: not-supported, guessed, not-in-orca, shared-terminal, this-session, busy, waits-for-you, message-waiting, not-from-shell, args-unclear, screen-unreadable, input-not-empty, background-work, changed, send-failed, did-not-exit, disabled, in-progress, shell-busy, resume-not-sent (spec §3.54).',
+            }),
+          ),
+          detail: Type.Optional(
+            Type.String({ description: 'What the reason means and what to do, in plain words.' }),
+          ),
+          command: Type.Optional(
+            Type.String({
+              description:
+                'Planned: the line typed into its Orca terminal after /exit. Skipped: the line to run by hand after ending it. shell-busy and resume-not-sent: the line to run in its tab now.',
+            }),
+          ),
+          pid: Type.Optional(Type.Integer()),
+          newPid: Type.Optional(Type.Integer({ description: 'The process of the restarted session.' })),
+        }),
+      ),
+    },
+    { title: 'sideby sessions restart --json' },
+  ),
+  'sessions-open': Type.Object(
+    {
+      schemaVersion: Version,
+      focused: Type.Union([Type.Literal('tab'), Type.Literal('workspace')], {
+        description:
+          'tab: Orca now shows the terminal tab the session runs in. workspace: its tab could not be found, so Orca shows the workspace its folder belongs to. A session outside Orca is an error (code not-in-orca) instead.',
+      }),
+      workspace: Type.Optional(
+        Type.String({
+          description: 'With focused workspace: the Orca workspace opened, with the home folder as ~.',
+        }),
+      ),
+      sessionId: Str,
+      label: Type.String({ description: 'The Session Label of the session brought to the front.' }),
+      handedOverFrom: Type.Optional(
+        Type.String({
+          description:
+            'The session id that was named, when an Auto Handoff chain led from it to this session (ADR-0057).',
+        }),
+      ),
+    },
+    { title: 'sideby sessions open --json' },
   ),
   'sessions-open-run': Type.Object(
     {
@@ -3981,6 +4064,27 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
     },
     { title: 'sideby orca surface --json' },
   ),
+  'orca-launch-link': Type.Object(
+    {
+      schemaVersion: Version,
+      url: Type.String({
+        description:
+          'The link to open: a page in the Panel where it was last opened (a Portal page or `sideby ui`), ending in /launch/<id>. The GET runs nothing; the page then starts the agent or switches Orca to the terminal.',
+      }),
+      id: Type.String({
+        description:
+          'The random id of the link (128 bits, base64url); the prompt or terminal handle is not in the link.',
+      }),
+      action: Type.Optional(
+        Type.Union([Type.Literal('launch'), Type.Literal('switch')], {
+          description:
+            '`launch` starts an agent with the prompt (`--repo`); `switch` shows a running Orca terminal (`--switch-terminal`, ADR-0115).',
+        }),
+      ),
+      expiresAt: Type.Integer({ description: 'When the link stops working, in Unix seconds.' }),
+    },
+    { title: 'sideby orca launch-link --json' },
+  ),
   'orca-open': Type.Object(
     {
       schemaVersion: Version,
@@ -3997,6 +4101,9 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
       ),
       terminal: Type.Optional(
         Type.String({ description: 'The Orca handle of the terminal the line went to.' }),
+      ),
+      title: Type.Optional(
+        Type.String({ description: 'The display name Orca confirmed before the session started (--title).' }),
       ),
       family: Str,
       pick: Type.Optional(

@@ -7,12 +7,18 @@
 // `.claude.json` is a credential file: of it only `projects.*.hasTrustDialogAccepted` is read, no other value reaches
 // an output, an error or a record, and errors name the path only. No git command is ever run in the folder (an
 // untrusted repository's config can run programs); its `.git` files are read instead.
-import { constants } from 'node:fs'
-import { lstat, open, readdir, realpath, rename, rm } from 'node:fs/promises'
+import { lstat, readdir, realpath, rename, rm } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { Account } from '../types.ts'
 import { isObj, type Json, render } from './claude-settings-file.ts'
-import { ownedFolder, readSmallFile, sha256, writeFileAtomic, writeIfUnchanged } from './fs-safe.ts'
+import {
+  ownedFolder,
+  readRegularFile,
+  readSmallFile,
+  sha256,
+  writeFileAtomic,
+  writeIfUnchanged,
+} from './fs-safe.ts'
 import { takeFileLock } from './lock.ts'
 
 /** The one field of a `projects` entry sideby reads or writes. */
@@ -133,30 +139,13 @@ export type TrustRead =
 async function readNoFollow(
   file: string,
 ): Promise<{ text: string } | { status: 'missing' } | { status: 'problem'; why: string }> {
-  let st: Awaited<ReturnType<typeof lstat>>
-  try {
-    st = await lstat(file)
-  } catch (err) {
-    // Only a file that is not there is missing; a folder sideby cannot enter is a problem, so undo keeps its record.
-    const code = (err as NodeJS.ErrnoException).code
-    if (code === 'ENOENT' || code === 'ENOTDIR') return { status: 'missing' }
-    return { status: 'problem', why: `${file} cannot be read` }
-  }
-  if (st.isSymbolicLink()) return { status: 'problem', why: `${file} is a link` }
-  if (!st.isFile()) return { status: 'problem', why: `${file} is not a regular file` }
-  if (st.size > MAX_JSON_BYTES) return { status: 'problem', why: `${file} is too large to read` }
-  let fh: Awaited<ReturnType<typeof open>> | undefined
-  try {
-    fh = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-    const fst = await fh.stat()
-    if (!fst.isFile() || fst.size > MAX_JSON_BYTES)
-      return { status: 'problem', why: `${file} is not a regular file` }
-    return { text: await fh.readFile('utf8') }
-  } catch {
-    return { status: 'problem', why: `${file} cannot be read` }
-  } finally {
-    await fh?.close().catch(() => {})
-  }
+  const res = await readRegularFile(file, { maxBytes: MAX_JSON_BYTES, encoding: 'utf8' })
+  if (res.ok) return { text: res.data }
+  if (res.reason === 'missing') return { status: 'missing' }
+  if (res.reason === 'symlink') return { status: 'problem', why: `${file} is a link` }
+  if (res.reason === 'not-file') return { status: 'problem', why: `${file} is not a regular file` }
+  if (res.reason === 'too-large') return { status: 'problem', why: `${file} is too large to read` }
+  return { status: 'problem', why: `${file} cannot be read` }
 }
 
 /** Parses `.claude.json` text into an object; the error names the file only, never a slice of it. */
