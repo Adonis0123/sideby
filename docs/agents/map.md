@@ -40,7 +40,7 @@ src/
 │                 orca-chat-launch.ts: one-shot prompt-hash intents (`orca-chat/intents/`) and `orca agent launch --surface chat` launcher for `agy` AI Tasks and history continuation (ADR-0098)
 │                 session-restart.ts: `sideby sessions restart` (ADR-0112): the checks (process tree, Orca screen), the resume line, /exit then the line
 │                 orca-open.ts: `sideby orca open` (ADR-0111): checks, `orca worktree create`, the worktree's first non-orphaned terminal, one `orca terminal send`
-│                 orca-launch-link.ts: Orca Launch Links (ADR-0114): stored launches, the Panel address links point at, `orca agent launch`
+│                 orca-launch-link.ts: Orca Launch Links (ADR-0114, ADR-0115): stored launches and terminal switches, the Panel address links point at, `orca agent launch`, `orca terminal switch`
 │                 history-open.ts: opens historical sessions in Orca Chat (`agy` continuation with transcript path) or in a terminal (`sideby history open`, ADR-0098)
 │                 orca-shim.ts: opt-in PATH shim + reversible login-shell PATH block, conflict & sign-out detection, and idempotent `[agy00x]` Chat tagging (ADR-0096)
 ├── agy/          the `agy-statusline` and `agy-title` internal helpers (leaf imports only, ADR-0088): Session Label formatting, ancestor PID lookup, and `<state>/agy-live/<pid>.json` writer
@@ -68,7 +68,7 @@ src/
 │                 background.ts runs the server detached (`ui --background`, `--stop`)
 │                 changes.ts: the change feed (`GET /api/changes`, §3.45, ADR-0084) that watches Quota files while a page asks;
 │                 the folders of each Family are in families/quota-watch.ts (internal)
-│                 launch-page.ts: the page of an Orca Launch Link (`GET /launch/<id>`, §3.55, ADR-0114)
+│                 launch-page.ts: the page of an Orca Launch Link (`GET /launch/<id>`, §3.55, ADR-0114, ADR-0115)
 ├── desktop/      `sideby app install|uninstall`: macOS app bundle, Linux .desktop entry, icon composited in pure Node
 ├── menubar/      the Menu Bar Item (§3.31, ADR-0034): script.ts is the JXA `osascript` runs, agent.ts its LaunchAgent, snapshot.ts what it shows
 │                 (`menubar snapshot --json`), hotkey.ts its shortcut, strings.ts its words in English and Chinese

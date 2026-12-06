@@ -696,6 +696,7 @@ Exit: 0 shown, unchanged or written; 1 unknown family; 10 change shown and waits
        sideby orca chats --ids-stdin [--json]
        sideby orca open <account|family> --name <worktree> [--title <text>] [--branch <name>] [--repo <folder>] [--brief <file>] [--dry-run] [--json]
        sideby orca launch-link --repo <folder> --prompt-file <file> [--agent claude] [--title <text>] [--ttl-days 7] [--json]
+       sideby orca launch-link --switch-terminal <term_handle> [--title <text>] [--ttl-days 7] [--json]
 
 Manage Antigravity CLI (agy) account routing and labels for Orca Chats, and open a session in a new Orca worktree.
 
@@ -716,6 +717,9 @@ Manage Antigravity CLI (agy) account routing and labels for Orca Chats, and open
                       Register a launch and print a link to it, for a chat card's button. Opening the link shows
                       a confirmation page in the Panel; its button starts the agent (--agent: claude, codex, grok, pi
                       or agy) in that Orca worktree with the prompt. The link works until --ttl-days (1-30, default 7).
+  launch-link --switch-terminal <term_handle>
+                      Instead, a link that switches Orca to that running terminal (a handle from
+                      \`orca terminal list\`) and brings Orca to the front; it starts and types nothing.
 
 Exit: 0 done; 10 change preview waits for --yes; 1 error or blocked; 2 malformed arguments.`,
 }
@@ -785,7 +789,17 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
   desktop: { flags: ['json', 'remove', 'yes'] },
   orca: {
     flags: ['json', 'yes', 'ids-stdin', 'dry-run'],
-    valued: ['name', 'title', 'branch', 'repo', 'brief', 'prompt-file', 'agent', 'ttl-days'],
+    valued: [
+      'name',
+      'title',
+      'branch',
+      'repo',
+      'brief',
+      'prompt-file',
+      'agent',
+      'ttl-days',
+      'switch-terminal',
+    ],
   },
   'agy-shim': { flags: [] },
   sessions: { flags: ['json', 'self', 'yes', 'dry-run', 'all'], valued: ['as', 'lang'] },

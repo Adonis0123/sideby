@@ -1,9 +1,11 @@
-// Orca Launch Links (spec §3.55, ADR-0114): a launch the user registered on this machine, opened later from a link
-// (a chat card's button). The link carries only a random id; the folder, agent and prompt stay in sideby's state
-// folder. Opening it shows a confirmation page; only the confirmation's POST runs `orca agent launch`.
+// Orca Launch Links (spec §3.55, ADR-0114, ADR-0115): an action the user registered on this machine, opened later from
+// a link (a chat card's button). The link carries only a random id; what it does stays in sideby's state folder: start
+// an agent (folder, agent, prompt) or show an existing Orca terminal (its handle). Opening it shows a page; only the
+// page's POST runs `orca agent launch` or `orca terminal switch`.
 import { randomBytes } from 'node:crypto'
 import { readdir, stat, unlink } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
+import type { DesktopDeps } from './desktop-app.ts'
 import { UserError } from './errors.ts'
 import { ownedFolder, readSmallFile, writeFileAtomic } from './fs-safe.ts'
 
@@ -23,17 +25,33 @@ export const MAX_TTL_DAYS = 30
 const DAY = 86_400
 const ADDRESS_FILE = 'panel-address.json'
 
-export interface LaunchLink {
+interface LinkBase {
   version: 1
   id: string
-  repo: string
-  agent: string
-  prompt: string
   title?: string
   createdAt: number
   expiresAt: number
+}
+
+export interface LaunchLink extends LinkBase {
+  action?: 'launch'
+  repo: string
+  agent: string
+  prompt: string
   lastLaunchedAt?: number
 }
+
+/** ADR-0115: shows an Orca terminal that already runs; `worktree` and `terminalTitle` were read when it was made. */
+export interface SwitchLink extends LinkBase {
+  action: 'switch'
+  terminal: string
+  worktree?: string
+  terminalTitle?: string
+}
+
+export type OrcaLink = LaunchLink | SwitchLink
+
+export const TERMINAL_HANDLE = /^term_[A-Za-z0-9-]{1,80}$/
 
 /** Seconds after a launch during which opening the same link again does not start a second agent. */
 export const RELAUNCH_GUARD_SECONDS = 600
@@ -56,7 +74,7 @@ export async function markLaunched(
   await writeFileAtomic(join(dir, `${link.id}.json`), `${JSON.stringify(next)}\n`, 0o600)
 }
 
-export type LaunchLookup = { state: 'ok'; link: LaunchLink } | { state: 'expired' | 'unknown' }
+export type LaunchLookup = { state: 'ok'; link: OrcaLink } | { state: 'expired' | 'unknown' }
 
 export interface LaunchInput {
   repo: string
@@ -91,6 +109,77 @@ export async function createLaunchLink(
     throw new UserError(
       `the prompt is longer than ${MAX_PROMPT_BYTES / 1024} KB; shorten it or put the details in a file the prompt names`,
     )
+  return storeLink(stateDir, { repo: input.repo, agent, prompt: input.prompt }, input, nowMs)
+}
+
+export interface SwitchInput {
+  terminal: string
+  title?: string
+  ttlDays?: number
+}
+
+export type TerminalFacts = { gone: true } | { gone?: false; worktree?: string; title?: string }
+
+/**
+ * Asks Orca about the terminal; never throws. ADR-0115: a link is still made when Orca does not answer (it may be
+ * starting), only without the worktree the page shows when the terminal is gone later.
+ */
+export async function readTerminalFacts(
+  run: (args: string[]) => Promise<{ exitCode: number; stdout: string }>,
+  terminal: string,
+): Promise<TerminalFacts> {
+  try {
+    const answer = await run(['terminal', 'show', '--terminal', terminal, '--json'])
+    const out = JSON.parse(answer.stdout) as {
+      ok?: unknown
+      error?: { code?: unknown }
+      result?: { terminal?: { worktreePath?: unknown; title?: unknown } }
+    } | null
+    if (out?.ok !== true) return out?.error?.code === 'terminal_handle_stale' ? { gone: true } : {}
+    const t = out.result?.terminal
+    const worktree =
+      typeof t?.worktreePath === 'string' && isAbsolute(t.worktreePath) ? t.worktreePath : undefined
+    const title = short(t?.title)?.slice(0, MAX_TITLE)
+    return { ...(worktree ? { worktree } : {}), ...(title ? { title } : {}) }
+  } catch {
+    return {}
+  }
+}
+
+export async function createSwitchLink(
+  stateDir: string,
+  input: SwitchInput,
+  facts: TerminalFacts,
+  nowMs: number = Date.now(),
+): Promise<SwitchLink> {
+  if (!TERMINAL_HANDLE.test(input.terminal))
+    throw new UserError(
+      `"${input.terminal}" is not an Orca terminal handle; give one like term_<id> from \`orca terminal list\``,
+      { code: 'bad-terminal' },
+    )
+  if (facts.gone)
+    throw new UserError(`Orca has no terminal ${input.terminal}; it was closed. Nothing was made.`, {
+      code: 'terminal-gone',
+    })
+  return storeLink(
+    stateDir,
+    {
+      action: 'switch' as const,
+      terminal: input.terminal,
+      ...(facts.worktree ? { worktree: facts.worktree } : {}),
+      ...(facts.title ? { terminalTitle: facts.title } : {}),
+    },
+    input,
+    nowMs,
+  )
+}
+
+async function storeLink<T extends Omit<LaunchLink, keyof LinkBase> | Omit<SwitchLink, keyof LinkBase>>(
+  stateDir: string,
+  fields: T,
+  input: { title?: string; ttlDays?: number },
+  nowMs: number,
+): Promise<T & LinkBase> {
   const title = input.title?.trim()
   if (title && title.length > MAX_TITLE) throw new UserError(`--title is longer than ${MAX_TITLE} characters`)
   const ttlDays = input.ttlDays ?? DEFAULT_TTL_DAYS
@@ -100,16 +189,14 @@ export async function createLaunchLink(
   if (!dir) throw new UserError(`cannot open ${join(stateDir, LAUNCH_DIR)}; check that it is your own folder`)
   const now = Math.floor(nowMs / 1000)
   await pruneLaunchLinks(dir, now)
-  const link: LaunchLink = {
-    version: 1,
+  const link = {
+    version: 1 as const,
     id: randomBytes(16).toString('base64url'),
-    repo: input.repo,
-    agent,
-    prompt: input.prompt,
+    ...fields,
     ...(title ? { title } : {}),
     createdAt: now,
     expiresAt: now + ttlDays * DAY,
-  }
+  } as T & LinkBase
   await writeFileAtomic(join(dir, `${link.id}.json`), `${JSON.stringify(link)}\n`, 0o600)
   return link
 }
@@ -124,25 +211,38 @@ async function pruneLaunchLinks(dir: string, now: number): Promise<void> {
   }
 }
 
-async function readLaunchFile(dir: string, id: string): Promise<LaunchLink | undefined> {
+const optString = (v: unknown) => v === undefined || typeof v === 'string'
+
+async function readLaunchFile(dir: string, id: string): Promise<OrcaLink | undefined> {
   try {
     const text = await readSmallFile(join(dir, `${id}.json`), MAX_PROMPT_BYTES * 2)
     if (text === undefined) return undefined
-    const v = JSON.parse(text) as Partial<LaunchLink> | null
+    const v = JSON.parse(text) as Record<string, unknown> | null
     if (
       v?.version !== 1 ||
       v.id !== id ||
+      typeof v.createdAt !== 'number' ||
+      typeof v.expiresAt !== 'number' ||
+      !optString(v.title)
+    )
+      return undefined
+    if (v.action === 'switch')
+      return typeof v.terminal === 'string' &&
+        TERMINAL_HANDLE.test(v.terminal) &&
+        optString(v.worktree) &&
+        optString(v.terminalTitle)
+        ? (v as unknown as SwitchLink)
+        : undefined
+    if (
+      (v.action !== undefined && v.action !== 'launch') ||
       typeof v.repo !== 'string' ||
       typeof v.prompt !== 'string' ||
       typeof v.agent !== 'string' ||
       !Object.hasOwn(LAUNCH_AGENTS, v.agent) ||
-      typeof v.createdAt !== 'number' ||
-      typeof v.expiresAt !== 'number' ||
-      (v.title !== undefined && typeof v.title !== 'string') ||
       (v.lastLaunchedAt !== undefined && typeof v.lastLaunchedAt !== 'number')
     )
       return undefined
-    return v as LaunchLink
+    return v as unknown as LaunchLink
   } catch {
     return undefined
   }
@@ -217,6 +317,48 @@ export async function runLaunch(
   const kind = short(out.result?.outcome?.kind)
   const detail = short(out.result?.receipt?.detail)
   return { launched: true, ...(kind ? { kind } : {}), ...(detail ? { detail } : {}) }
+}
+
+export const ORCA_BUNDLE_ID = 'com.stablyai.orca'
+
+export async function orcaToFront(deps: Pick<DesktopDeps, 'platform' | 'exec'>): Promise<boolean> {
+  if (deps.platform !== 'darwin') return false
+  return (await deps.exec('/usr/bin/open', ['-b', ORCA_BUNDLE_ID])).code === 0
+}
+
+export interface SwitchResult {
+  switched: true
+  front: boolean
+}
+
+// WHY: `orca terminal switch` shows the tab but leaves another app in front (Orca 1.4.291, macOS, 2026-12-06).
+export async function runSwitch(
+  run: (args: string[]) => Promise<{ exitCode: number; stdout: string }>,
+  front: () => Promise<boolean>,
+  link: SwitchLink,
+): Promise<SwitchResult> {
+  let answer: { exitCode: number; stdout: string }
+  try {
+    answer = await run(['terminal', 'switch', '--terminal', link.terminal, '--json'])
+  } catch {
+    throw new UserError('Orca is not running or did not answer. Open Orca and try again.', {
+      code: 'orca-unavailable',
+    })
+  }
+  let out: { ok?: unknown; error?: { code?: unknown; message?: unknown } } | null = null
+  try {
+    out = JSON.parse(answer.stdout)
+  } catch {}
+  if (out?.error?.code === 'terminal_handle_stale')
+    throw new UserError(
+      `This terminal has been closed${link.worktree ? `; it was in ${link.worktree}` : ''}.`,
+      { code: 'terminal-gone' },
+    )
+  if (answer.exitCode !== 0 || out?.ok !== true)
+    throw new UserError(short(out?.error?.message) ?? 'Orca did not confirm the switch. Look in Orca.', {
+      code: 'orca-refused',
+    })
+  return { switched: true, front: await front().catch(() => false) }
 }
 
 export function panelAddressProblem(url: string): string | null {

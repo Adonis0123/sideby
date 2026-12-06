@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net'
 import { describe, it } from 'node:test'
 import { asBuiltin, demoFamily, demoPlugin, seedDemoMain } from '../../testing/demo.ts'
 import { withFakeHome } from '../../testing/index.ts'
-import { createLaunchLink } from '../core/orca-launch-link.ts'
+import { createLaunchLink, createSwitchLink } from '../core/orca-launch-link.ts'
 import { createRuntime } from '../runtime.ts'
 import { createPanelHandler, LIVE_SESSIONS_SOURCE } from './handler.ts'
 import type { OrcaDeps } from './orca.ts'
@@ -118,6 +118,80 @@ describe('Orca Launch Link page', () => {
         const forced = await post(good, { id: link.id, confirm: repeat.next, force: true })
         assert.equal(JSON.parse(forced.text).launched, true, '"force" starts another on request')
         assert.equal(calls.length, 2)
+      } finally {
+        await close(server)
+      }
+    })
+  })
+
+  it('switches Orca to the stored terminal on every confirmed POST and says when the terminal is gone', async () => {
+    await withFakeHome(async (h) => {
+      await seedDemoMain(h.write)
+      const opened: string[][] = []
+      const exec = async (cmd: string, args: readonly string[]) => {
+        opened.push([cmd, ...args])
+        return { code: 0, stdout: '', stderr: '' }
+      }
+      const runtime = () =>
+        createRuntime({
+          env: h.env,
+          builtins: [asBuiltin(demoPlugin(demoFamily()))],
+          desktop: { platform: 'darwin', exec },
+        })
+      const rt = await runtime()
+      const term = 'term_0000aaaa-1111-2222-3333-444455556666'
+      const link = await createSwitchLink(
+        rt.paths.stateDir,
+        { terminal: term },
+        { worktree: `${h.env.HOME}/work/demo`, title: 'demo <tab>' },
+      )
+      const calls: string[][] = []
+      let gone = false
+      const orca: OrcaDeps = {
+        run: async (args) => {
+          calls.push(args)
+          return gone
+            ? { exitCode: 1, stdout: '{"ok":false,"error":{"code":"terminal_handle_stale"}}' }
+            : { exitCode: 0, stdout: '{"ok":true,"result":{"focus":{"navigated":true}}}' }
+        },
+        envVar: async () => undefined,
+      }
+      let handler: ReturnType<typeof createPanelHandler> | undefined
+      const server = createServer((req, res) => void handler!(req, res))
+      await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+      const port = (server.address() as AddressInfo).port
+      handler = createPanelHandler({
+        runtime,
+        allowedHosts: [`127.0.0.1:${port}`],
+        lang: 'en',
+        ...{ [LIVE_SESSIONS_SOURCE]: { orca } },
+      })
+      try {
+        const page = await call(port, `/launch/${link.id}`, 'GET')
+        assert.equal(page.status, 200)
+        assert.ok(page.text.includes('demo &lt;tab&gt;') && page.text.includes('~/work/demo'))
+        assert.ok(page.text.includes('Show in Orca') && !page.text.includes('<pre>'), 'no prompt to show')
+        assert.equal(calls.length, 0, 'a GET switches nothing')
+
+        const good = { origin: `http://127.0.0.1:${port}`, 'x-sideby-token': handler.token }
+        let confirm = /data-confirm="([^"]+)"/.exec(page.text)![1]!
+        for (let i = 0; i < 2; i++) {
+          const r = await call(port, '/api/orca/launch', 'POST', good, { id: link.id, confirm })
+          const body = JSON.parse(r.text) as { switched: boolean; front: boolean; next: string }
+          assert.deepEqual([r.status, body.switched, body.front], [200, true, true], r.text)
+          confirm = body.next
+        }
+        assert.deepEqual(calls, [
+          ['terminal', 'switch', '--terminal', term, '--json'],
+          ['terminal', 'switch', '--terminal', term, '--json'],
+        ])
+        assert.deepEqual(opened[0], ['/usr/bin/open', '-b', 'com.stablyai.orca'])
+
+        gone = true
+        const r = await call(port, '/api/orca/launch', 'POST', good, { id: link.id, confirm })
+        const body = JSON.parse(r.text) as { switched: boolean; code: string; error: string }
+        assert.deepEqual([body.switched, body.code], [false, 'terminal-gone'])
+        assert.ok(body.error.includes('work/demo'), 'the answer names the worktree it was in')
       } finally {
         await close(server)
       }

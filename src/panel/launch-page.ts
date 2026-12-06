@@ -1,5 +1,5 @@
-// The confirmation page of an Orca Launch Link (spec §3.55, ADR-0114). Opening it starts nothing: only its button
-// sends the POST, with the Panel token and a one-time confirmation the server issued for this page.
+// The page of an Orca Launch Link (spec §3.55, ADR-0114, ADR-0115). The GET runs nothing: the page's script sends the
+// POST, with the Panel token and a one-time confirmation the server issued for this page.
 import { FAVICON_VERSION } from './page.ts'
 import { pageStyles } from './page-styles.ts'
 import type { ResolvedTheme } from './theme.ts'
@@ -12,6 +12,9 @@ export interface LaunchPageOptions {
   theme: ResolvedTheme
   lang: LaunchPageLang
   state: 'ok' | 'expired' | 'unknown'
+  /** ADR-0115: `switch` shows an Orca terminal that already runs; absent, the link starts an agent. */
+  action?: 'switch'
+  terminal?: string
   id?: string
   token?: string
   confirm?: string
@@ -72,6 +75,42 @@ const TEXT = {
   },
 } as const
 
+// ADR-0115: the words that differ when the link shows an existing terminal instead of starting an agent.
+const SWITCH_TEXT = {
+  en: {
+    page: 'Show in Orca',
+    lead: 'Opening this link switches Orca to the terminal below and brings Orca to the front. Nothing is typed into it.',
+    terminal: 'Terminal',
+    repo: 'Worktree',
+    open: 'Show in Orca',
+    again: 'Show in Orca again',
+    starting: 'Switching Orca…',
+    started: 'Orca now shows this terminal. You can close this page.',
+    behind: 'Orca now shows this terminal; switch to the Orca window to see it.',
+    failed: 'Orca was not switched.',
+    'terminal-gone': 'This terminal has been closed, so there is nothing to show.',
+    where: ' It was in {repo}; open that worktree in Orca to start again.',
+    'orca-unavailable': 'Orca is not running or did not answer. Open Orca and press the button again.',
+    'orca-refused': 'Orca refused the switch:',
+  },
+  zh: {
+    page: '在 Orca 打开',
+    lead: '打开这个链接会让 Orca 切到下面这个终端，并把 Orca 切到前面；不会往终端里输入任何东西。',
+    terminal: '终端',
+    repo: 'Worktree',
+    open: '在 Orca 打开',
+    again: '再切一次',
+    starting: '正在切到 Orca…',
+    started: 'Orca 已切到这个终端，可以关掉这个页面。',
+    behind: 'Orca 已切到这个终端；切到 Orca 窗口就能看到。',
+    failed: 'Orca 没有切换。',
+    'terminal-gone': '这个终端已经关掉了，没有可切换的。',
+    where: '它原来在 {repo}，可以在 Orca 里打开这个 worktree 重新开始。',
+    'orca-unavailable': 'Orca 没在运行或没有回应。打开 Orca 后再按一次按钮。',
+    'orca-refused': 'Orca 拒绝了这次切换：',
+  },
+} as const
+
 const esc = (s: string) =>
   s
     .replace(/&/g, '&amp;')
@@ -99,7 +138,8 @@ const STYLE = `
 `
 
 export function renderLaunchPage(o: LaunchPageOptions): string {
-  const t = TEXT[o.lang]
+  const sw = o.action === 'switch'
+  const t = sw ? { ...TEXT[o.lang], ...SWITCH_TEXT[o.lang] } : TEXT[o.lang]
   const head = `<!doctype html>
 <html lang="${o.lang === 'zh' ? 'zh-CN' : 'en'}">
 <head>
@@ -124,16 +164,23 @@ export function renderLaunchPage(o: LaunchPageOptions): string {
     timeStyle: 'short',
   })
   const messages = JSON.stringify(t).replace(/</g, '\\u003c')
+  const rows = sw
+    ? `<dt>${esc(SWITCH_TEXT[o.lang].terminal)}</dt><dd>${esc(o.terminal ?? '')}</dd>
+${o.repo ? `<dt>${esc(t.repo)}</dt><dd><code>${esc(o.repo)}</code></dd>\n` : ''}`
+    : `<dt>${esc(t.repo)}</dt><dd><code>${esc(o.repo ?? '')}</code></dd>
+<dt>${esc(TEXT[o.lang].agent)}</dt><dd>${esc(o.agent ?? '')}</dd>
+`
+  const prompt = sw
+    ? ''
+    : `<div class="muted small">${esc(TEXT[o.lang].prompt)}</div>
+<pre>${esc(o.prompt ?? '')}</pre>
+`
   return `${head}<p class="muted">${esc(t.lead)}</p>
 <section class="card">
 <dl>
-<dt>${esc(t.repo)}</dt><dd><code>${esc(o.repo ?? '')}</code></dd>
-<dt>${esc(t.agent)}</dt><dd>${esc(o.agent ?? '')}</dd>
-<dt>${esc(t.expires)}</dt><dd>${esc(expires)}</dd>
+${rows}<dt>${esc(t.expires)}</dt><dd>${esc(expires)}</dd>
 </dl>
-<div class="muted small">${esc(t.prompt)}</div>
-<pre>${esc(o.prompt ?? '')}</pre>
-</section>
+${prompt}</section>
 <div class="actions">
 <button type="button" class="btn btn-primary" id="go" data-id="${esc(o.id ?? '')}" data-confirm="${esc(o.confirm ?? '')}">${esc(t.open)}</button>
 </div>
@@ -143,6 +190,7 @@ export function renderLaunchPage(o: LaunchPageOptions): string {
 (() => {
   const T = ${messages};
   const TOKEN = ${JSON.stringify(o.token ?? '')};
+  const REPO = ${JSON.stringify(o.repo ?? '').replace(/</g, '\\u003c')};
   const URL_ = ${JSON.stringify(`${o.basePath}/api/orca/launch`)};
   const go = document.getElementById('go');
   const out = document.getElementById('result');
@@ -170,7 +218,13 @@ export function renderLaunchPage(o: LaunchPageOptions): string {
       return;
     }
     if (typeof body.next === 'string') go.dataset.confirm = body.next;
-    if (r.ok && body.launched) {
+    if (r.ok && body.switched) {
+      show(body.front ? 'ok' : 'warn', body.front ? T.started : T.behind);
+      go.textContent = T.again;
+    } else if (r.ok && body.code === 'terminal-gone') {
+      show('fail', T['terminal-gone'] + (REPO && T.where ? T.where.replace('{repo}', REPO) : ''));
+      go.textContent = T.open;
+    } else if (r.ok && body.launched) {
       show('ok', T.started + (body.kind ? T.as + body.kind : ''));
       go.textContent = T.again;
     } else if (r.ok && body.code === 'recent') {
@@ -186,7 +240,7 @@ export function renderLaunchPage(o: LaunchPageOptions): string {
     go.disabled = false;
   };
   go.addEventListener('click', () => start(true));
-  // Opening the link from the card is the request: start once without a second click.
+  // Opening the link from the card is the request: act once without a second click.
   start(false);
 })();
 </script>

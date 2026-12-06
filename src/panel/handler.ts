@@ -77,7 +77,7 @@ import {
   loadConfig,
   type PanelConfig,
 } from '../core/config.ts'
-import { openDesktopApp, withDesktopApps } from '../core/desktop-app.ts'
+import { depsFor, openDesktopApp, withDesktopApps } from '../core/desktop-app.ts'
 import {
   applyDisabledUndoPatch,
   buildDisabledUndoPatch,
@@ -124,9 +124,11 @@ import {
   LAUNCH_AGENTS,
   launchedRecently,
   markLaunched,
+  orcaToFront,
   readLaunchLink,
   recordPanelAddress,
   runLaunch,
+  runSwitch,
 } from '../core/orca-launch-link.ts'
 import { tildify } from '../core/paths.ts'
 import { readPickRecords } from '../core/pick-records.ts'
@@ -2220,6 +2222,17 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
             found.state,
           )
         const next = issueConfirm(id)
+        // ADR-0115: what runs comes from the stored link, never from the request. Showing a terminal is idempotent,
+        // so it has no guard window.
+        if (found.link.action === 'switch') {
+          try {
+            const result = await runSwitch(orcaOf(rt).run, () => orcaToFront(depsFor(rt)), found.link)
+            return { ...result, next }
+          } catch (err) {
+            if (!(err instanceof UserError)) throw err
+            return { switched: false, error: err.message, ...(err.code ? { code: err.code } : {}), next }
+          }
+        }
         // WHY: the page starts the agent as soon as it opens, so a reload or a second click on the card button
         // within the guard window would start a duplicate; the person asks for another with "force".
         if (body.force !== true && launchedRecently(found.link))
@@ -4232,7 +4245,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
       if (method === 'GET' || method === 'HEAD') {
         const launch = view === 'accounts' ? /^\/launch\/([^/]{1,64})$/.exec(sub) : null
         if (launch) {
-          // An Orca Launch Link (spec §3.55, ADR-0114): a GET only shows what the button would start.
+          // An Orca Launch Link (spec §3.55, ADR-0114, ADR-0115): a GET only shows what the button would do.
           const nonce = randomBytes(16).toString('base64')
           const rt = await getRuntime()
           const found = await readLaunchLink(rt.paths.stateDir, launch[1]!)
@@ -4276,11 +4289,19 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
                     id: link.id,
                     token,
                     confirm: issueConfirm(link.id),
-                    repo: tildify(link.repo, rt.paths.home),
-                    agent: `${link.agent} (Orca: ${LAUNCH_AGENTS[link.agent]})`,
-                    prompt: link.prompt,
                     expiresAt: link.expiresAt,
                     ...(link.title ? { title: link.title } : {}),
+                    ...(link.action === 'switch'
+                      ? {
+                          action: 'switch' as const,
+                          terminal: link.terminalTitle ?? link.terminal,
+                          ...(link.worktree ? { repo: tildify(link.worktree, rt.paths.home) } : {}),
+                        }
+                      : {
+                          repo: tildify(link.repo, rt.paths.home),
+                          agent: `${link.agent} (Orca: ${LAUNCH_AGENTS[link.agent]})`,
+                          prompt: link.prompt,
+                        }),
                   }
                 : {}),
             }),

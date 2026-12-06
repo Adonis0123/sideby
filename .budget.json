@@ -401,7 +401,7 @@
     }
   },
   "tests": {
-    "total": 2251,
+    "total": 2253,
     "files": {
       "mods/claude/hooks/register.test.ts": 8,
       "scripts/budget.test.ts": 7,
@@ -492,7 +492,7 @@
       "src/core/network.test.ts": 26,
       "src/core/orca-chat-bindings.test.ts": 2,
       "src/core/orca-chat-launch.test.ts": 5,
-      "src/core/orca-launch-link.test.ts": 1,
+      "src/core/orca-launch-link.test.ts": 2,
       "src/core/orca-open.test.ts": 2,
       "src/core/orca-shim.test.ts": 3,
       "src/core/orca-terminals.test.ts": 2,
@@ -593,7 +593,7 @@
       "src/panel/changes.test.ts": 4,
       "src/panel/expired-login.test.ts": 3,
       "src/panel/history.test.ts": 3,
-      "src/panel/launch.test.ts": 1,
+      "src/panel/launch.test.ts": 2,
       "src/panel/network-page.test.ts": 6,
       "src/panel/open-bridge.test.ts": 5,
       "src/panel/orca.test.ts": 5,
@@ -862,6 +862,12 @@
         "reason": "Orca Launch Links (ADR-0114): the stored-link test covers a data write (mode 600 state files, expiry, unknown ids); the page test covers permissions (GET starts nothing, POST needs Origin, Panel token and a one-time confirmation)",
         "from": 2249,
         "to": 2251
+      },
+      {
+        "date": "2026-12-06",
+        "reason": "Orca Launch Links that switch to a terminal (ADR-0115): the user asked for tests; pure link logic and the Panel's confirmed-POST permission path",
+        "from": 2251,
+        "to": 2253
       }
     ]
   },

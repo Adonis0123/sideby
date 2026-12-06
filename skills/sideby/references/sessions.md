@@ -134,6 +134,8 @@ When something else (a reminder card, a report) should offer a button that start
 2. `sideby orca launch-link --repo <worktree folder> --prompt-file <file> [--agent claude] [--title "<short title>"] [--ttl-days 7] --json` answers `{ url, id, expiresAt }`. `--agent` is a sideby product id: `claude`, `codex`, `grok`, `pi` or `agy`.
 3. Put `url` on the button. Opening it shows a page in the user's Panel with the folder, the agent and the whole prompt, and runs `orca agent launch` in that worktree once; reopening it within 10 minutes starts nothing new unless the user presses **Start another**. The link holds only a random id and works again until `expiresAt`.
 
+For a link that takes the user back to a session already running in an Orca terminal (a reminder that the session waits for them), use `sideby orca launch-link --switch-terminal <term_handle> [--title "<short title>"] --json` instead; the handle is the session's `ORCA_TERMINAL_HANDLE` or the `orcaTerminal` of `sideby sessions --json`. Opening it switches Orca to that terminal and brings Orca to the front each time, and types nothing. If the terminal has been closed, the page says so and names its worktree. Exit 1 with `terminal-gone` means Orca already has no such terminal: send the card without the button.
+
 Never open the link or press the button yourself: the press is the user's confirmation. The link points where the Panel was last opened; when the command warns that it points at `sideby ui`, ask the user to open their Panel once and make the link again.
 
 ## Restart sessions
