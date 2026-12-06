@@ -4064,6 +4064,27 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
     },
     { title: 'sideby orca surface --json' },
   ),
+  'orca-launch-link': Type.Object(
+    {
+      schemaVersion: Version,
+      url: Type.String({
+        description:
+          'The link to open: a page in the Panel where it was last opened (a Portal page or `sideby ui`), ending in /launch/<id>. The GET runs nothing; the page then starts the agent or switches Orca to the terminal.',
+      }),
+      id: Type.String({
+        description:
+          'The random id of the link (128 bits, base64url); the prompt or terminal handle is not in the link.',
+      }),
+      action: Type.Optional(
+        Type.Union([Type.Literal('launch'), Type.Literal('switch')], {
+          description:
+            '`launch` starts an agent with the prompt (`--repo`); `switch` shows a running Orca terminal (`--switch-terminal`, ADR-0115).',
+        }),
+      ),
+      expiresAt: Type.Integer({ description: 'When the link stops working, in Unix seconds.' }),
+    },
+    { title: 'sideby orca launch-link --json' },
+  ),
   'orca-open': Type.Object(
     {
       schemaVersion: Version,

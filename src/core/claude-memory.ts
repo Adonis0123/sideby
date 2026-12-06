@@ -9,7 +9,6 @@
 // state folder when there is no trash sideby may use.
 
 import { randomBytes } from 'node:crypto'
-import { constants } from 'node:fs'
 import {
   type FileHandle,
   link,
@@ -33,12 +32,15 @@ import { trustRoot } from './claude-trust.ts'
 import {
   assertInside,
   lstatOrNull,
+  openRegularFile,
   ownedFolder,
+  readRegularFile,
   readSmallFile,
   sha256,
   writeFileAtomic,
   writeIfUnchanged,
 } from './fs-safe.ts'
+import { prefersChinese } from './leaf-util.ts'
 import type { ProcessView } from './live-sessions-procs.ts'
 import type { SessionHookPart } from './session-hooks.ts'
 import {
@@ -101,8 +103,6 @@ export function memoryHookPart(dir: string): SessionHookPart {
     fileKey: sha256(dir).slice(0, 12),
   }
 }
-
-const prefersChinese = (env: Env) => /^zh/i.test(env.LC_ALL || env.LC_MESSAGES || env.LANG || '')
 
 /** The line a Claude Launch prints when the user's own `--settings` leaves no room for the memory folder. */
 export function memorySettingsLine(env: Env): string {
@@ -347,16 +347,8 @@ async function readFolder(
 
 /** The bytes of a regular file, opened without following a link; null when that fails. */
 async function readNoFollow(p: string): Promise<Buffer | null> {
-  let fh: Awaited<ReturnType<typeof open>> | undefined
-  try {
-    fh = await open(p, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-    if (!(await fh.stat()).isFile()) return null
-    return await fh.readFile()
-  } catch {
-    return null
-  } finally {
-    await fh?.close().catch(() => {})
-  }
+  const res = await readRegularFile(p, { maxBytes: MAX_NOTE_BYTES })
+  return res.ok ? res.data : null
 }
 
 /**
@@ -937,11 +929,10 @@ export async function indexProblems(mainDir: string): Promise<IndexProblem[]> {
  */
 async function transcriptCwds(file: string): Promise<string[]> {
   const out = new Set<string>()
-  let fh: Awaited<ReturnType<typeof open>> | undefined
+  const opened = await openRegularFile(file)
+  if (!opened.ok) return []
+  const { handle: fh, stat: st } = opened
   try {
-    fh = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-    const st = await fh.stat()
-    if (!st.isFile()) return []
     const size = Math.min(st.size, 64 * 1024)
     for (const at of new Set([0, Math.max(0, st.size - size)])) {
       const buf = Buffer.alloc(size)
@@ -961,7 +952,7 @@ async function transcriptCwds(file: string): Promise<string[]> {
   } catch {
     return [...out]
   } finally {
-    await fh?.close().catch(() => {})
+    await fh.close().catch(() => {})
   }
 }
 

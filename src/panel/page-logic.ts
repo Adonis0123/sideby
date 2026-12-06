@@ -293,7 +293,7 @@ export function quotaHighLevel(
   longFail: number = fail,
 ): 'warn' | 'fail' {
   const q = a.quota
-  if (!q || q.status !== 'ok' || !q.windows || q.from) return 'warn'
+  if (q?.status !== 'ok' || !q.windows || q.from) return 'warn'
   for (const w of q.windows) {
     if (w.name) continue
     const reset = Date.parse(w.resetsAt)
@@ -589,7 +589,7 @@ export function newAccountDir(
   const acctLayout = typeof layout === 'string' ? layout : layout?.account
   const mainLayout = typeof layout === 'object' && layout ? layout.main : undefined
   const main = accounts.find((a) => a.family === family && a.isMain && a.dir)
-  if (acctLayout && acctLayout.includes('<name>')) {
+  if (acctLayout?.includes('<name>')) {
     const rendered = acctLayout.replace('<name>', name)
     if (main?.dir && mainLayout) {
       const normDir = main.dir.replaceAll('\\', '/')
@@ -2730,7 +2730,7 @@ export function uaEffectiveParts(s: {
     effectiveNoEnd,
     armedSlot,
     askingHere,
-    whenAwayOn: Boolean(s.whenAway && s.whenAway.enabled),
+    whenAwayOn: Boolean(s.whenAway?.enabled),
     askWhileHereOn: s.askWhileHere === true,
     askWhileHerePrompt: s.askWhileHerePrompt === true,
   }

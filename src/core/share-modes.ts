@@ -18,6 +18,7 @@ import {
   statOrNull,
   writeIfUnchanged,
 } from './fs-safe.ts'
+import { isPlainObject } from './leaf-util.ts'
 import { mergeTomlMcpTable } from './toml-merge.ts'
 
 export interface ItemContext {
@@ -692,10 +693,6 @@ export async function checkItem(ctx: ItemContext): Promise<ItemCheck> {
         hint: 'an API account changes its endpoint here, so sharing it would change the main account too',
       })
   }
-}
-
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
 function canonical(v: unknown): string {

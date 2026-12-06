@@ -4,6 +4,7 @@ import { describe, it } from 'node:test'
 import { fakeHost, withFakeHome } from '../../testing/index.ts'
 import { checkSchema, codexMain, sideby } from '../cli/cli-test-helpers.ts'
 import { createRuntime } from '../runtime.ts'
+import { CLI_COMMANDS } from './cli-commands.ts'
 import {
   applyDisabledUndoPatch,
   buildDisabledUndoPatch,
@@ -340,6 +341,33 @@ describe('Disabled families and accounts (ADR-0095)', () => {
       assert.equal(isAccountDisabled({ family: 'claude', name: 'main' }, enabledCfg.disabled), false)
       assert.deepEqual(enabledCfg.disabled?.families, ['claude'])
       assert.equal(enabledCfg.disabled?.accounts, undefined)
+    })
+  })
+
+  it('documents --keep for subscription accounts and automatic API retention in disable help', async () => {
+    await withFakeHome(async (h) => {
+      assert.equal(
+        isAccountDisabled({ family: 'claude', name: 'relay', kind: 'api' }, { families: ['claude'] }),
+        false,
+      )
+      assert.equal(
+        isAccountDisabled(
+          { family: 'claude', name: 'work', kind: 'subscription' },
+          { families: ['claude'], keep: { claude: ['work'] } },
+        ),
+        false,
+      )
+      const help = await sideby(h, ['disable', '--help'])
+      assert.equal(help.code, 0)
+      assert.doesNotMatch(help.out, /--keep[^\n]*\bAPI\b/i)
+      assert.match(help.out, /--keep[^\n]*subscription/i)
+      assert.match(help.out, /API accounts stay/i)
+
+      const entry = CLI_COMMANDS.find((c) => c.id === 'disable')
+      assert.ok(entry)
+      assert.doesNotMatch(entry.summary.en, /--keep[^\n]*\bAPI\b/i)
+      assert.doesNotMatch(entry.summary.zh, /保留\s*API/)
+      assert.doesNotMatch(entry.example ?? '', /:api\b/)
     })
   })
 })

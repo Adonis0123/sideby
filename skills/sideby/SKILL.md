@@ -1,8 +1,8 @@
 ---
 name: sideby
-description: "Manage multi-account AI CLIs (Claude/Codex/Grok/pi): add accounts, check quota, find/message cross-account sessions, repair symlinks. Triggers: 多账号、查额度、用 cc00x 继续、找会话."
+description: "Manage multi-account AI CLIs (Claude/Codex/Grok/pi/agy): add accounts, check quota, find/message cross-account sessions, repair symlinks. Triggers: 多账号、查额度、用 cc00x 继续、找会话."
 metadata:
-  version: "0.62.0"
+  version: "0.65.1"
   requires:
     bins: [sideby, node]
   cliHelp: sideby --help
@@ -10,7 +10,7 @@ metadata:
 
 # sideby
 
-`sideby` runs each AI coding account from its own directory (`~/.claude-work`, `~/.codex-api`, ...) and keeps skills, hooks and rules shared with the Main Account (`~/.claude`, `~/.codex`, `~/.grok`, `~/.pi/agent`). Requires Node 22.18+. If `sideby` is not installed, follow `references/setup.md`; `sideby <command> --help` shows examples for `new`, `alias`, `login`, `doctor` and `families`.
+`sideby` runs each AI coding account from its own directory (`~/.claude-work`, `~/.codex-api`, ...) and keeps skills, hooks and rules shared with the Main Account (`~/.claude`, `~/.codex`, `~/.grok`, `~/.pi/agent`, `~/.gemini/antigravity-cli`). Requires Node 22.18+. If `sideby` is not installed, follow `references/setup.md`; `sideby <command> --help` shows examples for `new`, `alias`, `login`, `doctor` and `families`.
 
 Do every step you can yourself. Only browser sign-in, secrets and interactive sessions belong to the user: hand each to them as exactly one line to run (in Claude Code they can type `! <command>`), then continue once they say it is done.
 
@@ -46,6 +46,8 @@ Account refs are `<family>:<name>`; a bare `<name>` works only when it is unique
 | Switch to or open a running session in Orca ("切到 cc002 那个会话", "带我去那个会话", "open cc002's session") — only when the user asked to switch | `sideby sessions open <account\|session-id> --json` (`focused: tab` or `workspace`; exit 1 `not-in-orca` when it runs outside Orca) | `references/sessions.md` |
 | Restart running sessions so they load a new plugin, hook, setting or sideby version ("帮我把这几个会话重启一下", "restart cc002") | `sideby sessions restart <session-id\|account\|family>... --json` (exits 10 with the plan), then `--yes` after the user agrees | `references/sessions.md` |
 | Open a new session for a side task in Orca, in its own worktree and tab, on one of the user's accounts ("帮我新开一个会话做这个", "open a new session in Orca for this") — only when the user asked for it or authorized dispatch | `sideby orca open <account\|family> --name <task> [--title <short title>] [--brief <file>] --dry-run --json`, then without `--dry-run` … | `references/sessions.md` |
+| Make a button link for a chat card (a worktree reminder) that starts an agent in an Orca worktree with a prompt when the user opens it ("卡片上加一个在 Orca 处理的按钮", "make a link that opens this in Orca") | `sideby orca launch-link --repo <worktree> --prompt-file <file> [--agent claude] [--title <text>] --json` (`url`, `id`, `expiresAt`; never open the link yourself) | `references/sessions.md` |
+| Make a button link for a reminder card that takes the user back to the Orca terminal a session runs in ("提醒卡片加一个在 Orca 打开的按钮", "link to switch Orca to that terminal") | `sideby orca launch-link --switch-terminal <term_handle> [--title <text>] --json` (handle from `ORCA_TERMINAL_HANDLE` or `orca terminal list`; never open the link yourself) | `references/sessions.md` |
 | Set which `agy` account new Orca Antigravity Chats open on ("Orca 里面新建 Chat 怎么选 agy002"), choose whether Orca opens `agy` AI Tasks & history in Chat or Terminal mode ("agy 用 Orca Chat 打开"), see routing/conflict state, or prefix a Chat's Orca tab title with `[agy00x]` ("给 Orca Chat 标题加上 agy 账号标识") | `sideby orca status --json`, `sideby orca setup --json` … | `references/sessions.md` |
 | Find where a setting, page or feature of sideby lives ("语言在哪改") — not sessions: for those use `sideby history` | `sideby commands <words> --json`, `cliCommand` … | `references/panel.md` |
 | See which commands sideby has ("有哪些命令") | `sideby commands --json`, `usage` … | `references/panel.md` |

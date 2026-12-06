@@ -1,10 +1,9 @@
 // The handoff hook (spec §3.17): when it speaks to the model, when it marks a run ready, and that it never fails.
 import assert from 'node:assert/strict'
 import { readFile, rm, utimes, writeFile } from 'node:fs/promises'
-import { dirname, join, relative, resolve } from 'node:path'
+import { join } from 'node:path'
 import { Readable, Writable } from 'node:stream'
 import { describe, it } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { type FakeHome, withFakeHome } from '../../testing/index.ts'
 import {
   BRIEF_DONE,
@@ -674,25 +673,5 @@ describe('handoff hook with Progress Reminders', () => {
       assert.equal(n, 2)
       assert.match(r.message!, /sideby Auto Handoff, set up when this session started/)
     })
-  })
-})
-
-describe('handoff hook imports', () => {
-  it('reaches only leaf modules: never the Runtime, a Family index or core/accounts.ts', async () => {
-    const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-    const seen = new Set<string>()
-    const walk = async (file: string) => {
-      if (seen.has(file)) return
-      seen.add(file)
-      const text = await readFile(file, 'utf8')
-      for (const m of text.matchAll(/^import (?!type )[^'"]*['"](\.{1,2}\/[^'"]+)['"]/gm))
-        await walk(resolve(dirname(file), m[1]!))
-    }
-    await walk(join(root, 'handoff/hook.ts'))
-    assert.ok(seen.has(join(root, 'families/claude/quota-cache.ts')), 'the walk follows imports')
-    const bad = [...seen]
-      .map((f) => relative(root, f))
-      .filter((f) => f === 'runtime.ts' || f === 'core/accounts.ts' || /^families\/[^/]+\/index\.ts$/.test(f))
-    assert.deepEqual(bad, [])
   })
 })

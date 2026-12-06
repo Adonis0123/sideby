@@ -821,7 +821,10 @@ describe('runCodeSwap', () => {
       windowMs: 20000,
       pollMs: 1500,
       confirming: () => seen.push('confirming'),
-      done: () => (seen.push('done'), true),
+      done: () => {
+        seen.push('done')
+        return true
+      },
       stuck: () => seen.push('stuck'),
       fail: () => seen.push('fail'),
       unknown: () => seen.push('unknown'),
@@ -987,7 +990,7 @@ describe('panel page lang', () => {
     assert.equal(PAGE_SCRIPT.match(/cfgPanel\.language =/g)?.length, 1)
     assert.match(
       PAGE_SCRIPT,
-      /if \(LANG_FIXED \|\| v === lang\) return\n\s+if \(CFG\) \{ cfgPanel\.language = v; saveCfg\(\{ language: v \}\) \} else \{ prefs\.lang = v; savePrefs\(\) \}/,
+      /if \(LANG_FIXED \|\| v === lang\) return\s+if \(CFG\) \{\s+cfgPanel\.language = v\s+saveCfg\(\{ language: v \}\)\s+\} else \{\s+prefs\.lang = v\s+savePrefs\(\)\s+\}/,
     )
   })
   it('takes theme and language from config, writes them there, and migrates the browser choice once (spec §3.29)', () => {
@@ -999,19 +1002,19 @@ describe('panel page lang', () => {
     assert.match(PAGE_SCRIPT, /const CFG = !BOOT\.readOnly/)
     assert.match(
       body('setTheme'),
-      /if \(CFG\) \{ cfgPanel\.theme = v; saveCfg\(\{ theme: v \}\) \} else \{ prefs\.theme = v; savePrefs\(\) \}/,
+      /if \(CFG\) \{\s+cfgPanel\.theme = v\s+saveCfg\(\{ theme: v \}\)\s+\} else \{\s+prefs\.theme = v\s+savePrefs\(\)\s+\}/,
     )
     assert.match(body('applyTheme'), /viewPrefs\(\)\.theme/)
     assert.match(
       PAGE_SCRIPT,
-      /async function saveCfg\(patch, quiet\) \{\n[^\n]*\n\s+try \{ await api\('\/api\/panel\/settings', patch\)/,
+      /async function saveCfg\(patch, quiet(?:\s*=\s*undefined)?\) \{\s+[^\n]*\s+try \{\s+await api\('\/api\/panel\/settings', patch\)/,
     )
     // A change made elsewhere shows at the next read, but never while a write is on its way.
     assert.match(body('adoptPanel'), /if \(!CFG \|\| cfgSaving\) return/)
     assert.match(PAGE_SCRIPT, /adoptPanel\(state\.panel\)/)
     assert.match(
       PAGE_SCRIPT,
-      /if \(CFG && !prefs\.cfgDone\) \{\n\s+if \(!cfgMigrate\) \{ prefs\.cfgDone = true; savePrefs\(\) \}/,
+      /if \(CFG && !prefs\.cfgDone\) \{\s+if \(!cfgMigrate\) \{\s+prefs\.cfgDone = true\s+savePrefs\(\)\s+\}/,
     )
   })
 })
@@ -1210,7 +1213,7 @@ describe('whole-Panel UX pass (three-way audit, 2026-10-17)', () => {
       body('fixLine'),
       /findingSentence\(f, MESSAGES\[lang\] \|\| \{\}, MESSAGES\.en, 'fixres\.'\)/,
     )
-    assert.match(body('findingRow'), /h\('details', \{ class: 'finding-raw' \}/)
+    assert.match(body('findingRow'), /h\(\s*'details',\s*\{ class: 'finding-raw' \}/)
     for (const code of [
       'link.real-file',
       'symlink-forbidden',
@@ -1263,21 +1266,21 @@ describe('whole-Panel UX pass (three-way audit, 2026-10-17)', () => {
       return PAGE_SCRIPT.slice(at, PAGE_SCRIPT.indexOf('\n  function ', at + 10))
     }
     // Settings: the general box, a plugin and the terminal choice (the last one only where it can be saved).
-    assert.match(body('aiLink'), /t\('ai\.title'\)[^\n]*openAsk\(\)/)
+    assert.match(body('aiLink'), /t\('ai\.title'\)[\s\S]*openAsk\(\)/)
     assert.match(body('settingsGroups'), /task: 'plugin'/)
     assert.match(
       body('settingsGroups'),
       /if \(!BOOT\.readOnly\) general\.push\((?:fm\('terminal', )?link\(t\('term\.title'\)/,
     )
     // Auto Handoff: Let AI tune it, with the handoff facts (spec §3.29).
-    assert.match(body('askHandoff'), /task: 'handoff', context: \{ handoff: handoffTaskFacts\(/)
+    assert.match(body('askHandoff'), /task: 'handoff',[\s\S]*context: \{[\s\S]*handoff: handoffTaskFacts\(/)
     assert.match(body('renderHandoffPage'), /onclick: askHandoff/)
     assert.match(body('renderHandoff'), /onclick: askHandoff/)
     // Health check: Let AI fix it with those findings; the read-only Panel keeps Copy for AI.
-    assert.match(body('renderCheckup'), /prompt && BOOT\.readOnly \? [^\n]*fix\.copyAi/)
+    assert.match(body('renderCheckup'), /prompt && BOOT\.readOnly\s*\?[\s\S]*fix\.copyAi/)
     assert.match(
       body('renderCheckup'),
-      /prompt && !BOOT\.readOnly \? [^\n]*task: 'fix', context: \{ findings: taskFindings\(forAi\(findings\)\)/,
+      /prompt && !BOOT\.readOnly\s*\?[\s\S]*task: 'fix',\s*context: \{ findings: taskFindings\(forAi\(findings\)\)/,
     )
     // Quota cell, new-account dialog (Let AI set it up, Other tool…).
     assert.match(body('askWhy'), /quotaAskable\(q\.reason\)/)
@@ -1285,7 +1288,7 @@ describe('whole-Panel UX pass (three-way audit, 2026-10-17)', () => {
     assert.match(body('renderCreate'), /task: 'host'/)
     assert.match(body('renderCreate'), /task: 'account'/)
     // Sign in opens the terminal and copies the command when it cannot; read-only copies at once.
-    assert.match(asyncBody('signIn'), /if \(BOOT\.readOnly\) \{ copyText\(cmd\); return \}/)
+    assert.match(asyncBody('signIn'), /if \(BOOT\.readOnly\) \{\s+copyText\(cmd\)\s+return\s+\}/)
     assert.match(asyncBody('signIn'), /api\('\/api\/login'/)
     assert.match(asyncBody('signIn'), /await copyText\(cmd, cmd\)/)
     // The dialog copies the prompt when no account can run it or the Panel is read-only.
@@ -2128,7 +2131,7 @@ describe('card view', () => {
     assert.match(fn('nameLine'), /loginMark\(o\.linked \|\| members\)[\s\S]*statusBadge\(a, members\)/)
     assert.match(
       fn('card'),
-      /usageBlock\(a\), h\('div', \{ class: 'card-side' \}, deskButton\(a\), runButton\(a\)\)/,
+      /usageBlock\(a\),\s*h\('div', \{ class: 'card-side' \}, deskButton\(a\), runButton\(a\)\)/,
     )
     assert.doesNotMatch(fn('card'), /healthChip/)
   })
@@ -2803,10 +2806,10 @@ describe('Session History page logic (spec §3.33)', () => {
       ['user', 'tools:Read,Bash', 'assistant', 'tools:Edit'],
     )
   })
-  it('has every History text the page uses in both languages', async () => {
-    const { readFile } = await import('node:fs/promises')
-    const src = await readFile(new URL('./page-script.ts', import.meta.url), 'utf8')
-    const used = new Set([...src.matchAll(/'((?:hist|hv)\.[a-zA-Z.0-9]*[a-zA-Z0-9])'/g)].map((x) => x[1]!))
+  it('has every History text the page uses in both languages', () => {
+    const used = new Set(
+      [...PAGE_SCRIPT.matchAll(/'((?:hist|hv)\.[a-zA-Z.0-9]*[a-zA-Z0-9])'/g)].map((x) => x[1]!),
+    )
     used.add('time.on')
     for (const k of used) {
       // Keys picked by count are written once in the source and stored as .one / .other.
@@ -3381,19 +3384,19 @@ describe('page wiring', () => {
         assert.doesNotMatch(PAGE_SCRIPT, /pinButton|row-pin/)
         for (const name of ['row', 'loginRow', 'card']) assert.doesNotMatch(body(name), /pin/i)
         // The slot before the name (spec §3.27, 2026-10-18): a button that pins or unpins; read-only, the mark only.
-        assert.match(body('nameLine'), /pinSlot\(a\),\s*h\('span', \{ class: 'name'/)
+        assert.match(body('nameLine'), /pinSlot\(a\),\s*h\(\s*'span',\s*\{\s*class: 'name'/)
         assert.match(body('pinSlot'), /if \(BOOT\.readOnly\) return pinMark\(a\)/)
         assert.match(body('pinSlot'), /t\(on \? 'pin\.unpin' : 'pin\.pin'\)/)
-        assert.match(body('pinSlot'), /e\.stopPropagation\(\); togglePin\(a\)/)
-        assert.match(body('arrangeRow'), /pinMark\(a\),\s*h\('span', \{ class: 'name'/)
+        assert.match(body('pinSlot'), /e\.stopPropagation\(\)\s+togglePin\(a\)/)
+        assert.match(body('arrangeRow'), /pinMark\(a\),\s*h\(\s*'span',\s*\{\s*class: 'name'/)
         assert.match(body('pinMark'), /isPinned\(a\)[\s\S]*'aria-label': t\('pin\.mark'\)/)
         assert.match(body('pinItem'), /togglePin\(a\)/)
-        assert.match(body('accountMenu'), /\[pinItem\(a\)/)
+        assert.match(body('accountMenu'), /\[\s*pinItem\(a\)/)
         assert.match(body('loginMenu'), /accountMenu\(ms\[0\], anchor, ms\.slice\(1\)\)/)
         // A Same Login row lists the shared actions once; each other directory is one item that opens its own actions.
         assert.match(
           body('accountMenu'),
-          /sub: \[up, '-', \{ header: [\s\S]*\.\.\.dirItems\(m\), \.\.\.dirTools\(m\)/,
+          /sub:\s*\[\s*up,\s*'-',\s*\{ header: [\s\S]*\.\.\.dirItems\(m\),\s*\.\.\.dirTools\(m\)/,
         )
         assert.match(body('accountMenu'), /t\('menu\.groupOtherDirs'\)/)
         assert.match(body('arrangeRow'), /togglePin\(a\)/)
@@ -3430,7 +3433,7 @@ describe('page wiring', () => {
         assert.match(body('placeFloat'), /'max-height', p\.maxHeight/)
         assert.match(
           PAGE_SCRIPT,
-          /addEventListener\('scroll', \(e\) => \{ if \(menu\.el && !menu\.el\.contains\(e\.target\)\) placeFloat\(\) \}/,
+          /addEventListener\(\s*'scroll',\s*\(e\) => \{\s*if \(menu\.el && !menu\.el\.contains\(e\.target\)\) placeFloat\(\)\s*\}/,
         )
         assert.doesNotMatch(PAGE_SCRIPT, /addEventListener\('scroll', \(\) => closeMenu\(\)/)
         assert.match(pageStyles(), /\.menu \{[^}]*overflow-y: auto; overscroll-behavior: contain;/)
@@ -3492,7 +3495,7 @@ describe('page wiring', () => {
     [
       'leaves Escape to a menu or popover that already took it',
       () => {
-        assert.match(PAGE_SCRIPT, /e\.key !== 'Escape' \|\| e\.defaultPrevented \|\| !ui\.arrange/)
+        assert.match(PAGE_SCRIPT, /e\.key !== 'Escape'\s*\|\|\s*e\.defaultPrevented\s*\|\|\s*!ui\.arrange/)
       },
     ],
     [
@@ -3516,16 +3519,16 @@ describe('page wiring', () => {
         }
         assert.match(
           fn('onContextMenu'),
-          /e\.target\.closest\('input, textarea, select, a, button, \[contenteditable\], \.tip'\)\) return/,
+          /e\.target\.closest\('input, textarea, select, a, button, \[contenteditable\], \.tip'\)\s*\)\s*return/,
         )
         assert.match(
           fn('onContextMenu'),
           /e\.preventDefault\(\)\n\s+openContextMenu\(target, e\.clientX, e\.clientY/,
         )
         assert.match(fn('onMenuKey'), /e\.key !== 'ContextMenu' && !\(e\.key === 'F10' && e\.shiftKey\)/)
-        assert.match(fn('row'), /\(anchor\) => accountMenu\(a, anchor\)\)/)
-        assert.match(fn('loginRow'), /\(anchor\) => loginMenu\(ms, anchor\)\)/)
-        assert.match(fn('card'), /\(anchor\) => accountMenu\(a, anchor\)\)/)
+        assert.match(fn('row'), /\(anchor\) => accountMenu\(a, anchor\),?\s*\)/)
+        assert.match(fn('loginRow'), /\(anchor\) => loginMenu\(ms, anchor\),?\s*\)/)
+        assert.match(fn('card'), /\(anchor\) => accountMenu\(a, anchor\),?\s*\)/)
         // Placed like the "…" menu, to the left of the point near the right edge; Escape returns focus.
         assert.match(
           fn('openContextMenu'),
@@ -3568,7 +3571,7 @@ describe('page wiring', () => {
       () => {
         assert.match(
           PAGE_SCRIPT,
-          /loginClusters\(list\)\.map\(\(x\) => Array\.isArray\(x\) \? loginCard\(x, now, cols\) : card\(x, now, cols\)\)/,
+          /loginClusters\(list\)\.map\(\(x\) =>\s*\(?Array\.isArray\(x\) \? loginCard\(x, now, cols\) : card\(x, now, cols\)\)?,?\s*\)/,
         )
         const body = fn('loginCard')
         assert.equal((body.match(/quotaBlock\(/g) || []).length, 1)

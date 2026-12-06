@@ -16,6 +16,7 @@ import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import type { Env } from '../types.ts'
 import { trustRoot } from './claude-trust.ts'
 import { sha256 } from './fs-safe.ts'
+import { prefersChinese } from './leaf-util.ts'
 import type { SessionHookPart } from './session-hooks.ts'
 
 /** ADR-0106: one entry of config `skillScopes`. */
@@ -360,8 +361,6 @@ export function skillScopeHookPart(
     fileKey: sha256(key).slice(0, 12),
   }
 }
-
-const prefersChinese = (env: Env) => /^zh/i.test(env.LC_ALL || env.LC_MESSAGES || env.LANG || '')
 
 /**
  * ADR-0106, ADR-0107: the lines a Launch prints when the user's own `--settings` or `skills.config` leaves no room:

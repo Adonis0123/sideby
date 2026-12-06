@@ -29,7 +29,7 @@ A new account starts with the Main Account's skills, hooks, rules and settings. 
 | Codex | `AGENTS.md`, `hooks.json`, `plugins`, `rules`, `skills`; `config.toml` of a subscription account | — | sign-in (`auth.json`), sessions, history; `config.toml` of an API account |
 | Grok Build | `skills`, `installed-plugins` | `hooks`, `hooks-paths`, and `config.toml` of a subscription account: Grok refuses links there | sign-in (`auth.json`), `trusted_folders.toml` (copied once, then yours), sessions; `config.toml` of an API account |
 | pi | `AGENTS.md` | — | sign-in (`auth.json`), sessions, everything else |
-| Antigravity CLI | `settings.json` (or the account's own), `skills` | — | sign-in (`antigravity-oauth-token` for extra accounts; OS keychain for `main`), sessions, history |
+| Antigravity CLI | `settings.json` (or the account's own), `skills`, `orca-sessions` (Orca Chats) | — | sign-in (`antigravity-oauth-token` for extra accounts; OS keychain for `main`), sessions, history |
 
 - **Linked**: change it once in the Main Account and every account sees it.
 - **Copied or synced**: `sideby doctor --fix` brings the copy back in line when the Main Account's changes.
@@ -99,6 +99,19 @@ sideby doctor --fix      # apply the safe repairs
 
 Warnings alone exit 0; any failure exits 1.
 
+### Codex MCP OAuth warning
+
+When a non-main Codex account's `config.toml` enables a remote HTTP MCP server (`mcp_servers` with an `http://` or `https://` `url`, not `enabled = false`) and does not set top-level `mcp_oauth_credentials_store = "file"`, Doctor warns `codex.mcp-oauth-keyring-shared` on `config.toml#mcp_servers`.
+
+Codex defaults `mcp_oauth_credentials_store` to `"auto"` (accepting `"auto"`, `"keyring"`, or `"file"`), which prefers the OS keyring (for example macOS Keychain `"Codex MCP Credentials"`). Keyring entries can be shared across different `CODEX_HOME` accounts instead of staying isolated per account. This setting covers MCP OAuth credentials only; Codex's own CLI login is separate (`cli_auth_credentials_store`, which sideby already sets to `"file"` for non-main accounts so each account keeps its own `auth.json`).
+
+How to resolve it depends on how that account's `config.toml` is stored:
+
+- **Regular file** (an API account, or a non-main account with its own `config.toml`): Doctor marks the warning `fixable: true`. Run `sideby doctor codex --fix` to set top-level `mcp_oauth_credentials_store = "file"` in that account's own file (only while it stays a regular file and unchanged since Doctor read it).
+- **Symlink to the Main Account** (the default for Codex subscription accounts): Doctor marks the warning `fixable: false` and never writes through the symlink into `~/.codex/config.toml`. Check which Codex accounts link to the Main Account's `config.toml` first. If you want file-backed per-account storage while keeping the shared symlink, set top-level `mcp_oauth_credentials_store = "file"` in the Main Account's `config.toml` (through Codex's config settings or by editing `~/.codex/config.toml`): every linked account inherits the setting, while each account's own `CODEX_HOME` still decides where its MCP OAuth credential file is stored. Existing authorizations kept in the OS keyring are not moved automatically, so you may need to re-authorize affected remote MCP servers in each account you use. (Alternatively, route approved delegated OAuth servers through a Shared Auth Facade, as Doctor's hint notes.)
+
+Re-run `sideby doctor codex` afterwards to confirm the warning is cleared and symlinks remain intact.
+
 ## Claude quota
 
 sideby asks Claude Code itself for each subscription account's quota, so it needs no setup:
@@ -146,14 +159,14 @@ To give one of them a login of its own, click **Use another account** on its lin
 
 ### Sign-in expired
 
-A Claude Code login can expire while the account still looks signed in: Claude Code then answers `Login reached its time limit · Please run /login` in the next session. sideby notices this from the account's own session records (the last part of its 20 newest sessions) and from its quota check, never from a token. A Grok login can expire the same way: Grok then stops at its sign-in screen, and its quota check asks for a new sign-in, which sideby reads as an expired login:
+A Claude Code login can expire while the account still looks signed in: Claude Code then answers `Login reached its time limit · Please run /login` in the next session. sideby notices this from the account's own session records (the last part of its 20 newest sessions) and from its quota check, never from a token. Grok and Antigravity CLI (`agy`) logins can expire the same way: their quota checks ask for a new sign-in, which sideby reads as an expired login:
 
 - `sideby list` shows `expired` in the LOGIN column and a line ``claude:work: sign-in expired; sign in again with `sideby login claude:work` ``; `--json` has `loginProblem: { "kind": "expired", "since": … }`.
 - `sideby doctor` warns `login.expired` with the same command; `--fix` cannot fix it, and warnings alone still exit 0.
 - The panel marks the row **Sign-in expired** with **Sign in again** beside it (it opens `sideby login <account>` in your terminal), and shows one banner at the top while any account is expired. In a row for two directories of one login it names the expired directory. The menu bar marks the account **⚠ sign-in expired**.
 - `sideby next`, pick commands, the panel's recommendation and Auto Handoff skip it until it works again.
 
-It clears by itself after the account's next successful session or quota check. After `sideby login` (or **Sign in again**) ends well, sideby checks that account's quota once, when quota checks are on, and prints `claude:work is signed in again`; otherwise the panel says **Sign-in finished, waiting for confirmation** until the next session confirms it. Only Claude Code's own words "Login reached its time limit" count, in a session or in the quota check's answer: a `/login` hint, "Not logged in" or "Invalid API key" alone does not. API accounts are never checked, and only Claude Code is checked for now.
+It clears by itself after the account's next successful session or quota check. After `sideby login` (or **Sign in again**) ends well, sideby checks that account's quota once, when quota checks are on, and prints `claude:work is signed in again`; otherwise the panel says **Sign-in finished, waiting for confirmation** until the next session confirms it. For Claude Code, only its own words "Login reached its time limit" count, in a session or in the quota check's answer: a `/login` hint, "Not logged in" or "Invalid API key" alone does not. API accounts are never checked; Claude Code, Grok and Antigravity CLI (`agy`) are checked.
 
 ## Codex quota
 

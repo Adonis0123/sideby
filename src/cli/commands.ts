@@ -58,6 +58,7 @@ import {
 } from '../core/handoff-status.ts'
 import type { HistoryQuery, HistoryResult } from '../core/history.ts'
 import { installHint, runHost } from '../core/launch.ts'
+import { shellQuote } from '../core/leaf-util.ts'
 import { LimitResetError, type LimitResetPlan, pruneLimitResetRecords } from '../core/limit-reset.ts'
 import { type LoginSnapshot, loginAfterLine, loginBeforeLine } from '../core/login-check.ts'
 import { accountModel, type ModelChange, setAccountModel } from '../core/model-choice.ts'
@@ -1104,11 +1105,6 @@ export async function cmdResume(a: ParsedArgs, io: Io, runtime?: Runtime): Promi
   else if (route.account)
     io.err(c.dim(`sideby: session ${route.sessionId} is in ${route.account.ref}; starting it there`))
   return whileRunning(rt, () => runHost(route.launch))
-}
-
-/** Quotes a Host argument for a command line the user may paste; plain words stay as they are. */
-function shellQuote(arg: string): string {
-  return /^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`
 }
 
 /** `sideby next <family>`: recommend the Account with the most room, then start it (spec §3.13). */
@@ -7420,6 +7416,89 @@ async function cmdOrcaOpen(
 }
 
 /**
+ * `sideby orca launch-link` (ADR-0114, ADR-0115, spec §3.55): register an Orca Launch Link and print its address. With
+ * `--switch-terminal` the link shows an Orca terminal that already runs instead of starting an agent.
+ */
+async function cmdOrcaLaunchLink(a: ParsedArgs, io: Io, extra: string | undefined): Promise<number> {
+  const repoFlag = a.flags.get('repo')
+  const promptFlag = a.flags.get('prompt-file')
+  const agentFlag = a.flags.get('agent')
+  const switchFlag = a.flags.get('switch-terminal')
+  const titleFlag = a.flags.get('title')
+  const ttlFlag = a.flags.get('ttl-days')
+  const toSwitch = typeof switchFlag === 'string'
+  if (
+    extra ||
+    switchFlag === true ||
+    (toSwitch
+      ? repoFlag !== undefined || promptFlag !== undefined || agentFlag !== undefined
+      : typeof repoFlag !== 'string' || typeof promptFlag !== 'string') ||
+    agentFlag === true ||
+    titleFlag === true ||
+    ttlFlag === true ||
+    (typeof ttlFlag === 'string' && !/^\d{1,3}$/.test(ttlFlag))
+  )
+    throw new UsageError(
+      'usage: sideby orca launch-link --repo <folder> --prompt-file <file> [--agent claude] [--title <text>] [--ttl-days 7] [--json]\n' +
+        '       sideby orca launch-link --switch-terminal <term_handle> [--title <text>] [--ttl-days 7] [--json]',
+    )
+  const [{ readFile }, links, { DEFAULT_PANEL_PORT }] = await Promise.all([
+    import('node:fs/promises'),
+    import('../core/orca-launch-link.ts'),
+    import('../panel/server.ts'),
+  ])
+  const rt = await createRuntime()
+  const common = {
+    ...(typeof titleFlag === 'string' ? { title: titleFlag } : {}),
+    ...(typeof ttlFlag === 'string' ? { ttlDays: Number(ttlFlag) } : {}),
+  }
+  let link: import('../core/orca-launch-link.ts').OrcaLink
+  if (toSwitch) {
+    const { systemOrca } = await import('../panel/orca.ts')
+    // WHY: callers such as a reminder hook give this about 2 s; a slow Orca only costs the page its worktree line.
+    const facts = links.TERMINAL_HANDLE.test(switchFlag)
+      ? await links.readTerminalFacts(systemOrca(rt.env, { timeoutMs: 1000 }).run, switchFlag)
+      : {}
+    link = await links.createSwitchLink(rt.paths.stateDir, { terminal: switchFlag, ...common }, facts)
+  } else {
+    const promptPath = resolve(promptFlag as string)
+    const prompt = await readFile(promptPath, 'utf8').catch(() => {
+      throw new UserError(`cannot read the prompt file ${promptPath}; write the prompt there first`)
+    })
+    link = await links.createLaunchLink(rt.paths.stateDir, {
+      repo: resolve(repoFlag as string),
+      prompt,
+      ...(typeof agentFlag === 'string' ? { agent: agentFlag } : {}),
+      ...common,
+    })
+  }
+  const recorded = await links.readPanelAddress(rt.paths.stateDir)
+  const url = `${recorded ?? `http://127.0.0.1:${DEFAULT_PANEL_PORT}`}/launch/${link.id}`
+  const action = link.action === 'switch' ? 'switch' : 'launch'
+  if (a.flags.has('json')) {
+    json(io, { schemaVersion: 1, url, id: link.id, action, expiresAt: link.expiresAt })
+    return 0
+  }
+  io.out(url)
+  io.out(
+    c.dim(
+      `Works until ${new Date(link.expiresAt * 1000).toLocaleString()}; ${
+        action === 'switch'
+          ? 'opening it switches Orca to that terminal.'
+          : 'opening it starts the agent once from a Panel page.'
+      }`,
+    ),
+  )
+  if (!recorded)
+    io.out(
+      c.yellow(
+        'The link points at `sideby ui`; open your Panel once (`sideby ui`, or the page that shows it) so links point there.',
+      ),
+    )
+  return 0
+}
+
+/**
  * `sideby orca status|setup|teardown|target|tag|chats` (ADR-0096): manage Orca Antigravity Chat routing and labels.
  */
 export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
@@ -7427,6 +7506,7 @@ export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
   const [rawSub, arg1, ...extra] = a.positionals
   const sub = rawSub ?? 'status'
   if (sub === 'open') return cmdOrcaOpen(a, io, arg1, extra)
+  if (sub === 'launch-link') return cmdOrcaLaunchLink(a, io, arg1 ?? extra[0])
   const asJson = a.flags.has('json')
   const yes = a.flags.has('yes')
   const idsStdin = a.flags.has('ids-stdin')
