@@ -7,6 +7,7 @@ import { extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { AGY_LAUNCH_PID_VAR, AGY_LIVE_DIR, AGY_ORIG_FLAG } from '../../agy/statusline.ts'
 import { linksTo, lstatOrNull, ownedFolder, readSmallFile, writeFileAtomic } from '../../core/fs-safe.ts'
+import { isPlainObject } from '../../core/leaf-util.ts'
 import type { Env } from '../../types.ts'
 import { AGY_DIR_FLAGS } from './layout.ts'
 
@@ -152,10 +153,6 @@ export function sidebyAgyHelperCommand(
   const bin = safe(process.execPath) && safe(main) ? `${q(process.execPath)} ${q(main)}` : 'sideby'
   const orig = origCmd?.trim() ? ` ${AGY_ORIG_FLAG} ${Buffer.from(origCmd, 'utf8').toString('base64')}` : ''
   return `${bin} ${entry}${orig}`
-}
-
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-  return Boolean(v) && typeof v === 'object' && !Array.isArray(v)
 }
 
 function pidGone(pid: number): boolean {

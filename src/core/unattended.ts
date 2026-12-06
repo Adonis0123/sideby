@@ -17,6 +17,7 @@ import {
 } from './desktop-presence.ts'
 import { UserError } from './errors.ts'
 import { ownedFolder, writeFileAtomic } from './fs-safe.ts'
+import { prefersChinese, shellQuote as quote } from './leaf-util.ts'
 import type { Paths } from './paths.ts'
 import { type SessionHookPart, sidebyHookCommand } from './session-hooks.ts'
 import { type AgyUnattendedSummary, agyUnattendedStatus } from './unattended-agy.ts'
@@ -134,10 +135,6 @@ export const WEEKNIGHTS: UnattendedSlot = {
   days: ['mon', 'tue', 'wed', 'thu', 'fri'],
   start: '23:00',
   end: '08:00',
-}
-
-function quote(arg: string): string {
-  return /^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`
 }
 
 /** Whether the manual state is in effect at `now`: started, not yet over. */
@@ -829,10 +826,6 @@ export function unattendedHookPart(): SessionHookPart {
       Stop: [`{${codex('Stop')}}`],
     },
   }
-}
-
-function prefersChinese(env: Env): boolean {
-  return /^zh/i.test(env.LC_ALL || env.LC_MESSAGES || env.LANG || '')
 }
 
 /** The line a Claude Launch prints when the user's own `--settings` leaves no room for the hook. */

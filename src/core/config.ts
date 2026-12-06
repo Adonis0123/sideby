@@ -5,6 +5,7 @@ import { Value } from 'typebox/value'
 import { RENAMED_THEMES } from '../panel/themes.ts'
 import { UserError } from './errors.ts'
 import { lstatOrNull, parseJsonSafely, realpathOrNull, sha256, writeIfUnchanged } from './fs-safe.ts'
+import { isPlainObject as isObj } from './leaf-util.ts'
 import { takeFileLock } from './lock.ts'
 import { SHARE_MODES } from './share-mode-names.ts'
 
@@ -858,9 +859,6 @@ export class ConfigError extends UserError {}
 
 // ---- Keys this sideby does not know (spec §3.10, ADR-0080). A newer sideby, or a typo, may leave a key the schema
 // does not have. Reading ignores it and reports it; writing keeps it where it was; only `config set` refuses a new one.
-
-const isObj = (v: unknown): v is Record<string, unknown> =>
-  typeof v === 'object' && v !== null && !Array.isArray(v)
 
 /**
  * The node whose keys are walked; none inside a union. An alias is a ref or `{ account, args }`, and anything else in

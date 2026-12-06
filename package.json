@@ -68,7 +68,7 @@
     "local": "node scripts/local.ts",
     "release": "node scripts/release.ts",
     "typecheck": "tsc --noEmit",
-    "lint": "biome check .",
+    "lint": "biome check --error-on-warnings .",
     "format": "biome check --write .",
     "test": "node --test --test-concurrency=4 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/test-time-reporter.ts --test-reporter-destination=stderr \"src/**/*.test.ts\" \"testing/**/*.test.ts\" \"scripts/**/*.test.ts\"",
     "schemas": "node src/cli/schemas.ts",

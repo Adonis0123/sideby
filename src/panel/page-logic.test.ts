@@ -821,7 +821,10 @@ describe('runCodeSwap', () => {
       windowMs: 20000,
       pollMs: 1500,
       confirming: () => seen.push('confirming'),
-      done: () => (seen.push('done'), true),
+      done: () => {
+        seen.push('done')
+        return true
+      },
       stuck: () => seen.push('stuck'),
       fail: () => seen.push('fail'),
       unknown: () => seen.push('unknown'),

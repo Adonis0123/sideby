@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process'
 import { readdir, rm } from 'node:fs/promises'
 import { basename, isAbsolute, join } from 'node:path'
 import { lstatOrNull, ownedFolder, readSmallFile, writeFileAtomic } from '../core/fs-safe.ts'
+import { readStreamBuffer } from '../core/leaf-util.ts'
 import { resolvePaths } from '../core/paths.ts'
 import type { Env } from '../types.ts'
 
@@ -172,21 +173,8 @@ function originalCommand(argv: readonly string[]): string | null {
   return cmd.trim() ? cmd : null
 }
 
-async function readBounded(stream: AsyncIterable<Uint8Array | string>): Promise<Buffer> {
-  const chunks: Buffer[] = []
-  let size = 0
-  try {
-    for await (const c of stream) {
-      const buf = typeof c === 'string' ? Buffer.from(c) : Buffer.from(c)
-      const room = MAX_STDIN_BYTES - size
-      if (room <= 0) break
-      chunks.push(buf.length > room ? buf.subarray(0, room) : buf)
-      size += buf.length
-    }
-  } catch {
-    // WHY: keep whatever arrived; broken stdin must not break status line rendering (ADR-0088).
-  }
-  return Buffer.concat(chunks)
+function readBounded(stream: AsyncIterable<Uint8Array | string>): Promise<Buffer> {
+  return readStreamBuffer(stream, { maxBytes: MAX_STDIN_BYTES, onOverflow: 'truncate', partialOnError: true })
 }
 
 function isGroupAlive(pid: number | undefined): boolean {

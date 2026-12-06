@@ -3,6 +3,7 @@ import { constants, type Stats } from 'node:fs'
 import {
   chmod,
   cp,
+  type FileHandle,
   lstat,
   mkdir,
   open,
@@ -186,22 +187,143 @@ export async function ownedFolder(
   return dir
 }
 
+export type RegularFileFailReason =
+  | 'missing'
+  | 'symlink'
+  | 'not-file'
+  | 'too-large'
+  | 'not-owned'
+  | 'bad-mode'
+  | 'error'
+
+export interface OpenRegularFileOptions {
+  maxBytes?: number
+  checkOwner?: boolean
+  privateMode?: boolean
+  exactMode?: number
+}
+
+export type OpenRegularFileResult =
+  | { ok: true; handle: FileHandle; stat: Stats }
+  | { ok: false; reason: RegularFileFailReason; code?: string; error?: Error }
+
+export interface ReadRegularFileOptions extends OpenRegularFileOptions {
+  maxBytes: number
+}
+
+export type ReadRegularFileResult<T> =
+  | { ok: true; data: T; stat: Stats }
+  | { ok: false; reason: RegularFileFailReason; code?: string; error?: Error }
+
+const READ_NOFOLLOW_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
+
+/** WHY: single no-follow/non-blocking regular-file opener so callers never omit O_NONBLOCK (FIFO hang) or st.isFile(). */
+export async function openRegularFile(
+  path: string,
+  opts: OpenRegularFileOptions = {},
+): Promise<OpenRegularFileResult> {
+  let fh: FileHandle | undefined
+  try {
+    fh = await open(path, READ_NOFOLLOW_FLAGS)
+  } catch (err) {
+    const e = err as NodeJS.ErrnoException
+    const code = e.code
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { ok: false, reason: 'missing', code, error: e }
+    if (code === 'ELOOP' || code === 'EMLINK') return { ok: false, reason: 'symlink', code, error: e }
+    if (code === 'EISDIR') return { ok: false, reason: 'not-file', code, error: e }
+    return { ok: false, reason: 'error', code, error: e }
+  }
+  try {
+    const st = await fh.stat()
+    if (!st.isFile()) {
+      await fh.close().catch(() => {})
+      return { ok: false, reason: 'not-file' }
+    }
+    if (opts.maxBytes !== undefined && st.size > opts.maxBytes) {
+      await fh.close().catch(() => {})
+      return { ok: false, reason: 'too-large' }
+    }
+    if (opts.checkOwner) {
+      const uid = process.getuid?.()
+      if (uid !== undefined && st.uid !== uid) {
+        await fh.close().catch(() => {})
+        return { ok: false, reason: 'not-owned' }
+      }
+    }
+    if (opts.exactMode !== undefined && (st.mode & 0o7777) !== opts.exactMode) {
+      await fh.close().catch(() => {})
+      return { ok: false, reason: 'bad-mode' }
+    }
+    if (opts.privateMode && (st.mode & 0o077) !== 0) {
+      await fh.close().catch(() => {})
+      return { ok: false, reason: 'bad-mode' }
+    }
+    return { ok: true, handle: fh, stat: st }
+  } catch (err) {
+    await fh.close().catch(() => {})
+    const e = err as NodeJS.ErrnoException
+    return { ok: false, reason: 'error', code: e.code, error: e }
+  }
+}
+
+export async function readRegularFile(
+  path: string,
+  opts: ReadRegularFileOptions & { encoding: 'utf8' },
+): Promise<ReadRegularFileResult<string>>
+export async function readRegularFile(
+  path: string,
+  opts: ReadRegularFileOptions & { encoding?: undefined },
+): Promise<ReadRegularFileResult<Buffer>>
+export async function readRegularFile(
+  path: string,
+  opts: ReadRegularFileOptions & { encoding?: 'utf8' },
+): Promise<ReadRegularFileResult<string | Buffer>> {
+  const opened = await openRegularFile(path, opts)
+  if (!opened.ok) return opened
+  const { handle, stat: st } = opened
+  try {
+    const chunks: Buffer[] = []
+    let total = 0
+    const chunkSize = Math.min(Math.max(st.size + 1, 4096), 1024 * 1024, opts.maxBytes + 1)
+    for (;;) {
+      const remaining = opts.maxBytes + 1 - total
+      const buf = Buffer.alloc(Math.min(chunkSize, remaining))
+      const { bytesRead } = await handle.read(buf, 0, buf.length, total)
+      if (bytesRead === 0) break
+      total += bytesRead
+      if (total > opts.maxBytes) return { ok: false, reason: 'too-large' }
+      chunks.push(buf.subarray(0, bytesRead))
+    }
+    const data = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total)
+    return { ok: true, data: opts.encoding === 'utf8' ? data.toString('utf8') : data, stat: st }
+  } catch (err) {
+    const e = err as NodeJS.ErrnoException
+    return { ok: false, reason: 'error', code: e.code, error: e }
+  } finally {
+    await handle.close().catch(() => {})
+  }
+}
+
+export async function openWriteNoFollow(
+  path: string,
+  opts: { mode?: number; exclusive?: boolean; append?: boolean } = {},
+): Promise<FileHandle> {
+  const flags =
+    constants.O_WRONLY |
+    constants.O_CREAT |
+    (opts.exclusive ? constants.O_EXCL : 0) |
+    (opts.append ? constants.O_APPEND : 0) |
+    (constants.O_NOFOLLOW ?? 0)
+  return open(path, flags, opts.mode ?? 0o600)
+}
+
 /**
  * The text of a small regular file, opened without following a link (so a link put in its place is never read);
  * undefined when it is missing, a link, not a regular file, or larger than `max` bytes.
  */
 export async function readSmallFile(path: string, max: number): Promise<string | undefined> {
-  let fh: Awaited<ReturnType<typeof open>> | undefined
-  try {
-    fh = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-    const st = await fh.stat()
-    if (!st.isFile() || st.size > max) return undefined
-    return await fh.readFile('utf8')
-  } catch {
-    return undefined
-  } finally {
-    await fh?.close().catch(() => {})
-  }
+  const res = await readRegularFile(path, { maxBytes: max, encoding: 'utf8' })
+  return res.ok ? res.data : undefined
 }
 
 /** JSON.parse whose error never quotes the input: parse errors from Node include a slice of the text. */
