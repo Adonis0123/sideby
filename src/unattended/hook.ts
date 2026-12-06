@@ -35,6 +35,7 @@ import {
   probeDesktopPresence,
 } from '../core/desktop-presence.ts'
 import { lstatOrNull, openRegularFile } from '../core/fs-safe.ts'
+import { prefersChinese, readStreamText } from '../core/leaf-util.ts'
 import { resolvePaths } from '../core/paths.ts'
 import {
   hostMade,
@@ -121,21 +122,8 @@ export interface UnattendedHookDeps {
   probeDesktop?: DesktopPresenceProbe
 }
 
-function prefersChinese(env: Env): boolean {
-  return /^zh/i.test(env.LC_ALL || env.LC_MESSAGES || env.LANG || '')
-}
-
-async function readInput(input: AsyncIterable<string | Uint8Array> | string): Promise<string> {
-  if (typeof input === 'string') return input
-  const chunks: Buffer[] = []
-  let size = 0
-  for await (const chunk of input) {
-    const b = typeof chunk === 'string' ? Buffer.from(chunk) : Buffer.from(chunk)
-    size += b.length
-    if (size > STDIN_MAX) return ''
-    chunks.push(b)
-  }
-  return Buffer.concat(chunks).toString('utf8')
+function readInput(input: AsyncIterable<string | Uint8Array> | string): Promise<string> {
+  return readStreamText(input, { maxBytes: STDIN_MAX, onOverflow: 'empty' })
 }
 
 interface Payload {

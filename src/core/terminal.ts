@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Env } from '../types.ts'
 import type { DesktopDeps } from './desktop-app.ts'
+import { singleQuote } from './leaf-util.ts'
 import { askWindowsDirs, type WindowsExec } from './windows-dirs.ts'
 
 export type TerminalId =
@@ -320,9 +321,7 @@ export interface TerminalCommand {
   args: string[]
 }
 
-export function quote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`
-}
+export const quote = singleQuote
 // AppleScript string literals know only \\ and \" as escapes; a control character is refused, not encoded.
 function appleString(value: string): string {
   if (hasControlChar(value)) throw new Error('Invalid task command; create the AI task again.')

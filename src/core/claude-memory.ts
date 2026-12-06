@@ -40,6 +40,7 @@ import {
   writeFileAtomic,
   writeIfUnchanged,
 } from './fs-safe.ts'
+import { prefersChinese } from './leaf-util.ts'
 import type { ProcessView } from './live-sessions-procs.ts'
 import type { SessionHookPart } from './session-hooks.ts'
 import {
@@ -102,8 +103,6 @@ export function memoryHookPart(dir: string): SessionHookPart {
     fileKey: sha256(dir).slice(0, 12),
   }
 }
-
-const prefersChinese = (env: Env) => /^zh/i.test(env.LC_ALL || env.LC_MESSAGES || env.LANG || '')
 
 /** The line a Claude Launch prints when the user's own `--settings` leaves no room for the memory folder. */
 export function memorySettingsLine(env: Env): string {

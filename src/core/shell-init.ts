@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path'
 import type { Account } from '../types.ts'
 import { ALIAS_NAME, aliasProblem, RESERVED_ALIASES } from './config.ts'
 import { realpathOrNull, statOrNull, writeFileAtomic } from './fs-safe.ts'
+import { singleQuote as quote } from './leaf-util.ts'
 import { expandUserPath } from './paths.ts'
 
 export const SHELLS = ['zsh', 'bash'] as const
@@ -14,8 +15,6 @@ export type Shell = (typeof SHELLS)[number]
 /** First line of every generated script; an existing file without it is never overwritten. */
 export const SHELL_INIT_HEADER =
   '# sideby shell-init: one function per account, plus aliases from the sideby config'
-
-const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
 
 /** A Family whose bare Host command `shell-init` routes through `sideby resume` (config `resumeRouting`). */
 export interface ResumeRouteFunction {
