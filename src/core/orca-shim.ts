@@ -208,7 +208,7 @@ export function orcaShimScript(home: string, env: Env, sidebyArgs: readonly stri
     '  has_dir_flag "$@" || unset AGY_CLI_FORCE_FILE_TOKEN_STORAGE',
     '  SIDEBY_AGY_SHIM_ACTIVE=1 exec "$real_agy" "$@"',
     '}',
-    'if [ "${SIDEBY_AGY_SHIM_ACTIVE:-}" = "1" ] || [ "${ORCA_STRUCTURED_SESSION:-}" != "1" ]; then',
+    `if [ "\${SIDEBY_AGY_SHIM_ACTIVE:-}" = "1" ] || [ "\${ORCA_STRUCTURED_SESSION:-}" != "1" ]; then`,
     '  run_real_agy "$@"',
     'fi',
     'first_cmd=""',

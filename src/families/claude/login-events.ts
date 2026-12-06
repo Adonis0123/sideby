@@ -76,35 +76,37 @@ export async function transcriptLoginTimes(file: string): Promise<Times> {
 type Listed = { file: string; st: import('node:fs').Stats }
 
 /**
- * Each Account's last full listing: every main transcript with its modification time, and each project folder's own
- * modification time when it was listed. A new or removed transcript changes its folder's time, so the listing is
- * redone then; otherwise it is redone at most every `LISTING_MS`, and only the newest `LOGIN_SCAN_SESSIONS` are stat-ed
- * again. A transcript outside them that grows (an old session resumed) is seen at the next full listing.
+ * Each Account's last full listing: every known main transcript path and the newest `LOGIN_SCAN_SESSIONS` of them.
+ * Comparing the exact path set catches a new or removed transcript even within the same filesystem mtime tick; while
+ * the set is unchanged, only the newest `LOGIN_SCAN_SESSIONS` are stat-ed again until `LISTING_MS` elapses.
  */
-const listings = new Map<
-  string,
-  { folders: Map<string, number>; files: { file: string; mtimeMs: number }[]; at: number }
->()
+const listings = new Map<string, { known: Set<string>; top: string[]; at: number }>()
 export const LISTING_MS = 60_000
 
-async function projectFolders(projects: string): Promise<Map<string, number> | null> {
+async function transcriptFiles(projects: string): Promise<string[] | null> {
   let names: import('node:fs').Dirent[]
   try {
     names = await readdir(projects, { withFileTypes: true })
   } catch {
     return null
   }
-  const out = new Map<string, number>()
+  const files: string[] = []
   for (const p of names) {
     if (!p.isDirectory()) continue
-    const st = await stat(join(projects, p.name)).catch(() => null)
-    if (st) out.set(join(projects, p.name), st.mtimeMs)
+    const folder = join(projects, p.name)
+    let entries: import('node:fs').Dirent[]
+    try {
+      entries = await readdir(folder, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const e of entries) if (e.isFile() && e.name.endsWith('.jsonl')) files.push(join(folder, e.name))
   }
-  return out
+  return files
 }
 
-const sameFolders = (a: Map<string, number>, b: Map<string, number>) =>
-  a.size === b.size && [...a].every(([k, v]) => b.get(k) === v)
+const sameFiles = (known: Set<string>, files: readonly string[]) =>
+  known.size === files.length && files.every((f) => known.has(f))
 
 async function statAll(files: readonly string[]): Promise<Listed[]> {
   const out: Listed[] = []
@@ -117,30 +119,20 @@ async function statAll(files: readonly string[]): Promise<Listed[]> {
 
 /** The main transcripts of an Account, newest first, at most `LOGIN_SCAN_SESSIONS`. Subagent transcripts are left out. */
 async function newestTranscripts(dir: string, now = Date.now()): Promise<Listed[]> {
-  const projects = join(dir, 'projects')
-  const folders = await projectFolders(projects)
-  if (!folders) {
+  const files = await transcriptFiles(join(dir, 'projects'))
+  if (!files) {
     listings.delete(dir)
     return []
   }
   const kept = listings.get(dir)
-  if (kept && now - kept.at < LISTING_MS && now >= kept.at && sameFolders(kept.folders, folders)) {
-    const top = await statAll(kept.files.slice(0, LOGIN_SCAN_SESSIONS).map((f) => f.file))
+  if (kept && now - kept.at < LISTING_MS && now >= kept.at && sameFiles(kept.known, files)) {
+    const top = await statAll(kept.top)
     return top.slice(0, LOGIN_SCAN_SESSIONS)
   }
-  const files: string[] = []
-  for (const folder of folders.keys()) {
-    let entries: import('node:fs').Dirent[]
-    try {
-      entries = await readdir(folder, { withFileTypes: true })
-    } catch {
-      continue
-    }
-    for (const e of entries) if (e.isFile() && e.name.endsWith('.jsonl')) files.push(join(folder, e.name))
-  }
   const all = await statAll(files)
-  listings.set(dir, { folders, files: all.map((f) => ({ file: f.file, mtimeMs: f.st.mtimeMs })), at: now })
-  return all.slice(0, LOGIN_SCAN_SESSIONS)
+  const top = all.slice(0, LOGIN_SCAN_SESSIONS)
+  listings.set(dir, { known: new Set(files), top: top.map((f) => f.file), at: now })
+  return top
 }
 
 /** Forgets every kept listing (for tests). */

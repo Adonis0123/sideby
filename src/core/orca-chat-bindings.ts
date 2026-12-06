@@ -1,14 +1,13 @@
 // WHY: ADR-0091 & ADR-0096 Orca Chat sticky account bindings. Sharded v2 storage under `<stateDir>/orca-chat/accounts-v2/`
 // avoids legacy 256 KB truncation on rollbacks while pinning `ORCA_AGENT_SESSION_ID` to its originating `agy` account.
 import { createHash } from 'node:crypto'
-import { constants } from 'node:fs'
-import { open, readdir, stat } from 'node:fs/promises'
+import { readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isAgyAcpLaunch } from '../families/agy/mod.ts'
 import type { Account, Env } from '../types.ts'
 import type { DisabledConfig } from './config.ts'
 import { isAccountDisabled } from './disabled.ts'
-import { lstatOrNull, ownedFolder, writeFileAtomic } from './fs-safe.ts'
+import { lstatOrNull, ownedFolder, readRegularFile, writeFileAtomic } from './fs-safe.ts'
 import { takeFileLock } from './lock.ts'
 import { normalizeOrcaSessionId, ORCA_AGENT_SESSION_VAR, ORCA_STRUCTURED_VAR } from './orca-chat.ts'
 
@@ -133,20 +132,13 @@ function parseLegacyStore(raw: string): Record<string, OrcaChatBinding> {
 }
 
 async function readLegacyStoreFile(file: string): Promise<Record<string, OrcaChatBinding>> {
-  let fh: Awaited<ReturnType<typeof open>> | undefined
-  try {
-    fh = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW)
-    const st = await fh.stat()
-    const uid = process.getuid?.()
-    if (!st.isFile() || st.size > MAX_LEGACY_BYTES) return {}
-    if (uid !== undefined && st.uid !== uid) return {}
-    if ((st.mode & 0o077) !== 0) return {}
-    return parseLegacyStore(await fh.readFile('utf8'))
-  } catch {
-    return {}
-  } finally {
-    await fh?.close().catch(() => {})
-  }
+  const res = await readRegularFile(file, {
+    maxBytes: MAX_LEGACY_BYTES,
+    checkOwner: true,
+    privateMode: true,
+    encoding: 'utf8',
+  })
+  return res.ok ? parseLegacyStore(res.data) : {}
 }
 
 const VALID_ORIGINS = new Set<OrcaBindingOrigin>(['shim', 'legacy', 'pre-existing', 'live'])
@@ -187,25 +179,23 @@ async function readPrivateJson(
   file: string,
   maxBytes: number,
 ): Promise<{ status: 'ok'; raw: string } | { status: 'missing' } | { status: 'unreadable'; reason: string }> {
-  let fh: Awaited<ReturnType<typeof open>> | undefined
-  try {
-    fh = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW)
-    const st = await fh.stat()
-    const uid = process.getuid?.()
-    if (!st.isFile()) return { status: 'unreadable', reason: 'binding record is not a regular file' }
-    if (st.size > maxBytes) return { status: 'unreadable', reason: 'binding record is unexpectedly large' }
-    if (uid !== undefined && st.uid !== uid)
-      return { status: 'unreadable', reason: 'binding record is not owned by this user' }
-    if ((st.mode & 0o077) !== 0)
-      return { status: 'unreadable', reason: 'binding record permissions must be 600' }
-    return { status: 'ok', raw: await fh.readFile('utf8') }
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code
-    if (code === 'ENOENT') return { status: 'missing' }
-    return { status: 'unreadable', reason: (err as Error).message || 'cannot read binding record' }
-  } finally {
-    await fh?.close().catch(() => {})
-  }
+  const res = await readRegularFile(file, {
+    maxBytes,
+    checkOwner: true,
+    privateMode: true,
+    encoding: 'utf8',
+  })
+  if (res.ok) return { status: 'ok', raw: res.data }
+  if (res.reason === 'missing') return { status: 'missing' }
+  if (res.reason === 'not-file')
+    return { status: 'unreadable', reason: 'binding record is not a regular file' }
+  if (res.reason === 'too-large')
+    return { status: 'unreadable', reason: 'binding record is unexpectedly large' }
+  if (res.reason === 'not-owned')
+    return { status: 'unreadable', reason: 'binding record is not owned by this user' }
+  if (res.reason === 'bad-mode')
+    return { status: 'unreadable', reason: 'binding record permissions must be 600' }
+  return { status: 'unreadable', reason: res.error?.message || 'cannot read binding record' }
 }
 
 async function readStoreMeta(v2Dir: string): Promise<OrcaStoreMeta | null> {

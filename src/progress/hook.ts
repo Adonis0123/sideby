@@ -13,6 +13,7 @@ import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import type { DesktopPresenceProbe } from '../core/desktop-presence.ts'
 import { FILES, HANDOFF_ENV, type ReadyFile, type RunState, readJsonFile } from '../core/handoff-chain.ts'
+import { readStreamText } from '../core/leaf-util.ts'
 import { resolvePaths } from '../core/paths.ts'
 import {
   hashOf,
@@ -67,33 +68,8 @@ export interface ProgressHookDeps {
 
 type Input = AsyncIterable<string | Uint8Array> | string
 
-async function readInput(input: Input): Promise<string> {
-  if (typeof input === 'string') return input
-  const read = (async () => {
-    const chunks: Buffer[] = []
-    let size = 0
-    for await (const chunk of input) {
-      const b = Buffer.from(chunk)
-      size += b.length
-      if (size > STDIN_MAX) return ''
-      chunks.push(b)
-    }
-    return Buffer.concat(chunks).toString('utf8')
-  })()
-  read.catch(() => {})
-  // A Host that never ends the input must not keep the hook waiting.
-  let timer: NodeJS.Timeout | undefined
-  const late = new Promise<string>((resolve) => {
-    timer = setTimeout(() => {
-      ;(input as { destroy?: () => unknown }).destroy?.()
-      resolve('')
-    }, STDIN_WAIT_MS)
-  })
-  try {
-    return await Promise.race([read, late])
-  } finally {
-    clearTimeout(timer)
-  }
+function readInput(input: Input): Promise<string> {
+  return readStreamText(input, { maxBytes: STDIN_MAX, onOverflow: 'empty', timeoutMs: STDIN_WAIT_MS })
 }
 
 async function parseInput(input: Input): Promise<Record<string, unknown> | undefined> {

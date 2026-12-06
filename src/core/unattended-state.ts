@@ -2,11 +2,10 @@
 // the Panel and `unattended-hook`, from the Schedule (config `unattended.schedule`), desktop-presence flags
 // (`askWhileHere`, `whenAway`), the manual state kept in `<state>/unattended/override.json` and the session flag. A leaf
 // module (Node built-ins, fs-safe, lock and desktop-presence only): `unattended-hook` runs it on every tool call.
-import { constants as fsConstants } from 'node:fs'
-import { open, realpath, rm } from 'node:fs/promises'
+import { realpath, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { DesktopPresence } from './desktop-presence.ts'
-import { ownedFolder, readSmallFile, writeFileAtomic } from './fs-safe.ts'
+import { ownedFolder, readRegularFile, readSmallFile, writeFileAtomic } from './fs-safe.ts'
 import { takeFileLock } from './lock.ts'
 
 export const DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const
@@ -525,15 +524,11 @@ export async function readUnattendedPolicyConfig(configFile: string): Promise<Un
     askWhileHereSet: false,
     whenAway: false,
   }
-  let fh: Awaited<ReturnType<typeof open>> | undefined
   try {
     const real = await realpath(configFile)
-    const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0)
-    fh = await open(real, flags)
-    const st = await fh.stat()
-    if (!st.isFile() || st.size > 4 * 1024 * 1024) return none
-    const text = await fh.readFile('utf8')
-    const config = JSON.parse(text) as {
+    const res = await readRegularFile(real, { maxBytes: 4 * 1024 * 1024, encoding: 'utf8' })
+    if (!res.ok) return none
+    const config = JSON.parse(res.data) as {
       unattended?: {
         schedule?: unknown
         answerWait?: unknown
@@ -559,8 +554,6 @@ export async function readUnattendedPolicyConfig(configFile: string): Promise<Un
     }
   } catch {
     return none
-  } finally {
-    await fh?.close().catch(() => {})
   }
 }
 

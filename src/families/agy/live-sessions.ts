@@ -2,11 +2,10 @@
 // listing). Prefers `<state>/agy-live/<pid>.json` for `sideby run agy`, resolves plain `agy` and local Orca
 // `agy acp` via bounded-concurrency `openFiles` + one batched read-only `conversation_summaries.db` query, guards
 // ambiguity/collisions with `guessed: true`, and enriches Orca Chat via a short-timeout cached `orca agent list`.
-import { constants } from 'node:fs'
-import { access, open, readdir } from 'node:fs/promises'
+import { access, readdir } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { AGY_ACCOUNT_REF_RE, AGY_LIVE_DIR, type AgyLiveRecord, isPlainAgyId } from '../../agy/statusline.ts'
-import { ownedFolder } from '../../core/fs-safe.ts'
+import { ownedFolder, readRegularFile } from '../../core/fs-safe.ts'
 import type { LiveSessionStatus } from '../../core/live-sessions.ts'
 import {
   hostArgs,
@@ -147,16 +146,15 @@ function isInteractiveOrAcp(argv: readonly string[]): { keep: boolean; isAcp: bo
 
 async function readLiveRecord(liveDir: string, proc: ProcessInfo): Promise<AgyLiveRecord | null> {
   const file = join(liveDir, `${proc.pid}.json`)
-  let fh: Awaited<ReturnType<typeof open>> | undefined
+  const res = await readRegularFile(file, {
+    maxBytes: LIVE_FILE_MAX_BYTES,
+    checkOwner: true,
+    privateMode: true,
+    encoding: 'utf8',
+  })
+  if (!res.ok) return null
   try {
-    fh = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-    const st = await fh.stat()
-    const uid = process.getuid?.()
-    if (!st.isFile() || st.size > LIVE_FILE_MAX_BYTES) return null
-    if (uid !== undefined && st.uid !== uid) return null
-    if ((st.mode & 0o077) !== 0) return null
-    const raw = await fh.readFile('utf8')
-    const parsed = JSON.parse(raw) as Record<string, unknown>
+    const parsed = JSON.parse(res.data) as Record<string, unknown>
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
     if (parsed.version !== 1) return null
     if (parsed.pid !== proc.pid) return null
@@ -180,8 +178,6 @@ async function readLiveRecord(liveDir: string, proc: ProcessInfo): Promise<AgyLi
     }
   } catch {
     return null
-  } finally {
-    await fh?.close().catch(() => {})
   }
 }
 

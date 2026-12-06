@@ -24,8 +24,9 @@ const COMMAND_HELP: Record<string, string> = {
   new: `sideby new <family> <name> [--api [--vendor <slug>]] [--alias <short>] [--json]
 sideby new <family> --next [--api [--vendor <slug>]] [--alias <short>] [--json]
 
-Create an account directory (~/.claude-<name>, ~/.codex-<name>, ~/.grok-<name>, ~/.pi-<name>/agent) and link or
-copy the main account's shared items into it. \`sideby families <family>\` lists them.
+Create an account directory (~/.claude-<name>, ~/.codex-<name>, ~/.grok-<name>, ~/.pi-<name>/agent,
+~/.gemini/antigravity-cli-<name> for agy) and link or copy the main account's shared items into it.
+\`sideby families <family>\` lists them.
 
   --next          pick the name: the next number after the highest numbered account (001…007 → 008), else work;
                   without --alias, also add a short command that follows your existing ones (cc007 → cc008)
@@ -90,20 +91,23 @@ Exit: 0 moved to trash; 1 main account, live session, running desktop app, or er
   disable: `sideby disable [<family|account|short command>] [--keep <accounts>] [--all] [--json]
 sideby enable <family|account|short command> [--json]
 
-Pause quota checks, picks, handoffs, AI Tasks and launches for a host family or account while keeping
-session history searchable and shared items intact. With no target, prints what is disabled.
+Pause quota checks, picks, handoffs, AI Tasks and launches for a host family's subscription accounts
+(or one account) while keeping session history searchable and shared items intact. API accounts stay
+active automatically when a family is paused; disable them individually by account ref. With no target,
+prints what is disabled.
 
-  --keep <a,b>  with a family, keep these comma-separated API accounts runnable as explicit exceptions
-  --all         with a family, clear any saved keep exceptions and pause every account in that family
+  --keep <a,b>  with a family, keep these comma-separated subscription accounts runnable as exceptions
+  --all         with a family, clear any saved keep exceptions and pause every subscription account
 
 \`sideby enable\` resumes a disabled family or account and keeps any saved --keep list for a future toggle.
 Exit: 0 done or listed; 1 unknown target or bad --keep scope; 2 malformed command line.`,
   enable: `Alias for resuming a disabled family or account. Run \`sideby disable --help\` for details.`,
   login: `sideby login <account>
 
-Run the host's own sign-in for one account: claude auth login, codex login, grok login. For pi it starts pi;
-then type /login. It opens a browser and needs the person who owns the account, so an agent hands this
-line to the user instead of running it (in Claude Code: ! sideby login claude:008).
+Run the host's own sign-in for one account: claude auth login, codex login, grok login. For pi and agy it starts
+the host (in pi, type /login; in agy, sign in with Google in the browser). It opens a browser and needs the person
+who owns the account, so an agent hands this line to the user instead of running it (in Claude Code:
+! sideby login claude:008).
 
 sideby never reads, copies or stores the credentials the host writes.
 Exit: the host's exit code.`,
@@ -265,8 +269,8 @@ Exit: 0 listed or changed; 1 a file could not be changed or nothing was changed;
 command line.`,
   edit: `sideby edit <account> [--path] [--with <editor>] [--json]
 
-Open the account's own settings file in your editor: settings.json for claude and pi accounts, config.toml for codex
-and grok accounts. By default it opens with the system's default program (the default text editor on macOS, the
+Open the account's own settings file in your editor: settings.json for claude, pi and agy accounts, config.toml for
+codex and grok accounts. By default it opens with the system's default program (the default text editor on macOS, the
 Windows default program on WSL, xdg-open on other Linux). Config editor (cursor, vscode, windsurf or zed; system is
 the default) opens it in that editor instead, through the editor's own command line; --with <editor> does so once.
 --path only prints where the file is.

@@ -121,7 +121,10 @@ describe('readClaudeLoginEvents', () => {
 describe('readClaudeLoginEvents listing', () => {
   it('sees a new record in a kept transcript and a new transcript without waiting for the next full listing', async () => {
     await withFakeHome(async (h) => {
+      const folder = h.path('.claude-work/projects/-demo')
+      const tick = new Date('2026-11-08T09:00:00.000Z')
       await transcript(h, 's1', [turnRecord('2026-11-08T09:00:00.000Z')])
+      await utimes(folder, tick, tick)
       assert.deepEqual(await readClaudeLoginEvents(account(h)), { workingAt: '2026-11-08T09:00:00.000Z' })
       // Appended to a transcript already among the newest: no new listing is needed.
       await transcript(h, 's1', [
@@ -129,8 +132,9 @@ describe('readClaudeLoginEvents listing', () => {
         expiredRecord('2026-11-08T10:00:00.000Z'),
       ])
       assert.equal((await readClaudeLoginEvents(account(h))).expiredAt, '2026-11-08T10:00:00.000Z')
-      // A new session file changes its project folder, so the listing is redone.
+      // A new session file is seen immediately even when the folder mtime stays on the same tick.
       await transcript(h, 's2', [turnRecord('2026-11-08T11:00:00.000Z')])
+      await utimes(folder, tick, tick)
       assert.equal((await readClaudeLoginEvents(account(h))).workingAt, '2026-11-08T11:00:00.000Z')
     })
   })

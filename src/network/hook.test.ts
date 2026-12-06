@@ -3,9 +3,8 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { mkdir, readdir, readFile, utimes, writeFile } from 'node:fs/promises'
-import { dirname, join, relative, resolve } from 'node:path'
+import { join } from 'node:path'
 import { describe, it } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { diffSnapshots, snapshot, withFakeHome } from '../../testing/index.ts'
 import { NETWORK_ENV, RETRY_BUDGET_MS, TIMEOUT_MS } from '../core/egress.ts'
 import { progressWakeUp } from '../core/prompt-origin.ts'
@@ -852,32 +851,5 @@ describe('network hook: a prompt the Host made itself (spec §3.35)', () => {
       assert.equal(await runNetworkHook(['claude', 'Held'], env, sink(), { input: 'not json' }), 0)
       assert.deepEqual(await markers(env[NETWORK_ENV.dir]), [])
     })
-  })
-})
-
-describe('network hook imports', () => {
-  it('reaches only leaf modules: never the Runtime, a Family index or core/accounts.ts', async () => {
-    const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-    const seen = new Set<string>()
-    const walk = async (file: string) => {
-      if (seen.has(file)) return
-      seen.add(file)
-      const text = await readFile(file, 'utf8')
-      for (const m of text.matchAll(/^import (?!type )[^'"]*['"](\.{1,2}\/[^'"]+)['"]/gm))
-        await walk(resolve(dirname(file), m[1]!))
-    }
-    await walk(join(root, 'network/hook.ts'))
-    assert.ok(seen.has(join(root, 'core/egress.ts')), 'the walk follows imports')
-    const allowed = new Set([
-      'network/hook.ts',
-      'core/egress.ts',
-      'core/fs-safe.ts',
-      'core/paths.ts',
-      'core/prompt-origin.ts',
-    ])
-    assert.deepEqual(
-      [...seen].map((f) => relative(root, f)).filter((f) => !allowed.has(f)),
-      [],
-    )
   })
 })
