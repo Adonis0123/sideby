@@ -4,8 +4,10 @@ import assert from 'node:assert/strict'
 import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
-import { diffSnapshots, snapshot, withFakeHome } from '../../testing/index.ts'
+import { diffSnapshots, fakeHost, snapshot, withFakeHome } from '../../testing/index.ts'
 import { sideby } from '../cli/cli-test-helpers.ts'
+import { createRuntime } from '../runtime.ts'
+import { unattendedFamilyLine } from './unattended.ts'
 import { grokUnattendedFileText } from './unattended-grok.ts'
 
 describe('sideby unattended setup grok (ADR-0104)', () => {
@@ -67,6 +69,38 @@ describe('sideby unattended setup grok (ADR-0104)', () => {
       const gone = JSON.parse((await sideby(h, ['unattended', '--json'], { PATH: bin })).out)
       assert.deepEqual([gone.grokSetup.status, gone.coverage.grok], ['blocked', 'not-covered'])
       assert.match(gone.grokSetup.message, /is in place, but sideby is not on PATH/)
+    })
+  })
+
+  it('does not warn that grok --unattended is not covered, and keeps setup families in sync with notices', async () => {
+    await withFakeHome(async (h) => {
+      await h.write('.grok/config.toml', '')
+      await fakeHost(h, 'grok')
+      await fakeHost(h, 'sideby')
+      const rt = await createRuntime({ env: h.env })
+
+      const beforeSetup = await rt.prepareLaunch('grok:main', [], 'run', { unattended: true })
+      assert.equal(beforeSetup.env.SIDEBY_UNATTENDED, '1')
+      assert.match(beforeSetup.notice ?? '', /sideby unattended setup grok/)
+      assert.doesNotMatch(beforeSetup.notice ?? '', /not covered/)
+
+      assert.equal((await sideby(h, ['unattended', 'setup', 'grok', '--yes', '--json'])).code, 0)
+      const afterSetup = await rt.prepareLaunch('grok:main', [], 'run', { unattended: true })
+      assert.equal(afterSetup.env.SIDEBY_UNATTENDED, '1')
+      assert.equal(afterSetup.notice, undefined)
+
+      for (const f of rt.families.values()) {
+        let hasSetup = false
+        try {
+          rt.unattendedSetup?.(f.id)
+          hasSetup = true
+        } catch {
+          hasSetup = false
+        }
+        if (!hasSetup) continue
+        assert.match(unattendedFamilyLine('other', {}), new RegExp(f.title))
+        assert.match(unattendedFamilyLine('other', { LANG: 'zh_CN.UTF-8' }), new RegExp(f.title))
+      }
     })
   })
 })
