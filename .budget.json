@@ -401,7 +401,7 @@
     }
   },
   "tests": {
-    "total": 2253,
+    "total": 2255,
     "files": {
       "mods/claude/hooks/register.test.ts": 8,
       "scripts/budget.test.ts": 7,
@@ -435,7 +435,7 @@
       "src/cli/remote-control-cli.test.ts": 3,
       "src/cli/resume-handoff.test.ts": 4,
       "src/cli/sessions-open-run.test.ts": 4,
-      "src/cli/skill-coverage.test.ts": 3,
+      "src/cli/skill-coverage.test.ts": 5,
       "src/cli/skills-cli.test.ts": 1,
       "src/cli/trust-cli.test.ts": 2,
       "src/cli/unattended-cli.test.ts": 11,
@@ -868,6 +868,12 @@
         "reason": "Orca Launch Links that switch to a terminal (ADR-0115): the user asked for tests; pure link logic and the Panel's confirmed-POST permission path",
         "from": 2251,
         "to": 2253
+      },
+      {
+        "date": "2026-12-06",
+        "reason": "restore page-script-scope.test.ts: the only test that parses and runs the whole served Panel script, catching type syntax in source mode and helpers missing from LOGIC",
+        "from": 2253,
+        "to": 2255
       }
     ]
   },
