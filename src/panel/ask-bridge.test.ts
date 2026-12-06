@@ -159,14 +159,14 @@ describe('Panel ask bridge', () => {
   })
 
   it('routes every AI Task entry through the bridge before the dialog opens', () => {
-    const open = /function openAsk\(opts\) \{([\s\S]*?)\n {2}\}/.exec(PAGE_SCRIPT)![1]!
+    const open = /function openAsk\(opts(?:\s*=\s*undefined)?\) \{([\s\S]*?)\n {2}\}/.exec(PAGE_SCRIPT)![1]!
     const bridge = open.indexOf('if (askBridge(BOOT, opts, window)) return')
     assert.ok(bridge > 0, 'openAsk asks the bridge first')
     assert.ok(bridge < open.indexOf("showDialog('ask')"), 'before the dialog opens')
     // No entry opens the dialog any other way.
     assert.equal(PAGE_SCRIPT.split("showDialog('ask')").length, 2)
     for (const task of AI_TASK_KINDS.filter((t) => t !== 'free'))
-      assert.ok(PAGE_SCRIPT.includes(`openAsk({ task: '${task}'`), `the ${task} entry uses openAsk`)
+      assert.match(PAGE_SCRIPT, new RegExp(`openAsk\\(\\{\\s*task: '${task}'`), `the ${task} entry uses openAsk`)
   })
 
   it('does not submit a fixed diagnosis when its delayed prompt check finishes after the dialog closes', async () => {
