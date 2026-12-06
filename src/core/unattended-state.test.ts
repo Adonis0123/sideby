@@ -4,9 +4,11 @@ import { readdir, stat, symlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { withFakeHome } from '../../testing/index.ts'
+import type { DesktopPresence } from './desktop-presence.ts'
 import {
   clearUnattendedOverride,
   daysText,
+  effectiveUnattended,
   parseAnswerWait,
   parseClock,
   parseDays,
@@ -291,5 +293,150 @@ describe('a Schedule that covers every hour', () => {
       assert.equal(s.until, undefined)
     }
     assert.equal(state([always], at(26, 11), pause).on, true)
+  })
+})
+
+describe('effectiveUnattended precedence (ADR-0094)', () => {
+  const checkedAt = iso(at(26, 23, 30))
+  const p = (
+    st: DesktopPresence['state'],
+    reason: DesktopPresence['reason'],
+    extra: Partial<DesktopPresence> = {},
+  ): DesktopPresence => ({
+    state: st,
+    reason,
+    source: st === 'unknown' ? 'none' : 'macos',
+    checkedAt,
+    ...extra,
+  })
+
+  it('orders manual/session > pause > slot+askWhileHere > whenAway > off and isolates manual until', () => {
+    const manualEnd = iso(at(27, 2))
+    const manual: UnattendedOverride = { mode: 'on', at: iso(at(26, 22, 30)), until: manualEnd }
+    const policy = state([weeknights], at(26, 23, 30), manual)
+    assert.equal(policy.until, iso(at(27, 8)))
+    const effManual = effectiveUnattended({
+      policy,
+      override: manual,
+      askWhileHere: true,
+      whenAway: true,
+      presence: p('here', 'active'),
+    })
+    assert.deepEqual(effManual, {
+      state: 'unattended',
+      askNormally: false,
+      reason: 'manual',
+      until: manualEnd,
+    })
+
+    const sess = effectiveUnattended({
+      policy: state([], at(26, 12), undefined, true),
+      askWhileHere: true,
+      whenAway: true,
+      presence: p('here', 'active'),
+    })
+    assert.deepEqual(sess, { state: 'unattended', askNormally: false, reason: 'session' })
+
+    const sessInSlot = effectiveUnattended({
+      policy: state([weeknights], at(26, 23, 30), undefined, true),
+      askWhileHere: true,
+      whenAway: false,
+      presence: p('here', 'active'),
+      session: true,
+    })
+    assert.deepEqual(sessInSlot, { state: 'unattended', askNormally: false, reason: 'session' })
+
+    const paused = effectiveUnattended({
+      policy: state([weeknights], at(26, 23, 30), {
+        mode: 'pause',
+        at: iso(at(26, 22, 45)),
+        until: iso(at(27, 1)),
+      }),
+      askWhileHere: false,
+      whenAway: true,
+      presence: p('away', 'locked', { locked: true }),
+    })
+    assert.deepEqual(paused, { state: 'paused', askNormally: true, reason: 'paused', until: iso(at(27, 1)) })
+
+    const inSlot = state([weeknights], at(26, 23, 30))
+    assert.equal(
+      effectiveUnattended({
+        policy: inSlot,
+        askWhileHere: true,
+        whenAway: false,
+        presence: p('here', 'active'),
+      }).reason,
+      'here-in-slot',
+    )
+    assert.equal(
+      effectiveUnattended({
+        policy: inSlot,
+        askWhileHere: true,
+        whenAway: false,
+        presence: p('unknown', 'probe-failed', { locked: false }),
+      }).reason,
+      'probe-failed',
+    )
+    assert.equal(
+      effectiveUnattended({
+        policy: inSlot,
+        askWhileHere: true,
+        whenAway: false,
+        presence: p('unknown', 'probe-failed'),
+      }).reason,
+      'slot',
+    )
+    assert.equal(
+      effectiveUnattended({
+        policy: inSlot,
+        askWhileHere: true,
+        whenAway: false,
+        presence: p('away', 'locked', { locked: true }),
+      }).reason,
+      'slot-locked',
+    )
+    assert.equal(
+      effectiveUnattended({
+        policy: inSlot,
+        askWhileHere: true,
+        whenAway: false,
+        presence: p('away', 'idle', { idleSeconds: 700 }),
+      }).reason,
+      'slot-idle',
+    )
+    assert.equal(
+      effectiveUnattended({
+        policy: inSlot,
+        askWhileHere: true,
+        whenAway: false,
+        presence: p('unknown', 'not-local'),
+      }).reason,
+      'slot',
+    )
+    assert.equal(
+      effectiveUnattended({
+        policy: inSlot,
+        askWhileHere: true,
+        whenAway: false,
+        presence: p('unknown', 'probe-blocked'),
+      }).reason,
+      'slot',
+    )
+
+    const off = state([weeknights], at(26, 12))
+    assert.equal(
+      effectiveUnattended({
+        policy: off,
+        askWhileHere: true,
+        whenAway: true,
+        presence: p('away', 'locked', { locked: true }),
+      }).reason,
+      'away-locked',
+    )
+    assert.equal(
+      effectiveUnattended({ policy: off, askWhileHere: true, whenAway: true, presence: p('here', 'active') })
+        .reason,
+      'off',
+    )
   })
 })

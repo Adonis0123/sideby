@@ -9,6 +9,7 @@ import { which } from './launch.ts'
 
 export const ORCA_STRUCTURED_VAR = 'ORCA_STRUCTURED_SESSION'
 export const ORCA_AGENT_SESSION_VAR = 'ORCA_AGENT_SESSION_ID'
+export const ORCA_SHARED_SERVER_VAR = 'ORCA_SHARED_TOOL_PROCESS_PROVIDER'
 export const ORCA_SESSION_PREFIX = 'orca_session_id:'
 export const ORCA_AGENT_LIST_TIMEOUT_MS = 4_500
 export const ORCA_AGENT_CACHE_MS = 5_000
@@ -20,8 +21,11 @@ const GENERIC_ORCA_TITLE = /^antigravity\s+chat$/i
 export interface OrcaAgentEntry {
   orcaSessionId: string
   kind?: string
+  agent?: string
   state?: string
   title?: string
+  lastAssistantMessage?: string
+  updatedAt?: number
 }
 
 export type OrcaAgentListRunner = (
@@ -66,6 +70,31 @@ export async function findOrcaBin(env: Env): Promise<string | null> {
   return null
 }
 
+function parseOrcaAgentObject(item: unknown): OrcaAgentEntry | null {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return null
+  const a = item as Record<string, unknown>
+  const id = normalizeOrcaSessionId(
+    typeof a.orcaSessionId === 'string' ? a.orcaSessionId : typeof a.id === 'string' ? a.id : undefined,
+  )
+  if (!id) return null
+  const kind = typeof a.kind === 'string' ? a.kind : undefined
+  const agent = typeof a.agent === 'string' && a.agent ? a.agent : undefined
+  const state = typeof a.state === 'string' ? a.state : typeof a.status === 'string' ? a.status : undefined
+  const rawTitle = typeof a.title === 'string' ? a.title.replace(/\s+/g, ' ').trim() : ''
+  const title = rawTitle && !GENERIC_ORCA_TITLE.test(rawTitle) ? rawTitle : undefined
+  const rawLastMsg = typeof a.lastAssistantMessage === 'string' ? a.lastAssistantMessage.trim() : ''
+  const updatedAt = typeof a.updatedAt === 'number' && Number.isFinite(a.updatedAt) ? a.updatedAt : undefined
+  return {
+    orcaSessionId: id,
+    ...(kind ? { kind } : {}),
+    ...(agent ? { agent } : {}),
+    ...(state ? { state } : {}),
+    ...(title ? { title } : {}),
+    ...(rawLastMsg ? { lastAssistantMessage: rawLastMsg } : {}),
+    ...(updatedAt !== undefined ? { updatedAt } : {}),
+  }
+}
+
 export function parseOrcaAgentList(stdout: string, exitCode: number): Map<string, OrcaAgentEntry> | null {
   if (exitCode !== 0) return null
   let parsed: unknown
@@ -81,24 +110,86 @@ export function parseOrcaAgentList(stdout: string, exitCode: number): Map<string
   if (!Array.isArray(agents)) return null
   const out = new Map<string, OrcaAgentEntry>()
   for (const item of agents) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
-    const a = item as Record<string, unknown>
-    const id = normalizeOrcaSessionId(
-      typeof a.orcaSessionId === 'string' ? a.orcaSessionId : typeof a.id === 'string' ? a.id : undefined,
-    )
-    if (!id) continue
-    const kind = typeof a.kind === 'string' ? a.kind : undefined
-    const state = typeof a.state === 'string' ? a.state : typeof a.status === 'string' ? a.status : undefined
-    const rawTitle = typeof a.title === 'string' ? a.title.replace(/\s+/g, ' ').trim() : ''
-    const title = rawTitle && !GENERIC_ORCA_TITLE.test(rawTitle) ? rawTitle : undefined
-    out.set(id, {
-      orcaSessionId: id,
-      ...(kind ? { kind } : {}),
-      ...(state ? { state } : {}),
-      ...(title ? { title } : {}),
-    })
+    const entry = parseOrcaAgentObject(item)
+    if (entry) out.set(entry.orcaSessionId, entry)
   }
   return out
+}
+
+export function parseOrcaAgentShow(
+  stdout: string,
+  exitCode: number,
+  expectedId?: string,
+): { status: 'found'; entry: OrcaAgentEntry } | { status: 'missing' } | { status: 'unrecognized' } {
+  if (exitCode !== 0) return { status: 'unrecognized' }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(stdout)
+  } catch {
+    return { status: 'unrecognized' }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { status: 'unrecognized' }
+  const top = parsed as { ok?: unknown; result?: { places?: unknown } }
+  if (top.ok !== true || !top.result || !Array.isArray(top.result.places)) {
+    return { status: 'unrecognized' }
+  }
+  for (const item of top.result.places) {
+    const entry = parseOrcaAgentObject(item)
+    if (entry && (!expectedId || entry.orcaSessionId === expectedId)) {
+      return { status: 'found', entry }
+    }
+  }
+  return { status: 'missing' }
+}
+
+export interface OrcaAgentReadEntry {
+  kind?: string
+  role?: string
+  text?: string
+  shortened?: boolean
+}
+
+export interface OrcaAgentReadResult {
+  kind?: string
+  agent?: string
+  limited?: boolean
+  entries: OrcaAgentReadEntry[]
+}
+
+export function parseOrcaAgentRead(stdout: string, exitCode: number): OrcaAgentReadResult | null {
+  if (exitCode !== 0) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(stdout)
+  } catch {
+    return null
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+  const top = parsed as {
+    ok?: unknown
+    result?: { kind?: unknown; agent?: unknown; limited?: unknown; entries?: unknown }
+  }
+  if (top.ok !== true || !top.result || !Array.isArray(top.result.entries)) return null
+  const entries: OrcaAgentReadEntry[] = []
+  for (const item of top.result.entries) {
+    if (item && typeof item === 'object' && !Array.isArray(item)) {
+      const o = item as { kind?: unknown; role?: unknown; text?: unknown; shortened?: unknown }
+      entries.push({
+        ...(typeof o.kind === 'string' ? { kind: o.kind } : {}),
+        ...(typeof o.role === 'string' ? { role: o.role } : {}),
+        ...(typeof o.text === 'string' ? { text: o.text } : {}),
+        ...(o.shortened === true ? { shortened: true } : {}),
+      })
+    } else {
+      entries.push({})
+    }
+  }
+  return {
+    ...(typeof top.result.kind === 'string' ? { kind: top.result.kind } : {}),
+    ...(typeof top.result.agent === 'string' ? { agent: top.result.agent } : {}),
+    ...(typeof top.result.limited === 'boolean' ? { limited: top.result.limited } : {}),
+    entries,
+  }
 }
 
 interface CacheEntry {
@@ -188,7 +279,22 @@ function extractHeldWarning(top: Record<string, unknown>): string | undefined {
     check(top.warning) ||
     check(top.warnings)
   ) {
-    return 'Orca accepted the message, but delivery to the recipient is currently held (recipient_delivery_held)'
+    const said = heldMessage([res?.warnings, res?.warning, top.warnings, top.warning])
+    return `Orca accepted the message, but delivery to the recipient is currently held (recipient_delivery_held)${said ? `: ${said}` : ''}`
+  }
+  return undefined
+}
+
+/** Orca's own words for a held delivery (ADR-0103: its `message` says what the recipient waits on), on one bounded line. */
+function heldMessage(places: unknown[]): string | undefined {
+  for (const place of places) {
+    for (const w of Array.isArray(place) ? place : [place]) {
+      if (!w || typeof w !== 'object' || Array.isArray(w)) continue
+      const o = w as Record<string, unknown>
+      if (o.code !== 'recipient_delivery_held' || typeof o.message !== 'string') continue
+      const line = o.message.replace(/\s+/g, ' ').trim()
+      if (line) return line.length > 300 ? `${line.slice(0, 299)}…` : line
+    }
   }
   return undefined
 }

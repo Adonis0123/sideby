@@ -82,6 +82,8 @@ cc-switch's docs describe that switch: it writes the live settings file ([README
 |---|---|---|
 | Find any past session of any account by what you remember, grouped by project, read it and continue it where it was | **Sessions › History** in the panel, or `sideby history "fix login" --project .` | [History](docs/guide/panel.md#history) |
 | See what every account is running right now and copy one session for another AI | **Sessions › Running** in the panel, or `sideby sessions` | [Sessions](docs/guide/panel.md#sessions) |
+| Restart idle Claude Code sessions in their Orca tabs so they load a new plugin or setting | **Restart session** in a session's **…** menu, or `sideby sessions restart` | [Commands](docs/guide/commands.md) |
+| Put a button on a chat card that starts an agent in an Orca worktree, or takes you back to a running Orca terminal, when you open it | `sideby orca launch-link` (`--switch-terminal` for a terminal); opening the link acts from a panel page | [Commands](docs/guide/commands.md) |
 | Send a running session a message, screenshots included | **Send to it** on a running session, or `sideby send claude:work "run the tests"` | [Send to a session](docs/guide/panel.md#send-to-a-session) |
 | Hand a task to your own AI from the panel: set up an account, fix a problem, support a new tool | **Let AI do it** in the panel, or `sideby ask` | [Let AI do it](docs/guide/panel.md#let-ai-do-it) |
 | See quota at a glance in the macOS menu bar | **Settings › Startup** in the panel, or `sideby menubar on` | [Quota in the menu bar](docs/guide/usage.md#quota-in-the-menu-bar) |
@@ -91,7 +93,7 @@ cc-switch's docs describe that switch: it writes the live settings file ([README
 | See every account's quota (no setup) | `sideby quota` | [Claude quota](docs/guide/usage.md#claude-quota) |
 | Find the cheapest auto-compact size from your own sessions, and use it in one click | `sideby tune` (or the panel's Context tuning tab) | [Context tuning](docs/guide/usage.md#context-tuning) |
 | See each account's model and effort, and set them per account | `sideby model <account>` (or click the model in the panel) | [Model and effort](docs/guide/usage.md#model-and-effort) |
-| Stop Claude and Codex when your requests would leave from a country you did not allow, for example when the proxy stopped | **Settings › Network check** in the panel, or `sideby network on` | [Network check](docs/guide/usage.md#network-check) |
+| Stop Claude and Codex when your requests would leave from a country you did not allow, for example when the proxy stopped, or optionally from an exit IP you did not allow | **Settings › Network check** in the panel, or `sideby network on` (`sideby network ip lock` for the exit IP) | [Network check](docs/guide/usage.md#network-check) |
 | Choose whether Claude sessions connect to claude.ai by themselves (Remote Control), for every account at once | `sideby remote-control off` or `on` (or the panel's Settings) | [Remote Control](docs/guide/usage.md#remote-control) |
 | Pin the accounts you use most, put tools and accounts in your own order, and hide the ones you never use | `sideby pin claude:work`, `sideby order`, `sideby hide grok` (or the panel's Settings) | [Your own order](docs/guide/usage.md#your-own-order) |
 | Give the panel other colors: five built-in Themes, your own color, or one your AI writes | **Settings › Theme** in the panel, or `sideby theme use leaf` | [Themes](docs/guide/panel.md#themes) |
@@ -99,6 +101,7 @@ cc-switch's docs describe that switch: it writes the live settings file ([README
 | Let a running task move to the next account by itself when quota runs low (off by default; see the risk) | `sideby handoff enable` (or the panel) | [Auto Handoff](docs/guide/usage.md#auto-handoff) |
 | Short commands such as `ccw` | `sideby alias add ccw claude:work` | [Shell functions](docs/guide/configuration.md#shell-functions) |
 | Reopen a session from Orca and the like in the account that holds it | `"resumeRouting": true` in config | [Resuming from other tools](docs/guide/configuration.md#resuming-from-other-tools) |
+| Choose which `agy` account new Orca Antigravity Chats use and see Chat account badges | **Sessions** in the panel, the Orca plugin, or `sideby orca setup` | [Orca Antigravity Chat](docs/guide/usage.md#show-which-account-a-session-is) |
 | Open Claude Desktop or the Codex app as one account, several side by side (macOS) | `sideby desktop claude:work` (or the panel) | [Desktop apps](docs/guide/usage.md#desktop-apps) |
 | Keep several Grok Bot windows open, each signed in to its own account (macOS) | `sideby desktop grok-bot:002` (or the panel) | [Grok Bot windows](docs/guide/usage.md#grok-bot-windows) |
 | Open the panel from the Dock or app menu | `sideby app install` | [Panel app](docs/guide/panel.md#panel-app) |
@@ -119,7 +122,7 @@ sideby starts the official binary on your `PATH` and never patches it. Tested ve
 
 ## Platforms
 
-macOS and Linux. CI runs the suite on `ubuntu-latest` and `macos-latest`, Node 22 and 24. **Windows is untested.** `sideby app` only installs a launcher on macOS and Linux. Linked items are symlinks, `sideby shell-init` prints bash and zsh functions, and the Claude quota wrapper runs `/bin/sh`.
+macOS and Linux. CI runs the suite on `ubuntu-latest` with Node 22 and 24, and on `macos-latest` with Node 24. **Windows is untested.** `sideby app` only installs a launcher on macOS and Linux. Linked items are symlinks, `sideby shell-init` prints bash and zsh functions, and the Claude quota wrapper runs `/bin/sh`.
 
 ## Roadmap
 

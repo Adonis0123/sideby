@@ -131,6 +131,25 @@
       },
       "description": "Per-Account settings keyed by `<family>:<name>`."
     },
+    "families": {
+      "type": "object",
+      "patternProperties": {
+        "^.*$": {
+          "type": "object",
+          "properties": {
+            "args": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Default Host arguments sideby passes when starting any account of this family, before `accounts.<ref>.args`, alias arguments and command-line arguments (ADR-0097)."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "description": "Per-Family settings keyed by family id (such as `claude`, `codex`, `grok`, `agy`)."
+    },
     "aliases": {
       "type": "object",
       "patternProperties": {
@@ -275,6 +294,10 @@
       "type": "boolean",
       "description": "Show the Session Label in Antigravity CLI's status bar and title via session-scoped `--settings` when sideby starts `agy` interactively (ADR-0088). On by default; false turns it off."
     },
+    "piMod": {
+      "type": "boolean",
+      "description": "Load sideby's pi extension (`-e`) when sideby starts pi interactively: the current prompt's output speed in pi's footer. On by default; false turns it off."
+    },
     "resumeRouting": {
       "type": "boolean",
       "description": "Make `sideby shell-init` also define Host-named functions (`claude`, `codex`, `grok`) that resume a session by id in the Account that holds it. Off by default."
@@ -404,7 +427,7 @@
       "properties": {
         "guard": {
           "type": "boolean",
-          "description": "Network Guard: before a Launch and before each prompt and tool call in a session sideby starts, check the country Claude Code's and Codex's requests leave from, and stop when it is not in `allow` or cannot be told. Asks the vendor's own `/cdn-cgi/trace` through the Host's proxy settings, with no credential. Off by default."
+          "description": "No longer read (ADR-0099): Network Guard's switch now lives in `~/.config/network-guard/config.json` (`$XDG_CONFIG_HOME/network-guard/config.json`), set with `sideby network on|off`. sideby copies this value there once when that file does not exist; it stays here for older sideby versions."
         },
         "allow": {
           "type": "array",
@@ -413,11 +436,11 @@
             "pattern": "^[A-Z]{2}$"
           },
           "uniqueItems": true,
-          "description": "Countries (ISO 3166-1 alpha-2, such as `US` or `JP`) a Host may send requests from. Network Guard cannot be turned on while it is empty."
+          "description": "No longer read (ADR-0099): the allowed countries now live in `~/.config/network-guard/config.json`, set with `sideby network allow`. sideby copies this list there once when that file does not exist."
         }
       },
       "additionalProperties": false,
-      "description": "Network Guard (spec §3.35, ADR-0053)."
+      "description": "Network Guard as older sideby versions keep it (spec §3.35, ADR-0053); no longer read since ADR-0099."
     },
     "advisor": {
       "type": "object",
@@ -449,6 +472,110 @@
       "additionalProperties": false,
       "description": "Claude Code launches (spec §3.41, ADR-0074; `carryTrust`: spec §3.43, ADR-0078; `shareMemory`: spec §3.44, ADR-0081)."
     },
+    "skillScopes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "paths",
+          "skills"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+            "description": "A short name for the scope, such as `work`."
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^(~|~/.*|/.*)$"
+            },
+            "minItems": 1,
+            "description": "Folders the skills belong to: absolute, or starting with `~/`. A project inside one of them (its main checkout, for a git worktree) sees the skills."
+          },
+          "skills": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            },
+            "description": "Skill names, as the Host lists them (`deploy`, `my-plugin:review`)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "description": "Skill Scopes (spec §3.49, ADR-0106): skills that belong to some folders only. A Claude Code or Codex session sideby starts in a git repository outside every path of the scopes that list a skill does not see that skill (Claude: `skillOverrides` in sideby's `--settings`; Codex: `-c skills.config`). Outside any git repository, in a folder sideby cannot tell and in sessions sideby does not start, every skill stays visible; other tools are left as they are (a skill manager may turn skills off there for every project). Not set: nothing is hidden."
+    },
+    "repoSkills": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "root",
+          "keep"
+        ],
+        "properties": {
+          "root": {
+            "type": "string",
+            "pattern": "^(~|~/.*|/.*)$",
+            "description": "A git repository's main checkout: absolute, or starting with `~/`. Sessions in it or in any of its worktrees get this entry."
+          },
+          "keep": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            },
+            "description": "The repository's skills that stay listed as usual (folder names under `.claude/skills` or `.agents/skills`)."
+          },
+          "others": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "user-invocable-only"
+              },
+              {
+                "type": "string",
+                "const": "name-only"
+              },
+              {
+                "type": "string",
+                "const": "off"
+              }
+            ],
+            "description": "How Claude Code lists the rest: `user-invocable-only` (default; the AI does not see it, `/<name>` still runs it), `name-only` (its name without the description) or `off`. Codex turns the rest off whatever this says."
+          },
+          "collapse": {
+            "type": "object",
+            "patternProperties": {
+              "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "const": "name-only"
+                  },
+                  {
+                    "type": "string",
+                    "const": "user-invocable-only"
+                  },
+                  {
+                    "type": "string",
+                    "const": "off"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "description": "Skills listed less in this repository's sessions (spec §3.51, ADR-0108), each at its own mode: any skill, your own, a scoped one or one the repository ships (even one in `keep`). Where several lists name a skill the strictest mode wins (`off` over `user-invocable-only` over `name-only`). Codex has no name-only: a name-only skill the checkout does not ship stays listed there; every other one is turned off."
+          }
+        },
+        "additionalProperties": false
+      },
+      "description": "Repository skills on demand (spec §3.50, ADR-0107): for a git repository whose main checkout is an entry's `root`, a Claude Code or Codex session sideby starts in it, or in one of its worktrees, lists the skills the session's own checkout ships in `.claude/skills` and `.agents/skills` (folder names only) and keeps those outside `keep` out of the AI's list (Claude: `skillOverrides` at `others` in sideby's `--settings`; Codex: `-c skills.config` with `enabled=false`). An entry's `collapse` lists any skill less there, each at its own mode (ADR-0108). A skill a Skill Scope turns off stays off. When the folders cannot be read, in other tools and in sessions sideby does not start, every skill stays listed. A skill manager usually writes the whole list. Not set: nothing changes."
+    },
     "agy": {
       "type": "object",
       "properties": {
@@ -461,6 +588,41 @@
       },
       "additionalProperties": false,
       "description": "Antigravity CLI launches and account picking (ADR-0091)."
+    },
+    "orca": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "type": "string",
+          "pattern": "^(auto|agy:[a-z0-9][a-z0-9-]*)$",
+          "description": "Default Antigravity CLI account for new Orca Chats (`auto` or `agy:<name>`, ADR-0096). Defaults to `auto`."
+        },
+        "autoTag": {
+          "type": "boolean",
+          "description": "Automatically prefix new Orca Antigravity Chat tab titles with `[agy00x]` on first start (ADR-0096). Defaults to `false`."
+        },
+        "surface": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "chat"
+            },
+            {
+              "type": "string",
+              "const": "terminal"
+            }
+          ],
+          "description": "How Orca opens Antigravity CLI AI Tasks and historical session continuations (`chat` or `terminal`, ADR-0098). Defaults to `chat`."
+        },
+        "openLimit": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 50,
+          "description": "How many worktrees `sideby orca open` made may be in Orca at once; 0 for no limit (ADR-0111). Defaults to 3."
+        }
+      },
+      "additionalProperties": false,
+      "description": "Orca Antigravity Chat routing and `sideby orca open` (ADR-0096, ADR-0098, ADR-0111)."
     },
     "unattended": {
       "type": "object",
@@ -547,6 +709,14 @@
             }
           ],
           "description": "Answer Wait (ADR-0077): how many minutes a question or a permission prompt shown in a Claude session sideby started waits for a person. Once it has waited this long with nobody answering and Unattended Mode is on, the session goes on as Unattended Mode would: the question with the recommended choice where it can be undone, the permission prompt refused (never allowed); each is kept as a Pending Decision. A turn that ended on a question written as text goes on the same way. `false`: never, questions wait for you. Not set: 10 minutes."
+        },
+        "askWhileHere": {
+          "type": "boolean",
+          "description": "When true (ADR-0094), sessions ask normally during Schedule Slots while the local macOS console is unlocked and had input within 10 minutes; defaults to true on first Slot creation on macOS, false when omitted on existing schedules."
+        },
+        "whenAway": {
+          "type": "boolean",
+          "description": "When true (ADR-0094), Unattended Mode activates automatically outside Schedule Slots when the local macOS console is locked or idle for 10+ minutes. False by default."
         }
       },
       "additionalProperties": false,
@@ -652,6 +822,50 @@
       },
       "additionalProperties": false,
       "description": "Display Order (spec §3.25): the order you gave families and accounts in the Panel, the accounts you pinned, and what you hid. Display only: it never changes which account a Handoff picks."
+    },
+    "disabled": {
+      "type": "object",
+      "properties": {
+        "families": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true,
+          "description": "Family ids paused from quota checks, picks, handoffs, AI Tasks and launches (ADR-0095). Session History and shared items stay intact."
+        },
+        "accounts": {
+          "type": "object",
+          "patternProperties": {
+            "^.*$": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "uniqueItems": true
+            }
+          },
+          "description": "Per family, account names paused individually (ADR-0095); same-login directories are toggled together."
+        },
+        "keep": {
+          "type": "object",
+          "patternProperties": {
+            "^.*$": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "uniqueItems": true
+            }
+          },
+          "description": "Per disabled family, API account names that stay runnable as explicit exceptions (ADR-0095). Preserved across enable/disable."
+        }
+      },
+      "additionalProperties": false,
+      "description": "Disabled Families and Accounts (ADR-0095): pauses quota fetches, picks, handoffs and launches while keeping Session History and configuration."
     },
     "quota": {
       "type": "object",

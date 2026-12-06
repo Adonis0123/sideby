@@ -15,60 +15,14 @@ import {
   ORCA_STRUCTURED_VAR,
   OrcaPreSendError,
   OrcaSendTimeout,
-  orcaAgents,
   runOrcaSend,
 } from '../../core/orca-chat.ts'
-import { ORCA_HANDLE_VAR, orcaHandles, systemOrca } from '../../panel/orca.ts'
 import type { Delivery, DeliveryRequest } from '../messaging.ts'
-import { agyLiveSessions } from './live-sessions.ts'
-import { classifyAgyArgs } from './mod.ts'
+import { verifyOrcaSender } from '../orca-sender.ts'
+import { agyLiveSessions, ORCA_SHARED_PROVIDER_VAR } from './live-sessions.ts'
+import { isAgyAcpLaunch } from './mod.ts'
 
 const AGY_SEND_DIR = 'agy-send'
-
-async function verifyOrcaSender(req: DeliveryRequest): Promise<{ from?: string; note?: string }> {
-  if (req.fromUser) {
-    return {
-      note: 'Messages sent from the Panel cannot deliver directly to an Orca Chat yet; paste the line into its chat tab',
-    }
-  }
-  if (req.senderConflict) {
-    return {
-      note: 'sideby could not verify which session sent this message; paste the line into its tab',
-    }
-  }
-  const { rt, deps } = req
-  const callerAgentId = normalizeOrcaSessionId(rt.env[ORCA_AGENT_SESSION_VAR])
-  if (callerAgentId) {
-    if (req.from && !req.from.guessed && req.from.orcaSessionId === callerAgentId) {
-      return { from: `${ORCA_SESSION_PREFIX}${callerAgentId}` }
-    }
-    const agents = await orcaAgents(rt.env, {
-      ...(deps.orcaAgents ? { run: deps.orcaAgents } : {}),
-      bypassCache: true,
-    })
-    if (agents?.has(callerAgentId)) {
-      return { from: `${ORCA_SESSION_PREFIX}${callerAgentId}` }
-    }
-    return {
-      note: 'sideby could not verify this Orca Chat sender; paste the line into its chat tab',
-    }
-  }
-  const callerTerminal = rt.env[ORCA_HANDLE_VAR]?.trim()
-  if (callerTerminal && rt.env[ORCA_STRUCTURED_VAR] !== '1') {
-    const handles = deps.orcaHandles
-      ? await deps.orcaHandles().catch(() => new Set<string>())
-      : await orcaHandles(systemOrca(rt.env))
-    if (handles.has(callerTerminal)) {
-      return { from: callerTerminal }
-    }
-    return {
-      note: 'sideby could not verify this Orca terminal sender; paste the line into its chat tab',
-    }
-  }
-  return {
-    note: 'Direct delivery to an Orca Chat requires running inside a verified Orca terminal or Chat; paste the line into its chat tab',
-  }
-}
 
 export async function deliverAgy(req: DeliveryRequest): Promise<Delivery> {
   const { rt, to, acct, pid, procs, deps } = req
@@ -80,13 +34,19 @@ export async function deliverAgy(req: DeliveryRequest): Promise<Delivery> {
     )
   }
   if (!to.orcaSessionId) {
+    // WHY: ADR-0117. A Chat of Orca's shared `agy acp` process has no Orca session id sideby can read.
+    const shared = await procs.envVar(pid, ORCA_SHARED_PROVIDER_VAR).catch(() => undefined)
+    if (shared === 'antigravity')
+      return paste(
+        'Orca runs this Antigravity CLI chat in a shared process sideby cannot message; paste the line into its chat',
+      )
     return paste(
       'Antigravity CLI cannot receive messages directly outside an Orca Chat; paste the line into its tab',
     )
   }
 
-  const sender = await verifyOrcaSender(req)
-  if (!sender.from) return paste(sender.note!)
+  const sender = await verifyOrcaSender(req, 'its chat tab')
+  if (sender.from === undefined) return paste(sender.note)
 
   // WHY: pre-send best-effort drift check on target pid/procStart, ORCA_AGENT_SESSION_ID, active conversation_id and
   // title right before invoking Orca (ADR-0088).
@@ -103,7 +63,7 @@ export async function deliverAgy(req: DeliveryRequest): Promise<Delivery> {
     return paste(`${to.label} changed since it was listed; paste this line into its chat tab`)
   }
   const freshArgs = (await procs.argv(pid)) ?? hostArgs(freshProc.command)
-  if (!runsHost(freshProc.command, 'agy') || classifyAgyArgs(freshArgs).subcommand !== 'acp') {
+  if (!runsHost(freshProc.command, 'agy') || !isAgyAcpLaunch(freshArgs)) {
     return paste(`${to.label} is no longer an Orca Chat process; paste this line into its chat tab`)
   }
   const [structured, targetAgentEnv] = await Promise.all([

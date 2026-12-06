@@ -141,13 +141,210 @@ export function envFromPs(argvOut: string, ewwOut: string, name: string): string
   return env.slice(from, next ? next.index : undefined)
 }
 
+/** WHY: parses `ps -o pid=,command=` lines by PID so batched `ps` replaces per-PID spawns. */
+export function parsePsByPid(out: string): Map<number, string> {
+  const byPid = new Map<number, string>()
+  for (const line of out.split('\n')) {
+    const m = /^\s*(\d+)\s+(.*)$/.exec(line)
+    if (!m) continue
+    byPid.set(Number(m[1]), m[2]!)
+  }
+  return byPid
+}
+
+/** WHY: parses `lsof -n -P -Fpn` output by PID so one batched `lsof` replaces per-PID spawns. */
+export function parseLsofByPid(out: string): Map<number, string[]> {
+  const byPid = new Map<number, string[]>()
+  let current: string[] | undefined
+  for (const line of out.split('\n')) {
+    if (line.startsWith('p')) {
+      const pid = Number(line.slice(1))
+      if (Number.isInteger(pid) && pid > 0) {
+        current = byPid.get(pid)
+        if (!current) {
+          current = []
+          byPid.set(pid, current)
+        }
+      } else {
+        current = undefined
+      }
+      continue
+    }
+    if (current && line.startsWith('n/')) current.push(line.slice(1))
+  }
+  return byPid
+}
+
+const BATCH_PID_LIMIT = 64
+
 /** The real `ps` and `lsof`, found on `env.PATH`. */
 export function systemDeps(env: Env): LiveSessionDeps {
-  const tool = async (name: string): Promise<string> => {
-    const bin = await which(name, env)
-    if (!bin) throw new Error(`\`${name}\` is not on PATH`)
-    return bin
+  const bins = new Map<string, Promise<string>>()
+  const tool = (name: string): Promise<string> => {
+    let p = bins.get(name)
+    if (!p) {
+      p = which(name, env).then((bin) => {
+        if (!bin) throw new Error(`\`${name}\` is not on PATH`)
+        return bin
+      })
+      bins.set(name, p)
+    }
+    return p
   }
+
+  type EnvReq = {
+    name: string
+    resolve: (v: string | undefined) => void
+    reject: (err: Error) => void
+  }
+  const envBatches = new Map<AbortSignal | undefined, Map<number, EnvReq[]>>()
+  const openBatches = new Map<AbortSignal | undefined, Map<number, ((files: string[]) => void)[]>>()
+
+  const resolvePidEnv = (argvOut: string, ewwOut: string, reqs: EnvReq[]): boolean => {
+    const values: (string | undefined)[] = []
+    try {
+      for (const req of reqs) values.push(envFromPs(argvOut, ewwOut, req.name))
+    } catch {
+      return false
+    }
+    for (let i = 0; i < reqs.length; i++) reqs[i]!.resolve(values[i])
+    return true
+  }
+
+  const readSinglePidEnv = async (
+    ps: string,
+    pid: number,
+    reqs: EnvReq[],
+    signal?: AbortSignal,
+  ): Promise<void> => {
+    try {
+      const [argvOut, ewwOut] = await Promise.all([
+        run(ps, ['-ww', '-o', 'command=', '-p', String(pid)], env, signal),
+        run(ps, ['eww', '-o', 'command=', '-p', String(pid)], env, signal),
+      ])
+      for (const req of reqs) req.resolve(envFromPs(argvOut, ewwOut, req.name))
+    } catch (err) {
+      const e = err instanceof Error ? err : new Error(String(err))
+      for (const req of reqs) req.reject(e)
+    }
+  }
+
+  const flushEnvBatch = async (
+    signal: AbortSignal | undefined,
+    batch: Map<number, EnvReq[]>,
+  ): Promise<void> => {
+    if (process.platform === 'linux') {
+      await Promise.all(
+        [...batch].map(async ([pid, reqs]) => {
+          try {
+            const raw = await readFile(`/proc/${pid}/environ`, 'utf8')
+            const parts = raw.split('\0')
+            for (const req of reqs) {
+              const hit = parts.find((kv) => kv.startsWith(`${req.name}=`))
+              req.resolve(hit?.slice(req.name.length + 1))
+            }
+          } catch (err) {
+            const e = new Error(
+              `the environment of process ${pid} cannot be read (${(err as NodeJS.ErrnoException).code})`,
+            )
+            for (const req of reqs) req.reject(e)
+          }
+        }),
+      )
+      return
+    }
+    let ps: string
+    try {
+      ps = await tool('ps')
+    } catch (err) {
+      const e = err instanceof Error ? err : new Error(String(err))
+      for (const reqs of batch.values()) for (const req of reqs) req.reject(e)
+      return
+    }
+    const entries = [...batch]
+    if (entries.length === 1) {
+      const [pid, reqs] = entries[0]!
+      await readSinglePidEnv(ps, pid, reqs, signal)
+      return
+    }
+    // WHY: coalesce concurrent macOS env reads into 2 batched `ps` calls per chunk, falling back per-PID only when
+    // a row is missing or fails validation (e.g. process exited mid-batch or embedded newlines in argv).
+    for (let i = 0; i < entries.length; i += BATCH_PID_LIMIT) {
+      const chunk = entries.slice(i, i + BATCH_PID_LIMIT)
+      const pidArg = chunk.map(([pid]) => pid).join(',')
+      let argvMap: Map<number, string> | undefined
+      let ewwMap: Map<number, string> | undefined
+      let batchErr: Error | undefined
+      try {
+        ;[argvMap, ewwMap] = await Promise.all([
+          run(ps, ['-ww', '-o', 'pid=,command=', '-p', pidArg], env, signal).then(parsePsByPid),
+          run(ps, ['eww', '-o', 'pid=,command=', '-p', pidArg], env, signal).then(parsePsByPid),
+        ])
+      } catch (err) {
+        batchErr = err instanceof Error ? err : new Error(String(err))
+      }
+      if (batchErr && (signal?.aborted || /did not answer within/.test(batchErr.message))) {
+        for (const [, reqs] of chunk) for (const req of reqs) req.reject(batchErr)
+        continue
+      }
+      const fallback: [number, EnvReq[]][] = []
+      for (const [pid, reqs] of chunk) {
+        const argvOut = argvMap?.get(pid)
+        const ewwOut = ewwMap?.get(pid)
+        if (argvOut !== undefined && ewwOut !== undefined && resolvePidEnv(argvOut, ewwOut, reqs)) continue
+        fallback.push([pid, reqs])
+      }
+      if (fallback.length) {
+        await mapLimit(fallback, 4, ([pid, reqs]) => readSinglePidEnv(ps, pid, reqs, signal))
+      }
+    }
+  }
+
+  const flushOpenBatch = async (
+    signal: AbortSignal | undefined,
+    batch: Map<number, ((files: string[]) => void)[]>,
+  ): Promise<void> => {
+    let lsof: string
+    try {
+      lsof = await tool('lsof')
+    } catch {
+      for (const resolvers of batch.values()) for (const r of resolvers) r([])
+      return
+    }
+    const entries = [...batch]
+    if (entries.length === 1) {
+      const [pid, resolvers] = entries[0]!
+      let files: string[] = []
+      try {
+        const out = await run(lsof, ['-n', '-P', '-Fn', '-p', String(pid)], env, signal)
+        files = out
+          .split('\n')
+          .filter((l) => l.startsWith('n/'))
+          .map((l) => l.slice(1))
+      } catch {
+        files = []
+      }
+      for (const r of resolvers) r(files)
+      return
+    }
+    // WHY: one `lsof -n -P -Fpn -p p1,p2,...` per chunk replaces N individual spawns during Live Session scans.
+    for (let i = 0; i < entries.length; i += BATCH_PID_LIMIT) {
+      const chunk = entries.slice(i, i + BATCH_PID_LIMIT)
+      const pidArg = chunk.map(([pid]) => pid).join(',')
+      let byPid: Map<number, string[]>
+      try {
+        const out = await run(lsof, ['-n', '-P', '-Fpn', '-p', pidArg], env, signal)
+        byPid = parseLsofByPid(out)
+      } catch {
+        byPid = new Map()
+      }
+      for (const [pid, resolvers] of chunk) {
+        const files = byPid.get(pid) ?? []
+        for (const r of resolvers) r(files)
+      }
+    }
+  }
+
   return {
     async processes(signal) {
       // Only this user's processes; UTC and the C locale make `lstart` one fixed format to read.
@@ -161,25 +358,25 @@ export function systemDeps(env: Env): LiveSessionDeps {
       )
       return parsePs(out)
     },
-    async envVar(pid, name, signal) {
-      if (process.platform === 'linux') {
-        let raw: string
-        try {
-          raw = await readFile(`/proc/${pid}/environ`, 'utf8')
-        } catch (err) {
-          throw new Error(
-            `the environment of process ${pid} cannot be read (${(err as NodeJS.ErrnoException).code})`,
-          )
+    envVar(pid, name, signal) {
+      return new Promise((resolve, reject) => {
+        let batch = envBatches.get(signal)
+        if (!batch) {
+          batch = new Map()
+          envBatches.set(signal, batch)
+          queueMicrotask(() => {
+            const current = envBatches.get(signal)
+            if (current === batch) envBatches.delete(signal)
+            void flushEnvBatch(signal, batch!)
+          })
         }
-        const hit = raw.split('\0').find((kv) => kv.startsWith(`${name}=`))
-        return hit?.slice(name.length + 1)
-      }
-      const ps = await tool('ps')
-      const [argvOut, ewwOut] = await Promise.all([
-        run(ps, ['-ww', '-o', 'command=', '-p', String(pid)], env, signal),
-        run(ps, ['eww', '-o', 'command=', '-p', String(pid)], env, signal),
-      ])
-      return envFromPs(argvOut, ewwOut, name)
+        let reqs = batch.get(pid)
+        if (!reqs) {
+          reqs = []
+          batch.set(pid, reqs)
+        }
+        reqs.push({ name, resolve, reject })
+      })
     },
     async argv(pid) {
       if (process.platform !== 'linux') return undefined
@@ -193,16 +390,25 @@ export function systemDeps(env: Env): LiveSessionDeps {
         return undefined
       }
     },
-    async openFiles(pid, signal) {
-      try {
-        const out = await run(await tool('lsof'), ['-n', '-P', '-Fn', '-p', String(pid)], env, signal)
-        return out
-          .split('\n')
-          .filter((l) => l.startsWith('n/'))
-          .map((l) => l.slice(1))
-      } catch {
-        return []
-      }
+    openFiles(pid, signal) {
+      return new Promise((resolve) => {
+        let batch = openBatches.get(signal)
+        if (!batch) {
+          batch = new Map()
+          openBatches.set(signal, batch)
+          queueMicrotask(() => {
+            const current = openBatches.get(signal)
+            if (current === batch) openBatches.delete(signal)
+            void flushOpenBatch(signal, batch!)
+          })
+        }
+        let resolvers = batch.get(pid)
+        if (!resolvers) {
+          resolvers = []
+          batch.set(pid, resolvers)
+        }
+        resolvers.push(resolve)
+      })
     },
   }
 }

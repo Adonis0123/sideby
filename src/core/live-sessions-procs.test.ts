@@ -5,7 +5,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { withFakeHome } from '../../testing/index.ts'
-import { isInside, systemDeps } from './live-sessions-procs.ts'
+import { isInside, parseLsofByPid, parsePsByPid, systemDeps } from './live-sessions-procs.ts'
 
 describe('process helpers', () => {
   it('tells a directory from its neighbour', () => {
@@ -13,6 +13,20 @@ describe('process helpers', () => {
     assert.equal(isInside('/h/.codex/sessions/', '/h/.codex/sessions-backup/r.jsonl'), false)
     assert.equal(isInside('/h/.codex/sessions', '/h/.codex/sessions'), false)
     assert.equal(isInside('/h/.codex/sessions', '/h/.codex/sessions/../auth.json'), false)
+    assert.deepEqual(
+      parsePsByPid('  12 agy acp\n 345 codex --foo\n'),
+      new Map([
+        [12, 'agy acp'],
+        [345, 'codex --foo'],
+      ]),
+    )
+    assert.deepEqual(
+      parseLsofByPid('p12\nfcwd\nn/tmp/a\nn->0x1\np34\nn/tmp/b\nn/tmp/c\n'),
+      new Map([
+        [12, ['/tmp/a']],
+        [34, ['/tmp/b', '/tmp/c']],
+      ]),
+    )
   })
 
   it("asks ps for this user's processes only", async () => {
@@ -20,13 +34,78 @@ describe('process helpers', () => {
       const log = join(h.bin, 'ps.args')
       await writeFile(
         join(h.bin, 'ps'),
-        `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)))\n`,
+        `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');
+const pIdx = args.indexOf('-p');
+if (pIdx !== -1) {
+  const pids = args[pIdx + 1].split(',');
+  const eww = args[0] === 'eww';
+  const withPid = args.includes('pid=,command=');
+  const lines = [];
+  for (const pid of pids) {
+    if (pid === '99') continue;
+    const cmd = 'agy acp';
+    const body = eww ? cmd + ' PATH=/bin FOO=val' + pid + ' BAR=b' + pid : cmd;
+    lines.push(withPid ? pid + ' ' + body : body);
+  }
+  if (!lines.length) process.exit(1);
+  process.stdout.write(lines.join('\\n') + '\\n');
+}
+`,
         { mode: 0o755 },
       )
-      await systemDeps({ PATH: h.bin }).processes()
-      const args = JSON.parse(await readFile(log, 'utf8')) as string[]
-      assert.deepEqual(args.slice(0, 2), ['-U', String(process.getuid!())])
-      assert.ok(!args.includes('-A'))
+      const lsofLog = join(h.bin, 'lsof.args')
+      await writeFile(
+        join(h.bin, 'lsof'),
+        `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(lsofLog)}, JSON.stringify(args) + '\\n');
+const pIdx = args.indexOf('-p');
+const pids = pIdx !== -1 ? args[pIdx + 1].split(',') : [];
+const out = pids.map((p) => 'p' + p + '\\nn/tmp/file-' + p).join('\\n') + '\\n';
+process.stdout.write(out);
+`,
+        { mode: 0o755 },
+      )
+      const deps = systemDeps({ PATH: h.bin })
+      await deps.processes()
+      const firstArgs = JSON.parse((await readFile(log, 'utf8')).trim().split('\n')[0]!) as string[]
+      assert.deepEqual(firstArgs.slice(0, 2), ['-U', String(process.getuid!())])
+      assert.ok(!firstArgs.includes('-A'))
+
+      if (process.platform !== 'linux') {
+        // WHY: concurrent multi-PID / multi-var lookups coalesce into 2 batched `ps` calls instead of N*2 spawns.
+        const [f1, b1, f2, b2] = await Promise.all([
+          deps.envVar(10, 'FOO'),
+          deps.envVar(10, 'BAR'),
+          deps.envVar(20, 'FOO'),
+          deps.envVar(20, 'BAR'),
+        ])
+        assert.deepEqual([f1, b1, f2, b2], ['val10', 'b10', 'val20', 'b20'])
+        const psCalls = (await readFile(log, 'utf8')).trim().split('\n')
+        assert.equal(psCalls.length, 3)
+
+        // WHY: a missing PID inside a batch falls back and still rejects rather than returning undefined.
+        const [okVal, missingErr] = await Promise.all([
+          deps.envVar(10, 'FOO'),
+          deps.envVar(99, 'FOO').then(
+            () => 'resolved',
+            () => 'rejected',
+          ),
+        ])
+        assert.equal(okVal, 'val10')
+        assert.equal(missingErr, 'rejected')
+      }
+
+      // WHY: concurrent openFiles calls coalesce into a single batched `lsof -n -P -Fpn -p ...` spawn.
+      const [files10, files20] = await Promise.all([deps.openFiles(10), deps.openFiles(20)])
+      assert.deepEqual(files10, ['/tmp/file-10'])
+      assert.deepEqual(files20, ['/tmp/file-20'])
+      const lsofCalls = (await readFile(lsofLog, 'utf8')).trim().split('\n')
+      assert.equal(lsofCalls.length, 1)
     })
   })
 })

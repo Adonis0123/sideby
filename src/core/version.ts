@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 
 let cached: string | undefined
 
@@ -21,6 +22,24 @@ export function packageVersion(): string {
   }
   cached = '0.0.0'
   return cached
+}
+
+/**
+ * WHY: the folder of the sideby package this code runs from (the checkout, or the folder above `dist/`): the first
+ * candidate whose package.json is sideby's. A file shipped in the package is looked up only there, never in a folder
+ * above it.
+ */
+export function packageRoot(): string | undefined {
+  for (const rel of ['../../', '../../../']) {
+    const dir = new URL(rel, import.meta.url)
+    try {
+      const pkg = JSON.parse(readFileSync(new URL('package.json', dir), 'utf8')) as { name?: string }
+      if (pkg.name === 'sideby') return fileURLToPath(dir)
+    } catch {
+      // WHY: the next layout.
+    }
+  }
+  return undefined
 }
 
 let cachedBuild: string | undefined

@@ -68,6 +68,22 @@ test('a local reading that reports a group itself keeps its own numbers for it',
   )
 })
 
+test('a newer local reading shows why a later ask failed, and not an earlier failure (ADR-0071)', () => {
+  const failedAt = (attemptedAt: string, windows: QuotaWindow[]): QuotaStoreEntry => ({
+    ...kept('2026-10-31T13:00:00Z', windows),
+    attemptedAt,
+    error: 'sign-in expired',
+  })
+  const own = local('2026-10-31T13:20:00Z', [win('5h', 5), win('7d', 23)])
+  // ADR-0071: both ways out of the newer-local branch, the plain reading and the one merged with a model group.
+  for (const windows of [[win('7d', 22)], [win('7d', 22), win('7d', 0, 'Fable')]]) {
+    const after = shownQuota(own, failedAt('2026-10-31T13:30:00Z', windows), null)
+    assert.equal(after.status === 'ok' && after.fetchError, 'sign-in expired')
+    const before = shownQuota(own, failedAt('2026-10-31T13:10:00Z', windows), null)
+    assert.equal(before.status === 'ok' && before.fetchError, undefined)
+  }
+})
+
 test('an older local reading still loses to the fetched answer whole', () => {
   const q = shownQuota(
     local('2026-10-31T12:00:00Z', [win('5h', 5), win('7d', 23)]),

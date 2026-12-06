@@ -250,6 +250,12 @@ const AccountStatus = Type.Intersect([
           'Hidden from the Panel, the menu bar and the text of `sideby list` (spec §3.25). Display only; set by `sideby list`, absent when shown.',
       }),
     ),
+    disabled: Type.Optional(
+      Type.Literal(true, {
+        description:
+          'Paused from quota checks, picks, handoffs and launches (ADR-0095). Absent when enabled.',
+      }),
+    ),
     problems: Type.Optional(Type.Array(Str)),
     desktopApp: Type.Optional(
       Type.Object(
@@ -294,6 +300,12 @@ const FamilyInfo = Type.Object({
         'Primary model-group quota window ranked for this Family when its Quota has only per-group windows (ADR-0091).',
     }),
   ),
+  defaultArgs: Type.Optional(
+    Type.Array(Str, {
+      description:
+        'Default Host arguments configured for this Family (`families.<id>.args`, ADR-0097); absent when empty.',
+    }),
+  ),
   mainOnly: Type.Optional(
     Type.Literal(true, {
       description:
@@ -313,6 +325,11 @@ const FamilyInfo = Type.Object({
     Type.Literal(true, {
       description:
         'Hidden from the Panel, the menu bar and the text of `sideby list` (spec §3.25). Display only; set by `sideby list`, absent when shown.',
+    }),
+  ),
+  disabled: Type.Optional(
+    Type.Literal(true, {
+      description: 'Paused from quota checks, picks, handoffs and launches (ADR-0095). Absent when enabled.',
     }),
   ),
 })
@@ -642,6 +659,23 @@ const HideResult = Type.Object({
   message: Str,
   display: Display,
 })
+const DisabledState = Type.Object({
+  families: Type.Optional(Type.Array(Str)),
+  accounts: Type.Optional(Type.Record(Str, Type.Array(Str))),
+  keep: Type.Optional(Type.Record(Str, Type.Array(Str))),
+})
+const DisableResult = Type.Object({
+  schemaVersion: Version,
+  target: Type.Optional(
+    Type.String({ description: 'The Family id or account ref that was disabled or enabled.' }),
+  ),
+  kind: Type.Optional(Type.Union([Type.Literal('family'), Type.Literal('account')])),
+  disabled: Type.Optional(Type.Boolean()),
+  changed: Type.Optional(Type.Boolean()),
+  kept: Type.Optional(Type.Array(Str)),
+  message: Type.Optional(Str),
+  config: DisabledState,
+})
 const Skipped = Type.Optional(Type.Array(Type.Object({ ref: Str, reason: Str })))
 const HandoffSettingsOut = HandoffSettingsSchema
 const Takeover = Type.Array(
@@ -710,6 +744,29 @@ const ResetParts = {
       'When it resets (`in 4h 20m`, `tomorrow 4:59 PM`, `Wed 4:59 PM`, `Nov 11, 4:59 PM`), or what the cell says instead: every window is past its reset, refreshing, or refresh failed.',
   }),
 }
+const MenubarUnattended = Type.Object(
+  {
+    state: Type.Union([Type.Literal('asking'), Type.Literal('paused'), Type.Literal('unattended')]),
+    headline: Str,
+    detail: Str,
+    checkedAt: Str,
+    action: Type.Optional(
+      Type.Object({
+        kind: Type.Union([
+          Type.Literal('on-4h'),
+          Type.Literal('pause'),
+          Type.Literal('resume'),
+          Type.Literal('off'),
+        ]),
+        label: Str,
+      }),
+    ),
+    pendingCount: Type.Integer({ minimum: 0 }),
+    pendingPartial: Type.Optional(Type.Boolean()),
+    pendingLabel: Type.Optional(Str),
+  },
+  { description: 'Unattended Mode summary shown at the bottom of the Menu Bar item (ADR-0094).' },
+)
 const MenubarRow = Type.Object({
   ref: Str,
   label: Str,
@@ -949,6 +1006,45 @@ const HistoryCategories = Type.Object(
   { description: 'Set when a plugin sorts Projects into Project Categories (ADR-0044).' },
 )
 
+/** One Grok account's speed status line (spec §3.52, ADR-0109). */
+const SpeedAccount = Type.Object({
+  account: Type.String(),
+  file: Type.String({ description: "The account's config.toml, with ~ for the home folder." }),
+  status: Type.Union(
+    [Type.Literal('on'), Type.Literal('off'), Type.Literal('taken'), Type.Literal('blocked')],
+    {
+      description:
+        "on: the speed shows there; off: not yet (setup adds it); taken: the account's own status line is built in, turned off or an inline table, which sideby cannot add the speed to, so it is skipped; blocked: sideby cannot change the file safely (see message).",
+    },
+  ),
+  message: Type.String(),
+  kind: Type.Optional(
+    Type.Union([Type.Literal('add'), Type.Literal('wrap')], {
+      description:
+        "add: sideby's own status line block; wrap: the account's own status line command keeps running inside sideby's, which adds the speed under its output (ADR-0110).",
+    }),
+  ),
+  command: Type.Optional(
+    Type.String({ description: "wrap: the account's own status line command, which keeps running." }),
+  ),
+  reason: Type.Optional(
+    Type.Union(
+      [
+        Type.Literal('builtin'),
+        Type.Literal('off'),
+        Type.Literal('inline'),
+        Type.Literal('multiline'),
+        Type.Literal('empty'),
+      ],
+      {
+        description:
+          'taken: builtin (Grok draws the row itself), off (turned off, or no type = "command"), inline (status_line = { … }), multiline (the command spans lines) or empty (a blank command).',
+      },
+    ),
+  ),
+  diff: Type.Optional(Type.String()),
+})
+
 export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
   pin: PinResult,
   unpin: PinResult,
@@ -967,6 +1063,8 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
   }),
   hide: HideResult,
   unhide: HideResult,
+  disable: DisableResult,
+  enable: DisableResult,
   'quota-check': Type.Object({
     schemaVersion: Version,
     family: Str,
@@ -1953,6 +2051,26 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
                 'Confirmed Orca Chat session id for a local Orca `agy acp` Chat (ADR-0088). Exposed by CLI `sideby sessions --json` only; omitted by the browser Panel.',
             }),
           ),
+          hostStatus: Type.Optional(
+            Type.Union(
+              [
+                Type.Literal('needs-you'),
+                Type.Literal('busy'),
+                Type.Literal('idle'),
+                Type.Literal('unknown'),
+              ],
+              {
+                description:
+                  "The host's own status, only where something sideby keeps (a Pending Decision, a Message) changed `status` (ADR-0112).",
+              },
+            ),
+          ),
+          orcaTerminal: Type.Optional(
+            Type.String({
+              description:
+                "The handle (`term_<uuid>`) of the live Orca terminal the session runs in, from its process's ORCA_TERMINAL_HANDLE and confirmed in Orca's own terminal list (ADR-0101). Exposed by CLI `sideby sessions --json` only; never on a Panel page.",
+            }),
+          ),
           reference: Type.String({
             description:
               'The Session Reference in English: one sentence that points another AI at the session and its record.',
@@ -2004,6 +2122,75 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
       }),
     },
     { title: 'sideby sessions --json' },
+  ),
+  'sessions-restart': Type.Object(
+    {
+      schemaVersion: Version,
+      dryRun: Type.Boolean({ description: 'True with --dry-run: only the plan, exit 0.' }),
+      applied: Type.Boolean({ description: 'True with --yes: the planned sessions were restarted.' }),
+      sessions: Type.Array(
+        Type.Object({
+          sessionId: Str,
+          label: Str,
+          account: Str,
+          family: Str,
+          outcome: Type.Union(
+            [
+              Type.Literal('planned'),
+              Type.Literal('skipped'),
+              Type.Literal('restarted'),
+              Type.Literal('unconfirmed'),
+              Type.Literal('failed'),
+            ],
+            {
+              description:
+                'planned: will restart (preview); skipped: a check failed, see reason; restarted: back with the same id on newPid; unconfirmed: the line was typed but the session did not show in time; failed: see reason.',
+            },
+          ),
+          reason: Type.Optional(
+            Type.String({
+              description:
+                'Why it was skipped or failed: not-supported, guessed, not-in-orca, shared-terminal, this-session, busy, waits-for-you, message-waiting, not-from-shell, args-unclear, screen-unreadable, input-not-empty, background-work, changed, send-failed, did-not-exit, disabled, in-progress, shell-busy, resume-not-sent (spec §3.54).',
+            }),
+          ),
+          detail: Type.Optional(
+            Type.String({ description: 'What the reason means and what to do, in plain words.' }),
+          ),
+          command: Type.Optional(
+            Type.String({
+              description:
+                'Planned: the line typed into its Orca terminal after /exit. Skipped: the line to run by hand after ending it. shell-busy and resume-not-sent: the line to run in its tab now.',
+            }),
+          ),
+          pid: Type.Optional(Type.Integer()),
+          newPid: Type.Optional(Type.Integer({ description: 'The process of the restarted session.' })),
+        }),
+      ),
+    },
+    { title: 'sideby sessions restart --json' },
+  ),
+  'sessions-open': Type.Object(
+    {
+      schemaVersion: Version,
+      focused: Type.Union([Type.Literal('tab'), Type.Literal('workspace')], {
+        description:
+          'tab: Orca now shows the terminal tab the session runs in. workspace: its tab could not be found, so Orca shows the workspace its folder belongs to. A session outside Orca is an error (code not-in-orca) instead.',
+      }),
+      workspace: Type.Optional(
+        Type.String({
+          description: 'With focused workspace: the Orca workspace opened, with the home folder as ~.',
+        }),
+      ),
+      sessionId: Str,
+      label: Type.String({ description: 'The Session Label of the session brought to the front.' }),
+      handedOverFrom: Type.Optional(
+        Type.String({
+          description:
+            'The session id that was named, when an Auto Handoff chain led from it to this session (ADR-0057).',
+        }),
+      ),
+    },
+    { title: 'sideby sessions open --json' },
   ),
   'sessions-open-run': Type.Object(
     {
@@ -2274,14 +2461,38 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
   network: Type.Object(
     {
       schemaVersion: Version,
-      guard: Type.Boolean({ description: 'Config `network.guard`: Network Guard is switched on.' }),
+      guard: Type.Boolean({
+        description: 'Network Guard is switched on with a country allowed (`guard` in the settings file).',
+      }),
       allow: Type.Array(Str, {
-        description: 'Allowed countries (ISO 3166-1 alpha-2), config `network.allow`.',
+        description: 'Allowed countries (ISO 3166-1 alpha-2), `allow` in the settings file.',
+      }),
+      allowIp: Type.Array(Str, {
+        description:
+          'Allowed exit IP addresses, `allowIp` in the settings file: while on, a request passes only when its country is allowed and, when this is not empty, its exit address is one of these. Empty: any address.',
       }),
       active: Type.Boolean({
         description: 'It checks Launches now: switched on, a country allowed, and not in CI.',
       }),
       ci: Type.Boolean({ description: 'Running in CI, where it makes no request and checks nothing.' }),
+      file: Type.Optional(
+        Type.String({
+          description:
+            'The settings file, shared with other Network Guard tools (ADR-0099): `$XDG_CONFIG_HOME/network-guard/config.json`, default `~/.config/network-guard/config.json`.',
+        }),
+      ),
+      problem: Type.Optional(
+        Type.Object(
+          {
+            state: Type.Union([Type.Literal('newer'), Type.Literal('unreadable')]),
+            reason: Type.String(),
+          },
+          {
+            description:
+              'The settings file cannot be used: newer (a format this sideby does not know; update sideby) or unreadable. Claude and Codex subscription Launches are refused meanwhile, and `guard` and `allow` read off.',
+          },
+        ),
+      ),
       targets: Type.Array(
         Type.Object({
           url: Type.String({ description: 'The `/cdn-cgi/trace` address asked.' }),
@@ -2305,6 +2516,9 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
           error: Type.Optional(Type.String({ description: 'Why the newest check could not tell.' })),
           ipChanged: Type.Boolean({
             description: 'The exit address changed in the last day (a notice only).',
+          }),
+          blockedByIp: Type.Boolean({
+            description: 'Blocked because the exit address is not in `allowIp` while the country is allowed.',
           }),
         }),
       ),
@@ -2456,11 +2670,45 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
       applied: Type.Boolean({
         description: 'False when only the change was shown; run again with --yes (exit 10).',
       }),
-      file: Type.String({ description: 'The config file changed.' }),
-      before: Type.Object({ guard: Type.Boolean(), allow: Type.Array(Str) }),
-      after: Type.Object({ guard: Type.Boolean(), allow: Type.Array(Str) }),
+      file: Type.String({
+        description: 'The settings file changed (ADR-0099: the shared Network Guard file).',
+      }),
+      before: Type.Object({ guard: Type.Boolean(), allow: Type.Array(Str), allowIp: Type.Array(Str) }),
+      after: Type.Object({ guard: Type.Boolean(), allow: Type.Array(Str), allowIp: Type.Array(Str) }),
+      exits: Type.Optional(
+        Type.Array(
+          Type.Object({
+            url: Type.String({ description: 'The `/cdn-cgi/trace` address asked.' }),
+            ip: Type.Optional(Type.String({ description: 'The exit address it saw now.' })),
+            loc: Type.Optional(Type.String({ description: 'The country it saw now.' })),
+            error: Type.Optional(Type.String({ description: 'Why it could not tell.' })),
+          }),
+          {
+            description:
+              '`ip lock` only: what each trace address saw now; every address found is added (two when the proxy sends the vendors through different nodes).',
+          },
+        ),
+      ),
     },
-    { title: 'sideby network on|off|allow --json' },
+    { title: 'sideby network on|off|allow|ip lock|add|remove|clear --json' },
+  ),
+  'network-ip': Type.Object(
+    {
+      schemaVersion: Version,
+      allowIp: Type.Array(Str, {
+        description: 'Allowed exit IP addresses (`allowIp` in the settings file); empty: any address.',
+      }),
+      guard: Type.Boolean({ description: 'Network Guard is switched on; the list applies only then.' }),
+      active: Type.Boolean({ description: 'It checks Launches now: on and not in CI.' }),
+      file: Type.String({ description: 'The shared settings file.' }),
+      problem: Type.Optional(
+        Type.Object({
+          state: Type.Union([Type.Literal('newer'), Type.Literal('unreadable')]),
+          reason: Type.String(),
+        }),
+      ),
+    },
+    { title: 'sideby network ip --json' },
   ),
   unattended: Type.Object(
     {
@@ -2512,6 +2760,69 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
         description:
           'Answer Wait (ADR-0077): minutes a question or permission prompt shown in a Claude session sideby started waits for a person before, with Unattended Mode on, the session goes on without an answer. null: never. 10 when config `unattended.answerWait` is not set. Change it with `sideby unattended wait <minutes>|off`.',
       }),
+      askWhileHere: Type.Boolean({
+        description:
+          'When true, Schedule Slots ask normally while the local macOS graphical console has recent activity (ADR-0094).',
+      }),
+      askWhileHerePrompt: Type.Optional(
+        Type.Boolean({
+          description:
+            'Present and true when an existing non-empty Schedule has not yet recorded an explicit `askWhileHere` choice on a local desktop (ADR-0094).',
+        }),
+      ),
+      whenAway: Type.Object(
+        {
+          enabled: Type.Boolean(),
+          idleMinutes: Type.Integer({ minimum: 1 }),
+        },
+        {
+          description:
+            'Whether Unattended Mode turns on automatically outside a Slot when the local macOS screen has been locked for 5 minutes or idle for `idleMinutes` (ADR-0094, ADR-0100).',
+        },
+      ),
+      presence: Type.Object(
+        {
+          state: Type.Union([Type.Literal('here'), Type.Literal('away'), Type.Literal('unknown')]),
+          reason: Type.Union([
+            Type.Literal('active'),
+            Type.Literal('locked'),
+            Type.Literal('locked-briefly'),
+            Type.Literal('idle'),
+            Type.Literal('not-local'),
+            Type.Literal('probe-blocked'),
+            Type.Literal('probe-failed'),
+          ]),
+          source: Type.Union([Type.Literal('macos'), Type.Literal('none')]),
+          checkedAt: Str,
+          idleSeconds: Type.Optional(Type.Integer({ minimum: 0 })),
+          locked: Type.Optional(Type.Boolean()),
+        },
+        { description: 'Local Desktop Presence probe reading used to interpret policy (ADR-0094).' },
+      ),
+      effective: Type.Object(
+        {
+          state: Type.Union([Type.Literal('asking'), Type.Literal('paused'), Type.Literal('unattended')]),
+          askNormally: Type.Boolean(),
+          reason: Type.Union([
+            Type.Literal('manual'),
+            Type.Literal('session'),
+            Type.Literal('slot'),
+            Type.Literal('slot-locked'),
+            Type.Literal('slot-idle'),
+            Type.Literal('here-in-slot'),
+            Type.Literal('probe-failed'),
+            Type.Literal('paused'),
+            Type.Literal('away-locked'),
+            Type.Literal('away-idle'),
+            Type.Literal('off'),
+          ]),
+          until: Type.Optional(Str),
+        },
+        {
+          description:
+            'Effective unattended outcome combining Unattended Policy and Desktop Presence (`ADR-0094`), keeping manual `until` separate from overlapping later Slots.',
+        },
+      ),
       pending: Type.Integer({ description: 'Open Pending Decisions (`sideby unattended pending`).' }),
       attended: Type.Array(
         Type.Object({
@@ -2538,7 +2849,7 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
         Type.Union([Type.Literal('covered'), Type.Literal('needs-trust'), Type.Literal('not-covered')]),
         {
           description:
-            'Per family: covered (sessions get the hook), needs-trust (Codex runs it once the user trusts it in /hooks), not-covered (no hook sideby can add, not yet set up for agy, or the feature was never used).',
+            'Per family: covered (sessions get the hook), needs-trust (Codex runs it once the user trusts it in /hooks), not-covered (no hook sideby can add, not yet set up for agy or grok, or the feature was never used).',
         },
       ),
       agySetup: Type.Optional(
@@ -2551,6 +2862,19 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
           {
             description:
               'Antigravity CLI global hooks.json status (ADR-0089): enabled once `sideby unattended setup agy --yes` added `sideby-unattended`, ready when it can be added, blocked with what to fix.',
+          },
+        ),
+      ),
+      grokSetup: Type.Optional(
+        Type.Object(
+          {
+            status: Type.Union([Type.Literal('enabled'), Type.Literal('ready'), Type.Literal('blocked')]),
+            file: Str,
+            message: Str,
+          },
+          {
+            description:
+              'Grok Build hook file status (ADR-0104): enabled once `sideby unattended setup grok --yes` added `~/.grok/hooks/sideby-unattended.json`, ready when it can be added, blocked with what to fix.',
           },
         ),
       ),
@@ -2723,6 +3047,63 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
     },
     { title: 'sideby trust [--dir <path>] --json' },
   ),
+  speed: Type.Object(
+    {
+      schemaVersion: Version,
+      hosts: Type.Array(
+        Type.Object({
+          family: Type.String(),
+          title: Type.String(),
+          status: Type.Union(
+            [Type.Literal('on'), Type.Literal('off'), Type.Literal('partly'), Type.Literal('unsupported')],
+            {
+              description:
+                'on: sessions show the output speed (Grok: every account setup can change has it; one that keeps its own status line shows no speed); off: they could, once turned on or set up; partly: some Grok accounts have it and setup can add it to the others; unsupported: this AI cannot show it yet.',
+            },
+          ),
+          how: Type.String({ description: 'Where it shows, or what to do next.' }),
+          accounts: Type.Optional(
+            Type.Array(SpeedAccount, { description: "Grok Build: each account's status line." }),
+          ),
+          problem: Type.Optional(
+            Type.String({
+              description: 'Grok Build: why setup cannot run now, such as sideby missing from PATH.',
+            }),
+          ),
+        }),
+        { description: 'Each AI you have an account of (spec §3.52, ADR-0109).' },
+      ),
+    },
+    { title: 'sideby speed --json' },
+  ),
+  'speed-setup': Type.Object(
+    {
+      schemaVersion: Version,
+      action: Type.Union([Type.Literal('setup'), Type.Literal('teardown')]),
+      family: Type.String(),
+      applied: Type.Boolean({
+        description:
+          'True when files were changed; false when only the change was shown (exit 10) or nothing could be.',
+      }),
+      plan: Type.Object({
+        status: Type.Union([Type.Literal('ready'), Type.Literal('enabled'), Type.Literal('blocked')], {
+          description:
+            'ready: there is something to change (shown in diff); enabled: nothing left to do; blocked: see message and each account.',
+        }),
+        message: Type.String(),
+        diff: Type.String({ description: 'The lines added or removed per file; never a line of your own.' }),
+        accounts: Type.Array(SpeedAccount),
+        changed: Type.Optional(Type.Boolean()),
+        accountsChanged: Type.Optional(
+          Type.Array(Type.String(), {
+            description:
+              'After --yes: the accounts this call changed. Passing them to the opposite command undoes only them.',
+          }),
+        ),
+      }),
+    },
+    { title: 'sideby speed setup|teardown grok [<account>...] --json' },
+  ),
   'trust-set': Type.Object(
     {
       schemaVersion: Version,
@@ -2841,6 +3222,116 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
       file: Type.String({ description: 'The config file changed.' }),
     },
     { title: 'sideby memory on|off --json' },
+  ),
+  skills: Type.Object(
+    {
+      schemaVersion: Version,
+      action: Type.Literal('status'),
+      scopes: Type.Array(
+        Type.Object({
+          name: Str,
+          paths: Type.Array(Str, { description: 'As written in config `skillScopes`: absolute or `~/`.' }),
+          skills: Type.Array(Str),
+        }),
+        { description: 'Config `skillScopes` (spec §3.49), in order; empty when none is set.' },
+      ),
+      repoSkills: Type.Array(
+        Type.Object({
+          root: Type.String({ description: 'As written in config `repoSkills`: absolute or `~/`.' }),
+          others: Type.Union(
+            [Type.Literal('user-invocable-only'), Type.Literal('name-only'), Type.Literal('off')],
+            { description: 'How Claude Code lists the on-demand skills (Codex turns them off).' },
+          ),
+          kept: Type.Integer({
+            description: "How many skills the root's own checkout ships that `keep` lists.",
+          }),
+          onDemand: Type.Array(Str, {
+            description: "The skills the root's own checkout ships outside `keep`, sorted.",
+          }),
+          collapse: Type.Record(
+            Str,
+            Type.Union([Type.Literal('name-only'), Type.Literal('user-invocable-only'), Type.Literal('off')]),
+            {
+              description:
+                "The entry's `collapse` as written (spec §3.51, ADR-0108): skills listed less in this repository's sessions, each at its mode; empty when it has none.",
+            },
+          ),
+          keptCollapsed: Type.Integer({
+            description: 'How many of the `kept` skills `collapse` names (listed less after all; ADR-0108).',
+          }),
+          why: Type.Optional(
+            Type.String({
+              description: 'Why its skill folders were not read (then `kept` is 0 and `onDemand` empty).',
+            }),
+          ),
+        }),
+        { description: 'Config `repoSkills` (spec §3.50, ADR-0107), in order; empty when none is set.' },
+      ),
+      families: Type.Array(Str, {
+        description: 'The families whose sessions a skill scope changes (`claude`, `codex`).',
+      }),
+      dir: Type.Object(
+        {
+          path: Type.String({ description: 'The folder asked about (`--dir`, default the current one).' }),
+          project: Type.Optional(
+            Type.String({ description: "The git repository's main checkout the folder belongs to." }),
+          ),
+          hidden: Type.Array(Str, {
+            description: 'Skills a Claude Code or Codex session sideby starts there does not see, sorted.',
+          }),
+          scopes: Type.Optional(Type.Array(Str, { description: 'The scopes those skills come from.' })),
+          why: Type.Optional(Type.String({ description: 'Why every skill stays visible there.' })),
+          repo: Type.Optional(
+            Type.Object(
+              {
+                root: Type.String({
+                  description: 'The `repoSkills` entry that names the project, as written.',
+                }),
+                checkout: Type.String({
+                  description: "The checkout whose skill folders were listed (a worktree's own).",
+                }),
+                others: Type.Union([
+                  Type.Literal('user-invocable-only'),
+                  Type.Literal('name-only'),
+                  Type.Literal('off'),
+                ]),
+                onDemand: Type.Array(Str, {
+                  description:
+                    'Skills a session there gets at `others`, sorted; ones in `hidden` are not repeated.',
+                }),
+                collapse: Type.Record(
+                  Str,
+                  Type.Union([
+                    Type.Literal('name-only'),
+                    Type.Literal('user-invocable-only'),
+                    Type.Literal('off'),
+                  ]),
+                  { description: "The entry's `collapse` as written (ADR-0108)." },
+                ),
+              },
+              {
+                description:
+                  'Present when a `repoSkills` entry names the project and its skill folders were read.',
+              },
+            ),
+          ),
+          overrides: Type.Record(
+            Str,
+            Type.Union([Type.Literal('name-only'), Type.Literal('user-invocable-only'), Type.Literal('off')]),
+            {
+              description:
+                "Claude Code's `skillOverrides` a session sideby starts there gets: `hidden` at `off`, on-demand skills at `others`, `collapse` at its modes, the strictest winning (ADR-0108).",
+            },
+          ),
+          codexOff: Type.Array(Str, {
+            description:
+              'Skills a Codex session sideby starts there gets as `enabled=false`, sorted: every one of `overrides` but a name-only skill the checkout does not ship (ADR-0108).',
+          }),
+        },
+        { description: 'What a session sideby starts in the folder hides.' },
+      ),
+    },
+    { title: 'sideby skills [--dir <path>] --json' },
   ),
   browser: Type.Object(
     {
@@ -3037,8 +3528,10 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
     task: Type.Union([Str, Type.Null()]),
     account: Type.Union([Str, Type.Null()]),
     terminal: Type.Union([Str, Type.Null()]),
+    surface: Type.Optional(Type.Union([Type.Literal('chat'), Type.Literal('terminal')])),
     opened: Type.Boolean(),
     command: Type.Union([Str, Type.Null()]),
+    orcaSessionId: Type.Optional(Str),
     removedSecrets: Type.Boolean(),
     reason: Type.Optional(
       Type.String({
@@ -3050,6 +3543,8 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
           'automation-denied',
           'npx-cache',
           'unsafe-path',
+          'orca-managed-conflict',
+          'orca-shim-inactive',
           'failed',
           'unsupported-platform',
         ],
@@ -3098,6 +3593,11 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
       terminals: Type.Array(Type.Object({ id: Str, label: Str }), {
         description: 'The supported terminals installed here.',
       }),
+      orcaSurface: Type.Optional(
+        Type.Union([Type.Literal('chat'), Type.Literal('terminal')], {
+          description: 'How Orca opens Antigravity CLI (agy) AI Tasks by default: chat or terminal.',
+        }),
+      ),
       reason: Type.Union([Type.String({ enum: ['no-accounts', 'none-signed-in', 'all-full'] }), Type.Null()]),
       detail: Type.Union([Type.String({ description: 'What to do next, for a person.' }), Type.Null()]),
     },
@@ -3127,6 +3627,7 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
     schemaVersion: Version,
     preferred: Type.Union([Str, Type.Null()]),
     guess: Type.Object({ id: Str, source: Type.String({ enum: ['config', 'env', 'default'] }) }),
+    orcaSurface: Type.Optional(Type.Union([Type.Literal('chat'), Type.Literal('terminal')])),
     installed: Type.Array(
       Type.Object({ id: Str, appPath: Type.Optional(Str), executable: Type.Optional(Str) }),
     ),
@@ -3160,83 +3661,95 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
   }),
   autostart: loginItem('The login item starts this sideby with this Node.'),
   menubar: loginItem('The menu bar item runs this sideby with this Node.'),
-  'menubar-snapshot': Type.Object({
-    schemaVersion: Version,
-    title: Type.String({
-      description:
-        'The words next to the icon, such as `Codex 62%`, once the tightest tool reaches its warning level (60% of a 5-hour window, 85% of a longer one); empty otherwise.',
-    }),
-    level: Type.Union(['ok', 'warn', 'fail', 'none'].map((k) => Type.Literal(k))),
-    tooltip: Str,
-    updatedAt: Type.String({ description: 'When this snapshot was made (ISO).' }),
-    lang: Type.Union([Type.Literal('en'), Type.Literal('zh')]),
-    card: Type.Union(
-      [
-        Type.Object({
-          status: Str,
-          detail: Str,
-          level: Type.Union(['ok', 'warn', 'fail', 'none'].map((k) => Type.Literal(k))),
-        }),
-        Type.Null(),
-      ],
-      {
-        description:
-          'The card at the top of the menu: a bold status and a line naming the account; null without quota data.',
-      },
-    ),
-    hotkey: Type.Union(
-      [Type.Object({ keyCode: Type.Number(), modifiers: Type.Number(), label: Str }), Type.Null()],
-      {
-        description:
-          'The shortcut that opens the menu (config `menubar.hotkey`): a macOS key code and Carbon modifiers.',
-      },
-    ),
-    headline: Type.String({
-      description:
-        'The grey first line of the menu: which account the title belongs to; empty without quota data.',
-    }),
-    sections: Type.Array(
+  'menubar-snapshot': Type.Union(
+    [
       Type.Object({
-        family: Str,
-        title: Str,
-        logo: Type.Union([
-          Type.Object({
-            path: Str,
-            fillRule: Type.Optional(Type.String({ enum: ['nonzero', 'evenodd'] })),
-            color: Type.Optional(
-              Type.String({ description: 'Brand colour; without one the mark follows the text colour.' }),
-            ),
-            gradients: Type.Optional(
-              Type.Array(
-                Type.Object({
-                  from: Type.Tuple([Type.Number(), Type.Number()]),
-                  to: Type.Tuple([Type.Number(), Type.Number()]),
-                  color: Str,
-                }),
-                {
-                  description:
-                    'Colour washes over a multicoloured mark: each fades from `color` at `from` to clear at `to`.',
-                },
-              ),
-            ),
-          }),
-          Type.Null(),
-        ]),
-        columns: Type.Tuple([Type.Union([Str, Type.Null()]), Type.Union([Str, Type.Null()])], {
-          description: 'The window names over the two bar columns, such as `5h` and `7d`.',
-        }),
-        rows: Type.Array(MenubarRow, {
+        schemaVersion: Version,
+        title: Type.String({
           description:
-            'Pinned accounts first; then, with config `menubar.sort` `order` (default), the recommended account and Display Order, or with `room`, the Handoff ranking (usable, no quota data, over the limit, used up).',
+            'The words next to the icon, such as `Codex 62%`, once the tightest tool reaches its warning level (60% of a 5-hour window, 85% of a longer one); empty otherwise.',
         }),
-        more: Type.Union([Type.Object({ title: Str, rows: Type.Array(MenubarRow) }), Type.Null()], {
-          description: 'API key and signed-out accounts behind one submenu; null when there are none.',
+        level: Type.Union(['ok', 'warn', 'fail', 'none'].map((k) => Type.Literal(k))),
+        tooltip: Str,
+        updatedAt: Type.String({ description: 'When this snapshot was made (ISO).' }),
+        lang: Type.Union([Type.Literal('en'), Type.Literal('zh')]),
+        card: Type.Union(
+          [
+            Type.Object({
+              status: Str,
+              detail: Str,
+              level: Type.Union(['ok', 'warn', 'fail', 'none'].map((k) => Type.Literal(k))),
+            }),
+            Type.Null(),
+          ],
+          {
+            description:
+              'The card at the top of the menu: a bold status and a line naming the account; null without quota data.',
+          },
+        ),
+        hotkey: Type.Union(
+          [Type.Object({ keyCode: Type.Number(), modifiers: Type.Number(), label: Str }), Type.Null()],
+          {
+            description:
+              'The shortcut that opens the menu (config `menubar.hotkey`): a macOS key code and Carbon modifiers.',
+          },
+        ),
+        headline: Type.String({
+          description:
+            'The grey first line of the menu: which account the title belongs to; empty without quota data.',
         }),
+        sections: Type.Array(
+          Type.Object({
+            family: Str,
+            title: Str,
+            logo: Type.Union([
+              Type.Object({
+                path: Str,
+                fillRule: Type.Optional(Type.String({ enum: ['nonzero', 'evenodd'] })),
+                color: Type.Optional(
+                  Type.String({ description: 'Brand colour; without one the mark follows the text colour.' }),
+                ),
+                gradients: Type.Optional(
+                  Type.Array(
+                    Type.Object({
+                      from: Type.Tuple([Type.Number(), Type.Number()]),
+                      to: Type.Tuple([Type.Number(), Type.Number()]),
+                      color: Str,
+                    }),
+                    {
+                      description:
+                        'Colour washes over a multicoloured mark: each fades from `color` at `from` to clear at `to`.',
+                    },
+                  ),
+                ),
+              }),
+              Type.Null(),
+            ]),
+            columns: Type.Tuple([Type.Union([Str, Type.Null()]), Type.Union([Str, Type.Null()])], {
+              description: 'The window names over the two bar columns, such as `5h` and `7d`.',
+            }),
+            rows: Type.Array(MenubarRow, {
+              description:
+                'Pinned accounts first; then, with config `menubar.sort` `order` (default), the recommended account and Display Order, or with `room`, the Handoff ranking (usable, no quota data, over the limit, used up).',
+            }),
+            more: Type.Union([Type.Object({ title: Str, rows: Type.Array(MenubarRow) }), Type.Null()], {
+              description: 'API key and signed-out accounts behind one submenu; null when there are none.',
+            }),
+          }),
+          { description: 'One per Family with accounts, in Display Order.' },
+        ),
+        unattended: Type.Optional(MenubarUnattended),
+        labels: Type.Record(Str, Str, { description: 'Footer words; `{n}` in `updatedMinutes` is minutes.' }),
       }),
-      { description: 'One per Family with accounts, in Display Order.' },
-    ),
-    labels: Type.Record(Str, Str, { description: 'Footer words; `{n}` in `updatedMinutes` is minutes.' }),
-  }),
+      Type.Object({
+        schemaVersion: Version,
+        updatedAt: Type.String({ description: 'When this snapshot was made (ISO).' }),
+        lang: Type.Union([Type.Literal('en'), Type.Literal('zh')]),
+        unattended: MenubarUnattended,
+      }),
+    ],
+    { title: 'sideby menubar snapshot --json' },
+  ),
   'menubar-hotkey': Type.Union([
     Type.Object({ schemaVersion: Version, ...hotkeyProps }),
     Type.Object({
@@ -3389,6 +3902,342 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
     before: Type.Optional(Type.Unknown()),
     after: Type.Optional(Type.Unknown()),
   }),
+  'orca-status': Type.Object(
+    {
+      schemaVersion: Version,
+      shim: Type.Object({
+        installed: Type.Boolean(),
+        shimPath: Str,
+        shimDir: Str,
+        shimValid: Type.Boolean(),
+        profileShell: Type.Union([Type.Literal('zsh'), Type.Literal('bash')]),
+        profileFile: Str,
+        profileAdded: Type.Boolean(),
+        profileLoaded: Type.Boolean(),
+        profileModified: Type.Boolean(),
+        realAgyPath: Type.Union([Str, Type.Null()]),
+        shadowed: Type.Boolean(),
+        shadowedBy: Type.Union([Str, Type.Null()]),
+        probeStatus: Type.Union([
+          Type.Literal('verified'),
+          Type.Literal('missing-from-path'),
+          Type.Literal('shadowed'),
+          Type.Literal('probe-failed'),
+          Type.Literal('not-checked'),
+        ]),
+        active: Type.Boolean(),
+        sidebyBin: Str,
+      }),
+      orca: Type.Object({
+        orcaInstalled: Type.Boolean(),
+        accountsCount: Type.Integer(),
+        activeAccountId: Type.Union([Str, Type.Null()]),
+        selectedAccountId: Type.Union([Str, Type.Null()]),
+        orcaManagedConflict: Type.Union([Type.Boolean(), Type.Null()]),
+        managedActive: Type.Boolean(),
+        chatAgySignedOut: Type.Union([Type.Boolean(), Type.Null()]),
+        chatUsesAgy: Type.Union([Type.Boolean(), Type.Null()]),
+      }),
+      target: Type.Object({
+        mode: Type.Union([Type.Literal('auto'), Type.Literal('pinned')]),
+        value: Str,
+        account: Type.Optional(Str),
+        resolvedAccount: Type.Optional(Str),
+        resolvedLabel: Type.Optional(Str),
+      }),
+      options: Type.Array(
+        Type.Object({
+          value: Str,
+          label: Str,
+          ref: Type.Optional(Str),
+          disabled: Type.Optional(Type.Boolean()),
+          quotaSummary: Type.Optional(Str),
+        }),
+      ),
+      autoTag: Type.Boolean(),
+      surface: Type.Union([Type.Literal('chat'), Type.Literal('terminal')]),
+      agyAccountCount: Type.Integer(),
+      nonMainBoundCount: Type.Integer(),
+    },
+    { title: 'sideby orca status --json' },
+  ),
+  'orca-setup': Type.Object(
+    {
+      schemaVersion: Version,
+      changed: Type.Boolean(),
+      applied: Type.Boolean(),
+      shimPath: Str,
+      profileFile: Str,
+      profileShell: Type.Union([Type.Literal('zsh'), Type.Literal('bash')]),
+      block: Type.Optional(Str),
+      realAgyPath: Type.Optional(Type.Union([Str, Type.Null()])),
+      shimWritten: Type.Optional(Type.Boolean()),
+      profileStatus: Type.Optional(
+        Type.Union([Type.Literal('added'), Type.Literal('removed'), Type.Literal('unchanged')]),
+      ),
+      alreadyActive: Type.Optional(Type.Boolean()),
+      probeStatus: Type.Optional(
+        Type.Union([
+          Type.Literal('verified'),
+          Type.Literal('missing-from-path'),
+          Type.Literal('shadowed'),
+          Type.Literal('probe-failed'),
+          Type.Literal('not-checked'),
+        ]),
+      ),
+      shadowedBy: Type.Optional(Type.Union([Str, Type.Null()])),
+      importedLegacy: Type.Optional(Type.Integer()),
+      snapshottedChats: Type.Optional(Type.Integer()),
+    },
+    { title: 'sideby orca setup --json' },
+  ),
+  'orca-teardown': Type.Object(
+    {
+      schemaVersion: Version,
+      changed: Type.Boolean(),
+      applied: Type.Boolean(),
+      shimPath: Str,
+      profileFile: Str,
+      shimExists: Type.Optional(Type.Boolean()),
+      profileAdded: Type.Optional(Type.Boolean()),
+      profileModified: Type.Optional(Type.Boolean()),
+      shimRemoved: Type.Optional(Type.Boolean()),
+      profileStatus: Type.Optional(
+        Type.Union([Type.Literal('added'), Type.Literal('removed'), Type.Literal('unchanged')]),
+      ),
+      nonMainBoundCount: Type.Integer(),
+    },
+    { title: 'sideby orca teardown --json' },
+  ),
+  'orca-target': Type.Object(
+    {
+      schemaVersion: Version,
+      target: Type.Union([
+        Str,
+        Type.Object({
+          mode: Type.Union([Type.Literal('auto'), Type.Literal('pinned')]),
+          value: Str,
+          account: Type.Optional(Str),
+          resolvedAccount: Type.Optional(Str),
+          resolvedLabel: Type.Optional(Str),
+        }),
+      ]),
+      current: Type.Optional(Str),
+      previous: Type.Optional(Str),
+      changed: Type.Boolean(),
+      applied: Type.Boolean(),
+      resolvedRef: Type.Optional(Str),
+      label: Type.Optional(Str),
+      options: Type.Optional(
+        Type.Array(
+          Type.Object({
+            value: Str,
+            label: Str,
+            ref: Type.Optional(Str),
+            disabled: Type.Optional(Type.Boolean()),
+            quotaSummary: Type.Optional(Str),
+          }),
+        ),
+      ),
+    },
+    { title: 'sideby orca target --json' },
+  ),
+  'orca-auto-tag': Type.Object(
+    {
+      schemaVersion: Version,
+      autoTag: Type.Boolean(),
+      current: Type.Optional(Type.Boolean()),
+      previous: Type.Optional(Type.Boolean()),
+      changed: Type.Boolean(),
+      applied: Type.Boolean(),
+    },
+    { title: 'sideby orca auto-tag --json' },
+  ),
+  'orca-surface': Type.Object(
+    {
+      schemaVersion: Version,
+      surface: Type.Union([Type.Literal('chat'), Type.Literal('terminal')]),
+      current: Type.Optional(Type.Union([Type.Literal('chat'), Type.Literal('terminal')])),
+      previous: Type.Optional(Type.Union([Type.Literal('chat'), Type.Literal('terminal')])),
+      changed: Type.Boolean(),
+      applied: Type.Boolean(),
+    },
+    { title: 'sideby orca surface --json' },
+  ),
+  'orca-launch-link': Type.Object(
+    {
+      schemaVersion: Version,
+      url: Type.String({
+        description:
+          'The link to open: a page in the Panel where it was last opened (a Portal page or `sideby ui`), ending in /launch/<id>. The GET runs nothing; the page then starts the agent or switches Orca to the terminal.',
+      }),
+      id: Type.String({
+        description:
+          'The random id of the link (128 bits, base64url); the prompt or terminal handle is not in the link.',
+      }),
+      action: Type.Optional(
+        Type.Union([Type.Literal('launch'), Type.Literal('switch')], {
+          description:
+            '`launch` starts an agent with the prompt (`--repo`); `switch` shows a running Orca terminal (`--switch-terminal`, ADR-0115).',
+        }),
+      ),
+      expiresAt: Type.Integer({ description: 'When the link stops working, in Unix seconds.' }),
+    },
+    { title: 'sideby orca launch-link --json' },
+  ),
+  'orca-open': Type.Object(
+    {
+      schemaVersion: Version,
+      repo: Type.String({
+        description: 'The repository folder registered in Orca, with ~ for the home folder.',
+      }),
+      name: Str,
+      command: Type.String({
+        description: 'The line typed (or, with --dry-run, to be typed) into the new terminal.',
+      }),
+      dryRun: Type.Boolean(),
+      worktree: Type.Optional(
+        Type.String({ description: 'The new worktree folder, with ~ for the home folder.' }),
+      ),
+      terminal: Type.Optional(
+        Type.String({ description: 'The Orca handle of the terminal the line went to.' }),
+      ),
+      title: Type.Optional(
+        Type.String({ description: 'The display name Orca confirmed before the session started (--title).' }),
+      ),
+      family: Str,
+      pick: Type.Optional(
+        Type.String({ description: 'For a family: the account `sideby next` would start now.' }),
+      ),
+      opened: Type.Object(
+        {
+          limit: Type.Integer({ description: 'config orca.openLimit (default 3); 0 means no limit.' }),
+          worktrees: Type.Array(Type.Object({ name: Str, worktree: Str, at: Str }), {
+            description:
+              'Worktrees this command made that Orca still lists, oldest first; after a real open it includes the new one.',
+          }),
+        },
+        { description: 'The limit on worktrees sideby orca open made that are in Orca at once (ADR-0111).' },
+      ),
+    },
+    { title: 'sideby orca open --json' },
+  ),
+  'history-open': Type.Object(
+    {
+      schemaVersion: Version,
+      sessionId: Str,
+      account: Str,
+      family: Str,
+      terminal: Str,
+      surface: Type.Union([Type.Literal('chat'), Type.Literal('terminal')]),
+      opened: Type.Boolean(),
+      continueCommand: Str,
+      command: Type.Optional(Type.Union([Str, Type.Null()])),
+      orcaSessionId: Type.Optional(Str),
+      worktreeFallback: Type.Optional(Type.Boolean()),
+      reason: Type.Optional(
+        Type.String({
+          enum: [
+            'no-accounts',
+            'none-signed-in',
+            'all-full',
+            'not-installed',
+            'automation-denied',
+            'npx-cache',
+            'unsafe-path',
+            'orca-managed-conflict',
+            'orca-shim-inactive',
+            'failed',
+            'unsupported-platform',
+          ],
+        }),
+      ),
+      detail: Type.Optional(Str),
+    },
+    { title: 'sideby history open --json' },
+  ),
+  'orca-tag': Type.Object(
+    {
+      schemaVersion: Version,
+      account: Str,
+      accountLabel: Str,
+      currentTitle: Type.Optional(Str),
+      nextTitle: Type.Optional(Str),
+      title: Type.Optional(Str),
+      changed: Type.Boolean(),
+      applied: Type.Boolean(),
+    },
+    { title: 'sideby orca tag --json' },
+  ),
+  'orca-chats': Type.Object(
+    {
+      schemaVersion: Version,
+      bindings: Type.Array(
+        Type.Object({
+          found: Type.Boolean(),
+          state: Type.Union([
+            Type.Literal('bound'),
+            Type.Literal('pre-existing'),
+            Type.Literal('unbound'),
+            Type.Literal('bound-disabled'),
+            Type.Literal('bound-missing'),
+            Type.Literal('unreadable'),
+          ]),
+          account: Type.Optional(Str),
+          accountLabel: Type.Optional(Str),
+          disabled: Type.Optional(Type.Boolean()),
+          missingReason: Type.Optional(Type.Union([Type.Literal('removed'), Type.Literal('recreated')])),
+          canTag: Type.Boolean(),
+        }),
+      ),
+      target: Type.Object({
+        mode: Type.Union([Type.Literal('auto'), Type.Literal('pinned')]),
+        value: Str,
+        account: Type.Optional(Str),
+        resolvedAccount: Type.Optional(Str),
+        resolvedLabel: Type.Optional(Str),
+      }),
+      options: Type.Array(
+        Type.Object({
+          value: Str,
+          label: Str,
+          ref: Type.Optional(Str),
+          disabled: Type.Optional(Type.Boolean()),
+          quotaSummary: Type.Optional(Str),
+        }),
+      ),
+      autoTag: Type.Boolean(),
+      shimActive: Type.Boolean(),
+      orcaManagedConflict: Type.Union([Type.Boolean(), Type.Null()]),
+      chatAgySignedOut: Type.Union([Type.Boolean(), Type.Null()]),
+      agyAccountCount: Type.Integer(),
+    },
+    { title: 'sideby orca chats --json' },
+  ),
+  args: Type.Object(
+    {
+      schemaVersion: Version,
+      families: Type.Optional(
+        Type.Array(
+          Type.Object({
+            family: Str,
+            title: Str,
+            args: Type.Array(Str),
+          }),
+          { description: 'Present when listing/reading (`sideby args [family] --json`).' },
+        ),
+      ),
+      family: Type.Optional(Str),
+      title: Type.Optional(Str),
+      before: Type.Optional(Type.Array(Str)),
+      after: Type.Optional(Type.Array(Str)),
+      args: Type.Optional(Type.Array(Str)),
+      changed: Type.Optional(Type.Boolean()),
+      applied: Type.Optional(Type.Boolean()),
+      file: Str,
+    },
+    { title: 'sideby args [family] [--yes] [--json] [-- <host args...>|--clear]' },
+  ),
   config: ConfigSchema,
 }
 for (const [name, schema] of Object.entries(OUTPUT_SCHEMAS)) {

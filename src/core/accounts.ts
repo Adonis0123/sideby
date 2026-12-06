@@ -207,12 +207,12 @@ export function aliasesByAccount(
  * own arguments. Doctor and the Panel read them to tell whether its sessions start in bypass permission mode.
  */
 export function startArgsOf(
-  config: Pick<Config, 'accounts' | 'aliases'>,
+  config: Pick<Config, 'accounts' | 'aliases' | 'families'>,
   accounts: readonly Account[],
 ): (a: Account) => string[][] {
   const byAccount = aliasesByAccount(aliasRefs(config.aliases), accounts)
   return (a) => [
-    config.accounts?.[a.ref]?.args ?? [],
+    [...(config.families?.[a.family]?.args ?? []), ...(config.accounts?.[a.ref]?.args ?? [])],
     ...(byAccount.get(a.ref) ?? []).map((n) => aliasArgs(config.aliases?.[n])),
   ]
 }

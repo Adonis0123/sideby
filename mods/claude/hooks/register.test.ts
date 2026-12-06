@@ -176,6 +176,90 @@ test('the band keeps the short label when sideby does not answer', async ($, on)
   await ui.unmount()
 })
 
+test("the band adds the turn's output speed and passes every piece of the response on unchanged", async ($, on) => {
+  const seen = engine(on, SIDEBY_ENV, 'missing')
+  const usage = (output_tokens: number) => ({
+    input_tokens: 10,
+    output_tokens,
+    cache_creation_input_tokens: 0,
+    cache_read_input_tokens: 0,
+    model: 'claude-demo',
+  })
+  // Each response's first piece comes at once; `ms` later its last one, with `tokens` output tokens. `serverMs` of
+  // that time a server tool ran.
+  const steps: { tokens: number; ms: number; agentId?: string; serverMs?: number }[] = []
+  on('turn.step', async function* (_, e) {
+    const step = steps.shift()!
+    yield { kind: 'text', index: 0, text: 'hello' } as const
+    const startedAt = seen.now
+    seen.now += step.ms
+    const serverToolUses = step.serverMs
+      ? [
+          { id: 's1', name: 'advisor', input: {}, startedAt, endedAt: startedAt + step.serverMs },
+          { id: 's2', name: 'advisor', input: {}, startedAt: startedAt + 500, endedAt: startedAt + 1500 },
+        ]
+      : []
+    yield { kind: 'stop', stopReason: 'end_turn', usage: usage(step.tokens) } as const
+    return {
+      turnId: e.turnId,
+      index: e.index,
+      answer: 'hello',
+      toolUses: [],
+      stopReason: 'end_turn',
+      usage: usage(step.tokens),
+      serverToolUses,
+    }
+  })
+  await $.session.start({ cwd: '/demo/me/app', surface: 'terminal', isInteractive: true })
+
+  const run = async (turnId: string, step: (typeof steps)[number]) => {
+    steps.push(step)
+    const chunks: unknown[] = []
+    const stream = $.turn.step({
+      turnId,
+      index: 0,
+      model: 'claude-demo',
+      messageCount: 1,
+      agentId: step.agentId,
+    })
+    let done: { usage: unknown } | undefined
+    for (;;) {
+      const r = await stream.next()
+      if (r.done) {
+        done = r.value
+        break
+      }
+      chunks.push(r.value)
+    }
+    expect(chunks).toEqual([
+      { kind: 'text', index: 0, text: 'hello' },
+      { kind: 'stop', stopReason: 'end_turn', usage: usage(step.tokens) },
+    ])
+    expect(done?.usage).toEqual(usage(step.tokens))
+  }
+  const band = async () => {
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+    const found = (await ui.find({ type: 'Text', text: /work/ }))?.text
+    await ui.unmount()
+    return found
+  }
+
+  // Too short to time: the band shows no speed yet.
+  await run('t1', { tokens: 20, ms: 100 })
+  expect(await band()).toBe('work · 61230c3d')
+  // The turn's steps add up: 20 + 280 tokens over 0.1 + 1.9 s.
+  await run('t1', { tokens: 280, ms: 1900 })
+  expect(await band()).toBe('work · 61230c3d · 150 tokens/s')
+  // A subagent's response does not move the band; a new turn starts its own sums.
+  await run('t1', { tokens: 5000, ms: 1000, agentId: 'a1' })
+  await run('t2', { tokens: 600, ms: 10_000 })
+  expect(await band()).toBe('work · 61230c3d · 60 tokens/s')
+  // Two of these five seconds were the advisor running on the API's side, not the model writing; the second call
+  // ran inside the first, so it takes nothing more.
+  await run('t3', { tokens: 300, ms: 5000, serverMs: 2000 })
+  expect(await band()).toBe('work · 61230c3d · 100 tokens/s')
+})
+
 test('a session sideby did not start gets no band', async ($, on) => {
   engine(on, { HOME: '/demo/me' }, ANSWER)
   on('ui.render', ($, e) => {

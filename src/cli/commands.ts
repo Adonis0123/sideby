@@ -29,6 +29,7 @@ import {
   aliasAccount,
   aliasArgs,
   aliasRefs,
+  type DisabledConfig,
   type DisplayConfig,
   EDITORS,
   editConfigAskPermissions,
@@ -38,6 +39,7 @@ import {
   unknownConfigKeyNote,
 } from '../core/config.ts'
 import { openDesktopApp, withDesktopApps } from '../core/desktop-app.ts'
+import { isAccountDisabled, planDisabledChange } from '../core/disabled.ts'
 import type { DoctorReport } from '../core/doctor.ts'
 import { EDITOR_APPS, editSettings, isEditor } from '../core/edit-settings.ts'
 import { UserError } from '../core/errors.ts'
@@ -56,6 +58,7 @@ import {
 } from '../core/handoff-status.ts'
 import type { HistoryQuery, HistoryResult } from '../core/history.ts'
 import { installHint, runHost } from '../core/launch.ts'
+import { shellQuote } from '../core/leaf-util.ts'
 import { LimitResetError, type LimitResetPlan, pruneLimitResetRecords } from '../core/limit-reset.ts'
 import { type LoginSnapshot, loginAfterLine, loginBeforeLine } from '../core/login-check.ts'
 import { accountModel, type ModelChange, setAccountModel } from '../core/model-choice.ts'
@@ -79,6 +82,7 @@ import {
 } from '../core/remote-control.ts'
 import { SEARCH_CATALOG, searchCatalog } from '../core/search-catalog.ts'
 import { SHELLS, type Shell, type ShellInitWrite } from '../core/shell-init.ts'
+import { SKILL_SCOPE_FAMILIES } from '../core/skill-scopes.ts'
 import type { TuneApplyPlan } from '../core/tuning-apply.ts'
 import { clockText, daysText } from '../core/unattended-state.ts'
 import { MODEL_NAME } from '../families/shared/model-args.ts'
@@ -97,8 +101,12 @@ import {
 } from '../panel/page-logic.ts'
 import { createRuntime, type Runtime, UnknownFamilyError } from '../runtime.ts'
 import type { Account, Finding, QuotaResult, QuotaWindow } from '../types.ts'
+import { runAgyShim } from './agy-shim.ts'
 import { type ParsedArgs, UsageError } from './args.ts'
 import { ago, c, clock, compactNumber, quotaText, table, truncate, tuningLines, usageText } from './format.ts'
+
+/** A change was shown and waits for `--yes` (AGENTS.md, Output contract). */
+export const EXIT_PREVIEW = 10
 
 export interface Io {
   out(s: string): void
@@ -127,7 +135,7 @@ async function runAccount(
   ref: string,
   args: readonly string[],
   io: Io,
-  opts: LaunchFlags & { aiTask?: boolean } = {},
+  opts: LaunchFlags & { aiTask?: boolean; replaceIfRemoved?: boolean } = {},
 ): Promise<number> {
   return whileRunning(rt, () => runAccountNow(rt, ref, args, io, opts))
 }
@@ -184,7 +192,7 @@ async function runAccountNow(
   ref: string,
   args: readonly string[],
   io: Io,
-  opts: LaunchFlags & { aiTask?: boolean },
+  opts: LaunchFlags & { aiTask?: boolean; replaceIfRemoved?: boolean },
 ): Promise<number> {
   const handed = await runWithHandoff(
     rt,
@@ -195,7 +203,9 @@ async function runAccountNow(
   )
   if (handed !== null) return handed
   const prepared = await rt.prepareLaunch(ref, args, 'run', opts)
-  await rt.recordOrcaChatAccount(prepared.account, args).catch(() => {})
+  await rt.recordOrcaChatAccount(prepared.account, prepared.args, {
+    ...(opts.replaceIfRemoved ? { replaceIfRemoved: true } : {}),
+  })
   if (prepared.notice) io.err(c.cyan(prepared.notice))
   const code = await runHost(prepared)
   if ((io.stdin ?? process.stdin).isTTY) {
@@ -376,6 +386,144 @@ export async function cmdHide(a: ParsedArgs, io: Io, hide: boolean): Promise<num
   return 0
 }
 
+/**
+ * `sideby disable [<family|account|short command>] [--keep <accounts>] [--all] [--json]` and
+ * `sideby enable <family|account|short command> [--json]` (ADR-0095): pause or resume quota checks,
+ * picks, handoffs and launches while preserving history and configuration.
+ */
+export async function cmdDisable(a: ParsedArgs, io: Io, disable: boolean): Promise<number> {
+  const rt = await createRuntime()
+  const asJson = a.flags.has('json')
+  const hasKeep = a.flags.has('keep')
+  const allFlag = a.flags.has('all')
+  if (a.rest.length)
+    throw new UsageError(
+      disable
+        ? 'usage: sideby disable [<family|account|short command>] [--keep <accounts>] [--all] [--json]'
+        : 'usage: sideby enable <family|account|short command> [--json]',
+    )
+  if (a.positionals.length === 0) {
+    if (!disable || hasKeep || allFlag)
+      throw new UsageError(
+        disable
+          ? 'usage: sideby disable [<family|account|short command>] [--keep <accounts>] [--all] [--json]'
+          : 'usage: sideby enable <family|account|short command> [--json]',
+      )
+    const d = rt.disabled()
+    if (asJson) {
+      json(io, { config: d })
+      return 0
+    }
+    const fams = d.families ?? []
+    const accs = Object.entries(d.accounts ?? {}).filter(([, names]) => names.length > 0)
+    if (!fams.length && !accs.length) {
+      io.out('No families or accounts are disabled.')
+      return 0
+    }
+    for (const fam of fams) {
+      const kept = d.keep?.[fam] ?? []
+      io.out(
+        `${fam}: subscriptions disabled (API accounts stay active${kept.length ? `; keeping ${kept.map((n) => `${fam}:${n}`).join(', ')}` : ''})`,
+      )
+    }
+    for (const [fam, names] of accs) {
+      for (const name of names) io.out(`${fam}:${name}: disabled`)
+    }
+    io.out(c.dim('\nsideby enable <family|account> resumes one.'))
+    return 0
+  }
+  if (a.positionals.length !== 1)
+    throw new UsageError(
+      disable
+        ? 'usage: sideby disable [<family|account|short command>] [--keep <accounts>] [--all] [--json]'
+        : 'usage: sideby enable <family|account|short command> [--json]',
+    )
+  const target = a.positionals[0]!
+  const accounts = await rt.accounts()
+  let plan!: ReturnType<typeof planDisabledChange>
+  let buildPlan: (current: DisabledConfig | undefined) => ReturnType<typeof planDisabledChange>
+  if (rt.families.has(target)) {
+    if (!disable && (hasKeep || allFlag))
+      throw new UsageError('usage: sideby enable <family|account|short command> [--json]')
+    if (hasKeep && allFlag) throw new UsageError('choose --keep or --all, not both')
+    let keepNames: string[] | undefined
+    if (hasKeep) {
+      const raw = a.flags.get('keep')
+      const tokens =
+        typeof raw === 'string'
+          ? raw
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : []
+      if (!tokens.length) throw new UsageError('--keep needs one or more comma-separated accounts')
+      keepNames = []
+      for (const tok of tokens) {
+        const byName = accounts.find((x) => x.family === target && x.name === tok)
+        const acc = byName ?? (await rt.resolve(tok))
+        if (acc.family !== target)
+          throw new UsageError(`${tok} (${acc.ref}) belongs to ${acc.family}, not ${target}`)
+        const peers = new Set([acc.ref, ...(await rt.sameLogin(acc))])
+        for (const member of accounts) if (peers.has(member.ref)) keepNames.push(member.name)
+      }
+    }
+    const apiNames = accounts.filter((x) => x.family === target && x.kind === 'api').map((x) => x.name)
+    buildPlan = (current) =>
+      planDisabledChange({
+        current,
+        kind: 'family',
+        family: target,
+        target,
+        disable,
+        apiNames,
+        ...(keepNames !== undefined ? { keepNames } : {}),
+        ...(allFlag ? { all: true } : {}),
+      })
+  } else {
+    if (hasKeep || allFlag) throw new UsageError('--keep and --all apply to a family, not a single account')
+    const account = await rt.resolve(target)
+    const peers = new Set([account.ref, ...(await rt.sameLogin(account))])
+    const names = accounts.filter((x) => peers.has(x.ref)).map((x) => x.name)
+    buildPlan = (current) =>
+      planDisabledChange({
+        current,
+        kind: 'account',
+        family: account.family,
+        target: account.ref,
+        disable,
+        accountKind: account.kind,
+        names,
+      })
+  }
+  const saved = await rt.setDisabled((current) => {
+    plan = buildPlan(current)
+    return plan.next
+  })
+  const message = disable
+    ? plan.already && !plan.changed
+      ? 'Already disabled.'
+      : plan.kind === 'family'
+        ? `Paused subscription quota, picks, handoffs and launches (API accounts stay active${plan.kept.length ? `; keeping ${plan.kept.map((n) => `${target}:${n}`).join(', ')}` : ''}); history stays searchable. sideby enable ${plan.target} resumes it.`
+        : `Paused quota, picks, handoffs and launches; history stays searchable. sideby enable ${plan.target} resumes it.`
+    : plan.already && !plan.changed
+      ? 'Already enabled.'
+      : 'Enabled again.'
+  if (asJson) {
+    json(io, {
+      target: plan.target,
+      kind: plan.kind,
+      disabled: disable,
+      changed: plan.changed,
+      kept: plan.kept,
+      message,
+      config: saved,
+    })
+  } else {
+    io.out(`${plan.target}: ${message}`)
+  }
+  return 0
+}
+
 export async function cmdRemove(a: ParsedArgs, io: Io): Promise<number> {
   if (a.positionals.length !== 1 || a.rest.length)
     throw new UsageError('usage: sideby remove <account|short command> [--yes] [--json]')
@@ -399,7 +547,7 @@ export async function cmdRemove(a: ParsedArgs, io: Io): Promise<number> {
         removed: false,
         next: `sideby remove ${plan.ref} --yes`,
       })
-      return 10
+      return EXIT_PREVIEW
     }
     const lines = [
       `Plan to remove ${plan.ref} (moves to trash, never permanently deleted):`,
@@ -411,7 +559,7 @@ export async function cmdRemove(a: ParsedArgs, io: Io): Promise<number> {
       lines.push(`  Same login kept: ${plan.sameLogin.join(', ')} (only ${plan.ref} will be moved)`)
     lines.push('', `Run \`sideby remove ${plan.ref} --yes\` to move it to the trash.`)
     io.out(lines.join('\n'))
-    return 10
+    return EXIT_PREVIEW
   }
   const result = await rt.removeAccount(target)
   if (asJson) {
@@ -535,16 +683,27 @@ export async function cmdList(a: ParsedArgs, io: Io): Promise<number> {
     return 0
   }
   const home = rt.paths.home
-  // Hidden Accounts (spec §3.25) stay out of the text unless --all asks for them; --json above has them all.
+  // Hidden and Disabled Accounts stay out of the text unless --all asks for them; --json above has them all.
   const all = a.flags.has('all')
-  const shown = all ? statuses : statuses.filter((s) => !s.hidden)
-  const hiddenCount = statuses.length - shown.length
+  const shown = all ? statuses : statuses.filter((s) => !s.hidden && !s.disabled)
+  const hiddenCount = statuses.filter((s) => s.hidden && !s.disabled).length
+  const disabledCount = statuses.filter((s) => s.disabled).length
   const hiddenLine = c.dim(
     `\n${hiddenCount} hidden; sideby list --all shows them, sideby unhide <family|account> puts one back.`,
   )
+  const disabledLine = c.dim(
+    `\n${disabledCount} disabled; sideby list --all shows them, sideby enable <family|account> resumes one.`,
+  )
   if (statuses.length && !shown.length) {
-    io.out(`All ${statuses.length} accounts are hidden.`)
-    io.out(hiddenLine)
+    io.out(
+      disabledCount && !hiddenCount
+        ? `All ${statuses.length} accounts are disabled.`
+        : disabledCount
+          ? `All ${statuses.length} accounts are hidden or disabled.`
+          : `All ${statuses.length} accounts are hidden.`,
+    )
+    if (hiddenCount) io.out(hiddenLine)
+    if (disabledCount) io.out(disabledLine)
   } else if (statuses.length === 0) {
     io.out('No accounts found yet.')
     const installed = families.filter((f) => f.installed)
@@ -557,7 +716,7 @@ export async function cmdList(a: ParsedArgs, io: Io): Promise<number> {
     const sameMark = (refs: readonly string[] | undefined) =>
       refs?.length ? ` ${c.dim(`= ${refs.map((r) => r.slice(r.indexOf(':') + 1)).join(', ')}`)}` : ''
     const rows = shown.map((s) => [
-      `${c.bold(s.ref)}${sameMark(s.sameLogin)}${s.hidden ? ` ${c.dim('(hidden)')}` : ''}`,
+      `${c.bold(s.ref)}${sameMark(s.sameLogin)}${s.hidden ? ` ${c.dim('(hidden)')}` : ''}${s.disabled ? ` ${c.dim('(disabled)')}` : ''}`,
       s.isMain ? 'main' : s.kind === 'api' ? c.cyan('api') : 'sub',
       s.loginProblem?.kind === 'expired'
         ? c.yellow('expired')
@@ -593,6 +752,7 @@ export async function cmdList(a: ParsedArgs, io: Io): Promise<number> {
     for (const s of shown.filter((x) => x.loginProblem?.kind === 'expired'))
       io.out(c.yellow(`\n${s.ref}: sign-in expired; sign in again with \`sideby login ${s.ref}\``))
     if (hiddenCount) io.out(hiddenLine)
+    if (disabledCount) io.out(disabledLine)
     io.out(c.dim('\nsideby run <account>  ·  sideby new <family> <name>  ·  sideby quota  ·  sideby ui'))
   }
   // App Profiles (ADR-0019): windows of an app that signs in apart from the Accounts above. Not on the first screen
@@ -911,7 +1071,7 @@ async function runPick(
   }
   const { pickLine } = await import('../core/pick-commands.ts')
   io.err((choice.reason === 'tight' ? c.yellow : c.dim)(`sideby: ${pickLine(name, choice, family)}`))
-  return runAccount(rt, choice.ref, args, io, opts)
+  return runAccount(rt, choice.ref, args, io, { ...opts, replaceIfRemoved: true })
 }
 
 /**
@@ -947,24 +1107,29 @@ export async function cmdResume(a: ParsedArgs, io: Io, runtime?: Runtime): Promi
   return whileRunning(rt, () => runHost(route.launch))
 }
 
-/** Quotes a Host argument for a command line the user may paste; plain words stay as they are. */
-function shellQuote(arg: string): string {
-  return /^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`
-}
-
 /** `sideby next <family>`: recommend the Account with the most room, then start it (spec §3.13). */
 export async function cmdNext(a: ParsedArgs, io: Io): Promise<number> {
   const [family, ...extra] = a.positionals
   if (!family || extra.length)
     throw new UsageError(
-      'usage: sideby next <family> [--dry-run] [--include-api] [--ignore-network] [--unattended] [-- host args]',
+      'usage: sideby next <family> [--among <ref,ref,...>] [--dry-run] [--include-api] [--ignore-network] [--unattended] [-- host args]',
     )
   const includeApi = a.flags.has('include-api')
+  // An orchestrator's allow-list (ADR-0102): only these Accounts are ranked and may be started.
+  const amongFlag = a.flags.get('among')
+  const among =
+    amongFlag === undefined
+      ? undefined
+      : String(amongFlag === true ? '' : amongFlag)
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
   const rt = await createRuntime()
   // A preview (`--json`, `--dry-run`) reads the Pick Records; a start writes one for its pick (ADR-0083).
   const preview = a.flags.has('json') || a.flags.has('dry-run')
   const plan = await rt.handoff(family, {
     includeApi,
+    ...(among ? { among } : {}),
     picks: preview ? 'read' : (p) => (p.pick && p.hasQuota ? p.pick : null),
   })
   if (a.flags.has('json')) {
@@ -1025,8 +1190,10 @@ export async function cmdNext(a: ParsedArgs, io: Io): Promise<number> {
       .map((e) => `sideby login ${e.ref}`)
     const apiLeft = !includeApi && plan.accounts.some((e) => e.state === 'api')
     const why = plan.earliestReset
-      ? `every signed-in ${family} account has used up its quota; ${plan.earliestReset.ref} is back ${resetWhen(plan.earliestReset.at, now.getTime(), 'en')}`
-      : `no ${family} account can be used now`
+      ? `every signed-in ${among ? 'listed ' : ''}${family} account has used up its quota; ${plan.earliestReset.ref} is back ${resetWhen(plan.earliestReset.at, now.getTime(), 'en')}`
+      : among
+        ? `none of the listed ${family} accounts can be used now`
+        : `no ${family} account can be used now`
     const same = plan.accounts.filter((e) => e.sameLoginAs).map((e) => e.ref)
     const sameNote = same.length ? `; ${same.join(', ')} share the quota of ${plan.from}` : ''
     const next = [
@@ -1175,7 +1342,7 @@ async function cmdTuneChange(a: ParsedArgs, io: Io, action: 'apply' | 'undo'): P
         io.out(
           `Undo: auto-compact size ${info.applied === null ? 'the default' : compactNumber(info.applied)} -> ${info.previous === null ? 'the default' : compactNumber(info.previous)} in ${tilde(info.file, home)}\nRun again with --yes to undo.`,
         )
-      return 10
+      return EXIT_PREVIEW
     }
     const r = await rt.tuneUndo(account)
     if (wantJson) out({ applied: r.ok, message: r.message })
@@ -1215,7 +1382,7 @@ async function cmdTuneChange(a: ParsedArgs, io: Io, action: 'apply' | 'undo'): P
           'Run again with --yes to apply.',
         ].join('\n'),
       )
-    return 10
+    return EXIT_PREVIEW
   }
   const r = await rt.tuneApply(account, value)
   if (wantJson)
@@ -1335,7 +1502,7 @@ export async function cmdRemoteControl(a: ParsedArgs, io: Io, runtime?: Runtime)
       )
       io.out(`Run again with --yes to ${verb}.`)
     }
-    return 10
+    return EXIT_PREVIEW
   }
   const r = await apply()
   const results = r.results.map((x) => ({ ...x, file: tildify(x.file, home) }))
@@ -1496,7 +1663,7 @@ export async function cmdAdvisor(a: ParsedArgs, io: Io, runtime?: Runtime): Prom
         )
         io.out(`Run again with --yes to turn it ${arg}.`)
       }
-      return 10
+      return EXIT_PREVIEW
     }
     const r = await rt.advisorUnlock(on)
     if (wantJson) out({ to: arg, applied: r.ok, unlock: r.unlock, message: r.message })
@@ -1612,7 +1779,7 @@ export async function cmdAdvisor(a: ParsedArgs, io: Io, runtime?: Runtime): Prom
       )
       io.out(`Run again with --yes to ${verb}.`)
     }
-    return 10
+    return EXIT_PREVIEW
   }
   const r = choice
     ? await rt.advisorSet(choice, accountRef ? { account: accountRef } : {})
@@ -1710,7 +1877,7 @@ export async function cmdModel(a: ParsedArgs, io: Io): Promise<number> {
     io.out(
       `Saved. New sessions of ${account.ref} started with sideby use: ${r.args.join(' ') || 'the host defaults'}`,
     )
-  return r.changed && !yes ? 10 : 0
+  return r.changed && !yes ? EXIT_PREVIEW : 0
 }
 
 /** `sideby tune [account|family]`: estimated Compaction Threshold per model (spec §3.18). */
@@ -1995,7 +2162,7 @@ export async function cmdQuotaReset(a: ParsedArgs, io: Io, runtime?: Runtime): P
       )
     }
     // 10: the plan is shown and waits for the user's yes (spec §3.9); agents ask before adding --yes.
-    return plan.canUse ? 10 : 1
+    return plan.canUse ? EXIT_PREVIEW : 1
   }
   let operationId = operation
   if (operationId === undefined) {
@@ -2070,7 +2237,7 @@ async function runSetup(
       }
     }
     // 10: the change is shown and waits for the user's yes (spec §3.9); agents ask before adding --yes.
-    return plan.status === 'blocked' ? 1 : plan.status === 'ready' ? 10 : 0
+    return plan.status === 'blocked' ? 1 : plan.status === 'ready' ? EXIT_PREVIEW : 0
   }
   const after = await setup.apply()
   if (a.flags.has('json')) json(io, { family: familyId, applied: after.status === 'enabled', plan: after })
@@ -2285,7 +2452,7 @@ async function cmdHandoffSwitch(a: ParsedArgs, io: Io, sub: 'enable' | 'disable'
     }
   }
   // 10: the change is shown and waits for the user's yes, as for `quota setup`.
-  return r.changed && !r.applied ? 10 : 0
+  return r.changed && !r.applied ? EXIT_PREVIEW : 0
 }
 
 /** `sideby handoff ready|setup|teardown` (spec §3.17). */
@@ -2505,8 +2672,19 @@ function parsePort(a: ParsedArgs): number | undefined {
   return port
 }
 
+const PANEL_PAGES = new Set(['accounts', 'sessions', 'tuning', 'handoff', 'unattended'])
+
+function parseUiPage(a: ParsedArgs): string | undefined {
+  const v = a.flags.get('page')
+  if (v === undefined) return undefined
+  if (typeof v !== 'string' || !PANEL_PAGES.has(v))
+    throw new UsageError('--page takes one of: accounts, sessions, tuning, handoff, unattended')
+  return v
+}
+
 export async function cmdUi(a: ParsedArgs, io: Io): Promise<number> {
   const port = parsePort(a)
+  const page = parseUiPage(a)
   const bg = await import('../panel/background.ts')
   const paths = resolvePaths(process.env)
   if (a.flags.has('stop')) {
@@ -2530,6 +2708,7 @@ export async function cmdUi(a: ParsedArgs, io: Io): Promise<number> {
       log: (s) => io.out(s),
     })
   const { openBrowser, startPanelServer } = await import('../panel/server.ts')
+  const targetUrl = (url: string) => (page ? `${url.replace(/#.*$/, '')}#${page}` : url)
   if (a.flags.has('background')) {
     const r = await bg.startBackgroundPanel({
       paths,
@@ -2537,12 +2716,13 @@ export async function cmdUi(a: ParsedArgs, io: Io): Promise<number> {
       entry: cliEntry(),
       ...(port ? { port } : {}),
     })
+    const url = targetUrl(r.url)
     io.out(
       r.reused
-        ? `sideby panel is already running at ${r.url}`
-        : `sideby panel: ${r.url} (in the background${r.replaced ? ', replacing the one from an older sideby' : ''}; stop it with \`sideby ui --stop\`)`,
+        ? `sideby panel is already running at ${url}`
+        : `sideby panel: ${url} (in the background${r.replaced ? ', replacing the one from an older sideby' : ''}; stop it with \`sideby ui --stop\`)`,
     )
-    if (!a.flags.has('no-open') && !(await openBrowser(r.url))) io.out(`open ${r.url} in your browser`)
+    if (!a.flags.has('no-open') && !(await openBrowser(url))) io.out(`open ${url} in your browser`)
     // Under WSL the Startup script's `wsl.exe` waits here, so WSL keeps the distribution (and the Panel) up (ADR-0055).
     if (a.flags.has('wait'))
       while ((await bg.backgroundPanelPort(paths)) !== null) await new Promise((r) => setTimeout(r, 30_000))
@@ -2613,7 +2793,7 @@ async function cmdUpdateSkill(a: ParsedArgs, io: Io): Promise<number> {
       cliLine()
       io.out(c.cyan('\nRun it with `sideby update --skill --yes`.'))
     }
-    return 10
+    return EXIT_PREVIEW
   }
   if (!asJson) io.out(c.dim(`$ ${sk.command}`))
   const r = await u.applySkillOnly(
@@ -2670,7 +2850,7 @@ export async function cmdUpdate(a: ParsedArgs, io: Io): Promise<number> {
           io.out(`\nUpdating ${skillLine(sk)}`)
           io.out(c.cyan('\nRun it with `sideby update --yes`.'))
         }
-        return 10
+        return EXIT_PREVIEW
       }
       if (!asJson) io.out(c.dim(`$ ${sk.command}`))
       const r = await u.applySkillOnly(
@@ -2714,7 +2894,7 @@ export async function cmdUpdate(a: ParsedArgs, io: Io): Promise<number> {
       if (sk?.outdated) io.out(`Then ${skillLine(sk)}`)
       io.out(c.cyan('\nRun it with `sideby update --yes`.'))
     }
-    return 10
+    return EXIT_PREVIEW
   }
   if (!asJson) io.out(c.dim(`$ ${plan.command}`))
   const r = await u.applyUpdate(paths, plan, process.env, {
@@ -2829,7 +3009,7 @@ export async function cmdLocal(a: ParsedArgs, io: Io): Promise<number> {
       )
       io.out(c.cyan(`\nRun it with \`sideby local ${sub} --yes\`.`))
     }
-    return 10
+    return EXIT_PREVIEW
   }
   const { backgroundPanelPort } = await import('../panel/background.ts')
   const paths = resolvePaths(process.env)
@@ -3023,7 +3203,7 @@ export async function cmdBrowser(a: ParsedArgs, io: Io): Promise<number> {
       io.out(`\nChange to ${tildify(r.file, home)}: browser.signIns ${enable ? 'off → on' : 'on → off'}`)
       io.out(c.cyan(`Apply it with \`sideby browser --${enable ? 'enable' : 'disable'} --yes\`.`))
     } else io.out(`${c.green('✓')} finding browser sign-ins is ${enable ? 'on' : 'off'}.`)
-    return r.changed && !r.applied ? 10 : 0
+    return r.changed && !r.applied ? EXIT_PREVIEW : 0
   }
   const accounts = await rt.accounts()
   const r = await browserReport(rt, accounts)
@@ -3106,7 +3286,7 @@ export async function cmdAlias(a: ParsedArgs, io: Io): Promise<number> {
         : await rt.removeAlias(alias)
   if (a.flags.has('json')) {
     json(io, res)
-    return res.status === 'confirm' ? 10 : res.ok ? 0 : 1
+    return res.status === 'confirm' ? EXIT_PREVIEW : res.ok ? 0 : 1
   }
   if (res.status === 'confirm') {
     io.out(
@@ -3118,7 +3298,7 @@ export async function cmdAlias(a: ParsedArgs, io: Io): Promise<number> {
         `${c.yellow('!')} ${res.alias} is already a command (${res.shadows}): in your shell, typing ${res.alias} would start ${res.family} instead.`,
       )
     io.out(`Run again with --yes to add it${res.shadows ? ' anyway, or pick another name' : ''}.`)
-    return 10
+    return EXIT_PREVIEW
   }
   const starts =
     res.kind === 'pick'
@@ -3279,6 +3459,14 @@ export async function cmdAsk(a: AskArgs, io: Io, runtime?: Runtime): Promise<num
       }
       if (task.kind === 'prompt')
         return await runAccount(rt, task.account, await taskHostArgs(rt, task), io, { aiTask: true })
+      if (task.kind === 'resume') {
+        const acct = await rt.resolve(task.account)
+        const { historyReader } = await import('../families/history.ts')
+        const { hostResumeArgs } = await import('../core/live-sessions.ts')
+        const custom = historyReader(acct.family, rt.families)?.resumeArgs?.(task.sessionId!)
+        const resumeArgs = custom ? [...custom] : hostResumeArgs(acct.family, task.sessionId!).split(' ')
+        return await runAccount(rt, task.account, resumeArgs, io)
+      }
       if (task.kind === 'run')
         return rt.pickCommandFamily(task.account) !== undefined
           ? await runPick(rt, task.account, [], io)
@@ -3298,11 +3486,15 @@ export async function cmdAsk(a: AskArgs, io: Io, runtime?: Runtime): Promise<num
     throw new UsageError(`Choose --task ${AI_TASK_KINDS.join('|')}.`)
   if (a.positionals.length > 1 || a.rest.length)
     throw new UsageError('Pass the text as one quoted argument: sideby ask "help me".')
+  const rawSurface = a.flags.get('surface') as string | undefined
+  if (rawSurface !== undefined && rawSurface !== 'chat' && rawSurface !== 'terminal')
+    throw new UsageError('--surface takes chat or terminal.')
   const input = {
     task,
     text: a.positionals[0],
     account: a.flags.get('account') as string | undefined,
     terminal: a.flags.get('terminal') as string | undefined,
+    ...(rawSurface ? { surface: rawSurface as 'chat' | 'terminal' } : {}),
     files: a.attach ?? [],
     ...(task === 'network-diagnose'
       ? { context: { networkDiagnose: networkDiagnoseTaskFacts(await rt.networkDiagnose()) } }
@@ -3317,9 +3509,13 @@ export async function cmdAsk(a: AskArgs, io: Io, runtime?: Runtime): Promise<num
     return 0
   }
   // A chosen account becomes the next default, as choosing it in the Panel does.
-  const result = await startAiTask(rt, { ...input, remember: Boolean(input.account || input.terminal) })
+  const result = await startAiTask(rt, {
+    ...input,
+    remember: Boolean(input.account || input.terminal || input.surface),
+  })
   if (a.flags.has('json')) json(io, result)
-  else if (result.command) io.out(result.opened ? await openedLine(rt, result) : result.command)
+  else if (result.opened) io.out(await openedLine(rt, result))
+  else if (result.command) io.out(result.command)
   else io.out(result.prompt ?? preview.prompt)
   if (!result.opened) io.err(result.detail!)
   return result.opened ? 0 : 1
@@ -3329,8 +3525,12 @@ export async function cmdAsk(a: AskArgs, io: Io, runtime?: Runtime): Promise<num
  * What `sideby ask` prints once the terminal opened: with config `ask.permissions: account` that the Host gets the
  * Account's own arguments (ADR-0070); otherwise a Family with `aiTaskArgs` adds that its checks stay on (ADR-0031).
  */
-async function openedLine(rt: Runtime, result: { terminal: string | null; account: string | null }) {
-  const line = `Opened ${result.terminal} for ${result.account}.`
+async function openedLine(
+  rt: Runtime,
+  result: { terminal: string | null; account: string | null; surface?: 'chat' | 'terminal' },
+) {
+  const where = result.terminal === 'orca' && result.surface === 'chat' ? 'Orca Chat' : result.terminal
+  const line = `Opened ${where} for ${result.account}.`
   if (aiTaskPermissions(rt.config) === 'account')
     return `${line} ${c.yellow("It starts with the account's own arguments, so its permission checks may be off.")}`
   const family = result.account
@@ -3398,7 +3598,7 @@ async function cmdAskPermissions(a: AskArgs, io: Io, runtime?: Runtime): Promise
     )
     io.out(c.cyan(`Apply it with \`sideby ask --permissions ${after} --yes\`.`))
   } else io.out(`${c.green('✓')} AI Tasks now ${PERMISSION_WORDS[after]}.`)
-  return r.changed && !yes ? 10 : 0
+  return r.changed && !yes ? EXIT_PREVIEW : 0
 }
 
 const PERMISSION_WORDS = {
@@ -3594,7 +3794,7 @@ export async function cmdTry(a: ParsedArgs, io: Io): Promise<number> {
       io.out(
         `This spends a few tokens: ${command.map((v) => JSON.stringify(v)).join(' ')}. Run again with --yes to continue.`,
       )
-    return 10
+    return EXIT_PREVIEW
   }
   const { account: done, command: _command, ...result } = await tryAccount(rt, ref, undefined, model)
   if (a.flags.has('json')) json(io, { account: done, confirmed: true, ...result })
@@ -3686,7 +3886,7 @@ export async function cmdAutostart(a: ParsedArgs, io: Io): Promise<number> {
           : 'Run again with --yes to turn it off.',
       )
     }
-    return 10
+    return EXIT_PREVIEW
   }
   const r = await applyAutostart(ctx, plan)
   if (wantJson)
@@ -3734,11 +3934,14 @@ async function menubarFamilies(
   rt: Runtime,
   o: { fetch?: QuotaFetchMode; since?: number; final?: boolean } = {},
 ) {
-  // Hidden Families and Accounts (spec §3.25) stay out of the menu and its percent; a Same Login is hidden whole.
+  // Hidden and Disabled Families/Accounts stay out of the menu bar and its percent.
   const display = rt.displayOrder()
+  const disabled = rt.disabled?.() ?? {}
   const every = displayOrdered(await rt.accounts(), rt)
   const accounts: Account[] = []
-  for (const x of every) if (!hiddenIn({ ...x, sameLogin: await rt.sameLogin(x) }, display)) accounts.push(x)
+  for (const x of every)
+    if (!hiddenIn({ ...x, sameLogin: await rt.sameLogin(x) }, display) && !isAccountDisabled(x, disabled))
+      accounts.push(x)
   const ids = [...new Set(accounts.map((x) => x.family))]
   return Promise.all(
     ids.map(async (id) => {
@@ -3877,12 +4080,21 @@ export async function cmdMenubar(a: ParsedArgs, io: Io): Promise<number> {
       rt,
       cached ? { fetch: 'never', since } : { since: refreshedSince, final: true },
     )
+    const { runMenubarUnattendedFast } = await import('../menubar/unattended-fast.ts')
+    const { RUNTIME_DESKTOP_PRESENCE } = await import('../runtime.ts')
+    const ua = await runMenubarUnattendedFast({
+      langFlag: (a.flags.get('lang') as string | undefined) ?? rt.env.LANG,
+      env: rt.env,
+      now: rt.readContext().now,
+      probeDesktop: RUNTIME_DESKTOP_PRESENCE.get(rt),
+    })
     const snap = menubarSnapshot(
       families,
       rt.readContext().now,
       lang,
       hotkey,
       menubarSort(rt.config.menubar?.sort),
+      ua.unattended,
     )
     if (wantJson) json(io, snap)
     else {
@@ -4135,7 +4347,7 @@ export async function cmdMenubar(a: ParsedArgs, io: Io): Promise<number> {
           ? `This adds a login item at ${path} that shows your quota in the menu bar and starts at login. Run \`sideby menubar on --yes\` to turn it on.`
           : `This removes ${path} and hides the menu bar item. Run \`sideby menubar off --yes\` to turn it off.`,
       )
-    return 10
+    return EXIT_PREVIEW
   }
   const r = await applyAutostart(ctx, plan, MENUBAR_AGENT)
   if (wantJson)
@@ -4266,7 +4478,7 @@ export async function cmdConfig(a: ParsedArgs, io: Io): Promise<number> {
     io.out(`${key}: ${shownValue(r.before)} → ${shownValue(r.after)}`)
     io.out(yes ? `Saved to ${shownFile}.` : 'Run again with --yes to save it.')
   }
-  return r.changed && !yes ? 10 : 0
+  return r.changed && !yes ? EXIT_PREVIEW : 0
 }
 
 const SESSION_STATUS: Record<string, string> = {
@@ -4302,15 +4514,19 @@ function copyLang(a: ParsedArgs, env: Record<string, string | undefined>): 'en' 
 /**
  * `sideby sessions [<account>|<family>]`: the Live Sessions of every Account (spec §3.32);
  * `sideby sessions copy <account|session-id> [--as reference|id|resume]` copies one of them for another AI;
- * `sideby sessions open-run <account|session-id>` opens the Run Board of one (spec §3.32 step 2b).
+ * `sideby sessions open <account|session-id>` brings one to the front in Orca (ADR-0113);
+ * `sideby sessions open-run <account|session-id>` opens the Run Board of one (spec §3.32 step 2b);
+ * `sideby sessions restart` restarts idle ones in their Orca terminal (spec §3.54, ADR-0112).
  */
 export async function cmdSessions(a: ParsedArgs, io: Io, runtime?: Runtime): Promise<number> {
   const [first, ...more] = a.positionals
   if (first === 'copy') return sessionsCopy(a, more, io, runtime)
   if (first === 'open-run') return sessionsOpenRun(a, more, io, runtime)
+  if (first === 'open') return sessionsOpen(a, more, io, runtime)
+  if (first === 'restart') return sessionsRestart(a, more, io, runtime)
   if (more.length || a.rest.length)
     throw new UsageError(
-      'usage: sideby sessions [<account>|<family>] | sideby sessions copy <account|session-id> | sideby sessions open-run <account|session-id>',
+      'usage: sideby sessions [<account>|<family>] | sideby sessions copy <account|session-id> | sideby sessions open <account|session-id> | sideby sessions open-run <account|session-id> | sideby sessions restart <session-id|account|family>... | --all',
     )
   const rt = runtime ?? (await createRuntime())
   const { listLiveSessions, sessionLabel, startedFromName } = await import('../core/live-sessions.ts')
@@ -4321,7 +4537,17 @@ export async function cmdSessions(a: ParsedArgs, io: Io, runtime?: Runtime): Pro
   const handed = withHandoffs(await readHandoffChains(rt.paths.stateDir), r.sessions)
   const sessions = await withRuns(rt.env, rt.paths.home, handed)
   if (a.flags.has('json')) {
-    json(io, { sessions, problems: r.problems })
+    const [{ orcaTerminals }, { systemOrca }] = await Promise.all([
+      import('../core/orca-terminals.ts'),
+      import('../panel/orca.ts'),
+    ])
+    const tabs = await orcaTerminals(systemOrca(rt.env), sessions)
+    json(io, {
+      sessions: sessions.map((s) =>
+        tabs.has(s.sessionId) ? { ...s, orcaTerminal: tabs.get(s.sessionId) } : s,
+      ),
+      problems: r.problems,
+    })
     return 0
   }
   for (const p of r.problems) io.err(c.yellow(`sideby: ${p}`))
@@ -4377,6 +4603,156 @@ const listedProblems =
   (l: { problems: string[] }): void => {
     if (!a.flags.has('json')) for (const p of l.problems) io.err(c.yellow(`sideby: ${p}`))
   }
+
+const RESTART_OUTCOME: Record<string, string> = {
+  planned: 'will restart',
+  skipped: 'skipped',
+  restarted: 'restarted',
+  unconfirmed: 'typed, not confirmed',
+  failed: 'failed',
+}
+
+/** Skip reasons that the user clears in the session itself; the others get the line to run by hand. */
+const RESTART_LATER = new Set([
+  'busy',
+  'waits-for-you',
+  'message-waiting',
+  'input-not-empty',
+  'background-work',
+  'screen-unreadable',
+  'changed',
+  'in-progress',
+  'disabled',
+])
+
+/** `sideby sessions restart` (spec §3.54, ADR-0112): idle Claude sessions in Orca, ended with /exit and resumed. */
+async function sessionsRestart(a: ParsedArgs, targets: string[], io: Io, runtime?: Runtime): Promise<number> {
+  const all = a.flags.has('all')
+  if ((all && targets.length) || (!all && !targets.length) || a.rest.length)
+    throw new UsageError(
+      'usage: sideby sessions restart <session-id|account|family>... | --all [--yes] [--dry-run] [--json]',
+    )
+  const dryRun = a.flags.has('dry-run')
+  const apply = a.flags.has('yes') && !dryRun
+  const rt = runtime ?? (await createRuntime())
+  const [{ restartSessions, restartChecks }, { listLiveSessions }, orcaMod, terminal, { systemDeps }] =
+    await Promise.all([
+      import('../core/session-restart.ts'),
+      import('../core/live-sessions.ts'),
+      import('../panel/orca.ts'),
+      import('../core/terminal.ts'),
+      import('../core/live-sessions-procs.ts'),
+    ])
+  const launcher = terminal.askLauncher()
+  const problem = terminal.launcherProblem(launcher)
+  if (problem) throw new UserError(problem.detail)
+  const procs = systemDeps(rt.env)
+  const handle = rt.env[orcaMod.ORCA_HANDLE_VAR]
+  const items = await restartSessions(
+    {
+      orca: orcaMod.systemOrca(rt.env),
+      processes: () => procs.processes(),
+      sessions: () => listLiveSessions(rt),
+      accountRef: (w) =>
+        rt.resolve(w).then(
+          (x) => x.ref,
+          () => undefined,
+        ),
+      launcher,
+      caller: { ...(handle ? { handle } : {}), pid: process.pid },
+      ...restartChecks(rt),
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    },
+    {
+      // WHY: a Pick Command (`cc`) names its Family's sessions, as `sideby sessions cc` would.
+      targets: targets.map((t) => (/^[0-9a-f-]{8,}$/.test(t) ? t : (rt.pickCommandFamily(t) ?? t))),
+      all,
+      apply,
+      families: new Set(rt.families.keys()),
+    },
+  )
+  const planned = items.filter((i) => i.outcome === 'planned')
+  const tried = items.filter((i) => i.outcome !== 'skipped')
+  const code = dryRun
+    ? 0
+    : !apply
+      ? planned.length
+        ? EXIT_PREVIEW
+        : 1
+      : tried.length && tried.every((i) => i.outcome === 'restarted')
+        ? 0
+        : 1
+  if (a.flags.has('json')) {
+    json(io, { dryRun, applied: apply, sessions: items })
+    return code
+  }
+  if (!items.length) {
+    io.out('No sessions are running now; nothing to restart.')
+    return code
+  }
+  const result = (o: string) =>
+    o === 'restarted'
+      ? c.green(RESTART_OUTCOME[o]!)
+      : o === 'planned'
+        ? RESTART_OUTCOME[o]!
+        : c.yellow(RESTART_OUTCOME[o]!)
+  io.out(
+    table(
+      items.map((i) => [
+        c.bold(i.label),
+        result(i.outcome),
+        i.newPid !== undefined ? `pid ${i.pid} → ${i.newPid}` : (i.detail ?? ''),
+      ]),
+      ['SESSION', 'RESULT', ''],
+    ),
+  )
+  for (const i of items) {
+    if (i.outcome === 'skipped' && i.command && !RESTART_LATER.has(i.reason ?? ''))
+      io.out(c.dim(`  ${i.label}: end it, then run  ${i.command}`))
+    if (i.reason === 'shell-busy' || i.reason === 'resume-not-sent')
+      io.out(`  ${i.label}: run this in its Orca tab:  ${i.command}`)
+  }
+  if (!apply && planned.length) {
+    io.out('Each one gets /exit in its Orca tab, then this line in the same tab:')
+    for (const i of planned) io.out(c.dim(`  ${i.command}`))
+    if (!dryRun) io.out('Run again with --yes to restart them.')
+  }
+  return code
+}
+
+async function sessionsOpen(a: ParsedArgs, args: string[], io: Io, runtime?: Runtime): Promise<number> {
+  const [target, ...extra] = args
+  if (!target || extra.length || a.rest.length)
+    throw new UsageError('usage: sideby sessions open <account|session-id>')
+  const rt = runtime ?? (await createRuntime())
+  const [{ selectSession }, { focusSession }, { systemOrca }] = await Promise.all([
+    import('../core/session-select.ts'),
+    import('../core/session-open.ts'),
+    import('../panel/orca.ts'),
+  ])
+  const { session: s, handedOverFrom } = await selectSession(rt, target, {
+    next: { verb: 'bring to the front', command: (id) => `sideby sessions open ${id}` },
+    onListed: listedProblems(a, io),
+  })
+  const r = await focusSession(systemOrca(rt.env), s)
+  const workspace = r.focused === 'workspace' ? tildify(r.workspace, rt.paths.home) : undefined
+  if (a.flags.has('json')) {
+    json(io, {
+      focused: r.focused,
+      ...(workspace ? { workspace } : {}),
+      sessionId: s.sessionId,
+      label: s.label,
+      ...(handedOverFrom ? { handedOverFrom } : {}),
+    })
+    return 0
+  }
+  if (handedOverFrom) io.out(handedOverLine(handedOverFrom, s.label, 'bringing it to the front'))
+  if (workspace) {
+    io.out(`${c.green('✓')} opened the Orca workspace of ${c.bold(s.label)}`)
+    io.out(c.dim(`  ${workspace} (its own tab could not be found; pick it in the workspace)`))
+  } else io.out(`${c.green('✓')} switched Orca to the tab of ${c.bold(s.label)}`)
+  return 0
+}
 
 async function sessionsOpenRun(a: ParsedArgs, args: string[], io: Io, runtime?: Runtime): Promise<number> {
   const [target, ...extra] = args
@@ -4478,7 +4854,7 @@ async function sessionsCopy(a: ParsedArgs, args: string[], io: Io, runtime?: Run
 }
 
 const HISTORY_USAGE =
-  'usage: sideby history [<words>...] [--project <p>] [--family <id>] [--account <a>] [--since today|7d|30d|all] [--category <c>] [--group project|category|account|family|day|none] [--scripts] [--tools] [--limit <n>] [--offset <n>] | sideby history show <id> [--account <a>] | sideby history projects [--family <id>] [--account <a>] [--since <s>] [--scripts] | sideby history index [--clear]'
+  'usage: sideby history [<words>...] [--project <p>] [--family <id>] [--account <a>] [--since today|7d|30d|all] [--category <c>] [--group project|category|account|family|day|none] [--scripts] [--tools] [--limit <n>] [--offset <n>] | sideby history show <id> [--account <a>] | sideby history open <id> [--account <a>] [--terminal <id>] [--surface chat|terminal] | sideby history projects [--family <id>] [--account <a>] [--since <s>] [--scripts] | sideby history index [--clear]'
 
 function positiveInt(a: ParsedArgs, name: string): number | undefined {
   const v = a.flags.get(name)
@@ -4527,6 +4903,7 @@ const HISTORY_FLAGS = {
     'offset',
   ],
   show: ['json', 'account', 'before', 'limit'],
+  open: ['json', 'account', 'terminal', 'surface', 'lang'],
   projects: ['json', 'family', 'account', 'since', 'scripts'],
   index: ['json', 'clear'],
 } as const
@@ -4546,7 +4923,8 @@ function historyFilters(a: ParsedArgs): Pick<HistoryQuery, 'family' | 'account' 
 
 export async function cmdHistory(a: ParsedArgs, io: Io): Promise<number> {
   const [first, ...more] = a.positionals
-  const sub = first === 'show' || first === 'projects' || first === 'index' ? first : 'search'
+  const sub =
+    first === 'show' || first === 'open' || first === 'projects' || first === 'index' ? first : 'search'
   const allowed: readonly string[] = HISTORY_FLAGS[sub]
   const extra = [...a.flags.keys()].find((f) => !allowed.includes(f))
   if (extra)
@@ -4554,6 +4932,7 @@ export async function cmdHistory(a: ParsedArgs, io: Io): Promise<number> {
       `${sub === 'search' ? 'sideby history' : `sideby history ${sub}`} does not take --${extra}. ${HISTORY_USAGE}`,
     )
   if (first === 'show') return historyShowCmd(a, more, io)
+  if (first === 'open') return historyOpenCmd(a, more, io)
   if (first === 'projects' || first === 'index') {
     if (more.length || a.rest.length) throw new UsageError(HISTORY_USAGE)
     return first === 'projects' ? historyProjectsCmd(a, io) : historyIndexCmd(a, io)
@@ -4758,6 +5137,41 @@ async function historyShowCmd(a: ParsedArgs, args: string[], io: Io): Promise<nu
   }
   io.out(c.dim(`Continue it: ${s.continueCommand}`))
   return 0
+}
+
+async function historyOpenCmd(a: ParsedArgs, args: string[], io: Io): Promise<number> {
+  const [id, ...extra] = args
+  if (!id || extra.length || a.rest.length)
+    throw new UsageError(
+      'usage: sideby history open <session-id> [--account <a>] [--terminal <id>] [--surface chat|terminal]',
+    )
+  const rawSurface = a.flags.get('surface') as string | undefined
+  if (rawSurface !== undefined && rawSurface !== 'chat' && rawSurface !== 'terminal')
+    throw new UsageError('--surface takes chat or terminal.')
+  const rt = await createRuntime()
+  const { openHistorySession } = await import('../core/history-open.ts')
+  const res = await openHistorySession(rt, {
+    id,
+    ...(a.flags.has('account') ? { account: a.flags.get('account') as string } : {}),
+    ...(a.flags.has('terminal') ? { terminal: a.flags.get('terminal') as string } : {}),
+    ...(rawSurface ? { surface: rawSurface as 'chat' | 'terminal' } : {}),
+    ...(a.flags.has('lang') ? { lang: a.flags.get('lang') as string } : {}),
+  })
+  if (a.flags.has('json')) {
+    json(io, res as unknown as Record<string, unknown>)
+    return res.opened ? 0 : 1
+  }
+  if (res.opened) {
+    const where = res.terminal === 'orca' && res.surface === 'chat' ? 'Orca Chat' : res.terminal
+    io.out(`Opened ${where} for ${res.account} (${res.sessionId.slice(0, 8)}).`)
+    if (res.worktreeFallback) {
+      io.out(c.dim('Session folder was not open in Orca; opened in the active Orca workspace instead.'))
+    }
+    return 0
+  }
+  io.out(res.continueCommand)
+  if (res.detail) io.err(res.detail)
+  return 1
 }
 
 async function historyProjectsCmd(a: ParsedArgs, io: Io): Promise<number> {
@@ -5079,7 +5493,7 @@ async function messagesInbound(a: ParsedArgs, args: string[], io: Io, runtime?: 
         )
       io.out(`Run again with --yes to ${verb}.`)
     }
-    return 10
+    return EXIT_PREVIEW
   }
   const r = await apply()
   const results = r.results.map((x) => ({ ...x, file: tildify(x.file, home) }))
@@ -5229,7 +5643,7 @@ export async function cmdTheme(a: ParsedArgs, io: Io): Promise<number> {
         io.out(
           `${tilde(dest, paths.home)} already exists. Replace it with \`sideby theme import ${target} --yes\`.`,
         )
-      return 10
+      return EXIT_PREVIEW
     }
     let path: string
     try {
@@ -5274,7 +5688,7 @@ export async function cmdTheme(a: ParsedArgs, io: Io): Promise<number> {
       if (wantJson) json(io, { id: target, removed: false })
       else
         io.out(`This deletes the Theme File ${target}. Run \`sideby theme remove ${target} --yes\` to do it.`)
-      return 10
+      return EXIT_PREVIEW
     }
     let r: { path: string; wasActive: boolean }
     try {
@@ -5294,14 +5708,15 @@ export async function cmdTheme(a: ParsedArgs, io: Io): Promise<number> {
 
 /**
  * `sideby network`: Network Guard (spec §3.35). Without a subcommand shows the switch, the allowed countries and the
- * newest result per address from the cache; `check` asks each address now; `on`, `off` and `allow` change config
- * `network` after a preview (exit 10 without `--yes`).
+ * newest result per address from the cache; `check` asks each address now; `on`, `off`, `allow` and `ip` change the
+ * shared settings file (ADR-0099) after a preview (exit 10 without `--yes`).
  */
-export async function cmdNetwork(a: ParsedArgs, io: Io): Promise<number> {
+export async function cmdNetwork(a: ParsedArgs, io: Io, runtime?: Runtime): Promise<number> {
   const [sub, ...rest] = a.positionals
   const { setNetwork } = await import('../core/network.ts')
-  const rt = await createRuntime()
+  const rt = runtime ?? (await createRuntime())
   const asJson = a.flags.has('json')
+  if (sub === 'ip') return networkIp(rt, rest, a, io)
   if (sub === 'diagnose') {
     if (rest.length || a.rest.length) throw new UsageError('usage: sideby network diagnose [--json]')
     const d = await rt.networkDiagnose()
@@ -5350,7 +5765,7 @@ export async function cmdNetwork(a: ParsedArgs, io: Io): Promise<number> {
         'usage: sideby network allow <country>... [--yes] (for example: sideby network allow US JP)',
       )
     const change = sub === 'allow' ? { allow: rest } : { guard: sub === 'on' }
-    const r = await setNetwork(rt.paths.configFile, change, { apply: a.flags.has('yes') })
+    const r = await setNetwork(rt.env, change, { apply: a.flags.has('yes') })
     if (asJson) json(io, r)
     else if (!r.changed) io.out('Nothing to change.')
     else if (!r.applied) {
@@ -5368,23 +5783,36 @@ export async function cmdNetwork(a: ParsedArgs, io: Io): Promise<number> {
       io.out(
         `${c.green('✓')} network check ${r.after.guard ? 'on' : 'off'}, allowed: ${r.after.allow.join(', ') || 'none'}.`,
       )
-    return r.changed && !r.applied ? 10 : 0
+    return r.changed && !r.applied ? EXIT_PREVIEW : 0
   }
   if ((sub !== undefined && sub !== 'check') || rest.length || a.rest.length)
     throw new UsageError(
-      'usage: sideby network [check|diagnose] | sideby network on|off [--yes] | sideby network allow <country>... [--yes]',
+      'usage: sideby network [check|diagnose] | sideby network on|off [--yes] | sideby network allow <country>... [--yes] | sideby network ip [lock|add|remove|clear]',
     )
   const s = await rt.networkStatus(sub === 'check' ? { check: true } : {})
   if (asJson) {
     json(io, s)
     return 0
   }
-  const state = s.active
-    ? c.green('on')
-    : s.guard
-      ? c.yellow(s.ci ? 'on, but not in CI' : 'on')
-      : c.dim('off')
-  io.out(`Network check: ${state}${s.allow.length ? `, allowed: ${s.allow.join(', ')}` : ''}`)
+  const state = s.problem
+    ? c.red('settings cannot be used')
+    : s.active
+      ? c.green('on')
+      : s.guard
+        ? c.yellow(s.ci ? 'on, but not in CI' : 'on')
+        : c.dim('off')
+  io.out(
+    `Network check: ${state}${s.allow.length ? `, allowed: ${s.allow.join(', ')}` : ''}${s.allowIp.length ? `, exit IP limited to ${s.allowIp.length}` : ''}`,
+  )
+  if (s.problem)
+    io.out(
+      c.yellow(
+        s.problem.state === 'newer'
+          ? `${tildify(s.file, rt.paths.home)} has a newer format (${s.problem.reason}) than this sideby understands: until you update sideby (\`sideby update\`), Claude and Codex subscription accounts are refused and messages in sessions sideby started are stopped. API accounts are not affected.`
+          : `${tildify(s.file, rt.paths.home)} cannot be read (${s.problem.reason}): until it is fixed or moved away, Claude and Codex subscription accounts are refused and messages in sessions sideby started are stopped. API accounts are not affected.`,
+      ),
+    )
+  else io.out(c.dim(`Settings: ${tildify(s.file, rt.paths.home)}`))
   const now = rt.readContext().now
   const mark = {
     ok: c.green('ok'),
@@ -5405,6 +5833,7 @@ export async function cmdNetwork(a: ParsedArgs, io: Io): Promise<number> {
             [
               t.checkedAt ? `checked ${clock(t.checkedAt, now)}` : '',
               t.error ?? '',
+              t.blockedByIp ? 'exit IP not in the allowed list' : '',
               t.ipChanged ? 'exit address changed in the last day' : '',
               t.accounts.join(', '),
             ]
@@ -5425,7 +5854,8 @@ export async function cmdNetwork(a: ParsedArgs, io: Io): Promise<number> {
     }
     for (const x of skipped) io.out(c.dim(`  ${x.ref}: ${why[x.skip!]}`))
   }
-  if (!s.guard)
+  // ADR-0099: a settings file that cannot be used was explained above, and switching cannot write it.
+  if (!s.problem && !s.guard)
     io.out(
       c.cyan(
         s.allow.length
@@ -5433,9 +5863,105 @@ export async function cmdNetwork(a: ParsedArgs, io: Io): Promise<number> {
           : 'Choose the countries your requests may leave from, then turn it on: `sideby network allow US JP --yes` and `sideby network on --yes`.',
       ),
     )
-  else if (sub !== 'check') io.out(c.dim('Check now with `sideby network check`.'))
+  else if (!s.problem && sub !== 'check') io.out(c.dim('Check now with `sideby network check`.'))
   io.out(c.dim('Sessions started without sideby (running `claude` or `codex` directly) are not checked.'))
   return 0
+}
+
+const NETWORK_IP_USAGE =
+  'usage: sideby network ip [--json] | sideby network ip lock [--yes] | sideby network ip add|remove <ip>... [--yes] | sideby network ip clear [--yes]'
+
+/**
+ * `sideby network ip` (spec §3.35, ADR-0099 amendment): the exit addresses allowed besides the country. Without a
+ * subcommand lists them (no request); `lock` asks both vendors' trace addresses for the current one and adds it;
+ * `add`, `remove` and `clear` change the list. Changes are previewed (exit 10) until `--yes`, also while the check is off.
+ */
+async function networkIp(rt: Runtime, args: string[], a: ParsedArgs, io: Io): Promise<number> {
+  const { lockIps, setNetwork } = await import('../core/network.ts')
+  const [op, ...ips] = args
+  const asJson = a.flags.has('json')
+  if (a.rest.length) throw new UsageError(NETWORK_IP_USAGE)
+  const shownIps = (list: readonly string[]) => list.join(', ') || 'any (no IP limit)'
+  if (op === undefined) {
+    const s = await rt.networkStatus()
+    if (asJson) {
+      json(io, {
+        allowIp: s.allowIp,
+        guard: s.guard,
+        active: s.active,
+        file: s.file,
+        ...(s.problem ? { problem: s.problem } : {}),
+      })
+      return 0
+    }
+    io.out(`Allowed exit IPs: ${shownIps(s.allowIp)}`)
+    if (s.problem)
+      io.out(
+        c.yellow(
+          `${tildify(s.file, rt.paths.home)} cannot be used (${s.problem.reason}); see \`sideby network\`.`,
+        ),
+      )
+    else io.out(c.dim(`Settings: ${tildify(s.file, rt.paths.home)}`))
+    if (!s.guard && s.allowIp.length)
+      io.out(c.dim('The list applies while the network check is on (`sideby network on --yes`).'))
+    io.out(
+      c.cyan(
+        s.allowIp.length
+          ? 'Add the current exit IP with `sideby network ip lock --yes`, or remove one with `sideby network ip remove <ip> --yes`.'
+          : 'Allow only the current exit IP with `sideby network ip lock --yes`.',
+      ),
+    )
+    return 0
+  }
+  if (op !== 'lock' && op !== 'add' && op !== 'remove' && op !== 'clear')
+    throw new UsageError(NETWORK_IP_USAGE)
+  if ((op === 'lock' || op === 'clear') && ips.length) throw new UsageError(NETWORK_IP_USAGE)
+  if ((op === 'add' || op === 'remove') && !ips.length)
+    throw new UsageError(
+      `usage: sideby network ip ${op} <ip>... [--yes] (for example: sideby network ip ${op} 203.0.113.7)`,
+    )
+  const exits = op === 'lock' ? await rt.networkExits() : undefined
+  const found = exits ? lockIps(exits) : []
+  const change =
+    op === 'clear' ? { set: [] } : op === 'remove' ? { remove: ips } : { add: op === 'lock' ? found : ips }
+  const r = await setNetwork(rt.env, { allowIp: change }, { apply: a.flags.has('yes') })
+  if (asJson) {
+    json(io, exits ? { ...r, exits } : r)
+    return r.changed && !r.applied ? EXIT_PREVIEW : 0
+  }
+  for (const x of exits ?? [])
+    io.out(
+      `${new URL(x.url).hostname}: ${x.ip ? `exit IP ${x.ip}${x.loc ? ` (${x.loc})` : ''}` : c.yellow(`could not tell (${x.error ?? 'no answer'}); run \`sideby network ip lock\` again later to add it too`)}`,
+    )
+  const added = r.after.allowIp.filter((ip) => !r.before.allowIp.includes(ip))
+  const removed = r.before.allowIp.filter((ip) => !r.after.allowIp.includes(ip))
+  if (!r.changed)
+    io.out(
+      op === 'lock' || op === 'add'
+        ? 'Nothing to change: already allowed.'
+        : op === 'remove'
+          ? 'Nothing to change: not in the list.'
+          : 'Nothing to change: the exit IP is not limited.',
+    )
+  else if (!r.applied) {
+    io.out(
+      `Change to ${tildify(r.file, rt.paths.home)}: allowed exit IPs ${shownIps(r.before.allowIp)} → ${shownIps(r.after.allowIp)}`,
+    )
+    if (!r.before.allowIp.length && r.after.guard)
+      io.out(
+        c.dim(
+          'While the network check is on, requests then go through only when the country is allowed and the exit IP is one of these.',
+        ),
+      )
+    io.out(c.cyan(`Apply it with \`sideby network ip ${args.join(' ')} --yes\`.`))
+  } else {
+    if (added.length) io.out(`${c.green('✓')} added ${added.join(', ')}.`)
+    if (removed.length) io.out(`${c.green('✓')} removed ${removed.join(', ')}.`)
+    io.out(`Allowed exit IPs: ${shownIps(r.after.allowIp)}`)
+  }
+  if (r.changed && !r.after.guard && r.after.allowIp.length)
+    io.out(c.dim('The list applies while the network check is on (`sideby network on --yes`).'))
+  return r.changed && !r.applied ? EXIT_PREVIEW : 0
 }
 
 /** The family a `defer` from inside a session comes from: its Account, else the Host's own variables. */
@@ -5455,16 +5981,32 @@ function answerWaitLine(minutes: number | null): string {
     : `If nobody answers: after ${minutes} minute${minutes === 1 ? '' : 's'} with Unattended Mode on, the session goes on (the recommended choice; a step needing your OK is skipped). ${c.dim('Change it with `sideby unattended wait <minutes>|off`.')}`
 }
 
-/** One line for where Unattended Mode stands now. */
+/** One line for where Unattended Mode stands now (`ADR-0094`). */
 function unattendedLine(s: import('../core/unattended.ts').UnattendedStatus, now: Date): string {
   const at = (iso: string) => clock2(iso, now)
   const slot = s.slot ? ` · Slot "${s.slot}"` : ''
-  if (s.reason === 'slot' || s.reason === 'manual')
-    return `${c.green('on')}${s.until ? ` · until ${at(s.until)}` : ' · no end: the Schedule covers every hour'}${s.reason === 'manual' ? ' · turned on by hand' : slot}`
+  const eff = s.effective
+  if (eff.state === 'asking' && s.reason === 'slot') {
+    const whyHere =
+      eff.reason === 'probe-failed' ? 'desktop probe failed (asking normally)' : 'recent local activity'
+    return `${c.dim('asking normally')} (${whyHere}${s.until ? ` · Slot until ${at(s.until)}` : ''}${slot})`
+  }
+  if (eff.state === 'unattended' && (eff.reason === 'away-locked' || eff.reason === 'away-idle')) {
+    const why = eff.reason === 'away-locked' ? 'screen locked' : 'computer idle'
+    return `${c.green('on')} (${why}; pauses on return)`
+  }
+  if (eff.state === 'unattended' && (eff.reason === 'slot-locked' || eff.reason === 'slot-idle')) {
+    const why = eff.reason === 'slot-locked' ? 'screen locked' : 'computer idle'
+    return `${c.green('on')} (${why}${eff.until ? ` · until ${at(eff.until)}` : ''}${slot})`
+  }
+  if (s.reason === 'manual')
+    return `${c.green('on')}${eff.until ? ` · until ${at(eff.until)}` : ' · no end: the Schedule covers every hour'} · turned on by hand`
+  if (s.reason === 'slot')
+    return `${c.green('on')}${s.until ? ` · until ${at(s.until)}` : ' · no end: the Schedule covers every hour'}${slot}`
   if (s.reason === 'session') return `${c.green('on')} for this session only (started with --unattended)`
   if (s.reason === 'paused')
-    return `${c.yellow('paused')}${s.until ? ` · back on at ${at(s.until)}` : ' · until you turn it on (`sideby unattended on`)'}${slot}`
-  return `${c.dim('off')}${s.next ? ` · turns on at ${at(s.next.at)}${s.next.slot ? ` (Slot "${s.next.slot}")` : ''}` : ''}`
+    return `${c.yellow('paused')}${s.until ? ` · auto rules back at ${at(s.until)}` : ' · until you turn it on (`sideby unattended on`)'}${slot}`
+  return `${c.dim('off')}${s.next ? ` · next Slot at ${at(s.next.at)}${s.next.slot ? ` (Slot "${s.next.slot}")` : ''}` : ''}`
 }
 
 const clock2 = (iso: string, now: Date) => clockText(Date.parse(iso), now.getTime())
@@ -5485,6 +6027,25 @@ function printSchedule(io: Io, schedule: readonly import('../core/unattended-sta
   })
 }
 
+function presenceLine(s: import('../core/unattended.ts').UnattendedStatus): string {
+  const p = s.presence
+  const when =
+    p.reason === 'locked'
+      ? 'away (screen locked)'
+      : p.reason === 'locked-briefly'
+        ? 'here (screen locked a moment ago, not counted as away yet)'
+        : p.reason === 'idle'
+          ? `away (idle ${Math.floor((p.idleSeconds ?? 0) / 60)}m)`
+          : p.reason === 'active'
+            ? 'here (recent input, unlocked)'
+            : p.reason === 'probe-blocked'
+              ? 'unknown (console probe blocked by sandbox)'
+              : p.reason === 'probe-failed'
+                ? 'unknown (local console probe failed)'
+                : 'unknown (not a local graphical console)'
+  return `Desktop presence: ${when}  ${c.dim(`ask-while-here: ${s.askWhileHere ? 'on' : 'off'} · when-away: ${s.whenAway.enabled ? `on (${s.whenAway.idleMinutes}m)` : 'off'}`)}`
+}
+
 function printUnattended(
   io: Io,
   s: import('../core/unattended.ts').UnattendedStatus,
@@ -5492,20 +6053,27 @@ function printUnattended(
   opts: { schedule?: boolean } = {},
 ) {
   io.out(`Unattended Mode: ${unattendedLine(s, now)}`)
+  io.out(c.dim(presenceLine(s)))
+  if (s.askWhileHerePrompt)
+    io.out(
+      c.cyan(
+        'Tip: run `sideby unattended ask-while-here on` so active work during Schedule Slots asks normally.',
+      ),
+    )
   if (s.problem) io.out(c.red(s.problem))
   if (opts.schedule !== false) printSchedule(io, s.schedule)
   if (s.pending)
     io.out(
       `Pending decisions: ${c.yellow(String(s.pending))} open; see them with \`sideby unattended pending\`.`,
     )
-  // Attended Sessions (ADR-0075): shown while the mode is on, when they are what keeps a session asking.
-  if (s.on && s.attended.length) {
+  // Attended Sessions (ADR-0075, ADR-0094): shown while effective unattended mode is active.
+  if (!s.effective.askNormally && s.attended.length) {
     io.out('Asking you as usual (you typed there in the last 30 minutes):')
     for (const x of s.attended)
       io.out(
         `  ${x.account ?? x.family}${x.cwd ? ` · ${basename(x.cwd)}` : ''} · ${x.sessionId.slice(0, 8)} · until ${clock2(x.until, now)}`,
       )
-  } else if (s.on && s.configured)
+  } else if (!s.effective.askNormally && s.configured)
     io.out(c.dim('Type in a session and it asks you as usual for 30 minutes; the others stay unattended.'))
   io.out(answerWaitLine(s.answerWait))
   if (!s.configured)
@@ -5517,14 +6085,14 @@ function printUnattended(
   else
     io.out(
       c.dim(
-        'Covers Claude sessions sideby starts (questions, permission prompts and MCP forms), and questions in Codex sessions once you trust both `unattended-hook` entries in /hooks; Codex approval prompts still wait. Not Grok, pi, desktop apps or Claude/Codex sessions started without sideby.',
+        'Covers Claude sessions sideby starts (questions, permission prompts and MCP forms), and new questions in Codex sessions once you trust both `unattended-hook` entries in /hooks (dialogs already shown before stepping away, and Codex approvals, keep waiting). Not pi, desktop apps or Claude/Codex sessions started without sideby.',
       ),
     )
   if (s.agySetup) {
     if (s.agySetup.status === 'enabled')
       io.out(
         c.dim(
-          `Antigravity CLI: covered for questions (every local agy session via ${s.agySetup.file}; remove with \`sideby unattended teardown agy\`).`,
+          `Antigravity CLI: covered for new questions (every local agy session via ${s.agySetup.file}; already-shown dialogs keep waiting; remove with \`sideby unattended teardown agy\`).`,
         ),
       )
     else if (s.agySetup.status === 'ready')
@@ -5534,6 +6102,21 @@ function printUnattended(
         ),
       )
     else io.out(c.yellow(`Antigravity CLI: ${s.agySetup.message}`))
+  }
+  if (s.grokSetup) {
+    if (s.grokSetup.status === 'enabled')
+      io.out(
+        c.dim(
+          `Grok Build: covered for new questions (every Grok session of the Main Account via ${s.grokSetup.file}; remove with \`sideby unattended teardown grok\`).`,
+        ),
+      )
+    else if (s.grokSetup.status === 'ready')
+      io.out(
+        c.dim(
+          'Grok Build: not set up yet. Run `sideby unattended setup grok` (shows the change first) to cover Grok questions.',
+        ),
+      )
+    else io.out(c.yellow(`Grok Build: ${s.grokSetup.message}`))
   }
 }
 
@@ -5670,7 +6253,7 @@ export async function cmdTrust(a: ParsedArgs, io: Io): Promise<number> {
         ),
       )
     }
-    return r.changed && !r.applied ? 10 : 0
+    return r.changed && !r.applied ? EXIT_PREVIEW : 0
   }
   if (sub === 'undo') {
     const apply = a.flags.has('yes')
@@ -5706,7 +6289,7 @@ export async function cmdTrust(a: ParsedArgs, io: Io): Promise<number> {
       if (apply && stuck.length)
         io.out(c.cyan('Fix what is named above, then run `sideby trust undo --yes` again.'))
     }
-    if (!apply) return todo.length ? 10 : 0
+    if (!apply) return todo.length ? EXIT_PREVIEW : 0
     return stuck.length ? 1 : 0
   }
   const dirFlag = a.flags.get('dir')
@@ -5765,6 +6348,83 @@ export async function cmdTrust(a: ParsedArgs, io: Io): Promise<number> {
   return 0
 }
 
+/**
+ * `sideby speed` (spec §3.52, ADR-0109): whether each Host shows the output speed; `setup|teardown grok [<account>...]`
+ * change it, in every Grok account or only the ones named.
+ */
+export async function cmdSpeed(a: ParsedArgs, io: Io): Promise<number> {
+  const [sub, ...rest] = a.positionals
+  const asJson = a.flags.has('json')
+  const usage =
+    'usage: sideby speed [--json] | sideby speed setup|teardown grok [<account>...] [--yes] [--json]'
+  const change = sub === 'setup' || sub === 'teardown'
+  if (
+    a.rest.length ||
+    (sub !== undefined && sub !== 'status' && !change) ||
+    (change ? !rest.length : rest.length)
+  )
+    throw new UsageError(usage)
+  for (const k of a.flags.keys())
+    if (k !== 'json' && !(k === 'yes' && change))
+      throw new UsageError(`--${k} does not go with \`sideby speed ${sub ?? ''}\`; ${usage}`)
+  const rt = await createRuntime()
+  if (!change) {
+    const st = await rt.speedStatus()
+    if (asJson) {
+      json(io, st)
+      return 0
+    }
+    if (!st.hosts.length) io.out('No accounts yet; add one with `sideby new <family> <name>`.')
+    const word = {
+      on: c.green('on'),
+      off: c.yellow('off'),
+      partly: c.yellow('partly'),
+      unsupported: c.dim('—'),
+    }
+    for (const h of st.hosts) {
+      io.out(`${c.bold(h.title)}: ${word[h.status]} ${c.dim(h.how)}`)
+      for (const x of h.accounts ?? []) io.out(`  ${x.account} ${x.status} ${c.dim(x.message)}`)
+      if (h.problem) io.out(c.yellow(`  ${h.problem}`))
+    }
+    return 0
+  }
+  const [family, ...named] = rest as [string, ...string[]]
+  const setup = rt.speedSetup(family)
+  const only = named.length
+    ? (await Promise.all(named.map((r) => rt.resolve(r)))).map((x) => x.ref)
+    : undefined
+  const apply = a.flags.has('yes')
+  const plan = sub === 'setup' ? await setup.plan(only) : await setup.teardownPlan(only)
+  if (plan.status !== 'ready' || !apply) {
+    if (asJson) json(io, { action: sub, family, applied: false, plan })
+    else {
+      io.out(plan.message)
+      for (const x of plan.accounts)
+        if ((x.status !== 'off' || sub === 'setup') && x.message !== plan.message)
+          io.out(`  ${x.account}: ${c.dim(x.message)}`)
+      if (plan.status === 'ready') {
+        io.out(`\n${sub === 'setup' ? `${setup.summary}\n` : ''}Changes:\n`)
+        io.out(plan.diff)
+        io.out(
+          c.cyan(
+            `\nApply it with \`sideby speed ${sub} ${[family, ...named].join(' ')} --yes\`${sub === 'setup' ? `; undo any time with \`sideby speed teardown ${family}\`` : ''}.`,
+          ),
+        )
+      }
+    }
+    // 10: the change is shown and waits for the user's yes (spec §3.9); agents ask before adding --yes.
+    return plan.status === 'blocked' ? 1 : plan.status === 'ready' ? EXIT_PREVIEW : 0
+  }
+  const after = sub === 'setup' ? await setup.apply(only) : await setup.teardown(only)
+  if (asJson) json(io, { action: sub, family, applied: after.changed, plan: after })
+  else {
+    io.out(`${after.status === 'enabled' ? c.green('✓') : c.red('✗')} ${after.message}`)
+    for (const x of after.accounts)
+      if (x.message !== after.message) io.out(`  ${x.account}: ${c.dim(x.message)}`)
+  }
+  return after.status === 'enabled' ? 0 : 1
+}
+
 /** `sideby memory [status|on|off]` (spec §3.44, ADR-0081): Shared Project Memory between Claude accounts. */
 export async function cmdMemory(a: ParsedArgs, io: Io): Promise<number> {
   const [sub, ...rest] = a.positionals
@@ -5811,7 +6471,7 @@ export async function cmdMemory(a: ParsedArgs, io: Io): Promise<number> {
         ),
       )
     }
-    return r.changed && !r.applied ? 10 : 0
+    return r.changed && !r.applied ? EXIT_PREVIEW : 0
   }
   const dirFlag = a.flags.get('dir')
   if (dirFlag === true) throw new UsageError(`--dir takes a folder; ${usage}`)
@@ -5869,6 +6529,104 @@ export async function cmdMemory(a: ParsedArgs, io: Io): Promise<number> {
   return 0
 }
 
+/**
+ * ADR-0106: `sideby skills [--dir <path>]` (spec §3.49): the Skill Scopes, and what a session in a folder hides.
+ * ADR-0107: also config `repoSkills` (spec §3.50), each root with how many skills it keeps and lists on demand.
+ * ADR-0108: each root's `collapse` (spec §3.51), and what Claude Code and Codex get in the folder.
+ */
+export async function cmdSkills(a: ParsedArgs, io: Io): Promise<number> {
+  const usage = 'usage: sideby skills [--dir <path>] [--json]'
+  if (a.positionals.length || a.rest.length) throw new UsageError(usage)
+  const dirFlag = a.flags.get('dir')
+  if (dirFlag === true) throw new UsageError(`--dir takes a folder; ${usage}`)
+  const rt = await createRuntime()
+  const show = (p: string) => tilde(p, rt.paths.home)
+  const dir = typeof dirFlag === 'string' ? resolve(dirFlag) : process.cwd()
+  const st = await rt.skillScopes(dir)
+  const { scope: v, repo, onDemand, collapsed, overrides, codexOff } = st.dir!.skills
+  if (a.flags.has('json')) {
+    json(io, {
+      action: 'status',
+      scopes: st.scopes,
+      repoSkills: st.repoSkills,
+      families: [...SKILL_SCOPE_FAMILIES],
+      dir: {
+        path: show(dir),
+        ...(v.project ? { project: show(v.project) } : {}),
+        hidden: v.status === 'hide' ? v.skills : [],
+        ...(v.status === 'hide' ? { scopes: v.scopes } : { why: show(v.why) }),
+        ...(repo.status === 'on-demand'
+          ? {
+              repo: {
+                root: repo.root,
+                checkout: show(repo.checkout),
+                others: repo.others,
+                onDemand,
+                collapse: repo.collapse,
+              },
+            }
+          : {}),
+        overrides,
+        codexOff,
+      },
+    })
+    return 0
+  }
+  const example = `sideby config set skillScopes '[{"name":"work","paths":["~/work"],"skills":["deploy"]}]'`
+  const others =
+    'sideby changes only Claude Code and Codex sessions it starts; other tools (Grok Build, Antigravity CLI, pi) keep their skills as they are, unless a skill manager turns some off in that tool everywhere.'
+  if (!st.scopes.length && !st.repoSkills.length) {
+    io.out('No skill scopes yet: every skill shows in every project.')
+    io.out(
+      c.dim(
+        'A skill scope keeps some skills to some folders: Claude Code and Codex sessions sideby starts in a git project outside them do not see those skills.',
+      ),
+    )
+    io.out(c.cyan(`Add one with \`${example}\` (it shows the change first), or ask your AI.`))
+    return 0
+  }
+  if (st.scopes.length) {
+    io.out('Skill scopes (Claude Code and Codex sessions sideby starts):')
+    for (const s of st.scopes)
+      io.out(`  ${s.name}  ${s.paths.join(', ')}  ${c.dim(`→ ${s.skills.join(', ') || '(no skills)'}`)}`)
+    io.out(
+      v.status === 'hide'
+        ? `Here (${show(v.project)}): hides ${v.skills.length} ${v.skills.length === 1 ? 'skill' : 'skills'}: ${v.skills.join(', ')}`
+        : `Here (${show(dir)}): ${c.dim(`every skill stays visible (${show(v.why)})`)}`,
+    )
+  }
+  if (st.repoSkills.length) {
+    io.out('Repository skills on demand (skills a repository ships that the AI sees only when needed):')
+    for (const r of st.repoSkills)
+      io.out(
+        r.why
+          ? `  ${r.root}  ${c.dim(`(${r.why})`)}`
+          : `  ${r.root}  ${r.kept} kept, ${r.onDemand.length} on demand${Object.keys(r.collapse).length ? `, ${Object.keys(r.collapse).length} collapsed` : ''}  ${c.dim(`(${r.others})`)}`,
+      )
+    if (repo.status === 'on-demand') {
+      io.out(
+        `Here (${show(repo.checkout)}): ${onDemand.length} on demand${onDemand.length ? `: ${onDemand.join(', ')}` : ''}`,
+      )
+      if (collapsed.length)
+        io.out(
+          `Collapsed here: ${collapsed.map((k) => `${k} (${overrides[k]})`).join(', ')}${c.dim(`; Codex turns off ${codexOff.length} in all`)}`,
+        )
+    }
+  }
+  io.out(c.dim(others))
+  io.out(
+    c.dim(
+      'Sessions sideby does not start (plain `claude`, a resume of a main-account session, other apps) keep every skill.',
+    ),
+  )
+  io.out(
+    c.dim(
+      `Change them with \`sideby config set skillScopes '<json list>'\` or \`sideby config set repoSkills '<json list>'\`.`,
+    ),
+  )
+  return 0
+}
+
 /** `sideby unattended …` (spec §3.37, ADR-0058): status, on and off, the Schedule, Pending Decisions and `defer`. */
 export async function cmdUnattended(a: ParsedArgs, io: Io): Promise<number> {
   const [sub, ...rest] = a.positionals
@@ -5887,6 +6645,12 @@ export async function cmdUnattended(a: ParsedArgs, io: Io): Promise<number> {
   const paths = rt.paths
   const env = rt.readContext().env
   const now = () => rt.readContext().now
+  const { RUNTIME_DESKTOP_PRESENCE } = await import('../runtime.ts')
+  const probeDesktop = RUNTIME_DESKTOP_PRESENCE.get(rt)
+  const syncMenubar = async () => {
+    const { nudgeMenubar } = await import('../menubar/hotkey.ts')
+    await nudgeMenubar({ home: paths.home }).catch(() => false)
+  }
   const { checkUnattendedEnded } = await import('../core/unattended-ended.ts')
   // Turning it off or on may end a stretch: notice it now, not at the next command (spec §3.37).
   const noticeEnd = () => checkUnattendedEnded(paths, async (ctx) => void (await rt.unattendedEnded(ctx)))
@@ -5931,40 +6695,122 @@ export async function cmdUnattended(a: ParsedArgs, io: Io): Promise<number> {
       now(),
     )
     if ('error' in r) throw new UsageError(r.error)
-    const change = await u.turnUnattendedOn({ paths, families, until: r.until, env, now: now() })
+    const change = await u.turnUnattendedOn({
+      paths,
+      families,
+      until: r.until,
+      env,
+      now: now(),
+      probeDesktop,
+    })
     await noticeEnd()
+    await syncMenubar()
     return show(change, `Unattended Mode is on until ${clock2(new Date(r.until).toISOString(), now())}.`)
   }
 
   if (sub === 'off') {
     allow()
     if (rest.length) throw new UsageError('usage: sideby unattended off [--json]')
-    const change = await u.turnUnattendedOff({ paths, families, env, now: now() })
+    const change = await u.turnUnattendedOff({ paths, families, env, now: now(), probeDesktop })
     await noticeEnd()
+    if (change.changed) await syncMenubar()
     const s = change.status
     return show(
       change,
       !change.changed
         ? s.reason === 'paused'
           ? s.until
-            ? 'Unattended Mode is already paused until this Slot ends.'
+            ? 'Unattended Mode auto rules are already paused.'
             : 'Unattended Mode is already paused until you turn it on.'
           : s.reason === 'session'
             ? 'Unattended Mode is off for the computer; this session was started with --unattended and stays on.'
             : 'Unattended Mode is already off.'
         : s.reason === 'paused'
           ? s.until
-            ? 'Unattended Mode is paused until this Slot ends; the next Slot turns it on as usual.'
+            ? `Unattended Mode auto rules are paused until ${clock2(s.until, now())}.`
             : 'Unattended Mode is paused until you turn it on: your Schedule covers every hour, so it has no end.'
           : 'Unattended Mode is off.',
     )
+  }
+
+  if (sub === 'pause') {
+    allow('for', 'until')
+    if (rest.length > 1 || (rest.length === 1 && rest[0] !== 'off'))
+      throw new UsageError(
+        'usage: sideby unattended pause [--for <n>h|<n>m | --until <HH:MM|date and time> | off] [--json]',
+      )
+    const off = rest[0] === 'off'
+    if (off && (a.flags.has('for') || a.flags.has('until')))
+      throw new UsageError('choose --for, --until, or `pause off`, not both')
+    if (a.flags.has('for') && a.flags.has('until')) throw new UsageError('choose one of --for and --until')
+    const rawFor = a.flags.get('for')
+    if (a.flags.has('for') && (typeof rawFor !== 'string' || !rawFor.trim()))
+      throw new UsageError(
+        '--for takes hours or minutes up to 72h, such as `sideby unattended pause --for 1h`',
+      )
+    const rawUntil = a.flags.get('until')
+    if (a.flags.has('until') && (typeof rawUntil !== 'string' || !rawUntil.trim()))
+      throw new UsageError(
+        '--until takes a time such as 07:30, or a date and time such as 2026-11-02T07:30; use one of those',
+      )
+    const change = await u.pauseUnattended({
+      paths,
+      families,
+      ...(typeof rawFor === 'string' ? { for: rawFor } : {}),
+      ...(typeof rawUntil === 'string' ? { until: rawUntil } : {}),
+      ...(off ? { off: true } : {}),
+      env,
+      now: now(),
+      probeDesktop,
+    })
+    await noticeEnd()
+    if (change.changed) await syncMenubar()
+    const s = change.status
+    return show(
+      change,
+      off
+        ? change.changed
+          ? 'Resumed automatic Unattended Mode rules.'
+          : 'Automatic Unattended Mode rules were not paused.'
+        : s.effective.until
+          ? `Paused automatic Unattended Mode rules until ${clock2(s.effective.until, now())}.`
+          : 'Paused automatic Unattended Mode rules until you turn Unattended Mode on.',
+    )
+  }
+
+  if (sub === 'ask-while-here' || sub === 'when-away') {
+    allow()
+    const usage = `usage: sideby unattended ${sub} [on|off] [--json]`
+    if (rest.length > 1 || (rest.length === 1 && rest[0] !== 'on' && rest[0] !== 'off'))
+      throw new UsageError(usage)
+    if (rest.length === 0) {
+      const s = await rt.unattendedStatus()
+      if (asJson) json(io, s)
+      else printUnattended(io, s, now())
+      return 0
+    }
+    const enabled = rest[0] === 'on'
+    const change =
+      sub === 'ask-while-here'
+        ? await u.setAskWhileHere({ paths, families, enabled, env, now: now(), probeDesktop })
+        : await u.setWhenAway({ paths, families, enabled, env, now: now(), probeDesktop })
+    if (change.changed) await syncMenubar()
+    const label =
+      sub === 'ask-while-here'
+        ? enabled
+          ? 'Schedule Slots now ask normally while you are active at this computer.'
+          : 'Schedule Slots now ignore local activity and run unattended whenever scheduled.'
+        : enabled
+          ? 'Unattended Mode will now activate automatically when your Mac is locked or idle for 10+ minutes.'
+          : 'Turned off automatic Unattended Mode when away.'
+    return show(change, change.changed ? label : `Already ${rest[0]}. ${label}`)
   }
 
   if (sub === 'setup' || sub === 'teardown') {
     allow(...(sub === 'setup' ? ['yes'] : []))
     if (rest.length !== 1)
       throw new UsageError(
-        `usage: sideby unattended ${sub} <family>${sub === 'setup' ? ' [--yes]' : ''} [--json] (for example: sideby unattended ${sub} agy)`,
+        `usage: sideby unattended ${sub} <family>${sub === 'setup' ? ' [--yes]' : ''} [--json] (for example: sideby unattended ${sub} agy, or grok)`,
       )
     const familyId = rest[0]!
     if (!rt.unattendedSetup)
@@ -6008,9 +6854,11 @@ export async function cmdUnattended(a: ParsedArgs, io: Io): Promise<number> {
         families,
         slot,
         env,
+        probeDesktop,
         ...(at ? { at: Number(at) } : {}),
       })
       await noticeEnd()
+      if (change.changed) await syncMenubar()
       return show(change, change.changed ? 'Added the Slot.' : 'That Slot is already in the Schedule.')
     }
     if (action === 'remove') {
@@ -6020,8 +6868,9 @@ export async function cmdUnattended(a: ParsedArgs, io: Io): Promise<number> {
         throw new UsageError(
           'usage: sideby unattended schedule remove <number>, the number `sideby unattended` shows (1 is the first)',
         )
-      const change = await u.removeUnattendedSlot({ paths, families, n: Number(n), env })
+      const change = await u.removeUnattendedSlot({ paths, families, n: Number(n), env, probeDesktop })
       await noticeEnd()
+      if (change.changed) await syncMenubar()
       return show(change, `Removed Slot ${n}.`)
     }
     if (action === 'preset') {
@@ -6031,8 +6880,9 @@ export async function cmdUnattended(a: ParsedArgs, io: Io): Promise<number> {
         throw new UsageError(
           `usage: sideby unattended schedule preset weeknights (Monday to Friday, 23:00 to 08:00)`,
         )
-      const change = await u.addUnattendedSlot({ paths, families, slot: preset, env })
+      const change = await u.addUnattendedSlot({ paths, families, slot: preset, env, probeDesktop })
       await noticeEnd()
+      if (change.changed) await syncMenubar()
       return show(
         change,
         change.changed
@@ -6059,7 +6909,8 @@ export async function cmdUnattended(a: ParsedArgs, io: Io): Promise<number> {
     }
     const minutes = raw === 'off' || raw === 'never' ? null : /^\d{1,3}$/.test(raw) ? Number(raw) : Number.NaN
     if (minutes !== null && !(minutes >= 1 && minutes <= 120)) throw new UsageError(usage)
-    const change = await u.setAnswerWait({ paths, families, minutes, env, now: now() })
+    const change = await u.setAnswerWait({ paths, families, minutes, env, now: now(), probeDesktop })
+    if (change.changed) await syncMenubar()
     const said =
       minutes === null
         ? 'Questions shown in Claude sessions now wait for you, however long.'
@@ -6159,6 +7010,7 @@ export async function cmdUnattended(a: ParsedArgs, io: Io): Promise<number> {
       } catch (err) {
         throw new UserError((err as Error).message, { code: 'no-pending' })
       }
+      if (done.length) await syncMenubar()
       const open = await left(
         'done',
         done.map((d) => d.id),
@@ -6193,6 +7045,7 @@ export async function cmdUnattended(a: ParsedArgs, io: Io): Promise<number> {
       } catch (err) {
         throw new UserError((err as Error).message, { code: 'no-pending' })
       }
+      if (reopened.length) await syncMenubar()
       const open = await left(
         'reopened',
         reopened.map((d) => d.id),
@@ -6384,4 +7237,801 @@ export function cmdCommands(a: ParsedArgs, io: Io): number {
     ),
   )
   return 0
+}
+
+/** WHY: internal ACP shim router invoked by `~/.local/share/sideby/shims/agy` (ADR-0096). */
+export async function cmdAgyShim(a: ParsedArgs, io: Io): Promise<number> {
+  const args = a.rest.length ? a.rest : a.positionals
+  return runAgyShim(args, io)
+}
+
+async function readOrcaChatIdsStdin(): Promise<string[]> {
+  const MAX_BYTES = 64 * 1024
+  let total = 0
+  const chunks: Buffer[] = []
+  for await (const chunk of process.stdin) {
+    const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : (chunk as Buffer)
+    total += buf.length
+    if (total > MAX_BYTES) {
+      throw new UserError('stdin JSON for `sideby orca chats --ids-stdin` exceeds 64 KB', {
+        code: 'too-large',
+      })
+    }
+    chunks.push(buf)
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim()
+  if (!raw) throw new UsageError('usage: echo \'{"ids":["<id>"]}\' | sideby orca chats --ids-stdin --json')
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    throw new UsageError('stdin must be valid JSON: {"ids":["<orca-chat-id>"]}')
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new UsageError('stdin JSON must be an object: {"ids":["<orca-chat-id>"]}')
+  }
+  const ids = (parsed as { ids?: unknown }).ids
+  if (!Array.isArray(ids) || !ids.every((x) => typeof x === 'string')) {
+    throw new UsageError('stdin JSON must contain string array "ids"')
+  }
+  if (ids.length > 100) {
+    throw new UserError('too many chat ids in one batch (maximum 100)', { code: 'too-many-ids' })
+  }
+  return ids as string[]
+}
+
+/** `sideby orca open` (ADR-0111, spec §3.53): a session of one Account, or of a Family's pick, in a new Orca worktree. */
+async function cmdOrcaOpen(
+  a: ParsedArgs,
+  io: Io,
+  target: string | undefined,
+  extra: string[],
+): Promise<number> {
+  const name = a.flags.get('name')
+  const repoFlag = a.flags.get('repo')
+  const briefFlag = a.flags.get('brief')
+  const titleFlag = a.flags.get('title')
+  const branchFlag = a.flags.get('branch')
+  if (
+    !target ||
+    extra.length ||
+    typeof name !== 'string' ||
+    repoFlag === true ||
+    briefFlag === true ||
+    titleFlag === true ||
+    branchFlag === true ||
+    a.flags.has('yes') ||
+    a.flags.has('ids-stdin')
+  )
+    throw new UsageError(
+      'usage: sideby orca open <account|family> --name <worktree> [--title <text>] [--branch <name>] [--repo <folder>] [--brief <file>] [--dry-run] [--json]',
+    )
+  const [
+    { askLauncher, launcherProblem, quote, safePath },
+    { orcaOpen, DEFAULT_OPEN_LIMIT },
+    { systemOrca },
+  ] = await Promise.all([
+    import('../core/terminal.ts'),
+    import('../core/orca-open.ts'),
+    import('../panel/orca.ts'),
+  ])
+  const rt = await createRuntime()
+  const launcher = askLauncher()
+  const problem = launcherProblem(launcher)
+  if (problem) throw new UserError(problem.detail)
+  const familyId = rt.families.has(target) ? target : rt.pickCommandFamily(target)
+  let family: string
+  let words: string[]
+  let pick: string | undefined
+  if (familyId !== undefined) {
+    const plan = await rt.handoff(familyId, { picks: 'read' })
+    if (!plan.pick || !plan.hasQuota)
+      throw new UserError(
+        `no ${familyId} account can be picked now (\`sideby next ${familyId} --json\` says why); name an account instead: sideby orca open <account> --name ${name}`,
+      )
+    family = familyId
+    pick = plan.pick
+    words = ['next', familyId]
+  } else {
+    const account = await rt.resolve(target)
+    if ((await rt.status(account)).login === 'logged-out')
+      throw new UserError(
+        `${account.ref} is signed out; the user signs in with \`sideby login ${account.ref}\` in their own terminal, then try again`,
+      )
+    family = account.family
+    words = ['run', account.ref]
+  }
+  let hostArgs: string[] = []
+  if (typeof briefFlag === 'string') {
+    const brief = resolve(briefFlag)
+    const info = await stat(brief).catch(() => undefined)
+    if (!info?.isFile()) throw new UserError(`no brief file at ${brief}; write the brief there first`)
+    // WHY: the path goes into a line a shell reads; one it could read another way is refused, not escaped.
+    if (!safePath(brief))
+      throw new UserError(
+        `the brief path ${brief} has a character a terminal may misread; move the brief to a plain folder`,
+      )
+    const handoff = rt.families.get(family)?.handoff
+    if (!handoff)
+      throw new UserError(
+        `${family} cannot take a first message from sideby; leave out --brief and paste it into the session`,
+      )
+    hostArgs = handoff.promptArgs(`Read ${brief} and follow it.`)
+  }
+  const word = (s: string) => (/^[A-Za-z0-9_:./@%+=,-]+$/.test(s) ? s : quote(s))
+  const command = [launcher.node, launcher.entry, ...words, ...(hostArgs.length ? ['--', ...hostArgs] : [])]
+    .map(word)
+    .join(' ')
+  const repo = resolve(typeof repoFlag === 'string' ? repoFlag : process.cwd())
+  const orca = systemOrca(rt.env)
+  const out = await orcaOpen(
+    {
+      orca: orca.run,
+      createOrca: systemOrca(rt.env, { timeoutMs: 120_000 }).run,
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    },
+    {
+      repo,
+      name,
+      command,
+      ...(typeof titleFlag === 'string' ? { title: titleFlag } : {}),
+      ...(typeof branchFlag === 'string' ? { branch: branchFlag } : {}),
+      dryRun: a.flags.has('dry-run'),
+      stateDir: rt.paths.stateDir,
+      limit: rt.config.orca?.openLimit ?? DEFAULT_OPEN_LIMIT,
+    },
+  )
+  const home = rt.paths.home
+  if (a.flags.has('json')) {
+    json(io, {
+      schemaVersion: 1,
+      ...out,
+      repo: tildify(out.repo, home),
+      ...(out.worktree ? { worktree: tildify(out.worktree, home) } : {}),
+      opened: {
+        limit: out.opened.limit,
+        worktrees: out.opened.worktrees.map((w) => ({ ...w, worktree: tildify(w.worktree, home) })),
+      },
+      family,
+      ...(pick ? { pick } : {}),
+    })
+    return 0
+  }
+  if (out.dryRun) {
+    io.out(
+      `Would create the Orca worktree "${out.name}" of ${tildify(out.repo, home)} and run in its first terminal:`,
+    )
+    io.out(`  ${out.command}`)
+    const limit = out.opened.limit ? ` of at most ${out.opened.limit}` : ''
+    io.out(c.dim(`Worktrees sideby opened that are still in Orca: ${out.opened.worktrees.length}${limit}.`))
+    return 0
+  }
+  io.out(
+    c.green(`Started a session in the Orca worktree "${out.name}" (${tildify(out.worktree ?? '', home)}).`),
+  )
+  if (typeof titleFlag === 'string' && !out.title)
+    io.out(c.yellow('Orca did not take the title; the tab shows the worktree name instead.'))
+  io.out(c.dim('Open it in Orca to watch; the worktree stays until you remove it in Orca.'))
+  return 0
+}
+
+/**
+ * `sideby orca launch-link` (ADR-0114, ADR-0115, spec §3.55): register an Orca Launch Link and print its address. With
+ * `--switch-terminal` the link shows an Orca terminal that already runs instead of starting an agent.
+ */
+async function cmdOrcaLaunchLink(a: ParsedArgs, io: Io, extra: string | undefined): Promise<number> {
+  const repoFlag = a.flags.get('repo')
+  const promptFlag = a.flags.get('prompt-file')
+  const agentFlag = a.flags.get('agent')
+  const switchFlag = a.flags.get('switch-terminal')
+  const titleFlag = a.flags.get('title')
+  const ttlFlag = a.flags.get('ttl-days')
+  const toSwitch = typeof switchFlag === 'string'
+  if (
+    extra ||
+    switchFlag === true ||
+    (toSwitch
+      ? repoFlag !== undefined || promptFlag !== undefined || agentFlag !== undefined
+      : typeof repoFlag !== 'string' || typeof promptFlag !== 'string') ||
+    agentFlag === true ||
+    titleFlag === true ||
+    ttlFlag === true ||
+    (typeof ttlFlag === 'string' && !/^\d{1,3}$/.test(ttlFlag))
+  )
+    throw new UsageError(
+      'usage: sideby orca launch-link --repo <folder> --prompt-file <file> [--agent claude] [--title <text>] [--ttl-days 7] [--json]\n' +
+        '       sideby orca launch-link --switch-terminal <term_handle> [--title <text>] [--ttl-days 7] [--json]',
+    )
+  const [{ readFile }, links, { DEFAULT_PANEL_PORT }] = await Promise.all([
+    import('node:fs/promises'),
+    import('../core/orca-launch-link.ts'),
+    import('../panel/server.ts'),
+  ])
+  const rt = await createRuntime()
+  const common = {
+    ...(typeof titleFlag === 'string' ? { title: titleFlag } : {}),
+    ...(typeof ttlFlag === 'string' ? { ttlDays: Number(ttlFlag) } : {}),
+  }
+  let link: import('../core/orca-launch-link.ts').OrcaLink
+  if (toSwitch) {
+    const { systemOrca } = await import('../panel/orca.ts')
+    // WHY: callers such as a reminder hook give this about 2 s; a slow Orca only costs the page its worktree line.
+    const facts = links.TERMINAL_HANDLE.test(switchFlag)
+      ? await links.readTerminalFacts(systemOrca(rt.env, { timeoutMs: 1000 }).run, switchFlag)
+      : {}
+    link = await links.createSwitchLink(rt.paths.stateDir, { terminal: switchFlag, ...common }, facts)
+  } else {
+    const promptPath = resolve(promptFlag as string)
+    const prompt = await readFile(promptPath, 'utf8').catch(() => {
+      throw new UserError(`cannot read the prompt file ${promptPath}; write the prompt there first`)
+    })
+    link = await links.createLaunchLink(rt.paths.stateDir, {
+      repo: resolve(repoFlag as string),
+      prompt,
+      ...(typeof agentFlag === 'string' ? { agent: agentFlag } : {}),
+      ...common,
+    })
+  }
+  const recorded = await links.readPanelAddress(rt.paths.stateDir)
+  const url = `${recorded ?? `http://127.0.0.1:${DEFAULT_PANEL_PORT}`}/launch/${link.id}`
+  const action = link.action === 'switch' ? 'switch' : 'launch'
+  if (a.flags.has('json')) {
+    json(io, { schemaVersion: 1, url, id: link.id, action, expiresAt: link.expiresAt })
+    return 0
+  }
+  io.out(url)
+  io.out(
+    c.dim(
+      `Works until ${new Date(link.expiresAt * 1000).toLocaleString()}; ${
+        action === 'switch'
+          ? 'opening it switches Orca to that terminal.'
+          : 'opening it starts the agent once from a Panel page.'
+      }`,
+    ),
+  )
+  if (!recorded)
+    io.out(
+      c.yellow(
+        'The link points at `sideby ui`; open your Panel once (`sideby ui`, or the page that shows it) so links point there.',
+      ),
+    )
+  return 0
+}
+
+/**
+ * `sideby orca status|setup|teardown|target|tag|chats` (ADR-0096): manage Orca Antigravity Chat routing and labels.
+ */
+export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
+  if (a.rest.length) throw new UsageError('run `sideby orca --help` for usage')
+  const [rawSub, arg1, ...extra] = a.positionals
+  const sub = rawSub ?? 'status'
+  if (sub === 'open') return cmdOrcaOpen(a, io, arg1, extra)
+  if (sub === 'launch-link') return cmdOrcaLaunchLink(a, io, arg1 ?? extra[0])
+  const asJson = a.flags.has('json')
+  const yes = a.flags.has('yes')
+  const idsStdin = a.flags.has('ids-stdin')
+  const rt = await createRuntime()
+  const home = rt.paths.home
+
+  if (sub === 'status') {
+    if (arg1 || idsStdin) throw new UsageError('usage: sideby orca [status] [--json]')
+    const st = await rt.orcaStatus()
+    if (asJson) {
+      json(io, {
+        schemaVersion: 1,
+        shim: {
+          ...st.shim,
+          shimPath: tildify(st.shim.shimPath, home),
+          shimDir: tildify(st.shim.shimDir, home),
+          profileFile: tildify(st.shim.profileFile, home),
+          ...(st.shim.realAgyPath ? { realAgyPath: tildify(st.shim.realAgyPath, home) } : {}),
+          ...(st.shim.shadowedBy ? { shadowedBy: tildify(st.shim.shadowedBy, home) } : {}),
+        },
+        orca: st.orca,
+        target: st.target,
+        options: st.options,
+        autoTag: st.autoTag,
+        surface: st.surface,
+        agyAccountCount: st.agyAccountCount,
+        nonMainBoundCount: st.nonMainBoundCount,
+      })
+      return 0
+    }
+    const shimState = st.shim.active
+      ? 'active'
+      : st.shim.profileModified
+        ? `profile block modified in ${tildify(st.shim.profileFile, home)}`
+        : st.shim.shadowed
+          ? `shadowed by ${tildify(st.shim.shadowedBy ?? 'another agy', home)}`
+          : st.shim.installed && st.shim.profileLoaded && st.shim.probeStatus === 'missing-from-path'
+            ? `unverified (shim directory not on ${st.shim.profileShell} login PATH)`
+            : st.shim.installed && st.shim.profileLoaded && st.shim.probeStatus === 'probe-failed'
+              ? `unverified (could not probe ${st.shim.profileShell} login PATH)`
+              : st.shim.installed
+                ? 'installed (not loaded in login shell profile)'
+                : 'not set up'
+    io.out(`Orca Chat shim: ${shimState}`)
+    io.out(
+      c.dim(`  shim: ${tildify(st.shim.shimPath, home)} · profile: ${tildify(st.shim.profileFile, home)}`),
+    )
+    io.out(
+      `New Chat default: ${
+        st.target.mode === 'pinned'
+          ? `${st.target.resolvedLabel ?? st.target.account} (${st.target.account})`
+          : st.target.resolvedLabel
+            ? `Auto → ${st.target.resolvedLabel}`
+            : 'Auto'
+      }`,
+    )
+    io.out(`Auto-tag new Chats: ${st.autoTag ? 'on' : 'off'}`)
+    io.out(`Launch surface (agy): ${st.surface}`)
+    if (st.nonMainBoundCount > 0) {
+      io.out(c.dim(`Bound non-main Chats: ${st.nonMainBoundCount}`))
+    }
+    if (st.orca.orcaManagedConflict) {
+      io.out(
+        c.yellow(
+          '! Orca native Antigravity accounts are configured; Orca managed account selection takes precedence when active.',
+        ),
+      )
+    }
+    if (st.agyAccountCount > 1 && st.orca.chatAgySignedOut === true) {
+      io.out(
+        c.yellow(
+          '! Main Antigravity account (agy:main) reports signed out in Orca; run `sideby login agy:main` so Chat readiness passes.',
+        ),
+      )
+    }
+    if (!st.shim.active && st.agyAccountCount > 1) {
+      if (st.shim.installed && st.shim.profileLoaded && st.shim.probeStatus === 'probe-failed') {
+        io.out(
+          c.yellow(
+            `Verify ${st.shim.profileShell} login PATH with \`${st.shim.profileShell} -ilc 'which -a agy'\` (or run \`sideby doctor\`).`,
+          ),
+        )
+      } else if (st.shim.installed && st.shim.profileLoaded && st.shim.probeStatus === 'missing-from-path') {
+        io.out(
+          c.yellow(
+            `Check ${tildify(st.shim.profileFile, home)} or run \`sideby orca setup\` so ${tildify(st.shim.shimDir, home)} appears first on PATH.`,
+          ),
+        )
+      } else {
+        io.out(c.cyan('Enable routing with `sideby orca setup` (shows exact changes first).'))
+      }
+    }
+    return 0
+  }
+
+  if (sub === 'setup') {
+    if (arg1 || idsStdin) throw new UsageError('usage: sideby orca setup [--yes] [--json]')
+    const plan = await rt.orcaSetupPlan()
+    if (!plan.changed) {
+      if (asJson) {
+        json(io, {
+          schemaVersion: 1,
+          changed: false,
+          applied: false,
+          alreadyActive: plan.alreadyActive,
+          probeStatus: plan.probeStatus,
+          ...(plan.shadowedBy ? { shadowedBy: tildify(plan.shadowedBy, home) } : {}),
+          shimPath: tildify(plan.shimPath, home),
+          profileFile: tildify(plan.profileFile, home),
+          profileShell: plan.profileShell,
+          ...(plan.realAgyPath ? { realAgyPath: tildify(plan.realAgyPath, home) } : {}),
+        })
+      } else if (plan.alreadyActive) {
+        io.out('Orca Chat agy routing is already set up and active.')
+      } else if (plan.probeStatus === 'shadowed') {
+        io.out(
+          c.yellow(
+            `Orca Chat shim is installed, but ${tildify(plan.shadowedBy ?? 'another agy', home)} comes before it on ${plan.profileShell} login PATH; run \`sideby orca status\` to inspect.`,
+          ),
+        )
+      } else if (plan.probeStatus === 'missing-from-path') {
+        io.out(
+          c.yellow(
+            `Orca Chat shim is installed, but its directory did not appear on ${plan.profileShell} login PATH; check ${tildify(plan.profileFile, home)} with \`${plan.profileShell} -ilc 'which -a agy'\`.`,
+          ),
+        )
+      } else {
+        io.out(
+          c.yellow(
+            `Orca Chat shim files are present, but ${plan.profileShell} login PATH could not be verified; run \`${plan.profileShell} -ilc 'which -a agy'\` or \`sideby orca status\`.`,
+          ),
+        )
+      }
+      return 0
+    }
+    if (!yes) {
+      if (asJson) {
+        json(io, {
+          schemaVersion: 1,
+          changed: true,
+          applied: false,
+          shimPath: tildify(plan.shimPath, home),
+          profileFile: tildify(plan.profileFile, home),
+          profileShell: plan.profileShell,
+          block: plan.block,
+          ...(plan.realAgyPath ? { realAgyPath: tildify(plan.realAgyPath, home) } : {}),
+        })
+      } else {
+        io.out(`Shim: ${tildify(plan.shimPath, home)}`)
+        io.out(`Add to ${tildify(plan.profileFile, home)} (${plan.profileShell}):`)
+        io.out(plan.block.trimEnd())
+        io.out(c.cyan('\nRun `sideby orca setup --yes` to apply (then restart Orca if already open).'))
+      }
+      return EXIT_PREVIEW
+    }
+    const res = await rt.orcaSetupApply()
+    if (asJson) {
+      json(io, {
+        schemaVersion: 1,
+        changed: true,
+        applied: true,
+        shimPath: tildify(res.shimPath, home),
+        profileFile: tildify(res.profileFile, home),
+        profileShell: res.shell,
+        shimWritten: res.shimWritten,
+        profileStatus: res.profileResult.status,
+        importedLegacy: res.importedLegacy,
+        snapshottedChats: res.snapshottedChats,
+      })
+    } else {
+      io.out(
+        `${c.green('✓')} Installed Orca Chat agy shim at ${tildify(res.shimPath, home)} and updated ${tildify(res.profileFile, home)}.`,
+      )
+      if (res.snapshottedChats > 0) {
+        io.out(c.dim(`Snapshotted ${res.snapshottedChats} pre-existing Orca Antigravity Chat(s).`))
+      }
+      io.out(c.dim('Restart Orca once so its login-shell PATH picks up the shim.'))
+    }
+    return 0
+  }
+
+  if (sub === 'teardown') {
+    if (arg1 || idsStdin) throw new UsageError('usage: sideby orca teardown [--yes] [--json]')
+    const plan = await rt.orcaTeardownPlan()
+    if (!plan.changed) {
+      if (asJson) {
+        json(io, {
+          schemaVersion: 1,
+          changed: false,
+          applied: false,
+          shimPath: tildify(plan.shimPath, home),
+          profileFile: tildify(plan.profileFile, home),
+          nonMainBoundCount: plan.nonMainBoundCount,
+        })
+      } else {
+        io.out('Orca Chat agy shim is not installed; nothing to remove.')
+      }
+      return 0
+    }
+    if (!yes) {
+      if (asJson) {
+        json(io, {
+          schemaVersion: 1,
+          changed: true,
+          applied: false,
+          shimPath: tildify(plan.shimPath, home),
+          profileFile: tildify(plan.profileFile, home),
+          shimExists: plan.shimExists,
+          profileAdded: plan.profileAdded,
+          nonMainBoundCount: plan.nonMainBoundCount,
+        })
+      } else {
+        if (plan.shimExists) io.out(`Remove shim: ${tildify(plan.shimPath, home)}`)
+        if (plan.profileAdded) io.out(`Remove sideby orca-shim block from ${tildify(plan.profileFile, home)}`)
+        if (plan.nonMainBoundCount > 0) {
+          io.out(
+            c.yellow(
+              `Warning: ${plan.nonMainBoundCount} non-main bound Orca Chat(s) exist; tearing down makes future wakes in Orca open on agy:main.`,
+            ),
+          )
+        }
+        io.out(c.cyan('\nRun `sideby orca teardown --yes` to remove.'))
+      }
+      return EXIT_PREVIEW
+    }
+    const res = await rt.orcaTeardownApply()
+    if (asJson) {
+      json(io, {
+        schemaVersion: 1,
+        changed: true,
+        applied: true,
+        shimPath: tildify(res.shimPath, home),
+        profileFile: tildify(res.profileFile, home),
+        shimRemoved: res.shimRemoved,
+        profileStatus: res.profileResult.status,
+        nonMainBoundCount: res.nonMainBoundCount,
+      })
+    } else {
+      io.out(`${c.green('✓')} Removed Orca Chat agy shim (${tildify(res.profileFile, home)} updated).`)
+    }
+    return 0
+  }
+
+  if (sub === 'target') {
+    if (extra.length || idsStdin)
+      throw new UsageError('usage: sideby orca target [<auto|agy:<name>|alias>] [--yes] [--json]')
+    if (!arg1) {
+      const st = await rt.orcaStatus()
+      if (asJson) {
+        json(io, { schemaVersion: 1, target: st.target, options: st.options, applied: false, changed: false })
+      } else {
+        io.out(
+          st.target.mode === 'pinned'
+            ? `${st.target.resolvedLabel ?? st.target.account} (${st.target.account})`
+            : st.target.resolvedLabel
+              ? `auto → ${st.target.resolvedLabel}`
+              : 'auto',
+        )
+      }
+      return 0
+    }
+    const plan = await rt.orcaTargetPlan(arg1)
+    if (!plan.changed) {
+      if (asJson) json(io, { schemaVersion: 1, ...plan, applied: false })
+      else io.out(`Orca Chat default account is already ${plan.label ?? plan.target}.`)
+      return 0
+    }
+    if (!yes) {
+      if (asJson) json(io, { schemaVersion: 1, ...plan, applied: false })
+      else {
+        io.out(`Change Orca Chat default account: ${plan.current} → ${plan.target}`)
+        io.out(c.cyan(`Run \`sideby orca target ${arg1} --yes\` to save.`))
+      }
+      return EXIT_PREVIEW
+    }
+    const applied = await rt.orcaTargetApply(arg1)
+    if (asJson) json(io, { schemaVersion: 1, ...applied, applied: true })
+    else io.out(`${c.green('✓')} New Orca Chats default to ${applied.label ?? applied.target}.`)
+    return 0
+  }
+
+  if (sub === 'auto-tag') {
+    if (extra.length || idsStdin)
+      throw new UsageError('usage: sideby orca auto-tag [on|off] [--yes] [--json]')
+    if (!arg1) {
+      const st = await rt.orcaStatus()
+      if (asJson) {
+        json(io, { schemaVersion: 1, autoTag: st.autoTag, changed: false, applied: false })
+      } else {
+        io.out(st.autoTag ? 'on' : 'off')
+      }
+      return 0
+    }
+    const mode = arg1.trim().toLowerCase()
+    if (mode !== 'on' && mode !== 'off') {
+      throw new UsageError('usage: sideby orca auto-tag [on|off] [--yes] [--json]')
+    }
+    const enabled = mode === 'on'
+    const plan = await rt.orcaAutoTagPlan(enabled)
+    if (!plan.changed) {
+      if (asJson) json(io, { schemaVersion: 1, ...plan, applied: false })
+      else io.out(`Auto-tag for new Orca Chats is already ${enabled ? 'on' : 'off'}.`)
+      return 0
+    }
+    if (!yes) {
+      if (asJson) json(io, { schemaVersion: 1, ...plan, applied: false })
+      else {
+        io.out(`Auto-tag new Orca Chat tabs with [agy00x]: ${plan.current ? 'on' : 'off'} → ${mode}`)
+        io.out(c.cyan(`Run \`sideby orca auto-tag ${mode} --yes\` to save.`))
+      }
+      return EXIT_PREVIEW
+    }
+    const applied = await rt.orcaAutoTagApply(enabled)
+    if (asJson) json(io, { schemaVersion: 1, ...applied, applied: true })
+    else {
+      io.out(`${c.green('✓')} Auto-tag for new Orca Chat tabs is now ${applied.autoTag ? 'on' : 'off'}.`)
+    }
+    return 0
+  }
+
+  if (sub === 'surface') {
+    if (extra.length || idsStdin)
+      throw new UsageError('usage: sideby orca surface [chat|terminal] [--yes] [--json]')
+    if (!arg1) {
+      const st = await rt.orcaStatus()
+      if (asJson) {
+        json(io, { schemaVersion: 1, surface: st.surface, changed: false, applied: false })
+      } else {
+        io.out(`Orca launch surface for agy: ${st.surface}`)
+        io.out(c.dim('Change with `sideby orca surface chat --yes` or `sideby orca surface terminal --yes`.'))
+      }
+      return 0
+    }
+    const mode = arg1.trim().toLowerCase()
+    if (mode !== 'chat' && mode !== 'terminal') {
+      throw new UsageError('usage: sideby orca surface [chat|terminal] [--yes] [--json]')
+    }
+    const plan = await rt.orcaSurfacePlan(mode)
+    if (!plan.changed) {
+      if (asJson) json(io, { schemaVersion: 1, ...plan, applied: false })
+      else io.out(`Orca launch surface for agy is already ${mode}.`)
+      return 0
+    }
+    if (!yes) {
+      if (asJson) json(io, { schemaVersion: 1, ...plan, applied: false })
+      else {
+        io.out(`Orca launch surface for agy: ${plan.current} → ${mode}`)
+        io.out(c.cyan(`Run \`sideby orca surface ${mode} --yes\` to save.`))
+      }
+      return EXIT_PREVIEW
+    }
+    const applied = await rt.orcaSurfaceApply(mode)
+    if (asJson) json(io, { schemaVersion: 1, ...applied, applied: true })
+    else {
+      io.out(`${c.green('✓')} Orca launch surface for agy is now ${applied.surface}.`)
+    }
+    return 0
+  }
+
+  if (sub === 'tag') {
+    if (!arg1 || extra.length || idsStdin)
+      throw new UsageError('usage: sideby orca tag <chat-id> [--yes] [--json]')
+    const plan = await rt.orcaTagPlan(arg1)
+    if (!plan.changed) {
+      if (asJson) {
+        json(io, {
+          schemaVersion: 1,
+          account: plan.accountRef,
+          accountLabel: plan.accountLabel,
+          currentTitle: plan.currentTitle,
+          nextTitle: plan.nextTitle,
+          changed: false,
+          applied: false,
+        })
+      } else {
+        io.out(`Chat already shows [${plan.accountLabel}]: ${plan.nextTitle}`)
+      }
+      return 0
+    }
+    if (!yes) {
+      if (asJson) {
+        json(io, {
+          schemaVersion: 1,
+          account: plan.accountRef,
+          accountLabel: plan.accountLabel,
+          currentTitle: plan.currentTitle,
+          nextTitle: plan.nextTitle,
+          changed: true,
+          applied: false,
+        })
+      } else {
+        io.out(`Rename Chat (${plan.accountRef}): "${plan.currentTitle}" → "${plan.nextTitle}"`)
+        io.out(c.cyan(`Run \`sideby orca tag ${arg1} --yes\` to apply.`))
+      }
+      return EXIT_PREVIEW
+    }
+    const applied = await rt.orcaTagApply(arg1)
+    if (asJson) {
+      json(io, {
+        schemaVersion: 1,
+        account: applied.accountRef,
+        accountLabel: applied.accountLabel,
+        title: applied.title,
+        changed: applied.changed,
+        applied: true,
+      })
+    } else {
+      io.out(`${c.green('✓')} Tagged Chat: ${applied.title}`)
+    }
+    return 0
+  }
+
+  if (sub === 'chats') {
+    if (arg1 || !idsStdin) throw new UsageError('usage: sideby orca chats --ids-stdin [--json]')
+    const ids = await readOrcaChatIdsStdin()
+    const res = await rt.orcaResolveChats(ids)
+    if (asJson) {
+      json(io, { schemaVersion: 1, ...res })
+    } else {
+      res.bindings.forEach((b, i) => {
+        io.out(`${i + 1}: ${b.state}${b.accountLabel ? ` (${b.accountLabel})` : ''}`)
+      })
+    }
+    return 0
+  }
+
+  throw new UsageError(`unknown \`sideby orca\` subcommand "${sub}"; run \`sideby orca --help\``)
+}
+
+/** `sideby args [family] [--yes] [--json] [-- <host args...>|--clear]` (ADR-0097). */
+export async function cmdArgs(a: ParsedArgs, io: Io, runtime?: Runtime): Promise<number> {
+  const [familyId, ...extra] = a.positionals
+  if (extra.length) {
+    throw new UsageError(
+      'usage: sideby args [family] [--json] | sideby args <family> [--yes] [--json] -- <host args...> | sideby args <family> --clear [--yes] [--json]',
+    )
+  }
+  const wantJson = a.flags.has('json')
+  const wantClear = a.flags.has('clear')
+  const wantYes = a.flags.has('yes')
+  const hasRest = a.rest.length > 0
+
+  if (wantClear && hasRest) {
+    throw new UsageError('use either `--clear` or `-- <host args...>`, not both')
+  }
+  const isWrite = wantClear || hasRest
+  if (isWrite && !familyId) {
+    throw new UsageError(
+      'name the family to change, for example `sideby args agy -- --dangerously-skip-permissions`',
+    )
+  }
+  if (wantYes && !isWrite) {
+    throw new UsageError('`--yes` goes with `-- <host args...>` or `--clear`')
+  }
+
+  const rt = runtime ?? (await createRuntime())
+
+  if (!isWrite) {
+    const all = await rt.familyInfo()
+    const list = familyId === undefined ? all : all.filter((f) => f.id === familyId)
+    if (familyId !== undefined && !list.length) {
+      throw new UnknownFamilyError(
+        `unknown family "${familyId}"; available: ${all.map((f) => f.id).join(', ') || 'none'}`,
+      )
+    }
+    const families = list.map((f) => ({ family: f.id, title: f.title, args: f.defaultArgs ?? [] }))
+    if (wantJson) {
+      json(io, {
+        families,
+        file: tildify(rt.paths.configFile, rt.paths.home),
+      })
+      return 0
+    }
+    for (const f of families) {
+      const shown = f.args.length ? f.args.join(' ') : c.dim('(none)')
+      io.out(`${c.bold(f.family.padEnd(10))} ${shown}`)
+    }
+    if (familyId && !families[0]!.args.length) {
+      io.out(
+        c.dim(
+          `\nSet defaults for every ${families[0]!.title} account: \`sideby args ${familyId} -- <host args...>\``,
+        ),
+      )
+    }
+    return 0
+  }
+
+  const nextArgs = wantClear ? [] : a.rest
+  const r = await rt.setFamilyArgs(familyId!, nextArgs, { dryRun: !wantYes })
+  const applied = wantYes && r.changed
+  if (wantJson) {
+    json(io, {
+      family: r.family,
+      title: r.title,
+      before: r.before,
+      after: r.after,
+      args: applied ? r.after : r.before,
+      changed: r.changed,
+      applied,
+      file: r.file,
+    })
+  } else if (!r.changed) {
+    io.out(
+      r.after.length
+        ? `${r.title} (${r.family}) already defaults to: ${r.after.join(' ')}`
+        : `${r.title} (${r.family}) already has no default arguments.`,
+    )
+  } else {
+    const fmt = (xs: readonly string[]) => (xs.length ? xs.join(' ') : '(none)')
+    io.out(
+      `${applied ? 'Updated' : 'Change to'} ${r.file}: families.${r.family}.args ${fmt(r.before)} → ${fmt(r.after)}`,
+    )
+    io.out(
+      c.dim(
+        r.after.length
+          ? `Every ${r.title} account will start with these arguments before per-account and command-line arguments.`
+          : `Cleared default arguments for ${r.title}; per-account \`accounts.<ref>.args\` are unchanged.`,
+      ),
+    )
+    if (!wantYes) {
+      const cmd = wantClear
+        ? `sideby args ${r.family} --clear --yes`
+        : `sideby args ${r.family} --yes -- ${r.after.map(shellQuote).join(' ')}`
+      io.out(c.cyan(`Apply it with \`${cmd}\`.`))
+    }
+  }
+  return r.changed && !wantYes ? EXIT_PREVIEW : 0
 }

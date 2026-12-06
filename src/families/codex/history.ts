@@ -3,6 +3,7 @@
 // Session was started; only those fields are read from it, never its account ids or instructions. Titles live apart,
 // in `session_index.jsonl` (`thread_name`).
 import { join } from 'node:path'
+import { mapLimit } from '../../core/live-sessions-procs.ts'
 import type { HistoryFile, HistoryMessage, HistoryReader, ParsedSession } from '../history.ts'
 import {
   blockText,
@@ -35,12 +36,18 @@ export function codexInteractive(meta: Record<string, unknown>): boolean {
   return !originator || /codex/i.test(originator)
 }
 
-async function* rollouts(dir: string): AsyncGenerator<string> {
-  for (const e of await dirEntries(dir)) {
+async function listRolloutPaths(dir: string): Promise<string[]> {
+  const entries = await dirEntries(dir)
+  const files: string[] = []
+  const subDirs: string[] = []
+  for (const e of entries) {
     const p = join(dir, e.name)
-    if (e.isDirectory()) yield* rollouts(p)
-    else if (e.isFile() && ROLLOUT.test(e.name)) yield p
+    if (e.isDirectory()) subDirs.push(p)
+    else if (e.isFile() && ROLLOUT.test(e.name)) files.push(p)
   }
+  if (!subDirs.length) return files
+  const nested = await mapLimit(subDirs, 16, listRolloutPaths)
+  return files.concat(nested.flat())
 }
 
 type Item = { type?: unknown; role?: unknown; content?: unknown; name?: unknown; channel?: unknown }
@@ -53,12 +60,10 @@ export const codexHistory: HistoryReader = {
   family: 'codex',
 
   async list(account) {
-    const out: HistoryFile[] = []
-    for await (const p of rollouts(join(account.dir, 'sessions'))) {
-      const f = await historyFile(p)
-      if (f) out.push(f)
-    }
-    return out
+    const paths = await listRolloutPaths(join(account.dir, 'sessions'))
+    // WHY: stat rollout files with bounded concurrency instead of serializing thousands of stats.
+    const files = await mapLimit(paths, 32, (p) => historyFile(p))
+    return files.filter((f): f is HistoryFile => f !== undefined)
   },
 
   async parse(file) {

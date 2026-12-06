@@ -78,7 +78,7 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     id: 'new',
     group: 'accounts',
     usage: 'sideby new <family> <name>|--next [--api [--vendor <slug>]] [--alias <short>]',
-    help: "create an account (families: claude, codex, grok, pi); --next picks the next name and short command (cc008); --api --vendor ds names an API account's short command after its vendor (cc-ds); --alias also adds a short command such as cc008",
+    help: "create an account (families: claude, codex, grok, pi, agy); --next picks the next name and short command (cc008); --api --vendor ds names an API account's short command after its vendor (cc-ds); --alias also adds a short command such as cc008",
     summary: { en: 'Create an account; --next picks the name for you', zh: '新建账号；--next 自动起名' },
     example: 'sideby new claude --next',
     common: 4,
@@ -148,6 +148,18 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     feature: 'setting.trust',
   },
   {
+    id: 'speed',
+    group: 'accounts',
+    usage: 'sideby speed [setup|teardown grok [<account>...]] [--yes]',
+    help: 'show the output speed (tokens per second) inside your AI sessions: whether each AI shows it (Claude Code and pi do in sessions sideby starts), and setup|teardown grok to add it to (or take it out of) the status line of each Grok account, shown first',
+    summary: {
+      en: 'Show how many tokens per second the AI writes, inside the session',
+      zh: '在会话里显示 AI 每秒输出多少 token',
+    },
+    example: 'sideby speed setup grok',
+    feature: 'setting.speed',
+  },
+  {
     id: 'memory',
     group: 'accounts',
     usage: 'sideby memory [on|off] [--dir <path>] [--yes]',
@@ -158,6 +170,18 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     },
     example: 'sideby memory on',
     feature: 'setting.memory',
+  },
+  {
+    id: 'skills',
+    group: 'accounts',
+    usage: 'sideby skills [--dir <path>]',
+    help: 'show your skill scopes: skills that Claude Code and Codex sessions sideby starts see only in the git projects under their folders, your repository skills on demand (repoSkills: how many each repository keeps and lists only when needed, and the skills its collapse list lists less there), and what a session in a folder gets (change them with sideby config set skillScopes or repoSkills)',
+    summary: {
+      en: 'Keep some skills to the projects they belong to',
+      zh: '让一些技能只在它们所属的项目里出现',
+    },
+    example: 'sideby skills --dir ~/code/app',
+    feature: 'setting.skill-scopes',
   },
   {
     id: 'edit',
@@ -182,6 +206,17 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     example: 'sideby families claude',
   },
   {
+    id: 'args',
+    group: 'accounts',
+    usage: 'sideby args [family] [--yes] [--json] [-- <host args...>|--clear]',
+    help: 'show, set or clear default launch arguments shared by every account of a family',
+    summary: {
+      en: 'Default launch arguments for all accounts of a tool',
+      zh: '给整个工具的所有账号设置默认启动参数',
+    },
+    example: 'sideby args agy -- --dangerously-skip-permissions',
+  },
+  {
     id: 'pin',
     group: 'accounts',
     usage: 'sideby pin|unpin <account|short command> [--json]',
@@ -200,6 +235,30 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
       zh: '在面板、状态栏和列表里隐藏某个工具或账号',
     },
     example: 'sideby hide pi',
+    feature: 'setting.order',
+  },
+  {
+    id: 'disable',
+    group: 'accounts',
+    usage: 'sideby disable [<family|account>] [--keep <accounts>] [--all] [--json]',
+    help: "pause quota checks, picks, handoffs and launches for a tool's subscriptions or an account while keeping history searchable",
+    summary: {
+      en: 'Pause a tool or account (API accounts stay active; --keep for subscription exceptions)',
+      zh: '暂停某个工具或账号（API 账号默认保持可用，可用 --keep 保留订阅例外）',
+    },
+    example: 'sideby disable claude --keep claude:work',
+    feature: 'setting.order',
+  },
+  {
+    id: 'enable',
+    group: 'accounts',
+    usage: 'sideby enable <family|account> [--json]',
+    help: 'resume a disabled tool or account',
+    summary: {
+      en: 'Resume a disabled tool or account',
+      zh: '恢复已暂停的工具或账号',
+    },
+    example: 'sideby enable claude',
     feature: 'setting.order',
   },
   {
@@ -263,8 +322,9 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
   {
     id: 'next',
     group: 'start',
-    usage: 'sideby next <family> [--dry-run] [--include-api] [--ignore-network] [--unattended] [-- args]',
-    help: 'recommend the account with the most quota left (claude, codex, grok) and start it; --dry-run only recommends',
+    usage:
+      'sideby next <family> [--among <ref,ref,...>] [--dry-run] [--include-api] [--ignore-network] [--unattended] [-- args]',
+    help: 'recommend the account with the most quota left (claude, codex, grok, agy) and start it; --dry-run only recommends',
     summary: { en: 'Start the account with the most quota left', zh: '启动剩余额度最多的账号' },
     example: 'sideby next claude',
     common: 3,
@@ -535,6 +595,17 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     },
   },
   {
+    id: 'sessions.restart',
+    group: 'sessions',
+    usage: 'sideby sessions restart <session-id|account|family>... [--yes] [--dry-run]',
+    help: 'restart idle Claude Code sessions in their Orca tabs so they load a new plugin or setting',
+    summary: {
+      en: 'Restart idle Claude sessions in their Orca tabs',
+      zh: '在 Orca 标签页里重启空闲的 Claude 会话',
+    },
+    example: 'sideby sessions restart cc002 --dry-run',
+  },
+  {
     id: 'history',
     group: 'sessions',
     usage: 'sideby history [<words>...]',
@@ -550,6 +621,18 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     usage: 'sideby history show <id>',
     help: 'read one session; history projects lists the projects',
     summary: { en: 'Read one past session', zh: '阅读一个历史会话' },
+  },
+  {
+    id: 'history.open',
+    group: 'sessions',
+    usage: 'sideby history open <id> [--surface chat|terminal]',
+    help: 'continue a past session in Orca Chat (for agy) or resume it in a terminal',
+    summary: {
+      en: 'Open a past session in Orca Chat or a terminal',
+      zh: '在 Orca Chat 或终端中打开并继续一个历史会话',
+    },
+    example: 'sideby history open 61230c3d --surface chat',
+    feature: 'page.sessions',
   },
   {
     id: 'history.index',
@@ -586,6 +669,64 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
       zh: 'Claude 会话是否马上显示别的会话发来的消息',
     },
     feature: 'action.inbound',
+  },
+  {
+    id: 'orca.status',
+    group: 'sessions',
+    usage: 'sideby orca [status|setup|teardown] [--yes]',
+    help: 'show or manage the opt-in PATH shim that gives Orca Antigravity Chats per-account isolation and badges',
+    summary: {
+      en: 'Show or set up Orca Antigravity Chat account routing',
+      zh: '查看或开启 Orca Antigravity Chat 的多账号路由',
+    },
+    example: 'sideby orca status',
+    feature: 'setting.orca-target',
+  },
+  {
+    id: 'orca.open',
+    group: 'sessions',
+    usage: 'sideby orca open <account|family> --name <worktree> [--brief <file>] [--dry-run]',
+    help: "start a session in a new Orca worktree of this repository, in the worktree's own first terminal; --brief makes reading that file the first message",
+    summary: {
+      en: 'Open a new session in its own Orca worktree',
+      zh: '在 Orca 里新开一个 worktree 和会话',
+    },
+    example: 'sideby orca open claude --name fix-login --dry-run',
+  },
+  {
+    id: 'orca.target',
+    group: 'sessions',
+    usage: 'sideby orca target [<auto|agy:<name>>] [--yes]',
+    help: 'show or set which agy account new Orca Antigravity Chats start in (auto or pinned)',
+    summary: {
+      en: 'Pick which agy account new Orca Chats use by default',
+      zh: '选择新开 Orca Chat 默认使用哪个 agy 账号',
+    },
+    example: 'sideby orca target auto',
+    feature: 'setting.orca-target',
+  },
+  {
+    id: 'orca.surface',
+    group: 'sessions',
+    usage: 'sideby orca surface [chat|terminal] [--yes]',
+    help: 'choose whether Orca opens agy AI Tasks and historical sessions in Chat or Terminal mode',
+    summary: {
+      en: 'Choose Chat or Terminal mode when Orca opens agy tasks and history',
+      zh: '选择 Orca 打开 agy 任务和历史对话时使用 Chat 还是终端模式',
+    },
+    example: 'sideby orca surface chat --yes',
+    feature: 'setting.orca-target',
+  },
+  {
+    id: 'orca.tag',
+    group: 'sessions',
+    usage: 'sideby orca tag <chat-id> [--yes]',
+    help: 'add or update a leading [agy00x] prefix on an Orca Chat title via `orca chat rename`',
+    summary: {
+      en: 'Add an [agy00x] account tag to an Orca Chat tab title',
+      zh: '给 Orca Chat 标签页标题加上 [agy00x] 账号前缀',
+    },
+    example: 'sideby orca tag 61230c3d --yes',
   },
   {
     id: 'progress',
@@ -628,7 +769,7 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     id: 'network',
     group: 'health',
     usage: 'sideby network [check]',
-    help: 'stop Claude and Codex when requests would leave from a country you did not allow (network on|off|allow <CC>... [--yes])',
+    help: 'stop Claude and Codex when requests would leave from a country, or optionally an exit IP, you did not allow (network on|off|allow <CC>... | network ip lock [--yes])',
     summary: {
       en: 'Stop Claude and Codex when requests leave from a country you did not allow',
       zh: '请求从你没允许的国家或地区发出时，拦下 Claude 和 Codex',
@@ -639,20 +780,44 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
   {
     id: 'unattended',
     group: 'health',
-    usage: 'sideby unattended [on|off]',
-    help: 'nobody is here: sessions sideby starts (and agy after `setup agy`) do not stop to ask; on takes --for 4h, --until 07:30 or --slot-end (setup|teardown agy, schedule add|remove|preset weeknights, pending [--project <name>] [done <id>|--ids|--all|--replied] [reopen <id>], defer "<text>"); run --unattended for one session',
-    summary: { en: 'Nobody is here: sessions do not stop to ask', zh: '无人值守：会话不停下来问你' },
+    usage: 'sideby unattended [on|off|pause]',
+    help: 'unattended automation with desktop presence: on|off, pause [--for <dur>|off], ask-while-here [on|off], when-away [on|off], setup|teardown agy, schedule …, wait …, pending …, defer "<text>"; run --unattended for one session',
+    summary: {
+      en: 'Proceed automatically when nobody is at the computer',
+      zh: '无人值守：不在电脑前时会话不卡住',
+    },
     example: 'sideby unattended on --until 07:30',
     feature: 'page.unattended',
   },
   {
+    id: 'unattended.pause',
+    group: 'health',
+    usage: 'sideby unattended pause [--for <dur>|--until <time>|off]',
+    help: 'temporarily pause automatic Unattended rules (Schedule and when-away), or `pause off` to resume',
+    summary: { en: 'Pause or resume automatic Unattended Mode rules', zh: '临时暂停或恢复无人值守自动规则' },
+    example: 'sideby unattended pause --for 1h',
+    feature: 'action.unattended-on',
+  },
+  {
+    id: 'unattended.presence',
+    group: 'health',
+    usage: 'sideby unattended ask-while-here|when-away [on|off]',
+    help: 'pause Schedule Slots while active on this Mac, or turn Unattended Mode on when locked or idle',
+    summary: {
+      en: 'Follow Mac activity for Schedule Slots or when stepping away',
+      zh: '按电脑在场与否自动暂停时间表或在离开后开启',
+    },
+    example: 'sideby unattended when-away on',
+    feature: 'setting.unattended-when-away',
+  },
+  {
     id: 'unattended.setup',
     group: 'health',
-    usage: 'sideby unattended setup|teardown agy [--yes]',
-    help: 'preview and add (or remove) sideby-unattended in ~/.gemini/config/hooks.json so Unattended Mode covers Antigravity CLI questions',
+    usage: 'sideby unattended setup|teardown agy|grok [--yes]',
+    help: 'preview and add (or remove) sideby-unattended in ~/.gemini/config/hooks.json (agy) or ~/.grok/hooks/sideby-unattended.json (grok) so Unattended Mode covers their questions',
     summary: {
-      en: 'Set up or remove Unattended Mode for Antigravity CLI',
-      zh: '为 Antigravity CLI 启用或移除无人值守',
+      en: 'Set up or remove Unattended Mode for Antigravity CLI or Grok Build',
+      zh: '为 Antigravity CLI 或 Grok Build 启用或移除无人值守',
     },
     example: 'sideby unattended setup agy',
     feature: 'page.unattended',
@@ -972,11 +1137,12 @@ export function cliHelp(list: readonly CliCommand[] = CLI_COMMANDS): string {
 
 const HELP_TAIL = `Options:
   --json        machine-readable output (list, new, next, alias, doctor, quota, tune, model, advisor, remote-control, handoff,
-                families, commands, plugins, app, desktop, sessions, history, send, messages, edit, browser, update, local, ask,
-                terminal, key, try, autostart, menubar, config, network, unattended, progress, trust, memory)
-  -h, --help    show this help; \`sideby <command> --help\` for new, alias, login, doctor, families, commands, desktop, edit, browser,
-                autostart, menubar, config, sessions, history, send, messages, network, unattended, progress, trust,
-                memory
+                families, commands, plugins, app, desktop, orca, sessions, history, send, messages, edit, browser, update, local,
+                ask, terminal, key, try, autostart, menubar, config, network, unattended, progress, trust, memory,
+                skills)
+  -h, --help    show this help; \`sideby <command> --help\` for new, alias, login, doctor, families, commands, desktop, orca, edit,
+                browser, autostart, menubar, config, sessions, history, send, messages, network, unattended, progress, trust,
+                memory, skills
   -v, --version show the version
 
 An <account> is <family>:<name> (claude:work) or just <name> when it is unique.

@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path'
 import type { Account } from '../types.ts'
 import { ALIAS_NAME, aliasProblem, RESERVED_ALIASES } from './config.ts'
 import { realpathOrNull, statOrNull, writeFileAtomic } from './fs-safe.ts'
+import { singleQuote as quote } from './leaf-util.ts'
 import { expandUserPath } from './paths.ts'
 
 export const SHELLS = ['zsh', 'bash'] as const
@@ -15,13 +16,14 @@ export type Shell = (typeof SHELLS)[number]
 export const SHELL_INIT_HEADER =
   '# sideby shell-init: one function per account, plus aliases from the sideby config'
 
-const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
-
 /** A Family whose bare Host command `shell-init` routes through `sideby resume` (config `resumeRouting`). */
 export interface ResumeRouteFunction {
   family: string
   bin: string
-  selectVar: string
+  selectVar?: string
+  selectEnvVar?: string
+  selectFlags?: readonly string[]
+  extraPatterns?: readonly string[]
 }
 
 const SHELL_VAR = /^[A-Za-z_][A-Za-z0-9_]*$/
@@ -35,10 +37,17 @@ const SESSION_ID_GLOB = '????????-????-????-????-????????????'
  * `function name {` because zsh expands an alias of the same name in `name() {`.
  */
 function resumeRouteFunction(r: ResumeRouteFunction): string | null {
-  if (!ALIAS_NAME.test(r.bin) || RESERVED_ALIASES.has(r.bin) || !SHELL_VAR.test(r.selectVar)) return null
+  if (!ALIAS_NAME.test(r.bin) || RESERVED_ALIASES.has(r.bin)) return null
+  const envVar = r.selectVar ?? r.selectEnvVar
+  if (!envVar || !SHELL_VAR.test(envVar)) return null
   const id = SESSION_ID_GLOB
+  const patterns = [id, `--resume=${id}`, ...(r.extraPatterns ?? []).map((p) => `${p}${id}`)].join('|')
+  const flagCases = (r.selectFlags ?? []).flatMap((f) => [f, `${f}=*`]).join('|')
+  const flagSkip = flagCases
+    ? ` for a in "$@"; do case $a in ${flagCases}) command ${r.bin} "$@"; return;; esac; done;`
+    : ''
   return [
-    `function ${r.bin} { local a; if [ -z "\${${r.selectVar}-}" ]; then for a in "$@"; do case $a in ${id}|--resume=${id})`,
+    `function ${r.bin} { local a; if [ -z "\${${envVar}-}" ]; then${flagSkip} for a in "$@"; do case $a in ${patterns})`,
     ` command sideby resume ${quote(r.family)} -- "$@"; return;; esac; done; fi; command ${r.bin} "$@"; }`,
   ].join('')
 }

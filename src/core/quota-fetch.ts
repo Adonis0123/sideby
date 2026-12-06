@@ -652,6 +652,11 @@ export function shownQuota(
   const own = local?.status === 'ok' ? local : null
   if (fetched && own) {
     if (localFallbackOnly || Date.parse(own.observedAt) <= Date.parse(fetched.observedAt)) return fetched
+    // WHY: a failed ask after the local reading says why that reading is old; an earlier one no longer matters.
+    const failure =
+      kept?.error && Date.parse(kept.attemptedAt) > Date.parse(own.observedAt)
+        ? { fetchError: kept.error }
+        : {}
     // A fetched window shown under the newer local reading keeps the time and source it was read at: that reading did
     // not cover it (ADR-0073).
     const stamped = (w: QuotaWindow): QuotaWindow => {
@@ -679,8 +684,8 @@ export function shownQuota(
     const groups = fetched.windows.filter((w) => w.name && !seen.has(`${w.name}\0${w.label}`)).map(stamped)
     // A local reading knows nothing of Limit Resets; the Host's own count stays, with its own read time.
     const limitResets = own.limitResets ?? fetched.limitResets
-    if (!lowered && !groups.length && !limitResets) return own
-    return { ...own, windows: [...windows, ...groups], ...(limitResets ? { limitResets } : {}) }
+    if (!lowered && !groups.length && !limitResets) return { ...own, ...failure }
+    return { ...own, windows: [...windows, ...groups], ...(limitResets ? { limitResets } : {}), ...failure }
   }
   if (fetched) return fetched
   if (own) return kept?.error ? { ...own, fetchError: kept.error } : own

@@ -4,37 +4,80 @@ Where each part of the code lives. Linked from `AGENTS.md` ("Read when"); the pu
 
 ```
 src/
-├── cli/          argument parsing and subcommands; I/O only, no business logic
-├── core/         paths, config, account discovery, Secret File, Share Modes, doctor, create, launch, atomic writes;
-│                 handoff.ts ranks Accounts for `sideby next` (Quota Pressure in quota-levels.ts);
-│                 handoff-select.ts, handoff-run.ts, handoff-chain.ts, handoff-brief.ts, handoff-doctor.ts: Auto Handoff (§3.17)
-│                 tuning.ts: the pure replay that estimates a Compaction Threshold (§3.18); the per-Family readers are families/<id>/tuning.ts
-│                 skill-check.ts compares an installed sideby skill with this version
-│                 share-meaning.ts: the one-line meaning of each Shared Item that `sideby families` prints
-│                 quota-fetch.ts and quota-store.ts: when a Family's `fetchQuota` is asked (age, use in the last 5
-│                 minutes, a passed reset time, one ask per Account across processes, four on the machine), and its kept
-│                 answers (§3.26);
-│                 quota-levels.ts: warning levels, how old each Quota window is (`windowAge`, ADR-0073) and when "use a reset" is a
-│                 visible button (`limitResetOffer`), for the CLI, Panel and menu
-│                 limit-reset.ts: the operation records and the per-login lock of using a Limit Reset (§3.40, ADR-0072); the flow
-│                 itself is `limitResetPlan` and `limitResetUse` in runtime.ts
-│                 update.ts: Update Check, Update Notice, Install Method, `sideby update` and Auto Update (§3.23)
-│                 run-link.ts: the Run a Live Session works for, from an orchestrator's Session Index (§3.32 step 2b)
-│                 session-select.ts: which Live Session a target names, for `sessions copy`, `sessions open-run` and `send`
-│                 desktop-app.ts: `sideby desktop`, open a Family's Desktop App per Account (§3.20); definitions in families/desktop.ts (internal)
-│                 browser-profiles.ts: `sideby browser`, Browser Sign-ins from Chrome's Local Storage key names (§3.24); leveldb-keys.ts reads them; websites in families/browser.ts (internal)
-│                 claude-trust.ts: carried trust between Claude Accounts (§3.43, ADR-0078): which key trusts a folder, the one-field copy at Launch (`carryAtLaunch` in runtime.ts), its records and `sideby trust undo`
-│                 claude-memory.ts: Shared Project Memory (§3.44, ADR-0081): the Main Account's memory folder of a Project for
-│                 a Launch (`memoryPrepared` in runtime.ts puts it into sideby's `--settings`), Doctor's fold of an Account's
-│                 own memory, the index and folder-name warnings, `sideby memory`
-│                 trash.ts: shared `systemTrash` / `keepInState` helper (moves to system trash or `<state>/trash/`, never deletes)
-│                 remove.ts: Account removal plan & execution (§3.46, ADR-0087): Main Account and active-session guards, trash move, config/cache cleanup
-│                 orca-chat.ts: Orca Chat CLI adapter (ADR-0088): short-timeout cached `orca agent list --json` and shell-free `orca orchestration send --body-file` with structured outcome mapping
+├── cli/          argument parsing and subcommands; I/O only, no business logic; `agy-shim.ts` is the internal ACP routing entry (ADR-0096)
+├── core/         shared business logic (every non-test module is listed below; checked by `src/cli/skill-coverage.test.ts`):
+│                 Basics & accounts:
+│                   paths.ts, version.ts, fs-safe.ts (O_NOFOLLOW/ownedFolder/atomic writes), lock.ts (PID-aware lock files), leaf-util.ts (zero-dependency helpers for hooks), errors.ts,
+│                   config.ts, accounts.ts (discovery), account-name.ts (leaf validator), secret-file.ts (`proxy.env`),
+│                   create.ts (`sideby new`), remove.ts (trash move + cleanup, ADR-0087), trash.ts (`systemTrash`/`keepInState`),
+│                   disabled.ts (paused Families/Accounts, ADR-0095), same-login.ts (Login Key & clustering, ADR-0016),
+│                   login-check.ts (before/after sign-in check, §3.21), login-mark.ts (post-login marker, ADR-0071),
+│                   login-path.ts (login-shell PATH), windows-dirs.ts (WSL Windows paths), probe.ts (`sideby try`)
+│                 Share modes & doctor:
+│                   doctor.ts (`sideby doctor`), share-modes.ts (every "never do" rule of §3.3), share-mode-names.ts, share-meaning.ts (`sideby families`),
+│                   toml-merge.ts (surgical TOML `[mcp_servers]` merge, ADR-0007), last-doctor.ts (doctor history)
+│                 Shell, launch, aliases & commands:
+│                   launch.ts (Host launch env/args preparation), terminal.ts (`sideby terminal` & opening commands in terminals),
+│                   shell-init.ts (`sideby shell-init`), shell-setup.ts (`shell-init setup`, ADR-0036),
+│                   pick-commands.ts (`alias add --pick`, ADR-0035), pick-records.ts (spread-out picks, ADR-0083),
+│                   resume.ts (`sideby resume`, ADR-0009), session-hooks.ts (merged Claude `--settings` / Codex `-c hooks`),
+│                   cli-commands.ts (Command List, §3.38), search-catalog.ts (Command Palette catalog, §3.36)
+│                 Quota, usage & limits:
+│                   quota-fetch.ts & quota-store.ts (throttled Host-CLI quota checks & cache, §3.26),
+│                   quota-levels.ts (warning levels, `windowAge` ADR-0073, `limitResetOffer`),
+│                   limit-reset.ts (operation records & per-login spend lock, §3.40, ADR-0072; flow in runtime.ts),
+│                   usage-days.ts (per-day usage buckets), file-memo.ts & memo-store.ts (`file-memo-2.json` parse cache),
+│                   identity.ts (email/org reader helpers)
+│                 Handoff & Auto Handoff:
+│                   handoff.ts (ranking for `sideby next`),
+│                   handoff-select.ts, handoff-run.ts, handoff-chain.ts, handoff-brief.ts, handoff-doctor.ts,
+│                   handoff-enable.ts, handoff-overview.ts, handoff-rules.ts, handoff-status.ts (Auto Handoff, §3.17)
+│                 Tuning, model, Host settings & Claude features:
+│                   tuning.ts (pure Compaction Threshold replay, §3.18; per-Family readers in families/<id>/tuning.ts),
+│                   tuning-apply.ts (`autoCompactWindow` writer, ADR-0012),
+│                   model-choice.ts (model/effort per Account, §3.19, ADR-0014),
+│                   claude-settings-file.ts (single-key writer for Claude `settings.json`),
+│                   remote-control.ts (`remoteControlAtStartup`, §3.22, ADR-0017),
+│                   inbound.ts (`crossSessionInbound`, §3.32, ADR-0040),
+│                   advisor.ts (`advisorModel` & `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS`, §3.41, ADR-0074),
+│                   edit-settings.ts (`sideby edit`, §3.30, ADR-0033),
+│                   claude-trust.ts (carried trust, §3.43, ADR-0078),
+│                   claude-memory.ts (Shared Project Memory & Doctor fold, §3.44, ADR-0081),
+│                   skill-scopes.ts (Skill Scopes, Repository skills on demand & Collapse List, §3.49–3.51, ADR-0106–0108)
+│                 Sessions, history, messaging & Orca:
+│                   session-status.ts, session-select.ts, session-handoffs.ts, session-open.ts (`sessions open`, ADR-0113),
+│                   session-restart.ts (`sessions restart`, ADR-0112), run-link.ts (orchestrator Run Board link, ADR-0041),
+│                   live-sessions-procs.ts, live-sessions-title.ts, live-sessions-copy.ts (Live Sessions helpers, §3.32),
+│                   messages.ts (cross-session Messages, §3.32, ADR-0040), prompt-origin.ts (human vs injected prompt detection),
+│                   history.ts, history-index.ts (SQLite index, ADR-0042), history-group.ts, history-project.ts,
+│                   history-open.ts (`history open`, ADR-0098), project-categories.ts (plugin categories, ADR-0044),
+│                   orca-chat.ts (Orca Chat CLI adapter, ADR-0088), orca-chat-bindings.ts (sticky `agy` Chat bindings, ADR-0091/0096),
+│                   orca-chat-launch.ts (prompt-hash intents & Chat launch, ADR-0098), orca-shim.ts (opt-in `agy` PATH shim, ADR-0096),
+│                   orca-terminals.ts (session terminal lookup, ADR-0101), orca-open.ts (`orca open`, ADR-0111),
+│                   orca-launch-link.ts (Orca Launch Links, ADR-0114/0115)
+│                 Unattended Mode, Progress, Speed & Network Guard:
+│                   desktop-presence.ts (macOS lock/idle probe, ADR-0094),
+│                   unattended.ts, unattended-state.ts, unattended-pending.ts, unattended-retry.ts (ADR-0067),
+│                   unattended-wait.ts (Answer Wait, ADR-0077), unattended-attended.ts (Attended Sessions, ADR-0075),
+│                   unattended-followup.ts (post-decision replies, ADR-0078), unattended-ended.ts (end-of-stretch outbox),
+│                   unattended-agy.ts (`agy` hooks.json setup, ADR-0089), unattended-grok.ts (`grok` hook setup, ADR-0104),
+│                   progress.ts, progress-state.ts (Progress Reminders, §3.42, ADR-0076),
+│                   speed.ts, speed-grok.ts (Output speed & Grok `config.toml` setup, §3.52, ADR-0109/0110),
+│                   egress.ts, network.ts (Network Guard via `network-portal/egress`, §3.35, ADR-0053/0099)
+│                 AI Tasks, Desktop, Browser, Panel & Updates:
+│                   ask.ts, task-spec.ts (Portal Task Specs, ADR-0030), attachments.ts (AI Task image/video staging, §3.28),
+│                   desktop-app.ts (`sideby desktop`, §3.20; defs in families/desktop.ts), app-profiles.ts (Grok Bot windows, ADR-0019),
+│                   browser-profiles.ts & leveldb-keys.ts (`sideby browser`, §3.24; sites in families/browser.ts),
+│                   themes.ts (Built-in & custom Panel Themes, §3.34), brand-mark.ts (painted mark PNGs, ADR-0064),
+│                   autostart.ts (Panel login autostart, ADR-0029/0055),
+│                   update.ts, after-install.ts, local-build.ts (Update Check, `sideby update`, Local Build, ADR-0021/0024),
+│                   skill-check.ts (installed sideby skill version check)
 ├── agy/          the `agy-statusline` and `agy-title` internal helpers (leaf imports only, ADR-0088): Session Label formatting, ancestor PID lookup, and `<state>/agy-live/<pid>.json` writer
 ├── plugins/      loader (trust checks), hook bus, built-in account-script
 ├── families/     claude, codex, grok, pi, agy: each a Family Plugin; index.ts lists built-ins in load order
 │                 agy/ is a multi-account Family via `--app_data_dir` + `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` (ADR-0090, superseding ADR-0047 for agy); agy/quota.ts asks `agy -p /usage` for its Quota (ADR-0048); agy/mod.ts, agy/live-sessions.ts and agy/deliver.ts implement terminal `--settings` labels, per-Account Live Sessions and optional Orca Chat delivery (ADR-0088)
 │                 logos.ts holds the built-in marks each FamilyDef sets as `logo`
+│                 messaging.ts lists each Family's Message channel; orca-terminal.ts delivers to Grok Build and pi through the Orca terminal they run in, orca-sender.ts verifies the Orca sender (ADR-0103)
 │                 claude/ reads quota from the tap cache and asks `claude -p /usage` for it (quota-fetch.ts, ADR-0063), usage from projects/**/*.jsonl;
 │                 codex/rollout.ts reads quota and usage from sessions/**/rollout-*.jsonl;
 │                 grok/quota.ts asks the grok CLI for its Quota, grok/quota-log.ts reads the Quota Grok logs (ADR-0025);
@@ -43,15 +86,16 @@ src/
 ├── quota/        `quota setup|teardown claude` and the `statusline-tap` entry (thin; cache logic in families/claude/quota-cache.ts)
 ├── handoff/      the `handoff-hook` entry (leaf imports only), its messages and the per-Host reader contract;
 │                 each Family's reader is families/<id>/handoff-hook.ts, its `handoff` member families/<id>/handoff.ts
-├── unattended/   the `unattended-hook` entry (leaf imports only); Unattended Mode's state from the Schedule and the manual state (core/unattended-state.ts), its CLI and Panel operations (core/unattended.ts), Antigravity CLI's global `~/.gemini/config/hooks.json` setup/teardown (core/unattended-agy.ts, ADR-0089), the end-of-stretch event (core/unattended-ended.ts) the Pending Decision store (core/unattended-pending.ts), Turn Retry (core/unattended-retry.ts, ADR-0067), Answer Wait (core/unattended-wait.ts, ADR-0077: watching a question on screen through the Host's session record) and Pending Decisions by Project with the user's later replies (core/unattended-followup.ts, ADR-0078: read from the session's record with Session History's reader); the hook answers ask tools and Claude Code's permission requests, starts a failed Claude turn again, and lets a question nobody answers go on after the wait (§3.37)
-├── progress/     the `progress-hook` entry (leaf imports only): Progress Reminders while a Claude session waits on background work
-│                 (§3.42, ADR-0076); its records are core/progress-state.ts, the hook part, CLI and Panel operations core/progress.ts
-├── network/      the `network-hook` entry (leaf imports only) for Network Guard (§3.35, ADR-0053): exit 2 blocks a prompt or tool call; the egress check is core/egress.ts and core/network.ts
+├── unattended/   the `unattended-hook` entry (leaf imports only): answers ask tools and Claude Code's permission requests, starts a failed Claude turn again, and lets a question nobody answers go on after the wait (§3.37)
+├── speed/        the `speed-line` entry (leaf imports only) Grok's status line runs (§3.52, ADR-0109)
+├── progress/     the `progress-hook` entry (leaf imports only): Progress Reminders while a Claude session waits on background work (§3.42, ADR-0076)
+├── network/      the `network-hook` entry (leaf imports only) for Network Guard (§3.35, ADR-0053): exit 2 blocks a prompt or tool call
 ├── panel/        createPanelHandler, the standalone server, the inline page and theme.ts (host theme tokens);
-│                 page-logic.ts suggestName/suggestAlias also pick the name and short command for `new --next`
-│                 background.ts runs the server detached (`ui --background`, `--stop`)
-│                 changes.ts: the change feed (`GET /api/changes`, §3.45, ADR-0084) that watches Quota files while a page asks;
-│                 the folders of each Family are in families/quota-watch.ts (internal)
+│                 client/ holds the typechecked browser script (`main.ts` + `globals.d.ts`, checked by `tsconfig.panel.json`) assembled into `page-script.ts`;
+│                 page-logic.ts suggestName/suggestAlias also pick the name and short command for `new --next`;
+│                 background.ts runs the server detached (`ui --background`, `--stop`);
+│                 changes.ts: the change feed (`GET /api/changes`, §3.45, ADR-0084) that watches Quota files while a page asks (folders in families/quota-watch.ts);
+│                 launch-page.ts: the page of an Orca Launch Link (`GET /launch/<id>`, §3.55, ADR-0114, ADR-0115)
 ├── desktop/      `sideby app install|uninstall`: macOS app bundle, Linux .desktop entry, icon composited in pure Node
 ├── menubar/      the Menu Bar Item (§3.31, ADR-0034): script.ts is the JXA `osascript` runs, agent.ts its LaunchAgent, snapshot.ts what it shows
 │                 (`menubar snapshot --json`), hotkey.ts its shortcut, strings.ts its words in English and Chinese
@@ -63,7 +107,9 @@ schemas/          generated JSON Schemas for config and every `--json` output
 skills/sideby/    Agent Skill shipped in the package: SKILL.md routes to references/*.md; metadata.version = package version
 mods/claude/      Claude Code mod `sideby run` loads with `--plugin-dir` (§3.32 step 3, ADR-0039): Session Label band, Message toast,
                   `/sessions` pane; hooks/register.js, tested with `claude plugin test mods/claude`
+mods/pi/          pi extension `sideby run` loads with `-e` (§3.32 step 3b): the prompt's output speed in pi's footer;
+                  speed.js, tested from src/families/pi/mod.test.ts (families/pi/mod.ts decides when it is added)
 scripts/          local.ts (`pnpm local`, Local Build, ADR-0024), release.ts (`pnpm release`), leak-check.sh, budget.ts (`pnpm budget`), test-time-reporter.ts (`pnpm test` slow-file warning), demo-home.ts, record-demo.ts (README demo GIF; demo-mark.ts writes its outro mark from brand-mark.ts), shoot-panel.ts (README screenshots), chrome.ts (shared by both), readme-assets.ts (run by `preversion`; manifest.ts formats what its `--mark` writes), sync-skill-version.ts (run by `npm version`), write-build-id.ts (run by `pnpm build`), pin-english-npm-readme.ts (run by `prepublishOnly`, so the npm readme is README.md), design-system.ts (`pnpm design-system`: the Design System's files from the code, into `design-system/dist/`)
 assets/brand/     the painted mark (Sai, ADR-0064) as PNGs, shipped in the package; core/brand-mark.ts reads them
-docs/             adr/, specs/, plans/, verification/, guide/ (user guide, English and .zh-CN.md), assets/ (README banner and screenshots), release.md
+docs/             adr/, specs/, plans/, verification/, agents/ (rules for agents), architecture/ (architecture snapshots), grill/ (design interviews), guide/ (user guide, English and .zh-CN.md), assets/ (README banner and screenshots), release.md
 ```

@@ -1,10 +1,12 @@
-// Unattended Mode (spec §3.37, ADR-0058): whether it is on now. One pure function decides it for the CLI, the Panel and
-// `unattended-hook`, from the Schedule (config `unattended.schedule`), the manual state kept in
-// `<state>/unattended/override.json` and the session flag. A leaf module (Node built-ins and core/fs-safe.ts only):
-// `unattended-hook` runs it on every tool call.
-import { readFile, rm } from 'node:fs/promises'
+// Unattended Mode (spec §3.37, ADR-0058, ADR-0094): whether it is on now. One pure function decides it for the CLI,
+// the Panel and `unattended-hook`, from the Schedule (config `unattended.schedule`), desktop-presence flags
+// (`askWhileHere`, `whenAway`), the manual state kept in `<state>/unattended/override.json` and the session flag. A leaf
+// module (Node built-ins, fs-safe, lock and desktop-presence only): `unattended-hook` runs it on every tool call.
+import { realpath, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { ownedFolder, readSmallFile, writeFileAtomic } from './fs-safe.ts'
+import type { DesktopPresence } from './desktop-presence.ts'
+import { ownedFolder, readRegularFile, readSmallFile, writeFileAtomic } from './fs-safe.ts'
+import { takeFileLock } from './lock.ts'
 
 export const DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const
 export type Day = (typeof DAYS)[number]
@@ -62,6 +64,8 @@ export interface Stretch {
 export const UNATTENDED_ENV = 'SIDEBY_UNATTENDED'
 /** The longest the user can turn it on by hand. */
 export const MAX_MANUAL_MS = 72 * 60 * 60 * 1000
+/** Default pause duration outside Schedule Slots (ADR-0094). */
+export const DEFAULT_PAUSE_MS = 60 * 60 * 1000
 
 const DAY_MS = 24 * 60 * 60 * 1000
 /**
@@ -242,7 +246,7 @@ function withoutPause(
 }
 
 /** The manual "on" as a stretch, at most 72 hours long whatever the file says. */
-function manualStretch(o: UnattendedOverride | undefined): Stretch | undefined {
+export function manualStretch(o: UnattendedOverride | undefined): Stretch | undefined {
   if (o?.mode !== 'on' || !o.until) return undefined
   const start = Date.parse(o.at)
   return { start, end: Math.min(Date.parse(o.until), start + MAX_MANUAL_MS), reason: 'manual' }
@@ -391,6 +395,168 @@ export function parseAnswerWait(value: unknown): number | null {
   return validAnswerWait(value) ? value : ANSWER_WAIT_DEFAULT
 }
 
+export type UnattendedEffectiveState = 'asking' | 'paused' | 'unattended'
+export type UnattendedEffectiveReason =
+  | 'manual'
+  | 'session'
+  | 'slot'
+  | 'slot-locked'
+  | 'slot-idle'
+  | 'here-in-slot'
+  | 'probe-failed'
+  | 'paused'
+  | 'away-locked'
+  | 'away-idle'
+  | 'off'
+
+export interface UnattendedEffective {
+  state: UnattendedEffectiveState
+  askNormally: boolean
+  reason: UnattendedEffectiveReason
+  until?: string
+}
+
+/**
+ * Whether `presence` affects Unattended Policy right now (`ADR-0094`): only inside a Slot when `askWhileHere` is
+ * enabled, or outside any active policy stretch/pause when `whenAway` is enabled, and never for explicit `--unattended`.
+ */
+export function needsPresenceForPolicy(
+  policy: Pick<UnattendedState, 'reason'>,
+  askWhileHere: boolean,
+  whenAway: boolean,
+  session = false,
+): boolean {
+  if (session || policy.reason === 'session') return false
+  return (policy.reason === 'slot' && askWhileHere) || (policy.reason === 'off' && whenAway)
+}
+
+/**
+ * Resolves the effective Unattended Mode decision from Policy + Desktop Presence (`ADR-0094`). Keeps legacy `policy`
+ * unchanged while distinguishing whether sessions should ask normally right now (`asking`, `paused`, `unattended`) and
+ * isolating manual `until` from later-ending Schedule Slots.
+ */
+export function effectiveUnattended(input: {
+  policy: UnattendedState
+  override?: UnattendedOverride | undefined
+  askWhileHere: boolean
+  whenAway: boolean
+  presence: DesktopPresence
+  /** The session was started with `--unattended` (`SIDEBY_UNATTENDED=1`). */
+  session?: boolean
+}): UnattendedEffective {
+  const { policy, askWhileHere, whenAway, presence } = input
+  if (policy.reason === 'manual') {
+    const manual = manualStretch(input.override)
+    const until = manual ? iso(manual.end) : policy.until
+    return { state: 'unattended', askNormally: false, reason: 'manual', ...(until ? { until } : {}) }
+  }
+  if (input.session || policy.reason === 'session') {
+    return { state: 'unattended', askNormally: false, reason: 'session' }
+  }
+  if (policy.reason === 'paused') {
+    return {
+      state: 'paused',
+      askNormally: true,
+      reason: 'paused',
+      ...(policy.until ? { until: policy.until } : {}),
+    }
+  }
+  if (policy.reason === 'slot') {
+    const tail = policy.until ? { until: policy.until } : {}
+    if (!askWhileHere) return { state: 'unattended', askNormally: false, reason: 'slot', ...tail }
+    if (presence.state === 'here')
+      return { state: 'asking', askNormally: true, reason: 'here-in-slot', ...tail }
+    if (presence.reason === 'probe-failed' && presence.locked === false) {
+      return { state: 'asking', askNormally: true, reason: 'probe-failed', ...tail }
+    }
+    if (presence.state === 'away') {
+      return {
+        state: 'unattended',
+        askNormally: false,
+        reason: presence.reason === 'locked' ? 'slot-locked' : 'slot-idle',
+        ...tail,
+      }
+    }
+    // WHY: ADR-0094 unconfirmed console ownership, not-local and probe-blocked fall back to Schedule + Attended Session.
+    return { state: 'unattended', askNormally: false, reason: 'slot', ...tail }
+  }
+  if (whenAway && presence.state === 'away') {
+    return {
+      state: 'unattended',
+      askNormally: false,
+      reason: presence.reason === 'locked' ? 'away-locked' : 'away-idle',
+    }
+  }
+  return { state: 'asking', askNormally: true, reason: 'off' }
+}
+
+/** Maps Policy + Effective state onto the `UnattendedState` shape hooks and refusal notes read (`ADR-0094`). */
+export function effectivePolicyState(policy: UnattendedState, eff: UnattendedEffective): UnattendedState {
+  if (eff.reason === 'session') {
+    return { on: true, reason: 'session', ...(policy.next ? { next: policy.next } : {}) }
+  }
+  return eff.state === 'unattended' && !policy.on
+    ? { ...policy, on: true }
+    : { ...policy, ...(eff.until ? { until: eff.until } : {}) }
+}
+
+export interface UnattendedPolicyConfig {
+  configured: boolean
+  schedule: UnattendedSlot[]
+  answerWait: number | null
+  askWhileHere: boolean
+  askWhileHereSet: boolean
+  whenAway: boolean
+  panelLanguage?: string
+}
+
+/**
+ * Reads Unattended Policy fields plus `panel.language` (`ADR-0094`). Resolves dotfiles symlinks once with `realpath`,
+ * then opens without following links or blocking on special files (`O_NOFOLLOW | O_NONBLOCK`) and verifies regular
+ * file size (`<= 4 MB`) before reading bytes.
+ */
+export async function readUnattendedPolicyConfig(configFile: string): Promise<UnattendedPolicyConfig> {
+  const none: UnattendedPolicyConfig = {
+    configured: false,
+    schedule: [],
+    answerWait: ANSWER_WAIT_DEFAULT,
+    askWhileHere: false,
+    askWhileHereSet: false,
+    whenAway: false,
+  }
+  try {
+    const real = await realpath(configFile)
+    const res = await readRegularFile(real, { maxBytes: 4 * 1024 * 1024, encoding: 'utf8' })
+    if (!res.ok) return none
+    const config = JSON.parse(res.data) as {
+      unattended?: {
+        schedule?: unknown
+        answerWait?: unknown
+        askWhileHere?: unknown
+        whenAway?: unknown
+      }
+      panel?: { language?: unknown }
+    } | null
+    const lang =
+      config && typeof config === 'object' && typeof config.panel?.language === 'string'
+        ? config.panel.language
+        : undefined
+    const section = config && typeof config === 'object' ? config.unattended : undefined
+    if (!section || typeof section !== 'object') return { ...none, ...(lang ? { panelLanguage: lang } : {}) }
+    return {
+      configured: true,
+      schedule: parseSchedule(section.schedule),
+      answerWait: parseAnswerWait(section.answerWait),
+      askWhileHere: section.askWhileHere === true,
+      askWhileHereSet: typeof section.askWhileHere === 'boolean',
+      whenAway: section.whenAway === true,
+      ...(lang ? { panelLanguage: lang } : {}),
+    }
+  } catch {
+    return none
+  }
+}
+
 /**
  * What the config file says about Unattended Mode, read by hand (no schema): whether it has the section, its Schedule
  * and its Answer Wait (minutes, or null for never).
@@ -398,22 +564,8 @@ export function parseAnswerWait(value: unknown): number | null {
 export async function readUnattendedConfig(
   configFile: string,
 ): Promise<{ configured: boolean; schedule: UnattendedSlot[]; answerWait: number | null }> {
-  const none = { configured: false, schedule: [], answerWait: ANSWER_WAIT_DEFAULT }
-  // The config may be a link a dotfiles manager keeps; reading through it is fine.
-  try {
-    const text = await readFile(configFile, 'utf8')
-    if (text.length > 4 * 1024 * 1024) return none
-    const config = JSON.parse(text) as { unattended?: { schedule?: unknown; answerWait?: unknown } } | null
-    const section = config && typeof config === 'object' ? config.unattended : undefined
-    if (!section || typeof section !== 'object') return none
-    return {
-      configured: true,
-      schedule: parseSchedule(section.schedule),
-      answerWait: parseAnswerWait(section.answerWait),
-    }
-  } catch {
-    return none
-  }
+  const c = await readUnattendedPolicyConfig(configFile)
+  return { configured: c.configured, schedule: c.schedule, answerWait: c.answerWait }
 }
 
 /**
@@ -434,16 +586,44 @@ export async function ensureUnattendedDir(stateDir: string): Promise<string> {
   return (await ownedFolder(stateDir, ['unattended'], { create: true, private: true }))!
 }
 
-/** Writes the manual state (mode 600, atomically). */
-export async function writeUnattendedOverride(stateDir: string, override: UnattendedOverride): Promise<void> {
+const OVERRIDE_LOCK = { staleMs: 15_000, beatMs: 5_000, wait: { timeoutMs: 5_000, pollMs: 25 } }
+
+/** Serializes read-modify-write transitions on `override.json` (`ADR-0094`). */
+export async function withUnattendedOverrideLock<T>(stateDir: string, fn: () => Promise<T>): Promise<T> {
+  const dir = await ensureUnattendedDir(stateDir)
+  const release = await takeFileLock(join(dir, 'override.lock'), OVERRIDE_LOCK)
+  if (!release) throw new Error(`the Unattended Mode state in ${dir} stayed locked; try again`)
+  try {
+    return await fn()
+  } finally {
+    await release()
+  }
+}
+
+/** Writes the manual state without acquiring `override.lock` (`ADR-0094`: caller already holds lock). */
+export async function writeUnattendedOverrideUnlocked(
+  stateDir: string,
+  override: UnattendedOverride,
+): Promise<void> {
   await ensureUnattendedDir(stateDir)
   await writeFileAtomic(overrideFile(stateDir), `${JSON.stringify(override)}\n`, 0o600)
 }
 
-/** Removes the manual state. */
-export async function clearUnattendedOverride(stateDir: string): Promise<void> {
+/** Removes the manual state without acquiring `override.lock` (`ADR-0094`: caller already holds lock). */
+export async function clearUnattendedOverrideUnlocked(stateDir: string): Promise<void> {
   if (!(await ownedFolder(stateDir, ['unattended'], { create: false }))) return
   await rm(overrideFile(stateDir), { force: true })
+}
+
+/** Writes the manual state (mode 600, atomically, serialized via `override.lock`). */
+export async function writeUnattendedOverride(stateDir: string, override: UnattendedOverride): Promise<void> {
+  await withUnattendedOverrideLock(stateDir, () => writeUnattendedOverrideUnlocked(stateDir, override))
+}
+
+/** Removes the manual state (serialized via `override.lock`). */
+export async function clearUnattendedOverride(stateDir: string): Promise<void> {
+  await ensureUnattendedDir(stateDir)
+  await withUnattendedOverrideLock(stateDir, () => clearUnattendedOverrideUnlocked(stateDir))
 }
 
 /** A time as the user reads it: `08:00` today, `tomorrow 08:00`, else `Mon 08:00` (or in Chinese). */

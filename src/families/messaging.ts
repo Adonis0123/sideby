@@ -9,6 +9,7 @@ import type { Account } from '../types.ts'
 import { deliverAgy } from './agy/deliver.ts'
 import { deliverClaude } from './claude/deliver.ts'
 import { deliverCodex } from './codex/deliver.ts'
+import { deliverOrcaTerminal } from './orca-terminal.ts'
 
 export interface DeliveryRequest {
   rt: Runtime
@@ -26,6 +27,8 @@ export interface DeliveryRequest {
   senderConflict: boolean
   /** OS start timestamp (epoch ms) of the target process when it was listed (ADR-0088). */
   targetProcStart?: number
+  /** Every Live Session listed with the target, for a channel that must tell it apart from the others (ADR-0103). */
+  listed?: readonly LiveSession[]
   /** What the session receives (`deliveredText`). */
   text: string
   /** The line that points at the kept Message file, for a channel that must not carry the text itself. */
@@ -58,4 +61,6 @@ export const DELIVERERS: Readonly<Record<string, (req: DeliveryRequest) => Promi
   agy: deliverAgy,
   claude: deliverClaude,
   codex: deliverCodex,
+  grok: (req) => deliverOrcaTerminal(req, 'Grok Build cannot receive messages directly yet'),
+  pi: (req) => deliverOrcaTerminal(req, 'pi cannot receive messages directly yet'),
 }

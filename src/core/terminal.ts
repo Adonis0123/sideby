@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Env } from '../types.ts'
 import type { DesktopDeps } from './desktop-app.ts'
+import { singleQuote } from './leaf-util.ts'
 import { askWindowsDirs, type WindowsExec } from './windows-dirs.ts'
 
 export type TerminalId =
@@ -246,9 +247,15 @@ export function askLauncher(): AskLauncher {
 
 // A path the terminal's shell reads exactly: absolute, and no control character, newline or backslash
 // (fish treats a backslash inside single quotes as an escape).
-// Built from a string: a regex literal with control characters reads as a typo to linters.
-const CONTROL = new RegExp(String.raw`[\x00-\x1f\x7f]`)
-const safePath = (path: string) => path.startsWith('/') && !path.includes('\\') && !CONTROL.test(path)
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f) return true
+  }
+  return false
+}
+export const safePath = (path: string) =>
+  path.startsWith('/') && !path.includes('\\') && !hasControlChar(path)
 
 /** Why the terminal cannot run this launcher, or null when it can. */
 export function launcherProblem(
@@ -314,12 +321,10 @@ export interface TerminalCommand {
   args: string[]
 }
 
-function quote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`
-}
+export const quote = singleQuote
 // AppleScript string literals know only \\ and \" as escapes; a control character is refused, not encoded.
 function appleString(value: string): string {
-  if (CONTROL.test(value)) throw new Error('Invalid task command; create the AI task again.')
+  if (hasControlChar(value)) throw new Error('Invalid task command; create the AI task again.')
   return `"${value.replace(/[\\"]/g, (c) => `\\${c}`)}"`
 }
 
@@ -444,7 +449,7 @@ end tell`,
           'create',
           '--worktree',
           opts.orcaWorktree ?? 'active',
-          ...(opts.orcaWorktree ? ['--shell', 'wsl.exe'] : []),
+          ...(opts.wslDistro && opts.orcaWorktree ? ['--shell', 'wsl.exe'] : []),
           '--command',
           command,
           '--title',
@@ -559,8 +564,17 @@ export async function openTerminal(
     opts = { ...opts, orcaWorktree: worktree }
   }
   try {
-    const launch = launchArgs(id, { ...opts, ...installed })
-    const result = await exec(launch.file, launch.args)
+    let launch = launchArgs(id, { ...opts, ...installed })
+    let result = await exec(launch.file, launch.args)
+    // WHY: when invoked from a background daemon (cwd outside any Orca workspace), `--worktree active` fails with
+    // `selector_not_found`; retry once against the most recently active non-archived macOS worktree.
+    if (result.code !== 0 && id === 'orca' && platform === 'darwin' && !opts.orcaWorktree) {
+      const fallbackWt = await orcaMacWorktree(installed?.executable ?? 'orca', exec)
+      if (fallbackWt) {
+        launch = launchArgs(id, { ...opts, ...installed, orcaWorktree: fallbackWt })
+        result = await exec(launch.file, launch.args)
+      }
+    }
     if (result.code === 0) {
       // `orca terminal create --focus` only switches tabs inside Orca; bring its window to the front too.
       const bundleId = id === 'orca' ? TERMINALS.find((t) => t.id === 'orca')?.bundleId : null
@@ -605,6 +619,29 @@ export async function wslDistro(env: Env, exec: DesktopDeps['exec']): Promise<st
  * Orca's Windows CLI resolves `--worktree active` from its current folder only, so from WSL sideby picks the worktree
  * of this distribution (`\\wsl.localhost\<distribution>\…`) that Orca used last. Undefined when there is none.
  */
+async function orcaMacWorktree(orca: string, exec: DesktopDeps['exec']): Promise<string | undefined> {
+  try {
+    const r = await exec(orca, ['worktree', 'list', '--json'])
+    if (r.code !== 0) return undefined
+    const list = (JSON.parse(r.stdout)?.result?.worktrees ?? []) as {
+      id?: unknown
+      path?: unknown
+      lastActivityAt?: unknown
+      isArchived?: unknown
+    }[]
+    let best: { id: string; at: number } | undefined
+    for (const w of list) {
+      if (w.isArchived === true || typeof w.id !== 'string' || typeof w.path !== 'string') continue
+      if (!w.path.startsWith('/')) continue
+      const at = typeof w.lastActivityAt === 'number' ? w.lastActivityAt : 0
+      if (!best || at > best.at) best = { id: w.id, at }
+    }
+    return best && `id:${best.id}`
+  } catch {
+    return undefined
+  }
+}
+
 async function orcaWslWorktree(
   orca: string,
   distro: string | undefined,

@@ -82,6 +82,8 @@ cc-switch 自己的说明是：切换时把配置写进宿主正在用的文件�
 |---|---|---|
 | 凭记得的内容找回任何账号以前的任何会话，按项目分组，查看对话并在原处继续 | 面板的「会话 › 历史」，或 `sideby history "fix login" --project .` | [历史](docs/guide/panel.zh-CN.md#历史) |
 | 看每个账号正在跑什么，把一个会话复制给另一个 AI | 面板的「会话 › 运行中」，或 `sideby sessions` | [会话](docs/guide/panel.zh-CN.md#会话) |
+| 在 Orca 标签页里重启空闲的 Claude Code 会话，让新插件或设置生效 | 会话「…」菜单里的「重启会话」，或 `sideby sessions restart` | [命令](docs/guide/commands.zh-CN.md) |
+| 在聊天卡片上放一个按钮，点开就在 Orca worktree 里启动 agent，或切回正在运行的 Orca 终端 | `sideby orca launch-link`（切终端用 `--switch-terminal`），点开链接后由面板页面执行 | [命令](docs/guide/commands.zh-CN.md) |
 | 给正在跑的会话发消息，可以带截图 | 运行中会话上的「发给它」，或 `sideby send claude:work "跑一下测试"` | [发给会话](docs/guide/panel.zh-CN.md#发给会话) |
 | 在面板里把事情交给你自己的 AI：配账号、修问题、支持新工具 | 面板的「让 AI 帮我」，或 `sideby ask` | [让 AI 帮我](docs/guide/panel.zh-CN.md#让-ai-帮我) |
 | 在 macOS 状态栏一眼看到额度 | 面板的「设置 › 启动」，或 `sideby menubar on` | [状态栏额度](docs/guide/usage.zh-CN.md#状态栏额度) |
@@ -91,7 +93,7 @@ cc-switch 自己的说明是：切换时把配置写进宿主正在用的文件�
 | 看每个账号的额度（不用设置） | `sideby quota` | [Claude 额度](docs/guide/usage.zh-CN.md#claude-额度) |
 | 用你自己的会话找出最省的自动压缩大小，一键使用 | `sideby tune`（或面板的「上下文调优」页签） | [上下文调优](docs/guide/usage.zh-CN.md#上下文调优) |
 | 查看每个账号的模型和 effort，并按账号设置 | `sideby model <账号>`（或在面板里点模型） | [模型与 effort](docs/guide/usage.zh-CN.md#模型与-effort) |
-| 请求要从你没允许的地区发出时（比如代理断了），拦下 Claude 和 Codex | 面板的**设置 › 网络检查**，或 `sideby network on` | [网络检查](docs/guide/usage.zh-CN.md#网络检查) |
+| 请求要从你没允许的地区发出时（比如代理断了），或者（可选）从你没允许的出口 IP 发出时，拦下 Claude 和 Codex | 面板的**设置 › 网络检查**，或 `sideby network on`（出口 IP 用 `sideby network ip lock`） | [网络检查](docs/guide/usage.zh-CN.md#网络检查) |
 | 一次设置所有账号的 Claude 会话要不要自动连到 claude.ai（Remote Control） | `sideby remote-control off` 或 `on`（或面板的「设置」） | [Remote Control](docs/guide/usage.zh-CN.md#remote-control) |
 | 把常用账号置顶，按自己的习惯排工具和账号，隐藏从来不用的 | `sideby pin claude:work`、`sideby order`、`sideby hide grok`（或面板的设置） | [自己排顺序](docs/guide/usage.zh-CN.md#自己排顺序) |
 | 给面板换颜色：五套内置主题、自选主色，或让你的 AI 配一套 | 面板的**设置 › 主题**，或 `sideby theme use leaf` | [主题](docs/guide/panel.zh-CN.md#主题) |
@@ -99,6 +101,7 @@ cc-switch 自己的说明是：切换时把配置写进宿主正在用的文件�
 | 额度快用完时，让正在跑的任务自己交给下一个账号（默认关闭，注意风险） | `sideby handoff enable`（或在面板里开启） | [自动接力](docs/guide/usage.zh-CN.md#自动接力auto-handoff) |
 | 用 `ccw` 这样的短命令 | `sideby alias add ccw claude:work` | [Shell 函数](docs/guide/configuration.zh-CN.md#shell-函数) |
 | 在 Orca 这类工具里重开会话时，自动进到存有它的账号 | config 里写 `"resumeRouting": true` | [从其他工具恢复会话](docs/guide/configuration.zh-CN.md#从其他工具恢复会话) |
+| 选择 Orca 新建 Antigravity Chat 默认用的 `agy` 账号并显示所属标识 | 面板「会话」页、Orca 插件，或 `sideby orca setup` | [在会话里显示是哪个账号](docs/guide/usage.zh-CN.md#在会话里显示是哪个账号) |
 | 用某个账号打开 Claude Desktop 或 Codex 应用，几个账号同时开着（macOS） | `sideby desktop claude:work`（或在面板里） | [桌面应用](docs/guide/usage.zh-CN.md#桌面应用) |
 | 同时开几个 Grok Bot 窗口，各登录一个账号（macOS） | `sideby desktop grok-bot:002`（或在面板里） | [Grok Bot 窗口](docs/guide/usage.zh-CN.md#grok-bot-窗口) |
 | 从 Dock 或应用菜单打开面板 | `sideby app install` | [面板应用](docs/guide/panel.zh-CN.md#面板应用) |
@@ -119,7 +122,7 @@ sideby 启动 `PATH` 上的官方程序，从不修改它。测试过的版本�
 
 ## 平台
 
-在 macOS 和 Linux 上用过。CI 跑的是 `ubuntu-latest` 和 `macos-latest`，Node 22 和 24。**Windows 还没测过。** `sideby app` 只在 macOS 和 Linux 上装启动器。用链接共享的项是符号链接，`sideby shell-init` 只生成 bash 和 zsh 函数，Claude 的额度包装跑的是 `/bin/sh`。
+在 macOS 和 Linux 上用过。CI 在 `ubuntu-latest` 上跑 Node 22 和 24，在 `macos-latest` 上跑 Node 24。**Windows 还没测过。** `sideby app` 只在 macOS 和 Linux 上装启动器。用链接共享的项是符号链接，`sideby shell-init` 只生成 bash 和 zsh 函数，Claude 的额度包装跑的是 `/bin/sh`。
 
 ## 路线图
 

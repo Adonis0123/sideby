@@ -178,7 +178,8 @@ export async function writeWatch(
   const done = await underLock(dir, hashOf(sessionId), opts.lockWait ?? LOCK_WAIT, async () => {
     const file = join(dir, watchName(sessionId))
     const old = parseWatch(await readSmallFile(file, RECORD_MAX))
-    if (old && Date.parse(old.at) > Date.parse(record.at)) return false
+    const t = Date.parse(record.at)
+    if (old && (old.id === record.id ? Date.parse(old.at) > t : Date.parse(old.at) >= t)) return false
     await writeFileAtomic(file, `${JSON.stringify(record)}\n`, 0o600)
     return true
   })

@@ -6,6 +6,7 @@
     "schemaVersion",
     "guard",
     "allow",
+    "allowIp",
     "active",
     "ci",
     "targets",
@@ -18,14 +19,21 @@
     },
     "guard": {
       "type": "boolean",
-      "description": "Config `network.guard`: Network Guard is switched on."
+      "description": "Network Guard is switched on with a country allowed (`guard` in the settings file)."
     },
     "allow": {
       "type": "array",
       "items": {
         "type": "string"
       },
-      "description": "Allowed countries (ISO 3166-1 alpha-2), config `network.allow`."
+      "description": "Allowed countries (ISO 3166-1 alpha-2), `allow` in the settings file."
+    },
+    "allowIp": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Allowed exit IP addresses, `allowIp` in the settings file: while on, a request passes only when its country is allowed and, when this is not empty, its exit address is one of these. Empty: any address."
     },
     "active": {
       "type": "boolean",
@@ -35,6 +43,35 @@
       "type": "boolean",
       "description": "Running in CI, where it makes no request and checks nothing."
     },
+    "file": {
+      "type": "string",
+      "description": "The settings file, shared with other Network Guard tools (ADR-0099): `$XDG_CONFIG_HOME/network-guard/config.json`, default `~/.config/network-guard/config.json`."
+    },
+    "problem": {
+      "type": "object",
+      "required": [
+        "state",
+        "reason"
+      ],
+      "properties": {
+        "state": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "newer"
+            },
+            {
+              "type": "string",
+              "const": "unreadable"
+            }
+          ]
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "description": "The settings file cannot be used: newer (a format this sideby does not know; update sideby) or unreadable. Claude and Codex subscription Launches are refused meanwhile, and `guard` and `allow` read off."
+    },
     "targets": {
       "type": "array",
       "items": {
@@ -43,7 +80,8 @@
           "url",
           "accounts",
           "status",
-          "ipChanged"
+          "ipChanged",
+          "blockedByIp"
         ],
         "properties": {
           "url": {
@@ -93,6 +131,10 @@
           "ipChanged": {
             "type": "boolean",
             "description": "The exit address changed in the last day (a notice only)."
+          },
+          "blockedByIp": {
+            "type": "boolean",
+            "description": "Blocked because the exit address is not in `allowIp` while the country is allowed."
           }
         }
       }

@@ -1,0 +1,351 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sideby/orca-status.json",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "shim",
+    "orca",
+    "target",
+    "options",
+    "autoTag",
+    "surface",
+    "agyAccountCount",
+    "nonMainBoundCount"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "shim": {
+      "type": "object",
+      "required": [
+        "installed",
+        "shimPath",
+        "shimDir",
+        "shimValid",
+        "profileShell",
+        "profileFile",
+        "profileAdded",
+        "profileLoaded",
+        "profileModified",
+        "realAgyPath",
+        "shadowed",
+        "shadowedBy",
+        "probeStatus",
+        "active",
+        "sidebyBin"
+      ],
+      "properties": {
+        "installed": {
+          "type": "boolean"
+        },
+        "shimPath": {
+          "type": "string"
+        },
+        "shimDir": {
+          "type": "string"
+        },
+        "shimValid": {
+          "type": "boolean"
+        },
+        "profileShell": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "zsh"
+            },
+            {
+              "type": "string",
+              "const": "bash"
+            }
+          ]
+        },
+        "profileFile": {
+          "type": "string"
+        },
+        "profileAdded": {
+          "type": "boolean"
+        },
+        "profileLoaded": {
+          "type": "boolean"
+        },
+        "profileModified": {
+          "type": "boolean"
+        },
+        "realAgyPath": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "shadowed": {
+          "type": "boolean"
+        },
+        "shadowedBy": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "probeStatus": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "verified"
+            },
+            {
+              "type": "string",
+              "const": "missing-from-path"
+            },
+            {
+              "type": "string",
+              "const": "shadowed"
+            },
+            {
+              "type": "string",
+              "const": "probe-failed"
+            },
+            {
+              "type": "string",
+              "const": "not-checked"
+            }
+          ]
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "sidebyBin": {
+          "type": "string"
+        }
+      }
+    },
+    "orca": {
+      "type": "object",
+      "required": [
+        "orcaInstalled",
+        "accountsCount",
+        "activeAccountId",
+        "selectedAccountId",
+        "orcaManagedConflict",
+        "managedActive",
+        "chatAgySignedOut",
+        "chatUsesAgy"
+      ],
+      "properties": {
+        "orcaInstalled": {
+          "type": "boolean"
+        },
+        "accountsCount": {
+          "type": "integer"
+        },
+        "activeAccountId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "selectedAccountId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "orcaManagedConflict": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "managedActive": {
+          "type": "boolean"
+        },
+        "chatAgySignedOut": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "chatUsesAgy": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "target": {
+      "type": "object",
+      "required": [
+        "mode",
+        "value"
+      ],
+      "properties": {
+        "mode": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "auto"
+            },
+            {
+              "type": "string",
+              "const": "pinned"
+            }
+          ]
+        },
+        "value": {
+          "type": "string"
+        },
+        "account": {
+          "type": "string"
+        },
+        "resolvedAccount": {
+          "type": "string"
+        },
+        "resolvedLabel": {
+          "type": "string"
+        }
+      }
+    },
+    "options": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "value",
+          "label"
+        ],
+        "properties": {
+          "value": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "disabled": {
+            "type": "boolean"
+          },
+          "quotaSummary": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "autoTag": {
+      "type": "boolean"
+    },
+    "surface": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "chat"
+        },
+        {
+          "type": "string",
+          "const": "terminal"
+        }
+      ]
+    },
+    "agyAccountCount": {
+      "type": "integer"
+    },
+    "nonMainBoundCount": {
+      "type": "integer"
+    },
+    "_notice": {
+      "type": "object",
+      "properties": {
+        "update": {
+          "type": "object",
+          "required": [
+            "current",
+            "latest",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "current": {
+              "type": "string"
+            },
+            "latest": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "Run it after the user agrees: it shows the plan and exits 10; then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        },
+        "skill": {
+          "type": "object",
+          "required": [
+            "installed",
+            "current",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "installed": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The skill's version; null when it has none."
+            },
+            "current": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "`sideby update`, which updates the skill with sideby: run it after the user agrees; it shows the plan and exits 10, then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "description": "Not the answer to the task: mention it briefly afterwards and offer to update."
+    }
+  },
+  "title": "sideby orca status --json"
+}

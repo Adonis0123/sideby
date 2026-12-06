@@ -403,6 +403,9 @@ describe('Session History', () => {
           ['web', 2],
         ],
       )
+      // WHY: a family-scoped sync must preserve already indexed sessions belonging to other families.
+      await syncHistory(rt, { force: true, family: 'claude' })
+      assert.deepEqual(ids(await searchHistory(rt, { family: 'codex' })), [C])
     })
   })
 

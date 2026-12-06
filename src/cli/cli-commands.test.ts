@@ -21,11 +21,11 @@ describe('quota setup through the Runtime (hardening round 2)', () => {
         `${dir}/index.ts`,
         `export default { name: 'lab', register(api) { api.family({ id: 'lab', title: 'Lab', bin: 'lab', installUrl: 'https://example.invalid', selectVar: 'LAB_HOME', layout: { main: '.lab', account: '.lab-<name>' }, hijackVars: [], apiVars: [], sharedItems: [], login: { args: null, hint: '' }, quotaSetup: { summary: 's', plan() { throw new Error('cannot plan') }, async apply() { throw new Error('no') }, async teardown() { throw new Error('nope') } } }) } }\n`,
       )
-      const r = await sidebySpawn(h, ['quota', 'setup', 'lab', '--json'])
+      const r = await sideby(h, ['quota', 'setup', 'lab', '--json'])
       assert.equal(r.code, 1)
       const data = checkSchema('quota-setup', r.out) as { plan: { status: string; message: string } }
       assert.deepEqual([data.plan.status, data.plan.message], ['blocked', 'cannot plan'])
-      const down = await sidebySpawn(h, ['quota', 'teardown', 'lab', '--json'])
+      const down = await sideby(h, ['quota', 'teardown', 'lab', '--json'])
       checkSchema('quota-teardown', down.out)
     })
   })

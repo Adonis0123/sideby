@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sideby/sessions-open.json",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "focused",
+    "sessionId",
+    "label"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "focused": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "tab"
+        },
+        {
+          "type": "string",
+          "const": "workspace"
+        }
+      ],
+      "description": "tab: Orca now shows the terminal tab the session runs in. workspace: its tab could not be found, so Orca shows the workspace its folder belongs to. A session outside Orca is an error (code not-in-orca) instead."
+    },
+    "workspace": {
+      "type": "string",
+      "description": "With focused workspace: the Orca workspace opened, with the home folder as ~."
+    },
+    "sessionId": {
+      "type": "string"
+    },
+    "label": {
+      "type": "string",
+      "description": "The Session Label of the session brought to the front."
+    },
+    "handedOverFrom": {
+      "type": "string",
+      "description": "The session id that was named, when an Auto Handoff chain led from it to this session (ADR-0057)."
+    },
+    "_notice": {
+      "type": "object",
+      "properties": {
+        "update": {
+          "type": "object",
+          "required": [
+            "current",
+            "latest",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "current": {
+              "type": "string"
+            },
+            "latest": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "Run it after the user agrees: it shows the plan and exits 10; then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        },
+        "skill": {
+          "type": "object",
+          "required": [
+            "installed",
+            "current",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "installed": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The skill's version; null when it has none."
+            },
+            "current": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "`sideby update`, which updates the skill with sideby: run it after the user agrees; it shows the plan and exits 10, then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "description": "Not the answer to the task: mention it briefly afterwards and offer to update."
+    }
+  },
+  "title": "sideby sessions open --json"
+}

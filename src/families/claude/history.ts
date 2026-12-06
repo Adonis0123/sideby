@@ -3,6 +3,7 @@
 // that Session started. The folder name is only an encoding of the working directory and may be cut, so the
 // directory is taken from the records' `cwd`, never decoded from the name.
 import { basename, dirname, join } from 'node:path'
+import { mapLimit } from '../../core/live-sessions-procs.ts'
 import type { HistoryFile, HistoryReader, ParsedSession, ReadMessage, TitleSource } from '../history.ts'
 import {
   blockText,
@@ -52,26 +53,35 @@ export const claudeHistory: HistoryReader = {
   family: 'claude',
 
   async list(account) {
-    const out: HistoryFile[] = []
     const projects = join(account.dir, 'projects')
-    for (const p of await dirEntries(projects)) {
-      if (!p.isDirectory()) continue
+    const projDirs = (await dirEntries(projects)).filter((p) => p.isDirectory())
+    // WHY: read project folders and stat session logs with bounded concurrency instead of serializing thousands of stats.
+    const perProject = await mapLimit(projDirs, 16, async (p) => {
       const dir = join(projects, p.name)
-      for (const e of await dirEntries(dir)) {
-        if (e.isFile() && SESSION_FILE.test(e.name)) {
-          const f = await historyFile(join(dir, e.name))
-          if (f) out.push(f)
-        } else if (e.isDirectory()) {
-          const sub = join(dir, e.name, 'subagents')
-          for (const s of await dirEntries(sub)) {
-            if (!s.isFile() || !SUBAGENT_FILE.test(s.name)) continue
-            const f = await historyFile(join(sub, s.name), { parent: e.name })
-            if (f) out.push(f)
-          }
+      const candidates: { path: string; parent?: string }[] = []
+      const entries = await dirEntries(dir)
+      const subDirs: string[] = []
+      for (const e of entries) {
+        if (e.isFile() && SESSION_FILE.test(e.name)) candidates.push({ path: join(dir, e.name) })
+        else if (e.isDirectory()) subDirs.push(e.name)
+      }
+      const subEntries = await mapLimit(subDirs, 8, async (name) => ({
+        name,
+        files: await dirEntries(join(dir, name, 'subagents')),
+      }))
+      for (const { name, files } of subEntries) {
+        const sub = join(dir, name, 'subagents')
+        for (const s of files) {
+          if (s.isFile() && SUBAGENT_FILE.test(s.name))
+            candidates.push({ path: join(sub, s.name), parent: name })
         }
       }
-    }
-    return out
+      const resolved = await mapLimit(candidates, 32, (c) =>
+        historyFile(c.path, c.parent ? { parent: c.parent } : undefined),
+      )
+      return resolved.filter((f): f is HistoryFile => f !== undefined)
+    })
+    return perProject.flat()
   },
 
   async parse(file) {

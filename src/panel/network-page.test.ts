@@ -207,4 +207,47 @@ describe('accounts Network dialog integration', () => {
     assert.equal(reopened.diagnosis, null)
     assert.equal(reopened.diagnosing, true)
   })
+
+  it('sends what to add or remove, so a stale dialog never puts back an address removed elsewhere (ADR-0099 amendment)', async () => {
+    const at = PAGE_SCRIPT.indexOf('  let netIpPending = 0')
+    const end = PAGE_SCRIPT.indexOf('\n  function netIpRows()', at)
+    assert.ok(at >= 0 && end > at)
+    let server = ['198.51.100.9']
+    const bodies: string[] = []
+    const undo: (() => void)[] = []
+    const ctx: Record<string, unknown> = {
+      net: { allowIp: ['198.51.100.9', '203.0.113.7'], exits: null },
+      dlg: { kind: 'net' },
+      api: async (_path: string, body: { allowIpAdd?: string[]; allowIpRemove?: string[] }) => {
+        bodies.push(JSON.stringify(body))
+        const before = [...server]
+        if (body.allowIpAdd) server = [...server, ...body.allowIpAdd.filter((x) => !server.includes(x))]
+        if (body.allowIpRemove) server = server.filter((x) => !body.allowIpRemove!.includes(x))
+        return { before: { allowIp: before }, after: { allowIp: [...server] } }
+      },
+      load: async () => {},
+      netState: () => ({ allowIp: server }),
+      renderNet: () => {},
+      toast: (_text: string, o: { action?: { run: () => void } }) => {
+        if (o.action) undo.push(o.action.run)
+      },
+      t: (key: string) => key,
+    }
+    runInNewContext(
+      `let netSaving = Promise.resolve(); ${PAGE_SCRIPT.slice(at, end)}; this.add = netIpAdd; this.wait = () => netSaving`,
+      ctx,
+    )
+    const input = { value: '203.0.113.60' }
+    ;(ctx.add as (e: unknown) => void)({ preventDefault() {}, currentTarget: { elements: { ip: input } } })
+    await (ctx.wait as () => Promise<void>)()
+    assert.deepEqual(server, ['198.51.100.9', '203.0.113.60'])
+    assert.equal(undo.length, 1)
+    undo[0]!()
+    await (ctx.wait as () => Promise<void>)()
+    assert.deepEqual(server, ['198.51.100.9'])
+    assert.deepEqual(bodies, [
+      JSON.stringify({ confirm: true, allowIpAdd: ['203.0.113.60'] }),
+      JSON.stringify({ confirm: true, allowIpRemove: ['203.0.113.60'] }),
+    ])
+  })
 })

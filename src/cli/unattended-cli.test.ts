@@ -508,4 +508,45 @@ describe('--unattended', () => {
       assert.equal((after.coverage as Record<string, string>).agy, 'not-covered')
     })
   })
+
+  it('toggles ask-while-here, when-away, pause and menubar --cached --unattended-only with valid JSON schemas (ADR-0094)', async () => {
+    await withFakeHome(async (h) => {
+      const askOn = await json(h, ['ask-while-here', 'on'])
+      assert.equal(askOn.askWhileHere, true)
+      assert.equal(askOn.undo, 'sideby unattended ask-while-here off')
+      const askOff = await json(h, ['ask-while-here', 'off'])
+      assert.equal(askOff.askWhileHere, false)
+
+      const awayOn = await json(h, ['when-away', 'on'])
+      assert.equal(awayOn.whenAway.enabled, true)
+      assert.equal(awayOn.undo, 'sideby unattended when-away off')
+
+      const paused = await json(h, ['pause', '--for', '90m'])
+      assert.equal(paused.reason, 'paused')
+      assert.equal(paused.effective.state, 'paused')
+      assert.equal(paused.undo, 'sideby unattended pause off')
+
+      const resumed = await json(h, ['pause', 'off'])
+      assert.equal(resumed.changed, true)
+      assert.equal(resumed.effective.state, 'asking')
+      assert.equal(resumed.undo, `sideby unattended pause --until ${paused.effective.until}`)
+      const undoToken = String(resumed.undo).replace('sideby unattended pause --until ', '')
+      const restored = await json(h, ['pause', '--until', undoToken])
+      assert.equal(restored.effective.state, 'paused')
+      assert.equal(restored.effective.until, paused.effective.until)
+      await json(h, ['pause', 'off'])
+
+      const mb = await cli(h, ['menubar', 'snapshot', '--cached', '--unattended-only', '--json'])
+      assert.equal(mb.status, 0, mb.stderr || mb.stdout)
+      const snap = JSON.parse(mb.stdout) as {
+        schemaVersion: number
+        unattended: { state: string; headline: string; pendingCount: number }
+      }
+      assert.ok(
+        Value.Check(OUTPUT_SCHEMAS['menubar-snapshot']!, JSON.parse(mb.stdout)),
+        `menubar-snapshot: ${JSON.stringify([...Value.Errors(OUTPUT_SCHEMAS['menubar-snapshot']!, snap)].slice(0, 3))}`,
+      )
+      assert.equal(snap.unattended.state, 'asking')
+    })
+  })
 })

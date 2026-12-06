@@ -5,6 +5,7 @@ import { delimiter, join } from 'node:path'
 import type { HookBus } from '../plugins/bus.ts'
 import type { Account, Env, FamilyDef } from '../types.ts'
 import { apiBetasEnv, unlockAdvisorEnv } from './advisor.ts'
+import { DECIDED_BY_ENV, decidedByMark } from './egress.ts'
 import { lstatOrNull, realpathOrNull } from './fs-safe.ts'
 import { LAUNCH_PROMPTS_ENV, launchPromptMarks } from './prompt-origin.ts'
 import { readSecretFile } from './secret-file.ts'
@@ -114,6 +115,8 @@ export function accountEnv(family: FamilyDef, account: Account, baseEnv: Env): E
 export interface LaunchCommandOptions {
   account: Account
   family: FamilyDef
+  /** Default Host arguments from config `families.<family>.args` (ADR-0097), placed before `accountArgs`. */
+  familyArgs?: readonly string[]
   accountArgs: readonly string[]
   userArgs: readonly string[]
   command: 'run' | 'login'
@@ -146,6 +149,7 @@ export function launchCommand(opts: LaunchCommandOptions): { bin: string; args: 
     ...select,
     ...(family.defaultArgs?.(account, opts.userArgs) ?? []),
     ...keep,
+    ...(opts.familyArgs ?? []),
     ...opts.accountArgs,
     ...opts.userArgs,
   ]
@@ -187,6 +191,10 @@ export async function prepareLaunch(
   // inherited from another sideby Launch never leaks through.
   env.SIDEBY_ACCOUNT = account.ref
   env.SIDEBY_LABEL = opts.label || account.ref
+  // ADR-0099: sideby decides this session's Egress, checked or not (off, an API Account, `--ignore-network`), so a
+  // guard that does not start sessions leaves it alone. The pid is this process, the Host's parent: a Host started
+  // inside the session inherits the variable but has another parent, and that guard checks it.
+  env[DECIDED_BY_ENV] = decidedByMark(process.pid)
   // Before the Plugins' `launch.before`, so a Plugin sees it and may take it out again.
   if (opts.advisorUnlock && opts.command === 'run') unlockAdvisorEnv(env, family.id, account)
 
@@ -281,10 +289,15 @@ export function spawnHost(p: HostLaunch): { child: ChildProcess; exited: Promise
     const watch = { account: p.account!, accountLabel: p.env.SIDEBY_LABEL || p.account!.ref, pid: host.pid }
     // Loaded only here, so a Launch without the title pays nothing for it.
     import('./live-sessions-title.ts')
-      .then((m) => {
+      .then(async (m) => {
+        // ADR-0105: Orca is asked only when the Host runs in one of its terminals.
+        const orca = p.env.ORCA_TERMINAL_HANDLE
+          ? (await import('../panel/orca.ts')).systemOrca(p.env, { timeoutMs: m.ORCA_NAME_MS })
+          : undefined
         if (ended) return
         stopTitle = m.watchSessionTitle({
           ...watch,
+          ...(orca ? { orca } : {}),
           write: (t) => process.stdout.write(`\x1b]0;${t}\x07`),
         })
       })

@@ -47,6 +47,18 @@
         }
       ]
     },
+    "surface": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "chat"
+        },
+        {
+          "type": "string",
+          "const": "terminal"
+        }
+      ]
+    },
     "opened": {
       "type": "boolean"
     },
@@ -59,6 +71,9 @@
           "type": "null"
         }
       ]
+    },
+    "orcaSessionId": {
+      "type": "string"
     },
     "removedSecrets": {
       "type": "boolean"
@@ -73,6 +88,8 @@
         "automation-denied",
         "npx-cache",
         "unsafe-path",
+        "orca-managed-conflict",
+        "orca-shim-inactive",
         "failed",
         "unsupported-platform"
       ],

@@ -80,6 +80,8 @@ function run(argv) {
   var forceNext = false;
   // While a manual refresh runs: when it started (ISO, for --refreshing-since) and the cache-only snapshot in flight.
   var refreshSince = '', peekTask = null, peekHandle = null, peekOut = out + '.peek', peekManual = false;
+  // WHY: ADR-0094 menuWillOpen async unattended-only refresh and monotonic sequence counter.
+  var uaTask = null, uaHandle = null, uaOut = out + '.ua', uaTimer = null, uaStarted = 0, uaSeq = 0, uaTaskSeq = 0;
   // The account whose "Use a reset…" was clicked, and whether the menu has opened since: the first snapshot after
   // that asks it once. A manual refresh asks every account, so it settles this too.
   var askNext = '', askDue = false;
@@ -194,6 +196,28 @@ function run(argv) {
     if (peekTask && peekTask.running) peekTask.terminate;
     peekTask = null;
     closePeek();
+  }
+  function closeUa() {
+    if (uaHandle) { uaHandle.closeFile; uaHandle = null; }
+  }
+  function stopUaTimer() {
+    if (uaTimer) { uaTimer.invalidate; uaTimer = null; }
+  }
+  function startUaPeek() {
+    if (uaTask && uaTask.running) return;
+    uaTaskSeq = ++uaSeq;
+    $.NSFileManager.defaultManager.createFileAtPathContentsAttributes(uaOut, $(), $());
+    var t = sideby(['menubar', 'snapshot', '--json', '--cached', '--unattended-only', '--lang', lang]);
+    uaHandle = $.NSFileHandle.fileHandleForWritingAtPath(uaOut);
+    t.standardOutput = uaHandle;
+    uaStarted = now();
+    if (t.launchAndReturnError(null)) {
+      uaTask = t;
+      if (!uaTimer) uaTimer = $.NSTimer.timerWithTimeIntervalTargetSelectorUserInfoRepeats(0.06, target, 'uaCheck:', $(), true);
+      $.NSRunLoop.mainRunLoop.addTimerForMode(uaTimer, $.NSRunLoopCommonModes);
+    } else {
+      closeUa();
+    }
   }
 
   // The shortcut that toggles the menu from anywhere (config menubar.hotkey), registered with Carbon's
@@ -339,9 +363,13 @@ function run(argv) {
     var minutes = Math.floor((now() - lastOk) / 60);
     return minutes < 1 ? l.updatedJustNow : l.updatedMinutes.replace('{n}', String(minutes));
   }
-  function add(menu, title, action, tag, key) {
+  function makeItem(title, action, tag, key) {
     var mi = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent(title, action || null, key || '');
     if (action) { mi.target = target; mi.tag = tag || 0; } else mi.enabled = false;
+    return mi;
+  }
+  function add(menu, title, action, tag, key) {
+    var mi = makeItem(title, action, tag, key);
     menu.addItem(mi);
     return mi;
   }
@@ -669,10 +697,61 @@ function run(argv) {
   // One menu for the item's life: a rebuild swaps its items, so an open menu shows new numbers in place.
   var menu = $.NSMenu.alloc.init;
   menu.autoenablesItems = false;
+  var uaAnchor = null, uaItems = [];
+  function uaKey(u) {
+    if (!u) return '';
+    var a = u.action ? (u.action.kind || '') + '\0' + (u.action.label || '') : '';
+    var p = (u.pendingCount > 0 || u.pendingPartial) && u.pendingLabel
+      ? u.pendingCount + ':' + (u.pendingPartial ? '1' : '0') + '\0' + u.pendingLabel
+      : '';
+    return [u.state || '', u.headline || '', u.detail || '', a, p].join('\n');
+  }
+  function makeUaItems(u) {
+    if (!u) return [];
+    var items = [];
+    var sym = u.state === 'unattended' ? 'moon.fill' : u.state === 'paused' ? 'pause.circle' : 'moon';
+    var ui = withImage(makeItem(u.headline, 'openUnattended:'), sym);
+    var uLine = $.NSMutableAttributedString.alloc.init;
+    var uHeadColor = u.state === 'unattended' ? $.NSColor.controlAccentColor : u.state === 'paused' ? $.NSColor.systemOrangeColor : null;
+    uLine.appendAttributedString(str(u.headline, attrs(uHeadColor, $.NSFont.menuFontOfSize(0), null)));
+    if (u.detail) uLine.appendAttributedString(str(' · ' + u.detail, attrs($.NSColor.secondaryLabelColor, $.NSFont.menuFontOfSize(0), null)));
+    ui.attributedTitle = uLine;
+    items.push(ui);
+    if (u.action && u.action.label) {
+      var ai = makeItem(u.action.label, 'uaAct:');
+      ai.image = GUTTER;
+      items.push(ai);
+    }
+    if ((u.pendingCount > 0 || u.pendingPartial) && u.pendingLabel) {
+      var pi = makeItem(u.pendingLabel, 'openUnattended:');
+      pi.attributedTitle = styled(u.pendingLabel, color('warn'));
+      pi.image = GUTTER;
+      items.push(pi);
+    }
+    items.push($.NSMenuItem.separatorItem);
+    return items;
+  }
+  function syncUaItems(u) {
+    if (!uaAnchor) return false;
+    if (!(Number(menu.indexOfItem(uaAnchor)) >= 0)) return false;
+    uaItems.forEach(function (mi) {
+      if (Number(menu.indexOfItem(mi)) >= 0) menu.removeItem(mi);
+    });
+    var idx = Number(menu.indexOfItem(uaAnchor));
+    if (!(idx >= 0)) return false;
+    var nextItems = makeUaItems(u);
+    nextItems.forEach(function (mi, k) {
+      menu.insertItemAtIndex(mi, idx + 1 + k);
+    });
+    uaItems = nextItems;
+    return true;
+  }
   function build() {
     drawTitle();
     menu.removeAllItems;
     refs = [];
+    uaAnchor = null;
+    uaItems = [];
     if (snap) {
       var L = layout(snap.sections);
       if (snap.card) {
@@ -698,7 +777,9 @@ function run(argv) {
           mi.submenu = sub;
         }
       });
-      menu.addItem($.NSMenuItem.separatorItem);
+      uaAnchor = $.NSMenuItem.separatorItem;
+      menu.addItem(uaAnchor);
+      syncUaItems(snap.unattended);
       footerItem(menu, L, snap.labels.refresh);
       withImage(add(menu, snap.labels.openPanel, 'openPanel:', 0, 'o'), 'macwindow');
       menu.addItem($.NSMenuItem.separatorItem);
@@ -726,6 +807,7 @@ function run(argv) {
           try { unregisterHotkey(); } catch (e) {}
           // After "Use a reset…": ask that one account once, now that the menu is looked at again.
           if (askNext) { askDue = true; try { startSnapshot(); } catch (e) {} }
+          try { startUaPeek(); } catch (e) {}
         },
       },
       'menuDidClose:': {
@@ -755,6 +837,42 @@ function run(argv) {
         },
       },
       'peek:': { types: ['void', ['id']], implementation: function () { try { peek(); } catch (e) {} } },
+      'uaCheck:': {
+        types: ['void', ['id']],
+        implementation: function () {
+          try {
+            if (uaTask && uaTask.running) {
+              if (now() - uaStarted > 5) { uaTask.terminate; uaTask = null; closeUa(); stopUaTimer(); }
+              return;
+            }
+            stopUaTimer();
+            if (!uaTask) return;
+            var ok = uaTask.terminationStatus === 0;
+            uaTask = null;
+            closeUa();
+            if (!ok || uaTaskSeq !== uaSeq) return;
+            var next = readSnapshot(uaOut);
+            if (next && next.unattended && snap && uaKey(snap.unattended) !== uaKey(next.unattended)) {
+              snap.unattended = next.unattended;
+              if (latest) latest.unattended = next.unattended;
+              if (!syncUaItems(next.unattended)) build();
+            }
+          } catch (e) { stopUaTimer(); }
+        },
+      },
+      'openUnattended:': { types: ['void', ['id']], implementation: function () { act(['ui', '--background', '--page', 'unattended']); } },
+      'uaAct:': {
+        types: ['void', ['id']],
+        implementation: function () {
+          var a = snap && snap.unattended && snap.unattended.action;
+          if (!a) return;
+          uaSeq++;
+          if (a.kind === 'on-4h') act(['unattended', 'on', '--for', '4h']);
+          else if (a.kind === 'pause') act(['unattended', 'pause']);
+          else if (a.kind === 'resume') act(['unattended', 'pause', 'off']);
+          else if (a.kind === 'off') act(['unattended', 'off']);
+        },
+      },
       'refresh:': {
         types: ['void', ['id']],
         implementation: function () {

@@ -1,0 +1,181 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sideby/orca-setup.json",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "changed",
+    "applied",
+    "shimPath",
+    "profileFile",
+    "profileShell"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "changed": {
+      "type": "boolean"
+    },
+    "applied": {
+      "type": "boolean"
+    },
+    "shimPath": {
+      "type": "string"
+    },
+    "profileFile": {
+      "type": "string"
+    },
+    "profileShell": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "zsh"
+        },
+        {
+          "type": "string",
+          "const": "bash"
+        }
+      ]
+    },
+    "block": {
+      "type": "string"
+    },
+    "realAgyPath": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "shimWritten": {
+      "type": "boolean"
+    },
+    "profileStatus": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "added"
+        },
+        {
+          "type": "string",
+          "const": "removed"
+        },
+        {
+          "type": "string",
+          "const": "unchanged"
+        }
+      ]
+    },
+    "alreadyActive": {
+      "type": "boolean"
+    },
+    "probeStatus": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "verified"
+        },
+        {
+          "type": "string",
+          "const": "missing-from-path"
+        },
+        {
+          "type": "string",
+          "const": "shadowed"
+        },
+        {
+          "type": "string",
+          "const": "probe-failed"
+        },
+        {
+          "type": "string",
+          "const": "not-checked"
+        }
+      ]
+    },
+    "shadowedBy": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "importedLegacy": {
+      "type": "integer"
+    },
+    "snapshottedChats": {
+      "type": "integer"
+    },
+    "_notice": {
+      "type": "object",
+      "properties": {
+        "update": {
+          "type": "object",
+          "required": [
+            "current",
+            "latest",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "current": {
+              "type": "string"
+            },
+            "latest": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "Run it after the user agrees: it shows the plan and exits 10; then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        },
+        "skill": {
+          "type": "object",
+          "required": [
+            "installed",
+            "current",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "installed": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The skill's version; null when it has none."
+            },
+            "current": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "`sideby update`, which updates the skill with sideby: run it after the user agrees; it shows the plan and exits 10, then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "description": "Not the answer to the task: mention it briefly afterwards and offer to update."
+    }
+  },
+  "title": "sideby orca setup --json"
+}

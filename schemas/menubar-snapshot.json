@@ -1,292 +1,85 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "sideby/menubar-snapshot.json",
-  "type": "object",
-  "required": [
-    "schemaVersion",
-    "title",
-    "level",
-    "tooltip",
-    "updatedAt",
-    "lang",
-    "card",
-    "hotkey",
-    "headline",
-    "sections",
-    "labels"
-  ],
-  "properties": {
-    "schemaVersion": {
-      "type": "number",
-      "const": 1
-    },
-    "title": {
-      "type": "string",
-      "description": "The words next to the icon, such as `Codex 62%`, once the tightest tool reaches its warning level (60% of a 5-hour window, 85% of a longer one); empty otherwise."
-    },
-    "level": {
-      "anyOf": [
-        {
-          "type": "string",
-          "const": "ok"
-        },
-        {
-          "type": "string",
-          "const": "warn"
-        },
-        {
-          "type": "string",
-          "const": "fail"
-        },
-        {
-          "type": "string",
-          "const": "none"
-        }
-      ]
-    },
-    "tooltip": {
-      "type": "string"
-    },
-    "updatedAt": {
-      "type": "string",
-      "description": "When this snapshot was made (ISO)."
-    },
-    "lang": {
-      "anyOf": [
-        {
-          "type": "string",
-          "const": "en"
-        },
-        {
-          "type": "string",
-          "const": "zh"
-        }
-      ]
-    },
-    "card": {
-      "anyOf": [
-        {
-          "type": "object",
-          "required": [
-            "status",
-            "detail",
-            "level"
-          ],
-          "properties": {
-            "status": {
-              "type": "string"
-            },
-            "detail": {
-              "type": "string"
-            },
-            "level": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "const": "ok"
-                },
-                {
-                  "type": "string",
-                  "const": "warn"
-                },
-                {
-                  "type": "string",
-                  "const": "fail"
-                },
-                {
-                  "type": "string",
-                  "const": "none"
-                }
-              ]
-            }
-          }
-        },
-        {
-          "type": "null"
-        }
+  "anyOf": [
+    {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "title",
+        "level",
+        "tooltip",
+        "updatedAt",
+        "lang",
+        "card",
+        "hotkey",
+        "headline",
+        "sections",
+        "labels"
       ],
-      "description": "The card at the top of the menu: a bold status and a line naming the account; null without quota data."
-    },
-    "hotkey": {
-      "anyOf": [
-        {
-          "type": "object",
-          "required": [
-            "keyCode",
-            "modifiers",
-            "label"
-          ],
-          "properties": {
-            "keyCode": {
-              "type": "number"
-            },
-            "modifiers": {
-              "type": "number"
-            },
-            "label": {
-              "type": "string"
-            }
-          }
+      "properties": {
+        "schemaVersion": {
+          "type": "number",
+          "const": 1
         },
-        {
-          "type": "null"
-        }
-      ],
-      "description": "The shortcut that opens the menu (config `menubar.hotkey`): a macOS key code and Carbon modifiers."
-    },
-    "headline": {
-      "type": "string",
-      "description": "The grey first line of the menu: which account the title belongs to; empty without quota data."
-    },
-    "sections": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "required": [
-          "family",
-          "title",
-          "logo",
-          "columns",
-          "rows",
-          "more"
-        ],
-        "properties": {
-          "family": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          },
-          "logo": {
-            "anyOf": [
-              {
-                "type": "object",
-                "required": [
-                  "path"
-                ],
-                "properties": {
-                  "path": {
-                    "type": "string"
-                  },
-                  "fillRule": {
-                    "type": "string",
-                    "enum": [
-                      "nonzero",
-                      "evenodd"
-                    ]
-                  },
-                  "color": {
-                    "type": "string",
-                    "description": "Brand colour; without one the mark follows the text colour."
-                  },
-                  "gradients": {
-                    "type": "array",
-                    "items": {
-                      "type": "object",
-                      "required": [
-                        "from",
-                        "to",
-                        "color"
-                      ],
-                      "properties": {
-                        "from": {
-                          "type": "array",
-                          "additionalItems": false,
-                          "items": [
-                            {
-                              "type": "number"
-                            },
-                            {
-                              "type": "number"
-                            }
-                          ],
-                          "minItems": 2
-                        },
-                        "to": {
-                          "type": "array",
-                          "additionalItems": false,
-                          "items": [
-                            {
-                              "type": "number"
-                            },
-                            {
-                              "type": "number"
-                            }
-                          ],
-                          "minItems": 2
-                        },
-                        "color": {
-                          "type": "string"
-                        }
-                      }
-                    },
-                    "description": "Colour washes over a multicoloured mark: each fades from `color` at `from` to clear at `to`."
-                  }
-                }
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "columns": {
-            "type": "array",
-            "additionalItems": false,
-            "items": [
-              {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              }
-            ],
-            "minItems": 2,
-            "description": "The window names over the two bar columns, such as `5h` and `7d`."
-          },
-          "rows": {
-            "type": "array",
-            "items": {
+        "title": {
+          "type": "string",
+          "description": "The words next to the icon, such as `Codex 62%`, once the tightest tool reaches its warning level (60% of a 5-hour window, 85% of a longer one); empty otherwise."
+        },
+        "level": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "ok"
+            },
+            {
+              "type": "string",
+              "const": "warn"
+            },
+            {
+              "type": "string",
+              "const": "fail"
+            },
+            {
+              "type": "string",
+              "const": "none"
+            }
+          ]
+        },
+        "tooltip": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "When this snapshot was made (ISO)."
+        },
+        "lang": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "en"
+            },
+            {
+              "type": "string",
+              "const": "zh"
+            }
+          ]
+        },
+        "card": {
+          "anyOf": [
+            {
               "type": "object",
               "required": [
-                "ref",
-                "label",
+                "status",
                 "detail",
-                "level",
-                "recommended",
-                "observedAt",
-                "stale",
-                "tip",
-                "bars",
-                "groups",
-                "reset",
-                "resetLabel",
-                "resetTime",
-                "note"
+                "level"
               ],
               "properties": {
-                "ref": {
-                  "type": "string"
-                },
-                "label": {
+                "status": {
                   "type": "string"
                 },
                 "detail": {
-                  "type": "string",
-                  "description": "The whole row as one line of text."
+                  "type": "string"
                 },
                 "level": {
                   "anyOf": [
@@ -307,849 +100,1190 @@
                       "const": "none"
                     }
                   ]
-                },
-                "recommended": {
-                  "type": "boolean",
-                  "description": "The account `sideby next` would pick in this Family."
-                },
-                "observedAt": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ],
-                  "description": "When the quota was observed, not checked."
-                },
-                "stale": {
-                  "type": "boolean",
-                  "description": "The quota is old, undated, or its last query failed; true when any window of the row is."
-                },
-                "barsStale": {
-                  "type": "boolean",
-                  "description": "Whether the account's own bars are old, when that differs from `stale` (a model group under them was read at another time); left out, `stale` stands for them."
-                },
-                "tip": {
-                  "type": "string",
-                  "description": "Hover text: when the numbers were read, each window's use and reset, and what a click does."
-                },
-                "bars": {
-                  "anyOf": [
-                    {
-                      "type": "array",
-                      "additionalItems": false,
-                      "items": [
-                        {
-                          "anyOf": [
-                            {
-                              "type": "object",
-                              "required": [
-                                "label",
-                                "percent",
-                                "level"
-                              ],
-                              "properties": {
-                                "label": {
-                                  "type": "string"
-                                },
-                                "percent": {
-                                  "type": "number"
-                                },
-                                "level": {
-                                  "anyOf": [
-                                    {
-                                      "type": "string",
-                                      "const": "ok"
-                                    },
-                                    {
-                                      "type": "string",
-                                      "const": "warn"
-                                    },
-                                    {
-                                      "type": "string",
-                                      "const": "fail"
-                                    },
-                                    {
-                                      "type": "string",
-                                      "const": "none"
-                                    }
-                                  ]
-                                },
-                                "passed": {
-                                  "type": "boolean",
-                                  "const": true,
-                                  "description": "The window is past its reset time and no newer reading has come: drawn grey with `–`, its level `none`."
-                                }
-                              }
-                            },
-                            {
-                              "type": "null"
-                            }
-                          ]
-                        },
-                        {
-                          "anyOf": [
-                            {
-                              "type": "object",
-                              "required": [
-                                "label",
-                                "percent",
-                                "level"
-                              ],
-                              "properties": {
-                                "label": {
-                                  "type": "string"
-                                },
-                                "percent": {
-                                  "type": "number"
-                                },
-                                "level": {
-                                  "anyOf": [
-                                    {
-                                      "type": "string",
-                                      "const": "ok"
-                                    },
-                                    {
-                                      "type": "string",
-                                      "const": "warn"
-                                    },
-                                    {
-                                      "type": "string",
-                                      "const": "fail"
-                                    },
-                                    {
-                                      "type": "string",
-                                      "const": "none"
-                                    }
-                                  ]
-                                },
-                                "passed": {
-                                  "type": "boolean",
-                                  "const": true,
-                                  "description": "The window is past its reset time and no newer reading has come: drawn grey with `–`, its level `none`."
-                                }
-                              }
-                            },
-                            {
-                              "type": "null"
-                            }
-                          ]
-                        }
-                      ],
-                      "minItems": 2
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ],
-                  "description": "The shorter window, then the longer one; a single window fills the second. Null without quota."
-                },
-                "groups": {
-                  "anyOf": [
-                    {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "required": [
-                          "label",
-                          "bars",
-                          "reset",
-                          "resetLabel",
-                          "resetTime",
-                          "tip"
-                        ],
-                        "properties": {
-                          "label": {
-                            "type": "string"
-                          },
-                          "bars": {
-                            "anyOf": [
-                              {
-                                "type": "array",
-                                "additionalItems": false,
-                                "items": [
-                                  {
-                                    "anyOf": [
-                                      {
-                                        "type": "object",
-                                        "required": [
-                                          "label",
-                                          "percent",
-                                          "level"
-                                        ],
-                                        "properties": {
-                                          "label": {
-                                            "type": "string"
-                                          },
-                                          "percent": {
-                                            "type": "number"
-                                          },
-                                          "level": {
-                                            "anyOf": [
-                                              {
-                                                "type": "string",
-                                                "const": "ok"
-                                              },
-                                              {
-                                                "type": "string",
-                                                "const": "warn"
-                                              },
-                                              {
-                                                "type": "string",
-                                                "const": "fail"
-                                              },
-                                              {
-                                                "type": "string",
-                                                "const": "none"
-                                              }
-                                            ]
-                                          },
-                                          "passed": {
-                                            "type": "boolean",
-                                            "const": true,
-                                            "description": "The window is past its reset time and no newer reading has come: drawn grey with `–`, its level `none`."
-                                          }
-                                        }
-                                      },
-                                      {
-                                        "type": "null"
-                                      }
-                                    ]
-                                  },
-                                  {
-                                    "anyOf": [
-                                      {
-                                        "type": "object",
-                                        "required": [
-                                          "label",
-                                          "percent",
-                                          "level"
-                                        ],
-                                        "properties": {
-                                          "label": {
-                                            "type": "string"
-                                          },
-                                          "percent": {
-                                            "type": "number"
-                                          },
-                                          "level": {
-                                            "anyOf": [
-                                              {
-                                                "type": "string",
-                                                "const": "ok"
-                                              },
-                                              {
-                                                "type": "string",
-                                                "const": "warn"
-                                              },
-                                              {
-                                                "type": "string",
-                                                "const": "fail"
-                                              },
-                                              {
-                                                "type": "string",
-                                                "const": "none"
-                                              }
-                                            ]
-                                          },
-                                          "passed": {
-                                            "type": "boolean",
-                                            "const": true,
-                                            "description": "The window is past its reset time and no newer reading has come: drawn grey with `–`, its level `none`."
-                                          }
-                                        }
-                                      },
-                                      {
-                                        "type": "null"
-                                      }
-                                    ]
-                                  }
-                                ],
-                                "minItems": 2
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ]
-                          },
-                          "reset": {
-                            "type": "string"
-                          },
-                          "resetLabel": {
-                            "type": "string",
-                            "description": "The window of `reset` as the column headers name it (`5h`, `7d`); empty when the cell names none."
-                          },
-                          "resetTime": {
-                            "type": "string",
-                            "description": "When it resets (`in 4h 20m`, `tomorrow 4:59 PM`, `Wed 4:59 PM`, `Nov 11, 4:59 PM`), or what the cell says instead: every window is past its reset, refreshing, or refresh failed."
-                          },
-                          "tip": {
-                            "type": "string"
-                          },
-                          "stale": {
-                            "type": "boolean",
-                            "description": "This group's numbers are old by their own read time; left out, the row's `stale` stands for it."
-                          }
-                        }
-                      }
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ],
-                  "description": "A Host whose every limit covers one model group: a line per group under the account, each with its own bars; the account's `bars` are then null."
-                },
-                "reset": {
-                  "type": "string",
-                  "description": "Which window resets and when, such as `7d · tomorrow 4:59 PM`: the window closest to its own red level (85% for 5 hours, 95% for longer windows); `resetLabel` and `resetTime` joined. Empty when nothing is used."
-                },
-                "resetLabel": {
-                  "type": "string",
-                  "description": "The window of `reset` as the column headers name it (`5h`, `7d`); empty when the cell names none."
-                },
-                "resetTime": {
-                  "type": "string",
-                  "description": "When it resets (`in 4h 20m`, `tomorrow 4:59 PM`, `Wed 4:59 PM`, `Nov 11, 4:59 PM`), or what the cell says instead: every window is past its reset, refreshing, or refresh failed."
-                },
-                "refreshing": {
-                  "type": "boolean",
-                  "const": true,
-                  "description": "A manual refresh is asking the Host for this account and has no answer yet (`--refreshing-since`)."
-                },
-                "refreshFailed": {
-                  "type": "boolean",
-                  "const": true,
-                  "description": "This refresh asked the Host for this account and the answer failed."
-                },
-                "note": {
-                  "type": "string",
-                  "description": "A no-quota explanation, or an old-reading warning beside the bars."
-                },
-                "limitResets": {
-                  "type": "string",
-                  "description": "The Limit Resets the account holds, in words (`1 reset available`); left out for none or when the Host cannot tell."
-                },
-                "useReset": {
-                  "type": "object",
-                  "required": [
-                    "title",
-                    "tip"
-                  ],
-                  "properties": {
-                    "title": {
-                      "type": "string",
-                      "description": "The words of the line, such as `Use a reset…`."
-                    },
-                    "tip": {
-                      "type": "string",
-                      "description": "Its hover text: which page a click opens."
-                    }
-                  },
-                  "description": "A line under the account that leads to using a Limit Reset; a click runs `sideby menubar reset <account>`, which opens the Panel on that account's confirmation or the vendor's page and never uses one. Left out when nothing is offered."
-                },
-                "age": {
-                  "type": "string",
-                  "description": "How old the numbers are, in words (`read 25m ago`), once older than the Family's check interval or old; left out while they are current."
                 }
               }
             },
-            "description": "Pinned accounts first; then, with config `menubar.sort` `order` (default), the recommended account and Display Order, or with `room`, the Handoff ranking (usable, no quota data, over the limit, used up)."
-          },
-          "more": {
-            "anyOf": [
-              {
-                "type": "object",
-                "required": [
-                  "title",
-                  "rows"
-                ],
-                "properties": {
-                  "title": {
-                    "type": "string"
-                  },
-                  "rows": {
-                    "type": "array",
-                    "items": {
-                      "type": "object",
-                      "required": [
-                        "ref",
-                        "label",
-                        "detail",
-                        "level",
-                        "recommended",
-                        "observedAt",
-                        "stale",
-                        "tip",
-                        "bars",
-                        "groups",
-                        "reset",
-                        "resetLabel",
-                        "resetTime",
-                        "note"
-                      ],
-                      "properties": {
-                        "ref": {
-                          "type": "string"
-                        },
-                        "label": {
-                          "type": "string"
-                        },
-                        "detail": {
-                          "type": "string",
-                          "description": "The whole row as one line of text."
-                        },
-                        "level": {
-                          "anyOf": [
-                            {
-                              "type": "string",
-                              "const": "ok"
-                            },
-                            {
-                              "type": "string",
-                              "const": "warn"
-                            },
-                            {
-                              "type": "string",
-                              "const": "fail"
-                            },
-                            {
-                              "type": "string",
-                              "const": "none"
-                            }
-                          ]
-                        },
-                        "recommended": {
-                          "type": "boolean",
-                          "description": "The account `sideby next` would pick in this Family."
-                        },
-                        "observedAt": {
-                          "anyOf": [
-                            {
-                              "type": "string"
-                            },
-                            {
-                              "type": "null"
-                            }
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The card at the top of the menu: a bold status and a line naming the account; null without quota data."
+        },
+        "hotkey": {
+          "anyOf": [
+            {
+              "type": "object",
+              "required": [
+                "keyCode",
+                "modifiers",
+                "label"
+              ],
+              "properties": {
+                "keyCode": {
+                  "type": "number"
+                },
+                "modifiers": {
+                  "type": "number"
+                },
+                "label": {
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The shortcut that opens the menu (config `menubar.hotkey`): a macOS key code and Carbon modifiers."
+        },
+        "headline": {
+          "type": "string",
+          "description": "The grey first line of the menu: which account the title belongs to; empty without quota data."
+        },
+        "sections": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "family",
+              "title",
+              "logo",
+              "columns",
+              "rows",
+              "more"
+            ],
+            "properties": {
+              "family": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "logo": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "required": [
+                      "path"
+                    ],
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "fillRule": {
+                        "type": "string",
+                        "enum": [
+                          "nonzero",
+                          "evenodd"
+                        ]
+                      },
+                      "color": {
+                        "type": "string",
+                        "description": "Brand colour; without one the mark follows the text colour."
+                      },
+                      "gradients": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "from",
+                            "to",
+                            "color"
                           ],
-                          "description": "When the quota was observed, not checked."
-                        },
-                        "stale": {
-                          "type": "boolean",
-                          "description": "The quota is old, undated, or its last query failed; true when any window of the row is."
-                        },
-                        "barsStale": {
-                          "type": "boolean",
-                          "description": "Whether the account's own bars are old, when that differs from `stale` (a model group under them was read at another time); left out, `stale` stands for them."
-                        },
-                        "tip": {
-                          "type": "string",
-                          "description": "Hover text: when the numbers were read, each window's use and reset, and what a click does."
-                        },
-                        "bars": {
-                          "anyOf": [
-                            {
+                          "properties": {
+                            "from": {
                               "type": "array",
                               "additionalItems": false,
                               "items": [
                                 {
-                                  "anyOf": [
-                                    {
-                                      "type": "object",
-                                      "required": [
-                                        "label",
-                                        "percent",
-                                        "level"
-                                      ],
-                                      "properties": {
-                                        "label": {
-                                          "type": "string"
-                                        },
-                                        "percent": {
-                                          "type": "number"
-                                        },
-                                        "level": {
-                                          "anyOf": [
-                                            {
-                                              "type": "string",
-                                              "const": "ok"
-                                            },
-                                            {
-                                              "type": "string",
-                                              "const": "warn"
-                                            },
-                                            {
-                                              "type": "string",
-                                              "const": "fail"
-                                            },
-                                            {
-                                              "type": "string",
-                                              "const": "none"
-                                            }
-                                          ]
-                                        },
-                                        "passed": {
-                                          "type": "boolean",
-                                          "const": true,
-                                          "description": "The window is past its reset time and no newer reading has come: drawn grey with `–`, its level `none`."
-                                        }
-                                      }
-                                    },
-                                    {
-                                      "type": "null"
-                                    }
-                                  ]
+                                  "type": "number"
                                 },
                                 {
-                                  "anyOf": [
-                                    {
-                                      "type": "object",
-                                      "required": [
-                                        "label",
-                                        "percent",
-                                        "level"
-                                      ],
-                                      "properties": {
-                                        "label": {
-                                          "type": "string"
-                                        },
-                                        "percent": {
-                                          "type": "number"
-                                        },
-                                        "level": {
-                                          "anyOf": [
-                                            {
-                                              "type": "string",
-                                              "const": "ok"
-                                            },
-                                            {
-                                              "type": "string",
-                                              "const": "warn"
-                                            },
-                                            {
-                                              "type": "string",
-                                              "const": "fail"
-                                            },
-                                            {
-                                              "type": "string",
-                                              "const": "none"
-                                            }
-                                          ]
-                                        },
-                                        "passed": {
-                                          "type": "boolean",
-                                          "const": true,
-                                          "description": "The window is past its reset time and no newer reading has come: drawn grey with `–`, its level `none`."
-                                        }
-                                      }
-                                    },
-                                    {
-                                      "type": "null"
-                                    }
-                                  ]
+                                  "type": "number"
                                 }
                               ],
                               "minItems": 2
                             },
-                            {
-                              "type": "null"
-                            }
-                          ],
-                          "description": "The shorter window, then the longer one; a single window fills the second. Null without quota."
-                        },
-                        "groups": {
-                          "anyOf": [
-                            {
+                            "to": {
                               "type": "array",
-                              "items": {
-                                "type": "object",
-                                "required": [
-                                  "label",
-                                  "bars",
-                                  "reset",
-                                  "resetLabel",
-                                  "resetTime",
-                                  "tip"
-                                ],
-                                "properties": {
-                                  "label": {
-                                    "type": "string"
-                                  },
-                                  "bars": {
-                                    "anyOf": [
-                                      {
-                                        "type": "array",
-                                        "additionalItems": false,
-                                        "items": [
-                                          {
-                                            "anyOf": [
-                                              {
-                                                "type": "object",
-                                                "required": [
-                                                  "label",
-                                                  "percent",
-                                                  "level"
-                                                ],
-                                                "properties": {
-                                                  "label": {
-                                                    "type": "string"
-                                                  },
-                                                  "percent": {
-                                                    "type": "number"
-                                                  },
-                                                  "level": {
-                                                    "anyOf": [
-                                                      {
-                                                        "type": "string",
-                                                        "const": "ok"
-                                                      },
-                                                      {
-                                                        "type": "string",
-                                                        "const": "warn"
-                                                      },
-                                                      {
-                                                        "type": "string",
-                                                        "const": "fail"
-                                                      },
-                                                      {
-                                                        "type": "string",
-                                                        "const": "none"
-                                                      }
-                                                    ]
-                                                  },
-                                                  "passed": {
-                                                    "type": "boolean",
-                                                    "const": true,
-                                                    "description": "The window is past its reset time and no newer reading has come: drawn grey with `–`, its level `none`."
-                                                  }
-                                                }
-                                              },
-                                              {
-                                                "type": "null"
-                                              }
-                                            ]
-                                          },
-                                          {
-                                            "anyOf": [
-                                              {
-                                                "type": "object",
-                                                "required": [
-                                                  "label",
-                                                  "percent",
-                                                  "level"
-                                                ],
-                                                "properties": {
-                                                  "label": {
-                                                    "type": "string"
-                                                  },
-                                                  "percent": {
-                                                    "type": "number"
-                                                  },
-                                                  "level": {
-                                                    "anyOf": [
-                                                      {
-                                                        "type": "string",
-                                                        "const": "ok"
-                                                      },
-                                                      {
-                                                        "type": "string",
-                                                        "const": "warn"
-                                                      },
-                                                      {
-                                                        "type": "string",
-                                                        "const": "fail"
-                                                      },
-                                                      {
-                                                        "type": "string",
-                                                        "const": "none"
-                                                      }
-                                                    ]
-                                                  },
-                                                  "passed": {
-                                                    "type": "boolean",
-                                                    "const": true,
-                                                    "description": "The window is past its reset time and no newer reading has come: drawn grey with `–`, its level `none`."
-                                                  }
-                                                }
-                                              },
-                                              {
-                                                "type": "null"
-                                              }
-                                            ]
-                                          }
-                                        ],
-                                        "minItems": 2
-                                      },
-                                      {
-                                        "type": "null"
-                                      }
-                                    ]
-                                  },
-                                  "reset": {
-                                    "type": "string"
-                                  },
-                                  "resetLabel": {
-                                    "type": "string",
-                                    "description": "The window of `reset` as the column headers name it (`5h`, `7d`); empty when the cell names none."
-                                  },
-                                  "resetTime": {
-                                    "type": "string",
-                                    "description": "When it resets (`in 4h 20m`, `tomorrow 4:59 PM`, `Wed 4:59 PM`, `Nov 11, 4:59 PM`), or what the cell says instead: every window is past its reset, refreshing, or refresh failed."
-                                  },
-                                  "tip": {
-                                    "type": "string"
-                                  },
-                                  "stale": {
-                                    "type": "boolean",
-                                    "description": "This group's numbers are old by their own read time; left out, the row's `stale` stands for it."
-                                  }
+                              "additionalItems": false,
+                              "items": [
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "number"
                                 }
-                              }
+                              ],
+                              "minItems": 2
+                            },
+                            "color": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "description": "Colour washes over a multicoloured mark: each fades from `color` at `from` to clear at `to`."
+                      }
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "columns": {
+                "type": "array",
+                "additionalItems": false,
+                "items": [
+                  {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                ],
+                "minItems": 2,
+                "description": "The window names over the two bar columns, such as `5h` and `7d`."
+              },
+              "rows": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "ref",
+                    "label",
+                    "detail",
+                    "level",
+                    "recommended",
+                    "observedAt",
+                    "stale",
+                    "tip",
+                    "bars",
+                    "groups",
+                    "reset",
+                    "resetLabel",
+                    "resetTime",
+                    "note"
+                  ],
+                  "properties": {
+                    "ref": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string",
+                      "description": "The whole row as one line of text."
+                    },
+                    "level": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "const": "ok"
+                        },
+                        {
+                          "type": "string",
+                          "const": "warn"
+                        },
+                        {
+                          "type": "string",
+                          "const": "fail"
+                        },
+                        {
+                          "type": "string",
+                          "const": "none"
+                        }
+                      ]
+                    },
+                    "recommended": {
+                      "type": "boolean",
+                      "description": "The account `sideby next` would pick in this Family."
+                    },
+                    "observedAt": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "When the quota was observed, not checked."
+                    },
+                    "stale": {
+                      "type": "boolean",
+                      "description": "The quota is old, undated, or its last query failed; true when any window of the row is."
+                    },
+                    "barsStale": {
+                      "type": "boolean",
+                      "description": "Whether the account's own bars are old, when that differs from `stale` (a model group under them was read at another time); left out, `stale` stands for them."
+                    },
+                    "tip": {
+                      "type": "string",
+                      "description": "Hover text: when the numbers were read, each window's use and reset, and what a click does."
+                    },
+                    "bars": {
+                      "anyOf": [
+                        {
+                          "type": "array",
+                          "additionalItems": false,
+                          "items": [
+                            {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "required": [
+                                    "label",
+                                    "percent",
+                                    "level"
+                                  ],
+                                  "properties": {
+                                    "label": {
+                                      "type": "string"
+                                    },
+                                    "percent": {
+                                      "type": "number"
+                                    },
+                                    "level": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string",
+                                          "const": "ok"
+                                        },
+                                        {
+                                          "type": "string",
+                                          "const": "warn"
+                                        },
+                                        {
+                                          "type": "string",
+                                          "const": "fail"
+                                        },
+                                        {
+                                          "type": "string",
+                                          "const": "none"
+                                        }
+                                      ]
+                                    },
+                                    "passed": {
+                                      "type": "boolean",
+                                      "const": true,
+                                      "description": "The window is past its reset time and no newer reading has come: drawn grey with `–`, its level `none`."
+                                    }
+                                  }
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
                             },
                             {
-                              "type": "null"
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "required": [
+                                    "label",
+                                    "percent",
+                                    "level"
+                                  ],
+                                  "properties": {
+                                    "label": {
+                                      "type": "string"
+                                    },
+                                    "percent": {
+                                      "type": "number"
+                                    },
+                                    "level": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string",
+                                          "const": "ok"
+                                        },
+                                        {
+                                          "type": "string",
+                                          "const": "warn"
+                                        },
+                                        {
+                                          "type": "string",
+                                          "const": "fail"
+                                        },
+                                        {
+                                          "type": "string",
+                                          "const": "none"
+                                        }
+                                      ]
+                                    },
+                                    "passed": {
+                                      "type": "boolean",
+                                      "const": true,
+                                      "description": "The window is past its reset time and no newer reading has come: drawn grey with `–`, its level `none`."
+                                    }
+                                  }
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
                             }
                           ],
-                          "description": "A Host whose every limit covers one model group: a line per group under the account, each with its own bars; the account's `bars` are then null."
+                          "minItems": 2
                         },
-                        "reset": {
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "The shorter window, then the longer one; a single window fills the second. Null without quota."
+                    },
+                    "groups": {
+                      "anyOf": [
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "label",
+                              "bars",
+                              "reset",
+                              "resetLabel",
+                              "resetTime",
+                              "tip"
+                            ],
+                            "properties": {
+                              "label": {
+                                "type": "string"
+                              },
+                              "bars": {
+                                "anyOf": [
+                                  {
+                                    "type": "array",
+                                    "additionalItems": false,
+                                    "items": [
+                                      {
+                                        "anyOf": [
+                                          {
+                                            "type": "object",
+                                            "required": [
+                                              "label",
+                                              "percent",
+                                              "level"
+                                            ],
+                                            "properties": {
+                                              "label": {
+                                                "type": "string"
+                                              },
+                                              "percent": {
+                                                "type": "number"
+                                              },
+                                              "level": {
+                                                "anyOf": [
+                                                  {
+                                                    "type": "string",
+                                                    "const": "ok"
+                                                  },
+                                                  {
+                                                    "type": "string",
+                                                    "const": "warn"
+                                                  },
+                                                  {
+                                                    "type": "string",
+                                                    "const": "fail"
+                                                  },
+                                                  {
+                                                    "type": "string",
+                                                    "const": "none"
+                                                  }
+                                                ]
+                                              },
+                                              "passed": {
+                                                "type": "boolean",
+                                                "const": true,
+                                                "description": "The window is past its reset time and no newer reading has come: drawn grey with `–`, its level `none`."
+                                              }
+                                            }
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "anyOf": [
+                                          {
+                                            "type": "object",
+                                            "required": [
+                                              "label",
+                                              "percent",
+                                              "level"
+                                            ],
+                                            "properties": {
+                                              "label": {
+                                                "type": "string"
+                                              },
+                                              "percent": {
+                                                "type": "number"
+                                              },
+                                              "level": {
+                                                "anyOf": [
+                                                  {
+                                                    "type": "string",
+                                                    "const": "ok"
+                                                  },
+                                                  {
+                                                    "type": "string",
+                                                    "const": "warn"
+                                                  },
+                                                  {
+                                                    "type": "string",
+                                                    "const": "fail"
+                                                  },
+                                                  {
+                                                    "type": "string",
+                                                    "const": "none"
+                                                  }
+                                                ]
+                                              },
+                                              "passed": {
+                                                "type": "boolean",
+                                                "const": true,
+                                                "description": "The window is past its reset time and no newer reading has come: drawn grey with `–`, its level `none`."
+                                              }
+                                            }
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      }
+                                    ],
+                                    "minItems": 2
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "reset": {
+                                "type": "string"
+                              },
+                              "resetLabel": {
+                                "type": "string",
+                                "description": "The window of `reset` as the column headers name it (`5h`, `7d`); empty when the cell names none."
+                              },
+                              "resetTime": {
+                                "type": "string",
+                                "description": "When it resets (`in 4h 20m`, `tomorrow 4:59 PM`, `Wed 4:59 PM`, `Nov 11, 4:59 PM`), or what the cell says instead: every window is past its reset, refreshing, or refresh failed."
+                              },
+                              "tip": {
+                                "type": "string"
+                              },
+                              "stale": {
+                                "type": "boolean",
+                                "description": "This group's numbers are old by their own read time; left out, the row's `stale` stands for it."
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "A Host whose every limit covers one model group: a line per group under the account, each with its own bars; the account's `bars` are then null."
+                    },
+                    "reset": {
+                      "type": "string",
+                      "description": "Which window resets and when, such as `7d · tomorrow 4:59 PM`: the window closest to its own red level (85% for 5 hours, 95% for longer windows); `resetLabel` and `resetTime` joined. Empty when nothing is used."
+                    },
+                    "resetLabel": {
+                      "type": "string",
+                      "description": "The window of `reset` as the column headers name it (`5h`, `7d`); empty when the cell names none."
+                    },
+                    "resetTime": {
+                      "type": "string",
+                      "description": "When it resets (`in 4h 20m`, `tomorrow 4:59 PM`, `Wed 4:59 PM`, `Nov 11, 4:59 PM`), or what the cell says instead: every window is past its reset, refreshing, or refresh failed."
+                    },
+                    "refreshing": {
+                      "type": "boolean",
+                      "const": true,
+                      "description": "A manual refresh is asking the Host for this account and has no answer yet (`--refreshing-since`)."
+                    },
+                    "refreshFailed": {
+                      "type": "boolean",
+                      "const": true,
+                      "description": "This refresh asked the Host for this account and the answer failed."
+                    },
+                    "note": {
+                      "type": "string",
+                      "description": "A no-quota explanation, or an old-reading warning beside the bars."
+                    },
+                    "limitResets": {
+                      "type": "string",
+                      "description": "The Limit Resets the account holds, in words (`1 reset available`); left out for none or when the Host cannot tell."
+                    },
+                    "useReset": {
+                      "type": "object",
+                      "required": [
+                        "title",
+                        "tip"
+                      ],
+                      "properties": {
+                        "title": {
                           "type": "string",
-                          "description": "Which window resets and when, such as `7d · tomorrow 4:59 PM`: the window closest to its own red level (85% for 5 hours, 95% for longer windows); `resetLabel` and `resetTime` joined. Empty when nothing is used."
+                          "description": "The words of the line, such as `Use a reset…`."
                         },
-                        "resetLabel": {
+                        "tip": {
                           "type": "string",
-                          "description": "The window of `reset` as the column headers name it (`5h`, `7d`); empty when the cell names none."
-                        },
-                        "resetTime": {
-                          "type": "string",
-                          "description": "When it resets (`in 4h 20m`, `tomorrow 4:59 PM`, `Wed 4:59 PM`, `Nov 11, 4:59 PM`), or what the cell says instead: every window is past its reset, refreshing, or refresh failed."
-                        },
-                        "refreshing": {
-                          "type": "boolean",
-                          "const": true,
-                          "description": "A manual refresh is asking the Host for this account and has no answer yet (`--refreshing-since`)."
-                        },
-                        "refreshFailed": {
-                          "type": "boolean",
-                          "const": true,
-                          "description": "This refresh asked the Host for this account and the answer failed."
-                        },
-                        "note": {
-                          "type": "string",
-                          "description": "A no-quota explanation, or an old-reading warning beside the bars."
-                        },
-                        "limitResets": {
-                          "type": "string",
-                          "description": "The Limit Resets the account holds, in words (`1 reset available`); left out for none or when the Host cannot tell."
-                        },
-                        "useReset": {
+                          "description": "Its hover text: which page a click opens."
+                        }
+                      },
+                      "description": "A line under the account that leads to using a Limit Reset; a click runs `sideby menubar reset <account>`, which opens the Panel on that account's confirmation or the vendor's page and never uses one. Left out when nothing is offered."
+                    },
+                    "age": {
+                      "type": "string",
+                      "description": "How old the numbers are, in words (`read 25m ago`), once older than the Family's check interval or old; left out while they are current."
+                    }
+                  }
+                },
+                "description": "Pinned accounts first; then, with config `menubar.sort` `order` (default), the recommended account and Display Order, or with `room`, the Handoff ranking (usable, no quota data, over the limit, used up)."
+              },
+              "more": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "required": [
+                      "title",
+                      "rows"
+                    ],
+                    "properties": {
+                      "title": {
+                        "type": "string"
+                      },
+                      "rows": {
+                        "type": "array",
+                        "items": {
                           "type": "object",
                           "required": [
-                            "title",
-                            "tip"
+                            "ref",
+                            "label",
+                            "detail",
+                            "level",
+                            "recommended",
+                            "observedAt",
+                            "stale",
+                            "tip",
+                            "bars",
+                            "groups",
+                            "reset",
+                            "resetLabel",
+                            "resetTime",
+                            "note"
                           ],
                           "properties": {
-                            "title": {
+                            "ref": {
+                              "type": "string"
+                            },
+                            "label": {
+                              "type": "string"
+                            },
+                            "detail": {
                               "type": "string",
-                              "description": "The words of the line, such as `Use a reset…`."
+                              "description": "The whole row as one line of text."
+                            },
+                            "level": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "const": "ok"
+                                },
+                                {
+                                  "type": "string",
+                                  "const": "warn"
+                                },
+                                {
+                                  "type": "string",
+                                  "const": "fail"
+                                },
+                                {
+                                  "type": "string",
+                                  "const": "none"
+                                }
+                              ]
+                            },
+                            "recommended": {
+                              "type": "boolean",
+                              "description": "The account `sideby next` would pick in this Family."
+                            },
+                            "observedAt": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "When the quota was observed, not checked."
+                            },
+                            "stale": {
+                              "type": "boolean",
+                              "description": "The quota is old, undated, or its last query failed; true when any window of the row is."
+                            },
+                            "barsStale": {
+                              "type": "boolean",
+                              "description": "Whether the account's own bars are old, when that differs from `stale` (a model group under them was read at another time); left out, `stale` stands for them."
                             },
                             "tip": {
                               "type": "string",
-                              "description": "Its hover text: which page a click opens."
+                              "description": "Hover text: when the numbers were read, each window's use and reset, and what a click does."
+                            },
+                            "bars": {
+                              "anyOf": [
+                                {
+                                  "type": "array",
+                                  "additionalItems": false,
+                                  "items": [
+                                    {
+                                      "anyOf": [
+                                        {
+                                          "type": "object",
+                                          "required": [
+                                            "label",
+                                            "percent",
+                                            "level"
+                                          ],
+                                          "properties": {
+                                            "label": {
+                                              "type": "string"
+                                            },
+                                            "percent": {
+                                              "type": "number"
+                                            },
+                                            "level": {
+                                              "anyOf": [
+                                                {
+                                                  "type": "string",
+                                                  "const": "ok"
+                                                },
+                                                {
+                                                  "type": "string",
+                                                  "const": "warn"
+                                                },
+                                                {
+                                                  "type": "string",
+                                                  "const": "fail"
+                                                },
+                                                {
+                                                  "type": "string",
+                                                  "const": "none"
+                                                }
+                                              ]
+                                            },
+                                            "passed": {
+                                              "type": "boolean",
+                                              "const": true,
+                                              "description": "The window is past its reset time and no newer reading has come: drawn grey with `–`, its level `none`."
+                                            }
+                                          }
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "anyOf": [
+                                        {
+                                          "type": "object",
+                                          "required": [
+                                            "label",
+                                            "percent",
+                                            "level"
+                                          ],
+                                          "properties": {
+                                            "label": {
+                                              "type": "string"
+                                            },
+                                            "percent": {
+                                              "type": "number"
+                                            },
+                                            "level": {
+                                              "anyOf": [
+                                                {
+                                                  "type": "string",
+                                                  "const": "ok"
+                                                },
+                                                {
+                                                  "type": "string",
+                                                  "const": "warn"
+                                                },
+                                                {
+                                                  "type": "string",
+                                                  "const": "fail"
+                                                },
+                                                {
+                                                  "type": "string",
+                                                  "const": "none"
+                                                }
+                                              ]
+                                            },
+                                            "passed": {
+                                              "type": "boolean",
+                                              "const": true,
+                                              "description": "The window is past its reset time and no newer reading has come: drawn grey with `–`, its level `none`."
+                                            }
+                                          }
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    }
+                                  ],
+                                  "minItems": 2
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "The shorter window, then the longer one; a single window fills the second. Null without quota."
+                            },
+                            "groups": {
+                              "anyOf": [
+                                {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "required": [
+                                      "label",
+                                      "bars",
+                                      "reset",
+                                      "resetLabel",
+                                      "resetTime",
+                                      "tip"
+                                    ],
+                                    "properties": {
+                                      "label": {
+                                        "type": "string"
+                                      },
+                                      "bars": {
+                                        "anyOf": [
+                                          {
+                                            "type": "array",
+                                            "additionalItems": false,
+                                            "items": [
+                                              {
+                                                "anyOf": [
+                                                  {
+                                                    "type": "object",
+                                                    "required": [
+                                                      "label",
+                                                      "percent",
+                                                      "level"
+                                                    ],
+                                                    "properties": {
+                                                      "label": {
+                                                        "type": "string"
+                                                      },
+                                                      "percent": {
+                                                        "type": "number"
+                                                      },
+                                                      "level": {
+                                                        "anyOf": [
+                                                          {
+                                                            "type": "string",
+                                                            "const": "ok"
+                                                          },
+                                                          {
+                                                            "type": "string",
+                                                            "const": "warn"
+                                                          },
+                                                          {
+                                                            "type": "string",
+                                                            "const": "fail"
+                                                          },
+                                                          {
+                                                            "type": "string",
+                                                            "const": "none"
+                                                          }
+                                                        ]
+                                                      },
+                                                      "passed": {
+                                                        "type": "boolean",
+                                                        "const": true,
+                                                        "description": "The window is past its reset time and no newer reading has come: drawn grey with `–`, its level `none`."
+                                                      }
+                                                    }
+                                                  },
+                                                  {
+                                                    "type": "null"
+                                                  }
+                                                ]
+                                              },
+                                              {
+                                                "anyOf": [
+                                                  {
+                                                    "type": "object",
+                                                    "required": [
+                                                      "label",
+                                                      "percent",
+                                                      "level"
+                                                    ],
+                                                    "properties": {
+                                                      "label": {
+                                                        "type": "string"
+                                                      },
+                                                      "percent": {
+                                                        "type": "number"
+                                                      },
+                                                      "level": {
+                                                        "anyOf": [
+                                                          {
+                                                            "type": "string",
+                                                            "const": "ok"
+                                                          },
+                                                          {
+                                                            "type": "string",
+                                                            "const": "warn"
+                                                          },
+                                                          {
+                                                            "type": "string",
+                                                            "const": "fail"
+                                                          },
+                                                          {
+                                                            "type": "string",
+                                                            "const": "none"
+                                                          }
+                                                        ]
+                                                      },
+                                                      "passed": {
+                                                        "type": "boolean",
+                                                        "const": true,
+                                                        "description": "The window is past its reset time and no newer reading has come: drawn grey with `–`, its level `none`."
+                                                      }
+                                                    }
+                                                  },
+                                                  {
+                                                    "type": "null"
+                                                  }
+                                                ]
+                                              }
+                                            ],
+                                            "minItems": 2
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "reset": {
+                                        "type": "string"
+                                      },
+                                      "resetLabel": {
+                                        "type": "string",
+                                        "description": "The window of `reset` as the column headers name it (`5h`, `7d`); empty when the cell names none."
+                                      },
+                                      "resetTime": {
+                                        "type": "string",
+                                        "description": "When it resets (`in 4h 20m`, `tomorrow 4:59 PM`, `Wed 4:59 PM`, `Nov 11, 4:59 PM`), or what the cell says instead: every window is past its reset, refreshing, or refresh failed."
+                                      },
+                                      "tip": {
+                                        "type": "string"
+                                      },
+                                      "stale": {
+                                        "type": "boolean",
+                                        "description": "This group's numbers are old by their own read time; left out, the row's `stale` stands for it."
+                                      }
+                                    }
+                                  }
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "A Host whose every limit covers one model group: a line per group under the account, each with its own bars; the account's `bars` are then null."
+                            },
+                            "reset": {
+                              "type": "string",
+                              "description": "Which window resets and when, such as `7d · tomorrow 4:59 PM`: the window closest to its own red level (85% for 5 hours, 95% for longer windows); `resetLabel` and `resetTime` joined. Empty when nothing is used."
+                            },
+                            "resetLabel": {
+                              "type": "string",
+                              "description": "The window of `reset` as the column headers name it (`5h`, `7d`); empty when the cell names none."
+                            },
+                            "resetTime": {
+                              "type": "string",
+                              "description": "When it resets (`in 4h 20m`, `tomorrow 4:59 PM`, `Wed 4:59 PM`, `Nov 11, 4:59 PM`), or what the cell says instead: every window is past its reset, refreshing, or refresh failed."
+                            },
+                            "refreshing": {
+                              "type": "boolean",
+                              "const": true,
+                              "description": "A manual refresh is asking the Host for this account and has no answer yet (`--refreshing-since`)."
+                            },
+                            "refreshFailed": {
+                              "type": "boolean",
+                              "const": true,
+                              "description": "This refresh asked the Host for this account and the answer failed."
+                            },
+                            "note": {
+                              "type": "string",
+                              "description": "A no-quota explanation, or an old-reading warning beside the bars."
+                            },
+                            "limitResets": {
+                              "type": "string",
+                              "description": "The Limit Resets the account holds, in words (`1 reset available`); left out for none or when the Host cannot tell."
+                            },
+                            "useReset": {
+                              "type": "object",
+                              "required": [
+                                "title",
+                                "tip"
+                              ],
+                              "properties": {
+                                "title": {
+                                  "type": "string",
+                                  "description": "The words of the line, such as `Use a reset…`."
+                                },
+                                "tip": {
+                                  "type": "string",
+                                  "description": "Its hover text: which page a click opens."
+                                }
+                              },
+                              "description": "A line under the account that leads to using a Limit Reset; a click runs `sideby menubar reset <account>`, which opens the Panel on that account's confirmation or the vendor's page and never uses one. Left out when nothing is offered."
+                            },
+                            "age": {
+                              "type": "string",
+                              "description": "How old the numbers are, in words (`read 25m ago`), once older than the Family's check interval or old; left out while they are current."
                             }
-                          },
-                          "description": "A line under the account that leads to using a Limit Reset; a click runs `sideby menubar reset <account>`, which opens the Panel on that account's confirmation or the vendor's page and never uses one. Left out when nothing is offered."
-                        },
-                        "age": {
-                          "type": "string",
-                          "description": "How old the numbers are, in words (`read 25m ago`), once older than the Family's check interval or old; left out while they are current."
+                          }
                         }
                       }
                     }
+                  },
+                  {
+                    "type": "null"
                   }
-                }
-              },
-              {
-                "type": "null"
+                ],
+                "description": "API key and signed-out accounts behind one submenu; null when there are none."
               }
-            ],
-            "description": "API key and signed-out accounts behind one submenu; null when there are none."
-          }
-        }
-      },
-      "description": "One per Family with accounts, in Display Order."
-    },
-    "labels": {
-      "type": "object",
-      "patternProperties": {
-        "^.*$": {
-          "type": "string"
-        }
-      },
-      "description": "Footer words; `{n}` in `updatedMinutes` is minutes."
-    },
-    "_notice": {
-      "type": "object",
-      "properties": {
-        "update": {
-          "type": "object",
-          "required": [
-            "current",
-            "latest",
-            "command",
-            "message"
-          ],
-          "properties": {
-            "current": {
-              "type": "string"
-            },
-            "latest": {
-              "type": "string"
-            },
-            "command": {
-              "type": "string",
-              "description": "Run it after the user agrees: it shows the plan and exits 10; then --yes."
-            },
-            "message": {
-              "type": "string"
             }
-          }
+          },
+          "description": "One per Family with accounts, in Display Order."
         },
-        "skill": {
+        "unattended": {
           "type": "object",
           "required": [
-            "installed",
-            "current",
-            "command",
-            "message"
+            "state",
+            "headline",
+            "detail",
+            "checkedAt",
+            "pendingCount"
           ],
           "properties": {
-            "installed": {
+            "state": {
               "anyOf": [
                 {
-                  "type": "string"
+                  "type": "string",
+                  "const": "asking"
                 },
                 {
-                  "type": "null"
+                  "type": "string",
+                  "const": "paused"
+                },
+                {
+                  "type": "string",
+                  "const": "unattended"
                 }
-              ],
-              "description": "The skill's version; null when it has none."
+              ]
             },
-            "current": {
+            "headline": {
               "type": "string"
             },
-            "command": {
-              "type": "string",
-              "description": "`sideby update`, which updates the skill with sideby: run it after the user agrees; it shows the plan and exits 10, then --yes."
+            "detail": {
+              "type": "string"
             },
-            "message": {
+            "checkedAt": {
+              "type": "string"
+            },
+            "action": {
+              "type": "object",
+              "required": [
+                "kind",
+                "label"
+              ],
+              "properties": {
+                "kind": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "const": "on-4h"
+                    },
+                    {
+                      "type": "string",
+                      "const": "pause"
+                    },
+                    {
+                      "type": "string",
+                      "const": "resume"
+                    },
+                    {
+                      "type": "string",
+                      "const": "off"
+                    }
+                  ]
+                },
+                "label": {
+                  "type": "string"
+                }
+              }
+            },
+            "pendingCount": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "pendingPartial": {
+              "type": "boolean"
+            },
+            "pendingLabel": {
               "type": "string"
             }
-          }
+          },
+          "description": "Unattended Mode summary shown at the bottom of the Menu Bar item (ADR-0094)."
+        },
+        "labels": {
+          "type": "object",
+          "patternProperties": {
+            "^.*$": {
+              "type": "string"
+            }
+          },
+          "description": "Footer words; `{n}` in `updatedMinutes` is minutes."
         }
-      },
-      "description": "Not the answer to the task: mention it briefly afterwards and offer to update."
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "updatedAt",
+        "lang",
+        "unattended"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "type": "number",
+          "const": 1
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "When this snapshot was made (ISO)."
+        },
+        "lang": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "en"
+            },
+            {
+              "type": "string",
+              "const": "zh"
+            }
+          ]
+        },
+        "unattended": {
+          "type": "object",
+          "required": [
+            "state",
+            "headline",
+            "detail",
+            "checkedAt",
+            "pendingCount"
+          ],
+          "properties": {
+            "state": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "const": "asking"
+                },
+                {
+                  "type": "string",
+                  "const": "paused"
+                },
+                {
+                  "type": "string",
+                  "const": "unattended"
+                }
+              ]
+            },
+            "headline": {
+              "type": "string"
+            },
+            "detail": {
+              "type": "string"
+            },
+            "checkedAt": {
+              "type": "string"
+            },
+            "action": {
+              "type": "object",
+              "required": [
+                "kind",
+                "label"
+              ],
+              "properties": {
+                "kind": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "const": "on-4h"
+                    },
+                    {
+                      "type": "string",
+                      "const": "pause"
+                    },
+                    {
+                      "type": "string",
+                      "const": "resume"
+                    },
+                    {
+                      "type": "string",
+                      "const": "off"
+                    }
+                  ]
+                },
+                "label": {
+                  "type": "string"
+                }
+              }
+            },
+            "pendingCount": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "pendingPartial": {
+              "type": "boolean"
+            },
+            "pendingLabel": {
+              "type": "string"
+            }
+          },
+          "description": "Unattended Mode summary shown at the bottom of the Menu Bar item (ADR-0094)."
+        }
+      }
     }
-  }
+  ],
+  "title": "sideby menubar snapshot --json"
 }

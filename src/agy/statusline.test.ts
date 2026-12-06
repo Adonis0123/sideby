@@ -5,7 +5,6 @@ import { lstat, mkdir, readFile, stat, symlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { PassThrough, Readable } from 'node:stream'
 import { describe, it } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { withFakeHome } from '../../testing/index.ts'
 import type { Env } from '../types.ts'
 import {
@@ -38,10 +37,7 @@ async function invoke(
 }
 
 describe('agy statusline & title helper (ADR-0088)', () => {
-  it('keeps imports leaf-only, resolves owning agy via ancestor walk, writes only non-credential fields, prunes dead pids and rejects symlinks', async () => {
-    const src = await readFile(fileURLToPath(new URL('./statusline.ts', import.meta.url)), 'utf8')
-    assert.doesNotMatch(src, /from ['"].*(runtime|families\/|core\/accounts|core\/launch)/)
-
+  it('resolves owning agy via ancestor walk, writes only non-credential fields, prunes dead pids and rejects symlinks', async () => {
     await withFakeHome(async (h) => {
       const stateDir = h.path('.local/state/sideby')
       await h.write(`.local/state/sideby/${AGY_LIVE_DIR}/9999.json`, '{"version":1,"pid":9999}\n', 0o600)

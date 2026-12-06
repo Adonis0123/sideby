@@ -27,7 +27,7 @@ Then:
 - **Subscription account**: tell the user to run `sideby login claude:work` in their own terminal (for pi, `sideby login pi:<name>` starts pi; then they type `/login`). Do not run it for them.
 - **API account**: tell the user to run `sideby key <ref>` in their own terminal (or click **Enter key** in the Panel), which writes the key without showing it, or to open the `proxy.env` path printed by `new` in their editor. Never ask for the key or read the file yourself. It then shows `login: "not-needed"`.
 - **pi**: a `proxy.env` in a pi account only loads provider keys; the account stays a subscription account and still needs `/login`.
-- **agy** (Antigravity CLI): subscription accounts only (`sideby new agy <name> --alias agy002` creates `~/.gemini/antigravity-cli-<name>` sharing `settings.json`, `skills`, and `~/.gemini/config/`, while keeping `antigravity-oauth-token`, sessions, and history separate). Non-main accounts run with `--app_data_dir=antigravity-cli-<name>` and `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, leaving real `HOME` and the main system keychain untouched (`sideby login agy:<name>` starts `agy` for Google OAuth sign-in). `sideby new agy … --api` is refused (`code: "create-refused"`). Do not work around this by changing `HOME` or linking keychains.
+- **agy** (Antigravity CLI): subscription accounts only (`sideby new agy <name> --alias agy002` creates `~/.gemini/antigravity-cli-<name>` sharing `settings.json`, `skills`, `orca-sessions` (Orca Chat identity files) and `~/.gemini/config/`, while keeping `antigravity-oauth-token`, sessions, and history separate). Non-main accounts run with `--app_data_dir=antigravity-cli-<name>` and `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, leaving real `HOME` and the main system keychain untouched (`sideby login agy:<name>` starts `agy` for Google OAuth sign-in). `sideby new agy … --api` is refused (`code: "create-refused"`). Do not work around this by changing `HOME` or linking keychains.
 - Afterwards: `sideby doctor <ref> --json` to confirm the new account is healthy, then the user starts it with `sideby run <ref>`.
 
 ## Switch an account to another login
@@ -67,7 +67,7 @@ To start one account with fixed Host arguments, such as another model, put them 
 
 A pick command is a short command bound to a tool (Family), not to one account: each run starts the account of that tool `sideby next` would pick, the one with the most room per running session (a weekly quota that resets within 24 hours goes first), and prints which (`cc → claude:work (5h 12% used, the most room)`, or `… 2 running, the most room per session` when sessions already run on it). When no account of the tool has quota data yet it starts the main account and says so. When every account is past its Takeover Limit (by default 85% of a 5-hour window, 95% of a weekly one) it still starts the one with the most left under 100% and says so (`cc → claude:008 (every claude account is past its limit, 85% of a 5-hour window or 95% of a weekly one; this one has the most left, 5h 88% used)`); only when every account has a window used up or is signed out does it start nothing and say which comes back first. API accounts are never picked. Given a session to resume by id (`cc --resume <id>`), it skips the quota and starts the account that holds the session (`sideby: session <id> is in claude:work; starting it there`), or a new session where a never-saved one started.
 
-- Add: `sideby alias add <short> --pick <family> --json` exits 10 with `status: "confirm"` and writes nothing; tell the user what it adds, then run it again with `--yes`. Then make sure new terminals load it: `sideby shell-init setup --json` (see `setup.md` step 7). Offer `cc` for Claude, `cx` for Codex, `gk` for Grok, `ag` for Antigravity CLI, or the letters the user's numbered short commands share (`cc001`, `cc008` → `cc`); pi gets none, since `pi` is the tool itself. For `agy`, ranking uses `config.agy.pickGroup` (default `Gemini Models`; change with `sideby config set agy.pickGroup "<group>" --json`, exit 10 first), terminal `--resume`/`--conversation`/`-r` routes to the owning account, and Orca Chat (`agy acp`) pins each `ORCA_AGENT_SESSION_ID` to its originating account. `sideby new` offers one (`pickCommandOffer`) when a tool gets its second subscription account.
+- Add: `sideby alias add <short> --pick <family> --json` exits 10 with `status: "confirm"` and writes nothing; tell the user what it adds, then run it again with `--yes`. Then make sure new terminals load it: `sideby shell-init setup --json` (see `setup.md` step 7). Offer `cc` for Claude, `cx` for Codex, `gk` for Grok, `ag` for Antigravity CLI, or the letters the user's numbered short commands share (`cc001`, `cc008` → `cc`); pi gets none, since `pi` is the tool itself. For `agy`, ranking uses `config.agy.pickGroup` (default `Gemini Models`; change with `sideby config set agy.pickGroup "<group>" --json`, exit 10 first), terminal `--resume`/`--conversation`/`-r` (including bare `agy --conversation <id>` with `shell-init`) routes to the owning account, and Orca Antigravity Chat routing (`sideby orca` in `references/sessions.md`) lets users choose `Auto` or a specific `agy` account while pinning each `ORCA_AGENT_SESSION_ID` cleanly. `sideby new` offers one (`pickCommandOffer`) when a tool gets its second subscription account.
 - With `shadows` in that answer, the name hides a command on PATH (for example `/usr/bin/cc`, the C compiler on macOS). Tell the user that typing the name would start the tool instead, and run again with `--yes` only after they agree to that, or pick another name.
 - `sideby alias list --json` lists both kinds (`kind: "pick"` or `"account"`); `sideby alias rm <short>` removes either. Pick commands and short commands share one set of names.
 - The user types the name in a new terminal; you never run it (it starts an interactive session). A shell alias of the same name in their rc (`alias cc=…`) still wins: when the name does not start sideby, tell them to remove that alias.
@@ -81,3 +81,40 @@ Use `sideby remove <account|short command> --json` (or `sideby rm <account|short
 2. Show the user the folder path, any short commands or config entries that will be cleaned, and note that it moves to the trash (recoverable) and never removes other accounts of a Same Login.
 3. Only after the user confirms, run `sideby remove <ref> --yes --json`.
 4. Main accounts cannot be removed (sibling accounts link to them); suggest `sideby hide <ref>` instead. Accounts with a live session or running desktop app are refused until closed.
+
+## Pause or resume a tool or account
+
+Use `sideby disable` and `sideby enable` to pause a host family's subscription accounts (or an individual account) without deleting credentials, symlinks or session history (`sideby history` stays searchable):
+
+- Status: `sideby disable --json` lists paused families, kept subscription exceptions and paused accounts.
+- Pause a family (subscription only): `sideby disable <family> --json` stops quota checks, `sideby next`, auto handoff, AI Task choices and `sideby run`/`desktop`/`resume` for that family's **subscription accounts** (`kind !== 'api'`), and omits them from default `sideby list` and the menu bar. API accounts (`proxy.env`) stay active automatically without needing `--keep`.
+- Keep one subscription account runnable: `sideby disable claude --keep claude:work --json` keeps a specific subscription account active while pausing other subscriptions. Passing `--all` clears any saved `--keep` list.
+- Pause or keep one account: `sideby disable <ref|short>` pauses one account (including an API account if named directly, and any Same Login subscription peers); when a family is already disabled, `sideby enable <subscription-ref>` adds it to `keep`.
+- Resume: `sideby enable <family|ref> --json` re-enables subscriptions while keeping any saved `--keep` list so a later `sideby disable <family>` restores the same exceptions.
+
+## Default launch arguments per tool (Family)
+
+Use `sideby args` to set Host arguments shared by every account of a family (stored in `config.json` under `families.<family>.args`):
+
+- Read: `sideby args --json` (all families) or `sideby args <family> --json` (one family).
+- Set: `sideby args <family> --json -- <host args...>` exits 10 with `before` and `after` without writing; show the user the change and rerun with `--yes` after they agree (`sideby args agy --yes --json -- --dangerously-skip-permissions`).
+- Clear: `sideby args <family> --clear --json` exits 10 first, then `--yes`.
+- Precedence: family defaults come before per-account `accounts.<ref>.args`, short-command arguments and command-line arguments, so per-account or one-off overrides still win. Under default `ask.permissions: checked`, AI Tasks still strip permission-bypass flags from family defaults.
+
+## Antigravity CLI (`agy`) accounts
+
+(Moved from SKILL.md.)
+
+`agy:main` lives at `~/.gemini/antigravity-cli` (system keychain login); extra `agy` accounts (`sideby new agy <name> --alias agy002`) live at `~/.gemini/antigravity-cli-<name>`, keep real `HOME` and share `~/.gemini/config/`, and isolate via `--app_data_dir` and `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`. Never pass `--api` for `agy` (refused) and do not enable mid-session Auto Handoff for `agy`; its quota comes from `agy [selectArgs] -p /usage` per model group, and `sideby next agy` / pick commands (default `ag`) rank by `agy.pickGroup` (default `Gemini Models`).
+
+## Tasks and commands from SKILL.md
+
+The full routing rows, with every example phrase and command.
+
+- **Pause or resume a tool's subscription accounts ("暂停 Claude", "pause claude subscriptions", "re-enable claude")**: `sideby disable <family|ref> [--keep <accounts>] [--all] --json`, `sideby enable <family|ref> --json`, `sideby disable --json`
+- **Remove a non-main account ("delete cc002", "remove claude:work", "删除这个废弃账号")**: `sideby remove <ref|alias> --json` (alias `sideby rm`, exits 10 with the plan; show it and ask the user), then `--yes --json`
+- **Sign an account in again or switch it to another login ("换个账号登录", "两个目录登录的是同一个号", "sign claude:work in with another account")**: `sideby list --json` (`identity`, `sameLogin`), then give the user `sideby login <ref>`
+- **Sign in again an account whose sign-in expired ("re-login cc003", "重新登录 cc003", "登录过期了帮我重新登录")**: `sideby list --json` (`loginProblem`), then give the user `sideby login <ref>`
+- **Rename or remove a short command ("把别名 cc-relay 改成 relay")**: `sideby alias rename <old> <new> --json`, `sideby alias rm <short> --json`
+- **One command that always starts the account with the most quota left ("加个 cc", "自动挑额度最多的账号启动", "start whichever has room")**: `sideby alias add <short> --pick <family> --json` (exit 10 first), `sideby alias list --json`
+- **Set or clear default launch arguments for every account of a tool ("给所有 agy 账号默认加 --dangerously-skip-permissions", "set default launch args for agy", "默认 yolo 模式")**: `sideby args [family] --json`, `sideby args <family> --json -- <args...>` (exit 10 first, then `--yes`), `sideby args <family> --clear --json` (exit 10 first)

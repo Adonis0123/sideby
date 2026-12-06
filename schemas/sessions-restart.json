@@ -1,0 +1,159 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sideby/sessions-restart.json",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "dryRun",
+    "applied",
+    "sessions"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "dryRun": {
+      "type": "boolean",
+      "description": "True with --dry-run: only the plan, exit 0."
+    },
+    "applied": {
+      "type": "boolean",
+      "description": "True with --yes: the planned sessions were restarted."
+    },
+    "sessions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "sessionId",
+          "label",
+          "account",
+          "family",
+          "outcome"
+        ],
+        "properties": {
+          "sessionId": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "account": {
+            "type": "string"
+          },
+          "family": {
+            "type": "string"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "planned"
+              },
+              {
+                "type": "string",
+                "const": "skipped"
+              },
+              {
+                "type": "string",
+                "const": "restarted"
+              },
+              {
+                "type": "string",
+                "const": "unconfirmed"
+              },
+              {
+                "type": "string",
+                "const": "failed"
+              }
+            ],
+            "description": "planned: will restart (preview); skipped: a check failed, see reason; restarted: back with the same id on newPid; unconfirmed: the line was typed but the session did not show in time; failed: see reason."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why it was skipped or failed: not-supported, guessed, not-in-orca, shared-terminal, this-session, busy, waits-for-you, message-waiting, not-from-shell, args-unclear, screen-unreadable, input-not-empty, background-work, changed, send-failed, did-not-exit, disabled, in-progress, shell-busy, resume-not-sent (spec §3.54)."
+          },
+          "detail": {
+            "type": "string",
+            "description": "What the reason means and what to do, in plain words."
+          },
+          "command": {
+            "type": "string",
+            "description": "Planned: the line typed into its Orca terminal after /exit. Skipped: the line to run by hand after ending it. shell-busy and resume-not-sent: the line to run in its tab now."
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "newPid": {
+            "type": "integer",
+            "description": "The process of the restarted session."
+          }
+        }
+      }
+    },
+    "_notice": {
+      "type": "object",
+      "properties": {
+        "update": {
+          "type": "object",
+          "required": [
+            "current",
+            "latest",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "current": {
+              "type": "string"
+            },
+            "latest": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "Run it after the user agrees: it shows the plan and exits 10; then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        },
+        "skill": {
+          "type": "object",
+          "required": [
+            "installed",
+            "current",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "installed": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The skill's version; null when it has none."
+            },
+            "current": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "`sideby update`, which updates the skill with sideby: run it after the user agrees; it shows the plan and exits 10, then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "description": "Not the answer to the task: mention it briefly afterwards and offer to update."
+    }
+  },
+  "title": "sideby sessions restart --json"
+}

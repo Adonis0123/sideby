@@ -83,7 +83,7 @@ export function runBounded(
 }
 
 /** The real Orca CLI (`orca` on PATH, else the macOS app's copy) and the real process environment reader. */
-export function systemOrca(env: Env): OrcaDeps {
+export function systemOrca(env: Env, opts: { timeoutMs?: number } = {}): OrcaDeps {
   const bin = async (): Promise<string> => {
     const onPath = await which('orca', env)
     if (onPath) return onPath
@@ -97,7 +97,7 @@ export function systemOrca(env: Env): OrcaDeps {
   }
   const procs = systemDeps(env)
   return {
-    run: async (args) => runBounded(await bin(), args, env),
+    run: async (args) => runBounded(await bin(), args, env, opts),
     envVar: (pid, name) => procs.envVar(pid, name),
   }
 }

@@ -1,4 +1,4 @@
-import { join } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import type { Account } from '../../types.ts'
 
 // WHY: leaf constants and path/flag helpers shared across agy family modules without circular imports (ADR-0090).
@@ -37,4 +37,68 @@ export function findAgyDirFlag(
     if (skipValueFlags.has(a)) i++
   }
   return undefined
+}
+
+/** WHY: resolve explicit `--gemini_dir` / `--app_data_dir` flags into the target agy Account dir for sticky binding & disabled checks (ADR-0096 F01). */
+export function findAgyDirTarget(
+  argv: readonly string[],
+  skipValueFlags: ReadonlySet<string>,
+  home: string,
+): { flag: string; dir: string | null } | undefined {
+  let firstFlag: string | undefined
+  let geminiDir: string | undefined
+  let appDataDir: string | undefined
+  let missingVal = false
+
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!
+    if (a === '--') break
+    let matched = false
+    for (const flag of AGY_GEMINI_DIR_FLAGS) {
+      if (a === flag) {
+        firstFlag ??= flag
+        if (i + 1 < argv.length && argv[i + 1] !== '--') geminiDir = argv[++i]
+        else missingVal = true
+        matched = true
+        break
+      }
+      if (a.startsWith(`${flag}=`)) {
+        firstFlag ??= flag
+        geminiDir = a.slice(flag.length + 1)
+        matched = true
+        break
+      }
+    }
+    if (matched) continue
+    for (const flag of AGY_APP_DATA_DIR_FLAGS) {
+      if (a === flag) {
+        firstFlag ??= flag
+        if (i + 1 < argv.length && argv[i + 1] !== '--') appDataDir = argv[++i]
+        else missingVal = true
+        matched = true
+        break
+      }
+      if (a.startsWith(`${flag}=`)) {
+        firstFlag ??= flag
+        appDataDir = a.slice(flag.length + 1)
+        matched = true
+        break
+      }
+    }
+    if (matched) continue
+    if (skipValueFlags.has(a)) i++
+  }
+  if (!firstFlag) return undefined
+  if (missingVal) return { flag: firstFlag, dir: null }
+  const baseGemini = geminiDir
+    ? isAbsolute(geminiDir)
+      ? resolve(geminiDir)
+      : resolve(home, geminiDir)
+    : join(home, '.gemini')
+  const dir = appDataDir
+    ? isAbsolute(appDataDir)
+      ? resolve(appDataDir)
+      : join(baseGemini, appDataDir)
+    : join(baseGemini, 'antigravity-cli')
+  return { flag: firstFlag, dir }
 }

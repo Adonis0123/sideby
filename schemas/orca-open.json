@@ -1,0 +1,153 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sideby/orca-open.json",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "repo",
+    "name",
+    "command",
+    "dryRun",
+    "family",
+    "opened"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "repo": {
+      "type": "string",
+      "description": "The repository folder registered in Orca, with ~ for the home folder."
+    },
+    "name": {
+      "type": "string"
+    },
+    "command": {
+      "type": "string",
+      "description": "The line typed (or, with --dry-run, to be typed) into the new terminal."
+    },
+    "dryRun": {
+      "type": "boolean"
+    },
+    "worktree": {
+      "type": "string",
+      "description": "The new worktree folder, with ~ for the home folder."
+    },
+    "terminal": {
+      "type": "string",
+      "description": "The Orca handle of the terminal the line went to."
+    },
+    "title": {
+      "type": "string",
+      "description": "The display name Orca confirmed before the session started (--title)."
+    },
+    "family": {
+      "type": "string"
+    },
+    "pick": {
+      "type": "string",
+      "description": "For a family: the account `sideby next` would start now."
+    },
+    "opened": {
+      "type": "object",
+      "required": [
+        "limit",
+        "worktrees"
+      ],
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "description": "config orca.openLimit (default 3); 0 means no limit."
+        },
+        "worktrees": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "worktree",
+              "at"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "worktree": {
+                "type": "string"
+              },
+              "at": {
+                "type": "string"
+              }
+            }
+          },
+          "description": "Worktrees this command made that Orca still lists, oldest first; after a real open it includes the new one."
+        }
+      },
+      "description": "The limit on worktrees sideby orca open made that are in Orca at once (ADR-0111)."
+    },
+    "_notice": {
+      "type": "object",
+      "properties": {
+        "update": {
+          "type": "object",
+          "required": [
+            "current",
+            "latest",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "current": {
+              "type": "string"
+            },
+            "latest": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "Run it after the user agrees: it shows the plan and exits 10; then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        },
+        "skill": {
+          "type": "object",
+          "required": [
+            "installed",
+            "current",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "installed": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The skill's version; null when it has none."
+            },
+            "current": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "`sideby update`, which updates the skill with sideby: run it after the user agrees; it shows the plan and exits 10, then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "description": "Not the answer to the task: mention it briefly afterwards and offer to update."
+    }
+  },
+  "title": "sideby orca open --json"
+}

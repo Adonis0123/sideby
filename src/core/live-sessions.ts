@@ -33,6 +33,8 @@ export interface LiveSession {
   status: LiveSessionStatus
   /** Why the Session needs the user; only with status `needs-you`. */
   reason?: NeedsYouReason
+  /** The Host's own status, set only where something sideby keeps (a decision, a Message) changed `status` (ADR-0112). */
+  hostStatus?: LiveSessionStatus
   cwd?: string
   pid?: number
   startedAt?: string

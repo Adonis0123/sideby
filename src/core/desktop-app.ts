@@ -10,6 +10,7 @@ import { type DesktopAppDef, desktopDef, profileAppFor } from '../families/deskt
 import type { LoadedPlugin } from '../plugins/loader.ts'
 import type { Runtime } from '../runtime.ts'
 import type { Account, CheckResult, Env, FamilyDef, SharedItemDef } from '../types.ts'
+import { disabledLaunchError, isAccountDisabled } from './disabled.ts'
 import { UserError } from './errors.ts'
 import { lstatOrNull, statOrNull } from './fs-safe.ts'
 import { checkItem } from './share-modes.ts'
@@ -308,6 +309,7 @@ export function notInstalled(def: Pick<DesktopAppDef, 'title' | 'installUrl'>, d
 export async function openDesktopApp(rt: Runtime, ref: string): Promise<DesktopOpenResult> {
   const deps = depsFor(rt)
   const account = await rt.resolve(ref)
+  if (isAccountDisabled(account, rt.disabled())) throw disabledLaunchError(account, rt.disabled())
   const family = rt.families.get(account.family)
   const def = family ? desktopAppOf(rt.plugins, account.family) : undefined
   if (!family || !def) {
@@ -502,7 +504,11 @@ export async function checkAppData(
     // it saves its preferences: not the user's doing, and a new link would be replaced again. With a `key`, only
     // that key has to match the main file; `--fix` syncs it inside the App Data.
     const own = res.results.some((r) => r.code === 'link.real-file')
-    if (own && f.key) res = await checkItem({ ...ctx, item: { path: f.path, mode: 'json-key', key: f.key } })
+    if (own && f.key)
+      res = await checkItem({
+        ...ctx,
+        item: { path: f.path, mode: 'json-key', key: f.key, mergeEntries: true },
+      })
     for (const r of res.results) {
       if (r.level === 'ok') continue
       const mine: Partial<CheckResult> =

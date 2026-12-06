@@ -1,0 +1,545 @@
+// WHY: ADR-0098 tests for prompt-hash Orca Chat intents, agy-shim intent routing, Ask AI & History Open in Orca Chat vs Terminal, CLI `sideby orca surface` / `sideby history open`, and Panel endpoints.
+import assert from 'node:assert/strict'
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { describe, it } from 'node:test'
+import { fakeHost, readHostLog, withFakeHome } from '../../testing/index.ts'
+import { runAgyShim } from '../cli/agy-shim.ts'
+import { checkSchema, sideby } from '../cli/cli-test-helpers.ts'
+import { cmdAsk } from '../cli/commands.ts'
+import { createPanelHandler } from '../panel/handler.ts'
+import { createRuntime } from '../runtime.ts'
+import { startAiTask } from './ask.ts'
+import { closeHistory } from './history.ts'
+import { openHistorySession } from './history-open.ts'
+import { readOrcaChatBinding, writeOrcaSetupMeta } from './orca-chat-bindings.ts'
+import {
+  claimOrcaChatIntent,
+  ORCA_INTENT_TTL_MS,
+  removeOrcaChatIntent,
+  writeOrcaChatIntent,
+} from './orca-chat-launch.ts'
+import { applyOrcaSetup, orcaShimDir } from './orca-shim.ts'
+import { parseTaskSpec, taskChoices } from './task-spec.ts'
+
+async function seedAgyHistoryDb(
+  dir: string,
+  rows: readonly { id: string; title: string; cwd?: string; updatedAt: string }[],
+) {
+  await mkdir(dir, { recursive: true })
+  const db = new DatabaseSync(join(dir, 'conversation_summaries.db'))
+  try {
+    db.exec(`
+      CREATE TABLE conversation_summaries (
+        conversation_id TEXT PRIMARY KEY,
+        title TEXT,
+        step_count INTEGER,
+        last_modified_time TEXT,
+        workspace_uris TEXT,
+        parent_conversation_id TEXT,
+        nesting_depth INTEGER
+      );
+    `)
+    const stmt = db.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?)')
+    for (const r of rows) {
+      stmt.run(r.id, r.title, 4, r.updatedAt, JSON.stringify(r.cwd ? [`file://${r.cwd}`] : []), '', 0)
+    }
+  } finally {
+    db.close()
+  }
+}
+
+async function seedAgyWithShim(
+  h: {
+    home: string
+    bin: string
+    env: Record<string, string | undefined>
+    write: (rel: string, data: string, mode?: number) => Promise<unknown>
+    path: (rel: string) => string
+  },
+  opts: { activeShim?: boolean; orcaSurface?: 'chat' | 'terminal'; managedActive?: boolean } = {},
+) {
+  await h.write('.gemini/antigravity-cli/settings.json', '{}')
+  await h.write('.gemini/antigravity-cli-002/settings.json', '{}')
+  await h.write('.gemini/antigravity-cli-002/antigravity-oauth-token', 'tok-2', 0o600)
+  await h.write(
+    '.config/sideby/config.json',
+    JSON.stringify({
+      aliases: { agy002: 'agy:002' },
+      terminal: { preferred: 'orca' },
+      ...(opts.orcaSurface ? { orca: { surface: opts.orcaSurface } } : {}),
+    }),
+  )
+  await writeFile(join(h.bin, 'agy'), '#!/bin/sh\necho real-agy\n', { mode: 0o755 })
+  await writeFile(join(h.bin, 'orca'), '#!/bin/sh\necho fake-orca\n', { mode: 0o755 })
+  await mkdir(join(h.home, 'Apps', 'Orca.app'), { recursive: true })
+  if (opts.activeShim) {
+    await applyOrcaSetup({ home: h.home, env: { ...h.env, SHELL: '/bin/zsh' } })
+  }
+  const shimDir = orcaShimDir(h.home, h.env)
+  return {
+    appDirs: [join(h.home, 'Apps')],
+    orcaShim: {
+      probeLoginPath: async () => (opts.activeShim ? `${shimDir}:${h.bin}` : `${h.bin}`),
+      inspectOrca: {
+        findBin: async () => join(h.bin, 'orca'),
+        run: async () => ({
+          exitCode: 0,
+          stdout: JSON.stringify({
+            ok: true,
+            result: {
+              accounts: opts.managedActive ? [{ id: 'orca-1' }] : [],
+              activeAccountId: opts.managedActive ? 'orca-1' : null,
+              selectedAccountId: null,
+              chatAgySignedOut: false,
+              chatUsesAgy: true,
+            },
+          }),
+        }),
+      },
+    },
+  }
+}
+
+describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
+  it('stores prompt-hash intents at mode 600 without raw prompt text, claims once, and handles shortened prefix and expiry', async () => {
+    await withFakeHome(async (h) => {
+      const stateDir = h.path('.local/state/sideby')
+      const now = new Date('2026-11-30T10:00:00.000Z')
+      const secretPrompt = `Fix the billing bug in my-secret-repo\n${'x'.repeat(240)}`
+      const written = await writeOrcaChatIntent(stateDir, {
+        account: 'agy:002',
+        prompt: secretPrompt,
+        aiTask: true,
+        now,
+      })
+      const st = await stat(written.path)
+      assert.equal(st.mode & 0o777, 0o600)
+      const raw = await readFile(written.path, 'utf8')
+      assert.ok(!raw.includes('my-secret-repo'), 'intent file must never store raw prompt text')
+
+      const first = await claimOrcaChatIntent(stateDir, secretPrompt, {
+        now: new Date(now.getTime() + 5_000),
+      })
+      assert.equal(first?.account, 'agy:002')
+      assert.equal(first?.aiTask, true)
+      const second = await claimOrcaChatIntent(stateDir, secretPrompt, {
+        now: new Date(now.getTime() + 6_000),
+      })
+      assert.equal(second, null)
+
+      const w2 = await writeOrcaChatIntent(stateDir, {
+        account: 'agy:main',
+        prompt: secretPrompt,
+        aiTask: false,
+        now,
+      })
+      const shortenedClaim = await claimOrcaChatIntent(stateDir, `${secretPrompt.slice(0, 150)}…`, {
+        shortened: true,
+        now: new Date(now.getTime() + 5_000),
+      })
+      assert.equal(shortenedClaim?.account, 'agy:main')
+      assert.equal(shortenedClaim?.aiTask, false)
+      await removeOrcaChatIntent(w2.path)
+
+      await writeOrcaChatIntent(stateDir, { account: 'agy:002', prompt: 'expired prompt', now })
+      const expired = await claimOrcaChatIntent(stateDir, 'expired prompt', {
+        now: new Date(now.getTime() + ORCA_INTENT_TTL_MS + 1_000),
+      })
+      assert.equal(expired, null)
+    })
+  })
+
+  it('routes agy-shim via matching prompt-hash intent, strips bypass args for AI tasks, and ignores unrelated manual chats', async () => {
+    await withFakeHome(async (h) => {
+      await seedAgyWithShim(h, { activeShim: true })
+      await h.write(
+        '.config/sideby/config.json',
+        JSON.stringify({
+          aliases: { agy002: 'agy:002' },
+          families: { agy: { args: ['--dangerously-skip-permissions'] } },
+          orca: { target: 'agy:main' },
+        }),
+      )
+      const stateDir = h.path('.local/state/sideby')
+      const now = new Date('2026-11-30T10:00:00.000Z')
+      await writeOrcaSetupMeta(stateDir, { setupAt: '2026-11-30T09:00:00.000Z', snapshotComplete: true })
+
+      const aiPrompt = 'Help me check sideby quota on agy:002'
+      await writeOrcaChatIntent(stateDir, { account: 'agy:002', prompt: aiPrompt, aiTask: true, now })
+
+      const spawned: { args: readonly string[]; account: string | undefined }[] = []
+      const makeInspect = (userText: string) => ({
+        findBin: async () => join(h.bin, 'orca'),
+        run: async (_bin: string, args: readonly string[]) => {
+          if (args[0] === 'account') {
+            return {
+              exitCode: 0,
+              stdout: JSON.stringify({
+                ok: true,
+                result: { accounts: [], activeAccountId: null, selectedAccountId: null },
+              }),
+            }
+          }
+          if (args[0] === 'agent' && args[1] === 'show') {
+            return {
+              exitCode: 0,
+              stdout: JSON.stringify({
+                ok: true,
+                result: {
+                  places: [{ orcaSessionId: args[2], kind: 'chat', agent: 'antigravity', state: 'working' }],
+                },
+              }),
+            }
+          }
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                kind: 'chat',
+                agent: 'antigravity',
+                limited: false,
+                entries: [{ kind: 'message', role: 'user', text: userText }],
+              },
+            }),
+          }
+        },
+      })
+
+      // Unrelated manual chat must NOT steal the pending intent (stays on pinned agy:main)
+      const manualCode = await runAgyShim(
+        ['acp'],
+        { err: () => {} },
+        {
+          env: { ...h.env, ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: 'chat-manual-1' },
+          now: () => now,
+          inspectOrca: makeInspect('unrelated manual chat'),
+          spawnHost: async (_bin, args, env) => {
+            spawned.push({ args, account: env.SIDEBY_ACCOUNT })
+            return 0
+          },
+        },
+      )
+      assert.equal(manualCode, 0)
+      assert.equal(spawned[0]?.account, 'agy:main')
+      assert.ok(spawned[0]?.args.includes('--dangerously-skip-permissions'))
+
+      // Matching AI Task chat claims intent, routes to agy:002, and strips --dangerously-skip-permissions (ADR-0031)
+      const aiCode = await runAgyShim(
+        ['acp'],
+        { err: () => {} },
+        {
+          env: { ...h.env, ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: 'chat-ai-1' },
+          now: () => now,
+          inspectOrca: makeInspect(aiPrompt),
+          spawnHost: async (_bin, args, env) => {
+            spawned.push({ args, account: env.SIDEBY_ACCOUNT })
+            return 0
+          },
+        },
+      )
+      assert.equal(aiCode, 0)
+      assert.equal(spawned[1]?.account, 'agy:002')
+      assert.ok(spawned[1]?.args.includes('--app_data_dir=antigravity-cli-002'))
+      assert.ok(!spawned[1]?.args.includes('--dangerously-skip-permissions'))
+      assert.equal(await readOrcaChatBinding(stateDir, 'chat-ai-1', 'agy'), 'agy:002')
+    })
+  })
+
+  it('opens agy AI Tasks in Orca Chat by default, fails closed without active shim, and honors terminal surface', async () => {
+    await withFakeHome(async (h) => {
+      const setup = await seedAgyWithShim(h, { activeShim: true })
+      const calls: { file: string; args: readonly string[] }[] = []
+      const exec = async (file: string, args: readonly string[]) => {
+        calls.push({ file, args })
+        if (args[0] === 'worktree') {
+          return {
+            exitCode: 0,
+            code: 0,
+            stdout: JSON.stringify({ ok: true, result: { worktrees: [] } }),
+            stderr: '',
+          }
+        }
+        if (args[0] === 'agent' && args[1] === 'launch') {
+          return {
+            code: 0,
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                outcome: {
+                  kind: 'structured',
+                  sessionId: 'chat-ask-1',
+                  handle: 'orca_session_id:chat-ask-1',
+                },
+                receipt: { detail: 'opened chat' },
+              },
+            }),
+            stderr: '',
+          }
+        }
+        return { code: 0, stdout: JSON.stringify({ ok: true }), stderr: '' }
+      }
+
+      const rt = await createRuntime({
+        env: h.env,
+        desktop: { platform: 'darwin', appDirs: setup.appDirs, exec },
+        orcaShim: setup.orcaShim,
+      })
+
+      const chatRes = await startAiTask(rt, { text: 'check my quota', account: 'agy:002' })
+      assert.equal(chatRes.opened, true)
+      assert.equal(chatRes.terminal, 'orca')
+      assert.equal(chatRes.surface, 'chat')
+      assert.equal(chatRes.command, null)
+      const launchCall = calls.find((c) => c.args[0] === 'agent' && c.args[1] === 'launch')
+      assert.ok(launchCall)
+      assert.ok(launchCall.args.includes('--agent'))
+      assert.ok(launchCall.args.includes('antigravity'))
+      assert.ok(launchCall.args.includes('--surface'))
+      assert.ok(launchCall.args.includes('chat'))
+      assert.ok(calls.some((c) => c.file === '/usr/bin/open' && c.args.includes('com.stablyai.orca')))
+
+      // Terminal override opens via `orca terminal create`
+      calls.length = 0
+      const termRes = await startAiTask(rt, {
+        text: 'check in terminal',
+        account: 'agy:002',
+        surface: 'terminal',
+      })
+      assert.equal(termRes.opened, true)
+      assert.equal('surface' in termRes ? termRes.surface : undefined, 'terminal')
+      assert.ok(calls.some((c) => c.args[0] === 'terminal' && c.args[1] === 'create'))
+
+      // Fail-closed for non-main agy when shim is inactive
+      const noShim = await seedAgyWithShim(h, { activeShim: false })
+      const rtNoShim = await createRuntime({
+        env: h.env,
+        desktop: { platform: 'darwin', appDirs: noShim.appDirs, exec },
+        orcaShim: noShim.orcaShim,
+      })
+      const blocked = await startAiTask(rtNoShim, {
+        text: 'should block',
+        account: 'agy:002',
+        surface: 'chat',
+      })
+      assert.equal(blocked.opened, false)
+      assert.equal(blocked.reason, 'orca-shim-inactive')
+      assert.ok(blocked.command?.includes('ask --run'))
+
+      const fallbackExec = async (_file: string, args: readonly string[]) => {
+        if (args[0] === 'worktree') {
+          return { code: 0, stdout: JSON.stringify({ ok: true, result: { worktrees: [] } }), stderr: '' }
+        }
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            ok: true,
+            result: { outcome: { kind: 'terminal', handle: 'term_1' }, receipt: { detail: 'fallback' } },
+          }),
+          stderr: '',
+        }
+      }
+      const rtFallback = await createRuntime({
+        env: h.env,
+        desktop: { platform: 'darwin', appDirs: setup.appDirs, exec: fallbackExec },
+        orcaShim: setup.orcaShim,
+      })
+      const fb = await startAiTask(rtFallback, { text: 'silent terminal fallback', account: 'agy:002' })
+      assert.equal(fb.opened, false)
+      assert.equal(fb.reason, 'failed')
+
+      const parsedSpec = parseTaskSpec(
+        JSON.stringify({
+          specVersion: 1,
+          account: 'agy:002',
+          terminal: 'orca',
+          surface: 'chat',
+          prompt: 'hi',
+        }),
+      )
+      assert.equal(parsedSpec.surface, 'chat')
+      assert.throws(() => parseTaskSpec(JSON.stringify({ specVersion: 1, surface: 'browser', prompt: 'hi' })))
+      const choices = await taskChoices(rt)
+      assert.equal(choices.orcaSurface, 'chat')
+      checkSchema('ask-choices', JSON.stringify(choices))
+    })
+  })
+
+  it('opens historical agy sessions in Orca Chat with worktree + transcript path and supports terminal in-place resume', async () => {
+    await withFakeHome(async (h) => {
+      const setup = await seedAgyWithShim(h, { activeShim: true })
+      const projDir = h.path('work/demo-app')
+      await mkdir(projDir, { recursive: true })
+      const sid = '11111111-2222-3333-4444-555555555555'
+      await seedAgyHistoryDb(h.path('.gemini/antigravity-cli-002'), [
+        { id: sid, title: 'Fix login banner', cwd: projDir, updatedAt: '2026-11-30T09:00:00.000Z' },
+      ])
+      const transcriptRel = `.gemini/antigravity-cli-002/brain/${sid}/.system_generated/logs/transcript.jsonl`
+      await h.write(transcriptRel, '{"type":"PLANNER_RESPONSE","content":"hi"}\n')
+
+      const calls: { file: string; args: readonly string[] }[] = []
+      const exec = async (file: string, args: readonly string[]) => {
+        calls.push({ file, args })
+        if (args[0] === 'worktree') {
+          return {
+            code: 0,
+            stdout: JSON.stringify({
+              ok: true,
+              result: { worktrees: [{ id: `repo-1::${projDir}`, path: projDir, lastActivityAt: 100 }] },
+            }),
+            stderr: '',
+          }
+        }
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            ok: true,
+            result: { launch: { outcome: { kind: 'structured', handle: 'orca_session_id:chat-hist-1' } } },
+          }),
+          stderr: '',
+        }
+      }
+
+      const rt = await createRuntime({
+        env: h.env,
+        desktop: { platform: 'darwin', appDirs: setup.appDirs, exec },
+        orcaShim: setup.orcaShim,
+      })
+      try {
+        const res = await openHistorySession(rt, { id: sid, lang: 'en' })
+        assert.equal(res.opened, true)
+        assert.equal(res.surface, 'chat')
+        assert.equal(res.account, 'agy:002')
+        assert.equal(res.worktreeFallback, false)
+        const launch = calls.find((c) => c.args[0] === 'agent' && c.args[1] === 'launch')
+        assert.ok(launch)
+        const wtIdx = launch.args.indexOf('--worktree')
+        assert.equal(launch.args[wtIdx + 1], `id:repo-1::${projDir}`)
+        const promptArg = launch.args.find((a) => a.startsWith('--prompt='))
+        const promptText = promptArg ? promptArg.slice('--prompt='.length) : ''
+        assert.ok(promptText.includes('Fix login banner'))
+        assert.ok(promptText.includes(sid))
+        assert.ok(promptText.includes(h.path(transcriptRel)))
+
+        // Terminal surface creates a `resume` task that `cmdAsk --run` executes with `--conversation <sid>`
+        const termOpen = await openHistorySession(rt, { id: sid, surface: 'terminal' })
+        assert.equal(termOpen.opened, true)
+        assert.equal(termOpen.surface, 'terminal')
+        const m = /ask --run '([a-f0-9]{16})'/.exec(termOpen.command ?? '')
+        assert.ok(m?.[1])
+        await fakeHost(h, 'agy')
+        const code = await cmdAsk(
+          {
+            positionals: [],
+            flags: new Map([
+              ['run', m[1]],
+              ['state-dir', rt.paths.stateDir],
+            ]),
+            rest: [],
+          },
+          { out: () => {}, err: () => {} },
+          rt,
+        )
+        assert.equal(code, 0)
+        const recs = await readHostLog(h, 'agy')
+        const rec = recs[recs.length - 1]
+        assert.ok(rec?.argv.includes('--app_data_dir=antigravity-cli-002'))
+        assert.ok(rec?.argv.includes('--conversation'))
+        assert.ok(rec?.argv.includes(sid))
+      } finally {
+        await closeHistory(rt)
+      }
+    })
+  })
+
+  it('supports `sideby orca surface`, Panel `/api/orca/surface`, and `/api/history/open` without leaking orcaSessionId', async () => {
+    await withFakeHome(async (h) => {
+      const setup = await seedAgyWithShim(h, { activeShim: true })
+      const sid = '22222222-2222-3333-4444-555555555555'
+      await seedAgyHistoryDb(h.path('.gemini/antigravity-cli-002'), [
+        { id: sid, title: 'Refactor panel', updatedAt: '2026-11-30T09:30:00.000Z' },
+      ])
+
+      const preview = await sideby(h, ['orca', 'surface', 'terminal', '--json'])
+      assert.equal(preview.code, 10)
+      const previewJson = checkSchema('orca-surface', preview.out)
+      assert.equal(previewJson.changed, true)
+      assert.equal(previewJson.applied, false)
+
+      const applied = await sideby(h, ['orca', 'surface', 'terminal', '--yes', '--json'])
+      assert.equal(applied.code, 0)
+      const appliedJson = checkSchema('orca-surface', applied.out)
+      assert.equal(appliedJson.surface, 'terminal')
+      assert.equal(appliedJson.applied, true)
+
+      const exec = async (_file: string, args: readonly string[]) => {
+        if (args[0] === 'worktree') {
+          return { code: 0, stdout: JSON.stringify({ ok: true, result: { worktrees: [] } }), stderr: '' }
+        }
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            ok: true,
+            result: {
+              outcome: {
+                kind: 'structured',
+                sessionId: 'secret-orca-id',
+                handle: 'orca_session_id:secret-orca-id',
+              },
+            },
+          }),
+          stderr: '',
+        }
+      }
+      const rt = await createRuntime({
+        env: h.env,
+        desktop: { platform: 'darwin', appDirs: setup.appDirs, exec },
+        orcaShim: setup.orcaShim,
+      })
+      let panel!: ReturnType<typeof createPanelHandler>
+      const server = createServer((req, res) => {
+        void panel(req, res)
+      })
+      await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()))
+      try {
+        const addr = server.address() as { port: number }
+        panel = createPanelHandler({ runtime: rt, allowedHosts: [`127.0.0.1:${addr.port}`] })
+        const origin = `http://127.0.0.1:${addr.port}`
+        const post = async (path: string, body: unknown) => {
+          const r = await fetch(`${origin}${path}`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              origin,
+              'x-sideby-token': panel.token,
+            },
+            body: JSON.stringify(body),
+          })
+          return { status: r.status, body: (await r.json()) as Record<string, unknown> }
+        }
+        const st1 = await post('/api/orca/status', {})
+        assert.equal(st1.status, 200)
+        assert.equal(st1.body.surface, 'terminal')
+
+        const sw = await post('/api/orca/surface', { surface: 'chat' })
+        assert.equal(sw.status, 200)
+        assert.equal(sw.body.surface, 'chat')
+
+        const ho = await post('/api/history/open', { id: sid, surface: 'chat', lang: 'zh' })
+        assert.equal(ho.status, 200)
+        assert.equal(ho.body.opened, true)
+        assert.equal(ho.body.surface, 'chat')
+        assert.equal('orcaSessionId' in ho.body, false, 'Panel must never receive raw orcaSessionId')
+      } finally {
+        await new Promise<void>((r) => {
+          server.close(() => r())
+          server.closeAllConnections()
+        })
+        await closeHistory(rt)
+      }
+    })
+  })
+})

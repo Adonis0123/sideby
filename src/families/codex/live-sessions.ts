@@ -195,8 +195,8 @@ export const codexLiveSessions: LiveSessionReader = {
     const names = await titles(account.dir, problems, account.ref)
     const seen = new Set<string>()
     const out: RawLiveSession[] = []
-    // `lsof` takes a moment per process: ask a few at once.
-    const open = await mapLimit(mine, 4, async (pid) => ({ pid, files: await procs.openFiles(pid) }))
+    // WHY: systemDeps coalesces concurrent openFiles calls into one batched `lsof`, so allow up to 32 PIDs per wave.
+    const open = await mapLimit(mine, 32, async (pid) => ({ pid, files: await procs.openFiles(pid) }))
     for (const { pid, files } of open) {
       for (const f of files) {
         if (!isInside(root, f) || !ROLLOUT_ID.test(basename(f))) continue

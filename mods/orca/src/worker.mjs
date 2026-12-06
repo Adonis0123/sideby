@@ -7,13 +7,26 @@ import { stat } from 'node:fs/promises'
 import { basename } from 'node:path'
 
 const STATUS_BAR_ID = 'current-session'
+const CHAT_TARGET_BAR_ID = 'chat-target'
+const MAX_CHAT_BATCH = 100
 const PLUGIN_KEY = 'local.sideby-sessions'
 const PANEL_ID = 'sessions'
 const COMMAND_TIMEOUT_MS = 12_000
 const ORCA_LIST_TIMEOUT_MS = 4_500
 const CLIPBOARD_TIMEOUT_MS = 3_000
 const OPEN_PANEL_TIMEOUT_MS = 4_000
+const OPEN_SESSION_TIMEOUT_MS = 6_000
+const HISTORY_LIMIT = 20
+// WHY: `sideby history --json` answers only after a cold History Index is built, which can take about a minute.
+const HISTORY_SEARCH_TIMEOUT_MS = 120_000
+const RESUME_GUARD_MS = 120_000
+const HISTORY_RESUME_TIMEOUT_MS = 30_000
+// ADR-0113: Orca's error codes when the tab or worktree a jump names is gone (Orca 1.4.290, 2026-12-05).
+const GONE_CODES = new Set(['terminal_handle_stale', 'terminal_not_found', 'selector_not_found'])
 const DEFAULT_POLL_MS = 15_000
+const DEFAULT_EVENT_DEBOUNCE_MS = 1_500
+const DEFAULT_EVENT_MIN_GAP_MS = 4_000
+const DEFAULT_CLI_AGENTS_CACHE_MS = 15_000
 const FRESH_SNAPSHOT_MS = 2_500
 const MAX_LABEL_LEN = 64
 const VALID_STATUSES = new Set(['needs-you', 'busy', 'idle', 'sleeping', 'unknown'])
@@ -43,9 +56,18 @@ function stripOrcaPrefix(id) {
   return id.startsWith(ORCA_SESSION_PREFIX) ? id.slice(ORCA_SESSION_PREFIX.length) : id
 }
 
+// WHY: with config accountTitle sideby names the tab `[<account> · <title> · <id>]`; the row already shows the account,
+// so only the middle is the title (ADR-0113). A trailing `…` is Orca cutting the tab title short.
 function cleanTitle(raw) {
   if (typeof raw !== 'string') return ''
-  const s = raw.replace(/\s+/g, ' ').trim()
+  let s = raw.replace(/\s+/g, ' ').trim()
+  const label = /^\[(.+?)\]?…?$/.exec(s)
+  if (label && s.startsWith('[')) {
+    const parts = label[1].split(' · ')
+    if (parts.length >= 3) s = parts.slice(1, -1).join(' · ').trim()
+    else if (parts.length === 2) s = parts[1].trim()
+    else if (/^\S+$/.test(label[1])) s = ''
+  }
   if (!s || GENERIC_ORCA_TITLE.test(s)) return ''
   return s
 }
@@ -115,6 +137,17 @@ export function toPanelSession(raw, opts = {}) {
       ? `${account} · ${agentTitle} · ${shortId}`
       : rawLabel || (account && shortId ? `${account} · ${title} · ${shortId}` : title)
 
+  const accountBadge =
+    typeof opts === 'object' && typeof opts?.accountBadge === 'string' ? opts.accountBadge : ''
+  const bindingState =
+    typeof opts === 'object' && typeof opts?.bindingState === 'string' ? opts.bindingState : ''
+  const canTag = typeof opts === 'object' ? Boolean(opts?.canTag) : false
+  const tagKey = typeof opts === 'object' && typeof opts?.tagKey === 'string' ? opts.tagKey : ''
+  const openKind =
+    typeof opts === 'object' && (opts?.openKind === 'tab' || opts?.openKind === 'workspace')
+      ? opts.openKind
+      : ''
+
   return {
     label,
     account,
@@ -128,7 +161,81 @@ export function toPanelSession(raw, opts = {}) {
     guessed: Boolean(raw?.guessed),
     isCurrent,
     inWorkspace,
+    ...(accountBadge ? { accountBadge } : {}),
+    ...(bindingState ? { bindingState } : {}),
+    ...(canTag ? { canTag: true } : {}),
+    ...(tagKey ? { tagKey } : {}),
+    ...(openKind ? { openKind } : {}),
   }
+}
+
+/** ADR-0113: the deepest workspace path containing `cwd`, or '' (`orca worktree activate` needs the exact path). */
+export function deepestWorkspace(cwd, paths) {
+  const dir = normalizePath(cwd)
+  let best = ''
+  if (!dir) return best
+  for (const p of paths) {
+    const w = normalizePath(p)
+    if (w && (dir === w || dir.startsWith(`${w}/`)) && w.length > best.length) best = w
+  }
+  return best
+}
+
+export function openTargetFor(raw, workspacePaths) {
+  const handle = typeof raw?.orcaTerminal === 'string' ? raw.orcaTerminal.trim() : ''
+  if (handle) return { kind: 'tab', handle }
+  const path = deepestWorkspace(raw?.cwd, workspacePaths)
+  return path ? { kind: 'workspace', path } : null
+}
+
+/**
+ * ADR-0116: one `sideby history --json` row as the panel sees it, with the action its main button takes: `open`
+ * (running in Orca, same path as ADR-0113), `elsewhere` (running outside Orca: resuming would start a second copy) or
+ * `resume` (`sideby history open --terminal orca`). Transcript paths and resume commands stay in the worker.
+ */
+export function toPanelHistoryRow(raw, openTargets, openAccounts) {
+  const sessionId = typeof raw?.sessionId === 'string' ? raw.sessionId : ''
+  if (!sessionId) return null
+  const live = raw?.live === true
+  const owner = openAccounts?.get(sessionId)
+  const inOrca = openTargets?.has(sessionId) && (!owner || owner === raw?.account)
+  const action = live ? (inOrca ? 'open' : 'elsewhere') : 'resume'
+  const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : '')
+  const title = str(raw?.title) || extractShortId(sessionId)
+  const snippet = str(raw?.snippet) || str(raw?.preview)
+  return {
+    key: historyKey({ account: str(raw?.account), sessionId }),
+    sessionId,
+    title,
+    accountLabel: str(raw?.accountLabel) || str(raw?.account),
+    family: str(raw?.family),
+    ...(str(raw?.projectName) ? { projectName: str(raw.projectName) } : {}),
+    ...(str(raw?.cwd) ? { cwd: str(raw.cwd) } : {}),
+    ...(str(raw?.updatedAt) ? { updatedAt: str(raw.updatedAt) } : {}),
+    ...(snippet ? { snippet: snippet.replace(/\s+/g, ' ').slice(0, 240) } : {}),
+    live,
+    action,
+  }
+}
+
+/** Splits the search box into `sideby history` words; quotes stay in the words, so a "quoted phrase" still matches as one. */
+export function historyWords(query) {
+  return String(query ?? '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+}
+
+/** The key of one past-session row: the same id can exist in two Accounts (a copied or linked record), ADR-0116. */
+export function historyKey(row) {
+  return `${row?.account ?? ''}\u0000${row?.sessionId ?? ''}`
+}
+
+/** What the panel may show when the clipboard is unavailable: no transcript path, no command (ADR-0116). */
+export function safeHistoryReference(row) {
+  const short = extractShortId(row.sessionId) || row.sessionId
+  const where = row.cwd ? `, working directory ${row.cwd}` : ''
+  return `${row.accountLabel}'s session ${short} (${row.title})${where}. Find it with: sideby history show ${row.sessionId}`
 }
 
 export function sleepingChatToPanelEntry(agent, opts = {}) {
@@ -140,19 +247,26 @@ export function sleepingChatToPanelEntry(agent, opts = {}) {
     bareId.slice(0, 8)
   const cwd =
     cwdFromWorktreeId(agent?.worktreeId) || (typeof opts.workspacePath === 'string' ? opts.workspacePath : '')
-  const account = sleepingAgentLabel(agent?.agent)
+  const account =
+    (typeof opts.accountOverride === 'string' && opts.accountOverride.trim()) ||
+    sleepingAgentLabel(agent?.agent)
   const shortId = bareId.slice(0, 8)
   const addressableId = `${ORCA_SESSION_PREFIX}${bareId}`
   const label = `${account} · ${title} · ${shortId}`
   const reference = cwd
     ? `Orca ${account} chat ${addressableId} (${title}), working directory ${cwd}. Message it with \`sideby send ${addressableId} "<text>"\` (or \`orca orchestration send --to ${addressableId}\`) to wake it up.`
     : `Orca ${account} chat ${addressableId} (${title}). Message it with \`sideby send ${addressableId} "<text>"\` (or \`orca orchestration send --to ${addressableId}\`) to wake it up.`
+  const sessionId = `sleeping:${shortId}:${bareId.slice(-4)}`
+  const accountBadge = typeof opts.accountBadge === 'string' ? opts.accountBadge : ''
+  const bindingState = typeof opts.bindingState === 'string' ? opts.bindingState : ''
+  const canTag = Boolean(opts.canTag)
+  const tagKey = canTag ? sessionId : ''
   const panelSession = {
     label,
     account,
     title,
     shortId,
-    sessionId: `sleeping:${shortId}:${bareId.slice(-4)}`,
+    sessionId,
     reference: '',
     status: 'sleeping',
     ...(cwd ? { cwd } : {}),
@@ -160,9 +274,15 @@ export function sleepingChatToPanelEntry(agent, opts = {}) {
     guessed: false,
     isCurrent: false,
     inWorkspace: Boolean(opts.inWorkspace),
+    ...(accountBadge ? { accountBadge } : {}),
+    ...(bindingState ? { bindingState } : {}),
+    ...(canTag ? { canTag: true } : {}),
+    ...(tagKey ? { tagKey } : {}),
+    ...(cwd ? { openKind: 'workspace' } : {}),
   }
   return {
     panelSession,
+    bareId,
     copyTarget: {
       idText: addressableId,
       referenceText: reference,
@@ -271,6 +391,39 @@ export function buildStatusBarUpdate(snapshot) {
   }
 }
 
+export function buildTargetBarUpdate(snapshot) {
+  const oc = snapshot?.orcaChat
+  if (!oc?.supported || (oc.agyAccountCount ?? 0) <= 1 || snapshot?.error) {
+    return {
+      id: CHAT_TARGET_BAR_ID,
+      text: 'New Chat: Auto',
+      icon: 'agent',
+      tone: 'neutral',
+      tooltip: 'Default agy account for new Antigravity Chats',
+      visible: false,
+    }
+  }
+  const target = oc.target
+  const chosen = target?.resolvedLabel || target?.resolvedAccount || target?.account || 'Auto'
+  const text = target?.mode === 'auto' ? `New Chat: Auto → ${chosen}` : `New Chat: ${chosen}`
+  const needsSetup = oc.orcaManagedConflict || !oc.shimActive || oc.chatAgySignedOut === true
+  const tooltip = oc.orcaManagedConflict
+    ? 'Orca native Antigravity account is active — click to open sideby Sessions'
+    : !oc.shimActive
+      ? 'Setup needed (`sideby orca setup --yes`) before new Chats use this account — click to open sideby Sessions'
+      : oc.chatAgySignedOut === true
+        ? 'Main agy:main is signed out in Orca — click to open sideby Sessions'
+        : `New Antigravity Chats open on ${chosen} — click to change in sideby Sessions`
+  return {
+    id: CHAT_TARGET_BAR_ID,
+    text,
+    icon: 'agent',
+    tone: needsSetup ? 'warning' : 'neutral',
+    tooltip,
+    visible: true,
+  }
+}
+
 function orcaBins() {
   return [process.env.ORCA_CLI_COMMAND, 'orca', '/Applications/Orca.app/Contents/Resources/bin/orca'].filter(
     (b) => typeof b === 'string' && b.length > 0,
@@ -316,7 +469,10 @@ function defaultReadSessions(signal) {
             resolve({ sessions: [], error: BAD_OUTPUT_MSG })
             return
           }
-          resolve({ sessions: parsed.sessions, error: null })
+          const problems = Array.isArray(parsed.problems)
+            ? parsed.problems.filter((p) => typeof p === 'string')
+            : []
+          resolve({ sessions: parsed.sessions, error: null, problems })
         } catch {
           resolve({ sessions: [], error: BAD_OUTPUT_MSG })
         }
@@ -356,6 +512,130 @@ function defaultReadOrcaCliAgents(signal) {
   }
   return tryBin(0)
 }
+
+function defaultReadOrcaChats(ids, signal) {
+  const bin = process.env.SIDEBY_BIN || 'sideby'
+  return new Promise((resolve) => {
+    let done = false
+    let stdout = ''
+    let child
+    const finish = (val) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      resolve(val)
+    }
+    try {
+      child = spawn(bin, ['orca', 'chats', '--ids-stdin', '--json'], {
+        stdio: ['pipe', 'pipe', 'ignore'],
+        signal,
+      })
+    } catch {
+      resolve(null)
+      return
+    }
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGTERM')
+      } catch {}
+      finish(null)
+    }, COMMAND_TIMEOUT_MS)
+    timer.unref?.()
+    child.stdout?.setEncoding('utf8')
+    child.stdout?.on('data', (chunk) => {
+      if (stdout.length < 1024 * 1024) stdout += chunk
+    })
+    child.once('error', () => finish(null))
+    child.stdin?.once('error', () => {})
+    child.once('close', (code) => {
+      if (code !== 0) {
+        finish(null)
+        return
+      }
+      try {
+        const parsed = JSON.parse(stdout)
+        if (parsed?.schemaVersion !== 1 || !Array.isArray(parsed?.bindings)) {
+          finish(null)
+          return
+        }
+        finish(parsed)
+      } catch {
+        finish(null)
+      }
+    })
+    child.stdin?.end(JSON.stringify({ ids }))
+  })
+}
+
+function runSidebyJsonCommand(args, signal, timeout = COMMAND_TIMEOUT_MS) {
+  const bin = process.env.SIDEBY_BIN || 'sideby'
+  return new Promise((resolve) => {
+    execFile(bin, args, { timeout, maxBuffer: 2 * 1024 * 1024, signal }, (err, stdout, stderr) => {
+      if (!err) {
+        try {
+          resolve({ ok: true, data: JSON.parse(String(stdout ?? '')) })
+        } catch {
+          resolve({ ok: true, data: {} })
+        }
+        return
+      }
+      if (err.code === 'ABORT_ERR' || err.name === 'AbortError') {
+        resolve({ ok: false, error: 'Request cancelled.' })
+        return
+      }
+      if (err.code === 'ENOENT') {
+        resolve({ ok: false, error: NO_SIDEBY_MSG })
+        return
+      }
+      try {
+        const parsed = JSON.parse(String(stdout ?? ''))
+        if (typeof parsed?.error === 'string' && parsed.error) {
+          resolve({ ok: false, error: parsed.error })
+          return
+        }
+        if (parsed && typeof parsed === 'object') {
+          const why = [parsed.detail, parsed.reason].find((v) => typeof v === 'string' && v)
+          resolve({ ok: false, error: why || String(stderr ?? '').trim() || err.message, data: parsed })
+          return
+        }
+      } catch {
+        // WHY: fall back to stderr or generic message when non-JSON failure occurs.
+      }
+      resolve({ ok: false, error: String(stderr ?? '').trim() || err.message || 'sideby command failed.' })
+    })
+  })
+}
+
+const defaultSetOrcaTarget = (value, signal) =>
+  runSidebyJsonCommand(['orca', 'target', String(value), '--yes', '--json'], signal)
+
+const defaultSetOrcaAutoTag = (enabled, signal) =>
+  runSidebyJsonCommand(['orca', 'auto-tag', enabled ? 'on' : 'off', '--yes', '--json'], signal)
+
+const defaultTagOrcaChat = (orcaSessionId, signal) =>
+  runSidebyJsonCommand(['orca', 'tag', String(orcaSessionId), '--yes', '--json'], signal)
+
+const defaultSearchHistory = (words, signal) =>
+  runSidebyJsonCommand(
+    ['history', '--limit', String(HISTORY_LIMIT), '--json', '--', ...words],
+    signal,
+    HISTORY_SEARCH_TIMEOUT_MS,
+  )
+
+const defaultResumeHistory = (sessionId, account, signal) =>
+  runSidebyJsonCommand(
+    [
+      'history',
+      'open',
+      sessionId,
+      ...(account ? ['--account', account] : []),
+      '--terminal',
+      'orca',
+      '--json',
+    ],
+    signal,
+    HISTORY_RESUME_TIMEOUT_MS,
+  )
 
 function clipboardPrograms() {
   if (process.platform === 'darwin') return [['pbcopy', []]]
@@ -438,12 +718,63 @@ function defaultOpenPanel() {
   return tryBin(0)
 }
 
+// WHY: the worker runs the Orca CLI with the handle it already holds instead of `sideby sessions open`, so a click
+// does not wait for sideby to list every session again; the result is the same command the CLI runs (ADR-0113).
+function defaultOpenInOrca(target) {
+  const args =
+    target.kind === 'tab'
+      ? ['terminal', 'switch', '--terminal', target.handle, '--json']
+      : ['worktree', 'activate', '--worktree', `path:${target.path}`, '--json']
+  const bins = orcaBins()
+  const tryBin = (idx) => {
+    if (idx >= bins.length) return Promise.resolve({ ok: false, gone: false })
+    return new Promise((resolve) => {
+      execFile(
+        bins[idx],
+        args,
+        { timeout: OPEN_SESSION_TIMEOUT_MS, maxBuffer: 256 * 1024 },
+        (err, stdout) => {
+          let parsed = null
+          try {
+            parsed = JSON.parse(String(stdout ?? ''))
+          } catch {}
+          if (parsed?.ok === true && !err) {
+            resolve({ ok: true })
+            return
+          }
+          const code = parsed?.error?.code
+          if (typeof code === 'string') {
+            resolve({ ok: false, gone: GONE_CODES.has(code) })
+            return
+          }
+          if (err?.code === 'ENOENT') {
+            resolve(tryBin(idx + 1))
+            return
+          }
+          resolve({ ok: false, gone: false })
+        },
+      )
+    })
+  }
+  return tryBin(0)
+}
+
 let deps = {
   readSessions: defaultReadSessions,
   readOrcaCliAgents: defaultReadOrcaCliAgents,
+  readOrcaChats: defaultReadOrcaChats,
+  setOrcaTarget: defaultSetOrcaTarget,
+  setOrcaAutoTag: defaultSetOrcaAutoTag,
+  tagOrcaChat: defaultTagOrcaChat,
   copyText: defaultCopyText,
   openPanel: defaultOpenPanel,
+  openInOrca: defaultOpenInOrca,
+  searchHistory: defaultSearchHistory,
+  resumeHistory: defaultResumeHistory,
   pollIntervalMs: DEFAULT_POLL_MS,
+  eventDebounceMs: DEFAULT_EVENT_DEBOUNCE_MS,
+  eventMinGapMs: DEFAULT_EVENT_MIN_GAP_MS,
+  cliAgentsCacheMs: DEFAULT_CLI_AGENTS_CACHE_MS,
 }
 
 // WHY: injectable seams let worker unit tests verify matching, projection, and copy paths without
@@ -452,9 +783,19 @@ export function setWorkerDepsForTest(overrides) {
   deps = {
     readSessions: overrides?.readSessions ?? defaultReadSessions,
     readOrcaCliAgents: overrides?.readOrcaCliAgents ?? defaultReadOrcaCliAgents,
+    readOrcaChats: overrides?.readOrcaChats ?? defaultReadOrcaChats,
+    setOrcaTarget: overrides?.setOrcaTarget ?? defaultSetOrcaTarget,
+    setOrcaAutoTag: overrides?.setOrcaAutoTag ?? defaultSetOrcaAutoTag,
+    tagOrcaChat: overrides?.tagOrcaChat ?? defaultTagOrcaChat,
     copyText: overrides?.copyText ?? defaultCopyText,
     openPanel: overrides?.openPanel ?? defaultOpenPanel,
+    openInOrca: overrides?.openInOrca ?? defaultOpenInOrca,
+    searchHistory: overrides?.searchHistory ?? defaultSearchHistory,
+    resumeHistory: overrides?.resumeHistory ?? defaultResumeHistory,
     pollIntervalMs: overrides?.pollIntervalMs ?? DEFAULT_POLL_MS,
+    eventDebounceMs: overrides?.eventDebounceMs ?? DEFAULT_EVENT_DEBOUNCE_MS,
+    eventMinGapMs: overrides?.eventMinGapMs ?? DEFAULT_EVENT_MIN_GAP_MS,
+    cliAgentsCacheMs: overrides?.cliAgentsCacheMs ?? DEFAULT_CLI_AGENTS_CACHE_MS,
   }
 }
 
@@ -470,10 +811,25 @@ export default function activate(orca) {
   let lastSnapshot = null
   let lastSnapshotJson = ''
   let lastStatusBarJson = ''
+  let lastTargetBarJson = ''
+  let targetBarShown = false
   let copyTargets = new Map()
+  let tagTargets = new Map()
+  let openTargets = new Map()
+  let historyTargets = new Map()
+  let openAccounts = new Map()
+  let liveKeys = new Set()
+  let sessionProblems = []
+  const resuming = new Map()
+  let historySearch = null
   let inFlight = null
   let pendingPost = false
   let pendingRefresh = false
+  let pendingForceCli = false
+  let lastRefreshEndMs = 0
+  let lastCliAgents = []
+  let lastCliAgentsAt = 0
+  let eventTimer = null
   let disposed = false
 
   async function readOrcaContext(overrideContext) {
@@ -508,14 +864,13 @@ export default function activate(orca) {
 
     let workspacePath = null
     const workspaceById = new Map()
+    const workspacePaths = []
     let agents = []
 
     const [wsListRes, agentsRes] = await Promise.all([
-      workspaceId
-        ? orca.host
-            .call('workspace.list', { includeStatus: false }, { signal: controller.signal })
-            .catch(() => null)
-        : Promise.resolve(null),
+      orca.host
+        .call('workspace.list', { includeStatus: false }, { signal: controller.signal })
+        .catch(() => null),
       workspaceId
         ? orca.host.call('agents.list', { workspaceId }, { signal: controller.signal }).catch(() => null)
         : Promise.resolve(null),
@@ -525,6 +880,7 @@ export default function activate(orca) {
       for (const w of wsListRes.workspaces) {
         if (typeof w?.id === 'string' && typeof w?.path === 'string' && w.path) {
           workspaceById.set(w.id, w.path)
+          if (w.hostId === 'local' || w.hostId === null || w.hostId === undefined) workspacePaths.push(w.path)
         }
       }
       const ws = wsListRes.workspaces.find((w) => w?.id === workspaceId)
@@ -535,29 +891,62 @@ export default function activate(orca) {
       agents = agentsRes.agents
     }
 
-    return { workspaceId, workspaceName, workspacePath, workspaceById, agents }
+    return { workspaceId, workspaceName, workspacePath, workspaceById, workspacePaths, agents }
   }
 
   async function updateStatusBar(snapshot) {
     if (disposed) return
     const next = buildStatusBarUpdate(snapshot)
     const serialized = JSON.stringify(next)
-    if (serialized === lastStatusBarJson) return
-    lastStatusBarJson = serialized
+    if (serialized !== lastStatusBarJson) {
+      lastStatusBarJson = serialized
+      try {
+        await orca.host.call('statusBar.update', next, { signal: controller.signal })
+      } catch (err) {
+        lastStatusBarJson = ''
+        orca.log(`statusBar.update failed: ${err instanceof Error ? err.message : String(err)}`)
+      }
+    }
+    const nextTarget = buildTargetBarUpdate(snapshot)
+    if (!nextTarget.visible && !targetBarShown) return
+    const serializedTarget = JSON.stringify(nextTarget)
+    if (serializedTarget === lastTargetBarJson) return
+    lastTargetBarJson = serializedTarget
     try {
-      await orca.host.call('statusBar.update', next, { signal: controller.signal })
+      await orca.host.call('statusBar.update', nextTarget, { signal: controller.signal })
+      targetBarShown = nextTarget.visible
     } catch (err) {
-      lastStatusBarJson = ''
+      lastTargetBarJson = ''
       orca.log(`statusBar.update failed: ${err instanceof Error ? err.message : String(err)}`)
     }
   }
 
-  async function runRefresh(postToPanels, overrideContext) {
+  async function readCliAgentsCached(force) {
+    const cacheMs = deps.cliAgentsCacheMs
+    if (!force && cacheMs > 0 && lastCliAgentsAt > 0 && Date.now() - lastCliAgentsAt < cacheMs) {
+      return lastCliAgents
+    }
+    try {
+      const list = await deps.readOrcaCliAgents(controller.signal)
+      if (!disposed && !controller.signal.aborted) {
+        lastCliAgents = Array.isArray(list) ? list : []
+        lastCliAgentsAt = Date.now()
+      }
+      return Array.isArray(list) ? list : []
+    } catch {
+      return []
+    }
+  }
+
+  async function runRefresh(postToPanels, overrideContext, forceCliAgents = false) {
     const [rawResult, orcaCtx, cliAgents] = await Promise.all([
       deps.readSessions(controller.signal),
       readOrcaContext(overrideContext),
-      deps.readOrcaCliAgents(controller.signal).catch(() => []),
+      readCliAgentsCached(forceCliAgents),
     ])
+    if (!disposed && !rawResult?.aborted) {
+      sessionProblems = Array.isArray(rawResult?.problems) ? rawResult.problems : []
+    }
     if (disposed || rawResult?.aborted) {
       return (
         lastSnapshot ?? {
@@ -571,20 +960,107 @@ export default function activate(orca) {
     const rawSessions = Array.isArray(rawResult?.sessions) ? rawResult.sessions : []
     const currentId = findCurrentSessionId(rawSessions, orcaCtx.agents)
     const nextCopyTargets = new Map()
+    const nextTagTargets = new Map()
+    const nextOpenTargets = new Map()
+    const nextOpenAccounts = new Map()
+    const nextLiveKeys = new Set()
     const liveOrcaIds = new Set()
     const orderById = new Map()
 
     const validRaw = rawSessions.filter((s) => typeof s?.sessionId === 'string' && s.sessionId.length > 0)
     const transcriptTimes = await Promise.all(validRaw.map((s) => readFileCreatedMs(s.transcript)))
 
+    // WHY: collect Antigravity Chat IDs only from live `agy` sessions and local sleeping Antigravity Chats for one batch lookup (ADR-0096).
+    const chatIds = []
+    const chatIdSet = new Set()
+    for (const s of validRaw) {
+      const oid = stripOrcaPrefix(s.orcaSessionId)
+      if (!oid) continue
+      liveOrcaIds.add(oid)
+      if (s.family === 'agy' && !chatIdSet.has(oid)) {
+        chatIdSet.add(oid)
+        chatIds.push(oid)
+      }
+    }
+    const sleepingCandidates = []
+    if (!rawResult?.error && Array.isArray(cliAgents)) {
+      for (const a of cliAgents) {
+        if (a?.kind !== 'chat' || a?.hostId !== 'local') continue
+        const bareId = stripOrcaPrefix(a?.orcaSessionId)
+        if (!bareId || liveOrcaIds.has(bareId)) continue
+        const isAgyChat = !a?.agent || a.agent === 'antigravity'
+        sleepingCandidates.push({ agent: a, bareId, isAgyChat })
+        if (isAgyChat && !chatIdSet.has(bareId)) {
+          chatIdSet.add(bareId)
+          chatIds.push(bareId)
+        }
+      }
+    }
+
+    const queriedIds = chatIds.slice(0, MAX_CHAT_BATCH)
+    const chatsInfo = !rawResult?.error
+      ? await deps.readOrcaChats(queriedIds, controller.signal).catch(() => null)
+      : null
+    const bindingByOid = new Map()
+    if (chatsInfo && Array.isArray(chatsInfo.bindings)) {
+      for (let i = 0; i < queriedIds.length; i++) {
+        if (chatsInfo.bindings[i]) bindingByOid.set(queriedIds[i], chatsInfo.bindings[i])
+      }
+    }
+
     const mapped = validRaw.map((s, idx) => {
       const oid = stripOrcaPrefix(s.orcaSessionId)
-      if (oid) liveOrcaIds.add(oid)
+      const rawAccount =
+        (typeof s?.accountLabel === 'string' && s.accountLabel.trim()) ||
+        (typeof s?.account === 'string' && s.account.trim()) ||
+        ''
+      const b = s.family === 'agy' && oid ? bindingByOid.get(oid) : undefined
+      let accountBadge = ''
+      let bindingState = ''
+      let canTag = false
+      let tagKey = ''
+      if (s.family === 'agy') {
+        if (b?.state === 'bound') {
+          accountBadge = b.accountLabel || rawAccount
+          bindingState = 'bound'
+          canTag = Boolean(b.canTag)
+        } else if (b?.state === 'bound-disabled') {
+          accountBadge = `${b.accountLabel || b.account || rawAccount} (disabled)`
+          bindingState = 'bound-disabled'
+        } else if (b?.state === 'bound-missing') {
+          accountBadge = `${b.account || 'Missing'} (${b.missingReason || 'missing'})`
+          bindingState = 'bound-missing'
+        } else if (b?.state === 'pre-existing') {
+          accountBadge = rawAccount || 'Pre-existing'
+          bindingState = 'pre-existing'
+        } else if (rawAccount) {
+          accountBadge = rawAccount
+          bindingState = 'bound'
+        }
+      }
+      const openTarget = openTargetFor(s, orcaCtx.workspacePaths)
+      if (openTarget) nextOpenTargets.set(s.sessionId, openTarget)
+      if (typeof s.account === 'string' && s.account) {
+        if (openTarget) nextOpenAccounts.set(s.sessionId, s.account)
+        nextLiveKeys.add(historyKey(s))
+      }
       const panelSession = toPanelSession(s, {
+        openKind: openTarget?.kind,
         isCurrent: currentId !== null && s.sessionId === currentId,
         inWorkspace: isInWorkspacePath(s.cwd, orcaCtx.workspacePath),
         agentTitle: findMatchedAgentTitle(s, orcaCtx.agents),
+        accountBadge,
+        bindingState,
+        canTag,
+        ...(canTag && oid ? { tagKey: s.sessionId } : {}),
       })
+      if (canTag && oid) {
+        tagKey = panelSession.sessionId
+        nextTagTargets.set(tagKey, {
+          orcaSessionId: oid,
+          accountLabel: b?.accountLabel || rawAccount,
+        })
+      }
       // WHY: sort by conversation creation time ascending (matching left-to-right tab opening order)
       // so rows never jump around while background chats produce output (ADR-0088).
       const createdMs =
@@ -603,42 +1079,99 @@ export default function activate(orca) {
 
     // WHY: Orca sleeps idle Antigravity Chat `agy acp` processes while keeping the tab open in `orca agent list`.
     // Include local sleeping Chats so open tabs stay visible and copyable even before sending a wake-up message (ADR-0088).
-    if (!rawResult?.error && Array.isArray(cliAgents)) {
-      for (const a of cliAgents) {
-        if (a?.kind !== 'chat' || a?.hostId !== 'local') continue
-        const bareId = stripOrcaPrefix(a?.orcaSessionId)
-        if (!bareId || liveOrcaIds.has(bareId)) continue
-        const wsPath =
-          cwdFromWorktreeId(a?.worktreeId) ||
-          (typeof a?.worktreeId === 'string' ? (orcaCtx.workspaceById.get(a.worktreeId) ?? '') : '')
-        const inWs =
-          (typeof a?.worktreeId === 'string' &&
-            orcaCtx.workspaceId !== null &&
-            a.worktreeId === orcaCtx.workspaceId) ||
-          isInWorkspacePath(wsPath, orcaCtx.workspacePath)
-        const entry = sleepingChatToPanelEntry(a, { workspacePath: wsPath, inWorkspace: inWs })
-        if (!entry) continue
-        mapped.push(entry.panelSession)
-        const sleepCreated =
-          typeof a?.updatedAt === 'number' && Number.isFinite(a.updatedAt)
-            ? a.updatedAt
-            : Number.MAX_SAFE_INTEGER
-        orderById.set(entry.panelSession.sessionId, sleepCreated)
-        nextCopyTargets.set(entry.panelSession.sessionId, entry.copyTarget)
+    for (const { agent: a, bareId, isAgyChat } of sleepingCandidates) {
+      const wsPath =
+        cwdFromWorktreeId(a?.worktreeId) ||
+        (typeof a?.worktreeId === 'string' ? (orcaCtx.workspaceById.get(a.worktreeId) ?? '') : '')
+      const inWs =
+        (typeof a?.worktreeId === 'string' &&
+          orcaCtx.workspaceId !== null &&
+          a.worktreeId === orcaCtx.workspaceId) ||
+        isInWorkspacePath(wsPath, orcaCtx.workspacePath)
+      const b = isAgyChat ? bindingByOid.get(bareId) : undefined
+      let accountOverride = ''
+      let accountBadge = ''
+      let bindingState = ''
+      let canTag = false
+      if (b?.state === 'bound') {
+        accountOverride = b.accountLabel || b.account || ''
+        accountBadge = accountOverride
+        bindingState = 'bound'
+        canTag = Boolean(b.canTag)
+      } else if (b?.state === 'bound-disabled') {
+        accountOverride = b.accountLabel || b.account || ''
+        accountBadge = `${accountOverride || 'Disabled'} (disabled)`
+        bindingState = 'bound-disabled'
+      } else if (b?.state === 'bound-missing') {
+        accountBadge = `${b.account || 'Account'} (${b.missingReason || 'missing'})`
+        bindingState = 'bound-missing'
+      } else if (b?.state === 'pre-existing') {
+        accountBadge = 'Pre-existing'
+        bindingState = 'pre-existing'
+      } else if (isAgyChat && chatsInfo && (Number(chatsInfo.agyAccountCount) || 0) > 1) {
+        accountBadge = 'Unbound'
+        bindingState = 'unbound'
+      }
+      const entry = sleepingChatToPanelEntry(a, {
+        workspacePath: wsPath,
+        inWorkspace: inWs,
+        accountOverride,
+        accountBadge,
+        bindingState,
+        canTag,
+      })
+      if (!entry) continue
+      mapped.push(entry.panelSession)
+      if (entry.panelSession.cwd) {
+        nextOpenTargets.set(entry.panelSession.sessionId, {
+          kind: 'workspace',
+          path: deepestWorkspace(entry.panelSession.cwd, orcaCtx.workspacePaths) || entry.panelSession.cwd,
+        })
+      }
+      const sleepCreated =
+        typeof a?.updatedAt === 'number' && Number.isFinite(a.updatedAt)
+          ? a.updatedAt
+          : Number.MAX_SAFE_INTEGER
+      orderById.set(entry.panelSession.sessionId, sleepCreated)
+      nextCopyTargets.set(entry.panelSession.sessionId, entry.copyTarget)
+      if (canTag) {
+        nextTagTargets.set(entry.panelSession.sessionId, {
+          orcaSessionId: bareId,
+          accountLabel: accountBadge,
+        })
       }
     }
 
     const sessions = sortSessions(mapped, orderById)
     copyTargets = nextCopyTargets
+    tagTargets = nextTagTargets
+    openTargets = nextOpenTargets
+    openAccounts = nextOpenAccounts
+    liveKeys = nextLiveKeys
+    const orcaChat =
+      chatsInfo && !rawResult?.error
+        ? {
+            supported: true,
+            target: chatsInfo.target,
+            options: Array.isArray(chatsInfo.options) ? chatsInfo.options : [],
+            autoTag: Boolean(chatsInfo.autoTag),
+            shimActive: Boolean(chatsInfo.shimActive),
+            orcaManagedConflict: chatsInfo.orcaManagedConflict ?? null,
+            chatAgySignedOut: chatsInfo.chatAgySignedOut ?? null,
+            agyAccountCount: Number(chatsInfo.agyAccountCount) || 0,
+          }
+        : { supported: false, agyAccountCount: 0 }
     const snapshot = {
       sessions,
       workspaceName: orcaCtx.workspaceName,
+      orcaChat,
       error: typeof rawResult?.error === 'string' ? rawResult.error : null,
       updatedAt: Date.now(),
     }
     const contentKey = JSON.stringify({
       sessions: snapshot.sessions,
       workspaceName: snapshot.workspaceName,
+      orcaChat: snapshot.orcaChat,
       error: snapshot.error,
     })
     const changed = contentKey !== lastSnapshotJson
@@ -651,10 +1184,15 @@ export default function activate(orca) {
     return snapshot
   }
 
-  async function refresh(postToPanels, overrideContext) {
+  async function refresh(postToPanels, overrideContext, forceCliAgents = false) {
+    if (eventTimer) {
+      clearTimeout(eventTimer)
+      eventTimer = null
+    }
     if (inFlight) {
       pendingRefresh = true
       pendingPost = pendingPost || postToPanels
+      pendingForceCli = pendingForceCli || forceCliAgents
       await inFlight
       if (disposed) {
         return (
@@ -677,24 +1215,43 @@ export default function activate(orca) {
         )
       }
       const nextPost = pendingPost
+      const nextForceCli = pendingForceCli
       pendingRefresh = false
       pendingPost = false
-      return refresh(nextPost, overrideContext)
+      pendingForceCli = false
+      return refresh(nextPost, overrideContext, nextForceCli)
     }
-    inFlight = runRefresh(postToPanels, overrideContext).finally(() => {
+    inFlight = runRefresh(postToPanels, overrideContext, forceCliAgents).finally(() => {
+      lastRefreshEndMs = Date.now()
       inFlight = null
     })
     return inFlight
   }
 
+  // WHY: `agent.status.changed` fires rapidly across concurrent Chats; debounce and enforce a minimum gap so
+  // background status churn never turns 15 s polling into a back-to-back subprocess loop (ADR-0088).
+  function scheduleEventRefresh() {
+    if (disposed || eventTimer) return
+    const elapsed = lastRefreshEndMs > 0 ? Date.now() - lastRefreshEndMs : deps.eventMinGapMs
+    const waitMs = Math.max(deps.eventDebounceMs, deps.eventMinGapMs - elapsed, 0)
+    if (waitMs === 0) {
+      void refresh(true)
+      return
+    }
+    eventTimer = setTimeout(() => {
+      eventTimer = null
+      if (!disposed) void refresh(true)
+    }, waitMs)
+    eventTimer.unref?.()
+  }
+
   orca.panels.handle('sessions.list', async () => {
     if (lastSnapshot && Date.now() - lastSnapshot.updatedAt < FRESH_SNAPSHOT_MS) {
-      void refresh(true)
       return lastSnapshot
     }
     return refresh(false)
   })
-  orca.panels.handle('sessions.refresh', async () => refresh(true))
+  orca.panels.handle('sessions.refresh', async () => refresh(true, undefined, true))
   orca.panels.handle('sessions.copy', async (input) => {
     const sessionId = typeof input?.sessionId === 'string' ? input.sessionId : ''
     const as = input?.as === 'id' ? 'id' : 'reference'
@@ -725,8 +1282,191 @@ export default function activate(orca) {
     return { ok: true, copied, text, label, as }
   })
 
+  orca.panels.handle('sessions.open', async (input) => {
+    const sessionId = typeof input?.sessionId === 'string' ? input.sessionId : ''
+    const target = openTargets.get(sessionId)
+    if (!target) {
+      return { ok: false, error: 'This session does not run in Orca. Switch to the app it runs in.' }
+    }
+    const res = await deps.openInOrca(target)
+    if (res?.ok) return { ok: true, kind: target.kind }
+    void refresh(true, undefined, true)
+    return {
+      ok: false,
+      gone: Boolean(res?.gone),
+      error: res?.gone
+        ? target.kind === 'tab'
+          ? 'That tab is closed. List refreshed.'
+          : 'That workspace is gone from Orca. List refreshed.'
+        : 'Orca did not switch. Make sure Orca is open, then try again.',
+    }
+  })
+
+  orca.panels.handle('history.search', async (input) => {
+    const words = historyWords(input?.query)
+    historySearch?.abort()
+    if (words.length === 0) return { ok: true, rows: [], total: 0 }
+    const search = new AbortController()
+    historySearch = search
+    const onStop = () => search.abort()
+    controller.signal.addEventListener('abort', onStop, { once: true })
+    try {
+      const res = await deps.searchHistory(words, search.signal)
+      if (search.signal.aborted) return { ok: false, cancelled: true }
+      if (!res?.ok) return { ok: false, error: res?.error || 'sideby history failed.' }
+      const raw = Array.isArray(res.data?.sessions) ? res.data.sessions : []
+      const rows = []
+      const targets = new Map()
+      for (const r of raw) {
+        const row = toPanelHistoryRow(r, openTargets, openAccounts)
+        if (!row) continue
+        if (row.action === 'resume' && Date.now() - (resuming.get(row.key) ?? 0) < RESUME_GUARD_MS)
+          row.action = 'started'
+        targets.set(row.key, {
+          row,
+          account: typeof r.account === 'string' ? r.account : '',
+          reference: typeof r.reference === 'string' ? r.reference : '',
+          continueCommand: typeof r.continueCommand === 'string' ? r.continueCommand : '',
+        })
+        rows.push(row)
+      }
+      // WHY: the panel shows only the newest page, so only its rows need a target.
+      historyTargets = targets
+      const state = typeof res.data?.index?.state === 'string' ? res.data.index.state : ''
+      const p = res.data?.index?.progress
+      const progress =
+        state && state !== 'ready' && Number(p?.total) > 0
+          ? Math.min(100, Math.round((Number(p.done) / Number(p.total)) * 100))
+          : undefined
+      return {
+        ok: true,
+        rows,
+        total: Number.isFinite(res.data?.total) ? res.data.total : rows.length,
+        ...(progress !== undefined ? { indexProgress: progress } : {}),
+      }
+    } finally {
+      controller.signal.removeEventListener('abort', onStop)
+      if (historySearch === search) historySearch = null
+    }
+  })
+
+  orca.panels.handle('history.copy', async (input) => {
+    const target = historyTargets.get(typeof input?.key === 'string' ? input.key : '')
+    if (!target)
+      return { ok: false, copied: false, text: '', error: 'Search again: this result is no longer known.' }
+    const copied = await deps.copyText(target.reference || safeHistoryReference(target.row))
+    return { ok: true, copied, text: copied ? '' : safeHistoryReference(target.row), label: target.row.title }
+  })
+
+  orca.panels.handle('history.open', async (input) => {
+    const target = historyTargets.get(typeof input?.key === 'string' ? input.key : '')
+    if (!target) return { ok: false, error: 'Search again: this result is no longer known.' }
+    const { sessionId } = target.row
+    const open = openTargets.get(sessionId)
+    const owner = openAccounts.get(sessionId)
+    if (!open || (owner && owner !== target.account)) {
+      return { ok: false, error: 'This session does not run in Orca now. Search again.' }
+    }
+    const res = await deps.openInOrca(open)
+    if (res?.ok) return { ok: true, kind: open.kind }
+    void refresh(true, undefined, true)
+    return {
+      ok: false,
+      error: res?.gone
+        ? 'That tab is closed. Search again.'
+        : 'Orca did not switch. Make sure Orca is open, then try again.',
+    }
+  })
+
+  orca.panels.handle('history.resume', async (input) => {
+    const key = typeof input?.key === 'string' ? input.key : ''
+    const target = historyTargets.get(key)
+    if (!target) return { ok: false, error: 'Search again: this result is no longer known.' }
+    const { sessionId } = target.row
+    const since = resuming.get(key)
+    if (since && Date.now() - since < RESUME_GUARD_MS) {
+      return { ok: false, started: true, error: 'It was just started. Find its tab in Orca.' }
+    }
+    resuming.set(key, Date.now())
+    // WHY: a session started after the search ran would be started a second time (ADR-0116).
+    const fresh = await refresh(true, undefined, true)
+    if (fresh.error) {
+      resuming.delete(key)
+      return { ok: false, error: `Could not check whether it is running already: ${fresh.error}` }
+    }
+    // WHY: `sideby sessions` names an Account it could not finish reading, or says it could not list processes; its
+    // running sessions may then be missing from the list (ADR-0116).
+    const unsure = sessionProblems.find(
+      (p) => p.includes('running programs') || (target.account && p.includes(target.account)),
+    )
+    if (unsure) {
+      resuming.delete(key)
+      return { ok: false, error: `Could not tell whether it is running already: ${unsure}` }
+    }
+    if (liveKeys.has(key)) {
+      resuming.delete(key)
+      return { ok: false, started: true, error: 'It is running already. Search again to get Open.' }
+    }
+    const res = await deps.resumeHistory(sessionId, target.account, controller.signal)
+    if (res?.ok && res.data?.opened === true) {
+      target.row.action = 'started'
+      void refresh(true, undefined, true)
+      return { ok: true, surface: res.data.surface === 'chat' ? 'chat' : 'terminal' }
+    }
+    resuming.delete(key)
+    const why =
+      (res?.ok ? res.data?.detail || res.data?.reason : res?.error) || 'Orca did not open the session.'
+    const continueCommand =
+      typeof res?.data?.continueCommand === 'string' && res.data.continueCommand
+        ? res.data.continueCommand
+        : target.continueCommand
+    return { ok: false, error: String(why), continueCommand }
+  })
+
+  orca.panels.handle('orca.setTarget', async (input) => {
+    const value = typeof input?.value === 'string' ? input.value.trim() : ''
+    if (!value) return { ok: false, error: 'Missing account target.' }
+    const res = await deps.setOrcaTarget(value, controller.signal)
+    if (!res?.ok) {
+      return { ok: false, error: res?.error || 'Could not save default Orca Chat account.' }
+    }
+    await refresh(true)
+    return { ok: true, target: res.data?.label ?? res.data?.target ?? value }
+  })
+
+  orca.panels.handle('orca.setAutoTag', async (input) => {
+    if (typeof input?.enabled !== 'boolean') return { ok: false, error: 'Missing auto-tag state.' }
+    const res = await deps.setOrcaAutoTag(input.enabled, controller.signal)
+    if (!res?.ok) {
+      return { ok: false, error: res?.error || 'Could not update auto-tag setting.' }
+    }
+    await refresh(true)
+    return { ok: true, autoTag: Boolean(res.data?.autoTag ?? input.enabled) }
+  })
+
+  orca.panels.handle('orca.tagChat', async (input) => {
+    const tagKey = typeof input?.tagKey === 'string' ? input.tagKey : ''
+    const target = tagTargets.get(tagKey)
+    if (!target) {
+      return {
+        ok: false,
+        error: 'Chat can no longer be tagged automatically. Give it a custom title first, or press Refresh.',
+      }
+    }
+    const res = await deps.tagOrcaChat(target.orcaSessionId, controller.signal)
+    if (!res?.ok) {
+      return { ok: false, error: res?.error || 'Could not tag Orca Chat title.' }
+    }
+    await refresh(true, undefined, true)
+    return {
+      ok: true,
+      accountLabel: res.data?.accountLabel ?? target.accountLabel,
+      title: res.data?.title ?? '',
+    }
+  })
+
   orca.commands.register('sideby-sessions.copy-current', async () => {
-    const snapshot = await refresh(true)
+    const snapshot = await refresh(true, undefined, true)
     const current = snapshot.sessions.find((s) => s.isCurrent)
     if (current) {
       const target = copyTargets.get(current.sessionId)
@@ -748,15 +1488,20 @@ export default function activate(orca) {
   })
 
   orca.commands.register('sideby-sessions.refresh', async () => {
-    const snapshot = await refresh(true)
+    const snapshot = await refresh(true, undefined, true)
     if (snapshot.error) return snapshot.error
     const count = snapshot.sessions.length
     return count === 1 ? 'Refreshed: 1 session.' : `Refreshed: ${count} sessions.`
   })
 
+  orca.commands.register('sideby-sessions.open-panel', async () => {
+    const opened = await deps.openPanel()
+    return opened ? 'Opened sideby Sessions.' : 'Could not open the sideby Sessions panel.'
+  })
+
   disposables.push(
-    orca.events.on('agent.status.changed', async () => {
-      await refresh(true)
+    orca.events.on('agent.status.changed', () => {
+      scheduleEventRefresh()
     }),
   )
 
@@ -778,11 +1523,16 @@ export default function activate(orca) {
     disposed = true
     controller.abort()
     if (timer) clearInterval(timer)
+    if (eventTimer) {
+      clearTimeout(eventTimer)
+      eventTimer = null
+    }
     for (const d of disposables) d?.dispose?.()
     activeCleanup = null
   }
 
-  void refresh(false)
+  // WHY: a panel left open across a worker restart is waiting for a push, not asking again (ADR-0113).
+  void refresh(true)
 }
 
 export function deactivate() {

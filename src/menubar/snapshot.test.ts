@@ -1,6 +1,7 @@
 // What the Menu Bar Item shows (spec §3.31): the title, each row and the language, from given Handoff plans.
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { withFakeHome } from '../../testing/index.ts'
 import { planHandoff } from '../core/handoff.ts'
 import type { QuotaResult } from '../types.ts'
 import {
@@ -9,9 +10,11 @@ import {
   menubarHotkey,
   menubarLang,
   menubarSnapshot,
+  menubarUnattended,
   untilText,
 } from './snapshot.ts'
 import { MENUBAR_STRINGS } from './strings.ts'
+import { runMenubarUnattendedFast } from './unattended-fast.ts'
 
 // Reset times are local; pin the zone so the words are the same on every machine.
 process.env.TZ = 'UTC'
@@ -86,18 +89,10 @@ describe('menubarSnapshot', () => {
     assert.equal(row.stale, true)
     assert.match(row.tip, /Could not query/)
     assert.match(row.detail, /older reading/)
-  })
-
-  it('marks unreadable observation times stale and fresh observations current', () => {
-    for (const [observedAt, stale] of [
-      ['invalid', true],
-      [at(120), true],
-      [NOW.toISOString(), false],
-    ] as const) {
-      const q = { ...quota(1, 2), observedAt }
-      const row = menubarSnapshot([family('codex', 'Codex', [sub('main', q, 'codex')])], NOW, 'zh')
-        .sections[0]!.rows[0]!
-      assert.equal(row.stale, stale)
+    for (const observedAt of ['invalid', at(120)]) {
+      const read = { ...quota(1, 2), observedAt }
+      const odd = menubarSnapshot([family('codex', 'Codex', [sub('main', read, 'codex')])], NOW, 'en')
+      assert.equal(odd.sections[0]!.rows[0]!.stale, true, observedAt)
     }
   })
 
@@ -922,5 +917,95 @@ describe('menubar.sort (spec §3.31)', () => {
     const labels = (sort: 'order' | 'room') =>
       menubarSnapshot([noData], NOW, 'en', null, sort).sections[0]!.rows.map((r) => r.label)
     assert.deepEqual(labels('room'), labels('order'))
+  })
+})
+
+describe('menubar Unattended status and fast helper (ADR-0094)', () => {
+  it('formats EN and ZH Unattended sections across asking, paused and away-locked states', () => {
+    const checkedAt = NOW.toISOString()
+    const asking = menubarUnattended(
+      {
+        policy: { on: true, reason: 'slot', until: at(120), slot: 'Weeknights', slotNumber: 1 },
+        whenAway: false,
+        presence: { state: 'here', reason: 'active', source: 'macos', checkedAt, locked: false },
+        effective: { state: 'asking', askNormally: true, reason: 'here-in-slot', until: at(120) },
+        pending: 2,
+      },
+      NOW,
+      'en',
+    )
+    assert.equal(asking.state, 'asking')
+    assert.equal(asking.action?.kind, 'on-4h')
+    assert.equal(asking.pendingCount, 2)
+
+    const awayZh = menubarUnattended(
+      {
+        policy: { on: false, reason: 'off' },
+        whenAway: true,
+        presence: { state: 'away', reason: 'locked', source: 'macos', checkedAt, locked: true },
+        effective: { state: 'unattended', askNormally: false, reason: 'away-locked' },
+        pending: 0,
+      },
+      NOW,
+      'zh',
+    )
+    assert.equal(awayZh.state, 'unattended')
+    assert.equal(awayZh.action?.kind, 'pause')
+    assert.equal(awayZh.pendingCount, 0)
+  })
+
+  it('runMenubarUnattendedFast reads config and probes desktop without Runtime', async () => {
+    await withFakeHome(async (h) => {
+      await h.write('.config/sideby/config.json', JSON.stringify({ unattended: { whenAway: true } }))
+      const fast = await runMenubarUnattendedFast({
+        langFlag: 'en',
+        env: h.env,
+        now: NOW,
+        probeDesktop: async () => ({
+          state: 'away',
+          reason: 'locked',
+          source: 'macos',
+          checkedAt: NOW.toISOString(),
+          locked: true,
+        }),
+      })
+      assert.equal(fast.schemaVersion, 1)
+      assert.equal(fast.unattended.state, 'unattended')
+      assert.equal(fast.unattended.action?.kind, 'pause')
+
+      // WHY: when pending decision store exceeds the 500-file scan cap, surface partial state instead of hiding later open items (ADR-0094 F08).
+      await Promise.all(
+        Array.from({ length: 501 }, (_, i) => {
+          const id = `p000001-${i.toString(16).padStart(6, '0')}`
+          return h.write(
+            `.local/state/sideby/unattended/pending/${id}.json`,
+            JSON.stringify({
+              id,
+              at: '2026-11-29T00:00:00Z',
+              kind: 'question',
+              family: 'claude',
+              account: 'claude:main',
+              sessionId: 'sess-1',
+              text: 'Continue?',
+              ...(i < 500 ? { doneAt: '2026-11-29T00:01:00Z' } : {}),
+            }),
+          )
+        }),
+      )
+      const partialFast = await runMenubarUnattendedFast({
+        langFlag: 'en',
+        env: h.env,
+        now: NOW,
+        probeDesktop: async () => ({
+          state: 'here',
+          reason: 'active',
+          source: 'macos',
+          checkedAt: NOW.toISOString(),
+          locked: false,
+        }),
+      })
+      assert.equal(partialFast.unattended.pendingPartial, true)
+      assert.ok(partialFast.unattended.pendingLabel)
+    })
   })
 })

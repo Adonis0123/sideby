@@ -59,12 +59,20 @@ export const grokFamily: FamilyDef = {
   },
   settingsFile: 'config.toml',
   sharedItems: [
+    { path: 'AGENTS.md', mode: 'link' },
     { path: 'skills', mode: 'link' },
     { path: 'installed-plugins', mode: 'link' },
     { path: 'hooks', mode: 'copy', hostMessage: HOOKS_DIR_MESSAGE },
     { path: 'hooks-paths', mode: 'copy', hostMessage: REAL_FILE_MESSAGE },
     { path: 'trusted_folders.toml', mode: 'local', hostMessage: REAL_FILE_MESSAGE },
-    { path: 'config.toml', mode: 'local-if-api', noSymlink: true, hostMessage: REAL_FILE_MESSAGE },
+    {
+      path: 'config.toml',
+      mode: 'local-if-api',
+      noSymlink: true,
+      tomlMergeTable: 'mcp_servers',
+      tomlSyncFalseFlags: ['compat.claude.mcps', 'compat.cursor.mcps'],
+      hostMessage: REAL_FILE_MESSAGE,
+    },
     { path: 'auth.json', mode: 'info', noSymlink: true, credential: true, hostMessage: AUTH_MESSAGE },
   ],
   login: {
@@ -78,6 +86,12 @@ export const grokFamily: FamilyDef = {
     } catch (err) {
       return (err as NodeJS.ErrnoException).code === 'ENOENT' ? 'logged-out' : 'unknown'
     }
+  },
+  // Grok keeps no record of a failed sign-in that sideby reads: only its own answer to the Quota ask marks the login
+  // expired (`loginExpired`, ADR-0071). A billing line in its log is one Grok fetched with that login, so it works.
+  async readLoginEvents(account) {
+    const q = await readGrokLogQuota(account.dir)
+    return q?.status === 'ok' ? { workingAt: q.observedAt } : {}
   },
   model: readModel,
   identity: grokIdentity,

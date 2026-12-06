@@ -9,6 +9,7 @@ import { codexFamily, codexPlugin } from '../families/codex/index.ts'
 import { grokFamily, grokPlugin } from '../families/grok/index.ts'
 import { piFamily, piPlugin } from '../families/pi/index.ts'
 import { createRuntime } from '../runtime.ts'
+import { DECIDED_BY_ENV, decidedByMark } from './egress.ts'
 
 const ID = '0a4964a7-fb75-40c0-a9eb-f0755cc54449'
 const builtins = [claudePlugin, codexPlugin, grokPlugin, piPlugin, agyPlugin].map((plugin) => ({
@@ -114,7 +115,7 @@ describe('resumeLaunch', () => {
       const main = await rt.resumeLaunch('claude', ['--resume', ID])
       assert.equal(main.account, undefined)
       assert.equal(main.sessionId, ID)
-      assert.equal(main.launch.env, env)
+      assert.deepEqual(main.launch.env, { ...env, [DECIDED_BY_ENV]: decidedByMark(process.pid) })
       assert.deepEqual(main.launch.args, ['--resume', ID])
 
       const other = '1b4964a7-fb75-40c0-a9eb-f0755cc54449'
@@ -159,6 +160,13 @@ describe('resumeLaunch', () => {
       assert.equal(agy.account?.ref, 'agy:002')
       assert.ok(agy.launch.args.includes('--app_data_dir=antigravity-cli-002'))
       assert.equal(agy.launch.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '1')
+      // WHY: a bare `agy` started inside an extra Account's session runs Main, so the inherited variable must go.
+      const inner = await createRuntime({
+        env: { ...h.env, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' },
+        builtins,
+      })
+      const plain = await inner.resumeLaunch('agy', ['-p', 'hi'])
+      assert.equal(plain.launch.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, undefined)
     })
   })
 
@@ -190,7 +198,7 @@ describe('resumeLaunch', () => {
       const r = await rt.resumeLaunch('claude', ['--resume', ID])
       assert.equal(r.newSession, true)
       assert.equal(r.account?.ref, 'claude:main')
-      assert.equal(r.launch.env, env)
+      assert.deepEqual(r.launch.env, { ...env, [DECIDED_BY_ENV]: decidedByMark(process.pid) })
       assert.deepEqual(r.launch.args, [])
     })
   })

@@ -5,9 +5,15 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { type FakeHome, withFakeHome } from '../../testing/index.ts'
+import type { DesktopPresenceProbe } from '../core/desktop-presence.ts'
 import { resolvePaths } from '../core/paths.ts'
 import { markAttended } from '../core/unattended-attended.ts'
-import { listPendingDecisions, markPendingDone } from '../core/unattended-pending.ts'
+import {
+  addPendingDecision,
+  listPendingDecisions,
+  markPendingDone,
+  withdrawPendingDecision,
+} from '../core/unattended-pending.ts'
 import { writeUnattendedOverride } from '../core/unattended-state.ts'
 import { runUnattendedHook } from './hook.ts'
 
@@ -113,6 +119,8 @@ async function run(
     parentGone?: () => boolean
     beforeAct?: () => Promise<unknown>
     afterKeep?: () => Promise<unknown>
+    probeDesktop?: DesktopPresenceProbe
+    sleep?: (ms: number, advance: (dt: number) => void) => Promise<void>
   } = {},
 ) {
   let t = T0
@@ -130,9 +138,16 @@ async function run(
       parentGone: o.parentGone ?? (() => false),
       ...(o.beforeAct ? { beforeAct: o.beforeAct } : {}),
       ...(o.afterKeep ? { afterKeep: o.afterKeep } : {}),
+      ...(o.probeDesktop ? { probeDesktop: o.probeDesktop } : {}),
       sleep: async (ms) => {
         waits++
-        t += ms
+        if (o.sleep) {
+          await o.sleep(ms, (dt) => {
+            t += dt
+          })
+        } else {
+          t += ms
+        }
         if (t - T0 > (o.cap ?? 13 * 60) * MIN) throw new Error('timed out')
         await o.at?.(t)
       },
@@ -547,6 +562,124 @@ describe('Answer Wait: a turn that ended on a question written as text', () => {
       assert.equal(r.code, 2)
       assert.match(r.err, /^120 分钟没人回复你的问题/)
       assert.match(r.err, /这条不是用户的回复/)
+    })
+  })
+})
+
+describe('Answer Wait with continuous screen lock and done protection (ADR-0094)', () => {
+  it('proceeds after 60s continuous lock, resets on unlock or sleep gap, and respects Never (answerWait false)', async () => {
+    await withFakeHome(async (h) => {
+      await configure(h, 30)
+      await turnOn(h)
+      await attend(h)
+      await screen(h, 'waiting', T0)
+      let isLocked = false
+      const probe: DesktopPresenceProbe = async () =>
+        isLocked
+          ? {
+              state: 'away',
+              reason: 'locked',
+              source: 'macos',
+              checkedAt: new Date(T0).toISOString(),
+              locked: true,
+            }
+          : {
+              state: 'here',
+              reason: 'active',
+              source: 'macos',
+              checkedAt: new Date(T0).toISOString(),
+              locked: false,
+            }
+
+      const fast = await run(h, ['claude', 'PermissionRequest'], request('AskUserQuestion'), {
+        probeDesktop: probe,
+        at: async (t) => {
+          if (t >= T0 + 3000) isLocked = true
+        },
+      })
+      const d = JSON.parse(fast.out).hookSpecificOutput.decision
+      assert.equal(d.behavior, 'deny')
+      assert.ok(fast.minutes >= 1 && fast.minutes < 2, `expected ~1m lock wait, got ${fast.minutes}m`)
+
+      // WHY: ADR-0094 brief unlock resets the 60s lock counter; a >3x sleep gap resets it too.
+      isLocked = false
+      let tick = 0
+      const reset = await run(h, ['claude', 'PermissionRequest'], request('AskUserQuestion'), {
+        probeDesktop: probe,
+        cap: 5,
+        sleep: async (ms, advance) => {
+          tick++
+          advance(tick === 2 ? 45_000 : ms)
+        },
+        at: async (t) => {
+          if (t >= T0 + 3000 && t < T0 + 70_000) isLocked = true
+          else if (t >= T0 + 70_000 && t < T0 + 78_000) isLocked = false
+          else if (t >= T0 + 78_000) isLocked = true
+        },
+      })
+      assert.equal(JSON.parse(reset.out).hookSpecificOutput.decision.behavior, 'deny')
+      assert.ok(reset.minutes > 2.2, `reset should delay completion past 2.2m, got ${reset.minutes}m`)
+
+      // WHY: ADR-0094 answerWait false ("Never") keeps waiting even while continuously locked.
+      await configure(h, false)
+      isLocked = false
+      const never = await run(h, ['claude', 'PermissionRequest'], request('AskUserQuestion'), {
+        probeDesktop: probe,
+        at: async (t) => {
+          if (t >= T0 + 3000) isLocked = true
+        },
+      })
+      assert.equal(never.waits, 0)
+    })
+
+    // WHY: ADR-0100 away by `whenAway` alone: shown first, refused only after the wait, with the reason; a script is not.
+    await withFakeHome(async (h) => {
+      await h.write('.config/sideby/config.json', JSON.stringify({ unattended: { whenAway: true } }))
+      const idle: DesktopPresenceProbe = async () => ({
+        state: 'away',
+        reason: 'idle',
+        source: 'macos',
+        checkedAt: new Date(T0).toISOString(),
+        idleSeconds: 900,
+        locked: false,
+      })
+      await screen(h, 'waiting', T0)
+      const asked = await run(h, ['claude', 'PermissionRequest'], request('AskUserQuestion'), {
+        probeDesktop: idle,
+      })
+      const d = JSON.parse(asked.out).hookSpecificOutput.decision
+      assert.equal(d.behavior, 'deny')
+      assert.ok(asked.minutes >= 10 && asked.minutes < 10.1, `went on after ${asked.minutes} minutes`)
+      assert.match(d.message, /until the user is back/)
+      await screen(h, 'idle', T0)
+      const woke = await run(h, ['claude', 'StopWait'], stop('I can use React or Vue. Should I use React?'), {
+        probeDesktop: idle,
+      })
+      assert.equal(woke.code, 2)
+      assert.match(woke.err, /until the user is back/)
+      const script = await run(h, ['claude', 'PermissionRequest'], request('AskUserQuestion'), {
+        probeDesktop: idle,
+        env: { CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' },
+      })
+      assert.equal(script.waits, 0)
+      assert.equal(JSON.parse(script.out).hookSpecificOutput.decision.behavior, 'deny')
+    })
+  })
+
+  it('withdrawPendingDecision leaves a record intact if it was already marked done', async () => {
+    await withFakeHome(async (h) => {
+      const stateDir = resolvePaths(h.env).stateDir
+      const keptAt = new Date(T0)
+      const added = await addPendingDecision(
+        stateDir,
+        { kind: 'question', family: 'claude', text: 'Confirm?' },
+        keptAt,
+      )
+      await markPendingDone(stateDir, added.id)
+      await withdrawPendingDecision(stateDir, added, keptAt)
+      const all = await listPendingDecisions(stateDir, { all: true })
+      assert.equal(all.length, 1)
+      assert.ok(all[0]!.doneAt)
     })
   })
 })

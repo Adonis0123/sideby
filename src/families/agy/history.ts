@@ -1,16 +1,23 @@
-// Antigravity CLI's Session History (spec §3.33, ADR-0082): agy lists its conversations in
-// `conversation_summaries.db` (SQLite, table `conversation_summaries`) in the Account folder, one row per conversation
-// with its title, step count, last change and workspace folders (tried with agy 1.5.14 on 2026-11-23). The
-// conversations themselves are binary records in `conversations/<id>.db`, which sideby never opens: a Session is listed
-// and found by its title and folder, and `history show` has no messages to show. Subagent conversations
-// (`parent_conversation_id` set or `nesting_depth` above 0) and rows without a title are left out.
+// WHY: Antigravity CLI's Session History (spec §3.33, ADR-0082, ADR-0088): lists top-level titled conversations
+// from `conversation_summaries.db` (read-only) and reads user/assistant messages and tool output from
+// `brain/<id>/.system_generated/logs/transcript.jsonl` when present as a regular file, never opening binary
+// `conversations/<id>.db`.
 import { createHash } from 'node:crypto'
-import { stat } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { lstat, stat } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { loadSqlite } from '../../core/history-index.ts'
 import type { HistoryFile, HistoryMessage, HistoryReader, ParsedSession } from '../history.ts'
-import { isoTime, titleFromText } from '../shared/history-text.ts'
+import {
+  fileLines,
+  isoTime,
+  parseRecord,
+  SessionText,
+  str,
+  titleFromText,
+  typedText,
+} from '../shared/history-text.ts'
+import { agyTranscriptPath } from './live-sessions.ts'
 
 const DB = 'conversation_summaries.db'
 
@@ -70,6 +77,34 @@ async function readRows(dir: string, where: string, args: string[] = []): Promis
 /** The key a Session is indexed by: its record file, which is never opened. */
 const recordPath = (dir: string, id: string) => join(dir, 'conversations', `${id}.db`)
 
+const USER_REQ_RE = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/
+const EXTRA_META_RE = /<(ADDITIONAL_METADATA|CONTEXT_SUMMARY)>[\s\S]*?<\/\1>/g
+
+function transcriptForRecord(filePath: string): string | undefined {
+  const id = basename(filePath, '.db')
+  if (!plainId(id)) return undefined
+  return agyTranscriptPath(dirname(dirname(filePath)), id)
+}
+
+async function regularTranscriptStat(filePath: string) {
+  const tp = transcriptForRecord(filePath)
+  if (!tp) return undefined
+  try {
+    const st = await lstat(tp)
+    return st.isFile() ? { path: tp, size: st.size, mtimeMs: st.mtimeMs } : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function userPromptFrom(content: unknown): string {
+  const raw = str(content)
+  if (!raw) return ''
+  const matched = USER_REQ_RE.exec(raw)
+  const inner = matched ? matched[1]! : raw.replace(EXTRA_META_RE, '')
+  return typedText(inner)
+}
+
 /** The first local folder of the conversation's workspaces. */
 function firstFolder(uris: string): string | undefined {
   try {
@@ -126,19 +161,24 @@ export const agyHistory: HistoryReader = {
   family: 'agy',
 
   async list(account) {
+    const rows = await readRows(account.dir, `${TOP_LEVEL} ORDER BY last_modified_time DESC`)
+    const valid = rows.filter((r) => plainId(r.conversation_id))
+    const stats = await Promise.all(
+      valid.map((r) => regularTranscriptStat(recordPath(account.dir, r.conversation_id))),
+    )
     const out: HistoryFile[] = []
-    for (const r of await readRows(account.dir, `${TOP_LEVEL} ORDER BY last_modified_time DESC`)) {
-      if (!plainId(r.conversation_id)) continue
+    for (let i = 0; i < valid.length; i++) {
+      const r = valid[i]!
       const path = recordPath(account.dir, r.conversation_id)
       const at = Date.parse(r.last_modified_time)
+      const tst = stats[i]
       lastRows.set(path, r)
+      const sigParts: unknown[] = [r.title, r.step_count, r.last_modified_time, r.workspace_uris]
+      if (tst) sigParts.push(tst.size, Math.floor(tst.mtimeMs))
       out.push({
         path,
-        sig: createHash('sha256')
-          .update(JSON.stringify([r.title, r.step_count, r.last_modified_time, r.workspace_uris]))
-          .digest('hex')
-          .slice(0, 32),
-        mtimeMs: Number.isFinite(at) ? at : 0,
+        sig: createHash('sha256').update(JSON.stringify(sigParts)).digest('hex').slice(0, 32),
+        mtimeMs: Math.max(Number.isFinite(at) ? at : 0, tst ? tst.mtimeMs : 0),
       })
     }
     return out
@@ -149,23 +189,84 @@ export const agyHistory: HistoryReader = {
     let row = lastRows.get(file.path)
     if (!row) [row] = await readRows(account.dir, `conversation_id = ? AND ${TOP_LEVEL}`, [id])
     if (!row || row.conversation_id !== id) return undefined
-    const updatedAt = isoTime(row.last_modified_time)
+    const text = new SessionText()
+    let startedAt: string | undefined
+    let lastAt: string | undefined
+    let model: string | undefined
+    const tst = await regularTranscriptStat(file.path)
+    if (tst) {
+      for await (const line of fileLines(tst.path)) {
+        if (!line.includes('USER_INPUT') && !line.includes('PLANNER_RESPONSE')) continue
+        const rec = parseRecord(line)
+        if (!rec) continue
+        const at = isoTime(rec.created_at)
+        if (at) {
+          startedAt ??= at
+          lastAt = at
+        }
+        if (rec.type === 'USER_INPUT') {
+          const prompt = userPromptFrom(rec.content)
+          if (prompt) text.prompt(prompt)
+        } else if (rec.type === 'PLANNER_RESPONSE') {
+          const m = str(rec.model)
+          if (m) model = m
+          const reply = str(rec.content)?.trim()
+          if (reply) text.reply(reply)
+        }
+      }
+    }
+    const summaryUpdated = isoTime(row.last_modified_time)
+    const updatedAt =
+      summaryUpdated && lastAt
+        ? Date.parse(lastAt) > Date.parse(summaryUpdated)
+          ? lastAt
+          : summaryUpdated
+        : (summaryUpdated ?? lastAt)
     const s: ParsedSession = {
       sessionId: id,
       title: titleFromText(row.title),
       titleFrom: 'host',
-      messages: 0,
+      messages: text.count,
       script: false,
-      prompts: [],
-      replies: [],
+      prompts: text.prompts,
+      replies: text.replies,
+      ...(text.cut ? { cut: true } : {}),
     }
     const cwd = firstFolder(row.workspace_uris)
     if (cwd) s.cwd = cwd
+    if (model) s.model = model
+    if (startedAt) s.startedAt = startedAt
     if (updatedAt) s.updatedAt = updatedAt
     return s
   },
 
-  // The conversation is a binary record sideby does not read.
-  async *messages(): AsyncGenerator<HistoryMessage> {},
-  async *toolText(): AsyncGenerator<string> {},
+  async *messages(filePath: string): AsyncGenerator<HistoryMessage> {
+    const tst = await regularTranscriptStat(filePath)
+    if (!tst) return
+    for await (const line of fileLines(tst.path)) {
+      if (!line.includes('USER_INPUT') && !line.includes('PLANNER_RESPONSE')) continue
+      const rec = parseRecord(line)
+      if (!rec) continue
+      const at = isoTime(rec.created_at)
+      if (rec.type === 'USER_INPUT') {
+        const text = userPromptFrom(rec.content)
+        if (text) yield { role: 'user', text, ...(at ? { at } : {}) }
+      } else if (rec.type === 'PLANNER_RESPONSE') {
+        const text = str(rec.content)?.trim()
+        if (text) yield { role: 'assistant', text, ...(at ? { at } : {}) }
+      }
+    }
+  },
+
+  async *toolText(filePath: string): AsyncGenerator<string> {
+    const tst = await regularTranscriptStat(filePath)
+    if (!tst) return
+    for await (const line of fileLines(tst.path)) {
+      if (!line.includes('GENERIC')) continue
+      const rec = parseRecord(line)
+      if (rec?.type !== 'GENERIC') continue
+      const text = str(rec.content)?.trim()
+      if (text) yield text
+    }
+  },
 }

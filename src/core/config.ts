@@ -1,10 +1,12 @@
 import { mkdir, readFile } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 import { type Static, Type } from 'typebox'
 import { Value } from 'typebox/value'
 import { RENAMED_THEMES } from '../panel/themes.ts'
 import { UserError } from './errors.ts'
 import { lstatOrNull, parseJsonSafely, realpathOrNull, sha256, writeIfUnchanged } from './fs-safe.ts'
+import { isPlainObject as isObj } from './leaf-util.ts'
+import { takeFileLock } from './lock.ts'
 import { SHARE_MODES } from './share-mode-names.ts'
 
 const SharedItemSchema = Type.Object(
@@ -352,6 +354,23 @@ export const ConfigSchema = Type.Object(
         { description: 'Per-Account settings keyed by `<family>:<name>`.' },
       ),
     ),
+    families: Type.Optional(
+      Type.Record(
+        Type.String({ minLength: 1 }),
+        Type.Object(
+          {
+            args: Type.Optional(
+              Type.Array(Type.String(), {
+                description:
+                  'Default Host arguments sideby passes when starting any account of this family, before `accounts.<ref>.args`, alias arguments and command-line arguments (ADR-0097).',
+              }),
+            ),
+          },
+          { additionalProperties: false },
+        ),
+        { description: 'Per-Family settings keyed by family id (such as `claude`, `codex`, `grok`, `agy`).' },
+      ),
+    ),
     aliases: Type.Optional(
       Type.Record(Type.String({ pattern: '^[A-Za-z_][A-Za-z0-9_-]*$' }), AliasSchema, {
         description:
@@ -395,6 +414,12 @@ export const ConfigSchema = Type.Object(
       Type.Boolean({
         description:
           "Show the Session Label in Antigravity CLI's status bar and title via session-scoped `--settings` when sideby starts `agy` interactively (ADR-0088). On by default; false turns it off.",
+      }),
+    ),
+    piMod: Type.Optional(
+      Type.Boolean({
+        description:
+          "Load sideby's pi extension (`-e`) when sideby starts pi interactively: the current prompt's output speed in pi's footer. On by default; false turns it off.",
       }),
     ),
     resumeRouting: Type.Optional(
@@ -442,18 +467,22 @@ export const ConfigSchema = Type.Object(
           guard: Type.Optional(
             Type.Boolean({
               description:
-                "Network Guard: before a Launch and before each prompt and tool call in a session sideby starts, check the country Claude Code's and Codex's requests leave from, and stop when it is not in `allow` or cannot be told. Asks the vendor's own `/cdn-cgi/trace` through the Host's proxy settings, with no credential. Off by default.",
+                "No longer read (ADR-0099): Network Guard's switch now lives in `~/.config/network-guard/config.json` (`$XDG_CONFIG_HOME/network-guard/config.json`), set with `sideby network on|off`. sideby copies this value there once when that file does not exist; it stays here for older sideby versions.",
             }),
           ),
           allow: Type.Optional(
             Type.Array(Type.String({ pattern: '^[A-Z]{2}$' }), {
               uniqueItems: true,
               description:
-                'Countries (ISO 3166-1 alpha-2, such as `US` or `JP`) a Host may send requests from. Network Guard cannot be turned on while it is empty.',
+                'No longer read (ADR-0099): the allowed countries now live in `~/.config/network-guard/config.json`, set with `sideby network allow`. sideby copies this list there once when that file does not exist.',
             }),
           ),
         },
-        { additionalProperties: false, description: 'Network Guard (spec §3.35, ADR-0053).' },
+        {
+          additionalProperties: false,
+          description:
+            'Network Guard as older sideby versions keep it (spec §3.35, ADR-0053); no longer read since ADR-0099.',
+        },
       ),
     ),
     advisor: Type.Optional(
@@ -498,6 +527,77 @@ export const ConfigSchema = Type.Object(
         },
       ),
     ),
+    skillScopes: Type.Optional(
+      Type.Array(
+        Type.Object(
+          {
+            name: Type.String({
+              pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$',
+              description: 'A short name for the scope, such as `work`.',
+            }),
+            paths: Type.Array(Type.String({ pattern: '^(~|~/.*|/.*)$' }), {
+              minItems: 1,
+              description:
+                'Folders the skills belong to: absolute, or starting with `~/`. A project inside one of them (its main checkout, for a git worktree) sees the skills.',
+            }),
+            skills: Type.Array(Type.String({ pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }), {
+              description: 'Skill names, as the Host lists them (`deploy`, `my-plugin:review`).',
+            }),
+          },
+          { additionalProperties: false },
+        ),
+        {
+          description:
+            "Skill Scopes (spec §3.49, ADR-0106): skills that belong to some folders only. A Claude Code or Codex session sideby starts in a git repository outside every path of the scopes that list a skill does not see that skill (Claude: `skillOverrides` in sideby's `--settings`; Codex: `-c skills.config`). Outside any git repository, in a folder sideby cannot tell and in sessions sideby does not start, every skill stays visible; other tools are left as they are (a skill manager may turn skills off there for every project). Not set: nothing is hidden.",
+        },
+      ),
+    ),
+    repoSkills: Type.Optional(
+      Type.Array(
+        Type.Object(
+          {
+            root: Type.String({
+              pattern: '^(~|~/.*|/.*)$',
+              description:
+                "A git repository's main checkout: absolute, or starting with `~/`. Sessions in it or in any of its worktrees get this entry.",
+            }),
+            keep: Type.Array(Type.String({ pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }), {
+              description:
+                "The repository's skills that stay listed as usual (folder names under `.claude/skills` or `.agents/skills`).",
+            }),
+            others: Type.Optional(
+              Type.Union(
+                [Type.Literal('user-invocable-only'), Type.Literal('name-only'), Type.Literal('off')],
+                {
+                  description:
+                    'How Claude Code lists the rest: `user-invocable-only` (default; the AI does not see it, `/<name>` still runs it), `name-only` (its name without the description) or `off`. Codex turns the rest off whatever this says.',
+                },
+              ),
+            ),
+            collapse: Type.Optional(
+              Type.Record(
+                Type.String({ pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }),
+                Type.Union([
+                  Type.Literal('name-only'),
+                  Type.Literal('user-invocable-only'),
+                  Type.Literal('off'),
+                ]),
+                {
+                  additionalProperties: false,
+                  description:
+                    "Skills listed less in this repository's sessions (spec §3.51, ADR-0108), each at its own mode: any skill, your own, a scoped one or one the repository ships (even one in `keep`). Where several lists name a skill the strictest mode wins (`off` over `user-invocable-only` over `name-only`). Codex has no name-only: a name-only skill the checkout does not ship stays listed there; every other one is turned off.",
+                },
+              ),
+            ),
+          },
+          { additionalProperties: false },
+        ),
+        {
+          description:
+            "Repository skills on demand (spec §3.50, ADR-0107): for a git repository whose main checkout is an entry's `root`, a Claude Code or Codex session sideby starts in it, or in one of its worktrees, lists the skills the session's own checkout ships in `.claude/skills` and `.agents/skills` (folder names only) and keeps those outside `keep` out of the AI's list (Claude: `skillOverrides` at `others` in sideby's `--settings`; Codex: `-c skills.config` with `enabled=false`). An entry's `collapse` lists any skill less there, each at its own mode (ADR-0108). A skill a Skill Scope turns off stays off. When the folders cannot be read, in other tools and in sessions sideby does not start, every skill stays listed. A skill manager usually writes the whole list. Not set: nothing changes.",
+        },
+      ),
+    ),
     agy: Type.Optional(
       Type.Object(
         {
@@ -516,6 +616,43 @@ export const ConfigSchema = Type.Object(
         },
       ),
     ),
+    orca: Type.Optional(
+      Type.Object(
+        {
+          target: Type.Optional(
+            Type.String({
+              pattern: '^(auto|agy:[a-z0-9][a-z0-9-]*)$',
+              description:
+                'Default Antigravity CLI account for new Orca Chats (`auto` or `agy:<name>`, ADR-0096). Defaults to `auto`.',
+            }),
+          ),
+          autoTag: Type.Optional(
+            Type.Boolean({
+              description:
+                'Automatically prefix new Orca Antigravity Chat tab titles with `[agy00x]` on first start (ADR-0096). Defaults to `false`.',
+            }),
+          ),
+          surface: Type.Optional(
+            Type.Union([Type.Literal('chat'), Type.Literal('terminal')], {
+              description:
+                'How Orca opens Antigravity CLI AI Tasks and historical session continuations (`chat` or `terminal`, ADR-0098). Defaults to `chat`.',
+            }),
+          ),
+          openLimit: Type.Optional(
+            Type.Integer({
+              minimum: 0,
+              maximum: 50,
+              description:
+                'How many worktrees `sideby orca open` made may be in Orca at once; 0 for no limit (ADR-0111). Defaults to 3.',
+            }),
+          ),
+        },
+        {
+          additionalProperties: false,
+          description: 'Orca Antigravity Chat routing and `sideby orca open` (ADR-0096, ADR-0098, ADR-0111).',
+        },
+      ),
+    ),
     unattended: Type.Optional(
       Type.Object(
         {
@@ -529,6 +666,18 @@ export const ConfigSchema = Type.Object(
             Type.Union([Type.Integer({ minimum: 1, maximum: 120 }), Type.Literal(false)], {
               description:
                 'Answer Wait (ADR-0077): how many minutes a question or a permission prompt shown in a Claude session sideby started waits for a person. Once it has waited this long with nobody answering and Unattended Mode is on, the session goes on as Unattended Mode would: the question with the recommended choice where it can be undone, the permission prompt refused (never allowed); each is kept as a Pending Decision. A turn that ended on a question written as text goes on the same way. `false`: never, questions wait for you. Not set: 10 minutes.',
+            }),
+          ),
+          askWhileHere: Type.Optional(
+            Type.Boolean({
+              description:
+                'When true (ADR-0094), sessions ask normally during Schedule Slots while the local macOS console is unlocked and had input within 10 minutes; defaults to true on first Slot creation on macOS, false when omitted on existing schedules.',
+            }),
+          ),
+          whenAway: Type.Optional(
+            Type.Boolean({
+              description:
+                'When true (ADR-0094), Unattended Mode activates automatically outside Schedule Slots when the local macOS console is locked or idle for 10+ minutes. False by default.',
             }),
           ),
         },
@@ -620,6 +769,36 @@ export const ConfigSchema = Type.Object(
         },
       ),
     ),
+    disabled: Type.Optional(
+      Type.Object(
+        {
+          families: Type.Optional(
+            Type.Array(Type.String({ minLength: 1 }), {
+              uniqueItems: true,
+              description:
+                'Family ids paused from quota checks, picks, handoffs, AI Tasks and launches (ADR-0095). Session History and shared items stay intact.',
+            }),
+          ),
+          accounts: Type.Optional(
+            Type.Record(Type.String(), Type.Array(Type.String({ minLength: 1 }), { uniqueItems: true }), {
+              description:
+                'Per family, account names paused individually (ADR-0095); same-login directories are toggled together.',
+            }),
+          ),
+          keep: Type.Optional(
+            Type.Record(Type.String(), Type.Array(Type.String({ minLength: 1 }), { uniqueItems: true }), {
+              description:
+                'Per disabled family, API account names that stay runnable as explicit exceptions (ADR-0095). Preserved across enable/disable.',
+            }),
+          ),
+        },
+        {
+          additionalProperties: false,
+          description:
+            'Disabled Families and Accounts (ADR-0095): pauses quota fetches, picks, handoffs and launches while keeping Session History and configuration.',
+        },
+      ),
+    ),
     quota: Type.Optional(
       Type.Object(
         {
@@ -680,9 +859,6 @@ export class ConfigError extends UserError {}
 
 // ---- Keys this sideby does not know (spec §3.10, ADR-0080). A newer sideby, or a typo, may leave a key the schema
 // does not have. Reading ignores it and reports it; writing keeps it where it was; only `config set` refuses a new one.
-
-const isObj = (v: unknown): v is Record<string, unknown> =>
-  typeof v === 'object' && v !== null && !Array.isArray(v)
 
 /**
  * The node whose keys are walked; none inside a union. An alias is a ref or `{ account, args }`, and anything else in
@@ -1082,20 +1258,6 @@ export function editConfigUpdate(
   return editConfigKey(file, 'update', 'change the setting', (current) => edit(current ?? {}), opts)
 }
 
-export type NetworkConfig = NonNullable<Config['network']>
-
-/**
- * `sideby network on|off|allow` and the Panel's network check (spec §3.35): changes the config `network` key with
- * `edit` (see `editConfigKey` for how the file is written). With `dryRun`, shows the change without writing.
- */
-export function editConfigNetwork(
-  file: string,
-  edit: (current: NetworkConfig) => NetworkConfig,
-  opts: { dryRun?: boolean } = {},
-): Promise<{ changed: boolean; before: NetworkConfig | undefined; after: NetworkConfig | undefined }> {
-  return editConfigKey(file, 'network', 'change the setting', (current) => edit(current ?? {}), opts)
-}
-
 export type AdvisorConfig = NonNullable<Config['advisor']>
 
 /**
@@ -1158,6 +1320,66 @@ export function editConfigBrowser(
 }
 
 export type DisplayConfig = NonNullable<Config['display']>
+export type DisabledConfig = NonNullable<Config['disabled']>
+
+/** WHY: deduplicates and drops empty arrays/records so `config.disabled` stays canonical across CLI and Panel (ADR-0095). */
+export function normalizeDisabledConfig(disabled: DisabledConfig | undefined): DisabledConfig {
+  const dedupe = (list: readonly string[] | undefined) => [...new Set(list ?? [])]
+  const cleanMap = (r: Record<string, string[]> | undefined) =>
+    Object.fromEntries(
+      Object.entries(r ?? {})
+        .map(([k, v]) => [k, dedupe(v)] as const)
+        .filter(([, v]) => v.length > 0),
+    )
+  const families = dedupe(disabled?.families)
+  const accounts = cleanMap(disabled?.accounts)
+  const keep = cleanMap(disabled?.keep)
+  return {
+    ...(families.length ? { families } : {}),
+    ...(Object.keys(accounts).length ? { accounts } : {}),
+    ...(Object.keys(keep).length ? { keep } : {}),
+  }
+}
+
+/** WHY: atomically updates `config.disabled` under concurrent-change retry so parallel writes do not clobber (ADR-0095 F09). */
+export async function editConfigDisabled(
+  file: string,
+  disabled:
+    | DisabledConfig
+    | undefined
+    | ((current: DisabledConfig | undefined) => DisabledConfig | undefined),
+): Promise<{ changed: boolean; before: DisabledConfig | undefined; after: DisabledConfig | undefined }> {
+  const target = await configTarget(file)
+  await mkdir(dirname(target), { recursive: true, mode: 0o700 })
+  const release = await takeFileLock(join(dirname(target), 'config.lock'), {
+    staleMs: 10_000,
+    beatMs: 2_000,
+    maxMs: 30_000,
+    wait: { timeoutMs: 3_000, pollMs: 20 },
+  })
+  if (!release) throw new ConfigError(`${file} is busy; nothing was changed. Try again`)
+  try {
+    const maxAttempts = typeof disabled === 'function' ? 5 : 1
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await editConfigKey(file, 'disabled', 'change the setting', (current) => {
+          const next = normalizeDisabledConfig(typeof disabled === 'function' ? disabled(current) : disabled)
+          return Object.keys(next).length ? next : undefined
+        })
+      } catch (err) {
+        if (
+          attempt < maxAttempts &&
+          err instanceof ConfigError &&
+          /changed while sideby was writing it/.test(err.message)
+        )
+          continue
+        throw err
+      }
+    }
+  } finally {
+    await release().catch(() => {})
+  }
+}
 
 /**
  * The Panel's drag and drop (spec §3.25): replaces the config `display` key, or removes it when `display` is undefined
@@ -1220,7 +1442,83 @@ export function editConfigProgress(
   })
 }
 
+export type OrcaConfig = NonNullable<Config['orca']>
+export type OrcaSurface = 'chat' | 'terminal'
+
+/** Effective Orca launch surface for `agy` AI Tasks and history opens (`chat` by default, ADR-0098). */
+export function orcaSurfaceOf(config: Pick<Config, 'orca'> | undefined): OrcaSurface {
+  return config?.orca?.surface === 'terminal' ? 'terminal' : 'chat'
+}
+
+/** WHY: writes `config.orca` and drops defaults (`target: 'auto'`, `autoTag: false`, `surface: 'chat'`) so config stays minimal (ADR-0096, ADR-0098). */
+export function editConfigOrca(
+  file: string,
+  edit: (current: OrcaConfig) => OrcaConfig | undefined,
+  opts: { dryRun?: boolean } = {},
+): Promise<{ changed: boolean; before: OrcaConfig | undefined; after: OrcaConfig | undefined }> {
+  return editConfigKey(
+    file,
+    'orca',
+    'change the setting',
+    (current) => {
+      const next = edit(current ?? {})
+      if (!next) return undefined
+      const cleaned: OrcaConfig = {
+        ...next,
+        ...(next.target === undefined || next.target === 'auto' ? {} : { target: next.target }),
+      }
+      if (next.target === 'auto') delete cleaned.target
+      if (!next.autoTag) delete cleaned.autoTag
+      if (!next.surface || next.surface === 'chat') delete cleaned.surface
+      return Object.keys(cleaned).length ? cleaned : undefined
+    },
+    opts,
+  )
+}
+
 export type AccountsConfig = NonNullable<Config['accounts']>
+export type FamiliesConfig = NonNullable<Config['families']>
+
+/** Default Host arguments configured for a Family (`families.<id>.args`, ADR-0097). */
+export function familyArgsOf(config: Pick<Config, 'families'>, familyId: string): string[] {
+  const args = config.families?.[familyId]?.args
+  return args ? [...args] : []
+}
+
+/**
+ * Sets or clears `families.<familyId>.args` in the config file (ADR-0097). Empty `args` removes the family entry
+ * (and `families` when nothing remains). With `dryRun`, previews the change without writing.
+ */
+export async function setFamilyArgs(
+  file: string,
+  familyId: string,
+  args: readonly string[],
+  opts: { dryRun?: boolean } = {},
+): Promise<{ before: string[]; after: string[]; changed: boolean }> {
+  const clean = args.filter((a) => a.length > 0)
+  const r = await editConfigKey(
+    file,
+    'families',
+    `run \`sideby args ${familyId}\``,
+    (current) => {
+      const next: FamiliesConfig = { ...(current ?? {}) }
+      if (clean.length) next[familyId] = { ...next[familyId], args: [...clean] }
+      else if (next[familyId]) {
+        const rest = { ...next[familyId] }
+        delete rest.args
+        if (Object.keys(rest).length) next[familyId] = rest
+        else delete next[familyId]
+      }
+      return Object.keys(next).length ? next : undefined
+    },
+    opts,
+  )
+  return {
+    before: [...(r.before?.[familyId]?.args ?? [])],
+    after: [...(r.after?.[familyId]?.args ?? [])],
+    changed: r.changed,
+  }
+}
 
 /**
  * `sideby model` (spec §3.19): changes the config `accounts` key with `edit` (see `editConfigKey` for how the file is
@@ -1415,6 +1713,7 @@ type SchemaNode = {
 /** The name shown for a key the user picks, per record in the schema. */
 const PLACEHOLDERS: Record<string, string> = {
   accounts: '<family>:<name>',
+  families: '<family>',
   aliases: '<short>',
   pickCommands: '<short>',
   plugins: '<plugin>',
@@ -1423,6 +1722,8 @@ const PLACEHOLDERS: Record<string, string> = {
   'display.accounts': '<family>',
   'display.pinned': '<family>',
   'display.hidden': '<family>',
+  'disabled.accounts': '<family>',
+  'disabled.keep': '<family>',
   'quota.check': '<family>',
 }
 
@@ -1466,8 +1767,10 @@ export function settableKeys(config: Config): SettableKey[] {
     const key = path.join('.')
     const here = node.description ?? meaning
     if (node.properties) {
+      // ADR-0099: `network` is kept for older sideby versions only; `sideby network` sets it.
       for (const [name, child] of Object.entries(node.properties))
-        if (name !== '$schema') walk(child, [...path, name], here)
+        if (name !== '$schema' && !(path.length === 0 && name === 'network'))
+          walk(child, [...path, name], here)
       return
     }
     const pattern = node.patternProperties && Object.values(node.patternProperties)[0]
@@ -1622,6 +1925,12 @@ export async function editConfigPath(
 ): Promise<ConfigChange> {
   // A key this sideby does not know (ADR-0080) can only be removed, and only where the file has it.
   const segs = key.split('.')
+  // ADR-0099: setting the old section would change nothing, since it is no longer read.
+  if (segs[0] === 'network' && value !== undefined)
+    throw new ConfigError(
+      "Network Guard's switch and countries moved to ~/.config/network-guard/config.json, so config `network` is no longer read; use `sideby network on|off` or `sideby network allow <country>...`",
+      { code: 'network-moved' },
+    )
   if (
     value === undefined &&
     key &&

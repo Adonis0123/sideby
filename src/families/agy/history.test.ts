@@ -1,10 +1,11 @@
 // Antigravity CLI's Session History reader (ADR-0082): rows of `conversation_summaries.db`, read-only; subagent
 // conversations and rows without a title stay out, and the conversation records are never opened.
 import assert from 'node:assert/strict'
+import { mkdir, symlink } from 'node:fs/promises'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, it } from 'node:test'
 import { diffSnapshots, type FakeHome, snapshot, withFakeHome } from '../../../testing/index.ts'
-import { searchHistory } from '../../core/history.ts'
+import { historyShow, searchHistory } from '../../core/history.ts'
 import { resumeCommandFor } from '../../core/live-sessions.ts'
 import { createRuntime } from '../../runtime.ts'
 import type { Account } from '../../types.ts'
@@ -141,6 +142,50 @@ describe('Antigravity CLI Session History (ADR-0082)', () => {
   it('shows the conversations in sideby history, resumed with --conversation', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
+      await h.write(
+        `${MAIN}/brain/${TOP}/.system_generated/logs/transcript.jsonl`,
+        `${[
+          JSON.stringify({
+            type: 'USER_INPUT',
+            source: 'USER_EXPLICIT',
+            created_at: '2026-11-23T02:20:00Z',
+            content:
+              '<USER_REQUEST>\nFix the login redirect\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nlocal time\n</ADDITIONAL_METADATA>',
+          }),
+          JSON.stringify({
+            type: 'SYSTEM_MESSAGE',
+            source: 'SYSTEM_SDK',
+            created_at: '2026-11-23T02:20:01Z',
+            content: 'internal system notice',
+          }),
+          JSON.stringify({
+            type: 'PLANNER_RESPONSE',
+            source: 'MODEL',
+            model: 'gemini-4-neon-high',
+            created_at: '2026-11-23T02:20:05Z',
+            content: '',
+          }),
+          JSON.stringify({
+            type: 'GENERIC',
+            source: 'MODEL',
+            created_at: '2026-11-23T02:20:06Z',
+            content: 'tool stdout: redirect loop detected',
+          }),
+          JSON.stringify({
+            type: 'PLANNER_RESPONSE',
+            source: 'MODEL',
+            model: 'gemini-4-neon-high',
+            created_at: '2026-11-23T02:21:00Z',
+            content: 'Updated the redirect guard in auth.ts.',
+          }),
+        ].join('\n')}\n`,
+      )
+      await h.write('outside-secret.jsonl', '{"type":"USER_INPUT","content":"SECRET_LINK"}\n')
+      await mkdir(h.path(`${MAIN}/brain/${OLDER}/.system_generated/logs`), { recursive: true })
+      await symlink(
+        h.path('outside-secret.jsonl'),
+        h.path(`${MAIN}/brain/${OLDER}/.system_generated/logs/transcript.jsonl`),
+      )
       const rt = await createRuntime({
         env: h.env,
         builtins: [{ plugin: agyPlugin, version: '0.1.0', description: '', defaultEnabled: true }],
@@ -150,6 +195,20 @@ describe('Antigravity CLI Session History (ADR-0082)', () => {
         r.sessions.map((s) => s.title),
         ['Fix the login redirect', 'Write release notes'],
       )
+      assert.equal(r.sessions[0]?.messages, 2)
+      const shown = await historyShow(rt, TOP)
+      assert.deepEqual(
+        shown.messages.map((m) => ({ role: m.role, text: m.text })),
+        [
+          { role: 'user', text: 'Fix the login redirect' },
+          { role: 'assistant', text: 'Updated the redirect guard in auth.ts.' },
+        ],
+      )
+      const tools: string[] = []
+      for await (const t of agyHistory.toolText(h.path(`${MAIN}/conversations/${TOP}.db`))) tools.push(t)
+      assert.deepEqual(tools, ['tool stdout: redirect loop detected'])
+      const linked = await historyShow(rt, OLDER)
+      assert.deepEqual(linked.messages, [])
       assert.equal(resumeCommandFor('agy', 'agy:main', TOP), `sideby run agy:main -- --conversation ${TOP}`)
     })
   })

@@ -1,21 +1,32 @@
-// Attended Sessions (spec §3.37 "有人在的会话", ADR-0075): a Claude session someone typed into within the last 30 minutes
-// asks as usual while Unattended Mode stays on for every other session. A leaf module (Node built-ins and leaf modules
-// only): `unattended-hook` imports it.
+// Attended Sessions (spec §3.37 "有人在的会话", ADR-0075, ADR-0094): a Claude session someone typed into within the last
+// 30 minutes asks as usual while Unattended Mode stays on for every other session, unless confirmed local screen lock
+// suspends it (resuming remaining time on unlock). A leaf module (Node built-ins and leaf modules only):
+// `unattended-hook` and `progress-hook` import it.
 //
 // Only `unattended-hook`'s background `UserPromptSubmit` entry writes a record, and only after the session's own
 // transcript (`ownTranscript`) said the prompt was typed by a person (`promptOrigin`). One file per session under `<state>/unattended/attended/`,
 // named by a hash of the session id; every level must be a real folder of the user that nobody else can write to
 // (`ownedFolder`, as for Pending Decisions). Nothing of the prompt is kept. A record is read and written back under a lock
 // of its own (`<hash>.lock` beside it), so a told mark never puts back an older `at` a prompt has just renewed.
-import { constants } from 'node:fs'
-import { type FileHandle, open, readdir, realpath, rm } from 'node:fs/promises'
+import { type FileHandle, readdir, realpath, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join } from 'node:path'
-import { ownedFolder, readSmallFile, sha256, writeFileAtomic } from './fs-safe.ts'
+import {
+  countedLock,
+  type DesktopPresence,
+  type DesktopPresenceProbe,
+  HOOK_PRESENCE_TIMEOUT_MS,
+  probeDesktopPresence,
+} from './desktop-presence.ts'
+import { openRegularFile, ownedFolder, readSmallFile, sha256, writeFileAtomic } from './fs-safe.ts'
 import { takeFileLock } from './lock.ts'
 import {
-  readUnattendedConfig,
+  effectivePolicyState,
+  effectiveUnattended,
+  needsPresenceForPolicy,
   readUnattendedOverride,
+  readUnattendedPolicyConfig,
+  type UnattendedEffective,
   type UnattendedState,
   unattendedState,
 } from './unattended-state.ts'
@@ -104,12 +115,17 @@ function parse(text: string | undefined): AttendedRecord | undefined {
 /** When the record stops counting, in ms; it counts while this is later than now. */
 export const attendedEnd = (r: AttendedRecord): number => Date.parse(r.at) + ATTENDED_MS
 
-/** The session's record while it still counts at `now`; undefined otherwise or when the folder is not safe. */
+/**
+ * The session's record while it still counts at `now`; undefined otherwise, when the folder is not safe, or when
+ * confirmed local screen lock suspends Attended Sessions (`opts.locked === true`, ADR-0094).
+ */
 export async function readAttended(
   stateDir: string,
   sessionId: string,
   now: Date,
+  opts: { locked?: boolean } = {},
 ): Promise<AttendedRecord | undefined> {
+  if (opts.locked === true) return undefined
   const dir = await ownedFolder(stateDir, PARTS, { create: false }).catch(() => null)
   if (!dir) return undefined
   const r = parse(await readSmallFile(join(dir, fileName(sessionId)), 8192))
@@ -216,30 +232,33 @@ async function pruneAttended(
 }
 
 /**
- * Every session that counts as attended at `now`, latest end first. `prune` also removes long-expired records;
- * `beforeRemove` runs before each removal takes its lock (for tests).
+ * Every session that counts as attended at `now`, latest end first (empty while local screen lock suspends Attended
+ * Sessions, `opts.locked === true`, ADR-0094). `prune` also removes long-expired records; `beforeRemove` runs before
+ * each removal takes its lock (for tests).
  */
 export async function listAttended(
   stateDir: string,
   now: Date,
-  opts: { prune?: boolean; beforeRemove?: () => Promise<void> } = {},
+  opts: { prune?: boolean; locked?: boolean; beforeRemove?: () => Promise<void> } = {},
 ): Promise<AttendedSession[]> {
   const dir = await ownedFolder(stateDir, PARTS, { create: false }).catch(() => null)
   if (!dir) return []
   const t = now.getTime()
   const out: AttendedSession[] = []
-  for (const name of await readdir(dir).catch(() => [] as string[])) {
-    if (!name.endsWith('.json')) continue
-    const r = parse(await readSmallFile(join(dir, name), 8192))
-    if (!r || name !== fileName(r.sessionId) || Date.parse(r.at) > t || attendedEnd(r) <= t) continue
-    out.push({
-      sessionId: r.sessionId,
-      family: r.family,
-      ...(r.account ? { account: r.account } : {}),
-      ...(r.cwd ? { cwd: r.cwd } : {}),
-      since: r.since,
-      until: iso(attendedEnd(r)),
-    })
+  if (opts.locked !== true) {
+    for (const name of await readdir(dir).catch(() => [] as string[])) {
+      if (!name.endsWith('.json')) continue
+      const r = parse(await readSmallFile(join(dir, name), 8192))
+      if (!r || name !== fileName(r.sessionId) || Date.parse(r.at) > t || attendedEnd(r) <= t) continue
+      out.push({
+        sessionId: r.sessionId,
+        family: r.family,
+        ...(r.account ? { account: r.account } : {}),
+        ...(r.cwd ? { cwd: r.cwd } : {}),
+        since: r.since,
+        until: iso(attendedEnd(r)),
+      })
+    }
   }
   if (opts.prune) await pruneAttended(dir, t, opts.beforeRemove ? { beforeRemove: opts.beforeRemove } : {})
   return out.sort(
@@ -299,13 +318,10 @@ export async function promptOrigin(
   let rest = ''
   let read = 0
   for (;;) {
-    const fh = await open(transcript, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(
-      () => undefined,
-    )
-    if (fh) {
+    const opened = await openRegularFile(transcript)
+    if (opened.ok) {
+      const { handle: fh, stat: st } = opened
       try {
-        const st = await fh.stat()
-        if (!st.isFile()) return undefined
         // A transcript that did not exist yet when the hook started (a new session's first prompt) is read whole.
         if (offset === undefined) offset = await lineStart(fh, Math.max(0, st.size - ORIGIN_BACK_BYTES))
         if (st.size < offset) [offset, rest] = [0, '']
@@ -327,7 +343,8 @@ export async function promptOrigin(
       } finally {
         await fh.close().catch(() => {})
       }
-    } else offset ??= 0
+    } else if (opened.reason === 'not-file') return undefined
+    else offset ??= 0
     if (clock() - start >= ORIGIN_WAIT_MS) return undefined
     await sleep(ORIGIN_POLL_MS)
   }
@@ -386,9 +403,8 @@ function textOf(content: unknown): string | undefined {
 }
 
 /**
- * Whether one session is unattended right now: Unattended Mode is on (the Schedule, the manual state and the session
- * flag, read fresh) and the session is not an Attended Session. `attended` is its record while it counts. Hooks and
- * later features that must stay quiet in an unattended session ask this.
+ * Whether one session is unattended right now (ADR-0058, ADR-0075, ADR-0094): effective Unattended Policy + Desktop
+ * Presence authorizes unattended action, and the session has no active (unlocked) Attended Session.
  */
 export async function sessionUnattended(opts: {
   stateDir: string
@@ -397,10 +413,50 @@ export async function sessionUnattended(opts: {
   session: boolean
   sessionId?: string
   now: Date
-}): Promise<{ on: boolean; state: UnattendedState; attended?: AttendedRecord }> {
-  const { schedule } = await readUnattendedConfig(opts.configFile)
+  env?: Record<string, string | undefined>
+  probeDesktop?: DesktopPresenceProbe
+}): Promise<{
+  on: boolean
+  state: UnattendedState
+  effective: UnattendedEffective
+  presence: DesktopPresence
+  attended?: AttendedRecord
+}> {
+  const { schedule, askWhileHere, whenAway } = await readUnattendedPolicyConfig(opts.configFile)
   const override = await readUnattendedOverride(opts.stateDir)
-  const state = unattendedState({ schedule, override, now: opts.now, session: opts.session })
-  const attended = opts.sessionId ? await readAttended(opts.stateDir, opts.sessionId, opts.now) : undefined
-  return { on: state.on && !attended, state, ...(attended ? { attended } : {}) }
+  const policy = unattendedState({ schedule, override, now: opts.now, session: opts.session })
+  const rawAttended = opts.sessionId ? await readAttended(opts.stateDir, opts.sessionId, opts.now) : undefined
+  const needPresence =
+    needsPresenceForPolicy(policy, askWhileHere, whenAway, opts.session) ||
+    (rawAttended !== undefined && (policy.on || whenAway))
+  const probe = opts.probeDesktop ?? probeDesktopPresence
+  const presence: DesktopPresence = needPresence
+    ? await probe({
+        env: opts.env ?? process.env,
+        now: opts.now,
+        timeoutMs: HOOK_PRESENCE_TIMEOUT_MS,
+      }).catch(() => ({
+        state: 'unknown' as const,
+        reason: 'probe-failed' as const,
+        source: 'none' as const,
+        checkedAt: opts.now.toISOString(),
+      }))
+    : { state: 'unknown', reason: 'not-local', source: 'none', checkedAt: opts.now.toISOString() }
+  const eff = effectiveUnattended({
+    policy,
+    override,
+    askWhileHere,
+    whenAway,
+    presence,
+    session: opts.session,
+  })
+  const attended = countedLock(presence) ? undefined : rawAttended
+  const state = effectivePolicyState(policy, eff)
+  return {
+    on: !eff.askNormally && !attended,
+    state,
+    effective: eff,
+    presence,
+    ...(attended ? { attended } : {}),
+  }
 }

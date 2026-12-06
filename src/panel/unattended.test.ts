@@ -393,9 +393,10 @@ describe('the Unattended page (spec §3.37)', () => {
         )
         assert.equal((await p.post('/api/unattended/pending', { ids: [] })).status, 400)
         assert.equal((await p.post('/api/unattended/pending', { ids: [1] })).status, 400)
-        assert.deepEqual((await p.post('/api/unattended/pending', { ids: [a.id, b.id] })).body, {
-          ids: [a.id, b.id],
-        })
+        // WHY: a and b can share a millisecond, and then their order follows the random id suffix.
+        const ids = async (body: object) =>
+          ((await p.post('/api/unattended/pending', body)).body as { ids: string[] }).ids.sort()
+        assert.deepEqual(await ids({ ids: [a.id, b.id] }), [a.id, b.id].sort())
         assert.equal((await p.state()).unattended!.pending, 1)
         // The done list holds them, so one marked by mistake can be reopened; Projects count only open ones.
         const marked = (await p.post('/api/unattended')).body as unknown as PanelUnattended
@@ -408,12 +409,8 @@ describe('the Unattended page (spec §3.37)', () => {
         // A list marks only what is still open, and answers with those.
         assert.deepEqual((await p.post('/api/unattended/pending', { ids: [a.id] })).body, { ids: [] })
         // The toast's undo opens both again, in one request; again, nothing more opens.
-        assert.deepEqual((await p.post('/api/unattended/pending', { ids: [a.id, b.id], done: false })).body, {
-          ids: [a.id, b.id],
-        })
-        assert.deepEqual((await p.post('/api/unattended/pending', { ids: [a.id, b.id], done: false })).body, {
-          ids: [],
-        })
+        assert.deepEqual(await ids({ ids: [a.id, b.id], done: false }), [a.id, b.id].sort())
+        assert.deepEqual(await ids({ ids: [a.id, b.id], done: false }), [])
         const back = (await p.post('/api/unattended')).body as unknown as PanelUnattended
         assert.deepEqual([back.pending.length, back.done.length], [3, 0])
       } finally {
@@ -473,6 +470,9 @@ describe('the Unattended page (spec §3.37)', () => {
         for (const [path, body] of [
           ['/api/unattended/on', { for: '4h' }],
           ['/api/unattended/off', {}],
+          ['/api/unattended/pause', { for: '1h' }],
+          ['/api/unattended/ask-while-here', { enabled: true }],
+          ['/api/unattended/when-away', { enabled: true }],
           ['/api/unattended/schedule', { schedule: [] }],
           ['/api/unattended/wait', { minutes: 5 }],
           ['/api/unattended/pending', { all: true }],
@@ -509,6 +509,40 @@ describe('the Unattended page (spec §3.37)', () => {
         assert.equal(torn.status, 200)
         assert.equal((torn.body.result as { ok: boolean }).ok, true)
         assert.equal((torn.body.status as { coverage: Record<string, string> }).coverage.agy, 'not-covered')
+      } finally {
+        await close(rw.server)
+      }
+    })
+  })
+
+  it('toggles askWhileHere, whenAway, and pauses/resumes via API routes (ADR-0094)', async () => {
+    await withFakeHome(async (h) => {
+      const rw = await panel(h)
+      try {
+        const askOn = await rw.post('/api/unattended/ask-while-here', { enabled: true })
+        assert.equal(askOn.status, 200)
+        assert.equal(askOn.body.changed, true)
+        assert.equal((askOn.body.status as { askWhileHere: boolean }).askWhileHere, true)
+
+        const awayOn = await rw.post('/api/unattended/when-away', { enabled: true })
+        assert.equal(awayOn.status, 200)
+        assert.equal((awayOn.body.status as { whenAway: { enabled: boolean } }).whenAway.enabled, true)
+
+        const paused = await rw.post('/api/unattended/pause', { for: '90m' })
+        assert.equal(paused.status, 200)
+        assert.equal((paused.body.status as { reason: string }).reason, 'paused')
+        const pausedUntil = (paused.body.status as { effective: { until?: string } }).effective.until
+        assert.ok(pausedUntil)
+        assert.deepEqual(paused.body.undo, { route: '/api/unattended/pause', body: { off: true } })
+
+        const resumed = await rw.post('/api/unattended/pause', { off: true })
+        assert.equal(resumed.status, 200)
+        assert.equal((resumed.body.status as { reason: string }).reason, 'off')
+        assert.deepEqual(resumed.body.undo, { route: '/api/unattended/pause', body: { until: pausedUntil } })
+        const undoRes = resumed.body.undo as { route: string; body: Record<string, unknown> }
+        const restored = await rw.post(undoRes.route, undoRes.body)
+        assert.equal(restored.status, 200)
+        assert.equal((restored.body.status as { effective: { until?: string } }).effective.until, pausedUntil)
       } finally {
         await close(rw.server)
       }

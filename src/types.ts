@@ -19,6 +19,14 @@ export interface SharedItemDef {
   mainPath?: string
   /** For `json-key`: the top-level key mirrored from the main file. */
   key?: string
+  /** For `json-key`: merge entries field-by-field, preserving per-account extensions and local disables. */
+  mergeEntries?: boolean
+  /** For `json-key` with `mergeEntries`: keep account-local entries not present in main without blocking. */
+  keepExtraEntries?: boolean
+  /** For `local-if-api` real files: surgically merge only `[<tableName>.*]` entries instead of copying the whole file. */
+  tomlMergeTable?: string
+  /** Companion dotted keys whose explicit `false` value in main propagates during `tomlMergeTable` merge. */
+  tomlSyncFalseFlags?: readonly string[]
   /** The Host refuses to start when this path is a symlink (Grok sandbox). */
   noSymlink?: boolean
   /** Holds credentials: must be a regular file with mode 600. Contents are never read. */

@@ -65,6 +65,7 @@ import {
   aiTaskPermissions,
   aliasArgs,
   aliasRefs,
+  type DisabledConfig,
   type DisplayConfig,
   EDITORS,
   type EditorChoice,
@@ -76,7 +77,14 @@ import {
   loadConfig,
   type PanelConfig,
 } from '../core/config.ts'
-import { openDesktopApp, withDesktopApps } from '../core/desktop-app.ts'
+import { depsFor, openDesktopApp, withDesktopApps } from '../core/desktop-app.ts'
+import {
+  applyDisabledUndoPatch,
+  buildDisabledUndoPatch,
+  type DisabledUndoPatch,
+  isAccountDisabled,
+  planDisabledChange,
+} from '../core/disabled.ts'
 import { editSettings, isEditor } from '../core/edit-settings.ts'
 import { UserError } from '../core/errors.ts'
 import { blocked, type HandoffPlan, type PickRecord, planHandoff } from '../core/handoff.ts'
@@ -105,7 +113,23 @@ import {
 } from '../core/live-sessions.ts'
 import { listMessages, type MessageReceipt, sendMessage } from '../core/messages.ts'
 import { type AccountModel, accountModel, setAccountModel } from '../core/model-choice.ts'
-import { GUARDED_FAMILIES, type NetworkChange, type NetworkOverview, setNetwork } from '../core/network.ts'
+import {
+  GUARDED_FAMILIES,
+  lockIps,
+  type NetworkChange,
+  type NetworkOverview,
+  setNetwork,
+} from '../core/network.ts'
+import {
+  LAUNCH_AGENTS,
+  launchedRecently,
+  markLaunched,
+  orcaToFront,
+  readLaunchLink,
+  recordPanelAddress,
+  runLaunch,
+  runSwitch,
+} from '../core/orca-launch-link.ts'
 import { tildify } from '../core/paths.ts'
 import { readPickRecords } from '../core/pick-records.ts'
 import { PROGRESS_FAMILIES, type ProgressView } from '../core/progress.ts'
@@ -117,6 +141,8 @@ import { openRunBoard, withRuns } from '../core/run-link.ts'
 import { SECRET_VAR_NAME, secretVarFor, setSecret } from '../core/secret-file.ts'
 import { readHandoffChains, withHandoffs } from '../core/session-handoffs.ts'
 import { SKILL_INSTALL } from '../core/skill-check.ts'
+import { type RepoLayer, SKILL_SCOPE_FAMILIES, type SkillScope } from '../core/skill-scopes.ts'
+import type { SpeedOverview } from '../core/speed.ts'
 import { TERMINALS } from '../core/terminal.ts'
 import {
   checkThemeData,
@@ -134,8 +160,11 @@ import { MIN_CALLS } from '../core/tuning.ts'
 import type { TuneApplyPlan } from '../core/tuning-apply.ts'
 import {
   onUntil,
+  pauseUnattended,
   setAnswerWait,
+  setAskWhileHere,
   setUnattendedSchedule,
+  setWhenAway,
   turnUnattendedOff,
   turnUnattendedOn,
   type UnattendedChange,
@@ -159,6 +188,7 @@ import { MENUBAR_AGENT } from '../menubar/agent.ts'
 import {
   hotkeyView,
   iconView,
+  nudgeMenubar,
   openMenuBarSettings,
   readMenubarState,
   setMenubarHotkey,
@@ -167,9 +197,17 @@ import {
 } from '../menubar/hotkey.ts'
 import { MENUBAR_SCRIPT } from '../menubar/script.ts'
 import { renderNetworkPage } from '../network/page.ts'
-import type { AccountStatus, DoctorHistory, FamilyInfo, QuotaCheckInfo, Runtime } from '../runtime.ts'
+import {
+  type AccountStatus,
+  type DoctorHistory,
+  type FamilyInfo,
+  type QuotaCheckInfo,
+  RUNTIME_DESKTOP_PRESENCE,
+  type Runtime,
+} from '../runtime.ts'
 import type { Account, FamilyDef, FamilyLogo, QuotaResult, QuotaSetupPlan, UsageResult } from '../types.ts'
 import { createChangeFeed, stateQuotaDir } from './changes.ts'
+import { type LaunchPageLang, renderLaunchPage } from './launch-page.ts'
 import { type OrcaDeps, orcaTabs, switchOrcaTab, systemOrca } from './orca.ts'
 import { renderPage } from './page.ts'
 import { AI_TASK_KINDS, networkDiagnoseTaskFacts } from './page-logic.ts'
@@ -517,6 +555,8 @@ export interface PanelState {
   browser?: BrowserReport
   /** Display Order (spec §3.25): config `display` as it is, an empty object when the user never dragged. */
   display: DisplayConfig
+  /** Disabled Families and Accounts (ADR-0095): paused hosts/accounts and kept API exceptions. */
+  disabled?: DisabledConfig
   /** Families that ask for Quota in a way that costs a request (spec §3.26), with their switch; absent when none. */
   quotaChecks?: QuotaCheckInfo[]
   /** Config `panel` (spec §3.29): the theme and language the Panel shows; absent when neither is set. */
@@ -538,6 +578,17 @@ export interface PanelState {
    * Accounts, unless it is on or Doctor moved something.
    */
   memory?: PanelMemory
+  /**
+   * ADR-0106: Skill Scopes (spec §3.49), as config `skillScopes` writes them; ADR-0107: config `repoSkills` (spec
+   * §3.50) with how many skills each root's checkout keeps and lists on demand (only folder names are read). Absent
+   * without Claude or Codex Accounts, unless some are set.
+   */
+  skillScopes?: { scopes: SkillScope[]; repoSkills: RepoLayer[] }
+  /**
+   * Output speed (spec §3.52, ADR-0109): per Host the user has, whether its sessions show it, and each Grok Account's
+   * status line (scanned, never quoted). Absent without Claude Code, pi or Grok Build Accounts.
+   */
+  speed?: SpeedOverview
 }
 
 export interface PanelTrust {
@@ -584,7 +635,10 @@ export interface PanelUnattended {
 export interface PanelUnattendedChange {
   changed: boolean
   status: PanelUnattendedStatus
-  undo?: { route: '/api/unattended/on' | '/api/unattended/off'; body: Record<string, unknown> }
+  undo?: {
+    route: '/api/unattended/on' | '/api/unattended/off' | '/api/unattended/pause'
+    body: Record<string, unknown>
+  }
 }
 
 let autostartOverride: Partial<AutostartContext> = {}
@@ -811,7 +865,9 @@ export function familyPlans(
   const out: Record<string, { plan: HandoffPlan; logins: number }> = {}
   for (const [id, f] of rt.families) {
     // An Account still being read has no Quota yet; it is neither a pick nor an alternative until it has.
-    const list = accounts.filter((a) => a.family === id && !a.pending)
+    const list = accounts.filter(
+      (a) => a.family === id && !a.pending && !isAccountDisabled(a, rt.disabled?.()),
+    )
     const subs = list.filter((a) => a.kind === 'subscription')
     const logins = subs.filter((a, i) => !subs.slice(0, i).some((b) => a.sameLogin?.includes(b.ref))).length
     if (f.noHandoff || (!f.readQuota && !f.fetchQuota) || logins < 1) continue
@@ -1043,6 +1099,16 @@ function optBool(body: Record<string, unknown>, key: string): boolean {
   if (v === undefined || v === null) return false
   if (typeof v !== 'boolean') throw new HttpError(400, `"${key}" must be true or false`)
   return v
+}
+
+/** `/api/speed/*`: the family, the optional `accounts` refs and that family's setup. */
+function speedRoute(body: Record<string, unknown>, rt: Runtime) {
+  const family = optString(body, 'family')
+  if (!family) throw new HttpError(400, '"family" is required')
+  const v = body.accounts
+  if (v !== undefined && v !== null && (!Array.isArray(v) || !v.every((x) => typeof x === 'string')))
+    throw new HttpError(400, '"accounts" must be a list of account names')
+  return { family, only: (v ?? undefined) as string[] | undefined, setup: rt.speedSetup(family) }
 }
 
 type Settled<T> = { value?: T; error?: string }
@@ -1301,15 +1367,20 @@ async function buildState(
     opts.updates ? updateState(rt, opts.readOnly).catch(() => undefined) : Promise.resolve(undefined),
   ])
   const health = healthByAccount(history)
-  const network = accounts.some((a) => (GUARDED_FAMILIES as readonly string[]).includes(a.family))
+  const status = accounts.some((a) => (GUARDED_FAMILIES as readonly string[]).includes(a.family))
     ? await rt.networkStatus().catch(() => undefined)
     : undefined
+  const network = status && { ...status, file: tildify(status.file, rt.paths.home) }
   for (const map of [opts.readings.going, opts.readings.last])
     for (const ref of map.keys()) if (!accounts.some((a) => a.ref === ref)) map.delete(ref)
   const aliases = aliasesByAccount(aliasRefs(rt.config.aliases), accounts)
   // Asks in flight before the reads start: one that ends while they run may have left a row with the older numbers.
   const askingOf = () =>
-    accounts.filter((a) => quotaAsking(rt.paths.stateDir, a.family, a.name)).map((a) => a.ref)
+    accounts
+      .filter(
+        (a) => !isAccountDisabled(a, rt.disabled?.()) && quotaAsking(rt.paths.stateDir, a.family, a.name),
+      )
+      .map((a) => a.ref)
   const askingBefore = askingOf()
   // Desktop Apps (spec §3.20): one process listing for every Account, run alongside the per-Account reads.
   const [states, appProfiles] = await Promise.all([
@@ -1389,6 +1460,7 @@ async function buildState(
     env: panelEnv,
     now: ctx.now,
     readOnly: opts.readOnly,
+    probeDesktop: RUNTIME_DESKTOP_PRESENCE.get(rt),
   })
     .then((st) => withPendingIds(st, rt.paths.stateDir))
     .catch(() => undefined)
@@ -1396,6 +1468,10 @@ async function buildState(
   const progress = accounts.some((a) => PROGRESS_FAMILIES.includes(a.family)) ? rt.progressView() : undefined
   const trust = await panelTrust(rt, accounts).catch(() => undefined)
   const memory = await panelMemory(rt, accounts).catch(() => undefined)
+  const skillScopes = await panelSkillScopes(rt, accounts).catch(() => undefined)
+  const speed = accounts.some((a) => SPEED_FAMILIES.includes(a.family))
+    ? await rt.speedStatus(accounts).catch(() => undefined)
+    : undefined
   const permissions = aiTaskPermissions(rt.config)
   return {
     schemaVersion: 1,
@@ -1442,6 +1518,7 @@ async function buildState(
     ...(upd ? { update: upd } : {}),
     ...(showBrowser ? { browser } : {}),
     display: rt.displayOrder(),
+    disabled: rt.disabled?.() ?? {},
     ...(asking.length ? { quotaAsking: asking } : {}),
     ...(rt.quotaChecks().length ? { quotaChecks: rt.quotaChecks() } : {}),
     ...(rt.config.panel && Object.keys(rt.config.panel).length ? { panel: rt.config.panel } : {}),
@@ -1450,7 +1527,26 @@ async function buildState(
     ...(progress ? { progress } : {}),
     ...(trust ? { trust } : {}),
     ...(memory ? { memory } : {}),
+    ...(skillScopes ? { skillScopes } : {}),
+    ...(speed ? { speed } : {}),
   }
+}
+
+/** The Hosts whose Accounts make the Panel show its "Output speed" settings (spec §3.52). */
+const SPEED_FAMILIES = ['claude', 'pi', 'grok']
+
+/**
+ * ADR-0106, ADR-0107: the Panel's view of Skill Scopes and `repoSkills` (spec §3.49, §3.50), from the config and the
+ * names of each root's skill folders; undefined when nothing to show.
+ */
+async function panelSkillScopes(
+  rt: Runtime,
+  accounts: readonly Account[],
+): Promise<{ scopes: SkillScope[]; repoSkills: RepoLayer[] } | undefined> {
+  const { scopes, repoSkills } = await rt.skillScopes()
+  if (!scopes.length && !repoSkills.length && !accounts.some((a) => SKILL_SCOPE_FAMILIES.includes(a.family)))
+    return undefined
+  return { scopes, repoSkills }
 }
 
 /** The Panel's view of Shared Project Memory (spec §3.44), or undefined when there is nothing to show. */
@@ -1481,6 +1577,12 @@ const SAFE_SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 function undoRequest(undo: string | undefined): PanelUnattendedChange['undo'] {
   if (undo === 'sideby unattended off') return { route: '/api/unattended/off', body: {} }
   if (undo === 'sideby unattended on') return { route: '/api/unattended/on', body: {} }
+  if (undo === 'sideby unattended pause off') return { route: '/api/unattended/pause', body: { off: true } }
+  if (undo === 'sideby unattended pause') return { route: '/api/unattended/pause', body: {} }
+  const pauseFor = undo?.startsWith('sideby unattended pause --for ') ? undo.slice(30) : undefined
+  if (pauseFor) return { route: '/api/unattended/pause', body: { for: pauseFor } }
+  const pauseUntil = undo?.startsWith('sideby unattended pause --until ') ? undo.slice(32) : undefined
+  if (pauseUntil) return { route: '/api/unattended/pause', body: { until: pauseUntil } }
   const until = undo?.startsWith('sideby unattended on --until ') ? undo.slice(29) : undefined
   return until ? { route: '/api/unattended/on', body: { until } } : undefined
 }
@@ -1508,7 +1610,13 @@ async function unattendedView(
 ): Promise<PanelUnattended> {
   const families = [...rt.families.keys()]
   const [status, decisions, accounts] = await Promise.all([
-    unattendedStatus({ paths: rt.paths, families, env: panelHostEnv(rt), readOnly }),
+    unattendedStatus({
+      paths: rt.paths,
+      families,
+      env: panelHostEnv(rt),
+      readOnly,
+      probeDesktop: RUNTIME_DESKTOP_PRESENCE.get(rt),
+    }),
     listPendingDecisions(rt.paths.stateDir, { prune: !readOnly, all: true }),
     rt.accounts(),
   ])
@@ -1659,6 +1767,7 @@ async function terminalsView(rt: Runtime) {
     installed: r.installed.map((t) => t.id),
     preferred: r.preferred,
     guess: r.guess,
+    orcaSurface: r.orcaSurface,
     custom: rt.config.terminal?.custom ?? null,
     terminals: r.terminals.map((t) => ({ id: t.id, name: t.name, installed: t.installed })),
   }
@@ -1684,6 +1793,9 @@ function askInput(body: Record<string, unknown>): AiTaskInput {
   const terminal = optString(body, 'terminal')
   if (terminal && !TERMINALS.some((t) => t.id === terminal))
     throw new HttpError(400, 'unknown terminal; pick one from the list')
+  const surface = optString(body, 'surface')
+  if (surface && surface !== 'chat' && surface !== 'terminal')
+    throw new HttpError(400, '"surface" must be "chat" or "terminal"')
   const context = askContext(body)
   const uploads = body.attachments
   if (
@@ -1703,6 +1815,7 @@ function askInput(body: Record<string, unknown>): AiTaskInput {
     ...(lang ? { lang } : {}),
     ...(account ? { account } : {}),
     ...(terminal ? { terminal } : {}),
+    ...(surface ? { surface: surface as 'chat' | 'terminal' } : {}),
   }
 }
 
@@ -1890,6 +2003,25 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
     ])
   const copyText = sessionsSource?.copyText ?? sessionCopyText
   const orcaOf = (rt: Runtime) => sessionsSource?.orca ?? systemOrca(rt.env)
+  // WHY: `orca agent launch` may create a terminal and start the agent before it answers; 5 s is too short.
+  const launchOrcaOf = (rt: Runtime) => sessionsSource?.orca ?? systemOrca(rt.env, { timeoutMs: 120_000 })
+  // One-time confirmations for Orca Launch Link pages (spec §3.55, ADR-0114): issued with each page, bound to its
+  // link, used up by one POST. They add to the Panel token; they never replace it.
+  const confirmations = new Map<string, { id: string; at: number }>()
+  const CONFIRM_MS = 60 * 60 * 1000
+  const issueConfirm = (id: string) => {
+    const now = Date.now()
+    for (const [k, v] of confirmations) if (now - v.at > CONFIRM_MS) confirmations.delete(k)
+    while (confirmations.size >= 64) confirmations.delete(confirmations.keys().next().value!)
+    const value = randomBytes(24).toString('base64url')
+    confirmations.set(value, { id, at: now })
+    return value
+  }
+  const takeConfirm = (value: string, id: string) => {
+    const found = confirmations.get(value)
+    confirmations.delete(value)
+    return !!found && found.id === id && Date.now() - found.at <= CONFIRM_MS
+  }
   const sendTo = sessionsSource?.send ?? sendMessage
   const messages = sessionsSource?.messages ?? listMessages
   // Session History loads node:sqlite only when the page first asks for it.
@@ -2065,6 +2197,56 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
       throw new HttpError(400, 'the fixed network diagnosis requires networkDiagnose facts')
   }
   const routes: Record<string, Route> = {
+    // Orca Launch Links (spec §3.55, ADR-0114): the confirmation page's button. Origin, Host, the Panel token and
+    // read-only are checked before this runs; the one-time confirmation is checked here.
+    '/api/orca/launch': {
+      queued: false,
+      async run(body) {
+        const id = optString(body, 'id')
+        const confirm = optString(body, 'confirm')
+        if (!id || !confirm) throw new HttpError(400, '"id" and "confirm" are required')
+        if (!takeConfirm(confirm, id))
+          throw new HttpError(
+            403,
+            'This confirmation is used or too old; reload the page and confirm again.',
+            'bad-confirm',
+          )
+        const rt = await getRuntime()
+        const found = await readLaunchLink(rt.paths.stateDir, id)
+        if (found.state !== 'ok')
+          throw new HttpError(
+            found.state === 'expired' ? 410 : 404,
+            found.state === 'expired'
+              ? 'This link has expired; nothing was started.'
+              : 'This link is unknown here.',
+            found.state,
+          )
+        const next = issueConfirm(id)
+        // ADR-0115: what runs comes from the stored link, never from the request. Showing a terminal is idempotent,
+        // so it has no guard window.
+        if (found.link.action === 'switch') {
+          try {
+            const result = await runSwitch(orcaOf(rt).run, () => orcaToFront(depsFor(rt)), found.link)
+            return { ...result, next }
+          } catch (err) {
+            if (!(err instanceof UserError)) throw err
+            return { switched: false, error: err.message, ...(err.code ? { code: err.code } : {}), next }
+          }
+        }
+        // WHY: the page starts the agent as soon as it opens, so a reload or a second click on the card button
+        // within the guard window would start a duplicate; the person asks for another with "force".
+        if (body.force !== true && launchedRecently(found.link))
+          return { launched: false, code: 'recent', at: found.link.lastLaunchedAt, next }
+        try {
+          const result = await runLaunch(launchOrcaOf(rt).run, found.link)
+          await markLaunched(rt.paths.stateDir, found.link).catch(() => {})
+          return { ...result, next }
+        } catch (err) {
+          if (!(err instanceof UserError)) throw err
+          return { launched: false, error: err.message, ...(err.code ? { code: err.code } : {}), next }
+        }
+      },
+    },
     // AI Tasks (spec §3.28, ADR-0027).
     // Frees a staged upload the person removed from the dialog, so it stops counting toward the staging limit.
     '/api/ask/attach/remove': {
@@ -2121,10 +2303,23 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
               { taskId: newTaskId(), ...actual, attachments: [] },
             ),
           )
-          const { account: _account, ...withoutAccount } = result
+          const {
+            account: _account,
+            orcaSessionId: _oid,
+            ...withoutAccount
+          } = result as typeof result & {
+            orcaSessionId?: string
+          }
           return withoutAccount
         }
-        return opened(await startAiTask(rt, { ...input, remember: Boolean(input.account || input.terminal) }))
+        const res = opened(
+          await startAiTask(rt, {
+            ...input,
+            remember: Boolean(input.account || input.terminal || input.surface),
+          }),
+        )
+        const { orcaSessionId: _oid, ...safe } = res as typeof res & { orcaSessionId?: string }
+        return safe
       },
     },
     // Runs `sideby login <ref>` in the person's terminal; no AI is involved (spec §3.28 "登录").
@@ -2332,6 +2527,17 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         const rt = await getRuntime()
         const r = await editConfigPath(rt.paths.configFile, 'agy.pickGroup', group)
         return { group, changed: r.changed }
+      },
+    },
+    // WHY: set or clear default launch arguments for a whole Family (`families.<id>.args`, ADR-0097).
+    '/api/family/args': {
+      async run(body) {
+        const family = optString(body, 'family')?.trim()
+        if (!family) throw new HttpError(400, '"family" is required')
+        if (!Array.isArray(body.args) || !body.args.every((x) => typeof x === 'string'))
+          throw new HttpError(400, '"args" must be an array of strings')
+        const rt = await getRuntime()
+        return rt.setFamilyArgs(family, body.args)
       },
     },
     // An Alias for one Account: add one, or give one a new name (`replaces`); the page names the Account by ref.
@@ -2651,6 +2857,36 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         return { ...r, session: historyView(r.session, home, lang) }
       },
     },
+    // WHY: ADR-0098 opens a historical session in Orca Chat (for agy) or in-place in a terminal, omitting raw orcaSessionId.
+    '/api/history/open': {
+      writes: () => true,
+      queued: false,
+      async run(body) {
+        const id = optString(body, 'id')
+        if (!id) throw new HttpError(400, '"id" is required')
+        const account = optString(body, 'account')
+        const terminal = optString(body, 'terminal')
+        if (terminal && !TERMINALS.some((t) => t.id === terminal))
+          throw new HttpError(400, 'unknown terminal; pick one from the list')
+        const surface = optString(body, 'surface')
+        if (surface && surface !== 'chat' && surface !== 'terminal')
+          throw new HttpError(400, '"surface" must be "chat" or "terminal"')
+        const lang = body.lang === 'zh' ? 'zh' : body.lang === 'en' ? 'en' : undefined
+        const rt = await getRuntime()
+        const { openHistorySession } = await import('../core/history-open.ts')
+        const r = opened(
+          await openHistorySession(rt, {
+            id,
+            ...(account ? { account } : {}),
+            ...(terminal ? { terminal } : {}),
+            ...(surface ? { surface: surface as 'chat' | 'terminal' } : {}),
+            ...(lang ? { lang } : {}),
+          }),
+        )
+        const { orcaSessionId: _oid, ...safe } = r
+        return safe
+      },
+    },
     // "Also search tool output": reads the record files at that moment and keeps nothing (ADR-0042). The page starts
     // one scan, polls it with its id and stops it; a new scan stops the one before.
     '/api/history/tools': {
@@ -2754,6 +2990,56 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           throw new HttpError(409, 'This session is not in an Orca tab any more; refresh the list.')
         await switchOrcaTab(orca, handle)
         return { switched: true }
+      },
+    },
+    // Restarts one idle Claude Code session in its Orca tab (spec §3.54, ADR-0112). The page sends only the Session id;
+    // without `apply` it gets the plan, and with it the server plans again and restarts. The handle never leaves here.
+    '/api/sessions/restart': {
+      queued: false,
+      async run(body) {
+        const id = optString(body, 'sessionId')
+        if (!id) throw new HttpError(400, '"sessionId" is required')
+        const rt = await getRuntime()
+        const account = optString(body, 'account')
+        if (!account) throw new HttpError(400, '"account" is required')
+        const [{ restartSessions, restartChecks }, { askLauncher, launcherProblem }, { systemDeps }] =
+          await Promise.all([
+            import('../core/session-restart.ts'),
+            import('../core/terminal.ts'),
+            import('../core/live-sessions-procs.ts'),
+          ])
+        const launcher = askLauncher()
+        const problem = launcherProblem(launcher)
+        if (problem) throw new HttpError(409, problem.detail)
+        const procs = systemDeps(rt.env)
+        const [item] = await restartSessions(
+          {
+            orca: orcaOf(rt),
+            processes: () => procs.processes(),
+            sessions: () => liveSessions(rt),
+            accountRef: (w) =>
+              rt.resolve(w).then(
+                (x) => x.ref,
+                () => undefined,
+              ),
+            launcher,
+            caller: { pid: process.pid },
+            ...restartChecks(rt),
+            sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+          },
+          {
+            targets: [],
+            all: false,
+            apply: body.apply === true,
+            families: new Set(rt.families.keys()),
+            exact: { sessionId: id, account },
+          },
+        )
+        if (!item) throw new HttpError(404, 'This session is no longer running; refresh the list.')
+        // WHY: the line is shown only where the user must type it: the session ended but nothing started it again.
+        const manual = item.reason === 'shell-busy' || item.reason === 'resume-not-sent'
+        const { command, detail: _detail, ...shown } = item
+        return manual && command ? { ...shown, command } : shown
       },
     },
     // Opens the Run Board of a Session (spec §3.32 step 2b, ADR-0041). The page sends only the Session id: the board
@@ -2980,8 +3266,10 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           until: r.until,
           env: panelHostEnv(rt),
           now,
+          probeDesktop: RUNTIME_DESKTOP_PRESENCE.get(rt),
         })
         await noticeUnattendedEnd(rt)
+        await nudgeMenubar(autostartCtx(rt)).catch(() => false)
         return panelChange(change, rt.paths.stateDir)
       },
     },
@@ -2993,9 +3281,76 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           paths: rt.paths,
           families: [...rt.families.keys()],
           env: panelHostEnv(rt),
+          probeDesktop: RUNTIME_DESKTOP_PRESENCE.get(rt),
         })
         await noticeUnattendedEnd(rt)
+        await nudgeMenubar(autostartCtx(rt)).catch(() => false)
         return panelChange(change, rt.paths.stateDir)
+      },
+    },
+    // WHY: ADR-0094 temporary asking pause (`for` duration, `until` time, Slot end, or default 1h), or `off: true`.
+    '/api/unattended/pause': {
+      async run(body) {
+        if (body.for !== undefined && typeof body.for !== 'string')
+          throw new HttpError(400, '"for" must be a duration such as 30m, 1h or 4h', 'bad-time')
+        if (body.until !== undefined && typeof body.until !== 'string')
+          throw new HttpError(400, '"until" must be a time such as 07:30 or ISO date and time', 'bad-time')
+        if (body.off !== undefined && typeof body.off !== 'boolean')
+          throw new HttpError(400, '"off" must be true or false')
+        const rt = await getRuntime()
+        const change = await pauseUnattended({
+          paths: rt.paths,
+          families: [...rt.families.keys()],
+          ...(body.for !== undefined ? { for: body.for } : {}),
+          ...(body.until !== undefined ? { until: body.until } : {}),
+          ...(body.off !== undefined ? { off: body.off } : {}),
+          env: panelHostEnv(rt),
+          probeDesktop: RUNTIME_DESKTOP_PRESENCE.get(rt),
+        })
+        await noticeUnattendedEnd(rt)
+        await nudgeMenubar(autostartCtx(rt)).catch(() => false)
+        return panelChange(change, rt.paths.stateDir)
+      },
+    },
+    // WHY: ADR-0094 toggle `config.unattended.askWhileHere` (keep asking while at local Mac inside a Slot).
+    '/api/unattended/ask-while-here': {
+      async run(body) {
+        if (typeof body.enabled !== 'boolean') throw new HttpError(400, '"enabled" must be true or false')
+        const rt = await getRuntime()
+        const r = await setAskWhileHere({
+          paths: rt.paths,
+          families: [...rt.families.keys()],
+          enabled: body.enabled,
+          env: panelHostEnv(rt),
+          probeDesktop: RUNTIME_DESKTOP_PRESENCE.get(rt),
+        })
+        await nudgeMenubar(autostartCtx(rt)).catch(() => false)
+        return {
+          changed: r.changed,
+          before: r.before,
+          status: await withPendingIds(r.status, rt.paths.stateDir),
+        }
+      },
+    },
+    // WHY: ADR-0094 toggle `config.unattended.whenAway` (go unattended after local Mac lock or 10m idle).
+    '/api/unattended/when-away': {
+      async run(body) {
+        if (typeof body.enabled !== 'boolean') throw new HttpError(400, '"enabled" must be true or false')
+        const rt = await getRuntime()
+        const r = await setWhenAway({
+          paths: rt.paths,
+          families: [...rt.families.keys()],
+          enabled: body.enabled,
+          env: panelHostEnv(rt),
+          probeDesktop: RUNTIME_DESKTOP_PRESENCE.get(rt),
+        })
+        await noticeUnattendedEnd(rt)
+        await nudgeMenubar(autostartCtx(rt)).catch(() => false)
+        return {
+          changed: r.changed,
+          before: r.before,
+          status: await withPendingIds(r.status, rt.paths.stateDir),
+        }
       },
     },
     // The whole Schedule at once: every edit on the page writes it, and its Undo writes `previous` back.
@@ -3008,8 +3363,10 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           families: [...rt.families.keys()],
           schedule: body.schedule,
           env: panelHostEnv(rt),
+          probeDesktop: RUNTIME_DESKTOP_PRESENCE.get(rt),
         })
         await noticeUnattendedEnd(rt)
+        await nudgeMenubar(autostartCtx(rt)).catch(() => false)
         return {
           changed: r.changed,
           status: await withPendingIds(r.status, rt.paths.stateDir),
@@ -3033,7 +3390,9 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           families: [...rt.families.keys()],
           minutes,
           env: panelHostEnv(rt),
+          probeDesktop: RUNTIME_DESKTOP_PRESENCE.get(rt),
         })
+        await nudgeMenubar(autostartCtx(rt)).catch(() => false)
         return {
           changed: r.changed,
           status: await withPendingIds(r.status, rt.paths.stateDir),
@@ -3057,9 +3416,11 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
             paths: rt.paths,
             families: [...rt.families.keys()],
             env: panelHostEnv(rt),
+            probeDesktop: RUNTIME_DESKTOP_PRESENCE.get(rt),
           }),
           rt.paths.stateDir,
         )
+        await nudgeMenubar(autostartCtx(rt)).catch(() => false)
         return {
           family,
           applied: after.status === 'enabled',
@@ -3082,10 +3443,50 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
             paths: rt.paths,
             families: [...rt.families.keys()],
             env: panelHostEnv(rt),
+            probeDesktop: RUNTIME_DESKTOP_PRESENCE.get(rt),
           }),
           rt.paths.stateDir,
         )
+        await nudgeMenubar(autostartCtx(rt)).catch(() => false)
         return { family, changed: Boolean(result.changed), result, status }
+      },
+    },
+    // ADR-0109: the speed status line of each Grok Account; without `confirm` the plan, with it the change. `accounts`
+    // limits it to those refs, so the toast's Undo reverses only the Accounts the step it undoes changed.
+    '/api/speed/setup': {
+      writes: (body) => body.confirm === true,
+      async run(body) {
+        const rt = await getRuntime()
+        const { family, only, setup } = speedRoute(body, rt)
+        if (body.confirm !== true)
+          return { family, applied: false, changed: false, plan: await setup.plan(only) }
+        const after = await setup.apply(only)
+        return {
+          family,
+          applied: after.status === 'enabled',
+          changed: after.changed,
+          accountsChanged: after.accountsChanged,
+          plan: after,
+          speed: await rt.speedStatus(),
+        }
+      },
+    },
+    '/api/speed/teardown': {
+      writes: (body) => body.confirm === true,
+      async run(body) {
+        const rt = await getRuntime()
+        const { family, only, setup } = speedRoute(body, rt)
+        if (body.confirm !== true)
+          return { family, applied: false, changed: false, plan: await setup.teardownPlan(only) }
+        const after = await setup.teardown(only)
+        return {
+          family,
+          applied: after.status === 'enabled',
+          changed: after.changed,
+          accountsChanged: after.accountsChanged,
+          plan: after,
+          speed: await rt.speedStatus(),
+        }
       },
     },
     // Marks one Pending Decision done (or every open one with `all`, or the `ids` the page showed: a Project's replied
@@ -3111,6 +3512,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
             body.done === false && (id || list)
               ? await reopenPendingDecisions(rt.paths.stateDir, list ?? [id!])
               : await markPendingDone(rt.paths.stateDir, all ? 'all' : (list ?? id!))
+          await nudgeMenubar(autostartCtx(rt)).catch(() => false)
           return { ids: changed.map((d) => d.id) }
         } catch (err) {
           throw new HttpError(400, (err as Error).message, 'no-pending')
@@ -3124,6 +3526,14 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         return (await getRuntime()).networkStatus({ check: true })
       },
     },
+    // ADR-0099 amendment: the current exit address of each trace address, in clear, for "Add current IP". Asked only
+    // when the dialog wants it, never in the polled state; like a check it changes only the shared cache.
+    '/api/network/ip': {
+      writes: () => false,
+      async run() {
+        return { exits: await (await getRuntime()).networkExits() }
+      },
+    },
     // Manual offline diagnosis: cached Guard state and a local TCP probe, never an online trace.
     '/api/network/diagnose': {
       writes: () => false,
@@ -3132,7 +3542,8 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         return view === 'network' ? rememberNetworkFacts(diagnosis) : diagnosis
       },
     },
-    // Network Guard's switch and countries (spec §3.35): config `network`, shown first like every config change.
+    // Network Guard's switch and countries (spec §3.35): the shared settings file (ADR-0099), shown first like every
+    // config change.
     '/api/network/settings': {
       writes: (body) => body.confirm === true,
       async run(body) {
@@ -3146,9 +3557,25 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
             throw new HttpError(400, '"allow" must be a list of country codes')
           change.allow = body.allow as string[]
         }
+        // ADR-0099 amendment: exit addresses change by what is added or taken out, merged into the file as it is
+        // now, so a Panel opened before another change never puts back an address that was removed meanwhile.
+        const ipOps = ['allowIpAdd', 'allowIpRemove', 'allowIpLock'].filter((k) => body[k] !== undefined)
+        if (ipOps.length > 1)
+          throw new HttpError(400, 'give only one of allowIpAdd, allowIpRemove or allowIpLock')
+        for (const k of ['allowIpAdd', 'allowIpRemove'] as const) {
+          const v = body[k]
+          if (v === undefined) continue
+          if (!Array.isArray(v) || !v.length || !v.every((x) => typeof x === 'string'))
+            throw new HttpError(400, `"${k}" must be a list of IP addresses`)
+          change.allowIp = k === 'allowIpAdd' ? { add: v as string[] } : { remove: v as string[] }
+        }
+        if (body.allowIpLock !== undefined && body.allowIpLock !== true)
+          throw new HttpError(400, '"allowIpLock" must be true')
         const rt = await getRuntime()
-        const r = await setNetwork(rt.paths.configFile, change, { apply: optBool(body, 'confirm') })
-        return { ...r, file: tildify(r.file, rt.paths.home) }
+        const exits = body.allowIpLock === true ? await rt.networkExits() : undefined
+        if (exits) change.allowIp = { add: lockIps(exits) }
+        const r = await setNetwork(rt.env, change, { apply: optBool(body, 'confirm') })
+        return { ...r, file: tildify(r.file, rt.paths.home), ...(exits ? { exits } : {}) }
       },
     },
     // Browser Sign-ins on or off (spec §3.24): config `browser.signIns`, shown first like every config change.
@@ -3336,6 +3763,119 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         return { display: await rt.setDisplayOrder(display) }
       },
     },
+    // ADR-0095: Pause or resume a Family or Account from the Panel using the same planner as CLI.
+    '/api/disabled': {
+      async run(body) {
+        const rt = await getRuntime()
+        if (body.undo !== undefined) {
+          const u = body.undo as Record<string, unknown>
+          const strArr = (v: unknown): string[] | null =>
+            Array.isArray(v) && v.length <= 200 && v.every((x) => typeof x === 'string')
+              ? (v as string[])
+              : null
+          if (
+            !u ||
+            typeof u !== 'object' ||
+            Array.isArray(u) ||
+            typeof u.family !== 'string' ||
+            !rt.families.has(u.family) ||
+            (u.familyAction !== 'none' && u.familyAction !== 'add' && u.familyAction !== 'remove')
+          ) {
+            throw new HttpError(400, 'invalid disabled undo payload')
+          }
+          const addAccounts = strArr(u.addAccounts)
+          const removeAccounts = strArr(u.removeAccounts)
+          const addKeep = strArr(u.addKeep)
+          const removeKeep = strArr(u.removeKeep)
+          if (!addAccounts || !removeAccounts || !addKeep || !removeKeep) {
+            throw new HttpError(400, 'invalid disabled undo lists')
+          }
+          const patch: DisabledUndoPatch = {
+            family: u.family,
+            familyAction: u.familyAction,
+            addAccounts,
+            removeAccounts,
+            addKeep,
+            removeKeep,
+          }
+          const disabled = await rt.setDisabled((current) => applyDisabledUndoPatch(current, patch))
+          return { disabled, changed: true, undone: true }
+        }
+        const target = optString(body, 'target')
+        if (!target) throw new HttpError(400, '"target" is required')
+        if (typeof body.disable !== 'boolean') throw new HttpError(400, '"disable" must be true or false')
+        const disable = body.disable
+        const all = body.all === true
+        let keepNames: string[] | undefined
+        if (body.keep !== undefined) {
+          if (
+            !Array.isArray(body.keep) ||
+            !body.keep.every((x) => typeof x === 'string' && x.trim().length > 0)
+          )
+            throw new HttpError(400, '"keep" must be a list of account names or refs')
+          keepNames = body.keep as string[]
+        }
+        const accounts: readonly Account[] = await rt.accounts()
+        let plan!: ReturnType<typeof planDisabledChange>
+        let beforeState: DisabledConfig | undefined
+        let fam!: string
+        let buildPlan: (current: DisabledConfig | undefined) => ReturnType<typeof planDisabledChange>
+        if (rt.families.has(target)) {
+          fam = target
+          if (!disable && (keepNames !== undefined || all))
+            throw new HttpError(400, '"keep" and "all" only apply when disabling a family')
+          if (keepNames !== undefined && all) throw new HttpError(400, 'choose "keep" or "all", not both')
+          let resolvedKeep: string[] | undefined
+          if (keepNames !== undefined) {
+            resolvedKeep = []
+            for (const tok of keepNames) {
+              const byName: Account | undefined = accounts.find((x) => x.family === target && x.name === tok)
+              const acc: Account = byName ?? (await rt.resolve(tok))
+              if (acc.family !== target)
+                throw new HttpError(400, `${tok} (${acc.ref}) belongs to ${acc.family}, not ${target}`)
+              const peers = new Set([acc.ref, ...(await rt.sameLogin(acc))])
+              for (const member of accounts) if (peers.has(member.ref)) resolvedKeep.push(member.name)
+            }
+          }
+          const apiNames = accounts.filter((x) => x.family === target && x.kind === 'api').map((x) => x.name)
+          buildPlan = (current) =>
+            planDisabledChange({
+              current,
+              kind: 'family',
+              family: target,
+              target,
+              disable,
+              apiNames,
+              ...(resolvedKeep !== undefined ? { keepNames: resolvedKeep } : {}),
+              ...(all ? { all: true } : {}),
+            })
+        } else {
+          if (keepNames !== undefined || all)
+            throw new HttpError(400, '"keep" and "all" apply to a family, not an account')
+          const account = await rt.resolve(target)
+          fam = account.family
+          const peers = new Set([account.ref, ...(await rt.sameLogin(account))])
+          const names = accounts.filter((x) => peers.has(x.ref)).map((x) => x.name)
+          buildPlan = (current) =>
+            planDisabledChange({
+              current,
+              kind: 'account',
+              family: account.family,
+              target: account.ref,
+              disable,
+              accountKind: account.kind,
+              names,
+            })
+        }
+        const disabled = await rt.setDisabled((current) => {
+          beforeState = current
+          plan = buildPlan(current)
+          return plan.next
+        })
+        const undo = plan.changed ? buildDisabledUndoPatch(fam, beforeState, plan.next) : null
+        return { disabled, changed: plan.changed, kept: plan.kept, undo }
+      },
+    },
     '/api/accounts/remove': {
       async run(body) {
         const ref = optString(body, 'ref')
@@ -3493,6 +4033,133 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         return { family, result: await rt.quotaSetup(family).teardown() }
       },
     },
+    // WHY: ADR-0096 Orca Antigravity Chat routing status, default account selector, and preview/confirm shim setup.
+    '/api/orca/status': {
+      writes: () => false,
+      queued: false,
+      async run() {
+        const rt = await getRuntime()
+        const home = rt.paths.home
+        const st = await rt.orcaStatus()
+        return {
+          shim: {
+            ...st.shim,
+            shimPath: tildify(st.shim.shimPath, home),
+            shimDir: tildify(st.shim.shimDir, home),
+            profileFile: tildify(st.shim.profileFile, home),
+            ...(st.shim.realAgyPath ? { realAgyPath: tildify(st.shim.realAgyPath, home) } : {}),
+            ...(st.shim.shadowedBy ? { shadowedBy: tildify(st.shim.shadowedBy, home) } : {}),
+          },
+          orca: st.orca,
+          target: st.target,
+          options: st.options,
+          autoTag: st.autoTag,
+          surface: st.surface,
+          agyAccountCount: st.agyAccountCount,
+          nonMainBoundCount: st.nonMainBoundCount,
+        }
+      },
+    },
+    '/api/orca/target': {
+      writes: () => true,
+      async run(body) {
+        const value = optString(body, 'value')
+        if (!value) throw new HttpError(400, '"value" is required')
+        const rt = await getRuntime()
+        try {
+          return await rt.orcaTargetApply(value)
+        } catch (err) {
+          if (err instanceof UserError) throw new HttpError(400, err.message, err.code)
+          throw err
+        }
+      },
+    },
+    '/api/orca/auto-tag': {
+      writes: () => true,
+      async run(body) {
+        if (typeof body.enabled !== 'boolean') throw new HttpError(400, '"enabled" must be a boolean')
+        const rt = await getRuntime()
+        return await rt.orcaAutoTagApply(body.enabled)
+      },
+    },
+    '/api/orca/surface': {
+      writes: () => true,
+      async run(body) {
+        const surface = optString(body, 'surface')
+        if (surface !== 'chat' && surface !== 'terminal')
+          throw new HttpError(400, '"surface" must be "chat" or "terminal"')
+        const rt = await getRuntime()
+        return await rt.orcaSurfaceApply(surface)
+      },
+    },
+    '/api/orca/setup': {
+      writes: () => true,
+      async run(body) {
+        const rt = await getRuntime()
+        const home = rt.paths.home
+        try {
+          if (body.apply === true) {
+            const res = await rt.orcaSetupApply()
+            return {
+              applied: true,
+              shimPath: tildify(res.shimPath, home),
+              profileFile: tildify(res.profileFile, home),
+              shell: res.shell,
+              shimWritten: res.shimWritten,
+              profileStatus: res.profileResult.status,
+              importedLegacy: res.importedLegacy,
+              snapshottedChats: res.snapshottedChats,
+            }
+          }
+          const plan = await rt.orcaSetupPlan()
+          return {
+            applied: false,
+            changed: plan.changed,
+            shimPath: tildify(plan.shimPath, home),
+            profileFile: tildify(plan.profileFile, home),
+            profileShell: plan.profileShell,
+            block: plan.block,
+            ...(plan.realAgyPath ? { realAgyPath: tildify(plan.realAgyPath, home) } : {}),
+          }
+        } catch (err) {
+          if (err instanceof UserError) throw new HttpError(400, err.message, err.code)
+          throw err
+        }
+      },
+    },
+    '/api/orca/teardown': {
+      writes: () => true,
+      async run(body) {
+        const rt = await getRuntime()
+        const home = rt.paths.home
+        try {
+          if (body.apply === true) {
+            const res = await rt.orcaTeardownApply()
+            return {
+              applied: true,
+              shimRemoved: res.shimRemoved,
+              profileStatus: res.profileResult.status,
+              shimPath: tildify(res.shimPath, home),
+              profileFile: tildify(res.profileFile, home),
+              nonMainBoundCount: res.nonMainBoundCount,
+            }
+          }
+          const plan = await rt.orcaTeardownPlan()
+          return {
+            applied: false,
+            changed: plan.changed,
+            shimPath: tildify(plan.shimPath, home),
+            profileFile: tildify(plan.profileFile, home),
+            shimExists: plan.shimExists,
+            profileAdded: plan.profileAdded,
+            nonMainBoundCount: plan.nonMainBoundCount,
+          }
+        } catch (err) {
+          if (err instanceof UserError) throw new HttpError(400, err.message, err.code)
+          throw err
+        }
+      },
+    },
   }
 
   // An AI Task attachment (spec §3.28 "附件"): the body is the file itself, streamed into the staging folder rather than
@@ -3576,8 +4243,80 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         throw new HttpError(404, 'not found')
 
       if (method === 'GET' || method === 'HEAD') {
+        const launch = view === 'accounts' ? /^\/launch\/([^/]{1,64})$/.exec(sub) : null
+        if (launch) {
+          // An Orca Launch Link (spec §3.55, ADR-0114, ADR-0115): a GET only shows what the button would do.
+          const nonce = randomBytes(16).toString('base64')
+          const rt = await getRuntime()
+          const found = await readLaunchLink(rt.paths.stateDir, launch[1]!)
+          const configured = lang === 'auto' ? rt.config.panel?.language : lang
+          const pageLang: LaunchPageLang =
+            configured === 'zh' || configured === 'en'
+              ? configured
+              : /^zh\b/i.test(String(req.headers['accept-language'] ?? ''))
+                ? 'zh'
+                : 'en'
+          res.writeHead(found.state === 'ok' ? 200 : found.state === 'expired' ? 410 : 404, {
+            'content-type': 'text/html; charset=utf-8',
+            'cache-control': 'no-store',
+            'x-content-type-options': 'nosniff',
+            'referrer-policy': 'no-referrer',
+            'content-security-policy': [
+              "default-src 'none'",
+              `script-src 'nonce-${nonce}'`,
+              `style-src 'nonce-${nonce}'`,
+              "connect-src 'self'",
+              "img-src 'self' data:",
+              "base-uri 'none'",
+              "form-action 'none'",
+              "frame-ancestors 'self'",
+            ].join('; '),
+          })
+          if (method === 'HEAD') {
+            res.end()
+            return true
+          }
+          const link = found.state === 'ok' ? found.link : undefined
+          res.end(
+            renderLaunchPage({
+              basePath,
+              nonce,
+              theme,
+              lang: pageLang,
+              state: found.state,
+              ...(link
+                ? {
+                    id: link.id,
+                    token,
+                    confirm: issueConfirm(link.id),
+                    expiresAt: link.expiresAt,
+                    ...(link.title ? { title: link.title } : {}),
+                    ...(link.action === 'switch'
+                      ? {
+                          action: 'switch' as const,
+                          terminal: link.terminalTitle ?? link.terminal,
+                          ...(link.worktree ? { repo: tildify(link.worktree, rt.paths.home) } : {}),
+                        }
+                      : {
+                          repo: tildify(link.repo, rt.paths.home),
+                          agent: `${link.agent} (Orca: ${LAUNCH_AGENTS[link.agent]})`,
+                          prompt: link.prompt,
+                        }),
+                  }
+                : {}),
+            }),
+          )
+          return true
+        }
         if (sub === '/' || sub === '/index.html') {
           const nonce = randomBytes(16).toString('base64')
+          // ADR-0114: where this Panel is opened, so `sideby orca launch-link` links to it.
+          const address = `http://${host}${basePath}`
+          if (view === 'accounts' && !readOnly && method === 'GET') {
+            void getRuntime()
+              .then((rt) => recordPanelAddress(rt.paths.stateDir, address))
+              .catch(() => {})
+          }
           // The theme and language in config (spec §3.29), so the first paint has them; a config that cannot be
           // read leaves the defaults, and /api/state reports the problem.
           const panel =

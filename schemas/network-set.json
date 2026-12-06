@@ -24,19 +24,26 @@
     },
     "file": {
       "type": "string",
-      "description": "The config file changed."
+      "description": "The settings file changed (ADR-0099: the shared Network Guard file)."
     },
     "before": {
       "type": "object",
       "required": [
         "guard",
-        "allow"
+        "allow",
+        "allowIp"
       ],
       "properties": {
         "guard": {
           "type": "boolean"
         },
         "allow": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "allowIp": {
           "type": "array",
           "items": {
             "type": "string"
@@ -48,7 +55,8 @@
       "type": "object",
       "required": [
         "guard",
-        "allow"
+        "allow",
+        "allowIp"
       ],
       "properties": {
         "guard": {
@@ -59,8 +67,42 @@
           "items": {
             "type": "string"
           }
+        },
+        "allowIp": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       }
+    },
+    "exits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "The `/cdn-cgi/trace` address asked."
+          },
+          "ip": {
+            "type": "string",
+            "description": "The exit address it saw now."
+          },
+          "loc": {
+            "type": "string",
+            "description": "The country it saw now."
+          },
+          "error": {
+            "type": "string",
+            "description": "Why it could not tell."
+          }
+        }
+      },
+      "description": "`ip lock` only: what each trace address saw now; every address found is added (two when the proxy sends the vendors through different nodes)."
     },
     "_notice": {
       "type": "object",
@@ -125,5 +167,5 @@
       "description": "Not the answer to the task: mention it briefly afterwards and offer to update."
     }
   },
-  "title": "sideby network on|off|allow --json"
+  "title": "sideby network on|off|allow|ip lock|add|remove|clear --json"
 }

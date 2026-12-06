@@ -40,6 +40,12 @@ Observed on 2026-11-20 with Claude Code 2.1.328: a Brief written for an unattend
 
 Decision: the Brief rules every hook message gives (`RULES` in `src/handoff/messages.ts`, spec §3.17) also say: copy any standing permission or limit the user gave word for word, saying where it comes from (a file's path, or the user's message), and add no limit the user did not give. The next session can then check the source instead of trusting the Brief's wording. Unattended Mode's own rule for steps that are hard to undo (ADR-0058) still applies on top.
 
+## Amendment (2026-12-03): the Brief keeps an orchestrator's ids
+
+A session an orchestrator dispatched (an Orca `worker-start` preamble: a Task ID, a Dispatch ID, a terminal handle and the `orca orchestration` commands to ask and to report) has to report back when it is done. A Brief that drops those ids leaves the session on the next Account with no way to finish its dispatch, and the rule "never include keys, passwords or personal data" invites a model to drop them.
+
+Decision: `RULES` also says that when the session's first message is such a dispatch, the Brief copies its task and dispatch ids, the terminal handle and the ask and report commands word for word, and that these are not keys or personal data. sideby does not parse the dispatch itself; the shape is the one `orcaInjected()` in `core/prompt-origin.ts` recognizes.
+
 ## Revisit when
 
 A vendor states that moving a task between a person's own subscriptions on one machine violates its terms, a Host ships its own cross-account handoff, or a Host exposes Quota and hooks well enough that the setup exception is no longer needed.

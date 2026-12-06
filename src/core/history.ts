@@ -21,6 +21,7 @@ import {
   type Filters,
   HistoryIndex,
   type Outline,
+  type PutItem,
   type SessionInput,
   type SessionRow,
 } from './history-index.ts'
@@ -138,7 +139,8 @@ const DAY = 86_400_000
 /** How old a Session is when its age has halved its search score; older ones go on falling, more slowly. */
 const RECENCY = 30 * DAY
 const SYNC_EVERY_MS = 5_000
-const PARSE_AT_ONCE = 4
+const PARSE_AT_ONCE = 8
+const WRITE_BATCH_SIZE = 32
 
 interface State {
   key: string
@@ -146,6 +148,8 @@ interface State {
   index?: HistoryIndex
   opening?: Promise<HistoryIndex | undefined>
   syncing?: Promise<void>
+  syncScope?: string
+  scopedSync: Map<string, number>
   /** Set once the State is replaced: its sync stops and its index closes when the work in flight ends. */
   retired?: boolean
   /** The previous State's close, which this State's index waits for before it opens or deletes the file. */
@@ -216,6 +220,7 @@ function stateOf(rt: Runtime): State {
       key,
       ...(after ? { after } : {}),
       reads: new Set(),
+      scopedSync: new Map(),
       enabled: enabled(rt),
       lastSync: 0,
       built: false,
@@ -337,15 +342,28 @@ async function mapLimit<T>(items: T[], n: number, fn: (t: T) => Promise<void>): 
  * are gone, and reads the new or changed ones, newest first. One sync runs at a time; a call while one runs waits for
  * it. An Account that cannot be listed keeps the Sessions already stored for it.
  */
-export async function syncHistory(rt: Runtime, opts: { force?: boolean } = {}): Promise<void> {
+export async function syncHistory(
+  rt: Runtime,
+  opts: { force?: boolean; family?: string } = {},
+): Promise<void> {
   const s = stateOf(rt)
-  if (s.syncing) return s.syncing
-  if (!opts.force && s.built && Date.now() - s.lastSync < SYNC_EVERY_MS) return
+  const scopeFamily = opts.family && rt.families.has(opts.family) ? opts.family : undefined
+  while (s.syncing) {
+    if (s.syncScope === undefined || s.syncScope === scopeFamily) return s.syncing
+    await s.syncing.catch(() => {})
+  }
+  const now = Date.now()
+  if (!opts.force) {
+    if (s.built && now - s.lastSync < SYNC_EVERY_MS) return
+    if (scopeFamily && now - (s.scopedSync.get(scopeFamily) ?? 0) < SYNC_EVERY_MS) return
+  }
+  s.syncScope = scopeFamily
   s.syncing = (async () => {
     const idx = await indexOf(rt, s)
     if (!idx) return
-    const accounts = (await rt.accounts()).filter((a) => historyReader(a.family, rt.families))
-    const labels = accountLabels(rt, accounts)
+    const allAccounts = (await rt.accounts()).filter((a) => historyReader(a.family, rt.families))
+    const accounts = scopeFamily ? allAccounts.filter((a) => a.family === scopeFamily) : allAccounts
+    const labels = accountLabels(rt, allAccounts)
     const notes = new Map<string, string>()
     const problems: string[] = []
     const listed = new Map<string, HistoryFile[]>()
@@ -363,7 +381,7 @@ export async function syncHistory(rt: Runtime, opts: { force?: boolean } = {}): 
       }),
     )
     const known = idx.fileSigs()
-    const refs = new Set(accounts.map((a) => a.ref))
+    const refs = new Set(allAccounts.map((a) => a.ref))
     const seen = new Set<string>()
     const todo: { account: Account; file: HistoryFile }[] = []
     // Two Accounts whose record folders are links to one folder list the same files: each is kept once, for the
@@ -401,6 +419,23 @@ export async function syncHistory(rt: Runtime, opts: { force?: boolean } = {}): 
     let failed = 0
     let busy = 0
     let cut = 0
+    const pendingWrites: PutItem[] = []
+    const flushWrites = () => {
+      if (!pendingWrites.length || s.retired) return
+      const batch = pendingWrites.splice(0, pendingWrites.length)
+      try {
+        idx.putBatch(batch)
+      } catch {
+        // WHY: if another sideby holds the SQLite write lock, fall back per item so busy files stay retryable.
+        for (const item of batch) {
+          try {
+            idx.put(item.account, item.path, item.sig, item.input)
+          } catch {
+            busy++
+          }
+        }
+      }
+    }
     await mapLimit(todo, PARSE_AT_ONCE, async ({ account, file }) => {
       if (s.retired) return
       const reader = historyReader(account.family, rt.families)!
@@ -424,13 +459,13 @@ export async function syncHistory(rt: Runtime, opts: { force?: boolean } = {}): 
           }
         }
         if (input && parsed?.cut) cut++
-        try {
-          idx.put(account.ref, file.path, file.sig, input)
-        } catch {
-          // The index was busy or could not be written (another sideby writing it): the file is fine, so it is
-          // not marked unreadable and the next sync reads it again.
-          busy++
-        }
+        pendingWrites.push({
+          account: account.ref,
+          path: file.path,
+          sig: file.sig,
+          ...(input ? { input } : {}),
+        })
+        if (pendingWrites.length >= WRITE_BATCH_SIZE) flushWrites()
       } catch (err) {
         // A file that vanished mid-read is picked up (or forgotten) by the next sync.
         if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
@@ -440,15 +475,19 @@ export async function syncHistory(rt: Runtime, opts: { force?: boolean } = {}): 
       }
       s.done++
     })
+    flushWrites()
     if (s.retired) return
     // An Account given a new name or short command is found by it, also in Sessions read before.
     idx.relabel(labels)
     // A folder removed, or made a repository, after its Sessions were read moves them without reading them again.
-    for (const place of idx.places()) {
+    const places = idx.places()
+    const moves: { cwd: string; from: string; to: string; gone: boolean }[] = []
+    await mapLimit(places, 16, async (place) => {
       const p = await projects.resolve(place.cwd, place.gone ? place.project : undefined)
       if (p.path && (p.path !== place.project || p.gone !== place.gone))
-        idx.moveProject(place.cwd, place.project, p.path, p.gone)
-    }
+        moves.push({ cwd: place.cwd, from: place.project, to: p.path, gone: p.gone })
+    })
+    for (const m of moves) idx.moveProject(m.cwd, m.from, m.to, m.gone)
     if (cut)
       problems.push(
         `${cut} session${cut === 1 ? ' has' : 's have'} more than ${SESSION_TEXT_MAX / 1024 / 1024} MB of text; only the start of each is searchable`,
@@ -473,13 +512,20 @@ export async function syncHistory(rt: Runtime, opts: { force?: boolean } = {}): 
       }
     }
     if (s.fallback) problems.push(s.fallback)
-    s.notes = notes
+    if (scopeFamily) {
+      for (const a of accounts) s.notes.delete(a.ref)
+      for (const [k, v] of notes) s.notes.set(k, v)
+      s.scopedSync.set(scopeFamily, Date.now())
+    } else {
+      s.notes = notes
+      s.built = true
+      s.lastSync = Date.now()
+    }
     s.problems = [...new Set(problems)]
     s.state = s.enabled && !s.fallback ? 'ready' : 'off'
-    s.built = true
-    s.lastSync = Date.now()
   })().finally(() => {
     s.syncing = undefined
+    s.syncScope = undefined
   })
   return s.syncing
 }
@@ -780,13 +826,29 @@ export async function searchHistory(
   return reading(rt, (s) => search(rt, s, checked, opts))
 }
 
+async function syncScopeFor(
+  rt: Runtime,
+  q: Pick<HistoryQuery, 'family' | 'account'>,
+): Promise<{ family?: string }> {
+  if (q.family && rt.families.has(q.family)) return { family: q.family }
+  if (q.account) {
+    const family = await rt.resolve(q.account).then(
+      (a) => a.family,
+      () => undefined,
+    )
+    if (family) return { family }
+  }
+  return {}
+}
+
 async function search(
   rt: Runtime,
   s: State,
   q: HistoryQuery,
   opts: { wait?: boolean; live?: ReadonlySet<string> },
 ): Promise<HistoryResult> {
-  await settle(s, syncHistory(rt), opts.wait)
+  const scope = await syncScopeFor(rt, q)
+  await settle(s, syncHistory(rt, scope), opts.wait)
   const idx = await indexOf(rt, s)
   if (!idx)
     return {
@@ -959,7 +1021,8 @@ export async function historyProjects(
 > {
   q = checkQuery(rt, q)
   return reading(rt, async (s) => {
-    await settle(s, syncHistory(rt), opts.wait)
+    const scope = await syncScopeFor(rt, q)
+    await settle(s, syncHistory(rt, scope), opts.wait)
     const idx = await indexOf(rt, s)
     if (!idx) throw new UserError(UNAVAILABLE, { code: 'history-unavailable' })
     const f = await filtersOf(rt, idx, q)

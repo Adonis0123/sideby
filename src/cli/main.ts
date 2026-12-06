@@ -14,7 +14,7 @@ async function generalHelp(): Promise<string> {
 
 /** `sideby <command> --help` for the commands agents use to set up and repair accounts (spec §3.16). */
 const COMMAND_HELP: Record<string, string> = {
-  ask: 'sideby ask [<text>] [--task free|fix|quota|account|host|plugin|terminal|handoff|theme|menubar|hotkey|network] [--account <ref>] [--terminal <id>] [--attach <file>]... [--print] [--json]\nsideby ask --run <id> [--state-dir <dir>]\nsideby ask --spec - [--print] --json\nsideby ask --choices --json\nsideby ask --permissions [checked|account] [--yes] [--json]\nOpen a task in your terminal. --spec reads a Task Spec (one JSON object, at most 1 MB) from stdin, as a Portal sends it; --choices lists the accounts and terminals a task can use. --attach adds an image (PNG, JPEG, GIF, WebP; up to 20 MB) or a video (MP4, MOV, WebM; up to 200 MB), at most 5. --print prints only the prompt. If opening fails, paste the command into a terminal.',
+  ask: 'sideby ask [<text>] [--task free|fix|quota|account|host|plugin|terminal|handoff|theme|menubar|hotkey|network] [--account <ref>] [--terminal <id>] [--surface chat|terminal] [--attach <file>]... [--print] [--json]\nsideby ask --run <id> [--state-dir <dir>]\nsideby ask --spec - [--print] --json\nsideby ask --choices --json\nsideby ask --permissions [checked|account] [--yes] [--json]\nOpen a task in your terminal (or Orca Chat for agy accounts when Orca is selected). --surface chat|terminal overrides config orca.surface for this run. --spec reads a Task Spec (one JSON object, at most 1 MB) from stdin, as a Portal sends it; --choices lists the accounts and terminals a task can use. --attach adds an image (PNG, JPEG, GIF, WebP; up to 20 MB) or a video (MP4, MOV, WebM; up to 200 MB), at most 5. --print prints only the prompt. If opening fails, paste the command into a terminal.',
   terminal:
     "sideby terminal [--set <id>|--custom '<program> … {cwd} … {cmd}'|--unset] [--json]\nList terminals or save your preference; --custom saves and selects your own launch command.",
   key: 'sideby key <account> [--var <NAME>] [--json]\nEnter an API key without echo. Run in a terminal or use the Panel key box.',
@@ -24,8 +24,9 @@ const COMMAND_HELP: Record<string, string> = {
   new: `sideby new <family> <name> [--api [--vendor <slug>]] [--alias <short>] [--json]
 sideby new <family> --next [--api [--vendor <slug>]] [--alias <short>] [--json]
 
-Create an account directory (~/.claude-<name>, ~/.codex-<name>, ~/.grok-<name>, ~/.pi-<name>/agent) and link or
-copy the main account's shared items into it. \`sideby families <family>\` lists them.
+Create an account directory (~/.claude-<name>, ~/.codex-<name>, ~/.grok-<name>, ~/.pi-<name>/agent,
+~/.gemini/antigravity-cli-<name> for agy) and link or copy the main account's shared items into it.
+\`sideby families <family>\` lists them.
 
   --next          pick the name: the next number after the highest numbered account (001…007 → 008), else work;
                   without --alias, also add a short command that follows your existing ones (cc007 → cc008)
@@ -87,11 +88,26 @@ Examples:
 
 Exit: 0 moved to trash; 1 main account, live session, running desktop app, or error; 10 plan shown, rerun with --yes; 2 malformed.`,
   rm: `Alias for \`sideby remove\`. Run \`sideby remove --help\` for details.`,
+  disable: `sideby disable [<family|account|short command>] [--keep <accounts>] [--all] [--json]
+sideby enable <family|account|short command> [--json]
+
+Pause quota checks, picks, handoffs, AI Tasks and launches for a host family's subscription accounts
+(or one account) while keeping session history searchable and shared items intact. API accounts stay
+active automatically when a family is paused; disable them individually by account ref. With no target,
+prints what is disabled.
+
+  --keep <a,b>  with a family, keep these comma-separated subscription accounts runnable as exceptions
+  --all         with a family, clear any saved keep exceptions and pause every subscription account
+
+\`sideby enable\` resumes a disabled family or account and keeps any saved --keep list for a future toggle.
+Exit: 0 done or listed; 1 unknown target or bad --keep scope; 2 malformed command line.`,
+  enable: `Alias for resuming a disabled family or account. Run \`sideby disable --help\` for details.`,
   login: `sideby login <account>
 
-Run the host's own sign-in for one account: claude auth login, codex login, grok login. For pi it starts pi;
-then type /login. It opens a browser and needs the person who owns the account, so an agent hands this
-line to the user instead of running it (in Claude Code: ! sideby login claude:008).
+Run the host's own sign-in for one account: claude auth login, codex login, grok login. For pi and agy it starts
+the host (in pi, type /login; in agy, sign in with Google in the browser). It opens a browser and needs the person
+who owns the account, so an agent hands this line to the user instead of running it (in Claude Code:
+! sideby login claude:008).
 
 sideby never reads, copies or stores the credentials the host writes.
 Exit: the host's exit code.`,
@@ -141,7 +157,9 @@ installed, a bad window name, or the app did not open; 10 --remove without --yes
   sessions: `sideby sessions [<account>|<family>] [--json]
        sideby sessions copy <account|session-id> [--as reference|id|resume] [--lang en|zh] [--json]
        sideby sessions copy --self [--as reference|id|resume] [--lang en|zh] [--json]
+       sideby sessions open <account|session-id> [--json]
        sideby sessions open-run <account|session-id> [--json]
+       sideby sessions restart <session-id|account|family>... | --all [--yes] [--dry-run] [--json]
 
 List the sessions every account runs now (Claude Code, Codex, Grok Build, pi): each row shows the Session Label
 (account · the host's own title · first 8 of the id), whether it needs you, its directory and when it started.
@@ -153,21 +171,33 @@ by default a Session Reference, one sentence that points another AI at the sessi
 id, --as resume the command that resumes it. The reference follows your locale; --lang chooses.
 When an account runs several sessions, copy lists them: copy one by its id.
 
+open brings a session to the front in Orca: the terminal tab it runs in, or, when that tab cannot be found (an Orca
+Chat, a Codex session sideby cannot tie to a program), the Orca workspace its folder belongs to. A session that runs
+outside Orca exits 1 and says so. It picks the session the way copy does.
+
 open-run opens the run report (Run Board) of the task a session works for, when a local orchestrator such as the
 agent-dispatch skill says so, with the default program. It picks the session the way copy does.
+
+restart restarts idle Claude Code sessions in their Orca tabs, so they load a new plugin, hook, setting or sideby
+version: it types /exit, waits for the session to end, then types the same sideby run <account> -- … --resume <id>
+line into that tab. Only sessions started from a shell with sideby run, resume or next, idle, with nothing typed in
+their input box; the others are listed with the reason. Without --yes it shows the plan (exit 10, or 1 when none can
+be restarted); --dry-run shows it and exits 0; with --yes it exits 0 when every planned session came back, else 1.
 
 Examples:
   sideby sessions
   sideby sessions cc002 --json
   sideby sessions copy cc002
   sideby sessions copy 61230c3d --as resume
+  sideby sessions open cc002
   sideby sessions open-run cc002
-Exit: 0 listed, copied or opened; 1 no such account or running session, several to choose from, or the session is
+Exit: 0 listed, copied or opened; 1 no such account or running session, several to choose from, not in Orca, or the session is
 in no run (or its report changed or did not open); 2 malformed command line.`,
   history: `sideby history [<words>...] [--project <path|name>] [--category <name>] [--family <id>]
                 [--account <account>] [--since today|7d|30d|all] [--group project|category|account|family|day|none]
                 [--scripts] [--tools] [--limit <n>] [--offset <n>] [--json]
        sideby history show <session-id> [--account <account>] [--before <n>] [--limit <n>] [--json]
+       sideby history open <session-id> [--account <account>] [--terminal <id>] [--surface chat|terminal] [--json]
        sideby history projects [--family <id>] [--account <account>] [--since <s>] [--scripts] [--json]
        sideby history index [--clear] [--json]
 
@@ -239,8 +269,8 @@ Exit: 0 listed or changed; 1 a file could not be changed or nothing was changed;
 command line.`,
   edit: `sideby edit <account> [--path] [--with <editor>] [--json]
 
-Open the account's own settings file in your editor: settings.json for claude and pi accounts, config.toml for codex
-and grok accounts. By default it opens with the system's default program (the default text editor on macOS, the
+Open the account's own settings file in your editor: settings.json for claude, pi and agy accounts, config.toml for
+codex and grok accounts. By default it opens with the system's default program (the default text editor on macOS, the
 Windows default program on WSL, xdg-open on other Linux). Config editor (cursor, vscode, windsurf or zed; system is
 the default) opens it in that editor instead, through the editor's own command line; --with <editor> does so once.
 --path only prints where the file is.
@@ -277,7 +307,7 @@ Examples:
 Exit: 0 shown, done or nothing to change; 10 a change was shown and waits for --yes; 1 refused (not macOS, sideby
 in the npx cache or a temporary folder, a file that is not sideby's) or failed; 2 malformed command line.`,
   menubar: `sideby menubar [on|off] [--yes] [--json]
-sideby menubar snapshot [--refresh] [--lang en|zh] [--json]
+sideby menubar snapshot [--refresh | --ask <account> | --cached [--refreshing-since <ISO> | --unattended-only]] [--lang en|zh] [--json]
 sideby menubar start <account> [--json]
 sideby menubar reset <account> [--json]
 sideby menubar hotkey [<keys>|off|default] [--json]
@@ -346,6 +376,9 @@ does not take, or the file changed meanwhile; 2 malformed command line.`,
   network: `sideby network [check|diagnose] [--json]
        sideby network allow <country>... [--yes] [--json]
        sideby network on|off [--yes] [--json]
+       sideby network ip [--json]
+       sideby network ip lock|clear [--yes] [--json]
+       sideby network ip add|remove <ip>... [--yes] [--json]
 
 Network check: before sideby starts a Claude or Codex account, and before each prompt and tool call in a session
 it started, check the country the requests leave from. When it is not one you allowed, or cannot be told within 3
@@ -354,13 +387,20 @@ or a node in the wrong country; it does not make use from an unsupported region 
 
 sideby asks the vendor's own https://api.anthropic.com or chatgpt.com /cdn-cgi/trace, through the
 account's proxy settings, with no credential, account or identity, and keeps only the country and a hash of the
-address. Results are reused for 60 seconds. Off by default; off in CI. Sessions started without sideby (running
-claude or codex directly) are not checked. API accounts are never checked.
+address in its cache. Results are reused for 60 seconds. Off by default; off in CI. Sessions started without sideby
+(running claude or codex directly) are not checked. API accounts are never checked.
+
+Optionally the exit IP can be limited too: with a list of allowed IPs, requests go through only when the country is
+allowed and the exit IP is one of them. The list is kept in clear in the settings file; block messages never show an
+address. An empty list (the default) means any IP.
 
 network        shows the setting and the newest result per address (no request)
 network check  asks every address now
 network diagnose  offline and read-only: redacted proxy or direct, local TCP listener, and cached Guard state
 allow          sets the allowed countries (two letters, such as US JP); on and off turn it on and off
+ip             lists the allowed exit IPs (no request)
+ip lock        asks api.anthropic.com and chatgpt.com for the current exit IP and adds it (both, when they differ)
+ip add|remove  adds or removes exit IPs you type; ip clear removes them all (any IP again)
 Only a loopback listener is probed; remote proxies are not resolved or connected.
 A reachable TCP listener does not prove the proxy protocol works. SOCKS is shown but Guard supports HTTP CONNECT only.
 To skip it once: sideby run <account> --ignore-network (also sideby next --ignore-network).
@@ -368,13 +408,17 @@ To skip it once: sideby run <account> --ignore-network (also sideby next --ignor
 Examples:
   sideby network allow US JP --yes
   sideby network on --yes
+  sideby network ip lock --yes
   sideby network check
   sideby network diagnose --json
-Exit: 0 shown or changed; 10 a change was shown and waits for --yes; 1 a country code that is not one, or on with
-no country allowed; 2 malformed command line.`,
+Exit: 0 shown or changed; 10 a change was shown and waits for --yes; 1 a country code or IP address that is not one,
+on with no country allowed, or ip lock that could not find the current exit IP; 2 malformed command line.`,
   unattended: `sideby unattended [status] [--json]
        sideby unattended on [--for <n>h|<n>m | --until <HH:MM|date and time> | --slot-end] [--json]
        sideby unattended off [--json]
+       sideby unattended pause [--for <n>h|<n>m | off] [--json]
+       sideby unattended ask-while-here [on|off] [--json]
+       sideby unattended when-away [on|off] [--json]
        sideby unattended setup <family> [--yes] [--json]
        sideby unattended teardown <family> [--json]
        sideby unattended schedule [add --days <days> --from HH:MM --to HH:MM [--name <name>] [--at <n>]] [--json]
@@ -385,32 +429,38 @@ no country allowed; 2 malformed command line.`,
        sideby unattended pending reopen <id> | --ids <a,b> [--json]
        sideby unattended defer "<text>" [--json]
 
-Unattended Mode: nobody is at the computer, so sessions sideby starts never stop to wait for a person. While it is on,
-a Claude or Codex session sideby started is not allowed to ask a question: the model takes the recommended option
-where it can be undone, and skips anything hard to undo (deleting, sending, publishing, deploying, paying) unless
-your own rules or project docs give standing permission for that kind of action. Each question it could not ask, and
-each thing it skipped (\`defer\`), is kept as a Pending Decision for when you are back.
+Unattended Mode: sessions sideby starts (and agy after \`setup agy\`) proceed without stopping to ask when
+Unattended Policy authorizes it and neither Desktop Presence (\`ask-while-here\`) nor an Attended Session overrides it.
+While effective unattended mode is active, a Claude, Codex or Antigravity CLI session is not allowed to ask a
+question: the model takes the recommended option where it can be undone, and skips anything hard to undo (deleting,
+sending, publishing, deploying, paying) unless your own rules or project docs give standing permission for that kind
+of action. Each question it could not ask, and each thing it skipped (\`defer\`), is kept as a Pending Decision for
+when you are back.
 In Claude sessions, a permission prompt Claude Code is about to show (a command it wants a person to confirm, also in
 a subagent) is answered with "no" and how to do it without one, and kept as a Pending Decision too. A Claude turn
 that failed for a passing reason (an overloaded server, a dropped connection, a rate limit that is not a used-up
 Quota) is started again after 1, 2, then 4 minutes; after three it is kept as a Pending Decision. Codex's own
-approval prompts are not covered.
+approval prompts are not covered, and dialogs already shown in Codex or agy before stepping away keep waiting.
 
 If nobody answers (\`wait\`): a question or permission prompt that a Claude session shows while you are there (you
 typed in it within 30 minutes, or Unattended Mode is off) waits for you. Once it has waited 10 minutes (\`wait
-<minutes>\`, 1 to 120) and Unattended Mode is on, the session goes on as above: the recommended choice where it can
-be undone, the prompt answered "no", never "yes". A turn that ended on a question in plain text goes on the same way.
-Each is kept as a Pending Decision with how long it waited. \`wait off\`: questions wait for you however long.
+<minutes>\`, 1 to 120) or the local screen stays locked continuously for 60 seconds while Unattended Policy still
+authorizes action, the session goes on as above: the recommended choice where it can be undone, the prompt answered
+"no", never "yes". A turn that ended on a question in plain text goes on the same way. Each is kept as a Pending
+Decision with how long it waited. \`wait off\`: questions wait for you however long.
 
-When it is on: during a Slot of the Schedule (local days and times; an end before the start is the next day), from
-\`on\` until the time you choose (at most 72 hours; without an option, until the current or next Slot ends, else 12
-hours), or for one session started with \`--unattended\` (\`sideby run <account> --unattended\`, also next, resume,
-short commands and pick commands). \`off\` outside a Slot turns it off; during a Slot it pauses until that Slot ends.
+When it is on: during a Slot of the Schedule (local days and times; an end before the start is the next day; with
+\`ask-while-here on\`, slots pause while your local macOS screen is unlocked with input inside 10 minutes), from \`on\`
+until the time you choose (at most 72 hours), with \`when-away on\` when your local macOS console locks or is idle
+10+ minutes outside a Slot, or for one session started with \`--unattended\`. \`pause\` pauses both automatic rules (in
+a Slot until it ends, outside a Slot for 1 hour, or \`--for <duration>\`; \`pause off\` resumes them). \`off\` outside a Slot
+turns off manual mode or pauses active \`when-away\` for 1 hour; during a Slot it pauses until that Slot ends.
 
 It covers Claude and Codex sessions sideby starts after the first use (sideby adds its hooks to them; nothing is
 written into the account folders), plus all local Antigravity CLI sessions once you run \`sideby unattended setup agy --yes\`
-(adds one named key to ~/.gemini/config/hooks.json; undo with \`sideby unattended teardown agy\`). Codex runs the hooks
-once you trust both \`unattended-hook\` entries in /hooks. Grok, pi, desktop apps and Claude/Codex sessions started
+(adds one named key to ~/.gemini/config/hooks.json; undo with \`sideby unattended teardown agy\`), and Grok Build
+sessions once you run \`sideby unattended setup grok --yes\` (adds ~/.grok/hooks/sideby-unattended.json). Codex runs the hooks
+once you trust both \`unattended-hook\` entries in /hooks. pi, desktop apps and Claude/Codex sessions started
 without sideby are not covered. Pending Decisions stay on this computer; \`pending done\` marks them done, and they are
 deleted 30 days later. \`defer\` keeps a line from inside a session ("deploy left for the user").
 
@@ -432,6 +482,7 @@ Examples:
   sideby unattended pending --project shop
   sideby unattended pending reopen <id>
   sideby unattended setup agy
+  sideby unattended setup grok
   sideby unattended defer "deleting the old branch is left for the user"
 Exit: 0 shown or done; 10 setup preview waits for --yes; 1 no such Slot or Pending Decision, or blocked setup; 2 a time or option it does not take (the message says
 which to use).`,
@@ -454,6 +505,21 @@ Examples:
   sideby progress on --every 15
   sideby progress off
 Exit: 0 shown or done (also when nothing changed); 2 an interval or option it does not take.`,
+  speed: `sideby speed [--json]
+       sideby speed setup grok [<account>...] [--yes] [--json]
+       sideby speed teardown grok [<account>...] [--yes] [--json]
+
+Show the output speed (\`62 tokens/s\`) inside your AI sessions. Without a subcommand: for each AI you have an account
+of, whether its sessions show it. Claude Code and pi show it in sessions sideby starts (config claudeMod, piMod; on by
+default). Grok Build shows it in its status line once \`sideby speed setup grok\` adds that to each Grok account's
+config.toml: the speed of each finished turn, output tokens over the time the model spent writing them (thinking
+included; waiting for the first token, hooks and tools left out). An account whose own status line runs a command keeps
+it: that command runs inside sideby's, its output unchanged, with the speed on the line under it; a built-in or
+turned-off one is skipped. Setup changes nothing else in the files; \`teardown\` takes those lines back out.
+Both show the change first and make it with --yes; Grok shows the change after it restarts. Name accounts to change
+only those (an undo passes back the accountsChanged of the step it undoes). Codex and Antigravity CLI cannot show it
+yet.
+Exit: 0 shown or done; 10 a change was shown and waits for --yes; 1 nothing could be changed (the reason is printed).`,
   trust: `sideby trust [--dir <path>] [--json]
        sideby trust on|off [--yes] [--json]
        sideby trust undo [--yes] [--json]
@@ -508,6 +574,45 @@ Examples:
   sideby memory --dir ~/code/app
   sideby doctor claude --fix
 Exit: 0 shown or done; 10 a change was shown and waits for --yes; 2 malformed command line.`,
+  skills: `sideby skills [--dir <path>] [--json]
+
+Show your skill scopes: skills that belong to some folders only. A Claude Code or Codex session sideby starts (sideby
+run, short commands, pick commands, next, Auto Handoff, AI Tasks, headless runs too) in a git repository outside
+every path of the scopes that list a skill does not see that skill: Claude Code gets skillOverrides "off" in sideby's
+own --settings file, Codex gets -c skills.config=[{name=...,enabled=false}]. The project is the repository's main
+checkout (a linked worktree counts as its main checkout, wherever it lives); a Codex -C/--cd folder counts instead of
+the current one. sideby never runs git in the folder.
+
+Repository skills on demand (config repoSkills): for a repository whose main checkout is an entry's root, a session
+sideby starts in it or in one of its worktrees lists the folder names in that checkout's own .claude/skills and
+.agents/skills (a worktree its own); those not in keep go to Claude Code as skillOverrides at the entry's others
+(user-invocable-only by default: the AI does not see them, /<name> still runs them; or name-only, or off) and to
+Codex as enabled=false, in the same --settings file and the same -c as the scopes. A skill a scope turns off stays
+off. When the folders cannot be read, nothing is added.
+
+An entry's collapse ({"<skill>": "name-only" | "user-invocable-only" | "off"}) lists any skill less in that
+repository and its worktrees: your own, a scoped one, or one it ships (even one in keep). Where lists name one skill,
+the strictest mode wins (off, then user-invocable-only, then name-only). Codex has no name-only: a name-only skill the
+checkout does not ship stays listed there; the others are enabled=false.
+
+Every skill stays visible outside any git repository, where sideby cannot tell the project (a submodule, a separate
+git folder), in a session given its own --settings (Claude) or -c skills.config (Codex; the launch says so), and in
+sessions sideby does not start (plain claude, a resume of a main-account session, other apps); a resume routed to
+the account holding the session hides as usual. sideby changes only Claude Code and Codex sessions: other tools
+(Grok Build, Antigravity CLI, pi) keep their skills as they are, unless a skill manager turns some off in that tool
+everywhere.
+
+Without options: the scopes, the repoSkills roots (how many skills each keeps and lists on demand) and what a session
+in the current folder (--dir) gets. Change them with sideby config set skillScopes '<json list>' or sideby config set
+repoSkills '<json list>' (it shows the change first and makes it with --yes); entries are
+{"name": "work", "paths": ["~/work"], "skills": ["deploy"]} and
+{"root": "~/work/api", "keep": ["deploy"], "others": "user-invocable-only", "collapse": "lint": "name-only"}.
+
+Examples:
+  sideby skills --dir ~/code/app
+  sideby config set skillScopes '[{"name":"work","paths":["~/work"],"skills":["deploy"]}]'
+  sideby config set repoSkills '[{"root":"~/work/api","keep":["deploy"]}]'
+Exit: 0 shown; 2 malformed command line.`,
   browser: `sideby browser [--enable|--disable] [--yes] [--json]
        sideby browser open <account> [--profile <folder|name>] [--json]
        sideby browser set <account> <folder|name> [--json]
@@ -568,6 +673,59 @@ Examples:
   sideby families
   sideby families claude --json
 Exit: 0; 1 unknown family; 2 malformed command line.`,
+  args: `sideby args [family] [--json]
+       sideby args <family> [--yes] [--json] -- <host args...>
+       sideby args <family> --clear [--yes] [--json]
+
+Show, set or clear default Host arguments for an entire family (config \`families.<family>.args\`, ADR-0097).
+Every account of that family receives these arguments when sideby starts it, before per-account \`accounts.<ref>.args\`,
+short-command arguments and command-line arguments. AI Tasks still strip permission bypasses under default
+\`ask.permissions: checked\`.
+
+Changes preview first (exit 10); pass \`--yes\` to write config.json.
+
+Examples:
+  sideby args
+  sideby args agy --json
+  sideby args agy --yes -- --dangerously-skip-permissions
+  sideby args agy --clear --yes
+Exit: 0 shown, unchanged or written; 1 unknown family; 10 change shown and waits for --yes; 2 malformed command line.`,
+  orca: `sideby orca [status] [--json]
+       sideby orca setup [--yes] [--json]
+       sideby orca teardown [--yes] [--json]
+       sideby orca target [<auto|agy:<name>|alias>] [--yes] [--json]
+       sideby orca auto-tag [on|off] [--yes] [--json]
+       sideby orca surface [chat|terminal] [--yes] [--json]
+       sideby orca tag <chat-id> [--yes] [--json]
+       sideby orca chats --ids-stdin [--json]
+       sideby orca open <account|family> --name <worktree> [--title <text>] [--branch <name>] [--repo <folder>] [--brief <file>] [--dry-run] [--json]
+       sideby orca launch-link --repo <folder> --prompt-file <file> [--agent claude] [--title <text>] [--ttl-days 7] [--json]
+       sideby orca launch-link --switch-terminal <term_handle> [--title <text>] [--ttl-days 7] [--json]
+
+Manage Antigravity CLI (agy) account routing and labels for Orca Chats, and open a session in a new Orca worktree.
+
+  status              Show shim status, Orca managed-account conflict state, New Chat target, and launch surface.
+  setup [--yes]       Install ~/.local/share/sideby/shims/agy and add its PATH block to your login shell.
+  teardown [--yes]    Remove the shim and its login-shell PATH block (warns about restorable non-main Chats).
+  target [<val>]      Show or set the default account for new Orca Chats (\`auto\` or \`agy:<name>\`).
+  auto-tag [on|off]   Show or toggle automatic [agy00x] title prefixing for newly created Orca Chats.
+  surface [chat|terminal] Show or set whether Orca opens agy AI Tasks and history in Chat or Terminal mode.
+  tag <chat-id>       Add or update the [agy00x] prefix in an Orca Chat title via \`orca chat rename\`.
+  chats --ids-stdin   Batch resolve Orca Chat bindings from stdin JSON \`{"ids":[...]}\` (up to 100 ids).
+  open <account|family> --name <worktree>
+                      Create an Orca worktree of this repository (or --repo) and start the account, or the family's
+                      pick, in its first terminal. --title <text> sets the worktree's display name in Orca first, so
+                      the tab shows it. --branch <name> picks the git branch (Orca's default otherwise). --brief <file> makes "Read <file> and follow it." the first message.
+                      --dry-run checks everything and shows the command without creating anything.
+  launch-link --repo <folder> --prompt-file <file>
+                      Register a launch and print a link to it, for a chat card's button. Opening the link shows
+                      a confirmation page in the Panel; its button starts the agent (--agent: claude, codex, grok, pi
+                      or agy) in that Orca worktree with the prompt. The link works until --ttl-days (1-30, default 7).
+  launch-link --switch-terminal <term_handle>
+                      Instead, a link that switches Orca to that running terminal (a handle from
+                      \`orca terminal list\`) and brings Orca to the front; it starts and types nothing.
+
+Exit: 0 done; 10 change preview waits for --yes; 1 error or blocked; 2 malformed arguments.`,
 }
 
 /**
@@ -582,14 +740,14 @@ export function nodeTooOld(version = process.versions.node): boolean {
 const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
   ask: {
     flags: ['json', 'print', 'choices', 'permissions', 'yes'],
-    valued: ['task', 'account', 'terminal', 'run', 'state-dir', 'attach', 'spec'],
+    valued: ['task', 'account', 'terminal', 'surface', 'run', 'state-dir', 'attach', 'spec'],
   },
   terminal: { flags: ['json', 'unset'], valued: ['set', 'custom'] },
   key: { flags: ['json'], valued: ['var'] },
   try: { flags: ['json', 'yes'], valued: ['model'] },
   autostart: { flags: ['json', 'yes', 'refresh'] },
   menubar: {
-    flags: ['json', 'yes', 'refresh', 'cached'],
+    flags: ['json', 'yes', 'refresh', 'cached', 'unattended-only'],
     valued: ['lang', 'hotkey', 'hotkey-label', 'icon', 'refreshing-since', 'ask'],
   },
   config: { flags: ['json', 'yes'] },
@@ -598,6 +756,8 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
   pin: { flags: ['json'] },
   hide: { flags: ['json'] },
   unhide: { flags: ['json'] },
+  disable: { flags: ['json', 'all'], valued: ['keep'] },
+  enable: { flags: ['json'] },
   remove: { flags: ['yes', 'json'] },
   rm: { flags: ['yes', 'json'] },
   unpin: { flags: ['json'] },
@@ -605,7 +765,7 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
   run: { flags: [] },
   resume: { flags: [] },
   login: { flags: [] },
-  next: { flags: ['dry-run', 'include-api', 'json', 'ignore-network', 'unattended'] },
+  next: { flags: ['dry-run', 'include-api', 'json', 'ignore-network', 'unattended'], valued: ['among'] },
   network: { flags: ['json', 'yes'] },
   unattended: {
     flags: ['json', 'all', 'slot-end', 'replied', 'yes'],
@@ -613,7 +773,9 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
   },
   progress: { flags: ['json'], valued: ['every'] },
   trust: { flags: ['json', 'yes'], valued: ['dir'] },
+  speed: { flags: ['json', 'yes'] },
   memory: { flags: ['json', 'yes'], valued: ['dir'] },
+  skills: { flags: ['json'], valued: ['dir'] },
   new: { flags: ['api', 'json', 'next'], valued: ['alias', 'vendor'] },
   alias: { flags: ['json', 'yes'], valued: ['pick'] },
   doctor: { flags: ['fix', 'force', 'json'] },
@@ -626,13 +788,41 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
     flags: ['json', 'yes', 'same-family', 'no-same-family', 'other-ai', 'no-other-ai', 'api', 'no-api'],
     valued: ['brief', 'to', 'order', 'ai-order', 'prepare-at', 'threshold', 'wait-minutes', 'countdown'],
   },
-  ui: { flags: ['no-open', 'background', 'stop', 'serve-detached', 'wait'], valued: ['port'] },
+  ui: { flags: ['no-open', 'background', 'stop', 'serve-detached', 'wait'], valued: ['port', 'page'] },
   app: { flags: ['json'], valued: ['url'] },
   desktop: { flags: ['json', 'remove', 'yes'] },
-  sessions: { flags: ['json', 'self'], valued: ['as', 'lang'] },
+  orca: {
+    flags: ['json', 'yes', 'ids-stdin', 'dry-run'],
+    valued: [
+      'name',
+      'title',
+      'branch',
+      'repo',
+      'brief',
+      'prompt-file',
+      'agent',
+      'ttl-days',
+      'switch-terminal',
+    ],
+  },
+  'agy-shim': { flags: [] },
+  sessions: { flags: ['json', 'self', 'yes', 'dry-run', 'all'], valued: ['as', 'lang'] },
   history: {
     flags: ['json', 'scripts', 'tools', 'clear'],
-    valued: ['project', 'category', 'group', 'family', 'account', 'since', 'limit', 'offset', 'before'],
+    valued: [
+      'project',
+      'category',
+      'group',
+      'family',
+      'account',
+      'since',
+      'limit',
+      'offset',
+      'before',
+      'terminal',
+      'surface',
+      'lang',
+    ],
   },
   send: { flags: ['json'], valued: ['image', 'lang'] },
   messages: { flags: ['json', 'yes'], valued: ['to', 'limit'] },
@@ -641,6 +831,7 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
   'shell-init': { flags: ['write', 'yes', 'undo', 'json'] },
   plugins: { flags: ['json'] },
   families: { flags: ['json'] },
+  args: { flags: ['json', 'yes', 'clear'] },
   commands: { flags: ['json'] },
   update: { flags: ['json', 'yes', 'skill'], valued: ['auto'] },
   local: { flags: ['json', 'yes'] },
@@ -663,7 +854,9 @@ function noticeAllowed(cmd: string, parsed: import('./args.ts').ParsedArgs): boo
   if (
     (cmd === 'shell-init' && parsed.positionals[0] !== 'setup') ||
     cmd === 'update' ||
-    cmd === 'update-check'
+    cmd === 'update-check' ||
+    cmd === 'agy-shim' ||
+    (cmd === 'orca' && parsed.positionals[0] === 'chats')
   )
     return false
   if (cmd === 'ask' && (parsed.flags.has('print') || parsed.flags.has('run'))) return false
@@ -784,6 +977,11 @@ export async function main(
     const { runUnattendedHook } = await import('../unattended/hook.ts')
     return runUnattendedHook(rest, process.env, process.stdin, { out: process.stdout, err: process.stderr })
   }
+  // ADR-0109: Grok runs the speed line on every status line refresh, several times a second during a turn; same fast path.
+  if (first === 'speed-line') {
+    const { runSpeedLine } = await import('../speed/grok-line.ts')
+    return runSpeedLine(rest, process.env, process.stdin, process.stdout)
+  }
   // Progress Reminders' hook runs after every turn and on every prompt in the background (spec §3.42); same fast path.
   if (first === 'progress-hook') {
     const { runProgressHook } = await import('../progress/hook.ts')
@@ -817,18 +1015,23 @@ export async function main(
   let ended: { emitted: Promise<void> } | undefined
   try {
     if (!spec) throw new UsageError(`unknown command "${cmd}"; run \`sideby --help\``)
-    // `run` and `resume` pass everything after the account or family through to the host, with or without `--`.
+    // `run`, `resume`, and `agy-shim` pass everything after `--` (or all host args) through to the host.
     let parsed: import('./args.ts').ParsedArgs
-    if (cmd === 'run' || cmd === 'resume') {
+    if (cmd === 'run' || cmd === 'resume' || cmd === 'agy-shim') {
       const sep = args.indexOf('--')
       const head = sep === -1 ? args : args.slice(0, sep)
       const [ref, ...more] = head
       parsed = {
-        positionals: ref ? [ref] : [],
+        positionals: cmd === 'agy-shim' ? [...(sep === -1 ? args : head)] : ref ? [ref] : [],
         flags: new Map(),
-        rest: [...more, ...(sep === -1 ? [] : args.slice(sep + 1))],
+        rest:
+          cmd === 'agy-shim'
+            ? sep === -1
+              ? []
+              : args.slice(sep + 1)
+            : [...more, ...(sep === -1 ? [] : args.slice(sep + 1))],
       }
-      if (ref === '-h' || ref === '--help') parsed.flags.set('help', true)
+      if (cmd !== 'agy-shim' && (ref === '-h' || ref === '--help')) parsed.flags.set('help', true)
     } else {
       try {
         parsed = parseArgs(args, [...spec.flags, 'help'], spec.valued ?? [])
@@ -849,12 +1052,36 @@ export async function main(
       io.out(COMMAND_HELP[cmd] ?? (await generalHelp()))
       return 0
     }
+    if (cmd === 'menubar' && parsed.positionals[0] === 'snapshot' && parsed.flags.has('unattended-only')) {
+      // WHY: ADR-0094 menuWillOpen fast path skips Runtime, plugins, update checks and Pending pruning.
+      if (
+        parsed.positionals.length !== 1 ||
+        !parsed.flags.has('cached') ||
+        !wantsJson ||
+        parsed.flags.has('refresh') ||
+        parsed.flags.has('ask') ||
+        parsed.flags.has('refreshing-since') ||
+        parsed.flags.has('hotkey') ||
+        parsed.flags.has('hotkey-label') ||
+        parsed.flags.has('icon')
+      )
+        throw new UsageError(
+          'usage: sideby menubar snapshot --cached --unattended-only --json [--lang en|zh]',
+        )
+      const lang = parsed.flags.get('lang')
+      const { runMenubarUnattendedFast } = await import('../menubar/unattended-fast.ts')
+      const snap = await runMenubarUnattendedFast({
+        ...(typeof lang === 'string' ? { langFlag: lang } : {}),
+      })
+      io.out(JSON.stringify(snap, null, 2))
+      return 0
+    }
     // parseArgs keeps the last value of an option; `ask --attach` may be given several times.
     if (cmd === 'ask') (parsed as import('./commands.ts').AskArgs).attach = repeatedValues(own, 'attach')
     if (cmd === 'send') (parsed as import('./commands.ts').SendArgs).images = repeatedValues(own, 'image')
     // Offline diagnosis has no command-wide notification side effects: no ended checkpoint, update request/cache,
     // or after-command work. Other commands keep the usual behavior.
-    const offlineDiagnose = cmd === 'network' && parsed.positionals[0] === 'diagnose'
+    const offlineDiagnose = (cmd === 'network' && parsed.positionals[0] === 'diagnose') || cmd === 'agy-shim'
     // A stretch of Unattended Mode that ended is noticed when a command starts (spec §3.37); its plugin event runs
     // alongside the command and is waited for before exiting.
     if (!offlineDiagnose && cmd !== 'update-check' && !(cmd === 'ui' && parsed.flags.has('serve-detached'))) {
@@ -919,6 +1146,9 @@ async function dispatch(
     case 'hide':
     case 'unhide':
       return await cmds.cmdHide(parsed, io, cmd === 'hide')
+    case 'disable':
+    case 'enable':
+      return await cmds.cmdDisable(parsed, io, cmd === 'disable')
     case 'remove':
     case 'rm':
       return await cmds.cmdRemove(parsed, io)
@@ -958,6 +1188,10 @@ async function dispatch(
       return await cmds.cmdApp(parsed, io)
     case 'desktop':
       return await cmds.cmdDesktop(parsed, io)
+    case 'orca':
+      return await cmds.cmdOrca(parsed, io)
+    case 'agy-shim':
+      return await cmds.cmdAgyShim(parsed, io)
     case 'sessions':
       return await cmds.cmdSessions(parsed, io)
     case 'history':
@@ -978,14 +1212,20 @@ async function dispatch(
       return await cmds.cmdProgress(parsed, io)
     case 'trust':
       return await cmds.cmdTrust(parsed, io)
+    case 'speed':
+      return await cmds.cmdSpeed(parsed, io)
     case 'memory':
       return await cmds.cmdMemory(parsed, io)
+    case 'skills':
+      return await cmds.cmdSkills(parsed, io)
     case 'shell-init':
       return await cmds.cmdShellInit(parsed, io)
     case 'plugins':
       return await cmds.cmdPlugins(parsed, io)
     case 'families':
       return await cmds.cmdFamilies(parsed, io)
+    case 'args':
+      return await cmds.cmdArgs(parsed, io)
     case 'commands':
       return cmds.cmdCommands(parsed, io)
     case 'update':

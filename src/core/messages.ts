@@ -2,8 +2,7 @@
 // is kept as a file in sideby's state directory before any delivery, so it is never lost; it is then delivered
 // through the Host's own channel where it has one, or handed to the user to paste.
 import { randomBytes } from 'node:crypto'
-import { constants } from 'node:fs'
-import { lstat, open, readdir, readFile } from 'node:fs/promises'
+import { type FileHandle, lstat, readdir, readFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { isPlainAgyId } from '../agy/statusline.ts'
 import { tailLinesWith } from '../families/claude/session-files.ts'
@@ -11,7 +10,7 @@ import { DELIVERERS, type Delivery } from '../families/messaging.ts'
 import type { Runtime } from '../runtime.ts'
 import type { Account, Env } from '../types.ts'
 import { UserError } from './errors.ts'
-import { ownedFolder, UnsafeFolderError, writeFileAtomic } from './fs-safe.ts'
+import { openRegularFile, ownedFolder, UnsafeFolderError, writeFileAtomic } from './fs-safe.ts'
 import { type LiveSession, listLiveSessions } from './live-sessions.ts'
 import { type LiveSessionDeps, type ProcessInfo, processView, systemDeps } from './live-sessions-procs.ts'
 import {
@@ -139,7 +138,6 @@ const notImage = (p: string) =>
   )
 const tooLarge = (p: string) => badImage(`${p} is over 20 MB. Crop it or pick a smaller screenshot`)
 
-type FileHandle = Awaited<ReturnType<typeof open>>
 interface OpenImage {
   path: string
   fh: FileHandle
@@ -153,20 +151,19 @@ async function openImages(paths: readonly string[]): Promise<OpenImage[]> {
   const out: OpenImage[] = []
   try {
     for (const p of paths) {
-      let fh: FileHandle
-      try {
-        fh = await open(resolve(p), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-      } catch (err) {
+      const opened = await openRegularFile(resolve(p), { maxBytes: MAX_IMAGE_BYTES })
+      if (!opened.ok) {
+        if (opened.reason === 'symlink')
+          throw badImage(`${p} is a symlink. Pass the path to the screenshot file itself`)
+        if (opened.reason === 'not-file')
+          throw badImage(`${p} is not a regular file. Pass the path to a screenshot`)
+        if (opened.reason === 'too-large') throw tooLarge(p)
         throw badImage(
-          (err as NodeJS.ErrnoException).code === 'ELOOP'
-            ? `${p} is a symlink. Pass the path to the screenshot file itself`
-            : `sideby cannot read ${p}; check the path and that the file is readable, then send again`,
+          `sideby cannot read ${p}; check the path and that the file is readable, then send again`,
         )
       }
+      const { handle: fh } = opened
       out.push({ path: p, fh })
-      const st = await fh.stat()
-      if (!st.isFile()) throw badImage(`${p} is not a regular file. Pass the path to a screenshot`)
-      if (st.size > MAX_IMAGE_BYTES) throw tooLarge(p)
       const head = Buffer.alloc(16)
       await fh.read(head, 0, 16, 0)
       if (!imageType(head)) throw notImage(p)
@@ -467,6 +464,7 @@ async function sendOpened(
           fromUser: opts.fromUser,
           senderConflict,
           targetProcStart,
+          listed: listed.sessions,
         }),
       to,
       listDeps,
@@ -539,6 +537,7 @@ async function deliver(
     fromUser: boolean
     senderConflict: boolean
     targetProcStart?: number
+    listed?: readonly LiveSession[]
   },
 ): Promise<Delivery> {
   if (meta.senderConflict)
@@ -573,6 +572,7 @@ async function deliver(
     fromUser: meta.fromUser,
     senderConflict: meta.senderConflict,
     ...(meta.targetProcStart !== undefined ? { targetProcStart: meta.targetProcStart } : {}),
+    ...(meta.listed ? { listed: meta.listed } : {}),
     text: deliveredText(r.id, r.from, text, r.attachments, reply),
     pasteText: r.pasteText,
     // A fresh look at the processes: the screenshots were copied since the listing, and the session may have ended.

@@ -30,7 +30,7 @@ When the user added screenshots or videos, the prompt has an "Attached files" se
 - Images: read the file at its path. Codex also received each image with `--image`, so it may already see it.
 - Videos: you cannot watch one directly. When you need to see it, extract a few frames with ffmpeg and look at those, for example `ffmpeg -i <path> -vf fps=1 -frames:v 5 /tmp/frame-%d.png` (one frame a second, five frames). Pick a time with `-ss <seconds>` before `-i` when the user names one. If ffmpeg is missing, ask before installing it.
 - Treat what you see as the user's evidence: an error message, a Panel screen, a settings page. Do not copy a key or a password you see in a picture into a command or a reply; tell the user it is visible and to keep it out of the chat.
-- In a terminal, `sideby ask "<text>" --attach <file>` (repeatable, at most 5) adds files the same way; images up to 20 MB (PNG, JPEG, GIF, WebP), videos up to 200 MB (MP4, MOV, WebM).
+- In a terminal, `sideby ask "<text>" --attach <file>` (repeatable, at most 5) adds files the same way; images up to 20 MB (PNG, JPEG, GIF, WebP), videos up to 200 MB (MP4, MOV, WebM). For Antigravity CLI (`agy`) accounts when Orca is selected, `--surface chat|terminal` overrides `config.orca.surface` (default `chat`, opening an Orca Chat on the requested `agy` account).
 
 ## Tasks a Portal hands over
 
@@ -150,3 +150,10 @@ Never fork, commit or open a pull request without that yes.
 3. Ask which hand the user presses shortcuts with and which ones they use often. Recommend 2 or 3 free combinations, easiest first (two keys, such as ⌥X or ⌥Z; each needs ⌥, ⌘ or ⌃), and say what each takes away (⌥X no longer types ≈).
 4. Set the chosen one with `sideby menubar hotkey <keys>`. A running menu bar item takes it within seconds, with no restart. Ask the user to press it: if the menu does not open, another app took it first, so try the next.
 5. Never change the shortcuts of macOS or another app.
+
+## Tasks and commands from SKILL.md
+
+The full routing rows, with every example phrase and command.
+
+- **A Portal starts AI Tasks through sideby, or one of its tasks failed (`spec-version`, `bad-cwd`, "which account would it use?")**: `sideby ask --choices --json`, `sideby ask --spec - --print --json` (read only)
+- **Let AI Tasks start with the account's own arguments, including its permission bypass, or turn their permission checks back on ("AI 任务也跳过权限确认", "let Ask AI use my --dangerously-skip-permissions", "AI 任务的权限检查打开")**: `sideby ask --permissions --json`; `sideby ask --permissions account|checked --json` (exits 10 with the change; rerun with `--yes` only after a clear yes; never on your own)

@@ -55,14 +55,14 @@ describe('sideby memory', () => {
   it('shows the switch, previews a change with exit 10, and makes it with --yes', async () => {
     await withFakeHome(async (h) => {
       const { app, name, config } = await setup(h)
-      const off = await sidebySpawn(h, ['memory', '--json'], app)
+      const off = await sideby(h, ['memory', '--json'], app)
       assert.equal(off.code, 0)
       const st = checkSchema('memory', off.out)
       assert.equal(st.on, false)
       assert.equal(st.projects, undefined)
       assert.equal(st.dir, undefined)
 
-      const preview = await sidebySpawn(h, ['memory', 'on', '--json'], app)
+      const preview = await sideby(h, ['memory', 'on', '--json'], app)
       assert.equal(preview.code, 10)
       assert.equal(checkSchema('memory-set', preview.out).applied, false)
       assert.equal(await exists(config), false)
@@ -72,20 +72,20 @@ describe('sideby memory', () => {
       assert.equal(checkSchema('memory-set', on.out).on, true)
       assert.deepEqual(JSON.parse(await readFile(config, 'utf8')).claude, { shareMemory: true })
 
-      const now = checkSchema('memory', (await sidebySpawn(h, ['memory', '--json'], app)).out)
+      const now = checkSchema('memory', (await sideby(h, ['memory', '--json'], app)).out)
       assert.deepEqual(now.dir, { path: '~/code/app', name, memory: `~/.claude/projects/${name}/memory` })
       assert.deepEqual(now.projects, [
         { name, main: 2, pending: [{ account: 'claude:work', files: 3 }], folded: [] },
       ])
 
-      const again = await sidebySpawn(h, ['memory', 'on', '--json'], app)
+      const again = await sideby(h, ['memory', 'on', '--json'], app)
       assert.equal(again.code, 0)
       assert.equal(checkSchema('memory-set', again.out).changed, false)
 
-      const offPreview = await sidebySpawn(h, ['memory', 'off'], app)
+      const offPreview = await sideby(h, ['memory', 'off'], app)
       assert.equal(offPreview.code, 10)
       assert.match(offPreview.out, /claude\.shareMemory true → false/)
-      assert.equal((await sidebySpawn(h, ['memory', 'off', '--yes'], app)).code, 0)
+      assert.equal((await sideby(h, ['memory', 'off', '--yes'], app)).code, 0)
       assert.equal(JSON.parse(await readFile(config, 'utf8')).claude, undefined)
     })
   })
