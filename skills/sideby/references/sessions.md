@@ -126,6 +126,16 @@ At most `opened.limit` (config `orca.openLimit`, default 3) worktrees this comma
 
 If something fails after the worktree exists, the error names the worktree folder and the line to run in its terminal; sideby never removes the worktree. Removing it later (in Orca, or `orca worktree rm`) is the user's call. Do not open terminals with `orca terminal create --command` or `orca agent launch` instead: in a worktree Orca has not shown yet, such a terminal can end up outside the tab layout (`orphaned`), where the user cannot see it. Outside Orca there is no such command: give the user the `sideby run <ref>` line to start in a terminal of their own.
 
+## A link that starts an agent in Orca
+
+When something else (a reminder card, a report) should offer a button that starts an agent in an Orca worktree with a prompt, make an Orca Launch Link:
+
+1. Write the prompt into a file.
+2. `sideby orca launch-link --repo <worktree folder> --prompt-file <file> [--agent claude] [--title "<short title>"] [--ttl-days 7] --json` answers `{ url, id, expiresAt }`. `--agent` is a sideby product id: `claude`, `codex`, `grok`, `pi` or `agy`.
+3. Put `url` on the button. Opening it shows a page in the user's Panel with the folder, the agent and the whole prompt, and runs `orca agent launch` in that worktree once; reopening it within 10 minutes starts nothing new unless the user presses **Start another**. The link holds only a random id and works again until `expiresAt`.
+
+Never open the link or press the button yourself: the press is the user's confirmation. The link points where the Panel was last opened; when the command warns that it points at `sideby ui`, ask the user to open their Panel once and make the link again.
+
 ## Restart sessions
 
 When the user wants running sessions to load something read only at start (a new plugin, hook or setting, a new sideby version), or just says "重启一下这几个会话", restart them with one command instead of typing into their tabs.

@@ -7419,6 +7419,63 @@ async function cmdOrcaOpen(
   return 0
 }
 
+/** `sideby orca launch-link` (ADR-0114, spec §3.55): register an Orca Launch Link and print its address. */
+async function cmdOrcaLaunchLink(a: ParsedArgs, io: Io, extra: string | undefined): Promise<number> {
+  const repoFlag = a.flags.get('repo')
+  const promptFlag = a.flags.get('prompt-file')
+  const agentFlag = a.flags.get('agent')
+  const titleFlag = a.flags.get('title')
+  const ttlFlag = a.flags.get('ttl-days')
+  if (
+    extra ||
+    typeof repoFlag !== 'string' ||
+    typeof promptFlag !== 'string' ||
+    agentFlag === true ||
+    titleFlag === true ||
+    ttlFlag === true ||
+    (typeof ttlFlag === 'string' && !/^\d{1,3}$/.test(ttlFlag))
+  )
+    throw new UsageError(
+      'usage: sideby orca launch-link --repo <folder> --prompt-file <file> [--agent claude] [--title <text>] [--ttl-days 7] [--json]',
+    )
+  const [{ readFile }, { createLaunchLink, readPanelAddress }, { DEFAULT_PANEL_PORT }] = await Promise.all([
+    import('node:fs/promises'),
+    import('../core/orca-launch-link.ts'),
+    import('../panel/server.ts'),
+  ])
+  const promptPath = resolve(promptFlag)
+  const prompt = await readFile(promptPath, 'utf8').catch(() => {
+    throw new UserError(`cannot read the prompt file ${promptPath}; write the prompt there first`)
+  })
+  const rt = await createRuntime()
+  const link = await createLaunchLink(rt.paths.stateDir, {
+    repo: resolve(repoFlag),
+    prompt,
+    ...(typeof agentFlag === 'string' ? { agent: agentFlag } : {}),
+    ...(typeof titleFlag === 'string' ? { title: titleFlag } : {}),
+    ...(typeof ttlFlag === 'string' ? { ttlDays: Number(ttlFlag) } : {}),
+  })
+  const recorded = await readPanelAddress(rt.paths.stateDir)
+  const url = `${recorded ?? `http://127.0.0.1:${DEFAULT_PANEL_PORT}`}/launch/${link.id}`
+  if (a.flags.has('json')) {
+    json(io, { schemaVersion: 1, url, id: link.id, expiresAt: link.expiresAt })
+    return 0
+  }
+  io.out(url)
+  io.out(
+    c.dim(
+      `Works until ${new Date(link.expiresAt * 1000).toLocaleString()}; opening it asks before it starts anything.`,
+    ),
+  )
+  if (!recorded)
+    io.out(
+      c.yellow(
+        'The link points at `sideby ui`; open your Panel once (`sideby ui`, or the page that shows it) so links point there.',
+      ),
+    )
+  return 0
+}
+
 /**
  * `sideby orca status|setup|teardown|target|tag|chats` (ADR-0096): manage Orca Antigravity Chat routing and labels.
  */
@@ -7427,6 +7484,7 @@ export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
   const [rawSub, arg1, ...extra] = a.positionals
   const sub = rawSub ?? 'status'
   if (sub === 'open') return cmdOrcaOpen(a, io, arg1, extra)
+  if (sub === 'launch-link') return cmdOrcaLaunchLink(a, io, arg1 ?? extra[0])
   const asJson = a.flags.has('json')
   const yes = a.flags.has('yes')
   const idsStdin = a.flags.has('ids-stdin')
