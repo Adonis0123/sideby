@@ -189,7 +189,7 @@ export function orcaShimScript(home: string, env: Env, sidebyArgs: readonly stri
     '  set +f',
     '  return 1',
     '}',
-    'if [ "${SIDEBY_AGY_SHIM_ACTIVE:-}" = "1" ] || [ "${ORCA_STRUCTURED_SESSION:-}" != "1" ]; then',
+    `if [ "\${SIDEBY_AGY_SHIM_ACTIVE:-}" = "1" ] || [ "\${ORCA_STRUCTURED_SESSION:-}" != "1" ]; then`,
     '  real_agy=$(find_real_agy) || { echo "sideby: real agy binary not found on PATH" >&2; exit 127; }',
     '  SIDEBY_AGY_SHIM_ACTIVE=1 exec "$real_agy" "$@"',
     'fi',

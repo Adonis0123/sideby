@@ -131,7 +131,7 @@ async function readPrivateIntent(file: string): Promise<OrcaChatIntent | null> {
 async function tryClaimIntentFile(file: string, nowMs: number): Promise<OrcaChatIntent | null> {
   const st = await lstat(file).catch(() => null)
   const uid = process.getuid?.()
-  if (!st || !st.isFile() || (uid !== undefined && st.uid !== uid) || (st.mode & 0o077) !== 0) return null
+  if (!st?.isFile() || (uid !== undefined && st.uid !== uid) || (st.mode & 0o077) !== 0) return null
   const claimed = `${file}.claimed.${process.pid}.${randomBytes(4).toString('hex')}`
   try {
     await rename(file, claimed)

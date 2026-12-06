@@ -730,7 +730,7 @@ export function catalogMatchLevel(text: string, q: string): number {
   const s = catalogNorm(text)
   if (s === q) return 0
   if (s.startsWith(q)) return 1
-  if (s.split(/[\s,→()/-]+/).some((w) => w && w.startsWith(q))) return 2
+  if (s.split(/[\s,→()/-]+/).some((w) => w !== '' && w.startsWith(q))) return 2
   return s.includes(q) ? 3 : -1
 }
 
