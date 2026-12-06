@@ -99,6 +99,19 @@ sideby doctor --fix      # apply the safe repairs
 
 Warnings alone exit 0; any failure exits 1.
 
+### Codex MCP OAuth warning
+
+When a non-main Codex account's `config.toml` enables a remote HTTP MCP server (`mcp_servers` with an `http://` or `https://` `url`, not `enabled = false`) and does not set top-level `mcp_oauth_credentials_store = "file"`, Doctor warns `codex.mcp-oauth-keyring-shared` on `config.toml#mcp_servers`.
+
+Codex defaults `mcp_oauth_credentials_store` to `"auto"` (accepting `"auto"`, `"keyring"`, or `"file"`), which prefers the OS keyring (for example macOS Keychain `"Codex MCP Credentials"`). Keyring entries can be shared across different `CODEX_HOME` accounts instead of staying isolated per account. This setting covers MCP OAuth credentials only; Codex's own CLI login is separate (`cli_auth_credentials_store`, which sideby already sets to `"file"` for non-main accounts so each account keeps its own `auth.json`).
+
+How to resolve it depends on how that account's `config.toml` is stored:
+
+- **Regular file** (an API account, or a non-main account with its own `config.toml`): Doctor marks the warning `fixable: true`. Run `sideby doctor codex --fix` to set top-level `mcp_oauth_credentials_store = "file"` in that account's own file (only while it stays a regular file and unchanged since Doctor read it).
+- **Symlink to the Main Account** (the default for Codex subscription accounts): Doctor marks the warning `fixable: false` and never writes through the symlink into `~/.codex/config.toml`. Check which Codex accounts link to the Main Account's `config.toml` first. If you want file-backed per-account storage while keeping the shared symlink, set top-level `mcp_oauth_credentials_store = "file"` in the Main Account's `config.toml` (through Codex's config settings or by editing `~/.codex/config.toml`): every linked account inherits the setting, while each account's own `CODEX_HOME` still decides where its MCP OAuth credential file is stored. Existing authorizations kept in the OS keyring are not moved automatically, so you may need to re-authorize affected remote MCP servers in each account you use. (Alternatively, route approved delegated OAuth servers through a Shared Auth Facade, as Doctor's hint notes.)
+
+Re-run `sideby doctor codex` afterwards to confirm the warning is cleared and symlinks remain intact.
+
 ## Claude quota
 
 sideby asks Claude Code itself for each subscription account's quota, so it needs no setup:

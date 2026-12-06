@@ -99,6 +99,19 @@ sideby doctor --fix      # 执行安全的修复
 
 只有 warn 时退出码为 0，有任何 fail 时为 1。
 
+### Codex MCP OAuth 告警
+
+如果非主账号 Codex 的 `config.toml` 启用了远程 HTTP MCP 服务器（`mcp_servers` 中带 `http://` 或 `https://` 的 `url`，且未设 `enabled = false`），且顶层未设置 `mcp_oauth_credentials_store = "file"`，Doctor 会在 `config.toml#mcp_servers` 报 `codex.mcp-oauth-keyring-shared` 告警。
+
+Codex 的 `mcp_oauth_credentials_store` 默认是 `"auto"`（可选 `"auto"`、`"keyring"`、`"file"`），会优先把 MCP OAuth 凭据存进系统钥匙串（例如 macOS 钥匙串里的 `"Codex MCP Credentials"`），不同 `CODEX_HOME` 账号可能共用同一份钥匙串条目而没有隔离。这项配置只影响 MCP OAuth 凭据；Codex 自身的 CLI 登录是分开的（`cli_auth_credentials_store`，sideby 启动非主账号时已默认设为 `"file"`，让每个账号各自使用自己的 `auth.json`）。
+
+处理方式取决于这个账号的 `config.toml` 是普通文件还是符号链接：
+
+- **普通文件**（API 账号，或自己单独维护 `config.toml` 的非主账号）：Doctor 会把该告警标为 `fixable: true`。运行 `sideby doctor codex --fix`，即可在该账号自己的 `config.toml` 顶层写入 `mcp_oauth_credentials_store = "file"`（仅在它仍是普通文件且自 Doctor 读取后未被修改时写入）。
+- **指向主账号的符号链接**（Codex 订阅账号的默认形态）：Doctor 会把该告警标为 `fixable: false`，绝不透过符号链接写入 `~/.codex/config.toml`。先核对哪些 Codex 账号链接到了主账号的 `config.toml`。如果希望保留共享符号链接并改为按账号文件隔离，可在主账号的 `config.toml` 顶层设置 `mcp_oauth_credentials_store = "file"`（通过 Codex 配置接口或编辑 `~/.codex/config.toml`）：所有共享这份配置的账号都会采用该设置，同时各自的 `CODEX_HOME` 仍决定各账号 MCP OAuth 凭据文件的实际位置。原本存在系统钥匙串里的授权不会自动迁移，使用者可能需要在对应账号重新授权受影响的远程 MCP 服务器。（或者按 Doctor 提示，把经批准的委托 OAuth 服务器接入 Shared Auth Facade。）
+
+改完后再运行 `sideby doctor codex`，确认告警消失且符号链接保持原样。
+
 ## Claude 额度
 
 sideby 直接问 Claude Code 每个订阅账号的额度，不用任何设置：
