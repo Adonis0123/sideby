@@ -79,11 +79,59 @@ const LOCK = { staleMs: 15_000, beatMs: 5_000 }
 const LOCK_WAIT = { timeoutMs: 5_000, pollMs: 25 }
 const KEEP_MS = 24 * 3600_000
 const RECORD_MAX = 4096
-const RECORD_FILE = /^([0-9a-f]{32})\.json$/
+const RECORD_FILE = /^([0-9a-f]{32})(?:\.clear\.[0-9a-f]{12})?\.json$/
 
 const isTime = (v: unknown): v is string => typeof v === 'string' && Number.isFinite(Date.parse(v))
 const hashOf = (sessionId: string) => sha256(sessionId).slice(0, 32)
-const fileName = (sessionId: string) => `${hashOf(sessionId)}.json`
+
+async function readPendingClears(
+  dir: string,
+  hash: string,
+): Promise<{ files: string[]; latestAt?: string; latestMs?: number }> {
+  const prefix = `${hash}.clear.`
+  const re = new RegExp(`^${hash}\\.clear\\.[0-9a-f]{12}\\.json$`)
+  const files: string[] = []
+  let latestAt: string | undefined
+  let latestMs: number | undefined
+  for (const name of await readdir(dir).catch(() => [] as string[])) {
+    if (!name.startsWith(prefix) || !re.test(name)) continue
+    files.push(name)
+    const r = parseRecord(await readSmallFile(join(dir, name), RECORD_MAX))
+    if (r?.kind !== 'cleared') continue
+    const ms = Date.parse(r.at)
+    if (latestMs === undefined || ms > latestMs) {
+      latestMs = ms
+      latestAt = r.at
+    }
+  }
+  return { files, ...(latestAt !== undefined && latestMs !== undefined ? { latestAt, latestMs } : {}) }
+}
+
+function mergeRecord(
+  old: RetryRecord | undefined,
+  pending: { latestAt?: string; latestMs?: number },
+): RetryRecord | undefined {
+  if (pending.latestAt === undefined || pending.latestMs === undefined) return old
+  if (!old || pending.latestMs >= Date.parse(old.at)) return { kind: 'cleared', at: pending.latestAt }
+  return old
+}
+
+async function removeFiles(dir: string, files: readonly string[]): Promise<void> {
+  await Promise.all(files.map((name) => rm(join(dir, name), { force: true }).catch(() => {})))
+}
+
+async function foldPendingClears(
+  dir: string,
+  file: string,
+  raw: RetryRecord | undefined,
+  merged: RetryRecord | undefined,
+  files: readonly string[],
+): Promise<void> {
+  if (!files.length) return
+  if (merged?.kind === 'cleared' && (!raw || merged.at !== raw.at || raw.kind !== 'cleared'))
+    await writeFileAtomic(file, `${JSON.stringify({ cleared: true, at: merged.at })}\n`, 0o600)
+  await removeFiles(dir, files)
+}
 
 function parseRecord(text: string | undefined): RetryRecord | undefined {
   if (!text) return undefined
@@ -150,7 +198,9 @@ async function pruneRetries(
 export async function readRetryStreak(stateDir: string, sessionId: string): Promise<RetryStreak | undefined> {
   const dir = await ownedFolder(stateDir, PARTS, { create: false }).catch(() => null)
   if (!dir) return undefined
-  const r = parseRecord(await readSmallFile(join(dir, fileName(sessionId)), RECORD_MAX))
+  const hash = hashOf(sessionId)
+  const raw = parseRecord(await readSmallFile(join(dir, `${hash}.json`), RECORD_MAX))
+  const r = mergeRecord(raw, await readPendingClears(dir, hash))
   return r?.kind === 'streak'
     ? { count: r.count, token: r.token, at: r.at, ...(r.wokeAt ? { wokeAt: r.wokeAt } : {}) }
     : undefined
@@ -167,25 +217,33 @@ export async function countFailure(
   opts: RetryLockWait & { beforeRemove?: (name: string) => Promise<void> } = {},
 ): Promise<CountFailureResult> {
   const dir = (await ownedFolder(stateDir, PARTS, { create: true, private: true }))!
+  const hash = hashOf(sessionId)
   const t = entered.getTime()
   const at = entered.toISOString()
   const done = await underLock(
     dir,
-    hashOf(sessionId),
+    hash,
     opts.lockWait ?? LOCK_WAIT,
     async (): Promise<CountFailureResult> => {
-      const file = join(dir, fileName(sessionId))
-      const old = parseRecord(await readSmallFile(file, RECORD_MAX))
+      const file = join(dir, `${hash}.json`)
+      const raw = parseRecord(await readSmallFile(file, RECORD_MAX))
+      const pending = await readPendingClears(dir, hash)
+      const old = mergeRecord(raw, pending)
       // WHY: reject any failure entered at or before a recorded failure or clear tombstone so a delayed StopFailure cannot resurrect or clobber a newer state.
-      if (old && Date.parse(old.at) >= t) return { status: 'superseded' }
+      if (old && Date.parse(old.at) >= t) {
+        await foldPendingClears(dir, file, raw, old, pending.files)
+        return { status: 'superseded' }
+      }
       const fresh = old?.kind === 'streak' && t - Date.parse(old.at) < RETRY_FRESH_MS
       const count = fresh ? old.count + 1 : 1
       if (count > RETRY_LIMIT) {
         await writeFileAtomic(file, `${JSON.stringify({ cleared: true, at })}\n`, 0o600)
+        if (pending.files.length) await removeFiles(dir, pending.files)
         return { status: 'gave-up', count, at }
       }
       const streak: RetryStreak = { count, token: randomBytes(8).toString('hex'), at }
       await writeFileAtomic(file, `${JSON.stringify(streak)}\n`, 0o600)
+      if (pending.files.length) await removeFiles(dir, pending.files)
       return { status: 'retry', streak }
     },
   )
@@ -201,18 +259,30 @@ export async function clearRetryStreak(
   opts: RetryLockWait & { beforeRemove?: (name: string) => Promise<void> } = {},
 ): Promise<boolean> {
   const dir = (await ownedFolder(stateDir, PARTS, { create: true, private: true }))!
+  const hash = hashOf(sessionId)
   const t = at.getTime()
   const iso = at.toISOString()
-  const done = await underLock(dir, hashOf(sessionId), opts.lockWait ?? LOCK_WAIT, async () => {
-    const file = join(dir, fileName(sessionId))
-    const old = parseRecord(await readSmallFile(file, RECORD_MAX))
-    if (old && Date.parse(old.at) > t) return false
-    if (old?.kind === 'cleared' && Date.parse(old.at) === t) return true
-    await writeFileAtomic(file, `${JSON.stringify({ cleared: true, at: iso })}\n`, 0o600)
+  const done = await underLock(dir, hash, opts.lockWait ?? LOCK_WAIT, async () => {
+    const file = join(dir, `${hash}.json`)
+    const raw = parseRecord(await readSmallFile(file, RECORD_MAX))
+    const pending = await readPendingClears(dir, hash)
+    const old = mergeRecord(raw, pending)
+    if (old && Date.parse(old.at) > t) {
+      await foldPendingClears(dir, file, raw, old, pending.files)
+      return false
+    }
+    if (!(raw?.kind === 'cleared' && Date.parse(raw.at) === t))
+      await writeFileAtomic(file, `${JSON.stringify({ cleared: true, at: iso })}\n`, 0o600)
+    if (pending.files.length) await removeFiles(dir, pending.files)
     return true
   })
+  if (!done) {
+    // WHY: if the per-session lock stays held past the wait, persist an immutable fallback clear tombstone so an earlier sleeping StopFailure cannot wake once the lock clears.
+    const fallback = join(dir, `${hash}.clear.${randomBytes(6).toString('hex')}.json`)
+    await writeFileAtomic(fallback, `${JSON.stringify({ cleared: true, at: iso })}\n`, 0o600)
+  }
   await pruneRetries(dir, at, opts.beforeRemove)
-  return done?.value === true
+  return done ? done.value : true
 }
 
 export async function confirmRetryWake(
@@ -224,16 +294,23 @@ export async function confirmRetryWake(
 ): Promise<boolean> {
   const dir = await ownedFolder(stateDir, PARTS, { create: false }).catch(() => null)
   if (!dir) return false
-  const done = await underLock(dir, hashOf(sessionId), opts.lockWait ?? LOCK_WAIT, async () => {
-    const file = join(dir, fileName(sessionId))
-    const cur = parseRecord(await readSmallFile(file, RECORD_MAX))
-    if (cur?.kind !== 'streak' || cur.token !== token || cur.wokeAt !== undefined) return false
+  const hash = hashOf(sessionId)
+  const done = await underLock(dir, hash, opts.lockWait ?? LOCK_WAIT, async () => {
+    const file = join(dir, `${hash}.json`)
+    const raw = parseRecord(await readSmallFile(file, RECORD_MAX))
+    const pending = await readPendingClears(dir, hash)
+    const cur = mergeRecord(raw, pending)
+    if (cur?.kind !== 'streak' || cur.token !== token || cur.wokeAt !== undefined) {
+      await foldPendingClears(dir, file, raw, cur, pending.files)
+      return false
+    }
     await opts.beforeWrite?.()
     await writeFileAtomic(
       file,
       `${JSON.stringify({ count: cur.count, token: cur.token, at: cur.at, wokeAt: at.toISOString() })}\n`,
       0o600,
     )
+    if (pending.files.length) await removeFiles(dir, pending.files)
     return true
   })
   return done?.value === true

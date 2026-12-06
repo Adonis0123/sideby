@@ -14,7 +14,13 @@ import { takeFileLock } from '../core/lock.ts'
 import { resolvePaths } from '../core/paths.ts'
 import { markAttended, readAttended } from '../core/unattended-attended.ts'
 import { listPendingDecisions } from '../core/unattended-pending.ts'
-import { clearRetryStreak, countFailure, passingFailure, readRetryStreak } from '../core/unattended-retry.ts'
+import {
+  clearRetryStreak,
+  confirmRetryWake,
+  countFailure,
+  passingFailure,
+  readRetryStreak,
+} from '../core/unattended-retry.ts'
 import { writeUnattendedOverride } from '../core/unattended-state.ts'
 import {
   commandProgram,
@@ -1092,6 +1098,74 @@ describe('unattended hook after a turn failed for a passing reason (Turn Retry)'
         await release()
       }
       assert.equal(await readRetryStreak(stateDir, 's1'), undefined)
+    })
+    await withFakeHome(async (h) => {
+      await turnOn(h)
+      const stateDir = resolvePaths(h.env).stateDir
+      const dir = join(stateDir, 'unattended', 'retries')
+      const t0 = now.getTime()
+      const err = sink()
+      const code = await runUnattendedHook(
+        ['claude', 'StopFailure'],
+        h.env,
+        failed('server_error', OVERLOADED),
+        { out: sink(), err },
+        {
+          now: () => new Date(t0),
+          sleep: async () => {
+            const release = await takeFileLock(join(dir, `${sha256('s1').slice(0, 32)}.lock`), {
+              staleMs: 15_000,
+              beatMs: 5_000,
+            })
+            assert.ok(release)
+            try {
+              const stopExit = await runUnattendedHook(
+                ['claude', 'Stop'],
+                h.env,
+                stopInput(REPORT),
+                { out: sink(), err: sink() },
+                { now: () => new Date(t0 + 1000), lockWait: { timeoutMs: 40, pollMs: 5 } },
+              )
+              assert.equal(stopExit, 0)
+            } finally {
+              await release()
+            }
+          },
+          parentGone: () => false,
+        },
+      )
+      assert.equal(code, 0)
+      assert.equal(err.lines.join(''), '')
+      assert.equal(await readRetryStreak(stateDir, 's1'), undefined)
+      const nextRetry = await retry(h, failed('server_error', OVERLOADED), { at: new Date(t0 + 2000) })
+      assert.equal(nextRetry.code, 2)
+      assert.deepEqual(nextRetry.slept, [60_000])
+      assert.deepEqual(
+        (await readdir(dir)).filter((n) => n.includes('.clear.')),
+        [],
+      )
+      const active = await countFailure(stateDir, 's1', new Date(t0 + 3000))
+      assert.equal(active.status, 'retry')
+      const rel2 = await takeFileLock(join(dir, `${sha256('s1').slice(0, 32)}.lock`), {
+        staleMs: 15_000,
+        beatMs: 5_000,
+      })
+      assert.ok(rel2)
+      try {
+        assert.equal(
+          await clearRetryStreak(stateDir, 's1', new Date(t0 + 4000), {
+            lockWait: { timeoutMs: 40, pollMs: 5 },
+          }),
+          true,
+        )
+      } finally {
+        await rel2()
+      }
+      assert.equal(await confirmRetryWake(stateDir, 's1', active.streak.token, new Date(t0 + 5000)), false)
+      assert.deepEqual(
+        (await readdir(dir)).filter((n) => n.includes('.clear.')),
+        [],
+      )
     })
     await withFakeHome(async (h) => {
       const stateDir = resolvePaths(h.env).stateDir
