@@ -1,6 +1,6 @@
 ---
 name: sideby
-description: "Manage multi-account AI CLIs (Claude/Codex/Grok/pi): add accounts, check quota, find/message cross-account sessions, repair symlinks. Triggers: 多账号、查额度、用 cc00x 继续、找会话."
+description: "Manage multi-account AI CLIs (Claude/Codex/Grok/pi/agy): add accounts, check quota, find/message cross-account sessions, repair symlinks. Triggers: 多账号、查额度、用 cc00x 继续、找会话."
 metadata:
   version: "0.65.1"
   requires:
@@ -10,7 +10,7 @@ metadata:
 
 # sideby
 
-`sideby` runs each AI coding account from its own directory (`~/.claude-work`, `~/.codex-api`, ...) and keeps skills, hooks and rules shared with the Main Account (`~/.claude`, `~/.codex`, `~/.grok`, `~/.pi/agent`). Requires Node 22.18+. If `sideby` is not installed, follow `references/setup.md`; `sideby <command> --help` shows examples for `new`, `alias`, `login`, `doctor` and `families`.
+`sideby` runs each AI coding account from its own directory (`~/.claude-work`, `~/.codex-api`, ...) and keeps skills, hooks and rules shared with the Main Account (`~/.claude`, `~/.codex`, `~/.grok`, `~/.pi/agent`, `~/.gemini/antigravity-cli`). Requires Node 22.18+. If `sideby` is not installed, follow `references/setup.md`; `sideby <command> --help` shows examples for `new`, `alias`, `login`, `doctor` and `families`.
 
 Do every step you can yourself. Only browser sign-in, secrets and interactive sessions belong to the user: hand each to them as exactly one line to run (in Claude Code they can type `! <command>`), then continue once they say it is done.
 

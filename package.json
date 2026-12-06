@@ -64,10 +64,10 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "rm -rf dist && tsc -p tsconfig.build.json && chmod +x dist/src/cli/main.js && node scripts/write-build-id.ts",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && tsc -p tsconfig.panel.json --noEmit false --outDir dist && chmod +x dist/src/cli/main.js && node scripts/write-build-id.ts",
     "local": "node scripts/local.ts",
     "release": "node scripts/release.ts",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.panel.json --noEmit",
     "lint": "biome check --error-on-warnings .",
     "format": "biome check --write .",
     "test": "node --test --test-concurrency=4 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/test-time-reporter.ts --test-reporter-destination=stderr \"src/**/*.test.ts\" \"testing/**/*.test.ts\" \"scripts/**/*.test.ts\"",

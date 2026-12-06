@@ -401,7 +401,7 @@
     }
   },
   "tests": {
-    "total": 2260,
+    "total": 2261,
     "files": {
       "mods/claude/hooks/register.test.ts": 8,
       "scripts/budget.test.ts": 7,
@@ -429,6 +429,7 @@
       "src/cli/expired-login-cli.test.ts": 6,
       "src/cli/history-cli.test.ts": 7,
       "src/cli/inbound-cli.test.ts": 2,
+      "src/cli/leaf-imports.test.ts": 2,
       "src/cli/memory-cli.test.ts": 3,
       "src/cli/node-version.test.ts": 1,
       "src/cli/orca-cli.test.ts": 4,
@@ -436,7 +437,7 @@
       "src/cli/remote-control-cli.test.ts": 3,
       "src/cli/resume-handoff.test.ts": 4,
       "src/cli/sessions-open-run.test.ts": 4,
-      "src/cli/skill-coverage.test.ts": 3,
+      "src/cli/skill-coverage.test.ts": 5,
       "src/cli/skills-cli.test.ts": 1,
       "src/cli/trust-cli.test.ts": 2,
       "src/cli/unattended-cli.test.ts": 11,
@@ -459,6 +460,7 @@
       "src/core/edit-settings.test.ts": 11,
       "src/core/egress.test.ts": 6,
       "src/core/file-memo.test.ts": 6,
+      "src/core/fs-safe.test.ts": 2,
       "src/core/handoff-brief.test.ts": 7,
       "src/core/handoff-chain.test.ts": 4,
       "src/core/handoff-doctor.test.ts": 4,
@@ -475,6 +477,7 @@
       "src/core/identity.test.ts": 4,
       "src/core/inbound.test.ts": 7,
       "src/core/launch.test.ts": 2,
+      "src/core/leaf-util.test.ts": 1,
       "src/core/limit-reset.test.ts": 11,
       "src/core/live-sessions-edges.test.ts": 9,
       "src/core/live-sessions-procs.test.ts": 2,
@@ -565,7 +568,7 @@
       "src/families/codex/limit-reset-cli.test.ts": 7,
       "src/families/codex/limit-reset-spend.test.ts": 15,
       "src/families/codex/limit-reset.test.ts": 15,
-      "src/families/codex/quota.test.ts": 22,
+      "src/families/codex/quota.test.ts": 21,
       "src/families/codex/rollout.test.ts": 21,
       "src/families/codex/same-login.test.ts": 8,
       "src/families/codex/tuning.test.ts": 6,
@@ -580,14 +583,14 @@
       "src/families/pi/mod.test.ts": 2,
       "src/families/shared/history-text.test.ts": 5,
       "src/families/shared/toml.test.ts": 4,
-      "src/handoff/hook.test.ts": 31,
+      "src/handoff/hook.test.ts": 30,
       "src/handoff/levels.test.ts": 4,
       "src/handoff/messages.test.ts": 3,
       "src/handoff/readers.test.ts": 5,
       "src/menubar/agent.test.ts": 7,
       "src/menubar/hotkey.test.ts": 5,
       "src/menubar/snapshot.test.ts": 38,
-      "src/network/hook.test.ts": 35,
+      "src/network/hook.test.ts": 34,
       "src/panel/ai-tasks.test.ts": 15,
       "src/panel/ask-bridge.test.ts": 7,
       "src/panel/background.test.ts": 5,
@@ -608,13 +611,13 @@
       "src/plugins/check.test.ts": 13,
       "src/plugins/plugins.test.ts": 19,
       "src/plugins/scaffold.test.ts": 2,
-      "src/progress/hook.test.ts": 23,
+      "src/progress/hook.test.ts": 22,
       "src/quota/claude-statusline.test.ts": 10,
       "src/quota/statusline-tap.test.ts": 10,
       "src/runtime.test.ts": 7,
-      "src/speed/grok-line.test.ts": 5,
+      "src/speed/grok-line.test.ts": 4,
       "src/unattended/attended.test.ts": 11,
-      "src/unattended/hook.test.ts": 45,
+      "src/unattended/hook.test.ts": 44,
       "src/unattended/wait.test.ts": 23
     },
     "history": [
@@ -887,6 +890,12 @@
         "reason": "reproduces Turn Retry unlocked/tombstone/wake concurrency races and progress writeWatch same-millisecond clobber by failing first",
         "from": 2257,
         "to": 2260
+      },
+      {
+        "date": "2026-12-06",
+        "reason": "Panel client typecheck: map.md coverage check in skill-coverage.test.ts and the restored whole-script parse test",
+        "from": 2260,
+        "to": 2261
       }
     ]
   },
