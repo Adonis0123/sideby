@@ -159,14 +159,14 @@ To give one of them a login of its own, click **Use another account** on its lin
 
 ### Sign-in expired
 
-A Claude Code login can expire while the account still looks signed in: Claude Code then answers `Login reached its time limit · Please run /login` in the next session. sideby notices this from the account's own session records (the last part of its 20 newest sessions) and from its quota check, never from a token. A Grok login can expire the same way: Grok then stops at its sign-in screen, and its quota check asks for a new sign-in, which sideby reads as an expired login:
+A Claude Code login can expire while the account still looks signed in: Claude Code then answers `Login reached its time limit · Please run /login` in the next session. sideby notices this from the account's own session records (the last part of its 20 newest sessions) and from its quota check, never from a token. Grok and Antigravity CLI (`agy`) logins can expire the same way: their quota checks ask for a new sign-in, which sideby reads as an expired login:
 
 - `sideby list` shows `expired` in the LOGIN column and a line ``claude:work: sign-in expired; sign in again with `sideby login claude:work` ``; `--json` has `loginProblem: { "kind": "expired", "since": … }`.
 - `sideby doctor` warns `login.expired` with the same command; `--fix` cannot fix it, and warnings alone still exit 0.
 - The panel marks the row **Sign-in expired** with **Sign in again** beside it (it opens `sideby login <account>` in your terminal), and shows one banner at the top while any account is expired. In a row for two directories of one login it names the expired directory. The menu bar marks the account **⚠ sign-in expired**.
 - `sideby next`, pick commands, the panel's recommendation and Auto Handoff skip it until it works again.
 
-It clears by itself after the account's next successful session or quota check. After `sideby login` (or **Sign in again**) ends well, sideby checks that account's quota once, when quota checks are on, and prints `claude:work is signed in again`; otherwise the panel says **Sign-in finished, waiting for confirmation** until the next session confirms it. Only Claude Code's own words "Login reached its time limit" count, in a session or in the quota check's answer: a `/login` hint, "Not logged in" or "Invalid API key" alone does not. API accounts are never checked, and only Claude Code is checked for now.
+It clears by itself after the account's next successful session or quota check. After `sideby login` (or **Sign in again**) ends well, sideby checks that account's quota once, when quota checks are on, and prints `claude:work is signed in again`; otherwise the panel says **Sign-in finished, waiting for confirmation** until the next session confirms it. For Claude Code, only its own words "Login reached its time limit" count, in a session or in the quota check's answer: a `/login` hint, "Not logged in" or "Invalid API key" alone does not. API accounts are never checked; Claude Code, Grok and Antigravity CLI (`agy`) are checked.
 
 ## Codex quota
 

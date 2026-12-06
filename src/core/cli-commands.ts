@@ -78,7 +78,7 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     id: 'new',
     group: 'accounts',
     usage: 'sideby new <family> <name>|--next [--api [--vendor <slug>]] [--alias <short>]',
-    help: "create an account (families: claude, codex, grok, pi); --next picks the next name and short command (cc008); --api --vendor ds names an API account's short command after its vendor (cc-ds); --alias also adds a short command such as cc008",
+    help: "create an account (families: claude, codex, grok, pi, agy); --next picks the next name and short command (cc008); --api --vendor ds names an API account's short command after its vendor (cc-ds); --alias also adds a short command such as cc008",
     summary: { en: 'Create an account; --next picks the name for you', zh: '新建账号；--next 自动起名' },
     example: 'sideby new claude --next',
     common: 4,
@@ -324,7 +324,7 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     group: 'start',
     usage:
       'sideby next <family> [--among <ref,ref,...>] [--dry-run] [--include-api] [--ignore-network] [--unattended] [-- args]',
-    help: 'recommend the account with the most quota left (claude, codex, grok) and start it; --dry-run only recommends',
+    help: 'recommend the account with the most quota left (claude, codex, grok, agy) and start it; --dry-run only recommends',
     summary: { en: 'Start the account with the most quota left', zh: '启动剩余额度最多的账号' },
     example: 'sideby next claude',
     common: 3,
