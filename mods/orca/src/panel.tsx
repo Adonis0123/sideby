@@ -1,4 +1,4 @@
-// ADR-0088, ADR-0113: Orca TSX components sidebar panel for sideby Live Sessions. Uses a compact,
+// ADR-0088, ADR-0113, ADR-0116: Orca TSX components sidebar panel for sideby Live Sessions and past-session search. Uses a compact,
 // hairline-separated two-line list that matches Orca's native sidebar density, persists the last
 // snapshot to avoid blank reloads, supports workspace/attention tabs and live search, jumps to a
 // session's Orca tab (or its workspace), and confirms actions in-place without layout shift.
@@ -79,6 +79,39 @@ interface OrcaChatSummary {
   agyAccountCount: number
 }
 
+type PastAction = 'open' | 'elsewhere' | 'resume' | 'started'
+
+interface PastSession {
+  key: string
+  sessionId: string
+  title: string
+  accountLabel: string
+  family: string
+  projectName?: string
+  cwd?: string
+  updatedAt?: string
+  snippet?: string
+  live: boolean
+  action: PastAction
+}
+
+interface PastResults {
+  query: string
+  rows: PastSession[]
+  total: number
+  indexProgress?: number
+  error?: string
+}
+
+interface HistorySearchResult {
+  ok: boolean
+  rows?: PastSession[]
+  total?: number
+  indexProgress?: number
+  cancelled?: boolean
+  error?: string
+}
+
 interface SessionsSnapshot {
   sessions: PanelSession[]
   workspaceName?: string | null
@@ -112,6 +145,22 @@ declare module 'orca' {
       input: { sessionId: string }
       output: { ok: boolean; kind?: 'tab' | 'workspace'; gone?: boolean; error?: string }
     }
+    'history.search': { input: { query: string }; output: HistorySearchResult }
+    'history.resume': {
+      input: { key: string }
+      output: {
+        ok: boolean
+        started?: boolean
+        surface?: 'chat' | 'terminal'
+        error?: string
+        continueCommand?: string
+      }
+    }
+    'history.copy': { input: { key: string }; output: CopyResult }
+    'history.open': {
+      input: { key: string }
+      output: { ok: boolean; kind?: 'tab' | 'workspace'; error?: string }
+    }
     'orca.setTarget': { input: { value: string }; output: { ok: boolean; target?: string; error?: string } }
     'orca.setAutoTag': {
       input: { enabled: boolean }
@@ -144,6 +193,17 @@ const taggingKeyAtom = atom<string | null>(null)
 const openingIdAtom = atom<string | null>(null)
 const openedIdAtom = atom<string | null>(null)
 const OPENED_MS = 1500
+// WHY: search results hold excerpts of the user's prompts and replies, so they live only in memory (ADR-0116).
+const pastAtom = atom<PastResults | null>(null)
+const pastLoadingAtom = atom(false)
+const resumingIdAtom = atom<string | null>(null)
+const resumedIdAtom = atom<string | null>(null)
+const startedKeysAtom = atom<string[]>([])
+const pastSlowAtom = atom(false)
+const SLOW_SEARCH_MS = 4000
+const SEARCH_DEBOUNCE_MS = 300
+let searchTimer: ReturnType<typeof setTimeout> | null = null
+let searchSeq = 0
 
 function statusMeta(status: SessionStatus): { text: string; tone?: 'warning' | 'accent'; muted?: boolean } {
   if (status === 'needs-you') return { text: '● Needs you', tone: 'warning' }
@@ -292,6 +352,154 @@ async function openSession(sessionId: string): Promise<void> {
   }
 }
 
+function changeQuery(value: string): void {
+  set(queryAtom, value)
+  if (searchTimer) clearTimeout(searchTimer)
+  const q = value.trim()
+  const seq = ++searchSeq
+  if (!q) {
+    set(pastLoadingAtom, false)
+    if (read(pastAtom)) set(pastAtom, null)
+    return
+  }
+  set(pastLoadingAtom, true)
+  if (read(pastSlowAtom)) set(pastSlowAtom, false)
+  searchTimer = setTimeout(() => void searchPast(q, seq), SEARCH_DEBOUNCE_MS)
+  setTimeout(() => {
+    if (seq === searchSeq && read(pastLoadingAtom)) set(pastSlowAtom, true)
+  }, SLOW_SEARCH_MS)
+}
+
+async function searchPast(query: string, seq: number): Promise<void> {
+  let next: PastResults
+  try {
+    const res = await plugin.request('history.search', { query })
+    if (seq !== searchSeq || res.cancelled) return
+    next = res.ok
+      ? {
+          query,
+          rows: res.rows ?? [],
+          total: res.total ?? 0,
+          ...(res.indexProgress !== undefined ? { indexProgress: res.indexProgress } : {}),
+        }
+      : { query, rows: [], total: 0, error: res.error ?? 'sideby history failed.' }
+  } catch (err) {
+    if (seq !== searchSeq) return
+    next = {
+      query,
+      rows: [],
+      total: 0,
+      error: err instanceof Error ? err.message : 'Could not reach the sideby worker.',
+    }
+  }
+  if (JSON.stringify(read(pastAtom)) !== JSON.stringify(next)) set(pastAtom, next)
+  // WHY: the worker keeps its own guard window and answers `started` inside it; a row it calls `resume` again has ended.
+  const ended = new Set(next.rows.filter((r) => r.action === 'resume').map((r) => r.key))
+  const keys = read(startedKeysAtom)
+  if (keys.some((k) => ended.has(k)))
+    set(
+      startedKeysAtom,
+      keys.filter((k) => !ended.has(k)),
+    )
+  set(pastLoadingAtom, false)
+  if (read(pastSlowAtom)) set(pastSlowAtom, false)
+}
+
+function markStarted(key: string): void {
+  const keys = read(startedKeysAtom)
+  if (!keys.includes(key)) set(startedKeysAtom, [...keys, key])
+}
+
+async function resumePast(row: PastSession): Promise<void> {
+  if (read(resumingIdAtom)) return
+  set(resumingIdAtom, row.key)
+  try {
+    const res = await plugin.request('history.resume', { key: row.key })
+    if (!res.ok) {
+      set(resumedIdAtom, null)
+      if (res.started) {
+        markStarted(row.key)
+        set(copyNoticeAtom, { tone: 'warning', title: res.error ?? 'It is running already.' })
+        return
+      }
+      set(copyNoticeAtom, {
+        tone: 'warning',
+        title: `Could not resume "${row.title}" in Orca`,
+        detail: res.continueCommand
+          ? `${res.error ?? 'Orca did not open it.'} Paste this into a terminal instead:`
+          : (res.error ?? 'Search again and retry.'),
+        ...(res.continueCommand ? { fallbackText: res.continueCommand } : {}),
+      })
+      return
+    }
+    set(copyNoticeAtom, null)
+    markStarted(row.key)
+    set(resumedIdAtom, row.key)
+    setTimeout(() => {
+      if (read(resumedIdAtom) === row.key) set(resumedIdAtom, null)
+    }, OPENED_MS)
+  } catch (err) {
+    set(copyNoticeAtom, {
+      tone: 'danger',
+      title: 'Could not resume the session',
+      detail: err instanceof Error ? err.message : 'Unexpected worker error.',
+    })
+  } finally {
+    set(resumingIdAtom, null)
+  }
+}
+
+async function openPast(row: PastSession): Promise<void> {
+  if (read(resumingIdAtom)) return
+  set(resumingIdAtom, row.key)
+  try {
+    const res = await plugin.request('history.open', { key: row.key })
+    if (!res.ok) {
+      set(copyNoticeAtom, { tone: 'warning', title: res.error ?? 'Orca did not switch.' })
+      return
+    }
+    set(copyNoticeAtom, null)
+    set(resumedIdAtom, row.key)
+    setTimeout(() => {
+      if (read(resumedIdAtom) === row.key) set(resumedIdAtom, null)
+    }, OPENED_MS)
+  } catch (err) {
+    set(copyNoticeAtom, {
+      tone: 'danger',
+      title: 'Could not open the session',
+      detail: err instanceof Error ? err.message : 'Unexpected worker error.',
+    })
+  } finally {
+    set(resumingIdAtom, null)
+  }
+}
+
+async function copyPast(row: PastSession): Promise<void> {
+  const key = `past:${row.key}`
+  try {
+    const res = await plugin.request('history.copy', { key: row.key })
+    if (res.ok && res.copied) {
+      set(copyNoticeAtom, null)
+      set(copiedKeyAtom, key)
+      return
+    }
+    set(copiedKeyAtom, null)
+    set(
+      copyNoticeAtom,
+      res.ok
+        ? { tone: 'warning', title: 'Copy manually (no clipboard tool found)', fallbackText: res.text }
+        : { tone: 'danger', title: 'Could not copy session', detail: res.error ?? 'Search again and retry.' },
+    )
+  } catch (err) {
+    set(copiedKeyAtom, null)
+    set(copyNoticeAtom, {
+      tone: 'danger',
+      title: 'Could not copy session',
+      detail: err instanceof Error ? err.message : 'Unexpected worker error.',
+    })
+  }
+}
+
 async function changeOrcaTarget(value: string): Promise<void> {
   if (read(targetSavingAtom)) return
   set(targetSavingAtom, true)
@@ -378,6 +586,9 @@ export function setup(ctx: PanelContext): void {
   set(taggingKeyAtom, null)
   set(openingIdAtom, null)
   set(openedIdAtom, null)
+  set(resumingIdAtom, null)
+  set(resumedIdAtom, null)
+  if (read(queryAtom).trim()) changeQuery(read(queryAtom))
   ctx.subscriptions.push(plugin.on('sessions.updated', (snapshot) => applySnapshot(snapshot)))
   void loadSessions('sessions.list')
 }
@@ -488,15 +699,20 @@ function renderSessionList(
   hasQuery: boolean,
 ) {
   if (list.length === 0) {
-    return (
-      <EmptyState icon={hasQuery ? 'search' : 'layers'} title={emptyTitle} description={emptyDescription}>
-        {hasQuery ? (
-          <Button size="xs" variant="outline" onPress={() => set(queryAtom, '')}>
+    // WHY: with words typed, past sessions are listed below, so a full empty state here would push them away (ADR-0116).
+    if (hasQuery) {
+      return (
+        <Row justify="between" align="center" gap="xs">
+          <Text size="xs" muted>
+            No running session matches.
+          </Text>
+          <Button size="xs" variant="ghost" onPress={() => changeQuery('')}>
             Clear search
           </Button>
-        ) : null}
-      </EmptyState>
-    )
+        </Row>
+      )
+    }
+    return <EmptyState icon="layers" title={emptyTitle} description={emptyDescription} />
   }
 
   const openingId = read(openingIdAtom)
@@ -591,6 +807,175 @@ function renderSessionList(
   )
 }
 
+function familyName(family: string): string {
+  const names: Record<string, string> = {
+    claude: 'Claude Code',
+    codex: 'Codex',
+    grok: 'Grok',
+    agy: 'Antigravity',
+    pi: 'pi',
+  }
+  return names[family] ?? family
+}
+
+function renderPastSessions(
+  past: PastResults | null,
+  loading: boolean,
+  shownLive: ReadonlySet<string>,
+  copiedKey: string | null,
+  slow: boolean,
+) {
+  if (!past && !loading) return null
+  const started = new Set(read(startedKeysAtom))
+  const rows = (past?.rows ?? [])
+    .filter((r) => !shownLive.has(`${r.accountLabel}\u0000${r.sessionId}`))
+    .map((r) => (r.action === 'resume' && started.has(r.key) ? { ...r, action: 'started' as const } : r))
+  const count =
+    past && !past.error
+      ? past.total > past.rows.length
+        ? `${past.rows.length} of ${past.total.toLocaleString()}`
+        : String(past.total)
+      : ''
+  const resumingId = read(resumingIdAtom)
+  const resumedId = read(resumedIdAtom)
+  const openingId = read(openingIdAtom)
+  const openedId = read(openedIdAtom)
+  return (
+    <Stack gap="xs">
+      <Row justify="between" align="center" gap="xs">
+        <Row gap="xs" align="center">
+          <Text size="xs" weight="medium" muted>
+            Past sessions
+          </Text>
+          {count ? (
+            <Text size="xs" muted>
+              {count}
+            </Text>
+          ) : null}
+        </Row>
+        {loading ? (
+          <Text size="xs" muted>
+            {slow ? 'Building the search index…' : 'Searching…'}
+          </Text>
+        ) : past?.indexProgress !== undefined ? (
+          <Text size="xs" muted>
+            {`Indexing ${past.indexProgress}%`}
+          </Text>
+        ) : null}
+      </Row>
+      {past?.error ? (
+        <Callout tone="danger" icon="warning" title="Could not search past sessions">
+          <Stack gap="xs">
+            <Text size="xs">{past.error}</Text>
+            <Row gap="xs">
+              <Button size="xs" variant="outline" icon="refresh" onPress={() => changeQuery(read(queryAtom))}>
+                Try again
+              </Button>
+            </Row>
+          </Stack>
+        </Callout>
+      ) : !past && loading ? (
+        <Skeleton shape="block" lines={2} label="Searching past sessions" />
+      ) : past && rows.length === 0 ? (
+        <Text size="xs" muted>
+          {past.rows.length > 0
+            ? 'Every match is already listed above.'
+            : 'No past sessions match. Try another word, or widen the time range on the History page of the sideby panel.'}
+        </Text>
+      ) : rows.length > 0 ? (
+        <Box border radius="md" background="card" gap="none">
+          {rows.map((r, idx) => {
+            const copied = copiedKey === `past:${r.key}`
+            const where = [
+              r.accountLabel,
+              r.cwd ? shortFolder(r.cwd) : (r.projectName ?? ''),
+              r.action === 'elsewhere' ? 'running outside Orca' : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')
+            const updatedMs = r.updatedAt ? Date.parse(r.updatedAt) : Number.NaN
+            const busy = resumingId === r.key || openingId === r.sessionId
+            const done = resumedId === r.key || openedId === r.sessionId
+            return (
+              <Stack key={r.key} gap="none">
+                {idx > 0 ? <Separator /> : null}
+                <Box paddingX="sm" paddingY="xs" gap="xs">
+                  <Text weight="medium" size="sm" truncate>
+                    {r.title}
+                  </Text>
+                  {where ? (
+                    <Text muted size="xs" truncate>
+                      {where}
+                    </Text>
+                  ) : null}
+                  {r.snippet ? (
+                    <Text muted size="xs" truncate>
+                      {r.snippet}
+                    </Text>
+                  ) : null}
+                  <Row justify="between" align="center" gap="xs">
+                    <Row gap="xs" align="center">
+                      <Text size="xs" muted>
+                        {familyName(r.family)}
+                      </Text>
+                      {r.live ? (
+                        <Text size="xs" weight="medium" tone="accent">
+                          ● Running
+                        </Text>
+                      ) : null}
+                      {Number.isFinite(updatedMs) ? <RelativeTime at={updatedMs} muted /> : null}
+                    </Row>
+                    <Row gap="none" align="center">
+                      {r.action === 'open' ? (
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          tone={done ? 'success' : undefined}
+                          icon={done ? 'check' : 'terminal'}
+                          tooltip="Switch to this session in Orca"
+                          disabled={busy}
+                          onPress={() => void openPast(r)}
+                        >
+                          Open
+                        </Button>
+                      ) : r.action === 'resume' || (r.action === 'started' && done) ? (
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          tone={done ? 'success' : undefined}
+                          icon={done ? 'check' : 'play'}
+                          tooltip="Continue this session in Orca, in its folder and account"
+                          disabled={busy || done || Boolean(resumingId)}
+                          onPress={() => void resumePast(r)}
+                        >
+                          {busy ? 'Opening…' : 'Resume'}
+                        </Button>
+                      ) : r.action === 'started' ? (
+                        <Text size="xs" muted>
+                          Started
+                        </Text>
+                      ) : null}
+                      <IconButton
+                        icon={copied ? 'check' : 'copy'}
+                        label="Copy session summary and ID"
+                        tooltip={copied ? 'Copied' : 'Copy session summary and ID for another AI'}
+                        size="xs"
+                        variant="ghost"
+                        tone={copied ? 'success' : undefined}
+                        onPress={() => void copyPast(r)}
+                      />
+                    </Row>
+                  </Row>
+                </Box>
+              </Stack>
+            )
+          })}
+        </Box>
+      ) : null}
+    </Stack>
+  )
+}
+
 export default function SidebySessionsPanel() {
   const sessions = read(sessionsAtom)
   const workspaceName = read(workspaceNameAtom)
@@ -606,6 +991,8 @@ export default function SidebySessionsPanel() {
   const targetSaving = read(targetSavingAtom)
   const autoTagSaving = read(autoTagSavingAtom)
   const taggingKey = read(taggingKeyAtom)
+  const past = read(pastAtom)
+  const pastLoading = read(pastLoadingAtom)
 
   const workspaceSessions = sessions.filter((s) => s.inWorkspace)
   const needsYouSessions = sessions.filter((s) => s.status === 'needs-you')
@@ -627,6 +1014,13 @@ export default function SidebySessionsPanel() {
   const filteredWorkspace = workspaceSessions.filter((s) => matchesQuery(s, query))
   const filteredNeedsYou = needsYouSessions.filter((s) => matchesQuery(s, query))
   const hasQuery = query.trim().length > 0
+  const visibleLive =
+    effectiveTab === 'workspace'
+      ? filteredWorkspace
+      : effectiveTab === 'needs-you'
+        ? filteredNeedsYou
+        : filteredAll
+  const shownLive = new Set(visibleLive.map((s) => `${displayAccount(s)}\u0000${s.sessionId}`))
   const shortWorkspace =
     workspaceName && workspaceName.length > 10 ? `${workspaceName.slice(0, 9)}…` : workspaceName
   const workspaceTabLabel = shortWorkspace
@@ -694,7 +1088,18 @@ export default function SidebySessionsPanel() {
         </Stack>
       ) : null}
 
-      {loaded && !error && sessions.length === 0 ? (
+      {loaded || sessions.length > 0 ? (
+        <Input
+          type="search"
+          label="Search sessions"
+          labelHidden
+          value={query}
+          placeholder="Search all sessions: what you asked, title, folder…"
+          onChange={changeQuery}
+        />
+      ) : null}
+
+      {loaded && !error && sessions.length === 0 && !hasQuery ? (
         <EmptyState
           icon="terminal"
           title="No running sessions"
@@ -713,15 +1118,6 @@ export default function SidebySessionsPanel() {
 
       {sessions.length > 0 ? (
         <Stack gap="sm">
-          <Input
-            type="search"
-            label="Filter sessions"
-            labelHidden
-            value={query}
-            placeholder="Search title, folder, or account…"
-            onChange={(value) => set(queryAtom, value)}
-          />
-
           {hasWorkspaceGroup || hasNeedsYouGroup ? (
             <Tabs
               label="Session groups"
@@ -779,6 +1175,8 @@ export default function SidebySessionsPanel() {
           )}
         </Stack>
       ) : null}
+
+      {renderPastSessions(past, pastLoading, shownLive, copiedKey, read(pastSlowAtom))}
 
       {sessions.length > 0 && updatedAt ? (
         <Row justify="end" align="center">

@@ -3089,6 +3089,12 @@ export async function createRuntime(
             throw disabledLaunchError(selected, config.disabled)
           if (!selected && isFamilyDisabled(family.id, config.disabled))
             throw disabledLaunchError({ family: family.id, ref: family.id }, config.disabled)
+          // WHY: without a dir flag agy runs Main, whose login is in the keychain; the variable an extra Account's
+          // session passed on would make it ask to sign in (ADR-0090).
+          if (!dirTarget) {
+            const { [AGY_FORCE_FILE_TOKEN_VAR]: _inherited, ...mainEnv } = host.env
+            return { launch: await guarded({ ...host, env: mainEnv }) }
+          }
           return { launch: await guarded(host) }
         }
       }
