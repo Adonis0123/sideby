@@ -1,6 +1,6 @@
 // WHY: ADR-0096 Orca Antigravity Chat PATH shim, login-shell block, conflict detection, and manual `[agy00x]` Chat tagging.
 import { spawn } from 'node:child_process'
-import { access, constants, mkdir, readFile, rm } from 'node:fs/promises'
+import { access, constants, mkdir, open, readFile, rm } from 'node:fs/promises'
 import { basename, delimiter, dirname, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Env } from '../types.ts'
@@ -8,6 +8,7 @@ import { UserError } from './errors.ts'
 import {
   lstatOrNull,
   ownedFolder,
+  readRegularFile,
   realpathOrNull,
   sha256,
   statOrNull,
@@ -24,6 +25,14 @@ export const SHIM_END = '# <<< sideby orca-shim <<<'
 export const SHIM_SCRIPT_MARKER = '# sideby orca-shim v1'
 export const ORCA_ACCOUNT_INSPECT_TIMEOUT_MS = 3_000
 export const ORCA_RENAME_TIMEOUT_MS = 5_000
+export const ORCA_SHIM_PROBE_CACHE_TTL_MS = 10 * 60_000
+export const ORCA_SHIM_PROBE_FAIL_TTL_MS = 60_000
+export const ORCA_INSPECT_CACHE_TTL_MS = 60_000
+export const ORCA_INSPECT_FAIL_TTL_MS = 15_000
+const SHIM_SCRIPT_MAX_BYTES = 64 * 1024
+const SHIM_MARKER_READ_BYTES = 512
+const CACHE_FILE_MAX_BYTES = 64 * 1024
+const MAX_PROBE_CACHE_ENTRIES = 8
 const GENERIC_ORCA_TITLE = /^antigravity\s+chat$/i
 const LEADING_AGY_TAG = /^\[agy(?::?[a-z0-9_-]+)*\]\s*/i
 
@@ -74,6 +83,45 @@ export type OrcaCommandRunner = (
 ) => Promise<{ exitCode: number; stdout: string; stderr?: string }>
 
 export type LoginPathProbe = (shell: Shell, home: string, env: Env) => Promise<string | null>
+
+export interface OrcaProbeCacheOptions {
+  stateDir: string
+  ttlMs?: number
+  failTtlMs?: number
+  now?: () => number
+}
+
+export interface OrcaInspectCacheOptions {
+  stateDir: string
+  ttlMs?: number
+  failTtlMs?: number
+  now?: () => number
+}
+
+/** WHY: bound shim marker detection to small text scripts so findRealAgyBin never reads a multi-hundred-MB binary (ADR-0096). */
+async function fileHasShimMarker(filePath: string, size?: number): Promise<boolean> {
+  if (size !== undefined && size > SHIM_SCRIPT_MAX_BYTES) return false
+  let fh: Awaited<ReturnType<typeof open>> | undefined
+  try {
+    fh = await open(filePath, 'r')
+    const buf = Buffer.allocUnsafe(SHIM_MARKER_READ_BYTES)
+    const { bytesRead } = await fh.read(buf, 0, buf.length, 0)
+    return buf.subarray(0, bytesRead).toString('utf8').includes(SHIM_SCRIPT_MARKER)
+  } catch {
+    return false
+  } finally {
+    await fh?.close().catch(() => {})
+  }
+}
+
+export async function invalidateOrcaShimCaches(stateDir: string): Promise<void> {
+  const dir = await ownedFolder(stateDir, ['orca-chat'], { create: false }).catch(() => null)
+  if (!dir) return
+  await Promise.all([
+    rm(join(dir, 'shim-probe-cache.json'), { force: true }).catch(() => {}),
+    rm(join(dir, 'inspect-cache.json'), { force: true }).catch(() => {}),
+  ])
+}
 
 export function orcaShimDir(home: string, env: Env): string {
   const xdgData = env.XDG_DATA_HOME?.trim()
@@ -253,11 +301,10 @@ export async function findRealAgyBin(env: Env, home: string): Promise<string | n
       await access(cand, constants.X_OK)
       const st = await statOrNull(cand)
       if (!st?.isFile()) continue
-      const content = await readFile(cand, 'utf8').catch(() => '')
-      if (content.includes(SHIM_SCRIPT_MARKER)) continue
+      if (await fileHasShimMarker(cand, st.size)) continue
       return cand
     } catch {
-      // continue searching
+      // WHY: skip inaccessible or missing PATH entries while scanning for the real agy binary (ADR-0096).
     }
   }
   return null
@@ -363,19 +410,235 @@ export function parseOrcaAntigravityInspect(
   }
 }
 
+interface InspectCachePayload {
+  version: 1
+  at: number
+  bin: string
+  accountsCount: number
+  managedActive: boolean
+  orcaManagedConflict: boolean | null
+  chatAgySignedOut: boolean | null
+  chatUsesAgy: boolean | null
+}
+
+/** WHY: cache non-identifying Orca account-conflict booleans for high-frequency read-only polls without storing account ids (ADR-0096). */
+async function readInspectCache(
+  cache: OrcaInspectCacheOptions,
+  binReal: string,
+  nowMs: number,
+): Promise<OrcaAntigravityState | null> {
+  const dir = await ownedFolder(cache.stateDir, ['orca-chat'], { create: false }).catch(() => null)
+  if (!dir) return null
+  const res = await readRegularFile(join(dir, 'inspect-cache.json'), {
+    maxBytes: CACHE_FILE_MAX_BYTES,
+    encoding: 'utf8',
+    checkOwner: true,
+  })
+  if (!res.ok) return null
+  try {
+    const parsed = JSON.parse(res.data) as Partial<InspectCachePayload>
+    if (parsed.version !== 1 || parsed.bin !== binReal || typeof parsed.at !== 'number') return null
+    const ttl =
+      parsed.orcaManagedConflict === null
+        ? (cache.failTtlMs ?? ORCA_INSPECT_FAIL_TTL_MS)
+        : (cache.ttlMs ?? ORCA_INSPECT_CACHE_TTL_MS)
+    if (nowMs - parsed.at < 0 || nowMs - parsed.at >= ttl) return null
+    if (typeof parsed.accountsCount !== 'number' || typeof parsed.managedActive !== 'boolean') return null
+    return {
+      orcaInstalled: true,
+      accountsCount: parsed.accountsCount,
+      activeAccountId: null,
+      selectedAccountId: null,
+      orcaManagedConflict:
+        typeof parsed.orcaManagedConflict === 'boolean' || parsed.orcaManagedConflict === null
+          ? parsed.orcaManagedConflict
+          : null,
+      managedActive: parsed.managedActive,
+      chatAgySignedOut:
+        typeof parsed.chatAgySignedOut === 'boolean' || parsed.chatAgySignedOut === null
+          ? parsed.chatAgySignedOut
+          : null,
+      chatUsesAgy:
+        typeof parsed.chatUsesAgy === 'boolean' || parsed.chatUsesAgy === null ? parsed.chatUsesAgy : null,
+    }
+  } catch {
+    return null
+  }
+}
+
+async function writeInspectCache(
+  cache: OrcaInspectCacheOptions,
+  binReal: string,
+  state: OrcaAntigravityState,
+  nowMs: number,
+): Promise<void> {
+  const dir = await ownedFolder(cache.stateDir, ['orca-chat'], { create: true }).catch(() => null)
+  if (!dir) return
+  const payload: InspectCachePayload = {
+    version: 1,
+    at: nowMs,
+    bin: binReal,
+    accountsCount: state.accountsCount,
+    managedActive: state.managedActive,
+    orcaManagedConflict: state.orcaManagedConflict,
+    chatAgySignedOut: state.chatAgySignedOut,
+    chatUsesAgy: state.chatUsesAgy,
+  }
+  await writeFileAtomic(join(dir, 'inspect-cache.json'), `${JSON.stringify(payload)}\n`, 0o600).catch(
+    () => {},
+  )
+}
+
 export async function inspectOrcaAntigravity(
   env: Env,
-  deps: { findBin?: (env: Env) => Promise<string | null>; run?: OrcaCommandRunner } = {},
+  deps: {
+    findBin?: (env: Env) => Promise<string | null>
+    run?: OrcaCommandRunner
+    cache?: OrcaInspectCacheOptions
+  } = {},
 ): Promise<OrcaAntigravityState> {
   const bin = await (deps.findBin ?? findOrcaBin)(env)
   if (!bin) return parseOrcaAntigravityInspect(null, false)
+  const nowMs = deps.cache?.now?.() ?? Date.now()
+  const binReal = deps.cache ? ((await realpathOrNull(bin)) ?? bin) : bin
+  if (deps.cache) {
+    const hit = await readInspectCache(deps.cache, binReal, nowMs)
+    if (hit) return hit
+  }
   const run = deps.run ?? ((b, a, ms) => defaultRunCommand(b, a, ms, env))
   const ans = await run(
     bin,
     ['account', 'list', '--agent', 'antigravity', '--json'],
     ORCA_ACCOUNT_INSPECT_TIMEOUT_MS,
   ).catch(() => null)
-  return parseOrcaAntigravityInspect(ans, true)
+  const state = parseOrcaAntigravityInspect(ans, true)
+  if (deps.cache) {
+    await writeInspectCache(deps.cache, binReal, state, nowMs)
+  }
+  return state
+}
+
+interface ProbeCacheEntry {
+  at: number
+  loginPath: string | null
+}
+
+interface ProbeCachePayload {
+  version: 1
+  entries: Record<string, ProbeCacheEntry>
+}
+
+function shellStartupFiles(shell: Shell, home: string, env: Env): string[] {
+  if (shell === 'bash') {
+    return [
+      join(home, '.bash_profile'),
+      join(home, '.bash_login'),
+      join(home, '.profile'),
+      join(home, '.bashrc'),
+      '/etc/profile',
+    ]
+  }
+  const zdotdir = env.ZDOTDIR?.trim()
+  const base = zdotdir?.startsWith('/') ? zdotdir : home
+  return [
+    join(base, '.zshenv'),
+    join(base, '.zprofile'),
+    join(base, '.zshrc'),
+    join(base, '.zlogin'),
+    '/etc/zshenv',
+    '/etc/zprofile',
+    '/etc/zshrc',
+    '/etc/zlogin',
+  ]
+}
+
+/** WHY: stat-fingerprint shell startup files so any rc/profile edit immediately invalidates cached login-PATH probes (ADR-0096). */
+async function probeFingerprint(shell: Shell, home: string, env: Env): Promise<string> {
+  const files = shellStartupFiles(shell, home, env)
+  const stats = await Promise.all(
+    files.map(async (f) => {
+      const st = await statOrNull(f)
+      return st ? `${f}:${st.dev}:${st.ino}:${st.size}:${Math.trunc(st.mtimeMs)}` : `${f}:-`
+    }),
+  )
+  return sha256(
+    JSON.stringify({
+      v: 1,
+      shell,
+      home,
+      zdotdir: shell === 'zsh' ? (env.ZDOTDIR ?? '') : '',
+      shimDir: orcaShimDir(home, env),
+      path: env.PATH ?? '',
+      stats,
+    }),
+  )
+}
+
+async function readProbeCacheFile(stateDir: string): Promise<Record<string, ProbeCacheEntry>> {
+  const dir = await ownedFolder(stateDir, ['orca-chat'], { create: false }).catch(() => null)
+  if (!dir) return {}
+  const res = await readRegularFile(join(dir, 'shim-probe-cache.json'), {
+    maxBytes: CACHE_FILE_MAX_BYTES,
+    encoding: 'utf8',
+    checkOwner: true,
+  })
+  if (!res.ok) return {}
+  try {
+    const parsed = JSON.parse(res.data) as Partial<ProbeCachePayload>
+    if (parsed.version !== 1 || !parsed.entries || typeof parsed.entries !== 'object') return {}
+    const out: Record<string, ProbeCacheEntry> = {}
+    for (const [k, v] of Object.entries(parsed.entries)) {
+      if (
+        v &&
+        typeof v === 'object' &&
+        typeof v.at === 'number' &&
+        (typeof v.loginPath === 'string' || v.loginPath === null)
+      ) {
+        out[k] = { at: v.at, loginPath: v.loginPath }
+      }
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+async function probeLoginPathCached(
+  shell: Shell,
+  home: string,
+  env: Env,
+  probe: LoginPathProbe,
+  cache: OrcaProbeCacheOptions,
+): Promise<string | null> {
+  const nowMs = cache.now?.() ?? Date.now()
+  const key = await probeFingerprint(shell, home, env)
+  const entries = await readProbeCacheFile(cache.stateDir)
+  const hit = entries[key]
+  if (hit) {
+    const ttl =
+      hit.loginPath === null
+        ? (cache.failTtlMs ?? ORCA_SHIM_PROBE_FAIL_TTL_MS)
+        : (cache.ttlMs ?? ORCA_SHIM_PROBE_CACHE_TTL_MS)
+    if (nowMs - hit.at >= 0 && nowMs - hit.at < ttl) return hit.loginPath
+  }
+  const loginPath = await probe(shell, home, env)
+  const dir = await ownedFolder(cache.stateDir, ['orca-chat'], { create: true }).catch(() => null)
+  if (dir) {
+    const maxTtl = Math.max(
+      cache.ttlMs ?? ORCA_SHIM_PROBE_CACHE_TTL_MS,
+      cache.failTtlMs ?? ORCA_SHIM_PROBE_FAIL_TTL_MS,
+    )
+    const next: Record<string, ProbeCacheEntry> = { ...entries, [key]: { at: nowMs, loginPath } }
+    const fresh = Object.entries(next)
+      .filter(([, v]) => nowMs - v.at >= 0 && nowMs - v.at < maxTtl)
+      .sort((a, b) => b[1].at - a[1].at)
+      .slice(0, MAX_PROBE_CACHE_ENTRIES)
+    const payload: ProbeCachePayload = { version: 1, entries: Object.fromEntries(fresh) }
+    await writeFileAtomic(join(dir, 'shim-probe-cache.json'), `${JSON.stringify(payload)}\n`, 0o600).catch(
+      () => {},
+    )
+  }
+  return loginPath
 }
 
 async function defaultProbeLoginPath(shell: Shell, home: string, env: Env): Promise<string | null> {
@@ -414,6 +677,7 @@ export async function checkOrcaShimStatus(opts: {
   home: string
   env: Env
   probeLoginPath?: LoginPathProbe
+  probeCache?: OrcaProbeCacheOptions
 }): Promise<OrcaShimStatus> {
   const { home, env } = opts
   const shimDir = orcaShimDir(home, env)
@@ -427,8 +691,7 @@ export async function checkOrcaShimStatus(opts: {
   const profileModified = Boolean(blockRange && !isGeneratedShimBlock(blockRange.block, home, env, false))
   const profileLoaded = blockRange ? blockRange.block === block : profileText.includes(shimDir)
   const shimSt = await lstatOrNull(shimPath)
-  const shimContent = shimSt?.isFile() ? await readFile(shimPath, 'utf8').catch(() => '') : ''
-  const installed = Boolean(shimSt?.isFile() && shimContent.includes(SHIM_SCRIPT_MARKER))
+  const installed = Boolean(shimSt?.isFile() && (await fileHasShimMarker(shimPath, shimSt.size)))
   const shimValid = installed && Boolean((shimSt!.mode & 0o111) !== 0)
   const realAgyPath = await findRealAgyBin(env, home)
   const inv = await resolveSidebyArgs(env)
@@ -437,7 +700,10 @@ export async function checkOrcaShimStatus(opts: {
   let shadowedBy: string | null = null
   let probeStatus: OrcaShimProbeStatus = 'not-checked'
   if (installed && profileLoaded) {
-    const loginPath = await (opts.probeLoginPath ?? defaultProbeLoginPath)(shell, home, env)
+    const probe = opts.probeLoginPath ?? defaultProbeLoginPath
+    const loginPath = opts.probeCache
+      ? await probeLoginPathCached(shell, home, env, probe, opts.probeCache)
+      : await probe(shell, home, env)
     if (loginPath === null) {
       probeStatus = 'probe-failed'
     } else {
@@ -703,12 +969,9 @@ export async function applyOrcaTeardown(opts: { home: string; env: Env }): Promi
 
   let shimRemoved = false
   const shimSt = await lstatOrNull(shimPath)
-  if (shimSt?.isFile()) {
-    const content = await readFile(shimPath, 'utf8').catch(() => '')
-    if (content.includes(SHIM_SCRIPT_MARKER)) {
-      await rm(shimPath, { force: true })
-      shimRemoved = true
-    }
+  if (shimSt?.isFile() && (await fileHasShimMarker(shimPath, shimSt.size))) {
+    await rm(shimPath, { force: true })
+    shimRemoved = true
   }
   return { shimRemoved, profileResult, shimPath, profileFile }
 }

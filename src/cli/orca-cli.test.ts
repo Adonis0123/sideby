@@ -980,16 +980,21 @@ describe('sideby orca CLI, agy-shim, and Doctor (ADR-0096)', () => {
       })
       const chatsRes = await runMain(['orca', 'chats', '--ids-stdin', '--json'], {
         env: h.env,
-        input: JSON.stringify({ ids: ['chat-bound-1', 'chat-missing-2'] }),
+        input: JSON.stringify({
+          ids: ['chat-bound-1', 'chat-missing-2'],
+          titles: { 'chat-bound-1': 'Fix auth' },
+        }),
       })
       assert.equal(chatsRes.code, 0, chatsRes.err)
       const chatsJson = checkSchema('orca-chats', chatsRes.out)
-      const bindings = chatsJson.bindings as Array<{ state: string; accountLabel?: string }>
+      const bindings = chatsJson.bindings as Array<{ state: string; accountLabel?: string; canTag: boolean }>
       assert.equal(bindings[0]?.state, 'bound')
       assert.equal(bindings[0]?.accountLabel, 'agy002')
+      assert.equal(bindings[0]?.canTag, true)
       assert.equal(bindings[1]?.state, 'unbound')
 
       const renameCalls: string[][] = []
+      let orcaAgentsCalls = 0
       const rt = await createRuntime({
         env: h.env,
         orcaShim: {
@@ -1001,37 +1006,47 @@ describe('sideby orca CLI, agy-shim, and Doctor (ADR-0096)', () => {
             }
             return { exitCode: 0, stdout: '{"ok":true}' }
           },
-          orcaAgents: async () => ({
-            exitCode: 0,
-            stdout: JSON.stringify({
-              ok: true,
-              result: {
-                agents: [
-                  {
-                    orcaSessionId: 'orca_session_id:chat-bound-1',
-                    kind: 'chat',
-                    agent: 'antigravity',
-                    title: 'Fix auth',
-                  },
-                  {
-                    orcaSessionId: 'orca_session_id:pre-agy',
-                    kind: 'chat',
-                    agent: 'antigravity',
-                    title: 'Old agy',
-                  },
-                  {
-                    orcaSessionId: 'orca_session_id:claude-chat',
-                    kind: 'chat',
-                    agent: 'claude',
-                    title: 'Claude chat',
-                  },
-                ],
-              },
-            }),
-          }),
+          orcaAgents: async () => {
+            orcaAgentsCalls++
+            return {
+              exitCode: 0,
+              stdout: JSON.stringify({
+                ok: true,
+                result: {
+                  agents: [
+                    {
+                      orcaSessionId: 'orca_session_id:chat-bound-1',
+                      kind: 'chat',
+                      agent: 'antigravity',
+                      title: 'Fix auth',
+                    },
+                    {
+                      orcaSessionId: 'orca_session_id:pre-agy',
+                      kind: 'chat',
+                      agent: 'antigravity',
+                      title: 'Old agy',
+                    },
+                    {
+                      orcaSessionId: 'orca_session_id:claude-chat',
+                      kind: 'chat',
+                      agent: 'claude',
+                      title: 'Claude chat',
+                    },
+                  ],
+                },
+              }),
+            }
+          },
           probeLoginPath: async () => `${orcaShimDir(h.path(''), h.env)}:${h.bin}`,
         },
       })
+      // WHY: supplied titles and empty batches must skip redundant `orca agent list --json` spawns (ADR-0096).
+      const resolvedWithTitles = await rt.orcaResolveChats(['chat-bound-1'], {
+        titles: { 'chat-bound-1': 'Fix auth' },
+      })
+      assert.equal(resolvedWithTitles.bindings[0]?.canTag, true)
+      await rt.orcaResolveChats([])
+      assert.equal(orcaAgentsCalls, 0)
       const appliedRt = await rt.orcaSetupApply()
       assert.equal(appliedRt.snapshottedChats, 1)
       assert.equal(await readOrcaChatBinding(h.path('.local/state/sideby'), 'claude-chat', 'agy'), null)

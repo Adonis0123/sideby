@@ -23,10 +23,11 @@ const RESUME_GUARD_MS = 120_000
 const HISTORY_RESUME_TIMEOUT_MS = 30_000
 // ADR-0113: Orca's error codes when the tab or worktree a jump names is gone (Orca 1.4.290, 2026-12-05).
 const GONE_CODES = new Set(['terminal_handle_stale', 'terminal_not_found', 'selector_not_found'])
-const DEFAULT_POLL_MS = 15_000
-const DEFAULT_EVENT_DEBOUNCE_MS = 1_500
-const DEFAULT_EVENT_MIN_GAP_MS = 4_000
-const DEFAULT_CLI_AGENTS_CACHE_MS = 15_000
+const DEFAULT_POLL_MS = 30_000
+const DEFAULT_EVENT_DEBOUNCE_MS = 3_000
+const DEFAULT_EVENT_MIN_GAP_MS = 15_000
+const DEFAULT_CLI_AGENTS_CACHE_MS = 30_000
+const DEFAULT_ORCA_CHATS_CACHE_MS = 30_000
 const FRESH_SNAPSHOT_MS = 2_500
 const MAX_LABEL_LEN = 64
 const VALID_STATUSES = new Set(['needs-you', 'busy', 'idle', 'sleeping', 'unknown'])
@@ -528,7 +529,7 @@ function defaultReadOrcaCliAgents(signal) {
   return tryBin(0)
 }
 
-function defaultReadOrcaChats(ids, signal) {
+function defaultReadOrcaChats(ids, signal, titles) {
   const bin = process.env.SIDEBY_BIN || 'sideby'
   return new Promise((resolve) => {
     let done = false
@@ -578,7 +579,8 @@ function defaultReadOrcaChats(ids, signal) {
         finish(null)
       }
     })
-    child.stdin?.end(JSON.stringify({ ids }))
+    const payload = titles && Object.keys(titles).length > 0 ? { ids, titles } : { ids }
+    child.stdin?.end(JSON.stringify(payload))
   })
 }
 
@@ -790,6 +792,7 @@ let deps = {
   eventDebounceMs: DEFAULT_EVENT_DEBOUNCE_MS,
   eventMinGapMs: DEFAULT_EVENT_MIN_GAP_MS,
   cliAgentsCacheMs: DEFAULT_CLI_AGENTS_CACHE_MS,
+  orcaChatsCacheMs: DEFAULT_ORCA_CHATS_CACHE_MS,
 }
 
 // WHY: injectable seams let worker unit tests verify matching, projection, and copy paths without
@@ -811,6 +814,7 @@ export function setWorkerDepsForTest(overrides) {
     eventDebounceMs: overrides?.eventDebounceMs ?? DEFAULT_EVENT_DEBOUNCE_MS,
     eventMinGapMs: overrides?.eventMinGapMs ?? DEFAULT_EVENT_MIN_GAP_MS,
     cliAgentsCacheMs: overrides?.cliAgentsCacheMs ?? DEFAULT_CLI_AGENTS_CACHE_MS,
+    orcaChatsCacheMs: overrides?.orcaChatsCacheMs ?? DEFAULT_ORCA_CHATS_CACHE_MS,
   }
 }
 
@@ -844,6 +848,9 @@ export default function activate(orca) {
   let lastRefreshEndMs = 0
   let lastCliAgents = []
   let lastCliAgentsAt = 0
+  let lastOrcaChats = null
+  let lastOrcaChatsKey = ''
+  let lastOrcaChatsAt = 0
   let eventTimer = null
   let disposed = false
 
@@ -953,6 +960,28 @@ export default function activate(orca) {
     }
   }
 
+  async function readOrcaChatsCached(ids, titles, force) {
+    const cacheMs = deps.orcaChatsCacheMs
+    const key = JSON.stringify([ids, titles ?? null])
+    if (
+      !force &&
+      cacheMs > 0 &&
+      lastOrcaChats !== null &&
+      lastOrcaChatsAt > 0 &&
+      lastOrcaChatsKey === key &&
+      Date.now() - lastOrcaChatsAt < cacheMs
+    ) {
+      return lastOrcaChats
+    }
+    const res = await deps.readOrcaChats(ids, controller.signal, titles).catch(() => null)
+    if (!disposed && !controller.signal.aborted && res !== null) {
+      lastOrcaChats = res
+      lastOrcaChatsKey = key
+      lastOrcaChatsAt = Date.now()
+    }
+    return res
+  }
+
   async function runRefresh(postToPanels, overrideContext, forceCliAgents = false) {
     const [rawResult, orcaCtx, cliAgents] = await Promise.all([
       deps.readSessions(controller.signal),
@@ -1013,8 +1042,31 @@ export default function activate(orca) {
     }
 
     const queriedIds = chatIds.slice(0, MAX_CHAT_BATCH)
+    // WHY: forward raw titles already fetched from Orca so `sideby orca chats` skips a redundant `orca agent list` spawn (ADR-0096).
+    const chatTitles = {}
+    if (queriedIds.length > 0) {
+      const queriedSet = new Set(queriedIds)
+      if (Array.isArray(cliAgents)) {
+        for (const a of cliAgents) {
+          const id = stripOrcaPrefix(a?.orcaSessionId)
+          if (!id || !queriedSet.has(id)) continue
+          const rawTitle =
+            typeof a?.title === 'string' ? a.title.replace(/\s+/g, ' ').trim().slice(0, 200) : ''
+          chatTitles[id] = rawTitle && !GENERIC_ORCA_TITLE.test(rawTitle) ? rawTitle : ''
+        }
+      }
+      if (Array.isArray(orcaCtx.agents)) {
+        for (const a of orcaCtx.agents) {
+          const id = stripOrcaPrefix(a?.sessionId)
+          if (!id || !queriedSet.has(id) || Object.hasOwn(chatTitles, id)) continue
+          const rawTitle =
+            typeof a?.title === 'string' ? a.title.replace(/\s+/g, ' ').trim().slice(0, 200) : ''
+          chatTitles[id] = rawTitle && !GENERIC_ORCA_TITLE.test(rawTitle) ? rawTitle : ''
+        }
+      }
+    }
     const chatsInfo = !rawResult?.error
-      ? await deps.readOrcaChats(queriedIds, controller.signal).catch(() => null)
+      ? await readOrcaChatsCached(queriedIds, chatTitles, forceCliAgents)
       : null
     const bindingByOid = new Map()
     if (chatsInfo && Array.isArray(chatsInfo.bindings)) {
@@ -1445,6 +1497,7 @@ export default function activate(orca) {
     if (!res?.ok) {
       return { ok: false, error: res?.error || 'Could not save default Orca Chat account.' }
     }
+    lastOrcaChatsAt = 0
     await refresh(true)
     return { ok: true, target: res.data?.label ?? res.data?.target ?? value }
   })
@@ -1455,6 +1508,7 @@ export default function activate(orca) {
     if (!res?.ok) {
       return { ok: false, error: res?.error || 'Could not update auto-tag setting.' }
     }
+    lastOrcaChatsAt = 0
     await refresh(true)
     return { ok: true, autoTag: Boolean(res.data?.autoTag ?? input.enabled) }
   })
@@ -1472,6 +1526,7 @@ export default function activate(orca) {
     if (!res?.ok) {
       return { ok: false, error: res?.error || 'Could not tag Orca Chat title.' }
     }
+    lastOrcaChatsAt = 0
     await refresh(true, undefined, true)
     return {
       ok: true,

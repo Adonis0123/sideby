@@ -7245,7 +7245,7 @@ export async function cmdAgyShim(a: ParsedArgs, io: Io): Promise<number> {
   return runAgyShim(args, io)
 }
 
-async function readOrcaChatIdsStdin(): Promise<string[]> {
+async function readOrcaChatIdsStdin(): Promise<{ ids: string[]; titles?: Record<string, string> }> {
   const MAX_BYTES = 64 * 1024
   let total = 0
   const chunks: Buffer[] = []
@@ -7270,14 +7270,26 @@ async function readOrcaChatIdsStdin(): Promise<string[]> {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new UsageError('stdin JSON must be an object: {"ids":["<orca-chat-id>"]}')
   }
-  const ids = (parsed as { ids?: unknown }).ids
+  const obj = parsed as { ids?: unknown; titles?: unknown }
+  const ids = obj.ids
   if (!Array.isArray(ids) || !ids.every((x) => typeof x === 'string')) {
     throw new UsageError('stdin JSON must contain string array "ids"')
   }
   if (ids.length > 100) {
     throw new UserError('too many chat ids in one batch (maximum 100)', { code: 'too-many-ids' })
   }
-  return ids as string[]
+  let titles: Record<string, string> | undefined
+  if (obj.titles !== undefined) {
+    if (!obj.titles || typeof obj.titles !== 'object' || Array.isArray(obj.titles)) {
+      throw new UsageError('stdin JSON field "titles" must be an object of string titles')
+    }
+    const safe = Object.create(null) as Record<string, string>
+    for (const [k, v] of Object.entries(obj.titles as Record<string, unknown>)) {
+      if (typeof v === 'string') safe[k] = v
+    }
+    titles = safe
+  }
+  return titles ? { ids: ids as string[], titles } : { ids: ids as string[] }
 }
 
 /** `sideby orca open` (ADR-0111, spec §3.53): a session of one Account, or of a Family's pick, in a new Orca worktree. */
@@ -7921,8 +7933,8 @@ export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
 
   if (sub === 'chats') {
     if (arg1 || !idsStdin) throw new UsageError('usage: sideby orca chats --ids-stdin [--json]')
-    const ids = await readOrcaChatIdsStdin()
-    const res = await rt.orcaResolveChats(ids)
+    const { ids, titles } = await readOrcaChatIdsStdin()
+    const res = await rt.orcaResolveChats(ids, titles ? { titles } : undefined)
     if (asJson) {
       json(io, { schemaVersion: 1, ...res })
     } else {

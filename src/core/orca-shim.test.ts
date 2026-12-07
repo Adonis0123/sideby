@@ -13,6 +13,8 @@ import {
   checkOrcaShimStatus,
   findRealAgyBin,
   formatTaggedChatTitle,
+  inspectOrcaAntigravity,
+  invalidateOrcaShimCaches,
   orcaProfileBlock,
   orcaProfileFile,
   orcaShimDir,
@@ -127,6 +129,83 @@ describe('orca shim, shell routing, and Chat title helpers (ADR-0096)', () => {
       })
       assert.equal(verifiedStatus.probeStatus, 'verified')
       assert.equal(verifiedStatus.active, true)
+
+      // WHY: verify probeCache avoids re-running login shell on repeat reads, invalidates on rc edits or TTL, and still detects new shadowing binaries (ADR-0096).
+      const stateDir = h.path('.local/state/sideby')
+      let probeCalls = 0
+      let fakeNow = 1_000_000
+      const cachedProbe = async () => {
+        probeCalls++
+        return `${orcaShimDir(h.path(''), bashEnv)}:/usr/bin`
+      }
+      const c1 = await checkOrcaShimStatus({
+        home: h.path(''),
+        env: bashEnv,
+        probeLoginPath: cachedProbe,
+        probeCache: { stateDir, ttlMs: 60_000, now: () => fakeNow },
+      })
+      const c2 = await checkOrcaShimStatus({
+        home: h.path(''),
+        env: bashEnv,
+        probeLoginPath: cachedProbe,
+        probeCache: { stateDir, ttlMs: 60_000, now: () => fakeNow + 5_000 },
+      })
+      assert.equal(c1.active, true)
+      assert.equal(c2.active, true)
+      assert.equal(probeCalls, 1)
+      await writeFile(h.path('.bashrc'), '# edited\n', { mode: 0o644 })
+      await checkOrcaShimStatus({
+        home: h.path(''),
+        env: bashEnv,
+        probeLoginPath: cachedProbe,
+        probeCache: { stateDir, ttlMs: 60_000, now: () => fakeNow + 6_000 },
+      })
+      assert.equal(probeCalls, 2)
+      fakeNow += 120_000
+      await checkOrcaShimStatus({
+        home: h.path(''),
+        env: bashEnv,
+        probeLoginPath: cachedProbe,
+        probeCache: { stateDir, ttlMs: 60_000, now: () => fakeNow },
+      })
+      assert.equal(probeCalls, 3)
+
+      // WHY: verify findRealAgyBin accepts large executables without full-file reads and inspectOrcaAntigravity caches only non-identifying fields (ADR-0096).
+      const bigBin = join(h.bin, 'agy')
+      await writeFile(bigBin, Buffer.alloc(96 * 1024, 0x41), { mode: 0o755 })
+      assert.equal(await findRealAgyBin(bashEnv, h.path('')), bigBin)
+      let inspectCalls = 0
+      const inspectDeps = {
+        findBin: async () => '/usr/local/bin/orca',
+        run: async () => {
+          inspectCalls++
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                accounts: [{ id: 'secret-id-1' }],
+                activeAccountId: 'secret-id-1',
+                selectedAccountId: null,
+                chatAgySignedOut: false,
+                chatUsesAgy: true,
+              },
+            }),
+          }
+        },
+        cache: { stateDir, ttlMs: 60_000, now: () => fakeNow },
+      }
+      const ins1 = await inspectOrcaAntigravity(bashEnv, inspectDeps)
+      const ins2 = await inspectOrcaAntigravity(bashEnv, inspectDeps)
+      assert.equal(ins1.orcaManagedConflict, true)
+      assert.equal(ins2.orcaManagedConflict, true)
+      assert.equal(ins2.activeAccountId, null)
+      assert.equal(inspectCalls, 1)
+      const cacheText = await readFile(join(stateDir, 'orca-chat/inspect-cache.json'), 'utf8')
+      assert.equal(cacheText.includes('secret-id-1'), false)
+      await invalidateOrcaShimCaches(stateDir)
+      await inspectOrcaAntigravity(bashEnv, inspectDeps)
+      assert.equal(inspectCalls, 2)
 
       // WHY: setup and teardown must refuse and preserve bytes verbatim if a user edited inside the marker block (ADR-0096 F04).
       const bashText = await readFile(bashProfile, 'utf8')

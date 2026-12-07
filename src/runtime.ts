@@ -171,6 +171,7 @@ import {
   checkOrcaShimStatus,
   formatTaggedChatTitle,
   inspectOrcaAntigravity,
+  invalidateOrcaShimCaches,
   type LoginPathProbe,
   type OrcaAntigravityState,
   type OrcaCommandRunner,
@@ -965,7 +966,10 @@ export interface Runtime {
     title: string
     changed: boolean
   }>
-  orcaResolveChats(ids: readonly string[]): Promise<{
+  orcaResolveChats(
+    ids: readonly string[],
+    opts?: { titles?: Readonly<Record<string, string>> },
+  ): Promise<{
     bindings: Array<{
       found: boolean
       state: 'bound' | 'pre-existing' | 'unbound' | 'bound-disabled' | 'bound-missing' | 'unreadable'
@@ -3904,7 +3908,9 @@ export async function createRuntime(
         checkOrcaShimStatus({
           home: paths.home,
           env,
-          ...(opts.orcaShim?.probeLoginPath ? { probeLoginPath: opts.orcaShim.probeLoginPath } : {}),
+          ...(opts.orcaShim?.probeLoginPath
+            ? { probeLoginPath: opts.orcaShim.probeLoginPath }
+            : { probeCache: { stateDir: paths.stateDir, now: () => now().getTime() } }),
         }),
         inspectOrcaAntigravity(env, orcaInspectDeps),
         orcaTargetView(),
@@ -3930,6 +3936,7 @@ export async function createRuntime(
     },
     async orcaSetupApply() {
       const applied = await applyOrcaSetup({ home: paths.home, env })
+      await invalidateOrcaShimCaches(paths.stateDir).catch(() => {})
       const all = await accounts()
       const agyAll = all.filter((a) => a.family === 'agy')
       const legacy = await importLegacyOrcaBindings(paths.stateDir, agyAll, now(), {
@@ -3991,6 +3998,7 @@ export async function createRuntime(
     async orcaTeardownApply() {
       const nonMainBoundCount = await countNonMainBindings(paths.stateDir)
       const applied = await applyOrcaTeardown({ home: paths.home, env })
+      await invalidateOrcaShimCaches(paths.stateDir).catch(() => {})
       return { ...applied, nonMainBoundCount }
     },
     async orcaTargetPlan(value) {
@@ -4159,79 +4167,103 @@ export async function createRuntime(
         changed: true,
       }
     },
-    async orcaResolveChats(ids) {
+    async orcaResolveChats(ids, resolveOpts) {
       if (ids.length > 100) {
         throw new UserError('too many chat ids in one batch (maximum 100)', { code: 'too-many-ids' })
       }
-      const [shim, orca, tv, agentsMap] = await Promise.all([
+      const cacheNow = () => now().getTime()
+      const [shim, orca, tv] = await Promise.all([
         checkOrcaShimStatus({
           home: paths.home,
           env,
-          ...(opts.orcaShim?.probeLoginPath ? { probeLoginPath: opts.orcaShim.probeLoginPath } : {}),
+          ...(opts.orcaShim?.probeLoginPath
+            ? { probeLoginPath: opts.orcaShim.probeLoginPath }
+            : { probeCache: { stateDir: paths.stateDir, now: cacheNow } }),
         }),
-        inspectOrcaAntigravity(env, orcaInspectDeps),
+        inspectOrcaAntigravity(env, {
+          ...orcaInspectDeps,
+          ...(!opts.orcaShim?.runCommand ? { cache: { stateDir: paths.stateDir, now: cacheNow } } : {}),
+        }),
         orcaTargetView(),
-        orcaAgents(env, opts.orcaShim?.orcaAgents ? { run: opts.orcaShim.orcaAgents } : {}).catch(() => null),
       ])
-      const bindings = await Promise.all(
-        ids.map(async (id) => {
-          const lookup = await lookupOrcaChatBinding(paths.stateDir, id, 'agy', {
+      const lookups = await Promise.all(
+        ids.map((id) =>
+          lookupOrcaChatBinding(paths.stateDir, id, 'agy', {
             accounts: tv.agyAccounts,
             disabled: config.disabled,
             checkGen: true,
-          })
-          if (lookup.state === 'bound') {
-            if (lookup.preExisting) {
-              return {
-                found: true,
-                state: 'pre-existing' as const,
-                canTag: false,
-              }
-            }
-            const label = tv.labels.get(lookup.account.ref) ?? lookup.account.ref
-            const title = agentsMap?.get(id)?.title ?? ''
-            const tagCheck = title ? formatTaggedChatTitle(title, label) : { ok: false as const }
+          }),
+        ),
+      )
+      const suppliedTitles = resolveOpts?.titles
+      // WHY: skip spawning `orca agent list --json` when no bound Chat needs a title lookup or caller already provided titles (ADR-0096).
+      const needsAgentTitles = lookups.some(
+        (lookup, i) =>
+          lookup.state === 'bound' &&
+          !lookup.preExisting &&
+          (!suppliedTitles || !Object.hasOwn(suppliedTitles, ids[i]!)),
+      )
+      const agentsMap = needsAgentTitles
+        ? await orcaAgents(env, opts.orcaShim?.orcaAgents ? { run: opts.orcaShim.orcaAgents } : {}).catch(
+            () => null,
+          )
+        : null
+      const bindings = lookups.map((lookup, i) => {
+        const id = ids[i]!
+        if (lookup.state === 'bound') {
+          if (lookup.preExisting) {
             return {
               found: true,
-              state: 'bound' as const,
-              account: lookup.account.ref,
-              accountLabel: label,
-              canTag: tagCheck.ok && tagCheck.changed,
-            }
-          }
-          if (lookup.state === 'bound-disabled') {
-            return {
-              found: true,
-              state: 'bound-disabled' as const,
-              account: lookup.accountRef,
-              accountLabel: tv.labels.get(lookup.accountRef) ?? lookup.accountRef,
-              disabled: true,
+              state: 'pre-existing' as const,
               canTag: false,
             }
           }
-          if (lookup.state === 'bound-missing') {
-            return {
-              found: true,
-              state: 'bound-missing' as const,
-              account: lookup.accountRef,
-              missingReason: lookup.reason,
-              canTag: false,
-            }
-          }
-          if (lookup.state === 'unreadable') {
-            return {
-              found: false,
-              state: 'unreadable' as const,
-              canTag: false,
-            }
-          }
+          const label = tv.labels.get(lookup.account.ref) ?? lookup.account.ref
+          const title =
+            suppliedTitles && Object.hasOwn(suppliedTitles, id)
+              ? (suppliedTitles[id] ?? '')
+              : (agentsMap?.get(id)?.title ?? '')
+          const tagCheck = title ? formatTaggedChatTitle(title, label) : { ok: false as const }
           return {
-            found: false,
-            state: 'unbound' as const,
+            found: true,
+            state: 'bound' as const,
+            account: lookup.account.ref,
+            accountLabel: label,
+            canTag: tagCheck.ok && tagCheck.changed,
+          }
+        }
+        if (lookup.state === 'bound-disabled') {
+          return {
+            found: true,
+            state: 'bound-disabled' as const,
+            account: lookup.accountRef,
+            accountLabel: tv.labels.get(lookup.accountRef) ?? lookup.accountRef,
+            disabled: true,
             canTag: false,
           }
-        }),
-      )
+        }
+        if (lookup.state === 'bound-missing') {
+          return {
+            found: true,
+            state: 'bound-missing' as const,
+            account: lookup.accountRef,
+            missingReason: lookup.reason,
+            canTag: false,
+          }
+        }
+        if (lookup.state === 'unreadable') {
+          return {
+            found: false,
+            state: 'unreadable' as const,
+            canTag: false,
+          }
+        }
+        return {
+          found: false,
+          state: 'unbound' as const,
+          canTag: false,
+        }
+      })
       return {
         bindings,
         target: tv.target,

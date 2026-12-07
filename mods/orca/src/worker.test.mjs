@@ -456,6 +456,7 @@ test('does not guess current Chat when a workspace has both an active and an idl
   const autoTagWrites = []
   const tagCalls = []
   const queriedBatches = []
+  const queriedTitles = []
   let currentTarget = {
     mode: 'auto',
     value: 'auto',
@@ -487,8 +488,9 @@ test('does not guess current Chat when a workspace has both an active and an idl
         title: 'Claude tab',
       },
     ],
-    readOrcaChats: async (ids) => {
+    readOrcaChats: async (ids, _signal, titles) => {
       queriedBatches.push(ids)
+      queriedTitles.push(titles)
       return {
         schemaVersion: 1,
         bindings: ids.map((id) =>
@@ -545,6 +547,18 @@ test('does not guess current Chat when a workspace has both an active and an idl
   activeWorker = await mountWorker(main, { host })
   const enriched = await activeWorker.request('sessions.list')
   assert.deepEqual(queriedBatches[0], ['orca-chat-1', 'sleep-agy-2222'])
+  assert.deepEqual(queriedTitles[0], { 'sleep-agy-2222': 'Sleep chat' })
+  // WHY: unchanged chat ids and titles reuse cached `readOrcaChats` across background workspace refreshes (ADR-0096).
+  const batchCountBeforeBg = queriedBatches.length
+  await activeWorker.emit('workspace.changed', {
+    context: {
+      workspaceId: 'ws-1',
+      branch: 'main',
+      displayName: 'demo-repo',
+      terminals: [],
+    },
+  })
+  assert.equal(queriedBatches.length, batchCountBeforeBg)
   assert.equal(enriched.orcaChat.supported, true)
   const sleepingBound = enriched.sessions.find((s) => s.status === 'sleeping' && s.title === 'Sleep chat')
   assert.equal(sleepingBound.accountBadge, 'agy002')
