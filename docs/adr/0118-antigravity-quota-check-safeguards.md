@@ -18,9 +18,12 @@ agy 1.5.22 added `agy usage --json`. Tried with agy 1.5.25 on 2026-12-07, its an
 
 - The check runs `agy -p /usage --output-format json --print-timeout 12s`, so agy stops itself before sideby's 15-second limit.
 - The check sets `AGY_CLI_DISABLE_AUTO_UPDATE=true` (agy 1.4.2 and later need the word `true`). It is set for the check only, never at Launch.
-- A bucket with `disabled: true` gives no window.
-- When an answer shows a model turn (`num_turns` above 0, or any token count above 0), sideby keeps any Quota in it and writes the output of `agy --version` to `<state>/quota/agy-run/turn-spent` (mode 600). While that file is there, each check first runs `agy --version`, which spends nothing. When it prints the same version or nothing, the check asks no more and says to update agy (`agy update`). When the version differs, sideby removes the file and asks again.
+- A bucket with `disabled: true` gives no window. An answer whose buckets are all disabled is a reading with no metered window, which replaces the last one.
+- Each check first runs `agy --version`, which spends nothing. When agy prints no version, the check asks nothing and says so. The version read here is the one charged if the answer shows a turn, so an update between two checks is never blamed.
+- `<state>/quota/agy-run/turn-spent` (mode 600) lists the versions that spent a turn, one per line, the last 20. A version in it is never asked again, and the check says to update agy (`agy update`); any other version is asked, and the file is kept, so a rollback to a version that spent a turn is not asked again.
+- Before `/usage` is sent, the file is written once (unchanged), so a turn spent by that request can be recorded. When the file is there but cannot be read, or cannot be written, the check sends nothing and names the file.
+- When an answer shows a model turn (`num_turns` above 0, or any token count above 0), sideby keeps any Quota in it and adds the version to the file.
 
 ## Consequences
 
-An agy that spends a turn on `/usage` costs the user at most one turn per version, not one every 30–45 minutes. The Quota column then says why there is no new reading and what to do. A check costs one extra `agy --version` only while the file is there. The command line and the check's environment change, so `AGENTS.md` and spec §3.26 name them.
+An agy that spends a turn on `/usage` costs the user at most one turn per version, not one every 30–45 minutes, and none at all while the file cannot be read or written. The Quota column then says why there is no new reading and what to do. Each check costs one extra `agy --version`, which spends nothing. The command line and the check's environment change, so `AGENTS.md` and spec §3.26 name them.

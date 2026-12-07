@@ -20,8 +20,9 @@ import { AGY_FORCE_FILE_TOKEN_VAR, agySelectArgs } from './layout.ts'
 export const AGY_QUOTA_ARGS = ['-p', '/usage', '--output-format', 'json', '--print-timeout', '12s'] as const
 /** WHY: no self-update while a background check runs; agy 1.4.2+ needs the word `true` (ADR-0118). */
 export const AGY_QUOTA_ENV = { AGY_CLI_DISABLE_AUTO_UPDATE: 'true' } as const
-/** WHY: holds the `agy --version` that once spent a model turn on /usage; no check runs until it changes (ADR-0118). */
+/** WHY: one line per `agy --version` that spent a model turn on /usage; those versions are never asked again (ADR-0118). */
 const SPENT_FILE = 'turn-spent'
+const MAX_SPENT_VERSIONS = 20
 const VERSION_TIMEOUT_MS = 5_000
 const SPENT_DETAIL =
   'Antigravity CLI used a model turn to answer /usage, so sideby stopped asking it for the quota; update it (`agy update`) and sideby asks again once its version changes'
@@ -68,12 +69,16 @@ export function agyQuota(answer: unknown, observedAt: string): QuotaResult | nul
   const groups = a.command?.data?.groups
   if (!Array.isArray(groups)) return null
   const windows: QuotaWindow[] = []
+  let unmetered = 0
   for (const g of groups) {
     const name = typeof g?.name === 'string' ? g.name.slice(0, 60) : undefined
     if (!name || !Array.isArray(g.buckets)) continue
     for (const b of g.buckets) {
       // WHY: a disabled bucket is not metered; drawing it as unused would invent room beside a full one (ADR-0118).
-      if (b?.disabled === true) continue
+      if (b?.disabled === true) {
+        unmetered++
+        continue
+      }
       const w = WINDOWS[b?.window]
       const left = b?.remaining_fraction
       if (!w || typeof left !== 'number' || !Number.isFinite(left)) continue
@@ -88,7 +93,7 @@ export function agyQuota(answer: unknown, observedAt: string): QuotaResult | nul
       })
     }
   }
-  return windows.length ? { status: 'ok', windows, observedAt, source: 'agy /usage' } : null
+  return windows.length || unmetered ? { status: 'ok', windows, observedAt, source: 'agy /usage' } : null
 }
 
 /** Whether agy spent a model turn on the answer, which `/usage` must never do (ADR-0118). */
@@ -122,6 +127,12 @@ function agyVersion(env: NodeJS.ProcessEnv, cwd: string): Promise<string | null>
       resolve(code === 0 && v ? v : null)
     })
   })
+}
+
+/** Writes the versions that spent a turn, newest last, keeping at most `MAX_SPENT_VERSIONS`; false when it could not. */
+async function writeSpent(file: string, versions: Set<string>): Promise<boolean> {
+  const lines = [...versions].slice(-MAX_SPENT_VERSIONS)
+  return writeFileAtomic(file, lines.length ? `${lines.join('\n')}\n` : '', 0o600).catch(() => false)
 }
 
 /** Why agy's answer gave no Quota, and what to do. agy's own words are only matched, never repeated. */
@@ -182,12 +193,26 @@ export async function fetchAgyQuota(
     [MARK_VAR]: mark,
   }
   const spentFile = join(folder.dir, SPENT_FILE)
-  const spentOn = await readFile(spentFile, 'utf8').catch(() => null)
-  if (spentOn !== null) {
-    const version = await agyVersion(env, folder.dir)
-    if (version === null || version === spentOn.trim()) return failed(SPENT_DETAIL)
-    await rm(spentFile, { force: true })
+  let fromFile: string[]
+  try {
+    fromFile = (await readFile(spentFile, 'utf8'))
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT')
+      return failed(`sideby cannot read ${spentFile}; check its owner and mode, then refresh`)
+    fromFile = []
   }
+  const spent = new Set(fromFile)
+  // WHY: the version is read before /usage, so a turn is charged to the binary that ran it, never to a later one.
+  const version = await agyVersion(env, folder.dir)
+  if (version === null)
+    return failed('Antigravity CLI did not report its version (`agy --version`); sideby asks again later')
+  if (spent.has(version)) return failed(SPENT_DETAIL)
+  // WHY: the guard must be writable before a request that could spend a turn leaves, or nothing would stop the next one.
+  if (!(await writeSpent(spentFile, spent)))
+    return failed(`sideby cannot write ${spentFile}; check its owner and mode, then refresh`)
   if (ctx.signal.aborted) return failed('the quota check was stopped')
   const child = spawn('agy', [...(ctx.hostArgs ?? agySelectArgs(account)), ...AGY_QUOTA_ARGS], {
     cwd: folder.dir,
@@ -259,10 +284,15 @@ export async function fetchAgyQuota(
         }
         const quota = answer === undefined ? null : agyQuota(answer, ctx.now.toISOString())
         if (agySpentTurn(answer)) {
-          void agyVersion(env, folder.dir)
-            .then((v) => writeFileAtomic(spentFile, `${v ?? 'unknown'}\n`, 0o600))
-            .catch(() => {})
-            .then(() => resolve(quota ?? failed(SPENT_DETAIL)))
+          void writeSpent(spentFile, new Set([...spent, version])).then((saved) =>
+            resolve(
+              saved
+                ? (quota ?? failed(SPENT_DETAIL))
+                : failed(
+                    `${SPENT_DETAIL}. sideby could not save this in ${spentFile}; check its owner and mode`,
+                  ),
+            ),
+          )
           return
         }
         if (quota) return resolve(quota)

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { access, lstat, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { access, chmod, lstat, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import {
@@ -570,7 +570,7 @@ describe('Antigravity CLI quota (ADR-0048)', () => {
       const qWork = await rt.quota(await rt.resolve('agy:work'))
       assert.equal(qWork.status, 'ok')
 
-      const runs = await agyRuns(h)
+      const runs = (await agyRuns(h)).filter((r) => r.argv[0] !== '--version')
       assert.deepEqual(
         runs.map((r) => r.argv),
         [[...AGY_QUOTA_ARGS], ['--app_data_dir=antigravity-cli-work', ...AGY_QUOTA_ARGS]],
@@ -641,6 +641,7 @@ async function signInAgy(h: FakeHome): Promise<string> {
   await writeFile(
     join(h.bin, 'agy'),
     `#!${process.execPath}
+if (process.argv[2] === '--version') { process.stdout.write('agy 1.5.25\\n'); process.exit(0) }
 const answer = () => { process.stdout.write(JSON.stringify(${JSON.stringify(signedOut)})); process.exit(1) }
 process.on('SIGTERM', answer)
 process.stderr.write('Authentication required. Please visit the URL to log in:\\n  https://example.invalid/secret-link\\n')
@@ -658,6 +659,7 @@ async function stuckAgy(h: FakeHome): Promise<string> {
   await writeFile(
     join(h.bin, 'agy'),
     `#!${process.execPath}
+if (process.argv[2] === '--version') { process.stdout.write('agy 1.5.25\\n'); process.exit(0) }
 process.on('SIGTERM', () => {})
 require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid))
 // Ends by itself after 30 s, so a check that never stops it fails the test instead of hanging the run.
@@ -675,35 +677,96 @@ const exists = (p: string) =>
   )
 
 describe('Antigravity CLI quota never spends a model turn (ADR-0118)', () => {
-  it('stops asking once /usage spent a turn, until agy reports another version', async () => {
+  const ctxOf = (h: FakeHome) => ({
+    home: h.home,
+    now: new Date(),
+    stateDir: join(h.home, '.local', 'state', 'sideby'),
+    env: h.env,
+    hostEnv: h.env,
+    signal: new AbortController().signal,
+  })
+  const usageRuns = async (h: FakeHome) => (await agyRuns(h)).filter((r) => r.argv[0] === '-p').length
+
+  it('never asks a version again once /usage spent a turn on it, also after a rollback or an unreadable version', async () => {
     await withFakeHome(async (h) => {
       await h.mkdir(MAIN)
       await fakeAgy(h, 'turn', 'agy 1.1.0')
       const rt = await createRuntime({ env: h.env, builtins })
       const account = await rt.resolve('agy:main')
-      const ctx = {
-        home: h.home,
-        now: new Date(),
-        stateDir: join(h.home, '.local', 'state', 'sideby'),
-        env: h.env,
-        hostEnv: h.env,
-        signal: new AbortController().signal,
-      }
-      const usageRuns = async () => (await agyRuns(h)).filter((r) => r.argv[0] === '-p').length
+      const ctx = ctxOf(h)
       assert.equal((await fetchAgyQuota(account, ctx)).status, 'ok')
-      assert.equal(await usageRuns(), 1)
-
       const held = await fetchAgyQuota(account, ctx)
       assert.equal(held.status, 'unavailable')
       if (held.status !== 'unavailable') return
       assert.match(held.detail ?? '', /used a model turn.*agy update/)
-      assert.equal(await usageRuns(), 1, 'asked /usage again on the same agy version')
+      assert.equal(await usageRuns(h), 1, 'asked /usage again on the same agy version')
 
       await fakeAgy(h, 'ok', 'agy 1.5.25')
       assert.equal((await fetchAgyQuota(account, ctx)).status, 'ok')
-      assert.equal(await usageRuns(), 2)
+      assert.equal(await usageRuns(h), 2)
+      await fakeAgy(h, 'ok', 'agy 1.1.0')
+      assert.equal((await fetchAgyQuota(account, ctx)).status, 'unavailable')
+      assert.equal(
+        await usageRuns(h),
+        2,
+        'asked /usage again after a rollback to a version that spent a turn',
+      )
+    })
+    await withFakeHome(async (h) => {
+      await h.mkdir(MAIN)
+      await fakeAgy(h, 'turn', '')
+      const rt = await createRuntime({ env: h.env, builtins })
+      const q = await fetchAgyQuota(await rt.resolve('agy:main'), ctxOf(h))
+      assert.equal(q.status, 'unavailable')
+      if (q.status !== 'unavailable') return
+      assert.match(q.detail ?? '', /did not report its version/)
+      assert.equal(await usageRuns(h), 0, 'asked /usage without knowing which version runs it')
+    })
+  })
+
+  it('asks nothing when its guard file cannot be read or written', async () => {
+    await withFakeHome(async (h) => {
+      await h.mkdir(MAIN)
+      await fakeAgy(h, 'ok', 'agy 1.1.0')
+      await h.mkdir('.local/state/sideby/quota/agy-run/turn-spent')
+      const rt = await createRuntime({ env: h.env, builtins })
+      const q = await fetchAgyQuota(await rt.resolve('agy:main'), ctxOf(h))
+      assert.equal(q.status, 'unavailable')
+      if (q.status !== 'unavailable') return
+      assert.match(q.detail ?? '', /cannot read .*turn-spent; check its owner and mode/)
+      assert.equal(await usageRuns(h), 0)
+    })
+    await withFakeHome(async (h) => {
+      await h.mkdir(MAIN)
+      await fakeAgy(h, 'ok', 'agy 1.1.0')
+      const rt = await createRuntime({ env: h.env, builtins })
+      const account = await rt.resolve('agy:main')
+      const ctx = ctxOf(h)
+      const runDir = h.path('.local/state/sideby/quota/agy-run')
       assert.equal((await fetchAgyQuota(account, ctx)).status, 'ok')
-      assert.equal(await usageRuns(), 3)
+      await fakeAgy(h, 'turn', 'agy 1.1.0')
+      await chmod(runDir, 0o500)
+      try {
+        const q = await fetchAgyQuota(account, ctx)
+        assert.equal(q.status, 'unavailable')
+        if (q.status !== 'unavailable') return
+        assert.match(q.detail ?? '', /cannot write .*turn-spent; check its owner and mode/)
+        assert.equal(await usageRuns(h), 1, 'asked /usage while the guard file could not be written')
+      } finally {
+        await chmod(runDir, 0o700)
+      }
+    })
+  })
+
+  it('reads an answer whose buckets are all unmetered as no metered window', () => {
+    const allOff = structuredClone(usage)
+    for (const g of allOff.command.data.groups)
+      for (const b of g.buckets) Object.assign(b, { disabled: true })
+    assert.deepEqual(agyQuota(allOff, '2026-10-21T08:00:00.000Z'), {
+      status: 'ok',
+      observedAt: '2026-10-21T08:00:00.000Z',
+      source: 'agy /usage',
+      windows: [],
     })
   })
 })
