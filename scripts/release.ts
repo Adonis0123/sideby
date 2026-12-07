@@ -24,11 +24,32 @@ function step(cmd: string, args: string[]): void {
 }
 
 /** Why the checkout cannot be released now, or null. */
-export function releaseProblem(s: { branch: string; dirty: string; behind: number }): string | null {
+export function releaseProblem(s: {
+  branch: string
+  dirty: string
+  behind: number
+  /** The main worktree's folder when this checkout is a linked worktree, else null. */
+  mainWorktree?: string | null
+}): string | null {
+  // Switching a linked worktree to main would hold main there, and the main worktree could not return to it.
+  if (s.mainWorktree)
+    return `this is a linked worktree; release from the main worktree ${s.mainWorktree} and do not switch branches here (if it is not on main, stop and ask)`
   if (s.branch !== 'main') return `releases go from main, and this is ${s.branch}; switch to main first`
   if (s.dirty) return 'the working tree has changes; commit or stash them first'
   if (s.behind) return `main is ${s.behind} commit(s) behind origin/main; pull first`
   return null
+}
+
+function mainWorktreeIfLinked(): string | null {
+  const [gitDir, common] = git('rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir').split(
+    '\n',
+  )
+  if (gitDir === common) return null
+  return (
+    git('worktree', 'list', '--porcelain')
+      .split('\n')[0]
+      ?.replace(/^worktree /, '') ?? common
+  )
 }
 
 /** Whether the global sideby runs the Local Build of `pnpm local`. */
@@ -55,6 +76,7 @@ async function main(argv: string[]): Promise<void> {
     branch: git('rev-parse', '--abbrev-ref', 'HEAD'),
     dirty: git('status', '--porcelain'),
     behind: Number(git('rev-list', '--count', 'HEAD..origin/main')),
+    mainWorktree: mainWorktreeIfLinked(),
   })
   if (problem) throw new Error(problem)
   step('npm', ['version', bump, '-m', '🔖 chore(release): v%s'])
