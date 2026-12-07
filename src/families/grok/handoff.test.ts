@@ -25,7 +25,7 @@ const none: GrokLayers = {
 const profile = (p: string) => `[sandbox]\nprofile = "${p}"\n`
 
 describe('grok policy', () => {
-  it('follows Grok’s precedence: requirements pin, then flag, env, config, managed', () => {
+  it('follows Grok’s precedence for the profile, the leader setting and the managed-hooks pin', () => {
     assert.equal(grokPolicy(none, [], {}).profile, 'off')
     assert.equal(grokPolicy({ ...none, etcManaged: profile('workspace') }, [], {}).profile, 'workspace')
     assert.equal(
@@ -53,9 +53,6 @@ describe('grok policy', () => {
       ).profile,
       'off',
     )
-  })
-
-  it('reads the leader setting with the flags first, and the managed-hooks pin from any policy file', () => {
     assert.equal(grokPolicy({ ...none, config: '[cli]\nuse_leader = true\n' }, [], {}).leader, true)
     assert.equal(
       grokPolicy({ ...none, config: '[cli]\nuse_leader = true\n' }, ['--no-leader'], {}).leader,
@@ -71,7 +68,7 @@ describe('grok policy', () => {
 describe('grok eligibility', () => {
   const at = (layers: Partial<GrokLayers>, args: string[] = []) =>
     grokEligibility(grokPolicy({ ...none, ...layers }, args, {}), args, '/g')
-  it('starts under off or devbox, only receives under workspace or read-only, neither under strict or custom', () => {
+  it('starts under off or devbox, only receives under workspace or read-only, and gives each account its own leader socket', () => {
     assert.deepEqual(at({}), { start: true, receive: true })
     assert.deepEqual(
       [at({ config: profile('devbox') }).start, at({ config: profile('workspace') }).start],
@@ -84,8 +81,6 @@ describe('grok eligibility', () => {
     )
     assert.equal(at({ etcRequirements: 'allow_managed_hooks_only = true\n' }).start, false)
     assert.equal(at({}, ['-p', 'x']).receive, false)
-  })
-  it('gives each account its own leader socket when the leader is on', () => {
     assert.deepEqual(at({ config: '[cli]\nuse_leader = true\n' }).args, ['--leader-socket', '/g/leader.sock'])
     assert.equal(at({}, ['--leader']).args?.[1], '/g/leader.sock')
     assert.equal(at({}).args, undefined)
@@ -120,7 +115,7 @@ describe('grok hook setup', () => {
     env: { PATH: bin },
   })
 
-  it('shows the file, writes only it on apply, and teardown restores the directory exactly', async () => {
+  it('writes only the file on apply (fresh or over an older version), and teardown restores the directory', async () => {
     await withFakeHome(async (h) => {
       await h.write('.grok/hooks/notify.sh', '#!/bin/sh\n', 0o755)
       const bin = h.path('bin')
@@ -139,9 +134,6 @@ describe('grok hook setup', () => {
       assert.equal((await setup.teardown(ctx(h.home, bin))).ok, true)
       assert.deepEqual(diffSnapshots(before, await snapshot(h.home)), [])
     })
-  })
-
-  it('updates the file an older sideby wrote after a preview, and teardown removes either version', async () => {
     await withFakeHome(async (h) => {
       const bin = h.path('bin')
       await mkdir(bin, { recursive: true })
@@ -152,7 +144,7 @@ describe('grok hook setup', () => {
       assert.doesNotMatch(GROK_HOOK_FILE_V1, /PostToolUse/)
       await h.write('.grok/hooks/sideby-handoff.json', GROK_HOOK_FILE_V1)
       const p = await setup.plan(ctx(h.home, bin))
-      assert.equal(p.status, 'ready')
+      assert.equal(p.status, 'ready', 'older file')
       assert.match(p.message, /^updates /)
       assert.match(p.diff, /^\+.*PostToolUse/m)
       assert.equal(await readFile(h.path('.grok/hooks/sideby-handoff.json'), 'utf8'), GROK_HOOK_FILE_V1)

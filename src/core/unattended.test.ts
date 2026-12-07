@@ -57,15 +57,22 @@ const settingsOf = async (args: readonly string[]) => {
 }
 
 describe('Launch', () => {
-  it('adds nothing before the feature is used', async () => {
+  it("adds nothing before the feature is used, nor over the user's own --settings, and says so", async () => {
     await withFakeHome(async (h) => {
       const rt = await setup(h, {})
       const p = await rt.prepareLaunch('claude:001', [], 'run')
-      assert.deepEqual(p.args, [])
-      assert.equal(p.sessionHookArgs, undefined)
-      assert.equal(p.env.SIDEBY_UNATTENDED, undefined)
-      assert.equal(p.env.SIDEBY_LAUNCH_PROMPTS, undefined)
-      assert.equal(hostEnv(p), p.env)
+      assert.deepEqual(p.args, [], 'not used')
+      assert.equal(p.sessionHookArgs, undefined, 'not used')
+      assert.equal(p.env.SIDEBY_UNATTENDED, undefined, 'not used')
+      assert.equal(p.env.SIDEBY_LAUNCH_PROMPTS, undefined, 'not used')
+      assert.equal(hostEnv(p), p.env, 'not used')
+    })
+    await withFakeHome(async (h) => {
+      const rt = await setup(h, { unattended: {} })
+      const p = await rt.prepareLaunch('claude:001', ['--settings', 'mine.json'], 'run')
+      assert.equal(p.args.filter((a) => a === '--settings').length, 1, 'own --settings')
+      assert.equal(p.sessionHookArgs, undefined, 'own --settings')
+      assert.match(p.notice ?? '', /Unattended Mode does not cover this session/)
     })
   })
 
@@ -159,7 +166,7 @@ describe('Launch', () => {
     })
   })
 
-  it("shares Claude's one --settings with Network Guard", async () => {
+  it("shares Claude's one --settings with Network Guard and Auto Handoff, keeping their options", async () => {
     await withFakeHome(async (h) => {
       const rt = await setup(h, { unattended: {}, network: { guard: true, allow: ['US'] } })
       const p = await rt.prepareLaunch('claude:001', [], 'run')
@@ -182,13 +189,6 @@ describe('Launch', () => {
       assert.match(commands[0], /network-hook claude PreToolUse$/)
       assert.match(commands[1], /unattended-hook claude PreToolUse$/)
       assert.deepEqual(p.networkArgs, p.sessionHookArgs)
-    })
-  })
-
-  it('merges every session hook into Auto Handoff’s settings file, keeping its own options', async () => {
-    await withFakeHome(async (h) => {
-      const rt = await setup(h, { unattended: {}, network: { guard: true, allow: ['US'] } })
-      const p = await rt.prepareLaunch('claude:001', [], 'run')
       const handoff = await h.write(
         'state/handoff.json',
         JSON.stringify({
@@ -199,9 +199,10 @@ describe('Launch', () => {
         }),
       )
       const args = await withClaudeSessionHooks(['--settings', handoff], p.sessionHookArgs!)
-      const { file, hooks } = await settingsOf(args)
-      assert.match(file, /claude-settings-unattended-handoff\.json$/)
-      assert.deepEqual(Object.keys(hooks).sort(), [
+      const merged = await settingsOf(args)
+      assert.match(merged.file, /claude-settings-unattended-handoff\.json$/)
+      const all = merged.hooks
+      assert.deepEqual(Object.keys(all).sort(), [
         'Elicitation',
         'PermissionRequest',
         'PreToolUse',
@@ -209,14 +210,14 @@ describe('Launch', () => {
         'StopFailure',
         'UserPromptSubmit',
       ])
-      assert.equal(hooks.PreToolUse.length, 3)
-      assert.equal(hooks.PermissionRequest.length, 1)
-      assert.equal(hooks.PreToolUse[0].hooks[0].command, 'h')
+      assert.equal(all.PreToolUse.length, 3, 'with Auto Handoff')
+      assert.equal(all.PermissionRequest.length, 1, 'with Auto Handoff')
+      assert.equal(all.PreToolUse[0].hooks[0].command, 'h', 'with Auto Handoff')
       // Auto Handoff's Stop hook first, then Unattended Mode's two (the turn's, then Answer Wait's).
-      assert.equal(hooks.Stop.length, 3)
-      assert.match(hooks.Stop[1].hooks[0].command, /unattended-hook claude Stop$/)
-      assert.match(hooks.Stop[2].hooks[0].command, /unattended-hook claude StopWait$/)
-      assert.deepEqual(hooks.Stop[0].hooks[0], {
+      assert.equal(all.Stop.length, 3, 'with Auto Handoff')
+      assert.match(all.Stop[1].hooks[0].command, /unattended-hook claude Stop$/)
+      assert.match(all.Stop[2].hooks[0].command, /unattended-hook claude StopWait$/)
+      assert.deepEqual(all.Stop[0].hooks[0], {
         type: 'command',
         command: 'w',
         asyncRewake: true,
@@ -225,7 +226,7 @@ describe('Launch', () => {
     })
   })
 
-  it('adds Codex’s hook with -c, in one value per event next to Network Guard’s, and the trust note once', async () => {
+  it('adds Codex’s hook with -c, in one value per event next to Network Guard’s, and the trust note once (again for one told before the Stop hook)', async () => {
     await withFakeHome(async (h) => {
       const rt = await setup(h, { unattended: {}, network: { guard: true, allow: ['US'] } })
       const p = await rt.prepareLaunch('codex:main', [], 'run')
@@ -245,25 +246,16 @@ describe('Launch', () => {
       const again = await rt.prepareLaunch('codex:main', [], 'run')
       assert.doesNotMatch(again.notice ?? '', /unattended-hook/)
     })
-  })
-
-  it('tells a Codex account told before the Stop hook existed once more, to trust that one too', async () => {
     await withFakeHome(async (h) => {
       const rt = await setup(h, { unattended: {} })
       await h.write('.local/state/sideby/unattended/codex-trust-notices.json', '{"refs":["codex:main"]}')
       const p = await rt.prepareLaunch('codex:main', [], 'run')
       assert.match(p.notice ?? '', /at the end of a turn/)
-      assert.doesNotMatch((await rt.prepareLaunch('codex:main', [], 'run')).notice ?? '', /unattended-hook/)
-    })
-  })
-
-  it("leaves the user's own --settings alone and says the session is not covered", async () => {
-    await withFakeHome(async (h) => {
-      const rt = await setup(h, { unattended: {} })
-      const p = await rt.prepareLaunch('claude:001', ['--settings', 'mine.json'], 'run')
-      assert.equal(p.args.filter((a) => a === '--settings').length, 1)
-      assert.equal(p.sessionHookArgs, undefined)
-      assert.match(p.notice ?? '', /Unattended Mode does not cover this session/)
+      assert.doesNotMatch(
+        (await rt.prepareLaunch('codex:main', [], 'run')).notice ?? '',
+        /unattended-hook/,
+        'told before the Stop hook',
+      )
     })
   })
 
@@ -300,7 +292,7 @@ describe('status and changes', () => {
     })
   })
 
-  it('works out how long `on` lasts, and says what to use instead', () => {
+  it('works out how long `on` lasts, keeping the hour of --until across a clock change, and says what to use instead', () => {
     const now = at(26, 12)
     assert.deepEqual(onUntil({ for: '90m' }, [], now), { until: at(26, 13, 30).getTime() })
     assert.deepEqual(onUntil({ for: '1h30m' }, [], now), { until: at(26, 13, 30).getTime() })
@@ -328,34 +320,6 @@ describe('status and changes', () => {
       assert.ok('error' in r && why.test(r.error), JSON.stringify(choice))
     }
     assert.ok('error' in onUntil({ slotEnd: true }, [weekend], now))
-  })
-
-  it('turns on and off, pausing inside a Slot, each with its undo', async () => {
-    await withFakeHome(async (h) => {
-      await h.write('.config/sideby/config.json', JSON.stringify({ unattended: { schedule: [WEEKNIGHTS] } }))
-      const paths = resolvePaths(h.env)
-      const on = await turnUnattendedOn({ paths, families, until: at(26, 14).getTime(), now: at(26, 12) })
-      assert.equal(on.status.reason, 'manual')
-      assert.equal(on.undo, 'sideby unattended off')
-      const off = await turnUnattendedOff({ paths, families, now: at(26, 13) })
-      assert.equal(off.status.on, false)
-      assert.equal(off.undo, `sideby unattended on --until ${at(26, 14).toISOString()}`)
-      assert.equal(await readUnattendedOverride(paths.stateDir), undefined)
-      assert.equal((await turnUnattendedOff({ paths, families, now: at(26, 13) })).changed, false)
-      // In a Slot: a pause until it ends; the next one comes on as usual.
-      const pause = await turnUnattendedOff({ paths, families, now: at(27, 1) })
-      assert.equal(pause.status.reason, 'paused')
-      assert.equal(pause.status.until, at(27, 8).toISOString())
-      assert.equal(pause.undo, `sideby unattended on --until ${at(27, 8).toISOString()}`)
-      assert.equal((await readUnattendedOverride(paths.stateDir))?.mode, 'pause')
-      await assert.rejects(
-        turnUnattendedOn({ paths, families, until: at(30, 12).getTime(), now: at(26, 12) }),
-        /at most 72 hours/,
-      )
-    })
-  })
-
-  it('keeps the hour of --until across a clock change', () => {
     // In New York, clocks went from 02:00 to 03:00 on 2026-03-08 and back from 02:00 to 01:00 on 2026-11-01.
     const module = new URL('./unattended.ts', import.meta.url).href
     const script = `import { onUntil } from ${JSON.stringify(module)}
@@ -387,7 +351,29 @@ console.log(JSON.stringify([
     ])
   })
 
-  it('has no end, and pauses until turned on, when the Schedule covers every hour', async () => {
+  it('turns on and off, pausing inside a Slot (with no end in an endless Schedule), each with its undo', async () => {
+    await withFakeHome(async (h) => {
+      await h.write('.config/sideby/config.json', JSON.stringify({ unattended: { schedule: [WEEKNIGHTS] } }))
+      const paths = resolvePaths(h.env)
+      const on = await turnUnattendedOn({ paths, families, until: at(26, 14).getTime(), now: at(26, 12) })
+      assert.equal(on.status.reason, 'manual')
+      assert.equal(on.undo, 'sideby unattended off')
+      const off = await turnUnattendedOff({ paths, families, now: at(26, 13) })
+      assert.equal(off.status.on, false)
+      assert.equal(off.undo, `sideby unattended on --until ${at(26, 14).toISOString()}`)
+      assert.equal(await readUnattendedOverride(paths.stateDir), undefined)
+      assert.equal((await turnUnattendedOff({ paths, families, now: at(26, 13) })).changed, false)
+      // In a Slot: a pause until it ends; the next one comes on as usual.
+      const pause = await turnUnattendedOff({ paths, families, now: at(27, 1) })
+      assert.equal(pause.status.reason, 'paused')
+      assert.equal(pause.status.until, at(27, 8).toISOString())
+      assert.equal(pause.undo, `sideby unattended on --until ${at(27, 8).toISOString()}`)
+      assert.equal((await readUnattendedOverride(paths.stateDir))?.mode, 'pause')
+      await assert.rejects(
+        turnUnattendedOn({ paths, families, until: at(30, 12).getTime(), now: at(26, 12) }),
+        /at most 72 hours/,
+      )
+    })
     await withFakeHome(async (h) => {
       const always: UnattendedSlot = {
         days: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'],
@@ -432,14 +418,11 @@ console.log(JSON.stringify([
       assert.equal(s.status.reason, 'off')
       assert.equal(s.status.next?.at, new Date(2026, 10, 2, 0).toISOString())
     })
-  })
-
-  it('creates the config section the first time it is turned on', async () => {
     await withFakeHome(async (h) => {
       const paths = resolvePaths(h.env)
       await turnUnattendedOn({ paths, families, until: Date.now() + 3_600_000 })
       const config = JSON.parse(await readFile(paths.configFile, 'utf8'))
-      assert.deepEqual(config.unattended, {})
+      assert.deepEqual(config.unattended, {}, 'first time on')
     })
   })
 

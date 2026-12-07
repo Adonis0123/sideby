@@ -81,7 +81,7 @@ describe('app profiles: refs', () => {
 })
 
 describe('app profiles: listing', () => {
-  it('lists the main window first, then the folders with a valid name, with what the app wrote about sign-in', async () => {
+  it('lists the main window first, then the folders with a valid name; nothing off macOS or with no app and no window', async () => {
     await withFakeHome(async (h) => {
       const { rt, fake, app } = await setup(h)
       await h.write(`${SUPPORT}/Grok Bot/desktop-status.json`, '{"version":1,"pid":9,"signedIn":true}', 0o600)
@@ -107,9 +107,23 @@ describe('app profiles: listing', () => {
       const data = { schemaVersion: 1, families: [], accounts: [], appProfiles: list, pluginErrors: [] }
       assert.ok(Value.Check(OUTPUT_SCHEMAS.list!, data))
     })
-  })
-
-  it('shows nothing off macOS, or when the app is missing and no window was made; keeps made windows', async () => {
+    await withFakeHome(async (h) => {
+      const { rt } = await setup(h)
+      assert.deepEqual(
+        await listAppProfiles(rt),
+        [
+          {
+            ref: 'grok-bot:main',
+            app: 'Grok Bot',
+            name: 'main',
+            isMain: true,
+            installed: true,
+            running: false,
+          },
+        ],
+        'only the main window',
+      )
+    })
     await withFakeHome(async (h) => {
       const linux = await setup(h, { platform: 'linux' })
       assert.deepEqual(await listAppProfiles(linux.rt), [])
@@ -130,7 +144,7 @@ describe('app profiles: listing', () => {
 })
 
 describe('app profiles: opening', () => {
-  it('creates a new window folder and opens it with only that folder, clearing variables that would move it', async () => {
+  it('opens a new window with only its folder, clearing variables that would move it, and the main window on the app default', async () => {
     await withFakeHome(async (h) => {
       const { rt, fake, app } = await setup(h, {
         env: {
@@ -172,9 +186,6 @@ describe('app profiles: opening', () => {
       assert.equal(again.action, 'focused')
       assert.equal(opens(fake).length, 1)
     })
-  })
-
-  it('opens the main window on the app default, and says nothing about signing in', async () => {
     await withFakeHome(async (h) => {
       const { rt, fake, app } = await setup(h)
       fake.procs = [proc(app, 10, h.path(`${ROOT}/work`))]
@@ -182,7 +193,7 @@ describe('app profiles: opening', () => {
       assert.equal(r.ref, 'grok-bot:main')
       assert.equal(r.appData, undefined)
       assert.deepEqual(opens(fake)[0]!.args, ['-n', '-a', app])
-      assert.deepEqual(r.notices, [])
+      assert.deepEqual(r.notices, [], 'main window: no sign-in notice')
       // Without a process list a running main window cannot be ruled out: plain `open -a`.
       fake.psCode = 1
       await openAppProfile(rt, 'grok-bot:main')
@@ -272,24 +283,6 @@ describe('app profiles: removing', () => {
       assert.ok(await lstat(h.path('elsewhere/keep')))
       const linux = await setup(h, { platform: 'linux' })
       await refused(removeAppProfile(linux.rt, 'grok-bot:work', { yes: true }), 'not-macos')
-    })
-  })
-})
-
-describe('app profiles: list output', () => {
-  it('sideby list --json carries appProfiles that match the schema', async () => {
-    await withFakeHome(async (h) => {
-      const { rt } = await setup(h)
-      const list = await listAppProfiles(rt)
-      assert.equal(list.length, 1)
-      assert.deepEqual(list[0], {
-        ref: 'grok-bot:main',
-        app: 'Grok Bot',
-        name: 'main',
-        isMain: true,
-        installed: true,
-        running: false,
-      })
     })
   })
 })

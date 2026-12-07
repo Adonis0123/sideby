@@ -138,7 +138,7 @@ describe('Session History from a plugin Family', () => {
     })
   })
 
-  it('says the plugin gives no reader when its Family has none', async () => {
+  it('handles a reader that is missing, lacks a function or gives the wrong shape, naming the Family; cuts text to the limits', async () => {
     await withDemo({ history: null }, async (rt) => {
       const r = await searchHistory(rt, { since: 'all' }, { wait: true })
       assert.equal(r.total, 0)
@@ -146,9 +146,15 @@ describe('Session History from a plugin Family', () => {
       assert.equal(src?.reason, 'unsupported')
       assert.match(src?.note ?? '', /plugin gives no session reader/)
     })
-  })
-
-  it('counts a session its reader gives in the wrong shape as unreadable, and keeps the others', async () => {
+    const partial = { list: demoHistory.list, parse: demoHistory.parse } as unknown as FamilyHistory
+    await withDemo({ history: partial }, async (rt) => {
+      assert.ok(
+        rt.pluginErrors.some((e) => /family demo: history needs/.test(e.message)),
+        'missing function',
+      )
+      const r = await searchHistory(rt, { since: 'all' }, { wait: true })
+      assert.equal(r.total, 0, 'a reader missing a function is dropped')
+    })
     const bad: FamilyHistory = {
       ...demoHistory,
       async parse(file, account) {
@@ -161,9 +167,6 @@ describe('Session History from a plugin Family', () => {
       assert.deepEqual(r.sessions.map((s) => s.sessionId).sort(), [ID1, ID3])
       assert.ok(r.problems.some((p) => /1 session file could not be read/.test(p)))
     })
-  })
-
-  it('cuts what a plugin reader gives to the built-in limits and names the Family when the shape is wrong', () => {
     const base = {
       sessionId: 'x1',
       titleFrom: 'host' as const,
@@ -191,19 +194,10 @@ describe('Session History from a plugin Family', () => {
     )
     assert.equal(checkParsed('demo', undefined), undefined)
   })
-
-  it('drops a reader that is missing a function, and names the Family', async () => {
-    const bad = { list: demoHistory.list, parse: demoHistory.parse } as unknown as FamilyHistory
-    await withDemo({ history: bad }, async (rt) => {
-      assert.ok(rt.pluginErrors.some((e) => /family demo: history needs/.test(e.message)))
-      const r = await searchHistory(rt, { since: 'all' }, { wait: true })
-      assert.equal(r.total, 0)
-    })
-  })
 })
 
 describe('Session History groups and Project Categories', () => {
-  it('groups by project, newest group first, and leaves a folded group out of the page but counts it', async () => {
+  it('groups by project newest first (folded group counted, not paged) and by day in time order', async () => {
     await withDemo({}, async (rt, { app, web, tool }) => {
       await searchHistory(rt, { since: 'all' }, { wait: true })
       const r = await searchHistory(rt, { since: 'all', group: 'project' })
@@ -226,16 +220,11 @@ describe('Session History groups and Project Categories', () => {
         [ID1, ID3],
       )
       assert.equal(folded.groups?.find((g) => g.key === web)?.collapsed, true)
-    })
-  })
-
-  it('groups by day in time order even when an older session matches better', async () => {
-    await withDemo({}, async (rt) => {
-      await searchHistory(rt, { since: 'all' }, { wait: true })
-      const r = await searchHistory(rt, { q: 'login', since: 'all', group: 'day' })
+      const days = await searchHistory(rt, { q: 'login', since: 'all', group: 'day' })
       assert.deepEqual(
-        r.groups?.map((g) => g.key),
+        days.groups?.map((g) => g.key),
         ['today', 'older'],
+        'day groups in time order even when an older session matches better',
       )
     })
   })
@@ -274,7 +263,7 @@ describe('Session History groups and Project Categories', () => {
     })
   })
 
-  it('keeps listing when the categories fail, and says what to do', async () => {
+  it('keeps listing when the categories fail, says what to do, and names the first categories Plugin to a second one', async () => {
     const categories: ProjectCategoriesDef = {
       categoriesOf: () => {
         throw new Error('boom')
@@ -288,9 +277,6 @@ describe('Session History groups and Project Categories', () => {
         r.problems.some((p) => /demo-family: project categories failed \(boom\); fix the plugin/.test(p)),
       )
     })
-  })
-
-  it('uses the first Plugin that gives categories and names it to a second one', async () => {
     await withFakeHome(async (h) => {
       const second: Plugin = {
         name: 'second-sorter',

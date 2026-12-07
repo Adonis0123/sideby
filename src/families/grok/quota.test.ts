@@ -171,7 +171,7 @@ describe('Grok quota (spec §3.26)', () => {
     })
   })
 
-  it('asks again only after 15 minutes, or when the user refreshes', async () => {
+  it('asks again only after 15 minutes or on refresh, and never when turned off, in CI, signed out or for an API account', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
       await fakeGrok(h)
@@ -192,9 +192,35 @@ describe('Grok quota (spec §3.26)', () => {
       await rt.quota(main, { fetch: 'never' })
       assert.equal(await starts(h), 3)
     })
+    await withFakeHome(async (h) => {
+      await seed(h)
+      await h.mkdir('.grok-out')
+      await h.write('.grok-out/config.toml', '')
+      await h.write('.grok-key/proxy.env', 'XAI_API_KEY=x\n', 0o600)
+      await fakeGrok(h)
+      const off = await createRuntime({ env: h.env, builtins })
+      assert.deepEqual(await off.setQuotaCheck('grok', false), { changed: true })
+      const q = await off.quota(await off.resolve('grok:main'))
+      assert.equal(q.status === 'unavailable' && q.reason, 'not-enabled')
+      assert.deepEqual(JSON.parse(await readFile(off.paths.configFile, 'utf8')).quota, {
+        check: { grok: false },
+      })
+      assert.equal(off.quotaChecks()[0]!.on, false)
+      assert.equal(await starts(h), 0)
+      await off.setQuotaCheck('grok', true)
+      assert.equal(JSON.parse(await readFile(off.paths.configFile, 'utf8')).quota, undefined)
+
+      const ci = await createRuntime({ env: { ...h.env, CI: 'true' }, builtins })
+      assert.equal((await ci.quota(await ci.resolve('grok:main'))).status, 'unavailable')
+      assert.match(ci.quotaChecks()[0]!.blocked ?? '', /CI/)
+      const rt = await createRuntime({ env: h.env, builtins })
+      await rt.quota(await rt.resolve('grok:out'))
+      assert.equal((await rt.quota(await rt.resolve('grok:key'))).status, 'unavailable')
+      assert.equal(await starts(h), 0)
+    })
   })
 
-  it('says why there is no quota, and what to do, without repeating what Grok said', async () => {
+  it('on a failed answer asks once more in the same Grok, then says why and what to do, and keeps the last good answer on show', async () => {
     const cases: [string, RegExp][] = [
       ['notfound', /cannot report the quota; update Grok/],
       ['auth', /expired; run `sideby login grok:main`/],
@@ -216,9 +242,6 @@ describe('Grok quota (spec §3.26)', () => {
         assert.ok(!(q.detail ?? '').includes('Billing data requires'), mode)
         assertNoSecrets(JSON.stringify(q))
       })
-  })
-
-  it('asks once more in the same Grok when the first answer fails, as after an expired token', async () => {
     for (const mode of ['expired', 'authonce'])
       await withFakeHome(async (h) => {
         await seed(h)
@@ -235,6 +258,20 @@ describe('Grok quota (spec §3.26)', () => {
         )
         assert.equal((await rt.status(main)).loginProblem, undefined, mode)
       })
+    await withFakeHome(async (h) => {
+      await seed(h)
+      await fakeGrok(h, 'ok', 40)
+      const rt = await createRuntime({ env: h.env, builtins })
+      const main = await rt.resolve('grok:main')
+      await rt.quota(main)
+      await fakeGrok(h, 'notfound')
+      await rt.refreshQuota([main])
+      const q = await rt.quota(main)
+      assert.equal(q.status, 'ok')
+      if (q.status !== 'ok') return
+      assert.equal(q.windows[0]!.usedPercent, 40)
+      assert.match(q.fetchError ?? '', /update Grok/)
+    })
   })
 
   it('marks the login expired when Grok asks for a sign-in, so list, quota and next all see it', async () => {
@@ -263,52 +300,6 @@ describe('Grok quota (spec §3.26)', () => {
       const plan = await rt.handoff('grok')
       assert.equal(plan.accounts.find((e) => e.ref === 'grok:work')?.skip?.reason, 'login-expired')
       assert.notEqual(plan.pick, 'grok:work')
-    })
-  })
-
-  it('keeps the last good answer on show when a later check fails', async () => {
-    await withFakeHome(async (h) => {
-      await seed(h)
-      await fakeGrok(h, 'ok', 40)
-      const rt = await createRuntime({ env: h.env, builtins })
-      const main = await rt.resolve('grok:main')
-      await rt.quota(main)
-      await fakeGrok(h, 'notfound')
-      await rt.refreshQuota([main])
-      const q = await rt.quota(main)
-      assert.equal(q.status, 'ok')
-      if (q.status !== 'ok') return
-      assert.equal(q.windows[0]!.usedPercent, 40)
-      assert.match(q.fetchError ?? '', /update Grok/)
-    })
-  })
-
-  it('does not ask when turned off, in CI, for a signed-out account or an API account', async () => {
-    await withFakeHome(async (h) => {
-      await seed(h)
-      await h.mkdir('.grok-out')
-      await h.write('.grok-out/config.toml', '')
-      await h.write('.grok-key/proxy.env', 'XAI_API_KEY=x\n', 0o600)
-      await fakeGrok(h)
-      const off = await createRuntime({ env: h.env, builtins })
-      assert.deepEqual(await off.setQuotaCheck('grok', false), { changed: true })
-      const q = await off.quota(await off.resolve('grok:main'))
-      assert.equal(q.status === 'unavailable' && q.reason, 'not-enabled')
-      assert.deepEqual(JSON.parse(await readFile(off.paths.configFile, 'utf8')).quota, {
-        check: { grok: false },
-      })
-      assert.equal(off.quotaChecks()[0]!.on, false)
-      assert.equal(await starts(h), 0)
-      await off.setQuotaCheck('grok', true)
-      assert.equal(JSON.parse(await readFile(off.paths.configFile, 'utf8')).quota, undefined)
-
-      const ci = await createRuntime({ env: { ...h.env, CI: 'true' }, builtins })
-      assert.equal((await ci.quota(await ci.resolve('grok:main'))).status, 'unavailable')
-      assert.match(ci.quotaChecks()[0]!.blocked ?? '', /CI/)
-      const rt = await createRuntime({ env: h.env, builtins })
-      await rt.quota(await rt.resolve('grok:out'))
-      assert.equal((await rt.quota(await rt.resolve('grok:key'))).status, 'unavailable')
-      assert.equal(await starts(h), 0)
     })
   })
 
@@ -342,7 +333,7 @@ describe('Grok quota (spec §3.26)', () => {
 })
 
 describe('Grok quota from its log (spec §3.26)', () => {
-  it('reads only the billing lines, the newest first, and keeps nothing else of the file', async () => {
+  it('reads the billing answer into windows: only billing lines of the log, newest first, and monthly or weekly answers', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
       const lines = [
@@ -371,30 +362,6 @@ describe('Grok quota from its log (spec §3.26)', () => {
       assert.equal(far?.windows[0]?.usedPercent, 35)
       assert.equal(await lastGrokBilling(h.path('.grok-far/logs/unified.jsonl'), 64 * 1024), null)
     })
-  })
-
-  it('shows the newer of the log and the kept answer', async () => {
-    await withFakeHome(async (h) => {
-      await seed(h)
-      await fakeGrok(h, 'ok', 10)
-      const rt = await createRuntime({ env: h.env, builtins })
-      const main = await rt.resolve('grok:main')
-      const old = await rt.quota(main)
-      assert.equal(old.status === 'ok' && old.fetched, true)
-      // Grok wrote a newer line after a turn.
-      await h.write(
-        '.grok/logs/unified.jsonl',
-        `${logLine(iso(0.01), GROK_BILLING_MSG, { config: billing(50).config })}\n`,
-      )
-      const q: QuotaResult = await rt.quota(main)
-      assert.equal(q.status, 'ok')
-      if (q.status !== 'ok') return
-      assert.equal(q.windows[0]!.usedPercent, 50)
-      assert.equal(q.fetched, undefined)
-    })
-  })
-
-  it('maps a monthly answer and a weekly one without a percent', () => {
     const monthly = grokQuota(
       {
         config: {
@@ -421,6 +388,27 @@ describe('Grok quota from its log (spec §3.26)', () => {
     assert.equal(weekly?.windows[0]?.usedPercent, 0)
     assert.equal(weekly?.windows[0]?.label, '7d')
     assert.equal(grokQuota({ config: {} }, 'now', 'x'), null)
+  })
+
+  it('shows the newer of the log and the kept answer', async () => {
+    await withFakeHome(async (h) => {
+      await seed(h)
+      await fakeGrok(h, 'ok', 10)
+      const rt = await createRuntime({ env: h.env, builtins })
+      const main = await rt.resolve('grok:main')
+      const old = await rt.quota(main)
+      assert.equal(old.status === 'ok' && old.fetched, true)
+      // Grok wrote a newer line after a turn.
+      await h.write(
+        '.grok/logs/unified.jsonl',
+        `${logLine(iso(0.01), GROK_BILLING_MSG, { config: billing(50).config })}\n`,
+      )
+      const q: QuotaResult = await rt.quota(main)
+      assert.equal(q.status, 'ok')
+      if (q.status !== 'ok') return
+      assert.equal(q.windows[0]!.usedPercent, 50)
+      assert.equal(q.fetched, undefined)
+    })
   })
 })
 

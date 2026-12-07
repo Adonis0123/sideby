@@ -27,17 +27,6 @@ async function seedMain(h: FakeHome) {
   await h.write('.codex/auth.json', '{}', 0o600)
 }
 
-describe('codex defaultArgs', () => {
-  it('adds the file store only for non-main accounts without the key', () => {
-    const f = codexFamily.defaultArgs!
-    assert.deepEqual(f(account('main'), []), [])
-    assert.deepEqual(f(account('work'), []), FILE_STORE)
-    assert.deepEqual(f(account('work'), ['--model', 'x']), FILE_STORE)
-    assert.deepEqual(f(account('work'), ['-c', 'cli_auth_credentials_store="keyring"']), [])
-    assert.deepEqual(f(account('work'), ['--config=cli_auth_credentials_store=auto']), [])
-  })
-})
-
 describe('codex family', () => {
   it('names the key variable and a probe that can run outside a git repo', () => {
     assert.equal(codexFamily.secretVar, 'OPENAI_API_KEY')
@@ -76,7 +65,7 @@ describe('codex family', () => {
     })
   })
 
-  it('prepares launches with the file store, CODEX_HOME and cleared hijack variables', async () => {
+  it('prepares launches with the file store (only for non-main accounts without the key), CODEX_HOME and cleared hijack variables', async () => {
     await withFakeHome(async (h) => {
       await seedMain(h)
       const env = {
@@ -104,9 +93,15 @@ describe('codex family', () => {
       assert.equal(main.env.CODEX_HOME, undefined)
       assert.equal(env.CODEX_HOME, '/x')
     })
+    const f = codexFamily.defaultArgs!
+    assert.deepEqual(f(account('main'), []), [])
+    assert.deepEqual(f(account('work'), []), FILE_STORE)
+    assert.deepEqual(f(account('work'), ['--model', 'x']), FILE_STORE)
+    assert.deepEqual(f(account('work'), ['-c', 'cli_auth_credentials_store="keyring"']), [])
+    assert.deepEqual(f(account('work'), ['--config=cli_auth_credentials_store=auto']), [])
   })
 
-  it('reports login state and model without reading credentials', async () => {
+  it('reports login state, model, quota and usage without reading credentials', async () => {
     await withFakeHome(async (h) => {
       await seedMain(h)
       const rt = await createRuntime({ env: h.env, builtins })
@@ -118,9 +113,6 @@ describe('codex family', () => {
       assert.equal(work.login, 'logged-out')
       assert.equal(work.model, 'gpt-main')
     })
-  })
-
-  it('wires quota and usage through the runtime', async () => {
     await withFakeHome(async (h) => {
       await seedMain(h)
       const rt = await createRuntime({ env: h.env, builtins })

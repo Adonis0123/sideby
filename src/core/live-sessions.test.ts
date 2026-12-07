@@ -20,7 +20,7 @@ import {
   sortSessions,
   startedFromName,
 } from './live-sessions.ts'
-import { type LiveSessionDeps, type ProcessInfo, parseLstart, parsePs } from './live-sessions-procs.ts'
+import type { LiveSessionDeps, ProcessInfo } from './live-sessions-procs.ts'
 import { sessionTitleOf, watchSessionTitle } from './live-sessions-title.ts'
 import { pickSession } from './session-select.ts'
 
@@ -251,13 +251,26 @@ describe('Live Sessions of every Family (spec §3.32)', () => {
     })
   })
 
-  it('narrows to a Family or an Account, and reports missing ps without throwing', async () => {
+  it('narrows to a Family or an Account, and reports what it cannot read without throwing', async () => {
     await withFakeHome(async (h) => {
       await homeWithAccounts(h)
+      const rt = await createRuntime({ env: h.env })
+      const idle = fakeDeps([proc(111, 'claude'), proc(700, 'codex'), proc(800, 'pi')])
+      assert.deepEqual(
+        await listLiveSessions(rt, {}, idle),
+        { sessions: [], problems: [] },
+        'codex and pi run, but no Account has a session file yet',
+      )
+      await h.write('.grok/active_sessions.json', '[{"session_id":')
+      const malformed = await listLiveSessions(rt, {}, idle)
+      assert.deepEqual(malformed.sessions, [])
+      assert.match(
+        malformed.problems[0]!,
+        /^grok:main: could not read .*active_sessions\.json; Grok Build rewrites it/,
+      )
       await claudeSession(h, '.claude-002', 111, { sessionId: ID1, cwd: '/w/a', status: 'idle' })
       await claudeSession(h, '.claude', 112, { sessionId: ID2, cwd: '/w/b', status: 'busy' })
       const deps = fakeDeps([proc(111, 'claude'), proc(112, 'claude')])
-      const rt = await createRuntime({ env: h.env })
       const fam = await listLiveSessions(rt, { only: 'claude' }, deps)
       assert.equal(fam.sessions.length, 2)
       const one = await listLiveSessions(rt, { only: 'cc002' }, deps)
@@ -280,23 +293,6 @@ describe('Live Sessions of every Family (spec §3.32)', () => {
       )
       assert.deepEqual(broken.sessions, [])
       assert.match(broken.problems[0]!, /could not list running programs .*needs `ps` on PATH/)
-    })
-  })
-
-  it('has no Live Sessions where an Account has no session directory, and names a malformed Grok list', async () => {
-    await withFakeHome(async (h) => {
-      await homeWithAccounts(h)
-      const rt = await createRuntime({ env: h.env })
-      const deps = fakeDeps([proc(111, 'claude'), proc(700, 'codex'), proc(800, 'pi')])
-      // codex and pi run, but neither Account has a session file yet.
-      assert.deepEqual(await listLiveSessions(rt, {}, deps), { sessions: [], problems: [] })
-      await h.write('.grok/active_sessions.json', '[{"session_id":')
-      const r = await listLiveSessions(rt, {}, deps)
-      assert.deepEqual(r.sessions, [])
-      assert.match(
-        r.problems[0]!,
-        /^grok:main: could not read .*active_sessions\.json; Grok Build rewrites it/,
-      )
     })
   })
 })
@@ -376,16 +372,6 @@ describe('order and copy texts', () => {
   })
 })
 
-describe('process listing', () => {
-  it('reads ps lines in UTC and Claude Code procStart the same way', () => {
-    assert.equal(parseLstart(PROC_START), START)
-    assert.ok(Number.isNaN(parseLstart('yesterday')))
-    assert.deepEqual(parsePs(`  111     1 ${PROC_START}     claude --resume x\nbad line\n`), [
-      { pid: 111, ppid: 1, startMs: START, command: 'claude --resume x' },
-    ])
-  })
-})
-
 describe('tab title (spec §3.32)', () => {
   const account: Account = {
     family: 'claude',
@@ -405,33 +391,21 @@ describe('tab title (spec §3.32)', () => {
     assert.equal(watchesTitle({ ...base, title: '[cc002]' }, true), false)
   })
 
-  it('finds the session of this Host process or one under it, never a guess', async () => {
+  it('titles the session of this Host process or one under it, once per change and never a guess', async () => {
     await withFakeHome(async (h) => {
       const acc = { ...account, dir: h.path('.claude-002') }
-      await claudeSession(h, '.claude-002', 901, {
-        sessionId: ID1,
-        name: 'knip cleanup',
-        cwd: '/w/r',
-        status: 'idle',
-      })
+      const tree = fakeDeps([proc(900, 'sh -c claude'), proc(901, 'claude', 900), proc(950, 'claude')])
       await claudeSession(h, '.claude-002', 950, {
         sessionId: ID2,
         name: 'other tab',
         cwd: '/w/o',
         status: 'idle',
       })
-      const deps = fakeDeps([proc(900, 'sh -c claude'), proc(901, 'claude', 900), proc(950, 'claude')])
       assert.equal(
-        await sessionTitleOf({ account: acc, accountLabel: 'cc002', pid: 900, deps }),
-        '[cc002 · knip cleanup · 61230c3d]',
+        await sessionTitleOf({ account: acc, accountLabel: 'cc002', pid: 999, deps: tree }),
+        undefined,
+        'another tab is not a guess for this one',
       )
-      assert.equal(await sessionTitleOf({ account: acc, accountLabel: 'cc002', pid: 999, deps }), undefined)
-    })
-  })
-
-  it('writes once per change and nothing before the session exists', async () => {
-    await withFakeHome(async (h) => {
-      const acc = { ...account, dir: h.path('.claude-002') }
       const deps = fakeDeps([proc(901, 'claude')])
       const written: string[] = []
       const tick = () => new Promise((r) => setTimeout(r, 40))
@@ -451,6 +425,11 @@ describe('tab title (spec §3.32)', () => {
         await tick()
         await tick()
         assert.deepEqual(written, ['[cc002 · knip cleanup · 61230c3d]'])
+        assert.equal(
+          await sessionTitleOf({ account: acc, accountLabel: 'cc002', pid: 900, deps: tree }),
+          '[cc002 · knip cleanup · 61230c3d]',
+          'the session of a process under the Host',
+        )
         await claudeSession(h, '.claude-002', 901, { sessionId: ID1, name: 'renamed', cwd: '/w/r' })
         await tick()
         await tick()
@@ -467,7 +446,7 @@ describe('tab title (spec §3.32)', () => {
 })
 
 describe('Claude session title (spec §3.32)', () => {
-  it("prefers a name the user gave, then Claude Code's own ai-title, then the derived name", async () => {
+  it("takes the title (a name the user gave, then Claude Code's own ai-title, then the derived name) and Started From from the record", async () => {
     await withFakeHome(async (h) => {
       await h.write('.claude-002/settings.json', '{}')
       await h.write('.config/sideby/config.json', JSON.stringify({ aliases: { cc002: 'claude:002' } }))
@@ -478,6 +457,7 @@ describe('Claude session title (spec §3.32)', () => {
         nameSource: 'derived',
         cwd: '/work/repo',
         status: 'idle',
+        entrypoint: 'orca',
       })
       await h.write(
         transcriptOf(ID1),
@@ -494,6 +474,7 @@ describe('Claude session title (spec §3.32)', () => {
         nameSource: 'user',
         cwd: '/work/repo',
         status: 'idle',
+        entrypoint: 'cli',
       })
       await h.write(
         transcriptOf(ID2),
@@ -517,12 +498,15 @@ describe('Claude session title (spec §3.32)', () => {
       assert.equal(title(ID2), 'payments')
       assert.equal(title(ID3), 'repo-a1')
       assert.ok(!JSON.stringify(r).includes(SECRET))
+      const by = new Map(r.sessions.map((s) => [s.sessionId, s]))
+      assert.equal(by.get(ID1)?.startedFrom, 'orca')
+      assert.equal('startedFrom' in by.get(ID2)!, false, 'a plain terminal has no Started From')
     })
   })
 })
 
 describe('Started From (spec §3.32)', () => {
-  it("maps Claude Code's entrypoint to a stable id, cleaning values it does not know", () => {
+  it("maps Claude Code's entrypoint to a stable id, cleaning values it does not know, and names the ids it knows", () => {
     assert.equal(claudeStartedFrom('cli'), undefined, 'a plain terminal shows nothing')
     assert.equal(claudeStartedFrom(undefined), undefined)
     assert.equal(claudeStartedFrom(''), undefined)
@@ -539,41 +523,11 @@ describe('Started From (spec §3.32)', () => {
     assert.equal(claudeStartedFrom('my app\n<b>v1.2</b>'), 'myappbv1.2b', 'only letters, digits and ._-')
     assert.equal(claudeStartedFrom('a'.repeat(40)), 'a'.repeat(24), 'at most 24 characters')
     assert.equal(claudeStartedFrom('<>!@#$%'), undefined, 'nothing left after cleaning')
-  })
-
-  it('names the ids sideby knows and shows any other one as it is', () => {
-    assert.equal(startedFromName('orca'), 'Orca')
-    assert.equal(startedFromName('claude-desktop'), 'Claude Desktop')
-    assert.equal(startedFromName('claude-vscode'), 'VS Code')
-    assert.equal(startedFromName('script'), 'Script')
-    assert.equal(startedFromName('zed'), 'zed')
+    assert.equal(startedFromName('orca'), 'Orca', 'name of orca')
+    assert.equal(startedFromName('claude-desktop'), 'Claude Desktop', 'name of claude-desktop')
+    assert.equal(startedFromName('claude-vscode'), 'VS Code', 'name of claude-vscode')
+    assert.equal(startedFromName('script'), 'Script', 'name of script')
+    assert.equal(startedFromName('zed'), 'zed', 'an unknown id shows as it is')
     assert.equal(startedFromName('constructor'), 'constructor', 'never a name from the object prototype')
-  })
-
-  it('carries it from the session record onto the Live Session, and leaves it out for a plain terminal', async () => {
-    await withFakeHome(async (h) => {
-      await homeWithAccounts(h)
-      await claudeSession(h, '.claude-002', 111, {
-        sessionId: ID1,
-        cwd: '/w/a',
-        status: 'idle',
-        entrypoint: 'orca',
-      })
-      await claudeSession(h, '.claude', 112, {
-        sessionId: ID2,
-        cwd: '/w/b',
-        status: 'busy',
-        entrypoint: 'cli',
-      })
-      const rt = await createRuntime({ env: h.env })
-      const r = await listLiveSessions(
-        rt,
-        { only: 'claude' },
-        fakeDeps([proc(111, 'claude'), proc(112, 'claude')]),
-      )
-      const by = new Map(r.sessions.map((s) => [s.sessionId, s]))
-      assert.equal(by.get(ID1)?.startedFrom, 'orca')
-      assert.equal('startedFrom' in by.get(ID2)!, false)
-    })
   })
 })

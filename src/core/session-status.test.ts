@@ -25,8 +25,8 @@ import { addPendingDecision, markPendingDone, type PendingDecision } from './una
 const none: StatusSignals = { host: 'unknown', pendingDecisions: 0, messagesToApprove: 0, messagesToPaste: 0 }
 const sig = (o: Partial<StatusSignals>): StatusSignals => ({ ...none, ...o })
 
-describe('the status table, one row each', () => {
-  it('lists its rows in order, ending in a row that always matches', () => {
+describe('the status table', () => {
+  it('lists its rows in order, ending in a row that always matches, and the first matching row wins', () => {
     assert.deepEqual(
       STATUS_RULES.map((r) => (r.reason ? `${r.status}/${r.reason}` : r.status)),
       [
@@ -38,76 +38,59 @@ describe('the status table, one row each', () => {
         'idle',
         'unknown',
       ],
+      'order',
     )
-    assert.equal(STATUS_RULES.at(-1)!.when(none), true)
-  })
-
-  it('row 1: the Host says it waits for the user', () => {
-    assert.deepEqual(sessionStatus(sig({ host: 'needs-you' })), { status: 'needs-you', reason: 'host-waits' })
-  })
-
-  it('row 2: an open Pending Decision names the Session', () => {
-    assert.deepEqual(sessionStatus(sig({ pendingDecisions: 1 })), {
-      status: 'needs-you',
-      reason: 'pending-decision',
-    })
-  })
-
-  it('row 3: a Message to it waits for the user to approve it in its terminal', () => {
-    assert.deepEqual(sessionStatus(sig({ messagesToApprove: 2 })), {
-      status: 'needs-you',
-      reason: 'message-to-approve',
-    })
-  })
-
-  it('row 4: a Message to it waits to be pasted', () => {
-    assert.deepEqual(sessionStatus(sig({ messagesToPaste: 1 })), {
-      status: 'needs-you',
-      reason: 'message-to-paste',
-    })
-  })
-
-  it('row 5: the Host says it is working', () => {
-    assert.deepEqual(sessionStatus(sig({ host: 'busy' })), { status: 'busy' })
-  })
-
-  it('row 6: the Host says it waits for a prompt', () => {
-    assert.deepEqual(sessionStatus(sig({ host: 'idle' })), { status: 'idle' })
-  })
-
-  it('row 7: everything else is unknown', () => {
-    assert.deepEqual(sessionStatus(none), { status: 'unknown' })
-  })
-})
-
-describe('the status table, when two rows match the first wins', () => {
-  it('the Host asking wins over a Pending Decision and Messages', () => {
+    assert.equal(STATUS_RULES.at(-1)!.when(none), true, 'last row always matches')
     assert.equal(
       sessionStatus(sig({ host: 'needs-you', pendingDecisions: 1, messagesToApprove: 1, messagesToPaste: 1 }))
         .reason,
       'host-waits',
+      'the Host asking wins over a Pending Decision and Messages',
     )
-  })
-
-  it('a Pending Decision wins over Messages, and over a working Host', () => {
-    assert.deepEqual(sessionStatus(sig({ host: 'busy', pendingDecisions: 1, messagesToPaste: 1 })), {
-      status: 'needs-you',
-      reason: 'pending-decision',
-    })
-  })
-
-  it('a Message to approve wins over one to paste', () => {
+    assert.deepEqual(
+      sessionStatus(sig({ host: 'busy', pendingDecisions: 1, messagesToPaste: 1 })),
+      { status: 'needs-you', reason: 'pending-decision' },
+      'a Pending Decision wins over Messages and a working Host',
+    )
     assert.equal(
       sessionStatus(sig({ messagesToApprove: 1, messagesToPaste: 1 })).reason,
       'message-to-approve',
+      'a Message to approve wins over one to paste',
+    )
+    assert.deepEqual(
+      sessionStatus(sig({ host: 'idle', messagesToPaste: 1 })),
+      { status: 'needs-you', reason: 'message-to-paste' },
+      'a Message to paste wins over an idle Host',
     )
   })
 
-  it('a Message to paste wins over an idle Host', () => {
-    assert.deepEqual(sessionStatus(sig({ host: 'idle', messagesToPaste: 1 })), {
-      status: 'needs-you',
-      reason: 'message-to-paste',
-    })
+  it('maps each signal to its row', () => {
+    const cases: [string, Partial<StatusSignals>, ReturnType<typeof sessionStatus>][] = [
+      [
+        'row 1: the Host waits for the user',
+        { host: 'needs-you' },
+        { status: 'needs-you', reason: 'host-waits' },
+      ],
+      [
+        'row 2: an open Pending Decision',
+        { pendingDecisions: 1 },
+        { status: 'needs-you', reason: 'pending-decision' },
+      ],
+      [
+        'row 3: a Message to approve',
+        { messagesToApprove: 2 },
+        { status: 'needs-you', reason: 'message-to-approve' },
+      ],
+      [
+        'row 4: a Message to paste',
+        { messagesToPaste: 1 },
+        { status: 'needs-you', reason: 'message-to-paste' },
+      ],
+      ['row 5: the Host is working', { host: 'busy' }, { status: 'busy' }],
+      ['row 6: the Host waits for a prompt', { host: 'idle' }, { status: 'idle' }],
+      ['row 7: everything else', {}, { status: 'unknown' }],
+    ]
+    for (const [name, signals, want] of cases) assert.deepEqual(sessionStatus(sig(signals)), want, name)
   })
 })
 
@@ -145,8 +128,8 @@ const receipt = (o: Partial<MessageReceipt>): MessageReceipt => ({
 const kept = (o: Partial<SessionAttention>): SessionAttention => ({ decisions: [], receipts: [], ...o })
 
 describe('what counts for a Session', () => {
-  it('counts open Pending Decisions of its Family and session id, and of its Account when one is named', () => {
-    const s = signalsOf(
+  it('counts open Pending Decisions of its Family, session id and named Account, and Messages to it that wait for approval or a paste', () => {
+    const byDecisions = signalsOf(
       target,
       kept({
         decisions: [
@@ -160,11 +143,8 @@ describe('what counts for a Session', () => {
         ],
       }),
     )
-    assert.equal(s.pendingDecisions, 2)
-  })
-
-  it('counts Messages to its Account and session id that wait for approval or a paste, nothing else', () => {
-    const s = signalsOf(
+    assert.equal(byDecisions.pendingDecisions, 2, 'decisions')
+    const byMessages = signalsOf(
       target,
       kept({
         receipts: [
@@ -179,14 +159,15 @@ describe('what counts for a Session', () => {
         ],
       }),
     )
-    assert.equal(s.messagesToPaste, 1)
-    assert.equal(s.messagesToApprove, 1)
-    assert.equal(s.host, 'idle')
-  })
-
-  it('leaves a Message to paste out where the Session has no record that would show the paste', () => {
+    assert.equal(byMessages.messagesToPaste, 1, 'messages')
+    assert.equal(byMessages.messagesToApprove, 1, 'messages')
+    assert.equal(byMessages.host, 'idle', 'messages')
     const { transcript: _, ...noRecord } = target
-    assert.equal(signalsOf(noRecord, kept({ receipts: [receipt({})] })).messagesToPaste, 0)
+    assert.equal(
+      signalsOf(noRecord, kept({ receipts: [receipt({})] })).messagesToPaste,
+      0,
+      'no record to show the paste: the Message to paste is left out',
+    )
   })
 
   it('sets reason only on needs-you, and drops one a Session no longer needs', () => {

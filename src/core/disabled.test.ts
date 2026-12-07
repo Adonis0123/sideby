@@ -14,57 +14,82 @@ import {
 } from './disabled.ts'
 
 describe('Disabled families and accounts (ADR-0095)', () => {
-  it('plans family disable with keep exceptions and restores keep across enable/disable toggles', () => {
-    const first = planDisabledChange({
-      current: {},
-      kind: 'family',
-      family: 'claude',
-      target: 'claude',
-      disable: true,
-      keepNames: ['ds', 'glm'],
-    })
-    assert.deepEqual(first.next, { families: ['claude'], keep: { claude: ['ds', 'glm'] } })
-    assert.equal(isFamilyDisabled('claude', first.next), true)
-    assert.equal(isAccountDisabled({ family: 'claude', name: 'main' }, first.next), true)
-    assert.equal(isAccountDisabled({ family: 'claude', name: 'ds' }, first.next), false)
+  it('plans a family disable with keep exceptions kept across toggles, and an account disable that toggles its same-login peers together', () => {
+    {
+      const first = planDisabledChange({
+        current: {},
+        kind: 'family',
+        family: 'claude',
+        target: 'claude',
+        disable: true,
+        keepNames: ['ds', 'glm'],
+      })
+      assert.deepEqual(first.next, { families: ['claude'], keep: { claude: ['ds', 'glm'] } })
+      assert.equal(isFamilyDisabled('claude', first.next), true)
+      assert.equal(isAccountDisabled({ family: 'claude', name: 'main' }, first.next), true)
+      assert.equal(isAccountDisabled({ family: 'claude', name: 'ds' }, first.next), false)
 
-    const enabled = planDisabledChange({
-      current: first.next,
-      kind: 'family',
-      family: 'claude',
-      target: 'claude',
-      disable: false,
-    })
-    assert.deepEqual(enabled.next, { keep: { claude: ['ds', 'glm'] } })
-    assert.equal(isFamilyDisabled('claude', enabled.next), false)
-    assert.equal(isAccountDisabled({ family: 'claude', name: 'main' }, enabled.next), false)
+      const enabled = planDisabledChange({
+        current: first.next,
+        kind: 'family',
+        family: 'claude',
+        target: 'claude',
+        disable: false,
+      })
+      assert.deepEqual(enabled.next, { keep: { claude: ['ds', 'glm'] } })
+      assert.equal(isFamilyDisabled('claude', enabled.next), false)
+      assert.equal(isAccountDisabled({ family: 'claude', name: 'main' }, enabled.next), false)
 
-    const reDisabled = planDisabledChange({
-      current: enabled.next,
-      kind: 'family',
-      family: 'claude',
-      target: 'claude',
-      disable: true,
-    })
-    assert.deepEqual(reDisabled.next, { families: ['claude'], keep: { claude: ['ds', 'glm'] } })
-    assert.deepEqual(reDisabled.kept, ['ds', 'glm'])
+      const reDisabled = planDisabledChange({
+        current: enabled.next,
+        kind: 'family',
+        family: 'claude',
+        target: 'claude',
+        disable: true,
+      })
+      assert.deepEqual(reDisabled.next, { families: ['claude'], keep: { claude: ['ds', 'glm'] } })
+      assert.deepEqual(reDisabled.kept, ['ds', 'glm'])
 
-    const cleared = planDisabledChange({
-      current: reDisabled.next,
-      kind: 'family',
-      family: 'claude',
-      target: 'claude',
-      disable: true,
-      all: true,
-    })
-    assert.deepEqual(cleared.next, { families: ['claude'] })
-    assert.equal(isAccountDisabled({ family: 'claude', name: 'ds' }, cleared.next), true)
-    // API accounts stay active automatically when only the family subscriptions are paused.
-    assert.equal(isAccountDisabled({ family: 'claude', name: '009', kind: 'api' }, cleared.next), false)
-    assert.equal(
-      isAccountDisabled({ family: 'claude', name: '009', kind: 'api' }, { accounts: { claude: ['009'] } }),
-      true,
-    )
+      const cleared = planDisabledChange({
+        current: reDisabled.next,
+        kind: 'family',
+        family: 'claude',
+        target: 'claude',
+        disable: true,
+        all: true,
+      })
+      assert.deepEqual(cleared.next, { families: ['claude'] })
+      assert.equal(isAccountDisabled({ family: 'claude', name: 'ds' }, cleared.next), true)
+      // API accounts stay active automatically when only the family subscriptions are paused.
+      assert.equal(isAccountDisabled({ family: 'claude', name: '009', kind: 'api' }, cleared.next), false)
+      assert.equal(
+        isAccountDisabled({ family: 'claude', name: '009', kind: 'api' }, { accounts: { claude: ['009'] } }),
+        true,
+      )
+    }
+    {
+      const off = planDisabledChange({
+        current: {},
+        kind: 'account',
+        family: 'claude',
+        target: 'claude:work',
+        disable: true,
+        names: ['main', 'work'],
+      })
+      assert.deepEqual(off.next, { accounts: { claude: ['main', 'work'] } })
+      assert.equal(isAccountDisabled({ family: 'claude', name: 'main' }, off.next), true)
+      assert.equal(isAccountDisabled({ family: 'claude', name: 'other' }, off.next), false)
+
+      const on = planDisabledChange({
+        current: off.next,
+        kind: 'account',
+        family: 'claude',
+        target: 'claude:main',
+        disable: false,
+        names: ['main', 'work'],
+      })
+      assert.deepEqual(on.next, {})
+    }
   })
 
   it('keeps API accounts runnable automatically when disabling a family without --keep', async () => {
@@ -103,31 +128,18 @@ describe('Disabled families and accounts (ADR-0095)', () => {
         () => rt.prepareLaunch('claude:work', ['--version'], 'run'),
         /sideby enable claude/,
       )
-    })
-  })
 
-  it('toggles same-login peers together when disabling a single account', () => {
-    const off = planDisabledChange({
-      current: {},
-      kind: 'account',
-      family: 'claude',
-      target: 'claude:work',
-      disable: true,
-      names: ['main', 'work'],
+      const help = await sideby(h, ['disable', '--help'])
+      assert.equal(help.code, 0)
+      assert.doesNotMatch(help.out, /--keep[^\n]*\bAPI\b/i)
+      assert.match(help.out, /--keep[^\n]*subscription/i)
+      assert.match(help.out, /API accounts stay/i)
+      const entry = CLI_COMMANDS.find((c) => c.id === 'disable')
+      assert.ok(entry)
+      assert.doesNotMatch(entry.summary.en, /--keep[^\n]*\bAPI\b/i)
+      assert.doesNotMatch(entry.summary.zh, /保留\s*API/)
+      assert.doesNotMatch(entry.example ?? '', /:api\b/)
     })
-    assert.deepEqual(off.next, { accounts: { claude: ['main', 'work'] } })
-    assert.equal(isAccountDisabled({ family: 'claude', name: 'main' }, off.next), true)
-    assert.equal(isAccountDisabled({ family: 'claude', name: 'other' }, off.next), false)
-
-    const on = planDisabledChange({
-      current: off.next,
-      kind: 'account',
-      family: 'claude',
-      target: 'claude:main',
-      disable: false,
-      names: ['main', 'work'],
-    })
-    assert.deepEqual(on.next, {})
   })
 
   it('pauses quota checks, next, ask choices and run while keeping API exceptions and session history', async () => {
@@ -341,33 +353,6 @@ describe('Disabled families and accounts (ADR-0095)', () => {
       assert.equal(isAccountDisabled({ family: 'claude', name: 'main' }, enabledCfg.disabled), false)
       assert.deepEqual(enabledCfg.disabled?.families, ['claude'])
       assert.equal(enabledCfg.disabled?.accounts, undefined)
-    })
-  })
-
-  it('documents --keep for subscription accounts and automatic API retention in disable help', async () => {
-    await withFakeHome(async (h) => {
-      assert.equal(
-        isAccountDisabled({ family: 'claude', name: 'relay', kind: 'api' }, { families: ['claude'] }),
-        false,
-      )
-      assert.equal(
-        isAccountDisabled(
-          { family: 'claude', name: 'work', kind: 'subscription' },
-          { families: ['claude'], keep: { claude: ['work'] } },
-        ),
-        false,
-      )
-      const help = await sideby(h, ['disable', '--help'])
-      assert.equal(help.code, 0)
-      assert.doesNotMatch(help.out, /--keep[^\n]*\bAPI\b/i)
-      assert.match(help.out, /--keep[^\n]*subscription/i)
-      assert.match(help.out, /API accounts stay/i)
-
-      const entry = CLI_COMMANDS.find((c) => c.id === 'disable')
-      assert.ok(entry)
-      assert.doesNotMatch(entry.summary.en, /--keep[^\n]*\bAPI\b/i)
-      assert.doesNotMatch(entry.summary.zh, /保留\s*API/)
-      assert.doesNotMatch(entry.example ?? '', /:api\b/)
     })
   })
 })

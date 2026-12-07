@@ -29,7 +29,7 @@ describe('config get|set|unset (spec §3.29)', () => {
     })
   })
 
-  it('refuses bad values, plugin settings and non-model account arguments with exit 1, and bad shapes with 2', async () => {
+  it('refuses bad values, unknown handoff names as `sideby handoff` does, plugin settings and non-model account arguments with exit 1, and bad shapes with 2', async () => {
     await withFakeHome(async (h) => {
       await fakeHost(h, 'claude')
       await h.mkdir('.claude/skills')
@@ -49,15 +49,6 @@ describe('config get|set|unset (spec §3.29)', () => {
       assert.match(args.err, /model and effort/)
       const ok = await sideby(h, ['config', 'set', 'accounts.claude:main.args', '["--model","opus"]'])
       assert.equal(ok.code, 10)
-      assert.equal((await sideby(h, ['config', 'set', 'panel.theme'])).code, 2)
-      assert.equal((await sideby(h, ['config', 'frob'])).code, 2)
-    })
-  })
-
-  it('checks handoff names as `sideby handoff` does', async () => {
-    await withFakeHome(async (h) => {
-      await fakeHost(h, 'claude')
-      await h.mkdir('.claude/skills')
       const order = await sideby(h, [
         'config',
         'set',
@@ -73,8 +64,10 @@ describe('config get|set|unset (spec §3.29)', () => {
       const cross = await sideby(h, ['config', 'set', 'handoff.crossOrganization', '["ghost"]'])
       assert.equal(cross.code, 1)
       assert.match(cross.err, /ghost is not an account/)
-      const ok = await sideby(h, ['config', 'set', 'handoff.crossOrganization', '["claude:main"]'])
-      assert.equal(ok.code, 10)
+      const okNames = await sideby(h, ['config', 'set', 'handoff.crossOrganization', '["claude:main"]'])
+      assert.equal(okNames.code, 10)
+      assert.equal((await sideby(h, ['config', 'set', 'panel.theme'])).code, 2)
+      assert.equal((await sideby(h, ['config', 'frob'])).code, 2)
     })
   })
 })

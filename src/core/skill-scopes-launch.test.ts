@@ -1,4 +1,5 @@
 // ADR-0106, spec §3.49: Skill Scopes at Launch. A Claude Code or Codex session `rt.prepareLaunch` prepares in a git
+
 // repository outside a scope's paths gets that scope's skills turned off (Claude through sideby's one `--settings`
 // file, Codex through `-c skills.config` before `--`); every doubt leaves them visible. ADR-0107, spec §3.50: in a
 // repository config `repoSkills` names, the skills the session's own checkout ships outside `keep` join the same part.
@@ -7,6 +8,7 @@ import assert from 'node:assert/strict'
 import { readFile, symlink, unlink } from 'node:fs/promises'
 import { describe, it } from 'node:test'
 import { type FakeHome, withFakeHome } from '../../testing/index.ts'
+import { inCase } from '../case-test-helpers.ts'
 import { claudePlugin } from '../families/claude/index.ts'
 import { codexPlugin } from '../families/codex/index.ts'
 import { grokPlugin } from '../families/grok/index.ts'
@@ -51,95 +53,150 @@ async function settingsFiles(args: readonly string[]): Promise<Record<string, un
 const OFF = { alerts: 'off', deploy: 'off', tickets: 'off' }
 
 describe('skill scopes at Launch', () => {
-  it('turns off every scoped skill in a Claude session outside the scopes, headless or not', async () => {
-    await withFakeHome(async (h) => {
-      const rt = await setup(h, 'own/app')
-      for (const args of [[], ['-p', 'hi'], ['-cp', 'hi']]) {
-        const p = await rt.prepareLaunch('claude:work', args, 'run')
-        assert.deepEqual(await settingsFiles(p.args), [{ skillOverrides: OFF }], args.join(' '))
-        assert.equal(p.args.filter((a) => a === '--settings').length, 1)
-        assert.equal(p.notice, undefined)
-      }
-    })
+  it('turns off every scoped skill outside the scopes, headless or not, and keeps one wherever a scope that lists it holds the project', async () => {
+    await inCase(
+      'turns off every scoped skill in a Claude session outside the scopes, headless or not',
+      async () => {
+        await withFakeHome(async (h) => {
+          const rt = await setup(h, 'own/app')
+          for (const args of [[], ['-p', 'hi'], ['-cp', 'hi']]) {
+            const p = await rt.prepareLaunch('claude:work', args, 'run')
+            assert.deepEqual(await settingsFiles(p.args), [{ skillOverrides: OFF }], args.join(' '))
+            assert.equal(p.args.filter((a) => a === '--settings').length, 1)
+            assert.equal(p.notice, undefined)
+          }
+        })
+      },
+    )
+    await inCase(
+      'keeps a skill wherever any scope that lists it holds the project, a linked worktree by its main checkout',
+      async () => {
+        await withFakeHome(async (h) => {
+          const work = await setup(h, 'work/api')
+          assert.deepEqual(await settingsFiles((await work.prepareLaunch('claude:work', [], 'run')).args), [
+            { skillOverrides: { alerts: 'off' } },
+          ])
+          const wt = await setup(h, 'own/app-wt')
+          assert.deepEqual(await settingsFiles((await wt.prepareLaunch('claude:work', [], 'run')).args), [
+            { skillOverrides: { alerts: 'off' } },
+          ])
+        })
+      },
+    )
   })
 
-  it('keeps a skill wherever any scope that lists it holds the project, a linked worktree by its main checkout', async () => {
-    await withFakeHome(async (h) => {
-      const work = await setup(h, 'work/api')
-      assert.deepEqual(await settingsFiles((await work.prepareLaunch('claude:work', [], 'run')).args), [
-        { skillOverrides: { alerts: 'off' } },
-      ])
-      const wt = await setup(h, 'own/app-wt')
-      assert.deepEqual(await settingsFiles((await wt.prepareLaunch('claude:work', [], 'run')).args), [
-        { skillOverrides: { alerts: 'off' } },
-      ])
-    })
+  it('passes nothing outside git, with no scopes, for a sign-in, another Family, unreadable skill folders or a resume handed to the Host', async () => {
+    await inCase(
+      'passes nothing outside git, with no scopes, for a sign-in or for another Family',
+      async () => {
+        for (const [what, cwd, config, ref, command] of [
+          ['a folder outside any git repository', 'notes', { skillScopes: SCOPES }, 'claude:work', 'run'],
+          ['no scopes set', 'own/app', {}, 'claude:work', 'run'],
+          ['a sign-in', 'own/app', { skillScopes: SCOPES }, 'claude:work', 'login'],
+          [
+            'another Family (Grok Build has no per-session switch)',
+            'own/app',
+            { skillScopes: SCOPES },
+            'grok:work',
+            'run',
+          ],
+        ] as const)
+          await withFakeHome(async (h) => {
+            const rt = await setup(h, cwd, config)
+            const p = await rt.prepareLaunch(ref, [], command)
+            assert.deepEqual(await settingsFiles(p.args), [], what)
+            assert.equal(p.args.join(' ').includes('skills.config'), false, what)
+          })
+      },
+    )
+    await inCase(
+      'adds nothing where the skill folders cannot be read, outside git or on a resume handed to the Host',
+      async () => {
+        await withFakeHome(async (h) => {
+          const config = {
+            repoSkills: [
+              { root: '~/work/api', keep: [] },
+              { root: '~/notes', keep: [] },
+            ],
+          }
+          const rt = await setup(h, 'work/api', config)
+          await ship(h, 'work/api/.agents/skills', ['review'])
+          await h.mkdir('work/api/.claude')
+          await symlink(h.path('work/api/.claude/skills'), h.path('work/api/.claude/skills'))
+          assert.deepEqual(await settingsFiles((await rt.prepareLaunch('claude:work', [], 'run')).args), [])
+          await unlink(h.path('work/api/.claude/skills'))
+          assert.deepEqual(await settingsFiles((await rt.prepareLaunch('claude:work', [], 'run')).args), [
+            { skillOverrides: { review: 'user-invocable-only' } },
+          ])
+          assert.equal(
+            (await settingsFiles((await rt.resumeLaunch('claude', [])).launch.args))[0]?.skillOverrides,
+            undefined,
+          )
+          const own = await rt.prepareLaunch('claude:work', ['--settings', h.path('mine.json')], 'run')
+          assert.match(own.notice ?? '', /also lists the 1 on-demand skill of this repository/)
+          const notes = await setup(h, 'notes', config)
+          await ship(h, 'notes/.claude/skills', ['review'])
+          assert.deepEqual(
+            await settingsFiles((await notes.prepareLaunch('claude:work', [], 'run')).args),
+            [],
+          )
+        })
+      },
+    )
   })
 
-  for (const [what, cwd, config, ref, command] of [
-    ['a folder outside any git repository', 'notes', { skillScopes: SCOPES }, 'claude:work', 'run'],
-    ['no scopes set', 'own/app', {}, 'claude:work', 'run'],
-    ['a sign-in', 'own/app', { skillScopes: SCOPES }, 'claude:work', 'login'],
-    [
-      'another Family (Grok Build has no per-session switch)',
-      'own/app',
-      { skillScopes: SCOPES },
-      'grok:work',
-      'run',
-    ],
-  ] as const)
-    it(`passes nothing for ${what}`, async () => {
+  it("goes into the one --settings file with the session hooks (Claude) or one -c skills.config before `--` (Codex), never a second one next to the user's own", async () => {
+    await inCase(
+      'goes into the one --settings file with the session hooks, and Auto Handoff carries it along',
+      async () => {
+        await withFakeHome(async (h) => {
+          const rt = await setup(h, 'own/app', { skillScopes: SCOPES, unattended: {} })
+          const p = await rt.prepareLaunch('claude:work', [], 'run')
+          const [file] = await settingsFiles(p.args)
+          assert.equal(p.args.filter((a) => a === '--settings').length, 1)
+          assert.deepEqual(file?.skillOverrides, OFF)
+          assert.ok(file?.hooks)
+          const merged = await withClaudeSessionHooks(
+            ['--settings', h.path('handoff.json')],
+            p.sessionHookArgs!,
+          )
+          assert.deepEqual((await settingsFiles(merged))[0]?.skillOverrides, OFF)
+          // ADR-0106: a resume sideby hands to the Host unchanged skips `rt.prepareLaunch`, so it keeps every skill.
+          const resumed = (await rt.resumeLaunch('claude', [])).launch
+          assert.equal((await settingsFiles(resumed.args))[0]?.skillOverrides, undefined)
+        })
+      },
+    )
+    await inCase("adds no second --settings next to the user's own, and says so once", async () => {
       await withFakeHome(async (h) => {
-        const rt = await setup(h, cwd, config)
-        const p = await rt.prepareLaunch(ref, [], command)
-        assert.deepEqual(await settingsFiles(p.args), [])
-        assert.equal(p.args.join(' ').includes('skills.config'), false)
+        const rt = await setup(h, 'own/app')
+        const own = h.path('mine.json')
+        const p = await rt.prepareLaunch('claude:work', ['--settings', own], 'run')
+        assert.deepEqual(
+          p.args.filter((a, i) => a === '--settings' || p.args[i - 1] === '--settings'),
+          ['--settings', own],
+        )
+        assert.equal(p.notice?.match(/also shows the 3 skills your skill scopes keep/g)?.length, 1)
       })
     })
-
-  it('goes into the one --settings file with the session hooks, and Auto Handoff carries it along', async () => {
-    await withFakeHome(async (h) => {
-      const rt = await setup(h, 'own/app', { skillScopes: SCOPES, unattended: {} })
-      const p = await rt.prepareLaunch('claude:work', [], 'run')
-      const [file] = await settingsFiles(p.args)
-      assert.equal(p.args.filter((a) => a === '--settings').length, 1)
-      assert.deepEqual(file?.skillOverrides, OFF)
-      assert.ok(file?.hooks)
-      const merged = await withClaudeSessionHooks(['--settings', h.path('handoff.json')], p.sessionHookArgs!)
-      assert.deepEqual((await settingsFiles(merged))[0]?.skillOverrides, OFF)
-      // ADR-0106: a resume sideby hands to the Host unchanged skips `rt.prepareLaunch`, so it keeps every skill.
-      const resumed = (await rt.resumeLaunch('claude', [])).launch
-      assert.equal((await settingsFiles(resumed.args))[0]?.skillOverrides, undefined)
-    })
-  })
-
-  it("adds no second --settings next to the user's own, and says so once", async () => {
-    await withFakeHome(async (h) => {
-      const rt = await setup(h, 'own/app')
-      const own = h.path('mine.json')
-      const p = await rt.prepareLaunch('claude:work', ['--settings', own], 'run')
-      assert.deepEqual(
-        p.args.filter((a, i) => a === '--settings' || p.args[i - 1] === '--settings'),
-        ['--settings', own],
-      )
-      assert.equal(p.notice?.match(/also shows the 3 skills your skill scopes keep/g)?.length, 1)
-    })
-  })
-
-  it('gives Codex one -c skills.config before `--`, judged in the folder -C names', async () => {
-    await withFakeHome(async (h) => {
-      const rt = await setup(h, 'own/app')
-      const p = await rt.prepareLaunch('codex:work', ['exec', '--', 'hi'], 'run')
-      const at = p.args.indexOf(
-        'skills.config=[{name="alerts",enabled=false},{name="deploy",enabled=false},{name="tickets",enabled=false}]',
-      )
-      assert.ok(at > 0 && p.args[at - 1] === '-c' && at < p.args.indexOf('--'), p.args.join(' '))
-      assert.deepEqual(p.sessionHookArgs, p.args.slice(at - 1, at + 1))
-      const inWork = await rt.prepareLaunch('codex:work', ['exec', '-C', h.path('work/api'), 'hi'], 'run')
-      assert.ok(inWork.args.includes('skills.config=[{name="alerts",enabled=false}]'), inWork.args.join(' '))
-      const own = await rt.prepareLaunch('codex:work', ['-c', 'skills.config=[]', 'exec', 'hi'], 'run')
-      assert.equal(own.args.filter((a) => a.startsWith('skills.config')).length, 1)
-      assert.match(own.notice ?? '', /`-c skills.config` is already given/)
+    await inCase('gives Codex one -c skills.config before `--`, judged in the folder -C names', async () => {
+      await withFakeHome(async (h) => {
+        const rt = await setup(h, 'own/app')
+        const p = await rt.prepareLaunch('codex:work', ['exec', '--', 'hi'], 'run')
+        const at = p.args.indexOf(
+          'skills.config=[{name="alerts",enabled=false},{name="deploy",enabled=false},{name="tickets",enabled=false}]',
+        )
+        assert.ok(at > 0 && p.args[at - 1] === '-c' && at < p.args.indexOf('--'), p.args.join(' '))
+        assert.deepEqual(p.sessionHookArgs, p.args.slice(at - 1, at + 1))
+        const inWork = await rt.prepareLaunch('codex:work', ['exec', '-C', h.path('work/api'), 'hi'], 'run')
+        assert.ok(
+          inWork.args.includes('skills.config=[{name="alerts",enabled=false}]'),
+          inWork.args.join(' '),
+        )
+        const own = await rt.prepareLaunch('codex:work', ['-c', 'skills.config=[]', 'exec', 'hi'], 'run')
+        assert.equal(own.args.filter((a) => a.startsWith('skills.config')).length, 1)
+        assert.match(own.notice ?? '', /`-c skills.config` is already given/)
+      })
     })
   })
 
@@ -147,46 +204,53 @@ describe('skill scopes at Launch', () => {
     for (const n of names) await h.mkdir(`${dir}/${n}`)
   }
 
-  it("lists the repository's skills outside keep at its mode, from the session's own checkout", async () => {
-    await withFakeHome(async (h) => {
-      const repo = [{ root: '~/work/api', keep: ['deploy'], others: 'name-only' }]
-      const rt = await setup(h, 'work/api/src', { repoSkills: repo })
-      await h.mkdir('work/api/src')
-      await ship(h, 'work/api/.claude/skills', ['deploy', 'review'])
-      await ship(h, 'work/api/.agents/skills', ['deploy', 'qa'])
-      await h.write('work/api/.claude/skills/README.md', 'not a skill\n')
-      await h.mkdir('shared/linked')
-      await symlink(h.path('shared/linked'), h.path('work/api/.agents/skills/linked'))
-      await ship(h, 'own/app-wt/.claude/skills', ['wt-only'])
-      assert.deepEqual(await settingsFiles((await rt.prepareLaunch('claude:work', [], 'run')).args), [
-        { skillOverrides: { linked: 'name-only', qa: 'name-only', review: 'name-only' } },
-      ])
-      const wt = await setup(h, 'own/app-wt', { repoSkills: [{ root: '~/work/api', keep: [] }] })
-      assert.deepEqual(await settingsFiles((await wt.prepareLaunch('claude:work', [], 'run')).args), [
-        { skillOverrides: { 'wt-only': 'user-invocable-only' } },
-      ])
-      const other = await setup(h, 'own/app', { repoSkills: repo })
-      assert.deepEqual(await settingsFiles((await other.prepareLaunch('claude:work', [], 'run')).args), [])
-    })
-  })
-
-  it("joins Skill Scopes in one --settings and one -c, a scope's off winning", async () => {
-    await withFakeHome(async (h) => {
-      const rt = await setup(h, 'own/app', {
-        skillScopes: SCOPES,
-        repoSkills: [{ root: '~/own/app', keep: ['kept'] }],
+  it("lists the repository's skills outside keep at its mode, from the session's own checkout, joined with Skill Scopes, a scope's off winning", async () => {
+    await inCase(
+      "lists the repository's skills outside keep at its mode, from the session's own checkout",
+      async () => {
+        await withFakeHome(async (h) => {
+          const repo = [{ root: '~/work/api', keep: ['deploy'], others: 'name-only' }]
+          const rt = await setup(h, 'work/api/src', { repoSkills: repo })
+          await h.mkdir('work/api/src')
+          await ship(h, 'work/api/.claude/skills', ['deploy', 'review'])
+          await ship(h, 'work/api/.agents/skills', ['deploy', 'qa'])
+          await h.write('work/api/.claude/skills/README.md', 'not a skill\n')
+          await h.mkdir('shared/linked')
+          await symlink(h.path('shared/linked'), h.path('work/api/.agents/skills/linked'))
+          await ship(h, 'own/app-wt/.claude/skills', ['wt-only'])
+          assert.deepEqual(await settingsFiles((await rt.prepareLaunch('claude:work', [], 'run')).args), [
+            { skillOverrides: { linked: 'name-only', qa: 'name-only', review: 'name-only' } },
+          ])
+          const wt = await setup(h, 'own/app-wt', { repoSkills: [{ root: '~/work/api', keep: [] }] })
+          assert.deepEqual(await settingsFiles((await wt.prepareLaunch('claude:work', [], 'run')).args), [
+            { skillOverrides: { 'wt-only': 'user-invocable-only' } },
+          ])
+          const other = await setup(h, 'own/app', { repoSkills: repo })
+          assert.deepEqual(
+            await settingsFiles((await other.prepareLaunch('claude:work', [], 'run')).args),
+            [],
+          )
+        })
+      },
+    )
+    await inCase("joins Skill Scopes in one --settings and one -c, a scope's off winning", async () => {
+      await withFakeHome(async (h) => {
+        const rt = await setup(h, 'own/app', {
+          skillScopes: SCOPES,
+          repoSkills: [{ root: '~/own/app', keep: ['kept'] }],
+        })
+        await ship(h, 'own/app/.claude/skills', ['alerts', 'kept', 'notes'])
+        const p = await rt.prepareLaunch('claude:work', [], 'run')
+        assert.equal(p.args.filter((a) => a === '--settings').length, 1)
+        assert.deepEqual(await settingsFiles(p.args), [
+          { skillOverrides: { alerts: 'off', deploy: 'off', notes: 'user-invocable-only', tickets: 'off' } },
+        ])
+        const c = await rt.prepareLaunch('codex:work', ['exec', 'hi'], 'run')
+        assert.deepEqual(c.sessionHookArgs, [
+          '-c',
+          'skills.config=[{name="alerts",enabled=false},{name="deploy",enabled=false},{name="notes",enabled=false},{name="tickets",enabled=false}]',
+        ])
       })
-      await ship(h, 'own/app/.claude/skills', ['alerts', 'kept', 'notes'])
-      const p = await rt.prepareLaunch('claude:work', [], 'run')
-      assert.equal(p.args.filter((a) => a === '--settings').length, 1)
-      assert.deepEqual(await settingsFiles(p.args), [
-        { skillOverrides: { alerts: 'off', deploy: 'off', notes: 'user-invocable-only', tickets: 'off' } },
-      ])
-      const c = await rt.prepareLaunch('codex:work', ['exec', 'hi'], 'run')
-      assert.deepEqual(c.sessionHookArgs, [
-        '-c',
-        'skills.config=[{name="alerts",enabled=false},{name="deploy",enabled=false},{name="notes",enabled=false},{name="tickets",enabled=false}]',
-      ])
     })
   })
 
@@ -244,35 +308,6 @@ describe('skill scopes at Launch', () => {
         { skillOverrides: { mine: 'name-only' } },
       ])
       assert.equal((await bare.prepareLaunch('codex:work', ['exec', 'hi'], 'run')).sessionHookArgs, undefined)
-    })
-  })
-
-  it('adds nothing where the skill folders cannot be read, outside git or on a resume handed to the Host', async () => {
-    await withFakeHome(async (h) => {
-      const config = {
-        repoSkills: [
-          { root: '~/work/api', keep: [] },
-          { root: '~/notes', keep: [] },
-        ],
-      }
-      const rt = await setup(h, 'work/api', config)
-      await ship(h, 'work/api/.agents/skills', ['review'])
-      await h.mkdir('work/api/.claude')
-      await symlink(h.path('work/api/.claude/skills'), h.path('work/api/.claude/skills'))
-      assert.deepEqual(await settingsFiles((await rt.prepareLaunch('claude:work', [], 'run')).args), [])
-      await unlink(h.path('work/api/.claude/skills'))
-      assert.deepEqual(await settingsFiles((await rt.prepareLaunch('claude:work', [], 'run')).args), [
-        { skillOverrides: { review: 'user-invocable-only' } },
-      ])
-      assert.equal(
-        (await settingsFiles((await rt.resumeLaunch('claude', [])).launch.args))[0]?.skillOverrides,
-        undefined,
-      )
-      const own = await rt.prepareLaunch('claude:work', ['--settings', h.path('mine.json')], 'run')
-      assert.match(own.notice ?? '', /also lists the 1 on-demand skill of this repository/)
-      const notes = await setup(h, 'notes', config)
-      await ship(h, 'notes/.claude/skills', ['review'])
-      assert.deepEqual(await settingsFiles((await notes.prepareLaunch('claude:work', [], 'run')).args), [])
     })
   })
 })

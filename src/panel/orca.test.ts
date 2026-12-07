@@ -22,7 +22,7 @@ function fake(answer: string | Error, envs: Record<number, string | Error> = {},
 const listOf = (terminals: object[]) => JSON.stringify({ ok: true, result: { terminals } })
 
 describe('orca tabs', () => {
-  it('reads the handles of connected terminals only, and none when Orca is missing or answers otherwise', async () => {
+  it('ties a Session to a tab only through a connected handle of its own process, asking Orca only when needed', async () => {
     const live = fake(listOf([{ handle: 'a' }, { handle: 'b', connected: false }, { handle: 3 }, {}]))
     assert.deepEqual([...(await orcaHandles(live.deps))], ['a'])
     assert.deepEqual(live.calls[0], ['terminal', 'list', '--json', '--limit', '1000'])
@@ -37,9 +37,6 @@ describe('orca tabs', () => {
       (await orcaHandles(fake(JSON.stringify({ ok: true, result: { terminals: {} } })).deps)).size,
       0,
     )
-  })
-
-  it('ties a Session to a tab only through a listed handle of its own process', async () => {
     const f = fake(listOf([{ handle: 'h1' }, { handle: 'h2' }]), {
       1: 'h1',
       2: 'stale',
@@ -52,12 +49,9 @@ describe('orca tabs', () => {
       { sessionId: 's4' },
     ])
     assert.deepEqual([...tabs], [['s1', 'h1']])
-  })
-
-  it('does not ask Orca when no Session has a process id', async () => {
-    const f = fake(listOf([{ handle: 'h1' }]))
-    assert.equal((await orcaTabs(f.deps, [{ sessionId: 's' }])).size, 0)
-    assert.equal(f.calls.length, 0)
+    const noPid = fake(listOf([{ handle: 'h1' }]))
+    assert.equal((await orcaTabs(noPid.deps, [{ sessionId: 's' }])).size, 0)
+    assert.equal(noPid.calls.length, 0, 'no process id: Orca is not asked')
   })
 
   it('switches by handle and accepts only an explicit ok: true with a clean exit', async () => {

@@ -73,7 +73,7 @@ describe('Codex Limit Reset', () => {
     })
   })
 
-  it('uses one after the confirmation, then shows what the Host reports for every account of the login', async () => {
+  it('uses one after the confirmation with its key on disk, shows what the Host reports, and keeps the operation as a 600 file without a login key, identity or credit id', async () => {
     await withFakeHome(async (h) => {
       await setup(h)
       const before = await hostDirs(h)
@@ -117,9 +117,6 @@ describe('Codex Limit Reset', () => {
       assert.equal((await hostState(h)).spends, 1)
       assert.deepEqual(diffSnapshots(before, await hostDirs(h)), [], 'nothing written under a Host directory')
     })
-  })
-
-  it('keeps the operation as a 600 file in a 700 folder, without a login key, an identity or a credit id', async () => {
     await withFakeHome(async (h) => {
       await setup(h)
       const rt = await runtime(h)
@@ -157,7 +154,7 @@ describe('Codex Limit Reset', () => {
     })
   })
 
-  it('tells the three other answers apart, and says in each that nothing more was spent', async () => {
+  it('tells every answer apart: three that spend nothing, a request that never left, one that left without a usable answer', async () => {
     for (const [mode, outcome, words] of [
       ['nothing', 'nothing-to-reset', /Nothing was spent: no limit of codex:main can be reset/],
       ['none', 'none-left', /Nothing was spent: codex:main holds no limit reset/],
@@ -179,29 +176,6 @@ describe('Codex Limit Reset', () => {
         assert.equal((await listLimitResetRecords(rt.paths.stateDir))[0]!.state, outcome)
       })
     }
-  })
-
-  it('refuses without a plan: an id nobody made, a plan of another login, a blocked account', async () => {
-    await withFakeHome(async (h) => {
-      await setup(h, { credits: 0 })
-      const rt = await runtime(h)
-      const main = await rt.resolve('codex:main')
-      const none = await rt.limitResetPlan(main)
-      assert.equal(none.canUse, false)
-      assert.equal(none.operationId, undefined)
-      assert.match(none.blocked ?? '', /holds no limit reset/)
-      assert.equal((await failure(rt.limitResetUse(main, 'lr-zzzzzzzz-00000000'))).code, 'unknown-operation')
-      await setState(h, { credits: 1 })
-      const other = await rt.limitResetPlan(await rt.resolve('codex:other'))
-      assert.deepEqual(other.sameLogin, [])
-      const err = await failure(rt.limitResetUse(main, other.operationId!))
-      assert.equal(err.code, 'unknown-operation')
-      assert.match(err.message, /Nothing was sent/)
-      assert.deepEqual(await consumes(h), [])
-    })
-  })
-
-  it('knows nothing was spent when the request never left, and ends that operation', async () => {
     for (const mode of ['noinit', 'old']) {
       await withFakeHome(async (h) => {
         await setup(h)
@@ -225,9 +199,96 @@ describe('Codex Limit Reset', () => {
         assert.equal((await rt.limitResetUse(main, next.operationId!)).outcome, 'reset')
       })
     }
+    for (const mode of ['crash', 'error', 'odd']) {
+      await withFakeHome(async (h) => {
+        await setup(h)
+        const rt = await runtime(h)
+        const main = await rt.resolve('codex:main')
+        const plan = await rt.limitResetPlan(main)
+        await setMode(h, mode)
+        const err = await failure(rt.limitResetUse(main, plan.operationId!))
+        assert.equal(err.code, 'outcome-unknown', mode)
+        assert.equal(err.operationId, plan.operationId)
+        assert.equal(err.message.includes(SECRET), false)
+        assert.equal((await listLimitResetRecords(rt.paths.stateDir))[0]!.state, 'pending')
+        await setMode(h, 'reset')
+        const r = await rt.limitResetUse(main, plan.operationId!)
+        assert.equal(r.outcome, 'reset')
+        assert.equal((await hostState(h)).spends, 1)
+      })
+    }
   })
 
-  it('repeats the same request after a lost answer, from another process, and spends once', async () => {
+  it('refuses a confirmation without a valid plan and sends nothing: unknown id, another login, blocked, a day old, a moved login', async () => {
+    await withFakeHome(async (h) => {
+      await setup(h, { credits: 0 })
+      const rt = await runtime(h)
+      const main = await rt.resolve('codex:main')
+      const none = await rt.limitResetPlan(main)
+      assert.equal(none.canUse, false)
+      assert.equal(none.operationId, undefined)
+      assert.match(none.blocked ?? '', /holds no limit reset/)
+      assert.equal((await failure(rt.limitResetUse(main, 'lr-zzzzzzzz-00000000'))).code, 'unknown-operation')
+      await setState(h, { credits: 1 })
+      const other = await rt.limitResetPlan(await rt.resolve('codex:other'))
+      assert.deepEqual(other.sameLogin, [])
+      const err = await failure(rt.limitResetUse(main, other.operationId!))
+      assert.equal(err.code, 'unknown-operation')
+      assert.match(err.message, /Nothing was sent/)
+      assert.deepEqual(await consumes(h), [])
+    })
+    await withFakeHome(async (h) => {
+      await setup(h)
+      const rt = await runtime(h)
+      const main = await rt.resolve('codex:main')
+      const plan = await rt.limitResetPlan(main)
+      const [made] = await listLimitResetRecords(rt.paths.stateDir)
+      const old = { ...made!, createdAt: new Date(Date.now() - RECORD_KEEP_MS - 1000).toISOString() }
+      await writeLimitResetRecord(rt.paths.stateDir, old)
+      const err = await failure(rt.limitResetUse(main, plan.operationId!))
+      assert.equal(err.code, 'plan-outdated')
+      assert.match(err.message, /shown more than a day ago/)
+      assert.match(err.message, /nothing was sent; run `sideby quota reset codex:main`/)
+      assert.deepEqual(await consumes(h), [])
+      assert.equal((await hostState(h)).spends, 0)
+      // It was never made unresolved, so pruning may remove it, and the next plan is a new one that can be used.
+      assert.deepEqual(await listLimitResetRecords(rt.paths.stateDir), [old])
+      const next = await rt.limitResetPlan(main)
+      assert.notEqual(next.operationId, plan.operationId)
+      assert.deepEqual(
+        (await listLimitResetRecords(rt.paths.stateDir)).map((r) => r.operationId),
+        [next.operationId],
+      )
+      assert.equal((await rt.limitResetUse(main, next.operationId!)).outcome, 'reset')
+      assert.equal((await consumes(h)).length, 1)
+    })
+    // codex:other is alone in its login, so its group of accounts is the same before and after: only the login moved.
+    for (const [why, again] of [
+      ['another workspace', (h: FakeHome) => signIn(h, '.codex-other', WS_C)],
+      ['another user', (h: FakeHome) => signIn(h, '.codex-other', WS_B, USER_2)],
+      ['a sign-in that cannot be read', (h: FakeHome) => h.write('.codex-other/auth.json', '{}', 0o600)],
+    ] as const) {
+      await withFakeHome(async (h) => {
+        await setup(h)
+        const rt = await runtime(h)
+        const plan = await rt.limitResetPlan(await rt.resolve('codex:other'))
+        assert.equal(plan.canUse, true, why)
+        await again(h)
+        const rt2 = await runtime(h)
+        const other = await rt2.resolve('codex:other')
+        assert.deepEqual(await rt2.sameLogin(other), [], 'still the same group of accounts')
+        const err = await failure(rt2.limitResetUse(other, plan.operationId!))
+        assert.equal(err.code, 'plan-outdated', why)
+        assert.match(err.message, /nothing was sent/)
+        assert.match(err.message, /sideby quota reset codex:other/)
+        assert.deepEqual(await consumes(h), [], why)
+        assert.equal((await hostState(h)).spends, 0)
+        assert.equal((await listLimitResetRecords(rt2.paths.stateDir))[0]!.state, 'planned')
+      })
+    }
+  })
+
+  it('repeats an unresolved request with its own key, never a new one, after a lost or late answer and as its login moves between accounts', async () => {
     await withFakeHome(async (h) => {
       await setup(h, { credits: 2 })
       const rt = await runtime(h)
@@ -269,9 +330,6 @@ describe('Codex Limit Reset', () => {
       assert.equal(rec!.state, 'already-done')
       assert.equal(rec!.attempts.length, 2)
     })
-  })
-
-  it('leaves a request that got no answer in time unresolved, never ages it out, and resolves it on a retry', async () => {
     await withFakeHome(async (h) => {
       await setup(h)
       const rt = await runtime(h, {}, 300)
@@ -297,76 +355,49 @@ describe('Codex Limit Reset', () => {
       )
       assert.equal((await hostState(h)).spends, 1)
     })
-  })
-
-  it('treats a Host that crashed or refused after the request left as unknown, not as unspent', async () => {
-    for (const mode of ['crash', 'error', 'odd']) {
-      await withFakeHome(async (h) => {
-        await setup(h)
-        const rt = await runtime(h)
-        const main = await rt.resolve('codex:main')
-        const plan = await rt.limitResetPlan(main)
-        await setMode(h, mode)
-        const err = await failure(rt.limitResetUse(main, plan.operationId!))
-        assert.equal(err.code, 'outcome-unknown', mode)
-        assert.equal(err.operationId, plan.operationId)
-        assert.equal(err.message.includes(SECRET), false)
-        assert.equal((await listLimitResetRecords(rt.paths.stateDir))[0]!.state, 'pending')
-        await setMode(h, 'reset')
-        const r = await rt.limitResetUse(main, plan.operationId!)
-        assert.equal(r.outcome, 'reset')
-        assert.equal((await hostState(h)).spends, 1)
+    await withFakeHome(async (h) => {
+      await setup(h, { credits: 2 })
+      const rt = await runtime(h)
+      const main = await rt.resolve('codex:main')
+      const plan = await rt.limitResetPlan(main)
+      const file = limitResetFile(rt.paths.stateDir, plan.operationId!)
+      await setMode(h, 'lost')
+      // Pruning, with a clock a day ahead, has read the plan as one nobody confirmed. Before it removes anything the
+      // plan is confirmed: the request is sent, a reset is used and the answer is lost.
+      let confirmed = 0
+      await pruneLimitResetRecords(rt.paths.stateDir, new Date(Date.now() + RECORD_KEEP_MS + 60_000), {
+        afterRead: async (r) => {
+          assert.equal(r.operationId, plan.operationId)
+          assert.equal(r.state, 'planned')
+          const err = await failure(rt.limitResetUse(main, plan.operationId!))
+          assert.equal(err.code, 'outcome-unknown')
+          confirmed++
+        },
       })
-    }
-  })
-
-  it('lets two confirmations of one login through one at a time: one spend, whatever they name', async () => {
-    // The same plan confirmed twice at once (a double click, two windows).
-    await withFakeHome(async (h) => {
-      await setup(h, { credits: 2 })
-      const [a, b] = [await runtime(h), await runtime(h)]
-      const plan = await a.limitResetPlan(await a.resolve('codex:main'))
-      await setMode(h, 'slow')
-      const [x, y] = await Promise.all([
-        a.limitResetUse(await a.resolve('codex:main'), plan.operationId!),
-        b.limitResetUse(await b.resolve('codex:work'), plan.operationId!),
-      ])
-      assert.deepEqual([x.outcome, y.outcome], ['reset', 'reset'])
-      assert.equal(
-        [x, y].filter((r) => r.replayed).length,
-        1,
-        'the second one is told the first one’s answer',
-      )
-      assert.equal((await consumes(h)).length, 1)
+      assert.equal(confirmed, 1)
       assert.equal((await hostState(h)).spends, 1)
-    })
-    // Two plans of the same login, shown before either was confirmed: the later confirmation is out of date.
-    await withFakeHome(async (h) => {
-      await setup(h, { credits: 2 })
-      const [a, b] = [await runtime(h), await runtime(h)]
-      const p1 = await a.limitResetPlan(await a.resolve('codex:main'))
-      const p2 = await b.limitResetPlan(await b.resolve('codex:work'))
-      assert.notEqual(p1.operationId, p2.operationId)
-      await setMode(h, 'slow')
-      const done = await Promise.allSettled([
-        a.limitResetUse(await a.resolve('codex:main'), p1.operationId!),
-        b.limitResetUse(await b.resolve('codex:work'), p2.operationId!),
-      ])
-      const ok = done.filter((d) => d.status === 'fulfilled')
-      const no = done.filter((d) => d.status === 'rejected')
-      assert.equal(ok.length, 1)
-      assert.equal(no.length, 1)
-      const err = (no[0] as PromiseRejectedResult).reason as LimitResetError
-      assert.equal(err.code, 'plan-outdated')
-      assert.match(err.message, /nothing was sent/)
-      assert.equal((await consumes(h)).length, 1)
+      const [first] = await consumes(h)
+      // The record is still there, unresolved, with that key.
+      const kept = JSON.parse(await readFile(file, 'utf8')) as { state: string; idempotencyKey: string }
+      assert.equal(kept.state, 'pending')
+      assert.equal(kept.idempotencyKey, first!.key)
+      // So the retry repeats that request instead of making a new one.
+      await setMode(h, 'reset')
+      const rt2 = await runtime(h)
+      const seen = await rt2.limitResetPlan(await rt2.resolve('codex:work'))
+      assert.equal(seen.unresolved, true)
+      assert.equal(seen.operationId, plan.operationId)
+      const r = await rt2.limitResetUse(await rt2.resolve('codex:work'), seen.operationId!)
+      assert.equal(r.outcome, 'already-done')
+      assert.equal(r.resumed, true)
+      assert.deepEqual(
+        (await consumes(h)).map((c) => c.key),
+        [first!.key, first!.key],
+      )
       const s = await hostState(h)
       assert.equal(s.spends, 1)
       assert.equal(s.credits, 1)
     })
-  })
-
-  it('goes on with the same request, never a new one, after an account of the login signed in elsewhere', async () => {
     await withFakeHome(async (h) => {
       await setup(h, { credits: 2 })
       const rt = await runtime(h)
@@ -435,9 +466,6 @@ describe('Codex Limit Reset', () => {
       }
       assert.equal((await consumes(h)).length, 2)
     })
-  })
-
-  it('finds the unresolved operation of a login from an account that signed in as it afterwards', async () => {
     const lostOnce = async (h: FakeHome) => {
       await setup(h, { credits: 2 })
       const rt = await runtime(h)
@@ -516,104 +544,49 @@ describe('Codex Limit Reset', () => {
     })
   })
 
-  it('keeps a plan that was confirmed while pruning looked at it, with the key its request was sent with', async () => {
+  it('lets two confirmations of one login through one at a time: one spend, whatever they name', async () => {
+    // The same plan confirmed twice at once (a double click, two windows).
     await withFakeHome(async (h) => {
       await setup(h, { credits: 2 })
-      const rt = await runtime(h)
-      const main = await rt.resolve('codex:main')
-      const plan = await rt.limitResetPlan(main)
-      const file = limitResetFile(rt.paths.stateDir, plan.operationId!)
-      await setMode(h, 'lost')
-      // Pruning, with a clock a day ahead, has read the plan as one nobody confirmed. Before it removes anything the
-      // plan is confirmed: the request is sent, a reset is used and the answer is lost.
-      let confirmed = 0
-      await pruneLimitResetRecords(rt.paths.stateDir, new Date(Date.now() + RECORD_KEEP_MS + 60_000), {
-        afterRead: async (r) => {
-          assert.equal(r.operationId, plan.operationId)
-          assert.equal(r.state, 'planned')
-          const err = await failure(rt.limitResetUse(main, plan.operationId!))
-          assert.equal(err.code, 'outcome-unknown')
-          confirmed++
-        },
-      })
-      assert.equal(confirmed, 1)
-      assert.equal((await hostState(h)).spends, 1)
-      const [first] = await consumes(h)
-      // The record is still there, unresolved, with that key.
-      const kept = JSON.parse(await readFile(file, 'utf8')) as { state: string; idempotencyKey: string }
-      assert.equal(kept.state, 'pending')
-      assert.equal(kept.idempotencyKey, first!.key)
-      // So the retry repeats that request instead of making a new one.
-      await setMode(h, 'reset')
-      const rt2 = await runtime(h)
-      const seen = await rt2.limitResetPlan(await rt2.resolve('codex:work'))
-      assert.equal(seen.unresolved, true)
-      assert.equal(seen.operationId, plan.operationId)
-      const r = await rt2.limitResetUse(await rt2.resolve('codex:work'), seen.operationId!)
-      assert.equal(r.outcome, 'already-done')
-      assert.equal(r.resumed, true)
-      assert.deepEqual(
-        (await consumes(h)).map((c) => c.key),
-        [first!.key, first!.key],
+      const [a, b] = [await runtime(h), await runtime(h)]
+      const plan = await a.limitResetPlan(await a.resolve('codex:main'))
+      await setMode(h, 'slow')
+      const [x, y] = await Promise.all([
+        a.limitResetUse(await a.resolve('codex:main'), plan.operationId!),
+        b.limitResetUse(await b.resolve('codex:work'), plan.operationId!),
+      ])
+      assert.deepEqual([x.outcome, y.outcome], ['reset', 'reset'])
+      assert.equal(
+        [x, y].filter((r) => r.replayed).length,
+        1,
+        'the second one is told the first one’s answer',
       )
+      assert.equal((await consumes(h)).length, 1)
+      assert.equal((await hostState(h)).spends, 1)
+    })
+    // Two plans of the same login, shown before either was confirmed: the later confirmation is out of date.
+    await withFakeHome(async (h) => {
+      await setup(h, { credits: 2 })
+      const [a, b] = [await runtime(h), await runtime(h)]
+      const p1 = await a.limitResetPlan(await a.resolve('codex:main'))
+      const p2 = await b.limitResetPlan(await b.resolve('codex:work'))
+      assert.notEqual(p1.operationId, p2.operationId)
+      await setMode(h, 'slow')
+      const done = await Promise.allSettled([
+        a.limitResetUse(await a.resolve('codex:main'), p1.operationId!),
+        b.limitResetUse(await b.resolve('codex:work'), p2.operationId!),
+      ])
+      const ok = done.filter((d) => d.status === 'fulfilled')
+      const no = done.filter((d) => d.status === 'rejected')
+      assert.equal(ok.length, 1)
+      assert.equal(no.length, 1)
+      const err = (no[0] as PromiseRejectedResult).reason as LimitResetError
+      assert.equal(err.code, 'plan-outdated')
+      assert.match(err.message, /nothing was sent/)
+      assert.equal((await consumes(h)).length, 1)
       const s = await hostState(h)
       assert.equal(s.spends, 1)
       assert.equal(s.credits, 1)
     })
-  })
-
-  it('refuses a plan shown more than a day ago at the confirmation, and sends nothing', async () => {
-    await withFakeHome(async (h) => {
-      await setup(h)
-      const rt = await runtime(h)
-      const main = await rt.resolve('codex:main')
-      const plan = await rt.limitResetPlan(main)
-      const [made] = await listLimitResetRecords(rt.paths.stateDir)
-      const old = { ...made!, createdAt: new Date(Date.now() - RECORD_KEEP_MS - 1000).toISOString() }
-      await writeLimitResetRecord(rt.paths.stateDir, old)
-      const err = await failure(rt.limitResetUse(main, plan.operationId!))
-      assert.equal(err.code, 'plan-outdated')
-      assert.match(err.message, /shown more than a day ago/)
-      assert.match(err.message, /nothing was sent; run `sideby quota reset codex:main`/)
-      assert.deepEqual(await consumes(h), [])
-      assert.equal((await hostState(h)).spends, 0)
-      // It was never made unresolved, so pruning may remove it, and the next plan is a new one that can be used.
-      assert.deepEqual(await listLimitResetRecords(rt.paths.stateDir), [old])
-      const next = await rt.limitResetPlan(main)
-      assert.notEqual(next.operationId, plan.operationId)
-      assert.deepEqual(
-        (await listLimitResetRecords(rt.paths.stateDir)).map((r) => r.operationId),
-        [next.operationId],
-      )
-      assert.equal((await rt.limitResetUse(main, next.operationId!)).outcome, 'reset')
-      assert.equal((await consumes(h)).length, 1)
-    })
-  })
-
-  it('does not send a confirmed plan once the account is signed in as another login under the same name', async () => {
-    // codex:other is alone in its login, so its group of accounts is the same before and after: only the login moved.
-    for (const [why, again] of [
-      ['another workspace', (h: FakeHome) => signIn(h, '.codex-other', WS_C)],
-      ['another user', (h: FakeHome) => signIn(h, '.codex-other', WS_B, USER_2)],
-      ['a sign-in that cannot be read', (h: FakeHome) => h.write('.codex-other/auth.json', '{}', 0o600)],
-    ] as const) {
-      await withFakeHome(async (h) => {
-        await setup(h)
-        const rt = await runtime(h)
-        const plan = await rt.limitResetPlan(await rt.resolve('codex:other'))
-        assert.equal(plan.canUse, true, why)
-        await again(h)
-        const rt2 = await runtime(h)
-        const other = await rt2.resolve('codex:other')
-        assert.deepEqual(await rt2.sameLogin(other), [], 'still the same group of accounts')
-        const err = await failure(rt2.limitResetUse(other, plan.operationId!))
-        assert.equal(err.code, 'plan-outdated', why)
-        assert.match(err.message, /nothing was sent/)
-        assert.match(err.message, /sideby quota reset codex:other/)
-        assert.deepEqual(await consumes(h), [], why)
-        assert.equal((await hostState(h)).spends, 0)
-        assert.equal((await listLimitResetRecords(rt2.paths.stateDir))[0]!.state, 'planned')
-      })
-    }
   })
 })

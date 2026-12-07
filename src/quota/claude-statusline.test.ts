@@ -111,7 +111,7 @@ describe('claude statusline setup', () => {
     })
   })
 
-  it('keeps a refreshInterval the user set', async () => {
+  it('sets refreshInterval only where it is not set: a user value, an older sideby wrap, a wrap without a backup', async () => {
     await withFakeHome(async (h) => {
       const file = await setup(
         h,
@@ -121,9 +121,6 @@ describe('claude statusline setup', () => {
       assert.equal(JSON.parse(await readFile(file, 'utf8')).statusLine.refreshInterval, 5)
       assert.equal((await claudeStatusline.plan(ctx(h))).status, 'enabled')
     })
-  })
-
-  it('offers only the refresh to a status line an older sideby wrapped; teardown still restores the original', async () => {
     await withFakeHome(async (h) => {
       // What an older sideby left: the wrapped file without refreshInterval, and a backup naming it.
       const old = ORIGINAL.replace(
@@ -168,9 +165,6 @@ describe('claude statusline setup', () => {
       assert.equal((await claudeStatusline.teardown(ctx(h))).ok, true)
       assert.equal(await readFile(file, 'utf8'), ORIGINAL)
     })
-  })
-
-  it('adds the refresh without a backup, leaving teardown to refuse as before', async () => {
     await withFakeHome(async (h) => {
       const file = await setup(
         h,
@@ -184,7 +178,7 @@ describe('claude statusline setup', () => {
     })
   })
 
-  it('is blocked when settings.json is missing or not a JSON object', async () => {
+  it('is blocked, writing nothing, when settings.json is missing or not a JSON object, or sideby is not on PATH or only in the npx cache', async () => {
     await withFakeHome(async (h) => {
       await installSideby(h)
       const missing = await claudeStatusline.plan(ctx(h))
@@ -196,9 +190,6 @@ describe('claude statusline setup', () => {
       assert.equal((await claudeStatusline.plan(ctx(h))).status, 'blocked')
       assert.equal(await readFile(h.path('.claude/settings.json'), 'utf8'), '{ broken')
     })
-  })
-
-  it('is blocked when sideby is not on PATH or only in the npx cache', async () => {
     await withFakeHome(async (h) => {
       const file = await h.write('.claude/settings.json', ORIGINAL)
       const none = await claudeStatusline.apply(ctx(h))

@@ -76,7 +76,7 @@ async function refused(p: Promise<unknown>, code: string) {
 }
 
 describe('sideby edit', () => {
-  it('opens the real file of a linked account in the default text editor and names who shares it, writing nothing', async () => {
+  it('opens the real file of a linked account and names who shares it, a file of its own has neither, writing nothing', async () => {
     await withFakeHome(async (h) => {
       const { rt, calls } = await setup(h, 'darwin')
       const before = await snapshot(h.home)
@@ -91,49 +91,23 @@ describe('sideby edit', () => {
       assert.ok(Value.Check(OUTPUT_SCHEMAS.edit!, r))
       assert.ok(!JSON.stringify(r).includes(SECRET))
     })
-  })
-
-  it('gives a file of its own no target and no one to share with; --path opens nothing', async () => {
     await withFakeHome(async (h) => {
       const { rt, calls } = await setup(h, 'darwin')
       const r = await editSettings(rt, 'claude:solo', { open: false })
-      assert.equal(r.target, undefined)
-      assert.deepEqual(r.sharedWith, [])
-      assert.equal(r.opened, false)
+      assert.equal(r.target, undefined, 'own file has no target')
+      assert.deepEqual(r.sharedWith, [], 'own file is shared with no one')
+      assert.equal(r.opened, false, '--path opens nothing')
       assert.deepEqual(calls, [])
       const main = await editSettings(rt, 'claude:main', { open: false })
-      assert.deepEqual(main.sharedWith, ['claude:work'])
+      assert.deepEqual(main.sharedWith, ['claude:work'], 'main names who links to it')
     })
   })
 
-  it('opens the family’s own file: config.toml for codex', async () => {
-    await withFakeHome(async (h) => {
-      const { rt, calls } = await setup(h, 'linux')
-      const r = await editSettings(rt, 'codex:main')
-      assert.equal(r.file, 'config.toml')
-      assert.deepEqual(calls, [{ cmd: 'xdg-open', args: [h.path('.codex/config.toml')] }])
-    })
-  })
-
-  it('on WSL hands the Windows path to cmd.exe start, and says so when it fails', async () => {
+  it('says what to do when the file is missing, cannot be opened (also on WSL), or the system is not supported', async () => {
     await withFakeHome(async (h) => {
       const failing = await setup(h, 'linux', { wslMount: '/mnt', code: 1 })
       await refused(editSettings(failing.rt, 'claude:solo'), 'open-failed')
     })
-    await withFakeHome(async (h) => {
-      const { rt, calls } = await setup(h, 'linux', { wslMount: '/mnt' })
-      const r = await editSettings(rt, 'claude:solo')
-      const file = h.path('.claude-solo/settings.json')
-      assert.deepEqual(calls[0], { cmd: 'wslpath', args: ['-w', file] })
-      assert.deepEqual(calls[1], {
-        cmd: '/mnt/c/Windows/System32/cmd.exe',
-        args: ['/c', 'start', '', `\\\\wsl.localhost\\Fake${file.replaceAll('/', '\\')}`],
-      })
-      assert.equal(r.opened, true)
-    })
-  })
-
-  it('says what to do when the file is missing, cannot be opened, or the system is not supported', async () => {
     await withFakeHome(async (h) => {
       const { rt } = await setup(h, 'linux', { code: 3 })
       await refused(editSettings(rt, 'claude:empty'), 'settings-missing')
@@ -146,7 +120,7 @@ describe('sideby edit', () => {
     })
   })
 
-  it('opens the file in the configured editor through the command line in its app bundle on macOS', async () => {
+  it('on macOS opens the configured editor through its app bundle, then the command on PATH, then open -a, and Zed’s cli', async () => {
     await withFakeHome(async (h) => {
       await bundled(h, 'Cursor', 'Contents/Resources/app/bin/cursor')
       const { rt, calls } = await setup(h, 'darwin', { editor: 'cursor' })
@@ -162,9 +136,6 @@ describe('sideby edit', () => {
       assert.equal(r.editor, 'cursor')
       assert.ok(Value.Check(OUTPUT_SCHEMAS.edit!, r))
     })
-  })
-
-  it('on macOS takes the command on PATH next, then open -a, and Zed’s cli from its bundle', async () => {
     await withFakeHome(async (h) => {
       const code = await onPath(h, 'code')
       const { rt, calls } = await setup(h, 'darwin', { editor: 'vscode' })
@@ -204,7 +175,7 @@ describe('sideby edit', () => {
     })
   })
 
-  it('on Linux runs the editor on PATH, else falls back to the default program', async () => {
+  it('on Linux runs the editor on PATH, else the default program; on WSL cmd.exe start with the Windows path', async () => {
     await withFakeHome(async (h) => {
       const code = await onPath(h, 'code')
       const { rt, calls } = await setup(h, 'linux', { editor: 'vscode' })
@@ -220,9 +191,30 @@ describe('sideby edit', () => {
       // Cursor is not on PATH: the default program opened it, and the result says so.
       assert.equal(r.editor, 'system')
     })
+    await withFakeHome(async (h) => {
+      const { rt, calls } = await setup(h, 'linux')
+      const r = await editSettings(rt, 'codex:main')
+      assert.equal(r.file, 'config.toml', 'codex opens its own config.toml')
+      assert.deepEqual(calls, [{ cmd: 'xdg-open', args: [h.path('.codex/config.toml')] }])
+    })
+    await withFakeHome(async (h) => {
+      const { rt, calls } = await setup(h, 'linux', { wslMount: '/mnt' })
+      const r = await editSettings(rt, 'claude:solo')
+      const file = h.path('.claude-solo/settings.json')
+      assert.deepEqual(calls[0], { cmd: 'wslpath', args: ['-w', file] }, 'WSL path')
+      assert.deepEqual(
+        calls[1],
+        {
+          cmd: '/mnt/c/Windows/System32/cmd.exe',
+          args: ['/c', 'start', '', `\\\\wsl.localhost\\Fake${file.replaceAll('/', '\\')}`],
+        },
+        'WSL cmd.exe start',
+      )
+      assert.equal(r.opened, true)
+    })
   })
 
-  it('keeps the default program for `system`, and a one-off editor wins over the config', async () => {
+  it('keeps the default program for `system`, a one-off editor wins, and config `editor` takes only the list', async () => {
     await withFakeHome(async (h) => {
       await bundled(h, 'Cursor', 'Contents/Resources/app/bin/cursor')
       const { rt, calls } = await setup(h, 'darwin', { editor: 'system' })
@@ -238,9 +230,6 @@ describe('sideby edit', () => {
       await refused(editSettings(rt, 'claude:solo', { editor: 'notepad' as 'zed' }), 'bad-editor')
       assert.equal(calls.length, 2)
     })
-  })
-
-  it('takes config `editor` only from the list, and `config get` explains it', async () => {
     await withFakeHome(async (h) => {
       const file = h.path(CONFIG)
       await assert.rejects(editConfigPath(file, 'editor', 'notepad'), ConfigError)

@@ -51,7 +51,7 @@ describe('moving config `network` to the shared settings file (ADR-0099)', () =>
     })
   })
 
-  it('reads a shared file deleted after the move as off: the old section never comes back', async () => {
+  it('keeps a shared file that exists and only writes the mark; reads one deleted after the move as off', async () => {
     await withFakeHome(async (h) => {
       await h.write('.config/sideby/config.json', JSON.stringify({ network: { guard: true, allow: ['US'] } }))
       assert.deepEqual(await readNetworkGuard(h.env, { migrate: true }), {
@@ -67,18 +67,37 @@ describe('moving config `network` to the shared settings file (ADR-0099)', () =>
       })
       await assert.rejects(stat(guardConfigPath(h.env)), { code: 'ENOENT' })
     })
-  })
-
-  it('reads without writing unless asked to move: `sideby network`, the Panel, a preview and the hook', async () => {
     await withFakeHome(async (h) => {
       await h.write('.config/sideby/config.json', JSON.stringify({ network: { guard: true, allow: ['US'] } }))
-      assert.deepEqual(await readNetworkGuard(h.env), { state: 'on', allow: ['US'], allowIp: [] })
-      await assert.rejects(stat(guardConfigPath(h.env)), { code: 'ENOENT' })
-      await assert.rejects(stat(migratedMarkPath(h.env)), { code: 'ENOENT' })
+      const shared = `${JSON.stringify({ version: 1, guard: false, allow: ['SG'] })}\n`
+      const file = await h.write('.config/network-guard/config.json', shared, 0o600)
+      assert.deepEqual(
+        await readNetworkGuard(h.env, { migrate: true }),
+        { state: 'off', allow: ['SG'], allowIp: [] },
+        'an existing shared file wins',
+      )
+      assert.equal(await readFile(file, 'utf8'), shared, 'existing shared file kept')
+      await stat(migratedMarkPath(h.env))
+      await rm(file)
+      assert.deepEqual(
+        await readNetworkGuard(h.env, { migrate: true }),
+        { state: 'off', allow: [], allowIp: [] },
+        'existing shared file deleted later',
+      )
     })
   })
 
-  it('writes nothing when config has no `network` section, or there is no config', async () => {
+  it('writes nothing unless asked to move, when config has no `network` section, or there is no config', async () => {
+    await withFakeHome(async (h) => {
+      await h.write('.config/sideby/config.json', JSON.stringify({ network: { guard: true, allow: ['US'] } }))
+      assert.deepEqual(
+        await readNetworkGuard(h.env),
+        { state: 'on', allow: ['US'], allowIp: [] },
+        'plain read',
+      )
+      await assert.rejects(stat(guardConfigPath(h.env)), { code: 'ENOENT' })
+      await assert.rejects(stat(migratedMarkPath(h.env)), { code: 'ENOENT' })
+    })
     await withFakeHome(async (h) => {
       assert.deepEqual(await readNetworkGuard(h.env, { migrate: true }), {
         state: 'off',
@@ -93,27 +112,6 @@ describe('moving config `network` to the shared settings file (ADR-0099)', () =>
       })
       await assert.rejects(stat(guardConfigPath(h.env)), { code: 'ENOENT' })
       await assert.rejects(stat(migratedMarkPath(h.env)), { code: 'ENOENT' })
-    })
-  })
-
-  it('keeps a shared file that already exists and only writes the mark', async () => {
-    await withFakeHome(async (h) => {
-      await h.write('.config/sideby/config.json', JSON.stringify({ network: { guard: true, allow: ['US'] } }))
-      const shared = `${JSON.stringify({ version: 1, guard: false, allow: ['SG'] })}\n`
-      const file = await h.write('.config/network-guard/config.json', shared, 0o600)
-      assert.deepEqual(await readNetworkGuard(h.env, { migrate: true }), {
-        state: 'off',
-        allow: ['SG'],
-        allowIp: [],
-      })
-      assert.equal(await readFile(file, 'utf8'), shared)
-      await stat(migratedMarkPath(h.env))
-      await rm(file)
-      assert.deepEqual(await readNetworkGuard(h.env, { migrate: true }), {
-        state: 'off',
-        allow: [],
-        allowIp: [],
-      })
     })
   })
 })

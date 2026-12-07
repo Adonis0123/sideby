@@ -28,7 +28,7 @@ describe('next (Handoff, spec §3.13)', () => {
     await fakeHost(h, 'claude')
   }
 
-  it('starts the account with the lowest quota pressure, as `run` would, passing host arguments on', async () => {
+  it('starts the account with the lowest quota pressure (only among the listed ones with --among), as `run` would; --dry-run and --json only recommend', async () => {
     await withFakeHome(async (h) => {
       await claudeAccounts(h)
       await cache(h, 'main', 95, 40)
@@ -42,9 +42,6 @@ describe('next (Handoff, spec §3.13)', () => {
       assert.equal(rec?.env.CLAUDE_CONFIG_DIR, h.path('.claude-lab'))
       assert.deepEqual(rec?.argv.slice(-2), ['--print', 'hi'])
     })
-  })
-
-  it('--dry-run and --json only recommend, and never start the host', async () => {
     await withFakeHome(async (h) => {
       await claudeAccounts(h)
       await cache(h, 'main', 95, 40)
@@ -63,9 +60,6 @@ describe('next (Handoff, spec §3.13)', () => {
       )
       assert.deepEqual(await readHostLog(h, 'claude'), [])
     })
-  })
-
-  it('--among ranks only the listed accounts, and names the valid ones for a bad ref (ADR-0102)', async () => {
     await withFakeHome(async (h) => {
       await claudeAccounts(h)
       await cache(h, 'main', 95, 40)
@@ -89,7 +83,7 @@ describe('next (Handoff, spec §3.13)', () => {
     })
   })
 
-  it('past the Takeover Limit starts the least used account under 100%, and says so (a Last Resort)', async () => {
+  it('past the Takeover Limit starts the least used account under 100% (a Last Resort), before an API account, which needs --include-api', async () => {
     await withFakeHome(async (h) => {
       await claudeAccounts(h)
       await cache(h, 'main', 92, 40, 3)
@@ -121,9 +115,28 @@ describe('next (Handoff, spec §3.13)', () => {
       const [rec] = await readHostLog(h, 'claude')
       assert.equal(rec?.env.CLAUDE_CONFIG_DIR, h.path('.claude-work'))
     })
+    await withFakeHome(async (h) => {
+      await claudeAccounts(h)
+      for (const n of ['main', 'work', 'lab']) await cache(h, n, 100, 50)
+      await h.write('.claude-key/proxy.env', 'ANTHROPIC_BASE_URL=https://example.invalid\n', 0o600)
+      const r = await sideby(h, ['next', 'claude', '--dry-run'])
+      assert.equal(r.code, 1)
+      assert.match(r.err, /add --include-api/)
+      const api = await sideby(h, ['next', 'claude', '--dry-run', '--include-api'])
+      assert.equal(api.code, 0, api.err)
+      assert.match(api.out, /Next: claude:key \(API account, pay per use\)/)
+      // A subscription past the Takeover Limit but under 100% comes before an API account.
+      await cache(h, 'lab', 95, 50)
+      const tight = await sideby(h, ['next', 'claude', '--dry-run', '--include-api'])
+      assert.equal(tight.code, 0, tight.err)
+      assert.match(
+        tight.out,
+        /Next: claude:lab \(every claude account is past its limit \(85% of a 5-hour window/,
+      )
+    })
   })
 
-  it('starts nothing when every account has a window used up, and says which comes back first', async () => {
+  it('starts nothing when every window is used up, no account has quota data, or the family has no quota source, and says what to do', async () => {
     await withFakeHome(async (h) => {
       await claudeAccounts(h)
       await cache(h, 'main', 100, 40, 3)
@@ -147,9 +160,6 @@ describe('next (Handoff, spec §3.13)', () => {
       assert.ok(Date.parse(plan.earliestReset.at) - Date.now() < 2 * 3600_000)
       assert.deepEqual(await readHostLog(h, 'claude'), [])
     })
-  })
-
-  it('starts nothing when no account has quota data, and keeps host arguments in the suggested command', async () => {
     await withFakeHome(async (h) => {
       await claudeAccounts(h)
       const r = await sideby(h, ['next', 'claude', '--', '--model', 'opus'])
@@ -168,31 +178,6 @@ describe('next (Handoff, spec §3.13)', () => {
       assert.equal(typo.code, 2)
       assert.match(typo.err, /put Host arguments after `--`/)
     })
-  })
-
-  it('leaves API accounts out unless --include-api', async () => {
-    await withFakeHome(async (h) => {
-      await claudeAccounts(h)
-      for (const n of ['main', 'work', 'lab']) await cache(h, n, 100, 50)
-      await h.write('.claude-key/proxy.env', 'ANTHROPIC_BASE_URL=https://example.invalid\n', 0o600)
-      const r = await sideby(h, ['next', 'claude', '--dry-run'])
-      assert.equal(r.code, 1)
-      assert.match(r.err, /add --include-api/)
-      const api = await sideby(h, ['next', 'claude', '--dry-run', '--include-api'])
-      assert.equal(api.code, 0, api.err)
-      assert.match(api.out, /Next: claude:key \(API account, pay per use\)/)
-      // A subscription past the Takeover Limit but under 100% comes before an API account.
-      await cache(h, 'lab', 95, 50)
-      const tight = await sideby(h, ['next', 'claude', '--dry-run', '--include-api'])
-      assert.equal(tight.code, 0, tight.err)
-      assert.match(
-        tight.out,
-        /Next: claude:lab \(every claude account is past its limit \(85% of a 5-hour window/,
-      )
-    })
-  })
-
-  it('a family without a public quota source, a missing family or argument each say what to do', async () => {
     await withFakeHome(async (h) => {
       const pi = await sideby(h, ['next', 'pi', '--json'])
       assert.equal(pi.code, 1)
@@ -208,7 +193,7 @@ describe('next (Handoff, spec §3.13)', () => {
     })
   })
 
-  it('a pick command starts the account with the most room, or the main account without quota data (ADR-0035)', async () => {
+  it('a pick command starts the account with the most room, or the main account without quota data, and new offers one once (ADR-0035)', async () => {
     await withFakeHome(async (h) => {
       await claudeAccounts(h)
       await h.write(
@@ -322,6 +307,16 @@ describe('next (Handoff, spec §3.13)', () => {
       assert.equal(config.pickCommands, undefined)
       assert.doesNotMatch(await readFile(h.path('.config/sideby/shell-init.zsh'), 'utf8'), /^function cc /m)
     })
+    await withFakeHome(async (h) => {
+      await codexMain(h)
+      await fakeHost(h, 'codex')
+      const second = await sideby(h, ['new', 'codex', 'work', '--json'])
+      assert.equal(second.code, 0, second.err)
+      const offer = checkSchema('new', second.out).pickCommandOffer as { name: string; command: string }
+      assert.deepEqual(offer, { name: 'cx', command: 'sideby alias add cx --pick codex' })
+      const third = await sideby(h, ['new', 'codex', 'lab'])
+      assert.doesNotMatch(third.out, /--pick/)
+    })
   })
 
   it('shell-init setup shows the line first, adds it with --yes, and undo takes it out', async () => {
@@ -347,19 +342,6 @@ describe('next (Handoff, spec §3.13)', () => {
       assert.equal(checkSchema('shell-init-setup', undo.out).status, 'removed')
       assert.equal(await readFile(h.path('.zshrc'), 'utf8'), 'export EDITOR=vim\n')
       assert.equal((await sideby(h, ['shell-init', 'setup', 'fish'])).code, 2)
-    })
-  })
-
-  it('new offers a pick command once, when a family gets its second subscription account', async () => {
-    await withFakeHome(async (h) => {
-      await codexMain(h)
-      await fakeHost(h, 'codex')
-      const second = await sideby(h, ['new', 'codex', 'work', '--json'])
-      assert.equal(second.code, 0, second.err)
-      const offer = checkSchema('new', second.out).pickCommandOffer as { name: string; command: string }
-      assert.deepEqual(offer, { name: 'cx', command: 'sideby alias add cx --pick codex' })
-      const third = await sideby(h, ['new', 'codex', 'lab'])
-      assert.doesNotMatch(third.out, /--pick/)
     })
   })
 })
@@ -390,7 +372,7 @@ describe('same login (spec §3.21)', () => {
     await fakeHost(h, 'claude')
   }
 
-  it('lists the same login on each member, in valid --json and as `= main` in the table', async () => {
+  it('lists the same login on each member and shows its freshest reading there, in --json and the tables', async () => {
     await withFakeHome(async (h) => {
       await twoDirsOneLogin(h)
       const r = await sideby(h, ['list', '--json'])
@@ -406,9 +388,6 @@ describe('same login (spec §3.21)', () => {
       assert.match(human.out, /claude:main = 001/)
       assert.match(human.out, /share one quota/)
     })
-  })
-
-  it('shows the freshest reading of the login on every member, with where it came from', async () => {
     await withFakeHome(async (h) => {
       await twoDirsOneLogin(h)
       await cache(h, 'main', 25, 6)

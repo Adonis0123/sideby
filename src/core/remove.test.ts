@@ -11,7 +11,7 @@ import { quotaStoreFile } from './quota-store.ts'
 import { RemoveError } from './remove.ts'
 
 describe('account removal (ADR-0087)', () => {
-  it('refuses to remove a Main Account and leaves disk untouched', async () => {
+  it('refuses to remove a Main Account or one with a live session, and leaves disk untouched', async () => {
     await withFakeHome(async (h) => {
       await h.write('.claude/settings.json', '{}')
       const rt = await createRuntime({ env: h.env })
@@ -21,11 +21,8 @@ describe('account removal (ADR-0087)', () => {
         () => rt.removeAccount('claude:main'),
         (e: unknown) => e instanceof RemoveError && e.code === 'main-account',
       )
-      assert.ok(await lstatOrNull(h.path('.claude/settings.json')))
+      assert.ok(await lstatOrNull(h.path('.claude/settings.json')), 'main account')
     })
-  })
-
-  it('refuses when the account has a live session', async () => {
     await withFakeHome(async (h) => {
       await h.write('.claude/settings.json', '{}')
       await h.write('.claude-work/settings.json', '{}')
@@ -39,7 +36,7 @@ describe('account removal (ADR-0087)', () => {
         () => rt.removeAccount('claude:work'),
         (e: unknown) => e instanceof RemoveError && e.code === 'live-sessions',
       )
-      assert.ok(await lstatOrNull(h.path('.claude-work')))
+      assert.ok(await lstatOrNull(h.path('.claude-work')), 'live session')
     })
   })
 

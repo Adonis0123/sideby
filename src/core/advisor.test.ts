@@ -69,37 +69,41 @@ async function setUp(h: FakeHome) {
 }
 
 describe('Advisor (spec §3.41)', () => {
-  it('groups subscription Accounts by the file they share, leaves API Accounts out and reads only the one key', async () => {
-    await withFakeHome(async (h) => {
-      const { all } = await setUp(h)
-      const groups = await advisorGroups(all, ctx(h))
-      assert.deepEqual(
-        groups.map((g) => [g.accounts, g.state, g.undo]),
-        [
-          [['claude:main', 'claude:001'], 'sonnet', false],
-          [['claude:002'], 'off', false],
-          [['claude:003'], 'missing', false],
-        ],
-      )
-      assert.match(groups[2]?.reason ?? '', /doctor --fix/)
-      assert.ok(!JSON.stringify(groups).includes(MARKER))
-    })
-  })
-
-  it('tells a full model id, a value it does not know and an empty one apart', async () => {
-    await withFakeHome(async (h) => {
-      const a = acct(h, 'main')
-      const state = async (v: unknown) => {
-        await h.write('.claude/settings.json', JSON.stringify({ advisorModel: v }))
-        const [g] = await advisorGroups([a], ctx(h))
-        return [g?.state, g?.model]
-      }
-      assert.deepEqual(await state('Opus'), ['opus', undefined])
-      assert.deepEqual(await state('claude-opus-5-5'), ['other', 'claude-opus-5-5'])
-      assert.deepEqual(await state('not a model; rm -rf'), ['other', undefined])
-      assert.deepEqual(await state(42), ['other', undefined])
-      assert.deepEqual(await state(''), ['off', undefined])
-    })
+  it('groups subscription Accounts by the file they share, leaves API Accounts out, reads only the one key and tells its values apart', async () => {
+    {
+      const c = 'grouping'
+      await withFakeHome(async (h) => {
+        const { all } = await setUp(h)
+        const groups = await advisorGroups(all, ctx(h))
+        assert.deepEqual(
+          groups.map((g) => [g.accounts, g.state, g.undo]),
+          [
+            [['claude:main', 'claude:001'], 'sonnet', false],
+            [['claude:002'], 'off', false],
+            [['claude:003'], 'missing', false],
+          ],
+          c,
+        )
+        assert.match(groups[2]?.reason ?? '', /doctor --fix/, c)
+        assert.ok(!JSON.stringify(groups).includes(MARKER), c)
+      })
+    }
+    {
+      const c = 'model values'
+      await withFakeHome(async (h) => {
+        const a = acct(h, 'main')
+        const state = async (v: unknown) => {
+          await h.write('.claude/settings.json', JSON.stringify({ advisorModel: v }))
+          const [g] = await advisorGroups([a], ctx(h))
+          return [g?.state, g?.model]
+        }
+        assert.deepEqual(await state('Opus'), ['opus', undefined], c)
+        assert.deepEqual(await state('claude-opus-5-5'), ['other', 'claude-opus-5-5'], c)
+        assert.deepEqual(await state('not a model; rm -rf'), ['other', undefined], c)
+        assert.deepEqual(await state(42), ['other', undefined], c)
+        assert.deepEqual(await state(''), ['off', undefined], c)
+      })
+    }
   })
 
   it('a model writes only advisorModel where it differs, keeps the rest, creates no file or link, and unlocks', async () => {
@@ -149,67 +153,6 @@ describe('Advisor (spec §3.41)', () => {
       })
       assert.deepEqual([again.ok, again.results.length], [false, 0])
       assert.match(again.message, /already Opus/)
-    })
-  })
-
-  it('off removes the key, undo puts each file back, and a second undo has nothing to do', async () => {
-    await withFakeHome(async (h) => {
-      const { main, own, all } = await setUp(h)
-      await writeFile(join(own.dir, 'settings.json'), '{"model":"x","advisorModel":""}\n')
-      const r = await setAdvisor(all, ctx(h), 'off', {
-        configFile: configFile(h),
-        unlock: false,
-        apiBetasOff: false,
-      })
-      assert.deepEqual([r.ok, r.results.length, r.unlocked], [true, 1, false])
-      assert.deepEqual(await json(join(main.dir, 'settings.json')), { env: { X: MARKER } })
-      await assert.rejects(stat(configFile(h)))
-      assert.deepEqual(
-        (await advisorGroups(all, ctx(h))).map((g) => [g.state, g.undo]),
-        [
-          ['off', true],
-          ['off', false],
-          ['missing', false],
-        ],
-      )
-      const u = await undoAdvisor(all, ctx(h), {
-        configFile: configFile(h),
-        unlock: false,
-        apiBetasOff: false,
-      })
-      assert.equal(u.ok, true)
-      assert.equal((await json(join(main.dir, 'settings.json'))).advisorModel, 'sonnet')
-      assert.equal(
-        (await undoAdvisor(all, ctx(h), { configFile: configFile(h), unlock: false, apiBetasOff: false })).ok,
-        false,
-      )
-    })
-  })
-
-  it('undo removes a key that was not there and says when sideby still unlocks', async () => {
-    await withFakeHome(async (h) => {
-      const { own, all } = await setUp(h)
-      await setAdvisor(all, ctx(h), 'fable', { configFile: configFile(h), unlock: false, apiBetasOff: false })
-      const u = await undoAdvisor(all, ctx(h), {
-        configFile: configFile(h),
-        unlock: true,
-        apiBetasOff: false,
-      })
-      assert.equal(u.ok, true)
-      assert.match(u.message, /advisor unlock off/)
-      assert.deepEqual(await json(join(own.dir, 'settings.json')), { model: 'x' })
-    })
-  })
-
-  it('undo leaves a setting the user changed since, also after off', async () => {
-    await withFakeHome(async (h) => {
-      const { main, all } = await setUp(h)
-      await setAdvisor(all, ctx(h), 'off', { configFile: configFile(h), unlock: false, apiBetasOff: false })
-      await writeFile(join(main.dir, 'settings.json'), '{"advisorModel":"opus"}\n')
-      const groups = await advisorGroups(all, ctx(h))
-      assert.deepEqual([groups[0]?.state, groups[0]?.undo], ['opus', false])
-      await undoAdvisor(all, ctx(h), { configFile: configFile(h), unlock: false, apiBetasOff: false })
-      assert.equal(await readFile(join(main.dir, 'settings.json'), 'utf8'), '{"advisorModel":"opus"}\n')
     })
   })
 
@@ -282,21 +225,6 @@ describe('Advisor (spec §3.41)', () => {
       assert.deepEqual(await json(configFile(h)), { editor: 'vscode' })
     })
   })
-
-  it('status names a variable that hides the advisor', async () => {
-    await withFakeHome(async (h) => {
-      const st = await advisorStatus([], ctx(h, { ...h.env, CLAUDE_CODE_DISABLE_ADVISOR_TOOL: '1' }), {
-        unlock: true,
-        apiBetasOff: false,
-      })
-      assert.deepEqual(st, {
-        groups: [],
-        unlock: true,
-        apiBetasOff: false,
-        envOff: 'CLAUDE_CODE_DISABLE_ADVISOR_TOOL',
-      })
-    })
-  })
 })
 
 describe('a settings file whose env turns experimental features off (spec §3.41)', () => {
@@ -332,58 +260,71 @@ describe('a settings file whose env turns experimental features off (spec §3.41
     })
   })
 
-  it('a model also removes it, keeping every other env entry, and undo puts the file back byte for byte', async () => {
-    await withFakeHome(async (h) => {
-      const a = acct(h, 'main')
-      const before = pretty({ model: 'sonnet', env: { [BETAS]: '1', FOO: MARKER } })
-      await h.write('.claude/settings.json', before)
-      const groups = await advisorGroups([a], ctx(h))
-      const plan = advisorPlan(groups, 'opus', { unlock: false, apiBetasOff: false })
-      assert.deepEqual([plan.todo.length, plan.betas.length, plan.unlock], [1, 1, true])
-      assert.equal(advisorPlan(groups, 'off', { unlock: false, apiBetasOff: false }).todo.length, 0)
-      const r = await setAdvisor([a], ctx(h), 'opus', {
-        configFile: configFile(h),
-        unlock: false,
-        apiBetasOff: false,
+  it('a model also removes it, keeping every other env entry and an env it emptied, and undo puts the file back byte for byte', async () => {
+    {
+      const c = 'model differs'
+      await withFakeHome(async (h) => {
+        const a = acct(h, 'main')
+        const before = pretty({ model: 'sonnet', env: { [BETAS]: '1', FOO: MARKER } })
+        await h.write('.claude/settings.json', before)
+        const groups = await advisorGroups([a], ctx(h))
+        const plan = advisorPlan(groups, 'opus', { unlock: false, apiBetasOff: false })
+        assert.deepEqual([plan.todo.length, plan.betas.length, plan.unlock], [1, 1, true], c)
+        assert.equal(advisorPlan(groups, 'off', { unlock: false, apiBetasOff: false }).todo.length, 0, c)
+        const r = await setAdvisor([a], ctx(h), 'opus', {
+          configFile: configFile(h),
+          unlock: false,
+          apiBetasOff: false,
+        })
+        assert.equal(r.ok, true, c)
+        assert.match(r.results[0]?.message ?? '', /Removed env\.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS/, c)
+        assert.match(r.message, /other experimental features back on/, c)
+        assert.ok(!JSON.stringify(r).includes(MARKER), c)
+        assert.deepEqual(
+          await json(join(a.dir, 'settings.json')),
+          {
+            model: 'sonnet',
+            env: { FOO: MARKER },
+            advisorModel: 'opus',
+          },
+          c,
+        )
+        const dir = h.path('.local/state/sideby/advisor')
+        for (const f of await readdir(dir))
+          assert.ok(!(await readFile(join(dir, f), 'utf8')).includes(MARKER), c)
+        const [after] = await advisorGroups([a], ctx(h))
+        assert.deepEqual([after?.state, after?.betasOff, after?.undo], ['opus', undefined, true], c)
+        assert.equal(
+          (await undoAdvisor([a], ctx(h), { configFile: configFile(h), unlock: true, apiBetasOff: false }))
+            .ok,
+          true,
+          c,
+        )
+        assert.equal(await readFile(join(a.dir, 'settings.json'), 'utf8'), before, c)
       })
-      assert.equal(r.ok, true)
-      assert.match(r.results[0]?.message ?? '', /Removed env\.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS/)
-      assert.match(r.message, /other experimental features back on/)
-      assert.ok(!JSON.stringify(r).includes(MARKER))
-      assert.deepEqual(await json(join(a.dir, 'settings.json')), {
-        model: 'sonnet',
-        env: { FOO: MARKER },
-        advisorModel: 'opus',
+    }
+    {
+      const c = 'model already named'
+      await withFakeHome(async (h) => {
+        const a = acct(h, 'main')
+        await h.write('.claude/settings.json', pretty({ advisorModel: 'opus', env: { [BETAS]: 'yes' } }))
+        const plan = advisorPlan(await advisorGroups([a], ctx(h)), 'opus', {
+          unlock: true,
+          apiBetasOff: false,
+        })
+        assert.deepEqual([plan.todo.length, plan.betas.length, plan.unlock], [1, 1, false], c)
+        const r = await setAdvisor([a], ctx(h), 'opus', {
+          configFile: configFile(h),
+          unlock: true,
+          apiBetasOff: false,
+        })
+        assert.deepEqual([r.ok, r.results.length], [true, 1], c)
+        assert.deepEqual(await json(join(a.dir, 'settings.json')), { advisorModel: 'opus', env: {} }, c)
+        // Undo names only what it really puts back: the env entry, not the model the file already named.
+        const [g] = await advisorGroups([a], ctx(h))
+        assert.deepEqual([g?.undo, g?.undoModel, g?.undoBetas], [true, undefined, '"yes"'], c)
       })
-      const dir = h.path('.local/state/sideby/advisor')
-      for (const f of await readdir(dir)) assert.ok(!(await readFile(join(dir, f), 'utf8')).includes(MARKER))
-      const [after] = await advisorGroups([a], ctx(h))
-      assert.deepEqual([after?.state, after?.betasOff, after?.undo], ['opus', undefined, true])
-      assert.equal(
-        (await undoAdvisor([a], ctx(h), { configFile: configFile(h), unlock: true, apiBetasOff: false })).ok,
-        true,
-      )
-      assert.equal(await readFile(join(a.dir, 'settings.json'), 'utf8'), before)
-    })
-  })
-
-  it('removes it where the file already names the model, and keeps an env it emptied', async () => {
-    await withFakeHome(async (h) => {
-      const a = acct(h, 'main')
-      await h.write('.claude/settings.json', pretty({ advisorModel: 'opus', env: { [BETAS]: 'yes' } }))
-      const plan = advisorPlan(await advisorGroups([a], ctx(h)), 'opus', { unlock: true, apiBetasOff: false })
-      assert.deepEqual([plan.todo.length, plan.betas.length, plan.unlock], [1, 1, false])
-      const r = await setAdvisor([a], ctx(h), 'opus', {
-        configFile: configFile(h),
-        unlock: true,
-        apiBetasOff: false,
-      })
-      assert.deepEqual([r.ok, r.results.length], [true, 1])
-      assert.deepEqual(await json(join(a.dir, 'settings.json')), { advisorModel: 'opus', env: {} })
-      // Undo names only what it really puts back: the env entry, not the model the file already named.
-      const [g] = await advisorGroups([a], ctx(h))
-      assert.deepEqual([g?.undo, g?.undoModel, g?.undoBetas], [true, undefined, '"yes"'])
-    })
+    }
   })
 
   it('a file that no longer looks as the preview showed it is not written', async () => {
@@ -410,19 +351,78 @@ describe('a settings file whose env turns experimental features off (spec §3.41
     })
   })
 
-  it('undo names the model it puts back, and no env entry when the change removed none', async () => {
-    await withFakeHome(async (h) => {
-      const a = acct(h, 'main')
-      await h.write('.claude/settings.json', pretty({ advisorModel: 'sonnet' }))
-      const opts = { configFile: configFile(h), unlock: true, apiBetasOff: false }
-      assert.equal((await setAdvisor([a], ctx(h), 'opus', opts)).ok, true)
-      const [g] = await advisorGroups([a], ctx(h))
-      assert.deepEqual([g?.undoModel, g?.undoBetas], ['"sonnet"', undefined])
-      assert.equal((await undoAdvisor([a], ctx(h), opts)).ok, true)
-      await h.write('.claude/settings.json', pretty({}))
-      assert.equal((await setAdvisor([a], ctx(h), 'fable', opts)).ok, true)
-      assert.equal((await advisorGroups([a], ctx(h)))[0]?.undoModel, 'removed')
-    })
+  it('undo puts back, and names, exactly what the change did, and a second undo has nothing to do', async () => {
+    {
+      const c = 'off then undo'
+      await withFakeHome(async (h) => {
+        const { main, own, all } = await setUp(h)
+        await writeFile(join(own.dir, 'settings.json'), '{"model":"x","advisorModel":""}\n')
+        const r = await setAdvisor(all, ctx(h), 'off', {
+          configFile: configFile(h),
+          unlock: false,
+          apiBetasOff: false,
+        })
+        assert.deepEqual([r.ok, r.results.length, r.unlocked], [true, 1, false], c)
+        assert.deepEqual(await json(join(main.dir, 'settings.json')), { env: { X: MARKER } }, c)
+        await assert.rejects(stat(configFile(h)), c)
+        assert.deepEqual(
+          (await advisorGroups(all, ctx(h))).map((g) => [g.state, g.undo]),
+          [
+            ['off', true],
+            ['off', false],
+            ['missing', false],
+          ],
+          c,
+        )
+        const u = await undoAdvisor(all, ctx(h), {
+          configFile: configFile(h),
+          unlock: false,
+          apiBetasOff: false,
+        })
+        assert.equal(u.ok, true, c)
+        assert.equal((await json(join(main.dir, 'settings.json'))).advisorModel, 'sonnet', c)
+        assert.equal(
+          (await undoAdvisor(all, ctx(h), { configFile: configFile(h), unlock: false, apiBetasOff: false }))
+            .ok,
+          false,
+          c,
+        )
+      })
+    }
+    {
+      const c = 'undo removes a key that was not there'
+      await withFakeHome(async (h) => {
+        const { own, all } = await setUp(h)
+        await setAdvisor(all, ctx(h), 'fable', {
+          configFile: configFile(h),
+          unlock: false,
+          apiBetasOff: false,
+        })
+        const u = await undoAdvisor(all, ctx(h), {
+          configFile: configFile(h),
+          unlock: true,
+          apiBetasOff: false,
+        })
+        assert.equal(u.ok, true, c)
+        assert.match(u.message, /advisor unlock off/, c)
+        assert.deepEqual(await json(join(own.dir, 'settings.json')), { model: 'x' }, c)
+      })
+    }
+    {
+      const c = 'undo names the model'
+      await withFakeHome(async (h) => {
+        const a = acct(h, 'main')
+        await h.write('.claude/settings.json', pretty({ advisorModel: 'sonnet' }))
+        const opts = { configFile: configFile(h), unlock: true, apiBetasOff: false }
+        assert.equal((await setAdvisor([a], ctx(h), 'opus', opts)).ok, true, c)
+        const [g] = await advisorGroups([a], ctx(h))
+        assert.deepEqual([g?.undoModel, g?.undoBetas], ['"sonnet"', undefined], c)
+        assert.equal((await undoAdvisor([a], ctx(h), opts)).ok, true, c)
+        await h.write('.claude/settings.json', pretty({}))
+        assert.equal((await setAdvisor([a], ctx(h), 'fable', opts)).ok, true, c)
+        assert.equal((await advisorGroups([a], ctx(h)))[0]?.undoModel, 'removed', c)
+      })
+    }
   })
 
   it('a change waits for another sideby change of the same file, and gives up without writing', async () => {
@@ -451,116 +451,141 @@ describe('a settings file whose env turns experimental features off (spec §3.41
     })
   })
 
-  it('undo leaves the variable alone when the user set it again, and off never touches it', async () => {
-    await withFakeHome(async (h) => {
-      const a = acct(h, 'main')
-      await h.write('.claude/settings.json', pretty({ env: { [BETAS]: '1' } }))
-      await setAdvisor([a], ctx(h), 'fable', { configFile: configFile(h), unlock: true, apiBetasOff: false })
-      await writeFile(
-        join(a.dir, 'settings.json'),
-        pretty({ env: { FOO: 'x', [BETAS]: 'true' }, advisorModel: 'fable' }),
-      )
-      assert.equal(
-        (await undoAdvisor([a], ctx(h), { configFile: configFile(h), unlock: true, apiBetasOff: false })).ok,
-        true,
-      )
-      assert.deepEqual(await json(join(a.dir, 'settings.json')), { env: { FOO: 'x', [BETAS]: 'true' } })
-      const mid = pretty({ a: 1, advisorModel: 'opus', env: { [BETAS]: '1' }, z: 2 })
-      await writeFile(join(a.dir, 'settings.json'), mid)
-      const off = await setAdvisor([a], ctx(h), 'off', {
-        configFile: configFile(h),
-        unlock: true,
-        apiBetasOff: false,
+  it('undo leaves what the user changed since, the model or the variable, and off never touches the variable', async () => {
+    {
+      const c = 'user changed the model after off'
+      await withFakeHome(async (h) => {
+        const { main, all } = await setUp(h)
+        await setAdvisor(all, ctx(h), 'off', { configFile: configFile(h), unlock: false, apiBetasOff: false })
+        await writeFile(join(main.dir, 'settings.json'), '{"advisorModel":"opus"}\n')
+        const groups = await advisorGroups(all, ctx(h))
+        assert.deepEqual([groups[0]?.state, groups[0]?.undo], ['opus', false], c)
+        await undoAdvisor(all, ctx(h), { configFile: configFile(h), unlock: false, apiBetasOff: false })
+        assert.equal(await readFile(join(main.dir, 'settings.json'), 'utf8'), '{"advisorModel":"opus"}\n', c)
       })
-      assert.equal(off.ok, true)
-      assert.deepEqual(await json(join(a.dir, 'settings.json')), { a: 1, env: { [BETAS]: '1' }, z: 2 })
-      assert.equal(
-        (await undoAdvisor([a], ctx(h), { configFile: configFile(h), unlock: true, apiBetasOff: false })).ok,
-        true,
-      )
-      assert.equal(await readFile(join(a.dir, 'settings.json'), 'utf8'), mid)
-    })
-  })
-
-  it('status names the variable when sideby itself runs with it, and a false value does not count', async () => {
-    await withFakeHome(async (h) => {
-      assert.equal(
-        (await advisorStatus([], ctx(h, { ...h.env, [BETAS]: '1' }), { unlock: true, apiBetasOff: false }))
-          .envOff,
-        BETAS,
-      )
-      assert.equal(
-        (await advisorStatus([], ctx(h, { ...h.env, [BETAS]: '0' }), { unlock: true, apiBetasOff: false }))
-          .envOff,
-        undefined,
-      )
-      const env: Record<string, string> = { [BETAS]: 'true' }
-      assert.equal(unlockAdvisorEnv(env, 'claude', { kind: 'subscription' }), false)
-    })
-  })
-})
-
-describe('unlocking the advisor at launch (spec §3.41)', () => {
-  it('sets the variable for a Claude subscription Account only, and never over a variable that turns it off', () => {
-    const sub = { kind: 'subscription' as const }
-    const env: Record<string, string> = {}
-    assert.equal(unlockAdvisorEnv(env, 'claude', sub), true)
-    assert.equal(env[ADVISOR_UNLOCK_VAR], '1')
-    for (const [fam, kind, e] of [
-      ['claude', 'api', {}],
-      ['codex', 'subscription', {}],
-      ['claude', 'subscription', { CLAUDE_CODE_DISABLE_ADVISOR_TOOL: '1' }],
-      ['claude', 'subscription', { CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: 'true' }],
-      ['claude', 'subscription', { [ADVISOR_UNLOCK_VAR]: '0' }],
-    ] as const) {
-      const copy: Record<string, string> = { ...e }
-      assert.equal(unlockAdvisorEnv(copy, fam, { kind }), false)
-      assert.deepEqual(copy, e)
+    }
+    {
+      const c = 'user set the variable again'
+      await withFakeHome(async (h) => {
+        const a = acct(h, 'main')
+        await h.write('.claude/settings.json', pretty({ env: { [BETAS]: '1' } }))
+        await setAdvisor([a], ctx(h), 'fable', {
+          configFile: configFile(h),
+          unlock: true,
+          apiBetasOff: false,
+        })
+        await writeFile(
+          join(a.dir, 'settings.json'),
+          pretty({ env: { FOO: 'x', [BETAS]: 'true' }, advisorModel: 'fable' }),
+        )
+        assert.equal(
+          (await undoAdvisor([a], ctx(h), { configFile: configFile(h), unlock: true, apiBetasOff: false }))
+            .ok,
+          true,
+          c,
+        )
+        assert.deepEqual(await json(join(a.dir, 'settings.json')), { env: { FOO: 'x', [BETAS]: 'true' } }, c)
+        const mid = pretty({ a: 1, advisorModel: 'opus', env: { [BETAS]: '1' }, z: 2 })
+        await writeFile(join(a.dir, 'settings.json'), mid)
+        const off = await setAdvisor([a], ctx(h), 'off', {
+          configFile: configFile(h),
+          unlock: true,
+          apiBetasOff: false,
+        })
+        assert.equal(off.ok, true, c)
+        assert.deepEqual(await json(join(a.dir, 'settings.json')), { a: 1, env: { [BETAS]: '1' }, z: 2 }, c)
+        assert.equal(
+          (await undoAdvisor([a], ctx(h), { configFile: configFile(h), unlock: true, apiBetasOff: false }))
+            .ok,
+          true,
+          c,
+        )
+        assert.equal(await readFile(join(a.dir, 'settings.json'), 'utf8'), mid, c)
+      })
     }
   })
 
-  it('prepareLaunch sets it only while config advisor.unlock is on, for Claude subscription runs', async () => {
-    await withFakeHome(async (h) => {
-      const { claudePlugin } = await import('../families/claude/index.ts')
-      await h.write('.claude/settings.json', '{}')
-      await h.write('.claude-api/settings.json', '{}')
-      await h.write('.claude-api/proxy.env', 'ANTHROPIC_BASE_URL=https://example.com\n', 0o600)
-      const launch = async (ref: string, command: 'run' | 'login' = 'run', env = h.env) => {
-        const rt = await createRuntime({ env, builtins: [asBuiltin(claudePlugin)] })
-        return (await rt.prepareLaunch(ref, [], command)).env[ADVISOR_UNLOCK_VAR]
-      }
-      await h.write('.config/sideby/config.json', '{"claudeMod":false}\n')
-      assert.equal(await launch('claude:main'), undefined)
-      await h.write('.config/sideby/config.json', '{"claudeMod":false,"advisor":{"unlock":true}}\n')
-      assert.equal(await launch('claude:main'), '1')
-      assert.equal(await launch('claude:api'), undefined)
-      assert.equal(await launch('claude:main', 'login'), undefined)
-      assert.equal(
-        await launch('claude:main', 'run', { ...h.env, CLAUDE_CODE_DISABLE_ADVISOR_TOOL: '1' }),
-        undefined,
-      )
-    })
+  it('status names a variable sideby itself runs with that hides the advisor, and a false value does not count', async () => {
+    {
+      const c = 'advisor tool off'
+      await withFakeHome(async (h) => {
+        const st = await advisorStatus([], ctx(h, { ...h.env, CLAUDE_CODE_DISABLE_ADVISOR_TOOL: '1' }), {
+          unlock: true,
+          apiBetasOff: false,
+        })
+        assert.deepEqual(
+          st,
+          {
+            groups: [],
+            unlock: true,
+            apiBetasOff: false,
+            envOff: 'CLAUDE_CODE_DISABLE_ADVISOR_TOOL',
+          },
+          c,
+        )
+      })
+    }
+    {
+      const c = 'experimental betas off'
+      await withFakeHome(async (h) => {
+        assert.equal(
+          (await advisorStatus([], ctx(h, { ...h.env, [BETAS]: '1' }), { unlock: true, apiBetasOff: false }))
+            .envOff,
+          BETAS,
+          c,
+        )
+        assert.equal(
+          (await advisorStatus([], ctx(h, { ...h.env, [BETAS]: '0' }), { unlock: true, apiBetasOff: false }))
+            .envOff,
+          undefined,
+          c,
+        )
+        const env: Record<string, string> = { [BETAS]: 'true' }
+        assert.equal(unlockAdvisorEnv(env, 'claude', { kind: 'subscription' }), false, c)
+      })
+    }
   })
 })
 
-describe('API Accounts that share a file which turns experimental features off (spec §3.41)', () => {
+describe('launch variables, and API Accounts that share a file which turns experimental features off (spec §3.41)', () => {
   const BETAS = 'CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS'
   const CONFIG = '{"claudeMod":false}\n'
   const pretty = (o: object) => `${JSON.stringify(o, null, 2)}\n`
 
-  it('apiBetasEnv sets the variable for a Claude API Account only, and never over a value already set', () => {
-    const env: Record<string, string> = { KEEP: 'x' }
-    assert.equal(apiBetasEnv(env, 'claude', { kind: 'api' }), true)
-    assert.deepEqual(env, { KEEP: 'x', [BETAS]: '1' })
-    for (const [fam, kind, e] of [
-      ['claude', 'subscription', {}],
-      ['codex', 'api', {}],
-      ['claude', 'api', { [BETAS]: '0' }],
-      ['claude', 'api', { [BETAS]: '' }],
-    ] as const) {
-      const copy: Record<string, string> = { ...e }
-      assert.equal(apiBetasEnv(copy, fam, { kind }), false)
-      assert.deepEqual(copy, e)
+  it('sets each launch variable for its own kind of Claude Account only, and never over a value already set', () => {
+    {
+      const c = 'unlockAdvisorEnv'
+      const sub = { kind: 'subscription' as const }
+      const env: Record<string, string> = {}
+      assert.equal(unlockAdvisorEnv(env, 'claude', sub), true, c)
+      assert.equal(env[ADVISOR_UNLOCK_VAR], '1', c)
+      for (const [fam, kind, e] of [
+        ['claude', 'api', {}],
+        ['codex', 'subscription', {}],
+        ['claude', 'subscription', { CLAUDE_CODE_DISABLE_ADVISOR_TOOL: '1' }],
+        ['claude', 'subscription', { CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: 'true' }],
+        ['claude', 'subscription', { [ADVISOR_UNLOCK_VAR]: '0' }],
+      ] as const) {
+        const copy: Record<string, string> = { ...e }
+        assert.equal(unlockAdvisorEnv(copy, fam, { kind }), false, `${c} ${fam} ${kind}`)
+        assert.deepEqual(copy, e, `${c} ${fam} ${kind}`)
+      }
+    }
+    {
+      const c = 'apiBetasEnv'
+      const env: Record<string, string> = { KEEP: 'x' }
+      assert.equal(apiBetasEnv(env, 'claude', { kind: 'api' }), true, c)
+      assert.deepEqual(env, { KEEP: 'x', [BETAS]: '1' }, c)
+      for (const [fam, kind, e] of [
+        ['claude', 'subscription', {}],
+        ['codex', 'api', {}],
+        ['claude', 'api', { [BETAS]: '0' }],
+        ['claude', 'api', { [BETAS]: '' }],
+      ] as const) {
+        const copy: Record<string, string> = { ...e }
+        assert.equal(apiBetasEnv(copy, fam, { kind }), false, `${c} ${fam} ${kind}`)
+        assert.deepEqual(copy, e, `${c} ${fam} ${kind}`)
+      }
     }
   })
 
@@ -580,176 +605,222 @@ describe('API Accounts that share a file which turns experimental features off (
     return { before, runtime, launchEnv }
   }
 
-  it('one change removes it from the file and turns config claude.apiBetasOff on; undo puts both back', async () => {
-    await withFakeHome(async (h) => {
-      const { before, runtime, launchEnv } = await shared(h)
-      assert.equal((await launchEnv('claude:api'))[BETAS], undefined)
-      const rt = await runtime()
-      const st = await rt.advisor()
-      assert.equal(st.apiBetasOff, false)
-      assert.deepEqual(
-        st.groups.map((g) => [g.accounts, g.apiAccounts, g.betasOff]),
-        [[['claude:main', 'claude:work'], ['claude:api'], true]],
-      )
-      const plan = advisorPlan(st.groups, 'opus', st)
-      assert.deepEqual([plan.betas.length, plan.apiAccounts, plan.apiBetas], [1, ['claude:api'], true])
-      assert.equal(advisorPlan(st.groups, 'off', st).apiBetas, false)
-
-      const r = await rt.advisorSet('opus')
-      assert.deepEqual([r.ok, r.apiBetas], [true, true])
-      assert.match(r.message, /claude:api still get CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1 from sideby/)
-      assert.deepEqual(await json(h.path('.claude/settings.json')), {
-        model: 'sonnet',
-        env: { X: MARKER },
-        advisorModel: 'opus',
-      })
-      assert.deepEqual((await json(configFile(h))).claude, { apiBetasOff: true })
-      // The API Account gets it from sideby now; the subscription Accounts do not.
-      assert.equal((await launchEnv('claude:api'))[BETAS], '1')
-      assert.equal((await launchEnv('claude:main'))[BETAS], undefined)
-      const after = await (await runtime()).advisor()
-      assert.deepEqual(
-        [after.apiBetasOff, after.groups[0]?.undo, after.groups[0]?.undoApiBetas],
-        [true, true, true],
-      )
-      const dir = h.path('.local/state/sideby/advisor')
-      for (const f of await readdir(dir)) assert.ok(!(await readFile(join(dir, f), 'utf8')).includes(MARKER))
-      for (const out of [st, r, after]) assert.ok(!JSON.stringify(out).includes(MARKER))
-      assert.ok(!(await readFile(configFile(h), 'utf8')).includes(MARKER))
-
-      const u = await (await runtime()).advisorUndo()
-      assert.deepEqual([u.ok, u.apiBetas], [true, false])
-      assert.match(u.message, /no longer adds CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS/)
-      assert.equal(await readFile(h.path('.claude/settings.json'), 'utf8'), before)
-      assert.equal((await stat(h.path('.claude/settings.json'))).mode & 0o777, 0o644)
-      assert.ok((await lstat(h.path('.claude-api/settings.json'))).isSymbolicLink())
-      assert.deepEqual(await json(configFile(h)), { claudeMod: false, advisor: { unlock: true } })
-      assert.equal((await launchEnv('claude:api'))[BETAS], undefined)
-    })
-  })
-
-  it('undo that cannot take a busy file writes nothing there and keeps config claude.apiBetasOff on', async () => {
-    await withFakeHome(async (h) => {
-      const { runtime } = await shared(h)
-      // A second file, used by subscription two and API Account api2, that also turns experimental features off.
-      await h.write('.claude-two/settings.json', pretty({ env: { [BETAS]: '1' } }), 0o644)
-      await mkdir(h.path('.claude-api2'), { recursive: true })
-      await symlink(h.path('.claude-two/settings.json'), h.path('.claude-api2/settings.json'))
-      await h.write('.claude-api2/proxy.env', 'ANTHROPIC_BASE_URL=https://example.com\n', 0o600)
-      assert.equal((await (await runtime()).advisorSet('opus')).ok, true)
-      const { lockedSettingsChange, SETTINGS_BUSY, settingsLockWait } = await import(
-        './claude-settings-file.ts'
-      )
-      const groups = (await (await runtime()).advisor()).groups
-      assert.equal(groups.filter((g) => g.undoApiBetas).length, 2)
-      const busy = groups.find((g) => g.accounts.includes('claude:two'))?.file ?? ''
-      const two = await readFile(h.path('.claude-two/settings.json'), 'utf8')
-      const wait = settingsLockWait.timeoutMs
-      settingsLockWait.timeoutMs = 100
-      try {
-        let u: Awaited<ReturnType<Awaited<ReturnType<typeof runtime>>['advisorUndo']>> | undefined
-        await lockedSettingsChange(h.path('.local/state/sideby'), busy, async () => {
-          u = await (await runtime()).advisorUndo()
-          return null
-        })
-        assert.deepEqual(
-          u?.results.map((r) => [r.ok, r.message]),
-          [
-            [true, 'Put back.'],
-            [false, SETTINGS_BUSY],
-          ],
+  it('prepareLaunch adds a variable only while its config is on, and the environment and proxy.env still decide', async () => {
+    {
+      const c = 'advisor.unlock'
+      await withFakeHome(async (h) => {
+        const { claudePlugin } = await import('../families/claude/index.ts')
+        await h.write('.claude/settings.json', '{}')
+        await h.write('.claude-api/settings.json', '{}')
+        await h.write('.claude-api/proxy.env', 'ANTHROPIC_BASE_URL=https://example.com\n', 0o600)
+        const launch = async (ref: string, command: 'run' | 'login' = 'run', env = h.env) => {
+          const rt = await createRuntime({ env, builtins: [asBuiltin(claudePlugin)] })
+          return (await rt.prepareLaunch(ref, [], command)).env[ADVISOR_UNLOCK_VAR]
+        }
+        await h.write('.config/sideby/config.json', '{"claudeMod":false}\n')
+        assert.equal(await launch('claude:main'), undefined, c)
+        await h.write('.config/sideby/config.json', '{"claudeMod":false,"advisor":{"unlock":true}}\n')
+        assert.equal(await launch('claude:main'), '1', c)
+        assert.equal(await launch('claude:api'), undefined, c)
+        assert.equal(await launch('claude:main', 'login'), undefined, c)
+        assert.equal(
+          await launch('claude:main', 'run', { ...h.env, CLAUDE_CODE_DISABLE_ADVISOR_TOOL: '1' }),
+          undefined,
+          c,
         )
-        assert.equal(u?.apiBetas, undefined)
-      } finally {
-        settingsLockWait.timeoutMs = wait
-      }
-      // The busy file still lacks the variable, so its API Account still gets it from sideby.
-      assert.equal(await readFile(h.path('.claude-two/settings.json'), 'utf8'), two)
-      assert.deepEqual((await json(configFile(h))).claude, { apiBetasOff: true })
-      const again = await (await runtime()).advisorUndo()
-      assert.deepEqual([again.ok, again.apiBetas], [true, false])
-    })
-  })
-
-  it("the Account's proxy.env and the environment still decide", async () => {
-    await withFakeHome(async (h) => {
-      const { runtime, launchEnv } = await shared(h)
-      await (await runtime()).advisorSet('sonnet')
-      await h.write('.claude-api/proxy.env', `ANTHROPIC_BASE_URL=https://example.com\n${BETAS}=0\n`, 0o600)
-      assert.equal((await launchEnv('claude:api'))[BETAS], '0')
-      await h.write('.claude-api/proxy.env', 'ANTHROPIC_BASE_URL=https://example.com\n', 0o600)
-      const { claudePlugin } = await import('../families/claude/index.ts')
-      const rt = await createRuntime({
-        env: { ...h.env, [BETAS]: 'false' },
-        builtins: [asBuiltin(claudePlugin)],
       })
-      assert.equal((await rt.prepareLaunch('claude:api', [], 'run')).env[BETAS], 'false')
-    })
-  })
-
-  it('with config claude.apiBetasOff already on, the change and its undo leave it on', async () => {
-    await withFakeHome(async (h) => {
-      const { before, runtime } = await shared(h)
-      await h.write('.config/sideby/config.json', '{"claudeMod":false,"claude":{"apiBetasOff":true}}\n')
-      const st = await (await runtime()).advisor()
-      const plan = advisorPlan(st.groups, 'opus', st)
-      assert.deepEqual([plan.apiAccounts, plan.apiBetas], [['claude:api'], false])
-      const r = await (await runtime()).advisorSet('opus')
-      assert.deepEqual([r.ok, r.apiBetas], [true, undefined])
-      const u = await (await runtime()).advisorUndo()
-      assert.deepEqual([u.ok, u.apiBetas], [true, undefined])
-      assert.equal(await readFile(h.path('.claude/settings.json'), 'utf8'), before)
-      assert.deepEqual((await json(configFile(h))).claude, { apiBetasOff: true })
-    })
-  })
-
-  it('undo leaves the config alone once the user turned it off, and keeps it on while a file still lacks the variable', async () => {
-    await withFakeHome(async (h) => {
-      const { runtime } = await shared(h)
-      await (await runtime()).advisorSet('opus')
-      await h.write('.config/sideby/config.json', '{"claudeMod":false,"claude":{"apiBetasOff":false}}\n')
-      const u = await (await runtime()).advisorUndo()
-      assert.deepEqual([u.ok, u.apiBetas], [true, undefined])
-      assert.deepEqual((await json(configFile(h))).claude, { apiBetasOff: false })
-
-      // The user put a value of their own into env meanwhile that is not true: the variable does not come back, so
-      // the API Accounts keep getting it from sideby.
-      await h.write('.config/sideby/config.json', CONFIG)
-      await (await runtime()).advisorSet('opus')
-      const s = pretty({ model: 'sonnet', env: { X: MARKER }, advisorModel: 'opus' })
-      assert.equal(await readFile(h.path('.claude/settings.json'), 'utf8'), s)
-      await writeFile(
-        h.path('.claude/settings.json'),
-        pretty({ model: 'sonnet', env: { [BETAS]: '0' }, advisorModel: 'opus' }),
-      )
-      const kept = await (await runtime()).advisorUndo()
-      assert.deepEqual([kept.ok, kept.apiBetas], [true, undefined])
-      assert.match(kept.message, /still get CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS from sideby/)
-      assert.deepEqual((await json(configFile(h))).claude, { apiBetasOff: true })
-    })
-  })
-
-  it('a file only API Accounts use is never offered, and a subscription-only file never turns the config on', async () => {
-    await withFakeHome(async (h) => {
-      const api = acct(h, 'api', 'claude', 'api')
-      const main = acct(h, 'main')
-      const apiFile = pretty({ env: { [BETAS]: '1' } })
-      await h.write('.claude-api/settings.json', apiFile)
-      await h.write('.claude/settings.json', pretty({ env: { [BETAS]: '1' } }))
-      const groups = await advisorGroups([main, api], ctx(h))
-      assert.deepEqual(
-        groups.map((g) => [g.accounts, g.apiAccounts]),
-        [[['claude:main'], undefined]],
-      )
-      assert.equal(advisorPlan(groups, 'opus', { unlock: true, apiBetasOff: false }).apiBetas, false)
-      const r = await setAdvisor([main, api], ctx(h), 'opus', {
-        configFile: configFile(h),
-        unlock: true,
-        apiBetasOff: false,
+    }
+    {
+      const c = 'claude.apiBetasOff'
+      await withFakeHome(async (h) => {
+        const { runtime, launchEnv } = await shared(h)
+        await (await runtime()).advisorSet('sonnet')
+        await h.write('.claude-api/proxy.env', `ANTHROPIC_BASE_URL=https://example.com\n${BETAS}=0\n`, 0o600)
+        assert.equal((await launchEnv('claude:api'))[BETAS], '0', c)
+        await h.write('.claude-api/proxy.env', 'ANTHROPIC_BASE_URL=https://example.com\n', 0o600)
+        const { claudePlugin } = await import('../families/claude/index.ts')
+        const rt = await createRuntime({
+          env: { ...h.env, [BETAS]: 'false' },
+          builtins: [asBuiltin(claudePlugin)],
+        })
+        assert.equal((await rt.prepareLaunch('claude:api', [], 'run')).env[BETAS], 'false', c)
       })
-      assert.deepEqual([r.ok, r.apiBetas], [true, undefined])
-      assert.equal(await readFile(h.path('.claude-api/settings.json'), 'utf8'), apiFile)
-      await assert.rejects(stat(configFile(h)))
-    })
+    }
+  })
+
+  it('one change removes it from a file API Accounts share and turns config claude.apiBetasOff on; undo puts both back', async () => {
+    {
+      const c = 'shared with an API Account'
+      await withFakeHome(async (h) => {
+        const { before, runtime, launchEnv } = await shared(h)
+        assert.equal((await launchEnv('claude:api'))[BETAS], undefined, c)
+        const rt = await runtime()
+        const st = await rt.advisor()
+        assert.equal(st.apiBetasOff, false, c)
+        assert.deepEqual(
+          st.groups.map((g) => [g.accounts, g.apiAccounts, g.betasOff]),
+          [[['claude:main', 'claude:work'], ['claude:api'], true]],
+          c,
+        )
+        const plan = advisorPlan(st.groups, 'opus', st)
+        assert.deepEqual([plan.betas.length, plan.apiAccounts, plan.apiBetas], [1, ['claude:api'], true], c)
+        assert.equal(advisorPlan(st.groups, 'off', st).apiBetas, false, c)
+
+        const r = await rt.advisorSet('opus')
+        assert.deepEqual([r.ok, r.apiBetas], [true, true], c)
+        assert.match(
+          r.message,
+          /claude:api still get CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1 from sideby/,
+          c,
+        )
+        assert.deepEqual(
+          await json(h.path('.claude/settings.json')),
+          {
+            model: 'sonnet',
+            env: { X: MARKER },
+            advisorModel: 'opus',
+          },
+          c,
+        )
+        assert.deepEqual((await json(configFile(h))).claude, { apiBetasOff: true }, c)
+        // The API Account gets it from sideby now; the subscription Accounts do not.
+        assert.equal((await launchEnv('claude:api'))[BETAS], '1', c)
+        assert.equal((await launchEnv('claude:main'))[BETAS], undefined, c)
+        const after = await (await runtime()).advisor()
+        assert.deepEqual(
+          [after.apiBetasOff, after.groups[0]?.undo, after.groups[0]?.undoApiBetas],
+          [true, true, true],
+          c,
+        )
+        const dir = h.path('.local/state/sideby/advisor')
+        for (const f of await readdir(dir))
+          assert.ok(!(await readFile(join(dir, f), 'utf8')).includes(MARKER), c)
+        for (const out of [st, r, after]) assert.ok(!JSON.stringify(out).includes(MARKER), c)
+        assert.ok(!(await readFile(configFile(h), 'utf8')).includes(MARKER), c)
+
+        const u = await (await runtime()).advisorUndo()
+        assert.deepEqual([u.ok, u.apiBetas], [true, false], c)
+        assert.match(u.message, /no longer adds CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS/, c)
+        assert.equal(await readFile(h.path('.claude/settings.json'), 'utf8'), before, c)
+        assert.equal((await stat(h.path('.claude/settings.json'))).mode & 0o777, 0o644, c)
+        assert.ok((await lstat(h.path('.claude-api/settings.json'))).isSymbolicLink(), c)
+        assert.deepEqual(await json(configFile(h)), { claudeMod: false, advisor: { unlock: true } }, c)
+        assert.equal((await launchEnv('claude:api'))[BETAS], undefined, c)
+      })
+    }
+    {
+      const c = 'API-only and subscription-only files'
+      await withFakeHome(async (h) => {
+        const api = acct(h, 'api', 'claude', 'api')
+        const main = acct(h, 'main')
+        const apiFile = pretty({ env: { [BETAS]: '1' } })
+        await h.write('.claude-api/settings.json', apiFile)
+        await h.write('.claude/settings.json', pretty({ env: { [BETAS]: '1' } }))
+        const groups = await advisorGroups([main, api], ctx(h))
+        assert.deepEqual(
+          groups.map((g) => [g.accounts, g.apiAccounts]),
+          [[['claude:main'], undefined]],
+          c,
+        )
+        assert.equal(advisorPlan(groups, 'opus', { unlock: true, apiBetasOff: false }).apiBetas, false, c)
+        const r = await setAdvisor([main, api], ctx(h), 'opus', {
+          configFile: configFile(h),
+          unlock: true,
+          apiBetasOff: false,
+        })
+        assert.deepEqual([r.ok, r.apiBetas], [true, undefined], c)
+        assert.equal(await readFile(h.path('.claude-api/settings.json'), 'utf8'), apiFile, c)
+        await assert.rejects(stat(configFile(h)), c)
+      })
+    }
+  })
+
+  it('undo turns config claude.apiBetasOff off only when the change turned it on and every file has the variable back', async () => {
+    {
+      const c = 'busy file'
+      await withFakeHome(async (h) => {
+        const { runtime } = await shared(h)
+        // A second file, used by subscription two and API Account api2, that also turns experimental features off.
+        await h.write('.claude-two/settings.json', pretty({ env: { [BETAS]: '1' } }), 0o644)
+        await mkdir(h.path('.claude-api2'), { recursive: true })
+        await symlink(h.path('.claude-two/settings.json'), h.path('.claude-api2/settings.json'))
+        await h.write('.claude-api2/proxy.env', 'ANTHROPIC_BASE_URL=https://example.com\n', 0o600)
+        assert.equal((await (await runtime()).advisorSet('opus')).ok, true, c)
+        const { lockedSettingsChange, SETTINGS_BUSY, settingsLockWait } = await import(
+          './claude-settings-file.ts'
+        )
+        const groups = (await (await runtime()).advisor()).groups
+        assert.equal(groups.filter((g) => g.undoApiBetas).length, 2, c)
+        const busy = groups.find((g) => g.accounts.includes('claude:two'))?.file ?? ''
+        const two = await readFile(h.path('.claude-two/settings.json'), 'utf8')
+        const wait = settingsLockWait.timeoutMs
+        settingsLockWait.timeoutMs = 100
+        try {
+          let u: Awaited<ReturnType<Awaited<ReturnType<typeof runtime>>['advisorUndo']>> | undefined
+          await lockedSettingsChange(h.path('.local/state/sideby'), busy, async () => {
+            u = await (await runtime()).advisorUndo()
+            return null
+          })
+          assert.deepEqual(
+            u?.results.map((r) => [r.ok, r.message]),
+            [
+              [true, 'Put back.'],
+              [false, SETTINGS_BUSY],
+            ],
+            c,
+          )
+          assert.equal(u?.apiBetas, undefined, c)
+        } finally {
+          settingsLockWait.timeoutMs = wait
+        }
+        // The busy file still lacks the variable, so its API Account still gets it from sideby.
+        assert.equal(await readFile(h.path('.claude-two/settings.json'), 'utf8'), two, c)
+        assert.deepEqual((await json(configFile(h))).claude, { apiBetasOff: true }, c)
+        const again = await (await runtime()).advisorUndo()
+        assert.deepEqual([again.ok, again.apiBetas], [true, false], c)
+      })
+    }
+    {
+      const c = 'config already on'
+      await withFakeHome(async (h) => {
+        const { before, runtime } = await shared(h)
+        await h.write('.config/sideby/config.json', '{"claudeMod":false,"claude":{"apiBetasOff":true}}\n')
+        const st = await (await runtime()).advisor()
+        const plan = advisorPlan(st.groups, 'opus', st)
+        assert.deepEqual([plan.apiAccounts, plan.apiBetas], [['claude:api'], false], c)
+        const r = await (await runtime()).advisorSet('opus')
+        assert.deepEqual([r.ok, r.apiBetas], [true, undefined], c)
+        const u = await (await runtime()).advisorUndo()
+        assert.deepEqual([u.ok, u.apiBetas], [true, undefined], c)
+        assert.equal(await readFile(h.path('.claude/settings.json'), 'utf8'), before, c)
+        assert.deepEqual((await json(configFile(h))).claude, { apiBetasOff: true }, c)
+      })
+    }
+    {
+      const c = 'user turned it off, or a file still lacks the variable'
+      await withFakeHome(async (h) => {
+        const { runtime } = await shared(h)
+        await (await runtime()).advisorSet('opus')
+        await h.write('.config/sideby/config.json', '{"claudeMod":false,"claude":{"apiBetasOff":false}}\n')
+        const u = await (await runtime()).advisorUndo()
+        assert.deepEqual([u.ok, u.apiBetas], [true, undefined], c)
+        assert.deepEqual((await json(configFile(h))).claude, { apiBetasOff: false }, c)
+
+        // The user put a value of their own into env meanwhile that is not true: the variable does not come back, so
+        // the API Accounts keep getting it from sideby.
+        await h.write('.config/sideby/config.json', CONFIG)
+        await (await runtime()).advisorSet('opus')
+        const s = pretty({ model: 'sonnet', env: { X: MARKER }, advisorModel: 'opus' })
+        assert.equal(await readFile(h.path('.claude/settings.json'), 'utf8'), s, c)
+        await writeFile(
+          h.path('.claude/settings.json'),
+          pretty({ model: 'sonnet', env: { [BETAS]: '0' }, advisorModel: 'opus' }),
+        )
+        const kept = await (await runtime()).advisorUndo()
+        assert.deepEqual([kept.ok, kept.apiBetas], [true, undefined], c)
+        assert.match(kept.message, /still get CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS from sideby/, c)
+        assert.deepEqual((await json(configFile(h))).claude, { apiBetasOff: true }, c)
+      })
+    }
   })
 })

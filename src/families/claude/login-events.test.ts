@@ -34,6 +34,8 @@ const account = (h: FakeHome, kind: Account['kind'] = 'subscription'): Account =
   kind,
 })
 
+const side = (rec: string) => JSON.stringify({ ...JSON.parse(rec), isSidechain: true })
+
 const transcript = (h: FakeHome, session: string, lines: string[]) =>
   h.write(`.claude-work/projects/-demo/${session}.jsonl`, `${lines.join('\n')}\n`)
 
@@ -47,24 +49,25 @@ describe('saysLoginExpired', () => {
 })
 
 describe('readClaudeLoginEvents', () => {
-  it('reports the expiry record and no working turn after it', async () => {
+  it('reports the expiry record and the newest working turn, in the same or another session', async () => {
     await withFakeHome(async (h) => {
       await transcript(h, 's1', [
         turnRecord('2026-11-08T09:00:00.000Z'),
         expiredRecord('2026-11-08T10:00:00.000Z'),
       ])
       const e = await readClaudeLoginEvents(account(h))
-      assert.deepEqual(e, { expiredAt: '2026-11-08T10:00:00.000Z', workingAt: '2026-11-08T09:00:00.000Z' })
+      assert.deepEqual(
+        e,
+        { expiredAt: '2026-11-08T10:00:00.000Z', workingAt: '2026-11-08T09:00:00.000Z' },
+        'turn before expiry',
+      )
     })
-  })
-
-  it('sees a later successful turn, in the same or another session', async () => {
     await withFakeHome(async (h) => {
       await transcript(h, 's1', [expiredRecord('2026-11-08T10:00:00.000Z')])
       await transcript(h, 's2', [turnRecord('2026-11-08T11:00:00.000Z')])
       const e = await readClaudeLoginEvents(account(h))
-      assert.equal(e.expiredAt, '2026-11-08T10:00:00.000Z')
-      assert.equal(e.workingAt, '2026-11-08T11:00:00.000Z')
+      assert.equal(e.expiredAt, '2026-11-08T10:00:00.000Z', 'later turn in another session')
+      assert.equal(e.workingAt, '2026-11-08T11:00:00.000Z', 'later turn in another session')
     })
   })
 
@@ -91,16 +94,13 @@ describe('readClaudeLoginEvents', () => {
     })
   })
 
-  it('reads only the last 256 KiB of a transcript', async () => {
+  it('reads only main-chain records in the last 256 KiB of the newest main transcripts', async () => {
     await withFakeHome(async (h) => {
       const filler = turnRecord('2026-11-08T09:00:00.000Z').replace('Done.', 'x'.repeat(TAIL_BYTES))
       await transcript(h, 's1', [expiredRecord('2026-11-08T10:00:00.000Z'), filler])
       // The expiry record is outside the window; the long turn is cut by it, so nothing is seen.
-      assert.deepEqual(await readClaudeLoginEvents(account(h)), {})
+      assert.deepEqual(await readClaudeLoginEvents(account(h)), {}, 'tail only')
     })
-  })
-
-  it('reads only the newest main transcripts, not subagent ones', async () => {
     await withFakeHome(async (h) => {
       const old = await h.write(
         '.claude-work/projects/-demo/old.jsonl',
@@ -113,7 +113,33 @@ describe('readClaudeLoginEvents', () => {
         '.claude-work/projects/-demo/n0/subagents/agent-1.jsonl',
         `${expiredRecord('2026-11-08T12:00:00.000Z')}\n`,
       )
-      assert.deepEqual(await readClaudeLoginEvents(account(h)), { workingAt: '2026-11-08T09:00:00.000Z' })
+      assert.deepEqual(
+        await readClaudeLoginEvents(account(h)),
+        { workingAt: '2026-11-08T09:00:00.000Z' },
+        'newest main transcripts',
+      )
+    })
+    await withFakeHome(async (h) => {
+      await transcript(h, 's1', [
+        expiredRecord('2026-11-08T10:00:00.000Z'),
+        side(turnRecord('2026-11-08T11:00:00.000Z')),
+      ])
+      assert.deepEqual(
+        await readClaudeLoginEvents(account(h)),
+        { expiredAt: '2026-11-08T10:00:00.000Z' },
+        'a later sidechain success does not clear a main-chain expiry',
+      )
+    })
+    await withFakeHome(async (h) => {
+      await transcript(h, 's1', [
+        turnRecord('2026-11-08T09:00:00.000Z'),
+        side(expiredRecord('2026-11-08T10:00:00.000Z')),
+      ])
+      assert.deepEqual(
+        await readClaudeLoginEvents(account(h)),
+        { workingAt: '2026-11-08T09:00:00.000Z' },
+        'a sidechain-only expiry does not mark the account',
+      )
     })
   })
 })
@@ -136,28 +162,6 @@ describe('readClaudeLoginEvents listing', () => {
       await transcript(h, 's2', [turnRecord('2026-11-08T11:00:00.000Z')])
       await utimes(folder, tick, tick)
       assert.equal((await readClaudeLoginEvents(account(h))).workingAt, '2026-11-08T11:00:00.000Z')
-    })
-  })
-})
-
-describe('readClaudeLoginEvents and sub-agent records', () => {
-  const side = (rec: string) => JSON.stringify({ ...JSON.parse(rec), isSidechain: true })
-  it('a later sidechain success does not clear a main-chain expiry', async () => {
-    await withFakeHome(async (h) => {
-      await transcript(h, 's1', [
-        expiredRecord('2026-11-08T10:00:00.000Z'),
-        side(turnRecord('2026-11-08T11:00:00.000Z')),
-      ])
-      assert.deepEqual(await readClaudeLoginEvents(account(h)), { expiredAt: '2026-11-08T10:00:00.000Z' })
-    })
-  })
-  it('a sidechain-only expiry does not mark the account', async () => {
-    await withFakeHome(async (h) => {
-      await transcript(h, 's1', [
-        turnRecord('2026-11-08T09:00:00.000Z'),
-        side(expiredRecord('2026-11-08T10:00:00.000Z')),
-      ])
-      assert.deepEqual(await readClaudeLoginEvents(account(h)), { workingAt: '2026-11-08T09:00:00.000Z' })
     })
   })
 })

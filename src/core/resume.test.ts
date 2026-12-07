@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { utimes } from 'node:fs/promises'
 import { describe, it } from 'node:test'
 import { type FakeHome, withFakeHome } from '../../testing/index.ts'
+import { inCase } from '../case-test-helpers.ts'
 import { agyFamily, agyPlugin } from '../families/agy/index.ts'
 import { claudeFamily, claudePlugin } from '../families/claude/index.ts'
 import { codexFamily, codexPlugin } from '../families/codex/index.ts'
@@ -34,75 +35,110 @@ async function claudeStarted(h: FakeHome, dir: string, mtime?: Date) {
 }
 
 describe('resumedSession', () => {
-  it('reads the id from --resume, --resume= and -r for Claude and Grok, and only before --', () => {
-    for (const f of [claudeFamily, grokFamily]) {
-      assert.equal(f.resumedSession!(['--dangerously-skip-permissions', '--resume', ID]), ID)
-      assert.equal(f.resumedSession!([`--resume=${ID}`]), ID)
-      assert.equal(f.resumedSession!(['-r', ID]), ID)
-      // Titles, a bare --resume and --continue stay with the Host.
-      assert.equal(f.resumedSession!(['--resume', 'fix login']), undefined)
-      assert.equal(f.resumedSession!(['--resume']), undefined)
-      assert.equal(f.resumedSession!(['--continue']), undefined)
-      assert.equal(f.resumedSession!(['--', '--resume', ID]), undefined)
-    }
-    assert.equal(agyFamily.resumedSession!(['--conversation', ID]), ID)
-    assert.equal(agyFamily.resumedSession!([`--conversation=${ID}`]), ID)
-    assert.equal(agyFamily.resumedSession!(['--resume', ID]), ID)
-    assert.equal(agyFamily.resumedSession!(['-r', ID]), ID)
-    assert.equal(agyFamily.resumedSession!(['--', '--conversation', ID]), undefined)
-    assert.deepEqual(agyFamily.withoutResume!(['--dangerously-skip-permissions', '--conversation', ID]), [
-      '--dangerously-skip-permissions',
-    ])
+  it('reads the resumed id the way each Family takes it, only before --, and pi offers none', async () => {
+    await inCase(
+      'reads the id from --resume, --resume= and -r for Claude and Grok, and only before --',
+      async () => {
+        for (const f of [claudeFamily, grokFamily]) {
+          assert.equal(f.resumedSession!(['--dangerously-skip-permissions', '--resume', ID]), ID)
+          assert.equal(f.resumedSession!([`--resume=${ID}`]), ID)
+          assert.equal(f.resumedSession!(['-r', ID]), ID)
+          // Titles, a bare --resume and --continue stay with the Host.
+          assert.equal(f.resumedSession!(['--resume', 'fix login']), undefined)
+          assert.equal(f.resumedSession!(['--resume']), undefined)
+          assert.equal(f.resumedSession!(['--continue']), undefined)
+          assert.equal(f.resumedSession!(['--', '--resume', ID]), undefined)
+        }
+        assert.equal(agyFamily.resumedSession!(['--conversation', ID]), ID)
+        assert.equal(agyFamily.resumedSession!([`--conversation=${ID}`]), ID)
+        assert.equal(agyFamily.resumedSession!(['--resume', ID]), ID)
+        assert.equal(agyFamily.resumedSession!(['-r', ID]), ID)
+        assert.equal(agyFamily.resumedSession!(['--', '--conversation', ID]), undefined)
+        assert.deepEqual(agyFamily.withoutResume!(['--dangerously-skip-permissions', '--conversation', ID]), [
+          '--dangerously-skip-permissions',
+        ])
+      },
+    )
+    await inCase('reads the first UUID after the resume subcommand for Codex', async () => {
+      const f = codexFamily
+      assert.equal(f.resumedSession!(['resume', ID]), ID)
+      assert.equal(f.resumedSession!(['-c', 'model="x"', 'resume', '-c', 'a=b', ID, 'go on']), ID)
+      assert.equal(f.resumedSession!(['resume', '--last']), undefined)
+      assert.equal(f.resumedSession!(['exec', ID]), undefined)
+    })
+    await inCase('is not offered by pi', async () => {
+      assert.equal(piFamily.resumedSession, undefined)
+      assert.equal(piFamily.sessionWrittenAt, undefined)
+    })
   })
 
-  it('reads the first UUID after the resume subcommand for Codex', () => {
-    const f = codexFamily
-    assert.equal(f.resumedSession!(['resume', ID]), ID)
-    assert.equal(f.resumedSession!(['-c', 'model="x"', 'resume', '-c', 'a=b', ID, 'go on']), ID)
-    assert.equal(f.resumedSession!(['resume', '--last']), undefined)
-    assert.equal(f.resumedSession!(['exec', ID]), undefined)
-  })
-
-  it('is not offered by pi', () => {
-    assert.equal(piFamily.resumedSession, undefined)
-    assert.equal(piFamily.sessionWrittenAt, undefined)
-  })
-
-  it('drops only the by-id resume for Claude, before --', () => {
-    const f = claudeFamily
-    assert.deepEqual(f.withoutResume!(['--dangerously-skip-permissions', '--resume', ID]), [
-      '--dangerously-skip-permissions',
-    ])
-    assert.deepEqual(f.withoutResume!([`--resume=${ID}`, '--model', 'opus']), ['--model', 'opus'])
-    assert.deepEqual(f.withoutResume!(['-r', ID, '-p', 'hi']), ['-p', 'hi'])
-    assert.deepEqual(f.withoutResume!(['--resume', 'fix login']), ['--resume', 'fix login'])
-    assert.deepEqual(f.withoutResume!(['-p', 'x', '--', '--resume', ID]), ['-p', 'x', '--', '--resume', ID])
-  })
-
-  it('leaves never-saved sessions to Claude alone', () => {
-    for (const f of [codexFamily, grokFamily, piFamily]) {
-      assert.equal(f.sessionStartedAt, undefined)
-      assert.equal(f.withoutResume, undefined)
-    }
+  it('drops only the by-id resume for Claude, before --, and only Claude handles never-saved sessions', async () => {
+    await inCase('drops only the by-id resume for Claude, before --', async () => {
+      const f = claudeFamily
+      assert.deepEqual(f.withoutResume!(['--dangerously-skip-permissions', '--resume', ID]), [
+        '--dangerously-skip-permissions',
+      ])
+      assert.deepEqual(f.withoutResume!([`--resume=${ID}`, '--model', 'opus']), ['--model', 'opus'])
+      assert.deepEqual(f.withoutResume!(['-r', ID, '-p', 'hi']), ['-p', 'hi'])
+      assert.deepEqual(f.withoutResume!(['--resume', 'fix login']), ['--resume', 'fix login'])
+      assert.deepEqual(f.withoutResume!(['-p', 'x', '--', '--resume', ID]), ['-p', 'x', '--', '--resume', ID])
+    })
+    await inCase('leaves never-saved sessions to Claude alone', async () => {
+      for (const f of [codexFamily, grokFamily, piFamily]) {
+        assert.equal(f.sessionStartedAt, undefined)
+        assert.equal(f.withoutResume, undefined)
+      }
+    })
   })
 })
 
 describe('resumeLaunch', () => {
-  it('starts the non-main Claude Account that holds the session as run would', async () => {
-    await withFakeHome(async (h) => {
-      await claudeSession(h, '.claude-work')
-      await h.mkdir('.claude/projects')
-      await h.write(
-        '.config/sideby/config.json',
-        JSON.stringify({ accounts: { 'claude:work': { args: ['--model', 'opus'] } } }),
-      )
-      const rt = await createRuntime({ env: { ...h.env, ANTHROPIC_API_KEY: 'leak' }, builtins })
-      const r = await rt.resumeLaunch('claude', ['--resume', ID])
-      assert.equal(r.account?.ref, 'claude:work')
-      assert.equal(r.sessionId, ID)
-      assert.equal(r.launch.env.CLAUDE_CONFIG_DIR, h.path('.claude-work'))
-      assert.equal(r.launch.env.ANTHROPIC_API_KEY, undefined)
-      assert.deepEqual(r.launch.args, ['--model', 'opus', '--resume', ID])
+  it('starts the non-main Account that holds the session as run would, for every Family', async () => {
+    await inCase('starts the non-main Claude Account that holds the session as run would', async () => {
+      await withFakeHome(async (h) => {
+        await claudeSession(h, '.claude-work')
+        await h.mkdir('.claude/projects')
+        await h.write(
+          '.config/sideby/config.json',
+          JSON.stringify({ accounts: { 'claude:work': { args: ['--model', 'opus'] } } }),
+        )
+        const rt = await createRuntime({ env: { ...h.env, ANTHROPIC_API_KEY: 'leak' }, builtins })
+        const r = await rt.resumeLaunch('claude', ['--resume', ID])
+        assert.equal(r.account?.ref, 'claude:work')
+        assert.equal(r.sessionId, ID)
+        assert.equal(r.launch.env.CLAUDE_CONFIG_DIR, h.path('.claude-work'))
+        assert.equal(r.launch.env.ANTHROPIC_API_KEY, undefined)
+        assert.deepEqual(r.launch.args, ['--model', 'opus', '--resume', ID])
+      })
+    })
+    await inCase('finds Codex rollout files and Grok session directories', async () => {
+      await withFakeHome(async (h) => {
+        await h.write('.codex-team/AGENTS.md', '# rules\n')
+        await h.write(`.codex-team/sessions/2026/10/08/rollout-2026-10-08T09-00-00-${ID}.jsonl`, '{}\n')
+        await h.mkdir('.grok-lab/skills')
+        await h.mkdir(`.grok-lab/sessions/%2Fwork%2Fapp/${ID}`)
+        const rt = await createRuntime({ env: h.env, builtins })
+        const codex = await rt.resumeLaunch('codex', ['resume', ID])
+        assert.equal(codex.account?.ref, 'codex:team')
+        assert.equal(codex.launch.env.CODEX_HOME, h.path('.codex-team'))
+        const grok = await rt.resumeLaunch('grok', ['--resume', ID])
+        assert.equal(grok.account?.ref, 'grok:lab')
+        assert.equal(grok.launch.env.GROK_HOME, h.path('.grok-lab'))
+        await h.mkdir('.gemini/antigravity-cli')
+        await h.write(`.gemini/antigravity-cli-002/conversations/${ID}.db`, 'sqlite')
+        const agyRt = await createRuntime({ env: h.env, builtins })
+        const agy = await agyRt.resumeLaunch('agy', ['--conversation', ID])
+        assert.equal(agy.account?.ref, 'agy:002')
+        assert.ok(agy.launch.args.includes('--app_data_dir=antigravity-cli-002'))
+        assert.equal(agy.launch.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '1')
+        // WHY: a bare `agy` started inside an extra Account's session runs Main, so the inherited variable must go.
+        const inner = await createRuntime({
+          env: { ...h.env, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' },
+          builtins,
+        })
+        const plain = await inner.resumeLaunch('agy', ['-p', 'hi'])
+        assert.equal(plain.launch.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, undefined)
+      })
     })
   })
 
@@ -131,93 +167,74 @@ describe('resumeLaunch', () => {
     })
   })
 
-  it('picks the Account that wrote the session last when several hold it', async () => {
-    await withFakeHome(async (h) => {
-      await claudeSession(h, '.claude-a', new Date('2026-10-01T00:00:00Z'))
-      await claudeSession(h, '.claude-b', new Date('2026-10-07T00:00:00Z'))
-      const rt = await createRuntime({ env: h.env, builtins })
-      assert.equal((await rt.resumeLaunch('claude', ['-r', ID])).account?.ref, 'claude:b')
-    })
-  })
-
-  it('finds Codex rollout files and Grok session directories', async () => {
-    await withFakeHome(async (h) => {
-      await h.write('.codex-team/AGENTS.md', '# rules\n')
-      await h.write(`.codex-team/sessions/2026/10/08/rollout-2026-10-08T09-00-00-${ID}.jsonl`, '{}\n')
-      await h.mkdir('.grok-lab/skills')
-      await h.mkdir(`.grok-lab/sessions/%2Fwork%2Fapp/${ID}`)
-      const rt = await createRuntime({ env: h.env, builtins })
-      const codex = await rt.resumeLaunch('codex', ['resume', ID])
-      assert.equal(codex.account?.ref, 'codex:team')
-      assert.equal(codex.launch.env.CODEX_HOME, h.path('.codex-team'))
-      const grok = await rt.resumeLaunch('grok', ['--resume', ID])
-      assert.equal(grok.account?.ref, 'grok:lab')
-      assert.equal(grok.launch.env.GROK_HOME, h.path('.grok-lab'))
-      await h.mkdir('.gemini/antigravity-cli')
-      await h.write(`.gemini/antigravity-cli-002/conversations/${ID}.db`, 'sqlite')
-      const agyRt = await createRuntime({ env: h.env, builtins })
-      const agy = await agyRt.resumeLaunch('agy', ['--conversation', ID])
-      assert.equal(agy.account?.ref, 'agy:002')
-      assert.ok(agy.launch.args.includes('--app_data_dir=antigravity-cli-002'))
-      assert.equal(agy.launch.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '1')
-      // WHY: a bare `agy` started inside an extra Account's session runs Main, so the inherited variable must go.
-      const inner = await createRuntime({
-        env: { ...h.env, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' },
-        builtins,
+  it('picks a saved session over a started one, and the Account that wrote or started it last among several', async () => {
+    await inCase('picks the Account that wrote the session last when several hold it', async () => {
+      await withFakeHome(async (h) => {
+        await claudeSession(h, '.claude-a', new Date('2026-10-01T00:00:00Z'))
+        await claudeSession(h, '.claude-b', new Date('2026-10-07T00:00:00Z'))
+        const rt = await createRuntime({ env: h.env, builtins })
+        assert.equal((await rt.resumeLaunch('claude', ['-r', ID])).account?.ref, 'claude:b')
       })
-      const plain = await inner.resumeLaunch('agy', ['-p', 'hi'])
-      assert.equal(plain.launch.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, undefined)
     })
+    await inCase(
+      'prefers a saved session over a started one, and the newest start among several',
+      async () => {
+        await withFakeHome(async (h) => {
+          await claudeStarted(h, '.claude-a', new Date('2026-10-07T00:00:00Z'))
+          await claudeStarted(h, '.claude-b', new Date('2026-10-08T00:00:00Z'))
+          const rt = await createRuntime({ env: h.env, builtins })
+          const started = await rt.resumeLaunch('claude', ['--resume', ID])
+          assert.equal(started.account?.ref, 'claude:b')
+          assert.equal(started.newSession, true)
+
+          await claudeSession(h, '.claude-a')
+          const saved = await rt.resumeLaunch('claude', ['--resume', ID])
+          assert.equal(saved.account?.ref, 'claude:a')
+          assert.equal(saved.newSession, undefined)
+          assert.deepEqual(saved.launch.args, ['--resume', ID])
+        })
+      },
+    )
   })
 
-  it('starts a new session in the Account that started a never-saved session (ADR-0009)', async () => {
-    await withFakeHome(async (h) => {
-      await h.mkdir('.claude/projects')
-      await claudeStarted(h, '.claude-work')
-      await h.write(
-        '.config/sideby/config.json',
-        JSON.stringify({ accounts: { 'claude:work': { args: ['--model', 'opus'] } } }),
-      )
-      const rt = await createRuntime({ env: { ...h.env, ANTHROPIC_API_KEY: 'leak' }, builtins })
-      const r = await rt.resumeLaunch('claude', ['--dangerously-skip-permissions', '--resume', ID])
-      assert.equal(r.newSession, true)
-      assert.equal(r.account?.ref, 'claude:work')
-      assert.equal(r.sessionId, ID)
-      assert.equal(r.launch.env.CLAUDE_CONFIG_DIR, h.path('.claude-work'))
-      assert.equal(r.launch.env.ANTHROPIC_API_KEY, undefined)
-      assert.deepEqual(r.launch.args, ['--model', 'opus', '--dangerously-skip-permissions'])
-    })
-  })
-
-  it('starts a new session in the Main Account with the environment kept when it started the session', async () => {
-    await withFakeHome(async (h) => {
-      await claudeStarted(h, '.claude')
-      await h.mkdir('.claude-work/projects')
-      const env = { ...h.env, ANTHROPIC_API_KEY: 'kept' }
-      const rt = await createRuntime({ env, builtins })
-      const r = await rt.resumeLaunch('claude', ['--resume', ID])
-      assert.equal(r.newSession, true)
-      assert.equal(r.account?.ref, 'claude:main')
-      assert.deepEqual(r.launch.env, { ...env, [DECIDED_BY_ENV]: decidedByMark(process.pid) })
-      assert.deepEqual(r.launch.args, [])
-    })
-  })
-
-  it('prefers a saved session over a started one, and the newest start among several', async () => {
-    await withFakeHome(async (h) => {
-      await claudeStarted(h, '.claude-a', new Date('2026-10-07T00:00:00Z'))
-      await claudeStarted(h, '.claude-b', new Date('2026-10-08T00:00:00Z'))
-      const rt = await createRuntime({ env: h.env, builtins })
-      const started = await rt.resumeLaunch('claude', ['--resume', ID])
-      assert.equal(started.account?.ref, 'claude:b')
-      assert.equal(started.newSession, true)
-
-      await claudeSession(h, '.claude-a')
-      const saved = await rt.resumeLaunch('claude', ['--resume', ID])
-      assert.equal(saved.account?.ref, 'claude:a')
-      assert.equal(saved.newSession, undefined)
-      assert.deepEqual(saved.launch.args, ['--resume', ID])
-    })
+  it('starts a new session in the Account that started a never-saved session, keeping the environment in the Main Account (ADR-0009)', async () => {
+    await inCase(
+      'starts a new session in the Account that started a never-saved session (ADR-0009)',
+      async () => {
+        await withFakeHome(async (h) => {
+          await h.mkdir('.claude/projects')
+          await claudeStarted(h, '.claude-work')
+          await h.write(
+            '.config/sideby/config.json',
+            JSON.stringify({ accounts: { 'claude:work': { args: ['--model', 'opus'] } } }),
+          )
+          const rt = await createRuntime({ env: { ...h.env, ANTHROPIC_API_KEY: 'leak' }, builtins })
+          const r = await rt.resumeLaunch('claude', ['--dangerously-skip-permissions', '--resume', ID])
+          assert.equal(r.newSession, true)
+          assert.equal(r.account?.ref, 'claude:work')
+          assert.equal(r.sessionId, ID)
+          assert.equal(r.launch.env.CLAUDE_CONFIG_DIR, h.path('.claude-work'))
+          assert.equal(r.launch.env.ANTHROPIC_API_KEY, undefined)
+          assert.deepEqual(r.launch.args, ['--model', 'opus', '--dangerously-skip-permissions'])
+        })
+      },
+    )
+    await inCase(
+      'starts a new session in the Main Account with the environment kept when it started the session',
+      async () => {
+        await withFakeHome(async (h) => {
+          await claudeStarted(h, '.claude')
+          await h.mkdir('.claude-work/projects')
+          const env = { ...h.env, ANTHROPIC_API_KEY: 'kept' }
+          const rt = await createRuntime({ env, builtins })
+          const r = await rt.resumeLaunch('claude', ['--resume', ID])
+          assert.equal(r.newSession, true)
+          assert.equal(r.account?.ref, 'claude:main')
+          assert.deepEqual(r.launch.env, { ...env, [DECIDED_BY_ENV]: decidedByMark(process.pid) })
+          assert.deepEqual(r.launch.args, [])
+        })
+      },
+    )
   })
 
   it('refuses a Family that cannot route sessions', async () => {

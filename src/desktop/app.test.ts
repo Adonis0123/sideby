@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { inflateSync } from 'node:zlib'
 import { Value } from 'typebox/value'
 import { diffSnapshots, type FakeHome, snapshot, withFakeHome } from '../../testing/index.ts'
+import { inCase } from '../case-test-helpers.ts'
 import { runMain } from '../cli/cli-test-helpers.ts'
 import { OUTPUT_SCHEMAS } from '../cli/json-schemas.ts'
 import { MARK_TILE, markDataUri, markPng } from '../core/brand-mark.ts'
@@ -69,53 +70,53 @@ function ctx(h: FakeHome, platform: NodeJS.Platform, calls: string[][] = []): Ap
 }
 
 describe('app icon', () => {
-  it('lays the painted mark over the light tile, antialiased, at every iconset size', () => {
-    assert.deepEqual(
-      ICONSET.map((i) => i.size),
-      [16, 32, 32, 64, 128, 256, 256, 512, 512, 1024],
-    )
-    const { width, height, text, px } = decodePng(iconPng(256))
-    assert.deepEqual([width, height], [256, 256])
-    assert.deepEqual(text, [`Software\0${APP_MARKER}`])
-    assert.deepEqual(px(0, 0), [0, 0, 0, 0], 'outside the tile is transparent')
-    const tile = [1, 3, 5].map((i) => Number.parseInt(MARK_TILE.slice(i, i + 2), 16)).concat(255)
-    // The tile is 824/1024 of the canvas, centred, with a radius of a quarter of its side.
-    const side = (256 * 824) / 1024
-    const off = (256 - side) / 2
-    const corner = Math.floor(off + (side / 4) * (1 - Math.SQRT1_2) + 3)
-    assert.deepEqual(
-      px(corner, corner),
-      tile,
-      'inside the rounded corner, clear of the painting, is the tile',
-    )
-    assert.deepEqual(px(corner - 6, corner - 6)[3], 0, 'outside the rounded corner is transparent')
-    const edge = Array.from({ length: 256 }, (_, y) => px(25, y)[3]!)
-    assert.ok(
-      edge.some((a) => a > 0 && a < 255),
-      'the rounded corner is antialiased',
-    )
-    // The painting fills the tile less its inset; its centre is Sai's blue body, not the tile.
-    const r = markRect(256)
-    assert.ok(r.x > off && r.w < side, 'the painting sits inside the tile')
-    const [cr, cg, cb, ca] = px(Math.floor(r.x + r.w / 2), Math.floor(r.y + r.w * 0.55))
-    assert.equal(ca, 255)
-    assert.ok(cb! > cr! + 60 && cb! > cg!, `the centre of the painting is blue, got ${[cr, cg, cb]}`)
-    for (const { size } of ICONSET) assert.equal(decodePng(iconPng(size)).width, size)
-  })
-
-  it('decodes the painted mark it ships', () => {
-    const { width, height, rgba } = decodeAny(markPng(64))
-    assert.deepEqual([width, height], [64, 64])
-    assert.equal(rgba[3], 0, 'the painting has a transparent background')
-  })
-
-  it('writes an ICNS container and an SVG with the marker', () => {
-    const icns = encodeIcns(new Map([['icon_16x16.png', iconPng(16)]]))
-    assert.equal(icns.toString('latin1', 0, 4), 'icns')
-    assert.equal(icns.readUInt32BE(4), icns.length)
-    assert.equal(icns.toString('latin1', 8, 12), 'icp4')
-    assert.match(iconSvg(), new RegExp(`<svg[^]*${APP_MARKER}[^]*fill="${MARK_TILE}"`))
-    assert.ok(iconSvg().includes(`href="${markDataUri(1024)}"`), 'the SVG holds the painting')
+  it('draws the icon in every format it ships: the painted mark on the light tile at every iconset size, ICNS and SVG', async () => {
+    await inCase('lays the painted mark over the light tile, antialiased, at every iconset size', () => {
+      assert.deepEqual(
+        ICONSET.map((i) => i.size),
+        [16, 32, 32, 64, 128, 256, 256, 512, 512, 1024],
+      )
+      const { width, height, text, px } = decodePng(iconPng(256))
+      assert.deepEqual([width, height], [256, 256])
+      assert.deepEqual(text, [`Software\0${APP_MARKER}`])
+      assert.deepEqual(px(0, 0), [0, 0, 0, 0], 'outside the tile is transparent')
+      const tile = [1, 3, 5].map((i) => Number.parseInt(MARK_TILE.slice(i, i + 2), 16)).concat(255)
+      // The tile is 824/1024 of the canvas, centred, with a radius of a quarter of its side.
+      const side = (256 * 824) / 1024
+      const off = (256 - side) / 2
+      const corner = Math.floor(off + (side / 4) * (1 - Math.SQRT1_2) + 3)
+      assert.deepEqual(
+        px(corner, corner),
+        tile,
+        'inside the rounded corner, clear of the painting, is the tile',
+      )
+      assert.deepEqual(px(corner - 6, corner - 6)[3], 0, 'outside the rounded corner is transparent')
+      const edge = Array.from({ length: 256 }, (_, y) => px(25, y)[3]!)
+      assert.ok(
+        edge.some((a) => a > 0 && a < 255),
+        'the rounded corner is antialiased',
+      )
+      // The painting fills the tile less its inset; its centre is Sai's blue body, not the tile.
+      const r = markRect(256)
+      assert.ok(r.x > off && r.w < side, 'the painting sits inside the tile')
+      const [cr, cg, cb, ca] = px(Math.floor(r.x + r.w / 2), Math.floor(r.y + r.w * 0.55))
+      assert.equal(ca, 255)
+      assert.ok(cb! > cr! + 60 && cb! > cg!, `the centre of the painting is blue, got ${[cr, cg, cb]}`)
+      for (const { size } of ICONSET) assert.equal(decodePng(iconPng(size)).width, size)
+    })
+    await inCase('decodes the painted mark it ships', () => {
+      const mark = decodeAny(markPng(64))
+      assert.deepEqual([mark.width, mark.height], [64, 64], 'the painted mark decodes')
+      assert.equal(mark.rgba[3], 0, 'the painting has a transparent background')
+    })
+    await inCase('writes an ICNS container and an SVG with the marker', () => {
+      const icns = encodeIcns(new Map([['icon_16x16.png', iconPng(16)]]))
+      assert.equal(icns.toString('latin1', 0, 4), 'icns')
+      assert.equal(icns.readUInt32BE(4), icns.length)
+      assert.equal(icns.toString('latin1', 8, 12), 'icp4')
+      assert.match(iconSvg(), new RegExp(`<svg[^]*${APP_MARKER}[^]*fill="${MARK_TILE}"`))
+      assert.ok(iconSvg().includes(`href="${markDataUri(1024)}"`), 'the SVG holds the painting')
+    })
   })
 })
 
@@ -196,48 +197,7 @@ describe('app install on Linux', () => {
       )
     })
   })
-})
 
-describe('app install again', () => {
-  for (const platform of ['linux', 'darwin'] as const) {
-    it(`keeps the --url address without --url, until uninstall (${platform})`, async () => {
-      await withFakeHome(async (h) => {
-        const c = ctx(h, platform)
-        assert.equal(await appInstalled(c), false)
-        const first = await installApp(c, {
-          node: NODE,
-          entry: ENTRY,
-          url: 'http://accounts.localhost:17333',
-          version: '1',
-        })
-        assert.equal(await appInstalled(c), true)
-        const launcher =
-          platform === 'darwin'
-            ? h.path('Applications/sideby.app/Contents/MacOS/sideby')
-            : h.path('.local/share/sideby/sideby-launcher')
-        const again = await installApp(c, { node: '/opt/node2/bin/node', entry: ENTRY, version: '2' })
-        assert.deepEqual([again.updated, again.mode, again.url], [true, 'url', first.url])
-        assert.ok(again.hints.some((x) => /Kept the address.*sideby app uninstall/.test(x)))
-        const script = await readFile(launcher, 'utf8')
-        assert.match(script, /^URL='http:\/\/accounts\.localhost:17333\/'$/m)
-        assert.match(script, /^NODE='\/opt\/node2\/bin\/node'$/m, 'the new Node is recorded')
-        // A new --url replaces it; uninstall, then install, drops it.
-        const other = await installApp(c, {
-          node: NODE,
-          entry: ENTRY,
-          url: 'https://tools.test/sideby/',
-          version: '2',
-        })
-        assert.equal(other.url, 'https://tools.test/sideby/')
-        assert.ok(!other.hints.some((x) => /Kept the address/.test(x)))
-        await uninstallApp(c)
-        assert.equal(await appInstalled(c), false)
-        const fresh = await installApp(c, { node: NODE, entry: ENTRY, version: '2' })
-        assert.deepEqual([fresh.updated, fresh.mode, fresh.url], [false, 'panel', undefined])
-        assert.match(await readFile(launcher, 'utf8'), /^URL=''$/m)
-      })
-    })
-  }
   it('ignores a recorded address that is not http(s)', async () => {
     await withFakeHome(async (h) => {
       const c = ctx(h, 'linux')
@@ -246,91 +206,143 @@ describe('app install again', () => {
       const text = await readFile(launcher, 'utf8')
       await writeFile(launcher, text.replace(/^URL=''$/m, "URL='file:///etc/passwd'"))
       const again = await installApp(c, { node: NODE, entry: ENTRY, version: '1' })
-      assert.deepEqual([again.mode, again.url], ['panel', undefined])
+      assert.deepEqual([again.mode, again.url], ['panel', undefined], 'a recorded file: address')
     })
   })
 })
 
-describe('app install refuses links and odd files', () => {
-  it('on Linux: never writes through or removes a symlinked target, even one pointing at a marked file', async () => {
-    await withFakeHome(async (h) => {
-      const c = ctx(h, 'linux')
-      const data = h.path('.local/share')
-      const launcher = `${data}/sideby/sideby-launcher`
-      // An outside file that looks exactly like ours, reached through a symlink at the install target.
-      const ours = launcherScript({ node: NODE, entry: ENTRY, platform: 'linux', xdg: {} })
-      const outside = await h.write('outside/launcher', ours)
-      await mkdir(dirname(launcher), { recursive: true })
-      await symlink(outside, launcher)
-      await assert.rejects(
-        installApp(c, { node: NODE, entry: ENTRY, version: '1' }),
-        (err: Error) => err instanceof UserError && /is a symbolic link/.test(err.message),
-      )
-      assert.equal(await readFile(outside, 'utf8'), ours)
-      assert.ok((await lstat(launcher)).isSymbolicLink())
-      const un = await uninstallApp(c)
-      assert.deepEqual(
-        un.skipped.map((s) => [s.path, /symbolic link/.test(s.reason)]),
-        [[launcher, true]],
-      )
-      assert.equal(await readFile(outside, 'utf8'), ours)
-      assert.ok((await lstat(launcher)).isSymbolicLink())
-
-      // A directory where a file belongs, and a file that only mentions the marker, are not ours either.
-      await rm(launcher)
-      const png = `${data}/icons/hicolor/256x256/apps/sideby.png`
-      await mkdir(png, { recursive: true })
-      await assert.rejects(installApp(c, { node: NODE, entry: ENTRY, version: '1' }), /not a regular file/)
-      await rm(png, { recursive: true })
-      const desktop = `${data}/applications/sideby.desktop`
-      await h.write('.local/share/applications/sideby.desktop', `[Desktop Entry]\nComment=${APP_MARKER}\n`)
-      await assert.rejects(installApp(c, { node: NODE, entry: ENTRY, version: '1' }), /not created by/)
-      assert.deepEqual(
-        (await uninstallApp(c)).skipped.map((s) => s.path),
-        [desktop],
-      )
-    })
+describe('app install again', () => {
+  it('keeps the --url address without --url, until uninstall, on Linux and macOS', async () => {
+    for (const platform of ['linux', 'darwin'] as const) {
+      await withFakeHome(async (h) => {
+        const c = ctx(h, platform)
+        assert.equal(await appInstalled(c), false, platform)
+        const first = await installApp(c, {
+          node: NODE,
+          entry: ENTRY,
+          url: 'http://accounts.localhost:17333',
+          version: '1',
+        })
+        assert.equal(await appInstalled(c), true, platform)
+        const launcher =
+          platform === 'darwin'
+            ? h.path('Applications/sideby.app/Contents/MacOS/sideby')
+            : h.path('.local/share/sideby/sideby-launcher')
+        const again = await installApp(c, { node: '/opt/node2/bin/node', entry: ENTRY, version: '2' })
+        assert.deepEqual([again.updated, again.mode, again.url], [true, 'url', first.url], platform)
+        assert.ok(again.hints.some((x) => /Kept the address.*sideby app uninstall/.test(x)))
+        const script = await readFile(launcher, 'utf8')
+        assert.match(script, /^URL='http:\/\/accounts\.localhost:17333\/'$/m, platform)
+        assert.match(script, /^NODE='\/opt\/node2\/bin\/node'$/m, 'the new Node is recorded')
+        // A new --url replaces it; uninstall, then install, drops it.
+        const other = await installApp(c, {
+          node: NODE,
+          entry: ENTRY,
+          url: 'https://tools.test/sideby/',
+          version: '2',
+        })
+        assert.equal(other.url, 'https://tools.test/sideby/', platform)
+        assert.ok(!other.hints.some((x) => /Kept the address/.test(x)))
+        await uninstallApp(c)
+        assert.equal(await appInstalled(c), false, platform)
+        const fresh = await installApp(c, { node: NODE, entry: ENTRY, version: '2' })
+        assert.deepEqual([fresh.updated, fresh.mode, fresh.url], [false, 'panel', undefined], platform)
+        assert.match(await readFile(launcher, 'utf8'), /^URL=''$/m, platform)
+      })
+    }
   })
+})
 
-  it('on macOS: refuses a symlinked bundle and links inside a marked bundle', async () => {
-    await withFakeHome(async (h) => {
-      const c = ctx(h, 'darwin')
-      // A genuine marked bundle elsewhere, reached through a symlink at ~/Applications/sideby.app.
-      const other = await installApp(
-        { ...c, home: h.path('other') },
-        { node: NODE, entry: ENTRY, version: '1' },
-      )
-      const before = await snapshot(other.path)
-      const app = h.path('Applications/sideby.app')
-      await mkdir(h.path('Applications'), { recursive: true })
-      await symlink(other.path, app)
-      await assert.rejects(installApp(c, { node: NODE, entry: ENTRY, version: '2' }), /is a symbolic link/)
-      assert.deepEqual(
-        (await uninstallApp(c)).skipped.map((s) => s.path),
-        [app],
-      )
-      assert.deepEqual(diffSnapshots(before, await snapshot(other.path)), [])
-      assert.ok((await lstat(app)).isSymbolicLink())
-      await rm(app)
+describe('app install refuses links and odd files', () => {
+  it('never writes through or removes a symlinked target, even one pointing at a marked file, on Linux and macOS', async () => {
+    await inCase(
+      'on Linux: never writes through or removes a symlinked target, even one pointing at a marked file',
+      async () => {
+        await withFakeHome(async (h) => {
+          const c = ctx(h, 'linux')
+          const data = h.path('.local/share')
+          const launcher = `${data}/sideby/sideby-launcher`
+          // An outside file that looks exactly like ours, reached through a symlink at the install target.
+          const ours = launcherScript({ node: NODE, entry: ENTRY, platform: 'linux', xdg: {} })
+          const outside = await h.write('outside/launcher', ours)
+          await mkdir(dirname(launcher), { recursive: true })
+          await symlink(outside, launcher)
+          await assert.rejects(
+            installApp(c, { node: NODE, entry: ENTRY, version: '1' }),
+            (err: Error) => err instanceof UserError && /is a symbolic link/.test(err.message),
+          )
+          assert.equal(await readFile(outside, 'utf8'), ours)
+          assert.ok((await lstat(launcher)).isSymbolicLink())
+          const un = await uninstallApp(c)
+          assert.deepEqual(
+            un.skipped.map((s) => [s.path, /symbolic link/.test(s.reason)]),
+            [[launcher, true]],
+          )
+          assert.equal(await readFile(outside, 'utf8'), ours)
+          assert.ok((await lstat(launcher)).isSymbolicLink())
 
-      // A real bundle whose Info.plist, launcher or icon is a link to a marked file outside.
-      for (const inner of [
-        'Contents/Info.plist',
-        'Contents/MacOS/sideby',
-        'Contents/Resources/AppIcon.icns',
-      ]) {
-        await installApp(c, { node: NODE, entry: ENTRY, version: '1' })
-        await rm(join(app, inner))
-        await symlink(join(other.path, inner), join(app, inner))
-        await assert.rejects(
-          installApp(c, { node: NODE, entry: ENTRY, version: '2' }),
-          (err: Error) => /is a symbolic link/.test(err.message) && err.message.includes(inner),
-          inner,
+          // A directory where a file belongs, and a file that only mentions the marker, are not ours either.
+          await rm(launcher)
+          const png = `${data}/icons/hicolor/256x256/apps/sideby.png`
+          await mkdir(png, { recursive: true })
+          await assert.rejects(
+            installApp(c, { node: NODE, entry: ENTRY, version: '1' }),
+            /not a regular file/,
+          )
+          await rm(png, { recursive: true })
+          const desktop = `${data}/applications/sideby.desktop`
+          await h.write(
+            '.local/share/applications/sideby.desktop',
+            `[Desktop Entry]\nComment=${APP_MARKER}\n`,
+          )
+          await assert.rejects(installApp(c, { node: NODE, entry: ENTRY, version: '1' }), /not created by/)
+          assert.deepEqual(
+            (await uninstallApp(c)).skipped.map((s) => s.path),
+            [desktop],
+          )
+        })
+      },
+    )
+    await inCase('on macOS: refuses a symlinked bundle and links inside a marked bundle', async () => {
+      await withFakeHome(async (h) => {
+        const c = ctx(h, 'darwin')
+        // A genuine marked bundle elsewhere, reached through a symlink at ~/Applications/sideby.app.
+        const other = await installApp(
+          { ...c, home: h.path('other') },
+          { node: NODE, entry: ENTRY, version: '1' },
         )
-        assert.equal((await uninstallApp(c)).removed.length, 0, inner)
-        assert.deepEqual(diffSnapshots(before, await snapshot(other.path)), [], inner)
-        await rm(app, { recursive: true })
-      }
+        const before = await snapshot(other.path)
+        const app = h.path('Applications/sideby.app')
+        await mkdir(h.path('Applications'), { recursive: true })
+        await symlink(other.path, app)
+        await assert.rejects(installApp(c, { node: NODE, entry: ENTRY, version: '2' }), /is a symbolic link/)
+        assert.deepEqual(
+          (await uninstallApp(c)).skipped.map((s) => s.path),
+          [app],
+        )
+        assert.deepEqual(diffSnapshots(before, await snapshot(other.path)), [])
+        assert.ok((await lstat(app)).isSymbolicLink())
+        await rm(app)
+
+        // A real bundle whose Info.plist, launcher or icon is a link to a marked file outside.
+        for (const inner of [
+          'Contents/Info.plist',
+          'Contents/MacOS/sideby',
+          'Contents/Resources/AppIcon.icns',
+        ]) {
+          await installApp(c, { node: NODE, entry: ENTRY, version: '1' })
+          await rm(join(app, inner))
+          await symlink(join(other.path, inner), join(app, inner))
+          await assert.rejects(
+            installApp(c, { node: NODE, entry: ENTRY, version: '2' }),
+            (err: Error) => /is a symbolic link/.test(err.message) && err.message.includes(inner),
+            inner,
+          )
+          assert.equal((await uninstallApp(c)).removed.length, 0, inner)
+          assert.deepEqual(diffSnapshots(before, await snapshot(other.path)), [], inner)
+          await rm(app, { recursive: true })
+        }
+      })
     })
   })
 })
@@ -379,39 +391,40 @@ describe('launcher script', () => {
     })
   }
 
-  it('with a URL only opens that URL', async () => {
-    await withFakeHome(async (h) => {
-      const opener = process.platform === 'darwin' ? 'open' : 'xdg-open'
-      await h.write(`stub/${opener}`, `#!/bin/sh\necho "$@" > "${h.path('opened')}"\n`, 0o755)
-      const script = await h.write(
-        'launcher',
-        launcherScript({
-          node: NODE,
-          entry: ENTRY,
-          url: 'http://accounts.localhost:17333/',
-          platform: process.platform === 'darwin' ? 'darwin' : 'linux',
-          xdg: {},
-        }),
-        0o755,
-      )
-      const code = await runScript(script, { HOME: h.home, PATH: `${h.path('stub')}:/usr/bin:/bin` })
-      assert.equal(code, 0)
-      assert.equal(await readFile(h.path('opened'), 'utf8'), 'http://accounts.localhost:17333/\n')
+  it('with a URL only opens that URL, without one runs the recorded Node and entry with `ui --background`', async () => {
+    await inCase('with a URL only opens that URL', async () => {
+      await withFakeHome(async (h) => {
+        const opener = process.platform === 'darwin' ? 'open' : 'xdg-open'
+        await h.write(`stub/${opener}`, `#!/bin/sh\necho "$@" > "${h.path('opened')}"\n`, 0o755)
+        const script = await h.write(
+          'launcher',
+          launcherScript({
+            node: NODE,
+            entry: ENTRY,
+            url: 'http://accounts.localhost:17333/',
+            platform: process.platform === 'darwin' ? 'darwin' : 'linux',
+            xdg: {},
+          }),
+          0o755,
+        )
+        const code = await runScript(script, { HOME: h.home, PATH: `${h.path('stub')}:/usr/bin:/bin` })
+        assert.equal(code, 0)
+        assert.equal(await readFile(h.path('opened'), 'utf8'), 'http://accounts.localhost:17333/\n')
+      })
     })
-  })
-
-  it('without a URL runs the recorded Node and entry with `ui --background`', async () => {
-    await withFakeHome(async (h) => {
-      // A stand-in "node" that records its arguments instead of starting a Panel.
-      const node = await h.write('fake-node', `#!/bin/sh\necho "$@" > "${h.path('ran')}"\n`, 0o755)
-      const entry = await h.write('main.js', '')
-      const script = await h.write(
-        'launcher',
-        launcherScript({ node, entry, platform: 'linux', xdg: { XDG_STATE_HOME: h.env.XDG_STATE_HOME! } }),
-        0o755,
-      )
-      assert.equal(await runScript(script, { HOME: h.home, PATH: '/usr/bin:/bin' }), 0)
-      assert.equal(await readFile(h.path('ran'), 'utf8'), `${entry} ui --background\n`)
+    await inCase('without a URL runs the recorded Node and entry with `ui --background`', async () => {
+      await withFakeHome(async (h) => {
+        // A stand-in "node" that records its arguments instead of starting a Panel.
+        const node = await h.write('fake-node', `#!/bin/sh\necho "$@" > "${h.path('ran')}"\n`, 0o755)
+        const entry = await h.write('main.js', '')
+        const script = await h.write(
+          'launcher',
+          launcherScript({ node, entry, platform: 'linux', xdg: { XDG_STATE_HOME: h.env.XDG_STATE_HOME! } }),
+          0o755,
+        )
+        assert.equal(await runScript(script, { HOME: h.home, PATH: '/usr/bin:/bin' }), 0)
+        assert.equal(await readFile(h.path('ran'), 'utf8'), `${entry} ui --background\n`)
+      })
     })
   })
 })

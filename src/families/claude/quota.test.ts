@@ -29,15 +29,12 @@ async function writeCache(h: FakeHome, name: string, data: unknown): Promise<voi
 }
 
 describe('claude quota cache', () => {
-  it('is not-enabled without a cache while the status line is not wrapped', async () => {
+  it('without a cache, is no-session only where the shared status line is wrapped, else not-enabled', async () => {
     await withFakeHome(async (h) => {
       await h.write('.claude/settings.json', '{}\n')
       const r = await readClaudeQuota(acct(h, 'main'), ctx(h))
-      assert.equal(r.status === 'unavailable' && r.reason, 'not-enabled')
+      assert.equal(r.status === 'unavailable' && r.reason, 'not-enabled', 'not wrapped')
     })
-  })
-
-  it('is no-session without a cache once the status line is wrapped', async () => {
     await withFakeHome(async (h) => {
       await h.write(
         '.claude/settings.json',
@@ -50,9 +47,6 @@ describe('claude quota cache', () => {
         assert.equal(r.status === 'unavailable' && r.reason, 'no-session', name)
       }
     })
-  })
-
-  it('is not-enabled for an account with its own unwrapped settings.json', async () => {
     await withFakeHome(async (h) => {
       await h.write(
         '.claude/settings.json',
@@ -60,15 +54,15 @@ describe('claude quota cache', () => {
       )
       await h.write('.claude-own/settings.json', '{}')
       const r = await readClaudeQuota(acct(h, 'own'), ctx(h))
-      assert.equal(r.status, 'unavailable')
+      assert.equal(r.status, 'unavailable', 'own settings.json')
       if (r.status === 'unavailable') {
-        assert.equal(r.reason, 'not-enabled')
-        assert.match(r.detail ?? '', /not shared/)
+        assert.equal(r.reason, 'not-enabled', 'own settings.json')
+        assert.match(r.detail ?? '', /not shared/, 'own settings.json')
       }
     })
   })
 
-  it('returns cached windows, keeping ones already past resetsAt', async () => {
+  it('returns cached windows, keeping ones already past resetsAt, and unrecognized for a damaged cache', async () => {
     await withFakeHome(async (h) => {
       const windows = [
         { label: '5h', windowMinutes: 300, usedPercent: 42.4, resetsAt: '2026-10-05T10:00:00.000Z' },
@@ -86,9 +80,6 @@ describe('claude quota cache', () => {
         ['5h'],
       )
     })
-  })
-
-  it('reports unrecognized for a damaged cache', async () => {
     await withFakeHome(async (h) => {
       const file = claudeQuotaCacheFile(ctx(h).stateDir, 'main')
       await h.write(file.slice(h.home.length + 1), '{')

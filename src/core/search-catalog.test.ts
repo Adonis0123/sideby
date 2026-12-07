@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { inCase } from '../case-test-helpers.ts'
 import { PAGE_SCRIPT } from '../panel/page-script.ts'
 import { COMMON_ENTRIES, SEARCH_CATALOG, type SearchEntry, searchCatalog } from './search-catalog.ts'
 
@@ -25,19 +26,19 @@ describe('searchCatalog', () => {
     entry('c', 'Theme', '颜色'),
   ]
 
-  it('ignores case and spacing, and searches both languages', () => {
-    assert.deepEqual(ids('  THEME  ', cat), ['c', 'b', 'a'])
-    assert.deepEqual(ids('主题', cat), ['b'])
-  })
-
-  it('ranks a title above a synonym at the same level', () => {
-    const two = [entry('syn', 'Other', '其他', ['language']), entry('title', 'Language', '语言')]
-    assert.deepEqual(ids('language', two), ['title', 'syn'])
-  })
-
-  it('matches nothing for an empty query or unknown words', () => {
-    assert.deepEqual(ids('', cat), [])
-    assert.deepEqual(ids('zzzz', cat), [])
+  it('ignores case and spacing, searches both languages, ranks a title above a synonym, and matches nothing for an empty query or unknown words', async () => {
+    await inCase('ignores case and spacing, and searches both languages', async () => {
+      assert.deepEqual(ids('  THEME  ', cat), ['c', 'b', 'a'])
+      assert.deepEqual(ids('主题', cat), ['b'])
+    })
+    await inCase('ranks a title above a synonym at the same level', async () => {
+      const two = [entry('syn', 'Other', '其他', ['language']), entry('title', 'Language', '语言')]
+      assert.deepEqual(ids('language', two), ['title', 'syn'])
+    })
+    await inCase('matches nothing for an empty query or unknown words', async () => {
+      assert.deepEqual(ids('', cat), [])
+      assert.deepEqual(ids('zzzz', cat), [])
+    })
   })
 
   it('finds the language setting in English and Chinese', () => {

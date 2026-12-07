@@ -38,15 +38,6 @@ const memoryOf = (h: FakeHome, cwd: string) =>
   h.path('.claude/projects', claudeProjectDirName(h.path(cwd)), 'memory')
 
 describe('shared memory at Launch', () => {
-  it('passes nothing while config claude.shareMemory is off', async () => {
-    await withFakeHome(async (h) => {
-      const rt = await setup(h, {})
-      const p = await rt.prepareLaunch('claude:work', [], 'run')
-      assert.equal(p.args.includes('--settings'), false)
-      assert.equal(p.sessionHookArgs, undefined)
-    })
-  })
-
   it("passes the main account's memory folder of the project, in one --settings file per project", async () => {
     await withFakeHome(async (h) => {
       const rt = await setup(h, { claude: { shareMemory: true } })
@@ -92,20 +83,38 @@ describe('shared memory at Launch', () => {
     })
   })
 
-  for (const [what, ref, args, command] of [
-    ['a headless run (-p)', 'claude:work', ['-p', 'hi'], 'run'],
-    ['a headless run in a group of short flags (-cp)', 'claude:work', ['-cp', 'hi'], 'run'],
-    ['a sign-in', 'claude:work', [], 'login'],
-    ['the main account (that folder is already its own)', 'claude:main', [], 'run'],
-  ] as const)
-    it(`passes nothing for ${what}`, async () => {
-      await withFakeHome(async (h) => {
-        const rt = await setup(h, { claude: { shareMemory: true } })
-        const p = await rt.prepareLaunch(ref, [...args], command)
-        assert.deepEqual(await settingsFiles(p.args), [])
-        assert.equal(p.notice, undefined)
-      })
+  it('passes nothing while off, nor for a headless run (-p, -cp), a sign-in or the main account', async () => {
+    await withFakeHome(async (h) => {
+      const rt = await setup(h, {})
+      const p = await rt.prepareLaunch('claude:work', [], 'run')
+      assert.equal(p.args.includes('--settings'), false, 'off')
+      assert.equal(p.sessionHookArgs, undefined, 'off')
     })
+    await withFakeHome(async (h) => {
+      const rt = await setup(h, { claude: { shareMemory: true } })
+      const p = await rt.prepareLaunch('claude:work', ['-p', 'hi'], 'run')
+      assert.deepEqual(await settingsFiles(p.args), [], 'a headless run (-p)')
+      assert.equal(p.notice, undefined, 'a headless run (-p)')
+    })
+    await withFakeHome(async (h) => {
+      const rt = await setup(h, { claude: { shareMemory: true } })
+      const p = await rt.prepareLaunch('claude:work', ['-cp', 'hi'], 'run')
+      assert.deepEqual(await settingsFiles(p.args), [], 'a headless run in a group of short flags (-cp)')
+      assert.equal(p.notice, undefined, 'a headless run in a group of short flags (-cp)')
+    })
+    await withFakeHome(async (h) => {
+      const rt = await setup(h, { claude: { shareMemory: true } })
+      const p = await rt.prepareLaunch('claude:work', [], 'login')
+      assert.deepEqual(await settingsFiles(p.args), [], 'a sign-in')
+      assert.equal(p.notice, undefined, 'a sign-in')
+    })
+    await withFakeHome(async (h) => {
+      const rt = await setup(h, { claude: { shareMemory: true } })
+      const p = await rt.prepareLaunch('claude:main', [], 'run')
+      assert.deepEqual(await settingsFiles(p.args), [], 'the main account (that folder is already its own)')
+      assert.equal(p.notice, undefined, 'the main account (that folder is already its own)')
+    })
+  })
 
   it('says why when it cannot tell the project, and starts the session anyway', async () => {
     await withFakeHome(async (h) => {

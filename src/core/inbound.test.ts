@@ -41,7 +41,7 @@ async function setUp(h: FakeHome) {
 }
 
 describe('sideby messages inbound', () => {
-  it('shows each file once, reading only the one key', async () => {
+  it('shows each file once, reading only the one key, and tells which files hold Messages for approval', async () => {
     await withFakeHome(async (h) => {
       const all = await setUp(h)
       const groups = await inboundGroups(all, ctx(h))
@@ -60,17 +60,18 @@ describe('sideby messages inbound', () => {
         groupsToAccept(groups).map((g) => g.accounts[0]),
         ['claude:main', 'claude:002'],
       )
-    })
-  })
-
-  it('tells which files hold Messages for approval: hold, or not set where an Account starts in bypass', async () => {
-    await withFakeHome(async (h) => {
-      const all = await setUp(h)
-      const groups = await inboundGroups(all, ctx(h))
       const files = (s: Set<string>) => groups.filter((g) => s.has(g.file)).map((g) => g.accounts[0])
-      assert.deepEqual(files(await waitingFiles(groups, all, () => [])), ['claude:002'])
+      assert.deepEqual(
+        files(await waitingFiles(groups, all, () => [])),
+        ['claude:002'],
+        'waiting without bypass',
+      )
       const bypass = (a: Account) => (a.ref === 'claude:001' ? [['--dangerously-skip-permissions']] : [])
-      assert.deepEqual(files(await waitingFiles(groups, all, bypass)), ['claude:main', 'claude:002'])
+      assert.deepEqual(
+        files(await waitingFiles(groups, all, bypass)),
+        ['claude:main', 'claude:002'],
+        'waiting where an Account starts in bypass',
+      )
     })
   })
 
@@ -119,7 +120,7 @@ describe('sideby messages inbound', () => {
     })
   })
 
-  it('changes nothing when every file already accepts or refuses, and says why when one cannot be written', async () => {
+  it('reports nothing changed, not success, when every file already accepts or refuses, one cannot be written, or there is none', async () => {
     await withFakeHome(async (h) => {
       await h.write('.claude/settings.json', '{"crossSessionInbound":"accept"}')
       const r = await acceptInbound([acct(h, 'main')], ctx(h))
@@ -132,6 +133,15 @@ describe('sideby messages inbound', () => {
       const bad = await acceptInbound([acct(h, 'main')], ctx(h))
       assert.equal(bad.ok, false)
       assert.match(bad.message, /settings\.json cannot be changed safely: it is not a JSON object/)
+      await h.write('.claude/settings.json', '{"crossSessionInbound":"refuse"}')
+      const refuse = await acceptInbound([acct(h, 'main')], ctx(h))
+      assert.equal(refuse.ok, false, 'every account refuses')
+      assert.match(
+        refuse.message,
+        /^Nothing was changed\. claude:main: you set it to refuse, so sideby leaves it alone/,
+      )
+      const none = await acceptInbound([acct(h, 'main', 'codex')], ctx(h))
+      assert.deepEqual([none.ok, none.message], [false, 'No Claude accounts found, so nothing was changed.'])
     })
   })
 })
@@ -204,20 +214,6 @@ describe('values sideby leaves alone', () => {
         x: 1,
       })
       assert.deepEqual(await json(h.path('.claude-none/settings.json')), { x: 1 })
-    })
-  })
-
-  it('reports nothing changed, not success, when every account refuses or there is none', async () => {
-    await withFakeHome(async (h) => {
-      await h.write('.claude/settings.json', '{"crossSessionInbound":"refuse"}')
-      const r = await acceptInbound([acct(h, 'main')], ctx(h))
-      assert.equal(r.ok, false)
-      assert.match(
-        r.message,
-        /^Nothing was changed\. claude:main: you set it to refuse, so sideby leaves it alone/,
-      )
-      const none = await acceptInbound([acct(h, 'main', 'codex')], ctx(h))
-      assert.deepEqual([none.ok, none.message], [false, 'No Claude accounts found, so nothing was changed.'])
     })
   })
 })

@@ -140,29 +140,7 @@ describe('sideby history --json', () => {
     })
   })
 
-  it('groups by project and day, and asks for a plugin when a category is named', async () => {
-    await withFakeHome(async (h) => {
-      await seed(h)
-      const gp = await sideby(h, ['history', '--group', 'project', '--json'])
-      const byProject = checked('history', gp.out)
-      const groups = byProject.groups as { key: string; sessions: number }[]
-      assert.equal(groups.length, 1)
-      assert.equal(groups[0]!.sessions, 1)
-      const byDay = checked('history', (await sideby(h, ['history', '--group', 'day', '--json'])).out)
-      assert.deepEqual(
-        (byDay.groups as { key: string }[]).map((g) => g.key),
-        ['today'],
-      )
-      const plain = await sideby(h, ['history', '--group', 'day'])
-      assert.equal(plain.code, 0, plain.err)
-      assert.match(plain.out, /Today/)
-      const cat = await sideby(h, ['history', '--category', 'Site', '--json'])
-      assert.equal(cat.code, 1, cat.out)
-      assert.match(String(errorJson(cat.out).error), /no plugin sorts projects into categories/)
-    })
-  })
-
-  it('finds a project from a folder inside it, a quoted phrase, and pages with --offset', async () => {
+  it('finds a project from a folder inside it, a quoted phrase, pages with --offset, and groups by project and day', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
       const sub = await h.mkdir('code/app/src/deep')
@@ -179,6 +157,15 @@ describe('sideby history --json', () => {
       assert.match(after.out, /leave out --offset/)
       const narrowed = await sideby(h, ['history', 'nothing-like-this', '--since', 'today'])
       assert.match(narrowed.out, /Try --since all; fewer or shorter words; --tools/)
+      const byProject = checked('history', (await sideby(h, ['history', '--group', 'project', '--json'])).out)
+      const groups = byProject.groups as { key: string; sessions: number }[]
+      assert.equal(groups.length, 1)
+      assert.equal(groups[0]!.sessions, 1)
+      const byDay = checked('history', (await sideby(h, ['history', '--group', 'day', '--json'])).out)
+      assert.deepEqual(
+        (byDay.groups as { key: string }[]).map((g) => g.key),
+        ['today'],
+      )
     })
   })
 
@@ -194,7 +181,7 @@ describe('sideby history --json', () => {
     })
   })
 
-  it('prints the empty state and the plain table', async () => {
+  it('prints the empty state, the plain table and day groups', async () => {
     await withFakeHome(async (h) => {
       await h.write('.claude/settings.json', '{}')
       const empty = await sideby(h, ['history'])
@@ -205,10 +192,13 @@ describe('sideby history --json', () => {
       assert.equal(table.code, 0, table.err)
       assert.match(table.out, /UPDATED\s+ACCOUNT\s+SESSION/)
       assert.match(table.out, /aaaa1111/)
+      const plain = await sideby(h, ['history', '--group', 'day'])
+      assert.equal(plain.code, 0, plain.err)
+      assert.match(plain.out, /Today/)
     })
   })
 
-  it('exits 1 with an error JSON for an unknown session, project or account', async () => {
+  it('exits 1 with an error JSON for an unknown session, project, account or category, and 2 for a malformed command line', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
       const r = await sideby(h, ['history', 'show', 'ffff0000-nope', '--json'])
@@ -224,15 +214,12 @@ describe('sideby history --json', () => {
           (e: unknown) => e instanceof UserError && !(e instanceof UsageError),
           args.join(' '),
         )
-    })
-  })
-
-  it('exits 2 with an error JSON for a malformed command line', async () => {
-    await withFakeHome(async (h) => {
-      await seed(h)
-      const r = await sideby(h, ['history', '--since', '3d', '--json'])
-      assert.equal(r.code, 2, `${r.out}${r.err}`)
-      assert.equal(errorJson(r.out).code, 'usage')
+      const cat = await sideby(h, ['history', '--category', 'Site', '--json'])
+      assert.equal(cat.code, 1, cat.out)
+      assert.match(String(errorJson(cat.out).error), /no plugin sorts projects into categories/)
+      const usage = await sideby(h, ['history', '--since', '3d', '--json'])
+      assert.equal(usage.code, 2, `${usage.out}${usage.err}`)
+      assert.equal(errorJson(usage.out).code, 'usage')
       for (const args of [
         ['--limit', '0', '--json'],
         ['--limit', '501', '--json'],

@@ -14,7 +14,7 @@ import {
 import { checkSchema, codexMain, MAIN, sideby, sidebySpawn } from './cli-test-helpers.ts'
 
 describe('first run', () => {
-  it('explains what to do on an empty machine and lists a main account once it exists', async () => {
+  it('explains what to do on an empty machine, lists a main account once it exists, and suggests the next command', async () => {
     await withFakeHome(async (h) => {
       const empty = await sideby(h, [])
       assert.equal(empty.code, 0)
@@ -31,6 +31,20 @@ describe('first run', () => {
       const human = await sideby(h, [])
       assert.match(human.out, /codex:main/)
       assert.match(human.out, /gpt-main/)
+    })
+    await withFakeHome(async (h) => {
+      await h.write('.claude/settings.json', '{}\n')
+      await h.write('.claude.json', JSON.stringify({ oauthAccount: { id: 'x' } }), 0o600)
+      await fakeHost(h, 'claude')
+      const r = await sidebySpawn(h, [])
+      assert.equal(r.code, 0)
+      assert.match(r.out, /claude:main/)
+      assert.match(r.out, /sideby new <family> <name>/)
+      const off = await sideby(h, ['quota', 'teardown', 'claude', '--json'])
+      assert.equal(off.code, 1)
+      checkSchema('quota-teardown', off.out)
+      const plan = await sidebySpawn(h, ['quota', 'setup', 'claude', '--json'])
+      checkSchema('quota-setup', plan.out)
     })
   })
 })
@@ -98,7 +112,7 @@ describe('list identity', () => {
 })
 
 describe('list in Display Order (spec §3.25)', () => {
-  it('puts the listed families and accounts first, the others after in their usual order', async () => {
+  it('puts Pinned Accounts, then the listed families and accounts first, the others after in their usual order', async () => {
     await withFakeHome(async (h) => {
       await codexMain(h)
       for (const d of ['.claude', '.claude-001', '.claude-003', '.claude-002'])
@@ -120,9 +134,6 @@ describe('list in Display Order (spec §3.25)', () => {
         ['claude:003', 'claude:main', 'claude:001', 'claude:002'],
       )
     })
-  })
-
-  it('puts Pinned Accounts first in their family and marks them in --json', async () => {
     await withFakeHome(async (h) => {
       for (const d of ['.claude', '.claude-001', '.claude-002', '.claude-003'])
         await h.write(`${d}/settings.json`, '{}\n')
@@ -140,26 +151,8 @@ describe('list in Display Order (spec §3.25)', () => {
           ['claude:main', false],
           ['claude:001', false],
         ],
+        'pinned first',
       )
-    })
-  })
-})
-
-describe('first run with Claude Code', () => {
-  it('lists claude:main, suggests the next command, and reports quota setup state as JSON', async () => {
-    await withFakeHome(async (h) => {
-      await h.write('.claude/settings.json', '{}\n')
-      await h.write('.claude.json', JSON.stringify({ oauthAccount: { id: 'x' } }), 0o600)
-      await fakeHost(h, 'claude')
-      const r = await sidebySpawn(h, [])
-      assert.equal(r.code, 0)
-      assert.match(r.out, /claude:main/)
-      assert.match(r.out, /sideby new <family> <name>/)
-      const off = await sideby(h, ['quota', 'teardown', 'claude', '--json'])
-      assert.equal(off.code, 1)
-      checkSchema('quota-teardown', off.out)
-      const plan = await sidebySpawn(h, ['quota', 'setup', 'claude', '--json'])
-      checkSchema('quota-setup', plan.out)
     })
   })
 })
@@ -194,7 +187,7 @@ describe('run', () => {
     })
   })
 
-  it('tells the host which account it is: SIDEBY_ACCOUNT, and SIDEBY_LABEL from the short command used or owned', async () => {
+  it('tells the host which account it is: SIDEBY_ACCOUNT, SIDEBY_LABEL from the short command used or owned, and with accountTitle the title', async () => {
     await withFakeHome(async (h) => {
       await codexMain(h)
       await fakeHost(h, 'codex')
@@ -218,9 +211,6 @@ describe('run', () => {
         assert.equal(rec.env.SIDEBY_LABEL, runs[i]![2], ref)
       }
     })
-  })
-
-  it('accountTitle sets the title to the label and keeps Codex from replacing it, unless the user sets it', async () => {
     await withFakeHome(async (h) => {
       await codexMain(h)
       await fakeHost(h, 'codex')
@@ -313,7 +303,7 @@ describe('run', () => {
     })
   })
 
-  it('tells a broken install (a dangling link on PATH) from a missing one, with the install command', async () => {
+  it('tells a broken install (a dangling link on PATH) from a missing one, with the install command, and explains an ambiguous name', async () => {
     await withFakeHome(async (h) => {
       await h.write('.pi/agent/AGENTS.md', '# rules\n')
       await codexMain(h)
@@ -341,9 +331,6 @@ describe('run', () => {
       assert.equal(run.code, 1)
       assert.match(run.err, /pi is not installed.*`curl -fsSL https:\/\/pi\.dev\/install\.sh \| sh`/)
     })
-  })
-
-  it('explains a missing host and an ambiguous name', async () => {
     await withFakeHome(async (h) => {
       await codexMain(h)
       const missing = await sideby(h, ['run', 'codex:main'])
@@ -383,7 +370,7 @@ describe('signals', () => {
     return { child, exited }
   }
 
-  it('a terminal Ctrl+C (signal to the whole process group) reaches the host; sideby survives and reports it', async () => {
+  it('a terminal Ctrl+C (signal to the whole process group) and a SIGTERM sent only to sideby reach the host once; sideby survives and reports it', async () => {
     await withFakeHome(async (h) => {
       const { child, exited } = await startSleeping(h)
       process.kill(-child.pid!, 'SIGINT')
@@ -391,12 +378,19 @@ describe('signals', () => {
       const signals = (await readHostLog(h, 'codex')).filter((r) => r.signal).map((r) => r.signal)
       assert.deepEqual(signals, ['SIGINT'])
     })
+    await withFakeHome(async (h) => {
+      const { child, exited } = await startSleeping(h)
+      child.kill('SIGTERM')
+      assert.equal(await exited, 100, 'SIGTERM to sideby only')
+      const signals = (await readHostLog(h, 'codex')).filter((r) => r.signal).map((r) => r.signal)
+      assert.deepEqual(signals, ['SIGTERM'], 'forwarded exactly once')
+    })
   })
 
   // A detached test process group is orphaned, and the kernel discards stop signals sent to orphaned groups,
   // so Ctrl+Z cannot be reproduced here. Assert the cause instead: sideby must leave SIGTSTP at its default
   // action (stop) while the host runs, so a terminal suspends sideby together with the host.
-  it('leaves SIGTSTP at its default action while the host runs, so Ctrl+Z suspends both', async () => {
+  it('installs its signal handlers before the host starts, and leaves SIGTSTP at its default action so Ctrl+Z suspends both', async () => {
     await withFakeHome(async (h) => {
       await codexMain(h)
       await fakeHost(h, 'codex', { sleep: 0.5 })
@@ -412,12 +406,6 @@ describe('signals', () => {
       assert.equal(await running, 0)
       assert.equal(process.listenerCount('SIGINT'), before.int)
     })
-  })
-
-  // The Host may run before the line after spawn(): a signal then must already meet sideby's handlers, or its
-  // default action ends sideby (exit by signal, seen on slow CI runners). spawn() reads the env while starting the
-  // Host, so the env records how many handlers were in place at that moment.
-  it('installs its signal handlers before the host starts', async () => {
     await withFakeHome(async (h) => {
       await codexMain(h)
       await fakeHost(h, 'codex')
@@ -436,16 +424,6 @@ describe('signals', () => {
       assert.equal(await runHost({ ...prepared, env }), 0)
       assert.deepEqual(atSpawn, { term: before.term + 1, int: before.int + 1 })
       assert.equal(process.listenerCount('SIGTERM'), before.term)
-    })
-  })
-
-  it('forwards SIGTERM sent only to sideby, exactly once', async () => {
-    await withFakeHome(async (h) => {
-      const { child, exited } = await startSleeping(h)
-      child.kill('SIGTERM')
-      assert.equal(await exited, 100)
-      const signals = (await readHostLog(h, 'codex')).filter((r) => r.signal).map((r) => r.signal)
-      assert.deepEqual(signals, ['SIGTERM'])
     })
   })
 })

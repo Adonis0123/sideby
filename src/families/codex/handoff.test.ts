@@ -31,7 +31,7 @@ describe('codex handoff', () => {
     assert.deepEqual(codexHandoff.continueArgs(args), ['-c', 'model="o3"', '-s', 'workspace-write'])
   })
 
-  it('takes part only in interactive sessions without --remote; read-only means sideby writes the Brief', async () => {
+  it('takes part only in interactive sessions without --remote; a read-only sandbox from -s, -c or config.toml means sideby writes the Brief', async () => {
     assert.equal((await codexHandoff.eligibility(['exec', 'do it'], account, {})).start, false)
     assert.equal((await codexHandoff.eligibility(['-m', 'o3', 'review'], account, {})).receive, false)
     assert.equal((await codexHandoff.eligibility(['--remote', 'ws://x'], account, {})).receive, false)
@@ -49,9 +49,6 @@ describe('codex handoff', () => {
       (await codexHandoff.eligibility(['-m', 'o3', 'fix the review comments'], account, {})).start,
       true,
     )
-  })
-
-  it('also reads a read-only sandbox from -c sandbox_mode and from the account’s config.toml', async () => {
     await withFakeHome(async (h) => {
       const acct = { ...account, dir: h.path('.codex') } as Account
       assert.equal(

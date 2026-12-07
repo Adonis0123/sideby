@@ -167,16 +167,7 @@ test('the band keeps looking every 30 s while the label still changes', async ($
   await ui.unmount()
 })
 
-test('the band keeps the short label when sideby does not answer', async ($, on) => {
-  engine(on, SIDEBY_ENV, 'missing')
-  await $.session.start({ cwd: '/demo/me/app', surface: 'terminal', isInteractive: true })
-
-  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect((await ui.find({ type: 'Text', text: /work/ }))?.text).toBe('work · 61230c3d')
-  await ui.unmount()
-})
-
-test("the band adds the turn's output speed and passes every piece of the response on unchanged", async ($, on) => {
+test("the band keeps the short label when sideby does not answer, adds the turn's output speed and passes every piece of the response on unchanged", async ($, on) => {
   const seen = engine(on, SIDEBY_ENV, 'missing')
   const usage = (output_tokens: number) => ({
     input_tokens: 10,
@@ -244,6 +235,7 @@ test("the band adds the turn's output speed and passes every piece of the respon
     return found
   }
 
+  expect(await band()).toBe('work · 61230c3d')
   // Too short to time: the band shows no speed yet.
   await run('t1', { tokens: 20, ms: 100 })
   expect(await band()).toBe('work · 61230c3d')

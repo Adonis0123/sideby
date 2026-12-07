@@ -163,7 +163,7 @@ describe('claude history reader', () => {
     })
   })
 
-  it('parses title, prompts, replies, cwd, branch, model and times', async () => {
+  it('parses title, prompts, replies, place and times; marks Script Sessions; a user title wins; cuts a long title whole', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
       const all = await parsedAll(h)
@@ -181,6 +181,40 @@ describe('claude history reader', () => {
       assert.equal(main.updatedAt, '2026-10-18T09:10:00.000Z')
       assert.equal(main.script, false)
       assert.equal(main.parent, undefined)
+      const sub = all.find((x) => x.file.parent)?.s
+      assert.equal(sub?.script, true, 'subagent')
+      assert.equal(sub?.parent, SID, 'subagent')
+      assert.equal(sub?.sessionId, 'agent-a1', 'subagent')
+      assert.equal(sub?.title, 'Find the login handler', 'subagent')
+      assert.equal(sub?.titleFrom, 'prompt', 'subagent')
+      const sdk = all.find((x) => x.s?.sessionId === SDK)?.s
+      assert.equal(sdk?.script, true, 'SDK session')
+      assert.equal(sdk?.title, 'My own name', 'SDK session')
+      assert.equal(sdk?.titleFrom, 'user', 'SDK session')
+      assert.equal(all.filter((x) => x.s === undefined).length, 1, 'empty file')
+    })
+    await withFakeHome(async (h) => {
+      const id = '83450e5f-0000-4000-8000-000000000003'
+      await h.write(
+        `.claude-work/projects/-work-app/${id}.jsonl`,
+        jsonl([
+          { type: 'custom-title', customTitle: '😀'.repeat(130), sessionId: id },
+          {
+            type: 'user',
+            ...base,
+            sessionId: id,
+            timestamp: '2026-10-18T09:00:00.000Z',
+            message: { content: 'hi' },
+          },
+        ]),
+      )
+      const title = (await parsedAll(h)).find((x) => x.s?.sessionId === id)?.s?.title ?? ''
+      assert.equal(title, `${'😀'.repeat(119)}…`, 'long title')
+      assert.doesNotMatch(
+        title,
+        /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/,
+        'long title',
+      )
     })
   })
 
@@ -201,47 +235,7 @@ describe('claude history reader', () => {
     })
   })
 
-  it('marks subagents and SDK sessions as Script Sessions; a user title wins; an empty file is no session', async () => {
-    await withFakeHome(async (h) => {
-      await seed(h)
-      const all = await parsedAll(h)
-      const sub = all.find((x) => x.file.parent)?.s
-      assert.equal(sub?.script, true)
-      assert.equal(sub?.parent, SID)
-      assert.equal(sub?.sessionId, 'agent-a1')
-      assert.equal(sub?.title, 'Find the login handler')
-      assert.equal(sub?.titleFrom, 'prompt')
-      const sdk = all.find((x) => x.s?.sessionId === SDK)?.s
-      assert.equal(sdk?.script, true)
-      assert.equal(sdk?.title, 'My own name')
-      assert.equal(sdk?.titleFrom, 'user')
-      assert.equal(all.filter((x) => x.s === undefined).length, 1)
-    })
-  })
-
-  it('cuts a long title at a whole character, never inside an emoji', async () => {
-    await withFakeHome(async (h) => {
-      const id = '83450e5f-0000-4000-8000-000000000003'
-      await h.write(
-        `.claude-work/projects/-work-app/${id}.jsonl`,
-        jsonl([
-          { type: 'custom-title', customTitle: '😀'.repeat(130), sessionId: id },
-          {
-            type: 'user',
-            ...base,
-            sessionId: id,
-            timestamp: '2026-10-18T09:00:00.000Z',
-            message: { content: 'hi' },
-          },
-        ]),
-      )
-      const title = (await parsedAll(h)).find((x) => x.s?.sessionId === id)?.s?.title ?? ''
-      assert.equal(title, `${'😀'.repeat(119)}…`)
-      assert.doesNotMatch(title, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/)
-    })
-  })
-
-  it('reads messages in order with tool calls as names only', async () => {
+  it('reads messages in order with tool calls as names only, without sidechain lines of the main file', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
       const path = h.path(`.claude-work/projects/-work-app/${SID}.jsonl`)
@@ -260,16 +254,6 @@ describe('claude history reader', () => {
       assert.ok(!JSON.stringify(msgs).includes('TOOL_OUTPUT_MARKER'))
       assert.ok(!JSON.stringify(msgs).includes('REASONING_SECRET'))
       assert.ok(!JSON.stringify(msgs).includes('TOOL_INPUT_PATH'))
-    })
-  })
-
-  // parse() skips sidechain lines of the main file (they belong to a subagent); the viewer must too.
-  it('does not show sidechain lines of the main file in the viewer', async () => {
-    await withFakeHome(async (h) => {
-      await seed(h)
-      const msgs: HistoryMessage[] = []
-      for await (const m of claudeHistory.messages(h.path(`.claude-work/projects/-work-app/${SID}.jsonl`)))
-        msgs.push(m)
       assert.ok(!msgs.some((m) => m.text === 'SIDECHAIN_PROMPT'))
     })
   })

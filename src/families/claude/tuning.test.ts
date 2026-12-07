@@ -73,14 +73,16 @@ async function put(h: FakeHome, body: string, settings?: string): Promise<Accoun
 }
 
 describe('claude tuning', () => {
-  it('suggests a threshold for a known model and reports the configured one', async () => {
+  it('suggests a threshold only for a known Claude model with enough calls, writing nothing into the Account', async () => {
     await withFakeHome(async (h) => {
       const a = await put(
         h,
         session('claude-opus-5-5', 210, [boundary('auto'), boundary('manual', 120_000)]),
         '{"autoCompactWindow":190000}',
       )
+      const before = await snapshot(a.dir)
       const r = await readClaudeTuning(a, ctx(h))
+      assert.deepEqual(diffSnapshots(before, await snapshot(a.dir)), [], 'suggested: no writes')
       assert.equal(r.status, 'ok')
       if (r.status !== 'ok') return
       assert.equal(r.estimate, true)
@@ -95,20 +97,17 @@ describe('claude tuning', () => {
       assert.equal(m?.reason, 'suggested')
       assert.ok((m?.suggestion?.threshold ?? 0) > 0)
     })
-  })
-
-  it('gives no suggestion for a model that is not a Claude model or with too few calls', async () => {
     await withFakeHome(async (h) => {
       const other = await readClaudeTuning(
         await put(h, session('deepseek-chat', 250, [boundary('auto')])),
         ctx(h),
       )
-      assert.equal(other.status === 'ok' && other.models[0]?.reason, 'unknown-model')
+      assert.equal(other.status === 'ok' && other.models[0]?.reason, 'unknown-model', 'not a Claude model')
       const few = await readClaudeTuning(
         await put(h, session('claude-opus-5-5', 20, [boundary('auto')])),
         ctx(h),
       )
-      assert.equal(few.status === 'ok' && few.models[0]?.reason, 'insufficient-calls')
+      assert.equal(few.status === 'ok' && few.models[0]?.reason, 'insufficient-calls', 'too few calls')
     })
   })
 
@@ -137,7 +136,7 @@ describe('claude tuning', () => {
     })
   })
 
-  it('reads only autoCompactWindow from settings.json and keeps every other value out of results and caches', async () => {
+  it('reads only a valid autoCompactWindow from settings.json, else the Host default, and keeps every other value out', async () => {
     await withFakeHome(async (h) => {
       const settings = JSON.stringify({
         autoCompactWindow: 160_000,
@@ -150,12 +149,9 @@ describe('claude tuning', () => {
       assert.ok(!JSON.stringify(r).includes(MARKER))
       assert.ok(!JSON.stringify(claudeTuningMemo.dump()).includes(MARKER))
     })
-  })
-
-  it('treats a missing, broken, non-numeric or negative setting as the Host default', async () => {
     await withFakeHome(async (h) => {
       const dir = h.path('.claude-work')
-      assert.equal(await readAutoCompactWindow(dir), null)
+      assert.equal(await readAutoCompactWindow(dir), null, 'missing')
       for (const bad of [
         '{',
         '[]',
@@ -170,7 +166,7 @@ describe('claude tuning', () => {
     })
   })
 
-  it('drops a compaction that has aged out of the window when a cached parse is reused later', async () => {
+  it('counts a compaction inside the window under the model of its session, wherever that model is logged', async () => {
     await withFakeHome(async (h) => {
       const old = { ...boundary('auto'), timestamp: new Date(NOW.getTime() - 6 * 86_400_000).toISOString() }
       const a = await put(h, session('claude-opus-5-5', 210, [old, boundary('auto', 150_000)]))
@@ -179,25 +175,19 @@ describe('claude tuning', () => {
       const later = await readClaudeTuning(a, { ...ctx(h), now: new Date(NOW.getTime() + 3 * 86_400_000) })
       assert.equal(later.status === 'ok' && later.models[0]?.compactions.total, 1)
     })
-  })
-
-  it('gives a compaction logged before the first assistant row of its file the model that follows', async () => {
     await withFakeHome(async (h) => {
       const rows = session('claude-opus-5-5', 210).split('\n').filter(Boolean)
       const body = `${[JSON.stringify(boundary('auto')), ...rows].join('\n')}\n`
       const r = await readClaudeTuning(await put(h, body), ctx(h))
-      assert.equal(r.status === 'ok' && r.models[0]?.compactions.total, 1)
-      assert.equal(r.status === 'ok' && r.models[0]?.reason, 'suggested')
+      assert.equal(r.status === 'ok' && r.models[0]?.compactions.total, 1, 'before first row: total')
+      assert.equal(r.status === 'ok' && r.models[0]?.reason, 'suggested', 'before first row: reason')
     })
-  })
-
-  it('takes the model of a session from another file when its compaction is the only row in its own', async () => {
     await withFakeHome(async (h) => {
       const a = await put(h, session('claude-opus-5-5', 210))
       await writeFile(join(a.dir, 'projects', 'p', 'sess-b.jsonl'), `${JSON.stringify(boundary('auto'))}\n`)
       const r = await readClaudeTuning(a, ctx(h))
-      assert.equal(r.status === 'ok' && r.models[0]?.compactions.total, 1)
-      assert.equal(r.status === 'ok' && r.models[0]?.reason, 'suggested')
+      assert.equal(r.status === 'ok' && r.models[0]?.compactions.total, 1, 'other file: total')
+      assert.equal(r.status === 'ok' && r.models[0]?.reason, 'suggested', 'other file: reason')
     })
   })
 
@@ -231,19 +221,6 @@ describe('claude tuning', () => {
       assert.equal(c?.auto, 2)
       // Only the first follows the silence; the second comes right after the first compaction.
       assert.equal(c?.idle, 1)
-    })
-  })
-
-  it('writes nothing into the Account directory', async () => {
-    await withFakeHome(async (h) => {
-      const a = await put(
-        h,
-        session('claude-opus-5-5', 210, [boundary('auto')]),
-        '{"autoCompactWindow":190000}',
-      )
-      const before = await snapshot(a.dir)
-      await readClaudeTuning(a, ctx(h))
-      assert.deepEqual(diffSnapshots(before, await snapshot(a.dir)), [])
     })
   })
 })

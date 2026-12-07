@@ -5,7 +5,7 @@ import { withFakeHome } from '../../../testing/index.ts'
 import { fileLines, jsonText, MAX_LINE_BYTES, SessionText, stripInjected, typedText } from './history-text.ts'
 
 describe('history text', () => {
-  it('cuts nested injected blocks whole, and an unclosed one to the end', () => {
+  it('cuts nested injected blocks whole and an unclosed one to the end, also before it reads a command or a shell escape', () => {
     assert.equal(stripInjected('a <system-reminder>x</system-reminder> b'), 'a  b')
     assert.equal(
       stripInjected('a <system-reminder>1 <system-reminder>2</system-reminder> 3</system-reminder> b'),
@@ -13,18 +13,6 @@ describe('history text', () => {
     )
     assert.equal(stripInjected('keep <system-reminder>never closed SECRET'), 'keep ')
     assert.equal(stripInjected('stray </system-reminder> ok'), 'stray </system-reminder> ok')
-  })
-
-  it('streams lines and skips one longer than the limit', async () => {
-    await withFakeHome(async (h) => {
-      const path = await h.write('big.jsonl', `first\n${'x'.repeat(MAX_LINE_BYTES + 10)}\n\nlast`)
-      const lines: string[] = []
-      for await (const l of fileLines(path)) lines.push(l)
-      assert.deepEqual(lines, ['first', 'last'])
-    })
-  })
-
-  it('cuts injected blocks before it reads a command or a shell escape', () => {
     assert.equal(
       typedText('<system-reminder><command-name>/SECRET_MARKER</command-name></system-reminder>hello'),
       'hello',
@@ -39,6 +27,15 @@ describe('history text', () => {
       typedText('<image name=[Image #1] path="/tmp/a.png">\n</image>\nfix the header'),
       'fix the header',
     )
+  })
+
+  it('streams lines and skips one longer than the limit', async () => {
+    await withFakeHome(async (h) => {
+      const path = await h.write('big.jsonl', `first\n${'x'.repeat(MAX_LINE_BYTES + 10)}\n\nlast`)
+      const lines: string[] = []
+      for await (const l of fileLines(path)) lines.push(l)
+      assert.deepEqual(lines, ['first', 'last'])
+    })
   })
 
   it('keeps at most the limit of a Session’s text, and still counts every message', () => {

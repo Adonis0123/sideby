@@ -152,7 +152,7 @@ describe('Antigravity CLI Live Sessions (ADR-0088)', () => {
     })
   })
 
-  it('resolves plain agy via openFiles + batched summary query, filters subagents, falls back to workspace basename when untitled, and always sets expected transcript', async () => {
+  it('resolves conversations from open files: batched summary query, subagents filtered, basename title, open db over brain refs, collisions guessed', async () => {
     await withFakeHome(async (h) => {
       await seedSummaryDb(h, [
         { id: ID1, title: '', updatedAt: '2026-11-26 10:05:00+00:00', workspaces: ['/work/demo-repo'] },
@@ -184,9 +184,6 @@ describe('Antigravity CLI Live Sessions (ADR-0088)', () => {
       assert.equal(s.transcript, agyTranscriptPath(h.path(MAIN), ID1))
       assert.deepEqual(diffSnapshots(before, await snapshot(h.path(MAIN))), [])
     })
-  })
-
-  it('prefers open conversation db over historical brain refs, and marks multi-db or two-process collisions as guessed', async () => {
     await withFakeHome(async (h) => {
       await seedSummaryDb(h, [
         { id: ID1, title: 'Older chat', updatedAt: '2026-11-26 09:00:00+00:00', workspaces: ['/work/a'] },
@@ -212,7 +209,7 @@ describe('Antigravity CLI Live Sessions (ADR-0088)', () => {
         },
       }
       const listed = await listLiveSessions(rt, {}, deps)
-      assert.equal(listed.sessions.length, 4)
+      assert.equal(listed.sessions.length, 4, 'collisions')
       const exactDb = listed.sessions.find((s) => s.pid === 300)!
       assert.equal(exactDb.sessionId, ID1)
       assert.equal(exactDb.guessed, false)

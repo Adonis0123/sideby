@@ -35,8 +35,12 @@ describe('screenState', () => {
 
 describe('restartWords', () => {
   const run = (line: string) => restartWords(parseSidebyLine(line)!, 'cc', ID)
-  it('keeps run’s own arguments, drops any resume and adds this one', () => {
-    assert.deepEqual(run('node /x/bin/sideby run cc --'), { words: ['run', 'cc', '--', '--resume', ID] })
+  it('keeps run’s own arguments, drops any resume and adds this one, and refuses words that may be a first message', () => {
+    assert.deepEqual(
+      run('node /x/bin/sideby run cc --'),
+      { words: ['run', 'cc', '--', '--resume', ID] },
+      'usable line',
+    )
     assert.deepEqual(run('node /x/bin/sideby run cc --unattended -- --model opus --resume 1234 -c'), {
       words: ['run', 'cc', '--unattended', '--', '--model', 'opus', '--resume', ID],
     })
@@ -48,12 +52,16 @@ describe('restartWords', () => {
       ),
       { words: ['run', 'claude:work', '--unattended', '--', '--resume', ID] },
     )
-  })
-  it('refuses words that may be a first message', () => {
-    assert.ok('problem' in run('node /x/bin/sideby run cc -- Read /tmp/brief.md and follow it.'))
-    assert.ok('problem' in run('node /x/bin/sideby run cc -- --add-dir /a b --dangerously-skip-permissions'))
-    assert.ok('problem' in run('node /x/bin/sideby run cc --ignore-network --'))
-    assert.equal(parseSidebyLine('/usr/bin/vim run cc'), undefined)
+    assert.ok(
+      'problem' in run('node /x/bin/sideby run cc -- Read /tmp/brief.md and follow it.'),
+      'refused line',
+    )
+    assert.ok(
+      'problem' in run('node /x/bin/sideby run cc -- --add-dir /a b --dangerously-skip-permissions'),
+      'refused line',
+    )
+    assert.ok('problem' in run('node /x/bin/sideby run cc --ignore-network --'), 'refused line')
+    assert.equal(parseSidebyLine('/usr/bin/vim run cc'), undefined, 'refused line')
   })
 })
 
@@ -112,18 +120,15 @@ describe('restartSessions', () => {
   }
   const families = new Set(['claude'])
 
-  it('types /exit, then the resume line once the Host and its sideby ended', async () => {
+  it('types /exit, then the resume line once the Host and its sideby ended, and nothing more when the Host does not end', async () => {
     const { deps, sent } = fake({ exits: true })
     const [r] = await restartSessions(deps, { targets: [ID], all: false, apply: true, families })
-    assert.equal(r!.outcome, 'restarted')
-    assert.equal(r!.newPid, 31)
-    assert.deepEqual(sent, ['/exit', `/n/node /s/main.js run cc -- --resume ${ID}`])
-  })
-
-  it('types nothing more when the Host does not end', async () => {
-    const { deps, sent } = fake({ exits: false })
-    const [r] = await restartSessions(deps, { targets: [ID], all: false, apply: true, families })
-    assert.equal(r!.reason, 'did-not-exit')
-    assert.deepEqual(sent, ['/exit'])
+    assert.equal(r!.outcome, 'restarted', 'Host ends')
+    assert.equal(r!.newPid, 31, 'Host ends')
+    assert.deepEqual(sent, ['/exit', `/n/node /s/main.js run cc -- --resume ${ID}`], 'Host ends')
+    const stays = fake({ exits: false })
+    const [kept] = await restartSessions(stays.deps, { targets: [ID], all: false, apply: true, families })
+    assert.equal(kept!.reason, 'did-not-exit')
+    assert.deepEqual(stays.sent, ['/exit'], 'Host stays')
   })
 })

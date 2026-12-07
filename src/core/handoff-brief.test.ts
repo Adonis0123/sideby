@@ -26,27 +26,29 @@ describe('gitSection', () => {
 })
 
 describe('finishBrief', () => {
-  it('keeps the session’s Brief at the target, adds nothing else outside a repository, mode 600', async () => {
+  it('keeps the session’s Brief (mode 600, records added under an unfinished one), else the user’s, else sideby’s assembly with a warning', async () => {
     await withFakeHome(async (h) => {
       const done = `# Goal\nShip it\n${BRIEF_DONE}\n`
       const target = await h.write('chain/1-claude-001.md', done)
       const r = await finishBrief({ target, ready: {}, assembled: 'unused', cwd: h.path('.') })
-      assert.equal(r.source, 'agent')
-      assert.equal(await readFile(target, 'utf8'), done)
-      assert.equal((await stat(target)).mode & 0o777, 0o600)
+      assert.equal(r.source, 'agent', 'finished session Brief')
+      assert.equal(
+        await readFile(target, 'utf8'),
+        done,
+        'finished session Brief: nothing added outside a repository',
+      )
+      assert.equal((await stat(target)).mode & 0o777, 0o600, 'finished session Brief')
     })
-  })
-
-  it('keeps an unfinished session Brief and adds sideby’s records under it', async () => {
     await withFakeHome(async (h) => {
       const target = await h.write('chain/1-claude-001.md', '# Goal\nShip it\n')
       const r = await finishBrief({ target, ready: {}, assembled: '## Task\nX\n', cwd: h.path('.') })
-      assert.equal(r.source, 'agent')
-      assert.equal(await readFile(target, 'utf8'), `# Goal\nShip it\n\n${UNFINISHED_NOTE}\n\n## Task\nX\n`)
+      assert.equal(r.source, 'agent', 'unfinished session Brief')
+      assert.equal(
+        await readFile(target, 'utf8'),
+        `# Goal\nShip it\n\n${UNFINISHED_NOTE}\n\n## Task\nX\n`,
+        'unfinished session Brief keeps sideby’s records under it',
+      )
     })
-  })
-
-  it('uses the user’s Brief named in ready, then sideby’s assembly with a warning', async () => {
     await withFakeHome(async (h) => {
       const mine = await h.write('mine.md', 'my notes\n')
       const target = h.path('chain/1.md')
@@ -67,24 +69,18 @@ describe('finishBrief', () => {
 })
 
 describe('firstPrompt', () => {
-  it('names the previous account and the Brief path, not its text', () => {
+  it('names the previous account and the Brief path, not its text, says why and how to hand on, and to check before repeating an outside action', () => {
     const p = firstPrompt('claude:001', '/state/handoffs/c/2-claude-002.md', 'threshold')
     assert.match(p, /claude:001/)
     assert.match(p, /\/state\/handoffs\/c\/2-claude-002\.md/)
-  })
-
-  it('says why it was handed over and how to hand it on or back', () => {
     assert.match(firstPrompt('claude:008', '/b.md', 'threshold'), /because its quota ran low/)
     assert.match(firstPrompt('claude:008', '/b.md', 'limit'), /because its quota ran out/)
     const manual = firstPrompt('claude:008', '/b.md', 'manual')
     assert.match(manual, /because the user asked to hand over/)
     assert.doesNotMatch(manual, /quota/)
     assert.match(manual, /sideby handoff ready --to <account>/)
-  })
-
-  it('tells the new session to check what the previous one already did before repeating an outside action', () => {
-    const p = firstPrompt('claude:008', '/b.md', 'limit')
-    assert.match(p, /check the working tree, git history and any remote state/)
-    assert.match(p, /do not repeat one that already happened/)
+    const limit = firstPrompt('claude:008', '/b.md', 'limit')
+    assert.match(limit, /check the working tree, git history and any remote state/)
+    assert.match(limit, /do not repeat one that already happened/)
   })
 })

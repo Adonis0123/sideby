@@ -67,7 +67,7 @@ describe('prompt origin', () => {
       assert.equal(orcaInjected(t) || orcaInjected(t, own), false, t)
   })
 
-  it('marks every argument that may be a prompt, and finds a prompt among them however its spaces were tidied', () => {
+  it('marks every argument that may be a prompt and finds a prompt among them, and counts every prompt as a launch prompt when the launch did not say', () => {
     const marks = launchPromptMarks([
       '--model',
       'opus',
@@ -76,13 +76,13 @@ describe('prompt origin', () => {
       '',
       'Read the brief\nat /b.md',
     ])
-    assert.equal(marks.split(',').length, 3)
+    assert.equal(marks.split(',').length, 3, 'marked launch')
     const env = { [LAUNCH_PROMPTS_ENV]: marks }
-    assert.equal(launchPrompt('Read the brief at /b.md', env), true)
-    assert.equal(launchPrompt('  Read the brief   at /b.md\n', env), true)
-    assert.equal(launchPrompt('/s/x.json', env), true)
-    assert.equal(launchPrompt('Read the brief', env), false)
-    assert.equal(launchPrompt('typed', { [LAUNCH_PROMPTS_ENV]: '' }), false)
+    assert.equal(launchPrompt('Read the brief at /b.md', env), true, 'marked launch')
+    assert.equal(launchPrompt('  Read the brief   at /b.md\n', env), true, 'marked launch')
+    assert.equal(launchPrompt('/s/x.json', env), true, 'marked launch')
+    assert.equal(launchPrompt('Read the brief', env), false, 'marked launch')
+    assert.equal(launchPrompt('typed', { [LAUNCH_PROMPTS_ENV]: '' }), false, 'marked launch')
     // After `--` every argument is prompt text, whole, even one that starts with `-` or holds `=`.
     const dashed = {
       [LAUNCH_PROMPTS_ENV]: launchPromptMarks([
@@ -93,24 +93,33 @@ describe('prompt origin', () => {
         '--task=value',
       ]),
     }
-    assert.equal(launchPrompt('- Review the repository', dashed), true)
-    assert.equal(launchPrompt('--task=value', dashed), true)
-    assert.equal(launchPrompt('Review the repository', dashed), false)
+    assert.equal(launchPrompt('- Review the repository', dashed), true, 'marked launch')
+    assert.equal(launchPrompt('--task=value', dashed), true, 'marked launch')
+    assert.equal(launchPrompt('Review the repository', dashed), false, 'marked launch')
     // At most 64 marks; past them sideby cannot tell, and no prompt counts as typed.
-    assert.equal(launchPromptMarks(Array.from({ length: 64 }, (_, i) => `p${i}`)).split(',').length, 64)
+    assert.equal(
+      launchPromptMarks(Array.from({ length: 64 }, (_, i) => `p${i}`)).split(',').length,
+      64,
+      'marked launch',
+    )
     const many = launchPromptMarks([
       ...Array.from({ length: 64 }, (_, i) => ['--add-dir', `/work/d${i}`]).flat(),
       'Read the brief at /b.md',
     ])
     assert.equal(many, '?')
-    assert.equal(launchPrompt('Read the brief at /b.md', { [LAUNCH_PROMPTS_ENV]: many }), true)
-  })
-
-  it('cannot tell, and so counts every prompt as a launch prompt, when the launch did not say', () => {
-    assert.equal(launchPrompt('typed', {}), true)
-    assert.equal(launchPrompt('typed', { [LAUNCH_PROMPTS_ENV]: '?' }), true)
-    assert.equal(launchPrompt('typed', { [LAUNCH_PROMPTS_ENV]: 'abc' }), true)
-    assert.equal(launchPrompt('typed', { [LAUNCH_PROMPTS_ENV]: `${'0'.repeat(16)},` }), true)
+    assert.equal(
+      launchPrompt('Read the brief at /b.md', { [LAUNCH_PROMPTS_ENV]: many }),
+      true,
+      'marked launch',
+    )
+    assert.equal(launchPrompt('typed', {}), true, 'unmarked launch')
+    assert.equal(launchPrompt('typed', { [LAUNCH_PROMPTS_ENV]: '?' }), true, 'unmarked launch')
+    assert.equal(launchPrompt('typed', { [LAUNCH_PROMPTS_ENV]: 'abc' }), true, 'unmarked launch')
+    assert.equal(
+      launchPrompt('typed', { [LAUNCH_PROMPTS_ENV]: `${'0'.repeat(16)},` }),
+      true,
+      'unmarked launch',
+    )
   })
 })
 
@@ -122,37 +131,50 @@ describe('a background hook’s wake-up', () => {
     `${PROGRESS_MARK} you are waiting on background work (1 task: command "build"), since 11:40.`,
   )
 
-  it('is host-made, and a Progress Reminder only when it is the reminder alone', () => {
-    assert.equal(hostMade(reminder), true)
-    assert.equal(hookWakeUp(reminder), true)
-    assert.equal(progressWakeUp(reminder), true)
-    assert.equal(progressWakeUp(`  ${reminder}`), true)
+  it('is host-made, and a Progress Reminder only when it is the reminder alone, also after Network Guard held it', () => {
+    assert.equal(hostMade(reminder), true, 'direct')
+    assert.equal(hookWakeUp(reminder), true, 'direct')
+    assert.equal(progressWakeUp(reminder), true, 'direct')
+    assert.equal(progressWakeUp(`  ${reminder}`), true, 'direct')
     // Another hook's wake-up, a task's notification, or two wake-ups joined in one prompt are not.
-    assert.equal(progressWakeUp(wrap('sideby: this is sideby Auto Handoff')), false)
-    assert.equal(hookWakeUp('<task-notification>\n<task-id>t1</task-id>\n<status>completed</status>'), false)
-    assert.equal(progressWakeUp(`${reminder}\n${wrap('sideby: this is sideby Auto Handoff')}`), false)
+    assert.equal(progressWakeUp(wrap('sideby: this is sideby Auto Handoff')), false, 'direct')
+    assert.equal(
+      hookWakeUp('<task-notification>\n<task-id>t1</task-id>\n<status>completed</status>'),
+      false,
+      'direct',
+    )
+    assert.equal(
+      progressWakeUp(`${reminder}\n${wrap('sideby: this is sideby Auto Handoff')}`),
+      false,
+      'direct',
+    )
     // Typed text that quotes the reminder is not one.
-    assert.equal(progressWakeUp(`please explain: ${reminder}`), false)
-  })
-
-  it('is still a Progress Reminder when Network Guard held it and handed it over later, and only then', () => {
+    assert.equal(progressWakeUp(`please explain: ${reminder}`), false, 'direct')
     // `Held`'s own wake-up, with the message it held between the tags (network/hook.ts).
     const held = (message: string) =>
       wrap(
         `sideby's Network Guard held back a message. The message as it was:\n<sideby-held-message>\n${message}\n</sideby-held-message>`,
       )
-    assert.equal(progressWakeUp(held(reminder)), true)
-    assert.equal(hostMade(held(reminder)), true)
+    assert.equal(progressWakeUp(held(reminder)), true, 'held')
+    assert.equal(hostMade(held(reminder)), true, 'held')
     // A held notification, a held reminder joined with another wake-up, or a held reminder joined at the outside are not.
     assert.equal(
       progressWakeUp(held('<task-notification>\n<task-id>t1</task-id>\n<status>completed</status>')),
       false,
     )
-    assert.equal(progressWakeUp(held(`${reminder}\n${wrap('sideby: this is sideby Auto Handoff')}`)), false)
-    assert.equal(progressWakeUp(`${held(reminder)}\n${wrap('sideby: this is sideby Auto Handoff')}`), false)
-    assert.equal(progressWakeUp(held(`${held(reminder)}`)), false)
+    assert.equal(
+      progressWakeUp(held(`${reminder}\n${wrap('sideby: this is sideby Auto Handoff')}`)),
+      false,
+      'held',
+    )
+    assert.equal(
+      progressWakeUp(`${held(reminder)}\n${wrap('sideby: this is sideby Auto Handoff')}`),
+      false,
+      'held',
+    )
+    assert.equal(progressWakeUp(held(`${held(reminder)}`)), false, 'held')
     // Tags out of order, or typed text that quotes a held reminder.
-    assert.equal(progressWakeUp(held(reminder).replace('<sideby-held-message>', '')), false)
-    assert.equal(progressWakeUp(`please explain: ${held(reminder)}`), false)
+    assert.equal(progressWakeUp(held(reminder).replace('<sideby-held-message>', '')), false, 'held')
+    assert.equal(progressWakeUp(`please explain: ${held(reminder)}`), false, 'held')
   })
 })

@@ -104,80 +104,28 @@ describe('Remote Control off by default', () => {
     })
   })
 
-  it('undo puts back true and removes a key that was not there', async () => {
+  it('undo puts back true, removes a key that was not there, leaves a setting the user changed since, and reads an old record', async () => {
     await withFakeHome(async (h) => {
       const { main, own, all } = await setUp(h)
       await turnRemoteControlOff(all, ctx(h))
       const r = await undoRemoteControlOff(all, ctx(h))
-      assert.equal(r.ok, true)
-      assert.equal((await json(join(main.dir, 'settings.json'))).remoteControlAtStartup, true)
-      assert.deepEqual(await json(join(own.dir, 'settings.json')), { model: 'x' })
-      assert.equal((await undoRemoteControlOff(all, ctx(h))).ok, false)
+      assert.equal(r.ok, true, 'undo off')
+      assert.equal((await json(join(main.dir, 'settings.json'))).remoteControlAtStartup, true, 'undo off')
+      assert.deepEqual(await json(join(own.dir, 'settings.json')), { model: 'x' }, 'undo off')
+      assert.equal((await undoRemoteControlOff(all, ctx(h))).ok, false, 'undo off')
     })
-  })
-
-  it('undo leaves a setting the user changed since', async () => {
     await withFakeHome(async (h) => {
       const { main, all } = await setUp(h)
       await turnRemoteControlOff(all, ctx(h))
       await writeFile(join(main.dir, 'settings.json'), '{"remoteControlAtStartup":true}\n')
       const groups = await remoteControlGroups(all, ctx(h))
-      assert.deepEqual([groups[0]?.state, groups[0]?.undo], ['on', false])
+      assert.deepEqual([groups[0]?.state, groups[0]?.undo], ['on', false], 'changed since')
       await undoRemoteControlOff(all, ctx(h))
       assert.equal(
         await readFile(join(main.dir, 'settings.json'), 'utf8'),
         '{"remoteControlAtStartup":true}\n',
       )
     })
-  })
-
-  it('on writes true where it was off or missing the key, and undo puts each file back', async () => {
-    await withFakeHome(async (h) => {
-      const { main, own, none, all } = await setUp(h)
-      await writeFile(
-        join(main.dir, 'settings.json'),
-        `{"env":{"X":"${MARKER}"},"remoteControlAtStartup":false}\n`,
-      )
-      const r = await turnRemoteControlOn(all, ctx(h))
-      assert.deepEqual([r.ok, r.results.length], [true, 2])
-      assert.deepEqual(await json(join(main.dir, 'settings.json')), {
-        env: { X: MARKER },
-        remoteControlAtStartup: true,
-      })
-      assert.deepEqual(await json(join(own.dir, 'settings.json')), {
-        model: 'x',
-        remoteControlAtStartup: true,
-      })
-      await assert.rejects(stat(join(none.dir, 'settings.json')))
-      assert.ok(!JSON.stringify(r).includes(MARKER))
-      const after = await remoteControlGroups(all, ctx(h))
-      assert.deepEqual(
-        after.map((g) => [g.state, g.undo]),
-        [
-          ['on', true],
-          ['on', true],
-          ['missing', false],
-        ],
-      )
-      assert.deepEqual((await turnRemoteControlOn(all, ctx(h))).results.length, 0)
-      assert.equal((await undoRemoteControlOff(all, ctx(h))).ok, true)
-      assert.equal((await json(join(main.dir, 'settings.json'))).remoteControlAtStartup, false)
-      assert.deepEqual(await json(join(own.dir, 'settings.json')), { model: 'x' })
-    })
-  })
-
-  it('undo after on leaves a setting the user turned off since', async () => {
-    await withFakeHome(async (h) => {
-      const { main, all } = await setUp(h)
-      await writeFile(join(main.dir, 'settings.json'), '{"remoteControlAtStartup":false}\n')
-      await turnRemoteControlOn(all, ctx(h))
-      await writeFile(join(main.dir, 'settings.json'), '{"remoteControlAtStartup":false}\n')
-      const groups = await remoteControlGroups(all, ctx(h))
-      assert.deepEqual([groups[0]?.state, groups[0]?.undo], ['off', false])
-    })
-  })
-
-  it('reads a record written before on existed as one that wrote false', async () => {
     await withFakeHome(async (h) => {
       const { all } = await setUp(h)
       await turnRemoteControlOff(all, ctx(h))
@@ -191,6 +139,53 @@ describe('Remote Control off by default', () => {
         (await remoteControlGroups(all, ctx(h))).map((g) => g.undo),
         [true, true, false],
       )
+    })
+  })
+
+  it('on writes true where it was off or missing the key, and undo puts each file back unless the user turned it off since', async () => {
+    await withFakeHome(async (h) => {
+      const { main, own, none, all } = await setUp(h)
+      await writeFile(
+        join(main.dir, 'settings.json'),
+        `{"env":{"X":"${MARKER}"},"remoteControlAtStartup":false}\n`,
+      )
+      const r = await turnRemoteControlOn(all, ctx(h))
+      assert.deepEqual([r.ok, r.results.length], [true, 2], 'on then undo')
+      assert.deepEqual(await json(join(main.dir, 'settings.json')), {
+        env: { X: MARKER },
+        remoteControlAtStartup: true,
+      })
+      assert.deepEqual(await json(join(own.dir, 'settings.json')), {
+        model: 'x',
+        remoteControlAtStartup: true,
+      })
+      await assert.rejects(stat(join(none.dir, 'settings.json')))
+      assert.ok(!JSON.stringify(r).includes(MARKER), 'on then undo')
+      const after = await remoteControlGroups(all, ctx(h))
+      assert.deepEqual(
+        after.map((g) => [g.state, g.undo]),
+        [
+          ['on', true],
+          ['on', true],
+          ['missing', false],
+        ],
+      )
+      assert.deepEqual((await turnRemoteControlOn(all, ctx(h))).results.length, 0, 'on then undo')
+      assert.equal((await undoRemoteControlOff(all, ctx(h))).ok, true, 'on then undo')
+      assert.equal(
+        (await json(join(main.dir, 'settings.json'))).remoteControlAtStartup,
+        false,
+        'on then undo',
+      )
+      assert.deepEqual(await json(join(own.dir, 'settings.json')), { model: 'x' }, 'on then undo')
+    })
+    await withFakeHome(async (h) => {
+      const { main, all } = await setUp(h)
+      await writeFile(join(main.dir, 'settings.json'), '{"remoteControlAtStartup":false}\n')
+      await turnRemoteControlOn(all, ctx(h))
+      await writeFile(join(main.dir, 'settings.json'), '{"remoteControlAtStartup":false}\n')
+      const groups = await remoteControlGroups(all, ctx(h))
+      assert.deepEqual([groups[0]?.state, groups[0]?.undo], ['off', false], 'turned off since')
     })
   })
 

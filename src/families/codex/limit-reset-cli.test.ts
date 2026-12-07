@@ -21,7 +21,7 @@ import {
 } from './limit-reset-test-helpers.ts'
 
 describe('sideby quota reset', () => {
-  it('shows the plan and exits 10; --yes uses one and exits 0; both print schema-valid JSON', async () => {
+  it('shows the plan and exits 10; --yes exits 0 when one was used and 1 otherwise, with the operation to repeat; all print schema-valid JSON', async () => {
     await withFakeHome(async (h) => {
       await setup(h)
       const plan = await cli(h, ['quota', 'reset', 'codex:main', '--json'])
@@ -71,9 +71,6 @@ describe('sideby quota reset', () => {
       assert.match(e.error, /holds no limit reset; nothing was sent/)
       assert.equal((await consumes(h)).length, 1)
     })
-  })
-
-  it('exits 1 with "nothing was spent" for an answer that used none, and never asks twice by itself', async () => {
     await withFakeHome(async (h) => {
       await setup(h)
       await setMode(h, 'nothing')
@@ -84,9 +81,6 @@ describe('sideby quota reset', () => {
       assert.match(v.message, /Nothing was spent/)
       assert.equal((await consumes(h)).length, 1)
     })
-  })
-
-  it('carries the operation in a failure, so the next --yes repeats the same request and not a new one', async () => {
     await withFakeHome(async (h) => {
       await setup(h, { credits: 2 })
       await setMode(h, 'lost')
@@ -176,31 +170,7 @@ describe('sideby quota reset', () => {
     })
   })
 
-  it('`menubar reset` only opens the Panel on that account’s confirmation: it reads no plan and uses nothing', async () => {
-    await withFakeHome(async (h) => {
-      await setup(h)
-      // The browser is a fake that writes down what it was asked to open.
-      const opened = join(h.bin, 'open.log')
-      await writeFile(join(h.bin, 'open'), `#!/bin/sh\necho "$@" >> "${opened}"\n`, { mode: 0o755 })
-      await writeFile(join(h.bin, 'xdg-open'), `#!/bin/sh\necho "$@" >> "${opened}"\n`, { mode: 0o755 })
-      try {
-        const r = await cli(h, ['menubar', 'reset', 'codex:work', '--json'])
-        assert.equal(r.status, 0, r.stderr)
-        const v = checked(r.stdout, 'menubar-reset')
-        assert.equal(v.account, 'codex:work')
-        assert.equal(v.opened, true)
-        assert.match(v.url, /^http:\/\/127\.0\.0\.1:\d+\/#reset=codex%3Awork$/)
-        assert.equal((await readFile(opened, 'utf8')).trim(), v.url)
-        assert.deepEqual(await consumes(h), [])
-        assert.deepEqual(await listLimitResetRecords(h.path('.local/state/sideby')), [])
-        assert.equal((await cli(h, ['menubar', 'reset'])).status, 2)
-      } finally {
-        await cli(h, ['ui', '--stop'])
-      }
-    })
-  })
-
-  it('shows "Use a reset…" in the menu snapshot only where there is something to use', async () => {
+  it('the menu bar offers Use a reset only where one is held, and its click only opens the Panel confirmation: nothing is used', async () => {
     await withFakeHome(async (h) => {
       await setup(h)
       const snap = checked(
@@ -223,6 +193,27 @@ describe('sideby quota reset', () => {
       const again = after.sections.flatMap((s: { rows: { ref: string; useReset?: object }[] }) => s.rows)
       assert.equal(again.find((r: { ref: string }) => r.ref === 'codex:main').useReset, undefined)
       assert.deepEqual(await consumes(h), [])
+    })
+    await withFakeHome(async (h) => {
+      await setup(h)
+      // The browser is a fake that writes down what it was asked to open.
+      const opened = join(h.bin, 'open.log')
+      await writeFile(join(h.bin, 'open'), `#!/bin/sh\necho "$@" >> "${opened}"\n`, { mode: 0o755 })
+      await writeFile(join(h.bin, 'xdg-open'), `#!/bin/sh\necho "$@" >> "${opened}"\n`, { mode: 0o755 })
+      try {
+        const r = await cli(h, ['menubar', 'reset', 'codex:work', '--json'])
+        assert.equal(r.status, 0, r.stderr)
+        const v = checked(r.stdout, 'menubar-reset')
+        assert.equal(v.account, 'codex:work')
+        assert.equal(v.opened, true)
+        assert.match(v.url, /^http:\/\/127\.0\.0\.1:\d+\/#reset=codex%3Awork$/)
+        assert.equal((await readFile(opened, 'utf8')).trim(), v.url)
+        assert.deepEqual(await consumes(h), [])
+        assert.deepEqual(await listLimitResetRecords(h.path('.local/state/sideby')), [])
+        assert.equal((await cli(h, ['menubar', 'reset'])).status, 2)
+      } finally {
+        await cli(h, ['ui', '--stop'])
+      }
     })
   })
 })

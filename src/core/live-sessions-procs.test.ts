@@ -5,10 +5,24 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { withFakeHome } from '../../testing/index.ts'
-import { isInside, parseLsofByPid, parsePsByPid, systemDeps } from './live-sessions-procs.ts'
+import {
+  isInside,
+  parseLsofByPid,
+  parseLstart,
+  parsePs,
+  parsePsByPid,
+  systemDeps,
+} from './live-sessions-procs.ts'
 
 describe('process helpers', () => {
-  it('tells a directory from its neighbour', () => {
+  it('tells a directory from its neighbour, and reads ps and lsof lines', () => {
+    const procStart = 'Tue Oct 20 02:14:43 2026'
+    const start = Date.UTC(2026, 9, 20, 2, 14, 43)
+    assert.equal(parseLstart(procStart), start, 'ps lines and Claude Code procStart are read in UTC')
+    assert.ok(Number.isNaN(parseLstart('yesterday')))
+    assert.deepEqual(parsePs(`  111     1 ${procStart}     claude --resume x\nbad line\n`), [
+      { pid: 111, ppid: 1, startMs: start, command: 'claude --resume x' },
+    ])
     assert.equal(isInside('/h/.codex/sessions', '/h/.codex/sessions/2026/r.jsonl'), true)
     assert.equal(isInside('/h/.codex/sessions/', '/h/.codex/sessions-backup/r.jsonl'), false)
     assert.equal(isInside('/h/.codex/sessions', '/h/.codex/sessions'), false)

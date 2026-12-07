@@ -18,7 +18,7 @@ import {
 } from './ask.ts'
 import { resolvePaths } from './paths.ts'
 
-it('keeps tasks private, consumes once, and rejects invalid or stale files', async () => {
+it('keeps task files private in a 700 folder, consumes them once, and rejects invalid, stale, linked or foreign ones', async () => {
   await withFakeHome(async (h) => {
     const rt = await createRuntime({ env: h.env })
     const task = {
@@ -48,9 +48,48 @@ it('keeps tasks private, consumes once, and rejects invalid or stale files', asy
     await assert.rejects(readTask(bad, rt.paths))
     assert.deepEqual(await pickTaskAccount(rt), { reason: 'no-accounts' })
   })
+  await withFakeHome(async (h) => {
+    const { mkdir, symlink } = await import('node:fs/promises')
+    const { mock } = await import('node:test')
+    const rt = await createRuntime({ env: h.env })
+    const id = await writeTask({ kind: 'login', account: 'claude:main', cwd: h.home }, rt.paths)
+    const dir = join(rt.paths.stateDir, 'ask')
+    await symlink(join(dir, `${id}.json`), join(dir, '1111111111111111.json'))
+    await assert.rejects(readTask('1111111111111111', rt.paths))
+    await mkdir(join(dir, '2222222222222222.json'))
+    await assert.rejects(readTask('2222222222222222', rt.paths))
+    const uid = process.getuid!()
+    const owner = mock.method(process as NodeJS.Process & { getuid: () => number }, 'getuid', () => uid + 1)
+    try {
+      await assert.rejects(readTask(id, rt.paths))
+    } finally {
+      owner.mock.restore()
+    }
+    assert.equal((await readTask(id, rt.paths)).kind, 'login')
+  })
+  await withFakeHome(async (h) => {
+    const { readdir, rename, mkdir, symlink, writeFile } = await import('node:fs/promises')
+    const rt = await createRuntime({ env: h.env })
+    const task = { kind: 'login' as const, account: 'claude:main', cwd: h.home }
+    const fresh = await writeTask(task, rt.paths)
+    const dir = join(rt.paths.stateDir, 'ask')
+    assert.equal((await stat(dir)).mode & 0o777, 0o700)
+    assert.equal((await stat(await taskWorkDir(rt.paths))).mode & 0o777, 0o700)
+    const stale = await writeTask(task, rt.paths)
+    await utimes(join(dir, `${stale}.json`), 0, 0)
+    await writeFile(join(dir, 'notes.txt'), 'not a task')
+    await utimes(join(dir, 'notes.txt'), 0, 0)
+    const next = await writeTask(task, rt.paths)
+    assert.deepEqual((await readdir(dir)).sort(), [`${fresh}.json`, `${next}.json`, 'notes.txt'].sort())
+    await rename(dir, join(rt.paths.stateDir, 'elsewhere'))
+    await mkdir(join(h.home, 'target'), { recursive: true })
+    await symlink(join(h.home, 'target'), dir)
+    await assert.rejects(writeTask(task, rt.paths), /Unsafe task directory/)
+    assert.deepEqual(await readdir(join(h.home, 'target')), [])
+  })
 })
 
-it('ranks signed-in subscriptions across families and respects explicit choices', async () => {
+it('ranks signed-in subscriptions across families, never picks API or unreadable sign-ins itself, and respects explicit choices', async () => {
   await withFakeHome(async (h) => {
     await h.write('.claude/settings.json', '{}')
     await h.write('.claude-work/settings.json', '{}')
@@ -118,27 +157,35 @@ it('ranks signed-in subscriptions across families and respects explicit choices'
     })
     assert.equal(await chosen(), 'all-full')
   })
-})
-
-it('rejects symlinks, non-regular tasks and a different owner', async () => {
   await withFakeHome(async (h) => {
-    const { mkdir, symlink } = await import('node:fs/promises')
-    const { mock } = await import('node:test')
+    await h.write('.claude-api/proxy.env', '', 0o600)
     const rt = await createRuntime({ env: h.env })
-    const id = await writeTask({ kind: 'login', account: 'claude:main', cwd: h.home }, rt.paths)
-    const dir = join(rt.paths.stateDir, 'ask')
-    await symlink(join(dir, `${id}.json`), join(dir, '1111111111111111.json'))
-    await assert.rejects(readTask('1111111111111111', rt.paths))
-    await mkdir(join(dir, '2222222222222222.json'))
-    await assert.rejects(readTask('2222222222222222', rt.paths))
-    const uid = process.getuid!()
-    const owner = mock.method(process as NodeJS.Process & { getuid: () => number }, 'getuid', () => uid + 1)
-    try {
-      await assert.rejects(readTask(id, rt.paths))
-    } finally {
-      owner.mock.restore()
+    assert.deepEqual(await pickTaskAccount(rt), { reason: 'none-signed-in' })
+  })
+  await withFakeHome(async (h) => {
+    await h.write('.claude/settings.json', '{}')
+    const base = await createRuntime({ env: h.env })
+    for (const login of ['unknown', 'logged-out'] as const) {
+      const rt = {
+        ...base,
+        status: async (a: Parameters<typeof base.status>[0]) => ({ ...(await base.status(a)), login }),
+      }
+      const known = login === 'unknown'
+      const { taskChoices } = await import('./task-spec.ts')
+      const out = await taskChoices(rt)
+      assert.deepEqual(out.accounts, [{ ref: 'claude:main', label: 'claude:main', signedIn: known }])
+      assert.equal(out.account, null)
+      assert.deepEqual(
+        await pickTaskAccount(rt, { account: 'claude:main' }),
+        known ? { account: await base.resolve('claude:main') } : { reason: 'none-signed-in' },
+      )
+      rt.config.ask = { account: 'claude:main' }
+      assert.deepEqual(
+        await pickTaskAccount(rt),
+        known ? { account: await base.resolve('claude:main') } : { reason: 'none-signed-in' },
+      )
+      delete rt.config.ask
     }
-    assert.equal((await readTask(id, rt.paths)).kind, 'login')
   })
 })
 
@@ -173,65 +220,6 @@ it('config writers keep other keys and reject concurrent changes and unknown ter
       }),
     )
     assert.equal(await readFile(rt.paths.configFile, 'utf8'), changed)
-  })
-})
-
-it('only API accounts are never selected automatically', async () => {
-  await withFakeHome(async (h) => {
-    await h.write('.claude-api/proxy.env', '', 0o600)
-    const rt = await createRuntime({ env: h.env })
-    assert.deepEqual(await pickTaskAccount(rt), { reason: 'none-signed-in' })
-  })
-})
-
-it('offers and runs a named account whose sign-in sideby cannot read, but never picks it', async () => {
-  await withFakeHome(async (h) => {
-    await h.write('.claude/settings.json', '{}')
-    const base = await createRuntime({ env: h.env })
-    for (const login of ['unknown', 'logged-out'] as const) {
-      const rt = {
-        ...base,
-        status: async (a: Parameters<typeof base.status>[0]) => ({ ...(await base.status(a)), login }),
-      }
-      const known = login === 'unknown'
-      const { taskChoices } = await import('./task-spec.ts')
-      const out = await taskChoices(rt)
-      assert.deepEqual(out.accounts, [{ ref: 'claude:main', label: 'claude:main', signedIn: known }])
-      assert.equal(out.account, null)
-      assert.deepEqual(
-        await pickTaskAccount(rt, { account: 'claude:main' }),
-        known ? { account: await base.resolve('claude:main') } : { reason: 'none-signed-in' },
-      )
-      rt.config.ask = { account: 'claude:main' }
-      assert.deepEqual(
-        await pickTaskAccount(rt),
-        known ? { account: await base.resolve('claude:main') } : { reason: 'none-signed-in' },
-      )
-      delete rt.config.ask
-    }
-  })
-})
-
-it('keeps task directories at 700, refuses a linked one, and removes tasks older than an hour', async () => {
-  await withFakeHome(async (h) => {
-    const { readdir, rename, mkdir, symlink, writeFile } = await import('node:fs/promises')
-    const rt = await createRuntime({ env: h.env })
-    const task = { kind: 'login' as const, account: 'claude:main', cwd: h.home }
-    const fresh = await writeTask(task, rt.paths)
-    const dir = join(rt.paths.stateDir, 'ask')
-    assert.equal((await stat(dir)).mode & 0o777, 0o700)
-    assert.equal((await stat(await taskWorkDir(rt.paths))).mode & 0o777, 0o700)
-    const stale = await writeTask(task, rt.paths)
-    await utimes(join(dir, `${stale}.json`), 0, 0)
-    await writeFile(join(dir, 'notes.txt'), 'not a task')
-    await utimes(join(dir, 'notes.txt'), 0, 0)
-    const next = await writeTask(task, rt.paths)
-    assert.deepEqual((await readdir(dir)).sort(), [`${fresh}.json`, `${next}.json`, 'notes.txt'].sort())
-    await rename(dir, join(rt.paths.stateDir, 'elsewhere'))
-    await mkdir(join(h.home, 'target'), { recursive: true })
-    await symlink(join(h.home, 'target'), dir)
-    await assert.rejects(writeTask(task, rt.paths), /Unsafe task directory/)
-    assert.deepEqual(await readdir(join(h.home, 'target')), [])
   })
 })
 

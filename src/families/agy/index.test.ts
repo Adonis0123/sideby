@@ -102,7 +102,7 @@ async function agyRuns(h: FakeHome): Promise<{ argv: string[]; env: Record<strin
 }
 
 describe('Antigravity CLI family (ADR-0090)', () => {
-  it('discovers main and real antigravity-cli-<name> accounts under .gemini, ignoring siblings, backups, and symlinks', async () => {
+  it('discovers main and real antigravity-cli-<name> accounts under .gemini, ignoring siblings, backups, and symlinks, and none before agy ran', async () => {
     await withFakeHome(async (h) => {
       await h.write(`${MAIN}/settings.json`, '{}\n')
       await h.mkdir('.gemini/antigravity-cli-work')
@@ -125,16 +125,13 @@ describe('Antigravity CLI family (ADR-0090)', () => {
         assert.deepEqual(await rt2.accounts(), [])
       })
     })
-  })
-
-  it('has no Account before agy has run once', async () => {
     await withFakeHome(async (h) => {
       const rt = await createRuntime({ env: h.env, builtins })
       assert.deepEqual(await rt.accounts(), [])
     })
   })
 
-  it('isolates non-main launches with --app_data_dir and forced file token storage, and clears it for main', async () => {
+  it('isolates non-main launches and logins with --app_data_dir and forced file token storage, clears it for main, and drops the bypass for AI Tasks', async () => {
     await withFakeHome(async (h) => {
       await h.mkdir(MAIN)
       await h.mkdir('.gemini/antigravity-cli-work')
@@ -175,9 +172,6 @@ describe('Antigravity CLI family (ADR-0090)', () => {
       assert.equal(workLaunch.env.HOME, h.env.HOME)
       assert.equal(workLaunch.env.SIDEBY_ACCOUNT, 'agy:work')
     })
-  })
-
-  it('passes --app_data_dir on non-main login and checks token file existence for loginState', async () => {
     await withFakeHome(async (h) => {
       await h.mkdir(MAIN)
       await h.mkdir('.gemini/antigravity-cli-002')
@@ -200,9 +194,6 @@ describe('Antigravity CLI family (ADR-0090)', () => {
       await h.write(`.gemini/antigravity-cli-002/${AGY_OAUTH_TOKEN_FILE}`, 'tok', 0o600)
       assert.equal(await agyFamily.loginState!(acct002), 'logged-in')
     })
-  })
-
-  it('starts an AI Task without the permission bypass', async () => {
     await withFakeHome(async (h) => {
       await h.mkdir(MAIN)
       await h.mkdir('.gemini/antigravity-cli-002')
@@ -425,7 +416,7 @@ describe('Main-only Family contract (ADR-0047, ADR-0090)', () => {
     login: { args: null, hint: 'sign in' },
   }
 
-  it('accepts mainOnly with neither selectVar/selectArgs nor layout.account, and selectVar or selectArgs without mainOnly', () => {
+  it('accepts mainOnly alone or selectVar/selectArgs without it, and rejects every other combination, also from a Plugin', async () => {
     assert.equal(mainOnlyProblem({ ...base, mainOnly: true, layout: { main: '.tool' } }), undefined)
     assert.equal(
       mainOnlyProblem({
@@ -452,9 +443,6 @@ describe('Main-only Family contract (ADR-0047, ADR-0090)', () => {
       }),
       [],
     )
-  })
-
-  it('rejects every other combination', () => {
     assert.match(
       mainOnlyProblem({ ...base, mainOnly: true, selectVar: 'TOOL_HOME', layout: { main: '.tool' } }) ?? '',
       /must leave out selectVar.*layout.account/,
@@ -480,9 +468,6 @@ describe('Main-only Family contract (ADR-0047, ADR-0090)', () => {
         (p) => p.code === 'field.mainOnly',
       ),
     )
-  })
-
-  it('a Plugin registering a mixed shape fails to load', async () => {
     await withFakeHome(async (h) => {
       const bad = {
         name: 'bad',
@@ -500,7 +485,7 @@ describe('Main-only Family contract (ADR-0047, ADR-0090)', () => {
 })
 
 describe('Antigravity CLI quota (ADR-0048)', () => {
-  it('reads each model group as its own window, keeping only names, windows, percentages and reset times', () => {
+  it('reads each metered model group as its own window, keeping only names, windows, percentages and reset times', () => {
     const q = agyQuota(usage, '2026-10-21T08:00:00.000Z')
     assert.deepEqual(q, {
       status: 'ok',
@@ -536,6 +521,15 @@ describe('Antigravity CLI quota (ADR-0048)', () => {
     assert.equal(agyQuotaFetch.everyMinutes, 30)
     assert.equal(agyQuotaFetch.jitterMinutes, 15)
     assert.equal(agyQuotaFetch.serialGapMs, 3_000)
+    const allOff = structuredClone(usage)
+    for (const g of allOff.command.data.groups)
+      for (const b of g.buckets) Object.assign(b, { disabled: true })
+    assert.deepEqual(agyQuota(allOff, '2026-10-21T08:00:00.000Z'), {
+      status: 'ok',
+      observedAt: '2026-10-21T08:00:00.000Z',
+      source: 'agy /usage',
+      windows: [],
+    })
   })
 
   it('detects local agy activity from conversation files only, ignoring logs and cache (ADR-0092)', async () => {
@@ -554,7 +548,7 @@ describe('Antigravity CLI quota (ADR-0048)', () => {
     })
   })
 
-  it('asks agy /usage with the launch environment, isolates extra accounts via --app_data_dir, and fails explicitly if upstream drops the flag', async () => {
+  it('asks agy /usage with the launch environment, isolates extra accounts via --app_data_dir, and explains each failed answer without repeating what agy printed', async () => {
     await withFakeHome(async (h) => {
       await h.write(`${MAIN}/settings.json`, '{}\n')
       await h.write(`.gemini/antigravity-cli-work/${AGY_OAUTH_TOKEN_FILE}`, 'tok', 0o600)
@@ -596,9 +590,6 @@ describe('Antigravity CLI quota (ADR-0048)', () => {
       assert.match(bad.detail ?? '', /no longer accepts --app_data_dir/)
       assert.doesNotMatch(bad.detail ?? '', /flag provided/)
     })
-  })
-
-  it('says to sign in when agy is signed out, without repeating what agy printed', async () => {
     const cases: [string, RegExp][] = [
       ['auth', /not signed in; run `sideby login agy:main`/],
       ['odd', /does not recognise; update sideby/],
@@ -687,7 +678,7 @@ describe('Antigravity CLI quota never spends a model turn (ADR-0118)', () => {
   })
   const usageRuns = async (h: FakeHome) => (await agyRuns(h)).filter((r) => r.argv[0] === '-p').length
 
-  it('never asks a version again once /usage spent a turn on it, also after a rollback or an unreadable version', async () => {
+  it('never asks a version again once /usage spent a turn on it, also after a rollback, and asks nothing when its version or guard file cannot be read or written', async () => {
     await withFakeHome(async (h) => {
       await h.mkdir(MAIN)
       await fakeAgy(h, 'turn', 'agy 1.1.0')
@@ -722,9 +713,6 @@ describe('Antigravity CLI quota never spends a model turn (ADR-0118)', () => {
       assert.match(q.detail ?? '', /did not report its version/)
       assert.equal(await usageRuns(h), 0, 'asked /usage without knowing which version runs it')
     })
-  })
-
-  it('asks nothing when its guard file cannot be read or written', async () => {
     await withFakeHome(async (h) => {
       await h.mkdir(MAIN)
       await fakeAgy(h, 'ok', 'agy 1.1.0')
@@ -757,23 +745,11 @@ describe('Antigravity CLI quota never spends a model turn (ADR-0118)', () => {
       }
     })
   })
-
-  it('reads an answer whose buckets are all unmetered as no metered window', () => {
-    const allOff = structuredClone(usage)
-    for (const g of allOff.command.data.groups)
-      for (const b of g.buckets) Object.assign(b, { disabled: true })
-    assert.deepEqual(agyQuota(allOff, '2026-10-21T08:00:00.000Z'), {
-      status: 'ok',
-      observedAt: '2026-10-21T08:00:00.000Z',
-      source: 'agy /usage',
-      windows: [],
-    })
-  })
 })
 
 describe('Antigravity CLI quota never opens a browser (ADR-0082)', () => {
-  it('stops agy when it asks for a browser sign-in, opens nothing and says to sign in again', {
-    timeout: 15_000,
+  it('stops agy by itself: at once when it asks for a browser sign-in, within its time limit when it never answers', {
+    timeout: 30_000,
   }, async () => {
     await withFakeHome(async (h) => {
       await h.mkdir(MAIN)
@@ -795,11 +771,6 @@ describe('Antigravity CLI quota never opens a browser (ADR-0082)', () => {
       assert.equal((await rt.quota(account, { fetch: 'force' })).status, 'ok')
       assert.equal(await rt.loginProblem(account), undefined)
     })
-  })
-
-  it('ends an agy that never answers and ignores SIGTERM, within its own time limit', {
-    timeout: 15_000,
-  }, async () => {
     await withFakeHome(async (h) => {
       await h.mkdir(MAIN)
       const pidFile = await stuckAgy(h)

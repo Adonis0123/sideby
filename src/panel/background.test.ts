@@ -83,6 +83,11 @@ describe('background panel', () => {
         const again = await sideby(env, ['ui', '--stop'])
         assert.equal(again.code, 0)
         assert.match(again.out, /No background panel is running/)
+        assert.equal(
+          (await sideby(env, ['ui', '--stop', '--background'])).code,
+          2,
+          '--stop takes no other option',
+        )
       } finally {
         if (pid && alive(pid)) process.kill(pid, 'SIGKILL')
       }
@@ -151,11 +156,20 @@ describe('background panel', () => {
     })
   })
 
-  it('never signals a reused pid or another detached panel, even when its command line matches', async () => {
+  it('never signals a process that is not this sideby panel: a live non-panel, a reused pid, another detached panel', async () => {
     await withFakeHome(async (h) => {
       const env = { ...(h.env as Record<string, string>), SHELL: '/bin/sh' }
       const { mkdir } = await import('node:fs/promises')
       await mkdir(resolvePaths(h.env).stateDir, { recursive: true })
+      // This test process is alive but is no Panel: the pid file is stale and must only be removed.
+      await writeFile(
+        pidFile(h),
+        JSON.stringify({ pid: process.pid, port: 1, url: 'http://127.0.0.1:1/', startedAt: '' }),
+      )
+      const notPanel = await sideby(env, ['ui', '--stop'])
+      assert.equal(notPanel.code, 0, notPanel.err)
+      assert.match(notPanel.out, /removed a stale pid file/)
+      assert.equal(await readPid(h), undefined)
       // A stand-in that looks like a detached Panel to `ps` but serves nothing: what a reused pid can look like.
       const fake = spawn(
         process.execPath,
@@ -219,25 +233,6 @@ describe('background panel', () => {
         fake.kill('SIGKILL')
         if (otherPid && alive(otherPid)) process.kill(otherPid, 'SIGKILL')
       }
-    })
-  })
-
-  it('never signals a process that is not a sideby panel, and rejects --stop with other options', async () => {
-    await withFakeHome(async (h) => {
-      const env = h.env as Record<string, string>
-      const { mkdir } = await import('node:fs/promises')
-      await mkdir(resolvePaths(h.env).stateDir, { recursive: true })
-      // This test process is alive but is no Panel: the pid file is stale and must only be removed.
-      await writeFile(
-        pidFile(h),
-        JSON.stringify({ pid: process.pid, port: 1, url: 'http://127.0.0.1:1/', startedAt: '' }),
-      )
-      const r = await sideby(env, ['ui', '--stop'])
-      assert.equal(r.code, 0, r.err)
-      assert.match(r.out, /removed a stale pid file/)
-      assert.equal(await readPid(h), undefined)
-      const bad = await sideby(env, ['ui', '--stop', '--background'])
-      assert.equal(bad.code, 2)
     })
   })
 })

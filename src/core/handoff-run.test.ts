@@ -106,152 +106,233 @@ async function waitFor<T>(get: () => Promise<T | null>): Promise<T> {
 }
 
 describe('runWithHandoff', () => {
-  it('at the limit with a reset soon, keeps the session; `handoff ready` typed meanwhile moves on at once', async () => {
-    await withFakeHome(async (h) => {
-      await fakeHost(h, 'claude', { sleep: 20, onStart: LIMIT_ON_FIRST_RUN })
-      await fullSoon(h)
-      const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 })
-      const lines: string[] = []
-      const run = runWithHandoff(rt, 'cc001', [], { err: (l) => lines.push(l), stdin: terminal() })
-      const root = join(rt.paths.stateDir, 'handoffs')
-      const dir = join(root, (await waitFor(async () => (await readdir(root).catch(() => []))[0] ?? null))!)
-      const waiting = await waitFor(() => readJsonFile<WaitingFile>(join(dir, FILES.waiting)))
-      assert.ok(Date.parse(waiting.until) > Date.now())
-      const asked = await requestHandoff({ SIDEBY_HANDOFF_RUN: waiting.runId, SIDEBY_HANDOFF_DIR: dir })
-      assert.equal(asked?.now, true)
-      assert.equal(await run, 0)
-      const starts = (await readHostLog(h, 'claude')).filter((r) => r.argv)
-      assert.equal(starts.length, 2)
-      assert.equal(starts[1]!.env.CLAUDE_CONFIG_DIR, h.path('.claude-002'))
-      assert.match(starts[1]!.argv.at(-1)!, /because the user asked to hand over/)
-      assert.ok(lines.some((l) => /handing over from claude:001 to claude:002/.test(l)))
-      assert.equal(await readJsonFile(join(dir, FILES.waiting)), null)
-    })
+  it('at the limit, keeps the session waiting; `handoff ready` typed meanwhile moves on at once', async () => {
+    {
+      const c = 'reset soon'
+      await withFakeHome(async (h) => {
+        await fakeHost(h, 'claude', { sleep: 20, onStart: LIMIT_ON_FIRST_RUN })
+        await fullSoon(h)
+        const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 })
+        const lines: string[] = []
+        const run = runWithHandoff(rt, 'cc001', [], { err: (l) => lines.push(l), stdin: terminal() })
+        const root = join(rt.paths.stateDir, 'handoffs')
+        const dir = join(root, (await waitFor(async () => (await readdir(root).catch(() => []))[0] ?? null))!)
+        const waiting = await waitFor(() => readJsonFile<WaitingFile>(join(dir, FILES.waiting)))
+        assert.ok(Date.parse(waiting.until) > Date.now(), c)
+        const asked = await requestHandoff({ SIDEBY_HANDOFF_RUN: waiting.runId, SIDEBY_HANDOFF_DIR: dir })
+        assert.equal(asked?.now, true, c)
+        assert.equal(await run, 0, c)
+        const starts = (await readHostLog(h, 'claude')).filter((r) => r.argv)
+        assert.equal(starts.length, 2, c)
+        assert.equal(starts[1]!.env.CLAUDE_CONFIG_DIR, h.path('.claude-002'), c)
+        assert.match(starts[1]!.argv.at(-1)!, /because the user asked to hand over/, c)
+        assert.ok(
+          lines.some((l) => /handing over from claude:001 to claude:002/.test(l)),
+          c,
+        )
+        assert.equal(await readJsonFile(join(dir, FILES.waiting)), null, c)
+      })
+    }
+    {
+      const c = 'no account to take over'
+      await withFakeHome(async (h) => {
+        const resetsAt = new Date(Date.now() + 3 * 60 * 60_000).toISOString()
+        const atLimit = LIMIT_ON_FIRST_RUN.replace(
+          "sessionId: 's1'",
+          `sessionId: 's1', window: { label: '5h', usedPercent: 100, resetsAt: '${resetsAt}' }`,
+        )
+        await fakeHost(h, 'claude', { sleep: 20, onStart: atLimit })
+        const full = (ref: string, used: number) =>
+          writeQuotaCache(cacheStateDir(h.env), ref, {
+            version: 1,
+            observedAt: new Date().toISOString(),
+            windows: [{ label: '5h', windowMinutes: 300, usedPercent: used, resetsAt }],
+          })
+        // The reset is too far to wait for, and the other account is full too: nothing can take over.
+        await full('001', 100)
+        await full('002', 100)
+        const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 })
+        const lines: string[] = []
+        const run = runWithHandoff(rt, 'cc001', [], { err: (l) => lines.push(l), stdin: terminal() })
+        const root = join(rt.paths.stateDir, 'handoffs')
+        const dir = join(root, (await waitFor(async () => (await readdir(root).catch(() => []))[0] ?? null))!)
+        const waiting = await waitFor(() => readJsonFile<WaitingFile>(join(dir, FILES.waiting)))
+        assert.equal(waiting.until, resetsAt, c)
+        assert.equal(waiting.trigger, 'limit', c)
+        // The other account's quota comes back while the session sits at its limit.
+        await full('002', 10)
+        const asked = await requestHandoff({ SIDEBY_HANDOFF_RUN: waiting.runId, SIDEBY_HANDOFF_DIR: dir })
+        assert.equal(asked?.now, true, c)
+        assert.equal(await run, 0, c)
+        const starts = (await readHostLog(h, 'claude')).filter((r) => r.argv)
+        assert.equal(starts.length, 2, c)
+        assert.equal(starts[1]!.env.CLAUDE_CONFIG_DIR, h.path('.claude-002'), c)
+        assert.match(starts[1]!.argv.at(-1)!, /because the user asked to hand over/, c)
+        assert.equal(await readJsonFile(join(dir, FILES.waiting)), null, c)
+      })
+    }
   })
 
-  it('at the limit with no account to take over, keeps the session; `handoff ready` typed later moves on at once', async () => {
-    await withFakeHome(async (h) => {
-      const resetsAt = new Date(Date.now() + 3 * 60 * 60_000).toISOString()
-      const atLimit = LIMIT_ON_FIRST_RUN.replace(
-        "sessionId: 's1'",
-        `sessionId: 's1', window: { label: '5h', usedPercent: 100, resetsAt: '${resetsAt}' }`,
-      )
-      await fakeHost(h, 'claude', { sleep: 20, onStart: atLimit })
-      const full = (ref: string, used: number) =>
-        writeQuotaCache(cacheStateDir(h.env), ref, {
-          version: 1,
-          observedAt: new Date().toISOString(),
-          windows: [{ label: '5h', windowMinutes: 300, usedPercent: used, resetsAt }],
-        })
-      // The reset is too far to wait for, and the other account is full too: nothing can take over.
-      await full('001', 100)
-      await full('002', 100)
-      const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 })
-      const lines: string[] = []
-      const run = runWithHandoff(rt, 'cc001', [], { err: (l) => lines.push(l), stdin: terminal() })
-      const root = join(rt.paths.stateDir, 'handoffs')
-      const dir = join(root, (await waitFor(async () => (await readdir(root).catch(() => []))[0] ?? null))!)
-      const waiting = await waitFor(() => readJsonFile<WaitingFile>(join(dir, FILES.waiting)))
-      assert.equal(waiting.until, resetsAt)
-      assert.equal(waiting.trigger, 'limit')
-      // The other account's quota comes back while the session sits at its limit.
-      await full('002', 10)
-      const asked = await requestHandoff({ SIDEBY_HANDOFF_RUN: waiting.runId, SIDEBY_HANDOFF_DIR: dir })
-      assert.equal(asked?.now, true)
-      assert.equal(await run, 0)
-      const starts = (await readHostLog(h, 'claude')).filter((r) => r.argv)
-      assert.equal(starts.length, 2)
-      assert.equal(starts[1]!.env.CLAUDE_CONFIG_DIR, h.path('.claude-002'))
-      assert.match(starts[1]!.argv.at(-1)!, /because the user asked to hand over/)
-      assert.equal(await readJsonFile(join(dir, FILES.waiting)), null)
-    })
-  })
-
-  it('at the threshold with no account to take over, writes no waiting file: a request waits for the turn', async () => {
-    await withFakeHome(async (h) => {
-      const atThreshold = `${READY_ON_FIRST_RUN.replace("trigger: 'manual'", "trigger: 'threshold'")}
+  it('when nothing can take over, does not end the session, and at the threshold writes no waiting file', async () => {
+    {
+      const c = 'threshold'
+      await withFakeHome(async (h) => {
+        const atThreshold = `${READY_ON_FIRST_RUN.replace("trigger: 'manual'", "trigger: 'threshold'")}
 if (process.env.SIDEBY_HANDOFF_DIR) fs.writeFileSync(path.join(process.env.SIDEBY_HANDOFF_DIR, 'started'), '{}')
 `
-      await fakeHost(h, 'claude', { sleep: 20, onStart: atThreshold + endOnce(FILES.request, 'there') })
-      // Only one account: nothing can take over.
-      const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 }, ['001'])
-      const lines: string[] = []
-      const run = runWithHandoff(rt, 'cc001', [], { err: (l) => lines.push(l), stdin: terminal() })
-      const root = join(rt.paths.stateDir, 'handoffs')
-      const dir = join(root, (await waitFor(async () => (await readdir(root).catch(() => []))[0] ?? null))!)
-      await waitFor(async () =>
-        (await readJsonFile(join(dir, 'chain.json'))) &&
-        (await readJsonFile(join(dir, 'started'))) &&
-        !(await readJsonFile(join(dir, FILES.ready)))
-          ? true
-          : null,
-      )
-      assert.equal(await readJsonFile(join(dir, FILES.waiting)), null)
-      const runId = (await readHostLog(h, 'claude')).find((r) => r.argv)!.env.SIDEBY_HANDOFF_RUN!
-      const asked = await requestHandoff({ SIDEBY_HANDOFF_RUN: runId, SIDEBY_HANDOFF_DIR: dir })
-      assert.equal(asked?.now, false)
-      assert.equal(await run, 0)
-      assert.equal((await readHostLog(h, 'claude')).filter((r) => r.argv).length, 1)
-      assert.ok(lines.some((l) => /claude:001 did not hand over/.test(l)))
-    })
-  })
-
-  it('at the limit with a reset soon, says why once the session ends on its own', async () => {
-    await withFakeHome(async (h) => {
-      await fakeHost(h, 'claude', { sleep: 20, onStart: LIMIT_ON_FIRST_RUN + endOnce(FILES.ready, 'gone') })
-      await fullSoon(h)
-      const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 })
-      const lines: string[] = []
-      assert.equal(await runWithHandoff(rt, 'cc001', [], { err: (l) => lines.push(l), stdin: terminal() }), 0)
-      assert.equal((await readHostLog(h, 'claude')).filter((r) => r.argv).length, 1)
-      assert.ok(lines.some((l) => /claude:001 did not hand over: .*waiting beats moving on/.test(l)))
-    })
-  })
-
-  it('does not wait when Claude will not continue by itself at the reset', async () => {
-    await withFakeHome(async (h) => {
-      await fakeHost(h, 'claude', { sleep: 20, onStart: LIMIT_ON_FIRST_RUN })
-      await fullSoon(h)
-      await h.write('.claude-001/settings.json', '{"autoContinueAtUsageLimit": false}')
-      const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 })
-      assert.equal(await runWithHandoff(rt, 'cc001', [], { err: () => {}, stdin: terminal() }), 0)
-      const starts = (await readHostLog(h, 'claude')).filter((r) => r.argv)
-      assert.equal(starts[1]?.env.CLAUDE_CONFIG_DIR, h.path('.claude-002'))
-      assert.match(starts[1]!.argv.at(-1)!, /because its quota ran out/)
-    })
-  })
-
-  it('ends the ready Host and starts the next Account with the Brief path after --', async () => {
-    await withFakeHome(async (h) => {
-      await fakeHost(h, 'claude', { sleep: 20, onStart: READY_ON_FIRST_RUN })
-      const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 })
-      const lines: string[] = []
-      const code = await runWithHandoff(rt, 'cc001', ['--model', 'opus'], {
-        err: (l) => lines.push(l),
-        stdin: terminal(),
+        await fakeHost(h, 'claude', { sleep: 20, onStart: atThreshold + endOnce(FILES.request, 'there') })
+        // Only one account: nothing can take over.
+        const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 }, ['001'])
+        const lines: string[] = []
+        const run = runWithHandoff(rt, 'cc001', [], { err: (l) => lines.push(l), stdin: terminal() })
+        const root = join(rt.paths.stateDir, 'handoffs')
+        const dir = join(root, (await waitFor(async () => (await readdir(root).catch(() => []))[0] ?? null))!)
+        await waitFor(async () =>
+          (await readJsonFile(join(dir, 'chain.json'))) &&
+          (await readJsonFile(join(dir, 'started'))) &&
+          !(await readJsonFile(join(dir, FILES.ready)))
+            ? true
+            : null,
+        )
+        assert.equal(await readJsonFile(join(dir, FILES.waiting)), null, c)
+        const runId = (await readHostLog(h, 'claude')).find((r) => r.argv)!.env.SIDEBY_HANDOFF_RUN!
+        const asked = await requestHandoff({ SIDEBY_HANDOFF_RUN: runId, SIDEBY_HANDOFF_DIR: dir })
+        assert.equal(asked?.now, false, c)
+        assert.equal(await run, 0, c)
+        assert.equal((await readHostLog(h, 'claude')).filter((r) => r.argv).length, 1, c)
+        assert.ok(
+          lines.some((l) => /claude:001 did not hand over/.test(l)),
+          c,
+        )
       })
-      assert.equal(code, 0)
-      const log = await readHostLog(h, 'claude')
-      const starts = log.filter((r) => r.argv)
-      assert.equal(starts.length, 2)
-      assert.deepEqual(
-        log.filter((r) => r.signal).map((r) => r.signal),
-        ['SIGTERM'],
-      )
-      const [one, two] = starts as [(typeof starts)[0], (typeof starts)[0]]
-      assert.ok(one.env.SIDEBY_HANDOFF_RUN)
-      assert.ok(one.argv.includes('--settings'))
-      assert.equal(two.env.CLAUDE_CONFIG_DIR, h.path('.claude-002'))
-      // The next Account is part of the same chain and may hand over again, under a run id of its own.
-      assert.ok(two.env.SIDEBY_HANDOFF_RUN && two.env.SIDEBY_HANDOFF_RUN !== one.env.SIDEBY_HANDOFF_RUN)
-      assert.equal(two.env.SIDEBY_HANDOFF_DIR, one.env.SIDEBY_HANDOFF_DIR)
-      assert.deepEqual(two.argv.slice(0, 2), ['--model', 'opus'])
-      const dashes = two.argv.indexOf('--')
-      assert.match(two.argv[dashes + 1]!, /handed over from claude:001.*Read .*1-claude-001\.md/)
-      // The chain directory comes through sideby's `--settings` file: `--add-dir` makes Claude Code ask for trust.
-      assert.ok(!two.argv.includes('--add-dir'))
-      assert.ok(lines.some((l) => /handing over from claude:001 to claude:002/.test(l)))
-    })
+    }
+    {
+      const c = 'ready'
+      await withFakeHome(async (h) => {
+        await fakeHost(h, 'claude', { sleep: 20, onStart: READY_ON_FIRST_RUN + endOnce(FILES.ready, 'gone') })
+        const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 }, ['001'])
+        const lines: string[] = []
+        await runWithHandoff(rt, 'cc001', [], { err: (l) => lines.push(l), stdin: terminal() })
+        const log = await readHostLog(h, 'claude')
+        assert.deepEqual(
+          log.filter((r) => r.signal),
+          [],
+          c,
+        )
+        assert.ok(
+          lines.some((l) => /did not hand over/.test(l)),
+          c,
+        )
+      })
+    }
+  })
+
+  it('at the limit, waits when the fullest window resets soon and Claude continues by itself at the reset', async () => {
+    {
+      const c = 'says why once the session ends'
+      await withFakeHome(async (h) => {
+        await fakeHost(h, 'claude', { sleep: 20, onStart: LIMIT_ON_FIRST_RUN + endOnce(FILES.ready, 'gone') })
+        await fullSoon(h)
+        const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 })
+        const lines: string[] = []
+        assert.equal(
+          await runWithHandoff(rt, 'cc001', [], { err: (l) => lines.push(l), stdin: terminal() }),
+          0,
+          c,
+        )
+        assert.equal((await readHostLog(h, 'claude')).filter((r) => r.argv).length, 1, c)
+        assert.ok(
+          lines.some((l) => /claude:001 did not hand over: .*waiting beats moving on/.test(l)),
+          c,
+        )
+      })
+    }
+    {
+      const c = 'no auto-continue'
+      await withFakeHome(async (h) => {
+        await fakeHost(h, 'claude', { sleep: 20, onStart: LIMIT_ON_FIRST_RUN })
+        await fullSoon(h)
+        await h.write('.claude-001/settings.json', '{"autoContinueAtUsageLimit": false}')
+        const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 })
+        assert.equal(await runWithHandoff(rt, 'cc001', [], { err: () => {}, stdin: terminal() }), 0, c)
+        const starts = (await readHostLog(h, 'claude')).filter((r) => r.argv)
+        assert.equal(starts[1]?.env.CLAUDE_CONFIG_DIR, h.path('.claude-002'), c)
+        assert.match(starts[1]!.argv.at(-1)!, /because its quota ran out/, c)
+      })
+    }
+    {
+      const c = 'plan says wait'
+      await withFakeHome(async (h) => {
+        await fakeHost(h, 'claude')
+        const resetsAt = new Date(Date.now() + 20 * 60_000).toISOString()
+        await writeQuotaCache(cacheStateDir(h.env), '001', {
+          version: 1,
+          observedAt: new Date().toISOString(),
+          windows: [{ label: '5h', windowMinutes: 300, usedPercent: 90, resetsAt }],
+        })
+        const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 })
+        await runWithHandoff(rt, 'cc001', [], { err: () => {}, stdin: terminal() })
+        const root = join(rt.paths.stateDir, 'handoffs')
+        const [dir] = await readdir(root)
+        const plan = JSON.parse(await readFile(join(root, dir!, 'plan.json'), 'utf8'))
+        assert.equal(plan.decision, 'wait', c)
+      })
+    }
+  })
+
+  it('ends the ready Host and starts the next Account with the Brief path after --, and keeps sideby’s options before the user’s own --', async () => {
+    {
+      const c = 'hand over'
+      await withFakeHome(async (h) => {
+        await fakeHost(h, 'claude', { sleep: 20, onStart: READY_ON_FIRST_RUN })
+        const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 })
+        const lines: string[] = []
+        const code = await runWithHandoff(rt, 'cc001', ['--model', 'opus'], {
+          err: (l) => lines.push(l),
+          stdin: terminal(),
+        })
+        assert.equal(code, 0, c)
+        const log = await readHostLog(h, 'claude')
+        const starts = log.filter((r) => r.argv)
+        assert.equal(starts.length, 2, c)
+        assert.deepEqual(
+          log.filter((r) => r.signal).map((r) => r.signal),
+          ['SIGTERM'],
+          c,
+        )
+        const [one, two] = starts as [(typeof starts)[0], (typeof starts)[0]]
+        assert.ok(one.env.SIDEBY_HANDOFF_RUN, c)
+        assert.ok(one.argv.includes('--settings'), c)
+        assert.equal(two.env.CLAUDE_CONFIG_DIR, h.path('.claude-002'), c)
+        // The next Account is part of the same chain and may hand over again, under a run id of its own.
+        assert.ok(two.env.SIDEBY_HANDOFF_RUN && two.env.SIDEBY_HANDOFF_RUN !== one.env.SIDEBY_HANDOFF_RUN, c)
+        assert.equal(two.env.SIDEBY_HANDOFF_DIR, one.env.SIDEBY_HANDOFF_DIR, c)
+        assert.deepEqual(two.argv.slice(0, 2), ['--model', 'opus'], c)
+        const dashes = two.argv.indexOf('--')
+        assert.match(two.argv[dashes + 1]!, /handed over from claude:001.*Read .*1-claude-001\.md/, c)
+        // The chain directory comes through sideby's `--settings` file: `--add-dir` makes Claude Code ask for trust.
+        assert.ok(!two.argv.includes('--add-dir'), c)
+        assert.ok(
+          lines.some((l) => /handing over from claude:001 to claude:002/.test(l)),
+          c,
+        )
+      })
+    }
+    {
+      const c = 'user gives --'
+      await withFakeHome(async (h) => {
+        await fakeHost(h, 'claude')
+        const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 })
+        await runWithHandoff(rt, 'cc001', ['--model', 'opus', '--', 'fix the tests'], {
+          err: () => {},
+          stdin: terminal(),
+        })
+        const argv = (await readHostLog(h, 'claude')).find((r) => r.argv)!.argv
+        const dashes = argv.indexOf('--')
+        assert.ok(argv.indexOf('--settings') < dashes, c)
+        assert.deepEqual(argv.slice(dashes), ['--', 'fix the tests'], c)
+      })
+    }
   })
 
   it('starts the next Account with its config arguments as they are now, not as they were when the chain began', async () => {
@@ -319,133 +400,130 @@ if (process.env.SIDEBY_HANDOFF_DIR) fs.writeFileSync(path.join(process.env.SIDEB
     })
   })
 
-  it('writes a plan that already says wait when the fullest window resets soon, so the hook does not interrupt', async () => {
-    await withFakeHome(async (h) => {
-      await fakeHost(h, 'claude')
-      const resetsAt = new Date(Date.now() + 20 * 60_000).toISOString()
-      await writeQuotaCache(cacheStateDir(h.env), '001', {
-        version: 1,
-        observedAt: new Date().toISOString(),
-        windows: [{ label: '5h', windowMinutes: 300, usedPercent: 90, resetsAt }],
+  it('lets every Claude session of a chain write the chain directory through one --settings file, and --add-dir only where an Account gives its own', async () => {
+    {
+      const c = 'sideby settings file'
+      await withFakeHome(async (h) => {
+        await fakeHost(h, 'claude', { sleep: 20, onStart: SEEN_SETTINGS + READY_ON_FIRST_RUN })
+        const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 })
+        assert.equal(await runWithHandoff(rt, 'cc001', [], { err: () => {}, stdin: terminal() }), 0, c)
+        const starts = (await readHostLog(h, 'claude')).filter((r) => r.argv)
+        assert.equal(starts.length, 2, c)
+        const dir = starts[0]!.env.SIDEBY_HANDOFF_DIR!
+        for (const s of starts) assert.ok(!s.argv.includes('--add-dir'), c)
+        const lines = (await readFile(join(dir, 'seen.jsonl'), 'utf8')).trim().split('\n')
+        assert.equal(lines.length, 2, c)
+        for (const line of lines) {
+          const { file, settings } = JSON.parse(line)
+          assert.ok(settings.permissions.additionalDirectories.includes(dir), c)
+          assert.ok(settings.hooks.Stop, 'Auto Handoff hooks stay in the same file')
+          assert.ok(
+            !file.startsWith(dir),
+            'the session may write the chain directory, so the file is elsewhere',
+          )
+          // Removed once the chain is over.
+          await assert.rejects(readFile(file, 'utf8'), c)
+        }
       })
-      const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 })
-      await runWithHandoff(rt, 'cc001', [], { err: () => {}, stdin: terminal() })
-      const root = join(rt.paths.stateDir, 'handoffs')
-      const [dir] = await readdir(root)
-      const plan = JSON.parse(await readFile(join(root, dir!, 'plan.json'), 'utf8'))
-      assert.equal(plan.decision, 'wait')
-    })
-  })
-
-  it('puts sideby’s options before the user’s own --, so they are not read as prompt text', async () => {
-    await withFakeHome(async (h) => {
-      await fakeHost(h, 'claude')
-      const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 })
-      await runWithHandoff(rt, 'cc001', ['--model', 'opus', '--', 'fix the tests'], {
-        err: () => {},
-        stdin: terminal(),
-      })
-      const argv = (await readHostLog(h, 'claude')).find((r) => r.argv)!.argv
-      const dashes = argv.indexOf('--')
-      assert.ok(argv.indexOf('--settings') < dashes)
-      assert.deepEqual(argv.slice(dashes), ['--', 'fix the tests'])
-    })
-  })
-
-  it('lets every Claude session of a chain write the chain directory through --settings, not --add-dir', async () => {
-    await withFakeHome(async (h) => {
-      await fakeHost(h, 'claude', { sleep: 20, onStart: SEEN_SETTINGS + READY_ON_FIRST_RUN })
-      const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 })
-      assert.equal(await runWithHandoff(rt, 'cc001', [], { err: () => {}, stdin: terminal() }), 0)
-      const starts = (await readHostLog(h, 'claude')).filter((r) => r.argv)
-      assert.equal(starts.length, 2)
-      const dir = starts[0]!.env.SIDEBY_HANDOFF_DIR!
-      for (const s of starts) assert.ok(!s.argv.includes('--add-dir'))
-      const lines = (await readFile(join(dir, 'seen.jsonl'), 'utf8')).trim().split('\n')
-      assert.equal(lines.length, 2)
-      for (const line of lines) {
-        const { file, settings } = JSON.parse(line)
-        assert.ok(settings.permissions.additionalDirectories.includes(dir))
-        assert.ok(settings.hooks.Stop, 'Auto Handoff hooks stay in the same file')
-        assert.ok(
-          !file.startsWith(dir),
-          'the session may write the chain directory, so the file is elsewhere',
+    }
+    {
+      const c = 'own --settings'
+      await withFakeHome(async (h) => {
+        await fakeHost(h, 'claude', { sleep: 20, onStart: READY_ON_FIRST_RUN })
+        const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 })
+        await h.write('own-settings.json', '{}')
+        await h.write(
+          '.config/sideby/config.json',
+          JSON.stringify({
+            aliases: { cc001: 'claude:001' },
+            accounts: { 'claude:002': { args: ['--settings', h.path('own-settings.json')] } },
+            handoff: { auto: true, sameFamily: true, countdownSeconds: 0 },
+          }),
         )
-        // Removed once the chain is over.
-        await assert.rejects(readFile(file, 'utf8'))
-      }
-    })
-  })
-
-  it('still passes --add-dir to an Account that gives its own --settings, where sideby cannot add to the file', async () => {
-    await withFakeHome(async (h) => {
-      await fakeHost(h, 'claude', { sleep: 20, onStart: READY_ON_FIRST_RUN })
-      const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 })
-      await h.write('own-settings.json', '{}')
-      await h.write(
-        '.config/sideby/config.json',
-        JSON.stringify({
-          aliases: { cc001: 'claude:001' },
-          accounts: { 'claude:002': { args: ['--settings', h.path('own-settings.json')] } },
-          handoff: { auto: true, sameFamily: true, countdownSeconds: 0 },
-        }),
-      )
-      assert.equal(await runWithHandoff(rt, 'cc001', [], { err: () => {}, stdin: terminal() }), 0)
-      const starts = (await readHostLog(h, 'claude')).filter((r) => r.argv)
-      assert.equal(starts.length, 2)
-      assert.ok(!starts[0]!.argv.includes('--add-dir'))
-      const two = starts[1]!.argv
-      assert.equal(two[two.indexOf('--settings') + 1], h.path('own-settings.json'))
-      assert.equal(two[two.indexOf('--add-dir') + 1], starts[0]!.env.SIDEBY_HANDOFF_DIR)
-    })
-  })
-
-  it("puts Network Guard's hooks into Auto Handoff's one --settings file (spec §3.35)", async () => {
-    await withFakeHome(async (h) => {
-      await fakeHost(h, 'claude', { onStart: SEEN_SETTINGS })
-      await setup(h, {})
-      await h.write(
-        '.config/sideby/config.json',
-        JSON.stringify({
-          aliases: { cc001: 'claude:001' },
-          handoff: { auto: true, sameFamily: true, countdownSeconds: 0 },
-          network: { guard: true, allow: ['US'] },
-        }),
-      )
-      const rt = await createRuntime({
-        env: h.env,
-        builtins,
-        network: { fetcher: async () => 'ip=203.0.113.7\nloc=US\n', print: 'p' },
+        assert.equal(await runWithHandoff(rt, 'cc001', [], { err: () => {}, stdin: terminal() }), 0, c)
+        const starts = (await readHostLog(h, 'claude')).filter((r) => r.argv)
+        assert.equal(starts.length, 2, c)
+        assert.ok(!starts[0]!.argv.includes('--add-dir'), c)
+        const two = starts[1]!.argv
+        assert.equal(two[two.indexOf('--settings') + 1], h.path('own-settings.json'), c)
+        assert.equal(two[two.indexOf('--add-dir') + 1], starts[0]!.env.SIDEBY_HANDOFF_DIR, c)
       })
-      const handed = await runWithHandoff(rt, 'cc001', [], { err: () => {}, stdin: terminal() })
-      assert.notEqual(handed, null, 'the network --settings does not read as the user’s own')
-      const argv = (await readHostLog(h, 'claude')).find((r) => r.argv)!.argv
-      assert.equal(argv.filter((a) => a === '--settings').length, 1)
-      const dir = (await readHostLog(h, 'claude')).find((r) => r.argv)!.env.SIDEBY_HANDOFF_DIR!
-      const seen = JSON.parse(await readFile(join(dir, 'seen.jsonl'), 'utf8'))
-      assert.equal(seen.file, argv[argv.indexOf('--settings') + 1])
-      const hooks = seen.settings.hooks
-      for (const e of ['PostToolUse', 'Stop', 'UserPromptSubmit', 'PreToolUse']) assert.ok(hooks[e], e)
-    })
+    }
+    {
+      const c = 'Network Guard hooks (spec §3.35)'
+      await withFakeHome(async (h) => {
+        await fakeHost(h, 'claude', { onStart: SEEN_SETTINGS })
+        await setup(h, {})
+        await h.write(
+          '.config/sideby/config.json',
+          JSON.stringify({
+            aliases: { cc001: 'claude:001' },
+            handoff: { auto: true, sameFamily: true, countdownSeconds: 0 },
+            network: { guard: true, allow: ['US'] },
+          }),
+        )
+        const rt = await createRuntime({
+          env: h.env,
+          builtins,
+          network: { fetcher: async () => 'ip=203.0.113.7\nloc=US\n', print: 'p' },
+        })
+        const handed = await runWithHandoff(rt, 'cc001', [], { err: () => {}, stdin: terminal() })
+        assert.notEqual(handed, null, 'the network --settings does not read as the user’s own')
+        const argv = (await readHostLog(h, 'claude')).find((r) => r.argv)!.argv
+        assert.equal(argv.filter((a) => a === '--settings').length, 1, c)
+        const dir = (await readHostLog(h, 'claude')).find((r) => r.argv)!.env.SIDEBY_HANDOFF_DIR!
+        const seen = JSON.parse(await readFile(join(dir, 'seen.jsonl'), 'utf8'))
+        assert.equal(seen.file, argv[argv.indexOf('--settings') + 1], c)
+        const hooks = seen.settings.hooks
+        for (const e of ['PostToolUse', 'Stop', 'UserPromptSubmit', 'PreToolUse'])
+          assert.ok(hooks[e], `${c} ${e}`)
+      })
+    }
   })
 
-  it('leaves a headless run alone, and turns off for a sideby on PATH without the hook entry', async () => {
-    await withFakeHome(async (h) => {
-      await fakeHost(h, 'claude')
-      const rt = await setup(h, { auto: true, sameFamily: true })
-      const lines: string[] = []
-      assert.equal(
-        await runWithHandoff(rt, 'cc001', ['-p', 'hi'], { err: (l) => lines.push(l), stdin: terminal() }),
-        null,
-      )
-      assert.equal(lines.length, 0)
-      await writeFile(join(h.bin, 'sideby'), '#!/bin/sh\nexit 2\n')
-      assert.equal(
-        await runWithHandoff(rt, 'cc001', [], { err: (l) => lines.push(l), stdin: terminal() }),
-        null,
-      )
-      assert.ok(lines.some((l) => /older than this one/.test(l)))
-    })
+  it('does nothing when Auto Handoff is off, stdin is not a terminal, the run is headless or sideby on PATH lacks the hook entry', async () => {
+    {
+      const c = 'headless or old sideby'
+      await withFakeHome(async (h) => {
+        await fakeHost(h, 'claude')
+        const rt = await setup(h, { auto: true, sameFamily: true })
+        const lines: string[] = []
+        assert.equal(
+          await runWithHandoff(rt, 'cc001', ['-p', 'hi'], { err: (l) => lines.push(l), stdin: terminal() }),
+          null,
+          c,
+        )
+        assert.equal(lines.length, 0, c)
+        await writeFile(join(h.bin, 'sideby'), '#!/bin/sh\nexit 2\n')
+        assert.equal(
+          await runWithHandoff(rt, 'cc001', [], { err: (l) => lines.push(l), stdin: terminal() }),
+          null,
+          c,
+        )
+        assert.ok(
+          lines.some((l) => /older than this one/.test(l)),
+          c,
+        )
+      })
+    }
+    {
+      const c = 'off or not a terminal'
+      await withFakeHome(async (h) => {
+        await fakeHost(h, 'claude')
+        const off = await setup(h, { auto: false })
+        assert.equal(await runWithHandoff(off, 'cc001', [], { err: () => {}, stdin: terminal() }), null, c)
+        const on = await setup(h, { auto: true })
+        assert.equal(
+          await runWithHandoff(on, 'cc001', [], {
+            err: () => {},
+            stdin: Object.assign(new PassThrough(), { isTTY: false }),
+          }),
+          null,
+          c,
+        )
+        assert.deepEqual(await readHostLog(h, 'claude'), [], c)
+      })
+    }
   })
 
   it('leaves a Host that will not exit running and starts nothing else', async () => {
@@ -465,21 +543,6 @@ if (process.env.SIDEBY_HANDOFF_DIR) fs.writeFileSync(path.join(process.env.SIDEB
       assert.equal(code, 0)
       assert.equal((await readHostLog(h, 'claude')).filter((r) => r.argv).length, 1)
       assert.ok(lines.some((l) => /did not exit within/.test(l)))
-    })
-  })
-
-  it('does not end the session when nothing can take over', async () => {
-    await withFakeHome(async (h) => {
-      await fakeHost(h, 'claude', { sleep: 20, onStart: READY_ON_FIRST_RUN + endOnce(FILES.ready, 'gone') })
-      const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 }, ['001'])
-      const lines: string[] = []
-      await runWithHandoff(rt, 'cc001', [], { err: (l) => lines.push(l), stdin: terminal() })
-      const log = await readHostLog(h, 'claude')
-      assert.deepEqual(
-        log.filter((r) => r.signal),
-        [],
-      )
-      assert.ok(lines.some((l) => /did not hand over/.test(l)))
     })
   })
 
@@ -505,23 +568,6 @@ if (process.env.SIDEBY_HANDOFF_DIR) fs.writeFileSync(path.join(process.env.SIDEB
       assert.equal(starts[1]!.env.CLAUDE_CONFIG_DIR, h.path('.claude-001'))
       assert.deepEqual(starts[1]!.argv.slice(-2), ['--resume', 's1'])
       assert.equal(starts[1]!.env.SIDEBY_HANDOFF_RUN, undefined)
-    })
-  })
-
-  it('does nothing when Auto Handoff is off or stdin is not a terminal', async () => {
-    await withFakeHome(async (h) => {
-      await fakeHost(h, 'claude')
-      const off = await setup(h, { auto: false })
-      assert.equal(await runWithHandoff(off, 'cc001', [], { err: () => {}, stdin: terminal() }), null)
-      const on = await setup(h, { auto: true })
-      assert.equal(
-        await runWithHandoff(on, 'cc001', [], {
-          err: () => {},
-          stdin: Object.assign(new PassThrough(), { isTTY: false }),
-        }),
-        null,
-      )
-      assert.deepEqual(await readHostLog(h, 'claude'), [])
     })
   })
 })
@@ -561,17 +607,20 @@ describe('readyDecision', () => {
     })
   }
 
-  it('goes back to an Account the chain used once the window it left for has reset', async () => {
-    await withFakeHome(async (h) => {
-      const d = await chainOf(h, new Date(Date.now() - 60_000).toISOString())
-      assert.deepEqual(d, { kind: 'pick', ref: 'claude:001' })
-    })
-  })
-
-  it('leaves out every used Account while their windows have not reset', async () => {
-    await withFakeHome(async (h) => {
-      const d = await chainOf(h, new Date(Date.now() + 30 * 60_000).toISOString())
-      assert.equal(d?.kind, 'none')
-    })
+  it('goes back to an Account the chain used only once the window it left for has reset', async () => {
+    {
+      const c = 'window has reset'
+      await withFakeHome(async (h) => {
+        const d = await chainOf(h, new Date(Date.now() - 60_000).toISOString())
+        assert.deepEqual(d, { kind: 'pick', ref: 'claude:001' }, c)
+      })
+    }
+    {
+      const c = 'windows not reset'
+      await withFakeHome(async (h) => {
+        const d = await chainOf(h, new Date(Date.now() + 30 * 60_000).toISOString())
+        assert.equal(d?.kind, 'none', c)
+      })
+    }
   })
 })

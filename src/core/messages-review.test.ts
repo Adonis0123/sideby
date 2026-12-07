@@ -1,4 +1,5 @@
 // Messages, round 1 of review (spec §3.32 step 2, ADR-0040): a socket or folder swapped after the check, a session
+
 // that ends meanwhile, unsafe message folders, screenshots changed after the check, a screenshot without text, a peer
 // that keeps the connection open, failures after the Message is kept, and receipts that are not sideby's.
 import assert from 'node:assert/strict'
@@ -8,6 +9,7 @@ import { createServer, type Server, type Socket } from 'node:net'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { type FakeHome, withFakeHome } from '../../testing/index.ts'
+import { inCase } from '../case-test-helpers.ts'
 import { checkSocket, messageLine, socketChanged, writeToSocket } from '../families/claude/messaging.ts'
 import { createRuntime } from '../runtime.ts'
 import { UserError } from './errors.ts'
@@ -84,74 +86,78 @@ const with_ = (procs: LiveSessionDeps, root: string, extra: Partial<MessageDeps>
 })
 
 describe('the socket is checked again at delivery', () => {
-  it('writes nothing when the socket or its folder was replaced after the check', async () => {
-    await withFakeHome(async (h) => {
-      const a = await serve(h, 's')
-      const checked = await checkSocket(a.path, { tempRoots: [a.root], uid: process.getuid?.() })
-      assert.ok('identity' in checked)
-      // Keep the old socket file so its inode is not freed: Linux hands a freed inode number to the next file at once.
-      await fsp.rename(a.path, `${a.path}-old`)
-      const b = await serve(h, 's')
-      await assert.rejects(
-        writeToSocket(b.path, messageLine('x'), 1000, () => socketChanged(b.path, checked.identity)),
-        /its message channel changed while sending \(send again\)/,
-      )
-      assert.deepEqual(b.got, [])
-      // The whole folder swapped for another one holding a socket of the same name.
-      const c = await checkSocket(b.path, { tempRoots: [b.root], uid: process.getuid?.() })
-      assert.ok('identity' in c)
-      await fsp.rename(b.dir, `${b.dir}-old`)
-      const d = await serve(h, 's')
-      await assert.rejects(
-        writeToSocket(d.path, messageLine('x'), 1000, () => socketChanged(d.path, c.identity)),
-        /its message channel folder changed while sending \(send again\)/,
-      )
-      assert.deepEqual(d.got, [])
-      await b.close()
-      await d.close()
-      await a.close()
+  it('writes nothing when the socket, its folder or the session changed after the check, and turns that into a paste', async () => {
+    await inCase('writes nothing when the socket or its folder was replaced after the check', async () => {
+      await withFakeHome(async (h) => {
+        const a = await serve(h, 's')
+        const checked = await checkSocket(a.path, { tempRoots: [a.root], uid: process.getuid?.() })
+        assert.ok('identity' in checked)
+        // Keep the old socket file so its inode is not freed: Linux hands a freed inode number to the next file at once.
+        await fsp.rename(a.path, `${a.path}-old`)
+        const b = await serve(h, 's')
+        await assert.rejects(
+          writeToSocket(b.path, messageLine('x'), 1000, () => socketChanged(b.path, checked.identity)),
+          /its message channel changed while sending \(send again\)/,
+        )
+        assert.deepEqual(b.got, [])
+        // The whole folder swapped for another one holding a socket of the same name.
+        const c = await checkSocket(b.path, { tempRoots: [b.root], uid: process.getuid?.() })
+        assert.ok('identity' in c)
+        await fsp.rename(b.dir, `${b.dir}-old`)
+        const d = await serve(h, 's')
+        await assert.rejects(
+          writeToSocket(d.path, messageLine('x'), 1000, () => socketChanged(d.path, c.identity)),
+          /its message channel folder changed while sending \(send again\)/,
+        )
+        assert.deepEqual(d.got, [])
+        await b.close()
+        await d.close()
+        await a.close()
+      })
     })
-  })
-
-  it('turns a swap between check and write into a paste, and re-checks that the session still runs', async () => {
-    await withFakeHome(async (h) => {
-      let s = await serve(h, '4102')
-      const first = s
-      const procs = await machine(h, s.path)
-      const rt = await createRuntime({ env: h.env })
-      const r = await sendMessage(
-        rt,
-        'cc002',
-        { text: 'x' },
-        with_(procs, s.root, {
-          write: async (p, line, ms, verify) => {
-            // Moved aside rather than closed, so the new socket cannot reuse its inode number (Linux).
-            await fsp.rename(first.path, `${first.path}-old`)
-            s = await serve(h, '4102')
-            return writeToSocket(p, line, ms, verify)
-          },
-        }),
-      )
-      assert.equal(r.status, 'paste-needed')
-      assert.match(
-        r.note!,
-        /\(its message channel changed while sending \(send again\)\); paste the line into its tab/,
-      )
-      assert.deepEqual(s.got, [])
-      await s.close()
-      await first.close()
-    })
-    await withFakeHome(async (h) => {
-      const s = await serve(h, '4102')
-      // WHY: running for the shared listing/sender scan (call 1), gone when sideby re-checks right before delivery (call 2, ADR-0088).
-      const procs = await machine(h, s.path, (call) => call <= 1)
-      const rt = await createRuntime({ env: h.env })
-      const r = await sendMessage(rt, 'cc002', { text: 'x' }, with_(procs, s.root))
-      await s.close()
-      assert.equal(r.status, 'paste-needed')
-      assert.match(r.note!, /because the session has ended/)
-      assert.deepEqual(s.got, [])
-    })
+    await inCase(
+      'turns a swap between check and write into a paste, and re-checks that the session still runs',
+      async () => {
+        await withFakeHome(async (h) => {
+          let s = await serve(h, '4102')
+          const first = s
+          const procs = await machine(h, s.path)
+          const rt = await createRuntime({ env: h.env })
+          const r = await sendMessage(
+            rt,
+            'cc002',
+            { text: 'x' },
+            with_(procs, s.root, {
+              write: async (p, line, ms, verify) => {
+                // Moved aside rather than closed, so the new socket cannot reuse its inode number (Linux).
+                await fsp.rename(first.path, `${first.path}-old`)
+                s = await serve(h, '4102')
+                return writeToSocket(p, line, ms, verify)
+              },
+            }),
+          )
+          assert.equal(r.status, 'paste-needed')
+          assert.match(
+            r.note!,
+            /\(its message channel changed while sending \(send again\)\); paste the line into its tab/,
+          )
+          assert.deepEqual(s.got, [])
+          await s.close()
+          await first.close()
+        })
+        await withFakeHome(async (h) => {
+          const s = await serve(h, '4102')
+          // WHY: running for the shared listing/sender scan (call 1), gone when sideby re-checks right before delivery (call 2, ADR-0088).
+          const procs = await machine(h, s.path, (call) => call <= 1)
+          const rt = await createRuntime({ env: h.env })
+          const r = await sendMessage(rt, 'cc002', { text: 'x' }, with_(procs, s.root))
+          await s.close()
+          assert.equal(r.status, 'paste-needed')
+          assert.match(r.note!, /because the session has ended/)
+          assert.deepEqual(s.got, [])
+        })
+      },
+    )
   })
 
   it('closes the connection once the line is written, also when the peer keeps its end open', async () => {
@@ -287,53 +293,57 @@ describe('screenshots', () => {
 })
 
 describe('after the Message is kept', () => {
-  it('turns any failure before delivery into a paste with a plain note', async () => {
-    if (process.getuid?.() === 0) return
-    await withFakeHome(async (h) => {
-      const s = await serve(h, '4102')
-      const procs = await machine(h, s.path)
-      const rt = await createRuntime({ env: h.env })
-      await fsp.chmod(h.path('.claude-002/settings.json'), 0o000)
-      try {
-        const r = await sendMessage(rt, 'cc002', { text: 'x' }, with_(procs, s.root))
-        assert.equal(r.status, 'paste-needed')
-        assert.match(r.note!, /^sideby could not deliver it \(EACCES\); paste the line into its tab$/)
-        const [kept] = await listMessages(rt)
-        assert.equal(kept!.status, 'paste-needed')
-      } finally {
-        await fsp.chmod(h.path('.claude-002/settings.json'), 0o644)
-      }
-      assert.deepEqual(s.got, [])
-      await s.close()
+  it('turns any failure after the Message is kept, also of the first receipt, into a paste with a plain note', async () => {
+    await inCase('turns any failure before delivery into a paste with a plain note', async () => {
+      if (process.getuid?.() === 0) return
+      await withFakeHome(async (h) => {
+        const s = await serve(h, '4102')
+        const procs = await machine(h, s.path)
+        const rt = await createRuntime({ env: h.env })
+        await fsp.chmod(h.path('.claude-002/settings.json'), 0o000)
+        try {
+          const r = await sendMessage(rt, 'cc002', { text: 'x' }, with_(procs, s.root))
+          assert.equal(r.status, 'paste-needed')
+          assert.match(r.note!, /^sideby could not deliver it \(EACCES\); paste the line into its tab$/)
+          const [kept] = await listMessages(rt)
+          assert.equal(kept!.status, 'paste-needed')
+        } finally {
+          await fsp.chmod(h.path('.claude-002/settings.json'), 0o644)
+        }
+        assert.deepEqual(s.got, [])
+        await s.close()
+      })
     })
-  })
-
-  it('hands back the paste line when the first receipt cannot be written after the Message is kept', async () => {
-    await withFakeHome(async (h) => {
-      const procs = await machine(h, join(h.home, '..', 'tmp', 'cc-socks', 'none.sock'))
-      const rt = await createRuntime({ env: h.env })
-      const messages = h.path('.local/state/sideby/messages')
-      const orig = fsp.rename
-      let failed = 0
-      fsp.rename = (async (from: Parameters<typeof orig>[0], to: Parameters<typeof orig>[1]) => {
-        if (String(to).startsWith(messages) && String(to).endsWith('.json') && !failed++)
-          throw Object.assign(new Error('no space left'), { code: 'ENOSPC' })
-        return orig(from, to)
-      }) as typeof orig
-      syncBuiltinESMExports()
-      let r: Awaited<ReturnType<typeof sendMessage>>
-      try {
-        r = await sendMessage(rt, 'cc002', { text: 'kept anyway' }, with_(procs, h.path('tmp')))
-      } finally {
-        fsp.rename = orig
-        syncBuiltinESMExports()
-      }
-      assert.equal(failed, 1)
-      assert.equal(r.status, 'paste-needed')
-      assert.match(r.note!, /ENOSPC/)
-      assert.match(r.pasteText, /sideby message [0-9a-f]{8}/)
-      assert.match(await fsp.readFile(r.file, 'utf8'), /kept anyway/)
-    })
+    await inCase(
+      'hands back the paste line when the first receipt cannot be written after the Message is kept',
+      async () => {
+        await withFakeHome(async (h) => {
+          const procs = await machine(h, join(h.home, '..', 'tmp', 'cc-socks', 'none.sock'))
+          const rt = await createRuntime({ env: h.env })
+          const messages = h.path('.local/state/sideby/messages')
+          const orig = fsp.rename
+          let failed = 0
+          fsp.rename = (async (from: Parameters<typeof orig>[0], to: Parameters<typeof orig>[1]) => {
+            if (String(to).startsWith(messages) && String(to).endsWith('.json') && !failed++)
+              throw Object.assign(new Error('no space left'), { code: 'ENOSPC' })
+            return orig(from, to)
+          }) as typeof orig
+          syncBuiltinESMExports()
+          let r: Awaited<ReturnType<typeof sendMessage>>
+          try {
+            r = await sendMessage(rt, 'cc002', { text: 'kept anyway' }, with_(procs, h.path('tmp')))
+          } finally {
+            fsp.rename = orig
+            syncBuiltinESMExports()
+          }
+          assert.equal(failed, 1)
+          assert.equal(r.status, 'paste-needed')
+          assert.match(r.note!, /ENOSPC/)
+          assert.match(r.pasteText, /sideby message [0-9a-f]{8}/)
+          assert.match(await fsp.readFile(r.file, 'utf8'), /kept anyway/)
+        })
+      },
+    )
   })
 
   it('skips receipts that are not sideby’s, and writes a read status only where the receipt was read', async () => {

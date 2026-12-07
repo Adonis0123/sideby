@@ -73,7 +73,7 @@ describe('Command List', () => {
     )
   })
 
-  it('has unique ids, both languages, a known group and Panel places that exist', () => {
+  it('has unique ids, both languages, a known group, Panel places that exist and about eight common commands in rank order', () => {
     const seen = new Set<string>()
     const groups = new Set(COMMAND_GROUPS.map((g) => g.id))
     const features = new Set(SEARCH_CATALOG.map((e) => e.id))
@@ -91,51 +91,44 @@ describe('Command List', () => {
       if (c.feature) assert.ok(features.has(c.feature), `${c.id}: Search Catalog has ${c.feature}`)
     }
     for (const g of COMMAND_GROUPS) assert.ok(g.title.en && g.title.zh, `${g.id} needs both titles`)
-  })
-
-  it('puts about eight common commands first, in rank order', () => {
     const common = commonCommands()
     assert.ok(common.length >= 6 && common.length <= 10, `${common.length} common commands`)
     assert.deepEqual(
       common.map((c) => c.common),
       [...new Set(common.map((c) => c.common))].sort((a, b) => a! - b!),
     )
-    assert.equal(common[0]!.id, 'list')
+    assert.equal(common[0]!.id, 'list', 'list is the first common command')
   })
 })
 
 describe('sideby --help from the Command List', () => {
   const help = cliHelp()
 
-  it('prints every usage line under its group heading, then the options and the notes for agents', () => {
+  it('prints every usage line and every word of its description under its group heading, wrapped at column 38 within 132', () => {
     for (const c of CLI_COMMANDS) assert.ok(help.includes(`\n  ${c.usage}`), `help shows ${c.usage}`)
     for (const g of COMMAND_GROUPS) assert.ok(help.includes(`\n${g.title.en}:\n`), `help has ${g.title.en}`)
     assert.ok(help.indexOf('\nAccounts:') < help.indexOf('\nOptions:'))
     assert.match(help, /^sideby — run every AI coding account side by side/)
     assert.match(help, /For AI agents:/)
     assert.match(help, /-v, --version show the version/)
-  })
-
-  it('keeps every word of each command description', () => {
     const flat = help.replace(/\s+/g, ' ')
     for (const c of CLI_COMMANDS) assert.ok(flat.includes(c.help), `help shows the description of ${c.usage}`)
-  })
-
-  it('wraps descriptions into column 38 and stays within 132 columns', () => {
     const lines = help.split('\n')
     assert.ok(
       lines.some((l) => l.startsWith('  sideby run <account> [-- args]') && l.indexOf('start') === 38),
+      'descriptions wrap into column 38',
     )
-    assert.ok(Math.max(...lines.map((l) => l.length)) <= 132)
+    assert.ok(Math.max(...lines.map((l) => l.length)) <= 132, 'within 132 columns')
   })
 })
 
 describe('filterCommands', () => {
-  it('matches everything for an empty query', () => {
-    assert.equal(filterCommands('  ', CLI_COMMANDS, COMMAND_GROUPS).length, CLI_COMMANDS.length)
-  })
-
-  it('needs every word, in the usage, the example or either language', () => {
+  it('matches everything for an empty query, else needs every word, in the usage, the example or either language', () => {
+    assert.equal(
+      filterCommands('  ', CLI_COMMANDS, COMMAND_GROUPS).length,
+      CLI_COMMANDS.length,
+      'empty query',
+    )
     assert.ok(ids('handoff enable').includes('handoff.enable'))
     assert.ok(!ids('handoff enable').includes('handoff.disable'))
     assert.ok(ids('cc008').includes('alias.add'), 'by its example')

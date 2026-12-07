@@ -282,7 +282,7 @@ describe('Session History', () => {
     })
   })
 
-  it('finds a Chinese word inside longer text, and one- and two-character words', async () => {
+  it('finds query words anywhere: Chinese inside longer text, short words, every word, a subagent’s words, through filters', async () => {
     await withHistory(async (_h, rt) => {
       const zh = await searchHistory(rt, { q: '登录页' }, { wait: true })
       assert.deepEqual(ids(zh), [A])
@@ -291,9 +291,6 @@ describe('Session History', () => {
       assert.deepEqual(ids(await searchHistory(rt, { q: '修' })), [A])
       assert.deepEqual(ids(await searchHistory(rt, { q: '暗色' })), [B])
     })
-  })
-
-  it('needs every word to match, and lifts a subagent match to its parent', async () => {
     await withHistory(async (_h, rt) => {
       assert.deepEqual(ids(await searchHistory(rt, { q: 'login' }, { wait: true })), [A, C])
       assert.deepEqual(ids(await searchHistory(rt, { q: 'login form' })), [C])
@@ -304,6 +301,32 @@ describe('Session History', () => {
       assert.match(lifted.sessions[0]!.snippet ?? '', /widgets/)
       // The script also says "login", and shows only with scripts.
       assert.deepEqual(ids(await searchHistory(rt, { q: 'login', scripts: true })), [A, C, S].sort())
+    })
+    await withHistory(async (h, rt, { app }) => {
+      await h.write(
+        `.claude/projects/-code-app/${A}/subagents/agent-x2.jsonl`,
+        jsonl([
+          {
+            type: 'user',
+            sessionId: A,
+            isSidechain: true,
+            cwd: app,
+            timestamp: ago(MIN),
+            message: { content: '找一下蓝鲸在哪' },
+          },
+        ]),
+      )
+      const week = await searchHistory(rt, { q: '蓝鲸', since: '7d' }, { wait: true })
+      assert.deepEqual(ids(week), [A])
+      assert.match(week.sessions[0]!.snippet ?? '', /蓝鲸/)
+      assert.deepEqual(ids(await searchHistory(rt, { q: '蓝鲸', account: 'claude:main' })), [A])
+      assert.deepEqual(ids(await searchHistory(rt, { q: '蓝鲸', family: 'codex' })), [])
+      // Twenty days old: outside the week, inside the month, with and without a letter in the word.
+      assert.deepEqual(ids(await searchHistory(rt, { q: '暗色', since: '7d' })), [])
+      assert.deepEqual(ids(await searchHistory(rt, { q: '暗色', since: '30d' })), [B])
+      // A word of ASCII letters only could also sit in the random temporary folder name of a project path.
+      assert.deepEqual(ids(await searchHistory(rt, { q: 'q版', since: '30d' })), [B])
+      assert.deepEqual(ids(await searchHistory(rt, { q: 'Q版', since: '7d' })), [])
     })
   })
 
@@ -349,36 +372,7 @@ describe('Session History', () => {
     })
   })
 
-  it('finds a short word through the filters, in a subagent too', async () => {
-    await withHistory(async (h, rt, { app }) => {
-      await h.write(
-        `.claude/projects/-code-app/${A}/subagents/agent-x2.jsonl`,
-        jsonl([
-          {
-            type: 'user',
-            sessionId: A,
-            isSidechain: true,
-            cwd: app,
-            timestamp: ago(MIN),
-            message: { content: '找一下蓝鲸在哪' },
-          },
-        ]),
-      )
-      const week = await searchHistory(rt, { q: '蓝鲸', since: '7d' }, { wait: true })
-      assert.deepEqual(ids(week), [A])
-      assert.match(week.sessions[0]!.snippet ?? '', /蓝鲸/)
-      assert.deepEqual(ids(await searchHistory(rt, { q: '蓝鲸', account: 'claude:main' })), [A])
-      assert.deepEqual(ids(await searchHistory(rt, { q: '蓝鲸', family: 'codex' })), [])
-      // Twenty days old: outside the week, inside the month, with and without a letter in the word.
-      assert.deepEqual(ids(await searchHistory(rt, { q: '暗色', since: '7d' })), [])
-      assert.deepEqual(ids(await searchHistory(rt, { q: '暗色', since: '30d' })), [B])
-      // A word of ASCII letters only could also sit in the random temporary folder name of a project path.
-      assert.deepEqual(ids(await searchHistory(rt, { q: 'q版', since: '30d' })), [B])
-      assert.deepEqual(ids(await searchHistory(rt, { q: 'Q版', since: '7d' })), [])
-    })
-  })
-
-  it('filters by project, AI, account and time', async () => {
+  it('filters by project, AI, account and time, and by each shown name when one project sits inside another path', async () => {
     await withHistory(async (_h, rt, { app, web }) => {
       assert.deepEqual(ids(await searchHistory(rt, { project: 'app' }, { wait: true })), [A, C])
       assert.deepEqual(ids(await searchHistory(rt, { project: web })), [B, D])
@@ -407,6 +401,24 @@ describe('Session History', () => {
       await syncHistory(rt, { force: true, family: 'claude' })
       assert.deepEqual(ids(await searchHistory(rt, { family: 'codex' })), [C])
     })
+    await withHistory(async (h, rt) => {
+      const P = 'ffff6666-0000-4000-8000-000000000006'
+      const Q = 'ffff7777-0000-4000-8000-000000000007'
+      for (const [sid, cwd] of [
+        [P, h.path('deep/a/app')],
+        [Q, h.path('deep/x/a/app')],
+      ] as const) {
+        await mkdir(cwd, { recursive: true })
+        const file = h.path(`.claude/projects/-deep-${sid.slice(0, 4)}/${sid}.jsonl`)
+        await mkdir(dirname(file), { recursive: true })
+        await writeFile(file, jsonl(claudeTurns(sid, cwd, [['hello', 'hi']], () => ago(MIN))))
+      }
+      await searchHistory(rt, {}, { wait: true })
+      const names = (await historyProjects(rt)).projects.map((x) => x.name)
+      assert.ok(names.includes('deep/a/app') && names.includes('x/a/app'), names.join(', '))
+      assert.deepEqual(ids(await searchHistory(rt, { project: 'deep/a/app' })), [P])
+      assert.deepEqual(ids(await searchHistory(rt, { project: 'x/a/app' })), [Q])
+    })
   })
 
   it('shows the newest 200 messages and the ones before', async () => {
@@ -429,22 +441,38 @@ describe('Session History', () => {
     })
   })
 
-  it('keeps the index at mode 600 in a 700 folder, and never stores tool output or account ids', async () => {
+  it('keeps the index file holding no tool output, account ids or text of an older version, at mode 600 in a 700 folder', async () => {
     await withHistory(async (_h, rt) => {
       await searchHistory(rt, {}, { wait: true })
       const path = historyIndexPath(rt)
-      assert.equal((await stat(path)).mode & 0o777, 0o600)
-      assert.equal((await stat(dirname(path))).mode & 0o777, 0o700)
+      assert.equal((await stat(path)).mode & 0o777, 0o600, 'index file mode')
+      assert.equal((await stat(dirname(path))).mode & 0o777, 0o700, 'index folder mode')
       await closeHistory(rt)
       let bytes = ''
       for (const p of [path, `${path}-wal`]) bytes += await readFile(p, 'latin1').catch(() => '')
       for (const secret of [TOOL_WORD, ACCOUNT_ID, 'TOOL_OUTPUT_CODEX', 'INSTRUCTIONS_SECRET'])
-        assert.ok(!bytes.includes(secret), secret)
+        assert.ok(!bytes.includes(secret), `never stored: ${secret}`)
       assert.ok(Buffer.from(bytes, 'latin1').includes(Buffer.from('dark mode')), 'prompts are stored')
+    })
+    await withHistory(async (_h, rt) => {
+      await searchHistory(rt, {}, { wait: true })
+      await closeHistory(rt)
+      const { DatabaseSync } = await import('node:sqlite')
+      const db = new DatabaseSync(historyIndexPath(rt))
+      db.exec("INSERT INTO text(title, place, prompts, replies) VALUES ('', '', 'STALE_REASONING_TEXT', '')")
+      db.exec('PRAGMA user_version = 1')
+      db.close()
+      await searchHistory(rt, {}, { wait: true })
+      await closeHistory(rt)
+      let bytes = ''
+      for (const p of [historyIndexPath(rt), `${historyIndexPath(rt)}-wal`])
+        bytes += await readFile(p, 'latin1').catch(() => '')
+      assert.ok(!bytes.includes('STALE_REASONING_TEXT'), 'older version: its text is gone')
+      assert.ok(bytes.includes('dark mode'), 'older version: rebuilt with prompts')
     })
   })
 
-  it('finds a word that is only in tool output when asked, keeping nothing', async () => {
+  it('finds a word that is only in tool output when asked, case-insensitively, keeping nothing and never matching other fields', async () => {
     await withHistory(async (_h, rt) => {
       assert.deepEqual(ids(await searchHistory(rt, { q: TOOL_WORD }, { wait: true })), [])
       const hits = []
@@ -468,6 +496,18 @@ describe('Session History', () => {
       const none = []
       for await (const hit of scanToolOutput(rt, { q: TOOL_WORD }, { signal: ac.signal })) none.push(hit)
       assert.equal(none.length, 0)
+    })
+    await withHistory(async (_h, rt) => {
+      await searchHistory(rt, {}, { wait: true })
+      const found = async (q: string) => {
+        const out: string[] = []
+        for await (const hit of scanToolOutput(rt, { q, since: 'all' })) out.push(hit.session.sessionId)
+        return out
+      }
+      assert.deepEqual(await found(TOOL_WORD.toLowerCase()), [B])
+      assert.deepEqual(await found('tool_output_codex'), [C])
+      assert.deepEqual(await found('INSTRUCTIONS_SECRET'), [])
+      assert.deepEqual(await found('codex_cli_rs'), [])
     })
   })
 
@@ -593,6 +633,21 @@ describe('Session History', () => {
     })
   })
 
+  it('binds the command to continue to the account of the row, not the newest copy', async () => {
+    await withHistory(async (h, rt, { app }) => {
+      await h.write('.claude-work/settings.json', '{}')
+      await h.write(
+        `.claude-work/projects/-code-app/${A}.jsonl`,
+        jsonl(claudeTurns(A, app, [['work copy', 'from work']], () => ago(1000))),
+      )
+      const r = await searchHistory(rt, { since: 'all' }, { wait: true })
+      for (const x of r.sessions.filter((x) => x.sessionId === A))
+        assert.match(x.continueCommand, new RegExp(`sideby run ${x.account} -- --resume ${A}$`))
+      const codex = r.sessions.find((x) => x.family === 'codex')!
+      assert.match(codex.resumeCommand, /^sideby run codex:main -- resume /)
+    })
+  })
+
   it('marks a project gone once its folder is deleted, with no change to the records', async () => {
     await withHistory(async (_h, rt, { web }) => {
       await historyProjects(rt, { since: 'all' }, { wait: true })
@@ -604,7 +659,18 @@ describe('Session History', () => {
     })
   })
 
-  it('reports the index state and deletes it with clear', async () => {
+  it('counts a folder reached through a symlink as present', async () => {
+    await withFakeHome(async (h) => {
+      const real = await h.mkdir('real/repo')
+      await h.mkdir('real/repo/.git')
+      await symlink(real, h.path('linked'))
+      const p = await new ProjectResolver().resolve(h.path('linked'))
+      assert.equal(p.gone, false)
+      assert.equal(p.path, h.path('linked'))
+    })
+  })
+
+  it('reports the index state and deletes it with clear, with or without a rebuild', async () => {
     await withHistory(async (_h, rt) => {
       const info = await historyIndexInfo(rt, { wait: true })
       assert.equal(info.enabled, true)
@@ -615,9 +681,6 @@ describe('Session History', () => {
       const cleared = await historyIndexInfo(rt, { clear: true })
       assert.equal(cleared.cleared, true)
     })
-  })
-
-  it('ends a clear without a rebuild, so the file stays deleted until the next listing', async () => {
     await withHistory(async (_h, rt) => {
       await searchHistory(rt, {}, { wait: true })
       const path = historyIndexPath(rt)
@@ -642,7 +705,7 @@ describe('Session History', () => {
     })
   })
 
-  it('never writes or deletes through a link where the index folder should be', async () => {
+  it('never writes, opens or deletes through a link where the index folder or file should be', async () => {
     await withHistory(async (h, rt) => {
       const elsewhere = await h.mkdir('elsewhere')
       await writeFile(`${elsewhere}/keep.txt`, 'keep')
@@ -650,45 +713,35 @@ describe('Session History', () => {
       await symlink(elsewhere, dirname(historyIndexPath(rt)))
       const before = await snapshot(elsewhere)
       const r = await searchHistory(rt, {}, { wait: true })
-      assert.equal(r.total, 4)
-      assert.ok(r.problems.some((p) => p.includes('is a link or not a folder of yours')))
-      await assert.rejects(historyIndexInfo(rt, { clear: true }), /is a link or not a folder of yours/)
-      assert.deepEqual(await snapshot(elsewhere), before)
+      assert.equal(r.total, 4, 'folder link: still lists')
+      assert.ok(
+        r.problems.some((p) => p.includes('is a link or not a folder of yours')),
+        'folder link: problem shown',
+      )
+      await assert.rejects(
+        historyIndexInfo(rt, { clear: true }),
+        /is a link or not a folder of yours/,
+        'folder link: clear refused',
+      )
+      assert.deepEqual(await snapshot(elsewhere), before, 'folder link: target untouched')
     })
-  })
-
-  it('never opens a database the index file links to, and clear removes only the link', async () => {
     await withHistory(async (h, rt) => {
       const other = await h.write('elsewhere/other.sqlite', 'precious')
       await mkdir(dirname(historyIndexPath(rt)), { recursive: true, mode: 0o700 })
       await symlink(other, historyIndexPath(rt))
       const r = await searchHistory(rt, {}, { wait: true })
-      assert.equal(r.total, 4)
-      assert.ok(r.problems.some((p) => p.includes('sideby history index --clear')))
+      assert.equal(r.total, 4, 'file link: still lists')
+      assert.ok(
+        r.problems.some((p) => p.includes('sideby history index --clear')),
+        'file link: problem shown',
+      )
       await historyIndexInfo(rt, { clear: true, rebuild: false })
-      await assert.rejects(lstat(historyIndexPath(rt)), { code: 'ENOENT' })
-      assert.equal(await readFile(other, 'utf8'), 'precious')
-    })
-  })
-
-  it('filters by each shown name when one same-named project sits inside another path', async () => {
-    await withHistory(async (h, rt) => {
-      const P = 'ffff6666-0000-4000-8000-000000000006'
-      const Q = 'ffff7777-0000-4000-8000-000000000007'
-      for (const [sid, cwd] of [
-        [P, h.path('deep/a/app')],
-        [Q, h.path('deep/x/a/app')],
-      ] as const) {
-        await mkdir(cwd, { recursive: true })
-        const file = h.path(`.claude/projects/-deep-${sid.slice(0, 4)}/${sid}.jsonl`)
-        await mkdir(dirname(file), { recursive: true })
-        await writeFile(file, jsonl(claudeTurns(sid, cwd, [['hello', 'hi']], () => ago(MIN))))
-      }
-      await searchHistory(rt, {}, { wait: true })
-      const names = (await historyProjects(rt)).projects.map((x) => x.name)
-      assert.ok(names.includes('deep/a/app') && names.includes('x/a/app'), names.join(', '))
-      assert.deepEqual(ids(await searchHistory(rt, { project: 'deep/a/app' })), [P])
-      assert.deepEqual(ids(await searchHistory(rt, { project: 'x/a/app' })), [Q])
+      await assert.rejects(
+        lstat(historyIndexPath(rt)),
+        { code: 'ENOENT' },
+        'file link: clear removes the link',
+      )
+      assert.equal(await readFile(other, 'utf8'), 'precious', 'file link: target untouched')
     })
   })
 
@@ -737,36 +790,6 @@ describe('Session History', () => {
     })
   })
 
-  it('binds the command to continue to the account of the row, not the newest copy', async () => {
-    await withHistory(async (h, rt, { app }) => {
-      await h.write('.claude-work/settings.json', '{}')
-      await h.write(
-        `.claude-work/projects/-code-app/${A}.jsonl`,
-        jsonl(claudeTurns(A, app, [['work copy', 'from work']], () => ago(1000))),
-      )
-      const r = await searchHistory(rt, { since: 'all' }, { wait: true })
-      for (const x of r.sessions.filter((x) => x.sessionId === A))
-        assert.match(x.continueCommand, new RegExp(`sideby run ${x.account} -- --resume ${A}$`))
-      const codex = r.sessions.find((x) => x.family === 'codex')!
-      assert.match(codex.resumeCommand, /^sideby run codex:main -- resume /)
-    })
-  })
-
-  it('searches tool output case-insensitively and never matches the record’s other fields', async () => {
-    await withHistory(async (_h, rt) => {
-      await searchHistory(rt, {}, { wait: true })
-      const found = async (q: string) => {
-        const out: string[] = []
-        for await (const hit of scanToolOutput(rt, { q, since: 'all' })) out.push(hit.session.sessionId)
-        return out
-      }
-      assert.deepEqual(await found(TOOL_WORD.toLowerCase()), [B])
-      assert.deepEqual(await found('tool_output_codex'), [C])
-      assert.deepEqual(await found('INSTRUCTIONS_SECRET'), [])
-      assert.deepEqual(await found('codex_cli_rs'), [])
-    })
-  })
-
   it('finishes a search that is in flight when the index closes or is cleared', async () => {
     await withHistory(async (_h, rt) => {
       await searchHistory(rt, {}, { wait: true })
@@ -783,36 +806,6 @@ describe('Session History', () => {
       const after = await searchHistory(rt, { q: 'login' }, { wait: true })
       assert.deepEqual(ids(after), [A, C].sort())
       assert.ok((await stat(historyIndexPath(rt))).size > 0, 'the index is rebuilt after clear')
-    })
-  })
-
-  it('deletes an index of an older version instead of keeping its text', async () => {
-    await withHistory(async (_h, rt) => {
-      await searchHistory(rt, {}, { wait: true })
-      await closeHistory(rt)
-      const { DatabaseSync } = await import('node:sqlite')
-      const db = new DatabaseSync(historyIndexPath(rt))
-      db.exec("INSERT INTO text(title, place, prompts, replies) VALUES ('', '', 'STALE_REASONING_TEXT', '')")
-      db.exec('PRAGMA user_version = 1')
-      db.close()
-      await searchHistory(rt, {}, { wait: true })
-      await closeHistory(rt)
-      let bytes = ''
-      for (const p of [historyIndexPath(rt), `${historyIndexPath(rt)}-wal`])
-        bytes += await readFile(p, 'latin1').catch(() => '')
-      assert.ok(!bytes.includes('STALE_REASONING_TEXT'))
-      assert.ok(bytes.includes('dark mode'))
-    })
-  })
-
-  it('counts a folder reached through a symlink as present', async () => {
-    await withFakeHome(async (h) => {
-      const real = await h.mkdir('real/repo')
-      await h.mkdir('real/repo/.git')
-      await symlink(real, h.path('linked'))
-      const p = await new ProjectResolver().resolve(h.path('linked'))
-      assert.equal(p.gone, false)
-      assert.equal(p.path, h.path('linked'))
     })
   })
 })
@@ -833,22 +826,26 @@ describe('projectsNamed', () => {
 })
 
 describe('snippetOf', () => {
-  it('cuts around the word even where lowercasing changes the length, and never inside an emoji', () => {
-    const text = `${'İ'.repeat(30)} the word is here ${'😀'.repeat(30)}`
-    const snip = snippetOf(text, ['WORD'])!
-    assert.match(snip, /the word is here/)
-    assert.doesNotMatch(snip, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/)
-    const before = snippetOf(`${'😀'.repeat(30)}word`, ['word'])!
-    assert.doesNotMatch(before, /^…[\uDC00-\uDFFF]/)
-  })
-
-  it('shows the place where the words stand together, not the first place one of them stands', () => {
-    const text = `alpha alone at the start. ${'filler '.repeat(40)}then alpha meets beta here. ${'filler '.repeat(40)}`
-    const snip = snippetOf(text, ['alpha', 'beta'])!
-    assert.match(snip, /alpha meets beta/)
-    // Words that never come near each other: the first one found.
-    assert.match(snippetOf(`gamma first ${'x '.repeat(200)} delta last`, ['delta', 'gamma'])!, /gamma first/)
-    assert.equal(snippetOf('nothing to see', ['absent']), undefined)
+  it('cuts around the place where the words stand together, never inside an emoji', () => {
+    {
+      const text = `${'İ'.repeat(30)} the word is here ${'😀'.repeat(30)}`
+      const snip = snippetOf(text, ['WORD'])!
+      assert.match(snip, /the word is here/)
+      assert.doesNotMatch(snip, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/)
+      const before = snippetOf(`${'😀'.repeat(30)}word`, ['word'])!
+      assert.doesNotMatch(before, /^…[\uDC00-\uDFFF]/)
+    }
+    {
+      const text = `alpha alone at the start. ${'filler '.repeat(40)}then alpha meets beta here. ${'filler '.repeat(40)}`
+      const snip = snippetOf(text, ['alpha', 'beta'])!
+      assert.match(snip, /alpha meets beta/)
+      // Words that never come near each other: the first one found.
+      assert.match(
+        snippetOf(`gamma first ${'x '.repeat(200)} delta last`, ['delta', 'gamma'])!,
+        /gamma first/,
+      )
+      assert.equal(snippetOf('nothing to see', ['absent']), undefined)
+    }
   })
 })
 

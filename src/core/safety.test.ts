@@ -13,7 +13,7 @@ import { assertInside, writeFileAtomic, writeIfUnchanged } from './fs-safe.ts'
 const SECRET = 'FAKE-SECRET-VALUE-4242'
 
 describe('writes stay inside the account', () => {
-  it('a repair never follows a linked parent directory out of the account', async () => {
+  it('a repair, assertInside and a new account never follow a linked parent directory out of the account, and shared item paths that climb out are rejected', async () => {
     await withFakeHome(async (h) => {
       await seedDemoMain(h.write)
       await h.write('.demo/custom/item.json', '{"v":"main"}')
@@ -33,9 +33,25 @@ describe('writes stay inside the account', () => {
       assert.match(fix.message, /outside the account directory/)
       assert.deepEqual(await snapshot(h.path('elsewhere')), before)
     })
-  })
-
-  it('rejects shared item paths that climb out, in plugins and in the config', async () => {
+    await withFakeHome(async (h) => {
+      const root = await h.mkdir('acct')
+      await assertInside(root, join(root, 'a/b/c.json'))
+      await assert.rejects(assertInside(root, join(root, '../x')), /outside/)
+      await h.mkdir('out')
+      await symlink(h.path('out'), join(root, 'l'))
+      await assert.rejects(assertInside(root, join(root, 'l/new/file')), /parent directory is a link/)
+    })
+    await withFakeHome(async (h) => {
+      const { piPlugin } = await import('../families/pi/index.ts')
+      await h.write('.pi/agent/AGENTS.md', '# rules\n')
+      await h.mkdir('elsewhere')
+      await symlink(h.path('elsewhere'), h.path('.pi-work'))
+      const before = await snapshot(h.path('elsewhere'))
+      const rt = await createRuntime({ env: h.env, builtins: [asBuiltin(piPlugin)] })
+      await assert.rejects(rt.createAccount('pi', 'work'), /not a real directory/)
+      assert.deepEqual(await snapshot(h.path('elsewhere')), before)
+      assert.ok((await lstat(h.path('.pi-work'))).isSymbolicLink())
+    })
     await withFakeHome(async (h) => {
       await seedDemoMain(h.write)
       const def = demoFamily({ sharedItems: [{ path: '../escape', mode: 'link' }] })
@@ -53,21 +69,10 @@ describe('writes stay inside the account', () => {
       )
     })
   })
-
-  it('assertInside accepts nested new paths and refuses .. and linked parents', async () => {
-    await withFakeHome(async (h) => {
-      const root = await h.mkdir('acct')
-      await assertInside(root, join(root, 'a/b/c.json'))
-      await assert.rejects(assertInside(root, join(root, '../x')), /outside/)
-      await h.mkdir('out')
-      await symlink(h.path('out'), join(root, 'l'))
-      await assert.rejects(assertInside(root, join(root, 'l/new/file')), /parent directory is a link/)
-    })
-  })
 })
 
 describe('conditional writes', () => {
-  it('re-checks right before the rename and leaves no temp file when the check fails', async () => {
+  it('re-checks right before the rename; a failed check, write or copy leaves the target untouched and no temp file', async () => {
     await withFakeHome(async (h) => {
       const p = await h.write('f.json', 'one')
       assert.equal(await writeFileAtomic(p, 'two', 0o600, async () => false), false)
@@ -75,6 +80,26 @@ describe('conditional writes', () => {
       assert.deepEqual(await readdir(h.home), ['f.json'])
       assert.equal(await writeIfUnchanged(p, 'not-the-hash', 'three'), false)
       assert.equal(await readFile(p, 'utf8'), 'one')
+    })
+    await withFakeHome(async (h) => {
+      const p = await h.write('settings.json', 'original', 0o644)
+      await assert.rejects(writeFileAtomic(p, 'new', Number.NaN))
+      assert.equal(await readFile(p, 'utf8'), 'original')
+      assert.deepEqual(await readdir(h.home), ['settings.json'])
+      await writeFileAtomic(p, 'new', 0o600)
+      const { stat } = await import('node:fs/promises')
+      assert.equal((await stat(p)).mode & 0o777, 0o600)
+    })
+    await withFakeHome(async (h) => {
+      await seedDemoMain(h.write)
+      const rt = await createRuntime({ env: h.env, builtins: [asBuiltin(demoPlugin())] })
+      await rt.createAccount('demo', 'work')
+      const { execFileSync } = await import('node:child_process')
+      execFileSync('mkfifo', [h.path('.demo/hooks/pipe')])
+      await rm(h.path('.demo-work/hooks'), { recursive: true })
+      await rt.doctor({ target: 'demo:work', fix: true })
+      const left = (await readdir(h.path('.demo-work'))).filter((e) => e.includes('.sideby-'))
+      assert.deepEqual(left, [])
     })
   })
 })
@@ -92,19 +117,10 @@ describe('credential parse errors', () => {
       assert.doesNotMatch(JSON.stringify(res), new RegExp(SECRET))
     })
   })
-
-  it('status line diffs redact secret-looking values in context lines', () => {
-    const before = `{\n  "env": {\n    "ANTHROPIC_AUTH_TOKEN": "${SECRET}"\n  },\n  "model": "opus"\n}\n`
-    const after = `{\n  "env": {\n    "ANTHROPIC_AUTH_TOKEN": "${SECRET}"\n  },\n  "model": "opus",\n  "statusLine": { "command": "sideby statusline-tap" }\n}\n`
-    const diff = unifiedDiff(before, after, 'settings.json')
-    assert.match(diff, /statusline-tap/)
-    assert.doesNotMatch(diff, new RegExp(SECRET))
-    assert.equal(redactLine('"model": "opus"'), '"model": "opus"')
-  })
 })
 
 describe('status line diffs never show the rest of settings.json', () => {
-  it('setup and a refused teardown show only the statusLine object', async () => {
+  it('setup, a refused teardown and any diff show only the statusLine object, with secret-looking values and fields sideby does not own redacted', async () => {
     await withFakeHome(async (h) => {
       const settings = {
         env: { MY_KEY: SECRET, ANTHROPIC_AUTH_TOKEN: SECRET },
@@ -129,6 +145,23 @@ describe('status line diffs never show the rest of settings.json', () => {
       assert.match(down.diff ?? '', /my-status/)
       assert.doesNotMatch(`${down.message}${down.diff}`, new RegExp(SECRET))
     })
+    const contextBefore = `{\n  "env": {\n    "ANTHROPIC_AUTH_TOKEN": "${SECRET}"\n  },\n  "model": "opus"\n}\n`
+    const contextAfter = `{\n  "env": {\n    "ANTHROPIC_AUTH_TOKEN": "${SECRET}"\n  },\n  "model": "opus",\n  "statusLine": { "command": "sideby statusline-tap" }\n}\n`
+    const contextDiff = unifiedDiff(contextBefore, contextAfter, 'settings.json')
+    assert.match(contextDiff, /statusline-tap/, 'context lines')
+    assert.doesNotMatch(contextDiff, new RegExp(SECRET), 'context lines')
+    assert.equal(redactLine('"model": "opus"'), '"model": "opus"', 'a plain line')
+    const fields = {
+      type: 'command',
+      command: 'my-status',
+      padding: 0,
+      env: { K: SECRET },
+      args: [SECRET],
+      extra: SECRET,
+    }
+    const fieldDiff = statusLineDiff(fields, { ...fields, command: 'sideby statusline-tap' }, 'settings.json')
+    assert.match(fieldDiff, /my-status/, 'fields sideby does not own')
+    assert.doesNotMatch(fieldDiff, new RegExp(SECRET), 'fields sideby does not own')
   })
 })
 
@@ -148,7 +181,7 @@ describe('json-key null and links where the host refuses them', () => {
     })
   })
 
-  it('a copy-only item linked to another existing directory fails instead of warning', async () => {
+  it('a copy-only item linked to another existing directory fails instead of warning, and a dangling link is reported even when the main account has nothing to share', async () => {
     await withFakeHome(async (h) => {
       await seedDemoMain(h.write)
       const rt = await createRuntime({ env: h.env, builtins: [asBuiltin(demoPlugin())] })
@@ -163,9 +196,6 @@ describe('json-key null and links where the host refuses them', () => {
       assert.equal(f.code, 'symlink-forbidden')
       assert.equal(f.fixable, false)
     })
-  })
-
-  it('still reports a dangling link when the main account has nothing to share', async () => {
     await withFakeHome(async (h) => {
       await seedDemoMain(h.write)
       const rt = await createRuntime({ env: h.env, builtins: [asBuiltin(demoPlugin())] })
@@ -204,7 +234,7 @@ describe('first-day paths', () => {
     })
   })
 
-  it('a plugin that fails while registering leaves no family and no hook behind', async () => {
+  it('a failing plugin affects only itself: one failing while registering leaves no family and no hook, a broken entry hides no other plugin, a non-array doctor.check becomes a finding', async () => {
     await withFakeHome(async (h) => {
       await seedDemoMain(h.write)
       const broken: Plugin = {
@@ -224,11 +254,6 @@ describe('first-day paths', () => {
       assert.equal(launch.bin, 'demo')
       assert.ok((await lstat(h.path('.demo'))).isDirectory())
     })
-  })
-})
-
-describe('OCR review regressions (2026-10-05)', () => {
-  it('a broken entry in the plugins directory does not hide the plugins after it', async () => {
     await withFakeHome(async (h) => {
       await seedDemoMain(h.write)
       const dir = h.path('.config/sideby/plugins')
@@ -246,23 +271,6 @@ describe('OCR review regressions (2026-10-05)', () => {
       assert.ok(rt.plugins.some((p) => p.name === 'b-good'))
       assert.match(JSON.stringify(rt.pluginErrors), /a-broken/)
     })
-  })
-
-  it('refuses a plugin when any file it could import is writable by others', async () => {
-    await withFakeHome(async (h) => {
-      await h.write('.config/sideby/plugins/p/plugin.json', JSON.stringify({ name: 'p', version: '1.0.0' }))
-      await h.write(
-        '.config/sideby/plugins/p/index.ts',
-        "import './lib.ts'\nexport default { name: 'p', register() {} }\n",
-      )
-      await h.write('.config/sideby/plugins/p/lib.ts', 'export {}\n', 0o666)
-      const rt = await createRuntime({ env: h.env, builtins: [] })
-      assert.equal(rt.plugins.length, 0)
-      assert.match(JSON.stringify(rt.pluginErrors), /lib\.ts is writable by group or others/)
-    })
-  })
-
-  it('a doctor.check that returns a non-array becomes a finding instead of crashing doctor', async () => {
     await withFakeHome(async (h) => {
       await seedDemoMain(h.write)
       const odd: Plugin = {
@@ -276,66 +284,21 @@ describe('OCR review regressions (2026-10-05)', () => {
       assert.ok(r.accounts[0]!.findings.some((f) => f.code === 'plugin.error' && f.source === 'odd'))
     })
   })
-
-  it('rejects alias names that are not safe shell function names, and json-key items in the config', async () => {
-    await withFakeHome(async (h) => {
-      await h.write(
-        '.config/sideby/config.json',
-        JSON.stringify({ aliases: { 'x;rm -rf ~': 'claude:main' } }),
-      )
-      await assert.rejects(createRuntime({ env: h.env, builtins: [] }), /must match/)
-      await h.write(
-        '.config/sideby/config.json',
-        JSON.stringify({ extraSharedItems: { demo: [{ path: 'a.json', mode: 'json-key' }] } }),
-      )
-      await assert.rejects(createRuntime({ env: h.env, builtins: [] }), /extraSharedItems/)
-    })
-  })
-
-  it('a failed copy leaves no temp directory behind', async () => {
-    await withFakeHome(async (h) => {
-      await seedDemoMain(h.write)
-      const rt = await createRuntime({ env: h.env, builtins: [asBuiltin(demoPlugin())] })
-      await rt.createAccount('demo', 'work')
-      const { execFileSync } = await import('node:child_process')
-      execFileSync('mkfifo', [h.path('.demo/hooks/pipe')])
-      await rm(h.path('.demo-work/hooks'), { recursive: true })
-      await rt.doctor({ target: 'demo:work', fix: true })
-      const left = (await readdir(h.path('.demo-work'))).filter((e) => e.includes('.sideby-'))
-      assert.deepEqual(left, [])
-    })
-  })
-
-  it('a Secret File that is a link is refused at launch, as Doctor reports it', async () => {
-    await withFakeHome(async (h) => {
-      await seedDemoMain(h.write)
-      const rt = await createRuntime({ env: h.env, builtins: [asBuiltin(demoPlugin())] })
-      await rt.createAccount('demo', 'work')
-      await h.write('real.env', 'DEMO_API_KEY=x\n', 0o600)
-      await symlink(h.path('real.env'), h.path('.demo-work/proxy.env'))
-      const rt2 = await createRuntime({ env: h.env, builtins: [asBuiltin(demoPlugin())] })
-      await assert.rejects(rt2.prepareLaunch('demo:work', [], 'run'), /must be a regular file/)
-    })
-  })
 })
 
-describe('OCR review regressions, CLI side (2026-10-05)', () => {
-  it('rejects aliases that would shadow shell builtins or sideby, and invalid family ids', async () => {
+describe('OCR review regressions (2026-10-05)', () => {
+  it('refuses a plugin when any file it could import, at any depth, is writable by others, or its entry is outside its directory', async () => {
     await withFakeHome(async (h) => {
-      for (const alias of ['command', 'cd', 'sideby']) {
-        await h.write('.config/sideby/config.json', JSON.stringify({ aliases: { [alias]: 'claude:main' } }))
-        await assert.rejects(createRuntime({ env: h.env, builtins: [] }), /shell keyword, builtin or sideby/)
-      }
-      await h.write('.config/sideby/config.json', '{}')
-      const bad = demoPlugin(demoFamily({ id: 'Bad Id' }))
-      const rt = await createRuntime({ env: h.env, builtins: [asBuiltin(bad)] })
-      assert.match(rt.pluginErrors.map((e) => e.message).join(), /family id "Bad Id"/)
+      await h.write('.config/sideby/plugins/p/plugin.json', JSON.stringify({ name: 'p', version: '1.0.0' }))
+      await h.write(
+        '.config/sideby/plugins/p/index.ts',
+        "import './lib.ts'\nexport default { name: 'p', register() {} }\n",
+      )
+      await h.write('.config/sideby/plugins/p/lib.ts', 'export {}\n', 0o666)
+      const rt = await createRuntime({ env: h.env, builtins: [] })
+      assert.equal(rt.plugins.length, 0)
+      assert.match(JSON.stringify(rt.pluginErrors), /lib\.ts is writable by group or others/)
     })
-  })
-})
-
-describe('Codex round 3 (2026-10-05)', () => {
-  it('trusts plugin files at any depth and survives link cycles', async () => {
     await withFakeHome(async (h) => {
       const deep = `.config/sideby/plugins/p/${Array.from({ length: 12 }, (_, i) => `d${i}`).join('/')}`
       await h.write('.config/sideby/plugins/p/plugin.json', JSON.stringify({ name: 'p', version: '1.0.0' }))
@@ -346,25 +309,6 @@ describe('Codex round 3 (2026-10-05)', () => {
       assert.equal(rt.plugins.length, 0)
       assert.match(rt.pluginErrors.map((e) => e.message).join(), /evil\.ts is writable by group or others/)
     })
-  })
-
-  it('redacts every statusLine field sideby does not own', () => {
-    const before = {
-      type: 'command',
-      command: 'my-status',
-      padding: 0,
-      env: { K: SECRET },
-      args: [SECRET],
-      extra: SECRET,
-    }
-    const diff = statusLineDiff(before, { ...before, command: 'sideby statusline-tap' }, 'settings.json')
-    assert.match(diff, /my-status/)
-    assert.doesNotMatch(diff, new RegExp(SECRET))
-  })
-})
-
-describe('Grok hardening review, round 1 (2026-10-05)', () => {
-  it('a plugin entry outside the plugin directory is refused, even when trusted', async () => {
     await withFakeHome(async (h) => {
       await h.write(
         '.config/sideby/plugins/p/plugin.json',
@@ -381,15 +325,50 @@ describe('Grok hardening review, round 1 (2026-10-05)', () => {
     })
   })
 
-  it('a write that fails before the rename leaves the target untouched and no temp file', async () => {
+  it('rejects alias names that are not safe shell function names or shadow builtins or sideby, json-key items in the config and invalid family ids', async () => {
     await withFakeHome(async (h) => {
-      const p = await h.write('settings.json', 'original', 0o644)
-      await assert.rejects(writeFileAtomic(p, 'new', Number.NaN))
-      assert.equal(await readFile(p, 'utf8'), 'original')
-      assert.deepEqual(await readdir(h.home), ['settings.json'])
-      await writeFileAtomic(p, 'new', 0o600)
-      const { stat } = await import('node:fs/promises')
-      assert.equal((await stat(p)).mode & 0o777, 0o600)
+      await h.write(
+        '.config/sideby/config.json',
+        JSON.stringify({ aliases: { 'x;rm -rf ~': 'claude:main' } }),
+      )
+      await assert.rejects(createRuntime({ env: h.env, builtins: [] }), /must match/)
+      await h.write(
+        '.config/sideby/config.json',
+        JSON.stringify({ extraSharedItems: { demo: [{ path: 'a.json', mode: 'json-key' }] } }),
+      )
+      await assert.rejects(createRuntime({ env: h.env, builtins: [] }), /extraSharedItems/)
+    })
+    await withFakeHome(async (h) => {
+      for (const alias of ['command', 'cd', 'sideby']) {
+        await h.write('.config/sideby/config.json', JSON.stringify({ aliases: { [alias]: 'claude:main' } }))
+        await assert.rejects(createRuntime({ env: h.env, builtins: [] }), /shell keyword, builtin or sideby/)
+      }
+      await h.write('.config/sideby/config.json', '{}')
+      const bad = demoPlugin(demoFamily({ id: 'Bad Id' }))
+      const rt = await createRuntime({ env: h.env, builtins: [asBuiltin(bad)] })
+      assert.match(rt.pluginErrors.map((e) => e.message).join(), /family id "Bad Id"/)
+    })
+  })
+
+  it('inspectSecretFile reports type and mode only, and a Secret File that is a link is refused at launch', async () => {
+    await withFakeHome(async (h) => {
+      await seedDemoMain(h.write)
+      const rt = await createRuntime({ env: h.env, builtins: [asBuiltin(demoPlugin())] })
+      await rt.createAccount('demo', 'work')
+      await h.write('real.env', 'DEMO_API_KEY=x\n', 0o600)
+      await symlink(h.path('real.env'), h.path('.demo-work/proxy.env'))
+      const rt2 = await createRuntime({ env: h.env, builtins: [asBuiltin(demoPlugin())] })
+      await assert.rejects(rt2.prepareLaunch('demo:work', [], 'run'), /must be a regular file/)
+    })
+    const { inspectSecretFile } = await import('./secret-file.ts')
+    await withFakeHome(async (h) => {
+      assert.deepEqual(await inspectSecretFile(h.path('none')), { kind: 'missing' })
+      const ok = await h.write('ok.env', 'A=1', 0o600)
+      assert.deepEqual(await inspectSecretFile(ok), { kind: 'ok' })
+      const loose = await h.write('loose.env', 'A=1', 0o644)
+      assert.deepEqual(await inspectSecretFile(loose), { kind: 'mode', mode: 0o644 })
+      await symlink(ok, h.path('link.env'))
+      assert.deepEqual(await inspectSecretFile(h.path('link.env')), { kind: 'not-file' })
     })
   })
 })
@@ -445,19 +424,6 @@ describe('hardening round 3 (2026-10-05)', () => {
     assert.deepEqual(second.accounts['a:w']!.findings, [])
   })
 
-  it('inspectSecretFile reports type and mode only', async () => {
-    const { inspectSecretFile } = await import('./secret-file.ts')
-    await withFakeHome(async (h) => {
-      assert.deepEqual(await inspectSecretFile(h.path('none')), { kind: 'missing' })
-      const ok = await h.write('ok.env', 'A=1', 0o600)
-      assert.deepEqual(await inspectSecretFile(ok), { kind: 'ok' })
-      const loose = await h.write('loose.env', 'A=1', 0o644)
-      assert.deepEqual(await inspectSecretFile(loose), { kind: 'mode', mode: 0o644 })
-      await symlink(ok, h.path('link.env'))
-      assert.deepEqual(await inspectSecretFile(h.path('link.env')), { kind: 'not-file' })
-    })
-  })
-
   it('a wrapped status line command decodes back to the exact original and runs it', async () => {
     const { wrapCommand } = await import('../quota/claude-statusline.ts')
     const { runStatuslineTap } = await import('../quota/statusline-tap.ts')
@@ -475,21 +441,5 @@ describe('hardening round 3 (2026-10-05)', () => {
       assert.equal(await runStatuslineTap(argv, h.env, Readable.from(['{}']), sink, sink), 0)
     })
     assert.equal(out, 'a b|q"t|é✓\n')
-  })
-})
-
-describe('Grok hardening review, round 3 (2026-10-05)', () => {
-  it('creating an account never follows a symlinked intermediate directory', async () => {
-    await withFakeHome(async (h) => {
-      const { piPlugin } = await import('../families/pi/index.ts')
-      await h.write('.pi/agent/AGENTS.md', '# rules\n')
-      await h.mkdir('elsewhere')
-      await symlink(h.path('elsewhere'), h.path('.pi-work'))
-      const before = await snapshot(h.path('elsewhere'))
-      const rt = await createRuntime({ env: h.env, builtins: [asBuiltin(piPlugin)] })
-      await assert.rejects(rt.createAccount('pi', 'work'), /not a real directory/)
-      assert.deepEqual(await snapshot(h.path('elsewhere')), before)
-      assert.ok((await lstat(h.path('.pi-work'))).isSymbolicLink())
-    })
   })
 })

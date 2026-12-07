@@ -118,7 +118,7 @@ describe('Codex fetched quota', () => {
       }
     })
   })
-  it('refreshes from the menu snapshot command even while its cached result is recent', async () => {
+  it('menu snapshot: --refresh asks even while the kept result is recent, --cached reads only kept answers', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
       await host(h, 'ok', result(59))
@@ -135,8 +135,6 @@ describe('Codex fetched quota', () => {
       assert.equal(second.sections[0].rows[0].stale, false)
       assert.equal((await readHostLog(h, 'codex')).filter((r) => r.argv).length, 4)
     })
-  })
-  it('reads only kept answers in a cache-only snapshot, and marks what a refresh still waits for', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
       await host(h, 'ok', result(42))
@@ -181,7 +179,7 @@ describe('Codex fetched quota', () => {
       await assert.rejects(run('--refreshing-since', before))
     })
   })
-  it('labels a local fallback when a query fails before any successful fetch', async () => {
+  it('on a failed query shows local rollout quota only before any fetch, never over a fetched answer', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
       await host(h, 'error')
@@ -207,6 +205,41 @@ describe('Codex fetched quota', () => {
         assert.equal(q.windows[0]!.usedPercent, 59)
         assert.match(q.fetchError!, /refresh/)
       }
+    })
+    await withFakeHome(async (h) => {
+      await seed(h)
+      await host(h)
+      const rt = await createRuntime({ env: h.env, builtins })
+      const a = await rt.resolve('codex:main')
+      await rt.quota(a)
+      const file = quotaStoreFile(rt.paths.stateDir, 'codex', 'main')
+      const kept = (await readQuotaStore(file))!
+      assert.ok(kept?.quota, 'replay')
+      const observedAt = new Date(Date.now() - 60000).toISOString()
+      await writeQuotaStore(file, { ...kept, quota: { ...kept.quota, observedAt } })
+      await h.write(
+        '.codex/sessions/rollout-replayed.jsonl',
+        JSON.stringify({
+          timestamp: new Date().toISOString(),
+          type: 'event_msg',
+          payload: {
+            type: 'token_count',
+            rate_limits: {
+              limit_id: 'codex',
+              primary: { used_percent: 59, window_minutes: 10080, resets_at: 1893456000 },
+            },
+          },
+        }),
+      )
+      await host(h, 'error')
+      await rt.refreshQuota([await rt.resolve('codex:main')])
+      const q = await rt.quota(a)
+      assert.equal(q.status, 'ok', 'replay')
+      if (q.status !== 'ok') return
+      assert.equal(q.windows[0]!.usedPercent, 0, 'replay')
+      assert.equal(q.observedAt, observedAt, 'replay')
+      assert.match(q.fetchError!, /refresh|again/, 'replay')
+      assert.ok(!JSON.stringify(q).includes(SECRET), 'replay')
     })
   })
   it('queries without sessions, isolates Accounts and keeps only quota fields', async () => {
@@ -249,63 +282,7 @@ describe('Codex fetched quota', () => {
     })
   })
 
-  it('limits automatic checks but manual refresh discovers a reset without a new session', async () => {
-    await withFakeHome(async (h) => {
-      await seed(h)
-      await host(h, 'ok', result(59))
-      const rt = await createRuntime({ env: h.env, builtins })
-      const a = await rt.resolve('codex:main')
-      assert.equal((await rt.quota(a)).status, 'ok')
-      await rt.quota(a)
-      assert.equal((await readHostLog(h, 'codex')).filter((r) => r.argv).length, 1)
-      await host(h, 'ok', result(0))
-      await rt.refreshQuota([await rt.resolve('codex:main')])
-      const q = await rt.quota(a)
-      assert.equal(q.status, 'ok')
-      if (q.status === 'ok') assert.equal(q.windows[0]!.usedPercent, 0)
-      assert.equal((await readHostLog(h, 'codex')).filter((r) => r.argv).length, 2)
-    })
-  })
-
-  it('does not replace a fetched reset with a newer replay of old rollout quota', async () => {
-    await withFakeHome(async (h) => {
-      await seed(h)
-      await host(h)
-      const rt = await createRuntime({ env: h.env, builtins })
-      const a = await rt.resolve('codex:main')
-      await rt.quota(a)
-      const file = quotaStoreFile(rt.paths.stateDir, 'codex', 'main')
-      const kept = (await readQuotaStore(file))!
-      assert.ok(kept?.quota)
-      const observedAt = new Date(Date.now() - 60000).toISOString()
-      await writeQuotaStore(file, { ...kept, quota: { ...kept.quota, observedAt } })
-      await h.write(
-        '.codex/sessions/rollout-replayed.jsonl',
-        JSON.stringify({
-          timestamp: new Date().toISOString(),
-          type: 'event_msg',
-          payload: {
-            type: 'token_count',
-            rate_limits: {
-              limit_id: 'codex',
-              primary: { used_percent: 59, window_minutes: 10080, resets_at: 1893456000 },
-            },
-          },
-        }),
-      )
-      await host(h, 'error')
-      await rt.refreshQuota([await rt.resolve('codex:main')])
-      const q = await rt.quota(a)
-      assert.equal(q.status, 'ok')
-      if (q.status !== 'ok') return
-      assert.equal(q.windows[0]!.usedPercent, 0)
-      assert.equal(q.observedAt, observedAt)
-      assert.match(q.fetchError!, /refresh|again/)
-      assert.ok(!JSON.stringify(q).includes(SECRET))
-    })
-  })
-
-  it('supports legacy answers but never substitutes a different bucket', async () => {
+  it('handles each answer: accepts the legacy shape, never another bucket, keeps raw errors private, stops a hang', async () => {
     for (const [answer, ok] of [
       [{ rateLimits: result().rateLimitsByLimitId.codex }, true],
       [{ rateLimits: result().rateLimits }, false],
@@ -328,9 +305,6 @@ describe('Codex fetched quota', () => {
         assert.equal(q.status, ok ? 'ok' : 'unavailable')
         if (!ok && q.status === 'unavailable') assert.equal(q.reason, 'fetch-failed')
       })
-  })
-
-  it('keeps raw errors private and explains unsupported versions and early exits', async () => {
     for (const [mode, expected] of [
       ['error', /again|refresh/],
       ['old', /update Codex/],
@@ -345,25 +319,6 @@ describe('Codex fetched quota', () => {
         if (q.status === 'unavailable') assert.match(q.detail!, expected)
         assert.ok(!JSON.stringify(q).includes(SECRET))
       })
-  })
-
-  it('does not launch the Host when disabled or in CI, even for refresh', async () => {
-    for (const ci of [false, true])
-      await withFakeHome(async (h) => {
-        await seed(h)
-        await host(h)
-        if (!ci)
-          await h.write('.config/sideby/config.json', JSON.stringify({ quota: { check: { codex: false } } }))
-        const rt = await createRuntime({ env: { ...h.env, ...(ci ? { CI: '1' } : {}) }, builtins })
-        await rt.refreshQuota([await rt.resolve('codex:main')])
-        const q = await rt.quota(await rt.resolve('codex:main'))
-        assert.equal(q.status, 'unavailable')
-        if (q.status === 'unavailable') assert.equal(q.reason, 'not-enabled')
-        assert.deepEqual(await readHostLog(h, 'codex'), [])
-      })
-  })
-
-  it('stops a hanging query when its deadline aborts', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
       await host(h, 'hang')
@@ -401,7 +356,7 @@ describe('Codex Limit Resets', () => {
     status,
   })
 
-  it('takes the count from availableCount and the next expiry only from complete detail rows', () => {
+  it('takes the count from availableCount and the next expiry only from complete detail rows, never a guessed zero', () => {
     // Present, with a row for every available credit: the earliest expiry among them.
     assert.deepEqual(
       limitResetsOf(
@@ -438,16 +393,13 @@ describe('Codex Limit Resets', () => {
     })
     // Zero is a count the Host told; its rows are not read.
     assert.deepEqual(limitResetsOf({ availableCount: 0, credits: [] }, AT), { available: 0, observedAt: AT })
-  })
-
-  it('reports nothing when the Host does not tell: never a guessed zero', () => {
     for (const raw of [undefined, null, 'none', [], {}, { availableCount: null }, { availableCount: '2' }])
       assert.equal(limitResetsOf(raw, AT), undefined)
     assert.equal(limitResetsOf({ availableCount: 1.5 }, AT), undefined)
     assert.equal(limitResetsOf({ availableCount: -1 }, AT), undefined)
   })
 
-  it('reads the stock with the same single request, keeps no credit id, and shows it in the CLI', async () => {
+  it('reads the stock with the same single request, keeps no credit id, shows it in the CLI, and leaves it out when not sent', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
       await host(h, 'ok', {
@@ -483,9 +435,6 @@ describe('Codex Limit Resets', () => {
       assert.equal(snap.sections[0].rows[0].limitResets, '1 reset available')
       assert.deepEqual(await Promise.all(['.codex', '.codex-work'].map((d) => snapshot(h.path(d)))), before)
     })
-  })
-
-  it('leaves the field out for a Host that does not send it, in the answer and in the CLI', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
       await host(h, 'ok', { ...result(12), rateLimitResetCredits: null })
@@ -512,7 +461,7 @@ describe('Codex Same Login asks', () => {
     h.write(`${dir}/auth.json`, JSON.stringify({ tokens: { id_token: token } }), 0o600)
   const runs = async (h: FakeHome) => (await readHostLog(h, 'codex')).filter((r) => r.argv)
 
-  it('asks one directory of a Same Login and shows its answer in every one, also on refresh', async () => {
+  it('asks one directory of a Same Login and shows its answer in every one, also on refresh and after a reset time passed', async () => {
     await withFakeHome(async (h) => {
       await h.write('.codex/config.toml', '')
       await h.write('.codex-team/config.toml', '')
@@ -554,6 +503,38 @@ describe('Codex Same Login asks', () => {
       const text = (await cli(h, ['quota', 'codex'])).stdout
       assert.equal(text.match(/1 reset available/g)?.length, 2, 'the login once, the other workspace once')
       assert.match(text, /codex:team .*read from codex:main \(same login\)/)
+    })
+    await withFakeHome(async (h) => {
+      const token = `e30.${Buffer.from(
+        JSON.stringify({
+          email: 'codex@example.com',
+          'https://api.openai.com/auth': {
+            chatgpt_account_id: '00000000-0000-4000-8000-00000000aaaa',
+            chatgpt_user_id: 'user-FakeUser00000001',
+          },
+        }),
+      ).toString('base64url')}.fake-sig`
+      for (const dir of ['.codex', '.codex-team']) {
+        await h.write(`${dir}/config.toml`, '')
+        await h.write(`${dir}/auth.json`, JSON.stringify({ tokens: { id_token: token } }), 0o600)
+      }
+      await host(h, 'ok', result(3))
+      const rt = await createRuntime({ env: h.env, builtins })
+      const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
+      for (const name of ['main', 'team'])
+        await writeQuotaStore(quotaStoreFile(rt.paths.stateDir, 'codex', name), {
+          version: 1,
+          attemptedAt: ago(5),
+          quota: {
+            status: 'ok',
+            windows: [{ label: '5h', windowMinutes: 300, usedPercent: 96, resetsAt: ago(1) }],
+            observedAt: ago(5),
+            source: 'codex app-server account/rateLimits/read',
+          },
+        })
+      const quotas = await Promise.all((await rt.accounts()).map((a) => rt.quota(a)))
+      assert.equal((await readHostLog(h, 'codex')).filter((r) => r.argv).length, 1)
+      assert.ok(quotas.every((q) => q.status === 'ok' && q.windows[0]!.usedPercent === 3))
     })
   })
 })
@@ -627,43 +608,6 @@ describe('Panel quota on open', () => {
   })
 })
 
-describe('Codex Same Login after a reset time passed', () => {
-  it('asks the login once more, not once per directory', async () => {
-    await withFakeHome(async (h) => {
-      const token = `e30.${Buffer.from(
-        JSON.stringify({
-          email: 'codex@example.com',
-          'https://api.openai.com/auth': {
-            chatgpt_account_id: '00000000-0000-4000-8000-00000000aaaa',
-            chatgpt_user_id: 'user-FakeUser00000001',
-          },
-        }),
-      ).toString('base64url')}.fake-sig`
-      for (const dir of ['.codex', '.codex-team']) {
-        await h.write(`${dir}/config.toml`, '')
-        await h.write(`${dir}/auth.json`, JSON.stringify({ tokens: { id_token: token } }), 0o600)
-      }
-      await host(h, 'ok', result(3))
-      const rt = await createRuntime({ env: h.env, builtins })
-      const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
-      for (const name of ['main', 'team'])
-        await writeQuotaStore(quotaStoreFile(rt.paths.stateDir, 'codex', name), {
-          version: 1,
-          attemptedAt: ago(5),
-          quota: {
-            status: 'ok',
-            windows: [{ label: '5h', windowMinutes: 300, usedPercent: 96, resetsAt: ago(1) }],
-            observedAt: ago(5),
-            source: 'codex app-server account/rateLimits/read',
-          },
-        })
-      const quotas = await Promise.all((await rt.accounts()).map((a) => rt.quota(a)))
-      assert.equal((await readHostLog(h, 'codex')).filter((r) => r.argv).length, 1)
-      assert.ok(quotas.every((q) => q.status === 'ok' && q.windows[0]!.usedPercent === 3))
-    })
-  })
-})
-
 // One more ask after a published reset time passed (ADR-0073), through the Runtime's switches.
 describe('Codex quota after a reset time passed', () => {
   /** A kept answer taken five minutes ago whose 5-hour window reset one minute ago. */
@@ -682,7 +626,22 @@ describe('Codex quota after a reset time passed', () => {
   }
   const runs = async (h: FakeHome) => (await readHostLog(h, 'codex')).filter((r) => r.argv).length
 
-  it('asks the Host once inside the 15 minutes, and not again when that ask fails', async () => {
+  it('asks on schedule: automatic checks limited, refresh forced, once more after a reset passed, not again after a failure', async () => {
+    await withFakeHome(async (h) => {
+      await seed(h)
+      await host(h, 'ok', result(59))
+      const rt = await createRuntime({ env: h.env, builtins })
+      const a = await rt.resolve('codex:main')
+      assert.equal((await rt.quota(a)).status, 'ok')
+      await rt.quota(a)
+      assert.equal((await readHostLog(h, 'codex')).filter((r) => r.argv).length, 1)
+      await host(h, 'ok', result(0))
+      await rt.refreshQuota([await rt.resolve('codex:main')])
+      const q = await rt.quota(a)
+      assert.equal(q.status, 'ok')
+      if (q.status === 'ok') assert.equal(q.windows[0]!.usedPercent, 0)
+      assert.equal((await readHostLog(h, 'codex')).filter((r) => r.argv).length, 2)
+    })
     await withFakeHome(async (h) => {
       await seed(h)
       await host(h, 'exit')
@@ -697,9 +656,6 @@ describe('Codex quota after a reset time passed', () => {
       await rt.quota(a, { fetch: 'background' })
       assert.equal(await runs(h), 1)
     })
-  })
-
-  it('shows the room at once when the Host answers', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
       await host(h, 'ok', result(2))
@@ -711,7 +667,20 @@ describe('Codex quota after a reset time passed', () => {
     })
   })
 
-  it('asks nobody with the check off, in CI, for a signed-out Account, or when only kept answers are read', async () => {
+  it('asks nobody with the check off, in CI (even for refresh), for a signed-out Account, or when only kept answers are read', async () => {
+    for (const ci of [false, true])
+      await withFakeHome(async (h) => {
+        await seed(h)
+        await host(h)
+        if (!ci)
+          await h.write('.config/sideby/config.json', JSON.stringify({ quota: { check: { codex: false } } }))
+        const rt = await createRuntime({ env: { ...h.env, ...(ci ? { CI: '1' } : {}) }, builtins })
+        await rt.refreshQuota([await rt.resolve('codex:main')])
+        const q = await rt.quota(await rt.resolve('codex:main'))
+        assert.equal(q.status, 'unavailable')
+        if (q.status === 'unavailable') assert.equal(q.reason, 'not-enabled')
+        assert.deepEqual(await readHostLog(h, 'codex'), [])
+      })
     for (const why of ['off', 'ci', 'signed-out', 'never'] as const)
       await withFakeHome(async (h) => {
         await seed(h)

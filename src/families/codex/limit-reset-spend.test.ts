@@ -37,7 +37,7 @@ import {
 } from './limit-reset-test-helpers.ts'
 
 describe('Codex Limit Reset', () => {
-  it('keeps an unresolved operation for its own login: another login under the same account name cannot retry it', async () => {
+  it('keeps an unresolved operation for its own login: an account now signed in as another login, alone or together, sends nothing', async () => {
     await withFakeHome(async (h) => {
       await setup(h, { credits: 2 })
       const rt = await runtime(h)
@@ -113,9 +113,6 @@ describe('Codex Limit Reset', () => {
       assert.equal(calls[1]!.key, first!.key)
       assert.equal((await hostState(h)).spends, 1)
     })
-  })
-
-  it('sends nothing when every account of a Same Login moved to another login together', async () => {
     const moveBoth = async (h: FakeHome) => {
       await signIn(h, '.codex', WS_C)
       await signIn(h, '.codex-work', WS_C)
@@ -160,7 +157,7 @@ describe('Codex Limit Reset', () => {
     })
   })
 
-  it('makes no new operation and sends nothing while an operation file is there but cannot be read', async () => {
+  it('sends nothing and makes no new operation unless its record can be read and put on disk first, and says what the Host answered when a later save fails', async () => {
     await withFakeHome(async (h) => {
       await setup(h, { credits: 2 })
       const rt = await runtime(h)
@@ -233,158 +230,6 @@ describe('Codex Limit Reset', () => {
       assert.equal(calls[1]!.key, first!.key)
       assert.equal((await hostState(h)).spends, 1)
     })
-  })
-
-  it('reads the quota anew after a spend when a read that began before it is kept after it', async () => {
-    const reads = async (h: FakeHome) =>
-      (await sent(h)).filter((r) => r.method === 'account/rateLimits/read').length
-    const until = async (ok: () => Promise<boolean>) => {
-      for (let i = 0; i < 300 && !(await ok()); i++) await new Promise((r) => setTimeout(r, 20))
-      assert.ok(await ok(), 'waited for the slow read to reach the Host')
-    }
-    for (const where of ['this process', 'another process'] as const) {
-      await withFakeHome(async (h) => {
-        await setup(h)
-        const rt = await runtime(h)
-        const main = await rt.resolve('codex:main')
-        const plan = await rt.limitResetPlan(main)
-        const before = await reads(h)
-        // A read takes the numbers of before the spend (72%) and answers late.
-        await setMode(h, 'slowread')
-        const slow =
-          where === 'this process'
-            ? (await runtime(h)).quota(main, { fetch: 'force' })
-            : cli(h, ['quota', 'codex:main', '--refresh', '--json'])
-        await until(async () => (await reads(h)) > before)
-        await setMode(h, 'reset')
-        const r = await rt.limitResetUse(main, plan.operationId!)
-        await slow
-        assert.equal(r.outcome, 'reset', where)
-        // What is shown is a read that began after the spend: the Host's new numbers, not the late old ones.
-        assert.equal(r.quotaPending, undefined)
-        assert.deepEqual(r.quota?.status === 'ok' && r.quota.windows.map((w) => w.usedPercent), [0, 0], where)
-        assert.equal(r.quota?.status === 'ok' && r.quota.limitResets?.available, 0)
-        const log = await sent(h)
-        const spendAt = log.findIndex((x) => x.method === CONSUME)
-        assert.ok(
-          log.slice(spendAt + 1).some((x) => x.method === 'account/rateLimits/read'),
-          `${where}: a read was sent after the spend`,
-        )
-        const kept = await rt.quota(main, { fetch: 'never' })
-        assert.equal(kept.status === 'ok' && kept.windows[0]!.usedPercent, 0)
-        const [rec] = await listLimitResetRecords(rt.paths.stateDir)
-        assert.ok(rec!.quotaReadAt, 'stamped by the read that came after the spend')
-      })
-    }
-  })
-
-  it('says "used; quota pending update" when the read after a spend fails, and changes no number itself', async () => {
-    await withFakeHome(async (h) => {
-      await setup(h)
-      const rt = await runtime(h)
-      const main = await rt.resolve('codex:main')
-      const plan = await rt.limitResetPlan(main)
-      // The fake answers the spend, then refuses to start for the read that follows.
-      const real = await readFile(join(h.bin, 'codex'), 'utf8')
-      await writeFile(
-        join(h.bin, 'codex'),
-        real.replace(
-          "if (mode === 'slow')",
-          "fs.writeFileSync(path.join(dir, 'mode'), 'noinit'); if (mode === 'slow')",
-        ),
-      )
-      const r = await rt.limitResetUse(main, plan.operationId!)
-      assert.equal(r.outcome, 'reset')
-      assert.equal(r.quotaPending, true)
-      assert.equal(r.quota, undefined)
-      assert.match(r.message, /could not be read yet/)
-      // What is on show is still the last real read: 72% and one reset, not zeros of sideby's own.
-      const shown = await rt.quota(main, { fetch: 'never' })
-      assert.equal(shown.status === 'ok' && shown.windows[0]!.usedPercent, 72)
-      assert.equal(shown.status === 'ok' && shown.limitResets?.available, 1)
-      const [rec] = await listLimitResetRecords(rt.paths.stateDir)
-      assert.equal(rec!.state, 'reset')
-      assert.equal(rec!.quotaReadAt, undefined)
-    })
-  })
-
-  it('never shows the numbers from before a spend as current when the same operation is asked again', async () => {
-    await withFakeHome(async (h) => {
-      await setup(h)
-      const rt = await runtime(h)
-      const main = await rt.resolve('codex:main')
-      const plan = await rt.limitResetPlan(main)
-      // The fake answers the spend, then refuses to start for the read that follows.
-      const real = await readFile(join(h.bin, 'codex'), 'utf8')
-      await writeFile(
-        join(h.bin, 'codex'),
-        real.replace(
-          "if (mode === 'slow')",
-          "fs.writeFileSync(path.join(dir, 'mode'), 'noinit'); if (mode === 'slow')",
-        ),
-      )
-      const first = await rt.limitResetUse(main, plan.operationId!)
-      assert.equal(first.outcome, 'reset')
-      assert.equal(first.quotaPending, true)
-      // Asked again while the Host still cannot be read: the same answer, and still no numbers of sideby's choosing.
-      const still = await rt.limitResetUse(main, plan.operationId!)
-      assert.equal(still.outcome, 'reset')
-      assert.equal(still.replayed, true)
-      assert.equal(still.quotaPending, true, 'the kept 72% is from before the spend: not shown as current')
-      assert.equal(still.quota, undefined)
-      assert.match(still.message, /A limit reset was used for codex:main/)
-      assert.match(still.message, /could not be read yet/)
-      assert.equal((await listLimitResetRecords(rt.paths.stateDir))[0]!.quotaReadAt, undefined)
-      // The Host can be read again: asking again reads the Quota (a read, never a second spend) and shows it.
-      await setMode(h, 'reset')
-      const now = await rt.limitResetUse(main, plan.operationId!)
-      assert.equal(now.replayed, true)
-      assert.equal(now.quotaPending, undefined)
-      assert.deepEqual(now.quota?.status === 'ok' && now.quota.windows.map((w) => w.usedPercent), [0, 0])
-      assert.equal(now.quota?.status === 'ok' && now.quota.limitResets?.available, 0)
-      assert.ok(
-        (await listLimitResetRecords(rt.paths.stateDir))[0]!.quotaReadAt,
-        'the read after the spend is noted once it is kept',
-      )
-      // From then on the kept answer is known to be from after the spend: nobody is asked for it again.
-      const asked = (await sent(h)).length
-      const later = await (await runtime(h)).limitResetUse(main, plan.operationId!)
-      assert.deepEqual(later.quota?.status === 'ok' && later.quota.windows.map((w) => w.usedPercent), [0, 0])
-      assert.equal((await sent(h)).length, asked)
-      assert.equal((await consumes(h)).length, 1, 'one spend request in all')
-      assert.equal((await hostState(h)).spends, 1)
-    })
-  })
-
-  it('does not take a noted read as proof for the Account asked now: its own kept numbers must be from after the spend', async () => {
-    await withFakeHome(async (h) => {
-      await setup(h)
-      const rt = await runtime(h)
-      const main = await rt.resolve('codex:main')
-      const plan = await rt.limitResetPlan(main)
-      // The fake answers the spend, then refuses to start for the read that follows.
-      const real = await readFile(join(h.bin, 'codex'), 'utf8')
-      await writeFile(
-        join(h.bin, 'codex'),
-        real.replace(
-          "if (mode === 'slow')",
-          "fs.writeFileSync(path.join(dir, 'mode'), 'noinit'); if (mode === 'slow')",
-        ),
-      )
-      assert.equal((await rt.limitResetUse(main, plan.operationId!)).quotaPending, true)
-      // The record says a read after the spend was kept (for an Account that has left the login since, say), while
-      // what is kept for this Account is still from before.
-      const [rec] = await listLimitResetRecords(rt.paths.stateDir)
-      await writeLimitResetRecord(rt.paths.stateDir, { ...rec!, quotaReadAt: new Date().toISOString() })
-      const again = await rt.limitResetUse(main, plan.operationId!)
-      assert.equal(again.replayed, true)
-      assert.equal(again.quotaPending, true, 'the kept 72% is from before the spend: not shown as current')
-      assert.equal(again.quota, undefined)
-      assert.equal((await consumes(h)).length, 1, 'never a second spend')
-    })
-  })
-
-  it('says what the Host answered when that answer cannot be recorded, and a retry repeats the same request', async () => {
     for (const [mode, words, spends] of [
       ['reset', /A limit reset was used for codex:main/, 1],
       ['nothing', /Nothing was spent: no limit of codex:main can be reset/, 0],
@@ -446,9 +291,6 @@ describe('Codex Limit Reset', () => {
         assert.equal(done!.state, again.outcome)
       })
     }
-  })
-
-  it('sends nothing, and says so, when a confirmed plan cannot be put on disk before the request', async () => {
     await withFakeHome(async (h) => {
       await setup(h)
       const rt = await runtime(h)
@@ -466,9 +308,6 @@ describe('Codex Limit Reset', () => {
       assert.deepEqual(await consumes(h), [])
       assert.equal((await listLimitResetRecords(rt.paths.stateDir))[0]!.state, 'planned')
     })
-  })
-
-  it('reports a used reset as used when only the note of the quota read after it cannot be saved', async () => {
     await withFakeHome(async (h) => {
       await setup(h)
       const rt = await runtime(h)
@@ -500,7 +339,147 @@ describe('Codex Limit Reset', () => {
     })
   })
 
-  it('is off in CI and inside a session under Unattended Mode, before anything is read or sent', async () => {
+  it('shows only Quota read after a spend as current, and says quota pending update until such a read is kept', async () => {
+    const reads = async (h: FakeHome) =>
+      (await sent(h)).filter((r) => r.method === 'account/rateLimits/read').length
+    const until = async (ok: () => Promise<boolean>) => {
+      for (let i = 0; i < 300 && !(await ok()); i++) await new Promise((r) => setTimeout(r, 20))
+      assert.ok(await ok(), 'waited for the slow read to reach the Host')
+    }
+    for (const where of ['this process', 'another process'] as const) {
+      await withFakeHome(async (h) => {
+        await setup(h)
+        const rt = await runtime(h)
+        const main = await rt.resolve('codex:main')
+        const plan = await rt.limitResetPlan(main)
+        const before = await reads(h)
+        // A read takes the numbers of before the spend (72%) and answers late.
+        await setMode(h, 'slowread')
+        const slow =
+          where === 'this process'
+            ? (await runtime(h)).quota(main, { fetch: 'force' })
+            : cli(h, ['quota', 'codex:main', '--refresh', '--json'])
+        await until(async () => (await reads(h)) > before)
+        await setMode(h, 'reset')
+        const r = await rt.limitResetUse(main, plan.operationId!)
+        await slow
+        assert.equal(r.outcome, 'reset', where)
+        // What is shown is a read that began after the spend: the Host's new numbers, not the late old ones.
+        assert.equal(r.quotaPending, undefined)
+        assert.deepEqual(r.quota?.status === 'ok' && r.quota.windows.map((w) => w.usedPercent), [0, 0], where)
+        assert.equal(r.quota?.status === 'ok' && r.quota.limitResets?.available, 0)
+        const log = await sent(h)
+        const spendAt = log.findIndex((x) => x.method === CONSUME)
+        assert.ok(
+          log.slice(spendAt + 1).some((x) => x.method === 'account/rateLimits/read'),
+          `${where}: a read was sent after the spend`,
+        )
+        const kept = await rt.quota(main, { fetch: 'never' })
+        assert.equal(kept.status === 'ok' && kept.windows[0]!.usedPercent, 0)
+        const [rec] = await listLimitResetRecords(rt.paths.stateDir)
+        assert.ok(rec!.quotaReadAt, 'stamped by the read that came after the spend')
+      })
+    }
+    await withFakeHome(async (h) => {
+      await setup(h)
+      const rt = await runtime(h)
+      const main = await rt.resolve('codex:main')
+      const plan = await rt.limitResetPlan(main)
+      // The fake answers the spend, then refuses to start for the read that follows.
+      const real = await readFile(join(h.bin, 'codex'), 'utf8')
+      await writeFile(
+        join(h.bin, 'codex'),
+        real.replace(
+          "if (mode === 'slow')",
+          "fs.writeFileSync(path.join(dir, 'mode'), 'noinit'); if (mode === 'slow')",
+        ),
+      )
+      const r = await rt.limitResetUse(main, plan.operationId!)
+      assert.equal(r.outcome, 'reset')
+      assert.equal(r.quotaPending, true)
+      assert.equal(r.quota, undefined)
+      assert.match(r.message, /could not be read yet/)
+      // What is on show is still the last real read: 72% and one reset, not zeros of sideby's own.
+      const shown = await rt.quota(main, { fetch: 'never' })
+      assert.equal(shown.status === 'ok' && shown.windows[0]!.usedPercent, 72)
+      assert.equal(shown.status === 'ok' && shown.limitResets?.available, 1)
+      const [rec] = await listLimitResetRecords(rt.paths.stateDir)
+      assert.equal(rec!.state, 'reset')
+      assert.equal(rec!.quotaReadAt, undefined)
+    })
+    await withFakeHome(async (h) => {
+      await setup(h)
+      const rt = await runtime(h)
+      const main = await rt.resolve('codex:main')
+      const plan = await rt.limitResetPlan(main)
+      // The fake answers the spend, then refuses to start for the read that follows.
+      const real = await readFile(join(h.bin, 'codex'), 'utf8')
+      await writeFile(
+        join(h.bin, 'codex'),
+        real.replace(
+          "if (mode === 'slow')",
+          "fs.writeFileSync(path.join(dir, 'mode'), 'noinit'); if (mode === 'slow')",
+        ),
+      )
+      const first = await rt.limitResetUse(main, plan.operationId!)
+      assert.equal(first.outcome, 'reset')
+      assert.equal(first.quotaPending, true)
+      // Asked again while the Host still cannot be read: the same answer, and still no numbers of sideby's choosing.
+      const still = await rt.limitResetUse(main, plan.operationId!)
+      assert.equal(still.outcome, 'reset')
+      assert.equal(still.replayed, true)
+      assert.equal(still.quotaPending, true, 'the kept 72% is from before the spend: not shown as current')
+      assert.equal(still.quota, undefined)
+      assert.match(still.message, /A limit reset was used for codex:main/)
+      assert.match(still.message, /could not be read yet/)
+      assert.equal((await listLimitResetRecords(rt.paths.stateDir))[0]!.quotaReadAt, undefined)
+      // The Host can be read again: asking again reads the Quota (a read, never a second spend) and shows it.
+      await setMode(h, 'reset')
+      const now = await rt.limitResetUse(main, plan.operationId!)
+      assert.equal(now.replayed, true)
+      assert.equal(now.quotaPending, undefined)
+      assert.deepEqual(now.quota?.status === 'ok' && now.quota.windows.map((w) => w.usedPercent), [0, 0])
+      assert.equal(now.quota?.status === 'ok' && now.quota.limitResets?.available, 0)
+      assert.ok(
+        (await listLimitResetRecords(rt.paths.stateDir))[0]!.quotaReadAt,
+        'the read after the spend is noted once it is kept',
+      )
+      // From then on the kept answer is known to be from after the spend: nobody is asked for it again.
+      const asked = (await sent(h)).length
+      const later = await (await runtime(h)).limitResetUse(main, plan.operationId!)
+      assert.deepEqual(later.quota?.status === 'ok' && later.quota.windows.map((w) => w.usedPercent), [0, 0])
+      assert.equal((await sent(h)).length, asked)
+      assert.equal((await consumes(h)).length, 1, 'one spend request in all')
+      assert.equal((await hostState(h)).spends, 1)
+    })
+    await withFakeHome(async (h) => {
+      await setup(h)
+      const rt = await runtime(h)
+      const main = await rt.resolve('codex:main')
+      const plan = await rt.limitResetPlan(main)
+      // The fake answers the spend, then refuses to start for the read that follows.
+      const real = await readFile(join(h.bin, 'codex'), 'utf8')
+      await writeFile(
+        join(h.bin, 'codex'),
+        real.replace(
+          "if (mode === 'slow')",
+          "fs.writeFileSync(path.join(dir, 'mode'), 'noinit'); if (mode === 'slow')",
+        ),
+      )
+      assert.equal((await rt.limitResetUse(main, plan.operationId!)).quotaPending, true)
+      // The record says a read after the spend was kept (for an Account that has left the login since, say), while
+      // what is kept for this Account is still from before.
+      const [rec] = await listLimitResetRecords(rt.paths.stateDir)
+      await writeLimitResetRecord(rt.paths.stateDir, { ...rec!, quotaReadAt: new Date().toISOString() })
+      const again = await rt.limitResetUse(main, plan.operationId!)
+      assert.equal(again.replayed, true)
+      assert.equal(again.quotaPending, true, 'the kept 72% is from before the spend: not shown as current')
+      assert.equal(again.quota, undefined)
+      assert.equal((await consumes(h)).length, 1, 'never a second spend')
+    })
+  })
+
+  it('is never sent in CI, under Unattended Mode, or by a quota read, a refresh, the Handoff ranking or Auto Handoff', async () => {
     for (const [env, code] of [
       [{ CI: 'true' }, 'ci'],
       [{ SIDEBY_ACCOUNT: 'codex:main', SIDEBY_UNATTENDED: '1' }, 'unattended'],
@@ -523,9 +502,6 @@ describe('Codex Limit Reset', () => {
         assert.equal((await hostState(h)).spends, 0)
       })
     }
-  })
-
-  it('is never sent by a quota read, a refresh, the Handoff ranking or an Auto Handoff decision', async () => {
     await withFakeHome(async (h) => {
       await setup(h, { pct: [99, 99] })
       await h.write(

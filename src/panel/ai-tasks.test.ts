@@ -210,51 +210,7 @@ describe('AI Task routes', () => {
     })
   })
 
-  it('frees a staged upload the person removed, and skips an id that is already gone', async () => {
-    await withFakeHome(async (h) => {
-      await seed(h)
-      const exec: Exec = { calls: [], code: 0 }
-      const s = await serve(h, exec)
-      const staging = h.path('.local/state/sideby/ai/attachments/staging')
-      try {
-        const up = await upload(s.port, s.good, [PNG])
-        assert.equal(up.status, 200)
-        assert.equal((await readdir(staging)).length, 1)
-        const r = await post(s.port, '/api/ask/attach/remove', { ids: [up.body.id] }, s.good)
-        assert.deepEqual(r.body, { removed: 1 })
-        assert.equal((await readdir(staging)).length, 0)
-        const again = await post(s.port, '/api/ask/attach/remove', { ids: [up.body.id, 'nope'] }, s.good)
-        assert.deepEqual(again.body, { removed: 0 })
-        assert.equal((await post(s.port, '/api/ask/attach/remove', { ids: 'x' }, s.good)).status, 400)
-      } finally {
-        await s.close()
-      }
-    })
-  })
-
-  it('refuse an upload once 20 files wait in staging, saying to send or remove them', async () => {
-    await withFakeHome(async (h) => {
-      await seed(h)
-      const exec: Exec = { calls: [], code: 0 }
-      const s = await serve(h, exec)
-      const staging = h.path('.local/state/sideby/ai/attachments/staging')
-      try {
-        for (let i = 0; i < 20; i++) assert.equal((await upload(s.port, s.good, [PNG])).status, 200)
-        const full = await upload(s.port, s.good, [PNG])
-        assert.equal(full.status, 507)
-        assert.equal(full.body.code, 'attachment-quota')
-        assert.match(
-          String(full.body.error),
-          /at most 20 files, 400 MB.*Send your task .* or remove pending ones/,
-        )
-        assert.equal((await readdir(staging)).length, 20)
-      } finally {
-        await s.close()
-      }
-    })
-  })
-
-  it('take an upload only with the token and Origin, never on a read-only Panel, and refuse wrong files', async () => {
+  it('take an upload only with the token and Origin, never on a read-only Panel, refuse wrong files and a 21st waiting one, and free a removed one', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
       const exec: Exec = { calls: [], code: 0 }
@@ -323,6 +279,44 @@ describe('AI Task routes', () => {
       } finally {
         await rw.close()
         await ro.close()
+      }
+    })
+    await withFakeHome(async (h) => {
+      await seed(h)
+      const exec: Exec = { calls: [], code: 0 }
+      const s = await serve(h, exec)
+      const staging = h.path('.local/state/sideby/ai/attachments/staging')
+      try {
+        for (let i = 0; i < 20; i++) assert.equal((await upload(s.port, s.good, [PNG])).status, 200)
+        const full = await upload(s.port, s.good, [PNG])
+        assert.equal(full.status, 507)
+        assert.equal(full.body.code, 'attachment-quota')
+        assert.match(
+          String(full.body.error),
+          /at most 20 files, 400 MB.*Send your task .* or remove pending ones/,
+        )
+        assert.equal((await readdir(staging)).length, 20)
+      } finally {
+        await s.close()
+      }
+    })
+    await withFakeHome(async (h) => {
+      await seed(h)
+      const exec: Exec = { calls: [], code: 0 }
+      const s = await serve(h, exec)
+      const staging = h.path('.local/state/sideby/ai/attachments/staging')
+      try {
+        const up = await upload(s.port, s.good, [PNG])
+        assert.equal(up.status, 200)
+        assert.equal((await readdir(staging)).length, 1)
+        const r = await post(s.port, '/api/ask/attach/remove', { ids: [up.body.id] }, s.good)
+        assert.deepEqual(r.body, { removed: 1 })
+        assert.equal((await readdir(staging)).length, 0)
+        const again = await post(s.port, '/api/ask/attach/remove', { ids: [up.body.id, 'nope'] }, s.good)
+        assert.deepEqual(again.body, { removed: 0 })
+        assert.equal((await post(s.port, '/api/ask/attach/remove', { ids: 'x' }, s.good)).status, 400)
+      } finally {
+        await s.close()
       }
     })
   })
@@ -422,7 +416,7 @@ describe('AI Task routes', () => {
     })
   })
 
-  it('keeps an account the person picked, and offers Copy prompt when no account can run it', async () => {
+  it('keeps an account the person picked with the account-arguments setting, says that setting in the state, and offers Copy prompt when no account can run it (ADR-0070)', async () => {
     await withFakeHome(async (h) => {
       const exec: Exec = { calls: [], code: 0 }
       const s = await serve(h, exec)
@@ -478,37 +472,32 @@ describe('AI Task routes', () => {
         await s.close()
       }
     })
-  })
-
-  it('keeps Accounts diagnosis and prompt routes compatible with the original Runtime DTO', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
-      const exec: Exec = { calls: [], code: 0 }
-      const s = await serve(h, exec, false, 'accounts', true)
+      await h.write('.config/sideby/config.json', JSON.stringify({ ask: { permissions: 'account' } }))
+      const s = await serve(h, { calls: [], code: 0 })
       try {
-        const diagnosis = await post(s.port, '/api/network/diagnose', {}, s.good)
-        assert.equal(diagnosis.status, 200)
-        assert.equal(diagnosis.body.checkedAt, '2026-11-23T00:00:00.000Z')
-        // The Accounts click serializes the returned DTO before opening this same prompt route.
-        const facts = networkDiagnoseTaskFacts(diagnosis.body as unknown as NetworkDiagnosis)
-        assert.match(facts.join('\n'), /WARP: unavailable, unknown/)
-        assert.match(facts.join('\n'), /api\.anthropic\.com: proxy not reported/)
-        const preview = await post(
-          s.port,
-          '/api/ask/prompt',
-          { task: 'network-diagnose', lang: 'en', context: { networkDiagnose: facts } },
-          s.good,
+        const state = JSON.parse(
+          (await request(s.port, 'GET', '/api/state', { host: `127.0.0.1:${s.port}` })).text,
         )
-        assert.equal(preview.status, 200)
-        assert.match(String(preview.body.prompt), /api\.anthropic\.com: proxy not reported/)
-        assert.equal(exec.calls.length, 0)
+        assert.equal(state.aiTaskPermissions, 'account')
+        assert.equal(state.families.find((f: { id: string }) => f.id === 'claude').aiTaskSafe, undefined)
+        await post(s.port, '/api/ask', { account: 'claude:main' }, s.good)
+        const config = JSON.parse(await readFile(h.path('.config/sideby/config.json'), 'utf8'))
+        assert.deepEqual(config.ask, { permissions: 'account', account: 'claude:main' })
+        await h.write('.config/sideby/config.json', JSON.stringify({ ask: { permissions: 'checked' } }))
+        const checked = JSON.parse(
+          (await request(s.port, 'GET', '/api/state', { host: `127.0.0.1:${s.port}` })).text,
+        )
+        assert.equal(checked.aiTaskPermissions, undefined)
+        assert.equal(checked.families.find((f: { id: string }) => f.id === 'claude').aiTaskSafe, true)
       } finally {
         await s.close()
       }
     })
   })
 
-  it('previews the fixed read-only network diagnosis without starting a terminal', async () => {
+  it('previews the fixed read-only network diagnosis without starting a terminal, also from the original Runtime DTO', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
       const exec: Exec = { calls: [], code: 0 }
@@ -560,9 +549,34 @@ describe('AI Task routes', () => {
         await s.close()
       }
     })
+    await withFakeHome(async (h) => {
+      await seed(h)
+      const exec: Exec = { calls: [], code: 0 }
+      const s = await serve(h, exec, false, 'accounts', true)
+      try {
+        const diagnosis = await post(s.port, '/api/network/diagnose', {}, s.good)
+        assert.equal(diagnosis.status, 200)
+        assert.equal(diagnosis.body.checkedAt, '2026-11-23T00:00:00.000Z')
+        // The Accounts click serializes the returned DTO before opening this same prompt route.
+        const facts = networkDiagnoseTaskFacts(diagnosis.body as unknown as NetworkDiagnosis)
+        assert.match(facts.join('\n'), /WARP: unavailable, unknown/)
+        assert.match(facts.join('\n'), /api\.anthropic\.com: proxy not reported/)
+        const preview = await post(
+          s.port,
+          '/api/ask/prompt',
+          { task: 'network-diagnose', lang: 'en', context: { networkDiagnose: facts } },
+          s.good,
+        )
+        assert.equal(preview.status, 200)
+        assert.match(String(preview.body.prompt), /api\.anthropic\.com: proxy not reported/)
+        assert.equal(exec.calls.length, 0)
+      } finally {
+        await s.close()
+      }
+    })
   })
 
-  it('starts a network diagnosis only after its confirmed prompt matches a fresh preview', async () => {
+  it('starts a network diagnosis only after its confirmed prompt matches a fresh preview, and writes that exact prompt when the locale changes', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
       await h.mkdir('apps/Orca.app')
@@ -639,9 +653,6 @@ describe('AI Task routes', () => {
         await s.close()
       }
     })
-  })
-
-  it('writes the exact confirmed network prompt when the locale changes at the attachment boundary', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
       await h.mkdir('apps/Orca.app')
@@ -739,32 +750,6 @@ describe('AI Task routes', () => {
         assert.equal(claude.aiTaskSafe, true)
         assert.equal(families.find((f) => f.id === 'grok')?.aiTaskSafe, undefined)
         assert.deepEqual(diffSnapshots(before, await snapshot(h.path('.claude'))), [])
-      } finally {
-        await s.close()
-      }
-    })
-  })
-
-  it('says in the state when AI Tasks start with the account arguments, and keeps that setting when an account is picked (ADR-0070)', async () => {
-    await withFakeHome(async (h) => {
-      await seed(h)
-      await h.write('.config/sideby/config.json', JSON.stringify({ ask: { permissions: 'account' } }))
-      const s = await serve(h, { calls: [], code: 0 })
-      try {
-        const state = JSON.parse(
-          (await request(s.port, 'GET', '/api/state', { host: `127.0.0.1:${s.port}` })).text,
-        )
-        assert.equal(state.aiTaskPermissions, 'account')
-        assert.equal(state.families.find((f: { id: string }) => f.id === 'claude').aiTaskSafe, undefined)
-        await post(s.port, '/api/ask', { account: 'claude:main' }, s.good)
-        const config = JSON.parse(await readFile(h.path('.config/sideby/config.json'), 'utf8'))
-        assert.deepEqual(config.ask, { permissions: 'account', account: 'claude:main' })
-        await h.write('.config/sideby/config.json', JSON.stringify({ ask: { permissions: 'checked' } }))
-        const checked = JSON.parse(
-          (await request(s.port, 'GET', '/api/state', { host: `127.0.0.1:${s.port}` })).text,
-        )
-        assert.equal(checked.aiTaskPermissions, undefined)
-        assert.equal(checked.families.find((f: { id: string }) => f.id === 'claude').aiTaskSafe, true)
       } finally {
         await s.close()
       }

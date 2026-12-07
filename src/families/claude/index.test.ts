@@ -150,23 +150,19 @@ describe('claude family', () => {
       assert.equal((await rt.quota(await rt.resolve('claude:api'))).status, 'unavailable')
     })
   })
-  it('does not mistake claude-code-router for an account, even with a plugins directory', async () => {
+  it('counts only real account directories: not claude-code-router or a symlinked one, but a symlinked Main Account', async () => {
     await withFakeHome(async (h) => {
       await h.write('.claude/settings.json', '{}')
       await h.mkdir('.claude/plugins')
       await h.write('.claude-code-router/config.json', '{}')
       await h.mkdir('.claude-code-router/plugins')
-      const rt = await createRuntime({
-        env: h.env,
-        builtins: [{ plugin: claudePlugin, version: '0.1.0', description: '', defaultEnabled: true }],
-      })
+      const rt = await createRuntime({ env: h.env, builtins })
       assert.deepEqual(
         (await rt.accounts()).map((a) => a.ref),
         ['claude:main'],
+        'claude-code-router',
       )
     })
-  })
-  it('never treats a symlinked account directory as an account, so repairs cannot write into its target', async () => {
     await withFakeHome(async (h) => {
       await h.write('.claude/settings.json', '{}')
       await h.write('.claude.json', JSON.stringify({ mcpServers: { a: { command: 'a' } } }), 0o600)
@@ -174,31 +170,24 @@ describe('claude family', () => {
       await symlink(h.path('.claude'), h.path('.claude-work'))
       await symlink(h.home, h.path('.claude-evil'))
       await h.write('.claude-real/settings.json', '{}')
-      const rt = await createRuntime({
-        env: h.env,
-        builtins: [{ plugin: claudePlugin, version: '0.1.0', description: '', defaultEnabled: true }],
-      })
+      const rt = await createRuntime({ env: h.env, builtins })
       assert.deepEqual(
         (await rt.accounts()).map((a) => a.ref),
         ['claude:main', 'claude:real'],
+        'symlinked account directories',
       )
       await rt.doctor({ fix: true })
       await assert.rejects(lstat(h.path('.claude/.claude.json')))
       await assert.rejects(lstat(h.path('settings.json')))
     })
-  })
-
-  it('still accepts a Main Account that is itself a symlink', async () => {
     await withFakeHome(async (h) => {
       await h.write('real-claude/settings.json', '{}')
       await symlink(h.path('real-claude'), h.path('.claude'))
-      const rt = await createRuntime({
-        env: h.env,
-        builtins: [{ plugin: claudePlugin, version: '0.1.0', description: '', defaultEnabled: true }],
-      })
+      const rt = await createRuntime({ env: h.env, builtins })
       assert.deepEqual(
         (await rt.accounts()).map((a) => a.ref),
         ['claude:main'],
+        'symlinked Main Account',
       )
     })
   })

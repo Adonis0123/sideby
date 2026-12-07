@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { fakeHost, withFakeHome } from '../../testing/index.ts'
+import { inCase } from '../case-test-helpers.ts'
 import { codexFamily, codexPlugin } from '../families/codex/index.ts'
 import { HookBus } from '../plugins/bus.ts'
 import { createRuntime } from '../runtime.ts'
@@ -92,66 +93,70 @@ describe('runProbe', () => {
     })
   })
 
-  it('redacts secret values before keeping the first 2 KiB, including one split by the cut', async () => {
-    await withFakeHome(async (h) => {
-      const secret = 'ZZSPLITKEY0123456789'
-      await h.write('.codex/config.toml', 'model = "m"\n')
-      await h.write('.codex-work/proxy.env', `TINY=ab\nFOUR=WXYZ\nLONG=${secret}\n`, 0o600)
-      const rt = await createRuntime({ env: h.env, builtins: codexBuiltins })
-      const account = await rt.resolve('codex:work')
-      // The secret starts 6 bytes before the 2 KiB cut, so truncating first would keep "ZZSPLI".
-      const marker = 'ab WXYZ '
-      const pad = PROBE_OUTPUT_MAX_BYTES - 6 - marker.length
-      const spawned = await runProbe(account, {
-        family: codexFamily,
-        baseEnv: h.env,
-        cwd: h.path('probe-tmp'),
-        spawn: async () => ({
-          exitCode: 2,
-          stdout: `${marker}${'A'.repeat(pad)}${secret.slice(0, 6)}`,
-          stderr: `${secret.slice(6)}TAIL`,
-          timedOut: false,
-        }),
+  it('redacts secret values before keeping the first 2 KiB, one split by the cut and on a timeout too', async () => {
+    await inCase(
+      'redacts secret values before keeping the first 2 KiB, including one split by the cut',
+      async () => {
+        await withFakeHome(async (h) => {
+          const secret = 'ZZSPLITKEY0123456789'
+          await h.write('.codex/config.toml', 'model = "m"\n')
+          await h.write('.codex-work/proxy.env', `TINY=ab\nFOUR=WXYZ\nLONG=${secret}\n`, 0o600)
+          const rt = await createRuntime({ env: h.env, builtins: codexBuiltins })
+          const account = await rt.resolve('codex:work')
+          // The secret starts 6 bytes before the 2 KiB cut, so truncating first would keep "ZZSPLI".
+          const marker = 'ab WXYZ '
+          const pad = PROBE_OUTPUT_MAX_BYTES - 6 - marker.length
+          const spawned = await runProbe(account, {
+            family: codexFamily,
+            baseEnv: h.env,
+            cwd: h.path('probe-tmp'),
+            spawn: async () => ({
+              exitCode: 2,
+              stdout: `${marker}${'A'.repeat(pad)}${secret.slice(0, 6)}`,
+              stderr: `${secret.slice(6)}TAIL`,
+              timedOut: false,
+            }),
+          })
+          assert.equal(spawned.ok, false)
+          assert.equal(spawned.exitCode, 2)
+          assert.equal(spawned.output, `ab *** ${'A'.repeat(pad)}***TAIL`)
+          assert.ok(Buffer.byteLength(spawned.output) <= PROBE_OUTPUT_MAX_BYTES)
+          assert.equal(spawned.output.includes(secret), false)
+          assert.equal(spawned.output.includes('ZZSPLI'), false)
+          assert.equal(spawned.output.includes('WXYZ'), false)
+        })
+      },
+    )
+    await inCase('reports a timeout and still redacts what the Host printed', async () => {
+      await withFakeHome(async (h) => {
+        const secret = 'timeout-token-value'
+        await h.write('.codex/config.toml', 'model = "m"\n')
+        await h.write('.codex-work/proxy.env', `OPENAI_API_KEY=${secret}\n`, 0o600)
+        const rt = await createRuntime({ env: h.env, builtins: codexBuiltins })
+        const account = await rt.resolve('codex:work')
+        let timeoutMs = 0
+        const result = await runProbe(account, {
+          family: codexFamily,
+          baseEnv: h.env,
+          cwd: h.path('probe-tmp'),
+          spawn: async (req) => {
+            timeoutMs = req.timeoutMs
+            const out: ProbeSpawnResult = {
+              exitCode: null,
+              stdout: secret,
+              stderr: `err ${secret}`,
+              timedOut: true,
+            }
+            return out
+          },
+        })
+        assert.equal(timeoutMs, PROBE_TIMEOUT_MS)
+        assert.equal(result.ok, false)
+        assert.equal(result.timedOut, true)
+        assert.equal(result.exitCode, null)
+        assert.equal(result.output, '***err ***')
+        assert.equal(result.output.includes(secret), false)
       })
-      assert.equal(spawned.ok, false)
-      assert.equal(spawned.exitCode, 2)
-      assert.equal(spawned.output, `ab *** ${'A'.repeat(pad)}***TAIL`)
-      assert.ok(Buffer.byteLength(spawned.output) <= PROBE_OUTPUT_MAX_BYTES)
-      assert.equal(spawned.output.includes(secret), false)
-      assert.equal(spawned.output.includes('ZZSPLI'), false)
-      assert.equal(spawned.output.includes('WXYZ'), false)
-    })
-  })
-
-  it('reports a timeout and still redacts what the Host printed', async () => {
-    await withFakeHome(async (h) => {
-      const secret = 'timeout-token-value'
-      await h.write('.codex/config.toml', 'model = "m"\n')
-      await h.write('.codex-work/proxy.env', `OPENAI_API_KEY=${secret}\n`, 0o600)
-      const rt = await createRuntime({ env: h.env, builtins: codexBuiltins })
-      const account = await rt.resolve('codex:work')
-      let timeoutMs = 0
-      const result = await runProbe(account, {
-        family: codexFamily,
-        baseEnv: h.env,
-        cwd: h.path('probe-tmp'),
-        spawn: async (req) => {
-          timeoutMs = req.timeoutMs
-          const out: ProbeSpawnResult = {
-            exitCode: null,
-            stdout: secret,
-            stderr: `err ${secret}`,
-            timedOut: true,
-          }
-          return out
-        },
-      })
-      assert.equal(timeoutMs, PROBE_TIMEOUT_MS)
-      assert.equal(result.ok, false)
-      assert.equal(result.timedOut, true)
-      assert.equal(result.exitCode, null)
-      assert.equal(result.output, '***err ***')
-      assert.equal(result.output.includes(secret), false)
     })
   })
 

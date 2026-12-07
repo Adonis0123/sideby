@@ -35,15 +35,12 @@ async function setup(h: FakeHome, used: number, handoff: object = {}) {
 }
 
 describe('handoffHint', () => {
-  it('points at Auto Handoff once a day when the quota passed the threshold', async () => {
+  it('points at Auto Handoff once a day past the threshold, never below it or when already on', async () => {
     await withFakeHome(async (h) => {
       const rt = await setup(h, 96)
       assert.match((await handoffHint(rt, 'claude:001'))!, /claude:001 is at 96%.*sideby handoff status/)
       assert.equal(await handoffHint(rt, 'claude:001'), null)
     })
-  })
-
-  it('says nothing below the threshold or when Auto Handoff is already on', async () => {
     await withFakeHome(async (h) => {
       assert.equal(await handoffHint(await setup(h, 60), 'claude:001'), null)
       assert.equal(await handoffHint(await setup(h, 99, { auto: true }), 'claude:001'), null)
@@ -63,16 +60,13 @@ describe('lineDiff', () => {
 })
 
 describe('handoffUndo', () => {
-  it('removes a setting that was not there instead of writing its default', () => {
+  it('puts back the values a change replaced, and removes a setting that was not there', () => {
     // An absent `api` means the question is still open (ADR-0046); undoing an answer must reopen it.
     assert.deepEqual(handoffUndo({ auto: true }, { api: false }), { api: null })
     assert.deepEqual(handoffUndo(undefined, { threshold: 90, familyOrder: ['codex'] }), {
       threshold: null,
       familyOrder: [],
     })
-  })
-
-  it('puts back the values a change replaced', () => {
     const before = {
       api: true,
       familyOrder: ['codex'],
@@ -106,7 +100,7 @@ describe('checkHandoffRefs', () => {
     aliases: { cc: 'claude:main' },
   }
 
-  it('accepts Accounts and short commands, and refuses unknown names and Families', () => {
+  it('accepts Accounts and short commands, refuses unknown names and Families, but not ones an unrelated change keeps', () => {
     checkHandoffRefs(refs, {}, { crossOrganization: ['cc', 'claude:main'] })
     assert.throws(
       () => checkHandoffRefs(refs, {}, { crossOrganization: ['ghost'] }),
@@ -117,9 +111,6 @@ describe('checkHandoffRefs', () => {
       () => checkHandoffRefs(refs, {}, { families: { nope: { policy: 'order', order: ['claude:main'] } } }),
       /unknown family "nope"/,
     )
-  })
-
-  it('lets an unrelated change through when an old name has gone away', () => {
     const before = {
       crossOrganization: ['ghost'],
       families: { claude: { policy: 'order' as const, order: ['gone'] } },

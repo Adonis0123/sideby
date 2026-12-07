@@ -49,26 +49,23 @@ describe('categoryReader', () => {
     assert.equal(r.of.get('/a')?.length, 80)
   })
 
-  it('turns a throw or a wrong answer into a problem that says what to do', async () => {
+  it('turns a throw, a wrong answer or no answer within 3 s into a problem that says what to do', async (t) => {
     const thrown = await categoryReader(
       { categoriesOf: () => Promise.reject(new Error('boom')) },
       'ws',
     )(['/a'])
-    assert.equal(thrown.of.size, 0)
+    assert.equal(thrown.of.size, 0, 'throw or wrong')
     assert.equal(thrown.problem, 'ws: project categories failed (boom); fix the plugin or remove it')
     const wrong = await categoryReader(
       { categoriesOf: () => [] as unknown as Record<string, string> },
       'ws',
     )(['/a'])
-    assert.match(wrong.problem ?? '', /categoriesOf must return an object/)
-  })
-
-  it('gives up on a Plugin that takes longer than 3 s', async (t) => {
+    assert.match(wrong.problem ?? '', /categoriesOf must return an object/, 'throw or wrong')
     t.mock.timers.enable({ apis: ['setTimeout'] })
     const pending = categoryReader({ categoriesOf: () => new Promise(() => {}) }, 'ws')(['/a'])
     await Promise.resolve()
     t.mock.timers.tick(3_001)
     const r = await pending
-    assert.match(r.problem ?? '', /no answer within 3 s/)
+    assert.match(r.problem ?? '', /no answer within 3 s/, 'slow')
   })
 })

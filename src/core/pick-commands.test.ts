@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { inCase } from '../case-test-helpers.ts'
 import type { HandoffPlan } from './handoff.ts'
 import { choosePick, suggestPickName } from './pick-commands.ts'
 
@@ -42,75 +43,86 @@ const e = (
 })
 const w5 = (usedPercent: number) => ({ label: '5h', usedPercent, limit: 85 })
 
-test('the pick: most room with data, the main account without any data, nothing when none can start', () => {
-  assert.deepEqual(
-    choosePick(
-      plan([e('claude:lab', 'ready', 10, w5(10)), e('claude:main', 'full', 99)], 'claude:lab', true),
-      'claude:main',
-    ),
-    { ref: 'claude:lab', reason: 'most-room', pressure: 10, window: '5h' },
-  )
-  // The window that decides is the one closest to its own limit, which a weekly one may be at a lower percent.
-  assert.deepEqual(
-    choosePick(
-      plan([e('claude:lab', 'ready', 87, { label: '7d', usedPercent: 87, limit: 95 })], 'claude:lab', true),
-      'claude:main',
-    ),
-    { ref: 'claude:lab', reason: 'most-room', pressure: 87, window: '7d' },
-  )
-  // No data anywhere: the main account, not the first in the list.
-  assert.deepEqual(
-    choosePick(
-      plan([e('claude:work', 'unknown'), e('claude:main', 'unknown')], 'claude:work', false),
-      'claude:main',
-    ),
-    { ref: 'claude:main', reason: 'no-quota-data' },
-  )
-  // A signed-out main is not started: the pick instead, still said to have no data.
-  assert.deepEqual(
-    choosePick(
-      plan([e('claude:work', 'unknown'), e('claude:main', 'logged-out')], 'claude:work', false),
-      'claude:main',
-    ),
-    { ref: 'claude:work', reason: 'no-quota-data' },
-  )
-  // The pick has no data while the others are full: never shown as 0% used.
-  assert.deepEqual(
-    choosePick(
-      plan([e('claude:work', 'unknown'), e('claude:main', 'full', 95)], 'claude:work', true),
-      'claude:main',
-    ),
-    { ref: 'claude:work', reason: 'others-full' },
-  )
-  // Every account past the Takeover Limit: the least used one under 100%, said to be a Last Resort.
-  assert.deepEqual(
-    choosePick(
-      {
-        ...plan(
-          [e('claude:work', 'full', 87.4, w5(87)), e('claude:main', 'full', 92, w5(92))],
-          'claude:work',
-          true,
+test('the pick: most room with data, the main account without any data, never an Expired Login, nothing when none can start', async () => {
+  await inCase(
+    'the pick: most room with data, the main account without any data, nothing when none can start',
+    async () => {
+      assert.deepEqual(
+        choosePick(
+          plan([e('claude:lab', 'ready', 10, w5(10)), e('claude:main', 'full', 99)], 'claude:lab', true),
+          'claude:main',
         ),
-        tight: { limit: 85, longLimit: 95 },
-      },
-      'claude:main',
-    ),
-    { ref: 'claude:work', reason: 'tight', pressure: 87, window: '5h', limit: 85, longLimit: 95 },
+        { ref: 'claude:lab', reason: 'most-room', pressure: 10, window: '5h' },
+      )
+      // The window that decides is the one closest to its own limit, which a weekly one may be at a lower percent.
+      assert.deepEqual(
+        choosePick(
+          plan(
+            [e('claude:lab', 'ready', 87, { label: '7d', usedPercent: 87, limit: 95 })],
+            'claude:lab',
+            true,
+          ),
+          'claude:main',
+        ),
+        { ref: 'claude:lab', reason: 'most-room', pressure: 87, window: '7d' },
+      )
+      // No data anywhere: the main account, not the first in the list.
+      assert.deepEqual(
+        choosePick(
+          plan([e('claude:work', 'unknown'), e('claude:main', 'unknown')], 'claude:work', false),
+          'claude:main',
+        ),
+        { ref: 'claude:main', reason: 'no-quota-data' },
+      )
+      // A signed-out main is not started: the pick instead, still said to have no data.
+      assert.deepEqual(
+        choosePick(
+          plan([e('claude:work', 'unknown'), e('claude:main', 'logged-out')], 'claude:work', false),
+          'claude:main',
+        ),
+        { ref: 'claude:work', reason: 'no-quota-data' },
+      )
+      // The pick has no data while the others are full: never shown as 0% used.
+      assert.deepEqual(
+        choosePick(
+          plan([e('claude:work', 'unknown'), e('claude:main', 'full', 95)], 'claude:work', true),
+          'claude:main',
+        ),
+        { ref: 'claude:work', reason: 'others-full' },
+      )
+      // Every account past the Takeover Limit: the least used one under 100%, said to be a Last Resort.
+      assert.deepEqual(
+        choosePick(
+          {
+            ...plan(
+              [e('claude:work', 'full', 87.4, w5(87)), e('claude:main', 'full', 92, w5(92))],
+              'claude:work',
+              true,
+            ),
+            tight: { limit: 85, longLimit: 95 },
+          },
+          'claude:main',
+        ),
+        { ref: 'claude:work', reason: 'tight', pressure: 87, window: '5h', limit: 85, longLimit: 95 },
+      )
+      // Everyone signed out, with or without data: nothing starts, and it says who to sign in.
+      const out = choosePick(plan([e('claude:main', 'logged-out', 20)], null, false), 'claude:main')
+      assert.deepEqual(out, { ref: null, reason: 'none-usable', signIn: ['claude:main'] })
+      // No subscription main (the main directory is an API account): no fallback to it, and never an API pick.
+      assert.equal(choosePick(plan([e('claude:main', 'api')], 'claude:main', false), null).ref, null)
+    },
   )
-  // Everyone signed out, with or without data: nothing starts, and it says who to sign in.
-  const out = choosePick(plan([e('claude:main', 'logged-out', 20)], null, false), 'claude:main')
-  assert.deepEqual(out, { ref: null, reason: 'none-usable', signIn: ['claude:main'] })
-  // No subscription main (the main directory is an API account): no fallback to it, and never an API pick.
-  assert.equal(choosePick(plan([e('claude:main', 'api')], 'claude:main', false), null).ref, null)
-})
-
-test('an Expired Login is neither the fallback main account nor started, and is named to sign in (ADR-0071)', () => {
-  const skip = { reason: 'login-expired' as const, command: 'sideby login claude:main' }
-  const main = { ...e('claude:main', 'unknown'), skip }
-  // Without quota data the main account would start; expired, it does not.
-  const none = choosePick(plan([main], null, false), 'claude:main')
-  assert.equal(none.ref, null)
-  assert.deepEqual(none.ref === null ? none.signIn : [], ['claude:main'])
-  const other = choosePick(plan([e('claude:work', 'unknown'), main], 'claude:work', false), 'claude:main')
-  assert.equal(other.ref, 'claude:work')
+  await inCase(
+    'an Expired Login is neither the fallback main account nor started, and is named to sign in (ADR-0071)',
+    async () => {
+      const skip = { reason: 'login-expired' as const, command: 'sideby login claude:main' }
+      const main = { ...e('claude:main', 'unknown'), skip }
+      // Without quota data the main account would start; expired, it does not.
+      const none = choosePick(plan([main], null, false), 'claude:main')
+      assert.equal(none.ref, null)
+      assert.deepEqual(none.ref === null ? none.signIn : [], ['claude:main'])
+      const other = choosePick(plan([e('claude:work', 'unknown'), main], 'claude:work', false), 'claude:main')
+      assert.equal(other.ref, 'claude:work')
+    },
+  )
 })

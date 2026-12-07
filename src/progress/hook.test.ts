@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { Writable } from 'node:stream'
 import { describe, it } from 'node:test'
 import { diffSnapshots, type FakeHome, snapshot, withFakeHome } from '../../testing/index.ts'
+import { inCase } from '../case-test-helpers.ts'
 import { ensureChainDir, FILES, writeJsonFile } from '../core/handoff-chain.ts'
 import { resolvePaths } from '../core/paths.ts'
 import { hashOf, readPromptRecord, readWatch, writePromptRecord, writeWatch } from '../core/progress-state.ts'
@@ -94,80 +95,91 @@ const notePrompt = (h: FakeHome, prompt: string, promptId: string, extra: object
   )
 
 describe('progress hook: Stop', () => {
-  it('does nothing while nothing runs in the background, after replacing an earlier watch', async () => {
-    await withFakeHome(async (h) => {
-      await on(h)
-      const { stateDir } = resolvePaths(h.env)
-      const f = fake()
-      assert.deepEqual(await watchWhileWaiting(stopInput({ tasks: [] }), h.env, f), { exit: 0 })
-      assert.deepEqual(await watchWhileWaiting({ session_id: SID }, h.env, f), { exit: 0 })
-      assert.equal(f.sleeps, 0)
-      assert.equal((await readWatch(stateDir, SID))?.id, 'w1')
-      // No session id: nothing to watch, nothing written.
-      assert.deepEqual(await watchWhileWaiting({ background_tasks: TASKS }, h.env, fake()), { exit: 0 })
+  it('does nothing while nothing runs in the background or the setting is off (the default), after replacing an earlier watch', async () => {
+    await inCase(
+      'does nothing while nothing runs in the background, after replacing an earlier watch',
+      async () => {
+        await withFakeHome(async (h) => {
+          await on(h)
+          const { stateDir } = resolvePaths(h.env)
+          const f = fake()
+          assert.deepEqual(await watchWhileWaiting(stopInput({ tasks: [] }), h.env, f), { exit: 0 })
+          assert.deepEqual(await watchWhileWaiting({ session_id: SID }, h.env, f), { exit: 0 })
+          assert.equal(f.sleeps, 0)
+          assert.equal((await readWatch(stateDir, SID))?.id, 'w1')
+          // No session id: nothing to watch, nothing written.
+          assert.deepEqual(await watchWhileWaiting({ background_tasks: TASKS }, h.env, fake()), { exit: 0 })
+        })
+      },
+    )
+    await inCase('does nothing while the setting is off (the default)', async () => {
+      await withFakeHome(async (h) => {
+        const f = fake()
+        assert.deepEqual(await watchWhileWaiting(stopInput(), h.env, f), { exit: 0 })
+        assert.equal(f.sleeps, 0)
+      })
     })
   })
 
-  it('does nothing while the setting is off (the default)', async () => {
-    await withFakeHome(async (h) => {
-      const f = fake()
-      assert.deepEqual(await watchWhileWaiting(stopInput(), h.env, f), { exit: 0 })
-      assert.equal(f.sleeps, 0)
-    })
-  })
-
-  it('wakes the session after the interval with a reminder that names the work, never its command', async () => {
-    await withFakeHome(async (h) => {
-      await on(h, 10)
-      const before = await snapshot(h.home)
-      const f = fake()
-      const r = await watchWhileWaiting(stopInput(), h.env, f)
-      assert.equal(r.exit, 2)
-      assert.equal(f.minutes, 10)
-      const text = r.message!
-      assert.ok(text.startsWith(PROGRESS_MARK), text)
-      assert.match(text, /2 tasks: command "long background wait"; subagent "probe subagent"/)
-      assert.match(text, /since \d\d:\d\d, 10 minutes as of this reminder/)
-      assert.match(text, /one or two sentences/)
-      assert.match(text, /end your turn/)
-      assert.match(text, /every 10 minutes/)
-      assert.match(text, /sideby progress off/)
-      assert.doesNotMatch(text, /SECRET-ARG|sleep 45/)
-      // Claude Code wraps it as a host-made prompt, which sideby recognises as a reminder and nothing else.
-      assert.equal(hostMade(wrap(text)), true)
-      assert.equal(progressWakeUp(wrap(text)), true)
-      assert.equal(progressWakeUp(`${wrap(text)}\n${wrap('sideby: this is sideby Auto Handoff …')}`), false)
-      assert.equal(progressWakeUp(text), false)
-      assert.equal(progressWakeUp(wrap('sideby: this is sideby Auto Handoff …')), false)
-      const { stateDir } = resolvePaths(h.env)
-      assert.ok((await readWatch(stateDir, SID))?.wokeAt)
-      // Only sideby's own state folder changed, and it holds no command, description, reply or id.
-      const changed = diffSnapshots(before, await snapshot(h.home))
-      const own = '.local/state/sideby/progress/sessions/'
-      assert.ok(
-        changed.length > 0 && changed.every((p) => own.startsWith(p) || p.startsWith(own)),
-        changed.join(),
-      )
-      const dir = join(stateDir, 'progress', 'sessions')
-      for (const name of await readdir(dir)) {
-        const body = await readFile(join(dir, name), 'utf8')
-        assert.doesNotMatch(body, /background wait|probe subagent|sleep 45|SECRET|ok, the build|2a1a3b9f/)
-      }
-    })
-  })
-
-  it('names at most five tasks, in one line each', async () => {
-    await withFakeHome(async (h) => {
-      await on(h, 5)
-      const many = Array.from({ length: 7 }, (_, i) => ({
-        type: 'subagent',
-        description: `task ${i}\nwith "quotes" and \`ticks\` ${'x'.repeat(200)}`,
-      }))
-      const r = await watchWhileWaiting(stopInput({ tasks: many }), h.env, fake())
-      assert.match(r.message!, /7 tasks: /)
-      assert.match(r.message!, /; and 2 more\)/)
-      assert.doesNotMatch(r.message!, /task 5|\n|`ticks`/)
-      assert.ok(r.message!.includes('…'))
+  it('wakes the session after the interval with a reminder that names at most five tasks, one line each, never a command', async () => {
+    await inCase(
+      'wakes the session after the interval with a reminder that names the work, never its command',
+      async () => {
+        await withFakeHome(async (h) => {
+          await on(h, 10)
+          const before = await snapshot(h.home)
+          const f = fake()
+          const r = await watchWhileWaiting(stopInput(), h.env, f)
+          assert.equal(r.exit, 2)
+          assert.equal(f.minutes, 10)
+          const text = r.message!
+          assert.ok(text.startsWith(PROGRESS_MARK), text)
+          assert.match(text, /2 tasks: command "long background wait"; subagent "probe subagent"/)
+          assert.match(text, /since \d\d:\d\d, 10 minutes as of this reminder/)
+          assert.match(text, /one or two sentences/)
+          assert.match(text, /end your turn/)
+          assert.match(text, /every 10 minutes/)
+          assert.match(text, /sideby progress off/)
+          assert.doesNotMatch(text, /SECRET-ARG|sleep 45/)
+          // Claude Code wraps it as a host-made prompt, which sideby recognises as a reminder and nothing else.
+          assert.equal(hostMade(wrap(text)), true)
+          assert.equal(progressWakeUp(wrap(text)), true)
+          assert.equal(
+            progressWakeUp(`${wrap(text)}\n${wrap('sideby: this is sideby Auto Handoff …')}`),
+            false,
+          )
+          assert.equal(progressWakeUp(text), false)
+          assert.equal(progressWakeUp(wrap('sideby: this is sideby Auto Handoff …')), false)
+          const { stateDir } = resolvePaths(h.env)
+          assert.ok((await readWatch(stateDir, SID))?.wokeAt)
+          // Only sideby's own state folder changed, and it holds no command, description, reply or id.
+          const changed = diffSnapshots(before, await snapshot(h.home))
+          const own = '.local/state/sideby/progress/sessions/'
+          assert.ok(
+            changed.length > 0 && changed.every((p) => own.startsWith(p) || p.startsWith(own)),
+            changed.join(),
+          )
+          const dir = join(stateDir, 'progress', 'sessions')
+          for (const name of await readdir(dir)) {
+            const body = await readFile(join(dir, name), 'utf8')
+            assert.doesNotMatch(body, /background wait|probe subagent|sleep 45|SECRET|ok, the build|2a1a3b9f/)
+          }
+        })
+      },
+    )
+    await inCase('names at most five tasks, in one line each', async () => {
+      await withFakeHome(async (h) => {
+        await on(h, 5)
+        const many = Array.from({ length: 7 }, (_, i) => ({
+          type: 'subagent',
+          description: `task ${i}\nwith "quotes" and \`ticks\` ${'x'.repeat(200)}`,
+        }))
+        const r = await watchWhileWaiting(stopInput({ tasks: many }), h.env, fake())
+        assert.match(r.message!, /7 tasks: /)
+        assert.match(r.message!, /; and 2 more\)/)
+        assert.doesNotMatch(r.message!, /task 5|\n|`ticks`/)
+        assert.ok(r.message!.includes('…'))
+      })
     })
   })
 
@@ -253,221 +265,241 @@ describe('progress hook: Stop', () => {
     })
   })
 
-  it('ends without a word when a new turn began after its Stop, so a reminder never follows an answer', async () => {
-    await withFakeHome(async (h) => {
-      await on(h, 10)
-      const f = fake({
-        onSleep: async (m) => {
-          if (m === 3) await notePrompt(h, 'what is the status?', 'p-new')
-        },
-      })
-      assert.deepEqual(await watchWhileWaiting(stopInput({ promptId: 'p-typed' }), h.env, f), { exit: 0 })
-      assert.equal(f.minutes, 3)
-    })
-    await withFakeHome(async (h) => {
-      await on(h, 10)
-      // The prompt of the turn that just ended, noted late (an instant turn), is not a new turn.
-      const f = fake({
-        onSleep: async (m) => {
-          if (m === 1) await notePrompt(h, 'start the build', 'p-typed')
-        },
-      })
-      assert.equal((await watchWhileWaiting(stopInput({ promptId: 'p-typed' }), h.env, f)).exit, 2)
-    })
-    await withFakeHome(async (h) => {
-      await on(h, 10)
-      // The next prompt (queued while this turn ran) was noted before this Stop's watch even started.
-      await notePrompt(h, 'start the build', 'p-typed')
-      await notePrompt(h, 'and now the docs', 'p-queued')
-      const f = fake()
-      const late = { ...f, now: () => new Date(f.now!().getTime() + 5000) }
-      assert.deepEqual(await watchWhileWaiting(stopInput({ promptId: 'p-typed' }), h.env, late), { exit: 0 })
-      assert.equal(f.minutes, 1)
-    })
-  })
-
-  it('a Stop that comes while a watch wakes the session keeps its own watch going', async () => {
-    await withFakeHome(async (h) => {
-      await on(h, 10)
-      const { stateDir } = resolvePaths(h.env)
-      let next: Promise<{ exit: number }> | undefined
-      const f = {
-        ...fake({ id: 'w1' }),
-        // Between this watch's last check and its wake-up mark, the next turn's Stop replaces the record.
-        beforeWake: async () => {
-          next = watchWhileWaiting(
-            stopInput({ promptId: 'p-2' }),
-            h.env,
-            fake({ id: 'w2', start: f.now!().getTime() }),
-          )
-          await new Promise((r) => setTimeout(r, 100))
-        },
-      }
-      assert.equal((await watchWhileWaiting(stopInput(), h.env, f)).exit, 2)
-      assert.equal((await next!).exit, 2)
-      // The later Stop's record was never put back to the earlier watch's.
-      assert.equal((await readWatch(stateDir, SID))?.id, 'w2')
-      assert.deepEqual(
-        (await readdir(join(stateDir, 'progress', 'sessions'))).filter((n) => n.endsWith('.lock')),
-        [],
-      )
-    })
-  })
-
-  it('a Stop that cannot take the session’s lock does not watch, and never has its record put back', async () => {
-    await withFakeHome(async (h) => {
-      await on(h, 10)
-      const { stateDir } = resolvePaths(h.env)
-      let later: { exit: number } | undefined
-      const g = fake({ id: 'w2' })
-      const f = {
-        ...fake({ id: 'w1' }),
-        // While this watch holds the lock to mark itself woken (and stalls), the next Stop gives up waiting for it.
-        beforeWake: async () => {
-          later = await watchWhileWaiting(stopInput({ promptId: 'p-2' }), h.env, {
-            ...g,
-            lockWait: { timeoutMs: 50, pollMs: 5 },
+  it('ends without a word when a new turn began after its Stop, also between the last check and the wake-up, so a reminder never follows an answer', async () => {
+    await inCase(
+      'ends without a word when a new turn began after its Stop, so a reminder never follows an answer',
+      async () => {
+        await withFakeHome(async (h) => {
+          await on(h, 10)
+          const f = fake({
+            onSleep: async (m) => {
+              if (m === 3) await notePrompt(h, 'what is the status?', 'p-new')
+            },
           })
-        },
-      }
-      assert.equal((await watchWhileWaiting(stopInput(), h.env, f)).exit, 2)
-      // It did not act as the session's watch, so nothing it wrote was lost: the record is the earlier watch's.
-      assert.deepEqual(later, { exit: 0 })
-      assert.equal(g.sleeps, 0)
-      const record = await readWatch(stateDir, SID)
-      assert.equal(record?.id, 'w1')
-      assert.ok(record?.wokeAt)
-    })
-  })
-
-  it('a Stop whose hook runs late never replaces the watch of a later Stop, so that wait is still reminded', async () => {
-    await withFakeHome(async (h) => {
-      await on(h, 10)
-      const { stateDir } = resolvePaths(h.env)
-      const at = Date.now()
-      const note = (prompt: string, promptId: string, t: number) =>
-        runProgressHook(
-          ['claude', 'UserPromptSubmit'],
-          h.env,
-          JSON.stringify({ session_id: SID, prompt_id: promptId, prompt }),
-          { err: { write: () => true } },
-          { now: () => new Date(t) },
-        )
-      // The first turn's Stop, then the next prompt, then that turn's Stop. The first Stop's hook started first but
-      // got its input only after the second Stop's watch was written (a slow start, a held lock).
-      await note('start the build', 'p-1', at - 1000)
-      let open = () => {}
-      const gate = new Promise<void>((r) => {
-        open = r
-      })
-      const input = (async function* () {
-        await gate
-        yield JSON.stringify(stopInput({ promptId: 'p-1' }))
-      })()
-      const fa = fake({ id: 'w1' })
-      const err: string[] = []
-      const first = runProgressHook(
-        ['claude', 'Stop'],
-        h.env,
-        input,
-        { err: { write: (s) => err.push(s) } },
-        fa,
-      )
-      await note('and now the tests', 'p-2', at + 500)
-      let firstExit: number | undefined
-      const fb = fake({
-        id: 'w2',
-        onSleep: async (m) => {
-          if (m !== 1) return
-          open()
-          firstExit = await first
-        },
-      })
-      const later = { ...fb, now: () => new Date(fb.now!().getTime() + 1000) }
-      assert.equal((await watchWhileWaiting(stopInput({ promptId: 'p-2' }), h.env, later)).exit, 2)
-      assert.equal(firstExit, 0)
-      assert.deepEqual(err, [])
-      assert.equal(fa.sleeps, 0)
-      assert.equal((await readWatch(stateDir, SID))?.id, 'w2')
-    })
-  })
-
-  it('a delayed Stop with the same millisecond timestamp never replaces a newer distinct watch', async () => {
-    await withFakeHome(async (h) => {
-      await on(h, 10)
-      const { stateDir } = resolvePaths(h.env)
-      const at = new Date(Date.now()).toISOString()
-      assert.equal(await writeWatch(stateDir, SID, { id: 'w2', since: at, at }), true)
-      assert.equal(await writeWatch(stateDir, SID, { id: 'w1', since: at, at }), false)
-      assert.equal((await readWatch(stateDir, SID))?.id, 'w2')
-      assert.equal(await writeWatch(stateDir, SID, { id: 'w2', since: at, at }), true)
-
-      let open = () => {}
-      const gate = new Promise<void>((r) => {
-        open = r
-      })
-      const input = (async function* () {
-        await gate
-        yield JSON.stringify(stopInput({ promptId: 'p-1' }))
-      })()
-      const tiedAt = new Date(Date.parse(at) + 1000)
-      const fa = { ...fake({ id: 'w-old' }), entered: tiedAt, now: () => tiedAt }
-      const err: string[] = []
-      const first = runProgressHook(
-        ['claude', 'Stop'],
-        h.env,
-        input,
-        { err: { write: (s) => err.push(s) } },
-        fa,
-      )
-      let firstExit: number | undefined
-      let t = tiedAt.getTime()
-      const second = await watchWhileWaiting(stopInput({ promptId: 'p-2' }), h.env, {
-        id: 'w-new',
-        entered: tiedAt,
-        now: () => new Date(t),
-        sleep: async (ms) => {
-          const prev = t
-          t += ms
-          if (prev === tiedAt.getTime()) {
-            open()
-            firstExit = await first
-          }
-        },
-        parentGone: () => false,
-      })
-      assert.equal(second.exit, 2)
-      assert.equal(firstExit, 0)
-      assert.deepEqual(err, [])
-      assert.equal(fa.sleeps, 0)
-      assert.equal((await readWatch(stateDir, SID))?.id, 'w-new')
-    })
-  })
-
-  it('a prompt sent between the last check and the wake-up drops the reminder, which would only queue behind it', async () => {
-    await withFakeHome(async (h) => {
-      await on(h, 10)
-      const clock = fake()
-      const f = {
-        ...clock,
-        beforeLock: async () => {
-          await notePrompt(h, 'how is it going?', 'p-new')
-        },
-      }
-      assert.deepEqual(await watchWhileWaiting(stopInput({ promptId: 'p-typed' }), h.env, f), { exit: 0 })
-      assert.equal(clock.minutes, 10)
-    })
-    await withFakeHome(async (h) => {
-      await on(h, 10)
-      // The prompt of the turn that just ended, noted at that moment, is not a new one: the reminder goes.
-      const f = {
-        ...fake(),
-        beforeLock: async () => {
+          assert.deepEqual(await watchWhileWaiting(stopInput({ promptId: 'p-typed' }), h.env, f), { exit: 0 })
+          assert.equal(f.minutes, 3)
+        })
+        await withFakeHome(async (h) => {
+          await on(h, 10)
+          // The prompt of the turn that just ended, noted late (an instant turn), is not a new turn.
+          const f = fake({
+            onSleep: async (m) => {
+              if (m === 1) await notePrompt(h, 'start the build', 'p-typed')
+            },
+          })
+          assert.equal((await watchWhileWaiting(stopInput({ promptId: 'p-typed' }), h.env, f)).exit, 2)
+        })
+        await withFakeHome(async (h) => {
+          await on(h, 10)
+          // The next prompt (queued while this turn ran) was noted before this Stop's watch even started.
           await notePrompt(h, 'start the build', 'p-typed')
-        },
-      }
-      assert.equal((await watchWhileWaiting(stopInput({ promptId: 'p-typed' }), h.env, f)).exit, 2)
+          await notePrompt(h, 'and now the docs', 'p-queued')
+          const f = fake()
+          const late = { ...f, now: () => new Date(f.now!().getTime() + 5000) }
+          assert.deepEqual(await watchWhileWaiting(stopInput({ promptId: 'p-typed' }), h.env, late), {
+            exit: 0,
+          })
+          assert.equal(f.minutes, 1)
+        })
+      },
+    )
+    await inCase(
+      'a prompt sent between the last check and the wake-up drops the reminder, which would only queue behind it',
+      async () => {
+        await withFakeHome(async (h) => {
+          await on(h, 10)
+          const clock = fake()
+          const f = {
+            ...clock,
+            beforeLock: async () => {
+              await notePrompt(h, 'how is it going?', 'p-new')
+            },
+          }
+          assert.deepEqual(await watchWhileWaiting(stopInput({ promptId: 'p-typed' }), h.env, f), { exit: 0 })
+          assert.equal(clock.minutes, 10)
+        })
+        await withFakeHome(async (h) => {
+          await on(h, 10)
+          // The prompt of the turn that just ended, noted at that moment, is not a new one: the reminder goes.
+          const f = {
+            ...fake(),
+            beforeLock: async () => {
+              await notePrompt(h, 'start the build', 'p-typed')
+            },
+          }
+          assert.equal((await watchWhileWaiting(stopInput({ promptId: 'p-typed' }), h.env, f)).exit, 2)
+        })
+      },
+    )
+  })
+
+  it('a Stop that comes while a watch wakes the session keeps its own watch, or does not watch when it cannot take the lock, and never has its record put back', async () => {
+    await inCase('a Stop that comes while a watch wakes the session keeps its own watch going', async () => {
+      await withFakeHome(async (h) => {
+        await on(h, 10)
+        const { stateDir } = resolvePaths(h.env)
+        let next: Promise<{ exit: number }> | undefined
+        const f = {
+          ...fake({ id: 'w1' }),
+          // Between this watch's last check and its wake-up mark, the next turn's Stop replaces the record.
+          beforeWake: async () => {
+            next = watchWhileWaiting(
+              stopInput({ promptId: 'p-2' }),
+              h.env,
+              fake({ id: 'w2', start: f.now!().getTime() }),
+            )
+            await new Promise((r) => setTimeout(r, 100))
+          },
+        }
+        assert.equal((await watchWhileWaiting(stopInput(), h.env, f)).exit, 2)
+        assert.equal((await next!).exit, 2)
+        // The later Stop's record was never put back to the earlier watch's.
+        assert.equal((await readWatch(stateDir, SID))?.id, 'w2')
+        assert.deepEqual(
+          (await readdir(join(stateDir, 'progress', 'sessions'))).filter((n) => n.endsWith('.lock')),
+          [],
+        )
+      })
     })
+    await inCase(
+      'a Stop that cannot take the session’s lock does not watch, and never has its record put back',
+      async () => {
+        await withFakeHome(async (h) => {
+          await on(h, 10)
+          const { stateDir } = resolvePaths(h.env)
+          let later: { exit: number } | undefined
+          const g = fake({ id: 'w2' })
+          const f = {
+            ...fake({ id: 'w1' }),
+            // While this watch holds the lock to mark itself woken (and stalls), the next Stop gives up waiting for it.
+            beforeWake: async () => {
+              later = await watchWhileWaiting(stopInput({ promptId: 'p-2' }), h.env, {
+                ...g,
+                lockWait: { timeoutMs: 50, pollMs: 5 },
+              })
+            },
+          }
+          assert.equal((await watchWhileWaiting(stopInput(), h.env, f)).exit, 2)
+          // It did not act as the session's watch, so nothing it wrote was lost: the record is the earlier watch's.
+          assert.deepEqual(later, { exit: 0 })
+          assert.equal(g.sleeps, 0)
+          const record = await readWatch(stateDir, SID)
+          assert.equal(record?.id, 'w1')
+          assert.ok(record?.wokeAt)
+        })
+      },
+    )
+  })
+
+  it('a Stop whose hook runs late never replaces the watch of a later Stop, even at the same millisecond, so that wait is still reminded', async () => {
+    await inCase(
+      'a Stop whose hook runs late never replaces the watch of a later Stop, so that wait is still reminded',
+      async () => {
+        await withFakeHome(async (h) => {
+          await on(h, 10)
+          const { stateDir } = resolvePaths(h.env)
+          const at = Date.now()
+          const note = (prompt: string, promptId: string, t: number) =>
+            runProgressHook(
+              ['claude', 'UserPromptSubmit'],
+              h.env,
+              JSON.stringify({ session_id: SID, prompt_id: promptId, prompt }),
+              { err: { write: () => true } },
+              { now: () => new Date(t) },
+            )
+          // The first turn's Stop, then the next prompt, then that turn's Stop. The first Stop's hook started first but
+          // got its input only after the second Stop's watch was written (a slow start, a held lock).
+          await note('start the build', 'p-1', at - 1000)
+          let open = () => {}
+          const gate = new Promise<void>((r) => {
+            open = r
+          })
+          const input = (async function* () {
+            await gate
+            yield JSON.stringify(stopInput({ promptId: 'p-1' }))
+          })()
+          const fa = fake({ id: 'w1' })
+          const err: string[] = []
+          const first = runProgressHook(
+            ['claude', 'Stop'],
+            h.env,
+            input,
+            { err: { write: (s) => err.push(s) } },
+            fa,
+          )
+          await note('and now the tests', 'p-2', at + 500)
+          let firstExit: number | undefined
+          const fb = fake({
+            id: 'w2',
+            onSleep: async (m) => {
+              if (m !== 1) return
+              open()
+              firstExit = await first
+            },
+          })
+          const later = { ...fb, now: () => new Date(fb.now!().getTime() + 1000) }
+          assert.equal((await watchWhileWaiting(stopInput({ promptId: 'p-2' }), h.env, later)).exit, 2)
+          assert.equal(firstExit, 0)
+          assert.deepEqual(err, [])
+          assert.equal(fa.sleeps, 0)
+          assert.equal((await readWatch(stateDir, SID))?.id, 'w2')
+        })
+      },
+    )
+    await inCase(
+      'a delayed Stop with the same millisecond timestamp never replaces a newer distinct watch',
+      async () => {
+        await withFakeHome(async (h) => {
+          await on(h, 10)
+          const { stateDir } = resolvePaths(h.env)
+          const at = new Date(Date.now()).toISOString()
+          assert.equal(await writeWatch(stateDir, SID, { id: 'w2', since: at, at }), true)
+          assert.equal(await writeWatch(stateDir, SID, { id: 'w1', since: at, at }), false)
+          assert.equal((await readWatch(stateDir, SID))?.id, 'w2')
+          assert.equal(await writeWatch(stateDir, SID, { id: 'w2', since: at, at }), true)
+
+          let open = () => {}
+          const gate = new Promise<void>((r) => {
+            open = r
+          })
+          const input = (async function* () {
+            await gate
+            yield JSON.stringify(stopInput({ promptId: 'p-1' }))
+          })()
+          const tiedAt = new Date(Date.parse(at) + 1000)
+          const fa = { ...fake({ id: 'w-old' }), entered: tiedAt, now: () => tiedAt }
+          const err: string[] = []
+          const first = runProgressHook(
+            ['claude', 'Stop'],
+            h.env,
+            input,
+            { err: { write: (s) => err.push(s) } },
+            fa,
+          )
+          let firstExit: number | undefined
+          let t = tiedAt.getTime()
+          const second = await watchWhileWaiting(stopInput({ promptId: 'p-2' }), h.env, {
+            id: 'w-new',
+            entered: tiedAt,
+            now: () => new Date(t),
+            sleep: async (ms) => {
+              const prev = t
+              t += ms
+              if (prev === tiedAt.getTime()) {
+                open()
+                firstExit = await first
+              }
+            },
+            parentGone: () => false,
+          })
+          assert.equal(second.exit, 2)
+          assert.equal(firstExit, 0)
+          assert.deepEqual(err, [])
+          assert.equal(fa.sleeps, 0)
+          assert.equal((await readWatch(stateDir, SID))?.id, 'w-new')
+        })
+      },
+    )
   })
 
   it('a prompt noted late never replaces a later one, so the later turn’s wait is still reminded', async () => {
@@ -536,121 +568,125 @@ describe('progress hook: Stop', () => {
     })
   })
 
-  it('ends when the Host is gone or the setting was turned off', async () => {
-    await withFakeHome(async (h) => {
-      await on(h, 10)
-      let gone = false
-      const f = fake({
-        parentGone: () => gone,
-        onSleep: async (m) => {
-          if (m >= 4) gone = true
-        },
+  it('follows the setting while it waits, and ends when the Host is gone, the setting was turned off, or before Claude Code’s five-hour timeout', async () => {
+    await inCase('ends when the Host is gone or the setting was turned off', async () => {
+      await withFakeHome(async (h) => {
+        await on(h, 10)
+        let gone = false
+        const f = fake({
+          parentGone: () => gone,
+          onSleep: async (m) => {
+            if (m >= 4) gone = true
+          },
+        })
+        assert.deepEqual(await watchWhileWaiting(stopInput(), h.env, f), { exit: 0 })
+        assert.equal(f.minutes, 4)
       })
-      assert.deepEqual(await watchWhileWaiting(stopInput(), h.env, f), { exit: 0 })
-      assert.equal(f.minutes, 4)
-    })
-    await withFakeHome(async (h) => {
-      await on(h, 10)
-      const f = fake({
-        onSleep: async (m) =>
-          m === 5 ? h.write('.config/sideby/config.json', '{}').then(() => {}) : undefined,
+      await withFakeHome(async (h) => {
+        await on(h, 10)
+        const f = fake({
+          onSleep: async (m) =>
+            m === 5 ? h.write('.config/sideby/config.json', '{}').then(() => {}) : undefined,
+        })
+        assert.deepEqual(await watchWhileWaiting(stopInput(), h.env, f), { exit: 0 })
+        assert.equal(f.minutes, 5)
       })
-      assert.deepEqual(await watchWhileWaiting(stopInput(), h.env, f), { exit: 0 })
-      assert.equal(f.minutes, 5)
     })
-  })
-
-  it('follows a new interval in a running session', async () => {
-    await withFakeHome(async (h) => {
-      await on(h, 30)
-      const f = fake({ onSleep: async (m) => (m === 2 ? on(h, 5) : undefined) })
-      const r = await watchWhileWaiting(stopInput(), h.env, f)
-      assert.equal(r.exit, 2)
-      assert.equal(f.minutes, 5)
-      assert.match(r.message!, /every 5 minutes/)
-    })
-  })
-
-  it('stays quiet while the session is unattended, and reminds once someone is there again', async () => {
-    await withFakeHome(async (h) => {
-      await on(h, 10)
-      const { stateDir } = resolvePaths(h.env)
-      const f = fake({
-        onSleep: async (m) => {
-          // Unattended Mode is turned off 15 minutes in.
-          if (m === 15)
-            await writeUnattendedOverride(stateDir, { mode: 'pause', at: new Date().toISOString() })
-        },
+    await inCase('follows a new interval in a running session', async () => {
+      await withFakeHome(async (h) => {
+        await on(h, 30)
+        const f = fake({ onSleep: async (m) => (m === 2 ? on(h, 5) : undefined) })
+        const r = await watchWhileWaiting(stopInput(), h.env, f)
+        assert.equal(r.exit, 2)
+        assert.equal(f.minutes, 5)
+        assert.match(r.message!, /every 5 minutes/)
       })
-      await writeUnattendedOverride(stateDir, {
-        mode: 'on',
-        until: new Date(Date.now() + 15 * MIN).toISOString(),
-        at: new Date().toISOString(),
-      })
-      const r = await watchWhileWaiting(stopInput(), h.env, f)
-      // Skipped at 10 (unattended), the wait started again: the next reminder is at 20.
-      assert.equal(r.exit, 2)
-      assert.equal(f.minutes, 20)
     })
-    await withFakeHome(async (h) => {
-      await on(h, 10)
-      // A session started with --unattended stays quiet the whole time.
-      let n = 0
-      const f = fake({ onSleep: async () => void n++ })
-      const env = { ...h.env, SIDEBY_UNATTENDED: '1' }
-      const r = await watchWhileWaiting(stopInput(), env, {
-        ...f,
-        parentGone: () => n > 40,
+    await inCase('gives up by itself before Claude Code’s five-hour timeout', async () => {
+      await withFakeHome(async (h) => {
+        await on(h, 10)
+        const env = { ...h.env, SIDEBY_UNATTENDED: '1' }
+        const f = fake()
+        assert.deepEqual(await watchWhileWaiting(stopInput(), env, f), { exit: 0 })
+        assert.ok(f.minutes >= 4 * 60 + 55 && f.minutes < 5 * 60, String(f.minutes))
       })
-      assert.deepEqual(r, { exit: 0 })
-    })
-    await withFakeHome(async (h) => {
-      await on(h, 10)
-      // An Attended Session (someone typed in it within 30 minutes) is not unattended: it is reminded.
-      const { stateDir } = resolvePaths(h.env)
-      await markAttended(stateDir, { sessionId: SID, family: 'claude' }, new Date())
-      const env = { ...h.env, SIDEBY_UNATTENDED: '1' }
-      assert.equal((await watchWhileWaiting(stopInput(), env, fake())).exit, 2)
     })
   })
 
-  it('stays quiet once Auto Handoff is handing over', async () => {
-    await withFakeHome(async (h) => {
-      await on(h, 10)
-      const dir = h.path('.local/state/sideby/handoffs/c1')
-      await ensureChainDir(dir)
-      const env = {
-        ...h.env,
-        SIDEBY_HANDOFF_RUN: 'r1',
-        SIDEBY_HANDOFF_FAMILY: 'claude',
-        SIDEBY_HANDOFF_DIR: dir,
-      }
-      const f = fake({
-        onSleep: async (m) => {
-          // IdleWatch marked the threshold and woke the session.
-          if (m === 6)
-            await writeJsonFile(join(dir, FILES.run('r1')), { thresholdSentAt: new Date().toISOString() })
-        },
+  it('stays quiet while the session is unattended or Auto Handoff is handing over, and reminds once someone is there again', async () => {
+    await inCase(
+      'stays quiet while the session is unattended, and reminds once someone is there again',
+      async () => {
+        await withFakeHome(async (h) => {
+          await on(h, 10)
+          const { stateDir } = resolvePaths(h.env)
+          const f = fake({
+            onSleep: async (m) => {
+              // Unattended Mode is turned off 15 minutes in.
+              if (m === 15)
+                await writeUnattendedOverride(stateDir, { mode: 'pause', at: new Date().toISOString() })
+            },
+          })
+          await writeUnattendedOverride(stateDir, {
+            mode: 'on',
+            until: new Date(Date.now() + 15 * MIN).toISOString(),
+            at: new Date().toISOString(),
+          })
+          const r = await watchWhileWaiting(stopInput(), h.env, f)
+          // Skipped at 10 (unattended), the wait started again: the next reminder is at 20.
+          assert.equal(r.exit, 2)
+          assert.equal(f.minutes, 20)
+        })
+        await withFakeHome(async (h) => {
+          await on(h, 10)
+          // A session started with --unattended stays quiet the whole time.
+          let n = 0
+          const f = fake({ onSleep: async () => void n++ })
+          const env = { ...h.env, SIDEBY_UNATTENDED: '1' }
+          const r = await watchWhileWaiting(stopInput(), env, {
+            ...f,
+            parentGone: () => n > 40,
+          })
+          assert.deepEqual(r, { exit: 0 })
+        })
+        await withFakeHome(async (h) => {
+          await on(h, 10)
+          // An Attended Session (someone typed in it within 30 minutes) is not unattended: it is reminded.
+          const { stateDir } = resolvePaths(h.env)
+          await markAttended(stateDir, { sessionId: SID, family: 'claude' }, new Date())
+          const env = { ...h.env, SIDEBY_UNATTENDED: '1' }
+          assert.equal((await watchWhileWaiting(stopInput(), env, fake())).exit, 2)
+        })
+      },
+    )
+    await inCase('stays quiet once Auto Handoff is handing over', async () => {
+      await withFakeHome(async (h) => {
+        await on(h, 10)
+        const dir = h.path('.local/state/sideby/handoffs/c1')
+        await ensureChainDir(dir)
+        const env = {
+          ...h.env,
+          SIDEBY_HANDOFF_RUN: 'r1',
+          SIDEBY_HANDOFF_FAMILY: 'claude',
+          SIDEBY_HANDOFF_DIR: dir,
+        }
+        const f = fake({
+          onSleep: async (m) => {
+            // IdleWatch marked the threshold and woke the session.
+            if (m === 6)
+              await writeJsonFile(join(dir, FILES.run('r1')), { thresholdSentAt: new Date().toISOString() })
+          },
+        })
+        assert.deepEqual(await watchWhileWaiting(stopInput(), env, f), { exit: 0 })
+        assert.equal(f.minutes, 6)
+        await writeJsonFile(join(dir, FILES.run('r1')), {})
+        await writeJsonFile(join(dir, FILES.ready), {
+          runId: 'r1',
+          at: new Date().toISOString(),
+          trigger: 'threshold',
+        })
+        assert.deepEqual(await watchWhileWaiting(stopInput(), env, fake()), { exit: 0 })
       })
-      assert.deepEqual(await watchWhileWaiting(stopInput(), env, f), { exit: 0 })
-      assert.equal(f.minutes, 6)
-      await writeJsonFile(join(dir, FILES.run('r1')), {})
-      await writeJsonFile(join(dir, FILES.ready), {
-        runId: 'r1',
-        at: new Date().toISOString(),
-        trigger: 'threshold',
-      })
-      assert.deepEqual(await watchWhileWaiting(stopInput(), env, fake()), { exit: 0 })
-    })
-  })
-
-  it('gives up by itself before Claude Code’s five-hour timeout', async () => {
-    await withFakeHome(async (h) => {
-      await on(h, 10)
-      const env = { ...h.env, SIDEBY_UNATTENDED: '1' }
-      const f = fake()
-      assert.deepEqual(await watchWhileWaiting(stopInput(), env, f), { exit: 0 })
-      assert.ok(f.minutes >= 4 * 60 + 55 && f.minutes < 5 * 60, String(f.minutes))
     })
   })
 })

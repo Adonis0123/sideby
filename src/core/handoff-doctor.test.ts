@@ -27,7 +27,7 @@ async function doctorCodes(h: FakeHome, handoff: object) {
 }
 
 describe('handoff doctor findings', () => {
-  it('warns about the missing Claude tap, Grok hook file and unknown order entries', async () => {
+  it('warns about the missing Claude tap, Grok hook file, unknown order entries and an empty order', async () => {
     await withFakeHome(async (h) => {
       await h.write('.claude/settings.json', '{}\n')
       await h.write('.claude-002/settings.json', '{}\n')
@@ -42,9 +42,6 @@ describe('handoff doctor findings', () => {
       assert.doesNotMatch(order.message, /cc002/)
       assert.ok(report.general.filter((f) => f.code.startsWith('handoff.')).every((f) => f.level === 'warn'))
     })
-  })
-
-  it('warns when an order policy has no accounts listed', async () => {
     await withFakeHome(async (h) => {
       await h.write('.claude/settings.json', '{}\n')
       const { codes } = await doctorCodes(h, { auto: true, families: { claude: { policy: 'order' } } })
@@ -52,7 +49,7 @@ describe('handoff doctor findings', () => {
     })
   })
 
-  it('says nothing when Auto Handoff is off, or once the Grok hook file is there', async () => {
+  it('says nothing when Auto Handoff is off, and drops each warning once its cause is fixed', async () => {
     await withFakeHome(async (h) => {
       await h.write('.claude/settings.json', '{}\n')
       await h.write('.grok/skills/.keep', '')
@@ -60,9 +57,6 @@ describe('handoff doctor findings', () => {
       await h.write('.grok/hooks/sideby-handoff.json', '{}\n')
       assert.ok(!(await doctorCodes(h, { auto: true })).codes.includes('handoff.setup-missing'))
     })
-  })
-
-  it('asks for the refresh when the Claude tap is on without refreshInterval, and not once it is there', async () => {
     await withFakeHome(async (h) => {
       const wrapped = { statusLine: { type: 'command', command: 'sideby statusline-tap' } }
       await h.write('.claude/settings.json', `${JSON.stringify(wrapped)}\n`)

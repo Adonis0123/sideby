@@ -17,7 +17,7 @@ import {
 const at = (day: number, hour: number) => new Date(2026, 9, day, hour)
 
 describe('Pending Decisions', () => {
-  it('keeps each one in a file of the user, with only the fields given', async () => {
+  it('keeps each one in a file of the user, with only the fields given, text trimmed and cut at 4000 characters', async () => {
     await withFakeHome(async (h) => {
       const dir = h.path('state')
       const d = await addPendingDecision(
@@ -44,17 +44,14 @@ describe('Pending Decisions', () => {
       )
       assert.deepEqual(await listPendingDecisions(dir, { now: at(26, 4) }), [d, q])
     })
-  })
-
-  it('cuts text at 4000 characters without splitting one', async () => {
     await withFakeHome(async (h) => {
       const d = await addPendingDecision(h.path('state'), {
         kind: 'deferred',
         family: 'claude',
         text: '字'.repeat(5000),
       })
-      assert.equal([...d.text].length, PENDING_TEXT_MAX)
-      assert.ok(d.text.endsWith('…'))
+      assert.equal([...d.text].length, PENDING_TEXT_MAX, 'long text')
+      assert.ok(d.text.endsWith('…'), 'long text')
     })
   })
 
@@ -128,16 +125,7 @@ describe('Pending Decisions', () => {
     })
   })
 
-  it('skips a file that is not a Pending Decision', async () => {
-    await withFakeHome(async (h) => {
-      const dir = h.path('state')
-      await h.write('state/unattended/pending/abcdefgh-123456.json', '{"id":"abcdefgh-123456"}')
-      await h.write('state/unattended/pending/notes.txt', 'x')
-      assert.deepEqual(await listPendingDecisions(dir, { all: true }), [])
-    })
-  })
-
-  it('never reads or writes through a linked folder, a linked file or a folder others can write to', async () => {
+  it('reads and writes only real records in a folder of the user alone, narrowing one others can read to 700', async () => {
     await withFakeHome(async (h) => {
       const dir = h.path('state')
       const input = { kind: 'deferred' as const, family: 'claude', text: 'x' }
@@ -168,9 +156,12 @@ describe('Pending Decisions', () => {
       await chmod(h.path('state3/unattended'), 0o770)
       await assert.rejects(addPendingDecision(h.path('state3'), input), /real folder you own/)
     })
-  })
-
-  it('narrows an existing folder others can read to 700, and skips a record that is a link', async () => {
+    await withFakeHome(async (h) => {
+      const dir = h.path('state')
+      await h.write('state/unattended/pending/abcdefgh-123456.json', '{"id":"abcdefgh-123456"}')
+      await h.write('state/unattended/pending/notes.txt', 'x')
+      assert.deepEqual(await listPendingDecisions(dir, { all: true }), [], 'not a record')
+    })
     await withFakeHome(async (h) => {
       const dir = h.path('state')
       await h.mkdir('state/unattended/pending')
@@ -190,7 +181,7 @@ describe('Pending Decisions', () => {
         }),
       )
       await symlink(planted, join(pendingDir(dir), 'abcdefgh-654321.json'))
-      assert.deepEqual(await listPendingDecisions(dir, { now: at(26, 3) }), [d])
+      assert.deepEqual(await listPendingDecisions(dir, { now: at(26, 3) }), [d], 'linked record')
     })
   })
 })

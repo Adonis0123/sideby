@@ -58,7 +58,7 @@ const ctxFor = (home: string, extra: Partial<AutostartContext> = {}): AutostartC
 })
 
 describe('autostart', () => {
-  it('is off without a file, and `on` plans the plist and the bootstrap without writing', async () => {
+  it('plans `on` without writing, writes the plist with mode 644 and loads it, and off unloads and removes it', async () => {
     await withFakeHome(async (h) => {
       const { calls, exec } = recorder()
       const ctx = ctxFor(h.home, { exec })
@@ -74,9 +74,6 @@ describe('autostart', () => {
       assert.equal(await stat(autostartPath(h.home)).catch(() => null), null)
       assert.deepEqual(changes(calls), [])
     })
-  })
-
-  it('writes the plist with mode 644, loads it, reports on, and off unloads and removes it', async () => {
     await withFakeHome(async (h) => {
       const { calls, exec } = recorder()
       const ctx = ctxFor(h.home, { exec })
@@ -107,7 +104,7 @@ describe('autostart', () => {
     })
   })
 
-  it('reports a file without the marker as foreign and never touches it', async () => {
+  it('never touches a file it did not write: one without the marker, or one that changed after the plan', async () => {
     await withFakeHome(async (h) => {
       const { calls, exec } = recorder()
       const ctx = ctxFor(h.home, { exec })
@@ -127,9 +124,17 @@ describe('autostart', () => {
       assert.equal(await readFile(path, 'utf8'), '<plist>mine</plist>\n')
       assert.deepEqual(changes(calls), [])
     })
+    await withFakeHome(async (h) => {
+      const { exec } = recorder()
+      const ctx = ctxFor(h.home, { exec })
+      const plan = await planAutostart(ctx, 'on')
+      await h.write('Library/LaunchAgents/dev.sideby.panel.plist', 'someone else\n', 0o644)
+      await assert.rejects(applyAutostart(ctx, plan), /changed since sideby looked at it/)
+      assert.equal(await readFile(autostartPath(h.home), 'utf8'), 'someone else\n')
+    })
   })
 
-  it('reports stale when a recorded path is gone, and `on` rewrites it after unloading the old one', async () => {
+  it('rewrites an agent that starts another sideby: `on` reports stale and unloads it first, refresh points it at the sideby in use and never creates one', async () => {
     await withFakeHome(async (h) => {
       const { calls, exec } = recorder()
       const gone = h.path('gone', 'main.js')
@@ -149,6 +154,18 @@ describe('autostart', () => {
       await applyAutostart(ctx, plan)
       assert.equal((await autostartStatus(ctx)).state, 'on')
       assert.equal(changes(calls).length, 2)
+    })
+    await withFakeHome(async (h) => {
+      const { calls, exec } = recorder()
+      assert.deepEqual(await refreshAutostart(ctxFor(h.home, { exec })), { rewritten: false, state: 'off' })
+      assert.equal(await stat(autostartPath(h.home)).catch(() => null), null)
+      const first = ctxFor(h.home, { exec, launcher: OTHER })
+      await applyAutostart(first, await planAutostart(first, 'on'))
+      const ctx = ctxFor(h.home, { exec })
+      assert.equal((await autostartStatus(ctx)).current, false)
+      assert.equal((await refreshAutostart(ctx)).rewritten, true)
+      assert.equal((await autostartStatus(ctx)).current, true)
+      assert.equal(calls.filter((c) => c[1] === 'bootstrap').length, 2)
     })
   })
 
@@ -181,21 +198,6 @@ describe('autostart', () => {
     })
   })
 
-  it('refresh rewrites an existing agent to point at the sideby in use, and never creates one', async () => {
-    await withFakeHome(async (h) => {
-      const { calls, exec } = recorder()
-      assert.deepEqual(await refreshAutostart(ctxFor(h.home, { exec })), { rewritten: false, state: 'off' })
-      assert.equal(await stat(autostartPath(h.home)).catch(() => null), null)
-      const first = ctxFor(h.home, { exec, launcher: OTHER })
-      await applyAutostart(first, await planAutostart(first, 'on'))
-      const ctx = ctxFor(h.home, { exec })
-      assert.equal((await autostartStatus(ctx)).current, false)
-      assert.equal((await refreshAutostart(ctx)).rewritten, true)
-      assert.equal((await autostartStatus(ctx)).current, true)
-      assert.equal(calls.filter((c) => c[1] === 'bootstrap').length, 2)
-    })
-  })
-
   it('refuses an entry in the npx cache or a temporary folder, a path with control characters, and other systems', async () => {
     await withFakeHome(async (h) => {
       const cases: [Partial<AutostartContext>, string][] = [
@@ -223,7 +225,7 @@ describe('autostart', () => {
     })
   })
 
-  it('does not run launchctl for a HOME that is not the login home, and says so', async () => {
+  it('keeps a HOME that is not the login home away from launchctl and the real Windows Startup folder', async () => {
     await withFakeHome(async (h) => {
       const { calls, exec } = recorder()
       const ctx = ctxFor(h.home, { exec, loginHome: '/Users/someone-else' })
@@ -232,23 +234,28 @@ describe('autostart', () => {
       assert.match(r.note!, /not your login home/)
       assert.deepEqual(changes(calls), [])
     })
-  })
-
-  it('refuses to apply when the file changed after the plan', async () => {
     await withFakeHome(async (h) => {
-      const { exec } = recorder()
-      const ctx = ctxFor(h.home, { exec })
-      const plan = await planAutostart(ctx, 'on')
-      await h.write('Library/LaunchAgents/dev.sideby.panel.plist', 'someone else\n', 0o644)
-      await assert.rejects(applyAutostart(ctx, plan), /changed since sideby looked at it/)
-      assert.equal(await readFile(autostartPath(h.home), 'utf8'), 'someone else\n')
+      const { calls, exec } = recorder()
+      const wsl = { distro: 'Ubuntu', mount: '/mnt' }
+      const ctx = ctxFor(h.home, { exec, platform: 'linux', wsl, loginHome: '/home/someone' })
+      const s = await autostartStatus(ctx)
+      assert.equal(s.path, join(h.home, '.sideby-windows-startup', 'sideby-panel.vbs'))
+      assert.deepEqual(calls, [])
     })
   })
 
-  it('escapes XML in paths', () => {
-    const text = plistContent(['/opt/a&b<c>/node', '/x'])
-    assert.ok(text.includes('/opt/a&amp;b&lt;c&gt;/node'))
-    assert.deepEqual(parseProgramArguments(text), ['/opt/a&b<c>/node', '/x'])
+  it('escapes arguments for the plist (XML) and the desktop entry (quotes, doubled %)', () => {
+    {
+      const text = plistContent(['/opt/a&b<c>/node', '/x'])
+      assert.ok(text.includes('/opt/a&amp;b&lt;c&gt;/node'))
+      assert.deepEqual(parseProgramArguments(text), ['/opt/a&b<c>/node', '/x'])
+    }
+    {
+      const exec = desktopContent(['/opt/my node', '/a%b', 'x"$'])
+        .split('\n')
+        .find((l) => l.startsWith('Exec='))
+      assert.equal(exec, 'Exec="/opt/my node" "/a%%b" "x\\"\\$"')
+    }
   })
 
   it('writes an XDG autostart entry on Linux, runs nothing, and removes only its own file', async () => {
@@ -278,14 +285,7 @@ describe('autostart', () => {
     })
   })
 
-  it('quotes desktop entry arguments and doubles %', () => {
-    const exec = desktopContent(['/opt/my node', '/a%b', 'x"$'])
-      .split('\n')
-      .find((l) => l.startsWith('Exec='))
-    assert.equal(exec, 'Exec="/opt/my node" "/a%%b" "x\\"\\$"')
-  })
-
-  it('under WSL writes a Startup script that runs wsl.exe hidden and waits with the panel', async () => {
+  it('under WSL writes a Startup script that runs wsl.exe hidden into the Startup folder cmd.exe names for the login home', async () => {
     await withFakeHome(async (h) => {
       const { calls, exec } = recorder()
       const startupDir = join(h.home, 'Startup')
@@ -317,20 +317,6 @@ describe('autostart', () => {
       const spaced = await planAutostart({ ...ctx, wsl: { distro: 'My Linux', mount: '/mnt' } }, 'on')
       assert.equal(spaced.blocked?.code, 'unsafe-path')
     })
-  })
-
-  it('under WSL keeps another HOME out of the real Windows Startup folder', async () => {
-    await withFakeHome(async (h) => {
-      const { calls, exec } = recorder()
-      const wsl = { distro: 'Ubuntu', mount: '/mnt' }
-      const ctx = ctxFor(h.home, { exec, platform: 'linux', wsl, loginHome: '/home/someone' })
-      const s = await autostartStatus(ctx)
-      assert.equal(s.path, join(h.home, '.sideby-windows-startup', 'sideby-panel.vbs'))
-      assert.deepEqual(calls, [])
-    })
-  })
-
-  it('under WSL asks cmd.exe for the Startup folder of the login home', async () => {
     await withFakeHome(async (h) => {
       const calls: string[][] = []
       const exec = async (file: string, args: readonly string[]) => {

@@ -14,51 +14,52 @@ const snap = (
 })
 
 describe('loginBeforeLine', () => {
-  it('names the current login and its Same Login peers', () => {
-    const line = loginBeforeLine('codex:team', snap('me@example.com', ['codex:main']))
-    assert.match(line!, /signed in as me@example\.com, the same login as codex:main/)
-    assert.match(line!, /private window/)
-  })
-
-  it('says nothing for a signed-out Account or one without an email', () => {
+  it('names the current login and its Same Login peers, and says nothing when signed out or without an email', () => {
+    {
+      const line = loginBeforeLine('codex:team', snap('me@example.com', ['codex:main']))
+      assert.match(line!, /signed in as me@example\.com, the same login as codex:main/)
+      assert.match(line!, /private window/)
+    }
     assert.equal(loginBeforeLine('codex:team', snap(undefined, [], 'logged-out')), undefined)
     assert.equal(loginBeforeLine('codex:team', snap(undefined)), undefined)
   })
 })
 
 describe('loginAfterLine', () => {
-  it('reports a login of its own, and the quota it no longer shares', () => {
-    const r = loginAfterLine('codex:team', snap('me@example.com', ['codex:main']), snap('team@example.com'))
-    assert.deepEqual(r, {
-      line: 'codex:team is signed in as team@example.com; it no longer shares a quota with codex:main.',
-      ok: true,
-    })
+  it('reports a login of its own, the quota it no longer shares, and a plain re-sign-in of the same login quietly', () => {
+    {
+      const r = loginAfterLine('codex:team', snap('me@example.com', ['codex:main']), snap('team@example.com'))
+      assert.deepEqual(r, {
+        line: 'codex:team is signed in as team@example.com; it no longer shares a quota with codex:main.',
+        ok: true,
+      })
+    }
+    {
+      const r = loginAfterLine('claude:work', snap('me@example.com'), snap('me@example.com'))
+      assert.deepEqual(r, { line: 'claude:work is signed in as me@example.com.', ok: true })
+    }
   })
 
-  it('warns when the browser signed in as the same login again', () => {
-    const before = snap('me@example.com', ['codex:main'])
-    const r = loginAfterLine('codex:team', before, before)
-    assert.equal(r!.ok, false)
-    assert.match(r!.line, /still signed in as me@example\.com, the same login as codex:main/)
-    assert.match(r!.line, /sideby login codex:team` again/)
-  })
-
-  it('warns when a new sign-in became the same login as another Account', () => {
-    const r = loginAfterLine(
-      'codex:team',
-      snap(undefined, [], 'logged-out'),
-      snap('me@example.com', ['codex:main']),
-    )
-    assert.equal(r!.ok, false)
-    assert.match(
-      r!.line,
-      /now signed in as me@example\.com, the same login as codex:main, so they share one quota/,
-    )
-  })
-
-  it('keeps a plain re-sign-in of the same login quiet', () => {
-    const r = loginAfterLine('claude:work', snap('me@example.com'), snap('me@example.com'))
-    assert.deepEqual(r, { line: 'claude:work is signed in as me@example.com.', ok: true })
+  it('warns when the sign-in is the same login as another Account, again or newly', () => {
+    {
+      const before = snap('me@example.com', ['codex:main'])
+      const r = loginAfterLine('codex:team', before, before)
+      assert.equal(r!.ok, false)
+      assert.match(r!.line, /still signed in as me@example\.com, the same login as codex:main/)
+      assert.match(r!.line, /sideby login codex:team` again/)
+    }
+    {
+      const r = loginAfterLine(
+        'codex:team',
+        snap(undefined, [], 'logged-out'),
+        snap('me@example.com', ['codex:main']),
+      )
+      assert.equal(r!.ok, false)
+      assert.match(
+        r!.line,
+        /now signed in as me@example\.com, the same login as codex:main, so they share one quota/,
+      )
+    }
   })
 
   it('says when the Account is still signed out, and nothing when the state is unknown', () => {

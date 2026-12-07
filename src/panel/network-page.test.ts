@@ -112,7 +112,7 @@ function deferred<T>() {
 }
 
 describe('network Panel routes', () => {
-  it('serves the reusable page with sideby chrome and only the routes it needs', async () => {
+  it('serves the Portal-loadable page with sideby chrome and only the routes it needs, apart from the accounts view', async () => {
     const s = await serve()
     try {
       const page = await request(s.port, 'GET', '/', { host: s.host })
@@ -139,6 +139,20 @@ describe('network Panel routes', () => {
     } finally {
       await s.close()
     }
+    const accounts = await serve('accounts')
+    try {
+      assert.equal((await request(accounts.port, 'GET', '/', { host: accounts.host })).status, 200)
+      assert.notEqual(
+        (await request(accounts.port, 'GET', '/api/state', { host: accounts.host })).status,
+        404,
+        'the accounts view mounts its state',
+      )
+    } finally {
+      await accounts.close()
+    }
+    const panel = await import('../network/panel.ts')
+    assert.equal(typeof panel.createPanelHandler, 'function')
+    assert.equal(typeof panel.createRuntime, 'function')
   })
 
   it('keeps Host, Origin and token checks on allowed routes', async () => {
@@ -162,22 +176,6 @@ describe('network Panel routes', () => {
     } finally {
       await s.close()
     }
-  })
-
-  it('leaves the ordinary accounts view mounted as before', async () => {
-    const s = await serve('accounts')
-    try {
-      assert.equal((await request(s.port, 'GET', '/', { host: s.host })).status, 200)
-      assert.notEqual((await request(s.port, 'GET', '/api/state', { host: s.host })).status, 404)
-    } finally {
-      await s.close()
-    }
-  })
-
-  it('exports a Portal-loadable network module', async () => {
-    const panel = await import('../network/panel.ts')
-    assert.equal(typeof panel.createPanelHandler, 'function')
-    assert.equal(typeof panel.createRuntime, 'function')
   })
 })
 

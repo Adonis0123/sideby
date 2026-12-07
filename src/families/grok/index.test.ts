@@ -46,7 +46,7 @@ describe('grok family', () => {
     })
   })
 
-  it('replaces a hooks symlink with a real copy without touching the main account', async () => {
+  it('replaces a hooks or subscription config.toml symlink with a real copy, only reports an API one, and never touches the main account', async () => {
     await withFakeHome(async (h) => {
       await seedMain(h)
       const rt = await createRuntime({ env: h.env, builtins })
@@ -72,9 +72,6 @@ describe('grok family', () => {
       assert.equal((await lstat(h.path('.grok-work/hooks/pre.sh'))).mode & 0o777, 0o755)
       assert.deepEqual(await findings(rt, 'grok:work'), [])
     })
-  })
-
-  it('repairs a subscription config.toml link but only reports an API account one', async () => {
     await withFakeHome(async (h) => {
       await seedMain(h)
       const rt = await createRuntime({ env: h.env, builtins })

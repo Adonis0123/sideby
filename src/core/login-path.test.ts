@@ -5,7 +5,7 @@ import { withFakeHome } from '../../testing/index.ts'
 import { loginShellPath, mergePaths, parseMarkedPath } from './login-path.ts'
 
 describe('login shell PATH', () => {
-  it('merges the PATH the login shell prints between the markers, ignoring rc noise', async () => {
+  it('merges the PATH the login shell prints between the markers, ignoring rc noise, also when the shell then hangs', async () => {
     await withFakeHome(async (h) => {
       // A fake shell: rc noise on stdout and stderr, then runs the script with a PATH it extends, then more noise.
       const shell = await h.write(
@@ -22,6 +22,16 @@ echo "bye"
       const r = await loginShellPath({ ...h.env, PATH: '/usr/bin:/bin' }, { shell })
       assert.equal(r.source, 'login-shell')
       assert.equal(r.path, `${h.home}/.local/bin:/opt/fake/bin:/usr/bin:/bin`)
+    })
+    await withFakeHome(async (h) => {
+      const hang = await h.write(
+        'hang-shell',
+        '#!/bin/sh\nPATH="/opt/x/bin:$PATH"; export PATH\n/bin/sh -c "$2"\nsleep 30\n',
+        0o755,
+      )
+      const r = await loginShellPath({ ...h.env, PATH: '/usr/bin' }, { shell: hang, timeoutMs: 500 })
+      assert.equal(r.source, 'login-shell')
+      assert.equal(r.path, '/opt/x/bin:/usr/bin')
     })
   })
 
@@ -42,19 +52,6 @@ echo "bye"
       const silent = await h.write('silent-shell', '#!/bin/sh\necho hello\nexit 3\n', 0o755)
       const none = await loginShellPath(env, { shell: silent })
       assert.deepEqual([none.source, none.path], ['fallback', '/usr/bin:/bin'])
-    })
-  })
-
-  it('keeps a PATH the shell printed even when the shell then hangs', async () => {
-    await withFakeHome(async (h) => {
-      const hang = await h.write(
-        'hang-shell',
-        '#!/bin/sh\nPATH="/opt/x/bin:$PATH"; export PATH\n/bin/sh -c "$2"\nsleep 30\n',
-        0o755,
-      )
-      const r = await loginShellPath({ ...h.env, PATH: '/usr/bin' }, { shell: hang, timeoutMs: 500 })
-      assert.equal(r.source, 'login-shell')
-      assert.equal(r.path, '/opt/x/bin:/usr/bin')
     })
   })
 

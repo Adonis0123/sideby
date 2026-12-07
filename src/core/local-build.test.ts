@@ -162,7 +162,7 @@ describe('Local Build switch', () => {
     })
   })
 
-  it('starts the skill on its own for the Panel, so the answer does not wait for the network', async () => {
+  it('starts the skill on its own for the Panel without waiting, or once the lock is free, and restarts the background Panel last (after-install.ts)', async () => {
     await withFakeHome(async (h) => {
       const d = dirsOf(h)
       const ran = machine('0.15.0')
@@ -173,9 +173,7 @@ describe('Local Build switch', () => {
       assert.deepEqual([r.ok, r.skillSyncStarted, r.skillSynced], [true, true, undefined])
       assert.deepEqual(ran, ['detached: sideby update --skill --yes'])
     })
-  })
-
-  it('starts the skill once the lock is free and restarts the background Panel last (after-install.ts)', async () => {
+    unbind?.()
     await withFakeHome(async (h) => {
       const d = dirsOf(h)
       const paths = resolvePaths(h.env)
@@ -211,7 +209,7 @@ describe('Local Build switch', () => {
     })
   })
 
-  it('installs the latest npm package when the kept one is older', async () => {
+  it("installs the latest npm package when the kept one is older, into npm's own global prefix from a pnpm script", async () => {
     await withFakeHome(async (h) => {
       const d = dirsOf(h)
       const ran = machine('0.16.0')
@@ -222,9 +220,7 @@ describe('Local Build switch', () => {
       assert.equal(r.ok, true)
       assert.deepEqual(ran, ['npm install -g sideby@0.16.0', 'sideby update --skill --yes'])
     })
-  })
-
-  it("installs into npm's own global prefix from a pnpm script, not into pnpm's --dir", async () => {
+    unbind?.()
     await withFakeHome(async (h) => {
       const d = dirsOf(h)
       machine('0.16.0')
@@ -255,21 +251,6 @@ describe('Local Build switch', () => {
     })
   })
 
-  it('links the Local Build back when the install fails, so sideby never goes missing', async () => {
-    await withFakeHome(async (h) => {
-      const d = dirsOf(h)
-      machine('0.16.0', 1)
-      await pkgAt(globalPkg(d), '0.15.0')
-      await pkgAt(pkgDir(d), '0.16.0', localBuild)
-      await linkGlobal(d)
-      const r = await switchLocal(resolvePaths(h.env), d, 'npm', h.env)
-      assert.equal(r.ok, false)
-      assert.match(r.message, /npm install -g sideby@0\.16\.0/)
-      assert.equal(await readlink(globalPkg(d)), pkgDir(d))
-      assert.equal((await localStatus(d)).kept, '0.15.0')
-    })
-  })
-
   it('refuses the Local Build when there is none, and changes nothing when already there', async () => {
     await withFakeHome(async (h) => {
       const d = dirsOf(h)
@@ -297,7 +278,7 @@ describe('a build must read the config before it goes live (ADR-0080)', () => {
   }
   const oldError = `${JSON.stringify({ schemaVersion: 1, error: '/path/to/config.json: /claude/futureKey schema is false; see schemas/config.json', code: 'config' }, null, 2)}\n`
 
-  it('says what a build that cannot read the config said, and nothing for one that can', async () => {
+  it('says what a build that cannot read the config said, running it with the same HOME and config folder and no update check', async () => {
     await withFakeHome(async (h) => {
       await buildThat(h.path('bad'), 1, oldError)
       assert.equal(
@@ -308,9 +289,6 @@ describe('a build must read the config before it goes live (ADR-0080)', () => {
       assert.equal(await configReadProblem(h.path('good'), h.env), null)
       assert.match((await configReadProblem(h.path('missing'), h.env)) ?? '', /Cannot find module/)
     })
-  })
-
-  it('runs the build with the same HOME and config folder, and no update check', async () => {
     await withFakeHome(async (h) => {
       const seen: { args: readonly string[]; env: Env }[] = []
       await configReadProblem(h.path('b'), h.env, async (_file, args, opts) => {
@@ -324,7 +302,20 @@ describe('a build must read the config before it goes live (ADR-0080)', () => {
     })
   })
 
-  it('keeps the npm package when the Local Build cannot read the config', async () => {
+  it('keeps a working sideby when a switch fails: links the Local Build back after a failed install, keeps npm when the Local Build cannot read the config', async () => {
+    await withFakeHome(async (h) => {
+      const d = dirsOf(h)
+      machine('0.16.0', 1)
+      await pkgAt(globalPkg(d), '0.15.0')
+      await pkgAt(pkgDir(d), '0.16.0', localBuild)
+      await linkGlobal(d)
+      const r = await switchLocal(resolvePaths(h.env), d, 'npm', h.env)
+      assert.equal(r.ok, false)
+      assert.match(r.message, /npm install -g sideby@0\.16\.0/)
+      assert.equal(await readlink(globalPkg(d)), pkgDir(d))
+      assert.equal((await localStatus(d)).kept, '0.15.0')
+    })
+    unbind?.()
     await withFakeHome(async (h) => {
       const d = dirsOf(h)
       unbind = bindUpdateDeps({

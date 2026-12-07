@@ -28,7 +28,7 @@ describe('Claude Code version', () => {
     assert.equal(versionAtLeast('1.9.999', MOD_MIN_VERSION), false)
   })
 
-  it('asks a binary once, and again after it changes', async () => {
+  it('asks a binary once, again after it changes, and gives no version when it cannot answer', async () => {
     await withFakeHome(async (h) => {
       const bin = await h.write('bin-claude', '#!/bin/sh\n', 0o755)
       const state = h.path('state')
@@ -46,16 +46,17 @@ describe('Claude Code version', () => {
       const kept = JSON.parse(await readFile(join(state, 'cache', 'claude-version.json'), 'utf8'))
       assert.equal(kept.version, '2.1.300')
     })
-  })
-
-  it('gives no version when the binary cannot answer', async () => {
     await withFakeHome(async (h) => {
       const bin = await h.write('bin-claude', '#!/bin/sh\n', 0o755)
       const fail = async () => {
         throw new Error('exit 1')
       }
-      assert.equal(await claudeVersion(bin, h.env, h.path('state'), fail), undefined)
-      assert.equal(await claudeVersion(h.path('missing'), h.env, h.path('state'), fail), undefined)
+      assert.equal(await claudeVersion(bin, h.env, h.path('state'), fail), undefined, 'failing binary')
+      assert.equal(
+        await claudeVersion(h.path('missing'), h.env, h.path('state'), fail),
+        undefined,
+        'missing binary',
+      )
     })
   })
 })
@@ -63,7 +64,7 @@ describe('Claude Code version', () => {
 describe('withClaudeMod', () => {
   const at = (version: string) => async () => `${version} (Claude Code)\n`
 
-  it('puts --plugin-dir first, so a subcommand such as `mcp list` and a prompt after -- both still work', async () => {
+  it('puts --plugin-dir first for an interactive run of a Claude Code that runs mods, and leaves other runs alone', async () => {
     await withFakeHome(async (h) => {
       const bin = await h.write('bin-claude', '#!/bin/sh\n', 0o755)
       const opts = { bin, env: h.env, stateDir: h.path('state'), dir: '/pkg/mods/claude', run: at('2.1.300') }
@@ -80,9 +81,6 @@ describe('withClaudeMod', () => {
         '-p',
       ])
     })
-  })
-
-  it('leaves the arguments alone for a headless run, an older Claude Code or no Claude Code', async () => {
     await withFakeHome(async (h) => {
       const bin = await h.write('bin-claude', '#!/bin/sh\n', 0o755)
       const base = { env: h.env, dir: '/pkg/mods/claude' }
@@ -90,14 +88,17 @@ describe('withClaudeMod', () => {
       assert.deepEqual(
         await withClaudeMod(args, { ...base, bin, stateDir: h.path('s1'), run: at('2.1.300') }),
         args,
+        'headless',
       )
       assert.deepEqual(
         await withClaudeMod([], { ...base, bin, stateDir: h.path('s2'), run: at('2.1.286') }),
         [],
+        'older Claude Code',
       )
       assert.deepEqual(
         await withClaudeMod([], { ...base, bin: null, stateDir: h.path('s3'), run: at('2.1.300') }),
         [],
+        'no Claude Code',
       )
     })
   })
@@ -125,7 +126,7 @@ describe('sideby run loads the mod (spec §3.32 step 3)', () => {
     return createRuntime({ env: h.env, builtins })
   }
 
-  it('gives a Claude Code that runs mods the mod folder, and writes nothing into an Account', async () => {
+  it('gives only a Claude Code that runs mods the mod folder, never for sign-in or with claudeMod off, writing nothing into an Account', async () => {
     await withFakeHome(async (h) => {
       const rt = await setup(h, '2.1.300')
       const before = await snapshot(h.home)
@@ -140,20 +141,17 @@ describe('sideby run loads the mod (spec §3.32 step 3)', () => {
         '.local/state/sideby/cache/claude-version.json',
       ])
     })
-  })
-
-  it('leaves it out for an older Claude Code, under config claudeMod false, and for sign-in', async () => {
     await withFakeHome(async (h) => {
       const old = await setup(h, '2.1.286')
-      assert.deepEqual((await old.prepareLaunch('claude:001', [], 'run')).args, [])
+      assert.deepEqual((await old.prepareLaunch('claude:001', [], 'run')).args, [], 'older Claude Code')
     })
     await withFakeHome(async (h) => {
       const off = await setup(h, '2.1.300', { claudeMod: false })
-      assert.deepEqual((await off.prepareLaunch('claude:001', [], 'run')).args, [])
+      assert.deepEqual((await off.prepareLaunch('claude:001', [], 'run')).args, [], 'claudeMod false')
     })
     await withFakeHome(async (h) => {
       const rt = await setup(h, '2.1.300')
-      assert.ok(!(await rt.prepareLaunch('claude:001', [], 'login')).args.includes('--plugin-dir'))
+      assert.ok(!(await rt.prepareLaunch('claude:001', [], 'login')).args.includes('--plugin-dir'), 'sign-in')
     })
   })
 })

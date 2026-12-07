@@ -35,7 +35,7 @@ const settings = (h: Parameters<typeof handoffSettings>[0]['handoff']) => handof
 const pick = (ref: string) => ({ kind: 'pick', ref })
 
 describe('selectNext', () => {
-  it('waits when the full window resets within the configured minutes, not one minute later', () => {
+  it('waits for the origin’s fullest window only when it resets in time and the session resumes by itself', () => {
     const base = { candidates: [acct('claude:002')], aliases: {}, used: [], now: NOW }
     const s = settings({ auto: true, sameFamily: true })
     assert.deepEqual(
@@ -48,6 +48,7 @@ describe('selectNext', () => {
         kind: 'wait',
         until: inMinutes(30),
       },
+      'resets within the configured minutes: wait',
     )
     assert.deepEqual(
       selectNext({
@@ -56,42 +57,48 @@ describe('selectNext', () => {
         settings: s,
       }),
       pick('claude:002'),
+      'one minute later: pick',
     )
-  })
 
-  it('never waits when the session cannot go on by itself, nor when the user asked to move on', () => {
-    const base = { candidates: [acct('claude:002')], aliases: {}, used: [], now: NOW }
-    const s = settings({ auto: true, sameFamily: true })
     const full = (resumesAtReset?: boolean) =>
       acct('claude:001', {
         quota: quota(96, 10),
         ...(resumesAtReset === undefined ? {} : { resumesAtReset }),
       })
-    assert.deepEqual(selectNext({ ...base, origin: full(false), settings: s }), pick('claude:002'))
-    assert.deepEqual(selectNext({ ...base, origin: full(), settings: s }), pick('claude:002'))
+    assert.deepEqual(
+      selectNext({ ...base, origin: full(false), settings: s }),
+      pick('claude:002'),
+      'cannot resume: no wait',
+    )
+    assert.deepEqual(
+      selectNext({ ...base, origin: full(), settings: s }),
+      pick('claude:002'),
+      'resume unknown: no wait',
+    )
     assert.deepEqual(
       selectNext({ ...base, origin: full(true), settings: s, manual: true }),
       pick('claude:002'),
+      'user asked to move on: no wait',
     )
-    assert.equal(selectNext({ ...base, origin: full(true), settings: s }).kind, 'wait')
-  })
+    assert.equal(selectNext({ ...base, origin: full(true), settings: s }).kind, 'wait', 'resumes: wait')
 
-  it('ahead, counts the fullest window past prepareAt as full: the plan read at the threshold already says wait', () => {
-    const base = { candidates: [acct('claude:002')], aliases: {}, used: [], now: NOW }
-    const s = settings({ auto: true, sameFamily: true })
     const at = (used: number) => acct('claude:001', { quota: quota(used, 20), resumesAtReset: true })
-    assert.deepEqual(selectNext({ ...base, origin: at(90), settings: s }), pick('claude:002'))
-    assert.deepEqual(selectNext({ ...base, origin: at(90), settings: s, ahead: true }), {
-      kind: 'wait',
-      until: inMinutes(20),
-    })
-    // Below prepareAt it is too early to say the window will be full before it resets.
-    assert.deepEqual(selectNext({ ...base, origin: at(70), settings: s, ahead: true }), pick('claude:002'))
-  })
+    assert.deepEqual(
+      selectNext({ ...base, origin: at(90), settings: s }),
+      pick('claude:002'),
+      'past prepareAt, not ahead: pick',
+    )
+    assert.deepEqual(
+      selectNext({ ...base, origin: at(90), settings: s, ahead: true }),
+      { kind: 'wait', until: inMinutes(20) },
+      'ahead, past prepareAt counts as full: wait',
+    )
+    assert.deepEqual(
+      selectNext({ ...base, origin: at(70), settings: s, ahead: true }),
+      pick('claude:002'),
+      'ahead, below prepareAt is too early: pick',
+    )
 
-  it('ahead, looks only at the fullest window: a weekly window that resets in days means no wait', () => {
-    const base = { candidates: [acct('claude:002')], aliases: {}, used: [], now: NOW }
-    const s = settings({ auto: true, sameFamily: true })
     const two = (weekly: number): QuotaResult => ({
       status: 'ok',
       windows: [
@@ -101,18 +108,20 @@ describe('selectNext', () => {
       observedAt: NOW.toISOString(),
       source: 'test',
     })
-    const origin = (weekly: number) => acct('claude:001', { quota: two(weekly), resumesAtReset: true })
+    const weeklyOrigin = (weekly: number) => acct('claude:001', { quota: two(weekly), resumesAtReset: true })
     assert.deepEqual(
-      selectNext({ ...base, origin: origin(94), settings: s, ahead: true }),
+      selectNext({ ...base, origin: weeklyOrigin(94), settings: s, ahead: true }),
       pick('claude:002'),
+      'ahead, fullest window resets in days: pick',
     )
-    assert.deepEqual(selectNext({ ...base, origin: origin(50), settings: s, ahead: true }), {
-      kind: 'wait',
-      until: inMinutes(20),
-    })
+    assert.deepEqual(
+      selectNext({ ...base, origin: weeklyOrigin(50), settings: s, ahead: true }),
+      { kind: 'wait', until: inMinutes(20) },
+      'ahead, fullest window is the 5h one: wait',
+    )
   })
 
-  it('follows an order list and resolves short commands', () => {
+  it('ranks by a written order list with short commands, else by pressure, ready or unknown before API', () => {
     const r = selectNext({
       origin,
       candidates: [acct('claude:002', { quota: quota(5) }), acct('codex:main', { quota: quota(50) })],
@@ -125,10 +134,34 @@ describe('selectNext', () => {
       used: [],
       now: NOW,
     })
-    assert.deepEqual(r, pick('codex:main'))
+    assert.deepEqual(r, pick('codex:main'), 'order list with short commands')
+    const byPressure = selectNext({
+      origin,
+      candidates: [acct('claude:002', { quota: quota(50) }), acct('claude:003', { quota: quota(20) })],
+      settings: settings({ auto: true, sameFamily: true }),
+      aliases: {},
+      used: [],
+      now: NOW,
+    })
+    assert.deepEqual(byPressure, pick('claude:003'), 'no order: by pressure')
+    const unknownFirst = selectNext({
+      origin,
+      candidates: [
+        acct('claude:api', { kind: 'api' }),
+        acct('codex:main', { quota: { status: 'unavailable', reason: 'no-session' } }),
+      ],
+      settings: settings({
+        auto: true,
+        families: { claude: { policy: 'order', order: ['claude:api', 'codex:main'] } },
+      }),
+      aliases: {},
+      used: [],
+      now: NOW,
+    })
+    assert.deepEqual(unknownFirst, pick('codex:main'), 'unknown Quota before an API account in an order list')
   })
 
-  it('skips used, full, signed-out, missing-host and non-receiving Accounts', () => {
+  it('skips used, full, signed-out, missing-host and non-receiving Accounts, full meaning the Takeover Limit', () => {
     const r = selectNext({
       origin,
       candidates: [
@@ -144,41 +177,129 @@ describe('selectNext', () => {
       used: ['claude:002'],
       now: NOW,
     })
-    assert.deepEqual(r, pick('claude:007'))
+    assert.deepEqual(r, pick('claude:007'), 'skips each kind')
+    const candidates = [acct('claude:002', { quota: quota(86) }), acct('claude:003', { quota: quota(60) })]
+    const base = { origin, candidates, aliases: {}, used: [], now: NOW }
+    assert.deepEqual(
+      selectNext({ ...base, settings: settings({ auto: true, sameFamily: true }) }),
+      pick('claude:003'),
+      'threshold 95: the limit is 85, so 86% is full',
+    )
+    const low = selectNext({
+      ...base,
+      settings: settings({ auto: true, sameFamily: true, prepareAt: 50, threshold: 70 }),
+    })
+    assert.equal(low.kind, 'none', 'threshold 70: the limit is 60, so 60% is full too')
   })
 
-  it('suggests a setting only when it would bring in an account that can take over', () => {
-    const candidates = [
+  it('reports the earliest reset when every Account that may take over is full', () => {
+    const r = selectNext({
+      origin,
+      candidates: [acct('claude:002', { quota: quota(70, 45) })],
+      settings: settings({ auto: true, sameFamily: true, prepareAt: 50, threshold: 60 }),
+      aliases: {},
+      used: [],
+      now: NOW,
+    })
+    assert.deepEqual(
+      r,
+      {
+        kind: 'none',
+        reason: 'every account that may take over is full or signed out',
+        earliestReset: { ref: 'claude:002', at: inMinutes(45) },
+      },
+      'already at the user’s threshold',
+    )
+    const two = selectNext({
+      origin,
+      candidates: [
+        acct('claude:002', { quota: quota(99, 200) }),
+        acct('claude:003', { quota: quota(99, 90) }),
+      ],
+      settings: settings({ auto: true, sameFamily: true }),
+      aliases: {},
+      used: [],
+      now: NOW,
+    })
+    assert.equal(two.kind, 'none', 'two full Accounts')
+    assert.deepEqual(
+      two.kind === 'none' && two.earliestReset,
+      { ref: 'claude:003', at: inMinutes(90) },
+      'two full Accounts: the earlier reset',
+    )
+  })
+
+  it('gates Families by sameFamily, otherFamilies and familyOrder, naming a setting only when it would help', () => {
+    const blocked = [
       acct('claude:002', { installed: false }),
       acct('claude:003', { receive: false }),
       acct('codex:work', { kind: 'api', installed: false }),
     ]
     assert.deepEqual(
-      selectNext({ origin, candidates, settings: settings({ auto: true }), aliases: {}, used: [], now: NOW }),
+      selectNext({
+        origin,
+        candidates: blocked,
+        settings: settings({ auto: true }),
+        aliases: {},
+        used: [],
+        now: NOW,
+      }),
       { kind: 'none', reason: 'no account may take over' },
+      'no setting would bring in an account',
     )
-  })
 
-  it('leaves out the same Family unless sameFamily is on, and API accounts unless api is on (ADR-0046)', () => {
-    const candidates = [acct('claude:002'), acct('codex:work', { kind: 'api' })]
-    const base = { origin, candidates, aliases: {}, used: [], now: NOW }
-    assert.deepEqual(selectNext({ ...base, settings: settings({ auto: true }) }), {
-      kind: 'none',
-      reason:
-        'no account may take over; not allowed now: accounts of the same AI (`handoff.sameFamily`), API accounts (`handoff.api`)',
-    })
+    const mixed = [acct('claude:002'), acct('codex:work', { kind: 'api' })]
+    const mixedBase = { origin, candidates: mixed, aliases: {}, used: [], now: NOW }
     assert.deepEqual(
-      selectNext({ ...base, settings: settings({ auto: true, api: true }) }),
+      selectNext({ ...mixedBase, settings: settings({ auto: true }) }),
+      {
+        kind: 'none',
+        reason:
+          'no account may take over; not allowed now: accounts of the same AI (`handoff.sameFamily`), API accounts (`handoff.api`)',
+      },
+      'names both settings',
+    )
+    assert.deepEqual(
+      selectNext({ ...mixedBase, settings: settings({ auto: true, api: true }) }),
       pick('codex:work'),
+      'api on',
     )
     assert.deepEqual(
-      selectNext({ ...base, settings: settings({ auto: true, sameFamily: true }) }),
+      selectNext({ ...mixedBase, settings: settings({ auto: true, sameFamily: true }) }),
       pick('claude:002'),
+      'sameFamily on',
+    )
+
+    const candidates = [acct('codex:main', { quota: quota(20) }), acct('grok:main', { quota: quota(5) })]
+    const base = { origin, candidates, aliases: {}, used: [], now: NOW }
+    assert.equal(
+      selectNext({ ...base, settings: settings({ auto: true }) }).kind,
+      'none',
+      'other Families need otherFamilies',
+    )
+    assert.deepEqual(
+      selectNext({ ...base, settings: settings({ auto: true, otherFamilies: true }) }),
+      pick('codex:main'),
+      'no familyOrder: Families as the candidates come, own ranking inside',
+    )
+    assert.deepEqual(
+      selectNext({ ...base, settings: settings({ auto: true, otherFamilies: true, familyOrder: ['grok'] }) }),
+      pick('grok:main'),
+      'familyOrder',
+    )
+    assert.deepEqual(
+      selectNext({
+        ...base,
+        candidates: [...candidates, acct('claude:002', { quota: quota(50) })],
+        settings: settings({ auto: true, sameFamily: true, otherFamilies: true, familyOrder: ['grok'] }),
+      }),
+      pick('claude:002'),
+      'own Family first when sameFamily is on',
     )
   })
 
-  it('lets a same-Family API account take over without sameFamily once api is on', () => {
-    const r = selectNext({
+  it('takes API accounts only with api, after every subscription, the own Family’s first (ADR-0046)', () => {
+    const sameFamilyApi = selectNext({
       origin,
       candidates: [acct('claude:002'), acct('claude:deepseek', { kind: 'api' })],
       settings: settings({ auto: true, api: true }),
@@ -186,10 +307,8 @@ describe('selectNext', () => {
       used: [],
       now: NOW,
     })
-    assert.deepEqual(r, pick('claude:deepseek'))
-  })
+    assert.deepEqual(sameFamilyApi, pick('claude:deepseek'), 'same-Family API account without sameFamily')
 
-  it('takes an API account only after every subscription, the own Family’s API account first', () => {
     const r = selectNext({
       origin,
       candidates: [
@@ -203,7 +322,7 @@ describe('selectNext', () => {
       used: [],
       now: NOW,
     })
-    assert.deepEqual(r, pick('codex:main'))
+    assert.deepEqual(r, pick('codex:main'), 'a subscription with room first')
     const none = selectNext({
       origin,
       candidates: [
@@ -216,50 +335,8 @@ describe('selectNext', () => {
       used: [],
       now: NOW,
     })
-    assert.deepEqual(none, pick('claude:deepseek'))
-  })
+    assert.deepEqual(none, pick('claude:deepseek'), 'own Family’s API account first')
 
-  it('hands over to other Families only with otherFamilies, in familyOrder', () => {
-    const candidates = [acct('codex:main', { quota: quota(20) }), acct('grok:main', { quota: quota(5) })]
-    const base = { origin, candidates, aliases: {}, used: [], now: NOW }
-    assert.equal(selectNext({ ...base, settings: settings({ auto: true }) }).kind, 'none')
-    // Without an order, Families come as the candidates do; each Family's own ranking still applies.
-    assert.deepEqual(
-      selectNext({ ...base, settings: settings({ auto: true, otherFamilies: true }) }),
-      pick('codex:main'),
-    )
-    assert.deepEqual(
-      selectNext({ ...base, settings: settings({ auto: true, otherFamilies: true, familyOrder: ['grok'] }) }),
-      pick('grok:main'),
-    )
-    // The own Family comes first when sameFamily is on.
-    assert.deepEqual(
-      selectNext({
-        ...base,
-        candidates: [...candidates, acct('claude:002', { quota: quota(50) })],
-        settings: settings({ auto: true, sameFamily: true, otherFamilies: true, familyOrder: ['grok'] }),
-      }),
-      pick('claude:002'),
-    )
-  })
-
-  it('skips an Account at or above the Takeover Limit, which follows the threshold', () => {
-    const candidates = [acct('claude:002', { quota: quota(86) }), acct('claude:003', { quota: quota(60) })]
-    const base = { origin, candidates, aliases: {}, used: [], now: NOW }
-    // Threshold 95: the limit is 85, so 86% is full.
-    assert.deepEqual(
-      selectNext({ ...base, settings: settings({ auto: true, sameFamily: true }) }),
-      pick('claude:003'),
-    )
-    // Threshold 70: the limit is 60, so 60% is full too and nothing can take over.
-    const r = selectNext({
-      ...base,
-      settings: settings({ auto: true, sameFamily: true, prepareAt: 50, threshold: 70 }),
-    })
-    assert.equal(r.kind, 'none')
-  })
-
-  it('keeps API accounts out of a written Handoff Order unless api is on', () => {
     const s = {
       auto: true,
       families: { claude: { policy: 'order' as const, order: ['codex:api', 'codex:main'] } },
@@ -275,44 +352,17 @@ describe('selectNext', () => {
       ...base,
       candidates: [acct('codex:api', { kind: 'api' }), acct('codex:main', { quota: quota(90) })],
     }
-    assert.equal(selectNext({ ...full, settings: settings(s) }).kind, 'none')
-    assert.deepEqual(selectNext({ ...full, settings: settings({ ...s, api: true }) }), pick('codex:api'))
-    // Still the last resort: a subscription with room comes first even when the list names the API account first.
-    assert.deepEqual(selectNext({ ...base, settings: settings({ ...s, api: true }) }), pick('codex:main'))
-  })
-
-  it('treats an Account already at the user’s threshold as full, with its reset time', () => {
-    const r = selectNext({
-      origin,
-      candidates: [acct('claude:002', { quota: quota(70, 45) })],
-      settings: settings({ auto: true, sameFamily: true, prepareAt: 50, threshold: 60 }),
-      aliases: {},
-      used: [],
-      now: NOW,
-    })
-    assert.deepEqual(r, {
-      kind: 'none',
-      reason: 'every account that may take over is full or signed out',
-      earliestReset: { ref: 'claude:002', at: inMinutes(45) },
-    })
-  })
-
-  it('prefers a ready or unknown Account over an API account in an order list', () => {
-    const r = selectNext({
-      origin,
-      candidates: [
-        acct('claude:api', { kind: 'api' }),
-        acct('codex:main', { quota: { status: 'unavailable', reason: 'no-session' } }),
-      ],
-      settings: settings({
-        auto: true,
-        families: { claude: { policy: 'order', order: ['claude:api', 'codex:main'] } },
-      }),
-      aliases: {},
-      used: [],
-      now: NOW,
-    })
-    assert.deepEqual(r, pick('codex:main'))
+    assert.equal(selectNext({ ...full, settings: settings(s) }).kind, 'none', 'written order, api off')
+    assert.deepEqual(
+      selectNext({ ...full, settings: settings({ ...s, api: true }) }),
+      pick('codex:api'),
+      'written order, api on',
+    )
+    assert.deepEqual(
+      selectNext({ ...base, settings: settings({ ...s, api: true }) }),
+      pick('codex:main'),
+      'written order names the API account first, a subscription with room still wins',
+    )
   })
 
   it('skips another organization unless the Account is allowed in crossOrganization', () => {
@@ -330,33 +380,6 @@ describe('selectNext', () => {
     )
   })
 
-  it('reports the earliest reset when nothing can be picked', () => {
-    const r = selectNext({
-      origin,
-      candidates: [
-        acct('claude:002', { quota: quota(99, 200) }),
-        acct('claude:003', { quota: quota(99, 90) }),
-      ],
-      settings: settings({ auto: true, sameFamily: true }),
-      aliases: {},
-      used: [],
-      now: NOW,
-    })
-    assert.equal(r.kind, 'none')
-    assert.deepEqual(r.kind === 'none' && r.earliestReset, { ref: 'claude:003', at: inMinutes(90) })
-  })
-
-  it('ranks the Family by pressure when no order is written', () => {
-    const r = selectNext({
-      origin,
-      candidates: [acct('claude:002', { quota: quota(50) }), acct('claude:003', { quota: quota(20) })],
-      settings: settings({ auto: true, sameFamily: true }),
-      aliases: {},
-      used: [],
-      now: NOW,
-    })
-    assert.deepEqual(r, pick('claude:003'))
-  })
   describe('an Account the chain already used (ADR-0060)', () => {
     const s = settings({ auto: true, sameFamily: true })
     const left = (ref: string, resetsInMinutes?: number) => ({
@@ -368,72 +391,83 @@ describe('selectNext', () => {
     const base = { origin, aliases: {}, now: NOW, settings: s }
     const back = acct('claude:008', { quota: quota(20) })
 
-    it('is picked again once the window it handed over for has reset', () => {
+    it('with a recorded window, comes back only once it reset and has room, and the origin never does', () => {
       const used = [left('claude:008', -1), left('claude:001')]
-      assert.deepEqual(selectNext({ ...base, candidates: [back], used }), pick('claude:008'))
-      // Exactly at the reset time counts as reset.
+      assert.deepEqual(selectNext({ ...base, candidates: [back], used }), pick('claude:008'), 'window reset')
       const atReset = [left('claude:008', 0), left('claude:001')]
-      assert.deepEqual(selectNext({ ...base, candidates: [back], used: atReset }), pick('claude:008'))
-    })
-
-    it('stays out while that window has not reset', () => {
-      const used = [left('claude:008', 30), left('claude:001')]
-      assert.equal(selectNext({ ...base, candidates: [back], used }).kind, 'none')
-    })
-
-    it('with no recorded window, is picked again when its own Quota shows it ready', () => {
-      // claude:008 → 003 (handed over by hand, no window) → 008: 003's window has reset since.
-      const used = [left('claude:008', -300), left('claude:003'), left('claude:001')]
-      const back3 = acct('claude:003', { quota: quota(20) })
-      assert.deepEqual(selectNext({ ...base, candidates: [back3], used }), pick('claude:003'))
-      // Its latest hop decides: it came back with a reset window and then left again by hand.
-      const again = [left('claude:003', -60), left('claude:002', -1), left('claude:003'), left('claude:001')]
-      assert.deepEqual(selectNext({ ...base, candidates: [back3], used: again }), pick('claude:003'))
-    })
-
-    it('with no recorded window, stays out while its Quota is not known, and says why', () => {
-      const unknown = acct('claude:008', { quota: { status: 'unavailable', reason: 'no-source' } })
-      const used = [left('claude:008'), left('claude:001')]
-      const r = selectNext({ ...base, candidates: [unknown], used })
-      assert.equal(r.kind, 'none')
-      assert.equal(r.kind === 'none' && r.reason, 'no account may take over')
-      assert.deepEqual(r.kind === 'none' && r.skipped?.map((x) => x.ref), ['claude:008'])
-      // A fresh Account with unknown Quota is still picked; the used one is only named as skipped.
-      const fresh = acct('claude:002', { quota: { status: 'unavailable', reason: 'no-source' } })
-      const r2 = selectNext({ ...base, candidates: [unknown, fresh], used })
-      assert.equal(r2.kind === 'pick' && r2.ref, 'claude:002')
-      // An API account is not Quota data either.
-      const api = acct('claude:008', { kind: 'api', login: 'not-needed' })
-      const withApi = { ...base, settings: settings({ auto: true, sameFamily: true, api: true }) }
-      assert.equal(selectNext({ ...withApi, candidates: [api], used }).kind, 'none')
-    })
-
-    it('with no recorded window, stays out while full and names its reset', () => {
+      assert.deepEqual(
+        selectNext({ ...base, candidates: [back], used: atReset }),
+        pick('claude:008'),
+        'exactly at the reset time counts as reset',
+      )
+      const notYet = [left('claude:008', 30), left('claude:001')]
+      assert.equal(selectNext({ ...base, candidates: [back], used: notYet }).kind, 'none', 'window not reset')
       const full = acct('claude:008', { quota: quota(90, 200) })
-      const r = selectNext({ ...base, candidates: [full], used: [left('claude:008'), left('claude:001')] })
-      assert.equal(r.kind, 'none')
-      assert.deepEqual(r.kind === 'none' && r.earliestReset, { ref: 'claude:008', at: inMinutes(200) })
-    })
-
-    it('stays out when only its ref is known', () => {
+      const r = selectNext({ ...base, candidates: [full], used })
+      assert.equal(r.kind, 'none', 'reset but full again')
+      assert.deepEqual(
+        r.kind === 'none' && r.earliestReset,
+        { ref: 'claude:008', at: inMinutes(200) },
+        'reset but full again: its reset',
+      )
+      const self = acct('claude:001', { quota: quota(10) })
+      const selfUsed = [left('claude:001', -60), left('claude:002', -1), left('claude:001')]
       assert.equal(
-        selectNext({ ...base, candidates: [back], used: ['claude:008', 'claude:001'] }).kind,
+        selectNext({ ...base, origin: self, candidates: [self], used: selfUsed }).kind,
         'none',
+        'origin with a reset window',
       )
     })
 
-    it('stays out when its window reset but it is full again', () => {
-      const full = acct('claude:008', { quota: quota(90, 200) })
-      const used = [left('claude:008', -1), left('claude:001')]
-      const r = selectNext({ ...base, candidates: [full], used })
-      assert.equal(r.kind, 'none')
-      assert.deepEqual(r.kind === 'none' && r.earliestReset, { ref: 'claude:008', at: inMinutes(200) })
-    })
+    it('with no recorded window, comes back only when its own Quota shows it ready', () => {
+      const used = [left('claude:008', -300), left('claude:003'), left('claude:001')]
+      const back3 = acct('claude:003', { quota: quota(20) })
+      assert.deepEqual(
+        selectNext({ ...base, candidates: [back3], used }),
+        pick('claude:003'),
+        'left by hand, Quota ready',
+      )
+      const again = [left('claude:003', -60), left('claude:002', -1), left('claude:003'), left('claude:001')]
+      assert.deepEqual(
+        selectNext({ ...base, candidates: [back3], used: again }),
+        pick('claude:003'),
+        'its latest hop decides',
+      )
 
-    it('never makes the origin a pick, even when its own recorded window has reset', () => {
-      const self = acct('claude:001', { quota: quota(10) })
-      const used = [left('claude:001', -60), left('claude:002', -1), left('claude:001')]
-      assert.equal(selectNext({ ...base, origin: self, candidates: [self], used }).kind, 'none')
+      const unknown = acct('claude:008', { quota: { status: 'unavailable', reason: 'no-source' } })
+      const usedNoWindow = [left('claude:008'), left('claude:001')]
+      const r = selectNext({ ...base, candidates: [unknown], used: usedNoWindow })
+      assert.equal(r.kind, 'none', 'unknown Quota')
+      assert.equal(r.kind === 'none' && r.reason, 'no account may take over', 'unknown Quota: reason')
+      assert.deepEqual(
+        r.kind === 'none' && r.skipped?.map((x) => x.ref),
+        ['claude:008'],
+        'unknown Quota: named as skipped',
+      )
+      const fresh = acct('claude:002', { quota: { status: 'unavailable', reason: 'no-source' } })
+      const r2 = selectNext({ ...base, candidates: [unknown, fresh], used: usedNoWindow })
+      assert.equal(r2.kind === 'pick' && r2.ref, 'claude:002', 'a fresh Account with unknown Quota is picked')
+      const api = acct('claude:008', { kind: 'api', login: 'not-needed' })
+      const withApi = { ...base, settings: settings({ auto: true, sameFamily: true, api: true }) }
+      assert.equal(
+        selectNext({ ...withApi, candidates: [api], used: usedNoWindow }).kind,
+        'none',
+        'an API account is not Quota data',
+      )
+
+      const full = acct('claude:008', { quota: quota(90, 200) })
+      const rf = selectNext({ ...base, candidates: [full], used: usedNoWindow })
+      assert.equal(rf.kind, 'none', 'full')
+      assert.deepEqual(
+        rf.kind === 'none' && rf.earliestReset,
+        { ref: 'claude:008', at: inMinutes(200) },
+        'full: its reset',
+      )
+      assert.equal(
+        selectNext({ ...base, candidates: [back], used: ['claude:008', 'claude:001'] }).kind,
+        'none',
+        'only its ref is known',
+      )
     })
   })
 
@@ -539,7 +573,7 @@ describe('sameOrganization', () => {
 
 describe('selectNext and an Expired Login (ADR-0071)', () => {
   const expired = { kind: 'expired' as const, message: 'sign-in expired' }
-  it('skips it with the command that fixes it and picks the next one', () => {
+  it('skips it with the command that fixes it, and refuses a handoff named to it', () => {
     const r = selectNext({
       origin,
       candidates: [
@@ -552,13 +586,14 @@ describe('selectNext and an Expired Login (ADR-0071)', () => {
       used: [],
       now: NOW,
     })
-    assert.equal(r.kind, 'pick')
-    assert.equal(r.kind === 'pick' && r.ref, 'claude:003')
-    assert.match(JSON.stringify(r.kind === 'pick' ? r.skipped : []), /sideby login claude:002/)
-  })
-
-  it('refuses a handoff named to it', () => {
-    const r = selectNext({
+    assert.equal(r.kind, 'pick', 'skipped: a pick')
+    assert.equal(r.kind === 'pick' && r.ref, 'claude:003', 'skipped: the next one')
+    assert.match(
+      JSON.stringify(r.kind === 'pick' ? r.skipped : []),
+      /sideby login claude:002/,
+      'skipped: with the fixing command',
+    )
+    const named = selectNext({
       origin,
       candidates: [origin, acct('claude:002', { loginProblem: expired })],
       settings: settings({ auto: true, sameFamily: true }),
@@ -567,8 +602,12 @@ describe('selectNext and an Expired Login (ADR-0071)', () => {
       now: NOW,
       to: 'claude:002',
     })
-    assert.equal(r.kind, 'none')
-    assert.match(r.kind === 'none' ? r.reason : '', /expired.*sideby login claude:002/)
+    assert.equal(named.kind, 'none', 'named: none')
+    assert.match(
+      named.kind === 'none' ? named.reason : '',
+      /expired.*sideby login claude:002/,
+      'named: reason',
+    )
   })
 
   it('takes an Account left for a full window back after a confirmed Limit Reset, only once its Quota shows room', () => {
@@ -604,22 +643,32 @@ describe('selectNext spreads by Room per Session (ADR-0083)', () => {
   const s = settings({ auto: true, sameFamily: true })
   const base = { origin, aliases: {}, used: [], now: NOW, settings: s }
 
-  it('passes over the emptiest Account when its login already runs more sessions per room', () => {
+  it('passes over the emptiest Account when its login runs more sessions per room, counting fresh Pick Records', () => {
     const busy = acct('claude:002', { quota: quota(10), sameLogin: ['claude:004'] })
     const partner = acct('claude:004', { quota: quota(10), sameLogin: ['claude:002'], liveSessions: 3 })
     const free = acct('claude:003', { quota: quota(40) })
-    assert.deepEqual(selectNext({ ...base, candidates: [origin, busy, partner, free] }), pick('claude:003'))
+    assert.deepEqual(
+      selectNext({ ...base, candidates: [origin, busy, partner, free] }),
+      pick('claude:003'),
+      'partner runs 3 sessions',
+    )
     assert.deepEqual(
       selectNext({ ...base, candidates: [origin, busy, { ...partner, liveSessions: 0 }, free] }),
       pick('claude:002'),
+      'no live sessions',
     )
-  })
-
-  it('counts a Pick Record of a handoff made a moment ago', () => {
     const a = acct('claude:002', { quota: quota(10) })
     const b = acct('claude:003', { quota: quota(40) })
     const picks = [{ ref: 'claude:002', at: inMinutes(-1), liveAtPick: 0 }]
-    assert.deepEqual(selectNext({ ...base, candidates: [origin, a, b] }), pick('claude:002'))
-    assert.deepEqual(selectNext({ ...base, candidates: [origin, a, b], picks }), pick('claude:003'))
+    assert.deepEqual(
+      selectNext({ ...base, candidates: [origin, a, b] }),
+      pick('claude:002'),
+      'no Pick Record',
+    )
+    assert.deepEqual(
+      selectNext({ ...base, candidates: [origin, a, b], picks }),
+      pick('claude:003'),
+      'a Pick Record a minute ago',
+    )
   })
 })

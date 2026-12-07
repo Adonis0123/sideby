@@ -53,7 +53,7 @@ describe('sideby sessions (spec §3.32)', () => {
     await h.write(`.claude-work/projects/-work-repo/${ID_A}.jsonl`, '{}\n')
   }
 
-  it('lists running sessions, needing you first, in text and --json', async () => {
+  it('lists running sessions, needing you first (also for an open Pending Decision), with where each was started from and its Run (ADR-0041), in text and --json', async () => {
     await withFakeHome(async (h) => {
       await claudeSessions(h, true)
       await fakeMachine(h, [4101, 4102])
@@ -76,9 +76,6 @@ describe('sideby sessions (spec §3.32)', () => {
         /claude:main has no running session now\. Start one with `sideby run <account>`/,
       )
     })
-  })
-
-  it('says where a session was started from, in the row and as startedFrom in --json (spec §3.32)', async () => {
     await withFakeHome(async (h) => {
       await claudeSessions(h, true)
       const from = async (pid: number, entrypoint: string) => {
@@ -103,9 +100,6 @@ describe('sideby sessions (spec §3.32)', () => {
         ].sort(),
       )
     })
-  })
-
-  it('says a session needs you for an open Pending Decision, with where to see it, in text and --json', async () => {
     await withFakeHome(async (h) => {
       await claudeSessions(h, true)
       await fakeMachine(h, [4101, 4102])
@@ -131,9 +125,6 @@ describe('sideby sessions (spec §3.32)', () => {
         ].sort(),
       )
     })
-  })
-
-  it("shows the Run a session works for from the orchestrator's Session Index (ADR-0041)", async () => {
     await withFakeHome(async (h) => {
       await claudeSessions(h, true)
       await fakeMachine(h, [4101, 4102])
@@ -359,7 +350,7 @@ describe('sideby send and messages (spec §3.32 step 2)', () => {
     })
   })
 
-  it('shows and sets crossSessionInbound with a preview, --yes and undo', async () => {
+  it('shows and sets crossSessionInbound with a preview, --yes and undo, says nothing changed when every account refuses, and sends a screenshot alone', async () => {
     await withFakeHome(async (h) => {
       const m = await setUp(h, '{"model":"x"}')
       await m.close()
@@ -396,9 +387,6 @@ describe('sideby send and messages (spec §3.32 step 2)', () => {
       })
       assert.equal((await sideby(h, ['messages', 'inbound', 'maybe'])).code, 2)
     })
-  })
-
-  it('sends a screenshot alone, and says nothing changed when every account refuses', async () => {
     await withFakeHome(async (h) => {
       const m = await setUp(h, '{"crossSessionInbound":"refuse"}')
       try {

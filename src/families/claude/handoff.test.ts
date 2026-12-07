@@ -10,7 +10,7 @@ const account = (dir: string): Account =>
   ({ family: 'claude', name: '001', ref: 'claude:001', dir, isMain: false, kind: 'subscription' }) as Account
 
 describe('claude handoff', () => {
-  it('carries options with their values and drops resume, continue, name and the old prompt', () => {
+  it('carries options with their values, drops resume, continue, name and the old prompt, and puts the first prompt after --', () => {
     const args = [
       '--model',
       'opus',
@@ -34,12 +34,10 @@ describe('claude handoff', () => {
       'b',
     ])
     assert.deepEqual(claudeHandoff.continueArgs(['-r', '--model', 'x', '--', 'prompt']), ['--model', 'x'])
-  })
-
-  it('puts the first prompt after -- so --add-dir cannot swallow it', () => {
     assert.deepEqual(
       [...claudeHandoff.dirArgs!('/c'), ...claudeHandoff.promptArgs('read /c/1.md')],
       ['--add-dir', '/c', '--', 'read /c/1.md'],
+      '--add-dir cannot swallow the prompt',
     )
   })
 

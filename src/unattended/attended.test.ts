@@ -7,6 +7,7 @@ import { appendFile, mkdir, readdir } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { describe, it } from 'node:test'
 import { type FakeHome, withFakeHome } from '../../testing/index.ts'
+import { inCase } from '../case-test-helpers.ts'
 import { deliveredText, pasteLine } from '../core/messages.ts'
 import { resolvePaths } from '../core/paths.ts'
 import { launchPromptMarks } from '../core/prompt-origin.ts'
@@ -169,171 +170,194 @@ async function event(
 const attendedNow = (h: FakeHome, at = T0) => listAttended(resolvePaths(h.env).stateDir, new Date(at))
 
 describe('Attended Sessions (unattended-hook on UserPromptSubmit)', () => {
-  it('a typed prompt makes only its own session ask as usual, and tells the user once', async () => {
-    await withFakeHome(async (h) => {
-      await turnOn(h)
-      await submit(h, 'how is it going?', { at: T0 })
-      const [s, ...more] = await attendedNow(h, T0 + MIN)
-      assert.equal(more.length, 0)
-      assert.equal(s?.sessionId, 's1')
-      assert.equal(s?.account, 'claude:work')
-      assert.equal(s?.cwd, '/work/project')
-      assert.equal(s?.until, new Date(T0 + 30 * MIN).toISOString())
+  it('a typed prompt makes only its own session ask as usual, and tells the user once: at the first question or Stop, in both languages, and how a --unattended session goes back', async () => {
+    await inCase(
+      'a typed prompt makes only its own session ask as usual, and tells the user once',
+      async () => {
+        await withFakeHome(async (h) => {
+          await turnOn(h)
+          await submit(h, 'how is it going?', { at: T0 })
+          const [s, ...more] = await attendedNow(h, T0 + MIN)
+          assert.equal(more.length, 0)
+          assert.equal(s?.sessionId, 's1')
+          assert.equal(s?.account, 'claude:work')
+          assert.equal(s?.cwd, '/work/project')
+          assert.equal(s?.until, new Date(T0 + 30 * MIN).toISOString())
 
-      // The first question of the stretch goes through, with the notice for the user only.
-      const first = await event(h, 'PreToolUse', { at: T0 + MIN })
-      assert.equal(first.code, 0)
-      assert.match(String(first.out?.systemMessage), /asks you as usual for 30 minutes/)
-      assert.match(String(first.out?.systemMessage), /Other sessions stay unattended/)
-      assert.match(String(first.out?.systemMessage), /sideby unattended off/)
-      // After that: silent, as with the mode off.
-      assert.deepEqual(await event(h, 'PreToolUse', { at: T0 + 2 * MIN }), {
-        code: 0,
-        err: '',
-        out: undefined,
+          // The first question of the stretch goes through, with the notice for the user only.
+          const first = await event(h, 'PreToolUse', { at: T0 + MIN })
+          assert.equal(first.code, 0)
+          assert.match(String(first.out?.systemMessage), /asks you as usual for 30 minutes/)
+          assert.match(String(first.out?.systemMessage), /Other sessions stay unattended/)
+          assert.match(String(first.out?.systemMessage), /sideby unattended off/)
+          // After that: silent, as with the mode off.
+          assert.deepEqual(await event(h, 'PreToolUse', { at: T0 + 2 * MIN }), {
+            code: 0,
+            err: '',
+            out: undefined,
+          })
+          assert.deepEqual(await event(h, 'PermissionRequest', { at: T0 + 2 * MIN }), {
+            code: 0,
+            err: '',
+            out: undefined,
+          })
+          assert.deepEqual(await event(h, 'Stop', { at: T0 + 2 * MIN }), { code: 0, err: '', out: undefined })
+          assert.deepEqual(await event(h, 'Elicitation', { at: T0 + 2 * MIN }), {
+            code: 0,
+            err: '',
+            out: undefined,
+          })
+          assert.deepEqual(await listPendingDecisions(resolvePaths(h.env).stateDir), [])
+
+          // Another session is still unattended.
+          assert.equal((await event(h, 'PreToolUse', { session: 's2', at: T0 + 2 * MIN })).code, 2)
+          const denied = await event(h, 'PermissionRequest', { session: 's2', at: T0 + 2 * MIN })
+          assert.deepEqual(
+            (denied.out?.hookSpecificOutput as { decision?: { behavior?: string } } | undefined)?.decision
+              ?.behavior,
+            'deny',
+          )
+          assert.equal((await event(h, 'Stop', { session: 's2', at: T0 + 2 * MIN })).out?.decision, 'block')
+          assert.equal((await listPendingDecisions(resolvePaths(h.env).stateDir)).length, 3)
+        })
+      },
+    )
+    await inCase(
+      'tells at the first Stop when no question came first, in Chinese where the user prefers it',
+      async () => {
+        await withFakeHome(async (h) => {
+          await turnOn(h)
+          await submit(h, '我回来了')
+          const r = await event(h, 'Stop', { at: T0 + MIN, env: { LANG: 'zh_CN.UTF-8' } })
+          assert.equal(r.code, 0)
+          assert.match(String(r.out?.systemMessage), /30 分钟内照常问你/)
+          assert.match(String(r.out?.systemMessage), /其他会话仍然无人值守/)
+          assert.equal(r.out?.decision, undefined, 'a question at the end of the turn is not blocked')
+          // A permission request never carries the notice: Claude Code does not show it there.
+          await submit(h, 'one more', { session: 's3' })
+          assert.deepEqual(await event(h, 'PermissionRequest', { session: 's3', at: T0 + MIN }), {
+            code: 0,
+            err: '',
+            out: undefined,
+          })
+          assert.ok((await event(h, 'Stop', { session: 's3', at: T0 + MIN })).out?.systemMessage)
+        })
+      },
+    )
+    await inCase(
+      'tells a session started with --unattended that it goes back to that, not to run `off`',
+      async () => {
+        await withFakeHome(async (h) => {
+          await h.write('.config/sideby/config.json', '{"unattended":{}}')
+          const env = { SIDEBY_UNATTENDED: '1' }
+          assert.equal((await event(h, 'PreToolUse', { env })).code, 2)
+          await submit(h, 'I am here', { env })
+          const r = await event(h, 'Stop', { at: T0 + MIN, env })
+          assert.match(String(r.out?.systemMessage), /started unattended/)
+          assert.doesNotMatch(String(r.out?.systemMessage), /sideby unattended off/)
+        })
+      },
+    )
+  })
+
+  it('lasts 30 minutes after the last typed prompt, even one typed while the mode was off; each one renews it, and a new stretch tells again', async () => {
+    await inCase(
+      'lasts 30 minutes after the last typed prompt; each one renews it, and a new stretch tells again',
+      async () => {
+        await withFakeHome(async (h) => {
+          await turnOn(h)
+          await submit(h, 'first', { at: T0 })
+          assert.ok((await event(h, 'Stop', { at: T0 + MIN })).out?.systemMessage)
+          assert.equal((await event(h, 'PreToolUse', { at: T0 + 29 * MIN })).code, 0)
+          // Renewed at +20: still asks at +45, and the renewal says nothing new.
+          await submit(h, 'second', { at: T0 + 20 * MIN })
+          assert.deepEqual(await event(h, 'Stop', { at: T0 + 45 * MIN }), {
+            code: 0,
+            err: '',
+            out: undefined,
+          })
+          // Ran out at +50: refused again.
+          assert.equal((await event(h, 'PreToolUse', { at: T0 + 50 * MIN })).code, 2)
+          assert.equal((await event(h, 'Stop', { at: T0 + 51 * MIN })).out?.decision, 'block')
+          assert.deepEqual(await attendedNow(h, T0 + 51 * MIN), [])
+          // Someone types again later: a new stretch, told once more.
+          await submit(h, 'back again', { at: T0 + 80 * MIN })
+          const [s] = await attendedNow(h, T0 + 81 * MIN)
+          assert.equal(s?.since, new Date(T0 + 80 * MIN).toISOString())
+          assert.ok((await event(h, 'Stop', { at: T0 + 81 * MIN })).out?.systemMessage)
+        })
+      },
+    )
+    await inCase(
+      'notes a prompt typed while the mode is off, so a Slot that starts minutes later still asks',
+      async () => {
+        await withFakeHome(async (h) => {
+          await h.write('.config/sideby/config.json', '{"unattended":{}}')
+          await submit(h, 'start the refactor', { at: T0 })
+          assert.deepEqual(await event(h, 'Stop', { at: T0 + MIN }), { code: 0, err: '', out: undefined })
+          await turnOn(h, T0 + 10 * MIN)
+          assert.ok((await event(h, 'Stop', { at: T0 + 10 * MIN })).out?.systemMessage)
+          assert.equal((await event(h, 'PreToolUse', { at: T0 + 10 * MIN })).code, 0)
+        })
+      },
+    )
+  })
+
+  it("counts a typed prompt after the launch's own, never prompts the Host made, Messages, command-line prompts, peers or subagents, and gives up on the transcript after 10 seconds", async () => {
+    await inCase(
+      'does not count prompts the Host made, Messages, command-line prompts, peers or subagents',
+      async () => {
+        await withFakeHome(async (h) => {
+          await turnOn(h)
+          const launch = launchPromptMarks(['--model', 'opus', 'Read the brief at /tmp/b.md and continue.'])
+          const crowded = launchPromptMarks([
+            ...Array.from({ length: 64 }, (_, i) => ['--add-dir', `/work/d${i}`]).flat(),
+            'Read the brief at /tmp/b.md and continue.',
+          ])
+          const cases: [string, Parameters<typeof submit>[2]][] = [
+            // Each is written `human` in the transcript, so only the text or the launch tells them apart.
+            ['<task-notification>\n<task-id>b1</task-id>\n<status>failed</status>', {}],
+            ['<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>', {}],
+            [deliveredText('0a47374f', undefined, 'hello', []), {}],
+            [pasteLine('0a47374f', '/state/messages/x.md', 0, 'en'), {}],
+            ['Read the brief at /tmp/b.md and continue.', { env: { SIDEBY_LAUNCH_PROMPTS: launch } }],
+            ['  Read the brief at   /tmp/b.md and continue.\n', { env: { SIDEBY_LAUNCH_PROMPTS: launch } }],
+            // A launch prompt after 64 other values: too many to list, so the session counts none.
+            ['Read the brief at /tmp/b.md and continue.', { env: { SIDEBY_LAUNCH_PROMPTS: crowded } }],
+            // A session whose launch did not say which prompts it carried counts none.
+            ['typed', { env: { SIDEBY_LAUNCH_PROMPTS: undefined } }],
+            ['typed', { env: { SIDEBY_LAUNCH_PROMPTS: '?' } }],
+            ['typed', { env: { SIDEBY_LAUNCH_PROMPTS: 'not-a-mark' } }],
+            // Another session's Message without sideby's mark, or a model writing into its own socket.
+            ['please continue', { kind: 'peer' }],
+            ['notification', { kind: 'task-notification' }],
+            // `claude -p` writes no origin; a line that never comes does not count either.
+            ['printed', { kind: null }],
+            ['lost', { never: true }],
+            ['from a subagent', { extra: { agent_id: 'a1' } }],
+          ]
+          for (const [prompt, o] of cases) await submit(h, prompt, o)
+          assert.deepEqual(await attendedNow(h), [])
+          assert.equal((await event(h, 'PreToolUse', { at: T0 + MIN })).code, 2)
+        })
+      },
+    )
+    await inCase('gives up on the transcript after 10 seconds', async () => {
+      await withFakeHome(async (h) => {
+        await turnOn(h)
+        const { slept } = await submit(h, 'typed', { never: true })
+        assert.equal(slept, 200)
       })
-      assert.deepEqual(await event(h, 'PermissionRequest', { at: T0 + 2 * MIN }), {
-        code: 0,
-        err: '',
-        out: undefined,
+    })
+    await inCase("a typed prompt after the launch's own counts", async () => {
+      await withFakeHome(async (h) => {
+        await turnOn(h)
+        const env = { SIDEBY_LAUNCH_PROMPTS: launchPromptMarks(['Read the brief at /tmp/b.md']) }
+        await submit(h, 'Read the brief at /tmp/b.md', { env })
+        assert.deepEqual(await attendedNow(h), [])
+        await submit(h, 'actually, start with the tests', { env })
+        assert.equal((await attendedNow(h)).length, 1)
       })
-      assert.deepEqual(await event(h, 'Stop', { at: T0 + 2 * MIN }), { code: 0, err: '', out: undefined })
-      assert.deepEqual(await event(h, 'Elicitation', { at: T0 + 2 * MIN }), {
-        code: 0,
-        err: '',
-        out: undefined,
-      })
-      assert.deepEqual(await listPendingDecisions(resolvePaths(h.env).stateDir), [])
-
-      // Another session is still unattended.
-      assert.equal((await event(h, 'PreToolUse', { session: 's2', at: T0 + 2 * MIN })).code, 2)
-      const denied = await event(h, 'PermissionRequest', { session: 's2', at: T0 + 2 * MIN })
-      assert.deepEqual(
-        (denied.out?.hookSpecificOutput as { decision?: { behavior?: string } } | undefined)?.decision
-          ?.behavior,
-        'deny',
-      )
-      assert.equal((await event(h, 'Stop', { session: 's2', at: T0 + 2 * MIN })).out?.decision, 'block')
-      assert.equal((await listPendingDecisions(resolvePaths(h.env).stateDir)).length, 3)
-    })
-  })
-
-  it('tells at the first Stop when no question came first, in Chinese where the user prefers it', async () => {
-    await withFakeHome(async (h) => {
-      await turnOn(h)
-      await submit(h, '我回来了')
-      const r = await event(h, 'Stop', { at: T0 + MIN, env: { LANG: 'zh_CN.UTF-8' } })
-      assert.equal(r.code, 0)
-      assert.match(String(r.out?.systemMessage), /30 分钟内照常问你/)
-      assert.match(String(r.out?.systemMessage), /其他会话仍然无人值守/)
-      assert.equal(r.out?.decision, undefined, 'a question at the end of the turn is not blocked')
-      // A permission request never carries the notice: Claude Code does not show it there.
-      await submit(h, 'one more', { session: 's3' })
-      assert.deepEqual(await event(h, 'PermissionRequest', { session: 's3', at: T0 + MIN }), {
-        code: 0,
-        err: '',
-        out: undefined,
-      })
-      assert.ok((await event(h, 'Stop', { session: 's3', at: T0 + MIN })).out?.systemMessage)
-    })
-  })
-
-  it('lasts 30 minutes after the last typed prompt; each one renews it, and a new stretch tells again', async () => {
-    await withFakeHome(async (h) => {
-      await turnOn(h)
-      await submit(h, 'first', { at: T0 })
-      assert.ok((await event(h, 'Stop', { at: T0 + MIN })).out?.systemMessage)
-      assert.equal((await event(h, 'PreToolUse', { at: T0 + 29 * MIN })).code, 0)
-      // Renewed at +20: still asks at +45, and the renewal says nothing new.
-      await submit(h, 'second', { at: T0 + 20 * MIN })
-      assert.deepEqual(await event(h, 'Stop', { at: T0 + 45 * MIN }), { code: 0, err: '', out: undefined })
-      // Ran out at +50: refused again.
-      assert.equal((await event(h, 'PreToolUse', { at: T0 + 50 * MIN })).code, 2)
-      assert.equal((await event(h, 'Stop', { at: T0 + 51 * MIN })).out?.decision, 'block')
-      assert.deepEqual(await attendedNow(h, T0 + 51 * MIN), [])
-      // Someone types again later: a new stretch, told once more.
-      await submit(h, 'back again', { at: T0 + 80 * MIN })
-      const [s] = await attendedNow(h, T0 + 81 * MIN)
-      assert.equal(s?.since, new Date(T0 + 80 * MIN).toISOString())
-      assert.ok((await event(h, 'Stop', { at: T0 + 81 * MIN })).out?.systemMessage)
-    })
-  })
-
-  it('notes a prompt typed while the mode is off, so a Slot that starts minutes later still asks', async () => {
-    await withFakeHome(async (h) => {
-      await h.write('.config/sideby/config.json', '{"unattended":{}}')
-      await submit(h, 'start the refactor', { at: T0 })
-      assert.deepEqual(await event(h, 'Stop', { at: T0 + MIN }), { code: 0, err: '', out: undefined })
-      await turnOn(h, T0 + 10 * MIN)
-      assert.ok((await event(h, 'Stop', { at: T0 + 10 * MIN })).out?.systemMessage)
-      assert.equal((await event(h, 'PreToolUse', { at: T0 + 10 * MIN })).code, 0)
-    })
-  })
-
-  it('tells a session started with --unattended that it goes back to that, not to run `off`', async () => {
-    await withFakeHome(async (h) => {
-      await h.write('.config/sideby/config.json', '{"unattended":{}}')
-      const env = { SIDEBY_UNATTENDED: '1' }
-      assert.equal((await event(h, 'PreToolUse', { env })).code, 2)
-      await submit(h, 'I am here', { env })
-      const r = await event(h, 'Stop', { at: T0 + MIN, env })
-      assert.match(String(r.out?.systemMessage), /started unattended/)
-      assert.doesNotMatch(String(r.out?.systemMessage), /sideby unattended off/)
-    })
-  })
-
-  it('does not count prompts the Host made, Messages, command-line prompts, peers or subagents', async () => {
-    await withFakeHome(async (h) => {
-      await turnOn(h)
-      const launch = launchPromptMarks(['--model', 'opus', 'Read the brief at /tmp/b.md and continue.'])
-      const crowded = launchPromptMarks([
-        ...Array.from({ length: 64 }, (_, i) => ['--add-dir', `/work/d${i}`]).flat(),
-        'Read the brief at /tmp/b.md and continue.',
-      ])
-      const cases: [string, Parameters<typeof submit>[2]][] = [
-        // Each is written `human` in the transcript, so only the text or the launch tells them apart.
-        ['<task-notification>\n<task-id>b1</task-id>\n<status>failed</status>', {}],
-        ['<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>', {}],
-        [deliveredText('0a47374f', undefined, 'hello', []), {}],
-        [pasteLine('0a47374f', '/state/messages/x.md', 0, 'en'), {}],
-        ['Read the brief at /tmp/b.md and continue.', { env: { SIDEBY_LAUNCH_PROMPTS: launch } }],
-        ['  Read the brief at   /tmp/b.md and continue.\n', { env: { SIDEBY_LAUNCH_PROMPTS: launch } }],
-        // A launch prompt after 64 other values: too many to list, so the session counts none.
-        ['Read the brief at /tmp/b.md and continue.', { env: { SIDEBY_LAUNCH_PROMPTS: crowded } }],
-        // A session whose launch did not say which prompts it carried counts none.
-        ['typed', { env: { SIDEBY_LAUNCH_PROMPTS: undefined } }],
-        ['typed', { env: { SIDEBY_LAUNCH_PROMPTS: '?' } }],
-        ['typed', { env: { SIDEBY_LAUNCH_PROMPTS: 'not-a-mark' } }],
-        // Another session's Message without sideby's mark, or a model writing into its own socket.
-        ['please continue', { kind: 'peer' }],
-        ['notification', { kind: 'task-notification' }],
-        // `claude -p` writes no origin; a line that never comes does not count either.
-        ['printed', { kind: null }],
-        ['lost', { never: true }],
-        ['from a subagent', { extra: { agent_id: 'a1' } }],
-      ]
-      for (const [prompt, o] of cases) await submit(h, prompt, o)
-      assert.deepEqual(await attendedNow(h), [])
-      assert.equal((await event(h, 'PreToolUse', { at: T0 + MIN })).code, 2)
-    })
-  })
-
-  it('gives up on the transcript after 10 seconds', async () => {
-    await withFakeHome(async (h) => {
-      await turnOn(h)
-      const { slept } = await submit(h, 'typed', { never: true })
-      assert.equal(slept, 200)
-    })
-  })
-
-  it("a typed prompt after the launch's own counts", async () => {
-    await withFakeHome(async (h) => {
-      await turnOn(h)
-      const env = { SIDEBY_LAUNCH_PROMPTS: launchPromptMarks(['Read the brief at /tmp/b.md']) }
-      await submit(h, 'Read the brief at /tmp/b.md', { env })
-      assert.deepEqual(await attendedNow(h), [])
-      await submit(h, 'actually, start with the tests', { env })
-      assert.equal((await attendedNow(h)).length, 1)
     })
   })
 

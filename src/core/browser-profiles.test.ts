@@ -273,7 +273,7 @@ describe('leveldb key names', () => {
     assert.equal(Buffer.from(out).toString(), 'abcabcabc')
   })
 
-  it('takes key names of the asked origins only, never a value, and drops keys deleted later', async () => {
+  it('takes key names (Latin-1 and UTF-16) of the asked origins only, never a value, drops keys deleted later and tolerates a record cut short', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
       const r = await localStorageKeys(h.path(`${CHROME}/Default/Local Storage/leveldb`), [
@@ -292,9 +292,6 @@ describe('leveldb key names', () => {
       ])
       assert.equal(p2.keys.get('https://claude.ai')?.size, 0)
     })
-  })
-
-  it('reads UTF-16 key names and tolerates a record cut short', async () => {
     await withFakeHome(async (h) => {
       const full = logFile([{ key: lsKey('https://claude.ai', 'ünïcode', true), value: 'v' }])
       await bin(h, 'ls/000001.log', full)
@@ -342,7 +339,7 @@ const readDemoId = async (a: { dir: string }) => {
 }
 
 describe('sideby browser: plugin families (ADR-0043)', () => {
-  it('matches a plugin family by the id its signInId reads, and opens its url', async () => {
+  it('matches a plugin family by the id its signInId reads; without match the user picks; a short id or a throwing reader matches nothing and names only the family', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
       await seedDemoMain(h.write)
@@ -374,9 +371,6 @@ describe('sideby browser: plugin families (ADR-0043)', () => {
       assert.equal(opened.url, `${DEMO_SITE}/dashboard`)
       assert.deepEqual(opened.profile, { dir: 'Profile 1', name: 'Work' })
     })
-  })
-
-  it('without match, lets the user pick; a short id or a throwing reader matches nothing and names only the family', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
       await seedDemoMain(h.write)
@@ -435,7 +429,7 @@ describe('sideby browser: plugin families (ADR-0043)', () => {
 })
 
 describe('sideby browser: report', () => {
-  it('reads nothing of the browser while it is off', async () => {
+  it('reads nothing of the browser while it is off or on another platform', async () => {
     await withFakeHome(async (h) => {
       const { rt } = await setup(h, { enabled: false })
       const r = await browserReport(rt, await rt.accounts())
@@ -443,9 +437,13 @@ describe('sideby browser: report', () => {
       assert.deepEqual(r.profiles, [])
       assert.deepEqual(r.families, { matched: ['claude', 'codex', 'grok'], openOnly: [] })
     })
+    await withFakeHome(async (h) => {
+      const { rt } = await setup(h, { platform: 'linux' })
+      assert.deepEqual((await browserReport(rt, await rt.accounts())).profiles, [])
+    })
   })
 
-  it('matches claude by account id and codex by ChatGPT user id, newest browser user first, never showing an id', async () => {
+  it('matches claude by account id, codex by ChatGPT user id and grok by x.ai user id, newest browser user first, never showing an id or token', async () => {
     await withFakeHome(async (h) => {
       const { rt } = await setup(h)
       const r = await browserReport(rt, await rt.accounts())
@@ -469,36 +467,6 @@ describe('sideby browser: report', () => {
       assert.ok(!text.includes('gaia'), 'gaia_id')
       assert.ok(Value.Check(OUTPUT_SCHEMAS.browser!, { schemaVersion: 1, ...r }))
     })
-  })
-
-  it('keeps only the strongest trace: a key left from an earlier sign-in does not count', async () => {
-    await withFakeHome(async (h) => {
-      await seed(h)
-      const state = JSON.parse(await readFile(h.path(`${CHROME}/Local State`), 'utf8'))
-      state.profile.info_cache['Profile 3'] = { name: 'Lab' }
-      await h.write(`${CHROME}/Local State`, JSON.stringify(state))
-      const main = (n: string) => ({ key: lsKey('https://claude.ai', `${n}.${CLAUDE_MAIN}`), value: '1' })
-      const work = (n: string) => ({ key: lsKey('https://claude.ai', `${n}:${CLAUDE_WORK}`), value: '1' })
-      await bin(h, `${CHROME}/Default/Local Storage/leveldb/000007.log`, logFile([main('a'), main('b')], 200))
-      // Profile 3 is signed in to work now, and keeps one key of main from before.
-      await bin(
-        h,
-        `${CHROME}/Profile 3/Local Storage/leveldb/000003.log`,
-        logFile([work('a'), work('b'), work('c'), main('read-state')]),
-      )
-      const rt = await createRuntime({ env: h.env, desktop: fakeDeps(h).deps })
-      const r = await browserReport(rt, await rt.accounts())
-      const by = Object.fromEntries(r.profiles.map((p) => [p.dir, p.signIns]))
-      assert.deepEqual(by, {
-        Default: ['claude:main', 'codex:main'],
-        'Profile 1': [],
-        'Profile 2': [],
-        'Profile 3': ['claude:work'],
-      })
-    })
-  })
-
-  it('matches grok by the x.ai user id in auth.json, never reading or showing a token', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
       await h.write(
@@ -527,38 +495,78 @@ describe('sideby browser: report', () => {
     })
   })
 
-  it('reports nothing on another platform', async () => {
+  it('narrows several traces: the strongest wins, then the Google account matching the login email; never guesses between two', async () => {
     await withFakeHome(async (h) => {
-      const { rt } = await setup(h, { platform: 'linux' })
-      assert.deepEqual((await browserReport(rt, await rt.accounts())).profiles, [])
+      await seed(h)
+      const state = JSON.parse(await readFile(h.path(`${CHROME}/Local State`), 'utf8'))
+      state.profile.info_cache['Profile 3'] = { name: 'Lab' }
+      await h.write(`${CHROME}/Local State`, JSON.stringify(state))
+      const main = (n: string) => ({ key: lsKey('https://claude.ai', `${n}.${CLAUDE_MAIN}`), value: '1' })
+      const work = (n: string) => ({ key: lsKey('https://claude.ai', `${n}:${CLAUDE_WORK}`), value: '1' })
+      await bin(h, `${CHROME}/Default/Local Storage/leveldb/000007.log`, logFile([main('a'), main('b')], 200))
+      // Profile 3 is signed in to work now, and keeps one key of main from before.
+      await bin(
+        h,
+        `${CHROME}/Profile 3/Local Storage/leveldb/000003.log`,
+        logFile([work('a'), work('b'), work('c'), main('read-state')]),
+      )
+      const rt = await createRuntime({ env: h.env, desktop: fakeDeps(h).deps })
+      const r = await browserReport(rt, await rt.accounts())
+      const by = Object.fromEntries(r.profiles.map((p) => [p.dir, p.signIns]))
+      assert.deepEqual(
+        by,
+        {
+          Default: ['claude:main', 'codex:main'],
+          'Profile 1': [],
+          'Profile 2': [],
+          'Profile 3': ['claude:work'],
+        },
+        'strongest trace',
+      )
+    })
+    await withFakeHome(async (h) => {
+      await seed(h)
+      // Profile 3 uses c@example.com in Chrome and also holds codex main's key; Default holds it as well.
+      await addProfiles(h, { 'Profile 3': { name: 'Codex', user_name: 'c@example.com' } })
+      await bin(
+        h,
+        `${CHROME}/Profile 3/Local Storage/leveldb/000003.log`,
+        logFile([{ key: lsKey('https://chatgpt.com', `cache/${CODEX_USER}/ws/models`), value: '1' }]),
+      )
+      const rt = await createRuntime({ env: h.env, desktop: fakeDeps(h).deps })
+      assert.deepEqual(await signedInTo(rt, 'codex:main'), ['Profile 3'], 'Google account among several')
+    })
+    await withFakeHome(async (h) => {
+      await seed(h)
+      await h.write(
+        '.codex-team/auth.json',
+        JSON.stringify({
+          tokens: {
+            id_token: fakeJwt({
+              email: 'team@example.com',
+              'https://api.openai.com/auth': { user_id: 'user-Other1' },
+            }),
+          },
+        }),
+        0o600,
+      )
+      await addProfiles(h, { 'Profile 3': { name: 'Team', user_name: 'Team@Example.com' } })
+      const rt = await createRuntime({ env: h.env, desktop: fakeDeps(h).deps })
+      assert.deepEqual(
+        await signedInTo(rt, 'codex:team'),
+        ['Profile 3'],
+        'found nowhere: one Google account match',
+      )
+      // Two browser users with that Google account: sideby does not guess.
+      await addProfiles(h, { 'Profile 4': { name: 'Team 2', user_name: 'team@example.com' } })
+      const again = await createRuntime({ env: h.env, desktop: fakeDeps(h).deps })
+      assert.deepEqual(await signedInTo(again, 'codex:team'), [], 'two Google account matches')
     })
   })
 })
 
 describe('sideby browser: open', () => {
-  it('opens the only browser user that signed in, with Chrome unchanged and nothing written', async () => {
-    await withFakeHome(async (h) => {
-      const { rt, fake } = await setup(h)
-      const before = await snapshot(h.home)
-      const r = await openInBrowser(rt, await rt.resolve('claude:work'))
-      assert.deepEqual(r.profile, { dir: 'Profile 1', name: 'Work' })
-      assert.deepEqual(
-        fake.calls.filter((c) => c.cmd === '/usr/bin/open').map((c) => c.args),
-        [
-          [
-            '-na',
-            h.path('Apps/Google Chrome.app'),
-            '--args',
-            '--profile-directory=Profile 1',
-            'https://claude.ai',
-          ],
-        ],
-      )
-      assert.deepEqual(diffSnapshots(before, await snapshot(h.home)), [])
-    })
-  })
-
-  it("opens the page where a limit reset is used in the account's browser user, else in the default browser", async () => {
+  it('opens the limit reset page in the named or found browser user, never another one instead, else in the default browser', async () => {
     await withFakeHome(async (h) => {
       const { rt, fake } = await setup(h)
       const before = await snapshot(h.home)
@@ -604,9 +612,6 @@ describe('sideby browser: open', () => {
       const r = await openVendorPage(rt, await rt.resolve('claude:work'))
       assert.deepEqual(r.profile, { dir: 'Profile 1', name: 'Work' })
     })
-  })
-
-  it('opens the limit reset page in the browser user that is named, and never in another one instead', async () => {
     await withFakeHome(async (h) => {
       // Named by its name, with sign-in matching off: only `Local State` is needed to know the folder.
       const { rt, fake } = await setup(h, { enabled: false })
@@ -631,15 +636,7 @@ describe('sideby browser: open', () => {
     })
   })
 
-  it('opens a browser user named by the Google account it uses in Chrome', async () => {
-    await withFakeHome(async (h) => {
-      const { rt } = await setup(h)
-      const r = await openInBrowser(rt, await rt.resolve('grok:main'), 'Someone@gmail.example')
-      assert.deepEqual(r.profile, { dir: 'Default', name: 'Personal' })
-    })
-  })
-
-  it('opens grok in a browser user named by folder, and asks when a name is shared or unknown', async () => {
+  it('opens the only browser user that signed in, or one named by folder, name or Google account, with nothing written; asks when a name is shared or unknown; refuses an API account, a missing Chrome, another platform and a failed open', async () => {
     await withFakeHome(async (h) => {
       const { rt, fake } = await setup(h)
       const grok = await rt.resolve('grok:main')
@@ -651,9 +648,30 @@ describe('sideby browser: open', () => {
       assert.equal(fake.calls.filter((c) => c.cmd === '/usr/bin/open').length, 1)
       assert.equal((await openInBrowser(rt, grok, 'personal')).profile.dir, 'Default')
     })
-  })
-
-  it('refuses an API account, a missing Chrome, another platform and a failed open', async () => {
+    await withFakeHome(async (h) => {
+      const { rt, fake } = await setup(h)
+      const before = await snapshot(h.home)
+      const r = await openInBrowser(rt, await rt.resolve('claude:work'))
+      assert.deepEqual(r.profile, { dir: 'Profile 1', name: 'Work' }, 'the only signed-in user')
+      assert.deepEqual(
+        fake.calls.filter((c) => c.cmd === '/usr/bin/open').map((c) => c.args),
+        [
+          [
+            '-na',
+            h.path('Apps/Google Chrome.app'),
+            '--args',
+            '--profile-directory=Profile 1',
+            'https://claude.ai',
+          ],
+        ],
+      )
+      assert.deepEqual(diffSnapshots(before, await snapshot(h.home)), [])
+    })
+    await withFakeHome(async (h) => {
+      const { rt } = await setup(h)
+      const r = await openInBrowser(rt, await rt.resolve('grok:main'), 'Someone@gmail.example')
+      assert.deepEqual(r.profile, { dir: 'Default', name: 'Personal' }, 'named by Google account')
+    })
     await withFakeHome(async (h) => {
       const { rt, fake } = await setup(h)
       await refused(openInBrowser(rt, await rt.resolve('claude:deepseek')), 'no-website')
@@ -694,7 +712,7 @@ describe('sideby browser: WSL', () => {
   }
   const ANSWER = 'C:\\Users\\Me\\AppData\\Local|C:\\Program Files|C:\\Program Files (x86)\r\n'
 
-  it("reads Windows' Chrome from the folders cmd.exe names, asking once", async () => {
+  it("reads Windows' Chrome from the folders cmd.exe names, asking once; without cmd.exe uses the only Windows user with Chrome", async () => {
     await withFakeHome(async (h) => {
       const { rt, fake } = await wsl(h, ANSWER)
       for (let i = 0; i < 2; i++) {
@@ -716,9 +734,6 @@ describe('sideby browser: WSL', () => {
         'echo %LOCALAPPDATA%^|%ProgramFiles%^|%ProgramFiles(x86)%',
       ])
     })
-  })
-
-  it('without cmd.exe, uses the only Windows user with Chrome and does not guess between several', async () => {
     await withFakeHome(async (h) => {
       const { rt } = await wsl(h, null)
       const r = await browserReport(rt, await rt.accounts())
@@ -776,7 +791,7 @@ describe('sideby browser: switch', () => {
     })
   })
 
-  it('exits 10 before --yes and prints schema-valid JSON', async () => {
+  it('browser --enable exits 10 before --yes; browser and browser set --auto print schema-valid JSON', async () => {
     await withFakeHome(async (h) => {
       await seed(h, { enabled: false })
       const plan = await cli(h, ['browser', '--enable', '--json'])
@@ -785,6 +800,14 @@ describe('sideby browser: switch', () => {
       const report = await cli(h, ['browser', '--json'])
       assert.equal(report.code, 0)
       assert.ok(Value.Check(OUTPUT_SCHEMAS.browser!, JSON.parse(report.out)))
+    })
+    await withFakeHome(async (h) => {
+      await seed(h)
+      const r = await cli(h, ['browser', 'set', 'codex:main', '--auto', '--json'])
+      assert.equal(r.code, 0, r.out)
+      const out = JSON.parse(r.out) as { profile: unknown; changed: boolean }
+      assert.ok(Value.Check(OUTPUT_SCHEMAS['browser-set']!, out))
+      assert.deepEqual([out.profile, out.changed], [null, false])
     })
   })
 })
@@ -802,50 +825,8 @@ const signedInTo = async (rt: Awaited<ReturnType<typeof createRuntime>>, ref: st
     .filter((p) => p.signIns.includes(ref))
     .map((p) => p.dir)
 
-describe('sideby browser: Google account (spec §3.24 "按 Google 账号收窄")', () => {
-  it('keeps only the browser users whose Google account is the login email when several show the same login', async () => {
-    await withFakeHome(async (h) => {
-      await seed(h)
-      // Profile 3 uses c@example.com in Chrome and also holds codex main's key; Default holds it as well.
-      await addProfiles(h, { 'Profile 3': { name: 'Codex', user_name: 'c@example.com' } })
-      await bin(
-        h,
-        `${CHROME}/Profile 3/Local Storage/leveldb/000003.log`,
-        logFile([{ key: lsKey('https://chatgpt.com', `cache/${CODEX_USER}/ws/models`), value: '1' }]),
-      )
-      const rt = await createRuntime({ env: h.env, desktop: fakeDeps(h).deps })
-      assert.deepEqual(await signedInTo(rt, 'codex:main'), ['Profile 3'])
-    })
-  })
-
-  it('gives an account found nowhere the one browser user whose Google account is its login email', async () => {
-    await withFakeHome(async (h) => {
-      await seed(h)
-      await h.write(
-        '.codex-team/auth.json',
-        JSON.stringify({
-          tokens: {
-            id_token: fakeJwt({
-              email: 'team@example.com',
-              'https://api.openai.com/auth': { user_id: 'user-Other1' },
-            }),
-          },
-        }),
-        0o600,
-      )
-      await addProfiles(h, { 'Profile 3': { name: 'Team', user_name: 'Team@Example.com' } })
-      const rt = await createRuntime({ env: h.env, desktop: fakeDeps(h).deps })
-      assert.deepEqual(await signedInTo(rt, 'codex:team'), ['Profile 3'])
-      // Two browser users with that Google account: sideby does not guess.
-      await addProfiles(h, { 'Profile 4': { name: 'Team 2', user_name: 'team@example.com' } })
-      const again = await createRuntime({ env: h.env, desktop: fakeDeps(h).deps })
-      assert.deepEqual(await signedInTo(again, 'codex:team'), [])
-    })
-  })
-})
-
 describe('sideby browser: chosen by the user (spec §3.24 "手动指定")', () => {
-  it('replaces what was found, opens there, and forgets it again', async () => {
+  it('replaces what was found, opens there, forgets it again, and finds the account again when the chosen browser user is gone', async () => {
     await withFakeHome(async (h) => {
       const { rt, fake } = await setup(h)
       const before = await snapshot(h.home)
@@ -870,20 +851,6 @@ describe('sideby browser: chosen by the user (spec §3.24 "手动指定")', () =
       assert.deepEqual(await signedInTo(last, 'codex:main'), ['Default'])
       assert.deepEqual(last.config.browser?.choices, { 'grok:main': 'Default' })
     })
-  })
-
-  it('refuses an unknown or ambiguous browser user and an API account, writing nothing', async () => {
-    await withFakeHome(async (h) => {
-      const { rt } = await setup(h)
-      const before = await snapshot(h.home)
-      await refused(setBrowserChoice(rt, await rt.resolve('codex:main'), 'Nobody'), 'profile-unknown')
-      await refused(setBrowserChoice(rt, await rt.resolve('codex:main'), 'Work'), 'profile-ambiguous')
-      await refused(setBrowserChoice(rt, await rt.resolve('claude:deepseek'), 'Default'), 'no-website')
-      assert.deepEqual(diffSnapshots(before, await snapshot(h.home)), [])
-    })
-  })
-
-  it('finds the account again when the chosen browser user is gone, and says so', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
       await h.write(
@@ -898,14 +865,14 @@ describe('sideby browser: chosen by the user (spec §3.24 "手动指定")', () =
     })
   })
 
-  it('`browser set --auto` prints schema-valid JSON', async () => {
+  it('refuses an unknown or ambiguous browser user and an API account, writing nothing', async () => {
     await withFakeHome(async (h) => {
-      await seed(h)
-      const r = await cli(h, ['browser', 'set', 'codex:main', '--auto', '--json'])
-      assert.equal(r.code, 0, r.out)
-      const out = JSON.parse(r.out) as { profile: unknown; changed: boolean }
-      assert.ok(Value.Check(OUTPUT_SCHEMAS['browser-set']!, out))
-      assert.deepEqual([out.profile, out.changed], [null, false])
+      const { rt } = await setup(h)
+      const before = await snapshot(h.home)
+      await refused(setBrowserChoice(rt, await rt.resolve('codex:main'), 'Nobody'), 'profile-unknown')
+      await refused(setBrowserChoice(rt, await rt.resolve('codex:main'), 'Work'), 'profile-ambiguous')
+      await refused(setBrowserChoice(rt, await rt.resolve('claude:deepseek'), 'Default'), 'no-website')
+      assert.deepEqual(diffSnapshots(before, await snapshot(h.home)), [])
     })
   })
 })

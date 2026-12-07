@@ -40,7 +40,7 @@ async function json(h: FakeHome, args: string[], run: typeof cli = cli) {
 }
 
 describe('sideby progress', () => {
-  it('shows it off, turns it on, changes the interval and turns it off, printing each undo', async () => {
+  it('shows it off, turns it on, changes the interval and turns it off, printing each undo, and says what it costs and covers', async () => {
     await withFakeHome(async (h) => {
       const first = await json(h, [], async (...a) => cliSpawn(...a))
       assert.equal(first.action, 'status')
@@ -64,11 +64,6 @@ describe('sideby progress', () => {
       assert.equal(off.on, false)
       assert.equal(off.undo, 'sideby progress on --every 15')
       assert.equal(JSON.parse(await readFile(config, 'utf8')).progress, undefined)
-    })
-  })
-
-  it('says what it costs and what it covers', async () => {
-    await withFakeHome(async (h) => {
       const r = await cli(h, ['on', '--every', '5'])
       assert.equal(r.status, 0, r.stderr)
       assert.match(r.stdout, /every 5 minutes/)

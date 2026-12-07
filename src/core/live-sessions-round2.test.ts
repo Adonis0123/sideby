@@ -28,17 +28,16 @@ async function codexHome(h: FakeHome) {
 describe('environment, not arguments (macOS ps)', () => {
   const argv = 'codex exec ORCA_TERMINAL_HANDLE=term_other CODEX_HOME=/fake PATH=/bin HOME=/demo'
 
-  it('reads only what follows the exact argv in the ps eww output', () => {
-    const eww = `${argv} PATH=/usr/bin:/bin HOME=/Users/me TERM=xterm-256color\n`
-    assert.equal(envFromPs(`${argv}\n`, eww, 'ORCA_TERMINAL_HANDLE'), undefined)
-    assert.equal(envFromPs(`${argv}\n`, eww, 'CODEX_HOME'), undefined)
-    assert.equal(envFromPs(`${argv}\n`, eww, 'HOME'), '/Users/me')
-    const spaced = `${argv} PATH=/bin CODEX_HOME=/tmp/My Accounts/.codex-team ORCA_TERMINAL_HANDLE=term_real\n`
-    assert.equal(envFromPs(argv, spaced, 'CODEX_HOME'), '/tmp/My Accounts/.codex-team')
-    assert.equal(envFromPs(argv, spaced, 'ORCA_TERMINAL_HANDLE'), 'term_real')
-  })
-
-  it('treats the environment as unreadable when the eww output does not start with the argv', () => {
+  it('reads only what follows the exact argv in the ps eww output, and nothing when it does not start with the argv', () => {
+    {
+      const eww = `${argv} PATH=/usr/bin:/bin HOME=/Users/me TERM=xterm-256color\n`
+      assert.equal(envFromPs(`${argv}\n`, eww, 'ORCA_TERMINAL_HANDLE'), undefined)
+      assert.equal(envFromPs(`${argv}\n`, eww, 'CODEX_HOME'), undefined)
+      assert.equal(envFromPs(`${argv}\n`, eww, 'HOME'), '/Users/me')
+      const spaced = `${argv} PATH=/bin CODEX_HOME=/tmp/My Accounts/.codex-team ORCA_TERMINAL_HANDLE=term_real\n`
+      assert.equal(envFromPs(argv, spaced, 'CODEX_HOME'), '/tmp/My Accounts/.codex-team')
+      assert.equal(envFromPs(argv, spaced, 'ORCA_TERMINAL_HANDLE'), 'term_real')
+    }
     // The process changed between the two calls, or one output was cut off.
     assert.throws(
       () => envFromPs('codex resume', 'codex exec PATH=/bin CODEX_HOME=/x', 'CODEX_HOME'),
@@ -50,7 +49,7 @@ describe('environment, not arguments (macOS ps)', () => {
 })
 
 describe('Codex subcommand', () => {
-  it('does not take a flattened prompt for a subcommand, and reads exact argv when it has it', () => {
+  it('does not take a flattened prompt for a subcommand, so a session whose prompt starts with a server word stays', async () => {
     // `codex "mcp integration needs fixing"` as ps shows it: one flat line.
     assert.equal(codexSubcommand(['mcp', 'integration', 'needs', 'fixing'], false), undefined)
     assert.equal(
@@ -62,9 +61,6 @@ describe('Codex subcommand', () => {
     // From /proc/<pid>/cmdline the words are exact: one prompt argument is not a subcommand.
     assert.equal(codexSubcommand(['mcp integration needs fixing'], true), 'mcp integration needs fixing')
     assert.equal(codexSubcommand(['mcp', 'list'], true), 'mcp')
-  })
-
-  it('keeps a session whose prompt starts with a server word', async () => {
     await withFakeHome(async (h) => {
       await codexHome(h)
       const open = await h.write(
@@ -163,7 +159,7 @@ describe('read errors below the session folder', { skip: asRoot }, () => {
     openFiles: async () => [],
   })
 
-  it('reports an unreadable Codex subfolder instead of showing no session', async () => {
+  it('reports a Codex subfolder or a session file (Codex and pi) it cannot read instead of showing no session', async () => {
     await withFakeHome(async (h) => {
       await codexHome(h)
       await h.write(`.codex/sessions/2026/10/19/rollout-2026-10-19T10-00-00-${ID2}.jsonl`, rollout(ID2, '/w'))
@@ -180,9 +176,6 @@ describe('read errors below the session folder', { skip: asRoot }, () => {
         await chmod(h.path('.codex/sessions/2026'), 0o755)
       }
     })
-  })
-
-  it('reports a session file it cannot look at (Codex and pi)', async () => {
     await withFakeHome(async (h) => {
       await codexHome(h)
       await h.write(`.codex/sessions/2026/rollout-2026-10-19T10-00-00-${ID2}.jsonl`, rollout(ID2, '/w'))

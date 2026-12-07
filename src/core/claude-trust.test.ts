@@ -90,7 +90,7 @@ async function worktree(h: FakeHome, opts: { backTo?: string } = {}) {
 }
 
 describe('which key trusts a folder (Claude Code rules)', () => {
-  it('a plain folder counts its own path and every parent; a git checkout only its root', async () => {
+  it('a plain folder counts every parent, a git checkout and a linked worktree only the main root, anything else is unclear', async () => {
     await withFakeHome(async (h) => {
       await h.mkdir('code/app/sub')
       await h.mkdir('code/repo/.git')
@@ -106,9 +106,6 @@ describe('which key trusts a folder (Claude Code rules)', () => {
         path: h.path('code/repo'),
       })
     })
-  })
-
-  it("a linked worktree uses its main checkout's root; one whose gitdir does not point back is unclear", async () => {
     await withFakeHome(async (h) => {
       await worktree(h)
       const r = await trustRoot(h.path('code/repo-wt/src'))
@@ -117,16 +114,17 @@ describe('which key trusts a folder (Claude Code rules)', () => {
     await withFakeHome(async (h) => {
       await h.mkdir('other')
       await worktree(h, { backTo: h.path('other/.git') })
-      assert.equal((await trustRoot(h.path('code/repo-wt/src'))).kind, 'unclear')
+      assert.equal(
+        (await trustRoot(h.path('code/repo-wt/src'))).kind,
+        'unclear',
+        'worktree not pointing back',
+      )
     })
-  })
-
-  it('a submodule (gitdir under modules/) is unclear', async () => {
     await withFakeHome(async (h) => {
       await h.mkdir('code/super/.git/modules/lib')
       await h.mkdir('code/super/lib')
       await h.write('code/super/lib/.git', 'gitdir: ../.git/modules/lib\n')
-      assert.equal((await trustRoot(h.path('code/super/lib'))).kind, 'unclear')
+      assert.equal((await trustRoot(h.path('code/super/lib'))).kind, 'unclear', 'submodule')
     })
   })
 })
@@ -175,7 +173,7 @@ describe('carryTrust', () => {
     })
   })
 
-  it('gives the Main Account the trust another account holds, in ~/.claude.json', async () => {
+  it('carries into the Main Account, for a linked worktree, and onto an existing entry keeping its fields', async () => {
     await withFakeHome(async (h) => {
       await h.mkdir('code/app')
       const key = h.path('code/app')
@@ -190,35 +188,33 @@ describe('carryTrust', () => {
       )
       const before = await snapshot(h.home)
       const r = await carryTrust(ctxOf(h, [main, work]), main, key, { now })
-      assert.deepEqual(r, { status: 'carried', key, from: 'claude:work' })
+      assert.deepEqual(r, { status: 'carried', key, from: 'claude:work' }, 'into the Main Account')
       assert.deepEqual(hostChanges(before, await snapshot(h.home)), ['.claude.json'])
       assert.equal(
         await readFile(h.path('.claude.json'), 'utf8'),
         claudeJson({ [key]: { hasTrustDialogAccepted: true } }),
       )
     })
-  })
-
-  it("gives a linked worktree the main checkout's trust", async () => {
     await withFakeHome(async (h) => {
       await worktree(h)
       const { work, ctx } = await twoAccounts(h, [h.path('code/repo')])
       const r = await carryTrust(ctx, work, h.path('code/repo-wt/src'), { now })
-      assert.deepEqual(r, { status: 'carried', key: h.path('code/repo'), from: 'claude:main' })
+      assert.deepEqual(
+        r,
+        { status: 'carried', key: h.path('code/repo'), from: 'claude:main' },
+        'linked worktree',
+      )
       assert.deepEqual((await projectsOf(claudeJsonOf(work)))[h.path('code/repo')], {
         hasTrustDialogAccepted: true,
       })
     })
-  })
-
-  it('sets the field on an existing entry, keeping its other fields and their place', async () => {
     await withFakeHome(async (h) => {
       await h.mkdir('code/app')
       const key = h.path('code/app')
       const { work, ctx } = await twoAccounts(h, [key], {
         [key]: { allowedTools: [MARKER], hasTrustDialogAccepted: false, lastCost: 1 },
       })
-      assert.equal((await carryTrust(ctx, work, key, { now })).status, 'carried')
+      assert.equal((await carryTrust(ctx, work, key, { now })).status, 'carried', 'existing entry')
       const text = await readFile(claudeJsonOf(work), 'utf8')
       assert.equal(
         text,
@@ -230,56 +226,62 @@ describe('carryTrust', () => {
 
   describe('writes nothing', () => {
     // Only sideby's own state folder (its lock, its records) may change.
-    const unchanged = async (h: FakeHome, fn: () => Promise<unknown>) => {
+    const unchanged = async (h: FakeHome, what: string, fn: () => Promise<unknown>) => {
       const before = await snapshot(h.home)
       const r = await fn()
-      assert.deepEqual(hostChanges(before, await snapshot(h.home)), [])
-      assert.deepEqual(await readCarries(stateDir(h)), [])
+      assert.deepEqual(hostChanges(before, await snapshot(h.home)), [], what)
+      assert.deepEqual(await readCarries(stateDir(h)), [], what)
       return r
     }
 
-    it('when no other account trusts the folder', async () => {
+    it('when no key may be copied: none held, already trusted, HOME or /, a nested repository, an unclear root', async () => {
       await withFakeHome(async (h) => {
         await h.mkdir('code/app')
         const { work, ctx } = await twoAccounts(h, [])
-        assert.deepEqual(await unchanged(h, () => carryTrust(ctx, work, h.path('code/app'), { now })), {
-          status: 'none',
-        })
+        assert.deepEqual(
+          await unchanged(h, 'no other account trusts it', () =>
+            carryTrust(ctx, work, h.path('code/app'), { now }),
+          ),
+          { status: 'none' },
+          'no other account trusts it',
+        )
       })
-    })
-
-    it('when the account already trusts it', async () => {
       await withFakeHome(async (h) => {
         await h.mkdir('code/app')
         const key = h.path('code/app')
         const { work, ctx } = await twoAccounts(h, [key], { [key]: { hasTrustDialogAccepted: true } })
-        assert.deepEqual(await unchanged(h, () => carryTrust(ctx, work, key, { now })), { status: 'already' })
+        assert.deepEqual(
+          await unchanged(h, 'already trusted', () => carryTrust(ctx, work, key, { now })),
+          { status: 'already' },
+          'already trusted',
+        )
       })
-    })
-
-    it('for a key that is HOME or the filesystem root', async () => {
       await withFakeHome(async (h) => {
         await h.mkdir('code/app')
         const { work, ctx } = await twoAccounts(h, [h.home, '/'])
-        assert.deepEqual(await unchanged(h, () => carryTrust(ctx, work, h.path('code/app'), { now })), {
-          status: 'none',
-        })
-        assert.deepEqual(await unchanged(h, () => carryTrust(ctx, work, h.home, { now })), { status: 'none' })
+        assert.deepEqual(
+          await unchanged(h, 'key is HOME or /', () => carryTrust(ctx, work, h.path('code/app'), { now })),
+          { status: 'none' },
+          'key is HOME or /',
+        )
+        assert.deepEqual(
+          await unchanged(h, 'asked for HOME itself', () => carryTrust(ctx, work, h.home, { now })),
+          { status: 'none' },
+          'asked for HOME itself',
+        )
       })
-    })
-
-    it('for a git repository inside a trusted plain folder: a parent never covers a nested repository', async () => {
       await withFakeHome(async (h) => {
         await h.mkdir('code/repo/.git')
         await h.mkdir('code/repo/src')
         const { work, ctx } = await twoAccounts(h, [h.path('code'), h.path('code/repo/src')])
-        assert.deepEqual(await unchanged(h, () => carryTrust(ctx, work, h.path('code/repo/src'), { now })), {
-          status: 'none',
-        })
+        assert.deepEqual(
+          await unchanged(h, 'nested repository', () =>
+            carryTrust(ctx, work, h.path('code/repo/src'), { now }),
+          ),
+          { status: 'none' },
+          'nested repository',
+        )
       })
-    })
-
-    it('in a worktree whose gitdir does not point back', async () => {
       await withFakeHome(async (h) => {
         await h.mkdir('other')
         await worktree(h, { backTo: h.path('other/.git') })
@@ -289,15 +291,16 @@ describe('carryTrust', () => {
           h.path('code/repo-wt'),
         ])
         assert.deepEqual(
-          await unchanged(h, () => carryTrust(ctx, work, h.path('code/repo-wt/src'), { now })),
-          {
-            status: 'no-root',
-          },
+          await unchanged(h, 'worktree not pointing back', () =>
+            carryTrust(ctx, work, h.path('code/repo-wt/src'), { now }),
+          ),
+          { status: 'no-root' },
+          'worktree not pointing back',
         )
       })
     })
 
-    it('through a symlinked .claude.json', async () => {
+    it('when the file is not safe to write: a link, not a JSON object, changed meanwhile, or missing', async () => {
       await withFakeHome(async (h) => {
         await h.mkdir('code/app')
         const { work, ctx } = await twoAccounts(h, [h.path('code/app')])
@@ -307,15 +310,15 @@ describe('carryTrust', () => {
         const { rm } = await import('node:fs/promises')
         await rm(file)
         await symlink(h.path('elsewhere.json'), file)
-        const r = await unchanged(h, () => carryTrust(ctx, work, h.path('code/app'), { now }))
+        const r = await unchanged(h, 'symlinked file', () =>
+          carryTrust(ctx, work, h.path('code/app'), { now }),
+        )
         assert.deepEqual(
           [(r as { status: string }).status, (r as { why: string }).why],
           ['skipped', `${file} is a link`],
+          'symlinked file',
         )
       })
-    })
-
-    it('when projects or the entry is not an object, or the file is not a JSON object', async () => {
       for (const text of [
         (k: string) => claudeJson({ x: 1 }).replace('"projects": {\n    "x": 1\n  }', `"projects": ["${k}"]`),
         (k: string) => claudeJson({ [k]: 'yes' }),
@@ -328,16 +331,13 @@ describe('carryTrust', () => {
           const key = h.path('code/app')
           const { work, ctx } = await twoAccounts(h, [key])
           await h.write('.claude-work/.claude.json', text(key), 0o600)
-          const r = (await unchanged(h, () => carryTrust(ctx, work, key, { now }))) as {
+          const r = (await unchanged(h, 'malformed file', () => carryTrust(ctx, work, key, { now }))) as {
             status: string
             why: string
           }
-          assert.equal(r.status, 'skipped')
+          assert.equal(r.status, 'skipped', 'malformed file')
           assert.ok(!r.why.includes(MARKER), 'an error never quotes the file')
         })
-    })
-
-    it('when the file changed between reading and writing it', async () => {
       await withFakeHome(async (h) => {
         await h.mkdir('code/app')
         const key = h.path('code/app')
@@ -351,22 +351,20 @@ describe('carryTrust', () => {
         assert.deepEqual(
           [r.status, (r as { why?: string }).why],
           ['skipped', `${file} changed while sideby was writing it`],
+          'changed meanwhile',
         )
-        assert.equal(await readFile(file, 'utf8'), theirs)
-        assert.deepEqual(await readCarries(stateDir(h)), [])
+        assert.equal(await readFile(file, 'utf8'), theirs, 'changed meanwhile')
+        assert.deepEqual(await readCarries(stateDir(h)), [], 'changed meanwhile')
       })
-    })
-
-    it('when the account has no .claude.json yet: it is never created', async () => {
       await withFakeHome(async (h) => {
         await h.mkdir('code/app')
         const { ctx } = await twoAccounts(h, [h.path('code/app')])
         const lab = acct(h, 'lab')
         await h.mkdir('.claude-lab/projects')
-        const r = await unchanged(h, () =>
+        const r = await unchanged(h, 'missing file', () =>
           carryTrust({ ...ctx, accounts: [...ctx.accounts, lab] }, lab, h.path('code/app'), { now }),
         )
-        assert.equal((r as { status: string }).status, 'skipped')
+        assert.equal((r as { status: string }).status, 'skipped', 'missing file')
       })
     })
   })
@@ -443,7 +441,7 @@ describe('undoCarries', () => {
     })
   })
 
-  it('keeps the record of a carry made while an undo ran, so a later undo still finds it', async () => {
+  it('says busy and keeps the record when a carry or the file changed while the undo ran', async () => {
     await withFakeHome(async (h) => {
       await h.mkdir('code/a')
       await h.mkdir('code/b')
@@ -478,9 +476,23 @@ describe('undoCarries', () => {
         true,
       )
     })
+    await withFakeHome(async (h) => {
+      await h.mkdir('code/app')
+      const key = h.path('code/app')
+      const { work, ctx } = await twoAccounts(h, [key])
+      await carryTrust(ctx, work, key, { now })
+      const file = claudeJsonOf(work)
+      const [r] = await undoCarries(stateDir(h), {
+        apply: true,
+        hooks: { afterRead: async () => writeFile(file, `${await readFile(file, 'utf8')} `) },
+      })
+      assert.equal(r?.status, 'busy', 'file changed during undo')
+      assert.equal((await readCarries(stateDir(h))).length, 1)
+      assert.ok((await readdir(join(stateDir(h), 'trust', 'carried'))).length === 1)
+    })
   })
 
-  it('leaves the mark alone when its record cannot be set aside, so no stale record outlives an undo', async () => {
+  it('leaves the mark and its record alone when blocked: record not set aside, folder now another account, a half-done undo, folder not enterable', async () => {
     await withFakeHome(async (h) => {
       await h.mkdir('code/app')
       const key = h.path('code/app')
@@ -490,7 +502,7 @@ describe('undoCarries', () => {
       await chmod(dir, 0o500)
       try {
         const [r] = await undoCarries(stateDir(h), { apply: true })
-        assert.equal(r?.status, 'blocked')
+        assert.equal(r?.status, 'blocked', 'record not set aside')
       } finally {
         await chmod(dir, 0o700)
       }
@@ -499,6 +511,57 @@ describe('undoCarries', () => {
         true,
       )
       assert.equal((await readCarries(stateDir(h))).length, 1)
+    })
+    await withFakeHome(async (h) => {
+      await h.mkdir('code/app')
+      const key = h.path('code/app')
+      const { work, ctx } = await twoAccounts(h, [key])
+      await carryTrust(ctx, work, key, { now })
+      // Since then the work folder was replaced by a link to another account that trusts the same folder itself.
+      await h.write(
+        '.claude-other/.claude.json',
+        claudeJson({ [key]: { hasTrustDialogAccepted: true } }),
+        0o600,
+      )
+      await rename(work.dir, h.path('.claude-work-old'))
+      await symlink(h.path('.claude-other'), work.dir)
+      const before = await readFile(h.path('.claude-other/.claude.json'), 'utf8')
+      const [r] = await undoCarries(stateDir(h), { apply: true })
+      assert.equal(r?.status, 'blocked', 'folder now another account')
+      assert.equal(await readFile(h.path('.claude-other/.claude.json'), 'utf8'), before)
+      assert.equal((await readCarries(stateDir(h))).length, 1)
+    })
+    await withFakeHome(async (h) => {
+      await h.mkdir('code/app')
+      const key = h.path('code/app')
+      const { work, ctx } = await twoAccounts(h, [key])
+      await carryTrust(ctx, work, key, { now })
+      const [c] = await readCarries(stateDir(h))
+      await rename(c!.record, `${c!.record}.undoing`)
+      const before = await readFile(claudeJsonOf(work), 'utf8')
+      const [r] = await undoCarries(stateDir(h), { apply: true })
+      assert.equal(r?.status, 'blocked', 'half-done undo')
+      assert.match(r?.why ?? '', /stopped halfway/)
+      assert.equal(await readFile(claudeJsonOf(work), 'utf8'), before)
+      assert.equal((await readCarries(stateDir(h))).length, 1)
+    })
+    await withFakeHome(async (h) => {
+      await h.mkdir('code/app')
+      const key = h.path('code/app')
+      const { work, ctx } = await twoAccounts(h, [key])
+      await carryTrust(ctx, work, key, { now })
+      await chmod(work.dir, 0o000)
+      try {
+        const [r] = await undoCarries(stateDir(h), { apply: true })
+        assert.equal(r?.status, 'blocked', 'folder not enterable')
+        assert.equal((await readCarries(stateDir(h))).length, 1)
+      } finally {
+        await chmod(work.dir, 0o700)
+      }
+      assert.equal(
+        ((await projectsOf(claudeJsonOf(work)))[key] as Record<string, unknown>).hasTrustDialogAccepted,
+        true,
+      )
     })
   })
 
@@ -520,45 +583,6 @@ describe('undoCarries', () => {
         (await readCarries(stateDir(h))).map((c) => c.key),
         [kb],
       )
-    })
-  })
-
-  it('leaves the mark alone once the account folder leads to another account', async () => {
-    await withFakeHome(async (h) => {
-      await h.mkdir('code/app')
-      const key = h.path('code/app')
-      const { work, ctx } = await twoAccounts(h, [key])
-      await carryTrust(ctx, work, key, { now })
-      // Since then the work folder was replaced by a link to another account that trusts the same folder itself.
-      await h.write(
-        '.claude-other/.claude.json',
-        claudeJson({ [key]: { hasTrustDialogAccepted: true } }),
-        0o600,
-      )
-      await rename(work.dir, h.path('.claude-work-old'))
-      await symlink(h.path('.claude-other'), work.dir)
-      const before = await readFile(h.path('.claude-other/.claude.json'), 'utf8')
-      const [r] = await undoCarries(stateDir(h), { apply: true })
-      assert.equal(r?.status, 'blocked')
-      assert.equal(await readFile(h.path('.claude-other/.claude.json'), 'utf8'), before)
-      assert.equal((await readCarries(stateDir(h))).length, 1)
-    })
-  })
-
-  it('lists a record an undo set aside and could not put back, and never undoes with it', async () => {
-    await withFakeHome(async (h) => {
-      await h.mkdir('code/app')
-      const key = h.path('code/app')
-      const { work, ctx } = await twoAccounts(h, [key])
-      await carryTrust(ctx, work, key, { now })
-      const [c] = await readCarries(stateDir(h))
-      await rename(c!.record, `${c!.record}.undoing`)
-      const before = await readFile(claudeJsonOf(work), 'utf8')
-      const [r] = await undoCarries(stateDir(h), { apply: true })
-      assert.equal(r?.status, 'blocked')
-      assert.match(r?.why ?? '', /stopped halfway/)
-      assert.equal(await readFile(claudeJsonOf(work), 'utf8'), before)
-      assert.equal((await readCarries(stateDir(h))).length, 1)
     })
   })
 
@@ -603,7 +627,7 @@ describe('undoCarries', () => {
     })
   })
 
-  it('does not carry when its record folder is not safe to use, leaving the file as it is', async () => {
+  it('does not carry and keeps the earlier record when its record folder is not safe or the target file cannot be read', async () => {
     await withFakeHome(async (h) => {
       await h.mkdir('code/app')
       const key = h.path('code/app')
@@ -618,16 +642,13 @@ describe('undoCarries', () => {
       const dir = join(stateDir(h), 'trust')
       await chmod(dir, 0o770)
       try {
-        assert.equal((await carryTrust(ctx, work, key, { now })).status, 'skipped')
+        assert.equal((await carryTrust(ctx, work, key, { now })).status, 'skipped', 'record folder not safe')
       } finally {
         await chmod(dir, 0o700)
       }
       assert.equal(await readFile(file, 'utf8'), before)
       assert.equal((await readCarries(stateDir(h))).length, 1)
     })
-  })
-
-  it('does not carry when the target file cannot be read now, and keeps the earlier record', async () => {
     await withFakeHome(async (h) => {
       await h.mkdir('code/app')
       const key = h.path('code/app')
@@ -641,49 +662,11 @@ describe('undoCarries', () => {
       // The next Launch finds the file unreadable: nothing may change, and the earlier record must stay.
       await chmod(file, 0o000)
       try {
-        assert.equal((await carryTrust(ctx, work, key, { now })).status, 'skipped')
+        assert.equal((await carryTrust(ctx, work, key, { now })).status, 'skipped', 'target unreadable')
       } finally {
         await chmod(file, 0o600)
       }
       assert.equal((await readCarries(stateDir(h))).length, 1)
-    })
-  })
-
-  it('keeps the record when the account folder cannot be entered, and says it is blocked', async () => {
-    await withFakeHome(async (h) => {
-      await h.mkdir('code/app')
-      const key = h.path('code/app')
-      const { work, ctx } = await twoAccounts(h, [key])
-      await carryTrust(ctx, work, key, { now })
-      await chmod(work.dir, 0o000)
-      try {
-        const [r] = await undoCarries(stateDir(h), { apply: true })
-        assert.equal(r?.status, 'blocked')
-        assert.equal((await readCarries(stateDir(h))).length, 1)
-      } finally {
-        await chmod(work.dir, 0o700)
-      }
-      assert.equal(
-        ((await projectsOf(claudeJsonOf(work)))[key] as Record<string, unknown>).hasTrustDialogAccepted,
-        true,
-      )
-    })
-  })
-
-  it('keeps the record of a file that changed while it was writing, for another try', async () => {
-    await withFakeHome(async (h) => {
-      await h.mkdir('code/app')
-      const key = h.path('code/app')
-      const { work, ctx } = await twoAccounts(h, [key])
-      await carryTrust(ctx, work, key, { now })
-      const file = claudeJsonOf(work)
-      const [r] = await undoCarries(stateDir(h), {
-        apply: true,
-        hooks: { afterRead: async () => writeFile(file, `${await readFile(file, 'utf8')} `) },
-      })
-      assert.equal(r?.status, 'busy')
-      assert.equal((await readCarries(stateDir(h))).length, 1)
-      assert.ok((await readdir(join(stateDir(h), 'trust', 'carried'))).length === 1)
     })
   })
 })

@@ -12,8 +12,8 @@ import {
 } from '../../testing/index.ts'
 import { checkSchema, codexMain, sideby, sidebySpawn } from './cli-test-helpers.ts'
 
-describe('quota setup through the Runtime (hardening round 2)', () => {
-  it('a plugin quota setup that throws is reported as a blocked plan matching the schema', async () => {
+describe('plugin quota setup', () => {
+  it('reports a plan that throws as blocked, and the quota hint suggests setup only when the plan can be applied', async () => {
     await withFakeHome(async (h) => {
       const dir = '.config/sideby/plugins/lab'
       await h.write(`${dir}/plugin.json`, JSON.stringify({ name: 'lab', version: '1.0.0' }))
@@ -28,11 +28,6 @@ describe('quota setup through the Runtime (hardening round 2)', () => {
       const down = await sideby(h, ['quota', 'teardown', 'lab', '--json'])
       checkSchema('quota-teardown', down.out)
     })
-  })
-})
-
-describe('quota hints (hardening round 3)', () => {
-  it('prints the reason detail and suggests setup only when the plan can be applied', async () => {
     await withFakeHome(async (h) => {
       const fam = (id: string, plan: string) =>
         `api.family({ id: '${id}', title: '${id}', bin: '${id}', installUrl: 'https://example.invalid', selectVar: 'X_HOME', layout: { main: '.${id}', account: '.${id}-<name>' }, hijackVars: [], apiVars: [], sharedItems: [], login: { args: null, hint: '' }, async readQuota() { return { status: 'unavailable', reason: 'not-enabled', detail: '${id} needs its own setup' } }, quotaSetup: { summary: 's', async plan() { return { status: '${plan}', file: 'f', diff: '', message: 'm' } }, async apply() { return { status: 'enabled', file: 'f', diff: '', message: 'm' } }, async teardown() { return { ok: true, message: 'm' } } } })`
@@ -95,7 +90,7 @@ describe('plugins', () => {
     })
   })
 
-  it('a launch.before abort stops the host and names the plugin', async () => {
+  it('a launch.before or account.create.before abort stops the host or `new` (no folder) with exit 1 and names the plugin', async () => {
     await withFakeHome(async (h) => {
       await codexMain(h)
       await fakeHost(h, 'codex')
@@ -109,9 +104,6 @@ describe('plugins', () => {
       assert.match(r.err, /\[gateway\] gateway is down/)
       assert.equal((await readHostLog(h, 'codex')).length, 0)
     })
-  })
-
-  it('an account.create.before abort stops `new` with exit 1, the message, and no folder', async () => {
     await withFakeHome(async (h) => {
       await codexMain(h)
       await writePlugin(
@@ -171,7 +163,7 @@ describe('plugins', () => {
 })
 
 describe('short commands', () => {
-  it('new --alias adds the alias, rewrites shellInitFile like shell-init prints, and refuses a bad alias first', async () => {
+  it('new --alias and alias add/rm change the aliases, rewrite shellInitFile like shell-init prints, and refuse a bad alias first', async () => {
     await withFakeHome(async (h) => {
       await codexMain(h)
       await fakeHost(h, 'codex')
@@ -206,11 +198,6 @@ describe('short commands', () => {
       assert.match(none.err, /no shellInitFile\.bash .*"shellInitFile"/)
       assert.equal((await sideby(h, ['shell-init'])).code, 2)
     })
-  })
-})
-
-describe('alias add and rm', () => {
-  it('adds a short command with host arguments that only run uses, and removes it', async () => {
     await withFakeHome(async (h) => {
       await codexMain(h)
       await fakeHost(h, 'codex')
@@ -359,27 +346,8 @@ describe('read-only commands', () => {
   })
 })
 
-describe('confirmation exit code', () => {
-  it('quota setup without --yes shows the change and exits 10, changing nothing', async () => {
-    await withFakeHome(async (h) => {
-      await h.write('.claude/settings.json', '{}\n')
-      await h.write('.claude.json', JSON.stringify({ oauthAccount: { id: 'x' } }), 0o600)
-      await fakeHost(h, 'claude')
-      await fakeHost(h, 'sideby')
-      const before = await snapshot(h.home)
-      const r = await sideby(h, ['quota', 'setup', 'claude'])
-      assert.equal(r.code, 10, r.err)
-      assert.match(r.out, /--yes/)
-      const j = await sideby(h, ['quota', 'setup', 'claude', '--json'])
-      assert.equal(j.code, 10)
-      assert.equal((checkSchema('quota-setup', j.out) as { applied: boolean }).applied, false)
-      assert.deepEqual(diffSnapshots(before, await snapshot(h.home)), [])
-    })
-  })
-})
-
-describe('model (spec §3.19)', () => {
-  it('shows the model and effort, previews a change with exit 10 and writes it only with --yes', async () => {
+describe('model (spec §3.19) and the confirmation exit code', () => {
+  it('shows the model and effort; model and quota setup preview a change with exit 10, changing nothing, and write only with --yes', async () => {
     await withFakeHome(async (h) => {
       await h.write('.claude/settings.json', '{"model":"sonnet"}\n')
       await fakeHost(h, 'claude')
@@ -401,6 +369,20 @@ describe('model (spec §3.19)', () => {
       assert.equal(bad.code, 1)
       assert.equal(JSON.parse(bad.out).code, 'bad-value')
       assert.equal((await sideby(h, ['model', 'claude:main', '--yes'])).code, 2)
+    })
+    await withFakeHome(async (h) => {
+      await h.write('.claude/settings.json', '{}\n')
+      await h.write('.claude.json', JSON.stringify({ oauthAccount: { id: 'x' } }), 0o600)
+      await fakeHost(h, 'claude')
+      await fakeHost(h, 'sideby')
+      const before = await snapshot(h.home)
+      const r = await sideby(h, ['quota', 'setup', 'claude'])
+      assert.equal(r.code, 10, r.err)
+      assert.match(r.out, /--yes/)
+      const j = await sideby(h, ['quota', 'setup', 'claude', '--json'])
+      assert.equal(j.code, 10)
+      assert.equal((checkSchema('quota-setup', j.out) as { applied: boolean }).applied, false)
+      assert.deepEqual(diffSnapshots(before, await snapshot(h.home)), [])
     })
   })
 })

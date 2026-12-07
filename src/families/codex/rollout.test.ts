@@ -57,39 +57,42 @@ async function rollout(h: FakeHome, account: string, name: string, lines: string
   return p
 }
 
-describe('windowLabel', () => {
-  it('does not use a newer model-specific bucket as general Codex quota', async () => {
+describe('readCodexQuota', () => {
+  it('reports why no quota is read: no rollout files, or only malformed rate_limits', async () => {
+    await withFakeHome(async (h) => {
+      await h.mkdir('.codex-work')
+      const r = await readCodexQuota(h.path('.codex-work'))
+      assert.equal(r.status, 'unavailable', 'no files')
+      assert.equal(r.status === 'unavailable' && r.reason, 'no-session', 'no files')
+
+      await rollout(h, '.codex-bad', 'a', [
+        event('2026-10-05T09:00:00Z', { primary: { ...win(5, 300), used_percent: '5' } }),
+        event('2026-10-05T09:01:00Z', { primary: win(5, 0) }),
+        event('2026-10-05T09:02:00Z', { primary: win(5, 300, RESETS * 1000) }),
+        event('2026-10-05T09:03:00Z', {
+          primary: win(5, 300),
+          secondary: { ...win(1, 10080), resets_at: null },
+        }),
+        event('2026-10-05T09:04:00Z', { usage: { input_tokens: 1, output_tokens: 1 } }),
+        JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', rate_limits: {} } }),
+      ])
+      const bad = await readCodexQuota(h.path('.codex-bad'))
+      assert.equal(bad.status === 'unavailable' && bad.reason, 'unrecognized', 'malformed rate_limits')
+    })
+  })
+
+  it(`picks the newest general-bucket event across at most ${MAX_QUOTA_FILES} files, skipping bad and truncated lines`, async () => {
     await withFakeHome(async (h) => {
       const general = event(NOW.toISOString(), { primary: win(12, 10080) })
       const specific = event(new Date(NOW.getTime() + 1000).toISOString(), { primary: win(99, 300) }).replace(
         '"limit_id":"codex"',
         '"limit_id":"codex_other"',
       )
-      await rollout(h, '.codex', 'buckets', [general, specific])
-      const q = await readCodexQuota(h.path('.codex'))
-      assert.equal(q.status, 'ok')
-      if (q.status === 'ok') assert.equal(q.windows[0]!.usedPercent, 12)
-    })
-  })
-  it('names the known windows and keeps others in minutes', () => {
-    assert.equal(windowLabel(300), '5h')
-    assert.equal(windowLabel(10080), '7d')
-    assert.equal(windowLabel(60), '60m')
-  })
-})
+      await rollout(h, '.codex-bucket', 'buckets', [general, specific])
+      const q = await readCodexQuota(h.path('.codex-bucket'))
+      assert.equal(q.status, 'ok', 'model-specific bucket')
+      if (q.status === 'ok') assert.equal(q.windows[0]!.usedPercent, 12, 'model-specific bucket')
 
-describe('readCodexQuota', () => {
-  it('reports no-session without rollout files', async () => {
-    await withFakeHome(async (h) => {
-      await h.mkdir('.codex-work')
-      const r = await readCodexQuota(h.path('.codex-work'))
-      assert.equal(r.status, 'unavailable')
-      assert.equal(r.status === 'unavailable' && r.reason, 'no-session')
-    })
-  })
-
-  it('picks the newest event by timestamp across files, skipping bad and truncated lines', async () => {
-    await withFakeHome(async (h) => {
       const dir = h.path('.codex-work')
       // Newest mtime holds the older event; the newest event sits in an older file between bad lines.
       await rollout(h, '.codex-work', 'a', [event('2026-10-05T09:00:00Z', { primary: win(10, 300) })], 0)
@@ -110,77 +113,34 @@ describe('readCodexQuota', () => {
         DAY,
       )
       const r = await readCodexQuota(dir)
-      assert.equal(r.status, 'ok')
+      assert.equal(r.status, 'ok', 'newest event')
       if (r.status !== 'ok') return
-      assert.equal(r.observedAt, '2026-10-05T11:00:00.000Z')
-      assert.equal(r.source, join('sessions', '2026', '10', '05', 'rollout-b.jsonl'))
-      assert.equal(r.plan, 'plus')
-      assert.deepEqual(r.windows, [
-        { label: '5h', windowMinutes: 300, usedPercent: 42, resetsAt: new Date(RESETS * 1000).toISOString() },
-        {
-          label: '7d',
-          windowMinutes: 10080,
-          usedPercent: 7,
-          resetsAt: new Date((RESETS + 3600) * 1000).toISOString(),
-        },
-      ])
-    })
-  })
-
-  it('accepts a null secondary and unknown window lengths', async () => {
-    await withFakeHome(async (h) => {
-      await rollout(h, '.codex-work', 'a', [event('2026-10-05T09:00:00Z', { primary: win(5, 60) })])
-      const r = await readCodexQuota(h.path('.codex-work'))
-      assert.equal(r.status, 'ok')
-      if (r.status !== 'ok') return
+      assert.equal(r.observedAt, '2026-10-05T11:00:00.000Z', 'newest event')
+      assert.equal(r.source, join('sessions', '2026', '10', '05', 'rollout-b.jsonl'), 'newest event')
+      assert.equal(r.plan, 'plus', 'newest event')
       assert.deepEqual(
-        r.windows.map((w) => [w.label, w.usedPercent]),
-        [['60m', 5]],
+        r.windows,
+        [
+          {
+            label: '5h',
+            windowMinutes: 300,
+            usedPercent: 42,
+            resetsAt: new Date(RESETS * 1000).toISOString(),
+          },
+          {
+            label: '7d',
+            windowMinutes: 10080,
+            usedPercent: 7,
+            resetsAt: new Date((RESETS + 3600) * 1000).toISOString(),
+          },
+        ],
+        'newest event',
       )
-    })
-  })
 
-  it('reads the real-shaped fixture', async () => {
-    await withFakeHome(async (h) => {
-      const dst = h.path('.codex-work', 'sessions', '2026', '10', '01', 'rollout-fixture.jsonl')
-      await mkdir(dirname(dst), { recursive: true })
-      await copyFile(join(import.meta.dirname, 'fixtures', 'rollout-sample.jsonl'), dst)
-      const r = await readCodexQuota(h.path('.codex-work'))
-      assert.equal(r.status, 'ok')
-      if (r.status !== 'ok') return
-      assert.equal(r.observedAt, '2026-10-01T08:01:00.000Z')
-      assert.equal(r.plan, 'pro')
-      assert.deepEqual(
-        r.windows.map((w) => [w.label, w.usedPercent]),
-        [['7d', 5]],
-      )
-    })
-  })
-
-  it('rejects malformed rate_limits and reports unrecognized', async () => {
-    await withFakeHome(async (h) => {
-      await rollout(h, '.codex-work', 'a', [
-        event('2026-10-05T09:00:00Z', { primary: { ...win(5, 300), used_percent: '5' } }),
-        event('2026-10-05T09:01:00Z', { primary: win(5, 0) }),
-        event('2026-10-05T09:02:00Z', { primary: win(5, 300, RESETS * 1000) }),
-        event('2026-10-05T09:03:00Z', {
-          primary: win(5, 300),
-          secondary: { ...win(1, 10080), resets_at: null },
-        }),
-        event('2026-10-05T09:04:00Z', { usage: { input_tokens: 1, output_tokens: 1 } }),
-        JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', rate_limits: {} } }),
-      ])
-      const r = await readCodexQuota(h.path('.codex-work'))
-      assert.equal(r.status === 'unavailable' && r.reason, 'unrecognized')
-    })
-  })
-
-  it(`reads at most ${MAX_QUOTA_FILES} files, newest mtime first`, async () => {
-    await withFakeHome(async (h) => {
       for (let i = 0; i < MAX_QUOTA_FILES; i++)
         await rollout(
           h,
-          '.codex-work',
+          '.codex-many',
           `n${String(i).padStart(2, '0')}`,
           [event('2026-10-05T09:00:00Z', { primary: win(i, 300) })],
           i * 1000,
@@ -188,16 +148,47 @@ describe('readCodexQuota', () => {
       // The 21st file by mtime has the newest event but must not be read.
       await rollout(
         h,
-        '.codex-work',
+        '.codex-many',
         'old',
         [event('2026-10-05T11:30:00Z', { primary: win(99, 300) })],
         MAX_QUOTA_FILES * 1000,
       )
+      const many = await readCodexQuota(h.path('.codex-many'))
+      assert.equal(many.status, 'ok', 'file cap')
+      if (many.status !== 'ok') return
+      assert.notEqual(many.windows[0]!.usedPercent, 99, 'file cap')
+      assert.equal(many.observedAt, '2026-10-05T09:00:00.000Z', 'file cap')
+    })
+  })
+
+  it('reads window shapes: known labels, minutes for others, a null secondary, and the real-shaped fixture', async () => {
+    assert.equal(windowLabel(300), '5h')
+    assert.equal(windowLabel(10080), '7d')
+    assert.equal(windowLabel(60), '60m')
+    await withFakeHome(async (h) => {
+      await rollout(h, '.codex-work', 'a', [event('2026-10-05T09:00:00Z', { primary: win(5, 60) })])
       const r = await readCodexQuota(h.path('.codex-work'))
-      assert.equal(r.status, 'ok')
+      assert.equal(r.status, 'ok', 'null secondary')
       if (r.status !== 'ok') return
-      assert.notEqual(r.windows[0]!.usedPercent, 99)
-      assert.equal(r.observedAt, '2026-10-05T09:00:00.000Z')
+      assert.deepEqual(
+        r.windows.map((w) => [w.label, w.usedPercent]),
+        [['60m', 5]],
+        'null secondary',
+      )
+
+      const dst = h.path('.codex-fixture', 'sessions', '2026', '10', '01', 'rollout-fixture.jsonl')
+      await mkdir(dirname(dst), { recursive: true })
+      await copyFile(join(import.meta.dirname, 'fixtures', 'rollout-sample.jsonl'), dst)
+      const f = await readCodexQuota(h.path('.codex-fixture'))
+      assert.equal(f.status, 'ok', 'fixture')
+      if (f.status !== 'ok') return
+      assert.equal(f.observedAt, '2026-10-01T08:01:00.000Z', 'fixture')
+      assert.equal(f.plan, 'pro', 'fixture')
+      assert.deepEqual(
+        f.windows.map((w) => [w.label, w.usedPercent]),
+        [['7d', 5]],
+        'fixture',
+      )
     })
   })
 })
@@ -212,25 +203,21 @@ describe('readCodexUsage', () => {
     total_tokens: input + output,
   })
 
-  it('reports no-session without recent files', async () => {
+  it('sums only the turns inside the window: last cumulative total per file, segments of a long session', async () => {
     await withFakeHome(async (h) => {
       await rollout(
         h,
-        '.codex-work',
+        '.codex-gone',
         'old',
         [event('2026-09-01T00:00:00Z', { usage: usage(10, 0, 10) })],
         8 * DAY,
       )
-      const r = await readCodexUsage(h.path('.codex-work'), NOW)
-      assert.equal(r.status === 'unavailable' && r.reason, 'no-session')
-    })
-  })
+      const gone = await readCodexUsage(h.path('.codex-gone'), NOW)
+      assert.equal(gone.status === 'unavailable' && gone.reason, 'no-session', 'no recent files')
 
-  it('sums the last cumulative total of each file inside the window', async () => {
-    await withFakeHome(async (h) => {
       await rollout(
         h,
-        '.codex-work',
+        '.codex-sum',
         'a',
         [
           event('2026-10-05T09:00:00Z', { usage: usage(100, 40, 10) }),
@@ -242,44 +229,47 @@ describe('readCodexUsage', () => {
       )
       await rollout(
         h,
-        '.codex-work',
+        '.codex-sum',
         'b',
         [event('2026-10-04T09:00:00Z', { usage: usage(50, 0, 20) })],
         6 * DAY,
       )
       await rollout(
         h,
-        '.codex-work',
+        '.codex-sum',
         'c',
         [event('2026-09-20T09:00:00Z', { usage: usage(9999, 0, 9999) })],
         8 * DAY,
       )
-      await rollout(h, '.codex-work', 'd', ['{"type":"session_meta","payload":{}}'], 0)
-      const r = await readCodexUsage(h.path('.codex-work'), NOW)
-      assert.equal(r.status, 'ok')
-      if (r.status !== 'ok') return
-      const { daily, lastActivityAt, ...totals } = r
-      assert.deepEqual(totals, {
-        status: 'ok',
-        days: 7,
-        sessions: 2,
-        inputTokens: 200 + 50,
-        cacheReadTokens: 100,
-        outputTokens: 30 + 20,
-        cacheWriteTokens: 5,
-        totalTokens: 250 + 100 + 50 + 5,
-      })
-      // The rate-limits-only event is the newest one seen; the truncated line is not.
-      assert.equal(lastActivityAt, '2026-10-05T09:06:00.000Z')
-      assert.equal(
-        daily?.reduce((a, d) => a + d.totalTokens, 0),
-        r.totalTokens,
-      )
-    })
-  })
+      await rollout(h, '.codex-sum', 'd', ['{"type":"session_meta","payload":{}}'], 0)
+      const s = await readCodexUsage(h.path('.codex-sum'), NOW)
+      assert.equal(s.status, 'ok', 'files in window')
+      if (s.status !== 'ok') return
+      {
+        const { daily, lastActivityAt, ...totals } = s
+        assert.deepEqual(
+          totals,
+          {
+            status: 'ok',
+            days: 7,
+            sessions: 2,
+            inputTokens: 200 + 50,
+            cacheReadTokens: 100,
+            outputTokens: 30 + 20,
+            cacheWriteTokens: 5,
+            totalTokens: 250 + 100 + 50 + 5,
+          },
+          'files in window',
+        )
+        // The rate-limits-only event is the newest one seen; the truncated line is not.
+        assert.equal(lastActivityAt, '2026-10-05T09:06:00.000Z', 'files in window')
+        assert.equal(
+          daily?.reduce((a, d) => a + d.totalTokens, 0),
+          s.totalTokens,
+          'files in window',
+        )
+      }
 
-  it('counts only the turns inside the window of a long session resumed today', async () => {
-    await withFakeHome(async (h) => {
       await rollout(
         h,
         '.codex-work',
@@ -302,28 +292,33 @@ describe('readCodexUsage', () => {
         0,
       )
       const r = await readCodexUsage(h.path('.codex-work'), NOW)
-      assert.equal(r.status, 'ok')
+      assert.equal(r.status, 'ok', 'long session')
       if (r.status !== 'ok') return
       const { daily, lastActivityAt, ...totals } = r
-      assert.deepEqual(totals, {
-        status: 'ok',
-        days: 7,
-        sessions: 1,
-        inputTokens: 320 - 100,
-        cacheReadTokens: 100,
-        outputTokens: 55,
-        cacheWriteTokens: 0,
-        totalTokens: 375,
-      })
+      assert.deepEqual(
+        totals,
+        {
+          status: 'ok',
+          days: 7,
+          sessions: 1,
+          inputTokens: 320 - 100,
+          cacheReadTokens: 100,
+          outputTokens: 55,
+          cacheWriteTokens: 0,
+          totalTokens: 375,
+        },
+        'long session',
+      )
       assert.equal(
         daily?.reduce((a, d) => a + d.totalTokens, 0),
         375,
+        'long session',
       )
-      assert.equal(lastActivityAt, '2026-10-05T10:00:00.000Z')
+      assert.equal(lastActivityAt, '2026-10-05T10:00:00.000Z', 'long session')
 
       await rollout(h, '.codex-old', 'stale', [event('2026-09-20T09:00:00Z', { usage: usage(50, 0, 50) })], 0)
       const none = await readCodexUsage(h.path('.codex-old'), NOW)
-      assert.equal(none.status === 'unavailable' && none.reason, 'no-session')
+      assert.equal(none.status === 'unavailable' && none.reason, 'no-session', 'only stale turns')
     })
   })
 
@@ -379,91 +374,84 @@ describe('readCodexUsage', () => {
   })
 })
 
-describe('fileDeltas', () => {
+describe('fileTokens and fileDeltas', () => {
   const t = (input: number, output: number) => ({ input, cached: 0, output, cacheWrite: 0 })
-  it('gives each event its increment and sums to fileTokens for segments and an inherited baseline', () => {
-    const events = [
-      { total: t(1000, 100), turn: t(20, 2) },
-      { total: t(1050, 105), turn: t(50, 5) },
-      { total: t(5, 1), turn: t(5, 1) },
-    ]
-    assert.deepEqual(fileDeltas(events), [t(20, 2), t(50, 5), t(5, 1)])
-    assert.deepEqual(fileTokens(events), t(75, 8))
-    assert.deepEqual(fileDeltas([]), [])
-  })
-})
-
-describe('fileTokens', () => {
-  const t = (input: number, output: number) => ({ input, cached: 0, output, cacheWrite: 0 })
-  it('counts an ordinary session by its last cumulative value', () => {
+  it('totals a file: last cumulative value, every segment, minus an inherited baseline, null when empty', () => {
     assert.deepEqual(
       fileTokens([
         { total: t(10, 1), turn: t(10, 1) },
         { total: t(30, 3), turn: t(20, 2) },
       ]),
       t(30, 3),
+      'ordinary session',
     )
+    assert.deepEqual(
+      fileTokens([
+        { total: t(10, 1), turn: t(10, 1) },
+        { total: t(100, 10), turn: t(90, 9) },
+        { total: t(5, 1), turn: t(5, 1) },
+        { total: t(20, 2), turn: t(15, 1) },
+      ]),
+      t(120, 12),
+      'segments',
+    )
+    assert.deepEqual(
+      fileTokens([
+        { total: t(1000, 100), turn: t(20, 2) },
+        { total: t(1050, 105), turn: t(50, 5) },
+      ]),
+      t(70, 7),
+      'subagent baseline',
+    )
+    assert.equal(fileTokens([]), null, 'empty')
   })
-  it('adds every segment when the cumulative value drops back mid-file', () => {
-    const events = [
-      { total: t(10, 1), turn: t(10, 1) },
-      { total: t(100, 10), turn: t(90, 9) },
-      { total: t(5, 1), turn: t(5, 1) },
-      { total: t(20, 2), turn: t(15, 1) },
-    ]
-    assert.deepEqual(fileTokens(events), t(120, 12))
-  })
-  it("subtracts a subagent's inherited parent total", () => {
+
+  it('gives each event a non-negative increment that sums to fileTokens, starting a segment when any field drops', () => {
     const events = [
       { total: t(1000, 100), turn: t(20, 2) },
       { total: t(1050, 105), turn: t(50, 5) },
+      { total: t(5, 1), turn: t(5, 1) },
     ]
-    assert.deepEqual(fileTokens(events), t(70, 7))
-  })
-  it('returns null for a file without token counts', () => {
-    assert.equal(fileTokens([]), null)
-  })
-  it('starts a new segment when any one field drops, even while the total size grows', () => {
+    assert.deepEqual(fileDeltas(events), [t(20, 2), t(50, 5), t(5, 1)], 'baseline and segment')
+    assert.deepEqual(fileTokens(events), t(75, 8), 'baseline and segment')
+    assert.deepEqual(fileDeltas([]), [], 'empty')
+
     // input falls 100 -> 50 while output rises 100 -> 150: the size stays 200, but a cumulative counter
     // only falls when a new segment starts, so the second event counts its whole total.
-    const events = [
+    const shifted = [
       { total: t(100, 100), turn: t(100, 100) },
       { total: t(50, 150), turn: t(50, 150) },
     ]
-    assert.deepEqual(fileDeltas(events), [t(100, 100), t(50, 150)])
-    assert.deepEqual(fileTokens(events), t(150, 250))
-  })
-  it('starts a new segment when only the cached count drops, keeping the cache hit rate honest', () => {
-    const c = (input: number, cached: number) => ({ input, cached, output: 10, cacheWrite: 0 })
-    const events = [
-      { total: c(100, 80), turn: c(100, 80) },
-      { total: c(120, 20), turn: c(120, 20) },
-    ]
-    const deltas = fileDeltas(events)
-    assert.deepEqual(deltas, [c(100, 80), { input: 120, cached: 20, output: 10, cacheWrite: 0 }])
-    assert.deepEqual(fileTokens(events), { input: 220, cached: 100, output: 20, cacheWrite: 0 })
-  })
-  it('keeps every increment non-negative, so fileTokens is exactly the sum of fileDeltas', () => {
+    assert.deepEqual(fileDeltas(shifted), [t(100, 100), t(50, 150)], 'one field drops')
+    assert.deepEqual(fileTokens(shifted), t(150, 250), 'one field drops')
+
     const c = (input: number, cached: number, output: number, cacheWrite: number) => ({
       input,
       cached,
       output,
       cacheWrite,
     })
-    const events = [
+    const cachedDrop = [
+      { total: c(100, 80, 10, 0), turn: c(100, 80, 10, 0) },
+      { total: c(120, 20, 10, 0), turn: c(120, 20, 10, 0) },
+    ]
+    assert.deepEqual(fileDeltas(cachedDrop), [c(100, 80, 10, 0), c(120, 20, 10, 0)], 'cached drops')
+    assert.deepEqual(fileTokens(cachedDrop), c(220, 100, 20, 0), 'cached drops')
+
+    const mixed = [
       { total: c(500, 100, 50, 5), turn: c(20, 10, 2, 1) },
       { total: c(600, 90, 60, 6), turn: null },
       { total: c(700, 150, 55, 9), turn: null },
       { total: c(10, 5, 1, 0), turn: c(10, 5, 1, 0) },
       { total: c(30, 5, 3, 2), turn: null },
     ]
-    const deltas = fileDeltas(events)
+    const deltas = fileDeltas(mixed)
     for (const d of deltas) for (const v of Object.values(d)) assert.ok(v >= 0, JSON.stringify(deltas))
     const sum = deltas.reduce(
       (a, d) => c(a.input + d.input, a.cached + d.cached, a.output + d.output, a.cacheWrite + d.cacheWrite),
       c(0, 0, 0, 0),
     )
-    assert.deepEqual(fileTokens(events), sum)
+    assert.deepEqual(fileTokens(mixed), sum, 'non-negative sum')
   })
 })
 

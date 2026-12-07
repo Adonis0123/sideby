@@ -130,7 +130,7 @@ describe('agy usage (ADR-0093)', () => {
     assert.equal(extractAgyEffort('Orchestrator (Carbon)'), undefined)
   })
 
-  it('aggregates 7-day tokens, daily buckets, model/effort and trailing rows without writing to the Host folder', async () => {
+  it('aggregates 7-day tokens, daily buckets, model/effort and trailing rows without writing to the Host folder, else no-session or unrecognized', async () => {
     await withFakeHome(async (h) => {
       const dir = h.path('.gemini/antigravity-cli')
       const convDir = join(dir, 'conversations')
@@ -201,6 +201,19 @@ describe('agy usage (ADR-0093)', () => {
         675,
       )
     })
+    await withFakeHome(async (h) => {
+      const dir = h.path('.gemini/antigravity-cli')
+      const empty = await readAgyUsage(account(dir), ctx(h))
+      assert.equal(empty.status === 'unavailable' && empty.reason, 'no-session')
+
+      const convDir = join(dir, 'conversations')
+      await mkdir(convDir, { recursive: true })
+      const corrupt = join(convDir, 'bad.db')
+      await writeFile(corrupt, 'not a sqlite file')
+      await utimes(corrupt, NOW, NOW)
+      const bad = await readAgyUsage(account(dir), ctx(h))
+      assert.equal(bad.status === 'unavailable' && bad.reason, 'unrecognized')
+    })
   })
 
   it('reuses memoized parses for unchanged databases and re-reads when the database grows', async () => {
@@ -229,22 +242,6 @@ describe('agy usage (ADR-0093)', () => {
       const r3 = await readAgyUsage(account(dir), ctx(h))
       assert.equal(r3.status === 'ok' ? r3.totalTokens : -1, 100)
       assert.equal(agyUsageMemo.stats.misses - before.misses, 2)
-    })
-  })
-
-  it('reports no-session when empty and unrecognized when recent databases are corrupt', async () => {
-    await withFakeHome(async (h) => {
-      const dir = h.path('.gemini/antigravity-cli')
-      const empty = await readAgyUsage(account(dir), ctx(h))
-      assert.equal(empty.status === 'unavailable' && empty.reason, 'no-session')
-
-      const convDir = join(dir, 'conversations')
-      await mkdir(convDir, { recursive: true })
-      const corrupt = join(convDir, 'bad.db')
-      await writeFile(corrupt, 'not a sqlite file')
-      await utimes(corrupt, NOW, NOW)
-      const bad = await readAgyUsage(account(dir), ctx(h))
-      assert.equal(bad.status === 'unavailable' && bad.reason, 'unrecognized')
     })
   })
 })

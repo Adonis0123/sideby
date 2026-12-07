@@ -5,7 +5,7 @@ import { diffSnapshots, type FakeHome, fakeHost, snapshot, withFakeHome } from '
 import { checkSchema, sideby, sidebySpawn } from './cli-test-helpers.ts'
 
 describe('remote-control (spec §3.22)', () => {
-  it('shows the state, previews turning it off with exit 10, writes only with --yes, and undoes it', async () => {
+  it('shows the state, previews turning it off or on with exit 10, writes only with --yes, and undoes it', async () => {
     await withFakeHome(async (h) => {
       await h.write('.claude/settings.json', '{"model":"sonnet","remoteControlAtStartup":true}\n')
       await fakeHost(h, 'claude')
@@ -35,8 +35,6 @@ describe('remote-control (spec §3.22)', () => {
       assert.equal((await sideby(h, ['remote-control', 'undo', '--yes'])).code, 1)
       assert.equal((await sideby(h, ['remote-control', 'nope'])).code, 2)
     })
-  })
-  it('turns it on the same way: a preview with exit 10, then --yes', async () => {
     await withFakeHome(async (h) => {
       await h.write('.claude/settings.json', '{"model":"sonnet","remoteControlAtStartup":false}\n')
       await fakeHost(h, 'claude')
@@ -60,7 +58,7 @@ describe('remote-control (spec §3.22)', () => {
 })
 
 describe('advisor (spec §3.41)', () => {
-  it('shows the state, previews a model with exit 10, writes it and the unlock only with --yes, and undoes it', async () => {
+  it('shows the state, previews a model or the unlock with exit 10, writes only with --yes, undoes it, and refuses an API account', async () => {
     await withFakeHome(async (h) => {
       await h.write('.claude/settings.json', '{"model":"sonnet"}\n')
       await fakeHost(h, 'claude')
@@ -102,8 +100,6 @@ describe('advisor (spec §3.41)', () => {
       assert.equal((await sideby(h, ['advisor', 'nope'])).code, 2)
       assert.equal((await sideby(h, ['advisor', 'undo', '--account', 'main'])).code, 2)
     })
-  })
-  it('turns the unlocking on and off with a preview, and refuses an API account', async () => {
     await withFakeHome(async (h) => {
       await h.write('.claude/settings.json', '{}\n')
       await h.write('.claude-api/settings.json', '{}\n')
@@ -157,7 +153,7 @@ describe('tune (spec §3.18)', () => {
     await h.write('.claude/projects/p/s1.jsonl', `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`)
   }
 
-  it('prints a JSON result that matches the schema, for one account, a family and all accounts', async () => {
+  it('lists one account, a family or all as schema JSON and as a table, touching no Host file', async () => {
     await withFakeHome(async (h) => {
       await withSession(h)
       for (const args of [
@@ -174,12 +170,6 @@ describe('tune (spec §3.18)', () => {
         assert.equal(accounts[0]?.tuning.status, 'ok')
         assert.equal(accounts[0]?.tuning.estimate, true)
       }
-    })
-  })
-
-  it('prints a readable table and leaves the Host directory untouched', async () => {
-    await withFakeHome(async (h) => {
-      await withSession(h)
       const before = await snapshot(h.path('.claude'))
       const r = await sideby(h, ['tune'])
       assert.equal(r.code, 0)
@@ -188,9 +178,20 @@ describe('tune (spec §3.18)', () => {
       assert.match(r.out, /Estimates/)
       assert.deepEqual(diffSnapshots(before, await snapshot(h.path('.claude'))), [])
     })
+    await withFakeHome(async (h) => {
+      await h.write('.grok/auth.json', JSON.stringify({ a: { email: 'g@example.com' } }), 0o600)
+      await h.mkdir('.grok/skills')
+      await fakeHost(h, 'grok')
+      const r = await sideby(h, ['tune', '--json'])
+      const data = checkSchema('tune', r.out)
+      const grok = (data.accounts as { ref: string; tuning: { reason?: string } }[]).find((a) =>
+        a.ref.startsWith('grok'),
+      )
+      assert.equal(grok?.tuning.reason, 'no-source', 'grok has no public source')
+    })
   })
 
-  it('exits 1 for an unknown account, 2 for extra arguments, and gives a JSON error', async () => {
+  it('answers a bad or empty target: exit 1 or 2 with a JSON error, and a known family with no accounts', async () => {
     await withFakeHome(async (h) => {
       await withSession(h)
       const missing = await sideby(h, ['tune', 'claude:nope', '--json'])
@@ -198,12 +199,7 @@ describe('tune (spec §3.18)', () => {
       assert.equal((JSON.parse(missing.out) as { schemaVersion: number }).schemaVersion, 1)
       assert.equal((await sideby(h, ['tune', 'a', 'b'])).code, 2)
       assert.equal((await sideby(h, ['tune', '--nope'])).code, 2)
-    })
-  })
-
-  it('says a known family has no accounts yet instead of reporting an unknown account', async () => {
-    await withFakeHome(async (h) => {
-      await withSession(h)
+      assert.equal((await sideby(h, ['tune', '--yes'])).code, 2, 'read-only listing takes no --yes')
       const human = await sideby(h, ['tune', 'codex'])
       assert.equal(human.code, 0)
       assert.match(human.out, /No codex accounts yet.*sideby new codex/s)
@@ -212,7 +208,7 @@ describe('tune (spec §3.18)', () => {
     })
   })
 
-  it('applies a suggestion only after the change is shown and --yes is given, and undoes it', async () => {
+  it('tune apply writes a given size, the default or the suggestion only after a preview and --yes, and undoes it', async () => {
     await withFakeHome(async (h) => {
       await withSession(h)
       const settings = h.path('.claude/settings.json')
@@ -234,52 +230,20 @@ describe('tune (spec §3.18)', () => {
       const undo = await sideby(h, ['tune', 'undo', 'claude:main', '--yes'])
       assert.equal(undo.code, 0)
       assert.equal(JSON.parse(await readFile(settings, 'utf8')).autoCompactWindow, 190_000)
-    })
-  })
 
-  it('does not take --yes on the read-only listing', async () => {
-    await withFakeHome(async (h) => {
-      await withSession(h)
-      assert.equal((await sideby(h, ['tune', '--yes'])).code, 2)
-    })
-  })
+      assert.equal((await sideby(h, ['tune', 'apply', 'claude:main', 'default'])).code, 10, 'default')
+      assert.equal((await sideby(h, ['tune', 'apply', 'claude:main', 'default', '--yes'])).code, 0, 'default')
+      assert.equal('autoCompactWindow' in JSON.parse(await readFile(settings, 'utf8')), false, 'default')
+      assert.equal((await sideby(h, ['tune', 'undo', 'claude:main', '--yes'])).code, 0, 'default undo')
+      assert.equal(JSON.parse(await readFile(settings, 'utf8')).autoCompactWindow, 190_000, 'default undo')
 
-  it('goes back to the default with the word default', async () => {
-    await withFakeHome(async (h) => {
-      await withSession(h)
-      const settings = h.path('.claude/settings.json')
-      assert.equal((await sideby(h, ['tune', 'apply', 'claude:main', 'default'])).code, 10)
-      assert.equal((await sideby(h, ['tune', 'apply', 'claude:main', 'default', '--yes'])).code, 0)
-      assert.equal('autoCompactWindow' in JSON.parse(await readFile(settings, 'utf8')), false)
-      assert.equal((await sideby(h, ['tune', 'undo', 'claude:main', '--yes'])).code, 0)
-      assert.equal(JSON.parse(await readFile(settings, 'utf8')).autoCompactWindow, 190_000)
-    })
-  })
-
-  it('uses the suggestion when no size is given, and refuses where there is none', async () => {
-    await withFakeHome(async (h) => {
-      await withSession(h)
       const r = await sideby(h, ['tune', 'apply', 'claude:main', '--json'])
-      assert.equal(r.code, 10)
+      assert.equal(r.code, 10, 'no size given')
       const plan = checkSchema('tune-change', r.out).plan as { next: number }
-      assert.ok(plan.next >= 10_000)
-      assert.equal((await sideby(h, ['tune', 'apply', 'claude:main', 'lots', '--yes'])).code, 1)
-      assert.equal((await sideby(h, ['tune', 'apply'])).code, 2)
-      assert.equal((await sideby(h, ['tune', 'undo', 'claude:main', '--yes'])).code, 1)
-    })
-  })
-
-  it('marks Grok and pi as having no public source', async () => {
-    await withFakeHome(async (h) => {
-      await h.write('.grok/auth.json', JSON.stringify({ a: { email: 'g@example.com' } }), 0o600)
-      await h.mkdir('.grok/skills')
-      await fakeHost(h, 'grok')
-      const r = await sideby(h, ['tune', '--json'])
-      const data = checkSchema('tune', r.out)
-      const grok = (data.accounts as { ref: string; tuning: { reason?: string } }[]).find((a) =>
-        a.ref.startsWith('grok'),
-      )
-      assert.equal(grok?.tuning.reason, 'no-source')
+      assert.ok(plan.next >= 10_000, 'no size given uses the suggestion')
+      assert.equal((await sideby(h, ['tune', 'apply', 'claude:main', 'lots', '--yes'])).code, 1, 'bad size')
+      assert.equal((await sideby(h, ['tune', 'apply'])).code, 2, 'no account')
+      assert.equal((await sideby(h, ['tune', 'undo', 'claude:main', '--yes'])).code, 1, 'nothing to undo')
     })
   })
 })

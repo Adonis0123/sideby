@@ -47,7 +47,7 @@ const handoffVars = (env: Record<string, string>) =>
   Object.keys(env).filter((k) => k.startsWith('SIDEBY_HANDOFF'))
 
 describe('resume into the Main Account (ADR-0059)', () => {
-  it('with handoff.auto on, starts it as `sideby run` would, with Auto Handoff', async () => {
+  it('with handoff.auto on, starts it as `sideby run` would, with Auto Handoff, and a never-saved session starts anew', async () => {
     await withFakeHome(async (h) => {
       await setUp(h, true)
       const r = await resume(h, ['--resume', ID])
@@ -57,44 +57,38 @@ describe('resume into the Main Account (ADR-0059)', () => {
         new RegExp(`sideby: session ${ID} is in claude:main; starting it there with Auto Handoff`),
       )
       const [rec] = (await readHostLog(h, 'claude')).filter((x) => x.argv)
-      assert.ok(rec!.env.SIDEBY_HANDOFF_RUN)
-      assert.ok(rec!.argv.includes('--resume') && rec!.argv.includes(ID))
+      assert.ok(rec!.env.SIDEBY_HANDOFF_RUN, 'saved')
+      assert.ok(rec!.argv.includes('--resume') && rec!.argv.includes(ID), 'saved')
     })
-  })
-
-  it('with handoff.auto off, runs the Host unchanged', async () => {
-    await withFakeHome(async (h) => {
-      await setUp(h, false)
-      const r = await resume(h, ['--resume', ID])
-      assert.equal(r.code, 0, r.err)
-      assert.equal(r.err, '')
-      const [rec] = await readHostLog(h, 'claude')
-      assert.deepEqual(handoffVars(rec!.env), [])
-      assert.deepEqual(rec!.argv, ['--resume', ID])
-    })
-  })
-
-  it('with the select variable set, runs the Host unchanged even with handoff.auto on', async () => {
-    await withFakeHome(async (h) => {
-      await setUp(h, true)
-      const r = await resume(h, ['--resume', ID], { CLAUDE_CONFIG_DIR: h.path('.claude') })
-      assert.equal(r.code, 0, r.err)
-      assert.doesNotMatch(r.err, /Auto Handoff/)
-      const [rec] = await readHostLog(h, 'claude')
-      assert.deepEqual(handoffVars(rec!.env), [])
-      assert.deepEqual(rec!.argv, ['--resume', ID])
-    })
-  })
-
-  it('a never-saved session the Main Account started starts anew as `sideby run` would', async () => {
     await withFakeHome(async (h) => {
       await setUp(h, true, false)
       const r = await resume(h, ['--resume', ID])
       assert.equal(r.code, 0, r.err)
       assert.match(r.err, new RegExp(`session ${ID} was never saved; starting a new session in claude:main`))
       const [rec] = (await readHostLog(h, 'claude')).filter((x) => x.argv)
-      assert.ok(rec!.env.SIDEBY_HANDOFF_RUN)
-      assert.ok(!rec!.argv.includes('--resume') && !rec!.argv.includes(ID))
+      assert.ok(rec!.env.SIDEBY_HANDOFF_RUN, 'never saved')
+      assert.ok(!rec!.argv.includes('--resume') && !rec!.argv.includes(ID), 'never saved')
+    })
+  })
+
+  it('with handoff.auto off, or the select variable set, runs the Host unchanged', async () => {
+    await withFakeHome(async (h) => {
+      await setUp(h, false)
+      const r = await resume(h, ['--resume', ID])
+      assert.equal(r.code, 0, r.err)
+      assert.equal(r.err, '', 'auto off')
+      const [rec] = await readHostLog(h, 'claude')
+      assert.deepEqual(handoffVars(rec!.env), [], 'auto off')
+      assert.deepEqual(rec!.argv, ['--resume', ID], 'auto off')
+    })
+    await withFakeHome(async (h) => {
+      await setUp(h, true)
+      const r = await resume(h, ['--resume', ID], { CLAUDE_CONFIG_DIR: h.path('.claude') })
+      assert.equal(r.code, 0, r.err)
+      assert.doesNotMatch(r.err, /Auto Handoff/, 'select variable')
+      const [rec] = await readHostLog(h, 'claude')
+      assert.deepEqual(handoffVars(rec!.env), [], 'select variable')
+      assert.deepEqual(rec!.argv, ['--resume', ID], 'select variable')
     })
   })
 })

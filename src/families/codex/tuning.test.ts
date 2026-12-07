@@ -54,7 +54,7 @@ async function put(h: FakeHome, config?: string): Promise<Account> {
 }
 
 describe('codex tuning', () => {
-  it('observes compactions and the context size around them, and never recommends', async () => {
+  it('observes compactions and the context size around them, never recommends, and is unavailable without rollouts or once nothing is left in the window', async () => {
     await withFakeHome(async (h) => {
       const r = await readCodexTuning(await put(h), ctx(h))
       assert.equal(r.status, 'ok')
@@ -75,9 +75,6 @@ describe('codex tuning', () => {
         preTokensMax: 230_000,
       })
     })
-  })
-
-  it('counts only what is inside the window when a cached parse is reused after time moved on', async () => {
     await withFakeHome(async (h) => {
       const a = await put(h)
       const first = await readCodexTuning(a, ctx(h))
@@ -86,16 +83,13 @@ describe('codex tuning', () => {
       const later = await readCodexTuning(a, { ...ctx(h), now: new Date(NOW.getTime() + 8 * 86_400_000) })
       assert.equal(later.status, 'unavailable')
     })
-  })
-
-  it('reports no-session without rollouts', async () => {
     await withFakeHome(async (h) => {
       const r = await readCodexTuning(account(h.path('.codex')), ctx(h))
       assert.equal(r.status === 'unavailable' && r.reason, 'no-session')
     })
   })
 
-  it('reads model_auto_compact_token_limit only, from the top level of config.toml', async () => {
+  it('reads model_auto_compact_token_limit only from the top level of config.toml, else the Host default', async () => {
     await withFakeHome(async (h) => {
       const config = `model = "${MARKER}"\nmodel_auto_compact_token_limit = 200_000 # tuned\n[profiles.x]\nmodel_auto_compact_token_limit = 1\n`
       const a = await put(h, config)
@@ -104,9 +98,6 @@ describe('codex tuning', () => {
       assert.ok(!JSON.stringify(r).includes(MARKER))
       assert.ok(!JSON.stringify(codexTuningMemo.dump()).includes(MARKER))
     })
-  })
-
-  it('treats a missing key, a key inside a table, or a broken value as the Host default', async () => {
     await withFakeHome(async (h) => {
       const dir = h.path('.codex')
       await mkdir(dir, { recursive: true })

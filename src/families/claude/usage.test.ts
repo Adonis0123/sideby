@@ -23,7 +23,7 @@ async function touch(p: string, at: Date): Promise<void> {
 }
 
 describe('claude usage', () => {
-  it('dedupes by message.id (last line wins), skips bad lines and rows outside the window', async () => {
+  it('dedupes by message.id (last line wins), skips bad lines, rows outside the window and files not modified in it', async () => {
     await withFakeHome(async (h) => {
       const dir = h.path('.claude-work')
       const proj = join(dir, 'projects', '-tmp-fake-project')
@@ -52,6 +52,32 @@ describe('claude usage', () => {
         daily?.reduce((a, d) => a + d.totalTokens, 0),
         190,
       )
+    })
+    await withFakeHome(async (h) => {
+      const dir = h.path('.claude-work')
+      const nested = join(dir, 'projects', 'p', 'subagents')
+      await mkdir(nested, { recursive: true })
+      const recent = join(nested, 'agent.jsonl')
+      await writeFile(
+        recent,
+        `${JSON.stringify({
+          type: 'assistant',
+          timestamp: '2026-10-05T10:00:00.000Z',
+          sessionId: 'nested',
+          message: { id: 'msg_fake_nested', usage: { input_tokens: 7, output_tokens: 3 } },
+        })}\n`,
+      )
+      await touch(recent, new Date(NOW.getTime() - 60_000))
+      const stale = join(dir, 'projects', 'p', 'stale.jsonl')
+      await copyFile(FIXTURE, stale)
+      await touch(stale, new Date(NOW.getTime() - 30 * 86_400_000))
+      const r = await readClaudeUsage(account(dir), ctx(h))
+      assert.equal(r.status, 'ok', 'stale file')
+      if (r.status !== 'ok') return
+      assert.equal(r.inputTokens, 7, 'stale file')
+      assert.equal(r.outputTokens, 3, 'stale file')
+      assert.equal(r.sessions, 1, 'stale file')
+      assert.equal(r.totalTokens, 10, 'stale file')
     })
   })
 
@@ -99,36 +125,7 @@ describe('claude usage', () => {
     })
   })
 
-  it('ignores files not modified within the window, even with recent timestamps inside', async () => {
-    await withFakeHome(async (h) => {
-      const dir = h.path('.claude-work')
-      const nested = join(dir, 'projects', 'p', 'subagents')
-      await mkdir(nested, { recursive: true })
-      const recent = join(nested, 'agent.jsonl')
-      await writeFile(
-        recent,
-        `${JSON.stringify({
-          type: 'assistant',
-          timestamp: '2026-10-05T10:00:00.000Z',
-          sessionId: 'nested',
-          message: { id: 'msg_fake_nested', usage: { input_tokens: 7, output_tokens: 3 } },
-        })}\n`,
-      )
-      await touch(recent, new Date(NOW.getTime() - 60_000))
-      const stale = join(dir, 'projects', 'p', 'stale.jsonl')
-      await copyFile(FIXTURE, stale)
-      await touch(stale, new Date(NOW.getTime() - 30 * 86_400_000))
-      const r = await readClaudeUsage(account(dir), ctx(h))
-      assert.equal(r.status, 'ok')
-      if (r.status !== 'ok') return
-      assert.equal(r.inputTokens, 7)
-      assert.equal(r.outputTokens, 3)
-      assert.equal(r.sessions, 1)
-      assert.equal(r.totalTokens, 10)
-    })
-  })
-
-  it('reports no-session when there are no session files', async () => {
+  it('reports no-session without session files and unrecognized when recent logs hold no JSON', async () => {
     await withFakeHome(async (h) => {
       const dir = await h.mkdir('.claude-work/projects/empty')
       const r = await readClaudeUsage(account(join(dir, '..', '..')), ctx(h))
@@ -137,9 +134,6 @@ describe('claude usage', () => {
       const none = await readClaudeUsage(account(h.path('.claude-none')), ctx(h))
       assert.equal(none.status === 'unavailable' && none.reason, 'no-session')
     })
-  })
-
-  it('reports unrecognized when recent logs contain no JSON at all', async () => {
     await withFakeHome(async (h) => {
       const dir = h.path('.claude-work')
       const file = await h.write('.claude-work/projects/p/s.jsonl', 'garbage\nmore garbage\n')

@@ -6,18 +6,19 @@ import { withFakeHome } from '../../testing/index.ts'
 import { ProjectResolver, projectNames } from './history-project.ts'
 
 describe('ProjectResolver', () => {
-  it('finds the repository root from the root and from a subfolder', async () => {
+  it('resolves a live folder to its repository root, the main repository of a worktree, or itself', async () => {
     await withFakeHome(async (h) => {
       const repo = await h.mkdir('code/app')
       await h.mkdir('code/app/.git')
       await h.mkdir('code/app/src/login')
       const r = new ProjectResolver()
-      assert.deepEqual(await r.resolve(repo), { path: repo, gone: false })
-      assert.deepEqual(await r.resolve(h.path('code/app/src/login')), { path: repo, gone: false })
+      assert.deepEqual(await r.resolve(repo), { path: repo, gone: false }, 'repository root')
+      assert.deepEqual(
+        await r.resolve(h.path('code/app/src/login')),
+        { path: repo, gone: false },
+        'subfolder',
+      )
     })
-  })
-
-  it('folds a worktree into its main repository, with an absolute or relative gitdir', async () => {
     await withFakeHome(async (h) => {
       const repo = await h.mkdir('code/app')
       await h.mkdir('code/app/.git/worktrees/wt')
@@ -25,18 +26,31 @@ describe('ProjectResolver', () => {
       await h.mkdir('code/app-wt/pkg')
       await h.write('code/app-rel/.git', 'gitdir: ../app/.git/worktrees/rel\n')
       const r = new ProjectResolver()
-      assert.deepEqual(await r.resolve(h.path('code/app-wt/pkg')), { path: repo, gone: false })
-      assert.deepEqual(await r.resolve(h.path('code/app-rel')), { path: repo, gone: false })
+      assert.deepEqual(
+        await r.resolve(h.path('code/app-wt/pkg')),
+        { path: repo, gone: false },
+        'absolute gitdir',
+      )
+      assert.deepEqual(
+        await r.resolve(h.path('code/app-rel')),
+        { path: repo, gone: false },
+        'relative gitdir',
+      )
       // A `.git` file of another shape (a submodule) is its own Project.
       await h.write('code/sub/.git', `gitdir: ${h.path('code/app/.git/modules/sub')}\n`)
-      assert.deepEqual(await r.resolve(h.path('code/sub')), { path: h.path('code/sub'), gone: false })
+      assert.deepEqual(
+        await r.resolve(h.path('code/sub')),
+        { path: h.path('code/sub'), gone: false },
+        'submodule',
+      )
     })
-  })
-
-  it('uses the folder itself outside a repository', async () => {
     await withFakeHome(async (h) => {
       const dir = await h.mkdir('notes/today')
-      assert.deepEqual(await new ProjectResolver().resolve(dir), { path: dir, gone: false })
+      assert.deepEqual(
+        await new ProjectResolver().resolve(dir),
+        { path: dir, gone: false },
+        'outside a repository',
+      )
     })
   })
 
@@ -76,22 +90,31 @@ describe('ProjectResolver', () => {
 })
 
 describe('projectNames', () => {
-  it('uses the folder name, with its parent when two Projects share it', () => {
-    const names = projectNames(['/work/a/app', '/work/b/app', '/work/web', '/work/web', '/'])
-    assert.deepEqual(Object.fromEntries(names), {
-      '/work/a/app': 'a/app',
-      '/work/b/app': 'b/app',
-      '/work/web': 'web',
-      '/': '/',
-    })
-  })
-
-  it('adds parent folders until the names differ', () => {
-    const names = projectNames(['/x/src/app', '/y/src/app', '/z/lib/app'])
-    assert.deepEqual(Object.fromEntries(names), {
-      '/x/src/app': 'x/src/app',
-      '/y/src/app': 'y/src/app',
-      '/z/lib/app': 'lib/app',
-    })
+  it('uses the folder name, adding parent folders until the names differ', () => {
+    {
+      const names = projectNames(['/work/a/app', '/work/b/app', '/work/web', '/work/web', '/'])
+      assert.deepEqual(
+        Object.fromEntries(names),
+        {
+          '/work/a/app': 'a/app',
+          '/work/b/app': 'b/app',
+          '/work/web': 'web',
+          '/': '/',
+        },
+        'one parent folder',
+      )
+    }
+    {
+      const names = projectNames(['/x/src/app', '/y/src/app', '/z/lib/app'])
+      assert.deepEqual(
+        Object.fromEntries(names),
+        {
+          '/x/src/app': 'x/src/app',
+          '/y/src/app': 'y/src/app',
+          '/z/lib/app': 'lib/app',
+        },
+        'several parent folders',
+      )
+    }
   })
 })

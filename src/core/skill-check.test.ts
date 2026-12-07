@@ -47,7 +47,7 @@ describe('installedSkillVersions', () => {
 })
 
 describe('doctor and the installed skill', () => {
-  it('warns once about an outdated skill, linked or not, and still exits healthy', async () => {
+  it('warns once about an outdated skill, linked or not, still exits healthy, and points its hint at whoever owns it', async () => {
     await withFakeHome(async (h) => {
       await claudeMain(h)
       await h.write('.agents/skills/sideby/SKILL.md', skill('0.0.1'))
@@ -58,25 +58,10 @@ describe('doctor and the installed skill', () => {
       assert.equal(found.length, 1, 'the link and its target are one skill')
       assert.equal(found[0]!.level, 'warn')
       assert.equal(found[0]!.account, 'claude:main')
-      assert.match(found[0]!.message, /for sideby 0\.0\.1; this sideby is/)
-      assert.match(found[0]!.hint ?? '', /run `sideby update`, which updates the skill too/)
+      assert.match(found[0]!.message, /for sideby 0\.0\.1; this sideby is/, 'outdated')
+      assert.match(found[0]!.hint ?? '', /run `sideby update`, which updates the skill too/, 'outdated')
       assert.equal(report.status, 'ok', 'a warning alone keeps doctor healthy')
     })
-  })
-
-  it('says nothing about a skill for a newer sideby', async () => {
-    await withFakeHome(async (h) => {
-      await claudeMain(h)
-      await h.write('.agents/skills/sideby/SKILL.md', skill('99.0.0'))
-      const report = await (await createRuntime({ env: h.env })).doctor({ persist: false })
-      assert.deepEqual(
-        report.general.filter((f) => f.code === 'skill.outdated'),
-        [],
-      )
-    })
-  })
-
-  it('points a skill that a git repository owns back to that repository', async () => {
     await withFakeHome(async (h) => {
       await claudeMain(h)
       await h.write('.agents/skills/sideby/SKILL.md', skill('0.0.1'))
@@ -96,11 +81,20 @@ describe('doctor and the installed skill', () => {
       )
       const again = await (await createRuntime({ env: h.env })).doctor({ persist: false })
       const [owned] = again.general.filter((f) => f.code === 'skill.outdated')
-      assert.match(owned?.hint ?? '', /^run `sideby update`/)
+      assert.match(owned?.hint ?? '', /^run `sideby update`/, 'git-owned')
     })
   })
 
-  it('says nothing when the skill matches this version, is not installed, or doctor checks one account', async () => {
+  it('says nothing when the skill is for a newer sideby, matches this version, or is not installed', async () => {
+    await withFakeHome(async (h) => {
+      await claudeMain(h)
+      await h.write('.agents/skills/sideby/SKILL.md', skill('99.0.0'))
+      const report = await (await createRuntime({ env: h.env })).doctor({ persist: false })
+      assert.deepEqual(
+        report.general.filter((f) => f.code === 'skill.outdated'),
+        [],
+      )
+    })
     await withFakeHome(async (h) => {
       await claudeMain(h)
       const rt = async () => createRuntime({ env: h.env })
@@ -108,16 +102,16 @@ describe('doctor and the installed skill', () => {
         (await (await rt()).doctor({ persist: false, ...(target ? { target } : {}) })).general.map(
           (f) => f.code,
         )
-      assert.deepEqual(await codes(), [])
+      assert.deepEqual(await codes(), [], 'matching or missing')
       await h.write('.claude/skills/sideby/SKILL.md', skill(packageVersion()))
-      assert.deepEqual(await codes(), [])
+      assert.deepEqual(await codes(), [], 'matching or missing')
       await h.write('.claude/skills/sideby/SKILL.md', skill())
-      assert.deepEqual(await codes(), ['skill.outdated'])
+      assert.deepEqual(await codes(), ['skill.outdated'], 'matching or missing')
       assert.deepEqual(await codes('claude:main'), ['skill.outdated'], 'one account checks its family too')
     })
   })
 
-  it('gives each family its own view, whichever families one run checks', async () => {
+  it('gives each family its own view, and keeps the saved warning when doctor then checks one account', async () => {
     await withFakeHome(async (h) => {
       await claudeMain(h)
       await h.write('.codex/config.toml', 'model = "m"\n')
@@ -135,12 +129,9 @@ describe('doctor and the installed skill', () => {
         'claude:main ~/.claude/skills/sideby/SKILL.md',
         'codex:main ~/.agents/skills/sideby/SKILL.md',
       ])
-      assert.deepEqual(await owners('codex'), ['codex:main ~/.agents/skills/sideby/SKILL.md'])
-      assert.deepEqual(await owners('claude'), ['claude:main ~/.claude/skills/sideby/SKILL.md'])
+      assert.deepEqual(await owners('codex'), ['codex:main ~/.agents/skills/sideby/SKILL.md'], 'per family')
+      assert.deepEqual(await owners('claude'), ['claude:main ~/.claude/skills/sideby/SKILL.md'], 'per family')
     })
-  })
-
-  it('keeps the saved skill warning when doctor then checks one account', async () => {
     await withFakeHome(async (h) => {
       await claudeMain(h)
       await h.write('.claude/skills/sideby/SKILL.md', skill('0.0.1'))
@@ -148,7 +139,7 @@ describe('doctor and the installed skill', () => {
       await rt.doctor()
       await rt.doctor({ target: 'claude:main' })
       const saved = (await rt.doctorHistory())?.general.claude?.findings.map((f) => f.code)
-      assert.deepEqual(saved, ['skill.outdated'])
+      assert.deepEqual(saved, ['skill.outdated'], 'saved warning')
     })
   })
 })

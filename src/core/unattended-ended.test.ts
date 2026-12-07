@@ -61,7 +61,7 @@ describe('unattended.ended', () => {
     })
   })
 
-  it('finds a whole Slot that ran while no sideby process did, and marks it late', async () => {
+  it(`catches up on every stretch no sideby process saw, oldest first, marked late, at most ${MAX_OUTBOX} a look`, async () => {
     await withFakeHome(async (h) => {
       const { events, look } = await setup(h, [monNight])
       await look(at(26, 12))
@@ -73,9 +73,49 @@ describe('unattended.ended', () => {
       assert.equal(events[0]!.reason, 'slot')
       assert.equal(events[0]!.late, true)
     })
+    await withFakeHome(async (h) => {
+      const weeknights: UnattendedSlot = {
+        name: 'Weeknights',
+        days: ['mon', 'tue', 'wed', 'thu', 'fri'],
+        start: '23:00',
+        end: '08:00',
+      }
+      const { events, look } = await setup(h, [weeknights])
+      await look(at(26, 12))
+      // 20 days later (Sunday 2026-11-15): the nights from Monday 10-26 to Friday 11-13 all ended meanwhile.
+      await look(new Date(2026, 10, 15, 12))
+      const ends = events.map((e) => e.endedAt)
+      assert.equal(events.length, 15, 'weeknights')
+      assert.equal(ends[0], at(27, 8).toISOString())
+      assert.equal(ends.at(-1), new Date(2026, 10, 14, 8).toISOString())
+      assert.deepEqual([...ends].sort(), ends)
+      assert.ok(events.every((e) => e.late))
+      await look(new Date(2026, 10, 15, 13))
+      assert.equal(events.length, 15)
+    })
+    await withFakeHome(async (h) => {
+      const daily: UnattendedSlot = {
+        days: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'],
+        start: '01:00',
+        end: '02:00',
+      }
+      const { events, look } = await setup(h, [daily])
+      await look(at(26, 12))
+      // 80 nights later.
+      const later = new Date(2026, 9, 26 + 80, 12)
+      await look(later)
+      assert.equal(events.length, MAX_OUTBOX)
+      await look(new Date(later.getTime() + 60_000))
+      assert.equal(events.length, 80, 'daily')
+      assert.equal(new Set(events.map((e) => e.id)).size, 80)
+      assert.deepEqual(
+        events.map((e) => e.startedAt),
+        Array.from({ length: 80 }, (_, i) => new Date(2026, 9, 27 + i, 1).toISOString()),
+      )
+    })
   })
 
-  it('ends when the user turns it off, at that moment, and only once', async () => {
+  it('ends when the user turns it off or pauses a Slot, at that moment, and only once', async () => {
     await withFakeHome(async (h) => {
       const { paths, events, look, manual } = await setup(h)
       await manual(at(26, 12), at(26, 18))
@@ -86,9 +126,6 @@ describe('unattended.ended', () => {
       assert.equal(events.length, 1)
       assert.equal(events[0]!.endedAt, at(26, 14).toISOString())
     })
-  })
-
-  it('ends a Slot where the user paused it', async () => {
     await withFakeHome(async (h) => {
       const { paths, events, look } = await setup(h, [monNight])
       await look(at(27, 1))
@@ -99,7 +136,7 @@ describe('unattended.ended', () => {
       })
       await look(at(27, 2, 1))
       await look(at(27, 9))
-      assert.equal(events.length, 1)
+      assert.equal(events.length, 1, 'paused')
       assert.equal(events[0]!.startedAt, at(26, 23).toISOString())
       assert.equal(events[0]!.endedAt, at(27, 2).toISOString())
     })
@@ -155,53 +192,7 @@ await checkUnattendedEnded(${JSON.stringify(paths)}, (ctx) => appendFile(${JSON.
     })
   })
 
-  it('catches up on every stretch since the last look, however long sideby did not run, oldest first', async () => {
-    await withFakeHome(async (h) => {
-      const weeknights: UnattendedSlot = {
-        name: 'Weeknights',
-        days: ['mon', 'tue', 'wed', 'thu', 'fri'],
-        start: '23:00',
-        end: '08:00',
-      }
-      const { events, look } = await setup(h, [weeknights])
-      await look(at(26, 12))
-      // 20 days later (Sunday 2026-11-15): the nights from Monday 10-26 to Friday 11-13 all ended meanwhile.
-      await look(new Date(2026, 10, 15, 12))
-      const ends = events.map((e) => e.endedAt)
-      assert.equal(events.length, 15)
-      assert.equal(ends[0], at(27, 8).toISOString())
-      assert.equal(ends.at(-1), new Date(2026, 10, 14, 8).toISOString())
-      assert.deepEqual([...ends].sort(), ends)
-      assert.ok(events.every((e) => e.late))
-      await look(new Date(2026, 10, 15, 13))
-      assert.equal(events.length, 15)
-    })
-  })
-
-  it(`takes at most ${MAX_OUTBOX} a look and keeps the rest for the next`, async () => {
-    await withFakeHome(async (h) => {
-      const daily: UnattendedSlot = {
-        days: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'],
-        start: '01:00',
-        end: '02:00',
-      }
-      const { events, look } = await setup(h, [daily])
-      await look(at(26, 12))
-      // 80 nights later.
-      const later = new Date(2026, 9, 26 + 80, 12)
-      await look(later)
-      assert.equal(events.length, MAX_OUTBOX)
-      await look(new Date(later.getTime() + 60_000))
-      assert.equal(events.length, 80)
-      assert.equal(new Set(events.map((e) => e.id)).size, 80)
-      assert.deepEqual(
-        events.map((e) => e.startedAt),
-        Array.from({ length: 80 }, (_, i) => new Date(2026, 9, 27 + i, 1).toISOString()),
-      )
-    })
-  })
-
-  it('delivers again an event whose plugins did not finish, with the same id', async () => {
+  it('delivers again, with the same id, an event whose plugins did not finish or whose claim ran out', async () => {
     await withFakeHome(async (h) => {
       const { paths, manual } = await setup(h)
       await manual(at(26, 12), at(26, 13))
@@ -228,9 +219,6 @@ await checkUnattendedEnded(${JSON.stringify(paths)}, (ctx) => appendFile(${JSON.
       await checkUnattendedEnded(paths, emit, at(26, 15))
       assert.equal(got.length, 2)
     })
-  })
-
-  it('delivers an event a process claimed and never finished, once the lease runs out', async () => {
     await withFakeHome(async (h) => {
       const { paths, events, look, manual } = await setup(h)
       await manual(at(26, 12), at(26, 13))
@@ -238,9 +226,9 @@ await checkUnattendedEnded(${JSON.stringify(paths)}, (ctx) => appendFile(${JSON.
       // A process claims the event and is ended before its plugins run.
       assert.equal((await claimUnattendedEnded(paths, at(26, 14))).length, 1)
       await look(at(26, 14, 1))
-      assert.equal(events.length, 0)
+      assert.equal(events.length, 0, 'claimed, within the lease')
       await look(at(26, 14, 3))
-      assert.equal(events.length, 1)
+      assert.equal(events.length, 1, 'claimed, lease run out')
       assert.equal(events[0]?.id, `${at(26, 12).toISOString()}/${at(26, 13).toISOString()}`)
     })
   })

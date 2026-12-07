@@ -5,6 +5,7 @@ import { readFile, rm, symlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { diffSnapshots, type FakeHome, snapshot, withFakeHome } from '../../testing/index.ts'
+import { inCase } from '../case-test-helpers.ts'
 import { claudePlugin } from '../families/claude/index.ts'
 import { codexPlugin } from '../families/codex/index.ts'
 import { codexModelChoice } from '../families/codex/model.ts'
@@ -55,62 +56,66 @@ async function setup(h: FakeHome, accounts: object = {}) {
 }
 
 describe('accountModel', () => {
-  it('takes each value from sideby, else the last session, else the host config, and says which', async () => {
-    await withFakeHome(async (h) => {
-      const rt = await setup(h, { 'claude:main': { args: ['--effort', 'xhigh'] } })
-      const main = await accountModel(rt, await rt.resolve('claude:main'))
-      assert.deepEqual(main.model, { value: 'sonnet', from: 'host' })
-      assert.deepEqual(main.effort, { value: 'xhigh', from: 'sideby' })
-      // The per-model level wins over the top-level one in the same file.
-      assert.deepEqual(main.host, { model: 'sonnet', effort: 'low' })
-      const one = await accountModel(rt, await rt.resolve('claude:001'))
-      assert.deepEqual(one.model, { value: 'claude-opus-5-5', from: 'last' })
-      assert.deepEqual(one.effort, { value: 'medium', from: 'last' })
-      assert.ok(one.models.includes('claude-opus-5-5') && one.models.includes('opus'))
-      const codex = await accountModel(rt, await rt.resolve('codex:main'))
-      assert.deepEqual(codex.model, { value: 'gpt-x', from: 'host' })
-      assert.deepEqual(codex.effort, { value: 'low', from: 'host' })
-      const api = await accountModel(rt, await rt.resolve('claude:api'))
-      assert.equal(api.settable, false)
-      assert.deepEqual(api.model, { value: 'm1', from: 'host' })
-      assert.ok(!JSON.stringify([main, one, codex, api]).includes('SHOULD-NOT-LEAK'))
-    })
-  })
-
-  it('shows what the last session ran over the shared settings default, and sideby over both', async () => {
-    await withFakeHome(async (h) => {
-      const rt = await setup(h, { 'claude:002': { args: ['--effort', 'max'] } })
-      const shared = h.path('.claude/settings.json')
-      await symlink(shared, h.path('.claude-001/settings.json'))
-      await h.write(
-        '.claude-002/projects/p/s1.jsonl',
-        await readFile(h.path('.claude-001/projects/p/s1.jsonl'), 'utf8'),
-      )
-      await symlink(shared, h.path('.claude-002/settings.json'))
-      const one = await accountModel(rt, await rt.resolve('claude:001'))
-      assert.deepEqual(one.host, { model: 'sonnet', effort: 'low' })
-      assert.deepEqual(one.model, { value: 'claude-opus-5-5', from: 'last' })
-      assert.deepEqual(one.effort, { value: 'medium', from: 'last' })
-      const two = await accountModel(rt, await rt.resolve('claude:002'))
-      assert.deepEqual(two.model, { value: 'claude-opus-5-5', from: 'last' })
-      assert.deepEqual(two.effort, { value: 'max', from: 'sideby' })
-    })
-  })
-})
-
-describe('per-model effort', () => {
-  it('is looked up for the model sideby starts the account with', async () => {
-    await withFakeHome(async (h) => {
-      const rt = await setup(h, { 'claude:main': { args: ['--model', 'opus'] } })
-      await h.write(
-        '.claude/settings.json',
-        JSON.stringify({
-          model: 'sonnet',
-          modelSettings: { sonnet: { effortLevel: 'low' }, opus: { effortLevel: 'high' } },
-        }),
-      )
-      const main = await accountModel(rt, await rt.resolve('claude:main'))
-      assert.deepEqual(main.effort, { value: 'high', from: 'host' })
+  it('takes each value from sideby, else the last session, else the host config (per model first), and says which', async () => {
+    await inCase(
+      'takes each value from sideby, else the last session, else the host config, and says which',
+      async () => {
+        await withFakeHome(async (h) => {
+          const rt = await setup(h, { 'claude:main': { args: ['--effort', 'xhigh'] } })
+          const main = await accountModel(rt, await rt.resolve('claude:main'))
+          assert.deepEqual(main.model, { value: 'sonnet', from: 'host' })
+          assert.deepEqual(main.effort, { value: 'xhigh', from: 'sideby' })
+          // The per-model level wins over the top-level one in the same file.
+          assert.deepEqual(main.host, { model: 'sonnet', effort: 'low' })
+          const one = await accountModel(rt, await rt.resolve('claude:001'))
+          assert.deepEqual(one.model, { value: 'claude-opus-5-5', from: 'last' })
+          assert.deepEqual(one.effort, { value: 'medium', from: 'last' })
+          assert.ok(one.models.includes('claude-opus-5-5') && one.models.includes('opus'))
+          const codex = await accountModel(rt, await rt.resolve('codex:main'))
+          assert.deepEqual(codex.model, { value: 'gpt-x', from: 'host' })
+          assert.deepEqual(codex.effort, { value: 'low', from: 'host' })
+          const api = await accountModel(rt, await rt.resolve('claude:api'))
+          assert.equal(api.settable, false)
+          assert.deepEqual(api.model, { value: 'm1', from: 'host' })
+          assert.ok(!JSON.stringify([main, one, codex, api]).includes('SHOULD-NOT-LEAK'))
+        })
+      },
+    )
+    await inCase(
+      'shows what the last session ran over the shared settings default, and sideby over both',
+      async () => {
+        await withFakeHome(async (h) => {
+          const rt = await setup(h, { 'claude:002': { args: ['--effort', 'max'] } })
+          const shared = h.path('.claude/settings.json')
+          await symlink(shared, h.path('.claude-001/settings.json'))
+          await h.write(
+            '.claude-002/projects/p/s1.jsonl',
+            await readFile(h.path('.claude-001/projects/p/s1.jsonl'), 'utf8'),
+          )
+          await symlink(shared, h.path('.claude-002/settings.json'))
+          const one = await accountModel(rt, await rt.resolve('claude:001'))
+          assert.deepEqual(one.host, { model: 'sonnet', effort: 'low' })
+          assert.deepEqual(one.model, { value: 'claude-opus-5-5', from: 'last' })
+          assert.deepEqual(one.effort, { value: 'medium', from: 'last' })
+          const two = await accountModel(rt, await rt.resolve('claude:002'))
+          assert.deepEqual(two.model, { value: 'claude-opus-5-5', from: 'last' })
+          assert.deepEqual(two.effort, { value: 'max', from: 'sideby' })
+        })
+      },
+    )
+    await inCase('is looked up for the model sideby starts the account with', async () => {
+      await withFakeHome(async (h) => {
+        const rt = await setup(h, { 'claude:main': { args: ['--model', 'opus'] } })
+        await h.write(
+          '.claude/settings.json',
+          JSON.stringify({
+            model: 'sonnet',
+            modelSettings: { sonnet: { effortLevel: 'low' }, opus: { effortLevel: 'high' } },
+          }),
+        )
+        const main = await accountModel(rt, await rt.resolve('claude:main'))
+        assert.deepEqual(main.effort, { value: 'high', from: 'host' })
+      })
     })
   })
 })
@@ -157,38 +162,48 @@ describe('setAccountModel', () => {
     })
   })
 
-  it('writes nothing when there is nothing to change, not even an empty accounts key', async () => {
-    await withFakeHome(async (h) => {
-      const rt = await setup(h)
-      await rm(h.path('.config/sideby/config.json'))
-      const r = await setAccountModel(
-        rt,
-        await rt.resolve('claude:main'),
-        { model: null, effort: null },
-        { apply: true },
-      )
-      assert.equal(r.changed, false)
-      await assert.rejects(readFile(h.path('.config/sideby/config.json'), 'utf8'))
-    })
-  })
-
-  it('drops the account entry when no argument is left, and refuses bad values and API accounts', async () => {
-    await withFakeHome(async (h) => {
-      const rt = await setup(h, { 'codex:main': { args: ['-m', 'gpt-y'] } })
-      await setAccountModel(rt, await rt.resolve('codex:main'), { model: null }, { apply: true })
-      const accounts = JSON.parse(await readFile(h.path('.config/sideby/config.json'), 'utf8')).accounts
-      assert.deepEqual(accounts, {})
-      const codex = await rt.resolve('codex:main')
-      await assert.rejects(
-        setAccountModel(rt, codex, { effort: 'huge' }, { apply: false }),
-        /minimal, low, medium/,
-      )
-      await assert.rejects(setAccountModel(rt, codex, { model: 'a b' }, { apply: false }), /not a model name/)
-      await assert.rejects(
-        setAccountModel(rt, await rt.resolve('claude:api'), { model: 'x' }, { apply: false }),
-        /proxy\.env/,
-      )
-    })
+  it('leaves no empty accounts key or account entry behind, and refuses bad values and API accounts', async () => {
+    await inCase(
+      'writes nothing when there is nothing to change, not even an empty accounts key',
+      async () => {
+        await withFakeHome(async (h) => {
+          const rt = await setup(h)
+          await rm(h.path('.config/sideby/config.json'))
+          const r = await setAccountModel(
+            rt,
+            await rt.resolve('claude:main'),
+            { model: null, effort: null },
+            { apply: true },
+          )
+          assert.equal(r.changed, false)
+          await assert.rejects(readFile(h.path('.config/sideby/config.json'), 'utf8'))
+        })
+      },
+    )
+    await inCase(
+      'drops the account entry when no argument is left, and refuses bad values and API accounts',
+      async () => {
+        await withFakeHome(async (h) => {
+          const rt = await setup(h, { 'codex:main': { args: ['-m', 'gpt-y'] } })
+          await setAccountModel(rt, await rt.resolve('codex:main'), { model: null }, { apply: true })
+          const accounts = JSON.parse(await readFile(h.path('.config/sideby/config.json'), 'utf8')).accounts
+          assert.deepEqual(accounts, {})
+          const codex = await rt.resolve('codex:main')
+          await assert.rejects(
+            setAccountModel(rt, codex, { effort: 'huge' }, { apply: false }),
+            /minimal, low, medium/,
+          )
+          await assert.rejects(
+            setAccountModel(rt, codex, { model: 'a b' }, { apply: false }),
+            /not a model name/,
+          )
+          await assert.rejects(
+            setAccountModel(rt, await rt.resolve('claude:api'), { model: 'x' }, { apply: false }),
+            /proxy\.env/,
+          )
+        })
+      },
+    )
   })
 })
 

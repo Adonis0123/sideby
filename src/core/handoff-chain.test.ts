@@ -16,7 +16,7 @@ import {
 } from './handoff-chain.ts'
 
 describe('handoff chain files', () => {
-  it('creates the directory mode 700 and writes files mode 600', async () => {
+  it('creates the directory mode 700, writes files mode 600, and reads a missing, broken or non-object file as null', async () => {
     await withFakeHome(async (h) => {
       const dir = chainDir(h.path('.local/state/sideby'), newId())
       await ensureChainDir(dir)
@@ -25,9 +25,6 @@ describe('handoff chain files', () => {
       assert.equal((await stat(join(dir, 'plan.json'))).mode & 0o777, 0o600)
       assert.deepEqual(await readJsonFile(join(dir, 'plan.json')), { decision: 'pick' })
     })
-  })
-
-  it('reads a missing, broken or non-object file as null', async () => {
     await withFakeHome(async (h) => {
       const dir = h.path('chain')
       await ensureChainDir(dir)

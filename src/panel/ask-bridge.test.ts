@@ -54,7 +54,7 @@ const boot = (html: string) =>
 const askButton = (html: string) => /<button id="ask-ai"[^>]*>/.exec(html)![0]
 
 describe('Panel ask bridge', () => {
-  it('tells the page about the bridge only with the option, and never hides the button in the HTML', async () => {
+  it('tells the page about the bridge only with the option, never hides the button in the HTML, and refuses any other value', async () => {
     const plain = await page()
     const bridged = await page({ bridge: 'postMessage' })
     assert.ok(!askButton(plain.html).includes('hidden'))
@@ -67,25 +67,6 @@ describe('Panel ask bridge', () => {
     const noNonce = (csp: string) => csp.replace(/'nonce-[^']+'/g, "'nonce'")
     assert.equal(noNonce(bridged.csp), noNonce(plain.csp))
     assert.match(bridged.csp, /frame-ancestors 'self'/)
-  })
-
-  it('hides the header button at load only inside a frame with the bridge', () => {
-    const ctx: { askBridged?: typeof askBridged } = {}
-    runInNewContext(`${askBridged.toString()}; this.askBridged = askBridged`, ctx)
-    const bridged = ctx.askBridged!
-    const on = { ask: { bridge: 'postMessage' } }
-    const framed = { parent: {} }
-    const alone: { parent: unknown } = { parent: null }
-    alone.parent = alone
-    assert.equal(bridged(on, framed), true)
-    assert.equal(bridged(on, alone), false, 'opened on its own: the button stays')
-    assert.equal(bridged({ ask: null }, framed), false)
-    assert.equal(bridged({}, alone), false)
-    // The page applies it to the button when it loads.
-    assert.ok(PAGE_SCRIPT.includes("$('ask-ai').hidden = askBridged(BOOT, window)"))
-  })
-
-  it('refuses any other ask option when the handler is created', () => {
     for (const ask of [{ bridge: 'dialog' }, { bridge: 'postMessage', extra: 1 }, 'postMessage', null])
       assert.throws(
         () =>
@@ -158,7 +139,20 @@ describe('Panel ask bridge', () => {
     assert.equal(posted.length, 3)
   })
 
-  it('routes every AI Task entry through the bridge before the dialog opens', () => {
+  it('hides the header button only inside a frame with the bridge, and routes every AI Task entry through it first', () => {
+    const ctx: { askBridged?: typeof askBridged } = {}
+    runInNewContext(`${askBridged.toString()}; this.askBridged = askBridged`, ctx)
+    const bridged = ctx.askBridged!
+    const on = { ask: { bridge: 'postMessage' } }
+    const framed = { parent: {} }
+    const alone: { parent: unknown } = { parent: null }
+    alone.parent = alone
+    assert.equal(bridged(on, framed), true)
+    assert.equal(bridged(on, alone), false, 'opened on its own: the button stays')
+    assert.equal(bridged({ ask: null }, framed), false)
+    assert.equal(bridged({}, alone), false)
+    // The page applies it to the button when it loads.
+    assert.ok(PAGE_SCRIPT.includes("$('ask-ai').hidden = askBridged(BOOT, window)"))
     const open = /function openAsk\(opts(?:\s*=\s*undefined)?\) \{([\s\S]*?)\n {2}\}/.exec(PAGE_SCRIPT)![1]!
     const bridge = open.indexOf('if (askBridge(BOOT, opts, window)) return')
     assert.ok(bridge > 0, 'openAsk asks the bridge first')

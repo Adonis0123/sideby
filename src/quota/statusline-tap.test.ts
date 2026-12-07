@@ -57,21 +57,21 @@ describe('statusline-tap', () => {
     })
   })
 
-  it('feeds the original command the exact stdin bytes', async () => {
+  it('passes stdin bytes, output and exit code through, also for non-JSON stdin or an unwritable state directory', async () => {
     await withFakeHome(async (h) => {
       const input = await readFile(INPUT)
+      const notJson = await tap(['--orig-b64', b64('cat; exit 7')], h.env, 'not json at all')
+      assert.equal(notJson.code, 7, 'not JSON')
+      assert.equal(notJson.stdout, 'not json at all', 'not JSON')
+      await assert.rejects(stat(cacheFile(h, 'main')), 'not JSON writes no cache')
       const r = await tap(['--orig-b64', b64('cat')], h.env, input)
-      assert.equal(r.code, 0)
-      assert.equal(r.stdout, input.toString('utf8'))
-    })
-  })
-
-  it('still passes through when stdin is not JSON, and writes no cache', async () => {
-    await withFakeHome(async (h) => {
-      const r = await tap(['--orig-b64', b64('cat; exit 7')], h.env, 'not json at all')
-      assert.equal(r.code, 7)
-      assert.equal(r.stdout, 'not json at all')
-      await assert.rejects(stat(cacheFile(h, 'main')))
+      assert.equal(r.code, 0, 'exact stdin')
+      assert.equal(r.stdout, input.toString('utf8'), 'exact stdin')
+      await h.write('blocked', 'a file, not a directory')
+      const env = { ...h.env, XDG_STATE_HOME: h.path('blocked') }
+      const blocked = await tap(['--orig-b64', b64('printf ok')], env, input)
+      assert.equal(blocked.code, 0, 'unwritable state')
+      assert.equal(blocked.stdout, 'ok', 'unwritable state')
     })
   })
 
@@ -85,7 +85,14 @@ describe('statusline-tap', () => {
     })
   })
 
-  it('names the cache after CLAUDE_CONFIG_DIR and skips unknown directories', async () => {
+  it('names the cache after the account CLAUDE_CONFIG_DIR names, and skips unknown directories', async () => {
+    const home = '/home/u'
+    assert.equal(accountNameFromEnv({ HOME: home }), 'main')
+    assert.equal(accountNameFromEnv({ HOME: home, CLAUDE_CONFIG_DIR: '/home/u/.claude/' }), 'main')
+    assert.equal(accountNameFromEnv({ HOME: home, CLAUDE_CONFIG_DIR: '/home/u/.claude-004/' }), '004')
+    assert.equal(accountNameFromEnv({ HOME: home, CLAUDE_CONFIG_DIR: '/x/.claude-Bad_Name' }), null)
+    assert.equal(accountNameFromEnv({ HOME: home, CLAUDE_CONFIG_DIR: '/x/.claude-main' }), null)
+    assert.equal(accountNameFromEnv({ HOME: home, CLAUDE_CONFIG_DIR: '/x/other' }), null)
     await withFakeHome(async (h) => {
       const input = await readFile(INPUT)
       await tap([], { ...h.env, CLAUDE_CONFIG_DIR: h.path('.claude-work') }, input)
@@ -94,16 +101,6 @@ describe('statusline-tap', () => {
       await assert.rejects(stat(cacheFile(h, 'elsewhere')))
       await assert.rejects(stat(cacheFile(h, 'main')))
     })
-  })
-
-  it('derives account names', () => {
-    const home = '/home/u'
-    assert.equal(accountNameFromEnv({ HOME: home }), 'main')
-    assert.equal(accountNameFromEnv({ HOME: home, CLAUDE_CONFIG_DIR: '/home/u/.claude/' }), 'main')
-    assert.equal(accountNameFromEnv({ HOME: home, CLAUDE_CONFIG_DIR: '/home/u/.claude-004/' }), '004')
-    assert.equal(accountNameFromEnv({ HOME: home, CLAUDE_CONFIG_DIR: '/x/.claude-Bad_Name' }), null)
-    assert.equal(accountNameFromEnv({ HOME: home, CLAUDE_CONFIG_DIR: '/x/.claude-main' }), null)
-    assert.equal(accountNameFromEnv({ HOME: home, CLAUDE_CONFIG_DIR: '/x/other' }), null)
   })
 
   // Several sessions of one Account write one cache; each reports the Quota of its own last request.
@@ -143,7 +140,11 @@ describe('statusline-tap', () => {
     })
   })
 
-  it('reads and extends a cache written before sessions were kept', async () => {
+  it('keeps a window the reading lacks, also from a cache written before sessions were kept', async () => {
+    const windows = async (h: FakeHome) =>
+      JSON.parse(await readFile(cacheFile(h, 'main'), 'utf8')).windows.map(
+        (w: { label: string; usedPercent: number }) => [w.label, w.usedPercent],
+      )
     await withFakeHome(async (h) => {
       await h.write(
         cacheFile(h, 'main').slice(h.home.length + 1),
@@ -162,40 +163,28 @@ describe('statusline-tap', () => {
         0o600,
       )
       await tap([], h.env, reading([40, T], undefined, 'one'))
-      const c = JSON.parse(await readFile(cacheFile(h, 'main'), 'utf8'))
       assert.deepEqual(
-        c.windows.map((w: { label: string; usedPercent: number }) => [w.label, w.usedPercent]),
+        await windows(h),
         [
           ['5h', 40],
           ['7d', 12],
         ],
+        'old cache',
       )
+      const c = JSON.parse(await readFile(cacheFile(h, 'main'), 'utf8'))
       assert.deepEqual(Object.keys(c.sessions), ['one'])
     })
-  })
-
-  it('keeps a window the reading lacks', async () => {
     await withFakeHome(async (h) => {
       await tap([], h.env, reading([40, T], [20, T + 86_400]))
       await tap([], h.env, reading([41, T]))
-      const c = JSON.parse(await readFile(cacheFile(h, 'main'), 'utf8'))
       assert.deepEqual(
-        c.windows.map((w: { label: string; usedPercent: number }) => [w.label, w.usedPercent]),
+        await windows(h),
         [
           ['5h', 41],
           ['7d', 20],
         ],
+        'reading without 7d',
       )
-    })
-  })
-
-  it('does not break pass-through when the state directory cannot be written', async () => {
-    await withFakeHome(async (h) => {
-      await h.write('blocked', 'a file, not a directory')
-      const env = { ...h.env, XDG_STATE_HOME: h.path('blocked') }
-      const r = await tap(['--orig-b64', b64('printf ok')], env, await readFile(INPUT))
-      assert.equal(r.code, 0)
-      assert.equal(r.stdout, 'ok')
     })
   })
 })

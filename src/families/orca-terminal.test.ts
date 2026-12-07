@@ -67,7 +67,7 @@ describe('sideby send to a Grok Build session in an Orca terminal (ADR-0103)', (
     })
   })
 
-  it('asks for a paste when Orca does not list the terminal, the Panel sends, or the sender is that terminal', async () => {
+  it('asks for a paste when Orca does not list the terminal, the Panel sends, the sender is that terminal, or another session shares it', async () => {
     await withFakeHome(async (h) => {
       let sends = 0
       const runOrcaSend: MessageDeps['runOrcaSend'] = async () => {
@@ -116,9 +116,6 @@ describe('sideby send to a Grok Build session in an Orca terminal (ADR-0103)', (
       assert.match(same.note ?? '', /runs in the terminal this message comes from/)
       assert.equal(sends, 0)
     })
-  })
-
-  it('asks for a paste when another listed session runs in the same Orca terminal', async () => {
     await withFakeHome(async (h) => {
       await grokIn(h, {})
       await h.write(
@@ -151,9 +148,9 @@ describe('sideby send to a Grok Build session in an Orca terminal (ADR-0103)', (
           },
         },
       )
-      assert.equal(r.status, 'paste-needed')
+      assert.equal(r.status, 'paste-needed', 'shared terminal')
       assert.match(r.note ?? '', /another session runs in the same Orca terminal/)
-      assert.equal(sends, 0)
+      assert.equal(sends, 0, 'shared terminal')
     })
   })
 })

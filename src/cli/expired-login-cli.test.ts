@@ -1,4 +1,4 @@
-// Expired Login (ADR-0071) through the CLI: `list`, `doctor`, `next` and `login`.
+// Expired Login (ADR-0071) through the CLI: `list`, `doctor` and `login`.
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { Value } from 'typebox/value'
@@ -79,6 +79,12 @@ describe('Expired Login in the CLI', () => {
       const human = await sideby(h, ['list'])
       assert.match(human.out, /expired/)
       assert.match(human.out, /sideby login claude:main/)
+      const next = checkSchema('next', (await sideby(h, ['next', 'claude', '--json'])).out)
+      assert.notEqual(next.pick, 'claude:main')
+      const skipped = (next.accounts as { ref: string; skip?: unknown }[]).find(
+        (a) => a.ref === 'claude:main',
+      )!
+      assert.deepEqual(skipped.skip, { reason: 'login-expired', command: 'sideby login claude:main' })
     })
   })
 
@@ -95,17 +101,6 @@ describe('Expired Login in the CLI', () => {
       assert.equal(f.fixable, false)
       assert.match(f.hint ?? '', /sideby login claude:main/)
       if (!findings.some((x) => x.level === 'fail')) assert.equal(r.code, 0)
-    })
-  })
-
-  it('next --json skips it with reason login-expired and the login command', async () => {
-    await withFakeHome(async (h) => {
-      await seed(h)
-      const r = await sideby(h, ['next', 'claude', '--json'])
-      const data = checkSchema('next', r.out)
-      assert.notEqual(data.pick, 'claude:main')
-      const main = (data.accounts as { ref: string; skip?: unknown }[]).find((a) => a.ref === 'claude:main')!
-      assert.deepEqual(main.skip, { reason: 'login-expired', command: 'sideby login claude:main' })
     })
   })
 
@@ -142,22 +137,22 @@ describe('confirmLogin', () => {
     await confirmLogin(rt, account, { out: () => {}, err: (s) => err.push(s) })
     return err.join('\n')
   }
-  it('says it could not confirm, never that quota checks are off, when the check throws', async () => {
+  it('says it could not confirm when the check throws, names quota checks only when they are off, and says when the login works again', async () => {
     const text = await run(async () => {
       throw new Error('state folder not writable')
     })
-    assert.match(text, /could not confirm/)
-    assert.doesNotMatch(text, /quota checks are off/)
-  })
-  it('names quota checks only when they are off, and says when the login works again', async () => {
+    assert.match(text, /could not confirm/, 'throws')
+    assert.doesNotMatch(text, /quota checks are off/, 'throws')
     assert.match(
       await run(async () => ({ checked: false, loginProblem: { kind: 'expired', message: 'x' } })),
       /quota checks are off/,
+      'checks off',
     )
     assert.doesNotMatch(
       await run(async () => ({ checked: true, loginProblem: { kind: 'expired', message: 'x' } })),
       /quota checks are off/,
+      'checked, still expired',
     )
-    assert.match(await run(async () => ({ checked: true })), /signed in again/)
+    assert.match(await run(async () => ({ checked: true })), /signed in again/, 'checked, works')
   })
 })

@@ -1,7 +1,7 @@
 // Desktop Apps per Account (spec §3.20, ADR-0015). Every program goes through a fake `exec`, so no test starts a
 // real app, lists real processes or asks Spotlight.
 import assert from 'node:assert/strict'
-import { lstat, readFile, readlink, rm, stat, writeFile } from 'node:fs/promises'
+import { lstat, readFile, readlink, stat, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { Value } from 'typebox/value'
@@ -182,7 +182,7 @@ describe('sideby desktop: launching', () => {
     })
   })
 
-  it('opens the Main Account as a new instance, with the default data folder', async () => {
+  it('opens the Main Account as a new instance with the default data folder, or with plain open -a when the process list is unavailable', async () => {
     await withFakeHome(async (h) => {
       const { rt, fake } = await setup(h)
       // Another Account's window runs: a plain `open -a` would only bring that one forward.
@@ -198,9 +198,17 @@ describe('sideby desktop: launching', () => {
       assert.deepEqual(opens(fake)[1]!.args, ['-n', '-a', h.path('Apps/ChatGPT.app')])
       assert.equal(c.app, 'Codex app')
     })
+    await withFakeHome(async (h) => {
+      const { rt, fake } = await setup(h)
+      fake.psCode = 1
+      const r = await openDesktopApp(rt, 'claude:main')
+      assert.equal(r.action, 'started', 'no process list')
+      // A running Main instance cannot be ruled out, so no `-n`: `open` brings an existing one forward instead.
+      assert.deepEqual(opens(fake)[0]!.args, ['-a', h.path('Apps/Claude.app')], 'no process list')
+    })
   })
 
-  it('opens the Codex app with CODEX_HOME and both data path settings', async () => {
+  it('opens the Codex app with CODEX_HOME and both data path settings, telling a signed-out account to sign in first', async () => {
     await withFakeHome(async (h) => {
       const { rt, fake } = await setup(h, {
         env: { OPENAI_API_KEY: 'sk-fake', CODEX_HOME: '/elsewhere', CODEX_ELECTRON_USER_DATA_PATH: '/x' },
@@ -223,9 +231,6 @@ describe('sideby desktop: launching', () => {
       assert.deepEqual(r.linked, [])
       assert.deepEqual(r.notices, [])
     })
-  })
-
-  it('tells a signed-out Codex account to sign in first', async () => {
     await withFakeHome(async (h) => {
       const { rt } = await setup(h)
       const r = await openDesktopApp(rt, 'codex:work2')
@@ -258,7 +263,7 @@ describe('sideby desktop: launching', () => {
 })
 
 describe('sideby desktop: one instance per account', () => {
-  it('brings the running instance to the front instead of starting another', async () => {
+  it("focuses only the account's own running instance, says it is already running when it cannot, and never kills anything", async () => {
     await withFakeHome(async (h) => {
       const { rt, fake } = await setup(h)
       const data = appDataDir(h.home, { family: 'claude', name: 'work' })
@@ -281,31 +286,25 @@ describe('sideby desktop: one instance per account', () => {
       assert.equal(m.action, 'focused')
       assert.match(fake.calls.find((c) => c.cmd === '/usr/bin/osascript')!.args[3]!, /Identifier\(101\)/)
     })
-  })
-
-  it('says it is already running when it cannot be brought to the front, and never kills anything', async () => {
     await withFakeHome(async (h) => {
       const { rt, fake } = await setup(h)
       const data = appDataDir(h.home, { family: 'codex', name: 'work' })
       fake.procs = [`  300 ${h.path('Apps/ChatGPT.app')}/Contents/MacOS/ChatGPT --user-data-dir=${data}`]
       fake.activate = 'refused'
       const r = await openDesktopApp(rt, 'codex:work')
-      assert.equal(r.action, 'already-running')
+      assert.equal(r.action, 'already-running', 'activation refused')
       assert.match(r.notices[0]!, /already open for codex:work/)
       assert.deepEqual(
         fake.calls.map((c) => c.cmd),
         ['/bin/ps', '/usr/bin/osascript'],
       )
     })
-  })
-
-  it('does not take another account whose app data path starts the same way', async () => {
     await withFakeHome(async (h) => {
       const { rt, fake } = await setup(h)
       const other = appDataDir(h.home, { family: 'claude', name: 'work2' })
       fake.procs = [`  400 ${h.path('Apps/Claude.app')}/Contents/MacOS/Claude --user-data-dir=${other}`]
       const r = await openDesktopApp(rt, 'claude:work')
-      assert.equal(r.action, 'started')
+      assert.equal(r.action, 'started', 'a path that only starts the same way')
       // Another Claude instance runs while this account signs in for the first time.
       assert.match(r.notices.join('\n'), /Close the other Claude Desktop windows while you sign in/)
     })
@@ -330,7 +329,7 @@ describe('sideby desktop: one instance per account', () => {
 })
 
 describe('sideby desktop: refusals', () => {
-  it('refuses an API account, another platform, a family without an app and a missing app', async () => {
+  it('refuses an API account, another platform, a family without an app, a missing app and a failed open; finds the app through Spotlight when it is somewhere else', async () => {
     await withFakeHome(async (h) => {
       const { rt, fake } = await setup(h)
       await refused(openDesktopApp(rt, 'claude:deepseek'), 'api-account')
@@ -367,9 +366,11 @@ describe('sideby desktop: refusals', () => {
         null,
       )
     })
-  })
-
-  it('finds the app through Spotlight when it is somewhere else', async () => {
+    await withFakeHome(async (h) => {
+      const { rt, fake } = await setup(h)
+      fake.openCode = 1
+      await refused(openDesktopApp(rt, 'claude:work'), 'open-failed')
+    })
     await withFakeHome(async (h) => {
       await seed(h)
       await h.write(
@@ -380,21 +381,13 @@ describe('sideby desktop: refusals', () => {
       f.mdfind = `${h.path('.Trash/Claude.app')}\n${h.path('Elsewhere/Claude Beta.app')}\n`
       const rt = await createRuntime({ env: h.env, desktop: f.deps })
       const r = await openDesktopApp(rt, 'claude:main')
-      assert.equal(r.appPath, h.path('Elsewhere/Claude Beta.app'))
-    })
-  })
-
-  it('reports a failed open with what to try', async () => {
-    await withFakeHome(async (h) => {
-      const { rt, fake } = await setup(h)
-      fake.openCode = 1
-      await refused(openDesktopApp(rt, 'claude:work'), 'open-failed')
+      assert.equal(r.appPath, h.path('Elsewhere/Claude Beta.app'), 'found through Spotlight')
     })
   })
 })
 
 describe('sideby desktop: claude_desktop_config.json', () => {
-  it('never replaces a real file in the app data', async () => {
+  it('never replaces a real file in the app data, and links nothing when the main file is empty or the app data is used', async () => {
     await withFakeHome(async (h) => {
       const { rt } = await setup(h)
       const data = appDataDir(h.home, { family: 'claude', name: 'work' })
@@ -406,9 +399,6 @@ describe('sideby desktop: claude_desktop_config.json', () => {
       assert.equal(await readFile(own, 'utf8'), '{"own":true}\n')
       assert.equal(join(data, 'claude_desktop_config.json'), own)
     })
-  })
-
-  it('links nothing when the main account has no such file, and nothing into used app data', async () => {
     await withFakeHome(async (h) => {
       const { rt } = await setup(h)
       await writeFile(join(h.home, SUPPORT, 'Claude/claude_desktop_config.json'), '{}\n')
@@ -420,7 +410,7 @@ describe('sideby desktop: claude_desktop_config.json', () => {
     })
   })
 
-  it("checkAppData: the app's own copy is fine while its mcpServers match the main account's", async () => {
+  it("checkAppData: nothing while the app's own mcpServers match, nor for the main account, an API account, a family without one, or no app data yet", async () => {
     await withFakeHome(async (h) => {
       const { rt } = await setup(h)
       const file = `${SUPPORT}/sideby/claude/work/claude_desktop_config.json`
@@ -430,9 +420,15 @@ describe('sideby desktop: claude_desktop_config.json', () => {
       assert.deepEqual(await checkAppData(rt.plugins, h.home, await rt.resolve('claude:work')), [])
       assert.deepEqual(diffSnapshots(before, await snapshot(h.home)), [])
     })
+    await withFakeHome(async (h) => {
+      const { rt } = await setup(h)
+      await h.mkdir(`${SUPPORT}/sideby/codex/work`)
+      for (const ref of ['claude:main', 'claude:deepseek', 'claude:work', 'codex:work', 'grok:main'])
+        assert.deepEqual(await checkAppData(rt.plugins, h.home, await rt.resolve(ref)), [], ref)
+    })
   })
 
-  it("checkAppData: other mcpServers in the app's own copy are fixable, and the fix keeps the rest of the file", async () => {
+  it('checkAppData: other mcpServers and a missing link are fixable, and the fix writes only inside the app data', async () => {
     await withFakeHome(async (h) => {
       const { rt } = await setup(h)
       await h.write(`${SUPPORT}/Claude/claude_desktop_config.json`, '{"mcpServers":{"fs":{"command":"x"}}}\n')
@@ -454,36 +450,6 @@ describe('sideby desktop: claude_desktop_config.json', () => {
         mcpServers: { fs: { command: 'x' } },
       })
     })
-  })
-
-  it('checkAppData: a server only the app has is never removed without --force', async () => {
-    await withFakeHome(async (h) => {
-      const { rt } = await setup(h)
-      const file = `${SUPPORT}/sideby/claude/work/claude_desktop_config.json`
-      await h.write(file, '{"mcpServers":{"mine":{"command":"y"}}}\n')
-      const rs = await checkAppData(rt.plugins, h.home, await rt.resolve('claude:work'))
-      assert.equal(rs.length, 1)
-      assert.equal(rs[0]!.code, 'json-key.would-remove')
-      assert.ok(!(rs[0]!.fixable && rs[0]!.fix))
-      assert.equal(await readFile(h.path(file), 'utf8'), '{"mcpServers":{"mine":{"command":"y"}}}\n')
-    })
-  })
-
-  it('checkAppData: with --force, a server only the app has is removed and the rest of the file is kept', async () => {
-    await withFakeHome(async (h) => {
-      const { rt } = await setup(h)
-      const file = `${SUPPORT}/sideby/claude/work/claude_desktop_config.json`
-      await h.write(file, '{"mcpServers":{"mine":{"command":"y"}},"other":1}\n')
-      const rs = await checkAppData(rt.plugins, h.home, await rt.resolve('claude:work'), true)
-      assert.equal(rs.length, 1)
-      assert.equal(rs[0]!.code, 'json-key.drift')
-      assert.ok(rs[0]!.fixable && rs[0]!.fix)
-      assert.equal((await rs[0]!.fix!()).ok, true)
-      assert.deepEqual(JSON.parse(await readFile(h.path(file), 'utf8')), { mcpServers: {}, other: 1 })
-    })
-  })
-
-  it('checkAppData: a missing link is fixable, and the fix writes only inside the app data', async () => {
     await withFakeHome(async (h) => {
       const { rt } = await setup(h)
       await h.mkdir(`${SUPPORT}/sideby/claude/work2`)
@@ -504,23 +470,27 @@ describe('sideby desktop: claude_desktop_config.json', () => {
     })
   })
 
-  it('checkAppData: nothing for the main account, an API account, a family without one, or no app data yet', async () => {
+  it('checkAppData: a server only the app has is removed only with --force, keeping the rest of the file', async () => {
     await withFakeHome(async (h) => {
       const { rt } = await setup(h)
-      await h.mkdir(`${SUPPORT}/sideby/codex/work`)
-      for (const ref of ['claude:main', 'claude:deepseek', 'claude:work', 'codex:work', 'grok:main'])
-        assert.deepEqual(await checkAppData(rt.plugins, h.home, await rt.resolve(ref)), [], ref)
+      const file = `${SUPPORT}/sideby/claude/work/claude_desktop_config.json`
+      await h.write(file, '{"mcpServers":{"mine":{"command":"y"}}}\n')
+      const rs = await checkAppData(rt.plugins, h.home, await rt.resolve('claude:work'))
+      assert.equal(rs.length, 1)
+      assert.equal(rs[0]!.code, 'json-key.would-remove')
+      assert.ok(!(rs[0]!.fixable && rs[0]!.fix))
+      assert.equal(await readFile(h.path(file), 'utf8'), '{"mcpServers":{"mine":{"command":"y"}}}\n')
     })
-  })
-
-  it('opens the Main Account with plain open -a when the process list is unavailable', async () => {
     await withFakeHome(async (h) => {
-      const { rt, fake } = await setup(h)
-      fake.psCode = 1
-      const r = await openDesktopApp(rt, 'claude:main')
-      assert.equal(r.action, 'started')
-      // A running Main instance cannot be ruled out, so no `-n`: `open` brings an existing one forward instead.
-      assert.deepEqual(opens(fake)[0]!.args, ['-a', h.path('Apps/Claude.app')])
+      const { rt } = await setup(h)
+      const file = `${SUPPORT}/sideby/claude/work/claude_desktop_config.json`
+      await h.write(file, '{"mcpServers":{"mine":{"command":"y"}},"other":1}\n')
+      const rs = await checkAppData(rt.plugins, h.home, await rt.resolve('claude:work'), true)
+      assert.equal(rs.length, 1)
+      assert.equal(rs[0]!.code, 'json-key.drift')
+      assert.ok(rs[0]!.fixable && rs[0]!.fix)
+      assert.equal((await rs[0]!.fix!()).ok, true)
+      assert.deepEqual(JSON.parse(await readFile(h.path(file), 'utf8')), { mcpServers: {}, other: 1 })
     })
   })
 
@@ -548,7 +518,7 @@ describe('sideby desktop: claude_desktop_config.json', () => {
     })
   })
 
-  it('doctor merges the app data checks, applies their fixes and keeps them out of shared.total', async () => {
+  it('doctor merges the app data checks, applies their fixes, keeps them out of shared.total and never replaces a real file the app wrote', async () => {
     await withFakeHome(async (h) => {
       const { rt } = await setup(h)
       // claude:work: a real file where the link belongs; claude:work2: nothing there yet.
@@ -583,23 +553,23 @@ describe('sideby desktop: claude_desktop_config.json', () => {
         false,
       )
     })
-  })
-})
-
-describe('sideby desktop: the app replaces the shared link', () => {
-  it('a real file the app wrote over the link is fine while mcpServers match, and is never replaced', async () => {
     await withFakeHome(async (h) => {
       const { rt } = await setup(h)
       await openDesktopApp(rt, 'claude:work')
       const link = h.path(`${SUPPORT}/sideby/claude/work/claude_desktop_config.json`)
-      await rm(link)
+      await unlink(link)
       await writeFile(link, '{"written":"by the app"}\n')
       const report = await rt.doctor({ target: 'claude:work', fix: true })
       assert.deepEqual(
         report.accounts[0]!.findings.filter((x) => x.item.startsWith('app-data/')),
         [],
+        'the app wrote a file over the link',
       )
-      assert.equal(await readFile(link, 'utf8'), '{"written":"by the app"}\n')
+      assert.equal(
+        await readFile(link, 'utf8'),
+        '{"written":"by the app"}\n',
+        'the app wrote a file over the link',
+      )
     })
   })
 })

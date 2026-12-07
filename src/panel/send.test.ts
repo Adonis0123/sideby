@@ -171,7 +171,7 @@ function fakeSend(answer: (home: string) => MessageReceipt) {
 }
 
 describe('panel "Send to it"', () => {
-  it('sends text to a Live Session and answers the receipt with its files under ~', async () => {
+  it('sends text to a Live Session and answers the receipt with its files under ~, and for paste-needed the line, the note and the Orca tab', async () => {
     await withFakeHome(async (h) => {
       const f = fakeSend((home) => receipt(home))
       const { server, port, good } = await panel(h, { send: f.send })
@@ -194,6 +194,34 @@ describe('panel "Send to it"', () => {
         assert.equal(r.body.orca, undefined)
       } finally {
         await close(server)
+      }
+    })
+    await withFakeHome(async (h) => {
+      const f = fakeSend((home) =>
+        receipt(home, { status: 'paste-needed', note: 'Codex cannot receive messages by itself yet.' }),
+      )
+      const withOrca = await panel(h, { send: f.send, orca: inOrca })
+      const without = await panel(h, { send: f.send })
+      try {
+        const r = await request(withOrca.port, '/api/sessions/send', withOrca.good, {
+          sessionId: SID,
+          text: 'hi',
+        })
+        assert.equal(r.status, 200, JSON.stringify(r.body))
+        const m = r.body.message as MessageReceipt
+        assert.equal(m.status, 'paste-needed')
+        assert.match(m.pasteText, /^Read /)
+        assert.equal(m.note, 'Codex cannot receive messages by itself yet.')
+        assert.equal(r.body.orca, true)
+        assert.ok(!JSON.stringify(r.body).includes('term_a'), 'the handle stays on the server')
+        const r2 = await request(without.port, '/api/sessions/send', without.good, {
+          sessionId: SID,
+          text: 'hi',
+        })
+        assert.equal(r2.body.orca, undefined)
+      } finally {
+        await close(withOrca.server)
+        await close(without.server)
       }
     })
   })
@@ -225,7 +253,7 @@ describe('panel "Send to it"', () => {
     })
   })
 
-  it('refuses anything that is not an image, and images over 20 MB, on the server', async () => {
+  it('refuses what it cannot send and says what to do: not an image, over 20 MB, an empty message, a bad list, a stopped Session', async () => {
     await withFakeHome(async (h) => {
       const f = fakeSend((home) => receipt(home))
       const { server, port, good } = await panel(h, { send: f.send })
@@ -261,9 +289,6 @@ describe('panel "Send to it"', () => {
         await close(server)
       }
     })
-  })
-
-  it('says what to do for an empty message, a bad list and a Session that stopped', async () => {
     await withFakeHome(async (h) => {
       const f = fakeSend((home) => receipt(home))
       const { server, port, good } = await panel(h, { send: f.send })
@@ -292,38 +317,7 @@ describe('panel "Send to it"', () => {
     })
   })
 
-  it('answers paste-needed with the line, the note and the Orca tab when there is one', async () => {
-    await withFakeHome(async (h) => {
-      const f = fakeSend((home) =>
-        receipt(home, { status: 'paste-needed', note: 'Codex cannot receive messages by itself yet.' }),
-      )
-      const withOrca = await panel(h, { send: f.send, orca: inOrca })
-      const without = await panel(h, { send: f.send })
-      try {
-        const r = await request(withOrca.port, '/api/sessions/send', withOrca.good, {
-          sessionId: SID,
-          text: 'hi',
-        })
-        assert.equal(r.status, 200, JSON.stringify(r.body))
-        const m = r.body.message as MessageReceipt
-        assert.equal(m.status, 'paste-needed')
-        assert.match(m.pasteText, /^Read /)
-        assert.equal(m.note, 'Codex cannot receive messages by itself yet.')
-        assert.equal(r.body.orca, true)
-        assert.ok(!JSON.stringify(r.body).includes('term_a'), 'the handle stays on the server')
-        const r2 = await request(without.port, '/api/sessions/send', without.good, {
-          sessionId: SID,
-          text: 'hi',
-        })
-        assert.equal(r2.body.orca, undefined)
-      } finally {
-        await close(withOrca.server)
-        await close(without.server)
-      }
-    })
-  })
-
-  it('passes an error of sendMessage on in its own words', async () => {
+  it('passes an error of sendMessage on in its own words, a refusal of the core as a 400 the dialog shows, and sends an image with no text', async () => {
     await withFakeHome(async (h) => {
       const send = async () => {
         throw new Error('sendMessage: not implemented yet (lane S2A)')
@@ -337,9 +331,6 @@ describe('panel "Send to it"', () => {
         await close(server)
       }
     })
-  })
-
-  it('answers a refusal of the core as a 400 the dialog shows, and sends an image with no text', async () => {
     await withFakeHome(async (h) => {
       const seen: SendOptions[] = []
       const send = async (_rt: Runtime, _target: string, opts: SendOptions) => {
@@ -415,44 +406,7 @@ describe('panel "Send to it"', () => {
     })
   })
 
-  it('computes a read status in a read-only Panel without writing the receipt', async () => {
-    await withFakeHome(async (h) => {
-      const dir = join(h.path('.local/state/sideby/messages'), SID)
-      await mkdir(dir, { recursive: true, mode: 0o700 })
-      await chmod(join(dir, '..'), 0o700)
-      await chmod(dir, 0o700)
-      const transcript = h.path('t.jsonl')
-      await writeFile(transcript, '{"m":"sideby message 0a1b2c3d"}\n')
-      const stem = '2026-10-20T10-00-00Z-0a1b2c3d'
-      await writeFile(join(dir, `${stem}.md`), 'x\n')
-      await writeFile(
-        join(dir, `${stem}.json`),
-        JSON.stringify({
-          ...receipt(h.env.HOME!, { id: '0a1b2c3d', file: join(dir, `${stem}.md`) }),
-          transcript,
-        }),
-      )
-      const before = await snapshot(h.path('.local/state/sideby/messages'))
-      const ro = await panel(h, {}, true)
-      try {
-        const r = await request(ro.port, '/api/sessions/messages', ro.good)
-        assert.equal(r.status, 200, JSON.stringify(r.body))
-        assert.deepEqual(r.body.latest, {
-          [SID]: {
-            id: '0a1b2c3d',
-            status: 'read',
-            sentAt: '2026-10-20T10:00:00.000Z',
-            to: 'dw · knip cleanup · 61230c3d',
-          },
-        })
-        assert.deepEqual(diffSnapshots(before, await snapshot(h.path('.local/state/sideby/messages'))), [])
-      } finally {
-        await close(ro.server)
-      }
-    })
-  })
-
-  it('lists the latest Message to each Session for the chips', async () => {
+  it('lists the latest Message to each Session for the chips, and computes a read status in a read-only Panel without writing the receipt', async () => {
     await withFakeHome(async (h) => {
       const home = h.env.HOME!
       let asked: unknown
@@ -497,6 +451,40 @@ describe('panel "Send to it"', () => {
         assert.ok(!JSON.stringify({ ...latest, abc: rest }).includes(home), 'no other paths')
       } finally {
         await close(server)
+      }
+    })
+    await withFakeHome(async (h) => {
+      const dir = join(h.path('.local/state/sideby/messages'), SID)
+      await mkdir(dir, { recursive: true, mode: 0o700 })
+      await chmod(join(dir, '..'), 0o700)
+      await chmod(dir, 0o700)
+      const transcript = h.path('t.jsonl')
+      await writeFile(transcript, '{"m":"sideby message 0a1b2c3d"}\n')
+      const stem = '2026-10-20T10-00-00Z-0a1b2c3d'
+      await writeFile(join(dir, `${stem}.md`), 'x\n')
+      await writeFile(
+        join(dir, `${stem}.json`),
+        JSON.stringify({
+          ...receipt(h.env.HOME!, { id: '0a1b2c3d', file: join(dir, `${stem}.md`) }),
+          transcript,
+        }),
+      )
+      const before = await snapshot(h.path('.local/state/sideby/messages'))
+      const ro = await panel(h, {}, true)
+      try {
+        const r = await request(ro.port, '/api/sessions/messages', ro.good)
+        assert.equal(r.status, 200, JSON.stringify(r.body))
+        assert.deepEqual(r.body.latest, {
+          [SID]: {
+            id: '0a1b2c3d',
+            status: 'read',
+            sentAt: '2026-10-20T10:00:00.000Z',
+            to: 'dw · knip cleanup · 61230c3d',
+          },
+        })
+        assert.deepEqual(diffSnapshots(before, await snapshot(h.path('.local/state/sideby/messages'))), [])
+      } finally {
+        await close(ro.server)
       }
     })
   })

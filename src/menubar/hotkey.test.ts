@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { describe, it } from 'node:test'
 import { withFakeHome } from '../../testing/index.ts'
+import { inCase } from '../case-test-helpers.ts'
 import {
   checkHotkey,
   hotkeyView,
@@ -16,36 +17,44 @@ import {
 } from './hotkey.ts'
 
 describe('checkHotkey', () => {
-  it('takes modifiers and one letter or digit in any order and spelling, written as config keeps them', () => {
-    const ok = (v: string) => {
-      const r = checkHotkey(v)
-      assert.ok(r.ok, v)
-      return [r.keys, r.hotkey?.label ?? '']
-    }
-    assert.deepEqual(ok('Cmd+Option+K'), ['opt+cmd+k', '⌥⌘K'])
-    assert.deepEqual(ok('ctrl + shift + 0'), ['ctrl+shift+0', '⌃⇧0'])
-    assert.deepEqual(ok('default'), ['opt+x', '⌥X'])
-    assert.deepEqual(ok('off'), ['off', ''])
-    // ⌘S saves, but ⌥⌘S is free; ⌥ alone (two keys, one hand) is allowed.
-    assert.deepEqual(ok('opt+cmd+s'), ['opt+cmd+s', '⌥⌘S'])
-    assert.deepEqual(ok('Option+Z'), ['opt+z', '⌥Z'])
-  })
-  it('refuses what is not a shortcut, what would fire while typing, and what macOS uses, with what to do', () => {
-    const code = (v: string) => {
-      const r = checkHotkey(v)
-      assert.ok(!r.ok, v)
-      assert.match(r.message, /such as|write/)
-      return r.code
-    }
-    assert.equal(code('cmd+space'), 'hotkey.invalid')
-    assert.equal(code('k'), 'hotkey.invalid')
-    assert.equal(code('cmd+cmd+k'), 'hotkey.invalid')
-    assert.equal(code('shift+k'), 'hotkey.needs-modifier')
-    assert.equal(code('cmd+q'), 'hotkey.reserved')
-    assert.equal(code('cmd+shift+4'), 'hotkey.reserved')
-    assert.equal(code('Option+Command+D'), 'hotkey.reserved')
-    assert.equal(code('ctrl+cmd+q'), 'hotkey.reserved')
-    assert.ok(checkHotkey('ctrl+opt+cmd+q').ok)
+  it('checkHotkey takes modifiers and one letter or digit, and refuses what is not a shortcut, fires while typing or macOS uses', async () => {
+    await inCase(
+      'takes modifiers and one letter or digit in any order and spelling, written as config keeps them',
+      async () => {
+        const ok = (v: string) => {
+          const r = checkHotkey(v)
+          assert.ok(r.ok, v)
+          return [r.keys, r.hotkey?.label ?? '']
+        }
+        assert.deepEqual(ok('Cmd+Option+K'), ['opt+cmd+k', '⌥⌘K'])
+        assert.deepEqual(ok('ctrl + shift + 0'), ['ctrl+shift+0', '⌃⇧0'])
+        assert.deepEqual(ok('default'), ['opt+x', '⌥X'])
+        assert.deepEqual(ok('off'), ['off', ''])
+        // ⌘S saves, but ⌥⌘S is free; ⌥ alone (two keys, one hand) is allowed.
+        assert.deepEqual(ok('opt+cmd+s'), ['opt+cmd+s', '⌥⌘S'])
+        assert.deepEqual(ok('Option+Z'), ['opt+z', '⌥Z'])
+      },
+    )
+    await inCase(
+      'refuses what is not a shortcut, what would fire while typing, and what macOS uses, with what to do',
+      async () => {
+        const code = (v: string) => {
+          const r = checkHotkey(v)
+          assert.ok(!r.ok, v)
+          assert.match(r.message, /such as|write/)
+          return r.code
+        }
+        assert.equal(code('cmd+space'), 'hotkey.invalid')
+        assert.equal(code('k'), 'hotkey.invalid')
+        assert.equal(code('cmd+cmd+k'), 'hotkey.invalid')
+        assert.equal(code('shift+k'), 'hotkey.needs-modifier')
+        assert.equal(code('cmd+q'), 'hotkey.reserved')
+        assert.equal(code('cmd+shift+4'), 'hotkey.reserved')
+        assert.equal(code('Option+Command+D'), 'hotkey.reserved')
+        assert.equal(code('ctrl+cmd+q'), 'hotkey.reserved')
+        assert.ok(checkHotkey('ctrl+opt+cmd+q').ok)
+      },
+    )
   })
 })
 

@@ -120,7 +120,7 @@ describe('codex history reader', () => {
     })
   })
 
-  it('parses id, cwd, branch, model, times, prompts and replies', async () => {
+  it('parses id, cwd, branch, model, times, prompts and replies, and never account ids, instructions, injected context, reasoning or tool output', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
       const s = (await parsedAll(h)).find((x) => x?.sessionId === SID)
@@ -137,9 +137,6 @@ describe('codex history reader', () => {
       assert.equal(s.messages, 2)
       assert.equal(s.script, false)
     })
-  })
-
-  it('never puts account ids, instructions, injected context, reasoning or tool output in the result', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
       const text = JSON.stringify(await parsedAll(h))

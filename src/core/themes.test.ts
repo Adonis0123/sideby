@@ -5,6 +5,7 @@ import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { withFakeHome } from '../../testing/index.ts'
+import { inCase } from '../case-test-helpers.ts'
 import { BUILTIN_THEMES } from '../panel/themes.ts'
 import { loadConfig } from './config.ts'
 import { resolvePaths } from './paths.ts'
@@ -80,28 +81,32 @@ describe('Theme Files', () => {
 })
 
 describe('Theme colors', () => {
-  it('keeps every Built-in pair readable in light and dark', () => {
-    for (const t of BUILTIN_THEMES) {
-      const failing = contrastPairs(t).filter((p) => !p.ok)
-      assert.deepEqual(failing, [], t.id)
-      assert.ok(
-        contrastPairs(t).every((p) => p.ratio !== undefined),
-        `${t.id} has every checked token`,
-      )
-    }
-  })
-
-  it('gives the main button its own color per mode: white text on accents, black-and-white flipped for Codex', () => {
-    for (const t of BUILTIN_THEMES) {
-      if (t.id === 'codex') {
-        assert.deepEqual([t.light.primary, t.light.onPrimary], ['#0d0d0d', '#ffffff'])
-        assert.deepEqual([t.dark.primary, t.dark.onPrimary], ['#ffffff', '#0d0d0d'])
-        continue
+  it('keeps every Built-in pair readable in light and dark, with a main button of its own per mode', async () => {
+    await inCase('keeps every Built-in pair readable in light and dark', async () => {
+      for (const t of BUILTIN_THEMES) {
+        const failing = contrastPairs(t).filter((p) => !p.ok)
+        assert.deepEqual(failing, [], t.id)
+        assert.ok(
+          contrastPairs(t).every((p) => p.ratio !== undefined),
+          `${t.id} has every checked token`,
+        )
       }
-      assert.equal(t.light.onPrimary, '#ffffff', t.id)
-      assert.equal(t.dark.onPrimary, '#ffffff', t.id)
-      assert.notEqual(t.light.primary, t.dark.primary, `${t.id} has a light and a dark main button`)
-    }
+    })
+    await inCase(
+      'gives the main button its own color per mode: white text on accents, black-and-white flipped for Codex',
+      async () => {
+        for (const t of BUILTIN_THEMES) {
+          if (t.id === 'codex') {
+            assert.deepEqual([t.light.primary, t.light.onPrimary], ['#0d0d0d', '#ffffff'])
+            assert.deepEqual([t.dark.primary, t.dark.onPrimary], ['#ffffff', '#0d0d0d'])
+            continue
+          }
+          assert.equal(t.light.onPrimary, '#ffffff', t.id)
+          assert.equal(t.dark.onPrimary, '#ffffff', t.id)
+          assert.notEqual(t.light.primary, t.dark.primary, `${t.id} has a light and a dark main button`)
+        }
+      },
+    )
   })
 
   it('makes the accent roles from one color with white main-button text at 3:1 or more, leaving warnings alone', () => {

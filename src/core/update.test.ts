@@ -143,32 +143,41 @@ describe('versions', () => {
     assert.equal(compareVersions('1.0.0+\u001b]8;;x\u0007', '0.1.0'), null)
   })
   it('keeps Auto Update on one major version', () => {
-    assert.equal(sameLine('0.11.0', '0.12.3'), true)
-    assert.equal(sameLine('0.11.0', '1.0.0'), false)
-    assert.equal(sameLine('1.2.0', '1.9.0'), true)
-    assert.equal(sameLine('1.2.0', '2.0.0'), false)
-    assert.equal(sameLine('0.0.3', '0.0.4'), true)
+    assert.equal(sameLine('0.11.0', '0.12.3'), true, 'sameLine: 0.x minor')
+    assert.equal(sameLine('0.11.0', '1.0.0'), false, 'sameLine: 0.x to 1.0')
+    assert.equal(sameLine('1.2.0', '1.9.0'), true, 'sameLine: 1.x minor')
+    assert.equal(sameLine('1.2.0', '2.0.0'), false, 'sameLine: next major')
+    assert.equal(sameLine('0.0.3', '0.0.4'), true, 'sameLine: 0.0.x patch')
   })
 })
 
 describe('switches', () => {
-  it('turns checks off with either variable, the config or CI', () => {
+  it('turns checks off with either variable, the config, CI or a Local Build, and gives each reason a code', () => {
     assert.equal(checksOff({}, {}), null)
     assert.match(checksOff({ NO_UPDATE_NOTIFIER: '1' }, {}) ?? '', /NO_UPDATE_NOTIFIER/)
     assert.match(checksOff({ SIDEBY_NO_UPDATE_NOTIFIER: 'true' }, {}) ?? '', /SIDEBY_NO_UPDATE_NOTIFIER/)
     assert.match(checksOff({}, { update: { check: false } }) ?? '', /update\.check/)
     assert.match(checksOff({ CI: 'true' }, {}) ?? '', /CI/)
     assert.equal(checksOff({ CI: 'false', NO_UPDATE_NOTIFIER: '0' }, {}), null)
-  })
-  it('keeps checks off for a Local Build, whatever else is set', () => {
-    assert.match(checksOff({}, { update: { check: true, auto: true } }, true) ?? '', /local build/)
-    assert.equal(checksOff({}, {}, false), null)
+    assert.match(
+      checksOff({}, { update: { check: true, auto: true } }, true) ?? '',
+      /local build/,
+      'local build',
+    )
+    assert.equal(checksOff({}, {}, false), null, 'not a local build')
+    assert.deepEqual(checksOffWhy({}, {}, true), {
+      code: 'local-build',
+      text: 'this is a local build (pnpm local)',
+    })
+    assert.equal(checksOffWhy({ NO_UPDATE_NOTIFIER: '1' }, {}, false)?.code, 'env', 'code: env')
+    assert.equal(checksOffWhy({}, { update: { check: false } }, false)?.code, 'config', 'code: config')
+    assert.equal(checksOffWhy({ CI: 'true' }, {}, false)?.code, 'ci', 'code: ci')
   })
 })
 
 describe('the _notice of --json outputs', () => {
   const SKILL = 'npx skills add Adonis0123/sideby -g'
-  it('names a newer version from the cache and an installed skill for another version', () => {
+  it('names a newer version and a skill for another version, and says nothing when all is current or checks are off', () => {
     const n = jsonNotice({ latest: '0.14.0' }, '0.13.0', {}, {}, ['0.12.1', '0.13.0'], SKILL)
     assert.deepEqual(n?.update && [n.update.current, n.update.latest, n.update.command], [
       '0.13.0',
@@ -177,8 +186,6 @@ describe('the _notice of --json outputs', () => {
     ])
     assert.deepEqual(n?.skill && [n.skill.installed, n.skill.command], ['0.12.1', SKILL])
     assert.equal(jsonNotice({ latest: '0.14.0' }, '0.13.0', {}, {}, [null], SKILL)?.skill?.installed, null)
-  })
-  it('says nothing when all is current, when checks are off, or for a Local Build', () => {
     assert.equal(jsonNotice({ latest: '0.13.0' }, '0.13.0', {}, {}, ['0.13.0'], SKILL), null)
     assert.equal(jsonNotice({}, '0.13.0', {}, {}, [], SKILL), null)
     assert.equal(
@@ -218,12 +225,6 @@ describe('the notice', () => {
       /could not.*npm failed/,
     )
   })
-  it('is due when the last check is missing or a day old', () => {
-    assert.equal(checkDue({}, now), true)
-    assert.equal(checkDue({ checkedAt: new Date(now.getTime() - 3600_000).toISOString() }, now), false)
-    assert.equal(checkDue({ checkedAt: new Date(now.getTime() - 25 * 3600_000).toISOString() }, now), true)
-    assert.equal(checkDue({ checkedAt: 'garbage' }, now), true)
-  })
 })
 
 describe('Install Method', () => {
@@ -231,7 +232,7 @@ describe('Install Method', () => {
     unbind?.()
     unbind = bindUpdateDeps({ packageDir: async () => dir, writable: async () => writable })
   }
-  it('tells each install apart and runs only the ones it may', async () => {
+  it('tells each install apart (a Local Build by its build file, Volta, an unwritable bin folder) and runs only the ones it may', async () => {
     at('/u/.nvm/versions/node/v22/lib/node_modules/sideby')
     const npm = await installMethod({})
     assert.deepEqual([npm.kind, npm.canUpdate, npm.prefix], ['npm', true, '/u/.nvm/versions/node/v22'])
@@ -245,6 +246,8 @@ describe('Install Method', () => {
     assert.match(root.reason ?? '', /not writable/)
     assert.equal(updateCommand(root, '0.12.0').run, undefined)
     assert.equal(updateCommand(root, '0.12.0').text, 'npm install -g sideby@0.12.0')
+    assert.equal(root.reasonCode, 'not-writable', 'unwritable package folder')
+    assert.match(root.reasonAt ?? '', /lib\/node_modules/, 'unwritable package folder')
     at('/u/Library/pnpm/global/5/.pnpm/sideby@0.11.0/node_modules/sideby')
     assert.equal((await installMethod({})).kind, 'pnpm')
     at('/u/.bun/install/global/node_modules/sideby')
@@ -255,9 +258,7 @@ describe('Install Method', () => {
     at('/u/work/app/node_modules/sideby')
     assert.equal((await installMethod({})).kind, 'project')
     at('/u/coding/sideby')
-    assert.equal((await installMethod({})).kind, 'source')
-  })
-  it('tells a Local Build by its build file and only names pnpm local --off', async () => {
+    assert.equal((await installMethod({})).kind, 'source', 'source checkout')
     await withFakeHome(async (h) => {
       const pkg = h.path('.local/share/sideby-dev/pkg')
       await mkdir(join(pkg, 'dist'), { recursive: true })
@@ -272,13 +273,29 @@ describe('Install Method', () => {
       assert.deepEqual(updateCommand(local, '0.13.0'), { text: 'pnpm local --off' })
       // A published build file has no `local`: the path decides as before.
       await writeFile(join(pkg, 'dist', 'build.json'), JSON.stringify({ id: 'x' }))
-      assert.equal((await installMethod({})).kind, 'source')
+      assert.equal((await installMethod({})).kind, 'source', 'published build file: the path decides')
     })
+    at('/u/.volta/tools/image/packages/sideby/lib/node_modules/sideby')
+    const volta = await installMethod({})
+    assert.deepEqual(
+      [volta.kind, volta.canUpdate, updateCommand(volta, '0.12.0').text],
+      ['volta', false, 'volta install sideby@0.12.0'],
+      'volta',
+    )
+    assert.equal(volta.reasonCode, 'volta', 'volta')
+    unbind?.()
+    unbind = bindUpdateDeps({
+      packageDir: async () => '/u/lib/node_modules/sideby',
+      writable: async (d) => !d.endsWith('/bin'),
+    })
+    const binLocked = await installMethod({})
+    assert.equal(binLocked.canUpdate, false, 'npm bin folder not writable')
+    assert.match(binLocked.reason ?? '', /\/u\/bin is not writable/, 'npm bin folder not writable')
   })
 })
 
 describe('the check', () => {
-  it('asks the registry once and keeps the answer; a failure keeps the old one', async () => {
+  it('asks the registry once and keeps the answer; a failure keeps the old one and backs off for an hour; a day later it is due again', async () => {
     await withFakeHome(async (h) => {
       const paths = resolvePaths(h.env)
       const reg = registry('0.99.0')
@@ -295,12 +312,36 @@ describe('the check', () => {
       const raw = JSON.parse(await readFile(join(paths.stateDir, 'update.json'), 'utf8')) as object
       assert.deepEqual(Object.keys(raw).sort(), ['checkedAt', 'latest', 'triedAt'])
     })
+    const now = new Date('2026-10-16T12:00:00Z')
+    assert.equal(checkDue({}, now), true, 'due: no check yet')
+    assert.equal(
+      checkDue({ checkedAt: new Date(now.getTime() - 3600_000).toISOString() }, now),
+      false,
+      'due: an hour ago',
+    )
+    assert.equal(
+      checkDue({ checkedAt: new Date(now.getTime() - 25 * 3600_000).toISOString() }, now),
+      true,
+      'due: a day ago',
+    )
+    assert.equal(checkDue({ checkedAt: 'garbage' }, now), true, 'due: garbage')
+    await withFakeHome(async (h) => {
+      const paths = resolvePaths(h.env)
+      unbind?.()
+      unbind = bindUpdateDeps({ fetch: registry(new Error('offline')).fetch, now: () => now })
+      const c = await refreshUpdateCheck(paths, h.env)
+      assert.equal(c.triedAt, now.toISOString(), 'backoff: the failed try is kept')
+      await updateUpdateCache(paths, { notified: { version: '9.9.9', at: now.toISOString() } })
+      const again = await readUpdateCache(paths)
+      assert.equal(checkDue(again, new Date(now.getTime() + 30 * 60_000)), false, 'backoff: within the hour')
+      assert.equal(checkDue(again, new Date(now.getTime() + 61 * 60_000)), true, 'backoff: after the hour')
+    })
   })
   it('reads a broken cache as empty', async () => {
     await withFakeHome(async (h) => {
       const paths = resolvePaths(h.env)
       await h.write('.local/state/sideby/update.json', '{nope')
-      assert.deepEqual(await readUpdateCache(paths), {})
+      assert.deepEqual(await readUpdateCache(paths), {}, 'a broken cache reads as empty')
     })
   })
 })
@@ -343,8 +384,24 @@ describe('Update and Auto Update', () => {
       )
       assert.equal(r.skillUpdated, true)
     })
+    await withFakeHome(async (h) => {
+      await h.write('.agents/skills/sideby/SKILL.md', skill(CURRENT))
+      unbind?.()
+      const m = machine(h)
+      await backgroundCheck(
+        resolvePaths(h.env),
+        envWithChecks(h),
+        { update: { auto: true } },
+        async () => null,
+      )
+      assert.deepEqual(
+        m.execs.map((e) => e.file),
+        ['npm', 'npx'],
+        'an Auto Update brings the skill along',
+      )
+    })
   })
-  it('leaves a skill alone when it lives in a git repository, and says where to update it', async () => {
+  it('leaves a skill alone in a git repository unless the skills tool installed it there, and says where to update it', async () => {
     await withFakeHome(async (h) => {
       await h.write('.agents/skills/sideby/SKILL.md', skill('0.1.0'))
       await mkdir(h.path('.agents/.git'), { recursive: true })
@@ -356,29 +413,47 @@ describe('Update and Auto Update', () => {
       assert.equal(m.execs.length, 1, 'only the CLI install ran')
       assert.equal(r.skillUpdated, undefined)
     })
+    const lock = (source: string) =>
+      JSON.stringify({ version: 3, skills: { sideby: { source, sourceType: 'github' } } })
+    await withFakeHome(async (h) => {
+      await h.write('.agents/skills/sideby/SKILL.md', skill('0.1.0'))
+      await mkdir(h.path('.agents/.git'), { recursive: true })
+      await h.write('.agents/.skill-lock.json', lock('Adonis0123/sideby'))
+      const ours = await skillUpdatePlan(h.home, CURRENT)
+      assert.deepEqual(
+        ours && [ours.canRun, ours.reasonCode],
+        [true, undefined],
+        'the skills tool installed it',
+      )
+      await h.write('.agents/.skill-lock.json', lock('someone/else'))
+      const theirs = await skillUpdatePlan(h.home, CURRENT)
+      assert.deepEqual(
+        theirs && [theirs.canRun, theirs.reasonCode, theirs.reasonAt, theirs.command],
+        [false, 'skill-in-git', '~/.agents', 'npx skills update sideby -g'],
+        'another source installed it',
+      )
+    })
   })
-  it('does not call a skill for a newer sideby outdated: the CLI is what is behind', async () => {
+  it('calls a skill outdated only when it is behind this sideby, and runs nothing for none or a current one', async () => {
     await withFakeHome(async (h) => {
       await h.write('.agents/skills/sideby/SKILL.md', skill('99.0.0'))
       const plan = await skillUpdatePlan(h.home, CURRENT)
-      assert.equal(plan?.outdated, false)
-      assert.equal(plan && skillBehind(plan, CURRENT), null)
+      assert.equal(plan?.outdated, false, 'newer skill')
+      assert.equal(plan && skillBehind(plan, CURRENT), null, 'newer skill')
       await h.write('.claude/skills/sideby/SKILL.md', skill('0.0.1'))
       const both = await skillUpdatePlan(h.home, CURRENT)
-      assert.equal(both?.outdated, true)
+      assert.equal(both?.outdated, true, 'one older skill')
       assert.equal(both && skillBehind(both, CURRENT)?.installed, '0.0.1', 'names the older one')
     })
-  })
-  it('has no skill part without an installed skill, and runs nothing for a current one', async () => {
     await withFakeHome(async (h) => {
       machine(h)
-      assert.equal((await planUpdate(resolvePaths(h.env), envWithChecks(h))).skill, undefined)
+      assert.equal((await planUpdate(resolvePaths(h.env), envWithChecks(h))).skill, undefined, 'no skill')
       await h.write('.agents/skills/sideby/SKILL.md', skill(CURRENT))
       const m = machine(h, { latest: CURRENT })
       const plan = await planUpdate(resolvePaths(h.env), envWithChecks(h))
-      assert.equal(plan.skill?.outdated, false)
-      assert.equal(await applySkillUpdate(plan.skill, h.env), null)
-      assert.equal(m.execs.length, 0)
+      assert.equal(plan.skill?.outdated, false, 'current skill')
+      assert.equal(await applySkillUpdate(plan.skill, h.env), null, 'current skill')
+      assert.equal(m.execs.length, 0, 'current skill')
     })
   })
   it('leaves the skill to the new code in the background for the Panel, so its answer comes before a reload', async () => {
@@ -492,7 +567,7 @@ describe('Update and Auto Update', () => {
     })
   })
 
-  it('runs the command and restarts a running background Panel', async () => {
+  it('runs the command, then restarts a running Panel and rewrites an installed desktop app; a failed refresh keeps the Update, a failed install restarts nothing', async () => {
     await withFakeHome(async (h) => {
       const m = machine(h)
       const plan = planFrom(await installMethod(h.env), CURRENT, NEXT_MINOR)
@@ -507,9 +582,8 @@ describe('Update and Auto Update', () => {
         'no desktop app installed: nothing to refresh',
       )
     })
-  })
-  it('writes an installed desktop app again from the new code', async () => {
     await withFakeHome(async (h) => {
+      unbind?.()
       const homes: string[] = []
       const m = machine(h, {
         appInstalled: async (home) => {
@@ -520,7 +594,37 @@ describe('Update and Auto Update', () => {
       const plan = planFrom(await installMethod(h.env), CURRENT, NEXT_MINOR)
       const r = await applyUpdate(resolvePaths(h.env), plan, h.env)
       assert.equal(r.ok, true)
-      assert.deepEqual([r.refreshedApp, m.appRefreshes, homes], [true, 1, [h.home]])
+      assert.deepEqual([r.refreshedApp, m.appRefreshes, homes], [true, 1, [h.home]], 'installed desktop app')
+    })
+    await withFakeHome(async (h) => {
+      for (const refreshApp of [
+        async () => false,
+        async () => Promise.reject(new Error('spawn sideby ENOENT')),
+      ]) {
+        unbind?.()
+        machine(h, { appInstalled: async () => true, refreshApp })
+        const plan = planFrom(await installMethod(h.env), CURRENT, NEXT_MINOR)
+        const r = await applyUpdate(resolvePaths(h.env), plan, h.env)
+        assert.deepEqual(
+          [r.ok, r.code, r.refreshedApp],
+          [true, 0, false],
+          'a failed app refresh keeps the Update',
+        )
+        assert.match(r.message, /^updated sideby from/, 'a failed app refresh keeps the Update')
+      }
+    })
+    await withFakeHome(async (h) => {
+      unbind?.()
+      const m = machine(h, {
+        exec: async () => ({ code: 243, output: 'EACCES' }),
+        appInstalled: async () => true,
+      })
+      const plan = planFrom(await installMethod(h.env), CURRENT, NEXT_MINOR)
+      const r = await applyUpdate(resolvePaths(h.env), plan, h.env, { panelPort: async () => 17420 })
+      assert.equal(r.ok, false, 'failed install')
+      assert.match(r.message, /exit 243/, 'failed install')
+      assert.deepEqual(m.restarts, [], 'failed install restarts nothing')
+      assert.deepEqual([r.refreshedApp, m.appRefreshes], [false, 0], 'failed install refreshes nothing')
     })
   })
   it('points an existing login item at the new code, and creates none (spec §3.29)', async () => {
@@ -547,35 +651,6 @@ describe('Update and Auto Update', () => {
       assert.deepEqual(m.loginItems, ['autostart', 'autostart', 'menubar'])
     })
   })
-  it('keeps a successful Update when refreshing the desktop app fails', async () => {
-    await withFakeHome(async (h) => {
-      for (const refreshApp of [
-        async () => false,
-        async () => Promise.reject(new Error('spawn sideby ENOENT')),
-      ]) {
-        unbind?.()
-        machine(h, { appInstalled: async () => true, refreshApp })
-        const plan = planFrom(await installMethod(h.env), CURRENT, NEXT_MINOR)
-        const r = await applyUpdate(resolvePaths(h.env), plan, h.env)
-        assert.deepEqual([r.ok, r.code, r.refreshedApp], [true, 0, false])
-        assert.match(r.message, /^updated sideby from/)
-      }
-    })
-  })
-  it('reports a failed install and restarts nothing', async () => {
-    await withFakeHome(async (h) => {
-      const m = machine(h, {
-        exec: async () => ({ code: 243, output: 'EACCES' }),
-        appInstalled: async () => true,
-      })
-      const plan = planFrom(await installMethod(h.env), CURRENT, NEXT_MINOR)
-      const r = await applyUpdate(resolvePaths(h.env), plan, h.env, { panelPort: async () => 17420 })
-      assert.equal(r.ok, false)
-      assert.match(r.message, /exit 243/)
-      assert.deepEqual(m.restarts, [])
-      assert.deepEqual([r.refreshedApp, m.appRefreshes], [false, 0])
-    })
-  })
   it('names what blocks an Auto Update', async () => {
     await withFakeHome(async (h) => {
       const paths = resolvePaths(h.env)
@@ -591,7 +666,7 @@ describe('Update and Auto Update', () => {
       assert.match((await autoUpdateBlocker(paths, planFrom(method, CURRENT, NEXT_MINOR))) ?? '', /pid 4242/)
     })
   })
-  it('the background check installs only with update.auto, and says so once', async () => {
+  it('the background check installs only with update.auto, never while checks are off nor a major version, and says so once', async () => {
     await withFakeHome(async (h) => {
       const paths = resolvePaths(h.env)
       const env = envWithChecks(h)
@@ -609,10 +684,9 @@ describe('Update and Auto Update', () => {
       await updateUpdateCache(paths, { auto: { ...cache.auto!, shown: true } })
       assert.equal(autoUpdateLine(await readUpdateCache(paths)), null)
     })
-  })
-  it('never checks or installs while checks are off, nor a major version', async () => {
     await withFakeHome(async (h) => {
       const paths = resolvePaths(h.env)
+      unbind?.()
       const off = machine(h)
       await backgroundCheck(paths, h.env, { update: { auto: true } }, async () => null)
       assert.equal(off.execs.length, 0)
@@ -637,19 +711,6 @@ describe('hardening round 1', () => {
   const now = new Date('2026-10-16T12:00:00Z')
   const hoursAgo = (n: number) => new Date(now.getTime() - n * 3600_000).toISOString()
 
-  it('backs off for an hour after a failed check, and keeps that across other writes', async () => {
-    await withFakeHome(async (h) => {
-      const paths = resolvePaths(h.env)
-      unbind = bindUpdateDeps({ fetch: registry(new Error('offline')).fetch, now: () => now })
-      const c = await refreshUpdateCheck(paths, h.env)
-      assert.equal(c.triedAt, now.toISOString())
-      await updateUpdateCache(paths, { notified: { version: '9.9.9', at: now.toISOString() } })
-      const again = await readUpdateCache(paths)
-      assert.equal(checkDue(again, new Date(now.getTime() + 30 * 60_000)), false)
-      assert.equal(checkDue(again, new Date(now.getTime() + 61 * 60_000)), true)
-    })
-  })
-
   it('keeps an Auto Update pending until it is tried, looks again within the hour while it waits, retries a failure a day later', () => {
     const on = { update: { auto: true } }
     const base = { latest: NEXT_MINOR, checkedAt: hoursAgo(1) }
@@ -665,7 +726,7 @@ describe('hardening round 1', () => {
     )
   })
 
-  it('plans what to print after a command and marks only what it printed', () => {
+  it('plans what to print after a command (a newer version, an Auto Update, a skill behind this version) and marks only what it printed', () => {
     const auto = { from: CURRENT, to: NEXT_MINOR, at: hoursAgo(1), ok: true, message: '' }
     const cache = { latest: NEXT_MINOR, checkedAt: hoursAgo(1), auto }
     const p = afterCommandPlan(cache, CURRENT, {}, {}, now)
@@ -694,6 +755,51 @@ describe('hardening round 1', () => {
       ).startCheck,
       true,
     )
+    const behind = skillBehind({ installed: ['0.1.0'], outdated: true, command: '', canRun: true }, CURRENT)
+    assert.deepEqual(behind, { installed: '0.1.0', canRun: true })
+    assert.equal(
+      skillBehind({ installed: [CURRENT], outdated: false, command: '', canRun: true }, CURRENT),
+      null,
+    )
+    const sp = afterCommandPlan(
+      { latest: CURRENT, checkedAt: now.toISOString() },
+      CURRENT,
+      {},
+      {},
+      now,
+      behind,
+    )
+    assert.deepEqual(sp.lines, [
+      `the sideby skill agents read is for 0.1.0 (this sideby is ${CURRENT}) · run \`sideby update\``,
+    ])
+    const seen = { latest: CURRENT, checkedAt: now.toISOString(), ...sp.record!({}) }
+    assert.equal(skillNoticeLine(seen, CURRENT, {}, behind, now), null)
+    // Auto Update on: no line, and the background check is started to bring it along.
+    const a = afterCommandPlan(
+      { latest: CURRENT, checkedAt: now.toISOString() },
+      CURRENT,
+      { update: { auto: true } },
+      {},
+      now,
+      behind,
+    )
+    assert.deepEqual([a.lines, a.startCheck], [[], true])
+    // A skill sideby may not update is still said with Auto Update on.
+    assert.notEqual(
+      skillNoticeLine({}, CURRENT, { update: { auto: true } }, { installed: '0.1.0', canRun: false }, now),
+      null,
+    )
+    // A newer CLI's notice leads to `sideby update`, which brings the skill along: one line, not two.
+    const n = afterCommandPlan(
+      { latest: NEXT_MINOR, checkedAt: now.toISOString() },
+      CURRENT,
+      {},
+      {},
+      now,
+      behind,
+    )
+    assert.equal(n.lines.length, 1)
+    assert.match(n.lines[0]!, /is available/)
   })
 
   it('runs one Update at a time and never breaks a lock its live owner still holds', async () => {
@@ -758,65 +864,14 @@ describe('hardening round 1', () => {
       /http or https/,
     )
   })
-
-  it('leaves a Volta install to Volta and needs the npm bin folder writable', async () => {
-    unbind = bindUpdateDeps({
-      packageDir: async () => '/u/.volta/tools/image/packages/sideby/lib/node_modules/sideby',
-    })
-    const volta = await installMethod({})
-    assert.deepEqual(
-      [volta.kind, volta.canUpdate, updateCommand(volta, '0.12.0').text],
-      ['volta', false, 'volta install sideby@0.12.0'],
-    )
-    unbind()
-    unbind = bindUpdateDeps({
-      packageDir: async () => '/u/lib/node_modules/sideby',
-      writable: async (d) => !d.endsWith('/bin'),
-    })
-    const npm = await installMethod({})
-    assert.equal(npm.canUpdate, false)
-    assert.match(npm.reason ?? '', /\/u\/bin is not writable/)
-  })
 })
 
 describe('the skill is part of the version (spec §3.23)', () => {
   const skill = (v: string) => `---\nname: sideby\nmetadata:\n  version: ${v}\n---\n`
-  const lock = (source: string) =>
-    JSON.stringify({ version: 3, skills: { sideby: { source, sourceType: 'github' } } })
   const now = new Date('2026-10-17T12:00:00Z')
   const auto = { update: { auto: true } }
 
-  it('updates a skill the skills tool installed, even inside a git repository; leaves any other one there alone', async () => {
-    await withFakeHome(async (h) => {
-      await h.write('.agents/skills/sideby/SKILL.md', skill('0.1.0'))
-      await mkdir(h.path('.agents/.git'), { recursive: true })
-      await h.write('.agents/.skill-lock.json', lock('Adonis0123/sideby'))
-      const ours = await skillUpdatePlan(h.home, CURRENT)
-      assert.deepEqual(ours && [ours.canRun, ours.reasonCode], [true, undefined])
-      await h.write('.agents/.skill-lock.json', lock('someone/else'))
-      const theirs = await skillUpdatePlan(h.home, CURRENT)
-      assert.deepEqual(theirs && [theirs.canRun, theirs.reasonCode, theirs.reasonAt, theirs.command], [
-        false,
-        'skill-in-git',
-        '~/.agents',
-        'npx skills update sideby -g',
-      ])
-    })
-  })
-
-  it('an Auto Update of the CLI brings the skill along', async () => {
-    await withFakeHome(async (h) => {
-      await h.write('.agents/skills/sideby/SKILL.md', skill(CURRENT))
-      const m = machine(h)
-      await backgroundCheck(resolvePaths(h.env), envWithChecks(h), auto, async () => null)
-      assert.deepEqual(
-        m.execs.map((e) => e.file),
-        ['npm', 'npx'],
-      )
-    })
-  })
-
-  it('with Auto Update on and the CLI current, brings a skill behind it up to date alone, once', async () => {
+  it('with Auto Update on and the CLI current, brings a skill behind it up to date alone, once; never while a newer CLI waits', async () => {
     await withFakeHome(async (h) => {
       const paths = resolvePaths(h.env)
       await h.write('.agents/skills/sideby/SKILL.md', skill('0.1.0'))
@@ -837,20 +892,30 @@ describe('the skill is part of the version (spec §3.23)', () => {
       assert.match(p.lines.join('\n'), /updated the sideby skill agents read/)
       assert.equal(p.record!(cache).skillAuto?.shown, true)
     })
-  })
-
-  it('never updates the skill alone while a newer CLI waits, since the skills tool fetches the newest skill', async () => {
     await withFakeHome(async (h) => {
       await h.write('.agents/skills/sideby/SKILL.md', skill('0.1.0'))
+      unbind?.()
       const m = machine(h, { latest: NEXT_MAJOR })
       await backgroundCheck(resolvePaths(h.env), envWithChecks(h), auto, async () => null)
-      assert.equal(m.execs.length, 0)
+      assert.equal(m.execs.length, 0, 'a newer CLI waits')
       const behind = { installed: '0.1.0', canRun: true }
-      assert.equal(skillAutoPending({ latest: NEXT_MAJOR }, CURRENT, auto, behind, now), false)
-      assert.equal(skillAutoPending({ latest: CURRENT }, CURRENT, auto, behind, now), true)
+      assert.equal(
+        skillAutoPending({ latest: NEXT_MAJOR }, CURRENT, auto, behind, now),
+        false,
+        'a newer CLI waits',
+      )
+      assert.equal(
+        skillAutoPending({ latest: CURRENT }, CURRENT, auto, behind, now),
+        true,
+        'the CLI is current',
+      )
       // A failed try waits a day.
       const failed = { to: CURRENT, at: now.toISOString(), ok: false, message: 'x' }
-      assert.equal(skillAutoPending({ skillAuto: failed }, CURRENT, auto, behind, now), false)
+      assert.equal(
+        skillAutoPending({ skillAuto: failed }, CURRENT, auto, behind, now),
+        false,
+        'failed try today',
+      )
       assert.equal(
         skillAutoPending(
           { skillAuto: failed },
@@ -861,72 +926,6 @@ describe('the skill is part of the version (spec §3.23)', () => {
         ),
         true,
       )
-    })
-  })
-
-  it('tells a terminal about a skill behind this version once a day, unless Auto Update will bring it along', () => {
-    const behind = skillBehind({ installed: ['0.1.0'], outdated: true, command: '', canRun: true }, CURRENT)
-    assert.deepEqual(behind, { installed: '0.1.0', canRun: true })
-    assert.equal(
-      skillBehind({ installed: [CURRENT], outdated: false, command: '', canRun: true }, CURRENT),
-      null,
-    )
-    const p = afterCommandPlan(
-      { latest: CURRENT, checkedAt: now.toISOString() },
-      CURRENT,
-      {},
-      {},
-      now,
-      behind,
-    )
-    assert.deepEqual(p.lines, [
-      `the sideby skill agents read is for 0.1.0 (this sideby is ${CURRENT}) · run \`sideby update\``,
-    ])
-    const seen = { latest: CURRENT, checkedAt: now.toISOString(), ...p.record!({}) }
-    assert.equal(skillNoticeLine(seen, CURRENT, {}, behind, now), null)
-    // Auto Update on: no line, and the background check is started to bring it along.
-    const a = afterCommandPlan(
-      { latest: CURRENT, checkedAt: now.toISOString() },
-      CURRENT,
-      auto,
-      {},
-      now,
-      behind,
-    )
-    assert.deepEqual([a.lines, a.startCheck], [[], true])
-    // A skill sideby may not update is still said with Auto Update on.
-    assert.notEqual(skillNoticeLine({}, CURRENT, auto, { installed: '0.1.0', canRun: false }, now), null)
-    // A newer CLI's notice leads to `sideby update`, which brings the skill along: one line, not two.
-    const n = afterCommandPlan(
-      { latest: NEXT_MINOR, checkedAt: now.toISOString() },
-      CURRENT,
-      {},
-      {},
-      now,
-      behind,
-    )
-    assert.equal(n.lines.length, 1)
-    assert.match(n.lines[0]!, /is available/)
-  })
-
-  it('gives every reason a code a page can say in its own language', async () => {
-    assert.deepEqual(checksOffWhy({}, {}, true), {
-      code: 'local-build',
-      text: 'this is a local build (pnpm local)',
-    })
-    assert.equal(checksOffWhy({ NO_UPDATE_NOTIFIER: '1' }, {}, false)?.code, 'env')
-    assert.equal(checksOffWhy({}, { update: { check: false } }, false)?.code, 'config')
-    assert.equal(checksOffWhy({ CI: 'true' }, {}, false)?.code, 'ci')
-    await withFakeHome(async (h) => {
-      machine(h, {
-        packageDir: async () => join(h.home, '.volta/tools/image/packages/sideby/lib/node_modules/sideby'),
-      })
-      assert.equal((await installMethod(h.env)).reasonCode, 'volta')
-      unbind?.()
-      machine(h, { writable: async () => false })
-      const m = await installMethod(h.env)
-      assert.equal(m.reasonCode, 'not-writable')
-      assert.match(m.reasonAt ?? '', /lib\/node_modules/)
     })
   })
 })

@@ -225,52 +225,6 @@ describe('deliverAgy via Orca Chat (ADR-0088)', () => {
     })
   })
 
-  it('skips delivery to paste-needed when pre-send drift check detects procStart or conversation change', async () => {
-    await withFakeHome(async (h) => {
-      clearOrcaAgentCache()
-      await seedDb(h, [
-        { id: ID_TARGET, title: 'Target chat' },
-        { id: ID_SENDER, title: 'Sender chat' },
-        { id: ID_OTHER, title: 'Switched chat' },
-      ])
-      const { procs, orcaAgents } = twoChats(h)
-      let openCount = 0
-      const driftedProcs: LiveSessionDeps = {
-        ...procs,
-        openFiles: async (pid) => {
-          if (pid === 501) {
-            openCount++
-            const id = openCount === 1 ? ID_TARGET : ID_OTHER
-            return [h.path(`${MAIN}/conversations/${id}.db`)]
-          }
-          return procs.openFiles(pid)
-        },
-      }
-      const rt = await createRuntime({
-        env: { ...h.env, [ORCA_STRUCTURED_VAR]: '1', [ORCA_AGENT_SESSION_VAR]: ORCA_SENDER },
-        builtins,
-      })
-      let sendCalls = 0
-      const r = await sendMessage(
-        rt,
-        ID_TARGET,
-        { text: 'check drift' },
-        {
-          procs: driftedProcs,
-          orcaAgents,
-          selfPid: 601,
-          runOrcaSend: async () => {
-            sendCalls++
-            return { exitCode: 0, stdout: '{"ok":true}' }
-          },
-        },
-      )
-      assert.equal(r.status, 'paste-needed')
-      assert.match(r.note!, /switched conversations/)
-      assert.equal(sendCalls, 0)
-    })
-  })
-
   it('maps pre-send refusals to paste-needed, uncertain/timeout failures to unknown, and resolves ENOENT transcript to read once created', async () => {
     await withFakeHome(async (h) => {
       clearOrcaAgentCache()
@@ -430,7 +384,50 @@ describe('deliverAgy via Orca Chat (ADR-0088)', () => {
     })
   })
 
-  it('refuses delivery when PID is reused after selection or baseline targetProcStart is missing (ADR-0088)', async () => {
+  it('refuses delivery when the conversation switched, the PID is reused after selection or baseline targetProcStart is missing (ADR-0088)', async () => {
+    await withFakeHome(async (h) => {
+      clearOrcaAgentCache()
+      await seedDb(h, [
+        { id: ID_TARGET, title: 'Target chat' },
+        { id: ID_SENDER, title: 'Sender chat' },
+        { id: ID_OTHER, title: 'Switched chat' },
+      ])
+      const { procs, orcaAgents } = twoChats(h)
+      let openCount = 0
+      const driftedProcs: LiveSessionDeps = {
+        ...procs,
+        openFiles: async (pid) => {
+          if (pid === 501) {
+            openCount++
+            const id = openCount === 1 ? ID_TARGET : ID_OTHER
+            return [h.path(`${MAIN}/conversations/${id}.db`)]
+          }
+          return procs.openFiles(pid)
+        },
+      }
+      const rt = await createRuntime({
+        env: { ...h.env, [ORCA_STRUCTURED_VAR]: '1', [ORCA_AGENT_SESSION_VAR]: ORCA_SENDER },
+        builtins,
+      })
+      let sendCalls = 0
+      const r = await sendMessage(
+        rt,
+        ID_TARGET,
+        { text: 'check drift' },
+        {
+          procs: driftedProcs,
+          orcaAgents,
+          selfPid: 601,
+          runOrcaSend: async () => {
+            sendCalls++
+            return { exitCode: 0, stdout: '{"ok":true}' }
+          },
+        },
+      )
+      assert.equal(r.status, 'paste-needed', 'conversation switched')
+      assert.match(r.note!, /switched conversations/)
+      assert.equal(sendCalls, 0, 'conversation switched')
+    })
     await withFakeHome(async (h) => {
       clearOrcaAgentCache()
       await seedDb(h, [

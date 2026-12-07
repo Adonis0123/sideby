@@ -31,79 +31,75 @@ function records(over: Partial<ModelRecords> = {}): ModelRecords {
 const opts = { configured: null, known: true, mayRecommend: true }
 
 describe('summarizeModel', () => {
-  it('suggests an interior threshold when steady growth makes long contexts the expensive part', () => {
-    const m = summarizeModel(records({ sessions: [steady(210)] }), { ...opts, configured: 190_000 })
-    assert.equal(m.reason, 'suggested')
-    assert.equal(m.suggestion?.threshold, 120_000)
-    assert.ok((m.suggestion?.savedPercent ?? 0) > 1)
-    assert.equal(m.effective, 190_000)
-  })
-
-  it('suggests the lowest size Claude Code accepts when even that is the cheapest, never anything below it', () => {
-    const tiny = records({ sessions: [steady(210)], compactions: [auto(190_000, 100)] })
-    const m = summarizeModel(tiny, { ...opts, configured: 190_000 })
-    assert.equal(m.reason, 'suggested')
-    assert.equal(m.suggestion?.threshold, 100_000)
-  })
-
-  it('has nothing to suggest for a model whose window is below the lowest size Claude Code accepts', () => {
-    const m = summarizeModel(records({ contextWindow: 90_000 }), opts)
-    assert.equal(m.reason, 'no-optimum')
-    assert.equal(m.suggestion, null)
-  })
-
-  it('compares against where the Host compacts by default when nothing is set and it never compacted by itself', () => {
-    const manual: Compaction = { ts: 5, trigger: 'manual', pre: 150_000, post: 100_000 }
-    const m = summarizeModel(
-      records({ sessions: [steady(210)], compactions: [manual], defaultThreshold: 190_000 }),
-      opts,
-    )
-    assert.equal(m.effective, 190_000)
-    assert.notEqual(m.suggestion?.savedPercent, null)
-  })
-
-  it('suggests a higher threshold when a lot is kept after each compaction, so compacting is costly', () => {
+  it('picks the threshold to suggest from what long contexts and compactions cost, never below what Claude Code accepts', () => {
     const keep = [auto(190_000, 100_000)]
-    const m = summarizeModel(records({ sessions: [steady(210)], compactions: keep }), {
+    const interior = summarizeModel(records({ sessions: [steady(210)] }), { ...opts, configured: 190_000 })
+    assert.equal(interior.reason, 'suggested', 'interior')
+    assert.equal(interior.suggestion?.threshold, 120_000, 'interior')
+    assert.ok((interior.suggestion?.savedPercent ?? 0) > 1, 'interior')
+    assert.equal(interior.effective, 190_000, 'interior')
+
+    const tiny = records({ sessions: [steady(210)], compactions: [auto(190_000, 100)] })
+    const lowest = summarizeModel(tiny, { ...opts, configured: 190_000 })
+    assert.equal(lowest.reason, 'suggested', 'lowest')
+    assert.equal(lowest.suggestion?.threshold, 100_000, 'lowest')
+
+    const higher = summarizeModel(records({ sessions: [steady(210)], compactions: keep }), {
       ...opts,
       configured: 190_000,
     })
-    assert.equal(m.reason, 'suggested')
-    assert.equal(m.suggestion?.threshold, 160_000)
-  })
+    assert.equal(higher.reason, 'suggested', 'higher')
+    assert.equal(higher.suggestion?.threshold, 160_000, 'higher')
 
-  it('says already-best, with no suggestion, when the current threshold is the cheapest', () => {
-    const keep = [auto(190_000, 100_000)]
-    const m = summarizeModel(records({ sessions: [steady(210)], compactions: keep }), {
+    const best = summarizeModel(records({ sessions: [steady(210)], compactions: keep }), {
       ...opts,
       configured: 150_000,
     })
-    assert.equal(m.reason, 'already-best')
-    assert.equal(m.suggestion, null)
+    assert.equal(best.reason, 'already-best', 'already-best')
+    assert.equal(best.suggestion, null, 'already-best')
   })
 
-  it('does not take a configured size outside what Claude Code accepts as the baseline', () => {
+  it('compares against the configured size, capped at the window, else the median auto compaction, else the Host default', () => {
+    const manual: Compaction = { ts: 5, trigger: 'manual', pre: 150_000, post: 100_000 }
+    const byDefault = summarizeModel(
+      records({ sessions: [steady(210)], compactions: [manual], defaultThreshold: 190_000 }),
+      opts,
+    )
+    assert.equal(byDefault.effective, 190_000, 'default')
+    assert.notEqual(byDefault.suggestion?.savedPercent, null, 'default')
+
     const base = records({ sessions: [steady(210)], defaultThreshold: 190_000 })
     for (const bad of [80_000, 2_000_000]) {
       const m = summarizeModel(base, { ...opts, configured: bad })
-      assert.equal(m.configured, bad)
-      assert.equal(m.effective, 190_000)
+      assert.equal(m.configured, bad, `outside range ${bad}`)
+      assert.equal(m.effective, 190_000, `outside range ${bad}`)
     }
-  })
 
-  it('counts compactions Claude Code did after idle time, and compares against the default, not against them', () => {
     const idle: Compaction = { ts: 5, trigger: 'auto', pre: 300_000, post: 20_000, idle: true }
-    const m = summarizeModel(
+    const idleOnly = summarizeModel(
       records({ sessions: [steady(210)], compactions: [idle, idle], defaultThreshold: 967_000 }),
-      {
-        ...opts,
-        configured: null,
-      },
+      { ...opts, configured: null },
     )
-    assert.equal(m.compactions.idle, 2)
-    assert.equal(m.compactions.auto, 2)
-    // The idle ones say nothing about the size Claude Code was set to; the documented default is the baseline.
-    assert.equal(m.effective, 967_000)
+    assert.equal(idleOnly.compactions.idle, 2, 'idle')
+    assert.equal(idleOnly.compactions.auto, 2, 'idle')
+    assert.equal(idleOnly.effective, 967_000, 'idle compactions are not the baseline')
+
+    const capped = summarizeModel(records({ sessions: [steady(210)] }), { ...opts, configured: 500_000 })
+    assert.equal(capped.effective, WINDOW, 'capped')
+
+    const none = summarizeModel(records({ sessions: [steady(210)], compactions: [manual] }), opts)
+    assert.equal(none.reason, 'suggested', 'no baseline')
+    assert.equal(none.suggestion?.savedPercent, null, 'no baseline')
+    assert.equal(none.suggestion?.savedWeighted, null, 'no baseline')
+    assert.equal(none.effective, null, 'no baseline')
+
+    const median = summarizeModel(
+      records({ sessions: [steady(210)], compactions: [auto(180_000), auto(190_000), auto(170_000)] }),
+      opts,
+    )
+    assert.equal(median.effective, 180_000, 'median')
+    assert.equal(median.compactions.auto, 3, 'median')
+    assert.equal(median.compactions.preTokensMax, 190_000, 'median')
   })
 
   it('models the idle compaction too: a long silence with a big context compacts whatever the threshold', () => {
@@ -126,55 +122,28 @@ describe('summarizeModel', () => {
     assert.equal(replay([steady(215)], 900_000, 20_000, true), replay([steady(215)], 900_000, 20_000, false))
   })
 
-  it('caps a configured threshold at the model window', () => {
-    const m = summarizeModel(records({ sessions: [steady(210)] }), { ...opts, configured: 500_000 })
-    assert.equal(m.effective, WINDOW)
-  })
-
-  it('suggests without a saving when nothing is configured and no auto compaction was seen', () => {
-    const manual: Compaction = { ts: 5, trigger: 'manual', pre: 150_000, post: 100_000 }
-    const m = summarizeModel(records({ sessions: [steady(210)], compactions: [manual] }), opts)
-    assert.equal(m.reason, 'suggested')
-    assert.equal(m.suggestion?.savedPercent, null)
-    assert.equal(m.suggestion?.savedWeighted, null)
-    assert.equal(m.effective, null)
-  })
-
-  it('uses the median auto compaction size as the baseline when nothing is configured', () => {
-    const m = summarizeModel(
-      records({ sessions: [steady(210)], compactions: [auto(180_000), auto(190_000), auto(170_000)] }),
-      opts,
-    )
-    assert.equal(m.effective, 180_000)
-    assert.equal(m.compactions.auto, 3)
-    assert.equal(m.compactions.preTokensMax, 190_000)
-  })
-
-  it('gives a reason instead of a suggestion for too few calls, an unknown model and a missing compaction record', () => {
+  it('gives a reason instead of a suggestion when it cannot or may not recommend', () => {
+    const small = summarizeModel(records({ contextWindow: 90_000 }), opts)
+    assert.equal(small.reason, 'no-optimum', 'window below lowest size')
+    assert.equal(small.suggestion, null, 'window below lowest size')
     const few = summarizeModel(records({ sessions: [steady(MIN_CALLS - 1)] }), opts)
-    assert.deepEqual([few.reason, few.suggestion], ['insufficient-calls', null])
+    assert.deepEqual([few.reason, few.suggestion], ['insufficient-calls', null], 'few calls')
     const unknown = summarizeModel(records({ sessions: [steady(250)] }), { ...opts, known: false })
-    assert.equal(unknown.reason, 'unknown-model')
+    assert.equal(unknown.reason, 'unknown-model', 'unknown model')
     const none = summarizeModel(records({ sessions: [steady(250)], compactions: [] }), opts)
-    assert.equal(none.reason, 'no-compactions')
-  })
-
-  it('only observes when the Family may not recommend', () => {
-    const m = summarizeModel(records({ sessions: [steady(250)] }), { ...opts, mayRecommend: false })
-    assert.equal(m.reason, 'observe-only')
-    assert.equal(m.suggestion, null)
-    assert.equal(m.compactions.auto, 1)
-  })
-
-  it('tolerates empty sessions', () => {
-    const m = summarizeModel(records({ sessions: [[]] }), opts)
-    assert.equal(m.calls, 0)
-    assert.equal(m.reason, 'insufficient-calls')
+    assert.equal(none.reason, 'no-compactions', 'no compactions')
+    const observe = summarizeModel(records({ sessions: [steady(250)] }), { ...opts, mayRecommend: false })
+    assert.equal(observe.reason, 'observe-only', 'observe only')
+    assert.equal(observe.suggestion, null, 'observe only')
+    assert.equal(observe.compactions.auto, 1, 'observe only')
+    const empty = summarizeModel(records({ sessions: [[]] }), opts)
+    assert.equal(empty.calls, 0, 'empty sessions')
+    assert.equal(empty.reason, 'insufficient-calls', 'empty sessions')
   })
 })
 
 describe('tuningResult', () => {
-  it('summarizes every model, busiest first, and marks the result as an estimate', () => {
+  it('summarizes every model, busiest first, marks the result as an estimate and gives an unknown model no suggestion', () => {
     const quiet = records({ model: 'claude-haiku', sessions: [steady(5)] })
     const busy = records({
       model: 'claude-opus-5-5',
@@ -195,14 +164,12 @@ describe('tuningResult', () => {
       ['claude-opus-5-5', 'claude-haiku'],
     )
     assert.equal(r.models[0]?.reason, 'suggested')
-  })
 
-  it('gives a model that is not known no suggestion', () => {
-    const r = tuningResult(7, [records({ model: 'other-model', sessions: [steady(210)] })], {
+    const other = tuningResult(7, [records({ model: 'other-model', sessions: [steady(210)] })], {
       configured: null,
       known: (m) => m.startsWith('claude-'),
       mayRecommend: true,
     })
-    assert.equal(r.status === 'ok' && r.models[0]?.reason, 'unknown-model')
+    assert.equal(other.status === 'ok' && other.models[0]?.reason, 'unknown-model', 'unknown model')
   })
 })

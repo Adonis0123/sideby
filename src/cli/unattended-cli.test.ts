@@ -72,7 +72,7 @@ async function json(h: FakeHome, args: string[], schema = 'unattended', env: Rec
 }
 
 describe('sideby unattended', () => {
-  it('shows the state, turns it on for a while and off, with JSON that matches its schema', async () => {
+  it('shows the state, turns it on for a while and off, with JSON that matches its schema, and tells a plugin once when the stretch ends', async () => {
     await withFakeHome(async (h) => {
       const first = await json(h, [])
       assert.equal(first.on, false)
@@ -95,6 +95,30 @@ describe('sideby unattended', () => {
       assert.equal(human.status, 0)
       assert.match(human.stdout, /Unattended Mode: off/)
       assert.match(human.stdout, /Covers Claude sessions sideby starts/)
+    })
+    await withFakeHome(async (h) => {
+      const out = h.path('ended.jsonl')
+      await h.write('plugins/notify/plugin.json', JSON.stringify({ name: 'notify', version: '1.0.0' }))
+      await h.write(
+        'plugins/notify/index.ts',
+        `import { appendFile } from 'node:fs/promises'
+export default { name: 'notify', register(api) {
+  api.on('unattended.ended', (ctx) => appendFile(${JSON.stringify(out)}, JSON.stringify(ctx) + '\\n'))
+} }
+`,
+      )
+      await h.write('.config/sideby/config.json', JSON.stringify({ pluginDirs: ['~/plugins/notify'] }))
+      await json(h, ['on', '--for', '1h'])
+      await json(h, ['defer', 'left the release for the user'], 'unattended-defer')
+      await json(h, ['off'])
+      assert.equal((await cli(h, ['unattended'])).status, 0)
+      const lines = (await readFile(out, 'utf8')).trim().split('\n')
+      assert.equal(lines.length, 1)
+      const ctx = JSON.parse(lines[0]!)
+      assert.equal(ctx.reason, 'manual')
+      assert.equal(ctx.pending.length, 1)
+      assert.equal(ctx.pending[0].text, 'left the release for the user')
+      assert.ok(Date.parse(ctx.endedAt) >= Date.parse(ctx.startedAt))
     })
   })
 
@@ -139,7 +163,7 @@ describe('sideby unattended', () => {
     })
   })
 
-  it('sets how long a question waits for you (Answer Wait), with an undo that runs', async () => {
+  it('sets the Answer Wait, the Schedule, ask-while-here, when-away and pause, each with an undo that runs and valid JSON (ADR-0094)', async () => {
     await withFakeHome(async (h) => {
       // 10 minutes until someone changes it, also before the feature is set up.
       assert.equal((await json(h, [])).answerWait, 10)
@@ -175,9 +199,6 @@ describe('sideby unattended', () => {
       assert.equal((await json(h, ['pending'], 'unattended-pending')).pending[0].waited, 30)
       assert.match((await cli(h, ['unattended', 'pending'])).stdout, /question · no answer for 30 min/)
     })
-  })
-
-  it('edits the Schedule and prints an undo command that runs', async () => {
     await withFakeHome(async (h) => {
       const added = await json(h, [
         'schedule',
@@ -216,9 +237,47 @@ describe('sideby unattended', () => {
       const human = await cli(h, ['unattended', 'schedule'])
       assert.match(human.stdout, /1\. A user's Slot {2}fri-mon 23:00-08:00 \(next day\)/)
     })
+    await withFakeHome(async (h) => {
+      const askOn = await json(h, ['ask-while-here', 'on'])
+      assert.equal(askOn.askWhileHere, true)
+      assert.equal(askOn.undo, 'sideby unattended ask-while-here off')
+      const askOff = await json(h, ['ask-while-here', 'off'])
+      assert.equal(askOff.askWhileHere, false)
+
+      const awayOn = await json(h, ['when-away', 'on'])
+      assert.equal(awayOn.whenAway.enabled, true)
+      assert.equal(awayOn.undo, 'sideby unattended when-away off')
+
+      const paused = await json(h, ['pause', '--for', '90m'])
+      assert.equal(paused.reason, 'paused')
+      assert.equal(paused.effective.state, 'paused')
+      assert.equal(paused.undo, 'sideby unattended pause off')
+
+      const resumed = await json(h, ['pause', 'off'])
+      assert.equal(resumed.changed, true)
+      assert.equal(resumed.effective.state, 'asking')
+      assert.equal(resumed.undo, `sideby unattended pause --until ${paused.effective.until}`)
+      const undoToken = String(resumed.undo).replace('sideby unattended pause --until ', '')
+      const restored = await json(h, ['pause', '--until', undoToken])
+      assert.equal(restored.effective.state, 'paused')
+      assert.equal(restored.effective.until, paused.effective.until)
+      await json(h, ['pause', 'off'])
+
+      const mb = await cli(h, ['menubar', 'snapshot', '--cached', '--unattended-only', '--json'])
+      assert.equal(mb.status, 0, mb.stderr || mb.stdout)
+      const snap = JSON.parse(mb.stdout) as {
+        schemaVersion: number
+        unattended: { state: string; headline: string; pendingCount: number }
+      }
+      assert.ok(
+        Value.Check(OUTPUT_SCHEMAS['menubar-snapshot']!, JSON.parse(mb.stdout)),
+        `menubar-snapshot: ${JSON.stringify([...Value.Errors(OUTPUT_SCHEMAS['menubar-snapshot']!, snap)].slice(0, 3))}`,
+      )
+      assert.equal(snap.unattended.state, 'asking')
+    })
   })
 
-  it('keeps what a session defers, with its account and session, and marks decisions done', async () => {
+  it('keeps what a session defers, lists decisions by project with what the user wrote in afterwards, marks and reopens them (ADR-0078)', async () => {
     await withFakeHome(async (h) => {
       const env = { SIDEBY_ACCOUNT: 'claude:work', CLAUDE_CODE_SESSION_ID: 's1' }
       const one = (await json(h, ['defer', 'deleting', 'the', 'old', 'branch'], 'unattended-defer', env))
@@ -246,9 +305,6 @@ describe('sideby unattended', () => {
       const human = await cli(h, ['unattended', 'pending'])
       assert.match(human.stdout, /Nothing is waiting for you/)
     })
-  })
-
-  it('lists decisions by project with what the user wrote in afterwards, marks and reopens them (ADR-0078)', async () => {
     await withFakeHome(async (h) => {
       await h.write('.claude/settings.json', '{}')
       await h.mkdir('code/shop/.git')
@@ -424,33 +480,6 @@ describe('sideby unattended', () => {
       assert.equal(prompt.stdout + prompt.stderr, '')
     })
   })
-
-  it('tells a plugin once when a stretch ends', async () => {
-    await withFakeHome(async (h) => {
-      const out = h.path('ended.jsonl')
-      await h.write('plugins/notify/plugin.json', JSON.stringify({ name: 'notify', version: '1.0.0' }))
-      await h.write(
-        'plugins/notify/index.ts',
-        `import { appendFile } from 'node:fs/promises'
-export default { name: 'notify', register(api) {
-  api.on('unattended.ended', (ctx) => appendFile(${JSON.stringify(out)}, JSON.stringify(ctx) + '\\n'))
-} }
-`,
-      )
-      await h.write('.config/sideby/config.json', JSON.stringify({ pluginDirs: ['~/plugins/notify'] }))
-      await json(h, ['on', '--for', '1h'])
-      await json(h, ['defer', 'left the release for the user'], 'unattended-defer')
-      await json(h, ['off'])
-      assert.equal((await cli(h, ['unattended'])).status, 0)
-      const lines = (await readFile(out, 'utf8')).trim().split('\n')
-      assert.equal(lines.length, 1)
-      const ctx = JSON.parse(lines[0]!)
-      assert.equal(ctx.reason, 'manual')
-      assert.equal(ctx.pending.length, 1)
-      assert.equal(ctx.pending[0].text, 'left the release for the user')
-      assert.ok(Date.parse(ctx.endedAt) >= Date.parse(ctx.startedAt))
-    })
-  })
 })
 
 describe('--unattended', () => {
@@ -506,47 +535,6 @@ describe('--unattended', () => {
       assert.equal(JSON.parse(torn.stdout).ok, true)
       const after = await json(h, ['status'])
       assert.equal((after.coverage as Record<string, string>).agy, 'not-covered')
-    })
-  })
-
-  it('toggles ask-while-here, when-away, pause and menubar --cached --unattended-only with valid JSON schemas (ADR-0094)', async () => {
-    await withFakeHome(async (h) => {
-      const askOn = await json(h, ['ask-while-here', 'on'])
-      assert.equal(askOn.askWhileHere, true)
-      assert.equal(askOn.undo, 'sideby unattended ask-while-here off')
-      const askOff = await json(h, ['ask-while-here', 'off'])
-      assert.equal(askOff.askWhileHere, false)
-
-      const awayOn = await json(h, ['when-away', 'on'])
-      assert.equal(awayOn.whenAway.enabled, true)
-      assert.equal(awayOn.undo, 'sideby unattended when-away off')
-
-      const paused = await json(h, ['pause', '--for', '90m'])
-      assert.equal(paused.reason, 'paused')
-      assert.equal(paused.effective.state, 'paused')
-      assert.equal(paused.undo, 'sideby unattended pause off')
-
-      const resumed = await json(h, ['pause', 'off'])
-      assert.equal(resumed.changed, true)
-      assert.equal(resumed.effective.state, 'asking')
-      assert.equal(resumed.undo, `sideby unattended pause --until ${paused.effective.until}`)
-      const undoToken = String(resumed.undo).replace('sideby unattended pause --until ', '')
-      const restored = await json(h, ['pause', '--until', undoToken])
-      assert.equal(restored.effective.state, 'paused')
-      assert.equal(restored.effective.until, paused.effective.until)
-      await json(h, ['pause', 'off'])
-
-      const mb = await cli(h, ['menubar', 'snapshot', '--cached', '--unattended-only', '--json'])
-      assert.equal(mb.status, 0, mb.stderr || mb.stdout)
-      const snap = JSON.parse(mb.stdout) as {
-        schemaVersion: number
-        unattended: { state: string; headline: string; pendingCount: number }
-      }
-      assert.ok(
-        Value.Check(OUTPUT_SCHEMAS['menubar-snapshot']!, JSON.parse(mb.stdout)),
-        `menubar-snapshot: ${JSON.stringify([...Value.Errors(OUTPUT_SCHEMAS['menubar-snapshot']!, snap)].slice(0, 3))}`,
-      )
-      assert.equal(snap.unattended.state, 'asking')
     })
   })
 })

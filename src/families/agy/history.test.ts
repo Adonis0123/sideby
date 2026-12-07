@@ -67,7 +67,11 @@ async function seed(h: FakeHome): Promise<void> {
 }
 
 describe('Antigravity CLI Session History (ADR-0082)', () => {
-  it('lists titled top-level conversations from the summary table, read-only', async () => {
+  it('lists titled top-level conversations from the summary table, read-only, and nothing before the database exists', async () => {
+    await withFakeHome(async (h) => {
+      await h.mkdir(MAIN)
+      assert.deepEqual(await agyHistory.list(account(h), []), [])
+    })
     await withFakeHome(async (h) => {
       await seed(h)
       const before = await snapshot(h.path(MAIN))
@@ -96,7 +100,7 @@ describe('Antigravity CLI Session History (ADR-0082)', () => {
     })
   })
 
-  it('reads the newest rows while agy has the database open, without adding files', async () => {
+  it('follows the database as agy changes it: newest rows while it is open, without adding files, and a new signature for a changed row', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
       const agy = new DatabaseSync(h.path(`${MAIN}/conversation_summaries.db`))
@@ -118,9 +122,6 @@ describe('Antigravity CLI Session History (ADR-0082)', () => {
         agy.close()
       }
     })
-  })
-
-  it('changes a Session signature when its row changes', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
       const [first] = await agyHistory.list(account(h), [])
@@ -129,13 +130,6 @@ describe('Antigravity CLI Session History (ADR-0082)', () => {
       db.close()
       const [again] = await agyHistory.list(account(h), [])
       assert.notEqual(again!.sig, first!.sig)
-    })
-  })
-
-  it('is empty when agy has no summary database yet', async () => {
-    await withFakeHome(async (h) => {
-      await h.mkdir(MAIN)
-      assert.deepEqual(await agyHistory.list(account(h), []), [])
     })
   })
 

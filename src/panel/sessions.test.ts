@@ -109,14 +109,14 @@ const close = (s: Server) =>
   })
 
 describe('panel sessions endpoint', () => {
-  it('returns Live Sessions with their copy texts in the asked language, and keeps the token and Host checks', async () => {
+  it('returns Live Sessions with their copy texts in the asked language and only allowed fields, and keeps the token and Host checks', async () => {
     await withFakeHome(async (h) => {
       await seedDemoMain(h.write)
       const runtime = () => createRuntime({ env: h.env, builtins: [asBuiltin(demoPlugin(demoFamily()))] })
       const home = h.env.HOME!
       const list = async () => ({
         sessions: [
-          session(home, { startedFrom: 'orca' }),
+          session(home, { startedFrom: 'orca', orcaSessionId: 'orca-chat-secret-99' }),
           session(home, { sessionId: 'abc', cwd: undefined, guessed: true }),
         ],
         problems: [`codex: cannot read ${home}/.codex/sessions`],
@@ -148,6 +148,12 @@ describe('panel sessions endpoint', () => {
         assert.equal(sessions[1]!.cwd, undefined)
         assert.equal(sessions[1]!.guessed, true)
         assert.deepEqual(r.body.problems, ['codex: cannot read ~/.codex/sessions'])
+        assert.equal(
+          'orcaSessionId' in sessions[0]!,
+          false,
+          'the Orca Chat id stays on the server (ADR-0088)',
+        )
+        assert.ok(!JSON.stringify(r.body).includes('orca-chat-secret-99'))
 
         assert.equal((await request(port, '/api/sessions', { origin: good.origin })).status, 403)
         const stale = await request(port, '/api/sessions', { ...good, 'x-sideby-token': 'nope' })
@@ -297,7 +303,7 @@ describe('panel sessions endpoint', () => {
     })
   })
 
-  it('offers the Orca tab only for a Session whose process runs in a live Orca terminal, and switches to it', async () => {
+  it('offers the Orca tab only for a Session in a live Orca terminal, switches to it, and answers a failed switch with a fixed message', async () => {
     await withFakeHome(async (h) => {
       await seedDemoMain(h.write)
       const runtime = () => createRuntime({ env: h.env, builtins: [asBuiltin(demoPlugin(demoFamily()))] })
@@ -362,9 +368,6 @@ describe('panel sessions endpoint', () => {
         await close(ro.server)
       }
     })
-  })
-
-  it('answers every failed switch with a fixed message that never carries the handle or what Orca said', async () => {
     const secret = 'term_secret_handle_42'
     const body = (o: unknown) => JSON.stringify(o)
     const cases: [string, { exitCode: number; stdout: string } | Error, RegExp][] = [
@@ -418,45 +421,6 @@ describe('panel sessions endpoint', () => {
         } finally {
           await close(server)
         }
-      }
-    })
-  })
-
-  it('omits orcaSessionId from /api/sessions responses via an explicit allowlist (ADR-0088)', async () => {
-    await withFakeHome(async (h) => {
-      await seedDemoMain(h.write)
-      const runtime = () => createRuntime({ env: h.env, builtins: [asBuiltin(demoPlugin(demoFamily()))] })
-      const home = h.env.HOME!
-      const secretOrcaId = 'orca-chat-secret-99'
-      const list = async () => ({
-        sessions: [
-          session(home, {
-            family: 'agy',
-            account: 'agy:main',
-            startedFrom: 'orca',
-            orcaSessionId: secretOrcaId,
-          }),
-        ],
-        problems: [],
-      })
-      const { server, port, handler } = await serve((p) =>
-        createPanelHandler({
-          runtime,
-          allowedHosts: [`127.0.0.1:${p}`],
-          readOnly: true,
-          ...{ [LIVE_SESSIONS_SOURCE]: { list, copyText: fakeCopy, orca: noOrca } },
-        }),
-      )
-      try {
-        const good = { origin: `http://127.0.0.1:${port}`, 'x-sideby-token': handler.token }
-        const r = await request(port, '/api/sessions', good)
-        assert.equal(r.status, 200)
-        const rows = r.body.sessions as Record<string, unknown>[]
-        assert.equal(rows.length, 1)
-        assert.equal('orcaSessionId' in rows[0]!, false)
-        assert.ok(!JSON.stringify(r.body).includes(secretOrcaId))
-      } finally {
-        await close(server)
       }
     })
   })

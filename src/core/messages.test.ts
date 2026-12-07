@@ -1,4 +1,5 @@
 // Messages between Sessions (spec §3.32 step 2): target resolution, the Message file and its screenshots, delivery to
+
 // a fake Claude message socket (a server in the fake HOME's temp folder, never a real session), the socket checks,
 // the read receipt, the sender, and the bypass note. No test looks at the machine's real processes or sessions.
 import assert from 'node:assert/strict'
@@ -9,6 +10,7 @@ import { createServer, type Server } from 'node:net'
 import { basename, join } from 'node:path'
 import { describe, it } from 'node:test'
 import { type FakeHome, withFakeHome } from '../../testing/index.ts'
+import { inCase } from '../case-test-helpers.ts'
 import {
   argsBypass,
   claudeSocketOf,
@@ -219,127 +221,298 @@ describe('sideby send', () => {
     })
   })
 
-  it('names the sender it finds among its parent processes, and refuses to send to that same session', async () => {
-    await withFakeHome(async (h) => {
-      const s = await socketServer(h, '4102')
-      const procs = await machine(h, s.path, { inbound: 'accept' })
-      const rt = await createRuntime({ env: h.env })
-      const r = await sendMessage(rt, ID_B, { text: 'hi' }, depsFor(procs, s.root, { selfPid: 6001 }))
-      // The Panel sends as the user, whatever process the server runs under: no sender, no Reply line.
-      const user = await sendMessage(
-        rt,
-        ID_B,
-        { text: 'hi', fromUser: true },
-        depsFor(procs, s.root, { selfPid: 6001 }),
-      )
-      // A sender that is only a guess (pi's newest session) is named, but given no Reply line: it may be another one.
-      const guessed = await sendMessage(rt, ID_B, { text: 'hi', fromSessionId: ID_P }, depsFor(procs, s.root))
-      await s.close()
-      assert.equal(r.from, 'cc001 · a · 61230c3d')
-      // A sender sideby knows exactly gets the line to answer with, in the delivered text and the kept file.
-      const reply = `Reply: sideby send ${ID_A} "<text>"`
-      assert.equal(
-        JSON.parse(s.got[0]!).message.content,
-        `sideby message ${r.id} from cc001 · a · 61230c3d\nhi\n${reply}`,
-      )
-      assert.ok((await fsp.readFile(r.file, 'utf8')).endsWith(`hi\n\n${reply}\n`))
-      assert.equal(user.from, undefined)
-      assert.match(guessed.from ?? '', /01a11fc9/)
-      for (const [i, m] of [user, guessed].entries()) {
-        assert.doesNotMatch(JSON.parse(s.got[i + 1]!).message.content, /Reply:/)
-        assert.doesNotMatch(await fsp.readFile(m.file, 'utf8'), /Reply:/)
-      }
-      await assert.rejects(
-        sendMessage(rt, 'cc001', { text: 'hi' }, depsFor(procs, s.root, { selfPid: 6001 })),
-        (e: Error) => e instanceof UserError && e.code === 'same-session',
-      )
-    })
-    assert.equal(
-      senderSession(3, [proc(3, 'x', 2), proc(2, 'y', 3)], []),
-      undefined,
-      'a parent loop ends the walk',
+  it('names the sender only when its signals agree, gives a Reply line only to one it knows exactly, and refuses to send to that same session', async () => {
+    await inCase(
+      'names the sender it finds among its parent processes, and refuses to send to that same session',
+      async () => {
+        await withFakeHome(async (h) => {
+          const s = await socketServer(h, '4102')
+          const procs = await machine(h, s.path, { inbound: 'accept' })
+          const rt = await createRuntime({ env: h.env })
+          const r = await sendMessage(rt, ID_B, { text: 'hi' }, depsFor(procs, s.root, { selfPid: 6001 }))
+          // The Panel sends as the user, whatever process the server runs under: no sender, no Reply line.
+          const user = await sendMessage(
+            rt,
+            ID_B,
+            { text: 'hi', fromUser: true },
+            depsFor(procs, s.root, { selfPid: 6001 }),
+          )
+          // A sender that is only a guess (pi's newest session) is named, but given no Reply line: it may be another one.
+          const guessed = await sendMessage(
+            rt,
+            ID_B,
+            { text: 'hi', fromSessionId: ID_P },
+            depsFor(procs, s.root),
+          )
+          await s.close()
+          assert.equal(r.from, 'cc001 · a · 61230c3d')
+          // A sender sideby knows exactly gets the line to answer with, in the delivered text and the kept file.
+          const reply = `Reply: sideby send ${ID_A} "<text>"`
+          assert.equal(
+            JSON.parse(s.got[0]!).message.content,
+            `sideby message ${r.id} from cc001 · a · 61230c3d\nhi\n${reply}`,
+          )
+          assert.ok((await fsp.readFile(r.file, 'utf8')).endsWith(`hi\n\n${reply}\n`))
+          assert.equal(user.from, undefined)
+          assert.match(guessed.from ?? '', /01a11fc9/)
+          for (const [i, m] of [user, guessed].entries()) {
+            assert.doesNotMatch(JSON.parse(s.got[i + 1]!).message.content, /Reply:/)
+            assert.doesNotMatch(await fsp.readFile(m.file, 'utf8'), /Reply:/)
+          }
+          await assert.rejects(
+            sendMessage(rt, 'cc001', { text: 'hi' }, depsFor(procs, s.root, { selfPid: 6001 })),
+            (e: Error) => e instanceof UserError && e.code === 'same-session',
+          )
+        })
+        assert.equal(
+          senderSession(3, [proc(3, 'x', 2), proc(2, 'y', 3)], []),
+          undefined,
+          'a parent loop ends the walk',
+        )
+      },
+    )
+    await inCase(
+      'skips direct delivery for Claude, Codex and agy when sender signals conflict, keeping message file without Reply (ADR-0088)',
+      async () => {
+        await withFakeHome(async (h) => {
+          const s = await socketServer(h, '4102')
+          await h.write('.claude/settings.json', '{}')
+          await h.write('.claude-002/settings.json', JSON.stringify({ crossSessionInbound: 'accept' }))
+          await h.write(
+            '.claude-002/sessions/4102.json',
+            JSON.stringify({
+              pid: 4102,
+              sessionId: ID_B,
+              cwd: '/work/b',
+              status: 'idle',
+              procStart: PROC_START,
+              messagingSocketPath: s.path,
+            }),
+          )
+          const codexId = '11112222-3333-4444-8555-666677778888'
+          const rollout = `.codex/sessions/2026/11/26/rollout-2026-11-26T10-00-00-${codexId}.jsonl`
+          await h.write(
+            rollout,
+            `${JSON.stringify({ type: 'session_meta', payload: { id: codexId, cwd: '/work/cx' } })}\n`,
+          )
+          const agySenderId = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
+          const agyTargetId = '0f8fad5b-d9cb-469f-a165-70867728950e'
+          const agyOtherId = '3b1f2c90-1111-4222-8333-444444444444'
+          const nowIso = new Date().toISOString()
+          await h.mkdir('.gemini/antigravity-cli')
+          await h.write(
+            '.local/state/sideby/agy-live/701.json',
+            JSON.stringify({
+              version: 1,
+              pid: 701,
+              procStart: START,
+              conversationId: agySenderId,
+              title: 'Sender agy',
+              agentState: 'working',
+              updatedAt: nowIso,
+            }),
+            0o600,
+          )
+          await h.write(
+            '.local/state/sideby/agy-live/702.json',
+            JSON.stringify({
+              version: 1,
+              pid: 702,
+              procStart: START,
+              conversationId: agyTargetId,
+              title: 'Target agy',
+              agentState: 'idle',
+              updatedAt: nowIso,
+            }),
+            0o600,
+          )
+
+          const procs: LiveSessionDeps = {
+            processes: async () => [
+              proc(4102, 'claude'),
+              proc(4201, 'codex'),
+              proc(701, 'agy acp'),
+              proc(702, 'agy acp'),
+              proc(799, 'node sideby send', 701),
+            ],
+            envVar: async (pid, name) => {
+              if (pid === 701 && name === 'ORCA_STRUCTURED_SESSION') return '1'
+              if (pid === 701 && name === 'ORCA_AGENT_SESSION_ID') return 'orca-sender'
+              if (pid === 702 && name === 'ORCA_STRUCTURED_SESSION') return '1'
+              if (pid === 702 && name === 'ORCA_AGENT_SESSION_ID') return 'orca-target'
+              return undefined
+            },
+            openFiles: async (pid) => (pid === 4201 ? [h.path(rollout)] : []),
+          }
+          const orcaAgents: NonNullable<MessageDeps['orcaAgents']> = async () => ({
+            exitCode: 0,
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                agents: [
+                  { orcaSessionId: 'orca-sender', kind: 'chat', state: 'working' },
+                  { orcaSessionId: 'orca-target', kind: 'chat', state: 'done' },
+                ],
+              },
+            }),
+          })
+          let codexCalls = 0
+          let orcaCalls = 0
+          const rt = await createRuntime({
+            env: {
+              ...h.env,
+              ORCA_STRUCTURED_SESSION: '1',
+              ORCA_AGENT_SESSION_ID: 'orca-sender',
+              ANTIGRAVITY_CONVERSATION_ID: agyOtherId,
+            },
+          })
+          const sharedDeps: MessageDeps = {
+            procs,
+            tempRoots: [s.root],
+            selfPid: 799,
+            orcaAgents,
+            runCodex: async () => {
+              codexCalls++
+              return 0
+            },
+            runOrcaSend: async () => {
+              orcaCalls++
+              return { exitCode: 0, stdout: '{"ok":true}' }
+            },
+          }
+          try {
+            for (const target of [ID_B, codexId, agyTargetId]) {
+              const r = await sendMessage(rt, target, { text: 'conflict check' }, sharedDeps)
+              assert.equal(r.status, 'paste-needed')
+              assert.equal(r.from, undefined)
+              assert.match(r.note!, /could not verify which session sent this message/)
+              assert.match(r.pasteText, new RegExp(`sideby message ${r.id}`))
+              const body = await fsp.readFile(r.file, 'utf8')
+              assert.match(body, /conflict check/)
+              assert.doesNotMatch(body, /^Reply:/m)
+            }
+            assert.equal(s.got.length, 0)
+            assert.equal(codexCalls, 0)
+            assert.equal(orcaCalls, 0)
+          } finally {
+            await s.close()
+          }
+        })
+      },
     )
   })
 
-  it('resolves an id, its first 8 characters, and lists several sessions instead of guessing', async () => {
-    await withFakeHome(async (h) => {
-      const s = await socketServer(h, '4102')
-      const procs = await machine(h, s.path, { inbound: 'accept', twoInB: true })
-      const rt = await createRuntime({ env: h.env })
-      const d = depsFor(procs, s.root)
-      await assert.rejects(
-        sendMessage(rt, 'cc002', { text: 'x' }, d),
-        (e: Error) =>
-          e instanceof UserError &&
-          e.code === 'several-sessions' &&
-          /cc002 runs 2 sessions now; send to one by its id:\n {2}sideby send 0799701d "<text>"/.test(
-            e.message,
-          ),
-      )
-      // `0799` is too short to be an id; `0799701d` names exactly one.
-      await assert.rejects(
-        sendMessage(rt, '0799', { text: 'x' }, d),
-        (e: Error) => (e as UserError).code === 'no-session',
-      )
-      assert.equal((await sendMessage(rt, '0799701d', { text: 'x' }, d)).toSessionId, ID_B)
-      assert.equal((await sendMessage(rt, ID_C, { text: 'x' }, d)).toSessionId, ID_C)
-      await assert.rejects(
-        sendMessage(rt, 'claude:main', { text: 'x' }, d),
-        (e: Error) =>
-          (e as UserError).code === 'no-session' && /claude:main has no running session now/.test(e.message),
-      )
-      await assert.rejects(
-        sendMessage(rt, 'cc002', { text: '   ' }, d),
-        (e: Error) => (e as UserError).code === 'empty',
-      )
-      await s.close()
-    })
+  it('resolves an id, its first 8 characters or the id it was handed over from, and lists several sessions instead of guessing', async () => {
+    await inCase(
+      'resolves an id, its first 8 characters, and lists several sessions instead of guessing',
+      async () => {
+        await withFakeHome(async (h) => {
+          const s = await socketServer(h, '4102')
+          const procs = await machine(h, s.path, { inbound: 'accept', twoInB: true })
+          const rt = await createRuntime({ env: h.env })
+          const d = depsFor(procs, s.root)
+          await assert.rejects(
+            sendMessage(rt, 'cc002', { text: 'x' }, d),
+            (e: Error) =>
+              e instanceof UserError &&
+              e.code === 'several-sessions' &&
+              /cc002 runs 2 sessions now; send to one by its id:\n {2}sideby send 0799701d "<text>"/.test(
+                e.message,
+              ),
+          )
+          // `0799` is too short to be an id; `0799701d` names exactly one.
+          await assert.rejects(
+            sendMessage(rt, '0799', { text: 'x' }, d),
+            (e: Error) => (e as UserError).code === 'no-session',
+          )
+          assert.equal((await sendMessage(rt, '0799701d', { text: 'x' }, d)).toSessionId, ID_B)
+          assert.equal((await sendMessage(rt, ID_C, { text: 'x' }, d)).toSessionId, ID_C)
+          await assert.rejects(
+            sendMessage(rt, 'claude:main', { text: 'x' }, d),
+            (e: Error) =>
+              (e as UserError).code === 'no-session' &&
+              /claude:main has no running session now/.test(e.message),
+          )
+          await assert.rejects(
+            sendMessage(rt, 'cc002', { text: '   ' }, d),
+            (e: Error) => (e as UserError).code === 'empty',
+          )
+          await s.close()
+        })
+      },
+    )
+    await inCase(
+      'sends to the session an old id was handed over to, and says so in handedOverFrom',
+      async () => {
+        await withFakeHome(async (h) => {
+          const s = await socketServer(h, '4102')
+          const procs = await machine(h, s.path)
+          const old = '05966d31-7777-4777-8777-777777777777'
+          const chain = '.local/state/sideby/handoffs/c1'
+          await h.write(`${chain}/run-mvt4ly8k-a.json`, JSON.stringify({ sessionId: old }))
+          await h.write(`${chain}/run-mvt4lz00-b.json`, JSON.stringify({ sessionId: ID_G }))
+          const rt = await createRuntime({ env: h.env })
+          const r = await sendMessage(rt, old.slice(0, 8), { text: 'x' }, depsFor(procs, s.root))
+          await s.close()
+          assert.equal(r.toSessionId, ID_G)
+          assert.equal(r.toAccount, 'grok:main')
+          assert.equal(r.handedOverFrom, old)
+          assert.equal(r.status, 'paste-needed')
+          // A session named by its own id carries no handedOverFrom.
+          const direct = await sendMessage(rt, ID_G, { text: 'y' }, depsFor(procs, s.root))
+          assert.equal('handedOverFrom' in direct, false)
+        })
+      },
+    )
   })
 
-  it('asks for a paste for Hosts without a channel and for a guessed session, with a plain reason', async () => {
-    await withFakeHome(async (h) => {
-      const s = await socketServer(h, '4102')
-      const procs = await machine(h, s.path)
-      const rt = await createRuntime({ env: h.env })
-      const g = await sendMessage(rt, 'grok:main', { text: 'x', lang: 'zh' }, depsFor(procs, s.root))
-      assert.equal(g.status, 'paste-needed')
-      assert.match(
-        g.note!,
-        /^Grok Build cannot receive messages directly yet; paste the line into its terminal tab$/,
-      )
-      assert.match(g.pasteText, new RegExp(`^请读取 sideby 存好的消息 .*（sideby message ${g.id}）。$`))
-      const p = await sendMessage(rt, 'pi:main', { text: 'x' }, depsFor(procs, s.root))
-      assert.equal(p.status, 'paste-needed')
-      assert.match(
-        p.note!,
-        /could not tell which pi:main session is running \(picked the newest one\)\. Paste the line into the right tab/,
-      )
-      await s.close()
-      assert.equal(s.got.length, 0)
-      // Both are kept all the same.
-      assert.match(await fsp.readFile(g.file, 'utf8'), /^# sideby message /)
-    })
-  })
-
-  it('sends to the session an old id was handed over to, and says so in handedOverFrom', async () => {
-    await withFakeHome(async (h) => {
-      const s = await socketServer(h, '4102')
-      const procs = await machine(h, s.path)
-      const old = '05966d31-7777-4777-8777-777777777777'
-      const chain = '.local/state/sideby/handoffs/c1'
-      await h.write(`${chain}/run-mvt4ly8k-a.json`, JSON.stringify({ sessionId: old }))
-      await h.write(`${chain}/run-mvt4lz00-b.json`, JSON.stringify({ sessionId: ID_G }))
-      const rt = await createRuntime({ env: h.env })
-      const r = await sendMessage(rt, old.slice(0, 8), { text: 'x' }, depsFor(procs, s.root))
-      await s.close()
-      assert.equal(r.toSessionId, ID_G)
-      assert.equal(r.toAccount, 'grok:main')
-      assert.equal(r.handedOverFrom, old)
-      assert.equal(r.status, 'paste-needed')
-      // A session named by its own id carries no handedOverFrom.
-      const direct = await sendMessage(rt, ID_G, { text: 'y' }, depsFor(procs, s.root))
-      assert.equal('handedOverFrom' in direct, false)
-    })
+  it('asks for a paste, with a plain reason, for Hosts without a channel, a guessed session or a settings file it cannot read', async () => {
+    await inCase(
+      'asks for a paste for Hosts without a channel and for a guessed session, with a plain reason',
+      async () => {
+        await withFakeHome(async (h) => {
+          const s = await socketServer(h, '4102')
+          const procs = await machine(h, s.path)
+          const rt = await createRuntime({ env: h.env })
+          const g = await sendMessage(rt, 'grok:main', { text: 'x', lang: 'zh' }, depsFor(procs, s.root))
+          assert.equal(g.status, 'paste-needed')
+          assert.match(
+            g.note!,
+            /^Grok Build cannot receive messages directly yet; paste the line into its terminal tab$/,
+          )
+          assert.match(g.pasteText, new RegExp(`^请读取 sideby 存好的消息 .*（sideby message ${g.id}）。$`))
+          const p = await sendMessage(rt, 'pi:main', { text: 'x' }, depsFor(procs, s.root))
+          assert.equal(p.status, 'paste-needed')
+          assert.match(
+            p.note!,
+            /could not tell which pi:main session is running \(picked the newest one\)\. Paste the line into the right tab/,
+          )
+          await s.close()
+          assert.equal(s.got.length, 0)
+          // Both are kept all the same.
+          assert.match(await fsp.readFile(g.file, 'utf8'), /^# sideby message /)
+        })
+      },
+    )
+    await inCase(
+      'hands over a paste, without connecting, when the settings file cannot be read',
+      async () => {
+        await withFakeHome(async (h) => {
+          const s = await socketServer(h, '4102')
+          const procs = await machine(h, s.path)
+          await h.write('.claude-002/settings.json', '{ not json')
+          const rt = await createRuntime({ env: h.env })
+          const r = await sendMessage(rt, 'cc002', { text: 'x' }, depsFor(procs, s.root))
+          await s.close()
+          assert.equal(r.status, 'paste-needed')
+          assert.match(
+            r.note!,
+            /^sideby could not tell if cc002 accepts messages \(settings\.json cannot be changed safely/,
+          )
+          assert.equal(s.got.length, 0)
+        })
+      },
+    )
   })
 
   it('refuses anything but a screenshot up to 20 MB before writing anything', async () => {
@@ -371,144 +544,133 @@ describe('sideby send', () => {
     assert.equal(imageType(Buffer.from('RIFF\0\0\0\0WEBPVP8 ')), 'webp')
   })
 
-  it('falls back to a paste when the socket refuses, does not answer, or fails a check', async () => {
-    await withFakeHome(async (h) => {
-      const s = await socketServer(h, '4102')
-      // A socket nobody listens on any more: rename it away before the server closes (which removes only its name).
-      const stale = join(s.dir, 'stale.sock')
-      await fsp.rename(s.path, stale)
-      await s.close()
-      const procs = await machine(h, stale, { inbound: 'accept' })
-      const rt = await createRuntime({ env: h.env })
-      // A refused connection may pass: tried three times, 2 s then 4 s apart, before the paste.
-      const slept: number[] = []
-      const r = await sendMessage(
-        rt,
-        'cc002',
-        { text: 'x' },
-        depsFor(procs, s.root, { sleep: async (ms) => void slept.push(ms) }),
-      )
-      assert.equal(r.status, 'paste-needed')
-      assert.deepEqual(slept, [2000, 4000])
-      assert.match(
-        r.note!,
-        /^sideby could not reach cc002 · b · 0799701d \(it refused the connection; tried 3 times\); paste the line into its tab$/,
-      )
-      const slow = await sendMessage(
-        rt,
-        'cc002',
-        { text: 'x' },
-        depsFor(procs, s.root, {
-          write: (_p, _line, ms) => {
-            assert.equal(ms, 3000)
-            return Promise.reject(new Error(`it did not answer within ${ms / 1000} s`))
-          },
-        }),
-      )
-      assert.match(slow.note!, /\(it did not answer within 3 s\)/)
-      const other = await sendMessage(rt, 'cc002', { text: 'x' }, depsFor(procs, s.root, { uid: 4242 }))
-      assert.match(
-        other.note!,
-        /^sideby did not deliver it because its message channel folder belongs to another user on this computer;/,
-      )
+  it('tries again only a delivery that failed before writing, then falls back to a paste', async () => {
+    await inCase(
+      'falls back to a paste when the socket refuses, does not answer, or fails a check',
+      async () => {
+        await withFakeHome(async (h) => {
+          const s = await socketServer(h, '4102')
+          // A socket nobody listens on any more: rename it away before the server closes (which removes only its name).
+          const stale = join(s.dir, 'stale.sock')
+          await fsp.rename(s.path, stale)
+          await s.close()
+          const procs = await machine(h, stale, { inbound: 'accept' })
+          const rt = await createRuntime({ env: h.env })
+          // A refused connection may pass: tried three times, 2 s then 4 s apart, before the paste.
+          const slept: number[] = []
+          const r = await sendMessage(
+            rt,
+            'cc002',
+            { text: 'x' },
+            depsFor(procs, s.root, { sleep: async (ms) => void slept.push(ms) }),
+          )
+          assert.equal(r.status, 'paste-needed')
+          assert.deepEqual(slept, [2000, 4000])
+          assert.match(
+            r.note!,
+            /^sideby could not reach cc002 · b · 0799701d \(it refused the connection; tried 3 times\); paste the line into its tab$/,
+          )
+          const slow = await sendMessage(
+            rt,
+            'cc002',
+            { text: 'x' },
+            depsFor(procs, s.root, {
+              write: (_p, _line, ms) => {
+                assert.equal(ms, 3000)
+                return Promise.reject(new Error(`it did not answer within ${ms / 1000} s`))
+              },
+            }),
+          )
+          assert.match(slow.note!, /\(it did not answer within 3 s\)/)
+          const other = await sendMessage(rt, 'cc002', { text: 'x' }, depsFor(procs, s.root, { uid: 4242 }))
+          assert.match(
+            other.note!,
+            /^sideby did not deliver it because its message channel folder belongs to another user on this computer;/,
+          )
+        })
+      },
+    )
+    await inCase('tries a delivery that failed before writing again, and delivers it once', async () => {
+      await withFakeHome(async (h) => {
+        const s = await socketServer(h, '4102')
+        const procs = await machine(h, s.path, { inbound: 'accept' })
+        const rt = await createRuntime({ env: h.env })
+        const slept: number[] = []
+        let tries = 0
+        const r = await sendMessage(
+          rt,
+          'cc002',
+          { text: 'hello again' },
+          depsFor(procs, s.root, {
+            sleep: async (ms) => void slept.push(ms),
+            write: async (path, line, ms, verify) => {
+              if (++tries < 3) throw new PassingWriteError('it refused the connection')
+              return writeToSocket(path, line, ms, verify)
+            },
+          }),
+        )
+        await s.close()
+        assert.equal(r.status, 'delivered')
+        assert.equal(r.note, undefined)
+        assert.deepEqual(slept, [2000, 4000])
+        assert.equal(s.got.length, 1)
+        assert.match(s.got[0]!, /hello again/)
+        const kept = JSON.parse(await fsp.readFile(r.file.replace(/\.md$/, '.json'), 'utf8'))
+        assert.equal(kept.status, 'delivered')
+        assert.equal('retry' in kept, false)
+      })
     })
-  })
-
-  it('tries a delivery that failed before writing again, and delivers it once', async () => {
-    await withFakeHome(async (h) => {
-      const s = await socketServer(h, '4102')
-      const procs = await machine(h, s.path, { inbound: 'accept' })
-      const rt = await createRuntime({ env: h.env })
-      const slept: number[] = []
-      let tries = 0
-      const r = await sendMessage(
-        rt,
-        'cc002',
-        { text: 'hello again' },
-        depsFor(procs, s.root, {
-          sleep: async (ms) => void slept.push(ms),
-          write: async (path, line, ms, verify) => {
-            if (++tries < 3) throw new PassingWriteError('it refused the connection')
-            return writeToSocket(path, line, ms, verify)
-          },
-        }),
-      )
-      await s.close()
-      assert.equal(r.status, 'delivered')
-      assert.equal(r.note, undefined)
-      assert.deepEqual(slept, [2000, 4000])
-      assert.equal(s.got.length, 1)
-      assert.match(s.got[0]!, /hello again/)
-      const kept = JSON.parse(await fsp.readFile(r.file.replace(/\.md$/, '.json'), 'utf8'))
-      assert.equal(kept.status, 'delivered')
-      assert.equal('retry' in kept, false)
-    })
-  })
-
-  it('never tries again after a write that may have arrived, or once the session is gone', async () => {
-    await withFakeHome(async (h) => {
-      const s = await socketServer(h, '4102')
-      const procs = await machine(h, s.path, { inbound: 'accept' })
-      const rt = await createRuntime({ env: h.env })
-      let writes = 0
-      const slept: number[] = []
-      const half = await sendMessage(
-        rt,
-        'cc002',
-        { text: 'x' },
-        depsFor(procs, s.root, {
-          sleep: async (ms) => void slept.push(ms),
-          write: async () => {
-            writes++
-            throw new UnconfirmedWrite('it did not answer within 3 s')
-          },
-        }),
-      )
-      assert.equal(half.status, 'unknown')
-      assert.equal(writes, 1)
-      // The target's process ended after the first refusal: no second try.
-      writes = 0
-      let alive = true
-      const gone: LiveSessionDeps = {
-        ...procs,
-        processes: async () => (await procs.processes()).filter((p) => alive || p.pid !== 4102),
-      }
-      const r = await sendMessage(
-        rt,
-        'cc002',
-        { text: 'x' },
-        depsFor(gone, s.root, {
-          sleep: async (ms) => void slept.push(ms),
-          write: async () => {
-            writes++
-            alive = false
-            throw new PassingWriteError('it refused the connection')
-          },
-        }),
-      )
-      await s.close()
-      assert.equal(r.status, 'paste-needed')
-      assert.equal(writes, 1)
-      assert.deepEqual(slept, [])
-      assert.match(r.note!, /\(it refused the connection\); paste the line/)
-    })
-  })
-
-  it('hands over a paste, without connecting, when the settings file cannot be read', async () => {
-    await withFakeHome(async (h) => {
-      const s = await socketServer(h, '4102')
-      const procs = await machine(h, s.path)
-      await h.write('.claude-002/settings.json', '{ not json')
-      const rt = await createRuntime({ env: h.env })
-      const r = await sendMessage(rt, 'cc002', { text: 'x' }, depsFor(procs, s.root))
-      await s.close()
-      assert.equal(r.status, 'paste-needed')
-      assert.match(
-        r.note!,
-        /^sideby could not tell if cc002 accepts messages \(settings\.json cannot be changed safely/,
-      )
-      assert.equal(s.got.length, 0)
-    })
+    await inCase(
+      'never tries again after a write that may have arrived, or once the session is gone',
+      async () => {
+        await withFakeHome(async (h) => {
+          const s = await socketServer(h, '4102')
+          const procs = await machine(h, s.path, { inbound: 'accept' })
+          const rt = await createRuntime({ env: h.env })
+          let writes = 0
+          const slept: number[] = []
+          const half = await sendMessage(
+            rt,
+            'cc002',
+            { text: 'x' },
+            depsFor(procs, s.root, {
+              sleep: async (ms) => void slept.push(ms),
+              write: async () => {
+                writes++
+                throw new UnconfirmedWrite('it did not answer within 3 s')
+              },
+            }),
+          )
+          assert.equal(half.status, 'unknown')
+          assert.equal(writes, 1)
+          // The target's process ended after the first refusal: no second try.
+          writes = 0
+          let alive = true
+          const gone: LiveSessionDeps = {
+            ...procs,
+            processes: async () => (await procs.processes()).filter((p) => alive || p.pid !== 4102),
+          }
+          const r = await sendMessage(
+            rt,
+            'cc002',
+            { text: 'x' },
+            depsFor(gone, s.root, {
+              sleep: async (ms) => void slept.push(ms),
+              write: async () => {
+                writes++
+                alive = false
+                throw new PassingWriteError('it refused the connection')
+              },
+            }),
+          )
+          await s.close()
+          assert.equal(r.status, 'paste-needed')
+          assert.equal(writes, 1)
+          assert.deepEqual(slept, [])
+          assert.match(r.note!, /\(it refused the connection\); paste the line/)
+        })
+      },
+    )
   })
 })
 
@@ -734,87 +896,94 @@ describe('bypass and the read receipt', () => {
     })
   })
 
-  it('marks a Message read once its id shows in the end of the target transcript, newest first', async () => {
-    await withFakeHome(async (h) => {
-      const s = await socketServer(h, '4102')
-      const procs = await machine(h, s.path, { inbound: 'accept' })
-      const rt = await createRuntime({ env: h.env })
-      const one = await sendMessage(rt, 'cc002', { text: 'first' }, depsFor(procs, s.root))
-      const two = await sendMessage(rt, 'cc001', { text: 'second' }, depsFor(procs, s.root))
-      await s.close()
-      assert.deepEqual(
-        (await listMessages(rt)).map((m) => [m.id, m.status]),
-        [
-          [two.id, 'delivered'],
-          [one.id, 'delivered'],
-        ],
-      )
-      const transcript = h.path(`.claude-002/projects/-work-b/${ID_B}.jsonl`)
-      // Old content first, so the id sits only near the end of a file larger than the part that is read.
-      await fsp.writeFile(transcript, `${'{"type":"assistant","x":"pad"}\n'.repeat(20_000)}`)
-      await fsp.appendFile(
-        transcript,
-        `${JSON.stringify({ type: 'user', message: { content: deliveredText(one.id, undefined, 'first', []) } })}\n`,
-      )
-      const now = await listMessages(rt)
-      assert.deepEqual(
-        now.map((m) => [m.id, m.status]),
-        [
-          [two.id, 'delivered'],
-          [one.id, 'read'],
-        ],
-      )
-      assert.ok(!('transcript' in now[0]!), 'the transcript path stays internal')
-      assert.deepEqual(
-        (await listMessages(rt, { to: 'cc002' })).map((m) => m.id),
-        [one.id],
-      )
-      assert.deepEqual(
-        (await listMessages(rt, { to: '61230c3d' })).map((m) => m.id),
-        [two.id],
-      )
-      assert.equal((await listMessages(rt, { limit: 1 })).length, 1)
-      const kept = JSON.parse(await fsp.readFile(one.file.replace(/\.md$/, '.json'), 'utf8'))
-      assert.equal(kept.status, 'read')
-    })
-  })
-
-  it('keeps a written but unconfirmed Message unknown, with no paste asked, until its id shows', async () => {
-    await withFakeHome(async (h) => {
-      const s = await socketServer(h, '4102')
-      const procs = await machine(h, s.path, { inbound: 'accept' })
-      let clock = new Date('2026-10-31T08:00:00Z')
-      const rt = await createRuntime({ env: h.env, now: () => clock })
-      const half = depsFor(procs, s.root, {
-        write: () => Promise.reject(new UnconfirmedWrite('it did not answer within 3 s')),
-      })
-      const r = await sendMessage(rt, 'cc002', { text: 'first' }, half)
-      await s.close()
-      assert.equal(r.status, 'unknown')
-      assert.match(
-        r.note!,
-        /^sideby wrote it to cc002 · b · 0799701d but could not confirm it arrived \(it did not answer within 3 s\)\./,
-      )
-      assert.doesNotMatch(r.note!, /paste|has ended/i)
-      assert.match(r.pasteText, new RegExp(`sideby message ${r.id}`))
-      // No time turns it into anything else: an hour later it is still unknown.
-      clock = new Date('2026-10-31T09:00:00Z')
-      assert.deepEqual(
-        (await listMessages(rt)).map((m) => [m.id, m.status]),
-        [[r.id, 'unknown']],
-      )
-      const transcript = h.path(`.claude-002/projects/-work-b/${ID_B}.jsonl`)
-      await fsp.appendFile(
-        transcript,
-        `${JSON.stringify({ type: 'user', message: { content: deliveredText(r.id, undefined, 'first', []) } })}\n`,
-      )
-      assert.deepEqual(
-        (await listMessages(rt)).map((m) => [m.id, m.status]),
-        [[r.id, 'read']],
-      )
-      const kept = JSON.parse(await fsp.readFile(r.file.replace(/\.md$/, '.json'), 'utf8'))
-      assert.equal(kept.status, 'read')
-    })
+  it('marks a Message read once its id shows in the end of the target transcript, keeping an unconfirmed one unknown until then', async () => {
+    await inCase(
+      'marks a Message read once its id shows in the end of the target transcript, newest first',
+      async () => {
+        await withFakeHome(async (h) => {
+          const s = await socketServer(h, '4102')
+          const procs = await machine(h, s.path, { inbound: 'accept' })
+          const rt = await createRuntime({ env: h.env })
+          const one = await sendMessage(rt, 'cc002', { text: 'first' }, depsFor(procs, s.root))
+          const two = await sendMessage(rt, 'cc001', { text: 'second' }, depsFor(procs, s.root))
+          await s.close()
+          assert.deepEqual(
+            (await listMessages(rt)).map((m) => [m.id, m.status]),
+            [
+              [two.id, 'delivered'],
+              [one.id, 'delivered'],
+            ],
+          )
+          const transcript = h.path(`.claude-002/projects/-work-b/${ID_B}.jsonl`)
+          // Old content first, so the id sits only near the end of a file larger than the part that is read.
+          await fsp.writeFile(transcript, `${'{"type":"assistant","x":"pad"}\n'.repeat(20_000)}`)
+          await fsp.appendFile(
+            transcript,
+            `${JSON.stringify({ type: 'user', message: { content: deliveredText(one.id, undefined, 'first', []) } })}\n`,
+          )
+          const now = await listMessages(rt)
+          assert.deepEqual(
+            now.map((m) => [m.id, m.status]),
+            [
+              [two.id, 'delivered'],
+              [one.id, 'read'],
+            ],
+          )
+          assert.ok(!('transcript' in now[0]!), 'the transcript path stays internal')
+          assert.deepEqual(
+            (await listMessages(rt, { to: 'cc002' })).map((m) => m.id),
+            [one.id],
+          )
+          assert.deepEqual(
+            (await listMessages(rt, { to: '61230c3d' })).map((m) => m.id),
+            [two.id],
+          )
+          assert.equal((await listMessages(rt, { limit: 1 })).length, 1)
+          const kept = JSON.parse(await fsp.readFile(one.file.replace(/\.md$/, '.json'), 'utf8'))
+          assert.equal(kept.status, 'read')
+        })
+      },
+    )
+    await inCase(
+      'keeps a written but unconfirmed Message unknown, with no paste asked, until its id shows',
+      async () => {
+        await withFakeHome(async (h) => {
+          const s = await socketServer(h, '4102')
+          const procs = await machine(h, s.path, { inbound: 'accept' })
+          let clock = new Date('2026-10-31T08:00:00Z')
+          const rt = await createRuntime({ env: h.env, now: () => clock })
+          const half = depsFor(procs, s.root, {
+            write: () => Promise.reject(new UnconfirmedWrite('it did not answer within 3 s')),
+          })
+          const r = await sendMessage(rt, 'cc002', { text: 'first' }, half)
+          await s.close()
+          assert.equal(r.status, 'unknown')
+          assert.match(
+            r.note!,
+            /^sideby wrote it to cc002 · b · 0799701d but could not confirm it arrived \(it did not answer within 3 s\)\./,
+          )
+          assert.doesNotMatch(r.note!, /paste|has ended/i)
+          assert.match(r.pasteText, new RegExp(`sideby message ${r.id}`))
+          // No time turns it into anything else: an hour later it is still unknown.
+          clock = new Date('2026-10-31T09:00:00Z')
+          assert.deepEqual(
+            (await listMessages(rt)).map((m) => [m.id, m.status]),
+            [[r.id, 'unknown']],
+          )
+          const transcript = h.path(`.claude-002/projects/-work-b/${ID_B}.jsonl`)
+          await fsp.appendFile(
+            transcript,
+            `${JSON.stringify({ type: 'user', message: { content: deliveredText(r.id, undefined, 'first', []) } })}\n`,
+          )
+          assert.deepEqual(
+            (await listMessages(rt)).map((m) => [m.id, m.status]),
+            [[r.id, 'read']],
+          )
+          const kept = JSON.parse(await fsp.readFile(r.file.replace(/\.md$/, '.json'), 'utf8'))
+          assert.equal(kept.status, 'read')
+        })
+      },
+    )
   })
 })
 
@@ -949,133 +1118,6 @@ describe('a receipt that cannot be recorded', () => {
           }),
           { conflict: true },
         )
-      } finally {
-        await s.close()
-      }
-    })
-  })
-
-  it('skips direct delivery for Claude, Codex and agy when sender signals conflict, keeping message file without Reply (ADR-0088)', async () => {
-    await withFakeHome(async (h) => {
-      const s = await socketServer(h, '4102')
-      await h.write('.claude/settings.json', '{}')
-      await h.write('.claude-002/settings.json', JSON.stringify({ crossSessionInbound: 'accept' }))
-      await h.write(
-        '.claude-002/sessions/4102.json',
-        JSON.stringify({
-          pid: 4102,
-          sessionId: ID_B,
-          cwd: '/work/b',
-          status: 'idle',
-          procStart: PROC_START,
-          messagingSocketPath: s.path,
-        }),
-      )
-      const codexId = '11112222-3333-4444-8555-666677778888'
-      const rollout = `.codex/sessions/2026/11/26/rollout-2026-11-26T10-00-00-${codexId}.jsonl`
-      await h.write(
-        rollout,
-        `${JSON.stringify({ type: 'session_meta', payload: { id: codexId, cwd: '/work/cx' } })}\n`,
-      )
-      const agySenderId = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
-      const agyTargetId = '0f8fad5b-d9cb-469f-a165-70867728950e'
-      const agyOtherId = '3b1f2c90-1111-4222-8333-444444444444'
-      const nowIso = new Date().toISOString()
-      await h.mkdir('.gemini/antigravity-cli')
-      await h.write(
-        '.local/state/sideby/agy-live/701.json',
-        JSON.stringify({
-          version: 1,
-          pid: 701,
-          procStart: START,
-          conversationId: agySenderId,
-          title: 'Sender agy',
-          agentState: 'working',
-          updatedAt: nowIso,
-        }),
-        0o600,
-      )
-      await h.write(
-        '.local/state/sideby/agy-live/702.json',
-        JSON.stringify({
-          version: 1,
-          pid: 702,
-          procStart: START,
-          conversationId: agyTargetId,
-          title: 'Target agy',
-          agentState: 'idle',
-          updatedAt: nowIso,
-        }),
-        0o600,
-      )
-
-      const procs: LiveSessionDeps = {
-        processes: async () => [
-          proc(4102, 'claude'),
-          proc(4201, 'codex'),
-          proc(701, 'agy acp'),
-          proc(702, 'agy acp'),
-          proc(799, 'node sideby send', 701),
-        ],
-        envVar: async (pid, name) => {
-          if (pid === 701 && name === 'ORCA_STRUCTURED_SESSION') return '1'
-          if (pid === 701 && name === 'ORCA_AGENT_SESSION_ID') return 'orca-sender'
-          if (pid === 702 && name === 'ORCA_STRUCTURED_SESSION') return '1'
-          if (pid === 702 && name === 'ORCA_AGENT_SESSION_ID') return 'orca-target'
-          return undefined
-        },
-        openFiles: async (pid) => (pid === 4201 ? [h.path(rollout)] : []),
-      }
-      const orcaAgents: NonNullable<MessageDeps['orcaAgents']> = async () => ({
-        exitCode: 0,
-        stdout: JSON.stringify({
-          ok: true,
-          result: {
-            agents: [
-              { orcaSessionId: 'orca-sender', kind: 'chat', state: 'working' },
-              { orcaSessionId: 'orca-target', kind: 'chat', state: 'done' },
-            ],
-          },
-        }),
-      })
-      let codexCalls = 0
-      let orcaCalls = 0
-      const rt = await createRuntime({
-        env: {
-          ...h.env,
-          ORCA_STRUCTURED_SESSION: '1',
-          ORCA_AGENT_SESSION_ID: 'orca-sender',
-          ANTIGRAVITY_CONVERSATION_ID: agyOtherId,
-        },
-      })
-      const sharedDeps: MessageDeps = {
-        procs,
-        tempRoots: [s.root],
-        selfPid: 799,
-        orcaAgents,
-        runCodex: async () => {
-          codexCalls++
-          return 0
-        },
-        runOrcaSend: async () => {
-          orcaCalls++
-          return { exitCode: 0, stdout: '{"ok":true}' }
-        },
-      }
-      try {
-        for (const target of [ID_B, codexId, agyTargetId]) {
-          const r = await sendMessage(rt, target, { text: 'conflict check' }, sharedDeps)
-          assert.equal(r.status, 'paste-needed')
-          assert.equal(r.from, undefined)
-          assert.match(r.note!, /could not verify which session sent this message/)
-          assert.match(r.pasteText, new RegExp(`sideby message ${r.id}`))
-          const body = await fsp.readFile(r.file, 'utf8')
-          assert.match(body, /conflict check/)
-          assert.doesNotMatch(body, /^Reply:/m)
-        }
-        assert.equal(s.got.length, 0)
-        assert.equal(codexCalls, 0)
-        assert.equal(orcaCalls, 0)
       } finally {
         await s.close()
       }

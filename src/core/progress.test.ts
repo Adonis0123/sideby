@@ -1,10 +1,12 @@
 // Progress Reminders in the sessions sideby starts (spec §3.42, ADR-0076): off by default, the hooks go in through
+
 // Claude's one `--settings` (shared with Network Guard, Unattended Mode and Auto Handoff) and never into a Host
 // directory, Codex gets none, and the switch the CLI and the Panel use writes only config `progress`.
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { describe, it } from 'node:test'
 import { diffSnapshots, type FakeHome, snapshot, withFakeHome } from '../../testing/index.ts'
+import { inCase } from '../case-test-helpers.ts'
 import { claudePlugin } from '../families/claude/index.ts'
 import { codexPlugin } from '../families/codex/index.ts'
 import { createRuntime } from '../runtime.ts'
@@ -38,79 +40,103 @@ const settingsOf = async (args: readonly string[]) => {
 }
 
 describe('Progress Reminders at launch', () => {
-  it('adds nothing while the setting is off (the default)', async () => {
-    await withFakeHome(async (h) => {
-      const rt = await setup(h, {})
-      const p = await rt.prepareLaunch('claude:001', [], 'run')
-      assert.deepEqual(p.args, [])
-      assert.equal(p.sessionHookArgs, undefined)
-      assert.equal(p.env.SIDEBY_PROGRESS_EVERY, undefined)
-      assert.deepEqual(rt.progressView(), {
-        on: false,
-        defaultEvery: 30,
-        choices: [5, 10, 15, 30, 60],
-        families: ['claude'],
+  it('adds nothing while the setting is off (the default), nor for Codex, a sign-in or a session with its own --settings', async () => {
+    await inCase('adds nothing while the setting is off (the default)', async () => {
+      await withFakeHome(async (h) => {
+        const rt = await setup(h, {})
+        const p = await rt.prepareLaunch('claude:001', [], 'run')
+        assert.deepEqual(p.args, [])
+        assert.equal(p.sessionHookArgs, undefined)
+        assert.equal(p.env.SIDEBY_PROGRESS_EVERY, undefined)
+        assert.deepEqual(rt.progressView(), {
+          on: false,
+          defaultEvery: 30,
+          choices: [5, 10, 15, 30, 60],
+          families: ['claude'],
+        })
       })
     })
+    await inCase(
+      'gives Codex, a sign-in and a session with its own --settings no reminder hooks',
+      async () => {
+        await withFakeHome(async (h) => {
+          const rt = await setup(h, { progress: { every: 10 } })
+          const codex = await rt.prepareLaunch('codex:main', [], 'run')
+          assert.doesNotMatch(codex.args.join(' '), /progress-hook/)
+          assert.equal(codex.env.SIDEBY_PROGRESS_EVERY, undefined)
+          assert.equal((await rt.prepareLaunch('claude:001', [], 'login')).args.includes('--settings'), false)
+          const own = await rt.prepareLaunch('claude:001', ['--settings', 'mine.json'], 'run')
+          assert.deepEqual(own.args, ['--settings', 'mine.json'])
+          assert.match(own.notice ?? '', /no progress reminders/)
+        })
+      },
+    )
   })
 
-  it('adds a background Stop entry with asyncRewake and a background prompt entry, writing nothing into a Host directory', async () => {
-    await withFakeHome(async (h) => {
-      const rt = await setup(h, { progress: { every: 10 } })
-      const before = await snapshot(h.path('.claude-001'))
-      const main = await snapshot(h.path('.claude'))
-      const p = await rt.prepareLaunch('claude:001', [], 'run')
-      const { file, hooks } = await settingsOf(p.args)
-      assert.match(file, /progress\/claude-settings\.json$/)
-      assert.deepEqual(Object.keys(hooks).sort(), ['Stop', 'UserPromptSubmit'])
-      const stop = hooks.Stop[0].hooks[0]
-      assert.match(stop.command, /progress-hook claude Stop$/)
-      assert.equal(stop.asyncRewake, true)
-      assert.equal(stop.timeout, 18000)
-      const prompt = hooks.UserPromptSubmit[0].hooks[0]
-      assert.match(prompt.command, /progress-hook claude UserPromptSubmit$/)
-      assert.equal(prompt.async, true)
-      assert.equal(prompt.asyncRewake, undefined)
-      assert.equal(prompt.timeout, 10)
-      assert.equal(p.env.SIDEBY_PROGRESS_EVERY, '10')
-      assert.deepEqual(diffSnapshots(before, await snapshot(h.path('.claude-001'))), [])
-      assert.deepEqual(diffSnapshots(main, await snapshot(h.path('.claude'))), [])
-    })
-  })
-
-  it('goes into the same settings file as the other session hooks and Auto Handoff’s, after them', async () => {
-    await withFakeHome(async (h) => {
-      const rt = await setup(h, {
-        progress: { every: 5 },
-        unattended: {},
-        network: { guard: true, allow: ['US'] },
-      })
-      const p = await rt.prepareLaunch('claude:001', [], 'run')
-      const own = await settingsOf(p.args)
-      assert.match(own.file, /network\/claude-settings-unattended-progress\.json$/)
-      const handoff = await h.write(
-        'state/handoff.json',
-        JSON.stringify({
-          hooks: {
-            Stop: [{ hooks: [{ type: 'command', command: 'w', asyncRewake: true, timeout: 18000 }] }],
-          },
-        }),
-      )
-      const { hooks } = await settingsOf(
-        await withClaudeSessionHooks(['--settings', handoff], p.sessionHookArgs!),
-      )
-      // Auto Handoff's IdleWatch first, then Unattended Mode's Stop and its Answer Wait, then the reminder's.
-      assert.equal(hooks.Stop.length, 4)
-      assert.equal(hooks.Stop[0].hooks[0].command, 'w')
-      assert.match(hooks.Stop[1].hooks[0].command, /unattended-hook claude Stop$/)
-      assert.match(hooks.Stop[2].hooks[0].command, /unattended-hook claude StopWait$/)
-      assert.match(hooks.Stop[3].hooks[0].command, /progress-hook claude Stop$/)
-      assert.ok(
-        hooks.UserPromptSubmit.some((g: { hooks: { command: string }[] }) =>
-          /progress-hook claude UserPromptSubmit$/.test(g.hooks[0]!.command),
-        ),
-      )
-    })
+  it('adds a background Stop and prompt entry in the same settings file as the other session hooks, after them, writing nothing into a Host directory', async () => {
+    await inCase(
+      'adds a background Stop entry with asyncRewake and a background prompt entry, writing nothing into a Host directory',
+      async () => {
+        await withFakeHome(async (h) => {
+          const rt = await setup(h, { progress: { every: 10 } })
+          const before = await snapshot(h.path('.claude-001'))
+          const main = await snapshot(h.path('.claude'))
+          const p = await rt.prepareLaunch('claude:001', [], 'run')
+          const { file, hooks } = await settingsOf(p.args)
+          assert.match(file, /progress\/claude-settings\.json$/)
+          assert.deepEqual(Object.keys(hooks).sort(), ['Stop', 'UserPromptSubmit'])
+          const stop = hooks.Stop[0].hooks[0]
+          assert.match(stop.command, /progress-hook claude Stop$/)
+          assert.equal(stop.asyncRewake, true)
+          assert.equal(stop.timeout, 18000)
+          const prompt = hooks.UserPromptSubmit[0].hooks[0]
+          assert.match(prompt.command, /progress-hook claude UserPromptSubmit$/)
+          assert.equal(prompt.async, true)
+          assert.equal(prompt.asyncRewake, undefined)
+          assert.equal(prompt.timeout, 10)
+          assert.equal(p.env.SIDEBY_PROGRESS_EVERY, '10')
+          assert.deepEqual(diffSnapshots(before, await snapshot(h.path('.claude-001'))), [])
+          assert.deepEqual(diffSnapshots(main, await snapshot(h.path('.claude'))), [])
+        })
+      },
+    )
+    await inCase(
+      'goes into the same settings file as the other session hooks and Auto Handoff’s, after them',
+      async () => {
+        await withFakeHome(async (h) => {
+          const rt = await setup(h, {
+            progress: { every: 5 },
+            unattended: {},
+            network: { guard: true, allow: ['US'] },
+          })
+          const p = await rt.prepareLaunch('claude:001', [], 'run')
+          const own = await settingsOf(p.args)
+          assert.match(own.file, /network\/claude-settings-unattended-progress\.json$/)
+          const handoff = await h.write(
+            'state/handoff.json',
+            JSON.stringify({
+              hooks: {
+                Stop: [{ hooks: [{ type: 'command', command: 'w', asyncRewake: true, timeout: 18000 }] }],
+              },
+            }),
+          )
+          const { hooks } = await settingsOf(
+            await withClaudeSessionHooks(['--settings', handoff], p.sessionHookArgs!),
+          )
+          // Auto Handoff's IdleWatch first, then Unattended Mode's Stop and its Answer Wait, then the reminder's.
+          assert.equal(hooks.Stop.length, 4)
+          assert.equal(hooks.Stop[0].hooks[0].command, 'w')
+          assert.match(hooks.Stop[1].hooks[0].command, /unattended-hook claude Stop$/)
+          assert.match(hooks.Stop[2].hooks[0].command, /unattended-hook claude StopWait$/)
+          assert.match(hooks.Stop[3].hooks[0].command, /progress-hook claude Stop$/)
+          assert.ok(
+            hooks.UserPromptSubmit.some((g: { hooks: { command: string }[] }) =>
+              /progress-hook claude UserPromptSubmit$/.test(g.hooks[0]!.command),
+            ),
+          )
+        })
+      },
+    )
   })
 
   it('a Runtime that runs on (an Auto Handoff chain) follows the setting as it is at each start', async () => {
@@ -128,19 +154,6 @@ describe('Progress Reminders at launch', () => {
       const off = await rt.prepareLaunch('claude:001', [], 'run')
       assert.equal(off.env.SIDEBY_PROGRESS_EVERY, undefined)
       assert.deepEqual(off.args, [])
-    })
-  })
-
-  it('gives Codex, a sign-in and a session with its own --settings no reminder hooks', async () => {
-    await withFakeHome(async (h) => {
-      const rt = await setup(h, { progress: { every: 10 } })
-      const codex = await rt.prepareLaunch('codex:main', [], 'run')
-      assert.doesNotMatch(codex.args.join(' '), /progress-hook/)
-      assert.equal(codex.env.SIDEBY_PROGRESS_EVERY, undefined)
-      assert.equal((await rt.prepareLaunch('claude:001', [], 'login')).args.includes('--settings'), false)
-      const own = await rt.prepareLaunch('claude:001', ['--settings', 'mine.json'], 'run')
-      assert.deepEqual(own.args, ['--settings', 'mine.json'])
-      assert.match(own.notice ?? '', /no progress reminders/)
     })
   })
 })

@@ -20,63 +20,51 @@ describe('takeFileLock', () => {
       await assert.rejects(stat(file))
     }))
 
-  it('is held by a live, freshly touched holder', () =>
+  it('holds a lock with a live, fresh holder and takes it over when dead, untouched, too old or unparsable', () =>
     withFakeHome(async (h) => {
-      const text = `4242 ${Date.now()}`
-      const file = await h.write('a.lock', text)
-      assert.equal(await takeFileLock(file, base), null)
-      assert.equal(await readFile(file, 'utf8'), text)
-    }))
-
-  it('is taken over when the pid is dead', () =>
-    withFakeHome(async (h) => {
-      const file = await h.write('a.lock', `4242 ${Date.now()}`)
-      const release = await takeFileLock(file, { ...base, alive: (pid) => pid !== 4242 })
-      assert.ok(release)
-      assert.match(await readFile(file, 'utf8'), new RegExp(`^${process.pid} `))
-      await release()
-    }))
-
-  it('is taken over when nobody touched it for staleMs, although its pid runs', () =>
-    withFakeHome(async (h) => {
-      const file = await h.write('a.lock', `4242 ${Date.now()}`)
-      await age(file, 30_000)
-      assert.equal(await takeFileLock(file, base), null)
-      await age(file, 61_000)
-      const release = await takeFileLock(file, base)
-      assert.ok(release)
-      await release()
-    }))
-
-  it('is taken over when older than maxMs, although touched', () =>
-    withFakeHome(async (h) => {
-      const now = Date.now()
-      const file = await h.write('a.lock', `4242 ${now - 2 * 3_600_000}`)
-      assert.equal(await takeFileLock(file, base), null, 'no maxMs: age alone frees nothing')
-      const release = await takeFileLock(file, { ...base, maxMs: 3_600_000, now: () => now })
-      assert.ok(release)
-      await release()
-    }))
-
-  it('holds an unparsable lock only within writeGraceMs', () =>
-    withFakeHome(async (h) => {
-      const file = await h.write('a.lock', '')
-      assert.equal(await takeFileLock(file, { ...base, writeGraceMs: 5000 }), null)
-      await writeFile(file, '4242')
-      await age(file, 6000)
-      const release = await takeFileLock(file, { ...base, writeGraceMs: 5000 })
-      assert.ok(release)
-      await release()
-    }))
-
-  it('release leaves a lock that another holder took since', () =>
-    withFakeHome(async (h) => {
-      const file = h.path('a.lock')
-      const release = await takeFileLock(file, base)
-      assert.ok(release)
-      await writeFile(file, `4242 ${Date.now()}`)
-      await release()
-      assert.equal(await readFile(file, 'utf8').then((t) => t.startsWith('4242 ')), true)
+      {
+        const text = `4242 ${Date.now()}`
+        const file = await h.write('held.lock', text)
+        assert.equal(await takeFileLock(file, base), null, 'live fresh holder')
+        assert.equal(await readFile(file, 'utf8'), text, 'live fresh holder')
+      }
+      {
+        const file = await h.write('dead.lock', `4242 ${Date.now()}`)
+        const release = await takeFileLock(file, { ...base, alive: (pid) => pid !== 4242 })
+        assert.ok(release, 'dead pid')
+        assert.match(await readFile(file, 'utf8'), new RegExp(`^${process.pid} `), 'dead pid')
+        await release()
+      }
+      {
+        const file = await h.write('stale.lock', `4242 ${Date.now()}`)
+        await age(file, 30_000)
+        assert.equal(await takeFileLock(file, base), null, 'touched within staleMs')
+        await age(file, 61_000)
+        const release = await takeFileLock(file, base)
+        assert.ok(release, 'untouched for staleMs')
+        await release()
+      }
+      {
+        const now = Date.now()
+        const file = await h.write('old.lock', `4242 ${now - 2 * 3_600_000}`)
+        assert.equal(await takeFileLock(file, base), null, 'no maxMs: age alone frees nothing')
+        const release = await takeFileLock(file, { ...base, maxMs: 3_600_000, now: () => now })
+        assert.ok(release, 'older than maxMs')
+        await release()
+      }
+      {
+        const file = await h.write('unparsable.lock', '')
+        assert.equal(
+          await takeFileLock(file, { ...base, writeGraceMs: 5000 }),
+          null,
+          'unparsable within writeGraceMs',
+        )
+        await writeFile(file, '4242')
+        await age(file, 6000)
+        const release = await takeFileLock(file, { ...base, writeGraceMs: 5000 })
+        assert.ok(release, 'unparsable past writeGraceMs')
+        await release()
+      }
     }))
 
   it('the holder touches its lock every beatMs', () =>
@@ -103,45 +91,63 @@ describe('takeFileLock', () => {
       }
     }))
 
-  it('a holder whose lock was taken over never touches the lock that replaced it', () =>
+  it('a holder whose lock was taken over never touches or removes the lock that replaced it', () =>
     withFakeHome(async (h) => {
-      const file = h.path('a.lock')
-      const release = await takeFileLock(file, { ...base, beatMs: 10 })
-      assert.ok(release)
-      // Another taker removed it and made its own lock, which then stopped being touched.
-      const other = await takeFileLock(file, { ...base, alive: () => false, staleMs: 0 })
-      assert.ok(other)
-      const theirs = `4343 ${Date.now()}`
-      await writeFile(file, theirs)
-      await age(file, 120_000)
-      const before = (await stat(file)).mtimeMs
-      await sleep(60)
-      assert.equal((await stat(file)).mtimeMs, before)
-      await release()
-      await other()
-      assert.equal(await readFile(file, 'utf8'), theirs)
+      {
+        const file = h.path('released.lock')
+        const release = await takeFileLock(file, base)
+        assert.ok(release, 'release')
+        await writeFile(file, `4242 ${Date.now()}`)
+        await release()
+        assert.equal(
+          await readFile(file, 'utf8').then((t) => t.startsWith('4242 ')),
+          true,
+          'release keeps the new lock',
+        )
+      }
+      {
+        const file = h.path('beat.lock')
+        const release = await takeFileLock(file, { ...base, beatMs: 10 })
+        assert.ok(release, 'beat')
+        // Another taker removed it and made its own lock, which then stopped being touched.
+        const other = await takeFileLock(file, { ...base, alive: () => false, staleMs: 0 })
+        assert.ok(other, 'beat')
+        const theirs = `4343 ${Date.now()}`
+        await writeFile(file, theirs)
+        await age(file, 120_000)
+        const before = (await stat(file)).mtimeMs
+        await sleep(60)
+        assert.equal((await stat(file)).mtimeMs, before, 'beat never touches the new lock')
+        await release()
+        await other()
+        assert.equal(await readFile(file, 'utf8'), theirs, 'beat')
+      }
     }))
 
-  it('waiting: acquires once the holder releases', () =>
+  it('waiting: acquires once the holder releases, and gives up at the timeout', () =>
     withFakeHome(async (h) => {
-      const file = h.path('a.lock')
-      const first = await takeFileLock(file, base)
-      assert.ok(first)
-      setTimeout(() => void first(), 60)
-      const second = await takeFileLock(file, { ...base, wait: { timeoutMs: 2000, pollMs: 10 } })
-      assert.ok(second)
-      await second()
-    }))
-
-  it('waiting: gives up at the timeout', () =>
-    withFakeHome(async (h) => {
-      const file = h.path('a.lock')
-      const first = await takeFileLock(file, base)
-      assert.ok(first)
-      const started = Date.now()
-      assert.equal(await takeFileLock(file, { ...base, wait: { timeoutMs: 80, pollMs: 10 } }), null)
-      assert.ok(Date.now() - started >= 80)
-      await first()
+      {
+        const file = h.path('a.lock')
+        const first = await takeFileLock(file, base)
+        assert.ok(first, 'released')
+        setTimeout(() => void first(), 60)
+        const second = await takeFileLock(file, { ...base, wait: { timeoutMs: 2000, pollMs: 10 } })
+        assert.ok(second, 'released')
+        await second()
+      }
+      {
+        const file = h.path('b.lock')
+        const first = await takeFileLock(file, base)
+        assert.ok(first, 'timeout')
+        const started = Date.now()
+        assert.equal(
+          await takeFileLock(file, { ...base, wait: { timeoutMs: 80, pollMs: 10 } }),
+          null,
+          'timeout',
+        )
+        assert.ok(Date.now() - started >= 80, 'timeout')
+        await first()
+      }
     }))
 
   it('throws errors other than an existing lock', () =>

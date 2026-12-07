@@ -54,33 +54,38 @@ const board = (h: FakeHome, name = 'r1.html') =>
   h.write(`${STATE}/boards/${name}`, '<!doctype html>\n', 0o600)
 
 describe('session index contract', () => {
-  it('parses the index the orchestrator writes: revision, generatedAt, entries, a coordinator with no lane', () => {
+  it('parses the index the orchestrator writes, and ignores another version, bad JSON and entries missing a field', () => {
     const b = '/s/agent-dispatch/boards/20261020-145836-fcf2.html'
     const parsed = parseSessionIndex(index({ [SID]: [entry(b, {}, null), entry(b)] }))
-    assert.deepEqual(parsed?.get(SID), [
-      { title: 'Run board for every repo', role: 'coordinator', board: b, url: `file://${b}` },
-      {
-        title: 'Run board for every repo',
-        laneTitle: 'sideby run link',
-        role: 'write',
-        board: b,
-        url: `file://${b}#lane-D2`,
-      },
-    ])
-  })
-
-  it('ignores another version, bad JSON and entries without a title, board or url', () => {
-    assert.equal(parseSessionIndex(JSON.stringify({ schemaVersion: 2, sessions: {} })), undefined)
-    assert.equal(parseSessionIndex('not json'), undefined)
-    const parsed = parseSessionIndex(
+    assert.deepEqual(
+      parsed?.get(SID),
+      [
+        { title: 'Run board for every repo', role: 'coordinator', board: b, url: `file://${b}` },
+        {
+          title: 'Run board for every repo',
+          laneTitle: 'sideby run link',
+          role: 'write',
+          board: b,
+          url: `file://${b}#lane-D2`,
+        },
+      ],
+      'valid index',
+    )
+    assert.equal(
+      parseSessionIndex(JSON.stringify({ schemaVersion: 2, sessions: {} })),
+      undefined,
+      'unusable input',
+    )
+    assert.equal(parseSessionIndex('not json'), undefined, 'unusable input')
+    const pruned = parseSessionIndex(
       index({
         a: [{ runTitle: 'No board', url: 'file:///x.html' }],
         b: [{ board: '/x.html', url: 'file:///x.html' }],
         c: [{ runTitle: 'Line\nbreak\u0007', board: '/x.html', url: 'file:///x.html' }],
       }),
     )
-    assert.deepEqual([...(parsed?.keys() ?? [])], ['c'])
-    assert.equal(parsed?.get('c')?.[0]?.title, 'Line break')
+    assert.deepEqual([...(pruned?.keys() ?? [])], ['c'], 'unusable input')
+    assert.equal(pruned?.get('c')?.[0]?.title, 'Line break', 'unusable input')
   })
 
   it('orders several runs by role: coordinator, write, review, research, then the rest', () => {
@@ -138,7 +143,7 @@ describe('run links', () => {
     })
   })
 
-  it('leaves out a board outside the boards folder, a link, a wrong owner or name, and a url that differs', async () => {
+  it('shows nothing for a board or index file that does not check out', async () => {
     await withFakeHome(async (h) => {
       const good = await board(h)
       const outside = await h.write(`${STATE}/r-outside.html`, 'x', 0o600)
@@ -164,22 +169,23 @@ describe('run links', () => {
         `${STATE}/session-index.json`,
         index(Object.fromEntries(Object.entries(cases).map(([k, v]) => [k, [v]]))),
       )
-      assert.deepEqual([...(await runsForSessions(h.env, h.home, Object.keys(cases))).keys()], [])
+      assert.deepEqual(
+        [...(await runsForSessions(h.env, h.home, Object.keys(cases))).keys()],
+        [],
+        'bad board',
+      )
       // The same good entry passes, and fails for another owner.
       await h.write(`${STATE}/session-index.json`, index({ [SID]: [entry(good)] }))
-      assert.equal((await runsForSessions(h.env, h.home, [SID])).size, 1)
+      assert.equal((await runsForSessions(h.env, h.home, [SID])).size, 1, 'bad board')
       const uid = process.getuid!()
-      assert.equal((await runsForSessions(h.env, h.home, [SID], uid + 1)).size, 0)
+      assert.equal((await runsForSessions(h.env, h.home, [SID], uid + 1)).size, 0, 'bad board')
     })
-  })
-
-  it('shows nothing without an index, a boards folder, or a usable index file', async () => {
     await withFakeHome(async (h) => {
-      assert.equal((await runsForSessions(h.env, h.home, [SID])).size, 0)
+      assert.equal((await runsForSessions(h.env, h.home, [SID])).size, 0, 'bad index')
       const file = `${STATE}/session-index.json`
       // No boards folder at all.
       await h.write(file, index({ [SID]: [entry(h.path(`${STATE}/boards/r1.html`))] }))
-      assert.equal((await runsForSessions(h.env, h.home, [SID])).size, 0)
+      assert.equal((await runsForSessions(h.env, h.home, [SID])).size, 0, 'bad index')
       const good = await board(h)
       // Too big: ignored before parsing.
       const big = JSON.stringify({
@@ -188,23 +194,23 @@ describe('run links', () => {
         pad: 'x'.repeat(INDEX_MAX_BYTES),
       })
       await h.write(file, big)
-      assert.equal((await runsForSessions(h.env, h.home, [SID])).size, 0)
+      assert.equal((await runsForSessions(h.env, h.home, [SID])).size, 0, 'bad index')
       // A link at the index is not followed.
       const real = await h.write('elsewhere.json', index({ [SID]: [entry(good)] }))
       await rm(h.path(file))
       await symlink(real, h.path(file))
-      assert.equal((await runsForSessions(h.env, h.home, [SID])).size, 0)
+      assert.equal((await runsForSessions(h.env, h.home, [SID])).size, 0, 'bad index')
       // A boards folder that is a link is not used.
       await rm(h.path(file))
       await h.write('real-boards/r1.html', 'x', 0o600)
       await rm(h.path(`${STATE}/boards`), { recursive: true })
       await symlink(h.path('real-boards'), h.path(`${STATE}/boards`))
       await h.write(file, index({ [SID]: [entry(h.path(`${STATE}/boards/r1.html`))] }))
-      assert.equal((await runsForSessions(h.env, h.home, [SID])).size, 0)
+      assert.equal((await runsForSessions(h.env, h.home, [SID])).size, 0, 'bad index')
     })
   })
 
-  it('falls back to the ids a session was handed over from, newest first, when its own id is not in the index', async () => {
+  it('falls back to the ids a session was handed over from, newest first, skipping one whose board is gone', async () => {
     await withFakeHome(async (h) => {
       const b1 = await board(h, 'r1.html')
       const b2 = await board(h, 'r2.html')
@@ -232,12 +238,9 @@ describe('run links', () => {
         return { code: 0, stdout: '', stderr: '' }
       }
       const rt = await createRuntime({ env: h.env, desktop: { platform: 'darwin', exec } })
-      assert.equal((await openRunBoard(rt, SID)).board, b1)
-      assert.deepEqual(calls, [['/usr/bin/open', b1]])
+      assert.equal((await openRunBoard(rt, SID)).board, b1, 'handover')
+      assert.deepEqual(calls, [['/usr/bin/open', b1]], 'handover')
     })
-  })
-
-  it('lists and opens the same Run when the board of the newer earlier id is gone and an older one checks out', async () => {
     await withFakeHome(async (h) => {
       const older = await board(h, 'older.html')
       const gone = await board(h, 'newer.html')
@@ -253,19 +256,19 @@ describe('run links', () => {
       await h.write(`${chain}/run-mvt4lyzz-b.json`, JSON.stringify({ sessionId: MID }))
       await h.write(`${chain}/run-mvt4lz00-c.json`, JSON.stringify({ sessionId: SID }))
       const [listed] = await withRuns(h.env, h.home, [{ sessionId: SID, handedOverFrom: [OLD, MID] }])
-      assert.equal(listed!.run?.board, older)
+      assert.equal(listed!.run?.board, older, 'gone board')
       const calls: string[][] = []
       const exec = async (cmd: string, args: readonly string[]): Promise<ExecResult> => {
         calls.push([cmd, ...args])
         return { code: 0, stdout: '', stderr: '' }
       }
       const rt = await createRuntime({ env: h.env, desktop: { platform: 'darwin', exec } })
-      assert.equal((await openRunBoard(rt, SID)).board, older)
-      assert.deepEqual(calls, [['/usr/bin/open', older]])
+      assert.equal((await openRunBoard(rt, SID)).board, older, 'gone board')
+      assert.deepEqual(calls, [['/usr/bin/open', older]], 'gone board')
     })
   })
 
-  it('opens the board found again from the index with the default program, never a path it was given', async () => {
+  it('opens the board found again from the index with the default program, never a path it was given or a board swapped after the check', async () => {
     await withFakeHome(async (h) => {
       const good = await board(h)
       await chmod(good, 0o600)
@@ -277,40 +280,40 @@ describe('run links', () => {
       }
       const rt = await createRuntime({ env: h.env, desktop: { platform: 'darwin', exec } })
       const r = await openRunBoard(rt, SID)
-      assert.deepEqual(r, { board: good, command: ['/usr/bin/open', good] })
-      assert.deepEqual(calls, [{ cmd: '/usr/bin/open', args: [good] }])
+      assert.deepEqual(r, { board: good, command: ['/usr/bin/open', good] }, 'open')
+      assert.deepEqual(calls, [{ cmd: '/usr/bin/open', args: [good] }], 'open')
       await assert.rejects(openRunBoard(rt, 'not-in-the-index'), (err: unknown) => {
         assert.ok(err instanceof UserError && err.code === 'no-run', String(err))
         return true
       })
-      assert.equal(calls.length, 1)
+      assert.equal(calls.length, 1, 'open')
     })
-  })
-
-  it('does not open a board swapped for a link or another file after it was checked', async () => {
     await withFakeHome(async (h) => {
       const good = await board(h)
       const outside = await h.write('secret.html', 'not a board', 0o600)
       const check = (await boardsCheck(h.env, h.home))!
-      assert.ok(await checkedEntry(parseSessionIndex(index({ [SID]: [entry(good)] }))!.get(SID)![0]!, check))
+      assert.ok(
+        await checkedEntry(parseSessionIndex(index({ [SID]: [entry(good)] }))!.get(SID)![0]!, check),
+        'swapped',
+      )
       const st = await lstat(good)
       const id = { dev: st.dev, ino: st.ino }
-      assert.equal(await stillTheBoard(good, check, id), true)
+      assert.equal(await stillTheBoard(good, check, id), true, 'swapped')
       // Swapped for a link to a file outside the boards folder. The old file is moved aside rather than removed,
       // so the next file cannot reuse its inode number (Linux hands a freed one out at once).
       await rename(good, `${good}-old`)
       await symlink(outside, good)
-      assert.equal(await stillTheBoard(good, check, id), false)
+      assert.equal(await stillTheBoard(good, check, id), false, 'swapped')
       // Swapped for another regular file of the same name.
       await rm(good)
       await h.write(`${STATE}/boards/r1.html`, 'new', 0o600)
-      assert.equal(await stillTheBoard(good, check, id), false)
+      assert.equal(await stillTheBoard(good, check, id), false, 'swapped')
       // The boards folder itself swapped for a link to a look-alike folder.
       const fresh = await lstat(good)
       await h.write('lookalike/r1.html', 'x', 0o600)
       await rename(h.path(`${STATE}/boards`), h.path(`${STATE}/boards-old`))
       await symlink(h.path('lookalike'), h.path(`${STATE}/boards`))
-      assert.equal(await stillTheBoard(good, check, { dev: fresh.dev, ino: fresh.ino }), false)
+      assert.equal(await stillTheBoard(good, check, { dev: fresh.dev, ino: fresh.ino }), false, 'swapped')
     })
   })
 })

@@ -107,27 +107,18 @@ describe('mergeQuotaCache', () => {
   const noon = '2030-01-01T12:00:00.000Z'
   const five = '2030-01-01T17:00:00.000Z'
 
-  it('ignores an idle session repeating its old numbers after another session reported newer ones', () => {
-    const { cache, ignored } = fold(reading(20, noon, 'a'), reading(50, noon, 'b'), reading(20, noon, 'a'))
-    assert.equal(ignored, 1)
-    assert.equal(cache.windows[0]!.usedPercent, 50)
-  })
-
-  it('takes a changed reading even when the vendor moved the reset earlier', () => {
-    const { cache } = fold(reading(50, five, 'a'), reading(10, noon, 'a'))
-    assert.deepEqual(cache.windows, [at(noon, 10)])
-  })
-
-  it('ignores an idle session repeating the old window after the vendor moved the reset later', () => {
-    const { cache, ignored } = fold(reading(90, noon, 'a'), reading(20, five, 'b'), reading(90, noon, 'a'))
-    assert.equal(ignored, 1)
-    assert.deepEqual(cache.windows, [at(five, 20)])
-  })
-
-  it('takes the first reading of a new session, even when it is emptier', () => {
-    const { cache, ignored } = fold(reading(90, noon, 'a'), reading(5, noon, 'b'))
-    assert.equal(ignored, 0)
-    assert.equal(cache.windows[0]!.usedPercent, 5)
+  it('with session ids, ignores an idle session repeating old numbers and takes a changed reading or a new session', () => {
+    const idle = fold(reading(20, noon, 'a'), reading(50, noon, 'b'), reading(20, noon, 'a'))
+    assert.equal(idle.ignored, 1, 'idle repeat after a newer session')
+    assert.equal(idle.cache.windows[0]!.usedPercent, 50, 'idle repeat after a newer session')
+    const moved = fold(reading(90, noon, 'a'), reading(20, five, 'b'), reading(90, noon, 'a'))
+    assert.equal(moved.ignored, 1, 'idle repeat after the reset moved later')
+    assert.deepEqual(moved.cache.windows, [at(five, 20)], 'idle repeat after the reset moved later')
+    const earlier = fold(reading(50, five, 'a'), reading(10, noon, 'a'))
+    assert.deepEqual(earlier.cache.windows, [at(noon, 10)], 'changed reading with the reset moved earlier')
+    const fresh = fold(reading(90, noon, 'a'), reading(5, noon, 'b'))
+    assert.equal(fresh.ignored, 0, 'first reading of a new session')
+    assert.equal(fresh.cache.windows[0]!.usedPercent, 5, 'first reading of a new session')
   })
 
   it('keeps only a hash and a time per session, at most 32, none older than 8 days', () => {

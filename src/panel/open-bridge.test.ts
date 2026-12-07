@@ -116,7 +116,7 @@ describe('Panel open bridge', () => {
       )
   })
 
-  it('answers the real absolute path for the bridge and starts nothing; without it the server opens the file', async () => {
+  it('answers the real path to the bridge and starts nothing; without it opens the file with config `editor`', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
       await withPanel(h, { bridge: 'postMessage' }, async ({ post, calls }) => {
@@ -139,9 +139,6 @@ describe('Panel open bridge', () => {
         assert.deepEqual(calls, [{ cmd: '/usr/bin/open', args: ['-t', h.path('.claude/settings.json')] }])
       })
     })
-  })
-
-  it('saves config `editor` from the settings row, shows it in the state, and opens with it', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
       const cli = await h.write('Applications/Cursor.app/Contents/Resources/app/bin/cursor', '', 0o755)

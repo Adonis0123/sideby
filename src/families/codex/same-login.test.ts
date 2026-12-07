@@ -85,36 +85,6 @@ const account = (h: FakeHome, dir: string): Account => ({
   kind: 'subscription',
 })
 
-it('shares a fetched reset without letting a peer replay replace it or crossing workspaces', async () => {
-  await withFakeHome(async (h) => {
-    await threeDirs(h)
-    await rollout(h, '.codex-team', 68, 0)
-    await rollout(h, '.codex-other', 44, 0)
-    const rt = await createRuntime({ env: h.env, builtins })
-    await writeQuotaStore(quotaStoreFile(rt.paths.stateDir, 'codex', 'main'), {
-      version: 1,
-      attemptedAt: iso(0),
-      quota: {
-        status: 'ok',
-        observedAt: iso(-0.1),
-        source: 'codex app-server account/rateLimits/read',
-        windows: [{ label: '7d', windowMinutes: 10080, usedPercent: 0, resetsAt: iso(24) }],
-      },
-    })
-    const shared = await rt.quota(await rt.resolve('codex:team'))
-    assert.equal(shared.status, 'ok')
-    if (shared.status === 'ok') {
-      assert.equal(shared.fetched, true)
-      assert.equal(shared.from, 'codex:main')
-      assert.equal(shared.windows[0]!.usedPercent, 0)
-    }
-    const other = await rt.quota(await rt.resolve('codex:other'))
-    if (other.status === 'ok') assert.equal(other.windows[0]!.usedPercent, 44)
-    else assert.fail('the other workspace must retain its own quota')
-    assertNoKey(JSON.stringify({ shared, other }), 'shared quota')
-  })
-})
-
 describe('codexLoginKey', () => {
   it('is the reader of every Family that needs a Login Key, and only of those', () => {
     assert.deepEqual([...LOGIN_KEY_READERS.keys()].sort(), [...LOGIN_KEY_FAMILIES].sort())
@@ -148,7 +118,7 @@ describe('codexLoginKey', () => {
 })
 
 describe('codex Same Login (ADR-0028)', () => {
-  it('groups the same email and workspace in list --json, and keeps another workspace apart', async () => {
+  it('groups the same email and workspace in list and the Panel state, keeps another workspace or an unreadable login apart, and shows no key', async () => {
     await withFakeHome(async (h) => {
       await threeDirs(h)
       const r = await sideby(h, ['list', '--json'])
@@ -163,41 +133,6 @@ describe('codex Same Login (ADR-0028)', () => {
       const human = await sideby(h, ['list'])
       assertNoKey(human.out + human.err, 'list')
     })
-  })
-
-  it('shares the freshest Quota with where it came from in quota --json, and next never picks the same login', async () => {
-    await withFakeHome(async (h) => {
-      await threeDirs(h)
-      await rollout(h, '.codex', 96, 10)
-      await rollout(h, '.codex-team', 5, 0.1)
-      await rollout(h, '.codex-other', 40, 0.1)
-      const q = await sideby(h, ['quota', '--json'])
-      assert.equal(q.code, 0, q.err)
-      assertNoKey(q.out + q.err, 'quota --json')
-      const data = JSON.parse(q.out) as {
-        accounts: { ref: string; quota: { windows?: { usedPercent: number }[]; from?: string } }[]
-      }
-      const by = Object.fromEntries(data.accounts.map((a) => [a.ref, a.quota]))
-      assert.equal(by['codex:main']?.from, 'codex:team')
-      assert.equal(by['codex:main']?.windows?.[0]?.usedPercent, 5)
-      assert.equal(by['codex:team']?.from, undefined)
-      assert.equal(by['codex:other']?.from, undefined)
-      assert.equal(by['codex:other']?.windows?.[0]?.usedPercent, 40)
-
-      const n = await sideby(h, ['next', 'codex', '--json'], { SIDEBY_ACCOUNT: 'codex:team' })
-      assertNoKey(n.out + n.err, 'next --json')
-      const plan = JSON.parse(n.out) as {
-        pick?: string
-        accounts: { ref: string; sameLoginAs?: string; quotaFrom?: string }[]
-      }
-      assert.notEqual(plan.pick, 'codex:main', 'main shares the quota of the current Account')
-      const main = plan.accounts.find((a) => a.ref === 'codex:main')
-      assert.equal(main?.sameLoginAs, 'codex:team')
-      assert.equal(main?.quotaFrom, 'codex:team')
-    })
-  })
-
-  it('keeps Accounts apart when a claim is missing or the token is malformed', async () => {
     await withFakeHome(async (h) => {
       await h.write('.codex/AGENTS.md', '# rules\n')
       await signIn(h, '.codex', idToken({ chatgpt_account_id: WS_A, chatgpt_user_id: USER }))
@@ -210,9 +145,6 @@ describe('codex Same Login (ADR-0028)', () => {
       for (const a of list) assert.equal(a.sameLogin, undefined, a.ref)
       assertNoKey(JSON.stringify(list), 'AccountStatus')
     })
-  })
-
-  it('marks the Same Login in the Panel state, without the key', async () => {
     await withFakeHome(async (h) => {
       await threeDirs(h)
       await rollout(h, '.codex', 96, 10)
@@ -255,6 +187,65 @@ describe('codex Same Login (ADR-0028)', () => {
           server.closeAllConnections()
         })
       }
+    })
+  })
+
+  it('shares the freshest Quota, fetched or read, within a login only: quota --json names its source, and next never picks the same login', async () => {
+    await withFakeHome(async (h) => {
+      await threeDirs(h)
+      await rollout(h, '.codex', 96, 10)
+      await rollout(h, '.codex-team', 5, 0.1)
+      await rollout(h, '.codex-other', 40, 0.1)
+      const q = await sideby(h, ['quota', '--json'])
+      assert.equal(q.code, 0, q.err)
+      assertNoKey(q.out + q.err, 'quota --json')
+      const data = JSON.parse(q.out) as {
+        accounts: { ref: string; quota: { windows?: { usedPercent: number }[]; from?: string } }[]
+      }
+      const by = Object.fromEntries(data.accounts.map((a) => [a.ref, a.quota]))
+      assert.equal(by['codex:main']?.from, 'codex:team')
+      assert.equal(by['codex:main']?.windows?.[0]?.usedPercent, 5)
+      assert.equal(by['codex:team']?.from, undefined)
+      assert.equal(by['codex:other']?.from, undefined)
+      assert.equal(by['codex:other']?.windows?.[0]?.usedPercent, 40)
+
+      const n = await sideby(h, ['next', 'codex', '--json'], { SIDEBY_ACCOUNT: 'codex:team' })
+      assertNoKey(n.out + n.err, 'next --json')
+      const plan = JSON.parse(n.out) as {
+        pick?: string
+        accounts: { ref: string; sameLoginAs?: string; quotaFrom?: string }[]
+      }
+      assert.notEqual(plan.pick, 'codex:main', 'main shares the quota of the current Account')
+      const main = plan.accounts.find((a) => a.ref === 'codex:main')
+      assert.equal(main?.sameLoginAs, 'codex:team')
+      assert.equal(main?.quotaFrom, 'codex:team')
+    })
+    await withFakeHome(async (h) => {
+      await threeDirs(h)
+      await rollout(h, '.codex-team', 68, 0)
+      await rollout(h, '.codex-other', 44, 0)
+      const rt = await createRuntime({ env: h.env, builtins })
+      await writeQuotaStore(quotaStoreFile(rt.paths.stateDir, 'codex', 'main'), {
+        version: 1,
+        attemptedAt: iso(0),
+        quota: {
+          status: 'ok',
+          observedAt: iso(-0.1),
+          source: 'codex app-server account/rateLimits/read',
+          windows: [{ label: '7d', windowMinutes: 10080, usedPercent: 0, resetsAt: iso(24) }],
+        },
+      })
+      const shared = await rt.quota(await rt.resolve('codex:team'))
+      assert.equal(shared.status, 'ok')
+      if (shared.status === 'ok') {
+        assert.equal(shared.fetched, true)
+        assert.equal(shared.from, 'codex:main')
+        assert.equal(shared.windows[0]!.usedPercent, 0)
+      }
+      const other = await rt.quota(await rt.resolve('codex:other'))
+      if (other.status === 'ok') assert.equal(other.windows[0]!.usedPercent, 44)
+      else assert.fail('the other workspace must retain its own quota')
+      assertNoKey(JSON.stringify({ shared, other }), 'shared quota')
     })
   })
 })

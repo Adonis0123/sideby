@@ -5,6 +5,7 @@ import { readdir, readFile } from 'node:fs/promises'
 import { describe, it } from 'node:test'
 import { Value } from 'typebox/value'
 import { diffSnapshots, type FakeHome, snapshot, withFakeHome } from '../../testing/index.ts'
+import { inCase } from '../case-test-helpers.ts'
 import { parseArgs } from '../cli/args.ts'
 import { cmdNetwork, takeIgnoreNetwork } from '../cli/commands.ts'
 import { OUTPUT_SCHEMAS } from '../cli/json-schemas.ts'
@@ -98,73 +99,161 @@ describe('Launch', () => {
     assert.equal(redactedProxy('http://user:password@not a host'), 'invalid')
   })
 
-  it('asks nothing while off', async () => {
-    await withFakeHome(async (h) => {
-      const { rt, asked } = await setup(h, undefined)
-      const p = await rt.prepareLaunch('claude:001', [], 'run')
-      assert.deepEqual(asked, [])
-      assert.equal(p.networkArgs, undefined)
-    })
-  })
-
-  it('adds the session hooks for Claude through a settings file of its own, writing nothing into a Host directory', async () => {
-    await withFakeHome(async (h) => {
-      const { rt, asked } = await setup(h, { guard: true, allow: ['US'] })
-      const before = await snapshot(h.path('.claude-001'))
-      const p = await rt.prepareLaunch('claude:001', ['--', 'hi'], 'run')
-      assert.deepEqual(asked, [TRACE.anthropic])
-      assert.equal(p.env[NETWORK_ENV.allow], 'US')
-      assert.equal(p.env[NETWORK_ENV.url], TRACE.anthropic)
-      const at = p.args.indexOf('--settings')
-      assert.ok(at >= 0 && at < p.args.indexOf('--'), 'before the user’s own --')
-      const file = p.args[at + 1]!
-      assert.ok(file.startsWith(rt.paths.stateDir))
-      const hooks = JSON.parse(await readFile(file, 'utf8')).hooks
-      assert.deepEqual(Object.keys(hooks).sort(), ['PreToolUse', 'UserPromptSubmit'])
-      assert.match(hooks.UserPromptSubmit[0].hooks[0].command, /network-hook claude UserPromptSubmit$/)
-      // Claude Code's own 30-second default for prompts is shorter than the check's retries, and lets the prompt through.
-      assert.equal(hooks.UserPromptSubmit[0].hooks[0].timeout, 60)
-      assert.ok(hooks.UserPromptSubmit[0].hooks[0].timeout * 1000 >= 2 * RETRY_BUDGET_MS)
-      assert.equal(hooks.PreToolUse[0].hooks[0].timeout, 60)
-      // A prompt Claude Code made itself is held while it is blocked, by a background hook that can wake the session.
-      const held = hooks.UserPromptSubmit[0].hooks[1]
-      assert.match(held.command, /network-hook claude Held$/)
-      assert.equal(held.asyncRewake, true)
-      assert.equal(held.timeout, 18000)
-      assert.equal(hooks.PreToolUse[0].hooks.length, 1)
-      assert.deepEqual(diffSnapshots(before, await snapshot(h.path('.claude-001'))), [])
-    })
-  })
-
-  it('adds Codex hooks with -c, and the trust note once', async () => {
-    await withFakeHome(async (h) => {
-      const { rt, asked } = await setup(h, { guard: true, allow: ['US'] })
-      const p = await rt.prepareLaunch('codex:main', [], 'run')
-      assert.deepEqual(asked, [TRACE.chatgpt])
-      assert.ok(p.args.some((a) => a.startsWith('hooks.UserPromptSubmit=')))
-      assert.ok(p.args.some((a) => a.startsWith('hooks.PreToolUse=')))
-      // Codex has no background hook that can wake a session: nothing is held there.
-      assert.ok(!p.args.some((a) => a.includes('Held') || a.includes('asyncRewake')))
-      assert.match(p.notice ?? '', /\/hooks/)
-      const again = await rt.prepareLaunch('codex:main', [], 'run')
-      assert.doesNotMatch(again.notice ?? '', /\/hooks/)
-    })
-  })
-
-  it('refuses a Launch from another country, says what to do, and --ignore-network skips it', async () => {
-    await withFakeHome(async (h) => {
-      const { rt } = await setup(h, { guard: true, allow: ['US', 'JP'] }, 'HK')
-      await assert.rejects(rt.prepareLaunch('claude:001', [], 'run'), (err: unknown) => {
-        assert.ok(err instanceof UserError)
-        assert.equal(err.code, 'network-blocked')
-        assert.match(err.message, /exits in HK/)
-        assert.match(err.message, /direct/)
-        assert.match(err.message, /--ignore-network/)
-        return true
+  it('asks nothing while off, for an API Account on any endpoint, or in CI', async () => {
+    await inCase('asks nothing while off', async () => {
+      await withFakeHome(async (h) => {
+        const { rt, asked } = await setup(h, undefined)
+        const p = await rt.prepareLaunch('claude:001', [], 'run')
+        assert.deepEqual(asked, [])
+        assert.equal(p.networkArgs, undefined)
       })
-      const p = await rt.prepareLaunch('claude:001', [], 'run', { ignoreNetwork: true })
-      assert.equal(p.networkArgs, undefined)
     })
+    await inCase('does not check an API Account, on any endpoint, nor in CI', async () => {
+      await withFakeHome(async (h) => {
+        const { rt, asked } = await setup(h, { guard: true, allow: ['US'] }, 'HK')
+        await rt.prepareLaunch('claude:api', [], 'run')
+        // On the official endpoint too (ADR-0079): no request, no session hooks, no variables for them.
+        await h.write('.claude-official/proxy.env', 'ANTHROPIC_BASE_URL=https://api.anthropic.com\n', 0o600)
+        const official = await rt.prepareLaunch('claude:official', [], 'run')
+        assert.deepEqual(asked, [])
+        assert.equal(official.networkArgs, undefined)
+        assert.ok(!official.args.includes('--settings'))
+        const ci = await createRuntime({
+          env: { ...h.env, CI: '1' },
+          builtins,
+          network: { fetcher: async () => assert.fail('no request in CI') },
+        })
+        await ci.prepareLaunch('claude:001', [], 'run')
+      })
+    })
+  })
+
+  it("adds the session hooks through a settings file of its own (Claude) or -c (Codex), never next to the user's own --settings", async () => {
+    await inCase(
+      'adds the session hooks for Claude through a settings file of its own, writing nothing into a Host directory',
+      async () => {
+        await withFakeHome(async (h) => {
+          const { rt, asked } = await setup(h, { guard: true, allow: ['US'] })
+          const before = await snapshot(h.path('.claude-001'))
+          const p = await rt.prepareLaunch('claude:001', ['--', 'hi'], 'run')
+          assert.deepEqual(asked, [TRACE.anthropic])
+          assert.equal(p.env[NETWORK_ENV.allow], 'US')
+          assert.equal(p.env[NETWORK_ENV.url], TRACE.anthropic)
+          const at = p.args.indexOf('--settings')
+          assert.ok(at >= 0 && at < p.args.indexOf('--'), 'before the user’s own --')
+          const file = p.args[at + 1]!
+          assert.ok(file.startsWith(rt.paths.stateDir))
+          const hooks = JSON.parse(await readFile(file, 'utf8')).hooks
+          assert.deepEqual(Object.keys(hooks).sort(), ['PreToolUse', 'UserPromptSubmit'])
+          assert.match(hooks.UserPromptSubmit[0].hooks[0].command, /network-hook claude UserPromptSubmit$/)
+          // Claude Code's own 30-second default for prompts is shorter than the check's retries, and lets the prompt through.
+          assert.equal(hooks.UserPromptSubmit[0].hooks[0].timeout, 60)
+          assert.ok(hooks.UserPromptSubmit[0].hooks[0].timeout * 1000 >= 2 * RETRY_BUDGET_MS)
+          assert.equal(hooks.PreToolUse[0].hooks[0].timeout, 60)
+          // A prompt Claude Code made itself is held while it is blocked, by a background hook that can wake the session.
+          const held = hooks.UserPromptSubmit[0].hooks[1]
+          assert.match(held.command, /network-hook claude Held$/)
+          assert.equal(held.asyncRewake, true)
+          assert.equal(held.timeout, 18000)
+          assert.equal(hooks.PreToolUse[0].hooks.length, 1)
+          assert.deepEqual(diffSnapshots(before, await snapshot(h.path('.claude-001'))), [])
+        })
+      },
+    )
+    await inCase('adds Codex hooks with -c, and the trust note once', async () => {
+      await withFakeHome(async (h) => {
+        const { rt, asked } = await setup(h, { guard: true, allow: ['US'] })
+        const p = await rt.prepareLaunch('codex:main', [], 'run')
+        assert.deepEqual(asked, [TRACE.chatgpt])
+        assert.ok(p.args.some((a) => a.startsWith('hooks.UserPromptSubmit=')))
+        assert.ok(p.args.some((a) => a.startsWith('hooks.PreToolUse=')))
+        // Codex has no background hook that can wake a session: nothing is held there.
+        assert.ok(!p.args.some((a) => a.includes('Held') || a.includes('asyncRewake')))
+        assert.match(p.notice ?? '', /\/hooks/)
+        const again = await rt.prepareLaunch('codex:main', [], 'run')
+        assert.doesNotMatch(again.notice ?? '', /\/hooks/)
+      })
+    })
+    await inCase("checks before starting but adds no hooks next to the user's own --settings", async () => {
+      await withFakeHome(async (h) => {
+        const { rt, asked } = await setup(h, { guard: true, allow: ['US'] })
+        const p = await rt.prepareLaunch('claude:001', ['--settings', 'mine.json'], 'run')
+        assert.equal(asked.length, 1)
+        assert.equal(p.networkArgs, undefined)
+        assert.equal(p.args.filter((a) => a === '--settings').length, 1)
+        assert.match(p.notice ?? '', /--settings/)
+      })
+    })
+  })
+
+  it('refuses a Launch from another country, from an address outside allowIp or when it cannot tell, says what to do without naming an address, and --ignore-network skips it', async () => {
+    await inCase(
+      'refuses a Launch from another country, says what to do, and --ignore-network skips it',
+      async () => {
+        await withFakeHome(async (h) => {
+          const { rt } = await setup(h, { guard: true, allow: ['US', 'JP'] }, 'HK')
+          await assert.rejects(rt.prepareLaunch('claude:001', [], 'run'), (err: unknown) => {
+            assert.ok(err instanceof UserError)
+            assert.equal(err.code, 'network-blocked')
+            assert.match(err.message, /exits in HK/)
+            assert.match(err.message, /direct/)
+            assert.match(err.message, /--ignore-network/)
+            return true
+          })
+          const p = await rt.prepareLaunch('claude:001', [], 'run', { ignoreNetwork: true })
+          assert.equal(p.networkArgs, undefined)
+        })
+      },
+    )
+    await inCase('refuses when it cannot tell', async () => {
+      await withFakeHome(async (h) => {
+        await h.write('.claude/settings.json', '{}')
+        await h.write(
+          '.config/sideby/config.json',
+          JSON.stringify({ network: { guard: true, allow: ['US'] } }),
+        )
+        const rt = await createRuntime({
+          env: h.env,
+          builtins,
+          network: {
+            fetcher: async () => {
+              throw new Error('timeout')
+            },
+            print: 'p',
+          },
+        })
+        await assert.rejects(rt.prepareLaunch('claude:main', [], 'run'), (err: unknown) => {
+          assert.equal((err as UserError).code, 'network-unknown')
+          return true
+        })
+      })
+    })
+    await inCase(
+      'refuses a Launch from an address outside allowIp without naming one, and keeps addresses out of the session',
+      async () => {
+        await withFakeHome(async (h) => {
+          const { rt } = await setup(h, undefined)
+          const file = guardConfigPath(h.env)
+          await writeGuardConfig(file, { guard: true, allow: ['US'], allowIp: ['198.51.100.9'] })
+          await assert.rejects(rt.prepareLaunch('claude:001', [], 'run'), (err: unknown) => {
+            assert.equal((err as UserError).code, 'network-blocked')
+            assert.match((err as UserError).message, /not in the allowed list/)
+            assert.match((err as UserError).message, /sideby network ip lock/)
+            assert.doesNotMatch((err as UserError).message, /203\.0\.113\.7|198\.51\.100\.9/)
+            return true
+          })
+          const s = await rt.networkStatus()
+          assert.deepEqual(s.allowIp, ['198.51.100.9'])
+          const anthropic = s.targets.find((t) => t.url === TRACE.anthropic)
+          assert.equal(anthropic?.status, 'blocked')
+          assert.equal(anthropic?.blockedByIp, true)
+          assert.ok(Value.Check(OUTPUT_SCHEMAS.network!, { schemaVersion: 1, ...s }))
+          await writeGuardConfig(file, { guard: true, allow: ['US'], allowIp: ['203.0.113.7'] })
+          const p = await rt.prepareLaunch('claude:001', [], 'run')
+          assert.ok(!Object.values(p.env).some((v) => v?.includes('203.0.113.7')))
+        })
+      },
+    )
   })
 
   it('shows the redacted selected proxy on connection refusal and never persists it', async () => {
@@ -199,57 +288,6 @@ describe('Launch', () => {
         const text = await readFile(`${dir}/${file}`, 'utf8')
         assert.doesNotMatch(text, /user|password|private|token|secret|10809/)
       }
-    })
-  })
-
-  it('refuses when it cannot tell', async () => {
-    await withFakeHome(async (h) => {
-      await h.write('.claude/settings.json', '{}')
-      await h.write('.config/sideby/config.json', JSON.stringify({ network: { guard: true, allow: ['US'] } }))
-      const rt = await createRuntime({
-        env: h.env,
-        builtins,
-        network: {
-          fetcher: async () => {
-            throw new Error('timeout')
-          },
-          print: 'p',
-        },
-      })
-      await assert.rejects(rt.prepareLaunch('claude:main', [], 'run'), (err: unknown) => {
-        assert.equal((err as UserError).code, 'network-unknown')
-        return true
-      })
-    })
-  })
-
-  it("checks before starting but adds no hooks next to the user's own --settings", async () => {
-    await withFakeHome(async (h) => {
-      const { rt, asked } = await setup(h, { guard: true, allow: ['US'] })
-      const p = await rt.prepareLaunch('claude:001', ['--settings', 'mine.json'], 'run')
-      assert.equal(asked.length, 1)
-      assert.equal(p.networkArgs, undefined)
-      assert.equal(p.args.filter((a) => a === '--settings').length, 1)
-      assert.match(p.notice ?? '', /--settings/)
-    })
-  })
-
-  it('does not check an API Account, on any endpoint, nor in CI', async () => {
-    await withFakeHome(async (h) => {
-      const { rt, asked } = await setup(h, { guard: true, allow: ['US'] }, 'HK')
-      await rt.prepareLaunch('claude:api', [], 'run')
-      // On the official endpoint too (ADR-0079): no request, no session hooks, no variables for them.
-      await h.write('.claude-official/proxy.env', 'ANTHROPIC_BASE_URL=https://api.anthropic.com\n', 0o600)
-      const official = await rt.prepareLaunch('claude:official', [], 'run')
-      assert.deepEqual(asked, [])
-      assert.equal(official.networkArgs, undefined)
-      assert.ok(!official.args.includes('--settings'))
-      const ci = await createRuntime({
-        env: { ...h.env, CI: '1' },
-        builtins,
-        network: { fetcher: async () => assert.fail('no request in CI') },
-      })
-      await ci.prepareLaunch('claude:001', [], 'run')
     })
   })
 })
@@ -470,30 +508,6 @@ async function network(rt: Runtime, argv: string[]) {
 }
 
 describe('the exit IP limit (ADR-0099 amendment)', () => {
-  it('refuses a Launch from an address outside allowIp without naming one, and keeps addresses out of the session', async () => {
-    await withFakeHome(async (h) => {
-      const { rt } = await setup(h, undefined)
-      const file = guardConfigPath(h.env)
-      await writeGuardConfig(file, { guard: true, allow: ['US'], allowIp: ['198.51.100.9'] })
-      await assert.rejects(rt.prepareLaunch('claude:001', [], 'run'), (err: unknown) => {
-        assert.equal((err as UserError).code, 'network-blocked')
-        assert.match((err as UserError).message, /not in the allowed list/)
-        assert.match((err as UserError).message, /sideby network ip lock/)
-        assert.doesNotMatch((err as UserError).message, /203\.0\.113\.7|198\.51\.100\.9/)
-        return true
-      })
-      const s = await rt.networkStatus()
-      assert.deepEqual(s.allowIp, ['198.51.100.9'])
-      const anthropic = s.targets.find((t) => t.url === TRACE.anthropic)
-      assert.equal(anthropic?.status, 'blocked')
-      assert.equal(anthropic?.blockedByIp, true)
-      assert.ok(Value.Check(OUTPUT_SCHEMAS.network!, { schemaVersion: 1, ...s }))
-      await writeGuardConfig(file, { guard: true, allow: ['US'], allowIp: ['203.0.113.7'] })
-      const p = await rt.prepareLaunch('claude:001', [], 'run')
-      assert.ok(!Object.values(p.env).some((v) => v?.includes('203.0.113.7')))
-    })
-  })
-
   it('`ip lock` adds every address the vendors see, previews first, and changes nothing when none answers', async () => {
     await withFakeHome(async (h) => {
       await h.write('.claude/settings.json', '{}')
@@ -579,48 +593,52 @@ describe('the exit IP limit (ADR-0099 amendment)', () => {
 })
 
 describe('exit IP list repairs and limits (ADR-0099 amendment)', () => {
-  it('refuses to turn the check on over a value that is not an address, and `ip remove` takes it out', async () => {
-    await withFakeHome(async (h) => {
-      const { rt } = await setup(h, undefined)
-      const file = guardConfigPath(h.env)
-      const config = JSON.stringify({
-        version: 1,
-        guard: false,
-        allow: ['US'],
-        allowIp: ['198.51.100.9', 'oops'],
+  it('refuses a value that is not an address and more than 20 addresses, and a removal always goes through', async () => {
+    await inCase(
+      'refuses to turn the check on over a value that is not an address, and `ip remove` takes it out',
+      async () => {
+        await withFakeHome(async (h) => {
+          const { rt } = await setup(h, undefined)
+          const file = guardConfigPath(h.env)
+          const config = JSON.stringify({
+            version: 1,
+            guard: false,
+            allow: ['US'],
+            allowIp: ['198.51.100.9', 'oops'],
+          })
+          await h.write(file.slice(h.home.length + 1), config)
+          await assert.rejects(setNetwork(h.env, { guard: true }, { apply: true }), (err: unknown) => {
+            assert.equal((err as UserError).code, 'network-bad-ip')
+            assert.match((err as UserError).message, /"oops"/)
+            assert.match((err as UserError).message, /sideby network ip remove/)
+            return true
+          })
+          assert.equal(await readFile(file, 'utf8'), config)
+          assert.equal((await network(rt, ['ip', 'remove', 'oops', '--yes'])).code, 0)
+          assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).allowIp, ['198.51.100.9'])
+          assert.equal((await setNetwork(h.env, { guard: true }, { apply: true })).applied, true)
+          const on = JSON.parse(await readFile(file, 'utf8'))
+          await h.write(
+            file.slice(h.home.length + 1),
+            JSON.stringify({ ...on, allowIp: ['198.51.100.9', 'again'] }),
+          )
+          assert.equal((await network(rt, ['ip', 'remove', 'again', '--yes'])).code, 0)
+          assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { ...on, allowIp: ['198.51.100.9'] })
+        })
+      },
+    )
+    await inCase('allows at most 20 addresses: over the limit only a removal goes through', async () => {
+      await withFakeHome(async (h) => {
+        const { rt } = await setup(h, undefined)
+        const file = guardConfigPath(h.env)
+        const ips = Array.from({ length: 22 }, (_, i) => `198.51.100.${i + 1}`)
+        await writeGuardConfig(file, { guard: false, allow: ['US'], allowIp: ips.slice(0, 20) })
+        await assert.rejects(network(rt, ['ip', 'add', '203.0.113.7', '--yes']), { code: 'network-ip-limit' })
+        await writeGuardConfig(file, { guard: false, allow: ['US'], allowIp: ips })
+        assert.equal((await network(rt, ['ip', 'remove', '198.51.100.1', '--yes'])).code, 0)
+        assert.equal(JSON.parse(await readFile(file, 'utf8')).allowIp.length, 21)
+        await assert.rejects(network(rt, ['ip', 'add', '203.0.113.7', '--yes']), { code: 'network-ip-limit' })
       })
-      await h.write(file.slice(h.home.length + 1), config)
-      await assert.rejects(setNetwork(h.env, { guard: true }, { apply: true }), (err: unknown) => {
-        assert.equal((err as UserError).code, 'network-bad-ip')
-        assert.match((err as UserError).message, /"oops"/)
-        assert.match((err as UserError).message, /sideby network ip remove/)
-        return true
-      })
-      assert.equal(await readFile(file, 'utf8'), config)
-      assert.equal((await network(rt, ['ip', 'remove', 'oops', '--yes'])).code, 0)
-      assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).allowIp, ['198.51.100.9'])
-      assert.equal((await setNetwork(h.env, { guard: true }, { apply: true })).applied, true)
-      const on = JSON.parse(await readFile(file, 'utf8'))
-      await h.write(
-        file.slice(h.home.length + 1),
-        JSON.stringify({ ...on, allowIp: ['198.51.100.9', 'again'] }),
-      )
-      assert.equal((await network(rt, ['ip', 'remove', 'again', '--yes'])).code, 0)
-      assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { ...on, allowIp: ['198.51.100.9'] })
-    })
-  })
-
-  it('allows at most 20 addresses: over the limit only a removal goes through', async () => {
-    await withFakeHome(async (h) => {
-      const { rt } = await setup(h, undefined)
-      const file = guardConfigPath(h.env)
-      const ips = Array.from({ length: 22 }, (_, i) => `198.51.100.${i + 1}`)
-      await writeGuardConfig(file, { guard: false, allow: ['US'], allowIp: ips.slice(0, 20) })
-      await assert.rejects(network(rt, ['ip', 'add', '203.0.113.7', '--yes']), { code: 'network-ip-limit' })
-      await writeGuardConfig(file, { guard: false, allow: ['US'], allowIp: ips })
-      assert.equal((await network(rt, ['ip', 'remove', '198.51.100.1', '--yes'])).code, 0)
-      assert.equal(JSON.parse(await readFile(file, 'utf8')).allowIp.length, 21)
-      await assert.rejects(network(rt, ['ip', 'add', '203.0.113.7', '--yes']), { code: 'network-ip-limit' })
     })
   })
 })

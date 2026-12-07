@@ -1,6 +1,7 @@
 // Hand-over Levels (spec §3.17 "交接档", ADR-0032): each window's level from its recent turns.
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { inCase } from '../case-test-helpers.ts'
 import type { QuotaWindow } from '../types.ts'
 import { crossedWindow, firstMark, handOverLevel, recordTurn } from './levels.ts'
 
@@ -13,16 +14,17 @@ const w = (label: string, usedPercent: number, resetsAt = '2026-10-09T15:00:00Z'
 })
 
 describe('hand-over levels', () => {
-  it('uses threshold until a turn is measured, and always when adaptive is off', () => {
-    assert.equal(handOverLevel('5h', plan, {}), 95)
-    assert.equal(handOverLevel('5h', { ...plan, adaptive: false }, { turnUse: { '5h': [1] } }), 95)
-    assert.equal(handOverLevel('5h', { prepareAt: 80, threshold: 95 }, { turnUse: { '5h': [1] } }), 95)
-  })
-
-  it('leaves room for 1.5 times the largest recent turn, between prepareAt and 99', () => {
-    assert.equal(handOverLevel('5h', plan, { turnUse: { '5h': [1, 4, 2] } }), 94)
-    assert.equal(handOverLevel('7d', plan, { turnUse: { '7d': [0.3] } }), 99)
-    assert.equal(handOverLevel('5h', plan, { turnUse: { '5h': [30] } }), 80)
+  it('handOverLevel: threshold until a turn is measured or adaptive is off, then room for 1.5 times the largest recent turn', async () => {
+    await inCase('uses threshold until a turn is measured, and always when adaptive is off', async () => {
+      assert.equal(handOverLevel('5h', plan, {}), 95)
+      assert.equal(handOverLevel('5h', { ...plan, adaptive: false }, { turnUse: { '5h': [1] } }), 95)
+      assert.equal(handOverLevel('5h', { prepareAt: 80, threshold: 95 }, { turnUse: { '5h': [1] } }), 95)
+    })
+    await inCase('leaves room for 1.5 times the largest recent turn, between prepareAt and 99', async () => {
+      assert.equal(handOverLevel('5h', plan, { turnUse: { '5h': [1, 4, 2] } }), 94)
+      assert.equal(handOverLevel('7d', plan, { turnUse: { '7d': [0.3] } }), 99)
+      assert.equal(handOverLevel('5h', plan, { turnUse: { '5h': [30] } }), 80)
+    })
   })
 
   it('records a turn’s growth per window, keeps the last 5, and ignores a reset', () => {

@@ -29,7 +29,7 @@ function fakeTimers() {
 }
 
 describe('Panel change feed (spec §3.45, ADR-0084)', () => {
-  it('counts a burst of events once, about 300 ms after the first', () => {
+  it('counts a burst once, about 300 ms after the first, and keeps each folder to its own gap', () => {
     const t = fakeTimers()
     const fired: number[] = []
     const clock = changeClock(() => fired.push(t.now()), t)
@@ -37,26 +37,23 @@ describe('Panel change feed (spec §3.45, ADR-0084)', () => {
     t.at(100)
     clock.poke(1000)
     t.at(1000)
-    assert.deepEqual(fired, [300])
-  })
-
-  it('keeps each folder to its own gap, and a quick folder brings a slow one forward', () => {
-    const t = fakeTimers()
-    const fired: number[] = []
-    const clock = changeClock(() => fired.push(t.now()), t)
-    clock.poke(5000)
-    t.at(400)
+    assert.deepEqual(fired, [300], 'a burst')
+    const t2 = fakeTimers()
+    const slow: number[] = []
+    const clock2 = changeClock(() => slow.push(t2.now()), t2)
+    clock2.poke(5000)
+    t2.at(400)
     // A session record again right after: not before 5 s after the last change.
-    clock.poke(5000)
-    t.at(2000)
-    assert.deepEqual(fired, [300])
+    clock2.poke(5000)
+    t2.at(2000)
+    assert.deepEqual(slow, [300], 'a slow folder waits its gap')
     // The status line cache changes meanwhile: it may count a second after the last change.
-    clock.poke(1000)
-    t.at(10_000)
-    assert.deepEqual(fired, [300, 2300])
+    clock2.poke(1000)
+    t2.at(10_000)
+    assert.deepEqual(slow, [300, 2300], 'a quick folder brings it forward')
   })
 
-  it('never counts sideby’s own locks, runs, records or temporary files under <state>/quota', () => {
+  it('watches Quota files only: never sideby’s own locks, runs or temporary files, only Codex rollouts and Grok’s Quota log', () => {
     const { match } = stateQuotaDir('/state')
     for (const name of ['claude/main.json', 'codex/team.fetched.json', 'grok/lab.fetched.json'])
       assert.equal(match.test(name), true, name)
@@ -68,9 +65,6 @@ describe('Panel change feed (spec §3.45, ADR-0084)', () => {
       'claude/.main.json',
     ])
       assert.equal(match.test(name), false, name)
-  })
-
-  it('watches only the rollout files of Codex and the Quota log of Grok', () => {
     const acct = (family: string) => ({
       family,
       name: 'main',

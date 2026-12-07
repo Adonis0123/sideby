@@ -51,16 +51,13 @@ describe('checkPlugin', () => {
     })
   })
 
-  it('reports TODOs the skeleton still has', async () => {
+  it('reports source problems with a fix: TODOs left, Shared Item paths outside the Account, leaks without their values, a value import', async () => {
     await withFakeHome(async (h) => {
       const { dir } = await scaffoldPlugin({ id: 'mytool', dir: h.path('plugins') })
       const r = await checkPlugin({ dir })
-      assert.deepEqual(codes(r), ['todo.left'])
+      assert.deepEqual(codes(r), ['todo.left'], 'TODOs')
       assert.match(r.problems[0]!.message, /^index\.ts:\d+ /)
     })
-  })
-
-  it('reports Shared Item paths that leave the Account directory', async () => {
     await withFakeHome(async (h) => {
       const dir = await filled(h)
       await edit(
@@ -69,12 +66,9 @@ describe('checkPlugin', () => {
         "[{ path: '../outside.json', mode: 'link' }, { path: '/etc/mytool.json', mode: 'link' }]",
       )
       const r = await checkPlugin({ dir })
-      assert.deepEqual(codes(r), ['shared-item.absolute', 'shared-item.parent'])
+      assert.deepEqual(codes(r), ['shared-item.absolute', 'shared-item.parent'], 'shared item paths')
       assert.match(r.problems.find((p) => p.code === 'shared-item.absolute')!.fix, /"mytool\.json"/)
     })
-  })
-
-  it('reports a home path, a personal email and a token, naming the line but not the value', async () => {
     await withFakeHome(async (h) => {
       const dir = await filled(h)
       const homePath = `/${'Users'}/alex/projects`
@@ -86,14 +80,11 @@ describe('checkPlugin', () => {
         `// seen in ${homePath}\n// ask ${email} or me@example.com\nconst sample = '${token}'\nconst plugin`,
       )
       const r = await checkPlugin({ dir })
-      assert.deepEqual(codes(r), ['leak.email', 'leak.home-path', 'leak.token'])
+      assert.deepEqual(codes(r), ['leak.email', 'leak.home-path', 'leak.token'], 'leaks')
       const text = JSON.stringify(r)
       for (const value of [homePath, email, token])
         assert.ok(!text.includes(value), 'value stays out of the result')
     })
-  })
-
-  it('reports a value import from sideby', async () => {
     await withFakeHome(async (h) => {
       const dir = await filled(h)
       await edit(
@@ -103,14 +94,14 @@ describe('checkPlugin', () => {
       )
       const r = await checkPlugin({ dir })
       const problem = r.problems.find((p) => p.code === 'import.value')
-      assert.ok(problem)
+      assert.ok(problem, 'value import')
       assert.match(problem.message, /^index\.ts:4 /)
       assert.match(problem.fix, /import type/)
       assert.equal(r.ok, false)
     })
   })
 
-  it('reports missing fields, a bad logo and a reader that throws', async () => {
+  it('reports manifest and load problems: missing fields, a bad logo, a throwing reader, a missing directory, a broken manifest, a taken Family id', async () => {
     await withFakeHome(async (h) => {
       const dir = await filled(h)
       await edit(dir, "selectVar: 'MYTOOL_HOME',", "selectVar: '', logo: { path: '<svg/>' },")
@@ -120,8 +111,21 @@ describe('checkPlugin', () => {
         "login: { args: ['login'], hint: 'run mytool login' }, loginState: async () => { throw new Error('boom') },",
       )
       const r = await checkPlugin({ dir })
-      assert.deepEqual(codes(r), ['logo.invalid', 'round.discover', 'select-var.missing'])
+      assert.deepEqual(codes(r), ['logo.invalid', 'round.discover', 'select-var.missing'], 'fields')
       assert.match(r.problems.find((p) => p.code === 'round.discover')!.message, /login state: boom/)
+    })
+    await withFakeHome(async (h) => {
+      assert.deepEqual(codes(await checkPlugin({ dir: h.path('nope') })), ['plugin.missing'], 'missing dir')
+      const dir = await filled(h)
+      await writeFile(join(dir, 'plugin.json'), '{')
+      assert.deepEqual(codes(await checkPlugin({ dir })), ['manifest.invalid'], 'broken manifest')
+    })
+    await withFakeHome(async (h) => {
+      const dir = await filled(h)
+      await edit(dir, "id: 'mytool',", "id: 'claude',")
+      const r = await checkPlugin({ dir })
+      assert.deepEqual(codes(r), ['load.failed'], 'taken Family id')
+      assert.match(r.problems[0]!.message, /family claude is already provided by claude/)
     })
   })
 
@@ -176,25 +180,6 @@ describe('checkPlugin', () => {
       const r = await checkPlugin({ dir })
       assert.deepEqual(codes(r), ['check.crashed'])
       assert.match(r.problems[0]!.message, /exit code 3/)
-    })
-  })
-
-  it('reports a missing directory and a broken manifest', async () => {
-    await withFakeHome(async (h) => {
-      assert.deepEqual(codes(await checkPlugin({ dir: h.path('nope') })), ['plugin.missing'])
-      const dir = await filled(h)
-      await writeFile(join(dir, 'plugin.json'), '{')
-      assert.deepEqual(codes(await checkPlugin({ dir })), ['manifest.invalid'])
-    })
-  })
-
-  it('reports a Family id a built-in already has', async () => {
-    await withFakeHome(async (h) => {
-      const dir = await filled(h)
-      await edit(dir, "id: 'mytool',", "id: 'claude',")
-      const r = await checkPlugin({ dir })
-      assert.deepEqual(codes(r), ['load.failed'])
-      assert.match(r.problems[0]!.message, /family claude is already provided by claude/)
     })
   })
 })

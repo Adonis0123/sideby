@@ -5,22 +5,21 @@ import { countComments, countSpawns, countTests, countWaits } from './budget.ts'
 const src = (...lines: string[]) => lines.join('\n')
 
 describe('pnpm budget counter', () => {
-  it('counts full comment lines, not trailing comments or // inside strings', () => {
-    assert.equal(countComments(src('// a', 'const u = "https://x" // b', "const g = 'src/**/*.ts'")), 1)
-  })
-
-  it('counts every non-blank line of a block comment, but not one followed by code', () => {
-    assert.equal(countComments(src('/**', ' * a', '', ' */', 'code()')), 3)
-    assert.equal(countComments(src('/* a */ code()', '/* b */')), 1)
-  })
-
-  it('exempts a whole contiguous block when one line carries a marker', () => {
-    assert.equal(countComments(src('// a', '// WHY: b', 'x', '// c', '/* ADR-0001 */')), 0)
-    assert.equal(countComments(src('// a', '// b', 'x', '// HACK(#1) c')), 2)
-  })
-
-  it('counts # lines in shell scripts except the shebang', () => {
-    assert.equal(countComments(src('#!/bin/sh', '# a', 'echo "#"'), true), 1)
+  it('counts full comment lines by the marker and block rules', () => {
+    const cases: [label: string, text: string, expected: number, shell?: boolean][] = [
+      [
+        'trailing comments and // in strings',
+        src('// a', 'const u = "https://x" // b', "const g = 'src/**/*.ts'"),
+        1,
+      ],
+      ['non-blank lines of a block comment', src('/**', ' * a', '', ' */', 'code()'), 3],
+      ['a block comment followed by code', src('/* a */ code()', '/* b */'), 1],
+      ['a block with WHY or ADR markers', src('// a', '// WHY: b', 'x', '// c', '/* ADR-0001 */'), 0],
+      ['a block with a HACK marker', src('// a', '// b', 'x', '// HACK(#1) c'), 2],
+      ['# lines in shell scripts except the shebang', src('#!/bin/sh', '# a', 'echo "#"'), 1, true],
+    ]
+    for (const [label, text, expected, shell] of cases)
+      assert.equal(countComments(text, shell), expected, label)
   })
 
   it('counts test calls at any indentation, not describe or commented ones', () => {

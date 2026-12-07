@@ -28,24 +28,25 @@ import {
 const CONFIG = '.config/sideby/config.json'
 
 describe('handoff settings', () => {
-  it('fills every default when the key is missing', () => {
-    assert.deepEqual(handoffSettings({}), {
-      auto: false,
-      sameFamily: false,
-      prepareAt: 80,
-      threshold: 95,
-      adaptive: true,
-      waitIfResetWithinMinutes: 30,
-      countdownSeconds: 10,
-      crossOrganization: [],
-      otherFamilies: false,
-      familyOrder: [],
-      api: false,
-      families: {},
-    })
-  })
-
-  it('keeps what the user wrote and defaults a family policy to pressure', () => {
+  it('fills every default the user did not write and defaults a family policy to pressure', () => {
+    assert.deepEqual(
+      handoffSettings({}),
+      {
+        auto: false,
+        sameFamily: false,
+        prepareAt: 80,
+        threshold: 95,
+        adaptive: true,
+        waitIfResetWithinMinutes: 30,
+        countdownSeconds: 10,
+        crossOrganization: [],
+        otherFamilies: false,
+        familyOrder: [],
+        api: false,
+        families: {},
+      },
+      'missing key',
+    )
     const s = handoffSettings({
       handoff: { auto: true, threshold: 90, families: { claude: { order: ['cc002', 'codex001'] } } },
     })
@@ -55,40 +56,45 @@ describe('handoff settings', () => {
     assert.deepEqual(s.families.claude, { policy: 'pressure', order: ['cc002', 'codex001'] })
   })
 
-  it('rejects a preparing level at or above the threshold, naming the key and the fix', async () => {
+  it('rejects a wrong handoff value naming the key and the fix, and ignores an unknown key (ADR-0080)', async () => {
     await withFakeHome(async (h) => {
       await h.write(CONFIG, JSON.stringify({ handoff: { prepareAt: 95, threshold: 95 } }))
-      await assert.rejects(loadConfig(h.path(CONFIG)), (err: unknown) => {
-        assert.ok(err instanceof ConfigError)
-        assert.match(err.message, /handoff\.prepareAt/)
-        assert.match(err.message, /lower than handoff\.threshold/)
-        return true
-      })
-    })
-  })
-
-  it('rejects a threshold above 100 through the schema', async () => {
-    await withFakeHome(async (h) => {
+      await assert.rejects(
+        loadConfig(h.path(CONFIG)),
+        (err: unknown) => {
+          assert.ok(err instanceof ConfigError)
+          assert.match(err.message, /handoff\.prepareAt/)
+          assert.match(err.message, /lower than handoff\.threshold/)
+          return true
+        },
+        'prepareAt at threshold',
+      )
       await h.write(CONFIG, JSON.stringify({ handoff: { threshold: 101 } }))
-      await assert.rejects(loadConfig(h.path(CONFIG)), ConfigError)
-    })
-  })
-
-  it('rejects an unknown policy, and ignores an unknown key (ADR-0080)', async () => {
-    await withFakeHome(async (h) => {
+      await assert.rejects(loadConfig(h.path(CONFIG)), ConfigError, 'threshold above 100')
       await h.write(CONFIG, JSON.stringify({ handoff: { families: { claude: { policy: 'round-robin' } } } }))
-      await assert.rejects(loadConfig(h.path(CONFIG)), ConfigError)
+      await assert.rejects(loadConfig(h.path(CONFIG)), ConfigError, 'unknown policy')
       await h.write(CONFIG, JSON.stringify({ handoff: { rotate: true } }))
       assert.deepEqual(await readConfig(h.path(CONFIG)), {
         config: { handoff: {} },
         unknownKeys: ['handoff.rotate'],
       })
+      await h.write(CONFIG, JSON.stringify({ futureTop: 1, claude: { futureKey: 1, carryTrust: 'yes' } }))
+      await assert.rejects(loadConfig(h.path(CONFIG)), /\/claude\/carryTrust must be boolean/)
+      // Inside an alias object nothing but `account` and `args` is taken (ADR-0005).
+      await h.write(CONFIG, JSON.stringify({ aliases: { x: { account: 'pi:main', env: { K: 'v' } } } }))
+      await assert.rejects(loadConfig(h.path(CONFIG)), /aliases\/x/)
+      // A change refuses a broken file and says which key, not "run sideby list".
+      await h.write(CONFIG, JSON.stringify({ claude: { carryTrust: 'yes' } }))
+      await assert.rejects(
+        editConfigPath(h.path(CONFIG), 'panel.theme', 'dark'),
+        /claude\.carryTrust must be boolean/,
+      )
     })
   })
 })
 
 describe('display and quota checks (spec §3.25, §3.26)', () => {
-  it('writes and removes `display` keeping every other key, and refuses a repeated name', async () => {
+  it('writes and removes `display`, `quota.check` and `panel` keeping every other key, and refuses a repeated name', async () => {
     await withFakeHome(async (h) => {
       const file = h.path(CONFIG)
       await h.write(
@@ -115,15 +121,16 @@ describe('display and quota checks (spec §3.25, §3.26)', () => {
       await h.write(CONFIG, JSON.stringify({ display: { accounts: { claude: 'main' } } }))
       await assert.rejects(loadConfig(file), ConfigError)
     })
-  })
-
-  it('turns a check off with `false` and on by removing the key', async () => {
     await withFakeHome(async (h) => {
       const file = h.path(CONFIG)
       await editConfigQuotaCheck(file, 'grok', false)
-      assert.deepEqual((await loadConfig(file)).quota, { check: { grok: false } })
+      assert.deepEqual((await loadConfig(file)).quota, { check: { grok: false } }, 'quota check off')
       await editConfigQuotaCheck(file, 'grok', true)
-      assert.equal((await loadConfig(file)).quota, undefined)
+      assert.equal((await loadConfig(file)).quota, undefined, 'quota check back on')
+      await editConfigPanel(file, { theme: 'dark', language: 'zh' })
+      assert.deepEqual((await loadConfig(file)).panel, { theme: 'dark', language: 'zh' }, 'panel set')
+      await editConfigPanel(file, { theme: null, language: null })
+      assert.equal((await loadConfig(file)).panel, undefined, 'panel cleared')
     })
   })
 })
@@ -131,7 +138,7 @@ describe('display and quota checks (spec §3.25, §3.26)', () => {
 describe('config get|set|unset (spec §3.29)', () => {
   const start = { aliases: { cc1: 'claude:001' }, handoff: { auto: true }, plugins: { mine: { token: 'x' } } }
 
-  it('sets a nested key keeping every other key and its order, and dry runs write nothing', async () => {
+  it('sets and unsets a nested key keeping every other key and its order, and dry runs write nothing', async () => {
     await withFakeHome(async (h) => {
       const file = h.path(CONFIG)
       const raw = `${JSON.stringify(start, null, 2)}\n`
@@ -147,21 +154,32 @@ describe('config get|set|unset (spec §3.29)', () => {
       assert.deepEqual(data.plugins, start.plugins)
       assert.equal((await configGet(file, 'panel.theme')).value, 'dark')
       assert.equal((await editConfigPath(file, 'panel.theme', 'dark')).changed, false)
-    })
-  })
-
-  it('unset removes the key and parents it leaves empty', async () => {
-    await withFakeHome(async (h) => {
-      const file = h.path(CONFIG)
       await h.write(CONFIG, JSON.stringify({ panel: { theme: 'light' }, quota: { check: { grok: false } } }))
       await editConfigPath(file, 'panel.theme', undefined)
       await editConfigPath(file, 'quota.check.grok', undefined)
       assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), {})
       assert.equal((await editConfigPath(file, 'panel.language', undefined)).changed, false)
+      const unknownRaw = JSON.stringify({
+        futureTop: true,
+        claude: { futureKey: 1 },
+        panel: { theme: 'dark' },
+      })
+      await h.write(CONFIG, unknownRaw)
+      const dryUnknown = await editConfigPath(file, 'claude.futureKey', undefined, { dryRun: true })
+      assert.deepEqual(dryUnknown, { key: 'claude.futureKey', before: 1, after: undefined, changed: true })
+      assert.equal(await readFile(file, 'utf8'), unknownRaw, 'dry unset of an unknown key')
+      await editConfigPath(file, 'claude.futureKey', undefined)
+      await editConfigPath(file, 'futureTop', undefined)
+      assert.deepEqual(
+        JSON.parse(await readFile(file, 'utf8')),
+        { panel: { theme: 'dark' } },
+        'unknown keys unset',
+      )
+      await assert.rejects(editConfigPath(file, 'futureTop', undefined), /not a config key/)
     })
   })
 
-  it('refuses a value the schema does not take, an unknown key and plugin settings, writing nothing', async () => {
+  it('refuses a value the schema does not take, an unknown key, plugin settings and non-model account args, writing nothing', async () => {
     await withFakeHome(async (h) => {
       const file = h.path(CONFIG)
       const raw = JSON.stringify(start)
@@ -182,12 +200,6 @@ describe('config get|set|unset (spec §3.29)', () => {
       assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).plugins, {
         mine: { token: 'x', enabled: false },
       })
-    })
-  })
-
-  it('takes only model and effort arguments for an account, and refuses without a checker', async () => {
-    await withFakeHome(async (h) => {
-      const file = h.path(CONFIG)
       const argsProblem = (_ref: string, args: string[]) =>
         args.every((a) => a === '--model' || a === 'opus')
           ? null
@@ -195,6 +207,7 @@ describe('config get|set|unset (spec §3.29)', () => {
       await assert.rejects(
         editConfigPath(file, 'accounts.claude:work.args', ['--model', 'opus']),
         /model and effort/,
+        'account args without a checker',
       )
       await assert.rejects(
         editConfigPath(file, 'accounts.claude:work.args', ['--dangerously-skip-permissions'], {
@@ -211,6 +224,16 @@ describe('config get|set|unset (spec §3.29)', () => {
       // Unset needs no check.
       await editConfigPath(file, 'accounts.claude:work.args', undefined)
       assert.equal((await loadConfig(file)).accounts, undefined)
+      const newerRaw = JSON.stringify({ claude: { futureKey: 1 } })
+      await h.write(CONFIG, newerRaw)
+      await assert.rejects(editConfigPath(file, 'claude.typoKey', true), /not a config key/)
+      await assert.rejects(
+        editConfigPath(file, 'claude', { carryTrust: true, typoKey: 1 }),
+        /claude\.typoKey is not a config key/,
+      )
+      await assert.rejects(editConfigPath(file, 'claude.futureKey', 2), /not a config key/)
+      await assert.rejects(editConfigPath(file, 'typoTop', 1), /not a config key/)
+      assert.equal(await readFile(file, 'utf8'), newerRaw, 'a new unknown key wrote nothing')
     })
   })
 
@@ -253,16 +276,6 @@ describe('config get|set|unset (spec §3.29)', () => {
     assert.equal(parseConfigValue('true'), true)
     assert.deepEqual(parseConfigValue('["a"]'), ['a'])
     assert.equal(parseConfigValue('dark'), 'dark')
-  })
-
-  it('editConfigPanel sets and clears the theme and language', async () => {
-    await withFakeHome(async (h) => {
-      const file = h.path(CONFIG)
-      await editConfigPanel(file, { theme: 'dark', language: 'zh' })
-      assert.deepEqual((await loadConfig(file)).panel, { theme: 'dark', language: 'zh' })
-      await editConfigPanel(file, { theme: null, language: null })
-      assert.equal((await loadConfig(file)).panel, undefined)
-    })
   })
 })
 
@@ -309,23 +322,7 @@ describe('keys a newer sideby wrote (spec §3.10, ADR-0080)', () => {
     })
   })
 
-  it('still refuses a known key with a wrong value, also next to unknown keys', async () => {
-    await withFakeHome(async (h) => {
-      await h.write(CONFIG, JSON.stringify({ futureTop: 1, claude: { futureKey: 1, carryTrust: 'yes' } }))
-      await assert.rejects(loadConfig(h.path(CONFIG)), /\/claude\/carryTrust must be boolean/)
-      // Inside an alias object nothing but `account` and `args` is taken (ADR-0005).
-      await h.write(CONFIG, JSON.stringify({ aliases: { x: { account: 'pi:main', env: { K: 'v' } } } }))
-      await assert.rejects(loadConfig(h.path(CONFIG)), /aliases\/x/)
-      // A change refuses a broken file and says which key, not "run sideby list".
-      await h.write(CONFIG, JSON.stringify({ claude: { carryTrust: 'yes' } }))
-      await assert.rejects(
-        editConfigPath(h.path(CONFIG), 'panel.theme', 'dark'),
-        /claude\.carryTrust must be boolean/,
-      )
-    })
-  })
-
-  it('keeps them, their values and their order through every change', async () => {
+  it('keeps them, their values and their order through every change, also in a section a helper empties', async () => {
     await withFakeHome(async (h) => {
       const file = h.path(CONFIG)
       await h.write(CONFIG, `${JSON.stringify(newer, null, 2)}\n`)
@@ -379,56 +376,19 @@ describe('keys a newer sideby wrote (spec §3.10, ADR-0080)', () => {
         'futureTop',
         'unattended.schedule.0.futureSlot',
       ])
-    })
-  })
-
-  it('keeps an unknown key in a section a helper removes when it is empty', async () => {
-    await withFakeHome(async (h) => {
-      const file = h.path(CONFIG)
       await h.write(
         CONFIG,
         JSON.stringify({ advisor: { unlock: true, futureKey: 'x' }, display: { futureKey: 2 } }),
       )
       await editConfigAdvisor(file, () => undefined)
       await editConfigDisplay(file, { families: ['codex'] })
-      const data = JSON.parse(await readFile(file, 'utf8'))
-      assert.deepEqual(data.advisor, { futureKey: 'x' })
-      assert.deepEqual(data.display, { futureKey: 2, families: ['codex'] })
+      data = await read()
+      assert.deepEqual(data.advisor, { futureKey: 'x' }, 'advisor section a helper emptied')
+      assert.deepEqual(data.display, { futureKey: 2, families: ['codex'] }, 'display section')
       // A section with only unknown keys left is not changed again.
       const raw = await readFile(file, 'utf8')
       assert.equal((await editConfigAdvisor(file, () => undefined)).changed, false)
       assert.equal(await readFile(file, 'utf8'), raw)
-    })
-  })
-
-  it('refuses a new unknown key from config set, writing nothing', async () => {
-    await withFakeHome(async (h) => {
-      const file = h.path(CONFIG)
-      const raw = JSON.stringify({ claude: { futureKey: 1 } })
-      await h.write(CONFIG, raw)
-      await assert.rejects(editConfigPath(file, 'claude.typoKey', true), /not a config key/)
-      await assert.rejects(
-        editConfigPath(file, 'claude', { carryTrust: true, typoKey: 1 }),
-        /claude\.typoKey is not a config key/,
-      )
-      await assert.rejects(editConfigPath(file, 'claude.futureKey', 2), /not a config key/)
-      await assert.rejects(editConfigPath(file, 'typoTop', 1), /not a config key/)
-      assert.equal(await readFile(file, 'utf8'), raw)
-    })
-  })
-
-  it('config unset removes an unknown key the file has, and the object it leaves empty', async () => {
-    await withFakeHome(async (h) => {
-      const file = h.path(CONFIG)
-      const raw = JSON.stringify({ futureTop: true, claude: { futureKey: 1 }, panel: { theme: 'dark' } })
-      await h.write(CONFIG, raw)
-      const dry = await editConfigPath(file, 'claude.futureKey', undefined, { dryRun: true })
-      assert.deepEqual(dry, { key: 'claude.futureKey', before: 1, after: undefined, changed: true })
-      assert.equal(await readFile(file, 'utf8'), raw)
-      await editConfigPath(file, 'claude.futureKey', undefined)
-      await editConfigPath(file, 'futureTop', undefined)
-      assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { panel: { theme: 'dark' } })
-      await assert.rejects(editConfigPath(file, 'futureTop', undefined), /not a config key/)
     })
   })
 })

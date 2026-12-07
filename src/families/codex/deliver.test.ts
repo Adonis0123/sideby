@@ -131,7 +131,7 @@ describe('sideby send to a Codex session', () => {
     })
   })
 
-  it('says it cannot confirm, without asking for a paste, when `codex queue` started and timed out', async () => {
+  it('says it cannot confirm, without asking for a paste, when `codex queue` timed out, also when that receipt cannot be saved', async () => {
     await withFakeHome(async (h) => {
       const procs = await machine(h)
       const rt = await createRuntime({ env: h.env })
@@ -164,9 +164,6 @@ describe('sideby send to a Codex session', () => {
       assert.equal(ended.status, 'unknown')
       assert.match(ended.note!, /The session has ended since\./)
     })
-  })
-
-  it('keeps the advice to check first when the unknown receipt cannot be saved', async () => {
     await withFakeHome(async (h) => {
       const procs = await machine(h)
       const rt = await createRuntime({ env: h.env })

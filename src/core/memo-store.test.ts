@@ -3,6 +3,7 @@ import { readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { withFakeHome } from '../../testing/index.ts'
+import { inCase } from '../case-test-helpers.ts'
 import { FileMemo, type FileStats } from './file-memo.ts'
 import { memoCachePath, memoStore, resetMemoStores } from './memo-store.ts'
 
@@ -17,43 +18,44 @@ async function fill(value: number) {
 }
 
 describe('memoStore', () => {
-  it('writes the persisted memos with mode 600 and a new process starts from them', async () => {
-    await withFakeHome(async (h) => {
-      const dir = join(h.home, 'state')
-      resetMemoStores()
-      await fill(42)
-      await memoStore(dir).save()
-      assert.equal((await stat(memoCachePath(dir))).mode & 0o777, 0o600)
+  it('a new process starts from the persisted memos, written with mode 600, and ignores a cache of another memo version, another format or broken JSON', async () => {
+    await inCase('writes the persisted memos with mode 600 and a new process starts from them', async () => {
+      await withFakeHome(async (h) => {
+        const dir = join(h.home, 'state')
+        resetMemoStores()
+        await fill(42)
+        await memoStore(dir).save()
+        assert.equal((await stat(memoCachePath(dir))).mode & 0o777, 0o600)
 
-      // A new process: nothing in memory, the cache file on disk.
-      memo.clear()
-      resetMemoStores()
-      await memoStore(dir).ready()
-      const p = memo.pass('acct')
-      assert.deepEqual(await p.get('/log', st, async () => ({ n: -1 })), { n: 42 })
-    })
-  })
-
-  it('ignores a cache of another memo version, another format or broken JSON', async () => {
-    await withFakeHome(async (h) => {
-      const dir = join(h.home, 'state')
-      resetMemoStores()
-      await fill(42)
-      await memoStore(dir).save()
-      const file = memoCachePath(dir)
-      const saved = JSON.parse(await readFile(file, 'utf8'))
-      const variants = [
-        { ...saved, memos: { 'memo-store-test': { ...saved.memos['memo-store-test'], version: 2 } } },
-        { ...saved, format: 99 },
-        'not json',
-      ]
-      for (const v of variants) {
-        await writeFile(file, typeof v === 'string' ? v : JSON.stringify(v))
+        // A new process: nothing in memory, the cache file on disk.
         memo.clear()
         resetMemoStores()
         await memoStore(dir).ready()
-        assert.equal(memo.size('acct'), 0)
-      }
+        const p = memo.pass('acct')
+        assert.deepEqual(await p.get('/log', st, async () => ({ n: -1 })), { n: 42 })
+      })
+    })
+    await inCase('ignores a cache of another memo version, another format or broken JSON', async () => {
+      await withFakeHome(async (h) => {
+        const dir = join(h.home, 'state')
+        resetMemoStores()
+        await fill(42)
+        await memoStore(dir).save()
+        const file = memoCachePath(dir)
+        const saved = JSON.parse(await readFile(file, 'utf8'))
+        const variants = [
+          { ...saved, memos: { 'memo-store-test': { ...saved.memos['memo-store-test'], version: 2 } } },
+          { ...saved, format: 99 },
+          'not json',
+        ]
+        for (const v of variants) {
+          await writeFile(file, typeof v === 'string' ? v : JSON.stringify(v))
+          memo.clear()
+          resetMemoStores()
+          await memoStore(dir).ready()
+          assert.equal(memo.size('acct'), 0)
+        }
+      })
     })
   })
 

@@ -51,16 +51,13 @@ const cand = (name: string, q: QuotaResult, o: Partial<HandoffCandidate> = {}): 
 const refs = (p: ReturnType<typeof planHandoff>) => p.accounts.map((e) => `${e.ref.slice(7)}:${e.state}`)
 
 describe('quotaPressure', () => {
-  it('takes the fullest live window, counts passed windows as 0 and has no value without Quota', () => {
+  it('takes the fullest live window, counts passed windows as 0, has no value without Quota and leaves out a window of some models only (spec §3.26)', () => {
     assert.equal(quotaPressure(quota([20, 2], [70, 50]), NOW), 70)
     assert.equal(quotaPressure(quota([95, -1], [30, 50]), NOW), 30, 'a reset window no longer counts')
     assert.equal(quotaPressure(quota([95, -1]), NOW), 0)
     assert.equal(quotaPressure(quota([140, 2]), NOW), 100)
     assert.equal(quotaPressure(none, NOW), null)
     assert.equal(quotaPressure({ status: 'ok', observedAt: at(-1), source: 'test', windows: [] }, NOW), null)
-  })
-
-  it('leaves out a window that covers only some models (spec §3.26)', () => {
     const named = quota([20, 2], [90, 50])
     if (named.status === 'ok') named.windows[1]!.name = 'Other models'
     assert.equal(quotaPressure(named, NOW), 20)
@@ -91,7 +88,7 @@ describe('quotaPressure', () => {
 })
 
 describe('planHandoff', () => {
-  it('picks the lowest Quota Pressure, unknown Quota next, and keeps full and signed-out Accounts last', () => {
+  it('picks the lowest use of its own limit, unknown Quota next, ties to Main, and keeps full and signed-out Accounts last', () => {
     const p = planHandoff(
       'claude',
       [
@@ -115,24 +112,55 @@ describe('planHandoff', () => {
     ])
     assert.equal(p.accounts.find((e) => e.state === 'full')?.resetsAt, at(2))
     assert.equal(p.earliestReset, undefined)
-  })
-
-  it('treats a passed window as empty, so an Account full this morning is ready again', () => {
-    const p = planHandoff(
-      'claude',
-      [cand('main', quota([20, 1])), cand('work', quota([100, -2], [10, 40]))],
-      NOW,
-    )
-    assert.equal(p.pick, 'claude:work')
-  })
-
-  it('breaks ties with the Main Account first, then by name', () => {
-    const p = planHandoff(
-      'claude',
-      [cand('w10', quota([10, 1])), cand('w9', quota([10, 1])), cand('main', quota([10, 1]))],
-      NOW,
-    )
-    assert.deepEqual(refs(p), ['main:ready', 'w9:ready', 'w10:ready'])
+    {
+      const p = planHandoff(
+        'claude',
+        [cand('main', quota([20, 1])), cand('work', quota([100, -2], [10, 40]))],
+        NOW,
+      )
+      assert.equal(
+        p.pick,
+        'claude:work',
+        'a passed window is empty, so an Account full this morning is ready again',
+      )
+    }
+    {
+      const p = planHandoff(
+        'claude',
+        [cand('w10', quota([10, 1])), cand('w9', quota([10, 1])), cand('main', quota([10, 1]))],
+        NOW,
+      )
+      assert.deepEqual(
+        refs(p),
+        ['main:ready', 'w9:ready', 'w10:ready'],
+        'ties: the Main Account first, then by name',
+      )
+    }
+    {
+      const p = planHandoff('claude', [cand('main', quota([10, 1]), { login: 'unknown' })], NOW)
+      assert.equal(p.pick, 'claude:main', 'an unknown login state stays in the running')
+    }
+    {
+      const p = planHandoff(
+        'claude',
+        [
+          cand('a', quota([43, 1], [87, 120])),
+          cand('b', quota([80, 1], [10, 120])),
+          cand('c', quota([20, 1], [60, 120])),
+        ],
+        NOW,
+      )
+      // c: 7d 60/95 = 63.2; a: 7d 87/95 = 91.6; b: 5h 80/85 = 94.1, though b's fullest window (80) is below a's (87).
+      assert.deepEqual(
+        refs(p),
+        ['c:ready', 'a:ready', 'b:ready'],
+        'ranked by the window closest to its own limit',
+      )
+      assert.deepEqual(
+        p.accounts.map((e) => e.limitUse),
+        [63.2, 91.6, 94.1],
+      )
+    }
   })
 
   it('picks an API Account only when asked', () => {
@@ -146,7 +174,7 @@ describe('planHandoff', () => {
     assert.equal(planHandoff('claude', [full, api], NOW, { includeApi: true }).pick, 'claude:key')
   })
 
-  it('names the first Account to come back when all are full, waiting for the last full window', () => {
+  it('names the first Account to come back when all are full, waiting for the last full window, an unreadable one last', () => {
     const p = planHandoff(
       'claude',
       [
@@ -159,9 +187,6 @@ describe('planHandoff', () => {
     assert.equal(p.pick, null)
     assert.deepEqual(refs(p), ['work:full', 'main:full', 'gone:logged-out'])
     assert.deepEqual(p.earliestReset, { ref: 'claude:work', at: at(5) })
-  })
-
-  it('orders full Accounts by reset time, an unreadable one last, whatever the input order', () => {
     const broken: QuotaResult = {
       status: 'ok',
       observedAt: at(-1),
@@ -171,8 +196,8 @@ describe('planHandoff', () => {
     const list = [cand('a', quota([99, 5])), cand('b', broken), cand('c', quota([99, 1]))]
     for (const order of [list, [list[1]!, list[0]!, list[2]!], [...list].reverse()]) {
       const p = planHandoff('claude', order, NOW)
-      assert.deepEqual(refs(p), ['c:full', 'a:full', 'b:full'])
-      assert.equal(p.earliestReset?.ref, 'claude:c')
+      assert.deepEqual(refs(p), ['c:full', 'a:full', 'b:full'], 'full by reset time, an unreadable one last')
+      assert.equal(p.earliestReset?.ref, 'claude:c', 'whatever the input order')
     }
   })
 
@@ -185,13 +210,6 @@ describe('planHandoff', () => {
     assert.equal(known.hasQuota, true)
     assert.equal(known.accounts.find((e) => e.ref === 'claude:main')?.observedAt, at(-1))
     assert.equal(known.accounts.find((e) => e.ref === 'claude:new')?.observedAt, undefined)
-  })
-
-  it('keeps an Account whose login state is unknown in the running', () => {
-    assert.equal(
-      planHandoff('claude', [cand('main', quota([10, 1]), { login: 'unknown' })], NOW).pick,
-      'claude:main',
-    )
   })
 
   it("never picks an Account of the current Account's Same Login, and marks it (spec §3.21)", () => {
@@ -221,7 +239,7 @@ describe('planHandoff', () => {
     assert.equal(p2.pick, null)
   })
 
-  it('a Last Resort picks the least used full Account under 100%, ahead of API, and marks the plan tight', () => {
+  it('a Last Resort picks the least used full Account under 100%, ahead of API, marks the plan tight, and never starts one used up, signed out or of the same login', () => {
     const all = [
       cand('main', quota([50, 2], [97, 50])),
       cand('008', quota([86, 1], [40, 50])),
@@ -243,30 +261,29 @@ describe('planHandoff', () => {
     assert.deepEqual([ready.pick, ready.tight], ['claude:lab', undefined])
     const fresh = planHandoff('claude', [...all, cand('new', none)], NOW, { lastResort: true })
     assert.deepEqual([fresh.pick, fresh.tight], ['claude:new', undefined])
-  })
-
-  it('a Last Resort never starts an Account with a window used up, signed out or of the same login', () => {
-    const plan = planHandoff(
-      'claude',
-      [
-        cand('main', quota([100, 3], [90, 50])),
-        cand('001', quota([100, 1], [95, 50])),
-        cand('002', quota([20, 2]), { login: 'logged-out' }),
-      ],
-      NOW,
-      { lastResort: true },
-    )
-    assert.equal(plan.pick, null)
-    assert.equal(plan.tight, undefined)
-    // Back once the used-up 5-hour window resets, not the weekly window that is only past the limit.
-    assert.deepEqual(plan.earliestReset, { ref: 'claude:001', at: at(1) })
-    const same = planHandoff(
-      'claude',
-      [cand('main', quota([90, 2]), { sameLogin: ['claude:001'] }), cand('001', quota([88, 2]))],
-      NOW,
-      { lastResort: true, from: 'claude:main' },
-    )
-    assert.equal(same.pick, 'claude:main')
+    {
+      const plan = planHandoff(
+        'claude',
+        [
+          cand('main', quota([100, 3], [90, 50])),
+          cand('001', quota([100, 1], [95, 50])),
+          cand('002', quota([20, 2]), { login: 'logged-out' }),
+        ],
+        NOW,
+        { lastResort: true },
+      )
+      assert.equal(plan.pick, null, 'never a window used up or signed out')
+      assert.equal(plan.tight, undefined, 'never a window used up or signed out')
+      // Back once the used-up 5-hour window resets, not the weekly window that is only past the limit.
+      assert.deepEqual(plan.earliestReset, { ref: 'claude:001', at: at(1) })
+      const same = planHandoff(
+        'claude',
+        [cand('main', quota([90, 2]), { sameLogin: ['claude:001'] }), cand('001', quota([88, 2]))],
+        NOW,
+        { lastResort: true, from: 'claude:main' },
+      )
+      assert.equal(same.pick, 'claude:main', 'never the same login')
+    }
   })
 })
 
@@ -274,61 +291,41 @@ describe('Takeover Limits per window kind (spec §3.13, ADR-0062)', () => {
   const entryOf = (p: ReturnType<typeof planHandoff>, name: string) =>
     p.accounts.find((e) => e.ref === `claude:${name}`)!
 
-  it('a weekly window at 87% with the 5-hour window at 43% is ready', () => {
+  it('holds each window to its own limit: weekly 87% ready, weekly 96% or 5-hour 86% full until it resets, both following the Handoff Threshold', () => {
     const p = planHandoff('claude', [cand('008', quota([43, 1], [87, 120]))], NOW)
-    assert.equal(p.pick, 'claude:008')
+    assert.equal(p.pick, 'claude:008', 'weekly at 87%')
     const e = entryOf(p, '008')
-    assert.equal(e.state, 'ready')
+    assert.equal(e.state, 'ready', 'weekly at 87%')
     assert.equal(e.pressure, 87, 'Quota Pressure itself stays the fullest window')
     assert.equal(e.limitUse, 91.6)
     assert.deepEqual(e.window, { label: '7d', usedPercent: 87, limit: 95 })
-  })
-
-  it('a weekly window at 96% makes the Account full until that window resets', () => {
-    const p = planHandoff('claude', [cand('main', quota([10, 2], [96, 72]))], NOW)
-    assert.equal(p.pick, null)
-    assert.equal(entryOf(p, 'main').state, 'full')
-    assert.equal(entryOf(p, 'main').resetsAt, at(72))
-    assert.deepEqual(p.earliestReset, { ref: 'claude:main', at: at(72) })
-  })
-
-  it('a 5-hour window at 86% makes the Account full until that window resets', () => {
-    const p = planHandoff('claude', [cand('main', quota([86, 2], [50, 72]))], NOW)
-    assert.equal(entryOf(p, 'main').state, 'full')
-    assert.equal(
-      entryOf(p, 'main').resetsAt,
-      at(2),
-      'the weekly window is under its limit, so it does not wait for it',
-    )
-  })
-
-  it('ranks ready Accounts by the window closest to its own limit', () => {
-    const p = planHandoff(
-      'claude',
-      [
-        cand('a', quota([43, 1], [87, 120])),
-        cand('b', quota([80, 1], [10, 120])),
-        cand('c', quota([20, 1], [60, 120])),
-      ],
-      NOW,
-    )
-    // c: 7d 60/95 = 63.2; a: 7d 87/95 = 91.6; b: 5h 80/85 = 94.1, though b's fullest window (80) is below a's (87).
-    assert.deepEqual(refs(p), ['c:ready', 'a:ready', 'b:ready'])
-    assert.deepEqual(
-      p.accounts.map((e) => e.limitUse),
-      [63.2, 91.6, 94.1],
-    )
-  })
-
-  it('both limits follow the Handoff Threshold', () => {
-    assert.deepEqual(takeoverLimits(95), { short: 85, long: 95 })
-    assert.deepEqual(takeoverLimits(90), { short: 80, long: 90 })
-    const q = quota([30, 1], [91, 120])
-    assert.equal(planHandoff('claude', [cand('main', q)], NOW).accounts[0]!.state, 'ready')
-    assert.equal(
-      planHandoff('claude', [cand('main', q)], NOW, { limits: takeoverLimits(90) }).accounts[0]!.state,
-      'full',
-    )
+    {
+      const p = planHandoff('claude', [cand('main', quota([10, 2], [96, 72]))], NOW)
+      assert.equal(p.pick, null, 'weekly at 96%')
+      assert.equal(entryOf(p, 'main').state, 'full', 'weekly at 96%')
+      assert.equal(entryOf(p, 'main').resetsAt, at(72), 'weekly at 96% waits for that window')
+      assert.deepEqual(p.earliestReset, { ref: 'claude:main', at: at(72) }, 'weekly at 96%')
+    }
+    {
+      const p = planHandoff('claude', [cand('main', quota([86, 2], [50, 72]))], NOW)
+      assert.equal(entryOf(p, 'main').state, 'full', '5-hour at 86%')
+      assert.equal(
+        entryOf(p, 'main').resetsAt,
+        at(2),
+        'the weekly window is under its limit, so it does not wait for it',
+      )
+    }
+    {
+      assert.deepEqual(takeoverLimits(95), { short: 85, long: 95 }, 'limits follow the Handoff Threshold')
+      assert.deepEqual(takeoverLimits(90), { short: 80, long: 90 }, 'limits follow the Handoff Threshold')
+      const q = quota([30, 1], [91, 120])
+      assert.equal(planHandoff('claude', [cand('main', q)], NOW).accounts[0]!.state, 'ready', 'threshold 95')
+      assert.equal(
+        planHandoff('claude', [cand('main', q)], NOW, { limits: takeoverLimits(90) }).accounts[0]!.state,
+        'full',
+        'threshold 90',
+      )
+    }
   })
 
   it('tells a Long Window by its length: a week or a billing period, from the minutes or the label', () => {
@@ -389,7 +386,7 @@ describe('Takeover Limits per window kind (spec §3.13, ADR-0062)', () => {
 
 describe('planHandoff and an Expired Login (ADR-0071)', () => {
   const expired = { kind: 'expired' as const, since: at(-2), message: 'sign-in expired' }
-  it('never picks it, even with the most room, and says how to fix it', () => {
+  it('never picks it, even with the most room or as a Last Resort, and says how to fix it', () => {
     const plan = planHandoff(
       'claude',
       [cand('main', quota([5, 3]), { loginProblem: expired }), cand('work', quota([40, 3]))],
@@ -400,14 +397,13 @@ describe('planHandoff and an Expired Login (ADR-0071)', () => {
     assert.deepEqual(e.skip, { reason: 'login-expired', command: 'sideby login claude:main' })
     assert.equal(e.state, 'ready')
     assert.equal(plan.accounts.at(-1)?.ref, 'claude:main')
-  })
-
-  it('picks nothing when every account has an Expired Login, also as a Last Resort', () => {
-    const plan = planHandoff('claude', [cand('main', quota([95, 3]), { loginProblem: expired })], NOW, {
-      lastResort: true,
-    })
-    assert.equal(plan.pick, null)
-    assert.equal(plan.earliestReset, undefined)
+    {
+      const plan = planHandoff('claude', [cand('main', quota([95, 3]), { loginProblem: expired })], NOW, {
+        lastResort: true,
+      })
+      assert.equal(plan.pick, null, 'every account expired, as a Last Resort')
+      assert.equal(plan.earliestReset, undefined, 'every account expired, as a Last Resort')
+    }
   })
 })
 
@@ -415,11 +411,11 @@ describe('Room per Session (spec §3.13 "分摊选号", ADR-0083)', () => {
   // 5h at `five`%, weekly at `seven`% resetting in `weekIn` hours.
   const q = (five: number, seven = 0, weekIn = 100) => quota([five, 2], [seven, weekIn])
 
-  it('passes over the emptiest Account when it already runs more sessions per room', () => {
+  it('passes over the emptiest Account when it runs more sessions per room, counting its Same Login group and Pick Records not yet arrived', () => {
     const a = cand('a', q(10), { liveSessions: 3 })
     const b = cand('b', q(40))
     const plan = planHandoff('claude', [a, b], NOW)
-    assert.equal(plan.pick, 'claude:b')
+    assert.equal(plan.pick, 'claude:b', 'own Live Sessions')
     assert.equal(plan.reason, 'room')
     assert.deepEqual(
       plan.accounts.map((e) => [e.ref, e.liveSessions]),
@@ -429,15 +425,37 @@ describe('Room per Session (spec §3.13 "分摊选号", ADR-0083)', () => {
       ],
     )
     assert.equal(planHandoff('claude', [{ ...a, liveSessions: 0 }, b], NOW).pick, 'claude:a')
-  })
-
-  it('counts the Live Sessions of the whole Same Login group', () => {
-    const a = cand('a', q(10), { sameLogin: ['claude:a2'] })
-    const a2 = cand('a2', q(10), { sameLogin: ['claude:a'], liveSessions: 3 })
-    const b = cand('b', q(40))
-    const plan = planHandoff('claude', [a, a2, b], NOW)
-    assert.equal(plan.pick, 'claude:b')
-    assert.equal(plan.accounts.find((e) => e.ref === 'claude:a')?.liveSessions, 3)
+    {
+      const a = cand('a', q(10), { sameLogin: ['claude:a2'] })
+      const a2 = cand('a2', q(10), { sameLogin: ['claude:a'], liveSessions: 3 })
+      const b = cand('b', q(40))
+      const plan = planHandoff('claude', [a, a2, b], NOW)
+      assert.equal(plan.pick, 'claude:b', 'the whole Same Login group')
+      assert.equal(
+        plan.accounts.find((e) => e.ref === 'claude:a')?.liveSessions,
+        3,
+        'the whole Same Login group',
+      )
+    }
+    {
+      const a = cand('a', q(10), { liveSessions: 1 })
+      const b = cand('b', q(50))
+      const rec = (ageSeconds: number, liveAtPick: number) => [
+        { ref: 'claude:a', at: new Date(NOW.getTime() - ageSeconds * 1000).toISOString(), liveAtPick },
+      ]
+      assert.equal(planHandoff('claude', [a, b], NOW).pick, 'claude:a', 'no Pick Record')
+      const fresh = planHandoff('claude', [a, b], NOW, { picks: rec(30, 1) })
+      assert.equal(fresh.pick, 'claude:b', 'a record not yet arrived counts as one more session')
+      assert.equal(fresh.accounts.find((e) => e.ref === 'claude:a')?.liveSessions, 2)
+      assert.equal(planHandoff('claude', [a, b], NOW, { picks: rec(150, 1) }).pick, 'claude:a', 'expired')
+      assert.equal(planHandoff('claude', [a, b], NOW, { picks: rec(30, 0) }).pick, 'claude:a', 'arrived')
+      // A pick that waited for the lock reads its clock after the peer that wrote this one.
+      assert.equal(
+        planHandoff('claude', [a, b], NOW, { picks: rec(-1, 1) }).pick,
+        'claude:b',
+        'just after now',
+      )
+    }
   })
 
   it('puts weekly room that resets within 24 hours before more room elsewhere', () => {
@@ -453,22 +471,6 @@ describe('Room per Session (spec §3.13 "分摊选号", ADR-0083)', () => {
     const thin = planHandoff('claude', [roomy, cand('soon', q(10, 93, 10))], NOW)
     assert.equal(thin.pick, 'claude:roomy')
     assert.equal(thin.accounts.find((e) => e.ref === 'claude:soon')?.expiring, undefined)
-  })
-
-  it('counts a Pick Record until it expires or its Session shows up', () => {
-    const a = cand('a', q(10), { liveSessions: 1 })
-    const b = cand('b', q(50))
-    const rec = (ageSeconds: number, liveAtPick: number) => [
-      { ref: 'claude:a', at: new Date(NOW.getTime() - ageSeconds * 1000).toISOString(), liveAtPick },
-    ]
-    assert.equal(planHandoff('claude', [a, b], NOW).pick, 'claude:a')
-    const fresh = planHandoff('claude', [a, b], NOW, { picks: rec(30, 1) })
-    assert.equal(fresh.pick, 'claude:b', 'a record not yet arrived counts as one more session')
-    assert.equal(fresh.accounts.find((e) => e.ref === 'claude:a')?.liveSessions, 2)
-    assert.equal(planHandoff('claude', [a, b], NOW, { picks: rec(150, 1) }).pick, 'claude:a', 'expired')
-    assert.equal(planHandoff('claude', [a, b], NOW, { picks: rec(30, 0) }).pick, 'claude:a', 'arrived')
-    // A pick that waited for the lock reads its clock after the peer that wrote this one.
-    assert.equal(planHandoff('claude', [a, b], NOW, { picks: rec(-1, 1) }).pick, 'claude:b', 'just after now')
   })
 
   it('a preview reads Pick Records and writes none; a start writes one, so the next pick spreads', async () => {
@@ -505,7 +507,7 @@ describe('Room per Session (spec §3.13 "分摊选号", ADR-0083)', () => {
     })
   })
 
-  it('two picks of one login that have not arrived end one by one as their Sessions show up', async () => {
+  it('picks not arrived end one by one as their Sessions show up, and a start drops the ones that arrived', async () => {
     await withFakeHome(async (h) => {
       await h.write('.claude/settings.json', '{}\n')
       await h.write('.claude.json', JSON.stringify({ oauthAccount: { id: 'main' } }), 0o600)
@@ -538,9 +540,6 @@ describe('Room per Session (spec §3.13 "分摊选号", ADR-0083)', () => {
       live.set('claude:lab', 2)
       assert.equal((await lab())?.liveSessions, 2, 'both arrived')
     })
-  })
-
-  it('a start drops records that arrived, so one never counts again when an older Session ends', async () => {
     await withFakeHome(async (h) => {
       await h.write('.claude/settings.json', '{}\n')
       await h.write('.claude.json', JSON.stringify({ oauthAccount: { id: 'main' } }), 0o600)
@@ -566,11 +565,19 @@ describe('Room per Session (spec §3.13 "分摊选号", ADR-0083)', () => {
       )
       const live = new Map([['claude:lab', 2]])
       const rt = await createRuntime({ env: h.env, picks: { liveSessions: async () => live } })
-      assert.equal((await rt.handoff('claude', { picks: (p) => p.pick })).pick, 'claude:main')
+      assert.equal(
+        (await rt.handoff('claude', { picks: (p) => p.pick })).pick,
+        'claude:main',
+        'an arrived record',
+      )
       // The older Session ends: the arrived record was dropped by that start, so lab counts its one Session only.
       live.set('claude:lab', 1)
       const plan = await rt.handoff('claude', { picks: 'read' })
-      assert.equal(plan.accounts.find((e) => e.ref === 'claude:lab')?.liveSessions, 1)
+      assert.equal(
+        plan.accounts.find((e) => e.ref === 'claude:lab')?.liveSessions,
+        1,
+        'a start drops records that arrived, so one never counts again when an older Session ends',
+      )
     })
   })
 

@@ -134,7 +134,7 @@ it('writes every native AI Task prompt word for word as before the Task Spec', a
   })
 })
 
-it('starts a Portal prompt in its folder, with keys removed and the attachments appended', async () => {
+it('starts a Portal prompt in its folder, or sideby’s own one when it names none, with keys removed, attachments appended and a chosen account remembered', async () => {
   await withFakeHome(async (h) => {
     await seed(h)
     const calls: Calls = { args: [] }
@@ -144,11 +144,11 @@ it('starts a Portal prompt in its folder, with keys removed and the attachments 
     const prompt = `## What to do\nFix the sync problem.\n\n## Context\n- Note: ${KEY}\n- Quote: '$(no)' \`no\`\n`
     const spec = JSON.stringify({ specVersion: 1, lang: 'en', prompt, cwd, files: [png, mp4] })
     const preview = await ask(rt, ['--spec', '-', '--print', '--json'], spec)
-    assert.equal(preview.code, 0)
+    assert.equal(preview.code, 0, 'named folder')
     const p = shape('ask-print', preview.out)
-    assert.equal(p.removedSecrets, true)
-    assert.ok(!p.prompt.includes(KEY))
-    assert.match(p.prompt, /\[key removed\]/)
+    assert.equal(p.removedSecrets, true, 'named folder')
+    assert.ok(!p.prompt.includes(KEY), 'named folder')
+    assert.match(p.prompt, /\[key removed\]/, 'named folder')
     assert.ok(
       p.prompt.endsWith(
         `\n\n## Attached files\n- ${png} (image)\n- ${mp4} (video)\nTo see what a video shows, extract a few frames with ffmpeg first, for example \`ffmpeg -i <video> -vf fps=1 -frames:v 5 frame-%d.png\`.`,
@@ -158,43 +158,43 @@ it('starts a Portal prompt in its folder, with keys removed and the attachments 
     assert.deepEqual(calls.args, [], '--print opens nothing')
 
     const r = await ask(rt, ['--spec', '-', '--json'], spec)
-    assert.equal(r.code, 0)
+    assert.equal(r.code, 0, 'named folder')
     const out = shape('ask', r.out)
-    assert.equal(out.opened, true)
+    assert.equal(out.opened, true, 'named folder')
     assert.equal(out.account, 'claude:main')
-    assert.equal(out.removedSecrets, true)
-    assert.equal(out.attachments.length, 2)
+    assert.equal(out.removedSecrets, true, 'named folder')
+    assert.equal(out.attachments.length, 2, 'named folder')
     const task = await readTask(out.task, rt.paths)
-    assert.equal(task.cwd, cwd)
-    assert.ok(!task.prompt!.includes(KEY))
-    assert.match(task.prompt!, /^## What to do\nFix the sync problem\./)
-    assert.ok(task.prompt!.includes(`## Attached files\n- ${out.attachments[0].path} (image)`))
+    assert.equal(task.cwd, cwd, 'named folder')
+    assert.ok(!task.prompt!.includes(KEY), 'named folder')
+    assert.match(task.prompt!, /^## What to do\nFix the sync problem\./, 'named folder')
+    assert.ok(
+      task.prompt!.includes(`## Attached files\n- ${out.attachments[0].path} (image)`),
+      'named folder',
+    )
     assert.deepEqual(
       task.attachments,
       out.attachments.map((x: { path: string; kind: string }) => ({ path: x.path, kind: x.kind })),
     )
     // The terminal gets only the fixed command, never the prompt.
-    assert.ok(!JSON.stringify(calls.args).includes('sync problem'))
+    assert.ok(!JSON.stringify(calls.args).includes('sync problem'), 'named folder')
     // A Chinese prompt without Markdown headings gets the plain Chinese section.
     const zh = await previewTaskSpec(rt, { lang: 'zh', prompt: '修好它', cwd, files: [png!] } as TaskSpec)
-    assert.equal(zh.prompt, `修好它\n\n附件\n- ${png} (图片)`)
-    assert.equal(zh.removedSecrets, false)
+    assert.equal(zh.prompt, `修好它\n\n附件\n- ${png} (图片)`, 'named folder')
+    assert.equal(zh.removedSecrets, false, 'named folder')
   })
-})
-
-it('uses sideby’s own task folder when a Portal prompt names none, and remembers a chosen account', async () => {
   await withFakeHome(async (h) => {
     await seed(h)
     await h.write('.claude-api/proxy.env', 'ANTHROPIC_BASE_URL=https://api.example.com\n', 0o600)
     const rt = await runtime(h)
     const r = await startTaskSpec(rt, { prompt: 'Do it', account: 'claude:api', remember: true })
     assert.equal(r.account, 'claude:api')
-    assert.equal((await readTask(r.task!, rt.paths)).cwd, join(rt.paths.stateDir, 'ai'))
+    assert.equal((await readTask(r.task!, rt.paths)).cwd, join(rt.paths.stateDir, 'ai'), 'no folder')
     assert.equal(JSON.parse(await readFile(rt.paths.configFile, 'utf8')).ask.account, 'claude:api')
   })
 })
 
-it('refuses a task folder that is missing, a file, outside the home or a link out of it, before copying anything', async () => {
+it('refuses a task folder that is missing, a file, outside the home or swapped for a link, when asked, before the task file is written and before the Host starts', async () => {
   await withFakeHome(async (h) => {
     await seed(h)
     const calls: Calls = { args: [] }
@@ -209,20 +209,21 @@ it('refuses a task folder that is missing, a file, outside the home or a link ou
           ['--spec', '-', ...flags],
           JSON.stringify({ specVersion: 1, prompt: 'x', cwd, files: [png] }),
         )
-        assert.equal(r.code, 1, cwd)
+        assert.equal(r.code, 1, `first check: ${cwd}`)
         const e = shape('error', r.out)
         assert.equal(e.code, 'bad-cwd')
         assert.equal(e.reason, 'bad-cwd')
-        assert.match(e.error, /existing folder in your home/)
+        assert.match(e.error, /existing folder in your home/, 'first check')
       }
     }
-    assert.deepEqual(await taskFiles(rt), [])
-    assert.deepEqual(await readdir(join(rt.paths.stateDir, 'ai', 'attachments')).catch(() => []), [])
-    assert.deepEqual(calls.args, [])
+    assert.deepEqual(await taskFiles(rt), [], 'first check')
+    assert.deepEqual(
+      await readdir(join(rt.paths.stateDir, 'ai', 'attachments')).catch(() => []),
+      [],
+      'first check',
+    )
+    assert.deepEqual(calls.args, [], 'first check')
   })
-})
-
-it('checks the folder again right before the task file is written, and refuses one swapped for a link', async () => {
   await withFakeHome(async (h) => {
     await seed(h)
     const calls: Calls = { args: [] }
@@ -245,7 +246,7 @@ it('checks the folder again right before the task file is written, and refuses o
       ['--spec', '-', '--json'],
       JSON.stringify({ specVersion: 1, prompt: 'x', cwd: work }),
     )
-    assert.equal(r.code, 1)
+    assert.equal(r.code, 1, 'before write')
     const e = shape('error', r.out)
     assert.equal(e.code, 'bad-cwd')
     assert.equal(e.reason, 'bad-cwd')
@@ -262,9 +263,6 @@ it('checks the folder again right before the task file is written, and refuses o
     assert.deepEqual(await taskFiles(rt), [], 'no task file is written')
     assert.deepEqual(calls.args, [], 'no terminal opens')
   })
-})
-
-it('checks the folder again in `ask --run` before the Host starts', async () => {
   await withFakeHome(async (h) => {
     await seed(h)
     await fakeHost(h, 'claude', { exitCode: 4 })
@@ -287,17 +285,17 @@ it('checks the folder again in `ask --run` before the Host starts', async () => 
     const before = process.cwd()
     await assert.rejects(cmdAsk(runArgs(started.task!), io, rt), (err: Error & { code?: string }) => {
       assert.equal(err.code, 'bad-cwd')
-      assert.match(err.message, /changed after the task was prepared/)
+      assert.match(err.message, /changed after the task was prepared/, 'ask --run')
       return true
     })
-    assert.equal(process.cwd(), before)
-    assert.deepEqual(await readHostLog(h, 'claude'), [])
+    assert.equal(process.cwd(), before, 'ask --run')
+    assert.deepEqual(await readHostLog(h, 'claude'), [], 'ask --run')
     // A folder that stayed put starts the Host there.
     await rm(work)
     await h.mkdir('projects/work')
     const again = await startTaskSpec(rt, { prompt: 'Do it', cwd: work })
-    assert.equal(await cmdAsk(runArgs(again.task!), io, rt), 4)
-    assert.equal((await readHostLog(h, 'claude')).length, 1)
+    assert.equal(await cmdAsk(runArgs(again.task!), io, rt), 4, 'ask --run')
+    assert.equal((await readHostLog(h, 'claude')).length, 1, 'ask --run')
   })
 })
 

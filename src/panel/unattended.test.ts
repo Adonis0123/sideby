@@ -103,26 +103,7 @@ const config = async (h: FakeHome) =>
   JSON.parse(await readFile(join(h.env.XDG_CONFIG_HOME ?? h.path('.config'), 'sideby/config.json'), 'utf8'))
 
 describe('the Unattended page (spec §3.37)', () => {
-  it('puts the status in the Panel state, for the computer and not for a session the server runs in', async () => {
-    await withFakeHome(async (h) => {
-      h.env.SIDEBY_UNATTENDED = '1'
-      const p = await panel(h)
-      try {
-        const st = (await p.state()).unattended!
-        assert.equal(st.on, false)
-        assert.equal(st.reason, 'off')
-        assert.equal(st.configured, false)
-        assert.deepEqual(st.schedule, [])
-        const page = (await p.post('/api/unattended')).body as unknown as PanelUnattended
-        assert.equal(page.status.reason, 'off')
-        assert.deepEqual(page.pending, [])
-      } finally {
-        await close(p.server)
-      }
-    })
-  })
-
-  it('turns it on for a chosen time, off again, and gives the request that undoes each', async () => {
+  it('puts the status in the Panel state for the computer, turns it on, off, paused and its options, and gives the request that undoes each (ADR-0094)', async () => {
     await withFakeHome(async (h) => {
       const p = await panel(h)
       try {
@@ -156,9 +137,56 @@ describe('the Unattended page (spec §3.37)', () => {
         await close(p.server)
       }
     })
+    await withFakeHome(async (h) => {
+      h.env.SIDEBY_UNATTENDED = '1'
+      const p = await panel(h)
+      try {
+        const st = (await p.state()).unattended!
+        assert.equal(st.on, false)
+        assert.equal(st.reason, 'off')
+        assert.equal(st.configured, false)
+        assert.deepEqual(st.schedule, [])
+        const page = (await p.post('/api/unattended')).body as unknown as PanelUnattended
+        assert.equal(page.status.reason, 'off')
+        assert.deepEqual(page.pending, [])
+      } finally {
+        await close(p.server)
+      }
+    })
+    await withFakeHome(async (h) => {
+      const rw = await panel(h)
+      try {
+        const askOn = await rw.post('/api/unattended/ask-while-here', { enabled: true })
+        assert.equal(askOn.status, 200)
+        assert.equal(askOn.body.changed, true)
+        assert.equal((askOn.body.status as { askWhileHere: boolean }).askWhileHere, true)
+
+        const awayOn = await rw.post('/api/unattended/when-away', { enabled: true })
+        assert.equal(awayOn.status, 200)
+        assert.equal((awayOn.body.status as { whenAway: { enabled: boolean } }).whenAway.enabled, true)
+
+        const paused = await rw.post('/api/unattended/pause', { for: '90m' })
+        assert.equal(paused.status, 200)
+        assert.equal((paused.body.status as { reason: string }).reason, 'paused')
+        const pausedUntil = (paused.body.status as { effective: { until?: string } }).effective.until
+        assert.ok(pausedUntil)
+        assert.deepEqual(paused.body.undo, { route: '/api/unattended/pause', body: { off: true } })
+
+        const resumed = await rw.post('/api/unattended/pause', { off: true })
+        assert.equal(resumed.status, 200)
+        assert.equal((resumed.body.status as { reason: string }).reason, 'off')
+        assert.deepEqual(resumed.body.undo, { route: '/api/unattended/pause', body: { until: pausedUntil } })
+        const undoRes = resumed.body.undo as { route: string; body: Record<string, unknown> }
+        const restored = await rw.post(undoRes.route, undoRes.body)
+        assert.equal(restored.status, 200)
+        assert.equal((restored.body.status as { effective: { until?: string } }).effective.until, pausedUntil)
+      } finally {
+        await close(rw.server)
+      }
+    })
   })
 
-  it('writes the whole Schedule, refuses a bad Slot without writing, and returns what was there', async () => {
+  it('writes the whole Schedule and the Answer Wait, refuses a bad value without writing, and returns what was there', async () => {
     await withFakeHome(async (h) => {
       const p = await panel(h)
       try {
@@ -194,9 +222,6 @@ describe('the Unattended page (spec §3.37)', () => {
         await close(p.server)
       }
     })
-  })
-
-  it('sets how long a question waits (Answer Wait), refuses another value, and returns what was there', async () => {
     await withFakeHome(async (h) => {
       const p = await panel(h)
       try {
@@ -280,7 +305,7 @@ describe('the Unattended page (spec §3.37)', () => {
     assert.equal(shown(), 30)
   })
 
-  it('lists Pending Decisions with the way back to their Session, marks them done and opens them again', async () => {
+  it('lists Pending Decisions with the way back to their Session and their Project, marks one or a list done and back, and lists the done ones (ADR-0078)', async () => {
     await withFakeHome(async (h) => {
       const p = await panel(h)
       try {
@@ -355,9 +380,6 @@ describe('the Unattended page (spec §3.37)', () => {
         await close(p.server)
       }
     })
-  })
-
-  it('gives each one its Project and state, marks a list done and back in one request, and lists the done ones (ADR-0078)', async () => {
     await withFakeHome(async (h) => {
       const p = await panel(h)
       try {
@@ -509,40 +531,6 @@ describe('the Unattended page (spec §3.37)', () => {
         assert.equal(torn.status, 200)
         assert.equal((torn.body.result as { ok: boolean }).ok, true)
         assert.equal((torn.body.status as { coverage: Record<string, string> }).coverage.agy, 'not-covered')
-      } finally {
-        await close(rw.server)
-      }
-    })
-  })
-
-  it('toggles askWhileHere, whenAway, and pauses/resumes via API routes (ADR-0094)', async () => {
-    await withFakeHome(async (h) => {
-      const rw = await panel(h)
-      try {
-        const askOn = await rw.post('/api/unattended/ask-while-here', { enabled: true })
-        assert.equal(askOn.status, 200)
-        assert.equal(askOn.body.changed, true)
-        assert.equal((askOn.body.status as { askWhileHere: boolean }).askWhileHere, true)
-
-        const awayOn = await rw.post('/api/unattended/when-away', { enabled: true })
-        assert.equal(awayOn.status, 200)
-        assert.equal((awayOn.body.status as { whenAway: { enabled: boolean } }).whenAway.enabled, true)
-
-        const paused = await rw.post('/api/unattended/pause', { for: '90m' })
-        assert.equal(paused.status, 200)
-        assert.equal((paused.body.status as { reason: string }).reason, 'paused')
-        const pausedUntil = (paused.body.status as { effective: { until?: string } }).effective.until
-        assert.ok(pausedUntil)
-        assert.deepEqual(paused.body.undo, { route: '/api/unattended/pause', body: { off: true } })
-
-        const resumed = await rw.post('/api/unattended/pause', { off: true })
-        assert.equal(resumed.status, 200)
-        assert.equal((resumed.body.status as { reason: string }).reason, 'off')
-        assert.deepEqual(resumed.body.undo, { route: '/api/unattended/pause', body: { until: pausedUntil } })
-        const undoRes = resumed.body.undo as { route: string; body: Record<string, unknown> }
-        const restored = await rw.post(undoRes.route, undoRes.body)
-        assert.equal(restored.status, 200)
-        assert.equal((restored.body.status as { effective: { until?: string } }).effective.until, pausedUntil)
       } finally {
         await close(rw.server)
       }

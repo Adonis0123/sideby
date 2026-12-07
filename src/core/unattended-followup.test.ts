@@ -66,7 +66,7 @@ const CODEX = '5e550005-0000-4000-8000-000000000005'
 const REPLY = 'Go with the recommendation and ship it.'
 
 describe('Pending Decisions by Project, with replies in the session (ADR-0078)', () => {
-  it('counts only what the user typed after a decision, never sideby’s or Claude Code’s own lines', async () => {
+  it('counts only what a person typed after a decision (by origin, or none given), never sideby’s or Claude Code’s own lines', async () => {
     await withFakeHome(async (h) => {
       resetMemoStores()
       const state = h.path('.local/state/sideby')
@@ -214,9 +214,6 @@ describe('Pending Decisions by Project, with replies in the session (ADR-0078)',
       assert.ok(cache.includes('pending-replies'))
       assert.ok(!cache.includes(REPLY) && !cache.includes('Yes, do it.'))
     })
-  })
-
-  it('counts a line only when Claude Code says a person made it, or says nothing (ADR-0078)', async () => {
     await withFakeHome(async (h) => {
       resetMemoStores()
       const state = h.path('.local/state/sideby')
@@ -252,6 +249,7 @@ describe('Pending Decisions by Project, with replies in the session (ADR-0078)',
           ['open', undefined],
           ['replied', undefined],
         ],
+        'origin says a peer, or nothing',
       )
     })
   })
@@ -288,7 +286,7 @@ describe('Pending Decisions by Project, with replies in the session (ADR-0078)',
     })
   })
 
-  it('finds records by the names listed, also a Codex one not named by a UUID', async () => {
+  it('finds records by the names listed, also a Codex one not named by a UUID, and skips one older than the decision', async () => {
     await withFakeHome(async (h) => {
       resetMemoStores()
       const state = h.path('.local/state/sideby')
@@ -327,11 +325,9 @@ describe('Pending Decisions by Project, with replies in the session (ADR-0078)',
           ['replied', undefined],
           ['open', 'no-record'],
         ],
+        'by names listed',
       )
     })
-  })
-
-  it('does not open a record that was not written after the decision', async () => {
     await withFakeHome(async (h) => {
       resetMemoStores()
       const state = h.path('.local/state/sideby')
@@ -350,7 +346,7 @@ describe('Pending Decisions by Project, with replies in the session (ADR-0078)',
         accounts: [account(h, 'claude', 'main')],
         stateDir: state,
       })
-      assert.equal(rows[0]!.state, 'open')
+      assert.equal(rows[0]!.state, 'open', 'record older than the decision')
     })
   })
 

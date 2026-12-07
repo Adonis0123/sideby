@@ -71,7 +71,7 @@ describe('loader', () => {
 })
 
 describe('bus', () => {
-  it('times out slow hooks and labels errors with the plugin', async () => {
+  it('times out slow hooks, also one hanging on a bare Promise with nothing else alive, and labels errors with the plugin', async () => {
     const bus = new HookBus({ 'launch.before': 20 })
     bus.add('slow', 'launch.before', {}, () => new Promise((r) => setTimeout(r, 200)))
     await assert.rejects(bus.run('launch.before', 'x', {} as never), /\[slow\] launch.before timed out/)
@@ -83,6 +83,28 @@ describe('bus', () => {
     const res = await iso.runIsolated('doctor.check', 'x', {} as never)
     assert.equal(res[0]!.error!.message, '[bad] boom')
     assert.deepEqual(res[1]!.result, [])
+    const create = new HookBus({ 'account.create.before': 20 })
+    create.add('slow', 'account.create.before', {}, () => new Promise(() => {}))
+    await assert.rejects(
+      create.run('account.create.before', 'demo', {
+        family: demoFamily(),
+        name: 'x',
+        api: false,
+        accounts: [],
+        config: {},
+      }),
+      /\[slow\] account.create.before timed out/,
+    )
+    const { execFileSync } = await import('node:child_process')
+    const busUrl = new URL('./bus.ts', import.meta.url).href
+    const script = [
+      `const { HookBus } = await import(${JSON.stringify(busUrl)})`,
+      "const b = new HookBus({ 'account.create.before': 50 })",
+      "b.add('stuck', 'account.create.before', {}, () => new Promise(() => {}))",
+      "try { await b.run('account.create.before', 'demo', {}); console.log('no error') } catch (e) { console.log(String(e.message)) }",
+    ].join('\n')
+    const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' })
+    assert.match(out, /timed out/)
   })
 })
 
@@ -111,7 +133,7 @@ describe('account-script', () => {
     })
   })
 
-  it('stops the launch with the tail of stderr when the script fails', async () => {
+  it('stops the launch with the tail of stderr when the script fails, also while the event loop is saturated', async () => {
     await withFakeHome(async (h) => {
       const lines = Array.from({ length: 30 }, (_, i) => `echo line${i} >&2`).join('\n')
       const rt = await prepared(h, `#!/bin/sh\n${lines}\nexit 7\n`)
@@ -122,9 +144,6 @@ describe('account-script', () => {
         return true
       })
     })
-  })
-
-  it('keeps the tail of stderr while the event loop is saturated', async () => {
     // Guard against going back to a pipe plus a short drain timer, which dropped the tail on a loaded runner. Busy
     // chunks longer than such a timer run while the script writes and exits; in-process load alone does not
     // reliably reproduce the race, so the script also checks that its stderr is a regular file, the contract.
@@ -185,7 +204,7 @@ describe('account.create.before', () => {
     })
   })
 
-  it('a refusing hook stops creation before anything is written', async () => {
+  it('a refusing or crashing hook stops creation before anything is written and names the plugin', async () => {
     await withFakeHome(async (h) => {
       await seedDemoMain(h.write)
       const rt = await createRuntime({ env: h.env, builtins: [asBuiltin(oneSubscription)] })
@@ -201,6 +220,17 @@ describe('account.create.before', () => {
       const api = await rt.createAccount('demo', 'second', { api: true })
       assert.equal(api.ok, true)
       assert.equal(api.account.kind, 'api')
+    })
+    await withFakeHome(async (h) => {
+      await seedDemoMain(h.write)
+      const crash = demoPlugin(demoFamily(), (api) => {
+        api.on('account.create.before', () => {
+          throw new Error('boom')
+        })
+      })
+      const rt = await createRuntime({ env: h.env, builtins: [asBuiltin(crash)] })
+      await assert.rejects(rt.createAccount('demo', 'work'), /\[demo-family\] boom; nothing was created/)
+      await assert.rejects(stat(h.path('.demo-work')), { code: 'ENOENT' })
     })
   })
 
@@ -227,57 +257,28 @@ describe('account.create.before', () => {
       ])
     })
   })
-
-  it('times out a hook that hangs on a bare Promise even when nothing else keeps the process alive', async () => {
-    const { execFileSync } = await import('node:child_process')
-    const bus = new URL('./bus.ts', import.meta.url).href
-    const script = [
-      `const { HookBus } = await import(${JSON.stringify(bus)})`,
-      "const b = new HookBus({ 'account.create.before': 50 })",
-      "b.add('stuck', 'account.create.before', {}, () => new Promise(() => {}))",
-      "try { await b.run('account.create.before', 'demo', {}); console.log('no error') } catch (e) { console.log(String(e.message)) }",
-    ].join('\n')
-    const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' })
-    assert.match(out, /timed out/)
-  })
-
-  it('a hook that crashes or hangs also stops creation and names the plugin', async () => {
-    await withFakeHome(async (h) => {
-      await seedDemoMain(h.write)
-      const crash = demoPlugin(demoFamily(), (api) => {
-        api.on('account.create.before', () => {
-          throw new Error('boom')
-        })
-      })
-      const rt = await createRuntime({ env: h.env, builtins: [asBuiltin(crash)] })
-      await assert.rejects(rt.createAccount('demo', 'work'), /\[demo-family\] boom; nothing was created/)
-      await assert.rejects(stat(h.path('.demo-work')), { code: 'ENOENT' })
-
-      const bus = new HookBus({ 'account.create.before': 20 })
-      bus.add('slow', 'account.create.before', {}, () => new Promise(() => {}))
-      await assert.rejects(
-        bus.run('account.create.before', 'demo', {
-          family: demoFamily(),
-          name: 'x',
-          api: false,
-          accounts: [],
-          config: {},
-        }),
-        /\[slow\] account.create.before timed out/,
-      )
-    })
-  })
 })
 
 describe('logoProblem', () => {
   const path = 'M0 0h24v24H0z'
-  it('accepts colour washes made of numbers and hex colours, and the built-in marks', async () => {
+  it('accepts colour washes of numbers and hex colours and the built-in marks, and rejects any other wash or too many', async () => {
     const { BUILTIN_LOGOS } = await import('../families/logos.ts')
     assert.equal(
       logoProblem({ path, color: '#3186FF', gradients: [{ from: [4, 8], to: [10, 15], color: '#00B95C' }] }),
       null,
     )
     for (const logo of Object.values(BUILTIN_LOGOS)) assert.equal(logoProblem(logo), null)
+    const wash = { from: [0, 0], to: [24, 24], color: '#fff' }
+    for (const gradients of [
+      'red',
+      [{ ...wash, color: 'url(#x)' }],
+      [{ ...wash, from: ['0', 0] }],
+      [{ ...wash, to: [0] }],
+      [{ ...wash, from: [0, Number.NaN] }],
+      [{ ...wash, from: [0, 1e9] }],
+      Array(5).fill(wash),
+    ])
+      assert.match(logoProblem({ path, gradients }) ?? '', /logo\.gradients/)
   })
 
   it('keeps the washes of a mark when the Family registers, and nothing else a plugin put on them', async () => {
@@ -295,19 +296,6 @@ describe('logoProblem', () => {
         gradients: [{ from: [4, 8], to: [10, 15], color: '#00B95C' }],
       })
     })
-  })
-  it('rejects a wash that could carry anything but numbers and a hex colour, or too many washes', () => {
-    const wash = { from: [0, 0], to: [24, 24], color: '#fff' }
-    for (const gradients of [
-      'red',
-      [{ ...wash, color: 'url(#x)' }],
-      [{ ...wash, from: ['0', 0] }],
-      [{ ...wash, to: [0] }],
-      [{ ...wash, from: [0, Number.NaN] }],
-      [{ ...wash, from: [0, 1e9] }],
-      Array(5).fill(wash),
-    ])
-      assert.match(logoProblem({ path, gradients }) ?? '', /logo\.gradients/)
   })
 })
 

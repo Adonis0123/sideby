@@ -46,7 +46,7 @@ async function codexHome(h: FakeHome) {
 }
 
 describe('Live Sessions: edge cases from review', () => {
-  it('leaves out a process whose environment cannot be read instead of giving it to the Main Account', async () => {
+  it('leaves out what it cannot tie to an Account, check or read, and says so instead of guessing', async () => {
     await withFakeHome(async (h) => {
       await codexHome(h)
       const open = await h.write(
@@ -71,9 +71,6 @@ describe('Live Sessions: edge cases from review', () => {
       assert.equal(r.problems.length, 1)
       assert.match(r.problems[0]!, /could not tell which account codex process 701 runs as/)
     })
-  })
-
-  it('leaves out a Claude or Grok record whose start time cannot be checked, and says so', async () => {
     await withFakeHome(async (h) => {
       await h.write('.claude/settings.json', '{}')
       await h.write(
@@ -107,51 +104,6 @@ describe('Live Sessions: edge cases from review', () => {
         r.problems.some((p) => /grok:main: an entry of .*active_sessions\.json has no start time/.test(p)),
       )
     })
-  })
-
-  it('reads only the Codex subcommand, not words of the prompt', async () => {
-    await withFakeHome(async (h) => {
-      await codexHome(h)
-      const open = await h.write(
-        `.codex/sessions/2026/10/20/rollout-2026-10-20T14-11-32-${ID3}.jsonl`,
-        rollout(ID3, '/w/c'),
-      )
-      const rt = await createRuntime({ env: h.env })
-      const run = (command: string) =>
-        listLiveSessions(rt, { only: 'codex:main' }, deps([proc(700, command)], { 700: {} }, { 700: [open] }))
-      assert.equal((await run('codex exec fix mcp tests')).sessions.length, 1)
-      assert.equal((await run('codex -m mcp "fix the login page"')).sessions.length, 1)
-      assert.equal((await run('codex -c model=x app-server --listen unix://')).sessions.length, 0)
-      assert.equal((await run('node /opt/codex.js mcp-server')).sessions.length, 0)
-    })
-  })
-
-  it("does not take a rollout in a neighbouring directory for the Account's session", async () => {
-    await withFakeHome(async (h) => {
-      await codexHome(h)
-      await h.write(
-        `.codex/sessions/2026/10/19/rollout-2026-10-19T10-00-00-${ID2}.jsonl`,
-        rollout(ID2, '/w/old'),
-      )
-      const next = await h.write(
-        `.codex/sessions-backup/rollout-2026-10-20T14-11-32-${ID3}.jsonl`,
-        rollout(ID3, '/w/c'),
-      )
-      const rt = await createRuntime({ env: h.env })
-      const r = await listLiveSessions(
-        rt,
-        { only: 'codex:main' },
-        deps([proc(700, 'codex')], { 700: {} }, { 700: [next] }),
-      )
-      // The open file is outside sessions/, so the Account's newest rollout is shown, as a guess.
-      assert.deepEqual(
-        r.sessions.map((s) => [s.sessionId, s.guessed]),
-        [[ID2, true]],
-      )
-    })
-  })
-
-  it('reports a session folder it cannot read instead of showing no session', async () => {
     if (process.getuid?.() === 0) return // root reads every folder
     await withFakeHome(async (h) => {
       await codexHome(h)
@@ -188,12 +140,53 @@ describe('Live Sessions: edge cases from review', () => {
       }
     })
   })
+
+  it('ties a Codex process to a session only by its subcommand and an open rollout inside sessions/', async () => {
+    await withFakeHome(async (h) => {
+      await codexHome(h)
+      const open = await h.write(
+        `.codex/sessions/2026/10/20/rollout-2026-10-20T14-11-32-${ID3}.jsonl`,
+        rollout(ID3, '/w/c'),
+      )
+      const rt = await createRuntime({ env: h.env })
+      const run = (command: string) =>
+        listLiveSessions(rt, { only: 'codex:main' }, deps([proc(700, command)], { 700: {} }, { 700: [open] }))
+      assert.equal((await run('codex exec fix mcp tests')).sessions.length, 1)
+      assert.equal((await run('codex -m mcp "fix the login page"')).sessions.length, 1)
+      assert.equal((await run('codex -c model=x app-server --listen unix://')).sessions.length, 0)
+      assert.equal((await run('node /opt/codex.js mcp-server')).sessions.length, 0)
+    })
+    await withFakeHome(async (h) => {
+      await codexHome(h)
+      await h.write(
+        `.codex/sessions/2026/10/19/rollout-2026-10-19T10-00-00-${ID2}.jsonl`,
+        rollout(ID2, '/w/old'),
+      )
+      const next = await h.write(
+        `.codex/sessions-backup/rollout-2026-10-20T14-11-32-${ID3}.jsonl`,
+        rollout(ID3, '/w/c'),
+      )
+      const rt = await createRuntime({ env: h.env })
+      const r = await listLiveSessions(
+        rt,
+        { only: 'codex:main' },
+        deps([proc(700, 'codex')], { 700: {} }, { 700: [next] }),
+      )
+      // The open file is outside sessions/, so the Account's newest rollout is shown, as a guess.
+      assert.deepEqual(
+        r.sessions.map((s) => [s.sessionId, s.guessed]),
+        [[ID2, true]],
+      )
+    })
+  })
 })
 
 describe('clipboard programs that misbehave', () => {
   const script = (body: string) => `#!${process.execPath}\n${body}\n`
 
-  it('survives a program that closes its input early, and tries the next one', async () => {
+  it('survives a program that closes its input early or hangs, and tries the next one', {
+    timeout: 10_000,
+  }, async () => {
     await withFakeHome(async (h) => {
       await writeFile(join(h.bin, 'xclip'), script('process.exit(0)'), { mode: 0o755 })
       await writeFile(
@@ -207,9 +200,6 @@ describe('clipboard programs that misbehave', () => {
       // xclip closes its input without reading: EPIPE must not end sideby; wl-copy then gets the text.
       assert.equal(await copyToClipboard(text, { PATH: h.bin }, 'linux'), 'wl-copy')
     })
-  })
-
-  it('gives up on a program that hangs, within the timeout', { timeout: 10_000 }, async () => {
     await withFakeHome(async (h) => {
       const envOut = join(h.bin, 'pbcopy-env.json')
       await writeFile(
@@ -244,7 +234,7 @@ describe('title checks end with the Host', () => {
     kind: 'subscription',
   })
 
-  it('stopping ends a check still running', async () => {
+  it('stopping ends a check still running, and a check that never answers does not block the next one', async () => {
     await withFakeHome(async (h) => {
       let seen: AbortSignal | undefined
       const hanging: LiveSessionDeps = {
@@ -270,9 +260,6 @@ describe('title checks end with the Host', () => {
       assert.ok(seen, 'the check did not get a signal to stop it')
       assert.equal(seen.aborted, true)
     })
-  })
-
-  it('a check that never answers does not block the next one', async () => {
     await withFakeHome(async (h) => {
       await h.write(
         '.claude-002/sessions/901.json',

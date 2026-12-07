@@ -24,37 +24,41 @@ describe('orderGroups', () => {
   const items = [item(1, '/a', 10), item(2, '/b', 30), item(3, '/a', 20), item(4, '', 40)]
   const keyOf = (o: { project: string }) => o.project
 
-  it('orders groups by their best item, the group without a key last, and items by score inside', () => {
-    const r = orderGroups(items, keyOf)
-    assert.deepEqual(
-      r.groups.map((g) => [g.key, g.sessions]),
-      [
-        ['/b', 1],
-        ['/a', 2],
-        ['', 1],
-      ],
-    )
-    assert.deepEqual(
-      r.items.map((x) => x.id),
-      [2, 3, 1, 4],
-    )
-  })
-
-  it('counts a folded group but leaves its items out', () => {
-    const r = orderGroups(items, keyOf, new Set(['/a']))
-    assert.equal(r.groups.find((g) => g.key === '/a')?.sessions, 2)
-    assert.deepEqual(
-      r.items.map((x) => x.id),
-      [2, 4],
-    )
-  })
-
-  it('keeps a fixed order, as days have, whatever the scores', () => {
-    const days = [item(1, 'older', 99), item(2, 'today', 1), item(3, 'week', 50)]
-    const r = orderGroups(days, keyOf, new Set(), DAY_GROUPS)
-    assert.deepEqual(
-      r.groups.map((g) => g.key),
-      ['today', 'week', 'older'],
-    )
+  it('orders groups by their best item or a fixed order, counting folded groups without their items', () => {
+    {
+      const r = orderGroups(items, keyOf)
+      assert.deepEqual(
+        r.groups.map((g) => [g.key, g.sessions]),
+        [
+          ['/b', 1],
+          ['/a', 2],
+          ['', 1],
+        ],
+        'by best item, no key last',
+      )
+      assert.deepEqual(
+        r.items.map((x) => x.id),
+        [2, 3, 1, 4],
+        'items by score inside',
+      )
+    }
+    {
+      const r = orderGroups(items, keyOf, new Set(['/a']))
+      assert.equal(r.groups.find((g) => g.key === '/a')?.sessions, 2, 'folded group counted')
+      assert.deepEqual(
+        r.items.map((x) => x.id),
+        [2, 4],
+        'folded group items left out',
+      )
+    }
+    {
+      const days = [item(1, 'older', 99), item(2, 'today', 1), item(3, 'week', 50)]
+      const r = orderGroups(days, keyOf, new Set(), DAY_GROUPS)
+      assert.deepEqual(
+        r.groups.map((g) => g.key),
+        ['today', 'week', 'older'],
+        'fixed day order whatever the scores',
+      )
+    }
   })
 })

@@ -96,7 +96,7 @@ describe('Claude quota from /usage (ADR-0063)', () => {
   // 18:00 in Singapore.
   const NOW = Date.parse('2026-10-30T10:00:00.000Z')
 
-  it('reads the session, the week and a named week, each reset at its next occurrence', () => {
+  it('reads the session, the week and a named week, each reset at its next occurrence, or nothing rather than a guess', () => {
     const text = usageText('resets Oct 30 at 8:30pm (Asia/Singapore)', 'resets Nov 2 at 4am (Asia/Singapore)')
     assert.deepEqual(usageQuota(text, NOW), [
       { label: '5h', windowMinutes: 300, usedPercent: 16, resetsAt: '2026-10-30T12:30:00.000Z' },
@@ -109,23 +109,19 @@ describe('Claude quota from /usage (ADR-0063)', () => {
         resetsAt: '2026-11-01T20:00:00.000Z',
       },
     ])
-  })
-
-  it('rolls a reset over into the next year, and reads a time without a date', () => {
     const dec30 = Date.parse('2026-12-30T12:00:00.000Z')
     assert.equal(
       resetInstant('resets Jan 2 at 4am (Asia/Singapore)', dec30, 10080),
       Date.parse('2027-01-01T20:00:00.000Z'),
+      'next year',
     )
     assert.equal(
       resetInstant('resets Dec 30 at 11am (America/New_York)', dec30, 300),
       Date.parse('2026-12-30T16:00:00.000Z'),
+      'same day',
     )
     const newYearsEve = Date.parse('2026-12-31T23:00:00.000Z')
     assert.equal(resetInstant('resets 1am (UTC)', newYearsEve, 300), Date.parse('2027-01-01T01:00:00.000Z'))
-  })
-
-  it('returns nothing rather than a guess when a line or a reset does not parse', () => {
     const ok = 'resets Nov 2 at 4am (Asia/Singapore)'
     for (const text of [
       usageText('resets Oct 30 at 8:30pm (Asia/Singapore)', ok).replace('16% used', 'lots used'),
@@ -140,7 +136,7 @@ describe('Claude quota from /usage (ADR-0063)', () => {
     assert.equal(resetInstant('resets Feb 30 at 4am (UTC)', NOW, 10080), null)
   })
 
-  it('explains an answer that is not a local /usage, and never repeats its words', () => {
+  it('explains a failed answer without repeating its words, and marks only a Host error with the expiry phrase as an Expired Login (ADR-0071, Q10)', () => {
     const text = usageText('resets Oct 30 at 8:30pm (Asia/Singapore)', 'resets Nov 2 at 4am (Asia/Singapore)')
     const cases: [unknown, RegExp][] = [
       [answer(text, { num_turns: 1 }), /cannot report quota/],
@@ -161,15 +157,12 @@ describe('Claude quota from /usage (ADR-0063)', () => {
       }
       for (const p of PRIVATE) assert.ok(!JSON.stringify(q).includes(p), p)
     }
-  })
-
-  it('marks only an answer with a known expiry phrase as an Expired Login (ADR-0071, Q10)', () => {
     const q = claudeUsageAnswer(
       answer('Login reached its time limit · Please run /login', { is_error: true }),
       acct('work'),
       NOW,
     )
-    assert.equal(q.status === 'unavailable' && q.loginExpired, true)
+    assert.equal(q.status === 'unavailable' && q.loginExpired, true, 'expiry phrase')
     for (const text of [
       'Not logged in · Please run /login',
       'Please run /login',
@@ -182,22 +175,19 @@ describe('Claude quota from /usage (ADR-0063)', () => {
       }
     }
     const other = claudeUsageAnswer('nope', acct('work'), NOW)
-    assert.equal(other.status === 'unavailable' && other.loginExpired, undefined)
-  })
-
-  it('never takes a model reply that quotes the phrase for an expiry; a Host error result with it still is', () => {
+    assert.equal(other.status === 'unavailable' && other.loginExpired, undefined, 'not JSON')
     const phrase = 'Login reached its time limit · Please run /login'
     const reply = claudeUsageAnswer(
       answer(`You asked about "${phrase}"`, { num_turns: 1, is_error: false, local_command: undefined }),
       acct('work'),
       NOW,
     )
-    assert.equal(reply.status === 'unavailable' && reply.loginExpired, undefined)
-    assert.match(reply.status === 'unavailable' ? reply.detail! : '', /cannot report quota/)
+    assert.equal(reply.status === 'unavailable' && reply.loginExpired, undefined, 'model reply')
+    assert.match(reply.status === 'unavailable' ? reply.detail! : '', /cannot report quota/, 'model reply')
     const turnError = claudeUsageAnswer(answer(phrase, { num_turns: 1, is_error: true }), acct('work'), NOW)
-    assert.equal(turnError.status === 'unavailable' && turnError.loginExpired, undefined)
+    assert.equal(turnError.status === 'unavailable' && turnError.loginExpired, undefined, 'turn error')
     const host = claudeUsageAnswer(answer(phrase, { is_error: true }), acct('work'), NOW)
-    assert.equal(host.status === 'unavailable' && host.loginExpired, true)
+    assert.equal(host.status === 'unavailable' && host.loginExpired, true, 'Host error')
   })
 
   it('asks each subscription Account without a session and keeps only the Quota', async () => {

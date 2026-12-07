@@ -20,7 +20,7 @@ describe('sideby update (spec §3.23)', () => {
     return { url: `http://127.0.0.1:${port}`, close: () => new Promise<void>((r) => server.close(() => r())) }
   }
 
-  it('says when this is the newest version, and names the command where it cannot update itself', async () => {
+  it('says when this is the newest version, names the command where it cannot update itself, and reports a registry it cannot reach with what to do', async () => {
     await withFakeHome(async (h) => {
       const { packageVersion } = await import('../core/version.ts')
       const same = await fakeRegistry(packageVersion())
@@ -50,6 +50,40 @@ describe('sideby update (spec §3.23)', () => {
       } finally {
         await newer.close()
       }
+      const down = await sideby(h, ['update', '--json'], { SIDEBY_UPDATE_REGISTRY: 'http://127.0.0.1:9' })
+      assert.equal(down.code, 1)
+      assert.match(String(checkSchema('error', down.out).error), /could not reach http:\/\/127\.0\.0\.1:9/)
+
+      const { cmdUpdate } = await import('./commands.ts')
+      const { parseArgs } = await import('./args.ts')
+      const { bindUpdateDeps } = await import('../core/update.ts')
+      await h.write('.agents/skills/sideby/SKILL.md', '---\nname: sideby\nmetadata:\n  version: 0.0.1\n---\n')
+      const unbind = bindUpdateDeps({
+        fetch: (async () => new Response(JSON.stringify({ latest: '99.0.0' }))) as typeof fetch,
+        packageDir: async () => join(h.home, '.nvm/versions/node/v22/lib/node_modules/sideby'),
+        writable: async () => true,
+        alive: () => false,
+        exec: async (file) => ({ code: file === 'npx' ? 1 : 0, output: '' }),
+        appInstalled: async () => false,
+        autostartInstalled: async () => false,
+      })
+      const env = process.env
+      const { SIDEBY_NO_UPDATE_NOTIFIER: _off, ...fake } = h.env
+      process.env = fake as NodeJS.ProcessEnv
+      const out: string[] = []
+      try {
+        const code = await cmdUpdate(parseArgs(['--yes', '--json'], ['json', 'yes']), {
+          out: (s) => out.push(s),
+          err: () => {},
+        })
+        assert.equal(code, 0, out.join('\n'))
+      } finally {
+        process.env = env
+        unbind()
+      }
+      const full = checkSchema('update', out.join('\n'))
+      assert.deepEqual([full.updated, full.skillUpdated], [true, false], 'skill update fails')
+      assert.match(String(full.skillMessage), /run it yourself/)
     })
   })
 
@@ -84,52 +118,6 @@ describe('sideby update (spec §3.23)', () => {
       assert.deepEqual(await readHostLog(h, 'npm'), [], 'the CLI is never installed')
       const text = await sideby(h, ['update', '--skill', '--yes'], env)
       assert.match(text.out, /99\.0\.0 is available; updating sideby itself is separate: `sideby update`/)
-    })
-  })
-
-  it('a full update whose skill update fails says why in the JSON (skillMessage)', async () => {
-    await withFakeHome(async (h) => {
-      // In this process: a child runs from the source checkout, which sideby never updates itself.
-      const { cmdUpdate } = await import('./commands.ts')
-      const { parseArgs } = await import('./args.ts')
-      const { bindUpdateDeps } = await import('../core/update.ts')
-      await h.write('.agents/skills/sideby/SKILL.md', '---\nname: sideby\nmetadata:\n  version: 0.0.1\n---\n')
-      const unbind = bindUpdateDeps({
-        fetch: (async () => new Response(JSON.stringify({ latest: '99.0.0' }))) as typeof fetch,
-        packageDir: async () => join(h.home, '.nvm/versions/node/v22/lib/node_modules/sideby'),
-        writable: async () => true,
-        alive: () => false,
-        // The install succeeds; the skills tool fails.
-        exec: async (file) => ({ code: file === 'npx' ? 1 : 0, output: '' }),
-        appInstalled: async () => false,
-        autostartInstalled: async () => false,
-      })
-      const env = process.env
-      const { SIDEBY_NO_UPDATE_NOTIFIER: _off, ...fake } = h.env
-      process.env = fake as NodeJS.ProcessEnv
-      const out: string[] = []
-      try {
-        const code = await cmdUpdate(parseArgs(['--yes', '--json'], ['json', 'yes']), {
-          out: (s) => out.push(s),
-          err: () => {},
-        })
-        assert.equal(code, 0, out.join('\n'))
-      } finally {
-        process.env = env
-        unbind()
-      }
-      const data = checkSchema('update', out.join('\n'))
-      assert.deepEqual([data.updated, data.skillUpdated], [true, false])
-      assert.match(String(data.skillMessage), /run it yourself/)
-    })
-  })
-
-  it('reports a registry it cannot reach as an error with what to do', async () => {
-    await withFakeHome(async (h) => {
-      const r = await sideby(h, ['update', '--json'], { SIDEBY_UPDATE_REGISTRY: 'http://127.0.0.1:9' })
-      assert.equal(r.code, 1)
-      const data = checkSchema('error', r.out)
-      assert.match(String(data.error), /could not reach http:\/\/127\.0\.0\.1:9/)
     })
   })
 })

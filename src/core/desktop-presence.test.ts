@@ -69,7 +69,7 @@ describe('Desktop Presence parsers and probe (ADR-0094)', () => {
     })
   })
 
-  it('classifies SSH, WSL, CI and non-darwin environments as not-local without spawning ioreg', async () => {
+  it('answers unknown with a reason: not-local without spawning ioreg, probe-blocked on EPERM, probe-failed on timeouts', async () => {
     let calls = 0
     const exec = async () => {
       calls++
@@ -89,9 +89,15 @@ describe('Desktop Presence parsers and probe (ADR-0094)', () => {
     assert.equal(ssh.reason, 'not-local')
     assert.equal(ssh.source, 'none')
     assert.equal(calls, 0)
-  })
+    const cached = await probeDesktopPresence({
+      env: { SSH_CLIENT: '1.2.3.4' },
+      platform: 'darwin',
+      uid: 501,
+      now: new Date(2026, 10, 29, 20, 0, 0),
+      cacheMs: 5000,
+    })
+    assert.equal(cached.reason, 'not-local', 'cacheMs without mock exec')
 
-  it('returns probe-blocked on EPERM and probe-failed on timeouts', async () => {
     assert.ok(HOOK_PRESENCE_TIMEOUT_MS >= 100)
     const blocked = await probeDesktopPresence({
       env: {},
@@ -145,7 +151,7 @@ describe('Desktop Presence parsers and probe (ADR-0094)', () => {
     )
   })
 
-  it('resolves locked even if idle probe times out, and distinguishes active vs idle', async () => {
+  it('classifies locked (past the grace, ADR-0100), locked-briefly, active and idle', async () => {
     const lockedFast = await probeDesktopPresence({
       env: {},
       platform: 'darwin',
@@ -179,9 +185,7 @@ describe('Desktop Presence parsers and probe (ADR-0094)', () => {
       }),
     })
     assert.deepEqual([idle.state, idle.reason, idle.idleSeconds], ['away', 'idle', AWAY_IDLE_SECONDS])
-  })
 
-  it('does not count a lock held under the grace as away (ADR-0100)', async () => {
     const lockedFor = (seconds: number) =>
       probeDesktopPresence({
         env: {},
@@ -195,17 +199,5 @@ describe('Desktop Presence parsers and probe (ADR-0094)', () => {
     assert.deepEqual([brief.state, brief.reason, brief.locked], ['here', 'locked-briefly', true])
     const long = await lockedFor(LOCK_GRACE_SECONDS)
     assert.deepEqual([long.state, long.reason, long.locked], ['away', 'locked', true])
-  })
-
-  it('reuses cached readings within 5 seconds when opted into cacheMs without mock exec', async () => {
-    const base = new Date(2026, 10, 29, 20, 0, 0)
-    const cached = await probeDesktopPresence({
-      env: { SSH_CLIENT: '1.2.3.4' },
-      platform: 'darwin',
-      uid: 501,
-      now: base,
-      cacheMs: 5000,
-    })
-    assert.equal(cached.reason, 'not-local')
   })
 })

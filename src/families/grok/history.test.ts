@@ -80,7 +80,7 @@ async function parsedAll(h: FakeHome) {
 }
 
 describe('grok history reader', () => {
-  it('lists one file per session folder, signed by the chat file and summary.json', async () => {
+  it('lists one file per session folder and parses its metadata, prompts and replies, never system prompts, synthetic turns, tools or reasoning', async () => {
     await withFakeHome(async (h) => {
       assert.deepEqual(await grokHistory.list(account(h), []), [])
       await seed(h)
@@ -88,9 +88,6 @@ describe('grok history reader', () => {
       assert.equal(files.length, 2)
       assert.ok(files.every((f) => f.path.endsWith('/chat_history.jsonl') && f.sig.includes('|')))
     })
-  })
-
-  it('parses title, cwd, repository root, branch, model, times, prompts and replies', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
       const s = (await parsedAll(h)).find((x) => x?.sessionId === SID)
@@ -108,9 +105,15 @@ describe('grok history reader', () => {
       assert.equal(s.messages, 3)
       assert.equal(s.script, false)
     })
-  })
-
-  it('keeps system prompts, synthetic turns, tool calls, tool output and reasoning out', async () => {
+    await withFakeHome(async (h) => {
+      await seed(h)
+      const s = (await parsedAll(h)).find((x) => x?.sessionId === BOT)
+      assert.equal(s?.script, true)
+      assert.equal(s?.title, 'nightly report')
+      assert.equal(s?.titleFrom, 'prompt')
+      assert.equal(s?.cwd, '/work/bot')
+      assert.equal(s?.startedAt, new Date(1_760_000_000_000).toISOString())
+    })
     await withFakeHome(async (h) => {
       await seed(h)
       const text = JSON.stringify(await parsedAll(h))
@@ -123,18 +126,6 @@ describe('grok history reader', () => {
         'TOOL_RESULT_AS_USER',
       ])
         assert.ok(!text.includes(secret), secret)
-    })
-  })
-
-  it('marks a headless session as a Script Session titled by its first prompt', async () => {
-    await withFakeHome(async (h) => {
-      await seed(h)
-      const s = (await parsedAll(h)).find((x) => x?.sessionId === BOT)
-      assert.equal(s?.script, true)
-      assert.equal(s?.title, 'nightly report')
-      assert.equal(s?.titleFrom, 'prompt')
-      assert.equal(s?.cwd, '/work/bot')
-      assert.equal(s?.startedAt, new Date(1_760_000_000_000).toISOString())
     })
   })
 

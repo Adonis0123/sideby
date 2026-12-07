@@ -1,6 +1,6 @@
 // Short commands: writing config aliases and keeping the shell-init files in sync (Panel and `new --alias`).
 import assert from 'node:assert/strict'
-import { chmod, readFile, stat, symlink } from 'node:fs/promises'
+import { chmod, lstat, readFile, stat, symlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { asBuiltin, demoPlugin, seedDemoMain } from '../../testing/demo.ts'
@@ -12,7 +12,7 @@ import { SHELL_INIT_HEADER, shellInitGeneration, shellInitScript, writeShellInit
 const CONFIG = '.config/sideby/config.json'
 
 describe('addConfigAlias', () => {
-  it('keeps every other key, their order and $schema, writes 2-space JSON and keeps the mode', async () => {
+  it('keeps every other key, their order, $schema and the mode; creates the file at mode 600; writes through a link', async () => {
     await withFakeHome(async (h) => {
       const before = {
         $schema: 'https://unpkg.com/sideby/schemas/config.json',
@@ -33,24 +33,37 @@ describe('addConfigAlias', () => {
       assert.equal((await addConfigAlias(h.path(CONFIG), 'cc008', 'claude:008')).status, 'exists')
       assert.equal(await readFile(h.path(CONFIG), 'utf8'), text)
     })
-  })
-
-  it('adds an aliases key at the end, or creates the file with $schema, mode 600', async () => {
     await withFakeHome(async (h) => {
       await addConfigAlias(h.path(CONFIG), 'cc001', 'claude:001')
-      assert.deepEqual(JSON.parse(await readFile(h.path(CONFIG), 'utf8')), {
-        $schema: 'https://unpkg.com/sideby/schemas/config.json',
-        aliases: { cc001: 'claude:001' },
-      })
-      assert.equal((await stat(h.path(CONFIG))).mode & 0o777, 0o600)
+      assert.deepEqual(
+        JSON.parse(await readFile(h.path(CONFIG), 'utf8')),
+        {
+          $schema: 'https://unpkg.com/sideby/schemas/config.json',
+          aliases: { cc001: 'claude:001' },
+        },
+        'created file',
+      )
+      assert.equal((await stat(h.path(CONFIG))).mode & 0o777, 0o600, 'created file mode')
       await h.write(CONFIG, JSON.stringify({ ignore: ['claude:x'] }))
       await addConfigAlias(h.path(CONFIG), 'cc002', 'claude:002')
-      assert.deepEqual(Object.keys(JSON.parse(await readFile(h.path(CONFIG), 'utf8'))), ['ignore', 'aliases'])
+      assert.deepEqual(
+        Object.keys(JSON.parse(await readFile(h.path(CONFIG), 'utf8'))),
+        ['ignore', 'aliases'],
+        'aliases key added at the end',
+      )
       assert.ok((await loadConfig(h.path(CONFIG))).aliases?.cc002)
+    })
+    await withFakeHome(async (h) => {
+      await h.write('dotfiles/sideby.json', JSON.stringify({ aliases: {} }))
+      await h.mkdir('.config/sideby')
+      await symlink(h.path('dotfiles/sideby.json'), h.path(CONFIG))
+      await addConfigAlias(h.path(CONFIG), 'cc001', 'claude:001')
+      assert.ok((await lstat(h.path(CONFIG))).isSymbolicLink(), 'linked config stays a link')
+      assert.match(await readFile(h.path('dotfiles/sideby.json'), 'utf8'), /"cc001": "claude:001"/)
     })
   })
 
-  it('refuses an invalid config, an invalid or taken alias, and never changes the file', async () => {
+  it('refuses an invalid config, an invalid or taken alias, an alias object with more than account and args, and never changes the file', async () => {
     await withFakeHome(async (h) => {
       for (const broken of ['{ "aliases": ', '[1]', JSON.stringify({ pluginDirs: 'nope' })]) {
         await h.write(CONFIG, broken)
@@ -63,6 +76,14 @@ describe('addConfigAlias', () => {
       await assert.rejects(addConfigAlias(h.path(CONFIG), 'cd', 'claude:008'), /shell keyword/)
       await assert.rejects(addConfigAlias(h.path(CONFIG), 'x;rm', 'claude:008'), /must match/)
       assert.equal(await readFile(h.path(CONFIG), 'utf8'), good)
+      for (const value of [
+        { account: 'main' },
+        { account: 'pi:main', env: { K: 'v' } },
+        { account: 'pi:main', args: [1] },
+      ]) {
+        await h.write(CONFIG, JSON.stringify({ aliases: { x: value } }))
+        await assert.rejects(loadConfig(h.path(CONFIG)), /aliases\/x/, JSON.stringify(value))
+      }
     })
   })
 
@@ -90,19 +111,6 @@ describe('addConfigAlias', () => {
     })
   })
 
-  it('accepts only an Account ref and arguments in an alias object', async () => {
-    await withFakeHome(async (h) => {
-      for (const value of [
-        { account: 'main' },
-        { account: 'pi:main', env: { K: 'v' } },
-        { account: 'pi:main', args: [1] },
-      ]) {
-        await h.write(CONFIG, JSON.stringify({ aliases: { x: value } }))
-        await assert.rejects(loadConfig(h.path(CONFIG)), /aliases\/x/)
-      }
-    })
-  })
-
   it('removes an alias and leaves the file alone when it is not there', async () => {
     await withFakeHome(async (h) => {
       assert.equal((await removeConfigAlias(h.path(CONFIG), 'cc001')).status, 'absent')
@@ -124,17 +132,6 @@ describe('addConfigAlias', () => {
       assert.equal(await readFile(h.path(CONFIG), 'utf8'), text)
       await h.write(CONFIG, '{ "aliases": ')
       await assert.rejects(removeConfigAlias(h.path(CONFIG), 'cc001'), /not valid JSON; nothing was changed/)
-    })
-  })
-
-  it('writes the target of a linked config file and keeps the link', async () => {
-    await withFakeHome(async (h) => {
-      await h.write('dotfiles/sideby.json', JSON.stringify({ aliases: {} }))
-      await h.mkdir('.config/sideby')
-      await symlink(h.path('dotfiles/sideby.json'), h.path(CONFIG))
-      await addConfigAlias(h.path(CONFIG), 'cc001', 'claude:001')
-      assert.ok((await (await import('node:fs/promises')).lstat(h.path(CONFIG))).isSymbolicLink())
-      assert.match(await readFile(h.path('dotfiles/sideby.json'), 'utf8'), /"cc001": "claude:001"/)
     })
   })
 })
@@ -177,7 +174,7 @@ describe('writeShellInitFile', () => {
 describe('Runtime createAccount with an alias', () => {
   const rtFor = (env: NodeJS.ProcessEnv) => createRuntime({ env, builtins: [asBuiltin(demoPlugin())] })
 
-  it('adds the alias after creating the Account and rewrites the shell-init file to match shell-init', async () => {
+  it('adds the alias after creating the Account (keeping one that already starts it) and rewrites the shell-init file', async () => {
     await withFakeHome(async (h) => {
       await seedDemoMain(h.write)
       await h.write(
@@ -202,21 +199,26 @@ describe('Runtime createAccount with an alias', () => {
       await rt.createAccount('demo', '009')
       assert.match(await readFile(h.path('.sideby.zsh'), 'utf8'), /^sideby-demo-009\(\) /m)
     })
-  })
-
-  it('keeps the arguments of an alias that already starts the new Account', async () => {
     await withFakeHome(async (h) => {
       await seedDemoMain(h.write)
       const alias = { account: 'demo:008', args: ['--model', 'k'] }
       await h.write(CONFIG, JSON.stringify({ aliases: { dmk: alias } }))
       const r = await (await rtFor(h.env)).createAccount('demo', '008', { alias: 'dmk' })
       assert.equal(r.ok, true, JSON.stringify(r))
-      assert.deepEqual(r.alias, { name: 'dmk', added: true, message: 'already in the config' })
-      assert.deepEqual(JSON.parse(await readFile(h.path(CONFIG), 'utf8')).aliases, { dmk: alias })
+      assert.deepEqual(
+        r.alias,
+        { name: 'dmk', added: true, message: 'already in the config' },
+        'existing alias',
+      )
+      assert.deepEqual(
+        JSON.parse(await readFile(h.path(CONFIG), 'utf8')).aliases,
+        { dmk: alias },
+        'args kept',
+      )
     })
   })
 
-  it('refuses an invalid or taken alias before creating anything', async () => {
+  it('refuses an invalid or taken alias before creating anything, and keeps the Account when the alias cannot be written', async () => {
     await withFakeHome(async (h) => {
       await seedDemoMain(h.write)
       await h.write(CONFIG, JSON.stringify({ aliases: { dw: 'demo:main' } }))
@@ -227,11 +229,8 @@ describe('Runtime createAccount with an alias', () => {
           assert.match(e.message, /nothing was created/)
           return true
         })
-      assert.equal((await rt.accounts()).length, 1)
+      assert.equal((await rt.accounts()).length, 1, 'nothing created for a bad alias')
     })
-  })
-
-  it('keeps the Account and reports it when the alias cannot be written', async () => {
     await withFakeHome(async (h) => {
       await seedDemoMain(h.write)
       await h.write(CONFIG, JSON.stringify({}))
@@ -254,7 +253,7 @@ describe('Runtime createAccount with an alias', () => {
 describe('renameAlias and the Shell Init Stamp', () => {
   const rtFor = (env: NodeJS.ProcessEnv) => createRuntime({ env, builtins: [asBuiltin(demoPlugin())] })
 
-  it('gives an alias a new name with the same Account and arguments, and stamps the new generation', async () => {
+  it('renames an alias keeping its Account and arguments, stamps the new generation, and refuses a missing, pick or taken name', async () => {
     await withFakeHome(async (h) => {
       await seedDemoMain(h.write)
       const value = { account: 'demo:main', args: ['--model', 'k'] }
@@ -276,9 +275,6 @@ describe('renameAlias and the Shell Init Stamp', () => {
       assert.match(script, /^function dm-k \{/m)
       assert.doesNotMatch(script, /^function dmk \{/m)
     })
-  })
-
-  it('refuses a missing alias, a pick command and a name another Account has', async () => {
     await withFakeHome(async (h) => {
       await seedDemoMain(h.write)
       await h.write(

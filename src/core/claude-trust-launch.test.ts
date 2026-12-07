@@ -55,16 +55,6 @@ const hostFiles = async (h: FakeHome) => {
 }
 
 describe('carried trust at Launch', () => {
-  it('reads and writes nothing while config claude.carryTrust is off', async () => {
-    await withFakeHome(async (h) => {
-      const { rt, lines } = await setup(h, {})
-      const before = await hostFiles(h)
-      await rt.prepareLaunch('claude:002', [], 'run')
-      assert.deepEqual(diffSnapshots(before, await hostFiles(h)), [])
-      assert.deepEqual(lines, [])
-    })
-  })
-
   it('copies the trust before an interactive session, and prints one line', async () => {
     await withFakeHome(async (h) => {
       const { rt, lines } = await setup(h, { claude: { carryTrust: true } })
@@ -78,22 +68,30 @@ describe('carried trust at Launch', () => {
     })
   })
 
-  for (const [what, args, command] of [
-    ['a headless run (-p)', ['-p', 'hi'], 'run'],
-    ['a headless run (--print=…)', ['--print=hi'], 'run'],
-    ['a headless run in a group of short flags (-cp)', ['-cp', 'hi'], 'run'],
-    ['a headless run in a group of short flags (-pc)', ['-pc', 'hi'], 'run'],
-    ['a sign-in', [], 'login'],
-  ] as const)
-    it(`writes nothing for ${what}`, async () => {
+  it('writes nothing while config claude.carryTrust is off, for a headless run or for a sign-in', async () => {
+    await withFakeHome(async (h) => {
+      const { rt, lines } = await setup(h, {})
+      const before = await hostFiles(h)
+      await rt.prepareLaunch('claude:002', [], 'run')
+      assert.deepEqual(diffSnapshots(before, await hostFiles(h)), [], 'carryTrust off')
+      assert.deepEqual(lines, [], 'carryTrust off')
+    })
+    for (const [what, args, command] of [
+      ['a headless run (-p)', ['-p', 'hi'], 'run'],
+      ['a headless run (--print=…)', ['--print=hi'], 'run'],
+      ['a headless run in a group of short flags (-cp)', ['-cp', 'hi'], 'run'],
+      ['a headless run in a group of short flags (-pc)', ['-pc', 'hi'], 'run'],
+      ['a sign-in', [], 'login'],
+    ] as const) {
       await withFakeHome(async (h) => {
         const { rt, lines } = await setup(h, { claude: { carryTrust: true } })
         const before = await hostFiles(h)
         await rt.prepareLaunch('claude:002', [...args], command)
-        assert.deepEqual(diffSnapshots(before, await hostFiles(h)), [])
-        assert.deepEqual(lines, [])
+        assert.deepEqual(diffSnapshots(before, await hostFiles(h)), [], what)
+        assert.deepEqual(lines, [], what)
       })
-    })
+    }
+  })
 
   it('a launch Auto Handoff prepares and then leaves to `run` prints its line once', async () => {
     await withFakeHome(async (h) => {

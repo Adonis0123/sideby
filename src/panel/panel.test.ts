@@ -177,7 +177,7 @@ describe('panel handler security', () => {
     })
   })
 
-  it('names a broken Host install by its ~ path, so the page can say so instead of "not installed"', async () => {
+  it('names a broken Host install by its ~ path, and keeps one broken account from breaking the others', async () => {
     await withFakeHome(async (h) => {
       await seedDemoMain(h.write)
       const userBin = join(h.home, '.local', 'bin')
@@ -198,9 +198,28 @@ describe('panel handler security', () => {
         await close(server)
       }
     })
+    await withFakeHome(async (h) => {
+      await seedDemoMain(h.write)
+      const rt = await factory(h)()
+      await rt.createAccount('demo', 'bad')
+      await rt.createAccount('demo', 'good')
+      const { server, port } = await serve((port) =>
+        createPanelHandler({ runtime: factory(h, true), allowedHosts: [`127.0.0.1:${port}`] }),
+      )
+      try {
+        const state = (await (await fetch(`http://127.0.0.1:${port}/api/state`)).json()) as PanelState
+        const bad = state.accounts.find((a) => a.ref === 'demo:bad')!
+        const good = state.accounts.find((a) => a.ref === 'demo:good')!
+        assert.match(bad.error!, /settings unreadable/)
+        assert.equal(good.error, undefined)
+        assert.equal(good.model, 'm1')
+      } finally {
+        await close(server)
+      }
+    })
   })
 
-  it('sends a slow account as pending without holding up the others, and fills it in on a later state', async () => {
+  it('never waits on a slow account or usage read: sends it as pending, fills it in later, and keeps the last answer while a new read is slow', async () => {
     await withFakeHome(async (h) => {
       await seedDemoMain(h.write)
       const slow = demoFamily({
@@ -233,9 +252,43 @@ describe('panel handler security', () => {
         await close(server)
       }
     })
-  })
-
-  it('keeps showing the last state while a new read of the account is slow', async () => {
+    await withFakeHome(async (h) => {
+      await seedDemoMain(h.write)
+      const slow = demoFamily({
+        async readQuota() {
+          return { status: 'ok', source: 'test', observedAt: new Date().toISOString(), windows: [] }
+        },
+        async readUsage(a) {
+          if (a.name === 'slow') await new Promise((r) => setTimeout(r, 600))
+          return { status: 'unavailable', reason: 'no-session' }
+        },
+      })
+      const make = () => createRuntime({ env: h.env, builtins: [asBuiltin(demoPlugin(slow))] })
+      await (await make()).createAccount('demo', 'slow')
+      const before = { ...readBudget }
+      readBudget.ms = 100
+      const { server, port } = await serve((port) =>
+        createPanelHandler({ runtime: make, allowedHosts: [`127.0.0.1:${port}`] }),
+      )
+      try {
+        const slowOf = async () =>
+          ((await (await fetch(`http://127.0.0.1:${port}/api/state`)).json()) as PanelState).accounts.find(
+            (a) => a.ref === 'demo:slow',
+          )!
+        const first = await slowOf()
+        assert.equal(first.pending, undefined)
+        assert.equal(first.usagePending, true)
+        assert.equal(first.quota?.status, 'ok')
+        assert.equal(first.usage, undefined)
+        await new Promise((r) => setTimeout(r, 700))
+        const later = await slowOf()
+        assert.equal(later.usagePending, undefined)
+        assert.equal(later.usage?.status, 'unavailable')
+      } finally {
+        Object.assign(readBudget, before)
+        await close(server)
+      }
+    })
     await withFakeHome(async (h) => {
       await seedDemoMain(h.write)
       let calls = 0
@@ -281,46 +334,6 @@ describe('panel handler security', () => {
         assert.equal(again.pending, undefined, 'not back to "Reading…"')
         assert.equal(again.refreshing, true)
         assert.equal(again.quota?.status === 'ok' && again.quota.windows[0]?.usedPercent, 40)
-      } finally {
-        Object.assign(readBudget, before)
-        await close(server)
-      }
-    })
-  })
-
-  it('shows the quota before a slow usage read is done, and the usage on a later state', async () => {
-    await withFakeHome(async (h) => {
-      await seedDemoMain(h.write)
-      const slow = demoFamily({
-        async readQuota() {
-          return { status: 'ok', source: 'test', observedAt: new Date().toISOString(), windows: [] }
-        },
-        async readUsage(a) {
-          if (a.name === 'slow') await new Promise((r) => setTimeout(r, 600))
-          return { status: 'unavailable', reason: 'no-session' }
-        },
-      })
-      const make = () => createRuntime({ env: h.env, builtins: [asBuiltin(demoPlugin(slow))] })
-      await (await make()).createAccount('demo', 'slow')
-      const before = { ...readBudget }
-      readBudget.ms = 100
-      const { server, port } = await serve((port) =>
-        createPanelHandler({ runtime: make, allowedHosts: [`127.0.0.1:${port}`] }),
-      )
-      try {
-        const slowOf = async () =>
-          ((await (await fetch(`http://127.0.0.1:${port}/api/state`)).json()) as PanelState).accounts.find(
-            (a) => a.ref === 'demo:slow',
-          )!
-        const first = await slowOf()
-        assert.equal(first.pending, undefined)
-        assert.equal(first.usagePending, true)
-        assert.equal(first.quota?.status, 'ok')
-        assert.equal(first.usage, undefined)
-        await new Promise((r) => setTimeout(r, 700))
-        const later = await slowOf()
-        assert.equal(later.usagePending, undefined)
-        assert.equal(later.usage?.status, 'unavailable')
       } finally {
         Object.assign(readBudget, before)
         await close(server)
@@ -411,28 +424,6 @@ describe('panel handler security', () => {
       }
     })
   })
-
-  it('keeps one broken account from breaking the others', async () => {
-    await withFakeHome(async (h) => {
-      await seedDemoMain(h.write)
-      const rt = await factory(h)()
-      await rt.createAccount('demo', 'bad')
-      await rt.createAccount('demo', 'good')
-      const { server, port } = await serve((port) =>
-        createPanelHandler({ runtime: factory(h, true), allowedHosts: [`127.0.0.1:${port}`] }),
-      )
-      try {
-        const state = (await (await fetch(`http://127.0.0.1:${port}/api/state`)).json()) as PanelState
-        const bad = state.accounts.find((a) => a.ref === 'demo:bad')!
-        const good = state.accounts.find((a) => a.ref === 'demo:good')!
-        assert.match(bad.error!, /settings unreadable/)
-        assert.equal(good.error, undefined)
-        assert.equal(good.model, 'm1')
-      } finally {
-        await close(server)
-      }
-    })
-  })
 })
 
 describe('panel server', () => {
@@ -485,7 +476,7 @@ describe('panel server', () => {
     })
   })
 
-  it("never reuses another user's panel on the same port, but still reuses one too old to name its owner", async () => {
+  it("never reuses another user's panel on the same port, still reuses one too old to name its owner, and knows one HOME through a symlink", async () => {
     await withFakeHome(async (h) => {
       await seedDemoMain(h.write)
       // Another macOS user's sideby: it answers health as sideby, with an owner that is not ours.
@@ -522,9 +513,6 @@ describe('panel server', () => {
         await close(old)
       }
     })
-  })
-
-  it('gives one HOME reached through a symlink the same panel owner', async () => {
     await withFakeHome(async (h) => {
       const alias = join(h.home, '..', 'home-alias')
       await symlink(h.home, alias)
@@ -606,7 +594,7 @@ describe('page', () => {
 })
 
 describe('panel theme', () => {
-  it('puts the host tokens into the nonce style, light before dark, and fixes the scheme on request', async () => {
+  it('puts the host tokens into the nonce style, light before dark, fixes the scheme on request, and refuses values that could leave their declaration or unknown tokens', async () => {
     await withFakeHome(async (h) => {
       await seedDemoMain(h.write)
       const { server, port } = await serve((p) =>
@@ -643,9 +631,6 @@ describe('panel theme', () => {
     assert.match(html, /<meta name="color-scheme" content="light">/)
     // Without a theme the page keeps following the system.
     assert.match(pageStyles(), /@media \(prefers-color-scheme: dark\)/)
-  })
-
-  it('refuses values that could leave their declaration, and unknown tokens', () => {
     const bad = [
       'red; } body { display: none',
       '#fff</style><script>',
@@ -686,7 +671,7 @@ describe('panel theme', () => {
 
 describe('family logos', () => {
   const PATH = 'M11.5.1 1.9 5.7a.84.84 0 0 0-.42.73v11.19Z'
-  it('sends a valid logo to the page and drops an unsafe one with a plugin error', async () => {
+  it('sends a valid logo to the page, drops an unsafe one with a plugin error, and passes every built-in logo', async () => {
     await withFakeHome(async (h) => {
       await seedDemoMain(h.write)
       const good = demoFamily({ logo: { path: PATH, title: 'Demo', extra: '<b>' } as never })
@@ -720,9 +705,6 @@ describe('family logos', () => {
         await close(server)
       }
     })
-  })
-
-  it('gives every built-in Family a logo that passes the same check', async () => {
     await withFakeHome(async (h) => {
       const rt = await createRuntime({ env: h.env })
       for (const id of ['claude', 'codex', 'grok', 'pi']) assert.ok(rt.families.get(id)?.logo?.path, id)
@@ -765,7 +747,7 @@ describe('panel through the Runtime (hardening round 1)', () => {
     })
   })
 
-  it('answers 400 with the plugin message and code when account.create.before refuses', async () => {
+  it('answers 400 with a code and writes nothing when account.create.before refuses or the Family is Main-only (ADR-0047)', async () => {
     await withFakeHome(async (h) => {
       await seedDemoMain(h.write)
       const refusing = demoPlugin(demoFamily(), (api) => {
@@ -795,9 +777,6 @@ describe('panel through the Runtime (hardening round 1)', () => {
         await close(server)
       }
     })
-  })
-
-  it('marks a Main-only Family and refuses to create another of its Accounts (ADR-0047)', async () => {
     await withFakeHome(async (h) => {
       await seedDemoMain(h.write)
       const { selectVar: _s, ...rest } = demoFamily()
@@ -884,43 +863,7 @@ describe('panel health (hardening round 3)', () => {
 })
 
 describe('panel v2 server data', () => {
-  it('lists the config aliases of each Account, sorted, and skips aliases that match no Account', async () => {
-    await withFakeHome(async (h) => {
-      await seedDemoMain(h.write)
-      await (await factory(h)()).createAccount('demo', 'work')
-      await h.write(
-        '.config/sideby/config.json',
-        JSON.stringify({
-          aliases: {
-            dw: 'demo:work',
-            zz: 'demo:main',
-            aa: 'main',
-            gone: 'demo:nope',
-            'dm-x': { account: 'demo:main', args: ['--model', 'x'] },
-          },
-        }),
-      )
-      const { server, port } = await serve((port) =>
-        createPanelHandler({ runtime: factory(h), allowedHosts: [`127.0.0.1:${port}`] }),
-      )
-      try {
-        const state = JSON.parse(
-          (await request(port, 'GET', '/api/state', { host: `127.0.0.1:${port}` })).text,
-        ) as PanelState
-        const byRef = Object.fromEntries(state.accounts.map((a) => [a.ref, a.aliases]))
-        assert.deepEqual(byRef, { 'demo:main': ['aa', 'dm-x', 'zz'], 'demo:work': ['dw'] })
-        // Arguments ride along per alias; configAliases stays alias → ref so the page can check names.
-        const main = state.accounts.find((a) => a.ref === 'demo:main')!
-        assert.deepEqual(main.aliasArgs, { 'dm-x': ['--model', 'x'] })
-        assert.equal(state.accounts.find((a) => a.ref === 'demo:work')!.aliasArgs, undefined)
-        assert.equal(state.configAliases?.['dm-x'], 'demo:main')
-      } finally {
-        await close(server)
-      }
-    })
-  })
-
-  it('creates an Account with a short command, exposes the config aliases and checks the alias', async () => {
+  it('creates an Account with a short command and checks the alias, and lists the config aliases of each Account, sorted, skipping ones that match no Account', async () => {
     await withFakeHome(async (h) => {
       await seedDemoMain(h.write)
       await h.write(
@@ -955,6 +898,39 @@ describe('panel v2 server data', () => {
         ) as PanelState
         assert.deepEqual(after.configAliases, { dm001: 'demo:main', dmwork: 'demo:work' })
         assert.deepEqual(after.accounts.find((a) => a.ref === 'demo:work')?.aliases, ['dmwork'])
+      } finally {
+        await close(server)
+      }
+    })
+    await withFakeHome(async (h) => {
+      await seedDemoMain(h.write)
+      await (await factory(h)()).createAccount('demo', 'work')
+      await h.write(
+        '.config/sideby/config.json',
+        JSON.stringify({
+          aliases: {
+            dw: 'demo:work',
+            zz: 'demo:main',
+            aa: 'main',
+            gone: 'demo:nope',
+            'dm-x': { account: 'demo:main', args: ['--model', 'x'] },
+          },
+        }),
+      )
+      const { server, port } = await serve((port) =>
+        createPanelHandler({ runtime: factory(h), allowedHosts: [`127.0.0.1:${port}`] }),
+      )
+      try {
+        const state = JSON.parse(
+          (await request(port, 'GET', '/api/state', { host: `127.0.0.1:${port}` })).text,
+        ) as PanelState
+        const byRef = Object.fromEntries(state.accounts.map((a) => [a.ref, a.aliases]))
+        assert.deepEqual(byRef, { 'demo:main': ['aa', 'dm-x', 'zz'], 'demo:work': ['dw'] })
+        // Arguments ride along per alias; configAliases stays alias → ref so the page can check names.
+        const main = state.accounts.find((a) => a.ref === 'demo:main')!
+        assert.deepEqual(main.aliasArgs, { 'dm-x': ['--model', 'x'] })
+        assert.equal(state.accounts.find((a) => a.ref === 'demo:work')!.aliasArgs, undefined)
+        assert.equal(state.configAliases?.['dm-x'], 'demo:main')
       } finally {
         await close(server)
       }
@@ -1230,7 +1206,7 @@ describe('panel handoff (spec §3.13)', () => {
 })
 
 describe('panel lang', () => {
-  it('serves a host lang in the page boot data, and auto when none is given', async () => {
+  it('serves a host lang in the page boot data, auto when none is given, and refuses an unknown one', async () => {
     await withFakeHome(async (h) => {
       await seedDemoMain(h.write)
       const { server, port } = await serve((p) =>
@@ -1251,9 +1227,6 @@ describe('panel lang', () => {
         await close(plain.server)
       }
     })
-  })
-
-  it('refuses an unknown lang when the handler is created', () => {
     for (const lang of ['fr', 'zh-CN', 'EN', '', null, 1])
       assert.throws(
         () =>
@@ -1527,7 +1500,7 @@ describe('Auto Handoff in the Panel (spec §3.17)', () => {
 })
 
 describe('context tuning in the Panel (spec §3.18)', () => {
-  it('answers a token-checked read-only POST, also on a read-only Panel, and reports an unknown account', async () => {
+  it('answers a token-checked read-only POST, also on a read-only Panel, reports an unknown account, and groups the accounts by the settings file they share', async () => {
     await withFakeHome(async (h) => {
       await h.write('.claude/projects/p/s.jsonl', '')
       const { claudePlugin } = await import('../families/claude/index.ts')
@@ -1585,11 +1558,6 @@ describe('context tuning in the Panel (spec §3.18)', () => {
         }
       }
     })
-  })
-})
-
-describe('one setting per settings file (spec §3.18)', () => {
-  it('puts the accounts that share a settings.json in one group, and an account with its own file in another', async () => {
     await withFakeHome(async (h) => {
       const { symlink } = await import('node:fs/promises')
       await h.write('.claude/settings.json', '{"autoCompactWindow":150000}\n')
@@ -1635,11 +1603,6 @@ describe('one setting per settings file (spec §3.18)', () => {
         await close(server)
       }
     })
-  })
-})
-
-describe('what the settings file already says (spec §3.18)', () => {
-  it('flags a size outside what Claude Code accepts and lists the models that keep a size of their own', async () => {
     await withFakeHome(async (h) => {
       await h.write(
         '.claude/settings.json',
@@ -2272,26 +2235,24 @@ describe('panel next tag and Same Login (spec §3.21)', () => {
       ...(sameLogin ? { sameLogin } : {}),
     }) as unknown as PanelAccount
 
-  it('tags no next account when the only two subscriptions are one login', () => {
-    const out = handoffByFamily(rt, [acct('main', 10, ['claude:001']), acct('001', 10, ['claude:main'])], now)
-    assert.deepEqual(out, {})
-  })
-
-  it('still tags one when another login exists', () => {
+  it('tags the account `sideby next` would pick, counting a Same Login once and past the Takeover Limit the least used under 100%', () => {
+    assert.deepEqual(
+      handoffByFamily(rt, [acct('main', 10, ['claude:001']), acct('001', 10, ['claude:main'])], now),
+      {},
+      'only two subscriptions that are one login',
+    )
     const out = handoffByFamily(
       rt,
       [acct('main', 80, ['claude:001']), acct('001', 80, ['claude:main']), acct('002', 10)],
       now,
     )
-    assert.equal(out.claude, 'claude:002')
-  })
-
-  it('tags the least used account under 100% when every one is past the Takeover Limit, as `sideby next` does', () => {
+    assert.equal(out.claude, 'claude:002', 'another login exists')
     assert.equal(
       handoffByFamily(rt, [acct('main', 92), acct('001', 87), acct('002', 99)], now).claude,
       'claude:001',
+      'every one past the Takeover Limit',
     )
-    assert.deepEqual(handoffByFamily(rt, [acct('main', 100), acct('001', 100)], now), {})
+    assert.deepEqual(handoffByFamily(rt, [acct('main', 100), acct('001', 100)], now), {}, 'every one at 100%')
   })
 
   it('gives the "Best to use now" card a pick for one login too, and says why there is none (spec §3.45)', () => {
@@ -2670,44 +2631,7 @@ describe('start at login and settings in config (spec §3.29)', () => {
     'x-sideby-token': token,
   })
 
-  it('refuses writes on a read-only Panel but shows the state and the plan', async () => {
-    await withFakeHome(async (h) => {
-      await seedDemoMain(h.write)
-      const calls: string[][] = []
-      const unbind = bindPanelAutostart({
-        platform: 'darwin',
-        launcher: LAUNCHER,
-        uid: 501,
-        loginHome: h.home,
-        exec: async (file, args) => {
-          calls.push([file, ...args])
-          return { code: 0, output: '' }
-        },
-      })
-      const { server, port, handler } = await serve((p) =>
-        createPanelHandler({ runtime: factory(h), allowedHosts: [`127.0.0.1:${p}`], readOnly: true }),
-      )
-      try {
-        const hdr = headers(port, handler.token)
-        const got = await request(port, 'GET', '/api/autostart', { host: `127.0.0.1:${port}` })
-        assert.equal(got.status, 200)
-        assert.equal(JSON.parse(got.text).state, 'off')
-        assert.equal((await post(port, '/api/autostart', { on: true }, hdr)).status, 200)
-        assert.equal((await post(port, '/api/autostart', { on: true, confirm: true }, hdr)).status, 403)
-        assert.equal((await post(port, '/api/panel/settings', { theme: 'dark' }, hdr)).status, 403)
-        assert.equal(
-          await readFile(h.path('Library/LaunchAgents/dev.sideby.panel.plist')).catch(() => null),
-          null,
-        )
-        assert.deepEqual(calls, [])
-      } finally {
-        unbind()
-        await close(server)
-      }
-    })
-  })
-
-  it('plans, then applies only what was shown, and turns it off again; the state names only the file and the program', async () => {
+  it('plans, then applies only what was shown, and turns it off again, never from a read-only Panel; the state names only the file and the program, and a system it cannot start on changes nothing', async () => {
     await withFakeHome(async (h) => {
       await seedDemoMain(h.write)
       const calls: string[][] = []
@@ -2726,6 +2650,25 @@ describe('start at login and settings in config (spec §3.29)', () => {
         createPanelHandler({ runtime: factory(h), allowedHosts: [`127.0.0.1:${p}`] }),
       )
       try {
+        const ro = await serve((p) =>
+          createPanelHandler({ runtime: factory(h), allowedHosts: [`127.0.0.1:${p}`], readOnly: true }),
+        )
+        try {
+          const roHdr = headers(ro.port, ro.handler.token)
+          const got = await request(ro.port, 'GET', '/api/autostart', { host: `127.0.0.1:${ro.port}` })
+          assert.equal(got.status, 200)
+          assert.equal(JSON.parse(got.text).state, 'off')
+          assert.equal((await post(ro.port, '/api/autostart', { on: true }, roHdr)).status, 200)
+          assert.equal(
+            (await post(ro.port, '/api/autostart', { on: true, confirm: true }, roHdr)).status,
+            403,
+          )
+          assert.equal((await post(ro.port, '/api/panel/settings', { theme: 'dark' }, roHdr)).status, 403)
+          assert.equal(await readFile(plist).catch(() => null), null)
+          assert.deepEqual(calls, [])
+        } finally {
+          await close(ro.server)
+        }
         const hdr = headers(port, handler.token)
         const state = async () =>
           JSON.parse((await request(port, 'GET', '/api/autostart', { host: `127.0.0.1:${port}` })).text)
@@ -2790,6 +2733,31 @@ describe('start at login and settings in config (spec §3.29)', () => {
         assert.equal(await readFile(plist).catch(() => null), null)
         assert.deepEqual(calls.at(-1), ['launchctl', 'bootout', 'gui/501/dev.sideby.panel'])
         assert.equal((await post(port, '/api/autostart', {}, hdr)).status, 400)
+      } finally {
+        unbind()
+        await close(server)
+      }
+    })
+    await withFakeHome(async (h) => {
+      await seedDemoMain(h.write)
+      const unbind = bindPanelAutostart({ platform: 'win32', launcher: LAUNCHER })
+      const { server, port, handler } = await serve((p) =>
+        createPanelHandler({ runtime: factory(h), allowedHosts: [`127.0.0.1:${p}`] }),
+      )
+      try {
+        const got = JSON.parse(
+          (await request(port, 'GET', '/api/autostart', { host: `127.0.0.1:${port}` })).text,
+        )
+        assert.equal(got.supported, false, 'unsupported system')
+        assert.match(got.reason, /macOS, Linux and WSL/)
+        const r = await post(
+          port,
+          '/api/autostart',
+          { on: true, confirm: true },
+          headers(port, handler.token),
+        )
+        assert.equal(r.body.applied, false, 'unsupported system changes nothing')
+        assert.equal((r.body.plan as { blocked: { code: string } }).blocked.code, 'unsupported')
       } finally {
         unbind()
         await close(server)
@@ -2863,34 +2831,6 @@ describe('start at login and settings in config (spec §3.29)', () => {
         const gone = await post(port, '/api/menubar', { on: false, confirm: true }, hdr)
         assert.equal(gone.body.applied, true)
         assert.deepEqual(calls.at(-1), ['launchctl', 'bootout', 'gui/501/dev.sideby.menubar'])
-      } finally {
-        unbind()
-        await close(server)
-      }
-    })
-  })
-
-  it('reports a system it cannot start on and changes nothing', async () => {
-    await withFakeHome(async (h) => {
-      await seedDemoMain(h.write)
-      const unbind = bindPanelAutostart({ platform: 'win32', launcher: LAUNCHER })
-      const { server, port, handler } = await serve((p) =>
-        createPanelHandler({ runtime: factory(h), allowedHosts: [`127.0.0.1:${p}`] }),
-      )
-      try {
-        const got = JSON.parse(
-          (await request(port, 'GET', '/api/autostart', { host: `127.0.0.1:${port}` })).text,
-        )
-        assert.equal(got.supported, false)
-        assert.match(got.reason, /macOS, Linux and WSL/)
-        const r = await post(
-          port,
-          '/api/autostart',
-          { on: true, confirm: true },
-          headers(port, handler.token),
-        )
-        assert.equal(r.body.applied, false)
-        assert.equal((r.body.plan as { blocked: { code: string } }).blocked.code, 'unsupported')
       } finally {
         unbind()
         await close(server)
@@ -3016,7 +2956,7 @@ describe('start at login and settings in config (spec §3.29)', () => {
 })
 
 describe('Command List in the Panel (spec §3.38, ADR-0061)', () => {
-  it('has a Commands button next to Search and embeds the whole list without the --help text', () => {
+  it('embeds the whole list without the --help text and opens it from the button, the ? key and the palette', () => {
     const html = renderPage({ basePath: '', token: 't', theme: resolveTheme({ colorScheme: 'light' }) })
     assert.match(html, /id="search-btn"[\s\S]*?<\/button>\s*<button id="cmds-btn"[^>]*aria-haspopup="dialog"/)
     const raw = /<script type="application\/json" id="sideby-commands">([^<]*)<\/script>/.exec(html)?.[1]
@@ -3028,9 +2968,6 @@ describe('Command List in the Panel (spec §3.38, ADR-0061)', () => {
       list.groups.map((g) => g.id),
       COMMAND_GROUPS.map((g) => g.id),
     )
-  })
-
-  it('opens the dialog from the button, the ? key and the palette', () => {
     assert.match(PAGE_SCRIPT, /\$\('cmds-btn'\)\.addEventListener\('click', \(\) => openCommands\(\)\)/)
     assert.match(PAGE_SCRIPT, /if \(e\.key !== '\?' \|\| e\.metaKey/)
     assert.match(PAGE_SCRIPT, /^ {4}commands: \{ run: \(\) => openCommands\(\), ok: /m)

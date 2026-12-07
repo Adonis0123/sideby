@@ -38,7 +38,7 @@ async function fixKeepsMain(h: FakeHome, force = false) {
 }
 
 describe('new account', () => {
-  it('lays out every Share Mode and is healthy right away', async () => {
+  it('lays out every Share Mode and is healthy right away, an API account with its own config copy and a 600 Secret File template', async () => {
     await withFakeHome(async (h) => {
       await seedDemoMain(h.write)
       const before = await snapshot(h.path('.demo'))
@@ -59,9 +59,6 @@ describe('new account', () => {
       assert.equal(report.status, 'ok', JSON.stringify(acc.findings))
       assert.deepEqual(acc.shared, { ok: 8, total: 8 })
     })
-  })
-
-  it('gives an API account its own config copy and a 600 Secret File template', async () => {
     await withFakeHome(async (h) => {
       await setup(h, { api: true })
       const st = await lstat(h.path('.demo-work', 'config.toml'))
@@ -88,7 +85,7 @@ describe('new account', () => {
 })
 
 describe('link', () => {
-  it('reports a real file and never replaces it', async () => {
+  it('reports a real file, a dangling or a foreign link, and never replaces or re-points them', async () => {
     await withFakeHome(async (h) => {
       await setup(h)
       const p = h.path('.demo-work', 'rules.md')
@@ -102,9 +99,6 @@ describe('link', () => {
       await fixKeepsMain(h)
       assert.equal(await readFile(p, 'utf8'), 'my own rules\n')
     })
-  })
-
-  it('reports dangling or foreign links and never re-points them', async () => {
     await withFakeHome(async (h) => {
       await setup(h)
       const p = h.path('.demo-work', 'skills')
@@ -152,7 +146,7 @@ describe('link', () => {
 })
 
 describe('copy', () => {
-  it('replaces a link to the main item with a real copy without touching the main item', async () => {
+  it('replaces a link to the main item with a real copy and syncs a stale copy, but never touches the main item, writes over a type mismatch or copies from an empty main directory', async () => {
     await withFakeHome(async (h) => {
       await setup(h)
       const p = h.path('.demo-work', 'hooks')
@@ -165,9 +159,6 @@ describe('copy', () => {
       assert.ok((await lstat(p)).isDirectory())
       assert.equal(await readFile(join(p, 'pre.sh'), 'utf8'), '#!/bin/sh\n')
     })
-  })
-
-  it('syncs a stale copy, but not over a type mismatch or from an empty main directory', async () => {
     await withFakeHome(async (h) => {
       await setup(h)
       const p = h.path('.demo-work', 'hooks')
@@ -256,7 +247,7 @@ describe('local-if-api', () => {
 })
 
 describe('credentials', () => {
-  it('reports a credential link without copying credentials, and fixes modes', async () => {
+  it('reports a credential link without copying credentials, and fixes account, Secret File and Main Account credential modes', async () => {
     await withFakeHome(async (h) => {
       await setup(h)
       const auth = h.path('.demo-work', 'auth.json')
@@ -274,9 +265,6 @@ describe('credentials', () => {
       await fixKeepsMain(h)
       assert.equal((await stat(auth)).mode & 0o777, 0o600)
     })
-  })
-
-  it('checks Secret File and Main Account credential modes', async () => {
     await withFakeHome(async (h) => {
       await setup(h, { api: true })
       await chmod(h.path('.demo-work', 'proxy.env'), 0o644)
@@ -294,7 +282,7 @@ describe('credentials', () => {
 })
 
 describe('json-key', () => {
-  it('adds new entries, guards removals behind --force, never writes a symlinked file', async () => {
+  it('adds new entries, guards removals behind --force, never writes a symlinked or malformed file, and refuses a non-object main value', async () => {
     await withFakeHome(async (h) => {
       await setup(h)
       const acc = h.path('.demo-work', '.demo.json')
@@ -332,6 +320,20 @@ describe('json-key', () => {
       await fixKeepsMain(h, true)
       assert.equal(await readFile(acc, 'utf8'), '[1,2]')
     })
+    await withFakeHome(async (h) => {
+      await setup(h)
+      const acc = h.path('.demo-work', '.demo.json')
+      await writeFile(acc, '{ not json', { mode: 0o600 })
+      assert.equal(
+        byItem((await findings(h, { force: true })).all, '.demo.json#servers')!.code,
+        'json-key.not-object',
+      )
+      await fixKeepsMain(h, true)
+      assert.equal(await readFile(acc, 'utf8'), '{ not json')
+      await writeFile(acc, '{}', { mode: 0o600 })
+      await h.write('.demo.json', '{"servers":[1]}\n', 0o600)
+      assert.equal(byItem((await findings(h)).all, '.demo.json#servers')!.code, 'json-key.main-not-object')
+    })
   })
 })
 
@@ -353,23 +355,6 @@ describe('doctor scope and leftovers', () => {
       const orphan = await rt.doctor()
       assert.equal(orphan.general[0]!.code, 'main.missing')
       assert.equal(orphan.status, 'issues')
-    })
-  })
-
-  it('json-key refuses malformed account files and a non-object main value', async () => {
-    await withFakeHome(async (h) => {
-      await setup(h)
-      const acc = h.path('.demo-work', '.demo.json')
-      await writeFile(acc, '{ not json', { mode: 0o600 })
-      assert.equal(
-        byItem((await findings(h, { force: true })).all, '.demo.json#servers')!.code,
-        'json-key.not-object',
-      )
-      await fixKeepsMain(h, true)
-      assert.equal(await readFile(acc, 'utf8'), '{ not json')
-      await writeFile(acc, '{}', { mode: 0o600 })
-      await h.write('.demo.json', '{"servers":[1]}\n', 0o600)
-      assert.equal(byItem((await findings(h)).all, '.demo.json#servers')!.code, 'json-key.main-not-object')
     })
   })
 })

@@ -78,13 +78,10 @@ const exists = (p: string) =>
   )
 
 describe('the folder name Claude Code gives a Project', () => {
-  it('turns every character that is not a letter or digit into a dash', () => {
+  it('turns every character that is not a letter or digit into a dash, and cuts a long name with a hash', () => {
     assert.equal(claudeProjectDirName('/private/tmp/a-b/c'), '-private-tmp-a-b-c')
     assert.equal(claudeProjectDirName('/srv/u/.agents'), '-srv-u--agents')
     assert.equal(claudeProjectDirName('/srv/my app_v2 (copy)/é'), '-srv-my-app-v2--copy---')
-  })
-
-  it('cuts a name longer than 200 characters and adds a hash of the whole path', () => {
     const path = `/srv/${'x'.repeat(240)}`
     const name = claudeProjectDirName(path)
     assert.equal(name, `-srv-${'x'.repeat(195)}-${Math.abs(javaHash(path)).toString(36)}`)
@@ -93,7 +90,7 @@ describe('the folder name Claude Code gives a Project', () => {
 })
 
 describe('where a Launch sends Claude memory', () => {
-  it('a folder outside git uses itself, by its real path', async () => {
+  it('a folder outside git uses its real path; inside git, the main checkout of the repository or linked worktree', async () => {
     await withFakeHome(async (h) => {
       await h.mkdir('.claude')
       await h.mkdir('code/app/sub')
@@ -107,9 +104,6 @@ describe('where a Launch sends Claude memory', () => {
       const sub = await memoryTarget(h.path('.claude'), h.path('code/app/sub'))
       assert.equal(sub.status === 'ok' && sub.name, `${claudeProjectDirName(h.home)}-code-app-sub`)
     })
-  })
-
-  it("a subfolder of a git repository and a linked worktree both use the main checkout's folder", async () => {
     await withFakeHome(async (h) => {
       await h.mkdir('.claude')
       await h.mkdir('code/repo/.git/worktrees/wt')
@@ -126,7 +120,7 @@ describe('where a Launch sends Claude memory', () => {
     })
   })
 
-  it('skips a folder sideby cannot place (a submodule) and a link under the main account', async () => {
+  it('skips a submodule, a link under the main account, and a main account without a folder', async () => {
     await withFakeHome(async (h) => {
       await h.mkdir('.claude')
       await h.mkdir('code/super/.git/modules/lib')
@@ -140,9 +134,6 @@ describe('where a Launch sends Claude memory', () => {
       assert.equal(linked.status, 'skip')
       assert.match(linked.status === 'skip' ? linked.why : '', /is a link/)
     })
-  })
-
-  it('skips when the main account has no folder yet', async () => {
     await withFakeHome(async (h) => {
       await h.mkdir('code/app')
       assert.equal((await memoryTarget(h.path('.claude'), h.path('code/app'))).status, 'skip')
@@ -163,7 +154,7 @@ describe('merging MEMORY.md', () => {
 })
 
 describe("Doctor's fold of an account's own memory", () => {
-  it('moves a project the main account lacks whole, keeping file times', async () => {
+  it('moves a project the main account lacks whole; otherwise keeps a differing file under a free name, merges the index and trashes the folder', async () => {
     await withFakeHome(async (h) => {
       await h.mkdir('.claude/projects')
       await h.write('.claude-work/projects/-p/memory/MEMORY.md', '- [A](a.md) — a\n')
@@ -184,9 +175,6 @@ describe("Doctor's fold of an account's own memory", () => {
       )
       assert.equal(await exists(h.path('.claude-work/projects/-p/memory')), false)
     })
-  })
-
-  it('keeps a file that differs as <name>.<account>.md, merges the index, and trashes the emptied folder', async () => {
     await withFakeHome(async (h) => {
       await h.write('.claude/projects/-p/memory/MEMORY.md', '# Memory\n- [A](a.md) — a\n- [C](c.md) — c\n')
       await h.write('.claude/projects/-p/memory/a.md', 'main version\n')
@@ -291,7 +279,7 @@ describe("Doctor's fold of an account's own memory", () => {
       return out
     }
 
-    it('offers no fix and names the session when every project waits for one', async () => {
+    it('offers no fix while every project waits or runs are unknown, and a partial fix when only some wait', async () => {
       await withFakeHome(async (h) => {
         const [app] = await seed(h, 'app')
         const c = ctx(h, async () => ({ runs: [run(app!.path)] }))
@@ -313,9 +301,6 @@ describe("Doctor's fold of an account's own memory", () => {
         assert.deepEqual(r.params, { form: 'waiting', waiting: holds })
         assert.equal(await exists(h.path(`.claude-work/projects/${app!.name}/memory/app.md`)), true)
       })
-    })
-
-    it('says how many move now and which wait when only some projects have a session', async () => {
       await withFakeHome(async (h) => {
         const [app, site] = await seed(h, 'app', 'site')
         const c = ctx(h, async () => ({ runs: [run(app!.path)] }))
@@ -333,9 +318,6 @@ describe("Doctor's fold of an account's own memory", () => {
         assert.equal(await exists(h.path(`.claude/projects/${site!.name}/memory/site.md`)), true)
         assert.equal(await exists(h.path(`.claude-work/projects/${app!.name}/memory/app.md`)), true)
       })
-    })
-
-    it('says it cannot tell which sessions run instead of offering a fix', async () => {
       await withFakeHome(async (h) => {
         await seed(h, 'app')
         const [f] = await memoryFindings(
@@ -407,7 +389,7 @@ describe("Doctor's warnings about the main account's memory", () => {
     })
   })
 
-  it("names a folder whose sessions say Claude Code named it differently from sideby's rule", async () => {
+  it('names a folder whose sessions say Claude Code named it differently, but not a resumed session or a renamed folder', async () => {
     await withFakeHome(async (h) => {
       const cwd = await h.mkdir('code/app')
       const name = claudeProjectDirName(cwd)
@@ -435,9 +417,6 @@ describe("Doctor's warnings about the main account's memory", () => {
         { account: 'claude:work', folder: 'odd.app', cwd: dotted, derived: claudeProjectDirName(dotted) },
       ])
     })
-  })
-
-  it('does not count a resumed session or a project folder renamed by hand after its project moved', async () => {
     await withFakeHome(async (h) => {
       const now = await h.mkdir('code/app-new')
       const name = claudeProjectDirName(now)
@@ -501,34 +480,36 @@ describe('review rounds: the fold never loses or mislinks memory', () => {
   }
   const record = (o: Record<string, unknown>) => JSON.stringify({ pid: 4242, procStart: START, ...o })
 
-  for (const [what, text, procs] of [
-    ['a record caught mid-rewrite', '{"sessionId":"s1","cwd":', procsWith(4242)],
-    ['a record without its working folder', record({ sessionId: 's1' }), procsWith(4242)],
-    ['a record without its session id', record({ cwd: '/srv/app' }), procsWith(4242)],
-    [
-      'a record without a start time',
-      JSON.stringify({ pid: 4242, sessionId: 's1', cwd: '/srv/app' }),
-      procsWith(4242),
-    ],
-    ['a process list that cannot be read', record({ sessionId: 's1', cwd: '/srv/app' }), noPs],
-  ] as const)
-    it(`counts an account with ${what} as running, and moves nothing of it`, async () => {
+  it('counts an account as running, and moves nothing of it, when a record or the process list cannot be read', async () => {
+    const cases = [
+      ['a record caught mid-rewrite', '{"sessionId":"s1","cwd":', procsWith(4242)],
+      ['a record without its working folder', record({ sessionId: 's1' }), procsWith(4242)],
+      ['a record without its session id', record({ cwd: '/srv/app' }), procsWith(4242)],
+      [
+        'a record without a start time',
+        JSON.stringify({ pid: 4242, sessionId: 's1', cwd: '/srv/app' }),
+        procsWith(4242),
+      ],
+      ['a process list that cannot be read', record({ sessionId: 's1', cwd: '/srv/app' }), noPs],
+    ] as const
+    for (const [what, text, procs] of cases) {
       await withFakeHome(async (h) => {
         await h.mkdir('.claude/projects')
         await h.write('.claude-work/projects/-p/memory/a.md', 'a\n')
         await h.write('.claude-work/sessions/4242.json', text)
         const live = await claudeLiveRuns(work(h), procs)
-        assert.ok('unknown' in live, JSON.stringify(live))
+        assert.ok('unknown' in live, `${what}: ${JSON.stringify(live)}`)
         const r = await foldAccount(
           ctx(h, () => claudeLiveRuns(work(h), procs)),
           work(h),
         )
-        assert.equal(r.ok, false)
-        assert.match(r.message, /cannot tell which sessions of claude:work are running .*moved nothing/)
-        assert.equal(await exists(h.path('.claude-work/projects/-p/memory/a.md')), true)
-        assert.equal(await exists(h.path('.claude/projects/-p')), false)
+        assert.equal(r.ok, false, what)
+        assert.match(r.message, /cannot tell which sessions of claude:work are running .*moved nothing/, what)
+        assert.equal(await exists(h.path('.claude-work/projects/-p/memory/a.md')), true, what)
+        assert.equal(await exists(h.path('.claude/projects/-p')), false, what)
       })
-    })
+    }
+  })
 
   it('reads a running session, and counts a record whose pid now belongs to another process as ended', async () => {
     await withFakeHome(async (h) => {
@@ -591,7 +572,7 @@ describe('review rounds: the fold never loses or mislinks memory', () => {
 
   const foldWith = (h: FakeHome, change: (src: string) => Promise<unknown>) => foldHooked(h, { change })
 
-  it('keeps a file written after the check in the account, and trashes only what was copied', async () => {
+  it('keeps a file written or changed after the check in the account, and trashes only the checked copies', async () => {
     await withFakeHome(async (h) => {
       const { r, src, trashed } = await foldWith(h, (src) =>
         writeFile(join(src, 'late.md'), 'written meanwhile\n'),
@@ -603,9 +584,6 @@ describe('review rounds: the fold never loses or mislinks memory', () => {
       assert.equal(await readFile(join(src, 'late.md'), 'utf8'), 'written meanwhile\n')
       assert.equal(await exists(h.path('.claude-work/projects/-p', FOLD_STAGE)), false)
     })
-  })
-
-  it('puts back a file changed after the check (MEMORY.md too) instead of trashing it', async () => {
     await withFakeHome(async (h) => {
       const { r, src, trashed } = await foldWith(h, (src) =>
         writeFile(join(src, 'MEMORY.md'), '- [B](b.md) — b\n- [Late](late.md)\n'),
@@ -616,9 +594,6 @@ describe('review rounds: the fold never loses or mislinks memory', () => {
       assert.deepEqual(await readdir(src), ['MEMORY.md'])
       assert.equal(await readFile(join(src, 'MEMORY.md'), 'utf8'), '- [B](b.md) — b\n- [Late](late.md)\n')
     })
-  })
-
-  it('trashes the checked file and keeps one written by its name after the check and before the trash', async () => {
     await withFakeHome(async (h) => {
       const { r, src, trashed, trashedText } = await foldHooked(h, {
         beforeTrash: (src) => writeFile(join(src, 'b.md'), 'b written again\n'),
@@ -633,7 +608,7 @@ describe('review rounds: the fold never loses or mislinks memory', () => {
     })
   })
 
-  it('never trashes a file that changed in the stage: back under a free name when a new file took its own', async () => {
+  it('never trashes a file that changed in the stage: back under a free name, or the stage left whole when it cannot go back', async () => {
     await withFakeHome(async (h) => {
       const { r, src, trashed } = await foldHooked(h, {
         staged: async (n, src, stage) => {
@@ -649,9 +624,6 @@ describe('review rounds: the fold never loses or mislinks memory', () => {
       assert.equal(await readFile(join(src, 'b.md'), 'utf8'), 'b new\n')
       assert.equal(await readFile(join(src, 'b.changed.md'), 'utf8'), 'b changed while open\n')
     })
-  })
-
-  it('trashes nothing when a changed file cannot be put back, and leaves the stage for the user', async () => {
     await withFakeHome(async (h) => {
       let locked = ''
       try {
@@ -673,7 +645,7 @@ describe('review rounds: the fold never loses or mislinks memory', () => {
     })
   })
 
-  it('never puts a stage file back over a file of the same name', async () => {
+  it('puts back or folds a stage an earlier fold left, never over a file of the same name', async () => {
     await withFakeHome(async (h) => {
       await h.mkdir('.claude/projects')
       await h.write('.claude-work/projects/-p/memory/b.md', 'b new\n')
@@ -684,18 +656,25 @@ describe('review rounds: the fold never loses or mislinks memory', () => {
         project: '-p',
         trash: ctx(h).trash,
       })
-      assert.equal(r.status, 'failed')
-      assert.match(r.why ?? '', /still holds files whose names are taken/)
-      assert.equal(await readFile(h.path('.claude-work/projects/-p/memory/b.md'), 'utf8'), 'b new\n')
-      assert.equal(await readFile(h.path(`.claude-work/projects/-p/${FOLD_STAGE}/b.md`), 'utf8'), 'b old\n')
+      assert.equal(r.status, 'failed', 'name taken')
+      assert.match(r.why ?? '', /still holds files whose names are taken/, 'name taken')
+      assert.equal(
+        await readFile(h.path('.claude-work/projects/-p/memory/b.md'), 'utf8'),
+        'b new\n',
+        'name taken',
+      )
+      assert.equal(
+        await readFile(h.path(`.claude-work/projects/-p/${FOLD_STAGE}/b.md`), 'utf8'),
+        'b old\n',
+        'name taken',
+      )
     })
-  })
 
-  for (const [what, prepare] of [
-    ['an empty memory folder', (h: FakeHome) => h.mkdir('.claude-work/projects/-p/memory')],
-    ['no memory folder', async (_h: FakeHome) => {}],
-  ] as const)
-    it(`finds and folds a stage left after the last file was staged, with ${what}`, async () => {
+    const cases = [
+      ['an empty memory folder', (h: FakeHome) => h.mkdir('.claude-work/projects/-p/memory')],
+      ['no memory folder', async (_h: FakeHome) => {}],
+    ] as const
+    for (const [what, prepare] of cases) {
       await withFakeHome(async (h) => {
         await h.mkdir('.claude/projects/-p/memory')
         await h.write('.claude/projects/-p/memory/b.md', 'b old\n')
@@ -705,20 +684,20 @@ describe('review rounds: the fold never loses or mislinks memory', () => {
         assert.deepEqual(
           listed.list.map((m) => [m.project, m.files]),
           [['-p', 1]],
+          what,
         )
         const r = await foldAccount(ctx(h), work(h))
-        assert.equal(r.ok, true, r.message)
-        assert.equal(await exists(h.path('.claude-work/projects/-p', FOLD_STAGE)), false)
+        assert.equal(r.ok, true, `${what}: ${r.message}`)
+        assert.equal(await exists(h.path('.claude-work/projects/-p', FOLD_STAGE)), false, what)
         const kept = (await readdir(h.path('.claude/projects/-p/memory'))).sort()
-        assert.equal(kept.length, 2, kept.join(','))
+        assert.equal(kept.length, 2, `${what}: ${kept.join(',')}`)
         const texts = await Promise.all(
           kept.map((n) => readFile(h.path('.claude/projects/-p/memory', n), 'utf8')),
         )
-        assert.ok(texts.includes('b newer\n') && texts.includes('b old\n'))
+        assert.ok(texts.includes('b newer\n') && texts.includes('b old\n'), what)
       })
-    })
+    }
 
-  it('puts back what a fold that stopped halfway left in its stage before it starts', async () => {
     await withFakeHome(async (h) => {
       await h.mkdir('.claude/projects')
       await h.write('.claude-work/projects/-p/memory/a.md', 'a\n')
@@ -729,13 +708,17 @@ describe('review rounds: the fold never loses or mislinks memory', () => {
         project: '-p',
         trash: ctx(h).trash,
       })
-      assert.equal(r.status, 'moved')
-      assert.deepEqual((await readdir(h.path('.claude/projects/-p/memory'))).sort(), ['a.md', 'b.md'])
-      assert.equal(await exists(h.path('.claude-work/projects/-p', FOLD_STAGE)), false)
+      assert.equal(r.status, 'moved', 'stopped halfway')
+      assert.deepEqual(
+        (await readdir(h.path('.claude/projects/-p/memory'))).sort(),
+        ['a.md', 'b.md'],
+        'stopped halfway',
+      )
+      assert.equal(await exists(h.path('.claude-work/projects/-p', FOLD_STAGE)), false, 'stopped halfway')
     })
   })
 
-  it('gives each kept file a name neither folder uses, and rewrites index links in one pass', async () => {
+  it('gives each kept file a name neither folder uses, rewrites index links in one pass, and leaves no partial copy under it', async () => {
     await withFakeHome(async (h) => {
       await h.write('.claude/projects/-p/memory/MEMORY.md', '- [A](a.md) — main a\n')
       await h.write('.claude/projects/-p/memory/a.md', 'main a\n')
@@ -779,9 +762,6 @@ describe('review rounds: the fold never loses or mislinks memory', () => {
         ['a.md', 'b.md', 'c.md'],
       )
     })
-  })
-
-  it('leaves nothing under the final name when a copy fails partway, so a retry uses the same name', async () => {
     await withFakeHome(async (h) => {
       await h.write('.claude/projects/-p/memory/a.md', 'main a\n')
       await h.write('.claude-work/projects/-p/memory/a.md', 'work a, a longer note\n')

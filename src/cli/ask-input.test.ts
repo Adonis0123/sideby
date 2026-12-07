@@ -10,7 +10,7 @@ import { parseArgs } from './args.ts'
 import { cli, cliSpawn, MP4_HEAD, PNG_HEAD, shape, ttyInput } from './ask-test-helpers.ts'
 import { cmdAsk, cmdKey } from './commands.ts'
 
-it("ask --run keeps the account's own arguments, and adds no auto mode, with ask.permissions account (ADR-0070)", async () => {
+it("ask --run builds each Host's command: the account's own arguments without auto mode under ask.permissions account (ADR-0070), Codex images before the prompt, Antigravity's --prompt-interactive without the bypass", async () => {
   await withFakeHome(async (h) => {
     await h.write('.claude/settings.json', '{}')
     await h.write('.codex/config.toml', '')
@@ -40,6 +40,60 @@ it("ask --run keeps the account's own arguments, and adds no auto mode, with ask
     await start('codex:main')
     assert.deepEqual((await readHostLog(h, 'claude'))[1]!.argv, [...claude, 'hi'])
     assert.deepEqual((await readHostLog(h, 'codex'))[0]!.argv, [...codex, 'hi'])
+  })
+  await withFakeHome(async (h) => {
+    await h.write('.codex/config.toml', '')
+    await h.write('.claude/settings.json', '{}')
+    await fakeHost(h, 'codex')
+    await fakeHost(h, 'claude')
+    const rt = await createRuntime({ env: h.env })
+    const cwd = await taskWorkDir(rt.paths)
+    const dir = await h.mkdir('.local/state/sideby/ai/attachments/0123456789abcdef')
+    const image = join(dir, '1.png')
+    const video = join(dir, '2.mp4')
+    await writeFile(image, PNG_HEAD)
+    await writeFile(video, MP4_HEAD)
+    const attachments = [
+      { path: image, kind: 'image' as const },
+      { path: video, kind: 'video' as const },
+      { path: join(dir, '3.png'), kind: 'image' as const },
+    ]
+    const prompt = 'Why does this fail?'
+    const codex = await writeTask(
+      { kind: 'prompt', account: 'codex:main', prompt, cwd, attachments },
+      rt.paths,
+    )
+    assert.equal((await cli(h, ['ask', '--run', codex])).code, 0)
+    const argv = (await readHostLog(h, 'codex'))[0]!.argv
+    // The prompt stays the last positional argument; a missing image and the video are left to the prompt's paths.
+    assert.deepEqual(argv.slice(-2), [`--image=${image}`, prompt])
+    assert.ok(!argv.some((a) => a.includes('2.mp4') || a.includes('3.png')))
+    const claude = await writeTask(
+      { kind: 'prompt', account: 'claude:main', prompt, cwd, attachments },
+      rt.paths,
+    )
+    assert.equal((await cli(h, ['ask', '--run', claude])).code, 0)
+    assert.deepEqual((await readHostLog(h, 'claude'))[0]!.argv, ['--permission-mode', 'auto', prompt])
+  })
+  await withFakeHome(async (h) => {
+    await h.mkdir('.gemini/antigravity-cli')
+    await fakeHost(h, 'agy')
+    await h.write(
+      '.config/sideby/config.json',
+      JSON.stringify({ accounts: { 'agy:main': { args: ['--dangerously-skip-permissions'] } } }),
+    )
+    const rt = await createRuntime({ env: h.env })
+    const prompt = '--dangerously-skip-permissions is part of this prompt'
+    const id = await writeTask(
+      { kind: 'prompt', account: 'agy:main', prompt, cwd: await taskWorkDir(rt.paths) },
+      rt.paths,
+    )
+    assert.equal((await cli(h, ['ask', '--run', id])).code, 0)
+    const argv = (await readHostLog(h, 'agy'))[0]!.argv
+    assert.equal(argv.length, 3)
+    assert.equal(argv[0], '--settings')
+    assert.match(argv[1]!, /agy-launch\/launch-.*\.json$/)
+    assert.equal(argv[2], `--prompt-interactive=${prompt}`)
   })
 })
 
@@ -71,7 +125,7 @@ it('ask --run refuses a --state-dir that is not a private folder of this user', 
   })
 })
 
-it('key accepts hidden TTY input with backspace and never returns the value', async () => {
+it('key accepts hidden TTY input with backspace and never returns the value; an empty key writes nothing and says to run again', async () => {
   await withFakeHome(async (h) => {
     await h.write('.claude-api/proxy.env', '# keep\n', 0o600)
     const rt = await createRuntime({ env: h.env })
@@ -102,9 +156,28 @@ it('key accepts hidden TTY input with backspace and never returns the value', as
     assert.equal(input.isRaw, false)
     input.destroy()
   })
+  await withFakeHome(async (h) => {
+    await h.write('.claude-api/proxy.env', 'ANTHROPIC_AUTH_TOKEN=fictional-old-value\n', 0o600)
+    const rt = await createRuntime({ env: h.env })
+    const before = await readFile(h.path('.claude-api/proxy.env'), 'utf8')
+    for (const typed of ['\r', '   \r']) {
+      const input = ttyInput()
+      await assert.rejects(
+        cmdKey(
+          parseArgs(['claude:api'], []),
+          { out: () => {}, err: () => setTimeout(() => input.write(typed), 5), stdin: input },
+          rt,
+        ),
+        /No key entered; nothing was written\. Run `sideby key claude:api` again\./,
+      )
+      assert.equal(input.isRaw, false)
+      input.destroy()
+    }
+    assert.equal(await readFile(h.path('.claude-api/proxy.env'), 'utf8'), before)
+  })
 })
 
-it('shared Panel launch helpers open prompt and login tasks through injected exec', async () => {
+it('shared Panel launch helpers open prompt and login tasks through injected exec, and a chosen account (also ask --account) becomes the next default', async () => {
   await withFakeHome(async (h) => {
     const { openLoginInTerminal, openRunInTerminal, readTask, startAiTask } = await import('../core/ask.ts')
     await h.write('.claude/settings.json', '{}')
@@ -156,9 +229,24 @@ it('shared Panel launch helpers open prompt and login tasks through injected exe
     assert.equal(remembered.opened, true)
     assert.equal(JSON.parse(await readFile(rt.paths.configFile, 'utf8')).ask.account, 'claude:main')
   })
+  await withFakeHome(async (h) => {
+    await h.write('.claude/settings.json', '{}')
+    await h.write('.claude-api/proxy.env', 'ANTHROPIC_AUTH_TOKEN=fictional-secret-value\n', 0o600)
+    const rt = await createRuntime({
+      env: h.env,
+      desktop: { platform: 'linux', exec: async () => ({ code: 0, stdout: '', stderr: '' }) },
+    })
+    const out: string[] = []
+    const args = parseArgs(['x', '--account', 'claude:api', '--json'], ['json'], ['account'])
+    assert.equal(await cmdAsk(args, { out: (s) => out.push(s), err: () => {} }, rt), 1)
+    const result = shape('ask', out.join(''))
+    assert.equal(result.account, 'claude:api')
+    assert.equal(result.reason, 'unsupported-platform')
+    assert.equal(JSON.parse(await readFile(rt.paths.configFile, 'utf8')).ask.account, 'claude:api')
+  })
 })
 
-it('starts the fixed read-only network diagnosis through preferred Orca without a real AI session', async () => {
+it('starts the fixed read-only network diagnosis through preferred Orca without a real AI session, and rejects added text or attachments before writing the task', async () => {
   await withFakeHome(async (h) => {
     const { readTask, startAiTask } = await import('../core/ask.ts')
     await h.write('.claude/settings.json', '{}')
@@ -197,9 +285,6 @@ it('starts the fixed read-only network diagnosis through preferred Orca without 
     assert.match(command, /ask --run '[a-f0-9]{16}'/)
     assert.match(command, /--state-dir/)
   })
-})
-
-it('rejects fixed network diagnosis text and attachments before writing the task', async () => {
   await withFakeHome(async (h) => {
     const { startAiTask } = await import('../core/ask.ts')
     const file = h.path('diagnostic.png')
@@ -225,7 +310,7 @@ it('rejects fixed network diagnosis text and attachments before writing the task
   })
 })
 
-it('Ctrl-C cancels key input and restores terminal mode', async () => {
+it('key input: Ctrl-C cancels and restores terminal mode, Enter stops reading stdin, escape sequences drop and split characters join', async () => {
   const { readKeyLine } = await import('./commands.ts')
   const input = Object.assign(new PassThrough(), {
     isTTY: true,
@@ -240,52 +325,26 @@ it('Ctrl-C cancels key input and restores terminal mode', async () => {
   await assert.rejects(pending, /Cancelled/)
   assert.equal(input.isRaw, false)
   input.destroy()
-})
-
-it('an empty key writes nothing and says to run the command again', async () => {
-  await withFakeHome(async (h) => {
-    await h.write('.claude-api/proxy.env', 'ANTHROPIC_AUTH_TOKEN=fictional-old-value\n', 0o600)
-    const rt = await createRuntime({ env: h.env })
-    const before = await readFile(h.path('.claude-api/proxy.env'), 'utf8')
-    for (const typed of ['\r', '   \r']) {
-      const input = ttyInput()
-      await assert.rejects(
-        cmdKey(
-          parseArgs(['claude:api'], []),
-          { out: () => {}, err: () => setTimeout(() => input.write(typed), 5), stdin: input },
-          rt,
-        ),
-        /No key entered; nothing was written\. Run `sideby key claude:api` again\./,
-      )
-      assert.equal(input.isRaw, false)
-      input.destroy()
-    }
-    assert.equal(await readFile(h.path('.claude-api/proxy.env'), 'utf8'), before)
-  })
-})
-
-it('key input stops reading stdin afterwards, so the process can exit', async () => {
-  const { readKeyLine } = await import('./commands.ts')
-  const input = ttyInput()
-  assert.equal(input.readableFlowing, null)
-  const pending = readKeyLine(input as unknown as NodeJS.ReadStream)
-  input.write('fictional-key\r')
-  assert.equal(await pending, 'fictional-key')
-  assert.equal(input.readableFlowing, false)
-  input.destroy()
-})
-
-it('key input drops whole escape sequences and joins characters split across chunks', async () => {
-  const { readKeyLine } = await import('./commands.ts')
-  const input = ttyInput()
-  const pending = readKeyLine(input as unknown as NodeJS.ReadStream)
-  const euro = Buffer.from('€')
-  input.write(Buffer.from('ab\u001b[D\u001b[1;5Cc\u001bOAd'))
-  input.write(euro.subarray(0, 1))
-  input.write(euro.subarray(1))
-  input.write(Buffer.from('e\r'))
-  assert.equal(await pending, 'abcd€e')
-  input.destroy()
+  {
+    const input = ttyInput()
+    assert.equal(input.readableFlowing, null, 'Enter: not flowing before')
+    const pending = readKeyLine(input as unknown as NodeJS.ReadStream)
+    input.write('fictional-key\r')
+    assert.equal(await pending, 'fictional-key', 'Enter')
+    assert.equal(input.readableFlowing, false, 'Enter: stops reading')
+    input.destroy()
+  }
+  {
+    const input = ttyInput()
+    const pending = readKeyLine(input as unknown as NodeJS.ReadStream)
+    const euro = Buffer.from('€')
+    input.write(Buffer.from('ab\u001b[D\u001b[1;5Cc\u001bOAd'))
+    input.write(euro.subarray(0, 1))
+    input.write(euro.subarray(1))
+    input.write(Buffer.from('e\r'))
+    assert.equal(await pending, 'abcd€e', 'escape sequences and split characters')
+    input.destroy()
+  }
 })
 
 it('try --model replaces the model the account and short command choose, and a short command keeps its arguments', async () => {
@@ -348,61 +407,6 @@ it('try --model replaces the model the account and short command choose, and a s
   })
 })
 
-it('ask --account remembers the chosen account as the next default', async () => {
-  await withFakeHome(async (h) => {
-    await h.write('.claude/settings.json', '{}')
-    await h.write('.claude-api/proxy.env', 'ANTHROPIC_AUTH_TOKEN=fictional-secret-value\n', 0o600)
-    const rt = await createRuntime({
-      env: h.env,
-      desktop: { platform: 'linux', exec: async () => ({ code: 0, stdout: '', stderr: '' }) },
-    })
-    const out: string[] = []
-    const args = parseArgs(['x', '--account', 'claude:api', '--json'], ['json'], ['account'])
-    assert.equal(await cmdAsk(args, { out: (s) => out.push(s), err: () => {} }, rt), 1)
-    const result = shape('ask', out.join(''))
-    assert.equal(result.account, 'claude:api')
-    assert.equal(result.reason, 'unsupported-platform')
-    assert.equal(JSON.parse(await readFile(rt.paths.configFile, 'utf8')).ask.account, 'claude:api')
-  })
-})
-
-it('ask --run gives Codex each attached image as --image=<path> before the prompt, and others only the prompt', async () => {
-  await withFakeHome(async (h) => {
-    await h.write('.codex/config.toml', '')
-    await h.write('.claude/settings.json', '{}')
-    await fakeHost(h, 'codex')
-    await fakeHost(h, 'claude')
-    const rt = await createRuntime({ env: h.env })
-    const cwd = await taskWorkDir(rt.paths)
-    const dir = await h.mkdir('.local/state/sideby/ai/attachments/0123456789abcdef')
-    const image = join(dir, '1.png')
-    const video = join(dir, '2.mp4')
-    await writeFile(image, PNG_HEAD)
-    await writeFile(video, MP4_HEAD)
-    const attachments = [
-      { path: image, kind: 'image' as const },
-      { path: video, kind: 'video' as const },
-      { path: join(dir, '3.png'), kind: 'image' as const },
-    ]
-    const prompt = 'Why does this fail?'
-    const codex = await writeTask(
-      { kind: 'prompt', account: 'codex:main', prompt, cwd, attachments },
-      rt.paths,
-    )
-    assert.equal((await cli(h, ['ask', '--run', codex])).code, 0)
-    const argv = (await readHostLog(h, 'codex'))[0]!.argv
-    // The prompt stays the last positional argument; a missing image and the video are left to the prompt's paths.
-    assert.deepEqual(argv.slice(-2), [`--image=${image}`, prompt])
-    assert.ok(!argv.some((a) => a.includes('2.mp4') || a.includes('3.png')))
-    const claude = await writeTask(
-      { kind: 'prompt', account: 'claude:main', prompt, cwd, attachments },
-      rt.paths,
-    )
-    assert.equal((await cli(h, ['ask', '--run', claude])).code, 0)
-    assert.deepEqual((await readHostLog(h, 'claude'))[0]!.argv, ['--permission-mode', 'auto', prompt])
-  })
-})
-
 it('ask --attach checks the files, lists them with --print, and copies them into the task with --json', async () => {
   await withFakeHome(async (h) => {
     await h.write('.claude/settings.json', '{}')
@@ -453,7 +457,7 @@ it('ask --attach checks the files, lists them with --print, and copies them into
   })
 })
 
-it('ask --task terminal prints the terminal prompt, and an unknown task lists every kind', async () => {
+it('ask --task terminal and network-diagnose print their prompt without starting an AI, and an unknown task lists every kind', async () => {
   await withFakeHome(async (h) => {
     const print = await cli(h, ['ask', 'I use Warp', '--task', 'terminal', '--print'])
     assert.equal(print.code, 0, print.err)
@@ -464,9 +468,6 @@ it('ask --task terminal prints the terminal prompt, and an unknown task lists ev
     assert.equal(bad.code, 2)
     assert.match(bad.err, /--task free\|fix\|quota\|account\|host\|plugin\|terminal/)
   })
-})
-
-it('ask --task network-diagnose builds current offline facts without starting an AI', async () => {
   await withFakeHome(async (h) => {
     await h.write('.claude/settings.json', '{}')
     await h.write('.claude.json', '{"oauthAccount":{}}', 0o600)
@@ -481,28 +482,5 @@ it('ask --task network-diagnose builds current offline facts without starting an
     assert.match(print.out, /no local TCP listener probe/)
     assert.match(print.out, /Guard not-checked/)
     assert.doesNotMatch(print.out, /npx skills add/)
-  })
-})
-
-it('ask --run gives Antigravity CLI the prompt through --prompt-interactive, without the permission bypass', async () => {
-  await withFakeHome(async (h) => {
-    await h.mkdir('.gemini/antigravity-cli')
-    await fakeHost(h, 'agy')
-    await h.write(
-      '.config/sideby/config.json',
-      JSON.stringify({ accounts: { 'agy:main': { args: ['--dangerously-skip-permissions'] } } }),
-    )
-    const rt = await createRuntime({ env: h.env })
-    const prompt = '--dangerously-skip-permissions is part of this prompt'
-    const id = await writeTask(
-      { kind: 'prompt', account: 'agy:main', prompt, cwd: await taskWorkDir(rt.paths) },
-      rt.paths,
-    )
-    assert.equal((await cli(h, ['ask', '--run', id])).code, 0)
-    const argv = (await readHostLog(h, 'agy'))[0]!.argv
-    assert.equal(argv.length, 3)
-    assert.equal(argv[0], '--settings')
-    assert.match(argv[1]!, /agy-launch\/launch-.*\.json$/)
-    assert.equal(argv[2], `--prompt-interactive=${prompt}`)
   })
 })

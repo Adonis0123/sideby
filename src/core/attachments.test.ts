@@ -65,7 +65,7 @@ async function file(h: FakeHome, name: string, head: Buffer, size = head.length)
 const mode = async (p: string) => (await stat(p)).mode & 0o777
 
 describe('attachment types', () => {
-  it('come from the first bytes, for every supported type', () => {
+  it('come from the first bytes, for every supported type, and refuse others whatever their name says', async () => {
     const cases: [Buffer, string, string][] = [
       [PNG, 'png', 'image'],
       [JPEG, 'jpg', 'image'],
@@ -87,9 +87,6 @@ describe('attachment types', () => {
       assert.equal(t?.ext, ext)
       assert.equal(t?.kind, kind)
     }
-  })
-
-  it('refuse files sideby does not accept, whatever their name says', async () => {
     for (const head of [
       box('heic'),
       ebml('matroska'),
@@ -209,7 +206,7 @@ describe('attachment files', () => {
     })
   })
 
-  it('refuse a staging folder that is a link', async () => {
+  it('refuse an unsafe attachments folder: a link anywhere on the way, or one others can write; missing ones are made private', async () => {
     await withFakeHome(async (h) => {
       const paths = resolvePaths(h.env)
       await h.mkdir('elsewhere')
@@ -218,10 +215,7 @@ describe('attachment files', () => {
       await assert.rejects(stageUpload(paths, chunks(PNG)), /Unsafe attachment folder/)
       assert.deepEqual(await readdir(h.path('elsewhere')), [])
     })
-  })
-
-  for (const parent of ['ai', 'ai/attachments']) {
-    it(`refuse to write or remove anything when ${parent} is a link to another folder`, async () => {
+    for (const parent of ['ai', 'ai/attachments']) {
       await withFakeHome(async (h) => {
         const paths = resolvePaths(h.env)
         const target = h.path('elsewhere')
@@ -251,10 +245,7 @@ describe('attachment files', () => {
         await removeOldAttachments(paths, Date.now() + 60 * DAY)
         assert.deepEqual(await before(), was)
       })
-    })
-  }
-
-  it('refuse an attachments folder others can write, and make missing ones private', async () => {
+    }
     await withFakeHome(async (h) => {
       const paths = resolvePaths(h.env)
       await stageUpload(paths, chunks(PNG))
@@ -269,7 +260,7 @@ describe('attachment files', () => {
     })
   })
 
-  it('let only one of two uploads that arrive together take the last free place', async () => {
+  it('keep at most 20 staged files and 400 MB, clearing day-old ones on every upload, and let only one of two uploads take the last free place', async () => {
     await withFakeHome(async (h) => {
       const paths = resolvePaths(h.env)
       const staging = join(paths.stateDir, 'ai', 'attachments', 'staging')
@@ -285,9 +276,6 @@ describe('attachment files', () => {
       // A failed upload releases the folder for the next one.
       await assert.rejects(stageUpload(paths, chunks(Buffer.from('not a picture'))))
     })
-  })
-
-  it('keep at most 20 staged files and 400 MB, clearing day-old ones on every upload', async () => {
     await withFakeHome(async (h) => {
       const paths = resolvePaths(h.env)
       const staging = join(paths.stateDir, 'ai', 'attachments', 'staging')

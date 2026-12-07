@@ -82,21 +82,22 @@ function get(port: number, path: string): Promise<string> {
 }
 
 describe('identity helpers', () => {
-  it('keeps only one well-formed email claim from a JWT', () => {
+  it('keeps only one well-formed email claim from a JWT, and one short email or organization', () => {
     assert.equal(jwtEmail(fakeJwt({ email: 'a@example.com', other: 'x' })), 'a@example.com')
     assert.equal(jwtEmail(fakeJwt({ sub: 'no-email' })), undefined)
     assert.equal(jwtEmail(fakeJwt({ email: 'not an email' })), undefined)
     assert.equal(jwtEmail('only.two'), undefined)
     assert.equal(jwtEmail(`a.${Buffer.from('{bad json').toString('base64url')}.c`), undefined)
     assert.equal(jwtEmail(42), undefined)
-  })
-
-  it('drops values that are not one short email or organization', () => {
-    assert.equal(cleanEmail('x@example.com'), 'x@example.com')
-    assert.equal(cleanEmail('x@example.com\nInjected'), undefined)
-    assert.equal(cleanEmail(`${'a'.repeat(250)}@example.com`), undefined)
-    assert.deepEqual(identityOf('x@example.com', ' Team '), { email: 'x@example.com', org: 'Team' })
-    assert.equal(identityOf(undefined, ''), undefined)
+    assert.equal(cleanEmail('x@example.com'), 'x@example.com', 'cleanEmail keeps a plain email')
+    assert.equal(cleanEmail('x@example.com\nInjected'), undefined, 'cleanEmail drops a second line')
+    assert.equal(cleanEmail(`${'a'.repeat(250)}@example.com`), undefined, 'cleanEmail drops a long one')
+    assert.deepEqual(
+      identityOf('x@example.com', ' Team '),
+      { email: 'x@example.com', org: 'Team' },
+      'identityOf trims the organization',
+    )
+    assert.equal(identityOf(undefined, ''), undefined, 'identityOf with nothing')
   })
 })
 
