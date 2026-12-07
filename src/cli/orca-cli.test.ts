@@ -51,12 +51,14 @@ async function seedAgyAccounts(
 }
 
 async function seedAgyQuota(stateDir: string, name: string, usedPercent: number) {
+  const day = 24 * 60 * 60_000
+  const observed = new Date(Date.now() - day).toISOString()
   await writeQuotaStore(quotaStoreFile(stateDir, 'agy', name), {
     version: 1,
-    attemptedAt: '2026-11-30T00:00:00.000Z',
+    attemptedAt: observed,
     quota: {
       status: 'ok',
-      observedAt: '2026-11-30T00:00:00.000Z',
+      observedAt: observed,
       source: 'cli',
       windows: [
         {
@@ -64,7 +66,7 @@ async function seedAgyQuota(stateDir: string, name: string, usedPercent: number)
           name: 'Gemini Models',
           windowMinutes: 10080,
           usedPercent,
-          resetsAt: '2026-12-07T00:00:00.000Z',
+          resetsAt: new Date(Date.now() + 6 * day).toISOString(),
         },
       ],
     },
