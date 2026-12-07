@@ -46,7 +46,10 @@ const usage = {
         },
         {
           name: 'Gemini 4 Argon',
-          buckets: [{ id: 'argon-weekly', window: 'weekly', remaining_fraction: 0, reset_time: RESET }],
+          buckets: [
+            { id: 'argon-weekly', window: 'weekly', remaining_fraction: 0, reset_time: RESET },
+            { id: 'argon-5h', window: '5h', remaining_fraction: 1, reset_time: RESET, disabled: true },
+          ],
         },
       ],
     },
@@ -54,13 +57,26 @@ const usage = {
 }
 const signedOut = { conversation_id: '', status: 'ERROR', error: 'authentication failed or timed out' }
 
-/** A fake `agy` that records how it was started and answers as `<bin>/agy.mode` says: `ok`, `auth`, `odd`, `exit` or `badflag`. */
-async function fakeAgy(h: FakeHome, mode = 'ok'): Promise<void> {
+/**
+ * A fake `agy` that records how it was started and answers as `<bin>/agy.mode` says: `ok`, `turn` (a reply that spent
+ * a model turn), `auth`, `odd`, `exit` or `badflag`; `--version` prints `<bin>/agy.version`.
+ */
+async function fakeAgy(h: FakeHome, mode = 'ok', version = 'agy 1.5.25'): Promise<void> {
   await writeFile(join(h.bin, 'agy.mode'), mode)
-  const answers = { ok: usage, auth: signedOut, odd: { status: 'SUCCESS', command: { data: {} } } }
+  await writeFile(join(h.bin, 'agy.version'), version)
+  const answers = {
+    ok: usage,
+    turn: { ...usage, num_turns: 1, usage: { input_tokens: 12, output_tokens: 3, total_tokens: 15 } },
+    auth: signedOut,
+    odd: { status: 'SUCCESS', command: { data: {} } },
+  }
   const script = `#!${process.execPath}
 const fs = require('node:fs')
 fs.appendFileSync(${JSON.stringify(join(h.bin, 'agy.log'))}, JSON.stringify({ argv: process.argv.slice(2), env: process.env }) + '\\n')
+if (process.argv[2] === '--version') {
+  process.stdout.write(fs.readFileSync(${JSON.stringify(join(h.bin, 'agy.version'))}, 'utf8') + '\\n')
+  process.exit(0)
+}
 const mode = fs.readFileSync(${JSON.stringify(join(h.bin, 'agy.mode'))}, 'utf8').trim()
 if (mode === 'exit') process.exit(1)
 if (mode === 'badflag') {
@@ -69,7 +85,7 @@ if (mode === 'badflag') {
 }
 process.stderr.write('Authentication required. Please visit the URL to log in: https://example.invalid/secret-link\\n')
 process.stdout.write(JSON.stringify(${JSON.stringify(answers)}[mode]))
-process.exit(mode === 'ok' ? 0 : 1)
+process.exit(mode === 'ok' || mode === 'turn' ? 0 : 1)
 `
   await writeFile(join(h.bin, 'agy'), script, { mode: 0o755 })
 }
@@ -560,6 +576,7 @@ describe('Antigravity CLI quota (ADR-0048)', () => {
         [[...AGY_QUOTA_ARGS], ['--app_data_dir=antigravity-cli-work', ...AGY_QUOTA_ARGS]],
       )
       assert.equal(runs[0]!.env.GEMINI_API_KEY, undefined)
+      assert.equal(runs[0]!.env.AGY_CLI_DISABLE_AUTO_UPDATE, 'true')
       assert.equal(runs[0]!.env[AGY_FORCE_FILE_TOKEN_VAR], undefined)
       assert.equal(runs[1]!.env.GEMINI_API_KEY, undefined)
       assert.equal(runs[1]!.env[AGY_FORCE_FILE_TOKEN_VAR], '1')
@@ -656,6 +673,40 @@ const exists = (p: string) =>
     () => true,
     () => false,
   )
+
+describe('Antigravity CLI quota never spends a model turn (ADR-0118)', () => {
+  it('stops asking once /usage spent a turn, until agy reports another version', async () => {
+    await withFakeHome(async (h) => {
+      await h.mkdir(MAIN)
+      await fakeAgy(h, 'turn', 'agy 1.1.0')
+      const rt = await createRuntime({ env: h.env, builtins })
+      const account = await rt.resolve('agy:main')
+      const ctx = {
+        home: h.home,
+        now: new Date(),
+        stateDir: join(h.home, '.local', 'state', 'sideby'),
+        env: h.env,
+        hostEnv: h.env,
+        signal: new AbortController().signal,
+      }
+      const usageRuns = async () => (await agyRuns(h)).filter((r) => r.argv[0] === '-p').length
+      assert.equal((await fetchAgyQuota(account, ctx)).status, 'ok')
+      assert.equal(await usageRuns(), 1)
+
+      const held = await fetchAgyQuota(account, ctx)
+      assert.equal(held.status, 'unavailable')
+      if (held.status !== 'unavailable') return
+      assert.match(held.detail ?? '', /used a model turn.*agy update/)
+      assert.equal(await usageRuns(), 1, 'asked /usage again on the same agy version')
+
+      await fakeAgy(h, 'ok', 'agy 1.5.25')
+      assert.equal((await fetchAgyQuota(account, ctx)).status, 'ok')
+      assert.equal(await usageRuns(), 2)
+      assert.equal((await fetchAgyQuota(account, ctx)).status, 'ok')
+      assert.equal(await usageRuns(), 3)
+    })
+  })
+})
 
 describe('Antigravity CLI quota never opens a browser (ADR-0082)', () => {
   it('stops agy when it asks for a browser sign-in, opens nothing and says to sign in again', {

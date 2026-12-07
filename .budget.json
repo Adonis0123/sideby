@@ -401,7 +401,7 @@
     }
   },
   "tests": {
-    "total": 2261,
+    "total": 2262,
     "files": {
       "mods/claude/hooks/register.test.ts": 8,
       "scripts/budget.test.ts": 7,
@@ -545,7 +545,7 @@
       "src/desktop/app.test.ts": 13,
       "src/families/agy/deliver.test.ts": 6,
       "src/families/agy/history.test.ts": 5,
-      "src/families/agy/index.test.ts": 18,
+      "src/families/agy/index.test.ts": 19,
       "src/families/agy/live-sessions.test.ts": 6,
       "src/families/agy/mod.test.ts": 3,
       "src/families/agy/usage.test.ts": 4,
@@ -896,6 +896,12 @@
         "reason": "Panel client typecheck: map.md coverage check in skill-coverage.test.ts and the restored whole-script parse test",
         "from": 2260,
         "to": 2261
+      },
+      {
+        "date": "2026-12-07",
+        "reason": "ADR-0118: agy quota stops asking after /usage spends a model turn (protects user quota)",
+        "from": 2261,
+        "to": 2262
       }
     ]
   },

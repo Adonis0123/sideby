@@ -16,7 +16,15 @@ import { ownedFolder, writeFileAtomic } from '../../core/fs-safe.ts'
 import type { Account, QuotaFetch, QuotaFetchContext, QuotaResult, QuotaWindow } from '../../types.ts'
 import { AGY_FORCE_FILE_TOKEN_VAR, agySelectArgs } from './layout.ts'
 
-export const AGY_QUOTA_ARGS = ['-p', '/usage', '--output-format', 'json'] as const
+// WHY: agy's own time limit, under sideby's, so agy stops itself and can still print why (ADR-0118).
+export const AGY_QUOTA_ARGS = ['-p', '/usage', '--output-format', 'json', '--print-timeout', '12s'] as const
+/** WHY: no self-update while a background check runs; agy 1.4.2+ needs the word `true` (ADR-0118). */
+export const AGY_QUOTA_ENV = { AGY_CLI_DISABLE_AUTO_UPDATE: 'true' } as const
+/** WHY: holds the `agy --version` that once spent a model turn on /usage; no check runs until it changes (ADR-0118). */
+const SPENT_FILE = 'turn-spent'
+const VERSION_TIMEOUT_MS = 5_000
+const SPENT_DETAIL =
+  'Antigravity CLI used a model turn to answer /usage, so sideby stopped asking it for the quota; update it (`agy update`) and sideby asks again once its version changes'
 /** WHY: default primary model group ranked by `sideby next agy`, pick commands, and Panel recommendations (ADR-0091). */
 export const AGY_DEFAULT_PICK_GROUP = 'Gemini Models'
 /** WHY: detect upstream removal of `--app_data_dir` without storing or echoing raw stderr (ADR-0048, ADR-0090). */
@@ -64,6 +72,8 @@ export function agyQuota(answer: unknown, observedAt: string): QuotaResult | nul
     const name = typeof g?.name === 'string' ? g.name.slice(0, 60) : undefined
     if (!name || !Array.isArray(g.buckets)) continue
     for (const b of g.buckets) {
+      // WHY: a disabled bucket is not metered; drawing it as unused would invent room beside a full one (ADR-0118).
+      if (b?.disabled === true) continue
       const w = WINDOWS[b?.window]
       const left = b?.remaining_fraction
       if (!w || typeof left !== 'number' || !Number.isFinite(left)) continue
@@ -79,6 +89,39 @@ export function agyQuota(answer: unknown, observedAt: string): QuotaResult | nul
     }
   }
   return windows.length ? { status: 'ok', windows, observedAt, source: 'agy /usage' } : null
+}
+
+/** Whether agy spent a model turn on the answer, which `/usage` must never do (ADR-0118). */
+export function agySpentTurn(answer: unknown): boolean {
+  if (typeof answer !== 'object' || answer === null) return false
+  const a = answer as { num_turns?: unknown; usage?: unknown }
+  if (typeof a.num_turns === 'number' && a.num_turns > 0) return true
+  const usage = typeof a.usage === 'object' && a.usage !== null ? Object.values(a.usage) : []
+  return usage.some((n) => typeof n === 'number' && n > 0)
+}
+
+/** `agy --version`, cut short; null when agy gives none within `VERSION_TIMEOUT_MS`. */
+function agyVersion(env: NodeJS.ProcessEnv, cwd: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    const child = spawn('agy', ['--version'], { cwd, env, stdio: ['ignore', 'pipe', 'ignore'] })
+    let out = ''
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL')
+      resolve(null)
+    }, VERSION_TIMEOUT_MS)
+    child.stdout?.on('data', (b: Buffer) => {
+      if (out.length < 200) out += b.toString('utf8')
+    })
+    child.on('error', () => {
+      clearTimeout(timer)
+      resolve(null)
+    })
+    child.on('close', (code) => {
+      clearTimeout(timer)
+      const v = out.trim().slice(0, 120)
+      resolve(code === 0 && v ? v : null)
+    })
+  })
 }
 
 /** Why agy's answer gave no Quota, and what to do. agy's own words are only matched, never repeated. */
@@ -131,14 +174,24 @@ export async function fetchAgyQuota(
     )
   if (ctx.signal.aborted) return failed('the quota check was stopped')
   const mark = join(folder.dir, `sign-in-${randomBytes(8).toString('hex')}`)
+  const env = {
+    ...ctx.hostEnv,
+    ...(account.isMain ? {} : { [AGY_FORCE_FILE_TOKEN_VAR]: '1' }),
+    PATH: [folder.bin, ctx.hostEnv.PATH].filter(Boolean).join(delimiter),
+    ...AGY_QUOTA_ENV,
+    [MARK_VAR]: mark,
+  }
+  const spentFile = join(folder.dir, SPENT_FILE)
+  const spentOn = await readFile(spentFile, 'utf8').catch(() => null)
+  if (spentOn !== null) {
+    const version = await agyVersion(env, folder.dir)
+    if (version === null || version === spentOn.trim()) return failed(SPENT_DETAIL)
+    await rm(spentFile, { force: true })
+  }
+  if (ctx.signal.aborted) return failed('the quota check was stopped')
   const child = spawn('agy', [...(ctx.hostArgs ?? agySelectArgs(account)), ...AGY_QUOTA_ARGS], {
     cwd: folder.dir,
-    env: {
-      ...ctx.hostEnv,
-      ...(account.isMain ? {} : { [AGY_FORCE_FILE_TOKEN_VAR]: '1' }),
-      PATH: [folder.bin, ctx.hostEnv.PATH].filter(Boolean).join(delimiter),
-      [MARK_VAR]: mark,
-    },
+    env,
     // WHY: stderr may carry a sign-in link (never stored or shown, ADR-0048); inspect at most 512 B for removed-flag errors (ADR-0090).
     stdio: ['ignore', 'pipe', account.isMain ? 'ignore' : 'pipe'],
   })
@@ -205,6 +258,13 @@ export async function fetchAgyQuota(
           answer = undefined
         }
         const quota = answer === undefined ? null : agyQuota(answer, ctx.now.toISOString())
+        if (agySpentTurn(answer)) {
+          void agyVersion(env, folder.dir)
+            .then((v) => writeFileAtomic(spentFile, `${v ?? 'unknown'}\n`, 0o600))
+            .catch(() => {})
+            .then(() => resolve(quota ?? failed(SPENT_DETAIL)))
+          return
+        }
         if (quota) return resolve(quota)
         if (unsupportedFlag && answer === undefined)
           return resolve(
