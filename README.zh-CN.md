@@ -80,7 +80,7 @@ cc-switch 自己的说明是：切换时把配置写进宿主正在用的文件�
 
 | 你想 | 命令 | 说明 |
 |---|---|---|
-| 凭记得的内容找回任何账号以前的任何会话，按项目分组，查看对话并在原处继续 | 面板的「会话 › 历史」，或 `sideby history "fix login" --project .` | [历史](docs/guide/panel.zh-CN.md#历史) |
+| 凭记得的内容找回任何账号以前的任何会话，按项目分组，查看对话并在原处继续 | 面板的「会话 › 历史」、[Orca 插件](mods/orca/README.md)的搜索框，或 `sideby history "fix login" --project .` | [历史](docs/guide/panel.zh-CN.md#历史) |
 | 看每个账号正在跑什么，把一个会话复制给另一个 AI | 面板的「会话 › 运行中」，或 `sideby sessions` | [会话](docs/guide/panel.zh-CN.md#会话) |
 | 在 Orca 标签页里重启空闲的 Claude Code 会话，让新插件或设置生效 | 会话「…」菜单里的「重启会话」，或 `sideby sessions restart` | [命令](docs/guide/commands.zh-CN.md) |
 | 在聊天卡片上放一个按钮，点开就在 Orca worktree 里启动 agent，或切回正在运行的 Orca 终端 | `sideby orca launch-link`（切终端用 `--switch-terminal`），点开链接后由面板页面执行 | [命令](docs/guide/commands.zh-CN.md) |

@@ -85,6 +85,6 @@
   "copy": {
     "files": ["README.md", "README.zh-CN.md"],
     "commits": "^(\\S+ )?feat(\\(|:|!)",
-    "checked": "c17132f"
+    "checked": "d701fe1"
   }
 }
