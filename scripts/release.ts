@@ -45,11 +45,8 @@ function mainWorktreeIfLinked(): string | null {
     '\n',
   )
   if (gitDir === common) return null
-  return (
-    git('worktree', 'list', '--porcelain')
-      .split('\n')[0]
-      ?.replace(/^worktree /, '') ?? common
-  )
+  const first = git('worktree', 'list', '--porcelain').split('\n')[0]
+  return first ? first.replace(/^worktree /, '') : (common ?? null)
 }
 
 /** Whether the global sideby runs the Local Build of `pnpm local`. */
