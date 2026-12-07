@@ -309,6 +309,21 @@ export function truncateLabel(label, maxLen = MAX_LABEL_LEN) {
 // WHY: Orca 1.4.277's `agents.list` omits focus and can return a partial subset of Chats.
 // Only mark current when the host explicitly confirms a single focused agent; otherwise show the
 // count and open the sidebar panel on click so clicks never copy the wrong Chat (ADR-0088).
+/**
+ * One row per session id, keeping a row sideby is sure of over a guessed one. The panel keys its rows by session id,
+ * and two rows with one id (two processes that both claim a session) would stop it from drawing at all.
+ */
+export function uniqueSessions(rawSessions) {
+  const byId = new Map()
+  for (const s of rawSessions) {
+    const id = s?.sessionId
+    if (typeof id !== 'string' || !id) continue
+    const prev = byId.get(id)
+    if (!prev || (prev.guessed && !s.guessed)) byId.set(id, s)
+  }
+  return [...byId.values()]
+}
+
 export function findCurrentSessionId(rawSessions, agents) {
   if (!Array.isArray(agents) || !Array.isArray(rawSessions)) return null
 
@@ -957,7 +972,7 @@ export default function activate(orca) {
         }
       )
     }
-    const rawSessions = Array.isArray(rawResult?.sessions) ? rawResult.sessions : []
+    const rawSessions = uniqueSessions(Array.isArray(rawResult?.sessions) ? rawResult.sessions : [])
     const currentId = findCurrentSessionId(rawSessions, orcaCtx.agents)
     const nextCopyTargets = new Map()
     const nextTagTargets = new Map()

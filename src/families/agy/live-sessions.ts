@@ -361,10 +361,19 @@ export const agyLiveSessions: LiveSessionReader = {
       orcaSessionId?: string
     }[] = []
 
-    for (const d of discovered) {
+    // WHY: Orca can leave an older shared `agy acp` beside a new one for the same Account; both read the same
+    // orca-sessions names, so each Chat is listed once, under the newest process (ADR-0117).
+    const sharedListed = new Set<string>()
+    const ordered = [
+      ...discovered.filter((d) => d.sharedIds).sort((a, b) => (b.proc.startMs ?? 0) - (a.proc.startMs ?? 0)),
+      ...discovered.filter((d) => !d.sharedIds),
+    ]
+    for (const d of ordered) {
       if (d.sharedIds) {
         const startedAt = isoOf(d.proc.startMs)
         for (const id of d.sharedIds) {
+          if (sharedListed.has(id)) continue
+          sharedListed.add(id)
           const row = summaries.get(id)
           const title = row?.title || (row?.cwd ? basename(row.cwd) : undefined)
           resolved.push({

@@ -49,7 +49,11 @@ const SAMPLE_RAW = [
 
 test('projects only minimal panel fields and stays on session count without host focus confirmation', async () => {
   main.setWorkerDepsForTest({
-    readSessions: async () => ({ sessions: [SAMPLE_RAW[0]], error: null }),
+    // WHY: two processes claiming one session (an older Orca shared agy acp left running) give one row, not two.
+    readSessions: async () => ({
+      sessions: [{ ...SAMPLE_RAW[0], guessed: true, pid: 4001 }, SAMPLE_RAW[0]],
+      error: null,
+    }),
     readOrcaCliAgents: async () => [],
     readOrcaChats: async () => null,
     copyText: async () => true,
@@ -84,6 +88,7 @@ test('projects only minimal panel fields and stays on session count without host
   assert.equal(snapshot.error, null)
   assert.equal(snapshot.orcaChat.supported, false)
   assert.equal(snapshot.sessions.length, 1)
+  assert.equal(snapshot.sessions[0].guessed, false)
   assert.deepEqual(Object.keys(snapshot.sessions[0]).sort(), [
     'account',
     'accountBadge',

@@ -345,7 +345,8 @@ describe('Antigravity CLI Live Sessions (ADR-0088)', () => {
         rt,
         {},
         {
-          processes: async () => [proc(501, 'agy acp')],
+          // WHY: an older shared process Orca left running beside the new one must not list every Chat twice.
+          processes: async () => [proc(500, 'agy acp', START - 3_600_000), proc(501, 'agy acp')],
           envVar: async (_pid, name) =>
             name === ORCA_STRUCTURED_VAR
               ? '1'
