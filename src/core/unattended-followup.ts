@@ -196,7 +196,8 @@ export async function pendingOverview(opts: {
   const check = new Map<string, PendingRow['replyCheck']>()
   if (bySession.size) {
     const store = memoStore(opts.stateDir)
-    await store.ready()
+    // WHY: load and flush only the pending-replies memo shard instead of unrelated multi-MB usage/tuning shards.
+    await store.ready(['pending-replies'])
     const pass = replyMemo.pass(MEMO_SCOPE)
     const recordsOf = recordLists()
     await eachAtMost(READ_AT_ONCE, [...bySession.values()], async (list) => {
@@ -213,7 +214,7 @@ export async function pendingOverview(opts: {
       else for (const [id, t] of got) replied.set(id, t)
     })
     pass.done()
-    if (replyMemo.dirty) store.saveSoon()
+    if (replyMemo.dirty) store.saveSoon(['pending-replies'])
   }
 
   const rows = opts.decisions.map((d): PendingRow => {

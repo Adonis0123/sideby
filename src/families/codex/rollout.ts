@@ -1,11 +1,17 @@
 // Reads Codex Quota and Usage from the Account's local rollout files (spec §3.7, ADR-0003).
 // No network, no credentials: only `token_count` events the Host writes into `sessions/**/rollout-*.jsonl`.
 // Each file's parse is remembered until the file changes (core/file-memo.ts), so a refresh reads only new rollouts.
-import { createReadStream, type Dirent } from 'node:fs'
+import type { Dirent } from 'node:fs'
 import { readdir, stat } from 'node:fs/promises'
 import { join, relative } from 'node:path'
-import { createInterface } from 'node:readline'
-import { FileMemo, type FileStats } from '../../core/file-memo.ts'
+import {
+  decodeVarints,
+  encodeVarints,
+  FileMemo,
+  type FileStats,
+  fastDailyAdder,
+  scanJsonlFile,
+} from '../../core/file-memo.ts'
 import { mapLimit } from '../../core/live-sessions-procs.ts'
 import { USAGE_DAYS } from '../../core/quota-levels.ts'
 import { dailyBuckets } from '../../core/usage-days.ts'
@@ -16,6 +22,11 @@ export { windowLabel } from './rate-limits.ts'
 
 export const MAX_QUOTA_FILES = 20
 const ROLLOUT = /^rollout-.*\.jsonl$/
+const B_TOKEN_COUNT = Buffer.from('token_count')
+const B_RATE_LIMITS = Buffer.from('rate_limits')
+const B_TURN_CONTEXT = Buffer.from('turn_context')
+const CODEX_HEAD =
+  /^\{"timestamp":"[^"\\]+"(?:,"[a-zA-Z0-9_]+":(?:"[^"\\]*"|\d+|true|false|null))*,"type":"([^"\\]+)"(?:,"payload":\{"type":"([^"\\]+)")?/
 
 export interface RolloutFile {
   path: string
@@ -25,20 +36,42 @@ export interface RolloutFile {
 
 type Obj = Record<string, unknown>
 
-/** Every rollout file under `<dir>/sessions`, newest mtime first. */
-export async function listRollouts(dir: string): Promise<RolloutFile[]> {
-  const root = join(dir, 'sessions')
+/** WHY: skips multi-MB Codex `response_item` and non-`token_count` `event_msg` lines from their first 256 bytes without decoding. */
+export function skipCodexLongLine(head: Buffer, wantTurnContext: boolean, wantCompacted: boolean): boolean {
+  const m = CODEX_HEAD.exec(head.toString('latin1'))
+  if (!m) return false
+  const top = m[1]!
+  if (top === 'turn_context') return !wantTurnContext
+  if (top === 'compacted') return !wantCompacted
+  if (top !== 'event_msg') return true
+  const payloadType = m[2]
+  return payloadType !== undefined && payloadType !== 'token_count'
+}
+
+async function walkRolloutPaths(dir: string, out: string[] = []): Promise<string[]> {
   let entries: Dirent[]
   try {
-    entries = await readdir(root, { recursive: true, withFileTypes: true })
+    entries = await readdir(dir, { withFileTypes: true })
   } catch {
-    return []
+    return out
   }
-  const paths = entries
-    .filter((e) => e.isFile() && ROLLOUT.test(e.name))
-    .map((e) => join(e.parentPath, e.name))
+  const subs: string[] = []
+  for (const e of entries) {
+    if (e.isDirectory()) subs.push(join(dir, e.name))
+    else if (e.isFile() && ROLLOUT.test(e.name)) out.push(join(dir, e.name))
+  }
+  if (!subs.length) return out
+  const nested = await mapLimit(subs, 64, (sub) => walkRolloutPaths(sub, []))
+  for (const list of nested) for (const p of list) out.push(p)
+  return out
+}
+
+/** Every rollout file under `<dir>/sessions`, newest mtime first. */
+export async function listRollouts(dir: string): Promise<RolloutFile[]> {
+  const paths = await walkRolloutPaths(join(dir, 'sessions'))
+  if (!paths.length) return []
   // WHY: stat rollout files with bounded concurrency while keeping every directory in scope for resumed older sessions.
-  const rows = await mapLimit(paths, 32, async (path): Promise<RolloutFile | null> => {
+  const rows = await mapLimit(paths, 64, async (path): Promise<RolloutFile | null> => {
     try {
       const st = await stat(path)
       return { path, mtimeMs: st.mtimeMs, stats: st }
@@ -49,56 +82,47 @@ export async function listRollouts(dir: string): Promise<RolloutFile[]> {
   return rows.filter((r): r is RolloutFile => r !== null).sort((a, b) => b.mtimeMs - a.mtimeMs)
 }
 
-/**
- * Yields parsed `token_count` payloads with their event time; bad and truncated lines are skipped. A read error
- * ends the file early and sets `read.failed`, so a caller does not remember a partial parse.
- */
-async function* tokenCounts(
-  file: string,
-  read: { failed: boolean } = { failed: false },
-): AsyncGenerator<{ at: number; payload: Obj }> {
-  const lines = createInterface({ input: createReadStream(file), crlfDelay: Number.POSITIVE_INFINITY })
-  try {
-    for await (const line of lines) {
-      if (!line.includes('token_count')) continue
-      let o: unknown
-      try {
-        o = JSON.parse(line)
-      } catch {
-        continue
-      }
-      if (!isObj(o) || !isObj(o.payload) || o.payload.type !== 'token_count') continue
-      const at = typeof o.timestamp === 'string' ? Date.parse(o.timestamp) : Number.NaN
-      if (!Number.isFinite(at)) continue
-      yield { at, payload: o.payload }
-    }
-  } catch {
-    // unreadable file: keep what was read
-    read.failed = true
-  } finally {
-    lines.close()
-  }
+interface FileLimitsBest {
+  at: number
+  windows: QuotaWindow[]
+  plan?: string
 }
 
 interface FileLimits {
   /** The file's newest well-formed `rate_limits` (the later line on a tie), or null. */
-  best: { at: number; windows: QuotaWindow[]; plan?: string } | null
-  failed: boolean
+  best: FileLimitsBest | null
 }
 
+const failedLimits = new WeakSet<FileLimits>()
+
 async function fileLimits(file: string): Promise<FileLimits> {
-  const read = { failed: false }
-  let best: FileLimits['best'] = null
-  for await (const { at, payload } of tokenCounts(file, read)) {
-    if (best && at < best.at) continue
-    const rl = rateLimits(payload)
-    if (rl) best = { at, ...rl }
-  }
-  return { best, failed: read.failed }
+  let best: FileLimitsBest | null = null
+  const { failed } = await scanJsonlFile(
+    file,
+    (line) => {
+      if (!line.includes(B_TOKEN_COUNT) || !line.includes(B_RATE_LIMITS)) return
+      let o: unknown
+      try {
+        o = JSON.parse(line.toString('utf8'))
+      } catch {
+        return
+      }
+      if (!isObj(o) || !isObj(o.payload) || o.payload.type !== 'token_count') return
+      const at = typeof o.timestamp === 'string' ? Date.parse(o.timestamp) : Number.NaN
+      if (!Number.isFinite(at)) return
+      if (best && at < best.at) return
+      const rl = rateLimits(o.payload)
+      if (rl) best = { at, ...rl }
+    },
+    (head) => skipCodexLongLine(head, false, false),
+  )
+  const out: FileLimits = { best }
+  if (failed) failedLimits.add(out)
+  return out
 }
 
 /** Parsed `rate_limits` per Account directory; a rollout is read again only after it changed. */
-export const codexQuotaMemo = new FileMemo<FileLimits>({ name: 'codex-quota', version: 2 })
+export const codexQuotaMemo = new FileMemo<FileLimits>({ name: 'codex-quota', version: 3, shard: true })
 
 /** Newest well-formed `rate_limits` across the newest rollout files, by event timestamp. */
 export async function readCodexQuota(dir: string): Promise<QuotaResult> {
@@ -107,19 +131,21 @@ export async function readCodexQuota(dir: string): Promise<QuotaResult> {
     return { status: 'unavailable', reason: 'no-session', detail: 'no Codex session in this account yet' }
   let best: { at: number; file: string; windows: QuotaWindow[]; plan?: string } | null = null
   const memo = codexQuotaMemo.pass(dir)
-  for (const f of files) {
-    // Same pick as reading every line in this order: the newest event wins, a later one on a tie.
-    const fb = (
-      await memo.get(
-        f.path,
-        f.stats,
-        () => fileLimits(f.path),
-        (v) => !v.failed,
-      )
-    ).best
-    if (fb && (!best || fb.at >= best.at)) best = { ...fb, file: f.path }
-  }
+  // WHY: parse cache misses concurrently while picking `best` in exact newest-mtime-first order for tie-breaking parity.
+  const results = await mapLimit(files, 8, (f) =>
+    memo.get(
+      f.path,
+      f.stats,
+      () => fileLimits(f.path),
+      (v) => !failedLimits.has(v),
+    ),
+  )
   memo.done()
+  for (let i = 0; i < files.length; i++) {
+    // Same pick as reading every line in this order: the newest event wins, a later one on a tie.
+    const fb = results[i]!.best
+    if (fb && (!best || fb.at >= best.at)) best = { ...fb, file: files[i]!.path }
+  }
   if (!best)
     return {
       status: 'unavailable',
@@ -162,7 +188,6 @@ function totals(payload: Obj): { total: Totals; turn: Totals | null } | null {
 
 const ZERO: Totals = { input: 0, cached: 0, output: 0, cacheWrite: 0 }
 const FIELDS = ['input', 'cached', 'output', 'cacheWrite'] as const
-const size = (t: Totals) => t.input + t.output + t.cacheWrite
 const plus = (a: Totals, b: Totals): Totals => ({
   input: a.input + b.input,
   cached: a.cached + b.cached,
@@ -192,7 +217,8 @@ export function fileDeltas(events: { total: Totals; turn: Totals | null }[]): To
   const baseline = first.turn ? minus(first.total, first.turn) : ZERO
   const out = [minus(first.total, baseline)]
   let prev = first.total
-  for (const e of events.slice(1)) {
+  for (let i = 1; i < events.length; i++) {
+    const e = events[i]!
     out.push(dropped(e.total, prev) ? minus(e.total, ZERO) : minus(e.total, prev))
     prev = e.total
   }
@@ -205,40 +231,98 @@ export function fileTokens(events: { total: Totals; turn: Totals | null }[]): To
   return fileDeltas(events).reduce(plus, ZERO)
 }
 
-interface FileUsage {
-  /** Time of every `token_count` event, with or without totals. */
-  times: number[]
-  events: { at: number; total: Totals; turn: Totals | null }[]
-  deltas: Totals[]
-  context: { at: number; model?: string; effort?: string } | null
-  failed: boolean
+interface RolloutContext {
+  at: number
+  model?: string
+  effort?: string
 }
 
-async function fileUsage(file: string): Promise<FileUsage> {
-  const read = { failed: false }
-  const times: number[] = []
-  const events: FileUsage['events'] = []
-  let context: FileUsage['context'] = null
-  // WHY: read both token_count and turn_context in a single pass over the rollout instead of streaming the file twice.
-  const lines = createInterface({ input: createReadStream(file), crlfDelay: Number.POSITIVE_INFINITY })
-  try {
-    for await (const line of lines) {
-      const hasToken = line.includes('token_count')
-      const hasTurn = line.includes('turn_context')
-      if (!hasToken && !hasTurn) continue
+/** WHY: persists only delta-encoded event increments, non-event timestamps and latest context (drops dead cumulative totals). */
+type PackedCodexUsage = [
+  hasTokenCount: 0 | 1,
+  t0: number,
+  packedEvents: string | number[],
+  extraTimes: number[],
+  context: RolloutContext | null,
+]
+
+interface DecodedCodexUsage {
+  hasTokenCount: boolean
+  count: number
+  at: Float64Array
+  input: Float64Array
+  cached: Float64Array
+  output: Float64Array
+  cacheWrite: Float64Array
+  extraTimes: number[]
+  context: RolloutContext | null
+}
+
+const failedUsage = new WeakSet<PackedCodexUsage>()
+const decodedUsageCache = new WeakMap<PackedCodexUsage, DecodedCodexUsage>()
+
+function decodeCodexUsage(packed: PackedCodexUsage): DecodedCodexUsage {
+  const hit = decodedUsageCache.get(packed)
+  if (hit) return hit
+  const [hasTc, t0, packedEvents, extraTimes, context] = packed
+  const nums = typeof packedEvents === 'string' ? decodeVarints(packedEvents) : packedEvents
+  const count = (nums.length / 5) | 0
+  const at = new Float64Array(count)
+  const input = new Float64Array(count)
+  const cached = new Float64Array(count)
+  const output = new Float64Array(count)
+  const cacheWrite = new Float64Array(count)
+  let curT = t0
+  let p = 0
+  for (let i = 0; i < count; i++) {
+    curT += nums[p++]!
+    at[i] = curT
+    input[i] = nums[p++]!
+    cached[i] = nums[p++]!
+    output[i] = nums[p++]!
+    cacheWrite[i] = nums[p++]!
+  }
+  const decoded: DecodedCodexUsage = {
+    hasTokenCount: hasTc === 1,
+    count,
+    at,
+    input,
+    cached,
+    output,
+    cacheWrite,
+    extraTimes,
+    context,
+  }
+  decodedUsageCache.set(packed, decoded)
+  return decoded
+}
+
+async function fileUsage(file: string): Promise<PackedCodexUsage> {
+  let hasTokenCount: 0 | 1 = 0
+  const events: { at: number; total: Totals; turn: Totals | null }[] = []
+  const extraTimes: number[] = []
+  let context: RolloutContext | null = null
+  // WHY: read both token_count and turn_context in a single chunked Buffer pass, skipping multi-MB response lines.
+  const { failed } = await scanJsonlFile(
+    file,
+    (line) => {
+      const hasToken = line.includes(B_TOKEN_COUNT)
+      const hasTurn = line.includes(B_TURN_CONTEXT)
+      if (!hasToken && !hasTurn) return
       let o: unknown
       try {
-        o = JSON.parse(line)
+        o = JSON.parse(line.toString('utf8'))
       } catch {
-        continue
+        return
       }
-      if (!isObj(o) || !isObj(o.payload)) continue
+      if (!isObj(o) || !isObj(o.payload)) return
       const at = typeof o.timestamp === 'string' ? Date.parse(o.timestamp) : Number.NaN
-      if (!Number.isFinite(at)) continue
+      if (!Number.isFinite(at)) return
       if (hasToken && o.payload.type === 'token_count') {
-        times.push(at)
+        hasTokenCount = 1
         const t = totals(o.payload)
         if (t) events.push({ at, ...t })
+        else extraTimes.push(at)
       } else if (hasTurn && o.type === 'turn_context' && (!context || at >= context.at)) {
         const { model, effort } = o.payload
         context = {
@@ -247,17 +331,48 @@ async function fileUsage(file: string): Promise<FileUsage> {
           ...(typeof effort === 'string' && effort ? { effort } : {}),
         }
       }
+    },
+    (head) => skipCodexLongLine(head, true, false),
+  )
+  const deltas = fileDeltas(events)
+  let t0 = 0
+  let prevT = 0
+  let hasT0 = false
+  let allInt = true
+  const nums: number[] = []
+  for (let i = 0; i < events.length; i++) {
+    const at = Math.trunc(events[i]!.at)
+    const d = deltas[i]!
+    if (!hasT0) {
+      hasT0 = true
+      t0 = at
+      prevT = at
     }
-  } catch {
-    read.failed = true
-  } finally {
-    lines.close()
+    const dt = at - prevT
+    prevT = at
+    if (
+      allInt &&
+      (!Number.isSafeInteger(d.input) ||
+        !Number.isSafeInteger(d.cached) ||
+        !Number.isSafeInteger(d.output) ||
+        !Number.isSafeInteger(d.cacheWrite))
+    )
+      allInt = false
+    nums.push(dt, d.input, d.cached, d.output, d.cacheWrite)
   }
-  return { times, events, deltas: fileDeltas(events), context, failed: read.failed }
+  const packed: PackedCodexUsage = [
+    hasTokenCount,
+    t0,
+    allInt ? encodeVarints(nums) : nums,
+    extraTimes,
+    context,
+  ]
+  if (failed) failedUsage.add(packed)
+  return packed
 }
 
 /** Parsed token totals per Account directory; a rollout is read again only after it changed. */
-export const codexUsageMemo = new FileMemo<FileUsage>({ name: 'codex-usage', version: 2 })
+export const codexUsageMemo = new FileMemo<PackedCodexUsage>({ name: 'codex-usage', version: 3, shard: true })
 
 /**
  * Token totals for events in the last `days` x 24 h, from rollout files modified in that window (mtime only
@@ -278,39 +393,59 @@ export async function readCodexUsage(dir: string, now: Date, days = USAGE_DAYS):
   let sawTokenCount = false
   let sawTotals = false
   let last = Number.NEGATIVE_INFINITY
-  let lastContextSeen: FileUsage['context'] = null
+  let lastContextSeen: RolloutContext | null = null
   const daily = dailyBuckets(now, days)
+  const addDay = fastDailyAdder(daily, now)
   const sum = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
   const memo = codexUsageMemo.pass(dir)
-  for (const f of files) {
-    const { times, events, deltas, context } = await memo.get(
+  // WHY: parse cache misses concurrently while accumulating in exact newest-mtime-first order.
+  const parsedFiles = await mapLimit(files, 8, (f) =>
+    memo.get(
       f.path,
       f.stats,
       () => fileUsage(f.path),
-      (v) => !v.failed,
-    )
-    if (times.length) sawTokenCount = true
-    if (context?.model && context.at <= end && (!lastContextSeen || context.at >= lastContextSeen.at))
-      lastContextSeen = context
-    for (const at of times) if (at <= end && at > last) last = at
-    if (events.length) sawTotals = true
-    let used = ZERO
+      (v) => !failedUsage.has(v),
+    ),
+  )
+  memo.done()
+  for (const packed of parsedFiles) {
+    const d = decodeCodexUsage(packed)
+    if (d.hasTokenCount) sawTokenCount = true
+    if (d.context?.model && d.context.at <= end && (!lastContextSeen || d.context.at >= lastContextSeen.at))
+      lastContextSeen = d.context
+    for (let i = 0; i < d.extraTimes.length; i++) {
+      const at = d.extraTimes[i]!
+      if (at <= end && at > last) last = at
+    }
+    if (d.count > 0) sawTotals = true
+    let usedIn = 0
+    let usedCached = 0
+    let usedOut = 0
+    let usedCw = 0
     let inWindow = false
-    for (const [i, e] of events.entries()) {
-      if (e.at < since || e.at > end) continue
+    const { at: ats, input, cached, output, cacheWrite } = d
+    for (let i = 0; i < d.count; i++) {
+      const t = ats[i]!
+      if (t <= end && t > last) last = t
+      if (t < since || t > end) continue
       inWindow = true
-      used = plus(used, deltas[i]!)
-      daily.add(e.at, size(deltas[i]!))
+      const inp = input[i]!
+      const out = output[i]!
+      const cw = cacheWrite[i]!
+      usedIn += inp
+      usedCached += cached[i]!
+      usedOut += out
+      usedCw += cw
+      addDay(t, inp + out + cw)
     }
     if (!inWindow) continue
     sessions++
-    const cached = Math.min(used.cached, used.input)
-    sum.inputTokens += used.input - cached
-    sum.cacheReadTokens += cached
-    sum.outputTokens += used.output
-    sum.cacheWriteTokens += used.cacheWrite
+    const effCached = Math.min(usedCached, usedIn)
+    sum.inputTokens += usedIn - effCached
+    sum.cacheReadTokens += effCached
+    sum.outputTokens += usedOut
+    sum.cacheWriteTokens += usedCw
   }
-  memo.done()
   if (sessions === 0)
     return sawTokenCount && !sawTotals
       ? { status: 'unavailable', reason: 'unrecognized', detail: 'token_count events have no usable totals' }

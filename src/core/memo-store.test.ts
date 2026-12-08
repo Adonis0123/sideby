@@ -9,6 +9,8 @@ import { memoCachePath, memoStore, resetMemoStores } from './memo-store.ts'
 
 const st: FileStats = { size: 1, mtimeMs: 1000, ctimeMs: 1000, ino: 7 }
 const memo = new FileMemo<{ n: number }>({ name: 'memo-store-test', version: 3 })
+const shardA = new FileMemo<{ n: number }>({ name: 'memo-store-shard-a', version: 2, shard: true })
+const shardB = new FileMemo<{ n: number }>({ name: 'memo-store-shard-b', version: 2, shard: true })
 
 async function fill(value: number) {
   memo.clear()
@@ -57,6 +59,57 @@ describe('memoStore', () => {
         }
       })
     })
+    await inCase(
+      'shards per memo name with mode 600, loads lazily by name and drops bad shards',
+      async () => {
+        await withFakeHome(async (h) => {
+          const dir = join(h.home, 'state')
+          resetMemoStores()
+          memo.clear()
+          shardA.clear()
+          shardB.clear()
+          const pa = shardA.pass('acct')
+          await pa.get('/a', st, async () => ({ n: 10 }))
+          pa.done()
+          const pb = shardB.pass('acct')
+          await pb.get('/b', st, async () => ({ n: 20 }))
+          pb.done()
+          await memoStore(dir).save()
+          const fileA = memoCachePath(dir, 'memo-store-shard-a')
+          const fileB = memoCachePath(dir, 'memo-store-shard-b')
+          assert.equal((await stat(fileA)).mode & 0o777, 0o600)
+          assert.equal((await stat(fileB)).mode & 0o777, 0o600)
+          // WHY: saving sharded memos must not create the shared non-sharded cache file.
+          assert.equal(await stat(memoCachePath(dir)).catch(() => null), null)
+
+          // WHY: ready(['memo-store-shard-a']) loads only shard A and leaves shard B unloaded.
+          shardA.clear()
+          shardB.clear()
+          resetMemoStores()
+          await memoStore(dir).ready(['memo-store-shard-a'])
+          assert.equal(shardA.size('acct'), 1)
+          assert.equal(shardB.size('acct'), 0)
+
+          // WHY: a subsequent ready(['memo-store-shard-b']) loads shard B independently.
+          await memoStore(dir).ready(['memo-store-shard-b'])
+          assert.equal(shardB.size('acct'), 1)
+
+          // WHY: version mismatch or broken JSON on shard A drops only shard A, keeping shard B intact.
+          const savedA = JSON.parse(await readFile(fileA, 'utf8'))
+          for (const v of [{ ...savedA, version: 1 }, { ...savedA, format: 99 }, 'not json']) {
+            await writeFile(fileA, typeof v === 'string' ? v : JSON.stringify(v))
+            shardA.clear()
+            shardB.clear()
+            resetMemoStores()
+            await memoStore(dir).ready(['memo-store-shard-a', 'memo-store-shard-b'])
+            assert.equal(shardA.size('acct'), 0)
+            assert.equal(shardB.size('acct'), 1)
+          }
+          shardA.clear()
+          shardB.clear()
+        })
+      },
+    )
   })
 
   it('keeps the newer parses another process wrote for scopes this one did not read again', async () => {
@@ -94,6 +147,38 @@ describe('memoStore', () => {
       assert.deepEqual(await x.get('/log', at(2), async () => ({ n: -1 })), { n: 2 }, 'process 1 kept its x')
       const y = memo.pass('y')
       assert.deepEqual(await y.get('/log', at(5), async () => ({ n: -1 })), { n: 5 })
+
+      // WHY: multi-process per-scope merge also holds for sharded memos without rewriting sibling shards.
+      shardA.clear()
+      shardB.clear()
+      resetMemoStores()
+      const refreshA = async (scope: string, n: number) => {
+        const p = shardA.pass(scope)
+        await p.get('/log', at(n), async () => ({ n }))
+        p.done()
+      }
+      await memoStore(dir).ready(['memo-store-shard-a'])
+      await refreshA('x', 2)
+      await memoStore(dir).save()
+      const newerA = await readFile(memoCachePath(dir, 'memo-store-shard-a'), 'utf8')
+      shardA.clear()
+      resetMemoStores()
+      await memoStore(dir).ready(['memo-store-shard-a'])
+      await refreshA('x', 1)
+      await memoStore(dir).save()
+      shardA.clear()
+      resetMemoStores()
+      await memoStore(dir).ready(['memo-store-shard-a'])
+      await writeFile(memoCachePath(dir, 'memo-store-shard-a'), newerA)
+      await refreshA('y', 5)
+      await memoStore(dir).save()
+      shardA.clear()
+      resetMemoStores()
+      await memoStore(dir).ready(['memo-store-shard-a'])
+      assert.deepEqual(await shardA.pass('x').get('/log', at(2), async () => ({ n: -1 })), { n: 2 })
+      assert.deepEqual(await shardA.pass('y').get('/log', at(5), async () => ({ n: -1 })), { n: 5 })
+      shardA.clear()
+      shardB.clear()
     })
   })
 

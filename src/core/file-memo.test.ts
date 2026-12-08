@@ -1,6 +1,20 @@
 import assert from 'node:assert/strict'
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { describe, it } from 'node:test'
-import { FileMemo, type FileStats, fileSignature } from './file-memo.ts'
+import { withFakeHome } from '../../testing/index.ts'
+import {
+  decodeKeys,
+  decodeVarints,
+  encodeKeys,
+  encodeVarints,
+  FileMemo,
+  type FileStats,
+  fastDailyAdder,
+  fileSignature,
+  scanJsonlFile,
+} from './file-memo.ts'
+import { dailyBuckets } from './usage-days.ts'
 
 const st = (size: number, mtimeMs = 1000, ctimeMs = 1000, ino = 7): FileStats => ({
   size,
@@ -138,6 +152,57 @@ describe('FileMemo dump and restore', () => {
       })
       assert.equal(memo.dump().acct?.['/a']?.[1], 'live')
       assert.equal(memo.size('other'), 1)
+    }
+    {
+      // WHY: verify compact varint/key codecs, fast daily bucketing and chunked JSONL skipping preserve exact semantics.
+      const nums = [0, 1, -1, 127, -128, 100_000, -500_000, 1_796_266_579_806, -1_796_266_579_806]
+      assert.deepEqual(decodeVarints(encodeVarints(nums)), nums)
+      assert.deepEqual(decodeVarints(encodeVarints([])), [])
+
+      const keys = ['m1Che3HYBcZSn', 'm1Che3HYBcZSo', '', 'iother', 'm1Che3HZ00001']
+      assert.deepEqual(decodeKeys(encodeKeys(keys)), keys)
+      const withNl = ['a\nb', 'c']
+      assert.deepEqual(decodeKeys(encodeKeys(withNl)), withNl)
+      assert.deepEqual(decodeKeys(encodeKeys([])), [])
+
+      const now = new Date(2026, 9, 5, 15, 0, 0)
+      const expected = dailyBuckets(now, 7)
+      const actual = dailyBuckets(now, 7)
+      const fastAdd = fastDailyAdder(actual, now)
+      for (const offsetMs of [-9 * 86_400_000, -6 * 86_400_000, -86_400_000, -1, 0, 3_600_000, 86_400_000]) {
+        const ts = now.getTime() + offsetMs
+        expected.add(ts, 17)
+        fastAdd(ts, 17)
+      }
+      assert.deepEqual(actual.daily, expected.daily)
+
+      await withFakeHome(async (h) => {
+        const f = join(h.home, 'sample.jsonl')
+        const longSkip = `{"type":"skip","pad":"${'x'.repeat(5000)}"}`
+        const longKeep = `{"type":"keep","pad":"${'y'.repeat(5000)}"}`
+        const content = `{"a":1}\r\n   \r\n${longSkip}\n${longKeep}\n{"b":2}`
+        await writeFile(f, content)
+        const seen: [number, string][] = []
+        const skipped: [number, number, number][] = []
+        const res = await scanJsonlFile(f, (line, lineNo) => seen.push([lineNo, line.toString('utf8')]), {
+          skipLongLine: (head) => head.toString('latin1').startsWith('{"type":"skip"'),
+          onSkippedLongLine: (_head, lineNo, offset, byteLen) => skipped.push([lineNo, offset, byteLen]),
+        })
+        assert.deepEqual(res, { lines: 4, failed: false })
+        assert.deepEqual(seen, [
+          [1, '{"a":1}'],
+          [3, longKeep],
+          [4, '{"b":2}'],
+        ])
+        assert.equal(skipped.length, 1)
+        assert.equal(skipped[0]![0], 2)
+        assert.equal(
+          Buffer.from(content, 'utf8')
+            .subarray(skipped[0]![1], skipped[0]![1] + skipped[0]![2])
+            .toString('utf8'),
+          longSkip,
+        )
+      })
     }
   })
 })

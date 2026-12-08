@@ -69,11 +69,14 @@ export interface ModelRecords {
   defaultThreshold?: number | null
 }
 
-function median(values: number[]): number | null {
-  if (!values.length) return null
-  const v = [...values].sort((a, b) => a - b)
-  const mid = v.length >> 1
-  return v.length % 2 ? (v[mid] ?? 0) : ((v[mid - 1] ?? 0) + (v[mid] ?? 0)) / 2
+function median(values: readonly number[]): number | null {
+  const len = values.length
+  if (!len) return null
+  if (len === 1) return values[0] ?? 0
+  const v = Float64Array.from(values)
+  v.sort()
+  const mid = len >> 1
+  return len % 2 ? (v[mid] ?? 0) : ((v[mid - 1] ?? 0) + (v[mid] ?? 0)) / 2
 }
 
 function writeWeight(t: Turn): number {
@@ -81,10 +84,19 @@ function writeWeight(t: Turn): number {
   return n > 0 ? (t.write5m * WEIGHT.write5m + t.write1h * WEIGHT.write1h) / n : WEIGHT.write5m
 }
 
-/** Weighted cost of one session's turns if the Host compacted whenever the context reached `threshold`. */
-function replaySession(turns: Turn[], threshold: number, post: number, idle: boolean): number {
+interface PreparedSession {
+  firstCtx: number
+  firstCost: number
+  gs: Float64Array
+  stepFixed: Float64Array
+  longGap: Uint8Array
+}
+
+/** WHY: precomputes per-session growth, median, write weights and idle-gap flags once across all candidate thresholds. */
+function prepareSession(turns: Turn[], idle: boolean): PreparedSession | null {
   const first = turns[0]
-  if (!first) return 0
+  if (!first) return null
+  const len = turns.length - 1
   const growth: number[] = []
   for (let i = 1; i < turns.length; i++) {
     const d = (turns[i]?.ctx ?? 0) - (turns[i - 1]?.ctx ?? 0)
@@ -92,35 +104,68 @@ function replaySession(turns: Turn[], threshold: number, post: number, idle: boo
   }
   // A recorded drop means the Host compacted there; what the turn then added is unknown, so use the usual growth.
   const usual = median(growth) ?? 0
-  let ctx = first.ctx
-  let cost = ctx * writeWeight(first) + first.out * WEIGHT.output
+  const gs = new Float64Array(len)
+  const stepFixed = new Float64Array(len)
+  const longGap = new Uint8Array(len)
   for (let i = 1; i < turns.length; i++) {
     const t = turns[i]
     const prev = turns[i - 1]
     if (!t || !prev) continue
     const d = t.ctx - prev.ctx
     const g = d >= 0 ? d : usual
+    const k = i - 1
+    gs[k] = g
+    stepFixed[k] = g * writeWeight(t) + t.out * WEIGHT.output
     // Long silence with a big context: Claude Code compacts by itself, whatever the threshold is.
-    const lapsed = idle && t.ts - prev.ts >= IDLE_AFTER_MS && ctx >= IDLE_MIN_CTX
-    if (lapsed || ctx + g >= threshold) {
-      // The whole context goes in as input, a summary of about `post` tokens comes out, and the next turn
-      // writes that summary to the cache again.
-      cost += ctx * WEIGHT.input + post * WEIGHT.output + post * WEIGHT.write5m
-      ctx = post + g
-    } else {
-      cost += ctx * WEIGHT.cacheRead
-      ctx += g
-    }
-    cost += g * writeWeight(t) + t.out * WEIGHT.output
+    longGap[k] = idle && t.ts - prev.ts >= IDLE_AFTER_MS ? 1 : 0
   }
-  return cost
+  return {
+    firstCtx: first.ctx,
+    firstCost: first.ctx * writeWeight(first) + first.out * WEIGHT.output,
+    gs,
+    stepFixed,
+    longGap,
+  }
+}
+
+/** Weighted cost of the prepared sessions if the Host compacted whenever the context reached `threshold`. */
+function replayPrepared(sessions: readonly PreparedSession[], threshold: number, post: number): number {
+  const compactOverhead = post * WEIGHT.output + post * WEIGHT.write5m
+  let total = 0
+  for (let s = 0; s < sessions.length; s++) {
+    const ps = sessions[s]!
+    const gs = ps.gs
+    const fixed = ps.stepFixed
+    const gaps = ps.longGap
+    const len = gs.length
+    let ctx = ps.firstCtx
+    let cost = ps.firstCost
+    for (let i = 0; i < len; i++) {
+      const g = gs[i]!
+      if ((gaps[i] === 1 && ctx >= IDLE_MIN_CTX) || ctx + g >= threshold) {
+        // The whole context goes in as input, a summary of about `post` tokens comes out, and the next turn
+        // writes that summary to the cache again.
+        cost += ctx * WEIGHT.input + compactOverhead
+        ctx = post + g
+      } else {
+        cost += ctx * WEIGHT.cacheRead
+        ctx += g
+      }
+      cost += fixed[i]!
+    }
+    total += cost
+  }
+  return total
 }
 
 /** Weighted cost of the sessions at a threshold. Exported for the tests of the engine. */
 export function replay(sessions: Turn[][], threshold: number, post: number, idle: boolean): number {
-  let total = 0
-  for (const s of sessions) total += replaySession(s, threshold, post, idle)
-  return total
+  const prepared: PreparedSession[] = []
+  for (const s of sessions) {
+    const p = prepareSession(s, idle)
+    if (p) prepared.push(p)
+  }
+  return replayPrepared(prepared, threshold, post)
 }
 
 const roundTokens = (n: number) => Math.round(n / 1000) * 1000
@@ -135,16 +180,30 @@ export interface SummarizeOptions {
 }
 
 export function summarizeModel(rec: ModelRecords, o: SummarizeOptions): TuningModel {
-  const calls = rec.sessions.reduce((n, s) => n + s.length, 0)
-  const auto = rec.compactions.filter((c) => c.trigger === 'auto')
-  const pre = rec.compactions.map((c) => c.pre).filter((n) => n > 0)
-  const posts = rec.compactions.map((c) => c.post).filter((n) => n > 0)
+  let calls = 0
+  for (const s of rec.sessions) calls += s.length
+  const pre: number[] = []
+  const posts: number[] = []
   // Threshold-triggered compactions only: the idle ones say nothing about the size Claude Code was set to.
-  const autoPre = auto
-    .filter((c) => !c.idle)
-    .map((c) => c.pre)
-    .filter((n) => n > 0)
-  const idleCount = auto.filter((c) => c.idle).length
+  const autoPre: number[] = []
+  let autoCount = 0
+  let manualCount = 0
+  let idleCount = 0
+  let preMax = 0
+  for (const c of rec.compactions) {
+    if (c.trigger === 'auto') {
+      autoCount++
+      if (c.idle) idleCount++
+      else if (c.pre > 0) autoPre.push(c.pre)
+    } else if (c.trigger === 'manual') {
+      manualCount++
+    }
+    if (c.pre > 0) {
+      pre.push(c.pre)
+      if (c.pre > preMax) preMax = c.pre
+    }
+    if (c.post > 0) posts.push(c.post)
+  }
   // Replay idle compaction too once the records show Claude Code doing it for this Account.
   const idleMode = idleCount > 0
   // What is in effect: the configured size, else where Claude Code compacts by default, else what it did.
@@ -164,11 +223,11 @@ export function summarizeModel(rec: ModelRecords, o: SummarizeOptions): TuningMo
     effective: effective === null ? null : Math.round(effective),
     compactions: {
       total: rec.compactions.length,
-      auto: auto.length,
-      manual: rec.compactions.filter((c) => c.trigger === 'manual').length,
+      auto: autoCount,
+      manual: manualCount,
       idle: idleCount,
       preTokensP50: pre.length ? Math.round(median(pre) as number) : null,
-      preTokensMax: pre.length ? Math.max(...pre) : null,
+      preTokensMax: pre.length ? preMax : null,
     },
     suggestion: null,
     reason: 'observe-only',
@@ -187,9 +246,16 @@ export function summarizeModel(rec: ModelRecords, o: SummarizeOptions): TuningMo
   for (const pct of CANDIDATE_PERCENTS) candidates.add(roundTokens((rec.contextWindow * pct) / 100))
   const sizes = [...candidates].filter((t) => t >= MIN_COMPACT_WINDOW && t <= top).sort((x, y) => x - y)
   if (!sizes.length) return stop('no-optimum')
+  const prepared: PreparedSession[] = []
+  for (const s of rec.sessions) {
+    const p = prepareSession(s, idleMode)
+    if (p) prepared.push(p)
+  }
   let best: { threshold: number; cost: number } | null = null
+  let currentCost: number | undefined
   for (const threshold of sizes) {
-    const cost = replay(rec.sessions, threshold, post, idleMode)
+    const cost = replayPrepared(prepared, threshold, post)
+    if (effective !== null && threshold === effective) currentCost = cost
     // On a tie the larger threshold wins: fewer compactions for the same cost.
     if (!best || cost < best.cost || (cost === best.cost && threshold > best.threshold))
       best = { threshold, cost }
@@ -202,7 +268,7 @@ export function summarizeModel(rec: ModelRecords, o: SummarizeOptions): TuningMo
       reason: 'suggested',
       suggestion: { threshold: best.threshold, savedPercent: null, savedWeighted: null },
     }
-  const current = replay(rec.sessions, effective, post, idleMode)
+  const current = currentCost ?? replayPrepared(prepared, effective, post)
   const saved = current - best.cost
   const percent = current > 0 ? (saved / current) * 100 : 0
   if (percent < MIN_SAVING_PERCENT) return stop('already-best')
