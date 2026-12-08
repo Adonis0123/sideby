@@ -10,7 +10,14 @@ import type { Env } from '../types.ts'
 import { afterInstall } from './after-install.ts'
 import { type AutostartContext, refreshAutostart } from './autostart.ts'
 import type { Paths } from './paths.ts'
-import { compareVersions, fetchLatest, runProgram, takeInstallLock, updateMachine } from './update.ts'
+import {
+  compareVersions,
+  fetchLatest,
+  recordOrcaPluginOutcome,
+  runProgram,
+  takeInstallLock,
+  updateMachine,
+} from './update.ts'
 import { type LocalBuild, parseLocalBuild } from './version.ts'
 
 const BIN = 'dist/src/cli/main.js'
@@ -216,6 +223,12 @@ export interface SwitchResult {
   busy?: boolean
   /** An existing login item (ADR-0029) now starts the sideby switched to; absent when there was none to change. */
   refreshedAutostart?: boolean
+  /** WHY: outcome of refreshing an installed Orca `local.sideby-sessions` plugin during the switch (ADR-0119). */
+  orcaPluginStatus?: import('./after-install.ts').AfterInstallResult['orcaPluginStatus']
+  orcaPluginUpdated?: boolean
+  orcaPluginMessage?: string
+  orcaPluginApprovalCommand?: string
+  orcaPluginApprovalDetails?: string
 }
 
 /**
@@ -322,21 +335,33 @@ export async function switchLocal(
     // The login item records the sideby it starts, like `sideby update` keeps it pointing at the one in use. Back on
     // npm the skill is part of the version (spec §3.23): the npm code updates it alone, by name so the new code runs,
     // after the lock is free. A failure there keeps the switch.
+    const targetPkgDir = to === 'local' ? pkgDir(d) : globalPkg(d)
     const after = await afterInstall(updateMachine(), env, {
       home: paths.home,
       release: free,
+      packageDir: targetPkgDir,
       autostart: () => refreshLoginItem(paths, d, opts.autostart),
       ...(to === 'npm' ? { skill: 'by-name' as const } : {}),
       ...(opts.skillSync ? { skillSync: opts.skillSync } : {}),
       ...(opts.panelPort ? { panelPort: opts.panelPort } : {}),
       ...(opts.onOutput ? { onOutput: opts.onOutput } : {}),
     })
+    await recordOrcaPluginOutcome(paths, after)
     return {
       ok: true,
       message,
       running: to,
       restartedPanel: after.restartedPanel,
       ...(after.refreshedAutostart === undefined ? {} : { refreshedAutostart: after.refreshedAutostart }),
+      ...(after.orcaPluginStatus === undefined ? {} : { orcaPluginStatus: after.orcaPluginStatus }),
+      ...(after.orcaPluginUpdated === undefined ? {} : { orcaPluginUpdated: after.orcaPluginUpdated }),
+      ...(after.orcaPluginMessage === undefined ? {} : { orcaPluginMessage: after.orcaPluginMessage }),
+      ...(after.orcaPluginApprovalCommand === undefined
+        ? {}
+        : { orcaPluginApprovalCommand: after.orcaPluginApprovalCommand }),
+      ...(after.orcaPluginApprovalDetails === undefined
+        ? {}
+        : { orcaPluginApprovalDetails: after.orcaPluginApprovalDetails }),
       ...(after.skillSynced === undefined ? {} : { skillSynced: after.skillSynced }),
       ...(after.skillSyncStarted === undefined ? {} : { skillSyncStarted: after.skillSyncStarted }),
     }

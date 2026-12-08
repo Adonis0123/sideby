@@ -67,10 +67,20 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           parent="$(git rev-parse HEAD^)"
-          extra="$(git diff --name-only HEAD^ HEAD | grep -vxE 'package\.json|skills/sideby/SKILL\.md' || true)"
-          # Inside those two files, every changed line must be a version line.
+          extra="$(git diff --name-only HEAD^ HEAD | grep -vxE 'package\.json|skills/sideby/SKILL\.md|mods/orca/orca-plugin\.json' || true)"
+          # Inside package.json and SKILL.md, every changed line must be a version line; for orca-plugin.json compare parsed JSON without top-level version.
           lines="$(git diff -U0 HEAD^ HEAD -- package.json skills/sideby/SKILL.md | grep -E '^[+-]' | grep -vE '^(\+\+\+|---) ' | grep -vE '^[+-] *("version": |version: )' || true)"
           if [ -n "$lines" ]; then extra="${extra:+$extra }(lines other than the version)"; fi
+          if git diff --name-only HEAD^ HEAD -- mods/orca/orca-plugin.json | grep -q .; then
+            if ! node -e '
+              const { execFileSync } = require("node:child_process")
+              const canon = (v) => Array.isArray(v) ? v.map(canon) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v
+              const strip = (ref) => { const o = JSON.parse(execFileSync("git", ["show", `${ref}:mods/orca/orca-plugin.json`], { encoding: "utf8" })); delete o.version; return JSON.stringify(canon(o)) }
+              if (strip("HEAD^") !== strip("HEAD")) process.exit(1)
+            '; then
+              extra="${extra:+$extra }mods/orca/orca-plugin.json (non-version change)"
+            fi
+          fi
           passed="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$parent&status=success&per_page=1" --jq .total_count || echo 0)"
           if [ -z "$extra" ] && [ "$passed" -gt 0 ]; then
             echo "::notice::CI passed on $parent and the version commit only bumps the version; skipping pnpm check."

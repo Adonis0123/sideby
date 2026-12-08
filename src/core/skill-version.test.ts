@@ -16,6 +16,14 @@ describe('shipped skill', () => {
       packageVersion(),
       'run `node scripts/sync-skill-version.ts` to set metadata.version in skills/sideby/SKILL.md',
     )
+    const orcaManifest = JSON.parse(
+      await readFile(new URL('../../mods/orca/orca-plugin.json', import.meta.url), 'utf8'),
+    ) as { version?: string }
+    assert.equal(
+      orcaManifest.version,
+      packageVersion(),
+      'run `node scripts/sync-skill-version.ts` to set version in mods/orca/orca-plugin.json',
+    )
   })
 
   it('links every reference file, and every link points at one that exists', async () => {

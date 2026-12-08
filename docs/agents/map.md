@@ -54,7 +54,7 @@ src/
 │                   orca-chat.ts (Orca Chat CLI adapter, ADR-0088), orca-chat-bindings.ts (sticky `agy` Chat bindings, ADR-0091/0096),
 │                   orca-chat-launch.ts (prompt-hash intents & Chat launch, ADR-0098), orca-shim.ts (opt-in `agy` PATH shim, ADR-0096),
 │                   orca-terminals.ts (session terminal lookup, ADR-0101), orca-open.ts (`orca open`, ADR-0111),
-│                   orca-launch-link.ts (Orca Launch Links, ADR-0114/0115)
+│                   orca-launch-link.ts (Orca Launch Links, ADR-0114/0115), orca-plugin.ts (Orca sideby-sessions plugin sync, ADR-0119)
 │                 Unattended Mode, Progress, Speed & Network Guard:
 │                   desktop-presence.ts (macOS lock/idle probe, ADR-0094),
 │                   unattended.ts, unattended-state.ts, unattended-pending.ts, unattended-retry.ts (ADR-0067),

@@ -77,7 +77,7 @@
     "budget": "node scripts/budget.ts",
     "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm leak-check && pnpm budget",
     "preversion": "node scripts/readme-assets.ts",
-    "version": "node scripts/sync-skill-version.ts && git add skills/sideby/SKILL.md",
+    "version": "node scripts/sync-skill-version.ts && git add skills/sideby/SKILL.md mods/orca/orca-plugin.json",
     "prepublishOnly": "node scripts/pin-english-npm-readme.ts",
     "postpublish": "node scripts/pin-english-npm-readme.ts --restore"
   },

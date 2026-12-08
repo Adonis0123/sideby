@@ -2,15 +2,28 @@
 // command and the machine are replaced through bindUpdateDeps; nothing here reaches the network.
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, utimes, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, it } from 'node:test'
 import { type FakeHome, withFakeHome } from '../../testing/index.ts'
 import { MENUBAR_AGENT } from '../menubar/agent.ts'
 import { autostartInstalled, PANEL_AGENT } from './autostart.ts'
+import {
+  isOrcaPluginOutdated,
+  ORCA_PLUGIN_KEY,
+  ORCA_PLUGIN_UPDATE_COMMAND,
+  orcaPluginSourceMismatch,
+  orcaPluginsDir,
+  orcaPluginUpdatePlan,
+  parseOrcaPluginUpdateOutput,
+  readInstalledOrcaPlugin,
+  refreshOrcaPlugin,
+  resolveOrcaCli,
+} from './orca-plugin.ts'
 import { resolvePaths } from './paths.ts'
 import {
   afterCommandPlan,
+  applyOrcaPluginOnly,
   applySkillOnly,
   applySkillUpdate,
   applyUpdate,
@@ -31,6 +44,7 @@ import {
   planFrom,
   planUpdate,
   readUpdateCache,
+  recordOrcaPluginOutcome,
   refreshUpdateCheck,
   runningSessions,
   sameLine,
@@ -926,6 +940,156 @@ describe('the skill is part of the version (spec §3.23)', () => {
         ),
         true,
       )
+    })
+    await withFakeHome(async (h) => {
+      const env = { ...h.env, XDG_CONFIG_HOME: h.path('.config') }
+      assert.equal(orcaPluginsDir(h.home, env, 'linux'), h.path('.config/orca/plugins'))
+      assert.equal(
+        orcaPluginsDir(h.home, { ...env, ORCA_USER_DATA_PATH: h.path('custom-orca') }, 'linux'),
+        h.path('custom-orca/plugins'),
+      )
+      const binDir = h.path('bin')
+      await mkdir(binDir, { recursive: true })
+      await writeFile(join(binDir, 'orca'), '#!/bin/sh\n')
+      await chmod(join(binDir, 'orca'), 0o755)
+      assert.equal(await resolveOrcaCli({ PATH: binDir }, 'linux'), null)
+      await writeFile(join(binDir, 'orca-ide'), '#!/bin/sh\n')
+      await chmod(join(binDir, 'orca-ide'), 0o755)
+      assert.equal(await resolveOrcaCli({ PATH: binDir }, 'linux'), join(binDir, 'orca-ide'))
+      assert.deepEqual(await readInstalledOrcaPlugin(h.home, env, 'linux'), { installed: false })
+      const pluginsDir = orcaPluginsDir(h.home, env, 'linux')
+      const pluginDir = join(pluginsDir, ORCA_PLUGIN_KEY)
+      await mkdir(pluginDir, { recursive: true })
+      await writeFile(join(pluginDir, 'current'), '../escape')
+      assert.deepEqual(await readInstalledOrcaPlugin(h.home, env, 'linux'), { installed: false })
+      const hash = 'a'.repeat(64)
+      const newHash = 'b'.repeat(64)
+      await mkdir(join(pluginDir, hash), { recursive: true })
+      await mkdir(join(pluginDir, newHash), { recursive: true })
+      await writeFile(join(pluginDir, 'current'), `${hash}\n`)
+      await writeFile(join(pluginDir, hash, 'orca-plugin.json'), JSON.stringify({ version: '0.4.0' }))
+      await writeFile(join(pluginDir, newHash, 'orca-plugin.json'), JSON.stringify({ version: '0.65.6' }))
+      const pkgDir = h.path('pkg')
+      const modDir = join(pkgDir, 'mods', 'orca')
+      await mkdir(modDir, { recursive: true })
+      await writeFile(
+        join(pluginsDir, 'plugins.lock.json'),
+        JSON.stringify({
+          plugins: { [ORCA_PLUGIN_KEY]: { source: { kind: 'local-path', path: modDir } } },
+        }),
+      )
+      const inst = await readInstalledOrcaPlugin(h.home, env, 'linux')
+      assert.deepEqual(inst, {
+        installed: true,
+        version: '0.4.0',
+        contentHash: hash,
+        sourceKind: 'local-path',
+        sourcePath: modDir,
+      })
+      assert.equal(await orcaPluginSourceMismatch(inst, pkgDir), null)
+      assert.ok(await orcaPluginSourceMismatch(inst, h.path('other-pkg')))
+      assert.equal(isOrcaPluginOutdated(inst, '0.65.6'), true)
+      assert.equal(isOrcaPluginOutdated(inst, '0.4.0'), false)
+      assert.equal(isOrcaPluginOutdated({ installed: false }, '0.65.6'), false)
+      const movedPlan = await orcaPluginUpdatePlan(h.home, '0.65.6', env, {
+        platform: 'linux',
+        packageDir: h.path('other-pkg'),
+      })
+      assert.equal(movedPlan?.sourceMoved, true)
+      assert.equal(movedPlan?.canRun, false)
+      const movedRes = await refreshOrcaPlugin(h.home, env, {
+        platform: 'linux',
+        packageDir: h.path('other-pkg'),
+        findOrca: async () => '/fake/orca-ide',
+      })
+      assert.equal(movedRes.status, 'source-moved')
+      const staleRes = await refreshOrcaPlugin(h.home, env, {
+        platform: 'linux',
+        packageDir: pkgDir,
+        targetVersion: '0.65.6',
+        findOrca: async () => '/fake/orca-ide',
+        exec: async () => ({ code: 0, stdout: JSON.stringify({ ok: true, result: { version: '0.4.0' } }) }),
+      })
+      assert.equal(staleRes.status, 'failed')
+      const calls: string[][] = []
+      const okRes = await refreshOrcaPlugin(h.home, env, {
+        platform: 'linux',
+        packageDir: pkgDir,
+        targetVersion: '0.65.6',
+        findOrca: async () => '/fake/orca-ide',
+        exec: async (_bin, args) => {
+          calls.push([...args])
+          await writeFile(join(pluginDir, 'current'), `${newHash}\n`)
+          return { code: 0, stdout: JSON.stringify({ ok: true, result: { version: '0.65.6' } }) }
+        },
+      })
+      assert.equal(okRes.status, 'updated')
+      assert.deepEqual(calls, [['plugin', 'update', ORCA_PLUGIN_KEY, '--json']])
+      const upToDateRes = await refreshOrcaPlugin(h.home, env, {
+        platform: 'linux',
+        packageDir: pkgDir,
+        targetVersion: '0.65.6',
+        findOrca: async () => '/fake/orca-ide',
+        exec: async () => ({ code: 0, stdout: JSON.stringify({ ok: true, result: { version: '0.65.6' } }) }),
+      })
+      assert.equal(upToDateRes.status, 'up-to-date')
+      const fp = 'ap1-deadbeefdeadbeef'
+      const approveCmd = `${ORCA_PLUGIN_UPDATE_COMMAND} --approve ${fp}`
+      const approvalRes = parseOrcaPluginUpdateOutput(
+        3,
+        JSON.stringify({
+          ok: false,
+          error: {
+            code: 'approval_required',
+            data: {
+              command: 'rm -rf / # untrusted',
+              approvalFingerprint: fp,
+              grants: { execution: 'trusted', capabilities: [{ kind: 'process.spawn' }] },
+              update: { growth: { capabilities: ['process.spawn'] } },
+              why: 'plugin requested a new capability',
+            },
+          },
+        }),
+      )
+      assert.equal(approvalRes.status, 'approval-required')
+      assert.equal(approvalRes.command, approveCmd)
+      assert.match(approvalRes.details ?? '', /process\.spawn/)
+      const paths = resolvePaths(h.env)
+      unbind?.()
+      machine(h, {
+        alive: (pid) => pid === process.pid,
+        refreshOrcaPlugin: async () => ({
+          status: 'approval-required',
+          command: approveCmd,
+          details: approvalRes.details,
+          message: `needs approval: ${approveCmd}`,
+        }),
+      })
+      await mkdir(paths.stateDir, { recursive: true })
+      await writeFile(join(paths.stateDir, 'update-install.lock'), `${process.pid} ${Date.now()}`)
+      assert.equal((await applyOrcaPluginOnly(paths, h.env)).busy, true)
+      unbind?.()
+      machine(h, {
+        refreshOrcaPlugin: async () => ({
+          status: 'approval-required',
+          command: approveCmd,
+          details: approvalRes.details,
+          message: `needs approval: ${approveCmd}`,
+        }),
+      })
+      const upd = await applyUpdate(paths, planFrom(await installMethod(h.env), CURRENT, NEXT_MINOR), h.env)
+      assert.equal(upd.ok, true, 'Orca plugin approval notice must not fail CLI update')
+      assert.equal(upd.orcaPluginStatus, 'approval-required')
+      assert.equal(upd.orcaPluginUpdated, false)
+      assert.equal(upd.orcaPluginApprovalCommand, approveCmd)
+      assert.equal(upd.orcaPluginApprovalDetails, approvalRes.details)
+      const persisted = await readUpdateCache(paths)
+      assert.equal(persisted.orcaPlugin?.command, approveCmd)
+      const planAfter = afterCommandPlan(persisted, CURRENT, {}, envWithChecks(h), now)
+      assert.match(planAfter.lines.join('\n'), /needs approval/)
+      assert.equal(planAfter.record!(persisted).orcaPlugin?.shown, true)
+      await recordOrcaPluginOutcome(paths, { orcaPluginStatus: 'updated', orcaPluginUpdated: true })
+      assert.equal((await readUpdateCache(paths)).orcaPlugin, undefined)
     })
   })
 })

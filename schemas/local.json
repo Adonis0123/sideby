@@ -98,6 +98,42 @@
     "restartedPanel": {
       "type": "boolean"
     },
+    "orcaPluginStatus": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "updated"
+        },
+        {
+          "type": "string",
+          "const": "up-to-date"
+        },
+        {
+          "type": "string",
+          "const": "source-moved"
+        },
+        {
+          "type": "string",
+          "const": "approval-required"
+        },
+        {
+          "type": "string",
+          "const": "failed"
+        }
+      ]
+    },
+    "orcaPluginUpdated": {
+      "type": "boolean"
+    },
+    "orcaPluginMessage": {
+      "type": "string"
+    },
+    "orcaPluginApprovalCommand": {
+      "type": "string"
+    },
+    "orcaPluginApprovalDetails": {
+      "type": "string"
+    },
     "skillSynced": {
       "type": "boolean",
       "description": "Back on npm, `sideby update --skill --yes` brought the sideby skill to that version (true) or failed (false)."

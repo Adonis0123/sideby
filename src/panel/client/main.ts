@@ -22707,6 +22707,10 @@ function verPopKids() {
     )
   }
   if (vp.error) kids.push(errorNote(vp.error, null), ...updAskKids(vp.error))
+  if (u?.orcaPluginNotice) {
+    kids.push(h('p', { class: 'note note-warn small' }, u.orcaPluginNotice.message))
+    if (u.orcaPluginNotice.command) kids.push(codeCopy(u.orcaPluginNotice.command))
+  }
   const sw = localSwitchKids(u)
   if (sw) kids.push(sw)
   if (u && !BOOT.readOnly && !isLocal(u))
@@ -22942,6 +22946,14 @@ function renderUpdate() {
     if (up.done.skillUpdated) body.push(h('p', { class: 'small' }, t('upd.skillDone')))
     else if (up.done.skillSyncStarted) body.push(h('p', { class: 'muted small' }, t('upd.skillSyncing')))
     else body.push(...updSkill(u))
+    if (up.done.orcaPluginUpdated)
+      body.push(
+        h('p', { class: 'small' }, up.done.orcaPluginMessage || 'Orca sideby-sessions plugin updated.'),
+      )
+    else if (up.done.orcaPluginUpdated === false && up.done.orcaPluginMessage) {
+      body.push(h('p', { class: 'note note-warn small' }, up.done.orcaPluginMessage))
+      if (up.done.orcaPluginApprovalCommand) body.push(codeCopy(up.done.orcaPluginApprovalCommand))
+    }
   } else if (up.skillDone && !skillOld(u)) {
     body.push(h('p', { class: 'note' }, t('upd.skillDoneOnly')))
   } else if (u.available && isLocal(u) && (leavesLocal(u) || vs.busy || vs.stuck || vs.unknown)) {
@@ -23073,6 +23085,10 @@ function renderUpdate() {
           ),
         ),
       )
+  }
+  if (!up.done && u.orcaPluginNotice) {
+    body.push(h('p', { class: 'note note-warn small' }, u.orcaPluginNotice.message))
+    if (u.orcaPluginNotice.command) body.push(codeCopy(u.orcaPluginNotice.command))
   }
   if (BOOT.readOnly) body.push(h('p', { class: 'note' }, t('banner.readOnly')))
   if (up.error) body.push(errorNote(up.error, null), ...updAskKids(up.error))

@@ -1,5 +1,5 @@
-// Sets `metadata.version` in skills/sideby/SKILL.md to the package version. npm runs it from the `version`
-// script, so `npm version <x>` commits both together; src/core/skill-version.test.ts fails when they differ.
+// Sets `metadata.version` in skills/sideby/SKILL.md and `version` in mods/orca/orca-plugin.json to the package
+// version. npm runs it from the `version` script, so `npm version <x>` commits them together (ADR-0119).
 import { readFile, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 
@@ -19,3 +19,13 @@ if (next === text && !text.includes(`version: "${version}"`)) {
 }
 await writeFile(file, next)
 console.log(`skills/sideby/SKILL.md metadata.version = ${version}`)
+
+const orcaFile = fileURLToPath(new URL('mods/orca/orca-plugin.json', root))
+const orcaText = await readFile(orcaFile, 'utf8')
+const orcaNext = orcaText.replace(/^([ \t]*"version":[ \t]*)"[^"]*"/m, `$1"${version}"`)
+if (orcaNext === orcaText && !orcaText.includes(`"version": "${version}"`)) {
+  console.error(`sync-skill-version: no "version" in ${orcaFile}`)
+  process.exit(1)
+}
+await writeFile(orcaFile, orcaNext)
+console.log(`mods/orca/orca-plugin.json version = ${version}`)

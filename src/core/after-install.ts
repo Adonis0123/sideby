@@ -10,6 +10,7 @@
 //
 // Programs run through the machine the caller passes (update.ts's swappable `UpdateDeps`), so tests start nothing.
 import type { Env } from '../types.ts'
+import type { OrcaPluginRefreshResult } from './orca-plugin.ts'
 import { SKILL_INSTALL, SKILL_UPDATE } from './skill-check.ts'
 import type { SkillUpdatePlan, UpdateDeps } from './update.ts'
 
@@ -66,6 +67,11 @@ export interface AfterInstallOptions {
   skillSync?: 'wait' | 'background'
   /** The port of the background Panel to start again, or null when none runs. */
   panelPort?: () => Promise<number | null>
+  /** WHY: refresh an installed Orca `local.sideby-sessions` plugin alongside installs unless explicitly skipped (ADR-0119). */
+  orcaPlugin?: boolean
+  /** WHY: expected sideby package directory and target version so source-path drift and stale versions are caught (ADR-0119). */
+  packageDir?: string
+  targetVersion?: string
   onOutput?: (text: string) => void
 }
 
@@ -74,6 +80,12 @@ export interface AfterInstallResult {
   refreshedApp: boolean
   /** Absent when there is no login item. */
   refreshedAutostart?: boolean
+  /** WHY: distinguishes updated, up-to-date, source-moved, approval-required, and failed; absent when not installed (ADR-0119). */
+  orcaPluginStatus?: Exclude<OrcaPluginRefreshResult['status'], 'not-installed'>
+  orcaPluginUpdated?: boolean
+  orcaPluginMessage?: string
+  orcaPluginApprovalCommand?: string
+  orcaPluginApprovalDetails?: string
   /** `plan`, waited for: the skill was updated (true) or that failed (false); absent when it was not tried. */
   skillUpdated?: boolean
   skillMessage?: string
@@ -116,6 +128,34 @@ export async function afterInstall(
     const refreshedAutostart = await (o.autostart ?? (() => autostartByName(m, o.home, env)))().catch(
       () => false,
     )
+    const orcaRes: OrcaPluginRefreshResult | undefined =
+      o.orcaPlugin !== false && m.refreshOrcaPlugin
+        ? await m
+            .refreshOrcaPlugin(o.home, env, {
+              ...(o.packageDir ? { packageDir: o.packageDir } : {}),
+              ...(o.targetVersion ? { targetVersion: o.targetVersion } : {}),
+            })
+            .catch(
+              (err: unknown): OrcaPluginRefreshResult => ({
+                status: 'failed',
+                message: err instanceof Error ? err.message : String(err),
+              }),
+            )
+        : undefined
+    const orcaFields: Partial<AfterInstallResult> =
+      !orcaRes || orcaRes.status === 'not-installed'
+        ? {}
+        : {
+            orcaPluginStatus: orcaRes.status,
+            ...(orcaRes.status === 'updated'
+              ? { orcaPluginUpdated: true }
+              : orcaRes.status === 'up-to-date'
+                ? {}
+                : { orcaPluginUpdated: false }),
+            ...(orcaRes.message ? { orcaPluginMessage: orcaRes.message } : {}),
+            ...(orcaRes.command ? { orcaPluginApprovalCommand: orcaRes.command } : {}),
+            ...(orcaRes.details ? { orcaPluginApprovalDetails: orcaRes.details } : {}),
+          }
     const background = o.skillSync === 'background'
     const plan = o.skill && o.skill !== 'by-name' ? o.skill.plan : undefined
     const due = o.skill === 'by-name' || (!!plan?.outdated && plan.canRun)
@@ -142,6 +182,7 @@ export async function afterInstall(
       restartedPanel,
       refreshedApp,
       ...(refreshedAutostart === undefined ? {} : { refreshedAutostart }),
+      ...orcaFields,
       ...skill,
     }
   } finally {

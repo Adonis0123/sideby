@@ -203,6 +203,34 @@
         }
       }
     },
+    "plugin": {
+      "type": "object",
+      "required": [
+        "installed",
+        "outdated"
+      ],
+      "properties": {
+        "installed": {
+          "type": "boolean"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outdated": {
+          "type": "boolean"
+        },
+        "updateCommand": {
+          "type": "string"
+        }
+      }
+    },
     "target": {
       "type": "object",
       "required": [

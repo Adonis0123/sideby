@@ -152,10 +152,11 @@ Only Claude Code sessions in an Orca tab, started from a shell with `sideby run`
 
 sideby ships a generic Orca plugin in `mods/orca/` (Orca `>=1.4.248`). Its worker reads `sideby sessions --json`, batch-resolves Antigravity Chat account bindings via `sideby orca chats --ids-stdin --json`, shows prominent `[agy00x]` / `Pre-existing` / `Disabled` / `Missing` badges on live and sleeping Chat rows in the **sideby Sessions** sidebar panel, displays both the current session and `New Chat: <target>` (`chat-target`) in Orca's status bar, and lets users choose `Auto` or a pinned `agy` account in Orca without touching `~/.gemini` or exposing `orcaSessionId`, `pid`, or `transcript` to the panel UI.
 
-To install or update the Orca plugin from an installed `sideby` package (or `./mods/orca` in a checkout):
+To install the Orca plugin from an installed `sideby` package (or `./mods/orca` in a checkout):
 
 1. Run `orca plugin install "$(npm root -g)/sideby/mods/orca" --json` (exits `3` with `approval_required`, listing `trusted-worker`, `agent:read`, `workspace:read`, and the `--approve <fingerprint>` command).
 2. Show the user what access Orca asks for, and only after they agree re-run with the `--approve <fingerprint>` Orca printed.
+3. Once installed from the global npm package, `sideby update` (and Auto Update / `pnpm local --off`) refreshes `local.sideby-sessions` automatically via `orca plugin update local.sideby-sessions --json` when permissions do not expand, or prints Orca's exact `--approve` command if a release adds access. `sideby orca status --json` also reports `plugin.version` and `plugin.outdated`.
 
 To route new Orca Antigravity Chats across `agy` accounts and inspect or change the default account:
 

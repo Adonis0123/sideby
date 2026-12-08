@@ -1095,6 +1095,17 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
       blocked: Type.Optional(Type.String({ description: 'Why the switch cannot run, with what to do.' })),
       message: Type.Optional(Str),
       restartedPanel: Type.Optional(Type.Boolean()),
+      orcaPluginStatus: Type.Optional(
+        Type.Union(
+          ['updated', 'up-to-date', 'source-moved', 'approval-required', 'failed'].map((s) =>
+            Type.Literal(s),
+          ),
+        ),
+      ),
+      orcaPluginUpdated: Type.Optional(Type.Boolean()),
+      orcaPluginMessage: Type.Optional(Str),
+      orcaPluginApprovalCommand: Type.Optional(Str),
+      orcaPluginApprovalDetails: Type.Optional(Str),
       skillSynced: Type.Optional(
         Type.Boolean({
           description:
@@ -3457,6 +3468,53 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
             'A login item (`sideby autostart on`) was installed and now starts the new version (false: that failed). Absent without one.',
         }),
       ),
+      orcaPluginUpdate: Type.Optional(
+        Type.Object(
+          {
+            installed: Type.Union([Str, Type.Null()]),
+            target: Str,
+            outdated: Type.Boolean(),
+            command: Str,
+            canRun: Type.Boolean(),
+            sourceMoved: Type.Optional(Type.Boolean()),
+            reason: Type.Optional(Str),
+          },
+          {
+            description:
+              'The installed Orca `local.sideby-sessions` plugin plan; absent when not installed (ADR-0119).',
+          },
+        ),
+      ),
+      orcaPluginStatus: Type.Optional(
+        Type.Union(
+          ['updated', 'up-to-date', 'source-moved', 'approval-required', 'failed'].map((s) =>
+            Type.Literal(s),
+          ),
+        ),
+      ),
+      orcaPluginUpdated: Type.Optional(
+        Type.Boolean({
+          description:
+            'An installed Orca `local.sideby-sessions` plugin was refreshed too (true) or needed approval / failed (false). Absent when not installed or already up to date.',
+        }),
+      ),
+      orcaPluginMessage: Type.Optional(
+        Type.String({
+          description: 'Outcome of refreshing an installed Orca `local.sideby-sessions` plugin (ADR-0119).',
+        }),
+      ),
+      orcaPluginApprovalCommand: Type.Optional(
+        Type.String({
+          description:
+            'Exact `orca plugin update ... --approve ...` or reinstall command when Orca requires explicit approval (ADR-0119).',
+        }),
+      ),
+      orcaPluginApprovalDetails: Type.Optional(
+        Type.String({
+          description:
+            'Permissions, source-path changes, and approval reason reported by Orca before the user approves (ADR-0119).',
+        }),
+      ),
       skill: Type.Optional(
         Type.String({ description: 'The command that installs the sideby skill by hand.' }),
       ),
@@ -3938,6 +3996,14 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
         chatAgySignedOut: Type.Union([Type.Boolean(), Type.Null()]),
         chatUsesAgy: Type.Union([Type.Boolean(), Type.Null()]),
       }),
+      plugin: Type.Optional(
+        Type.Object({
+          installed: Type.Boolean(),
+          version: Type.Optional(Type.Union([Str, Type.Null()])),
+          outdated: Type.Boolean(),
+          updateCommand: Type.Optional(Str),
+        }),
+      ),
       target: Type.Object({
         mode: Type.Union([Type.Literal('auto'), Type.Literal('pinned')]),
         value: Str,

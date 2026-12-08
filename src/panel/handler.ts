@@ -493,6 +493,14 @@ export interface PanelUpdate {
    * Local Build, which `pnpm local --off` brings back to npm together with the skill.
    */
   skillUpdate?: import('../core/update.ts').SkillUpdatePlan
+  /** WHY: installed Orca plugin plan & persisted approval/failure notice so Panel survives reloads (ADR-0119). */
+  orcaPluginUpdate?: import('../core/orca-plugin.ts').OrcaPluginUpdatePlan
+  orcaPluginNotice?: {
+    status: string
+    message: string
+    command?: string
+    details?: string
+  }
   /**
    * The switch between a Local Build and the npm package (ADR-0024): present only while a Local Build runs or one is
    * kept next to an npm install, so a plain install never sees it.
@@ -783,12 +791,31 @@ async function updateState(rt: Runtime, readOnly: boolean): Promise<PanelUpdate>
       checking = null
     })
   const plan = cache.latest ? update.shownPlan(update.planFrom(method, current, cache.latest, rt.env)) : null
-  const [skillUpdate, localSwitch] = await Promise.all([
+  const [skillUpdate, orcaPluginUpdate, localSwitch] = await Promise.all([
     method.kind === 'local'
       ? Promise.resolve(null)
       : update.skillUpdatePlan(rt.paths.home, plan?.available ? plan.latest : current).catch(() => null),
+    import('../core/orca-plugin.ts')
+      .then((m) =>
+        m.orcaPluginUpdatePlan(rt.paths.home, plan?.available ? plan.latest : current, rt.env, {
+          packageDir: method.packageDir,
+        }),
+      )
+      .catch(() => null),
     localSwitchState(rt, method),
   ])
+  const orcaNotice =
+    cache.orcaPlugin &&
+    !cache.orcaPlugin.ok &&
+    orcaPluginUpdate &&
+    (orcaPluginUpdate.outdated || orcaPluginUpdate.sourceMoved)
+      ? {
+          status: cache.orcaPlugin.status,
+          message: cache.orcaPlugin.message,
+          ...(cache.orcaPlugin.command ? { command: cache.orcaPlugin.command } : {}),
+          ...(cache.orcaPlugin.details ? { details: cache.orcaPlugin.details } : {}),
+        }
+      : undefined
   return {
     current,
     ...(cache.latest ? { latest: cache.latest } : {}),
@@ -801,6 +828,8 @@ async function updateState(rt: Runtime, readOnly: boolean): Promise<PanelUpdate>
     canRun: Boolean(plan?.canRun),
     skill: SKILL_INSTALL,
     ...(skillUpdate ? { skillUpdate } : {}),
+    ...(orcaPluginUpdate ? { orcaPluginUpdate } : {}),
+    ...(orcaNotice ? { orcaPluginNotice: orcaNotice } : {}),
     ...localSwitch,
   }
 }
@@ -3948,6 +3977,15 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           message: r.message,
           restartedPanel: r.restartedPanel,
           refreshedApp: r.refreshedApp,
+          ...(r.orcaPluginStatus === undefined ? {} : { orcaPluginStatus: r.orcaPluginStatus }),
+          ...(r.orcaPluginUpdated === undefined ? {} : { orcaPluginUpdated: r.orcaPluginUpdated }),
+          ...(r.orcaPluginMessage === undefined ? {} : { orcaPluginMessage: r.orcaPluginMessage }),
+          ...(r.orcaPluginApprovalCommand === undefined
+            ? {}
+            : { orcaPluginApprovalCommand: r.orcaPluginApprovalCommand }),
+          ...(r.orcaPluginApprovalDetails === undefined
+            ? {}
+            : { orcaPluginApprovalDetails: r.orcaPluginApprovalDetails }),
           ...(r.skillUpdated === undefined ? {} : { skillUpdated: r.skillUpdated }),
           ...(r.skillMessage === undefined ? {} : { skillMessage: r.skillMessage }),
           ...(r.skillSyncStarted === undefined ? {} : { skillSyncStarted: r.skillSyncStarted }),
@@ -3980,6 +4018,15 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           switched: !r.unchanged,
           message: r.message,
           restartedPanel: r.restartedPanel,
+          ...(r.orcaPluginStatus === undefined ? {} : { orcaPluginStatus: r.orcaPluginStatus }),
+          ...(r.orcaPluginUpdated === undefined ? {} : { orcaPluginUpdated: r.orcaPluginUpdated }),
+          ...(r.orcaPluginMessage === undefined ? {} : { orcaPluginMessage: r.orcaPluginMessage }),
+          ...(r.orcaPluginApprovalCommand === undefined
+            ? {}
+            : { orcaPluginApprovalCommand: r.orcaPluginApprovalCommand }),
+          ...(r.orcaPluginApprovalDetails === undefined
+            ? {}
+            : { orcaPluginApprovalDetails: r.orcaPluginApprovalDetails }),
           ...(r.skillSyncStarted === undefined ? {} : { skillSyncStarted: r.skillSyncStarted }),
         }
       },

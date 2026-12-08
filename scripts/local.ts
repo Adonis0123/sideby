@@ -101,6 +101,8 @@ export async function localOff(d: LocalDirs): Promise<void> {
   await restartPanel(['sideby'])
   await refreshLoginItem(join(globalPkg(d), BIN))
   // switchLocal ran `sideby update --skill --yes` of the npm code, which brings the skill to its version (spec §3.23).
+  if (r.orcaPluginUpdated) console.log('The Orca sideby-sessions plugin was updated too.')
+  else if (r.orcaPluginUpdated === false && r.orcaPluginMessage) console.log(r.orcaPluginMessage)
   if (r.skillSynced === false)
     console.log('The sideby skill was not brought along; run `sideby update` to see why.')
 }
@@ -228,29 +230,59 @@ async function main(argv: string[]): Promise<void> {
   const d = dirs()
   if (argv.includes('--off')) return localOff(d)
   refuseOtherManagers(d)
-  if (argv.includes('--back')) {
-    const check = async (dir: string) => {
-      const problem = await configReadProblem(dir, process.env)
-      return (
-        problem &&
-        configReadRefusal(
-          'The previous build',
-          problem,
-          'that build is older than it: stay on the running build, or remove the key it names with `sideby config unset <key> --yes` and run `pnpm local --back` again.',
+  const { resolvePaths } = await import('../src/core/paths.ts')
+  const { recordOrcaPluginOutcome, takeInstallLock } = await import('../src/core/update.ts')
+  const { refreshOrcaPlugin } = await import('../src/core/orca-plugin.ts')
+  const paths = resolvePaths()
+  const release = await takeInstallLock(paths)
+  if (!release) {
+    throw new Error('another sideby update or local switch is running; wait for it to finish, then try again')
+  }
+  try {
+    if (argv.includes('--back')) {
+      const check = async (dir: string) => {
+        const problem = await configReadProblem(dir, process.env)
+        return (
+          problem &&
+          configReadRefusal(
+            'The previous build',
+            problem,
+            'that build is older than it: stay on the running build, or remove the key it names with `sideby config unset <key> --yes` and run `pnpm local --back` again.',
+          )
         )
+      }
+      if (!(await switchBack(d, check))) throw new Error(`no earlier local build in ${join(d.dev, 'old')}`)
+      console.log(`Switched back to the previous local build (${await buildIdOf(pkgDir(d))}).`)
+    } else {
+      const b = await build(d)
+      await switchIn(d, b.stage)
+      console.log(
+        `Local build ${b.commit || 'without git'}${b.dirty ? '+ (uncommitted changes)' : ''} is live.`,
       )
     }
-    if (!(await switchBack(d, check))) throw new Error(`no earlier local build in ${join(d.dev, 'old')}`)
-    console.log(`Switched back to the previous local build (${await buildIdOf(pkgDir(d))}).`)
-  } else {
-    const b = await build(d)
-    await switchIn(d, b.stage)
-    console.log(
-      `Local build ${b.commit || 'without git'}${b.dirty ? '+ (uncommitted changes)' : ''} is live.`,
-    )
+    console.log(await linkGlobal(d))
+    await refreshLoginItem(join(pkgDir(d), BIN))
+    const orcaPlugin = await refreshOrcaPlugin(paths.home, process.env, {
+      packageDir: pkgDir(d),
+    }).catch(() => null)
+    if (orcaPlugin && orcaPlugin.status !== 'not-installed') {
+      await recordOrcaPluginOutcome(paths, {
+        orcaPluginStatus: orcaPlugin.status,
+        ...(orcaPlugin.status === 'updated'
+          ? { orcaPluginUpdated: true }
+          : orcaPlugin.status === 'up-to-date'
+            ? {}
+            : { orcaPluginUpdated: false }),
+        ...(orcaPlugin.message ? { orcaPluginMessage: orcaPlugin.message } : {}),
+        ...(orcaPlugin.command ? { orcaPluginApprovalCommand: orcaPlugin.command } : {}),
+        ...(orcaPlugin.details ? { orcaPluginApprovalDetails: orcaPlugin.details } : {}),
+      })
+      if (orcaPlugin.status === 'updated') console.log('The Orca sideby-sessions plugin was updated too.')
+      else if (orcaPlugin.status !== 'up-to-date' && orcaPlugin.message) console.log(orcaPlugin.message)
+    }
+  } finally {
+    await release().catch(() => {})
   }
-  console.log(await linkGlobal(d))
-  await refreshLoginItem(join(pkgDir(d), BIN))
   if (await restartPanel([process.execPath, join(pkgDir(d), BIN)]))
     console.log('The background panel restarted with it.')
   console.log(

@@ -11,6 +11,12 @@ import { afterInstall, runSkillUpdate } from './after-install.ts'
 import { fetchTrace, inCi, proxyFor } from './egress.ts'
 import { writeFileAtomic } from './fs-safe.ts'
 import { processAlive, takeFileLock } from './lock.ts'
+import {
+  type OrcaPluginRefreshResult,
+  type OrcaPluginUpdatePlan,
+  orcaPluginUpdatePlan,
+  refreshOrcaPlugin,
+} from './orca-plugin.ts'
 import type { Paths } from './paths.ts'
 import {
   installedSkills,
@@ -52,6 +58,16 @@ export interface UpdateCache {
   skillNotified?: { version: string; at: string }
   /** The last time Auto Update brought the skill to `to` alone; `shown` once the CLI has said so. */
   skillAuto?: { to: string; at: string; ok: boolean; message: string; shown?: boolean }
+  /** WHY: persists Orca plugin approval/failure notices across Auto Update and Panel reloads (ADR-0119). */
+  orcaPlugin?: {
+    at: string
+    ok: boolean
+    status: string
+    message: string
+    command?: string
+    details?: string
+    shown?: boolean
+  }
 }
 
 /**
@@ -126,6 +142,12 @@ export interface UpdateDeps {
   autostartInstalled: (home: string, command?: LoginItemCommand) => Promise<boolean>
   /** Runs `sideby <command> --refresh --json` from the newly installed code and waits; false when it failed. */
   refreshAutostart: (env: Env, command?: LoginItemCommand) => Promise<boolean>
+  /** WHY: refreshes an installed Orca `local.sideby-sessions` plugin after an update or switch (ADR-0119). */
+  refreshOrcaPlugin?: (
+    home: string,
+    env: Env,
+    opts?: { packageDir?: string; targetVersion?: string },
+  ) => Promise<OrcaPluginRefreshResult>
 }
 
 /** The commands whose login item records the sideby it starts. */
@@ -264,6 +286,7 @@ const realDeps: UpdateDeps = {
       child.once('error', () => resolve(false))
       child.once('close', (code) => resolve(autostartRefreshed(code, out)))
     }),
+  refreshOrcaPlugin: (home, env, opts) => refreshOrcaPlugin(home, env, opts),
 }
 
 let override: Partial<UpdateDeps> = {}
@@ -383,6 +406,17 @@ export async function readUpdateCache(paths: Paths): Promise<UpdateCache> {
         ok: sa.ok,
         message: sa.message,
         ...(sa.shown ? { shown: true } : {}),
+      }
+    const op = d.orcaPlugin as Record<string, unknown> | undefined
+    if (op && str(op.at) && typeof op.ok === 'boolean' && str(op.status) && str(op.message))
+      out.orcaPlugin = {
+        at: op.at,
+        ok: op.ok,
+        status: op.status,
+        message: op.message,
+        ...(str(op.command) ? { command: op.command } : {}),
+        ...(str(op.details) ? { details: op.details } : {}),
+        ...(op.shown ? { shown: true } : {}),
       }
     return out
   } catch {
@@ -630,12 +664,15 @@ export function afterCommandPlan(
   const lines: string[] = []
   const auto = autoUpdateLine(cache)
   const skillAuto = skillAutoLine(cache)
+  const orcaNotice =
+    cache.orcaPlugin && !cache.orcaPlugin.ok && !cache.orcaPlugin.shown ? cache.orcaPlugin.message : null
   const notice = noticeLine(cache, current, now)
   // A newer CLI's notice already leads to `sideby update`, which brings the skill along.
   const skillNotice = notice ? null : skillNoticeLine(cache, current, config, skill, now)
-  for (const l of [auto, skillAuto, notice, skillNotice]) if (l) lines.push(l)
+  for (const l of [auto, skillAuto, orcaNotice, notice, skillNotice]) if (l) lines.push(l)
   const shownAuto = cache.auto
   const shownSkillAuto = cache.skillAuto
+  const shownOrca = cache.orcaPlugin
   const record = lines.length
     ? (cur: UpdateCache): Partial<UpdateCache> => ({
         // Mark only the Auto Update that was printed; a newer one written meanwhile stays to be said.
@@ -644,6 +681,9 @@ export function afterCommandPlan(
           : {}),
         ...(skillAuto && cur.skillAuto && cur.skillAuto.at === shownSkillAuto?.at
           ? { skillAuto: { ...cur.skillAuto, shown: true } }
+          : {}),
+        ...(orcaNotice && cur.orcaPlugin && cur.orcaPlugin.at === shownOrca?.at
+          ? { orcaPlugin: { ...cur.orcaPlugin, shown: true } }
           : {}),
         ...(notice ? { notified: { version: cache.latest!, at: now.toISOString() } } : {}),
         ...(skillNotice ? { skillNotified: { version: current, at: now.toISOString() } } : {}),
@@ -803,6 +843,8 @@ export interface UpdatePlan {
   releaseNotes: string
   /** The installed sideby skill, which an Update brings along (absent when none is installed). */
   skill?: SkillUpdatePlan
+  /** WHY: installed Orca `local.sideby-sessions` plugin plan included in JSON previews (ADR-0119). */
+  orcaPlugin?: OrcaPluginUpdatePlan
 }
 
 export function planFrom(method: InstallMethod, current: string, latest: string, env: Env = {}): UpdatePlan {
@@ -838,6 +880,7 @@ export function shownPlan(plan: UpdatePlan) {
     canRun: plan.canRun,
     releaseNotes: plan.releaseNotes,
     ...(plan.skill ? { skillUpdate: plan.skill } : {}),
+    ...(plan.orcaPlugin ? { orcaPluginUpdate: plan.orcaPlugin } : {}),
   }
 }
 
@@ -890,9 +933,20 @@ export async function planUpdate(paths: Paths, env: Env): Promise<UpdatePlan> {
   const latest = await fetchLatest(env)
   const at = deps().now().toISOString()
   await updateUpdateCache(paths, { checkedAt: at, triedAt: at, latest }).catch(() => {})
-  const plan = planFrom(await installMethod(env), packageVersion(), latest, env)
-  const skill = await skillUpdatePlan(paths.home, plan.available ? latest : plan.current).catch(() => null)
-  return skill ? { ...plan, skill } : plan
+  const method = await installMethod(env)
+  const plan = planFrom(method, packageVersion(), latest, env)
+  const target = plan.available ? latest : plan.current
+  const [skill, orcaPlugin] = await Promise.all([
+    skillUpdatePlan(paths.home, target).catch(() => null),
+    method.kind === 'local'
+      ? Promise.resolve(null)
+      : orcaPluginUpdatePlan(paths.home, target, env, { packageDir: method.packageDir }).catch(() => null),
+  ])
+  return {
+    ...plan,
+    ...(skill ? { skill } : {}),
+    ...(orcaPlugin ? { orcaPlugin } : {}),
+  }
 }
 
 /**
@@ -941,6 +995,86 @@ export async function applySkillOnly(
   }
 }
 
+/** WHY: persists or clears Orca plugin approval/failure state in update.json so Auto Update and Panel reloads retain it (ADR-0119). */
+export async function recordOrcaPluginOutcome(
+  paths: Paths,
+  outcome: {
+    orcaPluginStatus?: string
+    orcaPluginUpdated?: boolean
+    orcaPluginMessage?: string
+    orcaPluginApprovalCommand?: string
+    orcaPluginApprovalDetails?: string
+  },
+): Promise<void> {
+  if (!outcome.orcaPluginStatus) return
+  const ok = outcome.orcaPluginStatus === 'updated' || outcome.orcaPluginStatus === 'up-to-date'
+  if (ok) {
+    await updateUpdateCache(paths, { orcaPlugin: undefined }).catch(() => {})
+    return
+  }
+  await updateUpdateCache(paths, {
+    orcaPlugin: {
+      at: deps().now().toISOString(),
+      ok: false,
+      status: outcome.orcaPluginStatus,
+      message: outcome.orcaPluginMessage ?? 'Orca sideby-sessions plugin could not be updated',
+      ...(outcome.orcaPluginApprovalCommand ? { command: outcome.orcaPluginApprovalCommand } : {}),
+      ...(outcome.orcaPluginApprovalDetails ? { details: outcome.orcaPluginApprovalDetails } : {}),
+    },
+  }).catch(() => {})
+}
+
+/** WHY: standalone Orca plugin catch-up under `update-install.lock` so it never races an active install or switch (ADR-0119). */
+export async function applyOrcaPluginOnly(
+  paths: Paths,
+  env: Env,
+  opts: { packageDir?: string; targetVersion?: string } = {},
+): Promise<{
+  ok: boolean
+  busy?: boolean
+  status?: OrcaPluginRefreshResult['status']
+  message: string
+  command?: string
+  details?: string
+}> {
+  const release = await takeLock(paths, 'update-install.lock').catch(() => null)
+  if (!release) {
+    return {
+      ok: false,
+      busy: true,
+      message: 'another sideby update is running; wait for it to finish, then run `sideby update` again',
+    }
+  }
+  try {
+    const d = deps()
+    const pkgDir = opts.packageDir ?? (await d.packageDir().catch(() => undefined))
+    const refresh = d.refreshOrcaPlugin ?? refreshOrcaPlugin
+    const res = await refresh(paths.home, env, {
+      ...(pkgDir ? { packageDir: pkgDir } : {}),
+      ...(opts.targetVersion ? { targetVersion: opts.targetVersion } : {}),
+    })
+    const ok = res.status === 'updated' || res.status === 'up-to-date' || res.status === 'not-installed'
+    if (res.status !== 'not-installed') {
+      await recordOrcaPluginOutcome(paths, {
+        orcaPluginStatus: res.status,
+        ...(res.status === 'updated' ? { orcaPluginUpdated: true } : ok ? {} : { orcaPluginUpdated: false }),
+        ...(res.message ? { orcaPluginMessage: res.message } : {}),
+        ...(res.command ? { orcaPluginApprovalCommand: res.command } : {}),
+        ...(res.details ? { orcaPluginApprovalDetails: res.details } : {}),
+      })
+    }
+    return {
+      ok,
+      status: res.status,
+      message: res.message ?? 'Orca sideby-sessions plugin checked',
+      ...(res.command ? { command: res.command } : {}),
+      ...(res.details ? { details: res.details } : {}),
+    }
+  } finally {
+    await release().catch(() => {})
+  }
+}
+
 export interface UpdateResult {
   ok: boolean
   /** Exit code of the install command; absent when it did not run. */
@@ -953,6 +1087,12 @@ export interface UpdateResult {
   refreshedApp: boolean
   /** A login item was installed (spec §3.29) and `sideby autostart --refresh` ran from the new code; absent without one. */
   refreshedAutostart?: boolean
+  /** WHY: distinguishes updated, up-to-date, source-moved, approval-required, and failed; absent when not installed (ADR-0119). */
+  orcaPluginStatus?: Exclude<OrcaPluginRefreshResult['status'], 'not-installed'>
+  orcaPluginUpdated?: boolean
+  orcaPluginMessage?: string
+  orcaPluginApprovalCommand?: string
+  orcaPluginApprovalDetails?: string
   /** Another Update held the lock; nothing ran. */
   busy?: boolean
   /** The installed sideby skill was updated too (true), or that failed (false); absent when it was not tried. */
@@ -1026,11 +1166,14 @@ export async function applyUpdate(
       home: paths.home,
       release: free,
       app: true,
+      packageDir: plan.method.packageDir,
+      targetVersion: plan.latest,
       skill: { plan: plan.skill },
       ...(opts.skillSync ? { skillSync: opts.skillSync } : {}),
       ...(opts.panelPort ? { panelPort: opts.panelPort } : {}),
       ...(opts.onOutput ? { onOutput: opts.onOutput } : {}),
     })
+    await recordOrcaPluginOutcome(paths, after)
     return {
       ok: true,
       code: 0,

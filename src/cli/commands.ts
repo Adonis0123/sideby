@@ -2880,39 +2880,88 @@ export async function cmdUpdate(a: ParsedArgs, io: Io): Promise<number> {
   const plan = await u.planUpdate(paths, process.env)
   const shown = u.shownPlan(plan)
   const sk = plan.skill
+  const orcaPlan = plan.orcaPlugin
   const skillLine = (s: NonNullable<typeof sk>) =>
     s.canRun
       ? `the sideby skill (for ${s.installed.map((v) => v ?? 'no version').join(', ')}) is updated too:\n  ${s.command}`
       : `the sideby skill is not updated by sideby: ${s.reason}.\n  ${s.command}`
+  const orcaLine = (o: NonNullable<typeof orcaPlan>) =>
+    o.canRun
+      ? `the Orca sideby-sessions plugin (for ${o.installed ?? 'unknown version'}) is updated too:\n  ${o.command}`
+      : `the Orca sideby-sessions plugin is not updated by sideby: ${o.reason}.\n  ${o.command}`
   if (!plan.available) {
-    // The CLI is current; an outdated skill is the one thing left to update.
-    if (sk?.outdated && sk.canRun) {
+    // The CLI is current; an outdated skill or Orca plugin is the one thing left to update (ADR-0119).
+    const skillDue = Boolean(sk?.outdated && sk.canRun)
+    const orcaDue = Boolean(orcaPlan?.outdated && orcaPlan.canRun)
+    if (skillDue || orcaDue) {
       if (!a.flags.has('yes')) {
         if (asJson) json(io, { ...shown, updated: false })
         else {
           io.out(`${c.green('✓')} sideby ${plan.current} is the latest version.`)
-          io.out(`\nUpdating ${skillLine(sk)}`)
+          if (skillDue && sk) io.out(`\nUpdating ${skillLine(sk)}`)
+          if (orcaDue && orcaPlan) io.out(`\nUpdating ${orcaLine(orcaPlan)}`)
           io.out(c.cyan('\nRun it with `sideby update --yes`.'))
         }
         return EXIT_PREVIEW
       }
-      if (!asJson) io.out(c.dim(`$ ${sk.command}`))
-      const r = await u.applySkillOnly(
-        paths,
-        sk,
-        process.env,
-        asJson ? undefined : (t) => process.stderr.write(t),
-      )
-      if (asJson)
-        json(io, { ...shown, updated: false, skillUpdated: r?.ok ?? false, message: r?.message ?? '' })
-      else if (r?.ok) io.out(`${c.green('✓')} ${r.message}; agents load it in their next session.`)
-      else io.err(c.red(`✗ ${r?.message}`))
-      return r?.ok ? 0 : 1
+      let skillRes: { ok: boolean; message: string; busy?: boolean } | null = null
+      if (skillDue && sk) {
+        if (!asJson) io.out(c.dim(`$ ${sk.command}`))
+        skillRes = await u.applySkillOnly(
+          paths,
+          sk,
+          process.env,
+          asJson ? undefined : (t) => process.stderr.write(t),
+        )
+      }
+      const orcaRes =
+        orcaDue && !skillRes?.busy
+          ? await u.applyOrcaPluginOnly(paths, process.env, {
+              packageDir: plan.method.packageDir,
+              targetVersion: plan.current,
+            })
+          : undefined
+      const orcaUpdated =
+        orcaRes?.status && orcaRes.status !== 'not-installed'
+          ? orcaRes.status === 'updated'
+            ? true
+            : orcaRes.status === 'up-to-date'
+              ? undefined
+              : false
+          : undefined
+      const ok = (skillRes ? skillRes.ok : true) && (orcaRes ? orcaRes.ok : true)
+      if (asJson) {
+        json(io, {
+          ...shown,
+          updated: false,
+          ...(skillRes ? { skillUpdated: skillRes.ok, message: skillRes.message } : {}),
+          ...(orcaRes?.status && orcaRes.status !== 'not-installed'
+            ? { orcaPluginStatus: orcaRes.status }
+            : {}),
+          ...(orcaUpdated === undefined ? {} : { orcaPluginUpdated: orcaUpdated }),
+          ...(orcaRes?.message ? { orcaPluginMessage: orcaRes.message } : {}),
+          ...(orcaRes?.command ? { orcaPluginApprovalCommand: orcaRes.command } : {}),
+          ...(orcaRes?.details ? { orcaPluginApprovalDetails: orcaRes.details } : {}),
+          ...(!skillRes && orcaRes?.message ? { message: orcaRes.message } : {}),
+        })
+      } else {
+        if (skillRes) {
+          if (skillRes.ok)
+            io.out(`${c.green('✓')} ${skillRes.message}; agents load it in their next session.`)
+          else io.err(c.red(`✗ ${skillRes.message}`))
+        }
+        if (orcaRes) {
+          if (orcaRes.ok) io.out(`${c.green('✓')} ${orcaRes.message}.`)
+          else io.err(c.yellow(`! ${orcaRes.message}`))
+        }
+      }
+      return ok ? 0 : 1
     }
     if (asJson) json(io, { ...shown, updated: false })
     else {
       io.out(`${c.green('✓')} sideby ${plan.current} is the latest version.`)
       if (sk?.outdated) io.out(c.yellow(skillLine(sk)))
+      if (orcaPlan && (orcaPlan.outdated || orcaPlan.sourceMoved)) io.out(c.yellow(orcaLine(orcaPlan)))
     }
     return 0
   }
@@ -2936,6 +2985,7 @@ export async function cmdUpdate(a: ParsedArgs, io: Io): Promise<number> {
       )
       io.out(`\nUpdating runs:\n  ${plan.command}`)
       if (sk?.outdated) io.out(`Then ${skillLine(sk)}`)
+      if (orcaPlan) io.out(`Then ${orcaLine(orcaPlan)}`)
       io.out(c.cyan('\nRun it with `sideby update --yes`.'))
     }
     return EXIT_PREVIEW
@@ -2953,6 +3003,15 @@ export async function cmdUpdate(a: ParsedArgs, io: Io): Promise<number> {
       restartedPanel: r.restartedPanel,
       refreshedApp: r.refreshedApp,
       ...(r.refreshedAutostart === undefined ? {} : { refreshedAutostart: r.refreshedAutostart }),
+      ...(r.orcaPluginStatus === undefined ? {} : { orcaPluginStatus: r.orcaPluginStatus }),
+      ...(r.orcaPluginUpdated === undefined ? {} : { orcaPluginUpdated: r.orcaPluginUpdated }),
+      ...(r.orcaPluginMessage === undefined ? {} : { orcaPluginMessage: r.orcaPluginMessage }),
+      ...(r.orcaPluginApprovalCommand === undefined
+        ? {}
+        : { orcaPluginApprovalCommand: r.orcaPluginApprovalCommand }),
+      ...(r.orcaPluginApprovalDetails === undefined
+        ? {}
+        : { orcaPluginApprovalDetails: r.orcaPluginApprovalDetails }),
       skill: SKILL_INSTALL,
       ...(r.skillUpdated === undefined ? {} : { skillUpdated: r.skillUpdated }),
       ...(r.skillMessage === undefined ? {} : { skillMessage: r.skillMessage }),
@@ -2971,6 +3030,8 @@ export async function cmdUpdate(a: ParsedArgs, io: Io): Promise<number> {
   if (r.refreshedAutostart) io.out('  The login item now starts the new version.')
   else if (r.refreshedAutostart === false)
     io.out('  The login item could not be pointed at the new version; run `sideby autostart` to see why.')
+  if (r.orcaPluginUpdated) io.out('  The Orca sideby-sessions plugin was updated too.')
+  else if (r.orcaPluginUpdated === false && r.orcaPluginMessage) io.err(c.yellow(`  ${r.orcaPluginMessage}`))
   io.out(
     '  A `sideby ui` running in a terminal and sessions already running keep the old version until you restart them.',
   )
@@ -3069,10 +3130,22 @@ export async function cmdLocal(a: ParsedArgs, io: Io): Promise<number> {
       switched: r.ok,
       message: r.message,
       restartedPanel: r.restartedPanel,
+      ...(r.orcaPluginStatus === undefined ? {} : { orcaPluginStatus: r.orcaPluginStatus }),
+      ...(r.orcaPluginUpdated === undefined ? {} : { orcaPluginUpdated: r.orcaPluginUpdated }),
+      ...(r.orcaPluginMessage === undefined ? {} : { orcaPluginMessage: r.orcaPluginMessage }),
+      ...(r.orcaPluginApprovalCommand === undefined
+        ? {}
+        : { orcaPluginApprovalCommand: r.orcaPluginApprovalCommand }),
+      ...(r.orcaPluginApprovalDetails === undefined
+        ? {}
+        : { orcaPluginApprovalDetails: r.orcaPluginApprovalDetails }),
       ...(r.skillSynced === undefined ? {} : { skillSynced: r.skillSynced }),
     })
   else if (r.ok) {
     io.out(`${c.green('✓')} ${r.message}.`)
+    if (r.orcaPluginUpdated) io.out('  The Orca sideby-sessions plugin was updated too.')
+    else if (r.orcaPluginUpdated === false && r.orcaPluginMessage)
+      io.err(c.yellow(`  ${r.orcaPluginMessage}`))
     if (r.skillSynced === false)
       io.err(c.yellow('The sideby skill was not brought along; run `sideby update` to see why.'))
     if (r.restartedPanel)
@@ -7673,7 +7746,20 @@ export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
 
   if (sub === 'status') {
     if (arg1 || idsStdin) throw new UsageError('usage: sideby orca [status] [--json]')
-    const st = await rt.orcaStatus()
+    const [
+      st,
+      { isOrcaPluginOutdated, ORCA_PLUGIN_UPDATE_COMMAND, readInstalledOrcaPlugin },
+      { packageVersion },
+    ] = await Promise.all([rt.orcaStatus(), import('../core/orca-plugin.ts'), import('../core/version.ts')])
+    const installedPlugin = await readInstalledOrcaPlugin(home, process.env)
+    const pkgVer = packageVersion()
+    const pluginOutdated = isOrcaPluginOutdated(installedPlugin, pkgVer)
+    const pluginSummary = {
+      installed: installedPlugin.installed,
+      ...(installedPlugin.installed ? { version: installedPlugin.version ?? null } : {}),
+      outdated: pluginOutdated,
+      ...(pluginOutdated ? { updateCommand: ORCA_PLUGIN_UPDATE_COMMAND } : {}),
+    }
     if (asJson) {
       json(io, {
         schemaVersion: 1,
@@ -7686,6 +7772,7 @@ export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
           ...(st.shim.shadowedBy ? { shadowedBy: tildify(st.shim.shadowedBy, home) } : {}),
         },
         orca: st.orca,
+        plugin: pluginSummary,
         target: st.target,
         options: st.options,
         autoTag: st.autoTag,
@@ -7723,6 +7810,16 @@ export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
     )
     io.out(`Auto-tag new Chats: ${st.autoTag ? 'on' : 'off'}`)
     io.out(`Launch surface (agy): ${st.surface}`)
+    if (installedPlugin.installed) {
+      const pver = installedPlugin.version ?? 'unknown'
+      io.out(
+        pluginOutdated
+          ? c.yellow(
+              `Orca plugin (sideby-sessions): ${pver} (behind sideby ${pkgVer}; run \`${ORCA_PLUGIN_UPDATE_COMMAND}\` or \`sideby update --yes\`)`,
+            )
+          : `Orca plugin (sideby-sessions): ${pver}`,
+      )
+    }
     if (st.nonMainBoundCount > 0) {
       io.out(c.dim(`Bound non-main Chats: ${st.nonMainBoundCount}`))
     }
