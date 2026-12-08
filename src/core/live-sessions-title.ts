@@ -1,9 +1,14 @@
 // The tab title of a running Host (spec §3.32, config `accountTitle`): `[cc002]` grows into the Session Label once
 // the Account's Live Session for this Host process shows up. Runs only in the `sideby` process that started the
 // Host, never in `statusline-tap` or `handoff-hook`.
+import { join } from 'node:path'
+import { claudeSessionTitle, claudeTranscript } from '../families/claude/live-sessions.ts'
+import { readSessionRecord, recordStart } from '../families/claude/session-files.ts'
 import { liveSessionReader } from '../families/live-sessions.ts'
 import type { OrcaDeps } from '../panel/orca.ts'
 import type { Account } from '../types.ts'
+import { fileSignature } from './file-memo.ts'
+import { statOrNull } from './fs-safe.ts'
 import { sessionLabel } from './live-sessions.ts'
 import { type LiveSessionDeps, type ProcessInfo, processView, systemDeps } from './live-sessions-procs.ts'
 import { orcaWorktreeName } from './orca-terminals.ts'
@@ -49,14 +54,10 @@ function under(pid: number, root: number, procs: readonly ProcessInfo[]): boolea
   return false
 }
 
-/**
- * The title for the Live Session of the Host process `pid`, or undefined while it has none. `worktreeName` (ADR-0105)
- * takes the place of the Host's own title, except a name the user gave the session.
- */
-export async function sessionTitleOf(
+async function sessionTitleMatch(
   o: Pick<TitleWatchOptions, 'account' | 'accountLabel' | 'pid' | 'deps' | 'env'> & { worktreeName?: string },
   signal?: AbortSignal,
-): Promise<string | undefined> {
+): Promise<{ title: string; pid: number } | undefined> {
   const reader = liveSessionReader(o.account.family)
   if (!reader) return undefined
   const env = o.env ?? process.env
@@ -69,9 +70,85 @@ export async function sessionTitleOf(
   })
   // A guess is not tied to a process: it may be another tab's session.
   const mine = raw.find((s) => !s.guessed && s.pid !== undefined && under(s.pid, o.pid, list))
-  if (!mine) return undefined
+  if (!mine || mine.pid === undefined) return undefined
   const title = (!mine.titleFromUser && o.worktreeName) || mine.title || ''
-  return clean(`[${sessionLabel(o.accountLabel, title, mine.sessionId)}]`)
+  return { title: clean(`[${sessionLabel(o.accountLabel, title, mine.sessionId)}]`), pid: mine.pid }
+}
+
+/**
+ * The title for the Live Session of the Host process `pid`, or undefined while it has none. `worktreeName` (ADR-0105)
+ * takes the place of the Host's own title, except a name the user gave the session.
+ */
+export async function sessionTitleOf(
+  o: Pick<TitleWatchOptions, 'account' | 'accountLabel' | 'pid' | 'deps' | 'env'> & { worktreeName?: string },
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  return (await sessionTitleMatch(o, signal))?.title
+}
+
+interface ClaudeTitleCache {
+  pid: number
+  sessionSig: string
+  transcript?: string
+  transcriptSig?: string
+  titleFromUser?: boolean
+  candidateTranscript?: string
+  title: string
+}
+
+/**
+ * WHY: `spawnHost` already owns the Claude child PID, so reading `<accountDir>/sessions/<pid>.json` by `stat` avoids
+ * spawning `ps` over every process on the machine every 10 seconds across every running session.
+ */
+export async function claudeTitleDirect(
+  accountDir: string,
+  accountLabel: string,
+  pid: number,
+  worktreeName: string | undefined,
+  prev?: ClaudeTitleCache,
+  minStartedAt?: number,
+): Promise<{ title: string; cache: ClaudeTitleCache } | undefined> {
+  const file = join(accountDir, 'sessions', `${pid}.json`)
+  const st = await statOrNull(file)
+  if (!st?.isFile()) return undefined
+  const sessionSig = fileSignature(st)
+  if (prev && prev.pid === pid && prev.sessionSig === sessionSig) {
+    if (prev.titleFromUser) return { title: prev.title, cache: prev }
+    const probe = prev.transcript ?? prev.candidateTranscript
+    if (!probe) return { title: prev.title, cache: prev }
+    const tst = await statOrNull(probe)
+    const transcriptSig = tst?.isFile() ? fileSignature(tst) : undefined
+    if (transcriptSig === prev.transcriptSig) return { title: prev.title, cache: prev }
+  }
+  const rec = await readSessionRecord(file)
+  const sessionId = typeof rec?.sessionId === 'string' && rec.sessionId ? rec.sessionId : undefined
+  if (!rec || !sessionId) return undefined
+  const started = recordStart(rec)
+  if (Number.isNaN(started) || (minStartedAt !== undefined && started < minStartedAt)) return undefined
+  const {
+    title: rawTitle,
+    titleFromUser,
+    transcript,
+    transcriptStat,
+  } = await claudeSessionTitle(accountDir, rec, sessionId)
+  const shown = (!titleFromUser && worktreeName) || rawTitle || ''
+  const title = clean(`[${sessionLabel(accountLabel, shown, sessionId)}]`)
+  const cwd = typeof rec.cwd === 'string' && rec.cwd ? rec.cwd : undefined
+  const candidateTranscript = cwd ? claudeTranscript(accountDir, cwd, sessionId) : undefined
+  // WHY: cache the pre-read transcript signature returned by claudeSessionTitle so an ai-title appended during or after the read is never masked on the next poll.
+  const transcriptSig = transcriptStat?.isFile() ? fileSignature(transcriptStat) : undefined
+  return {
+    title,
+    cache: {
+      pid,
+      sessionSig,
+      ...(transcript ? { transcript } : {}),
+      ...(transcriptSig ? { transcriptSig } : {}),
+      ...(titleFromUser ? { titleFromUser } : {}),
+      ...(candidateTranscript ? { candidateTranscript } : {}),
+      title,
+    },
+  }
 }
 
 /**
@@ -83,6 +160,10 @@ export function watchSessionTitle(o: TitleWatchOptions): () => void {
   let busy = false
   let stopped = false
   let current: AbortController | undefined
+  let trackedPid = o.pid
+  let claudeCache: ClaudeTitleCache | undefined
+  // WHY: ignore stale `<pid>.json` left by an older crashed process that reused the same PID before this Host launched.
+  const minStartedAt = Date.now() - 60_000
   const worktreeName: Promise<string | undefined> = o.orca
     ? Promise.race([
         orcaWorktreeName(o.orca, o.env ?? process.env),
@@ -102,10 +183,29 @@ export function watchSessionTitle(o: TitleWatchOptions): () => void {
       )
       aborted.catch(() => {})
       const name = await worktreeName
-      const title = await Promise.race([
-        sessionTitleOf({ ...o, ...(name ? { worktreeName: name } : {}) }, ctl.signal),
-        aborted,
-      ])
+      let title: string | undefined
+      if (o.account.family === 'claude' && !o.deps) {
+        const direct = await Promise.race([
+          claudeTitleDirect(o.account.dir, o.accountLabel, trackedPid, name, claudeCache, minStartedAt),
+          aborted,
+        ])
+        if (direct) {
+          claudeCache = direct.cache
+          title = direct.title
+        } else {
+          claudeCache = undefined
+        }
+      }
+      if (title === undefined) {
+        const matched = await Promise.race([
+          sessionTitleMatch({ ...o, ...(name ? { worktreeName: name } : {}) }, ctl.signal),
+          aborted,
+        ])
+        if (matched) {
+          trackedPid = matched.pid
+          title = matched.title
+        }
+      }
       if (!stopped && !ctl.signal.aborted && title && title !== last) {
         last = title
         o.write(title)

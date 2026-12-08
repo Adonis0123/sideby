@@ -1,11 +1,12 @@
 // Claude Code's Live Sessions (spec §3.32): one `<dir>/sessions/<pid>.json` per running session, written by Claude
 // Code itself (tried with Claude Code 2.1.304 on 2026-10-20). A file whose process is gone, or whose pid now belongs
 // to another process (`procStart` differs), is skipped and left in place.
+import type { Stats } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { statOrNull } from '../../core/fs-safe.ts'
 import type { LiveSessionStatus } from '../../core/live-sessions.ts'
-import { isoOf } from '../../core/live-sessions-procs.ts'
+import { isoOf, mapLimit, type ProcessInfo } from '../../core/live-sessions-procs.ts'
 import type { LiveSessionReader, RawLiveSession } from '../live-sessions.ts'
 import { claudeProjectDirName } from './layout.ts'
 import {
@@ -48,6 +49,7 @@ const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v 
 export const claudeTranscript = (dir: string, cwd: string, id: string): string =>
   join(dir, 'projects', claudeProjectDirName(cwd), `${id}.jsonl`)
 
+const MAX_TITLE_MEMO = 512
 const titleMemo = new Map<string, { sig: string; title: string | undefined }>()
 
 /**
@@ -55,10 +57,10 @@ const titleMemo = new Map<string, { sig: string; title: string | undefined }>()
  * record near the end of the transcript. Only lines of that type are parsed; nothing else of the conversation is read
  * into a result. Remembered until the file changes.
  */
-export async function claudeAiTitle(transcript: string): Promise<string | undefined> {
-  const st = await statOrNull(transcript)
+export async function claudeAiTitle(transcript: string, preStat?: Stats | null): Promise<string | undefined> {
+  const st = preStat === undefined ? await statOrNull(transcript) : preStat
   if (!st?.isFile()) return undefined
-  const sig = `${st.size}:${st.mtimeMs}`
+  const sig = `${st.ino}:${st.size}:${st.mtimeMs}`
   const known = titleMemo.get(transcript)
   if (known?.sig === sig) return known.title
   let title: string | undefined
@@ -70,6 +72,10 @@ export async function claudeAiTitle(transcript: string): Promise<string | undefi
     } catch {
       // a line still being written
     }
+  }
+  if (titleMemo.size >= MAX_TITLE_MEMO && !titleMemo.has(transcript)) {
+    const oldest = titleMemo.keys().next().value
+    if (oldest !== undefined) titleMemo.delete(oldest)
   }
   titleMemo.set(transcript, { sig, title })
   return title
@@ -83,17 +89,20 @@ export async function claudeSessionTitle(
   accountDir: string,
   rec: SessionRecord,
   sessionId: string,
-): Promise<{ title?: string; titleFromUser?: boolean; transcript?: string }> {
+): Promise<{ title?: string; titleFromUser?: boolean; transcript?: string; transcriptStat?: Stats }> {
   const cwd = str(rec.cwd)
   const candidate = cwd ? claudeTranscript(accountDir, cwd, sessionId) : undefined
-  const transcript = candidate && (await statOrNull(candidate).catch(() => null)) ? candidate : undefined
+  const st = candidate ? await statOrNull(candidate).catch(() => null) : null
+  const transcript = candidate && st ? candidate : undefined
   const named = rec.nameSource !== 'derived' ? str(rec.name) : undefined
-  const aiTitle = named || !transcript ? undefined : await claudeAiTitle(transcript).catch(() => undefined)
+  const aiTitle =
+    named || !transcript ? undefined : await claudeAiTitle(transcript, st).catch(() => undefined)
   const title = named ?? aiTitle ?? str(rec.name) ?? (cwd ? basename(cwd) : undefined)
   return {
     ...(title ? { title } : {}),
     ...(named ? { titleFromUser: true } : {}),
     ...(transcript ? { transcript } : {}),
+    ...(st ? { transcriptStat: st } : {}),
   }
 }
 
@@ -108,51 +117,59 @@ export const claudeLiveSessions: LiveSessionReader = {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []
       throw err
     }
-    const out: RawLiveSession[] = []
+    const candidates: { name: string; pid: number; proc: ProcessInfo }[] = []
     for (const name of names) {
       const m = PID_FILE.exec(name)
       if (!m) continue
       const pid = Number(m[1])
       const proc = await procs.get(pid)
-      if (!proc) continue
-      const file = join(root, name)
-      const rec = await readSessionRecord(file)
-      if (!rec) {
-        problems.push(
-          `${account.ref}: could not read ${file}; it is skipped (Claude Code rewrites it as it runs)`,
-        )
-        continue
-      }
-      const sessionId = str(rec.sessionId)
-      if (!sessionId) continue
-      // The pid may have been reused since: `procStart` is when Claude Code's own process started (UTC). Without
-      // a start time to compare, the file cannot be tied to this process, so it is left out.
-      if (Number.isNaN(recordStart(rec))) {
-        problems.push(
-          `${account.ref}: ${file} has no start time sideby can read, so it cannot tell whether process ${pid} still runs that session and leaves it out; an update of Claude Code writes it again`,
-        )
-        continue
-      }
-      if (!recordRunsOn(rec, proc)) continue
-      const cwd = str(rec.cwd)
-      const { title, titleFromUser, transcript } = await claudeSessionTitle(account.dir, rec, sessionId)
-      const startedFrom = claudeStartedFrom(rec.entrypoint)
-      out.push({
-        sessionId,
-        ...(title ? { title } : {}),
-        ...(titleFromUser ? { titleFromUser } : {}),
-        status: claudeStatus(rec.status),
-        ...(cwd ? { cwd } : {}),
-        pid,
-        ...(isoOf(num(rec.startedAt)) ? { startedAt: isoOf(num(rec.startedAt)) } : {}),
-        ...(isoOf(num(rec.updatedAt) ?? num(rec.statusUpdatedAt))
-          ? { updatedAt: isoOf(num(rec.updatedAt) ?? num(rec.statusUpdatedAt)) }
-          : {}),
-        guessed: false,
-        ...(transcript ? { transcript } : {}),
-        ...(startedFrom ? { startedFrom } : {}),
-      })
+      if (proc) candidates.push({ name, pid, proc })
     }
-    return out
+    if (!candidates.length) return []
+    // WHY: read live session JSON records and transcript titles concurrently instead of serially per PID.
+    const resolved = await mapLimit(
+      candidates,
+      16,
+      async ({ name, pid, proc }): Promise<RawLiveSession | null> => {
+        const file = join(root, name)
+        const rec = await readSessionRecord(file)
+        if (!rec) {
+          problems.push(
+            `${account.ref}: could not read ${file}; it is skipped (Claude Code rewrites it as it runs)`,
+          )
+          return null
+        }
+        const sessionId = str(rec.sessionId)
+        if (!sessionId) return null
+        // The pid may have been reused since: `procStart` is when Claude Code's own process started (UTC). Without
+        // a start time to compare, the file cannot be tied to this process, so it is left out.
+        if (Number.isNaN(recordStart(rec))) {
+          problems.push(
+            `${account.ref}: ${file} has no start time sideby can read, so it cannot tell whether process ${pid} still runs that session and leaves it out; an update of Claude Code writes it again`,
+          )
+          return null
+        }
+        if (!recordRunsOn(rec, proc)) return null
+        const cwd = str(rec.cwd)
+        const { title, titleFromUser, transcript } = await claudeSessionTitle(account.dir, rec, sessionId)
+        const startedFrom = claudeStartedFrom(rec.entrypoint)
+        const startedAt = isoOf(num(rec.startedAt))
+        const updatedAt = isoOf(num(rec.updatedAt) ?? num(rec.statusUpdatedAt))
+        return {
+          sessionId,
+          ...(title ? { title } : {}),
+          ...(titleFromUser ? { titleFromUser } : {}),
+          status: claudeStatus(rec.status),
+          ...(cwd ? { cwd } : {}),
+          pid,
+          ...(startedAt ? { startedAt } : {}),
+          ...(updatedAt ? { updatedAt } : {}),
+          guessed: false,
+          ...(transcript ? { transcript } : {}),
+          ...(startedFrom ? { startedFrom } : {}),
+        }
+      },
+    )
+    return resolved.filter((s): s is RawLiveSession => s !== null)
   },
 }

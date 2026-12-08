@@ -1,7 +1,7 @@
 // The running processes Live Sessions are checked against (spec §3.32). Every program sideby runs here (`ps`,
 // `lsof`) goes through LiveSessionDeps, so tests replace it and never look at the machine's real processes.
 import { spawn } from 'node:child_process'
-import { open, readFile } from 'node:fs/promises'
+import { open, readdir, readFile, readlink } from 'node:fs/promises'
 import { basename, isAbsolute, relative, resolve } from 'node:path'
 import type { Env } from '../types.ts'
 import { which } from './launch.ts'
@@ -92,14 +92,30 @@ export function runProgram(
 const run = (bin: string, args: string[], env: Env, signal?: AbortSignal): Promise<string> =>
   runProgram(bin, args, env, signal)
 
-const MONTHS = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ')
+const MONTH_INDEX: Readonly<Record<string, number>> = {
+  Jan: 0,
+  Feb: 1,
+  Mar: 2,
+  Apr: 3,
+  May: 4,
+  Jun: 5,
+  Jul: 6,
+  Aug: 7,
+  Sep: 8,
+  Oct: 9,
+  Nov: 10,
+  Dec: 11,
+}
+const LSTART_RE = /^\s*\w{3}\s+(\w{3})\s+(\d{1,2})\s+(\d{1,2}):(\d{2}):(\d{2})\s+(\d{4})\s*$/
+const PS_LINE_RE =
+  /^\s*(\d+)\s+(\d+)\s+\w{3}\s+(\w{3})\s+(\d{1,2})\s+(\d{1,2}):(\d{2}):(\d{2})\s+(\d{4})\s+(.*)$/
 
 /** `Tue Oct 20 02:14:43 2026` read as UTC (`ps -o lstart` under `TZ=UTC`, Claude Code's `procStart`); NaN otherwise. */
 export function parseLstart(s: string): number {
-  const m = /^\s*\w{3}\s+(\w{3})\s+(\d{1,2})\s+(\d{1,2}):(\d{2}):(\d{2})\s+(\d{4})\s*$/.exec(s)
+  const m = LSTART_RE.exec(s)
   if (!m) return Number.NaN
-  const month = MONTHS.indexOf(m[1]!)
-  if (month < 0) return Number.NaN
+  const month = MONTH_INDEX[m[1]!]
+  if (month === undefined) return Number.NaN
   return Date.UTC(Number(m[6]), month, Number(m[2]), Number(m[3]), Number(m[4]), Number(m[5]))
 }
 
@@ -107,11 +123,12 @@ export function parseLstart(s: string): number {
 export function parsePs(out: string): ProcessInfo[] {
   const procs: ProcessInfo[] = []
   for (const line of out.split('\n')) {
-    const m = /^\s*(\d+)\s+(\d+)\s+(\w{3}\s+\w{3}\s+\d{1,2}\s+[\d:]{8}\s+\d{4})\s+(.*)$/.exec(line)
+    const m = PS_LINE_RE.exec(line)
     if (!m) continue
-    const startMs = parseLstart(m[3]!)
-    if (Number.isNaN(startMs)) continue
-    procs.push({ pid: Number(m[1]), ppid: Number(m[2]), startMs, command: m[4]!.trim() })
+    const month = MONTH_INDEX[m[3]!]
+    if (month === undefined) continue
+    const startMs = Date.UTC(Number(m[8]), month, Number(m[4]), Number(m[5]), Number(m[6]), Number(m[7]))
+    procs.push({ pid: Number(m[1]), ppid: Number(m[2]), startMs, command: m[9]!.trim() })
   }
   return procs
 }
@@ -176,6 +193,20 @@ export function parseLsofByPid(out: string): Map<number, string[]> {
 }
 
 const BATCH_PID_LIMIT = 64
+const DARWIN_SINGLE_PID_LIMIT = 32
+const OPEN_BATCH_WINDOW_MS = 2
+
+/** WHY: reads open file paths directly from `/proc/<pid>/fd` on Linux to avoid spawning `lsof`. */
+async function linuxOpenFiles(pid: number): Promise<string[] | null> {
+  let names: string[]
+  try {
+    names = await readdir(`/proc/${pid}/fd`)
+  } catch {
+    return null
+  }
+  const targets = await Promise.all(names.map((name) => readlink(`/proc/${pid}/fd/${name}`).catch(() => '')))
+  return targets.filter((t) => t.startsWith('/'))
+}
 
 /** The real `ps` and `lsof`, found on `env.PATH`. */
 export function systemDeps(env: Env): LiveSessionDeps {
@@ -267,6 +298,12 @@ export function systemDeps(env: Env): LiveSessionDeps {
       await readSinglePidEnv(ps, pid, reqs, signal)
       return
     }
+    // WHY: macOS `ps -p <single>` uses O(1) KERN_PROC_PID (~2ms), whereas multi-PID `-p p1,p2` falls back to
+    // KERN_PROC_ALL (~50ms wall / ~140ms kernel CPU); per-PID reads still coalesce multiple vars for the same PID.
+    if (process.platform === 'darwin' && entries.length <= DARWIN_SINGLE_PID_LIMIT) {
+      await mapLimit(entries, 8, ([pid, reqs]) => readSinglePidEnv(ps, pid, reqs, signal))
+      return
+    }
     // WHY: coalesce concurrent macOS env reads into 2 batched `ps` calls per chunk, falling back per-PID only when
     // a row is missing or fails validation (e.g. process exited mid-batch or embedded newlines in argv).
     for (let i = 0; i < entries.length; i += BATCH_PID_LIMIT) {
@@ -304,14 +341,32 @@ export function systemDeps(env: Env): LiveSessionDeps {
     signal: AbortSignal | undefined,
     batch: Map<number, ((files: string[]) => void)[]>,
   ): Promise<void> => {
+    if (signal?.aborted) {
+      for (const resolvers of batch.values()) for (const r of resolvers) r([])
+      return
+    }
+    let entries = [...batch]
+    if (process.platform === 'linux') {
+      const fallback: [number, ((files: string[]) => void)[]][] = []
+      await mapLimit(entries, 16, async (entry) => {
+        const [pid, resolvers] = entry
+        const files = await linuxOpenFiles(pid)
+        if (files !== null) {
+          for (const r of resolvers) r(files)
+        } else {
+          fallback.push(entry)
+        }
+      })
+      if (!fallback.length) return
+      entries = fallback
+    }
     let lsof: string
     try {
       lsof = await tool('lsof')
     } catch {
-      for (const resolvers of batch.values()) for (const r of resolvers) r([])
+      for (const [, resolvers] of entries) for (const r of resolvers) r([])
       return
     }
-    const entries = [...batch]
     if (entries.length === 1) {
       const [pid, resolvers] = entries[0]!
       let files: string[] = []
@@ -392,15 +447,33 @@ export function systemDeps(env: Env): LiveSessionDeps {
     },
     openFiles(pid, signal) {
       return new Promise((resolve) => {
+        if (signal?.aborted) {
+          resolve([])
+          return
+        }
         let batch = openBatches.get(signal)
         if (!batch) {
           batch = new Map()
           openBatches.set(signal, batch)
-          queueMicrotask(() => {
+          const runBatch = () => {
             const current = openBatches.get(signal)
             if (current === batch) openBatches.delete(signal)
             void flushOpenBatch(signal, batch!)
-          })
+          }
+          if (process.platform === 'linux') {
+            queueMicrotask(runBatch)
+          } else {
+            // WHY: a 2ms coalesce window merges concurrent macOS `openFiles` across families/accounts into one ~50ms `lsof`.
+            const onAbort = () => {
+              clearTimeout(t)
+              runBatch()
+            }
+            const t = setTimeout(() => {
+              signal?.removeEventListener('abort', onAbort)
+              runBatch()
+            }, OPEN_BATCH_WINDOW_MS)
+            signal?.addEventListener('abort', onAbort, { once: true })
+          }
         }
         let resolvers = batch.get(pid)
         if (!resolvers) {
@@ -425,16 +498,25 @@ export interface ProcessView {
 
 export function processView(deps: LiveSessionDeps, signal?: AbortSignal): ProcessView {
   let listed: Promise<ProcessInfo[]> | undefined
+  let byPid: Promise<Map<number, ProcessInfo>> | undefined
   const list = () => {
     listed ??= deps.processes(signal)
     return listed
+  }
+  const index = () => {
+    byPid ??= list().then((procs) => {
+      const m = new Map<number, ProcessInfo>()
+      for (const p of procs) m.set(p.pid, p)
+      return m
+    })
+    return byPid
   }
   const files = new Map<number, Promise<string[]>>()
   const envs = new Map<string, Promise<string | undefined>>()
   return {
     list,
     async get(pid) {
-      return (await list()).find((p) => p.pid === pid)
+      return (await index()).get(pid)
     },
     envVar(pid, name) {
       const key = `${pid}\0${name}`
@@ -461,15 +543,46 @@ export function processView(deps: LiveSessionDeps, signal?: AbortSignal): Proces
 export const sameStart = (proc: ProcessInfo, recordedMs: number): boolean =>
   Math.abs(proc.startMs - recordedMs) <= 2000
 
+const isSpace = (c: number) => c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11
+const stripJsExt = (s: string): string => {
+  if (s.endsWith('.js')) return s.slice(0, -3)
+  if (s.endsWith('.mjs') || s.endsWith('.cjs')) return s.slice(0, -4)
+  return s
+}
+
 /**
  * Whether a command line runs the Host `bin`: its program is named `bin`, or it is `node` (or another
  * interpreter) running a script named `bin` or `bin.js`.
  */
 export function runsHost(command: string, bin: string): boolean {
-  const [prog, script] = command.split(/\s+/)
-  const name = (s: string | undefined) => (s ? basename(s).replace(/\.(c|m)?js$/, '') : '')
-  if (name(prog) === bin) return true
-  return /^(node|bun|deno)$/.test(name(prog)) && name(script) === bin
+  const len = command.length
+  let i = 0
+  while (i < len && !isSpace(command.charCodeAt(i))) i++
+  const prog = i === 0 ? '' : stripJsExt(basename(command.slice(0, i)))
+  if (prog === bin) return true
+  if (prog !== 'node' && prog !== 'bun' && prog !== 'deno') return false
+  while (i < len && isSpace(command.charCodeAt(i))) i++
+  if (i >= len) return false
+  const start = i
+  while (i < len && !isSpace(command.charCodeAt(i))) i++
+  return stripJsExt(basename(command.slice(start, i))) === bin
+}
+
+const hostProcIndex = new WeakMap<ProcessView, Map<string, Promise<ProcessInfo[]>>>()
+
+/** WHY: indexes `runsHost` matches once per `(ProcessView, bin)` so multi-account families do not rescan all processes per account. */
+export function hostProcesses(procs: ProcessView, bin: string): Promise<ProcessInfo[]> {
+  let byBin = hostProcIndex.get(procs)
+  if (!byBin) {
+    byBin = new Map()
+    hostProcIndex.set(procs, byBin)
+  }
+  let p = byBin.get(bin)
+  if (!p) {
+    p = procs.list().then((list) => list.filter((proc) => runsHost(proc.command, bin)))
+    byBin.set(bin, p)
+  }
+  return p
 }
 
 /** The arguments of a command line after the Host program (and after the script, when an interpreter runs it). */
@@ -495,7 +608,8 @@ export async function accountProcesses(
   },
   problems: string[],
 ): Promise<number[]> {
-  const candidates = (await procs.list()).filter((p) => runsHost(p.command, o.bin))
+  const candidates = await hostProcesses(procs, o.bin)
+  if (!candidates.length) return []
   const owned = await Promise.all(
     candidates.map(async (p) => {
       if (o.skip) {
@@ -535,33 +649,59 @@ export async function mapLimit<T, R>(
 
 /** The first `max` bytes of a file as text, for reading a header line without loading a large record. */
 export async function readHead(path: string, max = 64 * 1024): Promise<string> {
+  return (await readHeadWithStat(path, max)).head
+}
+
+/** WHY: reads a header slice and fstats the already-open file handle to avoid a second path lookup. */
+export async function readHeadWithStat(
+  path: string,
+  max = 64 * 1024,
+): Promise<{ head: string; mtimeMs: number }> {
   const fh = await open(path, 'r')
   try {
-    const buf = Buffer.alloc(max)
-    const { bytesRead } = await fh.read(buf, 0, max, 0)
-    return buf.subarray(0, bytesRead).toString('utf8')
+    const buf = Buffer.allocUnsafe(max)
+    const [{ bytesRead }, st] = await Promise.all([fh.read(buf, 0, max, 0), fh.stat()])
+    return { head: buf.subarray(0, bytesRead).toString('utf8'), mtimeMs: st.mtimeMs }
   } finally {
     await fh.close()
   }
 }
 
-/** A string field of a JSON header line, also when the line is cut off before it ends. */
-export function headerField(head: string, key: string): string | undefined {
-  const line = head.split('\n')[0] ?? ''
+function regexHeaderField(line: string, key: string): string | undefined {
+  const m = new RegExp(`"${key}"\\s*:\\s*("(?:[^"\\\\]|\\\\.)*")`).exec(line)
+  if (!m) return undefined
+  try {
+    return JSON.parse(m[1]!) as string
+  } catch {
+    return undefined
+  }
+}
+
+/** WHY: parses a JSON header line once for multiple keys instead of calling JSON.parse per field. */
+export function headerFields<K extends string>(head: string, keys: readonly K[]): Partial<Record<K, string>> {
+  const nl = head.indexOf('\n')
+  const line = nl < 0 ? head : head.slice(0, nl)
+  const out: Partial<Record<K, string>> = {}
   try {
     const obj = JSON.parse(line) as Record<string, unknown>
     const payload = (obj.payload ?? obj) as Record<string, unknown>
-    const v = payload[key] ?? obj[key]
-    return typeof v === 'string' ? v : undefined
-  } catch {
-    const m = new RegExp(`"${key}"\\s*:\\s*("(?:[^"\\\\]|\\\\.)*")`).exec(line)
-    if (!m) return undefined
-    try {
-      return JSON.parse(m[1]!) as string
-    } catch {
-      return undefined
+    for (const key of keys) {
+      const v = payload[key] ?? obj[key]
+      if (typeof v === 'string') out[key] = v
     }
+    return out
+  } catch {
+    for (const key of keys) {
+      const v = regexHeaderField(line, key)
+      if (v !== undefined) out[key] = v
+    }
+    return out
   }
+}
+
+/** A string field of a JSON header line, also when the line is cut off before it ends. */
+export function headerField(head: string, key: string): string | undefined {
+  return headerFields(head, [key])[key]
 }
 
 /** Whether `path` lies inside the directory `dir` (not merely next to it, as `dir-backup/` would). */

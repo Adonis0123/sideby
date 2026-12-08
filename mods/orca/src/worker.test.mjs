@@ -434,6 +434,13 @@ test('does not guess current Chat when a workspace has both an active and an idl
   await activeWorker.request('sessions.list')
   const baselineSessions = readSessionCalls
   const baselineCliAgents = readCliAgentCalls
+  // WHY: startup refresh and immediate `sessions.list` coalesce instead of spawning two `sideby sessions` back-to-back.
+  assert.equal(baselineSessions, 1)
+  // WHY: rapid workspace switches reuse recent session scans without spawning `sideby sessions` again.
+  await activeWorker.emit('workspace.changed', {
+    context: { workspaceId: 'ws-2', branch: 'main', displayName: 'other', terminals: [] },
+  })
+  assert.equal(readSessionCalls, baselineSessions)
   for (let i = 0; i < 5; i++) {
     await activeWorker.emit('agent.status.changed', {
       workspaceId: 'ws-1',

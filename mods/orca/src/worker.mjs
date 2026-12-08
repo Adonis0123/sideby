@@ -26,8 +26,12 @@ const GONE_CODES = new Set(['terminal_handle_stale', 'terminal_not_found', 'sele
 const DEFAULT_POLL_MS = 30_000
 const DEFAULT_EVENT_DEBOUNCE_MS = 3_000
 const DEFAULT_EVENT_MIN_GAP_MS = 15_000
-const DEFAULT_CLI_AGENTS_CACHE_MS = 30_000
-const DEFAULT_ORCA_CHATS_CACHE_MS = 30_000
+// WHY: exceed DEFAULT_POLL_MS so steady-state 30s background polls reuse cached Orca CLI/Chat metadata instead of spawning every tick (ADR-0088, ADR-0096).
+const DEFAULT_CLI_AGENTS_CACHE_MS = 60_000
+const DEFAULT_ORCA_CHATS_CACHE_MS = 60_000
+const DEFAULT_SESSIONS_REUSE_MS = 15_000
+const MAX_TRANSCRIPT_CACHE = 256
+const MAX_POLL_BACKOFF_STEPS = 4
 const FRESH_SNAPSHOT_MS = 2_500
 const MAX_LABEL_LEN = 64
 const VALID_STATUSES = new Set(['needs-you', 'busy', 'idle', 'sleeping', 'unknown'])
@@ -361,11 +365,23 @@ function sortSessions(sessions, orderById) {
   })
 }
 
+const transcriptCreatedCache = new Map()
+
 async function readFileCreatedMs(filePath) {
   if (typeof filePath !== 'string' || !filePath) return 0
+  const cached = transcriptCreatedCache.get(filePath)
+  if (cached !== undefined) return cached
   try {
     const st = await stat(filePath)
-    return Number.isFinite(st.birthtimeMs) && st.birthtimeMs > 0 ? st.birthtimeMs : st.ctimeMs || 0
+    const ms = Number.isFinite(st.birthtimeMs) && st.birthtimeMs > 0 ? st.birthtimeMs : st.ctimeMs || 0
+    if (ms > 0) {
+      if (transcriptCreatedCache.size >= MAX_TRANSCRIPT_CACHE) {
+        const oldest = transcriptCreatedCache.keys().next().value
+        if (oldest !== undefined) transcriptCreatedCache.delete(oldest)
+      }
+      transcriptCreatedCache.set(filePath, ms)
+    }
+    return ms
   } catch {
     return 0
   }
@@ -440,10 +456,16 @@ export function buildTargetBarUpdate(snapshot) {
   }
 }
 
+let preferredOrcaBin = null
+
 function orcaBins() {
-  return [process.env.ORCA_CLI_COMMAND, 'orca', '/Applications/Orca.app/Contents/Resources/bin/orca'].filter(
-    (b) => typeof b === 'string' && b.length > 0,
-  )
+  const raw = [
+    preferredOrcaBin,
+    process.env.ORCA_CLI_COMMAND,
+    'orca',
+    '/Applications/Orca.app/Contents/Resources/bin/orca',
+  ].filter((b) => typeof b === 'string' && b.length > 0)
+  return [...new Set(raw)]
 }
 
 function defaultReadSessions(signal) {
@@ -512,9 +534,11 @@ function defaultReadOrcaCliAgents(signal) {
               resolve([])
               return
             }
+            if (err.code === 'ENOENT' && preferredOrcaBin === bins[idx]) preferredOrcaBin = null
             resolve(tryBin(idx + 1))
             return
           }
+          preferredOrcaBin = bins[idx]
           try {
             const parsed = JSON.parse(String(stdout ?? ''))
             const list = Array.isArray(parsed?.result?.agents) ? parsed.result.agents : []
@@ -724,9 +748,11 @@ function defaultOpenPanel() {
         { timeout: OPEN_PANEL_TIMEOUT_MS, maxBuffer: 256 * 1024 },
         (err) => {
           if (!err) {
+            preferredOrcaBin = bins[idx]
             resolve(true)
             return
           }
+          if (err.code === 'ENOENT' && preferredOrcaBin === bins[idx]) preferredOrcaBin = null
           resolve(tryBin(idx + 1))
         },
       )
@@ -756,15 +782,18 @@ function defaultOpenInOrca(target) {
             parsed = JSON.parse(String(stdout ?? ''))
           } catch {}
           if (parsed?.ok === true && !err) {
+            preferredOrcaBin = bins[idx]
             resolve({ ok: true })
             return
           }
           const code = parsed?.error?.code
           if (typeof code === 'string') {
+            preferredOrcaBin = bins[idx]
             resolve({ ok: false, gone: GONE_CODES.has(code) })
             return
           }
           if (err?.code === 'ENOENT') {
+            if (preferredOrcaBin === bins[idx]) preferredOrcaBin = null
             resolve(tryBin(idx + 1))
             return
           }
@@ -793,11 +822,13 @@ let deps = {
   eventMinGapMs: DEFAULT_EVENT_MIN_GAP_MS,
   cliAgentsCacheMs: DEFAULT_CLI_AGENTS_CACHE_MS,
   orcaChatsCacheMs: DEFAULT_ORCA_CHATS_CACHE_MS,
+  sessionsReuseMs: DEFAULT_SESSIONS_REUSE_MS,
 }
 
 // WHY: injectable seams let worker unit tests verify matching, projection, and copy paths without
 // spawning real `sideby`, `orca`, or clipboard subprocesses.
 export function setWorkerDepsForTest(overrides) {
+  preferredOrcaBin = null
   deps = {
     readSessions: overrides?.readSessions ?? defaultReadSessions,
     readOrcaCliAgents: overrides?.readOrcaCliAgents ?? defaultReadOrcaCliAgents,
@@ -815,6 +846,7 @@ export function setWorkerDepsForTest(overrides) {
     eventMinGapMs: overrides?.eventMinGapMs ?? DEFAULT_EVENT_MIN_GAP_MS,
     cliAgentsCacheMs: overrides?.cliAgentsCacheMs ?? DEFAULT_CLI_AGENTS_CACHE_MS,
     orcaChatsCacheMs: overrides?.orcaChatsCacheMs ?? DEFAULT_ORCA_CHATS_CACHE_MS,
+    sessionsReuseMs: overrides?.sessionsReuseMs ?? DEFAULT_SESSIONS_REUSE_MS,
   }
 }
 
@@ -842,14 +874,23 @@ export default function activate(orca) {
   const resuming = new Map()
   let historySearch = null
   let inFlight = null
+  let inFlightShouldPost = false
   let pendingPost = false
   let pendingRefresh = false
   let pendingForceCli = false
+  let pendingForceChats = false
+  let pendingNeedFullSessions = false
+  let pendingHasContext = false
+  let pendingContext
+  let lastRawResult = null
+  let lastRawResultAt = 0
+  let consecutiveErrors = 0
+  let pollSkipRemaining = 0
   let lastRefreshEndMs = 0
   let lastCliAgents = []
   let lastCliAgentsAt = 0
   let lastOrcaChats = null
-  let lastOrcaChatsKey = ''
+  let lastOrcaChatsById = null
   let lastOrcaChatsAt = 0
   let eventTimer = null
   let disposed = false
@@ -962,34 +1003,71 @@ export default function activate(orca) {
 
   async function readOrcaChatsCached(ids, titles, force) {
     const cacheMs = deps.orcaChatsCacheMs
-    const key = JSON.stringify([ids, titles ?? null])
+    // WHY: match cached bindings per chat id+title so reordering sessions or closing a tab reuses the batch cache (ADR-0096).
     if (
       !force &&
       cacheMs > 0 &&
       lastOrcaChats !== null &&
+      lastOrcaChatsById !== null &&
       lastOrcaChatsAt > 0 &&
-      lastOrcaChatsKey === key &&
       Date.now() - lastOrcaChatsAt < cacheMs
     ) {
-      return lastOrcaChats
+      let allCached = true
+      const bindings = new Array(ids.length)
+      for (let i = 0; i < ids.length; i++) {
+        const id = ids[i]
+        const hit = lastOrcaChatsById.get(id)
+        if (!hit || hit.title !== (titles?.[id] ?? '')) {
+          allCached = false
+          break
+        }
+        bindings[i] = hit.binding
+      }
+      if (allCached) return { ...lastOrcaChats, bindings }
     }
     const res = await deps.readOrcaChats(ids, controller.signal, titles).catch(() => null)
     if (!disposed && !controller.signal.aborted && res !== null) {
+      const byId = new Map()
+      if (Array.isArray(res.bindings)) {
+        for (let i = 0; i < ids.length; i++) {
+          byId.set(ids[i], { binding: res.bindings[i], title: titles?.[ids[i]] ?? '' })
+        }
+      }
       lastOrcaChats = res
-      lastOrcaChatsKey = key
+      lastOrcaChatsById = byId
       lastOrcaChatsAt = Date.now()
     }
     return res
   }
 
-  async function runRefresh(postToPanels, overrideContext, forceCliAgents = false) {
+  async function runRefresh(postToPanels, overrideContext, forceCliAgents = false, opts = {}) {
+    const forceChats = Boolean(opts.forceChats ?? forceCliAgents)
+    // WHY: switching workspaces only changes workspace context/sorting, so reuse a recent session scan without spawning `sideby`.
+    const canReuseSessions =
+      Boolean(opts.reuseSessions) &&
+      !forceCliAgents &&
+      !forceChats &&
+      lastRawResult !== null &&
+      !lastRawResult.error &&
+      deps.sessionsReuseMs > 0 &&
+      Date.now() - lastRawResultAt < deps.sessionsReuseMs
     const [rawResult, orcaCtx, cliAgents] = await Promise.all([
-      deps.readSessions(controller.signal),
+      canReuseSessions ? Promise.resolve(lastRawResult) : deps.readSessions(controller.signal),
       readOrcaContext(overrideContext),
       readCliAgentsCached(forceCliAgents),
     ])
     if (!disposed && !rawResult?.aborted) {
       sessionProblems = Array.isArray(rawResult?.problems) ? rawResult.problems : []
+      if (!canReuseSessions) {
+        lastRawResult = rawResult
+        lastRawResultAt = Date.now()
+        if (rawResult?.error) {
+          consecutiveErrors = Math.min(consecutiveErrors + 1, MAX_POLL_BACKOFF_STEPS)
+        } else {
+          consecutiveErrors = 0
+          pollSkipRemaining = 0
+        }
+      }
     }
     if (disposed || rawResult?.aborted) {
       return (
@@ -1065,9 +1143,7 @@ export default function activate(orca) {
         }
       }
     }
-    const chatsInfo = !rawResult?.error
-      ? await readOrcaChatsCached(queriedIds, chatTitles, forceCliAgents)
-      : null
+    const chatsInfo = !rawResult?.error ? await readOrcaChatsCached(queriedIds, chatTitles, forceChats) : null
     const bindingByOid = new Map()
     if (chatsInfo && Array.isArray(chatsInfo.bindings)) {
       for (let i = 0; i < queriedIds.length; i++) {
@@ -1245,21 +1321,43 @@ export default function activate(orca) {
     lastSnapshot = snapshot
     lastSnapshotJson = contentKey
     await updateStatusBar(snapshot)
-    if (postToPanels && changed && !disposed) {
+    if ((postToPanels || inFlightShouldPost) && changed && !disposed) {
       orca.panels.post('sessions.updated', snapshot)
     }
     return snapshot
   }
 
-  async function refresh(postToPanels, overrideContext, forceCliAgents = false) {
-    if (eventTimer) {
-      clearTimeout(eventTimer)
-      eventTimer = null
-    }
+  function consumeEventTimer() {
+    if (!eventTimer) return false
+    clearTimeout(eventTimer)
+    eventTimer = null
+    return true
+  }
+
+  async function refresh(postToPanels, overrideContext, forceCliAgents = false, opts = {}) {
+    const forceChats = Boolean(opts.forceChats ?? forceCliAgents)
+    const fullScan = !opts.reuseSessions || forceCliAgents || forceChats
     if (inFlight) {
+      // WHY: non-forced callers (e.g. startup `sessions.list`) join the active refresh without clearing a pending status event timer.
+      if (opts.joinInFlight && !forceCliAgents && !forceChats && overrideContext === undefined) {
+        if (postToPanels) inFlightShouldPost = true
+        return inFlight
+      }
+      const hadEvent = fullScan && consumeEventTimer()
+      if (!pendingRefresh) {
+        pendingNeedFullSessions = false
+        pendingHasContext = false
+        pendingContext = undefined
+      }
       pendingRefresh = true
-      pendingPost = pendingPost || postToPanels
+      pendingPost = pendingPost || postToPanels || hadEvent
       pendingForceCli = pendingForceCli || forceCliAgents
+      pendingForceChats = pendingForceChats || forceChats
+      if (fullScan) pendingNeedFullSessions = true
+      if (overrideContext !== undefined) {
+        pendingHasContext = true
+        pendingContext = overrideContext
+      }
       await inFlight
       if (disposed) {
         return (
@@ -1283,31 +1381,53 @@ export default function activate(orca) {
       }
       const nextPost = pendingPost
       const nextForceCli = pendingForceCli
+      const nextForceChats = pendingForceChats
+      const nextReuseSessions = !pendingNeedFullSessions && !nextForceCli && !nextForceChats
+      const nextContext = pendingHasContext ? pendingContext : undefined
       pendingRefresh = false
       pendingPost = false
       pendingForceCli = false
-      return refresh(nextPost, overrideContext, nextForceCli)
+      pendingForceChats = false
+      pendingNeedFullSessions = false
+      pendingHasContext = false
+      pendingContext = undefined
+      return refresh(nextPost, nextContext, nextForceCli, {
+        forceChats: nextForceChats,
+        reuseSessions: nextReuseSessions,
+      })
     }
-    inFlight = runRefresh(postToPanels, overrideContext, forceCliAgents).finally(() => {
+    // WHY: consume a pending debounced status event only when this refresh actually re-reads session state.
+    const effectivePost = postToPanels || (fullScan && consumeEventTimer())
+    if (forceCliAgents) {
+      consecutiveErrors = 0
+      pollSkipRemaining = 0
+    }
+    inFlightShouldPost = effectivePost
+    inFlight = runRefresh(effectivePost, overrideContext, forceCliAgents, {
+      forceChats,
+      reuseSessions: Boolean(opts.reuseSessions),
+    }).finally(() => {
       lastRefreshEndMs = Date.now()
       inFlight = null
+      inFlightShouldPost = false
     })
     return inFlight
   }
 
   // WHY: `agent.status.changed` fires rapidly across concurrent Chats; debounce and enforce a minimum gap so
-  // background status churn never turns 15 s polling into a back-to-back subprocess loop (ADR-0088).
+  // background status churn never turns 15 s polling into a back-to-back subprocess loop (ADR-0088). Do NOT pass
+  // `joinInFlight` so an event arriving after an active refresh already read sessions queues one coalesced follow-up.
   function scheduleEventRefresh() {
     if (disposed || eventTimer) return
     const elapsed = lastRefreshEndMs > 0 ? Date.now() - lastRefreshEndMs : deps.eventMinGapMs
     const waitMs = Math.max(deps.eventDebounceMs, deps.eventMinGapMs - elapsed, 0)
     if (waitMs === 0) {
-      void refresh(true)
+      void refresh(true, undefined, false)
       return
     }
     eventTimer = setTimeout(() => {
       eventTimer = null
-      if (!disposed) void refresh(true)
+      if (!disposed) void refresh(true, undefined, false)
     }, waitMs)
     eventTimer.unref?.()
   }
@@ -1316,7 +1436,7 @@ export default function activate(orca) {
     if (lastSnapshot && Date.now() - lastSnapshot.updatedAt < FRESH_SNAPSHOT_MS) {
       return lastSnapshot
     }
-    return refresh(false)
+    return refresh(false, undefined, false, { joinInFlight: true })
   })
   orca.panels.handle('sessions.refresh', async () => refresh(true, undefined, true))
   orca.panels.handle('sessions.copy', async (input) => {
@@ -1498,7 +1618,8 @@ export default function activate(orca) {
       return { ok: false, error: res?.error || 'Could not save default Orca Chat account.' }
     }
     lastOrcaChatsAt = 0
-    await refresh(true)
+    lastOrcaChatsById = null
+    await refresh(true, undefined, false, { forceChats: true })
     return { ok: true, target: res.data?.label ?? res.data?.target ?? value }
   })
 
@@ -1509,7 +1630,8 @@ export default function activate(orca) {
       return { ok: false, error: res?.error || 'Could not update auto-tag setting.' }
     }
     lastOrcaChatsAt = 0
-    await refresh(true)
+    lastOrcaChatsById = null
+    await refresh(true, undefined, false, { forceChats: true })
     return { ok: true, autoTag: Boolean(res.data?.autoTag ?? input.enabled) }
   })
 
@@ -1527,6 +1649,7 @@ export default function activate(orca) {
       return { ok: false, error: res?.error || 'Could not tag Orca Chat title.' }
     }
     lastOrcaChatsAt = 0
+    lastOrcaChatsById = null
     await refresh(true, undefined, true)
     return {
       ok: true,
@@ -1577,14 +1700,22 @@ export default function activate(orca) {
 
   disposables.push(
     orca.events.on('workspace.changed', async (event) => {
-      await refresh(true, event.context ?? null)
+      await refresh(true, event.context ?? null, false, { reuseSessions: true })
     }),
   )
 
   let timer = null
   if (deps.pollIntervalMs > 0) {
     timer = setInterval(() => {
-      void refresh(true)
+      // WHY: skip overlapping ticks, ticks immediately after a recent refresh, and back off on repeated CLI failures.
+      if (inFlight) return
+      if (lastRefreshEndMs > 0 && Date.now() - lastRefreshEndMs < deps.pollIntervalMs * 0.5) return
+      if (pollSkipRemaining > 0) {
+        pollSkipRemaining--
+        return
+      }
+      if (consecutiveErrors > 0) pollSkipRemaining = Math.min(consecutiveErrors, MAX_POLL_BACKOFF_STEPS) - 1
+      void refresh(true, undefined, false, { joinInFlight: true })
     }, deps.pollIntervalMs)
     timer.unref?.()
   }
@@ -1602,7 +1733,7 @@ export default function activate(orca) {
   }
 
   // WHY: a panel left open across a worker restart is waiting for a push, not asking again (ADR-0113).
-  void refresh(true)
+  void refresh(true, undefined, false, { joinInFlight: true })
 }
 
 export function deactivate() {

@@ -197,10 +197,13 @@ interface CacheEntry {
   value: Map<string, OrcaAgentEntry> | null
 }
 
+const MAX_AGENT_CACHE = 32
 const agentCache = new Map<string, CacheEntry>()
+const agentInFlight = new Map<string, Promise<Map<string, OrcaAgentEntry> | null>>()
 
 export function clearOrcaAgentCache(): void {
   agentCache.clear()
+  agentInFlight.clear()
 }
 
 export async function orcaAgents(
@@ -213,6 +216,8 @@ export async function orcaAgents(
   if (key && !opts.bypassCache) {
     const cached = agentCache.get(key)
     if (cached && now - cached.at < ORCA_AGENT_CACHE_MS) return cached.value
+    const active = agentInFlight.get(key)
+    if (active) return active
   }
   const run: OrcaAgentListRunner =
     opts.run ??
@@ -221,15 +226,31 @@ export async function orcaAgents(
       if (!bin) throw new Error('Orca is not installed')
       return runBounded(bin, [...args], env, { timeoutMs: limitMs, graceMs: Math.min(250, limitMs) })
     })
-  let value: Map<string, OrcaAgentEntry> | null = null
-  try {
-    const ans = await run(['agent', 'list', '--json'], timeoutMs)
-    value = parseOrcaAgentList(ans.stdout, ans.exitCode)
-  } catch {
-    value = null
+  const task = (async (): Promise<Map<string, OrcaAgentEntry> | null> => {
+    let value: Map<string, OrcaAgentEntry> | null = null
+    try {
+      const ans = await run(['agent', 'list', '--json'], timeoutMs)
+      value = parseOrcaAgentList(ans.stdout, ans.exitCode)
+    } catch {
+      value = null
+    }
+    if (key) {
+      if (agentCache.size >= MAX_AGENT_CACHE && !agentCache.has(key)) {
+        const oldest = agentCache.keys().next().value
+        if (oldest !== undefined) agentCache.delete(oldest)
+      }
+      agentCache.set(key, { at: opts.now?.() ?? Date.now(), value })
+    }
+    return value
+  })()
+  if (key && !opts.bypassCache) {
+    agentInFlight.set(key, task)
+    const clear = () => {
+      if (agentInFlight.get(key) === task) agentInFlight.delete(key)
+    }
+    task.then(clear, clear)
   }
-  if (key) agentCache.set(key, { at: now, value })
-  return value
+  return task
 }
 
 /**

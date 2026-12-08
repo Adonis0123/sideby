@@ -2,16 +2,15 @@
 // Account when it has none), and its session is the `rollout-*.jsonl` it holds open. When no open rollout is seen,
 // the Account's newest rollout is taken and marked `guessed`. The title is Codex's own `thread_name` from
 // `session_index.jsonl` (tried with Codex 0.163.0 on 2026-10-20).
-import type { Dirent } from 'node:fs'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import {
   accountProcesses,
-  headerField,
+  headerFields,
   isInside,
   isoOf,
   mapLimit,
-  readHead,
+  readHeadWithStat,
 } from '../../core/live-sessions-procs.ts'
 import type { Account } from '../../types.ts'
 import type { LiveSessionReader, RawLiveSession } from '../live-sessions.ts'
@@ -70,19 +69,79 @@ const samePath = (a: string, b: string) => resolve(a) === resolve(b)
 export const codexHomeIs = (account: Account, codexHome: string | undefined): boolean =>
   codexHome ? samePath(codexHome, account.dir) : account.isMain
 
-async function titles(dir: string, problems: string[], ref: string): Promise<Map<string, string>> {
-  const out = new Map<string, string>()
-  const file = join(dir, 'session_index.jsonl')
-  try {
-    if ((await stat(file)).size > INDEX_MAX) return out
-    for (const line of (await readFile(file, 'utf8')).split('\n')) {
+const MAX_TITLE_INDEX_MEMO = 32
+const titleIndexMemo = new Map<string, { sig: string; resolved: Map<string, string | undefined> }>()
+
+function lastTitleInIndex(raw: string, id: string): string | undefined {
+  if (id.includes('"') || id.includes('\\')) {
+    let found: string | undefined
+    for (const line of raw.split('\n')) {
       if (!line) continue
       try {
         const e = JSON.parse(line) as { id?: unknown; thread_name?: unknown }
-        if (typeof e.id === 'string' && typeof e.thread_name === 'string' && e.thread_name)
-          out.set(e.id, e.thread_name)
+        if (e.id === id && typeof e.thread_name === 'string' && e.thread_name) found = e.thread_name
       } catch {
         // a line cut off while Codex writes it
+      }
+    }
+    return found
+  }
+  let pos = raw.length
+  while (pos > 0) {
+    const idx = raw.lastIndexOf(id, pos - 1)
+    if (idx < 0) return undefined
+    const lineStart = raw.lastIndexOf('\n', idx) + 1
+    const nextNl = raw.indexOf('\n', idx)
+    const lineEnd = nextNl < 0 ? raw.length : nextNl
+    try {
+      const e = JSON.parse(raw.slice(lineStart, lineEnd)) as { id?: unknown; thread_name?: unknown }
+      if (e.id === id && typeof e.thread_name === 'string' && e.thread_name) return e.thread_name
+    } catch {
+      // a line cut off while Codex writes it
+    }
+    pos = lineStart - 1
+  }
+  return undefined
+}
+
+async function titles(
+  dir: string,
+  wantedIds: readonly string[],
+  problems: string[],
+  ref: string,
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>()
+  if (!wantedIds.length) return out
+  const file = join(dir, 'session_index.jsonl')
+  try {
+    const st = await stat(file)
+    if (st.size > INDEX_MAX) return out
+    const sig = `${st.ino}:${st.size}:${st.mtimeMs}`
+    let entry = titleIndexMemo.get(file)
+    if (entry?.sig !== sig) {
+      if (titleIndexMemo.size >= MAX_TITLE_INDEX_MEMO && !titleIndexMemo.has(file)) {
+        const oldest = titleIndexMemo.keys().next().value
+        if (oldest !== undefined) titleIndexMemo.delete(oldest)
+      }
+      entry = { sig, resolved: new Map() }
+      titleIndexMemo.set(file, entry)
+    }
+    const missing: string[] = []
+    for (const id of wantedIds) {
+      if (entry.resolved.has(id)) {
+        const cached = entry.resolved.get(id)
+        if (cached) out.set(id, cached)
+      } else {
+        missing.push(id)
+      }
+    }
+    if (missing.length) {
+      // WHY: search backwards by exact session id instead of JSON-parsing every line of a multi-thousand-line index.
+      const raw = await readFile(file, 'utf8')
+      for (const id of missing) {
+        const name = lastTitleInIndex(raw, id)
+        entry.resolved.set(id, name)
+        if (name) out.set(id, name)
       }
     }
   } catch (err) {
@@ -98,14 +157,16 @@ async function titles(dir: string, problems: string[], ref: string): Promise<Map
 async function fromRollout(
   path: string,
   extra: { pid?: number; guessed: boolean },
-  names: Map<string, string>,
   problems: string[],
   ref: string,
 ): Promise<RawLiveSession | null> {
   const idFromName = ROLLOUT_ID.exec(basename(path))?.[1]
   let head = ''
+  let mtime: number | undefined
   try {
-    head = await readHead(path)
+    const read = await readHeadWithStat(path)
+    head = read.head
+    mtime = read.mtimeMs
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT')
       problems.push(
@@ -113,17 +174,12 @@ async function fromRollout(
       )
     return null
   }
-  const sessionId = headerField(head, 'id') ?? idFromName
+  const fields = headerFields(head, ['id', 'cwd', 'timestamp'])
+  const sessionId = fields.id ?? idFromName
   if (!sessionId) return null
-  const cwd = headerField(head, 'cwd')
-  const started = headerField(head, 'timestamp')
-  let mtime: number | undefined
-  try {
-    mtime = (await stat(path)).mtimeMs
-  } catch {
-    // removed meanwhile
-  }
-  const title = names.get(sessionId) ?? (cwd ? basename(cwd) : undefined)
+  const cwd = fields.cwd
+  const started = fields.timestamp
+  const title = cwd ? basename(cwd) : undefined
   return {
     sessionId,
     ...(title ? { title } : {}),
@@ -137,6 +193,35 @@ async function fromRollout(
   }
 }
 
+async function walkRollouts(dir: string, isRoot: boolean): Promise<string[] | undefined> {
+  let entries: import('node:fs').Dirent[]
+  try {
+    entries = await readdir(dir, { withFileTypes: true })
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return isRoot ? undefined : []
+    throw err
+  }
+  const subdirs: string[] = []
+  const files: string[] = []
+  for (const e of entries) {
+    if (e.isDirectory()) subdirs.push(join(dir, e.name))
+    else if (
+      e.isFile() &&
+      e.name.endsWith('.jsonl') &&
+      e.name.startsWith('rollout-') &&
+      ROLLOUT_ID.test(e.name)
+    ) {
+      files.push(join(dir, e.name))
+    }
+  }
+  if (subdirs.length) {
+    // WHY: walk year/month/day folders concurrently; Node's recursive readdir walks them serially.
+    const nested = await mapLimit(subdirs, 32, (sub) => walkRollouts(sub, false))
+    for (const list of nested) if (list) for (const f of list) files.push(f)
+  }
+  return files
+}
+
 /**
  * The newest rollout under `root`. A folder that cannot be read throws (the Account's sessions cannot be known); a
  * file that cannot be looked at is named in `problems`; one removed meanwhile is skipped.
@@ -146,26 +231,24 @@ async function newestRollout(
   problems: string[],
   ref: string,
 ): Promise<{ path: string; mtimeMs: number } | undefined> {
-  let entries: Dirent[]
-  try {
-    entries = await readdir(root, { recursive: true, withFileTypes: true })
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined
-    throw err
-  }
-  let best: { path: string; mtimeMs: number } | undefined
-  for (const e of entries) {
-    if (!e.isFile() || !ROLLOUT_ID.test(e.name)) continue
-    const path = join(e.parentPath, e.name)
+  const paths = await walkRollouts(root, true)
+  if (!paths?.length) return undefined
+  // WHY: stat rollout files in bounded parallel waves instead of sequentially.
+  const stats = await mapLimit(paths, 64, async (path) => {
     try {
       const { mtimeMs } = await stat(path)
-      if (!best || mtimeMs > best.mtimeMs) best = { path, mtimeMs }
+      return { path, mtimeMs }
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT')
         problems.push(
           `${ref}: could not read ${path} (${(err as NodeJS.ErrnoException).code}); check that the file is readable`,
         )
+      return undefined
     }
+  })
+  let best: { path: string; mtimeMs: number } | undefined
+  for (const s of stats) {
+    if (s && (!best || s.mtimeMs > best.mtimeMs)) best = s
   }
   return best
 }
@@ -192,25 +275,43 @@ export const codexLiveSessions: LiveSessionReader = {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []
       throw err
     }
-    const names = await titles(account.dir, problems, account.ref)
-    const seen = new Set<string>()
-    const out: RawLiveSession[] = []
     // WHY: systemDeps coalesces concurrent openFiles calls into one batched `lsof`, so allow up to 32 PIDs per wave.
     const open = await mapLimit(mine, 32, async (pid) => ({ pid, files: await procs.openFiles(pid) }))
+    const matchedFiles: { pid: number; path: string }[] = []
     for (const { pid, files } of open) {
       for (const f of files) {
-        if (!isInside(root, f) || !ROLLOUT_ID.test(basename(f))) continue
-        const s = await fromRollout(f, { pid, guessed: false }, names, problems, account.ref)
-        if (s && !seen.has(s.sessionId)) {
-          seen.add(s.sessionId)
-          out.push(s)
-        }
+        if (!f.endsWith('.jsonl') || !ROLLOUT_ID.test(basename(f)) || !isInside(root, f)) continue
+        matchedFiles.push({ pid, path: f })
       }
     }
-    if (out.length) return out
-    // Codex may write its rollout without keeping it open: the newest one is a guess.
-    const newest = await newestRollout(root, problems, account.ref)
-    const guess = newest && (await fromRollout(newest.path, { guessed: true }, names, problems, account.ref))
-    return guess ? [guess] : []
+    const parsed = await mapLimit(matchedFiles, 16, ({ pid, path }) =>
+      fromRollout(path, { pid, guessed: false }, problems, account.ref),
+    )
+    const seen = new Set<string>()
+    const out: RawLiveSession[] = []
+    for (const s of parsed) {
+      if (s && !seen.has(s.sessionId)) {
+        seen.add(s.sessionId)
+        out.push(s)
+      }
+    }
+    if (!out.length) {
+      // Codex may write its rollout without keeping it open: the newest one is a guess.
+      const newest = await newestRollout(root, problems, account.ref)
+      const guess = newest && (await fromRollout(newest.path, { guessed: true }, problems, account.ref))
+      if (guess) out.push(guess)
+    }
+    if (!out.length) return []
+    const names = await titles(
+      account.dir,
+      out.map((s) => s.sessionId),
+      problems,
+      account.ref,
+    )
+    for (const s of out) {
+      const named = names.get(s.sessionId)
+      if (named) s.title = named
+    }
+    return out
   },
 }

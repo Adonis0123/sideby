@@ -4,7 +4,7 @@
 import { readFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { statOrNull } from '../../core/fs-safe.ts'
-import { sameStart } from '../../core/live-sessions-procs.ts'
+import { mapLimit, sameStart } from '../../core/live-sessions-procs.ts'
 import type { LiveSessionReader, RawLiveSession } from '../live-sessions.ts'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined)
@@ -42,8 +42,8 @@ export const grokLiveSessions: LiveSessionReader = {
       )
       return []
     }
-    if (!Array.isArray(list)) return []
-    const out: RawLiveSession[] = []
+    if (!Array.isArray(list) || !list.length) return []
+    const matched: { sessionId: string; pid: number; cwd?: string; opened?: string }[] = []
     for (const e of list as Record<string, unknown>[]) {
       const sessionId = str(e?.session_id)
       const pid = typeof e?.pid === 'number' ? e.pid : undefined
@@ -58,15 +58,26 @@ export const grokLiveSessions: LiveSessionReader = {
         continue
       }
       if (!sameStart(proc, e.pid_start / 1000)) continue
-      const cwd = str(e.cwd)
+      matched.push({
+        sessionId,
+        pid,
+        ...(str(e.cwd) ? { cwd: str(e.cwd) } : {}),
+        ...(str(e.opened_at) ? { opened: str(e.opened_at) } : {}),
+      })
+    }
+    if (!matched.length) return []
+    // WHY: resolve per-session summary.json and transcript stat concurrently across active Grok sessions.
+    return mapLimit(matched, 16, async ({ sessionId, pid, cwd, opened }): Promise<RawLiveSession> => {
       const sessionDir = cwd ? grokSessionDir(account.dir, cwd, sessionId) : undefined
-      const summary = sessionDir ? await summaryOf(sessionDir) : {}
+      const transcript = sessionDir ? join(sessionDir, 'chat_history.jsonl') : undefined
+      const [summary, hasTranscript] = await Promise.all([
+        sessionDir ? summaryOf(sessionDir) : Promise.resolve({} as Record<string, unknown>),
+        transcript ? statOrNull(transcript) : Promise.resolve(null),
+      ])
       const title =
         str(summary.generated_title) ?? str(summary.session_summary) ?? (cwd ? basename(cwd) : undefined)
-      const opened = str(e.opened_at)
       const updated = str(summary.updated_at) ?? str(summary.last_active_at) ?? opened
-      const transcript = sessionDir ? join(sessionDir, 'chat_history.jsonl') : undefined
-      out.push({
+      return {
         sessionId,
         ...(title ? { title } : {}),
         status: 'unknown',
@@ -75,9 +86,8 @@ export const grokLiveSessions: LiveSessionReader = {
         ...(opened ? { startedAt: opened } : {}),
         ...(updated ? { updatedAt: updated } : {}),
         guessed: false,
-        ...(transcript && (await statOrNull(transcript)) ? { transcript } : {}),
-      })
-    }
-    return out
+        ...(transcript && hasTranscript ? { transcript } : {}),
+      }
+    })
   },
 }

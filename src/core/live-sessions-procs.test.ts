@@ -6,11 +6,13 @@ import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { withFakeHome } from '../../testing/index.ts'
 import {
+  headerFields,
   isInside,
   parseLsofByPid,
   parseLstart,
   parsePs,
   parsePsByPid,
+  runsHost,
   systemDeps,
 } from './live-sessions-procs.ts'
 
@@ -41,6 +43,21 @@ describe('process helpers', () => {
         [34, ['/tmp/b', '/tmp/c']],
       ]),
     )
+    assert.equal(runsHost('/opt/bin/codex --flag value', 'codex'), true)
+    assert.equal(runsHost('node /usr/local/bin/pi.mjs --session x', 'pi'), true)
+    assert.equal(runsHost('  codex', 'codex'), false)
+    assert.deepEqual(
+      headerFields('{"payload":{"id":"s1","cwd":"/w/a","timestamp":"2026-10-20T00:00:00Z"}}\n', [
+        'id',
+        'cwd',
+        'timestamp',
+      ]),
+      { id: 's1', cwd: '/w/a', timestamp: '2026-10-20T00:00:00Z' },
+    )
+    assert.deepEqual(headerFields('{"id":"s2","cwd":"/w/b","tail":"cut', ['id', 'cwd']), {
+      id: 's2',
+      cwd: '/w/b',
+    })
   })
 
   it("asks ps for this user's processes only", async () => {
@@ -91,7 +108,8 @@ process.stdout.write(out);
       assert.ok(!firstArgs.includes('-A'))
 
       if (process.platform !== 'linux') {
-        // WHY: concurrent multi-PID / multi-var lookups coalesce into 2 batched `ps` calls instead of N*2 spawns.
+        // WHY: concurrent multi-var lookups for the same PID coalesce into one `ps` pair; on macOS small PID sets
+        // use single-PID `-p <pid>` (O(1) KERN_PROC_PID) rather than multi-PID `-p p1,p2` (O(N) KERN_PROC_ALL).
         const [f1, b1, f2, b2] = await Promise.all([
           deps.envVar(10, 'FOO'),
           deps.envVar(10, 'BAR'),
@@ -100,7 +118,7 @@ process.stdout.write(out);
         ])
         assert.deepEqual([f1, b1, f2, b2], ['val10', 'b10', 'val20', 'b20'])
         const psCalls = (await readFile(log, 'utf8')).trim().split('\n')
-        assert.equal(psCalls.length, 3)
+        assert.equal(psCalls.length, process.platform === 'darwin' ? 5 : 3)
 
         // WHY: a missing PID inside a batch falls back and still rejects rather than returning undefined.
         const [okVal, missingErr] = await Promise.all([

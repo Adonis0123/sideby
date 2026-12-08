@@ -155,10 +155,13 @@ const time = (s: LiveSession) => Date.parse(s.updatedAt ?? s.startedAt ?? '') ||
 
 /** `needs-you` first, then the most recent activity. */
 export function sortSessions(list: LiveSession[]): LiveSession[] {
+  if (list.length <= 1) return list
+  const times = new Map<LiveSession, number>()
+  for (const s of list) times.set(s, time(s))
   return list.sort(
     (a, b) =>
       Number(b.status === 'needs-you') - Number(a.status === 'needs-you') ||
-      time(b) - time(a) ||
+      (times.get(b) ?? 0) - (times.get(a) ?? 0) ||
       a.label.localeCompare(b.label),
   )
 }
@@ -184,10 +187,10 @@ export async function listLiveSessions(
       accounts = all.filter((a) => a.ref === one.ref)
     }
   }
-  const labels = accountLabels(rt, all)
   const problems: string[] = []
   const readable = accounts.filter((a) => liveSessionReader(a.family))
   if (!readable.length) return { sessions: [], problems }
+  const labels = accountLabels(rt, all)
   // What sideby keeps for Sessions (Pending Decisions, Messages) is read beside the Hosts' files. The Messages module
   // reaches back here to pick a target, so it is loaded only when needed.
   const kept = readAttention(

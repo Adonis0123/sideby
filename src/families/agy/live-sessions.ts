@@ -9,11 +9,11 @@ import { ownedFolder, readRegularFile } from '../../core/fs-safe.ts'
 import type { LiveSessionStatus } from '../../core/live-sessions.ts'
 import {
   hostArgs,
-  isInside,
+  hostProcesses,
   isoOf,
   mapLimit,
   type ProcessInfo,
-  runsHost,
+  type ProcessView,
   sameStart,
 } from '../../core/live-sessions-procs.ts'
 import {
@@ -48,21 +48,31 @@ const ORCA_SESSION_FILE = /^([A-Za-z0-9_-]{1,128})\.json$/
  * Chat as `orca-sessions/<conversation id>.json` under the Main Account's folder. Only the file names are read
  * (the files hold Orca's tokens); a name counts for this Account when its `conversations/<id>.db` is here.
  */
-export async function agySharedChatIds(account: Pick<Account, 'dir' | 'isMain'>): Promise<string[]> {
+export async function agySharedChatIds(
+  account: Pick<Account, 'dir' | 'isMain'>,
+  preNames?: readonly string[],
+): Promise<string[]> {
   const mainDir = account.isMain ? account.dir : join(dirname(account.dir), 'antigravity-cli')
-  const names = await readdir(join(mainDir, ORCA_SESSIONS_DIR)).catch(() => [] as string[])
-  const ids: string[] = []
+  const names = preNames ?? (await readdir(join(mainDir, ORCA_SESSIONS_DIR)).catch(() => [] as string[]))
+  const candidates: string[] = []
   for (const name of names) {
     const id = ORCA_SESSION_FILE.exec(name)?.[1]
-    if (!id || !isPlainAgyId(id)) continue
-    const here = await access(join(account.dir, 'conversations', `${id}.db`)).then(
+    if (id && isPlainAgyId(id)) candidates.push(id)
+  }
+  if (!candidates.length) return []
+  // WHY: check conversation DB ownership concurrently instead of serially across all Orca shared session files.
+  const checked = await mapLimit(candidates, 32, async (id) =>
+    (await access(join(account.dir, 'conversations', `${id}.db`)).then(
       () => true,
       () => false,
-    )
-    if (here) ids.push(id)
-    if (ids.length >= MAX_CANDIDATES_PER_PROC) break
-  }
-  return ids.sort()
+    ))
+      ? id
+      : null,
+  )
+  return checked
+    .filter((id): id is string => id !== null)
+    .slice(0, MAX_CANDIDATES_PER_PROC)
+    .sort()
 }
 
 /** WHY: deterministic expected transcript path for verified non-guessed agy sessions, even before creation (ADR-0088). */
@@ -191,8 +201,8 @@ export function extractAgyCandidates(
   const brainIds = new Set<string>()
   const base = resolve(accountDir)
   for (const f of files) {
-    if (!isInside(base, f)) continue
     const rel = relative(base, resolve(f)).replaceAll('\\', '/')
+    if (!rel || rel.startsWith('..') || isAbsolute(rel)) continue
     const dbId = CONV_DB.exec(rel)?.[1]
     if (dbId && isPlainAgyId(dbId)) {
       dbIds.add(dbId)
@@ -253,36 +263,107 @@ async function readOrcaAgentsBounded(
   }
 }
 
+interface AgyScanCache {
+  liveDirByState: Map<string, Promise<{ dir: string; pids: Set<number> } | null>>
+  liveRecords: Map<string, Promise<AgyLiveRecord | null>>
+  sharedNames: Map<string, Promise<string[]>>
+}
+
+const scanCacheByView = new WeakMap<ProcessView, AgyScanCache>()
+
+function getScanCache(procs: ProcessView): AgyScanCache {
+  let cache = scanCacheByView.get(procs)
+  if (!cache) {
+    cache = { liveDirByState: new Map(), liveRecords: new Map(), sharedNames: new Map() }
+    scanCacheByView.set(procs, cache)
+  }
+  return cache
+}
+
+/** WHY: deduplicates `ownedFolder` + `readdir` of `<state>/agy-live` once per listing across all `agy` accounts. */
+function cachedLiveDir(
+  cache: AgyScanCache,
+  stateDir: string,
+): Promise<{ dir: string; pids: Set<number> } | null> {
+  let p = cache.liveDirByState.get(stateDir)
+  if (!p) {
+    p = (async () => {
+      const dir = await ownedFolder(stateDir, [AGY_LIVE_DIR], { create: false }).catch(() => null)
+      if (!dir) return null
+      const names = await readdir(dir).catch(() => [] as string[])
+      const pids = new Set<number>()
+      for (const n of names) {
+        if (!n.endsWith('.json')) continue
+        const pid = Number(n.slice(0, -5))
+        if (Number.isInteger(pid) && pid > 0) pids.add(pid)
+      }
+      return { dir, pids }
+    })()
+    cache.liveDirByState.set(stateDir, p)
+  }
+  return p
+}
+
+function cachedLiveRecord(
+  cache: AgyScanCache,
+  liveDir: string,
+  proc: ProcessInfo,
+): Promise<AgyLiveRecord | null> {
+  const key = `${liveDir}\0${proc.pid}`
+  let p = cache.liveRecords.get(key)
+  if (!p) {
+    p = readLiveRecord(liveDir, proc)
+    cache.liveRecords.set(key, p)
+  }
+  return p
+}
+
+function cachedSharedNames(cache: AgyScanCache, mainDir: string): Promise<string[]> {
+  let p = cache.sharedNames.get(mainDir)
+  if (!p) {
+    p = readdir(join(mainDir, ORCA_SESSIONS_DIR)).catch(() => [] as string[])
+    cache.sharedNames.set(mainDir, p)
+  }
+  return p
+}
+
 export const agyLiveSessions: LiveSessionReader = {
   family: 'agy',
   async read(account, procs, problems, ctx) {
-    const allProcs = await procs.list()
+    const candidates = await hostProcesses(procs, 'agy')
+    if (!candidates.length) return []
     const stateDir = ctx?.stateDir
     const nowMs = (ctx?.now ?? new Date()).getTime()
-    const liveDir = stateDir
-      ? await ownedFolder(stateDir, [AGY_LIVE_DIR], { create: false }).catch(() => null)
-      : null
+    const scanCache = getScanCache(procs)
+    const liveInfo = stateDir ? await cachedLiveDir(scanCache, stateDir) : null
 
-    const agyProcs: { proc: ProcessInfo; isAcp: boolean; preLive?: AgyLiveRecord }[] = []
-    for (const p of allProcs) {
-      if (!runsHost(p.command, 'agy')) continue
-      const exact = await procs.argv(p.pid)
-      const args = exact ?? hostArgs(p.command)
-      const { keep, isAcp } = isInteractiveOrAcp(args)
-      if (!keep) continue
-      const rawLive = liveDir ? ((await readLiveRecord(liveDir, p)) ?? undefined) : undefined
-      // WHY: on ps fallback (`exact` undefined), verified live-record account beats space-split prompt text (ADR-0090).
-      if (exact) {
-        if (!procMatchesAgyAccount(exact, account, ctx?.env?.HOME)) continue
-      } else if (rawLive?.account) {
-        if (rawLive.account !== account.ref) continue
-      } else if (!procMatchesAgyAccount(args, account, ctx?.env?.HOME)) {
-        continue
-      }
-      agyProcs.push({ proc: p, isAcp, ...(rawLive ? { preLive: rawLive } : {}) })
-    }
+    const checked = await Promise.all(
+      candidates.map(async (p) => {
+        const exact = await procs.argv(p.pid)
+        const args = exact ?? hostArgs(p.command)
+        const { keep, isAcp } = isInteractiveOrAcp(args)
+        if (!keep) return null
+        if (exact && !procMatchesAgyAccount(exact, account, ctx?.env?.HOME)) return null
+        const rawLive = liveInfo?.pids.has(p.pid)
+          ? ((await cachedLiveRecord(scanCache, liveInfo.dir, p)) ?? undefined)
+          : undefined
+        // WHY: on ps fallback (`exact` undefined), verified live-record account beats space-split prompt text (ADR-0090).
+        if (!exact) {
+          if (rawLive?.account) {
+            if (rawLive.account !== account.ref) return null
+          } else if (!procMatchesAgyAccount(args, account, ctx?.env?.HOME)) {
+            return null
+          }
+        }
+        return { proc: p, isAcp, ...(rawLive ? { preLive: rawLive } : {}) }
+      }),
+    )
+    const agyProcs = checked.filter(
+      (x): x is { proc: ProcessInfo; isAcp: boolean; preLive?: AgyLiveRecord } => x !== null,
+    )
     if (!agyProcs.length) return []
 
+    const mainDir = account.isMain ? account.dir : join(dirname(account.dir), 'antigravity-cli')
     const discovered: DiscoveredProc[] = await mapLimit(
       agyProcs,
       OPEN_FILES_CONCURRENCY,
@@ -295,7 +376,7 @@ export const agyLiveSessions: LiveSessionReader = {
           procs.envVar(proc.pid, ORCA_SHARED_PROVIDER_VAR).catch(() => undefined),
         ])
         if (isAcp && structured === '1' && sharedProvider === 'antigravity') {
-          const sharedIds = await agySharedChatIds(account)
+          const sharedIds = await agySharedChatIds(account, await cachedSharedNames(scanCache, mainDir))
           if (sharedIds.length)
             return {
               proc,

@@ -4,7 +4,7 @@ import { type FakeHome, withFakeHome } from '../../testing/index.ts'
 import type { OrcaDeps } from '../panel/orca.ts'
 import type { Account } from '../types.ts'
 import type { LiveSessionDeps } from './live-sessions-procs.ts'
-import { sessionTitleOf, watchSessionTitle } from './live-sessions-title.ts'
+import { claudeTitleDirect, sessionTitleOf, watchSessionTitle } from './live-sessions-title.ts'
 
 const PROC_START = 'Tue Oct 20 02:14:43 2026'
 const ID = '61230c3d-1111-4111-8111-111111111111'
@@ -86,6 +86,36 @@ describe('tab title in an Orca task worktree (ADR-0105)', () => {
       }
       assert.equal(await sessionTitleOf(o), '[cc002 · knip cleanup · 61230c3d]')
       assert.equal(await firstTitle(h, { run: created }), '[cc002 · knip cleanup · 61230c3d]')
+      const direct1 = await claudeTitleDirect(account(h).dir, 'cc002', 901, 'lane-x-fake-task')
+      assert.equal(direct1?.title, '[cc002 · knip cleanup · 61230c3d]')
+      const directHit = await claudeTitleDirect(
+        account(h).dir,
+        'cc002',
+        901,
+        'lane-x-fake-task',
+        direct1?.cache,
+      )
+      assert.equal(directHit?.cache, direct1?.cache)
+      assert.equal(
+        await claudeTitleDirect(
+          account(h).dir,
+          'cc002',
+          901,
+          'lane-x-fake-task',
+          undefined,
+          Date.UTC(2026, 10, 1),
+        ),
+        undefined,
+      )
+      await session(h, { name: 'renamed task' })
+      const direct2 = await claudeTitleDirect(
+        account(h).dir,
+        'cc002',
+        901,
+        'lane-x-fake-task',
+        direct1?.cache,
+      )
+      assert.equal(direct2?.title, '[cc002 · renamed task · 61230c3d]')
     })
   })
 })
