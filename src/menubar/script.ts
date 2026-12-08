@@ -2,11 +2,15 @@
 // draws what `sideby menubar snapshot --json` says and turns clicks into sideby commands; it reads no other file and
 // decides nothing itself. Arguments: the Node binary and the sideby entry the LaunchAgent recorded.
 import { MENUBAR_ICON_PNG } from '../core/brand-mark.ts'
-import { MENUBAR_STRINGS } from './strings.ts'
+import { MENUBAR_RELOAD, MENUBAR_STRINGS } from './strings.ts'
+
+export { MENUBAR_RELOAD }
 
 /** Seconds between two snapshots, and between two looks at a running one. */
 export const SNAPSHOT_SECONDS = 120
 export const TICK_SECONDS = 5
+// WHY: slow the background tick to 30s while idle (menu closed, no tasks) to cut 24/7 JXA runloop wakeups ~16x.
+export const IDLE_TICK_SECONDS = 30
 /** A snapshot older than this greys the title. */
 export const STALE_SECONDS = 15 * 60
 /** A snapshot still running after this is ended, so a stuck one cannot stop the refreshes. */
@@ -21,8 +25,6 @@ export const PEEK_SECONDS = 2
  * 2 s after 18 hours on macOS 27, 2026-10-30, against about 0.1 s fresh), with no cause found in the script.
  */
 export const RESTART_HOURS = 6
-/** The macOS distributed notification that makes a running item read its snapshot again (`nudgeMenubar`). */
-export const MENUBAR_RELOAD = 'dev.sideby.menubar.reload'
 
 export const MENUBAR_SCRIPT = String.raw`
 ObjC.import('Cocoa');
@@ -30,7 +32,7 @@ ObjC.import('Carbon');
 ObjC.import('stdlib');
 function run(argv) {
   var node = argv[0], entry = argv[1];
-  var SNAPSHOT = ${SNAPSHOT_SECONDS}, TICK = ${TICK_SECONDS}, STALE = ${STALE_SECONDS}, TIMEOUT = ${SNAPSHOT_TIMEOUT_SECONDS}, PEEK = ${PEEK_SECONDS};
+  var SNAPSHOT = ${SNAPSHOT_SECONDS}, TICK = ${TICK_SECONDS}, IDLE_TICK = ${IDLE_TICK_SECONDS}, STALE = ${STALE_SECONDS}, TIMEOUT = ${SNAPSHOT_TIMEOUT_SECONDS}, PEEK = ${PEEK_SECONDS};
   var lang = 'en';
   try { lang = ObjC.unwrap($.NSLocale.preferredLanguages.firstObject) || 'en'; } catch (e) {}
   var app = $.NSApplication.sharedApplication;
@@ -75,16 +77,39 @@ function run(argv) {
   }
   function act(args) {
     var t = sideby(args);
-    if (t.launchAndReturnError(null)) actions.push(t);
+    if (t.launchAndReturnError(null)) { actions.push(t); syncTick(); }
   }
   var forceNext = false;
   // While a manual refresh runs: when it started (ISO, for --refreshing-since) and the cache-only snapshot in flight.
   var refreshSince = '', peekTask = null, peekHandle = null, peekOut = out + '.peek', peekManual = false;
+  // WHY: run the 2s peek timer only while a snapshot task is active and adapt tick interval when idle or screen-locked.
+  var peekTimer = null, tickTimer = null, tickInterval = 0, screenLocked = false, menuDirty = false, builtKey = '';
   // WHY: ADR-0094 menuWillOpen async unattended-only refresh and monotonic sequence counter.
   var uaTask = null, uaHandle = null, uaOut = out + '.ua', uaTimer = null, uaStarted = 0, uaSeq = 0, uaTaskSeq = 0;
   // The account whose "Use a reset…" was clicked, and whether the menu has opened since: the first snapshot after
   // that asks it once. A manual refresh asks every account, so it settles this too.
   var askNext = '', askDue = false;
+  function startPeekTimer() {
+    if (peekTimer) return;
+    peekTimer = $.NSTimer.timerWithTimeIntervalTargetSelectorUserInfoRepeats(PEEK, target, 'peek:', $(), true);
+    $.NSRunLoop.mainRunLoop.addTimerForMode(peekTimer, $.NSRunLoopCommonModes);
+  }
+  function stopPeekTimer() {
+    if (peekTimer) { peekTimer.invalidate; peekTimer = null; }
+  }
+  function desiredTick() {
+    if (menuOpen || task || actions.length || forceNext || askDue) return TICK;
+    if (iconSeen !== iconStable || hotkeyReport() !== hotkeyReported || iconStable !== iconReported) return TICK;
+    return IDLE_TICK;
+  }
+  function syncTick() {
+    var sec = desiredTick();
+    if (tickTimer && tickInterval === sec) return;
+    if (tickTimer) { tickTimer.invalidate; tickTimer = null; }
+    tickInterval = sec;
+    tickTimer = $.NSTimer.timerWithTimeIntervalTargetSelectorUserInfoRepeats(sec, target, 'tick:', $(), true);
+    $.NSRunLoop.mainRunLoop.addTimerForMode(tickTimer, $.NSRunLoopCommonModes);
+  }
   function startSnapshot(force) {
     if (task) { if (force) forceNext = true; return; }
     force = force || forceNext;
@@ -99,7 +124,7 @@ function run(argv) {
     handle = $.NSFileHandle.fileHandleForWritingAtPath(out);
     t.standardOutput = handle;
     lastStart = now();
-    if (t.launchAndReturnError(null)) task = t;
+    if (t.launchAndReturnError(null)) { task = t; startPeekTimer(); syncTick(); }
     else { failed = true; closeHandle(); }
   }
   function closeHandle() {
@@ -153,8 +178,9 @@ function run(argv) {
     closeHandle();
     // The refresh's own result wins: a cache-only snapshot still running started before it and is dropped.
     stopPeek();
+    stopPeekTimer();
     var next = ok ? readSnapshot(out) : null;
-    if (next) { show(next); lastOk = now(); failed = false; hotkey(snap.hotkey); build(); return; }
+    if (next) { show(next); lastOk = now(); failed = false; hotkey(snap.hotkey); refreshMenu(); syncTick(); return; }
     failed = true;
     // A cache-only snapshot may have marked rows as refreshing; nothing is refreshing any more.
     [snap, latest].forEach(function (x) { if (x) (x.sections || []).forEach(function (s) {
@@ -165,7 +191,8 @@ function run(argv) {
         (r.groups || []).forEach(function (g) { g.reset = g.resetTime = says; });
       });
     }); });
-    build();
+    refreshMenu();
+    syncTick();
   }
   // While a snapshot asks Hosts, a cache-only snapshot that never asks one: accounts already answered show their new
   // numbers as they land. During a manual refresh the others say they are refreshing; during an automatic one they
@@ -177,9 +204,10 @@ function run(argv) {
       peekTask = null;
       closePeek();
       var next = ok && task && manual === peekManual ? readSnapshot(peekOut) : null;
-      if (next) { show(next); build(); }
+      if (next) { show(next); refreshMenu(); }
     }
-    if (peekTask || !task) return;
+    if (!task) { stopPeekTimer(); return; }
+    if (peekTask) return;
     if (manual ? !refreshSince : now() - lastStart < PEEK) return;
     peekManual = manual;
     $.NSFileManager.defaultManager.createFileAtPathContentsAttributes(peekOut, $(), $());
@@ -277,6 +305,8 @@ function run(argv) {
   // notch, clicking it would drop the menu in the screen's top left corner, so the menu drops below the right end of
   // the menu bar instead, where the icon would be, on the screen the user is typing in.
   function openMenu() {
+    // WHY: ensure deferred menu updates are built before measuring item.menu.size.width for off-notch pop-up placement.
+    if (menuDirty) build();
     var w = item.button.window;
     if (w && !w.isNil() && (w.occlusionState & $.NSWindowOcclusionStateVisible)) { item.button.performClick(null); return; }
     var screen = $.NSScreen.mainScreen;
@@ -347,12 +377,30 @@ function run(argv) {
     return $.NSAttributedString.alloc.performSelectorWithObjectWithObject('initWithString:attributes:', $(text), d);
   }
   function styled(text, c) { return str(text, attrs(c, null, null)); }
-  function width(text, font) { return str(text, attrs(null, font, null)).size.width; }
+  // WHY: cache string widths by font tag so layout() avoids allocating dozens of NSAttributedStrings on every menu build.
+  var widthCache = {}, widthCacheSize = 0, widthCacheFontSize = 0;
+  function width(text, font, tag) {
+    if (!text) return 0;
+    if (tag) {
+      var k = tag + '\0' + text;
+      if (Object.prototype.hasOwnProperty.call(widthCache, k)) return widthCache[k];
+      if (widthCacheSize > 512) { widthCache = {}; widthCacheSize = 0; }
+      widthCacheSize++;
+      return (widthCache[k] = str(text, attrs(null, font, null)).size.width);
+    }
+    return str(text, attrs(null, font, null)).size.width;
+  }
   // Old numbers, or the last refresh failed: they may no longer be true, so they are drawn grey.
   function stale() { return !snap || failed || now() - lastOk > STALE; }
+  var lastTitleKey = '', lastFooter = '';
   function drawTitle() {
     var text = snap && snap.title ? ' ' + snap.title : '';
-    item.button.attributedTitle = styled(text, stale() ? color('stale') : color(snap && snap.level));
+    var lvl = stale() ? 'stale' : (snap && snap.level) || '';
+    var tip = snap ? snap.tooltip || '' : '';
+    var key = text + '\0' + lvl + '\0' + tip + '\0' + appearance;
+    if (key === lastTitleKey) return;
+    lastTitleKey = key;
+    item.button.attributedTitle = styled(text, color(lvl));
     if (snap) item.button.toolTip = snap.tooltip;
   }
   function footerText() {
@@ -362,6 +410,35 @@ function run(argv) {
     if (failed) return l.refreshFailed;
     var minutes = Math.floor((now() - lastOk) / 60);
     return minutes < 1 ? l.updatedJustNow : l.updatedMinutes.replace('{n}', String(minutes));
+  }
+  function updateFooter() {
+    if (!footer) return;
+    var nextText = footerText();
+    if (nextText === lastFooter) return;
+    lastFooter = nextText;
+    footer.stringValue = nextText;
+  }
+  function snapKey(x) {
+    if (!x) return '';
+    var prev = x.updatedAt;
+    x.updatedAt = '';
+    var s = JSON.stringify(x);
+    x.updatedAt = prev;
+    return s;
+  }
+  function renderSig() {
+    return snapKey(snap) + '\0' + (stale() ? '1' : '0') + '\0' + (failed ? '1' : '0') + '\0' + hotkeyStatus + '\0' + (hotkeyWant ? hotkeyWant.label : '') + '\0' + ObjC.unwrap(app.effectiveAppearance.name);
+  }
+  // WHY: skip tearing down and rebuilding NSMenu when visual state is unchanged, and defer rebuilds while the menu is closed.
+  function refreshMenu() {
+    var sig = renderSig();
+    if (sig === builtKey) {
+      drawTitle();
+      if (menuOpen) updateFooter();
+      return;
+    }
+    if (menuOpen) build();
+    else { menuDirty = true; drawTitle(); }
   }
   function makeItem(title, action, tag, key) {
     var mi = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent(title, action || null, key || '');
@@ -382,9 +459,11 @@ function run(argv) {
     var best = app.effectiveAppearance.bestMatchFromAppearancesWithNames($([$.NSAppearanceNameAqua, $.NSAppearanceNameDarkAqua]));
     return ObjC.unwrap(best) === ObjC.unwrap($.NSAppearanceNameDarkAqua);
   }
+  var hexCache = {};
   function hex(h) {
+    if (hexCache[h]) return hexCache[h];
     var n = parseInt(h.slice(1), 16);
-    return $.NSColor.colorWithSRGBRedGreenBlueAlpha((n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255, 1);
+    return (hexCache[h] = $.NSColor.colorWithSRGBRedGreenBlueAlpha((n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255, 1));
   }
   // The Panel's quota colours (page-styles.ts): bars by level on a soft track, so both look alike.
   var BAR = { ok: '#22c55e', warn: '#f59e0b', fail: '#ef4444' };
@@ -404,16 +483,22 @@ function run(argv) {
     img.size = $.NSMakeSize(size, size);
     return img;
   }
+  var symCache = {}, logoCache = {}, logoDark = null, cardIcon = null, cardIconLoaded = false;
   function symbol(name) {
+    if (Object.prototype.hasOwnProperty.call(symCache, name)) return symCache[name];
     var img = $.NSImage.imageWithSystemSymbolNameAccessibilityDescription(name, name);
-    return img && !img.isNil() ? img : null;
+    return (symCache[name] = img && !img.isNil() ? img : null);
   }
   function logoImage(logo) {
     if (!logo) return null;
+    var d = dark();
+    if (d !== logoDark) { logoCache = {}; logoDark = d; }
+    var key = (logo.color || '') + '\0' + (logo.fillRule || '') + '\0' + logo.path + '\0' + (logo.gradients ? JSON.stringify(logo.gradients) : '');
+    if (Object.prototype.hasOwnProperty.call(logoCache, key)) return logoCache[key];
     // In its brand colour like the Panel, else in the text colour of this appearance. Painted here, not as a template:
     // headers cannot be clicked, and macOS greys a template image on an item that cannot be clicked.
     var rule = logo.fillRule ? ' fill-rule="' + logo.fillRule + '"' : '';
-    var fill = /^#[0-9a-f]{3,8}$/i.test(logo.color || '') ? logo.color : dark() ? '#f5f5f7' : '#1d1d1f';
+    var fill = /^#[0-9a-f]{3,8}$/i.test(logo.color || '') ? logo.color : d ? '#f5f5f7' : '#1d1d1f';
     // A multicoloured mark: the shape again per wash, each filled with a gradient that fades out. Only numbers and
     // hex colours reach the markup.
     var defs = '', washes = '';
@@ -423,7 +508,7 @@ function run(argv) {
       defs += '<linearGradient id="w' + i + '" gradientUnits="userSpaceOnUse" x1="' + n[0] + '" y1="' + n[1] + '" x2="' + n[2] + '" y2="' + n[3] + '"><stop offset="0" stop-color="' + g.color + '"/><stop offset="1" stop-color="' + g.color + '" stop-opacity="0"/></linearGradient>';
       washes += '<path' + rule + ' fill="url(#w' + i + ')" d="' + logo.path + '"/>';
     });
-    return svgImage('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14">' + (defs ? '<defs>' + defs + '</defs>' : '') + '<path' + rule + ' fill="' + fill + '" d="' + logo.path + '"/>' + washes + '</svg>', 14, false);
+    return (logoCache[key] = svgImage('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14">' + (defs ? '<defs>' + defs + '</defs>' : '') + '<path' + rule + ' fill="' + fill + '" d="' + logo.path + '"/>' + washes + '</svg>', 14, false));
   }
 
   var GUTTER = $.NSImage.alloc.initWithSize($.NSMakeSize(14, 14));
@@ -456,36 +541,40 @@ function run(argv) {
     return (bars[key] = $.NSAttributedString.attributedStringWithAttachment(att));
   }
 
-  var keptW = { name: 0, reset: 0, tag: 0, aside: 0 };
+  var keptW = { name: 0, reset: 0, tag: 0, aside: 0 }, fontCache = null;
   // Columns: the name, then per window its bar and percent, then the reset time. One set of tab stops lines them up
   // across every tool; the window names sit once in each tool's header, over their column. A tool with one window
   // draws it in the second column, under the others' long window.
   function layout(sections) {
-    var size = $.NSFont.menuFontOfSize(0).pointSize;
-    var L = {
-      font: $.NSFont.menuFontOfSize(size),
-      mono: $.NSFont.monospacedDigitSystemFontOfSizeWeight(size, 0),
-      head: $.NSFont.systemFontOfSizeWeight(size - 2, $.NSFontWeightSemibold),
-      small: $.NSFont.systemFontOfSize(size - 2),
-    };
+    var size = Number($.NSFont.menuFontOfSize(0).pointSize);
+    if (!fontCache || widthCacheFontSize !== size) {
+      widthCache = {}; widthCacheSize = 0; widthCacheFontSize = size;
+      fontCache = {
+        font: $.NSFont.menuFontOfSize(size),
+        mono: $.NSFont.monospacedDigitSystemFontOfSizeWeight(size, 0),
+        head: $.NSFont.systemFontOfSizeWeight(size - 2, $.NSFontWeightSemibold),
+        small: $.NSFont.systemFontOfSize(size - 2),
+      };
+    }
+    var L = { font: fontCache.font, mono: fontCache.mono, head: fontCache.head, small: fontCache.small };
     // The reset column names its window ("7d", then "tomorrow 4:59 PM"), so it is as wide as its longest entry. While the
     // menu is open it never gets narrower, so rows changing during a refresh do not make the menu jump.
     // The times start at one tab stop after the widest window tag, so 7d and 31d rows line their times up.
-    var nameW = 0, first = false, tagW = width('7d', L.font), timeW = width('Wed 12:59 PM', L.font), plainW = 0, asideW = 0;
+    var nameW = 0, first = false, tagW = width('7d', L.font, 'f'), timeW = width('Wed 12:59 PM', L.font, 'f'), plainW = 0, asideW = 0;
     function measure(r) {
       var c = resetCell(r);
-      if (c[0]) { tagW = Math.max(tagW, width(c[0], L.font)); timeW = Math.max(timeW, width(c[1], L.font)); }
-      else plainW = Math.max(plainW, width(c[1], L.font));
+      if (c[0]) { tagW = Math.max(tagW, width(c[0], L.font, 'f')); timeW = Math.max(timeW, width(c[1], L.font, 'f')); }
+      else plainW = Math.max(plainW, width(c[1], L.font, 'f'));
     }
     sections.forEach(function (s) {
-      nameW = Math.max(nameW, width(s.title, L.head));
+      nameW = Math.max(nameW, width(s.title, L.head, 'h'));
       if (s.columns[0]) first = true;
       s.rows.concat(s.more ? s.more.rows : []).forEach(function (r) {
-        nameW = Math.max(nameW, width(r.label, L.font));
-        asideW = Math.max(asideW, width(aside(r), L.small));
+        nameW = Math.max(nameW, width(r.label, L.font, 'f'));
+        asideW = Math.max(asideW, width(aside(r), L.small, 's'));
         if (r.bars) measure(r);
         (r.groups || []).forEach(function (g) {
-          nameW = Math.max(nameW, width(GROUP_INDENT + g.label, L.font));
+          nameW = Math.max(nameW, width(GROUP_INDENT + g.label, L.font, 'f'));
           measure({ reset: g.reset, resetLabel: g.resetLabel, resetTime: g.resetTime, refreshing: r.refreshing, refreshFailed: r.refreshFailed, stale: groupStale(r, g), note: g.reset });
         });
       });
@@ -494,7 +583,7 @@ function run(argv) {
     var resetW = Math.max(tagW + timeW, plainW);
     if (menuOpen) { nameW = Math.max(nameW, keptW.name); resetW = Math.max(resetW, keptW.reset); tagW = Math.max(tagW, keptW.tag); asideW = Math.max(asideW, keptW.aside); }
     keptW = { name: nameW, reset: resetW, tag: tagW, aside: asideW };
-    var pctW = width('100%', L.mono), x = Math.ceil(nameW) + 20, stops = [], at = [];
+    var pctW = width('100%', L.mono, 'm'), x = Math.ceil(nameW) + 20, stops = [], at = [];
     function tab(pos) { stops.push($.NSTextTab.alloc.initWithTextAlignmentLocationOptions($.NSTextAlignmentLeft, pos, $())); }
     for (var c = 0; c < (first ? 2 : 1); c++) {
       at.push(x);
@@ -558,7 +647,7 @@ function run(argv) {
     } else {
       line.appendAttributedString(str('\t' + cell[1], dim));
       // Words shorter than the window tag stop before the time's tab stop: one more tab reaches the remarks column.
-      if (L.aside && r.aside && width(cell[1], L.font) < L.tag) line.appendAttributedString(str('\t', dim));
+      if (L.aside && r.aside && width(cell[1], L.font, 'f') < L.tag) line.appendAttributedString(str('\t', dim));
     }
     if (L.aside && r.aside) line.appendAttributedString(str('\t' + r.aside, attrs($.NSColor.secondaryLabelColor, L.small, L.para)));
     return line;
@@ -629,9 +718,9 @@ function run(argv) {
     var W = Math.max(280, L.width), H = 50;
     var v = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, W, H));
     v.autoresizingMask = $.NSViewWidthSizable;
-    var icon = pngImage(MARK_PNG, 30);
-    if (icon) {
-      var iv = $.NSImageView.imageViewWithImage(icon);
+    if (!cardIconLoaded) { cardIconLoaded = true; cardIcon = pngImage(MARK_PNG, 30); }
+    if (cardIcon) {
+      var iv = $.NSImageView.imageViewWithImage(cardIcon);
       iv.frame = $.NSMakeRect(14, 10, 30, 30);
       v.addSubview(iv);
     }
@@ -668,7 +757,8 @@ function run(argv) {
       iv.contentTintColor = $.NSColor.secondaryLabelColor;
       v.addSubview(iv);
     }
-    footer = $.NSTextField.labelWithString(footerText());
+    lastFooter = footerText();
+    footer = $.NSTextField.labelWithString(lastFooter);
     footer.font = $.NSFont.menuFontOfSize(0);
     footer.textColor = $.NSColor.secondaryLabelColor;
     footer.frame = $.NSMakeRect(HEAD_TEXT_X, (H - 17) / 2, W - HEAD_TEXT_X - 44, 17);
@@ -747,6 +837,7 @@ function run(argv) {
     return true;
   }
   function build() {
+    appearance = ObjC.unwrap(app.effectiveAppearance.name);
     drawTitle();
     menu.removeAllItems;
     refs = [];
@@ -793,7 +884,8 @@ function run(argv) {
     closeItem(menu);
     menu.delegate = target;
     item.menu = menu;
-    appearance = ObjC.unwrap(app.effectiveAppearance.name);
+    builtKey = renderSig();
+    menuDirty = false;
   }
 
   ObjC.registerSubclass({
@@ -803,7 +895,11 @@ function run(argv) {
       'menuWillOpen:': {
         types: ['void', ['id']],
         implementation: function () {
+          screenLocked = false;
           menuOpen = true;
+          if (menuDirty) build();
+          else updateFooter();
+          syncTick();
           try { unregisterHotkey(); } catch (e) {}
           // After "Use a reset…": ask that one account once, now that the menu is looked at again.
           if (askNext) { askDue = true; try { startSnapshot(); } catch (e) {} }
@@ -812,13 +908,33 @@ function run(argv) {
       },
       'menuDidClose:': {
         types: ['void', ['id']],
-        implementation: function () { menuOpen = false; closedAt = uptime(); lastUse = now(); try { registerHotkey(); } catch (e) {} },
+        implementation: function () { menuOpen = false; closedAt = uptime(); lastUse = now(); try { registerHotkey(); } catch (e) {} syncTick(); },
       },
       'closeMenu:': { types: ['void', ['id']], implementation: function () {} },
+      'themeChanged:': {
+        types: ['void', ['id']],
+        implementation: function () {
+          appearance = ObjC.unwrap(app.effectiveAppearance.name);
+          if (menuOpen) build();
+          else { menuDirty = true; drawTitle(); }
+        },
+      },
+      'screenLock:': {
+        types: ['void', ['id']],
+        implementation: function () { screenLocked = true; syncTick(); },
+      },
+      'screenUnlock:': {
+        types: ['void', ['id']],
+        implementation: function () {
+          screenLocked = false;
+          if (!task && now() - lastStart >= SNAPSHOT) startSnapshot();
+          syncTick();
+        },
+      },
       'tick:': {
         types: ['void', ['id']],
         implementation: function () {
-          actions = actions.filter(function (t) { return t.running; });
+          if (actions.length) actions = actions.filter(function (t) { return t.running; });
           // After RESTART_HOURS, while nothing is open, running or just used, it ends with a failure code so launchd
           // starts it again at once (it restarts only after a failed exit): the icon is gone for about a second.
           if (now() - started > ${RESTART_HOURS} * 3600 && !menuOpen && !task && !actions.length && now() - lastUse > 60) $.exit(75);
@@ -827,13 +943,18 @@ function run(argv) {
           lookAtIcon();
           // The menu has closed since rows kept their order: show the order Node gave, ready for the next opening.
           // Not in menuDidClose, which may come before the clicked item's action, and that still reads refs.
-          if (!menuOpen && latest && snap !== latest) { snap = latest; build(); }
+          if (!menuOpen && latest && snap !== latest) { snap = latest; refreshMenu(); }
           // A shortcut that just registered or failed, and an icon that just showed or went, are told at once.
-          if (!task && (forceNext || askDue || now() - lastStart >= SNAPSHOT || hotkeyReport() !== hotkeyReported || iconStable !== iconReported)) startSnapshot();
+          if (!task && (forceNext || askDue || (!screenLocked && now() - lastStart >= SNAPSHOT) || hotkeyReport() !== hotkeyReported || iconStable !== iconReported)) startSnapshot();
           // The bars are pictures in the colours of the moment; redraw them when light or dark mode changes.
-          if (ObjC.unwrap(app.effectiveAppearance.name) !== appearance) build();
-          else drawTitle();
-          if (footer) footer.stringValue = footerText();
+          var curApp = ObjC.unwrap(app.effectiveAppearance.name);
+          if (curApp !== appearance) {
+            appearance = curApp;
+            if (menuOpen) build();
+            else { menuDirty = true; drawTitle(); }
+          } else drawTitle();
+          if (menuOpen) updateFooter();
+          syncTick();
         },
       },
       'peek:': { types: ['void', ['id']], implementation: function () { try { peek(); } catch (e) {} } },
@@ -856,6 +977,7 @@ function run(argv) {
               snap.unattended = next.unattended;
               if (latest) latest.unattended = next.unattended;
               if (!syncUaItems(next.unattended)) build();
+              else builtKey = renderSig();
             }
           } catch (e) { stopUaTimer(); }
         },
@@ -879,7 +1001,7 @@ function run(argv) {
           // A manual refresh must query the Host, even if an automatic cache read is already running.
           manual = true;
           startSnapshot(true);
-          if (footer) footer.stringValue = footerText();
+          updateFooter();
         },
       },
       // A setting changed (the shortcut): read the snapshot again now, after one that is running, with no restart.
@@ -934,12 +1056,19 @@ function run(argv) {
   });
   var target = $.SidebyMenuBar.alloc.init;
   // Settings changed elsewhere (the Panel, sideby menubar hotkey) arrive as a distributed notification.
-  $.NSDistributedNotificationCenter.defaultCenter.addObserverSelectorNameObject(target, 'reload:', $('${MENUBAR_RELOAD}'), $());
+  var dnc = $.NSDistributedNotificationCenter.defaultCenter;
+  dnc.addObserverSelectorNameObject(target, 'reload:', $('${MENUBAR_RELOAD}'), $());
+  // WHY: subscribe to appearance and screen lock/sleep notifications so idle timer can sleep 30s and pause spawns while locked.
+  dnc.addObserverSelectorNameObject(target, 'themeChanged:', $('AppleInterfaceThemeChangedNotification'), $());
+  dnc.addObserverSelectorNameObject(target, 'screenLock:', $('com.apple.screenIsLocked'), $());
+  dnc.addObserverSelectorNameObject(target, 'screenUnlock:', $('com.apple.screenIsUnlocked'), $());
+  var wnc = $.NSWorkspace.sharedWorkspace.notificationCenter;
+  wnc.addObserverSelectorNameObject(target, 'screenLock:', $.NSWorkspaceWillSleepNotification, $());
+  wnc.addObserverSelectorNameObject(target, 'screenUnlock:', $.NSWorkspaceDidWakeNotification, $());
   build();
   startSnapshot();
   // Common modes: the tick also runs while the menu is open, so a refresh started there lands in place.
-  $.NSRunLoop.mainRunLoop.addTimerForMode($.NSTimer.timerWithTimeIntervalTargetSelectorUserInfoRepeats(TICK, target, 'tick:', $(), true), $.NSRunLoopCommonModes);
-  $.NSRunLoop.mainRunLoop.addTimerForMode($.NSTimer.timerWithTimeIntervalTargetSelectorUserInfoRepeats(PEEK, target, 'peek:', $(), true), $.NSRunLoopCommonModes);
+  syncTick();
   app.run;
 }
 `

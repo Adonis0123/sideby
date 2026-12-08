@@ -7,7 +7,7 @@ import { homedir } from 'node:os'
 import { resolve } from 'node:path'
 import { buildId, packageVersion } from '../core/version.ts'
 import type { Runtime } from '../runtime.ts'
-import { createPanelHandler } from './handler.ts'
+import { createPanelHandler, PANEL_CLOSE, type PanelHandler } from './handler.ts'
 
 export const DEFAULT_PANEL_PORT = 17420
 const PORT_ATTEMPTS = 20
@@ -143,28 +143,31 @@ export async function startPanelServer(opts: PanelServerOptions): Promise<PanelS
     if (opts.open && !(await openBrowser(url))) log(`open ${url} in your browser`)
   }
 
+  // WHY: precompute the static /api/health payload once and defer createPanelHandler until listen() succeeds on a free port.
+  const healthBody = JSON.stringify({
+    app: 'sideby',
+    version,
+    build: buildId(),
+    owner,
+    ...(opts.instance ? { instance: opts.instance, pid: process.pid } : {}),
+  })
+
   for (let port = first; port < first + PORT_ATTEMPTS && port <= 65535; port++) {
     const hosts = [`${LOOPBACK}:${port}`, `localhost:${port}`]
-    const handler = createPanelHandler({
-      runtime: opts.runtimeFactory,
-      allowedHosts: hosts,
-      version,
-    })
+    let handler: (PanelHandler & { [PANEL_CLOSE]?: () => void }) | undefined
+    const getHandler = () =>
+      (handler ??= createPanelHandler({
+        runtime: opts.runtimeFactory,
+        allowedHosts: hosts,
+        version,
+      }) as PanelHandler & { [PANEL_CLOSE]?: () => void })
     const server = createServer((req, res) => {
       if (req.method === 'GET' && req.url === '/api/health' && hosts.includes(req.headers.host ?? '')) {
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-        res.end(
-          JSON.stringify({
-            app: 'sideby',
-            version,
-            build: buildId(),
-            owner,
-            ...(opts.instance ? { instance: opts.instance, pid: process.pid } : {}),
-          }),
-        )
+        res.end(healthBody)
         return
       }
-      handler(req, res)
+      getHandler()(req, res)
         .then((handled) => {
           if (!handled) {
             res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
@@ -179,16 +182,19 @@ export async function startPanelServer(opts: PanelServerOptions): Promise<PanelS
     const result = await listen(server, port)
     const url = `http://${LOOPBACK}:${port}/`
     if (result === 'ok') {
+      getHandler()
       if (port !== first) log(`port ${first} is busy; using ${port}`)
       await announce(url, false)
       return {
         url,
         reused: false,
-        close: () =>
-          new Promise<void>((resolve, reject) => {
+        close: () => {
+          handler?.[PANEL_CLOSE]?.()
+          return new Promise<void>((resolve, reject) => {
             server.close((err) => (err ? reject(err) : resolve()))
             server.closeAllConnections()
-          }),
+          })
+        },
       }
     }
     if (await isSidebyPanel(port, owner)) {

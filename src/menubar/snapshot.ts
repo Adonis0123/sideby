@@ -1,5 +1,4 @@
 // What the Menu Bar Item shows (spec §3.31, ADR-0034, ADR-0094), computed here so the menu bar script only draws it.
-import { AWAY_IDLE_MINUTES, type DesktopPresence } from '../core/desktop-presence.ts'
 import type { HandoffPlan } from '../core/handoff.ts'
 import {
   bindingWindow,
@@ -12,10 +11,28 @@ import {
   windowLevel,
   worseLevel,
 } from '../core/quota-levels.ts'
-import { clockText, type UnattendedEffective, type UnattendedState } from '../core/unattended-state.ts'
 import { resetDate, resetWhen } from '../panel/page-logic.ts'
 import type { Account, FamilyLogo, LoginState, QuotaResult, QuotaWindow } from '../types.ts'
+import {
+  DEFAULT_MENUBAR_HOTKEY,
+  type MenubarHotkey,
+  type MenubarSort,
+  menubarHotkey,
+  menubarSort,
+} from './hotkey.ts'
 import { fill, MENUBAR_STRINGS, type MenubarLang, type MenubarStrings } from './strings.ts'
+import { type MenubarUnattended, menubarLang, menubarUnattended } from './unattended-fast.ts'
+
+export {
+  DEFAULT_MENUBAR_HOTKEY,
+  type MenubarHotkey,
+  type MenubarSort,
+  type MenubarUnattended,
+  menubarHotkey,
+  menubarLang,
+  menubarSort,
+  menubarUnattended,
+}
 
 export type MenubarLevel = 'ok' | 'warn' | 'fail' | 'none'
 
@@ -118,17 +135,6 @@ export interface MenubarSection {
   more: { title: string; rows: MenubarRow[] } | null
 }
 
-export interface MenubarUnattended {
-  state: 'asking' | 'paused' | 'unattended'
-  headline: string
-  detail: string
-  checkedAt: string
-  action?: { kind: 'on-4h' | 'pause' | 'resume' | 'off'; label: string }
-  pendingCount: number
-  pendingPartial?: boolean
-  pendingLabel?: string
-}
-
 export interface MenubarSnapshot {
   schemaVersion: 1
   /**
@@ -221,89 +227,6 @@ export interface MenubarFamilyInput {
   }[]
 }
 
-/**
- * How each group lists its accounts (config `menubar.sort`, spec §3.31): `order`, pinned accounts, then the
- * recommended one, then Display Order; `room`, pinned accounts, then the rest as the Family's Handoff plan ranks them.
- */
-export type MenubarSort = 'order' | 'room'
-
-/** Config `menubar.sort` as the menu uses it: `order` unless it says `room`. */
-export function menubarSort(value: string | undefined): MenubarSort {
-  return value === 'room' ? 'room' : 'order'
-}
-
-/** A shortcut as the menu bar script registers it: a macOS virtual key code and Carbon modifier flags. */
-export interface MenubarHotkey {
-  keyCode: number
-  modifiers: number
-  /** How macOS writes it, such as `⌥⌘S`. */
-  label: string
-}
-
-export const DEFAULT_MENUBAR_HOTKEY = 'opt+x'
-
-// macOS virtual key codes of the ANSI letters and digits (HIToolbox Events.h, kVK_ANSI_*).
-const KEY_CODES: Record<string, number> = {
-  a: 0,
-  s: 1,
-  d: 2,
-  f: 3,
-  h: 4,
-  g: 5,
-  z: 6,
-  x: 7,
-  c: 8,
-  v: 9,
-  b: 11,
-  q: 12,
-  w: 13,
-  e: 14,
-  r: 15,
-  y: 16,
-  t: 17,
-  '1': 18,
-  '2': 19,
-  '3': 20,
-  '4': 21,
-  '6': 22,
-  '5': 23,
-  '9': 25,
-  '7': 26,
-  '8': 28,
-  '0': 29,
-  o: 31,
-  u: 32,
-  i: 34,
-  p: 35,
-  l: 37,
-  j: 38,
-  k: 40,
-  n: 45,
-  m: 46,
-}
-// Carbon modifier flags (cmdKey, shiftKey, optionKey, controlKey) and their signs, in the order macOS writes them.
-const MODIFIERS = [
-  ['ctrl', 4096, '⌃'],
-  ['opt', 2048, '⌥'],
-  ['shift', 512, '⇧'],
-  ['cmd', 256, '⌘'],
-] as const
-
-/** Config `menubar.hotkey` (`opt+x`, `off`) as the script registers it; null for `off` or a bad value. */
-export function menubarHotkey(value: string | undefined): MenubarHotkey | null {
-  const parts = (value ?? DEFAULT_MENUBAR_HOTKEY).toLowerCase().split('+')
-  const key = parts.pop()!
-  const keyCode = KEY_CODES[key]
-  if (keyCode === undefined || !parts.length) return null
-  const mods = MODIFIERS.filter(([name]) => parts.includes(name))
-  if (mods.length !== parts.length) return null
-  return {
-    keyCode,
-    modifiers: mods.reduce((n, [, flag]) => n + flag, 0),
-    label: mods.map(([, , sign]) => sign).join('') + key.toUpperCase(),
-  }
-}
-
 /** `2h 5m`, `3d 4h` or `12m` until `at`; at least one minute. */
 export function untilText(at: string, now: Date, s: MenubarStrings): string {
   return durationText(Math.ceil((Date.parse(at) - now.getTime()) / 60000), s)
@@ -360,9 +283,9 @@ function drawn(quota: QuotaResult & { status: 'ok' }, now: Date, s: MenubarStrin
   const windows = quota.windows
     .filter((w) => !w.name)
     .sort((x, y) => (x.windowMinutes ?? 0) - (y.windowMinutes ?? 0))
-  const openOf = (w: QuotaWindow) => open.find((o) => o.label === w.label)
-  const bar = (w: QuotaWindow): MenubarBar => {
-    const o = openOf(w)
+  const openByLabel = new Map(open.map((o) => [o.label, o]))
+  const windowBars = windows.map((w): MenubarBar => {
+    const o = openByLabel.get(w.label)
     if (!o)
       return {
         label: w.label,
@@ -372,18 +295,17 @@ function drawn(quota: QuotaResult & { status: 'ok' }, now: Date, s: MenubarStrin
       }
     const percent = Math.round(o.usedPercent)
     return { label: w.label, percent, level: windowLevel({ ...w, usedPercent: percent }) }
-  }
+  })
   // An open window always beats one past its reset, whatever the old reading said.
   const weight = (b: MenubarBar) => (b.passed ? -1 : b.percent)
-  const longer = windows
+  const longer = windowBars
     .slice(1)
-    .map(bar)
     .reduce<MenubarBar | null>((best, b) => (!best || weight(b) > weight(best) ? b : best), null)
-  const bars: MenubarRow['bars'] = !windows.length
+  const bars: MenubarRow['bars'] = !windowBars.length
     ? null
     : longer
-      ? [bar(windows[0]!), longer]
-      : [null, bar(windows[0]!)]
+      ? [windowBars[0]!, longer]
+      : [null, windowBars[0]!]
   // The window that runs out first relative to its own kind: a weekly 87% before a 5-hour 60%.
   const fullest = bindingWindow(open) ?? null
   const level = open.reduce<QuotaLevel>((l, w) => worseLevel(l, windowLevel(w)), 'ok')
@@ -392,9 +314,9 @@ function drawn(quota: QuotaResult & { status: 'ok' }, now: Date, s: MenubarStrin
   const resetLabel = shown ? shown.label : ''
   const resetTime = shown ? resetWhen(shown.resetsAt, now.getTime(), lang) : allPassed ? s.resetDue : ''
   const reset = resetLabel ? fill(s.resetIn, { label: resetLabel, time: resetTime }) : resetTime
-  const lines = windows.map((w) => {
-    const o = openOf(w)
-    const b = bar(w)
+  const lines = windows.map((w, i) => {
+    const o = openByLabel.get(w.label)
+    const b = windowBars[i]!
     const label = windowName(w, s)
     if (b.passed) return fill(s.windowPassedTip, { label, date: resetDate(w.resetsAt, now.getTime(), lang) })
     return o && b.percent > 0
@@ -414,8 +336,8 @@ function drawn(quota: QuotaResult & { status: 'ok' }, now: Date, s: MenubarStrin
     resetLabel,
     resetTime,
     allPassed,
-    parts: windows.map((w) => {
-      const b = bar(w)
+    parts: windows.map((w, i) => {
+      const b = windowBars[i]!
       return b.passed
         ? fill(s.windowPassed, { label: w.label })
         : fill(s.window, { label: w.label, p: b.percent })
@@ -711,10 +633,18 @@ function section(
   const shown: typeof all = []
   const same: typeof all = []
   const done = new Set<string>()
-  for (const x of all.filter((y) => !aside(y.a))) {
+  const active = all.filter((y) => !aside(y.a))
+  const activeByRef = new Map(active.map((y) => [y.a.ref, y]))
+  const activeIndex = new Map(active.map((y, i) => [y.a.ref, i]))
+  for (const x of active) {
     if (done.has(x.a.ref)) continue
-    const peers = new Set(x.a.sameLogin ?? [])
-    const group = all.filter((y) => y === x || (peers.has(y.a.ref) && !aside(y.a) && !done.has(y.a.ref)))
+    const group: typeof all = [x]
+    for (const ref of x.a.sameLogin ?? []) {
+      const y = activeByRef.get(ref)
+      if (y && y !== x && !done.has(y.a.ref)) group.push(y)
+    }
+    // WHY: preserve Display Order within each Same Login group so an expired first member falls back to the next displayed member, not discovery order.
+    if (group.length > 2) group.sort((a, b) => activeIndex.get(a.a.ref)! - activeIndex.get(b.a.ref)!)
     for (const y of group) done.add(y.a.ref)
     // The shared Quota stays on show: a directory whose sign-in expired does not lead the row while another works
     // (ADR-0071); it is listed in the submenu with its mark.
@@ -774,102 +704,6 @@ function section(
  * levels (spec §3.26). The title shows the tightest of these by Limit Use, so it turns red when some tool has nothing
  * left to hand over to, and a weekly window at 87% stays quiet.
  */
-/** Formats the compact Unattended Mode section for the Menu Bar Item (`ADR-0094`). */
-export function menubarUnattended(
-  input: {
-    policy: UnattendedState
-    whenAway: boolean
-    presence: DesktopPresence
-    effective: UnattendedEffective
-    pending: number | { count: number; partial?: boolean }
-  },
-  now: Date,
-  lang: MenubarLang,
-): MenubarUnattended {
-  const s = MENUBAR_STRINGS[lang]
-  const zh = lang === 'zh'
-  const clock = (iso: string) => clockText(Date.parse(iso), now.getTime(), zh)
-  const { policy, whenAway, presence, effective, pending } = input
-  const pendingCount = typeof pending === 'number' ? pending : pending.count
-  const pendingPartial = typeof pending === 'number' ? false : Boolean(pending.partial)
-  const pendingOut = pendingPartial
-    ? {
-        pendingCount,
-        pendingPartial: true,
-        pendingLabel:
-          pendingCount > 0 ? fill(s.uaPendingPartialSome, { n: pendingCount }) : s.uaPendingPartial,
-      }
-    : pendingCount > 0
-      ? { pendingCount, pendingLabel: fill(s.uaPending, { n: pendingCount }) }
-      : { pendingCount: 0 }
-  if (effective.state === 'asking') {
-    const headline = presence.state === 'here' ? s.uaAskingHere : s.uaAsking
-    const detail =
-      policy.reason === 'slot'
-        ? policy.until
-          ? fill(s.uaAskingSlot, { time: clock(policy.until) })
-          : s.uaAskingSlotEndless
-        : whenAway
-          ? fill(s.uaAskingWhenAway, { m: AWAY_IDLE_MINUTES })
-          : policy.next
-            ? fill(s.uaAskingNext, { time: clock(policy.next.at) })
-            : s.uaAskingIdle
-    return {
-      state: 'asking',
-      headline,
-      detail,
-      checkedAt: presence.checkedAt,
-      action: { kind: 'on-4h', label: s.uaActOn4h },
-      ...pendingOut,
-    }
-  }
-  if (effective.state === 'paused') {
-    const headline = effective.until ? fill(s.uaPausedAt, { time: clock(effective.until) }) : s.uaPausedOpen
-    return {
-      state: 'paused',
-      headline,
-      detail: s.uaPausedDetail,
-      checkedAt: presence.checkedAt,
-      action: { kind: 'resume', label: s.uaActResume },
-      ...pendingOut,
-    }
-  }
-  const headline =
-    effective.reason === 'slot-locked' || effective.reason === 'away-locked'
-      ? s.uaUnattendedLocked
-      : effective.reason === 'slot-idle' || effective.reason === 'away-idle'
-        ? s.uaUnattendedIdle
-        : effective.reason === 'manual'
-          ? s.uaUnattendedManual
-          : s.uaUnattendedSlot
-  const detail = effective.until
-    ? fill(s.uaUnattendedUntil, { time: clock(effective.until) })
-    : effective.reason.startsWith('away-')
-      ? s.uaUnattendedAwayDetail
-      : s.uaUnattendedSlotDetail
-  const action =
-    effective.reason === 'session'
-      ? undefined
-      : effective.reason === 'manual'
-        ? ({ kind: 'off', label: s.uaActOff } as const)
-        : policy.reason === 'slot'
-          ? ({
-              kind: 'pause',
-              label: effective.until
-                ? fill(s.uaActPauseUntil, { time: clock(effective.until) })
-                : s.uaActPause,
-            } as const)
-          : ({ kind: 'pause', label: s.uaActPauseHour } as const)
-  return {
-    state: 'unattended',
-    headline,
-    detail,
-    checkedAt: presence.checkedAt,
-    ...(action ? { action } : {}),
-    ...pendingOut,
-  }
-}
-
 export function menubarSnapshot(
   families: readonly MenubarFamilyInput[],
   now: Date,
@@ -986,10 +820,4 @@ export function menubarSnapshot(
       hotkeyTaken,
     },
   }
-}
-
-/** The language of the menu: config `panel.language`, else the system language the script passes, else English. */
-export function menubarLang(configured: string | undefined, system: string | undefined): MenubarLang {
-  if (configured === 'en' || configured === 'zh') return configured
-  return /^zh/i.test(system ?? '') ? 'zh' : 'en'
 }

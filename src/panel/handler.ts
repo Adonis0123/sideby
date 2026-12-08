@@ -1,5 +1,5 @@
 // HTTP handler for the local Panel. Mountable under any basePath; standalone and embedded use the same rules.
-import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { realpath } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { aliasesByAccount, startArgsOf } from '../core/accounts.ts'
@@ -178,7 +178,12 @@ import {
   type PendingRow,
   pendingOverview,
 } from '../core/unattended-followup.ts'
-import { listPendingDecisions, markPendingDone, reopenPendingDecisions } from '../core/unattended-pending.ts'
+import {
+  listPendingDecisions,
+  markPendingDone,
+  type PendingDecision,
+  reopenPendingDecisions,
+} from '../core/unattended-pending.ts'
 import { readUnattendedConfig } from '../core/unattended-state.ts'
 import * as update from '../core/update.ts'
 import { buildId, localBuild, packageVersion } from '../core/version.ts'
@@ -205,7 +210,15 @@ import {
   RUNTIME_DESKTOP_PRESENCE,
   type Runtime,
 } from '../runtime.ts'
-import type { Account, FamilyDef, FamilyLogo, QuotaResult, QuotaSetupPlan, UsageResult } from '../types.ts'
+import type {
+  Account,
+  Env,
+  FamilyDef,
+  FamilyLogo,
+  QuotaResult,
+  QuotaSetupPlan,
+  UsageResult,
+} from '../types.ts'
 import { createChangeFeed, stateQuotaDir } from './changes.ts'
 import { type LaunchPageLang, renderLaunchPage } from './launch-page.ts'
 import { type OrcaDeps, orcaTabs, switchOrcaTab, systemOrca } from './orca.ts'
@@ -277,6 +290,8 @@ export const LIVE_SESSIONS_SOURCE: unique symbol = Symbol('sideby.panel.liveSess
  * Not part of the Portal contract (`src/index.ts` does not export it); it may change without notice.
  */
 export const PANEL_VIEW: unique symbol = Symbol('sideby.panel.view')
+// WHY: internal server cleanup hook so startPanelServer().close() closes fs.watch handles immediately without changing the public contract.
+export const PANEL_CLOSE: unique symbol = Symbol('sideby.panel.close')
 export interface LiveSessionsSource {
   list?: (rt: Runtime) => Promise<LiveSessionsResult>
   copyText?: typeof sessionCopyText
@@ -735,20 +750,45 @@ let checking: Promise<unknown> | null = null
  * The `update` part of the state. A Panel that may write starts an Update Check in the background when one is due;
  * a read-only one only shows what the cache holds.
  */
+// WHY: pre-encode static SVG assets and ETags once to serve 304/Buffer responses with zero per-request hashing or encoding.
+const STATIC_SVGS = {
+  '/icon.svg': {
+    body: Buffer.from(ICON_SVG, 'utf8'),
+    etag: `"${createHash('sha256').update(ICON_SVG).digest('hex').slice(0, 16)}"`,
+  },
+  '/favicon.svg': {
+    body: Buffer.from(FAVICON_SVG, 'utf8'),
+    etag: `"${createHash('sha256').update(FAVICON_SVG).digest('hex').slice(0, 16)}"`,
+  },
+} as const
+const NETWORK_GET_ROUTES = new Set([
+  '/',
+  '/index.html',
+  '/favicon.svg',
+  '/icon.svg',
+  '/api/health',
+  '/api/session',
+])
+const NETWORK_POST_ROUTES = new Set(['/api/network/diagnose', '/api/ask/prompt', '/api/ask'])
+let shellSetupModMemo: Promise<typeof import('../core/shell-setup.ts')> | undefined
+const shellSetupMod = () => (shellSetupModMemo ??= import('../core/shell-setup.ts'))
+
 async function updateState(rt: Runtime, readOnly: boolean): Promise<PanelUpdate> {
   const current = packageVersion()
   const off = update.checksOffWhy(rt.env, rt.config)
-  const cache = await update.readUpdateCache(rt.paths)
+  // WHY: cache file read and install-method check are independent; run them in parallel.
+  const [cache, method] = await Promise.all([update.readUpdateCache(rt.paths), update.installMethod(rt.env)])
   if (!off && !readOnly && !checking && update.checkDue(cache, new Date()))
     checking = update.refreshUpdateCheck(rt.paths, rt.env).finally(() => {
       checking = null
     })
-  const method = await update.installMethod(rt.env)
   const plan = cache.latest ? update.shownPlan(update.planFrom(method, current, cache.latest, rt.env)) : null
-  const skillUpdate =
+  const [skillUpdate, localSwitch] = await Promise.all([
     method.kind === 'local'
-      ? null
-      : await update.skillUpdatePlan(rt.paths.home, plan?.available ? plan.latest : current).catch(() => null)
+      ? Promise.resolve(null)
+      : update.skillUpdatePlan(rt.paths.home, plan?.available ? plan.latest : current).catch(() => null),
+    localSwitchState(rt, method),
+  ])
   return {
     current,
     ...(cache.latest ? { latest: cache.latest } : {}),
@@ -761,7 +801,7 @@ async function updateState(rt: Runtime, readOnly: boolean): Promise<PanelUpdate>
     canRun: Boolean(plan?.canRun),
     skill: SKILL_INSTALL,
     ...(skillUpdate ? { skillUpdate } : {}),
-    ...(await localSwitchState(rt, method)),
+    ...localSwitch,
   }
 }
 
@@ -949,8 +989,12 @@ function sameSecret(given: string, expected: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b)
 }
 
-function send(res: ServerResponse, status: number, body: unknown, extra: Record<string, string> = {}): void {
-  const data = JSON.stringify(body)
+function sendRawJson(
+  res: ServerResponse,
+  status: number,
+  data: string,
+  extra: Record<string, string> = {},
+): void {
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
@@ -958,6 +1002,10 @@ function send(res: ServerResponse, status: number, body: unknown, extra: Record<
     ...extra,
   })
   res.end(data)
+}
+
+function send(res: ServerResponse, status: number, body: unknown, extra: Record<string, string> = {}): void {
+  sendRawJson(res, status, JSON.stringify(body), extra)
 }
 
 function readBody(req: IncomingMessage): Promise<unknown> {
@@ -1128,7 +1176,7 @@ function settle<T>(p: Promise<T>): Promise<Settled<T>> {
 function accountState(
   rt: Runtime,
   account: Account,
-  families: FamilyInfo[],
+  familyById: ReadonlyMap<string, FamilyInfo>,
 ): { full: Promise<PanelAccount>; quick: () => Promise<PanelAccount> | null } {
   const status = settle(rt.status(account))
   // The kept answer of a Quota check shows now; a stale one is asked again behind it (spec §3.26).
@@ -1141,7 +1189,7 @@ function accountState(
   const build = async (u: Settled<UsageResult> | undefined): Promise<PanelAccount> => {
     const [s, q] = await Promise.all([status, quota])
     const errors = [s.error, q.error, u?.error].filter((e): e is string => e !== undefined)
-    const fam = families.find((f) => f.id === account.family)
+    const fam = familyById.get(account.family)
     const base: PanelAccount = s.value ?? {
       ...account,
       familyTitle: fam?.title ?? account.family,
@@ -1254,11 +1302,11 @@ function dropEarlyReadings(r: Readings, now: number): void {
 async function timedAccountState(
   rt: Runtime,
   account: Account,
-  families: FamilyInfo[],
+  familyById: ReadonlyMap<string, FamilyInfo>,
   readings: Readings,
 ): Promise<PanelAccount> {
   const mine = readings.going
-  const fam = families.find((f) => f.id === account.family)
+  const fam = familyById.get(account.family)
   const placeholder = async (extra: Partial<PanelAccount>): Promise<PanelAccount> => {
     // Its Same Login is known without the slow reads, so its rows stay grouped meanwhile.
     const sameLogin = await rt.sameLogin(account).catch(() => [] as string[])
@@ -1306,7 +1354,7 @@ async function timedAccountState(
     })
   }
   if (!r) {
-    const read = accountState(rt, account, families)
+    const read = accountState(rt, account, familyById)
     const fresh: Reading = { promise: read.full, quick: read.quick, started: Date.now() }
     fresh.promise.then(
       (state) => {
@@ -1352,28 +1400,62 @@ async function buildState(
     /** The Live Sessions now, as `liveKey`s, for spreading the Next pick (ADR-0083). */
     /** Null when they are not known in time: the Next pick is then left out rather than guessed. */
     live?: () => Promise<Set<string> | null>
+    /** WHY: optional cached browserReport wrapper owned by the Panel handler to avoid re-scanning Chrome on every poll. */
+    browser?: (rt: Runtime, accounts: readonly Account[]) => Promise<BrowserReport | undefined>
   },
 ): Promise<PanelState> {
+  // WHY: attach no-op rejection handlers on early-started Promises so an early reject while awaiting accounts/families never becomes an unhandledRejection; Promise.all still propagates the error.
+  const hush = <T>(p: Promise<T>): Promise<T> => {
+    p.catch(() => {})
+    return p
+  }
   // Read alongside the Accounts, so waiting for it adds little.
-  const liveNow = opts.live?.() ?? Promise.resolve(new Set<string>())
+  const liveNow = hush(opts.live?.() ?? Promise.resolve(new Set<string>()))
   const ctx = rt.readContext()
-  const [families, accounts, history, quotaSetups, remoteControl, advisor, upd] = await Promise.all([
-    rt.familyInfo(),
-    rt.accounts(),
-    rt.doctorHistory(),
-    rt.quotaSetups(),
-    rt.remoteControl(),
-    rt.advisor(),
-    opts.updates ? updateState(rt, opts.readOnly).catch(() => undefined) : Promise.resolve(undefined),
-  ])
-  const health = healthByAccount(history)
-  const status = accounts.some((a) => (GUARDED_FAMILIES as readonly string[]).includes(a.family))
-    ? await rt.networkStatus().catch(() => undefined)
-    : undefined
-  const network = status && { ...status, file: tildify(status.file, rt.paths.home) }
+  // WHY: launch all account-independent reads concurrently at t=0 instead of serializing them behind account reads.
+  const familiesP = rt.familyInfo()
+  const accountsP = rt.accounts()
+  const historyP = hush(rt.doctorHistory())
+  const quotaSetupsP = hush(rt.quotaSetups())
+  const remoteControlP = hush(rt.remoteControl())
+  const advisorP = hush(rt.advisor())
+  const updP = opts.updates
+    ? updateState(rt, opts.readOnly).catch(() => undefined)
+    : Promise.resolve(undefined)
+  const appProfilesP = hush(listAppProfiles(rt))
+  const pickRecordsP = hush(readPickRecords(rt.paths.stateDir, ctx.now))
+  const shellP = hush(
+    shellSetupMod().then(async ({ setupBlock, shellSetupStatus, userShell }) => {
+      const shellSt = await shellSetupStatus(userShell(rt.env), ctx.home, rt.env, rt.config.shellInitFile)
+      return { ...shellSt, rc: tildify(shellSt.rc, ctx.home), block: setupBlock(shellSt.shell) }
+    }),
+  )
+  // The Panel's own status leaves out a `--unattended` session the server itself may run in: it shows the computer.
+  const { SIDEBY_UNATTENDED: _uaEnv, ...panelEnv } = rt.env
+  const unattendedP = (async (): Promise<PanelUnattendedStatus | undefined> => {
+    let pendingList: readonly PendingDecision[] | undefined
+    const st = await unattendedStatus({
+      paths: rt.paths,
+      families: [...rt.families.keys()],
+      env: panelEnv,
+      now: ctx.now,
+      readOnly: opts.readOnly,
+      probeDesktop: RUNTIME_DESKTOP_PRESENCE.get(rt),
+      onPending: (open) => {
+        pendingList = open
+      },
+    })
+    const ids = pendingList
+      ? pendingList.map((d) => d.id)
+      : (await listPendingDecisions(rt.paths.stateDir, { prune: false })).map((d) => d.id)
+    return { ...st, pending: ids.length, pendingIds: ids }
+  })().catch(() => undefined)
+
+  const [families, accounts] = await Promise.all([familiesP, accountsP])
+  const familyById = new Map(families.map((f) => [f.id, f]))
+  const accountRefs = new Set(accounts.map((a) => a.ref))
   for (const map of [opts.readings.going, opts.readings.last])
-    for (const ref of map.keys()) if (!accounts.some((a) => a.ref === ref)) map.delete(ref)
-  const aliases = aliasesByAccount(aliasRefs(rt.config.aliases), accounts)
+    for (const ref of map.keys()) if (!accountRefs.has(ref)) map.delete(ref)
   // Asks in flight before the reads start: one that ends while they run may have left a row with the older numbers.
   const askingOf = () =>
     accounts
@@ -1382,15 +1464,78 @@ async function buildState(
       )
       .map((a) => a.ref)
   const askingBefore = askingOf()
+
+  // WHY: launch all account-dependent reads concurrently with timedAccountState instead of serially afterwards.
+  const networkP = accounts.some((a) => (GUARDED_FAMILIES as readonly string[]).includes(a.family))
+    ? rt.networkStatus().catch(() => undefined)
+    : Promise.resolve(undefined)
   // Desktop Apps (spec §3.20): one process listing for every Account, run alongside the per-Account reads.
-  const [states, appProfiles] = await Promise.all([
-    withDesktopApps(
-      rt,
-      accounts,
-      Promise.all(accounts.map((a) => timedAccountState(rt, a, families, opts.readings))),
-    ),
-    listAppProfiles(rt),
+  const statesP = withDesktopApps(
+    rt,
+    accounts,
+    Promise.all(accounts.map((a) => timedAccountState(rt, a, familyById, opts.readings))),
+  )
+  const pickOffersP = Promise.all(
+    families.map(async (f) => {
+      const offer = await rt.pickSuggestion(f.id, accounts).catch(() => null)
+      return offer && !offer.exists
+        ? ([f.id, { name: offer.name, ...(offer.shadows ? { shadows: offer.shadows } : {}) }] as const)
+        : null
+    }),
+  )
+  const browserP = opts.browser
+    ? opts.browser(rt, accounts)
+    : browserReport(rt, accounts).catch(() => undefined)
+  const trustP = panelTrust(rt, accounts).catch(() => undefined)
+  const memoryP = panelMemory(rt, accounts).catch(() => undefined)
+  const skillScopesP = panelSkillScopes(rt, accounts).catch(() => undefined)
+  const speedP = accounts.some((a) => SPEED_FAMILIES.includes(a.family))
+    ? rt.speedStatus(accounts).catch(() => undefined)
+    : Promise.resolve(undefined)
+
+  const [
+    history,
+    quotaSetups,
+    remoteControl,
+    advisor,
+    upd,
+    status,
+    states,
+    appProfiles,
+    keys,
+    pickRecords,
+    offerPairs,
+    shellSetup,
+    browser,
+    unattended,
+    trust,
+    memory,
+    skillScopes,
+    speed,
+  ] = await Promise.all([
+    historyP,
+    quotaSetupsP,
+    remoteControlP,
+    advisorP,
+    updP,
+    networkP,
+    statesP,
+    appProfilesP,
+    liveNow,
+    pickRecordsP,
+    pickOffersP,
+    shellP,
+    browserP,
+    unattendedP,
+    trustP,
+    memoryP,
+    skillScopesP,
+    speedP,
   ])
+
+  const health = healthByAccount(history)
+  const network = status && { ...status, file: tildify(status.file, rt.paths.home) }
+  const aliases = aliasesByAccount(aliasRefs(rt.config.aliases), accounts)
   // A Same Login is asked through one of its Accounts, so every Account of it is waiting for that answer.
   const askingNow = new Set([...askingBefore, ...askingOf()])
   const asking = states
@@ -1410,14 +1555,13 @@ async function buildState(
     }
   })
   // The Next pick counts Live Sessions and Pick Records as `sideby next` does; it only reads them (ADR-0083).
-  const keys = await liveNow
   const live = new Map<string, number>()
   for (const key of keys ?? []) {
     const ref = key.slice(0, key.indexOf('\0'))
     live.set(ref, (live.get(ref) ?? 0) + 1)
   }
   // Unknown running sessions leave the Next pick out; the card ranks as if none ran, so it never reads "nothing".
-  const load = keys ? { live, picks: await readPickRecords(rt.paths.stateDir, ctx.now) } : undefined
+  const load = keys ? { live, picks: pickRecords } : undefined
   const every = familyPlans(rt, list, ctx.now, load)
   const plans = keys ? nextPicks(every) : {}
   // A tool whose quota has only per-model windows (Antigravity CLI) never ranks by quota, so it gets no card.
@@ -1444,34 +1588,9 @@ async function buildState(
     }),
   )
   const pickOffers: Record<string, { name: string | null; shadows?: string }> = {}
-  for (const f of families) {
-    const offer = await rt.pickSuggestion(f.id, accounts).catch(() => null)
-    if (offer && !offer.exists)
-      pickOffers[f.id] = { name: offer.name, ...(offer.shadows ? { shadows: offer.shadows } : {}) }
-  }
-  const { setupBlock, shellSetupStatus, userShell } = await import('../core/shell-setup.ts')
-  const shellSt = await shellSetupStatus(userShell(rt.env), ctx.home, rt.env, rt.config.shellInitFile)
-  const browser = await browserReport(rt, accounts).catch(() => undefined)
-  // The Panel's own status leaves out a `--unattended` session the server itself may run in: it shows the computer.
-  const { SIDEBY_UNATTENDED: _uaEnv, ...panelEnv } = rt.env
-  const unattended = await unattendedStatus({
-    paths: rt.paths,
-    families: [...rt.families.keys()],
-    env: panelEnv,
-    now: ctx.now,
-    readOnly: opts.readOnly,
-    probeDesktop: RUNTIME_DESKTOP_PRESENCE.get(rt),
-  })
-    .then((st) => withPendingIds(st, rt.paths.stateDir))
-    .catch(() => undefined)
+  for (const pair of offerPairs) if (pair) pickOffers[pair[0]] = pair[1]
   const showBrowser = browser && (browser.families.matched.length || browser.families.openOnly.length)
   const progress = accounts.some((a) => PROGRESS_FAMILIES.includes(a.family)) ? rt.progressView() : undefined
-  const trust = await panelTrust(rt, accounts).catch(() => undefined)
-  const memory = await panelMemory(rt, accounts).catch(() => undefined)
-  const skillScopes = await panelSkillScopes(rt, accounts).catch(() => undefined)
-  const speed = accounts.some((a) => SPEED_FAMILIES.includes(a.family))
-    ? await rt.speedStatus(accounts).catch(() => undefined)
-    : undefined
   const permissions = aiTaskPermissions(rt.config)
   return {
     schemaVersion: 1,
@@ -1494,7 +1613,7 @@ async function buildState(
     ...(rt.config.pickCommands ? { pickCommands: { ...rt.config.pickCommands } } : {}),
     editor: isEditor(rt.config.editor) ? rt.config.editor : 'system',
     ...(Object.keys(pickOffers).length ? { pickOffers } : {}),
-    shellSetup: { ...shellSt, rc: tildify(shellSt.rc, ctx.home), block: setupBlock(shellSt.shell) },
+    shellSetup,
     ...(Object.keys(handoff).length ? { handoff } : {}),
     ...(Object.keys(handoffRunning).length ? { handoffRunning } : {}),
     ...(Object.keys(handoffReason).length ? { handoffReason } : {}),
@@ -1609,34 +1728,47 @@ async function unattendedView(
   live: (rt: Runtime) => Promise<LiveSessionsResult>,
 ): Promise<PanelUnattended> {
   const families = [...rt.families.keys()]
-  const [status, decisions, accounts] = await Promise.all([
+  const [decisions, accounts] = await Promise.all([
+    listPendingDecisions(rt.paths.stateDir, { prune: !readOnly, all: true }),
+    rt.accounts(),
+  ])
+  const open = decisions.filter((d) => !d.doneAt)
+  // WHY: run unattendedStatus (reusing pre-read open decisions), live session scan, and pendingOverview concurrently.
+  const [status, running, overview] = await Promise.all([
     unattendedStatus({
       paths: rt.paths,
       families,
       env: panelHostEnv(rt),
       readOnly,
       probeDesktop: RUNTIME_DESKTOP_PRESENCE.get(rt),
+      pendingDecisions: open,
     }),
-    listPendingDecisions(rt.paths.stateDir, { prune: !readOnly, all: true }),
-    rt.accounts(),
+    open.some((d) => d.sessionId)
+      ? live(rt)
+          .then((r) => r.sessions)
+          .catch(() => [] as LiveSession[])
+      : Promise.resolve([] as LiveSession[]),
+    // Each one's Project and whether the user replied in its session since (ADR-0078); a failure only leaves them out.
+    pendingOverview({ decisions, accounts, stateDir: rt.paths.stateDir }).catch(
+      (): PendingOverview => ({
+        rows: decisions.map((d) => ({
+          ...d,
+          project: '',
+          projectName: '',
+          state: d.doneAt ? 'done' : 'open',
+        })),
+        projects: [],
+      }),
+    ),
   ])
-  const open = decisions.filter((d) => !d.doneAt)
   const labels = accountLabels(rt, accounts)
-  const running = open.some((d) => d.sessionId)
-    ? (await live(rt).catch(() => ({ sessions: [], problems: [] }))).sessions
-    : []
+  const runningById = new Map(running.map((s) => [s.sessionId, s]))
+  const accountRefs = new Set(accounts.map((a) => a.ref))
   const home = rt.paths.home
-  // Each one's Project and whether the user replied in its session since (ADR-0078); a failure only leaves them out.
-  const overview = await pendingOverview({ decisions, accounts, stateDir: rt.paths.stateDir }).catch(
-    (): PendingOverview => ({
-      rows: decisions.map((d) => ({ ...d, project: '', projectName: '', state: d.doneAt ? 'done' : 'open' })),
-      projects: [],
-    }),
-  )
   const shown = (d: PendingRow): PanelPendingDecision => {
     const label = d.account ? labels.get(d.account) : undefined
-    const session = d.sessionId ? running.find((s) => s.sessionId === d.sessionId) : undefined
-    const known = d.account && accounts.some((a) => a.ref === d.account)
+    const session = d.sessionId ? runningById.get(d.sessionId) : undefined
+    const known = Boolean(d.account && accountRefs.has(d.account))
     const resume =
       d.sessionId && SAFE_SESSION_ID.test(d.sessionId) && known
         ? resumeCommandFor(d.family, d.account!, d.sessionId)
@@ -1956,9 +2088,96 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
   const ask = resolveBridge('ask', opts.ask)
   const openBridge = resolveBridge('open', opts.open)
   const token = randomBytes(32).toString('base64url')
+  const healthJson = JSON.stringify({ app: 'sideby', version, build })
+  const sessionJson = JSON.stringify({ token })
   const serial = writeQueue()
   const readings: Readings = { going: new Map(), last: new Map() }
-  const getRuntime = typeof opts.runtime === 'function' ? opts.runtime : async () => opts.runtime as Runtime
+  // WHY: coalesce strictly in-flight read runtimes and read responses so concurrent requests share one evaluation
+  // without caching across sequential requests; any write invalidates all in-flight read slots immediately.
+  let rtInFlight: Promise<Runtime> | null = null
+  const inFlightReads = new Map<string, Promise<unknown>>()
+  const coalesce = <T>(key: string, fn: () => Promise<T>): Promise<T> => {
+    const existing = inFlightReads.get(key) as Promise<T> | undefined
+    if (existing) return existing
+    const p = fn().finally(() => {
+      if (inFlightReads.get(key) === p) inFlightReads.delete(key)
+    })
+    inFlightReads.set(key, p)
+    return p
+  }
+  const getRuntime =
+    typeof opts.runtime === 'function'
+      ? (fresh = false): Promise<Runtime> => {
+          if (fresh) return (opts.runtime as () => Promise<Runtime>)()
+          if (!rtInFlight) {
+            const p = (opts.runtime as () => Promise<Runtime>)().finally(() => {
+              if (rtInFlight === p) rtInFlight = null
+            })
+            rtInFlight = p
+          }
+          return rtInFlight
+        }
+      : async () => opts.runtime as Runtime
+  // WHY: Chrome LevelDB scanning is expensive and sign-ins rarely change between 20s polls; use 30s fresh / 60s SWR
+  // keyed by browser config + account list and clear on any write.
+  const BROWSER_FRESH_MS = 30_000
+  const BROWSER_MAX_MS = 60_000
+  let browserCache: {
+    key: string
+    at: number
+    value?: BrowserReport
+    inFlight?: Promise<BrowserReport | undefined>
+  } | null = null
+  const browserCached = (rt: Runtime, accounts: readonly Account[]): Promise<BrowserReport | undefined> => {
+    if (rt.config.browser?.signIns !== true) return browserReport(rt, accounts).catch(() => undefined)
+    const key = `${JSON.stringify(rt.config.browser ?? null)}\0${accounts.map((a) => `${a.ref}:${a.kind}`).join(',')}`
+    const now = Date.now()
+    if (browserCache && browserCache.key === key) {
+      const age = now - browserCache.at
+      if (browserCache.value && age < BROWSER_FRESH_MS) return Promise.resolve(browserCache.value)
+      if (browserCache.value && age < BROWSER_MAX_MS) {
+        if (!browserCache.inFlight) {
+          const entry = browserCache
+          entry.inFlight = browserReport(rt, accounts)
+            .then((v) => {
+              if (browserCache === entry) {
+                entry.value = v
+                entry.at = Date.now()
+              }
+              return v
+            })
+            .catch(() => entry.value)
+            .finally(() => {
+              entry.inFlight = undefined
+            })
+        }
+        return Promise.resolve(browserCache.value)
+      }
+      if (browserCache.inFlight) return browserCache.inFlight
+    }
+    const entry: NonNullable<typeof browserCache> = { key, at: now }
+    const p = browserReport(rt, accounts)
+      .then((v) => {
+        if (browserCache === entry) {
+          entry.value = v
+          entry.at = Date.now()
+        }
+        return v
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        entry.inFlight = undefined
+      })
+    entry.inFlight = p
+    browserCache = entry
+    return p
+  }
+  const invalidateReads = () => {
+    rtInFlight = null
+    inFlightReads.clear()
+    browserCache = null
+    clearReadings(readings)
+  }
   // Recent facts this server actually returned, keyed by their complete redacted serialization. Client-supplied
   // diagnosis text is only a lookup key: arbitrary instructions never become a fixed AI Task prompt.
   const networkFacts = new Map<string, readonly string[]>()
@@ -1990,7 +2209,10 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
       const rt = await getRuntime()
       return [stateQuotaDir(rt.paths.stateDir), ...quotaWatchDirs(await rt.accounts())]
     },
-    onChange: () => dropEarlyReadings(readings, Date.now()),
+    onChange: () => {
+      inFlightReads.delete('state')
+      dropEarlyReadings(readings, Date.now())
+    },
   })
   const sessionsSource = (opts as { [LIVE_SESSIONS_SOURCE]?: LiveSessionsSource })[LIVE_SESSIONS_SOURCE]
   const liveSessions = sessionsSource?.list ?? listLiveSessions
@@ -2002,7 +2224,13 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
       new Promise<void>((resolve) => setTimeout(resolve, 1000).unref()),
     ])
   const copyText = sessionsSource?.copyText ?? sessionCopyText
-  const orcaOf = (rt: Runtime) => sessionsSource?.orca ?? systemOrca(rt.env)
+  // WHY: reuse one systemOrca instance per Runtime env inside this handler so Sessions polling and tab switching share caches.
+  let cachedOrca: { env: Env; deps: OrcaDeps } | undefined
+  const orcaOf = (rt: Runtime) => {
+    if (sessionsSource?.orca) return sessionsSource.orca
+    if (!cachedOrca || cachedOrca.env !== rt.env) cachedOrca = { env: rt.env, deps: systemOrca(rt.env) }
+    return cachedOrca.deps
+  }
   // WHY: `orca agent launch` may create a terminal and start the agent before it answers; 5 s is too short.
   const launchOrcaOf = (rt: Runtime) => sessionsSource?.orca ?? systemOrca(rt.env, { timeoutMs: 120_000 })
   // One-time confirmations for Orca Launch Link pages (spec §3.55, ADR-0114): issued with each page, bound to its
@@ -2389,7 +2617,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         } catch (err) {
           throw new HttpError(400, (err as Error).message)
         }
-        return themesView(await getRuntime(), theme)
+        return themesView(rt, theme)
       },
     },
     // Preferred Terminal and Custom terminal command (spec §3.28): `id` null or left out goes back to the guess;
@@ -2591,16 +2819,19 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
     // suggestion and one thing to apply per group, with every Account's details alongside.
     '/api/tuning': {
       writes: () => false,
+      queued: false,
       async run(body) {
         const account = optString(body, 'account')
-        const rt = await getRuntime()
-        const home = rt.paths.home
-        const { accounts, groups } = await rt.tuneGroups(account ? await rt.resolve(account) : undefined)
-        return {
-          minCalls: MIN_CALLS,
-          accounts,
-          groups: groups.map((g) => ({ ...g, id: g.file, file: tildify(g.file, home) })),
-        }
+        return coalesce(`tuning:${account ?? ''}`, async () => {
+          const rt = await getRuntime()
+          const home = rt.paths.home
+          const { accounts, groups } = await rt.tuneGroups(account ? await rt.resolve(account) : undefined)
+          return {
+            minCalls: MIN_CALLS,
+            accounts,
+            groups: groups.map((g) => ({ ...g, id: g.file, file: tildify(g.file, home) })),
+          }
+        })
       },
     },
     // Using a suggestion writes one key of the Account's settings (ADR-0012): without `confirm` it only shows the plan.
@@ -2739,18 +2970,27 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
       queued: false,
       async run(body) {
         const lang = body.lang === 'zh' ? 'zh' : 'en'
-        const rt = await getRuntime()
-        const listed = await liveSessions(rt)
-        const home = rt.paths.home
-        // The Run each Session works for, only where the Session Index and its board file check out (ADR-0041).
-        const [sessions, tabs] = await Promise.all([
-          // A Session an Auto Handoff chain led to stays linked to its Run under the earlier ids (ADR-0057).
-          readHandoffChains(rt.paths.stateDir).then((chains) =>
-            withRuns(rt.env, home, withHandoffs(chains, listed.sessions)),
-          ),
-          orcaTabs(orcaOf(rt), listed.sessions),
-        ])
-        const problems = listed.problems
+        const raw = await coalesce('sessions', async () => {
+          const rt = await getRuntime()
+          const listed = await liveSessions(rt)
+          // WHY: feed fresh liveSessions results into liveMark so /api/state and /api/history within 5s reuse them.
+          const scan: LiveScan = {
+            ids: new Set(listed.sessions.map((x) => liveKey(x.account, x.sessionId))),
+            complete: !listed.partial,
+          }
+          liveMark = { at: Date.now(), ids: Promise.resolve(scan), last: scan }
+          const home = rt.paths.home
+          // The Run each Session works for, only where the Session Index and its board file check out (ADR-0041).
+          const [sessions, tabs] = await Promise.all([
+            // A Session an Auto Handoff chain led to stays linked to its Run under the earlier ids (ADR-0057).
+            readHandoffChains(rt.paths.stateDir).then((chains) =>
+              withRuns(rt.env, home, withHandoffs(chains, listed.sessions)),
+            ),
+            orcaTabs(orcaOf(rt), listed.sessions),
+          ])
+          return { sessions, tabs, problems: listed.problems, home }
+        })
+        const { sessions, tabs, problems, home } = raw
         return {
           sessions: sessions.map(
             // WHY: explicit field allowlist keeps server-only `orcaSessionId` out of the browser Panel (ADR-0088, ADR-0039 item 7).
@@ -3102,20 +3342,22 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
       writes: () => false,
       queued: false,
       async run() {
-        const latest: Record<string, PanelMessageStatus> = {}
-        // Newest first: the first one met for a Session is its latest.
-        for (const m of await messages(await getRuntime(), { limit: 200, persist: !readOnly }))
-          latest[m.toSessionId] ??= {
-            id: m.id,
-            status: m.status,
-            sentAt: m.sentAt,
-            to: m.to,
-            ...(m.from ? { from: m.from } : {}),
-            ...(m.status === 'paste-needed' || m.status === 'unknown' ? { pasteText: m.pasteText } : {}),
-            ...(m.note ? { note: m.note } : {}),
-            ...(m.needsApproval ? { needsApproval: true as const } : {}),
-          }
-        return { latest }
+        return coalesce('sessions:messages', async () => {
+          const latest: Record<string, PanelMessageStatus> = {}
+          // Newest first: the first one met for a Session is its latest.
+          for (const m of await messages(await getRuntime(), { limit: 200, persist: !readOnly }))
+            latest[m.toSessionId] ??= {
+              id: m.id,
+              status: m.status,
+              sentAt: m.sentAt,
+              to: m.to,
+              ...(m.from ? { from: m.from } : {}),
+              ...(m.status === 'paste-needed' || m.status === 'unknown' ? { pasteText: m.pasteText } : {}),
+              ...(m.note ? { note: m.note } : {}),
+              ...(m.needsApproval ? { needsApproval: true as const } : {}),
+            }
+          return { latest }
+        })
       },
     },
     // Receiving Messages (ADR-0045): whether each Claude settings file lets its sessions show a Message at once, and
@@ -3151,8 +3393,9 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
     // Auto Handoff (spec §3.17): readiness reads only; configure shows the config change unless `confirm`.
     '/api/handoff/status': {
       writes: () => false,
+      queued: false,
       async run() {
-        return handoffStatus(await getRuntime())
+        return coalesce('handoff:status', async () => handoffStatus(await getRuntime()))
       },
     },
     '/api/handoff/configure': {
@@ -3244,7 +3487,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
       writes: () => false,
       queued: false,
       async run() {
-        return unattendedView(await getRuntime(), readOnly, liveSessions)
+        return coalesce('unattended', async () => unattendedView(await getRuntime(), readOnly, liveSessions))
       },
     },
     // Turns it on now: `slotEnd`, `for` (4h, 12h) or `until` (07:30, the next time it is 07:30; or a date and time).
@@ -3537,6 +3780,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
     // Manual offline diagnosis: cached Guard state and a local TCP probe, never an online trace.
     '/api/network/diagnose': {
       writes: () => false,
+      queued: false,
       async run() {
         const diagnosis = await (await getRuntime()).networkDiagnose()
         return view === 'network' ? rememberNetworkFacts(diagnosis) : diagnosis
@@ -3639,12 +3883,15 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
     // The Auto Handoff page (spec §3.17): where work would go next and the last hand-overs. Reads only.
     '/api/handoff/overview': {
       writes: () => false,
+      queued: false,
       async run() {
-        const rt = await getRuntime()
-        // The Handoff Rules and where work would go now, also while it is off (spec §3.17 "接力规则").
-        const overview = await handoffOverview(rt, { always: true })
-        const { rules, apiUndecided } = await handoffRulesView(rt, overview)
-        return { ...overview, rules, apiUndecided }
+        return coalesce('handoff:overview', async () => {
+          const rt = await getRuntime()
+          // The Handoff Rules and where work would go now, also while it is off (spec §3.17 "接力规则").
+          const overview = await handoffOverview(rt, { always: true })
+          const { rules, apiUndecided } = await handoffRulesView(rt, overview)
+          return { ...overview, rules, apiUndecided }
+        })
       },
     },
     // Turning it on in one step (ADR-0013): without `confirm` only the plan; with it, every step in order.
@@ -4038,26 +4285,28 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
       writes: () => false,
       queued: false,
       async run() {
-        const rt = await getRuntime()
-        const home = rt.paths.home
-        const st = await rt.orcaStatus()
-        return {
-          shim: {
-            ...st.shim,
-            shimPath: tildify(st.shim.shimPath, home),
-            shimDir: tildify(st.shim.shimDir, home),
-            profileFile: tildify(st.shim.profileFile, home),
-            ...(st.shim.realAgyPath ? { realAgyPath: tildify(st.shim.realAgyPath, home) } : {}),
-            ...(st.shim.shadowedBy ? { shadowedBy: tildify(st.shim.shadowedBy, home) } : {}),
-          },
-          orca: st.orca,
-          target: st.target,
-          options: st.options,
-          autoTag: st.autoTag,
-          surface: st.surface,
-          agyAccountCount: st.agyAccountCount,
-          nonMainBoundCount: st.nonMainBoundCount,
-        }
+        return coalesce('orca:status', async () => {
+          const rt = await getRuntime()
+          const home = rt.paths.home
+          const st = await rt.orcaStatus()
+          return {
+            shim: {
+              ...st.shim,
+              shimPath: tildify(st.shim.shimPath, home),
+              shimDir: tildify(st.shim.shimDir, home),
+              profileFile: tildify(st.shim.profileFile, home),
+              ...(st.shim.realAgyPath ? { realAgyPath: tildify(st.shim.realAgyPath, home) } : {}),
+              ...(st.shim.shadowedBy ? { shadowedBy: tildify(st.shim.shadowedBy, home) } : {}),
+            },
+            orca: st.orca,
+            target: st.target,
+            options: st.options,
+            autoTag: st.autoTag,
+            surface: st.surface,
+            agyAccountCount: st.agyAccountCount,
+            nonMainBoundCount: st.nonMainBoundCount,
+          }
+        })
       },
     },
     '/api/orca/target': {
@@ -4218,12 +4467,13 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
   }
 
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<boolean> => {
-    let pathname: string
+    let reqUrl: URL
     try {
-      pathname = new URL(req.url ?? '/', 'http://x').pathname
+      reqUrl = new URL(req.url ?? '/', 'http://x')
     } catch {
       return false
     }
+    const pathname = reqUrl.pathname
     if (basePath && pathname !== basePath && !pathname.startsWith(`${basePath}/`)) return false
     const sub = pathname.slice(basePath.length) || '/'
 
@@ -4231,15 +4481,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
       const host = (req.headers.host ?? '').toLowerCase()
       if (!allowed.has(host)) throw new HttpError(403, 'host not allowed')
       const method = req.method ?? 'GET'
-      const networkGetRoutes = new Set([
-        '/',
-        '/index.html',
-        '/favicon.svg',
-        '/icon.svg',
-        '/api/health',
-        '/api/session',
-      ])
-      if (view === 'network' && (method === 'GET' || method === 'HEAD') && !networkGetRoutes.has(sub))
+      if (view === 'network' && (method === 'GET' || method === 'HEAD') && !NETWORK_GET_ROUTES.has(sub))
         throw new HttpError(404, 'not found')
 
       if (method === 'GET' || method === 'HEAD') {
@@ -4312,34 +4554,25 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           const nonce = randomBytes(16).toString('base64')
           // ADR-0114: where this Panel is opened, so `sideby orca launch-link` links to it.
           const address = `http://${host}${basePath}`
-          if (view === 'accounts' && !readOnly && method === 'GET') {
-            void getRuntime()
-              .then((rt) => recordPanelAddress(rt.paths.stateDir, address))
-              .catch(() => {})
+          // WHY: call getRuntime() at most once per GET / instead of separately for panel address, panel config, and colors.
+          const rt =
+            method === 'HEAD' || view === 'network' ? undefined : await getRuntime().catch(() => undefined)
+          if (rt?.paths?.stateDir && view === 'accounts' && !readOnly) {
+            void recordPanelAddress(rt.paths.stateDir, address).catch(() => {})
           }
           // The theme and language in config (spec §3.29), so the first paint has them; a config that cannot be
           // read leaves the defaults, and /api/state reports the problem.
-          const panel =
-            method === 'HEAD' || view === 'network'
-              ? undefined
-              : await getRuntime().then(
-                  (rt) => rt.config.panel,
-                  () => undefined,
-                )
+          const panel = rt?.config?.panel
           // The user's Theme under the Portal's colors (spec §3.34): `?theme=preview` shows the Theme `sideby theme
           // preview` set, for this load only. A Theme that cannot be read leaves the default and Settings says why.
-          const preview = new URL(req.url ?? '/', 'http://x').searchParams.get('theme') === 'preview'
-          const colors =
-            method === 'HEAD' || view === 'network'
-              ? undefined
-              : await getRuntime().then(
-                  async (rt) =>
-                    (preview ? await previewColors(rt.paths) : undefined) ??
-                    (rt.config.panel?.colorTheme && rt.config.panel.colorTheme !== NO_THEME
-                      ? await resolveColors(rt.paths, rt.config.panel.colorTheme)
-                      : undefined),
-                  () => undefined,
-                )
+          const preview = reqUrl.searchParams.get('theme') === 'preview'
+          const colors = !rt?.paths
+            ? undefined
+            : await (async () =>
+                (preview ? await previewColors(rt.paths) : undefined) ??
+                (rt.config?.panel?.colorTheme && rt.config.panel.colorTheme !== NO_THEME
+                  ? await resolveColors(rt.paths, rt.config.panel.colorTheme)
+                  : undefined))().catch(() => undefined)
           // No Theme chosen: the page's own tokens (the Default Theme) under the Portal's. A chosen Theme, even the
           // Default one, wins over the Portal's colors.
           const pageTheme = colors ? layerTheme(colors, theme) : theme
@@ -4384,43 +4617,59 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         }
         // The mark, for a Portal's tab and for this page's favicon (ADR-0006 amendment).
         if (sub === '/icon.svg' || sub === '/favicon.svg') {
+          const asset = STATIC_SVGS[sub]
+          if (req.headers['if-none-match'] === asset.etag) {
+            res.writeHead(304, {
+              etag: asset.etag,
+              'cache-control': 'no-cache',
+              'x-content-type-options': 'nosniff',
+            })
+            res.end()
+            return true
+          }
           res.writeHead(200, {
             'content-type': 'image/svg+xml; charset=utf-8',
             'cache-control': 'no-cache',
+            etag: asset.etag,
             'x-content-type-options': 'nosniff',
           })
-          res.end(method === 'HEAD' ? undefined : sub === '/icon.svg' ? ICON_SVG : FAVICON_SVG)
+          res.end(method === 'HEAD' ? undefined : asset.body)
           return true
         }
         if (sub === '/api/health') {
-          send(res, 200, { app: 'sideby', version, build })
+          sendRawJson(res, 200, healthJson)
           return true
         }
         // The page fetches a fresh token here after the server restarted (a new process, a new token).
         // It reveals nothing a same-origin read of the page does not; a cross-site page cannot read it.
         if (sub === '/api/session') {
           if (req.headers['sec-fetch-site'] === 'cross-site') throw new HttpError(403, 'origin not allowed')
-          send(res, 200, { token })
+          sendRawJson(res, 200, sessionJson)
           return true
         }
         // Themes (spec §3.34): every Theme with its swatches and problems, and the one in use.
         if (sub === '/api/themes') {
-          send(res, 200, await themesView(await getRuntime(), theme))
+          send(res, 200, await coalesce('themes', async () => themesView(await getRuntime(), theme)))
           return true
         }
         if (sub === '/api/terminals') {
-          send(res, 200, await terminalsView(await getRuntime()))
+          send(res, 200, await coalesce('terminals', async () => terminalsView(await getRuntime())))
           return true
         }
         // Start at login (spec §3.29): its state only; turning it on or off is the POST of the same path.
         if (sub === '/api/autostart' || sub === '/api/menubar') {
-          const rt = await getRuntime()
-          send(res, 200, await loginItemView(rt, sub === '/api/menubar' ? MENUBAR_AGENT : PANEL_AGENT))
+          send(
+            res,
+            200,
+            await coalesce(`loginItem:${sub}`, async () =>
+              loginItemView(await getRuntime(), sub === '/api/menubar' ? MENUBAR_AGENT : PANEL_AGENT),
+            ),
+          )
           return true
         }
         // Held until a Quota file changes or 25 s pass (spec §3.45, ADR-0084).
         if (sub === '/api/changes') {
-          const raw = new URL(req.url ?? '/', 'http://x').searchParams.get('since')
+          const raw = reqUrl.searchParams.get('since')
           const since = method === 'GET' && raw !== null && /^\d{1,15}$/.test(raw) ? Number(raw) : null
           const gone = new Promise((done) => res.once('close', done))
           const answer = await changes.wait(since, gone)
@@ -4428,24 +4677,26 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           return true
         }
         if (sub === '/api/state') {
-          send(
-            res,
-            200,
-            await buildState(await getRuntime(), {
+          // WHY: coalesce concurrent /api/state polls and reuse one Runtime for both buildState and liveWithin.
+          const state = await coalesce('state', async () => {
+            const rt = await getRuntime()
+            return buildState(rt, {
               version,
               build,
               readOnly,
               updates,
               readings,
+              browser: browserCached,
               // The Next pick waits for the running sessions, so it never shows a pick that moves once they are known.
               // A scan that could not list the running programs or left Accounts out counts as not known, like one
               // that came too late.
               live: async () => {
-                const scan = await liveWithin(await getRuntime(), LIVE_STATE_MS, null)
+                const scan = await liveWithin(rt, LIVE_STATE_MS, null)
                 return scan?.complete ? scan.ids : null
               },
-            }),
-          )
+            })
+          })
+          send(res, 200, state)
           return true
         }
         if (Object.hasOwn(routes, sub) || Object.hasOwn(uploads, sub)) throw new HttpError(405, 'use POST')
@@ -4453,8 +4704,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
       }
 
       if (method !== 'POST') throw new HttpError(405, 'method not allowed')
-      const networkPostRoutes = new Set(['/api/network/diagnose', '/api/ask/prompt', '/api/ask'])
-      if (view === 'network' && !networkPostRoutes.has(sub)) throw new HttpError(404, 'not found')
+      if (view === 'network' && !NETWORK_POST_ROUTES.has(sub)) throw new HttpError(404, 'not found')
       const route = Object.hasOwn(routes, sub) ? routes[sub] : undefined
       const upload = Object.hasOwn(uploads, sub) ? uploads[sub] : undefined
       if (!route && !upload) throw new HttpError(404, 'not found')
@@ -4470,11 +4720,21 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         return true
       }
       const body = (await readBody(req)) as Record<string, unknown>
-      if (readOnly && (route.writes?.(body) ?? true)) throw new HttpError(403, 'this panel is read-only')
+      const isWrite = route.writes?.(body) ?? true
+      if (readOnly && isWrite) throw new HttpError(403, 'this panel is read-only')
+      if (isWrite) {
+        rtInFlight = null
+        inFlightReads.clear()
+      }
       // Reads that record history (doctor) also run in this queue, so overlapping checks merge in order.
-      const result = await (route.queued === false ? route.run(body) : serial(() => route.run(body)))
+      const result = await (route.queued === false
+        ? route.run(body)
+        : serial(() => {
+            if (isWrite) rtInFlight = null
+            return route.run(body)
+          }))
       // A change may concern an Account whose read began before it: the next state reads again.
-      if (route.writes?.(body) ?? true) clearReadings(readings)
+      if (isWrite) invalidateReads()
       send(res, 200, result)
       return true
     } catch (err) {
@@ -4502,5 +4762,5 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
       return true
     }
   }
-  return Object.assign(handle, { token })
+  return Object.assign(handle, { token, [PANEL_CLOSE]: () => changes.close() })
 }

@@ -1,7 +1,8 @@
 // The Panel's change feed (spec §3.45, ADR-0084): while a page asks, watch the files Quota lands in and count their
 // changes, so the page reads the state within about a second instead of at its next 20-second round. Events only bump
 // a counter: no watched file is ever read here.
-import { type FSWatcher, statSync, watch } from 'node:fs'
+import { type FSWatcher, watch } from 'node:fs'
+import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 
 export interface WatchDir {
@@ -42,9 +43,10 @@ export function stateQuotaDir(stateDir: string): WatchDir {
     recursive: true,
     match: {
       test: (name) => {
+        if (!name.endsWith('.json')) return false
         const parts = name.split(/[\\/]/)
         const base = parts[parts.length - 1] ?? ''
-        return base.endsWith('.json') && !base.startsWith('.') && !OWN.has(parts[0] ?? '')
+        return !base.startsWith('.') && !OWN.has(parts[0] ?? '')
       },
     },
     gapMs: QUOTA_GAP_MS,
@@ -91,13 +93,11 @@ export function changeClock(fire: () => void, timers: Timers = realTimers) {
   }
 }
 
-const isDir = (p: string) => {
-  try {
-    return statSync(p).isDirectory()
-  } catch {
-    return false
-  }
-}
+const isDir = (p: string) =>
+  stat(p).then(
+    (s) => s.isDirectory(),
+    () => false,
+  )
 
 /**
  * The feed of one Panel. `dirs` lists what to watch; `onChange` runs once per counted change, before held requests
@@ -107,7 +107,6 @@ export function createChangeFeed(opts: { dirs: () => Promise<WatchDir[]>; onChan
   let seq = 0
   const waiters = new Set<() => void>()
   const watchers = new Map<string, FSWatcher>()
-  let lastAsk = 0
   let lastScan = 0
   let scanning: Promise<void> | null = null
   let idle: NodeJS.Timeout | undefined
@@ -117,13 +116,27 @@ export function createChangeFeed(opts: { dirs: () => Promise<WatchDir[]>; onChan
     for (const done of [...waiters]) done()
   })
 
+  function clearIdle(): void {
+    if (idle) clearTimeout(idle)
+    idle = undefined
+  }
+
+  // WHY: a one-shot idle timer armed only when no waiters remain eliminates 10s interval wakeups while a page is connected.
+  function armIdle(): void {
+    clearIdle()
+    if (waiters.size || !watchers.size) return
+    idle = setTimeout(() => {
+      idle = undefined
+      if (!waiters.size) closeAll()
+    }, IDLE_MS).unref()
+  }
+
   function closeAll(): void {
     for (const w of watchers.values()) w.close()
     watchers.clear()
     clock.stop()
     lastScan = 0
-    if (idle) clearInterval(idle)
-    idle = undefined
+    clearIdle()
   }
 
   async function scan(): Promise<void> {
@@ -135,8 +148,12 @@ export function createChangeFeed(opts: { dirs: () => Promise<WatchDir[]>; onChan
         w.close()
         watchers.delete(key)
       }
-    for (const [key, d] of want) {
-      if (watchers.has(key) || !isDir(d.dir)) continue
+    const missing = [...want.entries()].filter(([key]) => !watchers.has(key))
+    const exists = await Promise.all(missing.map(([, d]) => isDir(d.dir)))
+    for (let i = 0; i < missing.length; i++) {
+      if (!exists[i]) continue
+      const [key, d] = missing[i]!
+      if (watchers.has(key)) continue
       // A platform without recursive watching, or a folder that cannot be watched, is left out: the page polls.
       try {
         const w = watch(d.dir, { recursive: d.recursive, persistent: false }, (_event, name) => {
@@ -150,19 +167,18 @@ export function createChangeFeed(opts: { dirs: () => Promise<WatchDir[]>; onChan
         watchers.set(key, w)
       } catch {}
     }
+    if (!waiters.size) armIdle()
   }
 
   async function ensure(): Promise<void> {
-    if (!idle) {
-      idle = setInterval(() => {
-        if (!waiters.size && Date.now() - lastAsk > IDLE_MS) closeAll()
-      }, 10_000).unref()
-    }
-    if (!scanning && (!lastScan || Date.now() - lastScan > RESCAN_MS))
+    clearIdle()
+    const first = !lastScan
+    if (!scanning && (first || Date.now() - lastScan > RESCAN_MS))
       scanning = scan().finally(() => {
         scanning = null
       })
-    if (scanning) await scanning
+    // WHY: periodic rescans run without blocking an already-watching poll; only the initial scan blocks.
+    if (scanning && (first || !watchers.size)) await scanning
   }
 
   return {
@@ -171,19 +187,24 @@ export function createChangeFeed(opts: { dirs: () => Promise<WatchDir[]>; onChan
      * until `gone` settles (the request closed).
      */
     async wait(since: number | null, gone: Promise<unknown>): Promise<ChangeAnswer> {
-      lastAsk = Date.now()
       await ensure()
       const now = (): ChangeAnswer => ({
         seq,
         changed: since !== null && since !== seq,
         watching: watchers.size > 0,
       })
-      if (since === null || since !== seq || !watchers.size) return now()
+      if (since === null || since !== seq || !watchers.size) {
+        armIdle()
+        return now()
+      }
       return new Promise((resolve) => {
+        let settled = false
         const done = () => {
+          if (settled) return
+          settled = true
           clearTimeout(timer)
           waiters.delete(done)
-          lastAsk = Date.now()
+          armIdle()
           resolve(now())
         }
         const timer = setTimeout(done, HOLD_MS).unref()

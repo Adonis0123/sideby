@@ -23,7 +23,7 @@ import { type SessionHookPart, sidebyHookCommand } from './session-hooks.ts'
 import { type AgyUnattendedSummary, agyUnattendedStatus } from './unattended-agy.ts'
 import { ATTENDED_HOOK_TIMEOUT_S, type AttendedSession, listAttended } from './unattended-attended.ts'
 import { grokUnattendedStatus } from './unattended-grok.ts'
-import { listPendingDecisions } from './unattended-pending.ts'
+import { listPendingDecisions, type PendingDecision } from './unattended-pending.ts'
 import { RETRY_HOOK_TIMEOUT_S } from './unattended-retry.ts'
 import {
   ANSWER_WAIT_DEFAULT,
@@ -179,18 +179,15 @@ export async function unattendedStatus(opts: {
   readOnly?: boolean
   /** Desktop Presence probe override for tests (`ADR-0094`). */
   probeDesktop?: DesktopPresenceProbe
+  /** WHY: optional pre-read open Pending Decisions and observer avoid scanning the pending directory twice in the Panel. */
+  pendingDecisions?: readonly PendingDecision[]
+  onPending?: (open: readonly PendingDecision[]) => void
 }): Promise<UnattendedStatus> {
   const now = opts.now ?? new Date()
   const env = opts.env ?? process.env
-  const { configured, schedule, answerWait, askWhileHere, askWhileHereSet, whenAway } =
-    await readUnattendedPolicyConfig(opts.paths.configFile)
-  const override = await readUnattendedOverride(opts.paths.stateDir)
-  const session = env[UNATTENDED_ENV] === '1'
-  const state = unattendedState({ schedule, override, now, session })
-  const end = slotEnd(schedule, now)
-  const manual = activeManual(override, now.getTime())
   const probe = opts.probeDesktop ?? probeDesktopPresence
-  const presence: DesktopPresence = await probe({
+  // WHY: config, override, desktop presence, folder ownership, hook setup, pending and attended reads are independent.
+  const presenceP: Promise<DesktopPresence> = probe({
     env,
     now,
     cacheMs: UI_PRESENCE_CACHE_MS,
@@ -200,6 +197,41 @@ export async function unattendedStatus(opts: {
     source: 'none' as const,
     checkedAt: now.toISOString(),
   }))
+  const [policyCfg, override, presence, problem, agySetup, grokSetup, pendingList, attended] =
+    await Promise.all([
+      readUnattendedPolicyConfig(opts.paths.configFile),
+      readUnattendedOverride(opts.paths.stateDir),
+      presenceP,
+      ownedFolder(opts.paths.stateDir, ['unattended'], { create: false }).then(
+        () => undefined,
+        (err: Error) => err.message,
+      ),
+      opts.families.includes('agy')
+        ? agyUnattendedStatus({
+            home: opts.paths.home,
+            stateDir: opts.paths.stateDir,
+            env,
+          })
+        : Promise.resolve(undefined),
+      opts.families.includes('grok')
+        ? grokUnattendedStatus({ home: opts.paths.home, env })
+        : Promise.resolve(undefined),
+      opts.pendingDecisions !== undefined
+        ? Promise.resolve(opts.pendingDecisions)
+        : listPendingDecisions(opts.paths.stateDir, { now, prune: !opts.readOnly }),
+      presenceP.then((p) =>
+        listAttended(opts.paths.stateDir, now, {
+          prune: !opts.readOnly,
+          locked: countedLock(p),
+        }),
+      ),
+    ])
+  opts.onPending?.(pendingList)
+  const { configured, schedule, answerWait, askWhileHere, askWhileHereSet, whenAway } = policyCfg
+  const session = env[UNATTENDED_ENV] === '1'
+  const state = unattendedState({ schedule, override, now, session })
+  const end = slotEnd(schedule, now)
+  const manual = activeManual(override, now.getTime())
   const effective = effectiveUnattended({
     policy: state,
     override,
@@ -210,20 +242,6 @@ export async function unattendedStatus(opts: {
   })
   const askWhileHerePrompt =
     schedule.length > 0 && !askWhileHereSet && (Boolean(opts.probeDesktop) || hasLocalDesktopPresence(env))
-  const problem = await ownedFolder(opts.paths.stateDir, ['unattended'], { create: false }).then(
-    () => undefined,
-    (err: Error) => err.message,
-  )
-  const agySetup = opts.families.includes('agy')
-    ? await agyUnattendedStatus({
-        home: opts.paths.home,
-        stateDir: opts.paths.stateDir,
-        env,
-      })
-    : undefined
-  const grokSetup = opts.families.includes('grok')
-    ? await grokUnattendedStatus({ home: opts.paths.home, env })
-    : undefined
   return {
     ...state,
     configured,
@@ -234,11 +252,8 @@ export async function unattendedStatus(opts: {
     whenAway: { enabled: whenAway, idleMinutes: AWAY_IDLE_MINUTES },
     presence,
     effective,
-    pending: (await listPendingDecisions(opts.paths.stateDir, { now, prune: !opts.readOnly })).length,
-    attended: await listAttended(opts.paths.stateDir, now, {
-      prune: !opts.readOnly,
-      locked: countedLock(presence),
-    }),
+    pending: pendingList.length,
+    attended,
     coverage: coverageOf(opts.families, configured, {
       agy: agySetup?.status === 'enabled',
       grok: grokSetup?.status === 'enabled',

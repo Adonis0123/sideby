@@ -7,14 +7,83 @@ import { type AutostartContext, defaultExec, launchctlNote } from '../core/autos
 import { editConfigPath, loadConfig } from '../core/config.ts'
 import { UserError } from '../core/errors.ts'
 import { writeFileAtomic } from '../core/fs-safe.ts'
-import { MENUBAR_RELOAD } from './script.ts'
-import {
-  DEFAULT_MENUBAR_HOTKEY,
-  type MenubarHotkey,
-  type MenubarSort,
-  menubarHotkey,
-  menubarSort,
-} from './snapshot.ts'
+import { MENUBAR_RELOAD } from './strings.ts'
+
+// WHY: keeping hotkey/sort parsing in this module avoids pulling snapshot.ts + page-logic.ts (180 KB) and script.ts
+// (48 KB) into `sideby menubar hotkey`, `sideby menubar sort`, and the Panel handler.
+export type MenubarSort = 'order' | 'room'
+
+export function menubarSort(value: string | undefined): MenubarSort {
+  return value === 'room' ? 'room' : 'order'
+}
+
+export interface MenubarHotkey {
+  keyCode: number
+  modifiers: number
+  label: string
+}
+
+export const DEFAULT_MENUBAR_HOTKEY = 'opt+x'
+
+const KEY_CODES: Record<string, number> = {
+  a: 0,
+  s: 1,
+  d: 2,
+  f: 3,
+  h: 4,
+  g: 5,
+  z: 6,
+  x: 7,
+  c: 8,
+  v: 9,
+  b: 11,
+  q: 12,
+  w: 13,
+  e: 14,
+  r: 15,
+  y: 16,
+  t: 17,
+  '1': 18,
+  '2': 19,
+  '3': 20,
+  '4': 21,
+  '6': 22,
+  '5': 23,
+  '9': 25,
+  '7': 26,
+  '8': 28,
+  '0': 29,
+  o: 31,
+  u: 32,
+  i: 34,
+  p: 35,
+  l: 37,
+  j: 38,
+  k: 40,
+  n: 45,
+  m: 46,
+}
+
+const MODIFIERS = [
+  ['ctrl', 4096, '⌃'],
+  ['opt', 2048, '⌥'],
+  ['shift', 512, '⇧'],
+  ['cmd', 256, '⌘'],
+] as const
+
+export function menubarHotkey(value: string | undefined): MenubarHotkey | null {
+  const parts = (value ?? DEFAULT_MENUBAR_HOTKEY).toLowerCase().split('+')
+  const key = parts.pop()!
+  const keyCode = KEY_CODES[key]
+  if (keyCode === undefined || !parts.length) return null
+  const mods = MODIFIERS.filter(([name]) => parts.includes(name))
+  if (mods.length !== parts.length) return null
+  return {
+    keyCode,
+    modifiers: mods.reduce((n, [, flag]) => n + flag, 0),
+    label: mods.map(([, , sign]) => sign).join('') + key.toUpperCase(),
+  }
+}
 
 /**
  * Combinations macOS or nearly every app already uses, in the order `checkHotkey` writes them; a menu shortcut there

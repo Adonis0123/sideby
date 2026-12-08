@@ -174,8 +174,39 @@ function readBlock(file: Uint8Array, offset: number, size: number): Uint8Array {
   throw new Cut()
 }
 
+function compareBytes(a: Uint8Array, b: Uint8Array): number {
+  const n = Math.min(a.length, b.length)
+  for (let i = 0; i < n; i++) {
+    const d = (a[i] as number) - (b[i] as number)
+    if (d !== 0) return d
+  }
+  return a.length - b.length
+}
+
+function startsWithBytes(key: Uint8Array, prefix: Uint8Array): boolean {
+  if (key.length <= prefix.length) return false
+  for (let i = 0; i < prefix.length; i++) if (key[i] !== prefix[i]) return false
+  return true
+}
+
+/**
+ * WHY: LevelDB data blocks are sorted by user key and bounded by `(prevSep, sep]`; skip decompressing any block
+ * whose key range cannot overlap any requested origin prefix (skips ~99% of blocks in real Chrome profiles).
+ */
+function blockMayMatchPrefixes(
+  prevSep: Uint8Array | null,
+  sep: Uint8Array,
+  prefixes: readonly Uint8Array[],
+): boolean {
+  for (const p of prefixes) {
+    if (compareBytes(sep, p) < 0) continue
+    if (prevSep === null || compareBytes(prevSep, p) <= 0 || startsWithBytes(prevSep, p)) return true
+  }
+  return false
+}
+
 /** A `.ldb` (or `.sst`) table: footer → index block → data blocks. Only internal keys are taken from data blocks. */
-function readTable(buf: Uint8Array, sink: Sink): void {
+function readTable(buf: Uint8Array, sink: Sink, prefixes?: readonly Uint8Array[]): void {
   if (buf.length < 48) return
   const footer = buf.subarray(buf.length - 48)
   const magic = new DataView(footer.buffer, footer.byteOffset + 40, 8)
@@ -185,7 +216,14 @@ function readTable(buf: Uint8Array, sink: Sink): void {
   const [indexOff, p2] = varint(footer, p)
   const [indexSize] = varint(footer, p2)
   const index = readBlock(buf, indexOff, indexSize)
-  blockEntries(index, (_key, vs, ve) => {
+  let prevSep: Uint8Array | null = null
+  blockEntries(index, (sepIkey, vs, ve) => {
+    const sepUser = sepIkey.length >= 8 ? sepIkey.subarray(0, sepIkey.length - 8) : null
+    if (prefixes && sepUser && !blockMayMatchPrefixes(prevSep, sepUser, prefixes)) {
+      prevSep = sepUser
+      return
+    }
+    if (sepUser) prevSep = sepUser
     const handle = index.subarray(vs, ve)
     const [off, q] = varint(handle, 0)
     const [size] = varint(handle, q)
@@ -197,10 +235,24 @@ function readTable(buf: Uint8Array, sink: Sink): void {
       throw e
     }
     blockEntries(block, (ikey) => {
-      if (ikey.length < 8) return
-      const t = new DataView(ikey.buffer, ikey.byteOffset + ikey.length - 8, 8)
-      const tag = t.getUint32(0, true) + t.getUint32(4, true) * 2 ** 32
-      sink(ikey.subarray(0, ikey.length - 8), Math.floor(tag / 256), tag % 256 === 1)
+      const n = ikey.length
+      if (n < 8) return
+      // WHY: decode the 8-byte little-endian LevelDB tag inline instead of allocating a DataView per key.
+      const k = n - 8
+      const lo =
+        ((ikey[k] as number) |
+          ((ikey[k + 1] as number) << 8) |
+          ((ikey[k + 2] as number) << 16) |
+          ((ikey[k + 3] as number) << 24)) >>>
+        0
+      const hi =
+        ((ikey[k + 4] as number) |
+          ((ikey[k + 5] as number) << 8) |
+          ((ikey[k + 6] as number) << 16) |
+          ((ikey[k + 7] as number) << 24)) >>>
+        0
+      const tag = lo + hi * 4294967296
+      sink(ikey.subarray(0, k), Math.floor(tag / 256), (lo & 0xff) === 1)
     })
   })
 }
@@ -228,9 +280,14 @@ export async function localStorageKeys(
   const prefixes = origins.map((o) => Buffer.from(`_${o}\u0000`, 'latin1'))
   const states = new Map<string, { origin: string; name: string } & KeyState>()
   const sink: Sink = (key, seq, live) => {
-    const i = prefixes.findIndex(
-      (p) => key.length > p.length && Buffer.from(key.subarray(0, p.length)).equals(p),
-    )
+    if (key.length === 0 || key[0] !== 0x5f) return
+    let i = -1
+    for (let j = 0; j < prefixes.length; j++) {
+      if (startsWithBytes(key, prefixes[j] as Buffer)) {
+        i = j
+        break
+      }
+    }
     if (i < 0) return
     const prefix = prefixes[i] as Buffer
     const enc = key[prefix.length]
@@ -254,9 +311,10 @@ export async function localStorageKeys(
         continue
       }
       changedAt = Math.max(changedAt ?? 0, st.mtimeMs)
-      const buf = new Uint8Array(await readFile(file))
+      // WHY: Node Buffer is already a Uint8Array; pass directly without copying the whole LevelDB file.
+      const buf = await readFile(file)
       try {
-        if (table) readTable(buf, sink)
+        if (table) readTable(buf, sink, prefixes)
         else readLog(buf, sink)
       } catch (e) {
         if (!(e instanceof Cut)) throw e

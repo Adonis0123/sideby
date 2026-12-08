@@ -2,6 +2,9 @@
 
 export type MenubarLang = 'en' | 'zh'
 
+// WHY: kept in this leaf module so hotkey.ts does not import script.ts (48 KB + PNG) just for the notification name.
+export const MENUBAR_RELOAD = 'dev.sideby.menubar.reload'
+
 export const MENUBAR_STRINGS = {
   en: {
     title: '{tool} {p}%',

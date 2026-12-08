@@ -93,13 +93,39 @@ export async function processStartTime(pid: number): Promise<string | undefined>
   return psField(pid, 'lstart')
 }
 
+const LSTART_AND_CMD = /^\s*(\w{3}\s+\w{3}\s+\d{1,2}\s+[\d:]{8}\s+\d{4})\s+(.*)$/
+
+// WHY: reading lstart and command in a single ps spawn (or /proc on Linux) halves subprocess spawns per panel check.
+async function processStartAndCommand(
+  pid: number,
+  needStart: boolean,
+): Promise<{ start?: string; command?: string }> {
+  if (process.platform === 'linux') {
+    const [start, cmd] = await Promise.all([
+      needStart ? processStartTime(pid) : Promise.resolve(undefined),
+      readFile(`/proc/${pid}/cmdline`, 'utf8')
+        .then((raw) => raw.replace(/\0+$/, '').replaceAll('\0', ' ').trim() || undefined)
+        .catch(() => psField(pid, 'command')),
+    ])
+    return { ...(start ? { start } : {}), ...(cmd ? { command: cmd } : {}) }
+  }
+  if (!needStart) {
+    const command = await psField(pid, 'command')
+    return command ? { command } : {}
+  }
+  const combined = await psField(pid, 'lstart=,command')
+  const match = combined ? LSTART_AND_CMD.exec(combined) : null
+  if (match) return { start: match[1]!.trim(), command: match[2]!.trim() }
+  const [start, command] = await Promise.all([psField(pid, 'lstart'), psField(pid, 'command')])
+  return { ...(start ? { start } : {}), ...(command ? { command } : {}) }
+}
+
 /**
  * Whether a pid file's start time names this process. One written in another form (an older sideby wrote `ps -o lstart`
  * on Linux too) cannot be compared and is not held against it; the command line and the Panel's answer still have to
  * match.
  */
-async function sameStart(pid: number, recorded: string): Promise<boolean> {
-  const now = await processStartTime(pid)
+function sameStartValue(now: string | undefined, recorded: string): boolean {
   if (!now) return false
   if (now.startsWith('ticks:') !== recorded.startsWith('ticks:')) return true
   return now === recorded
@@ -120,12 +146,16 @@ async function checkPanel(rec: PanelPidFile): Promise<PanelCheck> {
   const stale = (reason: string): PanelCheck => ({ status: 'stale', reason })
   if (!rec.instance) return stale('it names no panel instance')
   if (!alive(rec.pid)) return stale(`process ${rec.pid} is not running`)
-  if (rec.processStart && !(await sameStart(rec.pid, rec.processStart)))
+  // WHY: run the process inspection and localhost /api/health probe concurrently to halve checkPanel latency.
+  const [proc, id] = await Promise.all([
+    processStartAndCommand(rec.pid, Boolean(rec.processStart)),
+    panelIdentity(rec.port),
+  ])
+  if (rec.processStart && !sameStartValue(proc.start, rec.processStart))
     return stale(`process ${rec.pid} is not the one that wrote it`)
-  const cmd = await psField(rec.pid, 'command')
+  const cmd = proc.command
   if (!(cmd && / ui( |$)/.test(cmd) && cmd.includes(`--${DETACHED_FLAG}`)))
     return stale(`process ${rec.pid} is not a sideby panel`)
-  const id = await panelIdentity(rec.port)
   if (!id)
     return {
       status: 'unconfirmed',
@@ -152,18 +182,6 @@ export async function findRunningPanel(p: Paths, port: number): Promise<string |
     if (check.status === 'stale') await rm(pidFilePath(p), { force: true })
   }
   return (await isSidebyPanel(port, panelOwner(p.home))) ? `http://127.0.0.1:${port}/` : undefined
-}
-
-/**
- * Stops this state directory's background Panel when it runs another build than `build` (or is older than build
- * ids). Only a Panel the pid file names and that answers as itself is stopped; true when one was.
- */
-async function stopOutdated(p: Paths, build: string): Promise<boolean> {
-  const rec = await readPidFile(p)
-  if (!rec) return false
-  const check = await checkPanel(rec)
-  if (check.status !== 'ours' || check.build === build) return false
-  return (await stopBackgroundPanel(p)).status === 'stopped'
 }
 
 /**
@@ -212,10 +230,21 @@ export async function startBackgroundPanel(
 ): Promise<{ url: string; reused: boolean; pid?: number; replaced?: boolean }> {
   const { paths } = opts
   const port = opts.port ?? DEFAULT_PANEL_PORT
-  // After an upgrade or reinstall the old background Panel still runs the old code: replace it.
-  const replaced = await stopOutdated(paths, buildId(opts.env))
-  const running = await findRunningPanel(paths, port)
-  if (running) return { url: running, reused: true }
+  // WHY: inspect the pid file and running panel once instead of separately in stopOutdated and findRunningPanel.
+  const build = buildId(opts.env)
+  let replaced = false
+  const rec = await readPidFile(paths)
+  if (rec) {
+    const check = await checkPanel(rec)
+    if (check.status === 'ours') {
+      if (check.build === build) return { url: rec.url, reused: true }
+      replaced = (await stopVerifiedPanel(paths, rec)).status === 'stopped'
+    } else if (check.status === 'stale') {
+      await rm(pidFilePath(paths), { force: true })
+    }
+  }
+  if (await isSidebyPanel(port, panelOwner(paths.home)))
+    return { url: `http://127.0.0.1:${port}/`, reused: true }
   await mkdir(paths.stateDir, { recursive: true, mode: 0o700 })
   return withStartLock(paths, async () => {
     // Another launch may have started one while this one waited for the lock.
@@ -338,6 +367,29 @@ export type StopResult =
   | { status: 'not-running'; detail?: string }
   | { status: 'failed'; pid: number; detail: string }
 
+// WHY: shared stop helper avoids re-running checkPanel when the caller already verified the pid record.
+async function stopVerifiedPanel(paths: Paths, rec: PanelPidFile): Promise<StopResult> {
+  try {
+    process.kill(rec.pid, 'SIGTERM')
+  } catch (err) {
+    return { status: 'failed', pid: rec.pid, detail: (err as Error).message }
+  }
+  const deadline = Date.now() + STOP_TIMEOUT_MS
+  let waitMs = 15
+  while (alive(rec.pid) && Date.now() < deadline) {
+    await sleep(waitMs)
+    if (waitMs < 100) waitMs = Math.min(100, waitMs * 2)
+  }
+  if (alive(rec.pid))
+    return {
+      status: 'failed',
+      pid: rec.pid,
+      detail: `process ${rec.pid} did not exit within ${STOP_TIMEOUT_MS / 1000} s; stop it with \`kill ${rec.pid}\``,
+    }
+  await rm(pidFilePath(paths), { force: true })
+  return { status: 'stopped', pid: rec.pid, url: rec.url }
+}
+
 /** Stops the background Panel named in the pid file, signalling it only when checkPanel confirms it. */
 export async function stopBackgroundPanel(paths: Paths): Promise<StopResult> {
   const rec = await readPidFile(paths)
@@ -348,19 +400,5 @@ export async function stopBackgroundPanel(paths: Paths): Promise<StopResult> {
     return { status: 'not-running', detail: `removed a stale pid file (${check.reason})` }
   }
   if (check.status === 'unconfirmed') return { status: 'failed', pid: rec.pid, detail: check.reason }
-  try {
-    process.kill(rec.pid, 'SIGTERM')
-  } catch (err) {
-    return { status: 'failed', pid: rec.pid, detail: (err as Error).message }
-  }
-  const deadline = Date.now() + STOP_TIMEOUT_MS
-  while (alive(rec.pid) && Date.now() < deadline) await sleep(100)
-  if (alive(rec.pid))
-    return {
-      status: 'failed',
-      pid: rec.pid,
-      detail: `process ${rec.pid} did not exit within ${STOP_TIMEOUT_MS / 1000} s; stop it with \`kill ${rec.pid}\``,
-    }
-  await rm(pidFilePath(paths), { force: true })
-  return { status: 'stopped', pid: rec.pid, url: rec.url }
+  return stopVerifiedPanel(paths, rec)
 }

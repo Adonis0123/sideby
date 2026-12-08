@@ -123,15 +123,22 @@ const EMAIL = /^[^\s@]{1,64}@[^\s@]{1,190}$/
  * Each profile's folder, display name and Google account email (`user_name`, kept only when it is an email) from
  * `Local State`; nothing else of the file is kept.
  */
+// WHY: cache parsed Chrome Local State profiles by (ino, size, mtimeMs) so warm Panel polls skip re-parsing multi-MB JSON.
+const localStateMemo = new Map<string, { sig: string; entries: ProfileEntry[] }>()
+
 async function profileEntries(userData: string, problems: string[]): Promise<ProfileEntry[] | null> {
   const file = join(userData, 'Local State')
   let text: string
+  let sig: string
   try {
     const st = await stat(file)
     if (!st.isFile() || st.size > MAX_LOCAL_STATE) {
       problems.push(`${file} is not a readable file`)
       return []
     }
+    sig = `${st.ino}:${st.size}:${st.mtimeMs}`
+    const hit = localStateMemo.get(file)
+    if (hit?.sig === sig) return hit.entries
     text = await readFile(file, 'utf8')
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null
@@ -155,36 +162,60 @@ async function profileEntries(userData: string, problems: string[]): Promise<Pro
     const email = typeof u === 'string' && EMAIL.test(u.trim()) ? u.trim() : undefined
     out.push({ dir, name, ...(email ? { email } : {}) })
   }
+  if (localStateMemo.size >= 8) localStateMemo.delete(localStateMemo.keys().next().value!)
+  localStateMemo.set(file, { sig, entries: out })
   return out
 }
 
 /** Key names per profile folder, remembered while none of its LevelDB files changed. */
-const keyMemo = new Map<string, { sig: string; value: Awaited<ReturnType<typeof localStorageKeys>> }>()
+const KEY_MEMO_MAX = 64
+const PROFILE_CONCURRENCY = 6
+type MemoKeys = {
+  sig: string
+  value: Awaited<ReturnType<typeof localStorageKeys>>
+  lower: Map<string, string[]>
+}
+const keyMemo = new Map<string, MemoKeys>()
 
-async function profileKeys(dir: string, origins: readonly string[]) {
+const isLevelDbData = (n: string) => n.endsWith('.ldb') || n.endsWith('.sst') || n.endsWith('.log')
+
+async function profileKeys(dir: string, origins: readonly string[]): Promise<MemoKeys> {
   let sig = origins.join(',')
   try {
-    for (const n of (await readdir(dir)).sort()) {
-      const st = await stat(join(dir, n)).catch(() => null)
-      if (st) sig += `|${n}:${st.size}:${st.mtimeMs}:${st.ino}`
+    // WHY: localStorageKeys reads only .ldb/.sst/.log files; statting only those in parallel cuts syscalls and avoids
+    // cache misses from Chrome LOCK/LOG churn.
+    const names = (await readdir(dir)).filter(isLevelDbData).sort()
+    const stats = await Promise.all(names.map((n) => stat(join(dir, n)).catch(() => null)))
+    for (let i = 0; i < names.length; i++) {
+      const st = stats[i]
+      if (st) sig += `|${names[i]}:${st.size}:${st.mtimeMs}:${st.ino}`
     }
   } catch {
-    return { keys: new Map<string, Set<string>>(), problems: [] as string[] }
+    return {
+      sig,
+      value: { keys: new Map<string, Set<string>>(), problems: [] as string[] },
+      lower: new Map(),
+    }
   }
   const hit = keyMemo.get(dir)
-  if (hit?.sig === sig) return hit.value
+  if (hit?.sig === sig) return hit
   const value = await localStorageKeys(dir, origins)
-  keyMemo.set(dir, { sig, value })
-  return value
+  const lower = new Map<string, string[]>()
+  for (const [origin, set] of value.keys)
+    lower.set(
+      origin,
+      [...set].map((k) => k.toLowerCase()),
+    )
+  const entry: MemoKeys = { sig, value, lower }
+  if (keyMemo.size >= KEY_MEMO_MAX) keyMemo.delete(keyMemo.keys().next().value!)
+  keyMemo.set(dir, entry)
+  return entry
 }
 
 // `_` separates, as in cursor.com's `radar_last_evaluated_<id>`; ids that hold one (`user_…`) still match whole.
 const BOUNDARY = /[A-Za-z0-9]/
 
-/** `id` appears in `key` as a whole segment: not glued to another letter or digit. */
-export function keyHasId(key: string, id: string): boolean {
-  const k = key.toLowerCase()
-  const i0 = id.toLowerCase()
+function keyHasIdLower(k: string, i0: string): boolean {
   for (let i = k.indexOf(i0); i >= 0; i = k.indexOf(i0, i + 1)) {
     const before = k[i - 1]
     const after = k[i + i0.length]
@@ -192,6 +223,11 @@ export function keyHasId(key: string, id: string): boolean {
       return true
   }
   return false
+}
+
+/** `id` appears in `key` as a whole segment: not glued to another letter or digit. */
+export function keyHasId(key: string, id: string): boolean {
+  return keyHasIdLower(key.toLowerCase(), id.toLowerCase())
 }
 
 /** Accounts that a Browser Sign-in can apply to: Subscription Accounts of Families with a website. */
@@ -219,29 +255,66 @@ export async function browserReport(rt: Runtime, accounts: readonly Account[]): 
   if (userData === null) return { ...base, found: false, profiles: [], problems }
   const entries = await profileEntries(userData, problems)
   if (entries === null) return { ...base, found: false, profiles: [], problems }
-  const ids: { ref: string; origin: string; id: string }[] = []
-  for (const a of list) {
-    const m = websiteDef(rt.families, a.family)?.match
-    if (!m) continue
-    let id: unknown
-    try {
-      id = await m.signInId(a)
-    } catch {
-      // A plugin's reader may fail; its message could quote the login file, so only the Family is named.
-      problems.push(`${a.ref}: the ${a.family} family could not read its sign-in id`)
-      continue
-    }
-    if (typeof id === 'string' && id.trim().length >= MIN_SIGN_IN_ID)
-      ids.push({ ref: a.ref, origin: m.origin, id: id.trim() })
-  }
   const origins = matchedOrigins(rt.families)
+  // WHY: reading account sign-in ids, Chrome profile LevelDB keys, and account emails concurrently removes serial I/O walls.
+  const [idReads, keyReads, emails] = await Promise.all([
+    Promise.all(
+      list.map(async (a) => {
+        const m = websiteDef(rt.families, a.family)?.match
+        if (!m) return null
+        try {
+          const id = await m.signInId(a)
+          if (typeof id === 'string' && id.trim().length >= MIN_SIGN_IN_ID) {
+            const trimmed = id.trim()
+            return { ok: true as const, ref: a.ref, origin: m.origin, idLower: trimmed.toLowerCase() }
+          }
+          return null
+        } catch {
+          // A plugin's reader may fail; its message could quote the login file, so only the Family is named.
+          return {
+            ok: false as const,
+            problem: `${a.ref}: the ${a.family} family could not read its sign-in id`,
+          }
+        }
+      }),
+    ),
+    (async () => {
+      const results = new Array<MemoKeys>(entries.length)
+      let next = 0
+      await Promise.all(
+        Array.from({ length: Math.min(PROFILE_CONCURRENCY, entries.length) }, async () => {
+          while (next < entries.length) {
+            const i = next++
+            results[i] = await profileKeys(
+              join(userData, entries[i]!.dir, 'Local Storage', 'leveldb'),
+              origins,
+            )
+          }
+        }),
+      )
+      return results
+    })(),
+    Promise.all(list.map((a) => loginEmail(rt, a))),
+  ])
+  const ids: { ref: string; origin: string; idLower: string }[] = []
+  for (const r of idReads) {
+    if (!r) continue
+    if (r.ok) ids.push({ ref: r.ref, origin: r.origin, idLower: r.idLower })
+    else problems.push(r.problem)
+  }
   const read: { e: ProfileEntry; counts: number[]; changedAt?: string }[] = []
-  for (const e of entries) {
-    const r = await profileKeys(join(userData, e.dir, 'Local Storage', 'leveldb'), origins)
+  for (let idx = 0; idx < entries.length; idx++) {
+    const e = entries[idx]!
+    const memo = keyReads[idx]!
+    const r = memo.value
     for (const p of r.problems) problems.push(`${e.name}: ${p}`)
-    const counts = ids.map(
-      ({ origin, id }) => [...(r.keys.get(origin) ?? [])].filter((k) => keyHasId(k, id)).length,
-    )
+    const counts = ids.map(({ origin, idLower }) => {
+      const keys = memo.lower.get(origin)
+      if (!keys) return 0
+      let n = 0
+      for (const k of keys) if (keyHasIdLower(k, idLower)) n++
+      return n
+    })
     const changedAt = 'changedAt' in r && r.changedAt ? new Date(r.changedAt).toISOString() : undefined
     read.push({ e, counts, ...(changedAt ? { changedAt } : {}) })
   }
@@ -266,7 +339,7 @@ export async function browserReport(rt: Runtime, accounts: readonly Account[]): 
       ...(changedAt ? { changedAt } : {}),
     }
   })
-  await narrowByEmail(rt, list, profiles)
+  narrowByEmail(list, emails, profiles)
   const choices = applyChoices(rt, list, profiles, problems)
   profiles.sort((a, b) => (b.changedAt ?? '').localeCompare(a.changedAt ?? '') || a.dir.localeCompare(b.dir))
   return { ...base, choices, found: true, profiles, problems }
@@ -286,9 +359,14 @@ async function loginEmail(rt: Runtime, account: Account): Promise<string | undef
  * "按 Google 账号收窄"). Where some of them use the Account's login email as their Google account in Chrome, only those
  * are kept. An Account found nowhere gets the one browser user, if exactly one, whose Google account is its login.
  */
-async function narrowByEmail(rt: Runtime, list: readonly Account[], profiles: BrowserProfile[]) {
-  for (const a of list) {
-    const email = await loginEmail(rt, a)
+function narrowByEmail(
+  list: readonly Account[],
+  emails: readonly (string | undefined)[],
+  profiles: BrowserProfile[],
+) {
+  for (let i = 0; i < list.length; i++) {
+    const a = list[i]!
+    const email = emails[i]
     if (!email) continue
     const same = (p: BrowserProfile) => p.email?.toLowerCase() === email
     const found = profiles.filter((p) => p.signIns.includes(a.ref))

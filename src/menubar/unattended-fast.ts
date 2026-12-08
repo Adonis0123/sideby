@@ -1,6 +1,8 @@
 // Lightweight Menu Bar Unattended snapshot helper (ADR-0094): imports only paths and leaf Unattended modules so
 // `sideby menubar snapshot --cached --unattended-only --json` skips Runtime, plugins, update checks and pruning.
 import {
+  AWAY_IDLE_MINUTES,
+  type DesktopPresence,
   type DesktopPresenceProbe,
   probeDesktopPresence,
   UI_PRESENCE_CACHE_MS,
@@ -8,20 +10,136 @@ import {
 import { resolvePaths } from '../core/paths.ts'
 import { countOpenPendingDecisions } from '../core/unattended-pending.ts'
 import {
+  clockText,
   effectiveUnattended,
   readUnattendedOverride,
   readUnattendedPolicyConfig,
   UNATTENDED_ENV,
+  type UnattendedEffective,
+  type UnattendedState,
   unattendedState,
 } from '../core/unattended-state.ts'
-import { type MenubarUnattended, menubarLang, menubarUnattended } from './snapshot.ts'
-import type { MenubarLang } from './strings.ts'
+import { fill, MENUBAR_STRINGS, type MenubarLang } from './strings.ts'
+
+export interface MenubarUnattended {
+  state: 'asking' | 'paused' | 'unattended'
+  headline: string
+  detail: string
+  checkedAt: string
+  action?: { kind: 'on-4h' | 'pause' | 'resume' | 'off'; label: string }
+  pendingCount: number
+  pendingPartial?: boolean
+  pendingLabel?: string
+}
 
 export interface MenubarUnattendedFastResult {
   schemaVersion: 1
   updatedAt: string
   lang: MenubarLang
   unattended: MenubarUnattended
+}
+
+// WHY: colocating menubarLang and menubarUnattended in this leaf module avoids importing snapshot.ts + page-logic.ts
+// (180 KB) on every menuWillOpen unattended fast-path spawn (ADR-0094).
+export function menubarLang(configured: string | undefined, system: string | undefined): MenubarLang {
+  if (configured === 'en' || configured === 'zh') return configured
+  return /^zh/i.test(system ?? '') ? 'zh' : 'en'
+}
+
+/** Formats the compact Unattended Mode section for the Menu Bar Item (`ADR-0094`). */
+export function menubarUnattended(
+  input: {
+    policy: UnattendedState
+    whenAway: boolean
+    presence: DesktopPresence
+    effective: UnattendedEffective
+    pending: number | { count: number; partial?: boolean }
+  },
+  now: Date,
+  lang: MenubarLang,
+): MenubarUnattended {
+  const s = MENUBAR_STRINGS[lang]
+  const zh = lang === 'zh'
+  const clock = (iso: string) => clockText(Date.parse(iso), now.getTime(), zh)
+  const { policy, whenAway, presence, effective, pending } = input
+  const pendingCount = typeof pending === 'number' ? pending : pending.count
+  const pendingPartial = typeof pending === 'number' ? false : Boolean(pending.partial)
+  const pendingOut = pendingPartial
+    ? {
+        pendingCount,
+        pendingPartial: true,
+        pendingLabel:
+          pendingCount > 0 ? fill(s.uaPendingPartialSome, { n: pendingCount }) : s.uaPendingPartial,
+      }
+    : pendingCount > 0
+      ? { pendingCount, pendingLabel: fill(s.uaPending, { n: pendingCount }) }
+      : { pendingCount: 0 }
+  if (effective.state === 'asking') {
+    const headline = presence.state === 'here' ? s.uaAskingHere : s.uaAsking
+    const detail =
+      policy.reason === 'slot'
+        ? policy.until
+          ? fill(s.uaAskingSlot, { time: clock(policy.until) })
+          : s.uaAskingSlotEndless
+        : whenAway
+          ? fill(s.uaAskingWhenAway, { m: AWAY_IDLE_MINUTES })
+          : policy.next
+            ? fill(s.uaAskingNext, { time: clock(policy.next.at) })
+            : s.uaAskingIdle
+    return {
+      state: 'asking',
+      headline,
+      detail,
+      checkedAt: presence.checkedAt,
+      action: { kind: 'on-4h', label: s.uaActOn4h },
+      ...pendingOut,
+    }
+  }
+  if (effective.state === 'paused') {
+    const headline = effective.until ? fill(s.uaPausedAt, { time: clock(effective.until) }) : s.uaPausedOpen
+    return {
+      state: 'paused',
+      headline,
+      detail: s.uaPausedDetail,
+      checkedAt: presence.checkedAt,
+      action: { kind: 'resume', label: s.uaActResume },
+      ...pendingOut,
+    }
+  }
+  const headline =
+    effective.reason === 'slot-locked' || effective.reason === 'away-locked'
+      ? s.uaUnattendedLocked
+      : effective.reason === 'slot-idle' || effective.reason === 'away-idle'
+        ? s.uaUnattendedIdle
+        : effective.reason === 'manual'
+          ? s.uaUnattendedManual
+          : s.uaUnattendedSlot
+  const detail = effective.until
+    ? fill(s.uaUnattendedUntil, { time: clock(effective.until) })
+    : effective.reason.startsWith('away-')
+      ? s.uaUnattendedAwayDetail
+      : s.uaUnattendedSlotDetail
+  const action =
+    effective.reason === 'session'
+      ? undefined
+      : effective.reason === 'manual'
+        ? ({ kind: 'off', label: s.uaActOff } as const)
+        : policy.reason === 'slot'
+          ? ({
+              kind: 'pause',
+              label: effective.until
+                ? fill(s.uaActPauseUntil, { time: clock(effective.until) })
+                : s.uaActPause,
+            } as const)
+          : ({ kind: 'pause', label: s.uaActPauseHour } as const)
+  return {
+    state: 'unattended',
+    headline,
+    detail,
+    checkedAt: presence.checkedAt,
+    ...(action ? { action } : {}),
+    ...pendingOut,
+  }
 }
 
 /**

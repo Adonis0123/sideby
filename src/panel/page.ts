@@ -62,14 +62,17 @@ export interface PageOptions {
   panel?: { theme?: string; language?: string }
 }
 
+const SCRIPT_JSON_ESCAPE: Record<string, string> = {
+  '<': '\\u003c',
+  '>': '\\u003e',
+  '&': '\\u0026',
+  '\u2028': '\\u2028',
+  '\u2029': '\\u2029',
+}
+
 /** JSON that is safe inside a `<script>` element: no `</script>`, `<!--` or line separators survive. */
 export function jsonForScript(value: unknown): string {
-  return JSON.stringify(value)
-    .replace(/</g, '\\u003c')
-    .replace(/>/g, '\\u003e')
-    .replace(/&/g, '\\u0026')
-    .replace(/\u2028/g, '\\u2028')
-    .replace(/\u2029/g, '\\u2029')
+  return JSON.stringify(value).replace(/[<>&\u2028\u2029]/g, (ch) => SCRIPT_JSON_ESCAPE[ch]!)
 }
 
 function attr(value: string): string {
@@ -83,56 +86,41 @@ const SKELETON_STAT = `<div class="stat"><span class="sk sk-stat w70"></span></d
 /** The "Best to use now" card's place (spec §3.45), so the summary opens at its final size. */
 const SKELETON_PICK = `<div class="stat stat-pick"><span class="sk sk-pick"></span></div>`
 
-export function renderPage(opts: PageOptions): string {
-  const nonce = opts.nonce ? ` nonce="${attr(opts.nonce)}"` : ''
-  const theme = opts.theme ?? resolveTheme(undefined)
-  const scheme = theme.colorScheme === 'auto' ? 'light dark' : theme.colorScheme
-  const lang = opts.lang ?? 'auto'
-  const boot = jsonForScript({
-    basePath: opts.basePath,
-    token: opts.token,
-    version: opts.version ?? '',
-    build: opts.build ?? '',
-    local: opts.local ?? null,
-    readOnly: Boolean(opts.readOnly),
-    updates: opts.updates !== false,
-    ask: opts.ask ?? null,
-    open: opts.open ?? null,
-    colorScheme: theme.colorScheme,
-    lang,
-    panel: opts.panel ?? {},
-    // Built-in Theme names and the default, for the Theme row in Settings before /api/themes answers.
-    themes: {
-      default: DEFAULT_THEME_ID,
-      names: Object.fromEntries(BUILTIN_THEMES.map((t) => [t.id, t.name])),
-    },
-    warn: QUOTA_WARN_PERCENT,
-    fail: QUOTA_FAIL_PERCENT,
-    longWarn: QUOTA_LONG_WARN_PERCENT,
-    longFail: QUOTA_LONG_FAIL_PERCENT,
-    usageDays: USAGE_DAYS,
-    // The alias rules of the config, so the new-account dialog checks a short command as sideby will.
-    aliasPattern: ALIAS_NAME.source,
-    reservedAliases: [...RESERVED_ALIASES],
-    // The command that installs the sideby Agent Skill, which the Panel offers so an AI assistant can do the same.
-    skillInstall: SKILL_INSTALL,
-    // sideby's repository for the header link, set by the script: the page itself names no outside address.
-    repoUrl: REPO_URL,
-  })
-  return `<!doctype html>
-<html lang="${lang === 'zh' ? 'zh-CN' : 'en'}">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="${scheme}">
-<meta name="referrer" content="no-referrer">
-<title>sideby</title>
-<link rel="icon" type="image/svg+xml" href="${attr(opts.basePath)}/favicon.svg?v=${FAVICON_VERSION}">
-<style${nonce}>${pageStyles(theme)}</style>
-<script${nonce}>document.documentElement.dataset.width = (${widthTier})(window.innerWidth)</script>
-</head>
-<body${theme.header === 'bar' ? ' class="header-bar"' : ''}>
-<header class="top">
+// WHY: catalog, commands, i18n, theme names and inline CSS are static per process/theme; lazy memoization avoids
+// re-serializing ~300 KB of JSON and rebuilding 1.4 MB of static markup on every GET / without slowing module load.
+let defaultThemeMemo: ResolvedTheme | undefined
+let staticThemeNamesMemo: Record<string, { en: string; zh: string }> | undefined
+let staticReservedAliasesMemo: string[] | undefined
+let staticDataScriptsMemo: string | undefined
+let widthScriptBodyMemo: string | undefined
+let bodyPrefixMemo: string | undefined
+let bodySuffixMemo: string | undefined
+const STYLE_CACHE_MAX = 16
+const styleCache = new Map<string, string>()
+
+function cachedPageStyles(theme: ResolvedTheme): string {
+  const key = `${theme.colorScheme}\0${theme.header}\0${theme.light.join(';')}\0${theme.dark.join(';')}`
+  const hit = styleCache.get(key)
+  if (hit !== undefined) return hit
+  const css = pageStyles(theme)
+  if (styleCache.size >= STYLE_CACHE_MAX) styleCache.delete(styleCache.keys().next().value!)
+  styleCache.set(key, css)
+  return css
+}
+
+function staticDataScripts(): string {
+  if (staticDataScriptsMemo === undefined) {
+    staticDataScriptsMemo =
+      `<script type="application/json" id="sideby-catalog">${jsonForScript({ entries: SEARCH_CATALOG, common: COMMON_ENTRIES })}</script>\n` +
+      `<script type="application/json" id="sideby-commands">${jsonForScript(commandListForPage())}</script>\n` +
+      `<script type="application/json" id="sideby-i18n">${jsonForScript(MESSAGES)}</script>`
+  }
+  return staticDataScriptsMemo
+}
+
+function bodyPrefix(): string {
+  if (bodyPrefixMemo === undefined) {
+    bodyPrefixMemo = `<header class="top">
   <div class="top-in">
     <div class="brand">
       <span class="logo" aria-hidden="true">${MARK_IMG}</span>
@@ -148,7 +136,14 @@ export function renderPage(opts: PageOptions): string {
       <button id="cmds-btn" class="btn" type="button" aria-haspopup="dialog" aria-label="Commands (?)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17l6-5-6-5M12 19h8"/></svg><span class="hide-sm" data-i18n="cmds.button">Commands</span><kbd class="kbd-inline hide-sm" aria-hidden="true">?</kbd></button>
       <button id="ask-ai" class="btn" type="button" aria-haspopup="dialog" aria-label="Let AI do it"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9h12a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2zM12 5v4M9.5 13.5v1M14.5 13.5v1"/></svg><span class="hide-sm" data-i18n="ask.button">Let AI do it</span></button>
       <a id="repo" class="icon-btn repo-link" target="_blank" rel="noopener noreferrer" aria-label="sideby on GitHub" title="sideby on GitHub" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${GITHUB_MARK}"/></svg></a>
-      <button id="settings" class="btn" type="button" aria-haspopup="dialog" aria-expanded="false"${lang === 'auto' ? '' : ' hidden'}><span data-i18n="set.button">Settings</span></button>
+      <button id="settings" class="btn" type="button" aria-haspopup="dialog" aria-expanded="false"`
+  }
+  return bodyPrefixMemo
+}
+
+function bodySuffix(): string {
+  if (bodySuffixMemo === undefined) {
+    bodySuffixMemo = `><span data-i18n="set.button">Settings</span></button>
       <button id="refresh" class="btn" type="button" aria-label="Refresh"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg><span class="hide-sm" data-i18n="top.refresh">Refresh</span></button>
     </div>
   </div>
@@ -174,12 +169,68 @@ export function renderPage(opts: PageOptions): string {
 </main>
 <div id="conn" class="conn" role="status" hidden></div>
 <div id="toasts" class="toasts" aria-live="polite" popover="manual"></div>
-<script type="application/json" id="sideby-boot">${boot}</script>
-<script type="application/json" id="sideby-catalog">${jsonForScript({ entries: SEARCH_CATALOG, common: COMMON_ENTRIES })}</script>
-<script type="application/json" id="sideby-commands">${jsonForScript(commandListForPage())}</script>
-<script type="application/json" id="sideby-i18n">${jsonForScript(MESSAGES)}</script>
-<script${nonce}>${PAGE_SCRIPT}</script>
-</body>
-</html>
-`
+<script type="application/json" id="sideby-boot">`
+  }
+  return bodySuffixMemo
+}
+
+export function renderPage(opts: PageOptions): string {
+  const nonce = opts.nonce ? ` nonce="${attr(opts.nonce)}"` : ''
+  if (!opts.theme && defaultThemeMemo === undefined) defaultThemeMemo = resolveTheme(undefined)
+  const theme = opts.theme ?? defaultThemeMemo!
+  const scheme = theme.colorScheme === 'auto' ? 'light dark' : theme.colorScheme
+  const lang = opts.lang ?? 'auto'
+  if (staticThemeNamesMemo === undefined)
+    staticThemeNamesMemo = Object.fromEntries(BUILTIN_THEMES.map((t) => [t.id, t.name]))
+  if (staticReservedAliasesMemo === undefined) staticReservedAliasesMemo = [...RESERVED_ALIASES]
+  if (widthScriptBodyMemo === undefined)
+    widthScriptBodyMemo = `document.documentElement.dataset.width = (${widthTier})(window.innerWidth)`
+  const themeNames = staticThemeNamesMemo
+  const reservedAliases = staticReservedAliasesMemo
+  const widthBody = widthScriptBodyMemo
+  const boot = jsonForScript({
+    basePath: opts.basePath,
+    token: opts.token,
+    version: opts.version ?? '',
+    build: opts.build ?? '',
+    local: opts.local ?? null,
+    readOnly: Boolean(opts.readOnly),
+    updates: opts.updates !== false,
+    ask: opts.ask ?? null,
+    open: opts.open ?? null,
+    colorScheme: theme.colorScheme,
+    lang,
+    panel: opts.panel ?? {},
+    // Built-in Theme names and the default, for the Theme row in Settings before /api/themes answers.
+    themes: {
+      default: DEFAULT_THEME_ID,
+      names: themeNames,
+    },
+    warn: QUOTA_WARN_PERCENT,
+    fail: QUOTA_FAIL_PERCENT,
+    longWarn: QUOTA_LONG_WARN_PERCENT,
+    longFail: QUOTA_LONG_FAIL_PERCENT,
+    usageDays: USAGE_DAYS,
+    // The alias rules of the config, so the new-account dialog checks a short command as sideby will.
+    aliasPattern: ALIAS_NAME.source,
+    reservedAliases,
+    // The command that installs the sideby Agent Skill, which the Panel offers so an AI assistant can do the same.
+    skillInstall: SKILL_INSTALL,
+    // sideby's repository for the header link, set by the script: the page itself names no outside address.
+    repoUrl: REPO_URL,
+  })
+  return (
+    `<!doctype html>\n<html lang="${lang === 'zh' ? 'zh-CN' : 'en'}">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<meta name="color-scheme" content="${scheme}">\n<meta name="referrer" content="no-referrer">\n<title>sideby</title>\n<link rel="icon" type="image/svg+xml" href="${attr(opts.basePath)}/favicon.svg?v=${FAVICON_VERSION}">\n<style${nonce}>` +
+    cachedPageStyles(theme) +
+    `</style>\n<script${nonce}>${widthBody}</script>\n</head>\n<body${theme.header === 'bar' ? ' class="header-bar"' : ''}>\n` +
+    bodyPrefix() +
+    (lang === 'auto' ? '' : ' hidden') +
+    bodySuffix() +
+    boot +
+    `</script>\n` +
+    staticDataScripts() +
+    `\n<script${nonce}>` +
+    PAGE_SCRIPT +
+    `</script>\n</body>\n</html>\n`
+  )
 }

@@ -82,23 +82,137 @@ export function runBounded(
   })
 }
 
+// WHY: short-lived per-env caches inside systemOrca avoid repeated `which`, `orca terminal list` (~250ms) and
+// per-PID `ps eww` spawns within one Orca context while isolating distinct environments (e.g. different HOME/ORCA_*).
+const ORCA_BIN_TTL_MS = 60_000
+const ORCA_BIN_MISSING_TTL_MS = 10_000
+const ORCA_LIST_TTL_MS = 3_000
+const ORCA_ENV_TTL_MS = 15_000
+const ORCA_ENV_CACHE_MAX = 256
+
+interface OrcaListEntry {
+  at: number
+  value?: { exitCode: number; stdout: string }
+  inFlight?: Promise<{ exitCode: number; stdout: string }>
+}
+
+interface OrcaContextCache {
+  sig: string
+  bin?: { at: number; bin: string | null }
+  procs: ReturnType<typeof systemDeps>
+  listCache: Map<number, OrcaListEntry>
+  envCache: Map<string, { at: number; value: string | undefined }>
+}
+
+const orcaContextCache = new WeakMap<Env, OrcaContextCache>()
+
+function envSignature(env: Env): string {
+  const keys = Object.keys(env).sort()
+  let out = ''
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i]!
+    const v = env[k]
+    if (v !== undefined) out += `${k}=${v}\0`
+  }
+  return out
+}
+
+function contextFor(env: Env): OrcaContextCache {
+  const sig = envSignature(env)
+  const hit = orcaContextCache.get(env)
+  if (hit && hit.sig === sig) return hit
+  const next: OrcaContextCache = {
+    sig,
+    procs: systemDeps(env),
+    listCache: new Map(),
+    envCache: new Map(),
+  }
+  orcaContextCache.set(env, next)
+  return next
+}
+
+function isTerminalListArgs(args: readonly string[]): boolean {
+  return (
+    args.length === 5 &&
+    args[0] === 'terminal' &&
+    args[1] === 'list' &&
+    args[2] === '--json' &&
+    args[3] === '--limit' &&
+    args[4] === '1000'
+  )
+}
+
 /** The real Orca CLI (`orca` on PATH, else the macOS app's copy) and the real process environment reader. */
 export function systemOrca(env: Env, opts: { timeoutMs?: number } = {}): OrcaDeps {
-  const bin = async (): Promise<string> => {
+  const timeoutKey = opts.timeoutMs ?? 5000
+  const bin = async (ctx: OrcaContextCache): Promise<string> => {
+    const now = Date.now()
+    const hit = ctx.bin
+    if (hit && now - hit.at < (hit.bin ? ORCA_BIN_TTL_MS : ORCA_BIN_MISSING_TTL_MS)) {
+      if (hit.bin) return hit.bin
+      throw new Error('Orca is not installed')
+    }
     const onPath = await which('orca', env)
-    if (onPath) return onPath
+    if (onPath) {
+      ctx.bin = { at: now, bin: onPath }
+      return onPath
+    }
     if (process.platform === 'darwin') {
       try {
         await access(ORCA_APP_CLI, constants.X_OK)
+        ctx.bin = { at: now, bin: ORCA_APP_CLI }
         return ORCA_APP_CLI
       } catch {}
     }
+    ctx.bin = { at: now, bin: null }
     throw new Error('Orca is not installed')
   }
-  const procs = systemDeps(env)
   return {
-    run: async (args) => runBounded(await bin(), args, env, opts),
-    envVar: (pid, name) => procs.envVar(pid, name),
+    run: async (args) => {
+      const ctx = contextFor(env)
+      if (isTerminalListArgs(args)) {
+        const now = Date.now()
+        const entry = ctx.listCache.get(timeoutKey)
+        if (entry?.value && now - entry.at < ORCA_LIST_TTL_MS) return entry.value
+        if (entry?.inFlight) return entry.inFlight
+        const pending = (async () => {
+          try {
+            // WHY: resolve bin() inside try so a missing binary clears inFlight instead of poisoning subsequent calls.
+            const resolved = await bin(ctx)
+            const answer = await runBounded(resolved, args, env, opts)
+            ctx.listCache.set(timeoutKey, { at: Date.now(), value: answer })
+            return answer
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') ctx.bin = undefined
+            ctx.listCache.delete(timeoutKey)
+            throw err
+          }
+        })()
+        ctx.listCache.set(timeoutKey, { at: now, inFlight: pending })
+        return pending
+      }
+      ctx.listCache.clear()
+      const resolved = await bin(ctx)
+      try {
+        return await runBounded(resolved, args, env, opts)
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') ctx.bin = undefined
+        throw err
+      }
+    },
+    envVar: async (pid, name) => {
+      const ctx = contextFor(env)
+      if (name === ORCA_HANDLE_VAR) {
+        const key = `${pid}\0${name}`
+        const hit = ctx.envCache.get(key)
+        if (hit && Date.now() - hit.at < ORCA_ENV_TTL_MS) return hit.value
+        const value = await ctx.procs.envVar(pid, name)
+        if (ctx.envCache.size >= ORCA_ENV_CACHE_MAX) ctx.envCache.delete(ctx.envCache.keys().next().value!)
+        ctx.envCache.set(key, { at: Date.now(), value })
+        return value
+      }
+      return ctx.procs.envVar(pid, name)
+    },
   }
 }
 
@@ -145,12 +259,19 @@ export async function orcaTabs(
   if (!withPid.length) return out
   const live = await orcaHandles(deps)
   if (!live.size) return out
+  // WHY: shared-process Hosts (e.g. agy acp) report multiple sessions on one PID; query each unique PID once.
+  const uniquePids = [...new Set(withPid.map((s) => s.pid!))]
+  const handleByPid = new Map<number, string | undefined>()
   await Promise.all(
-    withPid.map(async (s) => {
-      const handle = await deps.envVar(s.pid!, ORCA_HANDLE_VAR).catch(() => undefined)
-      if (handle && live.has(handle)) out.set(s.sessionId, handle)
+    uniquePids.map(async (pid) => {
+      const handle = await deps.envVar(pid, ORCA_HANDLE_VAR).catch(() => undefined)
+      handleByPid.set(pid, handle)
     }),
   )
+  for (const s of withPid) {
+    const handle = handleByPid.get(s.pid!)
+    if (handle && live.has(handle)) out.set(s.sessionId, handle)
+  }
   return out
 }
 

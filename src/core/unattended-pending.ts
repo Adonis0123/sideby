@@ -6,7 +6,7 @@
 // Both folders must be real folders of the user that nobody else can write to (`ownedFolder`); when one is not, nothing
 // is read from or written there. Files are read without following a link.
 import { randomBytes } from 'node:crypto'
-import { readdir, rm } from 'node:fs/promises'
+import { lstat, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { ownedFolder, readSmallFile, writeFileAtomic } from './fs-safe.ts'
 
@@ -64,10 +64,11 @@ async function existingDir(stateDir: string): Promise<string | null> {
 
 /** At most `PENDING_TEXT_MAX` characters (whole characters, never half of one), ending in `…` when cut. */
 export function clipPendingText(text: string): string {
-  const chars = [...text.trim()]
-  return chars.length <= PENDING_TEXT_MAX
-    ? chars.join('')
-    : `${chars.slice(0, PENDING_TEXT_MAX - 1).join('')}…`
+  const trimmed = text.trim()
+  // WHY: UTF-16 code unit length is always >= code point count, so short strings skip allocating a char array.
+  if (trimmed.length <= PENDING_TEXT_MAX) return trimmed
+  const chars = [...trimmed]
+  return chars.length <= PENDING_TEXT_MAX ? trimmed : `${chars.slice(0, PENDING_TEXT_MAX - 1).join('')}…`
 }
 
 function parse(value: unknown): PendingDecision | undefined {
@@ -98,14 +99,51 @@ function parse(value: unknown): PendingDecision | undefined {
   }
 }
 
+// WHY: memoize parsed Pending Decision files by (ino, size, mtimeMs) so repeated Panel/CLI polls avoid re-reading and
+// re-parsing hundreds of unchanged JSON files while preserving symlink/size checks via lstat + readSmallFile.
+const PENDING_MEMO_MAX = 1024
+const READ_CONCURRENCY = 32
+const pendingMemo = new Map<string, { sig: string; value: PendingDecision | undefined }>()
+
 async function readOne(file: string): Promise<PendingDecision | undefined> {
-  const text = await readSmallFile(file, 64 * 1024)
-  if (text === undefined) return undefined
-  try {
-    return parse(JSON.parse(text))
-  } catch {
+  const st = await lstat(file).catch(() => null)
+  if (!st || st.isSymbolicLink() || !st.isFile() || st.size > 64 * 1024) {
+    pendingMemo.delete(file)
     return undefined
   }
+  const sig = `${st.ino}:${st.size}:${st.mtimeMs}`
+  const hit = pendingMemo.get(file)
+  if (hit?.sig === sig) return hit.value
+  const text = await readSmallFile(file, 64 * 1024)
+  let value: PendingDecision | undefined
+  if (text !== undefined) {
+    try {
+      value = parse(JSON.parse(text))
+    } catch {
+      value = undefined
+    }
+  }
+  if (pendingMemo.size >= PENDING_MEMO_MAX) pendingMemo.delete(pendingMemo.keys().next().value!)
+  pendingMemo.set(file, { sig, value })
+  return value
+}
+
+// WHY: bounded parallel reads prevent 500-file sequential latency while avoiding EMFILE on very large directories.
+async function mapBounded<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const out = new Array<R>(items.length)
+  let next = 0
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const i = next++
+      out[i] = await fn(items[i]!)
+    }
+  })
+  await Promise.all(workers)
+  return out
 }
 
 async function readAll(stateDir: string): Promise<PendingDecision[]> {
@@ -117,10 +155,11 @@ async function readAll(stateDir: string): Promise<PendingDecision[]> {
   } catch {
     return []
   }
-  const ids = names.filter((n) => n.endsWith('.json')).map((n) => n.slice(0, -5))
-  const read = await Promise.all(
-    ids.filter((id) => ID.test(id)).map((id) => readOne(join(dir, `${id}.json`))),
-  )
+  const ids = names
+    .filter((n) => n.endsWith('.json'))
+    .map((n) => n.slice(0, -5))
+    .filter((id) => ID.test(id))
+  const read = await mapBounded(ids, READ_CONCURRENCY, (id) => readOne(join(dir, `${id}.json`)))
   return read
     .filter((d): d is PendingDecision => d !== undefined)
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id))
@@ -169,7 +208,9 @@ export async function addPendingDecision(
     text,
     ...(validWaited(input.waited) ? { waited: input.waited } : {}),
   }
-  await writeFileAtomic(join(dir, `${decision.id}.json`), `${JSON.stringify(decision)}\n`, 0o600)
+  const file = join(dir, `${decision.id}.json`)
+  await writeFileAtomic(file, `${JSON.stringify(decision)}\n`, 0o600)
+  pendingMemo.delete(file)
   return decision
 }
 
@@ -191,6 +232,7 @@ export async function withdrawPendingDecision(
   const current = await readOne(file)
   if (!current || current.at !== at.toISOString() || current.doneAt !== undefined) return
   await rm(file, { force: true }).catch(() => {})
+  pendingMemo.delete(file)
 }
 
 /**
@@ -215,11 +257,10 @@ export async function countOpenPendingDecisions(
     .filter((id) => ID.test(id))
   const partial = allIds.length > maxScan
   const ids = allIds.slice(0, maxScan)
+  // WHY: bounded parallel reads cut menu bar open-decision counting from hundreds of sequential I/O stalls to one burst.
+  const read = await mapBounded(ids, READ_CONCURRENCY, (id) => readOne(join(dir, `${id}.json`)))
   let count = 0
-  for (const id of ids) {
-    const d = await readOne(join(dir, `${id}.json`))
-    if (d && !d.doneAt) count++
-  }
+  for (const d of read) if (d && !d.doneAt) count++
   return { count, partial }
 }
 
@@ -236,7 +277,11 @@ export async function listPendingDecisions(
   const out: PendingDecision[] = []
   for (const d of await readAll(stateDir)) {
     if (d.doneAt && now - Date.parse(d.doneAt) > KEEP_DONE_MS) {
-      if (opts.prune !== false) await rm(fileOf(stateDir, d.id), { force: true }).catch(() => {})
+      if (opts.prune !== false) {
+        const p = fileOf(stateDir, d.id)
+        await rm(p, { force: true }).catch(() => {})
+        pendingMemo.delete(p)
+      }
       continue
     }
     if (opts.all || !d.doneAt) out.push(d)
@@ -252,7 +297,9 @@ export async function reopenPendingDecision(stateDir: string, id: string): Promi
   if (!d.doneAt) return d
   const { doneAt: _, ...open } = d
   await ensureDir(stateDir)
-  await writeFileAtomic(fileOf(stateDir, d.id), `${JSON.stringify(open)}\n`, 0o600)
+  const file = fileOf(stateDir, d.id)
+  await writeFileAtomic(file, `${JSON.stringify(open)}\n`, 0o600)
+  pendingMemo.delete(file)
   return open
 }
 
@@ -276,7 +323,9 @@ export async function reopenPendingDecisions(
     if (!d.doneAt) continue
     const { doneAt: _, ...open } = d
     await ensureDir(stateDir)
-    await writeFileAtomic(fileOf(stateDir, d.id), `${JSON.stringify(open)}\n`, 0o600)
+    const file = fileOf(stateDir, d.id)
+    await writeFileAtomic(file, `${JSON.stringify(open)}\n`, 0o600)
+    pendingMemo.delete(file)
     out.push(open)
   }
   return out
@@ -323,7 +372,9 @@ export async function markPendingDone(
     // Only the ones this call marks: one done already (elsewhere, a moment ago) is left out, so an Undo never opens it.
     if (d.doneAt) continue
     const done = { ...d, doneAt: at.toISOString() }
-    await writeFileAtomic(fileOf(stateDir, d.id), `${JSON.stringify(done)}\n`, 0o600)
+    const file = fileOf(stateDir, d.id)
+    await writeFileAtomic(file, `${JSON.stringify(done)}\n`, 0o600)
+    pendingMemo.delete(file)
     out.push(done)
   }
   return out
