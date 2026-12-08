@@ -42,6 +42,7 @@ export interface HandoffIo {
 export const EXIT_GRACE_MS = 10_000
 const PLAN_REFRESH_MS = 60_000
 const READY_POLL_MS = 1000
+const READY_WATCH_FALLBACK_MS = 5000
 
 const hookCommand = (family: string) => (event: HandoffHookEvent) => `sideby handoff-hook ${family} ${event}`
 
@@ -76,13 +77,17 @@ function watchReady(dir: string, runId: string): { ready: Promise<ReadyFile>; st
         resolve(r)
       }
     }
-    const timer = setInterval(() => void check(), READY_POLL_MS)
     let watcher: ReturnType<typeof watch> | undefined
     try {
-      watcher = watch(dir, () => void check())
+      // WHY: ignore writes to sibling chain files (plan.json, run-*.json) so watchReady wakes only for ready.json.
+      watcher = watch(dir, (_event, filename) => {
+        if (!filename || filename === FILES.ready) void check()
+      })
     } catch {
       // polling alone still works
     }
+    // WHY: fs.watch fires immediately on ready.json rename; keep a slower fallback timer when watching works.
+    const timer = setInterval(() => void check(), watcher ? READY_WATCH_FALLBACK_MS : READY_POLL_MS)
     stop = () => {
       clearInterval(timer)
       watcher?.close()
@@ -345,16 +350,16 @@ export async function runWithHandoff(
       // run's id into the next hop's plan.json and silence its hook.
       let stopped = false
       let pending = Promise.resolve()
+      let lastPlanKey = ''
       const writePlan = () => {
         pending = pending.then(async () => {
           try {
             // Read by the hook once the threshold is crossed, so it answers for that moment (spec §3.17 "选号" 1).
             const d = await rt.handoffDecision(account, hops.hops, { ahead: true })
             if (stopped) return
-            const plan: PlanFile = {
+            const body = {
               runId,
               brief,
-              at: new Date().toISOString(),
               decision: d.kind,
               ...(d.kind === 'pick' ? { pick: d.ref } : {}),
               ...(d.kind === 'wait' ? { until: d.until } : {}),
@@ -362,9 +367,14 @@ export async function runWithHandoff(
               threshold: settings.threshold,
               adaptive: settings.adaptive,
               ...(elig.agentBrief === false ? { agentBrief: false } : {}),
-              acceptsTo: true,
+              acceptsTo: true as const,
             }
+            // WHY: avoid atomic disk rewrites every 60 s when the handoff plan fields did not change.
+            const key = JSON.stringify(body)
+            if (key === lastPlanKey) return
+            const plan: PlanFile = { ...body, at: new Date().toISOString() }
             await writeJsonFile(join(dir, FILES.plan), plan)
+            lastPlanKey = key
           } catch {
             // the hook treats a missing plan as "do not interrupt"
           }

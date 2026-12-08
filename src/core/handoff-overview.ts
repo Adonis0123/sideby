@@ -3,7 +3,7 @@
 import { readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { HOOK_FAMILIES } from '../handoff/hook.ts'
-import type { Runtime } from '../runtime.ts'
+import { RUNTIME_HANDOFF_BATCH, type Runtime } from '../runtime.ts'
 import type { HandoffSettings } from './config.ts'
 import { isAccountDisabled } from './disabled.ts'
 import { type ChainFile, FILES, type HandoffTrigger, readJsonFile } from './handoff-chain.ts'
@@ -39,9 +39,10 @@ export async function readRecentHandoffs(stateDir: string, limit = RECENT): Prom
   )
     .sort((a, b) => b.t - a.t)
     .slice(0, SCAN_CHAINS)
+  // WHY: read the newest chain files in parallel instead of sequentially awaiting up to 40 JSON reads.
+  const chains = await Promise.all(dirs.map(({ n }) => readJsonFile<ChainFile>(join(root, n, FILES.chain))))
   const out: RecentHandoff[] = []
-  for (const { n } of dirs) {
-    const chain = await readJsonFile<ChainFile>(join(root, n, FILES.chain))
+  for (const chain of chains) {
     const hops = Array.isArray(chain?.hops) ? chain.hops : []
     for (let i = 0; i + 1 < hops.length; i++) {
       const from = hops[i]!
@@ -81,6 +82,18 @@ export async function handoffOverview(
   const subs = (await rt.accounts()).filter(
     (a) => starters.has(a.family) && a.kind === 'subscription' && !isAccountDisabled(a, dis),
   )
+  const batch = RUNTIME_HANDOFF_BATCH.get(rt)
+  // WHY: compute the shared account/quota/login candidate snapshot once for all starter accounts instead of O(N^2) handoffDecision calls.
+  if (batch && subs.length > 1) {
+    const decisions = await batch(subs)
+    const takeover = subs.map((a, i) => ({
+      ref: a.ref,
+      family: a.family,
+      starts: [...(rt.families.get(a.family)?.handoff?.starts ?? [])],
+      decision: decisions[i]!,
+    }))
+    return { settings, takeover, recent }
+  }
   const takeover = await Promise.all(
     subs.map(async (a) => {
       let decision: HandoffDecision

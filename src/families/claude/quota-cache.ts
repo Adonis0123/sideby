@@ -204,7 +204,11 @@ export type CacheRead =
  * Reads the cache. Accepts any file with a parseable `observedAt` and at least one valid window; `version`
  * is not enforced so caches written by earlier releases keep working.
  */
-export async function readQuotaCache(stateDir: string, name: string): Promise<CacheRead> {
+export async function readQuotaCache(
+  stateDir: string,
+  name: string,
+  opts?: { sessions?: boolean },
+): Promise<CacheRead> {
   const file = claudeQuotaCacheFile(stateDir, name)
   let raw: string
   try {
@@ -226,7 +230,8 @@ export async function readQuotaCache(stateDir: string, name: string): Promise<Ca
     !windows.length
   )
     return { status: 'unrecognized', detail: `${file} has no usable quota windows` }
-  const sessions = validSessions(cache.sessions)
+  // WHY: quota readers ignore per-session dedup hashes; skip regex/Date.parse over all cached sessions when not requested.
+  const sessions = opts?.sessions === false ? undefined : validSessions(cache.sessions)
   return { status: 'ok', observedAt: cache.observedAt, windows, ...(sessions ? { sessions } : {}) }
 }
 

@@ -80,6 +80,7 @@ import { applyFixes, type DoctorReport, runDoctor } from './core/doctor.ts'
 import { hostSettingsFile } from './core/edit-settings.ts'
 import { DECIDED_BY_ENV, decidedByMark, readNetworkGuard, type TraceFetcher } from './core/egress.ts'
 import { UserError } from './core/errors.ts'
+import { persistedMemos } from './core/file-memo.ts'
 import {
   activePicks,
   type HandoffCandidate,
@@ -137,6 +138,7 @@ import {
   unresolvedFor,
   writeLimitResetRecord,
 } from './core/limit-reset.ts'
+import { mapLimit } from './core/live-sessions-procs.ts'
 import { loginMarkFile, readLoginMark, writeLoginMark } from './core/login-mark.ts'
 import { memoStore } from './core/memo-store.ts'
 import {
@@ -204,7 +206,7 @@ import {
   shownQuota,
 } from './core/quota-fetch.ts'
 import { takeoverLimits } from './core/quota-levels.ts'
-import { quotaStoreFile, readQuotaStore } from './core/quota-store.ts'
+import { type QuotaStoreEntry, quotaStoreFile, readQuotaStore } from './core/quota-store.ts'
 import {
   type RemoteControlChange,
   type RemoteControlGroup,
@@ -301,6 +303,7 @@ import type {
   Env,
   FamilyDef,
   LimitResetOutcome,
+  LoginEvents,
   LoginProblem,
   LoginState,
   QuotaResult,
@@ -1316,14 +1319,24 @@ export async function createRuntime(
   const memoryCtx = async (): Promise<MemoryDoctorContext> => {
     const { accountLabels, sessionLabel } = await import('./core/live-sessions.ts')
     const labels = accountLabels(rt, await accounts())
+    // WHY: share one ProcessView within a single read-only doctor pass, while forcing a fresh process table before any foldAccount write.
+    let sharedProcs: Promise<import('./core/live-sessions-procs.ts').ProcessView> | undefined
+    const makeProcs = () =>
+      import('./core/live-sessions-procs.ts').then(({ processView, systemDeps }) =>
+        processView(systemDeps(env)),
+      )
+    const getProcs = (fresh?: boolean) => {
+      if (fresh) return makeProcs()
+      if (!sharedProcs) sharedProcs = makeProcs()
+      return sharedProcs
+    }
     return {
       mainDir: claudeMainDir(),
       stateDir: paths.stateDir,
       liveRuns:
         opts.memory?.liveRuns ??
-        (async (a) => {
-          const { processView, systemDeps } = await import('./core/live-sessions-procs.ts')
-          return claudeLiveRuns(a, processView(systemDeps(env)))
+        (async (a, ro) => {
+          return claudeLiveRuns(a, await getProcs(ro?.fresh))
         }),
       label: (a, run) => sessionLabel(labels.get(a.ref) ?? a.ref, run.title ?? '', run.sessionId),
       trash: opts.memory?.trash ?? systemTrash(env, paths.stateDir, now),
@@ -1400,9 +1413,12 @@ export async function createRuntime(
   }
 
   const accounts = async (): Promise<Account[]> => {
-    const out: Account[] = []
-    for (const f of families.values()) out.push(...(await discoverAccounts(f, paths.home, ignore)))
-    return out
+    // WHY: share readdir(home) across families and discover in parallel instead of scanning HOME once per family sequentially.
+    const dirCache = new Map<string, Promise<string[]>>()
+    const lists = await Promise.all(
+      [...families.values()].map((f) => discoverAccounts(f, paths.home, ignore, dirCache)),
+    )
+    return lists.flat()
   }
 
   /** ADR-0109: the Grok speed status line over every Grok Account, the Main one first. */
@@ -1417,8 +1433,55 @@ export async function createRuntime(
           .map((a) => ({ ref: a.ref, dir: a.dir, isMain: a.isMain })),
     })
 
+  // WHY: deduplicates identity, login state, login events, and quota store reads within one handoffDecision/quotasOf pass.
+  interface PassCache {
+    login: Map<string, Promise<LoginState | 'not-needed'>>
+    identity: Map<string, Promise<AccountIdentity | undefined>>
+    loginEvents: Map<string, Promise<LoginEvents | undefined>>
+    initialStore: Map<string, Promise<QuotaStoreEntry | null>>
+    finalKept: Map<string, QuotaStoreEntry | null>
+  }
+  const makePass = (): PassCache => ({
+    login: new Map(),
+    identity: new Map(),
+    loginEvents: new Map(),
+    initialStore: new Map(),
+    finalKept: new Map(),
+  })
+  const cachedLogin = (a: Account, pass?: PassCache): Promise<LoginState | 'not-needed'> => {
+    if (!pass) return loginOf(a)
+    let p = pass.login.get(a.ref)
+    if (!p) {
+      p = loginOf(a)
+      pass.login.set(a.ref, p)
+    }
+    return p
+  }
+  const cachedIdentity = (
+    f: FamilyDef,
+    a: Account,
+    pass?: PassCache,
+  ): Promise<AccountIdentity | undefined> => {
+    if (!pass) return readIdentity(f, a)
+    let p = pass.identity.get(a.ref)
+    if (!p) {
+      p = readIdentity(f, a)
+      pass.identity.set(a.ref, p)
+    }
+    return p
+  }
+  const cachedStore = (file: string, pass?: PassCache): Promise<QuotaStoreEntry | null> => {
+    if (!pass) return readQuotaStore(file)
+    let p = pass.initialStore.get(file)
+    if (!p) {
+      p = readQuotaStore(file)
+      pass.initialStore.set(file, p)
+    }
+    return p
+  }
+
   /** Same Login groups (spec §3.21) among `list`: ref → the other refs. Only Families that group take part. */
-  const groupsOf = async (list: readonly Account[]): Promise<Map<string, string[]>> => {
+  const groupsOf = async (list: readonly Account[], pass?: PassCache): Promise<Map<string, string[]>> => {
     const members = await Promise.all(
       list
         .filter(
@@ -1426,7 +1489,7 @@ export async function createRuntime(
         )
         .map(async (a): Promise<LoginMember> => {
           const [identity, loginKey] = await Promise.all([
-            readIdentity(familyOf(a.family), a),
+            cachedIdentity(familyOf(a.family), a, pass),
             readLoginKey(a),
           ])
           return {
@@ -1441,14 +1504,32 @@ export async function createRuntime(
     return sameLoginGroups(members)
   }
 
+  // WHY: coalesce concurrent `peersOf` calls for the same family (e.g. `Promise.all(accounts.map(a => rt.quota(a)))`)
+  // without caching across settled calls, so each batch discovers accounts and login groups once per family.
+  const inFlightFamilyGroups = new Map<string, Promise<{ list: Account[]; groups: Map<string, string[]> }>>()
+
   /** The Accounts of `account`'s Same Login, other than itself; reads only its own Family. */
   const peersOf = async (account: Account): Promise<Account[]> => {
     const f = families.get(account.family)
     if (!f || account.kind === 'api' || !SAME_LOGIN_FAMILIES.has(f.id)) return []
-    const list = await discoverAccounts(f, paths.home, ignore)
-    const peers = (await groupsOf(list)).get(account.ref) ?? []
+    let inflight = inFlightFamilyGroups.get(f.id)
+    if (!inflight) {
+      inflight = (async () => {
+        const list = await discoverAccounts(f, paths.home, ignore)
+        const groups = await groupsOf(list)
+        return { list, groups }
+      })().finally(() => {
+        if (inFlightFamilyGroups.get(f.id) === inflight) inFlightFamilyGroups.delete(f.id)
+      })
+      inFlightFamilyGroups.set(f.id, inflight)
+    }
+    const { list, groups } = await inflight
+    const peers = groups.get(account.ref) ?? []
     return list.filter((a) => peers.includes(a.ref))
   }
+
+  // WHY: reuse one Intl.Collator instead of instantiating a collator on every loginOrder comparison.
+  const compareNumericNames = new Intl.Collator(undefined, { numeric: true }).compare
 
   /** A Same Login's Accounts in the order its row names them: the Display Order, the Main Account, then by name. */
   const loginOrder = (list: readonly Account[]): Account[] => {
@@ -1457,10 +1538,7 @@ export async function createRuntime(
       return i < 0 ? Number.POSITIVE_INFINITY : i
     }
     return [...list].sort(
-      (x, y) =>
-        at(x) - at(y) ||
-        Number(y.isMain) - Number(x.isMain) ||
-        x.name.localeCompare(y.name, undefined, { numeric: true }),
+      (x, y) => at(x) - at(y) || Number(y.isMain) - Number(x.isMain) || compareNumericNames(x.name, y.name),
     )
   }
 
@@ -1473,6 +1551,7 @@ export async function createRuntime(
   const askersOf = async (
     list: readonly Account[],
     groups: ReadonlyMap<string, string[]>,
+    pass?: PassCache,
   ): Promise<Map<string, string>> => {
     const out = new Map<string, string>()
     for (const a of list) {
@@ -1481,8 +1560,8 @@ export async function createRuntime(
       const members = loginOrder(list.filter((x) => x.ref === a.ref || peers.includes(x.ref)))
       const able: Account[] = []
       for (const m of members) {
-        const login = await loginOf(m)
-        if (login === 'logged-out' || (await loginProblemFor(m, login))) continue
+        const login = await cachedLogin(m, pass)
+        if (login === 'logged-out' || (await loginProblemFor(m, login, pass))) continue
         able.push(m)
       }
       for (const m of able) out.set(m.ref, able[0]!.ref)
@@ -1491,7 +1570,11 @@ export async function createRuntime(
   }
 
   /** What decides how early `account` is asked among those due at once (spec §3.26). */
-  const askHint = (account: Account, peers: readonly string[] = []): QuotaAskHint => {
+  const askHint = (
+    account: Account,
+    peers: readonly string[] = [],
+    knownAccounts?: readonly Account[],
+  ): QuotaAskHint => {
     const d = config.display ?? {}
     const names = [account.name, ...peers.map((r) => r.slice(r.indexOf(':') + 1))]
     const any = (list: readonly string[] | undefined) => names.some((n) => list?.includes(n))
@@ -1518,7 +1601,9 @@ export async function createRuntime(
               const f = familyOf(account.family)
               const readAt = f.fetchQuota?.lastActivityAt
               const others = peers.length
-                ? (await discoverAccounts(f, paths.home, ignore)).filter((a) => peers.includes(a.ref))
+                ? (knownAccounts ?? (await discoverAccounts(f, paths.home, ignore))).filter((a) =>
+                    peers.includes(a.ref),
+                  )
                 : []
               let newest: number | undefined
               for (const a of [account, ...others]) {
@@ -1555,15 +1640,20 @@ export async function createRuntime(
   const quotasOf = async (
     list: readonly Account[],
     mode: QuotaFetchMode = 'wait',
+    precomputedGroups?: Map<string, string[]>,
+    pass?: PassCache,
   ): Promise<Map<string, QuotaResult>> => {
-    const groups = await groupsOf(list)
-    const askers = mode === 'never' ? new Map<string, string>() : await askersOf(list, groups)
+    const groups = precomputedGroups ?? (await groupsOf(list, pass))
+    const askers = mode === 'never' ? new Map<string, string>() : await askersOf(list, groups, pass)
     const own = new Map(
       await Promise.all(
         list.map(async (a) => {
           // Another Account of its Same Login asks for the group; this one reads what is kept.
           const asked = (askers.get(a.ref) ?? a.ref) === a.ref
-          return [a.ref, await ownQuota(a, asked ? mode : 'never', askHint(a, groups.get(a.ref)))] as const
+          return [
+            a.ref,
+            await ownQuota(a, asked ? mode : 'never', askHint(a, groups.get(a.ref), list), pass),
+          ] as const
         }),
       ),
     )
@@ -1591,44 +1681,65 @@ export async function createRuntime(
     account: Account,
     mode: QuotaFetchMode = 'wait',
     hint: QuotaAskHint = askHint(account),
+    pass?: PassCache,
   ): Promise<QuotaResult> => {
     if (account.kind === 'api') return { status: 'unavailable', reason: 'api-account' }
     if (isAccountDisabled(account, config.disabled))
       return { status: 'unavailable', reason: 'not-enabled', detail: `${account.ref} is disabled` }
     const f = familyOf(account.family)
     if (!f.readQuota && !f.fetchQuota) return { status: 'unavailable', reason: 'no-source' }
-    await memos.ready()
-    try {
-      let local: QuotaResult | null = null
-      if (f.readQuota)
-        try {
-          local = readerOnly(await f.readQuota(account, readContext()))
-        } catch (err) {
-          local = { status: 'unavailable', reason: 'unrecognized', detail: (err as Error).message }
-        }
-      if (!f.fetchQuota) return local!
-      const off = quotaCheckOff(f.id, config, env)
-      // A signed-out Account has nothing to ask about; its kept answer still shows.
-      const ask = off || mode === 'never' || (await loginOf(account)) === 'logged-out' ? 'never' : mode
-      // The local reading's time stands for the last use on this computer: the Hosts write it while a session runs.
-      const usedAt = local?.status === 'ok' ? Date.parse(local.observedAt) : Number.NaN
-      const kept = await fetchedQuota(
-        f.fetchQuota,
-        account,
-        readContext(),
-        accountEnv(f, account, env),
-        ask,
-        {
-          ...hint,
-          ...(Number.isFinite(usedAt) ? { usedAt } : {}),
-          local,
-          hostArgs: f.selectArgs && !account.isMain ? f.selectArgs(account) : [],
-        },
-      )
-      return shownQuota(local, kept, off, f.fetchQuota.localFallbackOnly)
-    } finally {
-      memos.saveSoon()
+    // WHY: localFallbackOnly families (Codex) ignore local rollout readings whenever a kept fetched quota exists, so
+    // skip scanning rollouts and loading the persisted FileMemo unless fallback is actually needed.
+    const fallbackOnly = Boolean(f.fetchQuota?.localFallbackOnly)
+    const storeFile = f.fetchQuota ? quotaStoreFile(paths.stateDir, account.family, account.name) : ''
+    const preloadedKept =
+      f.fetchQuota && (fallbackOnly || pass?.initialStore.has(storeFile))
+        ? await cachedStore(storeFile, pass)
+        : undefined
+    const readLocal = async (): Promise<QuotaResult | null> => {
+      if (!f.readQuota) return null
+      // WHY: load and flush only this family's `<id>-quota` shard when it exists so quota reads never load usage shards.
+      const quotaMemo = `${f.id}-quota`
+      const usesPersistedMemo = persistedMemos.has(quotaMemo)
+      if (usesPersistedMemo) await memos.ready([quotaMemo])
+      try {
+        return readerOnly(await f.readQuota(account, readContext()))
+      } catch (err) {
+        return { status: 'unavailable', reason: 'unrecognized', detail: (err as Error).message }
+      } finally {
+        if (usesPersistedMemo) memos.saveSoon([quotaMemo])
+      }
     }
+    let local: QuotaResult | null = null
+    if (f.readQuota && !(fallbackOnly && preloadedKept?.quota)) {
+      local = await readLocal()
+    }
+    if (!f.fetchQuota) return local!
+    const off = quotaCheckOff(f.id, config, env)
+    // A signed-out Account has nothing to ask about; its kept answer still shows.
+    const ask =
+      off || mode === 'never' || (await cachedLogin(account, pass)) === 'logged-out' ? 'never' : mode
+    // The local reading's time stands for the last use on this computer: the Hosts write it while a session runs.
+    const usedAt = local?.status === 'ok' ? Date.parse(local.observedAt) : Number.NaN
+    const kept = await fetchedQuota(
+      f.fetchQuota,
+      account,
+      readContext(),
+      () => accountEnv(f, account, env),
+      ask,
+      {
+        ...hint,
+        ...(preloadedKept !== undefined ? { kept: preloadedKept } : {}),
+        ...(Number.isFinite(usedAt) ? { usedAt } : {}),
+        local,
+        hostArgs: f.selectArgs && !account.isMain ? f.selectArgs(account) : [],
+      },
+    )
+    if (pass) pass.finalKept.set(account.ref, kept)
+    if (fallbackOnly && f.readQuota && !kept?.quota && local === null) {
+      local = await readLocal()
+    }
+    return shownQuota(local, kept, off, f.fetchQuota.localFallbackOnly)
   }
 
   /** The Account asked for `account`'s Quota (`Runtime.quotaAsker`). */
@@ -1843,24 +1954,47 @@ export async function createRuntime(
   const loginProblemFor = async (
     a: Account,
     login?: LoginState | 'not-needed',
+    pass?: PassCache,
   ): Promise<LoginProblem | undefined> => {
     const f = families.get(a.family)
     if (!f?.readLoginEvents || a.kind === 'api') return undefined
     // `unknown` too: a Host whose sign-in sideby cannot see (agy, ADR-0082) still says when it needs a new one.
-    const state = login ?? (await loginOf(a))
+    const state = login ?? (await cachedLogin(a, pass))
     if (state !== 'logged-in' && state !== 'unknown') return undefined
     const ctx = readContext()
-    await memos.ready()
-    let events: Awaited<ReturnType<NonNullable<FamilyDef['readLoginEvents']>>> | undefined
-    try {
-      events = await f.readLoginEvents(a, ctx)
-    } catch {
-      events = undefined
-    } finally {
-      memos.saveSoon()
+    const loginMemo = `${a.family}-login`
+    const hasLoginMemo = persistedMemos.has(loginMemo)
+    const readEvents = async (): Promise<LoginEvents | undefined> => {
+      // WHY: load only this family's tiny login-events shard (~20 KB) so cold CLI calls skip re-reading transcript tails without touching usage shards.
+      if (hasLoginMemo) await memos.ready([loginMemo])
+      try {
+        return await f.readLoginEvents!(a, ctx)
+      } catch {
+        return undefined
+      } finally {
+        if (hasLoginMemo) memos.saveSoon([loginMemo])
+      }
     }
-    const [kept, mark] = await Promise.all([
-      f.fetchQuota ? readQuotaStore(quotaStoreFile(ctx.stateDir, a.family, a.name)) : null,
+    let eventsP: Promise<LoginEvents | undefined>
+    if (pass) {
+      let cached = pass.loginEvents.get(a.ref)
+      if (!cached) {
+        cached = readEvents()
+        pass.loginEvents.set(a.ref, cached)
+      }
+      eventsP = cached
+    } else {
+      eventsP = readEvents()
+    }
+    const storeFile = f.fetchQuota ? quotaStoreFile(ctx.stateDir, a.family, a.name) : ''
+    const keptP = !f.fetchQuota
+      ? Promise.resolve(null)
+      : pass?.finalKept.has(a.ref)
+        ? Promise.resolve(pass.finalKept.get(a.ref) ?? null)
+        : cachedStore(storeFile, pass)
+    const [events, kept, mark] = await Promise.all([
+      eventsP,
+      keptP,
       readLoginMark(loginMarkFile(ctx.stateDir, a.family, a.name)),
     ])
     return loginProblemOf(a.ref, events, kept, mark)
@@ -2285,7 +2419,7 @@ export async function createRuntime(
       const claudeEnabled =
         fams.has('claude') && (!o.target ? !isFamilyDisabled('claude', config.disabled) : true)
       const memoryOn = config.claude?.shareMemory === true && claudeEnabled
-      const mctx = memoryOn ? await memoryCtx() : null
+      let mctx = memoryOn ? await memoryCtx() : null
       const input = {
         home: paths.home,
         families: fams,
@@ -2307,115 +2441,132 @@ export async function createRuntime(
       }
       // Auto Handoff warnings (spec §3.17) join the general Findings; they never fail Doctor.
       const all = o.target ? await accounts() : list
-      const withHandoff = async (r: DoctorReport): Promise<DoctorReport> => {
+      const collectExtra = async () => {
         const claude = claudeEnabled ? fams.get('claude') : undefined
-        const extra = await handoffFindings({
-          settings: handoffSettings(config),
-          families: [...fams.keys()],
-          accounts: all,
-          aliases: aliasRefs(config.aliases),
-          ...(claude?.quotaSetup
-            ? { claudeTap: tapState(await bindSetup(claude, claude.quotaSetup).plan()) }
-            : {}),
-          home: paths.home,
-        })
-        // The Main Account's memory index and folder names (spec §3.44); warnings only.
-        if (mctx)
-          extra.push(
-            ...(await mainMemoryFindings(
-              mctx,
-              all.filter((a) => a.family === 'claude'),
-            ).catch(() => [])),
-          )
-        // WHY: warn in Doctor when Orca's agy shim is shadowed, Orca native accounts conflict, or main is signed out (ADR-0096).
+        const cacheNow = () => now().getTime()
         const agyAll = all.filter((a) => a.family === 'agy')
-        if (fams.has('agy')) {
-          const shim = await checkOrcaShimStatus({
+        const [handoffExtra, memoryExtra, orcaExtra] = await Promise.all([
+          handoffFindings({
+            settings: handoffSettings(config),
+            families: [...fams.keys()],
+            accounts: all,
+            aliases: aliasRefs(config.aliases),
+            ...(claude?.quotaSetup
+              ? { claudeTap: tapState(await bindSetup(claude, claude.quotaSetup).plan()) }
+              : {}),
             home: paths.home,
-            env,
-            ...(opts.orcaShim?.probeLoginPath ? { probeLoginPath: opts.orcaShim.probeLoginPath } : {}),
-          }).catch(() => null)
-          if (agyAll.length > 1 || shim?.installed) {
-            if (shim?.profileModified) {
-              extra.push({
-                level: 'warn',
-                account: 'agy',
-                item: 'orca',
-                code: 'orca.profile-modified',
-                message: `Orca Chat profile block in ${shim.profileFile} has custom edits`,
-                hint: 'Inspect your login profile manually so sideby does not overwrite your edits',
-                source: 'core',
-                fixable: false,
-              })
+          }),
+          // The Main Account's memory index and folder names (spec §3.44); warnings only.
+          mctx
+            ? mainMemoryFindings(
+                mctx,
+                all.filter((a) => a.family === 'claude'),
+              ).catch(() => [])
+            : Promise.resolve([]),
+          // WHY: warn in Doctor when Orca's agy shim is shadowed, Orca native accounts conflict, or main is signed out (ADR-0096); reuse the same TTL caches as orcaStatus/orcaResolveChats.
+          (async () => {
+            const out: DoctorReport['general'] = []
+            if (!fams.has('agy')) return out
+            const shim = await checkOrcaShimStatus({
+              home: paths.home,
+              env,
+              ...(opts.orcaShim?.probeLoginPath
+                ? { probeLoginPath: opts.orcaShim.probeLoginPath }
+                : { probeCache: { stateDir: paths.stateDir, now: cacheNow } }),
+            }).catch(() => null)
+            if (agyAll.length > 1 || shim?.installed) {
+              if (shim?.profileModified) {
+                out.push({
+                  level: 'warn',
+                  account: 'agy',
+                  item: 'orca',
+                  code: 'orca.profile-modified',
+                  message: `Orca Chat profile block in ${shim.profileFile} has custom edits`,
+                  hint: 'Inspect your login profile manually so sideby does not overwrite your edits',
+                  source: 'core',
+                  fixable: false,
+                })
+              }
+              if (shim?.shadowed) {
+                out.push({
+                  level: 'warn',
+                  account: 'agy',
+                  item: 'orca',
+                  code: 'orca.shim-shadowed',
+                  message: `Orca Chat agy shim (${shim.shimPath}) is shadowed by ${shim.shadowedBy ?? 'another agy'} on login-shell PATH`,
+                  hint: 'Move the sideby orca-shim block after other PATH lines in your login shell profile',
+                  source: 'core',
+                  fixable: false,
+                })
+              } else if (shim?.installed && shim.profileLoaded && shim.probeStatus === 'missing-from-path') {
+                out.push({
+                  level: 'warn',
+                  account: 'agy',
+                  item: 'orca',
+                  code: 'orca.shim-missing-from-path',
+                  message: `Orca Chat agy shim directory (${shim.shimDir}) was not found on ${shim.profileShell} login PATH`,
+                  hint: 'Run `sideby orca setup --yes` or check `which -a agy` in a login shell',
+                  source: 'core',
+                  fixable: false,
+                })
+              } else if (shim?.installed && shim.profileLoaded && shim.probeStatus === 'probe-failed') {
+                out.push({
+                  level: 'warn',
+                  account: 'agy',
+                  item: 'orca',
+                  code: 'orca.shim-probe-failed',
+                  message: `Could not verify whether ${shim.profileShell} login PATH resolves to ${shim.shimPath} first`,
+                  hint: 'Run `sideby orca status` or check `which -a agy` in your login shell',
+                  source: 'core',
+                  fixable: false,
+                })
+              }
+              const orcaState = await inspectOrcaAntigravity(env, {
+                ...orcaInspectDeps,
+                ...(!opts.orcaShim?.runCommand ? { cache: { stateDir: paths.stateDir, now: cacheNow } } : {}),
+              }).catch(() => null)
+              if (orcaState?.orcaManagedConflict) {
+                out.push({
+                  level: 'warn',
+                  account: 'agy',
+                  item: 'orca',
+                  code: 'orca.managed-conflict',
+                  message: 'Orca native Antigravity accounts are configured alongside sideby agy accounts',
+                  hint: 'Disconnect Orca managed Antigravity accounts in Orca or manage Chats with sideby only',
+                  source: 'core',
+                  fixable: false,
+                })
+              }
+              if (agyAll.length > 1 && orcaState?.chatAgySignedOut === true) {
+                out.push({
+                  level: 'warn',
+                  account: 'agy',
+                  item: 'orca',
+                  code: 'orca.main-signed-out',
+                  message:
+                    'Main Antigravity account appears signed out in Orca; Orca checks agy:main before opening new Chats',
+                  hint: 'Run `sideby login agy:main` so Orca Antigravity Chat passes startup checks',
+                  source: 'core',
+                  fixable: false,
+                })
+              }
             }
-            if (shim?.shadowed) {
-              extra.push({
-                level: 'warn',
-                account: 'agy',
-                item: 'orca',
-                code: 'orca.shim-shadowed',
-                message: `Orca Chat agy shim (${shim.shimPath}) is shadowed by ${shim.shadowedBy ?? 'another agy'} on login-shell PATH`,
-                hint: 'Move the sideby orca-shim block after other PATH lines in your login shell profile',
-                source: 'core',
-                fixable: false,
-              })
-            } else if (shim?.installed && shim.profileLoaded && shim.probeStatus === 'missing-from-path') {
-              extra.push({
-                level: 'warn',
-                account: 'agy',
-                item: 'orca',
-                code: 'orca.shim-missing-from-path',
-                message: `Orca Chat agy shim directory (${shim.shimDir}) was not found on ${shim.profileShell} login PATH`,
-                hint: 'Run `sideby orca setup --yes` or check `which -a agy` in a login shell',
-                source: 'core',
-                fixable: false,
-              })
-            } else if (shim?.installed && shim.profileLoaded && shim.probeStatus === 'probe-failed') {
-              extra.push({
-                level: 'warn',
-                account: 'agy',
-                item: 'orca',
-                code: 'orca.shim-probe-failed',
-                message: `Could not verify whether ${shim.profileShell} login PATH resolves to ${shim.shimPath} first`,
-                hint: 'Run `sideby orca status` or check `which -a agy` in your login shell',
-                source: 'core',
-                fixable: false,
-              })
-            }
-            const orcaState = await inspectOrcaAntigravity(env, orcaInspectDeps).catch(() => null)
-            if (orcaState?.orcaManagedConflict) {
-              extra.push({
-                level: 'warn',
-                account: 'agy',
-                item: 'orca',
-                code: 'orca.managed-conflict',
-                message: 'Orca native Antigravity accounts are configured alongside sideby agy accounts',
-                hint: 'Disconnect Orca managed Antigravity accounts in Orca or manage Chats with sideby only',
-                source: 'core',
-                fixable: false,
-              })
-            }
-            if (agyAll.length > 1 && orcaState?.chatAgySignedOut === true) {
-              extra.push({
-                level: 'warn',
-                account: 'agy',
-                item: 'orca',
-                code: 'orca.main-signed-out',
-                message:
-                  'Main Antigravity account appears signed out in Orca; Orca checks agy:main before opening new Chats',
-                hint: 'Run `sideby login agy:main` so Orca Antigravity Chat passes startup checks',
-                source: 'core',
-                fixable: false,
-              })
-            }
-          }
-        }
+            return out
+          })(),
+        ])
+        return [...handoffExtra, ...memoryExtra, ...orcaExtra]
+      }
+      const runWithExtra = async (): Promise<DoctorReport> => {
+        // WHY: overlap general handoff/memory/Orca checks with per-account doctor checks while preserving finding order.
+        const [r, extra] = await Promise.all([runDoctor(input), collectExtra()])
         return extra.length ? { ...r, general: [...r.general, ...extra] } : r
       }
-      let report = await withHandoff(await runDoctor(input))
+      let report = await runWithExtra()
       if (o.fix) {
         const fixes = await applyFixes(report)
-        report = { ...(await withHandoff(await runDoctor(input))), fixes }
+        // WHY: post-fix verification must read a fresh ProcessView rather than reusing the pre-fix snapshot.
+        if (memoryOn) mctx = await memoryCtx()
+        report = { ...(await runWithExtra()), fixes }
       }
       const history = mergeDoctorHistory(await readDoctorHistory(paths.stateDir), report, scope, now())
       if (o.persist !== false) await writeDoctorHistory(paths.stateDir, history)
@@ -3600,27 +3751,34 @@ export async function createRuntime(
     async usage(account) {
       const f = familyOf(account.family)
       if (!f.readUsage) return { status: 'unavailable', reason: 'no-source' }
-      await memos.ready()
+      const usageMemo = `${f.id}-usage`
+      const hasUsageMemo = persistedMemos.has(usageMemo)
+      // WHY: load and flush only this family's usage shard instead of every persisted memo.
+      if (hasUsageMemo) await memos.ready([usageMemo])
       try {
         return await f.readUsage(account, readContext())
       } catch (err) {
         return { status: 'unavailable', reason: 'unrecognized', detail: (err as Error).message }
       } finally {
-        memos.saveSoon()
+        if (hasUsageMemo) memos.saveSoon([usageMemo])
       }
     },
     async tuneGroups(only) {
       const tunable = new Set((await rt.familyInfo()).filter((f) => f.tuning).map((f) => f.id))
       const all = (await accounts()).filter((a) => tunable.has(a.family))
       const files = new Map<string, Account[]>()
-      for (const a of all) {
-        if (a.family !== 'claude') continue
-        const file = await settingsFileOf(a)
+      const claudeAccounts = all.filter((a) => a.family === 'claude')
+      const claudeFiles = await Promise.all(claudeAccounts.map((a) => settingsFileOf(a)))
+      for (let i = 0; i < claudeAccounts.length; i++) {
+        const file = claudeFiles[i]!
+        const a = claudeAccounts[i]!
         files.set(file, [...(files.get(file) ?? []), a])
       }
       const wanted = only
         ? [...files.entries()].filter(([, m]) => m.some((a) => a.ref === only.ref))
         : [...files.entries()]
+      const refs = only ? new Set([only.ref, ...wanted.flatMap(([, m]) => m.map((a) => a.ref))]) : null
+      const targets = all.filter((a) => !refs || refs.has(a.ref))
       const entries = new Map<string, TuneEntry>()
       const entryOf = async (a: Account): Promise<TuneEntry> => {
         const have = entries.get(a.ref)
@@ -3629,29 +3787,32 @@ export async function createRuntime(
         entries.set(a.ref, made)
         return made
       }
-      const groups: TuneGroup[] = []
-      for (const [file, members] of wanted) {
-        const list: TuneEntry[] = []
-        for (const m of members) list.push(await entryOf(m))
-        const pick = groupSuggestion(list)
-        const { current, overrides } = await readTuneSettings(members[0] as Account)
-        const target = members.find((m) => m.ref === pick?.ref) ?? (members[0] as Account)
-        const undo = await tuneUndoInfo(target, readContext())
-        groups.push({
-          file,
-          members: members.map((m) => m.ref),
-          target: target.ref,
-          current,
-          outOfRange: current !== null && (current < MIN_COMPACT_WINDOW || current > MAX_COMPACT_WINDOW),
-          overrides,
-          pick,
-          undo: undo ? { value: undo.applied, previous: undo.previous } : null,
-        })
-      }
+      // WHY: pre-warm per-account tuning reads with bounded concurrency instead of awaiting every account serially.
+      await mapLimit(targets, 4, entryOf)
+      const groups: TuneGroup[] = await Promise.all(
+        wanted.map(async ([file, members]) => {
+          const list = await Promise.all(members.map((m) => entryOf(m)))
+          const pick = groupSuggestion(list)
+          const target = members.find((m) => m.ref === pick?.ref) ?? (members[0] as Account)
+          const [{ current, overrides }, undo] = await Promise.all([
+            readTuneSettings(members[0] as Account),
+            tuneUndoInfo(target, readContext()),
+          ])
+          return {
+            file,
+            members: members.map((m) => m.ref),
+            target: target.ref,
+            current,
+            outOfRange: current !== null && (current < MIN_COMPACT_WINDOW || current > MAX_COMPACT_WINDOW),
+            overrides,
+            pick,
+            undo: undo ? { value: undo.applied, previous: undo.previous } : null,
+          }
+        }),
+      )
       const shown: TuneEntry[] = []
       // Asking about one Account also lists the others that share its file: the suggestion is for the whole group.
-      const refs = only ? new Set([only.ref, ...wanted.flatMap(([, m]) => m.map((a) => a.ref))]) : null
-      for (const a of all) if (!refs || refs.has(a.ref)) shown.push(await entryOf(a))
+      for (const a of targets) shown.push(await entryOf(a))
       return { accounts: shown, groups }
     },
     async tuneApplyPlan(account, value) {
@@ -3786,18 +3947,25 @@ export async function createRuntime(
     async tuning(account) {
       const f = familyOf(account.family)
       if (!f.readTuning) return { status: 'unavailable', reason: 'no-source' }
-      await memos.ready()
+      const tuningMemo = `${f.id}-tuning`
+      const hasTuningMemo = persistedMemos.has(tuningMemo)
+      // WHY: load and flush only this family's tuning shard instead of unrelated usage shards.
+      if (hasTuningMemo) await memos.ready([tuningMemo])
       try {
         return await f.readTuning(account, readContext())
       } catch (err) {
         return { status: 'unavailable', reason: 'unrecognized', detail: (err as Error).message }
       } finally {
-        memos.saveSoon()
+        if (hasTuningMemo) memos.saveSoon([tuningMemo])
       }
     },
     async handoff(familyId, o = {}) {
       const f = familyOf(familyId)
-      const allFamily = (await accounts()).filter((a) => a.family === f.id)
+      // WHY: discover only the requested family unless `--among` needs all accounts for cross-family error messages.
+      const allAccounts = o.among ? await accounts() : undefined
+      const allFamily = allAccounts
+        ? allAccounts.filter((a) => a.family === f.id)
+        : await discoverAccounts(f, paths.home, ignore)
       const list = allFamily.filter((a) => !isAccountDisabled(a, config.disabled))
       if (f.noHandoff)
         throw new UserError(
@@ -3824,14 +3992,16 @@ export async function createRuntime(
         throw new UserError(`no ${f.title} accounts yet; create one with \`sideby new ${f.id} <name>\``, {
           code: 'no-accounts',
         })
-      const among = o.among ? amongRefs(o.among, list, await accounts(), f) : undefined
+      const among = o.among ? amongRefs(o.among, list, allAccounts!, f) : undefined
       // Login state, Quota and Same Login (spec §3.21): no model or Host lookups are needed to rank.
-      const [quotas, groups] = await Promise.all([quotasOf(list, o.fetch), groupsOf(list)])
+      const pass = makePass()
+      const groups = await groupsOf(list, pass)
+      const quotas = await quotasOf(list, o.fetch, groups, pass)
       const candidates = await Promise.all(
         list.map(async (a) => {
           const peers = groups.get(a.ref)
-          const login = await loginOf(a)
-          const loginProblem = await loginProblemFor(a, login)
+          const login = await cachedLogin(a, pass)
+          const loginProblem = await loginProblemFor(a, login, pass)
           return {
             ref: a.ref,
             name: a.name,
@@ -3904,15 +4074,20 @@ export async function createRuntime(
       await dropPickRecord(paths.stateDir, rec).catch(() => {})
     },
     async orcaStatus() {
+      const cacheNow = () => now().getTime()
       const [shim, orca, tv, nonMainBoundCount] = await Promise.all([
         checkOrcaShimStatus({
           home: paths.home,
           env,
           ...(opts.orcaShim?.probeLoginPath
             ? { probeLoginPath: opts.orcaShim.probeLoginPath }
-            : { probeCache: { stateDir: paths.stateDir, now: () => now().getTime() } }),
+            : { probeCache: { stateDir: paths.stateDir, now: cacheNow } }),
         }),
-        inspectOrcaAntigravity(env, orcaInspectDeps),
+        // WHY: reuse the same short-TTL disk cache as orcaResolveChats so status/target checks do not spawn `orca account list` every call.
+        inspectOrcaAntigravity(env, {
+          ...orcaInspectDeps,
+          ...(!opts.orcaShim?.runCommand ? { cache: { stateDir: paths.stateDir, now: cacheNow } } : {}),
+        }),
         orcaTargetView(),
         countNonMainBindings(paths.stateDir),
       ])
@@ -4309,49 +4484,7 @@ export async function createRuntime(
           }
       }
       const active = all.filter((a) => a.ref === origin.ref || !isAccountDisabled(a, config.disabled))
-      const [quotas, groups] = await Promise.all([quotasOf(active), groupsOf(active)])
-      const candidates = await Promise.all(
-        active.map(async (a): Promise<SelectCandidate> => {
-          const f = familyOf(a.family)
-          const quota = quotas.get(a.ref)!
-          const peers = groups.get(a.ref)
-          const [installed, login, identity] = await Promise.all([
-            which(f.bin, env),
-            loginOf(a),
-            readIdentity(f, a),
-          ])
-          const loginProblem = await loginProblemFor(a, login)
-          let receive = false
-          try {
-            receive = Boolean(
-              f.handoff &&
-                (
-                  await f.handoff.eligibility(
-                    [...familyArgsOf(config, a.family), ...(config.accounts?.[a.ref]?.args ?? [])],
-                    a,
-                    env,
-                  )
-                ).receive,
-            )
-          } catch {
-            // a Family that cannot tell does not take over
-          }
-          return {
-            ref: a.ref,
-            family: a.family,
-            name: a.name,
-            isMain: a.isMain,
-            kind: a.kind,
-            login,
-            ...(loginProblem ? { loginProblem } : {}),
-            quota,
-            ...(identity ? { identity } : {}),
-            ...(peers ? { sameLogin: peers } : {}),
-            installed: installed !== null,
-            receive,
-          }
-        }),
-      )
+      const candidates = await buildHandoffCandidates(active)
       const self = candidates.find((c) => c.ref === origin.ref)
       if (!self) throw new UserError(`${origin.ref} is not an account sideby can find; run \`sideby list\``)
       try {
@@ -4385,6 +4518,111 @@ export async function createRuntime(
     },
     readContext,
   }
+  const buildHandoffCandidates = async (active: readonly Account[]): Promise<SelectCandidate[]> => {
+    const pass = makePass()
+    const groups = await groupsOf(active, pass)
+    const quotas = await quotasOf(active, 'wait', groups, pass)
+    const binInstalled = new Map<string, Promise<boolean>>()
+    const isInstalled = (bin: string) => {
+      let p = binInstalled.get(bin)
+      if (!p) {
+        p = which(bin, env).then((hit) => hit !== null)
+        binInstalled.set(bin, p)
+      }
+      return p
+    }
+    return Promise.all(
+      active.map(async (a): Promise<SelectCandidate> => {
+        const f = familyOf(a.family)
+        const quota = quotas.get(a.ref)!
+        const peers = groups.get(a.ref)
+        const [installed, login, identity] = await Promise.all([
+          isInstalled(f.bin),
+          cachedLogin(a, pass),
+          cachedIdentity(f, a, pass),
+        ])
+        const loginProblem = await loginProblemFor(a, login, pass)
+        let receive = false
+        try {
+          receive = Boolean(
+            f.handoff &&
+              (
+                await f.handoff.eligibility(
+                  [...familyArgsOf(config, a.family), ...(config.accounts?.[a.ref]?.args ?? [])],
+                  a,
+                  env,
+                )
+              ).receive,
+          )
+        } catch {
+          // a Family that cannot tell does not take over
+        }
+        return {
+          ref: a.ref,
+          family: a.family,
+          name: a.name,
+          isMain: a.isMain,
+          kind: a.kind,
+          login,
+          ...(loginProblem ? { loginProblem } : {}),
+          quota,
+          ...(identity ? { identity } : {}),
+          ...(peers ? { sameLogin: peers } : {}),
+          installed,
+          receive,
+        }
+      }),
+    )
+  }
+
+  const batchHandoffAhead = async (origins: readonly Account[]): Promise<HandoffDecision[]> => {
+    const freshDisabled = await loadConfig(paths.configFile).catch(() => null)
+    if (freshDisabled) config.disabled = freshDisabled.disabled
+    const all = await accounts()
+    const originRefs = new Set(origins.map((o) => o.ref))
+    const active = all.filter((a) => originRefs.has(a.ref) || !isAccountDisabled(a, config.disabled))
+    const baseCandidates = await buildHandoffCandidates(active)
+    const byRef = new Map(baseCandidates.map((c) => [c.ref, c]))
+    const resumes = new Map(
+      await Promise.all(
+        origins.map(async (o) => {
+          let ok = false
+          try {
+            ok = (await familyOf(o.family).handoff?.resumesAtReset?.(o)) === true
+          } catch {
+            // cannot tell: do not wait
+          }
+          return [o.ref, ok] as const
+        }),
+      ),
+    )
+    const disabledRefs = new Set(all.filter((a) => isAccountDisabled(a, config.disabled)).map((a) => a.ref))
+    const settings = handoffSettings(config)
+    const aliases = aliasRefs(config.aliases)
+    const currentNow = now()
+    return origins.map((origin) => {
+      const self = byRef.get(origin.ref)
+      if (!self)
+        return {
+          kind: 'none',
+          reason: `${origin.ref} is not an account sideby can find; run \`sideby list\``,
+        }
+      const list = baseCandidates.filter((c) => c.ref === origin.ref || !disabledRefs.has(c.ref))
+      const selfWithResume: SelectCandidate = { ...self, resumesAtReset: resumes.get(origin.ref) === true }
+      const candidates = list.map((c) => (c.ref === origin.ref ? selfWithResume : c))
+      return selectNext({
+        origin: selfWithResume,
+        candidates,
+        settings,
+        aliases,
+        used: [origin.ref],
+        now: currentNow,
+        ahead: true,
+      })
+    })
+  }
+
+  RUNTIME_HANDOFF_BATCH.set(rt, batchHandoffAhead)
   if (opts.desktop) bindDesktopDeps(rt, opts.desktop)
   if (opts.desktopPresence) RUNTIME_DESKTOP_PRESENCE.set(rt, opts.desktopPresence)
   return rt
@@ -4392,6 +4630,12 @@ export async function createRuntime(
 
 /** WHY: internal ADR-0094 test-probe lookup for Panel routes without widening the public `Runtime` interface. */
 export const RUNTIME_DESKTOP_PRESENCE = new WeakMap<Runtime, DesktopPresenceProbe>()
+
+/** WHY: internal batch `handoffOverview` helper that computes candidate quotas/logins once across all starters without widening `Runtime`. */
+export const RUNTIME_HANDOFF_BATCH = new WeakMap<
+  Runtime,
+  (origins: readonly Account[]) => Promise<HandoffDecision[]>
+>()
 
 /**
  * Whether Claude's arguments ask for a headless run: `-p`/`--print`, also inside a group of short flags such as `-cp`

@@ -54,7 +54,7 @@ async function withoutCache(account: Account, ctx: ReadContext): Promise<QuotaRe
 }
 
 export async function readClaudeQuota(account: Account, ctx: ReadContext): Promise<QuotaResult> {
-  const read = await readQuotaCache(ctx.stateDir, account.name)
+  const read = await readQuotaCache(ctx.stateDir, account.name, { sessions: false })
   if (read.status === 'missing') return withoutCache(account, ctx)
   if (read.status === 'unrecognized')
     return { status: 'unavailable', reason: 'unrecognized', detail: read.detail }

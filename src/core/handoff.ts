@@ -327,6 +327,9 @@ export function loginLoad(
 /** Room per Session (ADR-0083): the room under the Takeover Limits shared by the login's Live Sessions and one more. */
 export const roomPerSession = (e: HandoffEntry): number => (100 - (e.limitUse ?? 0)) / (e.liveSessions + 1)
 
+// WHY: reuse one Intl.Collator instead of constructing a fresh collator on every sort comparator call.
+const compareNumericNames = new Intl.Collator(undefined, { numeric: true }).compare
+
 export function planHandoff(
   family: string,
   candidates: readonly HandoffCandidate[],
@@ -365,7 +368,7 @@ export function planHandoff(
   const tie = (a: HandoffEntry, b: HandoffEntry) => {
     const x = byRef.get(a.ref)!
     const y = byRef.get(b.ref)!
-    return Number(y.isMain) - Number(x.isMain) || x.name.localeCompare(y.name, undefined, { numeric: true })
+    return Number(y.isMain) - Number(x.isMain) || compareNumericNames(x.name, y.name)
   }
   // With `lastResort`, a full Account with no window used up ranks after `unknown` and before `api`, lowest Limit Use
   // first.

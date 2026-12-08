@@ -997,15 +997,23 @@ export interface ConfigRead {
   unknownKeys: string[]
 }
 
+// WHY: TypeBox schema validation dominates repeated loadConfig() calls on unchanged files; memoize by exact raw bytes.
+const configReadCache = new Map<string, { raw: string; result: ConfigRead }>()
+const CONFIG_CACHE_MAX = 16
+
 /** `loadConfig`, and also the keys in the file this sideby does not know. */
 export async function readConfig(file: string): Promise<ConfigRead> {
   let raw: string
   try {
     raw = await readFile(file, 'utf8')
   } catch (err) {
+    configReadCache.delete(file)
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { config: {}, unknownKeys: [] }
     throw new ConfigError(`cannot read ${file}: ${(err as Error).message}`)
   }
+  const hit = configReadCache.get(file)
+  if (hit && hit.raw === raw) return structuredClone(hit.result)
+  configReadCache.delete(file)
   let parsed: unknown
   try {
     parsed = parseJsonSafely(raw, file)
@@ -1019,7 +1027,13 @@ export async function readConfig(file: string): Promise<ConfigRead> {
   const problem = schemaProblem(data)
   if (problem) throw new ConfigError(`${file}: ${problem.where} ${problem.message}; see schemas/config.json`)
   const config = checkLoaded(file, data as Config)
-  return { config, unknownKeys: found.map((p) => p.join('.')) }
+  const result: ConfigRead = { config, unknownKeys: found.map((p) => p.join('.')) }
+  if (configReadCache.size >= CONFIG_CACHE_MAX && !configReadCache.has(file)) {
+    const oldest = configReadCache.keys().next().value
+    if (oldest !== undefined) configReadCache.delete(oldest)
+  }
+  configReadCache.set(file, { raw, result: structuredClone(result) })
+  return result
 }
 
 /**

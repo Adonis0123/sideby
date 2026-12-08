@@ -75,6 +75,8 @@ export interface QuotaAskHint {
   lastActive?: () => Promise<number | undefined>
   /** Host arguments from `FamilyDef.selectArgs` for non-main Accounts (ADR-0090). */
   hostArgs?: readonly string[]
+  /** WHY: lets callers that already read the kept store entry avoid a second disk read before any fetch lock. */
+  kept?: QuotaStoreEntry | null
 }
 
 /** How recent a local use must be for the login to count as in use (`activeEveryMinutes`, ADR-0085). */
@@ -268,7 +270,9 @@ function queued<T>(rank: number, usedAt: number, fn: () => Promise<T>): Promise<
       usedAt,
       seq: seq++,
       start: () =>
-        void fn()
+        // WHY: wrap fn() in Promise.resolve().then so synchronous throws (e.g. from lazy hostEnv/selectEnv) reject cleanly and release the queue slot.
+        void Promise.resolve()
+          .then(fn)
           .then(resolve, reject)
           .finally(() => {
             running--
@@ -560,28 +564,40 @@ export async function fetchedQuota(
   family: QuotaFetch,
   account: Account,
   ctx: ReadContext,
-  hostEnv: Env,
+  hostEnv: Env | (() => Env),
   mode: QuotaFetchMode,
   hint: QuotaAskHint = {},
 ): Promise<QuotaStoreEntry | null> {
   const file = quotaStoreFile(ctx.stateDir, account.family, account.name)
-  const kept = await readQuotaStore(file)
+  const kept = hint.kept !== undefined ? hint.kept : await readQuotaStore(file)
   if (mode === 'never') return kept
+  // WHY: pacedFetch and activeForFetch may both consult lastActive in one call; memoize it per fetchedQuota invocation.
+  let lastActiveMemo: Promise<number | undefined> | undefined
+  const effectiveHint: QuotaAskHint = hint.lastActive
+    ? { ...hint, lastActive: () => (lastActiveMemo ??= hint.lastActive!()) }
+    : hint
   // Every judgement below, the one under the lock and the timeout's message included, uses this read's interval.
-  const fq = mode === 'force' ? family : await pacedFetch(family, kept, hint.local, hint, ctx.now)
+  const fq =
+    mode === 'force' ? family : await pacedFetch(family, kept, effectiveHint.local, effectiveHint, ctx.now)
   // A local reading that is newer than the Family asks, and shows all the kept answer holds, spares the Host.
-  if (mode !== 'force' && localCovers(fq, hint.local, kept, ctx.now)) return kept
-  if (mode !== 'force' && !(await activeForFetch(fq, kept, hint, ctx.now))) {
+  if (mode !== 'force' && localCovers(fq, effectiveHint.local, kept, ctx.now)) return kept
+  if (mode !== 'force' && !(await activeForFetch(fq, kept, effectiveHint, ctx.now))) {
     unmarked.delete(file)
     return kept
   }
   const stale = olderThanInterval(fq, kept, ctx.now, account.ref)
-  if (mode !== 'force' && !stale && passedResets(kept, ctx.now, await peersOf(hint)).length === 0) {
+  // WHY: peers can only suppress already-passed reset instants; skip reading peer store files when no window reset passed.
+  const ownPassed = mode !== 'force' && !stale ? passedResets(kept, ctx.now) : null
+  if (
+    mode !== 'force' &&
+    !stale &&
+    (ownPassed!.length === 0 || passedResets(kept, ctx.now, await peersOf(effectiveHint)).length === 0)
+  ) {
     // Nothing is due, so no extra ask is waiting for its mark any more.
     unmarked.delete(file)
     return kept
   }
-  const notBefore = mode === 'force' ? hint.notBefore : undefined
+  const notBefore = mode === 'force' ? effectiveHint.notBefore : undefined
   let run = inFlight.get(file)
   // An ask already running may have begun before the change this one must see, or may bring an answer another
   // process kept: let it end, and ask anew unless what it brought began after the change.
@@ -591,11 +607,21 @@ export async function fetchedQuota(
     run = inFlight.get(file)
   }
   if (!run) {
-    const rank = hint.hidden ? 3 : hint.pinned ? 0 : tight(kept) ? 1 : 2
+    const rank = effectiveHint.hidden ? 3 : effectiveHint.pinned ? 0 : tight(kept) ? 1 : 2
     // Due only because a reset time passed inside `everyMinutes`: the one extra ask of ADR-0073.
     const extra = mode !== 'force' && !stale
-    run = queued(rank, hint.usedAt ?? 0, () =>
-      askOnce(fq, account, ctx, hostEnv, file, kept, extra, notBefore, hint),
+    run = queued(rank, effectiveHint.usedAt ?? 0, () =>
+      askOnce(
+        fq,
+        account,
+        ctx,
+        typeof hostEnv === 'function' ? hostEnv() : hostEnv,
+        file,
+        kept,
+        extra,
+        notBefore,
+        effectiveHint,
+      ),
     ).finally(() => inFlight.delete(file))
     inFlight.set(file, run)
   }

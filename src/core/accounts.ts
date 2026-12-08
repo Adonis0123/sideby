@@ -112,6 +112,7 @@ export async function discoverAccounts(
   family: FamilyDef,
   home: string,
   ignore: ReadonlySet<string> = new Set(),
+  dirCache?: Map<string, Promise<string[]>>,
 ): Promise<Account[]> {
   const out: Account[] = []
   const main = mainDirOf(family, home)
@@ -128,7 +129,16 @@ export async function discoverAccounts(
   }
   let entries: string[] = []
   try {
-    entries = await readdir(scanDir)
+    if (dirCache) {
+      let cached = dirCache.get(scanDir)
+      if (!cached) {
+        cached = readdir(scanDir)
+        dirCache.set(scanDir, cached)
+      }
+      entries = await cached
+    } else {
+      entries = await readdir(scanDir)
+    }
   } catch {
     return out
   }

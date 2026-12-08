@@ -5,10 +5,17 @@
 // `Current session:` and `Current week (...)` lines are read; everything else in it (request counts, sessions,
 // skills, subagents, MCP servers) is never kept, logged or returned.
 import { spawn } from 'node:child_process'
+import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
+import { FileMemo } from '../../core/file-memo.ts'
 import { ownedFolder } from '../../core/fs-safe.ts'
+import { mapLimit } from '../../core/live-sessions-procs.ts'
+import { IN_USE_MS } from '../../core/quota-fetch.ts'
+import { USAGE_DAYS } from '../../core/quota-levels.ts'
 import type { Account, QuotaFetch, QuotaFetchContext, QuotaResult, QuotaWindow } from '../../types.ts'
 import { saysLoginExpired } from './login-events.ts'
+import { TAIL_BYTES, tailLinesWith } from './session-files.ts'
+import { claudeFileUsageTimestamps, listJsonl } from './usage.ts'
 
 /**
  * Hooks off and no MCP servers: a quota check is no session, so the user's hooks (notifications, loggers) must not
@@ -249,10 +256,121 @@ export async function fetchClaudeQuota(account: Account, ctx: QuotaFetchContext)
   }
 }
 
+const DAY_MS = 86_400_000
+
+interface ActivityEntry {
+  complete: boolean
+  past: number | null
+  future?: number[]
+}
+
+const claudeActivityMemo = new FileMemo<ActivityEntry>()
+
+function splitTimestamps(times: ArrayLike<number>, now: number): { past: number | null; future?: number[] } {
+  let past = Number.NEGATIVE_INFINITY
+  let future: number[] | undefined
+  for (let i = 0; i < times.length; i++) {
+    const t = times[i]!
+    if (!Number.isFinite(t)) continue
+    if (t <= now) {
+      if (t > past) past = t
+    } else {
+      if (!future) future = []
+      future.push(t)
+    }
+  }
+  return { past: Number.isFinite(past) ? past : null, ...(future ? { future } : {}) }
+}
+
+function effectivePast(entry: ActivityEntry, now: number): number | null {
+  let best = entry.past ?? Number.NEGATIVE_INFINITY
+  if (entry.future) {
+    for (const t of entry.future) if (t <= now && t > best) best = t
+  }
+  return Number.isFinite(best) ? best : null
+}
+
+function extractTailUsageTimestamps(lines: readonly string[]): number[] {
+  const byKey = new Map<string, number>()
+  for (let i = 0; i < lines.length; i++) {
+    let row: {
+      type?: unknown
+      timestamp?: unknown
+      requestId?: unknown
+      message?: { id?: unknown; usage?: unknown }
+    }
+    try {
+      row = JSON.parse(lines[i]!) as typeof row
+    } catch {
+      continue
+    }
+    if (row?.type !== 'assistant') continue
+    const usage = row.message?.usage
+    if (typeof usage !== 'object' || usage === null) continue
+    const id = row.message?.id
+    const key =
+      typeof id === 'string' ? `i${id}` : typeof row.requestId === 'string' ? `r${row.requestId}` : `\0${i}`
+    const at = typeof row.timestamp === 'string' ? Date.parse(row.timestamp) : Number.NaN
+    byKey.set(key, at)
+  }
+  return [...byKey.values()]
+}
+
+/**
+ * WHY: fast local Usage activity signal for `activeEveryMinutes` (ADR-0085, ADR-0092) that reads real assistant
+ * usage timestamps from newest transcripts, ignores future timestamps just like Usage, and falls back to the
+ * shared full-file Usage parser whenever a large (>256 KiB) non-usage tail hides recent activity.
+ */
+export async function claudeLastActivityAt(
+  account: Pick<Account, 'dir'>,
+  now = Date.now(),
+): Promise<number | undefined> {
+  const files = await listJsonl(join(account.dir, 'projects'))
+  if (!files.length) return undefined
+  const since = now - USAGE_DAYS * DAY_MS
+  const statted = (
+    await mapLimit(files, 64, async (file) => {
+      const st = await stat(file).catch(() => null)
+      return st?.isFile() && st.mtimeMs >= since ? { file, st } : null
+    })
+  )
+    .filter((x): x is { file: string; st: import('node:fs').Stats } => x !== null)
+    .sort((a, b) => b.st.mtimeMs - a.st.mtimeMs)
+  if (!statted.length) return undefined
+  const pass = claudeActivityMemo.pass(account.dir)
+  let best = Number.NEGATIVE_INFINITY
+  try {
+    for (const { file, st } of statted) {
+      // WHY: transcripts are sorted newest-first by mtime and `best` excludes future timestamps, so older mtime files cannot beat a verified active turn.
+      if (Number.isFinite(best) && st.mtimeMs < best - 60_000) break
+      const entry = await pass.get(file, st, async (): Promise<ActivityEntry> => {
+        const tail = await tailLinesWith(file, '"usage"')
+        const tailRes = splitTimestamps(extractTailUsageTimestamps(tail), now)
+        if (st.size <= TAIL_BYTES) return { complete: true, ...tailRes }
+        if (tailRes.past !== null && now - tailRes.past < IN_USE_MS) return { complete: false, ...tailRes }
+        return { complete: true, ...splitTimestamps(await claudeFileUsageTimestamps(file), now) }
+      })
+      let at = effectivePast(entry, now)
+      if (!entry.complete && (at === null || now - at >= IN_USE_MS)) {
+        const full = splitTimestamps(await claudeFileUsageTimestamps(file), now)
+        entry.complete = true
+        entry.past = full.past
+        entry.future = full.future
+        at = effectivePast(entry, now)
+      }
+      if (at !== null && at > best) best = at
+    }
+  } finally {
+    pass.done()
+  }
+  return Number.isFinite(best) ? best : undefined
+}
+
 export const claudeQuotaFetch: QuotaFetch = {
   everyMinutes: 15,
   // A long turn can fill the 5-hour window between two asks of 15 minutes (ADR-0085).
   activeEveryMinutes: 5,
+  lastActivityAt: claudeLastActivityAt,
   summary:
     'Ask Claude Code for each account’s quota (its /usage command, no model turn) every 15 minutes, every 5 while the account is in use',
   fetch: fetchClaudeQuota,

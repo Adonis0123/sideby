@@ -58,13 +58,16 @@ export interface LoadResult {
   categories?: { def: ProjectCategoriesDef; owner: string }
 }
 
-/** Rejects plugin files other users could have written: plugins run with the user's full permissions. */
-export async function checkTrusted(path: string): Promise<string | null> {
-  const st = await stat(path)
+function trustProblem(path: string, st: import('node:fs').Stats): string | null {
   const uid = process.getuid?.()
   if (uid !== undefined && st.uid !== uid) return `${path} is owned by another user`
   if ((st.mode & 0o022) !== 0) return `${path} is writable by group or others; run \`chmod go-w "${path}"\``
   return null
+}
+
+/** Rejects plugin files other users could have written: plugins run with the user's full permissions. */
+export async function checkTrusted(path: string): Promise<string | null> {
+  return trustProblem(path, await stat(path))
 }
 
 /**
@@ -72,23 +75,22 @@ export async function checkTrusted(path: string): Promise<string | null> {
  * targets and each real directory is visited once, so a link cycle cannot loop forever.
  */
 export async function checkTrustedTree(root: string, seen = new Set<string>()): Promise<string | null> {
-  let st: Awaited<ReturnType<typeof stat>>
+  let st: import('node:fs').Stats
   try {
     st = await stat(root)
   } catch {
     return `${root} is missing or a dangling link`
   }
-  const own = await checkTrusted(root)
+  const own = trustProblem(root, st)
   if (own) return own
   if (!st.isDirectory()) return null
   const real = await realpath(root)
   if (seen.has(real)) return null
   seen.add(real)
-  for (const e of await readdir(root)) {
-    const problem = await checkTrustedTree(join(root, e), seen)
-    if (problem) return problem
-  }
-  return null
+  const entries = (await readdir(root)).sort()
+  // WHY: check sibling entries in parallel while preserving deterministic first-error ordering across sorted names.
+  const results = await Promise.all(entries.map((e) => checkTrustedTree(join(root, e), seen)))
+  return results.find((p) => p !== null) ?? null
 }
 
 /** SVG path data only: commands, numbers and separators, so a logo cannot carry markup or script. */
@@ -378,41 +380,71 @@ export async function loadPlugins(opts: {
     }
   }
 
-  for (const dir of await candidateDirs(opts.config, opts.userPluginsDir, opts.home, result.errors)) {
+  // WHY: check manifests and trust trees in parallel, then enforce name dedupe before importing and registering in deterministic order.
+  const dirs = await candidateDirs(opts.config, opts.userPluginsDir, opts.home, result.errors)
+  type PreparedPlugin =
+    | { kind: 'skip' }
+    | { kind: 'error'; dir: string; message: string }
+    | {
+        kind: 'ready'
+        dir: string
+        manifest: PluginManifest
+        settings: Record<string, unknown>
+        entry: string
+      }
+  const prepared: PreparedPlugin[] = await Promise.all(
+    dirs.map(async (dir): Promise<PreparedPlugin> => {
+      try {
+        const manifestPath = join(dir, 'plugin.json')
+        const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as PluginManifest
+        if (typeof manifest.name !== 'string' || !manifest.name) throw new Error('plugin.json needs a "name"')
+        const settings = settingsFor(opts.config, manifest.name, manifest)
+        if (settings.enabled === false) return { kind: 'skip' }
+        const entry = join(dir, manifest.main ?? 'index.ts')
+        // The entry can import any file next to it, so every file in the plugin directory must be trusted,
+        // and the entry itself must be one of those files (`main: "../x.ts"` must not escape the check).
+        const [problem, dirReal, entryReal] = await Promise.all([
+          checkTrustedTree(dir),
+          realpath(dir).catch(() => null),
+          realpath(entry).catch(() => null),
+        ])
+        if (problem) throw new Error(`not loaded: ${problem}`)
+        if (!entryReal || !dirReal) throw new Error(`not loaded: entry ${entry} is missing`)
+        if (!entryReal.startsWith(`${dirReal}${sep}`))
+          throw new Error(`not loaded: entry ${entry} is outside the plugin directory`)
+        return { kind: 'ready', dir, manifest, settings, entry }
+      } catch (err) {
+        return { kind: 'error', dir, message: (err as Error).message }
+      }
+    }),
+  )
+  for (const item of prepared) {
+    if (item.kind === 'skip') continue
+    if (item.kind === 'error') {
+      result.errors.push({ where: item.dir, message: item.message })
+      continue
+    }
     try {
-      const manifestPath = join(dir, 'plugin.json')
-      const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as PluginManifest
-      if (typeof manifest.name !== 'string' || !manifest.name) throw new Error('plugin.json needs a "name"')
-      const settings = settingsFor(opts.config, manifest.name, manifest)
-      if (settings.enabled === false) continue
-      if (seen.has(manifest.name)) throw new Error(`a plugin named ${manifest.name} is already loaded`)
-      const entry = join(dir, manifest.main ?? 'index.ts')
-      // The entry can import any file next to it, so every file in the plugin directory must be trusted,
-      // and the entry itself must be one of those files (`main: "../x.ts"` must not escape the check).
-      const problem = await checkTrustedTree(dir)
-      if (problem) throw new Error(`not loaded: ${problem}`)
-      const [dirReal, entryReal] = await Promise.all([realpath(dir), realpath(entry).catch(() => null)])
-      if (!entryReal) throw new Error(`not loaded: entry ${entry} is missing`)
-      if (!entryReal.startsWith(`${dirReal}${sep}`))
-        throw new Error(`not loaded: entry ${entry} is outside the plugin directory`)
-      const mod = (await import(pathToFileURL(entry).href)) as { default?: Plugin }
-      if (!mod.default) throw new Error(`${entry} has no default export`)
-      if (mod.default.name !== manifest.name)
+      if (seen.has(item.manifest.name))
+        throw new Error(`a plugin named ${item.manifest.name} is already loaded`)
+      const mod = (await import(pathToFileURL(item.entry).href)) as { default?: Plugin }
+      if (!mod.default) throw new Error(`${item.entry} has no default export`)
+      if (mod.default.name !== item.manifest.name)
         throw new Error(
-          `plugin.json name ${manifest.name} does not match the exported name ${mod.default.name}`,
+          `plugin.json name ${item.manifest.name} does not match the exported name ${mod.default.name}`,
         )
-      const families = await register(mod.default, opts.bus, result, dir, settings)
-      seen.add(manifest.name)
+      const families = await register(mod.default, opts.bus, result, item.dir, item.settings)
+      seen.add(item.manifest.name)
       result.plugins.push({
-        name: manifest.name,
-        version: manifest.version ?? '0.0.0',
-        source: dir,
-        ...(manifest.description ? { description: manifest.description } : {}),
+        name: item.manifest.name,
+        version: item.manifest.version ?? '0.0.0',
+        source: item.dir,
+        ...(item.manifest.description ? { description: item.manifest.description } : {}),
         families,
-        config: settings,
+        config: item.settings,
       })
     } catch (err) {
-      result.errors.push({ where: dir, message: (err as Error).message })
+      result.errors.push({ where: item.dir, message: (err as Error).message })
     }
   }
   return result

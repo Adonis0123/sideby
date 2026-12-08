@@ -1,7 +1,8 @@
 // Built-in Family Plugin for Claude Code (spec §3.4, checked against Claude Code 2.1.289).
 
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { FileMemo } from '../../core/file-memo.ts'
 import { identityFromJsonFile, identityOf } from '../../core/identity.ts'
 import { readSecretFile } from '../../core/secret-file.ts'
 import { claudeStatusline } from '../../quota/claude-statusline.ts'
@@ -40,16 +41,28 @@ export function claudeJsonOf(account: Account): string {
   return account.isMain ? join(dirname(account.dir), '.claude.json') : join(account.dir, '.claude.json')
 }
 
+const loginMemo = new FileMemo<LoginState>()
+
 /** Only checks whether `oauthAccount` is present; the parsed content is dropped immediately. */
 async function loginState(account: Account): Promise<LoginState> {
-  let parsed: unknown
+  const file = claudeJsonOf(account)
+  const st = await stat(file).catch(() => null)
+  if (!st?.isFile()) return 'unknown'
+  const pass = loginMemo.pass(file)
   try {
-    parsed = JSON.parse(await readFile(claudeJsonOf(account), 'utf8'))
-  } catch {
-    return 'unknown'
+    return await pass.get(file, st, async () => {
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(await readFile(file, 'utf8'))
+      } catch {
+        return 'unknown'
+      }
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return 'unknown'
+      return (parsed as Record<string, unknown>).oauthAccount != null ? 'logged-in' : 'logged-out'
+    })
+  } finally {
+    pass.done()
   }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return 'unknown'
-  return (parsed as Record<string, unknown>).oauthAccount != null ? 'logged-in' : 'logged-out'
 }
 
 /**
