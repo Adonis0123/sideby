@@ -7,12 +7,14 @@ import { lstat, stat } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { loadSqlite } from '../../core/history-index.ts'
+import { mapLimit } from '../../core/live-sessions-procs.ts'
 import type { HistoryFile, HistoryMessage, HistoryReader, ParsedSession } from '../history.ts'
 import {
   fileLines,
   isoTime,
   parseRecord,
   SessionText,
+  scanLines,
   str,
   titleFromText,
   typedText,
@@ -32,8 +34,16 @@ interface Row {
 const COLUMNS = 'conversation_id, title, step_count, last_modified_time, workspace_uris'
 const TOP_LEVEL = "parent_conversation_id = '' AND nesting_depth = 0 AND title <> ''"
 
-/** The rows `list` read last, by record path, so `parse` does not open the database once per Session. */
-const lastRows = new Map<string, Row>()
+/** The rows `list` read last per Account, so `parse` does not open the database once per Session. */
+const lastRowsByAccount = new Map<string, Map<string, Row>>()
+const LAST_ROWS_MAX_ACCOUNTS = 64
+
+const AGY_USER_BUF = Buffer.from('USER_INPUT')
+const AGY_PLANNER_BUF = Buffer.from('PLANNER_RESPONSE')
+const AGY_GENERIC_BUF = Buffer.from('GENERIC')
+const keepAgyDialog = (b: Buffer): boolean =>
+  b.indexOf(AGY_USER_BUF) !== -1 || b.indexOf(AGY_PLANNER_BUF) !== -1
+const keepAgyTool = (b: Buffer): boolean => b.indexOf(AGY_GENERIC_BUF) !== -1
 
 /** Rows of agy's summary database, opened read-only; empty when the file is not there. */
 async function readRows(dir: string, where: string, args: string[] = []): Promise<Row[]> {
@@ -163,16 +173,18 @@ export const agyHistory: HistoryReader = {
   async list(account) {
     const rows = await readRows(account.dir, `${TOP_LEVEL} ORDER BY last_modified_time DESC`)
     const valid = rows.filter((r) => plainId(r.conversation_id))
-    const stats = await Promise.all(
-      valid.map((r) => regularTranscriptStat(recordPath(account.dir, r.conversation_id))),
+    // WHY: bound concurrent lstat calls and replace the per-account row cache each pass so deleted entries do not leak.
+    const stats = await mapLimit(valid, 32, (r) =>
+      regularTranscriptStat(recordPath(account.dir, r.conversation_id)),
     )
+    const accRows = new Map<string, Row>()
     const out: HistoryFile[] = []
     for (let i = 0; i < valid.length; i++) {
       const r = valid[i]!
       const path = recordPath(account.dir, r.conversation_id)
       const at = Date.parse(r.last_modified_time)
       const tst = stats[i]
-      lastRows.set(path, r)
+      accRows.set(path, r)
       const sigParts: unknown[] = [r.title, r.step_count, r.last_modified_time, r.workspace_uris]
       if (tst) sigParts.push(tst.size, Math.floor(tst.mtimeMs))
       out.push({
@@ -181,12 +193,17 @@ export const agyHistory: HistoryReader = {
         mtimeMs: Math.max(Number.isFinite(at) ? at : 0, tst ? tst.mtimeMs : 0),
       })
     }
+    if (lastRowsByAccount.size >= LAST_ROWS_MAX_ACCOUNTS && !lastRowsByAccount.has(account.dir)) {
+      const oldest = lastRowsByAccount.keys().next().value
+      if (oldest !== undefined) lastRowsByAccount.delete(oldest)
+    }
+    lastRowsByAccount.set(account.dir, accRows)
     return out
   },
 
   async parse(file, account) {
     const id = basename(file.path, '.db')
-    let row = lastRows.get(file.path)
+    let row = lastRowsByAccount.get(account.dir)?.get(file.path)
     if (!row) [row] = await readRows(account.dir, `conversation_id = ? AND ${TOP_LEVEL}`, [id])
     if (!row || row.conversation_id !== id) return undefined
     const text = new SessionText()
@@ -195,25 +212,28 @@ export const agyHistory: HistoryReader = {
     let model: string | undefined
     const tst = await regularTranscriptStat(file.path)
     if (tst) {
-      for await (const line of fileLines(tst.path)) {
-        if (!line.includes('USER_INPUT') && !line.includes('PLANNER_RESPONSE')) continue
-        const rec = parseRecord(line)
-        if (!rec) continue
-        const at = isoTime(rec.created_at)
-        if (at) {
-          startedAt ??= at
-          lastAt = at
-        }
-        if (rec.type === 'USER_INPUT') {
-          const prompt = userPromptFrom(rec.content)
-          if (prompt) text.prompt(prompt)
-        } else if (rec.type === 'PLANNER_RESPONSE') {
-          const m = str(rec.model)
-          if (m) model = m
-          const reply = str(rec.content)?.trim()
-          if (reply) text.reply(reply)
-        }
-      }
+      await scanLines(
+        tst.path,
+        (line) => {
+          const rec = parseRecord(line)
+          if (!rec) return
+          const at = isoTime(rec.created_at)
+          if (at) {
+            startedAt ??= at
+            lastAt = at
+          }
+          if (rec.type === 'USER_INPUT') {
+            const prompt = userPromptFrom(rec.content)
+            if (prompt) text.prompt(prompt)
+          } else if (rec.type === 'PLANNER_RESPONSE') {
+            const m = str(rec.model)
+            if (m) model = m
+            const reply = str(rec.content)?.trim()
+            if (reply) text.reply(reply)
+          }
+        },
+        keepAgyDialog,
+      )
     }
     const summaryUpdated = isoTime(row.last_modified_time)
     const updatedAt =
@@ -243,8 +263,7 @@ export const agyHistory: HistoryReader = {
   async *messages(filePath: string): AsyncGenerator<HistoryMessage> {
     const tst = await regularTranscriptStat(filePath)
     if (!tst) return
-    for await (const line of fileLines(tst.path)) {
-      if (!line.includes('USER_INPUT') && !line.includes('PLANNER_RESPONSE')) continue
+    for await (const line of fileLines(tst.path, keepAgyDialog)) {
       const rec = parseRecord(line)
       if (!rec) continue
       const at = isoTime(rec.created_at)
@@ -261,8 +280,7 @@ export const agyHistory: HistoryReader = {
   async *toolText(filePath: string): AsyncGenerator<string> {
     const tst = await regularTranscriptStat(filePath)
     if (!tst) return
-    for await (const line of fileLines(tst.path)) {
-      if (!line.includes('GENERIC')) continue
+    for await (const line of fileLines(tst.path, keepAgyTool)) {
       const rec = parseRecord(line)
       if (rec?.type !== 'GENERIC') continue
       const text = str(rec.content)?.trim()

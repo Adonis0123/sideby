@@ -36,6 +36,7 @@ export async function findResumeRoute(
   const sessionId = family.resumedSession?.(args)
   if (!sessionId || !family.sessionWrittenAt) return {}
   const own = accounts.filter((a) => a.family === family.id)
+  if (!own.length) return { sessionId }
   const holder = await newest(own, (a) => family.sessionWrittenAt!(a, sessionId))
   if (holder) return { sessionId, account: holder }
   const starter = family.sessionStartedAt

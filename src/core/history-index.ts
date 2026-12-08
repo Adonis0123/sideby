@@ -94,8 +94,7 @@ export interface Outline {
   family: string
 }
 
-export interface Match {
-  id: number
+export interface Match extends Outline {
   /** Higher is better; 1 for a match that has no FTS rank (short words only). */
   relevance: number
   /** The title of the Session the match stands for (the parent's, for a match in a subagent Session). */
@@ -196,7 +195,11 @@ export class HistoryIndex {
         db.exec('PRAGMA busy_timeout = 5000')
         v = 0
       }
-      if (path !== ':memory:') db.exec('PRAGMA journal_mode = WAL')
+      if (path !== ':memory:') {
+        db.exec('PRAGMA journal_mode = WAL')
+        // WHY: WAL mode with NORMAL synchronous avoids per-commit fsync overhead while remaining crash-safe; larger cache and temp_store speed up FTS5 and index scans.
+        db.exec('PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000')
+      }
       if (v !== SCHEMA) {
         db.exec(`DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS sessions; DROP TABLE IF EXISTS text;`)
         db.exec(`
@@ -210,8 +213,52 @@ export class HistoryIndex {
           CREATE INDEX sessions_updated ON sessions(updated_at);
           CREATE INDEX sessions_sid ON sessions(session_id);
           CREATE INDEX sessions_list ON sessions(parent, script, project, updated_at, cwd_gone, family, account);
+          CREATE INDEX sessions_places ON sessions(cwd, project, cwd_gone) WHERE cwd != '';
+          CREATE INDEX sessions_recent ON sessions(parent, script, updated_at DESC, id DESC, project, account, family);
+          CREATE INDEX sessions_account_label ON sessions(account, account_label);
+          CREATE INDEX sessions_account_titles ON sessions(account, title_from, session_id, title);
+          CREATE INDEX sessions_parent_account ON sessions(parent, account) WHERE parent != '';
+          CREATE INDEX files_account ON files(account, state);
           CREATE VIRTUAL TABLE text USING fts5(title, place, prompts, replies, tokenize = 'trigram');
           PRAGMA user_version = ${SCHEMA};`)
+      } else {
+        // WHY: upgrade existing databases idempotently without rebuilding so places(), relabel(), recent(), setHostTitles(), counts() and children() avoid scanning the full sessions/files tables.
+        const existing = new Set(
+          (db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all() as { name: string }[]).map(
+            (r) => r.name,
+          ),
+        )
+        const extraIndexes: [string, string][] = [
+          [
+            'sessions_places',
+            "CREATE INDEX IF NOT EXISTS sessions_places ON sessions(cwd, project, cwd_gone) WHERE cwd != ''",
+          ],
+          [
+            'sessions_recent',
+            'CREATE INDEX IF NOT EXISTS sessions_recent ON sessions(parent, script, updated_at DESC, id DESC, project, account, family)',
+          ],
+          [
+            'sessions_account_label',
+            'CREATE INDEX IF NOT EXISTS sessions_account_label ON sessions(account, account_label)',
+          ],
+          [
+            'sessions_account_titles',
+            'CREATE INDEX IF NOT EXISTS sessions_account_titles ON sessions(account, title_from, session_id, title)',
+          ],
+          [
+            'sessions_parent_account',
+            "CREATE INDEX IF NOT EXISTS sessions_parent_account ON sessions(parent, account) WHERE parent != ''",
+          ],
+          ['files_account', 'CREATE INDEX IF NOT EXISTS files_account ON files(account, state)'],
+        ]
+        const missing = extraIndexes.filter(([name]) => !existing.has(name)).map(([, sql]) => sql)
+        if (missing.length) {
+          try {
+            db.exec(missing.join('; '))
+          } catch {
+            // WHY: if another sideby holds a write lock during additive index upgrade, keep the open DB usable; next open retries.
+          }
+        }
       }
     } catch {
       return undefined
@@ -532,21 +579,128 @@ export class HistoryIndex {
     // Lift a matching subagent Session to its parent, and apply the filters to whichever row stands for it.
     const where = this.#where(f, (n) => `coalesce(p.${n}, s.${n})`)
     const lift = `LEFT JOIN sessions p ON s.parent != '' AND p.account = s.account AND p.session_id = s.parent AND p.parent = ''`
+    const hasLong = words.some(long)
+    // WHY: for short-word-only queries (1-2 chars, constant relevance 1.0), check lightweight sessions metadata first
+    // so rows already matching title/place skip reading multi-MB FTS5 text blobs from disk.
+    if (conds.length > 0 && !hasLong && words.every((w) => !/\s/.test(w))) {
+      const metaConds: string[] = []
+      const metaArgs: string[] = []
+      for (const w of words) {
+        if (/[a-z]/i.test(w)) {
+          metaConds.push(
+            "(s.title LIKE ? ESCAPE '\\' OR s.project LIKE ? ESCAPE '\\' OR s.cwd LIKE ? ESCAPE '\\' OR s.branch LIKE ? ESCAPE '\\' OR s.account_label LIKE ? ESCAPE '\\' OR s.account LIKE ? ESCAPE '\\')",
+          )
+          const l = like(w)
+          metaArgs.push(l, l, l, l, l, l)
+        } else {
+          metaConds.push(
+            '(instr(s.title, ?) OR instr(s.project, ?) OR instr(s.cwd, ?) OR instr(s.branch, ?) OR instr(s.account_label, ?) OR instr(s.account, ?))',
+          )
+          metaArgs.push(w, w, w, w, w, w)
+        }
+      }
+      const metaRows = this.#q(
+        `SELECT coalesce(p.id, s.id) AS id, coalesce(p.title, s.title) AS title,
+                coalesce(p.updated_at, s.updated_at) AS updatedAt, coalesce(p.project, s.project) AS project,
+                coalesce(p.account, s.account) AS account, coalesce(p.family, s.family) AS family
+         FROM sessions s ${lift}
+         WHERE (${metaConds.join(' AND ')}) AND ${where.sql}
+         GROUP BY 1`,
+      ).all(...metaArgs, ...where.args) as {
+        id: number
+        title: string
+        updatedAt: number
+        project: string
+        account: string
+        family: string
+      }[]
+      const byId = new Map<number, Match>()
+      for (const m of metaRows) {
+        byId.set(m.id, {
+          id: m.id,
+          relevance: 1,
+          title: m.title,
+          updatedAt: m.updatedAt,
+          project: m.project,
+          account: m.account,
+          family: m.family,
+        })
+      }
+      if (!this.keepText) return [...byId.values()]
+      const matchedIds = [...byId.keys()]
+      const exclude = matchedIds.length
+        ? ` AND coalesce(p.id, s.id) NOT IN (SELECT value FROM json_each(?))`
+        : ''
+      const excludeArgs = matchedIds.length ? [JSON.stringify(matchedIds)] : []
+      const textRows = this.#q(
+        `WITH hits(id, rel) AS MATERIALIZED (
+           SELECT text.rowid, 1.0 FROM text
+           WHERE text.rowid IN (SELECT s.id FROM sessions s ${lift} WHERE ${where.sql}${exclude})
+             AND ${conds.join(' AND ')}
+         )
+         SELECT coalesce(p.id, s.id) AS id, max(h.rel) AS relevance, coalesce(p.title, s.title) AS title,
+                coalesce(p.updated_at, s.updated_at) AS updatedAt, coalesce(p.project, s.project) AS project,
+                coalesce(p.account, s.account) AS account, coalesce(p.family, s.family) AS family
+         FROM hits h JOIN sessions s ON s.id = h.id
+         ${lift}
+         WHERE ${where.sql} GROUP BY 1`,
+      ).all(...where.args, ...excludeArgs, ...args, ...where.args) as {
+        id: number
+        relevance: number
+        title: string
+        updatedAt: number
+        project: string
+        account: string
+        family: string
+      }[]
+      for (const m of textRows) {
+        if (!byId.has(m.id)) {
+          byId.set(m.id, {
+            id: m.id,
+            relevance: Math.max(m.relevance, 1e-6),
+            title: m.title,
+            updatedAt: m.updatedAt,
+            project: m.project,
+            account: m.account,
+            family: m.family,
+          })
+        }
+      }
+      return [...byId.values()]
+    }
     // With short words only there is no index to ask, and LIKE reads every row's text: read only the rows the
     // filters keep.
-    const scoped = conds.length > 0 && !words.some(long) && where.sql !== '1'
+    const scoped = conds.length > 0 && !hasLong && where.sql !== '1'
     const scope = scoped ? `text.rowid IN (SELECT s.id FROM sessions s ${lift} WHERE ${where.sql}) AND ` : ''
     return this.#q(
       `WITH hits(id, rel) AS MATERIALIZED (SELECT text.rowid, ${rank} FROM text WHERE ${scope}${conds.join(' AND ') || '1'})
-       SELECT coalesce(p.id, s.id) AS id, max(h.rel) AS relevance, coalesce(p.title, s.title) AS title
+       SELECT coalesce(p.id, s.id) AS id, max(h.rel) AS relevance, coalesce(p.title, s.title) AS title,
+              coalesce(p.updated_at, s.updated_at) AS updatedAt, coalesce(p.project, s.project) AS project,
+              coalesce(p.account, s.account) AS account, coalesce(p.family, s.family) AS family
        FROM hits h JOIN sessions s ON s.id = h.id
        ${lift}
        WHERE ${where.sql} GROUP BY 1`,
     )
       .all(...(scoped ? where.args : []), ...args, ...where.args)
       .map((r) => {
-        const m = r as { id: number; relevance: number; title: string }
-        return { id: m.id, relevance: Math.max(m.relevance, 1e-6), title: m.title }
+        const m = r as {
+          id: number
+          relevance: number
+          title: string
+          updatedAt: number
+          project: string
+          account: string
+          family: string
+        }
+        return {
+          id: m.id,
+          relevance: Math.max(m.relevance, 1e-6),
+          title: m.title,
+          updatedAt: m.updatedAt,
+          project: m.project,
+          account: m.account,
+          family: m.family,
+        }
       })
   }
 
@@ -615,7 +769,9 @@ export class HistoryIndex {
   /** How many subagent Sessions each Session (by account and id) started. */
   children(rows: SessionRow[]): Map<number, number> {
     const out = new Map<number, number>()
-    for (const r of rows) {
+    if (!rows.length) return out
+    if (rows.length === 1) {
+      const r = rows[0]!
       const n = (
         this.#q("SELECT count(*) AS n FROM sessions WHERE parent = ? AND account = ? AND parent != ''").get(
           r.sessionId,
@@ -623,6 +779,25 @@ export class HistoryIndex {
         ) as { n: number }
       ).n
       if (n) out.set(r.id, n)
+      return out
+    }
+    // WHY: batch all page rows into one grouped index query instead of N per-row count queries.
+    const byKey = new Map<string, number[]>()
+    const sids = new Set<string>()
+    for (const r of rows) {
+      sids.add(r.sessionId)
+      const k = `${r.account}\0${r.sessionId}`
+      const list = byKey.get(k)
+      if (list) list.push(r.id)
+      else byKey.set(k, [r.id])
+    }
+    for (const c of this.#q(
+      `SELECT parent, account, count(*) AS n FROM sessions
+       WHERE parent != '' AND parent IN (SELECT value FROM json_each(?))
+       GROUP BY parent, account`,
+    ).all(JSON.stringify([...sids])) as { parent: string; account: string; n: number }[]) {
+      const ids = byKey.get(`${c.account}\0${c.parent}`)
+      if (ids) for (const id of ids) out.set(id, c.n)
     }
     return out
   }
@@ -662,6 +837,13 @@ export class HistoryIndex {
         | { id: number }
         | undefined
     )?.id
+  }
+
+  /** WHY: distinct top-level projects for short-name resolution without projects()'s GROUP BY + ORDER BY sort. */
+  distinctProjects(): string[] {
+    return (
+      this.#q("SELECT DISTINCT project FROM sessions WHERE parent = ''").all() as { project: string }[]
+    ).map((r) => r.project)
   }
 
   /** Every Project with how many top-level Sessions it has and their last activity. */

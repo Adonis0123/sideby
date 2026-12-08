@@ -1,7 +1,7 @@
 // The Project of a Session (spec §3.33): the git repository its working directory is in. A worktree's `.git` is a
 // file naming `<main>/.git/worktrees/<name>`, so worktrees fold into their main repository. A folder that is gone
 // keeps the root the Host recorded, else itself.
-import { readFile, stat } from 'node:fs/promises'
+import { readFileSync, statSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 
 export interface Project {
@@ -11,9 +11,12 @@ export interface Project {
   gone: boolean
 }
 
-async function kind(p: string): Promise<'dir' | 'file' | 'none'> {
+type PathKind = 'dir' | 'file' | 'none'
+
+function kindSync(p: string): PathKind {
   try {
-    const st = await stat(p)
+    const st = statSync(p, { throwIfNoEntry: false })
+    if (!st) return 'none'
     return st.isDirectory() ? 'dir' : st.isFile() ? 'file' : 'none'
   } catch {
     return 'none'
@@ -21,9 +24,9 @@ async function kind(p: string): Promise<'dir' | 'file' | 'none'> {
 }
 
 /** The main repository a worktree's `.git` file points into, when it has the usual `.git/worktrees/<name>` form. */
-async function worktreeMain(gitFile: string): Promise<string | undefined> {
+function worktreeMainSync(gitFile: string): string | undefined {
   try {
-    const text = await readFile(gitFile, 'utf8')
+    const text = readFileSync(gitFile, 'utf8')
     const m = /^gitdir:\s*(.+)$/m.exec(text)
     if (!m) return undefined
     const gitdir = resolve(dirname(gitFile), m[1]!.trim())
@@ -37,6 +40,9 @@ async function worktreeMain(gitFile: string): Promise<string | undefined> {
 /** Resolves Projects, remembering each working directory for the life of this object. */
 export class ProjectResolver {
   #memo = new Map<string, Promise<Project>>()
+  #kinds = new Map<string, PathKind>()
+  #repos = new Map<string, string | undefined>()
+  #worktrees = new Map<string, string | undefined>()
   readonly #nearest: boolean
 
   /**
@@ -52,37 +58,61 @@ export class ProjectResolver {
     const key = `${cwd ?? ''}\0${hostRoot ?? ''}`
     let p = this.#memo.get(key)
     if (!p) {
-      p = this.#find(cwd, hostRoot)
+      // WHY: memoize stat/git-root lookups across sibling directories and resolve synchronously without threadpool dispatch overhead.
+      p = Promise.resolve(this.#find(cwd, hostRoot))
       this.#memo.set(key, p)
     }
     return p
   }
 
-  async #find(cwd: string | undefined, hostRoot?: string): Promise<Project> {
+  #kind(p: string): PathKind {
+    let k = this.#kinds.get(p)
+    if (k === undefined) {
+      k = kindSync(p)
+      this.#kinds.set(p, k)
+    }
+    return k
+  }
+
+  #worktreeMain(gitFile: string): string | undefined {
+    if (this.#worktrees.has(gitFile)) return this.#worktrees.get(gitFile)
+    const main = worktreeMainSync(gitFile)
+    this.#worktrees.set(gitFile, main)
+    return main
+  }
+
+  #repoOf(dir: string): string | undefined {
+    if (this.#repos.has(dir)) return this.#repos.get(dir)
+    const gitPath = join(dir, '.git')
+    const git = this.#kind(gitPath)
+    let found: string | undefined
+    if (git === 'dir') found = dir
+    else if (git === 'file') found = this.#worktreeMain(gitPath) ?? dir
+    else {
+      const up = dirname(dir)
+      found = up === dir ? undefined : this.#repoOf(up)
+    }
+    this.#repos.set(dir, found)
+    return found
+  }
+
+  #find(cwd: string | undefined, hostRoot?: string): Project {
     if (!cwd || !isAbsolute(cwd)) return { path: hostRoot ?? cwd ?? '', gone: false }
-    if ((await kind(cwd)) !== 'dir') {
+    if (this.#kind(cwd) !== 'dir') {
+      const resolvedCwd = resolve(cwd)
       // resolve() drops a trailing separator (Grok records `<repo>/`), so it groups with the live folder's Project.
-      const root = resolve(hostRoot && isAbsolute(hostRoot) ? hostRoot : cwd)
+      const root = hostRoot && isAbsolute(hostRoot) ? resolve(hostRoot) : resolvedCwd
+      // WHY: when root is the missing cwd itself, `<root>/.git` cannot exist; skip redundant stat.
+      const gitPath = join(root, '.git')
       const main =
-        (await kind(join(root, '.git'))) === 'file' ? await worktreeMain(join(root, '.git')) : undefined
+        root !== resolvedCwd && this.#kind(gitPath) === 'file' ? this.#worktreeMain(gitPath) : undefined
       if (main || !this.#nearest) return { path: main ?? root, gone: true }
       let there = dirname(root)
-      while ((await kind(there)) !== 'dir' && dirname(there) !== there) there = dirname(there)
-      return { path: (await repoOf(there)) ?? root, gone: true }
+      while (this.#kind(there) !== 'dir' && dirname(there) !== there) there = dirname(there)
+      return { path: this.#repoOf(there) ?? root, gone: true }
     }
-    return { path: (await repoOf(resolve(cwd))) ?? resolve(cwd), gone: false }
-  }
-}
-
-/** The repository `dir` is in (a worktree's main repository), or undefined outside any. */
-async function repoOf(dir: string): Promise<string | undefined> {
-  for (let at = dir; ; ) {
-    const git = await kind(join(at, '.git'))
-    if (git === 'dir') return at
-    if (git === 'file') return (await worktreeMain(join(at, '.git'))) ?? at
-    const up = dirname(at)
-    if (up === at) return undefined
-    at = up
+    const resolved = resolve(cwd)
+    return { path: this.#repoOf(resolved) ?? resolved, gone: false }
   }
 }
 

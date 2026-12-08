@@ -1,58 +1,141 @@
 // Text helpers for Session History readers (spec §3.33): reading a record file line by line, and keeping only what a
 // person typed or a model replied. Injected context (system reminders, environment blocks, instruction files) is cut
 // out, so it never reaches the History Index (ADR-0042).
-import { createReadStream, type Dirent } from 'node:fs'
-import { readdir, stat } from 'node:fs/promises'
+import type { Dirent } from 'node:fs'
+import { open, readdir, stat } from 'node:fs/promises'
 
 /** The longest record line read; a longer one (a huge tool output, never a typed prompt) is skipped unread. */
 export const MAX_LINE_BYTES = 16 * 1024 * 1024
+
+const FILE_READ_BUF = 256 * 1024
+const SCAN_READ_BUF = 512 * 1024
+
+function decodeLine(b: Buffer, keepBuf?: (line: Buffer) => boolean): string | undefined {
+  const end = b.length > 0 && b[b.length - 1] === 13 ? b.length - 1 : b.length
+  if (end === 0) return undefined
+  const view = end === b.length ? b : b.subarray(0, end)
+  if (keepBuf && !keepBuf(view)) return undefined
+  return view.toString('utf8')
+}
 
 /**
  * Every non-empty line of a file, streamed: a huge file never sits in memory at once, a line over `MAX_LINE_BYTES`
  * is dropped as it streams by, and stopping early closes the file.
  */
-export async function* fileLines(path: string): AsyncGenerator<string> {
-  const input = createReadStream(path)
-  let parts: Buffer[] = []
+export async function* fileLines(path: string, keepBuf?: (line: Buffer) => boolean): AsyncGenerator<string> {
+  // WHY: reusable read buffer avoids per-line Buffer.concat copies and skips UTF-8 decoding for lines rejected by keepBuf.
+  const fh = await open(path, 'r')
+  const buf = Buffer.allocUnsafe(FILE_READ_BUF)
+  let parts: Buffer[] | null = null
   let size = 0
   let skipping = false
-  const take = (): string => {
-    const line = Buffer.concat(parts).toString('utf8')
-    parts = []
-    size = 0
-    return line.endsWith('\r') ? line.slice(0, -1) : line
-  }
   try {
-    for await (const chunk of input as AsyncIterable<Buffer>) {
+    for (;;) {
+      const { bytesRead } = await fh.read(buf, 0, FILE_READ_BUF, null)
+      if (bytesRead === 0) break
       let from = 0
-      for (let nl = chunk.indexOf(10); nl !== -1; nl = chunk.indexOf(10, from)) {
-        if (skipping) skipping = false
-        else if (size + nl - from > MAX_LINE_BYTES) {
-          parts = []
+      for (let nl = buf.indexOf(10, from); nl !== -1 && nl < bytesRead; nl = buf.indexOf(10, from)) {
+        if (skipping) {
+          skipping = false
+        } else if (parts !== null) {
+          const piece = buf.subarray(from, nl)
+          if (size + piece.length <= MAX_LINE_BYTES) {
+            parts.push(piece)
+            const line = decodeLine(Buffer.concat(parts, size + piece.length), keepBuf)
+            if (line) yield line
+          }
+          parts = null
           size = 0
-        } else {
-          parts.push(chunk.subarray(from, nl))
-          const line = take()
+        } else if (nl > from) {
+          const line = decodeLine(buf.subarray(from, nl), keepBuf)
           if (line) yield line
         }
         from = nl + 1
       }
-      if (from < chunk.length && !skipping) {
-        parts.push(chunk.subarray(from))
-        size += chunk.length - from
+      if (from < bytesRead && !skipping) {
+        const copy = Buffer.from(buf.subarray(from, bytesRead))
+        if (parts === null) {
+          parts = [copy]
+          size = copy.length
+        } else {
+          parts.push(copy)
+          size += copy.length
+        }
         if (size > MAX_LINE_BYTES) {
           skipping = true
-          parts = []
+          parts = null
           size = 0
         }
       }
     }
-    if (!skipping && parts.length) {
-      const line = take()
+    if (!skipping && parts !== null) {
+      const line = decodeLine(parts.length === 1 ? parts[0]! : Buffer.concat(parts, size), keepBuf)
       if (line) yield line
     }
   } finally {
-    input.destroy()
+    await fh.close()
+  }
+}
+
+/**
+ * WHY: callback-based scanner eliminates per-line async generator Promise allocation when parsing large transcripts
+ * synchronously per chunk, while keeping identical MAX_LINE_BYTES and CRLF rules as fileLines().
+ */
+export async function scanLines(
+  path: string,
+  onLine: (line: string) => void,
+  keepBuf?: (line: Buffer) => boolean,
+): Promise<void> {
+  const fh = await open(path, 'r')
+  const buf = Buffer.allocUnsafe(SCAN_READ_BUF)
+  let parts: Buffer[] | null = null
+  let size = 0
+  let skipping = false
+  try {
+    for (;;) {
+      const { bytesRead } = await fh.read(buf, 0, SCAN_READ_BUF, null)
+      if (bytesRead === 0) break
+      let from = 0
+      for (let nl = buf.indexOf(10, from); nl !== -1 && nl < bytesRead; nl = buf.indexOf(10, from)) {
+        if (skipping) {
+          skipping = false
+        } else if (parts !== null) {
+          const piece = buf.subarray(from, nl)
+          if (size + piece.length <= MAX_LINE_BYTES) {
+            parts.push(piece)
+            const line = decodeLine(Buffer.concat(parts, size + piece.length), keepBuf)
+            if (line) onLine(line)
+          }
+          parts = null
+          size = 0
+        } else if (nl > from) {
+          const line = decodeLine(buf.subarray(from, nl), keepBuf)
+          if (line) onLine(line)
+        }
+        from = nl + 1
+      }
+      if (from < bytesRead && !skipping) {
+        const copy = Buffer.from(buf.subarray(from, bytesRead))
+        if (parts === null) {
+          parts = [copy]
+          size = copy.length
+        } else {
+          parts.push(copy)
+          size += copy.length
+        }
+        if (size > MAX_LINE_BYTES) {
+          skipping = true
+          parts = null
+          size = 0
+        }
+      }
+    }
+    if (!skipping && parts !== null) {
+      const line = decodeLine(parts.length === 1 ? parts[0]! : Buffer.concat(parts, size), keepBuf)
+      if (line) onLine(line)
+    }
+  } finally {
+    await fh.close()
   }
 }
 
@@ -91,6 +174,7 @@ const INJECTED_TAG =
  * tag that balances its own open tag; a block left open runs to the end of the text, which is cut too.
  */
 export function stripInjected(text: string): string {
+  if (!text.includes('<')) return text
   let out = ''
   let at = 0
   let open: { name: string; depth: number } | undefined
@@ -123,6 +207,7 @@ export function typedText(text: string): string {
   if (INJECTED_START.test(text)) return ''
   // Injected blocks go first: a reminder may quote a command or a shell escape the person never typed.
   const typed = stripInjected(text)
+  if (!typed.includes('<')) return typed.trim()
   const name = /<command-name>([\s\S]*?)<\/command-name>/.exec(typed)?.[1]?.trim()
   if (name) {
     const args = /<command-args>([\s\S]*?)<\/command-args>/.exec(typed)?.[1]?.trim()
@@ -222,23 +307,26 @@ export function isoTime(v: unknown): string | undefined {
   return undefined
 }
 
+async function sigOf(p: string): Promise<{ sig: string; mtimeMs: number } | undefined> {
+  try {
+    const st = await stat(p)
+    return st.isFile() ? { sig: `${st.size}:${st.mtimeMs}:${st.ino}`, mtimeMs: st.mtimeMs } : undefined
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw err
+  }
+}
+
 /** A record file as a `HistoryFile`, signed by size, mtime and inode; undefined when it vanished meanwhile. */
 export async function historyFile(
   path: string,
   extra: { parent?: string; also?: string } = {},
 ): Promise<{ path: string; sig: string; mtimeMs: number; parent?: string } | undefined> {
-  const sigOf = async (p: string) => {
-    try {
-      const st = await stat(p)
-      return st.isFile() ? { sig: `${st.size}:${st.mtimeMs}:${st.ino}`, mtimeMs: st.mtimeMs } : undefined
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined
-      throw err
-    }
-  }
-  const main = await sigOf(path)
+  // WHY: stat main and companion metadata file (e.g. summary.json) concurrently instead of sequentially.
+  const [main, also] = extra.also
+    ? await Promise.all([sigOf(path), sigOf(extra.also)])
+    : [await sigOf(path), undefined]
   if (!main) return undefined
-  const also = extra.also ? await sigOf(extra.also) : undefined
   return {
     path,
     sig: also ? `${main.sig}|${also.sig}` : main.sig,

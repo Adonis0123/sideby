@@ -1,9 +1,9 @@
 // Session History (spec §3.33, ADR-0042): every Session of every Account, grouped by Project and searchable. The
 // History Index keeps what the Family readers parse; this module keeps it in step with the Hosts' files and answers
 // listings, searches, one Session's messages and the tool-output scan. Read-only towards every Host directory.
-import { statSync } from 'node:fs'
+import { lstatSync, statSync } from 'node:fs'
 import { realpath, stat } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { type HistoryFile, type HistoryReader, historyReader } from '../families/history.ts'
 import { cutText, SESSION_TEXT_MAX } from '../families/shared/history-text.ts'
 import type { Runtime } from '../runtime.ts'
@@ -139,8 +139,18 @@ const DAY = 86_400_000
 /** How old a Session is when its age has halved its search score; older ones go on falling, more slowly. */
 const RECENCY = 30 * DAY
 const SYNC_EVERY_MS = 5_000
+const PLACES_CHECK_EVERY_MS = 60_000
+const GONE_CHECK_BATCH = 256
 const PARSE_AT_ONCE = 8
 const WRITE_BATCH_SIZE = 32
+// WHY: built-in readers only descend non-symlink subdirectories under these roots, so resolving the root once per Account avoids thousands of per-subdirectory realpath calls.
+const BUILTIN_RECORD_ROOT: Readonly<Record<string, string>> = {
+  claude: 'projects',
+  codex: 'sessions',
+  grok: 'sessions',
+  pi: 'sessions',
+  agy: 'conversations',
+}
 
 interface State {
   key: string
@@ -157,6 +167,8 @@ interface State {
   /** Reads in flight on this State's index; a retired State closes its index only after they end. */
   reads: Set<Promise<unknown>>
   lastSync: number
+  placesCheckedAt: number
+  goneCursor: number
   built: boolean
   state: IndexState
   done: number
@@ -223,6 +235,8 @@ function stateOf(rt: Runtime): State {
       scopedSync: new Map(),
       enabled: enabled(rt),
       lastSync: 0,
+      placesCheckedAt: 0,
+      goneCursor: 0,
       built: false,
       state: 'building',
       done: 0,
@@ -367,10 +381,38 @@ export async function syncHistory(
     const notes = new Map<string, string>()
     const problems: string[] = []
     const listed = new Map<string, HistoryFile[]>()
-    await Promise.all(
+    const titleResults = new Map<
+      string,
+      { ok: true; map: Map<string, string> } | { ok: false; err: unknown }
+    >()
+    const rootReals = new Map<string, { rootDir: string; prefix: string; real: string }>()
+    // WHY: launch list(), host titles() and canonical root realpath concurrently, overlapping SQLite fileSigs() with async filesystem I/O.
+    const listWork = Promise.all(
       accounts.map(async (a) => {
+        const reader = historyReader(a.family, rt.families)!
+        const rootSub = Object.hasOwn(BUILTIN_RECORD_ROOT, a.family)
+          ? BUILTIN_RECORD_ROOT[a.family]
+          : undefined
+        const rootDir = rootSub ? join(a.dir, rootSub) : undefined
+        const titleWork = reader.titles
+          ? reader.titles(a).then(
+              (map) => {
+                titleResults.set(a.ref, { ok: true, map })
+              },
+              (err: unknown) => {
+                titleResults.set(a.ref, { ok: false, err })
+              },
+            )
+          : undefined
+        const rootWork = rootDir
+          ? realpath(rootDir)
+              .catch(() => rootDir)
+              .then((real) => {
+                rootReals.set(a.ref, { rootDir, prefix: rootDir + sep, real })
+              })
+          : undefined
         try {
-          const files = await historyReader(a.family, rt.families)!.list(a, problems)
+          const files = await reader.list(a, problems)
           listed.set(a.ref, files)
           if (!files.length) notes.set(a.ref, 'no session records yet')
         } catch (err) {
@@ -378,27 +420,63 @@ export async function syncHistory(
           notes.set(a.ref, `could not be read (${why})`)
           problems.push(`${a.ref}: could not list its sessions (${why}); check that ${a.dir} is readable`)
         }
+        await Promise.all([titleWork, rootWork])
       }),
     )
     const known = idx.fileSigs()
+    await listWork
     const refs = new Set(allAccounts.map((a) => a.ref))
     const seen = new Set<string>()
     const todo: { account: Account; file: HistoryFile }[] = []
-    // Two Accounts whose record folders are links to one folder list the same files: each is kept once, for the
-    // first Account that lists it, so a Session is not listed twice nor needs --account to be opened.
-    const reals = new Map<string, Promise<string>>()
-    const realDir = (d: string) => {
-      let r = reals.get(d)
-      if (!r) {
-        r = realpath(d).catch(() => d)
-        reals.set(d, r)
+    // Two Accounts whose record folders (or nested folders such as `subagents`) are links to one folder list the
+    // same files: each is kept once, for the first Account that lists it, so a Session is not listed twice.
+    // WHY: verify via memoized lstat that no ancestor between rootDir and dirname(f.path) is a symlink before using
+    // the rootReal shortcut; any linked intermediate directory falls back to realpath(dirname(f.path)).
+    const dirSymlinkFree = new Map<string, boolean>()
+    const isSymlinkFreeUnder = (dir: string, rootDir: string): boolean => {
+      if (dir === rootDir) return true
+      const cached = dirSymlinkFree.get(dir)
+      if (cached !== undefined) return cached
+      let st: import('node:fs').Stats | undefined
+      try {
+        st = lstatSync(dir, { throwIfNoEntry: false })
+      } catch {
+        // WHY: treat unreadable/EACCES dirs as unverified so they fall back to per-dir realpath instead of aborting sync.
+        st = undefined
       }
-      return r
+      if (!st || st.isSymbolicLink() || !st.isDirectory()) {
+        dirSymlinkFree.set(dir, false)
+        return false
+      }
+      const parent = dirname(dir)
+      const ok = parent !== dir && isSymlinkFreeUnder(parent, rootDir)
+      dirSymlinkFree.set(dir, ok)
+      return ok
+    }
+    const fallbackDirs = new Set<string>()
+    for (const a of accounts) {
+      const rootInfo = rootReals.get(a.ref)
+      for (const f of listed.get(a.ref) ?? []) {
+        const d = dirname(f.path)
+        if (!rootInfo || !f.path.startsWith(rootInfo.prefix) || !isSymlinkFreeUnder(d, rootInfo.rootDir))
+          fallbackDirs.add(d)
+      }
+    }
+    const resolvedDirs = new Map<string, string>()
+    if (fallbackDirs.size) {
+      await mapLimit([...fallbackDirs], 32, async (d) => {
+        resolvedDirs.set(d, await realpath(d).catch(() => d))
+      })
     }
     const owners = new Set<string>()
     for (const a of accounts) {
+      const rootInfo = rootReals.get(a.ref)
       for (const f of listed.get(a.ref) ?? []) {
-        const real = join(await realDir(dirname(f.path)), basename(f.path))
+        const d = dirname(f.path)
+        const real =
+          rootInfo && f.path.startsWith(rootInfo.prefix) && !fallbackDirs.has(d)
+            ? join(rootInfo.real, f.path.slice(rootInfo.prefix.length))
+            : join(resolvedDirs.get(d) ?? d, basename(f.path))
         if (owners.has(real)) continue
         owners.add(real)
         seen.add(f.path)
@@ -416,6 +494,7 @@ export async function syncHistory(
     s.total = todo.length
     if (todo.length) s.state = 'building'
     const projects = new ProjectResolver()
+    const touchedCwds = new Set<string>()
     let failed = 0
     let busy = 0
     let cut = 0
@@ -447,6 +526,7 @@ export async function syncHistory(
         // A Session id goes into a resume command the user may run, so only plain ids are kept.
         if (parsed && SAFE_ID.test(parsed.sessionId) && (!parsed.parent || SAFE_ID.test(parsed.parent))) {
           const p = await projects.resolve(parsed.cwd, parsed.gitRoot)
+          if (parsed.cwd && !p.gone) touchedCwds.add(parsed.cwd)
           input = {
             account: account.ref,
             accountLabel: labels.get(account.ref) ?? account.ref,
@@ -480,14 +560,35 @@ export async function syncHistory(
     // An Account given a new name or short command is found by it, also in Sessions read before.
     idx.relabel(labels)
     // A folder removed, or made a repository, after its Sessions were read moves them without reading them again.
-    const places = idx.places()
-    const moves: { cwd: string; from: string; to: string; gone: boolean }[] = []
-    await mapLimit(places, 16, async (place) => {
-      const p = await projects.resolve(place.cwd, place.gone ? place.project : undefined)
-      if (p.path && (p.path !== place.project || p.gone !== place.gone))
-        moves.push({ cwd: place.cwd, from: place.project, to: p.path, gone: p.gone })
-    })
-    for (const m of moves) idx.moveProject(m.cwd, m.from, m.to, m.gone)
+    // WHY: check live folders (plus newly active cwds) every sync and rotate through already-gone folders in bounded
+    // batches so restored workspaces still update on normal refreshes without re-statting thousands of gone paths at once.
+    const checkNow = Date.now()
+    if (opts.force || !s.placesCheckedAt || checkNow - s.placesCheckedAt >= PLACES_CHECK_EVERY_MS) {
+      const allPlaces = idx.places()
+      let places = allPlaces
+      if (!opts.force && allPlaces.length > 256) {
+        const liveOrTouched = allPlaces.filter((pl) => !pl.gone || touchedCwds.has(pl.cwd))
+        const gone = allPlaces.filter((pl) => pl.gone && !touchedCwds.has(pl.cwd))
+        const goneSlice: typeof allPlaces = []
+        if (gone.length) {
+          const start = s.goneCursor % gone.length
+          const take = Math.min(GONE_CHECK_BATCH, gone.length)
+          for (let j = 0; j < take; j++) goneSlice.push(gone[(start + j) % gone.length]!)
+          s.goneCursor = (start + take) % gone.length
+        }
+        places = [...liveOrTouched, ...goneSlice]
+      }
+      const moves: { cwd: string; from: string; to: string; gone: boolean }[] = []
+      for (let i = 0; i < places.length; i++) {
+        const place = places[i]!
+        const p = await projects.resolve(place.cwd, place.gone ? place.project : undefined)
+        if (p.path && (p.path !== place.project || p.gone !== place.gone))
+          moves.push({ cwd: place.cwd, from: place.project, to: p.path, gone: p.gone })
+        if ((i & 511) === 511) await new Promise<void>((r) => setImmediate(r))
+      }
+      for (const m of moves) idx.moveProject(m.cwd, m.from, m.to, m.gone)
+      s.placesCheckedAt = Date.now()
+    }
     if (cut)
       problems.push(
         `${cut} session${cut === 1 ? ' has' : 's have'} more than ${SESSION_TEXT_MAX / 1024 / 1024} MB of text; only the start of each is searchable`,
@@ -501,15 +602,14 @@ export async function syncHistory(
         `${failed} session file${failed === 1 ? '' : 's'} could not be read; they are tried again once they change`,
       )
     for (const a of accounts) {
-      const reader = historyReader(a.family, rt.families)!
-      if (!reader.titles || !listed.has(a.ref)) continue
-      try {
-        idx.setHostTitles(a.ref, await reader.titles(a))
-      } catch (err) {
+      if (!listed.has(a.ref)) continue
+      const tr = titleResults.get(a.ref)
+      if (!tr) continue
+      if (tr.ok) idx.setHostTitles(a.ref, tr.map)
+      else
         problems.push(
-          `${a.ref}: could not read its session titles (${(err as NodeJS.ErrnoException).code ?? (err as Error).message}); titles fall back to the first prompt`,
+          `${a.ref}: could not read its session titles (${(tr.err as NodeJS.ErrnoException).code ?? (tr.err as Error).message}); titles fall back to the first prompt`,
         )
-      }
     }
     if (s.fallback) problems.push(s.fallback)
     if (scopeFamily) {
@@ -737,7 +837,7 @@ const NAMES = new WeakMap<HistoryIndex, { version: number; names: Map<string, st
 function namesOf(idx: HistoryIndex): Map<string, string> {
   const kept = NAMES.get(idx)
   if (kept?.version === idx.version) return kept.names
-  const names = projectNames(idx.projects({ scripts: true }).map((p) => p.project))
+  const names = projectNames(idx.distinctProjects())
   NAMES.set(idx, { version: idx.version, names })
   return names
 }
@@ -881,14 +981,15 @@ async function search(
     if (words.length) {
       const now = Date.now()
       const hits = idx.match(words, f)
-      const outline = idx.outlineOf(hits.map((h) => h.id))
-      items = hits.flatMap((h) => {
-        const o = outline.get(h.id)
-        if (!o) return []
-        return [
-          { ...o, score: h.relevance * titleBoost(h.title, words, q.q ?? '') * recency(now - o.updatedAt) },
-        ]
-      })
+      // WHY: match() already returns Outline fields from its sessions join, eliminating a second outlineOf() SQL round-trip.
+      items = hits.map((h) => ({
+        id: h.id,
+        updatedAt: h.updatedAt,
+        project: h.project,
+        account: h.account,
+        family: h.family,
+        score: h.relevance * titleBoost(h.title, words, q.q ?? '') * recency(now - h.updatedAt),
+      }))
     } else items = idx.outline(f).map((o) => ({ ...o, score: o.updatedAt }))
     if (group === 'none') {
       items.sort((a, b) => b.score - a.score || b.id - a.id)
@@ -936,7 +1037,7 @@ async function search(
       }
       snippet = of(r.id)
       // Matched by a subagent Session only: show what that one said, so the row says why it is listed.
-      if (!snippet) {
+      if (!snippet && (children.get(r.id) ?? 0) > 0) {
         const child = idx.childMatch(r, words)
         if (child !== undefined) snippet = of(child)
       }
@@ -1110,14 +1211,18 @@ async function show(
       `sideby cannot read ${r.family} sessions: its plugin gives no session reader (FamilyDef \`history\`, see docs/guide/plugins.md)`,
     )
   const limit = Math.max(1, Math.min(opts.limit ?? 200, 2000))
-  const window: ShownMessage[] = []
+  // WHY: ring buffer keeps the last `limit` messages in O(N) instead of O(N * limit) Array.shift() copies.
+  const ring: ShownMessage[] = new Array(limit)
+  let ringLen = 0
+  let ringPos = 0
   let n = 0
   try {
     for await (const { origin: _, ...m } of reader.messages(r.path)) {
       n++
       if (opts.before !== undefined && n >= opts.before) break
-      window.push({ n, ...m })
-      if (window.length > limit) window.shift()
+      ring[ringPos] = { n, ...m }
+      ringPos = (ringPos + 1) % limit
+      if (ringLen < limit) ringLen++
     }
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code
@@ -1132,6 +1237,8 @@ async function show(
       code === 'ENOENT' ? { code: 'session-gone' } : {},
     )
   }
+  const window: ShownMessage[] =
+    ringLen < limit ? ring.slice(0, ringLen) : [...ring.slice(ringPos), ...ring.slice(0, ringPos)]
   const labels = accountLabels(rt, await rt.accounts())
   const names = namesOf(idx)
   const out: HistoryShow = {

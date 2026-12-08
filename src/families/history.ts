@@ -1,7 +1,6 @@
 // Session History readers (spec §3.33): the built-in Families' readers are internal (ADR-0042); a plugin Family gives
 // its own through FamilyDef.history (ADR-0044), and what it returns is checked and cut to the built-in limits here.
-import type { Dirent } from 'node:fs'
-import { readdir } from 'node:fs/promises'
+import { type Dirent, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Account, FamilyDef, FamilyHistory, HistoryMessage, ParsedSession } from '../types.ts'
 import { agyHistory } from './agy/history.ts'
@@ -127,43 +126,60 @@ export interface SessionRecords {
   find(id: string): string | undefined
 }
 
-async function entries(dir: string): Promise<Dirent[]> {
+function entriesSync(dir: string): Dirent[] {
   try {
-    return await readdir(dir, { withFileTypes: true })
+    return readdirSync(dir, { withFileTypes: true })
   } catch {
     return []
   }
 }
 
+const UUID_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 /** Claude's `projects/<folder>/<id>.jsonl` (the first folder that has one). */
 async function claudeRecords(account: Account): Promise<SessionRecords> {
   const root = join(account.dir, 'projects')
   const byId = new Map<string, string>()
-  const folders = (await entries(root)).filter((e) => e.isDirectory())
-  const listed = await Promise.all(folders.map((f) => entries(join(root, f.name))))
-  folders.forEach((f, i) => {
-    for (const e of listed[i]!) {
+  // WHY: sync directory walk avoids queuing hundreds of libuv threadpool promises across project folders.
+  for (const f of entriesSync(root)) {
+    if (!f.isDirectory()) continue
+    const dir = join(root, f.name)
+    for (const e of entriesSync(dir)) {
+      if (!e.name.endsWith('.jsonl') || e.isDirectory()) continue
       const id = e.name.slice(0, -'.jsonl'.length)
-      if (e.name.endsWith('.jsonl') && !e.isDirectory() && !byId.has(id))
-        byId.set(id, join(root, f.name, e.name))
+      if (!byId.has(id)) byId.set(id, join(dir, e.name))
     }
-  })
+  }
   return { find: (id) => byId.get(id) }
 }
 
 /** Codex's `sessions/<date folders>/rollout-…-<id>.jsonl`. */
 async function codexRecords(account: Account): Promise<SessionRecords> {
   const root = join(account.dir, 'sessions')
-  let names: string[] = []
-  try {
-    names = (await readdir(root, { recursive: true })).filter((n) => n.endsWith('.jsonl'))
-  } catch {
-    // no sessions yet
+  const byUuid = new Map<string, string>()
+  const names: { name: string; full: string }[] = []
+  // WHY: manual readdirSync walk avoids slow Node recursive readdir and indexes UUID suffixes for O(1) lookup.
+  const walk = (dir: string): void => {
+    for (const e of entriesSync(dir)) {
+      const full = join(dir, e.name)
+      if (e.isDirectory()) walk(full)
+      else if (e.name.endsWith('.jsonl')) {
+        names.push({ name: e.name, full })
+        const len = e.name.length
+        if (len >= 43 && e.name.charCodeAt(len - 43) === 45) {
+          const uuid = e.name.slice(len - 42, len - 6)
+          if (UUID_ID.test(uuid) && !byUuid.has(uuid)) byUuid.set(uuid, full)
+        }
+      }
+    }
   }
+  walk(root)
   return {
     find: (id) => {
-      const name = names.find((n) => n.endsWith(`-${id}.jsonl`))
-      return name === undefined ? undefined : join(root, name)
+      if (UUID_ID.test(id)) return byUuid.get(id)
+      const suffix = `-${id}.jsonl`
+      const hit = names.find((n) => n.name.endsWith(suffix))
+      return hit?.full
     },
   }
 }

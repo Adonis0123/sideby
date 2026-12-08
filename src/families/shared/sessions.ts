@@ -1,5 +1,5 @@
 // Reading which session a Host command resumes, and whether an Account holds it (ADR-0007).
-import { readdir, stat } from 'node:fs/promises'
+import { type Dirent, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -75,31 +75,18 @@ export function resumeSubcommandSession(args: readonly string[]): string | undef
   return at === -1 ? undefined : opts.slice(at + 1).find(isSessionId)
 }
 
-/** Modification time in ms of the first of `paths` that exists with the wanted type. */
-async function firstWrittenAt(paths: readonly string[], type: 'file' | 'dir'): Promise<number | undefined> {
-  for (const p of paths) {
-    try {
-      const st = await stat(p)
-      if (type === 'file' ? st.isFile() : st.isDirectory()) return st.mtimeMs
-    } catch {
-      // not here
-    }
+function statTypeMtime(p: string, type: 'file' | 'dir'): number | undefined {
+  try {
+    const st = statSync(p, { throwIfNoEntry: false })
+    if (!st) return undefined
+    return (type === 'file' ? st.isFile() : st.isDirectory()) ? st.mtimeMs : undefined
+  } catch {
+    return undefined
   }
-  return undefined
 }
 
 /** Modification time in ms of `path` when it is a directory (Claude `session-env/<id>`, ADR-0009). */
-export const dirWrittenAt = (path: string) => firstWrittenAt([path], 'dir')
-
-async function subdirs(dir: string): Promise<string[]> {
-  try {
-    return (await readdir(dir, { withFileTypes: true }))
-      .filter((e) => e.isDirectory())
-      .map((e) => join(dir, e.name))
-  } catch {
-    return []
-  }
-}
+export const dirWrittenAt = async (path: string): Promise<number | undefined> => statTypeMtime(path, 'dir')
 
 /** `<dir>/*` + `/<entry>`: one level of grouping directories (Claude projects, Grok working directories). */
 export async function groupedEntryWrittenAt(
@@ -107,22 +94,46 @@ export async function groupedEntryWrittenAt(
   entry: string,
   type: 'file' | 'dir',
 ): Promise<number | undefined> {
-  return firstWrittenAt(
-    (await subdirs(dir)).map((d) => join(d, entry)),
-    type,
-  )
+  let entries: Dirent[]
+  try {
+    entries = readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return undefined
+  }
+  // WHY: direct sync stat avoids hundreds of sequential libuv threadpool round-trips across project directories.
+  for (const e of entries) {
+    if (!e.isDirectory()) continue
+    const at = statTypeMtime(join(dir, e.name, entry), type)
+    if (at !== undefined) return at
+  }
+  return undefined
 }
 
 /** A file anywhere under `dir` whose name ends with `suffix` (Codex `sessions/YYYY/MM/DD/rollout-…-<id>.jsonl`). */
 export async function nestedFileWrittenAt(dir: string, suffix: string): Promise<number | undefined> {
-  let names: string[]
-  try {
-    names = await readdir(dir, { recursive: true })
-  } catch {
+  // WHY: walking date folders newest-first with readdirSync avoids slow recursive readdir and hits recent sessions immediately.
+  const walk = (atDir: string): number | undefined => {
+    let entries: Dirent[]
+    try {
+      entries = readdirSync(atDir, { withFileTypes: true })
+    } catch {
+      return undefined
+    }
+    const subDirs: string[] = []
+    for (const e of entries) {
+      if (e.isDirectory()) subDirs.push(e.name)
+      else if (e.name.endsWith(suffix)) {
+        const mtime = statTypeMtime(join(atDir, e.name), 'file')
+        if (mtime !== undefined) return mtime
+      }
+    }
+    if (!subDirs.length) return undefined
+    subDirs.sort((a, b) => (a < b ? 1 : a > b ? -1 : 0))
+    for (const name of subDirs) {
+      const found = walk(join(atDir, name))
+      if (found !== undefined) return found
+    }
     return undefined
   }
-  return firstWrittenAt(
-    names.filter((n) => n.endsWith(suffix)).map((n) => join(dir, n)),
-    'file',
-  )
+  return walk(dir)
 }
