@@ -118,7 +118,8 @@ async function bundleInfo(
     const r = await deps.exec(PLUTIL, ['-extract', key, 'raw', '-o', '-', file])
     return r.code === 0 ? r.stdout.trim() || undefined : undefined
   }
-  return { id: await read('CFBundleIdentifier'), exe: await read('CFBundleExecutable') }
+  const [id, exe] = await Promise.all([read('CFBundleIdentifier'), read('CFBundleExecutable')])
+  return { id, exe }
 }
 
 export interface FoundApp {
@@ -142,11 +143,11 @@ export async function findApp(
     if (info.id !== def.bundleId) return null
     return { path, executable: info.exe || basename(path, '.app') }
   }
-  for (const dir of deps.appDirs)
-    for (const name of def.bundleNames) {
-      const found = await check(join(dir, name))
-      if (found) return found
-    }
+  const candidates: string[] = []
+  for (const dir of deps.appDirs) for (const name of def.bundleNames) candidates.push(join(dir, name))
+  const direct = await Promise.all(candidates.map(check))
+  const first = direct.find((found) => found !== null)
+  if (first) return first
   if (!opts.spotlight) return null
   const r = await deps.exec(MDFIND, [`kMDItemCFBundleIdentifier == "${def.bundleId}"`])
   if (r.code !== 0) return null
@@ -164,8 +165,9 @@ export interface Proc {
   command: string
 }
 
-/** Every process with its command line, or null when `ps` failed (then nothing is known to run). */
-export async function processes(deps: DesktopDeps): Promise<Proc[] | null> {
+let inflightProcs: Promise<Proc[] | null> | null = null
+
+async function readProcesses(deps: DesktopDeps): Promise<Proc[] | null> {
   const r = await deps.exec(PS, ['-axo', 'pid=,command='])
   if (r.code !== 0) return null
   const out: Proc[] = []
@@ -174,6 +176,18 @@ export async function processes(deps: DesktopDeps): Promise<Proc[] | null> {
     if (m) out.push({ pid: Number(m[1]), command: m[2]!.trimEnd() })
   }
   return out
+}
+
+/** Every process with its command line, or null when `ps` failed (then nothing is known to run). */
+export function processes(deps: DesktopDeps): Promise<Proc[] | null> {
+  if (deps.exec !== defaultExec) return readProcesses(deps)
+  // WHY: coalesce concurrent default ps calls (e.g. desktopStatuses + listAppProfiles in sideby list) without caching stale snapshots.
+  if (!inflightProcs) {
+    inflightProcs = readProcesses(deps).finally(() => {
+      inflightProcs = null
+    })
+  }
+  return inflightProcs
 }
 
 /** The arguments after the app's own executable, when `p` is the app's main process (not a helper). */
@@ -440,9 +454,9 @@ export async function desktopStatuses(
   try {
     const eligible = accounts.filter((a) => a.kind !== 'api' && desktopAppOf(rt.plugins, a.family))
     if (!eligible.length) return out
-    const apps = new Map<string, FoundApp | null>()
-    for (const id of new Set(eligible.map((a) => a.family)))
-      apps.set(id, await findApp(desktopDef(id)!, deps))
+    const familyIds = [...new Set(eligible.map((a) => a.family))]
+    const foundApps = await Promise.all(familyIds.map((id) => findApp(desktopDef(id)!, deps)))
+    const apps = new Map<string, FoundApp | null>(familyIds.map((id, i) => [id, foundApps[i] ?? null]))
     const procs = [...apps.values()].some(Boolean) ? ((await processes(deps)) ?? []) : []
     for (const a of eligible) {
       const app = apps.get(a.family) ?? null
@@ -493,39 +507,42 @@ export async function checkAppData(
   if (!def?.sharedFiles.length) return []
   const dir = appDataDir(home, account)
   if (!(await lstatOrNull(dir))?.isDirectory()) return []
-  const out: CheckResult[] = []
-  for (const f of def.sharedFiles) {
-    const item: SharedItemDef = { path: f.path, mode: 'link' }
-    const mainPath = join(home, f.mainPath)
-    const p = join(dir, item.path)
-    const ctx = { account, item, mainPath, accountPath: p, accountDir: dir, force }
-    let res = await checkItem(ctx)
-    // The Desktop App writes its own file when the Main Account had none at first open, and replaces the link when
-    // it saves its preferences: not the user's doing, and a new link would be replaced again. With a `key`, only
-    // that key has to match the main file; `--fix` syncs it inside the App Data.
-    const own = res.results.some((r) => r.code === 'link.real-file')
-    if (own && f.key)
-      res = await checkItem({
-        ...ctx,
-        item: { path: f.path, mode: 'json-key', key: f.key, mergeEntries: true },
-      })
-    for (const r of res.results) {
-      if (r.level === 'ok') continue
-      const mine: Partial<CheckResult> =
-        r.code === 'link.real-file'
-          ? {
-              level: 'warn',
-              message: `${item.path} is ${def.title}'s own copy for this account, not a link to the main account's`,
-              hint: `${def.title} made it itself; that is fine. To share the main account's instead, quit that window, then: mv "${p}" "${p}.local" && ln -s "${mainPath}" "${p}"`,
-            }
-          : {}
-      out.push({
-        ...r,
-        ...mine,
-        item: `app-data/${r.item.startsWith(item.path) ? r.item : item.path}`,
-        message: `${def.title} data: ${mine.message ?? r.message}`,
-      })
-    }
-  }
-  return out
+  const perFile = await Promise.all(
+    def.sharedFiles.map(async (f) => {
+      const item: SharedItemDef = { path: f.path, mode: 'link' }
+      const mainPath = join(home, f.mainPath)
+      const p = join(dir, item.path)
+      const ctx = { account, item, mainPath, accountPath: p, accountDir: dir, force }
+      let res = await checkItem(ctx)
+      // The Desktop App writes its own file when the Main Account had none at first open, and replaces the link when
+      // it saves its preferences: not the user's doing, and a new link would be replaced again. With a `key`, only
+      // that key has to match the main file; `--fix` syncs it inside the App Data.
+      const own = res.results.some((r) => r.code === 'link.real-file')
+      if (own && f.key)
+        res = await checkItem({
+          ...ctx,
+          item: { path: f.path, mode: 'json-key', key: f.key, mergeEntries: true },
+        })
+      const findings: CheckResult[] = []
+      for (const r of res.results) {
+        if (r.level === 'ok') continue
+        const mine: Partial<CheckResult> =
+          r.code === 'link.real-file'
+            ? {
+                level: 'warn',
+                message: `${item.path} is ${def.title}'s own copy for this account, not a link to the main account's`,
+                hint: `${def.title} made it itself; that is fine. To share the main account's instead, quit that window, then: mv "${p}" "${p}.local" && ln -s "${mainPath}" "${p}"`,
+              }
+            : {}
+        findings.push({
+          ...r,
+          ...mine,
+          item: `app-data/${r.item.startsWith(item.path) ? r.item : item.path}`,
+          message: `${def.title} data: ${mine.message ?? r.message}`,
+        })
+      }
+      return findings
+    }),
+  )
+  return perFile.flat()
 }

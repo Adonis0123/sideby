@@ -59,6 +59,27 @@ const MAX_INDEX_BYTES = 1024 * 1024
 /** Folders sideby looks into for the name check, at most; each is one small read. */
 const NAME_CHECK_FOLDERS = 40
 
+async function mapConcurrent<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return []
+  const out = new Array<R>(items.length)
+  let next = 0
+  const workers = Math.min(limit, items.length)
+  await Promise.all(
+    Array.from({ length: workers }, async () => {
+      for (;;) {
+        const i = next++
+        if (i >= items.length) return
+        out[i] = await fn(items[i]!, i)
+      }
+    }),
+  )
+  return out
+}
+
 export type MemoryTarget =
   /** `root` is the Project's key, `name` its folder under `projects/`, `dir` the Main Account's memory folder. */
   { status: 'ok'; root: string; name: string; dir: string } | { status: 'skip'; why: string }
@@ -135,33 +156,36 @@ export async function accountMemories(
 ): Promise<{ list: AccountMemory[]; links: string[] }> {
   const projects = join(accountDir, 'projects')
   const links: string[] = []
-  const kind = await realFolder(projects)
-  if (kind === null) return { list: [], links }
-  if (kind === false) {
-    if ((await lstatOrNull(projects))?.isSymbolicLink()) links.push(projects)
+  const st = await lstatOrNull(projects)
+  if (!st) return { list: [], links }
+  if (st.isSymbolicLink()) {
+    links.push(projects)
     return { list: [], links }
   }
-  const list: AccountMemory[] = []
-  for (const project of (await readdir(projects).catch(() => [] as string[])).sort()) {
+  if (!st.isDirectory()) return { list: [], links }
+  const entries = (await readdir(projects, { withFileTypes: true }).catch(() => [])).sort((a, b) =>
+    a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+  )
+  // WHY: inspect project memory folders concurrently while avoiding extra lstat calls when readdir already gives d_type.
+  const checked = await mapConcurrent(entries, 16, async (entry) => {
+    const project = entry.name
     const folder = join(projects, project)
-    const st = await lstatOrNull(folder)
-    if (!st?.isDirectory()) continue
+    if (entry.isFile() || entry.isSymbolicLink()) return null
+    if (!entry.isDirectory() && !(await lstatOrNull(folder))?.isDirectory()) return null
     const dir = join(folder, 'memory')
-    // A stage left by a fold that stopped halfway still holds memory, even when `memory/` is empty or gone.
-    const staged = await stagedFiles(join(folder, FOLD_STAGE))
-    const mem = await lstatOrNull(dir)
-    if (!mem) {
-      if (staged) list.push({ project, dir, files: staged })
-      continue
-    }
-    if (mem.isSymbolicLink()) {
-      links.push(dir)
-      continue
-    }
-    if (!mem.isDirectory()) continue
+    const [staged, mem] = await Promise.all([stagedFiles(join(folder, FOLD_STAGE)), lstatOrNull(dir)])
+    if (!mem) return staged ? { kind: 'mem' as const, mem: { project, dir, files: staged } } : null
+    if (mem.isSymbolicLink()) return { kind: 'link' as const, link: dir }
+    if (!mem.isDirectory()) return null
     const files =
       (await readdir(dir).catch(() => [] as string[])).filter((n) => n !== '.DS_Store').length + staged
-    if (files) list.push({ project, dir, files })
+    return files ? { kind: 'mem' as const, mem: { project, dir, files } } : null
+  })
+  const list: AccountMemory[] = []
+  for (const item of checked) {
+    if (!item) continue
+    if (item.kind === 'link') links.push(item.link)
+    else list.push(item.mem)
   }
   return { list, links }
 }
@@ -220,22 +244,29 @@ export async function claudeLiveRuns(account: Account, procs: ProcessView): Prom
   } catch (err) {
     return { unknown: `the running programs cannot be listed (${(err as Error).message})` }
   }
+  const results = await Promise.all(
+    files.map(async (name): Promise<{ run: LiveRun } | { unknown: string } | null> => {
+      const proc = await procs.get(Number(PID_FILE.exec(name)![1]))
+      if (!proc) return null
+      const file = join(root, name)
+      const rec = await readSessionRecord(file)
+      if (!rec) return { unknown: `${file} cannot be read right now (Claude Code rewrites it as it runs)` }
+      if (Number.isNaN(recordStart(rec))) return { unknown: `${file} has no start time sideby can read` }
+      // The pid belongs to another process now: that session ended.
+      if (!recordRunsOn(rec, proc)) return null
+      const cwd = typeof rec.cwd === 'string' && rec.cwd ? rec.cwd : undefined
+      const id = typeof rec.sessionId === 'string' && rec.sessionId ? rec.sessionId : undefined
+      if (!cwd || !id) return { unknown: `${file} does not say which ${cwd ? 'session' : 'folder'} it runs` }
+      // Only for showing which session holds a Project: a title that cannot be read is left out.
+      const { title } = await claudeSessionTitle(account.dir, rec, id).catch(() => ({ title: undefined }))
+      return { run: { cwd, sessionId: id, ...(title ? { title } : {}) } }
+    }),
+  )
   const runs: LiveRun[] = []
-  for (const name of files) {
-    const proc = await procs.get(Number(PID_FILE.exec(name)![1]))
-    if (!proc) continue
-    const file = join(root, name)
-    const rec = await readSessionRecord(file)
-    if (!rec) return { unknown: `${file} cannot be read right now (Claude Code rewrites it as it runs)` }
-    if (Number.isNaN(recordStart(rec))) return { unknown: `${file} has no start time sideby can read` }
-    // The pid belongs to another process now: that session ended.
-    if (!recordRunsOn(rec, proc)) continue
-    const cwd = typeof rec.cwd === 'string' && rec.cwd ? rec.cwd : undefined
-    const id = typeof rec.sessionId === 'string' && rec.sessionId ? rec.sessionId : undefined
-    if (!cwd || !id) return { unknown: `${file} does not say which ${cwd ? 'session' : 'folder'} it runs` }
-    // Only for showing which session holds a Project: a title that cannot be read is left out.
-    const { title } = await claudeSessionTitle(account.dir, rec, id).catch(() => ({ title: undefined }))
-    runs.push({ cwd, sessionId: id, ...(title ? { title } : {}) })
+  for (const r of results) {
+    if (!r) continue
+    if ('unknown' in r) return r
+    runs.push(r.run)
   }
   return { runs }
 }
@@ -251,11 +282,14 @@ export async function liveProjects(runs: readonly LiveRun[]): Promise<Map<string
     if (!list.includes(run)) list.push(run)
     out.set(name, list)
   }
-  for (const run of runs) {
+  // WHY: trustRoot already resolves realpath(run.cwd) into root.folder, so avoid a duplicate realpath per run and resolve runs concurrently.
+  const roots = await Promise.all(runs.map((run) => trustRoot(run.cwd)))
+  for (let i = 0; i < runs.length; i++) {
+    const run = runs[i]!
+    const root = roots[i]!
     add(claudeProjectDirName(run.cwd), run)
-    const real = await realpath(run.cwd).catch(() => null)
-    if (real) add(claudeProjectDirName(real), run)
-    const root = await trustRoot(run.cwd)
+    if (root.kind !== 'unclear' || root.why !== 'the folder cannot be found')
+      add(claudeProjectDirName(root.folder), run)
     if (root.kind !== 'unclear') add(claudeProjectDirName(root.path), run)
   }
   return out
@@ -704,8 +738,8 @@ async function recordFolds(stateDir: string, add: readonly FoldRecord[]): Promis
 export interface MemoryDoctorContext {
   mainDir: string
   stateDir: string
-  /** The Account's Live Sessions, or why sideby cannot tell (`claudeLiveRuns`). Read again by every check and Fix. */
-  liveRuns: (account: Account) => Promise<LiveRuns>
+  /** The Account's Live Sessions, or why sideby cannot tell (`claudeLiveRuns`). Pass `{ fresh: true }` before destructive writes. */
+  liveRuns: (account: Account, opts?: { fresh?: boolean }) => Promise<LiveRuns>
   /** The Session Label of one of them (`cc002 · knip cleanup · 61230c3d`). */
   label: (account: Account, run: LiveRun) => string
   trash: Trash
@@ -723,9 +757,10 @@ async function waitingProjects(
   ctx: MemoryDoctorContext,
   account: Account,
   projects: readonly string[],
+  fresh = false,
 ): Promise<{ waiting: Map<string, string> } | { unknown: string }> {
   const running = await ctx
-    .liveRuns(account)
+    .liveRuns(account, fresh ? { fresh: true } : undefined)
     .catch((err): LiveRuns => ({ unknown: (err as Error).message || 'an error' }))
   if ('unknown' in running) return running
   const live = await liveProjects(running.runs)
@@ -746,6 +781,7 @@ export async function foldAccount(ctx: MemoryDoctorContext, account: Account): P
     ctx,
     account,
     list.map((m) => m.project),
+    true,
   )
   if ('unknown' in live)
     return {
@@ -902,55 +938,134 @@ export interface IndexProblem {
   unlisted: string[]
 }
 
+async function indexProblemsFromList(list: readonly AccountMemory[]): Promise<IndexProblem[]> {
+  const results = await mapConcurrent(list, 16, async (m): Promise<IndexProblem | null> => {
+    const entries = await readdir(m.dir, { withFileTypes: true }).catch(() => [])
+    const files: string[] = []
+    for (const e of entries) {
+      if (e.isFile()) files.push(e.name)
+      else if (!e.isDirectory() && !e.isSymbolicLink() && (await lstatOrNull(join(m.dir, e.name)))?.isFile())
+        files.push(e.name)
+    }
+    const fileSet = new Set(files)
+    const notes = files.filter((n) => n !== MEMORY_INDEX && n.endsWith('.md'))
+    const text = fileSet.has(MEMORY_INDEX)
+      ? await readSmallFile(join(m.dir, MEMORY_INDEX), MAX_INDEX_BYTES)
+      : ''
+    if (text === undefined) return null
+    const targets = indexTargets(text)
+    const targetSet = new Set(targets)
+    const missing = targets.filter((t) => !fileSet.has(t)).sort()
+    const unlisted = notes.filter((n) => !targetSet.has(n)).sort()
+    return missing.length || unlisted.length ? { project: m.project, missing, unlisted } : null
+  })
+  return results.filter((r): r is IndexProblem => r !== null)
+}
+
 /** Every memory folder of the Main Account whose `MEMORY.md` lists a missing file or misses a file that is there. */
 export async function indexProblems(mainDir: string): Promise<IndexProblem[]> {
   const { list } = await accountMemories(mainDir)
-  const out: IndexProblem[] = []
-  for (const m of list) {
-    const entries = await readdir(m.dir).catch(() => [] as string[])
-    const files: string[] = []
-    for (const n of entries) if ((await lstatOrNull(join(m.dir, n)))?.isFile()) files.push(n)
-    const notes = files.filter((n) => n !== MEMORY_INDEX && n.endsWith('.md'))
-    const text = files.includes(MEMORY_INDEX)
-      ? await readSmallFile(join(m.dir, MEMORY_INDEX), MAX_INDEX_BYTES)
-      : ''
-    if (text === undefined) continue
-    const targets = indexTargets(text)
-    const missing = targets.filter((t) => !files.includes(t)).sort()
-    const unlisted = notes.filter((n) => !targets.includes(n)).sort()
-    if (missing.length || unlisted.length) out.push({ project: m.project, missing, unlisted })
+  return indexProblemsFromList(list)
+}
+
+function extractLineCwds(lines: readonly string[], out: Set<string>): void {
+  for (const line of lines) {
+    if (!line.includes('"cwd"')) continue
+    try {
+      const v = JSON.parse(line) as { cwd?: unknown }
+      if (typeof v.cwd === 'string' && v.cwd.startsWith('/')) out.add(v.cwd)
+    } catch {
+      // a line cut at the 64 KB edge
+    }
   }
-  return out
+}
+
+async function hasMatchingExistingCwd(
+  candidates: Iterable<string>,
+  project: string,
+  dirExists: (p: string) => Promise<boolean>,
+): Promise<boolean> {
+  for (const c of candidates) {
+    if (claudeProjectDirName(c) === project && (await dirExists(c))) return true
+  }
+  return false
 }
 
 /**
- * Every `cwd` the first and the last records of a session file name, from its first and last 64 KB only. Both ends:
- * a session resumed in another folder keeps the earlier records, and their `cwd`, of the folder it came from.
+ * WHY: check whether a session file's first or last 64 KB already confirms the expected project name before reading
+ * the rest of the file; falls back to the full 64 KB head+tail scan so mismatches collect the exact same cwd set.
  */
-async function transcriptCwds(file: string): Promise<string[]> {
+async function checkTranscriptForProject(
+  file: string,
+  project: string,
+  dirExists: (p: string) => Promise<boolean>,
+): Promise<{ matched: true } | { matched: false; cwds: string[] }> {
   const out = new Set<string>()
   const opened = await openRegularFile(file)
-  if (!opened.ok) return []
+  if (!opened.ok) return { matched: false, cwds: [] }
   const { handle: fh, stat: st } = opened
   try {
     const size = Math.min(st.size, 64 * 1024)
-    for (const at of new Set([0, Math.max(0, st.size - size)])) {
-      const buf = Buffer.alloc(size)
-      await fh.read(buf, 0, size, at)
-      const lines = buf.toString('utf8').split('\n')
-      for (const line of at === 0 ? lines.slice(0, 40) : lines.slice(-40)) {
-        if (!line.includes('"cwd"')) continue
-        try {
-          const v = JSON.parse(line) as { cwd?: unknown }
-          if (typeof v.cwd === 'string' && v.cwd.startsWith('/')) out.add(v.cwd)
-        } catch {
-          // a line cut at the 64 KB edge
-        }
+    if (size === 0) return { matched: false, cwds: [] }
+    // WHY: the first 8 KB of a Claude transcript nearly always holds the opening cwd, avoiding a 64 KB + 64 KB read on agreement.
+    const probeSize = Math.min(size, 8 * 1024)
+    const probeBuf = Buffer.allocUnsafe(probeSize)
+    const { bytesRead: probeRead } = await fh.read(probeBuf, 0, probeSize, 0)
+    const probeLines = probeBuf.subarray(0, probeRead).toString('utf8').split('\n')
+    const headChunk = new Set<string>()
+    extractLineCwds(probeLines.slice(0, 40), headChunk)
+    if (await hasMatchingExistingCwd(headChunk, project, dirExists)) return { matched: true }
+
+    if (st.size <= size) {
+      let allLines = probeLines
+      if (probeRead < st.size) {
+        const full = Buffer.allocUnsafe(st.size)
+        probeBuf.copy(full, 0, 0, probeRead)
+        const { bytesRead: restRead } = await fh.read(full, probeRead, st.size - probeRead, probeRead)
+        allLines = full
+          .subarray(0, probeRead + restRead)
+          .toString('utf8')
+          .split('\n')
       }
+      if (probeRead < st.size && probeLines.length <= 40) {
+        extractLineCwds(allLines.slice(0, 40), out)
+        if (await hasMatchingExistingCwd(out, project, dirExists)) return { matched: true }
+      } else {
+        for (const c of headChunk) out.add(c)
+      }
+      if (allLines.length > 40) {
+        const tailCwds = new Set<string>()
+        extractLineCwds(allLines.slice(-40), tailCwds)
+        if (await hasMatchingExistingCwd(tailCwds, project, dirExists)) return { matched: true }
+        for (const c of tailCwds) out.add(c)
+      }
+      return { matched: false, cwds: [...out] }
     }
-    return [...out]
+
+    if (probeLines.length <= 40) {
+      const fullHead = Buffer.allocUnsafe(size)
+      probeBuf.copy(fullHead, 0, 0, probeRead)
+      const { bytesRead: restRead } = await fh.read(fullHead, probeRead, size - probeRead, probeRead)
+      const headLines = fullHead
+        .subarray(0, probeRead + restRead)
+        .toString('utf8')
+        .split('\n')
+      extractLineCwds(headLines.slice(0, 40), out)
+      if (await hasMatchingExistingCwd(out, project, dirExists)) return { matched: true }
+    } else {
+      for (const c of headChunk) out.add(c)
+    }
+
+    const tailBuf = Buffer.allocUnsafe(size)
+    const { bytesRead: tailRead } = await fh.read(tailBuf, 0, size, st.size - size)
+    const tailLines = tailBuf.subarray(0, tailRead).toString('utf8').split('\n')
+    const tailCwds = new Set<string>()
+    extractLineCwds(tailLines.slice(-40), tailCwds)
+    if (await hasMatchingExistingCwd(tailCwds, project, dirExists)) return { matched: true }
+    for (const c of tailCwds) out.add(c)
+    return { matched: false, cwds: [...out] }
   } catch {
-    return [...out]
+    return { matched: false, cwds: [...out] }
   } finally {
     await fh.close().catch(() => {})
   }
@@ -964,6 +1079,73 @@ export interface NameMismatch {
   derived: string
 }
 
+async function nameMismatchesFromMemories(
+  accounts: readonly Account[],
+  memByDir: ReadonlyMap<string, AccountMemory[]>,
+): Promise<NameMismatch[]> {
+  const candidates: { account: Account; project: string; folder: string }[] = []
+  for (const a of accounts) {
+    if (a.family !== 'claude') continue
+    for (const m of memByDir.get(a.dir) ?? [])
+      candidates.push({ account: a, project: m.project, folder: join(a.dir, 'projects', m.project) })
+  }
+  const targets: { account: Account; project: string; folder: string; named: string[] }[] = []
+  // WHY: scan candidate project dirs in bounded concurrent batches and stop once NAME_CHECK_FOLDERS have sessions.
+  for (let offset = 0; offset < candidates.length && targets.length < NAME_CHECK_FOLDERS; offset += 16) {
+    const slice = candidates.slice(offset, offset + 16)
+    const listings = await Promise.all(
+      slice.map((c) =>
+        readdir(c.folder).then(
+          (ns) => ns.filter((n) => n.endsWith('.jsonl')),
+          () => [] as string[],
+        ),
+      ),
+    )
+    for (let i = 0; i < slice.length && targets.length < NAME_CHECK_FOLDERS; i++) {
+      const named = listings[i]!
+      if (named.length) targets.push({ ...slice[i]!, named })
+    }
+  }
+  const dirCache = new Map<string, Promise<boolean>>()
+  const dirExists = (p: string): Promise<boolean> => {
+    let hit = dirCache.get(p)
+    if (!hit) {
+      hit = lstatOrNull(p).then((st) => Boolean(st?.isDirectory()))
+      dirCache.set(p, hit)
+    }
+    return hit
+  }
+  const results = await mapConcurrent(targets, 8, async (t): Promise<NameMismatch | null> => {
+    const timed = await mapConcurrent(t.named, 32, async (n) => ({
+      n,
+      at: (await lstatOrNull(join(t.folder, n)))?.mtimeMs ?? 0,
+    }))
+    const sessions = timed
+      .sort((x, y) => y.at - x.at)
+      .slice(0, 3)
+      .map((x) => x.n)
+    // WHY: a folder agrees if any of its 3 newest sessions agrees, so check the newest session first and skip the rest on match.
+    const first = await checkTranscriptForProject(join(t.folder, sessions[0]!), t.project, dirExists)
+    if (first.matched) return null
+    const rest =
+      sessions.length > 1
+        ? await Promise.all(
+            sessions.slice(1).map((s) => checkTranscriptForProject(join(t.folder, s), t.project, dirExists)),
+          )
+        : []
+    if (rest.some((r) => r.matched)) return null
+    const seen = new Set<string>(first.cwds)
+    for (const r of rest) if (!r.matched) for (const c of r.cwds) seen.add(c)
+    for (const c of seen) {
+      if (await dirExists(c)) {
+        return { account: t.account.ref, folder: t.project, cwd: c, derived: claudeProjectDirName(c) }
+      }
+    }
+    return null
+  })
+  return results.filter((r): r is NameMismatch => r !== null)
+}
+
 /**
  * Whether Claude Code still names Project folders the way sideby does (ADR-0081). Claude Code names a session's
  * folder after the session's working folder, by the same rule as its memory folder; a folder that holds memory and
@@ -972,40 +1154,11 @@ export interface NameMismatch {
  * them agrees.
  */
 export async function nameMismatches(accounts: readonly Account[]): Promise<NameMismatch[]> {
-  const out: NameMismatch[] = []
-  let looked = 0
-  for (const a of accounts) {
-    if (a.family !== 'claude') continue
-    const { list } = await accountMemories(a.dir)
-    for (const m of list) {
-      if (looked >= NAME_CHECK_FOLDERS) return out
-      const folder = join(a.dir, 'projects', m.project)
-      const named = (await readdir(folder).catch(() => [] as string[])).filter((n) => n.endsWith('.jsonl'))
-      if (!named.length) continue
-      const timed = await Promise.all(
-        named.map(async (n) => ({ n, at: (await lstatOrNull(join(folder, n)))?.mtimeMs ?? 0 })),
-      )
-      const sessions = timed
-        .sort((x, y) => y.at - x.at)
-        .slice(0, 3)
-        .map((x) => x.n)
-      looked++
-      // A working folder that is gone says nothing: a moved project's folder is often renamed by hand to follow it.
-      const seen = [
-        ...new Set((await Promise.all(sessions.map((s) => transcriptCwds(join(folder, s))))).flat()),
-      ]
-      const cwds: string[] = []
-      for (const c of seen) if ((await lstatOrNull(c))?.isDirectory()) cwds.push(c)
-      if (cwds.length && !cwds.some((c) => claudeProjectDirName(c) === m.project))
-        out.push({
-          account: a.ref,
-          folder: m.project,
-          cwd: cwds[0]!,
-          derived: claudeProjectDirName(cwds[0]!),
-        })
-    }
-  }
-  return out
+  const dirs = [...new Set(accounts.filter((a) => a.family === 'claude').map((a) => a.dir))]
+  const entries = await Promise.all(
+    dirs.map(async (dir) => [dir, (await accountMemories(dir)).list] as const),
+  )
+  return nameMismatchesFromMemories(accounts, new Map(entries))
 }
 
 /** Doctor's warnings about the Main Account's memory (only while config `claude.shareMemory` is on); never `fail`. */
@@ -1014,7 +1167,15 @@ export async function mainMemoryFindings(
   accounts: readonly Account[],
 ): Promise<Finding[]> {
   const out: Finding[] = []
-  const bad = await indexProblems(ctx.mainDir)
+  // WHY: scan each Claude account's memory folders once and run index + name-mismatch checks in parallel.
+  const dirs = [...new Set([ctx.mainDir, ...accounts.filter((a) => a.family === 'claude').map((a) => a.dir)])]
+  const memByDir = new Map(
+    await Promise.all(dirs.map(async (dir) => [dir, (await accountMemories(dir)).list] as const)),
+  )
+  const [bad, odd] = await Promise.all([
+    indexProblemsFromList(memByDir.get(ctx.mainDir) ?? []),
+    nameMismatchesFromMemories(accounts, memByDir),
+  ])
   if (bad.length) {
     const say = (p: IndexProblem) =>
       `${p.project} (${[
@@ -1039,7 +1200,6 @@ export async function mainMemoryFindings(
       fixable: false,
     })
   }
-  const odd = await nameMismatches(accounts)
   if (odd.length) {
     const first = odd[0]!
     out.push({
@@ -1102,11 +1262,19 @@ export async function memoryStatus(
     }
     return e
   }
-  for (const m of (await accountMemories(opts.mainDir)).list) entry(m.project).main = m.files
-  for (const a of await opts.accounts()) {
-    if (a.family !== 'claude' || a.isMain) continue
-    for (const m of (await accountMemories(a.dir)).list)
-      entry(m.project).pending.push({ account: a.ref, files: m.files })
+  const [mainMem, nonMainMems, dirInfo] = await Promise.all([
+    accountMemories(opts.mainDir),
+    opts.accounts().then((all) => {
+      const others = all.filter((a) => a.family === 'claude' && !a.isMain)
+      return Promise.all(others.map(async (a) => ({ a, mem: await accountMemories(a.dir) })))
+    }),
+    cwd !== undefined
+      ? Promise.all([memoryTarget(opts.mainDir, cwd), realpath(cwd).catch(() => cwd)])
+      : Promise.resolve(null),
+  ])
+  for (const m of mainMem.list) entry(m.project).main = m.files
+  for (const { a, mem } of nonMainMems) {
+    for (const m of mem.list) entry(m.project).pending.push({ account: a.ref, files: m.files })
   }
   for (const f of folded) {
     if (!projects.has(f.project)) continue
@@ -1116,9 +1284,8 @@ export async function memoryStatus(
     else e.folded.push({ account: f.account, files: f.files })
   }
   let dir: MemoryStatus['dir']
-  if (cwd !== undefined) {
-    const t = await memoryTarget(opts.mainDir, cwd)
-    const real = await realpath(cwd).catch(() => cwd)
+  if (dirInfo) {
+    const [t, real] = dirInfo
     dir = t.status === 'ok' ? { path: real, name: t.name, memory: t.dir } : { path: real, why: t.why }
   }
   return {

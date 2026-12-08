@@ -865,6 +865,25 @@ function noticeAllowed(cmd: string, parsed: import('./args.ts').ParsedArgs): boo
   return true
 }
 
+const isEnvFlagSet = (v: string | undefined): boolean =>
+  v !== undefined && v !== '' && v !== '0' && v.toLowerCase() !== 'false'
+
+function envUpdateChecksOff(env: NodeJS.ProcessEnv): boolean {
+  return (
+    isEnvFlagSet(env.SIDEBY_NO_UPDATE_NOTIFIER) ||
+    isEnvFlagSet(env.NO_UPDATE_NOTIFIER) ||
+    isEnvFlagSet(env.CI) ||
+    isEnvFlagSet(env.CONTINUOUS_INTEGRATION) ||
+    isEnvFlagSet(env.BUILD_NUMBER)
+  )
+}
+
+function skillVersionFromFrontmatter(text: string): string | null {
+  const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1]
+  const meta = front && /^metadata:[ \t]*\r?\n((?:[ \t]+.*(?:\r?\n|$))*)/m.exec(front)?.[1]
+  return (meta && /^[ \t]+version:[ \t]*['"]?([^'"\s]+)/m.exec(meta)?.[1]) || null
+}
+
 /**
  * Before a `--json` command (spec §3.23): the `_notice` its output carries, from the cached Update Check and the
  * installed sideby skills, so an agent that reads JSON learns of a newer version too. Starts the next check detached
@@ -872,18 +891,88 @@ function noticeAllowed(cmd: string, parsed: import('./args.ts').ParsedArgs): boo
  */
 async function jsonNoticeFor(): Promise<object | null> {
   try {
-    const u = await import('../core/update.ts')
-    const { resolvePaths } = await import('../core/paths.ts')
-    const { loadConfig } = await import('../core/config.ts')
-    const { packageVersion } = await import('../core/version.ts')
-    const { installedSkillVersions } = await import('../core/skill-check.ts')
+    // WHY: skip importing update/config/typebox/network-portal when env or local build already disables update checks.
+    if (envUpdateChecksOff(process.env)) return null
+    const { compareVersions, localBuild, packageVersion, parseVersion } = await import('../core/version.ts')
+    if (localBuild() !== null) return null
+    const [{ readFile, realpath }, { join }, { resolvePaths }] = await Promise.all([
+      import('node:fs/promises'),
+      import('node:path'),
+      import('../core/paths.ts'),
+    ])
     const paths = resolvePaths(process.env)
-    const config = await loadConfig(paths.configFile).catch(() => ({}))
-    const cache = await u.readUpdateCache(paths)
-    const skills = await installedSkillVersions(paths.home)
-    // `sideby update` brings the skill along, so it is the one command for both (spec §3.23).
-    const n = u.jsonNotice(cache, packageVersion(), config, process.env, skills, 'sideby update')
-    if (!u.checksOff(process.env, config) && u.checkDue(cache, new Date())) {
+    const skillFiles = [
+      join(paths.home, '.agents', 'skills', 'sideby', 'SKILL.md'),
+      join(paths.home, '.claude', 'skills', 'sideby', 'SKILL.md'),
+    ]
+    // WHY: read config, update cache, and the two fixed skill files directly in parallel without loading typebox or network-portal/egress.
+    const [configRaw, cacheRaw, skillReads] = await Promise.all([
+      readFile(paths.configFile, 'utf8').catch(() => ''),
+      readFile(join(paths.stateDir, 'update.json'), 'utf8').catch(() => ''),
+      Promise.all(
+        skillFiles.map(async (p) => {
+          try {
+            const real = await realpath(p)
+            return { real, text: await readFile(real, 'utf8') }
+          } catch {
+            return null
+          }
+        }),
+      ),
+    ])
+    if (configRaw) {
+      try {
+        const cfg = JSON.parse(configRaw) as { update?: { check?: unknown } }
+        if (cfg && typeof cfg === 'object' && !Array.isArray(cfg) && cfg.update?.check === false) return null
+      } catch {
+        // WHY: invalid config JSON falls back to default update settings, matching loadConfig().catch(() => ({})).
+      }
+    }
+    let checkedAt: string | undefined
+    let triedAt: string | undefined
+    let latest: string | undefined
+    if (cacheRaw) {
+      try {
+        const d = JSON.parse(cacheRaw) as Record<string, unknown>
+        if (d && typeof d === 'object' && !Array.isArray(d)) {
+          if (typeof d.checkedAt === 'string') checkedAt = d.checkedAt
+          if (typeof d.triedAt === 'string') triedAt = d.triedAt
+          if (typeof d.latest === 'string' && parseVersion(d.latest)) latest = d.latest
+        }
+      } catch {
+        // WHY: a broken update cache reads as empty, matching readUpdateCache.
+      }
+    }
+    const seen = new Set<string>()
+    const skills: (string | null)[] = []
+    for (const r of skillReads) {
+      if (!r || seen.has(r.real)) continue
+      seen.add(r.real)
+      skills.push(skillVersionFromFrontmatter(r.text))
+    }
+    const current = packageVersion()
+    const out: Record<string, object> = {}
+    if (latest && compareVersions(latest, current) === 1) {
+      out.update = {
+        current,
+        latest,
+        command: 'sideby update',
+        message: `sideby ${latest} is available (this is ${current}); \`sideby update\` shows what it runs and updates after --yes`,
+      }
+    }
+    const stale = skills.find((v) => v !== current)
+    if (stale !== undefined) {
+      out.skill = {
+        installed: stale,
+        current,
+        command: 'sideby update',
+        message: `the installed sideby skill is ${stale ? `for sideby ${stale}` : 'from before skills had a version'}; this sideby is ${current}. \`sideby update\` updates it`,
+      }
+    }
+    const nowMs = Date.now()
+    const checkedAge = checkedAt ? nowMs - Date.parse(checkedAt) : Number.NaN
+    const triedAge = triedAt ? nowMs - Date.parse(triedAt) : Number.NaN
+    if (!(checkedAge < 24 * 60 * 60 * 1000) && !(triedAge < 60 * 60 * 1000)) {
       const { spawn } = await import('node:child_process')
       const child = spawn(process.execPath, [fileURLToPath(import.meta.url), 'update-check'], {
         detached: true,
@@ -892,7 +981,7 @@ async function jsonNoticeFor(): Promise<object | null> {
       child.on('error', () => {})
       child.unref()
     }
-    return n
+    return out.update || out.skill ? out : null
   } catch {
     return null
   }
@@ -903,17 +992,23 @@ async function jsonNoticeFor(): Promise<object | null> {
  * start the next Update Check detached when the last one is a day old. Only on a terminal; never fails the command.
  */
 async function afterCommand(err: (s: string) => void): Promise<void> {
-  if (!process.stderr.isTTY) return
+  if (!process.stderr.isTTY || envUpdateChecksOff(process.env)) return
   try {
-    const u = await import('../core/update.ts')
-    const { resolvePaths } = await import('../core/paths.ts')
-    const { loadConfig } = await import('../core/config.ts')
-    const { packageVersion } = await import('../core/version.ts')
+    const { localBuild, packageVersion } = await import('../core/version.ts')
+    if (localBuild() !== null) return
+    const [u, { resolvePaths }, { loadConfig }] = await Promise.all([
+      import('../core/update.ts'),
+      import('../core/paths.ts'),
+      import('../core/config.ts'),
+    ])
     const paths = resolvePaths(process.env)
-    const config = await loadConfig(paths.configFile).catch(() => ({}))
-    const cache = await u.readUpdateCache(paths)
     const current = packageVersion()
-    const skill = u.skillBehind(await u.skillUpdatePlan(paths.home, current).catch(() => null), current)
+    const [config, cache, skillPlan] = await Promise.all([
+      loadConfig(paths.configFile).catch(() => ({})),
+      u.readUpdateCache(paths),
+      u.skillUpdatePlan(paths.home, current).catch(() => null),
+    ])
+    const skill = u.skillBehind(skillPlan, current)
     const plan = u.afterCommandPlan(cache, current, config, process.env, new Date(), skill)
     const dim = process.env.NO_COLOR ? (t: string) => t : (t: string) => `\x1b[2m${t}\x1b[22m`
     for (const l of plan.lines) err(dim(l))
@@ -1084,13 +1179,20 @@ export async function main(
     const offlineDiagnose = (cmd === 'network' && parsed.positionals[0] === 'diagnose') || cmd === 'agy-shim'
     // A stretch of Unattended Mode that ended is noticed when a command starts (spec §3.37); its plugin event runs
     // alongside the command and is waited for before exiting.
-    if (!offlineDiagnose && cmd !== 'update-check' && !(cmd === 'ui' && parsed.flags.has('serve-detached'))) {
-      const { noticeUnattendedEnded } = await import('../core/unattended-ended.ts')
-      ended = await noticeUnattendedEnded(process.env)
-    }
-    const cmds = await import('./commands.ts')
-    if (!offlineDiagnose && wantsJson && noticeAllowed(cmd, parsed)) {
-      notice = await jsonNoticeFor()
+    const checkEnded =
+      !offlineDiagnose && cmd !== 'update-check' && !(cmd === 'ui' && parsed.flags.has('serve-detached'))
+    const loadNotice = !offlineDiagnose && wantsJson && noticeAllowed(cmd, parsed)
+    // WHY: overlap unattended-ended check, commands module load, and JSON update notice instead of serializing them before dispatch.
+    const [endedRes, cmds, noticeRes] = await Promise.all([
+      checkEnded
+        ? import('../core/unattended-ended.ts').then((m) => m.noticeUnattendedEnded(process.env))
+        : Promise.resolve(undefined),
+      import('./commands.ts'),
+      loadNotice ? jsonNoticeFor() : Promise.resolve(null),
+    ])
+    ended = endedRes
+    if (loadNotice) {
+      notice = noticeRes
       cmds.setJsonNotice(notice)
     }
     const code = await dispatch(cmd, parsed, io, cmds)
@@ -1227,7 +1329,7 @@ async function dispatch(
     case 'args':
       return await cmds.cmdArgs(parsed, io)
     case 'commands':
-      return cmds.cmdCommands(parsed, io)
+      return await cmds.cmdCommands(parsed, io)
     case 'update':
       return await cmds.cmdUpdate(parsed, io)
     case 'update-check':

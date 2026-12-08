@@ -14,7 +14,7 @@ import { type Dirent, readdirSync, statSync } from 'node:fs'
 import { lstat, realpath } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import type { Env } from '../types.ts'
-import { trustRoot } from './claude-trust.ts'
+import { type TrustRoot, trustRoot } from './claude-trust.ts'
 import { sha256 } from './fs-safe.ts'
 import { prefersChinese } from './leaf-util.ts'
 import type { SessionHookPart } from './session-hooks.ts'
@@ -48,6 +48,37 @@ export async function scopePath(p: string, home: string): Promise<string | null>
 const within = (project: string, dir: string) =>
   project === dir || project.startsWith(dir.endsWith(sep) ? dir : `${dir}${sep}`)
 
+async function scopeVerdictWithRoot(
+  scopes: readonly SkillScope[],
+  root: TrustRoot,
+  home: string,
+): Promise<ScopeVerdict> {
+  if (root.kind === 'unclear') return { status: 'show', why: root.why }
+  if (root.kind === 'folder') return { status: 'show', why: `${root.folder} is not inside a git repository` }
+  // WHY: resolve each unique scope path once concurrently instead of sequentially per scope.
+  const uniquePaths = [...new Set(scopes.flatMap((s) => s.paths))]
+  const resolved = new Map(
+    await Promise.all(uniquePaths.map(async (p) => [p, await scopePath(p, home)] as const)),
+  )
+  const keep = new Set<string>()
+  const away: SkillScope[] = []
+  for (const s of scopes) {
+    if (
+      s.paths.some((p) => {
+        const d = resolved.get(p) ?? null
+        return d !== null && within(root.path, d)
+      })
+    ) {
+      for (const k of s.skills) keep.add(k)
+    } else away.push(s)
+  }
+  const skills = [...new Set(away.flatMap((s) => s.skills))].filter((k) => !keep.has(k)).sort()
+  if (!skills.length)
+    return { status: 'show', project: root.path, why: 'the project is inside the scopes of its skills' }
+  const names = away.filter((s) => s.skills.some((k) => skills.includes(k))).map((s) => s.name)
+  return { status: 'hide', project: root.path, skills, scopes: names }
+}
+
 /**
  * ADR-0106: which skills a session sideby starts in `folder` hides. The Project is found the way Carried Trust finds
  * it (`trustRoot`, files only): a linked worktree counts as its main checkout, wherever the worktree lives. A skill
@@ -59,21 +90,7 @@ export async function scopeVerdict(
   home: string,
 ): Promise<ScopeVerdict> {
   if (!scopes.some((s) => s.skills.length)) return { status: 'show', why: 'no skill scope lists a skill' }
-  const root = await trustRoot(folder)
-  if (root.kind === 'unclear') return { status: 'show', why: root.why }
-  if (root.kind === 'folder') return { status: 'show', why: `${root.folder} is not inside a git repository` }
-  const keep = new Set<string>()
-  const away: SkillScope[] = []
-  for (const s of scopes) {
-    const dirs = await Promise.all(s.paths.map((p) => scopePath(p, home)))
-    if (dirs.some((d) => d !== null && within(root.path, d))) for (const k of s.skills) keep.add(k)
-    else away.push(s)
-  }
-  const skills = [...new Set(away.flatMap((s) => s.skills))].filter((k) => !keep.has(k)).sort()
-  if (!skills.length)
-    return { status: 'show', project: root.path, why: 'the project is inside the scopes of its skills' }
-  const names = away.filter((s) => s.skills.some((k) => skills.includes(k))).map((s) => s.name)
-  return { status: 'hide', project: root.path, skills, scopes: names }
+  return scopeVerdictWithRoot(scopes, await trustRoot(folder), home)
 }
 
 /** ADR-0107: how Claude Code lists a repository's skill outside `keep`: values of its `skillOverrides` (2.1.335). */
@@ -169,24 +186,17 @@ export type RepoVerdict =
     }
   | { status: 'show'; project?: string; why: string }
 
-/**
- * ADR-0107: which skills a session sideby starts in `folder` lists only on demand. The Project is found as for Skill
- * Scopes (`trustRoot`); an entry applies when its `root`, as a real path, is that Project exactly. The first such
- * entry wins.
- */
-export async function repoVerdict(
+async function repoVerdictWithRoot(
   list: readonly RepoSkills[],
-  folder: string,
+  root: TrustRoot,
   home: string,
 ): Promise<RepoVerdict> {
-  if (!list.length) return { status: 'show', why: 'no repoSkills entry is set' }
-  const root = await trustRoot(folder)
   if (root.kind === 'unclear') return { status: 'show', why: root.why }
   if (root.kind === 'folder') return { status: 'show', why: `${root.folder} is not inside a git repository` }
   const roots = await Promise.all(list.map((e) => scopePath(e.root, home)))
   const entry = list[roots.indexOf(root.path)]
   if (!entry) return { status: 'show', project: root.path, why: 'no repoSkills entry names this project' }
-  const checkout = await checkoutOf(root.folder)
+  const checkout = root.folder === root.path ? root.path : await checkoutOf(root.folder)
   const names = checkout === null ? null : repoSkillNames(checkout)
   if (!checkout || !names)
     return {
@@ -205,6 +215,20 @@ export async function repoVerdict(
     skills: names.filter((k) => !keep.has(k)),
     collapse: { ...entry.collapse },
   }
+}
+
+/**
+ * ADR-0107: which skills a session sideby starts in `folder` lists only on demand. The Project is found as for Skill
+ * Scopes (`trustRoot`); an entry applies when its `root`, as a real path, is that Project exactly. The first such
+ * entry wins.
+ */
+export async function repoVerdict(
+  list: readonly RepoSkills[],
+  folder: string,
+  home: string,
+): Promise<RepoVerdict> {
+  if (!list.length) return { status: 'show', why: 'no repoSkills entry is set' }
+  return repoVerdictWithRoot(list, await trustRoot(folder), home)
 }
 
 /** ADR-0107: what a session in one folder gets from both lists. `overrides` is sorted by skill name. */
@@ -236,9 +260,21 @@ export async function sessionSkills(
   home: string,
 ): Promise<SessionSkills> {
   const failed = (err: unknown) => ({ status: 'show' as const, why: String(err) })
+  const hasScopes = scopes.some((s) => s.skills.length)
+  const hasRepos = repos.length > 0
+  // WHY: resolve trustRoot once when either scopes or repoSkills are configured, avoiding duplicate .git walks.
+  const sharedRoot = hasScopes || hasRepos ? await trustRoot(folder).catch((err) => err as unknown) : null
   const [scope, repo] = await Promise.all([
-    scopeVerdict(scopes, folder, home).catch(failed),
-    repoVerdict(repos, folder, home).catch(failed),
+    !hasScopes
+      ? Promise.resolve({ status: 'show' as const, why: 'no skill scope lists a skill' })
+      : sharedRoot && typeof sharedRoot === 'object' && 'kind' in sharedRoot
+        ? scopeVerdictWithRoot(scopes, sharedRoot as TrustRoot, home).catch(failed)
+        : Promise.resolve(failed(sharedRoot)),
+    !hasRepos
+      ? Promise.resolve({ status: 'show' as const, why: 'no repoSkills entry is set' })
+      : sharedRoot && typeof sharedRoot === 'object' && 'kind' in sharedRoot
+        ? repoVerdictWithRoot(repos, sharedRoot as TrustRoot, home).catch(failed)
+        : Promise.resolve(failed(sharedRoot)),
   ])
   const off = new Set(scope.status === 'hide' ? scope.skills : [])
   const onDemand = repo.status === 'on-demand' ? repo.skills.filter((k) => !off.has(k)) : []

@@ -4,11 +4,8 @@ import { constants as osConstants } from 'node:os'
 import { delimiter, join } from 'node:path'
 import type { HookBus } from '../plugins/bus.ts'
 import type { Account, Env, FamilyDef } from '../types.ts'
-import { apiBetasEnv, unlockAdvisorEnv } from './advisor.ts'
-import { DECIDED_BY_ENV, decidedByMark } from './egress.ts'
 import { lstatOrNull, realpathOrNull } from './fs-safe.ts'
 import { LAUNCH_PROMPTS_ENV, launchPromptMarks } from './prompt-origin.ts'
-import { readSecretFile } from './secret-file.ts'
 
 export interface PreparedLaunch {
   account: Account
@@ -47,32 +44,70 @@ export type HostLaunch = Pick<
 export const watchesTitle = (p: HostLaunch, isTTY: boolean | undefined): boolean =>
   Boolean(p.title && p.account && isTTY)
 
-/** Finds an executable on PATH; returns null when the Host is not installed. */
-export async function which(bin: string, env: Env): Promise<string | null> {
-  for (const dir of (env.PATH ?? '').split(delimiter)) {
-    if (!dir) continue
-    const p = join(dir, bin)
-    try {
-      await access(p, constants.X_OK)
-      return p
-    } catch {
-      // keep looking
-    }
+const inflightWhich = new Map<string, Promise<string | null>>()
+const inflightBroken = new Map<string, Promise<string | null>>()
+
+function uniquePathDirs(pathEnv: string): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const dir of pathEnv.split(delimiter)) {
+    if (!dir || seen.has(dir)) continue
+    seen.add(dir)
+    out.push(dir)
   }
-  return null
+  return out
+}
+
+async function firstMatchingDir(
+  dirs: readonly string[],
+  bin: string,
+  check: (p: string) => Promise<boolean>,
+): Promise<string | null> {
+  if (dirs.length === 0) return null
+  const first = join(dirs[0]!, bin)
+  if (await check(first)) return first
+  if (dirs.length === 1) return null
+  const rest = dirs.slice(1)
+  const hits = await Promise.all(rest.map((dir) => check(join(dir, bin))))
+  const idx = hits.indexOf(true)
+  return idx === -1 ? null : join(rest[idx]!, bin)
+}
+
+/** Finds an executable on PATH; returns null when the Host is not installed. */
+export function which(bin: string, env: Env): Promise<string | null> {
+  const pathEnv = env.PATH ?? ''
+  const key = `${bin}\0${pathEnv}`
+  const existing = inflightWhich.get(key)
+  if (existing) return existing
+  // WHY: coalesce concurrent PATH scans for the same binary and probe tail dirs in parallel without caching stale state.
+  const pending = firstMatchingDir(uniquePathDirs(pathEnv), bin, (p) =>
+    access(p, constants.X_OK).then(
+      () => true,
+      () => false,
+    ),
+  ).finally(() => {
+    inflightWhich.delete(key)
+  })
+  inflightWhich.set(key, pending)
+  return pending
 }
 
 /**
  * The first PATH entry named `bin` that exists but cannot run, such as a link left dangling by an interrupted
  * upgrade; null when there is none. Only meaningful when `which` found nothing.
  */
-export async function brokenOnPath(bin: string, env: Env): Promise<string | null> {
-  for (const dir of (env.PATH ?? '').split(delimiter)) {
-    if (!dir) continue
-    const p = join(dir, bin)
-    if (await lstatOrNull(p)) return p
-  }
-  return null
+export function brokenOnPath(bin: string, env: Env): Promise<string | null> {
+  const pathEnv = env.PATH ?? ''
+  const key = `${bin}\0${pathEnv}`
+  const existing = inflightBroken.get(key)
+  if (existing) return existing
+  const pending = firstMatchingDir(uniquePathDirs(pathEnv), bin, (p) => lstatOrNull(p).then(Boolean)).finally(
+    () => {
+      inflightBroken.delete(key)
+    },
+  )
+  inflightBroken.set(key, pending)
+  return pending
 }
 
 /** What to tell a user whose Host cannot run: the install command when the Family has one, else the page. */
@@ -180,10 +215,17 @@ export async function prepareLaunch(
 ): Promise<PreparedLaunch> {
   const { account, family } = opts
   const env = accountEnv(family, account, opts.baseEnv)
+  const needsAdvisor = Boolean(opts.apiBetasOff || (opts.advisorUnlock && opts.command === 'run'))
+  const needsSecret = Boolean(account.secretFile && !family.noApi)
+  // WHY: lazy-load advisor/egress/secret-file only during prepareLaunch so which() callers do not pull typebox or network-portal.
+  const [egressMod, advisorMod, secretMod] = await Promise.all([
+    import('./egress.ts'),
+    needsAdvisor ? import('./advisor.ts') : null,
+    needsSecret ? import('./secret-file.ts') : null,
+  ])
   // Before the Secret File, so the Account's own proxy.env still decides; a value already in the environment stays.
-  if (opts.apiBetasOff) apiBetasEnv(env, family.id, account)
-  if (account.secretFile && !family.noApi)
-    Object.assign(env, await readSecretFile(account.secretFile, opts.baseEnv))
+  if (opts.apiBetasOff) advisorMod!.apiBetasEnv(env, family.id, account)
+  if (needsSecret) Object.assign(env, await secretMod!.readSecretFile(account.secretFile!, opts.baseEnv))
   // The Secret File may not move the Account: its directory always wins.
   if (!account.isMain && family.selectVar) env[family.selectVar] = account.dir
   if (!account.isMain && family.selectEnv) Object.assign(env, family.selectEnv(account))
@@ -194,9 +236,9 @@ export async function prepareLaunch(
   // ADR-0099: sideby decides this session's Egress, checked or not (off, an API Account, `--ignore-network`), so a
   // guard that does not start sessions leaves it alone. The pid is this process, the Host's parent: a Host started
   // inside the session inherits the variable but has another parent, and that guard checks it.
-  env[DECIDED_BY_ENV] = decidedByMark(process.pid)
+  env[egressMod.DECIDED_BY_ENV] = egressMod.decidedByMark(process.pid)
   // Before the Plugins' `launch.before`, so a Plugin sees it and may take it out again.
-  if (opts.advisorUnlock && opts.command === 'run') unlockAdvisorEnv(env, family.id, account)
+  if (opts.advisorUnlock && opts.command === 'run') advisorMod!.unlockAdvisorEnv(env, family.id, account)
 
   const { args, notice } = launchCommand(opts)
 

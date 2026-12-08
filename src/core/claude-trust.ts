@@ -273,15 +273,23 @@ export async function readCarries(
 ): Promise<(TrustCarry & { record: string; parked?: true })[]> {
   const dir = await carriedDir(stateDir, false).catch(() => null)
   if (!dir) return []
-  const out: (TrustCarry & { record: string; parked?: true })[] = []
   const names = (await readdir(dir).catch(() => [] as string[])).sort()
+  const nameSet = new Set(names)
+  const items: { name: string; parked: boolean }[] = []
   for (const name of names) {
     // `<id>.json.undoing` is a record an undo set aside and could not put back: listed, never used to undo.
     const parked = /^[0-9a-f]{32}\.json\.undoing$/.test(name)
     if (!parked && !/^[0-9a-f]{32}\.json$/.test(name)) continue
-    if (parked && names.includes(name.slice(0, -'.undoing'.length))) continue
-    const carry = await readCarry(join(dir, name))
-    if (carry) out.push({ ...carry, record: join(dir, name), ...(parked ? { parked: true as const } : {}) })
+    if (parked && nameSet.has(name.slice(0, -'.undoing'.length))) continue
+    items.push({ name, parked })
+  }
+  const read = await Promise.all(items.map((item) => readCarry(join(dir, item.name))))
+  const out: (TrustCarry & { record: string; parked?: true })[] = []
+  for (let i = 0; i < items.length; i++) {
+    const carry = read[i]
+    if (!carry) continue
+    const { name, parked } = items[i]!
+    out.push({ ...carry, record: join(dir, name), ...(parked ? { parked: true as const } : {}) })
   }
   return out.sort(
     (a, b) => a.at.localeCompare(b.at) || `${a.account}\0${a.key}`.localeCompare(`${b.account}\0${b.key}`),
@@ -365,18 +373,36 @@ export async function carryTrust(
   if (trustedKey(await readTrustKeys(file), candidates)) return { status: 'already' }
   let pick: { key: string; from: Account } | null = null
   const reads = new Map<string, TrustRead>()
-  const others = ctx.accounts.filter((a) => a.family === 'claude' && a.ref !== target.ref)
-  for (const key of candidates) {
-    for (const a of others) {
-      const other = ctx.jsonOf(a)
-      if (other === file) continue
-      if (!reads.has(other)) reads.set(other, await readTrustKeys(other))
-      if (trustedKey(reads.get(other)!, [key])) {
-        pick = { key, from: a }
-        break
+  const others = ctx.accounts.filter(
+    (a) => a.family === 'claude' && a.ref !== target.ref && ctx.jsonOf(a) !== file,
+  )
+  if (others.length) {
+    // WHY: check the first peer (usually the main account) before reading all remaining .claude.json files in parallel.
+    const firstFile = ctx.jsonOf(others[0]!)
+    reads.set(firstFile, await readTrustKeys(firstFile))
+    if (trustedKey(reads.get(firstFile)!, [candidates[0]!])) {
+      pick = { key: candidates[0]!, from: others[0]! }
+    } else {
+      const restFiles = [
+        ...new Set(
+          others
+            .slice(1)
+            .map((a) => ctx.jsonOf(a))
+            .filter((p) => !reads.has(p)),
+        ),
+      ]
+      const restReads = await Promise.all(restFiles.map((p) => readTrustKeys(p)))
+      for (let i = 0; i < restFiles.length; i++) reads.set(restFiles[i]!, restReads[i]!)
+      for (const key of candidates) {
+        for (const a of others) {
+          if (trustedKey(reads.get(ctx.jsonOf(a))!, [key])) {
+            pick = { key, from: a }
+            break
+          }
+        }
+        if (pick) break
       }
     }
-    if (pick) break
   }
   if (!pick) return { status: 'none' }
   const { key, from } = pick

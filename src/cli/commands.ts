@@ -2,108 +2,45 @@ import { stat, writeFile } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { fileURLToPath } from 'node:url'
-import { aliasesByAccount } from '../core/accounts.ts'
-import {
-  ADVISOR_UNLOCK_VAR,
-  type AdvisorGroup,
-  type AdvisorState,
-  advisorGroupsToUndo,
-  advisorNothingToDo,
-  advisorPlan,
-  advisorScope,
-  BETAS_VAR,
-  checkAdvisorAccount,
-  isAdvisorChoice,
-} from '../core/advisor.ts'
-import { listAppProfiles, openAppProfile, parseProfileRef, removeAppProfile } from '../core/app-profiles.ts'
-import {
-  browserReport,
-  openInBrowser,
-  openVendorPage,
-  setBrowserChoice,
-  setBrowserSignIns,
-} from '../core/browser-profiles.ts'
-import { CLI_COMMANDS, type CliCommand, COMMAND_GROUPS, commonCommands } from '../core/cli-commands.ts'
-import {
-  aiTaskPermissions,
-  aliasAccount,
-  aliasArgs,
-  aliasRefs,
-  type DisabledConfig,
-  type DisplayConfig,
-  EDITORS,
-  editConfigAskPermissions,
-  editConfigUpdate,
-  loadConfig,
-  readConfig,
-  unknownConfigKeyNote,
-} from '../core/config.ts'
-import { openDesktopApp, withDesktopApps } from '../core/desktop-app.ts'
-import { isAccountDisabled, planDisabledChange } from '../core/disabled.ts'
+import type { AdvisorGroup, AdvisorState } from '../core/advisor.ts'
+import type { CliCommand } from '../core/cli-commands.ts'
+import type { DisabledConfig, DisplayConfig } from '../core/config.ts'
 import type { DoctorReport } from '../core/doctor.ts'
-import { EDITOR_APPS, editSettings, isEditor } from '../core/edit-settings.ts'
 import { UserError } from '../core/errors.ts'
-import { requestHandoff } from '../core/handoff-chain.ts'
-import { handoffOverview } from '../core/handoff-overview.ts'
-import { type HandoffRule, handoffRulesView } from '../core/handoff-rules.ts'
-import { explain, type HandoffIo, readyDecision, runWithHandoff } from '../core/handoff-run.ts'
+import type { HandoffRule } from '../core/handoff-rules.ts'
+import type { HandoffIo } from '../core/handoff-run.ts'
 import type { HandoffDecision } from '../core/handoff-select.ts'
-import {
-  checkHandoffRefs,
-  configureHandoff,
-  type HandoffChange,
-  handoffHint,
-  handoffRefs,
-  handoffStatus,
-} from '../core/handoff-status.ts'
+import type { HandoffChange } from '../core/handoff-status.ts'
 import type { HistoryQuery, HistoryResult } from '../core/history.ts'
-import { installHint, runHost } from '../core/launch.ts'
 import { shellQuote } from '../core/leaf-util.ts'
-import { LimitResetError, type LimitResetPlan, pruneLimitResetRecords } from '../core/limit-reset.ts'
-import { type LoginSnapshot, loginAfterLine, loginBeforeLine } from '../core/login-check.ts'
-import { accountModel, type ModelChange, setAccountModel } from '../core/model-choice.ts'
+import type { LimitResetPlan } from '../core/limit-reset.ts'
+import type { LoginSnapshot } from '../core/login-check.ts'
+import type { ModelChange } from '../core/model-choice.ts'
 import { resolvePaths, tildify } from '../core/paths.ts'
-import { type QuotaFetchMode, quotaCheckOff } from '../core/quota-fetch.ts'
-import {
-  limitResetOffer,
-  QUOTA_LONG_WARN_PERCENT,
-  QUOTA_WARN_PERCENT,
-  quotaAge,
-  takeoverLimits,
-  USAGE_DAYS,
-} from '../core/quota-levels.ts'
-import { quotaStoreFile, readQuotaStore } from '../core/quota-store.ts'
-import {
-  groupsToUndo,
-  type RemoteControlGroup,
-  type RemoteControlState,
-  remoteControlNothingToDo,
-  remoteControlTodo,
-} from '../core/remote-control.ts'
-import { SEARCH_CATALOG, searchCatalog } from '../core/search-catalog.ts'
-import { SHELLS, type Shell, type ShellInitWrite } from '../core/shell-init.ts'
-import { SKILL_SCOPE_FAMILIES } from '../core/skill-scopes.ts'
+import type { QuotaFetchMode } from '../core/quota-fetch.ts'
+import type { RemoteControlGroup, RemoteControlState } from '../core/remote-control.ts'
+import type { Shell, ShellInitWrite } from '../core/shell-init.ts'
 import type { TuneApplyPlan } from '../core/tuning-apply.ts'
-import { clockText, daysText } from '../core/unattended-state.ts'
-import { MODEL_NAME } from '../families/shared/model-args.ts'
-import {
-  AI_TASK_KINDS,
-  type AiTaskKind,
-  hiddenIn,
-  inDisplayOrder,
-  networkDiagnoseTaskFacts,
-  pinnedIn,
-  resetWhen,
-  suggestAlias,
-  suggestName,
-  vendorAlias,
-  withPinned,
-} from '../panel/page-logic.ts'
-import { createRuntime, type Runtime, UnknownFamilyError } from '../runtime.ts'
+import type { AiTaskKind } from '../panel/page-logic.ts'
+import type { Runtime } from '../runtime.ts'
 import type { Account, Finding, QuotaResult, QuotaWindow } from '../types.ts'
-import { runAgyShim } from './agy-shim.ts'
 import { type ParsedArgs, UsageError } from './args.ts'
-import { ago, c, clock, compactNumber, quotaText, table, truncate, tuningLines, usageText } from './format.ts'
+
+// WHY: keep ANSI colors leaf-only so importing commands.ts never pulls format.ts, page-logic.ts, or network-portal.
+const useColor = (): boolean => !process.env.NO_COLOR && Boolean(process.stdout.isTTY)
+const paint = (code: number) => (s: string) => (useColor() ? `\x1b[${code}m${s}\x1b[0m` : s)
+const c = {
+  dim: paint(2),
+  bold: paint(1),
+  red: paint(31),
+  green: paint(32),
+  yellow: paint(33),
+  cyan: paint(36),
+}
+
+// WHY: lazy-load runtime.ts on first use so commands that do not need Runtime skip 135+ transitive modules and typebox.
+const createRuntime: typeof import('../runtime.ts').createRuntime = async (opts) =>
+  (await import('../runtime.ts')).createRuntime(opts)
 
 /** A change was shown and waits for `--yes` (AGENTS.md, Output contract). */
 export const EXIT_PREVIEW = 10
@@ -194,6 +131,7 @@ async function runAccountNow(
   io: Io,
   opts: LaunchFlags & { aiTask?: boolean; replaceIfRemoved?: boolean },
 ): Promise<number> {
+  const { runWithHandoff } = await import('../core/handoff-run.ts')
   const handed = await runWithHandoff(
     rt,
     ref,
@@ -202,13 +140,17 @@ async function runAccountNow(
     opts,
   )
   if (handed !== null) return handed
-  const prepared = await rt.prepareLaunch(ref, args, 'run', opts)
+  const [prepared, { runHost }] = await Promise.all([
+    rt.prepareLaunch(ref, args, 'run', opts),
+    import('../core/launch.ts'),
+  ])
   await rt.recordOrcaChatAccount(prepared.account, prepared.args, {
     ...(opts.replaceIfRemoved ? { replaceIfRemoved: true } : {}),
   })
   if (prepared.notice) io.err(c.cyan(prepared.notice))
   const code = await runHost(prepared)
   if ((io.stdin ?? process.stdin).isTTY) {
+    const { handoffHint } = await import('../core/handoff-status.ts')
     const hint = await handoffHint(rt, ref)
     if (hint) io.err(c.dim(`sideby: ${hint}`))
   }
@@ -243,7 +185,8 @@ function tilde(text: string, home: string): string {
 }
 
 /** Accounts in the Display Order the user gave them in the Panel (spec §3.25): Families first, then each one's, Pinned Accounts leading. */
-function displayOrdered(accounts: Account[], rt: Runtime): Account[] {
+async function displayOrdered(accounts: Account[], rt: Runtime): Promise<Account[]> {
+  const { inDisplayOrder, withPinned } = await import('../panel/page-logic.ts')
   const d = rt.displayOrder()
   const ids = inDisplayOrder([...new Set(accounts.map((x) => x.family))], (id) => id, d.families)
   return ids.flatMap((id) =>
@@ -263,6 +206,7 @@ function displayOrdered(accounts: Account[], rt: Runtime): Account[] {
  * Bot, `grok-bot`), each with the names it holds.
  */
 async function orderGroups(rt: Runtime, accounts: Account[]): Promise<Map<string, string[]>> {
+  const { listAppProfiles } = await import('../core/app-profiles.ts')
   const out = new Map<string, string[]>()
   for (const id of rt.families.keys())
     out.set(
@@ -439,7 +383,7 @@ export async function cmdDisable(a: ParsedArgs, io: Io, disable: boolean): Promi
         : 'usage: sideby enable <family|account|short command> [--json]',
     )
   const target = a.positionals[0]!
-  const accounts = await rt.accounts()
+  const [accounts, { planDisabledChange }] = await Promise.all([rt.accounts(), import('../core/disabled.ts')])
   let plan!: ReturnType<typeof planDisabledChange>
   let buildPlan: (current: DisabledConfig | undefined) => ReturnType<typeof planDisabledChange>
   if (rt.families.has(target)) {
@@ -613,8 +557,11 @@ export async function cmdOrder(a: ParsedArgs, io: Io): Promise<number> {
     await rt.setDisplayOrder(d)
   }
   const display = rt.displayOrder()
-  const ordered = displayOrdered(accounts, rt)
-  const groups = await orderGroups(rt, accounts)
+  const [ordered, groups, { hiddenIn, inDisplayOrder }] = await Promise.all([
+    displayOrdered(accounts, rt),
+    orderGroups(rt, accounts),
+    import('../panel/page-logic.ts'),
+  ])
   const rows = inDisplayOrder([...groups.keys()], (id) => id, display.families).map((family) => ({
     family,
     hidden: display.hiddenFamilies?.includes(family) ?? false,
@@ -649,19 +596,25 @@ function onOff(value: string | boolean | undefined, usage: string): boolean {
 }
 
 export async function cmdList(a: ParsedArgs, io: Io): Promise<number> {
-  const rt = await createRuntime()
-  const accounts = displayOrdered(await rt.accounts(), rt)
-  const [statuses, appProfiles] = await Promise.all([
+  const [rt, { withDesktopApps }, { listAppProfiles }, { hiddenIn, inDisplayOrder, pinnedIn }] =
+    await Promise.all([
+      createRuntime(),
+      import('../core/desktop-app.ts'),
+      import('../core/app-profiles.ts'),
+      import('../panel/page-logic.ts'),
+    ])
+  const d = rt.displayOrder()
+  const accounts = await displayOrdered(await rt.accounts(), rt)
+  // WHY: run familyInfo concurrently with status, desktopStatuses, and listAppProfiles so which() and ps coalesce.
+  const [statuses, appProfiles, rawFamilies] = await Promise.all([
     withDesktopApps(rt, accounts, Promise.all(accounts.map((x) => rt.status(x)))).then((list) =>
       list.map((s) => {
-        const d = rt.displayOrder()
         const marked = pinnedIn(s, d.pinned?.[s.family] ?? []) ? { ...s, pinned: true as const } : s
         return hiddenIn(s, d) ? { ...marked, hidden: true as const } : marked
       }),
     ),
     // Desktop app windows in the Display Order too (spec §3.25), the main window first by default.
     listAppProfiles(rt).then((list) => {
-      const d = rt.displayOrder()
       const appOf = (ref: string) => ref.slice(0, ref.indexOf(':'))
       const nameOf = (ref: string) => ref.slice(ref.indexOf(':') + 1)
       const apps = inDisplayOrder([...new Set(list.map((p) => appOf(p.ref)))], (id) => id, d.families)
@@ -673,15 +626,17 @@ export async function cmdList(a: ParsedArgs, io: Io): Promise<number> {
         ),
       )
     }),
+    rt.familyInfo(),
   ])
   const hasDesktop = statuses.some((s) => s.desktopApp)
-  const families = inDisplayOrder(await rt.familyInfo(), (f) => f.id, rt.displayOrder().families).map((f) =>
-    rt.displayOrder().hiddenFamilies?.includes(f.id) ? { ...f, hidden: true as const } : f,
+  const families = inDisplayOrder(rawFamilies, (f) => f.id, d.families).map((f) =>
+    d.hiddenFamilies?.includes(f.id) ? { ...f, hidden: true as const } : f,
   )
   if (a.flags.has('json')) {
     json(io, { families, accounts: statuses, appProfiles, pluginErrors: [...rt.pluginErrors] })
     return 0
   }
+  const [{ installHint }, { table }] = await Promise.all([import('../core/launch.ts'), import('./format.ts')])
   const home = rt.paths.home
   // Hidden and Disabled Accounts stay out of the text unless --all asks for them; --json above has them all.
   const all = a.flags.has('all')
@@ -790,6 +745,7 @@ export async function cmdList(a: ParsedArgs, io: Io): Promise<number> {
  * `sideby doctor`. Never from hooks or `--json` output on stdout.
  */
 async function unknownConfigNotes(file: string): Promise<string[]> {
+  const { readConfig, unknownConfigKeyNote } = await import('../core/config.ts')
   const read = await readConfig(file).catch(() => null)
   if (!read?.unknownKeys.length) return []
   const { packageVersion } = await import('../core/version.ts')
@@ -815,9 +771,17 @@ async function suggestNew(
   family: string,
   opts: { name?: string; alias?: string; api: boolean; vendor?: string },
 ): Promise<NewSuggestion> {
-  if (!(await rt.familyInfo()).some((f) => f.id === family))
+  if (!(await rt.familyInfo()).some((f) => f.id === family)) {
+    const { UnknownFamilyError } = await import('../runtime.ts')
     throw new UnknownFamilyError(`unknown family "${family}"; run \`sideby families\` to see them`)
-  const all = await rt.accounts()
+  }
+  const [all, { aliasesByAccount }, { aliasRefs }, { suggestAlias, suggestName, vendorAlias }] =
+    await Promise.all([
+      rt.accounts(),
+      import('../core/accounts.ts'),
+      import('../core/config.ts'),
+      import('../panel/page-logic.ts'),
+    ])
   const mine = all.filter((x) => x.family === family)
   const name = opts.name ?? suggestName(mine.map((x) => x.name))
   if (opts.alias !== undefined) return { name }
@@ -985,6 +949,10 @@ async function loginSnapshot(rt: Runtime, account: Account): Promise<LoginSnapsh
  * to choose another login and a line after on whether the Account now has a login of its own. Exits as the Host does.
  */
 async function runLogin(rt: Runtime, ref: string, io: Io): Promise<number> {
+  const [{ runHost }, { loginAfterLine, loginBeforeLine }] = await Promise.all([
+    import('../core/launch.ts'),
+    import('../core/login-check.ts'),
+  ])
   const account = await rt.resolve(ref)
   // pi signs in inside the app (`login.args` null), so there is no sign-in of its own to compare around.
   const before = rt.families.get(account.family)?.login.args
@@ -1059,6 +1027,7 @@ async function runPick(
   }
   const { choice, family } = await rt.pickChoice(name, { record: true })
   if (choice.ref === null) {
+    const { resetWhen } = await import('../panel/page-logic.ts')
     const now = rt.readContext().now
     const why = choice.earliestReset
       ? `every signed-in ${family} account has used up its quota; ${choice.earliestReset.ref} is back ${resetWhen(choice.earliestReset.at, now.getTime(), 'en')}`
@@ -1104,6 +1073,7 @@ export async function cmdResume(a: ParsedArgs, io: Io, runtime?: Runtime): Promi
     )
   else if (route.account)
     io.err(c.dim(`sideby: session ${route.sessionId} is in ${route.account.ref}; starting it there`))
+  const { runHost } = await import('../core/launch.ts')
   return whileRunning(rt, () => runHost(route.launch))
 }
 
@@ -1136,6 +1106,11 @@ export async function cmdNext(a: ParsedArgs, io: Io): Promise<number> {
     json(io, plan)
     return plan.pick && plan.hasQuota ? 0 : 1
   }
+  const [{ takeoverLimits }, { resetWhen }, { table }] = await Promise.all([
+    import('../core/quota-levels.ts'),
+    import('../panel/page-logic.ts'),
+    import('./format.ts'),
+  ])
   const now = rt.readContext().now
   const limits = plan.tight
     ? { short: plan.tight.limit, long: plan.tight.longLimit }
@@ -1292,7 +1267,7 @@ export async function cmdDoctor(a: ParsedArgs, io: Io): Promise<number> {
 }
 
 /** The words a person reads before agreeing to a change: where, from what to what, and who else it reaches. */
-function tuneChangeLines(plan: TuneApplyPlan, home: string): string[] {
+function tuneChangeLines(plan: TuneApplyPlan, home: string, compactNumber: (n: number) => string): string[] {
   const from = plan.current === null ? 'the default' : compactNumber(plan.current)
   const lines = [
     `  File:    ${tilde(plan.file, home)}${plan.creates ? ' (will be created)' : ''}`,
@@ -1338,10 +1313,12 @@ async function cmdTuneChange(a: ParsedArgs, io: Io, action: 'apply' | 'undo'): P
     }
     if (!yes) {
       if (wantJson) out({ applied: false, message: 'Run again with --yes to undo.' })
-      else
+      else {
+        const { compactNumber } = await import('./format.ts')
         io.out(
           `Undo: auto-compact size ${info.applied === null ? 'the default' : compactNumber(info.applied)} -> ${info.previous === null ? 'the default' : compactNumber(info.previous)} in ${tilde(info.file, home)}\nRun again with --yes to undo.`,
         )
+      }
       return EXIT_PREVIEW
     }
     const r = await rt.tuneUndo(account)
@@ -1374,14 +1351,16 @@ async function cmdTuneChange(a: ParsedArgs, io: Io, action: 'apply' | 'undo'): P
   }
   if (!yes) {
     if (wantJson) out({ applied: false, plan: planJson, message: 'Run again with --yes to apply.' })
-    else
+    else {
+      const { compactNumber } = await import('./format.ts')
       io.out(
         [
           `${plan.next === null ? 'Go back to the default' : `Use ${compactNumber(plan.next)}`} for ${account.ref}?`,
-          ...tuneChangeLines(plan, home),
+          ...tuneChangeLines(plan, home, compactNumber),
           'Run again with --yes to apply.',
         ].join('\n'),
       )
+    }
     return EXIT_PREVIEW
   }
   const r = await rt.tuneApply(account, value)
@@ -1425,7 +1404,10 @@ export async function cmdRemoteControl(a: ParsedArgs, io: Io, runtime?: Runtime)
   )
     throw new UsageError('usage: sideby remote-control [on|off|undo] [--yes] [--json]')
   const wantJson = a.flags.has('json')
-  const rt = runtime ?? (await createRuntime())
+  const [rt, { groupsToUndo, remoteControlNothingToDo, remoteControlTodo }] = await Promise.all([
+    runtime ? Promise.resolve(runtime) : createRuntime(),
+    import('../core/remote-control.ts'),
+  ])
   const home = rt.paths.home
   const show = (gs: RemoteControlGroup[]) => gs.map((g) => ({ ...g, file: tildify(g.file, home) }))
   const out = (data: object) => json(io, { action: action ?? 'status', ...data })
@@ -1547,6 +1529,16 @@ const ADVISOR_USAGE =
  * whether sideby unlocks it at launch; `<model>|off`, `undo` and `unlock on|off` show the change (exit 10) until --yes.
  */
 export async function cmdAdvisor(a: ParsedArgs, io: Io, runtime?: Runtime): Promise<number> {
+  const {
+    ADVISOR_UNLOCK_VAR,
+    advisorGroupsToUndo,
+    advisorNothingToDo,
+    advisorPlan,
+    advisorScope,
+    BETAS_VAR,
+    checkAdvisorAccount,
+    isAdvisorChoice,
+  } = await import('../core/advisor.ts')
   const [action, arg, extra] = a.positionals
   const accountFlag = a.flags.get('account')
   const choice = isAdvisorChoice(action) ? action : undefined
@@ -1821,7 +1813,10 @@ export async function cmdModel(a: ParsedArgs, io: Io): Promise<number> {
       'usage: sideby model <account> [<model>|default] [--effort <level>|default] [--yes] [--json]',
     )
   const wantJson = a.flags.has('json')
-  const rt = await createRuntime()
+  const [rt, { accountModel, setAccountModel }] = await Promise.all([
+    createRuntime(),
+    import('../core/model-choice.ts'),
+  ])
   const account = await rt.resolve(ref)
   const effort = a.flags.get('effort')
   const view = await accountModel(rt, account)
@@ -1913,6 +1908,10 @@ export async function cmdTune(a: ParsedArgs, io: Io): Promise<number> {
     )
     return 0
   }
+  const [{ USAGE_DAYS }, { tuningLines }] = await Promise.all([
+    import('../core/quota-levels.ts'),
+    import('./format.ts'),
+  ])
   for (const r of rows) {
     io.out(c.bold(r.ref))
     for (const line of tuningLines(r.tuning)) io.out(`  ${line}`)
@@ -1947,23 +1946,28 @@ export async function cmdQuota(a: ParsedArgs, io: Io): Promise<number> {
   if (sub === 'reset') return cmdQuotaReset(a, io)
   if (a.flags.has('open') || a.flags.has('operation'))
     throw new UsageError('--open and --operation go with `sideby quota reset <account>`')
-  const rt = await createRuntime()
+  const [rt, { pruneLimitResetRecords }] = await Promise.all([
+    createRuntime(),
+    import('../core/limit-reset.ts'),
+  ])
   // Records of Limit Reset operations that finished a day ago go with the next quota command (spec §3.40).
-  await pruneLimitResetRecords(rt.paths.stateDir, rt.readContext().now).catch(() => {})
+  const [, allAccounts] = await Promise.all([
+    pruneLimitResetRecords(rt.paths.stateDir, rt.readContext().now).catch(() => {}),
+    rt.accounts(),
+  ])
   const accounts = !sub
-    ? displayOrdered(await rt.accounts(), rt)
+    ? await displayOrdered(allAccounts, rt)
     : rt.families.has(sub)
-      ? displayOrdered(await rt.accounts(), rt).filter((x) => x.family === sub)
+      ? (await displayOrdered(allAccounts, rt)).filter((x) => x.family === sub)
       : [await rt.resolve(sub)]
   // Asks the Families that fetch Quota again now (spec §3.26); a check that is turned off stays off.
   if (a.flags.has('refresh')) await rt.refreshQuota(accounts)
+  // WHY: read quota and usage concurrently per account instead of awaiting quota before starting usage.
   const rows = await Promise.all(
-    accounts.map(async (x) => ({
-      ref: x.ref,
-      kind: x.kind,
-      quota: await rt.quota(x),
-      usage: await rt.usage(x),
-    })),
+    accounts.map(async (x) => {
+      const [quota, usage] = await Promise.all([rt.quota(x), rt.usage(x)])
+      return { ref: x.ref, kind: x.kind, quota, usage }
+    }),
   )
   if (a.flags.has('json')) {
     json(io, { accounts: rows })
@@ -1973,17 +1977,24 @@ export async function cmdQuota(a: ParsedArgs, io: Io): Promise<number> {
     io.out('No accounts found yet. Run `sideby` for how to start.')
     return 0
   }
+  const [{ USAGE_DAYS }, { quotaText, table, usageText }] = await Promise.all([
+    import('../core/quota-levels.ts'),
+    import('./format.ts'),
+  ])
   const now = new Date()
   // A reading over an hour old is old only when this computer used the login since (spec §3.31); a Same Login's
   // sessions count too, read only then.
+  const accountByRef = new Map(accounts.map((y) => [y.ref, y]))
   const lastUse = new Map<string, string | undefined>()
-  for (const r of rows) {
-    if (r.quota.status !== 'ok' || !overAnHour(r.quota, now.getTime())) continue
-    const x = accounts.find((y) => y.ref === r.ref)!
-    const peers = await rt.sameLogin(x)
-    const all = peers.length ? (await rt.accounts()).filter((y) => peers.includes(y.ref)) : []
-    lastUse.set(r.ref, await lastLocalUse(rt, [x, ...all]))
-  }
+  await Promise.all(
+    rows.map(async (r) => {
+      if (r.quota.status !== 'ok' || !(await overAnHour(r.quota, now.getTime()))) return
+      const x = accountByRef.get(r.ref)!
+      const peers = await rt.sameLogin(x)
+      const all = peers.length ? allAccounts.filter((y) => peers.includes(y.ref)) : []
+      lastUse.set(r.ref, await lastLocalUse(rt, [x, ...all]))
+    }),
+  )
   const listed = new Set(rows.map((r) => r.ref))
   io.out(
     table(
@@ -2022,7 +2033,11 @@ export async function cmdQuota(a: ParsedArgs, io: Io): Promise<number> {
 }
 
 /** One window as the Limit Reset plan lists it: its name, used percent and own reset time. */
-function resetWindowLine(w: QuotaWindow, now: Date): string {
+function resetWindowLine(
+  w: QuotaWindow,
+  now: Date,
+  resetWhen: (iso: string, now: number, lang: 'en' | 'zh') => string,
+): string {
   const label = w.name ? `${w.name} ${w.label}` : w.label
   const passed = Date.parse(w.resetsAt) <= now.getTime()
   return `  ${label.padEnd(8)} ${String(Math.round(w.usedPercent)).padStart(3)}% used · ${
@@ -2050,7 +2065,19 @@ export async function cmdQuotaReset(a: ParsedArgs, io: Io, runtime?: Runtime): P
       `--profile chooses the browser user that --open opens the page in; add --open\n${usage}`,
     )
   const asJson = a.flags.has('json')
-  const rt = runtime ?? (await createRuntime())
+  const [
+    rt,
+    { LimitResetError, pruneLimitResetRecords },
+    { limitResetOffer, QUOTA_LONG_WARN_PERCENT, QUOTA_WARN_PERCENT },
+    { resetWhen },
+    { clock, quotaText },
+  ] = await Promise.all([
+    runtime ? Promise.resolve(runtime) : createRuntime(),
+    import('../core/limit-reset.ts'),
+    import('../core/quota-levels.ts'),
+    import('../panel/page-logic.ts'),
+    import('./format.ts'),
+  ])
   const now = rt.readContext().now
   await pruneLimitResetRecords(rt.paths.stateDir, now).catch(() => {})
   const account = await rt.resolve(ref)
@@ -2068,7 +2095,9 @@ export async function cmdQuotaReset(a: ParsedArgs, io: Io, runtime?: Runtime): P
       long: QUOTA_LONG_WARN_PERCENT,
     })
     const tight = quota.status === 'ok' ? (offer?.tight ?? []).map((i) => quota.windows[i]!) : []
-    const opened = a.flags.has('open') ? await openVendorPage(rt, account, profile) : undefined
+    const opened = a.flags.has('open')
+      ? await (await import('../core/browser-profiles.ts')).openVendorPage(rt, account, profile)
+      : undefined
     const who = st.identity?.email
     const message = `${f.title} cannot use a limit reset from the command line: it is used on the vendor's page, and then applies to ${f.title} too. sideby cannot see whether ${account.ref} holds one.`
     if (asJson) {
@@ -2098,7 +2127,7 @@ export async function cmdQuotaReset(a: ParsedArgs, io: Io, runtime?: Runtime): P
     )
     if (tight.length) {
       io.out('Windows that are tight now:')
-      for (const w of tight) io.out(resetWindowLine(w, now))
+      for (const w of tight) io.out(resetWindowLine(w, now, resetWhen))
     }
     io.out(
       opened
@@ -2114,7 +2143,7 @@ export async function cmdQuotaReset(a: ParsedArgs, io: Io, runtime?: Runtime): P
         { code: 'no-vendor-page' },
       )
     // A Family whose Host can use one and that has a vendor page too: `--open` only opens the page, and uses nothing.
-    const opened = await openVendorPage(rt, account, profile)
+    const opened = await (await import('../core/browser-profiles.ts')).openVendorPage(rt, account, profile)
     const message = `Opened ${opened.url}${opened.profile ? ` in the browser user ${opened.profile.name}` : ' in your browser'}: the vendor's page for the limit resets of ${account.ref}. Nothing was used from here; to use one through ${f.title} itself, run \`sideby quota reset ${account.ref}\`.`
     if (asJson)
       json(io, {
@@ -2136,7 +2165,7 @@ export async function cmdQuotaReset(a: ParsedArgs, io: Io, runtime?: Runtime): P
       ...(plan.sameLogin.length ? [`  Also applies to: ${plan.sameLogin.join(', ')} (same login)`] : []),
       ...(plan.via !== plan.account ? [`  Sent through: ${plan.via}`] : []),
       ...(q.status === 'ok'
-        ? q.windows.map((w) => resetWindowLine(w, now))
+        ? q.windows.map((w) => resetWindowLine(w, now, resetWhen))
         : [`  quota: ${q.detail ?? q.reason}`]),
       stock
         ? `  Limit resets: ${stock.available} available${
@@ -2247,13 +2276,19 @@ async function runSetup(
 
 /** `sideby handoff status` (spec §3.17): what Auto Handoff still needs, with the commands to run. */
 async function cmdHandoffStatus(a: ParsedArgs, io: Io): Promise<number> {
-  const rt = await createRuntime()
+  const [rt, { handoffStatus }, { handoffRulesView }] = await Promise.all([
+    createRuntime(),
+    import('../core/handoff-status.ts'),
+    import('../core/handoff-rules.ts'),
+  ])
   const st = await handoffStatus(rt)
   if (a.flags.has('json')) {
+    const { handoffOverview } = await import('../core/handoff-overview.ts')
     const overview = await handoffOverview(rt)
     json(io, { ...st, apiUndecided: (await handoffRulesView(rt, overview)).apiUndecided, overview })
     return 0
   }
+  const { table } = await import('./format.ts')
   io.out(
     `Auto Handoff: ${st.auto ? c.green('on') : c.yellow('off')} (same family ${st.sameFamily ? 'on' : 'off'}; brief at ${st.prepareAt}%, hand over at ${st.threshold}%)`,
   )
@@ -2285,7 +2320,7 @@ async function cmdHandoffStatus(a: ParsedArgs, io: Io): Promise<number> {
 
 /** `sideby handoff rules` (spec §3.17 "接力规则"): every rule in effect, in plain words, and how to change each. */
 async function cmdHandoffRules(a: ParsedArgs, io: Io): Promise<number> {
-  const rt = await createRuntime()
+  const [rt, { handoffRulesView }] = await Promise.all([createRuntime(), import('../core/handoff-rules.ts')])
   const view = await handoffRulesView(rt)
   if (a.flags.has('json')) {
     json(io, view)
@@ -2377,6 +2412,7 @@ function switchCommand(sub: 'enable' | 'disable', change: HandoffChange): string
 
 /** `sideby handoff enable|disable` (spec §3.17): show the config change (exit 10), write it with --yes. */
 async function cmdHandoffSwitch(a: ParsedArgs, io: Io, sub: 'enable' | 'disable'): Promise<number> {
+  const { configureHandoff, handoffStatus } = await import('../core/handoff-status.ts')
   const change: HandoffChange = { auto: sub === 'enable' }
   if (sub === 'enable') {
     if (a.flags.has('same-family')) change.sameFamily = true
@@ -2476,7 +2512,11 @@ export async function cmdHandoff(a: ParsedArgs, io: Io): Promise<number> {
   const brief = typeof flag === 'string' ? flag : undefined
   const toFlag = a.flags.get('to')
   if (toFlag === true) throw new UsageError('usage: sideby handoff ready --to <account> [--brief <file>]')
-  const rt = await createRuntime()
+  const [rt, { explain, readyDecision }, { requestHandoff }] = await Promise.all([
+    createRuntime(),
+    import('../core/handoff-run.ts'),
+    import('../core/handoff-chain.ts'),
+  ])
   // An Account or a short command; resolve() says what to do when there is no such Account.
   const to = toFlag === undefined ? undefined : (await rt.resolve(toFlag)).ref
   const decision = await readyDecision(rt, process.env, to)
@@ -2570,6 +2610,7 @@ export async function cmdPlugins(a: ParsedArgs, io: Io): Promise<number> {
       errors: [...rt.pluginErrors],
     })
   else {
+    const { table } = await import('./format.ts')
     io.out(
       table(
         rt.plugins.map((p) => [
@@ -2591,6 +2632,7 @@ export async function cmdPlugins(a: ParsedArgs, io: Io): Promise<number> {
 
 export async function cmdShellInit(a: ParsedArgs, io: Io): Promise<number> {
   if (a.positionals[0] === 'setup') return cmdShellSetup(a, io)
+  const { SHELLS } = await import('../core/shell-init.ts')
   const shell = a.positionals[0]
   const write = a.flags.has('write')
   const usage = 'usage: sideby shell-init zsh|bash  |  sideby shell-init [zsh|bash] --write'
@@ -2618,6 +2660,7 @@ export async function cmdShellInit(a: ParsedArgs, io: Io): Promise<number> {
  * file and exits 10, adds it with --yes, or takes out exactly what it added with --undo.
  */
 async function cmdShellSetup(a: ParsedArgs, io: Io): Promise<number> {
+  const { SHELLS } = await import('../core/shell-init.ts')
   const [, given, ...extra] = a.positionals
   if (extra.length || (given !== undefined && !SHELLS.includes(given as Shell)) || a.flags.has('write'))
     throw new UsageError('usage: sideby shell-init setup [zsh|bash] [--yes|--undo] [--json]')
@@ -2822,6 +2865,7 @@ export async function cmdUpdate(a: ParsedArgs, io: Io): Promise<number> {
     if (a.rest.length) throw new UsageError('usage: sideby update --auto on|off [--json]')
     const auto = onOff(a.flags.get('auto'), 'usage: sideby update --auto on|off [--json]')
     const paths = resolvePaths(process.env)
+    const { editConfigUpdate } = await import('../core/config.ts')
     const r = await editConfigUpdate(paths.configFile, (cur) => ({ ...cur, auto }))
     if (a.flags.has('json')) json(io, { auto, changed: r.changed })
     else io.out(`Auto Update ${auto ? 'on' : 'off'}${r.changed ? '.' : ' (unchanged).'}`)
@@ -2965,6 +3009,7 @@ export async function cmdLocal(a: ParsedArgs, io: Io): Promise<number> {
       '`npm prefix -g` failed; switching needs npm on PATH and an npm global install of sideby',
     )
   const s = await lb.localStatus(d)
+  const { clock } = await import('./format.ts')
   const now = new Date()
   const build = (l: NonNullable<typeof s.local>) =>
     `${l.version}-dev · ${l.commit || 'no commit'}${l.dirty ? '+' : ''}${l.builtAt ? `, built ${clock(l.builtAt, now)}` : ''}`
@@ -3081,7 +3126,11 @@ export async function cmdDesktop(a: ParsedArgs, io: Io): Promise<number> {
     throw new UsageError(
       'usage: sideby desktop <account> | sideby desktop grok-bot:<name> [--remove [--yes]]',
     )
-  const rt = await createRuntime()
+  const [rt, { openAppProfile, parseProfileRef, removeAppProfile }, { openDesktopApp }] = await Promise.all([
+    createRuntime(),
+    import('../core/app-profiles.ts'),
+    import('../core/desktop-app.ts'),
+  ])
   const profile = parseProfileRef(ref) !== undefined
   if (a.flags.has('remove')) {
     if (!profile)
@@ -3120,6 +3169,10 @@ export async function cmdEdit(a: ParsedArgs, io: Io): Promise<number> {
   const usage = 'usage: sideby edit <account> [--path] [--with <editor>]'
   if (!ref || extra.length || a.rest.length) throw new UsageError(usage)
   const editor = a.flags.get('with')
+  const [{ EDITORS }, { EDITOR_APPS, editSettings, isEditor }] = await Promise.all([
+    import('../core/config.ts'),
+    import('../core/edit-settings.ts'),
+  ])
   if (editor !== undefined && !isEditor(editor))
     throw new UsageError(`--with takes one of ${EDITORS.join(', ')}; ${usage}`)
   const rt = await createRuntime()
@@ -3147,7 +3200,10 @@ export async function cmdEdit(a: ParsedArgs, io: Io): Promise<number> {
 /** `sideby browser [--enable|--disable] [--yes]` and `sideby browser open <account> [--profile <p>]` (spec §3.24). */
 export async function cmdBrowser(a: ParsedArgs, io: Io): Promise<number> {
   const [sub, ref, ...extra] = a.positionals
-  const rt = await createRuntime()
+  const [rt, { browserReport, openInBrowser, setBrowserChoice, setBrowserSignIns }] = await Promise.all([
+    createRuntime(),
+    import('../core/browser-profiles.ts'),
+  ])
   const home = rt.paths.home
   if (sub === 'open') {
     if (!ref || extra.length || a.rest.length)
@@ -3226,6 +3282,7 @@ export async function cmdBrowser(a: ParsedArgs, io: Io): Promise<number> {
     io.out('Google Chrome has no data on this computer yet; open it once, then try again.')
     return 0
   }
+  const { clock, table } = await import('./format.ts')
   const signedIn = new Set(r.profiles.flatMap((p) => p.signIns))
   const now = new Date()
   io.out(
@@ -3321,7 +3378,7 @@ export async function cmdAlias(a: ParsedArgs, io: Io): Promise<number> {
 
 /** `sideby alias list`: every Alias and Pick Command in the config. */
 async function aliasList(a: ParsedArgs, io: Io): Promise<number> {
-  const rt = await createRuntime()
+  const [rt, { aliasAccount, aliasArgs }] = await Promise.all([createRuntime(), import('../core/config.ts')])
   const shortCommands = [
     ...Object.entries(rt.config.aliases ?? {}).map(([name, v]) => {
       const args = aliasArgs(v)
@@ -3343,6 +3400,7 @@ async function aliasList(a: ParsedArgs, io: Io): Promise<number> {
     )
     return 0
   }
+  const { table } = await import('./format.ts')
   io.out(
     table(
       shortCommands.map((s) => [
@@ -3364,14 +3422,17 @@ export async function cmdFamilies(a: ParsedArgs, io: Io): Promise<number> {
   const rt = await createRuntime()
   const all = await rt.familyDetails()
   const families = only === undefined ? all : all.filter((f) => f.id === only)
-  if (only !== undefined && families.length === 0)
+  if (only !== undefined && families.length === 0) {
+    const { UnknownFamilyError } = await import('../runtime.ts')
     throw new UnknownFamilyError(
       `unknown family "${only}"; available: ${all.map((f) => f.id).join(', ') || 'none (check `sideby plugins`)'}`,
     )
+  }
   if (a.flags.has('json')) {
     json(io, { families })
     return 0
   }
+  const [{ installHint }, { table }] = await Promise.all([import('../core/launch.ts'), import('./format.ts')])
   families.forEach((f, i) => {
     if (i) io.out('')
     io.out(
@@ -3410,17 +3471,20 @@ export type AskArgs = ParsedArgs & { attach?: string[] }
 
 /** AI Task CLI; the terminal receives only an opaque task id. */
 export async function cmdAsk(a: AskArgs, io: Io, runtime?: Runtime): Promise<number> {
-  const {
-    movedCwdError,
-    previewAttachments,
-    promptForTask,
-    readTask,
-    realCwdInHome,
-    startAiTask,
-    taskEnv,
-    taskHostArgs,
-    taskStateDir,
-  } = await import('../core/ask.ts')
+  const [
+    {
+      movedCwdError,
+      previewAttachments,
+      promptForTask,
+      readTask,
+      realCwdInHome,
+      startAiTask,
+      taskEnv,
+      taskHostArgs,
+      taskStateDir,
+    },
+    { AI_TASK_KINDS, networkDiagnoseTaskFacts },
+  ] = await Promise.all([import('../core/ask.ts'), import('../panel/page-logic.ts')])
   const run = a.flags.get('run')
   if (typeof run === 'string') {
     const stateDir = a.flags.get('state-dir')
@@ -3529,6 +3593,7 @@ async function openedLine(
   rt: Runtime,
   result: { terminal: string | null; account: string | null; surface?: 'chat' | 'terminal' },
 ) {
+  const { aiTaskPermissions } = await import('../core/config.ts')
   const where = result.terminal === 'orca' && result.surface === 'chat' ? 'Orca Chat' : result.terminal
   const line = `Opened ${where} for ${result.account}.`
   if (aiTaskPermissions(rt.config) === 'account')
@@ -3559,6 +3624,7 @@ async function cmdAskPermissions(a: AskArgs, io: Io, runtime?: Runtime): Promise
       `Choose \`checked\` (permission checks stay on, the default) or \`account\` (the account's own arguments): sideby ask --permissions account`,
     )
   const paths = runtime?.paths ?? resolvePaths()
+  const { aiTaskPermissions, editConfigAskPermissions, loadConfig } = await import('../core/config.ts')
   const file = tildify(paths.configFile, paths.home)
   const wantJson = a.flags.has('json')
   if (value === undefined) {
@@ -3682,6 +3748,7 @@ export async function cmdTerminal(a: ParsedArgs, io: Io): Promise<number> {
   const result = await terminals(rt)
   if (a.flags.has('json')) json(io, result)
   else {
+    const { table } = await import('./format.ts')
     io.out(
       table(
         result.terminals.map((t) => [t.id, t.installed ? 'yes' : 'no']),
@@ -3909,7 +3976,8 @@ export async function cmdAutostart(a: ParsedArgs, io: Io): Promise<number> {
 }
 
 /** Whether any window of the reading was read over an hour ago (a window may be older than the rest, ADR-0073). */
-function overAnHour(quota: Extract<QuotaResult, { status: 'ok' }>, now: number): boolean {
+async function overAnHour(quota: Extract<QuotaResult, { status: 'ok' }>, now: number): Promise<boolean> {
+  const { quotaAge } = await import('../core/quota-levels.ts')
   return !(now - Date.parse(quotaAge(quota, now).observedAt) <= 3600_000)
 }
 
@@ -3934,14 +4002,30 @@ async function menubarFamilies(
   rt: Runtime,
   o: { fetch?: QuotaFetchMode; since?: number; final?: boolean } = {},
 ) {
+  const [
+    { hiddenIn, pinnedIn },
+    { isAccountDisabled },
+    { quotaCheckOff },
+    { quotaStoreFile, readQuotaStore },
+    rawAccounts,
+  ] = await Promise.all([
+    import('../panel/page-logic.ts'),
+    import('../core/disabled.ts'),
+    import('../core/quota-fetch.ts'),
+    import('../core/quota-store.ts'),
+    rt.accounts(),
+  ])
   // Hidden and Disabled Families/Accounts stay out of the menu bar and its percent.
   const display = rt.displayOrder()
   const disabled = rt.disabled?.() ?? {}
-  const every = displayOrdered(await rt.accounts(), rt)
-  const accounts: Account[] = []
-  for (const x of every)
-    if (!hiddenIn({ ...x, sameLogin: await rt.sameLogin(x) }, display) && !isAccountDisabled(x, disabled))
-      accounts.push(x)
+  const every = await displayOrdered(rawAccounts, rt)
+  // WHY: fetch sameLogin once per account in parallel instead of serially and again inside the per-account map.
+  const sameLogins = new Map(
+    await Promise.all(every.map(async (x) => [x.ref, await rt.sameLogin(x)] as const)),
+  )
+  const accounts = every.filter(
+    (x) => !hiddenIn({ ...x, sameLogin: sameLogins.get(x.ref)! }, display) && !isAccountDisabled(x, disabled),
+  )
   const ids = [...new Set(accounts.map((x) => x.family))]
   return Promise.all(
     ids.map(async (id) => {
@@ -3955,9 +4039,11 @@ async function menubarFamilies(
         accounts
           .filter((x) => x.family === id)
           .map(async (x) => {
-            const quota = await rt.quota(x, { fetch: o.fetch })
-            const sameLogin = await rt.sameLogin(x)
-            const st = x.kind === 'api' ? null : await rt.status(x)
+            const [quota, st] = await Promise.all([
+              rt.quota(x, { fetch: o.fetch }),
+              x.kind === 'api' ? Promise.resolve(null) : rt.status(x),
+            ])
+            const sameLogin = sameLogins.get(x.ref)!
             const login = st ? st.login : ('not-needed' as const)
             let refresh: 'waiting' | 'failed' | undefined
             if (asks && x.kind === 'subscription' && login !== 'logged-out') {
@@ -3970,7 +4056,7 @@ async function menubarFamilies(
               else if (kept?.error) refresh = 'failed'
             }
             // Usage is read only for a reading over an hour old, to tell whether this computer used the login since.
-            const old = quota.status === 'ok' && overAnHour(quota, now)
+            const old = quota.status === 'ok' && (await overAnHour(quota, now))
             const lastUseAt = old
               ? await lastLocalUse(rt, [x, ...accounts.filter((p) => sameLogin.includes(p.ref))])
               : undefined
@@ -4197,6 +4283,7 @@ export async function cmdMenubar(a: ParsedArgs, io: Io): Promise<number> {
         { code: 'no-limit-reset' },
       )
     if (kind.kind === 'page') {
+      const { openVendorPage } = await import('../core/browser-profiles.ts')
       const r = await openVendorPage(rt, account)
       if (wantJson)
         json(io, {
@@ -4370,7 +4457,8 @@ export async function cmdMenubar(a: ParsedArgs, io: Io): Promise<number> {
 }
 
 /** The `accounts.<ref>.args` check of `sideby config set`: only the model and effort arguments, as `sideby model`. */
-function modelArgsProblem(rt: Runtime): (ref: string, args: string[]) => string | null {
+async function modelArgsProblem(rt: Runtime): Promise<(ref: string, args: string[]) => string | null> {
+  const { MODEL_NAME } = await import('../families/shared/model-args.ts')
   return (ref, args) => {
     const family = ref.split(':')[0] ?? ''
     const f = rt.families.get(family)
@@ -4451,12 +4539,15 @@ export async function cmdConfig(a: ParsedArgs, io: Io): Promise<number> {
   const next = sub === 'set' ? cfg.parseConfigValue(value!) : undefined
   const top = key.split('.')[0]
   const rt = top === 'accounts' || top === 'handoff' ? await createRuntime() : undefined
-  const argsProblem = rt && top === 'accounts' ? modelArgsProblem(rt) : undefined
-  const refs = rt && top === 'handoff' ? await handoffRefs(rt) : undefined
+  const argsProblem = rt && top === 'accounts' ? await modelArgsProblem(rt) : undefined
+  const handoffMod = rt && top === 'handoff' ? await import('../core/handoff-status.ts') : undefined
+  const refs = rt && handoffMod ? await handoffMod.handoffRefs(rt) : undefined
   const r = await cfg.editConfigPath(file, key, next, {
     dryRun: !yes,
     ...(argsProblem ? { argsProblem } : {}),
-    ...(refs ? { checkHandoff: (before, after) => checkHandoffRefs(refs, before, after) } : {}),
+    ...(refs && handoffMod
+      ? { checkHandoff: (before, after) => handoffMod.checkHandoffRefs(refs, before, after) }
+      : {}),
   })
   // A running menu bar item reads its settings with each snapshot; tell it to take a saved change now (spec §3.31).
   if (r.changed && yes && top === 'menubar') {
@@ -4559,6 +4650,7 @@ export async function cmdSessions(a: ParsedArgs, io: Io, runtime?: Runtime): Pro
     )
     return 0
   }
+  const { clock, table, truncate } = await import('./format.ts')
   const now = rt.readContext().now
   const home = rt.paths.home
   // A long title (often in Chinese, two columns a character) is cut so the table stays readable.
@@ -4690,6 +4782,7 @@ async function sessionsRestart(a: ParsedArgs, targets: string[], io: Io, runtime
     io.out('No sessions are running now; nothing to restart.')
     return code
   }
+  const { table } = await import('./format.ts')
   const result = (o: string) =>
     o === 'restarted'
       ? c.green(RESTART_OUTCOME[o]!)
@@ -5009,6 +5102,7 @@ export async function cmdHistory(a: ParsedArgs, io: Io): Promise<number> {
     io.out(historyEmptyHint(r, query, a.flags.has('tools'), (await rt.accounts()).length > 0))
     return 0
   }
+  const { clock, table, truncate } = await import('./format.ts')
   const now = rt.readContext().now
   const home = rt.paths.home
   const rows = r.sessions.map((s) => [
@@ -5117,6 +5211,7 @@ async function historyShowCmd(a: ParsedArgs, args: string[], io: Io): Promise<nu
     json(io, r as unknown as Record<string, unknown>)
     return 0
   }
+  const { clock } = await import('./format.ts')
   const s = r.session
   const home = rt.paths.home
   io.out(c.bold(s.title || '(no title)'))
@@ -5195,6 +5290,7 @@ async function historyProjectsCmd(a: ParsedArgs, io: Io): Promise<number> {
     )
     return 0
   }
+  const { clock, table } = await import('./format.ts')
   const now = rt.readContext().now
   io.out(
     table(
@@ -5351,6 +5447,7 @@ export async function cmdMessages(a: ParsedArgs, io: Io, runtime?: Runtime): Pro
     io.out('No messages yet. Send one with `sideby send <account|session> "<text>"`.')
     return 0
   }
+  const { clock, table } = await import('./format.ts')
   const now = rt.readContext().now
   const rows = list.map((m) => [
     clock(m.sentAt, now),
@@ -5404,9 +5501,11 @@ async function messagesInbound(a: ParsedArgs, args: string[], io: Io, runtime?: 
   if (extra !== undefined || (action !== undefined && action !== 'accept' && action !== 'undo'))
     throw new UsageError('usage: sideby messages inbound [accept|undo] [--yes] [--json]')
   const wantJson = a.flags.has('json')
-  const rt = runtime ?? (await createRuntime())
+  const [rt, inbound] = await Promise.all([
+    runtime ? Promise.resolve(runtime) : createRuntime(),
+    import('../core/inbound.ts'),
+  ])
   const home = rt.paths.home
-  const inbound = await import('../core/inbound.ts')
   const accounts = await rt.accounts()
   const ctx = rt.readContext()
   const groups = await inbound.inboundGroups(accounts, ctx)
@@ -5724,6 +5823,7 @@ export async function cmdNetwork(a: ParsedArgs, io: Io, runtime?: Runtime): Prom
       json(io, d)
       return 0
     }
+    const { clock } = await import('./format.ts')
     io.out(
       `Offline diagnosis: checked ${clock(d.checkedAt, rt.readContext().now)}; no online trace was sent.`,
     )
@@ -5813,6 +5913,7 @@ export async function cmdNetwork(a: ParsedArgs, io: Io, runtime?: Runtime): Prom
       ),
     )
   else io.out(c.dim(`Settings: ${tildify(s.file, rt.paths.home)}`))
+  const { clock, table } = await import('./format.ts')
   const now = rt.readContext().now
   const mark = {
     ok: c.green('ok'),
@@ -5982,8 +6083,12 @@ function answerWaitLine(minutes: number | null): string {
 }
 
 /** One line for where Unattended Mode stands now (`ADR-0094`). */
-function unattendedLine(s: import('../core/unattended.ts').UnattendedStatus, now: Date): string {
-  const at = (iso: string) => clock2(iso, now)
+function unattendedLine(
+  s: import('../core/unattended.ts').UnattendedStatus,
+  now: Date,
+  clockText: (atMs: number, nowMs: number) => string,
+): string {
+  const at = (iso: string) => clockText(Date.parse(iso), now.getTime())
   const slot = s.slot ? ` · Slot "${s.slot}"` : ''
   const eff = s.effective
   if (eff.state === 'asking' && s.reason === 'slot') {
@@ -6009,9 +6114,11 @@ function unattendedLine(s: import('../core/unattended.ts').UnattendedStatus, now
   return `${c.dim('off')}${s.next ? ` · next Slot at ${at(s.next.at)}${s.next.slot ? ` (Slot "${s.next.slot}")` : ''}` : ''}`
 }
 
-const clock2 = (iso: string, now: Date) => clockText(Date.parse(iso), now.getTime())
-
-function printSchedule(io: Io, schedule: readonly import('../core/unattended-state.ts').UnattendedSlot[]) {
+function printSchedule(
+  io: Io,
+  schedule: readonly import('../core/unattended-state.ts').UnattendedSlot[],
+  daysText: (days: readonly import('../core/unattended-state.ts').Day[]) => string,
+) {
   if (!schedule.length) {
     io.out(
       c.dim(
@@ -6050,9 +6157,13 @@ function printUnattended(
   io: Io,
   s: import('../core/unattended.ts').UnattendedStatus,
   now: Date,
+  fmt: {
+    clockText: (atMs: number, nowMs: number) => string
+    daysText: (days: readonly import('../core/unattended-state.ts').Day[]) => string
+  },
   opts: { schedule?: boolean } = {},
 ) {
-  io.out(`Unattended Mode: ${unattendedLine(s, now)}`)
+  io.out(`Unattended Mode: ${unattendedLine(s, now, fmt.clockText)}`)
   io.out(c.dim(presenceLine(s)))
   if (s.askWhileHerePrompt)
     io.out(
@@ -6061,7 +6172,7 @@ function printUnattended(
       ),
     )
   if (s.problem) io.out(c.red(s.problem))
-  if (opts.schedule !== false) printSchedule(io, s.schedule)
+  if (opts.schedule !== false) printSchedule(io, s.schedule, fmt.daysText)
   if (s.pending)
     io.out(
       `Pending decisions: ${c.yellow(String(s.pending))} open; see them with \`sideby unattended pending\`.`,
@@ -6071,7 +6182,7 @@ function printUnattended(
     io.out('Asking you as usual (you typed there in the last 30 minutes):')
     for (const x of s.attended)
       io.out(
-        `  ${x.account ?? x.family}${x.cwd ? ` · ${basename(x.cwd)}` : ''} · ${x.sessionId.slice(0, 8)} · until ${clock2(x.until, now)}`,
+        `  ${x.account ?? x.family}${x.cwd ? ` · ${basename(x.cwd)}` : ''} · ${x.sessionId.slice(0, 8)} · until ${fmt.clockText(Date.parse(x.until), now.getTime())}`,
       )
   } else if (!s.effective.askNormally && s.configured)
     io.out(c.dim('Type in a session and it asks you as usual for 30 minutes; the others stay unattended.'))
@@ -6539,7 +6650,10 @@ export async function cmdSkills(a: ParsedArgs, io: Io): Promise<number> {
   if (a.positionals.length || a.rest.length) throw new UsageError(usage)
   const dirFlag = a.flags.get('dir')
   if (dirFlag === true) throw new UsageError(`--dir takes a folder; ${usage}`)
-  const rt = await createRuntime()
+  const [rt, { SKILL_SCOPE_FAMILIES }] = await Promise.all([
+    createRuntime(),
+    import('../core/skill-scopes.ts'),
+  ])
   const show = (p: string) => tilde(p, rt.paths.home)
   const dir = typeof dirFlag === 'string' ? resolve(dirFlag) : process.cwd()
   const st = await rt.skillScopes(dir)
@@ -6639,8 +6753,13 @@ export async function cmdUnattended(a: ParsedArgs, io: Io): Promise<number> {
         )
     if (a.rest.length) throw new UsageError('`sideby unattended` takes no arguments after `--`')
   }
-  const u = await import('../core/unattended.ts')
-  const rt = await createRuntime()
+  const [u, { clockText, daysText }, rt] = await Promise.all([
+    import('../core/unattended.ts'),
+    import('../core/unattended-state.ts'),
+    createRuntime(),
+  ])
+  const clock2 = (iso: string, at: Date) => clockText(Date.parse(iso), at.getTime())
+  const unFmt = { clockText, daysText }
   const families = [...rt.families.keys()]
   const paths = rt.paths
   const env = rt.readContext().env
@@ -6660,7 +6779,7 @@ export async function cmdUnattended(a: ParsedArgs, io: Io): Promise<number> {
       return 0
     }
     io.out(change.changed ? `${c.green('✓')} ${done}` : done)
-    printUnattended(io, change.status, now())
+    printUnattended(io, change.status, now(), unFmt)
     if (change.undo) io.out(c.dim(`Undo: ${change.undo}`))
     return 0
   }
@@ -6670,7 +6789,7 @@ export async function cmdUnattended(a: ParsedArgs, io: Io): Promise<number> {
     if (rest.length) throw new UsageError('usage: sideby unattended [status] [--json]')
     const s = await rt.unattendedStatus()
     if (asJson) json(io, s)
-    else printUnattended(io, s, now())
+    else printUnattended(io, s, now(), unFmt)
     return 0
   }
 
@@ -6786,7 +6905,7 @@ export async function cmdUnattended(a: ParsedArgs, io: Io): Promise<number> {
     if (rest.length === 0) {
       const s = await rt.unattendedStatus()
       if (asJson) json(io, s)
-      else printUnattended(io, s, now())
+      else printUnattended(io, s, now(), unFmt)
       return 0
     }
     const enabled = rest[0] === 'on'
@@ -6824,7 +6943,7 @@ export async function cmdUnattended(a: ParsedArgs, io: Io): Promise<number> {
       allow()
       const s = await rt.unattendedStatus()
       if (asJson) json(io, s)
-      else printSchedule(io, s.schedule)
+      else printSchedule(io, s.schedule, daysText)
       return 0
     }
     if (action === 'add') {
@@ -7087,6 +7206,7 @@ export async function cmdUnattended(a: ParsedArgs, io: Io): Promise<number> {
       io.out(`${c.bold(g.project ? g.name : 'Other (no folder)')}  ${c.dim(counts(g))}`)
       // Within a Project: what nobody touched first, then what was replied to, then the done ones.
       const items = g.sessions.flatMap((s) => s.items)
+      const { ago } = await import('./format.ts')
       const rank = (r: (typeof items)[number]) => (r.state === 'open' ? 0 : r.state === 'replied' ? 1 : 2)
       for (const d of [...items].sort((x, y) => rank(x) - rank(y) || Date.parse(x.at) - Date.parse(y.at))) {
         const where = [
@@ -7150,8 +7270,8 @@ export async function cmdUnattended(a: ParsedArgs, io: Io): Promise<number> {
 }
 
 /** One command of the Command List as `sideby commands --json` gives it (spec §3.38). */
-function commandOut(cmd: CliCommand) {
-  const place = cmd.feature ? SEARCH_CATALOG.find((e) => e.id === cmd.feature) : undefined
+function commandOut(cmd: CliCommand, catalog: typeof import('../core/search-catalog.ts').SEARCH_CATALOG) {
+  const place = cmd.feature ? catalog.find((e) => e.id === cmd.feature) : undefined
   return {
     id: cmd.id,
     usage: cmd.usage,
@@ -7171,7 +7291,11 @@ function commandRows(rows: [string, string][]): string[] {
 }
 
 /** `sideby commands` with no words: every command by task, the common ones first, each with an example there. */
-function listCommands(a: ParsedArgs, io: Io): number {
+async function listCommands(a: ParsedArgs, io: Io): Promise<number> {
+  const [{ CLI_COMMANDS, COMMAND_GROUPS, commonCommands }, { SEARCH_CATALOG }] = await Promise.all([
+    import('../core/cli-commands.ts'),
+    import('../core/search-catalog.ts'),
+  ])
   const common = commonCommands()
   if (a.flags.has('json')) {
     json(io, {
@@ -7179,7 +7303,9 @@ function listCommands(a: ParsedArgs, io: Io): number {
       groups: COMMAND_GROUPS.map((g) => ({
         id: g.id,
         title: g.title.en,
-        commands: CLI_COMMANDS.filter((cmd) => cmd.group === g.id).map(commandOut),
+        commands: CLI_COMMANDS.filter((cmd) => cmd.group === g.id).map((cmd) =>
+          commandOut(cmd, SEARCH_CATALOG),
+        ),
       })).filter((g) => g.commands.length),
     })
     return 0
@@ -7207,9 +7333,10 @@ function listCommands(a: ParsedArgs, io: Io): number {
  * `sideby commands <words>` (spec §3.36, ADR-0054): the Search Catalog the Panel's Command Palette searches, read-only.
  * Titles and places are in English, as every other command prints; the words may be English or Chinese.
  */
-export function cmdCommands(a: ParsedArgs, io: Io): number {
+export async function cmdCommands(a: ParsedArgs, io: Io): Promise<number> {
   const query = a.positionals.join(' ').trim()
   if (!query) return listCommands(a, io)
+  const { SEARCH_CATALOG, searchCatalog } = await import('../core/search-catalog.ts')
   const results = searchCatalog(query, SEARCH_CATALOG).map(({ entry }) => ({
     id: entry.id,
     kind: entry.kind,
@@ -7230,6 +7357,7 @@ export function cmdCommands(a: ParsedArgs, io: Io): number {
     )
     return 0
   }
+  const { table } = await import('./format.ts')
   io.out(
     table(
       results.map((r) => [r.title, r.kind, r.panel, r.cliCommand ?? c.dim('Panel only')]),
@@ -7241,6 +7369,7 @@ export function cmdCommands(a: ParsedArgs, io: Io): number {
 
 /** WHY: internal ACP shim router invoked by `~/.local/share/sideby/shims/agy` (ADR-0096). */
 export async function cmdAgyShim(a: ParsedArgs, io: Io): Promise<number> {
+  const { runAgyShim } = await import('./agy-shim.ts')
   const args = a.rest.length ? a.rest : a.positionals
   return runAgyShim(args, io)
 }
@@ -7522,6 +7651,23 @@ export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
   const asJson = a.flags.has('json')
   const yes = a.flags.has('yes')
   const idsStdin = a.flags.has('ids-stdin')
+  if (sub === 'chats') {
+    if (arg1 || !idsStdin) throw new UsageError('usage: sideby orca chats --ids-stdin [--json]')
+    // WHY: overlap stdin JSON read with Runtime startup and fail fast on usage errors before creating Runtime.
+    const [{ ids, titles }, rt] = await Promise.all([readOrcaChatIdsStdin(), createRuntime()])
+    const res = await rt.orcaResolveChats(ids, titles ? { titles } : undefined)
+    if (asJson) {
+      json(io, { schemaVersion: 1, ...res })
+    } else {
+      res.bindings.forEach((b, i) => {
+        io.out(`${i + 1}: ${b.state}${b.accountLabel ? ` (${b.accountLabel})` : ''}`)
+      })
+    }
+    return 0
+  }
+  if (!['status', 'setup', 'teardown', 'target', 'auto-tag', 'surface', 'tag'].includes(sub)) {
+    throw new UsageError(`unknown \`sideby orca\` subcommand "${sub}"; run \`sideby orca --help\``)
+  }
   const rt = await createRuntime()
   const home = rt.paths.home
 
@@ -7931,20 +8077,6 @@ export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
     return 0
   }
 
-  if (sub === 'chats') {
-    if (arg1 || !idsStdin) throw new UsageError('usage: sideby orca chats --ids-stdin [--json]')
-    const { ids, titles } = await readOrcaChatIdsStdin()
-    const res = await rt.orcaResolveChats(ids, titles ? { titles } : undefined)
-    if (asJson) {
-      json(io, { schemaVersion: 1, ...res })
-    } else {
-      res.bindings.forEach((b, i) => {
-        io.out(`${i + 1}: ${b.state}${b.accountLabel ? ` (${b.accountLabel})` : ''}`)
-      })
-    }
-    return 0
-  }
-
   throw new UsageError(`unknown \`sideby orca\` subcommand "${sub}"; run \`sideby orca --help\``)
 }
 
@@ -7980,6 +8112,7 @@ export async function cmdArgs(a: ParsedArgs, io: Io, runtime?: Runtime): Promise
     const all = await rt.familyInfo()
     const list = familyId === undefined ? all : all.filter((f) => f.id === familyId)
     if (familyId !== undefined && !list.length) {
+      const { UnknownFamilyError } = await import('../runtime.ts')
       throw new UnknownFamilyError(
         `unknown family "${familyId}"; available: ${all.map((f) => f.id).join(', ') || 'none'}`,
       )
