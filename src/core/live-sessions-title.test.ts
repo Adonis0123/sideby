@@ -3,8 +3,15 @@ import { describe, it } from 'node:test'
 import { type FakeHome, withFakeHome } from '../../testing/index.ts'
 import type { OrcaDeps } from '../panel/orca.ts'
 import type { Account } from '../types.ts'
+import { fileSignature } from './file-memo.ts'
 import type { LiveSessionDeps } from './live-sessions-procs.ts'
-import { claudeTitleDirect, sessionTitleOf, watchSessionTitle } from './live-sessions-title.ts'
+import {
+  CODEX_REVERIFY_MS,
+  claudeTitleDirect,
+  codexTitleDirect,
+  sessionTitleOf,
+  watchSessionTitle,
+} from './live-sessions-title.ts'
 
 const PROC_START = 'Tue Oct 20 02:14:43 2026'
 const ID = '61230c3d-1111-4111-8111-111111111111'
@@ -116,6 +123,52 @@ describe('tab title in an Orca task worktree (ADR-0105)', () => {
         direct1?.cache,
       )
       assert.equal(direct2?.title, '[cc002 · renamed task · 61230c3d]')
+      const codexDir = h.path('.codex-002')
+      const dayNow = new Date(2026, 9, 20, 12, 0, 0)
+      await h.write('.codex-002/sessions/2026/10/20/rollout-a.jsonl', '{}\n')
+      await h.write(
+        '.codex-002/session_index.jsonl',
+        `${JSON.stringify({ id: ID, thread_name: 'first codex title' })}\n`,
+      )
+      const dayDir = h.path('.codex-002/sessions/2026/10/20')
+      const { stat } = await import('node:fs/promises')
+      const daySt = await stat(dayDir)
+      const idxSt = await stat(h.path('.codex-002/session_index.jsonl'))
+      const initCache = {
+        pid: 902,
+        sessionId: ID,
+        fallbackTitle: 'repo',
+        dayDir,
+        dayDirSig: `${daySt.ino}:${daySt.mtimeMs}:${daySt.ctimeMs}`,
+        indexSig: fileSignature(idxSt),
+        verifiedAt: dayNow.getTime(),
+        title: '[cx002 · first codex title · 61230c3d]',
+      }
+      const cHit = await codexTitleDirect(codexDir, 'cx002', undefined, initCache, dayNow)
+      assert.equal(cHit?.cache, initCache)
+      assert.equal(
+        await codexTitleDirect(
+          codexDir,
+          'cx002',
+          undefined,
+          initCache,
+          new Date(dayNow.getTime() + CODEX_REVERIFY_MS),
+        ),
+        undefined,
+      )
+      await h.write(
+        '.codex-002/session_index.jsonl',
+        `${JSON.stringify({ id: ID, thread_name: 'first codex title' })}\n${JSON.stringify({ id: ID, thread_name: 'renamed codex' })}\n`,
+      )
+      const cUpdated = await codexTitleDirect(codexDir, 'cx002', undefined, initCache, dayNow)
+      assert.equal(cUpdated?.title, '[cx002 · renamed codex · 61230c3d]')
+      await h.write(
+        '.codex-002/session_index.jsonl',
+        `${JSON.stringify({ id: ID, thread_name: 'renamed codex' })}\n${JSON.stringify({ id: '99999999-2222-4222-8222-222222222222', thread_name: 'resumed other' })}\n`,
+      )
+      assert.equal(await codexTitleDirect(codexDir, 'cx002', undefined, cUpdated!.cache, dayNow), undefined)
+      await h.write('.codex-002/sessions/2026/10/20/rollout-b.jsonl', '{}\n')
+      assert.equal(await codexTitleDirect(codexDir, 'cx002', undefined, cUpdated!.cache, dayNow), undefined)
     })
   })
 })

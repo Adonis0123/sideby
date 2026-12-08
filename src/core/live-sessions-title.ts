@@ -1,9 +1,10 @@
 // The tab title of a running Host (spec §3.32, config `accountTitle`): `[cc002]` grows into the Session Label once
 // the Account's Live Session for this Host process shows up. Runs only in the `sideby` process that started the
 // Host, never in `statusline-tap` or `handoff-hook`.
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { claudeSessionTitle, claudeTranscript } from '../families/claude/live-sessions.ts'
 import { readSessionRecord, recordStart } from '../families/claude/session-files.ts'
+import { codexSessionTitle } from '../families/codex/live-sessions.ts'
 import { liveSessionReader } from '../families/live-sessions.ts'
 import type { OrcaDeps } from '../panel/orca.ts'
 import type { Account } from '../types.ts'
@@ -57,7 +58,7 @@ function under(pid: number, root: number, procs: readonly ProcessInfo[]): boolea
 async function sessionTitleMatch(
   o: Pick<TitleWatchOptions, 'account' | 'accountLabel' | 'pid' | 'deps' | 'env'> & { worktreeName?: string },
   signal?: AbortSignal,
-): Promise<{ title: string; pid: number } | undefined> {
+): Promise<{ title: string; pid: number; sessionId: string; fallbackTitle?: string } | undefined> {
   const reader = liveSessionReader(o.account.family)
   if (!reader) return undefined
   const env = o.env ?? process.env
@@ -72,7 +73,13 @@ async function sessionTitleMatch(
   const mine = raw.find((s) => !s.guessed && s.pid !== undefined && under(s.pid, o.pid, list))
   if (!mine || mine.pid === undefined) return undefined
   const title = (!mine.titleFromUser && o.worktreeName) || mine.title || ''
-  return { title: clean(`[${sessionLabel(o.accountLabel, title, mine.sessionId)}]`), pid: mine.pid }
+  const fallbackTitle = mine.cwd ? basename(mine.cwd) : mine.title
+  return {
+    title: clean(`[${sessionLabel(o.accountLabel, title, mine.sessionId)}]`),
+    pid: mine.pid,
+    sessionId: mine.sessionId,
+    ...(fallbackTitle ? { fallbackTitle } : {}),
+  }
 }
 
 /**
@@ -151,6 +158,75 @@ export async function claudeTitleDirect(
   }
 }
 
+export interface CodexTitleCache {
+  pid: number
+  sessionId: string
+  fallbackTitle?: string
+  dayDir: string
+  dayDirSig?: string
+  indexSig?: string
+  /** WHY: bounded periodic re-verify catches `/resume` switches to existing older rollouts whose dayDir did not change. */
+  verifiedAt: number
+  title: string
+}
+
+export const CODEX_REVERIFY_MS = 120_000
+
+function codexDayDir(accountDir: string, now = new Date()): string {
+  const y = String(now.getFullYear())
+  const m = String(now.getMonth() + 1).padStart(2, '0')
+  const d = String(now.getDate()).padStart(2, '0')
+  return join(accountDir, 'sessions', y, m, d)
+}
+
+async function codexStatSnap(
+  accountDir: string,
+  now = new Date(),
+): Promise<{ dayDir: string; dayDirSig?: string; indexSig?: string }> {
+  const dayDir = codexDayDir(accountDir, now)
+  const [daySt, idxSt] = await Promise.all([
+    statOrNull(dayDir),
+    statOrNull(join(accountDir, 'session_index.jsonl')),
+  ])
+  return {
+    dayDir,
+    ...(daySt?.isDirectory() ? { dayDirSig: `${daySt.ino}:${daySt.mtimeMs}:${daySt.ctimeMs}` } : {}),
+    ...(idxSt?.isFile() ? { indexSig: fileSignature(idxSt) } : {}),
+  }
+}
+
+/**
+ * WHY: once a Codex session is matched to its PID, checking `session_index.jsonl` and today's rollout folder by
+ * `stat` avoids spawning `ps` and `lsof` every 10 s for the lifetime of the session; a new rollout file in today's
+ * folder invalidates the cache so `/new` is caught on the next tick.
+ */
+export async function codexTitleDirect(
+  accountDir: string,
+  accountLabel: string,
+  worktreeName: string | undefined,
+  prev: CodexTitleCache,
+  now = new Date(),
+): Promise<{ title: string; cache: CodexTitleCache } | undefined> {
+  if (now.getTime() - prev.verifiedAt >= CODEX_REVERIFY_MS || now.getTime() < prev.verifiedAt)
+    return undefined
+  const snap = await codexStatSnap(accountDir, now)
+  if (snap.dayDir !== prev.dayDir || snap.dayDirSig !== prev.dayDirSig) return undefined
+  if (snap.indexSig === prev.indexSig) return { title: prev.title, cache: prev }
+  const named = snap.indexSig ? await codexSessionTitle(accountDir, prev.sessionId) : undefined
+  const shown = worktreeName || named || prev.fallbackTitle || ''
+  const title = clean(`[${sessionLabel(accountLabel, shown, prev.sessionId)}]`)
+  // WHY: if session_index changed without altering this session's title, re-verify PID -> rollout in case the TUI switched via `/resume`.
+  if (title === prev.title) return undefined
+  return {
+    title,
+    cache: {
+      ...prev,
+      ...(snap.indexSig ? { indexSig: snap.indexSig } : { indexSig: undefined }),
+      title,
+    },
+  }
+}
+
 /**
  * Checks every 10 s and writes the title only when it changes. Each check has a deadline, and the returned function
  * stops the timers and ends a check still running (its `ps` and `lsof`), so nothing keeps sideby alive after the Host.
@@ -162,6 +238,7 @@ export function watchSessionTitle(o: TitleWatchOptions): () => void {
   let current: AbortController | undefined
   let trackedPid = o.pid
   let claudeCache: ClaudeTitleCache | undefined
+  let codexCache: CodexTitleCache | undefined
   // WHY: ignore stale `<pid>.json` left by an older crashed process that reused the same PID before this Host launched.
   const minStartedAt = Date.now() - 60_000
   const worktreeName: Promise<string | undefined> = o.orca
@@ -196,7 +273,22 @@ export function watchSessionTitle(o: TitleWatchOptions): () => void {
           claudeCache = undefined
         }
       }
+      if (o.account.family === 'codex' && !o.deps && codexCache) {
+        const direct = await Promise.race([
+          codexTitleDirect(o.account.dir, o.accountLabel, name, codexCache),
+          aborted,
+        ])
+        if (direct) {
+          codexCache = direct.cache
+          title = direct.title
+        } else {
+          codexCache = undefined
+        }
+      }
       if (title === undefined) {
+        // WHY: snapshot Codex stat signatures before sessionTitleMatch so a concurrent rename or `/new` is never masked on the next tick.
+        const preCodexSnap =
+          o.account.family === 'codex' && !o.deps ? await codexStatSnap(o.account.dir) : undefined
         const matched = await Promise.race([
           sessionTitleMatch({ ...o, ...(name ? { worktreeName: name } : {}) }, ctl.signal),
           aborted,
@@ -204,6 +296,16 @@ export function watchSessionTitle(o: TitleWatchOptions): () => void {
         if (matched) {
           trackedPid = matched.pid
           title = matched.title
+          if (preCodexSnap) {
+            codexCache = {
+              pid: matched.pid,
+              sessionId: matched.sessionId,
+              ...(matched.fallbackTitle ? { fallbackTitle: matched.fallbackTitle } : {}),
+              ...preCodexSnap,
+              verifiedAt: Date.now(),
+              title: matched.title,
+            }
+          }
         }
       }
       if (!stopped && !ctl.signal.aborted && title && title !== last) {

@@ -154,6 +154,11 @@ async function titles(
   return out
 }
 
+/** WHY: lets `watchSessionTitle` look up one session's `thread_name` from `session_index.jsonl` without spawning `ps` or `lsof`. */
+export async function codexSessionTitle(dir: string, sessionId: string): Promise<string | undefined> {
+  return (await titles(dir, [sessionId], [], '')).get(sessionId)
+}
+
 async function fromRollout(
   path: string,
   extra: { pid?: number; guessed: boolean },

@@ -1103,15 +1103,16 @@ async function modeAt(
   const session = env[UNATTENDED_ENV] === '1'
   const policy = unattendedState({ schedule, override, now: at, session })
   const probe = deps.probeDesktop ?? probeDesktopPresence
-  const presence: DesktopPresence =
-    answerWait !== null
-      ? await probe({ env, now: at, timeoutMs: HOOK_PRESENCE_TIMEOUT_MS }).catch(() => ({
-          state: 'unknown' as const,
-          reason: 'probe-failed' as const,
-          source: 'none' as const,
-          checkedAt: at.toISOString(),
-        }))
-      : { state: 'unknown', reason: 'not-local', source: 'none', checkedAt: at.toISOString() }
+  // WHY: skip spawning ioreg when policy is paused/off with whenAway off, while always sampling fresh so lastLook never sees a stale lock state.
+  const needPresence = answerWait !== null && policy.reason !== 'paused' && (policy.on || whenAway || session)
+  const presence: DesktopPresence = needPresence
+    ? await probe({ env, now: at, timeoutMs: HOOK_PRESENCE_TIMEOUT_MS }).catch(() => ({
+        state: 'unknown' as const,
+        reason: 'probe-failed' as const,
+        source: 'none' as const,
+        checkedAt: at.toISOString(),
+      }))
+    : { state: 'unknown', reason: 'not-local', source: 'none', checkedAt: at.toISOString() }
   const eff = effectiveUnattended({ policy, override, askWhileHere, whenAway, presence, session })
   const state = effectivePolicyState(policy, eff)
   return { state, away: awayCause(eff), on: !eff.askNormally, locked: countedLock(presence), answerWait }
