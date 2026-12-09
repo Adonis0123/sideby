@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto'
 import { type FileHandle, lstat, readdir, readFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { isPlainAgyId } from '../agy/statusline.ts'
+import { orcaIsolatedTranscriptRoot } from '../families/agy/layout.ts'
 import { tailLinesWith } from '../families/claude/session-files.ts'
 import { DELIVERERS, type Delivery } from '../families/messaging.ts'
 import type { Runtime } from '../runtime.ts'
@@ -693,7 +694,14 @@ export async function listMessages(
   const now = rt.readContext().now.getTime()
   for (const { r, path } of list) {
     if (!READ_CHECKED.has(r.status) || !r.transcript) continue
-    const seen = await tailLinesWith(r.transcript, `sideby message ${r.id}`).catch(() => [])
+    // WHY: re-verify Orca isolated transcript roots at read time so swapped parent symlinks cannot redirect receipt reads (ADR-0088).
+    const isoCheck = orcaIsolatedTranscriptRoot(r.transcript, rt.env)
+    if (isoCheck.isolated && !isoCheck.safeRoot) continue
+    const seen = await tailLinesWith(
+      r.transcript,
+      `sideby message ${r.id}`,
+      isoCheck.isolated ? { safeRoot: isoCheck.safeRoot! } : undefined,
+    ).catch(() => [])
     let changed = false
     if (seen.length) {
       r.status = 'read'

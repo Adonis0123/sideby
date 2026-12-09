@@ -147,7 +147,7 @@ export function toLiveSession(account: Account, accountLabel: string, raw: RawLi
     ...(raw.transcript ? { transcript: raw.transcript } : {}),
     ...(raw.startedFrom ? { startedFrom: raw.startedFrom } : {}),
     ...(raw.orcaSessionId ? { orcaSessionId: raw.orcaSessionId } : {}),
-    resumeCommand: resumeCommandFor(account.family, account.ref, raw.sessionId),
+    resumeCommand: raw.resumeCommand ?? resumeCommandFor(account.family, account.ref, raw.sessionId),
   }
   return { ...s, reference: referenceText(s, 'en') }
 }

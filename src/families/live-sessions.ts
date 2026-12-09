@@ -29,6 +29,8 @@ export interface RawLiveSession {
   startedFrom?: string
   /** Confirmed Orca Chat session id for local Orca `agy acp` Chats (ADR-0088). */
   orcaSessionId?: string
+  /** WHY: override default account-dir resume command when a Host stores a session in an isolated directory (ADR-0088). */
+  resumeCommand?: string
 }
 
 export interface LiveSessionReadContext {

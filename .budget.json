@@ -422,7 +422,7 @@
     }
   },
   "tests": {
-    "total": 1416,
+    "total": 1417,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 4,
@@ -569,7 +569,7 @@
       "src/families/agy/deliver.test.ts": 5,
       "src/families/agy/history.test.ts": 3,
       "src/families/agy/index.test.ts": 12,
-      "src/families/agy/live-sessions.test.ts": 5,
+      "src/families/agy/live-sessions.test.ts": 6,
       "src/families/agy/mod.test.ts": 3,
       "src/families/agy/usage.test.ts": 3,
       "src/families/claude/ai-task.test.ts": 1,
@@ -949,6 +949,12 @@
         "reason": "ADR-0121: pure handoff-title logic, chain.json title persistence & argv propagation, and history chain title inheritance",
         "from": 1412,
         "to": 1416
+      },
+      {
+        "date": "2026-12-09",
+        "reason": "reproduces Orca 1.4.299 isolated agy-sessions discovery and 1-hop account attribution bug (failed before fix)",
+        "from": 1416,
+        "to": 1417
       }
     ]
   },

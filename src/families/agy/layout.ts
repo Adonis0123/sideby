@@ -1,5 +1,5 @@
-import { isAbsolute, join, resolve } from 'node:path'
-import type { Account } from '../../types.ts'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import type { Account, Env } from '../../types.ts'
 
 // WHY: leaf constants and path/flag helpers shared across agy family modules without circular imports (ADR-0090).
 export const AGY_MAIN_DIR = '.gemini/antigravity-cli'
@@ -101,4 +101,51 @@ export function findAgyDirTarget(
       : join(baseGemini, appDataDir)
     : join(baseGemini, 'antigravity-cli')
   return { flag: firstFlag, dir }
+}
+
+const PLAIN_AGY_ID = /^[A-Za-z0-9_-]{1,128}$/
+const ISOLATED_SEG_RE = /(?:^|[/\\])agy-sessions[/\\]/
+
+/** WHY: shared boundary check for Orca 1.4.299 isolated `.../orca/agy-sessions/<id>` transcript paths at read time (ADR-0088). */
+export function orcaIsolatedTranscriptRoot(
+  file: string,
+  env?: Env,
+): { isolated: false } | { isolated: true; safeRoot: string | null } {
+  if (!ISOLATED_SEG_RE.test(file)) return { isolated: false }
+  const resolved = resolve(file)
+  if (basename(resolved) !== 'transcript.jsonl') return { isolated: true, safeRoot: null }
+  const logs = dirname(resolved)
+  const sysGen = dirname(logs)
+  const conv = dirname(sysGen)
+  const brain = dirname(conv)
+  const isoDir = dirname(brain)
+  const sessionsDir = dirname(isoDir)
+  const orcaDir = dirname(sessionsDir)
+  if (
+    basename(logs) !== 'logs' ||
+    basename(sysGen) !== '.system_generated' ||
+    !PLAIN_AGY_ID.test(basename(conv)) ||
+    basename(brain) !== 'brain' ||
+    !PLAIN_AGY_ID.test(basename(isoDir)) ||
+    basename(sessionsDir) !== 'agy-sessions' ||
+    basename(orcaDir) !== 'orca'
+  ) {
+    return { isolated: true, safeRoot: null }
+  }
+  const roots = [
+    env?.HOME,
+    env?.USERPROFILE,
+    env?.XDG_CONFIG_HOME,
+    env?.XDG_DATA_HOME,
+    env?.APPDATA,
+    env?.LOCALAPPDATA,
+  ].filter((v): v is string => typeof v === 'string' && v.length > 0 && isAbsolute(v))
+  for (const r of roots) {
+    const resolvedRoot = resolve(r)
+    const rel = relative(resolvedRoot, isoDir)
+    if (rel && !rel.startsWith('..') && !isAbsolute(rel)) {
+      return { isolated: true, safeRoot: resolvedRoot }
+    }
+  }
+  return { isolated: true, safeRoot: null }
 }

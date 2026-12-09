@@ -3,7 +3,7 @@
 // read receipt ENOENT-to-read transition.
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { chmod, readFile, stat } from 'node:fs/promises'
+import { chmod, readFile, rm, stat, symlink } from 'node:fs/promises'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, it } from 'node:test'
 import { type FakeHome, withFakeHome } from '../../../testing/index.ts'
@@ -31,9 +31,9 @@ const ORCA_TARGET = 'orca-target-1'
 const ORCA_SENDER = 'orca-sender-2'
 const builtins = [{ plugin: agyPlugin, version: '0.1.0', description: '', defaultEnabled: true }]
 
-async function seedDb(h: FakeHome, rows: { id: string; title: string }[]): Promise<void> {
-  await h.mkdir(`${MAIN}/conversations`)
-  const db = new DatabaseSync(h.path(`${MAIN}/conversation_summaries.db`))
+async function seedDb(h: FakeHome, rows: { id: string; title: string }[], relDir = MAIN): Promise<void> {
+  await h.mkdir(`${relDir}/conversations`)
+  const db = new DatabaseSync(h.path(`${relDir}/conversation_summaries.db`))
   db.exec('PRAGMA journal_mode = WAL')
   db.exec(`CREATE TABLE conversation_summaries (conversation_id text, title text NOT NULL DEFAULT "",
     preview text NOT NULL DEFAULT "", step_count integer NOT NULL DEFAULT 0, last_modified_time datetime NOT NULL,
@@ -147,6 +147,105 @@ describe('deliverAgy via Orca Chat (ADR-0088)', () => {
       assert.match(seenBody, new RegExp(`sideby message ${r.id}`))
       assert.match(seenBody, new RegExp(`Reply: sideby send ${ID_SENDER}`))
       assert.equal(existsSync(bodyFilePath), false)
+    })
+
+    // WHY: Orca 1.4.299 isolates each agy acp chat under `agy-sessions/<id>` with spaces in the macOS path; delivery and read receipts must resolve it cleanly (ADR-0088).
+    await withFakeHome(async (h) => {
+      clearOrcaAgentCache()
+      const isoTarget = 'Library/Application Support/orca/agy-sessions/iso-target'
+      const isoSender = 'Library/Application Support/orca/agy-sessions/iso-sender'
+      await h.mkdir(MAIN)
+      await seedDb(h, [{ id: ID_TARGET, title: 'Isolated target' }], isoTarget)
+      await seedDb(h, [{ id: ID_SENDER, title: 'Isolated sender' }], isoSender)
+      const list: ProcessInfo[] = [
+        {
+          pid: 701,
+          ppid: 1,
+          startMs: START,
+          command: `agy acp --dangerously-skip-permissions --gemini-dir ${h.path('.gemini')} --app-data-dir ../${isoTarget}`,
+        },
+        {
+          pid: 702,
+          ppid: 1,
+          startMs: START,
+          command: `agy acp --dangerously-skip-permissions --gemini-dir ${h.path('.gemini')} --app-data-dir ../${isoSender}`,
+        },
+        { pid: 703, ppid: 702, startMs: START + 1000, command: 'node sideby send' },
+      ]
+      const procs: LiveSessionDeps = {
+        processes: async () => list,
+        argv: async () => undefined,
+        envVar: async (pid, name) => {
+          if (name === ORCA_STRUCTURED_VAR && (pid === 701 || pid === 702)) return '1'
+          if (pid === 701 && name === ORCA_AGENT_SESSION_VAR) return ORCA_TARGET
+          if (pid === 702 && name === ORCA_AGENT_SESSION_VAR) return ORCA_SENDER
+          return undefined
+        },
+        openFiles: async (pid) => {
+          if (pid === 701) return [h.path(`${isoTarget}/conversations/${ID_TARGET}.db`)]
+          if (pid === 702) return [h.path(`${isoSender}/conversations/${ID_SENDER}.db`)]
+          return []
+        },
+      }
+      const orcaAgents: NonNullable<MessageDeps['orcaAgents']> = async () => ({
+        exitCode: 0,
+        stdout: JSON.stringify({
+          ok: true,
+          result: {
+            agents: [
+              { orcaSessionId: ORCA_TARGET, kind: 'chat', state: 'done', title: 'Isolated target' },
+              { orcaSessionId: ORCA_SENDER, kind: 'chat', state: 'working', title: 'Isolated sender' },
+            ],
+          },
+        }),
+      })
+      const rt = await createRuntime({
+        env: { ...h.env, [ORCA_STRUCTURED_VAR]: '1', [ORCA_AGENT_SESSION_VAR]: ORCA_SENDER },
+        builtins,
+      })
+      const sent = await sendMessage(
+        rt,
+        `${ORCA_SESSION_PREFIX}${ORCA_TARGET}`,
+        { text: 'Hello isolated chat' },
+        {
+          procs,
+          orcaAgents,
+          selfPid: 703,
+          runOrcaSend: async () => ({ exitCode: 0, stdout: '{"ok":true}' }),
+        },
+      )
+      assert.equal(sent.status, 'delivered')
+      assert.equal(sent.toSessionId, ID_TARGET)
+      // WHY: swapping a parent directory above transcript.jsonl to a symlink after receipt creation must not produce a false `read` (ADR-0088).
+      const outsideLogs = await h.write(
+        'outside-brain/.system_generated/logs/transcript.jsonl',
+        `${JSON.stringify({ text: `sideby message ${sent.id}` })}\n`,
+      )
+      await h.mkdir(`${isoTarget}/brain`)
+      await symlink(h.path('outside-brain'), h.path(`${isoTarget}/brain/${ID_TARGET}`))
+      const blocked = await listMessages(rt, { to: ID_TARGET })
+      assert.equal(blocked.find((m) => m.id === sent.id)?.status, 'delivered')
+      assert.ok(outsideLogs.endsWith('.jsonl'))
+
+      await rm(h.path(`${isoTarget}/brain/${ID_TARGET}`))
+      // WHY: replacing an ancestor directory above `orca/` (`Library/Application Support`) with a symlink must also be rejected at read time (ADR-0088).
+      await rm(h.path('Library/Application Support'), { recursive: true })
+      await h.write(
+        `outside-app-support/orca/agy-sessions/iso-target/brain/${ID_TARGET}/.system_generated/logs/transcript.jsonl`,
+        `${JSON.stringify({ text: `sideby message ${sent.id}` })}\n`,
+      )
+      await symlink(h.path('outside-app-support'), h.path('Library/Application Support'))
+      const ancestorBlocked = await listMessages(rt, { to: ID_TARGET })
+      assert.equal(ancestorBlocked.find((m) => m.id === sent.id)?.status, 'delivered')
+
+      await rm(h.path('Library/Application Support'))
+      const transcript = agyTranscriptPath(h.path(isoTarget), ID_TARGET)
+      await h.write(
+        transcript.slice(h.home.length + 1),
+        `${JSON.stringify({ text: `sideby message ${sent.id}` })}\n`,
+      )
+      const listed = await listMessages(rt, { to: ID_TARGET })
+      assert.equal(listed.find((m) => m.id === sent.id)?.status, 'read')
     })
   })
 

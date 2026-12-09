@@ -31,6 +31,7 @@ const DEFAULT_CLI_AGENTS_CACHE_MS = 60_000
 const DEFAULT_ORCA_CHATS_CACHE_MS = 60_000
 const DEFAULT_SESSIONS_REUSE_MS = 15_000
 const MAX_TRANSCRIPT_CACHE = 256
+const MAX_SEEN_CHAT_ORDER = 512
 const MAX_POLL_BACKOFF_STEPS = 4
 const FRESH_SNAPSHOT_MS = 2_500
 const MAX_LABEL_LEN = 64
@@ -193,7 +194,8 @@ export function toPanelSession(raw, opts = {}) {
     title,
     shortId,
     sessionId,
-    reference: typeof raw?.reference === 'string' ? raw.reference : '',
+    // WHY: keep raw `reference` (which embeds local transcript paths) in worker `copyTargets` instead of the panel snapshot (ADR-0088).
+    reference: '',
     status,
     ...(typeof raw?.cwd === 'string' && raw.cwd ? { cwd: raw.cwd } : {}),
     ...(typeof raw?.startedFrom === 'string' && raw.startedFrom ? { startedFrom: raw.startedFrom } : {}),
@@ -277,6 +279,12 @@ export function safeHistoryReference(row) {
   return `${row.accountLabel}'s session ${short} (${row.title})${where}. Find it with: sideby history show ${row.sessionId}`
 }
 
+function mapOrcaChatStatus(state) {
+  if (state === 'working') return 'busy'
+  if (state === 'waiting' || state === 'blocked') return 'needs-you'
+  return 'sleeping'
+}
+
 export function sleepingChatToPanelEntry(agent, opts = {}) {
   const bareId = stripOrcaPrefix(agent?.orcaSessionId)
   if (!bareId) return null
@@ -292,9 +300,14 @@ export function sleepingChatToPanelEntry(agent, opts = {}) {
   const shortId = bareId.slice(0, 8)
   const addressableId = `${ORCA_SESSION_PREFIX}${bareId}`
   const label = `${account} · ${title} · ${shortId}`
+  const status = mapOrcaChatStatus(opts.stateOverride ?? agent?.state)
+  const actionHint =
+    status === 'sleeping'
+      ? `Wake and message it with \`orca orchestration send --to ${addressableId} --type question --subject "<subject>" --body "<text>"\`.`
+      : `Message it with \`orca orchestration send --to ${addressableId} --type question --subject "<subject>" --body "<text>"\`.`
   const reference = cwd
-    ? `Orca ${account} chat ${addressableId} (${title}), working directory ${cwd}. Message it with \`sideby send ${addressableId} "<text>"\` (or \`orca orchestration send --to ${addressableId}\`) to wake it up.`
-    : `Orca ${account} chat ${addressableId} (${title}). Message it with \`sideby send ${addressableId} "<text>"\` (or \`orca orchestration send --to ${addressableId}\`) to wake it up.`
+    ? `Orca ${account} chat ${addressableId} (${title}), working directory ${cwd}. ${actionHint}`
+    : `Orca ${account} chat ${addressableId} (${title}). ${actionHint}`
   const sessionId = `sleeping:${shortId}:${bareId.slice(-4)}`
   const accountBadge = typeof opts.accountBadge === 'string' ? opts.accountBadge : ''
   const bindingState = typeof opts.bindingState === 'string' ? opts.bindingState : ''
@@ -307,11 +320,11 @@ export function sleepingChatToPanelEntry(agent, opts = {}) {
     shortId,
     sessionId,
     reference: '',
-    status: 'sleeping',
+    status,
     ...(cwd ? { cwd } : {}),
     startedFrom: 'orca',
     guessed: false,
-    isCurrent: false,
+    isCurrent: Boolean(opts.isCurrent),
     inWorkspace: Boolean(opts.inWorkspace),
     ...(accountBadge ? { accountBadge } : {}),
     ...(bindingState ? { bindingState } : {}),
@@ -345,7 +358,7 @@ export function truncateLabel(label, maxLen = MAX_LABEL_LEN) {
   return `${label.slice(0, Math.max(1, maxLen - 1))}…`
 }
 
-// WHY: Orca 1.4.277's `agents.list` omits focus and can return a partial subset of Chats.
+// WHY: Orca 1.4.299's `agents.list` omits focus and can return a partial subset of Chats.
 // Only mark current when the host explicitly confirms a single focused agent; otherwise show the
 // count and open the sidebar panel on click so clicks never copy the wrong Chat (ADR-0088).
 /**
@@ -363,13 +376,17 @@ export function uniqueSessions(rawSessions) {
   return [...byId.values()]
 }
 
-export function findCurrentSessionId(rawSessions, agents) {
-  if (!Array.isArray(agents) || !Array.isArray(rawSessions)) return null
-
+export function findFocusedAgentSessionId(agents) {
+  if (!Array.isArray(agents)) return null
   const focused = agents.filter((a) => a?.focused === true)
   if (focused.length !== 1) return null
+  return stripOrcaPrefix(focused[0]?.sessionId) || null
+}
 
-  const agentSessionId = stripOrcaPrefix(focused[0]?.sessionId)
+export function findCurrentSessionId(rawSessions, agents) {
+  if (!Array.isArray(rawSessions)) return null
+
+  const agentSessionId = findFocusedAgentSessionId(agents)
   if (!agentSessionId) return null
 
   const matched = rawSessions.filter(
@@ -923,11 +940,31 @@ export default function activate(orca) {
   let lastRefreshEndMs = 0
   let lastCliAgents = []
   let lastCliAgentsAt = 0
+  let cliAgentsInvalidationGen = 0
   let lastOrcaChats = null
   let lastOrcaChatsById = null
   let lastOrcaChatsAt = 0
   let eventTimer = null
   let disposed = false
+  const seenChatOrder = new Map()
+  const eventStateById = new Map()
+
+  function stableOrderFor(key, fallbackMs) {
+    const prev = seenChatOrder.get(key)
+    if (prev !== undefined) return prev
+    const value = Number.isFinite(fallbackMs) ? fallbackMs : Number.MAX_SAFE_INTEGER
+    seenChatOrder.set(key, value)
+    return value
+  }
+
+  // WHY: evict only closed/absent Chats when bounding `seenChatOrder` so large lists (>512 visible Chats) never lose active row order (ADR-0088).
+  function pruneSeenChatOrder(activeOrderById) {
+    if (seenChatOrder.size <= MAX_SEEN_CHAT_ORDER) return
+    for (const key of seenChatOrder.keys()) {
+      if (seenChatOrder.size <= MAX_SEEN_CHAT_ORDER) break
+      if (!activeOrderById.has(key)) seenChatOrder.delete(key)
+    }
+  }
 
   async function readOrcaContext(overrideContext) {
     let workspaceId =
@@ -1023,11 +1060,20 @@ export default function activate(orca) {
     if (!force && cacheMs > 0 && lastCliAgentsAt > 0 && Date.now() - lastCliAgentsAt < cacheMs) {
       return lastCliAgents
     }
+    const fetchedAt = Date.now()
+    const startGen = cliAgentsInvalidationGen
     try {
       const list = await deps.readOrcaCliAgents(controller.signal)
       if (!disposed && !controller.signal.aborted) {
         lastCliAgents = Array.isArray(list) ? list : []
-        lastCliAgentsAt = Date.now()
+        // WHY: keep cache invalidated if a sessionId-less status event arrived while this CLI query was in flight (ADR-0088).
+        const stale = cliAgentsInvalidationGen !== startGen
+        lastCliAgentsAt = stale ? 0 : Date.now()
+        if (!stale) {
+          for (const [id, entry] of eventStateById) {
+            if (entry.at <= fetchedAt) eventStateById.delete(id)
+          }
+        }
       }
       return Array.isArray(list) ? list : []
     } catch {
@@ -1114,7 +1160,19 @@ export default function activate(orca) {
       )
     }
     const rawSessions = uniqueSessions(Array.isArray(rawResult?.sessions) ? rawResult.sessions : [])
+    const focusedAgentId = findFocusedAgentSessionId(orcaCtx.agents)
     const currentId = findCurrentSessionId(rawSessions, orcaCtx.agents)
+    // WHY: merge fresh host `agents.list` states so Orca-only Chats reflect `agent.status.changed` immediately instead of waiting for the 60s CLI cache (ADR-0088).
+    const hostAgentStateById = new Map()
+    const hostAgentStateDupes = new Set()
+    for (const a of orcaCtx.agents) {
+      const id = stripOrcaPrefix(a?.sessionId)
+      const st = typeof a?.state === 'string' ? a.state : ''
+      if (!id || !st) continue
+      if (hostAgentStateById.has(id)) hostAgentStateDupes.add(id)
+      else hostAgentStateById.set(id, st)
+    }
+    for (const id of hostAgentStateDupes) hostAgentStateById.delete(id)
     const nextCopyTargets = new Map()
     const nextTagTargets = new Map()
     const nextOpenTargets = new Map()
@@ -1139,11 +1197,13 @@ export default function activate(orca) {
       }
     }
     const sleepingCandidates = []
+    const seenSleepingIds = new Set()
     if (!rawResult?.error && Array.isArray(cliAgents)) {
       for (const a of cliAgents) {
         if (a?.kind !== 'chat' || a?.hostId !== 'local') continue
         const bareId = stripOrcaPrefix(a?.orcaSessionId)
-        if (!bareId || liveOrcaIds.has(bareId)) continue
+        if (!bareId || liveOrcaIds.has(bareId) || seenSleepingIds.has(bareId)) continue
+        seenSleepingIds.add(bareId)
         const isAgyChat = !a?.agent || a.agent === 'antigravity'
         sleepingCandidates.push({ agent: a, bareId, isAgyChat })
         if (isAgyChat && !chatIdSet.has(bareId)) {
@@ -1240,15 +1300,12 @@ export default function activate(orca) {
       }
       // WHY: sort by conversation creation time ascending (matching left-to-right tab opening order)
       // so rows never jump around while background chats produce output (ADR-0088).
-      const createdMs =
-        transcriptTimes[idx] ||
-        Date.parse(s.startedAt ?? '') ||
-        Date.parse(s.updatedAt ?? '') ||
-        Number.MAX_SAFE_INTEGER
+      const fixedMs = transcriptTimes[idx] || Date.parse(s.startedAt ?? '')
+      const createdMs = fixedMs || stableOrderFor(panelSession.sessionId, Date.parse(s.updatedAt ?? ''))
       orderById.set(panelSession.sessionId, createdMs)
       nextCopyTargets.set(panelSession.sessionId, {
         idText: panelSession.sessionId,
-        referenceText: panelSession.reference,
+        referenceText: typeof s?.reference === 'string' ? s.reference : '',
         label: panelSession.label,
       })
       return panelSession
@@ -1292,6 +1349,8 @@ export default function activate(orca) {
       const entry = sleepingChatToPanelEntry(a, {
         workspacePath: wsPath,
         inWorkspace: inWs,
+        isCurrent: currentId === null && focusedAgentId !== null && bareId === focusedAgentId,
+        stateOverride: hostAgentStateById.get(bareId) ?? eventStateById.get(bareId)?.state,
         accountOverride,
         accountBadge,
         bindingState,
@@ -1305,10 +1364,13 @@ export default function activate(orca) {
           path: deepestWorkspace(entry.panelSession.cwd, orcaCtx.workspacePaths) || entry.panelSession.cwd,
         })
       }
-      const sleepCreated =
+      // WHY: freeze each Orca-only Chat's initial sort key across refreshes so background `updatedAt` ticks never shift rows under the cursor (ADR-0088).
+      const sleepCreated = stableOrderFor(
+        entry.panelSession.sessionId,
         typeof a?.updatedAt === 'number' && Number.isFinite(a.updatedAt)
           ? a.updatedAt
-          : Number.MAX_SAFE_INTEGER
+          : Number.MAX_SAFE_INTEGER,
+      )
       orderById.set(entry.panelSession.sessionId, sleepCreated)
       nextCopyTargets.set(entry.panelSession.sessionId, entry.copyTarget)
       if (canTag) {
@@ -1319,6 +1381,7 @@ export default function activate(orca) {
       }
     }
 
+    pruneSeenChatOrder(orderById)
     const sessions = sortSessions(mapped, orderById)
     copyTargets = nextCopyTargets
     tagTargets = nextTagTargets
@@ -1727,7 +1790,20 @@ export default function activate(orca) {
   })
 
   disposables.push(
-    orca.events.on('agent.status.changed', () => {
+    orca.events.on('agent.status.changed', (event) => {
+      // WHY: keep live status for background-workspace Orca-only Chats fresh inside the 60s CLI cache window (ADR-0088).
+      const sid = stripOrcaPrefix(event?.sessionId)
+      const st = typeof event?.state === 'string' ? event.state : ''
+      if (sid && st) {
+        if (eventStateById.size >= MAX_SEEN_CHAT_ORDER && !eventStateById.has(sid)) {
+          const oldest = eventStateById.keys().next().value
+          if (oldest !== undefined) eventStateById.delete(oldest)
+        }
+        eventStateById.set(sid, { state: st, at: Date.now() })
+      } else {
+        cliAgentsInvalidationGen++
+        lastCliAgentsAt = 0
+      }
       scheduleEventRefresh()
     }),
   )

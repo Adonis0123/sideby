@@ -35,9 +35,10 @@ async function seedSummaryDb(
     parent?: string
     depth?: number
   }[],
+  relDir = MAIN,
 ): Promise<void> {
-  await h.mkdir(`${MAIN}/conversations`)
-  const db = new DatabaseSync(h.path(`${MAIN}/conversation_summaries.db`))
+  await h.mkdir(`${relDir}/conversations`)
+  const db = new DatabaseSync(h.path(`${relDir}/conversation_summaries.db`))
   db.exec('PRAGMA journal_mode = WAL')
   db.exec(`CREATE TABLE conversation_summaries (conversation_id text, title text NOT NULL DEFAULT "",
     preview text NOT NULL DEFAULT "", step_count integer NOT NULL DEFAULT 0, last_modified_time datetime NOT NULL,
@@ -468,6 +469,205 @@ describe('Antigravity CLI Live Sessions (ADR-0088)', () => {
       )
       assert.equal(flatListed.sessions.length, 1)
       assert.equal(flatListed.sessions[0]!.account, 'agy:main')
+    })
+  })
+
+  it('discovers Orca isolated agy-sessions chats with spaces in path, attributes each once via 1-hop symlinks or SIDEBY_ACCOUNT, and reads isolated transcripts read-only', async () => {
+    await withFakeHome(async (h) => {
+      clearOrcaAgentCache()
+      const subDir = '.gemini/antigravity-cli-002'
+      const iso1 = 'Library/Application Support/orca/agy-sessions/iso001'
+      const iso2 = 'Library/Application Support/orca/agy-sessions/iso002'
+      const iso3 = 'Library/Application Support/orca/agy-sessions/iso003'
+      await h.mkdir(`${MAIN}/mcp`)
+      await h.mkdir(`${MAIN}/skills`)
+      await h.write(`${subDir}/settings.json`, '{}\n')
+      // WHY: extra agy accounts share skills via symlink into Main; 1-hop attribution must not collapse agy:002 into agy:main (ADR-0090).
+      await symlink(h.path(`${MAIN}/skills`), h.path(`${subDir}/skills`))
+
+      await seedSummaryDb(
+        h,
+        [
+          {
+            id: ID1,
+            title: 'Main brain decoy',
+            updatedAt: '2026-11-26 10:04:00+00:00',
+            workspaces: ['/work/main'],
+          },
+        ],
+        MAIN,
+      )
+      await seedSummaryDb(
+        h,
+        [
+          {
+            id: ID1,
+            title: 'DB main title',
+            updatedAt: '2026-11-26 10:05:00+00:00',
+            workspaces: ['/work/iso-main'],
+          },
+        ],
+        iso1,
+      )
+      await seedSummaryDb(
+        h,
+        [
+          {
+            id: ID2,
+            title: 'Sub account chat',
+            updatedAt: '2026-11-26 10:06:00+00:00',
+            workspaces: ['/work/iso-sub'],
+          },
+          {
+            id: SUB1,
+            title: 'Subagent',
+            updatedAt: '2026-11-26 10:07:00+00:00',
+            workspaces: ['/work/iso-sub'],
+            parent: ID2,
+            depth: 1,
+          },
+        ],
+        iso2,
+      )
+      await seedSummaryDb(
+        h,
+        [
+          {
+            id: ID3,
+            title: 'Truncated cmd chat',
+            updatedAt: '2026-11-26 10:08:00+00:00',
+            workspaces: ['/work/iso-trunc'],
+          },
+        ],
+        iso3,
+      )
+
+      await symlink(h.path(`${MAIN}/mcp`), h.path(`${iso1}/mcp`))
+      await symlink(h.path(`${MAIN}/skills`), h.path(`${iso1}/skills`))
+      await symlink(h.path(`${subDir}/skills`), h.path(`${iso2}/skills`))
+
+      const before = await snapshot(h.home)
+      const rt = await createRuntime({ env: h.env, builtins, now: () => NOW })
+      const manyBrainFiles = Array.from({ length: 70 }, (_, i) =>
+        h.path(`${iso1}/brain/subagent-${String(i).padStart(3, '0')}/notes.md`),
+      )
+      const listed = await listLiveSessions(
+        rt,
+        {},
+        {
+          processes: async () => [
+            proc(
+              601,
+              // WHY: simulate `ps` truncating `--app-data-dir` mid-hash; `openFiles` must recover the real isolated folder (ADR-0088).
+              `agy acp --dangerously-skip-permissions --gemini-dir ${h.path('.gemini')} --app-data-dir ../Library/Application Support/orca/agy-sessions/iso0`,
+            ),
+            proc(
+              602,
+              `agy acp --dangerously-skip-permissions --gemini-dir ${h.path('.gemini')} --app-data-dir ../${iso2}`,
+            ),
+            proc(603, 'agy acp'),
+          ],
+          argv: async () => undefined,
+          envVar: async (pid, name) => {
+            if (name === ORCA_STRUCTURED_VAR) return '1'
+            if (name === ORCA_AGENT_SESSION_VAR) {
+              if (pid === 601) return 'orca-iso-1'
+              if (pid === 602) return 'orca-iso-2'
+              if (pid === 603) return 'orca-iso-3'
+            }
+            if (pid === 603 && name === 'SIDEBY_ACCOUNT') return 'agy:002'
+            return undefined
+          },
+          openFiles: async (pid) => {
+            if (pid === 601) return [...manyBrainFiles, h.path(`${iso1}/conversations/${ID1}.db`)]
+            if (pid === 602)
+              return [
+                h.path(`${iso2}/conversation_summaries.db`),
+                h.path(`${iso2}/brain/${SUB1}/notes.md`),
+                h.path(`${iso2}/brain/${ID2}/.system_generated`),
+              ]
+            // WHY: even if a truncated-ps isolated process also holds a main `brain/` handle open, it must attribute only once (ADR-0090).
+            if (pid === 603)
+              return [h.path(`${iso3}/conversations/${ID3}.db`), h.path(`${MAIN}/brain/${ID1}/notes.md`)]
+            return []
+          },
+          orcaAgents: async () => ({
+            exitCode: 0,
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                agents: [
+                  {
+                    orcaSessionId: 'orca-iso-1',
+                    kind: 'chat',
+                    state: 'working',
+                    title: 'Main isolated chat',
+                  },
+                  { orcaSessionId: 'orca-iso-2', kind: 'chat', state: 'done', title: 'Sub isolated chat' },
+                  {
+                    orcaSessionId: 'orca-iso-3',
+                    kind: 'chat',
+                    state: 'waiting',
+                    title: 'Truncated isolated chat',
+                  },
+                ],
+              },
+            }),
+          }),
+        },
+      )
+
+      assert.equal(listed.sessions.length, 3)
+      const s1 = listed.sessions.find((s) => s.pid === 601)!
+      const s2 = listed.sessions.find((s) => s.pid === 602)!
+      const s3 = listed.sessions.find((s) => s.pid === 603)!
+      assert.equal(s1.account, 'agy:main')
+      assert.equal(s1.sessionId, ID1)
+      assert.equal(s1.orcaSessionId, 'orca-iso-1')
+      assert.equal(s1.status, 'busy')
+      assert.equal(s1.title, 'Main isolated chat')
+      assert.equal(s1.cwd, '/work/iso-main')
+      assert.equal(s1.guessed, false)
+      assert.equal(s1.transcript, agyTranscriptPath(h.path(iso1), ID1))
+      assert.equal(
+        s1.resumeCommand,
+        `agy --gemini-dir ${h.path('.gemini')} --app-data-dir '../${iso1}' --conversation ${ID1}`,
+      )
+
+      assert.equal(s2.account, 'agy:002')
+      assert.equal(s2.sessionId, ID2)
+      assert.equal(s2.orcaSessionId, 'orca-iso-2')
+      assert.equal(s2.status, 'idle')
+      assert.equal(s2.title, 'Sub isolated chat')
+      assert.equal(s2.guessed, false)
+      assert.equal(s2.transcript, agyTranscriptPath(h.path(iso2), ID2))
+
+      assert.equal(s3.account, 'agy:002')
+      assert.equal(s3.sessionId, ID3)
+      assert.equal(s3.orcaSessionId, 'orca-iso-3')
+      assert.equal(s3.status, 'needs-you')
+      assert.equal(s3.guessed, false)
+      assert.equal(s3.transcript, agyTranscriptPath(h.path(iso3), ID3))
+
+      assert.deepEqual(diffSnapshots(before, await snapshot(h.home)), [])
+
+      // WHY: symlinked transcript segments under an isolated dir must be omitted so read-receipt checks never escape (ADR-0088).
+      const outside = await h.write('outside.jsonl', '{"secret":true}\n')
+      await h.mkdir(`${iso1}/brain/${ID1}/.system_generated/logs`)
+      await symlink(outside, h.path(`${iso1}/brain/${ID1}/.system_generated/logs/transcript.jsonl`))
+      const guarded = await listLiveSessions(
+        rt,
+        {},
+        {
+          processes: async () => [proc(601, 'agy acp')],
+          argv: async () => undefined,
+          envVar: async (_pid, name) =>
+            name === ORCA_STRUCTURED_VAR ? '1' : name === ORCA_AGENT_SESSION_VAR ? 'orca-iso-1' : undefined,
+          openFiles: async () => [h.path(`${iso1}/conversations/${ID1}.db`)],
+        },
+      )
+      assert.equal(guarded.sessions.length, 1)
+      assert.equal(guarded.sessions[0]!.transcript, undefined)
     })
   })
 })

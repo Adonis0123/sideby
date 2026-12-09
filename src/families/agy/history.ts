@@ -3,7 +3,7 @@
 // `brain/<id>/.system_generated/logs/transcript.jsonl` when present as a regular file, never opening binary
 // `conversations/<id>.db`.
 import { createHash } from 'node:crypto'
-import { lstat, stat } from 'node:fs/promises'
+import { lstat } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { loadSqlite } from '../../core/history-index.ts'
@@ -49,7 +49,9 @@ const keepAgyTool = (b: Buffer): boolean => b.indexOf(AGY_GENERIC_BUF) !== -1
 async function readRows(dir: string, where: string, args: string[] = []): Promise<Row[]> {
   const file = join(dir, DB)
   try {
-    if (!(await stat(file)).isFile()) return []
+    // WHY: use lstat so symlinked conversation_summaries.db cannot redirect read-only SQLite reads outside the folder (ADR-0088).
+    const st = await lstat(file)
+    if (!st.isFile() || st.isSymbolicLink()) return []
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []
     throw err
@@ -62,8 +64,8 @@ async function readRows(dir: string, where: string, args: string[] = []): Promis
   const live = (
     await Promise.all(
       ['-wal', '-shm'].map((x) =>
-        stat(file + x).then(
-          () => true,
+        lstat(file + x).then(
+          (st) => st.isFile() && !st.isSymbolicLink(),
           () => false,
         ),
       ),

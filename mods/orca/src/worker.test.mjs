@@ -108,6 +108,7 @@ test('projects only minimal panel fields and stays on session count without host
   assert.equal('orcaSessionId' in snapshot.sessions[0], false)
   assert.equal('transcript' in snapshot.sessions[0], false)
   assert.equal('pid' in snapshot.sessions[0], false)
+  assert.equal(snapshot.sessions[0].reference, '')
   assert.equal(snapshot.sessions[0].isCurrent, false)
   assert.equal(snapshot.sessions[0].title, 'Fix login')
   assert.equal(snapshot.sessions[0].shortId, '61230c3d')
@@ -739,4 +740,241 @@ test('maps a past session to the button it gets and keeps transcript paths and c
   )
   assert.equal(untitledHanded.title, 'Actual release task')
   assert.equal(untitledHanded.label, 'cc002 · Actual release task · 61230c3d')
+})
+
+test('keeps Orca-only Chat row order stable across updatedAt changes, maps real agent states and focus, and gives accurate wake-up hint', async () => {
+  let chatAUpdatedAt = 1_000
+  const copied = []
+  main.setWorkerDepsForTest({
+    readSessions: async () => ({ sessions: [], error: null }),
+    readOrcaCliAgents: async () => [
+      {
+        orcaSessionId: 'orca-chat-a',
+        kind: 'chat',
+        agent: 'antigravity',
+        state: 'done',
+        hostId: 'local',
+        worktreeId: 'ws-1::/work/demo-repo',
+        title: 'Alpha sleeping chat',
+        updatedAt: chatAUpdatedAt,
+      },
+      {
+        orcaSessionId: 'orca-chat-b',
+        kind: 'chat',
+        agent: 'antigravity',
+        state: 'done',
+        hostId: 'local',
+        worktreeId: 'ws-1::/work/demo-repo',
+        title: 'Beta sleeping chat',
+        updatedAt: 2_000,
+      },
+      {
+        orcaSessionId: 'orca-work-1',
+        kind: 'chat',
+        agent: 'antigravity',
+        state: 'working',
+        hostId: 'local',
+        worktreeId: 'ws-1::/work/demo-repo',
+        title: 'Active unmatched chat',
+        updatedAt: 3_000,
+      },
+      {
+        orcaSessionId: 'orca-wait-2',
+        kind: 'chat',
+        agent: 'antigravity',
+        state: 'waiting',
+        hostId: 'local',
+        worktreeId: 'ws-1::/work/demo-repo',
+        title: 'Waiting unmatched chat',
+        updatedAt: 4_000,
+      },
+      {
+        orcaSessionId: 'orca-bg-3',
+        kind: 'chat',
+        agent: 'antigravity',
+        state: 'working',
+        hostId: 'local',
+        worktreeId: 'ws-bg::/work/bg-repo',
+        title: 'Background workspace chat',
+        updatedAt: 5_000,
+      },
+    ],
+    readOrcaChats: async () => null,
+    copyText: async (text) => {
+      copied.push(text)
+      return true
+    },
+    pollIntervalMs: 0,
+    eventDebounceMs: 15,
+    eventMinGapMs: 15,
+    cliAgentsCacheMs: 60_000,
+  })
+  const host = mockHost({
+    results: {
+      'workspace.readContext': {
+        workspaceId: 'ws-1',
+        branch: 'main',
+        displayName: 'demo-repo',
+        terminals: [],
+      },
+      'agents.list': {
+        agents: [
+          {
+            terminalId: null,
+            title: 'Active unmatched chat',
+            agent: 'antigravity',
+            state: 'working',
+            stateStartedAt: 100,
+            focused: true,
+            sessionId: 'orca-work-1',
+          },
+        ],
+      },
+    },
+  })
+
+  activeWorker = await mountWorker(main, { host })
+  const first = await activeWorker.request('sessions.list')
+  const working = first.sessions.find((s) => s.title === 'Active unmatched chat')
+  const waiting = first.sessions.find((s) => s.title === 'Waiting unmatched chat')
+  const alpha = first.sessions.find((s) => s.title === 'Alpha sleeping chat')
+  const beta = first.sessions.find((s) => s.title === 'Beta sleeping chat')
+  assert.equal(working.status, 'busy')
+  assert.equal(waiting.status, 'needs-you')
+  assert.equal(alpha.status, 'sleeping')
+  assert.equal(beta.status, 'sleeping')
+
+  const statusBar = host.callsOf('statusBar.update').at(-1)
+  assert.equal(statusBar.tone, 'warning')
+  assert.equal(statusBar.text, 'sideby · 5 sessions')
+
+  assert.equal(
+    main.findFocusedAgentSessionId([
+      { sessionId: 'orca_session_id:orca-work-1', state: 'working', focused: true },
+    ]),
+    'orca-work-1',
+  )
+  const focusedEntry = main.sleepingChatToPanelEntry(
+    { orcaSessionId: 'orca-work-1', state: 'working', title: 'Active unmatched chat' },
+    { isCurrent: true },
+  )
+  assert.equal(focusedEntry.panelSession.status, 'busy')
+  assert.equal(focusedEntry.panelSession.isCurrent, true)
+  const focusedBar = main.buildStatusBarUpdate({ sessions: [focusedEntry.panelSession], error: null })
+  assert.equal(focusedBar.tone, 'accent')
+  assert.match(focusedBar.text, /Active unmatched chat/)
+
+  const sleepingOrder1 = first.sessions.filter((s) => s.status === 'sleeping').map((s) => s.title)
+  assert.deepEqual(sleepingOrder1, ['Alpha sleeping chat', 'Beta sleeping chat'])
+
+  // WHY: mutating a Chat's updatedAt on refresh must not reorder rows under the user's cursor (ADR-0088).
+  chatAUpdatedAt = 9_000
+  const second = await activeWorker.request('sessions.refresh')
+  const sleepingOrder2 = second.sessions.filter((s) => s.status === 'sleeping').map((s) => s.title)
+  assert.deepEqual(sleepingOrder2, ['Alpha sleeping chat', 'Beta sleeping chat'])
+
+  const copyRef = await activeWorker.request('sessions.copy', {
+    sessionId: alpha.sessionId,
+    as: 'reference',
+  })
+  assert.equal(copyRef.ok, true)
+  assert.match(copied[0], /orca orchestration send --to orca_session_id:orca-chat-a/)
+  assert.equal(copied[0].includes('sideby send'), false)
+
+  // WHY: fresh host `agents.list` states on `agent.status.changed` must override the 60s CLI cache immediately (ADR-0088).
+  host.respond('agents.list', {
+    agents: [
+      {
+        terminalId: null,
+        title: 'Alpha sleeping chat',
+        agent: 'antigravity',
+        state: 'waiting',
+        stateStartedAt: 200,
+        sessionId: 'orca-chat-a',
+      },
+    ],
+  })
+  await activeWorker.emit('agent.status.changed', {
+    workspaceId: 'ws-1',
+    paneKey: 'tab-1:pane-1',
+    state: 'waiting',
+    receivedAt: 2000,
+    sessionId: 'orca-chat-a',
+  })
+  // WHY: background-workspace Chats absent from focused `agents.list` must also update immediately from the event payload inside the 60s CLI cache window (ADR-0088).
+  await activeWorker.emit('agent.status.changed', {
+    workspaceId: 'ws-bg',
+    paneKey: 'tab-bg:pane-1',
+    state: 'waiting',
+    receivedAt: 2001,
+    sessionId: 'orca-bg-3',
+  })
+  await new Promise((r) => setTimeout(r, 40))
+  const afterEvent = await activeWorker.request('sessions.list')
+  assert.equal(afterEvent.sessions.find((s) => s.title === 'Alpha sleeping chat')?.status, 'needs-you')
+  assert.equal(afterEvent.sessions.find((s) => s.title === 'Background workspace chat')?.status, 'needs-you')
+
+  // WHY: a sessionId-less status event arriving while `readOrcaCliAgents` is in flight must keep the cache invalidated for the next refresh (ADR-0088).
+  await activeWorker.deactivate()
+  activeWorker = undefined
+  let cliFetchCount = 0
+  let releaseFirstFetch
+  const firstFetchStarted = new Promise((resolve) => {
+    main.setWorkerDepsForTest({
+      readSessions: async () => ({ sessions: [], error: null }),
+      readOrcaCliAgents: async () => {
+        cliFetchCount++
+        if (cliFetchCount === 1) {
+          resolve()
+          await new Promise((r) => {
+            releaseFirstFetch = r
+          })
+          return [
+            {
+              orcaSessionId: 'orca-race-1',
+              kind: 'chat',
+              agent: 'antigravity',
+              state: 'working',
+              hostId: 'local',
+              worktreeId: 'ws-bg::/work/bg-repo',
+              title: 'In-flight race chat',
+              updatedAt: 1_000,
+            },
+          ]
+        }
+        return [
+          {
+            orcaSessionId: 'orca-race-1',
+            kind: 'chat',
+            agent: 'antigravity',
+            state: 'waiting',
+            hostId: 'local',
+            worktreeId: 'ws-bg::/work/bg-repo',
+            title: 'In-flight race chat',
+            updatedAt: 2_000,
+          },
+        ]
+      },
+      readOrcaChats: async () => null,
+      copyText: async () => true,
+      pollIntervalMs: 0,
+      eventDebounceMs: 15,
+      eventMinGapMs: 15,
+      cliAgentsCacheMs: 60_000,
+    })
+  })
+  activeWorker = await mountWorker(main, { host })
+  await firstFetchStarted
+  await activeWorker.emit('agent.status.changed', {
+    workspaceId: 'ws-bg',
+    paneKey: 'tab-bg:pane-1',
+    state: 'waiting',
+    receivedAt: 3000,
+  })
+  releaseFirstFetch()
+  await new Promise((r) => setTimeout(r, 60))
+  const afterRace = await activeWorker.request('sessions.list')
+  assert.equal(cliFetchCount >= 2, true)
+  assert.equal(afterRace.sessions.find((s) => s.title === 'In-flight race chat')?.status, 'needs-you')
+  assert.deepEqual(activeWorker.refusals, [])
 })

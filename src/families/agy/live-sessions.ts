@@ -2,10 +2,11 @@
 // listing). Prefers `<state>/agy-live/<pid>.json` for `sideby run agy`, resolves plain `agy` and local Orca
 // `agy acp` via bounded-concurrency `openFiles` + one batched read-only `conversation_summaries.db` query, guards
 // ambiguity/collisions with `guessed: true`, and enriches Orca Chat via a short-timeout cached `orca agent list`.
-import { access, readdir } from 'node:fs/promises'
+import { access, readdir, readlink, realpath } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { AGY_ACCOUNT_REF_RE, AGY_LIVE_DIR, type AgyLiveRecord, isPlainAgyId } from '../../agy/statusline.ts'
-import { ownedFolder, readRegularFile } from '../../core/fs-safe.ts'
+import { lstatOrNull, ownedFolder, readRegularFile } from '../../core/fs-safe.ts'
+import { shellQuote } from '../../core/leaf-util.ts'
 import type { LiveSessionStatus } from '../../core/live-sessions.ts'
 import {
   hostArgs,
@@ -42,6 +43,15 @@ const BRAIN_ENTRY = /^brain\/([A-Za-z0-9_-]{1,128})(?:\/|$)/
 export const ORCA_SHARED_PROVIDER_VAR = 'ORCA_SHARED_TOOL_PROCESS_PROVIDER'
 const ORCA_SESSIONS_DIR = 'orca-sessions'
 const ORCA_SESSION_FILE = /^([A-Za-z0-9_-]{1,128})\.json$/
+const ORCA_ISOLATED_SESSIONS_DIR = 'agy-sessions'
+const ORCA_ISOLATED_PARENT_DIR = 'orca'
+const ORCA_ISOLATED_OWNER_LINKS = ['mcp', 'plugin_data', 'skills'] as const
+const SIDEBY_ACCOUNT_VAR = 'SIDEBY_ACCOUNT'
+const AGY_COMMAND_DIR_FLAG_RE =
+  /(?:^|\s)(--?(?:gemini[_-]dir|app[_-]data[_-]dir))(?:=|\s+)(?!-)(\S.*?)(?=\s+-|$)/g
+const ORCA_ISOLATED_OPEN_FILE =
+  /^(.*[/\\]orca[/\\]agy-sessions[/\\][A-Za-z0-9_-]{1,128})[/\\](?:conversations[/\\][A-Za-z0-9_-]{1,128}\.db|conversation_summaries\.db)$/
+const EMPTY_SUMMARIES = new Map<string, AgySummaryRow>()
 
 /**
  * WHY: ADR-0117. Orca 1.4.292 runs one `agy acp` process per Account for all its Chats and publishes each running
@@ -106,15 +116,7 @@ function readFlagValue(
   return undefined
 }
 
-/**
- * WHY: ADR-0090 attribute each running `agy` process strictly to its target `--app_data_dir` / `--gemini_dir`
- * Account (defaulting to Main when absent) so concurrent `agy` Accounts never cross-list each other's PIDs.
- */
-export function procMatchesAgyAccount(
-  args: readonly string[],
-  account: Pick<Account, 'dir' | 'isMain'>,
-  home?: string,
-): boolean {
+function parseAgyDirArgs(args: readonly string[]): { geminiDir?: string; appDataDir?: string } {
   let geminiDir: string | undefined
   let appDataDir: string | undefined
   for (let i = 0; i < args.length; i++) {
@@ -134,15 +136,117 @@ export function procMatchesAgyAccount(
     }
     if (AGY_SKIP_VALUE_FLAGS.has(a)) i++
   }
-  if (!geminiDir && !appDataDir) return account.isMain
-  const accountDir = resolve(account.dir)
-  if (appDataDir && isAbsolute(appDataDir)) return resolve(appDataDir) === accountDir
-  const baseGemini = geminiDir
-    ? isAbsolute(geminiDir)
-      ? geminiDir
-      : join(home || dirname(dirname(accountDir)), geminiDir)
+  return {
+    ...(geminiDir !== undefined ? { geminiDir } : {}),
+    ...(appDataDir !== undefined ? { appDataDir } : {}),
+  }
+}
+
+function resolveAgyDirPair(
+  pair: { geminiDir?: string; appDataDir?: string },
+  accountDir: string,
+  home?: string,
+): string {
+  if (pair.appDataDir && isAbsolute(pair.appDataDir)) return resolve(pair.appDataDir)
+  const baseGemini = pair.geminiDir
+    ? isAbsolute(pair.geminiDir)
+      ? pair.geminiDir
+      : join(home || dirname(dirname(accountDir)), pair.geminiDir)
     : dirname(accountDir)
-  return resolve(baseGemini, appDataDir || 'antigravity-cli') === accountDir
+  return resolve(baseGemini, pair.appDataDir || 'antigravity-cli')
+}
+
+function isInsideAnyRoot(dir: string, roots: readonly string[]): boolean {
+  const target = resolve(dir)
+  for (const root of roots) {
+    const rel = relative(resolve(root), target)
+    if (rel && !rel.startsWith('..') && !isAbsolute(rel)) return true
+  }
+  return false
+}
+
+function isOrcaIsolatedAgyDir(dir: string, allowedRoots?: readonly string[]): boolean {
+  const resolved = resolve(dir)
+  const parent = dirname(resolved)
+  const grand = dirname(parent)
+  if (
+    basename(parent) !== ORCA_ISOLATED_SESSIONS_DIR ||
+    basename(grand) !== ORCA_ISOLATED_PARENT_DIR ||
+    !isPlainAgyId(basename(resolved))
+  ) {
+    return false
+  }
+  return !allowedRoots?.length || isInsideAnyRoot(resolved, allowedRoots)
+}
+
+function allowedIsolatedRoots(geminiBase: string, env?: Env): string[] {
+  const raw = [
+    dirname(geminiBase),
+    env?.HOME,
+    env?.USERPROFILE,
+    env?.XDG_CONFIG_HOME,
+    env?.XDG_DATA_HOME,
+    env?.APPDATA,
+    env?.LOCALAPPDATA,
+  ].filter((v): v is string => typeof v === 'string' && v.length > 0 && isAbsolute(v))
+  return [...new Set(raw.map((r) => resolve(r)))]
+}
+
+function parseAgyDirFromCommand(command: string): { geminiDir?: string; appDataDir?: string } {
+  const end = command.indexOf(' -- ')
+  const scan = end >= 0 ? command.slice(0, end) : command
+  let geminiDir: string | undefined
+  let appDataDir: string | undefined
+  for (const m of scan.matchAll(AGY_COMMAND_DIR_FLAG_RE)) {
+    const flag = m[1]!
+    const value = m[2]!.trim()
+    if (!value) continue
+    if (flag.includes('gemini')) geminiDir = value
+    else appDataDir = value
+  }
+  return {
+    ...(geminiDir !== undefined ? { geminiDir } : {}),
+    ...(appDataDir !== undefined ? { appDataDir } : {}),
+  }
+}
+
+function extractOrcaIsolatedDirFromFiles(files: readonly string[]): string | undefined {
+  let found: string | undefined
+  for (const f of files) {
+    const raw = ORCA_ISOLATED_OPEN_FILE.exec(f)?.[1]
+    if (!raw) continue
+    const dir = resolve(raw)
+    if (!isOrcaIsolatedAgyDir(dir)) continue
+    if (found === undefined) found = dir
+    else if (found !== dir) return undefined
+  }
+  return found
+}
+
+// WHY: reject symlinked path segments under an Orca isolated session folder so read-receipt checks cannot be redirected outside the folder (ADR-0088).
+async function safeIsolatedTranscriptPath(dataDir: string, sessionId: string): Promise<string | undefined> {
+  let cur = resolve(dataDir)
+  for (const part of ['brain', sessionId, '.system_generated', 'logs', 'transcript.jsonl']) {
+    cur = join(cur, part)
+    const st = await lstatOrNull(cur)
+    if (st?.isSymbolicLink()) return undefined
+  }
+  return cur
+}
+
+/**
+ * WHY: ADR-0090 attribute each running `agy` process strictly to its target `--app_data_dir` / `--gemini_dir`
+ * Account (defaulting to Main when absent) so concurrent `agy` Accounts never cross-list each other's PIDs.
+ */
+export function procMatchesAgyAccount(
+  args: readonly string[],
+  account: Pick<Account, 'dir' | 'isMain'>,
+  home?: string,
+): boolean {
+  const pair = parseAgyDirArgs(args)
+  if (!pair.geminiDir && !pair.appDataDir) return account.isMain
+  const accountDir = resolve(account.dir)
+  return resolveAgyDirPair(pair, accountDir, home) === accountDir
 }
 
 function isInteractiveOrAcp(argv: readonly string[]): { keep: boolean; isAcp: boolean } {
@@ -205,14 +309,14 @@ export function extractAgyCandidates(
     if (!rel || rel.startsWith('..') || isAbsolute(rel)) continue
     const dbId = CONV_DB.exec(rel)?.[1]
     if (dbId && isPlainAgyId(dbId)) {
-      dbIds.add(dbId)
-      if (dbIds.size + brainIds.size >= MAX_CANDIDATES_PER_PROC) break
+      if (dbIds.size < MAX_CANDIDATES_PER_PROC) dbIds.add(dbId)
+      if (dbIds.size >= MAX_CANDIDATES_PER_PROC && brainIds.size >= MAX_CANDIDATES_PER_PROC) break
       continue
     }
     const brainId = BRAIN_ENTRY.exec(rel)?.[1]
     if (brainId && isPlainAgyId(brainId)) {
-      brainIds.add(brainId)
-      if (dbIds.size + brainIds.size >= MAX_CANDIDATES_PER_PROC) break
+      if (brainIds.size < MAX_CANDIDATES_PER_PROC) brainIds.add(brainId)
+      if (dbIds.size >= MAX_CANDIDATES_PER_PROC && brainIds.size >= MAX_CANDIDATES_PER_PROC) break
     }
   }
   return { dbIds: [...dbIds], brainIds: [...brainIds] }
@@ -226,6 +330,8 @@ export function extractAgyCandidateIds(accountDir: string, files: readonly strin
 interface DiscoveredProc {
   proc: ProcessInfo
   isAcp: boolean
+  dataDir: string
+  isolated: boolean
   live?: AgyLiveRecord
   startedFrom?: 'orca'
   rawOrcaSessionId?: string
@@ -267,6 +373,10 @@ interface AgyScanCache {
   liveDirByState: Map<string, Promise<{ dir: string; pids: Set<number> } | null>>
   liveRecords: Map<string, Promise<AgyLiveRecord | null>>
   sharedNames: Map<string, Promise<string[]>>
+  isolatedDirs: Map<string, Promise<string | null>>
+  verifiedIsolatedDirs: Map<string, Promise<string | null>>
+  isolatedOwners: Map<string, Promise<string | null>>
+  realDirs: Map<string, Promise<string>>
 }
 
 const scanCacheByView = new WeakMap<ProcessView, AgyScanCache>()
@@ -274,10 +384,155 @@ const scanCacheByView = new WeakMap<ProcessView, AgyScanCache>()
 function getScanCache(procs: ProcessView): AgyScanCache {
   let cache = scanCacheByView.get(procs)
   if (!cache) {
-    cache = { liveDirByState: new Map(), liveRecords: new Map(), sharedNames: new Map() }
+    cache = {
+      liveDirByState: new Map(),
+      liveRecords: new Map(),
+      sharedNames: new Map(),
+      isolatedDirs: new Map(),
+      verifiedIsolatedDirs: new Map(),
+      isolatedOwners: new Map(),
+      realDirs: new Map(),
+    }
     scanCacheByView.set(procs, cache)
   }
   return cache
+}
+
+function cachedRealDir(cache: AgyScanCache, dir: string): Promise<string> {
+  const resolved = resolve(dir)
+  let p = cache.realDirs.get(resolved)
+  if (!p) {
+    p = realpath(resolved).catch(() => resolved)
+    cache.realDirs.set(resolved, p)
+  }
+  return p
+}
+
+async function sameDir(cache: AgyScanCache, a: string, b: string): Promise<boolean> {
+  const ra = resolve(a)
+  const rb = resolve(b)
+  if (ra === rb) return true
+  // WHY: keep basename identical when canonicalizing `/var` vs `/private/var` so a symlinked account folder cannot match two Accounts (ADR-0090).
+  if (basename(ra) !== basename(rb)) return false
+  const [pa, pb] = await Promise.all([cachedRealDir(cache, ra), cachedRealDir(cache, rb)])
+  return pa === pb
+}
+
+function verifyIsolatedDir(
+  cache: AgyScanCache,
+  candidate: string,
+  roots: readonly string[],
+): Promise<string | null> {
+  const resolved = resolve(candidate)
+  const key = `${resolved}\0${roots.join('\0')}`
+  let p = cache.verifiedIsolatedDirs.get(key)
+  if (!p) {
+    p = (async () => {
+      if (!isOrcaIsolatedAgyDir(resolved, roots)) return null
+      const parent = dirname(resolved)
+      const grand = dirname(parent)
+      const [stDir, stParent, stGrand] = await Promise.all([
+        lstatOrNull(resolved),
+        lstatOrNull(parent),
+        lstatOrNull(grand),
+      ])
+      if (
+        !stDir?.isDirectory() ||
+        stDir.isSymbolicLink() ||
+        !stParent?.isDirectory() ||
+        stParent.isSymbolicLink() ||
+        !stGrand?.isDirectory() ||
+        stGrand.isSymbolicLink()
+      ) {
+        return null
+      }
+      const [realDir, ...realRoots] = await Promise.all([
+        cachedRealDir(cache, resolved),
+        ...roots.map((r) => cachedRealDir(cache, r)),
+      ])
+      return isOrcaIsolatedAgyDir(realDir, realRoots) ? resolved : null
+    })()
+    cache.verifiedIsolatedDirs.set(key, p)
+  }
+  return p
+}
+
+function cachedIsolatedOwnerDir(cache: AgyScanCache, isolatedDir: string): Promise<string | null> {
+  const key = resolve(isolatedDir)
+  let p = cache.isolatedOwners.get(key)
+  if (!p) {
+    p = (async () => {
+      for (const name of ORCA_ISOLATED_OWNER_LINKS) {
+        const link = await readlink(join(key, name)).catch(() => null)
+        if (!link) continue
+        // WHY: read only one symlink hop before taking dirname so an extra Account's shared `skills` symlink
+        // into Main never collapses attribution back to agy:main (ADR-0090).
+        return dirname(resolve(key, link))
+      }
+      return null
+    })()
+    cache.isolatedOwners.set(key, p)
+  }
+  return p
+}
+
+function cachedIsolatedDir(
+  cache: AgyScanCache,
+  proc: ProcessInfo,
+  exact: readonly string[] | undefined,
+  geminiBase: string,
+  env: Env | undefined,
+  procs: ProcessView,
+): Promise<string | null> {
+  const key = `${proc.pid}\0${geminiBase}`
+  let p = cache.isolatedDirs.get(key)
+  if (!p) {
+    p = (async () => {
+      const roots = allowedIsolatedRoots(geminiBase, env)
+      if (exact) {
+        const pair = parseAgyDirArgs(exact)
+        if (pair.geminiDir || pair.appDataDir) {
+          const dir = resolveAgyDirPair(pair, join(geminiBase, 'antigravity-cli'), env?.HOME)
+          return verifyIsolatedDir(cache, dir, roots)
+        }
+        const fromFiles = extractOrcaIsolatedDirFromFiles(await procs.openFiles(proc.pid))
+        return fromFiles ? verifyIsolatedDir(cache, fromFiles, roots) : null
+      }
+      // WHY: on macOS ps fallback, prefer unsplit/untruncated `lsof` openFiles before parsing flattened `ps` flags
+      // so mid-hash truncation or spaces in paths never skip or misread the isolated directory (ADR-0088).
+      const fromFiles = extractOrcaIsolatedDirFromFiles(await procs.openFiles(proc.pid))
+      if (fromFiles) {
+        const verified = await verifyIsolatedDir(cache, fromFiles, roots)
+        if (verified) return verified
+      }
+      const pair = parseAgyDirFromCommand(proc.command)
+      if (pair.geminiDir || pair.appDataDir) {
+        const dir = resolveAgyDirPair(pair, join(geminiBase, 'antigravity-cli'), env?.HOME)
+        return verifyIsolatedDir(cache, dir, roots)
+      }
+      return null
+    })()
+    cache.isolatedDirs.set(key, p)
+  }
+  return p
+}
+
+async function isolatedMatchesAccount(
+  proc: ProcessInfo,
+  isolatedDir: string,
+  account: Pick<Account, 'ref' | 'dir' | 'isMain'>,
+  procs: ProcessView,
+  scanCache: AgyScanCache,
+): Promise<boolean> {
+  const envAccount = await procs.envVar(proc.pid, SIDEBY_ACCOUNT_VAR).catch(() => undefined)
+  if (envAccount && AGY_ACCOUNT_REF_RE.test(envAccount)) {
+    return envAccount === account.ref
+  }
+  const ownerDir = await cachedIsolatedOwnerDir(scanCache, isolatedDir)
+  if (ownerDir) {
+    return sameDir(scanCache, ownerDir, account.dir)
+  }
+  return account.isMain
 }
 
 /** WHY: deduplicates `ownedFolder` + `readdir` of `<state>/agy-live` once per listing across all `agy` accounts. */
@@ -337,29 +592,62 @@ export const agyLiveSessions: LiveSessionReader = {
     const scanCache = getScanCache(procs)
     const liveInfo = stateDir ? await cachedLiveDir(scanCache, stateDir) : null
 
+    const geminiBase = dirname(resolve(account.dir))
     const checked = await Promise.all(
       candidates.map(async (p) => {
         const exact = await procs.argv(p.pid)
         const args = exact ?? hostArgs(p.command)
         const { keep, isAcp } = isInteractiveOrAcp(args)
         if (!keep) return null
-        if (exact && !procMatchesAgyAccount(exact, account, ctx?.env?.HOME)) return null
         const rawLive = liveInfo?.pids.has(p.pid)
           ? ((await cachedLiveRecord(scanCache, liveInfo.dir, p)) ?? undefined)
           : undefined
-        // WHY: on ps fallback (`exact` undefined), verified live-record account beats space-split prompt text (ADR-0090).
-        if (!exact) {
-          if (rawLive?.account) {
-            if (rawLive.account !== account.ref) return null
-          } else if (!procMatchesAgyAccount(args, account, ctx?.env?.HOME)) {
-            return null
+        if (rawLive?.account && rawLive.account !== account.ref) return null
+
+        // WHY: detect Orca 1.4.299 isolated `orca/agy-sessions/<id>` processes before normal fallback matching
+        // so truncated `ps` lines that still open a main `brain/` file never attribute one PID to two Accounts (ADR-0088, ADR-0090).
+        if (isAcp) {
+          const structured = await procs.envVar(p.pid, ORCA_STRUCTURED_VAR).catch(() => undefined)
+          if (structured === '1') {
+            const isolatedDir = await cachedIsolatedDir(scanCache, p, exact, geminiBase, ctx?.env, procs)
+            if (isolatedDir) {
+              if (!(await isolatedMatchesAccount(p, isolatedDir, account, procs, scanCache))) return null
+              return {
+                proc: p,
+                isAcp,
+                dataDir: isolatedDir,
+                isolated: true,
+                ...(rawLive ? { preLive: rawLive } : {}),
+              }
+            }
           }
         }
-        return { proc: p, isAcp, ...(rawLive ? { preLive: rawLive } : {}) }
+
+        // WHY: on ps fallback (`exact` undefined), verified live-record account beats space-split prompt text (ADR-0090).
+        let normalMatch: boolean
+        if (exact) normalMatch = procMatchesAgyAccount(exact, account, ctx?.env?.HOME)
+        else if (rawLive?.account) normalMatch = rawLive.account === account.ref
+        else normalMatch = procMatchesAgyAccount(args, account, ctx?.env?.HOME)
+        if (!normalMatch) return null
+        return {
+          proc: p,
+          isAcp,
+          dataDir: account.dir,
+          isolated: false,
+          ...(rawLive ? { preLive: rawLive } : {}),
+        }
       }),
     )
     const agyProcs = checked.filter(
-      (x): x is { proc: ProcessInfo; isAcp: boolean; preLive?: AgyLiveRecord } => x !== null,
+      (
+        x,
+      ): x is {
+        proc: ProcessInfo
+        isAcp: boolean
+        dataDir: string
+        isolated: boolean
+        preLive?: AgyLiveRecord
+      } => x !== null,
     )
     if (!agyProcs.length) return []
 
@@ -367,7 +655,7 @@ export const agyLiveSessions: LiveSessionReader = {
     const discovered: DiscoveredProc[] = await mapLimit(
       agyProcs,
       OPEN_FILES_CONCURRENCY,
-      async ({ proc, isAcp, preLive }) => {
+      async ({ proc, isAcp, dataDir, isolated, preLive }) => {
         const live = preLive && (!preLive.account || preLive.account === account.ref) ? preLive : undefined
         const [structured, agentEnv, termHandle, sharedProvider] = await Promise.all([
           procs.envVar(proc.pid, ORCA_STRUCTURED_VAR).catch(() => undefined),
@@ -381,6 +669,8 @@ export const agyLiveSessions: LiveSessionReader = {
             return {
               proc,
               isAcp,
+              dataDir: account.dir,
+              isolated: false,
               startedFrom: 'orca' as const,
               sharedIds,
               dbCandidates: sharedIds,
@@ -392,10 +682,12 @@ export const agyLiveSessions: LiveSessionReader = {
           rawOrcaSessionId || (structured !== '1' && Boolean(termHandle)) ? 'orca' : undefined
         const { dbIds, brainIds } = live
           ? { dbIds: [live.conversationId], brainIds: [] }
-          : extractAgyCandidates(account.dir, await procs.openFiles(proc.pid))
+          : extractAgyCandidates(dataDir, await procs.openFiles(proc.pid))
         return {
           proc,
           isAcp,
+          dataDir,
+          isolated,
           ...(live ? { live } : {}),
           ...(startedFrom ? { startedFrom } : {}),
           ...(rawOrcaSessionId ? { rawOrcaSessionId } : {}),
@@ -405,18 +697,33 @@ export const agyLiveSessions: LiveSessionReader = {
       },
     )
 
-    const allCandidateIds = [...new Set(discovered.flatMap((d) => [...d.dbCandidates, ...d.brainCandidates]))]
+    const idsByDir = new Map<string, Set<string>>()
+    for (const d of discovered) {
+      if (!d.dbCandidates.length && !d.brainCandidates.length) continue
+      let bucket = idsByDir.get(d.dataDir)
+      if (!bucket) {
+        bucket = new Set()
+        idsByDir.set(d.dataDir, bucket)
+      }
+      for (const id of d.dbCandidates) bucket.add(id)
+      for (const id of d.brainCandidates) bucket.add(id)
+    }
     const needOrca = discovered.some((d) => Boolean(d.rawOrcaSessionId))
     const orcaBudgetMs = needOrca ? orcaEnrichBudgetMs(ctx?.deadlineAtMs) : 0
-    const [summaries, confirmedAgents] = await Promise.all([
-      allCandidateIds.length
-        ? readAgySummaries(account.dir, allCandidateIds).catch((err) => {
+    const [summariesByDir, confirmedAgents] = await Promise.all([
+      (async () => {
+        const byDir = new Map<string, Map<string, AgySummaryRow>>()
+        await mapLimit([...idsByDir.entries()], OPEN_FILES_CONCURRENCY, async ([dir, ids]) => {
+          const rows = await readAgySummaries(dir, [...ids]).catch((err) => {
             problems.push(
               `${account.ref}: could not read conversation_summaries.db (${(err as NodeJS.ErrnoException).code ?? (err as Error).message})`,
             )
             return new Map<string, AgySummaryRow>()
           })
-        : Promise.resolve(new Map<string, AgySummaryRow>()),
+          byDir.set(dir, rows)
+        })
+        return byDir
+      })(),
       needOrca
         ? readOrcaAgentsBounded(
             ctx?.env ?? process.env,
@@ -431,6 +738,8 @@ export const agyLiveSessions: LiveSessionReader = {
 
     const resolved: {
       sessionId: string
+      dataDir: string
+      isolated: boolean
       title?: string
       status: LiveSessionStatus
       cwd?: string
@@ -450,6 +759,7 @@ export const agyLiveSessions: LiveSessionReader = {
       ...discovered.filter((d) => !d.sharedIds),
     ]
     for (const d of ordered) {
+      const summaries = summariesByDir.get(d.dataDir) ?? EMPTY_SUMMARIES
       if (d.sharedIds) {
         const startedAt = isoOf(d.proc.startMs)
         for (const id of d.sharedIds) {
@@ -459,6 +769,8 @@ export const agyLiveSessions: LiveSessionReader = {
           const title = row?.title || (row?.cwd ? basename(row.cwd) : undefined)
           resolved.push({
             sessionId: id,
+            dataDir: d.dataDir,
+            isolated: false,
             ...(title ? { title } : {}),
             status: 'unknown',
             ...(row?.cwd ? { cwd: row.cwd } : {}),
@@ -522,6 +834,8 @@ export const agyLiveSessions: LiveSessionReader = {
 
       resolved.push({
         sessionId,
+        dataDir: d.dataDir,
+        isolated: d.isolated,
         ...(title ? { title } : {}),
         status,
         ...(cwd ? { cwd } : {}),
@@ -539,21 +853,38 @@ export const agyLiveSessions: LiveSessionReader = {
     const counts = new Map<string, number>()
     for (const r of resolved) counts.set(r.sessionId, (counts.get(r.sessionId) ?? 0) + 1)
 
-    return resolved.map((r): RawLiveSession => {
-      const guessed = r.guessed || (counts.get(r.sessionId) ?? 0) > 1
-      return {
-        sessionId: r.sessionId,
-        ...(r.title ? { title: r.title } : {}),
-        status: r.status,
-        ...(r.cwd ? { cwd: r.cwd } : {}),
-        pid: r.pid,
-        ...(r.startedAt ? { startedAt: r.startedAt } : {}),
-        ...(r.updatedAt ? { updatedAt: r.updatedAt } : {}),
-        guessed,
-        ...(!guessed ? { transcript: agyTranscriptPath(account.dir, r.sessionId) } : {}),
-        ...(r.startedFrom ? { startedFrom: r.startedFrom } : {}),
-        ...(r.orcaSessionId ? { orcaSessionId: r.orcaSessionId } : {}),
-      }
-    })
+    return Promise.all(
+      resolved.map(async (r): Promise<RawLiveSession> => {
+        const guessed = r.guessed || (counts.get(r.sessionId) ?? 0) > 1
+        let transcript: string | undefined
+        if (!guessed) {
+          transcript = r.isolated
+            ? await safeIsolatedTranscriptPath(r.dataDir, r.sessionId)
+            : agyTranscriptPath(r.dataDir, r.sessionId)
+        }
+        let isolatedResume: string | undefined
+        if (r.isolated) {
+          // WHY: ADR-0120 records that Antigravity refuses an absolute `--app-data-dir`; pair `--gemini-dir` with a relative path.
+          const relToGemini = relative(geminiBase, r.dataDir)
+          const baseDir = !isAbsolute(relToGemini) ? geminiBase : dirname(r.dataDir)
+          const relAppData = !isAbsolute(relToGemini) ? relToGemini : basename(r.dataDir)
+          isolatedResume = `agy --gemini-dir ${shellQuote(baseDir)} --app-data-dir ${shellQuote(relAppData)} --conversation ${r.sessionId}`
+        }
+        return {
+          sessionId: r.sessionId,
+          ...(r.title ? { title: r.title } : {}),
+          status: r.status,
+          ...(r.cwd ? { cwd: r.cwd } : {}),
+          pid: r.pid,
+          ...(r.startedAt ? { startedAt: r.startedAt } : {}),
+          ...(r.updatedAt ? { updatedAt: r.updatedAt } : {}),
+          guessed,
+          ...(transcript ? { transcript } : {}),
+          ...(r.startedFrom ? { startedFrom: r.startedFrom } : {}),
+          ...(r.orcaSessionId ? { orcaSessionId: r.orcaSessionId } : {}),
+          ...(isolatedResume ? { resumeCommand: isolatedResume } : {}),
+        }
+      }),
+    )
   },
 }

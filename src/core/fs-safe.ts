@@ -15,7 +15,7 @@ import {
   rm,
   stat,
 } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 export async function lstatOrNull(p: string): Promise<Stats | null> {
   try {
@@ -264,6 +264,45 @@ export async function openRegularFile(
     const e = err as NodeJS.ErrnoException
     return { ok: false, reason: 'error', code: e.code, error: e }
   }
+}
+
+/** WHY: opens a regular file under `root` while rejecting symlinks on every path component below `root` and re-verifying the opened inode (ADR-0088). */
+export async function openRegularFileUnder(
+  root: string,
+  file: string,
+  opts: OpenRegularFileOptions = {},
+): Promise<OpenRegularFileResult> {
+  const base = resolve(root)
+  const target = resolve(file)
+  const rel = relative(base, target)
+  if (!rel || rel.startsWith('..') || isAbsolute(rel)) return { ok: false, reason: 'error' }
+  let cur = base
+  for (const part of rel.split(/[\\/]+/).filter(Boolean)) {
+    cur = join(cur, part)
+    const st = await lstatOrNull(cur)
+    if (!st) return { ok: false, reason: 'missing' }
+    if (st.isSymbolicLink()) return { ok: false, reason: 'symlink' }
+  }
+  const opened = await openRegularFile(target, opts)
+  if (!opened.ok) return opened
+  const [realBase, realParent, afterSt] = await Promise.all([
+    realpathOrNull(base),
+    realpathOrNull(dirname(target)),
+    lstatOrNull(target),
+  ])
+  const relAfter = realBase && realParent ? relative(realBase, realParent) : '..'
+  const inside = relAfter === '' || (!relAfter.startsWith('..') && !isAbsolute(relAfter))
+  if (
+    !inside ||
+    !afterSt ||
+    afterSt.isSymbolicLink() ||
+    afterSt.dev !== opened.stat.dev ||
+    afterSt.ino !== opened.stat.ino
+  ) {
+    await opened.handle.close().catch(() => {})
+    return { ok: false, reason: 'symlink' }
+  }
+  return opened
 }
 
 export async function readRegularFile(
