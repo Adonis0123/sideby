@@ -1,9 +1,12 @@
 // A Brief from a Claude Code session file (`projects/<dir>/<id>.jsonl`), for when the session could not write one.
-import { readdir, readFile, stat } from 'node:fs/promises'
+import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import { lstatOrNull, readRegularFile, realpathOrNull } from '../../core/fs-safe.ts'
+import { isInside } from '../../core/live-sessions-procs.ts'
 import type { Account } from '../../types.ts'
 import { DigestBuilder, formatDigest } from '../shared/brief.ts'
 
+const MAX_BRIEF_TRANSCRIPT_BYTES = 64 * 1024 * 1024
 const EDITS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
 
 type Block = {
@@ -14,16 +17,13 @@ type Block = {
 }
 
 async function findSession(dir: string, id: string): Promise<string | undefined> {
+  if (!id || /[/\\]/.test(id) || id === '.' || id === '..') return undefined
   try {
     for (const d of await readdir(join(dir, 'projects'), { withFileTypes: true })) {
       if (!d.isDirectory()) continue
       const p = join(dir, 'projects', d.name, `${id}.jsonl`)
-      try {
-        await stat(p)
-        return p
-      } catch {
-        // not in this project
-      }
+      const st = await lstatOrNull(p)
+      if (st?.isFile() && !st.isSymbolicLink()) return p
     }
   } catch {
     // no projects yet
@@ -37,12 +37,15 @@ export async function claudeBrief(
 ): Promise<string | undefined> {
   const file = session.transcriptPath ?? (session.id ? await findSession(account.dir, session.id) : undefined)
   if (!file) return undefined
-  let text: string
-  try {
-    text = await readFile(file, 'utf8')
-  } catch {
-    return undefined
-  }
+  // WHY: open via O_NOFOLLOW inside `<account.dir>/projects` so a symlinked or outside transcriptPath is never read (ADR-0121).
+  const [realRoot, realFile] = await Promise.all([
+    realpathOrNull(join(account.dir, 'projects')),
+    realpathOrNull(file),
+  ])
+  if (!realRoot || !realFile || !isInside(realRoot, realFile)) return undefined
+  const read = await readRegularFile(file, { encoding: 'utf8', maxBytes: MAX_BRIEF_TRANSCRIPT_BYTES })
+  if (!read.ok) return undefined
+  const text = read.data
   const b = new DigestBuilder()
   for (const line of text.split('\n')) {
     let o: { type?: unknown; isMeta?: unknown; message?: { content?: unknown } }

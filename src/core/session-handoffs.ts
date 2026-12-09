@@ -1,20 +1,24 @@
-// Which Sessions an Auto Handoff chain passed a task through (spec §3.32 step 2, ADR-0057): each hop of a chain
-// writes `run-<runId>.json` under `<state>/handoffs/<chain>/`, and run ids start with the time, so sorting them sorts
-// the hops. Read-only and best effort: only the `sessionId` of run files is read (never a Brief or another chain
-// file), a file that cannot be read or parsed is skipped, and nothing is written. Imports Node built-ins only.
+// Which Sessions an Auto Handoff chain passed a task through (spec §3.32 step 2, ADR-0057, ADR-0121): each hop of a
+// chain writes `run-<runId>.json` under `<state>/handoffs/<chain>/`, and run ids start with the time, so sorting them
+// sorts the hops. Read-only and best effort: reads only `sessionId` from run files and optional `title` from
+// `chain.json` (never a Brief), skips unreadable files, and writes nothing.
 import type { Dirent } from 'node:fs'
 import { lstat, readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { cleanHandoffTitle, type LiveTitleSource, pickDisplayTitle, safeArgTitle } from './handoff-title.ts'
+import { referenceText, sessionLabel } from './live-sessions-format.ts'
 
-/** One hop of a chain: its session, and when the hop started (the time its run id starts with). */
+/** One hop of a chain: its session, when it started, and any initial `--name` title sideby injected (ADR-0121). */
 export interface HandoffHop {
   sessionId: string
   /** Milliseconds since the epoch, from the run id's base36 time; 0 when it has none. */
   at: number
+  /** Initial `--name` title sideby passed to this hop so unchanged injections are told apart from `/rename` (ADR-0121). */
+  injectedTitle?: string
 }
 
-/** The hops of one chain, oldest first. A resumed session handed over again starts a new chain. */
-export type HandoffChain = readonly HandoffHop[]
+/** The hops of one chain, oldest first, plus its optional canonical task title from `chain.json` (ADR-0121). */
+export type HandoffChain = readonly HandoffHop[] & { readonly title?: string }
 
 /** A run file bigger than this is not a hop sideby wrote; it is skipped. */
 const RUN_MAX_BYTES = 256 * 1024
@@ -42,6 +46,30 @@ async function hopSession(file: string): Promise<string | undefined> {
   }
 }
 
+async function readChainMeta(file: string): Promise<{ title?: string; injectedByRun: Map<string, string> }> {
+  const injectedByRun = new Map<string, string>()
+  try {
+    const st = await lstat(file)
+    if (!st.isFile() || st.size > RUN_MAX_BYTES) return { injectedByRun }
+    const raw = JSON.parse(await readFile(file, 'utf8')) as unknown
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { injectedByRun }
+    const obj = raw as { title?: unknown; hops?: unknown }
+    if (Array.isArray(obj.hops)) {
+      for (const hop of obj.hops) {
+        if (!hop || typeof hop !== 'object') continue
+        const { runId, injectedTitle } = hop as { runId?: unknown; injectedTitle?: unknown }
+        const clean = typeof injectedTitle === 'string' ? cleanHandoffTitle(injectedTitle) : undefined
+        if (typeof runId === 'string' && runId && clean) injectedByRun.set(runId, clean)
+      }
+    }
+    const rawTitle = safeArgTitle(obj.title as string | undefined)
+    const title = rawTitle.title
+    return { ...(title ? { title } : {}), injectedByRun }
+  } catch {
+    return { injectedByRun }
+  }
+}
+
 /** The time a run id starts with (`<base36 ms>-<hex>`, `newId` in handoff-chain.ts); 0 when it has none. */
 function runTime(name: string): number {
   const t = Number.parseInt(name.slice('run-'.length).split('-')[0] ?? '', 36)
@@ -49,7 +77,7 @@ function runTime(name: string): number {
 }
 
 /** Every Handoff chain under `<stateDir>/handoffs`, each its hops in run-id order; links are not followed. */
-export async function readHandoffChains(stateDir: string): Promise<HandoffHop[][]> {
+export async function readHandoffChains(stateDir: string): Promise<HandoffChain[]> {
   const root = join(stateDir, 'handoffs')
   // WHY: Dirent.isDirectory() returns false for symlinks, saving one lstat per chain dir while keeping no-follow safety.
   const dirNames = (await entries(root))
@@ -57,30 +85,44 @@ export async function readHandoffChains(stateDir: string): Promise<HandoffHop[][
     .map((d) => d.name)
     .sort()
   if (!dirNames.length) return []
-  const perDir: (HandoffHop[] | undefined)[] = new Array(dirNames.length)
+  const perDir: (HandoffChain | undefined)[] = new Array(dirNames.length)
   let next = 0
   const worker = async () => {
     while (next < dirNames.length) {
       const idx = next++
       const dir = join(root, dirNames[idx]!)
-      const runs = (await entries(dir))
+      const listed = await entries(dir)
+      const runs = listed
         .filter((e) => e.isFile() && RUN_FILE.test(e.name))
         .map((e) => e.name)
         .sort()
       if (!runs.length) continue
-      const ids = await Promise.all(runs.map((run) => hopSession(join(dir, run))))
+      const hasChainFile = listed.some((e) => e.isFile() && e.name === 'chain.json')
+      const [ids, meta] = await Promise.all([
+        Promise.all(runs.map((run) => hopSession(join(dir, run)))),
+        hasChainFile
+          ? readChainMeta(join(dir, 'chain.json'))
+          : Promise.resolve({ injectedByRun: new Map<string, string>() } as {
+              title?: string
+              injectedByRun: Map<string, string>
+            }),
+      ])
       const hops: HandoffHop[] = []
       for (let i = 0; i < runs.length; i++) {
         const sessionId = ids[i]
+        const runName = runs[i]!
+        const runId = runName.slice('run-'.length, -'.json'.length)
+        const injectedTitle = meta.injectedByRun.get(runId)
         // A session that keeps its hop over two run files (a resumed wait) is one hop.
-        if (sessionId && sessionId !== hops[hops.length - 1]?.sessionId)
-          hops.push({ sessionId, at: runTime(runs[i]!) })
+        if (sessionId && sessionId !== hops[hops.length - 1]?.sessionId) {
+          hops.push({ sessionId, at: runTime(runName), ...(injectedTitle ? { injectedTitle } : {}) })
+        }
       }
-      if (hops.length) perDir[idx] = hops
+      if (hops.length) perDir[idx] = meta.title ? Object.assign(hops, { title: meta.title }) : hops
     }
   }
   await Promise.all(Array.from({ length: Math.min(READ_CONCURRENCY, dirNames.length) }, worker))
-  return perDir.filter((c): c is HandoffHop[] => c !== undefined)
+  return perDir.filter((c): c is HandoffChain => c !== undefined)
 }
 
 /**
@@ -110,14 +152,104 @@ export function earlierHops(chains: readonly HandoffChain[], sessionId: string):
   return hops.length ? hops.map((h) => h.sessionId) : undefined
 }
 
-/** The same Sessions, each with `handedOverFrom` where a Handoff chain led to it. */
+/**
+ * The latest canonical task title stored on any chain leading to `sessionId` (ADR-0121).
+ * Walks backward through transitive chains so a resumed-and-handed-over session inherits the task title too.
+ */
+export function chainTitleFor(chains: readonly HandoffChain[], sessionId: string): string | undefined {
+  const seen = new Map<string, number>([[sessionId, Number.POSITIVE_INFINITY]])
+  const todo: { id: string; maxAt: number }[] = [{ id: sessionId, maxAt: Number.POSITIVE_INFINITY }]
+  let best: { title: string; at: number } | undefined
+  for (let cur = todo.pop(); cur !== undefined; cur = todo.pop()) {
+    for (const chain of chains) {
+      const i = chain.map((h) => h.sessionId).lastIndexOf(cur.id)
+      // WHY: only chains where `cur.id` is a handed-over hop (i >= 1) and not later than cur.maxAt led to `sessionId`.
+      if (i <= 0) continue
+      const at = chain[i]?.at ?? 0
+      if (at > 0 && at > cur.maxAt) continue
+      const t = safeArgTitle(chain.title).title
+      if (t && (!best || at >= best.at)) best = { title: t, at }
+      const nextMax = at > 0 ? Math.min(cur.maxAt, at) : cur.maxAt
+      for (const hop of chain.slice(0, i)) {
+        const prevMax = seen.get(hop.sessionId)
+        if (prevMax === undefined || nextMax > prevMax) {
+          seen.set(hop.sessionId, nextMax)
+          todo.push({ id: hop.sessionId, maxAt: nextMax })
+        }
+      }
+    }
+  }
+  return best?.title
+}
+
+/** The initial `--name` title sideby injected for `sessionId`, when known (ADR-0121). */
+export function injectedTitleFor(chains: readonly HandoffChain[], sessionId: string): string | undefined {
+  let best: { title: string; at: number } | undefined
+  for (const chain of chains) {
+    for (const hop of chain) {
+      if (hop.sessionId === sessionId && hop.injectedTitle && (!best || hop.at >= best.at))
+        best = { title: hop.injectedTitle, at: hop.at }
+    }
+  }
+  return best?.title
+}
+
+/**
+ * The same Sessions, each with `handedOverFrom` where a Handoff chain led to it, and with its title/label/reference
+ * showing the chain's canonical task title unless the user renamed this hop (ADR-0057, ADR-0121).
+ */
 export function withHandoffs<T extends { sessionId: string }>(
   chains: readonly HandoffChain[],
   sessions: readonly T[],
 ): (T & { handedOverFrom?: string[] })[] {
   return sessions.map((s) => {
     const from = earlierHops(chains, s.sessionId)
-    return from ? { ...s, handedOverFrom: from } : s
+    if (!from) return s
+    const out: T & { handedOverFrom?: string[] } = { ...s, handedOverFrom: from }
+    const maybe = out as {
+      accountLabel?: unknown
+      title?: unknown
+      titleFrom?: unknown
+      cwd?: unknown
+      label?: unknown
+      reference?: unknown
+      transcript?: unknown
+      guessed?: unknown
+      resumeCommand?: unknown
+    }
+    if (typeof maybe.accountLabel === 'string' && typeof maybe.title === 'string') {
+      const chainTitle = chainTitleFor(chains, s.sessionId)
+      const rawTitleFrom =
+        maybe.titleFrom === 'user' || maybe.titleFrom === 'host' || maybe.titleFrom === 'fallback'
+          ? (maybe.titleFrom as LiveTitleSource)
+          : undefined
+      const injected = injectedTitleFor(chains, s.sessionId)
+      const isUnchangedInjected = Boolean(rawTitleFrom === 'user' && injected && maybe.title === injected)
+      const effectiveFrom = isUnchangedInjected ? 'host' : rawTitleFrom
+      const inherited = pickDisplayTitle({ title: maybe.title, titleFrom: effectiveFrom, chainTitle })
+      if (isUnchangedInjected) delete maybe.titleFrom
+      if (inherited && inherited !== maybe.title) {
+        const cwd = typeof maybe.cwd === 'string' ? maybe.cwd : undefined
+        maybe.title = inherited
+        delete maybe.titleFrom
+        maybe.label = sessionLabel(maybe.accountLabel, inherited, s.sessionId)
+        if (typeof maybe.reference === 'string' && typeof maybe.resumeCommand === 'string') {
+          maybe.reference = referenceText(
+            {
+              accountLabel: maybe.accountLabel,
+              sessionId: s.sessionId,
+              title: inherited,
+              ...(cwd ? { cwd } : {}),
+              ...(typeof maybe.transcript === 'string' ? { transcript: maybe.transcript } : {}),
+              guessed: Boolean(maybe.guessed),
+              resumeCommand: maybe.resumeCommand,
+            },
+            'en',
+          )
+        }
+      }
+    }
+    return out
   })
 }
 

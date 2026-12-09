@@ -61,9 +61,30 @@ describe('finishBrief', () => {
       const other = h.path('chain/2.md')
       const r = await finishBrief({ target: other, ready: {}, assembled: '## Task\nX\n', cwd: h.path('.') })
       assert.equal(r.source, 'sideby')
+      assert.equal(r.rawHead, undefined)
       const text = await readFile(other, 'utf8')
       assert.ok(text.startsWith(ASSEMBLED_NOTE))
       assert.match(text, /## Task/)
+
+      const bigBrief = await h.write('big.md', `# Big brief\n\n${'a'.repeat(1024 * 1024 + 1)}\n`)
+      const bigOut = h.path('chain/3.md')
+      const bigRes = await finishBrief({
+        target: bigOut,
+        ready: { brief: bigBrief, briefSource: 'user' },
+        cwd: h.path('.'),
+      })
+      assert.equal(bigRes.source, 'user')
+      assert.ok(bigRes.rawHead?.startsWith('# Big brief'))
+
+      const partialTarget = await h.write('chain/4.md', 'Body only without heading\n')
+      const partialRes = await finishBrief({
+        target: partialTarget,
+        ready: {},
+        assembled: '# Heading from assembled transcript\n',
+        cwd: h.path('.'),
+      })
+      assert.equal(partialRes.source, 'agent')
+      assert.equal(partialRes.rawHead, 'Body only without heading\n')
     })
   })
 })

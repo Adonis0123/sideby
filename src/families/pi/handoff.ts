@@ -6,6 +6,8 @@ import { hasOption, promptAfterDashes } from '../shared/handoff-args.ts'
 export const piHandoff: FamilyHandoff = {
   starts: [],
   promptArgs: promptAfterDashes,
+  // WHY: pi 1.8's arg parser treats `--name=<val>` as an unknown flag when `<val>` starts with `-`, whereas `['--name', title]` takes any title (ADR-0121).
+  titleArgs: (title) => ['--name', title],
   // pi never starts a Handoff, so it never continues one of its own sessions with the user's arguments.
   continueArgs: () => [],
   resumeArgs: (id) => ['--session', id],

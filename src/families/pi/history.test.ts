@@ -3,9 +3,11 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { type FakeHome, withFakeHome } from '../../../testing/index.ts'
+import { processView } from '../../core/live-sessions-procs.ts'
 import type { Account } from '../../types.ts'
 import type { HistoryMessage } from '../history.ts'
 import { piHistory } from './history.ts'
+import { piLiveSessions } from './live-sessions.ts'
 
 const SID = 'b2c3d4e5-0000-4000-8000-000000000001'
 const jsonl = (recs: unknown[]) => `${recs.map((r) => JSON.stringify(r)).join('\n')}\n`
@@ -83,6 +85,58 @@ describe('pi history reader', () => {
       const text = JSON.stringify(parsed)
       for (const secret of ['REASONING_SECRET', 'TOOL_ARGS_SECRET', 'TOOL_OUTPUT_MARKER'])
         assert.ok(!text.includes(secret), secret)
+
+      await h.write(
+        FILE,
+        `${await (await import('node:fs/promises')).readFile(h.path(FILE), 'utf8')}${jsonl([{ type: 'session_info', name: 'Pi task title', timestamp: '2026-10-18T06:00:05.000Z' }])}`,
+      )
+      const namedFile = (await piHistory.list(a, [])).find((f) => f.path === h.path(FILE))!
+      const named = await piHistory.parse(namedFile, a)
+      assert.equal(named?.title, 'Pi task title')
+      assert.equal(named?.titleFrom, 'user')
+      const live = await piLiveSessions.read(
+        a,
+        processView({
+          processes: async () => [
+            { pid: 700, ppid: 1, startMs: Date.UTC(2026, 9, 18, 6, 0, 0), command: 'pi' },
+          ],
+          envVar: async () => undefined,
+          openFiles: async () => [],
+        }),
+        [],
+      )
+      assert.equal(live[0]?.title, 'Pi task title')
+      assert.equal(live[0]?.titleFrom, 'user')
+      await h.write(
+        FILE,
+        `${await (await import('node:fs/promises')).readFile(h.path(FILE), 'utf8')}${jsonl([
+          { type: 'session_info', name: 'Mid-file pi title', timestamp: '2026-10-18T06:00:05.500Z' },
+          msg('2026-10-18T06:00:05.600Z', {
+            role: 'assistant',
+            content: [{ type: 'text', text: 'x'.repeat(300 * 1024) }],
+          }),
+        ])}`,
+      )
+      const liveMid = await piLiveSessions.read(
+        a,
+        processView({
+          processes: async () => [
+            { pid: 700, ppid: 1, startMs: Date.UTC(2026, 9, 18, 6, 0, 0), command: 'pi' },
+          ],
+          envVar: async () => undefined,
+          openFiles: async () => [],
+        }),
+        [],
+      )
+      assert.equal(liveMid[0]?.title, 'Mid-file pi title')
+      assert.equal(liveMid[0]?.titleFrom, 'user')
+      await h.write(
+        FILE,
+        `${await (await import('node:fs/promises')).readFile(h.path(FILE), 'utf8')}${jsonl([{ type: 'session_info', name: '', timestamp: '2026-10-18T06:00:06.000Z' }])}`,
+      )
+      const cleared = await piHistory.parse(namedFile, a)
+      assert.equal(cleared?.title, 'Rename the login route')
+      assert.equal(cleared?.titleFrom, 'prompt')
     })
   })
 

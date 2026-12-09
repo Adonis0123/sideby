@@ -6,6 +6,8 @@ import type { Runtime } from '../runtime.ts'
 import type { Account } from '../types.ts'
 import { aliasesByAccount } from './accounts.ts'
 import { aliasArgs, aliasRefs } from './config.ts'
+import type { LiveTitleSource } from './handoff-title.ts'
+import { type ReferenceFields, referenceText, sessionLabel, shortId } from './live-sessions-format.ts'
 import { type LiveSessionDeps, type ProcessInfo, processView, systemDeps } from './live-sessions-procs.ts'
 import type { SessionRun } from './run-link.ts'
 import {
@@ -27,6 +29,8 @@ export interface LiveSession {
   sessionId: string
   /** The Host's own title for the Session, or the working directory name when the Host has none. */
   title: string
+  /** Where `title` came from (`user`, `host`, or `fallback`), when the reader knows (ADR-0121). */
+  titleFrom?: LiveTitleSource
   /** `<accountLabel> · <title> · <first 8 of sessionId>`. */
   label: string
   /** The first matching row of the status table (spec §3.32 step 1, `STATUS_RULES` in session-status.ts). */
@@ -73,11 +77,7 @@ export interface LiveSessionsResult {
 
 export type SessionCopyAs = 'reference' | 'id' | 'resume'
 
-export const shortId = (id: string): string => id.slice(0, 8)
-
-/** `<accountLabel> · <title> · <first 8 of id>`; a Session without a title leaves its part out. */
-export const sessionLabel = (accountLabel: string, title: string, id: string): string =>
-  [accountLabel, title, shortId(id)].filter(Boolean).join(' · ')
+export { type ReferenceFields, referenceText, sessionLabel, shortId }
 
 /** Display names of the Started From ids sideby knows; any other id is shown as it is. */
 const STARTED_FROM_NAMES: Readonly<Record<string, string>> = {
@@ -136,6 +136,7 @@ export function toLiveSession(account: Account, accountLabel: string, raw: RawLi
     family: account.family,
     sessionId: raw.sessionId,
     title,
+    ...(raw.titleFrom ? { titleFrom: raw.titleFrom } : {}),
     label: sessionLabel(accountLabel, title, raw.sessionId),
     status: raw.status,
     ...(raw.cwd ? { cwd: raw.cwd } : {}),
@@ -270,31 +271,6 @@ export async function listLiveSessions(
     problems: [...new Set(problems)],
     ...(partial ? { partial: true } : {}),
   }
-}
-
-export type ReferenceFields = Pick<
-  LiveSession,
-  'accountLabel' | 'sessionId' | 'title' | 'cwd' | 'transcript' | 'guessed' | 'resumeCommand'
->
-
-export function referenceText(s: ReferenceFields, lang: 'en' | 'zh'): string {
-  const id = shortId(s.sessionId)
-  if (lang === 'zh') {
-    const parts = [
-      `${s.accountLabel} 的会话 ${id}${s.title ? `（${s.title}）` : ''}${s.guessed ? '（最新会话，推测）' : ''}`,
-    ]
-    if (s.cwd) parts.push(`工作目录 ${s.cwd}`)
-    if (s.transcript) parts.push(`记录在 ${s.transcript}`)
-    const tail = s.transcript ? '去读它的记录了解上下文。' : `用 \`${s.resumeCommand}\` 恢复它。`
-    return `${parts.join('，')}。${tail}`
-  }
-  const parts = [
-    `${s.accountLabel}'s session ${id}${s.title ? ` (${s.title})` : ''}${s.guessed ? ' (its newest session, a guess)' : ''}`,
-  ]
-  if (s.cwd) parts.push(`working directory ${s.cwd}`)
-  if (s.transcript) parts.push(`record at ${s.transcript}`)
-  const tail = s.transcript ? 'Read its record for the context.' : `Resume it with \`${s.resumeCommand}\`.`
-  return `${parts.join(', ')}. ${tail}`
 }
 
 /** The text a copy button copies: the Session Reference (default), the bare id, or the resume command. */

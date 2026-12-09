@@ -30,7 +30,7 @@ src/
 │                   identity.ts (email/org reader helpers)
 │                 Handoff & Auto Handoff:
 │                   handoff.ts (ranking for `sideby next`),
-│                   handoff-select.ts, handoff-run.ts, handoff-chain.ts, handoff-brief.ts, handoff-doctor.ts,
+│                   handoff-select.ts, handoff-run.ts, handoff-chain.ts, handoff-brief.ts, handoff-title.ts, handoff-doctor.ts,
 │                   handoff-enable.ts, handoff-overview.ts, handoff-rules.ts, handoff-status.ts (Auto Handoff, §3.17)
 │                 Tuning, model, Host settings & Claude features:
 │                   tuning.ts (pure Compaction Threshold replay, §3.18; per-Family readers in families/<id>/tuning.ts),
@@ -48,7 +48,7 @@ src/
 │                 Sessions, history, messaging & Orca:
 │                   session-status.ts, session-select.ts, session-handoffs.ts, session-open.ts (`sessions open`, ADR-0113),
 │                   session-restart.ts (`sessions restart`, ADR-0112), run-link.ts (orchestrator Run Board link, ADR-0041),
-│                   live-sessions-procs.ts, live-sessions-title.ts, live-sessions-copy.ts (Live Sessions helpers, §3.32),
+│                   live-sessions-procs.ts, live-sessions-format.ts, live-sessions-title.ts, live-sessions-copy.ts (Live Sessions helpers, §3.32),
 │                   messages.ts (cross-session Messages, §3.32, ADR-0040), prompt-origin.ts (human vs injected prompt detection),
 │                   history.ts, history-index.ts (SQLite index, ADR-0042), history-group.ts, history-project.ts,
 │                   history-open.ts (`history open`, ADR-0098), project-categories.ts (plugin categories, ADR-0044),

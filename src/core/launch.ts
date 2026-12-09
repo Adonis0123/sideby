@@ -5,6 +5,7 @@ import { delimiter, join } from 'node:path'
 import type { HookBus } from '../plugins/bus.ts'
 import type { Account, Env, FamilyDef } from '../types.ts'
 import { lstatOrNull, realpathOrNull } from './fs-safe.ts'
+import { stripControlChars } from './handoff-title.ts'
 import { LAUNCH_PROMPTS_ENV, launchPromptMarks } from './prompt-origin.ts'
 
 export interface PreparedLaunch {
@@ -35,6 +36,8 @@ export type HostLaunch = Pick<
 > & {
   /** The Account the Host runs as, when sideby chose one: its Live Session can then grow the title (spec §3.32). */
   account?: Account
+  /** Canonical task title carried from an Auto Handoff chain, used for initial and fallback tab titles (ADR-0121). */
+  handoffTitle?: string
 }
 
 /**
@@ -176,10 +179,7 @@ export function launchCommand(opts: LaunchCommandOptions): { bin: string; args: 
       ? { bin: family.bin, args: [...base, ...family.login.args] }
       : { bin: family.bin, args: base, notice: family.login.hint }
   }
-  const keep =
-    opts.title && family.keepTitle && !opts.userArgs.some((a) => a.includes(family.keepTitle!.key))
-      ? family.keepTitle.args
-      : []
+  const keep = opts.title ? accountTitleSetup(family, '', opts.userArgs).keepArgs : []
   const args = [
     ...select,
     ...(family.defaultArgs?.(account, opts.userArgs) ?? []),
@@ -191,6 +191,17 @@ export function launchCommand(opts: LaunchCommandOptions): { bin: string; args: 
   return { bin: family.bin, args: opts.aiTask ? aiTaskArgs(family, args) : args }
 }
 
+/** Shared `accountTitle` setup for `prepareLaunch` and `resumeLaunch`: safe bracket title plus Host `keepTitle` args. */
+export function accountTitleSetup(
+  family: Pick<FamilyDef, 'keepTitle'>,
+  label: string,
+  args: readonly string[],
+): { title: string; keepArgs: readonly string[] } {
+  const title = stripControlChars(`[${label}]`)
+  const keepArgs =
+    family.keepTitle && !args.some((a) => a.includes(family.keepTitle!.key)) ? family.keepTitle.args : []
+  return { title, keepArgs }
+}
 /** The arguments of an AI Task's Launch, without the Family's permission bypasses (ADR-0031). */
 function aiTaskArgs(family: FamilyDef, args: string[]): string[] {
   return family.aiTaskArgs ? family.aiTaskArgs(args) : args
@@ -253,9 +264,7 @@ export async function prepareLaunch(
   // A `launch.before` hook cannot add a bypass back into an AI Task either.
   const finalArgs = opts.aiTask && opts.command === 'run' ? aiTaskArgs(family, args) : args
   // Control characters would end the escape sequence early; labels are shell-safe names, so this is a guard only.
-  const title = opts.title
-    ? [...`[${env.SIDEBY_LABEL ?? account.ref}]`].filter((ch) => ch >= ' ' && ch !== '\x7f').join('')
-    : undefined
+  const title = opts.title ? stripControlChars(`[${env.SIDEBY_LABEL ?? account.ref}]`) : undefined
   return {
     account,
     family,
@@ -293,7 +302,14 @@ export function hostEnv(p: Pick<HostLaunch, 'args' | 'env'>): Env {
  */
 export function spawnHost(p: HostLaunch): { child: ChildProcess; exited: Promise<number> } {
   // OSC 0 sets the terminal's tab and window title; only on a terminal, never into a pipe.
-  if (p.title && process.stdout.isTTY) process.stdout.write(`\x1b]0;${p.title}\x07`)
+  if (p.title && process.stdout.isTTY) {
+    const cleanHandoff = p.handoffTitle ? stripControlChars(p.handoffTitle).trim() : ''
+    const initial =
+      cleanHandoff && p.title.startsWith('[') && p.title.endsWith(']')
+        ? `[${p.title.slice(1, -1)} · ${cleanHandoff}]`
+        : p.title
+    process.stdout.write(`\x1b]0;${initial}\x07`)
+  }
   // The handlers go in before the Host exists: once spawn() returns, the Host may already be running and a signal
   // can arrive before the next line, and with the default action it would end sideby instead of reaching the Host.
   // A handler only runs from the event loop, so `child` is always set by then.
@@ -340,6 +356,7 @@ export function spawnHost(p: HostLaunch): { child: ChildProcess; exited: Promise
         stopTitle = m.watchSessionTitle({
           ...watch,
           ...(orca ? { orca } : {}),
+          ...(p.handoffTitle ? { handoffTitle: p.handoffTitle } : {}),
           write: (t) => process.stdout.write(`\x1b]0;${t}\x07`),
         })
       })

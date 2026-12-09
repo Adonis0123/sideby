@@ -187,7 +187,7 @@ async function fromRollout(
   const title = cwd ? basename(cwd) : undefined
   return {
     sessionId,
-    ...(title ? { title } : {}),
+    ...(title ? { title, titleFrom: 'fallback' as const } : {}),
     status: 'unknown',
     ...(cwd ? { cwd } : {}),
     ...(extra.pid !== undefined ? { pid: extra.pid } : {}),
@@ -315,7 +315,10 @@ export const codexLiveSessions: LiveSessionReader = {
     )
     for (const s of out) {
       const named = names.get(s.sessionId)
-      if (named) s.title = named
+      if (named) {
+        s.title = named
+        s.titleFrom = 'host'
+      }
     }
     return out
   },

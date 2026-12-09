@@ -400,6 +400,12 @@ export interface FamilyHandoff {
   dirArgs?(dir: string): string[]
   /** Host arguments that start a new interactive session with this first prompt. */
   promptArgs(prompt: string): string[]
+  /**
+   * Optional Host arguments that name the new interactive session at launch (for example Claude Code's and pi's
+   * `--name`, ADR-0121). Public contract, additive only: Families without it receive the short task title at the
+   * start of `firstPrompt` instead.
+   */
+  titleArgs?(title: string): string[]
   /** The user's Host arguments for the next session of this Family: no resume, continue or old first prompt. */
   continueArgs(args: readonly string[]): string[]
   /** Host arguments that resume this session in the same Account. */

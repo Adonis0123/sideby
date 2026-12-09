@@ -1,7 +1,7 @@
 // Auto Handoff end to end with fake Hosts (spec §3.17): the parent ends a ready Host and starts the next Account in
 // the same terminal, never kills a Host that will not exit, stays when cancelled, and does nothing when it is off.
 import assert from 'node:assert/strict'
-import { chmod, readdir, readFile, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { describe, it } from 'node:test'
@@ -57,7 +57,11 @@ async function setup(h: FakeHome, handoff: object, accounts = ['001', '002']) {
   for (const a of accounts) await h.write(`.claude-${a}/projects/.keep`, '')
   await h.write(
     '.config/sideby/config.json',
-    JSON.stringify({ aliases: { cc001: 'claude:001' }, handoff, quota: { check: { claude: false } } }),
+    JSON.stringify({
+      aliases: { cc001: 'claude:001' },
+      handoff,
+      quota: { check: { claude: false, codex: false } },
+    }),
   )
   // The hook command must find a sideby with the hook entry on PATH; this one only answers the check.
   await writeFile(join(h.bin, 'sideby'), '#!/bin/sh\necho ok\n')
@@ -568,6 +572,131 @@ if (process.env.SIDEBY_HANDOFF_DIR) fs.writeFileSync(path.join(process.env.SIDEB
       assert.equal(starts[1]!.env.CLAUDE_CONFIG_DIR, h.path('.claude-001'))
       assert.deepEqual(starts[1]!.argv.slice(-2), ['--resume', 's1'])
       assert.equal(starts[1]!.env.SIDEBY_HANDOFF_RUN, undefined)
+    })
+  })
+
+  it('persists the chain title in chain.json, passes --name to Claude and Task prefix to Codex without leaking secrets (ADR-0121)', async () => {
+    await withFakeHome(async (h) => {
+      const transcript = await h.write(
+        '.claude-001/projects/-work/s1.jsonl',
+        `${JSON.stringify({ type: 'ai-title', aiTitle: 'Fix billing retry' })}\n`,
+      )
+      await fakeHost(h, 'claude', {
+        sleep: 20,
+        onStart: `
+if (process.argv.includes('--')) process.exit(0)
+const dir = process.env.SIDEBY_HANDOFF_DIR
+if (dir) {
+  const readyTmp = path.join(dir, 'ready.json.tmp')
+  fs.writeFileSync(readyTmp, JSON.stringify({
+    runId: process.env.SIDEBY_HANDOFF_RUN,
+    at: new Date().toISOString(),
+    trigger: 'manual',
+    sessionId: 's1',
+    transcriptPath: ${JSON.stringify(transcript)},
+  }))
+  fs.renameSync(readyTmp, path.join(dir, 'ready.json'))
+}
+`,
+      })
+      const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 })
+      const code = await runWithHandoff(rt, 'cc001', [], { err: () => {}, stdin: terminal() })
+      assert.equal(code, 0)
+      const starts = (await readHostLog(h, 'claude')).filter((r) => r.argv)
+      assert.equal(starts.length, 2)
+      const hop2Args = starts[1]!.argv!
+      const nameIdx = hop2Args.indexOf('--name')
+      assert.ok(nameIdx !== -1 && nameIdx < hop2Args.indexOf('--'), `expected --name before --: ${hop2Args}`)
+      assert.equal(hop2Args[nameIdx + 1], 'Fix billing retry')
+      assert.doesNotMatch(hop2Args[hop2Args.length - 1]!, /^Task:/)
+      const chains = await readdir(join(rt.paths.stateDir, 'handoffs'))
+      const chain = await readJsonFile<ChainFile>(
+        join(rt.paths.stateDir, 'handoffs', chains[0]!, FILES.chain),
+      )
+      assert.equal(chain?.title, 'Fix billing retry')
+    })
+
+    await withFakeHome(async (h) => {
+      await fakeHost(h, 'claude', {
+        sleep: 20,
+        onStart: `
+const dir = process.env.SIDEBY_HANDOFF_DIR
+if (dir) {
+  fs.writeFileSync(path.join(dir, '1-claude-001.md'), '# Migrate queue worker\\n\\nDone\\n<!-- handoff brief complete -->\\n')
+  const readyTmp = path.join(dir, 'ready.json.tmp')
+  fs.writeFileSync(readyTmp, JSON.stringify({
+    runId: process.env.SIDEBY_HANDOFF_RUN,
+    at: new Date().toISOString(),
+    trigger: 'manual',
+    brief: path.join(dir, '1-claude-001.md'),
+    briefSource: 'agent',
+    sessionId: 's1',
+  }))
+  fs.renameSync(readyTmp, path.join(dir, 'ready.json'))
+}
+`,
+      })
+      await fakeHost(h, 'codex', { onStart: 'process.exit(0)' })
+      await h.write('.codex/auth.json', JSON.stringify({ tokens: {} }))
+      const rt = await setup(h, { auto: true, sameFamily: false, otherFamilies: true, countdownSeconds: 0 }, [
+        '001',
+      ])
+      const code = await runWithHandoff(rt, 'cc001', [], { err: () => {}, stdin: terminal() })
+      assert.equal(code, 0)
+      const codexStarts = (await readHostLog(h, 'codex')).filter((r) => r.argv)
+      assert.equal(codexStarts.length, 1)
+      const prompt = codexStarts[0]!.argv!.at(-1)!
+      assert.match(prompt, /^Task: Migrate queue worker\. This task was handed over from claude:001/)
+      assert.doesNotMatch(prompt, /--name/)
+    })
+
+    // F02 + F03: outside transcriptPath is ignored and credential-prefixed titles never enter chain.json or argv.
+    await withFakeHome(async (h) => {
+      const outside = await h.write(
+        'outside.jsonl',
+        `${JSON.stringify({ type: 'custom-title', customTitle: 'Leaked outside title' })}\n`,
+      )
+      const outsideBrief = await h.write('outside-brief.md', '# Leaked outside brief\n\nBody\n')
+      await mkdir(h.path('.claude-001/projects/-work'), { recursive: true })
+      await symlink(outside, h.path('.claude-001/projects/-work/s1.jsonl'))
+      await fakeHost(h, 'claude', {
+        sleep: 20,
+        onStart: `
+if (process.argv.includes('--')) process.exit(0)
+const dir = process.env.SIDEBY_HANDOFF_DIR
+if (dir) {
+  fs.writeFileSync(path.join(dir, '1-claude-001.md'), '# Rotate sk-1234567890abcdef\\n\\nDone\\n<!-- handoff brief complete -->\\n')
+  const readyTmp = path.join(dir, 'ready.json.tmp')
+  fs.writeFileSync(readyTmp, JSON.stringify({
+    runId: process.env.SIDEBY_HANDOFF_RUN,
+    at: new Date().toISOString(),
+    trigger: 'manual',
+    brief: ${JSON.stringify(outsideBrief)},
+    briefSource: 'agent',
+    sessionId: 's1',
+    transcriptPath: ${JSON.stringify(outside)},
+  }))
+  fs.renameSync(readyTmp, path.join(dir, 'ready.json'))
+}
+`,
+      })
+      const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 })
+      const errs: string[] = []
+      const code = await runWithHandoff(rt, 'cc001', [], { err: (l) => errs.push(l), stdin: terminal() })
+      assert.equal(code, 0)
+      const starts = (await readHostLog(h, 'claude')).filter((r) => r.argv)
+      assert.equal(starts.length, 2)
+      const hop2Args = starts[1]!.argv!.join(' ')
+      assert.doesNotMatch(hop2Args, /Leaked outside title|Leaked outside brief|sk-1234567890/)
+      assert.ok(
+        errs.some((l) => /credential prefix/i.test(l)),
+        `expected stderr warning: ${errs.join('\n')}`,
+      )
+      const chains = await readdir(join(rt.paths.stateDir, 'handoffs'))
+      const chain = await readJsonFile<ChainFile>(
+        join(rt.paths.stateDir, 'handoffs', chains[0]!, FILES.chain),
+      )
+      assert.equal(chain?.title, undefined)
     })
   })
 })

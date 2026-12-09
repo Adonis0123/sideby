@@ -49,6 +49,10 @@ const created: OrcaDeps['run'] = async () => ({
   }),
 })
 
+async function waitUntil(ready: () => boolean): Promise<void> {
+  for (let i = 0; i < 50 && !ready(); i++) await new Promise((r) => setTimeout(r, 10))
+}
+
 async function firstTitle(h: FakeHome, orca?: Pick<OrcaDeps, 'run'>): Promise<string | undefined> {
   const written: string[] = []
   const stop = watchSessionTitle({
@@ -64,7 +68,7 @@ async function firstTitle(h: FakeHome, orca?: Pick<OrcaDeps, 'run'>): Promise<st
     everyMs: 1000,
   })
   try {
-    for (let i = 0; i < 50 && !written.length; i++) await new Promise((r) => setTimeout(r, 10))
+    await waitUntil(() => written.length > 0)
   } finally {
     stop()
   }
@@ -169,6 +173,82 @@ describe('tab title in an Orca task worktree (ADR-0105)', () => {
       assert.equal(await codexTitleDirect(codexDir, 'cx002', undefined, cUpdated!.cache, dayNow), undefined)
       await h.write('.codex-002/sessions/2026/10/20/rollout-b.jsonl', '{}\n')
       assert.equal(await codexTitleDirect(codexDir, 'cx002', undefined, cUpdated!.cache, dayNow), undefined)
+
+      // ADR-0121: transcript custom-title counts as user-named (beating worktreeName), a later rename updates the cache,
+      // and handoffTitle heals generic handoff titles while keeping user renames intact.
+      await session(h, { name: 'repo-3f', nameSource: 'derived' })
+      await h.write(
+        '.claude-002/projects/-w-repo/61230c3d-1111-4111-8111-111111111111.jsonl',
+        `${JSON.stringify({ type: 'ai-title', aiTitle: 'Sideby 任务交接续做' })}\n`,
+      )
+      const healed = await claudeTitleDirect(
+        account(h).dir,
+        'cc002',
+        901,
+        undefined,
+        undefined,
+        undefined,
+        'Real task title',
+      )
+      assert.equal(healed?.title, '[cc002 · Real task title · 61230c3d]')
+      await h.write(
+        '.claude-002/projects/-w-repo/61230c3d-1111-4111-8111-111111111111.jsonl',
+        `${JSON.stringify({ type: 'ai-title', aiTitle: 'Sideby 任务交接续做' })}\n${JSON.stringify({ type: 'custom-title', customTitle: 'Custom via transcript' })}\n`,
+      )
+      const custom1 = await claudeTitleDirect(
+        account(h).dir,
+        'cc002',
+        901,
+        'lane-x-fake-task',
+        healed?.cache,
+        undefined,
+        'Real task title',
+      )
+      assert.equal(custom1?.title, '[cc002 · Custom via transcript · 61230c3d]')
+      await h.write(
+        '.claude-002/projects/-w-repo/61230c3d-1111-4111-8111-111111111111.jsonl',
+        `${JSON.stringify({ type: 'custom-title', customTitle: 'Renamed again' })}\n`,
+      )
+      const custom2 = await claudeTitleDirect(
+        account(h).dir,
+        'cc002',
+        901,
+        'lane-x-fake-task',
+        custom1?.cache,
+        undefined,
+        'Real task title',
+      )
+      assert.equal(custom2?.title, '[cc002 · Renamed again · 61230c3d]')
+
+      await session(h, { name: 'repo-3f', nameSource: 'derived' })
+      await h.write(
+        '.claude-002/projects/-w-repo/61230c3d-1111-4111-8111-111111111111.jsonl',
+        `${JSON.stringify({ type: 'ai-title', aiTitle: 'Sideby handoff' })}\n`,
+      )
+      const seen: string[] = []
+      const stopWatch = watchSessionTitle({
+        account: account(h),
+        accountLabel: 'cc002',
+        pid: 901,
+        deps,
+        handoffTitle: 'Handed over task',
+        write: (t) => seen.push(t),
+        firstMs: 1,
+        everyMs: 15,
+      })
+      try {
+        await waitUntil(() => seen.length >= 1)
+        assert.equal(seen[0], '[cc002 · Handed over task · 61230c3d]')
+        await session(h, {
+          sessionId: '99999999-2222-4222-8222-222222222222',
+          name: 'fresh task',
+          nameSource: 'derived',
+        })
+        await waitUntil(() => seen.length >= 2)
+        assert.equal(seen[1], '[cc002 · fresh task · 99999999]')
+      } finally {
+        stopWatch()
+      }
     })
   })
 })

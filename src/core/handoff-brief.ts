@@ -1,9 +1,8 @@
 // Finishing a Handoff Brief before the next Account starts (spec §3.17 "Handoff Brief"): keep what the session or
 // the user wrote, else what sideby put together from the session's records, and add the repository state. No model.
 import { execFile } from 'node:child_process'
-import { readFile } from 'node:fs/promises'
 import { promisify } from 'node:util'
-import { writeFileAtomic } from './fs-safe.ts'
+import { openRegularFile, writeFileAtomic } from './fs-safe.ts'
 import { BRIEF_DONE, type ReadyFile } from './handoff-chain.ts'
 
 const run = promisify(execFile)
@@ -41,13 +40,19 @@ export async function gitSection(cwd: string): Promise<string> {
   return `${out.join('\n')}\n`
 }
 
+const MAX_TITLE_HEAD_CHARS = 16 * 1024
+
 async function nonEmpty(path: string | undefined): Promise<string | null> {
   if (!path) return null
+  const opened = await openRegularFile(path)
+  if (!opened.ok) return null
   try {
-    const text = await readFile(path, 'utf8')
+    const text = await opened.handle.readFile('utf8')
     return text.trim() ? text : null
   } catch {
     return null
+  } finally {
+    await opened.handle.close().catch(() => {})
   }
 }
 
@@ -67,13 +72,14 @@ export async function finishBrief(opts: {
   ready: Pick<ReadyFile, 'brief' | 'briefSource'>
   assembled?: string
   cwd: string
-}): Promise<{ path: string; source: 'agent' | 'sideby' | 'user' }> {
+}): Promise<{ path: string; source: 'agent' | 'sideby' | 'user'; rawHead?: string }> {
   let body = await nonEmpty(opts.ready.brief)
   let source: 'agent' | 'sideby' | 'user' = opts.ready.briefSource ?? 'agent'
   if (!body) {
     body = await nonEmpty(opts.target)
     source = 'agent'
   }
+  const rawHead = body ? body.slice(0, MAX_TITLE_HEAD_CHARS) : undefined
   if (!body) {
     source = 'sideby'
     body = `${ASSEMBLED_NOTE}\n\n${opts.assembled ?? 'sideby could not read the previous session’s records.\n'}`
@@ -81,5 +87,5 @@ export async function finishBrief(opts: {
     body = `${body.trimEnd()}\n\n${UNFINISHED_NOTE}\n\n${opts.assembled}`
   const repo = await gitSection(opts.cwd)
   await writeFileAtomic(opts.target, `${body.trimEnd()}\n${repo ? `\n${repo}` : ''}`, 0o600)
-  return { path: opts.target, source }
+  return { path: opts.target, source, ...(rawHead ? { rawHead } : {}) }
 }

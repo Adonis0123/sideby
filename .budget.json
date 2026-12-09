@@ -422,7 +422,7 @@
     }
   },
   "tests": {
-    "total": 1412,
+    "total": 1416,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 4,
@@ -487,14 +487,15 @@
       "src/core/handoff-doctor.test.ts": 2,
       "src/core/handoff-enable.test.ts": 7,
       "src/core/handoff-rules.test.ts": 3,
-      "src/core/handoff-run.test.ts": 12,
+      "src/core/handoff-run.test.ts": 13,
       "src/core/handoff-select.test.ts": 15,
       "src/core/handoff-status.test.ts": 4,
+      "src/core/handoff-title.test.ts": 2,
       "src/core/handoff.test.ts": 17,
       "src/core/history-group.test.ts": 2,
       "src/core/history-plugins.test.ts": 5,
       "src/core/history-project.test.ts": 4,
-      "src/core/history.test.ts": 26,
+      "src/core/history.test.ts": 27,
       "src/core/identity.test.ts": 3,
       "src/core/inbound.test.ts": 5,
       "src/core/launch.test.ts": 2,
@@ -942,6 +943,12 @@
         "reason": "reproduce two bugs by failing first: local build dangling node_modules after worktree deletion (ADR-0024) and stale hook path after Local Build switch in long-running sessions",
         "from": 1410,
         "to": 1412
+      },
+      {
+        "date": "2026-12-09",
+        "reason": "ADR-0121: pure handoff-title logic, chain.json title persistence & argv propagation, and history chain title inheritance",
+        "from": 1412,
+        "to": 1416
       }
     ]
   },

@@ -5,12 +5,17 @@ import { execFile } from 'node:child_process'
 import { watch } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { claudeTranscript, claudeTranscriptTitle } from '../families/claude/live-sessions.ts'
+import { codexSessionTitle } from '../families/codex/live-sessions.ts'
+import { grokSessionTitle } from '../families/grok/live-sessions.ts'
+import { optionValue } from '../families/shared/handoff-args.ts'
 import { HOOK_FAMILIES } from '../handoff/hook.ts'
 import { firstPrompt, windowText } from '../handoff/messages.ts'
 import type { Runtime } from '../runtime.ts'
 import type { Account, Env, HandoffHookEvent } from '../types.ts'
 import { aliasArgs } from './config.ts'
 import { UserError } from './errors.ts'
+import { lstatOrNull, realpathOrNull } from './fs-safe.ts'
 import type { PickRecord } from './handoff.ts'
 import { finishBrief } from './handoff-brief.ts'
 import {
@@ -28,8 +33,12 @@ import {
   writeJsonFile,
 } from './handoff-chain.ts'
 import type { HandoffDecision, UsedAccount } from './handoff-select.ts'
+import { extractBriefTitle, resolveNextHandoffTitle } from './handoff-title.ts'
 import { beforeDashes, type PreparedLaunch, runHost, sidebyBinProblem, spawnHost } from './launch.ts'
+import { isInside } from './live-sessions-procs.ts'
+import { ORCA_NAME_MS } from './live-sessions-title.ts'
 import { withoutArgs } from './network.ts'
+import { orcaWorktreeName } from './orca-terminals.ts'
 import { quotaPressure } from './quota-levels.ts'
 import { withClaudeDirs, withClaudeSessionHooks } from './session-hooks.ts'
 
@@ -157,6 +166,106 @@ interface Hop {
   /** The user's Host arguments for this hop (an Alias's arguments included for the first). */
   args: string[]
   prompt?: string
+  /** Canonical task title for this hop's tab display (ADR-0121). */
+  title?: string
+  /** Safe short task title passed through `FamilyHandoff.titleArgs` (`--name`, ADR-0121). */
+  launchTitle?: string
+}
+
+const SAFE_SESSION_ID = /^[A-Za-z0-9._-]+$/
+
+/** True when a session id from `ready.json` cannot traverse directories or inject path separators (ADR-0121). */
+function safeSessionId(id: string | undefined): id is string {
+  return typeof id === 'string' && SAFE_SESSION_ID.test(id) && id !== '.' && id !== '..'
+}
+
+/**
+ * Verifies a Brief path before reading it: must be a real regular file (never a symlink) inside the chain directory
+ * and match one of this hop's expected Brief paths (`brief` or `user-<runId>.md`, ADR-0121).
+ */
+async function safeChainBrief(
+  chainDirPath: string,
+  allowed: readonly string[],
+  candidate: string | undefined,
+): Promise<string | undefined> {
+  if (!candidate) return undefined
+  const st = await lstatOrNull(candidate)
+  if (!st || st.isSymbolicLink() || !st.isFile()) return undefined
+  const [realDir, realFile] = await Promise.all([realpathOrNull(chainDirPath), realpathOrNull(candidate)])
+  if (!realDir || !realFile || !isInside(realDir, realFile)) return undefined
+  const allowedReal = await Promise.all(allowed.map((p) => realpathOrNull(p)))
+  if (!allowedReal.some((p) => p === realFile)) return undefined
+  return realFile
+}
+
+/**
+ * Verifies a transcript path before reading it: must be a real regular file (never a symlink) inside the outgoing
+ * Account's own session directory, so a writable chain folder cannot redirect the parent process (ADR-0121).
+ */
+async function safeAccountTranscript(
+  account: Account,
+  candidate: string | undefined,
+): Promise<string | undefined> {
+  if (!candidate) return undefined
+  const st = await lstatOrNull(candidate)
+  if (!st || st.isSymbolicLink() || !st.isFile()) return undefined
+  const root =
+    account.family === 'claude'
+      ? join(account.dir, 'projects')
+      : account.family === 'codex' || account.family === 'grok' || account.family === 'pi'
+        ? join(account.dir, 'sessions')
+        : account.dir
+  const [realRoot, realFile] = await Promise.all([realpathOrNull(root), realpathOrNull(candidate)])
+  if (!realRoot || !realFile || !isInside(realRoot, realFile)) return undefined
+  return realFile
+}
+
+/** Reads the outgoing session's title from persistent Host files after exit (ADR-0121). */
+async function readOutgoingTitle(
+  account: Account,
+  hopArgs: readonly string[],
+  verifiedId: string | undefined,
+  verifiedTranscript: string | undefined,
+  injectedTitle: string | undefined,
+  cwd: string,
+): Promise<{ userTitle?: string; hostTitle?: string }> {
+  const argName =
+    account.family === 'claude' || account.family === 'pi'
+      ? optionValue(hopArgs, ['-n', '--name'])
+      : undefined
+  let userTitle: string | undefined
+  let hostTitle: string | undefined
+  if (account.family === 'claude') {
+    const transcript =
+      verifiedTranscript ??
+      (verifiedId
+        ? await safeAccountTranscript(account, claudeTranscript(account.dir, cwd, verifiedId))
+        : undefined)
+    if (transcript) {
+      const t = await claudeTranscriptTitle(transcript, undefined, { raw: true }).catch(
+        (): { title?: string; fromUser: boolean } => ({
+          fromUser: false,
+        }),
+      )
+      if (t.fromUser && t.title) userTitle = t.title
+      else if (t.title) hostTitle = t.title
+    }
+  } else if (account.family === 'codex' && verifiedId) {
+    hostTitle = await codexSessionTitle(account.dir, verifiedId).catch(() => undefined)
+  } else if (account.family === 'grok' && verifiedId) {
+    const g = await grokSessionTitle(account.dir, cwd, verifiedId, { raw: true }).catch(
+      (): { title?: string; titleFrom?: 'user' | 'host' } => ({}),
+    )
+    if (g.titleFrom === 'user' && g.title) userTitle = g.title
+    else if (g.title) hostTitle = g.title
+  }
+  const chosenUser = userTitle ?? argName
+  // WHY: sideby's own `--name` injection writes Claude `custom-title`; an unchanged injected name is not a new `/rename` (ADR-0121).
+  const effectiveUser = chosenUser && injectedTitle && chosenUser === injectedTitle ? undefined : chosenUser
+  return {
+    ...(effectiveUser ? { userTitle: effectiveUser } : {}),
+    ...(hostTitle ? { hostTitle } : {}),
+  }
 }
 
 export { beforeDashes }
@@ -281,6 +390,17 @@ export async function runWithHandoff(
   let hop: Hop = { ref, args: [...aliasArgs(own), ...userArgs] }
   let n = 1
   const chainSettings = join(rt.paths.stateDir, 'handoff', 'chains', `${chain}-claude.json`)
+  // WHY: resolve Orca CLI task worktree name once per chain (ADR-0105, ADR-0121) without spawning Orca outside Orca.
+  const chainWorktreeName: Promise<string | undefined> = rt.env.ORCA_TERMINAL_HANDLE
+    ? import('../panel/orca.ts')
+        .then((m) =>
+          Promise.race([
+            orcaWorktreeName(m.systemOrca(rt.env, { timeoutMs: ORCA_NAME_MS }), rt.env),
+            new Promise<undefined>((r) => setTimeout(() => r(undefined), ORCA_NAME_MS).unref()),
+          ]),
+        )
+        .catch(() => undefined)
+    : Promise.resolve(undefined)
   // The Pick Record of the hop about to start (ADR-0083): taken back unless that Host really starts.
   let picked: PickRecord | undefined
   const dropPicked = async () => {
@@ -336,14 +456,21 @@ export async function runWithHandoff(
       }
       // Where sideby cannot add to `--settings` (the user gave their own), Claude Code asks to trust the folder.
       if (!dirInSettings) extra.push(...(h.dirArgs?.(dir) ?? []))
+      const injectedTitle = hop.launchTitle && h.titleArgs ? hop.launchTitle : undefined
+      if (injectedTitle && h.titleArgs) extra.push(...h.titleArgs(injectedTitle))
       const args = beforeDashes(mergeNet ? withoutNetwork(launch) : launch.args, extra)
       // Later hops carry no `--` of their own (continueArgs drops it), so the prompt goes after a fresh one.
       if (hop.prompt) args.push(...h.promptArgs(hop.prompt))
-      hops.hops.push({ ref: account.ref, startedAt: new Date().toISOString() })
+      hops.hops.push({
+        ref: account.ref,
+        startedAt: new Date().toISOString(),
+        ...(injectedTitle ? { runId, injectedTitle } : {}),
+      })
       await writeJsonFile(join(dir, FILES.chain), hops)
       if (launch.notice) io.err(launch.notice)
       if (!canStart) {
-        return await started({ ...launch, args, env }).exited
+        return await started({ ...launch, args, env, ...(hop.title ? { handoffTitle: hop.title } : {}) })
+          .exited
       }
 
       // Plan writes run one after another, and none lands after this hop is over: a late one would carry this
@@ -383,7 +510,7 @@ export async function runWithHandoff(
       }
       await writePlan()
       const refresh = setInterval(() => void writePlan(), PLAN_REFRESH_MS)
-      const host = started({ ...launch, args, env })
+      const host = started({ ...launch, args, env, ...(hop.title ? { handoffTitle: hop.title } : {}) })
       const exited = host.exited.then((code) => ({ kind: 'exit' as const, code }))
       // Nothing to move on to (or better to wait): leave the session alone, keep listening (the user may still ask to
       // move on while it waits, ADR-0018), and say why once it ends.
@@ -452,18 +579,48 @@ export async function runWithHandoff(
       }
 
       const ready = outcome.ready
+      const cwd = process.cwd()
+      const verifiedTranscript = await safeAccountTranscript(account, ready.transcriptPath)
+      // WHY: when ready.json named a transcriptPath that failed validation (symlink or outside account dir), do not
+      // fall back to ready.sessionId lest family readers open that same rejected path via ID lookup (ADR-0121).
+      const transcriptRejected = Boolean(ready.transcriptPath && !verifiedTranscript)
+      const verifiedId = !transcriptRejected && safeSessionId(ready.sessionId) ? ready.sessionId : undefined
       const assembled = await h
         .briefFromSession?.(account, {
-          ...(ready.sessionId ? { id: ready.sessionId } : {}),
-          ...(ready.transcriptPath ? { transcriptPath: ready.transcriptPath } : {}),
+          ...(verifiedId ? { id: verifiedId } : {}),
+          ...(verifiedTranscript ? { transcriptPath: verifiedTranscript } : {}),
         })
         .catch(() => undefined)
+      const expectedBriefs = [brief, join(dir, `user-${runId}.md`)]
+      const verifiedBrief = await safeChainBrief(dir, expectedBriefs, ready.brief)
+      const safeReady: ReadyFile = {
+        ...ready,
+        ...(verifiedBrief ? { brief: verifiedBrief } : { brief: undefined }),
+      }
       const done = await finishBrief({
         target: brief,
-        ready,
+        ready: safeReady,
         ...(assembled ? { assembled } : {}),
-        cwd: process.cwd(),
+        cwd,
       })
+      const [outgoingTitle, worktreeTitle] = await Promise.all([
+        readOutgoingTitle(account, hop.args, verifiedId, verifiedTranscript, injectedTitle, cwd),
+        chainWorktreeName,
+      ])
+      const briefTitle = extractBriefTitle(done.rawHead)
+      const resolved = resolveNextHandoffTitle({
+        isFirstHop: n === 1,
+        ...outgoingTitle,
+        ...(worktreeTitle ? { worktreeTitle } : {}),
+        ...(hops.title ? { chainTitle: hops.title } : {}),
+        ...(briefTitle ? { briefTitle } : {}),
+      })
+      if (resolved.blocked)
+        io.err(
+          'sideby: skipped a task title that looks like a credential prefix; kept a safe fallback or left it unset.',
+        )
+      if (resolved.title) hops.title = resolved.title
+      else delete hops.title
       const last = hops.hops[hops.hops.length - 1]!
       Object.assign(last, {
         trigger: ready.trigger,
@@ -508,10 +665,20 @@ export async function runWithHandoff(
         return ended.code
       }
       io.err(`sideby: handing over from ${account.ref} to ${next.ref}`)
+      const nextHandoff = rt.families.get(next.family)?.handoff
+      const argTitle = hops.title
+      const usesTitleArgs = Boolean(argTitle && nextHandoff?.titleArgs)
       hop = {
         ref: next.ref,
         args: next.family === account.family ? h.continueArgs(hop.args) : [],
-        prompt: firstPrompt(account.ref, done.path, ready.trigger),
+        prompt: firstPrompt(
+          account.ref,
+          done.path,
+          ready.trigger,
+          !usesTitleArgs && argTitle ? { taskTitle: argTitle } : undefined,
+        ),
+        ...(hops.title ? { title: hops.title } : {}),
+        ...(usesTitleArgs && argTitle ? { launchTitle: argTitle } : {}),
       }
       n++
     }

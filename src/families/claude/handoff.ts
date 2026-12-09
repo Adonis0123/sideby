@@ -114,6 +114,8 @@ export const claudeHandoff: FamilyHandoff = {
   },
   dirArgs: (dir) => ['--add-dir', dir],
   promptArgs: promptAfterDashes,
+  // WHY: `--name=<title>` prevents a leading `-` in the task title from being parsed as another CLI flag (ADR-0121).
+  titleArgs: (title) => (title.startsWith('-') ? [`--name=${title}`] : ['--name', title]),
   continueArgs: (args) => carryArgs(args, CLAUDE_ARGS),
   resumeArgs: (id) => ['--resume', id],
   async eligibility(args) {

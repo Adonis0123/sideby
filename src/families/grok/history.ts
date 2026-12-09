@@ -143,10 +143,13 @@ export const grokHistory: HistoryReader = {
     const [summary] = await Promise.all([summaryWork, scanWork])
     if (!text.count) return undefined
     const kind = str(summary.session_kind)
-    const hostTitle = str(summary.generated_title)?.trim()
+    const generated = str(summary.generated_title)?.trim()
+    const summaryTitle = str(summary.session_summary)?.trim()
+    const hostTitle = generated || summaryTitle
+    const manual = Boolean(generated && summary.title_is_manual === true)
     const s: ParsedSession = {
       sessionId: basename(dir),
-      titleFrom: hostTitle ? 'host' : text.first ? 'prompt' : 'none',
+      titleFrom: manual ? 'user' : hostTitle ? 'host' : text.first ? 'prompt' : 'none',
       messages: text.count,
       script: Boolean(kind),
       prompts: text.prompts,

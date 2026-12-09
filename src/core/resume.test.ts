@@ -164,6 +164,64 @@ describe('resumeLaunch', () => {
       const kept = await chosen.resumeLaunch('claude', ['--resume', ID])
       assert.equal(kept.account, undefined)
       assert.equal(kept.launch.env.CLAUDE_CONFIG_DIR, '/picked')
+
+      // ADR-0121: with accountTitle enabled, main-account and explicit-env resume launches keep title watching and Codex keepTitle.
+      await h.write(
+        '.config/sideby/config.json',
+        JSON.stringify({
+          accountTitle: true,
+          claude: { shareMemory: true },
+          aliases: { ccmain: 'claude:main', cxmain: 'codex:main' },
+        }),
+      )
+      const mainOnly = '2c5075b8-0c86-41d1-b0fc-11866dd65550'
+      await h.write(`.claude/projects/-work-app/${mainOnly}.jsonl`, '{}\n')
+      await h.write(`.codex/sessions/2026/10/08/rollout-2026-10-08T09-00-00-${ID}.jsonl`, '{}\n')
+      await h.write('.codex/AGENTS.md', '# rules\n')
+      const titledRt = await createRuntime({ env, builtins })
+      const titledClaude = await titledRt.resumeLaunch('claude', ['--resume', mainOnly])
+      assert.equal(titledClaude.launch.title, '[ccmain]')
+      assert.equal(titledClaude.launch.account?.ref, 'claude:main')
+      const titledCodex = await titledRt.resumeLaunch('codex', ['resume', ID])
+      assert.equal(titledCodex.launch.title, '[cxmain]')
+      assert.deepEqual(titledCodex.launch.args.slice(0, 2), ['-c', 'tui.terminal_title=[]'])
+      const explicitRt = await createRuntime({
+        env: { ...env, CLAUDE_CONFIG_DIR: h.path('.claude-work') },
+        builtins,
+      })
+      const explicitClaude = await explicitRt.resumeLaunch('claude', ['--resume', ID])
+      assert.equal(explicitClaude.launch.title, '[claude:work]')
+      assert.equal(explicitClaude.launch.account?.ref, 'claude:work')
+      assert.equal(explicitClaude.launch.args.includes('--settings'), false)
+
+      // Unknown explicit select dir must not be tagged as Main Account.
+      const unknownRt = await createRuntime({
+        env: { ...env, CLAUDE_CONFIG_DIR: h.path('.claude-unregistered') },
+        builtins,
+      })
+      const unknownClaude = await unknownRt.resumeLaunch('claude', ['--resume', ID])
+      assert.equal(unknownClaude.launch.title, undefined)
+      assert.equal(unknownClaude.launch.account, undefined)
+
+      await h.write('.claude-work/proxy.env', 'ANTHROPIC_BASE_URL=https://example.invalid\n', 0o600)
+      await h.write('.config/network-guard/config.json', JSON.stringify({ guard: true, allow: ['US'] }))
+      let probed = false
+      const guardedRt = await createRuntime({
+        env: { ...env, CLAUDE_CONFIG_DIR: h.path('.claude-work') },
+        builtins,
+        network: {
+          fetcher: async () => {
+            probed = true
+            return 'ip=203.0.113.7\nloc=US\n'
+          },
+          print: 'p',
+          probe: async () => ({ reachable: false, error: 'ECONNREFUSED' }),
+          system: { platform: 'win32' },
+        },
+      })
+      const guardedExplicit = await guardedRt.resumeLaunch('claude', ['--resume', ID])
+      assert.equal(probed, true)
+      assert.equal(guardedExplicit.launch.title, '[claude:work]')
     })
   })
 

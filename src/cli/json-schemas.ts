@@ -2051,8 +2051,17 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
           ),
           title: Type.String({
             description:
-              "The host's own title for the session, or its working directory name when the host gives none; may be empty.",
+              "The session's display title: the host's own title, the Handoff chain title for a handed-over session, or its working directory name when none is available; may be empty.",
           }),
+          titleFrom: Type.Optional(
+            Type.Union(
+              ['user', 'host', 'fallback'].map((k) => Type.Literal(k)),
+              {
+                description:
+                  'Where `title` came from: an explicit user rename (`user`), a Host auto-title (`host`), or a folder/derived fallback (`fallback`); omitted when replaced by a Handoff chain title (ADR-0121).',
+              },
+            ),
+          ),
           label: Type.String({
             description: 'The Session Label: `<accountLabel> · <title> · <first 8 of sessionId>`.',
           }),

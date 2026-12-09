@@ -9,7 +9,7 @@ import { createRuntime } from '../runtime.ts'
 import { UserError } from './errors.ts'
 import type { LiveSession } from './live-sessions.ts'
 import type { LiveSessionDeps, ProcessInfo } from './live-sessions-procs.ts'
-import { earlierHops, readHandoffChains } from './session-handoffs.ts'
+import { earlierHops, readHandoffChains, withHandoffs } from './session-handoffs.ts'
 import { pickSession, selectSession } from './session-select.ts'
 
 const OLD = '05966d31-1111-4111-8111-111111111111'
@@ -72,6 +72,129 @@ describe('handed-over session ids', () => {
         chains[0]!.map((hop) => hop.at),
         ['mvt4ly8k', 'mvt4lyzz', 'mvt4lz00'].map((t) => Number.parseInt(t, 36)),
       )
+      // ADR-0121: chain.json title is read alongside run files and fills generic/fallback live titles without overriding real titles.
+      await h.write(`${CHAIN}/chain.json`, JSON.stringify({ hops: [], title: 'Billing audit' }))
+      const titled = await readHandoffChains(h.path('.local/state/sideby'))
+      assert.equal(titled[0]?.title, 'Billing audit')
+      const liveBase = {
+        account: 'claude:003',
+        accountLabel: 'cc003',
+        family: 'claude',
+        sessionId: LAST,
+        cwd: '/work/app',
+        status: 'idle' as const,
+        guessed: false,
+        resumeCommand: `sideby resume claude -- --resume ${LAST}`,
+        reference: 'old ref',
+      }
+      const [healed] = withHandoffs(titled, [
+        {
+          ...liveBase,
+          title: 'Sideby handoff continuation',
+          titleFrom: 'host' as const,
+          label: `cc003 · Sideby handoff continuation · ${LAST.slice(0, 8)}`,
+        },
+      ])
+      assert.equal(healed?.title, 'Billing audit')
+      assert.equal('titleFrom' in (healed ?? {}), false)
+      assert.equal(healed?.label, `cc003 · Billing audit · ${LAST.slice(0, 8)}`)
+      assert.match(healed?.reference ?? '', /Billing audit/)
+      const [kept] = withHandoffs(titled, [
+        {
+          ...liveBase,
+          title: 'User renamed task',
+          titleFrom: 'user' as const,
+          label: `cc003 · User renamed task · ${LAST.slice(0, 8)}`,
+        },
+      ])
+      assert.equal(kept?.title, 'User renamed task')
+      assert.equal(kept?.titleFrom, 'user')
+      // ADR-0121: an unchanged sideby-injected `--name` follows a later chain title update while real `/rename` stays.
+      await h.write(
+        `${CHAIN}/chain.json`,
+        JSON.stringify({
+          hops: [
+            {
+              ref: 'claude:003',
+              startedAt: '2026-10-08T00:00:00Z',
+              runId: 'mvt4lz00-c',
+              injectedTitle: 'Old injected',
+            },
+          ],
+          title: 'Phase 2 audit',
+        }),
+      )
+      const renamedChain = await readHandoffChains(h.path('.local/state/sideby'))
+      const [followed] = withHandoffs(renamedChain, [
+        {
+          ...liveBase,
+          title: 'Old injected',
+          titleFrom: 'user' as const,
+          label: `cc003 · Old injected · ${LAST.slice(0, 8)}`,
+        },
+      ])
+      assert.equal(followed?.title, 'Phase 2 audit')
+      assert.equal('titleFrom' in (followed ?? {}), false)
+      // R2-08: even when injected `--name` already equals chain.title, omit `titleFrom` so it is not marked as user `/rename`.
+      await h.write(
+        `${CHAIN}/chain.json`,
+        JSON.stringify({
+          hops: [
+            {
+              ref: 'claude:003',
+              startedAt: '2026-10-08T00:00:00Z',
+              runId: 'mvt4lz00-c',
+              injectedTitle: 'Billing audit',
+            },
+          ],
+          title: 'Billing audit',
+        }),
+      )
+      const sameInjectedChain = await readHandoffChains(h.path('.local/state/sideby'))
+      const [sameInjected] = withHandoffs(sameInjectedChain, [
+        {
+          ...liveBase,
+          title: 'Billing audit',
+          titleFrom: 'user' as const,
+          label: `cc003 · Billing audit · ${LAST.slice(0, 8)}`,
+        },
+      ])
+      assert.equal(sameInjected?.title, 'Billing audit')
+      assert.equal('titleFrom' in (sameInjected ?? {}), false)
+
+      const forkChains = [
+        Object.assign(
+          [
+            { sessionId: OLD, at: 10 },
+            { sessionId: MID, at: 20 },
+            { sessionId: LAST, at: 30 },
+          ],
+          { title: 'Original task' },
+        ),
+        Object.assign(
+          [
+            { sessionId: MID, at: 50 },
+            { sessionId: 'ffffffff-0000-4000-8000-0000000000ff', at: 60 },
+          ],
+          { title: 'Separate follow-up' },
+        ),
+      ]
+      const [origRes, forkRes] = withHandoffs(forkChains, [
+        {
+          ...session(LAST, 'claude:003'),
+          accountLabel: 'cc003',
+          title: 'Sideby handoff',
+          titleFrom: 'host' as const,
+        },
+        {
+          ...session('ffffffff-0000-4000-8000-0000000000ff', 'claude:003'),
+          accountLabel: 'cc003',
+          title: 'Sideby handoff',
+          titleFrom: 'host' as const,
+        },
+      ])
+      assert.equal(origRes?.title, 'Original task')
+      assert.equal(forkRes?.title, 'Separate follow-up')
       assert.deepEqual(await readHandoffChains(h.path('nowhere')), [])
     })
   })

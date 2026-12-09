@@ -702,4 +702,41 @@ test('maps a past session to the button it gets and keeps transcript paths and c
   assert.notEqual(other.key, past.key)
   const safe = main.safeHistoryReference(past)
   assert.equal(safe.includes('.jsonl') || safe.includes('--resume'), false)
+
+  // cleanTitle unwraps sideby tab labels without corrupting user bracketed titles; handed-over rows prefer sideby's title (ADR-0121).
+  const ccRaw = { ...SAMPLE_RAW[0], account: 'claude:002', accountLabel: 'cc002' }
+  assert.equal(
+    main.toPanelSession(ccRaw, { agentTitle: '[cc002 · Fix login · 61230c3d]' }).title,
+    'Fix login',
+  )
+  assert.equal(
+    main.toPanelSession(ccRaw, { agentTitle: '[cc002 · [WIP] Fix login · 61230c3d]' }).title,
+    '[WIP] Fix login',
+  )
+  assert.equal(main.toPanelSession(ccRaw, { agentTitle: '[cc002 · Long title…' }).title, 'Long title')
+  assert.equal(main.toPanelSession(ccRaw, { agentTitle: '[cc002 · Named task · 6123…' }).title, 'Named task')
+  assert.equal(main.toPanelSession(ccRaw, { agentTitle: '[cc002 · Foo · bar…' }).title, 'Foo · bar')
+  assert.equal(main.toPanelSession(ccRaw, { agentTitle: '[cc002]' }).title, 'Fix login')
+  assert.equal(main.toPanelSession(ccRaw, { agentTitle: '[WIP] Fix a · b' }).title, '[WIP] Fix a · b')
+  assert.equal(main.toPanelSession(ccRaw, { agentTitle: '[Stage · rollout]' }).title, '[Stage · rollout]')
+  assert.equal(main.toPanelSession(ccRaw, { agentTitle: '[qa2026 · rollout]' }).title, '[qa2026 · rollout]')
+  assert.equal(main.toPanelSession(ccRaw, { agentTitle: '[BUG-123]' }).title, '[BUG-123]')
+  assert.equal(
+    main.toPanelSession(
+      { ...ccRaw, handedOverFrom: ['00000000-0000-4000-8000-000000000001'] },
+      { agentTitle: 'Sideby handoff' },
+    ).title,
+    'Fix login',
+  )
+  const untitledHanded = main.toPanelSession(
+    {
+      ...ccRaw,
+      title: '',
+      label: 'cc002 · 61230c3d',
+      handedOverFrom: ['00000000-0000-4000-8000-000000000001'],
+    },
+    { agentTitle: 'Actual release task' },
+  )
+  assert.equal(untitledHanded.title, 'Actual release task')
+  assert.equal(untitledHanded.label, 'cc002 · Actual release task · 61230c3d')
 })

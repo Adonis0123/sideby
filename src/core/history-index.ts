@@ -5,12 +5,14 @@ import { chmod, lstat, mkdir, rm } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import type { DatabaseSync, StatementSync } from 'node:sqlite'
 import type { ParsedSession, TitleSource } from '../families/history.ts'
-import { cutText } from '../families/shared/history-text.ts'
+import { cutText, titleFromText } from '../families/shared/history-text.ts'
 import { UserError } from './errors.ts'
 import { openWriteNoFollow } from './fs-safe.ts'
+import { isHandoffBoilerplatePrompt, safeArgTitle } from './handoff-title.ts'
+import type { HandoffChain } from './session-handoffs.ts'
 
 /** Bumped whenever the tables or what a reader stores changes; an older database is dropped and rebuilt. */
-const SCHEMA = 4
+const SCHEMA = 5
 
 type Sqlite = typeof import('node:sqlite')
 let sqlite: Promise<Sqlite | undefined> | undefined
@@ -483,12 +485,13 @@ export class HistoryIndex {
   }
 
   /** Sets the Host's own title of an Account's Sessions kept apart from the record (Codex), unless the user named one. */
-  setHostTitles(account: string, titles: Map<string, string>): void {
+  setHostTitles(account: string, titles: Map<string, string>, skipHandedOver?: ReadonlySet<string>): void {
     if (!titles.size) return
     const rows = this.#q(
       "SELECT id, session_id AS sid, title FROM sessions WHERE account = ? AND title_from != 'user'",
     ).all(account) as { id: number; sid: string; title: string }[]
     const changed = rows.filter((r) => {
+      if (skipHandedOver?.has(r.sid)) return false
       const t = titles.get(r.sid)
       return t && t !== r.title
     })
@@ -502,6 +505,229 @@ export class HistoryIndex {
       }
       this.db.exec('COMMIT')
       this.version++
+    } catch (err) {
+      this.db.exec('ROLLBACK')
+      throw err
+    }
+  }
+
+  /**
+   * Computes once per sync which handed-over Sessions have a safe canonical chain title (or hop-0 title for pre-ADR-0121
+   * chains) and which rows need updating, staying linear across long or linked chains and avoiding Codex ping-pong (ADR-0121).
+   */
+  planHandoffTitles(
+    chains: readonly HandoffChain[],
+    hostTitles?: readonly ReadonlyMap<string, string>[],
+  ): {
+    ids: Set<string>
+    updates: { id: number; sid: string; prevTitle: string; prevFrom: TitleSource; title: string }[]
+  } {
+    if (!chains.length) return { ids: new Set(), updates: [] }
+    const allIds = new Set<string>()
+    const handedOverIds = new Set<string>()
+    const injectedBySid = new Map<string, { title: string; at: number }>()
+    const incoming = new Map<string, { ci: number; index: number }[]>()
+    const meta = chains.map((chain, ci) => {
+      const lastIdx = new Map<string, number>()
+      let hasDup = false
+      for (let i = 0; i < chain.length; i++) {
+        const hop = chain[i]!
+        allIds.add(hop.sessionId)
+        if (i >= 1) handedOverIds.add(hop.sessionId)
+        if (lastIdx.has(hop.sessionId)) hasDup = true
+        lastIdx.set(hop.sessionId, i)
+        if (hop.injectedTitle) {
+          const prev = injectedBySid.get(hop.sessionId)
+          if (!prev || hop.at >= prev.at)
+            injectedBySid.set(hop.sessionId, { title: hop.injectedTitle, at: hop.at })
+        }
+      }
+      // WHY: only hops at index >= 1 were led to by this chain; index === 0 is a later fork starting from that session (R10-03).
+      for (const [sid, index] of lastIdx) {
+        if (index <= 0) continue
+        let list = incoming.get(sid)
+        if (!list) {
+          list = []
+          incoming.set(sid, list)
+        }
+        list.push({ ci, index })
+      }
+      return { chain, safeTitle: safeArgTitle(chain.title).title, hasDup }
+    })
+    if (!handedOverIds.size) return { ids: new Set(), updates: [] }
+    const rows = this.#q(
+      `SELECT id, session_id AS sid, title, title_from AS titleFrom, first_prompt AS firstPrompt FROM sessions
+       WHERE parent = '' AND session_id IN (SELECT value FROM json_each(?))`,
+    ).all(JSON.stringify([...allIds])) as {
+      id: number
+      sid: string
+      title: string
+      titleFrom: TitleSource
+      firstPrompt: string
+    }[]
+    const hop0Title = new Map<string, string>()
+    for (const r of rows) {
+      let title = r.title
+      let from: TitleSource = r.titleFrom
+      if (from !== 'user' && hostTitles?.length) {
+        for (const map of hostTitles) {
+          const ht = map.get(r.sid)
+          if (ht) {
+            title = ht
+            from = 'host'
+            break
+          }
+        }
+      }
+      if (!title || (from === 'prompt' && isHandoffBoilerplatePrompt(r.firstPrompt || title))) continue
+      if (!hop0Title.has(r.sid) || from === 'user' || from === 'host') hop0Title.set(r.sid, title)
+    }
+    // Memoized linear resolution for acyclic non-branching ancestor paths (O(N) for both long single and chained short chains).
+    type AncestorInfo = {
+      topAt: number
+      bestChain?: { title: string; at: number }
+      earliest?: { sid: string; at: number }
+    }
+    const linearMemo = new Map<string, AncestorInfo>()
+    const tryLinear = (startSid: string): AncestorInfo | undefined => {
+      const hit = linearMemo.get(startSid)
+      if (hit) return hit
+      const path: {
+        sid: string
+        at: number
+        stepChain?: { title: string; at: number }
+        prevHop: { sid: string; at: number }
+      }[] = []
+      const onPath = new Set<string>()
+      let cur = startSid
+      let maxAt = Number.POSITIVE_INFINITY
+      let base: AncestorInfo = { topAt: 0 }
+      for (;;) {
+        const cached = linearMemo.get(cur)
+        if (cached) {
+          if (cached.topAt > 0 && cached.topAt > maxAt) return undefined
+          base = cached
+          break
+        }
+        if (onPath.has(cur)) return undefined
+        const edges = incoming.get(cur)
+        if (!edges || edges.length === 0) break
+        if (edges.length > 1) return undefined
+        const edge = edges[0]!
+        const m = meta[edge.ci]!
+        if (m.hasDup) return undefined
+        const at = m.chain[edge.index]?.at ?? 0
+        if (at > 0 && at > maxAt) return undefined
+        onPath.add(cur)
+        const prev = m.chain[edge.index - 1]!
+        path.push({
+          sid: cur,
+          at,
+          ...(m.safeTitle ? { stepChain: { title: m.safeTitle, at } } : {}),
+          prevHop: { sid: prev.sessionId, at: prev.at },
+        })
+        if (at > 0) maxAt = Math.min(maxAt, at)
+        cur = prev.sessionId
+      }
+      let acc = base
+      for (let k = path.length - 1; k >= 0; k--) {
+        const step = path[k]!
+        const bestChain =
+          step.stepChain && (!acc.bestChain || step.stepChain.at >= acc.bestChain.at)
+            ? step.stepChain
+            : acc.bestChain
+        const earliest = !acc.earliest || step.prevHop.at < acc.earliest.at ? step.prevHop : acc.earliest
+        acc = {
+          topAt: step.at || acc.topAt,
+          ...(bestChain ? { bestChain } : {}),
+          ...(earliest ? { earliest } : {}),
+        }
+        linearMemo.set(step.sid, acc)
+      }
+      return linearMemo.get(startSid)
+    }
+    const resolvedBySid = new Map<string, string>()
+    for (const sid of handedOverIds) {
+      let bestChain: { title: string; at: number } | undefined
+      let earliestSid: string | undefined
+      const linear = tryLinear(sid)
+      if (linear) {
+        bestChain = linear.bestChain
+        earliestSid = linear.earliest?.sid
+      } else {
+        const seen = new Map<string, number>([[sid, Number.POSITIVE_INFINITY]])
+        const todo: { id: string; maxAt: number }[] = [{ id: sid, maxAt: Number.POSITIVE_INFINITY }]
+        const earlierAt = new Map<string, number>()
+        for (let cur = todo.pop(); cur !== undefined; cur = todo.pop()) {
+          for (const { ci, index } of incoming.get(cur.id) ?? []) {
+            const m = meta[ci]!
+            const at = m.chain[index]?.at ?? 0
+            if (at > 0 && at > cur.maxAt) continue
+            if (m.safeTitle && (!bestChain || at >= bestChain.at)) bestChain = { title: m.safeTitle, at }
+            const nextMax = at > 0 ? Math.min(cur.maxAt, at) : cur.maxAt
+            for (let j = 0; j < index; j++) {
+              const hop = m.chain[j]!
+              if (hop.sessionId !== sid) {
+                const prevAt = earlierAt.get(hop.sessionId)
+                if (prevAt === undefined || hop.at > prevAt) earlierAt.set(hop.sessionId, hop.at)
+              }
+              const prevMax = seen.get(hop.sessionId)
+              if (prevMax === undefined || nextMax > prevMax) {
+                seen.set(hop.sessionId, nextMax)
+                todo.push({ id: hop.sessionId, maxAt: nextMax })
+              }
+            }
+          }
+        }
+        let earliestAt = Number.POSITIVE_INFINITY
+        for (const [id, at] of earlierAt) {
+          if (at < earliestAt) {
+            earliestAt = at
+            earliestSid = id
+          }
+        }
+      }
+      // WHY: pass both chain.title and legacy hop-0 titles through safeArgTitle so credential-prefixed prompts never spread.
+      const raw =
+        bestChain?.title ?? (earliestSid ? safeArgTitle(hop0Title.get(earliestSid)).title : undefined)
+      const nextTitle = raw ? titleFromText(raw) : undefined
+      if (nextTitle) resolvedBySid.set(sid, nextTitle)
+    }
+    const updates: { id: number; sid: string; prevTitle: string; prevFrom: TitleSource; title: string }[] = []
+    for (const r of rows) {
+      const nextTitle = resolvedBySid.get(r.sid)
+      if (!nextTitle || nextTitle === r.title) continue
+      if (r.titleFrom === 'user') {
+        const injected = injectedBySid.get(r.sid)?.title
+        if (!injected || r.title !== titleFromText(injected)) continue
+      }
+      updates.push({ id: r.id, sid: r.sid, prevTitle: r.title, prevFrom: r.titleFrom, title: nextTitle })
+    }
+    return { ids: new Set(resolvedBySid.keys()), updates }
+  }
+
+  /**
+   * Applies the updates computed by `planHandoffTitles` inside a CAS-guarded transaction so concurrent re-indexing
+   * never loses a newer user rename (ADR-0121).
+   */
+  applyHandoffTitlePlan(plan: {
+    updates: readonly { id: number; sid: string; prevTitle: string; prevFrom: TitleSource; title: string }[]
+  }): void {
+    if (!plan.updates.length) return
+    this.db.exec('BEGIN IMMEDIATE')
+    let applied = 0
+    try {
+      for (const u of plan.updates) {
+        const res = this.#q(
+          "UPDATE sessions SET title = ?, title_from = 'host' WHERE id = ? AND session_id = ? AND title = ? AND title_from = ?",
+        ).run(u.title, u.id, u.sid, u.prevTitle, u.prevFrom)
+        if (Number(res.changes) > 0) {
+          this.#q('UPDATE text SET title = ? WHERE rowid = ?').run(u.title, u.id)
+          applied++
+        }
+      }
+      this.db.exec('COMMIT')
+      if (applied > 0) this.version++
     } catch (err) {
       this.db.exec('ROLLBACK')
       throw err

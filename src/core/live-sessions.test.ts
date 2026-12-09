@@ -501,6 +501,58 @@ describe('Claude session title (spec §3.32)', () => {
       const by = new Map(r.sessions.map((s) => [s.sessionId, s]))
       assert.equal(by.get(ID1)?.startedFrom, 'orca')
       assert.equal('startedFrom' in by.get(ID2)!, false, 'a plain terminal has no Started From')
+
+      const outClaude = await h.write(
+        'outside-claude.jsonl',
+        `${JSON.stringify({ type: 'custom-title', customTitle: 'Outside Claude Secret' })}\n`,
+      )
+      await fsp.mkdir(h.path('.claude/projects/-w-esc'), { recursive: true })
+      await fsp.symlink(outClaude, h.path(`.claude/projects/-w-esc/${ID4}.jsonl`))
+      await h.write(
+        '.claude/sessions/804.json',
+        JSON.stringify({ pid: 804, procStart: PROC_START, sessionId: ID4, cwd: '/w/esc' }),
+      )
+      const outGrok = h.path('outside-grok')
+      await h.write('outside-grok/summary.json', JSON.stringify({ generated_title: 'Outside Grok Secret' }))
+      await h.write('outside-grok/chat_history.jsonl', '')
+      await fsp.mkdir(h.path(`.grok/sessions/${encodeURIComponent('/w/gesc')}`), { recursive: true })
+      await fsp.symlink(outGrok, h.path(`.grok/sessions/${encodeURIComponent('/w/gesc')}/${ID5}`))
+      await h.write(
+        '.grok/active_sessions.json',
+        JSON.stringify([{ session_id: ID5, pid: 805, pid_start: START * 1000, cwd: '/w/gesc' }]),
+      )
+      const esc = await listLiveSessions(
+        await createRuntime({ env: h.env }),
+        {},
+        fakeDeps([proc(804, 'claude'), proc(805, 'grok')]),
+      )
+      const escBy = new Map(esc.sessions.map((s) => [s.sessionId, s]))
+      assert.equal(escBy.get(ID4)?.title, 'esc')
+      assert.equal(escBy.get(ID4)?.transcript, undefined)
+      assert.equal(escBy.get(ID5)?.title, 'gesc')
+      assert.equal(escBy.get(ID5)?.transcript, undefined)
+
+      await h.write(
+        `.claude/projects/-w-ren/${ID1}.jsonl`,
+        `${JSON.stringify({ type: 'custom-title', customTitle: 'New rename via transcript' })}\n`,
+      )
+      await h.write(
+        '.claude/sessions/806.json',
+        JSON.stringify({
+          pid: 806,
+          procStart: PROC_START,
+          sessionId: ID1,
+          name: 'Old launch name',
+          nameSource: 'user',
+          cwd: '/w/ren',
+        }),
+      )
+      const ren = await listLiveSessions(
+        await createRuntime({ env: h.env }),
+        { only: 'claude' },
+        fakeDeps([proc(806, 'claude')]),
+      )
+      assert.equal(ren.sessions.find((s) => s.pid === 806)?.title, 'New rename via transcript')
     })
   })
 })

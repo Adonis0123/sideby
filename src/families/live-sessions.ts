@@ -1,5 +1,6 @@
 // Live Session readers of the built-in Families (spec §3.32, ADR-0039). Internal on purpose: not part of the public
 // FamilyDef, so plugin Families have no Live Sessions in v1.
+import type { LiveTitleSource } from '../core/handoff-title.ts'
 import type { LiveSessionStatus } from '../core/live-sessions.ts'
 import type { ProcessView } from '../core/live-sessions-procs.ts'
 import type { OrcaAgentListRunner } from '../core/orca-chat.ts'
@@ -15,8 +16,8 @@ export interface RawLiveSession {
   sessionId: string
   /** The Host's own title, when its files give one. */
   title?: string
-  /** The title is a name the user gave (Claude Code's `/rename` or `-n`), not one the Host made up (ADR-0105). */
-  titleFromUser?: boolean
+  /** Provenance of `title`: explicit user rename (`user`), Host auto-title (`host`), or cwd/derived fallback (`fallback`, ADR-0121). */
+  titleFrom?: LiveTitleSource
   status: LiveSessionStatus
   cwd?: string
   pid?: number

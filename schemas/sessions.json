@@ -53,7 +53,24 @@
           },
           "title": {
             "type": "string",
-            "description": "The host's own title for the session, or its working directory name when the host gives none; may be empty."
+            "description": "The session's display title: the host's own title, the Handoff chain title for a handed-over session, or its working directory name when none is available; may be empty."
+          },
+          "titleFrom": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "user"
+              },
+              {
+                "type": "string",
+                "const": "host"
+              },
+              {
+                "type": "string",
+                "const": "fallback"
+              }
+            ],
+            "description": "Where `title` came from: an explicit user rename (`user`), a Host auto-title (`host`), or a folder/derived fallback (`fallback`); omitted when replaced by a Handoff chain title (ADR-0121)."
           },
           "label": {
             "type": "string",

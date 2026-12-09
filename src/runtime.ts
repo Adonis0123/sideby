@@ -107,6 +107,7 @@ import {
 } from './core/last-doctor.ts'
 import {
   accountEnv,
+  accountTitleSetup,
   beforeDashes,
   brokenOnPath,
   type HostLaunch,
@@ -1405,14 +1406,14 @@ export async function createRuntime(
   const sessionReady = async (
     p: PreparedLaunch,
     session: boolean,
-    o: { ignoreNetwork?: boolean; unattended?: boolean; skillScopes?: boolean },
+    o: { ignoreNetwork?: boolean; unattended?: boolean; skillScopes?: boolean; skipMemory?: boolean },
   ): Promise<void> => {
     const parts: (SessionHookPart | null)[] = []
     if (!o.ignoreNetwork) parts.push(await guardPrepared(p, session))
     if (session) parts.push(await unattendedPrepared(p, Boolean(o.unattended)))
     if (session) parts.push(progressPrepared(p))
     // Last, ADR-0106: their file names say which Project's folder and which hidden skills they hold.
-    if (session) parts.push(await memoryPrepared(p))
+    if (session && !o.skipMemory) parts.push(await memoryPrepared(p))
     if (session && o.skillScopes) parts.push(await skillScopesPrepared(p))
     await addSessionHooks(p, parts)
   }
@@ -3194,22 +3195,52 @@ export async function createRuntime(
         args: [...userArgs],
         env: { ...env, [DECIDED_BY_ENV]: decidedByMark(process.pid) },
       }
-      // The Host run unchanged still talks to its vendor: Network Guard checks it as the Main Account (spec §3.35), and
-      // it is a session sideby starts, so Unattended Mode covers it (§3.37).
-      const guarded = async (start: HostLaunch): Promise<HostLaunch> => {
+      const fresh = await loadConfig(paths.configFile).catch(() => null)
+      if (fresh) config.disabled = fresh.disabled
+      const list = await accounts()
+      const main = list.find((a) => a.family === family.id && a.isMain)
+      // The Host run unchanged still talks to its vendor: Network Guard checks it as the Main Account (spec §3.35),
+      // Unattended Mode covers it (§3.37), and `accountTitle` still names and watches its tab (ADR-0121).
+      const guarded = async (start: HostLaunch, account: Account | undefined): Promise<HostLaunch> => {
+        let titled = start
+        if (
+          config.accountTitle === true &&
+          account &&
+          !(family.id === 'claude' && claudeHeadless(start.args))
+        ) {
+          const { accountLabels } = await import('./core/live-sessions.ts')
+          const label = accountLabels(rt, list).get(account.ref) ?? account.ref
+          const { title, keepArgs } = accountTitleSetup(family, label, start.args)
+          titled = {
+            ...start,
+            account,
+            title,
+            env: {
+              ...start.env,
+              SIDEBY_ACCOUNT: start.env.SIDEBY_ACCOUNT ?? account.ref,
+              SIDEBY_LABEL: start.env.SIDEBY_LABEL ?? label,
+            },
+            args: keepArgs.length ? [...keepArgs, ...start.args] : start.args,
+          }
+        }
         // WHY: Orca's agent-view plugin (spec §3.32 step 3): the Host run unchanged never goes through `prepareLaunch`.
         const h =
-          family.id === 'claude' && !claudeHeadless(start.args)
-            ? { ...start, args: withOrcaAgentView(start.args, start.env) }
-            : start
+          family.id === 'claude' && !claudeHeadless(titled.args)
+            ? { ...titled, args: withOrcaAgentView(titled.args, titled.env) }
+            : titled
         const net = !ro.ignoreNetwork && guardOn(await readNetworkGuard(env), h.env)
         const unattended = Boolean(ro.unattended) || config.unattended !== undefined
         const progress = validEvery(config.progress?.every) && PROGRESS_FAMILIES.includes(family.id)
         if (!net && !unattended && !progress) return h
-        const main = (await accounts()).find((a) => a.family === family.id && a.isMain)
         if (!main) return h
         const p: PreparedLaunch = { ...h, account: main, args: [...h.args], env: { ...h.env } }
-        await sessionReady(p, true, { ignoreNetwork: !net, ...(ro.unattended ? { unattended: true } : {}) })
+        // WHY: Shared Project Memory stays limited to `prepareLaunch` per host-directories.md; direct resume runs only
+        // Network Guard, Unattended Mode and Progress Reminders here.
+        await sessionReady(p, true, {
+          ignoreNetwork: !net,
+          ...(ro.unattended ? { unattended: true } : {}),
+          skipMemory: true,
+        })
         return {
           family: p.family,
           bin: p.bin,
@@ -3220,10 +3251,6 @@ export async function createRuntime(
           ...(p.notice ? { notice: p.notice } : {}),
         }
       }
-      const fresh = await loadConfig(paths.configFile).catch(() => null)
-      if (fresh) config.disabled = fresh.disabled
-      const list = await accounts()
-      const main = list.find((a) => a.family === family.id && a.isMain)
       // A select variable already set means an Account was chosen on purpose: run the Host as it is unless disabled.
       const checkExplicitOrcaBinding = async (selected: Account | undefined) => {
         const acpArgs = [
@@ -3268,7 +3295,7 @@ export async function createRuntime(
           throw disabledLaunchError(selected, config.disabled)
         if (!selected && isFamilyDisabled(family.id, config.disabled))
           throw disabledLaunchError({ family: family.id, ref: family.id }, config.disabled)
-        return { launch: await guarded(host) }
+        return { launch: await guarded(host, selected) }
       }
       // WHY: agy selects accounts via --app_data_dir / AGY_CLI_FORCE_FILE_TOKEN_STORAGE rather than selectVar (ADR-0091).
       if (family.id === 'agy') {
@@ -3290,9 +3317,9 @@ export async function createRuntime(
           // session passed on would make it ask to sign in (ADR-0090).
           if (!dirTarget) {
             const { [AGY_FORCE_FILE_TOKEN_VAR]: _inherited, ...mainEnv } = host.env
-            return { launch: await guarded({ ...host, env: mainEnv }) }
+            return { launch: await guarded({ ...host, env: mainEnv }, selected) }
           }
-          return { launch: await guarded(host) }
+          return { launch: await guarded(host, selected) }
         }
       }
       const route = await findResumeRoute(family, list, userArgs)
@@ -3351,14 +3378,14 @@ export async function createRuntime(
             run: { args },
           }
         const launch = resolvedAccount.isMain
-          ? await guarded({ ...host, args })
+          ? await guarded({ ...host, args }, resolvedAccount)
           : await rt.prepareLaunch(resolvedAccount.ref, args, 'run', ro)
         return { launch, ...id, account: resolvedAccount, newSession: true }
       }
       if (asRun && !route.neverSaved)
         return { launch: host, ...id, account: resolvedAccount!, run: { args: [...userArgs] } }
       if (!resolvedAccount || resolvedAccount.isMain || route.neverSaved)
-        return { launch: await guarded(host), ...id }
+        return { launch: await guarded(host, target), ...id }
       return {
         launch: await rt.prepareLaunch(resolvedAccount.ref, userArgs, 'run', ro),
         ...id,

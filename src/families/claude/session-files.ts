@@ -1,9 +1,9 @@
 // Claude Code's own session files (spec §3.32), read one way wherever sideby needs them: the per-process record
 // `<dir>/sessions/<pid>.json` that Live Sessions lists and Messages delivers through, and the tail of a session
 // transcript (title, permission mode, read receipts). Tried with Claude Code 2.1.304 on 2026-10-20.
-import { constants } from 'node:fs'
-import { open, readFile } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { openRegularFile } from '../../core/fs-safe.ts'
 import { type ProcessInfo, parseLstart, sameStart } from '../../core/live-sessions-procs.ts'
 
 /** A session record as Claude Code writes it; callers pick only the fields they need. */
@@ -55,16 +55,11 @@ function needleBuffer(needle: string): Buffer {
  */
 export async function tailLinesWith(file: string, needle: string): Promise<string[]> {
   if (needle.includes('\n')) return []
-  // WHY: single O_NONBLOCK open + fstat avoids a separate stat path lookup without hanging on FIFOs.
-  let fh: Awaited<ReturnType<typeof open>>
+  const opened = await openRegularFile(file)
+  if (!opened.ok) return []
+  const { handle: fh, stat: st } = opened
   try {
-    fh = await open(file, constants.O_RDONLY | constants.O_NONBLOCK)
-  } catch {
-    return []
-  }
-  try {
-    const st = await fh.stat()
-    if (!st.isFile() || st.size === 0) return needle === '' && st.isFile() ? [''] : []
+    if (st.size === 0) return needle === '' ? [''] : []
     const len = Math.min(st.size, TAIL_BYTES)
     const cut = len < st.size ? 1 : 0
     const buf = Buffer.allocUnsafe(len + cut)

@@ -1,6 +1,6 @@
 // pi's Session History (spec §3.33): one `sessions/<cwd>/<time>_<id>.jsonl` per Session under the Account's agent
 // folder (tried with pi 1.3.0 on 2026-10-20). The first line is a `session` header with `id`, `cwd` and
-// `timestamp`; `message` records hold the conversation. pi keeps no title, so the first prompt is the Session Title.
+// `timestamp`; `message` records hold the conversation and `session_info` records hold `--name` / `/name` titles.
 import { join } from 'node:path'
 import { mapLimit } from '../../core/live-sessions-procs.ts'
 import type { HistoryFile, HistoryMessage, HistoryReader, ParsedSession } from '../history.ts'
@@ -102,6 +102,7 @@ export const piHistory: HistoryReader = {
   async parse(file) {
     let sessionId: string | undefined
     let cwd: string | undefined
+    let sessionName: string | undefined
     let model: string | undefined
     let startedAt: string | undefined
     let updatedAt: string | undefined
@@ -120,6 +121,9 @@ export const piHistory: HistoryReader = {
         if (rec.type === 'session') {
           sessionId ??= str(rec.id)
           cwd ??= str(rec.cwd)
+        } else if (rec.type === 'session_info') {
+          // WHY: pi `--name` and `/name` append `session_info`; an empty name clears the title (pi 1.8 session-manager).
+          sessionName = typeof rec.name === 'string' ? rec.name.trim() || undefined : undefined
         } else if (rec.type === 'message') {
           const m = (rec.message ?? {}) as Msg
           if (m.role === 'user') {
@@ -134,7 +138,7 @@ export const piHistory: HistoryReader = {
       },
       (b) => {
         const t = topLevelPiType(b)
-        if (t === undefined || t === 'session') return true
+        if (t === undefined || t === 'session' || t === 'session_info') return true
         if (t === 'message' && !isPiToolResultHead(b)) return true
         const at = extractTimestamp(b)
         if (at) {
@@ -147,16 +151,19 @@ export const piHistory: HistoryReader = {
       },
     )
     if (!sessionId || !text.count) return undefined
+    const namedTitle = sessionName ? titleFromText(sessionName) : ''
+    const promptTitle = text.first ? titleFromText(text.first) : ''
     const s: ParsedSession = {
       sessionId,
-      titleFrom: text.first ? 'prompt' : 'none',
+      titleFrom: namedTitle ? 'user' : promptTitle ? 'prompt' : 'none',
       messages: text.count,
       script: false,
       prompts: text.prompts,
       replies: text.replies,
       ...(text.cut ? { cut: true } : {}),
     }
-    if (text.first) s.title = titleFromText(text.first)
+    const chosenTitle = namedTitle || promptTitle
+    if (chosenTitle) s.title = chosenTitle
     if (cwd) s.cwd = cwd
     if (model) s.model = model
     if (startedAt) s.startedAt = startedAt

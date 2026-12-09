@@ -115,6 +115,44 @@ describe('grok history reader', () => {
       assert.equal(s?.startedAt, new Date(1_760_000_000_000).toISOString())
     })
     await withFakeHome(async (h) => {
+      // ADR-0121: title_is_manual marks a user rename and session_summary acts as host title fallback.
+      await h.write(
+        `${dirOf(CWD, SID)}/summary.json`,
+        JSON.stringify({ generated_title: 'Pinned task', title_is_manual: true }),
+      )
+      await h.write(
+        `${dirOf(CWD, SID)}/chat_history.jsonl`,
+        jsonl([
+          { type: 'user', content: 'hi' },
+          { type: 'assistant', content: 'ok' },
+        ]),
+      )
+      await h.write(
+        `${dirOf('/work/bot', BOT)}/summary.json`,
+        JSON.stringify({ session_summary: 'Summary title fallback' }),
+      )
+      await h.write(
+        `${dirOf('/work/bot', BOT)}/chat_history.jsonl`,
+        jsonl([
+          { type: 'user', content: 'hi' },
+          { type: 'assistant', content: 'ok' },
+        ]),
+      )
+      const parsed = await parsedAll(h)
+      const manual = parsed.find((x) => x?.sessionId === SID)
+      assert.equal(manual?.title, 'Pinned task')
+      assert.equal(manual?.titleFrom, 'user')
+      const sum = parsed.find((x) => x?.sessionId === BOT)
+      assert.equal(sum?.title, 'Summary title fallback')
+      assert.equal(sum?.titleFrom, 'host')
+      // F09: grokSessionTitle locates summary.json across cwd buckets when Grok ran with `--cwd`.
+      const { grokSessionTitle } = await import('./live-sessions.ts')
+      assert.deepEqual(await grokSessionTitle(h.path('.grok-lab'), '/other/cwd', SID), {
+        title: 'Pinned task',
+        titleFrom: 'user',
+      })
+    })
+    await withFakeHome(async (h) => {
       await seed(h)
       const text = JSON.stringify(await parsedAll(h))
       for (const secret of [

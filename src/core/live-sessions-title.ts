@@ -9,7 +9,8 @@ import { liveSessionReader } from '../families/live-sessions.ts'
 import type { OrcaDeps } from '../panel/orca.ts'
 import type { Account } from '../types.ts'
 import { fileSignature } from './file-memo.ts'
-import { statOrNull } from './fs-safe.ts'
+import { lstatOrNull, statOrNull } from './fs-safe.ts'
+import { type LiveTitleSource, pickDisplayTitle, stripControlChars } from './handoff-title.ts'
 import { sessionLabel } from './live-sessions.ts'
 import { type LiveSessionDeps, type ProcessInfo, processView, systemDeps } from './live-sessions-procs.ts'
 import { orcaWorktreeName } from './orca-terminals.ts'
@@ -38,14 +39,13 @@ export interface TitleWatchOptions {
    * the worktree an orchestrator created for this task.
    */
   orca?: Pick<OrcaDeps, 'run'>
+  /** Canonical task title carried across an Auto Handoff chain (ADR-0121). */
+  handoffTitle?: string
   orcaMs?: number
   everyMs?: number
   firstMs?: number
   deadlineMs?: number
 }
-
-/** Control characters would end the escape sequence early. */
-const clean = (s: string) => [...s].filter((ch) => ch >= ' ' && ch !== '\x7f').join('')
 
 /** Whether `pid` is `root` or runs under it (a Host started through a wrapper script). */
 function under(pid: number, root: number, procs: readonly ProcessInfo[]): boolean {
@@ -56,9 +56,13 @@ function under(pid: number, root: number, procs: readonly ProcessInfo[]): boolea
 }
 
 async function sessionTitleMatch(
-  o: Pick<TitleWatchOptions, 'account' | 'accountLabel' | 'pid' | 'deps' | 'env'> & { worktreeName?: string },
+  o: Pick<TitleWatchOptions, 'account' | 'accountLabel' | 'pid' | 'deps' | 'env' | 'handoffTitle'> & {
+    worktreeName?: string
+  },
   signal?: AbortSignal,
-): Promise<{ title: string; pid: number; sessionId: string; fallbackTitle?: string } | undefined> {
+): Promise<
+  { title: string; pid: number; sessionId: string; fallbackTitle?: string; cwd?: string } | undefined
+> {
   const reader = liveSessionReader(o.account.family)
   if (!reader) return undefined
   const env = o.env ?? process.env
@@ -72,13 +76,19 @@ async function sessionTitleMatch(
   // A guess is not tied to a process: it may be another tab's session.
   const mine = raw.find((s) => !s.guessed && s.pid !== undefined && under(s.pid, o.pid, list))
   if (!mine || mine.pid === undefined) return undefined
-  const title = (!mine.titleFromUser && o.worktreeName) || mine.title || ''
+  const title = pickDisplayTitle({
+    title: mine.title,
+    titleFrom: mine.titleFrom,
+    worktreeTitle: o.worktreeName,
+    chainTitle: o.handoffTitle,
+  })
   const fallbackTitle = mine.cwd ? basename(mine.cwd) : mine.title
   return {
-    title: clean(`[${sessionLabel(o.accountLabel, title, mine.sessionId)}]`),
+    title: stripControlChars(`[${sessionLabel(o.accountLabel, title, mine.sessionId)}]`),
     pid: mine.pid,
     sessionId: mine.sessionId,
     ...(fallbackTitle ? { fallbackTitle } : {}),
+    ...(mine.cwd ? { cwd: mine.cwd } : {}),
   }
 }
 
@@ -87,7 +97,9 @@ async function sessionTitleMatch(
  * takes the place of the Host's own title, except a name the user gave the session.
  */
 export async function sessionTitleOf(
-  o: Pick<TitleWatchOptions, 'account' | 'accountLabel' | 'pid' | 'deps' | 'env'> & { worktreeName?: string },
+  o: Pick<TitleWatchOptions, 'account' | 'accountLabel' | 'pid' | 'deps' | 'env' | 'handoffTitle'> & {
+    worktreeName?: string
+  },
   signal?: AbortSignal,
 ): Promise<string | undefined> {
   return (await sessionTitleMatch(o, signal))?.title
@@ -95,10 +107,11 @@ export async function sessionTitleOf(
 
 interface ClaudeTitleCache {
   pid: number
+  sessionId: string
   sessionSig: string
   transcript?: string
   transcriptSig?: string
-  titleFromUser?: boolean
+  titleFrom?: LiveTitleSource
   candidateTranscript?: string
   title: string
 }
@@ -114,17 +127,17 @@ export async function claudeTitleDirect(
   worktreeName: string | undefined,
   prev?: ClaudeTitleCache,
   minStartedAt?: number,
+  handoffTitle?: string,
 ): Promise<{ title: string; cache: ClaudeTitleCache } | undefined> {
   const file = join(accountDir, 'sessions', `${pid}.json`)
   const st = await statOrNull(file)
   if (!st?.isFile()) return undefined
   const sessionSig = fileSignature(st)
   if (prev && prev.pid === pid && prev.sessionSig === sessionSig) {
-    if (prev.titleFromUser) return { title: prev.title, cache: prev }
     const probe = prev.transcript ?? prev.candidateTranscript
     if (!probe) return { title: prev.title, cache: prev }
-    const tst = await statOrNull(probe)
-    const transcriptSig = tst?.isFile() ? fileSignature(tst) : undefined
+    const tst = await lstatOrNull(probe)
+    const transcriptSig = tst && !tst.isSymbolicLink() && tst.isFile() ? fileSignature(tst) : undefined
     if (transcriptSig === prev.transcriptSig) return { title: prev.title, cache: prev }
   }
   const rec = await readSessionRecord(file)
@@ -134,13 +147,18 @@ export async function claudeTitleDirect(
   if (Number.isNaN(started) || (minStartedAt !== undefined && started < minStartedAt)) return undefined
   const {
     title: rawTitle,
-    titleFromUser,
+    titleFrom,
     transcript,
     transcriptStat,
   } = await claudeSessionTitle(accountDir, rec, sessionId)
-  const shown = (!titleFromUser && worktreeName) || rawTitle || ''
-  const title = clean(`[${sessionLabel(accountLabel, shown, sessionId)}]`)
   const cwd = typeof rec.cwd === 'string' && rec.cwd ? rec.cwd : undefined
+  const shown = pickDisplayTitle({
+    title: rawTitle,
+    titleFrom,
+    worktreeTitle: worktreeName,
+    chainTitle: handoffTitle,
+  })
+  const title = stripControlChars(`[${sessionLabel(accountLabel, shown, sessionId)}]`)
   const candidateTranscript = cwd ? claudeTranscript(accountDir, cwd, sessionId) : undefined
   // WHY: cache the pre-read transcript signature returned by claudeSessionTitle so an ai-title appended during or after the read is never masked on the next poll.
   const transcriptSig = transcriptStat?.isFile() ? fileSignature(transcriptStat) : undefined
@@ -148,10 +166,11 @@ export async function claudeTitleDirect(
     title,
     cache: {
       pid,
+      sessionId,
       sessionSig,
       ...(transcript ? { transcript } : {}),
       ...(transcriptSig ? { transcriptSig } : {}),
-      ...(titleFromUser ? { titleFromUser } : {}),
+      ...(titleFrom ? { titleFrom } : {}),
       ...(candidateTranscript ? { candidateTranscript } : {}),
       title,
     },
@@ -162,6 +181,7 @@ export interface CodexTitleCache {
   pid: number
   sessionId: string
   fallbackTitle?: string
+  cwd?: string
   dayDir: string
   dayDirSig?: string
   indexSig?: string
@@ -206,6 +226,7 @@ export async function codexTitleDirect(
   worktreeName: string | undefined,
   prev: CodexTitleCache,
   now = new Date(),
+  handoffTitle?: string,
 ): Promise<{ title: string; cache: CodexTitleCache } | undefined> {
   if (now.getTime() - prev.verifiedAt >= CODEX_REVERIFY_MS || now.getTime() < prev.verifiedAt)
     return undefined
@@ -213,8 +234,13 @@ export async function codexTitleDirect(
   if (snap.dayDir !== prev.dayDir || snap.dayDirSig !== prev.dayDirSig) return undefined
   if (snap.indexSig === prev.indexSig) return { title: prev.title, cache: prev }
   const named = snap.indexSig ? await codexSessionTitle(accountDir, prev.sessionId) : undefined
-  const shown = worktreeName || named || prev.fallbackTitle || ''
-  const title = clean(`[${sessionLabel(accountLabel, shown, prev.sessionId)}]`)
+  const shown = pickDisplayTitle({
+    title: named ?? prev.fallbackTitle,
+    titleFrom: named ? 'host' : 'fallback',
+    worktreeTitle: worktreeName,
+    chainTitle: handoffTitle,
+  })
+  const title = stripControlChars(`[${sessionLabel(accountLabel, shown, prev.sessionId)}]`)
   // WHY: if session_index changed without altering this session's title, re-verify PID -> rollout in case the TUI switched via `/resume`.
   if (title === prev.title) return undefined
   return {
@@ -239,6 +265,17 @@ export function watchSessionTitle(o: TitleWatchOptions): () => void {
   let trackedPid = o.pid
   let claudeCache: ClaudeTitleCache | undefined
   let codexCache: CodexTitleCache | undefined
+  // WHY: bind `handoffTitle` to the handed-over session id once matched so `/new` or `/resume` in the same Host
+  // process never inherits the old task's title (ADR-0121).
+  let handoffSessionId: string | undefined
+  let activeHandoffTitle = o.handoffTitle
+  const handoffFor = (sessionId: string): string | undefined => {
+    if (!activeHandoffTitle) return undefined
+    if (handoffSessionId === undefined) handoffSessionId = sessionId
+    if (handoffSessionId === sessionId) return activeHandoffTitle
+    activeHandoffTitle = undefined
+    return undefined
+  }
   // WHY: ignore stale `<pid>.json` left by an older crashed process that reused the same PID before this Host launched.
   const minStartedAt = Date.now() - 60_000
   const worktreeName: Promise<string | undefined> = o.orca
@@ -263,22 +300,37 @@ export function watchSessionTitle(o: TitleWatchOptions): () => void {
       let title: string | undefined
       if (o.account.family === 'claude' && !o.deps) {
         const direct = await Promise.race([
-          claudeTitleDirect(o.account.dir, o.accountLabel, trackedPid, name, claudeCache, minStartedAt),
+          claudeTitleDirect(
+            o.account.dir,
+            o.accountLabel,
+            trackedPid,
+            name,
+            claudeCache,
+            minStartedAt,
+            activeHandoffTitle,
+          ),
           aborted,
         ])
         if (direct) {
-          claudeCache = direct.cache
-          title = direct.title
+          const hadHandoff = Boolean(activeHandoffTitle)
+          const bound = handoffFor(direct.cache.sessionId)
+          if (hadHandoff && bound === undefined) {
+            claudeCache = undefined
+          } else {
+            claudeCache = direct.cache
+            title = direct.title
+          }
         } else {
           claudeCache = undefined
         }
       }
       if (o.account.family === 'codex' && !o.deps && codexCache) {
         const direct = await Promise.race([
-          codexTitleDirect(o.account.dir, o.accountLabel, name, codexCache),
+          codexTitleDirect(o.account.dir, o.accountLabel, name, codexCache, new Date(), activeHandoffTitle),
           aborted,
         ])
         if (direct) {
+          handoffFor(direct.cache.sessionId)
           codexCache = direct.cache
           title = direct.title
         } else {
@@ -290,20 +342,43 @@ export function watchSessionTitle(o: TitleWatchOptions): () => void {
         const preCodexSnap =
           o.account.family === 'codex' && !o.deps ? await codexStatSnap(o.account.dir) : undefined
         const matched = await Promise.race([
-          sessionTitleMatch({ ...o, ...(name ? { worktreeName: name } : {}) }, ctl.signal),
+          sessionTitleMatch(
+            {
+              ...o,
+              ...(activeHandoffTitle ? { handoffTitle: activeHandoffTitle } : { handoffTitle: undefined }),
+              ...(name ? { worktreeName: name } : {}),
+            },
+            ctl.signal,
+          ),
           aborted,
         ])
         if (matched) {
-          trackedPid = matched.pid
-          title = matched.title
-          if (preCodexSnap) {
-            codexCache = {
-              pid: matched.pid,
-              sessionId: matched.sessionId,
-              ...(matched.fallbackTitle ? { fallbackTitle: matched.fallbackTitle } : {}),
-              ...preCodexSnap,
-              verifiedAt: Date.now(),
-              title: matched.title,
+          const hadHandoff = Boolean(activeHandoffTitle)
+          const bound = handoffFor(matched.sessionId)
+          // WHY: if the process switched to a different session id (`/new` or `/resume`), re-resolve without handoffTitle.
+          const resolved =
+            hadHandoff && !bound
+              ? await Promise.race([
+                  sessionTitleMatch(
+                    { ...o, handoffTitle: undefined, ...(name ? { worktreeName: name } : {}) },
+                    ctl.signal,
+                  ),
+                  aborted,
+                ])
+              : matched
+          if (resolved) {
+            trackedPid = resolved.pid
+            title = resolved.title
+            if (preCodexSnap) {
+              codexCache = {
+                pid: resolved.pid,
+                sessionId: resolved.sessionId,
+                ...(resolved.fallbackTitle ? { fallbackTitle: resolved.fallbackTitle } : {}),
+                ...(resolved.cwd ? { cwd: resolved.cwd } : {}),
+                ...preCodexSnap,
+                verifiedAt: Date.now(),
+                title: resolved.title,
+              }
             }
           }
         }

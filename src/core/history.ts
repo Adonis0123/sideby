@@ -9,6 +9,7 @@ import { cutText, SESSION_TEXT_MAX } from '../families/shared/history-text.ts'
 import type { Runtime } from '../runtime.ts'
 import type { Account } from '../types.ts'
 import { UserError } from './errors.ts'
+import { isHandoffBoilerplatePrompt } from './handoff-title.ts'
 import {
   DAY_GROUPS,
   dayGroup,
@@ -28,6 +29,7 @@ import {
 import { ProjectResolver, projectNames, projectsNamed } from './history-project.ts'
 import { accountLabels, hostResumeArgs, liveKey, referenceText } from './live-sessions.ts'
 import type { ProjectCategories } from './project-categories.ts'
+import { readHandoffChains } from './session-handoffs.ts'
 
 // The Project helpers live in history-project.ts; `projectsNamed` stays importable from here.
 export { projectsNamed }
@@ -601,16 +603,23 @@ export async function syncHistory(
       problems.push(
         `${failed} session file${failed === 1 ? '' : 's'} could not be read; they are tried again once they change`,
       )
+    // ADR-0121: compute the Handoff title plan once so setHostTitles skips only resolvable hops and applyHandoffTitlePlan reuses it.
+    const handoffChains = await readHandoffChains(rt.paths.stateDir).catch(() => [])
+    const hostTitleMaps = handoffChains.length
+      ? [...titleResults.values()].flatMap((tr) => (tr.ok ? [tr.map] : []))
+      : undefined
+    const handoffPlan = handoffChains.length ? idx.planHandoffTitles(handoffChains, hostTitleMaps) : undefined
     for (const a of accounts) {
       if (!listed.has(a.ref)) continue
       const tr = titleResults.get(a.ref)
       if (!tr) continue
-      if (tr.ok) idx.setHostTitles(a.ref, tr.map)
+      if (tr.ok) idx.setHostTitles(a.ref, tr.map, handoffPlan?.ids)
       else
         problems.push(
           `${a.ref}: could not read its session titles (${(tr.err as NodeJS.ErrnoException).code ?? (tr.err as Error).message}); titles fall back to the first prompt`,
         )
     }
+    if (handoffPlan) idx.applyHandoffTitlePlan(handoffPlan)
     if (s.fallback) problems.push(s.fallback)
     if (scopeFamily) {
       for (const a of accounts) s.notes.delete(a.ref)
@@ -902,7 +911,12 @@ function toSession(
   if (r.model) out.model = r.model
   if (r.parent) out.parent = r.parent
   const first = r.firstPrompt.replace(/\s+/g, ' ').trim()
-  if (first && first !== r.title && !(r.titleFrom === 'prompt' && first.length <= r.title.length))
+  if (
+    first &&
+    !isHandoffBoilerplatePrompt(first) &&
+    first !== r.title &&
+    !(r.titleFrom === 'prompt' && first.length <= r.title.length)
+  )
     out.preview = first.length > 240 ? `${cutText(first, 239)}…` : first
   if (extra.snippet) out.snippet = extra.snippet
   return out

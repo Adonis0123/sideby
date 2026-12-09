@@ -62,16 +62,46 @@ function stripOrcaPrefix(id) {
 }
 
 // WHY: with config accountTitle sideby names the tab `[<account> · <title> · <id>]`; the row already shows the account,
-// so only the middle is the title (ADR-0113). A trailing `…` is Orca cutting the tab title short.
-function cleanTitle(raw) {
+// so only the middle is the title (ADR-0113). Verify the leading account token and trailing short session id so nested
+// bracketed titles (`[cc002 · [WIP] Fix · 61230c3d]`) unwrap cleanly while unrelated bracketed titles (`[WIP] a · b`,
+// `[BUG-123]`, `[Stage · rollout]`, `[agy002] Sleep chat`) stay intact.
+const SIDEBY_BARE_ACCOUNT = /^(?:(?:claude|codex|grok|agy|pi):[a-z0-9][a-z0-9._-]*|[a-z]{2,}\d+[a-z0-9]*)$/
+const HEX_SHORT_ID = /^[0-9a-f]{8}$/i
+
+function isSidebyAccount(part, accountHints) {
+  if (Array.isArray(accountHints) && accountHints.length > 0) return accountHints.includes(part)
+  return SIDEBY_BARE_ACCOUNT.test(part)
+}
+
+function isMatchingShortId(part, shortId) {
+  return shortId ? part === shortId : HEX_SHORT_ID.test(part)
+}
+
+function isShortIdPrefix(part, shortId) {
+  return shortId ? part === '' || shortId.startsWith(part) : /^[0-9a-f]{4,8}$/i.test(part)
+}
+
+function cleanTitle(raw, accountHints, shortId) {
   if (typeof raw !== 'string') return ''
   let s = raw.replace(/\s+/g, ' ').trim()
-  const label = /^\[(.+?)\]?…?$/.exec(s)
-  if (label && s.startsWith('[')) {
-    const parts = label[1].split(' · ')
-    if (parts.length >= 3) s = parts.slice(1, -1).join(' · ').trim()
-    else if (parts.length === 2) s = parts[1].trim()
-    else if (/^\S+$/.test(label[1])) s = ''
+  const closed = /^\[(.+)\](?:…)?$/.exec(s)
+  const truncated = !closed ? /^\[(.+)…$/.exec(s) : null
+  const inner = closed?.[1] ?? truncated?.[1]
+  if (inner !== undefined) {
+    const parts = inner.split(' · ')
+    if (parts.length >= 3 && isSidebyAccount(parts[0], accountHints)) {
+      const tail = parts[parts.length - 1]
+      if (isMatchingShortId(tail, shortId) || (truncated && isShortIdPrefix(tail, shortId))) {
+        s = parts.slice(1, -1).join(' · ').trim()
+      } else if (truncated) {
+        s = parts.slice(1).join(' · ').replace(/…$/, '').trim()
+      }
+    } else if (parts.length === 2 && isSidebyAccount(parts[0], accountHints)) {
+      if (!truncated && isMatchingShortId(parts[1], shortId)) s = ''
+      else s = parts[1].replace(/…$/, '').trim()
+    } else if (parts.length === 1 && isSidebyAccount(parts[0], accountHints)) {
+      s = ''
+    }
   }
   if (!s || GENERIC_ORCA_TITLE.test(s)) return ''
   return s
@@ -91,7 +121,8 @@ function parseAccountFromLabel(label) {
 function parseTitleFromLabel(label) {
   if (typeof label !== 'string') return ''
   const parts = label.split(' · ')
-  return parts.length >= 3 ? parts.slice(1, -1).join(' · ').trim() : label.trim()
+  if (parts.length >= 3) return parts.slice(1, -1).join(' · ').trim()
+  return parts.length === 2 ? '' : label.trim()
 }
 
 function cwdFromWorktreeId(worktreeId) {
@@ -112,7 +143,7 @@ function findMatchedAgentTitle(raw, agents) {
     return aid.length > 0 && (aid === sid || (oid.length > 0 && aid === oid))
   })
   if (matched.length !== 1) return ''
-  return cleanTitle(matched[0]?.title)
+  return typeof matched[0]?.title === 'string' ? matched[0].title : ''
 }
 
 function sleepingAgentLabel(agentName) {
@@ -126,7 +157,6 @@ function sleepingAgentLabel(agentName) {
 export function toPanelSession(raw, opts = {}) {
   const isCurrent = typeof opts === 'boolean' ? opts : Boolean(opts?.isCurrent)
   const inWorkspace = typeof opts === 'object' ? Boolean(opts?.inWorkspace) : false
-  const agentTitle = typeof opts === 'object' ? cleanTitle(opts?.agentTitle) : ''
   const status = typeof raw?.status === 'string' && VALID_STATUSES.has(raw.status) ? raw.status : 'unknown'
   const sessionId = typeof raw?.sessionId === 'string' ? raw.sessionId : ''
   const shortId = extractShortId(sessionId)
@@ -135,10 +165,14 @@ export function toPanelSession(raw, opts = {}) {
     (typeof raw?.accountLabel === 'string' && raw.accountLabel.trim()) ||
     (typeof raw?.account === 'string' && raw.account.trim()) ||
     parseAccountFromLabel(rawLabel)
+  const accountHints = [account, raw?.accountLabel, raw?.account].filter(Boolean)
+  const agentTitle = typeof opts === 'object' ? cleanTitle(opts?.agentTitle, accountHints, shortId) : ''
   const rawTitle = (typeof raw?.title === 'string' && raw.title.trim()) || parseTitleFromLabel(rawLabel)
-  const title = agentTitle || rawTitle || shortId
+  const handedOver = Array.isArray(raw?.handedOverFrom) && raw.handedOverFrom.length > 0
+  const title = (handedOver ? rawTitle || agentTitle : agentTitle || rawTitle) || shortId
+  const usedAgentTitle = Boolean(agentTitle && (!handedOver || !rawTitle))
   const label =
-    agentTitle && account && shortId
+    usedAgentTitle && account && shortId
       ? `${account} · ${agentTitle} · ${shortId}`
       : rawLabel || (account && shortId ? `${account} · ${title} · ${shortId}` : title)
 

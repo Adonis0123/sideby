@@ -808,6 +808,225 @@ describe('Session History', () => {
       assert.ok((await stat(historyIndexPath(rt))).size > 0, 'the index is rebuilt after clear')
     })
   })
+
+  it('heals handed-over session titles from chain.json or earlier hops, preserves user renames, and hides handoff boilerplate previews (ADR-0121)', async () => {
+    await withHistory(async (h, rt, { app }) => {
+      const H1 = '1111aaaa-0000-4000-8000-000000000011'
+      const H2 = '2222bbbb-0000-4000-8000-000000000022'
+      const H3 = '3333cccc-0000-4000-8000-000000000033'
+      const HANDOFF_FIRST =
+        'This task was handed over from claude:main by sideby because its quota ran low. Read /tmp/brief.md first.'
+      await h.write(
+        `.claude/projects/-app/${H1}.jsonl`,
+        jsonl([
+          { type: 'ai-title', aiTitle: 'Payments migration plan' },
+          ...claudeTurns(H1, app, [['Draft migration plan', 'Plan drafted.']], () => ago(3 * MIN)),
+        ]),
+      )
+      await h.write(
+        `.claude/projects/-app/${H2}.jsonl`,
+        jsonl([
+          { type: 'ai-title', aiTitle: 'Sideby 任务交接续做' },
+          ...claudeTurns(H2, app, [[HANDOFF_FIRST, 'Continuing migration.']], () => ago(2 * MIN)),
+        ]),
+      )
+      await h.write(
+        `.claude/projects/-app/${H3}.jsonl`,
+        jsonl([
+          { type: 'custom-title', customTitle: 'Manually renamed hop' },
+          ...claudeTurns(H3, app, [[HANDOFF_FIRST, 'Continuing under custom name.']], () => ago(MIN)),
+        ]),
+      )
+      const chain = '.local/state/sideby/handoffs/legacy-chain'
+      await h.write(`${chain}/run-mvt4ly8k-a.json`, JSON.stringify({ sessionId: H1 }))
+      await h.write(`${chain}/run-mvt4lyzz-b.json`, JSON.stringify({ sessionId: H2 }))
+      await h.write(`${chain}/run-mvt4lz00-c.json`, JSON.stringify({ sessionId: H3 }))
+
+      const found = await searchHistory(rt, { q: 'Payments migration' }, { wait: true })
+      const byId = new Map(found.sessions.map((s) => [s.sessionId, s]))
+      assert.equal(byId.get(H2)?.title, 'Payments migration plan')
+      assert.equal(byId.get(H2)?.preview, undefined)
+
+      const all = await searchHistory(rt, { limit: 20 })
+      const row3 = all.sessions.find((s) => s.sessionId === H3)
+      assert.equal(row3?.title, 'Manually renamed hop')
+      assert.equal(row3?.preview, undefined)
+
+      // F07: when neither chain.title nor hop 0 exists, Codex's thread_name is still applied instead of keeping boilerplate.
+      const CX0 = '4444dddd-0000-4000-8000-000000000044'
+      const CX1 = '5555eeee-0000-4000-8000-000000000055'
+      await h.write(
+        `.codex/sessions/2026/10/08/rollout-2026-10-08T10-00-00-${CX1}.jsonl`,
+        jsonl([
+          { type: 'session_meta', payload: { id: CX1, cwd: app, timestamp: ago(MIN), source: 'cli' } },
+          {
+            type: 'response_item',
+            payload: {
+              type: 'message',
+              role: 'user',
+              content: [
+                {
+                  type: 'input_text',
+                  text: 'This task was handed over from claude:main by sideby because its quota ran low. Read /tmp/b.md first.',
+                },
+              ],
+            },
+          },
+        ]),
+      )
+      await h.write(
+        '.codex/session_index.jsonl',
+        `${JSON.stringify({ id: CX1, thread_name: 'Codex fallback title' })}\n`,
+      )
+      await h.write(
+        '.local/state/sideby/handoffs/c-orphan/run-mvt4ly8k-a.json',
+        JSON.stringify({ sessionId: CX0 }),
+      )
+      await h.write(
+        '.local/state/sideby/handoffs/c-orphan/run-mvt4lyzz-b.json',
+        JSON.stringify({ sessionId: CX1 }),
+      )
+      await syncHistory(rt, { force: true })
+      const cxRow = (await searchHistory(rt, { limit: 20 })).sessions.find((s) => s.sessionId === CX1)
+      assert.equal(cxRow?.title, 'Codex fallback title')
+
+      const S0 = '6666ffff-0000-4000-8000-000000000066'
+      const S1 = '7777aaaa-0000-4000-8000-000000000077'
+      const tok = `${'sk-'}1234567890abcdef`
+      await h.write(
+        `.claude/projects/-work-app/${S0}.jsonl`,
+        jsonl([
+          {
+            type: 'user',
+            sessionId: S0,
+            cwd: app,
+            timestamp: ago(3 * MIN),
+            message: { content: `Rotate ${tok}` },
+          },
+          { type: 'assistant', timestamp: ago(2 * MIN), message: { content: 'Done.' } },
+        ]),
+      )
+      await h.write(
+        `.claude/projects/-work-app/${S1}.jsonl`,
+        jsonl([
+          {
+            type: 'user',
+            sessionId: S1,
+            cwd: app,
+            timestamp: ago(MIN),
+            message: {
+              content:
+                'This task was handed over from claude:main by sideby because its quota ran low. Read /tmp/s.md first.',
+            },
+          },
+          { type: 'assistant', timestamp: ago(MIN), message: { content: 'Continuing.' } },
+        ]),
+      )
+      await h.write(
+        '.local/state/sideby/handoffs/c-sec/run-mvt4ly8k-a.json',
+        JSON.stringify({ sessionId: S0 }),
+      )
+      await h.write(
+        '.local/state/sideby/handoffs/c-sec/run-mvt4lyzz-b.json',
+        JSON.stringify({ sessionId: S1 }),
+      )
+      await syncHistory(rt, { force: true })
+      const secHits = await searchHistory(rt, { q: tok }, { wait: true })
+      assert.equal(
+        secHits.sessions.some((s) => s.sessionId === S1),
+        false,
+      )
+
+      const B0 = '8888bbbb-0000-4000-8000-000000000088'
+      const B1 = '9999cccc-0000-4000-8000-000000000099'
+      await h.write(
+        `.claude/projects/-work-app/${B0}.jsonl`,
+        jsonl([
+          {
+            type: 'user',
+            sessionId: B0,
+            cwd: app,
+            timestamp: ago(3 * MIN),
+            message: {
+              content:
+                'This task was handed over from claude:work by sideby because its quota ran low. Read /tmp/state/sideby/handoffs/very-long-chain-id-1234567890-abcdef/1-claude-work.md first and continue.',
+            },
+          },
+          { type: 'assistant', timestamp: ago(2 * MIN), message: { content: 'Working.' } },
+        ]),
+      )
+      await h.write(
+        `.claude/projects/-work-app/${B1}.jsonl`,
+        jsonl([
+          { type: 'user', sessionId: B1, cwd: app, timestamp: ago(MIN), message: { content: 'Follow up' } },
+          { type: 'ai-title', aiTitle: 'Keep downstream host title' },
+          { type: 'assistant', timestamp: ago(MIN), message: { content: 'Done.' } },
+        ]),
+      )
+      await h.write(
+        '.local/state/sideby/handoffs/c-longbp/run-mvt4ly8k-a.json',
+        JSON.stringify({ sessionId: B0 }),
+      )
+      await h.write(
+        '.local/state/sideby/handoffs/c-longbp/run-mvt4lyzz-b.json',
+        JSON.stringify({ sessionId: B1 }),
+      )
+      await syncHistory(rt, { force: true })
+      const b1Row = (await searchHistory(rt, { limit: 30 })).sessions.find((s) => s.sessionId === B1)
+      assert.equal(b1Row?.title, 'Keep downstream host title')
+
+      const mem = await (await import('./history-index.ts')).HistoryIndex.open(':memory:', true)
+      assert.ok(mem)
+      const base = (sid: string, title: string, titleFrom: 'user' | 'host' | 'prompt') => ({
+        account: 'claude:main',
+        accountLabel: 'claude:main',
+        family: 'claude',
+        path: `/p/${sid}.jsonl`,
+        sig: '1',
+        project: app,
+        cwdGone: false,
+        session: {
+          sessionId: sid,
+          title,
+          titleFrom,
+          messages: 1,
+          script: false,
+          prompts: ['hi'],
+          replies: ['ok'],
+        },
+      })
+      mem.put('claude:main', '/p/c1.jsonl', '1', base('c1', 'Old title', 'host'))
+      const plan = mem.planHandoffTitles([
+        Object.assign(
+          [
+            { sessionId: 'c0', at: 1 },
+            { sessionId: 'c1', at: 2 },
+          ],
+          { title: 'Chain title' },
+        ),
+      ])
+      mem.put('claude:main', '/p/c1.jsonl', '2', base('c1', 'User rename', 'user'))
+      mem.applyHandoffTitlePlan(plan)
+      assert.equal(mem.match(['User', 'rename'], {})[0]?.title, 'User rename')
+      assert.equal(mem.match(['Chain', 'title'], {}).length, 0)
+      const longChain = Array.from({ length: 500 }, (_, i) => ({ sessionId: `h${i}`, at: i + 1 }))
+      const t0 = Date.now()
+      const longPlan = mem.planHandoffTitles([Object.assign(longChain, { title: 'Long chain' })])
+      assert.equal(longPlan.ids.size, 499)
+      assert.ok(Date.now() - t0 < 500, '500-hop plan should stay fast')
+      const linked = Array.from({ length: 400 }, (_, i) => [
+        { sessionId: `l${i}`, at: i * 2 + 1 },
+        { sessionId: `l${i + 1}`, at: i * 2 + 2 },
+      ])
+      mem.put('claude:main', '/p/l0.jsonl', '1', base('l0', 'Root linked task', 'host'))
+      mem.put('claude:main', '/p/l400.jsonl', '1', base('l400', 'Old', 'prompt'))
+      const t1 = Date.now()
+      const linkedPlan = mem.planHandoffTitles(linked)
+      assert.ok(Date.now() - t1 < 500, '400 linked chains should stay fast')
+      assert.equal(linkedPlan.updates.find((u) => u.sid === 'l400')?.title, 'Root linked task')
+      mem.close()
+    })
+  })
 })
 
 describe('projectsNamed', () => {

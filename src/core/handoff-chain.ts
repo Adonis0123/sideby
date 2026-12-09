@@ -97,6 +97,10 @@ export interface WaitingFile {
 export interface ChainHop {
   ref: string
   startedAt: string
+  /** Run id of this hop when sideby injected an initial `--name` title (ADR-0121). */
+  runId?: string
+  /** Initial `--name` title sideby injected for this hop, so an unchanged `--name` is told apart from `/rename` (ADR-0121). */
+  injectedTitle?: string
   /** How this hop ended, when it handed off. */
   trigger?: HandoffTrigger
   briefSource?: 'agent' | 'sideby' | 'user'
@@ -107,6 +111,8 @@ export interface ChainHop {
 
 export interface ChainFile {
   hops: ChainHop[]
+  /** Canonical task title carried across hops (ADR-0121). */
+  title?: string
 }
 
 export const FILES = {
