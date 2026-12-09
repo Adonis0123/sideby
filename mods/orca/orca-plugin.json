@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "sideby-sessions",
   "name": "sideby Sessions",
-  "version": "0.65.9",
+  "version": "0.65.10",
   "description": "Shows active sideby sessions and Antigravity Chat accounts in Orca's status bar and sidebar, searches past sessions of every account and AI, opens or resumes a session in one click, and lets you choose the default account for new Chats.",
   "author": {
     "name": "sideby",

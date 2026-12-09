@@ -2,7 +2,7 @@
 name: sideby
 description: "Manage multi-account AI CLIs (Claude/Codex/Grok/pi/agy): add accounts, check quota, find/message cross-account sessions, repair symlinks. Triggers: 多账号、查额度、用 cc00x 继续、找会话."
 metadata:
-  version: "0.65.9"
+  version: "0.65.10"
   requires:
     bins: [sideby, node]
   cliHelp: sideby --help
