@@ -27,9 +27,6 @@ export interface SkillScope {
   skills: string[]
 }
 
-/** ADR-0106: the Families whose sessions a Skill Scope changes; the others have no per-session switch. */
-export const SKILL_SCOPE_FAMILIES: readonly string[] = ['claude', 'codex']
-
 /** ADR-0106: what a session in one folder gets. `project` is the git checkout's main root, when there is one. */
 export type ScopeVerdict =
   | { status: 'hide'; project: string; skills: string[]; scopes: string[] }
@@ -154,7 +151,7 @@ export function repoSkillNames(checkout: string): string[] | null {
 }
 
 /** ADR-0107: the checkout a real folder inside a git checkout lies in: the nearest folder up that holds `.git`. */
-async function checkoutOf(folder: string): Promise<string | null> {
+export async function checkoutOf(folder: string): Promise<string | null> {
   for (let d = folder; ; d = dirname(d)) {
     if (
       await lstat(join(d, '.git')).then(
@@ -289,9 +286,28 @@ export async function sessionSkills(
   }
   const byName = ([a]: [string, unknown], [b]: [string, unknown]) => (a < b ? -1 : a > b ? 1 : 0)
   const overrides = Object.fromEntries([...modes].sort(byName))
-  const shipped = new Set(repo.status === 'on-demand' ? [...repo.kept, ...repo.skills] : [])
-  const codexOff = Object.keys(overrides).filter((k) => overrides[k] !== 'name-only' || shipped.has(k))
+  const shipped = repo.status === 'on-demand' ? [...repo.kept, ...repo.skills] : []
+  const codexOff = Object.keys(modesForHost(overrides, shipped, []))
   return { scope, repo, overrides, onDemand, collapsed: collapsed.sort(), codexOff }
+}
+
+/**
+ * ADR-0120: what a Host that lists only the modes `between` (besides on and off) gets for `overrides`: a mode it has
+ * stays, one it lacks becomes `off`, except a name-only skill the checkout does not ship, which stays listed (a user's
+ * own skill is never turned off for want of name-only; ADR-0108).
+ */
+export function modesForHost(
+  overrides: Readonly<Record<string, RepoSkillMode>>,
+  shipped: readonly string[],
+  between: readonly RepoSkillMode[],
+): Record<string, RepoSkillMode> {
+  const ships = new Set(shipped)
+  const out: Record<string, RepoSkillMode> = {}
+  for (const [k, m] of Object.entries(overrides)) {
+    if (m === 'off' || between.includes(m)) out[k] = m
+    else if (m !== 'name-only' || ships.has(k)) out[k] = 'off'
+  }
+  return out
 }
 
 /** ADR-0107: one `repoSkills` entry as `sideby skills` and the Panel show it, read from its root's own checkout. */
@@ -405,12 +421,11 @@ export function skillScopeHookPart(
  */
 export function skillScopeOwnLines(
   env: Env,
-  family: string,
+  own: string,
   hidden: number,
   onDemand: number,
   collapsed = 0,
 ): string[] {
-  const own = family === 'codex' ? '`-c skills.config`' : '`--settings`'
   const s = (n: number) => (n === 1 ? '' : 's')
   const zh = prefersChinese(env)
   const out: string[] = []

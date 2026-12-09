@@ -7,6 +7,7 @@
     "action",
     "scopes",
     "repoSkills",
+    "repoFiles",
     "families",
     "dir"
   ],
@@ -128,6 +129,91 @@
       },
       "description": "Config `repoSkills` (spec §3.50, ADR-0107), in order; empty when none is set."
     },
+    "repoFiles": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "root",
+          "family",
+          "file",
+          "main",
+          "applied",
+          "checkouts"
+        ],
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The `repoSkills` entry, as written."
+          },
+          "family": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string",
+            "description": "The file, relative to each checkout (`.agents/skills.json`)."
+          },
+          "main": {
+            "type": "string",
+            "description": "The repository's main checkout."
+          },
+          "applied": {
+            "type": "boolean",
+            "description": "Whether sideby's lines are in `.git/info/exclude`: then sideby keeps the files current when it starts the Host."
+          },
+          "checkouts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "checkout",
+                "state",
+                "off"
+              ],
+              "properties": {
+                "checkout": {
+                  "type": "string"
+                },
+                "state": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "const": "missing"
+                    },
+                    {
+                      "type": "string",
+                      "const": "current"
+                    },
+                    {
+                      "type": "string",
+                      "const": "stale"
+                    },
+                    {
+                      "type": "string",
+                      "const": "foreign"
+                    },
+                    {
+                      "type": "string",
+                      "const": "unsafe"
+                    }
+                  ],
+                  "description": "missing/stale: `apply` writes, updates or removes it; current: nothing to do; foreign: a file that is not sideby's; unsafe: a link or unreadable. sideby never touches foreign or unsafe."
+                },
+                "off": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "What sideby has the file turn off there; empty: no file."
+                }
+              }
+            },
+            "description": "The main checkout first, then each linked worktree."
+          }
+        }
+      },
+      "description": "ADR-0120: for each `repoSkills` root that is a git repository, each Host that reads a skill file from the checkouts (Antigravity CLI) and that file in each checkout."
+    },
     "families": {
       "type": "array",
       "items": {
@@ -141,7 +227,8 @@
         "path",
         "hidden",
         "overrides",
-        "codexOff"
+        "codexOff",
+        "hosts"
       ],
       "properties": {
         "path": {
@@ -264,6 +351,79 @@
             "type": "string"
           },
           "description": "Skills a Codex session sideby starts there gets as `enabled=false`, sorted: every one of `overrides` but a name-only skill the checkout does not ship (ADR-0108)."
+        },
+        "hosts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "family",
+              "via",
+              "between",
+              "modes"
+            ],
+            "properties": {
+              "family": {
+                "type": "string"
+              },
+              "via": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "const": "session"
+                  },
+                  {
+                    "type": "string",
+                    "const": "repo-file"
+                  }
+                ],
+                "description": "`session`: an option sideby adds to sessions it starts; `repo-file`: a file in the checkout (`sideby skills apply`)."
+              },
+              "between": {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "const": "name-only"
+                    },
+                    {
+                      "type": "string",
+                      "const": "user-invocable-only"
+                    },
+                    {
+                      "type": "string",
+                      "const": "off"
+                    }
+                  ]
+                },
+                "description": "The modes the Host has between on and off; a missing one becomes `off`."
+              },
+              "modes": {
+                "type": "object",
+                "patternProperties": {
+                  "^.*$": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "const": "name-only"
+                      },
+                      {
+                        "type": "string",
+                        "const": "user-invocable-only"
+                      },
+                      {
+                        "type": "string",
+                        "const": "off"
+                      }
+                    ]
+                  }
+                },
+                "description": "What the Host gets there, sorted by skill."
+              }
+            }
+          },
+          "description": "ADR-0120: each Host sideby changes skills for, and what it gets in the folder."
         }
       },
       "description": "What a session sideby starts in the folder hides."

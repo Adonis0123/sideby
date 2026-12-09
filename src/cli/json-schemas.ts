@@ -4,6 +4,39 @@ import { type TSchema, Type } from 'typebox'
 import { ConfigSchema, HandoffSettingsSchema, UnattendedSlotSchema } from '../core/config.ts'
 
 const Str = Type.String()
+const MODE = Type.Union([Type.Literal('name-only'), Type.Literal('user-invocable-only'), Type.Literal('off')])
+/** ADR-0120: one repo-file Host's files in one repository; `root` only in `sideby skills --json`. */
+const RepoFilesPlanJson = (withRoot: boolean) =>
+  Type.Object({
+    ...(withRoot ? { root: Type.String({ description: 'The `repoSkills` entry, as written.' }) } : {}),
+    family: Str,
+    file: Type.String({ description: 'The file, relative to each checkout (`.agents/skills.json`).' }),
+    main: Type.String({ description: "The repository's main checkout." }),
+    applied: Type.Boolean({
+      description:
+        "Whether sideby's lines are in `.git/info/exclude`: then sideby keeps the files current when it starts the Host.",
+    }),
+    checkouts: Type.Array(
+      Type.Object({
+        checkout: Str,
+        state: Type.Union(
+          [
+            Type.Literal('missing'),
+            Type.Literal('current'),
+            Type.Literal('stale'),
+            Type.Literal('foreign'),
+            Type.Literal('unsafe'),
+          ],
+          {
+            description:
+              "missing/stale: `apply` writes, updates or removes it; current: nothing to do; foreign: a file that is not sideby's; unsafe: a link or unreadable. sideby never touches foreign or unsafe.",
+          },
+        ),
+        off: Type.Array(Str, { description: 'What sideby has the file turn off there; empty: no file.' }),
+      }),
+      { description: 'The main checkout first, then each linked worktree.' },
+    ),
+  })
 /** Why sideby cannot do something itself (spec §3.23); `reason` keeps the English text. */
 const ReasonCode = Type.Union(
   ['local-build', 'npx', 'volta', 'not-writable', 'project', 'source', 'skill-in-git'].map((k) =>
@@ -3087,6 +3120,30 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
     },
     { title: 'sideby speed --json' },
   ),
+  'skills-apply': Type.Object(
+    {
+      schemaVersion: Version,
+      action: Type.Union([Type.Literal('apply'), Type.Literal('off')]),
+      applied: Type.Boolean({
+        description: 'True when files were changed; false when only shown (exit 10) or nothing to do.',
+      }),
+      changed: Type.Boolean({ description: 'Whether there is (or was) anything to change.' }),
+      plans: Type.Array(RepoFilesPlanJson(false), {
+        description: 'Each Host that reads a skill file from the checkouts, after the change when applied.',
+      }),
+      written: Type.Array(Str, { description: 'Checkouts whose file sideby wrote.' }),
+      removed: Type.Array(Str, { description: 'Checkouts whose file sideby removed.' }),
+      failed: Type.Array(
+        Type.Object({ checkout: Str, error: Type.String({ description: 'What failed and what to do.' }) }),
+        {
+          description: 'Checkouts sideby could not change (then exit 1); the others were still changed.',
+        },
+      ),
+      error: Type.Optional(Type.String({ description: 'Set with exit 1: what failed and what to do.' })),
+      code: Type.Optional(Type.Literal('write-failed')),
+    },
+    { title: 'sideby skills apply [--dir <path>] [--off] [--yes] --json' },
+  ),
   'speed-setup': Type.Object(
     {
       schemaVersion: Version,
@@ -3278,6 +3335,10 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
         }),
         { description: 'Config `repoSkills` (spec §3.50, ADR-0107), in order; empty when none is set.' },
       ),
+      repoFiles: Type.Array(RepoFilesPlanJson(true), {
+        description:
+          'ADR-0120: for each `repoSkills` root that is a git repository, each Host that reads a skill file from the checkouts (Antigravity CLI) and that file in each checkout.',
+      }),
       families: Type.Array(Str, {
         description: 'The families whose sessions a skill scope changes (`claude`, `codex`).',
       }),
@@ -3338,6 +3399,20 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
             description:
               'Skills a Codex session sideby starts there gets as `enabled=false`, sorted: every one of `overrides` but a name-only skill the checkout does not ship (ADR-0108).',
           }),
+          hosts: Type.Array(
+            Type.Object({
+              family: Str,
+              via: Type.Union([Type.Literal('session'), Type.Literal('repo-file')], {
+                description:
+                  '`session`: an option sideby adds to sessions it starts; `repo-file`: a file in the checkout (`sideby skills apply`).',
+              }),
+              between: Type.Array(MODE, {
+                description: 'The modes the Host has between on and off; a missing one becomes `off`.',
+              }),
+              modes: Type.Record(Str, MODE, { description: 'What the Host gets there, sorted by skill.' }),
+            }),
+            { description: 'ADR-0120: each Host sideby changes skills for, and what it gets in the folder.' },
+          ),
         },
         { description: 'What a session sideby starts in the folder hides.' },
       ),

@@ -1,0 +1,226 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sideby/skills-apply.json",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "action",
+    "applied",
+    "changed",
+    "plans",
+    "written",
+    "removed",
+    "failed"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "action": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "apply"
+        },
+        {
+          "type": "string",
+          "const": "off"
+        }
+      ]
+    },
+    "applied": {
+      "type": "boolean",
+      "description": "True when files were changed; false when only shown (exit 10) or nothing to do."
+    },
+    "changed": {
+      "type": "boolean",
+      "description": "Whether there is (or was) anything to change."
+    },
+    "plans": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "family",
+          "file",
+          "main",
+          "applied",
+          "checkouts"
+        ],
+        "properties": {
+          "family": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string",
+            "description": "The file, relative to each checkout (`.agents/skills.json`)."
+          },
+          "main": {
+            "type": "string",
+            "description": "The repository's main checkout."
+          },
+          "applied": {
+            "type": "boolean",
+            "description": "Whether sideby's lines are in `.git/info/exclude`: then sideby keeps the files current when it starts the Host."
+          },
+          "checkouts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "checkout",
+                "state",
+                "off"
+              ],
+              "properties": {
+                "checkout": {
+                  "type": "string"
+                },
+                "state": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "const": "missing"
+                    },
+                    {
+                      "type": "string",
+                      "const": "current"
+                    },
+                    {
+                      "type": "string",
+                      "const": "stale"
+                    },
+                    {
+                      "type": "string",
+                      "const": "foreign"
+                    },
+                    {
+                      "type": "string",
+                      "const": "unsafe"
+                    }
+                  ],
+                  "description": "missing/stale: `apply` writes, updates or removes it; current: nothing to do; foreign: a file that is not sideby's; unsafe: a link or unreadable. sideby never touches foreign or unsafe."
+                },
+                "off": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "What sideby has the file turn off there; empty: no file."
+                }
+              }
+            },
+            "description": "The main checkout first, then each linked worktree."
+          }
+        }
+      },
+      "description": "Each Host that reads a skill file from the checkouts, after the change when applied."
+    },
+    "written": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Checkouts whose file sideby wrote."
+    },
+    "removed": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Checkouts whose file sideby removed."
+    },
+    "failed": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "checkout",
+          "error"
+        ],
+        "properties": {
+          "checkout": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string",
+            "description": "What failed and what to do."
+          }
+        }
+      },
+      "description": "Checkouts sideby could not change (then exit 1); the others were still changed."
+    },
+    "error": {
+      "type": "string",
+      "description": "Set with exit 1: what failed and what to do."
+    },
+    "code": {
+      "type": "string",
+      "const": "write-failed"
+    },
+    "_notice": {
+      "type": "object",
+      "properties": {
+        "update": {
+          "type": "object",
+          "required": [
+            "current",
+            "latest",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "current": {
+              "type": "string"
+            },
+            "latest": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "Run it after the user agrees: it shows the plan and exits 10; then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        },
+        "skill": {
+          "type": "object",
+          "required": [
+            "installed",
+            "current",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "installed": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The skill's version; null when it has none."
+            },
+            "current": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "`sideby update`, which updates the skill with sideby: run it after the user agrees; it shows the plan and exits 10, then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "description": "Not the answer to the task: mention it briefly afterwards and offer to update."
+    }
+  },
+  "title": "sideby skills apply [--dir <path>] [--off] [--yes] --json"
+}

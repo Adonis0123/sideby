@@ -43,7 +43,8 @@ src/
 │                   edit-settings.ts (`sideby edit`, §3.30, ADR-0033),
 │                   claude-trust.ts (carried trust, §3.43, ADR-0078),
 │                   claude-memory.ts (Shared Project Memory & Doctor fold, §3.44, ADR-0081),
-│                   skill-scopes.ts (Skill Scopes, Repository skills on demand & Collapse List, §3.49–3.51, ADR-0106–0108)
+│                   skill-scopes.ts (Skill Scopes, Repository skills on demand & Collapse List, §3.49–3.51, ADR-0106–0108),
+│                   skill-delivery.ts (per-Host delivery table, §3.57, ADR-0120), repo-skill-file.ts (Antigravity's `.agents/skills.json` in each checkout, ADR-0120)
 │                 Sessions, history, messaging & Orca:
 │                   session-status.ts, session-select.ts, session-handoffs.ts, session-open.ts (`sessions open`, ADR-0113),
 │                   session-restart.ts (`sessions restart`, ADR-0112), run-link.ts (orchestrator Run Board link, ADR-0041),

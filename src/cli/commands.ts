@@ -6719,23 +6719,31 @@ export async function cmdMemory(a: ParsedArgs, io: Io): Promise<number> {
  * ADR-0108: each root's `collapse` (spec §3.51), and what Claude Code and Codex get in the folder.
  */
 export async function cmdSkills(a: ParsedArgs, io: Io): Promise<number> {
-  const usage = 'usage: sideby skills [--dir <path>] [--json]'
+  if (a.positionals[0] === 'apply') return cmdSkillsApply(a, io)
+  const usage =
+    'usage: sideby skills [--dir <path>] [--json] | sideby skills apply [--dir <path>] [--off] [--yes]'
   if (a.positionals.length || a.rest.length) throw new UsageError(usage)
+  if (a.flags.has('yes') || a.flags.has('off'))
+    throw new UsageError(`--yes and --off go with \`sideby skills apply\`; ${usage}`)
   const dirFlag = a.flags.get('dir')
   if (dirFlag === true) throw new UsageError(`--dir takes a folder; ${usage}`)
   const [rt, { SKILL_SCOPE_FAMILIES }] = await Promise.all([
     createRuntime(),
-    import('../core/skill-scopes.ts'),
+    import('../core/skill-delivery.ts'),
   ])
   const show = (p: string) => tilde(p, rt.paths.home)
   const dir = typeof dirFlag === 'string' ? resolve(dirFlag) : process.cwd()
   const st = await rt.skillScopes(dir)
   const { scope: v, repo, onDemand, collapsed, overrides, codexOff } = st.dir!.skills
+  const fileRows = st.repoSkills.flatMap((r, i) =>
+    (st.repoFiles[i] ?? []).flatMap((p) => (p ? [{ root: r.root, ...repoFilesJson(p, show) }] : [])),
+  )
   if (a.flags.has('json')) {
     json(io, {
       action: 'status',
       scopes: st.scopes,
       repoSkills: st.repoSkills,
+      repoFiles: fileRows,
       families: [...SKILL_SCOPE_FAMILIES],
       dir: {
         path: show(dir),
@@ -6755,13 +6763,14 @@ export async function cmdSkills(a: ParsedArgs, io: Io): Promise<number> {
           : {}),
         overrides,
         codexOff,
+        hosts: st.dir!.hosts,
       },
     })
     return 0
   }
   const example = `sideby config set skillScopes '[{"name":"work","paths":["~/work"],"skills":["deploy"]}]'`
   const others =
-    'sideby changes only Claude Code and Codex sessions it starts; other tools (Grok Build, Antigravity CLI, pi) keep their skills as they are, unless a skill manager turns some off in that tool everywhere.'
+    'sideby changes Claude Code and Codex sessions it starts; Antigravity CLI only in repositories you applied (`sideby skills apply`); other tools (Grok Build, pi) keep their skills as they are, unless a skill manager turns some off in that tool everywhere.'
   if (!st.scopes.length && !st.repoSkills.length) {
     io.out('No skill scopes yet: every skill shows in every project.')
     io.out(
@@ -6799,6 +6808,17 @@ export async function cmdSkills(a: ParsedArgs, io: Io): Promise<number> {
           `Collapsed here: ${collapsed.map((k) => `${k} (${overrides[k]})`).join(', ')}${c.dim(`; Codex turns off ${codexOff.length} in all`)}`,
         )
     }
+    for (const f of fileRows) {
+      const title = rt.families.get(f.family)?.title ?? f.family
+      const due = f.checkouts.filter((x) => x.state === 'missing' || x.state === 'stale').length
+      io.out(
+        f.applied
+          ? `  ${title} in ${f.root}: applied to ${f.checkouts.length - due} of ${f.checkouts.length} checkouts${due ? c.cyan(` (run \`sideby skills apply --dir ${f.root}\` to update ${due})`) : ''}`
+          : c.dim(
+              `  ${title} in ${f.root}: not applied; \`sideby skills apply --dir ${f.root}\` writes ${f.file} into its checkouts`,
+            ),
+      )
+    }
   }
   io.out(c.dim(others))
   io.out(
@@ -6810,6 +6830,115 @@ export async function cmdSkills(a: ParsedArgs, io: Io): Promise<number> {
     c.dim(
       `Change them with \`sideby config set skillScopes '<json list>'\` or \`sideby config set repoSkills '<json list>'\`.`,
     ),
+  )
+  return 0
+}
+
+/** ADR-0120: one repo-file plan as `sideby skills --json` and `sideby skills apply --json` print it. */
+function repoFilesJson(p: import('../core/skill-delivery.ts').RepoFilesPlan, show: (p: string) => string) {
+  return {
+    family: p.family,
+    file: p.file,
+    main: show(p.main),
+    applied: p.applied,
+    checkouts: p.checkouts.map((x) => ({ checkout: show(x.checkout), state: x.state, off: x.want })),
+  }
+}
+
+/**
+ * ADR-0120: `sideby skills apply [--dir <path>] [--off] [--yes]` (spec §3.57): writes (or with `--off` removes) the
+ * repository skill file each repo-file Host (Antigravity CLI) reads, in every checkout of the repository `--dir` lies
+ * in, plus two lines in its `.git/info/exclude`. Shows the change and exits 10 without `--yes`.
+ */
+async function cmdSkillsApply(a: ParsedArgs, io: Io): Promise<number> {
+  const usage = 'usage: sideby skills apply [--dir <path>] [--off] [--yes] [--json]'
+  if (a.positionals.length > 1 || a.rest.length) throw new UsageError(usage)
+  const dirFlag = a.flags.get('dir')
+  if (dirFlag === true) throw new UsageError(`--dir takes a folder; ${usage}`)
+  const rt = await createRuntime()
+  const show = (p: string) => tilde(p, rt.paths.home)
+  const dir = typeof dirFlag === 'string' ? resolve(dirFlag) : process.cwd()
+  const off = a.flags.has('off')
+  const yes = a.flags.has('yes')
+  const { planChanges } = await import('../core/skill-delivery.ts')
+  const before = await rt.skillFiles(dir, { off })
+  if (!before.plans.length)
+    throw new UserError(
+      `${show(dir)} is not inside a git repository; run it with --dir <a checkout of the repository>.`,
+      {
+        code: 'not-a-repository',
+      },
+    )
+  if (!off && !before.plans.some((p) => p.root))
+    throw new UserError(
+      `No repoSkills entry names ${show(before.plans[0]!.main)}; add one first (sideby config set repoSkills '<whole list>'), or ask your AI.`,
+      { code: 'no-repo-skills' },
+    )
+  const due = before.plans.some((p) => planChanges(p, off))
+  const r = yes && due ? await rt.skillFiles(dir, { off, apply: true }) : null
+  const plans = r?.plans ?? before.plans
+  if (a.flags.has('json')) {
+    json(io, {
+      action: off ? 'off' : 'apply',
+      applied: Boolean(r?.changed),
+      changed: due,
+      plans: plans.map((p) => repoFilesJson(p, show)),
+      written: (r?.written ?? []).map(show),
+      removed: (r?.removed ?? []).map(show),
+      failed: (r?.failed ?? []).map((f) => ({ checkout: show(f.checkout), error: show(f.error) })),
+      ...(r?.failed.length
+        ? {
+            error: `${r.failed.length} checkout${r.failed.length === 1 ? '' : 's'} could not be changed; see failed[] for what to do, then run the command again`,
+            code: 'write-failed',
+          }
+        : {}),
+    })
+    if (r?.failed.length) return 1
+    return due && !yes ? EXIT_PREVIEW : 0
+  }
+  for (const p of before.plans) {
+    const title = rt.families.get(p.family)?.title ?? p.family
+    io.out(
+      off
+        ? `${title}: remove sideby's ${p.file} from the checkouts of ${show(p.main)}`
+        : `${title} reads ${p.file} in each checkout of ${show(p.main)}; sideby keeps it listing only what config repoSkills keeps:`,
+    )
+    for (const x of p.checkouts) {
+      const what =
+        x.state === 'missing'
+          ? `write (${x.want.length} turned off)`
+          : x.state === 'stale'
+            ? x.want.length
+              ? `update (${x.want.length} turned off)`
+              : 'remove'
+            : x.state === 'current'
+              ? 'up to date'
+              : x.state === 'foreign'
+                ? c.yellow("leave it: the file there is not sideby's")
+                : c.yellow('leave it: it is a link or cannot be read')
+      io.out(`  ${show(x.checkout)}  ${what}`)
+    }
+    if (p.applied === off)
+      io.out(
+        `  ${show(p.main)}/.git/info/exclude  ${off ? 'remove' : 'add'} sideby's two lines${off ? '' : ` so git does not list the file; a new worktree gets it when sideby starts a session there`}`,
+      )
+  }
+  if (!due) {
+    io.out(c.dim('Nothing to change.'))
+    return 0
+  }
+  if (!yes) {
+    io.out(c.cyan(`Run again with --yes to ${off ? 'remove' : 'write'} it.`))
+    return EXIT_PREVIEW
+  }
+  for (const f of r?.failed ?? []) io.err(c.red(show(f.error)))
+  if (r?.failed.length) return 1
+  io.out(
+    off
+      ? c.green(`Removed from ${r?.removed.length ?? 0} checkouts.`)
+      : c.green(
+          `Written to ${r?.written.length ?? 0} checkouts. Undo: sideby skills apply --off --yes --dir ${show(before.plans[0]!.main)}`,
+        ),
   )
   return 0
 }

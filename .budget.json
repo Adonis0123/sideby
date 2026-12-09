@@ -422,7 +422,7 @@
     }
   },
   "tests": {
-    "total": 1407,
+    "total": 1410,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 4,
@@ -544,6 +544,7 @@
       "src/core/share-modes.test.ts": 14,
       "src/core/shell-setup.test.ts": 3,
       "src/core/skill-check.test.ts": 5,
+      "src/core/skill-delivery.test.ts": 3,
       "src/core/skill-scopes-launch.test.ts": 5,
       "src/core/skill-scopes.test.ts": 3,
       "src/core/skill-version.test.ts": 2,
@@ -929,6 +930,12 @@
         "reason": "ADR-0118 review: agy turn guard covers rollback, unreadable version, guard file read/write failure and all-unmetered answers",
         "from": 2262,
         "to": 2264
+      },
+      {
+        "date": "2026-12-09",
+        "reason": "ADR-0120: per-Host delivery rule and Antigravity repo-file writes into user checkouts (data writes: ownership, exclude restore, launch refresh)",
+        "from": 1407,
+        "to": 1410
       }
     ]
   },

@@ -2467,7 +2467,7 @@ const en = {
   'sk.what':
     'A project is the git repository a session works in (a worktree counts as its main repository). Outside the folders of a scope, its skills are hidden; inside, they show as usual.',
   'sk.left':
-    'sideby changes only the Claude Code and Codex sessions it starts. Other tools (Grok Build, Antigravity CLI, pi) keep their skills as they are, unless a skill manager turns some off there for every project. Outside any git repository, and in sessions sideby does not start, every skill shows.',
+    'sideby changes the Claude Code and Codex sessions it starts, and Antigravity CLI in the repositories below you set up. Other tools (Grok Build, pi) keep their skills as they are, unless a skill manager turns some off there for every project. Outside any git repository, and in sessions sideby does not start, every skill shows.',
   'sk.repo.title': 'Repository skills on demand',
   'sk.repo.count': '{kept} kept · {on} on demand',
   'sk.repo.countCollapsed': '{kept} kept · {on} on demand · {col} collapsed',
@@ -2480,6 +2480,26 @@ const en = {
   'sk.repo.mode.off': 'The rest: hidden in Claude Code and Codex',
   'sk.repo.what':
     "In these repositories (and their worktrees), the skills the repository ships stay listed only when kept; the others leave the AI's list until you need them. A worktree uses its own skill folders.",
+  'sk.file.off':
+    '{host}: not set up yet. It has no per-session switch, so sideby writes a small file into the repository instead.',
+  'sk.file.on': '{host}: set up in all {all} copies of the repository (main folder and worktrees).',
+  'sk.file.due': '{host}: {n} of {all} copies of the repository need the file written or updated.',
+  'sk.file.left': "{n} copies have a {file} that is not sideby's; sideby leaves it as it is.",
+  'sk.file.apply': 'Set up',
+  'sk.file.update': 'Update',
+  'sk.file.remove': "Remove sideby's files",
+  'sk.file.prev.on':
+    'sideby will write {file} into {n} copies of the repository, so {host} lists only the kept skills, and add two lines to .git/info/exclude so git does not show the file. {host} has no on-demand mode: the other skills are off there until you keep them. New worktrees get the file when sideby starts a session there.',
+  'sk.file.prev.off':
+    'sideby will remove its {file} from {n} copies of the repository and its two lines from .git/info/exclude.',
+  'sk.file.confirm': 'Write the files',
+  'sk.file.confirmOff': 'Remove',
+  'sk.file.written.one': 'Written to 1 copy of the repository.',
+  'sk.file.written.other': 'Written to {n} copies of the repository.',
+  'sk.file.removed': "Removed sideby's files.",
+  'sk.file.undone': 'Undone.',
+  'sk.file.nothing': 'Nothing to change.',
+  'sk.file.failed': 'Could not change the files: {msg}',
 }
 
 export type MessageKey = keyof typeof en
@@ -4784,7 +4804,7 @@ const zh: Record<MessageKey, string> = {
   'sk.what':
     '项目指会话所在的 git 仓库（worktree 算它的主仓库）。在范围的文件夹之外，它的技能会隐藏；在里面照常显示。',
   'sk.left':
-    'sideby 只改它启动的 Claude Code 和 Codex 会话。其他工具（Grok Build、Antigravity CLI、pi）的技能维持原样，除非技能管理器在那个工具里对所有项目关掉一些。不在任何 git 仓库里、或不是 sideby 启动的会话，显示全部技能。',
+    'sideby 改它启动的 Claude Code 和 Codex 会话，以及你在下面设置过的仓库里的 Antigravity CLI。其他工具（Grok Build、pi）的技能维持原样，除非技能管理器在那个工具里对所有项目关掉一些。不在任何 git 仓库里、或不是 sideby 启动的会话，显示全部技能。',
   'sk.repo.title': '仓库技能按需开启',
   'sk.repo.count': '常驻 {kept} · 按需 {on}',
   'sk.repo.countCollapsed': '常驻 {kept} · 按需 {on} · 收起 {col}',
@@ -4796,6 +4816,25 @@ const zh: Record<MessageKey, string> = {
   'sk.repo.mode.off': '其余的：Claude Code 和 Codex 里都隐藏',
   'sk.repo.what':
     '在这些仓库（和它们的 worktree）里，仓库自带的技能只有常驻的照常列出，其余的先不放进 AI 的列表，需要时再用。worktree 用它自己的技能文件夹。',
+  'sk.file.off': '{host}：还没设置。它没有按会话的开关，sideby 改为往仓库里写一个小文件。',
+  'sk.file.on': '{host}：仓库的 {all} 份副本（主目录和 worktree）都已设置。',
+  'sk.file.due': '{host}：仓库的 {all} 份副本里有 {n} 份要写入或更新文件。',
+  'sk.file.left': '有 {n} 份副本里的 {file} 不是 sideby 写的，sideby 不动它。',
+  'sk.file.apply': '设置',
+  'sk.file.update': '更新',
+  'sk.file.remove': '删除 sideby 写的文件',
+  'sk.file.prev.on':
+    'sideby 会往仓库的 {n} 份副本里写 {file}，让 {host} 只列出常驻技能，并在 .git/info/exclude 加两行，git 就不会列出这个文件。{host} 没有按需档，其余技能在那里直接关掉，直到你把它们设为常驻。以后 sideby 在新 worktree 里启动会话时会先写好文件。',
+  'sk.file.prev.off':
+    'sideby 会从仓库的 {n} 份副本里删掉它写的 {file}，并删掉 .git/info/exclude 里它加的两行。',
+  'sk.file.confirm': '写入文件',
+  'sk.file.confirmOff': '删除',
+  'sk.file.written.one': '已写入仓库的 1 份副本。',
+  'sk.file.written.other': '已写入仓库的 {n} 份副本。',
+  'sk.file.removed': '已删除 sideby 写的文件。',
+  'sk.file.undone': '已撤销。',
+  'sk.file.nothing': '没有要改的。',
+  'sk.file.failed': '改不了文件：{msg}',
 }
 
 export const MESSAGES: Record<PanelLang, Record<string, string>> = { en, zh }

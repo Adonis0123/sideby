@@ -141,7 +141,8 @@ import { openRunBoard, withRuns } from '../core/run-link.ts'
 import { SECRET_VAR_NAME, secretVarFor, setSecret } from '../core/secret-file.ts'
 import { readHandoffChains, withHandoffs } from '../core/session-handoffs.ts'
 import { SKILL_INSTALL } from '../core/skill-check.ts'
-import { type RepoLayer, SKILL_SCOPE_FAMILIES, type SkillScope } from '../core/skill-scopes.ts'
+import { type RepoFilesPlan, SKILL_DELIVERIES } from '../core/skill-delivery.ts'
+import { type RepoLayer, type SkillScope, scopePath } from '../core/skill-scopes.ts'
 import type { SpeedOverview } from '../core/speed.ts'
 import { TERMINALS } from '../core/terminal.ts'
 import {
@@ -606,7 +607,7 @@ export interface PanelState {
    * §3.50) with how many skills each root's checkout keeps and lists on demand (only folder names are read). Absent
    * without Claude or Codex Accounts, unless some are set.
    */
-  skillScopes?: { scopes: SkillScope[]; repoSkills: RepoLayer[] }
+  skillScopes?: { scopes: SkillScope[]; repoSkills: (RepoLayer & { files?: PanelRepoFiles[] })[] }
   /**
    * Output speed (spec §3.52, ADR-0109): per Host the user has, whether its sessions show it, and each Grok Account's
    * status line (scanned, never quoted). Absent without Claude Code, pi or Grok Build Accounts.
@@ -1690,11 +1691,48 @@ const SPEED_FAMILIES = ['claude', 'pi', 'grok']
 async function panelSkillScopes(
   rt: Runtime,
   accounts: readonly Account[],
-): Promise<{ scopes: SkillScope[]; repoSkills: RepoLayer[] } | undefined> {
-  const { scopes, repoSkills } = await rt.skillScopes()
-  if (!scopes.length && !repoSkills.length && !accounts.some((a) => SKILL_SCOPE_FAMILIES.includes(a.family)))
+): Promise<{ scopes: SkillScope[]; repoSkills: (RepoLayer & { files?: PanelRepoFiles[] })[] } | undefined> {
+  const { scopes, repoSkills, repoFiles } = await rt.skillScopes()
+  if (
+    !scopes.length &&
+    !repoSkills.length &&
+    !accounts.some((a) => SKILL_DELIVERIES.some((d) => d.family === a.family))
+  )
     return undefined
-  return { scopes, repoSkills }
+  // ADR-0120: each root's repo-file Hosts, shown only where the user has an Account of that Host.
+  const has = new Set(accounts.map((a) => a.family))
+  return {
+    scopes,
+    repoSkills: repoSkills.map((r, i) => {
+      const files = (repoFiles[i] ?? [])
+        .filter((p): p is RepoFilesPlan => p !== null && has.has(p.family))
+        .map((p) => panelRepoFiles(p))
+      return files.length ? { ...r, files } : r
+    }),
+  }
+}
+
+/** ADR-0120: one repo-file Host in one repository, as the Panel shows it. */
+interface PanelRepoFiles {
+  family: string
+  file: string
+  applied: boolean
+  checkouts: number
+  /** Checkouts `apply` would write, update or remove. */
+  due: number
+  /** Checkouts holding a file sideby leaves alone (not its own, or a link). */
+  left: number
+}
+
+function panelRepoFiles(p: RepoFilesPlan): PanelRepoFiles {
+  return {
+    family: p.family,
+    file: p.file,
+    applied: p.applied,
+    checkouts: p.checkouts.length,
+    due: p.checkouts.filter((c) => c.state === 'missing' || c.state === 'stale').length,
+    left: p.checkouts.filter((c) => c.state === 'foreign' || c.state === 'unsafe').length,
+  }
 }
 
 /** The Panel's view of Shared Project Memory (spec §3.44), or undefined when there is nothing to show. */
@@ -3721,6 +3759,46 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         )
         await nudgeMenubar(autostartCtx(rt)).catch(() => false)
         return { family, changed: Boolean(result.changed), result, status }
+      },
+    },
+    // ADR-0120: the repository skill files of a `repoSkills` root (Antigravity CLI); without `confirm` the plan, with it
+    // the change, `off` removing sideby's files. Only a root the config names, so the page cannot point it elsewhere.
+    '/api/skills/apply': {
+      writes: (body) => body.confirm === true,
+      async run(body) {
+        const rt = await getRuntime()
+        const root = optString(body, 'root')
+        const off = body.off === true
+        const { repoSkills } = await rt.skillScopes()
+        const entry = repoSkills.find((r) => r.root === root)
+        const dir = entry ? await scopePath(entry.root, rt.paths.home) : null
+        if (!dir)
+          throw new UserError('That repository is not in config repoSkills; refresh the page.', {
+            code: 'not-found',
+          })
+        // WHY: an entry whose root is not a main checkout would let the page change its whole parent repository.
+        const preview = await rt.skillFiles(dir, { off })
+        if (preview.plans.some((p) => p.main !== dir))
+          throw new UserError(
+            `${entry!.root} is not a repository's main folder, so sideby cannot set it up; set the entry's root to the main checkout.`,
+            { code: 'no-repo-skills' },
+          )
+        const r = body.confirm === true ? await rt.skillFiles(dir, { off, apply: true }) : preview
+        if (!off && !r.plans.some((p) => p.root))
+          throw new UserError(
+            `${entry!.root} is not a repository's main folder, so sideby cannot set it up; set the entry's root to the main checkout.`,
+            { code: 'no-repo-skills' },
+          )
+        if (r.failed.length)
+          throw new UserError(r.failed.map((f) => f.error).join('; '), { code: 'write-failed' })
+        return {
+          root,
+          off,
+          applied: body.confirm === true && r.changed,
+          plans: r.plans.map((p) => panelRepoFiles(p)),
+          written: r.written.length,
+          removed: r.removed.length,
+        }
       },
     },
     // ADR-0109: the speed status line of each Grok Account; without `confirm` the plan, with it the change. `accounts`

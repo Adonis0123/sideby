@@ -175,7 +175,7 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     id: 'skills',
     group: 'accounts',
     usage: 'sideby skills [--dir <path>]',
-    help: 'show your skill scopes: skills that Claude Code and Codex sessions sideby starts see only in the git projects under their folders, your repository skills on demand (repoSkills: how many each repository keeps and lists only when needed, and the skills its collapse list lists less there), and what a session in a folder gets (change them with sideby config set skillScopes or repoSkills)',
+    help: 'show your skill scopes: skills that Claude Code and Codex sessions sideby starts see only in the git projects under their folders, your repository skills on demand (repoSkills: how many each repository keeps and lists only when needed, and the skills its collapse list lists less there), and what a session in a folder gets (change them with sideby config set skillScopes or repoSkills); sideby skills apply sets up Antigravity CLI in a repoSkills repository',
     summary: {
       en: 'Keep some skills to the projects they belong to',
       zh: '让一些技能只在它们所属的项目里出现',

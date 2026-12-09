@@ -16921,6 +16921,7 @@ function scopesItems() {
             ),
       ),
     )
+    for (const f of r.files || []) out.push(...repoFileItems(r.root, f))
   })
   out.push(
     h(
@@ -16950,6 +16951,171 @@ function scopesItems() {
       ),
     )
   return out
+}
+// ADR-0120, spec §3.57: a Host that reads a skill file from the checkouts (Antigravity CLI), per repoSkills root: how
+// many checkouts hold sideby's current file, one button to write or update them (shown first, then confirmed, with
+// Undo), and a link to remove them.
+// undoable: the toast offers Undo only for a first set up or a removal (an update has no earlier state to go back to).
+const skf = { busy: false, open: null, off: false, plan: null, undoable: false }
+function repoFileItems(root, f) {
+  const key = root + '|' + f.family
+  const open = skf.open === key
+  const title = famTitleOf(f.family)
+  const status = !f.applied
+    ? t('sk.file.off', { host: title })
+    : f.due
+      ? t('sk.file.due', { host: title, n: f.due, all: f.checkouts })
+      : t('sk.file.on', { host: title, all: f.checkouts })
+  const out = [
+    h(
+      'div',
+      { class: 'set-row', 'data-key': 'skf-' + key },
+      h(
+        'div',
+        { class: 'set-text' },
+        h('span', { class: 'set-hint' }, status),
+        f.left ? h('span', { class: 'set-hint' }, t('sk.file.left', { n: f.left, file: f.file })) : null,
+      ),
+      BOOT.readOnly || (f.applied && !f.due)
+        ? null
+        : h(
+            'button',
+            {
+              class: 'btn btn-sm',
+              type: 'button',
+              'data-key': 'skf-apply-' + key,
+              'aria-expanded': String(open && !skf.off),
+              'aria-busy': skf.busy && !open ? 'true' : null,
+              disabled: skf.busy,
+              onclick: () => repoFilePreview(root, f, false, !f.applied),
+            },
+            skf.busy && !open && !skf.off ? spinner() : null,
+            t(f.applied ? 'sk.file.update' : 'sk.file.apply'),
+          ),
+    ),
+  ]
+  if (!BOOT.readOnly && f.applied)
+    out.push(
+      h(
+        'p',
+        { class: 'small' },
+        h(
+          'button',
+          {
+            class: 'link-btn small',
+            type: 'button',
+            'data-key': 'skf-off-' + key,
+            disabled: skf.busy,
+            onclick: () => repoFilePreview(root, f, true, true),
+          },
+          t('sk.file.remove'),
+        ),
+      ),
+    )
+  const plan = open ? skf.plan : null
+  const body = plan
+    ? [
+        h(
+          'p',
+          { class: 'small' },
+          skf.off
+            ? t('sk.file.prev.off', { n: plan.due, file: f.file })
+            : t('sk.file.prev.on', { n: plan.due, file: f.file, host: title }),
+        ),
+        plan.left
+          ? h('p', { class: 'small muted' }, t('sk.file.left', { n: plan.left, file: f.file }))
+          : null,
+        h(
+          'div',
+          { class: 'row-actions', 'data-patch': '' },
+          h(
+            'button',
+            {
+              class: 'btn btn-primary btn-sm',
+              type: 'button',
+              'data-key': 'skf-confirm',
+              disabled: skf.busy,
+              onclick: () => repoFileWrite(root, skf.off, false, skf.undoable),
+            },
+            skf.busy ? spinner() : null,
+            t(skf.off ? 'sk.file.confirmOff' : 'sk.file.confirm'),
+          ),
+          h(
+            'button',
+            {
+              class: 'link-btn small',
+              type: 'button',
+              disabled: skf.busy,
+              onclick: () => {
+                skf.open = null
+                refreshSettings()
+              },
+            },
+            t('btn.cancel'),
+          ),
+        ),
+      ]
+    : []
+  if (!BOOT.readOnly)
+    out.push(
+      h(
+        'div',
+        {
+          class: 'reveal' + (open ? ' is-open' : ''),
+          'data-patch': '',
+          'data-key': 'skf-plan-' + key,
+          inert: open ? undefined : true,
+        },
+        h('div', { class: 'reveal-in', 'data-patch': '' }, body),
+      ),
+    )
+  return out
+}
+async function repoFilePreview(root, f, off, undoable) {
+  const key = root + '|' + f.family
+  if (skf.busy) return
+  if (skf.open === key && skf.off === off) {
+    skf.open = null
+    refreshSettings()
+    return
+  }
+  skf.busy = true
+  refreshSettings()
+  try {
+    const r = await api('/api/skills/apply', { root, off })
+    const plan = (r.plans || []).find((p) => p.family === f.family)
+    const due = plan ? plan.due + (plan.applied === off ? 1 : 0) : 0
+    if (plan && due) Object.assign(skf, { open: key, off, plan, undoable })
+    else toast(t('sk.file.nothing'), { kind: 'ok' })
+  } catch (e) {
+    toast(t('sk.file.failed', { msg: e.message }), { kind: 'fail' })
+  }
+  skf.busy = false
+  refreshSettings()
+}
+async function repoFileWrite(root, off, undone, undoable = false) {
+  if (skf.busy) return
+  skf.busy = true
+  refreshSettings()
+  try {
+    const r = await api('/api/skills/apply', { root, off, confirm: true })
+    skf.open = null
+    toast(
+      undone ? t('sk.file.undone') : off ? t('sk.file.removed') : tn('sk.file.written', r.written),
+      undone || !r.applied || !undoable
+        ? { key: 'skf' }
+        : {
+            key: 'skf',
+            action: { label: t('toast.undo'), run: () => repoFileWrite(root, !off, true) },
+            duration: 10000,
+          },
+    )
+  } catch (e) {
+    toast(t('sk.file.failed', { msg: e.message }), { kind: 'fail' })
+  }
+  skf.busy = false
+  refreshSettings()
+  load({ silent: true })
 }
 function famTitleOf(fam) {
   const f = S.state?.families.find((x) => x.id === fam)

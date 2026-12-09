@@ -76,9 +76,25 @@ Tell the user in one line each before changing it:
 - `collapse` (spec §3.51, ADR-0108; "只留下关键的", "这些技能在这个仓库里收起来", "collapse these skills here") lists any skill less in that repository and its worktrees, each at its own mode: the user's own skills, scoped ones, or ones the repository ships, even kept ones. The strictest mode wins where lists name one skill. Codex has no name-only: a name-only skill the checkout does not ship stays listed there, every other one is turned off. `dir.overrides` is what Claude Code gets there, `dir.codexOff` what Codex turns off.
 - `sideby config set repoSkills` replaces the whole list; read it first with `sideby config get repoSkills --json`.
 
+### Antigravity CLI in a repository
+
+Antigravity CLI has no per-session switch, so sideby reaches it through a file in the repository (spec §3.57, ADR-0120): `.agents/skills.json` with an `exclude` list in the main checkout and each linked worktree, plus two lines in `.git/info/exclude` so git does not list it. The user applies it once per repository ("agy 里也只留常驻技能", "Antigravity 里仓库技能太多", "make agy show only the kept repo skills"); after that, sideby updates a checkout's file each time it starts any session there (a new worktree too), and removes it once no entry names the repository.
+
+```sh
+sideby skills --dir ~/work/api --json      # repoFiles[]: { root, family, file, main, applied, checkouts: [{ checkout, state, off[] }] }; dir.hosts[]: { family, via, between[], modes }
+sideby skills apply --dir ~/work/api --json          # exit 10: what it would write; run again with --yes after the user agrees
+sideby skills apply --dir ~/work/api --off --json    # exit 10: what it would remove (undo); --yes after they agree
+```
+
+Tell the user in one line each before applying:
+- It writes a file into every copy of the repository (main folder and worktrees); git does not show it. Every Antigravity session there reads it, also ones sideby does not start (Orca's own chat, plain `agy`).
+- Antigravity has no on-demand mode: the repository's other skills are off there until the entry keeps them, and a user's own skill with the same name is off too.
+- sideby only writes a missing file or its own; `state: foreign` or `unsafe` means a file sideby leaves alone. A worktree Orca makes by itself gets the file at the next sideby start or apply.
+- Before removing a `repoSkills` entry, run the `--off` command to clean every copy at once; otherwise each copy's file goes at the next sideby start there. `failed[]` (exit 1) names copies sideby could not change and what to do.
+
 ## Tasks and commands from SKILL.md
 
 The full routing rows, with every example phrase and command.
 
-- **Keep some skills to some projects ("公司技能只在公司仓库里出现", "个人项目里别显示这些技能", "hide my work skills in personal projects", "这个项目里怎么没有 deploy 技能")**: `sideby skills --dir <folder> --json` (the scopes and what a session there hides), then `sideby config get skillScopes --json`, then `sideby config set skillScopes '<whole list>' --json` (exits 10 with the change; rerun with `--yes` after they agree); a repository ships too many skills ("仓库自带的技能太多", "仓库技能按需开启", "only show the repo skills I use"): `sideby skills --dir <repo> --json` (its `repoSkills` entry and on-demand list), then `sideby config get repoSkills --json` and `sideby config set repoSkills '<whole list>' --json` (exits 10; `--yes` after they agree)
+- **Keep some skills to some projects ("公司技能只在公司仓库里出现", "个人项目里别显示这些技能", "hide my work skills in personal projects", "这个项目里怎么没有 deploy 技能")**: `sideby skills --dir <folder> --json` (the scopes and what a session there hides), then `sideby config get skillScopes --json`, then `sideby config set skillScopes '<whole list>' --json` (exits 10 with the change; rerun with `--yes` after they agree); a repository ships too many skills ("仓库自带的技能太多", "仓库技能按需开启", "only show the repo skills I use"): `sideby skills --dir <repo> --json` (its `repoSkills` entry and on-demand list), then `sideby config get repoSkills --json` and `sideby config set repoSkills '<whole list>' --json` (exits 10; `--yes` after they agree); the same in Antigravity CLI ("agy 里也只留常驻技能", "make agy show only the kept repo skills"): `sideby skills apply --dir <repo> --json` (exits 10 with the files it writes; `--yes` after they agree; `--off` undoes)
 - **Share Claude's project memory between accounts, or another account does not remember what one learned about a project ("别的账号不记得这个项目", "多账号共享 memory", "让所有 Claude 账号共用记忆", "share memory between my Claude accounts", "cc008 doesn't know what cc002 learned")**: `sideby memory --json` (setting, and while on, where `--dir <folder>`'s memory goes and which projects still wait to be moved), then `sideby memory on --json` (exits 10 with the change; rerun with `--yes` after they agree), then `sideby doctor claude --json` and `--fix` after they agree; `sideby memory off` keeps what is in the main account

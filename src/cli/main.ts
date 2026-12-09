@@ -575,6 +575,7 @@ Examples:
   sideby doctor claude --fix
 Exit: 0 shown or done; 10 a change was shown and waits for --yes; 2 malformed command line.`,
   skills: `sideby skills [--dir <path>] [--json]
+       sideby skills apply [--dir <path>] [--off] [--yes] [--json]
 
 Show your skill scopes: skills that belong to some folders only. A Claude Code or Codex session sideby starts (sideby
 run, short commands, pick commands, next, Auto Handoff, AI Tasks, headless runs too) in a git repository outside
@@ -598,9 +599,18 @@ checkout does not ship stays listed there; the others are enabled=false.
 Every skill stays visible outside any git repository, where sideby cannot tell the project (a submodule, a separate
 git folder), in a session given its own --settings (Claude) or -c skills.config (Codex; the launch says so), and in
 sessions sideby does not start (plain claude, a resume of a main-account session, other apps); a resume routed to
-the account holding the session hides as usual. sideby changes only Claude Code and Codex sessions: other tools
-(Grok Build, Antigravity CLI, pi) keep their skills as they are, unless a skill manager turns some off in that tool
-everywhere.
+the account holding the session hides as usual. Other tools (Grok Build, pi) keep their skills as they are, unless a
+skill manager turns some off in that tool everywhere.
+
+Antigravity CLI has no per-session switch: it reads .agents/skills.json in the checkout ({"exclude": [...]}, which
+turns a skill off by folder name everywhere, your own skills of that name too). sideby skills apply writes that file,
+holding what Codex would turn off there, into the main checkout and every linked worktree of the repository --dir lies
+in (a repoSkills entry must name it), and adds two lines to its .git/info/exclude so git does not list the file. From
+then on, whenever sideby starts a session (any AI) in a checkout of that repository (a new worktree too), it brings
+the file there up to date first, and removes it once no entry names the repository; Antigravity started some other way (Orca's own chat, plain agy) reads the file as it is.
+sideby only writes a file that is missing or one it wrote (its bytes exactly as sideby renders them); any other file
+is left alone and shown. --off removes sideby's files and lines. Antigravity has no on-demand mode: those skills are
+off there until the entry keeps them.
 
 Without options: the scopes, the repoSkills roots (how many skills each keeps and lists on demand) and what a session
 in the current folder (--dir) gets. Change them with sideby config set skillScopes '<json list>' or sideby config set
@@ -612,7 +622,10 @@ Examples:
   sideby skills --dir ~/code/app
   sideby config set skillScopes '[{"name":"work","paths":["~/work"],"skills":["deploy"]}]'
   sideby config set repoSkills '[{"root":"~/work/api","keep":["deploy"]}]'
-Exit: 0 shown; 2 malformed command line.`,
+  sideby skills apply --dir ~/work/api --yes
+  sideby skills apply --dir ~/work/api --off --yes
+Exit: 0 shown or done; 10 a change was shown and waits for --yes; 1 not a repository or no repoSkills entry names it;
+2 malformed command line.`,
   browser: `sideby browser [--enable|--disable] [--yes] [--json]
        sideby browser open <account> [--profile <folder|name>] [--json]
        sideby browser set <account> <folder|name> [--json]
@@ -775,7 +788,7 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
   trust: { flags: ['json', 'yes'], valued: ['dir'] },
   speed: { flags: ['json', 'yes'] },
   memory: { flags: ['json', 'yes'], valued: ['dir'] },
-  skills: { flags: ['json'], valued: ['dir'] },
+  skills: { flags: ['json', 'yes', 'off'], valued: ['dir'] },
   new: { flags: ['api', 'json', 'next'], valued: ['alias', 'vendor'] },
   alias: { flags: ['json', 'yes'], valued: ['pick'] },
   doctor: { flags: ['fix', 'force', 'json'] },

@@ -46,7 +46,7 @@ const realOrNull = (p: string) => realpath(p).catch(() => null)
  * `root/.git`, its `commondir` (or the folder layout) leading to `<common>`, and `<common>` being the `.git` folder of
  * a checkout.
  */
-async function worktreeMain(root: string): Promise<string | null> {
+export async function worktreeMain(root: string): Promise<string | null> {
   const text = await readSmallFile(join(root, '.git'), 4096)
   const m = text === undefined ? null : /^gitdir:[ \t]*(\S.*?)\s*$/m.exec(text.split('\n')[0] ?? '')
   if (!m) return null

@@ -238,14 +238,24 @@ import {
   writeShellInitStamp,
 } from './core/shell-init.ts'
 import {
-  codexFolder,
-  codexSetsSkills,
+  applyRepoFiles,
+  deliveryOf,
+  hostModes,
+  type RepoFileDelivery,
+  type RepoFileFailure,
+  type RepoFilesPlan,
+  refreshAtLaunch,
+  repoFilesPlan,
+  SKILL_DELIVERIES,
+  type SkillHost,
+} from './core/skill-delivery.ts'
+import {
   type RepoLayer,
   type RepoSkills,
   repoLayers,
   type SessionSkills,
-  SKILL_SCOPE_FAMILIES,
   type SkillScope,
+  scopePath,
   sessionSkills,
   skillScopeHookPart,
   skillScopeOwnLines,
@@ -826,7 +836,24 @@ export interface Runtime {
   skillScopes(dir?: string): Promise<{
     scopes: SkillScope[]
     repoSkills: RepoLayer[]
-    dir?: { path: string; skills: SessionSkills }
+    /** ADR-0120: for each `repoSkills` entry in order, each repo-file Host's plan for its root (null outside git). */
+    repoFiles: (RepoFilesPlan | null)[][]
+    dir?: { path: string; skills: SessionSkills; hosts: SkillHost[] }
+  }>
+  /**
+   * ADR-0120: `sideby skills apply` (spec §3.57): each repo-file Host's files in the repository `dir` lies in. Without
+   * `apply` the plans only; with it, written (or with `off`, removed). Writes only inside that repository's checkouts
+   * and its `.git/info/exclude`.
+   */
+  skillFiles(
+    dir: string,
+    o: { off?: boolean; apply?: boolean },
+  ): Promise<{
+    plans: RepoFilesPlan[]
+    changed: boolean
+    written: string[]
+    removed: string[]
+    failed: RepoFileFailure[]
   }>
   /**
    * Which Account of a Family to move on to (spec §3.13), for a start the user asks for: past the Takeover Limit it
@@ -1301,18 +1328,33 @@ export async function createRuntime(
   const skillScopesPrepared = async (p: PreparedLaunch): Promise<SessionHookPart | null> => {
     const scopes = config.skillScopes ?? []
     const repos = config.repoSkills ?? []
-    if ((!scopes.length && !repos.length) || !SKILL_SCOPE_FAMILIES.includes(p.family.id)) return null
-    const codex = p.family.id === 'codex'
+    const d = deliveryOf(p.family.id)
     const cwd = opts.trust?.cwd?.() ?? process.cwd()
-    const folder = codex ? codexFolder(p.args, cwd) : cwd
+    // ADR-0120: any Launch sideby prepares in an applied repository brings the repo-file Hosts' files of that checkout
+    // up to date (also for a worktree a later Antigravity session started elsewhere will read); it never fails.
+    const folder = d ? d.folder(p.args, cwd) : cwd
+    for (const r of SKILL_DELIVERIES)
+      if (r.via === 'repo-file') await refreshAtLaunch(r, scopes, repos, folder, paths.home)
+    if ((!scopes.length && !repos.length) || !d || d.via !== 'session') return null
     const v = await sessionSkills(scopes, repos, folder, paths.home).catch(() => null)
-    if (!v || !(codex ? v.codexOff.length : Object.keys(v.overrides).length)) return null
-    if (codex ? codexSetsSkills(p.args) : hasOption(p.args, ['--settings'])) {
+    const modes = v ? hostModes(v, d) : {}
+    if (!v || !Object.keys(modes).length) return null
+    if (d.userSets(p.args)) {
       const hidden = v.scope.status === 'hide' ? v.scope.skills.length : 0
-      addNotice(p, skillScopeOwnLines(p.env, p.family.id, hidden, v.onDemand.length, v.collapsed.length))
+      addNotice(p, skillScopeOwnLines(p.env, d.own, hidden, v.onDemand.length, v.collapsed.length))
       return null
     }
-    return skillScopeHookPart(v.overrides, v.codexOff)
+    return skillScopeHookPart(modes, Object.keys(modes))
+  }
+
+  /** ADR-0106, ADR-0107: config `skillScopes` and `repoSkills`, read again so a page or command sees the latest. */
+  const skillConfig = async () => {
+    const fresh = await loadConfig(paths.configFile).catch(() => null)
+    if (fresh) {
+      config.skillScopes = fresh.skillScopes
+      config.repoSkills = fresh.repoSkills
+    }
+    return { scopes: config.skillScopes ?? [], repos: (config.repoSkills ?? []) as RepoSkills[] }
   }
 
   /** What Doctor's Shared Project Memory check and Fix use (spec §3.44, ADR-0081). */
@@ -3921,20 +3963,55 @@ export async function createRuntime(
       return { on: config.claude?.shareMemory === true, folded: await readFolds(paths.stateDir) }
     },
     async skillScopes(dir) {
-      const fresh = await loadConfig(paths.configFile).catch(() => null)
-      if (fresh) {
-        config.skillScopes = fresh.skillScopes
-        config.repoSkills = fresh.repoSkills
+      const { scopes, repos } = await skillConfig()
+      const fileHosts = SKILL_DELIVERIES.filter((d): d is RepoFileDelivery => d.via === 'repo-file')
+      const [repoSkills, repoFiles] = await Promise.all([
+        repoLayers(repos, paths.home),
+        Promise.all(
+          repos.map(async (e) => {
+            const root = await scopePath(e.root, paths.home)
+            return Promise.all(
+              fileHosts.map((d) =>
+                root ? repoFilesPlan(d, scopes, repos, root, paths.home).catch(() => null) : null,
+              ),
+            )
+          }),
+        ),
+      ])
+      if (dir === undefined) return { scopes, repoSkills, repoFiles }
+      const skills = await sessionSkills(scopes, repos, dir, paths.home)
+      const hosts = SKILL_DELIVERIES.map(
+        (d): SkillHost => ({
+          family: d.family,
+          via: d.via,
+          between: [...d.between],
+          modes: hostModes(skills, d),
+        }),
+      )
+      return { scopes, repoSkills, repoFiles, dir: { path: dir, skills, hosts } }
+    },
+    async skillFiles(dir, o) {
+      const { scopes, repos } = await skillConfig()
+      const off = o.off === true
+      const plans: RepoFilesPlan[] = []
+      let changed = false
+      const written: string[] = []
+      const removed: string[] = []
+      const failed: RepoFileFailure[] = []
+      for (const d of SKILL_DELIVERIES) {
+        if (d.via !== 'repo-file') continue
+        const plan = await repoFilesPlan(d, scopes, repos, dir, paths.home, off)
+        if (!plan) continue
+        if (o.apply && (off || plan.root)) {
+          const r = await applyRepoFiles(d, plan, off)
+          changed ||= r.changed
+          written.push(...r.written)
+          removed.push(...r.removed)
+          failed.push(...r.failed)
+          plans.push((await repoFilesPlan(d, scopes, repos, dir, paths.home, off)) ?? plan)
+        } else plans.push(plan)
       }
-      const scopes = config.skillScopes ?? []
-      const repos: RepoSkills[] = config.repoSkills ?? []
-      const repoSkills = await repoLayers(repos, paths.home)
-      if (dir === undefined) return { scopes, repoSkills }
-      return {
-        scopes,
-        repoSkills,
-        dir: { path: dir, skills: await sessionSkills(scopes, repos, dir, paths.home) },
-      }
+      return { plans, changed, written, removed, failed }
     },
     async advisorUnlock(on) {
       const r = await setAdvisorUnlock(paths.configFile, on)

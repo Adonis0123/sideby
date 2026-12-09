@@ -39,6 +39,16 @@ describe('sideby skills', () => {
         scopes: ['work'],
         overrides: { deploy: 'off', tickets: 'off' },
         codexOff: ['deploy', 'tickets'],
+        hosts: [
+          {
+            family: 'claude',
+            via: 'session',
+            between: ['user-invocable-only', 'name-only'],
+            modes: { deploy: 'off', tickets: 'off' },
+          },
+          { family: 'codex', via: 'session', between: [], modes: { deploy: 'off', tickets: 'off' } },
+          { family: 'agy', via: 'repo-file', between: [], modes: {} },
+        ],
       })
       const work = JSON.parse((await run(['skills', '--dir', h.path('work/api'), '--json'])).out) as {
         dir: { hidden: string[]; why?: string }
