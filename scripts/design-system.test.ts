@@ -5,7 +5,15 @@ import { describe, it } from 'node:test'
 import { pageStyles } from '../src/panel/page-styles.ts'
 import { THEME_TOKENS } from '../src/panel/theme.ts'
 import { BUILTIN_THEMES } from '../src/panel/themes.ts'
-import { buildTokens, bundleCss, type Notes, ruleOf, SOURCE_DIR, tokenVars } from './design-system.ts'
+import {
+  buildTokens,
+  bundleCss,
+  type Notes,
+  rootTokens,
+  ruleOf,
+  SOURCE_DIR,
+  tokenVars,
+} from './design-system.ts'
 
 const notes = JSON.parse(readFileSync(join(SOURCE_DIR, 'notes.json'), 'utf8')) as Notes
 const tokens = buildTokens(notes, { ref: 'main@0000000', date: '2026-01-01' })
@@ -61,6 +69,16 @@ describe('the Design System built from code', () => {
       if (m[1] !== '--qr' && m[1] !== '--dot' && !m[1]!.startsWith('--radix-'))
         assert.ok(declared.has(m[1]) || tokenVar.has(m[1]!), `${m[1]} is defined`)
     assert.ok(!/:root \{[^}]*--accent:/.test(css), 'never overrides a token the system sets')
+    const roots = rootTokens()
+    assert.equal(roots.light.get('--overlay-border'), 'transparent')
+    assert.equal(roots.light.get('--shadow-popover'), 'var(--float-shadow)')
+    assert.equal(roots.dark.get('--overlay-border'), 'var(--border-strong)')
+    assert.equal(roots.dark.get('--shadow-popover'), 'none')
+    assert.doesNotMatch(
+      rest.join('\n'),
+      /\.ui-menu \{[^}]*--shadow-popover:/,
+      '.ui-menu inherits light/dark --shadow-popover',
+    )
   })
 
   it('keeps no usage note for a token the code no longer has', () => {

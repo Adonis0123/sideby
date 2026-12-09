@@ -1,8 +1,8 @@
-/* 组件库基础：所有 ui-* 组件共用。只引用 tokens.css 里的语义角色，不写色值。 */
+/* 组件库基础：所有 ui-* 组件共用。全量消费 tokens.css 语义变量，不写死色值、字号或字体栈。 */
 .ui-root {
-  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
-  font-size: 13px;
-  line-height: 1.5;
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  line-height: var(--leading-normal);
   font-variant-numeric: tabular-nums;
   color: var(--foreground);
   background: var(--background);
@@ -14,4 +14,12 @@
 .ui-sr-only {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
   overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
+
+/* 减少动效统一安全网：取消位移动画与按压缩放，保留清晰状态切换，确保零元素卡死在 opacity: 0 */
+@media (prefers-reduced-motion: reduce) {
+  .ui-root :is(button, a, input, select, textarea, [class*="ui-"]) {
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

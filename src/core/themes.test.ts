@@ -81,7 +81,7 @@ describe('Theme Files', () => {
 })
 
 describe('Theme colors', () => {
-  it('keeps every Built-in pair readable in light and dark, with a main button of its own per mode', async () => {
+  it('keeps every Built-in pair readable in light and dark, with unified accent buttons and flipped Codex', async () => {
     await inCase('keeps every Built-in pair readable in light and dark', async () => {
       for (const t of BUILTIN_THEMES) {
         const failing = contrastPairs(t).filter((p) => !p.ok)
@@ -93,7 +93,7 @@ describe('Theme colors', () => {
       }
     })
     await inCase(
-      'gives the main button its own color per mode: white text on accents, black-and-white flipped for Codex',
+      'uses the same AA-contrast main button across modes for colored accents, flipping black-and-white for Codex',
       async () => {
         for (const t of BUILTIN_THEMES) {
           if (t.id === 'codex') {
@@ -103,7 +103,15 @@ describe('Theme colors', () => {
           }
           assert.equal(t.light.onPrimary, '#ffffff', t.id)
           assert.equal(t.dark.onPrimary, '#ffffff', t.id)
-          assert.notEqual(t.light.primary, t.dark.primary, `${t.id} has a light and a dark main button`)
+          assert.equal(
+            t.light.primary,
+            t.dark.primary,
+            `${t.id} keeps the same main button in light and dark`,
+          )
+          assert.ok(
+            contrast(t.light.onPrimary as string, t.light.primary as string) >= 4.5,
+            `${t.id} main button meets AA 4.5:1`,
+          )
         }
       },
     )

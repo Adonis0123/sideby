@@ -37,17 +37,18 @@ const LIGHT_TOKENS = `
   --font-size: 13px; --small: 12px; --control-size: 13px; --heading-size: 16px; --large: 16px; --title-size: 20px;
   --title-weight: 600; --heading-weight: 600; --strong-weight: 600; --button-weight: 500; --primary-weight: 500;
   --radius: 10px; --ctl-radius: 6px; --primary-radius: 999px; --chip-radius: 999px; --ctl-h: 34px; --ctl-h-sm: 28px; --field-h: 36px;
-  --content-width: 1180px; --gutter: 24px;
-  --radius-sm: 4px; --radius-md: 6px; --radius-lg: 8px; --radius-xl: 10px; --radius-pill: 999px;
-  --duration-fast: 120ms; --duration-base: 160ms; --duration-slow: 200ms;
-  --ease-out: cubic-bezier(0.2, 0, 0, 1); --ease-in: cubic-bezier(0.4, 0, 1, 1);${DERIVED_COLORS}
+  --content-width: 1180px; --gutter: 24px;${DERIVED_COLORS}
   --spark: oklch(from var(--primary) clamp(0.55, l, 0.62) c h); --spark-soft: oklch(from var(--primary) 0.83 calc(c * 0.6) h);
   ${colorDecls(DEFAULT_THEME.light)};
+  --overlay-border: transparent;
+  --shadow-popover: var(--float-shadow);
   --float-shadow: 0 10px 30px color-mix(in srgb, var(--text) 14%, transparent), 0 2px 6px color-mix(in srgb, var(--text) 6%, transparent);`
 const DARK_TOKENS = `${DERIVED_COLORS}
   --scrim: rgba(0,0,0,.55); /* design-system-ignore: a dark page's dialog backdrop darkens it; the text color would wash it out */
   --spark: oklch(from var(--primary) clamp(0.7, l, 0.78) c h); --spark-soft: oklch(from var(--primary) 0.45 calc(c * 0.6) h);
   ${colorDecls(DEFAULT_THEME.dark)};
+  --overlay-border: var(--border-strong);
+  --shadow-popover: none;
   --float-shadow: 0 12px 32px rgba(0,0,0,.5), 0 2px 6px rgba(0,0,0,.3);` // design-system-ignore: a shadow on a dark page is black whatever the Theme
 
 /**
@@ -838,7 +839,7 @@ textarea::placeholder { color: var(--faint); }
 /* The menu's roles from the Panel's tokens (a Theme recolors it like the rest): the checked item is the soft accent
    fill with accent text, like every selected item here. */
 .ui-menu { --background: var(--bg); --foreground: var(--text); --popover: var(--surface); --popover-foreground: var(--text);
-  --muted-foreground: var(--muted); --shadow-popover: var(--float-shadow); --accent: var(--selected); --accent-foreground: var(--brand);
+  --muted-foreground: var(--muted); --accent: var(--selected); --accent-foreground: var(--brand);
   --accent-hover: color-mix(in srgb, var(--brand) 10%, var(--selected)); --accent-active: color-mix(in srgb, var(--brand) 16%, var(--selected));
   --ring: var(--focus); --disabled-foreground: var(--faint); --danger: var(--fail-bar); --danger-text: var(--fail); --danger-soft: var(--fail-soft);
   --danger-soft-hover: color-mix(in srgb, var(--fail-bar) 24%, transparent);

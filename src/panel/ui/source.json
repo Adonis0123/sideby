@@ -1,12 +1,12 @@
 {
   "from": "adonis-brand/design-system",
-  "commit": "975a5950e85604b26d57910f5a5b6e04692e4fd6",
-  "dirty": true,
+  "commit": "219b593b364018c3cdda6d2505dbb15f8918c6b4",
+  "dirty": false,
   "flavor": "html",
   "components": [
     "base",
     "dropdown-menu",
     "tokens"
   ],
-  "copiedAt": "2026-11-01"
+  "copiedAt": "2026-12-09"
 }
