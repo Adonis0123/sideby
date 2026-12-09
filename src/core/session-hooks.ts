@@ -2,9 +2,9 @@
 // with each other and with Auto Handoff's (§3.17). Claude Code takes one `--settings`, so every part goes into one file
 // sideby writes in its state folder; Codex takes `-c hooks.<event>=[…]`, where a second value for the same event would
 // replace the first, so the entries of one event go into one value. Nothing is written into a Host directory.
-import { realpathSync } from 'node:fs'
+import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { mkdir, readFile } from 'node:fs/promises'
-import { basename, dirname, extname, join } from 'node:path'
+import { basename, dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ownedFolder, writeFileAtomic } from './fs-safe.ts'
 
@@ -29,34 +29,94 @@ export interface SessionHookPart {
   fileKey?: string
 }
 
+const REAL_MAIN = fileURLToPath(
+  new URL(`../cli/main${extname(fileURLToPath(import.meta.url))}`, import.meta.url),
+)
+
+function sameEntry(argv1: string | undefined, real: string): string | undefined {
+  if (!argv1) return undefined
+  const abs = resolve(argv1)
+  try {
+    return realpathSync(abs) === realpathSync(real) ? abs : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function isSidebyEntry(path: string | undefined, real: string): path is string {
+  if (!path) return false
+  try {
+    const target = realpathSync(path)
+    if (!statSync(target).isFile()) return false
+    for (let dir = dirname(target); ; ) {
+      const pkgPath = join(dir, 'package.json')
+      if (statSync(pkgPath, { throwIfNoEntry: false })?.isFile()) {
+        const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as { name?: unknown; bin?: unknown }
+        if (pkg.name !== 'sideby') return false
+        const bin =
+          typeof pkg.bin === 'string'
+            ? pkg.bin
+            : pkg.bin && typeof pkg.bin === 'object'
+              ? (pkg.bin as Record<string, unknown>).sideby
+              : undefined
+        if (typeof bin === 'string') {
+          try {
+            if (realpathSync(resolve(dir, bin)) === target) return true
+          } catch {
+            // WHY: a source checkout has no built dist/ entry yet; allow `real` itself below.
+          }
+        }
+        return target === realpathSync(real)
+      }
+      const up = dirname(dir)
+      if (up === dir) return false
+      dir = up
+    }
+  } catch {
+    return false
+  }
+}
+
+/**
+ * WHY: check `argv1` once at startup while the started-by link still resolves to this copy. A long-running
+ * `sideby run` (Auto Handoff) builds hooks hours later, after `pnpm local --off` or an update has repointed
+ * `bin/sideby` to another install; comparing `realpath` then would fail and fall back to this stale copy.
+ * Each call still verifies the link resolves to a sideby package's bin entry, falling back to `real` otherwise.
+ */
+export function createHookCommand(
+  argv1: string | undefined = process.argv[1],
+  real: string = REAL_MAIN,
+): (entry: string, family: string, event: string) => string {
+  const startedBy = sameEntry(argv1, real)
+  return (entry, family, event) => {
+    const main = isSidebyEntry(startedBy, real) ? startedBy : real
+    const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
+    const safe = (s: string) => !/["\\\n]/.test(s)
+    const bin = safe(process.execPath) && safe(main) ? `${q(process.execPath)} ${q(main)}` : 'sideby'
+    return `${bin} ${entry} ${family} ${event}`
+  }
+}
+
+const defaultHookCommand = createHookCommand()
+
 /**
  * The command a Host runs for a hook entry: this Node and this sideby by absolute path, never `sideby` by name. A
  * missing or older `sideby` on PATH would fail the hook, and a failing hook lets the Host go on.
  *
  * The path is the one this process was started by (`argv1`, such as the global `bin/sideby` link) when it leads to
- * this sideby's entry, and the entry's real path otherwise. Node resolves links in `import.meta.url`, so the real path
- * names one installed copy: a session started from a Local Build (`pnpm local`) would keep running that copy after
- * `pnpm local --off` or an update. The started-by path follows whatever sideby is installed there now.
+ * this sideby's entry at startup, and the entry's real path otherwise. Node resolves links in `import.meta.url`, so the
+ * real path names one installed copy: a session started from a Local Build (`pnpm local`) would keep running that copy
+ * after `pnpm local --off` or an update. The started-by path follows whatever sideby is installed there now.
  */
 export function sidebyHookCommand(
   entry: string,
   family: string,
   event: string,
-  argv1: string | undefined = process.argv[1],
+  ...rest: [argv1?: string]
 ): string {
-  const real = fileURLToPath(
-    new URL(`../cli/main${extname(fileURLToPath(import.meta.url))}`, import.meta.url),
-  )
-  let main = real
-  try {
-    if (argv1 && realpathSync(argv1) === realpathSync(real)) main = argv1
-  } catch {
-    // a started-by path that does not resolve: the real path
-  }
-  const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
-  const safe = (s: string) => !/["\\\n]/.test(s)
-  const bin = safe(process.execPath) && safe(main) ? `${q(process.execPath)} ${q(main)}` : 'sideby'
-  return `${bin} ${entry} ${family} ${event}`
+  return rest.length > 0
+    ? createHookCommand(rest[0])(entry, family, event)
+    : defaultHookCommand(entry, family, event)
 }
 
 /** Every part's Claude hooks in one object, each event's groups in part order. */

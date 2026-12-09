@@ -13,10 +13,11 @@ import {
   realpath,
   rename,
   rm,
+  stat,
   symlink,
   writeFile,
 } from 'node:fs/promises'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import {
@@ -165,6 +166,100 @@ async function git(args: string[]): Promise<string> {
   return (await run('git', args, { cwd: ROOT })).stdout.trim()
 }
 
+async function resolvePackageDir(name: string, fromDir: string): Promise<string | null> {
+  const parts = name.split('/')
+  for (let dir = resolve(fromDir); ; ) {
+    if (basename(dir) !== 'node_modules') {
+      const real = await realpath(join(dir, 'node_modules', ...parts)).catch(() => null)
+      if (real) {
+        const st = await stat(join(real, 'package.json')).catch(() => null)
+        if (st?.isFile()) return real
+      }
+    }
+    const up = dirname(dir)
+    if (up === dir) return null
+    dir = up
+  }
+}
+
+/**
+ * WHY: copy each resolved runtime package once into `stage/node_modules/.local/<n>/package` and wire its
+ * exact dependencies with relative symlinks in `package/node_modules` (ADR-0024). Unlike linking
+ * `root/node_modules`, deleting a worktree never breaks a Local Build; unlike flat hoisting, every caller
+ * keeps the exact package versions, aliases (including an aliased package depending on its own manifest name)
+ * and cycles Node resolved in the checkout, with devDependencies out.
+ */
+export async function stageRuntimeDeps(root: string, stage: string): Promise<void> {
+  const stagedByReal = new Map<string, string>()
+  const storeRoot = join(stage, 'node_modules', '.local')
+  let nextSlot = 0
+
+  type PkgManifest = {
+    dependencies?: Record<string, string>
+    optionalDependencies?: Record<string, string>
+    peerDependencies?: Record<string, string>
+    peerDependenciesMeta?: Record<string, { optional?: boolean }>
+  }
+
+  const readManifest = async (pkgRoot: string) =>
+    JSON.parse(await readFile(join(pkgRoot, 'package.json'), 'utf8')) as PkgManifest
+
+  const runtimeEntries = (pkg: PkgManifest): { name: string; optional: boolean }[] => {
+    const byName = new Map<string, boolean>()
+    for (const name of Object.keys(pkg.peerDependencies ?? {})) {
+      byName.set(name, pkg.peerDependenciesMeta?.[name]?.optional === true)
+    }
+    for (const name of Object.keys(pkg.dependencies ?? {})) byName.set(name, false)
+    for (const name of Object.keys(pkg.optionalDependencies ?? {})) byName.set(name, true)
+    return [...byName.entries()].map(([name, optional]) => ({ name, optional }))
+  }
+
+  const linkDep = async (modulesDir: string, depName: string, targetDir: string) => {
+    const linkPath = join(modulesDir, ...depName.split('/'))
+    await mkdir(dirname(linkPath), { recursive: true })
+    await symlink(relative(dirname(linkPath), targetDir), linkPath, 'dir')
+  }
+
+  const stagePackage = async (realPkg: string): Promise<string> => {
+    const existing = stagedByReal.get(realPkg)
+    if (existing) return existing
+    const manifest = await readManifest(realPkg)
+    const dest = join(storeRoot, String(nextSlot++), 'package')
+    const slotModules = join(dest, 'node_modules')
+    stagedByReal.set(realPkg, dest)
+    const nestedModules = join(realPkg, 'node_modules')
+    await mkdir(dirname(dest), { recursive: true })
+    await cp(realPkg, dest, {
+      recursive: true,
+      dereference: true,
+      filter: (src) => src !== nestedModules,
+    })
+    for (const { name, optional } of runtimeEntries(manifest)) {
+      const childReal = await resolvePackageDir(name, realPkg)
+      if (!childReal) {
+        if (optional) continue
+        throw new Error(`missing runtime dependency '${name}' in node_modules; run \`pnpm install\``)
+      }
+      const childStaged = await stagePackage(childReal)
+      await linkDep(slotModules, name, childStaged)
+    }
+    return dest
+  }
+
+  const realRoot = await realpath(root)
+  const rootManifest = await readManifest(realRoot)
+  const rootModules = join(stage, 'node_modules')
+  for (const { name, optional } of runtimeEntries(rootManifest)) {
+    const childReal = await resolvePackageDir(name, realRoot)
+    if (!childReal) {
+      if (optional) continue
+      throw new Error(`missing runtime dependency '${name}' in node_modules; run \`pnpm install\``)
+    }
+    const childStaged = await stagePackage(childReal)
+    await linkDep(rootModules, name, childStaged)
+  }
+}
+
 async function build(d: LocalDirs): Promise<{ stage: string; id: string; commit: string; dirty: boolean }> {
   const id = `${new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '')}-${randomBytes(3).toString('hex')}`
   const stage = join(d.dev, `.stage-${id}`)
@@ -189,34 +284,34 @@ async function build(d: LocalDirs): Promise<{ stage: string; id: string; commit:
     const out = (e as { stdout?: string }).stdout ?? ''
     throw new Error(`tsc failed; the running build was kept:\n${out.split('\n').slice(0, 20).join('\n')}`)
   }
-  await chmod(join(stage, BIN), 0o755)
-  for (const f of await copiedFiles())
-    await cp(join(ROOT, f), join(stage, f), { recursive: true }).catch(() => {})
-  // The real folder: a worktree's node_modules is often itself a link that goes away with the worktree.
-  await symlink(await realpath(join(ROOT, 'node_modules')), join(stage, 'node_modules'), 'dir')
-  const commit = await git(['rev-parse', '--short', 'HEAD']).catch(() => '')
-  const dirty = (await git(['status', '--porcelain']).catch(() => '')) !== ''
-  const info = { id, local: true, commit, dirty, builtAt: new Date().toISOString() }
-  await writeFile(join(stage, 'dist', 'build.json'), `${JSON.stringify(info)}\n`)
-  const version = (JSON.parse(await readFile(join(ROOT, 'package.json'), 'utf8')) as { version: string })
-    .version
-  const smoke = spawnSync(process.execPath, [join(stage, BIN), '--version'], {
-    encoding: 'utf8',
-    env: { ...process.env, SIDEBY_NO_UPDATE_NOTIFIER: '1' },
-  })
-  if (smoke.status !== 0 || !smoke.stdout.includes(version)) {
+  try {
+    await chmod(join(stage, BIN), 0o755)
+    for (const f of await copiedFiles())
+      await cp(join(ROOT, f), join(stage, f), { recursive: true }).catch(() => {})
+    await stageRuntimeDeps(ROOT, stage)
+    const commit = await git(['rev-parse', '--short', 'HEAD']).catch(() => '')
+    const dirty = (await git(['status', '--porcelain']).catch(() => '')) !== ''
+    const info = { id, local: true, commit, dirty, builtAt: new Date().toISOString() }
+    await writeFile(join(stage, 'dist', 'build.json'), `${JSON.stringify(info)}\n`)
+    const version = (JSON.parse(await readFile(join(ROOT, 'package.json'), 'utf8')) as { version: string })
+      .version
+    const smoke = spawnSync(process.execPath, [join(stage, BIN), '--version'], {
+      encoding: 'utf8',
+      env: { ...process.env, SIDEBY_NO_UPDATE_NOTIFIER: '1' },
+    })
+    if (smoke.status !== 0 || !smoke.stdout.includes(version)) {
+      throw new Error(
+        `the new build did not start (sideby --version):\n${(smoke.stderr || smoke.stdout).slice(0, 2000)}`,
+      )
+    }
+    // A build cut before a newer sideby wrote the config may stop at every command (ADR-0080): try it first.
+    const problem = await configReadProblem(stage, process.env)
+    if (problem) throw new Error(configReadRefusal('The new build', problem, REBUILD_FIX))
+    return { stage, id, commit, dirty }
+  } catch (e) {
     await rm(stage, { recursive: true, force: true })
-    throw new Error(
-      `the new build did not start (sideby --version):\n${(smoke.stderr || smoke.stdout).slice(0, 2000)}`,
-    )
+    throw e
   }
-  // A build cut before a newer sideby wrote the config may stop at every command (ADR-0080): try it first.
-  const problem = await configReadProblem(stage, process.env)
-  if (problem) {
-    await rm(stage, { recursive: true, force: true })
-    throw new Error(configReadRefusal('The new build', problem, REBUILD_FIX))
-  }
-  return { stage, id, commit, dirty }
 }
 
 /** A background Panel of the old build is replaced: `ui --background` from the new code stops it first. */

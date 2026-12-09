@@ -422,7 +422,7 @@
     }
   },
   "tests": {
-    "total": 1410,
+    "total": 1412,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 4,
@@ -430,7 +430,7 @@
       "scripts/demo-mark.test.ts": 3,
       "scripts/design-system.test.ts": 6,
       "scripts/leak-check.test.ts": 1,
-      "scripts/local.test.ts": 6,
+      "scripts/local.test.ts": 7,
       "scripts/manifest.test.ts": 1,
       "scripts/release.test.ts": 1,
       "src/agy/statusline.test.ts": 4,
@@ -537,7 +537,7 @@
       "src/core/same-login.test.ts": 4,
       "src/core/search-catalog.test.ts": 5,
       "src/core/secret-file.test.ts": 6,
-      "src/core/session-hooks.test.ts": 2,
+      "src/core/session-hooks.test.ts": 3,
       "src/core/session-restart.test.ts": 3,
       "src/core/session-select.test.ts": 5,
       "src/core/session-status.test.ts": 5,
@@ -936,6 +936,12 @@
         "reason": "ADR-0120: per-Host delivery rule and Antigravity repo-file writes into user checkouts (data writes: ownership, exclude restore, launch refresh)",
         "from": 1407,
         "to": 1410
+      },
+      {
+        "date": "2026-12-09",
+        "reason": "reproduce two bugs by failing first: local build dangling node_modules after worktree deletion (ADR-0024) and stale hook path after Local Build switch in long-running sessions",
+        "from": 1410,
+        "to": 1412
       }
     ]
   },

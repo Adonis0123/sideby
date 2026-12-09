@@ -56,3 +56,9 @@ Going between the Local Build and the published package meant a terminal in the 
 - A switch takes the Update lock, and a failed `npm install` links the Local Build back, so the global `sideby` never goes missing.
 - Back on npm, the switch runs `sideby update --yes` of the npm code by name, so the skill comes along as with `pnpm local --off` (`skillSynced`). The Panel starts it detached instead of waiting (`skillSyncStarted`): the fetch can take minutes, and a Portal answered 502 while the switch had already happened. A 5xx after a switch request makes the page read the state before it reports an error. While a Local Build runs and a newer version is out, the Panel offers "Switch to the release <v>" as the update itself, with `pnpm local --off` only under "Update by hand".
 
+## Amendment (2026-12-09): copy runtime dependencies instead of linking `node_modules`
+
+Symlinking `pkg/node_modules` to `realpath(checkout/node_modules)` broke whenever `pnpm local` ran in a linked git worktree that held its own `node_modules` directory and was later removed: `pkg/node_modules` became a dangling symlink, breaking any running session or `sideby local on` that still invoked `sideby-dev/pkg`.
+
+- `pnpm local` now copies declared runtime dependencies (and their transitive runtime dependencies, excluding `devDependencies`) into `stage/node_modules`, so each Local Build is self-contained and matches the published npm package layout.
+
