@@ -16948,6 +16948,17 @@ function scopesItems() {
           },
           t('adv.ask'),
         ),
+        ' · ',
+        h(
+          'button',
+          {
+            class: 'link-btn small',
+            type: 'button',
+            'data-key': 'sk-advice',
+            onclick: () => openAsk({ text: t('ai.ask.skillsAdvice') }),
+          },
+          t('sk.adviceAsk'),
+        ),
       ),
     )
   return out
@@ -18862,6 +18873,7 @@ const AI_ASKS = [
   'ai.ask.trust',
   'ai.ask.speed',
   'ai.ask.memory',
+  'ai.ask.skillsAdvice',
   'ai.ask.network',
   'ai.ask.unattended',
   'ai.ask.pending',

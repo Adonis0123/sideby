@@ -2458,6 +2458,9 @@ const en = {
   'mm.offToast': 'Shared memory is off. Memory already in the main account stays.',
   'mm.failed': 'Could not change shared memory: {msg}. Try again, or run sideby memory in a terminal.',
   'ai.ask.scopes': 'Keep my work skills to my work projects, and hide them everywhere else.',
+  'ai.ask.skillsAdvice':
+    'My skills take up too much room in my AI sessions, so check which ones I actually use in this repository and suggest which to keep listed and which to put away. Tell me how much room that frees in each AI tool, and change nothing until I agree.',
+  'sk.adviceAsk': 'Ask your AI which skills to keep listed',
   'sk.title': 'Skill scopes',
   'sk.hint':
     'Some skills belong to some projects only. A skill scope hides them in Claude Code and Codex sessions sideby starts in other projects, so they take no room and are never picked there.',
@@ -4795,6 +4798,9 @@ const zh: Record<MessageKey, string> = {
   'mm.offToast': '已关闭共享记忆。已经在主账号里的记忆保留。',
   'mm.failed': '没能改共享记忆：{msg}。可以再试一次，或在终端运行 sideby memory。',
   'ai.ask.scopes': '让我的工作技能只在工作项目里出现，其他地方都隐藏。',
+  'ai.ask.skillsAdvice':
+    '我的技能太占 AI 的空间了，帮我看看在这个仓库里我实际用哪些，建议哪些留着常驻、哪些先收起来。告诉我这样在每个 AI 工具里能腾出多少空间，我同意之前什么都别改。',
+  'sk.adviceAsk': '问 AI 哪些技能该常驻',
   'sk.title': '技能范围',
   'sk.hint':
     '有些技能只属于某些项目。技能范围会在 sideby 启动的 Claude Code 和 Codex 会话里，把它们在别的项目里藏起来，不占位置，也不会被误用。',
