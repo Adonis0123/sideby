@@ -178,6 +178,12 @@ async function build(d: LocalDirs): Promise<{ stage: string; id: string; commit:
         maxBuffer: 16 << 20,
       },
     )
+    // WHY: the Panel's page script has its own tsconfig, as in `pnpm build`; without it `sideby ui` cannot start.
+    await run(
+      join(ROOT, 'node_modules', '.bin', 'tsc'),
+      ['-p', 'tsconfig.panel.json', '--noEmit', 'false', '--outDir', join(stage, 'dist')],
+      { cwd: ROOT, maxBuffer: 16 << 20 },
+    )
   } catch (e) {
     await rm(stage, { recursive: true, force: true })
     const out = (e as { stdout?: string }).stdout ?? ''
