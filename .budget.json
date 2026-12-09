@@ -422,7 +422,7 @@
     }
   },
   "tests": {
-    "total": 1417,
+    "total": 1419,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 4,
@@ -432,7 +432,7 @@
       "scripts/leak-check.test.ts": 1,
       "scripts/local.test.ts": 7,
       "scripts/manifest.test.ts": 1,
-      "scripts/release.test.ts": 1,
+      "scripts/release.test.ts": 3,
       "src/agy/statusline.test.ts": 4,
       "src/cli/args.test.ts": 2,
       "src/cli/ask-input.test.ts": 9,
@@ -955,6 +955,12 @@
         "reason": "reproduces Orca 1.4.299 isolated agy-sessions discovery and 1-hop account attribution bug (failed before fix)",
         "from": 1416,
         "to": 1417
+      },
+      {
+        "date": "2026-12-09",
+        "reason": "reproduces ETARGET race after publish when dist-tags updates before the abbreviated packument, and covers pure release readiness and retry logic",
+        "from": 1417,
+        "to": 1419
       }
     ]
   },

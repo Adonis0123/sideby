@@ -92,10 +92,13 @@ export async function switchBack(
 }
 
 /** `pnpm local --off`: the global sideby runs the npm package again, the newest published one. */
-export async function localOff(d: LocalDirs): Promise<void> {
+export async function localOff(
+  d: LocalDirs,
+  opts: { env?: Env; onOutput?: (text: string) => void } = {},
+): Promise<void> {
   const { resolvePaths } = await import('../src/core/paths.ts')
-  const r = await switchLocal(resolvePaths(), d, 'npm', process.env, {
-    onOutput: (t) => process.stdout.write(t),
+  const r = await switchLocal(resolvePaths(), d, 'npm', opts.env ?? process.env, {
+    onOutput: opts.onOutput ?? ((t) => process.stdout.write(t)),
   })
   if (!r.ok) throw new Error(r.message)
   console.log(`${r.message[0]?.toUpperCase()}${r.message.slice(1)}.`)

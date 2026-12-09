@@ -5,14 +5,21 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { readlink } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
-import { fetchLatest } from '../src/core/update.ts'
-import { dirs, globalPkg, kind, localOff, pkgDir } from './local.ts'
+import { proxyFor } from '../src/core/egress.ts'
+import { npmEnv } from '../src/core/local-build.ts'
+import { compareVersions, DEFAULT_REGISTRY, fetchLatest } from '../src/core/update.ts'
+import type { Env } from '../src/types.ts'
+import { dirs, globalPkg, kind, type LocalDirs, localOff, pkgDir } from './local.ts'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const BUMPS = ['patch', 'minor'] as const
 /** How long to wait for the registry: release.yml runs `pnpm check` before it publishes. */
 const WAIT_MS = 25 * 60_000
 const POLL_MS = 15_000
+const PACKUMENT_ACCEPT = 'application/vnd.npm.install-v1+json'
+const PACKUMENT_TIMEOUT_MS = 10_000
+const INSTALL_ATTEMPTS = 21
+const ETARGET_RE = /\b(?:ETARGET|notarget)\b/
 
 const git = (...args: string[]) => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8' }).trim()
 
@@ -55,14 +62,123 @@ async function localBuildLive(): Promise<boolean> {
   return (await kind(globalPkg(d))) === 'link' && (await readlink(globalPkg(d))) === pkgDir(d)
 }
 
-async function waitForRegistry(version: string): Promise<boolean> {
-  const until = Date.now() + WAIT_MS
-  while (Date.now() < until) {
-    if ((await fetchLatest(process.env).catch(() => null)) === version) return true
-    console.log(`waiting for npm to serve ${version} (release.yml checks, builds and publishes it)…`)
-    await new Promise((r) => setTimeout(r, POLL_MS))
+function npmRegistry(env: Env): string {
+  const r = spawnSync('npm', ['config', 'get', 'registry'], {
+    encoding: 'utf8',
+    env: npmEnv(env),
+    timeout: PACKUMENT_TIMEOUT_MS,
+  })
+  const out = r.status === 0 ? r.stdout.trim().split('\n').at(-1)?.trim() : ''
+  const base = out && /^https?:\/\//i.test(out) ? out : env.SIDEBY_UPDATE_REGISTRY || DEFAULT_REGISTRY
+  return base.replace(/\/+$/, '')
+}
+
+// WHY: `/-/package/sideby/dist-tags` is uncached (DYNAMIC) while `/sideby` (the abbreviated packument
+// `npm install` fetches) carries `max-age=300` at the CDN and in `~/.npm/_cacache`.
+export async function packumentHasVersion(
+  version: string,
+  registry: string,
+  env: Env = process.env,
+  fetchFn: typeof fetch = fetch,
+): Promise<boolean> {
+  const url = `${registry.replace(/\/+$/, '')}/sideby`
+  if (proxyFor(url, env)) return true
+  try {
+    const res = await fetchFn(url, {
+      headers: { accept: PACKUMENT_ACCEPT },
+      signal: AbortSignal.timeout(PACKUMENT_TIMEOUT_MS),
+    })
+    if (!res.ok) return false
+    const body = (await res.json().catch(() => null)) as { versions?: unknown } | null
+    return Boolean(
+      body?.versions &&
+        typeof body.versions === 'object' &&
+        !Array.isArray(body.versions) &&
+        Object.hasOwn(body.versions, version),
+    )
+  } catch {
+    return false
+  }
+}
+
+export async function waitForRegistry(
+  version: string,
+  deps: {
+    latest?: () => Promise<string | null>
+    packumentReady?: (target: string) => Promise<boolean>
+    now?: () => number
+    sleep?: (ms: number) => Promise<void>
+    log?: (line: string) => void
+    waitMs?: number
+    pollMs?: number
+  } = {},
+): Promise<boolean> {
+  const now = deps.now ?? Date.now
+  const sleep = deps.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)))
+  const log = deps.log ?? console.log
+  const latest = deps.latest ?? (() => fetchLatest(process.env).catch(() => null))
+  let cachedRegistry: string | undefined
+  const packumentReady =
+    deps.packumentReady ??
+    ((target: string) => {
+      if (cachedRegistry === undefined) cachedRegistry = npmRegistry(process.env)
+      return packumentHasVersion(target, cachedRegistry, process.env)
+    })
+  const until = now() + (deps.waitMs ?? WAIT_MS)
+  const pollMs = deps.pollMs ?? POLL_MS
+  while (now() < until) {
+    const got = await latest()
+    const cmp = got === null ? null : compareVersions(got, version)
+    const tagged = cmp !== null && cmp >= 0
+    if (tagged && got !== null && (await packumentReady(got))) return true
+    log(
+      tagged
+        ? `waiting for npm's install metadata to serve ${got}…`
+        : `waiting for npm to serve ${version} (release.yml checks, builds and publishes it)…`,
+    )
+    await sleep(pollMs)
   }
   return false
+}
+
+export async function switchToNpm(
+  version: string,
+  d: LocalDirs,
+  deps: {
+    off?: typeof localOff
+    env?: Env
+    sleep?: (ms: number) => Promise<void>
+    log?: (line: string) => void
+    write?: (text: string) => void
+    maxAttempts?: number
+    pollMs?: number
+  } = {},
+): Promise<void> {
+  const off = deps.off ?? localOff
+  const env: Env = { ...(deps.env ?? process.env), npm_config_prefer_online: 'true' }
+  const sleep = deps.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)))
+  const log = deps.log ?? console.log
+  const write = deps.write ?? ((t: string) => process.stdout.write(t))
+  const maxAttempts = deps.maxAttempts ?? INSTALL_ATTEMPTS
+  const pollMs = deps.pollMs ?? POLL_MS
+  for (let attempt = 1; ; attempt++) {
+    let output = ''
+    try {
+      await off(d, {
+        env,
+        onOutput: (t) => {
+          output += t
+          write(t)
+        },
+      })
+      return
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      if (attempt >= maxAttempts || !ETARGET_RE.test(`${output}\n${msg}`)) throw err
+      log(`npm's cache has not served ${version} yet; retrying in ${pollMs / 1000}s…`)
+      await sleep(pollMs)
+    }
+  }
 }
 
 async function main(argv: string[]): Promise<void> {
@@ -85,7 +201,7 @@ async function main(argv: string[]): Promise<void> {
       `npm did not serve ${version} within ${WAIT_MS / 60_000} minutes; look at the Release workflow on GitHub, then run \`pnpm local --off\` once it is published`,
     )
   console.log(`sideby ${version} is published.`)
-  if (await localBuildLive()) await localOff(dirs())
+  if (await localBuildLive()) await switchToNpm(version, dirs())
   else console.log('The global sideby is not a Local Build; `sideby update` installs the new version.')
 }
 
