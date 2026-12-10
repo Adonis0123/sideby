@@ -129,27 +129,30 @@ export async function claudeSessionTitle(
     ])
     if (projectsReal && realFile && isInside(projectsReal, realFile)) transcript = realFile
   }
-  const namedRaw = rec.nameSource !== 'derived' ? str(rec.name) : undefined
-  const named = namedRaw ? titleFromText(namedRaw) || undefined : undefined
+  const recNameRaw = str(rec.name)
+  const recName = recNameRaw ? titleFromText(recNameRaw) || undefined : undefined
+  // WHY: Claude Code 2.1.341 writes `nameSource: "auto"` for `ai-title` alongside `"user"` and `"derived"`;
+  // older versions omitted `nameSource` and set `name` only for user-given names (ADR-0121).
+  const userNamed = rec.nameSource === undefined || rec.nameSource === 'user' ? recName : undefined
+  const hostNamed = rec.nameSource === 'auto' ? recName : undefined
   const fromTranscript = !transcript
     ? { fromUser: false }
     : await claudeTranscriptTitle(transcript, st).catch((): { title?: string; fromUser: boolean } => ({
         fromUser: false,
       }))
-  const derivedRaw = str(rec.name)
-  const derived = derivedRaw ? titleFromText(derivedRaw) || undefined : undefined
   // WHY: a later `/rename` writes `custom-title` to the transcript while `<pid>.json` may still hold the launch `--name`.
   const title =
     (fromTranscript.fromUser ? fromTranscript.title : undefined) ??
-    named ??
+    userNamed ??
     fromTranscript.title ??
-    derived ??
+    hostNamed ??
+    recName ??
     (cwd ? basename(cwd) : undefined)
   const titleFrom: LiveTitleSource | undefined = !title
     ? undefined
-    : fromTranscript.fromUser || named
+    : fromTranscript.fromUser || userNamed
       ? 'user'
-      : fromTranscript.title
+      : fromTranscript.title || hostNamed
         ? 'host'
         : 'fallback'
   return {

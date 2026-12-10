@@ -49,3 +49,9 @@ Keep one source of truth (`chain.json`'s `title`), decide once per handoff using
 - Handed-over sessions keep one consistent task title across Orca's tab bar, terminal titles, `/resume` pickers, `sideby sessions`, `sideby history` and both panels, with zero natural-language stopword lists.
 - A short sanitized task title (never the Brief body or credential-prefixed text) appears in `argv` (`ps`) for the launched Host process, the same class as manual `claude -n` or `sideby orca open --title`.
 - `FamilyHandoff` gains optional additive `titleArgs?(title: string): string[]` and `LiveSession` gains optional additive `titleFrom?: 'user' | 'host' | 'fallback'`; all `--json` outputs keep `schemaVersion: 1`.
+
+## Amendment (2026-12-10)
+
+- Claude Code 2.1.341 writes `nameSource: "auto"` in `sessions/<pid>.json` for `ai-title` alongside `"user"` and `"derived"`. `claudeSessionTitle` treats only omitted `nameSource` (older Claude Code) and `"user"` as `titleFrom: 'user'`, and classifies `"auto"` as `'host'`, so Host auto-titles never override Orca task worktree titles or Handoff chain titles.
+- For pre-ADR-0121 chains without `chain.json.title`, Live Sessions (`withResolvedHandoffs`, `src/core/handoff-title-lookup.ts`) falls back on demand for live handed-over sessions only to the earliest ancestor hop's persistent Host title (verified inside its Account root without following symlinks, passed through `safeArgTitle`, still never reading any Brief), matching Session History.
+- Resuming a handed-over session (`--resume` / `resume` via `prepareLaunch` or `resumeLaunch`, or in-TUI `/resume` before re-handoff in `runWithHandoff`) inherits the prior chain title for `handoffTitle` tab watching and marks that outgoing hop as non-first-hop (`isFirstHop: false`, carrying prior `injectedTitle`) so re-handoff keeps the task title and never promotes boilerplate Host auto-titles into a new chain.

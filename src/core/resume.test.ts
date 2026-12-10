@@ -203,6 +203,51 @@ describe('resumeLaunch', () => {
       assert.equal(unknownClaude.launch.title, undefined)
       assert.equal(unknownClaude.launch.account, undefined)
 
+      // ADR-0121: resuming a handed-over session inherits prior chain title (or legacy hop-0 Host title) onto launch.handoffTitle.
+      const LEG0 = '11111111-1111-4111-8111-111111111111'
+      const leg0Path = await h.write(
+        `.claude-work/projects/-work-app/${LEG0}.jsonl`,
+        `${JSON.stringify({ type: 'ai-title', aiTitle: 'Legacy audit task' })}\n`,
+      )
+      await h.write(
+        '.local/state/sideby/handoffs/c-legacy/chain.json',
+        JSON.stringify({ hops: [{ ref: 'claude:work', startedAt: '2026-12-09T02:00:00Z' }] }),
+      )
+      await h.write(
+        '.local/state/sideby/handoffs/c-legacy/run-mvt4ly00-a.json',
+        JSON.stringify({ sessionId: LEG0, transcriptPath: leg0Path }),
+      )
+      await h.write(
+        '.local/state/sideby/handoffs/c-legacy/run-mvt4ly10-b.json',
+        JSON.stringify({ sessionId: mainOnly }),
+      )
+      await h.write(
+        '.local/state/sideby/handoffs/c-titled/chain.json',
+        JSON.stringify({
+          hops: [{ ref: 'claude:main', startedAt: '2026-12-09T10:00:00Z' }],
+          title: 'Titled work',
+        }),
+      )
+      await h.write(
+        '.local/state/sideby/handoffs/c-titled/run-mvt4lz00-a.json',
+        JSON.stringify({ sessionId: LEG0 }),
+      )
+      await h.write(
+        '.local/state/sideby/handoffs/c-titled/run-mvt4lz10-b.json',
+        JSON.stringify({ sessionId: ID }),
+      )
+      const inheritedMain = await titledRt.resumeLaunch('claude', ['--resume', mainOnly])
+      assert.equal(inheritedMain.launch.handoffTitle, 'Legacy audit task')
+      const inheritedWithName = await titledRt.resumeLaunch('claude', [
+        '--resume',
+        mainOnly,
+        '--name',
+        'Explicit',
+      ])
+      assert.equal(inheritedWithName.launch.handoffTitle, undefined)
+      const inheritedWork = await titledRt.resumeLaunch('claude', ['--resume', ID])
+      assert.equal(inheritedWork.launch.handoffTitle, 'Titled work')
+
       await h.write('.claude-work/proxy.env', 'ANTHROPIC_BASE_URL=https://example.invalid\n', 0o600)
       await h.write('.config/network-guard/config.json', JSON.stringify({ guard: true, allow: ['US'] }))
       let probed = false
@@ -222,6 +267,7 @@ describe('resumeLaunch', () => {
       const guardedExplicit = await guardedRt.resumeLaunch('claude', ['--resume', ID])
       assert.equal(probed, true)
       assert.equal(guardedExplicit.launch.title, '[claude:work]')
+      assert.equal(guardedExplicit.launch.handoffTitle, 'Titled work')
     })
   })
 

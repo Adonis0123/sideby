@@ -30,7 +30,7 @@ src/
 │                   identity.ts (email/org reader helpers)
 │                 Handoff & Auto Handoff:
 │                   handoff.ts (ranking for `sideby next`),
-│                   handoff-select.ts, handoff-run.ts, handoff-chain.ts, handoff-brief.ts, handoff-title.ts, handoff-doctor.ts,
+│                   handoff-select.ts, handoff-run.ts, handoff-chain.ts, handoff-brief.ts, handoff-title.ts, handoff-title-lookup.ts, handoff-doctor.ts,
 │                   handoff-enable.ts, handoff-overview.ts, handoff-rules.ts, handoff-status.ts (Auto Handoff, §3.17)
 │                 Tuning, model, Host settings & Claude features:
 │                   tuning.ts (pure Compaction Threshold replay, §3.18; per-Family readers in families/<id>/tuning.ts),

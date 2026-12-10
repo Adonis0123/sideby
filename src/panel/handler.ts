@@ -92,6 +92,7 @@ import { applyHandoffEnable, type EnablePlan, planHandoffEnable } from '../core/
 import { handoffOverview } from '../core/handoff-overview.ts'
 import { apiUndecided, handoffRulesView } from '../core/handoff-rules.ts'
 import { configureHandoff, type HandoffChange, handoffStatus } from '../core/handoff-status.ts'
+import { withResolvedHandoffs } from '../core/handoff-title-lookup.ts'
 import {
   acceptInbound,
   groupsToAccept,
@@ -139,7 +140,7 @@ import { takeoverLimits } from '../core/quota-levels.ts'
 import { type RemoteControlGroup, remoteControlTodo } from '../core/remote-control.ts'
 import { openRunBoard, withRuns } from '../core/run-link.ts'
 import { SECRET_VAR_NAME, secretVarFor, setSecret } from '../core/secret-file.ts'
-import { readHandoffChains, withHandoffs } from '../core/session-handoffs.ts'
+import { readHandoffChains } from '../core/session-handoffs.ts'
 import { SKILL_INSTALL } from '../core/skill-check.ts'
 import { type RepoFilesPlan, SKILL_DELIVERIES } from '../core/skill-delivery.ts'
 import { type RepoLayer, type SkillScope, scopePath } from '../core/skill-scopes.ts'
@@ -3050,8 +3051,12 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           // The Run each Session works for, only where the Session Index and its board file check out (ADR-0041).
           const [sessions, tabs] = await Promise.all([
             // A Session an Auto Handoff chain led to stays linked to its Run under the earlier ids (ADR-0057).
-            readHandoffChains(rt.paths.stateDir).then((chains) =>
-              withRuns(rt.env, home, withHandoffs(chains, listed.sessions)),
+            readHandoffChains(rt.paths.stateDir).then(async (chains) =>
+              withRuns(
+                rt.env,
+                home,
+                await withResolvedHandoffs(chains, listed.sessions, () => rt.accounts()),
+              ),
             ),
             orcaTabs(orcaOf(rt), listed.sessions),
           ])

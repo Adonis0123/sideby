@@ -4695,10 +4695,14 @@ export async function cmdSessions(a: ParsedArgs, io: Io, runtime?: Runtime): Pro
   const rt = runtime ?? (await createRuntime())
   const { listLiveSessions, sessionLabel, startedFromName } = await import('../core/live-sessions.ts')
   const { withRuns } = await import('../core/run-link.ts')
-  const { readHandoffChains, withHandoffs } = await import('../core/session-handoffs.ts')
-  const r = await listLiveSessions(rt, first ? { only: first } : {})
+  const { readHandoffChains } = await import('../core/session-handoffs.ts')
+  const { withResolvedHandoffs } = await import('../core/handoff-title-lookup.ts')
+  const [r, chains] = await Promise.all([
+    listLiveSessions(rt, first ? { only: first } : {}),
+    readHandoffChains(rt.paths.stateDir),
+  ])
   // Where an Auto Handoff chain led to a Session, its earlier ids; the Run Link falls back to them (ADR-0057).
-  const handed = withHandoffs(await readHandoffChains(rt.paths.stateDir), r.sessions)
+  const handed = await withResolvedHandoffs(chains, r.sessions, () => rt.accounts())
   const sessions = await withRuns(rt.env, rt.paths.home, handed)
   if (a.flags.has('json')) {
     const [{ orcaTerminals }, { systemOrca }] = await Promise.all([
@@ -4983,7 +4987,12 @@ async function sessionsCopy(a: ParsedArgs, args: string[], io: Io, runtime?: Run
         { code: 'no-session' },
       )
     }
-    s = from
+    const [{ readHandoffChains }, { withResolvedHandoffs }] = await Promise.all([
+      import('../core/session-handoffs.ts'),
+      import('../core/handoff-title-lookup.ts'),
+    ])
+    const chains = await readHandoffChains(rt.paths.stateDir)
+    s = (await withResolvedHandoffs(chains, [from], () => rt.accounts()))[0]!
   } else {
     const { selectSession } = await import('../core/session-select.ts')
     const picked = await selectSession(rt, target!, { onListed: listedProblems(a, io) })

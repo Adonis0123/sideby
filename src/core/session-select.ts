@@ -4,6 +4,7 @@
 // chain passed on reaches the newest later hop that still runs (ADR-0057).
 import type { Runtime } from '../runtime.ts'
 import { UserError } from './errors.ts'
+import { withResolvedHandoffs } from './handoff-title-lookup.ts'
 import {
   accountLabels,
   type LiveSession,
@@ -13,13 +14,7 @@ import {
 } from './live-sessions.ts'
 import type { LiveSessionDeps, ProcessInfo } from './live-sessions-procs.ts'
 import { ORCA_SESSION_PREFIX } from './orca-chat.ts'
-import {
-  chainIdsMatching,
-  type HandoffChain,
-  laterHops,
-  readHandoffChains,
-  withHandoffs,
-} from './session-handoffs.ts'
+import { chainIdsMatching, type HandoffChain, laterHops, readHandoffChains } from './session-handoffs.ts'
 
 /** How the candidates are offered when a target names several Sessions. */
 export interface SessionNext {
@@ -172,7 +167,7 @@ export async function selectSession(
     opts.deps,
   )
   const chains = await readHandoffChains(rt.paths.stateDir)
-  const listed = { ...raw, sessions: withHandoffs(chains, raw.sessions) }
+  const listed = { ...raw, sessions: await withResolvedHandoffs(chains, raw.sessions, () => rt.accounts()) }
   opts.onListed?.(listed)
   let account: { ref: string; label: string } | undefined
   if (!target.startsWith(ORCA_SESSION_PREFIX)) {

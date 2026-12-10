@@ -15,10 +15,17 @@ export interface HandoffHop {
   at: number
   /** Initial `--name` title sideby passed to this hop so unchanged injections are told apart from `/rename` (ADR-0121). */
   injectedTitle?: string
+  /** Transcript path recorded in `run-<id>.json`, validated inside an Account root before reading (ADR-0121). */
+  transcriptPath?: string
+  /** Account ref of the opening hop (`hops[0].ref` in `chain.json`), when recorded (ADR-0121). */
+  accountRef?: string
 }
 
-/** The hops of one chain, oldest first, plus its optional canonical task title from `chain.json` (ADR-0121). */
-export type HandoffChain = readonly HandoffHop[] & { readonly title?: string }
+/** The hops of one chain, oldest first, plus its optional canonical task title and directory name (ADR-0121). */
+export type HandoffChain = readonly HandoffHop[] & {
+  readonly title?: string
+  readonly dirName?: string
+}
 
 /** A run file bigger than this is not a hop sideby wrote; it is skipped. */
 const RUN_MAX_BYTES = 256 * 1024
@@ -33,20 +40,24 @@ async function entries(dir: string): Promise<Dirent[]> {
   }
 }
 
-async function hopSession(file: string): Promise<string | undefined> {
+async function hopSession(file: string): Promise<{ sessionId: string; transcriptPath?: string } | undefined> {
   try {
     const st = await lstat(file)
     if (!st.isFile() || st.size > RUN_MAX_BYTES) return undefined
     const raw = JSON.parse(await readFile(file, 'utf8')) as unknown
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
-    const id = (raw as { sessionId?: unknown }).sessionId
-    return typeof id === 'string' && id ? id : undefined
+    const obj = raw as { sessionId?: unknown; transcriptPath?: unknown }
+    if (typeof obj.sessionId !== 'string' || !obj.sessionId) return undefined
+    const tp = typeof obj.transcriptPath === 'string' && obj.transcriptPath ? obj.transcriptPath : undefined
+    return { sessionId: obj.sessionId, ...(tp ? { transcriptPath: tp } : {}) }
   } catch {
     return undefined
   }
 }
 
-async function readChainMeta(file: string): Promise<{ title?: string; injectedByRun: Map<string, string> }> {
+async function readChainMeta(
+  file: string,
+): Promise<{ title?: string; firstRef?: string; injectedByRun: Map<string, string> }> {
   const injectedByRun = new Map<string, string>()
   try {
     const st = await lstat(file)
@@ -54,7 +65,13 @@ async function readChainMeta(file: string): Promise<{ title?: string; injectedBy
     const raw = JSON.parse(await readFile(file, 'utf8')) as unknown
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { injectedByRun }
     const obj = raw as { title?: unknown; hops?: unknown }
+    let firstRef: string | undefined
     if (Array.isArray(obj.hops)) {
+      const first = obj.hops[0]
+      if (first && typeof first === 'object') {
+        const ref = (first as { ref?: unknown }).ref
+        if (typeof ref === 'string' && ref) firstRef = ref
+      }
       for (const hop of obj.hops) {
         if (!hop || typeof hop !== 'object') continue
         const { runId, injectedTitle } = hop as { runId?: unknown; injectedTitle?: unknown }
@@ -64,7 +81,7 @@ async function readChainMeta(file: string): Promise<{ title?: string; injectedBy
     }
     const rawTitle = safeArgTitle(obj.title as string | undefined)
     const title = rawTitle.title
-    return { ...(title ? { title } : {}), injectedByRun }
+    return { ...(title ? { title } : {}), ...(firstRef ? { firstRef } : {}), injectedByRun }
   } catch {
     return { injectedByRun }
   }
@@ -98,27 +115,43 @@ export async function readHandoffChains(stateDir: string): Promise<HandoffChain[
         .sort()
       if (!runs.length) continue
       const hasChainFile = listed.some((e) => e.isFile() && e.name === 'chain.json')
-      const [ids, meta] = await Promise.all([
+      const [runInfos, meta] = await Promise.all([
         Promise.all(runs.map((run) => hopSession(join(dir, run)))),
         hasChainFile
           ? readChainMeta(join(dir, 'chain.json'))
           : Promise.resolve({ injectedByRun: new Map<string, string>() } as {
               title?: string
+              firstRef?: string
               injectedByRun: Map<string, string>
             }),
       ])
       const hops: HandoffHop[] = []
       for (let i = 0; i < runs.length; i++) {
-        const sessionId = ids[i]
+        const info = runInfos[i]
+        if (!info) continue
         const runName = runs[i]!
         const runId = runName.slice('run-'.length, -'.json'.length)
         const injectedTitle = meta.injectedByRun.get(runId)
+        const prev = hops[hops.length - 1]
         // A session that keeps its hop over two run files (a resumed wait) is one hop.
-        if (sessionId && sessionId !== hops[hops.length - 1]?.sessionId) {
-          hops.push({ sessionId, at: runTime(runName), ...(injectedTitle ? { injectedTitle } : {}) })
+        if (info.sessionId !== prev?.sessionId) {
+          hops.push({
+            sessionId: info.sessionId,
+            at: runTime(runName),
+            ...(injectedTitle ? { injectedTitle } : {}),
+            ...(info.transcriptPath ? { transcriptPath: info.transcriptPath } : {}),
+            ...(i === 0 && meta.firstRef ? { accountRef: meta.firstRef } : {}),
+          })
+        } else if (prev && !prev.transcriptPath && info.transcriptPath) {
+          prev.transcriptPath = info.transcriptPath
         }
       }
-      if (hops.length) perDir[idx] = meta.title ? Object.assign(hops, { title: meta.title }) : hops
+      if (hops.length) {
+        perDir[idx] = Object.assign(hops, {
+          dirName: dirNames[idx]!,
+          ...(meta.title ? { title: meta.title } : {}),
+        })
+      }
     }
   }
   await Promise.all(Array.from({ length: Math.min(READ_CONCURRENCY, dirNames.length) }, worker))
@@ -195,12 +228,63 @@ export function injectedTitleFor(chains: readonly HandoffChain[], sessionId: str
 }
 
 /**
+ * Earliest ancestor hop on any monotonically valid chain path leading to `sessionId` (matching `chainTitleFor`),
+ * used to fall back to hop 0's persistent Host title on pre-ADR-0121 chains without `chain.json.title` (ADR-0121).
+ */
+export function earliestAncestorHop(
+  chains: readonly HandoffChain[],
+  sessionId: string,
+): HandoffHop | undefined {
+  const seen = new Map<string, number>([[sessionId, Number.POSITIVE_INFINITY]])
+  const todo: { id: string; maxAt: number }[] = [{ id: sessionId, maxAt: Number.POSITIVE_INFINITY }]
+  const ancestors = new Map<string, HandoffHop>()
+  for (let cur = todo.pop(); cur !== undefined; cur = todo.pop()) {
+    for (const chain of chains) {
+      const i = chain.map((h) => h.sessionId).lastIndexOf(cur.id)
+      if (i <= 0) continue
+      const at = chain[i]?.at ?? 0
+      if (at > 0 && at > cur.maxAt) continue
+      const nextMax = at > 0 ? Math.min(cur.maxAt, at) : cur.maxAt
+      for (const hop of chain.slice(0, i)) {
+        if (hop.sessionId !== sessionId) {
+          const prev = ancestors.get(hop.sessionId)
+          if (!prev || hop.at > prev.at) {
+            const transcriptPath = hop.transcriptPath ?? prev?.transcriptPath
+            const accountRef = hop.accountRef ?? prev?.accountRef
+            ancestors.set(hop.sessionId, {
+              sessionId: hop.sessionId,
+              at: hop.at,
+              ...(transcriptPath ? { transcriptPath } : {}),
+              ...(accountRef ? { accountRef } : {}),
+            })
+          } else {
+            if (!prev.transcriptPath && hop.transcriptPath) prev.transcriptPath = hop.transcriptPath
+            if (!prev.accountRef && hop.accountRef) prev.accountRef = hop.accountRef
+          }
+        }
+        const prevMax = seen.get(hop.sessionId)
+        if (prevMax === undefined || nextMax > prevMax) {
+          seen.set(hop.sessionId, nextMax)
+          todo.push({ id: hop.sessionId, maxAt: nextMax })
+        }
+      }
+    }
+  }
+  let earliest: HandoffHop | undefined
+  for (const hop of ancestors.values()) {
+    if (!earliest || hop.at < earliest.at) earliest = hop
+  }
+  return earliest
+}
+
+/**
  * The same Sessions, each with `handedOverFrom` where a Handoff chain led to it, and with its title/label/reference
  * showing the chain's canonical task title unless the user renamed this hop (ADR-0057, ADR-0121).
  */
 export function withHandoffs<T extends { sessionId: string }>(
   chains: readonly HandoffChain[],
   sessions: readonly T[],
+  fallbackTitles?: ReadonlyMap<string, string>,
 ): (T & { handedOverFrom?: string[] })[] {
   return sessions.map((s) => {
     const from = earlierHops(chains, s.sessionId)
@@ -218,7 +302,8 @@ export function withHandoffs<T extends { sessionId: string }>(
       resumeCommand?: unknown
     }
     if (typeof maybe.accountLabel === 'string' && typeof maybe.title === 'string') {
-      const chainTitle = chainTitleFor(chains, s.sessionId)
+      const chainTitle =
+        chainTitleFor(chains, s.sessionId) ?? safeArgTitle(fallbackTitles?.get(s.sessionId)).title
       const rawTitleFrom =
         maybe.titleFrom === 'user' || maybe.titleFrom === 'host' || maybe.titleFrom === 'fallback'
           ? (maybe.titleFrom as LiveTitleSource)

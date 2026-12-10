@@ -3096,6 +3096,11 @@ export async function createRuntime(
         !claudeHeadless(p.args)
       )
         await carryAtLaunch(p.account, all)
+      if (command === 'run' && p.title && p.family.resumedSession?.(p.args)) {
+        const { resumedLaunchTitle } = await import('./core/handoff-title-lookup.ts')
+        const inherited = await resumedLaunchTitle(paths.stateDir, p.family, p.args, all)
+        if (inherited) p.handoffTitle = inherited
+      }
       return p
     },
     async unattendedStatus() {
@@ -3211,10 +3216,19 @@ export async function createRuntime(
           const { accountLabels } = await import('./core/live-sessions.ts')
           const label = accountLabels(rt, list).get(account.ref) ?? account.ref
           const { title, keepArgs } = accountTitleSetup(family, label, start.args)
+          const handoffTitle = family.resumedSession?.(start.args)
+            ? await (await import('./core/handoff-title-lookup.ts')).resumedLaunchTitle(
+                paths.stateDir,
+                family,
+                start.args,
+                list,
+              )
+            : undefined
           titled = {
             ...start,
             account,
             title,
+            ...(handoffTitle ? { handoffTitle } : {}),
             env: {
               ...start.env,
               SIDEBY_ACCOUNT: start.env.SIDEBY_ACCOUNT ?? account.ref,
@@ -3247,6 +3261,7 @@ export async function createRuntime(
           args: p.args,
           env: p.env,
           ...(h.title ? { title: h.title } : {}),
+          ...(h.handoffTitle ? { handoffTitle: h.handoffTitle } : {}),
           ...(h.account ? { account: h.account } : {}),
           ...(p.notice ? { notice: p.notice } : {}),
         }

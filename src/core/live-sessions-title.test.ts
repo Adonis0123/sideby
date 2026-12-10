@@ -220,6 +220,33 @@ describe('tab title in an Orca task worktree (ADR-0105)', () => {
       )
       assert.equal(custom2?.title, '[cc002 · Renamed again · 61230c3d]')
 
+      // ADR-0121: `nameSource: "auto"` is a Host auto-title, so worktreeName and handoffTitle still take precedence.
+      await session(h, { name: 'Sideby handoff continuation', nameSource: 'auto' })
+      await h.write(
+        '.claude-002/projects/-w-repo/61230c3d-1111-4111-8111-111111111111.jsonl',
+        `${JSON.stringify({ type: 'ai-title', aiTitle: 'Sideby handoff continuation' })}\n`,
+      )
+      const autoWorktree = await claudeTitleDirect(
+        account(h).dir,
+        'cc002',
+        901,
+        'lane-x-fake-task',
+        undefined,
+        undefined,
+        'Real task title',
+      )
+      assert.equal(autoWorktree?.title, '[cc002 · lane-x-fake-task · 61230c3d]')
+      const autoChain = await claudeTitleDirect(
+        account(h).dir,
+        'cc002',
+        901,
+        undefined,
+        undefined,
+        undefined,
+        'Real task title',
+      )
+      assert.equal(autoChain?.title, '[cc002 · Real task title · 61230c3d]')
+
       await session(h, { name: 'repo-3f', nameSource: 'derived' })
       await h.write(
         '.claude-002/projects/-w-repo/61230c3d-1111-4111-8111-111111111111.jsonl',

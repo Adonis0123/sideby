@@ -34,6 +34,12 @@ import {
 } from './handoff-chain.ts'
 import type { HandoffDecision, UsedAccount } from './handoff-select.ts'
 import { extractBriefTitle, resolveNextHandoffTitle } from './handoff-title.ts'
+import {
+  type ResumedHandoffInfo,
+  resolveResumedHandoff,
+  safeAccountTranscript,
+  safeSessionId,
+} from './handoff-title-lookup.ts'
 import { beforeDashes, type PreparedLaunch, runHost, sidebyBinProblem, spawnHost } from './launch.ts'
 import { isInside } from './live-sessions-procs.ts'
 import { ORCA_NAME_MS } from './live-sessions-title.ts'
@@ -172,13 +178,6 @@ interface Hop {
   launchTitle?: string
 }
 
-const SAFE_SESSION_ID = /^[A-Za-z0-9._-]+$/
-
-/** True when a session id from `ready.json` cannot traverse directories or inject path separators (ADR-0121). */
-function safeSessionId(id: string | undefined): id is string {
-  return typeof id === 'string' && SAFE_SESSION_ID.test(id) && id !== '.' && id !== '..'
-}
-
 /**
  * Verifies a Brief path before reading it: must be a real regular file (never a symlink) inside the chain directory
  * and match one of this hop's expected Brief paths (`brief` or `user-<runId>.md`, ADR-0121).
@@ -195,28 +194,6 @@ async function safeChainBrief(
   if (!realDir || !realFile || !isInside(realDir, realFile)) return undefined
   const allowedReal = await Promise.all(allowed.map((p) => realpathOrNull(p)))
   if (!allowedReal.some((p) => p === realFile)) return undefined
-  return realFile
-}
-
-/**
- * Verifies a transcript path before reading it: must be a real regular file (never a symlink) inside the outgoing
- * Account's own session directory, so a writable chain folder cannot redirect the parent process (ADR-0121).
- */
-async function safeAccountTranscript(
-  account: Account,
-  candidate: string | undefined,
-): Promise<string | undefined> {
-  if (!candidate) return undefined
-  const st = await lstatOrNull(candidate)
-  if (!st || st.isSymbolicLink() || !st.isFile()) return undefined
-  const root =
-    account.family === 'claude'
-      ? join(account.dir, 'projects')
-      : account.family === 'codex' || account.family === 'grok' || account.family === 'pi'
-        ? join(account.dir, 'sessions')
-        : account.dir
-  const [realRoot, realFile] = await Promise.all([realpathOrNull(root), realpathOrNull(candidate)])
-  if (!realRoot || !realFile || !isInside(realRoot, realFile)) return undefined
   return realFile
 }
 
@@ -388,6 +365,7 @@ export async function runWithHandoff(
   const hops: ChainFile = { hops: [] }
   const own = rt.config.aliases?.[ref]
   let hop: Hop = { ref, args: [...aliasArgs(own), ...userArgs] }
+  const firstResumedId = firstLaunch.family.resumedSession?.(withoutNetwork(firstLaunch))
   let n = 1
   const chainSettings = join(rt.paths.stateDir, 'handoff', 'chains', `${chain}-claude.json`)
   // WHY: resolve Orca CLI task worktree name once per chain (ADR-0105, ADR-0121) without spawning Orca outside Orca.
@@ -603,16 +581,37 @@ export async function runWithHandoff(
         ...(assembled ? { assembled } : {}),
         cwd,
       })
-      const [outgoingTitle, worktreeTitle] = await Promise.all([
-        readOutgoingTitle(account, hop.args, verifiedId, verifiedTranscript, injectedTitle, cwd),
+      // WHY: when hop 1 resumed a previously handed-over session (via CLI `--resume` or in-TUI `/resume`),
+      // inherit the prior chain title and keep `isFirstHop: false` so boilerplate auto-titles never propagate (ADR-0121).
+      const outgoingResumedId =
+        n === 1
+          ? (verifiedId ??
+            (!ready.sessionId || ready.sessionId === firstResumedId ? firstResumedId : undefined))
+          : undefined
+      const [prior, worktreeTitle] = await Promise.all([
+        outgoingResumedId
+          ? resolveResumedHandoff(rt.paths.stateDir, outgoingResumedId, () => rt.accounts(), cwd, {
+              excludeChainDir: dir,
+            }).catch((): ResumedHandoffInfo => ({ handedOver: false }))
+          : Promise.resolve<ResumedHandoffInfo>({ handedOver: false }),
         chainWorktreeName,
       ])
+      const effectiveInjected = injectedTitle ?? (n === 1 ? prior.injectedTitle : undefined)
+      const outgoingTitle = await readOutgoingTitle(
+        account,
+        hop.args,
+        verifiedId,
+        verifiedTranscript,
+        effectiveInjected,
+        cwd,
+      )
       const briefTitle = extractBriefTitle(done.rawHead)
+      const chainTitle = hops.title ?? (n === 1 ? prior.title : undefined)
       const resolved = resolveNextHandoffTitle({
-        isFirstHop: n === 1,
+        isFirstHop: n === 1 && !prior.handedOver,
         ...outgoingTitle,
         ...(worktreeTitle ? { worktreeTitle } : {}),
-        ...(hops.title ? { chainTitle: hops.title } : {}),
+        ...(chainTitle ? { chainTitle } : {}),
         ...(briefTitle ? { briefTitle } : {}),
       })
       if (resolved.blocked)

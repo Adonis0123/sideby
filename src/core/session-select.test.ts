@@ -1,12 +1,14 @@
 // A session id an Auto Handoff chain passed on (spec §3.32 step 2, ADR-0057): `selectSession` follows the chain's
 // run files to the newest later hop that still runs, across Accounts, and reads nothing else of the chain.
 import assert from 'node:assert/strict'
-import { rm } from 'node:fs/promises'
+import { mkdir, rm, symlink } from 'node:fs/promises'
 import { describe, it } from 'node:test'
 import { diffSnapshots, type FakeHome, snapshot, withFakeHome } from '../../testing/index.ts'
 import { inCase } from '../case-test-helpers.ts'
 import { createRuntime } from '../runtime.ts'
+import type { Account } from '../types.ts'
 import { UserError } from './errors.ts'
+import { withResolvedHandoffs } from './handoff-title-lookup.ts'
 import type { LiveSession } from './live-sessions.ts'
 import type { LiveSessionDeps, ProcessInfo } from './live-sessions-procs.ts'
 import { earlierHops, readHandoffChains, withHandoffs } from './session-handoffs.ts'
@@ -195,6 +197,223 @@ describe('handed-over session ids', () => {
       ])
       assert.equal(origRes?.title, 'Original task')
       assert.equal(forkRes?.title, 'Separate follow-up')
+
+      // ADR-0121: pre-ADR-0121 chains without `chain.json.title` fall back on demand to hop 0's verified Host title.
+      const LEG_CHAIN = '.local/state/sideby/handoffs/leg-1'
+      const LEG0 = '10101010-1111-4111-8111-111111111111'
+      const LEG1 = '20202020-2222-4222-8222-222222222222'
+      const legTranscript = await h.write(
+        `.claude-001/projects/-work-app/${LEG0}.jsonl`,
+        `${JSON.stringify({ type: 'ai-title', aiTitle: 'UI 1:1 audit' })}\n`,
+      )
+      await h.write(
+        `${LEG_CHAIN}/chain.json`,
+        JSON.stringify({ hops: [{ ref: 'claude:001', startedAt: '2026-12-09T02:00:00Z' }] }),
+      )
+      await h.write(
+        `${LEG_CHAIN}/run-mvt4ly00-a.json`,
+        JSON.stringify({ sessionId: LEG0, transcriptPath: legTranscript }),
+      )
+      await h.write(`${LEG_CHAIN}/run-mvt4ly10-b.json`, JSON.stringify({ sessionId: LEG1 }))
+      const accounts: Account[] = [
+        {
+          family: 'claude',
+          name: '001',
+          ref: 'claude:001',
+          dir: h.path('.claude-001'),
+          isMain: false,
+          kind: 'subscription',
+        },
+        {
+          family: 'codex',
+          name: '001',
+          ref: 'codex:001',
+          dir: h.path('.codex-001'),
+          isMain: false,
+          kind: 'subscription',
+        },
+      ]
+      const legChains = await readHandoffChains(h.path('.local/state/sideby'))
+      const [legHealed] = await withResolvedHandoffs(
+        legChains,
+        [
+          {
+            ...liveBase,
+            sessionId: LEG1,
+            title: 'Sideby handoff continuation',
+            titleFrom: 'host' as const,
+            label: `cc003 · Sideby handoff continuation · ${LEG1.slice(0, 8)}`,
+          },
+        ],
+        accounts,
+      )
+      assert.equal(legHealed?.title, 'UI 1:1 audit')
+      assert.equal(legHealed?.label, `cc003 · UI 1:1 audit · ${LEG1.slice(0, 8)}`)
+      assert.match(legHealed?.reference ?? '', /UI 1:1 audit/)
+      const [legKeptUser] = await withResolvedHandoffs(
+        legChains,
+        [
+          {
+            ...liveBase,
+            sessionId: LEG1,
+            title: 'User custom',
+            titleFrom: 'user' as const,
+            label: `cc003 · User custom · ${LEG1.slice(0, 8)}`,
+          },
+        ],
+        accounts,
+      )
+      assert.equal(legKeptUser?.title, 'User custom')
+
+      // ADR-0121: pre-ADR-0121 Codex chain resolves hop 0 from session_index.jsonl even with a rollout transcriptPath.
+      const CX_CHAIN = '.local/state/sideby/handoffs/leg-cx'
+      const CX0 = '30303030-3333-4333-8333-333333333333'
+      const CX1 = '40404040-4444-4444-8444-444444444444'
+      const cxRollout = await h.write(`.codex-001/sessions/2026/12/09/rollout-${CX0}.jsonl`, '{}\n')
+      await h.write(
+        '.codex-001/session_index.jsonl',
+        `${JSON.stringify({ id: CX0, thread_name: 'Fix API retry' })}\n`,
+      )
+      await h.write(
+        `${CX_CHAIN}/chain.json`,
+        JSON.stringify({ hops: [{ ref: 'codex:001', startedAt: '2026-12-09T02:00:00Z' }] }),
+      )
+      await h.write(
+        `${CX_CHAIN}/run-mvt4ly00-a.json`,
+        JSON.stringify({ sessionId: CX0, transcriptPath: cxRollout }),
+      )
+      await h.write(`${CX_CHAIN}/run-mvt4ly10-b.json`, JSON.stringify({ sessionId: CX1 }))
+
+      // ADR-0121: outside/symlinked hop-0 transcriptPath and credential-prefixed hop-0 titles are rejected.
+      const BAD_CHAIN = '.local/state/sideby/handoffs/leg-bad'
+      const BAD0 = '50505050-5555-4555-8555-555555555555'
+      const BAD1 = '60606060-6666-4666-8666-666666666666'
+      const outside = await h.write(
+        'outside-hop0.jsonl',
+        `${JSON.stringify({ type: 'ai-title', aiTitle: 'Outside secret title' })}\n`,
+      )
+      await mkdir(h.path('.claude-001/projects/-work-app'), { recursive: true })
+      await symlink(outside, h.path(`.claude-001/projects/-work-app/${BAD0}.jsonl`))
+      await h.write(
+        `${BAD_CHAIN}/chain.json`,
+        JSON.stringify({ hops: [{ ref: 'claude:001', startedAt: '2026-12-09T02:00:00Z' }] }),
+      )
+      await h.write(
+        `${BAD_CHAIN}/run-mvt4ly00-a.json`,
+        JSON.stringify({
+          sessionId: BAD0,
+          transcriptPath: h.path(`.claude-001/projects/-work-app/${BAD0}.jsonl`),
+        }),
+      )
+      await h.write(`${BAD_CHAIN}/run-mvt4ly10-b.json`, JSON.stringify({ sessionId: BAD1 }))
+      const SEC_CHAIN = '.local/state/sideby/handoffs/leg-sec'
+      const SEC0 = '70707070-7777-4777-8777-777777777777'
+      const SEC1 = '80808080-8888-4888-8888-888888888888'
+      const secTranscript = await h.write(
+        `.claude-001/projects/-work-app/${SEC0}.jsonl`,
+        `${JSON.stringify({ type: 'ai-title', aiTitle: 'Rotate sk-1234567890abcdef' })}\n`,
+      )
+      await h.write(
+        `${SEC_CHAIN}/chain.json`,
+        JSON.stringify({ hops: [{ ref: 'claude:001', startedAt: '2026-12-09T02:00:00Z' }] }),
+      )
+      await h.write(
+        `${SEC_CHAIN}/run-mvt4ly00-a.json`,
+        JSON.stringify({ sessionId: SEC0, transcriptPath: secTranscript }),
+      )
+      await h.write(`${SEC_CHAIN}/run-mvt4ly10-b.json`, JSON.stringify({ sessionId: SEC1 }))
+
+      const allLegChains = await readHandoffChains(h.path('.local/state/sideby'))
+      const [cxHealed, badUnchanged, secUnchanged] = await withResolvedHandoffs(
+        allLegChains,
+        [
+          {
+            ...liveBase,
+            account: 'codex:002',
+            accountLabel: 'cx002',
+            family: 'codex',
+            sessionId: CX1,
+            title: 'Sideby handoff',
+            titleFrom: 'host' as const,
+            label: `cx002 · Sideby handoff · ${CX1.slice(0, 8)}`,
+          },
+          {
+            ...liveBase,
+            sessionId: BAD1,
+            title: 'Fallback kept',
+            titleFrom: 'host' as const,
+            label: `cc003 · Fallback kept · ${BAD1.slice(0, 8)}`,
+          },
+          {
+            ...liveBase,
+            sessionId: SEC1,
+            title: 'Safe kept',
+            titleFrom: 'host' as const,
+            label: `cc003 · Safe kept · ${SEC1.slice(0, 8)}`,
+          },
+        ],
+        accounts,
+      )
+      assert.equal(cxHealed?.title, 'Fix API retry')
+      assert.equal(badUnchanged?.title, 'Fallback kept')
+      assert.equal(secUnchanged?.title, 'Safe kept')
+
+      // ADR-0121: long handoff boilerplate (>80 chars) is rejected before clipping, and cross-family ref mismatch still resolves.
+      const BP_CHAIN = '.local/state/sideby/handoffs/leg-bp'
+      const BP0 = '90909090-9999-4999-8999-999999999999'
+      const BP1 = 'a1a1a1a1-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+      const bpTranscript = await h.write(
+        `.claude-001/projects/-work-app/${BP0}.jsonl`,
+        `${JSON.stringify({ type: 'ai-title', aiTitle: 'This task was handed over from claude:002 by sideby because its 5h window hit 80%. Read /tmp/brief.md first, then continue.' })}\n`,
+      )
+      await h.write(
+        `${BP_CHAIN}/chain.json`,
+        JSON.stringify({ hops: [{ ref: 'codex:001', startedAt: '2026-12-09T02:00:00Z' }] }),
+      )
+      await h.write(
+        `${BP_CHAIN}/run-mvt4ly00-a.json`,
+        JSON.stringify({ sessionId: BP0, transcriptPath: bpTranscript }),
+      )
+      await h.write(`${BP_CHAIN}/run-mvt4ly10-b.json`, JSON.stringify({ sessionId: BP1 }))
+      const XF_CHAIN = '.local/state/sideby/handoffs/leg-xf'
+      const XF0 = 'b2b2b2b2-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+      const XF1 = 'c3c3c3c3-cccc-4ccc-8ccc-cccccccccccc'
+      const xfTranscript = await h.write(
+        `.claude-001/projects/-work-app/${XF0}.jsonl`,
+        `${JSON.stringify({ type: 'ai-title', aiTitle: 'Cross-family task' })}\n`,
+      )
+      await h.write(
+        `${XF_CHAIN}/chain.json`,
+        JSON.stringify({ hops: [{ ref: 'codex:001', startedAt: '2026-12-09T02:00:00Z' }] }),
+      )
+      await h.write(
+        `${XF_CHAIN}/run-mvt4ly00-a.json`,
+        JSON.stringify({ sessionId: XF0, transcriptPath: xfTranscript }),
+      )
+      await h.write(`${XF_CHAIN}/run-mvt4ly10-b.json`, JSON.stringify({ sessionId: XF1 }))
+      const extraChains = await readHandoffChains(h.path('.local/state/sideby'))
+      const [bpKept, xfHealed] = await withResolvedHandoffs(
+        extraChains,
+        [
+          {
+            ...liveBase,
+            sessionId: BP1,
+            title: 'Boilerplate kept',
+            titleFrom: 'host' as const,
+            label: `cc003 · Boilerplate kept · ${BP1.slice(0, 8)}`,
+          },
+          {
+            ...liveBase,
+            sessionId: XF1,
+            title: 'Sideby handoff',
+            titleFrom: 'host' as const,
+            label: `cc003 · Sideby handoff · ${XF1.slice(0, 8)}`,
+          },
+        ],
+        accounts,
+      )
+      assert.equal(bpKept?.title, 'Boilerplate kept')
+      assert.equal(xfHealed?.title, 'Cross-family task')
       assert.deepEqual(await readHandoffChains(h.path('nowhere')), [])
     })
   })

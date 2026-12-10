@@ -18,6 +18,8 @@ export interface PreparedLaunch {
   notice?: string
   /** Terminal title set before the Host starts (config `accountTitle`), for example `[codex002]`. */
   title?: string
+  /** Canonical task title carried from an Auto Handoff chain, used for initial and fallback tab titles (ADR-0121). */
+  handoffTitle?: string
   /**
    * Every argument sideby added to `args` for its own session hooks (Network Guard §3.35, Unattended Mode §3.37): one
    * `--settings` for Claude, `-c hooks.*` for Codex. Auto Handoff merges Claude's into its own settings file.
@@ -32,12 +34,10 @@ export interface PreparedLaunch {
 /** What `runHost` needs: a prepared Account launch, or the Host run unchanged (`sideby resume`). */
 export type HostLaunch = Pick<
   PreparedLaunch,
-  'family' | 'bin' | 'args' | 'env' | 'title' | 'notice' | 'cleanup'
+  'family' | 'bin' | 'args' | 'env' | 'title' | 'handoffTitle' | 'notice' | 'cleanup'
 > & {
   /** The Account the Host runs as, when sideby chose one: its Live Session can then grow the title (spec §3.32). */
   account?: Account
-  /** Canonical task title carried from an Auto Handoff chain, used for initial and fallback tab titles (ADR-0121). */
-  handoffTitle?: string
 }
 
 /**

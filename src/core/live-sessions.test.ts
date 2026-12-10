@@ -553,6 +553,64 @@ describe('Claude session title (spec §3.32)', () => {
         fakeDeps([proc(806, 'claude')]),
       )
       assert.equal(ren.sessions.find((s) => s.pid === 806)?.title, 'New rename via transcript')
+
+      // ADR-0121: Claude Code 2.1.341 writes `nameSource: "auto"` for `ai-title`; classify it as `host`, not `user`.
+      const AUTO1 = 'a0a0a0a0-1111-4111-8111-111111111111'
+      const AUTO2 = 'b0b0b0b0-2222-4222-8222-222222222222'
+      const AUTO3 = 'c0c0c0c0-3333-4333-8333-333333333333'
+      await h.write(
+        `.claude/projects/-w-auto/${AUTO1}.jsonl`,
+        `${JSON.stringify({ type: 'ai-title', aiTitle: 'Newer auto title' })}\n`,
+      )
+      await h.write(
+        '.claude/sessions/807.json',
+        JSON.stringify({
+          pid: 807,
+          procStart: PROC_START,
+          sessionId: AUTO1,
+          name: 'Old auto title',
+          nameSource: 'auto',
+          cwd: '/w/auto',
+        }),
+      )
+      await h.write(
+        '.claude/sessions/808.json',
+        JSON.stringify({
+          pid: 808,
+          procStart: PROC_START,
+          sessionId: AUTO2,
+          name: 'Auto before flush',
+          nameSource: 'auto',
+          cwd: '/w/auto',
+        }),
+      )
+      await h.write(
+        `.claude/projects/-w-auto/${AUTO3}.jsonl`,
+        `${JSON.stringify({ type: 'ai-title', aiTitle: 'Auto boilerplate' })}\n${JSON.stringify({ type: 'custom-title', customTitle: 'Manual rename' })}\n`,
+      )
+      await h.write(
+        '.claude/sessions/809.json',
+        JSON.stringify({
+          pid: 809,
+          procStart: PROC_START,
+          sessionId: AUTO3,
+          name: 'Auto boilerplate',
+          nameSource: 'auto',
+          cwd: '/w/auto',
+        }),
+      )
+      const autoRes = await listLiveSessions(
+        await createRuntime({ env: h.env }),
+        { only: 'claude' },
+        fakeDeps([proc(807, 'claude'), proc(808, 'claude'), proc(809, 'claude')]),
+      )
+      const autoByPid = new Map(autoRes.sessions.map((s) => [s.pid, s]))
+      assert.equal(autoByPid.get(807)?.title, 'Newer auto title')
+      assert.equal(autoByPid.get(807)?.titleFrom, 'host')
+      assert.equal(autoByPid.get(808)?.title, 'Auto before flush')
+      assert.equal(autoByPid.get(808)?.titleFrom, 'host')
+      assert.equal(autoByPid.get(809)?.title, 'Manual rename')
+      assert.equal(autoByPid.get(809)?.titleFrom, 'user')
     })
   })
 })

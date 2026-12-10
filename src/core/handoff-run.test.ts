@@ -698,6 +698,173 @@ if (dir) {
       )
       assert.equal(chain?.title, undefined)
     })
+
+    // ADR-0121: resuming a pre-ADR-0121 handed-over session inherits hop-0 title and stays non-first-hop on re-handoff.
+    await withFakeHome(async (h) => {
+      const S0 = '11111111-1111-4111-8111-111111111111'
+      const S1 = '22222222-2222-4222-8222-222222222222'
+      const hop0Path = await h.write(
+        `.claude-002/projects/-work/${S0}.jsonl`,
+        `${JSON.stringify({ type: 'ai-title', aiTitle: 'UI 1:1 audit' })}\n`,
+      )
+      const hop1Path = await h.write(
+        `.claude-001/projects/-work/${S1}.jsonl`,
+        `${JSON.stringify({ type: 'ai-title', aiTitle: 'Sideby handoff continuation' })}\n`,
+      )
+      await h.write(
+        '.local/state/sideby/handoffs/prior-chain/chain.json',
+        JSON.stringify({ hops: [{ ref: 'claude:002', startedAt: '2026-12-09T02:00:00Z' }] }),
+      )
+      await h.write(
+        '.local/state/sideby/handoffs/prior-chain/run-mvt4ly00-a.json',
+        JSON.stringify({ sessionId: S0, transcriptPath: hop0Path }),
+      )
+      await h.write(
+        '.local/state/sideby/handoffs/prior-chain/run-mvt4ly10-b.json',
+        JSON.stringify({ sessionId: S1, transcriptPath: hop1Path }),
+      )
+      await fakeHost(h, 'claude', {
+        sleep: 20,
+        onStart: `
+if (process.argv.includes('--')) process.exit(0)
+const dir = process.env.SIDEBY_HANDOFF_DIR
+if (dir) {
+  const readyTmp = path.join(dir, 'ready.json.tmp')
+  fs.writeFileSync(readyTmp, JSON.stringify({
+    runId: process.env.SIDEBY_HANDOFF_RUN,
+    at: new Date().toISOString(),
+    trigger: 'manual',
+    sessionId: ${JSON.stringify(S1)},
+    transcriptPath: ${JSON.stringify(hop1Path)},
+  }))
+  fs.renameSync(readyTmp, path.join(dir, 'ready.json'))
+}
+`,
+      })
+      const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 })
+      const code = await runWithHandoff(rt, 'cc001', ['--resume', S1], { err: () => {}, stdin: terminal() })
+      assert.equal(code, 0)
+      const starts = (await readHostLog(h, 'claude')).filter((r) => r.argv)
+      assert.equal(starts.length, 2)
+      const hop2Args = starts[1]!.argv!
+      const nameIdx = hop2Args.indexOf('--name')
+      assert.ok(
+        nameIdx !== -1 && hop2Args[nameIdx + 1] === 'UI 1:1 audit',
+        `unexpected hop2 args: ${hop2Args}`,
+      )
+      const chains = (await readdir(join(rt.paths.stateDir, 'handoffs'))).filter((d) => d !== 'prior-chain')
+      const chain = await readJsonFile<ChainFile>(
+        join(rt.paths.stateDir, 'handoffs', chains[0]!, FILES.chain),
+      )
+      assert.equal(chain?.title, 'UI 1:1 audit')
+    })
+
+    // ADR-0121: even when hop-0's transcript is gone, resumed handed-over hop stays non-first-hop and falls back to Brief H1.
+    await withFakeHome(async (h) => {
+      const S0 = '33333333-3333-4333-8333-333333333333'
+      const S1 = '44444444-4444-4444-8444-444444444444'
+      const hop1Path = await h.write(
+        `.claude-001/projects/-work/${S1}.jsonl`,
+        `${JSON.stringify({ type: 'ai-title', aiTitle: 'Sideby handoff continuation' })}\n`,
+      )
+      await h.write(
+        '.local/state/sideby/handoffs/prior-missing/chain.json',
+        JSON.stringify({ hops: [{ ref: 'claude:002', startedAt: '2026-12-09T02:00:00Z' }] }),
+      )
+      await h.write(
+        '.local/state/sideby/handoffs/prior-missing/run-mvt4ly00-a.json',
+        JSON.stringify({ sessionId: S0 }),
+      )
+      await h.write(
+        '.local/state/sideby/handoffs/prior-missing/run-mvt4ly10-b.json',
+        JSON.stringify({ sessionId: S1, transcriptPath: hop1Path }),
+      )
+      await fakeHost(h, 'claude', {
+        sleep: 20,
+        onStart: `
+if (process.argv.includes('--')) process.exit(0)
+const dir = process.env.SIDEBY_HANDOFF_DIR
+if (dir) {
+  fs.writeFileSync(path.join(dir, '1-claude-001.md'), '# Recover audit work\\n\\nDone\\n<!-- handoff brief complete -->\\n')
+  const readyTmp = path.join(dir, 'ready.json.tmp')
+  fs.writeFileSync(readyTmp, JSON.stringify({
+    runId: process.env.SIDEBY_HANDOFF_RUN,
+    at: new Date().toISOString(),
+    trigger: 'manual',
+    brief: path.join(dir, '1-claude-001.md'),
+    briefSource: 'agent',
+    sessionId: ${JSON.stringify(S1)},
+    transcriptPath: ${JSON.stringify(hop1Path)},
+  }))
+  fs.renameSync(readyTmp, path.join(dir, 'ready.json'))
+}
+`,
+      })
+      const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 })
+      const code = await runWithHandoff(rt, 'cc001', ['--resume', S1], { err: () => {}, stdin: terminal() })
+      assert.equal(code, 0)
+      const starts = (await readHostLog(h, 'claude')).filter((r) => r.argv)
+      const hop2Args = starts[1]!.argv!
+      const nameIdx = hop2Args.indexOf('--name')
+      assert.ok(
+        nameIdx !== -1 && hop2Args[nameIdx + 1] === 'Recover audit work',
+        `expected Brief H1 fallback, got: ${hop2Args}`,
+      )
+    })
+
+    // ADR-0121: switching via `/new` after `--resume` must not inherit the resumed session's prior chain title.
+    await withFakeHome(async (h) => {
+      const S0 = '55555555-5555-4555-8555-555555555555'
+      const S1 = '66666666-6666-4666-8666-666666666666'
+      const FRESH = '77777777-7777-4777-8777-777777777777'
+      const freshPath = await h.write(
+        `.claude-001/projects/-work/${FRESH}.jsonl`,
+        `${JSON.stringify({ type: 'ai-title', aiTitle: 'Fresh billing task' })}\n`,
+      )
+      await h.write(
+        '.local/state/sideby/handoffs/prior-old/chain.json',
+        JSON.stringify({
+          hops: [{ ref: 'claude:002', startedAt: '2026-12-09T02:00:00Z' }],
+          title: 'Old resumed task',
+        }),
+      )
+      await h.write(
+        '.local/state/sideby/handoffs/prior-old/run-mvt4ly00-a.json',
+        JSON.stringify({ sessionId: S0 }),
+      )
+      await h.write(
+        '.local/state/sideby/handoffs/prior-old/run-mvt4ly10-b.json',
+        JSON.stringify({ sessionId: S1 }),
+      )
+      await fakeHost(h, 'claude', {
+        sleep: 20,
+        onStart: `
+if (process.argv.includes('--')) process.exit(0)
+const dir = process.env.SIDEBY_HANDOFF_DIR
+if (dir) {
+  const readyTmp = path.join(dir, 'ready.json.tmp')
+  fs.writeFileSync(readyTmp, JSON.stringify({
+    runId: process.env.SIDEBY_HANDOFF_RUN,
+    at: new Date().toISOString(),
+    trigger: 'manual',
+    sessionId: ${JSON.stringify(FRESH)},
+    transcriptPath: ${JSON.stringify(freshPath)},
+  }))
+  fs.renameSync(readyTmp, path.join(dir, 'ready.json'))
+}
+`,
+      })
+      const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 })
+      const code = await runWithHandoff(rt, 'cc001', ['--resume', S1], { err: () => {}, stdin: terminal() })
+      assert.equal(code, 0)
+      const starts = (await readHostLog(h, 'claude')).filter((r) => r.argv)
+      const hop2Args = starts[1]!.argv!
+      const nameIdx = hop2Args.indexOf('--name')
+      assert.ok(
+        nameIdx !== -1 && hop2Args[nameIdx + 1] === 'Fresh billing task',
+        `expected fresh task title, got: ${hop2Args}`,
+      )
+    })
   })
 })
 
