@@ -1,3 +1,4 @@
+import { realpath } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import type { Account, Env } from '../../types.ts'
 
@@ -39,26 +40,37 @@ export function findAgyDirFlag(
   return undefined
 }
 
-/** WHY: resolve explicit `--gemini_dir` / `--app_data_dir` flags into the target agy Account dir for sticky binding & disabled checks (ADR-0096 F01). */
-export function findAgyDirTarget(
+export interface ParsedAgyDirFlags {
+  firstFlag?: string
+  geminiDir?: string
+  appDataDir?: string
+  missingValue: boolean
+  strippedArgs: string[]
+}
+
+/** WHY: single parser for `--gemini[-_]dir` / `--app[-_]data[-_]dir` flags that also yields args stripped of those flags. */
+export function parseAgyDirFlags(
   argv: readonly string[],
   skipValueFlags: ReadonlySet<string>,
-  home: string,
-): { flag: string; dir: string | null } | undefined {
+): ParsedAgyDirFlags {
   let firstFlag: string | undefined
   let geminiDir: string | undefined
   let appDataDir: string | undefined
-  let missingVal = false
+  let missingValue = false
+  const strippedArgs: string[] = []
 
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!
-    if (a === '--') break
+    if (a === '--') {
+      strippedArgs.push(...argv.slice(i))
+      break
+    }
     let matched = false
     for (const flag of AGY_GEMINI_DIR_FLAGS) {
       if (a === flag) {
         firstFlag ??= flag
         if (i + 1 < argv.length && argv[i + 1] !== '--') geminiDir = argv[++i]
-        else missingVal = true
+        else missingValue = true
         matched = true
         break
       }
@@ -74,7 +86,7 @@ export function findAgyDirTarget(
       if (a === flag) {
         firstFlag ??= flag
         if (i + 1 < argv.length && argv[i + 1] !== '--') appDataDir = argv[++i]
-        else missingVal = true
+        else missingValue = true
         matched = true
         break
       }
@@ -86,25 +98,116 @@ export function findAgyDirTarget(
       }
     }
     if (matched) continue
-    if (skipValueFlags.has(a)) i++
+    strippedArgs.push(a)
+    if (skipValueFlags.has(a) && i + 1 < argv.length) {
+      strippedArgs.push(argv[++i]!)
+    }
   }
-  if (!firstFlag) return undefined
-  if (missingVal) return { flag: firstFlag, dir: null }
-  const baseGemini = geminiDir
-    ? isAbsolute(geminiDir)
-      ? resolve(geminiDir)
-      : resolve(home, geminiDir)
+  return {
+    ...(firstFlag ? { firstFlag } : {}),
+    ...(geminiDir !== undefined ? { geminiDir } : {}),
+    ...(appDataDir !== undefined ? { appDataDir } : {}),
+    missingValue,
+    strippedArgs,
+  }
+}
+
+/** WHY: resolve explicit `--gemini_dir` / `--app_data_dir` flags into the target agy Account dir for sticky binding & disabled checks (ADR-0096 F01). */
+export function findAgyDirTarget(
+  argv: readonly string[],
+  skipValueFlags: ReadonlySet<string>,
+  home: string,
+): { flag: string; dir: string | null } | undefined {
+  const parsed = parseAgyDirFlags(argv, skipValueFlags)
+  if (!parsed.firstFlag) return undefined
+  if (parsed.missingValue) return { flag: parsed.firstFlag, dir: null }
+  const baseGemini = parsed.geminiDir
+    ? isAbsolute(parsed.geminiDir)
+      ? resolve(parsed.geminiDir)
+      : resolve(home, parsed.geminiDir)
     : join(home, '.gemini')
-  const dir = appDataDir
-    ? isAbsolute(appDataDir)
-      ? resolve(appDataDir)
-      : join(baseGemini, appDataDir)
+  const dir = parsed.appDataDir
+    ? isAbsolute(parsed.appDataDir)
+      ? resolve(parsed.appDataDir)
+      : join(baseGemini, parsed.appDataDir)
     : join(baseGemini, 'antigravity-cli')
-  return { flag: firstFlag, dir }
+  return { flag: parsed.firstFlag, dir }
 }
 
 const PLAIN_AGY_ID = /^[A-Za-z0-9_-]{1,128}$/
 const ISOLATED_SEG_RE = /(?:^|[/\\])agy-sessions[/\\]/
+
+async function samePathOrReal(a: string, b: string): Promise<boolean> {
+  const ra = resolve(a)
+  const rb = resolve(b)
+  if (ra === rb) return true
+  const [pa, pb] = await Promise.all([realpath(ra).catch(() => ra), realpath(rb).catch(() => rb)])
+  return pa === pb
+}
+
+async function isInsideAnyUserRoot(target: string, roots: readonly string[]): Promise<boolean> {
+  const resolvedTarget = resolve(target)
+  const realTarget = await realpath(resolvedTarget).catch(() => resolvedTarget)
+  for (const r of roots) {
+    const resolvedRoot = resolve(r)
+    const rel = relative(resolvedRoot, resolvedTarget)
+    if (rel && !rel.startsWith('..') && !isAbsolute(rel)) return true
+    const realRoot = await realpath(resolvedRoot).catch(() => resolvedRoot)
+    const realRel = relative(realRoot, realTarget)
+    if (realRel && !realRel.startsWith('..') && !isAbsolute(realRel)) return true
+  }
+  return false
+}
+
+export interface OrcaIsolatedSlotArgs {
+  slotDir: string
+  strippedArgs: string[]
+}
+
+/**
+ * WHY: Orca 1.4.299+ launches per-chat isolated `agy acp` sessions with `--gemini-dir ~/.gemini` and
+ * `--app-data-dir <rel>/orca/agy-sessions/<id>`. Recognize only that default-home isolated slot so `agy-shim`
+ * can route extra Accounts cleanly while foreign/managed `--gemini-dir` or custom `--app-data-dir` overrides pass through.
+ */
+export async function detectOrcaIsolatedSlotArgs(
+  argv: readonly string[],
+  skipValueFlags: ReadonlySet<string>,
+  home: string,
+  env?: Env,
+): Promise<OrcaIsolatedSlotArgs | null> {
+  const parsed = parseAgyDirFlags(argv, skipValueFlags)
+  if (!parsed.firstFlag || parsed.missingValue || !parsed.appDataDir) return null
+  const defaultGemini = resolve(home, '.gemini')
+  if (parsed.geminiDir !== undefined) {
+    const givenGemini = isAbsolute(parsed.geminiDir)
+      ? resolve(parsed.geminiDir)
+      : resolve(home, parsed.geminiDir)
+    if (!(await samePathOrReal(givenGemini, defaultGemini))) return null
+  }
+  const slotDir = isAbsolute(parsed.appDataDir)
+    ? resolve(parsed.appDataDir)
+    : resolve(defaultGemini, parsed.appDataDir)
+  const slotName = basename(slotDir)
+  const sessionsDir = dirname(slotDir)
+  const orcaParent = dirname(sessionsDir)
+  if (!PLAIN_AGY_ID.test(slotName) || basename(sessionsDir) !== 'agy-sessions') return null
+  const userData = env?.ORCA_USER_DATA_PATH?.trim()
+  if (userData && isAbsolute(userData) && (await samePathOrReal(orcaParent, userData))) {
+    return { slotDir, strippedArgs: parsed.strippedArgs }
+  }
+  if (basename(orcaParent) !== 'orca') return null
+  const roots = [
+    home,
+    env?.HOME,
+    env?.USERPROFILE,
+    env?.XDG_CONFIG_HOME,
+    env?.XDG_DATA_HOME,
+    env?.APPDATA,
+    env?.LOCALAPPDATA,
+  ].filter((v): v is string => typeof v === 'string' && v.length > 0 && isAbsolute(v))
+  if (!(await isInsideAnyUserRoot(slotDir, roots))) return null
+  return { slotDir, strippedArgs: parsed.strippedArgs }
+}
 
 /** WHY: shared boundary check for Orca 1.4.299 isolated `.../orca/agy-sessions/<id>` transcript paths at read time (ADR-0088). */
 export function orcaIsolatedTranscriptRoot(

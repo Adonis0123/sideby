@@ -22,7 +22,8 @@ import { SHELLS } from './shell-init.ts'
 
 export const SHIM_START = '# >>> sideby orca-shim >>>'
 export const SHIM_END = '# <<< sideby orca-shim <<<'
-export const SHIM_SCRIPT_MARKER = '# sideby orca-shim v1'
+export const SHIM_SCRIPT_MARKER = '# sideby orca-shim v2'
+const LEGACY_SHIM_SCRIPT_MARKER = '# sideby orca-shim v1'
 export const ORCA_ACCOUNT_INSPECT_TIMEOUT_MS = 3_000
 export const ORCA_RENAME_TIMEOUT_MS = 5_000
 // WHY: `probeFingerprint` already invalidates on any shell rc edit or PATH change and shadow checks run fresh each call,
@@ -117,19 +118,26 @@ export interface OrcaInspectCacheOptions {
 }
 
 /** WHY: bound shim marker detection to small text scripts so findRealAgyBin never reads a multi-hundred-MB binary (ADR-0096). */
-async function fileHasShimMarker(filePath: string, size?: number): Promise<boolean> {
-  if (size !== undefined && size > SHIM_SCRIPT_MAX_BYTES) return false
+async function readShimMarkerState(filePath: string, size?: number): Promise<'current' | 'legacy' | 'none'> {
+  if (size !== undefined && size > SHIM_SCRIPT_MAX_BYTES) return 'none'
   let fh: Awaited<ReturnType<typeof open>> | undefined
   try {
     fh = await open(filePath, 'r')
     const buf = Buffer.allocUnsafe(SHIM_MARKER_READ_BYTES)
     const { bytesRead } = await fh.read(buf, 0, buf.length, 0)
-    return buf.subarray(0, bytesRead).toString('utf8').includes(SHIM_SCRIPT_MARKER)
+    const head = buf.subarray(0, bytesRead).toString('utf8')
+    if (head.includes(SHIM_SCRIPT_MARKER)) return 'current'
+    if (head.includes(LEGACY_SHIM_SCRIPT_MARKER)) return 'legacy'
+    return 'none'
   } catch {
-    return false
+    return 'none'
   } finally {
     await fh?.close().catch(() => {})
   }
+}
+
+async function fileHasShimMarker(filePath: string, size?: number): Promise<boolean> {
+  return (await readShimMarkerState(filePath, size)) !== 'none'
 }
 
 export async function invalidateOrcaShimCaches(stateDir: string): Promise<void> {
@@ -282,14 +290,29 @@ export function orcaShimScript(home: string, env: Env, sidebyArgs: readonly stri
     'fi',
     'first_cmd=""',
     'skip_next=0',
+    'want_dir=""',
+    'has_dir=0',
+    'app_dir=""',
     'for arg in "$@"; do',
     '  if [ "$skip_next" -eq 1 ]; then',
     '    skip_next=0',
     '    continue',
     '  fi',
+    '  if [ -n "$want_dir" ]; then',
+    '    if [ "$arg" = "--" ]; then want_dir=""; break; fi',
+    '    if [ "$want_dir" = "app" ]; then app_dir="$arg"; fi',
+    '    want_dir=""',
+    '    continue',
+    '  fi',
     '  case "$arg" in',
-    '    --app_data_dir|--app_data_dir=*|-app_data_dir|-app_data_dir=*|--app-data-dir|--app-data-dir=*|-app-data-dir|-app-data-dir=*|--gemini_dir|--gemini_dir=*|-gemini_dir|-gemini_dir=*|--gemini-dir|--gemini-dir=*|-gemini-dir|-gemini-dir=*)',
-    '      run_real_agy "$@" ;;',
+    '    --app_data_dir|-app_data_dir|--app-data-dir|-app-data-dir)',
+    '      has_dir=1; app_dir=""; want_dir="app" ;;',
+    '    --app_data_dir=*|-app_data_dir=*|--app-data-dir=*|-app-data-dir=*)',
+    `      has_dir=1; app_dir="\${arg#*=}" ;;`,
+    '    --gemini_dir|-gemini_dir|--gemini-dir|-gemini-dir)',
+    '      has_dir=1; want_dir="gemini" ;;',
+    '    --gemini_dir=*|-gemini_dir=*|--gemini-dir=*|-gemini-dir=*)',
+    '      has_dir=1 ;;',
     '    --add-dir|--agent|--conversation|--effort|-i|--prompt-interactive|--input-format|--json-schema|--log-file|--mode|--model|--output-format|--print-timeout|--project|-r|--resume|--settings|-p|--print|--prompt)',
     '      skip_next=1 ;;',
     '    --)',
@@ -300,6 +323,14 @@ export function orcaShimScript(home: string, env: Env, sidebyArgs: readonly stri
     'done',
     'if [ "$first_cmd" != "acp" ]; then',
     '  run_real_agy "$@"',
+    'fi',
+    // WHY: Orca 1.4.299+ passes per-chat `--gemini-dir ~/.gemini --app-data-dir .../agy-sessions/<id>`; forward
+    // only those slot paths to `sideby agy-shim` and keep custom explicit dir flags on the fast path (ADR-0096).
+    'if [ "$has_dir" -eq 1 ]; then',
+    '  case "$app_dir" in',
+    '    */agy-sessions/*|agy-sessions/*) ;;',
+    '    *) run_real_agy "$@" ;;',
+    '  esac',
     'fi',
     `exec ${quotedExec} agy-shim -- "$@"`,
     'echo "sideby: failed to start sideby agy-shim; run sideby orca teardown --yes if uninstalled" >&2',
@@ -705,17 +736,17 @@ async function defaultProbeLoginPath(shell: Shell, home: string, env: Env): Prom
   return m?.[1]?.trim() || null
 }
 
-async function resolveSidebyArgs(env: Env): Promise<string[]> {
+async function resolveSidebyArgs(env: Env, entryPath?: string): Promise<string[]> {
   // WHY: mirror sidebyHookCommand() so the shim invokes the stable global `sideby` bin or this Node+entry (ADR-0096).
   const onPath = await which('sideby', env)
-  const selfEntry = fileURLToPath(
-    new URL(`../cli/main${extname(fileURLToPath(import.meta.url))}`, import.meta.url),
-  )
+  const selfEntry =
+    entryPath ??
+    fileURLToPath(new URL(`../cli/main${extname(fileURLToPath(import.meta.url))}`, import.meta.url))
   if (onPath && !onPath.includes('/_npx/')) {
     const [realBin, realSelf] = await Promise.all([realpathOrNull(onPath), realpathOrNull(selfEntry)])
     if (realBin && realSelf && realBin === realSelf) return [onPath]
   }
-  const arg1 = process.argv[1]
+  const arg1 = entryPath ?? process.argv[1]
   if (arg1 && !arg1.includes('/_npx/')) {
     const [realArg, realSelf] = await Promise.all([realpathOrNull(arg1), realpathOrNull(selfEntry)])
     if (realArg && realSelf && realArg === realSelf) {
@@ -724,6 +755,14 @@ async function resolveSidebyArgs(env: Env): Promise<string[]> {
   }
   if (!selfEntry.includes('/_npx/')) return [process.execPath, selfEntry]
   return ['sideby']
+}
+
+/** WHY: zero-subprocess check for whether a sideby-owned Orca shim already exists on disk (ADR-0096). */
+export async function orcaShimInstalled(home: string, env: Env): Promise<boolean> {
+  const shimPath = orcaShimPath(home, env)
+  const shimSt = await lstatOrNull(shimPath)
+  if (!shimSt?.isFile() || shimSt.isSymbolicLink()) return false
+  return (await readShimMarkerState(shimPath, shimSt.size)) !== 'none'
 }
 
 export async function checkOrcaShimStatus(opts: {
@@ -744,8 +783,9 @@ export async function checkOrcaShimStatus(opts: {
       profileText: await readFile(profileFile, 'utf8').catch(() => ''),
     })),
     lstatOrNull(shimPath).then(async (shimSt) => {
-      const installed = Boolean(shimSt?.isFile() && (await fileHasShimMarker(shimPath, shimSt.size)))
-      return { installed, shimValid: installed && Boolean((shimSt!.mode & 0o111) !== 0) }
+      const marker = shimSt?.isFile() ? await readShimMarkerState(shimPath, shimSt.size) : 'none'
+      const installed = marker !== 'none'
+      return { installed, shimValid: marker === 'current' && Boolean((shimSt!.mode & 0o111) !== 0) }
     }),
     findRealAgyBin(env, home),
     resolveSidebyArgs(env),
@@ -961,6 +1001,28 @@ export async function applyOrcaSetup(opts: { home: string; env: Env; entryPath?:
     profileFile,
     shell,
   }
+}
+
+/**
+ * WHY: refreshes an already-installed sideby-owned shim in place (e.g. after `pnpm local`) without creating a shim
+ * where setup was never run, following symlinks, or touching any shell startup file (ADR-0096).
+ */
+export async function refreshInstalledOrcaShim(
+  home: string,
+  env: Env,
+  opts: { entryPath?: string } = {},
+): Promise<boolean> {
+  const shimPath = orcaShimPath(home, env)
+  const shimSt = await lstatOrNull(shimPath)
+  if (!shimSt?.isFile() || shimSt.isSymbolicLink()) return false
+  if ((await readShimMarkerState(shimPath, shimSt.size)) === 'none') return false
+  const inv = await resolveSidebyArgs(env, opts.entryPath)
+  if (inv.some((a) => a.includes('/_npx/'))) return false
+  const script = orcaShimScript(home, env, inv)
+  const existing = await readFile(shimPath, 'utf8').catch(() => null)
+  if (existing === script && (shimSt.mode & 0o111) !== 0) return false
+  await writeFileAtomic(shimPath, script, 0o755)
+  return true
 }
 
 export async function planOrcaTeardown(opts: {

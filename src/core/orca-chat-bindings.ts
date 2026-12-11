@@ -116,8 +116,14 @@ export async function accountGeneration(dir: string): Promise<string | undefined
 
 function sameAccountGeneration(stored: string, current: string): boolean {
   if (stored === current) return true
-  if (stored.split(':').length === 2 && current.startsWith(`${stored}:`)) return true
-  if (current.split(':').length === 2 && stored.startsWith(`${current}:`)) return true
+  const s = stored.split(':')
+  const c = current.split(':')
+  if (s.length === 2 && current.startsWith(`${stored}:`)) return true
+  if (c.length === 2 && stored.startsWith(`${current}:`)) return true
+  // WHY: macOS APFS reassigns `st_dev` across reboots while keeping `ino` and nanosecond `birthtimeNs` identical.
+  if (s.length === 3 && c.length === 3 && s[1] && s[2] && s[2] !== '0' && s[1] === c[1] && s[2] === c[2]) {
+    return true
+  }
   return false
 }
 

@@ -71,9 +71,25 @@ describe('orca chat bindings v2 (ADR-0096)', () => {
       })
       assert.equal(disLook.state, 'bound-disabled')
 
-      // WHY: removing and recreating the same-named account dir rotates dev:ino, detecting stale Chat bindings.
+      // WHY: macOS APFS reassigns st_dev across reboots while keeping ino and nanosecond birthtimeNs identical;
+      // a dev-only change must stay `bound` instead of falsely marking existing Chats as `recreated`.
       const oldGen = await accountGeneration(winnerAcc.dir)
       assert.ok(oldGen)
+      const oldParts = oldGen.split(':')
+      if (oldParts.length === 3) {
+        const shiftedDev = String(BigInt(oldParts[0]!) + 2n)
+        await bindOrcaChatIfAbsent(stateDir, 'chat-dev-shift', winnerAcc, 'agy', t, {
+          origin: 'shim',
+          accountGen: `${shiftedDev}:${oldParts[1]}:${oldParts[2]}`,
+        })
+        const shiftedLook = await lookupOrcaChatBinding(stateDir, 'chat-dev-shift', 'agy', {
+          accounts: [main, acc2],
+          checkGen: true,
+        })
+        assert.equal(shiftedLook.state, 'bound')
+      }
+
+      // WHY: removing and recreating the same-named account dir rotates ino/birthtime, detecting stale Chat bindings.
       const removedDir = `${winnerAcc.dir}.removed`
       await rename(winnerAcc.dir, removedDir)
       const removedLook = await lookupOrcaChatBinding(stateDir, 'chat-race-1', 'agy', {

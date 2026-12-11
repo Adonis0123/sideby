@@ -1,6 +1,8 @@
 // WHY: ADR-0096 internal ACP routing entrypoint invoked by `~/.local/share/sideby/shims/agy` for structured Orca
 // `agy acp` Chats. Never reads stdin or runs blocking `/usage` probes; enforces fail-closed account isolation.
 import { spawn } from 'node:child_process'
+import { readdir, readlink } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import type { Io } from '../cli/commands.ts'
 import { aliasesByAccount, discoverAccounts } from '../core/accounts.ts'
@@ -13,6 +15,7 @@ import {
   loadConfig,
 } from '../core/config.ts'
 import { isAccountDisabled } from '../core/disabled.ts'
+import { lstatOrNull, realpathOrNull } from '../core/fs-safe.ts'
 import { planHandoff } from '../core/handoff.ts'
 import { accountEnv, launchCommand } from '../core/launch.ts'
 import {
@@ -40,7 +43,11 @@ import { withPickRecords } from '../core/pick-records.ts'
 import { takeoverLimits } from '../core/quota-levels.ts'
 import { quotaStoreFile, readQuotaStore } from '../core/quota-store.ts'
 import { agyFamily, agyLaunchDirProblem } from '../families/agy/index.ts'
-import { findAgyDirFlag } from '../families/agy/layout.ts'
+import {
+  detectOrcaIsolatedSlotArgs,
+  findAgyDirFlag,
+  type OrcaIsolatedSlotArgs,
+} from '../families/agy/layout.ts'
 import { AGY_SKIP_VALUE_FLAGS, isAgyAcpLaunch } from '../families/agy/mod.ts'
 import { AGY_DEFAULT_PICK_GROUP } from '../families/agy/quota.ts'
 import { runBounded } from '../panel/orca.ts'
@@ -173,19 +180,19 @@ async function confirmNewUnboundOrcaChat(
   orcaDeps: AgyShimDeps['inspectOrca'],
 ): Promise<
   | { confirmed: true; initialTitle?: string; firstUserPrompt?: string; firstUserShortened?: boolean }
-  | { confirmed: false; reason: string }
+  | { confirmed: false; reason: string; priorHistory: boolean }
 > {
   if (agyFamily.resumedSession?.(rawArgs)) {
-    return { confirmed: false, reason: 'resume flag present in launch arguments' }
+    return { confirmed: false, reason: 'resume flag present in launch arguments', priorHistory: true }
   }
   const meta = await readOrcaStoreMeta(stateDir)
   if (meta && meta.snapshotComplete === false) {
-    return { confirmed: false, reason: 'setup snapshot was incomplete' }
+    return { confirmed: false, reason: 'setup snapshot was incomplete', priorHistory: false }
   }
   const findBin = orcaDeps?.findBin ?? findOrcaBin
   const bin = await findBin(env).catch(() => null)
   if (!bin) {
-    return { confirmed: false, reason: 'Orca CLI is unavailable to confirm Chat origin' }
+    return { confirmed: false, reason: 'Orca CLI is unavailable to confirm Chat origin', priorHistory: false }
   }
   const showAns = await runOrcaInspectCmd(bin, ['agent', 'show', sessionId, '--json'], env, orcaDeps?.run)
   const showParsed = showAns
@@ -199,13 +206,13 @@ async function confirmNewUnboundOrcaChat(
   }
   if (entry) {
     if ((entry.kind && entry.kind !== 'chat') || (entry.agent && entry.agent !== 'antigravity')) {
-      return { confirmed: false, reason: 'session is not a new Antigravity Chat' }
+      return { confirmed: false, reason: 'session is not a new Antigravity Chat', priorHistory: false }
     }
     if (entry.lastAssistantMessage) {
-      return { confirmed: false, reason: 'Chat already has assistant replies' }
+      return { confirmed: false, reason: 'Chat already has assistant replies', priorHistory: true }
     }
     if (meta?.setupAt && entry.updatedAt !== undefined && entry.updatedAt < Date.parse(meta.setupAt)) {
-      return { confirmed: false, reason: 'Chat predates sideby orca setup' }
+      return { confirmed: false, reason: 'Chat predates sideby orca setup', priorHistory: true }
     }
   }
   const readAns = await runOrcaInspectCmd(
@@ -216,22 +223,22 @@ async function confirmNewUnboundOrcaChat(
   )
   const readParsed = readAns ? parseOrcaAgentRead(readAns.stdout, readAns.exitCode) : null
   if (!readParsed) {
-    return { confirmed: false, reason: 'cannot verify Chat history from Orca' }
+    return { confirmed: false, reason: 'cannot verify Chat history from Orca', priorHistory: false }
   }
   if (
     (readParsed.kind && readParsed.kind !== 'chat') ||
     (readParsed.agent && readParsed.agent !== 'antigravity')
   ) {
-    return { confirmed: false, reason: 'session is not a new Antigravity Chat' }
+    return { confirmed: false, reason: 'session is not a new Antigravity Chat', priorHistory: false }
   }
   if (readParsed.limited === true) {
-    return { confirmed: false, reason: 'Chat already has prior conversation turns' }
+    return { confirmed: false, reason: 'Chat already has prior conversation turns', priorHistory: true }
   }
   const hasOnlyPreReplyEntries = readParsed.entries.every(
     (e) => (e.kind === 'message' && e.role === 'user') || e.kind === 'error',
   )
   if (!hasOnlyPreReplyEntries) {
-    return { confirmed: false, reason: 'Chat already has prior conversation turns' }
+    return { confirmed: false, reason: 'Chat already has prior conversation turns', priorHistory: true }
   }
   const firstUser = readParsed.entries.find(
     (e) =>
@@ -249,16 +256,57 @@ async function confirmNewUnboundOrcaChat(
     if (readParsed.kind === 'chat' && readParsed.agent === 'antigravity' && hasUserPrompt) {
       return { confirmed: true, ...(initialTitle ? { initialTitle } : {}), ...promptMeta }
     }
-    return { confirmed: false, reason: 'Orca did not confirm this Chat as newly created' }
+    return {
+      confirmed: false,
+      reason: 'Orca did not confirm this Chat as newly created',
+      priorHistory: false,
+    }
   }
   if (entry.title && !hasUserPrompt) {
-    return { confirmed: false, reason: 'Chat already carries a custom title' }
+    return { confirmed: false, reason: 'Chat already carries a custom title', priorHistory: true }
   }
   const hasStartupError = readParsed.entries.some((e) => e.kind === 'error')
   if (entry.state && RESTORED_CHAT_STATES.has(entry.state) && !hasStartupError && !hasUserPrompt) {
-    return { confirmed: false, reason: `Chat is resuming from ${entry.state}` }
+    return { confirmed: false, reason: `Chat is resuming from ${entry.state}`, priorHistory: true }
   }
   return { confirmed: true, ...(initialTitle ? { initialTitle } : {}), ...promptMeta }
+}
+
+const ISOLATED_CONV_DB_RE = /^[A-Za-z0-9_-]{1,128}\.db$/
+const ISOLATED_OWNER_LINKS = ['mcp', 'plugin_data', 'skills'] as const
+
+/**
+ * WHY: an unbound Orca 1.4.299+ isolated slot created before upgrading the shim already holds `conversations/*.db`
+ * on disk under Orca's `agy-sessions/<id>` (with symlinks into `agy:main`). Confirming a real `.db` file and no
+ * non-main owner symlink lets those pre-existing main Chats wake cleanly without guessing for unknown Chats.
+ */
+async function isPreExistingMainIsolatedSlot(
+  slotDir: string,
+  mainAcc: Account,
+  allAccounts: readonly Account[],
+): Promise<boolean> {
+  const slotSt = await lstatOrNull(slotDir)
+  if (!slotSt?.isDirectory() || slotSt.isSymbolicLink()) return false
+  const convDir = join(slotDir, 'conversations')
+  const convSt = await lstatOrNull(convDir)
+  if (!convSt?.isDirectory() || convSt.isSymbolicLink()) return false
+  const entries = await readdir(convDir, { withFileTypes: true }).catch(() => [])
+  const hasDb = entries.some((e) => e.isFile() && !e.isSymbolicLink() && ISOLATED_CONV_DB_RE.test(e.name))
+  if (!hasDb) return false
+  const mainReal = (await realpathOrNull(mainAcc.dir)) ?? resolve(mainAcc.dir)
+  const otherReals = new Set(
+    await Promise.all(
+      allAccounts.filter((a) => !a.isMain).map(async (a) => (await realpathOrNull(a.dir)) ?? resolve(a.dir)),
+    ),
+  )
+  for (const name of ISOLATED_OWNER_LINKS) {
+    const link = await readlink(join(slotDir, name)).catch(() => null)
+    if (!link) continue
+    const ownerDir = dirname(resolve(slotDir, link))
+    const ownerReal = (await realpathOrNull(ownerDir)) ?? ownerDir
+    if (ownerReal !== mainReal && otherReals.has(ownerReal)) return false
+  }
+  return true
 }
 
 function buildSpawnArgsAndEnv(
@@ -266,8 +314,8 @@ function buildSpawnArgsAndEnv(
   baseEnv: Env,
   config: Config,
   rawArgs: readonly string[],
-  opts: { aiTask?: boolean } = {},
-): { args: string[]; env: Env } {
+  opts: { aiTask?: boolean; isolatedSlot?: OrcaIsolatedSlotArgs | null } = {},
+): { args: string[]; checkArgs: string[]; env: Env } {
   const cleaned = accountEnv(agyFamily, account, baseEnv)
   cleaned.SIDEBY_ACCOUNT = account.ref
   cleaned.SIDEBY_AGY_SHIM_ACTIVE = '1'
@@ -276,15 +324,32 @@ function buildSpawnArgsAndEnv(
   )
   const famArgs = familyArgsOf(config, 'agy')
   const accArgs = config.accounts?.[account.ref]?.args ?? []
+  const effFamArgs = stripForAiTask ? agyFamily.aiTaskArgs!(famArgs) : famArgs
+  const effAccArgs = stripForAiTask ? agyFamily.aiTaskArgs!(accArgs) : accArgs
+  // WHY: extra Accounts strip Orca's isolated slot flags to run in `--app_data_dir=antigravity-cli-<name>` with
+  // their own OAuth token file; `agy:main` keeps Orca's isolated slot flags so migrated conversation DBs stay intact.
+  const spawnUserArgs = opts.isolatedSlot && !account.isMain ? opts.isolatedSlot.strippedArgs : rawArgs
+  const checkUserArgs = opts.isolatedSlot ? opts.isolatedSlot.strippedArgs : rawArgs
   const cmd = launchCommand({
     account,
     family: agyFamily,
-    familyArgs: stripForAiTask ? agyFamily.aiTaskArgs!(famArgs) : famArgs,
-    accountArgs: stripForAiTask ? agyFamily.aiTaskArgs!(accArgs) : accArgs,
-    userArgs: rawArgs,
+    familyArgs: effFamArgs,
+    accountArgs: effAccArgs,
+    userArgs: spawnUserArgs,
     command: 'run',
   })
-  return { args: cmd.args, env: cleaned }
+  const checkCmd =
+    spawnUserArgs === checkUserArgs
+      ? cmd
+      : launchCommand({
+          account,
+          family: agyFamily,
+          familyArgs: effFamArgs,
+          accountArgs: effAccArgs,
+          userArgs: checkUserArgs,
+          command: 'run',
+        })
+  return { args: cmd.args, checkArgs: checkCmd.args, env: cleaned }
 }
 
 async function pickAgyAccountForChat(opts: {
@@ -411,12 +476,12 @@ export async function runAgyShim(
     return 127
   }
 
-  // WHY: non-structured or non-ACP calls and explicit dir overrides pass straight to real `agy` (ADR-0096).
-  if (
-    env[ORCA_STRUCTURED_VAR] !== '1' ||
-    !isAgyAcpLaunch(rawArgs) ||
-    findAgyDirFlag(rawArgs, AGY_SKIP_VALUE_FLAGS)
-  ) {
+  const dirFlag = findAgyDirFlag(rawArgs, AGY_SKIP_VALUE_FLAGS)
+  const isolatedSlot = dirFlag
+    ? await detectOrcaIsolatedSlotArgs(rawArgs, AGY_SKIP_VALUE_FLAGS, paths.home, env)
+    : null
+  // WHY: non-structured or non-ACP calls and explicit non-Orca-slot dir overrides pass straight to real `agy` (ADR-0096).
+  if (env[ORCA_STRUCTURED_VAR] !== '1' || !isAgyAcpLaunch(rawArgs) || (dirFlag && !isolatedSlot)) {
     return spawner(realAgy, rawArgs, { ...env, SIDEBY_AGY_SHIM_ACTIVE: '1' })
   }
 
@@ -440,7 +505,7 @@ export async function runAgyShim(
         const accs = await discoverAccounts(agyFamily, paths.home, new Set(cfg.ignore ?? []))
         return { config: cfg, accounts: accs }
       },
-      buildLaunch: (account, cfg) => buildSpawnArgsAndEnv(account, env, cfg, rawArgs),
+      buildLaunch: (account, cfg) => buildSpawnArgsAndEnv(account, env, cfg, rawArgs, { isolatedSlot }),
       checkAccountReady: async (account, cfg) => {
         if (isAccountDisabled(account, cfg.disabled)) {
           return `sideby: ${account.ref} is disabled; run \`sideby enable ${account.ref}\` to resume this Chat.`
@@ -524,8 +589,12 @@ export async function runAgyShim(
       io.err(`sideby: ${acc.ref} is not signed in; run \`sideby login ${acc.ref}\` and reopen this Chat.`)
       return 1
     }
-    const { args: spawnArgs, env: launchEnv } = buildSpawnArgsAndEnv(acc, env, config, rawArgs)
-    const dirProblem = agyLaunchDirProblem(acc, spawnArgs)
+    const {
+      args: spawnArgs,
+      checkArgs,
+      env: launchEnv,
+    } = buildSpawnArgsAndEnv(acc, env, config, rawArgs, { isolatedSlot })
+    const dirProblem = agyLaunchDirProblem(acc, checkArgs)
     if (dirProblem) {
       io.err(`sideby: ${dirProblem}`)
       return 1
@@ -536,6 +605,49 @@ export async function runAgyShim(
   // Unbound Chat: confirm it is newly created before applying target or writing a binding (ADR-0096 F02).
   const checkNew = await confirmNewUnboundOrcaChat(paths.stateDir, sessionId, rawArgs, env, deps.inspectOrca)
   if (!checkNew.confirmed) {
+    const mainAcc = allAccounts.find((a) => a.isMain)
+    // WHY: recover only when Orca positively confirmed prior history (never on transient inspect failures or
+    // incomplete snapshots) AND the isolated slot physically holds a conversation DB with no foreign owner links.
+    if (
+      checkNew.priorHistory &&
+      isolatedSlot &&
+      mainAcc &&
+      (await isPreExistingMainIsolatedSlot(isolatedSlot.slotDir, mainAcc, allAccounts))
+    ) {
+      if (isAccountDisabled(mainAcc, config.disabled)) {
+        io.err(
+          `sideby: this Orca Chat belongs to ${mainAcc.ref}, which is disabled; run \`sideby enable ${mainAcc.ref}\` to resume it.`,
+        )
+        return 1
+      }
+      const mainState = await cachedAgyState(paths.stateDir, mainAcc)
+      if (mainState.login === 'logged-out' || mainState.expired) {
+        io.err(
+          `sideby: ${mainAcc.ref} is not signed in; run \`sideby login ${mainAcc.ref}\` and reopen this Chat.`,
+        )
+        return 1
+      }
+      const mainLaunch = buildSpawnArgsAndEnv(mainAcc, env, config, rawArgs, { isolatedSlot })
+      const mainDirProblem = agyLaunchDirProblem(mainAcc, mainLaunch.checkArgs)
+      if (mainDirProblem) {
+        io.err(`sideby: ${mainDirProblem}`)
+        return 1
+      }
+      const preBind = await bindOrcaChatIfAbsent(paths.stateDir, sessionId, mainAcc, 'agy', now(), {
+        origin: 'pre-existing',
+      })
+      if (!preBind.ok) {
+        io.err(`sideby: failed to save Orca Chat binding (${preBind.reason}).`)
+        return 1
+      }
+      if (!preBind.created && preBind.binding.account !== mainAcc.ref) {
+        io.err(
+          `sideby: Orca Chat ${sessionId} is already bound to ${preBind.binding.account}, not ${mainAcc.ref}.`,
+        )
+        return 1
+      }
+      return spawner(realAgy, mainLaunch.args, mainLaunch.env)
+    }
     io.err(
       `sideby: Orca Chat ${sessionId} is unconfirmed (${checkNew.reason}); not applying default target or guessing an account.`,
     )
@@ -570,8 +682,11 @@ export async function runAgyShim(
   const chosen = picked.account
 
   // WHY: validate launch args before creating a permanent Chat binding so invalid default/config args never pin an account (ADR-0096 F13).
-  const chosenLaunch = buildSpawnArgsAndEnv(chosen, env, config, rawArgs, { aiTask: isAiTask })
-  const chosenDirProblem = agyLaunchDirProblem(chosen, chosenLaunch.args)
+  const chosenLaunch = buildSpawnArgsAndEnv(chosen, env, config, rawArgs, {
+    aiTask: isAiTask,
+    isolatedSlot,
+  })
+  const chosenDirProblem = agyLaunchDirProblem(chosen, chosenLaunch.checkArgs)
   if (chosenDirProblem) {
     io.err(`sideby: ${chosenDirProblem}`)
     return 1
@@ -606,8 +721,8 @@ export async function runAgyShim(
       return 1
     }
     boundAccount = winner
-    boundLaunch = buildSpawnArgsAndEnv(winner, env, config, rawArgs, { aiTask: isAiTask })
-    const winnerDirProblem = agyLaunchDirProblem(winner, boundLaunch.args)
+    boundLaunch = buildSpawnArgsAndEnv(winner, env, config, rawArgs, { aiTask: isAiTask, isolatedSlot })
+    const winnerDirProblem = agyLaunchDirProblem(winner, boundLaunch.checkArgs)
     if (winnerDirProblem) {
       io.err(`sideby: ${winnerDirProblem}`)
       return 1

@@ -1,7 +1,7 @@
 // WHY: ADR-0096 tests for `runAgyShim`, `sideby orca` subcommands + schema validation, and Doctor `orca.*` warnings.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { describe, it } from 'node:test'
@@ -331,6 +331,294 @@ describe('sideby orca CLI, agy-shim, and Doctor (ADR-0096)', () => {
         0,
       )
       assert.equal(renamedCalls.length, renamesBeforeWake)
+
+      // WHY: Orca 1.4.299+ launches Chats with `--gemini-dir ~/.gemini --app-data-dir ../.../orca/agy-sessions/<id>`.
+      // Extra Accounts strip the isolated slot flags to use `--app_data_dir=antigravity-cli-<name>`, `agy:main` keeps
+      // Orca's isolated slot flags, pre-existing unbound isolated slots with `.db` recover to `agy:main`, and foreign
+      // `--gemini-dir` overrides pass through untouched.
+      const isoSlotArgs = [
+        'acp',
+        '--dangerously-skip-permissions',
+        '--gemini-dir',
+        h.path('.gemini'),
+        '--app-data-dir',
+        '../Library/Application Support/orca/agy-sessions/iso-new-002',
+      ]
+      assert.equal(
+        await runAgyShim(isoSlotArgs, io, {
+          env: {
+            ...h.env,
+            ORCA_STRUCTURED_SESSION: '1',
+            ORCA_AGENT_SESSION_ID: 'chat-iso-002',
+            ORCA_USER_DATA_PATH: h.path('Library/Application Support/orca'),
+          },
+          spawnHost: spawner,
+          inspectOrca: {
+            findBin: async () => '/usr/local/bin/orca',
+            run: async (bin, args) => {
+              if (args[0] === 'agent' && args[1] === 'show') {
+                return {
+                  exitCode: 0,
+                  stdout: JSON.stringify({
+                    ok: true,
+                    result: {
+                      places: [
+                        {
+                          orcaSessionId: 'chat-iso-002',
+                          kind: 'chat',
+                          agent: 'antigravity',
+                          state: 'working',
+                          title: 'Iso test',
+                          lastAssistantMessage: null,
+                          updatedAt: Date.now(),
+                        },
+                      ],
+                    },
+                  }),
+                }
+              }
+              if (args[0] === 'agent' && args[1] === 'read') {
+                return {
+                  exitCode: 0,
+                  stdout: JSON.stringify({
+                    ok: true,
+                    result: {
+                      kind: 'chat',
+                      agent: 'antigravity',
+                      limited: false,
+                      entries: [{ kind: 'message', role: 'user', text: 'Iso test' }],
+                    },
+                  }),
+                }
+              }
+              if (args[0] === 'chat' && args[1] === 'rename') {
+                const sIdx = args.indexOf('--session')
+                const nIdx = args.indexOf('--name')
+                renamedCalls.push({ session: args[sIdx + 1] ?? '', name: args[nIdx + 1] ?? '' })
+                return { exitCode: 0, stdout: '{"ok":true}' }
+              }
+              return fakeOrcaClean.run(bin, args)
+            },
+          },
+        }),
+        0,
+      )
+      assert.equal(spawned.at(-1)?.account, 'agy:002')
+      assert.equal(spawned.at(-1)?.flag, '1')
+      assert.equal(spawned.at(-1)?.args[0], '--app_data_dir=antigravity-cli-002')
+      assert.equal(spawned.at(-1)?.args.includes('--gemini-dir'), false)
+      assert.equal(spawned.at(-1)?.args.includes('--app-data-dir'), false)
+      assert.equal(await readOrcaChatBinding(stateDir, 'chat-iso-002', 'agy'), 'agy:002')
+      assert.deepEqual(renamedCalls.at(-1), { session: 'chat-iso-002', name: '[agy002] Iso test' })
+
+      // WHY: routing an isolated slot to `agy:main` must keep Orca's isolated dir flags so migrated DBs remain accessible.
+      assert.equal((await sideby(h, ['orca', 'target', 'agy:main', '--yes', '--json'])).code, 0)
+      const isoMainArgs = [
+        'acp',
+        '--dangerously-skip-permissions',
+        '--gemini-dir',
+        h.path('.gemini'),
+        '--app-data-dir',
+        '../Library/Application Support/orca/agy-sessions/iso-new-main',
+      ]
+      assert.equal(
+        await runAgyShim(isoMainArgs, io, {
+          env: {
+            ...h.env,
+            ORCA_STRUCTURED_SESSION: '1',
+            ORCA_AGENT_SESSION_ID: 'chat-iso-main',
+            ORCA_USER_DATA_PATH: h.path('Library/Application Support/orca'),
+          },
+          spawnHost: spawner,
+          inspectOrca: fakeOrcaClean,
+        }),
+        0,
+      )
+      assert.equal(spawned.at(-1)?.account, 'agy:main')
+      assert.equal(spawned.at(-1)?.flag, undefined)
+      assert.ok(spawned.at(-1)?.args.includes('--app-data-dir'))
+      assert.ok(
+        spawned.at(-1)?.args.includes('../Library/Application Support/orca/agy-sessions/iso-new-main'),
+      )
+      assert.equal(await readOrcaChatBinding(stateDir, 'chat-iso-main', 'agy'), 'agy:main')
+
+      // WHY: an unbound pre-existing isolated slot created before upgrading the shim already holds its `.db` under
+      // Orca's `agy-sessions/<id>` and must recover onto `agy:main` instead of failing closed on wake.
+      await h.write(
+        'Library/Application Support/orca/agy-sessions/iso-legacy-main/conversations/conv-old.db',
+        'sqlite',
+      )
+      const isoLegacyArgs = [
+        'acp',
+        '--dangerously-skip-permissions',
+        '--gemini-dir',
+        h.path('.gemini'),
+        '--app-data-dir',
+        '../Library/Application Support/orca/agy-sessions/iso-legacy-main',
+      ]
+      assert.equal(
+        await runAgyShim(isoLegacyArgs, io, {
+          env: {
+            ...h.env,
+            ORCA_STRUCTURED_SESSION: '1',
+            ORCA_AGENT_SESSION_ID: 'chat-iso-legacy-main',
+            ORCA_USER_DATA_PATH: h.path('Library/Application Support/orca'),
+          },
+          spawnHost: spawner,
+          inspectOrca: {
+            findBin: async () => '/usr/local/bin/orca',
+            run: async (bin, args) => {
+              if (args[0] === 'agent' && args[1] === 'show') {
+                return {
+                  exitCode: 0,
+                  stdout: JSON.stringify({
+                    ok: true,
+                    result: {
+                      places: [
+                        {
+                          orcaSessionId: 'chat-iso-legacy-main',
+                          kind: 'chat',
+                          agent: 'antigravity',
+                          state: 'done',
+                          title: 'Earlier chat',
+                          lastAssistantMessage: 'Already replied',
+                          updatedAt: Date.now(),
+                        },
+                      ],
+                    },
+                  }),
+                }
+              }
+              return fakeOrcaClean.run(bin, args)
+            },
+          },
+        }),
+        0,
+      )
+      assert.equal(spawned.at(-1)?.account, 'agy:main')
+      assert.ok(
+        spawned.at(-1)?.args.includes('../Library/Application Support/orca/agy-sessions/iso-legacy-main'),
+      )
+      assert.equal(await readOrcaChatBinding(stateDir, 'chat-iso-legacy-main', 'agy'), 'agy:main')
+
+      // WHY: transient Orca inspect failure must fail closed even when an isolated slot contains a `.db` file, and
+      // an isolated slot whose owner symlink points to a non-main Account must refuse `agy:main` recovery (ADR-0096).
+      await h.write(
+        'Library/Application Support/orca/agy-sessions/iso-flaky/conversations/conv-flaky.db',
+        'sqlite',
+      )
+      const isoFlakyArgs = [
+        'acp',
+        '--dangerously-skip-permissions',
+        '--gemini-dir',
+        h.path('.gemini'),
+        '--app-data-dir',
+        '../Library/Application Support/orca/agy-sessions/iso-flaky',
+      ]
+      assert.equal(
+        await runAgyShim(isoFlakyArgs, io, {
+          env: {
+            ...h.env,
+            ORCA_STRUCTURED_SESSION: '1',
+            ORCA_AGENT_SESSION_ID: 'chat-iso-flaky',
+            ORCA_USER_DATA_PATH: h.path('Library/Application Support/orca'),
+          },
+          spawnHost: spawner,
+          inspectOrca: {
+            findBin: async () => '/usr/local/bin/orca',
+            run: async (bin, args) => {
+              if (args[0] === 'agent' && args[1] === 'read') return { exitCode: 1, stdout: '' }
+              return fakeOrcaClean.run(bin, args)
+            },
+          },
+        }),
+        1,
+      )
+      assert.equal(await readOrcaChatBinding(stateDir, 'chat-iso-flaky', 'agy'), null)
+
+      await h.write(
+        'Library/Application Support/orca/agy-sessions/iso-other-owner/conversations/conv-other.db',
+        'sqlite',
+      )
+      await h.mkdir('.gemini/antigravity-cli-002/mcp')
+      await symlink(
+        h.path('.gemini/antigravity-cli-002/mcp'),
+        h.path('Library/Application Support/orca/agy-sessions/iso-other-owner/mcp'),
+      )
+      const isoOtherOwnerArgs = [
+        'acp',
+        '--dangerously-skip-permissions',
+        '--gemini-dir',
+        h.path('.gemini'),
+        '--app-data-dir',
+        '../Library/Application Support/orca/agy-sessions/iso-other-owner',
+      ]
+      assert.equal(
+        await runAgyShim(isoOtherOwnerArgs, io, {
+          env: {
+            ...h.env,
+            ORCA_STRUCTURED_SESSION: '1',
+            ORCA_AGENT_SESSION_ID: 'chat-iso-other-owner',
+            ORCA_USER_DATA_PATH: h.path('Library/Application Support/orca'),
+          },
+          spawnHost: spawner,
+          inspectOrca: {
+            findBin: async () => '/usr/local/bin/orca',
+            run: async (bin, args) => {
+              if (args[0] === 'agent' && args[1] === 'show') {
+                return {
+                  exitCode: 0,
+                  stdout: JSON.stringify({
+                    ok: true,
+                    result: {
+                      places: [
+                        {
+                          orcaSessionId: 'chat-iso-other-owner',
+                          kind: 'chat',
+                          agent: 'antigravity',
+                          state: 'done',
+                          title: 'Other owner',
+                          lastAssistantMessage: 'Replied',
+                          updatedAt: Date.now(),
+                        },
+                      ],
+                    },
+                  }),
+                }
+              }
+              return fakeOrcaClean.run(bin, args)
+            },
+          },
+        }),
+        1,
+      )
+      assert.equal(await readOrcaChatBinding(stateDir, 'chat-iso-other-owner', 'agy'), null)
+
+      // WHY: non-default `--gemini-dir` (e.g. Orca managed account home) must still pass straight through untouched.
+      const foreignArgs = [
+        'acp',
+        '--gemini-dir',
+        h.path('Library/Application Support/orca/managed-home'),
+        '--app-data-dir',
+        '../agy-sessions/iso-foreign',
+      ]
+      assert.equal(
+        await runAgyShim(foreignArgs, io, {
+          env: {
+            ...h.env,
+            ORCA_STRUCTURED_SESSION: '1',
+            ORCA_AGENT_SESSION_ID: 'chat-iso-foreign',
+            ORCA_USER_DATA_PATH: h.path('Library/Application Support/orca'),
+          },
+          spawnHost: spawner,
+          inspectOrca: fakeOrcaClean,
+        }),
+        0,
+      )
+      assert.equal(spawned.at(-1)?.account, undefined)
+      assert.deepEqual(spawned.at(-1)?.args, foreignArgs)
+      assert.equal(await readOrcaChatBinding(stateDir, 'chat-iso-foreign', 'agy'), null)
+
       assert.equal((await sideby(h, ['orca', 'auto-tag', 'off', '--yes', '--json'])).code, 0)
     })
   })

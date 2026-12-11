@@ -128,6 +128,13 @@ export async function afterInstall(
     const refreshedAutostart = await (o.autostart ?? (() => autostartByName(m, o.home, env)))().catch(
       () => false,
     )
+    if (
+      m.orcaShimInstalled &&
+      m.refreshOrcaShim &&
+      (await m.orcaShimInstalled(o.home, env).catch(() => false))
+    ) {
+      await m.refreshOrcaShim(env).catch(() => false)
+    }
     const orcaRes: OrcaPluginRefreshResult | undefined =
       o.orcaPlugin !== false && m.refreshOrcaPlugin
         ? await m

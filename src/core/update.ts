@@ -142,6 +142,10 @@ export interface UpdateDeps {
   autostartInstalled: (home: string, command?: LoginItemCommand) => Promise<boolean>
   /** Runs `sideby <command> --refresh --json` from the newly installed code and waits; false when it failed. */
   refreshAutostart: (env: Env, command?: LoginItemCommand) => Promise<boolean>
+  /** WHY: zero-subprocess check for an existing sideby-owned Orca agy shim (ADR-0096). */
+  orcaShimInstalled?: (home: string, env: Env) => Promise<boolean>
+  /** WHY: refreshes an installed Orca agy shim from the newly installed `sideby` binary (ADR-0096). */
+  refreshOrcaShim?: (env: Env) => Promise<boolean>
   /** WHY: refreshes an installed Orca `local.sideby-sessions` plugin after an update or switch (ADR-0119). */
   refreshOrcaPlugin?: (
     home: string,
@@ -285,6 +289,21 @@ const realDeps: UpdateDeps = {
       })
       child.once('error', () => resolve(false))
       child.once('close', (code) => resolve(autostartRefreshed(code, out)))
+    }),
+  orcaShimInstalled: async (home, env) => {
+    const { orcaShimInstalled } = await import('./orca-shim.ts')
+    return orcaShimInstalled(home, env)
+  },
+  refreshOrcaShim: (env) =>
+    new Promise((resolve) => {
+      // WHY: run from the newly installed `sideby` by name so its latest shim template and global bin path are written.
+      const child = spawn('sideby', ['orca', 'setup', '--refresh', '--json'], {
+        env: env as NodeJS.ProcessEnv,
+        stdio: 'ignore',
+        timeout: 30_000,
+      })
+      child.once('error', () => resolve(false))
+      child.once('close', (code) => resolve(code === 0))
     }),
   refreshOrcaPlugin: (home, env, opts) => refreshOrcaPlugin(home, env, opts),
 }

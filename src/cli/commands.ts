@@ -7930,9 +7930,11 @@ export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
             ? `unverified (shim directory not on ${st.shim.profileShell} login PATH)`
             : st.shim.installed && st.shim.profileLoaded && st.shim.probeStatus === 'probe-failed'
               ? `unverified (could not probe ${st.shim.profileShell} login PATH)`
-              : st.shim.installed
-                ? 'installed (not loaded in login shell profile)'
-                : 'not set up'
+              : st.shim.installed && !st.shim.shimValid
+                ? 'outdated (run `sideby orca setup --yes` to update)'
+                : st.shim.installed
+                  ? 'installed (not loaded in login shell profile)'
+                  : 'not set up'
     io.out(`Orca Chat shim: ${shimState}`)
     io.out(
       c.dim(`  shim: ${tildify(st.shim.shimPath, home)} · profile: ${tildify(st.shim.profileFile, home)}`),
@@ -7997,6 +7999,36 @@ export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
 
   if (sub === 'setup') {
     if (arg1 || idsStdin) throw new UsageError('usage: sideby orca setup [--yes] [--json]')
+    if (a.flags.has('refresh')) {
+      const { orcaProfileFile, orcaShimPath, orcaShimShell, refreshInstalledOrcaShim } = await import(
+        '../core/orca-shim.ts'
+      )
+      const shell = orcaShimShell(process.env)
+      const [refreshed, profileFile] = await Promise.all([
+        refreshInstalledOrcaShim(home, process.env),
+        orcaProfileFile(shell, home, process.env),
+      ])
+      const shimPath = orcaShimPath(home, process.env)
+      if (asJson) {
+        json(io, {
+          schemaVersion: 1,
+          changed: refreshed,
+          applied: refreshed,
+          shimPath: tildify(shimPath, home),
+          profileFile: tildify(profileFile, home),
+          profileShell: shell,
+          shimWritten: refreshed,
+          profileStatus: 'unchanged',
+        })
+      } else {
+        io.out(
+          refreshed
+            ? `${c.green('✓')} Updated installed Orca Chat agy shim at ${tildify(shimPath, home)}.`
+            : 'Orca Chat agy shim is already up to date (or not installed).',
+        )
+      }
+      return 0
+    }
     const plan = await rt.orcaSetupPlan()
     if (!plan.changed) {
       if (asJson) {

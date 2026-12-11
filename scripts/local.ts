@@ -365,7 +365,28 @@ async function main(argv: string[]): Promise<void> {
       )
     }
     console.log(await linkGlobal(d))
-    await refreshLoginItem(join(pkgDir(d), BIN))
+    const activeEntry = join(pkgDir(d), BIN)
+    await refreshLoginItem(activeEntry)
+    const { orcaShimInstalled, refreshInstalledOrcaShim } = await import('../src/core/orca-shim.ts')
+    if (await orcaShimInstalled(paths.home, process.env).catch(() => false)) {
+      const shimRun = spawnSync(process.execPath, [activeEntry, 'orca', 'setup', '--refresh', '--json'], {
+        encoding: 'utf8',
+        env: { ...process.env, SIDEBY_NO_UPDATE_NOTIFIER: '1' },
+      })
+      let refreshed = false
+      if (shimRun.status === 0) {
+        try {
+          refreshed = Boolean((JSON.parse(shimRun.stdout || '{}') as { shimWritten?: unknown }).shimWritten)
+        } catch {
+          refreshed = false
+        }
+      } else if (!argv.includes('--back')) {
+        refreshed = await refreshInstalledOrcaShim(paths.home, process.env, {
+          entryPath: activeEntry,
+        }).catch(() => false)
+      }
+      if (refreshed) console.log('The installed Orca agy shim was updated too.')
+    }
     const orcaPlugin = await refreshOrcaPlugin(paths.home, process.env, {
       packageDir: pkgDir(d),
     }).catch(() => null)

@@ -1,7 +1,7 @@
 // WHY: ADR-0096 tests for Orca agy shim PATH setup/teardown, POSIX sh fast-paths, conflict parsing, tagging, and shell-init `agy` routing.
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { chmod, readFile, writeFile } from 'node:fs/promises'
+import { chmod, readFile, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { promisify } from 'node:util'
@@ -23,6 +23,7 @@ import {
   parseOrcaAntigravityInspect,
   planOrcaSetup,
   planOrcaTeardown,
+  refreshInstalledOrcaShim,
 } from './orca-shim.ts'
 import { shellInitScript } from './shell-init.ts'
 
@@ -129,6 +130,43 @@ describe('orca shim, shell routing, and Chat title helpers (ADR-0096)', () => {
       })
       assert.equal(verifiedStatus.probeStatus, 'verified')
       assert.equal(verifiedStatus.active, true)
+
+      // WHY: a legacy v1 shim on disk stays recognized as installed for teardown, reports shimValid=false/active=false
+      // so stale installs are not shown as Ready, and upgrades cleanly via refreshInstalledOrcaShim without touching profiles.
+      const bashShimFile = orcaShimPath(h.path(''), bashEnv)
+      await writeFile(bashShimFile, '#!/bin/sh\n# sideby orca-shim v1\necho old\n', { mode: 0o755 })
+      const legacyStatus = await checkOrcaShimStatus({
+        home: h.path(''),
+        env: bashEnv,
+        probeLoginPath: async () => `${orcaShimDir(h.path(''), bashEnv)}:/usr/bin`,
+      })
+      assert.equal(legacyStatus.installed, true)
+      assert.equal(legacyStatus.shimValid, false)
+      assert.equal(legacyStatus.active, false)
+      const profileBeforeRefresh = await readFile(bashProfile, 'utf8')
+      assert.equal(await refreshInstalledOrcaShim(h.path(''), bashEnv), true)
+      assert.equal(await readFile(bashProfile, 'utf8'), profileBeforeRefresh)
+      assert.equal(await refreshInstalledOrcaShim(h.path(''), bashEnv), false)
+      const refreshedStatus = await checkOrcaShimStatus({
+        home: h.path(''),
+        env: bashEnv,
+        probeLoginPath: async () => `${orcaShimDir(h.path(''), bashEnv)}:/usr/bin`,
+      })
+      assert.equal(refreshedStatus.shimValid, true)
+      assert.equal(refreshedStatus.active, true)
+      assert.equal(await refreshInstalledOrcaShim(h.path(''), zshEnv), false)
+
+      // WHY: passing an explicit installed `entryPath` (as `pnpm local` does) must resolve to the global `sideby` bin
+      // on PATH rather than baking a live checkout source path into the shim (ADR-0096).
+      const builtEntry = h.path('pkg/dist/main.js')
+      await h.write('pkg/dist/main.js', '#!/usr/bin/env node\n', 0o755)
+      const globalSideby = join(h.bin, 'sideby')
+      await symlink(builtEntry, globalSideby)
+      await writeFile(bashShimFile, '#!/bin/sh\n# sideby orca-shim v1\necho old\n', { mode: 0o755 })
+      assert.equal(await refreshInstalledOrcaShim(h.path(''), bashEnv, { entryPath: builtEntry }), true)
+      const rewrittenShim = await readFile(bashShimFile, 'utf8')
+      assert.ok(rewrittenShim.includes(`exec '${globalSideby}' agy-shim -- "$@"`))
+      assert.equal(rewrittenShim.includes(builtEntry), false)
 
       // WHY: verify probeCache avoids re-running login shell on repeat reads, invalidates on rc edits or TTL, and still detects new shadowing binaries (ADR-0096).
       const stateDir = h.path('.local/state/sideby')
@@ -270,6 +308,32 @@ describe('orca shim, shell routing, and Chat title helpers (ADR-0096)', () => {
       await runFile(shimFile, ['-r', 'prev', '--model', 'm1', 'acp'], {
         env: { ...testEnv, ORCA_STRUCTURED_SESSION: '1' },
       })
+      // WHY: Orca 1.4.299+ passes per-chat isolated `--gemini-dir` + `--app-data-dir .../orca/agy-sessions/<id>`,
+      // which must reach `sideby agy-shim` while custom non-slot dir overrides still fast-path to real `agy`.
+      await runFile(
+        shimFile,
+        [
+          'acp',
+          '--dangerously-skip-permissions',
+          '--gemini-dir',
+          h.path('.gemini'),
+          '--app-data-dir',
+          '../Library/Application Support/orca/agy-sessions/slot001',
+        ],
+        { env: { ...testEnv, ORCA_STRUCTURED_SESSION: '1' } },
+      )
+      await runFile(
+        shimFile,
+        [
+          'acp',
+          `--gemini-dir=${h.path('.gemini')}`,
+          '--app-data-dir=../Library/Application Support/orca/agy-sessions/slot002',
+        ],
+        { env: { ...testEnv, ORCA_STRUCTURED_SESSION: '1' } },
+      )
+      await runFile(shimFile, ['acp', '--gemini-dir', '/tmp/custom'], {
+        env: { ...testEnv, ORCA_STRUCTURED_SESSION: '1' },
+      })
       const inherited = { ...testEnv, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1', SIDEBY_AGY_SHIM_ACTIVE: '1' }
       await runFile(shimFile, ['-p', '--app_data_dir'], { env: inherited })
       await runFile(shimFile, ['--app_data_dir=antigravity-cli-work', '-p', 'hi'], { env: inherited })
@@ -282,6 +346,9 @@ describe('orca shim, shell routing, and Chat title helpers (ADR-0096)', () => {
         'REAL:1::-- acp',
         'REAL:1::acp --app_data_dir /tmp/custom',
         'SHIM:agy-shim -- -r prev --model m1 acp',
+        `SHIM:agy-shim -- acp --dangerously-skip-permissions --gemini-dir ${h.path('.gemini')} --app-data-dir ../Library/Application Support/orca/agy-sessions/slot001`,
+        `SHIM:agy-shim -- acp --gemini-dir=${h.path('.gemini')} --app-data-dir=../Library/Application Support/orca/agy-sessions/slot002`,
+        'REAL:1::acp --gemini-dir /tmp/custom',
         'REAL:1::-p --app_data_dir',
         'REAL:1:1:--app_data_dir=antigravity-cli-work -p hi',
       ])
