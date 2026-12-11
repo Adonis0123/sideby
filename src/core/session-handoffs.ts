@@ -3,7 +3,7 @@
 // sorts the hops. Read-only and best effort: reads only `sessionId` from run files and optional `title` from
 // `chain.json` (never a Brief), skips unreadable files, and writes nothing.
 import type { Dirent } from 'node:fs'
-import { lstat, readdir, readFile } from 'node:fs/promises'
+import { lstat, readdir, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { cleanHandoffTitle, type LiveTitleSource, pickDisplayTitle, safeArgTitle } from './handoff-title.ts'
 import { referenceText, sessionLabel } from './live-sessions-format.ts'
@@ -31,6 +31,31 @@ export type HandoffChain = readonly HandoffHop[] & {
 const RUN_MAX_BYTES = 256 * 1024
 const RUN_FILE = /^run-.+\.json$/
 const READ_CONCURRENCY = 16
+const CHAIN_DIR_CACHE_MAX = 4096
+const CHAIN_ROOT_CACHE_MAX = 8
+const RECENT_CHAIN_WINDOW_MS = 60_000
+
+interface CachedChainDir {
+  sig: string
+  chain: HandoffChain | undefined
+}
+
+// WHY: historical handoff chain directories are immutable after a session ends; caching older dirs by (mtimeMs, ctimeMs, ino)
+// avoids re-reading thousands of JSON files on every Panel sync while always re-reading freshly modified dirs.
+const chainCachesByRoot = new Map<string, Map<string, CachedChainDir>>()
+
+function cacheForRoot(root: string): Map<string, CachedChainDir> {
+  let m = chainCachesByRoot.get(root)
+  if (!m) {
+    if (chainCachesByRoot.size >= CHAIN_ROOT_CACHE_MAX) {
+      const oldest = chainCachesByRoot.keys().next().value
+      if (oldest !== undefined) chainCachesByRoot.delete(oldest)
+    }
+    m = new Map()
+    chainCachesByRoot.set(root, m)
+  }
+  return m
+}
 
 async function entries(dir: string): Promise<Dirent[]> {
   try {
@@ -40,30 +65,33 @@ async function entries(dir: string): Promise<Dirent[]> {
   }
 }
 
-async function hopSession(file: string): Promise<{ sessionId: string; transcriptPath?: string } | undefined> {
+async function hopSession(
+  file: string,
+): Promise<{ ok: boolean; value?: { sessionId: string; transcriptPath?: string } }> {
   try {
     const st = await lstat(file)
-    if (!st.isFile() || st.size > RUN_MAX_BYTES) return undefined
+    if (!st.isFile() || st.size > RUN_MAX_BYTES) return { ok: true }
     const raw = JSON.parse(await readFile(file, 'utf8')) as unknown
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: true }
     const obj = raw as { sessionId?: unknown; transcriptPath?: unknown }
-    if (typeof obj.sessionId !== 'string' || !obj.sessionId) return undefined
+    if (typeof obj.sessionId !== 'string' || !obj.sessionId) return { ok: true }
     const tp = typeof obj.transcriptPath === 'string' && obj.transcriptPath ? obj.transcriptPath : undefined
-    return { sessionId: obj.sessionId, ...(tp ? { transcriptPath: tp } : {}) }
-  } catch {
-    return undefined
+    return { ok: true, value: { sessionId: obj.sessionId, ...(tp ? { transcriptPath: tp } : {}) } }
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code
+    return { ok: code === 'ENOENT' }
   }
 }
 
 async function readChainMeta(
   file: string,
-): Promise<{ title?: string; firstRef?: string; injectedByRun: Map<string, string> }> {
+): Promise<{ ok: boolean; title?: string; firstRef?: string; injectedByRun: Map<string, string> }> {
   const injectedByRun = new Map<string, string>()
   try {
     const st = await lstat(file)
-    if (!st.isFile() || st.size > RUN_MAX_BYTES) return { injectedByRun }
+    if (!st.isFile() || st.size > RUN_MAX_BYTES) return { ok: true, injectedByRun }
     const raw = JSON.parse(await readFile(file, 'utf8')) as unknown
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { injectedByRun }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: true, injectedByRun }
     const obj = raw as { title?: unknown; hops?: unknown }
     let firstRef: string | undefined
     if (Array.isArray(obj.hops)) {
@@ -81,9 +109,10 @@ async function readChainMeta(
     }
     const rawTitle = safeArgTitle(obj.title as string | undefined)
     const title = rawTitle.title
-    return { ...(title ? { title } : {}), ...(firstRef ? { firstRef } : {}), injectedByRun }
-  } catch {
-    return { injectedByRun }
+    return { ok: true, ...(title ? { title } : {}), ...(firstRef ? { firstRef } : {}), injectedByRun }
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code
+    return { ok: code === 'ENOENT', injectedByRun }
   }
 }
 
@@ -102,32 +131,63 @@ export async function readHandoffChains(stateDir: string): Promise<HandoffChain[
     .map((d) => d.name)
     .sort()
   if (!dirNames.length) return []
+  const cache = cacheForRoot(root)
+  const activeSet = new Set(dirNames)
+  for (const k of cache.keys()) if (!activeSet.has(k)) cache.delete(k)
+  const now = Date.now()
   const perDir: (HandoffChain | undefined)[] = new Array(dirNames.length)
   let next = 0
   const worker = async () => {
     while (next < dirNames.length) {
       const idx = next++
-      const dir = join(root, dirNames[idx]!)
-      const listed = await entries(dir)
+      const name = dirNames[idx]!
+      const dir = join(root, name)
+      const dirSt = await stat(dir).catch(() => undefined)
+      const sig = dirSt?.isDirectory() ? `${dirSt.mtimeMs}:${dirSt.ctimeMs}:${dirSt.ino}` : undefined
+      const isOld = dirSt !== undefined && now - dirSt.mtimeMs > RECENT_CHAIN_WINDOW_MS
+      if (sig && isOld) {
+        const hit = cache.get(name)
+        if (hit && hit.sig === sig) {
+          perDir[idx] = hit.chain
+          continue
+        }
+      }
+      let listed: Dirent[]
+      try {
+        listed = await readdir(dir, { withFileTypes: true })
+      } catch {
+        continue
+      }
       const runs = listed
         .filter((e) => e.isFile() && RUN_FILE.test(e.name))
         .map((e) => e.name)
         .sort()
-      if (!runs.length) continue
+      if (!runs.length) {
+        if (sig && isOld) {
+          if (cache.size >= CHAIN_DIR_CACHE_MAX && !cache.has(name)) {
+            const oldest = cache.keys().next().value
+            if (oldest !== undefined) cache.delete(oldest)
+          }
+          cache.set(name, { sig, chain: undefined })
+        }
+        continue
+      }
       const hasChainFile = listed.some((e) => e.isFile() && e.name === 'chain.json')
-      const [runInfos, meta] = await Promise.all([
+      const [runResults, meta] = await Promise.all([
         Promise.all(runs.map((run) => hopSession(join(dir, run)))),
         hasChainFile
           ? readChainMeta(join(dir, 'chain.json'))
-          : Promise.resolve({ injectedByRun: new Map<string, string>() } as {
+          : Promise.resolve({ ok: true, injectedByRun: new Map<string, string>() } as {
+              ok: boolean
               title?: string
               firstRef?: string
               injectedByRun: Map<string, string>
             }),
       ])
+      const complete = meta.ok && runResults.every((r) => r.ok)
       const hops: HandoffHop[] = []
       for (let i = 0; i < runs.length; i++) {
-        const info = runInfos[i]
+        const info = runResults[i]?.value
         if (!info) continue
         const runName = runs[i]!
         const runId = runName.slice('run-'.length, -'.json'.length)
@@ -146,11 +206,20 @@ export async function readHandoffChains(stateDir: string): Promise<HandoffChain[
           prev.transcriptPath = info.transcriptPath
         }
       }
-      if (hops.length) {
-        perDir[idx] = Object.assign(hops, {
-          dirName: dirNames[idx]!,
-          ...(meta.title ? { title: meta.title } : {}),
-        })
+      const chain = hops.length
+        ? Object.assign(hops, {
+            dirName: name,
+            ...(meta.title ? { title: meta.title } : {}),
+          })
+        : undefined
+      perDir[idx] = chain
+      // WHY: skip caching partial chain directories when any run file or chain.json hit a transient read failure.
+      if (sig && isOld && complete) {
+        if (cache.size >= CHAIN_DIR_CACHE_MAX && !cache.has(name)) {
+          const oldest = cache.keys().next().value
+          if (oldest !== undefined) cache.delete(oldest)
+        }
+        cache.set(name, { sig, chain })
       }
     }
   }

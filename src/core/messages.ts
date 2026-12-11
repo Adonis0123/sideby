@@ -2,7 +2,7 @@
 // is kept as a file in sideby's state directory before any delivery, so it is never lost; it is then delivered
 // through the Host's own channel where it has one, or handed to the user to paste.
 import { randomBytes } from 'node:crypto'
-import { type FileHandle, lstat, readdir, readFile } from 'node:fs/promises'
+import { type FileHandle, lstat, readdir } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { isPlainAgyId } from '../agy/statusline.ts'
 import { orcaIsolatedTranscriptRoot } from '../families/agy/layout.ts'
@@ -13,7 +13,13 @@ import type { Account, Env } from '../types.ts'
 import { UserError } from './errors.ts'
 import { openRegularFile, ownedFolder, UnsafeFolderError, writeFileAtomic } from './fs-safe.ts'
 import { type LiveSession, listLiveSessions } from './live-sessions.ts'
-import { type LiveSessionDeps, type ProcessInfo, processView, systemDeps } from './live-sessions-procs.ts'
+import {
+  type LiveSessionDeps,
+  mapLimit,
+  type ProcessInfo,
+  processView,
+  systemDeps,
+} from './live-sessions-procs.ts'
 import {
   normalizeOrcaSessionId,
   ORCA_AGENT_SESSION_VAR,
@@ -596,8 +602,30 @@ function publicReceipt(s: Stored): MessageReceipt {
 
 const receiptPath = (file: string) => file.replace(/\.md$/, '.json')
 
+// WHY: memoize parsed receipts and transcript tail checks by inode/size/mtime so repeated live-session and Panel polls stay sub-10ms across hundreds of message folders.
+const MESSAGE_DIR_MEMO_MAX = 4096
+const MESSAGE_FILE_MEMO_MAX = 4096
+const MESSAGE_DIR_STABLE_MS = 60_000
+const MESSAGE_READ_CONCURRENCY = 32
+const RECEIPT_SEEN_MEMO_MAX = 1024
+const RECEIPT_NEGATIVE_TTL_MS = 30_000
+const RECEIPT_MAX_BYTES = 256 * 1024
+const messageDirMemo = new Map<string, { sig: string; receipts: readonly { r: Stored; path: string }[] }>()
+const messageFileMemo = new Map<string, { sig: string; value: Stored | null }>()
+const receiptSeenMemo = new Map<string, { sig: string; seen: boolean; at: number }>()
+
+function setBounded<K, V>(map: Map<K, V>, key: K, value: V, max: number): void {
+  if (map.size >= max && !map.has(key)) {
+    const oldest = map.keys().next().value
+    if (oldest !== undefined) map.delete(oldest)
+  }
+  map.set(key, value)
+}
+
 async function saveReceipt(r: Stored, path = receiptPath(r.file)): Promise<void> {
   await writeFileAtomic(path, `${JSON.stringify(r, null, 2)}\n`, 0o600)
+  messageDirMemo.delete(dirname(path))
+  messageFileMemo.delete(path)
 }
 
 /** The statuses whose Message may still show in the target's record, so it is looked for there. */
@@ -644,29 +672,72 @@ export async function listMessages(
   const root = await messageFolder(stateDir, [], false)
   if (!root) return []
   const names = await readdir(root)
-  const all: { r: Stored; path: string }[] = []
-  for (const d of names) {
-    if (!isSafeName(d)) continue
+  const scanNow = Date.now()
+  const safeNames = names.filter(isSafeName)
+  const perDir = await mapLimit(safeNames, MESSAGE_READ_CONCURRENCY, async (d) => {
     let dir: string | null
     try {
+      // WHY: preserve full ownedFolder verification per folder in parallel so a swapped messages root can never redirect reads.
       dir = await messageFolder(stateDir, [d], false)
     } catch {
-      continue
+      return [] as readonly { r: Stored; path: string }[]
     }
-    if (!dir) continue
-    for (const f of await readdir(dir).catch(() => [] as string[])) {
+    if (!dir) return [] as readonly { r: Stored; path: string }[]
+    const dirSt = await lstat(dir).catch(() => null)
+    if (!dirSt?.isDirectory()) {
+      messageDirMemo.delete(dir)
+      return [] as readonly { r: Stored; path: string }[]
+    }
+    const dirSig = `${dirSt.dev}:${dirSt.ino}:${dirSt.mtimeMs}:${dirSt.ctimeMs}`
+    const dirHit = messageDirMemo.get(dir)
+    if (dirHit?.sig === dirSig && scanNow - dirSt.mtimeMs > MESSAGE_DIR_STABLE_MS) return dirHit.receipts
+    let files: string[]
+    try {
+      files = await readdir(dir)
+    } catch {
+      return [] as readonly { r: Stored; path: string }[]
+    }
+    const found: { r: Stored; path: string }[] = []
+    let partial = false
+    for (const f of files) {
       if (!f.endsWith('.json')) continue
       const path = join(dir, f)
       try {
         const st = await lstat(path)
-        if (!st.isFile()) continue
-        const r = validReceipt(JSON.parse(await readFile(path, 'utf8')), dir, path)
-        if (r) all.push({ r, path })
+        if (!st.isFile()) {
+          messageFileMemo.delete(path)
+          continue
+        }
+        const fSig = `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`
+        const fHit = messageFileMemo.get(path)
+        if (fHit?.sig === fSig) {
+          if (fHit.value) found.push({ r: fHit.value, path })
+          continue
+        }
+        const opened = await openRegularFile(path, { maxBytes: RECEIPT_MAX_BYTES, checkOwner: true })
+        if (!opened.ok) {
+          messageFileMemo.delete(path)
+          if (opened.reason === 'error') partial = true
+          continue
+        }
+        let text: string
+        try {
+          text = await opened.handle.readFile({ encoding: 'utf8' })
+        } finally {
+          await opened.handle.close().catch(() => {})
+        }
+        const r = validReceipt(JSON.parse(text), dir, path)
+        setBounded(messageFileMemo, path, { sig: fSig, value: r }, MESSAGE_FILE_MEMO_MAX)
+        if (r) found.push({ r, path })
       } catch {
-        // a receipt being written
+        // WHY: skip directory memoization when any receipt failed to read so transient errors recover on the next scan.
+        partial = true
       }
     }
-  }
+    if (!partial) setBounded(messageDirMemo, dir, { sig: dirSig, receipts: found }, MESSAGE_DIR_MEMO_MAX)
+    return found
+  })
+  const all = perDir.flat()
   let list = all
   if (opts.to) {
     const t = opts.to
@@ -690,24 +761,71 @@ export async function listMessages(
     }
   }
   list.sort((a, b) => b.r.sentAt.localeCompare(a.r.sentAt))
-  list = list.slice(0, opts.limit ?? 20)
+  // WHY: clone the top slice before status checks so cached receipt objects are never mutated when persist is false.
+  const top = list.slice(0, opts.limit ?? 20).map(({ r, path }) => ({
+    r: { ...r, attachments: [...r.attachments] } as Stored,
+    path,
+  }))
   const now = rt.readContext().now.getTime()
-  for (const { r, path } of list) {
-    if (!READ_CHECKED.has(r.status) || !r.transcript) continue
+  await mapLimit(top, 16, async ({ r, path }) => {
+    if (!READ_CHECKED.has(r.status) || !r.transcript) return
     // WHY: re-verify Orca isolated transcript roots at read time so swapped parent symlinks cannot redirect receipt reads (ADR-0088).
     const isoCheck = orcaIsolatedTranscriptRoot(r.transcript, rt.env)
-    if (isoCheck.isolated && !isoCheck.safeRoot) continue
-    const seen = await tailLinesWith(
-      r.transcript,
-      `sideby message ${r.id}`,
-      isoCheck.isolated ? { safeRoot: isoCheck.safeRoot! } : undefined,
-    ).catch(() => [])
+    if (isoCheck.isolated && !isoCheck.safeRoot) return
+    let seen = false
+    let readFailed = false
+    if (isoCheck.isolated) {
+      try {
+        seen =
+          (
+            await tailLinesWith(r.transcript, `sideby message ${r.id}`, {
+              safeRoot: isoCheck.safeRoot!,
+              onOpenFail: (reason) => {
+                if (reason === 'error') readFailed = true
+              },
+            })
+          ).length > 0
+      } catch {
+        readFailed = true
+      }
+    } else {
+      const st = await lstat(r.transcript).catch((err: NodeJS.ErrnoException) => {
+        if (err.code !== 'ENOENT') readFailed = true
+        return null
+      })
+      if (st && !st.isSymbolicLink() && st.isFile()) {
+        const key = `${r.transcript}\0${r.id}`
+        const sig = `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}`
+        const hit = receiptSeenMemo.get(key)
+        const nowMs = Date.now()
+        if (hit?.sig === sig && (hit.seen || nowMs - hit.at < RECEIPT_NEGATIVE_TTL_MS)) {
+          seen = hit.seen
+        } else {
+          // WHY: cache only successful transcript reads so transient open/read I/O errors never stick as unread or expire approval.
+          try {
+            seen =
+              (
+                await tailLinesWith(r.transcript, `sideby message ${r.id}`, {
+                  onOpenFail: (reason) => {
+                    if (reason === 'error') readFailed = true
+                  },
+                })
+              ).length > 0
+            if (!readFailed) setBounded(receiptSeenMemo, key, { sig, seen, at: nowMs }, RECEIPT_SEEN_MEMO_MAX)
+          } catch {
+            readFailed = true
+            seen = false
+          }
+        }
+      }
+    }
     let changed = false
-    if (seen.length) {
+    if (seen) {
       r.status = 'read'
       delete r.needsApproval
       changed = true
     } else if (
+      !readFailed &&
       r.status === 'delivered' &&
       r.needsApproval &&
       now - Date.parse(r.sentAt) > APPROVAL_EXPIRED_MS
@@ -718,7 +836,10 @@ export async function listMessages(
       r.note = `${r.to} did not show it: nobody approved it within 5 minutes, so the session dropped it. Paste the line into its tab`
       changed = true
     }
-    if (changed && opts.persist !== false) await saveReceipt(r, path).catch(() => {})
-  }
-  return list.map(({ r }) => publicReceipt(r))
+    if (changed && opts.persist !== false) {
+      const checkedDir = await messageFolder(stateDir, [basename(dirname(path))], false).catch(() => null)
+      if (checkedDir === dirname(path)) await saveReceipt(r, path).catch(() => {})
+    }
+  })
+  return top.map(({ r }) => publicReceipt(r))
 }

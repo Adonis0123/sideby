@@ -768,6 +768,21 @@ async function ping() {
   renderConnection()
   toast(t('toast.reconnected'))
   load()
+  // WHY: recover Sessions/History automatically after reconnect instead of staying stuck on a pre-reconnect error.
+  if (curPage === 'sessions') {
+    if (hs.mode === 'history') {
+      if (hs.error || !hs.data) {
+        hs.error = null
+        loadHistory()
+      }
+      if (hs.projError || !hs.projects) {
+        hs.projError = null
+        loadProjects()
+      }
+    } else if (sp.error || !sp.data) {
+      loadSessions()
+    }
+  }
 }
 function renderConnection() {
   $('conn').replaceChildren(...(conn.lost ? [spinner(), t('conn.lost')] : []))
@@ -7645,7 +7660,8 @@ function renderPageChrome() {
   const canTune = tuningAvailable()
   const canHandoff = Boolean(ahState())
   // Always offered, so the tabs do not change when the last account goes; the page has its own empty state.
-  const canSessions = Boolean(S.state)
+  // WHY: allow #sessions to show immediately on direct load without waiting for /api/state.
+  const canSessions = Boolean(S.state) || curPage === 'sessions'
   if (
     S.state &&
     ((curPage === 'tuning' && !canTune) ||
@@ -7657,7 +7673,7 @@ function renderPageChrome() {
   if (canSessions) tabs.push(['sessions', t('page.sessions')])
   if (canTune) tabs.push(['tuning', t('page.tuning')])
   if (canHandoff) tabs.push(['handoff', t('page.handoff')])
-  if (canSessions) tabs.push(['unattended', t('page.unattended')])
+  if (S.state) tabs.push(['unattended', t('page.unattended')])
   nav.hidden = tabs.length < 2
   // Underline tabs: each page has its mark, the Accounts tab its count and Auto Handoff a dot while it is on.
   const tabIcon = {
@@ -7783,7 +7799,7 @@ function renderPageChrome() {
     renderUaPage()
   }
   if (onSessions) {
-    if (!sp.data && !sp.error) loadSessions()
+    if (hs.mode === 'live' && !sp.data && !sp.error) loadSessions()
     renderSessionsPage()
   }
   if (onTune) {
@@ -9478,7 +9494,10 @@ function histGroupNow() {
   const g = hs.group
   if (g === 'category') return hs.category || !hs.cats ? 'project' : 'category'
   if (g === 'project' && hs.project) return 'none'
-  if ((g === 'family' && histFamilies().length < 2) || (g === 'account' && histAccounts().length < 2))
+  if (
+    S.state &&
+    ((g === 'family' && histFamilies().length < 2) || (g === 'account' && histAccounts().length < 2))
+  )
     return 'project'
   return g
 }
@@ -9540,15 +9559,22 @@ async function loadHistory(more = undefined, keep = undefined, quiet = undefined
   try {
     const by = more ? hs.data._by : histGroupNow()
     const folded = Object.keys(histFold(by))
-    const r = await api(
-      '/api/history',
-      histParams({
-        offset,
-        limit,
-        group: by,
-        collapsed: by === 'none' || !folded.length ? undefined : folded,
-      }),
-    )
+    const reqBody = histParams({
+      offset,
+      limit,
+      group: by,
+      collapsed: by === 'none' || !folded.length ? undefined : folded,
+    })
+    let r = null
+    try {
+      r = await api('/api/history', reqBody)
+    } catch (firstErr) {
+      // WHY: a restarting host/portal worker briefly returns 502/503; retry once before showing a sticky error.
+      if (firstErr?.status !== 502 && firstErr?.status !== 503) throw firstErr
+      await new Promise((ok) => setTimeout(ok, 300))
+      if (seq !== hs.seq) return
+      r = await api('/api/history', reqBody)
+    }
     if (seq !== hs.seq) return
     r._by = by
     // Sessions that moved up while paging (one was updated) are not shown twice.
@@ -9568,6 +9594,14 @@ async function loadHistory(more = undefined, keep = undefined, quiet = undefined
     hs.data = r
     hs.error = null
     hs.moreFailed = false
+    // WHY: if /api/state arrived while the initial History request was in flight and changed the effective grouping, re-fetch now.
+    if (S.state && !more && !quiet && r._by !== histGroupNow()) {
+      hs.loading = false
+      hs.bg = false
+      hs.at = Date.now()
+      loadHistory(false, keep)
+      return
+    }
   } catch (e) {
     if (seq !== hs.seq) return
     // A renewal that failed keeps what is shown; the next one tries again.
@@ -9614,13 +9648,23 @@ async function loadHistory(more = undefined, keep = undefined, quiet = undefined
 }
 async function loadProjects() {
   const seq = ++hs.projSeq
+  const reqBody = {
+    since: hs.since,
+    family: hs.family,
+    account: hs.account || undefined,
+    scripts: hs.scripts,
+  }
   try {
-    const r = await api('/api/history/projects', {
-      since: hs.since,
-      family: hs.family,
-      account: hs.account || undefined,
-      scripts: hs.scripts,
-    })
+    let r = null
+    try {
+      r = await api('/api/history/projects', reqBody)
+    } catch (firstErr) {
+      // WHY: mirror /api/history's transient 502/503 retry so the sidebar projects never get stuck empty after a worker restart.
+      if (firstErr?.status !== 502 && firstErr?.status !== 503) throw firstErr
+      await new Promise((ok) => setTimeout(ok, 300))
+      if (seq !== hs.projSeq) return
+      r = await api('/api/history/projects', reqBody)
+    }
     if (seq !== hs.projSeq) return
     hs.projects = r.projects.filter((p) => p.project)
     const had = Boolean(hs.cats)
@@ -9742,16 +9786,19 @@ function modeSeg() {
     ),
   )
 }
-function setSessMode(m) {
+function setSessMode(m, ready = undefined) {
   if (hs.mode === m || hs.opening) return
-  if (m === 'history' && !hs.data && !hs.error) {
+  if (m === 'history' && !hs.data && !ready) {
+    hs.error = null
+    hs.projError = null
     hs.opening = true
     sp.drawn = ''
     renderSessionsPage()
     Promise.all([loadHistory(), loadProjects()]).finally(() => {
       hs.opening = false
       sp.drawn = ''
-      if (curPage === 'sessions') setSessMode('history')
+      // WHY: pass ready=true so a failed load shows its error instead of looping setSessMode('history') forever.
+      if (curPage === 'sessions') setSessMode('history', true)
       else renderSessionsPage()
     })
     return
@@ -9952,33 +9999,55 @@ function relabelHistory(e) {
     )
     e.since.value = hs.since
   }
-  const fams = S.state ? S.state.families.filter((f) => S.state.accounts.some((a) => a.family === f.id)) : []
-  const famKey = lang + fams.map((f) => f.id).join(',')
-  if (e.family._k !== famKey) {
-    e.family._k = famKey
-    e.family.replaceChildren(
-      h('option', { value: '' }, t('hist.allFamilies')),
-      ...fams.map((f) => h('option', { value: f.id }, f.title)),
-    )
-    if (hs.family && !fams.some((f) => f.id === hs.family)) hs.family = ''
-    e.family.value = hs.family
+  if (S.state) {
+    let filterReset = false
+    const fams = S.state.families.filter((f) => S.state.accounts.some((a) => a.family === f.id))
+    const famKey = lang + fams.map((f) => f.id).join(',')
+    if (e.family._k !== famKey) {
+      e.family._k = famKey
+      e.family.replaceChildren(
+        h('option', { value: '' }, t('hist.allFamilies')),
+        ...fams.map((f) => h('option', { value: f.id }, f.title)),
+      )
+      if (hs.family && !fams.some((f) => f.id === hs.family)) {
+        hs.family = ''
+        filterReset = true
+      }
+      e.family.value = hs.family
+    }
+    e.family.hidden = fams.length < 2 && !hs.family
+    set(e.account, 'aria-label', t('hist.account'))
+    const accts = S.state.accounts.filter((a) => !hs.family || a.family === hs.family)
+    const acctKey = lang + accts.map((a) => a.ref + ' ' + (a.aliases || [])[0]).join(',')
+    if (e.account._k !== acctKey) {
+      e.account._k = acctKey
+      e.account.replaceChildren(
+        h('option', { value: '' }, t('hist.allAccounts')),
+        ...accts.map((a) =>
+          h('option', { value: a.ref }, (a.aliases || [])[0] ? a.aliases[0] + ' · ' + a.ref : a.ref),
+        ),
+      )
+      if (hs.account && !accts.some((a) => a.ref === hs.account)) {
+        hs.account = ''
+        filterReset = true
+      }
+      e.account.value = hs.account
+    }
+    e.account.hidden = accts.length < 2 && !hs.account
+    // WHY: if direct #sessions loaded with a deleted saved family/account filter before /api/state arrived, re-fetch cleanly.
+    if (filterReset) {
+      hs.error = null
+      hs.projError = null
+      saveHistFilters()
+      loadHistory()
+      loadProjects()
+    } else if (hs.data && hs.data._by !== histGroupNow()) {
+      loadHistory()
+    }
+  } else {
+    e.family.hidden = true
+    e.account.hidden = true
   }
-  e.family.hidden = fams.length < 2 && !hs.family
-  set(e.account, 'aria-label', t('hist.account'))
-  const accts = S.state ? S.state.accounts.filter((a) => !hs.family || a.family === hs.family) : []
-  const acctKey = lang + accts.map((a) => a.ref + ' ' + (a.aliases || [])[0]).join(',')
-  if (e.account._k !== acctKey) {
-    e.account._k = acctKey
-    e.account.replaceChildren(
-      h('option', { value: '' }, t('hist.allAccounts')),
-      ...accts.map((a) =>
-        h('option', { value: a.ref }, (a.aliases || [])[0] ? a.aliases[0] + ' · ' + a.ref : a.ref),
-      ),
-    )
-    if (hs.account && !accts.some((a) => a.ref === hs.account)) hs.account = ''
-    e.account.value = hs.account
-  }
-  e.account.hidden = accts.length < 2 && !hs.account
   e.tools.checked = hs.tools
   e.scripts.checked = hs.scripts
 }
@@ -10707,9 +10776,9 @@ function historyRow(s, words, noProject = undefined) {
 // language, so folding a group or loading more builds only the rows that are new. The buttons of a kept row act on
 // the session it was drawn from, which the same sig means has not changed.
 function listedHistoryRow(s, words, noProject) {
-  return standIn('hr-' + s.account + '-' + s.sessionId, historyRowSig(s, words, noProject, lang), () =>
-    historyRow(s, words, noProject),
-  )
+  // WHY: include logo availability so rows rendered before /api/state arrives upgrade from initials to the family SVG mark.
+  const rowSig = historyRowSig(s, words, noProject, lang) + (family(s.family).logo ? '\0L' : '')
+  return standIn('hr-' + s.account + '-' + s.sessionId, rowSig, () => historyRow(s, words, noProject))
 }
 // Each item carries its own leading dot; the dots of items that start a line fall outside the box and are clipped.
 function metaItems(parts) {
@@ -10817,6 +10886,7 @@ function renderHistoryParts() {
       hs.project,
       hs.category,
       Boolean(hs.error),
+      Boolean(S.state),
     ]),
     () => {
       if (!d)
@@ -11042,7 +11112,7 @@ function renderHistoryParts() {
       return out
     },
   )
-  drawIf(e.sources, JSON.stringify([lang, d ? d.sources : null, hs.clearing]), () => {
+  drawIf(e.sources, JSON.stringify([lang, d ? d.sources : null, hs.clearing, Boolean(S.state)]), () => {
     if (!d?.sources.length) return []
     const sessions = d.sources.reduce((n, x) => n + x.sessions, 0)
     const details = h(
@@ -11142,7 +11212,19 @@ function historyTick() {
   }
   if (hs.pending) renderHistoryParts()
   const d = hs.data
-  if (!d || hs.loading || hs.more || hs.bg || conn.lost) return
+  if (!d) {
+    // WHY: auto-recover from transient server/network failures on History instead of staying blank until manual reload.
+    if (hs.error?.retryable && !hs.loading && !conn.lost && Date.now() - hs.at >= 10_000) {
+      hs.error = null
+      loadHistory()
+      if (hs.projError?.retryable) {
+        hs.projError = null
+        loadProjects()
+      }
+    }
+    return
+  }
+  if (hs.loading || hs.more || hs.bg || conn.lost) return
   const every = d.state === 'building' ? HIST_TICK_MS : HIST_IDLE_MS
   // Deep in a long list, a renewal would cut what is loaded; the filters and the search still start it again.
   if (Date.now() - hs.at < every || d.sessions.length > HIST_KEEP) return
@@ -16115,8 +16197,14 @@ async function refreshAll() {
   }
   load({ check: true, announce: true })
   // The page in view reads again too, so the pages need no refresh button of their own.
-  if (curPage === 'sessions') loadSessions()
-  else if (curPage === 'tuning') loadTuningPage()
+  if (curPage === 'sessions') {
+    if (hs.mode === 'history') {
+      hs.error = null
+      hs.projError = null
+      loadHistory(false, hs.data ? hs.data.sessions.length : 0)
+      loadProjects()
+    } else loadSessions()
+  } else if (curPage === 'tuning') loadTuningPage()
   else if (curPage === 'handoff') loadHandoffPage()
 }
 function checkOf(fam) {
@@ -23407,8 +23495,14 @@ raiseToasts()
 load({ check: true })
 // The switches' state is read now, not when Settings opens, so the popover opens at its final size.
 loadAutostart()
-// The sessions too, so the Sessions page opens with its rows already there.
-loadSessions()
+if (curPage === 'sessions' && hs.mode === 'history') {
+  // WHY: paint #sessions and fetch /api/history + /api/history/projects immediately without blocking on /api/state or /api/sessions.
+  renderPageChrome()
+  loadOrcaStatus()
+} else {
+  // The sessions too, so the Sessions page opens with its rows already there.
+  loadSessions()
+}
 setInterval(tick, 1000)
 document.addEventListener('visibilitychange', () => {
   // A hidden page holds no request: browsers give a site only a few connections.

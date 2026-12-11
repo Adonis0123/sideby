@@ -23,17 +23,49 @@ export function categoryReader(
   owner: string,
   now: () => number = Date.now,
 ): (projects: string[]) => Promise<ProjectCategories> {
-  let kept: { at: number; asked: Set<string>; of: Map<string, string> } | undefined
-  let pending: Promise<ProjectCategories> | undefined
+  let kept:
+    | {
+        asked: Set<string>
+        of: Map<string, string>
+        seqByProject: Map<string, number>
+        atByProject: Map<string, number>
+      }
+    | undefined
+  let pending: { asked: Set<string>; promise: Promise<ProjectCategories> } | undefined
+  let reqSeq = 0
   const label = def.label ?? 'Category'
   return (projects) => {
     const list = [...new Set(projects.filter(Boolean))].sort()
-    if (kept && now() - kept.at < KEEP_MS && list.every((p) => kept!.asked.has(p)))
+    const checkNow = now()
+    if (kept && list.every((p) => kept!.asked.has(p) && checkNow - (kept!.atByProject.get(p) ?? 0) < KEEP_MS))
       return Promise.resolve({ label, owner, of: kept.of })
-    pending ??= ask(def, list)
+    // WHY: reuse an in-flight ask only when it already covers every requested project so wider concurrent queries never drop new projects.
+    if (pending && list.every((p) => pending!.asked.has(p))) return pending.promise
+    const merged = pending ? [...new Set([...pending.asked, ...list])].sort() : list
+    const asked = new Set(merged)
+    const mySeq = ++reqSeq
+    const run = ask(def, merged)
       .then((of): ProjectCategories => {
-        kept = { at: now(), asked: new Set(list), of }
-        return { label, owner, of }
+        const at = now()
+        if (!kept) {
+          kept = {
+            asked: new Set(),
+            of: new Map(),
+            seqByProject: new Map(),
+            atByProject: new Map(),
+          }
+        }
+        // WHY: merge per project by request sequence and track expiry per project so refreshing B never extends A's TTL.
+        for (const p of merged) {
+          if ((kept.seqByProject.get(p) ?? 0) >= mySeq) continue
+          kept.seqByProject.set(p, mySeq)
+          kept.atByProject.set(p, at)
+          kept.asked.add(p)
+          const cat = of.get(p)
+          if (cat !== undefined) kept.of.set(p, cat)
+          else kept.of.delete(p)
+        }
+        return { label, owner, of: kept.of }
       })
       .catch((err: Error) => ({
         label,
@@ -42,9 +74,10 @@ export function categoryReader(
         problem: `${owner}: project categories failed (${err.message}); fix the plugin or remove it`,
       }))
       .finally(() => {
-        pending = undefined
+        if (pending?.promise === run) pending = undefined
       })
-    return pending
+    pending = { asked, promise: run }
+    return run
   }
 }
 

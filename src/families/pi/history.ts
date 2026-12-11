@@ -188,6 +188,29 @@ export const piHistory: HistoryReader = {
     }
   },
 
+  async scanMessages(path, onMsg) {
+    await scanLines(
+      path,
+      (line) => {
+        const rec = parseRecord(line)
+        const m = (rec?.message ?? {}) as Msg
+        const at = isoTime(rec?.timestamp)
+        const when = at ? { at } : {}
+        if (m.role === 'user') {
+          const text = typedText(blockText(m.content))
+          if (text && onMsg({ role: 'user', text, ...when }) === false) return false
+        } else if (m.role === 'assistant') {
+          const text = blockText(m.content).trim()
+          if (text && onMsg({ role: 'assistant', text, ...when }) === false) return false
+          for (const tool of toolNames(m)) {
+            if (onMsg({ role: 'tool', text: tool, tool, ...when }) === false) return false
+          }
+        }
+      },
+      keepPiMessages,
+    )
+  },
+
   async *toolText(path) {
     for await (const line of fileLines(path, keepPiTool)) {
       const m = (parseRecord(line)?.message ?? {}) as Msg

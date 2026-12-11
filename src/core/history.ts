@@ -21,6 +21,7 @@ import {
 import {
   type Filters,
   HistoryIndex,
+  isSqliteBusy,
   type Outline,
   type PutItem,
   type SessionInput,
@@ -140,11 +141,15 @@ export interface HistoryQuery {
 const DAY = 86_400_000
 /** How old a Session is when its age has halved its search score; older ones go on falling, more slowly. */
 const RECENCY = 30 * DAY
-const SYNC_EVERY_MS = 5_000
+const SYNC_EVERY_MS = 10_000
 const PLACES_CHECK_EVERY_MS = 60_000
+const SYMLINK_CACHE_TTL_MS = 60_000
+const SYMLINK_CACHE_MAX = 4096
 const GONE_CHECK_BATCH = 256
 const PARSE_AT_ONCE = 8
+const FIRST_FLUSH_SIZE = 8
 const WRITE_BATCH_SIZE = 32
+const SHORT_BACKFILL_BATCH = 25
 // WHY: built-in readers only descend non-symlink subdirectories under these roots, so resolving the root once per Account avoids thousands of per-subdirectory realpath calls.
 const BUILTIN_RECORD_ROOT: Readonly<Record<string, string>> = {
   claude: 'projects',
@@ -182,6 +187,11 @@ interface State {
   fallback?: string
   /** The device and inode of the index file this State opened, to notice another process deleting or replacing it. */
   fileId?: string
+  dirSymlinkFree: Map<string, boolean>
+  dirSymlinkAt: number
+  lastHandoffKey?: string
+  lastHandoffIds?: ReadonlySet<string>
+  backfilling?: Promise<void>
 }
 
 const STATES = new Map<string, State>()
@@ -245,6 +255,8 @@ function stateOf(rt: Runtime): State {
       total: 0,
       notes: new Map(),
       problems: [],
+      dirSymlinkFree: new Map(),
+      dirSymlinkAt: 0,
     }
     STATES.set(key, s)
   }
@@ -262,8 +274,8 @@ function retire(s: State, then?: () => Promise<unknown>): Promise<void> {
     s.key,
     (async () => {
       await s.after
-      while (s.opening || s.syncing || s.reads.size)
-        await Promise.allSettled([s.opening, s.syncing, ...s.reads])
+      while (s.opening || s.syncing || s.backfilling || s.reads.size)
+        await Promise.allSettled([s.opening, s.syncing, s.backfilling, ...s.reads])
       s.index?.close()
       s.index = undefined
       await then?.()
@@ -296,33 +308,104 @@ async function indexOf(_rt: Runtime, s: State): Promise<HistoryIndex | undefined
       return HistoryIndex.open(':memory:', false)
     }
     let why: string | undefined
+    let busyLock = false
     const idx = await HistoryIndex.open(s.key, true).catch((err: Error) => {
+      if (isSqliteBusy(err)) busyLock = true
       why = err.message
       return undefined
     })
     if (idx) {
-      s.fileId = fileIdOf(s.key) || undefined
-      return idx
+      try {
+        s.fileId = fileIdOf(s.key) || undefined
+        // WHY: an existing on-disk index already has searchable sessions, so start in ready state until a sync finds work.
+        if (idx.hasRows()) s.state = 'ready'
+        return idx
+      } catch (err) {
+        idx.close()
+        if (isSqliteBusy(err)) busyLock = true
+        why = (err as Error).message
+      }
     }
+    // WHY: do not pin an empty :memory: DB forever on a transient SQLITE_BUSY; leave s.index unset so the next call retries disk.
+    if (busyLock) return undefined
     s.fallback = why
       ? `${why}; searching only titles and folders this time`
       : `could not open the History Index at ${s.key}; searching only titles and folders this time. Run \`sideby history index --clear\` to start it again`
     return HistoryIndex.open(':memory:', false)
   })()
-  const idx = await s.opening
-  s.opening = undefined
+  const opening = s.opening
+  let idx: HistoryIndex | undefined
+  try {
+    idx = await opening
+  } finally {
+    // WHY: always clear s.opening even on unexpected rejection so subsequent calls and retire() never stall on a dead promise.
+    if (s.opening === opening) s.opening = undefined
+  }
   if (!idx) {
-    s.state = 'unavailable'
+    // WHY: keep state retryable on transient busy lock; mark unavailable only when node:sqlite itself is absent.
+    const mod = await import('./history-index.ts').then((m) => m.loadSqlite())
+    if (!mod) s.state = 'unavailable'
     return undefined
   }
   s.index = idx
   return idx
 }
 
+function scheduleShortBackfill(s: State, idx: HistoryIndex): void {
+  if (s.retired || s.backfilling || idx.shortReady) return
+  s.backfilling = (async () => {
+    // WHY: yield before the first SQLite backfill batch so the initial /api/history response returns immediately.
+    await new Promise<void>((r) => setTimeout(r, 250).unref())
+    while (!s.retired && s.index === idx && !idx.shortReady) {
+      try {
+        const step = idx.backfillShortStep(SHORT_BACKFILL_BATCH)
+        if (step.done) break
+      } catch (err) {
+        if (isSqliteBusy(err)) break
+        break
+      }
+      await new Promise<void>((r) => setTimeout(r, 25).unref())
+    }
+  })()
+    .catch(() => {})
+    .finally(() => {
+      s.backfilling = undefined
+    })
+}
+
+function kickBackgroundSync(rt: Runtime, s: State, scope: { family?: string } = {}): void {
+  if (s.retired) return
+  // WHY: defer background sync to the next turn so SWR reads never contend with syncHistory on the response path.
+  const handle = setImmediate(() => {
+    if (!s.retired)
+      syncHistory(rt, scope).catch(() => {
+        // WHY: background sync failures are reported on the next listing.
+      })
+  })
+  handle.unref?.()
+}
+
 const UNAVAILABLE = `Session History needs Node ${'>='}22.18 with node:sqlite (this is Node ${process.versions.node}); update Node and run the command again`
 
+const SHOW_CACHE_MAX = 6
+const SHOW_CACHE_TTL_MS = 120_000
+const SHOW_CACHE_MAX_CHARS = 8 * 1024 * 1024
+const SHOW_CACHE_FAMILIES = new Set(['claude', 'codex', 'grok', 'pi'])
+
+interface ShowCacheEntry {
+  sig: string
+  at: number
+  messages: ShownMessage[]
+}
+
+const SHOW_CACHE = new Map<string, ShowCacheEntry>()
+
+export function clearShowCache(): void {
+  SHOW_CACHE.clear()
+}
 /** Closes the History Index of `rt` (tests), after the open, sync and reads in flight end. */
 export function closeHistory(rt: Runtime): Promise<void> {
+  SHOW_CACHE.clear()
   const s = STATES.get(historyIndexPath(rt))
   return s ? retire(s) : (BARRIER.get(historyIndexPath(rt)) ?? Promise.resolve())
 }
@@ -432,9 +515,13 @@ export async function syncHistory(
     const todo: { account: Account; file: HistoryFile }[] = []
     // Two Accounts whose record folders (or nested folders such as `subagents`) are links to one folder list the
     // same files: each is kept once, for the first Account that lists it, so a Session is not listed twice.
-    // WHY: verify via memoized lstat that no ancestor between rootDir and dirname(f.path) is a symlink before using
-    // the rootReal shortcut; any linked intermediate directory falls back to realpath(dirname(f.path)).
-    const dirSymlinkFree = new Map<string, boolean>()
+    // WHY: verify via cached lstat that no ancestor between rootDir and dirname(f.path) is a symlink before using
+    // the rootReal shortcut; expire cache periodically so newly added symlinks are still caught.
+    if (now - s.dirSymlinkAt > SYMLINK_CACHE_TTL_MS || s.dirSymlinkFree.size > SYMLINK_CACHE_MAX) {
+      s.dirSymlinkFree.clear()
+      s.dirSymlinkAt = now
+    }
+    const dirSymlinkFree = s.dirSymlinkFree
     const isSymlinkFreeUnder = (dir: string, rootDir: string): boolean => {
       if (dir === rootDir) return true
       const cached = dirSymlinkFree.get(dir)
@@ -486,28 +573,40 @@ export async function syncHistory(
       }
     }
     // A file is forgotten when its Account was listed and no longer has it, or the Account is gone.
-    idx.remove(
-      [...known]
-        .filter(([path, k]) => !seen.has(path) && (!refs.has(k.account) || listed.has(k.account)))
-        .map(([path]) => path),
-    )
+    const gonePaths = [...known]
+      .filter(([path, k]) => !seen.has(path) && (!refs.has(k.account) || listed.has(k.account)))
+      .map(([path]) => path)
+    let busy = 0
+    if (gonePaths.length) {
+      try {
+        idx.remove(gonePaths)
+      } catch (err) {
+        if (isSqliteBusy(err)) busy += gonePaths.length
+        else throw err
+      }
+    }
     todo.sort((x, y) => y.file.mtimeMs - x.file.mtimeMs)
     s.done = 0
     s.total = todo.length
-    if (todo.length) s.state = 'building'
+    if (todo.length && !known.size) s.state = 'building'
     const projects = new ProjectResolver()
     const touchedCwds = new Set<string>()
     let failed = 0
-    let busy = 0
     let cut = 0
+    let flushedOnce = known.size > 0
     const pendingWrites: PutItem[] = []
     const flushWrites = () => {
       if (!pendingWrites.length || s.retired) return
       const batch = pendingWrites.splice(0, pendingWrites.length)
       try {
         idx.putBatch(batch)
-      } catch {
-        // WHY: if another sideby holds the SQLite write lock, fall back per item so busy files stay retryable.
+        flushedOnce = true
+      } catch (err) {
+        // WHY: on SQLITE_BUSY do not retry N times serially (which would freeze the event loop); skip and retry next sync.
+        if (isSqliteBusy(err)) {
+          busy += batch.length
+          return
+        }
         for (const item of batch) {
           try {
             idx.put(item.account, item.path, item.sig, item.input)
@@ -515,6 +614,7 @@ export async function syncHistory(
             busy++
           }
         }
+        flushedOnce = true
       }
     }
     await mapLimit(todo, PARSE_AT_ONCE, async ({ account, file }) => {
@@ -547,12 +647,17 @@ export async function syncHistory(
           sig: file.sig,
           ...(input ? { input } : {}),
         })
-        if (pendingWrites.length >= WRITE_BATCH_SIZE) flushWrites()
+        if (pendingWrites.length >= (flushedOnce ? WRITE_BATCH_SIZE : FIRST_FLUSH_SIZE)) flushWrites()
       } catch (err) {
         // A file that vanished mid-read is picked up (or forgotten) by the next sync.
         if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
           failed++
-          idx.putFailed(account.ref, file.path, file.sig)
+          try {
+            idx.putFailed(account.ref, file.path, file.sig)
+          } catch (e) {
+            if (isSqliteBusy(e)) busy++
+            else throw e
+          }
         }
       }
       s.done++
@@ -560,7 +665,12 @@ export async function syncHistory(
     flushWrites()
     if (s.retired) return
     // An Account given a new name or short command is found by it, also in Sessions read before.
-    idx.relabel(labels)
+    try {
+      idx.relabel(labels)
+    } catch (err) {
+      if (isSqliteBusy(err)) busy++
+      else throw err
+    }
     // A folder removed, or made a repository, after its Sessions were read moves them without reading them again.
     // WHY: check live folders (plus newly active cwds) every sync and rotate through already-gone folders in bounded
     // batches so restored workspaces still update on normal refreshes without re-statting thousands of gone paths at once.
@@ -588,7 +698,17 @@ export async function syncHistory(
           moves.push({ cwd: place.cwd, from: place.project, to: p.path, gone: p.gone })
         if ((i & 511) === 511) await new Promise<void>((r) => setImmediate(r))
       }
-      for (const m of moves) idx.moveProject(m.cwd, m.from, m.to, m.gone)
+      for (const m of moves) {
+        try {
+          idx.moveProject(m.cwd, m.from, m.to, m.gone)
+        } catch (err) {
+          if (isSqliteBusy(err)) {
+            busy++
+            break
+          }
+          throw err
+        }
+      }
       s.placesCheckedAt = Date.now()
     }
     if (cut)
@@ -608,18 +728,52 @@ export async function syncHistory(
     const hostTitleMaps = handoffChains.length
       ? [...titleResults.values()].flatMap((tr) => (tr.ok ? [tr.map] : []))
       : undefined
-    const handoffPlan = handoffChains.length ? idx.planHandoffTitles(handoffChains, hostTitleMaps) : undefined
+    const chainsSig = handoffChains
+      .map(
+        (c) =>
+          `${c.dirName ?? ''}:${c.length}:${c.title ?? ''}:${c.map((h) => `${h.sessionId}:${h.injectedTitle ?? ''}`).join(',')}`,
+      )
+      .join('|')
+    const titlesSig = [...titleResults.entries()]
+      .map(([ref, tr]) => `${ref}:${tr.ok ? tr.map.size : 'e'}`)
+      .join('|')
+    const handoffKey = `${idx.version}\0${chainsSig}\0${titlesSig}`
+    const needHandoffPlan = handoffChains.length > 0 && (opts.force || handoffKey !== s.lastHandoffKey)
+    let handoffPlan = needHandoffPlan ? idx.planHandoffTitles(handoffChains, hostTitleMaps) : undefined
+    const skipIds = handoffPlan ? handoffPlan.ids : handoffChains.length ? s.lastHandoffIds : undefined
+    const verBeforeHostTitles = idx.version
     for (const a of accounts) {
       if (!listed.has(a.ref)) continue
       const tr = titleResults.get(a.ref)
       if (!tr) continue
-      if (tr.ok) idx.setHostTitles(a.ref, tr.map, handoffPlan?.ids)
-      else
+      if (tr.ok) {
+        try {
+          idx.setHostTitles(a.ref, tr.map, skipIds)
+        } catch (err) {
+          if (isSqliteBusy(err)) busy++
+          else throw err
+        }
+      } else
         problems.push(
           `${a.ref}: could not read its session titles (${(tr.err as NodeJS.ErrnoException).code ?? (tr.err as Error).message}); titles fall back to the first prompt`,
         )
     }
-    if (handoffPlan) idx.applyHandoffTitlePlan(handoffPlan)
+    if (!handoffPlan && handoffChains.length > 0 && idx.version !== verBeforeHostTitles)
+      handoffPlan = idx.planHandoffTitles(handoffChains, hostTitleMaps)
+    if (handoffPlan) {
+      try {
+        idx.applyHandoffTitlePlan(handoffPlan)
+        s.lastHandoffIds = handoffPlan.ids
+        s.lastHandoffKey = `${idx.version}\0${chainsSig}\0${titlesSig}`
+      } catch (err) {
+        if (isSqliteBusy(err)) busy++
+        else throw err
+      }
+    } else if (!handoffChains.length) {
+      s.lastHandoffIds = undefined
+      s.lastHandoffKey = handoffKey
+    }
+    if (!idx.shortReady) scheduleShortBackfill(s, idx)
     if (s.fallback) problems.push(s.fallback)
     if (scopeFamily) {
       for (const a of accounts) s.notes.delete(a.ref)
@@ -657,9 +811,7 @@ async function settle(s: State, sync: Promise<void>, wait?: boolean): Promise<vo
 
 /** Starts a sync without waiting for it; what is already built answers at once. */
 export function syncHistoryInBackground(rt: Runtime): void {
-  syncHistory(rt).catch(() => {
-    // reported by the next listing
-  })
+  kickBackgroundSync(rt, stateOf(rt))
 }
 
 function progressOf(s: State): IndexProgress {
@@ -669,9 +821,15 @@ function progressOf(s: State): IndexProgress {
 /** True once a first build finished (the Panel then answers without waiting). */
 export const historyBuilt = (rt: Runtime): boolean => stateOf(rt).built
 
-async function sourcesOf(rt: Runtime, s: State, idx: HistoryIndex): Promise<HistorySource[]> {
-  const accounts = await rt.accounts()
-  const labels = accountLabels(rt, accounts)
+async function sourcesOf(
+  rt: Runtime,
+  s: State,
+  idx: HistoryIndex,
+  preAccounts?: readonly Account[],
+  preLabels?: Map<string, string>,
+): Promise<HistorySource[]> {
+  const accounts = preAccounts ?? (await rt.accounts())
+  const labels = preLabels ?? accountLabels(rt, accounts)
   const counts = idx.counts()
   return accounts.map((a) => {
     const c = counts.get(a.ref) ?? { files: 0, sessions: 0, failed: 0 }
@@ -844,10 +1002,12 @@ const NAMES = new WeakMap<HistoryIndex, { version: number; names: Map<string, st
 
 /** Project names, worked out again only after the index changed. */
 function namesOf(idx: HistoryIndex): Map<string, string> {
+  const before = idx.version
   const kept = NAMES.get(idx)
-  if (kept?.version === idx.version) return kept.names
+  if (kept?.version === before) return kept.names
   const names = projectNames(idx.distinctProjects())
-  NAMES.set(idx, { version: idx.version, names })
+  // WHY: only cache when no cross-process commit intervened while reading distinctProjects().
+  if (idx.version === before) NAMES.set(idx, { version: before, names })
   return names
 }
 
@@ -931,10 +1091,12 @@ export const splitWords = (q: string | undefined): string[] =>
  * without words. Answers from what is built; `wait` waits for the current sync first (the CLI's first run).
  * `live` names Sessions running now, as `<account>\0<sessionId>`.
  */
+export type CategoriesLookup = (projects: string[]) => Promise<ProjectCategories | undefined>
+
 export async function searchHistory(
   rt: Runtime,
   q: HistoryQuery,
-  opts: { wait?: boolean; live?: ReadonlySet<string> } = {},
+  opts: { wait?: boolean; live?: ReadonlySet<string>; categories?: CategoriesLookup } = {},
 ): Promise<HistoryResult> {
   const checked = checkQuery(rt, q)
   return reading(rt, (s) => search(rt, s, checked, opts))
@@ -959,23 +1121,44 @@ async function search(
   rt: Runtime,
   s: State,
   q: HistoryQuery,
-  opts: { wait?: boolean; live?: ReadonlySet<string> },
+  opts: { wait?: boolean; live?: ReadonlySet<string>; categories?: CategoriesLookup },
 ): Promise<HistoryResult> {
   const scope = await syncScopeFor(rt, q)
-  await settle(s, syncHistory(rt, scope), opts.wait)
   const idx = await indexOf(rt, s)
-  if (!idx)
+  if (!idx) {
+    const busy = s.state !== 'unavailable'
+    if (busy && opts.wait)
+      throw new UserError(
+        'the History Index is busy in another sideby process; run the command again in a moment',
+        {
+          code: 'history-busy',
+        },
+      )
     return {
       sessions: [],
       total: 0,
       sources: [],
-      problems: [UNAVAILABLE],
-      state: 'unavailable',
+      problems: [
+        busy ? 'the History Index is busy in another sideby process; refresh in a moment' : UNAVAILABLE,
+      ],
+      state: busy ? 'building' : 'unavailable',
       progress: { done: 0, total: 0 },
     }
+  }
+  // WHY: when an on-disk SQLite index already holds rows, answer immediately (SWR) instead of blocking cold starts up to 2.5s.
+  if (opts.wait || !idx.hasRows()) await settle(s, syncHistory(rt, scope), opts.wait)
+  else {
+    kickBackgroundSync(rt, s, scope)
+    if (!idx.shortReady) scheduleShortBackfill(s, idx)
+  }
   const group = q.group ?? 'none'
   const names = namesOf(idx)
-  const cats = await categoriesOf(rt, names, q.category !== undefined || group === 'category')
+  const cats = await categoriesOf(
+    rt,
+    names,
+    q.category !== undefined || group === 'category',
+    opts.categories,
+  )
   const f = await filtersOf(rt, idx, q, cats)
   const words = splitWords(q.q)
   const limit = Math.max(1, Math.min(q.limit ?? 50, 500))
@@ -1068,7 +1251,7 @@ async function search(
   const result: HistoryResult = {
     sessions,
     total,
-    sources: await sourcesOf(rt, s, idx),
+    sources: await sourcesOf(rt, s, idx, accounts, labels),
     problems: cats?.problem ? [...s.problems, cats.problem] : s.problems,
     ...progressOf(s),
   }
@@ -1083,9 +1266,11 @@ async function categoriesOf(
   rt: Runtime,
   names: Map<string, string>,
   need: boolean,
+  lookup?: CategoriesLookup,
 ): Promise<ProjectCategories | undefined> {
   if (!need || !rt.projectCategoriesFrom) return undefined
-  return rt.projectCategories([...names.keys()].filter(Boolean))
+  const list = [...names.keys()].filter(Boolean)
+  return lookup ? lookup(list) : rt.projectCategories(list)
 }
 
 const DAY_LABELS: Record<string, string> = {
@@ -1126,7 +1311,7 @@ export interface ProjectEntry {
 export async function historyProjects(
   rt: Runtime,
   q: Pick<HistoryQuery, 'family' | 'account' | 'since' | 'scripts'> = {},
-  opts: { wait?: boolean } = {},
+  opts: { wait?: boolean; categories?: CategoriesLookup } = {},
 ): Promise<
   {
     projects: ProjectEntry[]
@@ -1137,16 +1322,42 @@ export async function historyProjects(
   q = checkQuery(rt, q)
   return reading(rt, async (s) => {
     const scope = await syncScopeFor(rt, q)
-    await settle(s, syncHistory(rt, scope), opts.wait)
     const idx = await indexOf(rt, s)
-    if (!idx) throw new UserError(UNAVAILABLE, { code: 'history-unavailable' })
+    if (!idx) {
+      if (s.state !== 'unavailable') {
+        if (opts.wait)
+          throw new UserError(
+            'the History Index is busy in another sideby process; run the command again in a moment',
+            { code: 'history-busy' },
+          )
+        return {
+          projects: [],
+          problems: ['the History Index is busy in another sideby process; refresh in a moment'],
+          ...progressOf(s),
+        }
+      }
+      throw new UserError(UNAVAILABLE, { code: 'history-unavailable' })
+    }
+    if (opts.wait || !idx.hasRows()) await settle(s, syncHistory(rt, scope), opts.wait)
+    else kickBackgroundSync(rt, s, scope)
     const f = await filtersOf(rt, idx, q)
     const list = idx.projects(f)
     const names = namesOf(idx)
-    const cats = await categoriesOf(rt, names, true)
+    const cats = await categoriesOf(rt, names, true, opts.categories)
+    const allProblems = [...s.problems, ...(cats?.problem ? [cats.problem] : [])]
+    // WHY: wait-mode CLI callers must see a retryable busy error rather than an empty exit-0 list when writes failed on SQLITE_BUSY.
+    if (
+      opts.wait &&
+      !list.length &&
+      s.problems.some((p) => p.includes('could not be saved to the search index'))
+    )
+      throw new UserError(
+        'the History Index is busy in another sideby process; run the command again in a moment',
+        { code: 'history-busy' },
+      )
     return {
       ...(cats ? { categories: { label: cats.label, from: cats.owner } } : {}),
-      ...(cats?.problem ? { problems: [cats.problem] } : {}),
+      ...(allProblems.length ? { problems: allProblems } : {}),
       projects: list.map((p) => {
         const e: ProjectEntry = {
           project: p.project,
@@ -1225,34 +1436,82 @@ async function show(
       `sideby cannot read ${r.family} sessions: its plugin gives no session reader (FamilyDef \`history\`, see docs/guide/plugins.md)`,
     )
   const limit = Math.max(1, Math.min(opts.limit ?? 200, 2000))
-  // WHY: ring buffer keeps the last `limit` messages in O(N) instead of O(N * limit) Array.shift() copies.
-  const ring: ShownMessage[] = new Array(limit)
-  let ringLen = 0
-  let ringPos = 0
-  let n = 0
-  try {
-    for await (const { origin: _, ...m } of reader.messages(r.path)) {
+  let window: ShownMessage[] | undefined
+  let fileSig: string | undefined
+  if (SHOW_CACHE_FAMILIES.has(r.family)) {
+    const st = await stat(r.path).catch(() => undefined)
+    if (st?.isFile()) {
+      fileSig = `${st.size}:${st.mtimeMs}:${st.ino}`
+      const hit = SHOW_CACHE.get(r.path)
+      if (hit && hit.sig === fileSig && Date.now() - hit.at < SHOW_CACHE_TTL_MS) {
+        const end =
+          opts.before !== undefined
+            ? Math.min(hit.messages.length, Math.max(0, opts.before - 1))
+            : hit.messages.length
+        window = hit.messages.slice(Math.max(0, end - limit), end)
+      }
+    }
+  }
+  if (!window) {
+    // WHY: ring buffer keeps the last `limit` messages in O(N), while caching full message list on initial open makes "Load earlier" instant.
+    const ring: ShownMessage[] = new Array(limit)
+    let ringLen = 0
+    let ringPos = 0
+    let n = 0
+    const collectAll = fileSig !== undefined && opts.before === undefined
+    let allMsgs: ShownMessage[] | undefined = collectAll ? [] : undefined
+    let allChars = 0
+    const onMsg = (raw: {
+      origin?: string
+      role: 'user' | 'assistant' | 'tool'
+      text: string
+      at?: string
+      tool?: string
+    }) => {
+      const { origin: _, ...m } = raw
       n++
-      if (opts.before !== undefined && n >= opts.before) break
-      ring[ringPos] = { n, ...m }
+      if (opts.before !== undefined && n >= opts.before) return false
+      const item: ShownMessage = { n, ...m }
+      ring[ringPos] = item
       ringPos = (ringPos + 1) % limit
       if (ringLen < limit) ringLen++
+      if (allMsgs) {
+        allChars += item.text.length + 32
+        if (allChars > SHOW_CACHE_MAX_CHARS) allMsgs = undefined
+        else allMsgs.push(item)
+      }
     }
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code
-    // Forget the gone file now, so the list refreshed after this error no longer shows it.
-    if (code === 'ENOENT') {
-      try {
-        idx.remove([r.path])
-      } catch {}
+    try {
+      if (reader.scanMessages) {
+        await reader.scanMessages(r.path, onMsg)
+      } else {
+        for await (const m of reader.messages(r.path)) {
+          if (onMsg(m) === false) break
+        }
+      }
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code
+      // Forget the gone file now, so the list refreshed after this error no longer shows it.
+      if (code === 'ENOENT') {
+        SHOW_CACHE.delete(r.path)
+        try {
+          idx.remove([r.path])
+        } catch {}
+      }
+      throw new UserError(
+        `could not read ${r.path} (${code ?? (err as Error).message}); the Host may have removed it, run \`sideby history\` again`,
+        code === 'ENOENT' ? { code: 'session-gone' } : {},
+      )
     }
-    throw new UserError(
-      `could not read ${r.path} (${code ?? (err as Error).message}); the Host may have removed it, run \`sideby history\` again`,
-      code === 'ENOENT' ? { code: 'session-gone' } : {},
-    )
+    if (allMsgs && fileSig) {
+      if (SHOW_CACHE.size >= SHOW_CACHE_MAX && !SHOW_CACHE.has(r.path)) {
+        const oldest = SHOW_CACHE.keys().next().value
+        if (oldest !== undefined) SHOW_CACHE.delete(oldest)
+      }
+      SHOW_CACHE.set(r.path, { sig: fileSig, at: Date.now(), messages: allMsgs })
+    }
+    window = ringLen < limit ? ring.slice(0, ringLen) : [...ring.slice(ringPos), ...ring.slice(0, ringPos)]
   }
-  const window: ShownMessage[] =
-    ringLen < limit ? ring.slice(0, ringLen) : [...ring.slice(ringPos), ...ring.slice(0, ringPos)]
   const labels = accountLabels(rt, await rt.accounts())
   const names = namesOf(idx)
   const out: HistoryShow = {

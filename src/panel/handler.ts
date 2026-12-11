@@ -135,6 +135,7 @@ import { tildify } from '../core/paths.ts'
 import { readPickRecords } from '../core/pick-records.ts'
 import { PROGRESS_FAMILIES, type ProgressView } from '../core/progress.ts'
 import { validEvery } from '../core/progress-state.ts'
+import type { ProjectCategories } from '../core/project-categories.ts'
 import { quotaAsking } from '../core/quota-fetch.ts'
 import { takeoverLimits } from '../core/quota-levels.ts'
 import { type RemoteControlGroup, remoteControlTodo } from '../core/remote-control.ts'
@@ -2240,10 +2241,83 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
     browserCache = entry
     return p
   }
+  // WHY: sequential requests create a fresh Runtime via opts.runtime(), which would otherwise drop categoryReader's 60s
+  // memo and re-invoke category plugins on every /api/history/projects or group=category request.
+  const CATEGORIES_FRESH_MS = 60_000
+  const CATEGORIES_MAX_MS = 300_000
+  let categoriesCache: {
+    owner: string
+    asked: Set<string>
+    at: number
+    value?: ProjectCategories
+    inFlight?: Promise<ProjectCategories | undefined>
+  } | null = null
+  const categoriesCached = (rt: Runtime, projects: string[]): Promise<ProjectCategories | undefined> => {
+    const owner = rt.projectCategoriesFrom
+    if (!owner) return Promise.resolve(undefined)
+    const list = [...new Set(projects.filter(Boolean))].sort()
+    const now = Date.now()
+    const covers = (c: NonNullable<typeof categoriesCache>) =>
+      c.owner === owner && list.every((p) => c.asked.has(p))
+    if (categoriesCache && covers(categoriesCache)) {
+      const age = now - categoriesCache.at
+      if (categoriesCache.value && age < CATEGORIES_FRESH_MS) return Promise.resolve(categoriesCache.value)
+      if (categoriesCache.value && age < CATEGORIES_MAX_MS) {
+        if (!categoriesCache.inFlight) {
+          const entry = categoriesCache
+          entry.inFlight = rt
+            .projectCategories([...entry.asked])
+            .then((v) => {
+              if (categoriesCache === entry && v && !v.problem) {
+                entry.value = v
+                entry.at = Date.now()
+              }
+              return v
+            })
+            .catch(() => entry.value)
+            .finally(() => {
+              entry.inFlight = undefined
+            })
+        }
+        return Promise.resolve(categoriesCache.value)
+      }
+      if (categoriesCache.inFlight) return categoriesCache.inFlight
+    }
+    const merged =
+      categoriesCache && categoriesCache.owner === owner
+        ? [...new Set([...categoriesCache.asked, ...list])].sort()
+        : list
+    const asked = new Set(merged)
+    const entry: NonNullable<typeof categoriesCache> = { owner, asked, at: now }
+    const p = rt
+      .projectCategories(merged)
+      .then((v) => {
+        if (categoriesCache === entry && v && !v.problem) {
+          entry.value = v
+          entry.at = Date.now()
+        } else if (categoriesCache === entry) {
+          categoriesCache = null
+        }
+        return v
+      })
+      .catch(() => {
+        if (categoriesCache === entry) categoriesCache = null
+        return undefined
+      })
+      .finally(() => {
+        entry.inFlight = undefined
+      })
+    entry.inFlight = p
+    categoriesCache = entry
+    return p
+  }
+  const categoriesLookupFor = (rt: Runtime) =>
+    rt.projectCategoriesFrom ? (projects: string[]) => categoriesCached(rt, projects) : undefined
   const invalidateReads = () => {
     rtInFlight = null
     inFlightReads.clear()
     browserCache = null
+    categoriesCache = null
     clearReadings(readings)
   }
   // Recent facts this server actually returned, keyed by their complete redacted serialization. Client-supplied
@@ -2323,7 +2397,8 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
   // Session History loads node:sqlite only when the page first asks for it.
   let historyMod: Promise<HistoryModule> | undefined
   const history = () => (historyMod ??= import('../core/history.ts'))
-  const LIVE_FIRST_MS = 300
+  // WHY: keep initial /api/history fast on cold starts; fast mocks still resolve within 20ms while real live scans stream in via liveMark.
+  const LIVE_FIRST_MS = 20
   // How long the page state waits for the first list of running sessions before it leaves the Next pick out.
   const LIVE_STATE_MS = 3_000
   // `complete`: the running programs were listed and every Account read in time, so a count of none means none. One
@@ -3114,39 +3189,50 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
       writes: () => false,
       queued: false,
       async run(body) {
-        const lang = body.lang === 'zh' ? 'zh' : 'en'
-        const rt = await getRuntime()
-        const home = rt.paths.home
-        const h = await history()
-        const q = historyQuery(body)
-        const paths = q.group === 'project'
-        if (paths && q.collapsed) q.collapsed = q.collapsed.map((k) => untildify(k, home))
-        const r = await h.searchHistory(rt, q, { live: await liveIds(rt) })
-        h.syncHistoryInBackground(rt)
-        const key = (k: string) => (paths ? tildify(k, home) : k)
-        return {
-          ...r,
-          sessions: r.sessions.map((x) => {
-            const v = historyView(x, home, lang)
-            return v.group === undefined ? v : { ...v, group: key(v.group) }
-          }),
-          ...(r.groups ? { groups: r.groups.map((g) => ({ ...g, key: key(g.key) })) } : {}),
-          problems: r.problems.map((p) => p.split(home).join('~')),
-        }
+        return coalesce(`history:${JSON.stringify(body)}`, async () => {
+          const lang = body.lang === 'zh' ? 'zh' : 'en'
+          const rt = await getRuntime()
+          const home = rt.paths.home
+          const h = await history()
+          const q = historyQuery(body)
+          const paths = q.group === 'project'
+          if (paths && q.collapsed) q.collapsed = q.collapsed.map((k) => untildify(k, home))
+          const categories = categoriesLookupFor(rt)
+          const r = await h.searchHistory(rt, q, {
+            live: await liveIds(rt),
+            ...(categories ? { categories } : {}),
+          })
+          if (q.family || q.account) h.syncHistoryInBackground(rt)
+          const key = (k: string) => (paths ? tildify(k, home) : k)
+          return {
+            ...r,
+            sessions: r.sessions.map((x) => {
+              const v = historyView(x, home, lang)
+              return v.group === undefined ? v : { ...v, group: key(v.group) }
+            }),
+            ...(r.groups ? { groups: r.groups.map((g) => ({ ...g, key: key(g.key) })) } : {}),
+            problems: r.problems.map((p) => p.split(home).join('~')),
+          }
+        })
       },
     },
     '/api/history/projects': {
       writes: () => false,
       queued: false,
       async run(body) {
-        const rt = await getRuntime()
-        const home = rt.paths.home
-        const r = await (await history()).historyProjects(rt, historyQuery(body))
-        return {
-          ...r,
-          projects: r.projects.map((p) => ({ ...p, project: tildify(p.project, home) })),
-          ...(r.problems ? { problems: r.problems.map((p) => p.split(home).join('~')) } : {}),
-        }
+        return coalesce(`history-projects:${JSON.stringify(body)}`, async () => {
+          const rt = await getRuntime()
+          const home = rt.paths.home
+          const categories = categoriesLookupFor(rt)
+          const r = await (await history()).historyProjects(rt, historyQuery(body), {
+            ...(categories ? { categories } : {}),
+          })
+          return {
+            ...r,
+            projects: r.projects.map((p) => ({ ...p, project: tildify(p.project, home) })),
+            ...(r.problems ? { problems: r.problems.map((p) => p.split(home).join('~')) } : {}),
+          }
+        })
       },
     },
     '/api/history/show': {

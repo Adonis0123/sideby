@@ -25,6 +25,8 @@ export interface ReadMessage extends HistoryMessage {
 export interface HistoryReader extends Omit<FamilyHistory, 'resumeArgs' | 'toolText' | 'messages'> {
   family: string
   messages(path: string): AsyncIterable<ReadMessage>
+  /** WHY: optional callback scanner avoids per-line async generator Promises when loading large transcripts. */
+  scanMessages?(path: string, onMsg: (m: ReadMessage) => boolean | void): Promise<void>
   /**
    * The text of the Session's tool calls (their input) and tool results, for searching tool output. Never the
    * record's other fields (ids, instructions, settings), so a search cannot match or show them.

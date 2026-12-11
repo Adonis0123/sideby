@@ -298,6 +298,40 @@ export const claudeHistory: HistoryReader = {
     }
   },
 
+  async scanMessages(path, onMsg) {
+    const sub = basename(dirname(path)) === 'subagents'
+    await scanLines(
+      path,
+      (line) => {
+        const rec = parseRecord(line)
+        if (!rec || (!sub && rec.isSidechain === true)) return
+        const at = isoTime(rec.timestamp)
+        if (rec.type === 'user') {
+          const text = userText(rec)
+          const origin = str((rec.origin as { kind?: unknown } | undefined)?.kind)
+          if (text) {
+            if (
+              onMsg({
+                role: 'user',
+                text,
+                ...(at ? { at } : {}),
+                ...(origin ? { origin } : {}),
+              }) === false
+            )
+              return false
+          }
+        } else if (rec.type === 'assistant') {
+          const text = assistantText(rec)
+          if (text && onMsg({ role: 'assistant', text, ...(at ? { at } : {}) }) === false) return false
+          for (const tool of toolNames(rec)) {
+            if (onMsg({ role: 'tool', text: tool, tool, ...(at ? { at } : {}) }) === false) return false
+          }
+        }
+      },
+      keepClaudeMessages,
+    )
+  },
+
   async *toolText(path) {
     for await (const line of fileLines(path, keepClaudeTool)) {
       const content = (parseRecord(line)?.message as { content?: unknown } | undefined)?.content

@@ -13,6 +13,75 @@ import type { HandoffChain } from './session-handoffs.ts'
 
 /** Bumped whenever the tables or what a reader stores changes; an older database is dropped and rebuilt. */
 const SCHEMA = 5
+const OPEN_BUSY_RETRIES = 3
+
+// WHY: sessions triggers bump meta.sess_gen even when an older schema-5 sideby writes without touching text_short,
+// letting newer processes detect skew immediately and fall back + re-backfill instead of serving stale short-word hits.
+const SHORT_OBJECTS_DDL = [
+  'CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)',
+  "CREATE VIRTUAL TABLE IF NOT EXISTS text_short USING fts5(tokens, tokenize = 'unicode61 remove_diacritics 0', detail = 'none', content = '', contentless_delete = 1)",
+  "CREATE TRIGGER IF NOT EXISTS sessions_ai AFTER INSERT ON sessions BEGIN INSERT INTO meta(key, value) VALUES('sess_gen', '1') ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT); END",
+  "CREATE TRIGGER IF NOT EXISTS sessions_au AFTER UPDATE ON sessions BEGIN INSERT INTO meta(key, value) VALUES('sess_gen', '1') ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT); END",
+  "CREATE TRIGGER IF NOT EXISTS sessions_ad AFTER DELETE ON sessions BEGIN INSERT INTO meta(key, value) VALUES('sess_gen', '1') ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT); END",
+] as const
+const SHORT_REQUIRED_TRIGGERS = ['sessions_ai', 'sessions_au', 'sessions_ad'] as const
+
+function isShortCode(c: number): boolean {
+  return (
+    (c >= 48 && c <= 57) ||
+    (c >= 97 && c <= 122) ||
+    (c >= 65 && c <= 90) ||
+    (c >= 0x4e00 && c <= 0x9fff) ||
+    (c >= 0x3400 && c <= 0x4dbf) ||
+    (c >= 0x3041 && c <= 0x3096) ||
+    (c >= 0x309d && c <= 0x309f) ||
+    (c >= 0x30a1 && c <= 0x30fa) ||
+    (c >= 0x30fc && c <= 0x30ff) ||
+    (c >= 0xac00 && c <= 0xd7af) ||
+    (c >= 0xf900 && c <= 0xfaff)
+  )
+}
+
+function isShortIndexable(w: string): boolean {
+  if (w.length < 1 || w.length > 2) return false
+  for (let i = 0; i < w.length; i++) if (!isShortCode(w.charCodeAt(i))) return false
+  return true
+}
+
+// WHY: integer-keyed dedup avoids per-character string allocations while emitting every unique 1-char and 2-char
+// lowercased ASCII/CJK token once per session for millisecond-level short-word queries.
+export function shortTokens(parts: readonly string[]): string {
+  const seen = new Set<number>()
+  for (let p = 0; p < parts.length; p++) {
+    const text = parts[p]
+    if (!text) continue
+    let prev = 0
+    for (let i = 0; i < text.length; i++) {
+      let c = text.charCodeAt(i)
+      if (!isShortCode(c)) {
+        prev = 0
+        continue
+      }
+      if (c >= 65 && c <= 90) c += 32
+      seen.add(c)
+      if (prev) seen.add(prev * 65536 + c)
+      prev = c
+    }
+  }
+  if (!seen.size) return ''
+  const out: string[] = []
+  for (const k of seen) {
+    if (k < 65536) out.push(String.fromCharCode(k))
+    else out.push(String.fromCharCode(Math.floor(k / 65536), k & 0xffff))
+  }
+  return out.join(' ')
+}
+
+export function isSqliteBusy(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err)
+  const code = (err as { errcode?: number; code?: string } | undefined)?.errcode
+  return code === 5 || code === 6 || /database is locked|SQLITE_BUSY|SQLITE_LOCKED/i.test(msg)
+}
 
 type Sqlite = typeof import('node:sqlite')
 let sqlite: Promise<Sqlite | undefined> | undefined
@@ -96,6 +165,11 @@ export interface Outline {
   family: string
 }
 
+interface TopOutline extends Outline {
+  script: boolean
+  cwdGone: boolean
+}
+
 export interface Match extends Outline {
   /** Higher is better; 1 for a match that has no FTS rank (short words only). */
   relevance: number
@@ -158,14 +232,121 @@ export class HistoryIndex {
   readonly path: string
   readonly keepText: boolean
   readonly db: DatabaseSync
-  /** Goes up on every write, so callers can keep what they derived from the index until it changes. */
-  version = 0
+  #version = 0
+  #dataVersion = 0
+  #hasShortTable: boolean
+  #shortReady: boolean
   #stmts = new Map<string, StatementSync>()
+  #cacheVer = -1
+  #topOutlines?: readonly TopOutline[]
+  #distinctProjects?: string[]
+  #counts?: Map<string, { files: number; sessions: number; failed: number }>
+  #hasRowsCache?: boolean
 
-  private constructor(db: DatabaseSync, path: string, keepText: boolean) {
+  private constructor(
+    db: DatabaseSync,
+    path: string,
+    keepText: boolean,
+    hasShortTable: boolean,
+    shortReady: boolean,
+  ) {
     this.db = db
     this.path = path
     this.keepText = keepText
+    this.#hasShortTable = hasShortTable
+    if (path !== ':memory:') {
+      this.#dataVersion =
+        (db.prepare('PRAGMA data_version').get() as { data_version?: number } | undefined)?.data_version ?? 0
+      // WHY: compute shortReady AFTER reading PRAGMA data_version so a concurrent commit before constructor cannot hide under the newer data_version.
+      this.#shortReady = this.#computeShortReady()
+    } else {
+      this.#shortReady = shortReady
+    }
+  }
+
+  /** Goes up on every local or cross-process write, so callers can keep derived caches in sync. */
+  get version(): number {
+    this.#syncCache()
+    return this.#version
+  }
+
+  get shortReady(): boolean {
+    this.#syncCache()
+    return this.#shortReady
+  }
+
+  #bumpVersion(): void {
+    this.#version++
+  }
+
+  #readMeta(key: string): string | undefined {
+    const row = this.#q('SELECT value FROM meta WHERE key = ?').get(key) as { value: string } | undefined
+    return row?.value
+  }
+
+  #readGen(key: string): number {
+    return Number(this.#readMeta(key) ?? '0') || 0
+  }
+
+  #computeShortReady(): boolean {
+    if (!this.#hasShortTable) return false
+    return (
+      this.#readMeta('short_ready') === '1' && this.#readGen('short_sync_gen') === this.#readGen('sess_gen')
+    )
+  }
+
+  #syncCache(): void {
+    // WHY: detect commits made by other sideby processes via PRAGMA data_version so caches never stay stale across connections.
+    if (this.path !== ':memory:') {
+      const dv =
+        (this.#q('PRAGMA data_version').get() as { data_version?: number } | undefined)?.data_version ?? 0
+      if (dv !== this.#dataVersion) {
+        this.#dataVersion = dv
+        this.#version++
+        if (!this.#hasShortTable) {
+          const objs = this.#q(
+            "SELECT type, name FROM sqlite_master WHERE (type = 'table' AND name IN ('meta', 'text_short')) OR (type = 'trigger' AND name IN ('sessions_ai', 'sessions_au', 'sessions_ad'))",
+          ).all() as { type: string; name: string }[]
+          if (objs.length === 5) this.#hasShortTable = true
+        }
+        if (this.#hasShortTable) this.#shortReady = this.#computeShortReady()
+      }
+    }
+    if (this.#cacheVer === this.#version) return
+    this.#cacheVer = this.#version
+    this.#topOutlines = undefined
+    this.#distinctProjects = undefined
+    this.#counts = undefined
+    this.#hasRowsCache = undefined
+  }
+
+  #ensureWritableShort(): void {
+    if (this.#hasShortTable) return
+    // WHY: refuse writes when additive text_short migration previously hit SQLITE_BUSY until tables and triggers exist, keeping text and text_short consistent.
+    this.db.exec(SHORT_OBJECTS_DDL.join('; '))
+    this.#hasShortTable = true
+    this.#shortReady = this.#computeShortReady()
+  }
+
+  #withShortTx<T>(fn: () => T): T {
+    this.#ensureWritableShort()
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const syncedBefore = this.#readGen('short_sync_gen') === this.#readGen('sess_gen')
+      const out = fn()
+      if (syncedBefore) {
+        const afterSess = this.#readGen('sess_gen')
+        this.#q("INSERT OR REPLACE INTO meta(key, value) VALUES ('short_sync_gen', ?)").run(String(afterSess))
+      }
+      this.db.exec('COMMIT')
+      this.#shortReady = this.#computeShortReady()
+      return out
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK')
+      } catch {}
+      throw err
+    }
   }
 
   /**
@@ -183,89 +364,152 @@ export class HistoryIndex {
       // Create the file at mode 600 before SQLite opens it: SQLite gives its journal files the same mode.
       await plainFile(path)
     }
-    let db: DatabaseSync
-    try {
-      db = new mod.DatabaseSync(path)
-      db.exec('PRAGMA busy_timeout = 5000')
-      let v = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
-      if (v !== SCHEMA && v !== 0 && path !== ':memory:') {
-        // An older database is deleted, not emptied: dropped tables leave their old text in the file's free pages.
-        db.close()
-        await HistoryIndex.remove(path)
-        await plainFile(path)
+    let db: DatabaseSync | undefined
+    let hasShortTable = false
+    let shortReady = false
+    for (let attempt = 0; ; attempt++) {
+      try {
         db = new mod.DatabaseSync(path)
-        db.exec('PRAGMA busy_timeout = 5000')
-        v = 0
-      }
-      if (path !== ':memory:') {
-        db.exec('PRAGMA journal_mode = WAL')
-        // WHY: WAL mode with NORMAL synchronous avoids per-commit fsync overhead while remaining crash-safe; larger cache and temp_store speed up FTS5 and index scans.
-        db.exec('PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000')
-      }
-      if (v !== SCHEMA) {
-        db.exec(`DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS sessions; DROP TABLE IF EXISTS text;`)
-        db.exec(`
-          CREATE TABLE files(path TEXT PRIMARY KEY, account TEXT NOT NULL, sig TEXT NOT NULL, state TEXT NOT NULL);
-          CREATE TABLE sessions(
-            id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, account TEXT NOT NULL, account_label TEXT NOT NULL,
-            family TEXT NOT NULL, session_id TEXT NOT NULL, cwd TEXT NOT NULL, project TEXT NOT NULL,
-            cwd_gone INTEGER NOT NULL, title TEXT NOT NULL, title_from TEXT NOT NULL, first_prompt TEXT NOT NULL,
-            branch TEXT NOT NULL, model TEXT NOT NULL, started_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-            messages INTEGER NOT NULL, script INTEGER NOT NULL, parent TEXT NOT NULL);
-          CREATE INDEX sessions_updated ON sessions(updated_at);
-          CREATE INDEX sessions_sid ON sessions(session_id);
-          CREATE INDEX sessions_list ON sessions(parent, script, project, updated_at, cwd_gone, family, account);
-          CREATE INDEX sessions_places ON sessions(cwd, project, cwd_gone) WHERE cwd != '';
-          CREATE INDEX sessions_recent ON sessions(parent, script, updated_at DESC, id DESC, project, account, family);
-          CREATE INDEX sessions_account_label ON sessions(account, account_label);
-          CREATE INDEX sessions_account_titles ON sessions(account, title_from, session_id, title);
-          CREATE INDEX sessions_parent_account ON sessions(parent, account) WHERE parent != '';
-          CREATE INDEX files_account ON files(account, state);
-          CREATE VIRTUAL TABLE text USING fts5(title, place, prompts, replies, tokenize = 'trigram');
-          PRAGMA user_version = ${SCHEMA};`)
-      } else {
-        // WHY: upgrade existing databases idempotently without rebuilding so places(), relabel(), recent(), setHostTitles(), counts() and children() avoid scanning the full sessions/files tables.
-        const existing = new Set(
-          (db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all() as { name: string }[]).map(
-            (r) => r.name,
-          ),
-        )
-        const extraIndexes: [string, string][] = [
-          [
-            'sessions_places',
-            "CREATE INDEX IF NOT EXISTS sessions_places ON sessions(cwd, project, cwd_gone) WHERE cwd != ''",
-          ],
-          [
-            'sessions_recent',
-            'CREATE INDEX IF NOT EXISTS sessions_recent ON sessions(parent, script, updated_at DESC, id DESC, project, account, family)',
-          ],
-          [
-            'sessions_account_label',
-            'CREATE INDEX IF NOT EXISTS sessions_account_label ON sessions(account, account_label)',
-          ],
-          [
-            'sessions_account_titles',
-            'CREATE INDEX IF NOT EXISTS sessions_account_titles ON sessions(account, title_from, session_id, title)',
-          ],
-          [
-            'sessions_parent_account',
-            "CREATE INDEX IF NOT EXISTS sessions_parent_account ON sessions(parent, account) WHERE parent != ''",
-          ],
-          ['files_account', 'CREATE INDEX IF NOT EXISTS files_account ON files(account, state)'],
-        ]
-        const missing = extraIndexes.filter(([name]) => !existing.has(name)).map(([, sql]) => sql)
-        if (missing.length) {
-          try {
-            db.exec(missing.join('; '))
-          } catch {
-            // WHY: if another sideby holds a write lock during additive index upgrade, keep the open DB usable; next open retries.
+        // WHY: cap busy_timeout at 2s so DatabaseSync never freezes the Panel event loop for long lock storms.
+        db.exec('PRAGMA busy_timeout = 2000')
+        let v = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
+        if (v !== SCHEMA && v !== 0 && path !== ':memory:') {
+          // An older database is deleted, not emptied: dropped tables leave their old text in the file's free pages.
+          db.close()
+          db = undefined
+          await HistoryIndex.remove(path)
+          await plainFile(path)
+          db = new mod.DatabaseSync(path)
+          db.exec('PRAGMA busy_timeout = 2000')
+          v = 0
+        }
+        if (path !== ':memory:') {
+          if (v !== SCHEMA) db.exec('PRAGMA auto_vacuum = INCREMENTAL')
+          db.exec('PRAGMA journal_mode = WAL')
+          // WHY: WAL + NORMAL avoids per-commit fsync; 64MB cache and 256MB mmap eliminate syscall copies on reads.
+          db.exec(
+            'PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -64000; PRAGMA mmap_size = 268435456',
+          )
+        }
+        if (v !== SCHEMA) {
+          db.exec(
+            `DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS sessions; DROP TABLE IF EXISTS text; DROP TABLE IF EXISTS text_short; DROP TABLE IF EXISTS meta;`,
+          )
+          db.exec(`
+            CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE files(path TEXT PRIMARY KEY, account TEXT NOT NULL, sig TEXT NOT NULL, state TEXT NOT NULL);
+            CREATE TABLE sessions(
+              id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, account TEXT NOT NULL, account_label TEXT NOT NULL,
+              family TEXT NOT NULL, session_id TEXT NOT NULL, cwd TEXT NOT NULL, project TEXT NOT NULL,
+              cwd_gone INTEGER NOT NULL, title TEXT NOT NULL, title_from TEXT NOT NULL, first_prompt TEXT NOT NULL,
+              branch TEXT NOT NULL, model TEXT NOT NULL, started_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+              messages INTEGER NOT NULL, script INTEGER NOT NULL, parent TEXT NOT NULL);
+            CREATE INDEX sessions_updated ON sessions(updated_at);
+            CREATE INDEX sessions_sid ON sessions(session_id);
+            CREATE INDEX sessions_list ON sessions(parent, script, project, updated_at, cwd_gone, family, account);
+            CREATE INDEX sessions_places ON sessions(cwd, project, cwd_gone) WHERE cwd != '';
+            CREATE INDEX sessions_recent ON sessions(parent, script, updated_at DESC, id DESC, project, account, family);
+            CREATE INDEX sessions_account_label ON sessions(account, account_label);
+            CREATE INDEX sessions_account_titles ON sessions(account, title_from, session_id, title);
+            CREATE INDEX sessions_parent_account ON sessions(parent, account) WHERE parent != '';
+            CREATE INDEX files_account ON files(account, state);
+            CREATE VIRTUAL TABLE text USING fts5(title, place, prompts, replies, tokenize = 'trigram');
+            ${SHORT_OBJECTS_DDL.join(';\n            ')};
+            INSERT INTO meta(key, value) VALUES ('short_ready', '1'), ('sess_gen', '0'), ('short_sync_gen', '0');
+            PRAGMA user_version = ${SCHEMA};`)
+          hasShortTable = true
+          shortReady = true
+        } else {
+          // WHY: upgrade existing databases idempotently without rebuilding so places(), relabel(), recent(), setHostTitles(), counts(), children() and short-word queries avoid full table scans.
+          const objects = db
+            .prepare("SELECT type, name FROM sqlite_master WHERE type IN ('index', 'table', 'trigger')")
+            .all() as {
+            type: string
+            name: string
+          }[]
+          const existingIdx = new Set(objects.filter((r) => r.type === 'index').map((r) => r.name))
+          const existingTbl = new Set(objects.filter((r) => r.type === 'table').map((r) => r.name))
+          const existingTrg = new Set(objects.filter((r) => r.type === 'trigger').map((r) => r.name))
+          const extraIndexes: [string, string][] = [
+            [
+              'sessions_places',
+              "CREATE INDEX IF NOT EXISTS sessions_places ON sessions(cwd, project, cwd_gone) WHERE cwd != ''",
+            ],
+            [
+              'sessions_recent',
+              'CREATE INDEX IF NOT EXISTS sessions_recent ON sessions(parent, script, updated_at DESC, id DESC, project, account, family)',
+            ],
+            [
+              'sessions_account_label',
+              'CREATE INDEX IF NOT EXISTS sessions_account_label ON sessions(account, account_label)',
+            ],
+            [
+              'sessions_account_titles',
+              'CREATE INDEX IF NOT EXISTS sessions_account_titles ON sessions(account, title_from, session_id, title)',
+            ],
+            [
+              'sessions_parent_account',
+              "CREATE INDEX IF NOT EXISTS sessions_parent_account ON sessions(parent, account) WHERE parent != ''",
+            ],
+            ['files_account', 'CREATE INDEX IF NOT EXISTS files_account ON files(account, state)'],
+          ]
+          const missing = extraIndexes.filter(([name]) => !existingIdx.has(name)).map(([, sql]) => sql)
+          const needShort =
+            !existingTbl.has('meta') ||
+            !existingTbl.has('text_short') ||
+            SHORT_REQUIRED_TRIGGERS.some((name) => !existingTrg.has(name))
+          if (needShort) missing.push(...SHORT_OBJECTS_DDL)
+          if (missing.length) {
+            try {
+              db.exec(missing.join('; '))
+              existingTbl.add('meta')
+              existingTbl.add('text_short')
+              for (const name of SHORT_REQUIRED_TRIGGERS) existingTrg.add(name)
+            } catch {
+              // WHY: if another sideby holds a write lock during additive index upgrade, keep the open DB usable; next open retries.
+            }
+          }
+          hasShortTable =
+            existingTbl.has('text_short') &&
+            existingTbl.has('meta') &&
+            SHORT_REQUIRED_TRIGGERS.every((name) => existingTrg.has(name))
+          if (hasShortTable) {
+            const readVal = (k: string) =>
+              (db!.prepare('SELECT value FROM meta WHERE key = ?').get(k) as { value: string } | undefined)
+                ?.value
+            const ready = readVal('short_ready') === '1'
+            const sessGen = Number(readVal('sess_gen') ?? '0') || 0
+            const syncGen = Number(readVal('short_sync_gen') ?? '0') || 0
+            if (ready && sessGen === syncGen) {
+              shortReady = true
+            } else if (!ready) {
+              const anySession = db.prepare('SELECT 1 FROM sessions LIMIT 1').get()
+              if (!anySession) {
+                try {
+                  db.prepare(
+                    "INSERT OR REPLACE INTO meta(key, value) VALUES ('short_ready', '1'), ('short_sync_gen', ?)",
+                  ).run(String(sessGen))
+                  shortReady = true
+                } catch {}
+              }
+            }
           }
         }
+        break
+      } catch (err) {
+        try {
+          db?.close()
+        } catch {}
+        db = undefined
+        if (isSqliteBusy(err) && attempt < OPEN_BUSY_RETRIES) {
+          await new Promise((r) => setTimeout(r, 100 * 2 ** attempt))
+          continue
+        }
+        if (isSqliteBusy(err)) throw err
+        return undefined
       }
-    } catch {
-      return undefined
     }
-    return new HistoryIndex(db, path, keepText)
+    return new HistoryIndex(db!, path, keepText, hasShortTable, shortReady)
   }
 
   /** Deletes the database file and its journal files (a link among them is removed, never what it points to). */
@@ -301,6 +545,111 @@ export class HistoryIndex {
     return s
   }
 
+  /** True when the database already holds at least one indexed record file. */
+  hasRows(): boolean {
+    this.#syncCache()
+    if (this.#hasRowsCache === undefined)
+      this.#hasRowsCache = this.#q('SELECT 1 FROM files LIMIT 1').get() !== undefined
+    return this.#hasRowsCache
+  }
+
+  /** WHY: backfill text_short on existing DBs in small atomic batches with zero lock wait so upgrades never stall or race concurrent writers. */
+  backfillShortStep(limit = 200): { done: boolean; processed: number } {
+    this.#syncCache()
+    if (this.#hasShortTable && this.#shortReady) return { done: true, processed: 0 }
+    this.db.exec('PRAGMA busy_timeout = 0')
+    try {
+      // WHY: retry additive table/trigger creation with zero lock wait when initial open hit SQLITE_BUSY on a quiet DB.
+      if (!this.#hasShortTable) this.#ensureWritableShort()
+      this.db.exec('BEGIN IMMEDIATE')
+      try {
+        const sessGen = this.#readGen('sess_gen')
+        const syncGen = this.#readGen('short_sync_gen')
+        const ready = this.#readMeta('short_ready') === '1'
+        if (ready && syncGen === sessGen) {
+          this.db.exec('COMMIT')
+          this.#shortReady = true
+          return { done: true, processed: 0 }
+        }
+        let cursor = Number(this.#readMeta('short_cursor') ?? '0') || 0
+        if (syncGen !== sessGen) {
+          // WHY: an older schema-5 process modified sessions without updating text_short; wipe and restart cleanly from rowid 0.
+          this.#q("INSERT INTO text_short(text_short) VALUES ('delete-all')").run()
+          this.#q("INSERT OR REPLACE INTO meta(key, value) VALUES ('short_cursor', '0')").run()
+          this.#q("INSERT OR REPLACE INTO meta(key, value) VALUES ('short_ready', '0')").run()
+          this.#q("INSERT OR REPLACE INTO meta(key, value) VALUES ('short_sync_gen', ?)").run(String(sessGen))
+          cursor = 0
+        }
+        const rows = this.#q(
+          'SELECT rowid, title, place, prompts, replies FROM text WHERE rowid > ? ORDER BY rowid ASC LIMIT ?',
+        ).all(cursor, limit) as {
+          rowid: number
+          title: string
+          place: string
+          prompts: string
+          replies: string
+        }[]
+        let last = cursor
+        for (const r of rows) {
+          this.#q('DELETE FROM text_short WHERE rowid = ?').run(r.rowid)
+          this.#q('INSERT INTO text_short(rowid, tokens) VALUES (?, ?)').run(
+            r.rowid,
+            shortTokens([r.title, r.place, r.prompts, r.replies]),
+          )
+          last = r.rowid
+        }
+        const done = rows.length < limit
+        if (rows.length)
+          this.#q("INSERT OR REPLACE INTO meta(key, value) VALUES ('short_cursor', ?)").run(String(last))
+        if (done) {
+          this.#q("INSERT OR REPLACE INTO meta(key, value) VALUES ('short_ready', '1')").run()
+          this.#q("INSERT OR REPLACE INTO meta(key, value) VALUES ('short_sync_gen', ?)").run(String(sessGen))
+        }
+        this.db.exec('COMMIT')
+        if (done) this.#shortReady = true
+        return { done, processed: rows.length }
+      } catch (err) {
+        try {
+          this.db.exec('ROLLBACK')
+        } catch {}
+        throw err
+      }
+    } finally {
+      try {
+        this.db.exec('PRAGMA busy_timeout = 2000')
+      } catch {}
+    }
+  }
+
+  /** WHY: merge fragmented FTS5 segments and incrementally reclaim freelist pages once after heavy write churn. */
+  maintain(force = false): boolean {
+    if (!this.#hasShortTable || this.path === ':memory:') return false
+    if (!force) {
+      const done = this.#q("SELECT value FROM meta WHERE key = 'opt_v1'").get() as
+        | { value: string }
+        | undefined
+      if (done?.value === '1') return false
+    }
+    this.db.exec("INSERT INTO text(text) VALUES ('optimize')")
+    this.db.exec("INSERT INTO text_short(text_short) VALUES ('optimize')")
+    this.#q("INSERT OR REPLACE INTO meta(key, value) VALUES ('opt_v1', '1')").run()
+    this.db.exec('PRAGMA incremental_vacuum(2000)')
+    return true
+  }
+
+  #refreshShort(rowid: number): void {
+    if (!this.#hasShortTable) return
+    const t = this.#q('SELECT title, place, prompts, replies FROM text WHERE rowid = ?').get(rowid) as
+      | { title: string; place: string; prompts: string; replies: string }
+      | undefined
+    if (!t) return
+    this.#q('DELETE FROM text_short WHERE rowid = ?').run(rowid)
+    this.#q('INSERT INTO text_short(rowid, tokens) VALUES (?, ?)').run(
+      rowid,
+      shortTokens([t.title, t.place, t.prompts, t.replies]),
+    )
+  }
+
   /** The signature each known record file was read at, with its Account. */
   fileSigs(): Map<string, { sig: string; account: string }> {
     const out = new Map<string, { sig: string; account: string }>()
@@ -317,6 +666,7 @@ export class HistoryIndex {
     const old = this.#q('SELECT id FROM sessions WHERE path = ?').get(path) as { id: number } | undefined
     if (!old) return
     this.#q('DELETE FROM text WHERE rowid = ?').run(old.id)
+    if (this.#hasShortTable) this.#q('DELETE FROM text_short WHERE rowid = ?').run(old.id)
     this.#q('DELETE FROM sessions WHERE id = ?').run(old.id)
   }
 
@@ -355,13 +705,23 @@ export class HistoryIndex {
       s.script ? 1 : 0,
       s.parent ?? '',
     )
+    const rowId = Number(r.lastInsertRowid)
+    const title = s.title ?? ''
+    const place = placeText(input.project, s.cwd ?? '', s.branch ?? '', input.accountLabel, input.account)
+    const prompts = this.keepText ? s.prompts.join('\n') : ''
+    const replies = this.keepText ? s.replies.join('\n') : ''
     this.#q('INSERT INTO text(rowid, title, place, prompts, replies) VALUES (?, ?, ?, ?, ?)').run(
-      Number(r.lastInsertRowid),
-      s.title ?? '',
-      placeText(input.project, s.cwd ?? '', s.branch ?? '', input.accountLabel, input.account),
-      this.keepText ? s.prompts.join('\n') : '',
-      this.keepText ? s.replies.join('\n') : '',
+      rowId,
+      title,
+      place,
+      prompts,
+      replies,
     )
+    if (this.#hasShortTable)
+      this.#q('INSERT INTO text_short(rowid, tokens) VALUES (?, ?)').run(
+        rowId,
+        shortTokens([title, place, prompts, replies]),
+      )
   }
 
   /** Stores one record file: its Session, or that it holds none (`session` undefined). */
@@ -372,15 +732,10 @@ export class HistoryIndex {
   /** WHY: commit multiple parsed record files in one SQLite transaction to avoid per-file WAL/FTS5 sync overhead. */
   putBatch(items: readonly PutItem[]): void {
     if (!items.length) return
-    this.db.exec('BEGIN IMMEDIATE')
-    try {
+    this.#withShortTx(() => {
       for (const item of items) this.#writeOne(item)
-      this.db.exec('COMMIT')
-      this.version++
-    } catch (err) {
-      this.db.exec('ROLLBACK')
-      throw err
-    }
+    })
+    this.#bumpVersion()
   }
 
   /** Gives each Account's Sessions its current label, in the rows and in the searchable place, where it changed. */
@@ -392,8 +747,7 @@ export class HistoryIndex {
       }[]
     ).filter((r) => labels.has(r.account) && labels.get(r.account) !== r.label)
     if (!stale.length) return
-    this.db.exec('BEGIN IMMEDIATE')
-    try {
+    this.#withShortTx(() => {
       for (const { account } of stale) {
         const label = labels.get(account)!
         const rows = this.#q('SELECT id, project, cwd, branch FROM sessions WHERE account = ?').all(
@@ -405,18 +759,16 @@ export class HistoryIndex {
           branch: string
         }[]
         this.#q('UPDATE sessions SET account_label = ? WHERE account = ?').run(label, account)
-        for (const r of rows)
+        for (const r of rows) {
           this.#q('UPDATE text SET place = ? WHERE rowid = ?').run(
             placeText(r.project, r.cwd, r.branch, label, account),
             r.id,
           )
+          this.#refreshShort(r.id)
+        }
       }
-      this.db.exec('COMMIT')
-      this.version++
-    } catch (err) {
-      this.db.exec('ROLLBACK')
-      throw err
-    }
+    })
+    this.#bumpVersion()
   }
 
   /** Every working directory Sessions were recorded in, with the Project and folder state stored for it. */
@@ -432,8 +784,7 @@ export class HistoryIndex {
 
   /** Moves the Sessions recorded in `cwd` under `from` to Project `to`, with the folder state `gone`. */
   moveProject(cwd: string, from: string, to: string, gone: boolean): void {
-    this.db.exec('BEGIN IMMEDIATE')
-    try {
+    this.#withShortTx(() => {
       const rows = this.#q(
         'SELECT id, branch, account_label AS label, account FROM sessions WHERE cwd = ? AND project = ?',
       ).all(cwd, from) as { id: number; branch: string; label: string; account: string }[]
@@ -443,17 +794,15 @@ export class HistoryIndex {
         cwd,
         from,
       )
-      for (const r of rows)
+      for (const r of rows) {
         this.#q('UPDATE text SET place = ? WHERE rowid = ?').run(
           placeText(to, cwd, r.branch, r.label, r.account),
           r.id,
         )
-      this.db.exec('COMMIT')
-      this.version++
-    } catch (err) {
-      this.db.exec('ROLLBACK')
-      throw err
-    }
+        this.#refreshShort(r.id)
+      }
+    })
+    this.#bumpVersion()
   }
 
   /** Stores that a record file could not be read, so it is tried again only once it changes. */
@@ -464,24 +813,20 @@ export class HistoryIndex {
       sig,
       'fail',
     )
+    this.#bumpVersion()
   }
 
   /** Forgets record files that are gone. */
   remove(paths: Iterable<string>): void {
     const list = [...paths]
     if (!list.length) return
-    this.db.exec('BEGIN IMMEDIATE')
-    try {
+    this.#withShortTx(() => {
       for (const p of list) {
         this.#dropSession(p)
         this.#q('DELETE FROM files WHERE path = ?').run(p)
       }
-      this.db.exec('COMMIT')
-      this.version++
-    } catch (err) {
-      this.db.exec('ROLLBACK')
-      throw err
-    }
+    })
+    this.#bumpVersion()
   }
 
   /** Sets the Host's own title of an Account's Sessions kept apart from the record (Codex), unless the user named one. */
@@ -496,19 +841,23 @@ export class HistoryIndex {
       return t && t !== r.title
     })
     if (!changed.length) return
-    this.db.exec('BEGIN IMMEDIATE')
-    try {
+    const applied = this.#withShortTx(() => {
+      let n = 0
       for (const r of changed) {
         const t = titles.get(r.sid)!
-        this.#q("UPDATE sessions SET title = ?, title_from = 'host' WHERE id = ?").run(t, r.id)
-        this.#q('UPDATE text SET title = ? WHERE rowid = ?').run(t, r.id)
+        // WHY: re-match account, session_id and title_from under the write lock so concurrent rowid reuse cannot misapply a title.
+        const res = this.#q(
+          "UPDATE sessions SET title = ?, title_from = 'host' WHERE id = ? AND account = ? AND session_id = ? AND title_from != 'user'",
+        ).run(t, r.id, account, r.sid)
+        if (Number(res.changes) > 0) {
+          this.#q('UPDATE text SET title = ? WHERE rowid = ?').run(t, r.id)
+          this.#refreshShort(r.id)
+          n++
+        }
       }
-      this.db.exec('COMMIT')
-      this.version++
-    } catch (err) {
-      this.db.exec('ROLLBACK')
-      throw err
-    }
+      return n
+    })
+    if (applied > 0) this.#bumpVersion()
   }
 
   /**
@@ -555,9 +904,10 @@ export class HistoryIndex {
       return { chain, safeTitle: safeArgTitle(chain.title).title, hasDup }
     })
     if (!handedOverIds.size) return { ids: new Set(), updates: [] }
+    // WHY: unary `+parent` steers SQLite to look up session_id via sessions_sid instead of scanning all top-level rows in sessions_recent.
     const rows = this.#q(
       `SELECT id, session_id AS sid, title, title_from AS titleFrom, first_prompt AS firstPrompt FROM sessions
-       WHERE parent = '' AND session_id IN (SELECT value FROM json_each(?))`,
+       WHERE +parent = '' AND session_id IN (SELECT value FROM json_each(?))`,
     ).all(JSON.stringify([...allIds])) as {
       id: number
       sid: string
@@ -714,24 +1064,21 @@ export class HistoryIndex {
     updates: readonly { id: number; sid: string; prevTitle: string; prevFrom: TitleSource; title: string }[]
   }): void {
     if (!plan.updates.length) return
-    this.db.exec('BEGIN IMMEDIATE')
-    let applied = 0
-    try {
+    const applied = this.#withShortTx(() => {
+      let n = 0
       for (const u of plan.updates) {
         const res = this.#q(
           "UPDATE sessions SET title = ?, title_from = 'host' WHERE id = ? AND session_id = ? AND title = ? AND title_from = ?",
         ).run(u.title, u.id, u.sid, u.prevTitle, u.prevFrom)
         if (Number(res.changes) > 0) {
           this.#q('UPDATE text SET title = ? WHERE rowid = ?').run(u.title, u.id)
-          applied++
+          this.#refreshShort(u.id)
+          n++
         }
       }
-      this.db.exec('COMMIT')
-      if (applied > 0) this.version++
-    } catch (err) {
-      this.db.exec('ROLLBACK')
-      throw err
-    }
+      return n
+    })
+    if (applied > 0) this.#bumpVersion()
   }
 
   /** SQL for the filters, over the columns `col` names (a table alias, or the parent-or-self of a match). */
@@ -801,14 +1148,59 @@ export class HistoryIndex {
    * shorter ones are matched with LIKE. Subagent Sessions count for their parent (filters then apply to the parent).
    */
   match(words: string[], f: Filters): Match[] {
-    const { conds, args, rank } = this.#textConds(words)
+    this.#syncCache()
     // Lift a matching subagent Session to its parent, and apply the filters to whichever row stands for it.
     const where = this.#where(f, (n) => `coalesce(p.${n}, s.${n})`)
     const lift = `LEFT JOIN sessions p ON s.parent != '' AND p.account = s.account AND p.session_id = s.parent AND p.parent = ''`
-    const hasLong = words.some(long)
-    // WHY: for short-word-only queries (1-2 chars, constant relevance 1.0), check lightweight sessions metadata first
+    const longs = words.filter(long)
+    const shorts = words.filter((x) => !long(x))
+    const indexedShorts = this.#shortReady ? shorts.filter(isShortIndexable) : []
+    const fallbackShorts = this.#shortReady ? shorts.filter((w) => !isShortIndexable(w)) : shorts
+    const shortQuery = indexedShorts.length
+      ? indexedShorts.map((w) => phrase(w.toLowerCase())).join(' ')
+      : undefined
+    // WHY: short-word-only queries routed through text_short FTS5 answer in <1ms instead of scanning text_content blobs.
+    if (shortQuery && !longs.length && !fallbackShorts.length) {
+      return this.#q(
+        `WITH hits(id) AS MATERIALIZED (SELECT rowid FROM text_short WHERE text_short MATCH ?)
+         SELECT coalesce(p.id, s.id) AS id, 1.0 AS relevance, coalesce(p.title, s.title) AS title,
+                coalesce(p.updated_at, s.updated_at) AS updatedAt, coalesce(p.project, s.project) AS project,
+                coalesce(p.account, s.account) AS account, coalesce(p.family, s.family) AS family
+         FROM hits h JOIN sessions s ON s.id = h.id
+         ${lift}
+         WHERE ${where.sql} GROUP BY 1`,
+      )
+        .all(shortQuery, ...where.args)
+        .map((r) => {
+          const m = r as {
+            id: number
+            relevance: number
+            title: string
+            updatedAt: number
+            project: string
+            account: string
+            family: string
+          }
+          return {
+            id: m.id,
+            relevance: 1,
+            title: m.title,
+            updatedAt: m.updatedAt,
+            project: m.project,
+            account: m.account,
+            family: m.family,
+          }
+        })
+    }
+    const { conds, args, rank } = this.#textConds(longs.concat(fallbackShorts))
+    const hasLong = longs.length > 0
+    if (shortQuery) {
+      conds.unshift('text.rowid IN (SELECT rowid FROM text_short WHERE text_short MATCH ?)')
+      args.unshift(shortQuery)
+    }
+    // WHY: for short-word-only fallback queries without text_short, check lightweight sessions metadata first
     // so rows already matching title/place skip reading multi-MB FTS5 text blobs from disk.
-    if (conds.length > 0 && !hasLong && words.every((w) => !/\s/.test(w))) {
+    if (conds.length > 0 && !hasLong && !shortQuery && words.every((w) => !/\s/.test(w))) {
       const metaConds: string[] = []
       const metaArgs: string[] = []
       for (const w of words) {
@@ -896,7 +1288,7 @@ export class HistoryIndex {
     }
     // With short words only there is no index to ask, and LIKE reads every row's text: read only the rows the
     // filters keep.
-    const scoped = conds.length > 0 && !hasLong && where.sql !== '1'
+    const scoped = conds.length > 0 && !hasLong && !shortQuery && where.sql !== '1'
     const scope = scoped ? `text.rowid IN (SELECT s.id FROM sessions s ${lift} WHERE ${where.sql}) AND ` : ''
     return this.#q(
       `WITH hits(id, rel) AS MATERIALIZED (SELECT text.rowid, ${rank} FROM text WHERE ${scope}${conds.join(' AND ') || '1'})
@@ -943,24 +1335,64 @@ export class HistoryIndex {
     return r?.id
   }
 
+  #getTopOutlines(): readonly TopOutline[] {
+    this.#syncCache()
+    if (!this.#topOutlines) {
+      const raw = this.#q(
+        `SELECT id, updated_at AS updatedAt, project, account, family, script, cwd_gone AS cwdGone
+         FROM sessions WHERE parent = '' ORDER BY updated_at DESC, id DESC`,
+      ).all() as {
+        id: number
+        updatedAt: number
+        project: string
+        account: string
+        family: string
+        script: number
+        cwdGone: number
+      }[]
+      this.#topOutlines = raw.map((r) => ({
+        id: r.id,
+        updatedAt: r.updatedAt,
+        project: r.project,
+        account: r.account,
+        family: r.family,
+        script: r.script === 1,
+        cwdGone: r.cwdGone === 1,
+      }))
+    }
+    return this.#topOutlines
+  }
+
+  #filterTop(f: Filters): TopOutline[] {
+    const all = this.#getTopOutlines()
+    const projSet = f.projects ? new Set(f.projects) : undefined
+    const out: TopOutline[] = []
+    for (let i = 0; i < all.length; i++) {
+      const o = all[i]!
+      if (!f.scripts && o.script) continue
+      if (f.project !== undefined && o.project !== f.project) continue
+      if (projSet && !projSet.has(o.project)) continue
+      if (f.family && o.family !== f.family) continue
+      if (f.account && o.account !== f.account) continue
+      if (f.since && o.updatedAt < f.since) continue
+      out.push(o)
+    }
+    return out
+  }
+
   /** Top-level Sessions matching the filters, newest first. */
   recent(f: Filters, limit: number, offset: number): { rows: SessionRow[]; total: number } {
-    const w = this.#where(f)
-    const base = `FROM sessions s WHERE s.parent = '' AND ${w.sql}`
-    const total = (this.#q(`SELECT count(*) AS n ${base}`).get(...w.args) as { n: number }).n
-    const rows = this.#q(`SELECT ${COLS} ${base} ORDER BY s.updated_at DESC LIMIT ? OFFSET ?`)
-      .all(...w.args, limit, offset)
-      .map((r) => toRow(r as Record<string, unknown>))
-    return { rows, total }
+    const matched = this.#filterTop(f)
+    const ids = matched.slice(offset, offset + limit).map((o) => o.id)
+    if (!ids.length) return { rows: [], total: matched.length }
+    const byId = new Map(this.rows(ids).map((r) => [r.id, r]))
+    const rows = ids.map((id) => byId.get(id)!).filter(Boolean)
+    return { rows, total: matched.length }
   }
 
   /** What grouping needs of every top-level Session matching the filters, newest first. */
   outline(f: Filters): Outline[] {
-    const w = this.#where(f)
-    return this.#q(
-      `SELECT id, updated_at AS updatedAt, project, account, family FROM sessions s
-       WHERE s.parent = '' AND ${w.sql} ORDER BY s.updated_at DESC, s.id DESC`,
-    ).all(...w.args) as unknown as Outline[]
+    return this.#filterTop(f)
   }
 
   /** The same for the given Session ids. */
@@ -1067,30 +1499,50 @@ export class HistoryIndex {
 
   /** WHY: distinct top-level projects for short-name resolution without projects()'s GROUP BY + ORDER BY sort. */
   distinctProjects(): string[] {
-    return (
-      this.#q("SELECT DISTINCT project FROM sessions WHERE parent = ''").all() as { project: string }[]
-    ).map((r) => r.project)
+    this.#syncCache()
+    if (!this.#distinctProjects) {
+      const seen = new Set<string>()
+      for (const o of this.#getTopOutlines()) seen.add(o.project)
+      this.#distinctProjects = [...seen]
+    }
+    return this.#distinctProjects
   }
 
   /** Every Project with how many top-level Sessions it has and their last activity. */
   projects(f: Filters): { project: string; sessions: number; updatedAt: number; gone: boolean }[] {
-    const w = this.#where({ ...f, project: undefined })
-    return (
-      this.#q(
-        `SELECT project, count(*) AS sessions, max(updated_at) AS updatedAt, min(cwd_gone) AS gone
-         FROM sessions s WHERE s.parent = '' AND ${w.sql} GROUP BY project ORDER BY updatedAt DESC`,
-      ).all(...w.args) as { project: string; sessions: number; updatedAt: number; gone: number }[]
-    ).map((r) => ({ ...r, gone: Boolean(r.gone) }))
+    const matched = this.#filterTop({ ...f, project: undefined })
+    const byProj = new Map<string, { project: string; sessions: number; updatedAt: number; gone: boolean }>()
+    for (let i = 0; i < matched.length; i++) {
+      const o = matched[i]!
+      const cur = byProj.get(o.project)
+      if (cur) {
+        cur.sessions++
+        if (o.updatedAt > cur.updatedAt) cur.updatedAt = o.updatedAt
+        if (!o.cwdGone) cur.gone = false
+      } else {
+        byProj.set(o.project, {
+          project: o.project,
+          sessions: 1,
+          updatedAt: o.updatedAt,
+          gone: o.cwdGone,
+        })
+      }
+    }
+    return [...byProj.values()].sort((a, b) => b.updatedAt - a.updatedAt)
   }
 
   /** Per Account: record files known, Sessions stored, files that could not be read. */
   counts(): Map<string, { files: number; sessions: number; failed: number }> {
-    const out = new Map<string, { files: number; sessions: number; failed: number }>()
-    for (const r of this.#q(
-      `SELECT account, count(*) AS files, sum(state = 'ok') AS sessions, sum(state = 'fail') AS failed
-       FROM files GROUP BY account`,
-    ).all() as { account: string; files: number; sessions: number; failed: number }[])
-      out.set(r.account, { files: r.files, sessions: r.sessions ?? 0, failed: r.failed ?? 0 })
-    return out
+    this.#syncCache()
+    if (!this.#counts) {
+      const out = new Map<string, { files: number; sessions: number; failed: number }>()
+      for (const r of this.#q(
+        `SELECT account, count(*) AS files, sum(state = 'ok') AS sessions, sum(state = 'fail') AS failed
+         FROM files GROUP BY account`,
+      ).all() as { account: string; files: number; sessions: number; failed: number }[])
+        out.set(r.account, { files: r.files, sessions: r.sessions ?? 0, failed: r.failed ?? 0 })
+      this.#counts = out
+    }
+    return this.#counts
   }
 }

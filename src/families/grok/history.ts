@@ -190,6 +190,29 @@ export const grokHistory: HistoryReader = {
     }
   },
 
+  async scanMessages(path, onMsg) {
+    await scanLines(
+      path,
+      (line) => {
+        const rec = parseRecord(line) as Rec | undefined
+        if (!rec || (rec.type !== 'user' && rec.type !== 'assistant')) return
+        const at = isoTime((rec as Record<string, unknown>).timestamp)
+        const when = at ? { at } : {}
+        if (rec.type === 'user') {
+          const text = promptOf(rec)
+          if (text && onMsg({ role: 'user', text, ...when }) === false) return false
+        } else {
+          const text = replyOf(rec)
+          if (text && onMsg({ role: 'assistant', text, ...when }) === false) return false
+          for (const tool of toolNames(rec)) {
+            if (onMsg({ role: 'tool', text: tool, tool, ...when }) === false) return false
+          }
+        }
+      },
+      keepGrokMessages,
+    )
+  },
+
   async *toolText(path) {
     for await (const line of fileLines(path, keepGrokTool)) {
       const rec = parseRecord(line) as Rec | undefined

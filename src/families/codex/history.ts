@@ -2,6 +2,7 @@
 // Codex CLI 0.163.0 on 2026-10-20). The first line, `session_meta`, gives the id, working directory, branch and how the
 // Session was started; only those fields are read from it, never its account ids or instructions. Titles live apart,
 // in `session_index.jsonl` (`thread_name`).
+import { statSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { mapLimit } from '../../core/live-sessions-procs.ts'
@@ -75,9 +76,20 @@ const keepCodexTool = (b: Buffer): boolean =>
   b.indexOf(RESP_ITEM_BUF) !== -1 &&
   (b.indexOf(TOOL_FUNC) !== -1 || b.indexOf(TOOL_CUSTOM) !== -1 || b.indexOf(TOOL_SHELL) !== -1)
 
-// WHY: bounded in-memory memo avoids re-parsing session_index.jsonl on repeated Panel syncs when unchanged.
+// WHY: bounded in-memory memo avoids re-parsing session_index.jsonl and re-reading unchanged date folders on repeated syncs.
 const titlesMemo = new Map<string, { sig: string; map: Map<string, string> }>()
 const TITLES_MEMO_MAX = 64
+const codexDirCache = new Map<string, { sig: string; files: string[]; subDirs: string[] }>()
+const CODEX_DIR_CACHE_MAX = 4096
+
+function codexDirSig(dir: string): string | undefined {
+  try {
+    const st = statSync(dir, { throwIfNoEntry: false })
+    return st?.isDirectory() ? `${st.mtimeMs}:${st.ctimeMs}:${st.ino}` : undefined
+  } catch {
+    return undefined
+  }
+}
 
 /**
  * A person started the Session in Codex itself (the TUI, the desktop app or an editor), not `codex exec`, an
@@ -92,19 +104,35 @@ export function codexInteractive(meta: Record<string, unknown>): boolean {
 }
 
 async function listRolloutPaths(dir: string): Promise<string[]> {
-  const entries = await dirEntries(dir)
-  const files: string[] = []
-  const subDirs: string[] = []
-  for (const e of entries) {
-    const p = join(dir, e.name)
-    if (e.isDirectory()) subDirs.push(p)
-    else if (
-      e.isFile() &&
-      e.name.startsWith(ROLLOUT_PREFIX) &&
-      e.name.endsWith(JSONL_EXT) &&
-      e.name.length > ROLLOUT_PREFIX.length + JSONL_EXT.length
-    )
-      files.push(p)
+  const sig = codexDirSig(dir)
+  const cached = sig ? codexDirCache.get(dir) : undefined
+  let files: string[]
+  let subDirs: string[]
+  if (cached && cached.sig === sig) {
+    files = cached.files
+    subDirs = cached.subDirs
+  } else {
+    const entries = await dirEntries(dir)
+    files = []
+    subDirs = []
+    for (const e of entries) {
+      const p = join(dir, e.name)
+      if (e.isDirectory()) subDirs.push(p)
+      else if (
+        e.isFile() &&
+        e.name.startsWith(ROLLOUT_PREFIX) &&
+        e.name.endsWith(JSONL_EXT) &&
+        e.name.length > ROLLOUT_PREFIX.length + JSONL_EXT.length
+      )
+        files.push(p)
+    }
+    if (sig) {
+      if (codexDirCache.size >= CODEX_DIR_CACHE_MAX && !codexDirCache.has(dir)) {
+        const oldest = codexDirCache.keys().next().value
+        if (oldest !== undefined) codexDirCache.delete(oldest)
+      }
+      codexDirCache.set(dir, { sig, files, subDirs })
+    }
   }
   if (!subDirs.length) return files
   const nested = await mapLimit(subDirs, 16, listRolloutPaths)
@@ -207,6 +235,33 @@ export const codexHistory: HistoryReader = {
         yield { role: 'tool', text: tool, tool, ...when }
       }
     }
+  },
+
+  async scanMessages(path, onMsg) {
+    await scanLines(
+      path,
+      (line) => {
+        const rec = parseRecord(line)
+        const p = (rec?.payload ?? {}) as Item
+        const at = isoTime(rec?.timestamp)
+        const when = at ? { at } : {}
+        if (p.type === 'message' && p.role === 'user') {
+          const text = typedText(blockText(p.content, ['input_text']))
+          if (text && onMsg({ role: 'user', text, ...when }) === false) return false
+        } else if (p.type === 'message' && p.role === 'assistant' && isReply(p)) {
+          const text = blockText(p.content, ['output_text']).trim()
+          if (text && onMsg({ role: 'assistant', text, ...when }) === false) return false
+        } else if (
+          p.type === 'function_call' ||
+          p.type === 'custom_tool_call' ||
+          p.type === 'local_shell_call'
+        ) {
+          const tool = str(p.name) ?? 'shell'
+          if (onMsg({ role: 'tool', text: tool, tool, ...when }) === false) return false
+        }
+      },
+      keepCodexMessages,
+    )
   },
 
   async *toolText(path) {

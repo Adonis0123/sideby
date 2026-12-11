@@ -3,7 +3,7 @@
 // transcript (title, permission mode, read receipts). Tried with Claude Code 2.1.304 on 2026-10-20.
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { openRegularFile, openRegularFileUnder } from '../../core/fs-safe.ts'
+import { openRegularFile, openRegularFileUnder, type RegularFileFailReason } from '../../core/fs-safe.ts'
 import { type ProcessInfo, parseLstart, sameStart } from '../../core/live-sessions-procs.ts'
 
 /** A session record as Claude Code writes it; callers pick only the fields they need. */
@@ -56,14 +56,17 @@ function needleBuffer(needle: string): Buffer {
 export async function tailLinesWith(
   file: string,
   needle: string,
-  opts?: { safeRoot?: string },
+  opts?: { safeRoot?: string; onOpenFail?: (reason: RegularFileFailReason) => void },
 ): Promise<string[]> {
   if (needle.includes('\n')) return []
   // WHY: delegate to fs-safe no-follow/non-blocking openers so receipt checks never follow symlinks or hang on FIFOs (ADR-0088).
   const opened = opts?.safeRoot
     ? await openRegularFileUnder(opts.safeRoot, file)
     : await openRegularFile(file)
-  if (!opened.ok) return []
+  if (!opened.ok) {
+    opts?.onOpenFail?.(opened.reason)
+    return []
+  }
   const { handle: fh, stat: st } = opened
   try {
     if (st.size === 0) return needle === '' ? [''] : []

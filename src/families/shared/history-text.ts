@@ -2,7 +2,8 @@
 // person typed or a model replied. Injected context (system reminders, environment blocks, instruction files) is cut
 // out, so it never reaches the History Index (ADR-0042).
 import type { Dirent } from 'node:fs'
-import { open, readdir, stat } from 'node:fs/promises'
+import { type FileHandle, readdir, stat } from 'node:fs/promises'
+import { openRegularFile } from '../../core/fs-safe.ts'
 
 /** The longest record line read; a longer one (a huge tool output, never a typed prompt) is skipped unread. */
 export const MAX_LINE_BYTES = 16 * 1024 * 1024
@@ -18,13 +19,26 @@ function decodeLine(b: Buffer, keepBuf?: (line: Buffer) => boolean): string | un
   return view.toString('utf8')
 }
 
+async function openHistoryFile(path: string): Promise<FileHandle> {
+  // WHY: use O_NOFOLLOW/O_NONBLOCK via openRegularFile so swapped symlinks or FIFOs are never followed or hung on.
+  const opened = await openRegularFile(path)
+  if (!opened.ok) {
+    if (opened.error) throw opened.error
+    const code =
+      opened.code ??
+      (opened.reason === 'missing' ? 'ENOENT' : opened.reason === 'symlink' ? 'ELOOP' : 'EINVAL')
+    throw Object.assign(new Error(`cannot open regular file ${path} (${opened.reason})`), { code })
+  }
+  return opened.handle
+}
+
 /**
  * Every non-empty line of a file, streamed: a huge file never sits in memory at once, a line over `MAX_LINE_BYTES`
  * is dropped as it streams by, and stopping early closes the file.
  */
 export async function* fileLines(path: string, keepBuf?: (line: Buffer) => boolean): AsyncGenerator<string> {
   // WHY: reusable read buffer avoids per-line Buffer.concat copies and skips UTF-8 decoding for lines rejected by keepBuf.
-  const fh = await open(path, 'r')
+  const fh = await openHistoryFile(path)
   const buf = Buffer.allocUnsafe(FILE_READ_BUF)
   let parts: Buffer[] | null = null
   let size = 0
@@ -83,14 +97,15 @@ export async function* fileLines(path: string, keepBuf?: (line: Buffer) => boole
  */
 export async function scanLines(
   path: string,
-  onLine: (line: string) => void,
+  onLine: (line: string) => boolean | void,
   keepBuf?: (line: Buffer) => boolean,
 ): Promise<void> {
-  const fh = await open(path, 'r')
+  const fh = await openHistoryFile(path)
   const buf = Buffer.allocUnsafe(SCAN_READ_BUF)
   let parts: Buffer[] | null = null
   let size = 0
   let skipping = false
+  let stop = false
   try {
     for (;;) {
       const { bytesRead } = await fh.read(buf, 0, SCAN_READ_BUF, null)
@@ -104,16 +119,23 @@ export async function scanLines(
           if (size + piece.length <= MAX_LINE_BYTES) {
             parts.push(piece)
             const line = decodeLine(Buffer.concat(parts, size + piece.length), keepBuf)
-            if (line) onLine(line)
+            if (line && onLine(line) === false) {
+              stop = true
+              break
+            }
           }
           parts = null
           size = 0
         } else if (nl > from) {
           const line = decodeLine(buf.subarray(from, nl), keepBuf)
-          if (line) onLine(line)
+          if (line && onLine(line) === false) {
+            stop = true
+            break
+          }
         }
         from = nl + 1
       }
+      if (stop) break
       if (from < bytesRead && !skipping) {
         const copy = Buffer.from(buf.subarray(from, bytesRead))
         if (parts === null) {
@@ -130,7 +152,7 @@ export async function scanLines(
         }
       }
     }
-    if (!skipping && parts !== null) {
+    if (!stop && !skipping && parts !== null) {
       const line = decodeLine(parts.length === 1 ? parts[0]! : Buffer.concat(parts, size), keepBuf)
       if (line) onLine(line)
     }
