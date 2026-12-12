@@ -6,6 +6,7 @@ import { BUILTIN_LOGOS } from '../logos.ts'
 import { groupedEntryWrittenAt, resumeFlagSession } from '../shared/sessions.ts'
 import { topLevelTomlString } from '../shared/toml.ts'
 import { grokHandoff } from './handoff.ts'
+import { grokSignInEntry } from './login-key.ts'
 import { grokQuotaFetch } from './quota.ts'
 import { readGrokLogQuota } from './quota-log.ts'
 
@@ -26,19 +27,13 @@ async function readModel(account: Account): Promise<string | undefined> {
 }
 
 /**
- * The `email` of the single sign-in entry in auth.json (keyed by the auth server, such as `https://auth.x.ai::<id>`).
- * Only that field is read; tokens and every other field are dropped. Several entries give no answer.
+ * The `email` of the x.ai sign-in entry in auth.json (keyed by the auth server, such as `https://auth.x.ai::<id>`),
+ * picked by `grokSignInEntry`. Only that field is read; tokens and every other field are dropped.
  */
 export function grokIdentity(account: Account) {
-  return identityFromJsonFile(join(account.dir, 'auth.json'), (data) => {
-    if (typeof data !== 'object' || data === null || Array.isArray(data)) return undefined
-    const entries = Object.values(data)
-    if (entries.length !== 1) return undefined
-    const entry = entries[0]
-    return typeof entry === 'object' && entry !== null
-      ? identityOf((entry as { email?: unknown }).email)
-      : undefined
-  })
+  return identityFromJsonFile(join(account.dir, 'auth.json'), (data) =>
+    identityOf(grokSignInEntry(data)?.email),
+  )
 }
 
 export const grokFamily: FamilyDef = {

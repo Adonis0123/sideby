@@ -6,6 +6,7 @@ import { describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { type FakeHome, fakeHost, withFakeHome } from '../../../testing/index.ts'
 import type { Account } from '../../types.ts'
+import { grokIdentity } from './index.ts'
 import { grokLoginKey } from './login-key.ts'
 
 const MAIN = fileURLToPath(new URL('../../cli/main.ts', import.meta.url))
@@ -69,6 +70,22 @@ describe('grokLoginKey', () => {
         0o600,
       )
       assert.equal(await grokLoginKey(account(h, '.grok-e')), undefined, 'two sign-ins')
+      const cursor = { user_id: 'fake-cursor-user', email: null, refresh_token: 'fake-refresh' }
+      const xai = { email: EMAIL, user_id: USER, team_id: TEAM, refresh_token: 'fake-refresh' }
+      await h.write(
+        '.grok-g/auth.json',
+        JSON.stringify({ 'cursor::session': cursor, 'https://auth.x.ai::fake-client': xai }),
+        0o600,
+      )
+      assert.equal(await grokLoginKey(account(h, '.grok-g')), key(TEAM, USER), 'Grok Build 2.0 cursor entry')
+      assert.equal((await grokIdentity(account(h, '.grok-g')))?.email, EMAIL)
+      await h.write(
+        '.grok-h/auth.json',
+        JSON.stringify({ a: xai, b: { ...xai, email: 'other@example.com' } }),
+        0o600,
+      )
+      assert.equal(await grokLoginKey(account(h, '.grok-h')), undefined, 'two sign-ins with an email')
+      assert.equal(await grokIdentity(account(h, '.grok-h')), undefined)
       await h.write('.grok-f/auth.json', '{not json', 0o600)
       assert.equal(await grokLoginKey(account(h, '.grok-f')), undefined)
       assert.equal(await grokLoginKey(account(h, '.grok-missing')), undefined)

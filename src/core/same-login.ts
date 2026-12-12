@@ -105,3 +105,31 @@ export function sharedQuota(
   const { from: _from, ...reading } = best.q
   return { ...reading, ...carried, from: best.ref }
 }
+
+/**
+ * The Accounts that add no Quota of their own: in each Same Login, every Account but the one kept. The kept one is
+ * the first that works (signed in, not expired, not disabled), the Main Account first; when none works, the Main
+ * Account or the first one given. The Main Account is never named: it cannot be removed. So the hint never suggests
+ * removing the only Account of a login that still works.
+ */
+export function sameLoginExtras(
+  accounts: readonly {
+    ref: string
+    isMain: boolean
+    sameLogin?: readonly string[]
+    login?: string
+    loginProblem?: unknown
+    disabled?: true
+  }[],
+): string[] {
+  const works = (x: (typeof accounts)[number]) => x.login === 'logged-in' && !x.loginProblem && !x.disabled
+  const out: string[] = []
+  for (const a of accounts) {
+    if (!a.sameLogin?.length || a.isMain) continue
+    const group = accounts.filter((x) => x === a || a.sameLogin!.includes(x.ref))
+    const order = [...group.filter((x) => x.isMain), ...group.filter((x) => !x.isMain)]
+    const kept = order.find(works) ?? order[0]
+    if (kept && kept.ref !== a.ref) out.push(a.ref)
+  }
+  return out
+}

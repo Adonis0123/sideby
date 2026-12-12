@@ -8,16 +8,32 @@ import type { Account } from '../../types.ts'
 const ID = /^[A-Za-z0-9-]{8,64}$/
 
 /**
- * `user_id` and `team_id` of the single sign-in entry in `auth.json`; tokens and every other field are dropped at
+ * The x.ai sign-in entry of a parsed `auth.json`: the only entry, or, when there are several, the only one with an
+ * email. WHY: Grok Build 2.0 (2.0.15 on 2026-12-12) adds a `cursor::session` entry whose `email` is null next to the
+ * x.ai one. Several entries with an email give no answer. Only `email`, `user_id` and `team_id` leave it, so no
+ * token reaches a caller; the identity and the Login Key both read this one entry.
+ */
+export function grokSignInEntry(
+  data: unknown,
+): { email?: unknown; user_id?: unknown; team_id?: unknown } | undefined {
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) return undefined
+  const entries = Object.values(data).filter(
+    (e): e is Record<string, unknown> => typeof e === 'object' && e !== null && !Array.isArray(e),
+  )
+  const only = entries.length === 1 && Object.keys(data).length === 1 ? entries : undefined
+  const picked = only ?? entries.filter((e) => typeof e.email === 'string' && e.email.trim() !== '')
+  if (picked.length !== 1) return undefined
+  const { email, user_id, team_id } = picked[0]!
+  return { email, user_id, team_id }
+}
+
+/**
+ * `user_id` and `team_id` of the sign-in entry `grokSignInEntry` picks; tokens and every other field are dropped at
  * once. A missing or null `team_id` is ''. Undefined on any problem or an unexpected shape.
  */
 export async function grokSignInIds(account: Account): Promise<{ user: string; team: string } | undefined> {
   try {
-    const data = JSON.parse(await readFile(join(account.dir, 'auth.json'), 'utf8')) as unknown
-    if (typeof data !== 'object' || data === null || Array.isArray(data)) return undefined
-    const entries = Object.values(data)
-    if (entries.length !== 1) return undefined
-    const entry = entries[0] as { user_id?: unknown; team_id?: unknown } | null
+    const entry = grokSignInEntry(JSON.parse(await readFile(join(account.dir, 'auth.json'), 'utf8')))
     const user = entry?.user_id
     const team = entry?.team_id ?? ''
     if (typeof user !== 'string' || !ID.test(user) || typeof team !== 'string' || (team && !ID.test(team)))

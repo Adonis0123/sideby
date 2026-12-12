@@ -19,6 +19,7 @@ import type { ModelChange } from '../core/model-choice.ts'
 import { resolvePaths, tildify } from '../core/paths.ts'
 import type { QuotaFetchMode } from '../core/quota-fetch.ts'
 import type { RemoteControlGroup, RemoteControlState } from '../core/remote-control.ts'
+import { sameLoginExtras } from '../core/same-login.ts'
 import type { Shell, ShellInitWrite } from '../core/shell-init.ts'
 import type { TuneApplyPlan } from '../core/tuning-apply.ts'
 import type { AiTaskKind } from '../panel/page-logic.ts'
@@ -701,11 +702,24 @@ export async function cmdList(a: ParsedArgs, io: Io): Promise<number> {
             : `\n${f.title} is not installed; install it: ${installHint(f)}`,
         ),
       )
+    const extras = sameLoginExtras(shown)
     if (shown.some((s) => s.sameLogin?.length))
       io.out(c.dim('\n= <account>: signed in as the same login as that account, so they share one quota.'))
+    if (extras.length)
+      io.out(
+        c.yellow(
+          `${extras.join(', ')} ${extras.length > 1 ? 'add' : 'adds'} no quota of ${extras.length > 1 ? 'their' : 'its'} own. To get more quota, sign ${extras.length > 1 ? 'one' : 'it'} in to another login with \`sideby login ${extras.length > 1 ? '<account>' : extras[0]}\` (sign out of the website in the browser first, or open the sign-in link in a private window); or remove it with \`sideby remove ${extras.length > 1 ? '<account>' : extras[0]}\`.`,
+        ),
+      )
     // An Expired Login (ADR-0071): the login file is there, but the Host said it no longer works.
     for (const s of shown.filter((x) => x.loginProblem?.kind === 'expired'))
-      io.out(c.yellow(`\n${s.ref}: sign-in expired; sign in again with \`sideby login ${s.ref}\``))
+      io.out(
+        c.yellow(
+          extras.includes(s.ref)
+            ? `\n${s.ref}: sign-in expired; it was the same login as ${s.sameLogin!.join(', ')}, so signing back in with the same login adds no quota (see above)`
+            : `\n${s.ref}: sign-in expired; sign in again with \`sideby login ${s.ref}\``,
+        ),
+      )
     if (hiddenCount) io.out(hiddenLine)
     if (disabledCount) io.out(disabledLine)
     io.out(c.dim('\nsideby run <account>  ·  sideby new <family> <name>  ·  sideby quota  ·  sideby ui'))
