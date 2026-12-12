@@ -22,6 +22,8 @@ describe('loginBeforeLine', () => {
     }
     assert.equal(loginBeforeLine('codex:team', snap(undefined, [], 'logged-out')), undefined)
     assert.equal(loginBeforeLine('codex:team', snap(undefined)), undefined)
+    // A Grok Build 2.0 Cursor sign-in keeps no email (ADR-0122): the peers still say who it is.
+    assert.match(loginBeforeLine('grok:001', snap(undefined, ['grok:main']))!, /same login as grok:main/)
   })
 })
 
@@ -62,8 +64,14 @@ describe('loginAfterLine', () => {
     }
   })
 
-  it('says when the Account is still signed out, and nothing when the state is unknown', () => {
+  it('says when the Account is still signed out, nothing when the state is unknown, and names peers without an email', () => {
     assert.equal(loginAfterLine('codex:team', snap(undefined), snap(undefined, [], 'logged-out'))!.ok, false)
     assert.equal(loginAfterLine('pi:main', snap(undefined), snap(undefined, [], 'unknown')), undefined)
+    // A login that keeps no email (ADR-0122) is named by its Same Login Accounts.
+    const same = loginAfterLine('grok:001', snap(undefined, ['grok:main']), snap(undefined, ['grok:main']))
+    assert.equal(same!.ok, false)
+    assert.match(same!.line, /same login as grok:main, so they share one quota/)
+    const split = loginAfterLine('grok:001', snap(undefined, ['grok:main']), snap(undefined))
+    assert.deepEqual(split, { line: 'grok:001 no longer shares a quota with grok:main.', ok: true })
   })
 })

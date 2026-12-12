@@ -77,14 +77,20 @@ describe('grokLoginKey', () => {
         JSON.stringify({ 'cursor::session': cursor, 'https://auth.x.ai::fake-client': xai }),
         0o600,
       )
-      assert.equal(await grokLoginKey(account(h, '.grok-g')), key(TEAM, USER), 'Grok Build 2.0 cursor entry')
-      assert.equal((await grokIdentity(account(h, '.grok-g')))?.email, EMAIL)
+      const cursorKey =
+        'alone:' + createHash('sha256').update('grok\0cursor\0fake-cursor-user').digest('hex').slice(0, 16)
+      assert.equal(
+        await grokLoginKey(account(h, '.grok-g')),
+        cursorKey,
+        'Grok Build 2.0: the Cursor entry, not x.ai',
+      )
+      assert.equal(await grokIdentity(account(h, '.grok-g')), undefined, 'the stale x.ai email is not shown')
       await h.write(
         '.grok-h/auth.json',
         JSON.stringify({ a: xai, b: { ...xai, email: 'other@example.com' } }),
         0o600,
       )
-      assert.equal(await grokLoginKey(account(h, '.grok-h')), undefined, 'two sign-ins with an email')
+      assert.equal(await grokLoginKey(account(h, '.grok-h')), undefined, 'two x.ai sign-ins')
       assert.equal(await grokIdentity(account(h, '.grok-h')), undefined)
       await h.write('.grok-f/auth.json', '{not json', 0o600)
       assert.equal(await grokLoginKey(account(h, '.grok-f')), undefined)

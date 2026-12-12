@@ -1,6 +1,6 @@
 # 0037. Grok Accounts are a Same Login when their email, x.ai user and team match
 
-Date: 2026-10-20 · Status: accepted · Extends ADR-0016 (Same Login) and ADR-0028 (Login Key) · Amended by ADR-0122 (which entry of several)
+Date: 2026-10-20 · Status: accepted · Extends ADR-0016 (Same Login) and ADR-0028 (Login Key) · Amended by ADR-0122 (a Cursor sign-in)
 
 ## Context
 

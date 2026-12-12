@@ -49,6 +49,28 @@ describe('isSameLogin', () => {
         assert.equal(isSameLogin(m('claude:main', id), m('codex:main', id)), false)
         assert.equal(isSameLogin(m('codex:main', id), m('codex:001', id)), false, 'codex needs Login Keys')
         assert.equal(isSameLogin(m('grok:main', id), m('grok:001', id)), false, 'grok needs Login Keys')
+        assert.ok(
+          isSameLogin(
+            m('grok:main', undefined, { loginKey: 'alone:cccc' }),
+            m('grok:001', undefined, { loginKey: 'alone:cccc' }),
+          ),
+          'grok Cursor key alone',
+        )
+        assert.equal(
+          isSameLogin(
+            m('grok:main', undefined, { loginKey: 'alone:cccc' }),
+            m('grok:001', undefined, { loginKey: 'alone:dddd' }),
+          ),
+          false,
+        )
+        assert.equal(
+          isSameLogin(
+            m('grok:main', undefined, { loginKey: 'cccc' }),
+            m('grok:001', undefined, { loginKey: 'cccc' }),
+          ),
+          false,
+          'an x.ai key needs an email',
+        )
         assert.equal(isSameLogin(m('claude:main', id), m('claude:main', id)), false, 'not with itself')
       },
     )

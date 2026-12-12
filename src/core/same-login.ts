@@ -12,6 +12,12 @@ export const SAME_LOGIN_FAMILIES: ReadonlySet<string> = new Set(['claude', 'code
  */
 export const LOGIN_KEY_FAMILIES: ReadonlySet<string> = new Set(['codex', 'grok'])
 
+/**
+ * The start of a Login Key that tells a login by itself, so two Accounts without an email still group by it: a Grok
+ * Build 2.0 Cursor sign-in stores no email, and its key is the Cursor user id (ADR-0122). Other keys need an email.
+ */
+export const KEY_ALONE = 'alone:'
+
 export interface LoginMember {
   ref: string
   family: string
@@ -25,13 +31,16 @@ const norm = (s: string | undefined) => s?.trim().toLowerCase()
 
 /**
  * Whether two Accounts are the same login: same Family (one that groups), both subscriptions, the same email, and the
- * same organization (both have one and it is equal, or neither has one). Without an email nothing groups. In a Family
- * of `LOGIN_KEY_FAMILIES` both must also have a Login Key, and the keys must be equal.
+ * same organization (both have one and it is equal, or neither has one). Without an email nothing groups, except in a
+ * Login Key that starts with `KEY_ALONE`: two Accounts without an email group by equal keys of that kind. In a Family of
+ * `LOGIN_KEY_FAMILIES` both must also have a Login Key, and the keys must be equal.
  */
 export function isSameLogin(a: LoginMember, b: LoginMember): boolean {
   if (a.ref === b.ref || a.family !== b.family || !SAME_LOGIN_FAMILIES.has(a.family)) return false
   if (a.kind !== 'subscription' || b.kind !== 'subscription') return false
   const ea = norm(a.identity?.email)
+  if (!ea && !norm(b.identity?.email) && a.loginKey?.startsWith(KEY_ALONE))
+    return !!a.loginKey && a.loginKey === b.loginKey
   if (!ea || ea !== norm(b.identity?.email)) return false
   if (LOGIN_KEY_FAMILIES.has(a.family) && (!a.loginKey || a.loginKey !== b.loginKey)) return false
   return norm(a.identity?.org) === norm(b.identity?.org)
@@ -40,13 +49,14 @@ export function isSameLogin(a: LoginMember, b: LoginMember): boolean {
 /**
  * Everything two Accounts must have equal to be the same login, as one string: the Family, the email, the
  * organization and, in a Family of `LOGIN_KEY_FAMILIES`, the Login Key. Undefined when the login cannot be told: not
- * a subscription, no email, or no Login Key where one is needed. Any Family with an Identity has one, also one whose
+ * a subscription, no email (and no Login Key that suffices alone), or no Login Key where one is needed. Any Family with an Identity has one, also one whose
  * Accounts never group. Only for comparing inside the Runtime: it holds the Login Key and the Identity, so it is
  * never put into an output, an error or a file as it is (a Limit Reset record keeps a salted digest of it, ADR-0072).
  */
 export function loginComparisonKey(m: Omit<LoginMember, 'ref'>): string | undefined {
   if (m.kind !== 'subscription') return undefined
   const email = norm(m.identity?.email)
+  if (!email && m.loginKey?.startsWith(KEY_ALONE)) return JSON.stringify([m.family, '', '', m.loginKey])
   if (!email) return undefined
   const keyed = LOGIN_KEY_FAMILIES.has(m.family)
   if (keyed && !m.loginKey) return undefined
