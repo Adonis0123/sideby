@@ -9,7 +9,13 @@ import type { QuotaResult } from '../../types.ts'
 import { grokAccountFromEnv, grokHookReader } from './handoff-hook.ts'
 import { grokPlugin } from './index.ts'
 import { fetchGrokQuota } from './quota.ts'
-import { GROK_BILLING_MSG, grokQuota, lastGrokBilling, readGrokLogQuota } from './quota-log.ts'
+import {
+  GROK_BILLING_MSG,
+  grokQuota,
+  grokUsageQuota,
+  lastGrokBilling,
+  readGrokLogQuota,
+} from './quota-log.ts'
 
 /** The fullest window's used percent, as the hook reads it; null when unknown. */
 const top = (w: { usedPercent: number }[] | null) => (w ? Math.max(0, ...w.map((x) => x.usedPercent)) : null)
@@ -388,6 +394,24 @@ describe('Grok quota from its log (spec §3.26)', () => {
     assert.equal(weekly?.windows[0]?.usedPercent, 0)
     assert.equal(weekly?.windows[0]?.label, '7d')
     assert.equal(grokQuota({ config: {} }, 'now', 'x'), null)
+    // Grok Build 2.0's `grok usage --json` (ADR-0124).
+    const usage = { status: 'ok', plan: 'Ultra', period: 'monthly', usedPercent: 9.07, resetsAt: END }
+    assert.deepEqual(grokUsageQuota(usage, 'now', 'grok usage'), {
+      status: 'ok',
+      windows: [
+        { label: '30d', windowMinutes: 43200, usedPercent: 9.07, resetsAt: new Date(END).toISOString() },
+      ],
+      observedAt: 'now',
+      source: 'grok usage',
+      plan: 'Ultra',
+    })
+    assert.equal(grokUsageQuota({ ...usage, period: 'weekly' }, 'now', 'x')?.windows[0]?.label, '7d')
+    for (const bad of [
+      { ...usage, status: 'error' },
+      { ...usage, period: 'daily' },
+      { ...usage, usedPercent: 'x' },
+    ])
+      assert.equal(grokUsageQuota(bad, 'now', 'x'), null, JSON.stringify(bad))
   })
 
   it('shows the newer of the log and the kept answer', async () => {

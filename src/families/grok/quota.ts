@@ -1,11 +1,12 @@
 // Asks the Grok CLI for an Account's Quota (spec §3.26, ADR-0025): `grok agent --no-leader stdio` answers the ACP
 // extension method `_x.ai/billing` with the request it makes itself, using the login of the `GROK_HOME` it runs under.
+// Grok Build 2.0 dropped that method; then `grok usage --json` answers instead (ADR-0124).
 // sideby never reads the token and never sends a request of its own; no session is started.
 import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { createInterface } from 'node:readline'
 import type { Account, QuotaFetch, QuotaFetchContext, QuotaResult } from '../../types.ts'
-import { grokQuota } from './quota-log.ts'
+import { grokQuota, grokUsageQuota } from './quota-log.ts'
 
 export const GROK_QUOTA_ARGS = ['agent', '--no-leader', 'stdio'] as const
 export const GROK_BILLING_METHOD = '_x.ai/billing'
@@ -15,6 +16,13 @@ const EXIT_GRACE_MS = 10_000
 /** How long to wait before asking again after a failed answer, while Grok refreshes an expired token. */
 const RETRY_MS = 1500
 const METHOD_NOT_FOUND = -32601
+/** `_x.ai/billing` is gone (Grok Build 2.0.15, 2026-12-12): the Quota comes from `grok usage --json` (ADR-0124). */
+const NO_BILLING = Symbol('no-billing')
+export const GROK_USAGE_ARGS = ['usage', '--json'] as const
+/** How long `grok usage --json` may take; the check's own deadline (`FETCH_TIMEOUT_MS`) may end it sooner. */
+const USAGE_TIMEOUT_MS = 15_000
+/** How long Grok may take to exit after SIGTERM before sideby sends SIGKILL. */
+const KILL_GRACE_MS = 5_000
 const AUTH_REQUIRED = -32000
 
 /** WHY: the unavailable variant, the only one that may carry `loginExpired` (ADR-0071). */
@@ -40,7 +48,10 @@ function errorDetail(account: Account, error: { code?: unknown; data?: unknown; 
   return `Grok could not get the quota from xAI (error ${typeof error.code === 'number' ? error.code : 'unknown'}); sideby asks again later, or start Grok in this account once`
 }
 
-export async function fetchGrokQuota(account: Account, ctx: QuotaFetchContext): Promise<QuotaResult> {
+async function askBilling(
+  account: Account,
+  ctx: QuotaFetchContext,
+): Promise<QuotaResult | typeof NO_BILLING> {
   if (ctx.signal.aborted) return failed('the quota check was stopped')
   const child = spawn('grok', [...GROK_QUOTA_ARGS], {
     cwd: tmpdir(),
@@ -60,10 +71,10 @@ export async function fetchGrokQuota(account: Account, ctx: QuotaFetchContext): 
   }
   ctx.signal.addEventListener('abort', stop, { once: true })
   try {
-    return await new Promise<QuotaResult>((resolve) => {
+    return await new Promise<QuotaResult | typeof NO_BILLING>((resolve) => {
       const lines = createInterface({ input: child.stdout })
       let done = false
-      const settle = (r: QuotaResult) => {
+      const settle = (r: QuotaResult | typeof NO_BILLING) => {
         if (done) return
         done = true
         lines.close()
@@ -110,6 +121,7 @@ export async function fetchGrokQuota(account: Account, ctx: QuotaFetchContext): 
             }, RETRY_MS).unref()
             return
           }
+          if (error.code === METHOD_NOT_FOUND) return settle(NO_BILLING)
           const r = failed(errorDetail(account, error))
           // Grok asked twice for a sign-in while auth.json is still there: its login expired (ADR-0071; Grok Build
           // 1.0.98, 2026-12-03).
@@ -127,8 +139,100 @@ export async function fetchGrokQuota(account: Account, ctx: QuotaFetchContext): 
   }
 }
 
+/**
+ * Grok Build 2.0's own `grok usage --json` (ADR-0124): Grok asks for the plan's usage with its own login; sideby keeps
+ * only the numbers, the reset time and the plan. Grok's stderr is matched, never repeated.
+ */
+function askUsage(account: Account, ctx: QuotaFetchContext): Promise<QuotaResult> {
+  if (ctx.signal.aborted) return Promise.resolve(failed('the quota check was stopped'))
+  return new Promise<QuotaResult>((resolve) => {
+    const child = spawn('grok', [...GROK_USAGE_ARGS], {
+      cwd: tmpdir(),
+      env: { ...ctx.hostEnv, GROK_DISABLE_AUTOUPDATER: '1' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let out = ''
+    let err = ''
+    let done = false
+    const settle = (r: QuotaResult) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      ctx.signal.removeEventListener('abort', stop)
+      resolve(r)
+    }
+    const end = () => {
+      if (child.exitCode !== null || child.signalCode !== null) return
+      child.kill('SIGTERM')
+      const kill = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+      }, KILL_GRACE_MS)
+      kill.unref()
+      child.once('exit', () => clearTimeout(kill))
+    }
+    const stop = () => {
+      end()
+      settle(failed('the quota check was stopped'))
+    }
+    const timer = setTimeout(() => {
+      end()
+      settle(failed('Grok took too long to report the quota; sideby asks again later'))
+    }, USAGE_TIMEOUT_MS)
+    timer.unref()
+    ctx.signal.addEventListener('abort', stop, { once: true })
+    child.stdout.on('data', (d: Buffer) => {
+      if (out.length < 64_000) out += d
+    })
+    child.stderr.on('data', (d: Buffer) => {
+      if (err.length < 8_000) err += d
+    })
+    child.on('error', (e: NodeJS.ErrnoException) =>
+      settle(
+        failed(
+          e.code === 'ENOENT'
+            ? 'Grok is not installed or not on PATH; install it, then refresh'
+            : `could not start Grok (${e.code ?? 'error'})`,
+        ),
+      ),
+    )
+    child.on('close', (code) => {
+      let answer: unknown
+      try {
+        answer = JSON.parse(out)
+      } catch {}
+      const q =
+        answer === undefined || code !== 0
+          ? null
+          : grokUsageQuota(answer, ctx.now.toISOString(), 'grok usage')
+      if (q) return settle(q)
+      if (/not signed in/i.test(err))
+        return settle(failed(`Grok is not signed in for this account; run \`sideby login ${account.ref}\``))
+      if (/managed by your team/i.test(out + err))
+        return settle({
+          status: 'unavailable',
+          reason: 'fetch-failed',
+          detail: "this account's usage limits are managed by its team",
+        })
+      settle(
+        failed(
+          !out.trim()
+            ? 'this Grok version cannot report the quota; update Grok, then refresh'
+            : code === 0
+              ? 'Grok answered in a form sideby does not recognise; update sideby'
+              : 'Grok could not report the quota; sideby asks again later, or start Grok in this account once',
+        ),
+      )
+    })
+  })
+}
+
+export async function fetchGrokQuota(account: Account, ctx: QuotaFetchContext): Promise<QuotaResult> {
+  const r = await askBilling(account, ctx)
+  return r === NO_BILLING ? askUsage(account, ctx) : r
+}
+
 export const grokQuotaFetch: QuotaFetch = {
   everyMinutes: 15,
-  summary: "Grok asks xAI for each account's weekly quota, at most every 15 minutes",
+  summary: "Grok asks xAI for each account's weekly or monthly quota, at most every 15 minutes",
   fetch: fetchGrokQuota,
 }

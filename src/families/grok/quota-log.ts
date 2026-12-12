@@ -65,6 +65,26 @@ export function grokQuota(answer: unknown, observedAt: string, source: string): 
   return { status: 'ok', windows: [window], observedAt, source, ...(plan ? { plan } : {}) }
 }
 
+/**
+ * The Quota in `grok usage --json` (Grok Build 2.0, ADR-0124): `{ status: 'ok', plan, period, usedPercent, resetsAt }`.
+ * `period` is `weekly` or `monthly` (a month counts as 30 days); anything else, or a missing number, gives null.
+ */
+export function grokUsageQuota(answer: unknown, observedAt: string, source: string): GrokQuota | null {
+  const top = record(answer)
+  const used = num(top.usedPercent)
+  const end = Date.parse(str(top.resetsAt) ?? '')
+  const minutes = top.period === 'weekly' ? WEEK_MINUTES : top.period === 'monthly' ? 30 * 24 * 60 : undefined
+  if (top.status !== 'ok' || used === undefined || !Number.isFinite(end) || minutes === undefined) return null
+  const window: QuotaWindow = {
+    label: minutes === WEEK_MINUTES ? '7d' : '30d',
+    windowMinutes: minutes,
+    usedPercent: Math.max(0, Math.min(100, used)),
+    resetsAt: new Date(end).toISOString(),
+  }
+  const plan = str(top.plan)
+  return { status: 'ok', windows: [window], observedAt, source, ...(plan ? { plan } : {}) }
+}
+
 /** The Quota of one log line, or null for every line that is not Grok's billing line. */
 function billingLine(line: string, source: string): GrokQuota | null {
   // A cheap check first: most lines are never parsed.
