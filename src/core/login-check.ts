@@ -14,15 +14,20 @@ export interface LoginSnapshot {
 const OTHER_LOGIN = 'sign out of it in the browser, or open the sign-in link in a private window'
 
 /** The line before the sign-in: who the Account is now, and how to choose another login. Undefined when signed out. */
-export function loginBeforeLine(ref: string, before: LoginSnapshot): string | undefined {
+export function loginBeforeLine(
+  ref: string,
+  before: LoginSnapshot,
+  /** Set when the sign-in page opens in a private window (ADR-0123): it replaces the advice on choosing another login. */
+  privateWindow?: string,
+): string | undefined {
   if (before.login !== 'logged-in') return undefined
   // WHY: a Grok Build 2.0 Cursor sign-in keeps no email (ADR-0122); its Same Login peers still say who it is.
   if (!before.email)
     return before.sameLogin.length
-      ? `${ref} is signed in as the same login as ${before.sameLogin.join(', ')}. To use another login, first ${OTHER_LOGIN}.`
+      ? `${ref} is signed in as the same login as ${before.sameLogin.join(', ')}. ${privateWindow ?? `To use another login, first ${OTHER_LOGIN}.`}`
       : undefined
   const same = before.sameLogin.length ? `, the same login as ${before.sameLogin.join(', ')}` : ''
-  return `${ref} is signed in as ${before.email}${same}. To use another login, first ${OTHER_LOGIN}.`
+  return `${ref} is signed in as ${before.email}${same}. ${privateWindow ?? `To use another login, first ${OTHER_LOGIN}.`}`
 }
 
 /** The result after the sign-in, with what to do next when it did not give the Account a login of its own. */

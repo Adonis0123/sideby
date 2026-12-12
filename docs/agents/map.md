@@ -12,6 +12,7 @@ src/
 │                   create.ts (`sideby new`), remove.ts (trash move + cleanup, ADR-0087), trash.ts (`systemTrash`/`keepInState`),
 │                   disabled.ts (paused Families/Accounts, ADR-0095), same-login.ts (Login Key & clustering, ADR-0016),
 │                   login-check.ts (before/after sign-in check, §3.21), login-mark.ts (post-login marker, ADR-0071),
+│                   private-browser.ts (sign-in in a private window, ADR-0123),
 │                   login-path.ts (login-shell PATH), windows-dirs.ts (WSL Windows paths), probe.ts (`sideby try`)
 │                 Share modes & doctor:
 │                   doctor.ts (`sideby doctor`), share-modes.ts (every "never do" rule of §3.3), share-mode-names.ts, share-meaning.ts (`sideby families`),

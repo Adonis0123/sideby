@@ -21,7 +21,7 @@
 | `sideby shell-init setup [zsh\|bash] [--yes\|--undo]` | 让新终端能用短命令：往 `~/.zshrc` 或 `~/.bashrc` 加一行，先显示再写 | 0；没有 `--yes` 时为 10 |
 | `sideby alias list` | 列出短命令和自动选号命令 | 0 |
 | `sideby resume <family> [-- args]` | 运行宿主；参数按 id 恢复会话时（`claude --resume <id>`、`codex resume <id>`、`grok --resume <id>`），像 `run` 一样启动存有该会话的账号；从没保存过的 Claude 会话，在起过它的账号开新会话；其他情况原样运行宿主 | 宿主的退出码；家族不存在或不支持会话路由（pi）为 1 |
-| `sideby login <acct>` | 用该账号运行家族的登录命令，前后各说一次它登录的是谁（也用来给账号换号）；pi 会直接启动，并提示你输入 `/login` | 宿主的退出码 |
+| `sideby login <acct> [--private\|--default-browser]` | 用该账号运行家族的登录命令，前后各说一次它登录的是谁（也用来给账号换号）；pi 会直接启动，并提示你输入 `/login`。macOS 上主账号以外的 Claude 账号在无痕窗口里登录；`--private` 让主账号也这样，`--default-browser` 关掉 | 宿主的退出码 |
 | `sideby doctor [acct\|family] [--fix] [--force]` | 检查共享项、凭据文件权限和备份残留；`--fix` 修复安全的部分 | 0 没有 fail（允许有 warn）；1 至少一条 fail |
 | `sideby quota [acct]` | 额度和近 7 天用量，带多久前读到的；Codex 账号还写可用的重置次数 | 0 |
 | `sideby quota reset <acct> [--yes] [--operation <id>] [--open [--profile <名字>]]` | 使用一次重置，在窗口自己重置之前恢复额度，用掉不能撤销。Codex：先读一次最新额度并展示计划（账号、同一登录的其他账号、每个窗口用了多少和各自的重置时间、用完还剩几次）；加 `--yes` 才使用，之后显示 Codex 报告的真实额度。没收到最终答复时，再跑一次同样的命令会重复同一个请求，不会多用一次。Claude Code：命令行用不了，打印 claude.ai 的用量页，`--open` 用该账号的浏览器用户打开（`--profile <名字>` 指定另一个 Chrome 浏览器用户） | 只展示计划时为 10；用掉了为 0；没用掉（没有可重置的额度、没有次数）、被拒绝或结果不明为 1 |

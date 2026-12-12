@@ -102,12 +102,18 @@ prints what is disabled.
 \`sideby enable\` resumes a disabled family or account and keeps any saved --keep list for a future toggle.
 Exit: 0 done or listed; 1 unknown target or bad --keep scope; 2 malformed command line.`,
   enable: `Alias for resuming a disabled family or account. Run \`sideby disable --help\` for details.`,
-  login: `sideby login <account>
+  login: `sideby login <account> [--private|--default-browser]
 
 Run the host's own sign-in for one account: claude auth login, codex login, grok login. For pi and agy it starts
 the host (in pi, type /login; in agy, sign in with Google in the browser). It opens a browser and needs the person
 who owns the account, so an agent hands this line to the user instead of running it (in Claude Code:
 ! sideby login claude:008).
+
+On macOS, a Claude account other than the main one signs in in a private browser window (Google Chrome, Microsoft
+Edge, Brave, Chromium or Firefox, the first one installed), so the page does not reuse the login your browser is
+already signed in to. --private does this for the main account too; --default-browser uses your usual browser.
+Codex opens your usual browser itself and Grok prints its link: sign out of the website first, or copy the link
+they print into a private window.
 
 sideby never reads, copies or stores the credentials the host writes.
 Exit: the host's exit code.`,
@@ -777,7 +783,7 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
   order: { flags: ['json', 'families', 'reset'] },
   run: { flags: [] },
   resume: { flags: [] },
-  login: { flags: [] },
+  login: { flags: ['private', 'default-browser'] },
   next: { flags: ['dry-run', 'include-api', 'json', 'ignore-network', 'unattended'], valued: ['among'] },
   network: { flags: ['json', 'yes'] },
   unattended: {

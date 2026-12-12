@@ -945,7 +945,10 @@ export async function cmdRun(a: ParsedArgs, io: Io, command: 'run' | 'login'): P
   const { args, flags } = takeLaunchFlags([...extra, ...a.rest])
   if (command === 'run' && rt.pickCommandFamily(ref) !== undefined) return runPick(rt, ref, args, io, flags)
   if (command === 'run') return runAccount(rt, ref, args, io, flags)
-  return runLogin(rt, ref, io)
+  if (a.flags.has('private') && a.flags.has('default-browser'))
+    throw new UsageError('choose one of --private and --default-browser')
+  const browser = a.flags.has('private') ? 'private' : a.flags.has('default-browser') ? 'default' : 'auto'
+  return runLogin(rt, ref, io, browser)
 }
 
 /** Who an Account is signed in as, for `runLogin`; identity fields and Same Login peers only, never a credential. */
@@ -962,10 +965,16 @@ async function loginSnapshot(rt: Runtime, account: Account): Promise<LoginSnapsh
  * `sideby login` and the Panel's sign-in (spec §3.21 "换个账号登录"): the Host's own sign-in, with a line before on how
  * to choose another login and a line after on whether the Account now has a login of its own. Exits as the Host does.
  */
-async function runLogin(rt: Runtime, ref: string, io: Io): Promise<number> {
-  const [{ runHost }, { loginAfterLine, loginBeforeLine }] = await Promise.all([
+async function runLogin(
+  rt: Runtime,
+  ref: string,
+  io: Io,
+  browser: 'auto' | 'private' | 'default' = 'auto',
+): Promise<number> {
+  const [{ runHost }, { loginAfterLine, loginBeforeLine }, pb] = await Promise.all([
     import('../core/launch.ts'),
     import('../core/login-check.ts'),
+    import('../core/private-browser.ts'),
   ])
   const account = await rt.resolve(ref)
   // pi signs in inside the app (`login.args` null), so there is no sign-in of its own to compare around.
@@ -974,8 +983,33 @@ async function runLogin(rt: Runtime, ref: string, io: Io): Promise<number> {
     : undefined
   const prepared = await rt.prepareLaunch(account.ref, [], 'login')
   if (prepared.notice) io.err(c.cyan(prepared.notice))
-  const hint = before && loginBeforeLine(account.ref, before)
-  if (hint) io.err(c.dim(`sideby: ${hint}`))
+  // A private window (ADR-0123): only for a Host that hands its sign-in link to `BROWSER`.
+  const wantsPrivate =
+    pb.PRIVATE_SIGN_IN_FAMILIES.has(account.family) &&
+    account.kind === 'subscription' &&
+    (browser === 'private' || (browser === 'auto' && !account.isMain))
+  const found = wantsPrivate ? await pb.findPrivateBrowser() : undefined
+  let privateWindow: string | undefined
+  if (found) {
+    try {
+      prepared.env.BROWSER = await pb.writePrivateBrowserScript(resolvePaths().stateDir, found)
+      privateWindow = `The sign-in page opens in a ${found.app} private window, so it does not reuse the login your browser is signed in to (--default-browser uses your usual browser).`
+    } catch (err) {
+      io.err(
+        c.yellow(
+          `sideby: could not prepare the private window (${(err as Error)?.message ?? String(err)}); the sign-in page opens in your usual browser. To sign in as another account, copy the sign-in link into a private window.`,
+        ),
+      )
+    }
+  } else if (wantsPrivate)
+    io.err(
+      c.dim(
+        'sideby: no browser with a private window was found here; to sign in as another account, copy the sign-in link into a private window.',
+      ),
+    )
+  const hint = before ? loginBeforeLine(account.ref, before, privateWindow) : undefined
+  if (hint) io.err((privateWindow ? c.cyan : c.dim)(`sideby: ${hint}`))
+  else if (privateWindow) io.err(c.cyan(`sideby: ${privateWindow}`))
   const expired = await rt.loginProblem(account).catch(() => undefined)
   const code = await whileRunning(rt, () => runHost(prepared))
   if (code === 0 && expired) await confirmLogin(rt, account, io)

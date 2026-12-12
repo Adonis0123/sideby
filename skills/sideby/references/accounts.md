@@ -36,8 +36,8 @@ Two directories signed in as the same login share one quota (`sameLogin` in `sid
 
 1. Say which directory is signed in as which email (`identity.email`), and which one they want to change.
 2. Give the user one line to run in their own terminal: `sideby login <ref>` (Claude Code: `! sideby login <ref>`), or tell them to click **Use another account** on that directory in the Panel. It cannot be done inside the tool: Codex has no `/login`, and its `/logout` is blocked while a task runs.
-3. Tell them the browser usually signs in as the login it already has: sign out of it there first, or open the sign-in link in a private window. sideby signs nothing out first, so giving up keeps the old login.
-4. sideby prints the result at the end. Afterwards check `sideby list --json`: the account's `sameLogin` is gone and its `identity.email` is the new one. If it is still the same login, repeat step 3.
+3. On macOS, a Claude account other than the main one signs in in a private browser window by itself (`sideby login <ref>`; `--private` for the main account, `--default-browser` to use the usual browser), so the page does not reuse the browser's login. For Codex and Grok, tell them the browser usually signs in as the login it already has: sign out of the website there first, or copy the link they print into a private window. sideby signs nothing out first, so giving up keeps the old login. A Grok Build 2.0 login keeps no email: `identity.email` stays empty and only `sameLogin` tells.
+4. sideby prints the result at the end. Afterwards check `sideby list --json`: the account's `sameLogin` is gone and, where the family keeps one, its `identity.email` is the new one. If it is still the same login, repeat step 3.
 
 A running session of that account keeps its old login until it is restarted.
 
