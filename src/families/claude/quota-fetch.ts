@@ -130,7 +130,12 @@ export function usageQuota(text: string, now: number): QuotaWindow[] | null {
     if (!line.startsWith('Current ')) continue
     const m = LINE.exec(line)
     if (!m) return null
-    const [, kind, model = '', pct, reset] = m
+    const [, kind, model = '', pct, rest] = m
+    // Claude Code 2.1.341 puts progress ("1h 55m of 5h", "day 7 of 7") before the reset; only the reset is read.
+    const reset = rest
+      ?.split('·')
+      .map((s) => s.trim())
+      .find((s) => /^resets /i.test(s))
     const used = Number(pct)
     if (!Number.isFinite(used) || used > 100) return null
     const all = kind === 'session' || model === 'all models'

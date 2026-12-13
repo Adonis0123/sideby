@@ -109,6 +109,11 @@ describe('Claude quota from /usage (ADR-0063)', () => {
         resetsAt: '2026-11-01T20:00:00.000Z',
       },
     ])
+    const progress = usageText(
+      '1h 55m of 5h · resets Oct 30 at 8:30pm (Asia/Singapore)',
+      'day 7 of 7 · resets Nov 2 at 4am (Asia/Singapore)',
+    )
+    assert.deepEqual(usageQuota(progress, NOW), usageQuota(text, NOW), 'Claude Code 2.1.341 adds progress')
     const dec30 = Date.parse('2026-12-30T12:00:00.000Z')
     assert.equal(
       resetInstant('resets Jan 2 at 4am (Asia/Singapore)', dec30, 10080),
