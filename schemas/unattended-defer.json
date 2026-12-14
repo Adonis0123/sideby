@@ -82,8 +82,21 @@
         "seenAt": {
           "type": "string",
           "description": "When the user marked it seen as an urgent one (ADR-0125); ISO. It stays open and no longer counts in the urgent badge."
+        },
+        "attachTo": {
+          "type": "string",
+          "description": "Only on a `deferred` one: the open Pending Decision of the same session, kept within the 15 minutes before it, that it most likely belongs to (ADR-0126). Display only; that record is not changed."
         }
       }
+    },
+    "attachTo": {
+      "type": "string",
+      "description": "The open Pending Decision of the same session, kept within the last 15 minutes, that this one is attached to (the record's own `attachTo`, ADR-0126)."
+    },
+    "eval": {
+      "type": "boolean",
+      "const": true,
+      "description": "SIDEBY_EVAL=1: an eval run, so nothing was kept; `decision` is what would have been, with an empty id (ADR-0126)."
     },
     "_notice": {
       "type": "object",

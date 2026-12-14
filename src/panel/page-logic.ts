@@ -2850,6 +2850,34 @@ export function toastMerge<T extends { text: string; key: string | null }>(
 }
 
 /**
+ * Rows grouped by their card (ADR-0126, `card`: same session, kept close together), each card where its first row is,
+ * its rows in the order given. A row with no card is a card of its own. Only display: a card's Done acts on exactly
+ * the rows it holds here. A card one of whose rows in `all` is in `gone` (marked done here, the list not read again
+ * yet) is no longer known to be one: its rows show alone until the next read works the cards out again.
+ */
+export function uaCards<D extends { id: string; card?: string }>(
+  list: readonly D[],
+  all: readonly { id: string; card?: string }[] = [],
+  gone: Readonly<Record<string, unknown>> = {},
+): { key: string; items: D[] }[] {
+  const split = new Set<string>()
+  for (const d of all) if (d.card && gone[d.id]) split.add(d.card)
+  const out: { key: string; items: D[] }[] = []
+  const byKey = new Map<string, { key: string; items: D[] }>()
+  for (const d of list) {
+    const key = d.card && !split.has(d.card) ? d.card : d.id
+    let c = byKey.get(key)
+    if (!c) {
+      c = { key, items: [] }
+      byKey.set(key, c)
+      out.push(c)
+    }
+    c.items.push(d)
+  }
+  return out
+}
+
+/**
  * Pending Decisions grouped by Project, then by the Session that left them, as the Unattended page and `sideby
  * unattended pending` show them (spec §3.37, ADR-0078). What nobody touched (`open`) comes first at every level: a
  * Project with an open one before the others, the newest open one first, then the rest by their newest one, and the

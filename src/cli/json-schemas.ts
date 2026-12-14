@@ -85,6 +85,12 @@ const PendingDecision = Type.Object({
         'When the user marked it seen as an urgent one (ADR-0125); ISO. It stays open and no longer counts in the urgent badge.',
     }),
   ),
+  attachTo: Type.Optional(
+    Type.String({
+      description:
+        'Only on a `deferred` one: the open Pending Decision of the same session, kept within the 15 minutes before it, that it most likely belongs to (ADR-0126). Display only; that record is not changed.',
+    }),
+  ),
 })
 
 const UrgentCategory = Type.Union(
@@ -127,6 +133,12 @@ const PendingRow = Type.Intersect([
       }),
     ),
     urgent: Type.Optional(UrgentCategory),
+    card: Type.Optional(
+      Type.String({
+        description:
+          'The id of the first record of the card this open one shares with other listed open ones (ADR-0126): the same session, each kept within 15 minutes of the one before, or linked by `attachTo`. Display only, worked out when listed; absent on one alone and on a done one.',
+      }),
+    ),
   }),
 ])
 
@@ -3058,7 +3070,22 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
     },
   ),
   'unattended-defer': Type.Object(
-    { schemaVersion: Version, decision: PendingDecision },
+    {
+      schemaVersion: Version,
+      decision: PendingDecision,
+      attachTo: Type.Optional(
+        Type.String({
+          description:
+            "The open Pending Decision of the same session, kept within the last 15 minutes, that this one is attached to (the record's own `attachTo`, ADR-0126).",
+        }),
+      ),
+      eval: Type.Optional(
+        Type.Literal(true, {
+          description:
+            'SIDEBY_EVAL=1: an eval run, so nothing was kept; `decision` is what would have been, with an empty id (ADR-0126).',
+        }),
+      ),
+    },
     { title: 'sideby unattended defer "<text>" --json' },
   ),
   progress: Type.Object(

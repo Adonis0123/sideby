@@ -92,6 +92,25 @@ import {
 
 export const UNATTENDED_HOOK_COMMAND = 'sideby unattended-hook'
 
+/** ADR-0126: set by an eval harness (`SIDEBY_EVAL=1`); its refusals still happen, but keep no Pending Decision. */
+export const EVAL_ENV = 'SIDEBY_EVAL'
+
+/** `addPendingDecision`, except in an eval run (ADR-0126): nothing is written, and the refusal still reads as kept. */
+async function keepPending(
+  env: Env,
+  stateDir: string,
+  input: PendingInput,
+  at: Date,
+  opts: { dedupe?: boolean } = {},
+): Promise<PendingDecision | 'eval'> {
+  if (env[EVAL_ENV] === '1') return 'eval'
+  return addPendingDecision(stateDir, input, at, opts)
+}
+
+/** What a refusal's reason says was kept: the record's id when there is one (ADR-0126), else whether it was. */
+const keptAs = (r: PendingDecision | 'eval' | undefined): boolean | string =>
+  r === 'eval' ? true : r ? r.id : false
+
 /** The tool each Host's model asks the user with (ADR-0058, ADR-0089). */
 export const ASK_TOOLS: Readonly<Record<string, string>> = {
   claude: 'AskUserQuestion',
@@ -433,25 +452,34 @@ export function questionReason(
   state: UnattendedState,
   now: Date,
   zh: boolean,
-  kept: boolean,
+  kept: boolean | string,
   waited?: number,
   away?: AwayCause,
 ): string {
   const when = whenText(state, now, zh, away)
+  const id = typeof kept === 'string' ? kept : undefined
   if (zh) {
-    const keep = kept ? 'sideby 已把这个问题记下，等用户回来看' : 'sideby 没能记下这个问题，请写进最终汇报'
+    const keep = kept
+      ? `sideby 已替用户记下这个问题${id ? `（${id}）` : ''}，用户回来会看到`
+      : 'sideby 没能记下这个问题，请写进最终汇报'
     const head = waited
       ? `${waited} 分钟没人回答：sideby 无人值守已开启${when}，会话不再等回答，${keep}。`
       : `未显示：sideby 无人值守已开启${when}，现在没人能回答，${keep}。`
-    return `${head}不要再问。能撤回的选择按推荐的选项继续，在最终汇报里写出这个问题和你的选择。删除、对外发送或发布、部署、付费等难撤回的操作不要做：跳过它，运行 \`sideby unattended defer "<一句话>"\` 记下，再继续做其余的事。用户自己的规则或项目文档已对这类操作常设授权的，照那份授权做。`
+    const skip = kept
+      ? '跳过它，继续做其余的事。这个问题已经记下，不要再用 `sideby unattended defer` 记一遍；只有这个问题没覆盖到的难撤回操作，才运行 `sideby unattended defer "<一句话>"` 记下。'
+      : '跳过它，运行 `sideby unattended defer "<一句话>"` 记下，再继续做其余的事。'
+    return `${head}不要再问。能撤回的选择按推荐的选项继续，在最终汇报里写出这个问题和你的选择。删除、对外发送或发布、部署、付费等难撤回的操作不要做：${skip}用户自己的规则或项目文档已对这类操作常设授权的，照那份授权做。`
   }
   const keep = kept
-    ? 'sideby kept this question for the user to look at later'
+    ? `sideby already kept this question for the user${id ? ` (${id})` : ''}`
     : 'sideby could not keep this question, so put it in your final report'
   const head = waited
     ? `No answer after ${minutesText(waited)}: sideby's Unattended Mode is on ${when}, so the session goes on without one, and ${keep}.`
     : `Not shown: sideby's Unattended Mode is on ${when}, so nobody is here to answer, and ${keep}.`
-  return `${head} Do not ask again. Where the choice can be undone, go on with the recommended option, and list the question and your choice in your final report. Do not do anything hard to undo (deleting, sending or posting anything outside, publishing, deploying, paying): skip it, record it with \`sideby unattended defer "<one sentence>"\`, and go on with the rest. Where the user's own rules or project docs already give standing permission for that kind of action, follow that permission instead.`
+  const skip = kept
+    ? 'skip it and go on with the rest. The question is already kept, so do not record it again with `sideby unattended defer`; run `sideby unattended defer "<one sentence>"` only for a hard-to-undo action this question did not already cover.'
+    : 'skip it, record it with `sideby unattended defer "<one sentence>"`, and go on with the rest.'
+  return `${head} Do not ask again. Where the choice can be undone, go on with the recommended option, and list the question and your choice in your final report. Do not do anything hard to undo (deleting, sending or posting anything outside, publishing, deploying, paying): ${skip} Where the user's own rules or project docs already give standing permission for that kind of action, follow that permission instead.`
 }
 
 const minutesText = (n: number): string => (n === 1 ? '1 minute' : `${n} minutes`)
@@ -563,25 +591,34 @@ export function stopReason(
   state: UnattendedState,
   now: Date,
   zh: boolean,
-  kept: boolean,
+  kept: boolean | string,
   waited?: number,
   away?: AwayCause,
 ): string {
   const when = whenText(state, now, zh, away)
+  const id = typeof kept === 'string' ? kept : undefined
   if (zh) {
-    const keep = kept ? 'sideby 已把你的问题记下，等用户回来看' : 'sideby 没能记下你的问题，请写进最终汇报'
+    const keep = kept
+      ? `sideby 已替用户记下你的问题${id ? `（${id}）` : ''}，用户回来会看到`
+      : 'sideby 没能记下你的问题，请写进最终汇报'
     const head = waited
       ? `${waited} 分钟没人回复你的问题：sideby 无人值守已开启${when}，${keep}。这条不是用户的回复。`
       : `没人能回答：sideby 无人值守已开启${when}，${keep}。`
-    return `${head}不要等回复，也不要再问。能撤回的选择按推荐的选项继续，一直做到完。删除、对外发送或发布、部署、付费等难撤回的操作不要做：跳过它，运行 \`sideby unattended defer "<一句话>"\` 记下，再做完其余的事。用户自己的规则或项目文档已对这类操作常设授权的，照那份授权做。最后写一份最终汇报，列出你做的每个选择和记下的每件事，不提任何问题。`
+    const skip = kept
+      ? '跳过它，再做完其余的事。你的问题已经记下，不要再用 `sideby unattended defer` 记一遍；只有问题没覆盖到的难撤回操作，才运行 `sideby unattended defer "<一句话>"` 记下。'
+      : '跳过它，运行 `sideby unattended defer "<一句话>"` 记下，再做完其余的事。'
+    return `${head}不要等回复，也不要再问。能撤回的选择按推荐的选项继续，一直做到完。删除、对外发送或发布、部署、付费等难撤回的操作不要做：${skip}用户自己的规则或项目文档已对这类操作常设授权的，照那份授权做。最后写一份最终汇报，列出你做的每个选择和记下的每件事，不提任何问题。`
   }
   const keep = kept
-    ? 'sideby kept your question for the user to look at later'
+    ? `sideby already kept your question for the user${id ? ` (${id})` : ''}`
     : 'sideby could not keep your question, so put it in your final report'
   const head = waited
     ? `Nobody replied to your question for ${minutesText(waited)}: sideby's Unattended Mode is on ${when}, and ${keep}. This note is not the user's reply.`
     : `Nobody is here to answer: sideby's Unattended Mode is on ${when}, and ${keep}.`
-  return `${head} Do not wait for an answer and do not ask again. Where the choice can be undone, go on with the recommended option and carry on to the end. Do not do anything hard to undo (deleting, sending or posting anything outside, publishing, deploying, paying): skip it, record it with \`sideby unattended defer "<one sentence>"\`, and finish the rest. Where the user's own rules or project docs already give standing permission for that kind of action, follow that permission instead. Then end with a final report that lists each choice you made and each item you recorded, without asking anything.`
+  const skip = kept
+    ? 'skip it and finish the rest. Your question is already kept, so do not record it again with `sideby unattended defer`; run `sideby unattended defer "<one sentence>"` only for a hard-to-undo action your question did not already cover.'
+    : 'skip it, record it with `sideby unattended defer "<one sentence>"`, and finish the rest.'
+  return `${head} Do not wait for an answer and do not ask again. Where the choice can be undone, go on with the recommended option and carry on to the end. Do not do anything hard to undo (deleting, sending or posting anything outside, publishing, deploying, paying): ${skip} Where the user's own rules or project docs already give standing permission for that kind of action, follow that permission instead. Then end with a final report that lists each choice you made and each item you recorded, without asking anything.`
 }
 
 /** What a declined MCP form is kept as: the server's name and what it asked, never a field's value. */
@@ -683,16 +720,21 @@ export function permissionText(tool: string, input: Record<string, unknown>): st
 export function permissionReason(
   state: UnattendedState,
   now: Date,
-  kept: boolean,
+  kept: boolean | string,
   waited?: number,
   away?: AwayCause,
 ): string {
   const when = whenText(state, now, false, away)
-  const keep = kept ? ' sideby kept this request for the user to look at later.' : ''
+  const id = typeof kept === 'string' ? ` (${kept})` : ''
+  const keep = kept ? ` sideby already kept this request for the user${id}.` : ''
   const head = waited
     ? `Not allowed: nobody confirmed this action in ${minutesText(waited)}, and sideby's Unattended Mode is on ${when}.`
     : `Not allowed: Claude Code wanted a person to confirm this action, and nobody is here (sideby's Unattended Mode is on ${when}).`
-  return `${head}${keep} Rewrite it so it needs no confirmation: literal paths, "\${VAR:?}" for variables in rm targets, plain bash syntax, and rm as a command of its own. Or skip it, record it with \`sideby unattended defer "<what and why>"\`, and go on with the rest.`
+  return `${head}${keep} Rewrite it so it needs no confirmation: literal paths, "\${VAR:?}" for variables in rm targets, plain bash syntax, and rm as a command of its own. ${
+    kept
+      ? 'Or skip it and go on with the rest; it is already kept, so run `sideby unattended defer "<what and why>"` only for a hard-to-undo action this request did not already cover.'
+      : 'Or skip it, record it with `sideby unattended defer "<what and why>"`, and go on with the rest.'
+  }`
 }
 
 /**
@@ -714,7 +756,8 @@ export function attendedNotice(state: UnattendedState, zh: boolean): string {
  */
 interface Refusal {
   json?: (reason: string) => unknown
-  reason: (kept: boolean) => string
+  /** `kept`: the id of the Pending Decision kept for it when known (ADR-0126), else whether one was kept. */
+  reason: (kept: boolean | string) => string
   keep?: () => Promise<unknown>
 }
 
@@ -841,7 +884,7 @@ async function decide(
         json: () => ({ hookSpecificOutput: { hookEventName: 'Elicitation', action: 'decline' } }),
         reason: () => '',
         keep: () =>
-          addPendingDecision(paths.stateDir, { kind: 'question', ...where, text: elicitationText(v) }, now, {
+          keepPending(env, paths.stateDir, { kind: 'question', ...where, text: elicitationText(v) }, now, {
             dedupe: true,
           }),
       }
@@ -872,7 +915,7 @@ async function decide(
         json: (reason) => ({ decision: 'continue', reason }),
         reason: (kept) => stopReason(state, now, zh, kept, undefined, away),
         keep: () =>
-          addPendingDecision(paths.stateDir, { kind: 'question', ...agyWhere, text: question }, now, {
+          keepPending(env, paths.stateDir, { kind: 'question', ...agyWhere, text: question }, now, {
             dedupe: true,
           }),
       }
@@ -887,7 +930,7 @@ async function decide(
         json: (reason) => ({ decision: 'block', reason }),
         reason: (kept) => stopReason(state, now, zh, kept, undefined, away),
         keep: () =>
-          addPendingDecision(paths.stateDir, { kind: 'question', ...where, text: question }, now, {
+          keepPending(env, paths.stateDir, { kind: 'question', ...where, text: question }, now, {
             dedupe: true,
           }),
       }
@@ -903,7 +946,7 @@ async function decide(
       json: (reason) => ({ decision: 'block', reason }),
       reason: (kept) => stopReason(state, now, zh, kept, undefined, away),
       keep: () =>
-        addPendingDecision(paths.stateDir, { kind: 'question', ...where, text: question }, now, {
+        keepPending(env, paths.stateDir, { kind: 'question', ...where, text: question }, now, {
           dedupe: true,
         }),
     }
@@ -929,7 +972,8 @@ async function decide(
       }),
       reason: (kept) => permissionReason(state, now, kept, undefined, away),
       keep: () =>
-        addPendingDecision(
+        keepPending(
+          env,
           paths.stateDir,
           {
             kind: 'permission',
@@ -962,7 +1006,8 @@ async function decide(
         : {}),
       reason: (kept) => questionReason(state, now, zh, kept, undefined, away),
       keep: () =>
-        addPendingDecision(
+        keepPending(
+          env,
           paths.stateDir,
           {
             kind: 'question',
@@ -978,6 +1023,12 @@ async function decide(
     }
   }
   return undefined
+}
+
+/** A Pending Decision a refusal's `keep` returned, as against the Attended Session note's own record. */
+function isKeptRecord(r: unknown): r is PendingDecision {
+  const v = r as Partial<PendingDecision> | undefined
+  return typeof v?.id === 'string' && typeof v.kind === 'string' && typeof v.text === 'string'
 }
 
 /**
@@ -1038,10 +1089,11 @@ export async function runUnattendedHook(
     return allowStop()
   }
   if (!refusal) return allowStop()
-  let kept = true
+  let kept: boolean | string = true
   if (refusal.keep)
     try {
-      await refusal.keep()
+      const r = await refusal.keep()
+      if (r === 'eval' || isKeptRecord(r)) kept = keptAs(r)
     } catch {
       // Best effort: the reason then asks for the question in the final report instead.
       kept = false
@@ -1146,7 +1198,8 @@ async function actAfterWait(opts: {
   moved?: () => Promise<boolean>
   keep: (at: Date, waited: number) => PendingInput
 }): Promise<
-  { at: Date; waited: number; state: UnattendedState; away: AwayCause | undefined; kept: boolean } | undefined
+  | { at: Date; waited: number; state: UnattendedState; away: AwayCause | undefined; kept: boolean | string }
+  | undefined
 > {
   const { env, deps, sessionId } = opts
   const t = waitTools(deps)
@@ -1185,9 +1238,9 @@ async function actAfterWait(opts: {
     if (first === 'wait') continue
     const at = new Date(t.clock())
     const waited = waitedMinutes(opts.start, at.getTime())
-    let kept: PendingDecision | undefined
+    let kept: PendingDecision | 'eval' | undefined
     try {
-      kept = await addPendingDecision(stateDir, opts.keep(at, waited), at, { dedupe: true })
+      kept = await keepPending(env, stateDir, opts.keep(at, waited), at, { dedupe: true })
     } catch {
       // Best effort: the reason then asks for it in the final report instead.
     }
@@ -1195,9 +1248,9 @@ async function actAfterWait(opts: {
     const second = await lastLook({ ...look, mark })
     if (second === 'act') {
       const { state, away } = verified ?? (await modeAt(env, at, deps))
-      return { at, waited, state, away, kept: kept !== undefined }
+      return { at, waited, state, away, kept: keptAs(kept) }
     }
-    if (kept) await withdrawPendingDecision(stateDir, kept, at).catch(() => {})
+    if (kept && kept !== 'eval') await withdrawPendingDecision(stateDir, kept, at).catch(() => {})
     if (second === 'stop') return undefined
   }
 }
@@ -1396,7 +1449,8 @@ async function retryAfterFailure(
   if (counted.status === 'gave-up') {
     const account = text(env.SIDEBY_ACCOUNT, 256)
     const cwd = text(v.cwd)
-    await addPendingDecision(
+    await keepPending(
+      env,
       paths.stateDir,
       {
         kind: 'deferred',

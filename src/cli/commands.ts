@@ -7305,9 +7305,11 @@ export async function cmdUnattended(a: ParsedArgs, io: Io): Promise<number> {
       markPendingSeen,
       reopenPendingDecisions,
     } = await import('../core/unattended-pending.ts')
-    const { pendingOverview, pendingProjectsNamed } = await import('../core/unattended-followup.ts')
+    const { keepSharedCards, pendingOverview, pendingProjectsNamed } = await import(
+      '../core/unattended-followup.ts'
+    )
     const { summarize, writePendingSummary } = await import('../core/pending-summary.ts')
-    const { uaGroupByProject } = await import('../panel/page-logic.ts')
+    const { uaCards, uaGroupByProject } = await import('../panel/page-logic.ts')
     const [action, ...args] = rest
     // Every listing has each open decision's state, so it also writes the Pending Summary (ADR-0125).
     const overview = async (all: boolean) => {
@@ -7500,7 +7502,7 @@ export async function cmdUnattended(a: ParsedArgs, io: Io): Promise<number> {
     const o = await overview(a.flags.has('all'))
     const project = await projectOf(o)
     const inProject = project === undefined ? o.rows : o.rows.filter((r) => r.project === project)
-    const rows = onlyUrgent ? inProject.filter((r) => r.urgent) : inProject
+    const rows = keepSharedCards(onlyUrgent ? inProject.filter((r) => r.urgent) : inProject)
     const inScope = project === undefined ? o.projects : o.projects.filter((p) => p.project === project)
     // With --urgent, only the Projects that hold one of the listed rows.
     const projects = onlyUrgent ? inScope.filter((p) => rows.some((r) => r.project === p.project)) : inScope
@@ -7558,24 +7560,33 @@ export async function cmdUnattended(a: ParsedArgs, io: Io): Promise<number> {
       const items = g.sessions.flatMap((s) => s.items)
       const { ago } = await import('./format.ts')
       const rank = (r: (typeof items)[number]) => (r.state === 'open' ? 0 : r.state === 'replied' ? 1 : 2)
-      for (const d of [...items].sort((x, y) => rank(x) - rank(y) || Date.parse(x.at) - Date.parse(y.at))) {
-        const where = [
-          d.account ?? d.family,
-          d.kind === 'question' ? 'question' : d.kind === 'permission' ? 'needed your OK' : 'left undone',
-          d.waited ? `no answer for ${d.waited} min` : '',
-          d.agentType ? `subagent ${d.agentType}` : '',
-          d.state === 'replied' && d.repliedAt
-            ? `you wrote in the session afterwards (${ago(d.repliedAt, now())})`
-            : '',
-          d.replyCheck === 'no-record' ? 'its session record is gone' : '',
-          d.state === 'done' ? 'done' : '',
-        ]
-          .filter(Boolean)
-          .join(' · ')
-        io.out(`  ${c.bold(d.id)}  ${clock2(d.at, now())}  ${c.dim(where)}`)
-        for (const line of d.text.split('\n')) io.out(`    ${line}`)
-        if (d.sessionId)
-          io.out(c.dim(`    session ${d.sessionId}${d.cwd ? ` in ${tildify(d.cwd, paths.home)}` : ''}`))
+      const sorted = [...items].sort((x, y) => rank(x) - rank(y) || Date.parse(x.at) - Date.parse(y.at))
+      // ADR-0126: a card's rows one after the other, under a line with their count and the command for all of them.
+      const cards = [0, 1, 2].flatMap((r) => uaCards(sorted.filter((d) => rank(d) === r)))
+      for (const card of cards) {
+        if (card.items.length > 1)
+          io.out(
+            `  ${c.bold(`${card.items.length} together`)}  ${c.dim(`one session, kept close together · all done: sideby unattended pending done --ids ${card.items.map((d) => d.id).join(',')}`)}`,
+          )
+        for (const d of card.items) {
+          const where = [
+            d.account ?? d.family,
+            d.kind === 'question' ? 'question' : d.kind === 'permission' ? 'needed your OK' : 'left undone',
+            d.waited ? `no answer for ${d.waited} min` : '',
+            d.agentType ? `subagent ${d.agentType}` : '',
+            d.state === 'replied' && d.repliedAt
+              ? `you wrote in the session afterwards (${ago(d.repliedAt, now())})`
+              : '',
+            d.replyCheck === 'no-record' ? 'its session record is gone' : '',
+            d.state === 'done' ? 'done' : '',
+          ]
+            .filter(Boolean)
+            .join(' · ')
+          io.out(`  ${c.bold(d.id)}  ${clock2(d.at, now())}  ${c.dim(where)}`)
+          for (const line of d.text.split('\n')) io.out(`    ${line}`)
+          if (d.sessionId)
+            io.out(c.dim(`    session ${d.sessionId}${d.cwd ? ` in ${tildify(d.cwd, paths.home)}` : ''}`))
+        }
       }
     }
     io.out(
@@ -7590,26 +7601,47 @@ export async function cmdUnattended(a: ParsedArgs, io: Io): Promise<number> {
     allow()
     const text = rest.join(' ').trim()
     if (!text) throw new UsageError('usage: sideby unattended defer "<one sentence on what was left undone>"')
-    const { addPendingDecision } = await import('../core/unattended-pending.ts')
+    const { clipPendingText, deferPendingDecision } = await import('../core/unattended-pending.ts')
     const deferEnv = process.env
+    const family = deferFamily(deferEnv)
+    // ADR-0126: only the session variable of the Host the record names: one inherited from a parent session of
+    // another Host would attach it to that session. Grok and pi give none, so theirs have no session.
+    // Without an Account to name the Host, two Hosts' variables mean one was inherited: no session is safer.
+    const hostVars = [
+      deferEnv.CLAUDE_CODE_SESSION_ID,
+      deferEnv.CODEX_THREAD_ID,
+      deferEnv.ANTIGRAVITY_CONVERSATION_ID,
+    ].filter(Boolean).length
     const sessionId =
-      deferEnv.CLAUDE_CODE_SESSION_ID || deferEnv.CODEX_THREAD_ID || deferEnv.ANTIGRAVITY_CONVERSATION_ID
-    const decision = await addPendingDecision(
-      paths.stateDir,
-      {
-        kind: 'deferred',
-        family: deferFamily(deferEnv),
-        ...(deferEnv.SIDEBY_ACCOUNT ? { account: deferEnv.SIDEBY_ACCOUNT } : {}),
-        ...(sessionId ? { sessionId } : {}),
-        cwd: process.cwd(),
-        text,
-      },
-      now(),
-    )
-    if (asJson) json(io, { decision })
+      !deferEnv.SIDEBY_ACCOUNT?.includes(':') && hostVars > 1
+        ? undefined
+        : family === 'claude'
+          ? deferEnv.CLAUDE_CODE_SESSION_ID
+          : family === 'codex'
+            ? deferEnv.CODEX_THREAD_ID
+            : family === 'agy'
+              ? deferEnv.ANTIGRAVITY_CONVERSATION_ID
+              : undefined
+    const input = {
+      kind: 'deferred' as const,
+      family,
+      ...(deferEnv.SIDEBY_ACCOUNT ? { account: deferEnv.SIDEBY_ACCOUNT } : {}),
+      ...(sessionId ? { sessionId } : {}),
+      cwd: process.cwd(),
+      text,
+    }
+    // ADR-0126: an eval run (`SIDEBY_EVAL=1`) keeps nothing in the user's Pending Decisions.
+    if (deferEnv.SIDEBY_EVAL === '1') {
+      const decision = { ...input, text: clipPendingText(text), id: '', at: now().toISOString() }
+      if (asJson) json(io, { decision, eval: true })
+      else io.out('Not kept: this is an eval run (SIDEBY_EVAL=1). Go on with the rest of the task.')
+      return 0
+    }
+    const decision = await deferPendingDecision(paths.stateDir, input, now())
+    if (asJson) json(io, { decision, ...(decision.attachTo ? { attachTo: decision.attachTo } : {}) })
     else
       io.out(
-        `${c.green('✓')} kept for the user (${decision.id}); they see it with \`sideby unattended pending\`. Go on with the rest of the task.`,
+        `${c.green('✓')} kept for the user (${decision.id}${decision.attachTo ? `, with ${decision.attachTo} that this session kept just before` : ''}); they see it with \`sideby unattended pending\`. Go on with the rest of the task.`,
       )
     return 0
   }

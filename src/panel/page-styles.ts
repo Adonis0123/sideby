@@ -1522,6 +1522,11 @@ input.ua-time::placeholder { color: var(--faint); }
 .ua-cwd { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .ua-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 16px; padding: 12px 12px 12px 16px; border-top: 1px solid var(--border); }
 .ua-item:first-child { border-top: 0; }
+.ua-card { border-top: 1px solid var(--border); }
+.ua-card:first-child { border-top: 0; }
+.ua-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px 0 16px; }
+.ua-card-items { margin: 4px 12px 10px 16px; border-left: 2px solid var(--border); }
+.ua-card-items .ua-item { padding-left: 14px; }
 .ua-item-meta { display: flex; align-items: center; gap: 8px; grid-column: 1; }
 .ua-text { grid-column: 1; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
 .ua-text.is-clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; overflow: hidden; }

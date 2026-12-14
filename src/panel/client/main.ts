@@ -14862,7 +14862,8 @@ async function uaDone(ids, all = undefined) {
       delete ua.gone[id]
       ua.inflight.delete(id)
     }
-    toast(e.message, { kind: 'fail' })
+    // ADR-0126: a toast of its own per failed mark, so two cards failing alike never merge into one.
+    toast(e.message, { kind: 'fail', key: 'ua-done-fail-' + ++ua.batch })
   }
   uaRedraw()
 }
@@ -15083,6 +15084,43 @@ function uaBack(d) {
   }
   if (d.resume) copyText(d.resume, t('ua.resumeWhat'))
 }
+// ADR-0126: the rows of one card (same session, kept close together) under a line with their count. Its Done marks
+// exactly the rows drawn in it, through the same path as each row's Done, so its Undo reopens exactly those. Past
+// UA_CARD_MAX rows one request could pass the Panel's 64 KiB body limit, so such a card has no Done of its own.
+const UA_CARD_MAX = 500
+function uaCardBlock(c, row, off) {
+  if (c.items.length < 2) return c.items.map(row)
+  const ids = c.items.map((x) => x.id)
+  const key = ids[0]
+  // WHY: the patcher keeps a node whose key and markup did not change, onclick and all; a key naming every member
+  // gives a card whose rows changed a new button.
+  return [
+    h(
+      'li',
+      { class: 'ua-card', 'data-key': 'ua-c-' + key, 'data-ua': 'c-' + key, 'data-patch': '' },
+      h(
+        'div',
+        { class: 'ua-card-head', 'data-patch': '' },
+        h('span', { class: 'muted small' }, tn('ua.cardCount', ids.length)),
+        ids.length > UA_CARD_MAX
+          ? null
+          : h(
+              'button',
+              {
+                class: 'btn btn-sm',
+                type: 'button',
+                'data-key': 'ua-cdone-' + ids.join(','),
+                disabled: off,
+                onclick: () => uaDone(ids),
+              },
+              icon('check'),
+              tn('ua.cardDone', ids.length),
+            ),
+      ),
+      h('ul', { class: 'ua-items ua-card-items', 'data-patch': '' }, c.items.map(row)),
+    ),
+  ]
+}
 function uaPendingBlock(st) {
   const off = BOOT.readOnly || Boolean(st.problem)
   const head = h(
@@ -15193,6 +15231,80 @@ function uaPendingBlock(st) {
       ),
       doneFold,
     ]
+  const row = (x) => {
+    const long = x.text.length > 280 || x.text.split('\n').length > 5
+    const open = Boolean(ua.open[x.id])
+    const replied = x.state === 'replied' && x.repliedAt
+    return h(
+      'li',
+      {
+        class: 'ua-item' + (replied ? ' is-replied' : ''),
+        'data-key': 'ua-i-' + x.id,
+        'data-ua': 'i-' + x.id,
+        'data-patch': '',
+      },
+      h(
+        'div',
+        { class: 'ua-item-meta' },
+        h(
+          'span',
+          {
+            class:
+              'chip chip-sm' +
+              (x.kind === 'question' ? ' chip-accent' : x.kind === 'permission' ? ' chip-warn' : ''),
+          },
+          t('ua.kind.' + x.kind),
+        ),
+        h('time', { class: 'muted small', datetime: x.at }, uaWhenShort(x.at)),
+        x.waited ? h('span', { class: 'muted small' }, t('ua.waited', { n: x.waited })) : null,
+        x.agentType ? h('span', { class: 'muted small' }, t('ua.agent', { type: x.agentType })) : null,
+        replied
+          ? h(
+              'span',
+              {
+                class: 'chip chip-sm ua-replied',
+                'data-tip': t('ua.repliedTip', { when: uaWhenShort(x.repliedAt) }),
+              },
+              t('ua.replied', { ago: ago(x.repliedAt) }),
+            )
+          : null,
+        x.replyCheck === 'no-record' ? h('span', { class: 'muted small' }, t('ua.noRecord')) : null,
+      ),
+      h('p', { class: 'ua-text' + (long && !open ? ' is-clamped' : '') }, x.text),
+      h(
+        'div',
+        { class: 'ua-item-actions' },
+        long
+          ? h(
+              'button',
+              {
+                class: 'link-btn small',
+                type: 'button',
+                'data-key': 'ua-more-' + x.id,
+                'aria-expanded': String(open),
+                onclick: () => {
+                  ua.open[x.id] = !open
+                  renderUaPage()
+                },
+              },
+              t(open ? 'ua.less' : 'ua.more'),
+            )
+          : null,
+        h(
+          'button',
+          {
+            class: 'btn btn-sm',
+            type: 'button',
+            'data-key': 'ua-done-' + x.id,
+            disabled: off,
+            onclick: () => uaDone([x.id]),
+          },
+          icon('check'),
+          t('ua.done'),
+        ),
+      ),
+    )
+  }
   // By Project (ADR-0078), then by the session that left them; what nobody touched first at every level.
   const session = (g) => {
     const d = g.first
@@ -15246,80 +15358,7 @@ function uaPendingBlock(st) {
       h(
         'ul',
         { class: 'ua-items', 'data-patch': '' },
-        g.items.map((x) => {
-          const long = x.text.length > 280 || x.text.split('\n').length > 5
-          const open = Boolean(ua.open[x.id])
-          const replied = x.state === 'replied' && x.repliedAt
-          return h(
-            'li',
-            {
-              class: 'ua-item' + (replied ? ' is-replied' : ''),
-              'data-key': 'ua-i-' + x.id,
-              'data-ua': 'i-' + x.id,
-              'data-patch': '',
-            },
-            h(
-              'div',
-              { class: 'ua-item-meta' },
-              h(
-                'span',
-                {
-                  class:
-                    'chip chip-sm' +
-                    (x.kind === 'question' ? ' chip-accent' : x.kind === 'permission' ? ' chip-warn' : ''),
-                },
-                t('ua.kind.' + x.kind),
-              ),
-              h('time', { class: 'muted small', datetime: x.at }, uaWhenShort(x.at)),
-              x.waited ? h('span', { class: 'muted small' }, t('ua.waited', { n: x.waited })) : null,
-              x.agentType ? h('span', { class: 'muted small' }, t('ua.agent', { type: x.agentType })) : null,
-              replied
-                ? h(
-                    'span',
-                    {
-                      class: 'chip chip-sm ua-replied',
-                      'data-tip': t('ua.repliedTip', { when: uaWhenShort(x.repliedAt) }),
-                    },
-                    t('ua.replied', { ago: ago(x.repliedAt) }),
-                  )
-                : null,
-              x.replyCheck === 'no-record' ? h('span', { class: 'muted small' }, t('ua.noRecord')) : null,
-            ),
-            h('p', { class: 'ua-text' + (long && !open ? ' is-clamped' : '') }, x.text),
-            h(
-              'div',
-              { class: 'ua-item-actions' },
-              long
-                ? h(
-                    'button',
-                    {
-                      class: 'link-btn small',
-                      type: 'button',
-                      'data-key': 'ua-more-' + x.id,
-                      'aria-expanded': String(open),
-                      onclick: () => {
-                        ua.open[x.id] = !open
-                        renderUaPage()
-                      },
-                    },
-                    t(open ? 'ua.less' : 'ua.more'),
-                  )
-                : null,
-              h(
-                'button',
-                {
-                  class: 'btn btn-sm',
-                  type: 'button',
-                  'data-key': 'ua-done-' + x.id,
-                  disabled: off,
-                  onclick: () => uaDone([x.id]),
-                },
-                icon('check'),
-                t('ua.done'),
-              ),
-            ),
-          )
-        }),
+        uaCards(g.items, ua.data.pending, ua.gone).flatMap((c) => uaCardBlock(c, row, off)),
       ),
     )
   }

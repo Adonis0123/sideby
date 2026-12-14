@@ -44,12 +44,20 @@ export interface PendingDecision {
    * the urgent badge.
    */
   seenAt?: string
+  /**
+   * The open Pending Decision of the same session kept within the 15 minutes before this one (ADR-0126): what a
+   * `sideby unattended defer` was most likely about. Display only; the other record is never changed.
+   */
+  attachTo?: string
 }
 
 export type PendingKind = 'question' | 'permission' | 'deferred'
 export const PENDING_KINDS: readonly PendingKind[] = ['question', 'permission', 'deferred']
 
 export type PendingInput = Omit<PendingDecision, 'id' | 'at' | 'doneAt' | 'seenAt'>
+
+/** ADR-0126: how close in time two records of one session are to count as one matter (attachTo and cards). */
+export const PENDING_CARD_MS = 15 * 60 * 1000
 
 export const PENDING_TEXT_MAX = 4000
 const KEEP_DONE_MS = 30 * 24 * 60 * 60 * 1000
@@ -93,6 +101,7 @@ function parse(value: unknown): PendingDecision | undefined {
   const seen =
     typeof v.seenAt === 'string' && Number.isFinite(Date.parse(v.seenAt)) ? { seenAt: v.seenAt } : {}
   const waited = validWaited(v.waited) ? { waited: v.waited } : {}
+  const attach = typeof v.attachTo === 'string' && ID.test(v.attachTo) ? { attachTo: v.attachTo } : {}
   return {
     id: v.id,
     at: v.at,
@@ -107,6 +116,7 @@ function parse(value: unknown): PendingDecision | undefined {
     ...waited,
     ...done,
     ...seen,
+    ...attach,
   }
 }
 
@@ -229,6 +239,7 @@ export async function addPendingDecision(
     ...(input.agentType ? { agentType: input.agentType } : {}),
     text,
     ...(validWaited(input.waited) ? { waited: input.waited } : {}),
+    ...(input.attachTo && ID.test(input.attachTo) ? { attachTo: input.attachTo } : {}),
   }
   const file = join(dir, `${decision.id}.json`)
   await writeFileAtomic(file, `${JSON.stringify(decision)}\n`, 0o600)
@@ -240,6 +251,88 @@ export async function addPendingDecision(
     items: category ? [...s.items, { id: decision.id, category, seen: false }] : s.items,
   }))
   return decision
+}
+
+/**
+ * The id a new record of `sessionId` attaches to (ADR-0126): the newest open one of the same Family and session kept
+ * within the last 15 minutes, or undefined. No session, nothing.
+ */
+export function attachTarget(
+  decisions: readonly PendingDecision[],
+  where: { family: string; sessionId?: string },
+  now: Date,
+): string | undefined {
+  if (!where.sessionId) return undefined
+  const t = now.getTime()
+  let best: PendingDecision | undefined
+  for (const d of decisions) {
+    if (d.doneAt || d.family !== where.family || d.sessionId !== where.sessionId) continue
+    const at = Date.parse(d.at)
+    if (at > t || t - at > PENDING_CARD_MS) continue
+    if (!best || at > Date.parse(best.at) || (at === Date.parse(best.at) && d.id > best.id)) best = d
+  }
+  return best?.id
+}
+
+/**
+ * Cards (ADR-0126), display only: open records of one session, each kept within 15 minutes of the one before it, or
+ * linked by `attachTo`, belong together. Returns each record's card, the id of the card's first record, for cards of
+ * two or more; a record alone, a done one, and one with no session are left out. Times are compared as instants, so a
+ * chain goes on across midnight.
+ */
+export function pendingCards(decisions: readonly PendingDecision[]): Map<string, string> {
+  const open = decisions
+    .filter((d) => !d.doneAt)
+    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id))
+  const parent = new Map<string, string>(open.map((d) => [d.id, d.id]))
+  const pos = new Map<string, number>(open.map((d, i) => [d.id, i]))
+  const root = (id: string): string => {
+    let r = id
+    while (parent.get(r) !== r) r = parent.get(r)!
+    parent.set(id, r)
+    return r
+  }
+  // WHY: the root is always the earlier record (`open` is in time order), so the card id is the card's first record.
+  const join = (earlier: string, later: string) => {
+    const [x, y] = [root(earlier), root(later)]
+    if (x === y) return
+    if (pos.get(x)! <= pos.get(y)!) parent.set(y, x)
+    else parent.set(x, y)
+  }
+  const last = new Map<string, PendingDecision>()
+  for (const d of open) {
+    if (!d.sessionId) continue
+    const key = `${d.family}\0${d.sessionId}`
+    const prev = last.get(key)
+    if (prev && Date.parse(d.at) - Date.parse(prev.at) <= PENDING_CARD_MS) join(prev.id, d.id)
+    last.set(key, d)
+  }
+  const byId = new Map(open.map((d) => [d.id, d]))
+  for (const d of open) {
+    const to = d.attachTo ? byId.get(d.attachTo) : undefined
+    if (to && d.sessionId && to.sessionId === d.sessionId && to.family === d.family) join(to.id, d.id)
+  }
+  const size = new Map<string, number>()
+  for (const d of open) size.set(root(d.id), (size.get(root(d.id)) ?? 0) + 1)
+  const out = new Map<string, string>()
+  for (const d of open) if ((size.get(root(d.id)) ?? 0) > 1) out.set(d.id, root(d.id))
+  return out
+}
+
+/**
+ * `sideby unattended defer` (ADR-0126): keeps its own record as before, naming in `attachTo` the open record of the
+ * same session it most likely belongs to. Best effort and without a lock: a record kept at the same moment may be
+ * missed, and no other record is changed.
+ */
+export async function deferPendingDecision(
+  stateDir: string,
+  input: PendingInput,
+  at: Date = new Date(),
+): Promise<PendingDecision> {
+  const target = input.sessionId
+    ? attachTarget(await readAll(stateDir).catch(() => []), input, at)
+    : undefined
+  return addPendingDecision(stateDir, { ...input, ...(target ? { attachTo: target } : {}) }, at)
 }
 
 /**

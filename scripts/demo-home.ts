@@ -659,6 +659,7 @@ if (variant !== 'empty') {
       `${JSON.stringify({ id, at: new Date(at).toISOString(), ...d })}\n`,
       0o600,
     )
+    return id
   }
   const claudeAt = (account: string, sessionId: string, cwd: string) => ({
     family: 'claude',
@@ -681,10 +682,17 @@ if (variant !== 'empty') {
     ...claudeAt('claude:work', night.checkout, checkout),
     text: 'Deleting the old `legacy-cart` branch is left for the user.',
   })
-  await decide(3 * H, {
+  const publishQuestion = await decide(3 * H, {
     kind: 'question',
     ...claudeAt('claude:work', night.blog, blog),
     text: 'Publish the RSS post now, or keep it as a draft until Monday?\n- Keep it as a draft (recommended)\n- Publish now',
+  })
+  // ADR-0126: the same matter left undone seconds after the refused question, attached to it: one card of two.
+  await decide(3 * H - 7000, {
+    kind: 'deferred',
+    ...claudeAt('claude:work', night.blog, blog),
+    text: 'Publishing the RSS post is left for the user; it stays a draft.',
+    attachTo: publishQuestion,
   })
   await decide(2.5 * H, {
     kind: 'question',

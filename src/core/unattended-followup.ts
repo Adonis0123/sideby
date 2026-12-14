@@ -22,7 +22,7 @@ import { ProjectResolver, projectNames, projectsNamed } from './history-project.
 import { memoStore } from './memo-store.ts'
 import { type UrgentCategory, urgentCategory } from './pending-urgent.ts'
 import { hostMade, orcaInjected, PROGRESS_MARK, sidebyMessage } from './prompt-origin.ts'
-import type { PendingDecision } from './unattended-pending.ts'
+import { type PendingDecision, pendingCards } from './unattended-pending.ts'
 
 /**
  * done: marked done; replied: not marked, and the user typed in the session after it was kept (which does not tell
@@ -49,6 +49,22 @@ export interface PendingRow extends PendingDecision {
    * `seenAt` was looked at and stays open.
    */
   urgent?: UrgentCategory
+  /**
+   * The id of the first record of the card this one shares with other open ones (ADR-0126: same session, each within
+   * 15 minutes of the one before, or linked by `attachTo`). Display only; absent on a record alone and on a done one.
+   */
+  card?: string
+}
+
+/** ADR-0126: rows left after a filter (`--urgent`, `--project`) keep `card` only where another listed row shares it. */
+export function keepSharedCards<R extends { card?: string }>(rows: readonly R[]): R[] {
+  const n = new Map<string, number>()
+  for (const r of rows) if (r.card) n.set(r.card, (n.get(r.card) ?? 0) + 1)
+  return rows.map((r) => {
+    if (!r.card || (n.get(r.card) ?? 0) > 1) return r
+    const { card: _, ...rest } = r
+    return rest as R
+  })
 }
 
 /** One Project's counts, in the order the Panel lists them. */
@@ -223,6 +239,7 @@ export async function pendingOverview(opts: {
     if (replyMemo.dirty) store.saveSoon(['pending-replies'])
   }
 
+  const cards = pendingCards(opts.decisions)
   const rows = opts.decisions.map((d): PendingRow => {
     const project = projectOf.get(d.id) ?? ''
     const at = replied.get(d.id)
@@ -237,6 +254,7 @@ export async function pendingOverview(opts: {
       ...(state === 'replied' ? { repliedAt: new Date(at!).toISOString() } : {}),
       ...(state === 'open' && why ? { replyCheck: why } : {}),
       ...(urgent ? { urgent } : {}),
+      ...(cards.has(d.id) ? { card: cards.get(d.id)! } : {}),
     }
   })
   const projects = uaGroupByProject(rows).map(

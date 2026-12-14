@@ -1,17 +1,20 @@
 // Pending Decisions (spec §3.37): one file each (folder 700, files 600), kept until marked done, deleted 30 days after.
 import assert from 'node:assert/strict'
-import { chmod, readdir, stat, symlink } from 'node:fs/promises'
+import { chmod, readdir, readFile, stat, symlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { withFakeHome } from '../../testing/index.ts'
 import { pendingSummaryPath, readPendingSummary, summarize, writePendingSummary } from './pending-summary.ts'
 import {
   addPendingDecision,
+  deferPendingDecision,
   findPendingDecision,
   listPendingDecisions,
   markPendingDone,
   markPendingSeen,
   PENDING_TEXT_MAX,
+  type PendingDecision,
+  pendingCards,
   pendingDir,
   reopenPendingDecisions,
 } from './unattended-pending.ts'
@@ -66,6 +69,73 @@ describe('Pending Decisions', () => {
       assert.equal(a.id, b.id)
       await addPendingDecision(dir, { ...input, sessionId: 's2' }, at(26, 3), { dedupe: true })
       assert.equal((await listPendingDecisions(dir)).length, 2)
+    })
+  })
+
+  it('attaches a defer to the newest open one of its session kept in the last 15 minutes, and changes no other (ADR-0126)', async () => {
+    await withFakeHome(async (h) => {
+      const dir = h.path('state')
+      const where = { family: 'claude', account: 'claude:work', sessionId: 's1' }
+      const q = await addPendingDecision(dir, { kind: 'question', ...where, text: 'Ship?' }, at(26, 2))
+      const newer = new Date(at(26, 2).getTime() + 3000)
+      const done = await addPendingDecision(dir, { kind: 'question', ...where, text: 'Old' }, newer)
+      await markPendingDone(dir, done.id, newer)
+      await addPendingDecision(dir, { kind: 'question', ...where, sessionId: 's2', text: 'Other' }, at(26, 2))
+      const file = join(pendingDir(dir), `${q.id}.json`)
+      const before = await readFile(file, 'utf8')
+      const soon = new Date(at(26, 2).getTime() + 7000)
+      const d = await deferPendingDecision(dir, { kind: 'deferred', ...where, text: 'Shipping left' }, soon)
+      assert.equal(d.attachTo, q.id)
+      assert.equal(await readFile(file, 'utf8'), before, 'the question is not changed')
+      const late = new Date(at(26, 2).getTime() + 16 * 60_000)
+      const alone = await deferPendingDecision(dir, { kind: 'deferred', family: 'claude', text: 'x' }, late)
+      assert.equal(alone.attachTo, undefined, 'no session')
+      const far = await deferPendingDecision(
+        dir,
+        { kind: 'deferred', ...where, sessionId: 's3', text: 'y' },
+        late,
+      )
+      assert.equal(far.attachTo, undefined, 'nothing kept in its session')
+      const stale = await deferPendingDecision(
+        dir,
+        { kind: 'deferred', ...where, sessionId: 's2', text: 'z' },
+        late,
+      )
+      assert.equal(stale.attachTo, undefined, 'more than 15 minutes ago')
+    })
+  })
+
+  it('puts open ones of a session in one card while each is within 15 minutes of the one before, across midnight, or linked by attachTo (ADR-0126)', () => {
+    let n = 0
+    const rec = (iso: string, more: Partial<PendingDecision> = {}): PendingDecision => ({
+      id: `m${(n++).toString().padStart(5, '0')}-abcdef`,
+      at: iso,
+      kind: 'question',
+      family: 'claude',
+      sessionId: 's1',
+      text: 't',
+      ...more,
+    })
+    // WHY: local times, so the chain crosses the user's own midnight.
+    const local = (day: number, h: number, m: number) => new Date(2026, 9, day, h, m).toISOString()
+    const a = rec(local(26, 23, 50))
+    const b = rec(local(27, 0, 4), { kind: 'deferred' })
+    const c = rec(local(27, 0, 18))
+    const gap = rec(local(27, 1, 0))
+    const linked = rec(local(27, 2, 0), { kind: 'deferred', attachTo: gap.id })
+    const other = rec(local(27, 0, 5), { sessionId: 's2' })
+    const done = rec(local(27, 3, 0), { doneAt: local(27, 3, 1) })
+    const late = rec(local(27, 3, 10))
+    const { sessionId: _a, ...none1 } = rec(local(27, 4, 0))
+    const { sessionId: _b, ...none2 } = rec(local(27, 4, 1))
+    const stray = rec(local(27, 5, 0), { sessionId: 's3', attachTo: a.id })
+    const cards = pendingCards([late, c, none2, b, linked, other, gap, a, done, none1, stray])
+    assert.deepEqual(Object.fromEntries(cards), {
+      [a.id]: a.id,
+      [b.id]: a.id,
+      [c.id]: a.id,
+      [gap.id]: gap.id,
+      [linked.id]: gap.id,
     })
   })
 

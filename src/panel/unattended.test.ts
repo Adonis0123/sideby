@@ -20,6 +20,7 @@ import {
   type PanelUnattended,
   type PanelUnattendedChange,
 } from './handler.ts'
+import { uaCards } from './page-logic.ts'
 import { PAGE_SCRIPT } from './page-script.ts'
 
 const LIVE = '7a1c0d2e-0000-4000-8000-00000000a001'
@@ -303,6 +304,80 @@ describe('the Unattended page (spec §3.37)', () => {
       [30, null, 30],
     )
     assert.equal(shown(), 30)
+  })
+
+  it("marks exactly the rows a card draws done, through the rows' own Done path (ADR-0126)", async () => {
+    // WHY: the page's own uaCardBlock, with a stand-in for h() that keeps what it was given.
+    const src = /\n( {2}const UA_CARD_MAX = [\s\S]*?)\n {2}function uaPendingBlock\(/.exec(PAGE_SCRIPT)![1]!
+    type Node = { tag: string; props: Record<string, unknown>; kids: Node[] }
+    const sent: string[][] = []
+    const ctx: Record<string, unknown> = {
+      h: (tag: string, props: Record<string, unknown> | null, ...kids: unknown[]) => ({
+        tag,
+        props: props ?? {},
+        kids: kids.flat().filter((k) => k && typeof k === 'object'),
+      }),
+      icon: () => null,
+      tn: (k: string, n: number) => `${k}:${n}`,
+      uaDone: (ids: string[]) => sent.push(ids),
+    }
+    runInNewContext(`${src}\nthis.block = uaCardBlock`, ctx)
+    const block = ctx.block as (c: unknown, row: (x: { id: string }) => Node, off: boolean) => Node[]
+    const drawn: string[] = []
+    const row = (x: { id: string }): Node => {
+      drawn.push(x.id)
+      return { tag: 'li', props: { 'data-key': `ua-i-${x.id}` }, kids: [] }
+    }
+    // WHY: one session block holds a card of two, then a row alone.
+    const nodes = uaCards([{ id: 'q1', card: 'q1' }, { id: 'd1', card: 'q1' }, { id: 'q2' }]).flatMap((c) =>
+      block(c, row, false),
+    )
+    const all = (n: Node): Node[] => [n, ...n.kids.flatMap(all)]
+    const buttons = nodes.flatMap(all).filter((n) => n.tag === 'button')
+    assert.equal(buttons.length, 1, 'only the card of two has a header')
+    ;(buttons[0]!.props.onclick as () => void)()
+    assert.deepEqual(sent, [['q1', 'd1']])
+    assert.deepEqual(drawn, ['q1', 'd1', 'q2'])
+    // WHY: a card whose rows changed gets a button of its own, never the old one with the old ids.
+    const again = block({ key: 'q1', items: [{ id: 'q1' }, { id: 'x1' }] }, row, false).flatMap(all)
+    assert.notEqual(again.find((n) => n.tag === 'button')!.props['data-key'], buttons[0]!.props['data-key'])
+    // WHY: once one row of a card is marked done here, the rest show alone until the list is read again.
+    const whole = [
+      { id: 'q1', card: 'q1' },
+      { id: 'd1', card: 'q1' },
+      { id: 'q3', card: 'q1' },
+    ]
+    assert.deepEqual(
+      uaCards([whole[0]!, whole[2]!], whole, { d1: true }).map((c) => c.items.length),
+      [1, 1],
+    )
+    // WHY: past 500 rows one request could pass the Panel's 64 KiB limit, so the card has no Done; rows keep theirs.
+    const big = { key: 'b0', items: Array.from({ length: 501 }, (_, i) => ({ id: `b${i}` })) }
+    const bigNodes = block(big, row, false).flatMap(all)
+    assert.equal(bigNodes.filter((n) => n.tag === 'button').length, 0)
+    assert.equal(bigNodes.filter((n) => n.props['data-key']?.toString().startsWith('ua-i-')).length, 501)
+    // WHY: two marks that fail alike each keep a toast of their own.
+    const flow = /\n( {2}async function uaDone\([\s\S]*?)\n {2}\/\/ "Seen" on an urgent one/.exec(
+      PAGE_SCRIPT,
+    )![1]!
+    const keys: unknown[] = []
+    const box: Record<string, unknown> = {
+      api: async () => {
+        throw new Error('offline')
+      },
+      toast: (_text: string, o?: { key?: string }) => keys.push(o?.key),
+      uaStatusNow: () => undefined,
+      uaRedraw: () => {},
+    }
+    runInNewContext(
+      `const ua = { gone: {}, inflight: new Map(), batch: 0 }\n${flow}\nthis.done = uaDone`,
+      box,
+    )
+    const done = box.done as (ids: string[]) => Promise<void>
+    await done(['q1', 'd1'])
+    await done(['q4', 'd4'])
+    assert.equal(keys.length, 2)
+    assert.ok(keys[0] && keys[1] && keys[0] !== keys[1], String(keys))
   })
 
   it('lists Pending Decisions with the way back to their Session and their Project, marks one or a list done and back, and lists the done ones (ADR-0078)', async () => {

@@ -469,7 +469,9 @@ written into the account folders), plus all local Antigravity CLI sessions once 
 sessions once you run \`sideby unattended setup grok --yes\` (adds ~/.grok/hooks/sideby-unattended.json). Codex runs the hooks
 once you trust both \`unattended-hook\` entries in /hooks. pi, desktop apps and Claude/Codex sessions started
 without sideby are not covered. Pending Decisions stay on this computer; \`pending done\` marks them done, and they are
-deleted 30 days later. \`defer\` keeps a line from inside a session ("deploy left for the user").
+deleted 30 days later. \`defer\` keeps a line from inside a session ("deploy left for the user"), naming the open one
+its session kept in the last 15 minutes (\`attachTo\`); records of one session kept close together are listed as one
+card with one Done for them all. With SIDEBY_EVAL=1 (an eval run) nothing is kept.
 
 \`pending\` lists them by project (the repository of the folder the session worked in; a worktree counts as its
 repository), untouched ones first. "You wrote in the session afterwards" means you typed in that session after it

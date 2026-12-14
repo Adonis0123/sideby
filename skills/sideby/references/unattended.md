@@ -51,13 +51,13 @@ sideby unattended schedule remove 2 --json            # the number `sideby unatt
 
 While Unattended Mode is on, do not end your turn on a question either: a turn that ends on one (a `需要你拍板` / `Needs your decision` line anywhere in the message, even with a long report after it, a last line ending in `?`, "Want me to …", "要不要 …") is sent back to you once with the same instructions. End with a final report instead.
 
-The refusal tells you what to do: go on with the recommended option where it can be undone, and list the question and your choice in your final report. A refused permission means Claude Code wanted a person to confirm that step: rewrite it so it needs none (literal paths, `"${VAR:?}"` for a variable in an `rm` target, plain bash syntax, `rm` as a command of its own), or skip it. For anything hard to undo (deleting, sending or posting outside, publishing, deploying, paying), skip it and record it, unless the user's own rules or project docs already give standing permission for that kind of action (then follow that permission):
+The refusal tells you what to do: go on with the recommended option where it can be undone, and list the question and your choice in your final report. A refused permission means Claude Code wanted a person to confirm that step: rewrite it so it needs none (literal paths, `"${VAR:?}"` for a variable in an `rm` target, plain bash syntax, `rm` as a command of its own), or skip it. The question or request it refused is already kept for the user (the refusal names its id), so do not record it again. For anything hard to undo (deleting, sending or posting outside, publishing, deploying, paying) that the question did not already cover, skip it and record it, unless the user's own rules or project docs already give standing permission for that kind of action (then follow that permission):
 
 ```sh
 sideby unattended defer "deleting the old release branch is left for the user" --json
 ```
 
-Then go on with the rest. Do not retry the question, and do not work around the refusal.
+Then go on with the rest. Do not retry the question, and do not work around the refusal. A `defer` names in `attachTo` the open one its session kept in the last 15 minutes, so the user sees both as one card. In an eval run (`SIDEBY_EVAL=1`) nothing is kept: the refusal still happens and `defer --json` answers `eval: true`.
 
 When a note from sideby says your last turn failed for a passing reason, the session was woken to go on: check what is already done (files, commits, background work), do not redo it, and continue where the turn stopped.
 
@@ -102,6 +102,8 @@ sideby unattended pending seen <id> --json        # or --ids <a>,<b>; --undo cou
 - `open`: nobody typed in its session after it was kept. Start with these.
 - `replied`: the user wrote in that session afterwards (`repliedAt`), read from the session's own record (Claude and Codex). Say it that way, never "handled" or "probably handled": in one hand check about a third of these were not finished. Slash commands, `!` lines, Messages from other sessions, background notifications and sideby's own notes do not count.
 - `done`: marked done (only with `--all`).
+
+**Cards** (ADR-0126). Rows of one session kept within 15 minutes of each other, or linked by `attachTo`, carry the same `card` (the id of the card's first row): usually a refused question and the `defer` about the same matter. Present them as one item, and when the user says it is dealt with, mark exactly those ids: `sideby unattended pending done --ids <a>,<b> --json`. Counts and the urgent list stay per row.
 
 `replyCheck: "no-record"` means the session's record is gone, so sideby cannot tell; `"unsupported"` that it reads no session records of that tool (Grok, pi). When the user asks which ones they already dealt with, list the open ones by project, and say per project how many they wrote in afterwards; those still need a look. Before marking anything done, list each one you would mark (id, project, text) for the user to see, and mark only the ones they agree to, with `done <id>` or `done --ids <a>,<b>`. Never mark a whole project or every `replied` one on your own (`done --replied`, `done --project`, `--all` exist for the user who asks for exactly that). One marked by mistake goes back with `sideby unattended pending reopen <id>` (or `--ids`).
 

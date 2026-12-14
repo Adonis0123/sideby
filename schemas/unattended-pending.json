@@ -87,6 +87,10 @@
               "seenAt": {
                 "type": "string",
                 "description": "When the user marked it seen as an urgent one (ADR-0125); ISO. It stays open and no longer counts in the urgent badge."
+              },
+              "attachTo": {
+                "type": "string",
+                "description": "Only on a `deferred` one: the open Pending Decision of the same session, kept within the 15 minutes before it, that it most likely belongs to (ADR-0126). Display only; that record is not changed."
               }
             }
           },
@@ -168,6 +172,10 @@
                   }
                 ],
                 "description": "What an urgent Pending Decision waits for the user to allow (ADR-0125): a production change, a payment, a deploy or release, a message to send, a push or merge into a shared branch, or a delete. New values may be added."
+              },
+              "card": {
+                "type": "string",
+                "description": "The id of the first record of the card this open one shares with other listed open ones (ADR-0126): the same session, each kept within 15 minutes of the one before, or linked by `attachTo`. Display only, worked out when listed; absent on one alone and on a done one."
               }
             }
           }

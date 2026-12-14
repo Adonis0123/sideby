@@ -288,6 +288,37 @@ export default { name: 'notify', register(api) {
       assert.equal(one.sessionId, 's1')
       assert.equal(one.kind, 'deferred')
       await json(h, ['defer', 'deploy'], 'unattended-defer', { CODEX_THREAD_ID: 't1' })
+      // ADR-0126: a Codex account's defer takes Codex's session, whatever else the shell has.
+      const codex = (
+        await json(h, ['defer', 'x'], 'unattended-defer', {
+          SIDEBY_ACCOUNT: 'codex:team',
+          CLAUDE_CODE_SESSION_ID: 'c9',
+          CODEX_THREAD_ID: 't9',
+        })
+      ).decision
+      assert.equal(codex.sessionId, 't9')
+      await json(h, ['pending', 'done', codex.id], 'unattended-pending')
+      // ADR-0126: never another Host's session inherited from a parent: no own variable, no session.
+      const orphan = (
+        await json(h, ['defer', 'y'], 'unattended-defer', {
+          SIDEBY_ACCOUNT: 'codex:team',
+          CLAUDE_CODE_SESSION_ID: 'c9',
+        })
+      ).decision
+      assert.equal(orphan.sessionId, undefined)
+      // ADR-0126: no Account and two Hosts' variables: one was inherited, so no session at all.
+      const mixed = (
+        await json(h, ['defer', 'z'], 'unattended-defer', {
+          SIDEBY_ACCOUNT: '',
+          CODEX_THREAD_ID: 'p1',
+          ANTIGRAVITY_CONVERSATION_ID: 'a1',
+        })
+      ).decision
+      assert.equal(mixed.sessionId, undefined)
+      await json(h, ['pending', 'done', mixed.id], 'unattended-pending')
+      await json(h, ['pending', 'done', orphan.id], 'unattended-pending')
+      // ADR-0126: an eval run keeps nothing, so the list below still holds two.
+      assert.equal((await json(h, ['defer', 'eval'], 'unattended-defer', { SIDEBY_EVAL: '1' })).eval, true)
       const listed = (await json(h, ['pending'], 'unattended-pending')).pending
       assert.equal(listed.length, 2)
       assert.equal(listed[1].family, 'codex')
@@ -304,6 +335,17 @@ export default { name: 'notify', register(api) {
       )
       const human = await cli(h, ['unattended', 'pending'])
       assert.match(human.stdout, /Nothing is waiting for you/)
+    })
+    await withFakeHome(async (h) => {
+      // ADR-0126: a filter that leaves one row of a card lists it without `card`.
+      const env = { SIDEBY_ACCOUNT: 'claude:work', CLAUDE_CODE_SESSION_ID: 's1' }
+      await json(h, ['defer', 'deleting the old branch'], 'unattended-defer', env)
+      await json(h, ['defer', 'The production deploy waits for you.'], 'unattended-defer', env)
+      const both = (await json(h, ['pending'], 'unattended-pending')).pending
+      assert.equal(both.filter((r: { card?: string }) => r.card).length, 2)
+      const urgent = (await json(h, ['pending', '--urgent'], 'unattended-pending')).pending
+      assert.equal(urgent.length, 1)
+      assert.equal(urgent[0].card, undefined)
     })
     await withFakeHome(async (h) => {
       await h.write('.claude/settings.json', '{}')

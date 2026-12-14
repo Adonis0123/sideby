@@ -12,8 +12,9 @@ import type { DesktopPresenceProbe } from '../core/desktop-presence.ts'
 import { sha256 } from '../core/fs-safe.ts'
 import { takeFileLock } from '../core/lock.ts'
 import { resolvePaths } from '../core/paths.ts'
+import { pendingSummaryPath } from '../core/pending-summary.ts'
 import { markAttended, readAttended } from '../core/unattended-attended.ts'
-import { listPendingDecisions } from '../core/unattended-pending.ts'
+import { listPendingDecisions, pendingDir } from '../core/unattended-pending.ts'
 import {
   clearRetryStreak,
   confirmRetryWake,
@@ -218,6 +219,42 @@ describe('unattended hook', () => {
         })
       },
     )
+  })
+
+  it('names the kept Pending Decision in the reason, and asks to defer only what it did not cover (ADR-0126)', async () => {
+    await withFakeHome(async (h) => {
+      await turnOn(h)
+      const dir = resolvePaths(h.env).stateDir
+      const q = await run(h, ['claude', 'PreToolUse'], ask())
+      const [kept] = await listPendingDecisions(dir)
+      assert.ok(q.err.includes(`(${kept!.id})`), q.err)
+      assert.match(q.err, /only for a hard-to-undo action this question did not already cover/)
+      const stop = await run(h, ['claude', 'Stop'], stopInput(ASKED), { LANG: 'zh_CN.UTF-8' })
+      const stopKept = (await listPendingDecisions(dir)).find((d) => d.text.includes('旧接口'))
+      assert.ok(stop.out?.includes(`（${stopKept!.id}）`), stop.out)
+      assert.match(stop.out ?? '', /只有问题没覆盖到的难撤回操作/)
+      const p = await run(h, ['claude', 'PermissionRequest'], permission('rm -rf build'))
+      const permKept = (await listPendingDecisions(dir)).find((d) => d.kind === 'permission')
+      assert.ok(p.out?.includes(`(${permKept!.id})`), p.out)
+    })
+  })
+
+  it('keeps nothing in an eval run (SIDEBY_EVAL=1), and still refuses (ADR-0126)', async () => {
+    await withFakeHome(async (h) => {
+      await turnOn(h)
+      const dir = resolvePaths(h.env).stateDir
+      const evalRun = { SIDEBY_EVAL: '1' }
+      const q = await run(h, ['claude', 'PreToolUse'], ask(), evalRun)
+      assert.equal(q.code, 2)
+      assert.match(q.err, /already kept this question for the user\./)
+      assert.match((await run(h, ['claude', 'Stop'], stopInput(ASKED), evalRun)).out ?? '', /"block"/)
+      assert.match(
+        (await run(h, ['claude', 'PermissionRequest'], permission('rm -rf build'), evalRun)).out ?? '',
+        /"deny"/,
+      )
+      await assert.rejects(readdir(pendingDir(dir)), { code: 'ENOENT' })
+      await assert.rejects(readFile(pendingSummaryPath(dir)), { code: 'ENOENT' })
+    })
   })
 
   it("answers Claude Code's permission request with a denial on stdout, and keeps the request and which subagent it came from", async () => {

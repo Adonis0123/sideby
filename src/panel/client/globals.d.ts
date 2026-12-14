@@ -137,6 +137,7 @@ declare function uaToggleDay(a0: any, a1: any): any
 declare function uaSameSlot(a0: any, a1: any): any
 declare function uaGroupPending(a0: any): any
 declare function uaGroupByProject(a0: any): any
+declare function uaCards(a0: any, a1?: any, a2?: any): any
 declare function uaParseClock(a0: any): any
 declare function uaStepClock(a0: any, a1: any, a2: any): any
 declare function uaShouldRead(a0: any): any
