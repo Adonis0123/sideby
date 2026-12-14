@@ -2763,13 +2763,14 @@ function parsePort(a: ParsedArgs): number | undefined {
   return port
 }
 
-const PANEL_PAGES = new Set(['accounts', 'sessions', 'tuning', 'handoff', 'unattended'])
+// `urgent`: the Unattended page opened at its "Waiting for your OK" list (ADR-0125).
+const PANEL_PAGES = new Set(['accounts', 'sessions', 'tuning', 'handoff', 'unattended', 'urgent'])
 
 function parseUiPage(a: ParsedArgs): string | undefined {
   const v = a.flags.get('page')
   if (v === undefined) return undefined
   if (typeof v !== 'string' || !PANEL_PAGES.has(v))
-    throw new UsageError('--page takes one of: accounts, sessions, tuning, handoff, unattended')
+    throw new UsageError('--page takes one of: accounts, sessions, tuning, handoff, unattended, urgent')
   return v
 }
 
@@ -7297,17 +7298,27 @@ export async function cmdUnattended(a: ParsedArgs, io: Io): Promise<number> {
   }
 
   if (sub === 'pending') {
-    const { findPendingDecision, listPendingDecisions, markPendingDone, reopenPendingDecisions } =
-      await import('../core/unattended-pending.ts')
+    const {
+      findPendingDecision,
+      listPendingDecisions,
+      markPendingDone,
+      markPendingSeen,
+      reopenPendingDecisions,
+    } = await import('../core/unattended-pending.ts')
     const { pendingOverview, pendingProjectsNamed } = await import('../core/unattended-followup.ts')
+    const { summarize, writePendingSummary } = await import('../core/pending-summary.ts')
     const { uaGroupByProject } = await import('../panel/page-logic.ts')
     const [action, ...args] = rest
-    const overview = async (all: boolean) =>
-      pendingOverview({
+    // Every listing has each open decision's state, so it also writes the Pending Summary (ADR-0125).
+    const overview = async (all: boolean) => {
+      const o = await pendingOverview({
         decisions: await listPendingDecisions(paths.stateDir, { all, now: now() }),
         accounts: await rt.accounts(),
         stateDir: paths.stateDir,
       })
+      await writePendingSummary(paths.stateDir, summarize(o.rows, now()))
+      return o
+    }
     // `--project <name>`: one Project, as `sideby history --project` reads a name; an unknown or unclear one names
     // the choices.
     const projectFlag = a.flags.get('project')
@@ -7408,6 +7419,48 @@ export async function cmdUnattended(a: ParsedArgs, io: Io): Promise<number> {
         )
       return 0
     }
+    if (action === 'seen') {
+      allow('ids', 'undo')
+      const ids = idList()
+      if ([args.length > 0, ids !== undefined].filter(Boolean).length !== 1 || args.length > 1)
+        throw new UsageError(
+          'usage: sideby unattended pending seen <id> | --ids <a,b> [--undo] (`sideby unattended pending --urgent` lists the urgent ones)',
+        )
+      const seen = !a.flags.has('undo')
+      let changed: import('../core/unattended-pending.ts').PendingDecision[]
+      try {
+        const one = args[0] && (await findPendingDecision(paths.stateDir, args[0]))?.id
+        changed = await markPendingSeen(paths.stateDir, ids ?? [one || args[0]!], seen, now())
+      } catch (err) {
+        throw new UserError((err as Error).message, { code: 'no-pending' })
+      }
+      if (changed.length) await syncMenubar()
+      if (asJson) {
+        const o = await overview(false)
+        const urgent = o.rows.filter((r) => r.urgent)
+        json(io, {
+          [seen ? 'seen' : 'unseen']: changed.map((d) => d.id),
+          pending: o.rows,
+          projects: o.projects,
+          urgent: { total: urgent.length, unseen: urgent.filter((r) => !r.seenAt).length },
+        })
+        return 0
+      }
+      const one = changed.length === 1
+      if (!changed.length)
+        io.out(
+          `Nothing to change: ${ids && ids.length > 1 ? 'they are' : 'it is'} already marked ${seen ? 'seen' : 'not seen'}.`,
+        )
+      else if (seen)
+        io.out(
+          `${c.green('✓')} marked ${one ? '1 decision' : `${changed.length} decisions`} seen; ${one ? 'it stays' : 'they stay'} open until you mark ${one ? 'it' : 'them'} done. \`sideby unattended pending seen <id> --undo\` counts one again.`,
+        )
+      else
+        io.out(
+          `${c.green('✓')} ${one ? '1 decision counts' : `${changed.length} decisions count`} as not seen again.`,
+        )
+      return 0
+    }
     if (action === 'reopen') {
       allow('ids')
       const ids = idList()
@@ -7436,21 +7489,59 @@ export async function cmdUnattended(a: ParsedArgs, io: Io): Promise<number> {
       )
       return 0
     }
-    allow('all', 'project')
+    allow('all', 'project', 'urgent')
     if (action !== undefined)
       throw new UsageError(
-        'usage: sideby unattended pending [--all] [--project <name>] | pending done <id> | --ids <a,b> | --all | --replied [--project <name>] | --project <name> | pending reopen <id> | --ids <a,b>',
+        'usage: sideby unattended pending [--all] [--project <name>] [--urgent] | pending done <id> | --ids <a,b> | --all | --replied [--project <name>] | --project <name> | pending reopen <id> | --ids <a,b> | pending seen <id> | --ids <a,b> [--undo]',
       )
+    const onlyUrgent = a.flags.has('urgent')
+    if (onlyUrgent && a.flags.has('all'))
+      throw new UsageError('--urgent lists open ones only; leave out --all')
     const o = await overview(a.flags.has('all'))
     const project = await projectOf(o)
-    const rows = project === undefined ? o.rows : o.rows.filter((r) => r.project === project)
-    const projects = project === undefined ? o.projects : o.projects.filter((p) => p.project === project)
+    const inProject = project === undefined ? o.rows : o.rows.filter((r) => r.project === project)
+    const rows = onlyUrgent ? inProject.filter((r) => r.urgent) : inProject
+    const inScope = project === undefined ? o.projects : o.projects.filter((p) => p.project === project)
+    // With --urgent, only the Projects that hold one of the listed rows.
+    const projects = onlyUrgent ? inScope.filter((p) => rows.some((r) => r.project === p.project)) : inScope
+    const urgentRows = inProject.filter((r) => r.urgent)
+    const urgent = { total: urgentRows.length, unseen: urgentRows.filter((r) => !r.seenAt).length }
     if (asJson) {
-      json(io, { pending: rows, projects })
+      json(io, { pending: rows, projects, urgent })
       return 0
     }
     if (!rows.length) {
-      io.out('Nothing is waiting for you.')
+      io.out(onlyUrgent ? 'Nothing waits for your go-ahead.' : 'Nothing is waiting for you.')
+      return 0
+    }
+    if (onlyUrgent) {
+      const { ago } = await import('./format.ts')
+      const { stripControlChars } = await import('../core/handoff-title.ts')
+      io.out(
+        c.bold(
+          `${urgent.total} waiting for your go-ahead${urgent.unseen < urgent.total ? ` (${urgent.unseen} not seen yet)` : ''}`,
+        ),
+      )
+      for (const d of [...rows].sort(
+        (x, y) =>
+          Number(Boolean(x.seenAt)) - Number(Boolean(y.seenAt)) || Date.parse(x.at) - Date.parse(y.at),
+      )) {
+        const where = [
+          stripControlChars(d.projectName) || 'no folder',
+          URGENT_WORDS[d.urgent!],
+          ago(d.at, now()),
+          d.seenAt ? 'seen' : '',
+        ]
+          .filter(Boolean)
+          .join(' · ')
+        io.out(`  ${c.dim(d.id)}  ${where}`)
+        io.out(`    ${stripControlChars(d.text.replace(/\s+/g, ' ')).slice(0, 300)}`)
+      }
+      io.out(
+        c.dim(
+          'Looked at one? `sideby unattended pending seen <id>` stops counting it; it stays open until you mark it done.',
+        ),
+      )
       return 0
     }
     const counts = (g: { open: number; replied: number; done: number }) =>
@@ -8494,4 +8585,14 @@ export async function cmdArgs(a: ParsedArgs, io: Io, runtime?: Runtime): Promise
     }
   }
   return r.changed && !wantYes ? EXIT_PREVIEW : 0
+}
+
+/** How `sideby unattended pending --urgent` names what an urgent Pending Decision waits for (ADR-0125). */
+const URGENT_WORDS: Record<import('../core/pending-urgent.ts').UrgentCategory, string> = {
+  production: 'production change',
+  payment: 'payment',
+  deploy: 'deploy or release',
+  send: 'message to send',
+  merge: 'push or merge',
+  delete: 'delete',
 }

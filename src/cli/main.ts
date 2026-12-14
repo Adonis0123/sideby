@@ -430,7 +430,8 @@ on with no country allowed, or ip lock that could not find the current exit IP; 
        sideby unattended schedule [add --days <days> --from HH:MM --to HH:MM [--name <name>] [--at <n>]] [--json]
        sideby unattended schedule remove <n> | preset weeknights [--json]
        sideby unattended wait [<minutes>|off] [--json]
-       sideby unattended pending [--all] [--project <name>] [--json]
+       sideby unattended pending [--all] [--project <name>] [--urgent] [--json]
+       sideby unattended pending seen <id> | --ids <a,b> [--undo] [--json]
        sideby unattended pending done <id> | --ids <a,b> | --all | --replied [--project <name>] | --project <name> [--json]
        sideby unattended pending reopen <id> | --ids <a,b> [--json]
        sideby unattended defer "<text>" [--json]
@@ -477,6 +478,11 @@ at each one before marking it done. \`done <id>\` or \`--ids <a,b>\` marks the o
 every one you wrote in afterwards, \`--project <name>\` keeps to one project, and \`done --project <name>\` marks a
 whole project. \`reopen\` puts back one marked done by mistake.
 
+\`pending --urgent\` lists only the ones that wait for your go-ahead: untouched, and asking to deploy or release,
+send a message, push or merge into a shared branch, delete, change production or pay (fixed rules, no model). The
+Panel's "Waiting for your OK" list, the Menu Bar Item and a Portal badge show the same count. \`seen <id>\` says you
+looked at one: it stays open, it just stops counting in the badge (\`--undo\` counts it again).
+
 --days takes mon…sun, ranges and lists: mon-fri, sat,sun, fri-mon, weekdays, daily. Each change prints its undo.
 
 Examples:
@@ -486,6 +492,8 @@ Examples:
   sideby unattended wait 30
   sideby unattended pending
   sideby unattended pending --project shop
+  sideby unattended pending --urgent
+  sideby unattended pending seen <id>
   sideby unattended pending reopen <id>
   sideby unattended setup agy
   sideby unattended setup grok
@@ -787,7 +795,7 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
   next: { flags: ['dry-run', 'include-api', 'json', 'ignore-network', 'unattended'], valued: ['among'] },
   network: { flags: ['json', 'yes'] },
   unattended: {
-    flags: ['json', 'all', 'slot-end', 'replied', 'yes'],
+    flags: ['json', 'all', 'slot-end', 'replied', 'yes', 'urgent', 'undo'],
     valued: ['for', 'until', 'days', 'from', 'to', 'name', 'at', 'project', 'ids'],
   },
   progress: { flags: ['json'], valued: ['every'] },

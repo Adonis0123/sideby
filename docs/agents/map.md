@@ -62,6 +62,7 @@ src/
 │                   unattended.ts, unattended-state.ts, unattended-pending.ts, unattended-retry.ts (ADR-0067),
 │                   unattended-wait.ts (Answer Wait, ADR-0077), unattended-attended.ts (Attended Sessions, ADR-0075),
 │                   unattended-followup.ts (post-decision replies, ADR-0078), unattended-ended.ts (end-of-stretch outbox),
+│                   pending-urgent.ts, pending-summary.ts, pending-summary-refresh.ts (urgent ones and the Pending Summary, ADR-0125),
 │                   unattended-agy.ts (`agy` hooks.json setup, ADR-0089), unattended-grok.ts (`grok` hook setup, ADR-0104),
 │                   progress.ts, progress-state.ts (Progress Reminders, §3.42, ADR-0076),
 │                   speed.ts, speed-grok.ts (Output speed & Grok `config.toml` setup, §3.52, ADR-0109/0110),

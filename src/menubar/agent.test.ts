@@ -183,6 +183,7 @@ describe('menu bar script', () => {
       "'menubar', 'start', ref",
       "'ui', '--background'",
       "'ui', '--background', '--page', 'unattended'",
+      "'ui', '--background', '--page', 'urgent'",
       "'unattended', 'off'",
       "'unattended', 'on', '--for', '4h'",
       "'unattended', 'pause'",

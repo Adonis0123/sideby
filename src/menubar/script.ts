@@ -792,7 +792,7 @@ function run(argv) {
     if (!u) return '';
     var a = u.action ? (u.action.kind || '') + '\0' + (u.action.label || '') : '';
     var p = (u.pendingCount > 0 || u.pendingPartial) && u.pendingLabel
-      ? u.pendingCount + ':' + (u.pendingPartial ? '1' : '0') + '\0' + u.pendingLabel
+      ? u.pendingCount + ':' + (u.pendingPartial ? '1' : '0') + ':' + (u.urgentCount || 0) + '\0' + u.pendingLabel
       : '';
     return [u.state || '', u.headline || '', u.detail || '', a, p].join('\n');
   }
@@ -813,7 +813,8 @@ function run(argv) {
       items.push(ai);
     }
     if ((u.pendingCount > 0 || u.pendingPartial) && u.pendingLabel) {
-      var pi = makeItem(u.pendingLabel, 'openUnattended:');
+      // Urgent ones (ADR-0125) open the Panel at their list; otherwise the Unattended page.
+      var pi = makeItem(u.pendingLabel, u.urgentCount > 0 ? 'openUrgent:' : 'openUnattended:');
       pi.attributedTitle = styled(u.pendingLabel, color('warn'));
       pi.image = GUTTER;
       items.push(pi);
@@ -983,6 +984,7 @@ function run(argv) {
         },
       },
       'openUnattended:': { types: ['void', ['id']], implementation: function () { act(['ui', '--background', '--page', 'unattended']); } },
+      'openUrgent:': { types: ['void', ['id']], implementation: function () { act(['ui', '--background', '--page', 'urgent']); } },
       'uaAct:': {
         types: ['void', ['id']],
         implementation: function () {

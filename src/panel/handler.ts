@@ -132,6 +132,7 @@ import {
   runSwitch,
 } from '../core/orca-launch-link.ts'
 import { tildify } from '../core/paths.ts'
+import { summarize, writePendingSummary } from '../core/pending-summary.ts'
 import { readPickRecords } from '../core/pick-records.ts'
 import { PROGRESS_FAMILIES, type ProgressView } from '../core/progress.ts'
 import { validEvery } from '../core/progress-state.ts'
@@ -184,6 +185,7 @@ import {
 import {
   listPendingDecisions,
   markPendingDone,
+  markPendingSeen,
   type PendingDecision,
   reopenPendingDecisions,
 } from '../core/unattended-pending.ts'
@@ -1818,17 +1820,23 @@ async function unattendedView(
           .catch(() => [] as LiveSession[])
       : Promise.resolve([] as LiveSession[]),
     // Each one's Project and whether the user replied in its session since (ADR-0078); a failure only leaves them out.
-    pendingOverview({ decisions, accounts, stateDir: rt.paths.stateDir }).catch(
-      (): PendingOverview => ({
-        rows: decisions.map((d) => ({
-          ...d,
-          project: '',
-          projectName: '',
-          state: d.doneAt ? 'done' : 'open',
-        })),
-        projects: [],
-      }),
-    ),
+    pendingOverview({ decisions, accounts, stateDir: rt.paths.stateDir })
+      .then(async (o) => {
+        // The Pending Summary (ADR-0125) follows what this page shows; a read-only Panel writes nothing.
+        if (!readOnly) await writePendingSummary(rt.paths.stateDir, summarize(o.rows, new Date()))
+        return o
+      })
+      .catch(
+        (): PendingOverview => ({
+          rows: decisions.map((d) => ({
+            ...d,
+            project: '',
+            projectName: '',
+            state: d.doneAt ? 'done' : 'open',
+          })),
+          projects: [],
+        }),
+      ),
   ])
   const labels = accountLabels(rt, accounts)
   const runningById = new Map(running.map((s) => [s.sessionId, s]))
@@ -3927,6 +3935,32 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           accountsChanged: after.accountsChanged,
           plan: after,
           speed: await rt.speedStatus(),
+        }
+      },
+    },
+    // ADR-0125: marks urgent Pending Decisions seen, or with `seen: false` not seen, and leaves them open. A route of
+    // its own: an older Panel answers it 404 instead of reading `{ id }` as Done.
+    '/api/unattended/pending/seen': {
+      async run(body) {
+        const ids = body.ids
+        if (
+          typeof body.seen !== 'boolean' ||
+          !Array.isArray(ids) ||
+          !ids.length ||
+          ids.length > 10_000 ||
+          !ids.every((x) => typeof x === 'string' && x.length <= 64)
+        )
+          throw new HttpError(
+            400,
+            '"ids" (a list of Pending Decision ids) and "seen" (true or false) are required',
+          )
+        const rt = await getRuntime()
+        try {
+          const changed = await markPendingSeen(rt.paths.stateDir, ids as string[], body.seen)
+          await nudgeMenubar(autostartCtx(rt)).catch(() => false)
+          return { ids: changed.map((d) => d.id) }
+        } catch (err) {
+          throw new HttpError(400, (err as Error).message, 'no-pending')
         }
       },
     },

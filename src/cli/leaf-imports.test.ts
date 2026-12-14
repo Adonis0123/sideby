@@ -291,6 +291,8 @@ const FAST_PATH_ENTRIES: readonly FastPathEntry[] = [
       'core/desktop-presence.ts',
       'core/unattended-state.ts',
       'core/unattended-pending.ts',
+      'core/pending-summary.ts',
+      'core/pending-urgent.ts',
       'core/unattended-retry.ts',
       'core/unattended-attended.ts',
       'core/unattended-wait.ts',

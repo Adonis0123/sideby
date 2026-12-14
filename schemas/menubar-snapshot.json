@@ -1158,6 +1158,16 @@
             },
             "pendingLabel": {
               "type": "string"
+            },
+            "urgentCount": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Urgent Pending Decisions (ADR-0125), from the Pending Summary, the number the Panel shows; absent while there is no summary yet."
+            },
+            "urgentUnseen": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Of those, the ones not marked seen."
             }
           },
           "description": "Unattended Mode summary shown at the bottom of the Menu Bar item (ADR-0094)."
@@ -1278,6 +1288,16 @@
             },
             "pendingLabel": {
               "type": "string"
+            },
+            "urgentCount": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Urgent Pending Decisions (ADR-0125), from the Pending Summary, the number the Panel shows; absent while there is no summary yet."
+            },
+            "urgentUnseen": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Of those, the ones not marked seen."
             }
           },
           "description": "Unattended Mode summary shown at the bottom of the Menu Bar item (ADR-0094)."

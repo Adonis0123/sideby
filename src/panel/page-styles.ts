@@ -1508,6 +1508,13 @@ input.ua-time::placeholder { color: var(--faint); }
 .ua-fold-note p { margin: 0; }
 .ua-done-fold { margin-top: 0; }
 .ua-done-list { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-xl); box-shadow: var(--shadow); }
+/* "Waiting for your OK" (ADR-0125): one card on top of the page; a seen one stays, quieter, until it is marked done. */
+.ua-urgent { margin: 20px 0 8px; scroll-margin-top: 16px; }
+.ua-urgent-list { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-xl); box-shadow: var(--shadow); }
+.ua-urgent-item { transition: opacity var(--duration-fast) var(--ease-out); }
+.ua-urgent-item.is-seen { opacity: .62; }
+.ua-urgent-item.is-seen:hover, .ua-urgent-item.is-seen:focus-within { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .ua-urgent-item { transition: none; } }
 .ua-item-meta { flex-wrap: wrap; }
 .ua-group { margin-bottom: 12px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-xl); box-shadow: var(--shadow); }
 .ua-group-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 12px 12px 16px; background: var(--surface-2); border-bottom: 1px solid var(--border); border-radius: var(--radius-xl) var(--radius-xl) 0 0; }

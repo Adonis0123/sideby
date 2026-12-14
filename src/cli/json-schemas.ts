@@ -79,7 +79,28 @@ const PendingDecision = Type.Object({
     }),
   ),
   doneAt: Type.Optional(Type.String({ description: 'When it was marked done; ISO.' })),
+  seenAt: Type.Optional(
+    Type.String({
+      description:
+        'When the user marked it seen as an urgent one (ADR-0125); ISO. It stays open and no longer counts in the urgent badge.',
+    }),
+  ),
 })
+
+const UrgentCategory = Type.Union(
+  [
+    Type.Literal('production'),
+    Type.Literal('payment'),
+    Type.Literal('deploy'),
+    Type.Literal('send'),
+    Type.Literal('merge'),
+    Type.Literal('delete'),
+  ],
+  {
+    description:
+      'What an urgent Pending Decision waits for the user to allow (ADR-0125): a production change, a payment, a deploy or release, a message to send, a push or merge into a shared branch, or a delete. New values may be added.',
+  },
+)
 
 /** One Pending Decision as `sideby unattended pending` lists it: with its Project, state and reply (ADR-0078). */
 const PendingRow = Type.Intersect([
@@ -105,6 +126,7 @@ const PendingRow = Type.Intersect([
           'Why sideby could not tell whether the user typed in the session afterwards: its session record is gone, or sideby reads no session records of this Family. Only on an open one with a session id.',
       }),
     ),
+    urgent: Type.Optional(UrgentCategory),
   }),
 ])
 
@@ -797,6 +819,16 @@ const MenubarUnattended = Type.Object(
     pendingCount: Type.Integer({ minimum: 0 }),
     pendingPartial: Type.Optional(Type.Boolean()),
     pendingLabel: Type.Optional(Str),
+    urgentCount: Type.Optional(
+      Type.Integer({
+        minimum: 0,
+        description:
+          'Urgent Pending Decisions (ADR-0125), from the Pending Summary, the number the Panel shows; absent while there is no summary yet.',
+      }),
+    ),
+    urgentUnseen: Type.Optional(
+      Type.Integer({ minimum: 0, description: 'Of those, the ones not marked seen.' }),
+    ),
   },
   { description: 'Unattended Mode summary shown at the bottom of the Menu Bar item (ADR-0094).' },
 )
@@ -2995,6 +3027,29 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
         Type.Array(Str, {
           description: '`pending reopen`: the ids this call opened again (not ones open already).',
         }),
+      ),
+      seen: Type.Optional(
+        Type.Array(Str, { description: '`pending seen`: the ids this call marked seen (they stay open).' }),
+      ),
+      unseen: Type.Optional(
+        Type.Array(Str, {
+          description: '`pending seen --undo`: the ids this call counts as not seen again.',
+        }),
+      ),
+      urgent: Type.Optional(
+        Type.Object(
+          {
+            total: Type.Integer({
+              minimum: 0,
+              description: 'Urgent ones (with --project, in that Project).',
+            }),
+            unseen: Type.Integer({ minimum: 0, description: 'Urgent ones not marked seen.' }),
+          },
+          {
+            description:
+              'The urgent Pending Decisions (ADR-0125): open, nothing typed in their session since, and waiting for the user to allow an action. With --urgent, `pending` lists only them.',
+          },
+        ),
       ),
     },
     {

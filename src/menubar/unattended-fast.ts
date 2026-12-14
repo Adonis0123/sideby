@@ -8,6 +8,7 @@ import {
   UI_PRESENCE_CACHE_MS,
 } from '../core/desktop-presence.ts'
 import { resolvePaths } from '../core/paths.ts'
+import { readPendingSummary } from '../core/pending-summary.ts'
 import { countOpenPendingDecisions } from '../core/unattended-pending.ts'
 import {
   clockText,
@@ -30,6 +31,9 @@ export interface MenubarUnattended {
   pendingCount: number
   pendingPartial?: boolean
   pendingLabel?: string
+  /** Urgent ones from the Pending Summary (ADR-0125), the Panel's number; absent without a summary. */
+  urgentCount?: number
+  urgentUnseen?: number
 }
 
 export interface MenubarUnattendedFastResult {
@@ -53,7 +57,7 @@ export function menubarUnattended(
     whenAway: boolean
     presence: DesktopPresence
     effective: UnattendedEffective
-    pending: number | { count: number; partial?: boolean }
+    pending: number | { count: number; partial?: boolean; urgent?: number; unseen?: number }
   },
   now: Date,
   lang: MenubarLang,
@@ -64,16 +68,23 @@ export function menubarUnattended(
   const { policy, whenAway, presence, effective, pending } = input
   const pendingCount = typeof pending === 'number' ? pending : pending.count
   const pendingPartial = typeof pending === 'number' ? false : Boolean(pending.partial)
-  const pendingOut = pendingPartial
-    ? {
-        pendingCount,
-        pendingPartial: true,
-        pendingLabel:
-          pendingCount > 0 ? fill(s.uaPendingPartialSome, { n: pendingCount }) : s.uaPendingPartial,
-      }
-    : pendingCount > 0
-      ? { pendingCount, pendingLabel: fill(s.uaPending, { n: pendingCount }) }
-      : { pendingCount: 0 }
+  const urgent = typeof pending === 'number' ? undefined : pending.urgent
+  const urgentOut =
+    urgent === undefined
+      ? {}
+      : { urgentCount: urgent, urgentUnseen: typeof pending === 'number' ? 0 : (pending.unseen ?? 0) }
+  const pendingOut = urgent
+    ? { pendingCount, pendingLabel: fill(s.uaUrgent, { n: urgent }), ...urgentOut }
+    : pendingPartial
+      ? {
+          pendingCount,
+          pendingPartial: true,
+          pendingLabel:
+            pendingCount > 0 ? fill(s.uaPendingPartialSome, { n: pendingCount }) : s.uaPendingPartial,
+        }
+      : pendingCount > 0
+        ? { pendingCount, pendingLabel: fill(s.uaPending, { n: pendingCount }), ...urgentOut }
+        : { pendingCount: 0, ...urgentOut }
   if (effective.state === 'asking') {
     const headline = presence.state === 'here' ? s.uaAskingHere : s.uaAsking
     const detail =
@@ -165,7 +176,13 @@ export async function runMenubarUnattendedFast(
       source: 'none' as const,
       checkedAt: now.toISOString(),
     })),
-    countOpenPendingDecisions(paths.stateDir),
+    // WHY: ADR-0125 the Pending Summary carries the Panel's own numbers in one small file; the bounded scan is only for
+    // before any listing wrote one.
+    readPendingSummary(paths.stateDir).then(async (sum) =>
+      sum
+        ? { count: sum.open, urgent: sum.urgent, unseen: sum.unseen }
+        : await countOpenPendingDecisions(paths.stateDir),
+    ),
   ])
   const lang = menubarLang(cfg.panelLanguage, opts.langFlag ?? env.LANG)
   const session = env[UNATTENDED_ENV] === '1'

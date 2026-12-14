@@ -1,0 +1,37 @@
+# ADR-0125: Urgent Pending Decisions and the Pending Summary
+
+Status: accepted
+Date: 2026-12-14
+
+## Context
+
+ADR-0078 groups Pending Decisions by Project and tells untouched ones (`open`) from ones the user wrote in afterwards (`replied`). The list still grows faster than anyone reads it. One real set of data, read on 2026-12-14 with sideby 0.66.2: 644 Pending Decisions not marked done, 190 of them `open` and 454 `replied`. Among the 190, a handful wait for something only the user may allow (a release, a message to a colleague, a push to a shared branch), mixed with notes and finished reports. The user does not open the Panel to look for them, so they wait for days.
+
+The Menu Bar Item counts open decisions with a bounded scan (ADR-0094): at most 500 files, read in name order, done ones included. With 994 files on disk that day it counted 182 ("182+, count not complete") while 644 were open, a number that matched nothing the Panel showed.
+
+Some users keep a Portal (ADR-0006) open all day, and it already marks a page with a dot when that page's attention file says something is wrong. Nothing tells a Portal about Pending Decisions.
+
+Options considered:
+
+- Asking a model which decisions matter. Rejected: it reads a credential to call a model (ADR-0001), spends Quota, and gives a different answer from one run to the next.
+- Every word that names a risky action, anywhere in the text. Tried on the data above: it matched 67 of the open ones, several of them in folder names, commit titles or sentences that said the action was done or forbidden. A badge that never goes out teaches the user to ignore it.
+- Fixed rules per sentence (chosen, below). On the same data it matched 37 of the 190 open ones; read by hand, about one in ten was not a real request.
+- Lifting the Menu Bar Item's 500-file cap. Rejected: the menu opens on every click, and reading a thousand files there is what ADR-0094 removed. Whether a decision is still `open` also needs the session records, which only a full listing reads.
+- Marking the `replied` ones done in bulk to shrink the list. Rejected, as in ADR-0078: about a third of them were not finished, and done ones are deleted after 30 days. Neither sideby nor an AI marks anything done or seen on its own.
+
+## Decision
+
+- An **Urgent Pending Decision** is an `open` one (ADR-0078) that waits for the user to allow one of six actions: a production change, a payment, a deploy or release, a message to send to someone, a push or merge into a shared branch, a delete. No limit on Project or age. `core/pending-urgent.ts` decides it with fixed rules, never a model: code blocks, inline code, links and paths are dropped first; a permission request needs only the action; a question or a deferred note needs one sentence that names the action and asks the user or says it waits for them, and does not say it was done already, is forbidden, or is only talk. The first category that matches, in the order above, names it.
+- **Seen**: `seenAt` on the decision's own file says the user looked at an urgent one. It stays open and can be marked done as before; it no longer counts in a badge. `sideby unattended pending seen <id> | --ids <a,b> [--undo]`, and **Seen** on each urgent item in the Panel with an Undo toast; pressed, the button stays in place and counts the item again. The Panel sends it to its own route, `/api/unattended/pending/seen`, so an older Panel answers 404 instead of reading it as Done. `parse()` keeps the field, done and reopen keep it, and a seen mark reads the file again just before writing so a Done that landed meanwhile stays. A decision file whose inner id differs from its file name is ignored.
+- The **Pending Summary**, `<state>/unattended/pending-summary.json` (mode 600, in sideby's own state folder): `{ schemaVersion: 1, at, open, urgent, unseen, items: [{ id, category, seen }] }`. Ids, categories and counts only, never a decision's text. A Panel that is not read-only and `sideby unattended pending` write it in full whenever they work out every decision's state; keeping a decision (the hook), marking done, marking seen and reopening patch the counts. A reply typed in a session turns an `open` one into `replied` with no event to catch, so the background Panel writes it in full at most every 5 minutes (this adds a trigger to ADR-0078's reply check, which otherwise runs only when the Panel or `sideby unattended pending` lists them) (it looks every minute and writes once the summary is 5 minutes old, so a listing in between starts the 5 minutes again; first look after 10 seconds; a folder that cannot be listed keeps the last summary; one round reads the decision files and the open ones' session records, both memoized by file version; it stops with the process). Nothing is written for a user with no Pending Decision and no summary. Two writers at once may lose one patch until the next full write.
+- **Where it shows**: the Panel's Unattended page puts "Waiting for your OK" on top, oldest first, a seen one quieter in its place (a click never moves a row); `#urgent` opens the Panel scrolled to it, and says nothing waits when the list is empty. The Menu Bar Item reads the summary: `urgentCount` and `urgentUnseen` are added to its `unattended` section, `pendingCount` becomes the summary's `open`, and the line "N waiting for your OK" opens `#urgent` (`sideby ui --page urgent`). Without a summary it falls back to the bounded scan. `sideby unattended pending --urgent` lists only the urgent ones; `--json` adds `urgent: { total, unseen }`, and each urgent row carries `urgent: <category>`. Adding fields keeps `schemaVersion` 1.
+- **For a Portal**: the summary file is the contract. A Portal reads `unseen` for a badge (a Portal may cap it, such as `5+`) and links to the sideby page's `#urgent`; the Panel shows the real total. The file sits at `$XDG_STATE_HOME/sideby/unattended/pending-summary.json`, or `~/.local/state/sideby/unattended/pending-summary.json` without `XDG_STATE_HOME`. A missing or unreadable file means nothing to show. A Portal listens only to the Panel frame it shows. A Panel framed by a page of the same origin also posts `{ source: 'sideby', type: 'pending-urgent', urgent, unseen }` to its parent (target origin: its own) whenever those counts change on screen, so a badge follows a Seen or Done made in the Panel without a reload; counts only, never a decision's text.
+
+## Consequences
+
+- What needs the user's own go-ahead reaches a screen they already look at, without a message being sent anywhere.
+- The Menu Bar Item, the Panel and a Portal show one number, from one file.
+- The rules will miss some requests and flag some non-requests; both are text the rules can be tuned for without changing the contract. Revisit when a hand check of the flagged ones finds more than one in five wrong, or a real production or payment request is missed.
+- A seen mark is a write into the decision file, like done; Undo puts it back.
+- Without a background Panel (a Portal mounts the Panel through `createPanelHandler` only), the summary is written in full only when the Panel or the CLI lists Pending Decisions; new ones still reach it through the hook, but one the user replied to keeps counting until the next listing.
+- An older sideby (after a rollback) no longer updates the summary, so a Portal would show its last counts; removing the file ends that, and the next listing writes it again.

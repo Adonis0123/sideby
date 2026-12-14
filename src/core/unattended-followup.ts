@@ -20,6 +20,7 @@ import { FileMemo } from './file-memo.ts'
 import { SAFE_ID } from './history.ts'
 import { ProjectResolver, projectNames, projectsNamed } from './history-project.ts'
 import { memoStore } from './memo-store.ts'
+import { type UrgentCategory, urgentCategory } from './pending-urgent.ts'
 import { hostMade, orcaInjected, PROGRESS_MARK, sidebyMessage } from './prompt-origin.ts'
 import type { PendingDecision } from './unattended-pending.ts'
 
@@ -43,6 +44,11 @@ export interface PendingRow extends PendingDecision {
    * sideby reads no session records of this Family. Only on an open decision with a session id.
    */
   replyCheck?: 'no-record' | 'unsupported'
+  /**
+   * Only on an `open` one: what it waits for the user to allow (ADR-0125, core/pending-urgent.ts). An urgent one with
+   * `seenAt` was looked at and stays open.
+   */
+  urgent?: UrgentCategory
 }
 
 /** One Project's counts, in the order the Panel lists them. */
@@ -222,6 +228,7 @@ export async function pendingOverview(opts: {
     const at = replied.get(d.id)
     const state: PendingState = d.doneAt ? 'done' : at !== undefined ? 'replied' : 'open'
     const why = check.get(d.id)
+    const urgent = state === 'open' ? urgentCategory(d) : undefined
     return {
       ...d,
       project,
@@ -229,6 +236,7 @@ export async function pendingOverview(opts: {
       state,
       ...(state === 'replied' ? { repliedAt: new Date(at!).toISOString() } : {}),
       ...(state === 'open' && why ? { replyCheck: why } : {}),
+      ...(urgent ? { urgent } : {}),
     }
   })
   const projects = uaGroupByProject(rows).map(

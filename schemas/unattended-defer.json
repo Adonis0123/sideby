@@ -78,6 +78,10 @@
         "doneAt": {
           "type": "string",
           "description": "When it was marked done; ISO."
+        },
+        "seenAt": {
+          "type": "string",
+          "description": "When the user marked it seen as an urgent one (ADR-0125); ISO. It stays open and no longer counts in the urgent badge."
         }
       }
     },

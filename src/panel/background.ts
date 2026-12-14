@@ -347,10 +347,28 @@ export async function serveDetached(opts: {
     for (const f of await rt.unattendedEnded(ctx))
       log(`[${new Date().toISOString()}] unattended.ended: [${f.plugin}] ${f.error}`)
   })
+  // ADR-0125: the Pending Summary the Menu Bar Item and a Portal read stays true within 5 minutes.
+  const { watchPendingSummary } = await import('../core/pending-summary-refresh.ts')
+  let summaryRt: Promise<import('../runtime.ts').Runtime> | undefined
+  const stopSummary = watchPendingSummary(
+    paths.stateDir,
+    async () => {
+      // One Runtime for every round: it lists the Accounts afresh each time it is asked.
+      summaryRt ??= envReady.then((env) => opts.runtimeFactory(env))
+      try {
+        return await (await summaryRt).accounts()
+      } catch (err) {
+        summaryRt = undefined
+        throw err
+      }
+    },
+    log,
+  )
   await new Promise<void>((resolve) => {
     const stop = (sig: string) => {
       log(`[${new Date().toISOString()}] ${sig}: stopping`)
       stopWatch()
+      stopSummary()
       void srv.close().finally(resolve)
     }
     process.once('SIGTERM', () => stop('SIGTERM'))

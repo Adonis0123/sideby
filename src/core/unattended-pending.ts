@@ -1,7 +1,8 @@
 // Pending Decisions (spec §3.37, ADR-0058): questions the model was not allowed to ask, permission requests nobody was
 // there to answer, and actions it left undone, while Unattended Mode was on. One file each under `<state>/unattended/pending/` (folder 700, files 600), so writes
 // from several sessions never meet. Kept until the user marks one done, deleted 30 days after that. A leaf module
-// (Node built-ins and core/fs-safe.ts only): `unattended-hook` writes here.
+// (Node built-ins, core/fs-safe.ts and the leaf
+// core/pending-summary.ts and core/pending-urgent.ts): `unattended-hook` writes here.
 //
 // Both folders must be real folders of the user that nobody else can write to (`ownedFolder`); when one is not, nothing
 // is read from or written there. Files are read without following a link.
@@ -9,6 +10,8 @@ import { randomBytes } from 'node:crypto'
 import { lstat, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { ownedFolder, readSmallFile, writeFileAtomic } from './fs-safe.ts'
+import { type PendingSummaryItem, patchPendingSummary } from './pending-summary.ts'
+import { urgentCategory } from './pending-urgent.ts'
 
 export interface PendingDecision {
   id: string
@@ -36,12 +39,17 @@ export interface PendingDecision {
   waited?: number
   /** When the user marked it done (ISO). */
   doneAt?: string
+  /**
+   * When the user looked at it as an urgent one and said so (ISO, ADR-0125): it stays open, and no longer counts in
+   * the urgent badge.
+   */
+  seenAt?: string
 }
 
 export type PendingKind = 'question' | 'permission' | 'deferred'
 export const PENDING_KINDS: readonly PendingKind[] = ['question', 'permission', 'deferred']
 
-export type PendingInput = Omit<PendingDecision, 'id' | 'at' | 'doneAt'>
+export type PendingInput = Omit<PendingDecision, 'id' | 'at' | 'doneAt' | 'seenAt'>
 
 export const PENDING_TEXT_MAX = 4000
 const KEEP_DONE_MS = 30 * 24 * 60 * 60 * 1000
@@ -82,6 +90,8 @@ function parse(value: unknown): PendingDecision | undefined {
     typeof v[k] === 'string' && v[k] ? { [k]: (v[k] as string).slice(0, 4096) } : {}
   const done =
     typeof v.doneAt === 'string' && Number.isFinite(Date.parse(v.doneAt)) ? { doneAt: v.doneAt } : {}
+  const seen =
+    typeof v.seenAt === 'string' && Number.isFinite(Date.parse(v.seenAt)) ? { seenAt: v.seenAt } : {}
   const waited = validWaited(v.waited) ? { waited: v.waited } : {}
   return {
     id: v.id,
@@ -96,6 +106,7 @@ function parse(value: unknown): PendingDecision | undefined {
     text: clipPendingText(v.text),
     ...waited,
     ...done,
+    ...seen,
   }
 }
 
@@ -146,6 +157,16 @@ async function mapBounded<T, R>(
   return out
 }
 
+/** False when the folder is there but cannot be listed (ADR-0125: an unreadable folder is not an empty one). */
+export async function canListPendingDecisions(stateDir: string): Promise<boolean> {
+  const dir = await existingDir(stateDir)
+  if (!dir) return true
+  return readdir(dir).then(
+    () => true,
+    () => false,
+  )
+}
+
 async function readAll(stateDir: string): Promise<PendingDecision[]> {
   const dir = await existingDir(stateDir)
   if (!dir) return []
@@ -160,8 +181,9 @@ async function readAll(stateDir: string): Promise<PendingDecision[]> {
     .map((n) => n.slice(0, -5))
     .filter((id) => ID.test(id))
   const read = await mapBounded(ids, READ_CONCURRENCY, (id) => readOne(join(dir, `${id}.json`)))
+  // WHY: a write goes to the file its id names, so a file holding another id (a restored copy) would overwrite that one.
   return read
-    .filter((d): d is PendingDecision => d !== undefined)
+    .filter((d, i): d is PendingDecision => d !== undefined && d.id === ids[i])
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id))
 }
 
@@ -211,6 +233,12 @@ export async function addPendingDecision(
   const file = join(dir, `${decision.id}.json`)
   await writeFileAtomic(file, `${JSON.stringify(decision)}\n`, 0o600)
   pendingMemo.delete(file)
+  // Just kept, so nothing was typed in its session since: urgent when the rules say so (ADR-0125).
+  const category = urgentCategory(decision)
+  await patchPendingSummary(stateDir, (s) => ({
+    open: s.open + 1,
+    items: category ? [...s.items, { id: decision.id, category, seen: false }] : s.items,
+  }))
   return decision
 }
 
@@ -231,8 +259,16 @@ export async function withdrawPendingDecision(
   const file = join(dir, `${kept.id}.json`)
   const current = await readOne(file)
   if (!current || current.at !== at.toISOString() || current.doneAt !== undefined) return
-  await rm(file, { force: true }).catch(() => {})
+  const removed = await rm(file, { force: true }).then(
+    () => true,
+    () => false,
+  )
   pendingMemo.delete(file)
+  if (!removed) return
+  await patchPendingSummary(stateDir, (s) => ({
+    open: s.open - 1,
+    items: s.items.filter((i) => i.id !== kept.id),
+  }))
 }
 
 /**
@@ -300,7 +336,21 @@ export async function reopenPendingDecision(stateDir: string, id: string): Promi
   const file = fileOf(stateDir, d.id)
   await writeFileAtomic(file, `${JSON.stringify(open)}\n`, 0o600)
   pendingMemo.delete(file)
+  await patchPendingSummary(stateDir, (s) => ({
+    open: s.open + 1,
+    items: [...s.items, ...urgentItems([open])],
+  }))
   return open
+}
+
+/** ADR-0125: the summary items of decisions opened again; a reply in their session is noticed by the next full write. */
+function urgentItems(ds: readonly PendingDecision[]): PendingSummaryItem[] {
+  const out: PendingSummaryItem[] = []
+  for (const d of ds) {
+    const category = urgentCategory(d)
+    if (category) out.push({ id: d.id, category, seen: Boolean(d.seenAt) })
+  }
+  return out
 }
 
 /**
@@ -328,6 +378,11 @@ export async function reopenPendingDecisions(
     pendingMemo.delete(file)
     out.push(open)
   }
+  if (out.length)
+    await patchPendingSummary(stateDir, (s) => ({
+      open: s.open + out.length,
+      items: [...s.items, ...urgentItems(out)],
+    }))
   return out
 }
 
@@ -376,6 +431,56 @@ export async function markPendingDone(
     await writeFileAtomic(file, `${JSON.stringify(done)}\n`, 0o600)
     pendingMemo.delete(file)
     out.push(done)
+  }
+  if (out.length) {
+    const gone = new Set(out.map((d) => d.id))
+    await patchPendingSummary(stateDir, (s) => ({
+      open: s.open - out.length,
+      items: s.items.filter((i) => !gone.has(i.id)),
+    }))
+  }
+  return out
+}
+
+/**
+ * Marks open Pending Decisions seen (ADR-0125), or with `seen: false` not seen again (the Panel's Undo), reading the
+ * folder once. A seen one stays open: only the urgent badge stops counting it. Ids no open Pending Decision has, and
+ * ones already as asked, are left out, so it returns only the ones it changed; when none of the ids is there it
+ * throws.
+ */
+export async function markPendingSeen(
+  stateDir: string,
+  ids: readonly string[],
+  seen: boolean,
+  at: Date = new Date(),
+): Promise<PendingDecision[]> {
+  const want = new Set(ids)
+  const found = (await readAll(stateDir)).filter((d) => want.has(d.id) && !d.doneAt)
+  if (!found.length)
+    throw new Error(
+      `no open Pending Decision has the id "${ids[0] ?? ''}"; \`sideby unattended pending --urgent\` lists them`,
+    )
+  const out: PendingDecision[] = []
+  for (const d of found) {
+    if (Boolean(d.seenAt) === seen) continue
+    await ensureDir(stateDir)
+    const file = fileOf(stateDir, d.id)
+    // WHY: read again right before writing, so a Done that landed since the folder was read is not undone.
+    pendingMemo.delete(file)
+    const now = await readOne(file)
+    if (!now || now.id !== d.id || now.doneAt) continue
+    const { seenAt: _, ...rest } = now
+    const next: PendingDecision = seen ? { ...rest, seenAt: at.toISOString() } : rest
+    await writeFileAtomic(file, `${JSON.stringify(next)}\n`, 0o600)
+    pendingMemo.delete(file)
+    out.push(next)
+  }
+  if (out.length) {
+    const changed = new Set(out.map((d) => d.id))
+    await patchPendingSummary(stateDir, (s) => ({
+      open: s.open,
+      items: s.items.map((i) => (changed.has(i.id) ? { ...i, seen } : i)),
+    }))
   }
   return out
 }

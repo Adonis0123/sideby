@@ -7121,7 +7121,7 @@ function pageFromHash() {
     ? 'tuning'
     : location.hash === '#handoff'
       ? 'handoff'
-      : location.hash === '#unattended'
+      : location.hash === '#unattended' || location.hash === '#urgent'
         ? 'unattended'
         : location.hash === '#sessions' || location.hash === '#history' || location.hash === '#live'
           ? 'sessions'
@@ -7879,6 +7879,7 @@ window.addEventListener('hashchange', () => {
   }
   navSeq++
   curPage = pageFromHash()
+  if (location.hash === '#urgent') ua.toUrgent = true
   if (curPage === 'sessions') {
     const m = location.hash === '#live' ? 'live' : 'history'
     if (m !== hs.mode) {
@@ -13995,6 +13996,11 @@ const ua = {
   waitSaves: 0,
   setupPlan: {},
   setupBusy: {},
+  // ADR-0125: ids marked seen (true) or not (false) here, shown before the answer comes back.
+  seen: {},
+  seenBusy: {},
+  // Opened at #urgent (a Portal's badge, the Menu Bar Item): the list is scrolled to once it is drawn.
+  toUrgent: location.hash === '#urgent',
 }
 let uaSaving = Promise.resolve()
 function uaStatusNow() {
@@ -14859,6 +14865,185 @@ async function uaDone(ids, all = undefined) {
     toast(e.message, { kind: 'fail' })
   }
   uaRedraw()
+}
+// "Seen" on an urgent one (ADR-0125): it stays open, only the badge stops counting it; the toast carries the undo.
+async function uaSeen(id, seen) {
+  ua.seen[id] = seen
+  ua.seenBusy[id] = true
+  uaRedraw()
+  try {
+    const r = await api('/api/unattended/pending/seen', { ids: [id], seen })
+    if (seen && r.ids.length)
+      toast(t('ua.seenOne'), {
+        key: 'ua-seen-' + ++ua.batch,
+        duration: 10000,
+        action: BOOT.readOnly ? undefined : { label: t('toast.undo'), run: () => uaSeen(id, false) },
+      })
+    else if (!seen) toast(t('ua.unseenOne'))
+    await loadUa()
+  } catch (e) {
+    delete ua.seen[id]
+    toast(e.message, { kind: 'fail' })
+  }
+  // WHY: the local mark stays after success, so a read that started before the write cannot count it again.
+  delete ua.seenBusy[id]
+  uaRedraw()
+}
+const uaIsSeen = (x) => (ua.seen[x.id] !== undefined ? ua.seen[x.id] : Boolean(x.seenAt))
+// "Waiting for your OK" (ADR-0125): the open ones nobody touched that ask to deploy, send, merge, delete, change
+// production or pay, on top of the page, oldest first. A seen one stays in its place, quieter, until it is marked done,
+// so a click never moves the row under the pointer.
+// A Portal that frames the Panel (same origin only) hears the urgent counts as they change, so its badge follows a
+// Seen or Done here without a reload (ADR-0125): `{ source: 'sideby', type: 'pending-urgent', urgent, unseen }`.
+let uaPosted = ''
+function uaPostUrgent(urgent, unseen) {
+  const said = urgent + ':' + unseen
+  if (said === uaPosted || window.parent === window) return
+  uaPosted = said
+  try {
+    window.parent.postMessage({ source: 'sideby', type: 'pending-urgent', urgent, unseen }, location.origin)
+  } catch {}
+}
+function uaUrgentBlock(st) {
+  if (!ua.data || st.problem) return []
+  const off = BOOT.readOnly
+  const list = ua.data.pending
+    .filter((x) => x.urgent && !ua.gone[x.id])
+    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+  uaPostUrgent(list.length, list.filter((x) => !uaIsSeen(x)).length)
+  // Opened at #urgent: say that nothing waits, for as long as the address asks for this list.
+  if (!list.length)
+    return ua.toUrgent || location.hash === '#urgent'
+      ? [
+          h(
+            'p',
+            { class: 'note ua-empty ua-urgent', 'data-key': 'ua-urgent', 'data-find': 'ua-urgent' },
+            icon('check'),
+            t('ua.urgentEmpty'),
+          ),
+        ]
+      : []
+  const unseen = list.filter((x) => !uaIsSeen(x)).length
+  return [
+    h(
+      'section',
+      {
+        class: 'ua-urgent',
+        'data-key': 'ua-urgent',
+        'data-ua': 'urgent',
+        'data-find': 'ua-urgent',
+        'data-patch': '',
+        'aria-labelledby': 'h-ua-urgent',
+      },
+      h(
+        'div',
+        { class: 'page-sec-head', 'data-patch': '' },
+        h(
+          'h3',
+          { class: 'page-sec', id: 'h-ua-urgent' },
+          t('ua.urgent'),
+          ' ',
+          h('span', { class: 'tab-count' }, String(list.length)),
+        ),
+        h(
+          'p',
+          { class: 'muted small' },
+          unseen < list.length ? t('ua.urgentNoteSeen', { n: unseen }) : t('ua.urgentNote'),
+        ),
+      ),
+      h(
+        'ul',
+        { class: 'ua-items ua-urgent-list', 'data-patch': '' },
+        list.map((x) => {
+          const seen = uaIsSeen(x)
+          const long = x.text.length > 280 || x.text.split('\n').length > 5
+          const open = Boolean(ua.open[x.id])
+          return h(
+            'li',
+            {
+              class: 'ua-item ua-urgent-item' + (seen ? ' is-seen' : ''),
+              'data-key': 'ua-u-' + x.id,
+              'data-ua': 'u-' + x.id,
+              'data-patch': '',
+            },
+            h(
+              'div',
+              { class: 'ua-item-meta' },
+              h('span', { class: 'chip chip-sm chip-warn' }, t('ua.urgentCat.' + x.urgent)),
+              h('span', { class: 'chip chip-sm' }, x.project ? x.projectName : t('ua.projOther')),
+              h('time', { class: 'muted small', datetime: x.at }, uaWhenShort(x.at)),
+              x.accountLabel || x.account
+                ? h('span', { class: 'muted small' }, x.accountLabel || x.account)
+                : null,
+              seen ? h('span', { class: 'muted small' }, t('ua.seenMark')) : null,
+            ),
+            h('p', { class: 'ua-text' + (long && !open ? ' is-clamped' : '') }, x.text),
+            h(
+              'div',
+              { class: 'ua-item-actions' },
+              long
+                ? h(
+                    'button',
+                    {
+                      class: 'link-btn small',
+                      type: 'button',
+                      'data-key': 'ua-umore-' + x.id,
+                      'aria-expanded': String(open),
+                      onclick: () => {
+                        ua.open[x.id] = !open
+                        renderUaPage()
+                      },
+                    },
+                    t(open ? 'ua.less' : 'ua.more'),
+                  )
+                : null,
+              x.sessionId && (x.live || x.resume)
+                ? h(
+                    'button',
+                    {
+                      class: 'btn btn-sm',
+                      type: 'button',
+                      'data-key': 'ua-uback-' + x.id,
+                      'data-tip': x.live ? t('ua.backLive') : x.resume,
+                      onclick: () => uaBack(x),
+                    },
+                    icon(x.live ? 'messages' : 'copy'),
+                    t('ua.back'),
+                  )
+                : null,
+              // Stays in place once pressed, so focus never lands on Done by itself.
+              h(
+                'button',
+                {
+                  class: 'btn btn-sm',
+                  type: 'button',
+                  'data-key': 'ua-seen-' + x.id,
+                  'aria-pressed': String(seen),
+                  'data-tip': t(seen ? 'ua.unseenTip' : 'ua.seenTip'),
+                  disabled: off || Boolean(ua.seenBusy[x.id]),
+                  onclick: () => uaSeen(x.id, !seen),
+                },
+                icon('eye'),
+                t('ua.seen'),
+              ),
+              h(
+                'button',
+                {
+                  class: 'btn btn-sm',
+                  type: 'button',
+                  'data-key': 'ua-udone-' + x.id,
+                  disabled: off,
+                  onclick: () => uaDone([x.id]),
+                },
+                icon('check'),
+                t('ua.done'),
+              ),
+            ),
+          )
+        }),
+      ),
+    ),
+  ]
 }
 // Undo after "Done", and "Reopen" in the done list (said: what the toast says then).
 async function uaReopen(ids, said = undefined) {
@@ -15965,6 +16150,7 @@ function renderUaPage() {
     ),
   )
   if (ua.choosing && ep.effectiveState !== 'unattended') kids.push(uaChooser(st))
+  kids.push(...uaUrgentBlock(st))
   kids.push(uaWhenAwayBlock(st, ep))
   if (!st.configured || ua.firstUse)
     kids.push(
@@ -15981,6 +16167,15 @@ function renderUaPage() {
   kids.push(...uaPendingBlock(st))
   kids.push(...uaCoverage(st))
   uaPatch(box, kids)
+  if (ua.toUrgent && ua.data) {
+    ua.toUrgent = false
+    const el = box.querySelector('[data-find="ua-urgent"]')
+    if (el)
+      requestAnimationFrame(() => {
+        el.scrollIntoView({ behavior: REDUCED ? 'auto' : 'smooth', block: 'start' })
+        palFlash(el)
+      })
+  }
   if (ua.focus) {
     const el = box.querySelector('[data-key="' + CSS.escape(ua.focus) + '"]')
     ua.focus = null
@@ -18965,6 +19160,7 @@ const AI_ASKS = [
   'ai.ask.network',
   'ai.ask.unattended',
   'ai.ask.pending',
+  'ai.ask.urgent',
   'ai.ask.progress',
   'ai.ask.theme',
   'ai.ask.find',

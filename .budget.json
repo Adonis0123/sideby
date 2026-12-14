@@ -422,7 +422,7 @@
     }
   },
   "tests": {
-    "total": 1419,
+    "total": 1421,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 4,
@@ -522,6 +522,7 @@
       "src/core/orca-open.test.ts": 2,
       "src/core/orca-shim.test.ts": 3,
       "src/core/orca-terminals.test.ts": 2,
+      "src/core/pending-urgent.test.ts": 1,
       "src/core/pick-commands.test.ts": 2,
       "src/core/probe.test.ts": 4,
       "src/core/progress.test.ts": 5,
@@ -560,7 +561,7 @@
       "src/core/unattended-ended.test.ts": 7,
       "src/core/unattended-followup.test.ts": 5,
       "src/core/unattended-grok.test.ts": 3,
-      "src/core/unattended-pending.test.ts": 5,
+      "src/core/unattended-pending.test.ts": 6,
       "src/core/unattended-state.test.ts": 10,
       "src/core/unattended.test.ts": 11,
       "src/core/update.test.ts": 26,
@@ -961,6 +962,12 @@
         "reason": "reproduces ETARGET race after publish when dist-tags updates before the abbreviated packument, and covers pure release readiness and retry logic",
         "from": 1417,
         "to": 1419
+      },
+      {
+        "date": "2026-12-14",
+        "reason": "ADR-0125: urgent rule is pure logic; seen mark and Pending Summary are data writes",
+        "from": 1419,
+        "to": 1421
       }
     ]
   },

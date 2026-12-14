@@ -4,11 +4,13 @@ import { chmod, readdir, stat, symlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { withFakeHome } from '../../testing/index.ts'
+import { pendingSummaryPath, readPendingSummary, summarize, writePendingSummary } from './pending-summary.ts'
 import {
   addPendingDecision,
   findPendingDecision,
   listPendingDecisions,
   markPendingDone,
+  markPendingSeen,
   PENDING_TEXT_MAX,
   pendingDir,
   reopenPendingDecisions,
@@ -122,6 +124,60 @@ describe('Pending Decisions', () => {
       assert.deepEqual(await reopenPendingDecisions(dir, [c!.id]), [])
       assert.equal((await listPendingDecisions(dir, { now: at(4, 1) })).length, 3)
       await assert.rejects(reopenPendingDecisions(dir, ['nope']), /pending --all/)
+    })
+  })
+
+  it('marks urgent ones seen without closing them, and keeps the Pending Summary in step (ADR-0125)', async () => {
+    await withFakeHome(async (h) => {
+      const dir = h.path('state')
+      const ask = await addPendingDecision(
+        dir,
+        { kind: 'question', family: 'claude', text: 'Should I deploy the site now?' },
+        at(1, 1),
+      )
+      // No summary yet: keeping one writes none, as only a full listing knows every state.
+      assert.equal(await readPendingSummary(dir), undefined)
+      const rows = (await listPendingDecisions(dir, { now: at(1, 2) })).map((d) => ({
+        ...d,
+        state: 'open' as const,
+      }))
+      await writePendingSummary(dir, summarize(rows, at(1, 2)))
+      assert.equal((await stat(pendingSummaryPath(dir))).mode & 0o777, 0o600)
+      const note = await addPendingDecision(
+        dir,
+        { kind: 'deferred', family: 'claude', text: 'notes' },
+        at(1, 3),
+      )
+      const send = await addPendingDecision(
+        dir,
+        { kind: 'question', family: 'claude', text: '要不要把正文发给 Alex？' },
+        at(1, 4),
+      )
+      let sum = await readPendingSummary(dir)
+      assert.deepEqual([sum?.open, sum?.urgent, sum?.unseen], [3, 2, 2])
+      assert.equal(sum?.at, at(1, 2).toISOString())
+
+      const seen = await markPendingSeen(dir, [ask.id, note.id], true, at(2, 0))
+      assert.deepEqual(
+        seen.map((d) => d.seenAt),
+        [at(2, 0).toISOString(), at(2, 0).toISOString()],
+      )
+      assert.deepEqual(await markPendingSeen(dir, [ask.id], true, at(2, 1)), [])
+      sum = await readPendingSummary(dir)
+      assert.deepEqual([sum?.open, sum?.urgent, sum?.unseen], [3, 2, 1])
+      // Seen stays open, and a done one keeps its seen mark through done and reopen.
+      assert.equal((await listPendingDecisions(dir, { now: at(2, 2) })).length, 3)
+      await markPendingDone(dir, [ask.id], at(3, 0))
+      sum = await readPendingSummary(dir)
+      assert.deepEqual([sum?.open, sum?.urgent, sum?.unseen], [2, 1, 1])
+      await reopenPendingDecisions(dir, [ask.id])
+      const back = (await listPendingDecisions(dir, { now: at(3, 1) })).find((d) => d.id === ask.id)
+      assert.equal(back?.seenAt, at(2, 0).toISOString())
+      assert.equal((await readPendingSummary(dir))?.open, 3)
+      // Undo: counts again; a done one cannot be marked seen.
+      assert.equal((await markPendingSeen(dir, [ask.id], false))[0]?.seenAt, undefined)
+      await markPendingDone(dir, [send.id], at(4, 0))
+      await assert.rejects(markPendingSeen(dir, [send.id], true), /pending --urgent/)
     })
   })
 
