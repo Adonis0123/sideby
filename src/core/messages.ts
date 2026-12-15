@@ -258,14 +258,19 @@ export function senderSession(
   return undefined
 }
 
-/** Whether a shared Codex daemon is among the ancestors of `pid` (ADR-0127). */
-export function underCodexDaemonPid(pid: number, procs: readonly ProcessInfo[]): boolean {
+/** Whether a shared Codex daemon is an ancestor of `pid` nearer than any listed session's Host (ADR-0127). */
+export function underCodexDaemonPid(
+  pid: number,
+  procs: readonly ProcessInfo[],
+  sessions: readonly LiveSession[],
+): boolean {
   const byPid = new Map(procs.map((p) => [p.pid, p]))
   const seen = new Set<number>()
   let cur = byPid.get(pid)?.ppid
   while (cur !== undefined && cur > 1 && !seen.has(cur)) {
     seen.add(cur)
     if (isCodexDaemon(byPid.get(cur)?.command ?? '')) return true
+    if (sessions.some((s) => s.pid === cur)) return false
     cur = byPid.get(cur)?.ppid
   }
   return false
@@ -281,14 +286,15 @@ export function resolveSenderSession(
   sessions: readonly LiveSession[],
   env: Env,
 ): { from?: LiveSession; conflict: boolean } {
-  // WHY: ADR-0128. Codex gives every command it runs the id of the thread that ran it.
-  const codexThread = env.CODEX_THREAD_ID?.trim()
-  const byThread = codexThread
-    ? sessions.filter((s) => s.family === 'codex' && !s.guessed && s.sessionId === codexThread)
-    : []
-  if (byThread.length === 1) return { from: byThread[0]!, conflict: false }
-  // WHY: ADR-0127. Under a shared Codex daemon the environment is the first TUI's, so it names no sender either.
-  if (underCodexDaemonPid(pid, procs)) return { conflict: false }
+  if (underCodexDaemonPid(pid, procs, sessions)) {
+    // WHY: ADR-0127, ADR-0128. Under a shared Codex daemon the parent walk and the Orca variables are the first TUI's;
+    // only the `CODEX_THREAD_ID` Codex gives each command it runs names the thread that ran it.
+    const codexThread = env.CODEX_THREAD_ID?.trim()
+    const byThread = codexThread
+      ? sessions.filter((s) => s.family === 'codex' && !s.guessed && s.sessionId === codexThread)
+      : []
+    return byThread.length === 1 ? { from: byThread[0]!, conflict: false } : { conflict: false }
+  }
   const pidMatch = senderSession(pid, procs, sessions)
   const rawConv = env.ANTIGRAVITY_CONVERSATION_ID?.trim()
   const envConvId = isPlainAgyId(rawConv) ? rawConv : undefined

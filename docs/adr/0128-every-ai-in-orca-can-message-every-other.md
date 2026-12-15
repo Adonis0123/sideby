@@ -19,8 +19,8 @@ Tried with Codex 0.177.4, Grok Build 2.0.21, Antigravity CLI 1.5.31, Claude Code
 
 ## Decision
 
-1. An `agy` session that is not an Orca Chat and whose process names an Orca terminal gets the Message through that terminal's Orca mailbox, with every check of ADR-0103. A Chat of Orca's shared `agy acp` process stays a paste (ADR-0117).
-2. `sideby send` run with `CODEX_THREAD_ID` naming exactly one listed, non-guessed Codex session is sent by that session. Its Orca sender is the terminal its own TUI process names (`ORCA_TERMINAL_HANDLE` of the listed pid), only while Orca still lists it; never the caller's inherited variable. This comes before ADR-0127's daemon rule, which still applies when the variable names no listed session.
+1. An interactive `agy` session (not `agy acp`) that is not an Orca Chat and whose process names an Orca terminal gets the Message through that terminal's Orca mailbox, with every check of ADR-0103. A Chat of Orca's shared `agy acp` process stays a paste (ADR-0117).
+2. A `sideby send` whose nearest Host ancestor is a shared Codex daemon (reached before any listed session's process) is sent by the one listed, non-guessed Codex session `CODEX_THREAD_ID` names, or by no session. Elsewhere the variable is ignored: a plain shell could set it, and a Claude Code started inside Codex inherits it, so the parent walk decides there. Its Orca sender is the terminal its own TUI process names (`ORCA_TERMINAL_HANDLE` of the listed pid), only while Orca still lists it; never the caller's inherited variable. When the variable names no listed session, ADR-0127's rule stands and the Message needs a paste for Orca.
 3. A Message sent from the Panel, or from a process outside any Orca terminal or Chat, to a target that only Orca can reach stays a paste: Orca refuses a send without a sender.
 
 Live matrix, both sessions in Orca terminals, `sideby send` run by each AI itself: Claude Code, Codex (daemon mode), Grok Build and Antigravity CLI each sent to the other three; all 12 Messages were `delivered` or `read`, each naming its real sender, and each receiving AI read it at its next prompt. A delivery held while the target was busy reached it once it was idle.
@@ -34,4 +34,5 @@ Options considered:
 
 - Inside Orca, any of Claude Code, Codex, Grok Build and Antigravity CLI can tell any other something with one command, and the other can answer with the `Reply:` line.
 - pi keeps its ADR-0103 path, but its sessions are still listed as guessed, so they get a paste.
+- Two narrow cases stay open: a thread a TUI creates with `/new` within the second another TUI starts may be credited to that TUI, and two TUIs holding the same rollout list only one of them.
 - An Antigravity CLI asks its user to approve a `sideby send` that targets a session it did not start; that prompt is the Host's own.

@@ -1153,5 +1153,10 @@ describe('a receipt that cannot be recorded', () => {
       resolveSenderSession(12, procs, sessions, { CODEX_THREAD_ID: second }).from?.sessionId,
       second,
     )
+    // Outside the daemon the variable proves nothing: a plain shell or a Claude started inside Codex inherits it.
+    assert.equal(
+      resolveSenderSession(30, [proc(30, 'zsh')], sessions, { CODEX_THREAD_ID: second }).from,
+      undefined,
+    )
   })
 })

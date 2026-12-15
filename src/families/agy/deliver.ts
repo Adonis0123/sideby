@@ -42,7 +42,14 @@ export async function deliverAgy(req: DeliveryRequest): Promise<Delivery> {
       return paste(
         'Orca runs this Antigravity CLI chat in a shared process sideby cannot message; paste the line into its chat',
       )
-    // WHY: ADR-0128. An `agy` in a plain Orca terminal is reached through that terminal's Orca mailbox.
+    // WHY: ADR-0128. An interactive `agy` in a plain Orca terminal is reached through that terminal's Orca mailbox; an
+    // `agy acp` there only inherited the handle of the terminal that started it.
+    const proc = await procs.get(pid)
+    const argv = proc ? ((await procs.argv(pid)) ?? hostArgs(proc.command)) : []
+    if (!proc || isAgyAcpLaunch(argv))
+      return paste(
+        'Antigravity CLI cannot receive messages directly outside an Orca Chat; paste the line into its tab',
+      )
     return deliverOrcaTerminal(req, 'Antigravity CLI cannot receive messages directly outside Orca')
   }
 
