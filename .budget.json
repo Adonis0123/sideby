@@ -422,7 +422,7 @@
     }
   },
   "tests": {
-    "total": 1426,
+    "total": 1427,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 4,
@@ -585,7 +585,7 @@
       "src/families/claude/session-files.test.ts": 1,
       "src/families/claude/tuning.test.ts": 7,
       "src/families/claude/usage.test.ts": 4,
-      "src/families/codex/deliver.test.ts": 4,
+      "src/families/codex/deliver.test.ts": 5,
       "src/families/codex/handoff.test.ts": 4,
       "src/families/codex/history.test.ts": 5,
       "src/families/codex/index.test.ts": 4,
@@ -974,6 +974,12 @@
         "reason": "ADR-0126: maintainer asked for these five (attachTo choice, card grouping, card Done ids, SIDEBY_EVAL writes nothing, reason names the kept id)",
         "from": 1421,
         "to": 1426
+      },
+      {
+        "date": "2026-12-15",
+        "reason": "Codex daemon-mode session detection and delivery (ADR-0127)",
+        "from": 1426,
+        "to": 1427
       }
     ]
   },

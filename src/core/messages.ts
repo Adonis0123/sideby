@@ -7,6 +7,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { isPlainAgyId } from '../agy/statusline.ts'
 import { orcaIsolatedTranscriptRoot } from '../families/agy/layout.ts'
 import { tailLinesWith } from '../families/claude/session-files.ts'
+import { isCodexDaemon } from '../families/codex/live-sessions.ts'
 import { DELIVERERS, type Delivery } from '../families/messaging.ts'
 import type { Runtime } from '../runtime.ts'
 import type { Account, Env } from '../types.ts'
@@ -257,6 +258,19 @@ export function senderSession(
   return undefined
 }
 
+/** Whether a shared Codex daemon is among the ancestors of `pid` (ADR-0127). */
+export function underCodexDaemonPid(pid: number, procs: readonly ProcessInfo[]): boolean {
+  const byPid = new Map(procs.map((p) => [p.pid, p]))
+  const seen = new Set<number>()
+  let cur = byPid.get(pid)?.ppid
+  while (cur !== undefined && cur > 1 && !seen.has(cur)) {
+    seen.add(cur)
+    if (isCodexDaemon(byPid.get(cur)?.command ?? '')) return true
+    cur = byPid.get(cur)?.ppid
+  }
+  return false
+}
+
 /**
  * WHY: ADR-0088 sender resolution combines parent-PID walk with caller `ANTIGRAVITY_CONVERSATION_ID` and
  * `ORCA_AGENT_SESSION_ID` fallback against verified non-guessed Live Sessions, failing closed on contradiction.
@@ -267,6 +281,8 @@ export function resolveSenderSession(
   sessions: readonly LiveSession[],
   env: Env,
 ): { from?: LiveSession; conflict: boolean } {
+  // WHY: ADR-0127. Under a shared Codex daemon the environment is the first TUI's, so it names no sender either.
+  if (underCodexDaemonPid(pid, procs)) return { conflict: false }
   const pidMatch = senderSession(pid, procs, sessions)
   const rawConv = env.ANTIGRAVITY_CONVERSATION_ID?.trim()
   const envConvId = isPlainAgyId(rawConv) ? rawConv : undefined

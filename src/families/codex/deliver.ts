@@ -6,6 +6,8 @@ import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { accountEnv } from '../../core/launch.ts'
 import type { Delivery, DeliveryRequest } from '../messaging.ts'
+import { deliverOrcaTerminal } from '../orca-terminal.ts'
+import { isCodexDaemon } from './live-sessions.ts'
 
 export const QUEUE_TIMEOUT_MS = 20_000
 /** How long the queue process gets to end after SIGTERM before it is sent SIGKILL. */
@@ -62,11 +64,32 @@ export async function deliverCodex(req: DeliveryRequest): Promise<Delivery> {
   if (!family)
     return { status: 'paste-needed', note: 'the Codex plugin is not loaded; paste the line into its tab' }
   // Looked at again right before queueing: the session may have ended, or its process moved on to another one.
-  if (!(await procs.get(pid)) || (to.transcript && !(await procs.openFiles(pid)).includes(to.transcript)))
-    return {
-      status: 'paste-needed',
-      note: `${to.label} stopped running; start it again, then paste this line into its terminal tab`,
-    }
+  const fresh = await procs.get(pid)
+  const stopped: Delivery = {
+    status: 'paste-needed',
+    note: `${to.label} stopped running; start it again, then paste this line into its terminal tab`,
+  }
+  if (!fresh) return stopped
+  const ownFiles = await procs.openFiles(pid)
+  if (to.transcript && !ownFiles.includes(to.transcript)) {
+    // WHY: ADR-0127. A TUI whose thread a shared daemon holds keeps no rollout open. After `/new` there the daemon still
+    // holds the old thread, and `codex queue` to it runs a turn nobody sees (tried with Codex 0.177.4), so only Orca's
+    // mailbox, which reaches whatever thread the terminal shows, may deliver; anything else is a paste.
+    if (req.targetProcStart === undefined || fresh.startMs !== req.targetProcStart) return stopped
+    // A TUI that runs in-process and moved to another thread holds that thread's rollout itself.
+    if (ownFiles.some((f) => /\/rollout-[^/]*\.jsonl$/.test(f))) return stopped
+    const transcript = to.transcript
+    const daemons = (await procs.list()).filter((p) => isCodexDaemon(p.command))
+    const held = await Promise.all(
+      daemons.map(async (d) => (await procs.openFiles(d.pid)).includes(transcript)),
+    )
+    if (!held.includes(true)) return stopped
+    return deliverOrcaTerminal(
+      req,
+      'this Codex runs its sessions in a shared Codex daemon and is not in an Orca terminal',
+    )
+  }
+
   const args = [
     ...(family.defaultArgs?.(acct, []) ?? []),
     'queue',

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import { describe, it } from 'node:test'
 import { type FakeHome, fakeHost, withFakeHome } from '../../../testing/index.ts'
+import { listLiveSessions } from '../../core/live-sessions.ts'
 import type { LiveSessionDeps, ProcessInfo } from '../../core/live-sessions-procs.ts'
 import { type MessageDeps, sendMessage } from '../../core/messages.ts'
 import { createRuntime } from '../../runtime.ts'
@@ -74,6 +75,41 @@ describe('sideby send to a Codex session', () => {
       // A Hijack Variable does not reach the queue process.
       assert.equal(env.OPENAI_API_KEY, undefined)
       assert.match(await fsp.readFile(r.file, 'utf8'), new RegExp(TEXT))
+    })
+  })
+
+  it('ties a TUI to the thread a shared daemon holds, never a sub-agent one, and sends it only through Orca (ADR-0127)', async () => {
+    await withFakeHome(async (h) => {
+      await h.write('.codex/config.toml', 'model = "m"\n')
+      const meta = (id: string, at: number, parent?: string) =>
+        `${JSON.stringify({ type: 'session_meta', payload: { id, timestamp: new Date(at).toISOString(), cwd: '/w', ...(parent ? { parent_thread_id: parent } : {}) } })}\n`
+      const SUB = '01a15824-6666-4666-8666-666666666666'
+      const OLD = '01a15820-7777-4777-8777-777777777777'
+      const dir = '.codex/sessions/2026/10/20'
+      const files = [
+        await h.write(`${dir}/rollout-2026-10-20T10-00-00-${OLD}.jsonl`, meta(OLD, START - 3_600_000)),
+        await h.write(`${dir}/rollout-2026-10-20T10-00-01-${ID_T}.jsonl`, meta(ID_T, START + 1_000)),
+        await h.write(`${dir}/rollout-2026-10-20T10-00-02-${SUB}.jsonl`, meta(SUB, START + 1_500, ID_T)),
+      ]
+      const procs: LiveSessionDeps = {
+        processes: async () => [
+          proc(702, 'codex'),
+          { ...proc(703, 'codex app-server --listen unix:// --managed-daemon'), ppid: 702 },
+        ],
+        envVar: async () => undefined,
+        openFiles: async (pid) => (pid === 703 ? files : []),
+      }
+      const rt = await createRuntime({ env: h.env })
+      const { calls, deps } = recorder(0)
+      const listed = await listLiveSessions(rt, { only: 'codex' }, procs)
+      assert.deepEqual(
+        listed.sessions.map((x) => [x.sessionId, x.pid, x.guessed]),
+        [[ID_T, 702, false]],
+      )
+      const r = await sendMessage(rt, ID_T, { text: TEXT }, { procs, ...deps })
+      assert.equal(r.status, 'paste-needed')
+      assert.match(r.note!, /shared Codex daemon and is not in an Orca terminal/)
+      assert.equal(calls.length, 0)
     })
   })
 

@@ -1,5 +1,6 @@
 // Codex's Live Sessions (spec §3.32): a running `codex` belongs to the Account its `CODEX_HOME` names (the Main
 // Account when it has none), and its session is the `rollout-*.jsonl` it holds open. When no open rollout is seen,
+// a TUI whose threads a shared app-server daemon holds is tied to one of them (ADR-0127); otherwise
 // the Account's newest rollout is taken and marked `guessed`. The title is Codex's own `thread_name` from
 // `session_index.jsonl` (tried with Codex 0.163.0 on 2026-10-20).
 import { readdir, readFile, stat } from 'node:fs/promises'
@@ -7,13 +8,17 @@ import { basename, join, resolve } from 'node:path'
 import {
   accountProcesses,
   headerFields,
+  hostArgs,
   isInside,
   isoOf,
   mapLimit,
+  type ProcessView,
   readHeadWithStat,
+  runsHost,
 } from '../../core/live-sessions-procs.ts'
 import type { Account } from '../../types.ts'
 import type { LiveSessionReader, RawLiveSession } from '../live-sessions.ts'
+import { resumeSubcommandSession } from '../shared/sessions.ts'
 
 const ROLLOUT_ID = /^rollout-.*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i
 /** Codex subcommands that serve other programs rather than run a session. */
@@ -58,6 +63,8 @@ export function codexSubcommand(argv: readonly string[], exact: boolean): string
     // The first word that is not an option: a subcommand, or the prompt of a plain session.
     if (exact || !SERVERS.has(a)) return a
     const after = argv[i + 1]
+    // WHY: ADR-0127. Codex 0.177's daemon helper shows as `codex app-server daemon pid-update-loop`.
+    if (a === 'app-server' && after === 'daemon' && argv[i + 2] === 'pid-update-loop') return a
     return after === undefined || after.startsWith('-') ? a : undefined
   }
   return undefined
@@ -258,6 +265,104 @@ async function newestRollout(
   return best
 }
 
+/** How long after a TUI starts the daemon may create its thread (ADR-0127: about 1 to 2 s with Codex 0.177.4). */
+const DAEMON_THREAD_WINDOW_MS = 15_000
+
+/** Whether a `ps` command line is Codex's shared app-server daemon (ADR-0127), not a mere mention of its flag. */
+export function isCodexDaemon(command: string): boolean {
+  if (!runsHost(command, 'codex')) return false
+  const argv = hostArgs(command)
+  return codexSubcommand(argv, false) === 'app-server' && argv.includes('--managed-daemon')
+}
+
+/** The session id a `codex resume <id>` names, if any. */
+/**
+ * How an interactive TUI may claim a daemon thread: by the id `codex resume` names, by its start time (a plain `codex`),
+ * or not at all (another subcommand, `--remote`, or a `resume` without an id).
+ */
+function daemonClaim(argv: readonly string[], exact: boolean): { resumed: string } | 'time' | undefined {
+  if (argv.includes('--remote')) return undefined
+  const sub = codexSubcommand(argv, exact)
+  if (sub === undefined) return 'time'
+  if (sub !== 'resume') return undefined
+  const id = resumeSubcommandSession(argv)
+  return id ? { resumed: id } : undefined
+}
+
+/**
+ * WHY: ADR-0127. With Codex 0.177.4 a plain `codex` TUI can hand its threads to a shared `app-server --managed-daemon`,
+ * which holds every rollout open while the TUI holds none. Each top-level thread the daemon holds belongs to the TUI it
+ * was resumed by (`codex resume <id>`), or else to the one TUI that started just before the thread was created.
+ * Sub-agent threads (`parent_thread_id`) are never sessions of their own; a thread no TUI or several could claim is
+ * left out rather than given to the wrong one.
+ */
+async function daemonSessions(
+  account: Account,
+  procs: ProcessView,
+  tuis: readonly number[],
+  root: string,
+  problems: string[],
+): Promise<RawLiveSession[]> {
+  const daemons = await accountProcesses(
+    procs,
+    {
+      bin: 'codex',
+      envName: 'CODEX_HOME',
+      belongs: (home) => codexHomeIs(account, home),
+      skip: (argv, exact) =>
+        codexSubcommand(argv, exact) !== 'app-server' || !argv.includes('--managed-daemon'),
+    },
+    problems,
+  )
+  if (!daemons.length) return []
+  const held = new Set<string>()
+  for (const pid of daemons)
+    for (const f of await procs.openFiles(pid))
+      if (f.endsWith('.jsonl') && ROLLOUT_ID.test(basename(f)) && isInside(root, f)) held.add(f)
+  const threads = (
+    await mapLimit([...held], 16, async (path) => {
+      try {
+        const f = headerFields((await readHeadWithStat(path)).head, ['id', 'timestamp', 'parent_thread_id'])
+        const created = f.timestamp ? Date.parse(f.timestamp) : Number.NaN
+        if (!f.id || f.parent_thread_id || Number.isNaN(created)) return undefined
+        return { path, id: f.id, created }
+      } catch {
+        return undefined
+      }
+    })
+  ).filter((t) => t !== undefined)
+  const tuiInfo = (
+    await Promise.all(
+      tuis.map(async (pid) => {
+        const info = await procs.get(pid)
+        const exact = await procs.argv(pid)
+        const claim = info && daemonClaim(exact ?? hostArgs(info.command), exact !== undefined)
+        return info && claim ? { pid, start: info.startMs, claim } : undefined
+      }),
+    )
+  ).filter((t) => t !== undefined)
+  const claims = new Map<string, number[]>()
+  for (const t of tuiInfo) {
+    const { claim } = t
+    const mineNow =
+      claim !== 'time'
+        ? threads.filter((th) => th.id === claim.resumed)
+        : threads.filter(
+            // WHY: `ps` truncates the start to the second and the thread comes after the real start.
+            (th) => th.created >= t.start && th.created <= t.start + DAEMON_THREAD_WINDOW_MS,
+          )
+    const first = mineNow.sort((a, b) => a.created - b.created)[0]
+    if (first) claims.set(first.path, [...(claims.get(first.path) ?? []), t.pid])
+  }
+  const out: RawLiveSession[] = []
+  for (const [path, pids] of claims) {
+    if (pids.length !== 1) continue
+    const s = await fromRollout(path, { pid: pids[0]!, guessed: false }, problems, account.ref)
+    if (s) out.push(s)
+  }
+  return out
+}
+
 export const codexLiveSessions: LiveSessionReader = {
   family: 'codex',
   async read(account, procs, problems) {
@@ -298,6 +403,16 @@ export const codexLiveSessions: LiveSessionReader = {
       if (s && !seen.has(s.sessionId)) {
         seen.add(s.sessionId)
         out.push(s)
+      }
+    }
+    const owned = new Set(matchedFiles.map((f) => f.pid))
+    const tuis = mine.filter((pid) => !owned.has(pid))
+    if (tuis.length) {
+      for (const s of await daemonSessions(account, procs, tuis, root, problems)) {
+        if (!seen.has(s.sessionId)) {
+          seen.add(s.sessionId)
+          out.push(s)
+        }
       }
     }
     if (!out.length) {

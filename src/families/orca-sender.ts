@@ -9,7 +9,26 @@ import {
   orcaAgents,
 } from '../core/orca-chat.ts'
 import { ORCA_HANDLE_VAR, orcaHandles, systemOrca } from '../panel/orca.ts'
+import { isCodexDaemon } from './codex/live-sessions.ts'
 import type { DeliveryRequest } from './messaging.ts'
+
+/**
+ * WHY: ADR-0127. A shared Codex daemon runs the tools of every TUI attached to it with the environment of the TUI that
+ * started it, so `ORCA_TERMINAL_HANDLE` under it may name another TUI's terminal.
+ */
+async function underCodexDaemon(req: DeliveryRequest): Promise<boolean> {
+  const procs = await req.procs.list().catch(() => [])
+  const byPid = new Map(procs.map((p) => [p.pid, p]))
+  const seen = new Set<number>()
+  let cur = byPid.get(req.deps.selfPid ?? process.pid)?.ppid
+  while (cur !== undefined && cur > 1 && !seen.has(cur)) {
+    seen.add(cur)
+    const p = byPid.get(cur)
+    if (p && isCodexDaemon(p.command)) return true
+    cur = p?.ppid
+  }
+  return false
+}
 
 export type OrcaSender = { from: string } | { from?: undefined; note: string }
 
@@ -22,6 +41,11 @@ export async function verifyOrcaSender(req: DeliveryRequest, tab: string): Promi
     return { note: `sideby could not verify which session sent this message; paste the line into ${tab}` }
   }
   const { rt, deps } = req
+  if (await underCodexDaemon(req)) {
+    return {
+      note: `sideby cannot tell which Codex session this message comes from; paste the line into ${tab}`,
+    }
+  }
   const callerAgentId = normalizeOrcaSessionId(rt.env[ORCA_AGENT_SESSION_VAR])
   if (callerAgentId) {
     if (req.from && !req.from.guessed && req.from.orcaSessionId === callerAgentId) {
