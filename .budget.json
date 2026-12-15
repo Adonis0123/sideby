@@ -422,7 +422,7 @@
     }
   },
   "tests": {
-    "total": 1427,
+    "total": 1428,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 4,
@@ -513,7 +513,7 @@
       "src/core/mcp-merge.test.ts": 4,
       "src/core/memo-store.test.ts": 3,
       "src/core/messages-review.test.ts": 8,
-      "src/core/messages.test.ts": 13,
+      "src/core/messages.test.ts": 14,
       "src/core/model-choice.test.ts": 5,
       "src/core/network.test.ts": 20,
       "src/core/orca-chat-bindings.test.ts": 2,
@@ -980,6 +980,12 @@
         "reason": "Codex daemon-mode session detection and delivery (ADR-0127)",
         "from": 1426,
         "to": 1427
+      },
+      {
+        "date": "2026-12-15",
+        "reason": "Codex sender by CODEX_THREAD_ID (ADR-0128)",
+        "from": 1427,
+        "to": 1428
       }
     ]
   },

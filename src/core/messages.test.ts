@@ -1123,4 +1123,35 @@ describe('a receipt that cannot be recorded', () => {
       }
     })
   })
+
+  it('names a Codex sender by CODEX_THREAD_ID, and none from the shared daemon’s ancestry (ADR-0127, ADR-0128)', () => {
+    const codex = (sessionId: string, pid: number) => ({
+      account: 'codex:main',
+      accountLabel: 'codex:main',
+      family: 'codex',
+      sessionId,
+      title: 'Demo',
+      label: `codex:main · ${sessionId.slice(0, 8)}`,
+      status: 'idle' as const,
+      pid,
+      guessed: false,
+      resumeCommand: '',
+      reference: '',
+    })
+    const first = '01a2791c-0000-7000-8000-000000000001'
+    const second = '01a2791c-0000-7000-8000-000000000002'
+    const sessions = [codex(first, 10), codex(second, 20)]
+    const daemon = 'codex app-server --listen unix:// --managed-daemon'
+    const procs = [
+      proc(10, 'codex'),
+      proc(11, daemon, 10),
+      proc(12, 'zsh -c sideby send', 11),
+      proc(20, 'codex'),
+    ]
+    assert.equal(resolveSenderSession(12, procs, sessions, {}).from, undefined)
+    assert.equal(
+      resolveSenderSession(12, procs, sessions, { CODEX_THREAD_ID: second }).from?.sessionId,
+      second,
+    )
+  })
 })

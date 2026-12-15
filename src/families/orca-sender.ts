@@ -41,6 +41,21 @@ export async function verifyOrcaSender(req: DeliveryRequest, tab: string): Promi
     return { note: `sideby could not verify which session sent this message; paste the line into ${tab}` }
   }
   const { rt, deps } = req
+  const codexThread = rt.env.CODEX_THREAD_ID?.trim()
+  if (codexThread && req.from?.sessionId === codexThread && req.from.pid !== undefined) {
+    // WHY: ADR-0128. A Codex sender is known by its thread, so its Orca terminal is the one its TUI runs in, not
+    // whatever the shared daemon inherited.
+    const own = (await req.procs.envVar(req.from.pid, ORCA_HANDLE_VAR).catch(() => undefined))?.trim()
+    const live = own
+      ? deps.orcaHandles
+        ? await deps.orcaHandles().catch(() => new Set<string>())
+        : await orcaHandles(systemOrca(rt.env))
+      : new Set<string>()
+    if (own && live.has(own)) return { from: own }
+    return {
+      note: `sideby could not find the Orca terminal of the Codex session sending this; paste the line into ${tab}`,
+    }
+  }
   if (await underCodexDaemon(req)) {
     return {
       note: `sideby cannot tell which Codex session this message comes from; paste the line into ${tab}`,

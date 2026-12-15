@@ -1,6 +1,7 @@
 // WHY: ADR-0088 optional Orca Chat delivery for Antigravity CLI. Direct delivery runs only for verified non-guessed
 // local `agy acp` Chats after a pre-send drift check and caller Orca sender identity check; Panel, plain terminals,
-// non-Orca `agy`, and guessed sessions fall back to store-first + `paste-needed`.
+// non-Orca `agy`, and guessed sessions fall back to store-first + `paste-needed`; an `agy` in a plain Orca terminal
+// goes through that terminal's mailbox (ADR-0128).
 import { randomBytes } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -19,6 +20,7 @@ import {
 } from '../../core/orca-chat.ts'
 import type { Delivery, DeliveryRequest } from '../messaging.ts'
 import { verifyOrcaSender } from '../orca-sender.ts'
+import { deliverOrcaTerminal } from '../orca-terminal.ts'
 import { agyLiveSessions, ORCA_SHARED_PROVIDER_VAR } from './live-sessions.ts'
 import { isAgyAcpLaunch } from './mod.ts'
 
@@ -40,9 +42,8 @@ export async function deliverAgy(req: DeliveryRequest): Promise<Delivery> {
       return paste(
         'Orca runs this Antigravity CLI chat in a shared process sideby cannot message; paste the line into its chat',
       )
-    return paste(
-      'Antigravity CLI cannot receive messages directly outside an Orca Chat; paste the line into its tab',
-    )
+    // WHY: ADR-0128. An `agy` in a plain Orca terminal is reached through that terminal's Orca mailbox.
+    return deliverOrcaTerminal(req, 'Antigravity CLI cannot receive messages directly outside Orca')
   }
 
   const sender = await verifyOrcaSender(req, 'its chat tab')

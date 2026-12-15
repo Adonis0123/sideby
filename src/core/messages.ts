@@ -281,6 +281,12 @@ export function resolveSenderSession(
   sessions: readonly LiveSession[],
   env: Env,
 ): { from?: LiveSession; conflict: boolean } {
+  // WHY: ADR-0128. Codex gives every command it runs the id of the thread that ran it.
+  const codexThread = env.CODEX_THREAD_ID?.trim()
+  const byThread = codexThread
+    ? sessions.filter((s) => s.family === 'codex' && !s.guessed && s.sessionId === codexThread)
+    : []
+  if (byThread.length === 1) return { from: byThread[0]!, conflict: false }
   // WHY: ADR-0127. Under a shared Codex daemon the environment is the first TUI's, so it names no sender either.
   if (underCodexDaemonPid(pid, procs)) return { conflict: false }
   const pidMatch = senderSession(pid, procs, sessions)
