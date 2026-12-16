@@ -122,6 +122,16 @@ export const codexHandoff: FamilyHandoff = {
       }
     // Under a read-only sandbox the session cannot write its Brief; sideby puts one together instead.
     const sandbox = await sandboxMode(args, account.dir)
+    // WHY: Codex 0.178 refuses `resume` with an `--add-dir` the thread does not already have ("Cannot confirm --add-dir
+    // in the current workspace before resuming"), so a resumed session gets no chain folder and only full access can
+    // write the Brief there.
+    if (sub === 'resume')
+      return {
+        start: true,
+        receive: true,
+        dirArgs: false,
+        ...(sandbox === 'danger-full-access' ? {} : { agentBrief: false }),
+      }
     return { start: true, receive: true, ...(sandbox === 'read-only' ? { agentBrief: false } : {}) }
   },
   briefFromSession: codexBrief,

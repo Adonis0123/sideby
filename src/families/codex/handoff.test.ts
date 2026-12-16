@@ -35,10 +35,17 @@ describe('codex handoff', () => {
     assert.equal((await codexHandoff.eligibility(['exec', 'do it'], account, {})).start, false)
     assert.equal((await codexHandoff.eligibility(['-m', 'o3', 'review'], account, {})).receive, false)
     assert.equal((await codexHandoff.eligibility(['--remote', 'ws://x'], account, {})).receive, false)
+    // Codex 0.178 refuses `resume` with a new `--add-dir`: no chain folder, so sideby writes the Brief.
     assert.deepEqual(await codexHandoff.eligibility(['resume', 'abc'], account, {}), {
       start: true,
       receive: true,
+      dirArgs: false,
+      agentBrief: false,
     })
+    assert.deepEqual(
+      (await codexHandoff.eligibility(['-s', 'danger-full-access', 'resume', 'abc'], account, {})).agentBrief,
+      undefined,
+    )
     assert.deepEqual(await codexHandoff.eligibility(['-s', 'read-only'], account, {}), {
       start: true,
       receive: true,

@@ -433,7 +433,7 @@ export async function runWithHandoff(
         if (account.family === 'codex') await codexTrustNotice(rt, account, io)
       }
       // Where sideby cannot add to `--settings` (the user gave their own), Claude Code asks to trust the folder.
-      if (!dirInSettings) extra.push(...(h.dirArgs?.(dir) ?? []))
+      if (!dirInSettings && elig.dirArgs !== false) extra.push(...(h.dirArgs?.(dir) ?? []))
       const injectedTitle = hop.launchTitle && h.titleArgs ? hop.launchTitle : undefined
       if (injectedTitle && h.titleArgs) extra.push(...h.titleArgs(injectedTitle))
       const args = beforeDashes(mergeNet ? withoutNetwork(launch) : launch.args, extra)

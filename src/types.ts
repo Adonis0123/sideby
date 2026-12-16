@@ -385,6 +385,8 @@ export interface HandoffEligibility {
   args?: string[]
   /** False when the session cannot write its Brief (Codex read-only sandbox): sideby puts one together instead. */
   agentBrief?: boolean
+  /** False when the Host refuses `dirArgs` for this run (Codex 0.178 `resume` takes `--add-dir` only for its own folders). */
+  dirArgs?: false
 }
 
 export interface FamilyHandoff {
