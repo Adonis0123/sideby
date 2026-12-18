@@ -95,10 +95,12 @@ cc-switch 自己的说明是：切换时把配置写进宿主正在用的文件�
 | 查看每个账号的模型和 effort，并按账号设置 | `sideby model <账号>`（或在面板里点模型） | [模型与 effort](docs/guide/usage.zh-CN.md#模型与-effort) |
 | 请求要从你没允许的地区发出时（比如代理断了），或者（可选）从你没允许的出口 IP 发出时，拦下 Claude 和 Codex | 面板的**设置 › 网络检查**，或 `sideby network on`（出口 IP 用 `sideby network ip lock`） | [网络检查](docs/guide/usage.zh-CN.md#网络检查) |
 | 一次设置所有账号的 Claude 会话要不要自动连到 claude.ai（Remote Control） | `sideby remote-control off` 或 `on`（或面板的「设置」） | [Remote Control](docs/guide/usage.zh-CN.md#remote-control) |
+| 让部分技能只在指定目录出现，或让仓库自带技能按需开启 | 面板的**设置 › 技能范围**，或 `sideby skills`（Antigravity CLI 用 `sideby skills apply`） | [命令](docs/guide/commands.zh-CN.md) |
 | 把常用账号置顶，按自己的习惯排工具和账号，隐藏从来不用的 | `sideby pin claude:work`、`sideby order`、`sideby hide grok`（或面板的设置） | [自己排顺序](docs/guide/usage.zh-CN.md#自己排顺序) |
 | 给面板换颜色：五套内置主题、自选主色，或让你的 AI 配一套 | 面板的**设置 › 主题**，或 `sideby theme use leaf` | [主题](docs/guide/panel.zh-CN.md#主题) |
 | 账号撞上限额时换一个接着用 | `sideby next claude` | [接力](docs/guide/usage.zh-CN.md#账号撞上限额时) |
 | 额度快用完时，让正在跑的任务自己交给下一个账号（默认关闭，注意风险） | `sideby handoff enable`（或在面板里开启） | [自动接力](docs/guide/usage.zh-CN.md#自动接力auto-handoff) |
+| 离开电脑时让会话不停在提问上，回来后集中处理待你决定事项（Pending Decision） | 面板的「无人值守」，或 `sideby unattended on` | [无人值守](docs/guide/usage.zh-CN.md#无人值守unattended-mode) |
 | 用 `ccw` 这样的短命令 | `sideby alias add ccw claude:work` | [Shell 函数](docs/guide/configuration.zh-CN.md#shell-函数) |
 | 在 Orca 这类工具里重开会话时，自动进到存有它的账号 | config 里写 `"resumeRouting": true` | [从其他工具恢复会话](docs/guide/configuration.zh-CN.md#从其他工具恢复会话) |
 | 选择 Orca 新建 Antigravity Chat 默认用的 `agy` 账号并显示所属标识 | 面板「会话」页、Orca 插件，或 `sideby orca setup` | [在会话里显示是哪个账号](docs/guide/usage.zh-CN.md#在会话里显示是哪个账号) |
@@ -116,7 +118,7 @@ cc-switch 自己的说明是：切换时把配置写进宿主正在用的文件�
 | Codex CLI | `~/.codex`、`~/.codex-<name>` | `codex login` | ✓ | ✓ |
 | Grok Build | `~/.grok`、`~/.grok-<name>` | `grok login` | 每周额度，由 `grok` 命令行查询 | 无公开来源 |
 | pi | `~/.pi/agent`、`~/.pi-<name>/agent` | 在 pi 里输入 `/login` | 无公开来源 | 无公开来源 |
-| Antigravity CLI | `~/.gemini/antigravity-cli`、`~/.gemini/antigravity-cli-<name>` | 在 `agy` 里用 Google 登录 | 按模型组的 5 小时和每周额度，活跃时由 `agy` 命令行查询 | 无公开来源 |
+| Antigravity CLI | `~/.gemini/antigravity-cli`、`~/.gemini/antigravity-cli-<name>` | 在 `agy` 里用 Google 登录 | 按模型组的 5 小时和每周额度，活跃时由 `agy` 命令行查询 | ✓ |
 
 sideby 启动 `PATH` 上的官方程序，从不修改它。测试过的版本和各宿主的注意事项见[使用指南](docs/guide/usage.zh-CN.md#宿主说明)。
 

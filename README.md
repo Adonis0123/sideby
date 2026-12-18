@@ -95,10 +95,12 @@ cc-switch's docs describe that switch: it writes the live settings file ([README
 | See each account's model and effort, and set them per account | `sideby model <account>` (or click the model in the panel) | [Model and effort](docs/guide/usage.md#model-and-effort) |
 | Stop Claude and Codex when your requests would leave from a country you did not allow, for example when the proxy stopped, or optionally from an exit IP you did not allow | **Settings › Network check** in the panel, or `sideby network on` (`sideby network ip lock` for the exit IP) | [Network check](docs/guide/usage.md#network-check) |
 | Choose whether Claude sessions connect to claude.ai by themselves (Remote Control), for every account at once | `sideby remote-control off` or `on` (or the panel's Settings) | [Remote Control](docs/guide/usage.md#remote-control) |
+| Show some skills only in matching folders, or keep a repository's skills on demand | **Settings › Skill scopes** in the panel, or `sideby skills` (`sideby skills apply` for Antigravity CLI) | [Commands](docs/guide/commands.md) |
 | Pin the accounts you use most, put tools and accounts in your own order, and hide the ones you never use | `sideby pin claude:work`, `sideby order`, `sideby hide grok` (or the panel's Settings) | [Your own order](docs/guide/usage.md#your-own-order) |
 | Give the panel other colors: five built-in Themes, your own color, or one your AI writes | **Settings › Theme** in the panel, or `sideby theme use leaf` | [Themes](docs/guide/panel.md#themes) |
 | Move on when an account hits its limit | `sideby next claude` | [Handoff](docs/guide/usage.md#when-an-account-hits-its-limit) |
 | Let a running task move to the next account by itself when quota runs low (off by default; see the risk) | `sideby handoff enable` (or the panel) | [Auto Handoff](docs/guide/usage.md#auto-handoff) |
+| Keep sessions working while you are away without stopping on questions, and review Pending Decisions when you are back | **Unattended** in the panel, or `sideby unattended on` | [Unattended Mode](docs/guide/usage.md#unattended-mode) |
 | Short commands such as `ccw` | `sideby alias add ccw claude:work` | [Shell functions](docs/guide/configuration.md#shell-functions) |
 | Reopen a session from Orca and the like in the account that holds it | `"resumeRouting": true` in config | [Resuming from other tools](docs/guide/configuration.md#resuming-from-other-tools) |
 | Choose which `agy` account new Orca Antigravity Chats use and see Chat account badges | **Sessions** in the panel, the Orca plugin, or `sideby orca setup` | [Orca Antigravity Chat](docs/guide/usage.md#show-which-account-a-session-is) |
@@ -116,7 +118,7 @@ cc-switch's docs describe that switch: it writes the live settings file ([README
 | Codex CLI | `~/.codex`, `~/.codex-<name>` | `codex login` | ✓ | ✓ |
 | Grok Build | `~/.grok`, `~/.grok-<name>` | `grok login` | weekly, asked from the `grok` CLI | no public source |
 | pi | `~/.pi/agent`, `~/.pi-<name>/agent` | `/login` inside pi | no public source | no public source |
-| Antigravity CLI | `~/.gemini/antigravity-cli`, `~/.gemini/antigravity-cli-<name>` | sign in with Google inside `agy` | 5-hour and weekly per model group, asked from the `agy` CLI while active | no public source |
+| Antigravity CLI | `~/.gemini/antigravity-cli`, `~/.gemini/antigravity-cli-<name>` | sign in with Google inside `agy` | 5-hour and weekly per model group, asked from the `agy` CLI while active | ✓ |
 
 sideby starts the official binary on your `PATH` and never patches it. Tested versions and per-Host notes are in the [guide](docs/guide/usage.md#host-notes).
 
