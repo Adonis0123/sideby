@@ -125,6 +125,38 @@ export function takeIgnoreNetwork(args: readonly string[]): { args: string[]; ig
   }
 }
 
+async function maybePassThroughOrcaAgyDiscovery(
+  args: readonly string[],
+  io: Io,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<number | null> {
+  const { ORCA_STRUCTURED_VAR } = await import('../core/orca-chat.ts')
+  if (env[ORCA_STRUCTURED_VAR] === '1') return null
+  const { AGY_SKIP_VALUE_FLAGS, isAgyAcpLaunch } = await import('../families/agy/mod.ts')
+  if (!isAgyAcpLaunch(args)) return null
+  const { AGY_FORCE_FILE_TOKEN_VAR, isOrcaDiscoverySlotArgs } = await import('../families/agy/layout.ts')
+  const { resolvePaths } = await import('../core/paths.ts')
+  const home = resolvePaths(env).home
+  if (!(await isOrcaDiscoverySlotArgs(args, AGY_SKIP_VALUE_FLAGS, home, env))) return null
+  const [{ findRealAgyBin }, { runHost }, { agyFamily }] = await Promise.all([
+    import('../core/orca-shim.ts'),
+    import('../core/launch.ts'),
+    import('../families/agy/index.ts'),
+  ])
+  const realAgy = await findRealAgyBin(env, home)
+  if (!realAgy) {
+    io.err('sideby: could not find real agy binary on PATH; check `agy --version` in your terminal')
+    return 127
+  }
+  const { [AGY_FORCE_FILE_TOKEN_VAR]: _inherited, ...cleanEnv } = env
+  return runHost({
+    family: agyFamily,
+    bin: realAgy,
+    args: [...args],
+    env: { ...cleanEnv, SIDEBY_AGY_SHIM_ACTIVE: '1' },
+  })
+}
+
 async function runAccountNow(
   rt: Runtime,
   ref: string,
@@ -141,6 +173,13 @@ async function runAccountNow(
     opts,
   )
   if (handed !== null) return handed
+  if (process.env.ORCA_STRUCTURED_SESSION !== '1' && args.includes('acp')) {
+    const account = await rt.resolve(ref).catch(() => null)
+    if (account?.family === 'agy') {
+      const discoveryCode = await maybePassThroughOrcaAgyDiscovery(args, io)
+      if (discoveryCode !== null) return discoveryCode
+    }
+  }
   const [prepared, { runHost }] = await Promise.all([
     rt.prepareLaunch(ref, args, 'run', opts),
     import('../core/launch.ts'),
@@ -1056,6 +1095,37 @@ async function runPick(
   opts: LaunchFlags = {},
 ): Promise<number> {
   const pickFamily = rt.pickCommandFamily(name)
+  if (pickFamily === 'agy') {
+    const discoveryCode = await maybePassThroughOrcaAgyDiscovery(args, io)
+    if (discoveryCode !== null) return discoveryCode
+    const { ORCA_AGENT_SESSION_VAR, ORCA_SHARED_SERVER_VAR, ORCA_STRUCTURED_VAR } = await import(
+      '../core/orca-chat.ts'
+    )
+    const { AGY_SKIP_VALUE_FLAGS, isAgyAcpLaunch } = await import('../families/agy/mod.ts')
+    if (process.env[ORCA_STRUCTURED_VAR] === '1' && isAgyAcpLaunch(args)) {
+      const [{ orcaShimInstalled }, { resolvePaths }, { detectOrcaIsolatedSlotArgs, findAgyDirFlag }] =
+        await Promise.all([
+          import('../core/orca-shim.ts'),
+          import('../core/paths.ts'),
+          import('../families/agy/layout.ts'),
+        ])
+      const home = resolvePaths(process.env).home
+      const dirFlag = findAgyDirFlag(args, AGY_SKIP_VALUE_FLAGS)
+      const safeForShim =
+        !dirFlag || Boolean(await detectOrcaIsolatedSlotArgs(args, AGY_SKIP_VALUE_FLAGS, home, process.env))
+      const sharedServer = Boolean(
+        process.env[ORCA_SHARED_SERVER_VAR]?.trim() === 'antigravity' && !process.env[ORCA_AGENT_SESSION_VAR],
+      )
+      if (safeForShim && (sharedServer || (await orcaShimInstalled(home, process.env)))) {
+        const { runAgyShim } = await import('./agy-shim.ts')
+        return runAgyShim(args, io, {
+          env: process.env,
+          prepareLaunch: (acc, rawArgs, pOpts) =>
+            rt.prepareLaunch(acc.ref, rawArgs, 'run', { ...opts, ...pOpts }),
+        })
+      }
+    }
+  }
   // A resumed session lives in one Account only, so it starts there whatever the Quota (spec §3.13 "按 id 恢复").
   const target = pickFamily === undefined ? null : await rt.resumeTarget(pickFamily, args)
   if (target) {
@@ -1107,7 +1177,9 @@ export async function cmdResume(a: ParsedArgs, io: Io, runtime?: Runtime): Promi
       c.dim(
         route.newSession
           ? `sideby: session ${route.sessionId} was never saved; starting a new session in ${route.account.ref} with Auto Handoff`
-          : `sideby: session ${route.sessionId} is in ${route.account.ref}; starting it there with Auto Handoff`,
+          : route.sessionId
+            ? `sideby: session ${route.sessionId} is in ${route.account.ref}; starting it there with Auto Handoff`
+            : `sideby: Orca chat is in ${route.account.ref}; starting it there with Auto Handoff`,
       ),
     )
     return runAccount(rt, route.account.ref, route.run.args, io, flags)
@@ -1120,7 +1192,13 @@ export async function cmdResume(a: ParsedArgs, io: Io, runtime?: Runtime): Promi
       ),
     )
   else if (route.account)
-    io.err(c.dim(`sideby: session ${route.sessionId} is in ${route.account.ref}; starting it there`))
+    io.err(
+      c.dim(
+        route.sessionId
+          ? `sideby: session ${route.sessionId} is in ${route.account.ref}; starting it there`
+          : `sideby: Orca chat is in ${route.account.ref}; starting it there`,
+      ),
+    )
   const { runHost } = await import('../core/launch.ts')
   return whileRunning(rt, () => runHost(route.launch))
 }
@@ -8145,6 +8223,19 @@ export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
       io.out(
         c.yellow(
           '! Main Antigravity account (agy:main) reports signed out in Orca; run `sideby login agy:main` so Chat readiness passes.',
+        ),
+      )
+    }
+    if (
+      st.shim.active &&
+      st.orca.orcaInstalled &&
+      !st.orca.orcaManagedConflict &&
+      st.orca.chatAgySignedOut !== true &&
+      st.orca.chatUsesAgy === false
+    ) {
+      io.out(
+        c.yellow(
+          '! Orca Chat is not launching host `agy` directly (chatUsesAgy: false); if Settings → Agents → Antigravity → Command is set in Orca, clear it so Orca uses the agy shim cleanly.',
         ),
       )
     }

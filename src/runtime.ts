@@ -158,7 +158,7 @@ import {
   networkOverview,
   networkSettingsLine,
 } from './core/network.ts'
-import { type OrcaAgentListRunner, orcaAgents } from './core/orca-chat.ts'
+import { ORCA_STRUCTURED_VAR, type OrcaAgentListRunner, orcaAgents } from './core/orca-chat.ts'
 import {
   countNonMainBindings,
   ensureOrcaChatBinding,
@@ -180,6 +180,7 @@ import {
   type OrcaCommandRunner,
   type OrcaSetupPlan,
   type OrcaShimStatus,
+  orcaShimActiveInPath,
   planOrcaSetup,
   planOrcaTeardown,
   tagOrcaChat,
@@ -299,7 +300,8 @@ import { UNATTENDED_ENV } from './core/unattended-state.ts'
 import { inCi } from './core/update.ts'
 import { packageVersion } from './core/version.ts'
 import { agyLaunchDirProblem } from './families/agy/index.ts'
-import { withAgyMod } from './families/agy/mod.ts'
+import { detectOrcaIsolatedSlotArgs, findAgyDirFlag, isOrcaDiscoverySlotArgs } from './families/agy/layout.ts'
+import { AGY_SKIP_VALUE_FLAGS, isAgyAcpLaunch, withAgyMod } from './families/agy/mod.ts'
 import { claudeJsonOf } from './families/claude/index.ts'
 import { withClaudeMod, withOrcaAgentView } from './families/claude/mod.ts'
 import { BUILTIN_PLUGINS } from './families/index.ts'
@@ -2970,6 +2972,21 @@ export async function createRuntime(
       const inputs = launchInputs(ref, all, userArgs, command)
       if (command === 'run' && isAccountDisabled(inputs.account, config.disabled))
         throw disabledLaunchError(inputs.account, config.disabled)
+      const rawAliasArgs = command === 'run' ? aliasArgs(aliasValue(ref)) : []
+      const rawIsolatedSlot =
+        command === 'run' &&
+        inputs.account.family === 'agy' &&
+        env[ORCA_STRUCTURED_VAR] === '1' &&
+        isAgyAcpLaunch(userArgs) &&
+        !findAgyDirFlag(
+          [...(inputs.familyArgs ?? []), ...inputs.accountArgs, ...rawAliasArgs],
+          AGY_SKIP_VALUE_FLAGS,
+        )
+          ? await detectOrcaIsolatedSlotArgs(userArgs, AGY_SKIP_VALUE_FLAGS, paths.home, env)
+          : null
+      if (rawIsolatedSlot && !inputs.account.isMain) {
+        inputs.userArgs = [...rawAliasArgs, ...rawIsolatedSlot.strippedArgs]
+      }
       if (command === 'run') {
         const mergedArgs = [...(inputs.familyArgs ?? []), ...inputs.accountArgs, ...inputs.userArgs]
         const chatId = orcaChatSessionId(env, inputs.account.family, mergedArgs)
@@ -3035,7 +3052,22 @@ export async function createRuntime(
       // WHY: verify user/account/plugin args did not tamper with agy's managed account dir (ADR-0090).
       if (p.family.id === 'agy') {
         const problem = agyLaunchDirProblem(p.account, p.args)
-        if (problem) throw new UserError(problem, { code: 'launch-refused' })
+        if (rawIsolatedSlot && p.account.isMain) {
+          const postSlot =
+            p.env[ORCA_STRUCTURED_VAR] === '1' && isAgyAcpLaunch(p.args)
+              ? await detectOrcaIsolatedSlotArgs(p.args, AGY_SKIP_VALUE_FLAGS, paths.home, p.env)
+              : null
+          if (!postSlot || postSlot.slotDir !== rawIsolatedSlot.slotDir) {
+            throw new UserError(
+              problem ??
+                `sideby manages the Antigravity CLI account directory (${p.account.ref}); keep Orca's isolated session slot`,
+              { code: 'launch-refused' },
+            )
+          }
+        } else if (problem) {
+          throw new UserError(problem, { code: 'launch-refused' })
+        }
+        p.env.SIDEBY_AGY_SHIM_ACTIVE = '1'
       }
       if (command === 'run') {
         const postChatId = orcaChatSessionId(env, p.family.id, p.args)
@@ -3313,11 +3345,18 @@ export async function createRuntime(
         return { launch: await guarded(host, selected) }
       }
       // WHY: agy selects accounts via --app_data_dir / AGY_CLI_FORCE_FILE_TOKEN_STORAGE rather than selectVar (ADR-0091).
+      let agyForceFileTokenVar: string | undefined
+      const structuredAcp =
+        family.id === 'agy' && env[ORCA_STRUCTURED_VAR] === '1' && isAgyAcpLaunch(userArgs)
       if (family.id === 'agy') {
         const { AGY_FORCE_FILE_TOKEN_VAR, findAgyDirTarget } = await import('./families/agy/layout.ts')
-        const { AGY_SKIP_VALUE_FLAGS } = await import('./families/agy/mod.ts')
+        agyForceFileTokenVar = AGY_FORCE_FILE_TOKEN_VAR
         const dirTarget = findAgyDirTarget(userArgs, AGY_SKIP_VALUE_FLAGS, paths.home)
-        if (env[AGY_FORCE_FILE_TOKEN_VAR] || dirTarget) {
+        const isolatedSlot =
+          dirTarget && structuredAcp
+            ? await detectOrcaIsolatedSlotArgs(userArgs, AGY_SKIP_VALUE_FLAGS, paths.home, env)
+            : null
+        if (dirTarget ? !isolatedSlot : !structuredAcp && Boolean(env[AGY_FORCE_FILE_TOKEN_VAR])) {
           const selected = dirTarget
             ? dirTarget.dir
               ? list.find((a) => a.dir === dirTarget.dir)
@@ -3330,11 +3369,20 @@ export async function createRuntime(
             throw disabledLaunchError({ family: family.id, ref: family.id }, config.disabled)
           // WHY: without a dir flag agy runs Main, whose login is in the keychain; the variable an extra Account's
           // session passed on would make it ask to sign in (ADR-0090).
-          if (!dirTarget) {
+          const isDiscovery =
+            dirTarget &&
+            env[ORCA_STRUCTURED_VAR] !== '1' &&
+            isAgyAcpLaunch(userArgs) &&
+            (await isOrcaDiscoverySlotArgs(userArgs, AGY_SKIP_VALUE_FLAGS, paths.home, env))
+          if (!dirTarget || isDiscovery) {
             const { [AGY_FORCE_FILE_TOKEN_VAR]: _inherited, ...mainEnv } = host.env
-            return { launch: await guarded({ ...host, env: mainEnv }, selected) }
+            return {
+              launch: await guarded({ ...host, env: { ...mainEnv, SIDEBY_AGY_SHIM_ACTIVE: '1' } }, selected),
+            }
           }
-          return { launch: await guarded(host, selected) }
+          return {
+            launch: await guarded({ ...host, env: { ...host.env, SIDEBY_AGY_SHIM_ACTIVE: '1' } }, selected),
+          }
         }
       }
       const route = await findResumeRoute(family, list, userArgs)
@@ -3374,11 +3422,18 @@ export async function createRuntime(
         )
       }
       const resolvedAccount = route.account ?? (acpLookup?.state === 'bound' ? acpLookup.account : undefined)
-      const target = resolvedAccount ?? main
+      const keepShimRouting =
+        structuredAcp &&
+        !resolvedAccount &&
+        env.SIDEBY_AGY_SHIM_ACTIVE !== '1' &&
+        (await orcaShimActiveInPath(paths.home, env))
+      const target = resolvedAccount ?? (keepShimRouting ? undefined : main)
       if (target && isAccountDisabled(target, config.disabled))
         throw disabledLaunchError(target, config.disabled)
       if (!target && isFamilyDisabled(family.id, config.disabled))
         throw disabledLaunchError({ family: family.id, ref: family.id }, config.disabled)
+      if (keepShimRouting && list.length > 0 && list.every((a) => isAccountDisabled(a, config.disabled)))
+        throw disabledLaunchError(main ?? list[0]!, config.disabled)
       const id = route.sessionId ? { sessionId: route.sessionId } : {}
       // In the Main Account with Auto Handoff on, start it as `sideby run` would (ADR-0059).
       const asRun = resolvedAccount?.isMain && handoffSettings(config).auto
@@ -3392,15 +3447,31 @@ export async function createRuntime(
             newSession: true,
             run: { args },
           }
+        const mainHost =
+          family.id === 'agy' && resolvedAccount.isMain
+            ? (() => {
+                const { [agyForceFileTokenVar!]: _inherited, ...mainEnv } = host.env
+                return { ...host, args, env: { ...mainEnv, SIDEBY_AGY_SHIM_ACTIVE: '1' } }
+              })()
+            : { ...host, args }
         const launch = resolvedAccount.isMain
-          ? await guarded({ ...host, args }, resolvedAccount)
+          ? await guarded(mainHost, resolvedAccount)
           : await rt.prepareLaunch(resolvedAccount.ref, args, 'run', ro)
         return { launch, ...id, account: resolvedAccount, newSession: true }
       }
       if (asRun && !route.neverSaved)
         return { launch: host, ...id, account: resolvedAccount!, run: { args: [...userArgs] } }
-      if (!resolvedAccount || resolvedAccount.isMain || route.neverSaved)
+      if (!resolvedAccount || resolvedAccount.isMain || route.neverSaved) {
+        if (family.id === 'agy') {
+          const { [agyForceFileTokenVar!]: _inherited, ...mainEnv } = host.env
+          const agyEnv = keepShimRouting ? mainEnv : { ...mainEnv, SIDEBY_AGY_SHIM_ACTIVE: '1' }
+          return {
+            launch: await guarded({ ...host, env: agyEnv }, target),
+            ...id,
+          }
+        }
         return { launch: await guarded(host, target), ...id }
+      }
       return {
         launch: await rt.prepareLaunch(resolvedAccount.ref, userArgs, 'run', ro),
         ...id,

@@ -61,7 +61,12 @@ export interface AgyAcpProxyOpts {
   clientOut?: Writable
   spawnBackend?: AcpBackendSpawner
   loadContext: () => Promise<{ config: Config; accounts: Account[] }>
-  buildLaunch: (account: Account, config: Config) => { args: string[]; env: Env }
+  buildLaunch: (
+    account: Account,
+    config: Config,
+  ) =>
+    | { args: string[]; checkArgs?: string[]; env: Env; validated?: boolean }
+    | Promise<{ args: string[]; checkArgs?: string[]; env: Env; validated?: boolean }>
   checkAccountReady: (account: Account, config: Config) => Promise<string | null>
   pickAccountForNew: (
     accounts: readonly Account[],
@@ -203,7 +208,7 @@ export async function runAgyAcpProxy(opts: AgyAcpProxyOpts): Promise<number> {
   }
 
   const sendClientError = (id: string | number | null | undefined, message: string): void => {
-    if (id === undefined) return
+    if (id === undefined || shuttingDown) return
     writeJsonLine(clientOut, {
       jsonrpc: '2.0',
       id,
@@ -305,78 +310,107 @@ export async function runAgyAcpProxy(opts: AgyAcpProxyOpts): Promise<number> {
     }
   }
 
-  const startBackend = (account: Account, config: Config, replayHandshake: boolean): BackendHandle => {
+  const startingBackends = new Map<string, Promise<BackendHandle>>()
+
+  const startBackend = (
+    account: Account,
+    config: Config,
+    replayHandshake: boolean,
+  ): Promise<BackendHandle> => {
     const existing = backends.get(account.ref)
-    if (existing && !existing.closed) return existing
-
-    const launch = opts.buildLaunch(account, config)
-    const dirProblem = agyLaunchDirProblem(account, launch.args)
-    if (dirProblem) {
-      throw new Error(`sideby: ${dirProblem}`)
-    }
-    const proc = spawnBackend(opts.realAgy, launch.args, launch.env)
-    const handle: BackendHandle = {
-      account,
-      proc,
-      nextId: 0,
-      pending: new Map(),
-      closed: false,
-      ready: Promise.resolve(),
-    }
-
-    proc.stderr?.on('data', (chunk: Buffer | string) => {
-      const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8')
-      if (text) opts.io.err(text.replace(/\n$/, ''))
-    })
-    attachLineReader(proc.stdout, (line) => handleBackendLine(handle, line))
-    proc.onExit(() => {
-      handle.closed = true
-      if (backends.get(account.ref) === handle) backends.delete(account.ref)
-      const errMsg = `sideby: agy backend (${account.ref}) exited unexpectedly`
-      for (const [, p] of handle.pending) {
-        if (p.forwardToClient) sendClientError(p.clientId, errMsg)
-        else p.reject?.(new Error(errMsg))
+    if (existing && !existing.closed) return Promise.resolve(existing)
+    const inflight = startingBackends.get(account.ref)
+    if (inflight) return inflight
+    const task = (async (): Promise<BackendHandle> => {
+      if (shuttingDown) throw new Error('sideby: agy proxy closed')
+      if (isAccountDisabled(account, config.disabled)) {
+        throw new Error(
+          `sideby: ${account.ref} is disabled; run \`sideby enable ${account.ref}\` to start Orca Chat.`,
+        )
       }
-      handle.pending.clear()
-      for (const [proxyId, req] of pendingBackendReqs) {
-        if (req.backend === handle) pendingBackendReqs.delete(proxyId)
+      const launch = await opts.buildLaunch(account, config)
+      if (shuttingDown) throw new Error('sideby: agy proxy closed')
+      const again = backends.get(account.ref)
+      if (again && !again.closed) return again
+      if (!launch.validated) {
+        const dirProblem = agyLaunchDirProblem(account, launch.checkArgs ?? launch.args)
+        if (dirProblem) {
+          throw new Error(`sideby: ${dirProblem}`)
+        }
       }
-    })
+      const proc = spawnBackend(opts.realAgy, launch.args, launch.env)
+      const handle: BackendHandle = {
+        account,
+        proc,
+        nextId: 0,
+        pending: new Map(),
+        closed: false,
+        ready: Promise.resolve(),
+      }
 
-    if (replayHandshake) {
-      handle.ready = (async () => {
-        if (hasInitParams) {
-          const res = await sendBackendInternal(handle, 'initialize', initParams)
-          if (res.error) throw new Error(res.error.message || 'initialize failed')
-        }
-        for (const authParams of savedAuthParams) {
-          const res = await sendBackendInternal(handle, 'authenticate', authParams)
-          if (res.error) throw new Error(res.error.message || 'authenticate failed')
-        }
-      })().catch((err) => {
+      proc.stderr?.on('data', (chunk: Buffer | string) => {
+        const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+        if (text) opts.io.err(text.replace(/\n$/, ''))
+      })
+      attachLineReader(proc.stdout, (line) => handleBackendLine(handle, line))
+      proc.onExit(() => {
         handle.closed = true
         if (backends.get(account.ref) === handle) backends.delete(account.ref)
-        handle.proc.kill('SIGTERM')
-        throw err
+        const errMsg = `sideby: agy backend (${account.ref}) exited unexpectedly`
+        for (const [, p] of handle.pending) {
+          if (p.forwardToClient) sendClientError(p.clientId, errMsg)
+          else p.reject?.(new Error(errMsg))
+        }
+        handle.pending.clear()
+        for (const [proxyId, req] of pendingBackendReqs) {
+          if (req.backend === handle) pendingBackendReqs.delete(proxyId)
+        }
       })
-    }
 
-    backends.set(account.ref, handle)
-    return handle
+      if (replayHandshake) {
+        handle.ready = (async () => {
+          if (hasInitParams) {
+            const res = await sendBackendInternal(handle, 'initialize', initParams)
+            if (res.error) throw new Error(res.error.message || 'initialize failed')
+          }
+          for (const authParams of savedAuthParams) {
+            const res = await sendBackendInternal(handle, 'authenticate', authParams)
+            if (res.error) throw new Error(res.error.message || 'authenticate failed')
+          }
+        })().catch((err) => {
+          handle.closed = true
+          if (backends.get(account.ref) === handle) backends.delete(account.ref)
+          handle.proc.kill('SIGTERM')
+          throw err
+        })
+      }
+
+      backends.set(account.ref, handle)
+      return handle
+    })().finally(() => {
+      startingBackends.delete(account.ref)
+    })
+    startingBackends.set(account.ref, task)
+    return task
   }
 
   const ensurePrimary = async (replayHandshake: boolean): Promise<BackendHandle> => {
     const { config, accounts } = await opts.loadContext()
     const preferred =
-      (primaryRef ? accounts.find((a) => a.ref === primaryRef) : undefined) ??
+      (primaryRef
+        ? accounts.find((a) => a.ref === primaryRef && !isAccountDisabled(a, config.disabled))
+        : undefined) ??
       accounts.find((a) => a.isMain && !isAccountDisabled(a, config.disabled)) ??
-      accounts.find((a) => !isAccountDisabled(a, config.disabled)) ??
-      accounts[0]
+      accounts.find((a) => !isAccountDisabled(a, config.disabled))
     if (!preferred) {
-      throw new Error('sideby: no agy account is configured; run `sideby list` to check.')
+      throw new Error(
+        accounts.length === 0
+          ? 'sideby: no agy account is configured; run `sideby list` to check.'
+          : 'sideby: all agy accounts are disabled; run `sideby enable agy` to check.',
+      )
     }
     primaryRef = preferred.ref
-    const backend = startBackend(preferred, config, replayHandshake)
+    const backend = await startBackend(preferred, config, replayHandshake)
     await backend.ready
     return backend
   }
@@ -405,7 +439,7 @@ export async function runAgyAcpProxy(opts: AgyAcpProxyOpts): Promise<number> {
       const err = await opts.checkAccountReady(targetAccount, config)
       if (err) throw new Error(err)
       if (sessionId) trackSession(sessionId, targetAccount.ref)
-      const backend = startBackend(targetAccount, config, true)
+      const backend = await startBackend(targetAccount, config, true)
       await backend.ready
       return backend
     }
@@ -441,7 +475,7 @@ export async function runAgyAcpProxy(opts: AgyAcpProxyOpts): Promise<number> {
           sendClientError(msg.id, picked.error)
           return
         }
-        const backend = startBackend(picked.account, config, true)
+        const backend = await startBackend(picked.account, config, true)
         await backend.ready
         forwardClientRequest(backend, msg, (result) => {
           const sid = paramSessionId(result)

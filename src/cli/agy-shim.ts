@@ -14,7 +14,7 @@ import {
   familyArgsOf,
   loadConfig,
 } from '../core/config.ts'
-import { isAccountDisabled } from '../core/disabled.ts'
+import { isAccountDisabled, isFamilyDisabled } from '../core/disabled.ts'
 import { lstatOrNull, realpathOrNull } from '../core/fs-safe.ts'
 import { planHandoff } from '../core/handoff.ts'
 import { accountEnv, launchCommand } from '../core/launch.ts'
@@ -44,6 +44,7 @@ import { takeoverLimits } from '../core/quota-levels.ts'
 import { quotaStoreFile, readQuotaStore } from '../core/quota-store.ts'
 import { agyFamily, agyLaunchDirProblem } from '../families/agy/index.ts'
 import {
+  AGY_FORCE_FILE_TOKEN_VAR,
   detectOrcaIsolatedSlotArgs,
   findAgyDirFlag,
   type OrcaIsolatedSlotArgs,
@@ -62,6 +63,11 @@ export interface AgyShimDeps {
   spawnHost?: AgyShimSpawner
   inspectOrca?: { findBin?: (env: Env) => Promise<string | null>; run?: OrcaCommandRunner }
   liveSessions?: () => Promise<ReadonlyMap<string, number>>
+  prepareLaunch?: (
+    account: Account,
+    rawArgs: readonly string[],
+    opts: { aiTask?: boolean },
+  ) => Promise<{ args: string[]; env: Env }>
   acpProxy?: {
     clientIn?: Readable
     clientOut?: Writable
@@ -485,14 +491,59 @@ export async function runAgyShim(
     return spawner(realAgy, rawArgs, { ...env, SIDEBY_AGY_SHIM_ACTIVE: '1' })
   }
 
+  const resolveLaunch = async (
+    account: Account,
+    cfg: Config,
+    aiTask = false,
+  ): Promise<{ ok: true; args: string[]; env: Env } | { ok: false; error: string }> => {
+    if (deps.prepareLaunch) {
+      try {
+        const p = await deps.prepareLaunch(account, rawArgs, { ...(aiTask ? { aiTask: true } : {}) })
+        return { ok: true, args: p.args, env: { ...p.env, SIDEBY_AGY_SHIM_ACTIVE: '1' } }
+      } catch (err) {
+        return { ok: false, error: `sideby: ${(err as Error)?.message ?? String(err)}` }
+      }
+    }
+    const built = buildSpawnArgsAndEnv(account, env, cfg, rawArgs, { aiTask, isolatedSlot })
+    const dirProblem = agyLaunchDirProblem(account, built.checkArgs)
+    if (dirProblem) return { ok: false, error: `sideby: ${dirProblem}` }
+    return { ok: true, args: built.args, env: built.env }
+  }
+
   // WHY: Orca 1.4.290+ shared ACP server strips ORCA_AGENT_SESSION_ID and sets ORCA_SHARED_TOOL_PROCESS_PROVIDER.
   // Multiplex across per-account `agy acp` backends when extra agy accounts exist; pass straight through otherwise.
-  if (env[ORCA_SHARED_SERVER_VAR]?.trim() && !env[ORCA_AGENT_SESSION_VAR]) {
+  if (env[ORCA_SHARED_SERVER_VAR]?.trim() === 'antigravity' && !env[ORCA_AGENT_SESSION_VAR]) {
     const config = await loadConfig(paths.configFile)
     const allAccounts = await discoverAccounts(agyFamily, paths.home, new Set(config.ignore ?? []))
     const orcaState: OrcaAntigravityState = await inspectOrcaAntigravity(env, deps.inspectOrca)
-    if (orcaState.managedActive || (allAccounts.length <= 1 && (!allAccounts[0] || allAccounts[0].isMain))) {
+    if (orcaState.managedActive) {
       return spawner(realAgy, rawArgs, { ...env, SIDEBY_AGY_SHIM_ACTIVE: '1' })
+    }
+    if (allAccounts.length <= 1 && (!allAccounts[0] || allAccounts[0].isMain)) {
+      const mainAcc = allAccounts[0]
+      if (mainAcc && isAccountDisabled(mainAcc, config.disabled)) {
+        io.err(`sideby: ${mainAcc.ref} is disabled; run \`sideby enable ${mainAcc.ref}\` to start Orca Chat.`)
+        return 1
+      }
+      if (!mainAcc && isFamilyDisabled('agy', config.disabled)) {
+        io.err('sideby: agy is disabled; run `sideby enable agy` to start Orca Chat.')
+        return 1
+      }
+      if (mainAcc && deps.prepareLaunch) {
+        const prepared = await resolveLaunch(mainAcc, config)
+        if (!prepared.ok) {
+          io.err(prepared.error)
+          return 1
+        }
+        return spawner(realAgy, prepared.args, prepared.env)
+      }
+      const mainEnv = mainAcc
+        ? accountEnv(agyFamily, mainAcc, env)
+        : (() => {
+            const { [AGY_FORCE_FILE_TOKEN_VAR]: _inherited, ...rest } = env
+            return rest
+          })()
+      return spawner(realAgy, rawArgs, { ...mainEnv, SIDEBY_AGY_SHIM_ACTIVE: '1' })
     }
     return runAgyAcpProxy({
       realAgy,
@@ -505,7 +556,13 @@ export async function runAgyShim(
         const accs = await discoverAccounts(agyFamily, paths.home, new Set(cfg.ignore ?? []))
         return { config: cfg, accounts: accs }
       },
-      buildLaunch: (account, cfg) => buildSpawnArgsAndEnv(account, env, cfg, rawArgs, { isolatedSlot }),
+      buildLaunch: async (account, cfg) => {
+        if (deps.prepareLaunch) {
+          const p = await deps.prepareLaunch(account, rawArgs, {})
+          return { args: p.args, env: { ...p.env, SIDEBY_AGY_SHIM_ACTIVE: '1' }, validated: true }
+        }
+        return buildSpawnArgsAndEnv(account, env, cfg, rawArgs, { isolatedSlot })
+      },
       checkAccountReady: async (account, cfg) => {
         if (isAccountDisabled(account, cfg.disabled)) {
           return `sideby: ${account.ref} is disabled; run \`sideby enable ${account.ref}\` to resume this Chat.`
@@ -589,17 +646,12 @@ export async function runAgyShim(
       io.err(`sideby: ${acc.ref} is not signed in; run \`sideby login ${acc.ref}\` and reopen this Chat.`)
       return 1
     }
-    const {
-      args: spawnArgs,
-      checkArgs,
-      env: launchEnv,
-    } = buildSpawnArgsAndEnv(acc, env, config, rawArgs, { isolatedSlot })
-    const dirProblem = agyLaunchDirProblem(acc, checkArgs)
-    if (dirProblem) {
-      io.err(`sideby: ${dirProblem}`)
+    const launch = await resolveLaunch(acc, config)
+    if (!launch.ok) {
+      io.err(launch.error)
       return 1
     }
-    return spawner(realAgy, spawnArgs, launchEnv)
+    return spawner(realAgy, launch.args, launch.env)
   }
 
   // Unbound Chat: confirm it is newly created before applying target or writing a binding (ADR-0096 F02).
@@ -627,10 +679,9 @@ export async function runAgyShim(
         )
         return 1
       }
-      const mainLaunch = buildSpawnArgsAndEnv(mainAcc, env, config, rawArgs, { isolatedSlot })
-      const mainDirProblem = agyLaunchDirProblem(mainAcc, mainLaunch.checkArgs)
-      if (mainDirProblem) {
-        io.err(`sideby: ${mainDirProblem}`)
+      const mainLaunch = await resolveLaunch(mainAcc, config)
+      if (!mainLaunch.ok) {
+        io.err(mainLaunch.error)
         return 1
       }
       const preBind = await bindOrcaChatIfAbsent(paths.stateDir, sessionId, mainAcc, 'agy', now(), {
@@ -682,13 +733,9 @@ export async function runAgyShim(
   const chosen = picked.account
 
   // WHY: validate launch args before creating a permanent Chat binding so invalid default/config args never pin an account (ADR-0096 F13).
-  const chosenLaunch = buildSpawnArgsAndEnv(chosen, env, config, rawArgs, {
-    aiTask: isAiTask,
-    isolatedSlot,
-  })
-  const chosenDirProblem = agyLaunchDirProblem(chosen, chosenLaunch.checkArgs)
-  if (chosenDirProblem) {
-    io.err(`sideby: ${chosenDirProblem}`)
+  const chosenLaunch = await resolveLaunch(chosen, config, isAiTask)
+  if (!chosenLaunch.ok) {
+    io.err(chosenLaunch.error)
     return 1
   }
 
@@ -700,7 +747,7 @@ export async function runAgyShim(
     return 1
   }
   let boundAccount = chosen
-  let boundLaunch = chosenLaunch
+  let boundLaunch: { args: string[]; env: Env } = chosenLaunch
   if (!bindRes.created && bindRes.binding.account !== chosen.ref) {
     const winner = allAccounts.find((a) => a.ref === bindRes.binding.account)
     if (!winner) {
@@ -721,12 +768,12 @@ export async function runAgyShim(
       return 1
     }
     boundAccount = winner
-    boundLaunch = buildSpawnArgsAndEnv(winner, env, config, rawArgs, { aiTask: isAiTask, isolatedSlot })
-    const winnerDirProblem = agyLaunchDirProblem(winner, boundLaunch.checkArgs)
-    if (winnerDirProblem) {
-      io.err(`sideby: ${winnerDirProblem}`)
+    const winnerLaunch = await resolveLaunch(winner, config, isAiTask)
+    if (!winnerLaunch.ok) {
+      io.err(winnerLaunch.error)
       return 1
     }
+    boundLaunch = winnerLaunch
   }
   // WHY: best-effort opt-in auto-tag runs concurrently with `agy acp` only when a brand-new Chat creates its binding (ADR-0096).
   let autoTagTask: Promise<unknown> = Promise.resolve()

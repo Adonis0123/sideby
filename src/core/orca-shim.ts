@@ -765,6 +765,14 @@ export async function orcaShimInstalled(home: string, env: Env): Promise<boolean
   return (await readShimMarkerState(shimPath, shimSt.size)) !== 'none'
 }
 
+export async function orcaShimActiveInPath(home: string, env: Env): Promise<boolean> {
+  if (!(await orcaShimInstalled(home, env))) return false
+  const resolved = await which('agy', env)
+  if (!resolved) return false
+  const shimPath = orcaShimPath(home, env)
+  return ((await realpathOrNull(resolved)) ?? resolved) === ((await realpathOrNull(shimPath)) ?? shimPath)
+}
+
 export async function checkOrcaShimStatus(opts: {
   home: string
   env: Env

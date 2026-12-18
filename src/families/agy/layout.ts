@@ -44,6 +44,8 @@ export interface ParsedAgyDirFlags {
   firstFlag?: string
   geminiDir?: string
   appDataDir?: string
+  geminiDirCount: number
+  appDataDirCount: number
   missingValue: boolean
   strippedArgs: string[]
 }
@@ -56,6 +58,8 @@ export function parseAgyDirFlags(
   let firstFlag: string | undefined
   let geminiDir: string | undefined
   let appDataDir: string | undefined
+  let geminiDirCount = 0
+  let appDataDirCount = 0
   let missingValue = false
   const strippedArgs: string[] = []
 
@@ -69,6 +73,7 @@ export function parseAgyDirFlags(
     for (const flag of AGY_GEMINI_DIR_FLAGS) {
       if (a === flag) {
         firstFlag ??= flag
+        geminiDirCount++
         if (i + 1 < argv.length && argv[i + 1] !== '--') geminiDir = argv[++i]
         else missingValue = true
         matched = true
@@ -76,6 +81,7 @@ export function parseAgyDirFlags(
       }
       if (a.startsWith(`${flag}=`)) {
         firstFlag ??= flag
+        geminiDirCount++
         geminiDir = a.slice(flag.length + 1)
         matched = true
         break
@@ -85,6 +91,7 @@ export function parseAgyDirFlags(
     for (const flag of AGY_APP_DATA_DIR_FLAGS) {
       if (a === flag) {
         firstFlag ??= flag
+        appDataDirCount++
         if (i + 1 < argv.length && argv[i + 1] !== '--') appDataDir = argv[++i]
         else missingValue = true
         matched = true
@@ -92,6 +99,7 @@ export function parseAgyDirFlags(
       }
       if (a.startsWith(`${flag}=`)) {
         firstFlag ??= flag
+        appDataDirCount++
         appDataDir = a.slice(flag.length + 1)
         matched = true
         break
@@ -107,6 +115,8 @@ export function parseAgyDirFlags(
     ...(firstFlag ? { firstFlag } : {}),
     ...(geminiDir !== undefined ? { geminiDir } : {}),
     ...(appDataDir !== undefined ? { appDataDir } : {}),
+    geminiDirCount,
+    appDataDirCount,
     missingValue,
     strippedArgs,
   }
@@ -135,7 +145,20 @@ export function findAgyDirTarget(
 }
 
 const PLAIN_AGY_ID = /^[A-Za-z0-9_-]{1,128}$/
+const ORCA_DISCOVERY_RUN_RE = /^run-\d+-[A-Za-z0-9._-]{1,64}$/
 const ISOLATED_SEG_RE = /(?:^|[/\\])agy-sessions[/\\]/
+
+function orcaUserRoots(home: string, env?: Env): string[] {
+  return [
+    home,
+    env?.HOME,
+    env?.USERPROFILE,
+    env?.XDG_CONFIG_HOME,
+    env?.XDG_DATA_HOME,
+    env?.APPDATA,
+    env?.LOCALAPPDATA,
+  ].filter((v): v is string => typeof v === 'string' && v.length > 0 && isAbsolute(v))
+}
 
 async function samePathOrReal(a: string, b: string): Promise<boolean> {
   const ra = resolve(a)
@@ -145,16 +168,35 @@ async function samePathOrReal(a: string, b: string): Promise<boolean> {
   return pa === pb
 }
 
-async function isInsideAnyUserRoot(target: string, roots: readonly string[]): Promise<boolean> {
+async function realpathExistingPrefix(target: string): Promise<string> {
+  let cur = resolve(target)
+  const tail: string[] = []
+  for (;;) {
+    const real = await realpath(cur).catch(() => null)
+    if (real !== null) return tail.length ? join(real, ...tail.reverse()) : real
+    const parent = dirname(cur)
+    if (parent === cur) return resolve(target)
+    tail.push(basename(cur))
+    cur = parent
+  }
+}
+
+async function isInsideDir(target: string, root: string): Promise<boolean> {
   const resolvedTarget = resolve(target)
-  const realTarget = await realpath(resolvedTarget).catch(() => resolvedTarget)
+  const resolvedRoot = resolve(root)
+  const lexRel = relative(resolvedRoot, resolvedTarget)
+  if (!lexRel || lexRel.startsWith('..') || isAbsolute(lexRel)) return false
+  const [realTarget, realRoot] = await Promise.all([
+    realpathExistingPrefix(resolvedTarget),
+    realpathExistingPrefix(resolvedRoot),
+  ])
+  const realRel = relative(realRoot, realTarget)
+  return Boolean(realRel && !realRel.startsWith('..') && !isAbsolute(realRel))
+}
+
+async function isInsideAnyUserRoot(target: string, roots: readonly string[]): Promise<boolean> {
   for (const r of roots) {
-    const resolvedRoot = resolve(r)
-    const rel = relative(resolvedRoot, resolvedTarget)
-    if (rel && !rel.startsWith('..') && !isAbsolute(rel)) return true
-    const realRoot = await realpath(resolvedRoot).catch(() => resolvedRoot)
-    const realRel = relative(realRoot, realTarget)
-    if (realRel && !realRel.startsWith('..') && !isAbsolute(realRel)) return true
+    if (await isInsideDir(target, r)) return true
   }
   return false
 }
@@ -176,7 +218,15 @@ export async function detectOrcaIsolatedSlotArgs(
   env?: Env,
 ): Promise<OrcaIsolatedSlotArgs | null> {
   const parsed = parseAgyDirFlags(argv, skipValueFlags)
-  if (!parsed.firstFlag || parsed.missingValue || !parsed.appDataDir) return null
+  if (
+    !parsed.firstFlag ||
+    parsed.missingValue ||
+    !parsed.appDataDir ||
+    parsed.geminiDirCount > 1 ||
+    parsed.appDataDirCount !== 1
+  ) {
+    return null
+  }
   const defaultGemini = resolve(home, '.gemini')
   if (parsed.geminiDir !== undefined) {
     const givenGemini = isAbsolute(parsed.geminiDir)
@@ -192,21 +242,62 @@ export async function detectOrcaIsolatedSlotArgs(
   const orcaParent = dirname(sessionsDir)
   if (!PLAIN_AGY_ID.test(slotName) || basename(sessionsDir) !== 'agy-sessions') return null
   const userData = env?.ORCA_USER_DATA_PATH?.trim()
-  if (userData && isAbsolute(userData) && (await samePathOrReal(orcaParent, userData))) {
+  if (userData) {
+    if (!isAbsolute(userData)) return null
+    if (!(await samePathOrReal(orcaParent, userData))) return null
+    if (!(await isInsideDir(slotDir, userData))) return null
     return { slotDir, strippedArgs: parsed.strippedArgs }
   }
   if (basename(orcaParent) !== 'orca') return null
-  const roots = [
-    home,
-    env?.HOME,
-    env?.USERPROFILE,
-    env?.XDG_CONFIG_HOME,
-    env?.XDG_DATA_HOME,
-    env?.APPDATA,
-    env?.LOCALAPPDATA,
-  ].filter((v): v is string => typeof v === 'string' && v.length > 0 && isAbsolute(v))
-  if (!(await isInsideAnyUserRoot(slotDir, roots))) return null
+  if (!(await isInsideAnyUserRoot(slotDir, orcaUserRoots(home, env)))) return null
   return { slotDir, strippedArgs: parsed.strippedArgs }
+}
+
+/**
+ * WHY: Orca 1.4.313 applies `agentCmdOverrides.antigravity` to ACP readiness and model-discovery probes using a
+ * disposable `.../orca/agy-discovery/run-<pid>-<id>/agy-home` directory without `ORCA_STRUCTURED_SESSION`.
+ */
+export async function isOrcaDiscoverySlotArgs(
+  argv: readonly string[],
+  skipValueFlags: ReadonlySet<string>,
+  home: string,
+  env?: Env,
+): Promise<boolean> {
+  const parsed = parseAgyDirFlags(argv, skipValueFlags)
+  if (
+    !parsed.firstFlag ||
+    parsed.missingValue ||
+    parsed.geminiDirCount !== 1 ||
+    parsed.appDataDirCount !== 1 ||
+    !parsed.geminiDir ||
+    parsed.appDataDir !== 'antigravity-cli'
+  ) {
+    return false
+  }
+  const geminiDir = isAbsolute(parsed.geminiDir) ? resolve(parsed.geminiDir) : resolve(home, parsed.geminiDir)
+  const appDataPath = join(geminiDir, parsed.appDataDir)
+  const runDir = dirname(geminiDir)
+  const discoveryDir = dirname(runDir)
+  const orcaParent = dirname(discoveryDir)
+  if (
+    basename(geminiDir) !== 'agy-home' ||
+    !ORCA_DISCOVERY_RUN_RE.test(basename(runDir)) ||
+    basename(discoveryDir) !== 'agy-discovery'
+  ) {
+    return false
+  }
+  const userData = env?.ORCA_USER_DATA_PATH?.trim()
+  if (userData) {
+    if (!isAbsolute(userData)) return false
+    return (
+      (await samePathOrReal(orcaParent, userData)) &&
+      (await isInsideDir(geminiDir, userData)) &&
+      (await isInsideDir(appDataPath, userData))
+    )
+  }
+  if (basename(orcaParent) !== 'orca') return false
+  const roots = orcaUserRoots(home, env)
+  return (await isInsideAnyUserRoot(geminiDir, roots)) && (await isInsideAnyUserRoot(appDataPath, roots))
 }
 
 /** WHY: shared boundary check for Orca 1.4.299 isolated `.../orca/agy-sessions/<id>` transcript paths at read time (ADR-0088). */

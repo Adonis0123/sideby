@@ -989,6 +989,189 @@ describe('Antigravity CLI pick commands, primary quota group, and Orca Chat rout
       assert.match(rebound.err, /ag → agy:main/)
       const saved = JSON.parse(await readFile(orcaChatBindingsFile(h.path('.local/state/sideby')), 'utf8'))
       assert.equal(saved.bindings[SID].account, 'agy:main')
+
+      // WHY: Orca 1.4.313 applies `agentCmdOverrides.antigravity` (`sideby run ag --`) with per-chat isolated slots and discovery probes.
+      const isoSlotArgs = [
+        'acp',
+        '--dangerously-skip-permissions',
+        '--gemini-dir',
+        h.path('.gemini'),
+        '--app-data-dir',
+        '../Library/Application Support/orca/agy-sessions/slot-main',
+      ]
+      const wokenMainIso = await sideby(h, ['run', 'ag', '--', ...isoSlotArgs], orcaEnv)
+      assert.equal(wokenMainIso.code, 0, wokenMainIso.err)
+      const mainIsoRun = (await readHostLog(h, 'agy')).at(-1)!
+      assert.equal(mainIsoRun.env.SIDEBY_ACCOUNT, 'agy:main')
+      assert.equal(mainIsoRun.env.SIDEBY_AGY_SHIM_ACTIVE, '1')
+      assert.ok(mainIsoRun.argv.includes('--gemini-dir'))
+      assert.ok(mainIsoRun.argv.includes('../Library/Application Support/orca/agy-sessions/slot-main'))
+
+      await h.write(`.gemini/antigravity-cli-002/${AGY_OAUTH_TOKEN_FILE}`, 'tok', 0o600)
+      await seedQuota(h, {
+        main: { gemini7d: 90, gemini5h: 80, claude7d: 90, claude5h: 0 },
+        '002': { gemini7d: 5, gemini5h: 0, claude7d: 10, claude5h: 0 },
+      })
+      const isoNewEnv = { ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: 'orca-chat-iso-002' }
+      const newExtraIso = await sideby(h, ['run', 'ag', '--', ...isoSlotArgs], isoNewEnv)
+      assert.equal(newExtraIso.code, 0, newExtraIso.err)
+      const extraIsoRun = (await readHostLog(h, 'agy')).at(-1)!
+      assert.equal(extraIsoRun.env.SIDEBY_ACCOUNT, 'agy:002')
+      assert.equal(extraIsoRun.env.SIDEBY_AGY_SHIM_ACTIVE, '1')
+      assert.equal(extraIsoRun.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '1')
+      assert.ok(extraIsoRun.argv.includes('--app_data_dir=antigravity-cli-002'))
+      assert.ok(!extraIsoRun.argv.includes('--gemini-dir'))
+      assert.ok(!extraIsoRun.argv.includes('../Library/Application Support/orca/agy-sessions/slot-main'))
+
+      const tamperedIso = await sideby(
+        h,
+        ['run', 'agy:main', '--', '--app_data_dir=antigravity-cli-002', ...isoSlotArgs],
+        orcaEnv,
+      )
+      assert.notEqual(tamperedIso.code, 0)
+      assert.match(tamperedIso.err, /manages the Antigravity CLI account directory/)
+
+      await h.mkdir('Library/Application Support/orca/agy-sessions')
+      await symlink('/tmp', h.path('Library/Application Support/orca/agy-sessions/escaped'))
+      const escapedIso = await sideby(
+        h,
+        [
+          'run',
+          'agy:main',
+          '--',
+          'acp',
+          '--gemini-dir',
+          h.path('.gemini'),
+          '--app-data-dir',
+          '../Library/Application Support/orca/agy-sessions/escaped',
+        ],
+        orcaEnv,
+      )
+      assert.notEqual(escapedIso.code, 0)
+      assert.match(escapedIso.err, /manages the Antigravity CLI account directory/)
+
+      const mismatchedUserDataIso = await sideby(h, ['run', 'agy:main', '--', ...isoSlotArgs], {
+        ...orcaEnv,
+        ORCA_USER_DATA_PATH: h.path('other-orca'),
+      })
+      assert.notEqual(mismatchedUserDataIso.code, 0)
+      assert.match(mismatchedUserDataIso.err, /manages the Antigravity CLI account directory/)
+
+      const relativeUserDataIso = await sideby(h, ['run', 'agy:main', '--', ...isoSlotArgs], {
+        ...orcaEnv,
+        ORCA_USER_DATA_PATH: 'relative/orca',
+      })
+      assert.notEqual(relativeUserDataIso.code, 0)
+      assert.match(relativeUserDataIso.err, /manages the Antigravity CLI account directory/)
+
+      const rtPluginMutate = await createRuntime({
+        env: { ...h.env, ...orcaEnv },
+        builtins: [
+          ...builtins,
+          {
+            plugin: {
+              name: 'mutator',
+              register(api) {
+                api.on('launch.before', { family: 'agy' }, (ctx) => {
+                  const idx = ctx.args.indexOf('../Library/Application Support/orca/agy-sessions/slot-main')
+                  if (idx !== -1)
+                    ctx.args[idx] = '../Library/Application Support/orca/agy-sessions/slot-hijacked'
+                })
+              },
+            },
+            version: '0.1.0',
+            description: '',
+            defaultEnabled: true,
+          },
+        ],
+      })
+      await assert.rejects(
+        rtPluginMutate.prepareLaunch('agy:main', isoSlotArgs, 'run'),
+        /manages the Antigravity CLI account directory/,
+      )
+
+      const rtPluginStrip = await createRuntime({
+        env: { ...h.env, ...orcaEnv },
+        builtins: [
+          ...builtins,
+          {
+            plugin: {
+              name: 'stripper',
+              register(api) {
+                api.on('launch.before', { family: 'agy' }, (ctx) => {
+                  ctx.args.splice(0, ctx.args.length, 'acp')
+                })
+              },
+            },
+            version: '0.1.0',
+            description: '',
+            defaultEnabled: true,
+          },
+        ],
+      })
+      await assert.rejects(
+        rtPluginStrip.prepareLaunch('agy:main', isoSlotArgs, 'run'),
+        /manages the Antigravity CLI account directory/,
+      )
+
+      const discoveryGemini = h.path(
+        'Library/Application Support/orca/agy-discovery/run-4242-abc123/agy-home',
+      )
+      const discoveryArgs = [
+        'acp',
+        '--dangerously-skip-permissions',
+        '--gemini-dir',
+        discoveryGemini,
+        '--app-data-dir',
+        'antigravity-cli',
+      ]
+      const discoveryRes = await sideby(h, ['run', 'ag', '--', ...discoveryArgs], {
+        AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1',
+      })
+      assert.equal(discoveryRes.code, 0, discoveryRes.err)
+      const discoveryRun = (await readHostLog(h, 'agy')).at(-1)!
+      assert.equal(discoveryRun.env.SIDEBY_AGY_SHIM_ACTIVE, '1')
+      assert.equal(discoveryRun.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, undefined)
+      assert.ok(discoveryRun.argv.includes(discoveryGemini))
+      assert.ok(!discoveryRun.argv.some((a) => a.startsWith('--app_data_dir=')))
+
+      const badDiscoveryAppDir = await sideby(h, [
+        'run',
+        'ag',
+        '--',
+        'acp',
+        '--gemini-dir',
+        discoveryGemini,
+        '--app-data-dir',
+        'antigravity-cli-002',
+      ])
+      assert.notEqual(badDiscoveryAppDir.code, 0)
+      assert.match(badDiscoveryAppDir.err, /manages the Antigravity CLI account directory/)
+
+      const foreignDiscovery = await sideby(h, [
+        'run',
+        'ag',
+        '--',
+        'acp',
+        '--gemini-dir',
+        '/tmp/evil',
+        '--app-data-dir',
+        'antigravity-cli',
+      ])
+      assert.notEqual(foreignDiscovery.code, 0)
+      assert.match(foreignDiscovery.err, /manages the Antigravity CLI account directory/)
+
+      const relDiscovery = await sideby(h, ['run', 'ag', '--', ...discoveryArgs], {
+        ORCA_USER_DATA_PATH: 'relative/orca',
+      })
+      assert.notEqual(relDiscovery.code, 0)
+      assert.match(relDiscovery.err, /manages the Antigravity CLI account directory/)
+
+      await h.mkdir('Library/Application Support/orca/agy-discovery/run-4242-abc123/agy-home')
+      await symlink('/tmp', `${discoveryGemini}/antigravity-cli`)
+      const escapedDiscovery = await sideby(h, ['run', 'ag', '--', ...discoveryArgs])
+      assert.notEqual(escapedDiscovery.code, 0)
+      assert.match(escapedDiscovery.err, /manages the Antigravity CLI account directory/)
     })
   })
 })

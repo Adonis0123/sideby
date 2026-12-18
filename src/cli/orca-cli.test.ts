@@ -15,6 +15,7 @@ import {
 } from '../core/orca-chat-bindings.ts'
 import { orcaShimDir } from '../core/orca-shim.ts'
 import { quotaStoreFile, writeQuotaStore } from '../core/quota-store.ts'
+import { agyFamily } from '../families/agy/index.ts'
 import { createRuntime } from '../runtime.ts'
 import type { Account } from '../types.ts'
 import type { AcpBackendProcess } from './agy-acp-proxy.ts'
@@ -1129,7 +1130,8 @@ describe('sideby orca CLI, agy-shim, and Doctor (ADR-0096)', () => {
       )
       assert.equal(spawns, 1)
 
-      // WHY: `sideby resume agy -- --app_data_dir=...` enforces sticky Chat bindings and disabled status (ADR-0096 F01).
+      // WHY: `sideby resume agy -- --app_data_dir=...` enforces sticky Chat bindings and disabled status (ADR-0096 F01),
+      // while Orca 1.4.299+ isolated `agy-sessions/<id>` slots route cleanly to the bound account.
       await bindOrcaChatIfAbsent(stateDir, 'chat-resume-bound', acc2, 'agy', now, { origin: 'shim' })
       const rtResumeConflict = await createRuntime({
         env: { ...h.env, ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: 'chat-resume-bound' },
@@ -1138,6 +1140,223 @@ describe('sideby orca CLI, agy-shim, and Doctor (ADR-0096)', () => {
         () => rtResumeConflict.resumeLaunch('agy', ['--app_data_dir=antigravity-cli', 'acp']),
         (err: { code?: string }) => err.code === 'conflict',
       )
+      const resumeIso = await rtResumeConflict.resumeLaunch('agy', [
+        'acp',
+        '--gemini-dir',
+        h.path('.gemini'),
+        '--app-data-dir',
+        '../Library/Application Support/orca/agy-sessions/slot-resume',
+      ])
+      assert.equal(resumeIso.account?.ref, 'agy:002')
+      assert.ok(resumeIso.launch.args.includes('--app_data_dir=antigravity-cli-002'))
+      assert.ok(!resumeIso.launch.args.includes('--gemini-dir'))
+
+      const rtResumeUnboundNoShim = await createRuntime({
+        env: { ...h.env, ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: 'chat-resume-unbound' },
+      })
+      const resumeUnboundNoShim = await rtResumeUnboundNoShim.resumeLaunch('agy', [
+        'acp',
+        '--gemini-dir',
+        h.path('.gemini'),
+        '--app-data-dir',
+        '../Library/Application Support/orca/agy-sessions/slot-unbound',
+      ])
+      assert.equal(resumeUnboundNoShim.account, undefined)
+      assert.equal(resumeUnboundNoShim.launch.env.SIDEBY_AGY_SHIM_ACTIVE, '1')
+
+      const shimDir = orcaShimDir(h.path(''), h.env)
+      const shimFile = join(shimDir, 'agy')
+      await mkdir(shimDir, { recursive: true })
+      await writeFile(shimFile, '#!/bin/sh\n# sideby orca-shim v2\n', { mode: 0o755 })
+      const shimPathEnv = { ...h.env, PATH: `${shimDir}:${h.env.PATH ?? ''}` }
+      const rtResumeInherited = await createRuntime({
+        env: {
+          ...shimPathEnv,
+          ORCA_STRUCTURED_SESSION: '1',
+          ORCA_SHARED_TOOL_PROCESS_PROVIDER: 'antigravity',
+          AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1',
+        },
+      })
+      const resumeInherited = await rtResumeInherited.resumeLaunch('agy', ['acp'])
+      assert.equal(resumeInherited.account, undefined)
+      assert.equal(resumeInherited.launch.env.SIDEBY_AGY_SHIM_ACTIVE, undefined)
+      assert.equal(resumeInherited.launch.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, undefined)
+
+      assert.equal((await sideby(h, ['disable', 'agy:main', '--json'])).code, 0)
+      const rtResumeMainDisabled = await createRuntime({
+        env: { ...shimPathEnv, ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: 'chat-resume-unbound' },
+      })
+      const resumeMainDisabled = await rtResumeMainDisabled.resumeLaunch('agy', [
+        'acp',
+        '--gemini-dir',
+        h.path('.gemini'),
+        '--app-data-dir',
+        '../Library/Application Support/orca/agy-sessions/slot-unbound',
+      ])
+      assert.equal(resumeMainDisabled.account, undefined)
+      assert.equal(resumeMainDisabled.launch.env.SIDEBY_AGY_SHIM_ACTIVE, undefined)
+      assert.equal((await sideby(h, ['disable', 'agy:002', '--json'])).code, 0)
+      await assert.rejects(() => rtResumeMainDisabled.resumeLaunch('agy', ['acp']), /disabled/i)
+      assert.equal((await sideby(h, ['enable', 'agy:main', '--json'])).code, 0)
+      assert.equal((await sideby(h, ['enable', 'agy:002', '--json'])).code, 0)
+      await rm(shimFile, { force: true })
+
+      // WHY: shared ACP proxy must validate `checkArgs` so `agy:main` keeps an Orca isolated slot cleanly.
+      const isoClientIn = new PassThrough()
+      const isoClientOut = new PassThrough()
+      const isoOutBuf: Array<{ id?: unknown; result?: unknown; error?: unknown }> = []
+      let onIsoInit!: () => void
+      const isoInitReady = new Promise<void>((r) => {
+        onIsoInit = r
+      })
+      isoClientOut.on('data', (chunk: Buffer) => {
+        for (const line of chunk.toString('utf8').split('\n')) {
+          if (!line.trim()) continue
+          const msg = JSON.parse(line) as { id?: unknown; result?: unknown; error?: unknown }
+          isoOutBuf.push(msg)
+          if (msg.id === 1) onIsoInit()
+        }
+      })
+      const isoSharedArgs = [
+        'acp',
+        '--gemini-dir',
+        h.path('.gemini'),
+        '--app-data-dir',
+        '../Library/Application Support/orca/agy-sessions/slot-shared',
+      ]
+      const isoSharedDone = runAgyShim(isoSharedArgs, io, {
+        env: {
+          ...h.env,
+          ORCA_STRUCTURED_SESSION: '1',
+          ORCA_SHARED_TOOL_PROCESS_PROVIDER: 'antigravity',
+        },
+        spawnHost: spawner,
+        inspectOrca: fakeOrcaClean,
+        acpProxy: {
+          clientIn: isoClientIn,
+          clientOut: isoClientOut,
+          spawnBackend: (_bin, bArgs) => {
+            const stdin = new PassThrough()
+            const stdout = new PassThrough()
+            let exitCb: ((code: number | null, signal: NodeJS.Signals | null) => void) | undefined
+            stdin.on('data', (chunk: Buffer) => {
+              for (const line of chunk.toString('utf8').split('\n')) {
+                if (!line.trim()) continue
+                const msg = JSON.parse(line) as { id?: unknown; method?: string }
+                if (msg.method === 'initialize') {
+                  stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { bArgs } })}\n`)
+                }
+              }
+            })
+            return {
+              stdin,
+              stdout,
+              kill: () => exitCb?.(0, 'SIGTERM'),
+              onExit: (cb) => {
+                exitCb = cb
+              },
+            }
+          },
+        },
+      })
+      isoClientIn.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })}\n`)
+      await isoInitReady
+      isoClientIn.end()
+      assert.equal(await isoSharedDone, 0)
+      const isoInit = isoOutBuf.find((m) => m.id === 1) as { result?: { bArgs?: string[] } } | undefined
+      assert.ok(
+        isoInit?.result?.bArgs?.includes('../Library/Application Support/orca/agy-sessions/slot-shared'),
+      )
+
+      // WHY: shared ACP proxy fails closed when all accounts are disabled and never spawns after shutdown during async prep.
+      assert.equal((await sideby(h, ['disable', 'agy:main', '--json'])).code, 0)
+      assert.equal((await sideby(h, ['disable', 'agy:002', '--json'])).code, 0)
+      const disClientIn = new PassThrough()
+      const disClientOut = new PassThrough()
+      let disSpawns = 0
+      let onDisResp!: (msg: { id?: unknown; error?: { message?: string } }) => void
+      const disResp = new Promise<{ id?: unknown; error?: { message?: string } }>((r) => {
+        onDisResp = r
+      })
+      disClientOut.on('data', (chunk: Buffer) => {
+        for (const line of chunk.toString('utf8').split('\n')) {
+          if (line.trim()) onDisResp(JSON.parse(line) as { id?: unknown; error?: { message?: string } })
+        }
+      })
+      const disDone = runAgyShim(isoSharedArgs, io, {
+        env: {
+          ...h.env,
+          ORCA_STRUCTURED_SESSION: '1',
+          ORCA_SHARED_TOOL_PROCESS_PROVIDER: 'antigravity',
+        },
+        spawnHost: spawner,
+        inspectOrca: fakeOrcaClean,
+        acpProxy: {
+          clientIn: disClientIn,
+          clientOut: disClientOut,
+          spawnBackend: () => {
+            disSpawns++
+            return { stdin: new PassThrough(), stdout: new PassThrough(), kill: () => {}, onExit: () => {} }
+          },
+        },
+      })
+      disClientIn.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'initialize', params: {} })}\n`)
+      const disMsg = await disResp
+      disClientIn.end()
+      assert.equal(await disDone, 0)
+      assert.equal(disSpawns, 0)
+      assert.match(disMsg.error?.message ?? '', /all agy accounts are disabled/)
+      assert.equal((await sideby(h, ['enable', 'agy:main', '--json'])).code, 0)
+      assert.equal((await sideby(h, ['enable', 'agy:002', '--json'])).code, 0)
+
+      const cancelClientIn = new PassThrough()
+      const cancelClientOut = new PassThrough()
+      let cancelSpawns = 0
+      let prepStarted!: () => void
+      const prepStartedReady = new Promise<void>((r) => {
+        prepStarted = r
+      })
+      let finishPrep!: () => void
+      const prepGate = new Promise<void>((r) => {
+        finishPrep = r
+      })
+      const cancelDone = runAgyShim(isoSharedArgs, io, {
+        env: {
+          ...h.env,
+          ORCA_STRUCTURED_SESSION: '1',
+          ORCA_SHARED_TOOL_PROCESS_PROVIDER: 'antigravity',
+        },
+        spawnHost: spawner,
+        inspectOrca: fakeOrcaClean,
+        prepareLaunch: async (acc, raw) => {
+          prepStarted()
+          await prepGate
+          return {
+            bin: 'agy',
+            args: [...raw],
+            env: { ...h.env, SIDEBY_ACCOUNT: acc.ref },
+            account: acc,
+            family: agyFamily,
+          }
+        },
+        acpProxy: {
+          clientIn: cancelClientIn,
+          clientOut: cancelClientOut,
+          spawnBackend: () => {
+            cancelSpawns++
+            return { stdin: new PassThrough(), stdout: new PassThrough(), kill: () => {}, onExit: () => {} }
+          },
+        },
+      })
+      cancelClientIn.write(`${JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'initialize', params: {} })}\n`)
+      await prepStartedReady
+      cancelClientIn.end()
+      assert.equal(await cancelDone, 0)
+      finishPrep()
+      await Promise.resolve()
+      await Promise.resolve()
+      assert.equal(cancelSpawns, 0)
+
       assert.equal((await sideby(h, ['disable', 'agy:002', '--json'])).code, 0)
       const rtResumeDisabled = await createRuntime({ env: h.env })
       await assert.rejects(
@@ -1240,6 +1459,161 @@ describe('sideby orca CLI, agy-shim, and Doctor (ADR-0096)', () => {
       const tgtYes = await sideby(h, ['orca', 'target', 'agy002', '--yes', '--json'])
       assert.equal(tgtYes.code, 0)
       assert.equal(checkSchema('orca-target', tgtYes.out).applied, true)
+
+      // WHY: with the Orca shim installed, `sideby run ag -- acp ...` delegates to `runAgyShim` so pinned `orca.target`
+      // and isolated `agy-sessions/<id>` routing still work under Orca 1.4.313 `agentCmdOverrides.antigravity`.
+      await writeOrcaSetupMeta(h.path('.local/state/sideby'), {
+        setupAt: new Date(Date.now() - 1_000).toISOString(),
+        snapshotComplete: true,
+      })
+      await sideby(h, ['alias', 'add', 'ag', '--pick', 'agy', '--yes', '--json'])
+      const pickLog = h.path('pick-override-agy.log')
+      await writeFile(
+        join(h.bin, 'agy'),
+        `#!/bin/sh\nprintf '%s\\n' "$SIDEBY_ACCOUNT|$AGY_CLI_FORCE_FILE_TOKEN_STORAGE|$*" > "${pickLog}"\n`,
+        { mode: 0o755 },
+      )
+      await h.write(
+        '.local/bin/orca',
+        `#!/bin/sh
+if [ "$1" = "account" ]; then
+  printf '{"ok":true,"result":{"accounts":[],"chatUsesAgy":false,"chatAgySignedOut":false}}\\n'
+elif [ "$1" = "agent" ] && [ "$2" = "show" ]; then
+  printf '{"ok":true,"result":{"places":[{"orcaSessionId":"%s","kind":"chat","agent":"antigravity","state":"working","title":"Antigravity Chat","lastAssistantMessage":null,"updatedAt":%s000}]}}\\n' "$3" "$(date +%s)"
+elif [ "$1" = "agent" ] && [ "$2" = "read" ]; then
+  printf '{"ok":true,"result":{"kind":"chat","agent":"antigravity","limited":false,"entries":[{"kind":"message","role":"user","text":"hello"}]}}\\n'
+else
+  printf '{"ok":true,"result":{"agents":[]}}\\n'
+fi
+`,
+        0o755,
+      )
+      const pickShimEnv = {
+        ...h.env,
+        PATH: `${h.path('.local/bin')}:${h.env.PATH ?? ''}`,
+        ORCA_STRUCTURED_SESSION: '1',
+        ORCA_AGENT_SESSION_ID: 'chat-via-pick-override',
+      }
+      const pickViaOverride = await sideby(
+        h,
+        [
+          'run',
+          'ag',
+          '--',
+          'acp',
+          '--dangerously-skip-permissions',
+          '--gemini-dir',
+          h.path('.gemini'),
+          '--app-data-dir',
+          '../Library/Application Support/orca/agy-sessions/slot-pick',
+        ],
+        pickShimEnv,
+      )
+      assert.equal(pickViaOverride.code, 0, pickViaOverride.err)
+      assert.equal(
+        await readOrcaChatBinding(h.path('.local/state/sideby'), 'chat-via-pick-override', 'agy'),
+        'agy:002',
+      )
+      const pickLogged = await readFile(pickLog, 'utf8')
+      assert.match(pickLogged, /^agy:002\|1\|--app_data_dir=antigravity-cli-002 /)
+      assert.ok(!pickLogged.includes('--gemini-dir'))
+
+      // WHY: even with the Orca shim installed, `sideby run ag` must reject non-slot dir flags rather than passing through.
+      const badDirWithShim = await sideby(h, ['run', 'ag', '--', 'acp', '--gemini-dir', '/tmp/evil'], {
+        ...pickShimEnv,
+        ORCA_AGENT_SESSION_ID: 'chat-bad-dir-with-shim',
+      })
+      assert.notEqual(badDirWithShim.code, 0)
+      assert.match(badDirWithShim.err, /manages the Antigravity CLI account directory/)
+      assert.equal(
+        await readOrcaChatBinding(h.path('.local/state/sideby'), 'chat-bad-dir-with-shim', 'agy'),
+        null,
+      )
+
+      // WHY: `runAgyShim` respects `prepareLaunch` hook aborts before writing any new sticky binding.
+      let abortSpawns = 0
+      const abortErrs: string[] = []
+      const abortCode = await runAgyShim(
+        ['acp'],
+        { err: (l) => abortErrs.push(l) },
+        {
+          env: { ...pickShimEnv, ORCA_AGENT_SESSION_ID: 'chat-hook-abort' },
+          spawnHost: async () => {
+            abortSpawns++
+            return 0
+          },
+          prepareLaunch: async () => {
+            throw new Error('[custom-plugin] launch blocked')
+          },
+        },
+      )
+      assert.equal(abortCode, 1)
+      assert.equal(abortSpawns, 0)
+      assert.match(abortErrs.join('\n'), /launch blocked/)
+      assert.equal(await readOrcaChatBinding(h.path('.local/state/sideby'), 'chat-hook-abort', 'agy'), null)
+
+      // WHY: non-antigravity shared provider must not enter shared ACP proxy; disabled main must fail closed.
+      const wrongProviderErrs: string[] = []
+      const wrongProviderCode = await runAgyShim(
+        ['acp'],
+        { err: (l) => wrongProviderErrs.push(l) },
+        {
+          env: { ...h.env, ORCA_STRUCTURED_SESSION: '1', ORCA_SHARED_TOOL_PROCESS_PROVIDER: 'codex' },
+          spawnHost: async () => 0,
+        },
+      )
+      assert.equal(wrongProviderCode, 1)
+      assert.match(wrongProviderErrs.join('\n'), /ORCA_AGENT_SESSION_ID/)
+
+      await rm(h.path('.gemini/antigravity-cli-002'), { recursive: true, force: true })
+      await sideby(h, ['disable', 'agy:main', '--json'])
+      let disabledSharedSpawns = 0
+      const disabledSharedCode = await runAgyShim(
+        ['acp'],
+        { err: () => {} },
+        {
+          env: {
+            ...h.env,
+            ORCA_STRUCTURED_SESSION: '1',
+            ORCA_SHARED_TOOL_PROCESS_PROVIDER: 'antigravity',
+            AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1',
+          },
+          spawnHost: async () => {
+            disabledSharedSpawns++
+            return 0
+          },
+          inspectOrca: {
+            findBin: async () => '/usr/local/bin/orca',
+            run: async () => ({
+              exitCode: 0,
+              stdout: JSON.stringify({ ok: true, result: { accounts: [] } }),
+            }),
+          },
+        },
+      )
+      assert.equal(disabledSharedCode, 1)
+      assert.equal(disabledSharedSpawns, 0)
+      await sideby(h, ['enable', 'agy:main', '--json'])
+      await h.write('.gemini/antigravity-cli-002/settings.json', '{}')
+      await h.write('.gemini/antigravity-cli-002/antigravity-oauth-token', 'tok-2', 0o600)
+
+      await h.mkdir('fake-shell-active')
+      const activePath = `${orcaShimDir(h.path(''), h.env)}:${h.bin}`
+      await writeFile(
+        h.path('fake-shell-active/zsh'),
+        `#!/bin/sh\nprintf '__SIDEBY_PATH__%s__END__\\n' "${activePath}"\n`,
+        { mode: 0o755 },
+      )
+      await writeFile(h.path('fake-shell-active/bash'), `#!/bin/sh\nprintf '%s\\n' "${activePath}"\n`, {
+        mode: 0o755,
+      })
+      const statusText = await sideby(h, ['orca', 'status'], {
+        PATH: `${h.path('fake-shell-active')}:${h.path('.local/bin')}:${h.env.PATH ?? ''}`,
+      })
+      assert.equal(statusText.code, 0, statusText.err)
+      assert.match(statusText.out, /chatUsesAgy: false/)
+      await writeFile(join(h.bin, 'agy'), '#!/bin/sh\necho real-agy\n', { mode: 0o755 })
+      await rm(h.path('.local/bin/orca'), { force: true })
 
       const autoTagRead = await sideby(h, ['orca', 'auto-tag', '--json'])
       assert.equal(autoTagRead.code, 0, autoTagRead.err)

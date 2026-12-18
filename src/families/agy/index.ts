@@ -1,7 +1,9 @@
 import { stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { lstatOrNull } from '../../core/fs-safe.ts'
-import type { Account, FamilyDef, LoginState, Plugin } from '../../types.ts'
+import { ORCA_STRUCTURED_VAR } from '../../core/orca-chat.ts'
+import type { Account, Env, FamilyDef, LoginState, Plugin } from '../../types.ts'
 import { BUILTIN_LOGOS } from '../logos.ts'
 import { resumeFlagSession, withoutResumeFlag } from '../shared/sessions.ts'
 import {
@@ -11,9 +13,10 @@ import {
   AGY_OAUTH_TOKEN_FILE,
   agyOAuthTokenPath,
   agySelectArgs,
+  detectOrcaIsolatedSlotArgs,
   findAgyDirFlag,
 } from './layout.ts'
-import { AGY_SKIP_VALUE_FLAGS } from './mod.ts'
+import { AGY_SKIP_VALUE_FLAGS, isAgyAcpLaunch } from './mod.ts'
 import { AGY_DEFAULT_PICK_GROUP, agyQuotaFetch } from './quota.ts'
 import { readAgyUsage } from './usage.ts'
 
@@ -51,6 +54,22 @@ export function agyLaunchDirProblem(
     return `sideby manages the Antigravity CLI account directory (${account.ref}); remove ${bad} and run \`sideby run agy:<name>\` instead`
   }
   return undefined
+}
+
+/** WHY: allow `agy:main` to keep Orca 1.4.299+ isolated `agy-sessions/<id>` slot flags in structured ACP Chats without relaxing ADR-0090. */
+export async function agyLaunchDirProblemForEnv(
+  account: Pick<Account, 'isMain' | 'name' | 'ref'>,
+  args: readonly string[],
+  home: string,
+  env: Env,
+): Promise<string | undefined> {
+  const problem = agyLaunchDirProblem(account, args)
+  if (!problem) return undefined
+  if (account.isMain && env[ORCA_STRUCTURED_VAR] === '1' && isAgyAcpLaunch(args)) {
+    const isolated = await detectOrcaIsolatedSlotArgs(args, AGY_SKIP_VALUE_FLAGS, home, env)
+    if (isolated) return undefined
+  }
+  return problem
 }
 
 /**
@@ -142,8 +161,9 @@ export const agyPlugin: Plugin = {
           'Antigravity CLI API key accounts are not supported yet: agy requires setting modelProvider in settings.json alongside GEMINI_API_KEY. Create a Google subscription account without --api instead.',
         )
     })
-    api.on('launch.before', { family: 'agy' }, (ctx) => {
-      const problem = agyLaunchDirProblem(ctx.account, ctx.args)
+    api.on('launch.before', { family: 'agy' }, async (ctx) => {
+      const home = ctx.env.HOME ?? ctx.env.USERPROFILE ?? homedir()
+      const problem = await agyLaunchDirProblemForEnv(ctx.account, ctx.args, home, ctx.env)
       if (problem) throw api.abort(problem)
     })
     api.on('doctor.check', { family: 'agy' }, async (ctx) => {
