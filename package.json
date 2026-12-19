@@ -1,7 +1,7 @@
 {
   "name": "sideby",
   "version": "0.69.3",
-  "description": "Run work, personal and API-key accounts at the same time, without their configs drifting apart.",
+  "description": "Run multiple Claude Code, Codex, Grok Build, pi and Antigravity accounts side by side with shared skills, live 5h/7d quota panel, and macOS menu bar.",
   "license": "MIT",
   "author": "Adonis0123 (https://github.com/Adonis0123)",
   "type": "module",
@@ -20,7 +20,10 @@
     "developer-tools",
     "cli",
     "anthropic",
-    "quota"
+    "quota",
+    "antigravity",
+    "menubar",
+    "agent-skills"
   ],
   "repository": {
     "type": "git",

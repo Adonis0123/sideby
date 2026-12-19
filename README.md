@@ -1,10 +1,12 @@
 <p align="center">
-  <img alt="sideby: work, personal and API-key accounts, one terminal each, one shared config" src="https://raw.githubusercontent.com/Adonis0123/sideby/main/docs/assets/banner.jpg" width="880">
+  <img alt="sideby: work, personal and API-key accounts, one terminal each, one shared config" src="https://raw.githubusercontent.com/Adonis0123/sideby/main/docs/assets/banner.jpg" width="600">
 </p>
 
+<h1 align="center">sideby</h1>
+
 <p align="center">
-  <b>Run work, personal and API-key accounts at the same time, without their configs drifting apart.</b><br>
-  Each account is its own directory and its own terminal. Skills, hooks and settings stay linked to your main account. Claude Code, Codex, Grok Build, pi and Antigravity CLI.
+  <b>Run multiple Claude Code, Codex, Grok Build, pi and Antigravity accounts side by side, with shared skills and live 5h/7d quota tracking.</b><br>
+  One directory and one terminal per account. No global config overwrites, no credential reading, 100% local.
 </p>
 
 <p align="center">
@@ -14,24 +16,58 @@
   <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-blue"></a>
 </p>
 
-<p align="center">English | <a href="README.zh-CN.md">中文</a></p>
+<p align="center">
+  English | <a href="README.zh-CN.md">中文</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#why-not-just-an-alias">vs cc-switch</a> ·
+  <a href="#safe-by-design">Security &amp; ToS</a>
+</p>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Adonis0123/sideby/main/docs/assets/panel-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Adonis0123/sideby/main/docs/assets/panel.png">
+  <img alt="sideby panel: every account's 5h and 7d quota, 7-day token usage and health in one page" src="https://raw.githubusercontent.com/Adonis0123/sideby/main/docs/assets/panel.png" width="1280">
+</picture>
+
+- **Run accounts in parallel, not one at a time.** Each account gets its own config directory (`~/.claude-work`, `~/.codex-team`) and terminal. Work, personal, and API-key accounts run simultaneously without overwriting global config.
+- **One shared setup, zero drift.** Skills, hooks, and settings stay symlinked to your main account; sign-ins and sessions stay isolated. `sideby doctor --fix` catches and repairs drift.
+- **Every account's 5h and 7d quota in one place.** Check remaining headroom and reset countdowns in the CLI (`sideby quota`), local web panel (`127.0.0.1:17420`), or macOS menu bar (`sideby menubar on`).
+- **Local-only and safe by design.** Starts the official CLI binaries untouched, never reads or sends credential values, and never rotates accounts unless you opt in to Auto Handoff.
 
 ## Quick start
 
-Requires Node 22.18+ and at least one Host CLI (Claude Code, Codex, Grok Build, pi or Antigravity CLI) installed. AI agents: follow the setup steps in [`llms.txt`](llms.txt) ("Set up sideby for a user") instead.
+Requires macOS or Linux, Node 22.18+ (for native TypeScript plugin loading), and at least one Host CLI (Claude Code, Codex, Grok Build, pi or Antigravity CLI) installed. AI agents: follow the setup steps in [`llms.txt`](llms.txt) ("Set up sideby for a user") instead.
+
+Try it once without installing:
+
+```sh
+npx sideby
+```
+
+Or install globally and add a second account in 3 commands:
 
 ```sh
 npm i -g sideby
-sideby new claude work           # create ~/.claude-work, sharing ~/.claude's skills and hooks
-sideby login claude:work         # sign in once
-sideby run work                  # Claude Code on the work account
-sideby quota setup claude --yes  # optional: live Claude quota while a session runs; undo: sideby quota teardown claude
-sideby ui --background           # every account's quota at http://127.0.0.1:17420, still there after you close the terminal
+sideby new claude work     # creates ~/.claude-work, linked to ~/.claude's skills and hooks
+sideby login claude:work   # signs in once via the official CLI
+sideby run work            # starts Claude Code on the work account
 ```
 
-`sideby app install` adds a Dock icon that opens the panel, and `sideby autostart on` has it ready each time you log in. `sideby update` installs a newer sideby when there is one; sideby says so after a command and in the panel. `sideby run claude:main` keeps using `~/.claude` in another terminal at the same time. Arguments after `--` go to the Host: `sideby run work -- --resume`. To try it without installing, run `npx sideby`.
+Open the local quota panel (`http://127.0.0.1:17420`) or macOS menu bar:
 
-## Set up with your AI agent
+```sh
+sideby ui --background     # local panel, stays running after you close the terminal
+sideby menubar on          # macOS menu bar quota widget (shortcut: ⌥X)
+```
+
+Optional extras:
+- Live Claude quota updates while a session runs: `sideby quota setup claude --yes` (undo: `sideby quota teardown claude`).
+- Dock icon and launch at login: `sideby app install` and `sideby autostart on`.
+- Keep using `~/.claude` in another terminal at the same time: `sideby run claude:main`.
+- Pass arguments through to the Host CLI: `sideby run work -- --resume`.
+- Update sideby when a newer release is available: `sideby update`.
+
+### Set up with your AI agent
 
 Paste this into Claude Code, Codex or any coding agent:
 
@@ -42,19 +78,11 @@ Follow "Set up sideby for a user" in https://raw.githubusercontent.com/Adonis012
 
 The agent checks Node and your Host CLIs, installs sideby and the skill, creates the account, tells you what it shares with your main one and makes its short command work. You sign in once in your browser; the agent gives you that one command. Once the skill is installed, short requests work too: "add another Claude account, cc008", "what do my Codex accounts share?", "which account still has quota?".
 
-## What it looks like
+## Demo
 
-The 25-second story: one account buried in tasks, then accounts side by side sharing one setup, and a task moving on when one runs out.
-
-https://github.com/user-attachments/assets/d1d7e8dd-1df1-4881-ac88-e468c2dd4a1d
+Two terminals running personal and work accounts side by side with shared skills, the local quota panel, and optional Auto Handoff when an account reaches 95%:
 
 <img alt="Two terminals: the personal account and the work account running at the same time, both linked to the main account's skills and settings, then the local quota panel, and at 95% Auto Handoff moving work's session to the next account" src="https://raw.githubusercontent.com/Adonis0123/sideby/main/docs/assets/demo.gif" width="1280">
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Adonis0123/sideby/main/docs/assets/panel-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Adonis0123/sideby/main/docs/assets/panel.png">
-  <img alt="sideby panel: every account's 5h and 7d quota, 7-day token usage and health in one page" src="https://raw.githubusercontent.com/Adonis0123/sideby/main/docs/assets/panel.png" width="1280">
-</picture>
 
 On macOS, the same quota sits in the menu bar (`sideby menubar on`): click or press `⌥X` to open it, and click an account to start it in the terminal.
 
@@ -63,6 +91,13 @@ On macOS, the same quota sits in the menu bar (`sideby menubar on`): click or pr
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Adonis0123/sideby/main/docs/assets/menubar.png">
   <img alt="sideby macOS menu bar dropdown: a status card, each tool with 5-hour and weekly quota bars, reset times, and the suggested account marked" src="https://raw.githubusercontent.com/Adonis0123/sideby/main/docs/assets/menubar.png" width="468">
 </picture>
+
+<details>
+<summary>Watch the 25-second painted intro story</summary>
+
+https://github.com/user-attachments/assets/d1d7e8dd-1df1-4881-ac88-e468c2dd4a1d
+
+</details>
 
 ## Why not just an alias?
 
@@ -80,35 +115,43 @@ cc-switch's docs describe that switch: it writes the live settings file ([README
 
 | You want to | Run | Guide |
 |---|---|---|
-| Find any past session of any account by what you remember, grouped by project, read it and continue it where it was | **Sessions › History** in the panel, the [Orca plugin](mods/orca/README.md)'s search box, or `sideby history "fix login" --project .` | [History](docs/guide/panel.md#history) |
-| See what every account is running right now and copy one session for another AI | **Sessions › Running** in the panel, or `sideby sessions` | [Sessions](docs/guide/panel.md#sessions) |
-| Restart idle Claude Code sessions in their Orca tabs so they load a new plugin or setting | **Restart session** in a session's **…** menu, or `sideby sessions restart` | [Commands](docs/guide/commands.md) |
-| Put a button on a chat card that starts an agent in an Orca worktree, or takes you back to a running Orca terminal, when you open it | `sideby orca launch-link` (`--switch-terminal` for a terminal); opening the link acts from a panel page | [Commands](docs/guide/commands.md) |
-| Send a running session a message, screenshots included | **Send to it** on a running session, or `sideby send claude:work "run the tests"` | [Send to a session](docs/guide/panel.md#send-to-a-session) |
-| Hand a task to your own AI from the panel: set up an account, fix a problem, support a new tool | **Let AI do it** in the panel, or `sideby ask` | [Let AI do it](docs/guide/panel.md#let-ai-do-it) |
 | See quota at a glance in the macOS menu bar | **Settings › Startup** in the panel, or `sideby menubar on` | [Quota in the menu bar](docs/guide/usage.md#quota-in-the-menu-bar) |
-| Have the panel ready in the background whenever you log in | **Settings › Startup** in the panel, or `sideby autostart on` | [Start at login](docs/guide/usage.md#start-at-login) |
+| Find any past session of any account by what you remember, grouped by project, read it and continue it where it was | **Sessions › History** in the panel, the [Orca plugin](mods/orca/README.md)'s search box, or `sideby history "fix login" --project .` | [History](docs/guide/panel.md#history) |
+| Move on when an account hits its limit | `sideby next claude` | [Handoff](docs/guide/usage.md#when-an-account-hits-its-limit) |
+| Let a running task move to the next account by itself when quota runs low (off by default; see the risk) | `sideby handoff enable` (or the panel) | [Auto Handoff](docs/guide/usage.md#auto-handoff) |
 | Add an API key account (DeepSeek, a gateway, …) | `sideby new claude deepseek --api` | [API accounts](docs/guide/usage.md#api-accounts) |
 | Find and fix config drift between accounts | `sideby doctor --fix` | [Doctor](docs/guide/usage.md#doctor) |
-| See every account's quota (no setup) | `sideby quota` | [Claude quota](docs/guide/usage.md#claude-quota) |
 | Find the cheapest auto-compact size from your own sessions, and use it in one click | `sideby tune` (or the panel's Context tuning tab) | [Context tuning](docs/guide/usage.md#context-tuning) |
-| See each account's model and effort, and set them per account | `sideby model <account>` (or click the model in the panel) | [Model and effort](docs/guide/usage.md#model-and-effort) |
 | Stop Claude and Codex when your requests would leave from a country you did not allow, for example when the proxy stopped, or optionally from an exit IP you did not allow | **Settings › Network check** in the panel, or `sideby network on` (`sideby network ip lock` for the exit IP) | [Network check](docs/guide/usage.md#network-check) |
+
+<details>
+<summary>More features (desktop apps, unattended mode, Orca integration, themes, plugins...)</summary>
+
+| You want to | Run | Guide |
+|---|---|---|
+| See every account's quota (no setup) | `sideby quota` | [Claude quota](docs/guide/usage.md#claude-quota) |
+| See what every account is running right now and copy one session for another AI | **Sessions › Running** in the panel, or `sideby sessions` | [Sessions](docs/guide/panel.md#sessions) |
+| Send a running session a message, screenshots included | **Send to it** on a running session, or `sideby send claude:work "run the tests"` | [Send to a session](docs/guide/panel.md#send-to-a-session) |
+| Hand a task to your own AI from the panel: set up an account, fix a problem, support a new tool | **Let AI do it** in the panel, or `sideby ask` | [Let AI do it](docs/guide/panel.md#let-ai-do-it) |
+| Keep sessions working while you are away without stopping on questions, and review Pending Decisions when you are back | **Unattended** in the panel, or `sideby unattended on` | [Unattended Mode](docs/guide/usage.md#unattended-mode) |
+| See each account's model and effort, and set them per account | `sideby model <account>` (or click the model in the panel) | [Model and effort](docs/guide/usage.md#model-and-effort) |
 | Choose whether Claude sessions connect to claude.ai by themselves (Remote Control), for every account at once | `sideby remote-control off` or `on` (or the panel's Settings) | [Remote Control](docs/guide/usage.md#remote-control) |
 | Show some skills only in matching folders, or keep a repository's skills on demand | **Settings › Skill scopes** in the panel, or `sideby skills` (`sideby skills apply` for Antigravity CLI) | [Commands](docs/guide/commands.md) |
 | Pin the accounts you use most, put tools and accounts in your own order, and hide the ones you never use | `sideby pin claude:work`, `sideby order`, `sideby hide grok` (or the panel's Settings) | [Your own order](docs/guide/usage.md#your-own-order) |
-| Give the panel other colors: five built-in Themes, your own color, or one your AI writes | **Settings › Theme** in the panel, or `sideby theme use leaf` | [Themes](docs/guide/panel.md#themes) |
-| Move on when an account hits its limit | `sideby next claude` | [Handoff](docs/guide/usage.md#when-an-account-hits-its-limit) |
-| Let a running task move to the next account by itself when quota runs low (off by default; see the risk) | `sideby handoff enable` (or the panel) | [Auto Handoff](docs/guide/usage.md#auto-handoff) |
-| Keep sessions working while you are away without stopping on questions, and review Pending Decisions when you are back | **Unattended** in the panel, or `sideby unattended on` | [Unattended Mode](docs/guide/usage.md#unattended-mode) |
 | Short commands such as `ccw` | `sideby alias add ccw claude:work` | [Shell functions](docs/guide/configuration.md#shell-functions) |
-| Reopen a session from Orca and the like in the account that holds it | `"resumeRouting": true` in config | [Resuming from other tools](docs/guide/configuration.md#resuming-from-other-tools) |
-| Choose which `agy` account new Orca Antigravity Chats use and see Chat account badges | **Sessions** in the panel, the Orca plugin, or `sideby orca setup` | [Orca Antigravity Chat](docs/guide/usage.md#show-which-account-a-session-is) |
 | Open Claude Desktop or the Codex app as one account, several side by side (macOS) | `sideby desktop claude:work` (or the panel) | [Desktop apps](docs/guide/usage.md#desktop-apps) |
 | Keep several Grok Bot windows open, each signed in to its own account (macOS) | `sideby desktop grok-bot:002` (or the panel) | [Grok Bot windows](docs/guide/usage.md#grok-bot-windows) |
+| Have the panel ready in the background whenever you log in | **Settings › Startup** in the panel, or `sideby autostart on` | [Start at login](docs/guide/usage.md#start-at-login) |
 | Open the panel from the Dock or app menu | `sideby app install` | [Panel app](docs/guide/panel.md#panel-app) |
+| Give the panel other colors: five built-in Themes, your own color, or one your AI writes | **Settings › Theme** in the panel, or `sideby theme use leaf` | [Themes](docs/guide/panel.md#themes) |
 | Show the panel inside your own local page | `createPanelHandler()` | [Embed the panel](docs/guide/panel.md#embed-the-panel) |
 | Add a Host, a pre-launch check, or your own project categories for History | a local plugin | [Plugins](docs/guide/plugins.md) |
+| Reopen a session from Orca and the like in the account that holds it | `"resumeRouting": true` in config | [Resuming from other tools](docs/guide/configuration.md#resuming-from-other-tools) |
+| Choose which `agy` account new Orca Antigravity Chats use and see Chat account badges | **Sessions** in the panel, the Orca plugin, or `sideby orca setup` | [Orca Antigravity Chat](docs/guide/usage.md#show-which-account-a-session-is) |
+| Restart idle Claude Code sessions in their Orca tabs so they load a new plugin or setting | **Restart session** in a session's **…** menu, or `sideby sessions restart` | [Commands](docs/guide/commands.md) |
+| Put a button on a chat card that starts an agent in an Orca worktree, or takes you back to a running Orca terminal, when you open it | `sideby orca launch-link` (`--switch-terminal` for a terminal); opening the link acts from a panel page | [Commands](docs/guide/commands.md) |
+
+</details>
 
 ## Supported hosts
 
