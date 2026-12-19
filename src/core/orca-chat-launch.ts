@@ -2,14 +2,21 @@
 // AI Tasks and historical session continuations. Never stores raw prompt text on disk; enforces fail-closed
 // account isolation before launching Orca Chat.
 import { randomBytes } from 'node:crypto'
-import { lstat, readdir, realpath, rename, unlink } from 'node:fs/promises'
-import { join, resolve, sep } from 'node:path'
+import { lstat, readdir, rename, unlink } from 'node:fs/promises'
+import { join } from 'node:path'
 import type { Runtime } from '../runtime.ts'
 import type { Account } from '../types.ts'
 import { depsFor } from './desktop-app.ts'
 import { ownedFolder, readRegularFile, sha256, writeFileAtomic } from './fs-safe.ts'
 import { findOrcaBin, normalizeOrcaSessionId } from './orca-chat.ts'
-import { type InstalledTerminal, TERMINALS, wslDistro } from './terminal.ts'
+import {
+  type InstalledTerminal,
+  parseOrcaWorktreeList,
+  pickLocalPosixWorktree,
+  resolveOrcaWslWorktree,
+  TERMINALS,
+  wslDistro,
+} from './terminal.ts'
 
 const ORCA_CHAT_DIR = 'orca-chat'
 const INTENTS_DIR = 'intents'
@@ -184,87 +191,35 @@ export async function claimOrcaChatIntent(
   return null
 }
 
-function normPath(p: string): string {
-  const r = resolve(p)
-  return r.length > 1 ? r.replace(/\/+$/, '') : r
-}
-
-async function safeRealPath(p: string): Promise<string> {
-  return normPath(await realpath(p).catch(() => p))
-}
-
-interface OrcaWorktreeEntry {
-  id: string
-  path: string
-  lastActivityAt: number
-}
-
-async function listOrcaWorktrees(
-  orcaBin: string,
-  exec: ReturnType<typeof depsFor>['exec'],
-): Promise<OrcaWorktreeEntry[]> {
-  try {
-    const r = await exec(orcaBin, ['worktree', 'list', '--json'])
-    if (r.code !== 0) return []
-    const parsed = JSON.parse(r.stdout) as { ok?: unknown; result?: { worktrees?: unknown } }
-    if (parsed?.ok !== true || !Array.isArray(parsed.result?.worktrees)) return []
-    const out: OrcaWorktreeEntry[] = []
-    for (const w of parsed.result.worktrees) {
-      if (!w || typeof w !== 'object') continue
-      const o = w as { id?: unknown; path?: unknown; lastActivityAt?: unknown; isArchived?: unknown }
-      if (o.isArchived === true) continue
-      if (typeof o.id !== 'string' || !o.id || typeof o.path !== 'string' || !o.path) continue
-      out.push({
-        id: o.id,
-        path: o.path,
-        lastActivityAt: typeof o.lastActivityAt === 'number' ? o.lastActivityAt : 0,
-      })
-    }
-    return out
-  } catch {
-    return []
-  }
-}
-
 export async function resolveOrcaWorktree(
   orcaBin: string,
   exec: ReturnType<typeof depsFor>['exec'],
   opts: { cwd?: string; preferCwd?: boolean; platform: NodeJS.Platform; wslDistro?: string },
-): Promise<{ selector: string; fallback: boolean } | null> {
-  const worktrees = await listOrcaWorktrees(orcaBin, exec)
+): Promise<{ selector: string; environment?: string; fallback: boolean } | null> {
   if (opts.platform === 'linux') {
-    if (!opts.wslDistro) return null
-    const prefixes = [`\\\\wsl.localhost\\${opts.wslDistro}\\`, `\\\\wsl$\\${opts.wslDistro}\\`].map((p) =>
-      p.toLowerCase(),
-    )
-    let best: OrcaWorktreeEntry | undefined
-    for (const w of worktrees) {
-      const lp = w.path.toLowerCase()
-      if (!prefixes.some((p) => lp.startsWith(p))) continue
-      if (!best || w.lastActivityAt > best.lastActivityAt) best = w
-    }
-    return best ? { selector: `id:${best.id}`, fallback: Boolean(opts.cwd && opts.preferCwd) } : null
+    const resolved = await resolveOrcaWslWorktree(orcaBin, exec, {
+      ...(opts.wslDistro ? { wslDistro: opts.wslDistro } : {}),
+      ...(opts.cwd ? { cwd: opts.cwd } : {}),
+      ...(opts.preferCwd !== undefined ? { preferCwd: opts.preferCwd } : {}),
+    })
+    return resolved
+      ? {
+          selector: resolved.selector,
+          ...(resolved.environment ? { environment: resolved.environment } : {}),
+          fallback: resolved.fallback,
+        }
+      : null
   }
-  const posixWorktrees = worktrees.filter((w) => w.path.startsWith('/'))
-  if (opts.cwd && opts.preferCwd) {
-    const target = await safeRealPath(opts.cwd)
-    let best: { id: string; len: number } | undefined
-    for (const w of posixWorktrees) {
-      const wp = await safeRealPath(w.path)
-      if (target === wp || target.startsWith(`${wp}${sep}`)) {
-        if (!best || wp.length > best.len) best = { id: w.id, len: wp.length }
-      }
-    }
-    if (best) return { selector: `id:${best.id}`, fallback: false }
+  try {
+    const r = await exec(orcaBin, ['worktree', 'list', '--json'])
+    const parsed = r.code === 0 ? parseOrcaWorktreeList(r.stdout) : null
+    // WHY: background services (launchd, detached Panel) run with cwd outside any Orca workspace, where
+    // `--worktree active` fails with `selector_not_found`; picking the most recently active worktree works everywhere.
+    const picked = parsed ? await pickLocalPosixWorktree(parsed.worktrees, opts) : null
+    return picked ?? { selector: 'active', fallback: Boolean(opts.cwd && opts.preferCwd) }
+  } catch {
+    return { selector: 'active', fallback: Boolean(opts.cwd && opts.preferCwd) }
   }
-  // WHY: background services (launchd, detached Panel) run with cwd outside any Orca workspace, where
-  // `--worktree active` fails with `selector_not_found`; picking the most recently active worktree works everywhere.
-  let newest: OrcaWorktreeEntry | undefined
-  for (const w of posixWorktrees) {
-    if (!newest || w.lastActivityAt > newest.lastActivityAt) newest = w
-  }
-  if (newest) return { selector: `id:${newest.id}`, fallback: Boolean(opts.cwd && opts.preferCwd) }
-  return { selector: 'active', fallback: Boolean(opts.cwd && opts.preferCwd) }
 }
 
 export type OrcaChatLaunchFailureReason =
@@ -400,6 +355,7 @@ export async function launchAgyInOrcaChat(
     const args = [
       'agent',
       'launch',
+      ...(wt.environment ? ['--environment', wt.environment] : []),
       '--agent',
       'antigravity',
       '--surface',

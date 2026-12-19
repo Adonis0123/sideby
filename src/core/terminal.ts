@@ -1,6 +1,6 @@
 import { constants, realpathSync } from 'node:fs'
-import { access, readdir, stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { access, readdir, realpath, stat } from 'node:fs/promises'
+import { join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Env } from '../types.ts'
 import type { DesktopDeps } from './desktop-app.ts'
@@ -154,7 +154,10 @@ async function wslTerminals(deps: TerminalDeps, mount: string): Promise<Installe
   const found: InstalledTerminal[] = []
   const wt = await find('wt.exe', ['Microsoft', 'WindowsApps'])
   if (wt) found.push({ id: 'windows-terminal', executable: wt })
-  const orca = await find('orca.exe', ['Programs', 'orca', 'resources', 'bin'])
+  const wslOrca = join(deps.home, '.orca', 'cli', 'bin', 'orca')
+  const orca =
+    ((await isExecutable(fs, wslOrca)) ? wslOrca : undefined) ??
+    (await find('orca.exe', ['Programs', 'orca', 'resources', 'bin']))
   if (orca) found.push({ id: 'orca', executable: orca })
   return found
 }
@@ -312,8 +315,10 @@ export interface TerminalLaunchOptions {
   wslDistro?: string
   /** Windows Terminal: the user's login shell; zsh and bash run the task interactively, so their rc files apply. */
   shell?: string
-  /** Orca's Windows CLI from WSL: the worktree selector to open in; it also gets a WSL shell instead of its default. */
+  /** Orca's CLI from WSL: the worktree selector, optional paired environment, and whether to pass --shell wsl.exe. */
   orcaWorktree?: string
+  orcaEnvironment?: string
+  orcaWslShell?: boolean
 }
 
 export interface TerminalCommand {
@@ -447,9 +452,12 @@ end tell`,
         args: [
           'terminal',
           'create',
+          ...(opts.orcaEnvironment ? ['--environment', opts.orcaEnvironment] : []),
           '--worktree',
           opts.orcaWorktree ?? 'active',
-          ...(opts.wslDistro && opts.orcaWorktree ? ['--shell', 'wsl.exe'] : []),
+          ...(opts.wslDistro && opts.orcaWorktree && opts.orcaWslShell !== false
+            ? ['--shell', 'wsl.exe']
+            : []),
           '--command',
           command,
           '--title',
@@ -553,15 +561,24 @@ export async function openTerminal(
         'Install this terminal or choose another in Settings; paste the task command into your terminal.',
     }
   if (platform === 'linux' && id === 'orca') {
-    const worktree = await orcaWslWorktree(installed?.executable ?? 'orca.exe', opts.wslDistro, exec)
-    if (!worktree)
+    const resolved = await resolveOrcaWslWorktree(installed?.executable ?? 'orca.exe', exec, {
+      wslDistro: opts.wslDistro,
+      cwd: opts.cwd,
+      preferCwd: true,
+    })
+    if (!resolved)
       return {
         ok: false,
         reason: 'failed',
         detail:
           'Orca has no project open from this WSL distribution; open one in Orca, or choose another terminal in Settings.',
       }
-    opts = { ...opts, orcaWorktree: worktree }
+    opts = {
+      ...opts,
+      orcaWorktree: resolved.selector,
+      ...(resolved.environment ? { orcaEnvironment: resolved.environment } : {}),
+      orcaWslShell: !resolved.posix,
+    }
   }
   try {
     let launch = launchArgs(id, { ...opts, ...installed })
@@ -577,7 +594,8 @@ export async function openTerminal(
     }
     if (result.code === 0) {
       // `orca terminal create --focus` only switches tabs inside Orca; bring its window to the front too.
-      const bundleId = id === 'orca' ? TERMINALS.find((t) => t.id === 'orca')?.bundleId : null
+      const bundleId =
+        platform === 'darwin' && id === 'orca' ? TERMINALS.find((t) => t.id === 'orca')?.bundleId : null
       if (bundleId) await exec('/usr/bin/open', ['-b', bundleId]).catch(() => undefined)
       return { ok: true }
     }
@@ -642,31 +660,188 @@ async function orcaMacWorktree(orca: string, exec: DesktopDeps['exec']): Promise
   }
 }
 
-async function orcaWslWorktree(
+export interface ResolvedOrcaWslWorktree {
+  selector: string
+  environment?: string
+  fallback: boolean
+  posix: boolean
+}
+
+interface RawOrcaWorktree {
+  id: string
+  path: string
+  hostId?: string
+  lastActivityAt: number
+}
+
+interface ParsedWorktreeList {
+  worktrees: RawOrcaWorktree[]
+  omittedHostSelectors: { hostId?: unknown; selector?: unknown }[]
+}
+
+function normPosixPath(p: string): string {
+  const r = resolve(p)
+  return r.length > 1 ? r.replace(/\/+$/, '') : r
+}
+
+async function safePosixRealPath(p: string): Promise<string> {
+  return normPosixPath(await realpath(p).catch(() => p))
+}
+
+export function parseOrcaWorktreeList(stdout: string): ParsedWorktreeList | null {
+  try {
+    const parsed = JSON.parse(stdout) as {
+      ok?: unknown
+      result?: {
+        worktrees?: unknown
+        hostScope?: { omittedHostSelectors?: unknown }
+      }
+    }
+    if (parsed?.ok !== true || !Array.isArray(parsed.result?.worktrees)) return null
+    const worktrees: RawOrcaWorktree[] = []
+    for (const w of parsed.result.worktrees) {
+      if (!w || typeof w !== 'object') continue
+      const o = w as {
+        id?: unknown
+        path?: unknown
+        hostId?: unknown
+        lastActivityAt?: unknown
+        isArchived?: unknown
+      }
+      if (o.isArchived === true || typeof o.id !== 'string' || !o.id || typeof o.path !== 'string' || !o.path)
+        continue
+      worktrees.push({
+        id: o.id,
+        path: o.path,
+        ...(typeof o.hostId === 'string' ? { hostId: o.hostId } : {}),
+        lastActivityAt: typeof o.lastActivityAt === 'number' ? o.lastActivityAt : 0,
+      })
+    }
+    const rawOmitted = parsed.result.hostScope?.omittedHostSelectors
+    const omittedHostSelectors = Array.isArray(rawOmitted)
+      ? (rawOmitted.filter((x) => x && typeof x === 'object') as { hostId?: unknown; selector?: unknown }[])
+      : []
+    return { worktrees, omittedHostSelectors }
+  } catch {
+    return null
+  }
+}
+
+export async function pickLocalPosixWorktree(
+  worktrees: readonly RawOrcaWorktree[],
+  opts: { cwd?: string; preferCwd?: boolean },
+): Promise<{ selector: string; fallback: boolean } | null> {
+  const localPosix = worktrees.filter(
+    (w) => w.path.startsWith('/') && (w.hostId === undefined || w.hostId === 'local'),
+  )
+  if (localPosix.length === 0) return null
+  if (opts.cwd && opts.preferCwd) {
+    const target = await safePosixRealPath(opts.cwd)
+    let best: { id: string; len: number } | undefined
+    for (const w of localPosix) {
+      const wp = await safePosixRealPath(w.path)
+      if (target === wp || target.startsWith(`${wp}${sep}`)) {
+        if (!best || wp.length > best.len) best = { id: w.id, len: wp.length }
+      }
+    }
+    if (best) return { selector: `id:${best.id}`, fallback: false }
+  }
+  let newest: RawOrcaWorktree | undefined
+  for (const w of localPosix) {
+    if (!newest || w.lastActivityAt > newest.lastActivityAt) newest = w
+  }
+  return newest ? { selector: `id:${newest.id}`, fallback: Boolean(opts.cwd && opts.preferCwd) } : null
+}
+
+function isSafeOrcaEnvId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && !value.startsWith('-') && !/[\0\r\n]/.test(value)
+}
+
+function matchOmittedWslEnv(
+  omitted: readonly { hostId?: unknown; selector?: unknown }[],
+  distro: string,
+): string | undefined {
+  const wanted = `wsl:${distro.toLowerCase()}`
+  for (const entry of omitted) {
+    if (typeof entry.hostId !== 'string' || !entry.hostId.toLowerCase().startsWith('runtime:')) continue
+    const encoded = entry.hostId.slice('runtime:'.length)
+    try {
+      const decoded = decodeURIComponent(encoded)
+      if (isSafeOrcaEnvId(decoded) && decoded.toLowerCase() === wanted) return decoded
+    } catch {}
+  }
+  return undefined
+}
+
+async function findWslEnvironment(
   orca: string,
-  distro: string | undefined,
+  distro: string,
   exec: DesktopDeps['exec'],
 ): Promise<string | undefined> {
-  if (!distro) return undefined
   try {
-    const r = await exec(orca, ['worktree', 'list', '--json'])
+    const r = await exec(orca, ['environment', 'list', '--json'])
     if (r.code !== 0) return undefined
-    const list = (JSON.parse(r.stdout)?.result?.worktrees ?? []) as {
-      id?: unknown
-      path?: unknown
-      lastActivityAt?: unknown
-    }[]
-    const prefixes = [`\\\\wsl.localhost\\${distro}\\`, `\\\\wsl$\\${distro}\\`].map((p) => p.toLowerCase())
-    let best: { id: string; at: number } | undefined
-    for (const w of list) {
-      if (typeof w.id !== 'string' || typeof w.path !== 'string') continue
-      const path = w.path.toLowerCase()
-      if (!prefixes.some((p) => path.startsWith(p))) continue
-      const at = typeof w.lastActivityAt === 'number' ? w.lastActivityAt : 0
-      if (!best || at > best.at) best = { id: w.id, at }
+    const parsed = JSON.parse(r.stdout) as { ok?: unknown; result?: { environments?: unknown } }
+    if (parsed?.ok !== true || !Array.isArray(parsed.result?.environments)) return undefined
+    const target = distro.toLowerCase()
+    for (const item of parsed.result.environments) {
+      if (!item || typeof item !== 'object') continue
+      const o = item as { id?: unknown; orcadDeployment?: { kind?: unknown; distro?: unknown } }
+      if (!isSafeOrcaEnvId(o.id)) continue
+      if (
+        (o.orcadDeployment?.kind === 'wsl' &&
+          typeof o.orcadDeployment.distro === 'string' &&
+          o.orcadDeployment.distro.toLowerCase() === target) ||
+        o.id.toLowerCase() === `wsl:${target}`
+      ) {
+        return o.id
+      }
     }
-    return best && `id:${best.id}`
+    return undefined
   } catch {
     return undefined
+  }
+}
+
+export async function resolveOrcaWslWorktree(
+  orca: string,
+  exec: DesktopDeps['exec'],
+  opts: { wslDistro?: string; cwd?: string; preferCwd?: boolean },
+): Promise<ResolvedOrcaWslWorktree | null> {
+  try {
+    const r = await exec(orca, ['worktree', 'list', '--json'])
+    if (r.code !== 0) return null
+    const parsed = parseOrcaWorktreeList(r.stdout)
+    if (!parsed) return null
+    const directPosix = await pickLocalPosixWorktree(parsed.worktrees, opts)
+    if (directPosix) return { ...directPosix, posix: true }
+    if (!opts.wslDistro) return null
+    const prefixes = [`\\\\wsl.localhost\\${opts.wslDistro}\\`, `\\\\wsl$\\${opts.wslDistro}\\`].map((p) =>
+      p.toLowerCase(),
+    )
+    let bestUnc: RawOrcaWorktree | undefined
+    for (const w of parsed.worktrees) {
+      if (!prefixes.some((p) => w.path.toLowerCase().startsWith(p))) continue
+      if (!bestUnc || w.lastActivityAt > bestUnc.lastActivityAt) bestUnc = w
+    }
+    if (bestUnc) {
+      return {
+        selector: `id:${bestUnc.id}`,
+        fallback: Boolean(opts.cwd && opts.preferCwd),
+        posix: false,
+      }
+    }
+    const envId =
+      matchOmittedWslEnv(parsed.omittedHostSelectors, opts.wslDistro) ??
+      (await findWslEnvironment(orca, opts.wslDistro, exec))
+    if (!envId) return null
+    const envRes = await exec(orca, ['worktree', 'list', '--environment', envId, '--json'])
+    if (envRes.code !== 0) return null
+    const envParsed = parseOrcaWorktreeList(envRes.stdout)
+    if (!envParsed) return null
+    const envPosix = await pickLocalPosixWorktree(envParsed.worktrees, opts)
+    return envPosix ? { ...envPosix, environment: envId, posix: true } : null
+  } catch {
+    return null
   }
 }

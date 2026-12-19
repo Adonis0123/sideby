@@ -2,7 +2,8 @@
 // or stopped Orca never drops `agy` Live Sessions, and provides shell-free `orca orchestration send` with structured
 // outcome mapping (delivered / paste-needed / unknown, ADR-0065).
 import { spawn } from 'node:child_process'
-import { access, constants } from 'node:fs/promises'
+import { access, constants, stat } from 'node:fs/promises'
+import { join } from 'node:path'
 import { ORCA_APP_CLI, runBounded } from '../panel/orca.ts'
 import type { Env } from '../types.ts'
 import { which } from './launch.ts'
@@ -65,6 +66,15 @@ export async function findOrcaBin(env: Env): Promise<string | null> {
     try {
       await access(ORCA_APP_CLI, constants.X_OK)
       return ORCA_APP_CLI
+    } catch {}
+  }
+  if (process.platform === 'linux' && env.HOME) {
+    const wslCli = join(env.HOME, '.orca', 'cli', 'bin', 'orca')
+    try {
+      if ((await stat(wslCli)).isFile()) {
+        await access(wslCli, constants.X_OK)
+        return wslCli
+      }
     } catch {}
   }
   return null

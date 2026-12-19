@@ -429,6 +429,121 @@ test("opens Orca's terminal in the right worktree and brings Orca to the front, 
       assert.ok(!none.ok && none.reason === 'failed' && /Orca/.test(none.detail))
     },
   )
+  await inCase(
+    'Orca on WSL opens a Linux shell without --shell when using native WSL orca or --environment',
+    async () => {
+      const wslOrca = '/opt/orca/cli/bin/orca'
+      const posixWorktrees = [
+        { id: 'r0::/srv/remote', path: '/srv/remote', hostId: 'ssh:box', lastActivityAt: 99 },
+        { id: 'r1::/tmp/work/app', path: '/tmp/work/app', hostId: 'local', lastActivityAt: 10 },
+        { id: 'r2::/tmp/work/other', path: '/tmp/work/other', hostId: 'local', lastActivityAt: 20 },
+      ]
+      const nativeCalls: string[][] = []
+      const nativeExec = async (file: string, args: readonly string[]) => {
+        nativeCalls.push([file, ...args])
+        return args[0] === 'worktree'
+          ? {
+              code: 0,
+              stdout: JSON.stringify({ ok: true, result: { worktrees: posixWorktrees } }),
+              stderr: '',
+            }
+          : { code: 0, stdout: '{"ok":true}', stderr: '' }
+      }
+      assert.deepEqual(
+        await openTerminal(
+          'orca',
+          {
+            cwd: '/tmp/work/app/sub',
+            command,
+            platform: 'linux',
+            wslDistro: 'Ubuntu',
+            installed: [{ id: 'orca', executable: wslOrca }],
+          },
+          nativeExec,
+        ),
+        { ok: true },
+      )
+      assert.deepEqual(nativeCalls[0], [wslOrca, 'worktree', 'list', '--json'])
+      assert.deepEqual(nativeCalls[1], [
+        wslOrca,
+        'terminal',
+        'create',
+        '--worktree',
+        'id:r1::/tmp/work/app',
+        '--command',
+        command,
+        '--title',
+        'sideby',
+        '--focus',
+        '--json',
+      ])
+
+      const winOrca = `/${USERS}/me/AppData/Local/Programs/orca/resources/bin/orca.exe`
+      const envCalls: string[][] = []
+      const envExec = async (file: string, args: readonly string[]) => {
+        envCalls.push([file, ...args])
+        if (args[0] === 'worktree' && !args.includes('--environment')) {
+          return {
+            code: 0,
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                worktrees: [],
+                hostScope: {
+                  hostIds: [],
+                  omittedHostIds: ['local', 'runtime:wsl%3Aubuntu'],
+                  omittedHostSelectors: [
+                    { hostId: 'local', selector: null },
+                    { hostId: 'runtime:wsl%3Aubuntu', selector: '--environment "Ubuntu (WSL)"' },
+                  ],
+                },
+              },
+            }),
+            stderr: '',
+          }
+        }
+        if (args[0] === 'worktree' && args.includes('--environment')) {
+          return {
+            code: 0,
+            stdout: JSON.stringify({ ok: true, result: { worktrees: posixWorktrees } }),
+            stderr: '',
+          }
+        }
+        return { code: 0, stdout: '{"ok":true}', stderr: '' }
+      }
+      assert.deepEqual(
+        await openTerminal(
+          'orca',
+          {
+            cwd: '/tmp/elsewhere',
+            command,
+            platform: 'linux',
+            wslDistro: 'Ubuntu',
+            installed: [{ id: 'orca', executable: winOrca }],
+          },
+          envExec,
+        ),
+        { ok: true },
+      )
+      assert.deepEqual(envCalls[0], [winOrca, 'worktree', 'list', '--json'])
+      assert.deepEqual(envCalls[1], [winOrca, 'worktree', 'list', '--environment', 'wsl:ubuntu', '--json'])
+      assert.deepEqual(envCalls[2], [
+        winOrca,
+        'terminal',
+        'create',
+        '--environment',
+        'wsl:ubuntu',
+        '--worktree',
+        'id:r2::/tmp/work/other',
+        '--command',
+        command,
+        '--title',
+        'sideby',
+        '--focus',
+        '--json',
+      ])
+    },
+  )
 })
 
 test('maps platform, missing installation, Automation refusal and exec failures, and opens only Windows Terminal and custom templates on Linux', async () => {
@@ -551,6 +666,10 @@ test('on WSL, finds Windows Terminal and Orca on PATH or in the current Windows 
       await h.write(`${USERS}/me/AppData/Local/Programs/orca/resources/bin/orca.exe`, '', 0o755)
       assert.deepEqual(await installedTerminals(deps), [
         { id: 'orca', executable: h.path(`${USERS}/me/AppData/Local/Programs/orca/resources/bin/orca.exe`) },
+      ])
+      await h.write('.orca/cli/bin/orca', '#!/bin/sh\n', 0o755)
+      assert.deepEqual(await installedTerminals(deps), [
+        { id: 'orca', executable: h.path('.orca/cli/bin/orca') },
       ])
     })
   })

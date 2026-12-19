@@ -4,7 +4,8 @@
 // nothing. Tried with Orca 1.4.230 on macOS on 2026-10-20. Every Orca call goes through OrcaDeps, without a shell.
 // What the page gets back is one of three fixed sentences: never the command, the handle or anything Orca printed.
 import { spawn } from 'node:child_process'
-import { access, constants } from 'node:fs/promises'
+import { access, constants, stat } from 'node:fs/promises'
+import { join } from 'node:path'
 import { UserError } from '../core/errors.ts'
 import { which } from '../core/launch.ts'
 import { systemDeps } from '../core/live-sessions-procs.ts'
@@ -162,6 +163,16 @@ export function systemOrca(env: Env, opts: { timeoutMs?: number } = {}): OrcaDep
         await access(ORCA_APP_CLI, constants.X_OK)
         ctx.bin = { at: now, bin: ORCA_APP_CLI }
         return ORCA_APP_CLI
+      } catch {}
+    }
+    if (process.platform === 'linux' && env.HOME) {
+      const wslCli = join(env.HOME, '.orca', 'cli', 'bin', 'orca')
+      try {
+        if ((await stat(wslCli)).isFile()) {
+          await access(wslCli, constants.X_OK)
+          ctx.bin = { at: now, bin: wslCli }
+          return wslCli
+        }
       } catch {}
     }
     ctx.bin = { at: now, bin: null }

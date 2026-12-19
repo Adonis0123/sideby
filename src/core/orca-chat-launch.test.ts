@@ -17,8 +17,10 @@ import { openHistorySession } from './history-open.ts'
 import { readOrcaChatBinding, writeOrcaSetupMeta } from './orca-chat-bindings.ts'
 import {
   claimOrcaChatIntent,
+  launchAgyInOrcaChat,
   ORCA_INTENT_TTL_MS,
   removeOrcaChatIntent,
+  resolveOrcaWorktree,
   writeOrcaChatIntent,
 } from './orca-chat-launch.ts'
 import { applyOrcaSetup, orcaShimDir } from './orca-shim.ts'
@@ -365,6 +367,117 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
       const choices = await taskChoices(rt)
       assert.equal(choices.orcaSurface, 'chat')
       checkSchema('ask-choices', JSON.stringify(choices))
+
+      const wslWorktrees = [
+        { id: 'ssh-1::/srv/box', path: '/srv/box', hostId: 'ssh:box', lastActivityAt: 500 },
+        { id: 'wsl-1::/tmp/work/app', path: '/tmp/work/app', hostId: 'local', lastActivityAt: 10 },
+        { id: 'wsl-2::/tmp/work/other', path: '/tmp/work/other', hostId: 'local', lastActivityAt: 20 },
+      ]
+      const nativeResolved = await resolveOrcaWorktree(
+        h.path('.orca/cli/bin/orca'),
+        async () => ({
+          code: 0,
+          stdout: JSON.stringify({ ok: true, result: { worktrees: wslWorktrees } }),
+          stderr: '',
+        }),
+        { platform: 'linux', wslDistro: 'Ubuntu', cwd: '/tmp/work/app/sub', preferCwd: true },
+      )
+      assert.deepEqual(nativeResolved, { selector: 'id:wsl-1::/tmp/work/app', fallback: false })
+
+      const wslEnvCalls: string[][] = []
+      const wslEnvExec = async (file: string, args: readonly string[]) => {
+        wslEnvCalls.push([file, ...args])
+        if (args[0] === 'worktree' && !args.includes('--environment')) {
+          return {
+            code: 0,
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                worktrees: [],
+                hostScope: {
+                  hostIds: [],
+                  omittedHostIds: ['runtime:wsl%3Aubuntu'],
+                  omittedHostSelectors: [
+                    { hostId: 'runtime:wsl%3Aubuntu', selector: '--environment "Ubuntu (WSL)"' },
+                  ],
+                },
+              },
+            }),
+            stderr: '',
+          }
+        }
+        if (args[0] === 'worktree' && args.includes('--environment')) {
+          return {
+            code: 0,
+            stdout: JSON.stringify({ ok: true, result: { worktrees: wslWorktrees } }),
+            stderr: '',
+          }
+        }
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            ok: true,
+            result: { outcome: { kind: 'structured', sessionId: 'chat-wsl-1' } },
+          }),
+          stderr: '',
+        }
+      }
+      const rtWsl = await createRuntime({
+        env: { ...h.env, WSL_DISTRO_NAME: 'Ubuntu' },
+        desktop: { platform: 'linux', wslMount: h.path('mnt'), exec: wslEnvExec },
+        orcaShim: setup.orcaShim,
+      })
+      const winOrca = h.path('mnt/c/orca/orca.exe')
+      const wslLaunch = await launchAgyInOrcaChat(rtWsl, {
+        account: { ref: 'agy:main', family: 'agy', isMain: true },
+        prompt: 'check wsl chat',
+        installed: [{ id: 'orca', executable: winOrca }],
+      })
+      assert.equal(wslLaunch.ok, true)
+      const wslLaunchArgs = wslEnvCalls.find((c) => c[1] === 'agent' && c[2] === 'launch')
+      assert.ok(wslLaunchArgs)
+      const envIdx = wslLaunchArgs.indexOf('--environment')
+      assert.equal(wslLaunchArgs[envIdx + 1], 'wsl:ubuntu')
+      const wtIdx2 = wslLaunchArgs.indexOf('--worktree')
+      assert.equal(wslLaunchArgs[wtIdx2 + 1], 'id:wsl-2::/tmp/work/other')
+
+      const envListFallback = await resolveOrcaWorktree(
+        winOrca,
+        async (_file, args) => {
+          if (args[0] === 'environment' && args[1] === 'list') {
+            return {
+              code: 0,
+              stdout: JSON.stringify({
+                ok: true,
+                result: {
+                  environments: [
+                    {
+                      id: 'wsl:custom-id',
+                      name: 'Ubuntu (WSL)',
+                      orcadDeployment: { kind: 'wsl', distro: 'Ubuntu' },
+                    },
+                  ],
+                },
+              }),
+              stderr: '',
+            }
+          }
+          if (args[0] === 'worktree' && args.includes('wsl:custom-id')) {
+            return {
+              code: 0,
+              stdout: JSON.stringify({ ok: true, result: { worktrees: wslWorktrees } }),
+              stderr: '',
+            }
+          }
+          return { code: 0, stdout: JSON.stringify({ ok: true, result: { worktrees: [] } }), stderr: '' }
+        },
+        { platform: 'linux', wslDistro: 'Ubuntu' },
+      )
+      assert.deepEqual(envListFallback, {
+        selector: 'id:wsl-2::/tmp/work/other',
+        environment: 'wsl:custom-id',
+        fallback: false,
+      })
     })
   })
 
