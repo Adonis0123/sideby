@@ -36,7 +36,7 @@ const LIGHT_TOKENS = `
   --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --font-size: 13px; --small: 12px; --control-size: 13px; --heading-size: 16px; --large: 16px; --title-size: 20px;
   --title-weight: 600; --heading-weight: 600; --strong-weight: 600; --button-weight: 500; --primary-weight: 500;
-  --radius: 10px; --ctl-radius: 6px; --primary-radius: 999px; --chip-radius: 999px; --ctl-h: 34px; --ctl-h-sm: 28px; --field-h: 36px;
+  --radius: 10px; --ctl-radius: 6px; --primary-radius: var(--radius-lg, 8px); --chip-radius: 999px; --ctl-h: 34px; --ctl-h-sm: 28px; --field-h: 36px;
   --content-width: 1180px; --gutter: 24px;${DERIVED_COLORS}
   --spark: oklch(from var(--primary) clamp(0.55, l, 0.62) c h); --spark-soft: oklch(from var(--primary) 0.83 calc(c * 0.6) h);
   ${colorDecls(DEFAULT_THEME.light)};
@@ -215,14 +215,17 @@ code, .mono { font-family: var(--mono); font-size: 12px; }
 .group-toggle[aria-expanded=true] .chev { transform: rotate(90deg); }
 .group-title { font-weight: 600; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .group-count { color: var(--muted); font-size: 12px; background: var(--surface-2); border-radius: var(--radius-pill); padding: 0 8px; line-height: 20px; }
-.group-meta { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.group-meta { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
+.pick-btn { max-width: 100%; min-width: 0; gap: 6px; }
+.pick-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pick-cmd { flex: none; }
 .group-quota { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 
 /* List rows: identity, one column per quota window, last used, menu; a click opens the details (model, tokens,
    Health) under them. Every column but the first has a fixed width, so the rows of all groups line up under the
    same column titles. --qn is the number of quota columns; the page sets it on #accounts. */
-#accounts { --qn: 2; --q-w: 176px; --l-w: 92px; --m-w: 92px; --col-gap: 28px; }
-.row, .col-head { display: grid; grid-template-columns: minmax(0, 1fr) calc(var(--qn) * var(--q-w) + (var(--qn) - 1) * var(--col-gap)) var(--l-w) var(--m-w); column-gap: var(--col-gap); align-items: center; min-width: 0; }
+#accounts { --qn: 2; --q-w: 176px; --l-w: 92px; --m-w: 92px; --col-gap: 28px; --id-min: 220px; }
+.row, .col-head { display: grid; grid-template-columns: minmax(var(--id-min), 1fr) minmax(0, calc(var(--qn) * var(--q-w) + (var(--qn) - 1) * var(--col-gap))) var(--l-w) var(--m-w); column-gap: var(--col-gap); align-items: center; min-width: 0; }
 .row { grid-template-areas: "id quota last more" "detail detail detail detail" "notes notes notes notes"; padding: 12px 12px 12px 16px; border-top: 1px solid var(--border); transition: background-color var(--duration-fast); }
 .rows .row:hover { background: color-mix(in srgb, var(--hover) 55%, transparent); }
 .row:first-child { border-top: 0; }
@@ -290,7 +293,7 @@ code, .mono { font-family: var(--mono); font-size: 12px; }
 .login-mark { display: inline-flex; flex: none; color: var(--muted); cursor: help; }
 .login-mark .ic { width: 13px; height: 13px; }
 /* An Expired Login (ADR-0071): the word, then "Sign in again" beside it. */
-.exp-badge { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.exp-badge { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: none; max-width: 100%; }
 .login-detail { flex-direction: column; gap: 8px; }
 .login-detail .rd-note { margin: 0; }
 .login-detail > .rd-browser { flex-direction: row; align-items: center; gap: 16px; }
@@ -378,11 +381,13 @@ code, .mono { font-family: var(--mono); font-size: 12px; }
 .col-head > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .col-head .quota > span { overflow: hidden; text-overflow: ellipsis; }
 .ident { grid-area: id; display: flex; align-items: center; gap: 12px; min-width: 0; }
-.ident-text { min-width: 0; flex: 1; position: relative; padding-left: 20px; }
+.ident-text { min-width: 0; flex: 1; position: relative; padding-left: 20px; overflow: hidden; }
 /* The pin sits in the text column's own gutter, so the name and the email below it start at the same place. */
 .ident-text .pin-slot, .ident-text .pin-mark { position: absolute; left: 0; top: 2px; margin: 0; }
 .ident-name { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; row-gap: 4px; }
-.ident-name .name { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.ident-name .name { font-weight: 600; font-size: 13px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.ident-status { flex: 0 0 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.ident-status .tag { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .ident-name .alias { color: var(--muted); font-family: var(--mono); font-size: 12px; white-space: nowrap; }
 /* Every short command of an Account, in one line that ends in an ellipsis when a card is too narrow. */
 .ident-name .aliases { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-family: var(--mono); font-size: 12px; }
@@ -444,7 +449,7 @@ code, .mono { font-family: var(--mono); font-size: 12px; }
 /* Quota meters: percent and countdown over a bar colored by level (core/quota-levels.ts: warn at 60%, fail at 85% used;
    long windows warn at 85%, fail at 95%). */
 .quota { display: grid; grid-template-columns: repeat(var(--qr, var(--qn)), minmax(0, 1fr)); column-gap: var(--col-gap); row-gap: 4px; min-width: 0; }
-.row > .quota { grid-template-columns: repeat(var(--qn), var(--q-w)); }
+.row > .quota { grid-template-columns: repeat(var(--qn), minmax(0, 1fr)); }
 .meter { min-width: 0; }
 .meter-stack { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .ms-head { color: var(--muted); font-size: 12px; font-weight: 600; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -565,6 +570,7 @@ code, .mono { font-family: var(--mono); font-size: 12px; }
 .card-head .pin-slot.is-on, .card-head .pin-mark { color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 55%, var(--surface)); }
 .card-head .pin-slot:hover, .card-head .pin-slot:focus-visible { background: var(--accent-soft); color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .card-head > .ident-name { flex: 1; min-width: 0; flex-wrap: nowrap; }
+.card-head .ident-status { flex: none; max-width: 100%; }
 .card-head > .row-end { margin-left: auto; }
 .card-id { display: flex; flex-direction: column; gap: 4px; margin-top: -8px; min-width: 0; }
 /* A Same Login card names its other directories under who it is. */
@@ -597,7 +603,7 @@ code, .mono { font-family: var(--mono); font-size: 12px; }
 a.btn:hover { text-decoration: none; }
 .btn:hover:not(:disabled) { background: var(--hover); border-color: var(--btn-hover-border); color: var(--btn-hover-text); }
 .btn:active:not(:disabled) { background: var(--active); }
-.btn-primary { background: var(--primary); border-color: var(--primary-border); color: var(--on-primary); font-weight: 500; border-radius: var(--radius-pill); }
+.btn-primary { background: var(--primary); border-color: var(--primary-border); color: var(--on-primary); font-weight: 500; border-radius: var(--primary-radius, var(--radius-lg, 8px)); }
 .btn-primary:hover:not(:disabled) { background: var(--primary-hover); border-color: var(--primary-hover-border); color: var(--on-primary); }
 .btn-primary:active:not(:disabled) { background: var(--primary-active); border-color: var(--primary-hover-border); }
 .btn-ghost { border-color: transparent; background: transparent; color: var(--muted); }
