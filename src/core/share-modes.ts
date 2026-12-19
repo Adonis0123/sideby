@@ -2,8 +2,8 @@
 // links are never re-pointed, real files are never replaced by links, writes never pass through a symlink,
 // and credential contents are never read (json-key reads only its own key).
 import type { Stats } from 'node:fs'
-import { chmod, mkdir, readFile, symlink, unlink } from 'node:fs/promises'
-import { dirname, isAbsolute, join } from 'node:path'
+import { chmod, mkdir, readFile, readlink, symlink, unlink } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { Account, CheckResult, SharedItemDef } from '../types.ts'
 import {
   assertInside,
@@ -101,6 +101,16 @@ function acceptsLink(ctx: ItemContext): boolean {
 }
 
 /** A link that does not resolve to the main item: dangling is a failure, a deliberate other target a warning. */
+/** Whether a link names the main item's own path, so it resolves once the main account creates that item. */
+async function pointsAtMainPath(ctx: ItemContext): Promise<boolean> {
+  const raw = await readlink(ctx.accountPath).catch(() => null)
+  if (raw === null) return false
+  const named = resolve(dirname(ctx.accountPath), raw)
+  if (named === resolve(ctx.mainPath)) return true
+  const [a, b] = await Promise.all([realpathOrNull(dirname(named)), realpathOrNull(dirname(ctx.mainPath))])
+  return a !== null && a === b && basename(named) === basename(ctx.mainPath)
+}
+
 async function wrongLink(ctx: ItemContext): Promise<CheckResult> {
   const target = await realpathOrNull(ctx.accountPath)
   if (target && !acceptsLink(ctx))
@@ -637,9 +647,13 @@ export async function checkItem(ctx: ItemContext): Promise<ItemCheck> {
 
   // The main account has nothing to share here yet: not counted, but the Account's own entry must still
   // respect Host rules (a dangling link, or a link where the Host refuses links, is still a problem).
+  // A link to the main item's own path is fine: some Hosts remove an emptied folder (Orca's
+  // `orca-sessions`, ADR-0117) and create it again when needed, and the link then resolves.
   const mainSt = await statOrNull(ctx.mainPath)
   if (!mainSt) {
     const st = await lstatOrNull(ctx.accountPath)
+    if (st?.isSymbolicLink() && acceptsLink(ctx) && (await pointsAtMainPath(ctx)))
+      return done(ok(item.path), false)
     if (st?.isSymbolicLink() && (!(await realpathOrNull(ctx.accountPath)) || !acceptsLink(ctx)))
       return done(await wrongLink(ctx), false)
     return done(ok(item.path), false)

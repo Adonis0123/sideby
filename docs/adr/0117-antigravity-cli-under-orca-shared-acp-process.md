@@ -23,4 +23,5 @@ Tried with Orca 1.4.292 and agy 1.5.25 on 2026-12-06:
 
 - A file Orca leaves behind after a Chat ended shows as a running row until Orca removes it; status stays `unknown`.
 - The Doctor Finding for a missing `orca-sessions` link appears in every extra agy Account once Main has the folder; until the user runs `doctor --fix`, `orca` commands in an extra Account's Chat keep failing.
+- Orca 1.4.313 removes Main's `orca-sessions` once it is empty and creates it again for the next shared Chat. While it is gone, Doctor accepts an extra Account's link that names Main's own path; a link to anywhere else is still dangling.
 - The installed shim changes; `sideby orca setup` rewrites it, as for any shim change.

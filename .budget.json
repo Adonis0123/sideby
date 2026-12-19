@@ -422,7 +422,7 @@
     }
   },
   "tests": {
-    "total": 1428,
+    "total": 1429,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 4,
@@ -543,7 +543,7 @@
       "src/core/session-restart.test.ts": 3,
       "src/core/session-select.test.ts": 5,
       "src/core/session-status.test.ts": 5,
-      "src/core/share-modes.test.ts": 14,
+      "src/core/share-modes.test.ts": 15,
       "src/core/shell-setup.test.ts": 3,
       "src/core/skill-check.test.ts": 5,
       "src/core/skill-delivery.test.ts": 3,
@@ -986,6 +986,12 @@
         "reason": "Codex sender by CODEX_THREAD_ID (ADR-0128)",
         "from": 1427,
         "to": 1428
+      },
+      {
+        "date": "2026-12-19",
+        "reason": "reproduces the agy orca-sessions dangling-link failure Orca causes by removing the emptied main folder; fails without the fix",
+        "from": 1428,
+        "to": 1429
       }
     ]
   },

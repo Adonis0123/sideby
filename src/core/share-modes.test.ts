@@ -117,6 +117,18 @@ describe('link', () => {
     })
   })
 
+  it('accepts a link to the main item while the main account has none yet', async () => {
+    await withFakeHome(async (h) => {
+      await setup(h)
+      const p = h.path('.demo-work', 'skills')
+      await rm(h.path('.demo', 'skills'), { recursive: true })
+      assert.equal(byItem((await findings(h)).all, 'skills'), undefined)
+      await rm(p)
+      await symlink(h.path('nowhere'), p)
+      assert.equal(byItem((await findings(h)).all, 'skills')!.code, 'link.dangling')
+    })
+  })
+
   it('accepts an equivalent relative link and repairs a missing one', async () => {
     await withFakeHome(async (h) => {
       await setup(h)
