@@ -3795,6 +3795,9 @@ function loginMark(members) {
   const text = t('login.label', { names: members.map((m) => m.name).join(', ') }) + '\n' + t('login.explain')
   return h('span', { class: 'login-mark', role: 'img', title: text, 'aria-label': text }, icon('link'))
 }
+function statusLine(el) {
+  return el ? h('div', { class: 'ident-status' }, el) : null
+}
 // members: the directories of a Same Login shown as this one row (spec §3.21).
 // opts.linked: the directories a card marks as one login without speaking for them (its badge stays its own).
 function nameLine(a, members = undefined, opts = undefined) {
@@ -3816,7 +3819,7 @@ function nameLine(a, members = undefined, opts = undefined) {
     loginMark(o.linked || members),
     aliasText(a, named.aliases),
     hiddenMark(isHidden(a) && !famHidden(a.family)),
-    statusBadge(a, members),
+    statusLine(statusBadge(a, members)),
   )
 }
 // An organization name as the vendor wrote it, without a trailing comma or full stop it sometimes carries.
@@ -22531,15 +22534,15 @@ function pickHead(fam) {
     return h(
       'button',
       {
-        class: 'btn btn-sm',
+        class: 'btn btn-sm pick-btn',
         type: 'button',
         title: t('pk.startTip', { name, host: family(fam).title }),
         'aria-label': t('pk.startTip', { name, host: family(fam).title }),
         onclick: () => startPick(name),
       },
       icon('terminal'),
-      h('span', { class: 'hide-sm' }, pickStartLabel()),
-      h('code', { class: 'mono' }, name),
+      h('span', { class: 'hide-sm pick-label' }, pickStartLabel()),
+      h('code', { class: 'mono pick-cmd' }, name),
     )
   const offer = S.state.pickOffers?.[fam]
   if (!offer || BOOT.readOnly) return null
