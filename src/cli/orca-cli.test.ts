@@ -620,6 +620,109 @@ describe('sideby orca CLI, agy-shim, and Doctor (ADR-0096)', () => {
       assert.deepEqual(spawned.at(-1)?.args, foreignArgs)
       assert.equal(await readOrcaChatBinding(stateDir, 'chat-iso-foreign', 'agy'), null)
 
+      // WHY: an unbound Chat whose context was cleared starts a fresh conversation (no prior turns to resume)
+      // and keeps its existing tab title rather than being overwritten by auto-tag.
+      const clearedRenames: string[][] = []
+      assert.equal(
+        await runAgyShim(['acp'], io, {
+          env: {
+            ...h.env,
+            ORCA_STRUCTURED_SESSION: '1',
+            ORCA_AGENT_SESSION_ID: 'chat-context-cleared-prompt',
+          },
+          spawnHost: spawner,
+          inspectOrca: {
+            findBin: async () => '/usr/local/bin/orca',
+            run: async (bin, args) => {
+              if (args[0] === 'chat' && args[1] === 'rename') {
+                clearedRenames.push([...args])
+                return { exitCode: 0, stdout: '{"ok":true}' }
+              }
+              if (args[0] === 'agent' && args[1] === 'show') {
+                return {
+                  exitCode: 0,
+                  stdout: JSON.stringify({
+                    ok: true,
+                    result: {
+                      places: [
+                        {
+                          orcaSessionId: 'chat-context-cleared-prompt',
+                          kind: 'chat',
+                          agent: 'antigravity',
+                          state: 'done',
+                          title: 'Workspace',
+                          lastAssistantMessage: null,
+                          updatedAt: Date.now(),
+                        },
+                      ],
+                    },
+                  }),
+                }
+              }
+              if (args[0] === 'agent' && args[1] === 'read') {
+                return {
+                  exitCode: 0,
+                  stdout: JSON.stringify({
+                    ok: true,
+                    result: {
+                      kind: 'chat',
+                      agent: 'antigravity',
+                      limited: false,
+                      entries: [
+                        { kind: 'message', role: 'system', text: 'Context cleared' },
+                        { kind: 'message', role: 'user', text: 'hi' },
+                        { kind: 'error', text: 'Antigravity stopped before it finished starting.' },
+                      ],
+                    },
+                  }),
+                }
+              }
+              return fakeOrcaClean.run(bin, args)
+            },
+          },
+        }),
+        0,
+      )
+      assert.ok(await readOrcaChatBinding(stateDir, 'chat-context-cleared-prompt', 'agy'))
+      assert.deepEqual(clearedRenames, [])
+
+      // WHY: a cleared Chat with no user prompt yet (and places still empty) is also a fresh unbound context.
+      assert.equal(
+        await runAgyShim(['acp'], io, {
+          env: {
+            ...h.env,
+            ORCA_STRUCTURED_SESSION: '1',
+            ORCA_AGENT_SESSION_ID: 'chat-context-cleared-empty',
+          },
+          spawnHost: spawner,
+          inspectOrca: {
+            findBin: async () => '/usr/local/bin/orca',
+            run: async (bin, args) => {
+              if (args[0] === 'agent' && args[1] === 'show') {
+                return { exitCode: 0, stdout: JSON.stringify({ ok: true, result: { places: [] } }) }
+              }
+              if (args[0] === 'agent' && args[1] === 'read') {
+                return {
+                  exitCode: 0,
+                  stdout: JSON.stringify({
+                    ok: true,
+                    result: {
+                      kind: 'chat',
+                      agent: 'antigravity',
+                      limited: false,
+                      entries: [{ kind: 'message', role: 'system', text: 'Context cleared' }],
+                    },
+                  }),
+                }
+              }
+              return fakeOrcaClean.run(bin, args)
+            },
+          },
+        }),
+        0,
+      )
+      assert.ok(await readOrcaChatBinding(stateDir, 'chat-context-cleared-empty', 'agy'))
+
       assert.equal((await sideby(h, ['orca', 'auto-tag', 'off', '--yes', '--json'])).code, 0)
     })
   })
@@ -906,6 +1009,24 @@ describe('sideby orca CLI, agy-shim, and Doctor (ADR-0096)', () => {
                 agent: 'antigravity',
                 limited: true,
                 entries: [{ kind: 'message', role: 'user', text: 'hi' }],
+              },
+            }),
+          },
+        ],
+        [
+          'unconfirmed-other-system',
+          {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                kind: 'chat',
+                agent: 'antigravity',
+                limited: false,
+                entries: [
+                  { kind: 'message', role: 'system', text: 'Session note' },
+                  { kind: 'message', role: 'user', text: 'hi' },
+                ],
               },
             }),
           },

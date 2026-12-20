@@ -172,11 +172,19 @@ function resolveShimAccountLabel(account: Account, allAccounts: readonly Account
   return plain[0] ?? names[0] ?? account.ref
 }
 
+const CONTEXT_CLEARED_TEXT = 'Context cleared'
+
+function isContextClearedEntry(entry: { kind?: string; role?: string; text?: string }): boolean {
+  return entry.kind === 'message' && entry.role === 'system' && entry.text?.trim() === CONTEXT_CLEARED_TEXT
+}
+
 /**
  * WHY: an unbound ID at `agy acp` time might be a restored historical Chat omitted from setup's snapshot.
  * Confirm positive evidence from Orca (`agent show`/`list`/`read` + `meta.setupAt`) before auto-picking (ADR-0096 F02).
  * Orca 1.4.282 records the user's first message in `entries` (and sets `title` to it) before spawning `agy acp`,
- * and may return `places: []` before the pane registers; only assistant/tool turns or `limited: true` prove prior history.
+ * and may return `places: []` before the pane registers; after a context clear Orca starts `entries` with a
+ * `system` `"Context cleared"` marker (`limited: false`, no prior turns to resume). Only assistant/tool turns,
+ * other system entries, or `limited: true` prove prior history.
  */
 async function confirmNewUnboundOrcaChat(
   stateDir: string,
@@ -241,17 +249,18 @@ async function confirmNewUnboundOrcaChat(
     return { confirmed: false, reason: 'Chat already has prior conversation turns', priorHistory: true }
   }
   const hasOnlyPreReplyEntries = readParsed.entries.every(
-    (e) => (e.kind === 'message' && e.role === 'user') || e.kind === 'error',
+    (e) => (e.kind === 'message' && e.role === 'user') || e.kind === 'error' || isContextClearedEntry(e),
   )
   if (!hasOnlyPreReplyEntries) {
     return { confirmed: false, reason: 'Chat already has prior conversation turns', priorHistory: true }
   }
+  const hasContextClear = readParsed.entries.some(isContextClearedEntry)
   const firstUser = readParsed.entries.find(
     (e) =>
       e.kind === 'message' && e.role === 'user' && typeof e.text === 'string' && e.text.trim().length > 0,
   )
   const hasUserPrompt = Boolean(firstUser)
-  const initialTitle = deriveInitialChatTitle(entry?.title, readParsed.entries)
+  const initialTitle = hasContextClear ? undefined : deriveInitialChatTitle(entry?.title, readParsed.entries)
   const promptMeta = firstUser?.text
     ? {
         firstUserPrompt: firstUser.text,
@@ -259,7 +268,11 @@ async function confirmNewUnboundOrcaChat(
       }
     : {}
   if (!entry) {
-    if (readParsed.kind === 'chat' && readParsed.agent === 'antigravity' && hasUserPrompt) {
+    if (
+      readParsed.kind === 'chat' &&
+      readParsed.agent === 'antigravity' &&
+      (hasUserPrompt || hasContextClear)
+    ) {
       return { confirmed: true, ...(initialTitle ? { initialTitle } : {}), ...promptMeta }
     }
     return {
@@ -268,11 +281,17 @@ async function confirmNewUnboundOrcaChat(
       priorHistory: false,
     }
   }
-  if (entry.title && !hasUserPrompt) {
+  if (entry.title && !hasUserPrompt && !hasContextClear) {
     return { confirmed: false, reason: 'Chat already carries a custom title', priorHistory: true }
   }
   const hasStartupError = readParsed.entries.some((e) => e.kind === 'error')
-  if (entry.state && RESTORED_CHAT_STATES.has(entry.state) && !hasStartupError && !hasUserPrompt) {
+  if (
+    entry.state &&
+    RESTORED_CHAT_STATES.has(entry.state) &&
+    !hasStartupError &&
+    !hasUserPrompt &&
+    !hasContextClear
+  ) {
     return { confirmed: false, reason: `Chat is resuming from ${entry.state}`, priorHistory: true }
   }
   return { confirmed: true, ...(initialTitle ? { initialTitle } : {}), ...promptMeta }
