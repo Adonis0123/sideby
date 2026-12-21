@@ -94,6 +94,46 @@
           },
           "quotaSummary": {
             "type": "string"
+          },
+          "remainingPercent": {
+            "type": "number"
+          },
+          "resetsAt": {
+            "type": "string"
+          },
+          "quotaObservedAt": {
+            "type": "string"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "ok"
+              },
+              {
+                "type": "string",
+                "const": "low"
+              },
+              {
+                "type": "string",
+                "const": "limited"
+              },
+              {
+                "type": "string",
+                "const": "signed-out"
+              },
+              {
+                "type": "string",
+                "const": "disabled"
+              },
+              {
+                "type": "string",
+                "const": "unknown"
+              }
+            ]
+          },
+          "autoPicked": {
+            "type": "boolean"
           }
         }
       }

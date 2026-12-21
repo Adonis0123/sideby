@@ -422,7 +422,7 @@
     }
   },
   "tests": {
-    "total": 1429,
+    "total": 1434,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 4,
@@ -516,8 +516,9 @@
       "src/core/messages.test.ts": 14,
       "src/core/model-choice.test.ts": 5,
       "src/core/network.test.ts": 20,
+      "src/core/orca-bridge.test.ts": 4,
       "src/core/orca-chat-bindings.test.ts": 2,
-      "src/core/orca-chat-launch.test.ts": 5,
+      "src/core/orca-chat-launch.test.ts": 6,
       "src/core/orca-launch-link.test.ts": 2,
       "src/core/orca-open.test.ts": 2,
       "src/core/orca-shim.test.ts": 3,
@@ -992,6 +993,18 @@
         "reason": "reproduces the agy orca-sessions dangling-link failure Orca causes by removing the emptied main folder; fails without the fix",
         "from": 1428,
         "to": 1429
+      },
+      {
+        "date": "2026-12-21",
+        "reason": "ADR-0129: pure NDJSON stdio bridge protocol, 1 MiB frame trimming, and localhost panel URL allowlist",
+        "from": 1429,
+        "to": 1432
+      },
+      {
+        "date": "2026-12-21",
+        "reason": "ADR-0129: blank single-account Orca Chat launch intent, enriched quota fields, orca.launchChat privacy strip, and orca.refreshQuota cooldown",
+        "from": 1432,
+        "to": 1434
       }
     ]
   },

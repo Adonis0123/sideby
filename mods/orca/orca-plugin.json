@@ -12,7 +12,7 @@
   "license": "MIT",
   "homepage": "https://github.com/Adonis0123/sideby",
   "engines": {
-    "orca": ">=1.4.248"
+    "orca": ">=1.4.291"
   },
   "execution": "trusted-worker",
   "pluginApi": 1,
@@ -23,8 +23,9 @@
         "id": "sessions",
         "title": "sideby Sessions",
         "icon": "layers",
-        "entry": "src/panel.tsx",
-        "ui": "components"
+        "entry": "panel/index.html",
+        "ui": "html",
+        "whenHidden": "keep"
       }
     ],
     "statusBarItems": [

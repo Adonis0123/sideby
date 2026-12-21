@@ -23,6 +23,7 @@ const INTERNAL = new Set([
   'progress-hook',
   'speed-line',
   'agy-shim',
+  'orca-bridge',
 ])
 
 const ids = (q: string) => filterCommands(q, CLI_COMMANDS, COMMAND_GROUPS).map((c) => c.id)

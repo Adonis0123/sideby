@@ -16,7 +16,9 @@ const ORCA_LIST_TIMEOUT_MS = 4_500
 const CLIPBOARD_TIMEOUT_MS = 3_000
 const OPEN_PANEL_TIMEOUT_MS = 4_000
 const OPEN_SESSION_TIMEOUT_MS = 6_000
-const HISTORY_LIMIT = 20
+const HISTORY_LIMIT = 40
+const MAX_HISTORY_TARGETS = 1000
+const BRIDGE_MAX_RESTARTS = 3
 // WHY: `sideby history --json` answers only after a cold History Index is built, which can take about a minute.
 const HISTORY_SEARCH_TIMEOUT_MS = 120_000
 const RESUME_GUARD_MS = 120_000
@@ -36,6 +38,8 @@ const MAX_POLL_BACKOFF_STEPS = 4
 const FRESH_SNAPSHOT_MS = 2_500
 const MAX_LABEL_LEN = 64
 const VALID_STATUSES = new Set(['needs-you', 'busy', 'idle', 'sleeping', 'unknown'])
+const VALID_QUOTA_STATES = new Set(['ok', 'low', 'limited', 'signed-out', 'disabled', 'unknown'])
+const OPEN_PICKER_TTL_MS = 5_000
 const GENERIC_ORCA_TITLE = /^antigravity\s+chat$/i
 const ORCA_SESSION_PREFIX = 'orca_session_id:'
 
@@ -153,6 +157,39 @@ function sleepingAgentLabel(agentName) {
   return 'orca'
 }
 
+function normalizeFamily(raw, accountHint = '') {
+  const f = String(raw ?? '')
+    .trim()
+    .toLowerCase()
+  if (f === 'agy' || f === 'antigravity' || f.includes('antigravity')) return 'agy'
+  if (f === 'claude' || f.includes('claude')) return 'claude'
+  if (f === 'codex' || f.includes('codex') || f === 'openai') return 'codex'
+  if (f === 'grok' || f.includes('grok')) return 'grok'
+  if (f === 'pi' || f.startsWith('pi-')) return 'pi'
+  const a = String(accountHint ?? '')
+    .trim()
+    .toLowerCase()
+  if (/^(?:claude:|cc\d)/.test(a)) return 'claude'
+  if (/^(?:codex:|codex\d)/.test(a)) return 'codex'
+  if (/^(?:agy:|agy\d)/.test(a)) return 'agy'
+  if (/^(?:grok:|grok\d)/.test(a)) return 'grok'
+  if (/^pi:/.test(a)) return 'pi'
+  return ''
+}
+
+function isBareDirTitle(title, cwd, workspaceName, shortId) {
+  const t = typeof title === 'string' ? title.trim() : ''
+  if (!t) return true
+  if (shortId && t === shortId) return true
+  if (t.startsWith('~/') || t.startsWith('/')) return true
+  const normCwd = normalizePath(cwd)
+  if (normCwd && t.toLowerCase() === basename(normCwd).toLowerCase()) return true
+  if (typeof workspaceName === 'string' && workspaceName.trim()) {
+    if (t.toLowerCase() === workspaceName.trim().toLowerCase()) return true
+  }
+  return false
+}
+
 // WHY: strict field allowlist so internal ids (including orcaSessionId), pids, transcripts, and
 // account metadata never cross from the worker to the UI panel (ADR-0088).
 export function toPanelSession(raw, opts = {}) {
@@ -166,12 +203,20 @@ export function toPanelSession(raw, opts = {}) {
     (typeof raw?.accountLabel === 'string' && raw.accountLabel.trim()) ||
     (typeof raw?.account === 'string' && raw.account.trim()) ||
     parseAccountFromLabel(rawLabel)
+  const family = normalizeFamily(raw?.family, raw?.account || account)
   const accountHints = [account, raw?.accountLabel, raw?.account].filter(Boolean)
   const agentTitle = typeof opts === 'object' ? cleanTitle(opts?.agentTitle, accountHints, shortId) : ''
   const rawTitle = (typeof raw?.title === 'string' && raw.title.trim()) || parseTitleFromLabel(rawLabel)
   const handedOver = Array.isArray(raw?.handedOverFrom) && raw.handedOverFrom.length > 0
-  const title = (handedOver ? rawTitle || agentTitle : agentTitle || rawTitle) || shortId
-  const usedAgentTitle = Boolean(agentTitle && (!handedOver || !rawTitle))
+  const wsName = typeof opts === 'object' ? opts?.workspaceName : ''
+  // WHY: prefer a real conversation title over a bare worktree/folder tab title so list and reader stay consistent (ADR-0129).
+  const preferRaw =
+    handedOver ||
+    (Boolean(rawTitle) &&
+      !isBareDirTitle(rawTitle, raw?.cwd, wsName, shortId) &&
+      isBareDirTitle(agentTitle, raw?.cwd, wsName, shortId))
+  const title = (preferRaw ? rawTitle || agentTitle : agentTitle || rawTitle) || shortId
+  const usedAgentTitle = Boolean(agentTitle && (!preferRaw || !rawTitle))
   const label =
     usedAgentTitle && account && shortId
       ? `${account} · ${agentTitle} · ${shortId}`
@@ -191,6 +236,7 @@ export function toPanelSession(raw, opts = {}) {
   return {
     label,
     account,
+    ...(family ? { family } : {}),
     title,
     shortId,
     sessionId,
@@ -234,27 +280,47 @@ export function openTargetFor(raw, workspacePaths) {
  * (running in Orca, same path as ADR-0113), `elsewhere` (running outside Orca: resuming would start a second copy) or
  * `resume` (`sideby history open --terminal orca`). Transcript paths and resume commands stay in the worker.
  */
-export function toPanelHistoryRow(raw, openTargets, openAccounts) {
+export function toPanelHistoryRow(raw, openTargets, openAccounts, liveInfo) {
   const sessionId = typeof raw?.sessionId === 'string' ? raw.sessionId : ''
   if (!sessionId) return null
-  const live = raw?.live === true
-  const owner = openAccounts?.get(sessionId)
-  const inOrca = openTargets?.has(sessionId) && (!owner || owner === raw?.account)
-  const action = live ? (inOrca ? 'open' : 'elsewhere') : 'resume'
   const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : '')
+  const account = str(raw?.account)
+  const key = historyKey({ account, sessionId })
+  const liveMeta = liveInfo?.liveStatusByKey?.get(key)
+  const live = raw?.live === true || Boolean(liveInfo?.liveKeys?.has(key)) || Boolean(liveMeta)
+  const owner = openAccounts?.get(sessionId)
+  const openTarget = openTargets?.get(sessionId)
+  const inOrca = Boolean(openTarget) && (!owner || !account || owner === account)
+  const action = live ? (inOrca ? 'open' : 'elsewhere') : 'resume'
   const title = str(raw?.title) || extractShortId(sessionId)
   const snippet = str(raw?.snippet) || str(raw?.preview)
+  const preview = str(raw?.preview)
   return {
-    key: historyKey({ account: str(raw?.account), sessionId }),
+    key,
     sessionId,
+    account,
     title,
-    accountLabel: str(raw?.accountLabel) || str(raw?.account),
-    family: str(raw?.family),
+    accountLabel: str(raw?.accountLabel) || account,
+    family: normalizeFamily(str(raw?.family), account || str(raw?.accountLabel)),
+    ...(str(raw?.project) ? { project: str(raw.project) } : {}),
     ...(str(raw?.projectName) ? { projectName: str(raw.projectName) } : {}),
     ...(str(raw?.cwd) ? { cwd: str(raw.cwd) } : {}),
+    ...(raw?.cwdGone === true ? { cwdGone: true } : {}),
+    ...(str(raw?.branch) ? { branch: str(raw.branch) } : {}),
+    ...(str(raw?.model) ? { model: str(raw.model) } : {}),
+    ...(Number.isInteger(raw?.messages) && raw.messages > 0 ? { messages: raw.messages } : {}),
+    ...(Number.isInteger(raw?.children) && raw.children > 0 ? { children: raw.children } : {}),
+    ...(raw?.script === true ? { script: true } : {}),
+    ...(str(raw?.group) ? { group: str(raw.group) } : {}),
+    ...(str(raw?.foundIn) ? { foundIn: str(raw.foundIn) } : {}),
     ...(str(raw?.updatedAt) ? { updatedAt: str(raw.updatedAt) } : {}),
     ...(snippet ? { snippet: snippet.replace(/\s+/g, ' ').slice(0, 240) } : {}),
+    ...(preview && preview !== snippet ? { preview: preview.replace(/\s+/g, ' ').slice(0, 240) } : {}),
     live,
+    ...(live && liveMeta?.status ? { liveStatus: liveMeta.status } : {}),
+    ...(action === 'open' && (openTarget?.kind === 'tab' || openTarget?.kind === 'workspace')
+      ? { openKind: openTarget.kind }
+      : {}),
     action,
   }
 }
@@ -285,6 +351,10 @@ function mapOrcaChatStatus(state) {
   return 'sleeping'
 }
 
+function sleepingAgentFamily(agent) {
+  return normalizeFamily(agent || 'agy')
+}
+
 export function sleepingChatToPanelEntry(agent, opts = {}) {
   const bareId = stripOrcaPrefix(agent?.orcaSessionId)
   if (!bareId) return null
@@ -297,6 +367,7 @@ export function sleepingChatToPanelEntry(agent, opts = {}) {
   const account =
     (typeof opts.accountOverride === 'string' && opts.accountOverride.trim()) ||
     sleepingAgentLabel(agent?.agent)
+  const family = sleepingAgentFamily(agent?.agent)
   const shortId = bareId.slice(0, 8)
   const addressableId = `${ORCA_SESSION_PREFIX}${bareId}`
   const label = `${account} · ${title} · ${shortId}`
@@ -316,6 +387,7 @@ export function sleepingChatToPanelEntry(agent, opts = {}) {
   const panelSession = {
     label,
     account,
+    ...(family ? { family } : {}),
     title,
     shortId,
     sessionId,
@@ -474,34 +546,194 @@ export function buildStatusBarUpdate(snapshot) {
   }
 }
 
+function projectOrcaTargetOption(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const value = typeof raw.value === 'string' ? raw.value : ''
+  const label = typeof raw.label === 'string' ? raw.label : value
+  if (!value) return null
+  const state = typeof raw.state === 'string' && VALID_QUOTA_STATES.has(raw.state) ? raw.state : undefined
+  return {
+    value,
+    label,
+    ...(typeof raw.ref === 'string' && raw.ref ? { ref: raw.ref } : {}),
+    ...(raw.disabled === true ? { disabled: true } : {}),
+    ...(typeof raw.quotaSummary === 'string' && raw.quotaSummary ? { quotaSummary: raw.quotaSummary } : {}),
+    ...(typeof raw.remainingPercent === 'number' && Number.isFinite(raw.remainingPercent)
+      ? { remainingPercent: raw.remainingPercent }
+      : {}),
+    ...(typeof raw.resetsAt === 'string' && raw.resetsAt ? { resetsAt: raw.resetsAt } : {}),
+    ...(typeof raw.quotaObservedAt === 'string' && raw.quotaObservedAt
+      ? { quotaObservedAt: raw.quotaObservedAt }
+      : {}),
+    ...(state ? { state } : {}),
+    ...(raw.autoPicked === true ? { autoPicked: true } : {}),
+  }
+}
+
+export function projectOrcaChat(chatsInfo) {
+  if (!chatsInfo || typeof chatsInfo !== 'object') return { supported: false, agyAccountCount: 0 }
+  const t = chatsInfo.target && typeof chatsInfo.target === 'object' ? chatsInfo.target : null
+  const target = t
+    ? {
+        mode: t.mode === 'pinned' ? 'pinned' : 'auto',
+        value: typeof t.value === 'string' ? t.value : 'auto',
+        ...(typeof t.account === 'string' && t.account ? { account: t.account } : {}),
+        ...(typeof t.resolvedAccount === 'string' && t.resolvedAccount
+          ? { resolvedAccount: t.resolvedAccount }
+          : {}),
+        ...(typeof t.resolvedLabel === 'string' && t.resolvedLabel ? { resolvedLabel: t.resolvedLabel } : {}),
+      }
+    : undefined
+  const options = Array.isArray(chatsInfo.options)
+    ? chatsInfo.options.map(projectOrcaTargetOption).filter(Boolean)
+    : []
+  return {
+    supported: true,
+    ...(target ? { target } : {}),
+    options,
+    autoTag: Boolean(chatsInfo.autoTag),
+    shimActive: Boolean(chatsInfo.shimActive),
+    orcaManagedConflict: chatsInfo.orcaManagedConflict ?? null,
+    chatAgySignedOut: chatsInfo.chatAgySignedOut ?? null,
+    agyAccountCount: Number(chatsInfo.agyAccountCount) || 0,
+    ...(typeof chatsInfo.quotaUpdatedAt === 'string' && chatsInfo.quotaUpdatedAt
+      ? { quotaUpdatedAt: chatsInfo.quotaUpdatedAt }
+      : {}),
+  }
+}
+
 export function buildTargetBarUpdate(snapshot) {
   const oc = snapshot?.orcaChat
-  if (!oc?.supported || (oc.agyAccountCount ?? 0) <= 1 || snapshot?.error) {
+  if (!oc?.supported || (oc.agyAccountCount ?? 0) < 1 || snapshot?.error) {
     return {
       id: CHAT_TARGET_BAR_ID,
-      text: 'New Chat: Auto',
+      text: 'Auto',
       icon: 'agent',
       tone: 'neutral',
-      tooltip: 'Default agy account for new Antigravity Chats',
+      tooltip: 'Antigravity Chat routing',
       visible: false,
     }
   }
   const target = oc.target
-  const chosen = target?.resolvedLabel || target?.resolvedAccount || target?.account || 'Auto'
-  const text = target?.mode === 'auto' ? `New Chat: Auto → ${chosen}` : `New Chat: ${chosen}`
-  const needsSetup = oc.orcaManagedConflict || !oc.shimActive || oc.chatAgySignedOut === true
-  const tooltip = oc.orcaManagedConflict
-    ? 'Orca native Antigravity account is active — click to open sideby Sessions'
-    : !oc.shimActive
-      ? 'Setup needed (`sideby orca setup --yes`) before new Chats use this account — click to open sideby Sessions'
-      : oc.chatAgySignedOut === true
-        ? 'Main agy:main is signed out in Orca — click to open sideby Sessions'
-        : `New Antigravity Chats open on ${chosen} — click to change in sideby Sessions`
+  const opts = Array.isArray(oc.options) ? oc.options : []
+  const accountOpts = opts.filter((o) => o && o.value !== 'auto')
+  const allSignedOut =
+    accountOpts.length > 0 &&
+    accountOpts.every((o) => o.state === 'signed-out' || o.disabled || o.state === 'disabled') &&
+    accountOpts.some((o) => o.state === 'signed-out')
+  const allLimited =
+    accountOpts.length > 0 &&
+    accountOpts.every(
+      (o) =>
+        o.state === 'limited' ||
+        o.remainingPercent === 0 ||
+        o.disabled ||
+        o.state === 'disabled' ||
+        o.state === 'signed-out',
+    ) &&
+    accountOpts.some((o) => o.state === 'limited' || o.remainingPercent === 0)
+
+  if (oc.orcaManagedConflict) {
+    return {
+      id: CHAT_TARGET_BAR_ID,
+      text: 'Antigravity conflict',
+      icon: 'agent',
+      tone: 'warning',
+      tooltip: 'Orca native Antigravity account is active - click to inspect in sideby Sessions',
+      visible: true,
+    }
+  }
+  if (!oc.shimActive && (oc.agyAccountCount ?? 0) > 1) {
+    return {
+      id: CHAT_TARGET_BAR_ID,
+      text: 'Antigravity setup needed',
+      icon: 'agent',
+      tone: 'warning',
+      tooltip:
+        'Run sideby orca setup --yes before new Chats use this account - click to open sideby Sessions',
+      visible: true,
+    }
+  }
+  if (oc.chatAgySignedOut === true || allSignedOut) {
+    return {
+      id: CHAT_TARGET_BAR_ID,
+      text: 'Antigravity signed out',
+      icon: 'agent',
+      tone: 'danger',
+      tooltip: 'Antigravity account is signed out - click to inspect in sideby Sessions',
+      visible: true,
+    }
+  }
+  if (allLimited) {
+    return {
+      id: CHAT_TARGET_BAR_ID,
+      text: 'Antigravity limited',
+      icon: 'agent',
+      tone: 'danger',
+      tooltip: 'All Antigravity accounts are out of quota - click to inspect in sideby Sessions',
+      visible: true,
+    }
+  }
+
+  const single = (oc.agyAccountCount ?? 0) === 1
+  const isPinned = !single && target?.mode === 'pinned'
+  const chosenOpt = single
+    ? accountOpts[0]
+    : isPinned
+      ? accountOpts.find(
+          (o) =>
+            o.ref === target?.account ||
+            o.value === target?.value ||
+            o.ref === target?.resolvedAccount ||
+            o.value === target?.resolvedAccount,
+        )
+      : accountOpts.find((o) => o.autoPicked) ||
+        accountOpts.find((o) => o.ref === target?.resolvedAccount || o.value === target?.resolvedAccount) ||
+        opts.find((o) => o.value === 'auto')
+
+  const chosen =
+    (single ? chosenOpt?.label : target?.resolvedLabel || chosenOpt?.label) ||
+    target?.resolvedAccount ||
+    target?.account ||
+    'Auto'
+  const pct =
+    typeof chosenOpt?.remainingPercent === 'number' && Number.isFinite(chosenOpt.remainingPercent)
+      ? `${Math.round(chosenOpt.remainingPercent)}%`
+      : ''
+  const isZero = chosenOpt?.state === 'limited' || chosenOpt?.remainingPercent === 0
+  const isLow =
+    chosenOpt?.state === 'low' ||
+    isZero ||
+    (typeof chosenOpt?.remainingPercent === 'number' &&
+      Number.isFinite(chosenOpt.remainingPercent) &&
+      chosenOpt.remainingPercent < 20)
+
+  const text = single
+    ? pct
+      ? `${chosen} ${pct}`
+      : chosen
+    : isPinned
+      ? pct
+        ? `${chosen} (Pinned) ${pct}`
+        : `${chosen} (Pinned)`
+      : chosen === 'Auto'
+        ? 'Auto'
+        : pct
+          ? `Auto → ${chosen} ${pct}`
+          : `Auto → ${chosen}`
+
+  const tone = isZero ? 'danger' : isLow ? 'warning' : 'neutral'
+  const tooltip = single
+    ? `${chosen}${pct ? ` (${pct} left)` : ''} - click to open Antigravity routing`
+    : isPinned
+      ? `Pinned to ${chosen}${pct ? ` (${pct} left)` : ''} - click to switch account`
+      : `Auto routing to ${chosen}${pct ? ` (${pct} left)` : ''} - click to switch account`
+
   return {
     id: CHAT_TARGET_BAR_ID,
     text,
     icon: 'agent',
-    tone: needsSetup ? 'warning' : 'neutral',
+    tone,
     tooltip,
     visible: true,
   }
@@ -698,6 +930,359 @@ function runSidebyJsonCommand(args, signal, timeout = COMMAND_TIMEOUT_MS) {
   })
 }
 
+// WHY: ADR-0129 persistent NDJSON bridge to one warm `sideby orca-bridge` process, with crash backoff and
+// transparent fallback to one-shot CLI calls when an older `sideby` binary lacks `orca-bridge`.
+function createBridgeClient() {
+  let child = null
+  let buf = ''
+  let nextId = 0
+  let restarts = 0
+  let unsupported = false
+  const pending = new Map()
+  const eventListeners = new Set()
+
+  function failAll(reason) {
+    for (const entry of pending.values()) {
+      clearTimeout(entry.timer)
+      entry.cleanup?.()
+      entry.resolve({ ok: false, bridgeError: true, unsupported, error: reason })
+    }
+    pending.clear()
+  }
+
+  function ensureStarted() {
+    if (unsupported) return null
+    if (child && child.exitCode === null && !child.killed) return child
+    if (restarts >= BRIDGE_MAX_RESTARTS) return null
+    const bin = process.env.SIDEBY_BIN || 'sideby'
+    let stderrBuf = ''
+    try {
+      child = spawn(bin, ['orca-bridge'], { stdio: ['pipe', 'pipe', 'pipe'] })
+    } catch {
+      return null
+    }
+    buf = ''
+    child.stdout?.setEncoding('utf8')
+    child.stderr?.setEncoding('utf8')
+    child.stderr?.on('data', (chunk) => {
+      if (stderrBuf.length < 4096) stderrBuf += chunk
+    })
+    child.stdout?.on('data', (chunk) => {
+      buf += chunk
+      for (let nl = buf.indexOf('\n'); nl !== -1; nl = buf.indexOf('\n')) {
+        const line = buf.slice(0, nl)
+        buf = buf.slice(nl + 1)
+        if (!line.trim()) continue
+        let msg
+        try {
+          msg = JSON.parse(line)
+        } catch {
+          continue
+        }
+        if (typeof msg?.event === 'string') {
+          for (const fn of eventListeners) {
+            try {
+              fn(msg)
+            } catch {}
+          }
+          continue
+        }
+        const entry = pending.get(msg?.id)
+        if (!entry) continue
+        pending.delete(msg.id)
+        clearTimeout(entry.timer)
+        entry.cleanup?.()
+        restarts = 0
+        if (msg.ok) entry.resolve({ ok: true, data: msg.result })
+        else entry.resolve({ ok: false, error: msg.error || 'sideby bridge error', code: msg.code })
+      }
+    })
+    const current = child
+    current.once('error', (err) => {
+      if (child === current) child = null
+      if (err?.code === 'ENOENT') unsupported = true
+      else restarts++
+      failAll(err?.code === 'ENOENT' ? NO_SIDEBY_MSG : err?.message || 'bridge failed')
+    })
+    current.stdin?.once('error', () => {})
+    current.once('close', (code) => {
+      if (child === current) child = null
+      if (/unknown command\s+"orca-bridge"/i.test(stderrBuf)) unsupported = true
+      else if (code !== 0) restarts++
+      failAll(stderrBuf.trim() || `sideby orca-bridge exited (${code ?? 'signal'})`)
+    })
+    return child
+  }
+
+  function call(method, params, opts = {}) {
+    const signal = opts.signal
+    const timeoutMs = opts.timeoutMs ?? COMMAND_TIMEOUT_MS
+    if (signal?.aborted) return Promise.resolve({ ok: false, aborted: true, error: 'Request cancelled.' })
+    const proc = ensureStarted()
+    if (!proc?.stdin || proc.stdin.destroyed) {
+      return Promise.resolve({ ok: false, bridgeError: true, unsupported, error: 'bridge unavailable' })
+    }
+    const id = ++nextId
+    return new Promise((resolve) => {
+      let settled = false
+      const done = (val) => {
+        if (settled) return
+        settled = true
+        pending.delete(id)
+        clearTimeout(timer)
+        cleanup?.()
+        resolve(val)
+      }
+      const onAbort = () => {
+        try {
+          if (proc.stdin && !proc.stdin.destroyed)
+            proc.stdin.write(`${JSON.stringify({ id, cancel: true })}\n`)
+        } catch {}
+        done({ ok: false, aborted: true, error: 'Request cancelled.' })
+      }
+      const cleanup = signal
+        ? () => {
+            signal.removeEventListener('abort', onAbort)
+          }
+        : undefined
+      signal?.addEventListener('abort', onAbort, { once: true })
+      const timer = setTimeout(() => {
+        try {
+          if (proc.stdin && !proc.stdin.destroyed)
+            proc.stdin.write(`${JSON.stringify({ id, cancel: true })}\n`)
+        } catch {}
+        done({ ok: false, timeout: true, error: TIMEOUT_MSG })
+      }, timeoutMs)
+      timer.unref?.()
+      pending.set(id, { resolve: done, timer, cleanup })
+      try {
+        proc.stdin.write(`${JSON.stringify({ id, method, params })}\n`)
+      } catch {
+        done({ ok: false, bridgeError: true, unsupported, error: 'bridge write failed' })
+      }
+    })
+  }
+
+  function onEvent(fn) {
+    eventListeners.add(fn)
+    return () => eventListeners.delete(fn)
+  }
+
+  function close() {
+    failAll('worker closed')
+    eventListeners.clear()
+    if (child) {
+      const proc = child
+      child = null
+      try {
+        proc.stdin?.end()
+      } catch {}
+      setTimeout(() => {
+        if (proc.exitCode === null && proc.signalCode === null) {
+          try {
+            proc.kill('SIGTERM')
+          } catch {}
+        }
+      }, 1500).unref?.()
+    }
+    restarts = 0
+    unsupported = false
+  }
+
+  return { call, onEvent, close, isUnsupported: () => unsupported }
+}
+
+const bridgeClient = createBridgeClient()
+
+async function bridgeReadSessions(signal) {
+  const b = await bridgeClient.call('sessions.list', {}, { signal, timeoutMs: COMMAND_TIMEOUT_MS })
+  if (b.aborted) return { sessions: [], error: null, aborted: true }
+  if (b.ok && Array.isArray(b.data?.sessions)) {
+    return {
+      sessions: b.data.sessions,
+      error: null,
+      problems: Array.isArray(b.data.problems) ? b.data.problems : [],
+    }
+  }
+  if (!b.bridgeError && !b.unsupported) return { sessions: [], error: b.error || BAD_OUTPUT_MSG }
+  return defaultReadSessions(signal)
+}
+
+async function bridgeReadOrcaChats(ids, signal, titles) {
+  const b = await bridgeClient.call('orca.chats', { ids, ...(titles ? { titles } : {}) }, { signal })
+  if (b.ok && Array.isArray(b.data?.bindings)) return b.data
+  if (!b.bridgeError && !b.unsupported) return null
+  return defaultReadOrcaChats(ids, signal, titles)
+}
+
+async function bridgeSetOrcaTarget(value, signal) {
+  const b = await bridgeClient.call('orca.target', { value: String(value) }, { signal })
+  if (b.ok || (!b.bridgeError && !b.unsupported)) return b
+  return defaultSetOrcaTarget(value, signal)
+}
+
+async function bridgeSetOrcaAutoTag(enabled, signal) {
+  const b = await bridgeClient.call('orca.autoTag', { enabled: Boolean(enabled) }, { signal })
+  if (b.ok || (!b.bridgeError && !b.unsupported)) return b
+  return defaultSetOrcaAutoTag(enabled, signal)
+}
+
+async function bridgeTagOrcaChat(orcaSessionId, signal) {
+  const b = await bridgeClient.call('orca.tag', { id: String(orcaSessionId) }, { signal })
+  if (b.ok || (!b.bridgeError && !b.unsupported)) return b
+  return defaultTagOrcaChat(orcaSessionId, signal)
+}
+
+async function bridgeLaunchOrcaChat(params, signal) {
+  const b = await bridgeClient.call('orca.launchChat', params, {
+    signal,
+    timeoutMs: HISTORY_RESUME_TIMEOUT_MS,
+  })
+  if (b.ok) return b
+  if (b.bridgeError || b.unsupported || /unknown bridge method/i.test(String(b.error ?? ''))) {
+    return {
+      ok: false,
+      unsupported: true,
+      error:
+        'Installed sideby bridge does not support direct Chat launch yet. Update sideby and restart Orca.',
+    }
+  }
+  return b
+}
+
+async function bridgeRefreshOrcaQuota(signal) {
+  const b = await bridgeClient.call('orca.refreshQuota', {}, { signal, timeoutMs: 30_000 })
+  if (b.ok) return b
+  if (b.bridgeError || b.unsupported || /unknown bridge method/i.test(String(b.error ?? ''))) {
+    return {
+      ok: false,
+      unsupported: true,
+      error: 'Installed sideby bridge does not support quota refresh yet. Update sideby and restart Orca.',
+    }
+  }
+  return b
+}
+
+function cliHistoryArgs(query) {
+  const args = ['history', '--json', '--limit', String(query.limit ?? HISTORY_LIMIT)]
+  if (query.offset) args.push('--offset', String(query.offset))
+  if (query.since) args.push('--since', String(query.since))
+  if (query.family) args.push('--family', String(query.family))
+  if (query.account) args.push('--account', String(query.account))
+  if (query.project) args.push('--project', String(query.project))
+  if (query.category) args.push('--category', String(query.category))
+  if (query.group) args.push('--group', String(query.group))
+  if (query.scripts) args.push('--scripts')
+  const words = historyWords(query.q)
+  if (words.length) args.push('--', ...words)
+  return args
+}
+
+async function bridgeListHistory(query, signal) {
+  const b = await bridgeClient.call('history.list', query, { signal, timeoutMs: HISTORY_SEARCH_TIMEOUT_MS })
+  if (b.aborted) return { ok: false, cancelled: true }
+  if (b.ok || (!b.bridgeError && !b.unsupported)) return b
+  return runSidebyJsonCommand(cliHistoryArgs(query), signal, HISTORY_SEARCH_TIMEOUT_MS)
+}
+
+async function bridgeListHistoryProjects(query, signal) {
+  const b = await bridgeClient.call('history.projects', query, {
+    signal,
+    timeoutMs: HISTORY_SEARCH_TIMEOUT_MS,
+  })
+  if (b.ok || (!b.bridgeError && !b.unsupported)) return b
+  const args = ['history', 'projects', '--json']
+  if (query.since) args.push('--since', String(query.since))
+  if (query.family) args.push('--family', String(query.family))
+  if (query.account) args.push('--account', String(query.account))
+  if (query.scripts) args.push('--scripts')
+  return runSidebyJsonCommand(args, signal, HISTORY_SEARCH_TIMEOUT_MS)
+}
+
+async function bridgeShowHistory(params, signal) {
+  const b = await bridgeClient.call('history.show', params, { signal, timeoutMs: COMMAND_TIMEOUT_MS })
+  if (b.ok || (!b.bridgeError && !b.unsupported)) return b
+  const args = ['history', 'show', String(params.id), '--json']
+  if (params.account) args.push('--account', String(params.account))
+  if (Number.isInteger(params.before)) args.push('--before', String(params.before))
+  if (Number.isInteger(params.limit)) args.push('--limit', String(params.limit))
+  return runSidebyJsonCommand(args, signal, COMMAND_TIMEOUT_MS)
+}
+
+async function bridgeResumeHistory(sessionId, account, signal, surface, lang) {
+  const b = await bridgeClient.call(
+    'history.open',
+    {
+      id: sessionId,
+      ...(account ? { account } : {}),
+      ...(surface === 'chat' || surface === 'terminal' ? { surface } : {}),
+      ...(lang ? { lang } : {}),
+    },
+    { signal, timeoutMs: HISTORY_RESUME_TIMEOUT_MS },
+  )
+  if (b.ok || (!b.bridgeError && !b.unsupported)) return b
+  return runSidebyJsonCommand(
+    [
+      'history',
+      'open',
+      sessionId,
+      ...(account ? ['--account', account] : []),
+      '--terminal',
+      'orca',
+      ...(surface === 'chat' || surface === 'terminal' ? ['--surface', surface] : []),
+      '--json',
+    ],
+    signal,
+    HISTORY_RESUME_TIMEOUT_MS,
+  )
+}
+
+const bridgeReadMeta = (signal) => bridgeClient.call('meta', {}, { signal, timeoutMs: COMMAND_TIMEOUT_MS })
+const bridgeStartToolScan = (params, signal) =>
+  bridgeClient.call('history.tools.start', params, { signal, timeoutMs: COMMAND_TIMEOUT_MS })
+const bridgeCancelToolScan = (job, signal) =>
+  bridgeClient.call('history.tools.cancel', { ...(job ? { job } : {}) }, { signal, timeoutMs: 4_000 })
+const bridgeClearHistoryIndex = (signal) =>
+  bridgeClient.call('history.index.clear', {}, { signal, timeoutMs: COMMAND_TIMEOUT_MS })
+const bridgeRestartSession = (params, signal) =>
+  bridgeClient.call('sessions.restart', params, { signal, timeoutMs: 30_000 })
+const bridgeSendSessionMessage = (params, signal) =>
+  bridgeClient.call('sessions.send', params, { signal, timeoutMs: 20_000 })
+const bridgeEnsurePanelUrl = (signal) =>
+  bridgeClient.call('panel.ensureUrl', {}, { signal, timeoutMs: 25_000 })
+
+function defaultOpenUrlInOrca(url) {
+  const bins = orcaBins()
+  const tryBin = (idx) => {
+    if (idx >= bins.length) return Promise.resolve(false)
+    return new Promise((resolve) => {
+      execFile(
+        bins[idx],
+        ['tab', 'create', '--url', url, '--focus', '--json'],
+        { timeout: OPEN_SESSION_TIMEOUT_MS, maxBuffer: 256 * 1024 },
+        (err, stdout) => {
+          let parsed = null
+          try {
+            parsed = JSON.parse(String(stdout ?? ''))
+          } catch {}
+          if (parsed?.ok === true && !err) {
+            preferredOrcaBin = bins[idx]
+            resolve(true)
+            return
+          }
+          if (err?.code === 'ENOENT') {
+            if (preferredOrcaBin === bins[idx]) preferredOrcaBin = null
+            resolve(tryBin(idx + 1))
+            return
+          }
+          resolve(false)
+        },
+      )
+    })
+  }
+  return tryBin(0)
+}
+
 const defaultSetOrcaTarget = (value, signal) =>
   runSidebyJsonCommand(['orca', 'target', String(value), '--yes', '--json'], signal)
 
@@ -708,26 +1293,10 @@ const defaultTagOrcaChat = (orcaSessionId, signal) =>
   runSidebyJsonCommand(['orca', 'tag', String(orcaSessionId), '--yes', '--json'], signal)
 
 const defaultSearchHistory = (words, signal) =>
-  runSidebyJsonCommand(
-    ['history', '--limit', String(HISTORY_LIMIT), '--json', '--', ...words],
-    signal,
-    HISTORY_SEARCH_TIMEOUT_MS,
-  )
+  bridgeListHistory({ q: words.join(' '), limit: HISTORY_LIMIT }, signal)
 
-const defaultResumeHistory = (sessionId, account, signal) =>
-  runSidebyJsonCommand(
-    [
-      'history',
-      'open',
-      sessionId,
-      ...(account ? ['--account', account] : []),
-      '--terminal',
-      'orca',
-      '--json',
-    ],
-    signal,
-    HISTORY_RESUME_TIMEOUT_MS,
-  )
+const defaultResumeHistory = (sessionId, account, signal, surface, lang) =>
+  bridgeResumeHistory(sessionId, account, signal, surface, lang)
 
 function clipboardPrograms() {
   if (process.platform === 'darwin') return [['pbcopy', []]]
@@ -838,9 +1407,15 @@ function defaultOpenInOrca(target) {
             return
           }
           const code = parsed?.error?.code
+          const errMsg = typeof parsed?.error?.message === 'string' ? parsed.error.message : ''
           if (typeof code === 'string') {
             preferredOrcaBin = bins[idx]
-            resolve({ ok: false, gone: GONE_CODES.has(code) })
+            const folderUnsupported = target.kind === 'workspace' && /folder\s+workspace/i.test(errMsg)
+            resolve({
+              ok: false,
+              gone: GONE_CODES.has(code),
+              ...(folderUnsupported ? { folderUnsupported: true } : {}),
+            })
             return
           }
           if (err?.code === 'ENOENT') {
@@ -857,17 +1432,32 @@ function defaultOpenInOrca(target) {
 }
 
 let deps = {
-  readSessions: defaultReadSessions,
+  readSessions: bridgeReadSessions,
   readOrcaCliAgents: defaultReadOrcaCliAgents,
-  readOrcaChats: defaultReadOrcaChats,
-  setOrcaTarget: defaultSetOrcaTarget,
-  setOrcaAutoTag: defaultSetOrcaAutoTag,
-  tagOrcaChat: defaultTagOrcaChat,
+  readOrcaChats: bridgeReadOrcaChats,
+  setOrcaTarget: bridgeSetOrcaTarget,
+  setOrcaAutoTag: bridgeSetOrcaAutoTag,
+  tagOrcaChat: bridgeTagOrcaChat,
+  launchOrcaChat: bridgeLaunchOrcaChat,
+  refreshOrcaQuota: bridgeRefreshOrcaQuota,
   copyText: defaultCopyText,
   openPanel: defaultOpenPanel,
   openInOrca: defaultOpenInOrca,
+  openUrlInOrca: defaultOpenUrlInOrca,
   searchHistory: defaultSearchHistory,
+  listHistory: bridgeListHistory,
+  listHistoryProjects: bridgeListHistoryProjects,
+  showHistory: bridgeShowHistory,
   resumeHistory: defaultResumeHistory,
+  readMeta: bridgeReadMeta,
+  startToolScan: bridgeStartToolScan,
+  cancelToolScan: bridgeCancelToolScan,
+  clearHistoryIndex: bridgeClearHistoryIndex,
+  restartSession: bridgeRestartSession,
+  sendSessionMessage: bridgeSendSessionMessage,
+  ensurePanelUrl: bridgeEnsurePanelUrl,
+  onBridgeEvent: bridgeClient.onEvent,
+  closeBridge: bridgeClient.close,
   pollIntervalMs: DEFAULT_POLL_MS,
   eventDebounceMs: DEFAULT_EVENT_DEBOUNCE_MS,
   eventMinGapMs: DEFAULT_EVENT_MIN_GAP_MS,
@@ -880,18 +1470,34 @@ let deps = {
 // spawning real `sideby`, `orca`, or clipboard subprocesses.
 export function setWorkerDepsForTest(overrides) {
   preferredOrcaBin = null
+  if (!overrides) bridgeClient.close()
   deps = {
-    readSessions: overrides?.readSessions ?? defaultReadSessions,
+    readSessions: overrides?.readSessions ?? bridgeReadSessions,
     readOrcaCliAgents: overrides?.readOrcaCliAgents ?? defaultReadOrcaCliAgents,
-    readOrcaChats: overrides?.readOrcaChats ?? defaultReadOrcaChats,
-    setOrcaTarget: overrides?.setOrcaTarget ?? defaultSetOrcaTarget,
-    setOrcaAutoTag: overrides?.setOrcaAutoTag ?? defaultSetOrcaAutoTag,
-    tagOrcaChat: overrides?.tagOrcaChat ?? defaultTagOrcaChat,
+    readOrcaChats: overrides?.readOrcaChats ?? bridgeReadOrcaChats,
+    setOrcaTarget: overrides?.setOrcaTarget ?? bridgeSetOrcaTarget,
+    setOrcaAutoTag: overrides?.setOrcaAutoTag ?? bridgeSetOrcaAutoTag,
+    tagOrcaChat: overrides?.tagOrcaChat ?? bridgeTagOrcaChat,
+    launchOrcaChat: overrides?.launchOrcaChat ?? bridgeLaunchOrcaChat,
+    refreshOrcaQuota: overrides?.refreshOrcaQuota ?? bridgeRefreshOrcaQuota,
     copyText: overrides?.copyText ?? defaultCopyText,
     openPanel: overrides?.openPanel ?? defaultOpenPanel,
     openInOrca: overrides?.openInOrca ?? defaultOpenInOrca,
+    openUrlInOrca: overrides?.openUrlInOrca ?? defaultOpenUrlInOrca,
     searchHistory: overrides?.searchHistory ?? defaultSearchHistory,
+    listHistory: overrides?.listHistory ?? bridgeListHistory,
+    listHistoryProjects: overrides?.listHistoryProjects ?? bridgeListHistoryProjects,
+    showHistory: overrides?.showHistory ?? bridgeShowHistory,
     resumeHistory: overrides?.resumeHistory ?? defaultResumeHistory,
+    readMeta: overrides?.readMeta ?? bridgeReadMeta,
+    startToolScan: overrides?.startToolScan ?? bridgeStartToolScan,
+    cancelToolScan: overrides?.cancelToolScan ?? bridgeCancelToolScan,
+    clearHistoryIndex: overrides?.clearHistoryIndex ?? bridgeClearHistoryIndex,
+    restartSession: overrides?.restartSession ?? bridgeRestartSession,
+    sendSessionMessage: overrides?.sendSessionMessage ?? bridgeSendSessionMessage,
+    ensurePanelUrl: overrides?.ensurePanelUrl ?? bridgeEnsurePanelUrl,
+    onBridgeEvent: overrides?.onBridgeEvent ?? bridgeClient.onEvent,
+    closeBridge: overrides?.closeBridge ?? bridgeClient.close,
     pollIntervalMs: overrides?.pollIntervalMs ?? DEFAULT_POLL_MS,
     eventDebounceMs: overrides?.eventDebounceMs ?? DEFAULT_EVENT_DEBOUNCE_MS,
     eventMinGapMs: overrides?.eventMinGapMs ?? DEFAULT_EVENT_MIN_GAP_MS,
@@ -910,6 +1516,7 @@ export default function activate(orca) {
   const disposables = []
   let lastWorkspaceId = null
   let lastWorkspaceName = null
+  let lastWorkspacePath = null
   let lastSnapshot = null
   let lastSnapshotJson = ''
   let lastStatusBarJson = ''
@@ -921,6 +1528,7 @@ export default function activate(orca) {
   let historyTargets = new Map()
   let openAccounts = new Map()
   let liveKeys = new Set()
+  let liveStatusByKey = new Map()
   let sessionProblems = []
   const resuming = new Map()
   let historySearch = null
@@ -944,6 +1552,7 @@ export default function activate(orca) {
   let lastOrcaChats = null
   let lastOrcaChatsById = null
   let lastOrcaChatsAt = 0
+  let pendingOpenAgyPickerUntil = 0
   let eventTimer = null
   let disposed = false
   const seenChatOrder = new Map()
@@ -999,6 +1608,7 @@ export default function activate(orca) {
     let workspacePath = null
     const workspaceById = new Map()
     const workspacePaths = []
+    const folderWorkspacePaths = new Set()
     let agents = []
 
     const [wsListRes, agentsRes] = await Promise.all([
@@ -1014,7 +1624,10 @@ export default function activate(orca) {
       for (const w of wsListRes.workspaces) {
         if (typeof w?.id === 'string' && typeof w?.path === 'string' && w.path) {
           workspaceById.set(w.id, w.path)
-          if (w.hostId === 'local' || w.hostId === null || w.hostId === undefined) workspacePaths.push(w.path)
+          if (w.hostId === 'local' || w.hostId === null || w.hostId === undefined) {
+            workspacePaths.push(w.path)
+            if (w.kind === 'folder') folderWorkspacePaths.add(normalizePath(w.path))
+          }
         }
       }
       const ws = wsListRes.workspaces.find((w) => w?.id === workspaceId)
@@ -1025,7 +1638,15 @@ export default function activate(orca) {
       agents = agentsRes.agents
     }
 
-    return { workspaceId, workspaceName, workspacePath, workspaceById, workspacePaths, agents }
+    return {
+      workspaceId,
+      workspaceName,
+      workspacePath,
+      workspaceById,
+      workspacePaths,
+      folderWorkspacePaths,
+      agents,
+    }
   }
 
   async function updateStatusBar(snapshot) {
@@ -1178,8 +1799,26 @@ export default function activate(orca) {
     const nextOpenTargets = new Map()
     const nextOpenAccounts = new Map()
     const nextLiveKeys = new Set()
+    const nextLiveStatusByKey = new Map()
     const liveOrcaIds = new Set()
     const orderById = new Map()
+    // WHY: merge local worktree paths from `orca agent list` so active Orca worktrees still resolve even when `workspace.list` truncates (ADR-0129).
+    const allWorkspacePaths = [...orcaCtx.workspacePaths]
+    const seenWorkspacePaths = new Set(allWorkspacePaths.map(normalizePath).filter(Boolean))
+    const allFolderPaths = new Set(orcaCtx.folderWorkspacePaths)
+    if (Array.isArray(cliAgents)) {
+      for (const a of cliAgents) {
+        if (a?.hostId && a.hostId !== 'local') continue
+        const wtPath = cwdFromWorktreeId(a?.worktreeId)
+        const norm = normalizePath(wtPath)
+        if (!norm) continue
+        if (String(a?.worktreeId ?? '').startsWith('folder:')) allFolderPaths.add(norm)
+        if (!seenWorkspacePaths.has(norm)) {
+          seenWorkspacePaths.add(norm)
+          allWorkspacePaths.push(wtPath)
+        }
+      }
+    }
 
     const validRaw = rawSessions.filter((s) => typeof s?.sessionId === 'string' && s.sessionId.length > 0)
     const transcriptTimes = await Promise.all(validRaw.map((s) => readFileCreatedMs(s.transcript)))
@@ -1275,22 +1914,31 @@ export default function activate(orca) {
           bindingState = 'bound'
         }
       }
-      const openTarget = openTargetFor(s, orcaCtx.workspacePaths)
-      if (openTarget) nextOpenTargets.set(s.sessionId, openTarget)
-      if (typeof s.account === 'string' && s.account) {
-        if (openTarget) nextOpenAccounts.set(s.sessionId, s.account)
-        nextLiveKeys.add(historyKey(s))
+      const openTarget = openTargetFor(s, allWorkspacePaths)
+      if (openTarget) {
+        if (openTarget.kind === 'workspace' && allFolderPaths.has(normalizePath(openTarget.path))) {
+          nextOpenTargets.set(s.sessionId, { ...openTarget, isFolder: true })
+        } else {
+          nextOpenTargets.set(s.sessionId, openTarget)
+        }
       }
       const panelSession = toPanelSession(s, {
         openKind: openTarget?.kind,
         isCurrent: currentId !== null && s.sessionId === currentId,
         inWorkspace: isInWorkspacePath(s.cwd, orcaCtx.workspacePath),
+        workspaceName: orcaCtx.workspaceName,
         agentTitle: findMatchedAgentTitle(s, orcaCtx.agents),
         accountBadge,
         bindingState,
         canTag,
         ...(canTag && oid ? { tagKey: s.sessionId } : {}),
       })
+      if (typeof s.account === 'string' && s.account) {
+        const hk = historyKey(s)
+        if (openTarget) nextOpenAccounts.set(s.sessionId, s.account)
+        nextLiveKeys.add(hk)
+        nextLiveStatusByKey.set(hk, { status: panelSession.status, openKind: openTarget?.kind ?? '' })
+      }
       if (canTag && oid) {
         tagKey = panelSession.sessionId
         nextTagTargets.set(tagKey, {
@@ -1359,9 +2007,14 @@ export default function activate(orca) {
       if (!entry) continue
       mapped.push(entry.panelSession)
       if (entry.panelSession.cwd) {
+        const wsTargetPath =
+          deepestWorkspace(entry.panelSession.cwd, allWorkspacePaths) || entry.panelSession.cwd
+        const isFolder =
+          String(a?.worktreeId ?? '').startsWith('folder:') || allFolderPaths.has(normalizePath(wsTargetPath))
         nextOpenTargets.set(entry.panelSession.sessionId, {
           kind: 'workspace',
-          path: deepestWorkspace(entry.panelSession.cwd, orcaCtx.workspacePaths) || entry.panelSession.cwd,
+          path: wsTargetPath,
+          ...(isFolder ? { isFolder: true } : {}),
         })
       }
       // WHY: freeze each Orca-only Chat's initial sort key across refreshes so background `updatedAt` ticks never shift rows under the cursor (ADR-0088).
@@ -1388,26 +2041,18 @@ export default function activate(orca) {
     openTargets = nextOpenTargets
     openAccounts = nextOpenAccounts
     liveKeys = nextLiveKeys
+    liveStatusByKey = nextLiveStatusByKey
     const orcaChat =
-      chatsInfo && !rawResult?.error
-        ? {
-            supported: true,
-            target: chatsInfo.target,
-            options: Array.isArray(chatsInfo.options) ? chatsInfo.options : [],
-            autoTag: Boolean(chatsInfo.autoTag),
-            shimActive: Boolean(chatsInfo.shimActive),
-            orcaManagedConflict: chatsInfo.orcaManagedConflict ?? null,
-            chatAgySignedOut: chatsInfo.chatAgySignedOut ?? null,
-            agyAccountCount: Number(chatsInfo.agyAccountCount) || 0,
-          }
-        : { supported: false, agyAccountCount: 0 }
+      chatsInfo && !rawResult?.error ? projectOrcaChat(chatsInfo) : { supported: false, agyAccountCount: 0 }
     const snapshot = {
       sessions,
       workspaceName: orcaCtx.workspaceName,
+      ...(orcaCtx.workspacePath ? { workspacePath: orcaCtx.workspacePath } : {}),
       orcaChat,
       error: typeof rawResult?.error === 'string' ? rawResult.error : null,
       updatedAt: Date.now(),
     }
+    lastWorkspacePath = orcaCtx.workspacePath ?? null
     const contentKey = JSON.stringify({
       sessions: snapshot.sessions,
       workspaceName: snapshot.workspaceName,
@@ -1529,13 +2174,94 @@ export default function activate(orca) {
     eventTimer.unref?.()
   }
 
+  function recordHistoryTarget(raw, row) {
+    if (historyTargets.size >= MAX_HISTORY_TARGETS && !historyTargets.has(row.key)) {
+      const oldest = historyTargets.keys().next().value
+      if (oldest !== undefined) historyTargets.delete(oldest)
+    }
+    historyTargets.set(row.key, {
+      row,
+      account: typeof raw?.account === 'string' ? raw.account : '',
+      reference: typeof raw?.reference === 'string' ? raw.reference : '',
+      continueCommand: typeof raw?.continueCommand === 'string' ? raw.continueCommand : '',
+    })
+  }
+
+  function projectHistoryRows(rawList, replaceTargets) {
+    if (replaceTargets) historyTargets = new Map()
+    const rows = []
+    const liveInfo = { liveKeys, liveStatusByKey }
+    for (const r of rawList) {
+      const row = toPanelHistoryRow(r, openTargets, openAccounts, liveInfo)
+      if (!row) continue
+      if (row.action === 'resume' && Date.now() - (resuming.get(row.key) ?? 0) < RESUME_GUARD_MS)
+        row.action = 'started'
+      recordHistoryTarget(r, row)
+      rows.push(row)
+    }
+    return rows
+  }
+
+  let historyListAbort = null
+  let cachedMeta = null
+  let cachedMetaAt = 0
+  async function readMetaCached() {
+    if (cachedMeta && Date.now() - cachedMetaAt < 60_000) return cachedMeta
+    const res = await deps.readMeta(controller.signal).catch(() => null)
+    if (res?.ok && res.data) {
+      cachedMeta = {
+        families: Array.isArray(res.data.families) ? res.data.families : [],
+        accounts: Array.isArray(res.data.accounts) ? res.data.accounts : [],
+      }
+      cachedMetaAt = Date.now()
+      return cachedMeta
+    }
+    return cachedMeta ?? { families: [], accounts: [] }
+  }
+
+  const unsubBridge = deps.onBridgeEvent((ev) => {
+    if (disposed || ev?.event !== 'tools.progress') return
+    const rawHits = Array.isArray(ev.hits) ? ev.hits : []
+    const hits = projectHistoryRows(rawHits, false)
+    orca.panels.post('history.tools', {
+      job: typeof ev.job === 'string' ? ev.job : '',
+      done: Number(ev.done) || 0,
+      total: Number(ev.total) || 0,
+      hits,
+      finished: Boolean(ev.finished),
+      cancelled: Boolean(ev.cancelled),
+      ...(typeof ev.error === 'string' ? { error: ev.error } : {}),
+    })
+  })
+  disposables.push({ dispose: unsubBridge })
+
+  orca.panels.handle('bootstrap', async () => {
+    const [snapshot, meta] = await Promise.all([
+      lastSnapshot && Date.now() - lastSnapshot.updatedAt < FRESH_SNAPSHOT_MS
+        ? Promise.resolve(lastSnapshot)
+        : refresh(false, undefined, false, { joinInFlight: true }),
+      readMetaCached(),
+    ])
+    const openAgyPicker = pendingOpenAgyPickerUntil > Date.now()
+    if (openAgyPicker) pendingOpenAgyPickerUntil = 0
+    return {
+      snapshot,
+      meta,
+      ...(lastWorkspacePath ? { workspacePath: lastWorkspacePath } : {}),
+      ...(openAgyPicker ? { openAgyPicker: true } : {}),
+    }
+  })
+
   orca.panels.handle('sessions.list', async () => {
     if (lastSnapshot && Date.now() - lastSnapshot.updatedAt < FRESH_SNAPSHOT_MS) {
       return lastSnapshot
     }
     return refresh(false, undefined, false, { joinInFlight: true })
   })
-  orca.panels.handle('sessions.refresh', async () => refresh(true, undefined, true))
+  orca.panels.handle('sessions.refresh', async () => {
+    cachedMetaAt = 0
+    return refresh(true, undefined, true)
+  })
   orca.panels.handle('sessions.copy', async (input) => {
     const sessionId = typeof input?.sessionId === 'string' ? input.sessionId : ''
     const as = input?.as === 'id' ? 'id' : 'reference'
@@ -1572,8 +2298,20 @@ export default function activate(orca) {
     if (!target) {
       return { ok: false, error: 'This session does not run in Orca. Switch to the app it runs in.' }
     }
+    if (target.isFolder) {
+      return {
+        ok: false,
+        error: 'Folder workspaces cannot be activated from the CLI yet. Open it from the Orca sidebar.',
+      }
+    }
     const res = await deps.openInOrca(target)
     if (res?.ok) return { ok: true, kind: target.kind }
+    if (res?.folderUnsupported) {
+      return {
+        ok: false,
+        error: 'Folder workspaces cannot be activated from the CLI yet. Open it from the Orca sidebar.',
+      }
+    }
     void refresh(true, undefined, true)
     return {
       ok: false,
@@ -1584,6 +2322,185 @@ export default function activate(orca) {
           : 'That workspace is gone from Orca. List refreshed.'
         : 'Orca did not switch. Make sure Orca is open, then try again.',
     }
+  })
+
+  orca.panels.handle('sessions.restart', async (input) => {
+    const sessionId = typeof input?.sessionId === 'string' ? input.sessionId : ''
+    const account = typeof input?.account === 'string' ? input.account : ''
+    if (!sessionId || !account) return { ok: false, error: 'Missing session id or account.' }
+    const res = await deps.restartSession(
+      { sessionId, account, apply: input?.apply === true },
+      controller.signal,
+    )
+    if (!res?.ok) return { ok: false, error: res?.error || 'Could not restart session.' }
+    if (input?.apply === true) void refresh(true, undefined, true)
+    return { ok: true, ...(res.data ?? {}) }
+  })
+
+  orca.panels.handle('sessions.send', async (input) => {
+    const sessionId = typeof input?.sessionId === 'string' ? input.sessionId : ''
+    const text = typeof input?.text === 'string' ? input.text.trim() : ''
+    const lang = input?.lang === 'zh' ? 'zh' : 'en'
+    if (!sessionId || !text) return { ok: false, error: 'Write a message first.' }
+    const res = await deps.sendSessionMessage({ sessionId, text, lang }, controller.signal)
+    if (!res?.ok) return { ok: false, error: res?.error || 'Could not send message.' }
+    const pasteLine = typeof res.data?.pasteLine === 'string' ? res.data.pasteLine : ''
+    const copied = pasteLine ? await deps.copyText(pasteLine) : false
+    return {
+      ok: true,
+      status: res.data?.status ?? 'delivered',
+      ...(typeof res.data?.note === 'string' ? { note: res.data.note } : {}),
+      ...(pasteLine ? { pasteLine, copied } : {}),
+    }
+  })
+
+  orca.panels.handle('history.list', async (input) => {
+    const append = input?.append === true
+    if (!append) historyListAbort?.abort()
+    const reqCtrl = new AbortController()
+    if (!append) historyListAbort = reqCtrl
+    const onStop = () => reqCtrl.abort()
+    controller.signal.addEventListener('abort', onStop, { once: true })
+    try {
+      const q = {
+        ...(typeof input?.q === 'string' && input.q.trim() ? { q: input.q.trim() } : {}),
+        ...(typeof input?.since === 'string' && input.since ? { since: input.since } : {}),
+        ...(typeof input?.family === 'string' && input.family ? { family: input.family } : {}),
+        ...(typeof input?.account === 'string' && input.account ? { account: input.account } : {}),
+        ...(typeof input?.project === 'string' && input.project ? { project: input.project } : {}),
+        ...(typeof input?.category === 'string' && input.category ? { category: input.category } : {}),
+        ...(typeof input?.group === 'string' && input.group ? { group: input.group } : {}),
+        ...(Array.isArray(input?.collapsed) ? { collapsed: input.collapsed } : {}),
+        ...(input?.scripts === true ? { scripts: true } : {}),
+        limit: Number.isInteger(input?.limit) && input.limit > 0 ? Math.min(input.limit, 200) : HISTORY_LIMIT,
+        ...(Number.isInteger(input?.offset) && input.offset > 0 ? { offset: input.offset } : {}),
+        lang: input?.lang === 'zh' ? 'zh' : 'en',
+      }
+      const res = await deps.listHistory(q, reqCtrl.signal)
+      if (reqCtrl.signal.aborted || res?.cancelled) return { ok: false, cancelled: true }
+      if (!res?.ok) return { ok: false, error: res?.error || 'sideby history failed.' }
+      const raw = Array.isArray(res.data?.sessions) ? res.data.sessions : []
+      const rows = projectHistoryRows(raw, !append)
+      const stateStr =
+        typeof res.data?.state === 'string' ? res.data.state : (res.data?.index?.state ?? 'ready')
+      const progress = res.data?.progress ?? res.data?.index?.progress
+      const sources = Array.isArray(res.data?.sources)
+        ? res.data.sources.map((s) => ({
+            accountLabel: s.accountLabel ?? s.account ?? '',
+            family: s.family ?? '',
+            sessions: Number(s.sessions) || 0,
+            ...(s.failed ? { failed: Number(s.failed) } : {}),
+            ...(typeof s.reason === 'string' ? { reason: s.reason } : {}),
+            ...(typeof s.note === 'string' ? { note: s.note } : {}),
+          }))
+        : []
+      return {
+        ok: true,
+        rows,
+        total: Number.isFinite(res.data?.total) ? res.data.total : rows.length,
+        ...(Array.isArray(res.data?.groups) ? { groups: res.data.groups } : {}),
+        state: stateStr,
+        ...(progress ? { progress } : {}),
+        sources,
+        problems: Array.isArray(res.data?.problems) ? res.data.problems : [],
+      }
+    } finally {
+      controller.signal.removeEventListener('abort', onStop)
+      if (historyListAbort === reqCtrl) historyListAbort = null
+    }
+  })
+
+  orca.panels.handle('history.projects', async (input) => {
+    const q = {
+      ...(typeof input?.since === 'string' && input.since ? { since: input.since } : {}),
+      ...(typeof input?.family === 'string' && input.family ? { family: input.family } : {}),
+      ...(typeof input?.account === 'string' && input.account ? { account: input.account } : {}),
+      ...(input?.scripts === true ? { scripts: true } : {}),
+    }
+    const res = await deps.listHistoryProjects(q, controller.signal)
+    if (!res?.ok) return { ok: false, error: res?.error || 'Could not load projects.' }
+    return {
+      ok: true,
+      projects: Array.isArray(res.data?.projects) ? res.data.projects : [],
+      ...(res.data?.categories ? { categories: res.data.categories } : {}),
+      problems: Array.isArray(res.data?.problems) ? res.data.problems : [],
+    }
+  })
+
+  orca.panels.handle('history.show', async (input) => {
+    const key = typeof input?.key === 'string' ? input.key : ''
+    const target = key ? historyTargets.get(key) : null
+    const id = target?.row.sessionId || (typeof input?.sessionId === 'string' ? input.sessionId : '')
+    const account = target?.account || (typeof input?.account === 'string' ? input.account : '')
+    if (!id) return { ok: false, error: 'Missing session id.' }
+    const params = {
+      id,
+      ...(account ? { account } : {}),
+      ...(Number.isInteger(input?.before) && input.before >= 0 ? { before: input.before } : {}),
+      ...(Number.isInteger(input?.limit) && input.limit > 0 ? { limit: Math.min(input.limit, 200) } : {}),
+      lang: input?.lang === 'zh' ? 'zh' : 'en',
+    }
+    const res = await deps.showHistory(params, controller.signal)
+    if (!res?.ok) return { ok: false, error: res?.error || 'Could not read conversation.', code: res?.code }
+    const rawSession = res.data?.session
+    const owner = rawSession?.sessionId ? openAccounts.get(rawSession.sessionId) : undefined
+    const isLiveKnown =
+      Boolean(rawSession?.live) ||
+      Boolean(target?.row?.live) ||
+      (Boolean(rawSession?.sessionId) &&
+        (openTargets.has(rawSession.sessionId) || copyTargets.has(rawSession.sessionId)) &&
+        (!owner || !rawSession?.account || owner === rawSession.account))
+    const enrichedSession =
+      rawSession && isLiveKnown && !rawSession.live ? { ...rawSession, live: true } : rawSession
+    const row = enrichedSession
+      ? toPanelHistoryRow(enrichedSession, openTargets, openAccounts, { liveKeys, liveStatusByKey })
+      : target?.row
+    if (enrichedSession && row) recordHistoryTarget(enrichedSession, row)
+    // WHY: strip transcript paths and commands before sending the session metadata to the frame (ADR-0129).
+    const messages = Array.isArray(res.data?.messages)
+      ? res.data.messages.map((m) => ({
+          n: m.n,
+          role: m.role,
+          text: typeof m.text === 'string' ? m.text : '',
+          ...(typeof m.at === 'string' ? { at: m.at } : {}),
+          ...(typeof m.tool === 'string' && m.tool ? { tool: m.tool } : {}),
+          ...(Array.isArray(m.tools) ? { tools: m.tools } : {}),
+        }))
+      : []
+    return {
+      ok: true,
+      session: row,
+      messages,
+      total: Number(res.data?.session?.messages ?? res.data?.total) || messages.length,
+      ...(res.data?.before !== undefined ? { before: res.data.before } : {}),
+    }
+  })
+
+  orca.panels.handle('history.tools.start', async (input) => {
+    const res = await deps.startToolScan(input ?? {}, controller.signal)
+    if (!res?.ok) return { ok: false, error: res?.error || 'Could not start tool-output search.' }
+    return { ok: true, job: res.data?.job ?? '' }
+  })
+
+  orca.panels.handle('history.tools.cancel', async (input) => {
+    const res = await deps.cancelToolScan(typeof input?.job === 'string' ? input.job : '', controller.signal)
+    return { ok: Boolean(res?.ok), stopped: Boolean(res?.data?.stopped) }
+  })
+
+  orca.panels.handle('history.index.clear', async () => {
+    const res = await deps.clearHistoryIndex(controller.signal)
+    if (!res?.ok) return { ok: false, error: res?.error || 'Could not clear history index.' }
+    return { ok: true, state: res.data?.state ?? 'building' }
+  })
+
+  orca.panels.handle('panel.openFull', async () => {
+    const res = await deps.ensurePanelUrl(controller.signal)
+    const url = typeof res?.data?.url === 'string' ? res.data.url : ''
+    if (!res?.ok || !url) {
+      return { ok: false, error: res?.error || 'Could not start the local sideby panel.' }
+    }
+    const openedInOrca = await deps.openUrlInOrca(url)
+    return { ok: true, openedIn: openedInOrca ? 'orca-tab' : 'external-needed', url }
   })
 
   orca.panels.handle('history.search', async (input) => {
@@ -1599,23 +2516,7 @@ export default function activate(orca) {
       if (search.signal.aborted) return { ok: false, cancelled: true }
       if (!res?.ok) return { ok: false, error: res?.error || 'sideby history failed.' }
       const raw = Array.isArray(res.data?.sessions) ? res.data.sessions : []
-      const rows = []
-      const targets = new Map()
-      for (const r of raw) {
-        const row = toPanelHistoryRow(r, openTargets, openAccounts)
-        if (!row) continue
-        if (row.action === 'resume' && Date.now() - (resuming.get(row.key) ?? 0) < RESUME_GUARD_MS)
-          row.action = 'started'
-        targets.set(row.key, {
-          row,
-          account: typeof r.account === 'string' ? r.account : '',
-          reference: typeof r.reference === 'string' ? r.reference : '',
-          continueCommand: typeof r.continueCommand === 'string' ? r.continueCommand : '',
-        })
-        rows.push(row)
-      }
-      // WHY: the panel shows only the newest page, so only its rows need a target.
-      historyTargets = targets
+      const rows = projectHistoryRows(raw, true)
       const state = typeof res.data?.index?.state === 'string' ? res.data.index.state : ''
       const p = res.data?.index?.progress
       const progress =
@@ -1638,21 +2539,47 @@ export default function activate(orca) {
     const target = historyTargets.get(typeof input?.key === 'string' ? input.key : '')
     if (!target)
       return { ok: false, copied: false, text: '', error: 'Search again: this result is no longer known.' }
-    const copied = await deps.copyText(target.reference || safeHistoryReference(target.row))
-    return { ok: true, copied, text: copied ? '' : safeHistoryReference(target.row), label: target.row.title }
+    const as = input?.as === 'continue' ? 'continue' : input?.as === 'id' ? 'id' : 'reference'
+    const value =
+      as === 'continue'
+        ? target.continueCommand
+        : as === 'id'
+          ? target.row.sessionId
+          : target.reference || safeHistoryReference(target.row)
+    if (!value) return { ok: false, copied: false, text: '', error: 'No command available for this session.' }
+    const copied = await deps.copyText(value)
+    const fallback = as === 'reference' ? safeHistoryReference(target.row) : value
+    return { ok: true, copied, text: copied ? '' : fallback, label: target.row.title, as }
   })
 
   orca.panels.handle('history.open', async (input) => {
     const target = historyTargets.get(typeof input?.key === 'string' ? input.key : '')
-    if (!target) return { ok: false, error: 'Search again: this result is no longer known.' }
-    const { sessionId } = target.row
+    const sessionId =
+      target?.row.sessionId || (typeof input?.sessionId === 'string' ? input.sessionId.trim() : '')
+    const account = target?.account || (typeof input?.account === 'string' ? input.account.trim() : '')
+    if (!sessionId) return { ok: false, error: 'Search again: this result is no longer known.' }
+    if (!lastSnapshot) {
+      await refresh(false, undefined, false, { joinInFlight: true })
+    }
     const open = openTargets.get(sessionId)
     const owner = openAccounts.get(sessionId)
-    if (!open || (owner && owner !== target.account)) {
+    if (!open || (owner && account && owner !== account)) {
       return { ok: false, error: 'This session does not run in Orca now. Search again.' }
+    }
+    if (open.isFolder) {
+      return {
+        ok: false,
+        error: 'Folder workspaces cannot be activated from the CLI yet. Open it from the Orca sidebar.',
+      }
     }
     const res = await deps.openInOrca(open)
     if (res?.ok) return { ok: true, kind: open.kind }
+    if (res?.folderUnsupported) {
+      return {
+        ok: false,
+        error: 'Folder workspaces cannot be activated from the CLI yet. Open it from the Orca sidebar.',
+      }
+    }
     void refresh(true, undefined, true)
     return {
       ok: false,
@@ -1691,7 +2618,9 @@ export default function activate(orca) {
       resuming.delete(key)
       return { ok: false, started: true, error: 'It is running already. Search again to get Open.' }
     }
-    const res = await deps.resumeHistory(sessionId, target.account, controller.signal)
+    const surface = input?.surface === 'chat' || input?.surface === 'terminal' ? input.surface : undefined
+    const lang = input?.lang === 'zh' ? 'zh' : 'en'
+    const res = await deps.resumeHistory(sessionId, target.account, controller.signal, surface, lang)
     if (res?.ok && res.data?.opened === true) {
       target.row.action = 'started'
       void refresh(true, undefined, true)
@@ -1755,6 +2684,101 @@ export default function activate(orca) {
     }
   })
 
+  orca.panels.handle('orca.launchChat', async (input) => {
+    const account =
+      typeof input?.account === 'string' && input.account.trim() ? input.account.trim() : undefined
+    const cwd =
+      typeof input?.cwd === 'string' && input.cwd.trim() ? input.cwd.trim() : lastWorkspacePath || undefined
+    const worktree =
+      typeof input?.worktree === 'string' && input.worktree.trim() ? input.worktree.trim() : undefined
+    const workspaceName =
+      typeof input?.workspaceName === 'string' && input.workspaceName.trim()
+        ? input.workspaceName.trim()
+        : lastWorkspaceName || undefined
+    const params = {
+      ...(account ? { account } : {}),
+      ...(cwd ? { cwd } : {}),
+      ...(worktree ? { worktree } : {}),
+      ...(workspaceName ? { workspaceName } : {}),
+    }
+    const res = await deps.launchOrcaChat(params, controller.signal)
+    if (!res?.ok) {
+      return {
+        ok: false,
+        reason: 'failed',
+        detail: res?.error || 'Could not open Antigravity Chat in Orca.',
+      }
+    }
+    const data = res.data
+    if (!data || typeof data !== 'object' || data.ok !== true) {
+      return {
+        ok: false,
+        reason: typeof data?.reason === 'string' && data.reason ? data.reason : 'failed',
+        detail:
+          typeof data?.detail === 'string' && data.detail
+            ? data.detail
+            : typeof data?.error === 'string' && data.error
+              ? data.error
+              : 'Could not open Antigravity Chat in Orca.',
+      }
+    }
+    void refresh(true, undefined, true)
+    return {
+      ok: true,
+      ...(typeof data.account === 'string' ? { account: data.account } : {}),
+      ...(typeof data.accountLabel === 'string' ? { accountLabel: data.accountLabel } : {}),
+      ...(data.defaultMode === 'auto' || data.defaultMode === 'pinned'
+        ? { defaultMode: data.defaultMode }
+        : {}),
+      ...(typeof data.defaultLabel === 'string' ? { defaultLabel: data.defaultLabel } : {}),
+      ...(typeof data.worktree === 'string' ? { worktree: data.worktree } : {}),
+      ...(typeof data.worktreeName === 'string' ? { worktreeName: data.worktreeName } : {}),
+      ...(typeof data.workspaceLabel === 'string' ? { workspaceLabel: data.workspaceLabel } : {}),
+      worktreeFallback: Boolean(data.worktreeFallback),
+    }
+  })
+
+  orca.panels.handle('orca.refreshQuota', async () => {
+    const res = await deps.refreshOrcaQuota(controller.signal)
+    if (!res?.ok || !res.data || res.data.ok === false) {
+      return {
+        ok: false,
+        error: res?.data?.detail || res?.data?.error || res?.error || 'Could not refresh Antigravity quota.',
+      }
+    }
+    const rawChat = res.data.orcaChat
+    const orcaChat = rawChat
+      ? projectOrcaChat(rawChat)
+      : (lastSnapshot?.orcaChat ?? { supported: false, agyAccountCount: 0 })
+    if (rawChat) {
+      lastOrcaChats = rawChat
+      lastOrcaChatsAt = Date.now()
+    }
+    if (lastSnapshot && !disposed) {
+      lastSnapshot = { ...lastSnapshot, orcaChat, updatedAt: Date.now() }
+      lastSnapshotJson = JSON.stringify({
+        sessions: lastSnapshot.sessions,
+        workspaceName: lastSnapshot.workspaceName,
+        orcaChat: lastSnapshot.orcaChat,
+        error: lastSnapshot.error,
+      })
+      await updateStatusBar(lastSnapshot)
+      orca.panels.post('sessions.updated', lastSnapshot)
+    }
+    return {
+      ok: true,
+      orcaChat,
+      refreshedAt:
+        typeof res.data.refreshedAt === 'string' && res.data.refreshedAt
+          ? res.data.refreshedAt
+          : (orcaChat.quotaUpdatedAt ?? new Date().toISOString()),
+      cooledDown: Boolean(res.data.cooledDown),
+      ...(typeof res.data.retryAfterMs === 'number' && Number.isFinite(res.data.retryAfterMs)
+        ? { retryAfterMs: res.data.retryAfterMs }
+        : {}),
+    }
+  })
+
   orca.commands.register('sideby-sessions.copy-current', async () => {
     const snapshot = await refresh(true, undefined, true)
     const current = snapshot.sessions.find((s) => s.isCurrent)
@@ -1785,7 +2809,9 @@ export default function activate(orca) {
   })
 
   orca.commands.register('sideby-sessions.open-panel', async () => {
+    pendingOpenAgyPickerUntil = Date.now() + OPEN_PICKER_TTL_MS
     const opened = await deps.openPanel()
+    if (!disposed) orca.panels.post('agy.openPicker', { at: Date.now() })
     return opened ? 'Opened sideby Sessions.' : 'Could not open the sideby Sessions panel.'
   })
 
@@ -1833,12 +2859,14 @@ export default function activate(orca) {
   activeCleanup = () => {
     disposed = true
     controller.abort()
+    historyListAbort?.abort()
     if (timer) clearInterval(timer)
     if (eventTimer) {
       clearTimeout(eventTimer)
       eventTimer = null
     }
     for (const d of disposables) d?.dispose?.()
+    deps.closeBridge?.()
     activeCleanup = null
   }
 

@@ -56,7 +56,8 @@ src/
 │                   orca-chat.ts (Orca Chat CLI adapter, ADR-0088), orca-chat-bindings.ts (sticky `agy` Chat bindings, ADR-0091/0096),
 │                   orca-chat-launch.ts (prompt-hash intents & Chat launch, ADR-0098), orca-shim.ts (opt-in `agy` PATH shim, ADR-0096),
 │                   orca-terminals.ts (session terminal lookup, ADR-0101), orca-open.ts (`orca open`, ADR-0111),
-│                   orca-launch-link.ts (Orca Launch Links, ADR-0114/0115), orca-plugin.ts (Orca sideby-sessions plugin sync, ADR-0119)
+│                   orca-launch-link.ts (Orca Launch Links, ADR-0114/0115), orca-plugin.ts (Orca sideby-sessions plugin sync, ADR-0119),
+                  orca-bridge.ts (warm NDJSON stdio bridge for the Orca HTML panel, ADR-0129)
 │                 Unattended Mode, Progress, Speed & Network Guard:
 │                   desktop-presence.ts (macOS lock/idle probe, ADR-0094),
 │                   unattended.ts, unattended-state.ts, unattended-pending.ts, unattended-retry.ts (ADR-0067),
@@ -112,7 +113,8 @@ mods/claude/      Claude Code mod `sideby run` loads with `--plugin-dir` (§3.32
                   `/sessions` pane; hooks/register.js, tested with `claude plugin test mods/claude`
 mods/pi/          pi extension `sideby run` loads with `-e` (§3.32 step 3b): the prompt's output speed in pi's footer;
                   speed.js, tested from src/families/pi/mod.test.ts (families/pi/mod.ts decides when it is added)
-scripts/          local.ts (`pnpm local`, Local Build, ADR-0024), release.ts (`pnpm release`), leak-check.sh, budget.ts (`pnpm budget`), test-time-reporter.ts (`pnpm test` slow-file warning), demo-home.ts, record-demo.ts (README demo GIF; demo-mark.ts writes its outro mark from brand-mark.ts), shoot-panel.ts (README screenshots), chrome.ts (shared by both), readme-assets.ts (run by `preversion`; manifest.ts formats what its `--mark` writes), sync-skill-version.ts (run by `npm version`), write-build-id.ts (run by `pnpm build`), pin-english-npm-readme.ts (run by `prepublishOnly`, so the npm readme is README.md), design-system.ts (`pnpm design-system`: the Design System's files from the code, into `design-system/dist/`)
+mods/orca/        Orca `sideby-sessions` plugin (ADR-0088, ADR-0116, ADR-0129): `src/worker.mjs` trusted worker + `panel/` isolated HTML panel built by `scripts/build-orca-panel.ts`
+scripts/          local.ts (`pnpm local`, Local Build, ADR-0024), release.ts (`pnpm release`), leak-check.sh, budget.ts (`pnpm budget`), test-time-reporter.ts (`pnpm test` slow-file warning), demo-home.ts, record-demo.ts (README demo GIF; demo-mark.ts writes its outro mark from brand-mark.ts), shoot-panel.ts (README screenshots), chrome.ts (shared by both), readme-assets.ts (run by `preversion`; manifest.ts formats what its `--mark` writes), sync-skill-version.ts (run by `npm version`), write-build-id.ts (run by `pnpm build`), build-orca-panel.ts (builds `mods/orca/panel/` from `panel/src` + `page-logic.ts` + `logos.ts`), pin-english-npm-readme.ts (run by `prepublishOnly`, so the npm readme is README.md), design-system.ts (`pnpm design-system`: the Design System's files from the code, into `design-system/dist/`)
 assets/brand/     the painted mark (Sai, ADR-0064) as PNGs, shipped in the package; core/brand-mark.ts reads them
 docs/             adr/, specs/, plans/, verification/, agents/ (rules for agents), architecture/ (architecture snapshots), grill/ (design interviews), guide/ (user guide, English and .zh-CN.md), assets/ (README banner and screenshots), release.md
 ```

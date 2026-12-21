@@ -16,11 +16,14 @@ import { closeHistory } from './history.ts'
 import { openHistorySession } from './history-open.ts'
 import { readOrcaChatBinding, writeOrcaSetupMeta } from './orca-chat-bindings.ts'
 import {
+  claimOrcaBlankLaunchIntent,
   claimOrcaChatIntent,
   launchAgyInOrcaChat,
+  launchBlankAgyInOrcaChat,
   ORCA_INTENT_TTL_MS,
   removeOrcaChatIntent,
   resolveOrcaWorktree,
+  writeOrcaBlankLaunchIntent,
   writeOrcaChatIntent,
 } from './orca-chat-launch.ts'
 import { applyOrcaSetup, orcaShimDir } from './orca-shim.ts'
@@ -653,6 +656,190 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
         })
         await closeHistory(rt)
       }
+    })
+  })
+
+  it('launches blank single-account Orca Chats with cwd intent, pre-binding, folder workspace fallback, and enriched quota fields', async () => {
+    await withFakeHome(async (h) => {
+      const setup = await seedAgyWithShim(h, { activeShim: true, orcaSurface: 'chat' })
+      await h.write('.gemini/antigravity-cli/antigravity-oauth-token', 'tok-1', 0o600)
+      const obs1 = '2026-12-21T10:00:00.000Z'
+      const obs2 = '2026-12-21T10:05:00.000Z'
+      await h.write(
+        '.local/state/sideby/quota/agy/main.fetched.json',
+        JSON.stringify({
+          version: 1,
+          attemptedAt: obs1,
+          quota: {
+            status: 'ok',
+            observedAt: obs1,
+            source: 'cli',
+            windows: [
+              {
+                name: 'Gemini Models',
+                label: 'Gemini Models',
+                windowMinutes: 300,
+                usedPercent: 85,
+                resetsAt: '2026-12-21T14:00:00.000Z',
+              },
+            ],
+          },
+        }),
+      )
+      await h.write(
+        '.local/state/sideby/quota/agy/002.fetched.json',
+        JSON.stringify({
+          version: 1,
+          attemptedAt: obs2,
+          quota: {
+            status: 'ok',
+            observedAt: obs2,
+            source: 'cli',
+            windows: [
+              {
+                name: 'Gemini Models',
+                label: 'Gemini Models',
+                windowMinutes: 300,
+                usedPercent: 10,
+                resetsAt: '2026-12-21T16:00:00.000Z',
+              },
+            ],
+          },
+        }),
+      )
+
+      const folderDir = h.path('my-folder')
+      await mkdir(folderDir, { recursive: true })
+      const launchCalls: string[][] = []
+      const exec = async (_bin: string, args: readonly string[]) => {
+        if (args[0] === 'worktree' && args[1] === 'list') {
+          return {
+            code: 0,
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                worktrees: [
+                  {
+                    id: 'wt-other',
+                    path: h.path('other-repo'),
+                    displayName: 'other-repo',
+                    lastActivityAt: 10,
+                  },
+                ],
+              },
+            }),
+            stderr: '',
+          }
+        }
+        if (args[0] === 'agent' && args[1] === 'launch') {
+          launchCalls.push([...args])
+          return {
+            code: 0,
+            stdout: JSON.stringify({
+              ok: true,
+              result: { outcome: { kind: 'structured', sessionId: 'blank-chat-1' } },
+            }),
+            stderr: '',
+          }
+        }
+        return { code: 0, stdout: '{"ok":true}', stderr: '' }
+      }
+
+      const rt = await createRuntime({
+        env: h.env,
+        now: () => new Date('2026-12-21T11:00:00.000Z'),
+        desktop: { platform: 'darwin', appDirs: setup.appDirs, exec },
+        orcaShim: setup.orcaShim,
+      })
+
+      const chats = await rt.orcaResolveChats([])
+      checkSchema('orca-chats', JSON.stringify({ schemaVersion: 1, ...chats }))
+      assert.equal(chats.quotaUpdatedAt, obs2)
+      const optMain = chats.options.find((o) => o.ref === 'agy:main')
+      const opt002 = chats.options.find((o) => o.ref === 'agy:002')
+      assert.equal(optMain?.remainingPercent, 15)
+      assert.equal(optMain?.state, 'low')
+      assert.equal(optMain?.resetsAt, '2026-12-21T14:00:00.000Z')
+      assert.equal(opt002?.remainingPercent, 90)
+      assert.equal(opt002?.state, 'ok')
+      assert.equal(opt002?.autoPicked, true)
+
+      const launched = await launchBlankAgyInOrcaChat(rt, {
+        account: 'agy:main',
+        cwd: folderDir,
+        workspaceName: 'my-folder',
+      })
+      assert.equal(launched.ok, true)
+      if (launched.ok) {
+        assert.equal(launched.account, 'agy:main')
+        assert.equal(launched.defaultMode, 'auto')
+        assert.equal(launched.defaultLabel, 'agy002')
+        assert.equal(launched.worktree, `path:${folderDir}`)
+        assert.equal(launched.worktreeName, 'my-folder')
+        assert.equal(launched.workspaceLabel, 'my-folder')
+      }
+      assert.equal(launchCalls.length, 1)
+      assert.equal(
+        launchCalls[0]?.some((a) => a.startsWith('--prompt')),
+        false,
+      )
+
+      const claimed = await claimOrcaBlankLaunchIntent(h.path('.local/state/sideby'), {
+        cwd: folderDir,
+        now: new Date('2026-12-21T11:00:05.000Z'),
+      })
+      assert.equal(claimed?.account, 'agy:main')
+      assert.equal(
+        await claimOrcaBlankLaunchIntent(h.path('.local/state/sideby'), {
+          cwd: folderDir,
+          now: new Date('2026-12-21T11:00:06.000Z'),
+        }),
+        null,
+      )
+      const binding = await readOrcaChatBinding(h.path('.local/state/sideby'), 'blank-chat-1', 'agy')
+      assert.equal(binding, 'agy:main')
+
+      const expiredWrite = await writeOrcaBlankLaunchIntent(h.path('.local/state/sideby'), {
+        account: 'agy:002',
+        cwd: folderDir,
+        now: new Date('2026-12-21T11:00:00.000Z'),
+      })
+      assert.equal((await stat(expiredWrite.path)).mode & 0o777, 0o600)
+      assert.equal(
+        await claimOrcaBlankLaunchIntent(h.path('.local/state/sideby'), {
+          cwd: folderDir,
+          now: new Date('2026-12-21T11:02:00.000Z'),
+        }),
+        null,
+      )
+
+      const noWsExec = async (_bin: string, args: readonly string[]) => {
+        if (args[0] === 'worktree')
+          return { code: 0, stdout: '{"ok":true,"result":{"worktrees":[]}}', stderr: '' }
+        return {
+          code: 1,
+          stdout: JSON.stringify({
+            ok: false,
+            error: { code: 'selector_not_found', message: 'No active workspace' },
+          }),
+          stderr: '',
+        }
+      }
+      const rtNoWs = await createRuntime({
+        env: h.env,
+        now: () => new Date('2026-12-21T11:00:00.000Z'),
+        desktop: { platform: 'darwin', appDirs: setup.appDirs, exec: noWsExec },
+        orcaShim: setup.orcaShim,
+      })
+      const failed = await launchBlankAgyInOrcaChat(rtNoWs, { account: 'agy:002' })
+      assert.equal(failed.ok, false)
+      if (!failed.ok) assert.equal(failed.reason, 'no-workspace')
+      assert.equal(
+        await claimOrcaBlankLaunchIntent(h.path('.local/state/sideby'), {
+          now: new Date('2026-12-21T11:00:05.000Z'),
+        }),
+        null,
+      )
     })
   })
 })

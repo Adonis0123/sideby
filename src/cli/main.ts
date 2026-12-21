@@ -1119,6 +1119,10 @@ export async function main(
     )
     return 1
   }
+  if (first === 'orca-bridge') {
+    const { runOrcaBridge } = await import('../core/orca-bridge.ts')
+    return runOrcaBridge(process.stdin, process.stdout)
+  }
   if (first === '-v' || first === '--version' || first === 'version') {
     const { packageVersion } = await import('../core/version.ts')
     io.out(packageVersion())

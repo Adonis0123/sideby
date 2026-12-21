@@ -1019,9 +1019,12 @@ export interface Runtime {
     orcaManagedConflict: boolean | null
     chatAgySignedOut: boolean | null
     agyAccountCount: number
+    quotaUpdatedAt?: string
   }>
   readContext(): ReadContext
 }
+
+export type OrcaAccountQuotaState = 'ok' | 'low' | 'limited' | 'signed-out' | 'disabled' | 'unknown'
 
 export interface OrcaTargetOption {
   value: string
@@ -1029,6 +1032,11 @@ export interface OrcaTargetOption {
   ref?: string
   disabled?: boolean
   quotaSummary?: string
+  remainingPercent?: number
+  resetsAt?: string
+  quotaObservedAt?: string
+  state?: OrcaAccountQuotaState
+  autoPicked?: boolean
 }
 
 export interface OrcaTargetSummary {
@@ -2198,6 +2206,7 @@ export async function createRuntime(
     options: OrcaTargetOption[]
     agyAccounts: Account[]
     labels: Map<string, string>
+    quotaUpdatedAt?: string
   }> => {
     const fresh = await loadConfig(paths.configFile).catch(() => null)
     if (fresh) {
@@ -2232,18 +2241,59 @@ export async function createRuntime(
           : { status: 'unavailable', reason: 'no-session' }
         const label = labels.get(acc.ref) ?? acc.ref
         let quotaSummary: string | undefined
+        let remainingPercent: number | undefined
+        let resetsAt: string | undefined
+        const quotaObservedAt =
+          typeof store?.quota?.observedAt === 'string' && store.quota.observedAt
+            ? store.quota.observedAt
+            : undefined
         if (store?.quota) {
           const { matchesQuotaWindow, windowReset } = await import('./core/quota-levels.ts')
           const open = store.quota.windows.filter(
             (w) => matchesQuotaWindow(w, group) && !windowReset(w.resetsAt, t),
           )
           if (open.length) {
-            const maxUsed = Math.max(...open.map((w) => Math.min(100, Number(w.usedPercent) || 0)))
+            let limiting = open[0]!
+            let maxUsed = Math.min(100, Number(limiting.usedPercent) || 0)
+            for (const w of open.slice(1)) {
+              const used = Math.min(100, Number(w.usedPercent) || 0)
+              const wReset = w.resetsAt ? Date.parse(w.resetsAt) : Number.POSITIVE_INFINITY
+              const curReset = limiting.resetsAt ? Date.parse(limiting.resetsAt) : Number.POSITIVE_INFINITY
+              if (used > maxUsed || (used === maxUsed && wReset < curReset)) {
+                limiting = w
+                maxUsed = used
+              }
+            }
             const left = Math.max(0, Math.round(100 - maxUsed))
+            remainingPercent = left
+            if (typeof limiting.resetsAt === 'string' && limiting.resetsAt) resetsAt = limiting.resetsAt
             quotaSummary = left === 0 ? 'full' : `${left}% left`
           }
         }
-        return { acc, label, disabled, login, expired, quota, quotaSummary }
+        const state: OrcaAccountQuotaState = disabled
+          ? 'disabled'
+          : login === 'logged-out' || expired
+            ? 'signed-out'
+            : remainingPercent === undefined
+              ? 'unknown'
+              : remainingPercent <= 0
+                ? 'limited'
+                : remainingPercent < 20
+                  ? 'low'
+                  : 'ok'
+        return {
+          acc,
+          label,
+          disabled,
+          login,
+          expired,
+          quota,
+          quotaSummary,
+          remainingPercent,
+          resetsAt,
+          quotaObservedAt,
+          state,
+        }
       }),
     )
 
@@ -2287,18 +2337,52 @@ export async function createRuntime(
           ...(resolvedAccount ? { resolvedAccount, resolvedLabel } : {}),
         }
 
+    let latestObsMs = Number.NEGATIVE_INFINITY
+    let quotaUpdatedAt: string | undefined
+    for (const e of entries) {
+      if (!e.quotaObservedAt) continue
+      const ms = Date.parse(e.quotaObservedAt)
+      if (Number.isFinite(ms) && ms > latestObsMs) {
+        latestObsMs = ms
+        quotaUpdatedAt = e.quotaObservedAt
+      }
+    }
+
+    const resolvedEntry = resolvedAccount ? entries.find((e) => e.acc.ref === resolvedAccount) : undefined
+    const autoState: OrcaAccountQuotaState | undefined = resolvedEntry
+      ? resolvedEntry.state
+      : entries.length
+        ? entries.every((e) => e.disabled)
+          ? 'disabled'
+          : 'signed-out'
+        : undefined
     const autoOptLabel = resolvedLabel ? `Auto → ${resolvedLabel}` : 'Auto'
     const options: OrcaTargetOption[] = [
-      { value: 'auto', label: autoOptLabel },
+      {
+        value: 'auto',
+        label: autoOptLabel,
+        ...(resolvedEntry?.quotaSummary ? { quotaSummary: resolvedEntry.quotaSummary } : {}),
+        ...(resolvedEntry?.remainingPercent !== undefined
+          ? { remainingPercent: resolvedEntry.remainingPercent }
+          : {}),
+        ...(resolvedEntry?.resetsAt ? { resetsAt: resolvedEntry.resetsAt } : {}),
+        ...(resolvedEntry?.quotaObservedAt ? { quotaObservedAt: resolvedEntry.quotaObservedAt } : {}),
+        ...(autoState ? { state: autoState } : {}),
+      },
       ...entries.map((e) => ({
         value: e.acc.ref,
         label: e.label,
         ref: e.acc.ref,
         ...(e.disabled ? { disabled: true } : {}),
         ...(e.quotaSummary ? { quotaSummary: e.quotaSummary } : {}),
+        ...(e.remainingPercent !== undefined ? { remainingPercent: e.remainingPercent } : {}),
+        ...(e.resetsAt ? { resetsAt: e.resetsAt } : {}),
+        ...(e.quotaObservedAt ? { quotaObservedAt: e.quotaObservedAt } : {}),
+        state: e.state,
+        ...(resolvedAccount && e.acc.ref === resolvedAccount ? { autoPicked: true } : {}),
       })),
     ]
-    return { target, options, agyAccounts, labels }
+    return { target, options, agyAccounts, labels, ...(quotaUpdatedAt ? { quotaUpdatedAt } : {}) }
   }
 
   const orcaInspectDeps =
@@ -4638,6 +4722,7 @@ export async function createRuntime(
         orcaManagedConflict: orca.orcaManagedConflict,
         chatAgySignedOut: orca.chatAgySignedOut,
         agyAccountCount: tv.agyAccounts.length,
+        ...(tv.quotaUpdatedAt ? { quotaUpdatedAt: tv.quotaUpdatedAt } : {}),
       }
     },
     handoffSettings: () => handoffSettings(config),

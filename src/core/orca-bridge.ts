@@ -1,0 +1,792 @@
+// WHY: ADR-0129 warm NDJSON stdio bridge for the Orca `sideby-sessions` plugin. Keeps one Runtime, SQLite History Index,
+// category cache and short-TTL live-id cache hot across queries so searches and reads answer in tens of milliseconds.
+import { randomBytes } from 'node:crypto'
+import { createInterface } from 'node:readline'
+import type { Readable, Writable } from 'node:stream'
+import { fileURLToPath } from 'node:url'
+import { createRuntime, type Runtime } from '../runtime.ts'
+import type { Env } from '../types.ts'
+import { withResolvedHandoffs } from './handoff-title-lookup.ts'
+import {
+  type CategoriesLookup,
+  closeHistory,
+  type HistoryQuery,
+  type HistorySession,
+  type HistoryShow,
+  historyIndexInfo,
+  historyProjects,
+  historyShow,
+  type Since,
+  scanToolOutput,
+  searchHistory,
+  syncHistoryInBackground,
+} from './history.ts'
+import { openHistorySession } from './history-open.ts'
+import { listLiveSessions, liveKey } from './live-sessions.ts'
+import { referenceText } from './live-sessions-format.ts'
+import { systemDeps } from './live-sessions-procs.ts'
+import { sendMessage } from './messages.ts'
+import { launchBlankAgyInOrcaChat } from './orca-chat-launch.ts'
+import { orcaTerminals } from './orca-terminals.ts'
+import { tildify } from './paths.ts'
+import type { ProjectCategories } from './project-categories.ts'
+import { withRuns } from './run-link.ts'
+import { readHandoffChains } from './session-handoffs.ts'
+import { restartChecks, restartSessions } from './session-restart.ts'
+import { askLauncher, launcherProblem } from './terminal.ts'
+import { inCi } from './update.ts'
+import { packageVersion } from './version.ts'
+
+export const ORCA_BRIDGE_PROTOCOL = 1
+// WHY: Orca caps `plugin.request` outputs at 1 MiB; keep `history.show` well below that ceiling (ADR-0129).
+export const MAX_SHOW_BYTES = 520_000
+const MAX_SINGLE_MSG_CHARS = 64_000
+const MAX_MESSAGE_TEXT = 8_000
+const MAX_LINE_BYTES = 256 * 1024
+const LIVE_IDS_TTL_MS = 5_000
+const CATEGORIES_FRESH_MS = 60_000
+const CATEGORIES_MAX_MS = 300_000
+const TOOL_SCAN_MAX_HITS = 100
+const TOOL_SCAN_MAX_MS = 120_000
+const ORCA_QUOTA_REFRESH_COOLDOWN_MS = 30_000
+type BridgeGroup = NonNullable<HistoryQuery['group']>
+const HISTORY_GROUPS = new Set<BridgeGroup>(['project', 'category', 'account', 'family', 'day', 'none'])
+const HISTORY_SINCE = new Set<Since>(['today', '7d', '30d', 'all'])
+const LOCAL_PANEL_URL =
+  /^http:\/\/(?:127\.0\.0\.1|localhost|[a-z0-9-]+\.localhost)(?::\d{1,5})?(?:\/[^\s#]*)?$/i
+
+export interface BridgeRequest {
+  id: number | string
+  method?: string
+  params?: Record<string, unknown>
+  cancel?: boolean
+}
+
+export interface BridgeEvent {
+  event: string
+  [key: string]: unknown
+}
+
+export interface BridgeHandlerOptions {
+  getRuntime: () => Promise<Runtime>
+  emit?: (ev: BridgeEvent) => void
+  ensurePanelUrl?: (rt: Runtime) => Promise<string>
+  launchBlankChat?: typeof launchBlankAgyInOrcaChat
+  quotaRefreshCooldownMs?: number
+  now?: () => number
+  env?: Env
+  version?: string
+}
+
+const untildify = (p: string, home: string) => (p === '~' || p.startsWith('~/') ? home + p.slice(1) : p)
+
+function str(obj: Record<string, unknown>, key: string): string | undefined {
+  const v = obj[key]
+  return typeof v === 'string' && v.length > 0 ? v : undefined
+}
+
+function bool(obj: Record<string, unknown>, key: string): boolean {
+  return obj[key] === true
+}
+
+function int(obj: Record<string, unknown>, key: string, max: number): number | undefined {
+  const v = obj[key]
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < 0) return undefined
+  return Math.min(v, max)
+}
+
+function parseHistoryQuery(params: Record<string, unknown>): HistoryQuery {
+  const q: HistoryQuery = { scripts: bool(params, 'scripts') }
+  const words = str(params, 'q')
+  if (words !== undefined) q.q = words.slice(0, 200)
+  const project = str(params, 'project')
+  if (project !== undefined) q.project = project
+  const family = str(params, 'family')
+  if (family !== undefined) q.family = family
+  const account = str(params, 'account')
+  if (account !== undefined) q.account = account
+  const since = str(params, 'since')
+  if (since && HISTORY_SINCE.has(since as Since)) q.since = since as Since
+  const limit = int(params, 'limit', 500)
+  if (limit !== undefined) q.limit = Math.max(1, limit)
+  const offset = int(params, 'offset', 1_000_000)
+  if (offset !== undefined) q.offset = offset
+  const group = str(params, 'group')
+  if (group && HISTORY_GROUPS.has(group as BridgeGroup)) q.group = group as BridgeGroup
+  const category = str(params, 'category')
+  if (category !== undefined) q.category = category
+  if (Array.isArray(params.collapsed)) {
+    q.collapsed = params.collapsed
+      .filter((k): k is string => typeof k === 'string' && k.length <= 1024)
+      .slice(0, 500)
+  }
+  return q
+}
+
+function viewSession(s: HistorySession, home: string, lang: 'en' | 'zh') {
+  return {
+    ...s,
+    cwd: tildify(s.cwd, home),
+    project: tildify(s.project, home),
+    transcript: tildify(s.transcript, home),
+    reference: referenceText(
+      {
+        accountLabel: s.accountLabel,
+        sessionId: s.sessionId,
+        title: s.title,
+        cwd: s.cwd,
+        transcript: s.transcript,
+        guessed: false,
+        resumeCommand: s.resumeCommand,
+      },
+      lang,
+    ),
+  }
+}
+
+// WHY: keeps `history.show` safely inside Orca's 1 MiB response ceiling by clipping extreme messages and
+// dropping the oldest returned messages while advancing `before` so "Load earlier" still fetches them (ADR-0129).
+export function trimShowForFrame(show: HistoryShow, maxBytes = MAX_SHOW_BYTES): HistoryShow {
+  const clipped = show.messages.map((m) =>
+    m.text.length > MAX_SINGLE_MSG_CHARS
+      ? { ...m, text: `${m.text.slice(0, MAX_SINGLE_MSG_CHARS)}\n… [truncated for panel preview]` }
+      : m,
+  )
+  const baseBytes = Buffer.byteLength(JSON.stringify({ ...show, messages: [] }), 'utf8')
+  const budget = Math.max(8_192, maxBytes - baseBytes)
+  const kept: typeof clipped = []
+  let used = 2
+  for (let i = clipped.length - 1; i >= 0; i--) {
+    const m = clipped[i]!
+    const size = Buffer.byteLength(JSON.stringify(m), 'utf8') + 1
+    if (kept.length > 0 && used + size > budget) break
+    kept.push(m)
+    used += size
+  }
+  kept.reverse()
+  const dropped = clipped.length - kept.length
+  if (dropped === 0 && clipped.every((m, i) => m === show.messages[i])) return show
+  const nextBefore = dropped > 0 ? kept[0]?.n : show.before
+  return {
+    ...show,
+    messages: kept,
+    ...(nextBefore !== undefined ? { before: nextBefore } : {}),
+  }
+}
+
+export function resolvePanelUrlOverride(env: Env): string | null {
+  const raw = env.SIDEBY_PANEL_URL?.trim().replace(/#.*$/, '')
+  if (!raw || !LOCAL_PANEL_URL.test(raw)) return null
+  return raw
+}
+
+async function defaultEnsurePanelUrl(rt: Runtime): Promise<string> {
+  const override = resolvePanelUrlOverride(rt.env)
+  if (override) return `${override}#sessions`
+  const { startBackgroundPanel } = await import('../panel/background.ts')
+  const entry = fileURLToPath(new URL('../cli/main.js', import.meta.url))
+  const res = await startBackgroundPanel({ paths: rt.paths, env: rt.env, entry })
+  return `${res.url.replace(/#.*$/, '')}#sessions`
+}
+
+export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
+  const emit = opts.emit ?? (() => {})
+  const env = opts.env ?? (process.env as Env)
+  let liveCache: { at: number; ids: Set<string>; inFlight?: Promise<Set<string>> } = {
+    at: 0,
+    ids: new Set(),
+  }
+  let catCache: {
+    owner: string
+    asked: Set<string>
+    at: number
+    value?: ProjectCategories
+    inFlight?: Promise<ProjectCategories | undefined>
+  } | null = null
+  let activeToolScan: { job: string; ctrl: AbortController } | null = null
+  let lastAgyQuotaRefreshAt = 0
+  let agyQuotaRefreshInFlight: Promise<void> | null = null
+
+  function recordLive(sessions: ReadonlyArray<{ account?: string; sessionId?: string }>): Set<string> {
+    const ids = new Set<string>()
+    for (const s of sessions) {
+      if (s.account && s.sessionId) ids.add(liveKey(s.account, s.sessionId))
+    }
+    liveCache = { at: Date.now(), ids }
+    return ids
+  }
+
+  function refreshLiveInBackground(rt: Runtime): Promise<Set<string>> {
+    if (liveCache.inFlight) return liveCache.inFlight
+    const p = listLiveSessions(rt)
+      .then((r) => recordLive(r.sessions))
+      .catch(() => liveCache.ids)
+      .finally(() => {
+        if (liveCache.inFlight === p) liveCache.inFlight = undefined
+      })
+    liveCache.inFlight = p
+    return p
+  }
+
+  function getLiveIdsNonBlocking(rt: Runtime): Set<string> {
+    if (Date.now() - liveCache.at >= LIVE_IDS_TTL_MS) void refreshLiveInBackground(rt)
+    return liveCache.ids
+  }
+
+  // WHY: on a cold bridge `history.list` can race ahead of `sessions.list`; wait briefly for the initial live scan
+  // so fresh History rows carry `live: true` right away without blocking indefinitely (ADR-0129).
+  async function getLiveIdsForHistory(rt: Runtime): Promise<Set<string>> {
+    if (liveCache.at > 0) return getLiveIdsNonBlocking(rt)
+    const pending = refreshLiveInBackground(rt)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([
+        pending,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 250)
+          timer.unref?.()
+        }),
+      ])
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+    return liveCache.ids
+  }
+
+  function categoriesLookupFor(rt: Runtime): CategoriesLookup | undefined {
+    if (!rt.projectCategoriesFrom) return undefined
+    const owner = rt.projectCategoriesFrom
+    return (projects: string[]) => {
+      const list = [...new Set(projects.filter(Boolean))].sort()
+      const now = Date.now()
+      const covers = (c: NonNullable<typeof catCache>) =>
+        c.owner === owner && list.every((p) => c.asked.has(p))
+      if (catCache && covers(catCache)) {
+        const age = now - catCache.at
+        if (catCache.value && age < CATEGORIES_FRESH_MS) return Promise.resolve(catCache.value)
+        if (catCache.value && age < CATEGORIES_MAX_MS) {
+          if (!catCache.inFlight) {
+            const entry = catCache
+            entry.inFlight = rt
+              .projectCategories([...entry.asked])
+              .then((v) => {
+                if (catCache === entry && v && !v.problem) {
+                  entry.value = v
+                  entry.at = Date.now()
+                }
+                return v
+              })
+              .catch(() => entry.value)
+              .finally(() => {
+                entry.inFlight = undefined
+              })
+          }
+          return Promise.resolve(catCache.value)
+        }
+        if (catCache.inFlight) return catCache.inFlight
+      }
+      const merged =
+        catCache && catCache.owner === owner ? [...new Set([...catCache.asked, ...list])].sort() : list
+      const entry: NonNullable<typeof catCache> = { owner, asked: new Set(merged), at: now }
+      const p = rt
+        .projectCategories(merged)
+        .then((v) => {
+          if (catCache === entry && v && !v.problem) {
+            entry.value = v
+            entry.at = Date.now()
+          } else if (catCache === entry) {
+            catCache = null
+          }
+          return v
+        })
+        .catch(() => {
+          if (catCache === entry) catCache = null
+          return undefined
+        })
+        .finally(() => {
+          entry.inFlight = undefined
+        })
+      entry.inFlight = p
+      catCache = entry
+      return p
+    }
+  }
+
+  function stopToolScan(job?: string) {
+    if (!activeToolScan) return false
+    if (job && activeToolScan.job !== job) return false
+    activeToolScan.ctrl.abort()
+    activeToolScan = null
+    return true
+  }
+
+  async function handle(
+    method: string,
+    params: Record<string, unknown> = {},
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    if (method === 'ping') {
+      return { protocol: ORCA_BRIDGE_PROTOCOL, version: opts.version ?? packageVersion() }
+    }
+    const rt = await opts.getRuntime()
+    const home = rt.paths.home
+    const lang: 'en' | 'zh' = params.lang === 'zh' ? 'zh' : 'en'
+
+    switch (method) {
+      case 'meta': {
+        const accounts = await rt.accounts()
+        const aliasByRef = new Map<string, string>()
+        for (const [short, entry] of Object.entries(rt.config.aliases ?? {})) {
+          const ref = typeof entry === 'string' ? entry : entry.account
+          if (ref && !aliasByRef.has(ref)) aliasByRef.set(ref, short)
+        }
+        const families = [...rt.families.values()].map((f) => ({
+          id: f.id,
+          title: f.title,
+        }))
+        return {
+          families,
+          accounts: accounts.map((a) => ({
+            ref: a.ref,
+            family: a.family,
+            label: aliasByRef.get(a.ref) || a.ref,
+          })),
+        }
+      }
+
+      case 'sessions.list': {
+        const [{ systemOrca }, listed, chains] = await Promise.all([
+          import('../panel/orca.ts'),
+          listLiveSessions(rt),
+          readHandoffChains(rt.paths.stateDir),
+        ])
+        const handed = await withResolvedHandoffs(chains, listed.sessions, () => rt.accounts())
+        const sessions = await withRuns(rt.env, home, handed)
+        recordLive(sessions)
+        const tabs = await orcaTerminals(systemOrca(rt.env), sessions)
+        return {
+          sessions: sessions.map((s) =>
+            tabs.has(s.sessionId) ? { ...s, orcaTerminal: tabs.get(s.sessionId) } : s,
+          ),
+          problems: listed.problems,
+        }
+      }
+
+      case 'history.list': {
+        const q = parseHistoryQuery(params)
+        const paths = q.group === 'project'
+        if (paths && q.collapsed) q.collapsed = q.collapsed.map((k) => untildify(k, home))
+        if (q.project) q.project = untildify(q.project, home)
+        const categories = categoriesLookupFor(rt)
+        const live = await getLiveIdsForHistory(rt)
+        const r = await searchHistory(rt, q, { live, ...(categories ? { categories } : {}) })
+        if (q.family || q.account) syncHistoryInBackground(rt)
+        const key = (k: string) => (paths ? tildify(k, home) : k)
+        return {
+          ...r,
+          sessions: r.sessions.map((x) => {
+            const v = viewSession(x, home, lang)
+            return v.group === undefined ? v : { ...v, group: key(v.group) }
+          }),
+          ...(r.groups ? { groups: r.groups.map((g) => ({ ...g, key: key(g.key) })) } : {}),
+          problems: r.problems.map((p) => p.split(home).join('~')),
+        }
+      }
+
+      case 'history.projects': {
+        const q = parseHistoryQuery(params)
+        const categories = categoriesLookupFor(rt)
+        const r = await historyProjects(rt, q, { ...(categories ? { categories } : {}) })
+        return {
+          ...r,
+          projects: r.projects.map((p) => ({ ...p, project: tildify(p.project, home) })),
+          ...(r.problems ? { problems: r.problems.map((p) => p.split(home).join('~')) } : {}),
+        }
+      }
+
+      case 'history.show': {
+        const id = str(params, 'id')
+        if (!id) throw new Error('"id" is required')
+        const before = int(params, 'before', 1_000_000)
+        const limit = int(params, 'limit', 500)
+        const account = str(params, 'account')
+        const raw = await historyShow(rt, id, {
+          ...(before !== undefined ? { before } : {}),
+          ...(limit !== undefined ? { limit: Math.max(1, limit) } : {}),
+          ...(account ? { account } : {}),
+        })
+        const trimmed = trimShowForFrame(raw)
+        const live = getLiveIdsNonBlocking(rt)
+        const withLive =
+          trimmed.session && live.has(liveKey(trimmed.session.account, trimmed.session.sessionId))
+            ? { ...trimmed.session, live: true }
+            : trimmed.session
+        return { ...trimmed, session: viewSession(withLive, home, lang) }
+      }
+
+      case 'history.open': {
+        const id = str(params, 'id')
+        if (!id) throw new Error('"id" is required')
+        const account = str(params, 'account')
+        const surface = str(params, 'surface')
+        const r = await openHistorySession(rt, {
+          id,
+          ...(account ? { account } : {}),
+          terminal: 'orca',
+          ...(surface === 'chat' || surface === 'terminal' ? { surface } : {}),
+          lang,
+        })
+        const { orcaSessionId: _oid, ...safe } = r
+        return safe
+      }
+
+      case 'history.tools.start': {
+        const q = parseHistoryQuery(params)
+        if (!q.q?.trim()) throw new Error('Type the words to look for first.')
+        if (q.project) q.project = untildify(q.project, home)
+        stopToolScan()
+        const job = randomBytes(8).toString('hex')
+        const ctrl = new AbortController()
+        activeToolScan = { job, ctrl }
+        if (signal) signal.addEventListener('abort', () => ctrl.abort(), { once: true })
+        const skip = Array.isArray(params.skip)
+          ? new Set(params.skip.filter((x): x is string => typeof x === 'string').slice(0, 500))
+          : undefined
+        const started = Date.now()
+        const live = getLiveIdsNonBlocking(rt)
+        void (async () => {
+          const hits: ReturnType<typeof viewSession>[] = []
+          let done = 0
+          let total = 0
+          let lastEmit = 0
+          let error: string | undefined
+          try {
+            for await (const hit of scanToolOutput(rt, q, {
+              signal: ctrl.signal,
+              live,
+              ...(skip ? { skip } : {}),
+              onProgress: (d, t) => {
+                done = d
+                total = t
+                const now = Date.now()
+                if (now - started > TOOL_SCAN_MAX_MS) ctrl.abort()
+                else if (now - lastEmit >= 250) {
+                  lastEmit = now
+                  emit({ event: 'tools.progress', job, done, total, hits, finished: false })
+                }
+              },
+            })) {
+              hits.push(viewSession(hit.session, home, lang))
+              lastEmit = Date.now()
+              emit({ event: 'tools.progress', job, done, total, hits, finished: false })
+              if (hits.length >= TOOL_SCAN_MAX_HITS) break
+            }
+          } catch (err) {
+            if (!ctrl.signal.aborted) {
+              error = (err instanceof Error ? err.message : String(err)).split(home).join('~')
+            }
+          } finally {
+            if (activeToolScan?.job === job) activeToolScan = null
+            emit({
+              event: 'tools.progress',
+              job,
+              done,
+              total,
+              hits,
+              finished: true,
+              cancelled: ctrl.signal.aborted,
+              ...(error ? { error } : {}),
+            })
+          }
+        })()
+        return { job }
+      }
+
+      case 'history.tools.cancel': {
+        return { stopped: stopToolScan(str(params, 'job')) }
+      }
+
+      case 'history.index.clear': {
+        const info = await historyIndexInfo(rt, { clear: true })
+        return { ...info, path: tildify(info.path, home) }
+      }
+
+      case 'orca.chats': {
+        const ids = Array.isArray(params.ids)
+          ? params.ids.filter((x): x is string => typeof x === 'string').slice(0, 100)
+          : []
+        let titles: Record<string, string> | undefined
+        if (params.titles && typeof params.titles === 'object' && !Array.isArray(params.titles)) {
+          titles = Object.create(null) as Record<string, string>
+          for (const [k, v] of Object.entries(params.titles as Record<string, unknown>)) {
+            if (typeof v === 'string') titles[k] = v
+          }
+        }
+        return rt.orcaResolveChats(ids, titles ? { titles } : undefined)
+      }
+
+      case 'orca.target': {
+        const value = str(params, 'value')
+        if (!value) throw new Error('"value" is required')
+        return rt.orcaTargetApply(value)
+      }
+
+      case 'orca.autoTag': {
+        if (typeof params.enabled !== 'boolean') throw new Error('"enabled" is required')
+        return rt.orcaAutoTagApply(params.enabled)
+      }
+
+      case 'orca.tag': {
+        const id = str(params, 'id')
+        if (!id) throw new Error('"id" is required')
+        return rt.orcaTagApply(id)
+      }
+
+      case 'orca.launchChat': {
+        const account = str(params, 'account')
+        const rawCwd = str(params, 'cwd')
+        const cwd = rawCwd ? untildify(rawCwd, home) : undefined
+        const worktree = str(params, 'worktree')
+        const workspaceName = str(params, 'workspaceName')
+        const launcher = opts.launchBlankChat ?? launchBlankAgyInOrcaChat
+        const res = await launcher(rt, {
+          ...(account ? { account } : {}),
+          ...(cwd ? { cwd } : {}),
+          ...(worktree ? { worktree } : {}),
+          ...(workspaceName ? { workspaceName } : {}),
+        })
+        if (!res.ok) return res
+        // WHY: never send raw Orca session ids to the isolated panel frame (ADR-0088, ADR-0129).
+        const { orcaSessionId: _oid, ...safe } = res
+        return safe
+      }
+
+      case 'orca.refreshQuota': {
+        const nowFn = opts.now ?? Date.now
+        const cooldownMs = opts.quotaRefreshCooldownMs ?? ORCA_QUOTA_REFRESH_COOLDOWN_MS
+        const nowMs = nowFn()
+        if (rt.config.quota?.check?.agy === false || inCi(rt.env)) {
+          const orcaChat = await rt.orcaResolveChats([])
+          return {
+            ok: true,
+            orcaChat,
+            refreshedAt: orcaChat.quotaUpdatedAt ?? new Date(nowMs).toISOString(),
+            cooledDown: true,
+          }
+        }
+        if (lastAgyQuotaRefreshAt > 0 && nowMs - lastAgyQuotaRefreshAt < cooldownMs) {
+          const orcaChat = await rt.orcaResolveChats([])
+          return {
+            ok: true,
+            orcaChat,
+            refreshedAt: new Date(lastAgyQuotaRefreshAt).toISOString(),
+            cooledDown: true,
+            retryAfterMs: Math.max(0, cooldownMs - (nowMs - lastAgyQuotaRefreshAt)),
+          }
+        }
+        if (!agyQuotaRefreshInFlight) {
+          agyQuotaRefreshInFlight = (async () => {
+            const agyAccounts = (await rt.accounts()).filter((a) => a.family === 'agy')
+            if (agyAccounts.length) await rt.refreshQuota(agyAccounts)
+            lastAgyQuotaRefreshAt = nowFn()
+          })().finally(() => {
+            agyQuotaRefreshInFlight = null
+          })
+        }
+        await agyQuotaRefreshInFlight
+        const orcaChat = await rt.orcaResolveChats([])
+        return {
+          ok: true,
+          orcaChat,
+          refreshedAt: new Date(lastAgyQuotaRefreshAt || nowFn()).toISOString(),
+          cooledDown: false,
+        }
+      }
+
+      case 'sessions.restart': {
+        const sessionId = str(params, 'sessionId')
+        const account = str(params, 'account')
+        if (!sessionId || !account) throw new Error('"sessionId" and "account" are required')
+        const { systemOrca } = await import('../panel/orca.ts')
+        const launcher = askLauncher()
+        const problem = launcherProblem(launcher)
+        if (problem) throw new Error(problem.detail)
+        const procs = systemDeps(rt.env)
+        const [item] = await restartSessions(
+          {
+            orca: systemOrca(rt.env),
+            processes: () => procs.processes(),
+            sessions: () => listLiveSessions(rt),
+            accountRef: (w) =>
+              rt.resolve(w).then(
+                (x) => x.ref,
+                () => undefined,
+              ),
+            launcher,
+            caller: { pid: process.pid },
+            ...restartChecks(rt),
+            sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+          },
+          {
+            targets: [],
+            all: false,
+            apply: params.apply === true,
+            families: new Set(rt.families.keys()),
+            exact: { sessionId, account },
+          },
+        )
+        if (!item) throw new Error('This session is no longer running; refresh the list.')
+        const manual = item.reason === 'shell-busy' || item.reason === 'resume-not-sent'
+        const { command, detail: _detail, ...shown } = item
+        return manual && command ? { ...shown, command } : shown
+      }
+
+      case 'sessions.send': {
+        const sessionId = str(params, 'sessionId')
+        const text = (str(params, 'text') ?? '').trim()
+        if (!sessionId) throw new Error('"sessionId" is required')
+        if (!text) throw new Error('Write a message first.')
+        if (text.length > MAX_MESSAGE_TEXT)
+          throw new Error(`The message is over ${MAX_MESSAGE_TEXT} characters; shorten it.`)
+        const receipt = await sendMessage(rt, sessionId, { text, lang, fromUser: true })
+        return {
+          id: receipt.id,
+          status: receipt.status,
+          ...(receipt.note ? { note: receipt.note } : {}),
+          ...(receipt.status === 'paste-needed' && receipt.pasteText ? { pasteLine: receipt.pasteText } : {}),
+        }
+      }
+
+      case 'panel.ensureUrl': {
+        const url = await (opts.ensurePanelUrl ? opts.ensurePanelUrl(rt) : defaultEnsurePanelUrl(rt))
+        return { url }
+      }
+
+      default:
+        throw new Error(`unknown bridge method "${method}"`)
+    }
+  }
+
+  function warm(rt: Runtime): void {
+    void refreshLiveInBackground(rt)
+  }
+
+  function close(): void {
+    stopToolScan()
+    catCache = null
+    liveCache = { at: 0, ids: new Set() }
+    lastAgyQuotaRefreshAt = 0
+    agyQuotaRefreshInFlight = null
+  }
+
+  return { handle, warm, close, env }
+}
+
+export async function runOrcaBridge(
+  stdin: Readable,
+  stdout: Writable,
+  opts: Partial<BridgeHandlerOptions> = {},
+): Promise<number> {
+  const rtRef: { current: Promise<Runtime> | null } = { current: null }
+  const getRuntime =
+    opts.getRuntime ??
+    (() => {
+      rtRef.current ??= createRuntime().then((rt) => {
+        // WHY: kick off a non-blocking incremental History Index sync as soon as the bridge warms up (ADR-0129).
+        syncHistoryInBackground(rt)
+        return rt
+      })
+      return rtRef.current
+    })
+
+  const writeLine = (payload: object) => {
+    if (stdout.writableEnded || stdout.destroyed) return
+    try {
+      stdout.write(`${JSON.stringify(payload)}\n`)
+    } catch {}
+  }
+
+  const bridge = createOrcaBridgeHandler({
+    ...opts,
+    getRuntime,
+    emit: (ev) => writeLine(ev),
+  })
+
+  // WHY: start warming Runtime, SQLite, and live-session IDs immediately on process start so the first request hits a hot cache.
+  void getRuntime()
+    .then((rt) => {
+      bridge.warm(rt)
+    })
+    .catch(() => {
+      rtRef.current = null
+    })
+
+  const inFlight = new Map<number | string, AbortController>()
+  const rl = createInterface({ input: stdin, crlfDelay: Number.POSITIVE_INFINITY })
+
+  rl.on('line', (line) => {
+    if (!line.trim()) return
+    if (Buffer.byteLength(line, 'utf8') > MAX_LINE_BYTES) {
+      writeLine({ id: null, ok: false, error: 'request line too large' })
+      return
+    }
+    let req: BridgeRequest
+    try {
+      req = JSON.parse(line) as BridgeRequest
+    } catch {
+      writeLine({ id: null, ok: false, error: 'invalid JSON request' })
+      return
+    }
+    const id = req?.id
+    if (id === undefined || id === null) return
+    if (req.cancel === true) {
+      inFlight.get(id)?.abort()
+      return
+    }
+    const method = typeof req.method === 'string' ? req.method : ''
+    const params =
+      req.params && typeof req.params === 'object' && !Array.isArray(req.params) ? req.params : {}
+    const ctrl = new AbortController()
+    inFlight.set(id, ctrl)
+    void bridge
+      .handle(method, params, ctrl.signal)
+      .then(
+        (result) => {
+          if (!ctrl.signal.aborted) writeLine({ id, ok: true, result })
+        },
+        (err: unknown) => {
+          if (ctrl.signal.aborted) return
+          const msg = err instanceof Error ? err.message : String(err)
+          const code =
+            typeof (err as { code?: unknown })?.code === 'string' ? (err as { code: string }).code : undefined
+          writeLine({ id, ok: false, error: msg, ...(code ? { code } : {}) })
+        },
+      )
+      .finally(() => {
+        if (inFlight.get(id) === ctrl) inFlight.delete(id)
+      })
+  })
+
+  await new Promise<void>((resolve) => {
+    let done = false
+    const finish = () => {
+      if (done) return
+      done = true
+      rl.close()
+      for (const ctrl of inFlight.values()) ctrl.abort()
+      inFlight.clear()
+      bridge.close()
+      resolve()
+    }
+    rl.once('close', finish)
+    stdin.once('error', finish)
+    process.once('SIGTERM', finish)
+    process.once('SIGINT', finish)
+  })
+
+  if (rtRef.current) {
+    const rt = await rtRef.current.catch(() => null)
+    if (rt) await closeHistory(rt).catch(() => {})
+  }
+  return 0
+}

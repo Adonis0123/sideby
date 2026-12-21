@@ -670,6 +670,7 @@ export interface ResolvedOrcaWslWorktree {
 interface RawOrcaWorktree {
   id: string
   path: string
+  displayName?: string
   hostId?: string
   lastActivityAt: number
 }
@@ -704,15 +705,19 @@ export function parseOrcaWorktreeList(stdout: string): ParsedWorktreeList | null
       const o = w as {
         id?: unknown
         path?: unknown
+        displayName?: unknown
         hostId?: unknown
         lastActivityAt?: unknown
         isArchived?: unknown
       }
       if (o.isArchived === true || typeof o.id !== 'string' || !o.id || typeof o.path !== 'string' || !o.path)
         continue
+      const displayName =
+        typeof o.displayName === 'string' && o.displayName.trim() ? o.displayName.trim() : undefined
       worktrees.push({
         id: o.id,
         path: o.path,
+        ...(displayName ? { displayName } : {}),
         ...(typeof o.hostId === 'string' ? { hostId: o.hostId } : {}),
         lastActivityAt: typeof o.lastActivityAt === 'number' ? o.lastActivityAt : 0,
       })
@@ -730,27 +735,41 @@ export function parseOrcaWorktreeList(stdout: string): ParsedWorktreeList | null
 export async function pickLocalPosixWorktree(
   worktrees: readonly RawOrcaWorktree[],
   opts: { cwd?: string; preferCwd?: boolean },
-): Promise<{ selector: string; fallback: boolean } | null> {
+): Promise<{ selector: string; fallback: boolean; path?: string; displayName?: string } | null> {
   const localPosix = worktrees.filter(
     (w) => w.path.startsWith('/') && (w.hostId === undefined || w.hostId === 'local'),
   )
   if (localPosix.length === 0) return null
   if (opts.cwd && opts.preferCwd) {
     const target = await safePosixRealPath(opts.cwd)
-    let best: { id: string; len: number } | undefined
+    let best: { wt: RawOrcaWorktree; len: number } | undefined
     for (const w of localPosix) {
       const wp = await safePosixRealPath(w.path)
       if (target === wp || target.startsWith(`${wp}${sep}`)) {
-        if (!best || wp.length > best.len) best = { id: w.id, len: wp.length }
+        if (!best || wp.length > best.len) best = { wt: w, len: wp.length }
       }
     }
-    if (best) return { selector: `id:${best.id}`, fallback: false }
+    if (best) {
+      return {
+        selector: `id:${best.wt.id}`,
+        fallback: false,
+        path: best.wt.path,
+        ...(best.wt.displayName ? { displayName: best.wt.displayName } : {}),
+      }
+    }
   }
   let newest: RawOrcaWorktree | undefined
   for (const w of localPosix) {
     if (!newest || w.lastActivityAt > newest.lastActivityAt) newest = w
   }
-  return newest ? { selector: `id:${newest.id}`, fallback: Boolean(opts.cwd && opts.preferCwd) } : null
+  return newest
+    ? {
+        selector: `id:${newest.id}`,
+        fallback: Boolean(opts.cwd && opts.preferCwd),
+        path: newest.path,
+        ...(newest.displayName ? { displayName: newest.displayName } : {}),
+      }
+    : null
 }
 
 function isSafeOrcaEnvId(value: unknown): value is string {

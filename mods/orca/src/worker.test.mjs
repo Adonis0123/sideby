@@ -94,6 +94,7 @@ test('projects only minimal panel fields and stays on session count without host
     'accountBadge',
     'bindingState',
     'cwd',
+    'family',
     'guessed',
     'inWorkspace',
     'isCurrent',
@@ -516,15 +517,43 @@ test('does not guess current Chat when a workspace has both an active and an idl
         ),
         target: currentTarget,
         options: [
-          { value: 'auto', label: 'Auto (highest quota)' },
-          { value: 'agy:main', label: 'agy:main', ref: 'agy:main', quotaSummary: '70% left' },
-          { value: 'agy:002', label: 'agy002', ref: 'agy:002', quotaSummary: '95% left' },
+          {
+            value: 'auto',
+            label: 'Auto → agy002',
+            quotaSummary: '95% left',
+            remainingPercent: 95,
+            resetsAt: '2026-12-21T16:00:00.000Z',
+            quotaObservedAt: '2026-12-21T11:50:00.000Z',
+            state: 'ok',
+          },
+          {
+            value: 'agy:main',
+            label: 'agy:main',
+            ref: 'agy:main',
+            quotaSummary: '70% left',
+            remainingPercent: 70,
+            resetsAt: '2026-12-22T00:00:00.000Z',
+            quotaObservedAt: '2026-12-21T11:45:00.000Z',
+            state: 'ok',
+          },
+          {
+            value: 'agy:002',
+            label: 'agy002',
+            ref: 'agy:002',
+            quotaSummary: '95% left',
+            remainingPercent: 95,
+            resetsAt: '2026-12-21T16:00:00.000Z',
+            quotaObservedAt: '2026-12-21T11:50:00.000Z',
+            state: 'ok',
+            autoPicked: true,
+          },
         ],
         autoTag,
         shimActive: true,
         orcaManagedConflict: false,
         chatAgySignedOut: false,
         agyAccountCount,
+        quotaUpdatedAt: '2026-12-21T11:50:00.000Z',
       }
     },
     setOrcaTarget: async (val) => {
@@ -578,7 +607,8 @@ test('does not guess current Chat when a workspace has both an active and an idl
     .filter((u) => u.id === 'chat-target')
     .at(-1)
   assert.equal(targetUpdate.visible, true)
-  assert.equal(targetUpdate.text, 'New Chat: Auto → agy002')
+  assert.equal(targetUpdate.text, 'Auto → agy002 95%')
+  assert.equal(targetUpdate.tone, 'neutral')
 
   const setRes = await activeWorker.request('orca.setTarget', { value: 'agy:002' })
   assert.equal(setRes.ok, true)
@@ -587,7 +617,7 @@ test('does not guess current Chat when a workspace has both an active and an idl
     .callsOf('statusBar.update')
     .filter((u) => u.id === 'chat-target')
     .at(-1)
-  assert.equal(updatedTargetBar.text, 'New Chat: agy002')
+  assert.equal(updatedTargetBar.text, 'agy002 (Pinned) 95%')
 
   const autoTagRes = await activeWorker.request('orca.setAutoTag', { enabled: true })
   assert.equal(autoTagRes.ok, true)
@@ -605,6 +635,15 @@ test('does not guess current Chat when a workspace has both an active and an idl
   assert.equal(Boolean(taggedRow.canTag), false)
 
   agyAccountCount = 1
+  await activeWorker.request('sessions.refresh')
+  const singleTargetBar = host
+    .callsOf('statusBar.update')
+    .filter((u) => u.id === 'chat-target')
+    .at(-1)
+  assert.equal(singleTargetBar.visible, true)
+  assert.equal(singleTargetBar.text, 'agy:main 70%')
+
+  agyAccountCount = 0
   await activeWorker.request('sessions.refresh')
   const hiddenTargetBar = host
     .callsOf('statusBar.update')
@@ -977,4 +1016,561 @@ test('keeps Orca-only Chat row order stable across updatedAt changes, maps real 
   assert.equal(cliFetchCount >= 2, true)
   assert.equal(afterRace.sessions.find((s) => s.title === 'In-flight race chat')?.status, 'needs-you')
   assert.deepEqual(activeWorker.refusals, [])
+})
+
+test('serves bootstrap, paged history.list, privacy-stripped history.show, and panel.openFull (ADR-0129)', async () => {
+  const copied = []
+  let openedUrl = ''
+  main.setWorkerDepsForTest({
+    readSessions: async () => ({ sessions: [], error: null }),
+    readOrcaCliAgents: async () => [],
+    readOrcaChats: async () => null,
+    readMeta: async () => ({
+      ok: true,
+      data: {
+        families: [{ id: 'claude', title: 'Claude Code' }],
+        accounts: [{ ref: 'claude:work', family: 'claude', label: 'claude:work' }],
+      },
+    }),
+    listHistory: async () => ({
+      ok: true,
+      data: {
+        sessions: [
+          {
+            account: 'claude:work',
+            accountLabel: 'claude:work',
+            family: 'claude',
+            sessionId: 'sess-hist-1',
+            title: 'Build HTML panel',
+            project: '~/demo-repo',
+            projectName: 'demo-repo',
+            cwd: '~/demo-repo',
+            branch: 'main',
+            messages: 12,
+            updatedAt: '2026-12-21T00:00:00.000Z',
+            snippet: 'Upgrade sidebar panel to ui: html',
+            transcript: '/secret/home/transcript.jsonl',
+            resumeCommand: 'sideby run claude:work -- --resume sess-hist-1',
+            continueCommand: 'cd ~/demo-repo && sideby run claude:work -- --resume sess-hist-1',
+            reference: 'claude:work session sess-hist-1',
+            live: false,
+          },
+        ],
+        total: 1,
+        state: 'ready',
+        sources: [],
+        problems: [],
+      },
+    }),
+    showHistory: async () => ({
+      ok: true,
+      data: {
+        session: {
+          account: 'claude:work',
+          accountLabel: 'claude:work',
+          family: 'claude',
+          sessionId: 'sess-hist-1',
+          title: 'Build HTML panel',
+          projectName: 'demo-repo',
+          cwd: '~/demo-repo',
+          updatedAt: '2026-12-21T00:00:00.000Z',
+          transcript: '/secret/home/transcript.jsonl',
+          continueCommand: 'cd ~/demo-repo && sideby run claude:work -- --resume sess-hist-1',
+          reference: 'claude:work session sess-hist-1',
+        },
+        messages: [
+          { n: 0, role: 'user', text: 'Upgrade Orca panel' },
+          { n: 1, role: 'assistant', text: 'Done.' },
+        ],
+        total: 2,
+      },
+    }),
+    ensurePanelUrl: async () => ({ ok: true, data: { url: 'http://127.0.0.1:17420/#sessions' } }),
+    openUrlInOrca: async (url) => {
+      openedUrl = url
+      return true
+    },
+    copyText: async (text) => {
+      copied.push(text)
+      return true
+    },
+    pollIntervalMs: 0,
+  })
+  const host = mockHost({
+    results: {
+      'workspace.readContext': {
+        workspaceId: 'ws-1',
+        branch: 'main',
+        displayName: 'demo-repo',
+        terminals: [],
+      },
+      'workspace.list': {
+        workspaces: [
+          {
+            id: 'ws-1',
+            kind: 'worktree',
+            name: 'demo-repo',
+            path: '/work/demo-repo',
+            branch: 'main',
+            hostId: 'local',
+          },
+        ],
+        truncated: false,
+      },
+      'agents.list': { agents: [] },
+    },
+  })
+  activeWorker = await mountWorker(main, { host })
+
+  const boot = await activeWorker.request('bootstrap')
+  assert.equal(boot.meta.families.length, 1)
+  assert.equal(boot.workspacePath, '/work/demo-repo')
+
+  const list = await activeWorker.request('history.list', { limit: 40, since: '30d', group: 'project' })
+  assert.equal(list.ok, true)
+  assert.equal(list.rows.length, 1)
+  assert.equal('transcript' in list.rows[0], false)
+  assert.equal('continueCommand' in list.rows[0], false)
+
+  const shown = await activeWorker.request('history.show', { key: list.rows[0].key })
+  assert.equal(shown.ok, true)
+  assert.equal(shown.messages.length, 2)
+  assert.equal('transcript' in shown.session, false)
+  assert.equal('continueCommand' in shown.session, false)
+
+  const copiedCmd = await activeWorker.request('history.copy', { key: list.rows[0].key, as: 'continue' })
+  assert.equal(copiedCmd.ok, true)
+  assert.equal(copiedCmd.copied, true)
+  assert.match(copied[0], /--resume sess-hist-1/)
+
+  const opened = await activeWorker.request('panel.openFull')
+  assert.equal(opened.ok, true)
+  assert.equal(opened.openedIn, 'orca-tab')
+  assert.equal(openedUrl, 'http://127.0.0.1:17420/#sessions')
+
+  // WHY: verify ADR-0129 family normalization for all 5 Hosts and real-title preference over bare directory names.
+  for (const [agent, want] of [
+    ['claude', 'claude'],
+    ['codex', 'codex'],
+    ['antigravity', 'agy'],
+    ['grok', 'grok'],
+    ['pi', 'pi'],
+  ]) {
+    const entry = main.sleepingChatToPanelEntry({
+      orcaSessionId: `chat-${agent}-1234`,
+      agent,
+      state: 'done',
+      title: `Demo ${agent}`,
+    })
+    assert.equal(entry.panelSession.family, want)
+  }
+  const titled = main.toPanelSession(
+    {
+      ...SAMPLE_RAW[1],
+      cwd: '/work/demo-repo/lane-feature-browse',
+      title: 'Implement feature panel',
+    },
+    { agentTitle: 'lane-feature-browse', workspaceName: 'demo-repo' },
+  )
+  assert.equal(titled.title, 'Implement feature panel')
+})
+
+test('associates History rows with live Orca tabs/worktrees even when cold bridge omits live or workspace.list truncates', async () => {
+  const opened = []
+  const liveRaw = [
+    {
+      account: 'claude:002',
+      accountLabel: 'cc002',
+      family: 'claude',
+      sessionId: 'f86a4759-1111-4111-8111-111111111111',
+      title: 'ChatCut gap audit',
+      status: 'needs-you',
+      cwd: '/work/demo-repo',
+      orcaTerminal: 'term_live-1111',
+      startedFrom: 'orca',
+      guessed: false,
+    },
+    {
+      account: 'claude:011',
+      accountLabel: 'cc011',
+      family: 'claude',
+      sessionId: 'b1486a63-2222-4222-8222-222222222222',
+      title: 'Oxlint evaluation',
+      status: 'busy',
+      cwd: '/work/truncated-wt',
+      startedFrom: 'orca',
+      guessed: false,
+    },
+  ]
+  const histRaw = [
+    {
+      account: 'claude:002',
+      accountLabel: 'cc002',
+      family: 'claude',
+      sessionId: liveRaw[0].sessionId,
+      title: liveRaw[0].title,
+      cwd: '~/demo-repo',
+      updatedAt: '2026-12-21T00:00:00.000Z',
+      live: false,
+    },
+    {
+      account: 'claude:011',
+      accountLabel: 'cc011',
+      family: 'claude',
+      sessionId: liveRaw[1].sessionId,
+      title: liveRaw[1].title,
+      cwd: '~/truncated-wt',
+      updatedAt: '2026-12-21T00:00:00.000Z',
+      live: false,
+    },
+    {
+      account: 'claude:006',
+      accountLabel: 'cc006',
+      family: 'claude',
+      sessionId: 'ended-3333-4333-8333-333333333333',
+      title: 'Ended session',
+      cwd: '~/demo-repo',
+      updatedAt: '2026-12-20T00:00:00.000Z',
+      live: false,
+    },
+  ]
+
+  main.setWorkerDepsForTest({
+    readSessions: async () => ({ sessions: liveRaw, error: null }),
+    // WHY: simulate `workspace.list` truncation where only `orca agent list` reports `/work/truncated-wt` (ADR-0129).
+    readOrcaCliAgents: async () => [
+      {
+        orcaSessionId: 'orca-oxlint-1',
+        kind: 'chat',
+        agent: 'claude',
+        state: 'working',
+        hostId: 'local',
+        worktreeId: 'repo-1::/work/truncated-wt',
+        title: 'Oxlint evaluation',
+      },
+    ],
+    readOrcaChats: async () => null,
+    listHistory: async () => ({
+      ok: true,
+      data: { sessions: histRaw, total: histRaw.length, state: 'ready', sources: [], problems: [] },
+    }),
+    openInOrca: async (target) => {
+      opened.push(target)
+      return { ok: true }
+    },
+    pollIntervalMs: 0,
+  })
+
+  const host = mockHost({
+    results: {
+      'workspace.readContext': {
+        workspaceId: 'ws-1',
+        branch: 'main',
+        displayName: 'demo-repo',
+        terminals: [],
+      },
+      'workspace.list': {
+        workspaces: [
+          {
+            id: 'ws-1',
+            kind: 'worktree',
+            name: 'demo-repo',
+            path: '/work/demo-repo',
+            branch: 'main',
+            hostId: 'local',
+          },
+        ],
+        truncated: true,
+      },
+      'agents.list': { agents: [] },
+    },
+  })
+
+  activeWorker = await mountWorker(main, { host })
+  const snap = await activeWorker.request('sessions.list')
+  assert.equal(snap.sessions.find((s) => s.sessionId === liveRaw[0].sessionId)?.openKind, 'tab')
+  assert.equal(snap.sessions.find((s) => s.sessionId === liveRaw[1].sessionId)?.openKind, 'workspace')
+
+  const list = await activeWorker.request('history.list', { limit: 40, since: '30d' })
+  assert.equal(list.ok, true)
+  const rTab = list.rows.find((r) => r.sessionId === liveRaw[0].sessionId)
+  const rWs = list.rows.find((r) => r.sessionId === liveRaw[1].sessionId)
+  const rEnd = list.rows.find((r) => r.sessionId === histRaw[2].sessionId)
+  assert.equal(rTab.live, true)
+  assert.equal(rTab.liveStatus, 'needs-you')
+  assert.equal(rTab.openKind, 'tab')
+  assert.equal(rTab.action, 'open')
+  assert.equal(rWs.live, true)
+  assert.equal(rWs.liveStatus, 'busy')
+  assert.equal(rWs.openKind, 'workspace')
+  assert.equal(rWs.action, 'open')
+  assert.equal(rEnd.live, false)
+  assert.equal(rEnd.action, 'resume')
+
+  const openTab = await activeWorker.request('history.open', { key: rTab.key })
+  assert.deepEqual(openTab, { ok: true, kind: 'tab' })
+  const openWs = await activeWorker.request('history.open', { key: rWs.key })
+  assert.deepEqual(openWs, { ok: true, kind: 'workspace' })
+  assert.deepEqual(opened, [
+    { kind: 'tab', handle: 'term_live-1111' },
+    { kind: 'workspace', path: '/work/truncated-wt' },
+  ])
+})
+
+test('forwards structured quota fields, handles orca.launchChat and orca.refreshQuota without leaking orcaSessionId, and opens picker from status bar', async () => {
+  const launchCalls = []
+  let launchMode = 'ok'
+  let refreshMode = 'fresh'
+  let openPanelCalls = 0
+  let chatsPayload = {
+    schemaVersion: 1,
+    bindings: [],
+    target: {
+      mode: 'auto',
+      value: 'auto',
+      resolvedAccount: 'agy:002',
+      resolvedLabel: 'agy002',
+    },
+    options: [
+      {
+        value: 'auto',
+        label: 'Auto → agy002',
+        remainingPercent: 92,
+        resetsAt: '2026-12-21T14:21:15.000Z',
+        quotaObservedAt: '2026-12-21T11:54:35.000Z',
+        state: 'ok',
+        orcaSessionId: 'secret-oid-auto',
+      },
+      {
+        value: 'agy:main',
+        label: 'agy001',
+        ref: 'agy:main',
+        remainingPercent: 14,
+        resetsAt: '2026-12-21T14:00:00.000Z',
+        quotaObservedAt: '2026-12-21T11:50:00.000Z',
+        state: 'low',
+        token: 'secret-token-never',
+      },
+      {
+        value: 'agy:002',
+        label: 'agy002',
+        ref: 'agy:002',
+        remainingPercent: 92,
+        resetsAt: '2026-12-21T14:21:15.000Z',
+        quotaObservedAt: '2026-12-21T11:54:35.000Z',
+        state: 'ok',
+        autoPicked: true,
+      },
+    ],
+    autoTag: false,
+    shimActive: true,
+    orcaManagedConflict: false,
+    chatAgySignedOut: false,
+    agyAccountCount: 2,
+    quotaUpdatedAt: '2026-12-21T11:54:35.000Z',
+    orcaSessionId: 'secret-top-oid',
+  }
+
+  main.setWorkerDepsForTest({
+    readSessions: async () => ({ sessions: [], error: null }),
+    readOrcaCliAgents: async () => [],
+    readOrcaChats: async () => chatsPayload,
+    launchOrcaChat: async (params) => {
+      launchCalls.push(params)
+      if (launchMode === 'ok') {
+        return {
+          ok: true,
+          data: {
+            ok: true,
+            account: 'agy:main',
+            accountLabel: 'agy001',
+            defaultMode: 'auto',
+            defaultLabel: 'agy002',
+            worktree: 'path:/work/demo-repo',
+            worktreeName: 'demo-repo',
+            workspaceLabel: 'demo-repo',
+            worktreeFallback: false,
+            orcaSessionId: 'secret-launch-session-id',
+          },
+        }
+      }
+      if (launchMode === 'biz-fail') {
+        return {
+          ok: true,
+          data: {
+            ok: false,
+            reason: 'no-workspace',
+            detail: 'No Orca workspace is open; open one first.',
+            orcaSessionId: 'secret-fail-id',
+          },
+        }
+      }
+      return {
+        ok: false,
+        unsupported: true,
+        error: 'Installed sideby bridge does not support direct Chat launch yet.',
+      }
+    },
+    refreshOrcaQuota: async () => {
+      if (refreshMode === 'cooldown') {
+        return {
+          ok: true,
+          data: {
+            ok: true,
+            orcaChat: chatsPayload,
+            refreshedAt: '2026-12-21T11:55:00.000Z',
+            cooledDown: true,
+            retryAfterMs: 24_000,
+          },
+        }
+      }
+      const next = {
+        ...chatsPayload,
+        quotaUpdatedAt: '2026-12-21T12:00:00.000Z',
+        options: chatsPayload.options.map((o) =>
+          o.value === 'agy:002' || o.value === 'auto' ? { ...o, remainingPercent: 96 } : o,
+        ),
+      }
+      chatsPayload = next
+      return {
+        ok: true,
+        data: {
+          ok: true,
+          orcaChat: next,
+          refreshedAt: '2026-12-21T12:00:00.000Z',
+          cooledDown: false,
+        },
+      }
+    },
+    openPanel: async () => {
+      openPanelCalls++
+      return true
+    },
+    pollIntervalMs: 0,
+  })
+
+  const host = mockHost({
+    results: {
+      'workspace.readContext': {
+        workspaceId: 'ws-1',
+        branch: 'main',
+        displayName: 'demo-repo',
+        terminals: [],
+      },
+      'workspace.list': {
+        workspaces: [
+          {
+            id: 'ws-1',
+            kind: 'worktree',
+            name: 'demo-repo',
+            path: '/work/demo-repo',
+            branch: 'main',
+            hostId: 'local',
+          },
+        ],
+        truncated: false,
+      },
+      'agents.list': { agents: [] },
+    },
+  })
+
+  activeWorker = await mountWorker(main, { host })
+  const snap = await activeWorker.request('sessions.list')
+  assert.equal(snap.orcaChat.quotaUpdatedAt, '2026-12-21T11:54:35.000Z')
+  assert.equal('orcaSessionId' in snap.orcaChat, false)
+  const autoOpt = snap.orcaChat.options.find((o) => o.value === 'auto')
+  const a1 = snap.orcaChat.options.find((o) => o.value === 'agy:main')
+  const a2 = snap.orcaChat.options.find((o) => o.value === 'agy:002')
+  assert.equal(autoOpt.remainingPercent, 92)
+  assert.equal(autoOpt.state, 'ok')
+  assert.equal('orcaSessionId' in autoOpt, false)
+  assert.equal(a1.remainingPercent, 14)
+  assert.equal(a1.state, 'low')
+  assert.equal('token' in a1, false)
+  assert.equal(a2.autoPicked, true)
+
+  const launchOk = await activeWorker.request('orca.launchChat', { account: 'agy:main' })
+  assert.equal(launchOk.ok, true)
+  assert.equal(launchOk.account, 'agy:main')
+  assert.equal(launchOk.accountLabel, 'agy001')
+  assert.equal(launchOk.defaultMode, 'auto')
+  assert.equal('orcaSessionId' in launchOk, false)
+  assert.equal(launchCalls[0].cwd, '/work/demo-repo')
+  assert.equal(launchCalls[0].workspaceName, 'demo-repo')
+
+  launchMode = 'biz-fail'
+  const launchBizFail = await activeWorker.request('orca.launchChat', { account: 'agy:main' })
+  assert.deepEqual(launchBizFail, {
+    ok: false,
+    reason: 'no-workspace',
+    detail: 'No Orca workspace is open; open one first.',
+  })
+
+  launchMode = 'unsupported'
+  const launchUnsupported = await activeWorker.request('orca.launchChat', { account: 'auto' })
+  assert.equal(launchUnsupported.ok, false)
+  assert.equal(launchUnsupported.reason, 'failed')
+  assert.match(launchUnsupported.detail, /does not support direct Chat launch/i)
+
+  const refFresh = await activeWorker.request('orca.refreshQuota')
+  assert.equal(refFresh.ok, true)
+  assert.equal(refFresh.cooledDown, false)
+  assert.equal(refFresh.orcaChat.quotaUpdatedAt, '2026-12-21T12:00:00.000Z')
+  const afterFreshBar = host
+    .callsOf('statusBar.update')
+    .filter((u) => u.id === 'chat-target')
+    .at(-1)
+  assert.equal(afterFreshBar.text, 'Auto → agy002 96%')
+
+  refreshMode = 'cooldown'
+  const refCool = await activeWorker.request('orca.refreshQuota')
+  assert.equal(refCool.ok, true)
+  assert.equal(refCool.cooledDown, true)
+  assert.equal(refCool.retryAfterMs, 24_000)
+
+  const pinnedLowBar = main.buildTargetBarUpdate({
+    error: null,
+    orcaChat: {
+      ...snap.orcaChat,
+      target: {
+        mode: 'pinned',
+        value: 'agy:main',
+        account: 'agy:main',
+        resolvedAccount: 'agy:main',
+        resolvedLabel: 'agy001',
+      },
+    },
+  })
+  assert.equal(pinnedLowBar.text, 'agy001 (Pinned) 14%')
+  assert.equal(pinnedLowBar.tone, 'warning')
+  assert.equal(pinnedLowBar.text.includes('·'), false)
+
+  const conflictBar = main.buildTargetBarUpdate({
+    error: null,
+    orcaChat: { ...snap.orcaChat, orcaManagedConflict: true },
+  })
+  assert.equal(conflictBar.text, 'Antigravity conflict')
+  assert.equal(conflictBar.tone, 'warning')
+
+  const limitedBar = main.buildTargetBarUpdate({
+    error: null,
+    orcaChat: {
+      ...snap.orcaChat,
+      options: [
+        { value: 'auto', label: 'Auto', remainingPercent: 0, state: 'limited' },
+        { value: 'agy:main', label: 'agy001', ref: 'agy:main', remainingPercent: 0, state: 'limited' },
+        { value: 'agy:002', label: 'agy002', ref: 'agy:002', remainingPercent: 0, state: 'limited' },
+      ],
+    },
+  })
+  assert.equal(limitedBar.text, 'Antigravity limited')
+  assert.equal(limitedBar.tone, 'danger')
+
+  await activeWorker.command('sideby-sessions.open-panel')
+  assert.equal(openPanelCalls, 1)
+  assert.ok(activeWorker.posts.some((p) => p.event === 'agy.openPicker'))
+  const boot1 = await activeWorker.request('bootstrap')
+  assert.equal(boot1.openAgyPicker, true)
+  const boot2 = await activeWorker.request('bootstrap')
+  assert.equal(boot2.openAgyPicker, undefined)
 })

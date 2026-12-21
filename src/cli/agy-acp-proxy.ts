@@ -72,6 +72,7 @@ export interface AgyAcpProxyOpts {
     accounts: readonly Account[],
     config: Config,
     activeCounts: ReadonlyMap<string, number>,
+    cwd?: string,
   ) => Promise<{ ok: true; account: Account } | { ok: false; error: string }>
 }
 
@@ -470,7 +471,13 @@ export async function runAgyAcpProxy(opts: AgyAcpProxyOpts): Promise<number> {
 
       if (method === 'session/new') {
         const { config, accounts } = await opts.loadContext()
-        const picked = await opts.pickAccountForNew(accounts, config, activeCounts())
+        const cwd =
+          msg.params &&
+          typeof msg.params === 'object' &&
+          typeof (msg.params as { cwd?: unknown }).cwd === 'string'
+            ? (msg.params as { cwd: string }).cwd
+            : undefined
+        const picked = await opts.pickAccountForNew(accounts, config, activeCounts(), cwd)
         if (!picked.ok) {
           sendClientError(msg.id, picked.error)
           return

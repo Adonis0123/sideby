@@ -1,19 +1,20 @@
 # sideby Sessions (Orca Plugin)
 
-An Orca plugin that surfaces your running [sideby](https://github.com/Adonis0123/sideby) Live Sessions and Antigravity (`agy`) Chat accounts inside Orca:
+An Orca plugin that brings sideby's unified Live Sessions, cross-account Session History, read-only Markdown conversation reader, and Antigravity (`agy`) Chat controls into Orca:
 
 - **Status bar**:
-  - **Current session (`current-session`)**: displays the focused Chat label only when Orca confirms a single focused agent, or a short running count (`sideby · 2 sessions`). Clicking copies the session reference or opens the sidebar panel.
+  - **Current session (`current-session`)**: displays the focused Chat label when Orca confirms a single focused agent, or a short running count (`sideby · 2 sessions`). Clicking copies the session reference or opens the sidebar panel.
   - **New Antigravity Chat target (`chat-target`)**: shown automatically when two or more `agy` accounts exist (`New Chat: Auto → agy002` or `New Chat: agy002`), highlighting setup or conflict warnings when routing is not yet active. Clicking opens the sidebar picker.
-- **Sidebar panel (`sideby Sessions`)**:
-  - **New Antigravity Chat picker**: choose `Auto` (most remaining cached Gemini quota) or pin a specific `agy` account (`agy:main`, `agy002`) for newly created Antigravity Chats, with shim/conflict/sign-in callouts when needed.
-  - **Open a session**: each row has **Open**, which switches Orca to the terminal tab the session runs in, or **Workspace** when only its worktree can be shown (Orca Chats, sessions sideby cannot tie to a terminal). Sessions outside Orca are marked "not in Orca". The same as `sideby sessions open <account|session-id>`.
-  - **Search every session**: the search box filters running sessions and also searches past sessions of every account and AI (Claude Code, Codex, Grok Build, pi, Antigravity) through sideby's History Index, by title, folder or anything you asked. Past results show the account, folder, when, and the matching words. **Open** switches to a session that runs in Orca; **Resume** continues one that has ended in a new Orca terminal, in its folder and account (the same as `sideby history open <id> --terminal orca`). A session running outside Orca can only be copied, so it is never started twice.
-  - **Per-Chat account badges and tagging**: shows a prominent `[agy00x]` / `Pre-existing` / `Disabled` / `Missing` badge on both live and sleeping Antigravity Chats, with one-click `Tag [agy00x]` when a Chat has a custom title and a Copy button that copies the session summary with its id for another AI.
+- **Unified HTML sidebar panel (`sideby Sessions`)**:
+  - **History by default + Running view**: browse past sessions of every account and AI (Claude Code, Codex, Grok Build, pi, Antigravity) immediately without typing first, with infinite scrolling, time range (`Today` / `7 days` / `30 days` / `All time`), AI family, account, current-workspace (`Here`), script, and collapsible project/category/day grouping (including `project-groups` categories).
+  - **Unified search & async tool-output scan**: typing searches running and past sessions together with match highlights, deduplicating live rows, and supports optional cancellable tool-output scanning.
+  - **In-place read-only conversation reader & adaptive panes**: click any row to read the conversation in-place (pure-DOM Markdown rendering, collapsible tool runs, `Load earlier`, and in-reader `⌘F` find). Drag Orca's right sidebar wider to expand automatically into a dual-pane (`>= 560 px`) or three-pane (`>= 840 px`, with project/category tree) workspace, or click the header pop-out icon to open the full local sideby `#sessions` page in an Orca browser tab.
+  - **Compact Antigravity Chat picker & live actions**: single-line header pill (`Auto → agy002`) with anchored popover for default account and `[agy00x]` auto-tagging; hover-reveal row actions for **Open** / **Workspace** / **Resume** / **Chat** / **Copy for AI** / **Copy command** / **Restart idle session** / **Send message**.
+  - **Warm stdio bridge (`sideby orca-bridge`)**: keeps one warm sideby `Runtime` and SQLite History Index open for tens-of-milliseconds responses, falling back automatically to one-shot `sideby` CLI calls on older sideby installs.
 
 ## Requirements
 
-- Orca `>=1.4.248` with Plugins turned on (**Settings -> Plugins**).
+- Orca `>=1.4.291` with Plugins turned on (**Settings -> Plugins**).
 - `sideby` installed and available on `PATH`.
 - To route new Antigravity Chats to a chosen `agy` account, run `sideby orca setup --yes` (or set it up from the sideby web panel) and restart Orca once.
 
@@ -31,18 +32,18 @@ From a local `sideby` checkout:
 orca plugin install ./mods/orca --json
 ```
 
-On first install, Orca exits with `approval_required` (exit code `3`) and prints the requested access (`trusted-worker`, `agent:read`, `workspace:read`) together with the exact `--approve <fingerprint>` command. Review the requested access and re-run that command with `--approve <fingerprint>` to enable the plugin.
+On first install (or when upgrading from an older `ui: "components"` version), Orca exits with `approval_required` (exit code `3`) and prints the requested access (`trusted-worker`, `agent:read`, `workspace:read`) together with the exact `--approve <fingerprint>` command. Review the requested access and re-run that command with `--approve <fingerprint>` to enable the plugin.
 
 ## Privacy and access
 
-- Runs `sideby sessions --json`, `sideby orca chats --ids-stdin --json`, `sideby orca target`, `sideby orca tag`, `sideby history --json` while you type in the search box, `sideby history open` when you press Resume, and, when you press Open or Workspace, `orca terminal switch` or `orca worktree activate`, locally without a shell, and makes no network requests.
+- Runs `sideby orca-bridge` (falling back to one-shot `sideby` CLI commands on older installs) and, when you press Open, Workspace, or Open full panel, `orca terminal switch`, `orca worktree activate`, or `orca tab create`, locally without a shell. The HTML panel runs in an Orca isolated frame with all network and loopback requests blocked at the session layer.
 - Reads only Orca's focused workspace context and agent status (`workspace:read`, `agent:read`) to match a uniquely active Chat by session id (`sessionId` or `orcaSessionId`).
-- Forwards only display, badge, target option, and copy fields (`label`, `sessionId`, `reference`, `status`, `cwd`, `startedFrom`, `guessed`, `isCurrent`, `accountBadge`, `bindingState`, `canTag`, `tagKey`, `openKind`) to the sidebar panel. For past sessions it forwards `sessionId`, `title`, `accountLabel`, `family`, `projectName`, `cwd`, `updatedAt`, `live`, the button kind, and `snippet`: a short excerpt of your prompt or the reply where the words matched. Search results are kept in memory only, never in the plugin's storage. Credentials, transcript files and paths, PIDs, Orca terminal handles and `orcaSessionId` never leave the worker; a resume command is sent only with a failed Resume, so you can paste it yourself.
+- Forwards only display, badge, target option, and in-memory reader fields to the panel. Search snippets and conversation messages stay strictly in memory (never written to `localStorage` or plugin storage); Markdown is built with DOM nodes only (never `innerHTML`). Credentials, transcript file paths, PIDs, Orca terminal handles and `orcaSessionId` never leave the worker; a resume command is sent to the panel only on a failed Resume or unavailable clipboard so you can copy it manually.
 
 ## Validate and test
 
 ```sh
 orca plugin validate mods/orca --json
-orca plugin test mods/orca --json
 orca plugin check mods/orca --json
+orca plugin test mods/orca --json
 ```

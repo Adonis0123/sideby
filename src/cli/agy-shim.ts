@@ -29,7 +29,7 @@ import {
   parseOrcaAgentShow,
 } from '../core/orca-chat.ts'
 import { bindOrcaChatIfAbsent, lookupOrcaChatBinding, readOrcaStoreMeta } from '../core/orca-chat-bindings.ts'
-import { claimOrcaChatIntent } from '../core/orca-chat-launch.ts'
+import { claimOrcaBlankLaunchIntent, claimOrcaChatIntent } from '../core/orca-chat-launch.ts'
 import {
   findRealAgyBin,
   formatTaggedChatTitle,
@@ -594,17 +594,22 @@ export async function runAgyShim(
         }
         return null
       },
-      pickAccountForNew: (accs, cfg, extraLive) =>
-        pickAgyAccountForChat({
-          target: cfg.orca?.target ?? 'auto',
-          fromIntent: false,
+      pickAccountForNew: async (accs, cfg, extraLive, cwd) => {
+        const blank = await claimOrcaBlankLaunchIntent(paths.stateDir, {
+          ...(cwd ? { cwd } : {}),
+          now: now(),
+        })
+        return pickAgyAccountForChat({
+          target: blank ? blank.account : (cfg.orca?.target ?? 'auto'),
+          fromIntent: Boolean(blank),
           allAccounts: accs,
           config: cfg,
           stateDir: paths.stateDir,
           now,
           liveSessions: deps.liveSessions,
           extraLive,
-        }),
+        })
+      },
     })
   }
 
@@ -724,21 +729,26 @@ export async function runAgyShim(
     return 1
   }
 
-  // WHY: check for a matching one-shot prompt-hash intent from `sideby ask` / `sideby history open` before
-  // falling back to `config.orca.target` or `auto` (ADR-0098).
+  // WHY: check for a matching one-shot prompt-hash or blank-launch intent before falling back to `config.orca.target` or `auto` (ADR-0098).
   const intent = checkNew.firstUserPrompt
     ? await claimOrcaChatIntent(paths.stateDir, checkNew.firstUserPrompt, {
         ...(checkNew.firstUserShortened ? { shortened: true } : {}),
         now: now(),
       })
     : null
+  const blankIntent = intent
+    ? null
+    : await claimOrcaBlankLaunchIntent(paths.stateDir, {
+        ...(env.PWD ? { cwd: env.PWD } : {}),
+        now: now(),
+      })
   const isAiTask = Boolean(intent?.aiTask)
 
   // WHY: resolve from claimed intent, pinned config.orca.target, or `auto` cached quota (zero stdin, zero blocking /usage).
-  const target = intent ? intent.account : (config.orca?.target ?? 'auto')
+  const target = intent ? intent.account : blankIntent ? blankIntent.account : (config.orca?.target ?? 'auto')
   const picked = await pickAgyAccountForChat({
     target,
-    fromIntent: Boolean(intent),
+    fromIntent: Boolean(intent || blankIntent),
     allAccounts,
     config,
     stateDir: paths.stateDir,

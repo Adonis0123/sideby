@@ -13,6 +13,7 @@
       "!**/fixtures",
       "!src/panel/ui",
       "!src/panel/ui-css.source.json",
+      "!mods/orca/panel/shared.js",
       "!.agents/skills",
       "!.claude/skills/npm-publish-guide",
       "!.claude/skills/npm-version-guide",
