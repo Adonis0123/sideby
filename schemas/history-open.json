@@ -60,6 +60,9 @@
     "orcaSessionId": {
       "type": "string"
     },
+    "orcaTerminal": {
+      "type": "string"
+    },
     "worktreeFallback": {
       "type": "boolean"
     },

@@ -2194,8 +2194,8 @@ export default function activate(orca) {
     for (const r of rawList) {
       const row = toPanelHistoryRow(r, openTargets, openAccounts, liveInfo)
       if (!row) continue
-      if (row.action === 'resume' && Date.now() - (resuming.get(row.key) ?? 0) < RESUME_GUARD_MS)
-        row.action = 'started'
+      if (row.action === 'resume' && Date.now() - (resuming.get(row.key)?.at ?? 0) < RESUME_GUARD_MS)
+        Object.assign(row, { action: 'started', hasTab: Boolean(resuming.get(row.key)?.handle) })
       recordHistoryTarget(r, row)
       rows.push(row)
     }
@@ -2595,10 +2595,17 @@ export default function activate(orca) {
     if (!target) return { ok: false, error: 'Search again: this result is no longer known.' }
     const { sessionId } = target.row
     const since = resuming.get(key)
-    if (since && Date.now() - since < RESUME_GUARD_MS) {
-      return { ok: false, started: true, error: 'It was just started. Find its tab in Orca.' }
+    // WHY: a started row brings its own tab forward; only a tab Orca says is gone may start again (ADR-0116).
+    if (since && Date.now() - since.at < RESUME_GUARD_MS) {
+      const tab = since.handle
+        ? await deps.openInOrca({ kind: 'tab', handle: since.handle })
+        : { ok: false, gone: false }
+      if (tab?.ok) return { ok: true, switched: true }
+      if (!tab?.gone) {
+        return { ok: false, started: true, error: 'It was just started. Find its tab in Orca.' }
+      }
     }
-    resuming.set(key, Date.now())
+    resuming.set(key, { at: Date.now() })
     // WHY: a session started after the search ran would be started a second time (ADR-0116).
     const fresh = await refresh(true, undefined, true)
     if (fresh.error) {
@@ -2616,6 +2623,12 @@ export default function activate(orca) {
     }
     if (liveKeys.has(key)) {
       resuming.delete(key)
+      const open = openTargets.get(sessionId)
+      const owner = openAccounts.get(sessionId)
+      if (open && !open.isFolder && (!owner || owner === target.account)) {
+        const shown = await deps.openInOrca(open)
+        if (shown?.ok) return { ok: true, switched: true }
+      }
       return { ok: false, started: true, error: 'It is running already. Search again to get Open.' }
     }
     const surface = input?.surface === 'chat' || input?.surface === 'terminal' ? input.surface : undefined
@@ -2623,8 +2636,14 @@ export default function activate(orca) {
     const res = await deps.resumeHistory(sessionId, target.account, controller.signal, surface, lang)
     if (res?.ok && res.data?.opened === true) {
       target.row.action = 'started'
+      if (typeof res.data.orcaTerminal === 'string' && res.data.orcaTerminal)
+        resuming.set(key, { at: Date.now(), handle: res.data.orcaTerminal })
       void refresh(true, undefined, true)
-      return { ok: true, surface: res.data.surface === 'chat' ? 'chat' : 'terminal' }
+      return {
+        ok: true,
+        surface: res.data.surface === 'chat' ? 'chat' : 'terminal',
+        hasTab: Boolean(resuming.get(key)?.handle),
+      }
     }
     resuming.delete(key)
     const why =

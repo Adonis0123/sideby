@@ -315,7 +315,7 @@ export interface TerminalLaunchOptions {
   wslDistro?: string
   /** Windows Terminal: the user's login shell; zsh and bash run the task interactively, so their rc files apply. */
   shell?: string
-  /** Orca's CLI from WSL: the worktree selector, optional paired environment, and whether to pass --shell wsl.exe. */
+  /** Orca's worktree selector (`active` when absent); from WSL also a paired environment and whether to pass --shell wsl.exe. */
   orcaWorktree?: string
   orcaEnvironment?: string
   orcaWslShell?: boolean
@@ -533,7 +533,7 @@ end tell`,
 }
 
 export type TerminalOpenResult =
-  | { ok: true }
+  | { ok: true; orcaTerminal?: string }
   | { ok: false; reason: 'unsupported-platform' }
   | {
       ok: false
@@ -585,7 +585,8 @@ export async function openTerminal(
     let result = await exec(launch.file, launch.args)
     // WHY: when invoked from a background daemon (cwd outside any Orca workspace), `--worktree active` fails with
     // `selector_not_found`; retry once against the most recently active non-archived macOS worktree.
-    if (result.code !== 0 && id === 'orca' && platform === 'darwin' && !opts.orcaWorktree) {
+    const gone = /selector_not_found/.test(`${result.stdout}${result.stderr}`)
+    if (result.code !== 0 && id === 'orca' && platform === 'darwin' && (!opts.orcaWorktree || gone)) {
       const fallbackWt = await orcaMacWorktree(installed?.executable ?? 'orca', exec)
       if (fallbackWt) {
         launch = launchArgs(id, { ...opts, ...installed, orcaWorktree: fallbackWt })
@@ -597,7 +598,11 @@ export async function openTerminal(
       const bundleId =
         platform === 'darwin' && id === 'orca' ? TERMINALS.find((t) => t.id === 'orca')?.bundleId : null
       if (bundleId) await exec('/usr/bin/open', ['-b', bundleId]).catch(() => undefined)
-      return { ok: true }
+      const handle = id === 'orca' ? createdOrcaTerminal(result.stdout) : undefined
+      // WHY: `--focus` does not say whether Orca left the worktree on screen; `terminal switch` goes there (ADR-0116).
+      if (handle && platform === 'darwin')
+        await exec(launch.file, ['terminal', 'switch', '--terminal', handle, '--json']).catch(() => undefined)
+      return { ok: true, ...(handle ? { orcaTerminal: handle } : {}) }
     }
     if (
       launch.file === '/usr/bin/osascript' &&
@@ -628,6 +633,16 @@ export async function wslDistro(env: Env, exec: DesktopDeps['exec']): Promise<st
   try {
     const r = await exec('wslpath', ['-w', '/'])
     return r.code === 0 ? /^\\\\wsl(?:\.localhost|\$)\\([^\\]+)/.exec(r.stdout.trim())?.[1] : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** The handle in the answer of `orca terminal create --json`. */
+function createdOrcaTerminal(stdout: string): string | undefined {
+  try {
+    const handle = JSON.parse(stdout)?.result?.terminal?.handle
+    return typeof handle === 'string' && handle ? handle : undefined
   } catch {
     return undefined
   }

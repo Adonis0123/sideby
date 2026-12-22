@@ -4394,6 +4394,7 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
       continueCommand: Str,
       command: Type.Optional(Type.Union([Str, Type.Null()])),
       orcaSessionId: Type.Optional(Str),
+      orcaTerminal: Type.Optional(Str),
       worktreeFallback: Type.Optional(Type.Boolean()),
       reason: Type.Optional(
         Type.String({

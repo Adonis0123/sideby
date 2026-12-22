@@ -504,8 +504,20 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
             code: 0,
             stdout: JSON.stringify({
               ok: true,
-              result: { worktrees: [{ id: `repo-1::${projDir}`, path: projDir, lastActivityAt: 100 }] },
+              result: {
+                worktrees: [
+                  { id: `repo-1::${projDir}`, path: projDir, lastActivityAt: 100 },
+                  { id: 'repo-2::/other/busy', path: '/other/busy', lastActivityAt: 900 },
+                ],
+              },
             }),
+            stderr: '',
+          }
+        }
+        if (args[0] === 'terminal' && args[1] === 'create') {
+          return {
+            code: 0,
+            stdout: JSON.stringify({ ok: true, result: { terminal: { handle: 'term_resumed' } } }),
             stderr: '',
           }
         }
@@ -544,6 +556,10 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
         const termOpen = await openHistorySession(rt, { id: sid, surface: 'terminal' })
         assert.equal(termOpen.opened, true)
         assert.equal(termOpen.surface, 'terminal')
+        const created = calls.find((c) => c.args[0] === 'terminal' && c.args[1] === 'create')
+        assert.equal(created?.args[created.args.indexOf('--worktree') + 1], `path:${projDir}`)
+        assert.equal(termOpen.orcaTerminal, 'term_resumed')
+        assert.ok(calls.some((c) => c.args.join(' ') === 'terminal switch --terminal term_resumed --json'))
         const m = /ask --run '([a-f0-9]{16})'/.exec(termOpen.command ?? '')
         assert.ok(m?.[1])
         await fakeHost(h, 'agy')

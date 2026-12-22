@@ -13,7 +13,11 @@ const record = (v: unknown): Record<string, unknown> | undefined =>
   v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined
 
 /** ADR-0113: the deepest local Orca worktree that is `cwd` or contains it; undefined when Orca cannot answer. */
-export async function orcaWorkspaceOf(deps: Pick<OrcaDeps, 'run'>, cwd: string): Promise<string | undefined> {
+export async function orcaWorkspaceOf(
+  deps: Pick<OrcaDeps, 'run'>,
+  cwd: string,
+  opts: { skipArchived?: boolean } = {},
+): Promise<string | undefined> {
   const dir = cwd.replace(/\/+$/, '')
   if (!dir.startsWith('/')) return undefined
   try {
@@ -26,6 +30,7 @@ export async function orcaWorkspaceOf(deps: Pick<OrcaDeps, 'run'>, cwd: string):
       const r = record(row)
       const path = typeof r?.path === 'string' ? r.path.replace(/\/+$/, '') : ''
       if (!path || (r?.hostId !== undefined && r.hostId !== 'local')) continue
+      if (opts.skipArchived && r?.isArchived === true) continue
       if ((dir === path || dir.startsWith(`${path}/`)) && path.length > (best?.length ?? 0)) best = path
     }
     return best

@@ -939,10 +939,16 @@ function matchLiveSession(row) {
   return null
 }
 
+function canJumpTo(row) {
+  return row.action === 'open' || (row.action === 'started' && Boolean(row.hasTab))
+}
+
 function resolveHistoryRow(row) {
   if (!row) return row
   const liveMatch = matchLiveSession(row)
   if (!liveMatch) return row
+  // WHY: once a started session has been seen running, its row must offer Resume again after it ends.
+  if (row.action === 'started') row.action = 'resume'
   const openKind = liveMatch.openKind || row.openKind || ''
   return {
     ...row,
@@ -1852,7 +1858,8 @@ async function doOpenOrResumeHistory(rawRow, surface) {
         toast(res.kind === 'tab' ? STR.switchedTab : STR.switchedWs(folder))
       } else {
         if (rawRow.action === 'resume') rawRow.action = 'started'
-        toast(surface === 'chat' ? STR.openChat : STR.started)
+        if (!res.switched) rawRow.hasTab = Boolean(res.hasTab)
+        toast(res.switched ? STR.switchedTab : surface === 'chat' ? STR.openChat : STR.started)
       }
       return
     }
@@ -2373,7 +2380,7 @@ function buildHistoryRow(rawRow, words, hideProject) {
   const jumping = state.jumpingKey === r.key
   const copied = state.copiedKey === `history:${r.key}`
   const busy = state.busyKey === r.key
-  const canJump = r.action === 'open'
+  const canJump = canJumpTo(r)
   const wide = isWide()
   const metaNodes = [
     r.accountLabel ? el('span', { class: 's-meta-acct', text: r.accountLabel }) : null,
@@ -3119,7 +3126,7 @@ function buildReaderPrimaryCta(rawSession, compact = false) {
       onclick: () => void (s._live ? doOpenLive(liveMatch || s) : doOpenOrResumeHistory(rawSession)),
     })
   }
-  if (s.action === 'open') {
+  if (canJumpTo(s)) {
     return el('button', {
       class: `btn btn-primary${compact ? ' btn-sm' : ''}`,
       type: 'button',
@@ -4390,7 +4397,7 @@ function renderPopover() {
           }),
         )
       }
-      if (row.action === 'open') {
+      if (canJumpTo(row)) {
         items.push(
           el('button', {
             class: 'pop-opt',
@@ -4815,7 +4822,7 @@ function wireGlobalEvents() {
         } else {
           void doOpenOrResumeHistory(r)
         }
-      } else if (!isWide() && ((r._live && r.openKind) || (!r._live && r.action === 'open'))) {
+      } else if (!isWide() && ((r._live && r.openKind) || (!r._live && canJumpTo(r)))) {
         if (r._live) void doOpenLive(r)
         else void doOpenOrResumeHistory(r)
       } else {

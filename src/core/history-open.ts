@@ -5,11 +5,13 @@ import { agyTranscriptPath } from '../families/agy/live-sessions.ts'
 import type { Runtime } from '../runtime.ts'
 import { type AiTaskReason, openResumeInTerminal, taskLang, terminals } from './ask.ts'
 import { type OrcaSurface, orcaSurfaceOf } from './config.ts'
+import { depsFor } from './desktop-app.ts'
 import { disabledLaunchError, isAccountDisabled } from './disabled.ts'
 import { UserError } from './errors.ts'
 import { lstatOrNull } from './fs-safe.ts'
 import { type HistorySession, historyShow, SAFE_ID } from './history.ts'
 import { launchAgyInOrcaChat } from './orca-chat-launch.ts'
+import { orcaWorkspaceOf } from './session-open.ts'
 
 export interface HistoryOpenOptions {
   id: string
@@ -30,6 +32,8 @@ export interface HistoryOpenResult {
   continueCommand: string
   command?: string | null
   orcaSessionId?: string
+  /** The handle of the new Orca terminal, for a caller that switches back to it (ADR-0116 amendment). */
+  orcaTerminal?: string
   worktreeFallback?: boolean
   reason?: AiTaskReason
   detail?: string
@@ -85,6 +89,29 @@ export function historyContinuationPrompt(
     }
   }
   return lines.join('\n')
+}
+
+/**
+ * ADR-0116 amendment: the Orca worktree a resumed session's tab belongs in, by its folder, else its Project (a removed
+ * worktree's repository). Undefined off macOS (WSL picks its own) or when Orca knows neither.
+ */
+async function sessionWorktree(
+  rt: Runtime,
+  session: Pick<HistorySession, 'cwd' | 'project'>,
+  installed: Awaited<ReturnType<typeof terminals>>['installed'],
+): Promise<string | undefined> {
+  const deps = depsFor(rt)
+  if (deps.platform !== 'darwin') return undefined
+  const orca = installed.find((t) => t.id === 'orca')?.executable ?? 'orca'
+  const run = async (args: string[]) => {
+    const r = await deps.exec(orca, args)
+    return { exitCode: r.code ?? 1, stdout: r.stdout }
+  }
+  for (const dir of new Set([session.cwd, session.project])) {
+    const path = dir ? await orcaWorkspaceOf({ run }, dir, { skipArchived: true }) : undefined
+    if (path) return `path:${path}`
+  }
+  return undefined
 }
 
 export async function openHistorySession(rt: Runtime, opts: HistoryOpenOptions): Promise<HistoryOpenResult> {
@@ -172,11 +199,13 @@ export async function openHistorySession(rt: Runtime, opts: HistoryOpenOptions):
   }
 
   const cwd = session.cwd && !session.cwdGone ? session.cwd : rt.paths.home
+  const orcaWorktree = terminal === 'orca' ? await sessionWorktree(rt, session, choices.installed) : undefined
   const opened = await openResumeInTerminal(rt, {
     account: acct.ref,
     sessionId: session.sessionId,
     cwd,
     terminal,
+    ...(orcaWorktree ? { orcaWorktree } : {}),
   })
   return {
     schemaVersion: 1,
@@ -188,6 +217,7 @@ export async function openHistorySession(rt: Runtime, opts: HistoryOpenOptions):
     opened: opened.opened,
     continueCommand: session.continueCommand,
     command: opened.command,
+    ...(opened.orcaTerminal ? { orcaTerminal: opened.orcaTerminal } : {}),
     ...(!opened.opened ? { reason: opened.reason, detail: opened.detail } : {}),
   }
 }

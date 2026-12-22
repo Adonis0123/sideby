@@ -507,6 +507,7 @@ async function openTerminalTask(
   launcher: AskLauncher = askLauncher(),
   taskId: string = newTaskId(),
   surface?: OrcaSurface,
+  orcaWorktree?: string,
 ) {
   const choices = await terminals(rt)
   const id = terminal ?? choices.guess.id
@@ -539,6 +540,7 @@ async function openTerminalTask(
         custom: rt.config.terminal?.custom,
         installed: choices.installed,
         platform: deps.platform,
+        ...(orcaWorktree ? { orcaWorktree } : {}),
         // Both open from WSL into this distribution (Orca picks its worktree from it).
         ...(id === 'windows-terminal' || (id === 'orca' && deps.platform === 'linux')
           ? { wslDistro: await wslDistro(rt.env, deps.exec), shell: userInfo().shell ?? undefined }
@@ -554,6 +556,9 @@ async function openTerminalTask(
     ...(surface ? { surface } : {}),
     opened: result.ok,
     command,
+    ...(task.kind === 'resume' && result.ok && result.orcaTerminal
+      ? { orcaTerminal: result.orcaTerminal }
+      : {}),
     ...(!result.ok
       ? {
           reason: result.reason as AiTaskReason,
@@ -746,13 +751,17 @@ export async function openRunInTerminal(rt: Runtime, ref: string) {
 /** Opens a historical session in a terminal via `sideby ask --run` (`kind: 'resume'`, ADR-0098). */
 export async function openResumeInTerminal(
   rt: Runtime,
-  opts: { account: string; sessionId: string; cwd: string; terminal?: string },
+  opts: { account: string; sessionId: string; cwd: string; terminal?: string; orcaWorktree?: string },
 ) {
   const account = await rt.resolve(opts.account)
   return openTerminalTask(
     rt,
     { kind: 'resume', account: account.ref, sessionId: opts.sessionId, cwd: opts.cwd },
     opts.terminal,
+    undefined,
+    undefined,
+    undefined,
+    opts.orcaWorktree,
   )
 }
 

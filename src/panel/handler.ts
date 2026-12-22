@@ -3289,7 +3289,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
             ...(lang ? { lang } : {}),
           }),
         )
-        const { orcaSessionId: _oid, ...safe } = r
+        const { orcaSessionId: _oid, orcaTerminal: _term, ...safe } = r
         return safe
       },
     },

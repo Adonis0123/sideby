@@ -1177,6 +1177,8 @@ test('serves bootstrap, paged history.list, privacy-stripped history.show, and p
 
 test('associates History rows with live Orca tabs/worktrees even when cold bridge omits live or workspace.list truncates', async () => {
   const opened = []
+  const closedTabs = new Set()
+  let resumes = 0
   const liveRaw = [
     {
       account: 'claude:002',
@@ -1256,8 +1258,12 @@ test('associates History rows with live Orca tabs/worktrees even when cold bridg
     }),
     openInOrca: async (target) => {
       opened.push(target)
-      return { ok: true }
+      return closedTabs.has(target.handle) ? { ok: false, gone: true } : { ok: true }
     },
+    resumeHistory: async () => ({
+      ok: true,
+      data: { opened: true, surface: 'terminal', orcaTerminal: `term_resumed-${++resumes}` },
+    }),
     pollIntervalMs: 0,
   })
 
@@ -1315,6 +1321,16 @@ test('associates History rows with live Orca tabs/worktrees even when cold bridg
     { kind: 'tab', handle: 'term_live-1111' },
     { kind: 'workspace', path: '/work/truncated-wt' },
   ])
+
+  // ADR-0116: a second press goes back to the tab the first one opened; once that tab is closed it starts again.
+  const resume = () => activeWorker.request('history.resume', { key: rEnd.key })
+  assert.deepEqual(await resume(), { ok: true, surface: 'terminal', hasTab: true })
+  assert.deepEqual(await resume(), { ok: true, switched: true })
+  assert.deepEqual(opened.at(-1), { kind: 'tab', handle: 'term_resumed-1' })
+  assert.equal(resumes, 1)
+  closedTabs.add('term_resumed-1')
+  assert.deepEqual(await resume(), { ok: true, surface: 'terminal', hasTab: true })
+  assert.equal(resumes, 2)
 })
 
 test('forwards structured quota fields, handles orca.launchChat and orca.refreshQuota without leaking orcaSessionId, and opens picker from status bar', async () => {
