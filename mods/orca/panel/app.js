@@ -905,6 +905,7 @@ let searchTimer = null
 let indexPollTimer = null
 let toastTimer = null
 let popoverHideTimer = null
+let agyTargetSeq = 0
 const liveBySessionId = new Map()
 
 function rebuildLiveIndex(sessions) {
@@ -1682,6 +1683,8 @@ async function selectAndRead(row, openNarrow) {
 async function loadEarlierMessages() {
   const d = state.readerData
   if (!d || d.before === undefined || state.readerLoading) return
+  const seq = ++state.readerSeq
+  const key = state.selectedKey
   const box = els.readerPane.querySelector('.reader-msgs')
   const fromEnd = box ? box.scrollHeight - box.scrollTop : 0
   state.readerLoading = true
@@ -1694,6 +1697,7 @@ async function loadEarlierMessages() {
       before: d.before,
       lang: ZH ? 'zh' : 'en',
     })
+    if (seq !== state.readerSeq || key !== state.selectedKey) return
     if (!res?.ok) {
       toast(res?.error || 'Failed to load earlier messages.')
       return
@@ -1704,14 +1708,17 @@ async function loadEarlierMessages() {
       before: res.before,
     }
     state.readerData = merged
-    putReaderCache(state.selectedKey, merged)
+    putReaderCache(key, merged)
   } catch (err) {
+    if (seq !== state.readerSeq || key !== state.selectedKey) return
     toast(err instanceof Error ? err.message : 'Failed to load earlier messages.')
   } finally {
-    state.readerLoading = false
-    renderReader(false)
-    const after = els.readerPane.querySelector('.reader-msgs')
-    if (after) after.scrollTop = after.scrollHeight - fromEnd
+    if (seq === state.readerSeq && key === state.selectedKey) {
+      state.readerLoading = false
+      renderReader(false)
+      const after = els.readerPane.querySelector('.reader-msgs')
+      if (after) after.scrollTop = after.scrollHeight - fromEnd
+    }
   }
 }
 
@@ -3662,10 +3669,12 @@ function syncPopoverOptionFocus() {
 }
 
 async function selectAgyDefault(value, label, keepOpen = false) {
+  const seq = ++agyTargetSeq
   const res = await orca.plugin.request('orca.setTarget', { value }).catch((err) => ({
     ok: false,
     error: err instanceof Error ? err.message : 'Failed to update default account.',
   }))
+  if (seq !== agyTargetSeq) return
   if (!res?.ok) {
     toast(res?.error || 'Failed to update default account.')
     return
