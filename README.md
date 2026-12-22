@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>Run multiple Claude Code, Codex, Grok Build, pi and Antigravity accounts side by side, with shared skills and live 5h/7d quota tracking.</b><br>
-  One directory and one terminal per account. No global config overwrites, no credential reading, 100% local.
+  One directory and one terminal per account. No global config overwrites, no credential exfiltration or request proxying, 100% local.
 </p>
 
 <p align="center">
@@ -32,7 +32,7 @@
 - **Run accounts in parallel, not one at a time.** Each account gets its own config directory (`~/.claude-work`, `~/.codex-team`) and terminal. Work, personal, and API-key accounts run simultaneously without overwriting global config.
 - **One shared setup, zero drift.** Skills, hooks, and settings stay symlinked to your main account; sign-ins and sessions stay isolated. `sideby doctor --fix` catches and repairs drift.
 - **Every account's 5h and 7d quota in one place.** Check remaining headroom and reset countdowns in the CLI (`sideby quota`), local web panel (`127.0.0.1:17420`), or macOS menu bar (`sideby menubar on`).
-- **Local-only and safe by design.** Starts the official CLI binaries untouched, never reads or sends credential values, and never rotates accounts unless you opt in to Auto Handoff.
+- **Local-only and safe by design.** Starts the official CLI binaries untouched, never prints, logs, or transmits credential values, never proxies model requests, and never rotates accounts unless you opt in to Auto Handoff.
 
 ## Quick start
 
@@ -176,7 +176,8 @@ macOS and Linux. CI runs the suite on `ubuntu-latest` with Node 22 and 24, and o
 ## Safe by design
 
 - It never edits a Host's global config to switch accounts. It moves a task to another account only when you turn on Auto Handoff, and never proxies requests or pools logins.
-- It never reads, prints or sends a credential value. Nothing about your accounts leaves your machine: the only request sideby makes on its own is a daily check of the npm registry for its newest version (off with `NO_UPDATE_NOTIFIER=1`; see [Updates](docs/guide/configuration.md#updates)).
+- Local login files are parsed only to display account identity (email and organization, including decoding the email claim of Codex `tokens.id_token`), and user-configured `proxy.env` values are read only to pass into launched child processes and redact output. sideby never prints, logs, or transmits credential values.
+- Nothing about your accounts leaves your machine. By default, the only outbound request sideby makes on its own is a daily check of the npm registry for its newest version (off with `NO_UPDATE_NOTIFIER=1`; see [Updates](docs/guide/configuration.md#updates)). If you opt in to Network Guard (`sideby network on`), sideby also sends `/cdn-cgi/trace` GET requests to vendor endpoints to verify your exit country or IP (see [Network check](docs/guide/usage.md#network-check)).
 - `doctor --fix` never replaces a real file and never changes where a link points.
 - The panel answers only on `127.0.0.1` and refuses web pages from other sites, but it trusts every user of this computer. On a shared Mac, do not leave it running in the background ([details](docs/guide/panel.md#who-can-reach-the-panel)).
 
