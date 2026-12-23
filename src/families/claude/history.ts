@@ -271,10 +271,10 @@ export const claudeHistory: HistoryReader = {
     return s
   },
 
-  async *messages(path) {
+  async *messages(path, start) {
     // As in parse(): a subagent's own file is all sidechain, and in the main file a sidechain line is a subagent's.
     const sub = basename(dirname(path)) === 'subagents'
-    for await (const line of fileLines(path, keepClaudeMessages)) {
+    for await (const line of fileLines(path, keepClaudeMessages, start)) {
       const rec = parseRecord(line)
       if (!rec || (!sub && rec.isSidechain === true)) continue
       const at = isoTime(rec.timestamp)

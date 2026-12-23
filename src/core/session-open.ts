@@ -39,19 +39,46 @@ export async function orcaWorkspaceOf(
   }
 }
 
+/** ADR-0130: the Orca bot a folder belongs to: `~/.orca/bots/<name>`, by the name Orca gives its chat, else the folder's. */
+async function openBotChat(
+  deps: Pick<OrcaDeps, 'run'>,
+  session: { orcaSessionId?: string; cwd?: string },
+): Promise<boolean> {
+  const chat = session.orcaSessionId?.replace(/^orca_session_id:/, '')
+  const folder = /\/\.orca\/bots\/([^/]+)(?:\/|$)/.exec(session.cwd ?? '')?.[1]
+  if (!chat || !folder || chat.startsWith('bot-group-') || chat.startsWith('-')) return false
+  const ask = async (args: string[]) => {
+    try {
+      const answer = await deps.run(args)
+      const out = record(JSON.parse(answer.stdout))
+      return answer.exitCode === 0 && out?.ok === true ? record(out.result) : undefined
+    } catch {
+      return undefined
+    }
+  }
+  const agents = (await ask(['agent', 'list', '--json']))?.agents
+  const row = Array.isArray(agents)
+    ? agents.map(record).find((a) => String(a?.orcaSessionId).replace(/^orca_session_id:/, '') === chat)
+    : undefined
+  const bot = typeof row?.workspace === 'string' && row.workspace ? row.workspace : folder
+  if (bot.startsWith('-')) return false
+  return Boolean(await ask(['bot', 'chats', 'open', chat, '--bot', bot, '--focus', '--json']))
+}
+
 /**
  * ADR-0113: shows the session in Orca, or throws a UserError that says what to do. `orca worktree activate` takes only
  * the exact worktree path, hence the lookup (Orca 1.4.290, 2026-12-05).
  */
 export async function focusSession(
   deps: OrcaDeps,
-  session: { sessionId: string; pid?: number; cwd?: string },
+  session: { sessionId: string; pid?: number; cwd?: string; orcaSessionId?: string },
 ): Promise<FocusOutcome> {
   const handle = (await orcaTabs(deps, [session])).get(session.sessionId)
   if (handle) {
     await switchOrcaTab(deps, handle)
     return { focused: 'tab' }
   }
+  if (await openBotChat(deps, session)) return { focused: 'tab' }
   const workspace = session.cwd ? await orcaWorkspaceOf(deps, session.cwd) : undefined
   if (!workspace) throw new UserError(NOT_IN_ORCA, { code: 'not-in-orca' })
   let ok = false

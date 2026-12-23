@@ -3,7 +3,7 @@
 // what the database never holds, and the tool-output scan.
 import assert from 'node:assert/strict'
 import { appendFile, lstat, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 import { describe, it } from 'node:test'
 import { type FakeHome, snapshot, withFakeHome } from '../../testing/index.ts'
 import { createRuntime } from '../runtime.ts'
@@ -656,6 +656,29 @@ describe('Session History', () => {
       const p = await historyProjects(rt, { since: 'all' })
       assert.equal(p.projects.find((x) => x.name === 'web')?.gone, true)
       assert.equal(p.projects.find((x) => x.name === 'app')?.gone, undefined)
+      const grouped = await searchHistory(rt, { since: 'all', group: 'project' })
+      const last = grouped.groups!.at(-1)!
+      assert.deepEqual([last.key, last.label], ['', 'Other folders'])
+      assert.ok(!grouped.groups!.some((g) => g.key === web), 'no group for a folder that is not there')
+    })
+    await withHistory(async (h, rt, { app }) => {
+      const id = 'ffff6666-0000-4000-8000-000000000006'
+      const wt = await h.mkdir('elsewhere/task')
+      await h.mkdir('code/app/.git/worktrees/task')
+      await h.write('elsewhere/task/.git', `gitdir: ${join(app, '.git/worktrees/task')}\n`)
+      const record = `.claude/projects/-elsewhere-task/${id}.jsonl`
+      const projectNow = async () => {
+        await syncHistory(rt, { force: true })
+        return (await searchHistory(rt, { since: 'all' })).sessions.find((s) => s.sessionId === id)?.project
+      }
+      const turns: [string, string][] = [['Rename it', 'Done.']]
+      await h.write(record, jsonl(claudeTurns(id, wt, turns, () => ago(MIN))))
+      assert.equal(await projectNow(), app)
+      await rm(wt, { recursive: true })
+      assert.equal(await projectNow(), app, 'removed')
+      turns.push(['And the docs', 'Done too.'])
+      await h.write(record, jsonl(claudeTurns(id, wt, turns, () => ago(MIN))))
+      assert.equal(await projectNow(), app, 'removed, then its record changed')
     })
   })
 

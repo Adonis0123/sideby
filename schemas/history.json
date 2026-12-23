@@ -300,7 +300,7 @@
         "properties": {
           "key": {
             "type": "string",
-            "description": "The Project path, category name, Account ref, Family id or day (`today`, `yesterday`, `week`, `month`, `older`); empty for sessions without one."
+            "description": "The Project path, category name, Account ref, Family id or day (`today`, `yesterday`, `week`, `month`, `older`); empty for sessions without one, which by project are those whose project folder no longer exists (\"Other folders\", ADR-0131)."
           },
           "label": {
             "type": "string"

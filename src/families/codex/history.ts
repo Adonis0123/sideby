@@ -214,8 +214,8 @@ export const codexHistory: HistoryReader = {
     return s
   },
 
-  async *messages(path) {
-    for await (const line of fileLines(path, keepCodexMessages)) {
+  async *messages(path, start) {
+    for await (const line of fileLines(path, keepCodexMessages, start)) {
       const rec = parseRecord(line)
       const p = (rec?.payload ?? {}) as Item
       const at = isoTime(rec?.timestamp)

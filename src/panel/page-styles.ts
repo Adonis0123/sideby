@@ -713,6 +713,8 @@ a.btn:hover { text-decoration: none; }
 .sess-label > * { flex: none; }
 .sess-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sess-id { color: var(--muted); }
+.sess-said { margin: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.sess-unread .sess-title { font-weight: 600; }
 .sess-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0; }
 .sess-status { display: inline-flex; align-items: center; gap: 8px; }
 .sess-needs-you .sess-status { color: var(--warn); font-weight: 600; }

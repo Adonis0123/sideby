@@ -166,10 +166,12 @@ installed, a bad window name, or the app did not open; 10 --remove without --yes
        sideby sessions open <account|session-id> [--json]
        sideby sessions open-run <account|session-id> [--json]
        sideby sessions restart <session-id|account|family>... | --all [--yes] [--dry-run] [--json]
+       sideby sessions seen <session-id>... [--undo] | --all [--json]
 
 List the sessions every account runs now (Claude Code, Codex, Grok Build, pi): each row shows the Session Label
 (account · the host's own title · first 8 of the id), whether it needs you, its directory and when it started.
-Sessions that need you come first. Codex and pi sessions sideby cannot tie to a running program show the account's
+Sessions that need you come first; under the table, each one that needs you says what it asks, and each new reply shows
+how it ends. Codex and pi sessions sideby cannot tie to a running program show the account's
 newest session, marked "guessed". Read-only: sideby reads the hosts' session files, never a credential.
 
 copy puts one session on the clipboard (pbcopy on macOS, wl-copy or xclip on Linux; without one it prints the text):
@@ -177,8 +179,8 @@ by default a Session Reference, one sentence that points another AI at the sessi
 id, --as resume the command that resumes it. The reference follows your locale; --lang chooses.
 When an account runs several sessions, copy lists them: copy one by its id.
 
-open brings a session to the front in Orca: the terminal tab it runs in, or, when that tab cannot be found (an Orca
-Chat, a Codex session sideby cannot tie to a program), the Orca workspace its folder belongs to. A session that runs
+open brings a session to the front in Orca: the terminal tab it runs in, an Orca bot's own chat, or, when neither can
+be found (another Orca Chat, a Codex session sideby cannot tie to a program), the Orca workspace its folder belongs to. A session that runs
 outside Orca exits 1 and says so. It picks the session the way copy does.
 
 open-run opens the run report (Run Board) of the task a session works for, when a local orchestrator such as the
@@ -189,6 +191,9 @@ version: it types /exit, waits for the session to end, then types the same sideb
 line into that tab. Only sessions started from a shell with sideby run, resume or next, idle, with nothing typed in
 their input box; the others are listed with the reason. Without --yes it shows the plan (exit 10, or 1 when none can
 be restarted); --dry-run shows it and exits 0; with --yes it exits 0 when every planned session came back, else 1.
+
+seen marks new replies as read, here, in the Panel and in the Orca plugin; --undo makes one new again. A session that needs
+you stays marked until you answer it.
 
 Examples:
   sideby sessions
@@ -835,7 +840,7 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
     ],
   },
   'agy-shim': { flags: [] },
-  sessions: { flags: ['json', 'self', 'yes', 'dry-run', 'all'], valued: ['as', 'lang'] },
+  sessions: { flags: ['json', 'self', 'yes', 'dry-run', 'all', 'undo'], valued: ['as', 'lang'] },
   history: {
     flags: ['json', 'scripts', 'tools', 'clear'],
     valued: [

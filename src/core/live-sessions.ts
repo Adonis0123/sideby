@@ -10,6 +10,7 @@ import type { LiveTitleSource } from './handoff-title.ts'
 import { type ReferenceFields, referenceText, sessionLabel, shortId } from './live-sessions-format.ts'
 import { type LiveSessionDeps, type ProcessInfo, processView, systemDeps } from './live-sessions-procs.ts'
 import type { SessionRun } from './run-link.ts'
+import type { LastReply, WaitingFor } from './session-attention.ts'
 import {
   MESSAGES_LOOKED_AT,
   type NeedsYouReason,
@@ -37,6 +38,12 @@ export interface LiveSession {
   status: LiveSessionStatus
   /** Why the Session needs the user; only with status `needs-you`. */
   reason?: NeedsYouReason
+  /** The open Pending Decision it waits on, with reason `pending-decision` (ADR-0130). */
+  waitingFor?: WaitingFor
+  /** The end of its last reply as plain text; set by `withReplies`, not the readers (ADR-0130). */
+  lastReply?: LastReply
+  /** WHY: set by `withReplies` only on a finished reply that is the user's to read: true new, false read (ADR-0130). */
+  unread?: boolean
   /** The Host's own status, set only where something sideby keeps (a decision, a Message) changed `status` (ADR-0112). */
   hostStatus?: LiveSessionStatus
   cwd?: string
@@ -264,7 +271,24 @@ export async function listLiveSessions(
   }
   clearTimeout(timer)
   // Past the deadline, what sideby keeps counts only if it was read in time.
-  const sessions = withStatus(found, keptNow ?? { decisions: [], receipts: [] })
+  const now = keptNow ?? { decisions: [], receipts: [] }
+  let sessions = withStatus(found, now)
+  if (sessions.some((s) => now.decisions.some((d) => d.sessionId === s.sessionId))) {
+    // WHY: loaded only when a decision names a listed Session, so other listings read no record.
+    const { decides, openDecisions, waitingFor, within } = await import('./session-attention.ts')
+    const left = await within(deadlineAtMs - Date.now(), openDecisions(found, now.decisions))
+    if (!left)
+      problems.push(
+        `could not check within ${deadlineMs / 1000} s whether you answered some sessions; they still show as needing you; run \`sideby sessions\` again`,
+      )
+    sessions = found.flatMap((s) => {
+      const decisions = left ? left(s) : now.decisions.filter(decides(s))
+      return withStatus([s], { ...now, decisions }).map((x) => {
+        const w = x.reason === 'pending-decision' ? waitingFor(decisions) : undefined
+        return w ? { ...x, waitingFor: w } : x
+      })
+    })
+  }
   // One unreadable process is met by every Account of its Family: say it once.
   return {
     sessions: sortSessions(sessions),

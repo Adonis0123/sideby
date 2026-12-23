@@ -75,6 +75,35 @@ describe('ProjectResolver', () => {
     })
   })
 
+  it('folds a removed worktree into the repository of the worktrees beside it (ADR-0131)', async () => {
+    await withFakeHome(async (h) => {
+      const repo = await h.mkdir('code/app')
+      await h.mkdir('code/app/.git/worktrees/one')
+      await h.write('trees/app/one/.git', `gitdir: ${h.path('code/app/.git/worktrees/one')}\n`)
+      const gone = { path: h.path('trees/app/two'), gone: true }
+      assert.deepEqual(await new ProjectResolver().resolve(gone.path), { path: repo, gone: true })
+      const inside = h.path('code/app/.worktrees/feat/three')
+      assert.deepEqual(
+        await new ProjectResolver().resolve(inside),
+        { path: repo, gone: true },
+        'in the repository',
+      )
+      const beside = h.path('code/old')
+      assert.equal(
+        (await new ProjectResolver().resolve(beside)).path,
+        beside,
+        'beside a repository, not in it',
+      )
+      await h.mkdir('code/lib/.git/worktrees/x')
+      await h.write('trees/app/x/.git', `gitdir: ${h.path('code/lib/.git/worktrees/x')}\n`)
+      assert.equal(
+        (await new ProjectResolver().resolve(gone.path)).path,
+        gone.path,
+        'two repositories: unknown',
+      )
+    })
+  })
+
   it('answers without a working directory and remembers what it found', async () => {
     await withFakeHome(async (h) => {
       const r = new ProjectResolver()

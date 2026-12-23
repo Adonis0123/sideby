@@ -22,7 +22,6 @@ const READER_LRU_MAX = 16
 const SEARCH_DEBOUNCE_MS = 120
 const INDEX_POLL_MS = 2200
 const AGE_TICK_MS = 15_000
-const MAX_COLLAPSED = 100
 const POPOVER_EXIT_MS = 115
 
 const STR = ZH
@@ -42,7 +41,7 @@ const STR = ZH
       sinceAll: '全部时间',
       grpProject: '按项目',
       grpCategory: '按分类',
-      grpDay: '按日期',
+      grpDay: '按时间',
       grpFamily: '按 AI',
       grpAccount: '按账号',
       grpNone: '不分组',
@@ -59,14 +58,23 @@ const STR = ZH
       sourcesSum: (a, s) => `已索引 ${a} 个账号，${s.toLocaleString()} 条`,
       allProjects: '全部项目',
       noCategory: '未分类',
-      noProject: '未关联目录',
+      noProject: '其他目录',
+      noProjectTip: '临时目录，或已删除且找不到所属仓库的目录',
+      showMore: (n) => `再显示 ${n} 条`,
       other: '其他',
       dayToday: '今天',
+      dayYesterday: '昨天',
       dayWeek: '最近 7 天',
       dayMonth: '最近 30 天',
       dayOlder: '更早',
       jump: '跳转 ↗',
       resume: '恢复',
+      justEnded: '会话刚刚结束，点「恢复」可重新打开',
+      openErr: {
+        group: '这个 Bot 是在群聊里说的，请从 Orca 左侧栏打开那个群',
+        folder: 'Orca 只能从左侧栏打开这个文件夹',
+        chat: 'Orca 没能打开这个 Bot 对话，请从 Orca 左侧栏打开',
+      },
       started: '已启动',
       opening: '打开中…',
       chat: 'Chat',
@@ -100,14 +108,28 @@ const STR = ZH
       toolsRun: (n, list) => (list ? `调用了 ${n} 次工具：${list}` : `调用了 ${n} 次工具`),
       emptyReaderTitle: '选择任意会话预览对话',
       emptyReaderDesc: '用 ↑ / ↓ 切换，Enter 阅读，双击或 ⌘Enter 直接在 Orca 跳转或恢复',
-      sleepingPreviewDesc: '这是一个休眠中的 Orca Chat 标签页，可以直接切到对应工作区唤醒，或复制引用给 AI。',
+      sleepingPreviewDesc: '这个 Orca 对话正在休眠，打开后发一条消息就会醒来。',
+      sleepingLast: '它最后说',
       liveHits: '运行中命中',
       histHits: '历史会话命中',
-      liveAttn: '待处理',
+      liveAttn: '等你处理',
+      liveNew: '新回复',
+      markAllRead: '全部已读',
+      markRead: '标为已读',
+      markUnread: '标为未读',
+      markedRead: (n) => `已把 ${n} 条标为已读`,
+      undo: '撤销',
+      whyHost: '等你回答',
+      whyDecision: '等你决定',
+      whyUrgent: '等你批准',
+      whyDeferred: '留给你处理',
+      whyApprove: '有消息待批准',
+      whyPaste: '有消息待粘贴',
+      moreWaiting: (n) => `另有 ${n} 件`,
       liveHere: '当前工作区',
       liveOther: '其他运行中工作区',
       liveSleeping: '休眠 Chat',
-      needsYou: '待处理',
+      needsYou: '等你处理',
       working: '运行中',
       idle: '空闲',
       sleeping: '休眠',
@@ -207,7 +229,7 @@ const STR = ZH
       sinceAll: 'All time',
       grpProject: 'By project',
       grpCategory: 'By category',
-      grpDay: 'By date',
+      grpDay: 'By time',
       grpFamily: 'By AI',
       grpAccount: 'By account',
       grpNone: 'Flat',
@@ -224,14 +246,19 @@ const STR = ZH
       sourcesSum: (a, s) => `${a} accounts, ${s.toLocaleString()} sessions`,
       allProjects: 'All projects',
       noCategory: 'Uncategorized',
-      noProject: 'No folder',
+      noProject: 'Other folders',
+      noProjectTip: 'Temporary folders, and removed folders whose repository is not known',
+      showMore: (n) => `Show ${n} more`,
       other: 'Other',
       dayToday: 'Today',
+      dayYesterday: 'Yesterday',
       dayWeek: 'Last 7 days',
       dayMonth: 'Last 30 days',
       dayOlder: 'Older',
       jump: 'Jump ↗',
       resume: 'Resume',
+      justEnded: 'This session just ended. Resume opens it again.',
+      openErr: {},
       started: 'Started',
       opening: 'Opening…',
       chat: 'Chat',
@@ -266,11 +293,24 @@ const STR = ZH
         list ? `Ran ${n} tool${n === 1 ? '' : 's'}: ${list}` : `Ran ${n} tool${n === 1 ? '' : 's'}`,
       emptyReaderTitle: 'Select a session to read',
       emptyReaderDesc: 'Use ↑ / ↓ to move, Enter to read, double-click or ⌘Enter to Jump or Resume in Orca',
-      sleepingPreviewDesc:
-        'This Orca Chat tab is sleeping. Switch to its workspace to wake it, or copy its reference for another AI.',
+      sleepingPreviewDesc: 'This Orca chat is asleep. Open it and send a message to wake it.',
+      sleepingLast: 'It last said',
       liveHits: 'Running matches',
       histHits: 'Past matches',
       liveAttn: 'Needs you',
+      liveNew: 'New replies',
+      markAllRead: 'Mark all read',
+      markRead: 'Mark as read',
+      markUnread: 'Mark as unread',
+      markedRead: (n) => `Marked ${n} as read`,
+      undo: 'Undo',
+      whyHost: 'Waiting for your answer',
+      whyDecision: 'Needs a decision',
+      whyUrgent: 'Needs your OK',
+      whyDeferred: 'Left for you',
+      whyApprove: 'Message to approve',
+      whyPaste: 'Message to paste',
+      moreWaiting: (n) => `+${n} more`,
       liveHere: 'Current workspace',
       liveOther: 'Other active workspaces',
       liveSleeping: 'Sleeping Chats',
@@ -429,7 +469,7 @@ function normalizeFamily(raw, accountHint = '') {
 }
 
 const BOILERPLATE_HEAD =
-  /^(?:please\s+carry\s+out\s+this\s+task\s+from\s+my\s+orca\s+coordinator|you\s+are\s+working\s+inside\s+orca,\s+a\s+multi-agent\s+ide|#\s*never\s+use\s+a\s+local\s+question\s+prompt|your\s+coordinator(?:'s\s+orca\s+session\s+id|\s+receives\s+mail))/i
+  /^(?:\[conversation\s+context\s+carried\s+over|please\s+carry\s+out\s+this\s+task\s+from\s+my\s+orca\s+coordinator|you\s+are\s+working\s+inside\s+orca,\s+a\s+multi-agent\s+ide|#\s*never\s+use\s+a\s+local\s+question\s+prompt|your\s+coordinator(?:'s\s+orca\s+session\s+id|\s+receives\s+mail))/i
 
 function cleanSnippet(raw) {
   if (typeof raw !== 'string') return ''
@@ -437,6 +477,7 @@ function cleanSnippet(raw) {
     .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, ' ')
     .replace(/<SYSTEM_MESSAGE>[\s\S]*?<\/SYSTEM_MESSAGE>/gi, ' ')
     .replace(/<\/?(?:pasted_content|USER_REQUEST)[^>]*>/gi, ' ')
+    .replace(/^\s*\[Orca sent this automation run\.[^\]]*\]/, ' ')
     .replace(/\s+/g, ' ')
     .trim()
   if (!s || /^\/[a-z0-9_-]+$/i.test(s)) return ''
@@ -610,6 +651,57 @@ function splitOrchestrationPreamble(raw) {
   return { preamble: '', body: stripped }
 }
 
+function bind(node, type, fn) {
+  node._on ??= {}
+  if (!(type in node._on)) node.addEventListener(type, (ev) => node._on[type]?.(ev))
+  node._on[type] = fn
+}
+
+const sameKind = (a, b) =>
+  a.nodeName === b.nodeName && a._key === b._key && (a.nodeType !== 1 || a.classList[0] === b.classList[0])
+
+// ADR-0131: makes `old` show what `next` shows without leaving the page, so a press, hover, focus,
+// selection or running transition on it survives a redraw. A control that does something else needs its own
+// `key`, or a press or focus on the old one would act as the new one.
+function morph(old, next) {
+  if (old.nodeType !== 1) {
+    if (old.data !== next.data) old.data = next.data
+    return
+  }
+  for (const a of [...old.attributes]) if (!next.hasAttribute(a.name)) old.removeAttribute(a.name)
+  for (const a of next.attributes) if (old.getAttribute(a.name) !== a.value) old.setAttribute(a.name, a.value)
+  if (old.nodeName === 'INPUT' && old.value !== next.value) old.value = next.value
+  for (const type of Object.keys(old._on || {})) if (!next._on?.[type]) old._on[type] = null
+  for (const [type, fn] of Object.entries(next._on || {})) bind(old, type, fn)
+  old._ageDue = 0
+  old._sig = next._sig
+  morphKids(old, [...next.childNodes])
+}
+
+function morphKids(box, kids) {
+  let at = box.firstChild
+  for (const kid of kids) {
+    let hit = at
+    while (hit && !sameKind(hit, kid)) hit = hit.nextSibling
+    if (!hit) {
+      box.insertBefore(kid, at)
+      continue
+    }
+    while (at !== hit) {
+      const gone = at
+      at = at.nextSibling
+      gone.remove()
+    }
+    at = hit.nextSibling
+    morph(hit, kid)
+  }
+  while (at) {
+    const gone = at
+    at = at.nextSibling
+    gone.remove()
+  }
+}
+
 function el(tag, attrs, ...kids) {
   const node = document.createElement(tag)
   if (attrs) {
@@ -617,8 +709,9 @@ function el(tag, attrs, ...kids) {
       if (v === null || v === undefined || v === false) continue
       if (k === 'class') node.className = v
       else if (k === 'text') node.textContent = String(v)
+      else if (k === 'key') node._key = v
       else if (k === 'style' && typeof v === 'object') Object.assign(node.style, v)
-      else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2), v)
+      else if (k.startsWith('on') && typeof v === 'function') bind(node, k.slice(2), v)
       else node.setAttribute(k, v === true ? '' : String(v))
     }
   }
@@ -782,11 +875,15 @@ function loadPrefs() {
     const raw = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}')
     return {
       mode: raw.mode === 'live' ? 'live' : 'history',
-      liveScope: ['all', 'here', 'attn'].includes(raw.liveScope) ? raw.liveScope : 'all',
+      liveScope: ['all', 'here', 'attn', 'new'].includes(raw.liveScope) ? raw.liveScope : 'all',
       since: ['today', '7d', '30d', 'all'].includes(raw.since) ? raw.since : '30d',
-      groupBy: ['project', 'category', 'day', 'family', 'account', 'none'].includes(raw.groupBy)
-        ? raw.groupBy
-        : 'project',
+      // WHY: before `view` 2 every saved setting stored the old default, project, also for a user who never chose it.
+      groupBy:
+        ['project', 'category', 'day', 'family', 'account', 'none'].includes(raw.groupBy) &&
+        (raw.view === 2 || raw.groupBy !== 'project')
+          ? raw.groupBy
+          : 'day',
+      view: 2,
       onlyHere: raw.onlyHere === true,
       scripts: raw.scripts === true,
       collapsed: raw.collapsed && typeof raw.collapsed === 'object' ? raw.collapsed : {},
@@ -797,7 +894,8 @@ function loadPrefs() {
       mode: 'history',
       liveScope: 'all',
       since: '30d',
-      groupBy: 'project',
+      groupBy: 'day',
+      view: 2,
       onlyHere: false,
       scripts: false,
       collapsed: {},
@@ -884,6 +982,11 @@ const state = {
   busyKey: null,
   jumpingKey: null,
   pendingRedraw: false,
+  pressing: false,
+  keepLoading: false,
+  moreAfterKeep: false,
+  readerSlow: false,
+  groupBusy: new Set(),
   lastDrawnListSig: '',
   lastDrawnHeadSig: '',
   lastDrawnProjSig: '',
@@ -929,6 +1032,7 @@ function matchLiveSession(row) {
   if (!list?.length) return null
   const acct = row.account || ''
   const label = row.accountLabel || ''
+  if (row.seenRef) return list.find((s) => s.seenRef === row.seenRef) || null
   const exact = list.find(
     (s) =>
       (label && (s.account === label || s.accountBadge === label)) ||
@@ -971,30 +1075,96 @@ function queryWords() {
   return state.query.trim().split(/\s+/).filter(Boolean)
 }
 
-function toast(msg) {
-  if (!els?.toast) return
-  els.toast.textContent = msg
-  els.toast.classList.add('show')
-  clearTimeout(toastTimer)
-  toastTimer = setTimeout(() => els.toast.classList.remove('show'), 2200)
+// A reply read since this list was opened keeps its place, so a click never moves the row under the pointer (ADR-0130).
+const readHere = new Set()
+const replyKey = (s) => `${s.seenRef} ${s.sessionId} ${s.lastReply?.at || ''}`
+const isNewReply = (s) =>
+  s.status !== 'needs-you' && (s.unread === true || (s.unread === false && readHere.has(replyKey(s))))
+const SEEN_BATCH = 200
+
+// ADR-0130: `list` holds the replies as they were on screen, so one that came since stays new.
+async function markReplies(list, { undo = false, all = false } = {}) {
+  const hit = list.filter((s) => s.lastReply?.at && s.unread === !undo)
+  if (!hit.length) return
+  const paint = (rows, unread) => {
+    const keys = new Set(rows.map(replyKey))
+    for (const s of state.snapshot.sessions) if (keys.has(replyKey(s))) s.unread = unread
+    renderHeader()
+    renderFilters()
+    renderList()
+  }
+  if (all) readHere.clear()
+  else for (const s of hit) readHere[undo ? 'delete' : 'add'](replyKey(s))
+  const shown = hit.map((s) => ({ ...s }))
+  paint(shown, undo)
+  const done = []
+  let error = ''
+  for (let i = 0; i < shown.length && !error; i += SEEN_BATCH) {
+    const part = shown.slice(i, i + SEEN_BATCH)
+    const res = await orca.plugin
+      .request('sessions.seen', {
+        items: part.map((s) => ({ ref: s.seenRef, sessionId: s.sessionId, at: s.lastReply.at })),
+        ...(undo ? { undo: true } : {}),
+      })
+      .catch((err) => ({ ok: false, error: err instanceof Error ? err.message : STR.errLoad }))
+    if (res?.ok) done.push(...part)
+    else error = res?.error || STR.errLoad
+  }
+  if (error) paint(shown.slice(done.length), !undo)
+  if (error && !(all && done.length)) toast(error)
+  else if (all) {
+    toast([STR.markedRead(done.length), error].filter(Boolean).join(ZH ? '。' : '. '), {
+      text: STR.undo,
+      run: () =>
+        void markReplies(
+          done.map((s) => ({ ...s, unread: false })),
+          { undo: true },
+        ),
+    })
+  }
 }
 
-function activeCollapsedMap() {
-  const by = effectiveGroupBy()
-  if (!prefs.collapsed[by]) prefs.collapsed[by] = {}
-  return prefs.collapsed[by]
+function toast(msg, action) {
+  if (!els?.toast) return
+  els.toast.replaceChildren(
+    el('span', { class: 'sb-toast-text', text: msg }),
+    ...(action
+      ? [
+          el('button', {
+            class: 'sb-toast-btn',
+            type: 'button',
+            text: action.text,
+            onclick: () => {
+              els.toast.classList.remove('show')
+              action.run()
+            },
+          }),
+        ]
+      : []),
+  )
+  els.toast.classList.toggle('has-action', Boolean(action))
+  els.toast.classList.add('show')
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(
+    () => els.toast.classList.remove('show'),
+    action ? 6000 : Math.min(6000, 2200 + Math.max(0, msg.length - 40) * 60),
+  )
 }
+
+// WHY: kept for this visit only. A fold remembered for good hid a busy project behind one line (ADR-0131).
+const histFold = { project: new Set(['']) }
+const histOpen = {}
+const keysOf = (by, map) => {
+  map[by] ||= new Set()
+  return map[by]
+}
+const PER_GROUP = 3
+const MAX_LIMIT = 500
 
 function effectiveGroupBy() {
   if (state.project || state.onlyHere) return 'none'
-  if (state.groupBy === 'category' && !state.projectCategories) return 'project'
+  if (state.groupBy === 'category' && !state.projectCategories) return 'day'
   return state.groupBy
-}
-
-function collapsedKeysList() {
-  const by = effectiveGroupBy()
-  if (by === 'none') return []
-  return Object.keys(prefs.collapsed[by] || {})
 }
 
 function effectiveProjectFilter() {
@@ -1007,6 +1177,7 @@ function matchesLive(s, words) {
   if (liveOnly) {
     if (state.liveScope === 'here' && !s.inWorkspace) return false
     if (state.liveScope === 'attn' && s.status !== 'needs-you') return false
+    if (state.liveScope === 'new' && !isNewReply(s)) return false
   } else {
     if (state.onlyHere && !s.inWorkspace) return false
     if (state.family && normalizeFamily(s.family, s.account) !== state.family) return false
@@ -1023,6 +1194,7 @@ function matchesLive(s, words) {
 function groupLabel(by, g) {
   if (by === 'day') {
     if (g.key === 'today') return STR.dayToday
+    if (g.key === 'yesterday') return STR.dayYesterday
     if (g.key === 'week') return STR.dayWeek
     if (g.key === 'month') return STR.dayMonth
     return STR.dayOlder
@@ -1057,12 +1229,14 @@ function sinceOptions() {
 }
 
 function groupOptions() {
-  const opts = [{ value: 'project', label: STR.grpProject }]
+  const opts = [
+    { value: 'day', label: STR.grpDay },
+    { value: 'project', label: STR.grpProject },
+  ]
   if (state.projectCategories) {
     opts.push({ value: 'category', label: state.projectCategories.label || STR.grpCategory })
   }
   opts.push(
-    { value: 'day', label: STR.grpDay },
     { value: 'family', label: STR.grpFamily },
     { value: 'account', label: STR.grpAccount },
     { value: 'none', label: STR.grpNone },
@@ -1266,7 +1440,21 @@ function buildShell() {
     STR.scopeAttn,
     scopeAttnN,
   )
-  const liveFilters = el('div', { class: 'sb-filters', hidden: true }, scopeAll, scopeHere, scopeAttn)
+  const scopeNewN = el('span', { class: 'scope-n' })
+  const scopeNew = el(
+    'button',
+    { class: 'scope-pill', type: 'button', hidden: true, onclick: () => setLiveScope('new') },
+    STR.liveNew,
+    scopeNewN,
+  )
+  const liveFilters = el(
+    'div',
+    { class: 'sb-filters', hidden: true },
+    scopeAll,
+    scopeAttn,
+    scopeNew,
+    scopeHere,
+  )
 
   const chipHere = el('button', {
     class: 'f-chip here-chip',
@@ -1305,7 +1493,7 @@ function buildShell() {
     el('span', { class: 'f-menu-chev', 'aria-hidden': 'true' }, svgIcon('chevDown', 12)),
   )
 
-  const groupLabelEl = el('span', { class: 'f-menu-label', text: STR.grpProject })
+  const groupLabelEl = el('span', { class: 'f-menu-label', text: STR.grpDay })
   const btnGroup = el(
     'button',
     {
@@ -1385,6 +1573,8 @@ function buildShell() {
     scopeHereN,
     scopeAttn,
     scopeAttnN,
+    scopeNew,
+    scopeNewN,
     histFilters,
     chipHere,
     btnSince,
@@ -1403,6 +1593,7 @@ function buildShell() {
 
 function setLiveScope(scope) {
   if (state.liveScope === scope) return
+  readHere.clear()
   state.liveScope = scope
   prefs.liveScope = scope
   savePrefs()
@@ -1412,6 +1603,7 @@ function setLiveScope(scope) {
 
 function setMode(mode) {
   if (state.mode === mode) return
+  readHere.clear()
   state.mode = mode
   prefs.mode = mode
   savePrefs()
@@ -1441,6 +1633,10 @@ function onSearchInput(val) {
   }, SEARCH_DEBOUNCE_MS)
 }
 
+// ADR-0131: `total` counts only the listed rows, without folded groups and those behind "Show N more".
+const historyCount = (h) =>
+  h?.groups?.length ? h.groups.reduce((n, g) => n + (Number(g.sessions) || 0), 0) : h?.total
+
 function hasMoreHistory() {
   return Boolean(state.history && state.history.rows.length < state.history.total)
 }
@@ -1453,19 +1649,46 @@ function maybeLoadMore() {
   if (remain < 220) void loadHistory(true)
 }
 
-async function loadHistory(append) {
-  if (append && (state.historyMore || !hasMoreHistory())) return
+// ADR-0131: `keep`: as many rows as are on screen, drawn over them, so a group that folds or grows moves nothing else.
+const filterKey = () =>
+  JSON.stringify([
+    state.query.trim(),
+    state.since,
+    state.family,
+    state.account,
+    effectiveProjectFilter(),
+    state.category,
+    effectiveGroupBy(),
+    state.scripts,
+  ])
+
+async function loadHistory(append, { keep = false, need = 0 } = {}) {
+  if (append && (state.historyMore || !hasMoreHistory())) return false
+  // WHY: after a fold whose answer never came, the rows are not the first ones of any one list, so none can follow them.
+  if (append && !state.keepLoading && state.history._patched)
+    return loadHistory(false, { keep: true, need: PAGE_SIZE })
+  if (append && state.keepLoading) {
+    state.moreAfterKeep = true
+    return false
+  }
   const seq = append ? state.historySeq : ++state.historySeq
   if (append) state.historyMore = true
   else {
-    state.historyLoading = true
+    state.historyLoading = !keep
+    state.keepLoading = keep
     state.historyError = null
   }
-  renderList(true)
+  if (!keep) {
+    if (!append) foldedRows.clear()
+    renderList(true)
+  }
+  let failed = false
   try {
+    const _filter = filterKey()
     const project = effectiveProjectFilter()
     const group = effectiveGroupBy()
-    const res = await orca.plugin.request('history.list', {
+    const folded = [...keysOf(group, histFold)]
+    const query = {
       ...(state.query.trim() ? { q: state.query.trim() } : {}),
       since: state.since,
       ...(state.family ? { family: state.family } : {}),
@@ -1473,26 +1696,37 @@ async function loadHistory(append) {
       ...(project ? { project } : {}),
       ...(state.category ? { category: state.category } : {}),
       group,
-      ...(collapsedKeysList().length ? { collapsed: collapsedKeysList() } : {}),
+      ...(folded.length ? { collapsed: folded } : {}),
+      ...(group === 'project' ? { perGroup: PER_GROUP, expanded: [...keysOf(group, histOpen)] } : {}),
       ...(state.scripts ? { scripts: true } : {}),
-      limit: PAGE_SIZE,
-      offset: append && state.history ? state.history.rows.length : 0,
-      append,
       lang: ZH ? 'zh' : 'en',
-    })
+    }
+    const ask = (limit, offset, more) =>
+      orca.plugin.request('history.list', { ...query, limit, offset, append: more })
+    const want = keep ? Math.max(PAGE_SIZE, (state.history?.rows.length || 0) + need) : PAGE_SIZE
+    const from = append && state.history ? state.history.rows.length : 0
+    let res = await ask(Math.min(want, MAX_LIMIT), from, append)
+    while (keep && seq === state.historySeq && res?.ok && res.rows?.length < Math.min(want, res.total || 0)) {
+      const next = await ask(Math.min(want - res.rows.length, MAX_LIMIT), res.rows.length, true)
+      if (!next?.ok) res = next
+      else if (!next.rows?.length) break
+      else res = { ...next, rows: [...res.rows, ...next.rows] }
+    }
     if (seq !== state.historySeq || res?.cancelled) return
     if (!res?.ok) {
-      state.historyError = res?.error || STR.errLoad
-      return
+      failed = true
+      if (keep) toast(res?.error || STR.errLoad)
+      else state.historyError = res?.error || STR.errLoad
+      return true
     }
     state.historyError = null
     const nextRows = Array.isArray(res.rows) ? res.rows : []
     if (append && state.history) {
       const seen = new Set(state.history.rows.map((r) => r.key))
       const merged = [...state.history.rows, ...nextRows.filter((r) => !seen.has(r.key))]
-      state.history = { ...res, rows: merged, _group: group }
+      state.history = { ...res, rows: merged, _group: group, _filter }
     } else {
-      state.history = { ...res, rows: nextRows, _group: group }
+      state.history = { ...res, rows: nextRows, _group: group, _filter }
     }
     scheduleIndexPoll()
     if (!state.selectedKey && state.mode === 'history' && state.history.rows.length && isWide()) {
@@ -1500,16 +1734,32 @@ async function loadHistory(append) {
     }
   } catch (err) {
     if (seq !== state.historySeq) return
-    state.historyError = err instanceof Error ? err.message : STR.errLoad
+    failed = true
+    if (keep) toast(err instanceof Error ? err.message : STR.errLoad)
+    else state.historyError = err instanceof Error ? err.message : STR.errLoad
   } finally {
     if (seq === state.historySeq) {
+      const by = effectiveGroupBy()
+      for (const k of state.groupBusy)
+        if (!state.history?.rows.some((r) => (r.group || '') === k)) keysOf(by, histFold).add(k)
+      state.groupBusy.clear()
+      for (const [k, had] of growing)
+        if ((state.history?.rows || []).filter((r) => (r.group || '') === k).length <= had)
+          keysOf(by, histOpen).delete(k)
+      growing.clear()
+      state.keepLoading = false
       state.historyLoading = false
       state.historyMore = false
       renderHeader()
       renderIndexStrip()
-      renderList(true)
+      renderList(true, keep)
+      if (state.moreAfterKeep && !append) {
+        state.moreAfterKeep = false
+        if (!failed) void loadHistory(true)
+      }
     }
   }
+  return seq === state.historySeq
 }
 
 function scheduleIndexPoll() {
@@ -1533,9 +1783,11 @@ async function loadProjects() {
     })
     if (seq !== state.projectsSeq || !res?.ok) return
     state.projects = Array.isArray(res.projects) ? res.projects : []
+    const by = effectiveGroupBy()
     state.projectCategories = res.categories || null
     renderFilters()
     renderProjectsPane()
+    if ((state.history || state.historyLoading) && effectiveGroupBy() !== by) void loadHistory(false)
   } catch {}
 }
 
@@ -1592,17 +1844,39 @@ function syncRowClassesInPlace() {
   }
 }
 
-async function selectAndRead(row, openNarrow) {
+// ADR-0130: drops the read under way, with the busy mark it holds, so its late answer changes nothing.
+function dropRead() {
+  state.readerSeq++
+  state.readerLoading = false
+  if (state.readerHoldsBusy) state.busyKey = null
+  state.readerHoldsBusy = false
+  state.readerBusy = null
+}
+
+// ADR-0130: `byUser`: the user opened it, so its reply is read once the conversation that holds it is on screen.
+async function selectAndRead(row, openNarrow, byUser = false) {
   const key = row.key || `${row.account || ''}\u0000${row.sessionId}`
-  const sameRow = state.selectedKey === key && state.readerData && !state.readerError
+  const match = row._live ? row : matchLiveSession(row)
+  const live = match ? { ...match } : null
+  const replyAt = live?.lastReply?.at || ''
+  const ref = live?.seenRef || row.seenRef || ''
+  const holdsReply = (d) => d?.key === key && d.ref === ref && (!replyAt || d.replyAt === replyAt)
+  const read = () => {
+    if (byUser && live) void markReplies([live])
+  }
+  const again = state.readerData?.key === key && !state.readerError
+  const sameRow = again && holdsReply(state.readerData)
   state.selectedKey = key
   state.readerTarget = row
   syncRowClassesInPlace()
   if (sameRow) {
+    if (state.readerBusy) dropRead()
+    syncRowClassesInPlace()
     if (openNarrow && !state.readerOpen) {
       state.readerOpen = true
       renderReader(false)
     }
+    read()
     return
   }
   state.readerFindOpen = false
@@ -1611,9 +1885,11 @@ async function selectAndRead(row, openNarrow) {
   state.readerOpenPreambles = {}
   state.readerExpandedTools = {}
   state.readerError = null
+  dropRead()
 
   if (String(row.sessionId || '').startsWith('sleeping:')) {
     state.readerData = {
+      key,
       session: { ...row, key, accountLabel: row.accountLabel || row.account, _sleeping: true },
       messages: [],
       total: 0,
@@ -1621,32 +1897,43 @@ async function selectAndRead(row, openNarrow) {
     state.readerLoading = false
     if (openNarrow) state.readerOpen = true
     renderReader(false)
+    if (live?.lastReply) read()
     return
   }
 
   const cached = readerCache.get(key)
-  if (cached) {
+  if (cached && holdsReply(cached)) {
     state.readerData = cached
     state.readerLoading = false
     if (openNarrow) state.readerOpen = true
     renderReader(true)
+    read()
     return
   }
 
-  const seq = ++state.readerSeq
+  const seq = state.readerSeq
+  state.readerBusy = key
   state.readerLoading = true
   // WHY: in wide dual-pane mode show loading skeleton right away; in narrow mode wait for the first answer so it opens at final size (AGENTS.md).
   if (isWide()) {
-    state.readerData = null
-    renderReader(false)
-  } else {
+    if (!again) state.readerData = null
+    state.readerSlow = false
+    // WHY: most answers come sooner than this, so what is on screen changes once, with no skeleton in between.
+    setTimeout(() => {
+      if (seq !== state.readerSeq || !state.readerLoading) return
+      state.readerSlow = true
+      renderReader(false)
+    }, 180)
+  } else if (!state.busyKey) {
     state.busyKey = key
+    state.readerHoldsBusy = true
   }
   try {
     const res = await orca.plugin.request('history.show', {
       ...(row.key ? { key: row.key } : {}),
       sessionId: row.sessionId,
       ...(row.account ? { account: row.account } : {}),
+      ...(ref ? { ref } : {}),
       lang: ZH ? 'zh' : 'en',
     })
     if (seq !== state.readerSeq) return
@@ -1662,15 +1949,22 @@ async function selectAndRead(row, openNarrow) {
       ...(row.openKind ? { openKind: row.openKind } : {}),
       ...(row._live ? { _live: true } : {}),
     }
+    const messages = res.messages || []
+    const shown =
+      replyAt && messages.some((m) => m.role === 'assistant' && Date.parse(m.at) >= Date.parse(replyAt))
     const data = {
+      key,
+      ref,
       session: mergedSession,
-      messages: res.messages || [],
+      messages,
       total: res.total || 0,
       before: res.before,
+      ...(shown ? { replyAt } : {}),
     }
     putReaderCache(key, data)
     state.readerData = data
     if (openNarrow) state.readerOpen = true
+    if (shown) read()
   } catch (err) {
     if (seq !== state.readerSeq) return
     state.readerData = null
@@ -1679,7 +1973,9 @@ async function selectAndRead(row, openNarrow) {
   } finally {
     if (seq === state.readerSeq) {
       state.readerLoading = false
-      if (state.busyKey === key) state.busyKey = null
+      state.readerBusy = null
+      if (state.readerHoldsBusy) state.busyKey = null
+      state.readerHoldsBusy = false
       syncRowClassesInPlace()
       renderReader(true)
     }
@@ -1700,6 +1996,7 @@ async function loadEarlierMessages() {
       key: d.session.key,
       sessionId: d.session.sessionId,
       account: d.session.account,
+      ...(d.ref ? { ref: d.ref } : {}),
       before: d.before,
       lang: ZH ? 'zh' : 'en',
     })
@@ -1804,6 +2101,7 @@ async function doOpenLive(session) {
   const sessionId = typeof session === 'string' ? session : session?.sessionId
   if (!sessionId || state.busyKey) return
   const key = typeof session === 'object' ? `${session.account || ''}\u0000${sessionId}` : null
+  const target = typeof session === 'object' ? { ...session } : null
   state.busyKey = `open:${sessionId}`
   state.jumpingKey = key
   syncRowClassesInPlace()
@@ -1811,11 +2109,12 @@ async function doOpenLive(session) {
   try {
     const res = await orca.plugin.request('sessions.open', { sessionId })
     if (!res?.ok) {
-      toast(res?.error || 'Could not switch in Orca.')
+      toast(STR.openErr[res?.code] || res?.error || 'Could not switch in Orca.')
       return
     }
     const folder = typeof session === 'object' && session?.cwd ? shortFolder(session.cwd) : ''
     toast(res.kind === 'tab' ? STR.switchedTab : STR.switchedWs(folder))
+    if (res.kind === 'tab' && target) void markReplies([target])
   } catch (err) {
     toast(err instanceof Error ? err.message : 'Could not switch in Orca.')
   } finally {
@@ -1831,10 +2130,19 @@ async function doOpenLive(session) {
   }
 }
 
-async function doOpenOrResumeHistory(rawRow, surface) {
+// ADR-0131: `jumpOnly`: the control said Jump, so it must not start a session that ended since it was drawn.
+async function doOpenOrResumeHistory(rawRow, surface, jumpOnly = false) {
   const row = resolveHistoryRow(rawRow)
   if (!row || state.busyKey) return
+  if (jumpOnly && !canJumpTo(row)) {
+    toast(STR.justEnded)
+    renderList(true)
+    renderReader(false)
+    return
+  }
   const isJump = !surface && row.action === 'open'
+  const match = isJump ? matchLiveSession(row) : null
+  const target = match ? { ...match } : null
   state.busyKey = row.key
   if (isJump) state.jumpingKey = row.key
   syncRowClassesInPlace()
@@ -1854,11 +2162,16 @@ async function doOpenOrResumeHistory(rawRow, surface) {
         })
     if (res?.ok) {
       if (isJump) {
+        if (res.kind === 'tab' && target) void markReplies([target])
         const folder = row.projectName || shortFolder(row.cwd)
         toast(res.kind === 'tab' ? STR.switchedTab : STR.switchedWs(folder))
       } else {
-        if (rawRow.action === 'resume') rawRow.action = 'started'
-        if (!res.switched) rawRow.hasTab = Boolean(res.hasTab)
+        // WHY: a button kept from an earlier draw holds that draw's row, not the one the list shows now.
+        const lists = [state.history?.rows, state.toolScan?.hits, ...foldedRows.values(), [rawRow]]
+        for (const r of new Set(lists.flatMap((l) => l || []).filter((x) => x.key === rawRow.key))) {
+          if (r.action === 'resume') r.action = 'started'
+          if (!res.switched) r.hasTab = Boolean(res.hasTab)
+        }
         toast(res.switched ? STR.switchedTab : surface === 'chat' ? STR.openChat : STR.started)
       }
       return
@@ -1867,7 +2180,7 @@ async function doOpenOrResumeHistory(rawRow, surface) {
       state.manualCopy = { title: res.error || 'Could not resume in Orca', text: res.continueCommand }
       openPopoverAt('manual', null)
     } else {
-      toast(res?.error || 'Could not open session.')
+      toast(STR.openErr[res?.code] || res?.error || 'Could not open session.')
     }
   } catch (err) {
     toast(err instanceof Error ? err.message : 'Could not open session.')
@@ -1899,7 +2212,8 @@ async function doTagChat(tagKey) {
 function renderHeader() {
   const sessions = state.snapshot.sessions || []
   const needsCount = sessions.filter((s) => s.status === 'needs-you').length
-  const histTotal = state.history?.total
+  const newCount = sessions.filter((s) => s.unread).length
+  const histTotal = historyCount(state.history)
   const oc = state.snapshot.orcaChat
   const compactHist = compactCount(histTotal)
   const agyInfo = oc?.supported ? analyzeOrcaChat(oc) : null
@@ -1913,6 +2227,7 @@ function renderHeader() {
     state.mode,
     sessions.length,
     needsCount,
+    newCount,
     compactHist,
     oc?.supported
       ? [
@@ -1938,11 +2253,19 @@ function renderHeader() {
   els.tabLive.setAttribute('aria-selected', String(state.mode === 'live'))
   els.tabHistCount.textContent = compactHist
   els.tabLiveCount.textContent = String(sessions.length)
-  els.tabAttnDot.hidden = needsCount === 0
-  els.tabAttnDot.title = `${STR.needsYou}: ${needsCount}`
-  els.tabAttn.hidden = needsCount === 0
-  els.tabAttn.textContent = String(needsCount)
-  els.tabAttn.title = `${STR.needsYou}: ${needsCount}`
+  const badge = needsCount || newCount
+  const badgeTip = [
+    needsCount ? `${STR.needsYou}: ${needsCount}` : '',
+    newCount ? `${STR.liveNew}: ${newCount}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  for (const n of [els.tabAttnDot, els.tabAttn]) {
+    n.hidden = badge === 0
+    n.title = badgeTip
+    n.classList.toggle('is-new', needsCount === 0)
+  }
+  els.tabAttn.textContent = String(badge)
 
   const showAgy = Boolean(oc?.supported && agyInfo && agyInfo.count >= 1)
   els.agyPill.hidden = !showAgy
@@ -2039,7 +2362,7 @@ function renderIndexStrip() {
   const err = state.snapshot.error
   els.noticeStrip.hidden = !err
   if (err) {
-    els.noticeStrip.replaceChildren(
+    morphKids(els.noticeStrip, [
       el('span', { class: 'sb-strip-text', title: err, text: err }),
       el('button', {
         class: 'sb-strip-btn',
@@ -2047,7 +2370,7 @@ function renderIndexStrip() {
         text: STR.retry,
         onclick: () => void manualRefresh(),
       }),
-    )
+    ])
   }
 }
 
@@ -2062,7 +2385,12 @@ function renderFilters() {
   const sessions = state.snapshot.sessions || []
   const hereCount = sessions.filter((s) => s.inWorkspace).length
   const attnCount = sessions.filter((s) => s.status === 'needs-you').length
+  const newCount = sessions.filter((s) => s.unread).length
   if (state.liveScope === 'attn' && attnCount === 0) state.liveScope = 'all'
+  if (state.liveScope === 'new' && !sessions.some(isNewReply)) state.liveScope = 'all'
+  els.scopeNew.hidden = newCount === 0 && state.liveScope !== 'new'
+  els.scopeNewN.textContent = String(newCount)
+  els.scopeNew.classList.toggle('on', state.liveScope === 'new')
 
   els.scopeAllN.textContent = String(sessions.length)
   els.scopeAll.classList.toggle('on', state.liveScope === 'all')
@@ -2089,7 +2417,7 @@ function renderFilters() {
   els.btnSince.setAttribute('aria-expanded', String(state.openPopover === 'since'))
 
   const gOpts = groupOptions()
-  const activeGroup = state.groupBy === 'category' && !state.projectCategories ? 'project' : state.groupBy
+  const activeGroup = state.groupBy === 'category' && !state.projectCategories ? 'day' : state.groupBy
   const curGroup = gOpts.find((o) => o.value === activeGroup) || gOpts[0]
   els.groupLabelEl.textContent = curGroup.label
   els.btnGroup.setAttribute('aria-expanded', String(state.openPopover === 'group'))
@@ -2132,6 +2460,7 @@ function renderProjectsPane() {
     el(
       'button',
       {
+        key: 'all',
         class: `proj-item${!state.project && !state.category && !state.onlyHere ? ' active' : ''}`,
         type: 'button',
         onclick: () => {
@@ -2154,6 +2483,7 @@ function renderProjectsPane() {
     el(
       'button',
       {
+        key: `project:${p.project}`,
         class: `proj-item${state.project === p.project ? ' active' : ''}`,
         type: 'button',
         title: p.project,
@@ -2190,6 +2520,7 @@ function renderProjectsPane() {
         el(
           'button',
           {
+            key: `category:${c}`,
             class: 'proj-cat-btn',
             type: 'button',
             title: c || STR.noCategory,
@@ -2208,11 +2539,24 @@ function renderProjectsPane() {
       }
     }
   }
-  els.projPane.replaceChildren(...nodes)
+  morphKids(els.projPane, nodes)
 }
 
-function statusSignal(status) {
-  if (status === 'needs-you') return el('span', { class: 's-status-warn', text: STR.needsYou })
+function whyText(s) {
+  if (s.reason === 'host-waits') return STR.whyHost
+  if (s.reason === 'message-to-approve') return STR.whyApprove
+  if (s.reason === 'message-to-paste') return STR.whyPaste
+  if (s.waitingFor?.urgent) return STR.whyUrgent
+  if (s.waitingFor?.kind === 'deferred') return STR.whyDeferred
+  if (s.reason === 'pending-decision') return STR.whyDecision
+  return STR.needsYou
+}
+
+function statusSignal(s) {
+  const status = s.status
+  if (status === 'needs-you') return el('span', { class: 's-status-warn', text: whyText(s) })
+  // ADR-0130: the age beside the title says when a new reply came; hosts that give no state (Codex, Grok, pi) are not called idle.
+  if (status === 'unknown' || isNewReply(s)) return null
   if (status === 'busy') {
     return el('span', { class: 's-status-working' }, el('span', { class: 'status-dot working' }), STR.working)
   }
@@ -2241,14 +2585,18 @@ function buildLiveRow(s, words, hideFolder) {
           text: s.accountBadge,
         })
       : null,
-    !hideFolder && s.cwd
+    s.bot ? el('span', { class: 's-badge neutral', text: 'Bot' }) : null,
+    !hideFolder && s.cwd && !s.bot
       ? el('span', { class: 's-meta-proj', text: shortFolder(s.cwd), title: s.cwd })
       : null,
     s.isCurrent ? el('span', { class: 's-badge brand', text: STR.currentTag }) : null,
     !s.openKind && s.status !== 'sleeping'
       ? el('span', { class: 's-status-quiet', text: STR.outsideOrca })
       : null,
-    statusSignal(s.status),
+    statusSignal(s),
+    s.waitingFor?.more
+      ? el('span', { class: 's-status-quiet', text: STR.moreWaiting(s.waitingFor.more) })
+      : null,
   ].filter(Boolean)
 
   const liveRowObj = { ...s, key, accountLabel: s.account, _live: true }
@@ -2261,6 +2609,7 @@ function buildLiveRow(s, words, hideFolder) {
       ? el(
           'button',
           {
+            key: 'tagChat',
             class: 'ic-btn act-ic',
             type: 'button',
             title: STR.tagChat(s.accountBadge),
@@ -2275,6 +2624,7 @@ function buildLiveRow(s, words, hideFolder) {
       : null,
     wide && s.openKind && !s.isCurrent
       ? el('button', {
+          key: 'jump',
           class: 'act-pill act-jump',
           type: 'button',
           disabled: busy,
@@ -2290,13 +2640,14 @@ function buildLiveRow(s, words, hideFolder) {
       ? el(
           'button',
           {
+            key: 'viewConv',
             class: 'ic-btn act-ic',
             type: 'button',
             title: STR.viewConv,
             'aria-label': STR.viewConv,
             onclick: (ev) => {
               ev.stopPropagation()
-              void selectAndRead(liveRowObj, true)
+              void selectAndRead(liveRowObj, true, true)
             },
           },
           svgIcon('eye', 12),
@@ -2305,6 +2656,7 @@ function buildLiveRow(s, words, hideFolder) {
     el(
       'button',
       {
+        key: 'copyIcon',
         class: `ic-btn act-ic${copied ? ' copied' : ''}`,
         type: 'button',
         title: copied ? STR.copied : STR.copyAi,
@@ -2319,6 +2671,7 @@ function buildLiveRow(s, words, hideFolder) {
     el(
       'button',
       {
+        key: 'more',
         class: 'ic-btn act-ic',
         type: 'button',
         title: STR.more,
@@ -2332,26 +2685,31 @@ function buildLiveRow(s, words, hideFolder) {
     ),
   )
 
+  const attention = s.status === 'needs-you' || isNewReply(s)
+  const said = s.waitingFor || s.lastReply
+  const age = said?.at ? el('span', { class: 's-time', 'data-age': said.at, text: whenLabel(said.at) }) : null
   const jumpHint =
-    s.openKind && !s.isCurrent ? el('span', { class: 's-jump-hint', 'aria-hidden': 'true', text: '↗' }) : null
+    !age && s.openKind && !s.isCurrent
+      ? el('span', { class: 's-jump-hint', 'aria-hidden': 'true', text: '↗' })
+      : null
 
   return el(
     'div',
     {
-      class: `s-row is-live${selected ? ' selected' : ''}${jumping ? ' jumping' : ''}`,
+      class: `s-row is-live${selected ? ' selected' : ''}${jumping ? ' jumping' : ''}${s.unread ? ' unread' : ''}`,
       role: 'listitem',
       tabindex: '0',
       'data-key': key,
       onclick: () => {
         if (isWide()) {
-          void selectAndRead(liveRowObj, false)
+          void selectAndRead(liveRowObj, false, true)
           return
         }
         if (s.openKind) {
           void doOpenLive(s)
         } else {
           toast(STR.outsidePreview)
-          void selectAndRead(liveRowObj, true)
+          void selectAndRead(liveRowObj, true, true)
         }
       },
       ondblclick: () => {
@@ -2367,12 +2725,20 @@ function buildLiveRow(s, words, hideFolder) {
         { class: 's-title', title: s.title || s.label },
         ...highlightNodes(s.title || s.label, words),
       ),
+      s.unread ? el('span', { class: 's-new-dot', role: 'img', 'aria-label': STR.liveNew }) : null,
+      age,
       jumpHint,
       actions,
     ),
+    said?.text
+      ? el('div', { class: `s-said${attention ? '' : ' one-line'}`, title: said.text, text: said.text })
+      : null,
     el('div', { class: 's-meta' }, ...metaNodes),
   )
 }
+
+const placeText = (r, hideProject) =>
+  [hideProject ? '' : r.projectName || shortFolder(r.cwd), r.branch].filter(Boolean).join(' / ')
 
 function buildHistoryRow(rawRow, words, hideProject) {
   const r = resolveHistoryRow(rawRow)
@@ -2384,23 +2750,23 @@ function buildHistoryRow(rawRow, words, hideProject) {
   const wide = isWide()
   const metaNodes = [
     r.accountLabel ? el('span', { class: 's-meta-acct', text: r.accountLabel }) : null,
-    r.live ? statusSignal(r.liveStatus || 'busy') : null,
+    r.live ? statusSignal(matchLiveSession(r) || { status: r.liveStatus || 'busy' }) : null,
     r.action === 'elsewhere' ? el('span', { class: 's-status-quiet', text: STR.outsideOrca }) : null,
-    !hideProject && (r.projectName || r.cwd)
+    placeText(r, hideProject)
       ? el('span', {
           class: 's-meta-proj',
-          text: r.projectName || shortFolder(r.cwd),
-          title: r.cwd || r.project,
+          text: placeText(r, hideProject),
+          title: [r.cwd || r.project, r.branch].filter(Boolean).join('\n'),
         })
       : null,
-    r.branch ? el('span', { class: 's-branch', text: r.branch, title: r.branch }) : null,
     r.messages ? el('span', { class: 's-meta-num', text: STR.msgs(r.messages) }) : null,
     r.children ? el('span', { class: 's-meta-num', text: STR.kids(r.children) }) : null,
-    r.cwdGone ? el('span', { class: 's-badge neutral', text: STR.dirGone }) : null,
+    r.cwdGone ? el('span', { class: 's-meta-num', text: STR.dirGone }) : null,
   ].filter(Boolean)
 
   const primary = canJump
     ? el('button', {
+        key: 'jump',
         class: 'act-pill act-jump',
         type: 'button',
         disabled: busy,
@@ -2408,11 +2774,12 @@ function buildHistoryRow(rawRow, words, hideProject) {
         title: r.openKind === 'workspace' ? STR.openOrcaWs : STR.openOrcaTab,
         onclick: (ev) => {
           ev.stopPropagation()
-          void doOpenOrResumeHistory(rawRow)
+          void doOpenOrResumeHistory(rawRow, undefined, true)
         },
       })
     : r.action === 'resume'
       ? el('button', {
+          key: 'resume',
           class: 'act-pill',
           type: 'button',
           disabled: busy,
@@ -2431,13 +2798,14 @@ function buildHistoryRow(rawRow, words, hideProject) {
       ? el(
           'button',
           {
+            key: 'viewConv',
             class: 'ic-btn act-ic',
             type: 'button',
             title: STR.viewConv,
             'aria-label': STR.viewConv,
             onclick: (ev) => {
               ev.stopPropagation()
-              void selectAndRead(r, true)
+              void selectAndRead(r, true, true)
             },
           },
           svgIcon('eye', 12),
@@ -2447,6 +2815,7 @@ function buildHistoryRow(rawRow, words, hideProject) {
   const chatBtn =
     normalizeFamily(r.family, r.account) === 'agy' && !r.live
       ? el('button', {
+          key: 'chat',
           class: 'act-pill',
           type: 'button',
           disabled: busy,
@@ -2463,6 +2832,7 @@ function buildHistoryRow(rawRow, words, hideProject) {
       ? el(
           'button',
           {
+            key: 'copyIcon',
             class: `ic-btn act-ic${copied ? ' copied' : ''}`,
             type: 'button',
             title: copied ? STR.copied : STR.copyAi,
@@ -2475,6 +2845,7 @@ function buildHistoryRow(rawRow, words, hideProject) {
           svgIcon(copied ? 'check' : 'copy', 12),
         )
       : el('button', {
+          key: 'copy',
           class: `act-pill act-copy${copied ? ' copied' : ''}`,
           type: 'button',
           title: copied ? STR.copied : STR.copyAi,
@@ -2495,6 +2866,7 @@ function buildHistoryRow(rawRow, words, hideProject) {
     el(
       'button',
       {
+        key: 'more',
         class: 'ic-btn act-ic',
         type: 'button',
         title: STR.more,
@@ -2524,14 +2896,14 @@ function buildHistoryRow(rawRow, words, hideProject) {
       'data-key': r.key,
       onclick: () => {
         if (!isWide() && canJump) {
-          void doOpenOrResumeHistory(rawRow)
+          void doOpenOrResumeHistory(rawRow, undefined, true)
           return
         }
         if (!isWide() && r.action === 'elsewhere') toast(STR.outsidePreview)
-        void selectAndRead(r, !isWide())
+        void selectAndRead(r, !isWide(), true)
       },
       ondblclick: () => {
-        if (canJump || r.action === 'resume') void doOpenOrResumeHistory(rawRow)
+        if (canJump || r.action === 'resume') void doOpenOrResumeHistory(rawRow, undefined, canJump)
       },
     },
     el(
@@ -2548,15 +2920,96 @@ function buildHistoryRow(rawRow, words, hideProject) {
   )
 }
 
-function renderList(force = false) {
-  if (state.openPopover && !force) {
+function renderList(force = false, ease = false) {
+  const key = document.activeElement?.closest?.('.s-row')?.getAttribute('data-key')
+  drawList(force, ease)
+  if (key && !els.listPane.contains(document.activeElement)) {
+    // WHY: a key holds a NUL, which CSS.escape rewrites, so a selector never matches it.
+    findRowEl(key)?.focus({ preventScroll: true })
+  }
+}
+
+function findRowEl(key) {
+  return [...els.listPane.querySelectorAll('.s-row')].find((n) => n.getAttribute('data-key') === key)
+}
+
+// ADR-0131: rows keep their node by key. `hold` keeps the row under the pointer, or else the first in view, where it is when a background
+// refresh adds or drops rows above it, at the top of the list too when it waited for a press (`held`); `ease` fades in rows that were not there.
+function putList(nodes, { ease = false, hold = false, held = false } = {}) {
+  const pane = els.listPane
+  const keyOf = (n) => n._key || n.getAttribute('data-key') || n.className
+  const scroll = pane.scrollTop
+  const have = new Map()
+  for (const n of pane.children) {
+    const k = keyOf(n)
+    if (!have.has(k)) have.set(k, [])
+    have.get(k).push(n)
+  }
+  const fresh = []
+  const want = nodes.map((n) => {
+    const old = have.get(keyOf(n))?.shift()
+    if (old && old.nodeName === n.nodeName) return [old, n]
+    fresh.push(n)
+    return [n, null]
+  })
+  const staying = new Set(want.map(([n]) => n))
+  let mark = null
+  if (hold && (scroll > 0 || held)) {
+    const edge = pane.getBoundingClientRect().top
+    const rows = [...pane.children].filter((n) => staying.has(n) && n.classList.contains('s-row'))
+    mark =
+      rows.find((n) => n.matches('.s-row:hover')) || rows.find((n) => n.getBoundingClientRect().bottom > edge)
+  }
+  const markTop = mark?.getBoundingClientRect().top
+  for (const n of [...pane.children]) if (!staying.has(n)) n.remove()
+  let at = pane.firstChild
+  for (const [n, next] of want) {
+    if (n === at) at = at.nextSibling
+    else pane.insertBefore(n, at)
+    if (next && next !== n) morph(n, next)
+  }
+  if (pane.scrollTop !== scroll) pane.scrollTop = scroll
+  if (mark) {
+    const moved = mark.getBoundingClientRect().top - markTop
+    if (moved) pane.scrollTop += moved
+  }
+  if (ease) easeIn(fresh)
+}
+
+// ADR-0131: a row that would come out the same is the one on the page, not built again. The signature holds
+// everything the row shows and its handlers use.
+function historyRow(r, words, hideProject, onPage) {
+  const live = matchLiveSession(r)
+  const now = [state.selectedKey, state.jumpingKey, state.busyKey].map((k) => k === r.key)
+  const sig = JSON.stringify([
+    r,
+    live,
+    live && isNewReply(live),
+    now,
+    state.copiedKey === `history:${r.key}`,
+    words,
+    hideProject,
+    isWide(),
+    whenLabel(r.updatedAt),
+  ])
+  const old = onPage.get(r.key)
+  if (old?._sig === sig) return old
+  const row = buildHistoryRow(r, words, hideProject)
+  row._sig = sig
+  return row
+}
+
+function drawList(force, ease = false) {
+  if (state.pressing || (state.openPopover && !force)) {
     state.pendingRedraw = true
     return
   }
+  const late = state.pendingRedraw
   state.pendingRedraw = false
   const words = queryWords()
   const hasQuery = words.length > 0
-  const liveAll = (state.snapshot.sessions || []).filter((s) => matchesLive(s, words))
+  const shownSessions = state.snapshot.sessions || []
+  const liveAll = shownSessions.filter((s) => matchesLive(s, words))
   const h = state.history
   const sig = JSON.stringify([
     state.mode,
@@ -2577,17 +3030,19 @@ function renderList(force = false) {
     state.historyMore,
     state.historyError,
     state.liveLoaded,
-    state.snapshot.updatedAt,
+    state.snapshot.workspaceName,
+    state.snapshot.sessions,
     isWide(),
-    liveAll,
     h ? [h.total, h.state, h.rows, h.groups] : null,
     state.toolScan,
     prefs.collapsed,
+    [...state.groupBusy],
   ])
   if (!force && sig === state.lastDrawnListSig) return
   state.lastDrawnListSig = sig
 
-  const scrollKeep = els.listPane.scrollTop
+  const how = { ease, hold: !force || late, held: late }
+  const onPage = new Map([...els.listPane.children].map((n) => [n.getAttribute('data-key'), n]))
   const nodes = []
 
   if (state.mode === 'live' && !hasQuery) {
@@ -2602,50 +3057,60 @@ function renderList(force = false) {
           ),
         )
       }
-      els.listPane.replaceChildren(...nodes)
+      putList(nodes, how)
       return
     }
     if (!liveAll.length) {
       const hasAny = (state.snapshot.sessions || []).length > 0
-      els.listPane.replaceChildren(
-        el(
-          'div',
-          { class: 'state-box' },
-          el('div', { class: 'state-title', text: hasAny ? STR.noScopeTitle : STR.noLiveTitle }),
-          el('div', { class: 'state-desc', text: hasAny ? STR.noScopeDesc : STR.noLiveDesc }),
+      putList(
+        [
           el(
             'div',
-            { class: 'state-actions' },
-            hasAny
-              ? el('button', {
-                  class: 'btn btn-primary',
-                  type: 'button',
-                  text: STR.showAllLive,
-                  onclick: () => setLiveScope('all'),
-                })
-              : el('button', {
-                  class: 'btn btn-primary',
-                  type: 'button',
-                  text: STR.browseHistory,
-                  onclick: () => setMode('history'),
-                }),
+            { class: 'state-box' },
+            el('div', { class: 'state-title', text: hasAny ? STR.noScopeTitle : STR.noLiveTitle }),
+            el('div', { class: 'state-desc', text: hasAny ? STR.noScopeDesc : STR.noLiveDesc }),
+            el(
+              'div',
+              { class: 'state-actions' },
+              hasAny
+                ? el('button', {
+                    class: 'btn btn-primary',
+                    type: 'button',
+                    text: STR.showAllLive,
+                    onclick: () => setLiveScope('all'),
+                  })
+                : el('button', {
+                    class: 'btn btn-primary',
+                    type: 'button',
+                    text: STR.browseHistory,
+                    onclick: () => setMode('history'),
+                  }),
+            ),
           ),
-        ),
+        ],
+        how,
       )
       return
     }
 
     if (state.liveScope !== 'all') {
       for (const s of liveAll) nodes.push(buildLiveRow(s, words, state.liveScope === 'here'))
-      els.listPane.replaceChildren(...nodes)
-      els.listPane.scrollTop = scrollKeep
+      putList(nodes, how)
       return
     }
 
     // WHY: Default Running layout pins Needs you on top, expands active workspaces so there is no dead void,
     // and collapses Sleeping Chats by default (ADR-0129).
-    const attnItems = liveAll.filter((s) => s.status === 'needs-you')
-    const rest = liveAll.filter((s) => s.status !== 'needs-you')
+    const newest = (a, b) => Date.parse(b.at || 0) - Date.parse(a.at || 0)
+    const attnItems = liveAll
+      .filter((s) => s.status === 'needs-you')
+      .sort(
+        (a, b) =>
+          Number(Boolean(b.waitingFor?.urgent)) - Number(Boolean(a.waitingFor?.urgent)) ||
+          newest(a.waitingFor || a.lastReply || {}, b.waitingFor || b.lastReply || {}),
+      )
+    const newItems = liveAll.filter(isNewReply).sort((a, b) => newest(a.lastReply, b.lastReply))
+    const rest = liveAll.filter((s) => s.status !== 'needs-you' && !isNewReply(s))
     const hereItems = rest.filter((s) => s.inWorkspace && s.status !== 'sleeping')
     const otherActive = rest.filter((s) => !s.inWorkspace && s.status !== 'sleeping')
     const sleepingItems = rest.filter((s) => s.status === 'sleeping')
@@ -2659,6 +3124,19 @@ function renderList(force = false) {
         hideFolder: false,
         defaultFold: false,
         items: attnItems,
+      },
+      {
+        key: 'live:new',
+        title: STR.liveNew,
+        sub: '',
+        warn: false,
+        hideFolder: false,
+        defaultFold: false,
+        items: newItems,
+        count: newItems.filter((s) => s.unread).length,
+        action: newItems.some((s) => s.unread)
+          ? { text: STR.markAllRead, run: () => void markReplies(shownSessions, { all: true }) }
+          : null,
       },
       {
         key: 'live:here',
@@ -2684,7 +3162,7 @@ function renderList(force = false) {
         sub: '',
         warn: false,
         hideFolder: false,
-        defaultFold: attnItems.length + hereItems.length + otherActive.length > 0,
+        defaultFold: attnItems.length + newItems.length + hereItems.length + otherActive.length > 0,
         items: sleepingItems,
       },
     ].filter((g) => g.items.length > 0)
@@ -2692,35 +3170,42 @@ function renderList(force = false) {
     for (const g of groups) {
       const stored = prefs.collapsed[g.key]
       const folded = stored === undefined ? g.defaultFold : Boolean(stored)
-      nodes.push(
-        el(
-          'button',
-          {
-            class: `grp-head${g.warn ? ' grp-warn' : ''}`,
-            type: 'button',
-            'aria-expanded': String(!folded),
-            onclick: () => {
-              prefs.collapsed[g.key] = !folded
-              savePrefs()
-              renderList(true)
-            },
+      const head = el(
+        'button',
+        {
+          class: `grp-head${g.warn ? ' grp-warn' : ''}${g.action ? ' has-action' : ''}`,
+          type: 'button',
+          'aria-expanded': String(!folded),
+          onclick: () => {
+            prefs.collapsed[g.key] = !folded
+            savePrefs()
+            foldList(g.key, !folded)
           },
-          el(
-            'span',
-            { class: 'grp-left' },
-            el('span', { class: 'grp-chev' }, svgIcon('chevDown', 12)),
-            el('span', { class: 'grp-title', text: g.title }),
-            g.sub ? el('span', { class: 'grp-sub', text: g.sub }) : null,
-          ),
-          el('span', { class: 'sb-count', text: String(g.items.length) }),
+        },
+        el(
+          'span',
+          { class: 'grp-left' },
+          el('span', { class: 'grp-chev' }, svgIcon('chevDown', 12)),
+          el('span', { class: 'grp-title', text: g.title }),
+          g.sub ? el('span', { class: 'grp-sub', text: g.sub }) : null,
         ),
+        el('span', { class: 'sb-count', text: String(g.count ?? g.items.length) }),
       )
+      const line = g.action
+        ? el(
+            'div',
+            { class: 'grp-line' },
+            head,
+            el('button', { class: 'grp-act', type: 'button', text: g.action.text, onclick: g.action.run }),
+          )
+        : head
+      line._key = g.key
+      nodes.push(line)
       if (!folded) {
         for (const s of g.items) nodes.push(buildLiveRow(s, words, g.hideFolder))
       }
     }
-    els.listPane.replaceChildren(...nodes)
-    els.listPane.scrollTop = scrollKeep
+    putList(nodes, how)
     return
   }
 
@@ -2761,7 +3246,7 @@ function renderList(force = false) {
         ),
       ),
     )
-    els.listPane.replaceChildren(...nodes)
+    putList(nodes, how)
     return
   }
 
@@ -2776,7 +3261,7 @@ function renderList(force = false) {
         ),
       )
     }
-    els.listPane.replaceChildren(...nodes)
+    putList(nodes, how)
     return
   }
 
@@ -2861,7 +3346,7 @@ function renderList(force = false) {
           'div',
           { class: 'sec-divider' },
           el('span', { text: STR.histHits }),
-          el('span', { class: 'sb-count', text: String(h?.total ?? rows.length) }),
+          el('span', { class: 'sb-count', text: String(historyCount(h) ?? rows.length) }),
         ),
       )
     }
@@ -2872,46 +3357,75 @@ function renderList(force = false) {
         if (!byKey.has(k)) byKey.set(k, [])
         byKey.get(k).push(r)
       }
+      // ADR-0131: rows also shown under Running above are left out here, yet were part of the 3 the server sent.
+      const loaded = new Map()
+      for (const r of h.rows) loaded.set(r.group || '', (loaded.get(r.group || '') || 0) + 1)
       const allLoaded = !hasMoreHistory()
       let lastLoaded = -1
       groups.forEach((g, idx) => {
-        if (byKey.has(g.key)) lastLoaded = idx
+        if (loaded.has(g.key)) lastLoaded = idx
       })
       const matchedKeys = new Set()
       for (let i = 0; i < groups.length; i++) {
         const g = groups[i]
         const list = byKey.get(g.key) || []
-        if (!list.length && !(g.collapsed && (allLoaded || i < lastLoaded))) continue
+        const open = !keysOf(by, histFold).has(g.key)
+        const got = loaded.get(g.key) || 0
+        const hidden = g.sessions - got
+        const cut = by === 'project' && !keysOf(by, histOpen).has(g.key) && got >= PER_GROUP && hidden > 0
+        if (
+          !list.length &&
+          !(open && cut) &&
+          !state.groupBusy.has(g.key) &&
+          !(!open && (allLoaded || i <= lastLoaded))
+        )
+          continue
         matchedKeys.add(g.key)
-        const open = !g.collapsed
-        nodes.push(
+        const head = el(
+          'button',
+          {
+            class: 'grp-head',
+            type: 'button',
+            title: by === 'project' ? g.key || STR.noProjectTip : undefined,
+            'data-group': g.key,
+            'aria-expanded': String(open),
+            onclick: () => toggleHistoryGroup(by, g, open),
+          },
           el(
-            'button',
-            {
-              class: 'grp-head',
-              type: 'button',
-              title: by === 'project' ? g.key : undefined,
-              'aria-expanded': String(open),
-              onclick: () => toggleHistoryGroup(g.key, open),
-            },
-            el(
-              'span',
-              { class: 'grp-left' },
-              el('span', { class: 'grp-chev' }, svgIcon('chevDown', 12)),
-              el('span', { class: 'grp-title', text: groupLabel(by, g) }),
-            ),
+            'span',
+            { class: 'grp-left' },
+            el('span', { class: 'grp-chev' }, svgIcon('chevDown', 12)),
+            el('span', { class: 'grp-title', text: groupLabel(by, g) }),
+          ),
+          el(
+            'span',
+            { class: 'grp-right' },
+            by === 'project' ? el('span', { class: 'grp-when', text: whenLabel(g.updatedAt) }) : null,
             el('span', { class: 'sb-count', text: String(g.sessions) }),
           ),
         )
-        if (open) {
-          for (const r of list) nodes.push(buildHistoryRow(r, words, by === 'project'))
+        head._key = `head:${g.key}`
+        nodes.push(head)
+        if (!open) continue
+        for (const r of list) nodes.push(historyRow(r, words, by === 'project' && Boolean(g.key), onPage))
+        if (hidden > 0 && (cut || state.groupBusy.has(g.key))) {
+          const more = el('button', {
+            class: 'grp-more',
+            type: 'button',
+            'data-more': g.key,
+            disabled: state.groupBusy.has(g.key),
+            text: state.groupBusy.has(g.key) ? '…' : STR.showMore(hidden),
+            onclick: () => growHistoryGroup(by, g, got),
+          })
+          more._key = `more:${g.key}`
+          nodes.push(more)
         }
       }
       for (const r of rows) {
-        if (!matchedKeys.has(r.group || '')) nodes.push(buildHistoryRow(r, words, false))
+        if (!matchedKeys.has(r.group || '')) nodes.push(historyRow(r, words, false, onPage))
       }
     } else {
-      for (const r of rows) nodes.push(buildHistoryRow(r, words, Boolean(effectiveProjectFilter())))
+      for (const r of rows) nodes.push(historyRow(r, words, Boolean(effectiveProjectFilter()), onPage))
     }
   }
 
@@ -2939,7 +3453,7 @@ function renderList(force = false) {
   }
 
   if (h && h.total > 0) {
-    const tailKids = [el('span', { text: STR.shownOf(h.rows.length, h.total) })]
+    const tailKids = [el('span', { text: STR.shownOf(h.rows.length, historyCount(h)) })]
     if (hasMoreHistory()) {
       tailKids.push(
         el('button', {
@@ -2970,21 +3484,98 @@ function renderList(force = false) {
     nodes.push(el('div', { class: 'list-tail' }, ...tailKids))
   }
 
-  els.listPane.replaceChildren(...nodes)
-  els.listPane.scrollTop = scrollKeep
+  putList(nodes, how)
 }
 
-function toggleHistoryGroup(groupKey, isOpen) {
-  const fold = activeCollapsedMap()
-  if (isOpen) {
-    const keys = Object.keys(fold)
-    if (keys.length >= MAX_COLLAPSED) delete fold[keys[0]]
-    fold[groupKey] = true
-  } else {
-    delete fold[groupKey]
+// ADR-0131: redraws after a group folds or opens: its header stays put, new rows fade in, what follows slides up.
+function foldList(key, closing) {
+  const pane = els.listPane
+  const find = () => [...pane.children].find((n) => n._key === key)
+  const head = find()
+  const top = head?.getBoundingClientRect().top
+  const kids = [...pane.children]
+  const next = closing
+    ? kids.slice(kids.indexOf(head) + 1).find((n) => !n.matches('.s-row, .grp-more'))
+    : null
+  const nextTop = next?.getBoundingClientRect().top
+  renderList(true, true)
+  const now = find()
+  if (now && top !== undefined) {
+    const moved = now.getBoundingClientRect().top - top
+    if (moved) pane.scrollTop += moved
   }
-  savePrefs()
-  void loadHistory(false)
+  if (next?.isConnected) closeGap(next, nextTop)
+}
+
+// ADR-0131: rows of a folded group, so opening it again shows them at once.
+const foldedRows = new Map()
+// ADR-0131: groups being shown in full, with the rows each had, so one that could not be read offers it again.
+const growing = new Map()
+
+function toggleHistoryGroup(by, g, isOpen) {
+  const fold = keysOf(by, histFold)
+  const current = state.history?._filter === filterKey()
+  const id = g.key
+  const rows = state.history?.rows || []
+  const mine = rows.filter((r) => (r.group || '') === g.key)
+  const kept = current ? foldedRows.get(id) : undefined
+  if (isOpen) {
+    fold.add(g.key)
+    if (mine.length && current) foldedRows.set(id, mine)
+  } else {
+    fold.delete(g.key)
+    if (!mine.length && kept) {
+      const cut = by === 'project' && !keysOf(by, histOpen).has(g.key)
+      const total = state.history.total + (cut ? Math.min(PER_GROUP, g.sessions) : g.sessions)
+      state.history = { ...state.history, rows: [...rows, ...kept], total }
+    }
+  }
+  if (state.history) state.history = { ...state.history, _patched: true }
+  const known = mine.length > 0 || Boolean(kept)
+  if (!isOpen && !known) state.groupBusy.add(g.key)
+  foldList(`head:${g.key}`, isOpen)
+  void loadHistory(false, { keep: true, need: isOpen || known ? 0 : Math.min(g.sessions, PAGE_SIZE) })
+}
+
+async function growHistoryGroup(by, g, had) {
+  const byKeyboard = document.activeElement?.matches('.grp-more:focus-visible')
+  keysOf(by, histOpen).add(g.key)
+  state.groupBusy.add(g.key)
+  growing.set(g.key, had)
+  renderList(true)
+  if (!(await loadHistory(false, { keep: true, need: g.sessions - had }))) return
+  const rows = (state.history?.rows || []).filter((r) => (r.group || '') === g.key)
+  if (rows.length <= had || !byKeyboard) return
+  rows
+    .slice(had)
+    .map((r) => findRowEl(r.key))
+    .find(Boolean)
+    ?.focus({ preventScroll: true })
+}
+
+const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches
+const EASE = { duration: 160, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' }
+
+// ADR-0131: only opacity and transform move, never a height, so nothing under the pointer shifts while rows come in.
+function easeIn(nodes) {
+  if (calm()) return
+  const edge = els.listPane.getBoundingClientRect()
+  const seen = nodes.slice(0, 40).filter((n) => {
+    const box = n.getBoundingClientRect()
+    return box.bottom > edge.top && box.top < edge.bottom
+  })
+  for (const n of seen) n.animate([{ opacity: 0 }, { opacity: 1 }], EASE)
+}
+
+// ADR-0131: what followed a folded group slides up into its place.
+function closeGap(first, from) {
+  if (calm()) return
+  const { bottom } = els.listPane.getBoundingClientRect()
+  const to = first.getBoundingClientRect().top
+  const gap = Math.min(from, bottom) - to
+  if (gap <= 1) return
+  for (let n = first; n && n.getBoundingClientRect().top < bottom + gap; n = n.nextElementSibling)
+    n.animate([{ transform: `translateY(${gap}px)` }, { transform: 'none' }], EASE)
 }
 
 function resetFilters() {
@@ -3119,24 +3710,28 @@ function buildReaderPrimaryCta(rawSession, compact = false) {
   const busy = state.busyKey === s.key || state.busyKey === `open:${s.sessionId}`
   if (openKind) {
     return el('button', {
+      key: 'jump',
       class: `btn btn-primary${compact ? ' btn-sm' : ''}`,
       type: 'button',
       disabled: busy,
       text: compact ? STR.jump : openKind === 'tab' ? STR.openOrcaTab : STR.openOrcaWs,
-      onclick: () => void (s._live ? doOpenLive(liveMatch || s) : doOpenOrResumeHistory(rawSession)),
+      onclick: () =>
+        void (s._live ? doOpenLive(liveMatch || s) : doOpenOrResumeHistory(rawSession, undefined, true)),
     })
   }
   if (canJumpTo(s)) {
     return el('button', {
+      key: 'jump',
       class: `btn btn-primary${compact ? ' btn-sm' : ''}`,
       type: 'button',
       disabled: busy,
       text: compact ? STR.jump : STR.openOrcaTab,
-      onclick: () => void doOpenOrResumeHistory(rawSession),
+      onclick: () => void doOpenOrResumeHistory(rawSession, undefined, true),
     })
   }
   if (s.action === 'resume') {
     return el('button', {
+      key: 'resume',
       class: `btn btn-primary${compact ? ' btn-sm' : ''}`,
       type: 'button',
       disabled: busy,
@@ -3152,6 +3747,7 @@ function renderReader(scrollToBottom = false) {
   root.classList.toggle('in-reader', state.readerOpen)
 
   if (state.readerLoading && !state.readerData) {
+    if (!state.readerSlow) return
     els.readerPane.replaceChildren(
       el(
         'div',
@@ -3192,7 +3788,7 @@ function renderReader(scrollToBottom = false) {
                   class: 'btn btn-primary',
                   type: 'button',
                   text: STR.retry,
-                  onclick: () => void selectAndRead(state.readerTarget, state.readerOpen),
+                  onclick: () => void selectAndRead(state.readerTarget, state.readerOpen, true),
                 })
               : null,
           ),
@@ -3282,6 +3878,14 @@ function renderReader(scrollToBottom = false) {
         'div',
         { class: 'reader-empty' },
         el('div', { class: 'state-title', text: s.title }),
+        s.lastReply?.text
+          ? el(
+              'div',
+              { class: 'sleeping-said' },
+              el('b', { text: STR.sleepingLast }),
+              el('div', { class: 'sleeping-text', text: s.lastReply.text }),
+            )
+          : null,
         el('div', { class: 'state-desc', text: STR.sleepingPreviewDesc }),
         el(
           'div',
@@ -3456,6 +4060,7 @@ function renderReader(scrollToBottom = false) {
   const chatBtn =
     normFam === 'agy' && !s.live && !s._live
       ? el('button', {
+          key: 'chat',
           class: 'btn',
           type: 'button',
           disabled: busy,
@@ -3482,6 +4087,7 @@ function renderReader(scrollToBottom = false) {
       }),
       copyKind === 'history'
         ? el('button', {
+            key: 'copyCmd',
             class: 'btn',
             type: 'button',
             text: STR.copyCmd,
@@ -3494,9 +4100,11 @@ function renderReader(scrollToBottom = false) {
   )
 
   const prevScroll = els.readerPane.querySelector('.reader-msgs')?.scrollTop || 0
-  els.readerPane.replaceChildren(head, findBar, msgsBox, foot)
-  if (scrollToBottom) msgsBox.scrollTop = msgsBox.scrollHeight
-  else msgsBox.scrollTop = prevScroll
+  for (const n of [head, findBar, msgsBox, foot]) n._key = d.key
+  morphKids(els.readerPane, [head, findBar, msgsBox, foot])
+  const box = els.readerPane.querySelector('.reader-msgs')
+  const goal = scrollToBottom ? box.scrollHeight : prevScroll
+  if (box.scrollTop !== goal) box.scrollTop = goal
 }
 
 function closePopover(immediate = false, restoreFocus = false) {
@@ -4161,7 +4769,7 @@ function renderPopover() {
   }
 
   if (kind === 'group') {
-    const activeGroup = state.groupBy === 'category' && !state.projectCategories ? 'project' : state.groupBy
+    const activeGroup = state.groupBy === 'category' && !state.projectCategories ? 'day' : state.groupBy
     renderSelectMenu(groupOptions(), activeGroup, selectGroupValue)
     return
   }
@@ -4378,6 +4986,7 @@ function renderPopover() {
                     _live: true,
                   },
               true,
+              true,
             )
           },
         }),
@@ -4405,7 +5014,7 @@ function renderPopover() {
             text: row.openKind === 'workspace' ? STR.openOrcaWs : STR.openOrcaTab,
             onclick: () => {
               closePopover()
-              void doOpenOrResumeHistory(rawRow)
+              void doOpenOrResumeHistory(rawRow, undefined, true)
             },
           }),
         )
@@ -4466,6 +5075,19 @@ function renderPopover() {
             onclick: () => {
               closePopover()
               void doOpenLive(row)
+            },
+          }),
+        )
+      }
+      if (typeof row.unread === 'boolean') {
+        items.push(
+          el('button', {
+            class: 'pop-opt',
+            type: 'button',
+            text: row.unread ? STR.markRead : STR.markUnread,
+            onclick: () => {
+              closePopover()
+              void markReplies([row], { undo: !row.unread })
             },
           }),
         )
@@ -4667,7 +5289,25 @@ function tickAges() {
   }
 }
 
+// ADR-0131: a redraw under a held button could move the row away and lose the click, so it waits for the release.
+function wirePress() {
+  const release = () => {
+    if (!state.pressing) return
+    state.pressing = false
+    setTimeout(() => {
+      if (state.pendingRedraw && !state.pressing && !state.openPopover) renderList(true)
+    })
+  }
+  els.listPane.addEventListener('pointerdown', (ev) => {
+    if (ev.button === 0 && ev.target.closest('.s-row, button')) state.pressing = true
+  })
+  for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, release, true)
+  window.addEventListener('blur', release)
+  window.addEventListener('pointermove', (ev) => ev.buttons || release(), true)
+}
+
 function wireGlobalEvents() {
+  wirePress()
   document.addEventListener('click', (ev) => {
     if (
       state.openPopover &&
@@ -4791,6 +5431,12 @@ function wireGlobalEvents() {
 
     if (inField) return
 
+    const head = ev.target?.closest?.('.grp-head[data-group]')
+    if (head && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) {
+      ev.preventDefault()
+      if ((head.getAttribute('aria-expanded') === 'true') === (ev.key === 'ArrowLeft')) head.click()
+      return
+    }
     const rowEls = [...els.listPane.querySelectorAll('.s-row[data-key]')]
     if (!rowEls.length) return
     const keys = rowEls.map((n) => n.getAttribute('data-key'))
@@ -4802,11 +5448,10 @@ function wireGlobalEvents() {
       const nextKey = keys[nextIdx]
       state.selectedKey = nextKey
       syncRowClassesInPlace()
-      const targetEl = els.listPane.querySelector(`.s-row[data-key="${CSS.escape(nextKey)}"]`)
-      targetEl?.scrollIntoView({ block: 'nearest' })
+      rowEls[nextIdx]?.scrollIntoView({ block: 'nearest' })
       if (isWide()) {
         const r = findRowByKey(nextKey)
-        if (r) void selectAndRead(r, false)
+        if (r) void selectAndRead(r, false, true)
       }
     } else if (ev.key === 'Enter' && state.selectedKey) {
       ev.preventDefault()
@@ -4817,7 +5462,7 @@ function wireGlobalEvents() {
           if (r.openKind) void doOpenLive(r)
           else {
             toast(STR.outsidePreview)
-            void selectAndRead(r, true)
+            void selectAndRead(r, true, true)
           }
         } else {
           void doOpenOrResumeHistory(r)
@@ -4826,7 +5471,7 @@ function wireGlobalEvents() {
         if (r._live) void doOpenLive(r)
         else void doOpenOrResumeHistory(r)
       } else {
-        void selectAndRead(r, true)
+        void selectAndRead(r, true, true)
       }
     } else if (
       (ev.metaKey || ev.ctrlKey) &&
@@ -4968,7 +5613,12 @@ async function init() {
       renderList(true)
     })
 
-  await Promise.all([bootP, loadHistory(false), loadProjects()])
+  // WHY: grouping by the user's own categories is known only once they are read; listing first would draw by time.
+  const listed =
+    state.groupBy === 'category'
+      ? loadProjects().then(() => loadHistory(false))
+      : Promise.all([loadHistory(false), loadProjects()])
+  await Promise.all([bootP, listed])
 }
 
 void init()

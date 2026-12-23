@@ -118,6 +118,60 @@
             ],
             "description": "Only with `needs-you`: the host waits for a permission or an answer; an open Pending Decision names the session (`sideby unattended pending`); a Message to it waits for the user to approve it in its terminal; or a Message to it waits to be pasted (`sideby messages`). New values may be added."
           },
+          "waitingFor": {
+            "type": "object",
+            "required": [
+              "id",
+              "kind",
+              "text",
+              "at"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "description": "`question`, `permission` or `deferred`."
+              },
+              "text": {
+                "type": "string",
+                "description": "What it asks, as plain text of at most 240 characters."
+              },
+              "at": {
+                "type": "string",
+                "description": "When it was asked."
+              },
+              "urgent": {
+                "type": "string",
+                "description": "What it wants the user to allow, as in `unattended pending`."
+              },
+              "more": {
+                "type": "integer",
+                "description": "How many more open Pending Decisions the session has."
+              }
+            },
+            "description": "Only with reason `pending-decision`: the open Pending Decision it waits on, an urgent one first, else the newest (ADR-0130). One the user already answered in the session does not count."
+          },
+          "lastReply": {
+            "type": "object",
+            "required": [
+              "text"
+            ],
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "at": {
+                "type": "string"
+              }
+            },
+            "description": "The start of its last reply, as plain text of at most 240 characters, and when it came (ADR-0130)."
+          },
+          "unread": {
+            "type": "boolean",
+            "description": "Only when that reply ended a turn within the last 7 days and is the user's to read (not a script's or a Run's): true while new, false once read (`sideby sessions seen`). Only for hosts that say a session is idle (Claude Code, Antigravity CLI)."
+          },
           "cwd": {
             "type": "string"
           },

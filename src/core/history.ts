@@ -27,7 +27,7 @@ import {
   type SessionInput,
   type SessionRow,
 } from './history-index.ts'
-import { ProjectResolver, projectNames, projectsNamed } from './history-project.ts'
+import { livingProjects, ProjectResolver, projectNames, projectsNamed } from './history-project.ts'
 import { accountLabels, hostResumeArgs, liveKey, referenceText } from './live-sessions.ts'
 import type { ProjectCategories } from './project-categories.ts'
 import { readHandoffChains } from './session-handoffs.ts'
@@ -134,6 +134,9 @@ export interface HistoryQuery {
   group?: GroupBy
   /** Group keys whose Sessions are counted but left out of the page. */
   collapsed?: string[]
+  /** List only this many Sessions of each group, except of those in `expanded`. */
+  perGroup?: number
+  expanded?: string[]
   limit?: number
   offset?: number
 }
@@ -146,6 +149,8 @@ const PLACES_CHECK_EVERY_MS = 60_000
 const SYMLINK_CACHE_TTL_MS = 60_000
 const SYMLINK_CACHE_MAX = 4096
 const GONE_CHECK_BATCH = 256
+// WHY: a new rule for removed folders must reach every stored one once; raise this when ProjectResolver changes.
+const PLACES_RULE = '2'
 const PARSE_AT_ONCE = 8
 const FIRST_FLUSH_SIZE = 8
 const WRITE_BATCH_SIZE = 32
@@ -627,7 +632,12 @@ export async function syncHistory(
         if (parsed) parsed.parent ??= file.parent
         // A Session id goes into a resume command the user may run, so only plain ids are kept.
         if (parsed && SAFE_ID.test(parsed.sessionId) && (!parsed.parent || SAFE_ID.test(parsed.parent))) {
-          const p = await projects.resolve(parsed.cwd, parsed.gitRoot)
+          let p = await projects.resolve(parsed.cwd, parsed.gitRoot)
+          if (p.gone && !(parsed.gitRoot && livingProjects([parsed.gitRoot]).size)) {
+            // WHY: a record of a removed worktree still changes, and only the index knows whose worktree it was.
+            const known = idx.projectOf(file.path)
+            if (known && known !== parsed.cwd) p = await projects.resolve(parsed.cwd, known)
+          }
           if (parsed.cwd && !p.gone) touchedCwds.add(parsed.cwd)
           input = {
             account: account.ref,
@@ -678,7 +688,8 @@ export async function syncHistory(
     if (opts.force || !s.placesCheckedAt || checkNow - s.placesCheckedAt >= PLACES_CHECK_EVERY_MS) {
       const allPlaces = idx.places()
       let places = allPlaces
-      if (!opts.force && allPlaces.length > 256) {
+      const newRule = idx.placesRule() !== PLACES_RULE
+      if (!opts.force && !newRule && allPlaces.length > 256) {
         const liveOrTouched = allPlaces.filter((pl) => !pl.gone || touchedCwds.has(pl.cwd))
         const gone = allPlaces.filter((pl) => pl.gone && !touchedCwds.has(pl.cwd))
         const goneSlice: typeof allPlaces = []
@@ -693,21 +704,21 @@ export async function syncHistory(
       const moves: { cwd: string; from: string; to: string; gone: boolean }[] = []
       for (let i = 0; i < places.length; i++) {
         const place = places[i]!
-        const p = await projects.resolve(place.cwd, place.gone ? place.project : undefined)
+        // WHY: a worktree's repository is known only while it is there, so the stored one stays after it is removed.
+        const p = await projects.resolve(place.cwd, place.project)
         if (p.path && (p.path !== place.project || p.gone !== place.gone))
           moves.push({ cwd: place.cwd, from: place.project, to: p.path, gone: p.gone })
         if ((i & 511) === 511) await new Promise<void>((r) => setImmediate(r))
       }
-      for (const m of moves) {
-        try {
+      try {
+        for (const m of moves) {
           idx.moveProject(m.cwd, m.from, m.to, m.gone)
-        } catch (err) {
-          if (isSqliteBusy(err)) {
-            busy++
-            break
-          }
-          throw err
+          await new Promise<void>((r) => setImmediate(r))
         }
+        if (newRule) idx.setPlacesRule(PLACES_RULE)
+      } catch (err) {
+        if (!isSqliteBusy(err)) throw err
+        busy++
       }
       s.placesCheckedAt = Date.now()
     }
@@ -1195,9 +1206,12 @@ async function search(
     } else {
       const collapsed = new Set(q.collapsed ?? [])
       const now = new Date()
+      const living = group === 'project' ? livingProjects(items.map((o) => o.project)) : new Set<string>()
       const keyOf = (o: Outline): string =>
         group === 'project'
-          ? o.project
+          ? living.has(o.project)
+            ? o.project
+            : ''
           : group === 'category'
             ? (cats?.of.get(o.project) ?? '')
             : group === 'account'
@@ -1205,7 +1219,10 @@ async function search(
               : group === 'family'
                 ? o.family
                 : dayGroup(o.updatedAt, now)
-      const ordered = orderGroups(items, keyOf, collapsed, group === 'day' ? DAY_GROUPS : undefined)
+      const ordered = orderGroups(items, keyOf, collapsed, group === 'day' ? DAY_GROUPS : undefined, {
+        per: q.perGroup,
+        expanded: new Set(q.expanded ?? []),
+      })
       total = ordered.items.length
       const page = ordered.items.slice(offset, offset + limit)
       for (const it of page) groupOf.set(it.id, it.group)
@@ -1290,7 +1307,8 @@ function groupLabel(
   labels: Map<string, string>,
 ): string {
   if (group === 'day') return DAY_LABELS[key] ?? key
-  if (key === '') return group === 'category' ? 'No category' : group === 'project' ? 'No project' : 'Other'
+  if (key === '')
+    return group === 'category' ? 'No category' : group === 'project' ? 'Other folders' : 'Other'
   if (group === 'project') return names.get(key) ?? key
   if (group === 'account') return labels.get(key) ?? key
   if (group === 'family') return rt.families.get(key)?.title ?? key

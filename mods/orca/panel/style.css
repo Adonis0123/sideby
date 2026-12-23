@@ -213,6 +213,21 @@ button:active:not(:disabled) {
   transform: scale(0.97);
 }
 
+/* ADR-0131: scaling a button as wide as its column would slide its text sideways, so these only darken. */
+:is(
+  .grp-head,
+  .grp-more,
+  .proj-item,
+  .proj-cat-btn,
+  .pop-opt,
+  .agy-row,
+  .load-earlier,
+  .preamble-toggle
+):active:not(:disabled) {
+  transform: none;
+  background-image: linear-gradient(var(--sb-active), var(--sb-active));
+}
+
 .sb-panel {
   height: 100%;
   width: 100%;
@@ -295,7 +310,6 @@ button:active:not(:disabled) {
 
 .sb-seg-btn[aria-selected="true"] {
   color: var(--sb-fg);
-  font-weight: 600;
 }
 
 .sb-count {
@@ -329,6 +343,15 @@ button:active:not(:disabled) {
   display: inline-flex;
   align-items: center;
   gap: 3px;
+}
+
+.sb-attn-dot.is-new {
+  background: var(--sb-brand-text);
+}
+
+.sb-attn-pill.is-new {
+  background: var(--sb-brand-soft-strong);
+  color: var(--sb-brand-text);
 }
 
 .sb-head-right {
@@ -834,7 +857,6 @@ button:active:not(:disabled) {
   background: var(--sb-brand-soft-strong);
   border-color: var(--sb-brand-border);
   color: var(--sb-brand-text);
-  font-weight: 600;
 }
 
 .scope-pill.warn-pill {
@@ -845,7 +867,6 @@ button:active:not(:disabled) {
 
 .scope-pill.warn-pill.on {
   border-color: var(--sb-warn-dot);
-  font-weight: 600;
 }
 
 .scope-pill[hidden] {
@@ -887,7 +908,6 @@ button:active:not(:disabled) {
   background: var(--sb-brand-soft-strong);
   border-color: var(--sb-brand-border);
   color: var(--sb-brand-text);
-  font-weight: 600;
 }
 
 .f-menu-btn {
@@ -1056,7 +1076,6 @@ button:active:not(:disabled) {
 .proj-item.active {
   background: var(--sb-brand-soft-strong);
   color: var(--sb-brand-text);
-  font-weight: 600;
 }
 
 .proj-name {
@@ -1112,16 +1131,50 @@ button:active:not(:disabled) {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 5px 10px;
+  min-height: 28px;
+  padding: 0 10px;
   border: none;
   border-bottom: 1px solid var(--sb-border);
-  background: color-mix(in srgb, var(--sb-chrome) 95%, transparent);
-  backdrop-filter: blur(6px);
+  background: var(--sb-chrome);
+  overflow-anchor: none;
   color: var(--sb-muted-fg);
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
   text-align: left;
+}
+
+.grp-line {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: flex;
+  border-bottom: 1px solid var(--sb-border);
+  background: var(--sb-chrome);
+}
+
+.grp-line .grp-head {
+  position: static;
+  z-index: auto;
+  flex: 1;
+  min-width: 0;
+  justify-content: flex-start;
+  border-bottom: none;
+}
+
+.grp-act {
+  flex-shrink: 0;
+  padding: 0 10px;
+  border: none;
+  background: none;
+  color: var(--sb-brand-text);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.grp-act:hover {
+  text-decoration: underline;
 }
 
 .grp-head:hover {
@@ -1147,6 +1200,49 @@ button:active:not(:disabled) {
 
 .grp-head[aria-expanded="false"] .grp-chev {
   transform: rotate(-90deg);
+}
+
+.grp-head[data-group] {
+  color: var(--sb-fg);
+  font-size: 12px;
+}
+
+.grp-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.grp-when {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--sb-muted-fg);
+  font-variant-numeric: tabular-nums;
+}
+
+.grp-more {
+  display: block;
+  width: 100%;
+  min-height: 28px;
+  padding: 0 10px 0 33px;
+  border: none;
+  border-bottom: 1px solid var(--sb-border);
+  background: none;
+  color: var(--sb-brand-text);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.grp-more:hover {
+  background: var(--sb-muted);
+}
+
+.grp-more:disabled {
+  color: var(--sb-muted-fg);
+  cursor: default;
 }
 
 .grp-title {
@@ -1182,29 +1278,34 @@ button:active:not(:disabled) {
   border-bottom: 1px solid var(--sb-border);
   cursor: pointer;
   outline: none;
-  background: transparent;
+  --tint: transparent;
+  background: var(--tint);
   transition: background-color 100ms var(--sb-ease);
 }
 
 .s-row:hover {
-  background: var(--sb-hover);
+  --tint: var(--sb-hover);
+}
+
+.s-row:focus-visible {
+  box-shadow: inset 2px 0 0 var(--sb-brand-bar);
+}
+
+.s-row:active:not(:has(button:active)) {
+  --tint: var(--sb-active);
 }
 
 .s-row.selected {
-  background: var(--sb-selected);
+  --tint: var(--sb-selected);
   box-shadow: inset 2px 0 0 var(--sb-brand-bar);
 }
 
 .s-row.selected:hover {
-  background: var(--sb-selected-hover);
+  --tint: var(--sb-selected-hover);
 }
 
 .s-row.jumping {
-  background: var(--sb-brand-soft-strong);
-  box-shadow: inset 2px 0 0 var(--sb-brand-bar);
-}
-
-.s-row:focus-visible {
+  --tint: var(--sb-brand-soft-strong);
   box-shadow: inset 2px 0 0 var(--sb-brand-bar);
 }
 
@@ -1252,15 +1353,42 @@ button:active:not(:disabled) {
   white-space: nowrap;
 }
 
-.s-row.selected .s-title {
-  font-weight: 600;
-}
-
 .s-time {
   font-size: 11px;
   color: var(--sb-subtle-fg);
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
+}
+
+.s-new-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--sb-brand-text);
+  flex-shrink: 0;
+}
+
+/* ADR-0131: heavier without being wider, so the title keeps its place when the reply is read. */
+.s-row.unread .s-title {
+  -webkit-text-stroke: 0.35px currentColor;
+}
+
+.s-said {
+  margin-top: 2px;
+  padding-left: 24px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--sb-fg-secondary);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.s-said.one-line {
+  -webkit-line-clamp: 1;
+  color: var(--sb-muted-fg);
 }
 
 .s-jump-hint {
@@ -1280,11 +1408,18 @@ button:active:not(:disabled) {
   opacity: 0.72;
 }
 
+/* ADR-0131: the buttons lie over the end of the title instead of squeezing it when a row is hovered or picked. */
 .s-actions {
   display: none;
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  height: 22px;
+  padding-left: 20px;
   align-items: center;
   gap: 3px;
-  flex-shrink: 0;
+  background: linear-gradient(var(--tint), var(--tint)), var(--under, var(--sb-surface));
+  mask-image: linear-gradient(to right, transparent, #000 16px);
 }
 
 .s-row:hover .s-actions,
@@ -1302,7 +1437,7 @@ button:active:not(:disabled) {
 .s-row:focus-within .s-jump-hint,
 .s-row.menu-open .s-jump-hint,
 .s-row.selected .s-jump-hint {
-  display: none;
+  visibility: hidden;
 }
 
 .act-pill {
@@ -2704,6 +2839,7 @@ mark {
 }
 
 .tool-box {
+  --under: var(--sb-chrome);
   padding: 8px 10px;
   background: var(--sb-chrome);
   border-top: 1px solid var(--sb-border);
@@ -2719,6 +2855,19 @@ mark {
   color: var(--sb-muted-fg);
 }
 
+.sleeping-said {
+  width: 100%;
+  max-width: 460px;
+  text-align: left;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.sleeping-text {
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+
 .sb-toast {
   position: absolute;
   bottom: 10px;
@@ -2730,12 +2879,12 @@ mark {
   font-size: 11.5px;
   font-weight: 500;
   padding: 6px 12px;
-  border-radius: 999px;
+  border-radius: 14px;
   box-shadow: var(--sb-shadow);
-  white-space: nowrap;
+  width: max-content;
   max-width: calc(100% - 20px);
-  overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
   opacity: 0;
   pointer-events: none;
   transition:
@@ -2746,6 +2895,27 @@ mark {
 .sb-toast.show {
   opacity: 1;
   transform: translateX(-50%) translateY(0);
+}
+
+.sb-toast.has-action {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.sb-toast.has-action.show {
+  pointer-events: auto;
+}
+
+.sb-toast-btn {
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+  text-decoration: underline;
+  cursor: pointer;
 }
 
 .f-chip[hidden],

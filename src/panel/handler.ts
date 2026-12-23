@@ -1,4 +1,5 @@
 // HTTP handler for the local Panel. Mountable under any basePath; standalone and embedded use the same rules.
+
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { realpath } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -142,7 +143,9 @@ import { takeoverLimits } from '../core/quota-levels.ts'
 import { type RemoteControlGroup, remoteControlTodo } from '../core/remote-control.ts'
 import { openRunBoard, withRuns } from '../core/run-link.ts'
 import { SECRET_VAR_NAME, secretVarFor, setSecret } from '../core/secret-file.ts'
+import { withReplies } from '../core/session-attention.ts'
 import { readHandoffChains } from '../core/session-handoffs.ts'
+import { markSeen, type SeenTarget } from '../core/session-seen.ts'
 import { SKILL_INSTALL } from '../core/skill-check.ts'
 import { type RepoFilesPlan, SKILL_DELIVERIES } from '../core/skill-delivery.ts'
 import { type RepoLayer, type SkillScope, scopePath } from '../core/skill-scopes.ts'
@@ -3132,7 +3135,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           liveMark = { at: Date.now(), ids: Promise.resolve(scan), last: scan }
           const home = rt.paths.home
           // The Run each Session works for, only where the Session Index and its board file check out (ADR-0041).
-          const [sessions, tabs] = await Promise.all([
+          const [linked, tabs] = await Promise.all([
             // A Session an Auto Handoff chain led to stays linked to its Run under the earlier ids (ADR-0057).
             readHandoffChains(rt.paths.stateDir).then(async (chains) =>
               withRuns(
@@ -3143,6 +3146,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
             ),
             orcaTabs(orcaOf(rt), listed.sessions),
           ])
+          const sessions = await withReplies(rt.paths.stateDir, linked)
           return { sessions, tabs, problems: listed.problems, home }
         })
         const { sessions, tabs, problems, home } = raw
@@ -3158,6 +3162,9 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
               label: s.label,
               status: s.status,
               ...(s.reason ? { reason: s.reason } : {}),
+              ...(s.waitingFor ? { waitingFor: s.waitingFor } : {}),
+              ...(s.lastReply ? { lastReply: s.lastReply } : {}),
+              ...(s.unread !== undefined ? { unread: s.unread } : {}),
               ...(s.cwd ? { cwd: tildify(s.cwd, home) } : {}),
               ...(s.pid !== undefined ? { pid: s.pid } : {}),
               ...(s.startedAt ? { startedAt: s.startedAt } : {}),
@@ -3377,6 +3384,23 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         const home = rt.paths.home
         const r = await (await history()).historyIndexInfo(rt, { clear: optBool(body, 'clear') })
         return { ...r, path: tildify(r.path, home) }
+      },
+    },
+    // ADR-0130: marks replies the page showed as read, or with `undo` as new again. Never touches a Pending Decision.
+    '/api/sessions/seen': {
+      async run(body) {
+        const items = Array.isArray(body.items) ? body.items : []
+        const ok = (x: unknown): x is SeenTarget => {
+          const v = x as SeenTarget | null
+          return (
+            [v?.account, v?.sessionId, v?.at].every((f) => typeof f === 'string' && f && f.length <= 256) &&
+            Number.isFinite(Date.parse(v!.at))
+          )
+        }
+        if (!items.length || items.length > 500 || !items.every(ok))
+          throw new HttpError(400, '"items" (a list of { account, sessionId, at }) is required')
+        await markSeen((await getRuntime()).paths.stateDir, items, { undo: body.undo === true })
+        return { marked: items.length }
       },
     },
     // Brings the Orca tab a Session runs in to the front (ADR-0039). The page sends only the Session id: the handle is

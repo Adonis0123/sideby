@@ -31,8 +31,10 @@ import { orcaTerminals } from './orca-terminals.ts'
 import { tildify } from './paths.ts'
 import type { ProjectCategories } from './project-categories.ts'
 import { withRuns } from './run-link.ts'
+import { chatReplies, withReplies } from './session-attention.ts'
 import { readHandoffChains } from './session-handoffs.ts'
 import { restartChecks, restartSessions } from './session-restart.ts'
+import { markSeen } from './session-seen.ts'
 import { askLauncher, launcherProblem } from './terminal.ts'
 import { inCi } from './update.ts'
 import { packageVersion } from './version.ts'
@@ -115,11 +117,15 @@ function parseHistoryQuery(params: Record<string, unknown>): HistoryQuery {
   if (group && HISTORY_GROUPS.has(group as BridgeGroup)) q.group = group as BridgeGroup
   const category = str(params, 'category')
   if (category !== undefined) q.category = category
-  if (Array.isArray(params.collapsed)) {
-    q.collapsed = params.collapsed
-      .filter((k): k is string => typeof k === 'string' && k.length <= 1024)
-      .slice(0, 500)
-  }
+  const keys = (v: unknown) =>
+    Array.isArray(v)
+      ? v.filter((k): k is string => typeof k === 'string' && k.length <= 1024).slice(0, 500)
+      : undefined
+  const [collapsed, expanded] = [keys(params.collapsed), keys(params.expanded)]
+  if (collapsed) q.collapsed = collapsed
+  if (expanded) q.expanded = expanded
+  const perGroup = int(params, 'perGroup', 500)
+  if (perGroup) q.perGroup = perGroup
   return q
 }
 
@@ -361,7 +367,7 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
           readHandoffChains(rt.paths.stateDir),
         ])
         const handed = await withResolvedHandoffs(chains, listed.sessions, () => rt.accounts())
-        const sessions = await withRuns(rt.env, home, handed)
+        const sessions = await withReplies(rt.paths.stateDir, await withRuns(rt.env, home, handed))
         recordLive(sessions)
         const tabs = await orcaTerminals(systemOrca(rt.env), sessions)
         return {
@@ -372,10 +378,43 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
         }
       }
 
+      case 'sessions.chatReplies': {
+        const items = Array.isArray(params.items) ? params.items.slice(0, 200) : []
+        const chats = items.flatMap((x) => {
+          const o = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>
+          const [sessionId, at, text] = [str(o, 'sessionId'), str(o, 'at'), str(o, 'text')]
+          const w = (o.was && typeof o.was === 'object' ? o.was : {}) as Record<string, unknown>
+          const [account, id, wasAt, wasText] = [
+            str(w, 'account'),
+            str(w, 'sessionId'),
+            str(w, 'at'),
+            str(w, 'text'),
+          ]
+          const was =
+            account && id && wasAt && wasText
+              ? { was: { account, sessionId: id, at: wasAt, text: wasText } }
+              : {}
+          return sessionId && at && text ? [{ sessionId, at, text, ...was }] : []
+        })
+        return { replies: await chatReplies(rt.paths.stateDir, chats) }
+      }
+
+      case 'sessions.seen': {
+        const items = Array.isArray(params.items) ? params.items.slice(0, 500) : []
+        const targets = items.flatMap((x) => {
+          const o = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>
+          const [account, sessionId, at] = [str(o, 'account'), str(o, 'sessionId'), str(o, 'at')]
+          return account && sessionId && at ? [{ account, sessionId, at }] : []
+        })
+        await markSeen(rt.paths.stateDir, targets, { undo: bool(params, 'undo') })
+        return { ok: true, marked: targets.length }
+      }
+
       case 'history.list': {
         const q = parseHistoryQuery(params)
         const paths = q.group === 'project'
         if (paths && q.collapsed) q.collapsed = q.collapsed.map((k) => untildify(k, home))
+        if (paths && q.expanded) q.expanded = q.expanded.map((k) => untildify(k, home))
         if (q.project) q.project = untildify(q.project, home)
         const categories = categoriesLookupFor(rt)
         const live = await getLiveIdsForHistory(rt)

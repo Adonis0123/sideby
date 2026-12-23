@@ -171,8 +171,8 @@ export const piHistory: HistoryReader = {
     return s
   },
 
-  async *messages(path) {
-    for await (const line of fileLines(path, keepPiMessages)) {
+  async *messages(path, start) {
+    for await (const line of fileLines(path, keepPiMessages, start)) {
       const rec = parseRecord(line)
       const m = (rec?.message ?? {}) as Msg
       const at = isoTime(rec?.timestamp)

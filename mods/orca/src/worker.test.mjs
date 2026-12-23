@@ -100,6 +100,7 @@ test('projects only minimal panel fields and stays on session count without host
     'isCurrent',
     'label',
     'reference',
+    'seenRef',
     'sessionId',
     'shortId',
     'startedFrom',
@@ -885,7 +886,7 @@ test('keeps Orca-only Chat row order stable across updatedAt changes, maps real 
 
   const statusBar = host.callsOf('statusBar.update').at(-1)
   assert.equal(statusBar.tone, 'warning')
-  assert.equal(statusBar.text, 'sideby · 5 sessions')
+  assert.equal(statusBar.text, 'sideby · 1 needs you')
 
   assert.equal(
     main.findFocusedAgentSessionId([
@@ -1019,6 +1020,7 @@ test('keeps Orca-only Chat row order stable across updatedAt changes, maps real 
 })
 
 test('serves bootstrap, paged history.list, privacy-stripped history.show, and panel.openFull (ADR-0129)', async () => {
+  const asked = []
   const copied = []
   let openedUrl = ''
   main.setWorkerDepsForTest({
@@ -1032,37 +1034,45 @@ test('serves bootstrap, paged history.list, privacy-stripped history.show, and p
         accounts: [{ ref: 'claude:work', family: 'claude', label: 'claude:work' }],
       },
     }),
-    listHistory: async () => ({
-      ok: true,
-      data: {
-        sessions: [
-          {
-            account: 'claude:work',
-            accountLabel: 'claude:work',
-            family: 'claude',
-            sessionId: 'sess-hist-1',
-            title: 'Build HTML panel',
-            project: '~/demo-repo',
-            projectName: 'demo-repo',
-            cwd: '~/demo-repo',
-            branch: 'main',
-            messages: 12,
-            updatedAt: '2026-12-21T00:00:00.000Z',
-            snippet: 'Upgrade sidebar panel to ui: html',
-            transcript: '/secret/home/transcript.jsonl',
-            resumeCommand: 'sideby run claude:work -- --resume sess-hist-1',
-            continueCommand: 'cd ~/demo-repo && sideby run claude:work -- --resume sess-hist-1',
-            reference: 'claude:work session sess-hist-1',
-            live: false,
-          },
-        ],
-        total: 1,
-        state: 'ready',
-        sources: [],
-        problems: [],
-      },
-    }),
-    showHistory: async () => ({
+    listHistory: async (q) => {
+      if (q.offset) return { ok: false, error: 'busy' }
+      const one = {
+        ok: true,
+        data: {
+          sessions: [
+            {
+              account: 'claude:work',
+              accountLabel: 'claude:work',
+              family: 'claude',
+              sessionId: 'sess-hist-1',
+              title: 'Build HTML panel',
+              project: '~/demo-repo',
+              projectName: 'demo-repo',
+              cwd: '~/demo-repo',
+              branch: 'main',
+              messages: 12,
+              updatedAt: '2026-12-21T00:00:00.000Z',
+              snippet: 'Upgrade sidebar panel to ui: html',
+              transcript: '/secret/home/transcript.jsonl',
+              resumeCommand: 'sideby run claude:work -- --resume sess-hist-1',
+              continueCommand: 'cd ~/demo-repo && sideby run claude:work -- --resume sess-hist-1',
+              reference: 'claude:work session sess-hist-1',
+              live: false,
+            },
+          ],
+          total: 1,
+          state: 'ready',
+          sources: [],
+          problems: [],
+        },
+      }
+      if (q.limit !== 500) return one
+      const row = one.data.sessions[0]
+      const many = Array.from({ length: 1200 }, (_, n) => ({ ...row, sessionId: `other-${n}` }))
+      return { ok: true, data: { ...one.data, sessions: many, total: 1300 } }
+    },
+    showHistory: async (q) => ({
+      asked: asked.push(q.account),
       ok: true,
       data: {
         session: {
@@ -1133,11 +1143,19 @@ test('serves bootstrap, paged history.list, privacy-stripped history.show, and p
   assert.equal('continueCommand' in list.rows[0], false)
 
   const shown = await activeWorker.request('history.show', { key: list.rows[0].key })
+  await activeWorker.request('history.show', { sessionId: 'x', account: 'moved', ref: list.rows[0].seenRef })
+  assert.deepEqual(asked, ['claude:work', 'claude:work'], 'the ref wins over an alias that moved')
   assert.equal(shown.ok, true)
   assert.equal(shown.messages.length, 2)
   assert.equal('transcript' in shown.session, false)
   assert.equal('continueCommand' in shown.session, false)
 
+  const long = await activeWorker.request('history.list', { limit: 500, since: '30d', group: 'project' })
+  const page2 = await activeWorker.request('history.list', { limit: 500, offset: 1200, append: true })
+  assert.equal(page2.ok, false)
+  for (const row of [long.rows[0], long.rows.at(-1)])
+    assert.equal((await activeWorker.request('history.copy', { key: row.key, as: 'reference' })).ok, true)
+  copied.length = 0
   const copiedCmd = await activeWorker.request('history.copy', { key: list.rows[0].key, as: 'continue' })
   assert.equal(copiedCmd.ok, true)
   assert.equal(copiedCmd.copied, true)
@@ -1589,4 +1607,184 @@ test('forwards structured quota fields, handles orca.launchChat and orca.refresh
   assert.equal(boot1.openAgyPicker, true)
   const boot2 = await activeWorker.request('bootstrap')
   assert.equal(boot2.openAgyPicker, undefined)
+})
+
+test('passes what a session asks and says to the panel, and marks replies read by account ref (ADR-0130)', async () => {
+  const at = new Date().toISOString()
+  const marked = []
+  let fail = false
+  const raw = (sessionId, extra) => ({
+    sessionId,
+    account: 'claude:work',
+    accountLabel: 'cc002',
+    family: 'claude',
+    title: `Task ${sessionId}`,
+    label: `cc002 · Task ${sessionId}`,
+    guessed: false,
+    ...extra,
+  })
+  main.setWorkerDepsForTest({
+    readSessions: async () => ({
+      sessions: [
+        raw('ask-1', {
+          status: 'needs-you',
+          reason: 'pending-decision',
+          waitingFor: {
+            id: 'secret-id',
+            kind: 'question',
+            text: 'Publish now?',
+            at,
+            urgent: 'deploy',
+            more: 2,
+          },
+        }),
+        raw('new-1', { status: 'idle', unread: true, lastReply: { text: 'All done.', at } }),
+      ],
+      problems: [],
+      error: null,
+    }),
+    readOrcaCliAgents: async () => [],
+    readOrcaChats: async () => null,
+    markSeen: async (items, undo) => {
+      if (fail) throw new Error('timeout')
+      marked.push({ items, undo })
+    },
+    pollIntervalMs: 0,
+  })
+  const host = mockHost({
+    results: {
+      'workspace.readContext': { workspaceId: 'ws-1', branch: 'main', displayName: 'demo', terminals: [] },
+      'agents.list': { agents: [] },
+      'workspace.list': { workspaces: [] },
+      'statusBar.update': {},
+    },
+  })
+  activeWorker = await mountWorker(main, { host })
+  const snap = await activeWorker.request('sessions.list')
+  const ask = snap.sessions.find((s) => s.sessionId === 'ask-1')
+  assert.deepEqual(ask.waitingFor, { text: 'Publish now?', kind: 'question', at, urgent: true, more: 2 })
+  assert.equal(ask.reason, 'pending-decision')
+  assert.equal(snap.sessions.find((s) => s.sessionId === 'new-1').unread, true)
+  assert.equal(host.callsOf('statusBar.update')[0].text, 'sideby · 1 needs you · 1 new')
+
+  const seen = (items) => activeWorker.request('sessions.seen', { items })
+  const ref = snap.sessions.find((s) => s.sessionId === 'new-1').seenRef
+  assert.ok(ref && !JSON.stringify(snap).includes('claude:work'))
+  assert.equal((await seen([{ ref: 'cc002', sessionId: 'new-1', at }])).ok, false, 'an alias is not enough')
+  assert.deepEqual(marked, [])
+  assert.equal((await seen([{ ref, sessionId: 'new-1', at }])).ok, true)
+  assert.deepEqual(marked, [{ items: [{ account: 'claude:work', sessionId: 'new-1', at }], undo: false }])
+  fail = true
+  assert.equal((await seen([{ ref, sessionId: 'new-1', at }])).ok, false)
+})
+
+test('bot chats: a reply stays new after Orca puts the chat to sleep, opens its own chat and is read under the chat id', async () => {
+  const [live, asleep, group] = ['1111aaaa-live', '2222bbbb-asleep', 'bot-group-member-3333cccc']
+  const at = Date.now() - 60_000
+  const agent = (orcaSessionId, x = {}) => ({
+    orcaSessionId,
+    kind: 'chat',
+    agent: 'antigravity',
+    state: 'done',
+    hostId: 'local',
+    worktreeId: 'folder:f1',
+    workspace: 'ranger',
+    title: 'ranger',
+    updatedAt: at,
+    lastAssistantMessage: `**Done** ${orcaSessionId}`,
+    ...x,
+  })
+  const [opened, marked, undone] = [[], [], []]
+  let gone = false
+  let agents = [agent(live), agent(asleep), agent(group), agent('4444dddd-notes', { workspace: 'Notes' })]
+  main.setWorkerDepsForTest({
+    readSessions: async () => ({
+      sessions: gone
+        ? []
+        : [
+            {
+              ...SAMPLE_RAW[1],
+              account: 'agy:work',
+              family: 'agy',
+              orcaSessionId: live,
+              cwd: '/work/.orca/bots/ranger',
+              status: 'idle',
+              lastReply: { text: `Done ${live}`, at: new Date(at).toISOString() },
+              unread: !marked.some((m) => m.account === 'agy:work'),
+            },
+          ],
+      error: null,
+    }),
+    readOrcaCliAgents: async () => agents,
+    readOrcaChats: async () => null,
+    readOrcaBots: async () => ['ranger'],
+    chatReplies: async (items) =>
+      items.map((i) => ({
+        sessionId: i.sessionId,
+        text: i.text.replaceAll('*', ''),
+        unread: !marked.some((m) => m.account === 'orca' && m.sessionId === i.sessionId && m.at >= i.at),
+      })),
+    openInOrca: async (target) => {
+      opened.push(target)
+      return { ok: true }
+    },
+    markSeen: async (items, undo) => {
+      ;(undo ? undone : marked).push(...items)
+    },
+    pollIntervalMs: 0,
+  })
+  activeWorker = await mountWorker(main, {
+    host: mockHost({
+      results: {
+        'workspace.readContext': { workspaceId: 'ws-1', branch: 'main', displayName: 'x', terminals: [] },
+        'workspace.list': { workspaces: [], truncated: false },
+        'agents.list': { agents: [] },
+      },
+    }),
+  })
+  const { sessions } = await activeWorker.request('sessions.list')
+  assert.equal(sessions.length, 4)
+  assert.equal(sessions.find((s) => s.title === 'ranger' && !s.bot)?.openKind, undefined, 'not a bot')
+  const awake = sessions.find((s) => s.status === 'idle')
+  const slept = sessions.find((s) => s.openKind === 'tab' && s !== awake)
+  const inGroup = sessions.find((s) => s.bot && s.openKind !== 'tab')
+  assert.deepEqual([awake.unread, slept.unread, inGroup.unread], [true, true, undefined])
+  assert.equal(slept.lastReply.text, `Done ${asleep}`)
+  for (const s of [awake, slept])
+    assert.deepEqual(await activeWorker.request('sessions.open', { sessionId: s.sessionId }), {
+      ok: true,
+      kind: 'tab',
+    })
+  assert.deepEqual(opened, [
+    { kind: 'chat', chat: live, bot: 'ranger' },
+    { kind: 'chat', chat: asleep, bot: 'ranger' },
+  ])
+  assert.equal((await activeWorker.request('sessions.open', { sessionId: inGroup.sessionId })).code, 'group')
+  const items = [awake, slept].map((s) => ({
+    ref: s.seenRef,
+    sessionId: s.sessionId,
+    at: s.lastReply.at,
+  }))
+  assert.equal((await activeWorker.request('sessions.seen', { items })).ok, true)
+  assert.deepEqual(
+    marked.map((m) => `${m.account} ${m.sessionId}`),
+    [`agy:work ${awake.sessionId}`, `orca ${live}`, `orca ${asleep}`],
+  )
+
+  const liveRow = async () =>
+    (await activeWorker.request('sessions.refresh')).sessions.find((s) => s.lastReply?.text.includes('live'))
+  gone = true
+  agents = [agent(live, { updatedAt: at + 30_000 })]
+  assert.equal((await liveRow()).unread, false, 'the reply already read stays read when its chat sleeps')
+  const undo = items.slice(0, 1)
+  assert.equal((await activeWorker.request('sessions.seen', { items: undo, undo: true })).ok, true)
+  assert.equal(undone.length, 3, 'the row it was marked on is gone, and its mark had moved')
+  marked.length = 0
+  assert.equal((await liveRow()).unread, true)
+  agents = [agent(live, { updatedAt: at + 50_000, lastAssistantMessage: 'Another from live' })]
+  assert.equal((await liveRow()).unread, true, 'a different reply is new at once')
+  agents = [
+    agent(live, { updatedAt: at + 55_000, lastAssistantMessage: 'Another from live', state: 'waiting' }),
+  ]
+  assert.equal((await liveRow())?.unread, undefined)
 })

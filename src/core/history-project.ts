@@ -1,7 +1,7 @@
 // The Project of a Session (spec §3.33): the git repository its working directory is in. A worktree's `.git` is a
 // file naming `<main>/.git/worktrees/<name>`, so worktrees fold into their main repository. A folder that is gone
-// keeps the root the Host recorded, else itself.
-import { readFileSync, statSync } from 'node:fs'
+// keeps the root known for it, else the repository it was in.
+import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 
 export interface Project {
@@ -10,6 +10,8 @@ export interface Project {
   /** True when the working directory no longer exists. */
   gone: boolean
 }
+
+const SIBLINGS_MAX = 200
 
 type PathKind = 'dir' | 'file' | 'none'
 
@@ -43,17 +45,13 @@ export class ProjectResolver {
   #kinds = new Map<string, PathKind>()
   #repos = new Map<string, string | undefined>()
   #worktrees = new Map<string, string | undefined>()
-  readonly #nearest: boolean
+  #siblings = new Map<string, string | undefined>()
 
   /**
-   * With `nearest`, a working directory that is gone counts as the repository of its nearest folder that is still
-   * there, when that folder is in one (a deleted worktree under `<repo>/.worktrees/` folds back into the repository;
-   * Pending Decisions, ADR-0078). Without it, as Session History has it: the root the Host recorded, else itself.
+   * A working directory that is gone keeps the root known for it. Else it counts as the repository whose worktrees are
+   * the only checkouts beside it (`<worktrees>/<repo>/<task>`, ADR-0131), else as the one its nearest folder that is
+   * still there lies in (a removed worktree under `<repo>/.worktrees/`, ADR-0078), else as itself.
    */
-  constructor(opts: { nearest?: boolean } = {}) {
-    this.#nearest = Boolean(opts.nearest)
-  }
-
   resolve(cwd: string | undefined, hostRoot?: string): Promise<Project> {
     const key = `${cwd ?? ''}\0${hostRoot ?? ''}`
     let p = this.#memo.get(key)
@@ -96,6 +94,24 @@ export class ProjectResolver {
     return found
   }
 
+  #repoBeside(dir: string): string | undefined {
+    if (this.#siblings.has(dir)) return this.#siblings.get(dir)
+    const repos = new Set<string>()
+    try {
+      const names = readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory())
+      // WHY: a folder of worktrees is small; a home or temp folder is not worth a stat per entry.
+      for (const e of names.length <= SIBLINGS_MAX ? names : []) {
+        const git = join(dir, e.name, '.git')
+        const kind = this.#kind(git)
+        if (kind !== 'none') repos.add((kind === 'file' && this.#worktreeMain(git)) || join(dir, e.name))
+      }
+    } catch {}
+    const found = repos.size === 1 ? [...repos][0] : undefined
+    const repo = found && dirname(found) !== dir ? found : undefined
+    this.#siblings.set(dir, repo)
+    return repo
+  }
+
   #find(cwd: string | undefined, hostRoot?: string): Project {
     if (!cwd || !isAbsolute(cwd)) return { path: hostRoot ?? cwd ?? '', gone: false }
     if (this.#kind(cwd) !== 'dir') {
@@ -106,7 +122,10 @@ export class ProjectResolver {
       const gitPath = join(root, '.git')
       const main =
         root !== resolvedCwd && this.#kind(gitPath) === 'file' ? this.#worktreeMain(gitPath) : undefined
-      if (main || !this.#nearest) return { path: main ?? root, gone: true }
+      if (main) return { path: main, gone: true }
+      if (root !== resolvedCwd && this.#kind(root) === 'dir') return { path: root, gone: true }
+      const beside = this.#repoBeside(dirname(root))
+      if (beside) return { path: beside, gone: true }
       let there = dirname(root)
       while (this.#kind(there) !== 'dir' && dirname(there) !== there) there = dirname(there)
       return { path: this.#repoOf(there) ?? root, gone: true }
@@ -115,6 +134,10 @@ export class ProjectResolver {
     return { path: this.#repoOf(resolved) ?? resolved, gone: false }
   }
 }
+
+/** Of these Projects, those whose folder is still there. */
+export const livingProjects = (paths: Iterable<string>): Set<string> =>
+  new Set([...new Set(paths)].filter((p) => p && kindSync(p) === 'dir'))
 
 /** A short name for a Project: its folder name, with as many parent folders as it takes to tell it from another Project of the same name. */
 export function projectNames(paths: Iterable<string>): Map<string, string> {

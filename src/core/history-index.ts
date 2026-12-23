@@ -771,6 +771,24 @@ export class HistoryIndex {
     this.#bumpVersion()
   }
 
+  projectOf(path: string): string | undefined {
+    return (
+      this.#q('SELECT project FROM sessions WHERE path = ?').get(path) as { project: string } | undefined
+    )?.project
+  }
+
+  placesRule(): string | undefined {
+    return (
+      this.#q("SELECT value FROM meta WHERE key = 'places_rule'").get() as { value: string } | undefined
+    )?.value
+  }
+
+  setPlacesRule(rule: string): void {
+    this.#withShortTx(() =>
+      this.#q("INSERT OR REPLACE INTO meta(key, value) VALUES ('places_rule', ?)").run(rule),
+    )
+  }
+
   /** Every working directory Sessions were recorded in, with the Project and folder state stored for it. */
   places(): { cwd: string; project: string; gone: boolean }[] {
     return (
@@ -786,14 +804,12 @@ export class HistoryIndex {
   moveProject(cwd: string, from: string, to: string, gone: boolean): void {
     this.#withShortTx(() => {
       const rows = this.#q(
-        'SELECT id, branch, account_label AS label, account FROM sessions WHERE cwd = ? AND project = ?',
+        // WHY: `cwd != ''` is the condition of the partial index; without it each move scans every session.
+        "SELECT id, branch, account_label AS label, account FROM sessions WHERE cwd = ? AND project = ? AND cwd != ''",
       ).all(cwd, from) as { id: number; branch: string; label: string; account: string }[]
-      this.#q('UPDATE sessions SET project = ?, cwd_gone = ? WHERE cwd = ? AND project = ?').run(
-        to,
-        gone ? 1 : 0,
-        cwd,
-        from,
-      )
+      this.#q(
+        "UPDATE sessions SET project = ?, cwd_gone = ? WHERE cwd = ? AND project = ? AND cwd != ''",
+      ).run(to, gone ? 1 : 0, cwd, from)
       for (const r of rows) {
         this.#q('UPDATE text SET place = ? WHERE rowid = ?').run(
           placeText(to, cwd, r.branch, r.label, r.account),

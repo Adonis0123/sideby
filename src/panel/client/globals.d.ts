@@ -104,6 +104,7 @@ declare function sendResultView(a0: any, a1: any): any
 declare function sessionAge(a0: any, a1: any): any
 declare function sessionLabelParts(a0: any): any
 declare function sessionRowShape(a0: any, a1?: any): any
+declare function sessionSaid(a0: any): any
 declare function shortCwd(a0: any, a1?: any): any
 declare function shortSessionLabel(a0: any): any
 declare function sortAccounts(a0: any, a1: any, a2: any, a3?: any): any

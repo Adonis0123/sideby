@@ -1036,6 +1036,9 @@ export interface LogicSession {
   cwd?: string
   startedAt?: string
   updatedAt?: string
+  waitingFor?: { text: string; at: string; more?: number }
+  lastReply?: { text: string; at?: string }
+  unread?: boolean
 }
 
 /**
@@ -1078,6 +1081,15 @@ export function steadyOrder<T extends LogicSession>(shown: readonly string[], li
 }
 
 /**
+ * WHY: ADR-0130. The line under a Session's title: what it asks, else how its last reply ends. Nothing while it works,
+ * so a running turn does not redraw the page at every poll.
+ */
+export function sessionSaid(s: LogicSession): { text: string; at?: string; more?: number } | null {
+  if (s.waitingFor) return s.waitingFor
+  return s.status !== 'busy' && s.lastReply ? s.lastReply : null
+}
+
+/**
  * Everything a Sessions row shows except its age, as plain values: the page redraws a row only when this changes.
  * `reason` is in it, so a Session that keeps `needs-you` for another reason (a decision instead of its Host asking)
  * gets its button and its hint redrawn.
@@ -1103,6 +1115,8 @@ export function sessionRowShape(
     s.label,
     s.status,
     s.reason || '',
+    sessionSaid(s),
+    Boolean(s.unread),
     s.cwd,
     s.guessed,
     s.copy,

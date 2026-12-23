@@ -36,7 +36,13 @@ async function openHistoryFile(path: string): Promise<FileHandle> {
  * Every non-empty line of a file, streamed: a huge file never sits in memory at once, a line over `MAX_LINE_BYTES`
  * is dropped as it streams by, and stopping early closes the file.
  */
-export async function* fileLines(path: string, keepBuf?: (line: Buffer) => boolean): AsyncGenerator<string> {
+export async function* fileLines(
+  path: string,
+  keepBuf?: (line: Buffer) => boolean,
+  /** WHY: a line this byte offset cuts is given as it is; `parseRecord` drops it. */
+  start = 0,
+): AsyncGenerator<string> {
+  let at = start
   // WHY: reusable read buffer avoids per-line Buffer.concat copies and skips UTF-8 decoding for lines rejected by keepBuf.
   const fh = await openHistoryFile(path)
   const buf = Buffer.allocUnsafe(FILE_READ_BUF)
@@ -45,8 +51,9 @@ export async function* fileLines(path: string, keepBuf?: (line: Buffer) => boole
   let skipping = false
   try {
     for (;;) {
-      const { bytesRead } = await fh.read(buf, 0, FILE_READ_BUF, null)
+      const { bytesRead } = await fh.read(buf, 0, FILE_READ_BUF, at)
       if (bytesRead === 0) break
+      at += bytesRead
       let from = 0
       for (let nl = buf.indexOf(10, from); nl !== -1 && nl < bytesRead; nl = buf.indexOf(10, from)) {
         if (skipping) {
@@ -217,6 +224,16 @@ export function stripInjected(text: string): string {
   }
   return open ? out : out + text.slice(at)
 }
+const CARRIED_START = /^\s*\[Conversation context carried over from an earlier agent\b/
+const CARRIED_END = /^\[End of prior conversation context\.[^\]\n]*\]/m
+
+/** WHY: Orca 1.4.318 puts a chat's earlier messages before the first one typed to a new agent; only the latter is typed. */
+function afterCarriedContext(text: string): string {
+  if (!CARRIED_START.test(text)) return text
+  const end = CARRIED_END.exec(text)
+  return end ? text.slice(end.index + end[0].length) : ''
+}
+
 // A whole turn that is injected when it starts with one of these.
 const INJECTED_START =
   /^\s*(#\s*AGENTS\.md instructions|<INSTRUCTIONS>|Caveat: The messages below|\[Request interrupted)/
@@ -225,7 +242,8 @@ const INJECTED_START =
  * What a person typed in a "user" turn: injected blocks cut out, a slash command shown as `/name args`, a shell
  * escape as `!cmd`. Empty when nothing typed is left.
  */
-export function typedText(text: string): string {
+export function typedText(full: string): string {
+  const text = afterCarriedContext(full)
   if (INJECTED_START.test(text)) return ''
   // Injected blocks go first: a reminder may quote a command or a shell escape the person never typed.
   const typed = stripInjected(text)

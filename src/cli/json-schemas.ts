@@ -2127,6 +2127,43 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
               },
             ),
           ),
+          waitingFor: Type.Optional(
+            Type.Object(
+              {
+                id: Str,
+                kind: Type.String({ description: '`question`, `permission` or `deferred`.' }),
+                text: Type.String({ description: 'What it asks, as plain text of at most 240 characters.' }),
+                at: Type.String({ description: 'When it was asked.' }),
+                urgent: Type.Optional(
+                  Type.String({
+                    description: 'What it wants the user to allow, as in `unattended pending`.',
+                  }),
+                ),
+                more: Type.Optional(
+                  Type.Integer({ description: 'How many more open Pending Decisions the session has.' }),
+                ),
+              },
+              {
+                description:
+                  'Only with reason `pending-decision`: the open Pending Decision it waits on, an urgent one first, else the newest (ADR-0130). One the user already answered in the session does not count.',
+              },
+            ),
+          ),
+          lastReply: Type.Optional(
+            Type.Object(
+              { text: Str, at: Type.Optional(Str) },
+              {
+                description:
+                  'The start of its last reply, as plain text of at most 240 characters, and when it came (ADR-0130).',
+              },
+            ),
+          ),
+          unread: Type.Optional(
+            Type.Boolean({
+              description:
+                "Only when that reply ended a turn within the last 7 days and is the user's to read (not a script's or a Run's): true while new, false once read (`sideby sessions seen`). Only for hosts that say a session is idle (Claude Code, Antigravity CLI).",
+            }),
+          ),
           cwd: Type.Optional(Str),
           pid: Type.Optional(Type.Integer({ description: 'The host process running it.' })),
           startedAt: Type.Optional(Str),
@@ -2266,6 +2303,19 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
     },
     { title: 'sideby sessions restart --json' },
   ),
+  'sessions-seen': Type.Object(
+    {
+      schemaVersion: Version,
+      undo: Type.Boolean({ description: 'True with --undo: the replies are new again.' }),
+      marked: Type.Array(Type.Object({ account: Str, sessionId: Str }), {
+        description: 'The sessions whose reply changed; empty when none had to.',
+      }),
+      problems: Type.Array(Str, {
+        description: 'Accounts that could not be read; their sessions were not looked at.',
+      }),
+    },
+    { title: 'sideby sessions seen --json' },
+  ),
   'sessions-open': Type.Object(
     {
       schemaVersion: Version,
@@ -2347,7 +2397,7 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
           Type.Object({
             key: Type.String({
               description:
-                'The Project path, category name, Account ref, Family id or day (`today`, `yesterday`, `week`, `month`, `older`); empty for sessions without one.',
+                'The Project path, category name, Account ref, Family id or day (`today`, `yesterday`, `week`, `month`, `older`); empty for sessions without one, which by project are those whose project folder no longer exists ("Other folders", ADR-0131).',
             }),
             label: Str,
             sessions: Type.Integer({ description: 'Matching sessions in the group, collapsed or not.' }),

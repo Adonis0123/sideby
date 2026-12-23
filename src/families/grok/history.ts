@@ -173,8 +173,8 @@ export const grokHistory: HistoryReader = {
     return s
   },
 
-  async *messages(path) {
-    for await (const line of fileLines(path, keepGrokMessages)) {
+  async *messages(path, start) {
+    for await (const line of fileLines(path, keepGrokMessages, start)) {
       const rec = parseRecord(line) as Rec | undefined
       if (!rec || (rec.type !== 'user' && rec.type !== 'assistant')) continue
       const at = isoTime((rec as Record<string, unknown>).timestamp)

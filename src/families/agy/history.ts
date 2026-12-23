@@ -262,10 +262,10 @@ export const agyHistory: HistoryReader = {
     return s
   },
 
-  async *messages(filePath: string): AsyncGenerator<HistoryMessage> {
+  async *messages(filePath: string, start?: number): AsyncGenerator<HistoryMessage> {
     const tst = await regularTranscriptStat(filePath)
     if (!tst) return
-    for await (const line of fileLines(tst.path, keepAgyDialog)) {
+    for await (const line of fileLines(tst.path, keepAgyDialog, start)) {
       const rec = parseRecord(line)
       if (!rec) continue
       const at = isoTime(rec.created_at)

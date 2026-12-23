@@ -67,6 +67,16 @@ class FakeNode {
     this.parentNode = null
     this.childNodes = []
   }
+  get firstChild() {
+    return this.childNodes[0] || null
+  }
+  get nextSibling() {
+    const kin = this.parentNode?.childNodes || []
+    return kin[kin.indexOf(this) + 1] || null
+  }
+  get isConnected() {
+    return Boolean(this.parentNode)
+  }
   remove() {
     if (!this.parentNode) return
     const i = this.parentNode.childNodes.indexOf(this)
@@ -85,6 +95,15 @@ class FakeText extends FakeNode {
   }
   set textContent(v) {
     this._text = String(v ?? '')
+  }
+  get nodeName() {
+    return '#text'
+  }
+  get data() {
+    return this._text
+  }
+  set data(v) {
+    this._text = String(v)
   }
 }
 
@@ -160,6 +179,9 @@ class FakeClassList {
   toString() {
     return [...this._set].join(' ')
   }
+  get 0() {
+    return [...this._set][0]
+  }
 }
 
 class FakeElement extends FakeNode {
@@ -194,6 +216,26 @@ class FakeElement extends FakeNode {
     for (const c of this.childNodes) c.parentNode = null
     this.childNodes = v === '' || v === null || v === undefined ? [] : [new FakeText(String(v))]
     for (const c of this.childNodes) c.parentNode = this
+  }
+  get nodeName() {
+    return this.tagName
+  }
+  get children() {
+    return this.childNodes.filter((c) => c instanceof FakeElement)
+  }
+  get attributes() {
+    const all = new Map(this.attrs)
+    if (this.className) all.set('class', this.className)
+    return [...all].map(([name, value]) => ({ name, value }))
+  }
+  hasAttribute(k) {
+    return this.getAttribute(k) !== null
+  }
+  insertBefore(child, at) {
+    child.remove()
+    child.parentNode = this
+    this.childNodes.splice(at ? this.childNodes.indexOf(at) : this.childNodes.length, 0, child)
+    return child
   }
   appendChild(child) {
     child.remove()
@@ -352,6 +394,7 @@ async function mountPanel(requestHandler) {
   globalThis.window = {
     innerWidth: 800,
     innerHeight: 600,
+    addEventListener() {},
     matchMedia: () => ({ matches: false, addEventListener() {} }),
     getSelection: () => '',
   }
@@ -452,7 +495,7 @@ test('loadEarlierMessages ignores stale success, error, rejection, and loading c
   const earlierA4 = deferred()
   let earlierACall = 0
 
-  const { root } = await mountPanel(async (method, params) => {
+  const { root, clock } = await mountPanel(async (method, params) => {
     if (method in base) return base[method]
     if (method === 'history.show') {
       if (params.sessionId === 'sess-a' && params.before === undefined) {
@@ -497,6 +540,7 @@ test('loadEarlierMessages ignores stale success, error, rejection, and loading c
 
   rowB().click()
   await flushMicrotasks()
+  clock.advance(180)
   assert.equal(root.querySelector('.sb-reader-pane').querySelector('.sk-line') !== null, true)
 
   earlierA.resolve({

@@ -35,13 +35,14 @@ export function dayGroup(t: number, now: Date = new Date()): (typeof DAY_GROUPS)
 /**
  * Orders `items` group by group: groups by their best score (or in the order of `fixed`, as days are), the group
  * without a key ('') last; inside a group by score. Returns the groups with their counts and the items outside
- * `collapsed`, in order.
+ * `collapsed`, in order; with `cut.per`, at most that many of each group that is not in `cut.expanded`.
  */
 export function orderGroups(
   items: GroupItem[],
   keyOf: (o: Outline) => string,
   collapsed: ReadonlySet<string> = new Set(),
   fixed?: readonly string[],
+  cut: { per?: number; expanded?: ReadonlySet<string> } = {},
 ): { groups: GroupCount[]; items: (GroupItem & { group: string })[] } {
   const stats = new Map<string, GroupCount & { best: number }>()
   const keyed = items.map((it) => {
@@ -63,8 +64,15 @@ export function orderGroups(
       a.key.localeCompare(b.key),
   )
   const rank = new Map(order.map((g, i) => [g.key, i]))
+  const taken = new Map<string, number>()
+  const within = (group: string) => {
+    const n = (taken.get(group) ?? 0) + 1
+    taken.set(group, n)
+    return cut.per === undefined || n <= cut.per || Boolean(cut.expanded?.has(group))
+  }
   const visible = keyed
     .filter((it) => !collapsed.has(it.group))
     .sort((a, b) => rank.get(a.group)! - rank.get(b.group)! || b.score - a.score || b.id - a.id)
+    .filter((it) => within(it.group))
   return { groups: order.map(({ best: _best, ...g }) => g), items: visible }
 }

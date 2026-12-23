@@ -8855,8 +8855,10 @@ function copyForAi(btn, s) {
 }
 // Orca brings the tab forward itself; only a refusal needs words here.
 async function jumpToOrca(s) {
+  const shown = { ...s }
   try {
     await api('/api/sessions/orca', { sessionId: s.sessionId })
+    void markReplies([shown], false, true)
   } catch (e) {
     toast(e.message, { kind: 'fail' })
     loadSessions()
@@ -9015,6 +9017,36 @@ function startedFromChip(s) {
     v.key ? t(v.key) : t('spage.from', { app: v.name }),
   )
 }
+const SEEN_BATCH = 200
+async function markReplies(list, undo = false, quiet = false) {
+  const items = list
+    .filter((s) => s.lastReply?.at && s.unread === !undo)
+    .map((s) => ({ account: s.account, sessionId: s.sessionId, at: s.lastReply.at }))
+  if (!items.length || BOOT.readOnly) return
+  let done = 0
+  try {
+    for (; done < items.length; done += SEEN_BATCH) {
+      const part = items.slice(done, done + SEEN_BATCH)
+      await api('/api/sessions/seen', undo ? { items: part, undo: true } : { items: part })
+    }
+  } catch (e) {
+    toast(e.message, { kind: 'fail' })
+  }
+  const saved = items.slice(0, done)
+  if (!saved.length) return
+  const keyOf = (account, id, at) => account + ' ' + id + ' ' + at
+  const keys = new Set(saved.map((x) => keyOf(x.account, x.sessionId, x.at)))
+  for (const s of sp.data?.sessions || [])
+    if (keys.has(keyOf(s.account, s.sessionId, s.lastReply?.at))) s.unread = undo
+  renderSessionsPage()
+  const back = list.filter((s) => keys.has(keyOf(s.account, s.sessionId, s.lastReply?.at)))
+  const read = back.map((s) => ({ ...s, unread: false }))
+  if (!undo && !quiet)
+    toast(t('spage.markedRead', { n: saved.length }), {
+      key: 'sess-seen',
+      action: { label: t('toast.undo'), run: () => markReplies(read, true) },
+    })
+}
 function sessionRow(s) {
   const p = sessionLabelParts(s)
   const copied = (sp.copied[s.sessionId] || 0) > Date.now()
@@ -9041,6 +9073,13 @@ function sessionRow(s) {
           ? { icon: 'refresh', label: t('spage.restart'), run: () => openRestart(s) }
           : null,
         s.orca && !BOOT.readOnly ? '-' : null,
+        typeof s.unread === 'boolean' && !BOOT.readOnly
+          ? {
+              icon: 'check',
+              label: t(s.unread ? 'spage.markRead' : 'spage.markUnread'),
+              run: () => markReplies([s], !s.unread),
+            }
+          : null,
         { icon: 'copy', label: t('spage.copyAi'), run: () => copyForAi(copyBtn, s) },
         BOOT.readOnly ? null : { icon: 'send', label: t('spage.send'), run: () => openSend(s) },
         '-',
@@ -9087,10 +9126,15 @@ function sessionRow(s) {
   const msg = sp.msgs[s.sessionId]
   const chip = messageChip(msg?.status, msg?.needsApproval)
   const cwd = shortCwd(s.cwd)
+  const said = sessionSaid(s)
   return withMenu(
     h(
       'div',
-      { class: 'sess-row sess-' + status, 'data-enter': s.sessionId, 'data-session': s.sessionId },
+      {
+        class: 'sess-row sess-' + status + (s.unread ? ' sess-unread' : ''),
+        'data-enter': s.sessionId,
+        'data-session': s.sessionId,
+      },
       badge(s.family, 'sm'),
       h(
         'div',
@@ -9101,7 +9145,9 @@ function sessionRow(s) {
           h('b', null, p.account),
           p.title ? h('span', { class: 'sess-title' }, p.title) : null,
           h('span', { class: 'mono sess-id' }, p.id),
+          s.unread ? h('span', { class: 'chip chip-sm chip-accent' }, t('spage.newReply')) : null,
         ),
+        said ? h('p', { class: 'sess-said small', title: said.text }, said.text) : null,
         h(
           'div',
           { class: 'sess-sub muted small' },
@@ -9117,6 +9163,7 @@ function sessionRow(s) {
                   onclick: () => setPage('unattended'),
                 },
                 t('spage.decision'),
+                s.waitingFor?.more ? ' +' + s.waitingFor.more : null,
                 icon('chevron'),
               )
             : null,
@@ -9363,6 +9410,26 @@ function renderSessionsPage() {
                   ),
             ]
           : h('p', null, t('spage.empty')),
+      ),
+    )
+  const fresh = list.filter((s) => s.unread)
+  if (fresh.length && !BOOT.readOnly)
+    kids.push(
+      h(
+        'p',
+        { class: 'small sess-fresh' },
+        t(fresh.length === 1 ? 'spage.freshOne' : 'spage.fresh', { n: fresh.length }),
+        ' ',
+        h(
+          'button',
+          {
+            class: 'link-btn small',
+            type: 'button',
+            'data-key': 'sess-read-all',
+            onclick: () => markReplies(fresh),
+          },
+          t('spage.markAllRead'),
+        ),
       ),
     )
   if (list.length)
@@ -10456,7 +10523,9 @@ function historyGroups(d, words) {
                 'data-key': 'hgr',
                 'data-patch': '',
               },
-              list.map((s) => listedHistoryRow(s, words, by === 'project' || Boolean(hs.project))),
+              list.map((s) =>
+                listedHistoryRow(s, words, (by === 'project' && Boolean(g.key)) || Boolean(hs.project)),
+              ),
             )
           : null,
       )

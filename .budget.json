@@ -422,7 +422,7 @@
     }
   },
   "tests": {
-    "total": 1434,
+    "total": 1438,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 4,
@@ -494,7 +494,7 @@
       "src/core/handoff.test.ts": 17,
       "src/core/history-group.test.ts": 2,
       "src/core/history-plugins.test.ts": 5,
-      "src/core/history-project.test.ts": 4,
+      "src/core/history-project.test.ts": 5,
       "src/core/history.test.ts": 27,
       "src/core/identity.test.ts": 3,
       "src/core/inbound.test.ts": 5,
@@ -540,6 +540,7 @@
       "src/core/same-login.test.ts": 4,
       "src/core/search-catalog.test.ts": 5,
       "src/core/secret-file.test.ts": 6,
+      "src/core/session-attention.test.ts": 3,
       "src/core/session-hooks.test.ts": 3,
       "src/core/session-restart.test.ts": 3,
       "src/core/session-select.test.ts": 5,
@@ -1005,6 +1006,18 @@
         "reason": "ADR-0129: blank single-account Orca Chat launch intent, enriched quota fields, orca.launchChat privacy strip, and orca.refreshQuota cooldown",
         "from": 1432,
         "to": 1434
+      },
+      {
+        "date": "2026-12-23",
+        "reason": "ADR-0130: reproduces answered decisions still marking a session needs-you, covers the new seen.json write path, and tests pure preview text",
+        "from": 1434,
+        "to": 1437
+      },
+      {
+        "date": "2026-12-23",
+        "reason": "a removed worktree fell out of its repository in History (ADR-0131); reproduced by a failing test",
+        "from": 1437,
+        "to": 1438
       }
     ]
   },

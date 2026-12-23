@@ -199,7 +199,7 @@ export async function pendingOverview(opts: {
   accounts: readonly Account[]
   stateDir: string
 }): Promise<PendingOverview> {
-  const resolver = new ProjectResolver({ nearest: true })
+  const resolver = new ProjectResolver()
   const projectOf = new Map<string, string>()
   await Promise.all(
     opts.decisions.map(async (d) => {
@@ -283,7 +283,7 @@ export async function pendingProjectsNamed(
   if (isAbsolute(name) || name === '~' || name.startsWith('~/')) {
     const abs = resolve(name.startsWith('~') ? join(home, name.slice(1)) : name)
     if (paths.some((p) => p.project === abs)) return [abs]
-    const found = (await new ProjectResolver({ nearest: true }).resolve(abs)).path
+    const found = (await new ProjectResolver().resolve(abs)).path
     return paths.some((p) => p.project === found) ? [found] : []
   }
   return projectsNamed(new Map(paths.map((p) => [p.project, p.projectName])), name.replace(/\/+$/, ''))

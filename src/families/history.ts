@@ -24,7 +24,8 @@ export interface ReadMessage extends HistoryMessage {
 /** A Session History reader: a built-in Family's, or a plugin Family's `history` with its Family id. */
 export interface HistoryReader extends Omit<FamilyHistory, 'resumeArgs' | 'toolText' | 'messages'> {
   family: string
-  messages(path: string): AsyncIterable<ReadMessage>
+  /** WHY: `start` is a byte of the record, to read only its newest messages; a plugin Family's reader ignores it. */
+  messages(path: string, start?: number): AsyncIterable<ReadMessage>
   /** WHY: optional callback scanner avoids per-line async generator Promises when loading large transcripts. */
   scanMessages?(path: string, onMsg: (m: ReadMessage) => boolean | void): Promise<void>
   /**

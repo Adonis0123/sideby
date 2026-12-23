@@ -4786,7 +4786,8 @@ const NEEDS_YOU_FOR: Record<string, string> = {
   'message-to-paste': 'paste a message',
 }
 
-function sessionStatusText(s: { status: string; reason?: string }): string {
+function sessionStatusText(s: { status: string; reason?: string; unread?: boolean }): string {
+  if (s.unread) return c.green('new reply')
   const why = s.reason ? NEEDS_YOU_FOR[s.reason] : undefined
   const text = SESSION_STATUS[s.status] ?? SESSION_STATUS.unknown!
   return s.status === 'needs-you' ? c.yellow(why ? `${text}: ${why}` : text) : text
@@ -4811,15 +4812,24 @@ function copyLang(a: ParsedArgs, env: Record<string, string | undefined>): 'en' 
  */
 export async function cmdSessions(a: ParsedArgs, io: Io, runtime?: Runtime): Promise<number> {
   const [first, ...more] = a.positionals
+  const only = (flags: string[], sub: string) => {
+    for (const f of flags)
+      if (a.flags.has(f) && first !== sub)
+        throw new UsageError(`--${f} works only with sideby sessions ${sub}`)
+  }
+  only(['undo'], 'seen')
+  only(['yes', 'dry-run'], 'restart')
   if (first === 'copy') return sessionsCopy(a, more, io, runtime)
   if (first === 'open-run') return sessionsOpenRun(a, more, io, runtime)
   if (first === 'open') return sessionsOpen(a, more, io, runtime)
   if (first === 'restart') return sessionsRestart(a, more, io, runtime)
+  if (first === 'seen') return sessionsSeen(a, more, io, runtime)
   if (more.length || a.rest.length)
     throw new UsageError(
-      'usage: sideby sessions [<account>|<family>] | sideby sessions copy <account|session-id> | sideby sessions open <account|session-id> | sideby sessions open-run <account|session-id> | sideby sessions restart <session-id|account|family>... | --all',
+      'usage: sideby sessions [<account>|<family>] | sideby sessions copy <account|session-id> | sideby sessions open <account|session-id> | sideby sessions open-run <account|session-id> | sideby sessions restart <session-id|account|family>... | --all | sideby sessions seen <session-id>... [--undo] | --all',
     )
   const rt = runtime ?? (await createRuntime())
+  const { withReplies } = await import('../core/session-attention.ts')
   const { listLiveSessions, sessionLabel, startedFromName } = await import('../core/live-sessions.ts')
   const { withRuns } = await import('../core/run-link.ts')
   const { readHandoffChains } = await import('../core/session-handoffs.ts')
@@ -4830,7 +4840,7 @@ export async function cmdSessions(a: ParsedArgs, io: Io, runtime?: Runtime): Pro
   ])
   // Where an Auto Handoff chain led to a Session, its earlier ids; the Run Link falls back to them (ADR-0057).
   const handed = await withResolvedHandoffs(chains, r.sessions, () => rt.accounts())
-  const sessions = await withRuns(rt.env, rt.paths.home, handed)
+  const sessions = await withReplies(rt.paths.stateDir, await withRuns(rt.env, rt.paths.home, handed))
   if (a.flags.has('json')) {
     const [{ orcaTerminals }, { systemOrca }] = await Promise.all([
       import('../core/orca-terminals.ts'),
@@ -4854,7 +4864,7 @@ export async function cmdSessions(a: ParsedArgs, io: Io, runtime?: Runtime): Pro
     )
     return 0
   }
-  const { clock, table, truncate } = await import('./format.ts')
+  const { ago, clock, table, truncate } = await import('./format.ts')
   const now = rt.readContext().now
   const home = rt.paths.home
   // A long title (often in Chinese, two columns a character) is cut so the table stays readable.
@@ -4873,6 +4883,17 @@ export async function cmdSessions(a: ParsedArgs, io: Io, runtime?: Runtime): Pro
     s.guessed ? c.dim('newest session (guessed)') : '',
   ])
   io.out(table(rows, ['SESSION', 'STATUS', 'DIRECTORY', 'STARTED', ...(anyRun ? ['RUN'] : []), '']))
+  // WHY: ADR-0130: under the table, what each Session that needs the user or has a new reply says.
+  for (const s of sessions) {
+    const at = s.waitingFor?.at ?? s.lastReply?.at
+    const text = s.waitingFor?.text ?? s.lastReply?.text
+    if (!text || !(s.status === 'needs-you' || s.unread)) continue
+    const head = `${s.status === 'needs-you' ? c.yellow('Needs you') : c.green('New reply')} · ${sessionLabel(s.accountLabel, truncate(s.title, 40), s.sessionId)}`
+    io.out(`${head}${at ? c.dim(` · ${ago(at, now)}`) : ''}`)
+    io.out(`  ${truncate(text, 160)}${s.waitingFor?.more ? c.dim(` (+${s.waitingFor.more} more)`) : ''}`)
+  }
+  if (sessions.some((s) => s.unread))
+    io.out(c.dim('Mark the new replies as read: sideby sessions seen --all'))
   // One line per Run board (each checked one, once), so the user can open it.
   const boards = new Map<string, string>()
   for (const s of sessions)
@@ -4885,6 +4906,63 @@ export async function cmdSessions(a: ParsedArgs, io: Io, runtime?: Runtime): Pro
   if (sessions.some((s) => s.reason === 'message-to-paste' || s.reason === 'message-to-approve'))
     io.out(c.dim('See the messages waiting for you, with the line to paste: sideby messages'))
   io.out(c.dim('Copy one for another AI: sideby sessions copy <account|session-id>'))
+  return 0
+}
+
+/** `sideby sessions seen` (ADR-0130): marks new replies as read, or with --undo as new again. */
+async function sessionsSeen(a: ParsedArgs, ids: string[], io: Io, runtime?: Runtime): Promise<number> {
+  const all = a.flags.has('all')
+  const undo = a.flags.has('undo')
+  if (all === ids.length > 0 || (all && undo) || a.rest.length)
+    throw new UsageError('usage: sideby sessions seen <session-id>... [--undo] | --all [--json]')
+  const rt = runtime ?? (await createRuntime())
+  const [{ listLiveSessions }, { withReplies }, { withRuns }, { markSeen }] = await Promise.all([
+    import('../core/live-sessions.ts'),
+    import('../core/session-attention.ts'),
+    import('../core/run-link.ts'),
+    import('../core/session-seen.ts'),
+  ])
+  const [{ readHandoffChains }, { withResolvedHandoffs }] = await Promise.all([
+    import('../core/session-handoffs.ts'),
+    import('../core/handoff-title-lookup.ts'),
+  ])
+  const [r, chains] = await Promise.all([listLiveSessions(rt), readHandoffChains(rt.paths.stateDir)])
+  if (!a.flags.has('json')) for (const p of r.problems) io.err(c.yellow(`sideby: ${p}`))
+  // WHY: a list with Accounts missing would mark only some, or take a short id for the wrong session.
+  const short = ids.some((id) => !r.sessions.some((s) => s.sessionId === id))
+  if ((r.partial && all) || (short && (r.partial || r.problems.length > 0)))
+    throw new UserError(
+      `could not list every session now (${r.problems.join('; ')}); nothing was marked, ${short ? 'give the full session id' : 'try again'}`,
+    )
+  const handed = await withResolvedHandoffs(chains, r.sessions, () => rt.accounts())
+  const sessions = await withReplies(rt.paths.stateDir, await withRuns(rt.env, rt.paths.home, handed))
+  const named = ids.map((id) => {
+    const hits = sessions.filter((s) => s.sessionId === id || (id.length >= 8 && s.sessionId.startsWith(id)))
+    if (hits.length === 1) return hits[0]!
+    throw new UserError(
+      hits.length
+        ? `${id} names several running sessions; give the full id from \`sideby sessions --json\``
+        : `no running session ${id}; run \`sideby sessions\` to see the ids`,
+    )
+  })
+  const targets = (all ? sessions : named)
+    .filter((s) => s.unread === !undo)
+    .flatMap((s) =>
+      s.lastReply?.at ? [{ account: s.account, sessionId: s.sessionId, at: s.lastReply.at }] : [],
+    )
+  await markSeen(rt.paths.stateDir, targets, { undo })
+  if (a.flags.has('json'))
+    json(io, {
+      undo,
+      marked: targets.map(({ account, sessionId }) => ({ account, sessionId })),
+      problems: r.problems,
+    })
+  else if (!targets.length)
+    io.out(`Nothing to mark: ${undo ? 'that reply was not marked read' : 'no new reply there'}.`)
+  else
+    io.out(
+      `Marked ${targets.length} ${targets.length === 1 ? 'reply' : 'replies'} as ${undo ? 'new' : 'read'}.`,
+    )
   return 0
 }
 
@@ -5031,7 +5109,15 @@ async function sessionsOpen(a: ParsedArgs, args: string[], io: Io, runtime?: Run
     next: { verb: 'bring to the front', command: (id) => `sideby sessions open ${id}` },
     onListed: listedProblems(a, io),
   })
+  const { withReplies } = await import('../core/session-attention.ts')
+  const { withRuns } = await import('../core/run-link.ts')
+  const [shown] = await withReplies(rt.paths.stateDir, await withRuns(rt.env, rt.paths.home, [s]))
   const r = await focusSession(systemOrca(rt.env), s)
+  if (r.focused === 'tab' && shown?.unread && shown.lastReply?.at) {
+    const { markSeen } = await import('../core/session-seen.ts')
+    // WHY: the switch is what was asked for; a read mark that cannot be saved only leaves the reply new.
+    await markSeen(rt.paths.stateDir, [{ ...shown, at: shown.lastReply.at }]).catch(() => {})
+  }
   const workspace = r.focused === 'workspace' ? tildify(r.workspace, rt.paths.home) : undefined
   if (a.flags.has('json')) {
     json(io, {
