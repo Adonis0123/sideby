@@ -331,6 +331,18 @@ export function resolveSenderSession(
   return { conflict: false }
 }
 
+/** WHY: an AI's own commands carry one of these, so a sender sideby cannot name is not taken for the user. */
+const AI_VARS = [
+  'SIDEBY_ACCOUNT',
+  'CLAUDECODE',
+  'CLAUDE_CODE_SESSION_ID',
+  'CODEX_THREAD_ID',
+  'ANTIGRAVITY_CONVERSATION_ID',
+  ORCA_AGENT_SESSION_VAR,
+] as const
+
+const runByAi = (env: Env): boolean => AI_VARS.some((name) => Boolean(env[name]?.trim()))
+
 /** The line the user pastes into the target (and keeps for reference when it was delivered). */
 export function pasteLine(id: string, file: string, screenshots: number, lang: 'en' | 'zh'): string {
   if (lang === 'zh')
@@ -351,8 +363,9 @@ export function deliveredText(
   text: string,
   attachments: readonly string[],
   reply?: string,
+  unknownSender = false,
 ) {
-  const head = `sideby message ${id} ${from ? `from ${from}` : 'from the user via sideby'}`
+  const head = `sideby message ${id} from ${from ?? `${unknownSender ? 'an unknown session' : 'the user'} via sideby`}`
   return [
     head,
     ...(text ? [text] : []),
@@ -361,11 +374,16 @@ export function deliveredText(
   ].join('\n')
 }
 
-function messageFile(r: MessageReceipt, text: string, reply: string | undefined): string {
+function messageFile(
+  r: MessageReceipt,
+  text: string,
+  reply: string | undefined,
+  unknownSender: boolean,
+): string {
   const lines = [
     `# sideby message ${r.id}`,
     '',
-    `From: ${r.from ?? 'the user'}`,
+    `From: ${r.from ?? (unknownSender ? 'an unknown session' : 'the user')}`,
     `To: ${r.to}`,
     `Sent: ${r.sentAt}`,
     '',
@@ -443,6 +461,8 @@ async function sendOpened(
     from = resolved.from
     senderConflict = resolved.conflict
   }
+  const unknownSender =
+    !from && !opts.fromUser && (senderConflict || Boolean(opts.fromSessionId) || runByAi(rt.env))
   if (from?.sessionId === to.sessionId)
     throw new UserError(`you are already in ${to.label}; pick another session to send to`, {
       code: 'same-session',
@@ -478,7 +498,7 @@ async function sendOpened(
   }
   // Only a sender sideby knows exactly gets a way to answer: a guessed one may be the wrong session.
   const reply = from && !from.guessed ? replyLine(from.sessionId) : undefined
-  await writeFileAtomic(file, messageFile(receipt, text, reply), 0o600)
+  await writeFileAtomic(file, messageFile(receipt, text, reply, unknownSender), 0o600)
 
   // From here on the Message is safe: whatever goes wrong, the user gets the line to paste.
   try {
@@ -498,6 +518,7 @@ async function sendOpened(
           from,
           fromUser: opts.fromUser,
           senderConflict,
+          unknownSender,
           targetProcStart,
           listed: listed.sessions,
         }),
@@ -571,6 +592,7 @@ async function deliver(
     from?: LiveSession
     fromUser: boolean
     senderConflict: boolean
+    unknownSender: boolean
     targetProcStart?: number
     listed?: readonly LiveSession[]
   },
@@ -608,7 +630,7 @@ async function deliver(
     senderConflict: meta.senderConflict,
     ...(meta.targetProcStart !== undefined ? { targetProcStart: meta.targetProcStart } : {}),
     ...(meta.listed ? { listed: meta.listed } : {}),
-    text: deliveredText(r.id, r.from, text, r.attachments, reply),
+    text: deliveredText(r.id, r.from, text, r.attachments, reply, meta.unknownSender),
     pasteText: r.pasteText,
     // A fresh look at the processes: the screenshots were copied since the listing, and the session may have ended.
     procs: processView(procDeps),

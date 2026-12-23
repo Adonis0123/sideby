@@ -244,6 +244,25 @@ describe('sideby send', () => {
             { text: 'hi', fromSessionId: ID_P },
             depsFor(procs, s.root),
           )
+          // WHY: an AI's command whose session sideby cannot tell must not read as the user's own words.
+          const marks: Record<string, string>[] = [
+            { SIDEBY_ACCOUNT: 'grok:main' },
+            { CLAUDECODE: '1' },
+            { CODEX_THREAD_ID: 'gone' },
+          ]
+          for (const mark of marks) {
+            const ai = await createRuntime({ env: { ...h.env, ...mark } })
+            const lost = await sendMessage(ai, ID_B, { text: 'hi' }, depsFor(procs, s.root))
+            assert.equal(lost.from, undefined)
+            assert.equal(
+              JSON.parse(s.got.pop()!).message.content,
+              `sideby message ${lost.id} from an unknown session via sideby\nhi`,
+            )
+            assert.match(await fsp.readFile(lost.file, 'utf8'), /\nFrom: an unknown session\n/)
+          }
+          const panel = await createRuntime({ env: { ...h.env, CLAUDECODE: '1' } })
+          await sendMessage(panel, ID_B, { text: 'hi', fromUser: true }, depsFor(procs, s.root))
+          assert.match(JSON.parse(s.got.pop()!).message.content, / from the user via sideby\n/)
           await s.close()
           assert.equal(r.from, 'cc001 · a · 61230c3d')
           // A sender sideby knows exactly gets the line to answer with, in the delivered text and the kept file.
