@@ -1197,6 +1197,8 @@ test('associates History rows with live Orca tabs/worktrees even when cold bridg
   const opened = []
   const closedTabs = new Set()
   let resumes = 0
+  let copied = ''
+  let problems = []
   const liveRaw = [
     {
       account: 'claude:002',
@@ -1207,6 +1209,7 @@ test('associates History rows with live Orca tabs/worktrees even when cold bridg
       status: 'needs-you',
       cwd: '/work/demo-repo',
       orcaTerminal: 'term_live-1111',
+      continueCommand: "cd '/work/demo-repo' && sideby resume claude -- --resume f86a4759",
       startedFrom: 'orca',
       guessed: false,
     },
@@ -1256,7 +1259,7 @@ test('associates History rows with live Orca tabs/worktrees even when cold bridg
   ]
 
   main.setWorkerDepsForTest({
-    readSessions: async () => ({ sessions: liveRaw, error: null }),
+    readSessions: async () => ({ sessions: liveRaw, error: null, problems }),
     // WHY: simulate `workspace.list` truncation where only `orca agent list` reports `/work/truncated-wt` (ADR-0129).
     readOrcaCliAgents: async () => [
       {
@@ -1282,6 +1285,10 @@ test('associates History rows with live Orca tabs/worktrees even when cold bridg
       ok: true,
       data: { opened: true, surface: 'terminal', orcaTerminal: `term_resumed-${++resumes}` },
     }),
+    copyText: async (text) => {
+      copied = text
+      return true
+    },
     pollIntervalMs: 0,
   })
 
@@ -1349,6 +1356,26 @@ test('associates History rows with live Orca tabs/worktrees even when cold bridg
   closedTabs.add('term_resumed-1')
   assert.deepEqual(await resume(), { ok: true, surface: 'terminal', hasTab: true })
   assert.equal(resumes, 2)
+
+  // ADR-0132: a running session's resume command is copied, never shown; once it ended, its own row resumes it.
+  const id = liveRaw[0].sessionId
+  assert.equal(snap.sessions.find((s) => s.sessionId === id).canResume, true)
+  assert.ok(!JSON.stringify(snap).includes('sideby resume'))
+  await activeWorker.request('sessions.copy', { sessionId: id, as: 'resume' })
+  assert.equal(copied, liveRaw[0].continueCommand)
+  closedTabs.add('term_live-1111')
+  const jump = () => activeWorker.request('sessions.open', { sessionId: id })
+  assert.equal((await jump()).code, undefined, 'its tab is closed but it still runs')
+  liveRaw.shift()
+  problems = ['claude:002: could not be read']
+  assert.equal((await jump()).code, undefined, 'a listing that missed its Account proves nothing')
+  problems = []
+  await activeWorker.request('sessions.refresh')
+  const ended = await jump()
+  assert.deepEqual([ended.ok, ended.code, ended.key], [false, 'ended', rTab.key])
+  assert.equal(resumes, 2, 'nothing starts without a click')
+  assert.equal((await activeWorker.request('history.resume', { key: ended.key })).ok, true)
+  assert.equal(resumes, 3)
 })
 
 test('forwards structured quota fields, handles orca.launchChat and orca.refreshQuota without leaking orcaSessionId, and opens picker from status bar', async () => {

@@ -16,6 +16,7 @@ import {
   historyIndexInfo,
   historyProjects,
   historyShow,
+  inFolder,
   type Since,
   scanToolOutput,
   searchHistory,
@@ -371,9 +372,11 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
         recordLive(sessions)
         const tabs = await orcaTerminals(systemOrca(rt.env), sessions)
         return {
-          sessions: sessions.map((s) =>
-            tabs.has(s.sessionId) ? { ...s, orcaTerminal: tabs.get(s.sessionId) } : s,
-          ),
+          sessions: sessions.map((s) => ({
+            ...s,
+            ...(tabs.has(s.sessionId) ? { orcaTerminal: tabs.get(s.sessionId) } : {}),
+            continueCommand: s.cwd ? inFolder(s.cwd, s.resumeCommand) : s.resumeCommand,
+          })),
           problems: listed.problems,
         }
       }

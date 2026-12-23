@@ -69,7 +69,7 @@ const STR = ZH
       dayOlder: '更早',
       jump: '跳转 ↗',
       resume: '恢复',
-      justEnded: '会话刚刚结束，点「恢复」可重新打开',
+      justEnded: '这个会话已经结束',
       openErr: {
         group: '这个 Bot 是在群聊里说的，请从 Orca 左侧栏打开那个群',
         folder: 'Orca 只能从左侧栏打开这个文件夹',
@@ -80,7 +80,7 @@ const STR = ZH
       chat: 'Chat',
       copy: '复制',
       copyAi: '复制给 AI',
-      copyCmd: '复制命令',
+      copyCmd: '复制恢复命令',
       copyId: '复制 ID',
       copyCode: '复制代码',
       viewConv: '预览记录',
@@ -257,14 +257,14 @@ const STR = ZH
       dayOlder: 'Older',
       jump: 'Jump ↗',
       resume: 'Resume',
-      justEnded: 'This session just ended. Resume opens it again.',
+      justEnded: 'This session has ended.',
       openErr: {},
       started: 'Started',
       opening: 'Opening…',
       chat: 'Chat',
       copy: 'Copy',
       copyAi: 'Copy for AI',
-      copyCmd: 'Copy command',
+      copyCmd: 'Copy resume command',
       copyId: 'Copy ID',
       copyCode: 'Copy',
       viewConv: 'Preview',
@@ -1048,7 +1048,7 @@ function canJumpTo(row) {
 }
 
 function resolveHistoryRow(row) {
-  if (!row) return row
+  if (!row || row._ended) return row
   const liveMatch = matchLiveSession(row)
   if (!liveMatch) return row
   // WHY: once a started session has been seen running, its row must offer Resume again after it ends.
@@ -2068,7 +2068,7 @@ async function doCopy(kind, row, as = 'reference') {
       kind === 'live'
         ? await orca.plugin.request('sessions.copy', {
             sessionId: row.sessionId,
-            as: as === 'id' ? 'id' : 'reference',
+            as,
           })
         : await orca.plugin.request('history.copy', { key: row.key, as })
     if (!res?.ok) {
@@ -2097,6 +2097,14 @@ async function doCopy(kind, row, as = 'reference') {
   }
 }
 
+// ADR-0132: a session that ended is one click from running again, wherever that was noticed.
+function offerResume(row) {
+  toast(STR.justEnded, {
+    text: STR.resume,
+    run: () => void doOpenOrResumeHistory({ ...row, live: false, action: 'resume', _ended: true }),
+  })
+}
+
 async function doOpenLive(session) {
   const sessionId = typeof session === 'string' ? session : session?.sessionId
   if (!sessionId || state.busyKey) return
@@ -2108,6 +2116,10 @@ async function doOpenLive(session) {
   renderReader(false)
   try {
     const res = await orca.plugin.request('sessions.open', { sessionId })
+    if (res?.code === 'ended') {
+      offerResume({ ...target, sessionId, key: res.key })
+      return
+    }
     if (!res?.ok) {
       toast(STR.openErr[res?.code] || res?.error || 'Could not switch in Orca.')
       return
@@ -2135,7 +2147,7 @@ async function doOpenOrResumeHistory(rawRow, surface, jumpOnly = false) {
   const row = resolveHistoryRow(rawRow)
   if (!row || state.busyKey) return
   if (jumpOnly && !canJumpTo(row)) {
-    toast(STR.justEnded)
+    offerResume(rawRow)
     renderList(true)
     renderReader(false)
     return
@@ -2174,6 +2186,10 @@ async function doOpenOrResumeHistory(rawRow, surface, jumpOnly = false) {
         }
         toast(res.switched ? STR.switchedTab : surface === 'chat' ? STR.openChat : STR.started)
       }
+      return
+    }
+    if (res?.code === 'ended') {
+      offerResume({ ...rawRow, key: res.key })
       return
     }
     if (res?.continueCommand) {
@@ -4085,13 +4101,13 @@ function renderReader(scrollToBottom = false) {
         text: copiedRef ? STR.copied : STR.copyAi,
         onclick: () => void doCopy(copyKind, s, 'reference'),
       }),
-      copyKind === 'history'
+      copyKind === 'history' || s.canResume
         ? el('button', {
             key: 'copyCmd',
             class: 'btn',
             type: 'button',
             text: STR.copyCmd,
-            onclick: () => void doCopy('history', s, 'continue'),
+            onclick: () => void doCopy(copyKind, s, copyKind === 'live' ? 'resume' : 'continue'),
           })
         : null,
       chatBtn,
@@ -5141,6 +5157,19 @@ function renderPopover() {
           },
         }),
       )
+      if (row.canResume) {
+        items.push(
+          el('button', {
+            class: 'pop-opt',
+            type: 'button',
+            text: STR.copyCmd,
+            onclick: () => {
+              closePopover()
+              void doCopy('live', row, 'resume')
+            },
+          }),
+        )
+      }
     }
     els.popover.replaceChildren(...items)
     return

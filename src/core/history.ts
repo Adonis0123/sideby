@@ -1031,6 +1031,8 @@ function accountResumeCommand(rt: Runtime, family: string, account: string, id: 
 
 const iso = (ms: number) => (ms ? new Date(ms).toISOString() : '')
 
+export const inFolder = (cwd: string, command: string): string => `cd ${shq(cwd)} && ${command}`
+
 function toSession(
   rt: Runtime,
   r: SessionRow,
@@ -1044,7 +1046,7 @@ function toSession(
     ? accountResumeCommand(rt, r.family, r.account, r.sessionId)
     : ''
   const continueCommand =
-    resumeCommand && r.cwd && !r.cwdGone ? `cd ${shq(r.cwd)} && ${resumeCommand}` : resumeCommand
+    resumeCommand && r.cwd && !r.cwdGone ? inFolder(r.cwd, resumeCommand) : resumeCommand
   const out: HistorySession = {
     account: r.account,
     accountLabel,
