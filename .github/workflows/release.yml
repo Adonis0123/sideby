@@ -13,6 +13,7 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment: npm
     permissions:
       actions: read
@@ -75,7 +76,7 @@ jobs:
             if ! node -e '
               const { execFileSync } = require("node:child_process")
               const canon = (v) => Array.isArray(v) ? v.map(canon) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v
-              const strip = (ref) => { const o = JSON.parse(execFileSync("git", ["show", `${ref}:mods/orca/orca-plugin.json`], { encoding: "utf8" })); delete o.version; return JSON.stringify(canon(o)) }
+              const strip = (ref) => { const o = JSON.parse(execFileSync("git", ["show", ref + ":mods/orca/orca-plugin.json"], { encoding: "utf8" })); delete o.version; return JSON.stringify(canon(o)) }
               if (strip("HEAD^") !== strip("HEAD")) process.exit(1)
             '; then
               extra="${extra:+$extra }mods/orca/orca-plugin.json (non-version change)"
@@ -119,6 +120,7 @@ jobs:
   github-release:
     needs: publish
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:

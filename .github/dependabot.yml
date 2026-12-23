@@ -7,6 +7,10 @@ updates:
     commit-message:
       prefix: '⬆️ chore'
       include: scope
+    groups:
+      github-actions:
+        patterns: ['*']
+        update-types: ['minor', 'patch']
 
   - package-ecosystem: npm
     directory: /
@@ -15,6 +19,16 @@ updates:
     commit-message:
       prefix: '⬆️ chore'
       include: scope
+    groups:
+      # Group routine devDependency bumps together while isolating @biomejs/biome:
+      # Biome minor/patch updates can tighten rules under --error-on-warnings and
+      # should not block unrelated dev updates.
+      dev-dependencies:
+        dependency-type: development
+        exclude-patterns: ['@biomejs/biome']
+        update-types: ['minor', 'patch']
+      biome:
+        patterns: ['@biomejs/biome']
     ignore:
       # Keep @types/node on the major of engines.node; raise both together by hand.
       - dependency-name: '@types/node'
