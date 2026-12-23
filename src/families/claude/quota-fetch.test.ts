@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -302,7 +303,11 @@ describe('Claude quota from /usage (ADR-0063)', () => {
       const a = await rt.resolve('claude:work')
       assert.ok(claudeFamily.fetchQuota)
       const ac = new AbortController()
-      const timer = setTimeout(() => ac.abort(), 300)
+      const logFile = join(h.bin, 'claude.log')
+      const poll = setInterval(() => {
+        if (existsSync(logFile)) ac.abort()
+      }, 25)
+      const fallback = setTimeout(() => ac.abort(), 5000)
       try {
         const q = await claudeFamily.fetchQuota.fetch(a, {
           ...rt.readContext(),
@@ -312,7 +317,8 @@ describe('Claude quota from /usage (ADR-0063)', () => {
         assert.equal(q.status === 'unavailable' && q.reason, 'fetch-failed')
         if (q.status === 'unavailable') assert.match(q.detail!, /stopped/)
       } finally {
-        clearTimeout(timer)
+        clearInterval(poll)
+        clearTimeout(fallback)
       }
       const runs = await readHostLog(h, 'claude')
       assert.ok(runs.some((r) => r.signal === 'SIGTERM'))

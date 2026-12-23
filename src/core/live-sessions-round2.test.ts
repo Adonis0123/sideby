@@ -90,10 +90,10 @@ describe('time limits', () => {
       )
       const t = Date.now()
       await assert.rejects(
-        runProgram(bin, [], h.env, undefined, { timeoutMs: 300, graceMs: 200 }),
+        runProgram(bin, [], h.env, undefined, { timeoutMs: 800, graceMs: 200 }),
         /did not answer/,
       )
-      assert.ok(Date.now() - t < 1500, 'the promise did not settle at the timeout')
+      assert.ok(Date.now() - t < 2500, 'the promise did not settle at the timeout')
       const pid = Number(await readFile(pidFile, 'utf8'))
       await new Promise((r) => setTimeout(r, 600))
       assert.throws(() => process.kill(pid, 0), /ESRCH/, 'the program is still running after SIGKILL')

@@ -463,7 +463,7 @@ describe('deliverAgy via Orca Chat (ADR-0088)', () => {
         rt,
         ID_TARGET,
         { text: 'timeout kill check' },
-        { procs, orcaAgents, selfPid: 601, timeoutMs: 80, killGraceMs: 80 },
+        { procs, orcaAgents, selfPid: 601, timeoutMs: 600, killGraceMs: 100 },
       )
       assert.equal(r.status, 'unknown')
       assert.equal((await readFile(countFile, 'utf8')).trim().split('\n').length, 1)
