@@ -422,7 +422,7 @@
     }
   },
   "tests": {
-    "total": 1438,
+    "total": 1439,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 4,
@@ -432,6 +432,7 @@
       "scripts/leak-check.test.ts": 1,
       "scripts/local.test.ts": 7,
       "scripts/manifest.test.ts": 1,
+      "scripts/orca-plugin-move.test.ts": 1,
       "scripts/release.test.ts": 3,
       "src/agy/statusline.test.ts": 4,
       "src/cli/args.test.ts": 2,
@@ -1018,6 +1019,12 @@
         "reason": "a removed worktree fell out of its repository in History (ADR-0131); reproduced by a failing test",
         "from": 1437,
         "to": 1438
+      },
+      {
+        "date": "2026-12-23",
+        "reason": "pnpm local approves the Orca plugin's own folder move: permission-sensitive (ADR-0119)",
+        "from": 1438,
+        "to": 1439
       }
     ]
   },

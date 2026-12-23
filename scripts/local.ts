@@ -37,6 +37,7 @@ import {
   unlinkGlobal,
 } from '../src/core/local-build.ts'
 import type { Env } from '../src/types.ts'
+import { moveOrcaPlugin } from './orca-plugin-move.ts'
 
 export { globalPkg, keptVersion, kind, type LocalDirs, linkGlobal, offPlan, pkgDir, unlinkGlobal }
 
@@ -106,7 +107,13 @@ export async function localOff(
   await refreshLoginItem(join(globalPkg(d), BIN))
   // switchLocal ran `sideby update --skill --yes` of the npm code, which brings the skill to its version (spec §3.23).
   if (r.orcaPluginUpdated) console.log('The Orca sideby-sessions plugin was updated too.')
-  else if (r.orcaPluginUpdated === false && r.orcaPluginMessage) console.log(r.orcaPluginMessage)
+  else if (r.orcaPluginUpdated === false) {
+    if (await moveOrcaPlugin(d, globalPkg(d), opts.env ?? process.env).catch(() => false)) {
+      const { recordOrcaPluginOutcome } = await import('../src/core/update.ts')
+      await recordOrcaPluginOutcome(resolvePaths(), { orcaPluginStatus: 'updated', orcaPluginUpdated: true })
+      console.log('The Orca sideby-sessions plugin was updated too.')
+    } else if (r.orcaPluginMessage) console.log(r.orcaPluginMessage)
+  }
   if (r.skillSynced === false)
     console.log('The sideby skill was not brought along; run `sideby update` to see why.')
 }
@@ -390,9 +397,14 @@ async function main(argv: string[]): Promise<void> {
       }
       if (refreshed) console.log('The installed Orca agy shim was updated too.')
     }
-    const orcaPlugin = await refreshOrcaPlugin(paths.home, process.env, {
+    let orcaPlugin = await refreshOrcaPlugin(paths.home, process.env, {
       packageDir: pkgDir(d),
     }).catch(() => null)
+    if (
+      (orcaPlugin?.status === 'source-moved' || orcaPlugin?.status === 'approval-required') &&
+      (await moveOrcaPlugin(d, pkgDir(d)).catch(() => false))
+    )
+      orcaPlugin = { status: 'updated' }
     if (orcaPlugin && orcaPlugin.status !== 'not-installed') {
       await recordOrcaPluginOutcome(paths, {
         orcaPluginStatus: orcaPlugin.status,
