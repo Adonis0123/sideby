@@ -1384,7 +1384,7 @@ test('associates History rows with live Orca tabs/worktrees even when cold bridg
   problems = [
     'could not read sent messages (EACCES)',
     'claude:099: could not be read',
-    'stopped looking after 8 s; pi:x may run sessions that are not shown',
+    'stopped looking after 8 s; claude:0022, pi:x may run sessions that are not shown',
   ]
   const other = { ...rawFirst, account: 'claude:099', accountLabel: 'cc099', continueCommand: 'other' }
   liveRaw.push(other)

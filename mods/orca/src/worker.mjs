@@ -2615,7 +2615,9 @@ export default function activate(orca) {
   // running sessions may then be missing from the list (ADR-0116).
   const unsureOf = (account) =>
     sessionProblems.find(
-      (p) => (account && p.includes(account)) || !(NAMES_ACCOUNT.test(p) || ABOUT_STATUS.test(p)),
+      (p) =>
+        p.split(/[\s,;]+/).some((w) => account && (w === account || w === `${account}:`)) ||
+        !(NAMES_ACCOUNT.test(p) || ABOUT_STATUS.test(p)),
     )
 
   /** ADR-0132: what to do for a session that ended: its bot's chat, asleep now, or `ended` with the row to resume. */
