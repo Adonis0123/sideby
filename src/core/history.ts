@@ -1031,7 +1031,19 @@ function accountResumeCommand(rt: Runtime, family: string, account: string, id: 
 
 const iso = (ms: number) => (ms ? new Date(ms).toISOString() : '')
 
-export const inFolder = (cwd: string, command: string): string => `cd ${shq(cwd)} && ${command}`
+/** ADR-0132: goes to the session's folder, then resumes it in the Account that holds it; '' for an id no shell may see. */
+export function continueCommands(
+  rt: Runtime,
+  s: { family: string; account: string; sessionId: string; cwd?: string },
+  own?: string,
+): { resumeCommand: string; continueCommand: string } {
+  if (!SAFE_ID.test(s.sessionId)) return { resumeCommand: '', continueCommand: '' }
+  const resumeCommand = own ?? accountResumeCommand(rt, s.family, s.account, s.sessionId)
+  return {
+    resumeCommand,
+    continueCommand: s.cwd ? `cd ${shq(s.cwd)} && ${resumeCommand}` : resumeCommand,
+  }
+}
 
 function toSession(
   rt: Runtime,
@@ -1042,11 +1054,10 @@ function toSession(
 ): HistorySession {
   const accountLabel = labels.get(r.account) ?? r.accountLabel
   // The Account of this row, not Resume Routing's pick: the same Session may be kept by another Account too.
-  const resumeCommand = SAFE_ID.test(r.sessionId)
-    ? accountResumeCommand(rt, r.family, r.account, r.sessionId)
-    : ''
-  const continueCommand =
-    resumeCommand && r.cwd && !r.cwdGone ? inFolder(r.cwd, resumeCommand) : resumeCommand
+  const { resumeCommand, continueCommand } = continueCommands(rt, {
+    ...r,
+    cwd: r.cwdGone ? undefined : r.cwd,
+  })
   const out: HistorySession = {
     account: r.account,
     accountLabel,

@@ -202,6 +202,10 @@ const seenKey = (ref, sessionId) => `${ref} ${sessionId}`
 const ORCA_CHATS = 'orca'
 const BOTS_CACHE_MS = 60_000
 const MAX_RAN_HERE = 500
+const NAMES_ACCOUNT = /^[\w-]+:[^\s:]+: /
+// WHY: these hide no session, or name the Accounts they may hide.
+const ABOUT_STATUS =
+  /Pending Decisions|sent messages|you answered|waiting on a decision|may run sessions that/
 const GROUP_CHAT = /^bot-group-/
 const marksOf = (seen, at) => [
   ...(seen.account ? [{ account: seen.account, sessionId: seen.sessionId, at }] : []),
@@ -1957,7 +1961,8 @@ export default function activate(orca) {
         }
       )
     }
-    const rawSessions = uniqueSessions(Array.isArray(rawResult?.sessions) ? rawResult.sessions : [])
+    const listed = Array.isArray(rawResult?.sessions) ? rawResult.sessions : []
+    const rawSessions = uniqueSessions(listed)
     const focusedAgentId = findFocusedAgentSessionId(orcaCtx.agents)
     const currentId = findCurrentSessionId(rawSessions, orcaCtx.agents)
     // WHY: merge fresh host `agents.list` states so Orca-only Chats reflect `agent.status.changed` immediately instead of waiting for the 60s CLI cache (ADR-0088).
@@ -1977,7 +1982,8 @@ export default function activate(orca) {
     const nextOpenAccounts = new Map()
     const nextSeenAccounts = new Map()
     const nextChatTargets = new Map()
-    const nextLiveKeys = new Set()
+    // WHY: two Accounts may run the same session id; the list shows one row, both are running.
+    const nextLiveKeys = new Set(listed.filter((s) => s?.account && s.sessionId).map(historyKey))
     const nextLiveStatusByKey = new Map()
     const liveOrcaIds = new Set()
     const orderById = new Map()
@@ -2199,12 +2205,12 @@ export default function activate(orca) {
         idText: panelSession.sessionId,
         referenceText: typeof s?.reference === 'string' ? s.reference : '',
         label: panelSession.label,
-        resumeText: typeof s?.continueCommand === 'string' ? s.continueCommand : '',
       })
       if (s.continueCommand) panelSession.canResume = true
       if (typeof s.account === 'string' && s.account) {
-        ranHere.delete(s.sessionId)
-        ranHere.set(s.sessionId, {
+        const ranKey = seenKey(refOf(s.account), s.sessionId)
+        ranHere.delete(ranKey)
+        ranHere.set(ranKey, {
           raw: s,
           chat: oid,
           row: {
@@ -2405,6 +2411,8 @@ export default function activate(orca) {
           }
         )
       }
+      // WHY: another waiter already started the scan asked for here; the last snapshot is older than the request.
+      if (!pendingRefresh && inFlight) return inFlight
       if (!pendingRefresh) {
         return (
           lastSnapshot ?? {
@@ -2571,6 +2579,14 @@ export default function activate(orca) {
     if (!sessionId) {
       return { ok: false, copied: false, text: '', as, error: 'Missing session id.' }
     }
+    if (as === 'resume') {
+      const ran = ranHere.get(seenKey(input?.ref, sessionId))
+      const command = ran?.raw.continueCommand
+      if (!command)
+        return { ok: false, copied: false, text: '', as, error: 'No resume command for this session.' }
+      const copied = await deps.copyText(command)
+      return { ok: true, copied, text: copied ? '' : command, label: ran.row.title, as }
+    }
     const snapshot = lastSnapshot ?? (await refresh(false))
     const target = copyTargets.get(sessionId)
     const found = snapshot.sessions.find((s) => s.sessionId === sessionId)
@@ -2583,14 +2599,10 @@ export default function activate(orca) {
         error: 'Session is no longer available. Press Refresh to update the list.',
       }
     }
-    if (as === 'resume' && !target?.resumeText)
-      return { ok: false, copied: false, text: '', as, error: 'No resume command for this session.' }
     const text = target
-      ? as === 'resume'
-        ? target.resumeText
-        : as === 'id'
-          ? target.idText
-          : target.referenceText
+      ? as === 'id'
+        ? target.idText
+        : target.referenceText
       : as === 'id'
         ? found.sessionId
         : found.reference
@@ -2602,24 +2614,30 @@ export default function activate(orca) {
   // WHY: `sideby sessions` names an Account it could not finish reading, or says it could not list processes; its
   // running sessions may then be missing from the list (ADR-0116).
   const unsureOf = (account) =>
-    sessionProblems.find((p) => p.includes('running programs') || (account && p.includes(account)))
+    sessionProblems.find(
+      (p) => (account && p.includes(account)) || !(NAMES_ACCOUNT.test(p) || ABOUT_STATUS.test(p)),
+    )
 
   /** ADR-0132: what to do for a session that ended: its bot's chat, asleep now, or `ended` with the row to resume. */
-  async function afterEnd(sessionId, reread) {
-    if (reread && (await refresh(true, undefined, true)).error) return null
-    const ran = ranHere.get(sessionId)
+  async function afterEnd(ref, sessionId) {
+    if ((await refresh(true, undefined, true)).error) return null
+    const ran = ranHere.get(seenKey(ref, sessionId))
     if (!ran || liveKeys.has(ran.row.key) || unsureOf(ran.raw.account)) return null
     const chat = chatTargets.get(ran.chat)
-    if (chat && !chat.isFolder && (await deps.openInOrca(chat))?.ok) return { ok: true, kind: 'tab' }
+    if (chat) {
+      const res = chat.isFolder ? null : await deps.openInOrca(chat)
+      return res?.ok ? { ok: true, kind: 'tab' } : openFailure(chat, res)
+    }
     if (!historyTargets.has(ran.row.key)) recordHistoryTarget(ran.raw, { ...ran.row, action: 'resume' })
     return { ok: false, code: 'ended', key: ran.row.key, error: 'This session has ended.' }
   }
 
   orca.panels.handle('sessions.open', async (input) => {
     const sessionId = typeof input?.sessionId === 'string' ? input.sessionId : ''
-    const target = openTargets.get(sessionId)
+    const owner = openAccounts.get(sessionId)
+    const target = input?.ref && owner && refOf(owner) !== input.ref ? null : openTargets.get(sessionId)
     if (!target) {
-      const ended = await afterEnd(sessionId, false)
+      const ended = await afterEnd(input?.ref, sessionId)
       if (ended) return ended
       return { ok: false, error: 'This session does not run in Orca. Switch to the app it runs in.' }
     }
@@ -2627,7 +2645,7 @@ export default function activate(orca) {
     if (res?.ok) return { ok: true, kind: panelKind(target) }
     const failure = openFailure(target, res)
     if (failure) return failure
-    const ended = await afterEnd(sessionId, true)
+    const ended = await afterEnd(input?.ref, sessionId)
     if (ended) return ended
     return {
       ok: false,
@@ -2929,7 +2947,7 @@ export default function activate(orca) {
     const open = openTargets.get(sessionId)
     const owner = openAccounts.get(sessionId)
     if (!open || (owner && account && owner !== account)) {
-      const ended = open ? null : await afterEnd(sessionId, false)
+      const ended = await afterEnd(refOf(account), sessionId)
       if (ended) return ended
       return { ok: false, error: 'This session does not run in Orca now. Search again.' }
     }
@@ -2937,7 +2955,7 @@ export default function activate(orca) {
     if (res?.ok) return { ok: true, kind: panelKind(open) }
     const failure = openFailure(open, res)
     if (failure) return failure
-    const ended = await afterEnd(sessionId, true)
+    const ended = await afterEnd(refOf(account), sessionId)
     if (ended) return ended
     return {
       ok: false,

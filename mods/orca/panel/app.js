@@ -2068,6 +2068,7 @@ async function doCopy(kind, row, as = 'reference') {
       kind === 'live'
         ? await orca.plugin.request('sessions.copy', {
             sessionId: row.sessionId,
+            ...(row.seenRef ? { ref: row.seenRef } : {}),
             as,
           })
         : await orca.plugin.request('history.copy', { key: row.key, as })
@@ -2115,7 +2116,10 @@ async function doOpenLive(session) {
   syncRowClassesInPlace()
   renderReader(false)
   try {
-    const res = await orca.plugin.request('sessions.open', { sessionId })
+    const res = await orca.plugin.request('sessions.open', {
+      sessionId,
+      ...(session.seenRef ? { ref: session.seenRef } : {}),
+    })
     if (res?.code === 'ended') {
       offerResume({ ...target, sessionId, key: res.key })
       return
@@ -2146,13 +2150,8 @@ async function doOpenLive(session) {
 async function doOpenOrResumeHistory(rawRow, surface, jumpOnly = false) {
   const row = resolveHistoryRow(rawRow)
   if (!row || state.busyKey) return
-  if (jumpOnly && !canJumpTo(row)) {
-    offerResume(rawRow)
-    renderList(true)
-    renderReader(false)
-    return
-  }
-  const isJump = !surface && row.action === 'open'
+  // ADR-0132: a row that lost its tab still asks the worker, which looks again before it says "ended".
+  const isJump = !surface && (jumpOnly || row.action === 'open')
   const match = isJump ? matchLiveSession(row) : null
   const target = match ? { ...match } : null
   state.busyKey = row.key

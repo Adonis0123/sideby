@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { it } from 'node:test'
 import { globalPkg, pkgDir } from '../src/core/local-build.ts'
@@ -40,4 +42,18 @@ it("approves only the sideby plugin from sideby's own folders, also with more ac
     assert.equal(r.calls.length, 1, `never approved: ${JSON.stringify(data)}`)
   }
   assert.deepEqual(await attempt({}, '/elsewhere'), { ok: false, calls: [] })
+
+  const dir = await mkdtemp(join(tmpdir(), 'sideby-move-'))
+  try {
+    const linked = { dev: join(dir, 'dev'), prefix: join(dir, 'npm') }
+    await mkdir(join(dir, 'outside'))
+    await mkdir(join(pkgDir(linked), 'mods'), { recursive: true })
+    await symlink(join(dir, 'outside'), join(pkgDir(linked), 'mods', 'orca'))
+    let ran = 0
+    const run = async () => ({ code: 0, stdout: `{"ok":${Boolean(++ran)}}` })
+    assert.equal(await moveOrcaPlugin(linked, pkgDir(linked), {}, run), false)
+    assert.equal(ran, 0, 'a linked mods/orca is never installed')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })

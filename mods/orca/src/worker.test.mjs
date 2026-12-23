@@ -1199,6 +1199,7 @@ test('associates History rows with live Orca tabs/worktrees even when cold bridg
   let resumes = 0
   let copied = ''
   let problems = []
+  let gate = null
   const liveRaw = [
     {
       account: 'claude:002',
@@ -1259,7 +1260,11 @@ test('associates History rows with live Orca tabs/worktrees even when cold bridg
   ]
 
   main.setWorkerDepsForTest({
-    readSessions: async () => ({ sessions: liveRaw, error: null, problems }),
+    readSessions: async () => {
+      const sessions = [...liveRaw]
+      await gate
+      return { sessions, error: null, problems }
+    },
     // WHY: simulate `workspace.list` truncation where only `orca agent list` reports `/work/truncated-wt` (ADR-0129).
     readOrcaCliAgents: async () => [
       {
@@ -1361,20 +1366,56 @@ test('associates History rows with live Orca tabs/worktrees even when cold bridg
   const id = liveRaw[0].sessionId
   assert.equal(snap.sessions.find((s) => s.sessionId === id).canResume, true)
   assert.ok(!JSON.stringify(snap).includes('sideby resume'))
-  await activeWorker.request('sessions.copy', { sessionId: id, as: 'resume' })
+  const ref = snap.sessions.find((s) => s.sessionId === id).seenRef
+  const copyResume = () => activeWorker.request('sessions.copy', { sessionId: id, ref, as: 'resume' })
+  const copy = await copyResume()
+  assert.equal(copy.text, '')
   assert.equal(copied, liveRaw[0].continueCommand)
   closedTabs.add('term_live-1111')
-  const jump = () => activeWorker.request('sessions.open', { sessionId: id })
+  const jump = () => activeWorker.request('sessions.open', { sessionId: id, ref })
   assert.equal((await jump()).code, undefined, 'its tab is closed but it still runs')
-  liveRaw.shift()
+  const rawFirst = liveRaw.shift()
   problems = ['claude:002: could not be read']
   assert.equal((await jump()).code, undefined, 'a listing that missed its Account proves nothing')
-  problems = []
+  problems = ['could not read the environment of process 42']
+  assert.equal((await jump()).code, undefined, 'a problem without an Account may hide any session')
+  problems = ['stopped looking after 8 s; claude:002, pi:x may run sessions that are not shown']
+  assert.equal((await jump()).code, undefined, 'its Account was not read in time')
+  problems = [
+    'could not read sent messages (EACCES)',
+    'claude:099: could not be read',
+    'stopped looking after 8 s; pi:x may run sessions that are not shown',
+  ]
+  const other = { ...rawFirst, account: 'claude:099', accountLabel: 'cc099', continueCommand: 'other' }
+  liveRaw.push(other)
   await activeWorker.request('sessions.refresh')
+  copied = ''
+  await copyResume()
+  assert.equal(
+    copied,
+    rawFirst.continueCommand,
+    'an open menu copies its own Account, not the one listed now',
+  )
   const ended = await jump()
   assert.deepEqual([ended.ok, ended.code, ended.key], [false, 'ended', rTab.key])
   assert.equal(resumes, 2, 'nothing starts without a click')
-  assert.equal((await activeWorker.request('history.resume', { key: ended.key })).ok, true)
+  const resume3 = () => activeWorker.request('history.resume', { key: ended.key })
+  assert.equal((await resume3()).ok, true)
+  assert.equal(resumes, 3)
+  // ADR-0132: the same id in two Accounts is one row, yet both count as running.
+  closedTabs.add('term_resumed-3')
+  let open
+  gate = new Promise((resolve) => {
+    open = resolve
+  })
+  const scans = [activeWorker.request('sessions.refresh'), activeWorker.request('sessions.refresh')]
+  const late = resume3()
+  liveRaw.push(rawFirst)
+  open()
+  await Promise.all(scans)
+  assert.equal((await late).ok, false, 'an overlapping scan that began before it started is not trusted')
+  assert.equal(resumes, 3)
+  assert.equal((await resume3()).ok, false)
   assert.equal(resumes, 3)
 })
 
@@ -1723,6 +1764,7 @@ test('bot chats: a reply stays new after Orca puts the chat to sleep, opens its 
   })
   const [opened, marked, undone] = [[], [], []]
   let gone = false
+  let opens = true
   let agents = [agent(live), agent(asleep), agent(group), agent('4444dddd-notes', { workspace: 'Notes' })]
   main.setWorkerDepsForTest({
     readSessions: async () => ({
@@ -1753,7 +1795,7 @@ test('bot chats: a reply stays new after Orca puts the chat to sleep, opens its 
       })),
     openInOrca: async (target) => {
       opened.push(target)
-      return { ok: true }
+      return { ok: opens }
     },
     markSeen: async (items, undo) => {
       ;(undo ? undone : marked).push(...items)
@@ -1802,6 +1844,11 @@ test('bot chats: a reply stays new after Orca puts the chat to sleep, opens its 
     (await activeWorker.request('sessions.refresh')).sessions.find((s) => s.lastReply?.text.includes('live'))
   gone = true
   agents = [agent(live, { updatedAt: at + 30_000 })]
+  const jump = () => activeWorker.request('sessions.open', { sessionId: awake.sessionId, ref: awake.seenRef })
+  assert.deepEqual(await jump(), { ok: true, kind: 'tab' }, 'its chat only went to sleep')
+  opens = false
+  assert.equal((await jump()).code, 'chat', 'a chat that does not open never offers a new session')
+  opens = true
   assert.equal((await liveRow()).unread, false, 'the reply already read stays read when its chat sleeps')
   const undo = items.slice(0, 1)
   assert.equal((await activeWorker.request('sessions.seen', { items: undo, undo: true })).ok, true)

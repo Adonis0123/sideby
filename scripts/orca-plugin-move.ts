@@ -49,9 +49,11 @@ export async function moveOrcaPlugin(
   exec?: Exec,
 ): Promise<boolean> {
   const real = (p: string) => realpath(p).catch(() => p)
-  const target = await real(join(active, 'mods', 'orca'))
-  const own = [pkgDir(d), globalPkg(d)].map((p) => join(p, 'mods', 'orca'))
-  const folders = new Set([...own, ...(await Promise.all(own.map(real)))])
+  // WHY: only the package folder may be a link (`pnpm local` makes one); a linked `mods/orca` could lead anywhere.
+  const packages = [pkgDir(d), globalPkg(d)]
+  const inside = (p: string) => join(p, 'mods', 'orca')
+  const folders = new Set([...packages, ...(await Promise.all(packages.map(real)))].map(inside))
+  const target = await real(inside(active))
   if (!folders.has(target)) return false
   let run = exec
   if (!run) {

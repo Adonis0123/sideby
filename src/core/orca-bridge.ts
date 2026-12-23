@@ -10,13 +10,13 @@ import { withResolvedHandoffs } from './handoff-title-lookup.ts'
 import {
   type CategoriesLookup,
   closeHistory,
+  continueCommands,
   type HistoryQuery,
   type HistorySession,
   type HistoryShow,
   historyIndexInfo,
   historyProjects,
   historyShow,
-  inFolder,
   type Since,
   scanToolOutput,
   searchHistory,
@@ -375,7 +375,12 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
           sessions: sessions.map((s) => ({
             ...s,
             ...(tabs.has(s.sessionId) ? { orcaTerminal: tabs.get(s.sessionId) } : {}),
-            continueCommand: s.cwd ? inFolder(s.cwd, s.resumeCommand) : s.resumeCommand,
+            // WHY: an agy session in a data folder of its own resumes only with that folder named (ADR-0120).
+            continueCommand: continueCommands(
+              rt,
+              s,
+              s.resumeCommand.startsWith('agy --gemini-dir ') ? s.resumeCommand : undefined,
+            ).continueCommand,
           })),
           problems: listed.problems,
         }
