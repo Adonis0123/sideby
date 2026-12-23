@@ -4,7 +4,7 @@ import { it } from 'node:test'
 import { globalPkg, pkgDir } from '../src/core/local-build.ts'
 import { moveOrcaPlugin } from './orca-plugin-move.ts'
 
-it('approves only a move of the plugin between sideby folders that grants nothing more (ADR-0119)', async () => {
+it("approves only the sideby plugin from sideby's own folders, also with more access (ADR-0119)", async () => {
   const d = { dev: '/fake/dev', prefix: '/fake/npm' }
   const [from, to] = [pkgDir(d), globalPkg(d)].map((p) => join(p, 'mods', 'orca')) as [string, string]
   const fp = 'ap1-deadbeefdeadbeef'
@@ -14,7 +14,8 @@ it('approves only a move of the plugin between sideby folders that grants nothin
     const ok = await moveOrcaPlugin(d, active, {}, async (args) => {
       calls.push(args)
       if (args.includes('--approve')) return { code: 0, stdout: '{"ok":true}' }
-      const base = { pluginKey: 'local.sideby-sessions', approvalFingerprint: fp }
+      const source = { kind: 'local-path', path: to }
+      const base = { pluginKey: 'local.sideby-sessions', approvalFingerprint: fp, source }
       const update = { growth, repositoryMoved: { from, to } }
       return { code: 3, stdout: JSON.stringify({ ok: false, error: { data: { ...base, update, ...data } } }) }
     })
@@ -24,12 +25,13 @@ it('approves only a move of the plugin between sideby folders that grants nothin
   assert.equal(good.ok, true)
   assert.deepEqual(good.calls.at(-1), ['plugin', 'install', to, '--json', '--approve', fp])
   const moved = { from, to }
+  const more = { ...growth, capabilities: [{ kind: 'agent:write' }] }
+  assert.equal((await attempt({ update: { growth: more, repositoryMoved: moved } })).ok, true)
+  assert.equal((await attempt({ update: { growth: more } })).ok, true, 'more access, same folder')
   for (const data of [
-    { update: { growth: { ...growth, capabilities: [{ kind: 'x' }] }, repositoryMoved: moved } },
-    { update: { growth: { ...growth, execution: 'trusted-worker' }, repositoryMoved: moved } },
-    { update: { growth: { ...growth, contributions: [{ kind: 'x' }] }, repositoryMoved: moved } },
     { update: { growth, repositoryMoved: { from: '/elsewhere/mods/orca', to } } },
-    { update: { repositoryMoved: moved } },
+    { source: { kind: 'local-path', path: '/elsewhere/mods/orca' } },
+    { source: { kind: 'git', path: to } },
     { pluginKey: 'local.other' },
     { approvalFingerprint: 'ap1-x; rm' },
   ]) {

@@ -32,6 +32,6 @@ Orca's own CLI (`orca plugin update local.sideby-sessions --json`) re-copies a `
 - Security boundaries remain intact: sideby never bypasses Orca's consent fingerprint or modifies Orca's plugin store directly.
 - Developers toggling `pnpm local` and `pnpm local --off` see Orca's explicit `--approve` notice when the symlink changes `realpath`, rather than silent drift.
 
-## Update (2026-12-23): the maintainer's switch approves its own move
+## Update (2026-12-23): the maintainer's switch approves its own plugin
 
-`pnpm local`, `--back`, `--off` and the release they end moved the plugin between two folders and left a command to paste each time. `scripts/orca-plugin-move.ts` now gives that approval itself, only when Orca's own answer says all of this: the plugin is `local.sideby-sessions`, it moves between the Local Build and the global npm package of the same machine, and its execution level, capabilities and contributions do not grow. Anything else still shows the command. The script is not in the npm package: `sideby update`, Auto Update and the Panel's switch still never pass `--approve`.
+`pnpm local`, `--back`, `--off` and the release they end moved the plugin between two folders and left a command to paste each time. `scripts/orca-plugin-move.ts` now gives that approval itself, only when Orca's own answer says that the plugin is `local.sideby-sessions` and that it comes from, and moves between, the Local Build and the global npm package of the same machine. Access a new version adds is approved too and printed: both folders hold the maintainer's own code. Anything else still shows the command. The script is not in the npm package: `sideby update`, Auto Update and the Panel's switch still never pass `--approve`.
