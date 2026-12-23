@@ -15,11 +15,7 @@ import { quotaStoreFile } from './quota-store.ts'
 import type { Trash } from './trash.ts'
 
 export type RemoveBlockCode =
-  | 'main-account'
-  | 'live-sessions'
-  | 'desktop-running'
-  | 'missing-dir'
-  | 'symlink-dir'
+  'main-account' | 'live-sessions' | 'desktop-running' | 'missing-dir' | 'symlink-dir'
 
 export interface RemovePlan {
   ref: string

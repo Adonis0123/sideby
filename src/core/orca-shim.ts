@@ -67,11 +67,7 @@ export interface OrcaAntigravityState {
 }
 
 export type OrcaShimProbeStatus =
-  | 'verified'
-  | 'missing-from-path'
-  | 'shadowed'
-  | 'probe-failed'
-  | 'not-checked'
+  'verified' | 'missing-from-path' | 'shadowed' | 'probe-failed' | 'not-checked'
 
 export interface OrcaShimStatus {
   installed: boolean

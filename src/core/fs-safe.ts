@@ -188,13 +188,7 @@ export async function ownedFolder(
 }
 
 export type RegularFileFailReason =
-  | 'missing'
-  | 'symlink'
-  | 'not-file'
-  | 'too-large'
-  | 'not-owned'
-  | 'bad-mode'
-  | 'error'
+  'missing' | 'symlink' | 'not-file' | 'too-large' | 'not-owned' | 'bad-mode' | 'error'
 
 export interface OpenRegularFileOptions {
   maxBytes?: number

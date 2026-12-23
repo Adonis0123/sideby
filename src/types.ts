@@ -2,14 +2,7 @@
 // Plugins may only `import type` from this module (ADR-0002); values reach them through PluginApi.
 
 export type ShareMode =
-  | 'link'
-  | 'copy'
-  | 'link-or-copy'
-  | 'link-or-local'
-  | 'local'
-  | 'local-if-api'
-  | 'info'
-  | 'json-key'
+  'link' | 'copy' | 'link-or-copy' | 'link-or-local' | 'local' | 'local-if-api' | 'info' | 'json-key'
 
 export interface SharedItemDef {
   /** Path inside the Account directory, for example `skills` or `.claude.json`. */

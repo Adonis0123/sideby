@@ -131,9 +131,7 @@ async function realFile(file: string): Promise<string | null> {
 
 /** What one Account's `.claude.json` says about trust: the keys it trusts, or why it cannot be read. */
 export type TrustRead =
-  | { status: 'ok'; keys: Set<string> }
-  | { status: 'missing' }
-  | { status: 'problem'; why: string }
+  { status: 'ok'; keys: Set<string> } | { status: 'missing' } | { status: 'problem'; why: string }
 
 /** The text of `file`, opened without following a link; never quotes the file in an error. */
 async function readNoFollow(

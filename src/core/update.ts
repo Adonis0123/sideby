@@ -75,13 +75,7 @@ export interface UpdateCache {
  * text the CLI prints. `reasonAt` carries the path a code needs.
  */
 export type ReasonCode =
-  | 'local-build'
-  | 'npx'
-  | 'volta'
-  | 'not-writable'
-  | 'project'
-  | 'source'
-  | 'skill-in-git'
+  'local-build' | 'npx' | 'volta' | 'not-writable' | 'project' | 'source' | 'skill-in-git'
 
 export type InstallKind = 'npm' | 'pnpm' | 'bun' | 'volta' | 'npx' | 'project' | 'source' | 'local'
 

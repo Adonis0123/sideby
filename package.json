@@ -92,9 +92,9 @@
     "typebox": "^1.3.34"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.9",
+    "@biomejs/biome": "2.6.11",
     "@types/node": "^22.18.0",
-    "motion": "14.14.0",
+    "motion": "15.0.3",
     "typescript": "^7.0.2"
   },
   "packageManager": "pnpm@10.15.0"

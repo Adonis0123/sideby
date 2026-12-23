@@ -24,13 +24,7 @@ const MAX_PROBE_BUFFER = 512 * 1024
 
 export type DesktopPresenceState = 'here' | 'away' | 'unknown'
 export type DesktopPresenceReason =
-  | 'active'
-  | 'locked'
-  | 'locked-briefly'
-  | 'idle'
-  | 'not-local'
-  | 'probe-blocked'
-  | 'probe-failed'
+  'active' | 'locked' | 'locked-briefly' | 'idle' | 'not-local' | 'probe-blocked' | 'probe-failed'
 
 export interface DesktopPresence {
   state: DesktopPresenceState

@@ -87,10 +87,7 @@ export function parseSecretFile(
 }
 
 export type SecretFileState =
-  | { kind: 'ok' }
-  | { kind: 'missing' }
-  | { kind: 'not-file' }
-  | { kind: 'mode'; mode: number }
+  { kind: 'ok' } | { kind: 'missing' } | { kind: 'not-file' } | { kind: 'mode'; mode: number }
 
 /**
  * The one Secret File rule, used by Launch and by Doctor: the Account's own regular file (never a link)

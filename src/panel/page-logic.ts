@@ -3038,8 +3038,7 @@ export function sortMenu(
 }
 
 export type LaunchArgsParseResult =
-  | { ok: true; args: string[] }
-  | { ok: false; error: 'unclosed-quote' | 'trailing-escape' }
+  { ok: true; args: string[] } | { ok: false; error: 'unclosed-quote' | 'trailing-escape' }
 
 /** Format default launch arguments so whitespace, quotes, backslashes, and empty tokens round-trip through {@link parseLaunchArgs}. */
 export function formatLaunchArgs(args: readonly string[] | undefined): string {

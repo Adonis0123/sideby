@@ -377,11 +377,7 @@ export async function resolveOrcaWorktree(
 }
 
 export type OrcaChatLaunchFailureReason =
-  | 'unsupported-platform'
-  | 'not-installed'
-  | 'orca-managed-conflict'
-  | 'orca-shim-inactive'
-  | 'failed'
+  'unsupported-platform' | 'not-installed' | 'orca-managed-conflict' | 'orca-shim-inactive' | 'failed'
 
 export type OrcaChatLaunchResult =
   | { ok: true; orcaSessionId?: string; worktree: string; worktreeFallback: boolean }

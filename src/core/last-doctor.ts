@@ -24,9 +24,7 @@ export interface DoctorHistory {
 
 /** What one Doctor run covered: every Family, one Family, or one Account. */
 export type DoctorScope =
-  | { kind: 'all' }
-  | { kind: 'family'; family: string }
-  | { kind: 'account'; ref: string }
+  { kind: 'all' } | { kind: 'family'; family: string } | { kind: 'account'; ref: string }
 
 const FILE = 'last-doctor.json'
 const strip = ({ fix: _fix, ...f }: Finding): StoredFinding => f
