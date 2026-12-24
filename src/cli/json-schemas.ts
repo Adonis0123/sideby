@@ -1040,6 +1040,12 @@ const HistorySession = Type.Object({
   model: Type.Optional(Str),
   startedAt: Type.String({ description: 'ISO time; empty when the record gives none.' }),
   updatedAt: Type.String({ description: 'Last activity, ISO time; empty when the record gives none.' }),
+  closedAt: Type.Optional(
+    Type.String({
+      description:
+        'With --closed: when it was closed, ISO time; left out when sideby did not see it end (it is then placed by `updatedAt`).',
+    }),
+  ),
   messages: Type.Integer({ description: 'Prompts plus replies.' }),
   script: Type.Boolean({ description: 'A Script Session: started by a script, an SDK or another agent.' }),
   parent: Type.Optional(

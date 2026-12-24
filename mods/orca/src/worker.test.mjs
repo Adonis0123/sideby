@@ -1274,6 +1274,7 @@ test('associates History rows with live Orca tabs/worktrees even when cold bridg
         state: 'working',
         hostId: 'local',
         worktreeId: 'repo-1::/work/truncated-wt',
+        workspace: 'Try the new linter',
         title: 'Oxlint evaluation',
       },
     ],
@@ -1326,6 +1327,8 @@ test('associates History rows with live Orca tabs/worktrees even when cold bridg
   const snap = await activeWorker.request('sessions.list')
   assert.equal(snap.sessions.find((s) => s.sessionId === liveRaw[0].sessionId)?.openKind, 'tab')
   assert.equal(snap.sessions.find((s) => s.sessionId === liveRaw[1].sessionId)?.openKind, 'workspace')
+  assert.equal(snap.sessions.find((s) => s.sessionId === liveRaw[1].sessionId)?.place, 'Try the new linter')
+  assert.equal(snap.sessions.find((s) => s.sessionId === liveRaw[0].sessionId)?.place, undefined)
 
   const list = await activeWorker.request('history.list', { limit: 40, since: '30d' })
   assert.equal(list.ok, true)

@@ -47,7 +47,7 @@ src/
 │                   skill-scopes.ts (Skill Scopes, Repository skills on demand & Collapse List, §3.49–3.51, ADR-0106–0108),
 │                   skill-delivery.ts (per-Host delivery table, §3.57, ADR-0120), repo-skill-file.ts (Antigravity's `.agents/skills.json` in each checkout, ADR-0120)
 │                 Sessions, history, messaging & Orca:
-│                   session-status.ts, session-attention.ts and session-seen.ts (what a session asks, its last reply, read marks, ADR-0130), session-select.ts, session-handoffs.ts, session-open.ts (`sessions open`, ADR-0113),
+│                   session-status.ts, session-attention.ts and session-seen.ts (what a session asks, its last reply, read marks, ADR-0130), session-closed.ts (when each session was closed, ADR-0133), session-select.ts, session-handoffs.ts, session-open.ts (`sessions open`, ADR-0113),
 │                   session-restart.ts (`sessions restart`, ADR-0112), run-link.ts (orchestrator Run Board link, ADR-0041),
 │                   live-sessions-procs.ts, live-sessions-format.ts, live-sessions-title.ts, live-sessions-copy.ts (Live Sessions helpers, §3.32),
 │                   messages.ts (cross-session Messages, §3.32, ADR-0040), prompt-origin.ts (human vs injected prompt detection),

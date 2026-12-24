@@ -288,6 +288,7 @@ export function histFilters(raw         )              {
     account: str(o.account),
     project: str(o.project),
     category: str(o.category),
+    closed: o.closed === true,
     scripts: o.scripts === true,
   }
 }

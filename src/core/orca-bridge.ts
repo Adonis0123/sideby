@@ -23,7 +23,7 @@ import {
   syncHistoryInBackground,
 } from './history.ts'
 import { openHistorySession } from './history-open.ts'
-import { listLiveSessions, liveKey } from './live-sessions.ts'
+import { type LiveSessionsResult, listAndRecordSessions, listLiveSessions, liveKey } from './live-sessions.ts'
 import { referenceText } from './live-sessions-format.ts'
 import { systemDeps } from './live-sessions-procs.ts'
 import { sendMessage } from './messages.ts'
@@ -47,6 +47,7 @@ const MAX_SINGLE_MSG_CHARS = 64_000
 const MAX_MESSAGE_TEXT = 8_000
 const MAX_LINE_BYTES = 256 * 1024
 const LIVE_IDS_TTL_MS = 5_000
+const CLOSED_IDS_TTL_MS = 1_000
 const CATEGORIES_FRESH_MS = 60_000
 const CATEGORIES_MAX_MS = 300_000
 const TOOL_SCAN_MAX_HITS = 100
@@ -110,6 +111,7 @@ function parseHistoryQuery(params: Record<string, unknown>): HistoryQuery {
   if (account !== undefined) q.account = account
   const since = str(params, 'since')
   if (since && HISTORY_SINCE.has(since as Since)) q.since = since as Since
+  if (bool(params, 'closed')) q.closed = true
   const limit = int(params, 'limit', 500)
   if (limit !== undefined) q.limit = Math.max(1, limit)
   const offset = int(params, 'offset', 1_000_000)
@@ -199,7 +201,15 @@ async function defaultEnsurePanelUrl(rt: Runtime): Promise<string> {
 export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
   const emit = opts.emit ?? (() => {})
   const env = opts.env ?? (process.env as Env)
-  let liveCache: { at: number; ids: Set<string>; inFlight?: Promise<Set<string>> } = {
+  let openChats: ReadonlySet<string> | undefined
+  let closedListing: { key: string; p: Promise<LiveSessionsResult> } | undefined
+  const chatsKey = (chats?: ReadonlySet<string>) => (chats ? JSON.stringify([...chats].sort()) : '')
+  let liveCache: {
+    at: number
+    ids: Set<string>
+    listed?: LiveSessionsResult
+    inFlight?: Promise<Set<string>>
+  } = {
     at: 0,
     ids: new Set(),
   }
@@ -214,19 +224,20 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
   let lastAgyQuotaRefreshAt = 0
   let agyQuotaRefreshInFlight: Promise<void> | null = null
 
-  function recordLive(sessions: ReadonlyArray<{ account?: string; sessionId?: string }>): Set<string> {
+  function recordLive(listed: LiveSessionsResult): Set<string> {
     const ids = new Set<string>()
-    for (const s of sessions) {
+    for (const s of listed.sessions) {
       if (s.account && s.sessionId) ids.add(liveKey(s.account, s.sessionId))
     }
-    liveCache = { at: Date.now(), ids }
+    if ((listed.startedAt ?? 0) < (liveCache.listed?.startedAt ?? 0)) return liveCache.ids
+    liveCache = { ...liveCache, at: Date.now(), ids, listed }
     return ids
   }
 
   function refreshLiveInBackground(rt: Runtime): Promise<Set<string>> {
     if (liveCache.inFlight) return liveCache.inFlight
-    const p = listLiveSessions(rt)
-      .then((r) => recordLive(r.sessions))
+    const p = listNow(rt)
+      .then(() => liveCache.ids)
       .catch(() => liveCache.ids)
       .finally(() => {
         if (liveCache.inFlight === p) liveCache.inFlight = undefined
@@ -258,6 +269,32 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
       if (timer) clearTimeout(timer)
     }
     return liveCache.ids
+  }
+
+  // ADR-0133: what was closed a moment ago is what the user looks for, so a list of closed ones waits for a listing of
+  // now, made with the chats Orca has open now. One that failed says nothing about any Account.
+  async function listedForClosed(rt: Runtime, params: Record<string, unknown>): Promise<LiveSessionsResult> {
+    noteChats(params)
+    const want = chatsKey(openChats)
+    const { listed, at } = liveCache
+    if (listed && chatsKey(listed.chats) === want && Date.now() - at < CLOSED_IDS_TTL_MS) return listed
+    const shared = closedListing?.key === want ? closedListing : { key: want, p: listNow(rt) }
+    closedListing = shared
+    return shared.p.finally(() => {
+      if (closedListing === shared) closedListing = undefined
+    })
+  }
+
+  async function listNow(rt: Runtime): Promise<LiveSessionsResult> {
+    const listed = await listAndRecordSessions(rt, {}, openChats)
+    recordLive(listed)
+    return listed
+  }
+
+  function noteChats(params: Record<string, unknown>): void {
+    openChats = Array.isArray(params.openChats)
+      ? new Set(params.openChats.filter((c): c is string => typeof c === 'string').slice(0, 500))
+      : undefined
   }
 
   function categoriesLookupFor(rt: Runtime): CategoriesLookup | undefined {
@@ -362,14 +399,14 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
       }
 
       case 'sessions.list': {
+        noteChats(params)
         const [{ systemOrca }, listed, chains] = await Promise.all([
           import('../panel/orca.ts'),
-          listLiveSessions(rt),
+          listNow(rt),
           readHandoffChains(rt.paths.stateDir),
         ])
         const handed = await withResolvedHandoffs(chains, listed.sessions, () => rt.accounts())
         const sessions = await withReplies(rt.paths.stateDir, await withRuns(rt.env, home, handed))
-        recordLive(sessions)
         const tabs = await orcaTerminals(systemOrca(rt.env), sessions)
         return {
           sessions: sessions.map((s) => ({
@@ -425,12 +462,18 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
         if (paths && q.expanded) q.expanded = q.expanded.map((k) => untildify(k, home))
         if (q.project) q.project = untildify(q.project, home)
         const categories = categoriesLookupFor(rt)
+        const listed = q.closed ? await listedForClosed(rt, params) : undefined
         const live = await getLiveIdsForHistory(rt)
-        const r = await searchHistory(rt, q, { live, ...(categories ? { categories } : {}) })
+        const r = await searchHistory(rt, q, {
+          live,
+          ...(listed ? { listed } : {}),
+          ...(categories ? { categories } : {}),
+        })
         if (q.family || q.account) syncHistoryInBackground(rt)
         const key = (k: string) => (paths ? tildify(k, home) : k)
         return {
           ...r,
+          ...(q.closed ? { closed: true } : {}),
           sessions: r.sessions.map((x) => {
             const v = viewSession(x, home, lang)
             return v.group === undefined ? v : { ...v, group: key(v.group) }
@@ -443,7 +486,11 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
       case 'history.projects': {
         const q = parseHistoryQuery(params)
         const categories = categoriesLookupFor(rt)
-        const r = await historyProjects(rt, q, { ...(categories ? { categories } : {}) })
+        const listed = q.closed ? await listedForClosed(rt, params) : undefined
+        const r = await historyProjects(rt, q, {
+          ...(listed ? { listed } : {}),
+          ...(categories ? { categories } : {}),
+        })
         return {
           ...r,
           projects: r.projects.map((p) => ({ ...p, project: tildify(p.project, home) })),
@@ -495,11 +542,14 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
         const job = randomBytes(8).toString('hex')
         const ctrl = new AbortController()
         activeToolScan = { job, ctrl }
+        const tag = int(params, 'tag', Number.MAX_SAFE_INTEGER)
+        const about = { job, ...(tag !== undefined ? { tag } : {}), ...(q.closed ? { closed: true } : {}) }
         if (signal) signal.addEventListener('abort', () => ctrl.abort(), { once: true })
         const skip = Array.isArray(params.skip)
           ? new Set(params.skip.filter((x): x is string => typeof x === 'string').slice(0, 500))
           : undefined
         const started = Date.now()
+        const listed = q.closed ? await listedForClosed(rt, params) : undefined
         const live = getLiveIdsNonBlocking(rt)
         void (async () => {
           const hits: ReturnType<typeof viewSession>[] = []
@@ -511,6 +561,7 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
             for await (const hit of scanToolOutput(rt, q, {
               signal: ctrl.signal,
               live,
+              ...(listed ? { listed } : {}),
               ...(skip ? { skip } : {}),
               onProgress: (d, t) => {
                 done = d
@@ -519,13 +570,13 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
                 if (now - started > TOOL_SCAN_MAX_MS) ctrl.abort()
                 else if (now - lastEmit >= 250) {
                   lastEmit = now
-                  emit({ event: 'tools.progress', job, done, total, hits, finished: false })
+                  emit({ event: 'tools.progress', ...about, done, total, hits, finished: false })
                 }
               },
             })) {
               hits.push(viewSession(hit.session, home, lang))
               lastEmit = Date.now()
-              emit({ event: 'tools.progress', job, done, total, hits, finished: false })
+              emit({ event: 'tools.progress', ...about, done, total, hits, finished: false })
               if (hits.length >= TOOL_SCAN_MAX_HITS) break
             }
           } catch (err) {
@@ -536,7 +587,7 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
             if (activeToolScan?.job === job) activeToolScan = null
             emit({
               event: 'tools.progress',
-              job,
+              ...about,
               done,
               total,
               hits,

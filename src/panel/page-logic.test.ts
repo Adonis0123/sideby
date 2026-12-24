@@ -3114,6 +3114,7 @@ describe('histFilters', () => {
       account: 'claude:work',
       project: '/a/app',
       category: 'Work',
+      closed: true,
       scripts: true,
     }
     assert.deepEqual(histFilters(all), all)
@@ -3124,6 +3125,7 @@ describe('histFilters', () => {
       account: '',
       project: '',
       category: '',
+      closed: false,
       scripts: false,
     })
     assert.deepEqual(histFilters(null), histFilters({}))

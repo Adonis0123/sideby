@@ -35,6 +35,14 @@ const STR = ZH
       scopeHere: '当前工作区',
       scopeHereShort: '本工作区',
       scopeAttn: '待处理',
+      closedChip: '最近关闭',
+      closedShort: '已关闭',
+      closedTip: '按关闭时间排列已关闭的会话，正在运行的不显示。',
+      closedAt: (t) => `${t}关闭`,
+      closedUnknown: '没有记录到关闭时间，这里是最后活动时间。',
+      closedNoneTitle: '近 30 天没有关闭过会话',
+      closedNoneDesc: '关闭的会话会出现在这里，可以重新打开。',
+      closedNoMatch: '没有符合当前搜索或筛选的已关闭会话',
       sinceToday: '今天',
       since7d: '近 7 天',
       since30d: '近 30 天',
@@ -127,7 +135,7 @@ const STR = ZH
       whyPaste: '有消息待粘贴',
       moreWaiting: (n) => `另有 ${n} 件`,
       liveHere: '当前工作区',
-      liveOther: '其他运行中工作区',
+      liveOther: '其他工作区',
       liveSleeping: '休眠 Chat',
       needsYou: '等你处理',
       working: '运行中',
@@ -223,6 +231,14 @@ const STR = ZH
       scopeHere: 'Workspace',
       scopeHereShort: 'Here',
       scopeAttn: 'Needs you',
+      closedChip: 'Recently closed',
+      closedShort: 'Closed',
+      closedTip: 'Closed sessions, the last one closed first. Running sessions are not shown.',
+      closedAt: (t) => `Closed ${t}`,
+      closedUnknown: 'When it closed was not recorded. This is its last activity.',
+      closedNoneTitle: 'No sessions closed in the last 30 days',
+      closedNoneDesc: 'Sessions you close show up here, so you can reopen them.',
+      closedNoMatch: 'No closed session matches your search or filters',
       sinceToday: 'Today',
       since7d: '7 days',
       since30d: '30 days',
@@ -312,7 +328,7 @@ const STR = ZH
       whyPaste: 'Message to paste',
       moreWaiting: (n) => `+${n} more`,
       liveHere: 'Current workspace',
-      liveOther: 'Other active workspaces',
+      liveOther: 'Other workspaces',
       liveSleeping: 'Sleeping Chats',
       needsYou: 'Needs you',
       working: 'Working',
@@ -922,6 +938,7 @@ const state = {
   project: '',
   category: '',
   onlyHere: prefs.onlyHere,
+  closed: false,
   scripts: prefs.scripts,
   tools: false,
 
@@ -948,6 +965,7 @@ const state = {
   projectsSeq: 0,
 
   toolScan: null,
+  toolSeq: 0,
 
   selectedKey: null,
   readerTarget: null,
@@ -1028,6 +1046,8 @@ function rebuildLiveIndex(sessions) {
 // `bootstrap` never leaves running Orca sessions stuck as Resume (ADR-0129).
 function matchLiveSession(row) {
   if (!row?.sessionId) return null
+  // ADR-0133: known to have ended after the running list on screen was read.
+  if (row._endedAt >= state.snapshot.updatedAt) return null
   const list = liveBySessionId.get(row.sessionId)
   if (!list?.length) return null
   const acct = row.account || ''
@@ -1079,7 +1099,9 @@ function queryWords() {
 const readHere = new Set()
 const replyKey = (s) => `${s.seenRef} ${s.sessionId} ${s.lastReply?.at || ''}`
 const isNewReply = (s) =>
-  s.status !== 'needs-you' && (s.unread === true || (s.unread === false && readHere.has(replyKey(s))))
+  s.status !== 'needs-you' &&
+  s.status !== 'busy' &&
+  (s.unread === true || (s.unread === false && readHere.has(replyKey(s))))
 const SEEN_BATCH = 200
 
 // ADR-0130: `list` holds the replies as they were on screen, so one that came since stays new.
@@ -1162,6 +1184,7 @@ const PER_GROUP = 3
 const MAX_LIMIT = 500
 
 function effectiveGroupBy() {
+  if (state.closed) return 'day'
   if (state.project || state.onlyHere) return 'none'
   if (state.groupBy === 'category' && !state.projectCategories) return 'day'
   return state.groupBy
@@ -1184,7 +1207,7 @@ function matchesLive(s, words) {
     if (state.account && s.account && s.account !== state.account) return false
   }
   if (!words.length) return true
-  const hay = [s.title, s.account, s.accountBadge, s.label, s.shortId, s.sessionId, s.cwd]
+  const hay = [s.title, s.place, s.account, s.accountBadge, s.label, s.shortId, s.sessionId, s.cwd]
     .filter(Boolean)
     .join('\n')
     .toLowerCase()
@@ -1252,6 +1275,25 @@ function selectSinceValue(val) {
   renderFilters()
   void loadHistory(false)
   void loadProjects()
+}
+
+function reloadClosed() {
+  if (!state.closed) return
+  void loadHistory(false, { keep: true })
+  void loadProjects()
+  if (state.toolScan) void startToolScan()
+}
+
+function setClosed(on) {
+  if (state.closed === on) return
+  state.closed = on
+  closePopover()
+  if (state.toolScan) void stopToolScan()
+  els.listPane.scrollTop = 0
+  renderFilters()
+  void loadHistory(false)
+  void loadProjects()
+  if (state.tools && state.query.trim()) void startToolScan()
 }
 
 function selectGroupValue(val) {
@@ -1475,6 +1517,13 @@ function buildShell() {
     },
   })
 
+  const chipClosed = el('button', {
+    class: 'f-chip',
+    type: 'button',
+    title: STR.closedTip,
+    onclick: () => setClosed(!state.closed),
+  })
+
   const sinceLabel = el('span', { class: 'f-menu-label', text: STR.since30d })
   const btnSince = el(
     'button',
@@ -1521,7 +1570,15 @@ function buildShell() {
     },
   })
 
-  const histFilters = el('div', { class: 'sb-filters' }, chipHere, btnSince, btnGroup, activeFilterChip)
+  const histFilters = el(
+    'div',
+    { class: 'sb-filters' },
+    chipHere,
+    chipClosed,
+    btnSince,
+    btnGroup,
+    activeFilterChip,
+  )
 
   const searchArea = el('div', { class: 'sb-search-area' }, searchBox, liveFilters, histFilters)
 
@@ -1577,6 +1634,7 @@ function buildShell() {
     scopeNewN,
     histFilters,
     chipHere,
+    chipClosed,
     btnSince,
     sinceLabel,
     btnGroup,
@@ -1616,7 +1674,7 @@ function setMode(mode) {
   if (mode === 'history' && !state.history && !state.historyLoading) {
     void loadHistory(false)
     void loadProjects()
-  }
+  } else if (mode === 'history') reloadClosed()
 }
 
 function onSearchInput(val) {
@@ -1660,6 +1718,7 @@ const filterKey = () =>
     state.category,
     effectiveGroupBy(),
     state.scripts,
+    state.closed,
   ])
 
 async function loadHistory(append, { keep = false, need = 0 } = {}) {
@@ -1672,6 +1731,7 @@ async function loadHistory(append, { keep = false, need = 0 } = {}) {
     return false
   }
   const seq = append ? state.historySeq : ++state.historySeq
+  const [askedAt, ranThen] = [Date.now(), state.runningIds]
   if (append) state.historyMore = true
   else {
     state.historyLoading = !keep
@@ -1690,7 +1750,7 @@ async function loadHistory(append, { keep = false, need = 0 } = {}) {
     const folded = [...keysOf(group, histFold)]
     const query = {
       ...(state.query.trim() ? { q: state.query.trim() } : {}),
-      since: state.since,
+      ...(state.closed ? { closed: true, since: '30d' } : { since: state.since }),
       ...(state.family ? { family: state.family } : {}),
       ...(state.account ? { account: state.account } : {}),
       ...(project ? { project } : {}),
@@ -1721,6 +1781,7 @@ async function loadHistory(append, { keep = false, need = 0 } = {}) {
     }
     state.historyError = null
     const nextRows = Array.isArray(res.rows) ? res.rows : []
+    if (query.closed) for (const r of nextRows) r._endedAt = askedAt
     if (append && state.history) {
       const seen = new Set(state.history.rows.map((r) => r.key))
       const merged = [...state.history.rows, ...nextRows.filter((r) => !seen.has(r.key))]
@@ -1759,6 +1820,8 @@ async function loadHistory(append, { keep = false, need = 0 } = {}) {
       }
     }
   }
+  // ADR-0133: a session ended or ran again while this was on its way.
+  if (!failed && seq === state.historySeq && ranThen !== state.runningIds) reloadClosed()
   return seq === state.historySeq
 }
 
@@ -1776,7 +1839,7 @@ async function loadProjects() {
   const seq = ++state.projectsSeq
   try {
     const res = await orca.plugin.request('history.projects', {
-      since: state.since,
+      ...(state.closed ? { closed: true, since: '30d' } : { since: state.since }),
       ...(state.family ? { family: state.family } : {}),
       ...(state.account ? { account: state.account } : {}),
       ...(state.scripts ? { scripts: true } : {}),
@@ -1794,28 +1857,32 @@ async function loadProjects() {
 async function startToolScan() {
   const q = state.query.trim()
   if (!q) return
-  state.toolScan = { job: '', done: 0, total: 0, hits: [], finished: false }
+  const tag = ++state.toolSeq
+  state.toolScan = { job: '', done: 0, total: 0, hits: [], finished: false, askedAt: Date.now() }
   renderList(true)
   try {
     const skip = (state.history?.rows || []).map((r) => r.key).slice(0, 500)
     const project = effectiveProjectFilter()
     const res = await orca.plugin.request('history.tools.start', {
       q,
-      since: state.since,
+      ...(state.closed ? { closed: true, since: '30d' } : { since: state.since }),
       ...(state.family ? { family: state.family } : {}),
       ...(state.account ? { account: state.account } : {}),
       ...(project ? { project } : {}),
       ...(state.category ? { category: state.category } : {}),
       ...(state.scripts ? { scripts: true } : {}),
       skip,
+      tag,
       lang: ZH ? 'zh' : 'en',
     })
+    if (tag !== state.toolSeq) return
     if (res?.ok && state.toolScan) state.toolScan.job = res.job || ''
     else if (state.toolScan) {
       state.toolScan.finished = true
       state.toolScan.error = res?.error || 'Tool scan failed.'
     }
   } catch (err) {
+    if (tag !== state.toolSeq) return
     if (state.toolScan) {
       state.toolScan.finished = true
       state.toolScan.error = err instanceof Error ? err.message : 'Tool scan failed.'
@@ -1826,6 +1893,7 @@ async function startToolScan() {
 
 async function stopToolScan() {
   const job = state.toolScan?.job
+  state.toolSeq++
   state.toolScan = null
   renderList(true)
   if (job) {
@@ -2427,6 +2495,12 @@ function renderFilters() {
     els.chipHere.title = `${STR.scopeHere}: ${ws}`
     els.chipHere.classList.toggle('on', state.onlyHere)
   }
+  els.chipClosed.textContent = root.clientWidth < 400 ? STR.closedShort : STR.closedChip
+  els.chipClosed.classList.toggle('on', state.closed)
+  els.chipClosed.setAttribute('aria-pressed', String(state.closed))
+  // ADR-0133: closed sessions have one order and 30 days, so a saved "Today" never hides one.
+  els.btnSince.hidden = state.closed
+  els.btnGroup.hidden = state.closed
   const curSince = sinceOptions().find((o) => o.value === state.since) || sinceOptions()[2]
   els.sinceLabel.textContent = curSince.label
   els.btnSince.setAttribute('aria-expanded', String(state.openPopover === 'since'))
@@ -2602,7 +2676,7 @@ function buildLiveRow(s, words, hideFolder) {
       : null,
     s.bot ? el('span', { class: 's-badge neutral', text: 'Bot' }) : null,
     !hideFolder && s.cwd && !s.bot
-      ? el('span', { class: 's-meta-proj', text: shortFolder(s.cwd), title: s.cwd })
+      ? el('span', { class: 's-meta-proj', text: s.place || shortFolder(s.cwd), title: s.cwd })
       : null,
     s.isCurrent ? el('span', { class: 's-badge brand', text: STR.currentTag }) : null,
     !s.openKind && s.status !== 'sleeping'
@@ -2897,8 +2971,15 @@ function buildHistoryRow(rawRow, words, hideProject) {
 
   const rawSnip = cleanSnippet(r.snippet || r.preview || '')
   const snip = rawSnip && rawSnip.toLowerCase() !== (r.title || '').trim().toLowerCase() ? rawSnip : ''
-  const ageEl = r.updatedAt
-    ? el('span', { class: 's-time', 'data-age': r.updatedAt, text: whenLabel(r.updatedAt) })
+  const at = r.closedAt || r.updatedAt
+  const ageEl = at
+    ? el('span', {
+        class: 's-time',
+        'data-age': at,
+        'data-closed': r.closedAt ? '' : undefined,
+        title: state.closed && !r.closedAt ? STR.closedUnknown : undefined,
+        text: r.closedAt ? STR.closedAt(whenLabel(at)) : whenLabel(at),
+      })
     : null
   const jumpHint = canJump ? el('span', { class: 's-jump-hint', 'aria-hidden': 'true', text: '↗' }) : null
 
@@ -3031,6 +3112,7 @@ function drawList(force, ease = false) {
     state.liveScope,
     state.query,
     state.onlyHere,
+    state.closed,
     state.since,
     state.groupBy,
     state.family,
@@ -3114,7 +3196,7 @@ function drawList(force, ease = false) {
       return
     }
 
-    // WHY: Default Running layout pins Needs you on top, expands active workspaces so there is no dead void,
+    // WHY: Default Running layout pins Needs you and then what works right now on top (ADR-0130), expands active workspaces so there is no dead void,
     // and collapses Sleeping Chats by default (ADR-0129).
     const newest = (a, b) => Date.parse(b.at || 0) - Date.parse(a.at || 0)
     const attnItems = liveAll
@@ -3125,7 +3207,8 @@ function drawList(force, ease = false) {
           newest(a.waitingFor || a.lastReply || {}, b.waitingFor || b.lastReply || {}),
       )
     const newItems = liveAll.filter(isNewReply).sort((a, b) => newest(a.lastReply, b.lastReply))
-    const rest = liveAll.filter((s) => s.status !== 'needs-you' && !isNewReply(s))
+    const busyItems = liveAll.filter((s) => s.status === 'busy')
+    const rest = liveAll.filter((s) => s.status !== 'needs-you' && s.status !== 'busy' && !isNewReply(s))
     const hereItems = rest.filter((s) => s.inWorkspace && s.status !== 'sleeping')
     const otherActive = rest.filter((s) => !s.inWorkspace && s.status !== 'sleeping')
     const sleepingItems = rest.filter((s) => s.status === 'sleeping')
@@ -3139,6 +3222,15 @@ function drawList(force, ease = false) {
         hideFolder: false,
         defaultFold: false,
         items: attnItems,
+      },
+      {
+        key: 'live:busy',
+        title: STR.working,
+        sub: '',
+        warn: false,
+        hideFolder: false,
+        defaultFold: false,
+        items: busyItems,
       },
       {
         key: 'live:new',
@@ -3177,7 +3269,8 @@ function drawList(force, ease = false) {
         sub: '',
         warn: false,
         hideFolder: false,
-        defaultFold: attnItems.length + newItems.length + hereItems.length + otherActive.length > 0,
+        defaultFold:
+          attnItems.length + busyItems.length + newItems.length + hereItems.length + otherActive.length > 0,
         items: sleepingItems,
       },
     ].filter((g) => g.items.length > 0)
@@ -3226,7 +3319,7 @@ function drawList(force, ease = false) {
 
   const shownLiveKeys = new Set()
   const shownLiveSessions = []
-  if (hasQuery && liveAll.length > 0) {
+  if (hasQuery && liveAll.length > 0 && !state.closed) {
     nodes.push(
       el(
         'div',
@@ -3304,7 +3397,10 @@ function drawList(force, ease = false) {
 
   if (emptyInfo && !groups?.length && shownLiveKeys.size === 0) {
     const acts = []
-    if (emptyInfo.widen) {
+    const filtered = Boolean(
+      hasQuery || state.onlyHere || state.project || state.category || state.family || state.account,
+    )
+    if (emptyInfo.widen && !state.closed) {
       acts.push(
         el('button', {
           class: 'btn btn-primary',
@@ -3349,8 +3445,14 @@ function drawList(force, ease = false) {
       el(
         'div',
         { class: 'state-box' },
-        el('div', { class: 'state-title', text: STR.noHistTitle }),
-        el('div', { class: 'state-desc', text: emptyInfo.accounts ? STR.noAccountsDesc : STR.noHistDesc }),
+        el('div', {
+          class: 'state-title',
+          text: !state.closed ? STR.noHistTitle : filtered ? STR.closedNoMatch : STR.closedNoneTitle,
+        }),
+        el('div', {
+          class: 'state-desc',
+          text: emptyInfo.accounts ? STR.noAccountsDesc : state.closed ? STR.closedNoneDesc : STR.noHistDesc,
+        }),
         acts.length ? el('div', { class: 'state-actions' }, ...acts) : null,
       ),
     )
@@ -3479,7 +3581,7 @@ function drawList(force, ease = false) {
           onclick: () => void loadHistory(true),
         }),
       )
-    } else if (state.since !== 'all') {
+    } else if (state.since !== 'all' && !state.closed) {
       tailKids.push(
         el('button', {
           class: 'btn btn-sm',
@@ -3599,6 +3701,7 @@ function resetFilters() {
   state.project = ''
   state.category = ''
   state.onlyHere = false
+  state.closed = false
   state.scripts = false
   state.tools = false
   state.since = '30d'
@@ -5289,8 +5392,13 @@ function applySnapshot(snapshot, force = false) {
     error: snapshot.error || null,
     updatedAt: snapshot.updatedAt || Date.now(),
   }
+  const running = state.snapshot.sessions.map((s) => `${s.seenRef || s.account} ${s.sessionId}`)
+  const ranThen = state.runningIds
+  state.runningIds = running.sort().join()
   rebuildLiveIndex(state.snapshot.sessions)
   state.liveLoaded = true
+  if (ranThen !== state.runningIds && state.mode === 'history' && !state.historyLoading && !state.keepLoading)
+    reloadClosed()
   renderHeader()
   renderIndexStrip()
   renderFilters()
@@ -5311,7 +5419,7 @@ function tickAges() {
     const due = node._ageDue
     if (due && now < due) continue
     const iso = node.getAttribute('data-age')
-    const next = whenLabel(iso)
+    const next = node.hasAttribute('data-closed') ? STR.closedAt(whenLabel(iso)) : whenLabel(iso)
     if (node.textContent !== next) node.textContent = next
     node._ageDue = historyWhenNext(iso, now)
   }
@@ -5557,8 +5665,12 @@ async function init() {
     orca.plugin.on('sessions.updated', (snap) => applySnapshot(snap))
     orca.plugin.on('agy.openPicker', () => openAgyPickerFromBar())
     orca.plugin.on('history.tools', (ev) => {
+      if (ev.tag !== undefined && ev.tag !== state.toolSeq) return
       if (!state.toolScan || (state.toolScan.job && ev.job && state.toolScan.job !== ev.job)) return
+      const { askedAt } = state.toolScan
+      if (state.closed) for (const r of ev.hits || []) r._endedAt = askedAt
       state.toolScan = {
+        askedAt,
         job: ev.job || state.toolScan.job,
         done: ev.done || 0,
         total: ev.total || 0,

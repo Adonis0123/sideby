@@ -11,6 +11,7 @@ import { type ReferenceFields, referenceText, sessionLabel, shortId } from './li
 import { type LiveSessionDeps, type ProcessInfo, processView, systemDeps } from './live-sessions-procs.ts'
 import type { SessionRun } from './run-link.ts'
 import type { LastReply, WaitingFor } from './session-attention.ts'
+import { recordListing } from './session-closed.ts'
 import {
   MESSAGES_LOOKED_AT,
   type NeedsYouReason,
@@ -80,6 +81,13 @@ export interface LiveSessionsResult {
    * short. A problem with one Account's files alone does not set it.
    */
   partial?: boolean
+  /** ADR-0133: the Accounts read to the end without a problem: a Session of theirs that is not listed has ended. */
+  read?: string[]
+  /** ADR-0133: the Accounts that were not: a Session of theirs may run unseen. */
+  unread?: string[]
+  /** ADR-0133: when the listing began, and the Orca chats that were open then, where the caller knew them. */
+  startedAt?: number
+  chats?: ReadonlySet<string>
 }
 
 export type SessionCopyAs = 'reference' | 'id' | 'resume'
@@ -216,6 +224,7 @@ export async function listLiveSessions(
   const found: LiveSession[] = []
   const pending = new Set(readable.map((a) => a.ref))
   let partial = false
+  const read: string[] = []
   const deadlineMs = opts.deadlineMs ?? LIST_DEADLINE_MS
   const deadlineAtMs = Date.now() + deadlineMs
   const work = (async () => {
@@ -240,11 +249,15 @@ export async function listLiveSessions(
     }
     await Promise.all(
       readable.map(async (account) => {
+        const own: string[] = []
         try {
-          const raw = await liveSessionReader(account.family)!.read(account, procs, problems, readCtx)
+          const raw = await liveSessionReader(account.family)!.read(account, procs, own, readCtx)
+          problems.push(...own)
           if (ctl.signal.aborted) return
           found.push(...raw.map((r) => toLiveSession(account, labels.get(account.ref) ?? account.ref, r)))
+          if (!own.length) read.push(account.ref)
         } catch (err) {
+          problems.push(...own)
           if (ctl.signal.aborted) return
           problems.push(
             `${account.ref}: could not read its sessions (${(err as NodeJS.ErrnoException).code ?? (err as Error).message}); check that ${account.dir} is readable`,
@@ -294,7 +307,21 @@ export async function listLiveSessions(
     sessions: sortSessions(sessions),
     problems: [...new Set(problems)],
     ...(partial ? { partial: true } : {}),
+    read,
+    unread: readable.map((a) => a.ref).filter((ref) => !read.includes(ref)),
   }
+}
+
+/** ADR-0133: the same list, and keeps which Sessions run and when the others were closed. */
+export async function listAndRecordSessions(
+  rt: Runtime,
+  opts: Parameters<typeof listLiveSessions>[1] = {},
+  chats?: ReadonlySet<string>,
+): Promise<LiveSessionsResult> {
+  const startedAt = Date.now()
+  const listed = { ...(await listLiveSessions(rt, opts)), startedAt, ...(chats ? { chats } : {}) }
+  await recordListing(rt.paths.stateDir, listed, startedAt, chats)
+  return listed
 }
 
 /** The text a copy button copies: the Session Reference (default), the bare id, or the resume command. */

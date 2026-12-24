@@ -28,8 +28,15 @@ import {
   type SessionRow,
 } from './history-index.ts'
 import { livingProjects, ProjectResolver, projectNames, projectsNamed } from './history-project.ts'
-import { accountLabels, hostResumeArgs, liveKey, referenceText } from './live-sessions.ts'
+import {
+  accountLabels,
+  hostResumeArgs,
+  type LiveSessionsResult,
+  liveKey,
+  referenceText,
+} from './live-sessions.ts'
 import type { ProjectCategories } from './project-categories.ts'
+import { closedAsOf, closedKey, sleeps } from './session-closed.ts'
 import { readHandoffChains } from './session-handoffs.ts'
 
 // The Project helpers live in history-project.ts; `projectsNamed` stays importable from here.
@@ -69,6 +76,8 @@ export interface HistorySession {
   model?: string
   startedAt: string
   updatedAt: string
+  /** ADR-0133: when it was closed, as far as sideby saw it; only with `closed`. */
+  closedAt?: string
   messages: number
   script: boolean
   parent?: string
@@ -127,6 +136,8 @@ export interface HistoryQuery {
   /** An Account ref or Alias. */
   account?: string
   since?: Since
+  /** ADR-0133: only Sessions that ended, by when they were closed; `since` then counts from there. */
+  closed?: boolean
   scripts?: boolean
   /** A Project Category: only Sessions in its Projects. */
   category?: string
@@ -142,6 +153,8 @@ export interface HistoryQuery {
 }
 
 const DAY = 86_400_000
+// WHY: a closing time can be up to a minute early (session-closed.ts), and a host still writes its record while it ends.
+const CLOSED_SLACK_MS = 2 * 60_000
 /** How old a Session is when its age has halved its search score; older ones go on falling, more slowly. */
 const RECENCY = 30 * DAY
 const SYNC_EVERY_MS = 10_000
@@ -1120,7 +1133,12 @@ export type CategoriesLookup = (projects: string[]) => Promise<ProjectCategories
 export async function searchHistory(
   rt: Runtime,
   q: HistoryQuery,
-  opts: { wait?: boolean; live?: ReadonlySet<string>; categories?: CategoriesLookup } = {},
+  opts: {
+    wait?: boolean
+    live?: ReadonlySet<string>
+    listed?: EndedFrom
+    categories?: CategoriesLookup
+  } = {},
 ): Promise<HistoryResult> {
   const checked = checkQuery(rt, q)
   return reading(rt, (s) => search(rt, s, checked, opts))
@@ -1141,11 +1159,80 @@ async function syncScopeFor(
   return {}
 }
 
+/** What `closed` needs to know of the Sessions running now (ADR-0133); without `read`, all Accounts were read. */
+export type EndedFrom = Pick<LiveSessionsResult, 'sessions' | 'read' | 'unread' | 'startedAt' | 'chats'>
+
+interface Ended {
+  problems: string[]
+  /** ADR-0133: when a Session was closed, or its last activity when no listing saw that; undefined while it may still run. */
+  when(s: {
+    account: string
+    sessionId: string
+    updatedAt: number
+  }): { at: number; known: boolean } | undefined
+  /** WHY: looks the Sessions up by the rows of this moment; a row gets another number when its file changes. */
+  keep<T extends Outline>(rows: T[]): T[]
+}
+
+/**
+ * ADR-0133: which Sessions ended, and when. A listing that read a Session's Account decides; for an Account it could
+ * not read, a Session last seen running is left out, and the answer says so.
+ */
+async function endedOf(
+  rt: Runtime,
+  idx: HistoryIndex,
+  f: Filters,
+  listed: EndedFrom | undefined,
+): Promise<Ended> {
+  const { since } = f
+  delete f.since
+  const startedAt = listed?.startedAt ?? Date.now()
+  const kept = await closedAsOf(rt.paths.stateDir, listed, startedAt, listed?.chats)
+  const running = new Set(listed?.sessions.map(closedKey))
+  const now = Date.now()
+  const unread = new Set(listed?.unread ?? [])
+  const when: Ended['when'] = (s) => {
+    const key = closedKey(s)
+    const open = kept.open.get(key)
+    const gone = kept.closed.get(key)
+    // WHY: another listing may have begun later than this one; what it saw counts.
+    if (open && open.at > startedAt) return undefined
+    if (
+      (running.has(key) && !(gone && (gone.by ?? gone.at) > startedAt)) ||
+      (open && (!listed || unread.has(s.account) || sleeps(open, now)))
+    )
+      return undefined
+    const seen = gone?.at
+    const known = seen !== undefined && seen >= s.updatedAt - CLOSED_SLACK_MS
+    const at = known ? seen : s.updatedAt
+    return since && at < since ? undefined : { at, known }
+  }
+  return {
+    problems: [
+      ...(kept.problem ? [kept.problem] : []),
+      ...(unread.size
+        ? [
+            `could not check which sessions of ${[...unread].join(', ')} still run, so this list may be wrong for them; run \`sideby sessions\` to see why`,
+          ]
+        : []),
+    ],
+    when,
+    keep(rows) {
+      const keys = idx.keysOf(rows.map((o) => o.id))
+      return rows.flatMap((o) => {
+        const key = keys.get(o.id)
+        const end = key && when({ ...key, updatedAt: o.updatedAt })
+        return end ? [{ ...o, updatedAt: end.at }] : []
+      })
+    },
+  }
+}
+
 async function search(
   rt: Runtime,
   s: State,
   q: HistoryQuery,
-  opts: { wait?: boolean; live?: ReadonlySet<string>; categories?: CategoriesLookup },
+  opts: { wait?: boolean; live?: ReadonlySet<string>; listed?: EndedFrom; categories?: CategoriesLookup },
 ): Promise<HistoryResult> {
   const scope = await syncScopeFor(rt, q)
   const idx = await indexOf(rt, s)
@@ -1184,6 +1271,7 @@ async function search(
     opts.categories,
   )
   const f = await filtersOf(rt, idx, q, cats)
+  const ended = q.closed ? await endedOf(rt, idx, f, opts.listed) : undefined
   const words = splitWords(q.q)
   const limit = Math.max(1, Math.min(q.limit ?? 50, 500))
   const offset = Math.max(0, q.offset ?? 0)
@@ -1197,11 +1285,11 @@ async function search(
     const byId = new Map(idx.rows(ids).map((r) => [r.id, r]))
     return ids.map((id) => byId.get(id)!).filter(Boolean)
   }
-  if (words.length || group !== 'none') {
+  if (words.length || group !== 'none' || ended) {
     let items: GroupItem[]
     if (words.length) {
       const now = Date.now()
-      const hits = idx.match(words, f)
+      const hits = ended ? ended.keep(idx.match(words, f)) : idx.match(words, f)
       // WHY: match() already returns Outline fields from its sessions join, eliminating a second outlineOf() SQL round-trip.
       items = hits.map((h) => ({
         id: h.id,
@@ -1209,9 +1297,13 @@ async function search(
         project: h.project,
         account: h.account,
         family: h.family,
-        score: h.relevance * titleBoost(h.title, words, q.q ?? '') * recency(now - h.updatedAt),
+        // ADR-0133: closed Sessions stay in the order they were closed; the words only choose among them.
+        score: ended
+          ? h.updatedAt
+          : h.relevance * titleBoost(h.title, words, q.q ?? '') * recency(now - h.updatedAt),
       }))
-    } else items = idx.outline(f).map((o) => ({ ...o, score: o.updatedAt }))
+    } else
+      items = (ended ? ended.keep(idx.outline(f)) : idx.outline(f)).map((o) => ({ ...o, score: o.updatedAt }))
     if (group === 'none') {
       items.sort((a, b) => b.score - a.score || b.id - a.id)
       total = items.length
@@ -1254,6 +1346,7 @@ async function search(
   } else {
     ;({ rows, total } = idx.recent(f, limit, offset))
   }
+  if (ended) rows = rows.filter((r) => ended.when(r))
   const children = idx.children(rows)
   const sessions = rows.map((r) => {
     let snippet: string | undefined
@@ -1272,17 +1365,19 @@ async function search(
     const out = toSession(rt, r, labels, names, {
       children: children.get(r.id) ?? 0,
       ...(snippet ? { snippet } : {}),
-      live: opts.live?.has(liveKey(r.account, r.sessionId)) ?? false,
+      live: !ended && (opts.live?.has(liveKey(r.account, r.sessionId)) ?? false),
     })
     const g = groupOf.get(r.id)
     if (g !== undefined) out.group = g
+    const end = ended?.when(r)
+    if (end?.known) out.closedAt = iso(end.at)
     return out
   })
   const result: HistoryResult = {
     sessions,
     total,
     sources: await sourcesOf(rt, s, idx, accounts, labels),
-    problems: cats?.problem ? [...s.problems, cats.problem] : s.problems,
+    problems: [...s.problems, ...(cats?.problem ? [cats.problem] : []), ...(ended?.problems ?? [])],
     ...progressOf(s),
   }
   if (groups) result.groups = groups
@@ -1338,11 +1433,26 @@ export interface ProjectEntry {
   category?: string
 }
 
+/** ADR-0133: the Projects of these Sessions only, the one with the last closed first. */
+function projectsIn<P extends { project: string; sessions: number; updatedAt: number }>(
+  rows: Outline[],
+  all: P[],
+): P[] {
+  const counts = new Map<string, { sessions: number; updatedAt: number }>()
+  for (const o of rows) {
+    const c = counts.get(o.project) ?? { sessions: 0, updatedAt: 0 }
+    counts.set(o.project, { sessions: c.sessions + 1, updatedAt: Math.max(c.updatedAt, o.updatedAt) })
+  }
+  return all
+    .flatMap((p) => (counts.has(p.project) ? [{ ...p, ...counts.get(p.project)! }] : []))
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+}
+
 /** Every Project with its number of Sessions, most recent first. */
 export async function historyProjects(
   rt: Runtime,
-  q: Pick<HistoryQuery, 'family' | 'account' | 'since' | 'scripts'> = {},
-  opts: { wait?: boolean; categories?: CategoriesLookup } = {},
+  q: Pick<HistoryQuery, 'family' | 'account' | 'since' | 'scripts' | 'closed'> = {},
+  opts: { wait?: boolean; listed?: EndedFrom; categories?: CategoriesLookup } = {},
 ): Promise<
   {
     projects: ProjectEntry[]
@@ -1372,10 +1482,11 @@ export async function historyProjects(
     if (opts.wait || !idx.hasRows()) await settle(s, syncHistory(rt, scope), opts.wait)
     else kickBackgroundSync(rt, s, scope)
     const f = await filtersOf(rt, idx, q)
-    const list = idx.projects(f)
+    const ended = q.closed ? await endedOf(rt, idx, f, opts.listed) : undefined
+    const list = ended ? projectsIn(ended.keep(idx.outline(f)), idx.projects(f)) : idx.projects(f)
     const names = namesOf(idx)
     const cats = await categoriesOf(rt, names, true, opts.categories)
-    const allProblems = [...s.problems, ...(cats?.problem ? [cats.problem] : [])]
+    const allProblems = [...s.problems, ...(cats?.problem ? [cats.problem] : []), ...(ended?.problems ?? [])]
     // WHY: wait-mode CLI callers must see a retryable busy error rather than an empty exit-0 list when writes failed on SQLITE_BUSY.
     if (
       opts.wait &&
@@ -1659,6 +1770,7 @@ export async function* scanToolOutput(
     signal?: AbortSignal
     skip?: ReadonlySet<string>
     live?: ReadonlySet<string>
+    listed?: EndedFrom
     onProgress?: (done: number, total: number) => void | Promise<void>
   } = {},
 ): AsyncGenerator<ToolHit> {
@@ -1687,6 +1799,7 @@ async function* scan(
     signal?: AbortSignal
     skip?: ReadonlySet<string>
     live?: ReadonlySet<string>
+    listed?: EndedFrom
     onProgress?: (done: number, total: number) => void | Promise<void>
   },
 ): AsyncGenerator<ToolHit> {
@@ -1694,7 +1807,34 @@ async function* scan(
   const idx = await indexOf(rt, s)
   if (!idx) throw new UserError(UNAVAILABLE, { code: 'history-unavailable' })
   const f = await filtersOf(rt, idx, q)
-  const files = idx.paths({ ...f, scripts: true })
+  const ended = q.closed ? await endedOf(rt, idx, f, opts.listed) : undefined
+  const ends = ended && new Map<string, number>()
+  if (ended) {
+    const tops = ended.keep(idx.outline(f))
+    const keys = idx.keysOf(tops.map((o) => o.id))
+    for (const o of tops) ends!.set(liveKey(o.account, keys.get(o.id)?.sessionId ?? ''), o.updatedAt)
+  }
+  const endOf = (x: {
+    account: string
+    parent: string
+    sessionId: string
+    updatedAt: number
+    script: number
+  }) =>
+    x.parent && idx.parentOf(x.account, x.parent) === undefined
+      ? x.script && !q.scripts
+        ? undefined
+        : ended?.when(x)?.at
+      : ends?.get(liveKey(x.account, x.parent || x.sessionId))
+  const all = idx.paths({ ...f, scripts: true })
+  const files = ended
+    ? all
+        .flatMap((x) => {
+          const at = endOf(x)
+          return at === undefined ? [] : [{ ...x, at }]
+        })
+        .sort((a, b) => b.at - a.at)
+    : all
   const labels = accountLabels(rt, await rt.accounts())
   const names = namesOf(idx)
   // Sessions are known by Account and id: a row is written again (with a new number) when its file changes mid-scan.
@@ -1714,11 +1854,19 @@ async function* scan(
     const target = (file.parent && idx.parentOf(file.account, file.parent)) || idx.idOf(file.path)
     const row = target === undefined ? undefined : idx.rows([target])[0]
     if (!row || (row.script && !q.scripts)) continue
+    const end = ended?.when(row)
+    if (ended && !end) continue
     const key = liveKey(row.account, row.sessionId)
     if (opts.skip?.has(key)) continue
     yielded.add(key)
     yield {
-      session: toSession(rt, row, labels, names, { snippet: found, live: opts.live?.has(key) ?? false }),
+      session: {
+        ...toSession(rt, row, labels, names, {
+          snippet: found,
+          live: !ended && (opts.live?.has(key) ?? false),
+        }),
+        ...(end?.known ? { closedAt: iso(end.at) } : {}),
+      },
       snippet: found,
     }
   }

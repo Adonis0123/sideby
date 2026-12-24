@@ -422,7 +422,7 @@
     }
   },
   "tests": {
-    "total": 1439,
+    "total": 1443,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 4,
@@ -542,6 +542,7 @@
       "src/core/search-catalog.test.ts": 5,
       "src/core/secret-file.test.ts": 6,
       "src/core/session-attention.test.ts": 3,
+      "src/core/session-closed.test.ts": 4,
       "src/core/session-hooks.test.ts": 3,
       "src/core/session-restart.test.ts": 3,
       "src/core/session-select.test.ts": 5,
@@ -1025,6 +1026,18 @@
         "reason": "pnpm local approves the Orca plugin's own folder move: permission-sensitive (ADR-0119)",
         "from": 1438,
         "to": 1439
+      },
+      {
+        "date": "2026-12-24",
+        "reason": "ADR-0133: closing times are written to state; wrong ones hide or misplace sessions",
+        "from": 1439,
+        "to": 1442
+      },
+      {
+        "date": "2026-12-24",
+        "reason": "ADR-0133: sleeping Orca chats must not be dated as closed (state written to disk)",
+        "from": 1442,
+        "to": 1443
       }
     ]
   },

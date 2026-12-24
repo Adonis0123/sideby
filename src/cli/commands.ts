@@ -4830,12 +4830,12 @@ export async function cmdSessions(a: ParsedArgs, io: Io, runtime?: Runtime): Pro
     )
   const rt = runtime ?? (await createRuntime())
   const { withReplies } = await import('../core/session-attention.ts')
-  const { listLiveSessions, sessionLabel, startedFromName } = await import('../core/live-sessions.ts')
+  const { listAndRecordSessions, sessionLabel, startedFromName } = await import('../core/live-sessions.ts')
   const { withRuns } = await import('../core/run-link.ts')
   const { readHandoffChains } = await import('../core/session-handoffs.ts')
   const { withResolvedHandoffs } = await import('../core/handoff-title-lookup.ts')
   const [r, chains] = await Promise.all([
-    listLiveSessions(rt, first ? { only: first } : {}),
+    listAndRecordSessions(rt, first ? { only: first } : {}),
     readHandoffChains(rt.paths.stateDir),
   ])
   // Where an Auto Handoff chain led to a Session, its earlier ids; the Run Link falls back to them (ADR-0057).
@@ -5242,7 +5242,7 @@ async function sessionsCopy(a: ParsedArgs, args: string[], io: Io, runtime?: Run
 }
 
 const HISTORY_USAGE =
-  'usage: sideby history [<words>...] [--project <p>] [--family <id>] [--account <a>] [--since today|7d|30d|all] [--category <c>] [--group project|category|account|family|day|none] [--scripts] [--tools] [--limit <n>] [--offset <n>] | sideby history show <id> [--account <a>] | sideby history open <id> [--account <a>] [--terminal <id>] [--surface chat|terminal] | sideby history projects [--family <id>] [--account <a>] [--since <s>] [--scripts] | sideby history index [--clear]'
+  'usage: sideby history [<words>...] [--project <p>] [--family <id>] [--account <a>] [--since today|7d|30d|all] [--category <c>] [--group project|category|account|family|day|none] [--closed] [--scripts] [--tools] [--limit <n>] [--offset <n>] | sideby history show <id> [--account <a>] | sideby history open <id> [--account <a>] [--terminal <id>] [--surface chat|terminal] | sideby history projects [--family <id>] [--account <a>] [--since <s>] [--closed] [--scripts] | sideby history index [--clear]'
 
 function positiveInt(a: ParsedArgs, name: string): number | undefined {
   const v = a.flags.get(name)
@@ -5285,6 +5285,7 @@ const HISTORY_FLAGS = {
     'family',
     'account',
     'since',
+    'closed',
     'scripts',
     'tools',
     'limit',
@@ -5292,7 +5293,7 @@ const HISTORY_FLAGS = {
   ],
   show: ['json', 'account', 'before', 'limit'],
   open: ['json', 'account', 'terminal', 'surface', 'lang'],
-  projects: ['json', 'family', 'account', 'since', 'scripts'],
+  projects: ['json', 'family', 'account', 'since', 'closed', 'scripts'],
   index: ['json', 'clear'],
 } as const
 
@@ -5336,7 +5337,7 @@ export async function cmdHistory(a: ParsedArgs, io: Io): Promise<number> {
   const filters = historyFilters(a)
   const rt = await createRuntime()
   const { scanToolOutput, searchHistory } = await import('../core/history.ts')
-  const { listLiveSessions, liveKey } = await import('../core/live-sessions.ts')
+  const { listAndRecordSessions, liveKey } = await import('../core/live-sessions.ts')
   const group = a.flags.get('group') as string | undefined
   if (group !== undefined && !['project', 'category', 'account', 'family', 'day', 'none'].includes(group))
     throw new UsageError('--group takes project, category, account, family, day or none')
@@ -5349,15 +5350,24 @@ export async function cmdHistory(a: ParsedArgs, io: Io): Promise<number> {
     ...(a.flags.has('project') ? { project: a.flags.get('project') as string } : {}),
     ...(a.flags.has('category') ? { category: a.flags.get('category') as string } : {}),
     ...(group ? { group: group as HistoryQuery['group'] } : {}),
+    ...(a.flags.has('closed') ? { closed: true } : {}),
     ...filters,
   }
+  const reading = listAndRecordSessions(rt, { deadlineMs: 3_000 })
+  // ADR-0133: which Sessions ended is known only once the running ones are, so a listing that fails is an error there.
+  const listed = query.closed ? await reading : undefined
   const [live, r] = await Promise.all([
-    listLiveSessions(rt, { deadlineMs: 3_000 }).catch(() => ({ sessions: [], problems: [] })),
-    withIndexProgress(rt, io, asJson, searchHistory(rt, query, { wait: true })),
+    reading.catch(() => ({ sessions: [], problems: [] })),
+    withIndexProgress(
+      rt,
+      io,
+      asJson,
+      searchHistory(rt, query, { wait: true, ...(listed ? { listed } : {}) }),
+    ),
   ])
   // The live list is read alongside the search, not before it, so the mark is set here rather than in the query.
   const running = new Set(live.sessions.map((s) => liveKey(s.account, s.sessionId)))
-  for (const s of r.sessions) s.live = running.has(liveKey(s.account, s.sessionId))
+  if (!query.closed) for (const s of r.sessions) s.live = running.has(liveKey(s.account, s.sessionId))
   let toolHits = 0
   let toolsMore = false
   // Tool output is read only to fill a page the index left short; a full page needs none of it. It is searched as
@@ -5369,7 +5379,11 @@ export async function cmdHistory(a: ParsedArgs, io: Io): Promise<number> {
     offset + r.sessions.length >= r.total
   ) {
     const skip = new Set(r.sessions.map((s) => liveKey(s.account, s.sessionId)))
-    for await (const hit of scanToolOutput(rt, query, { skip, live: running })) {
+    for await (const hit of scanToolOutput(rt, query, {
+      skip,
+      live: running,
+      ...(listed ? { listed } : {}),
+    })) {
       if (r.sessions.length >= limit) {
         toolsMore = true
         break
@@ -5401,7 +5415,13 @@ export async function cmdHistory(a: ParsedArgs, io: Io): Promise<number> {
   const now = rt.readContext().now
   const home = rt.paths.home
   const rows = r.sessions.map((s) => [
-    s.updatedAt ? clock(s.updatedAt, now) : '',
+    query.closed
+      ? s.closedAt
+        ? clock(s.closedAt, now)
+        : c.dim(s.updatedAt ? `~${clock(s.updatedAt, now)}` : '~')
+      : s.updatedAt
+        ? clock(s.updatedAt, now)
+        : '',
     s.accountLabel,
     c.bold(truncate(s.title || '(no title)', 50)) +
       (s.live ? c.green(' ●') : '') +
@@ -5412,7 +5432,14 @@ export async function cmdHistory(a: ParsedArgs, io: Io): Promise<number> {
   ])
   // A snippet goes on its own line under its row, so it does not widen the table; a group header goes above the
   // first row of its group.
-  const lines = table(rows, ['UPDATED', 'ACCOUNT', 'SESSION', 'PROJECT', 'BRANCH', 'ID']).split('\n')
+  const lines = table(rows, [
+    query.closed ? 'CLOSED' : 'UPDATED',
+    'ACCOUNT',
+    'SESSION',
+    'PROJECT',
+    'BRANCH',
+    'ID',
+  ]).split('\n')
   const headers = new Map((r.groups ?? []).map((g) => [g.key, g]))
   io.out(
     [
@@ -5431,6 +5458,7 @@ export async function cmdHistory(a: ParsedArgs, io: Io): Promise<number> {
   const legend = [
     r.sessions.some((s) => s.live) ? `${c.green('●')} running now` : '',
     r.sessions.some((s) => s.children) ? '+n subagents it started' : '',
+    query.closed && r.sessions.some((s) => !s.closedAt) ? '~ last activity: sideby did not see it close' : '',
   ].filter(Boolean)
   if (legend.length) io.out(c.dim(legend.join('; ')))
   const shown = r.sessions.length
@@ -5475,6 +5503,7 @@ function historyEmptyHint(r: HistoryResult, q: HistoryQuery, tools: boolean, has
     q.category !== undefined ? '--category' : '',
     q.family ? '--family' : '',
     q.account ? '--account' : '',
+    q.closed ? '--closed' : '',
   ].filter(Boolean)
   const tries = [
     q.since && q.since !== 'all' ? '--since all' : '',
@@ -5569,7 +5598,15 @@ async function historyProjectsCmd(a: ParsedArgs, io: Io): Promise<number> {
   const rt = await createRuntime()
   const { historyProjects } = await import('../core/history.ts')
   const asJson = a.flags.has('json')
-  const r = await withIndexProgress(rt, io, asJson, historyProjects(rt, filters, { wait: true }))
+  const closed = a.flags.has('closed')
+  const { listAndRecordSessions } = await import('../core/live-sessions.ts')
+  const listed = closed ? await listAndRecordSessions(rt, { deadlineMs: 3_000 }) : undefined
+  const r = await withIndexProgress(
+    rt,
+    io,
+    asJson,
+    historyProjects(rt, { ...filters, closed }, { wait: true, ...(listed ? { listed } : {}) }),
+  )
   if (asJson) {
     json(io, {
       projects: r.projects,
@@ -5581,7 +5618,9 @@ async function historyProjectsCmd(a: ParsedArgs, io: Io): Promise<number> {
   for (const p of r.problems ?? []) io.err(c.yellow(`sideby: ${p}`))
   if (!r.projects.length) {
     io.out(
-      'No session records yet. Start an account with `sideby run <account>`, chat a little, and it shows up here.',
+      closed
+        ? 'No closed sessions found. Leave out --closed to list every project.'
+        : 'No session records yet. Start an account with `sideby run <account>`, chat a little, and it shows up here.',
     )
     return 0
   }

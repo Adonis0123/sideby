@@ -107,6 +107,7 @@ import {
   accountLabels,
   type LiveSession,
   type LiveSessionsResult,
+  listAndRecordSessions,
   listLiveSessions,
   liveKey,
   referenceText,
@@ -144,6 +145,7 @@ import { type RemoteControlGroup, remoteControlTodo } from '../core/remote-contr
 import { openRunBoard, withRuns } from '../core/run-link.ts'
 import { SECRET_VAR_NAME, secretVarFor, setSecret } from '../core/secret-file.ts'
 import { withReplies } from '../core/session-attention.ts'
+import { closedAsOf } from '../core/session-closed.ts'
 import { readHandoffChains } from '../core/session-handoffs.ts'
 import { markSeen, type SeenTarget } from '../core/session-seen.ts'
 import { SKILL_INSTALL } from '../core/skill-check.ts'
@@ -1103,6 +1105,7 @@ function historyQuery(body: Record<string, unknown>): HistoryQueryIn {
   }
   const project = optString(body, 'project')
   const q: HistoryQueryIn = { scripts: optBool(body, 'scripts') }
+  if (optBool(body, 'closed')) q.closed = true
   const words = optString(body, 'q')
   if (words !== undefined) q.q = words.slice(0, 200)
   if (project !== undefined) q.project = project
@@ -2368,7 +2371,18 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
     },
   })
   const sessionsSource = (opts as { [LIVE_SESSIONS_SOURCE]?: LiveSessionsSource })[LIVE_SESSIONS_SOURCE]
-  const liveSessions = sessionsSource?.list ?? listLiveSessions
+  // ADR-0133: a Panel that may not write remembers what it saw in this process only.
+  const listOwn = async (
+    rt: Runtime,
+    o?: Parameters<typeof listLiveSessions>[1],
+  ): Promise<LiveSessionsResult> => {
+    const startedAt = Date.now()
+    if (!opts.readOnly) return listAndRecordSessions(rt, o)
+    const listed = { ...(await listLiveSessions(rt, o)), startedAt }
+    await closedAsOf(rt.paths.stateDir, listed, startedAt)
+    return listed
+  }
+  const liveSessions = sessionsSource?.list ?? listOwn
   // A change from this page can end a stretch of Unattended Mode: the plugins hear of it now, as after the CLI. The
   // answer waits for that (two small reads when nothing ended), but at most 1 s; a slower plugin finishes on its own.
   const noticeUnattendedEnd = (rt: Runtime) =>
@@ -2414,20 +2428,19 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
   const LIVE_STATE_MS = 3_000
   // `complete`: the running programs were listed and every Account read in time, so a count of none means none. One
   // Account whose files cannot be read does not make it incomplete, or one broken folder would hide every Next pick.
-  type LiveScan = { ids: Set<string>; complete: boolean }
+  type LiveScan = { ids: Set<string>; complete: boolean; listed?: LiveSessionsResult }
   let liveMark: { at: number; ids: Promise<LiveScan>; last?: LiveScan } | undefined
   // Which Sessions run now, for the "running" mark of History rows: read at most every 5 s, given 3 s. A search
   // never waits for that list once one is known: it answers with the last one while a fresh one is read, and waits
   // at most LIVE_FIRST_MS for the very first.
-  const liveRead = (rt: Runtime) => {
-    if (!liveMark || Date.now() - liveMark.at > 5_000) {
-      const ids = (
-        sessionsSource?.list ? sessionsSource.list(rt) : listLiveSessions(rt, { deadlineMs: 3_000 })
-      )
+  const liveRead = (rt: Runtime, maxAgeMs = 5_000) => {
+    if (!liveMark || Date.now() - liveMark.at > maxAgeMs) {
+      const ids = (sessionsSource?.list ? sessionsSource.list(rt) : listOwn(rt, { deadlineMs: 3_000 }))
         .then(
           (r): LiveScan => ({
             ids: new Set(r.sessions.map((x) => liveKey(x.account, x.sessionId))),
             complete: !r.partial,
+            listed: r as LiveSessionsResult,
           }),
         )
         .catch((): LiveScan => ({ ids: new Set(), complete: false }))
@@ -2457,6 +2470,12 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
   }
   const liveIds = async (rt: Runtime): Promise<Set<string>> =>
     (await liveWithin(rt, LIVE_FIRST_MS, null))?.ids ?? new Set<string>()
+  // ADR-0133: what was closed a moment ago is what the user looks for, so a list of closed ones waits for a listing.
+  const listedNow = async (rt: Runtime): Promise<LiveSessionsResult> => {
+    const { listed } = await liveRead(rt, 1_000).ids
+    if (!listed) throw new HttpError(503, 'could not list the running sessions; refresh to try again')
+    return listed
+  }
   const toolScans = new Map<string, ToolScan>()
   const dropIdleScans = () => {
     for (const [id, scan] of toolScans)
@@ -3131,6 +3150,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           const scan: LiveScan = {
             ids: new Set(listed.sessions.map((x) => liveKey(x.account, x.sessionId))),
             complete: !listed.partial,
+            listed: listed as LiveSessionsResult,
           }
           liveMark = { at: Date.now(), ids: Promise.resolve(scan), last: scan }
           const home = rt.paths.home
@@ -3215,6 +3235,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           const categories = categoriesLookupFor(rt)
           const r = await h.searchHistory(rt, q, {
             live: await liveIds(rt),
+            ...(q.closed ? { listed: await listedNow(rt) } : {}),
             ...(categories ? { categories } : {}),
           })
           if (q.family || q.account) h.syncHistoryInBackground(rt)
@@ -3226,6 +3247,8 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
               return v.group === undefined ? v : { ...v, group: key(v.group) }
             }),
             ...(r.groups ? { groups: r.groups.map((g) => ({ ...g, key: key(g.key) })) } : {}),
+            // ADR-0133: finds in tool output stay on the page between scans; it leaves out those that run again.
+            ...(q.closed ? { running: [...(await liveIds(rt))] } : {}),
             problems: r.problems.map((p) => p.split(home).join('~')),
           }
         })
@@ -3239,7 +3262,9 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           const rt = await getRuntime()
           const home = rt.paths.home
           const categories = categoriesLookupFor(rt)
-          const r = await (await history()).historyProjects(rt, historyQuery(body), {
+          const q = historyQuery(body)
+          const r = await (await history()).historyProjects(rt, q, {
+            ...(q.closed ? { listed: await listedNow(rt) } : {}),
             ...(categories ? { categories } : {}),
           })
           return {
@@ -3354,6 +3379,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
             for await (const hit of h.scanToolOutput(rt, q, {
               signal: scan.ctrl.signal,
               live: await liveIds(rt),
+              ...(q.closed ? { listed: await listedNow(rt) } : {}),
               ...(skip ? { skip } : {}),
               onProgress: (done, total) => {
                 scan.done = done

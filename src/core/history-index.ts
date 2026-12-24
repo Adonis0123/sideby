@@ -165,6 +165,16 @@ export interface Outline {
   family: string
 }
 
+interface RecordPath {
+  path: string
+  sessionId: string
+  parent: string
+  account: string
+  family: string
+  updatedAt: number
+  script: number
+}
+
 interface TopOutline extends Outline {
   script: boolean
   cwdGone: boolean
@@ -1423,6 +1433,14 @@ export class HistoryIndex {
     return out
   }
 
+  keysOf(ids: number[]): Map<number, { account: string; sessionId: string }> {
+    const rows = this.#q(
+      `SELECT id, account, session_id AS sessionId FROM sessions
+       WHERE id IN (SELECT value FROM json_each(?))`,
+    ).all(JSON.stringify(ids)) as unknown as { id: number; account: string; sessionId: string }[]
+    return new Map(rows.map((r) => [r.id, r]))
+  }
+
   rows(ids: number[]): SessionRow[] {
     if (!ids.length) return []
     return (
@@ -1491,12 +1509,13 @@ export class HistoryIndex {
   }
 
   /** Record paths of Sessions matching the filters (subagents included), newest first: what a tool-output scan reads. */
-  paths(f: Filters): { path: string; sessionId: string; parent: string; account: string; family: string }[] {
+  paths(f: Filters): RecordPath[] {
     const w = this.#where({ ...f, scripts: true })
     return this.#q(
-      `SELECT s.path, s.session_id AS sessionId, s.parent, s.account, s.family FROM sessions s WHERE ${w.sql}
+      `SELECT s.path, s.session_id AS sessionId, s.parent, s.account, s.family, s.updated_at AS updatedAt, s.script
+       FROM sessions s WHERE ${w.sql}
        ORDER BY s.updated_at DESC`,
-    ).all(...w.args) as { path: string; sessionId: string; parent: string; account: string; family: string }[]
+    ).all(...w.args) as unknown as RecordPath[]
   }
 
   /** The row of the Session read from `path`, which stays the same while the row is written again. */

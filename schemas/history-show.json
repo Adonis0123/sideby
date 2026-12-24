@@ -105,6 +105,10 @@
           "type": "string",
           "description": "Last activity, ISO time; empty when the record gives none."
         },
+        "closedAt": {
+          "type": "string",
+          "description": "With --closed: when it was closed, ISO time; left out when sideby did not see it end (it is then placed by `updatedAt`)."
+        },
         "messages": {
           "type": "integer",
           "description": "Prompts plus replies."

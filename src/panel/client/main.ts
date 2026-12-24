@@ -9508,6 +9508,7 @@ function saveHistFilters() {
         account: hs.account,
         project: hs.project,
         category: hs.category,
+        closed: hs.closed,
         scripts: hs.scripts,
       }),
     )
@@ -9550,6 +9551,7 @@ function histParams(extra) {
       account: hs.account || undefined,
       project: hs.project,
       category: hs.category || undefined,
+      closed: hs.closed || undefined,
       scripts: hs.scripts,
       lang,
     },
@@ -9557,11 +9559,22 @@ function histParams(extra) {
   )
 }
 function histKey() {
-  return JSON.stringify([hs.q, hs.since, hs.family, hs.account, hs.project, hs.category, hs.scripts])
+  return JSON.stringify([
+    hs.q,
+    hs.since,
+    hs.family,
+    hs.account,
+    hs.project,
+    hs.category,
+    hs.scripts,
+    hs.closed,
+  ])
 }
 // The grouping the list is asked for: one picked Project needs no project headers, and the categories only
 // group when a plugin gives them (a category picked on the side is grouped by its Projects).
 function histGroupNow() {
+  // ADR-0133: closed Sessions have one order, by when they were closed.
+  if (hs.closed) return 'day'
   const g = hs.group
   if (g === 'category') return hs.category || !hs.cats ? 'project' : 'category'
   if (g === 'project' && hs.project) return 'none'
@@ -9723,6 +9736,7 @@ async function loadProjects() {
     since: hs.since,
     family: hs.family,
     account: hs.account || undefined,
+    closed: hs.closed || undefined,
     scripts: hs.scripts,
   }
   try {
@@ -9897,6 +9911,9 @@ function historyEls() {
     account: null,
     tools: null,
     scripts: null,
+    closed: null,
+    closedText: null,
+    closedLabel: null,
     toolsText: null,
     scriptsText: null,
     displayText: null,
@@ -9980,6 +9997,14 @@ function historyEls() {
     hs.scripts = e.scripts.checked
     historyChanged(true)
   })
+  e.closed = h('input', { type: 'checkbox', 'data-key': 'hist-closed' })
+  e.closed.addEventListener('change', () => {
+    hs.closed = e.closed.checked
+    relabelHistory(e)
+    historyChanged(true)
+  })
+  e.closedText = h('span')
+  e.closedLabel = h('label', { class: 'hist-check' }, e.closed, e.closedText)
   e.toolsText = h('span')
   e.scriptsText = h('span')
   e.displayText = h('span')
@@ -10019,7 +10044,7 @@ function historyEls() {
       { class: 'toolbar hist-bar' },
       e.search,
       h('div', { class: 'tools' }, e.since, e.family, e.account),
-      h('div', { class: 'hist-checks' }, e.toolsLabel, e.scriptsLabel, e.display),
+      h('div', { class: 'hist-checks' }, e.closedLabel, e.toolsLabel, e.scriptsLabel, e.display),
     ),
     h('div', { class: 'hist-grid' }, e.side, e.main),
   )
@@ -10054,6 +10079,11 @@ function relabelHistory(e) {
   set(e.q, 'aria-label', t('hist.search'))
   set(e.since, 'aria-label', t('hist.since'))
   set(e.family, 'aria-label', t('hist.family'))
+  set(e.closedLabel, 'data-tip', t('hist.closedTip'))
+  if (e.closedText.textContent !== t('hist.closed')) e.closedText.textContent = t('hist.closed')
+  e.closed.checked = Boolean(hs.closed)
+  // WHY: it keeps its place, or the toolbar would wrap again and move the list.
+  e.display.style.visibility = hs.closed ? 'hidden' : ''
   set(e.toolsLabel, 'data-tip', t('hist.toolsTip'))
   set(e.scriptsLabel, 'data-tip', t('hist.scriptsTip'))
   if (e.toolsText.textContent !== t('hist.tools')) e.toolsText.textContent = t('hist.tools')
@@ -10770,7 +10800,7 @@ function historyRow(s, words, noProject = undefined) {
       class: 'hist-row' + (s.live ? ' is-live' : ''),
       role: 'listitem',
       'data-key': 'hr-' + k,
-      'data-sig': sig([s.continueCommand, s.reference, s.cwd, s.updatedAt, Boolean(noProject)]),
+      'data-sig': sig([s.continueCommand, s.reference, s.cwd, s.updatedAt, s.closedAt, Boolean(noProject)]),
       'data-enter': 'h-' + k,
     },
     badge(s.family, 'sm'),
@@ -10820,8 +10850,14 @@ function historyRow(s, words, noProject = undefined) {
             s.script ? h('span', { class: 'chip chip-sm' }, t('hist.script')) : null,
             h(
               'span',
-              { class: 'hist-age', 'data-hage': s.updatedAt, title: fullWhen(s.updatedAt) },
-              whenText(s.updatedAt),
+              {
+                class: 'hist-age',
+                'data-hage': s.closedAt || s.updatedAt,
+                'data-closed': s.closedAt ? '' : null,
+                title:
+                  hs.closed && !s.closedAt ? t('hist.closedUnknown') : fullWhen(s.closedAt || s.updatedAt),
+              },
+              s.closedAt ? t('hist.closedAt', { when: whenText(s.closedAt) }) : whenText(s.updatedAt),
             ),
           ]),
         ),
@@ -10865,6 +10901,7 @@ function rowsShape(list) {
     s.sessionId,
     s.title,
     s.updatedAt,
+    s.closedAt,
     s.messages,
     s.children,
     s.live,
@@ -10955,6 +10992,7 @@ function renderHistoryParts() {
           ]
         : null,
       hs.since,
+      hs.closed,
       hs.tools,
       hs.project,
       hs.category,
@@ -10997,7 +11035,11 @@ function renderHistoryParts() {
         return h(
           'div',
           { class: 'empty empty-sm hist-empty' },
-          h('p', null, t(empty.key, { q: hs.q })),
+          h(
+            'p',
+            null,
+            t(hs.closed && empty.key === 'hist.emptySince' ? 'hist.emptyClosed' : empty.key, { q: hs.q }),
+          ),
           empty.widen || empty.tools || empty.accounts || empty.everywhere
             ? h(
                 'div',
@@ -11111,6 +11153,8 @@ function renderHistoryParts() {
     )
   })
   const tool = hs.tool
+  const runs = new Set((hs.closed && d?.running) || [])
+  const hits = tool ? tool.hits.filter((s) => !runs.has(s.account + '\0' + s.sessionId)) : []
   drawIf(
     e.toolBox,
     JSON.stringify([
@@ -11119,7 +11163,7 @@ function renderHistoryParts() {
       tool
         ? [
             tool.key,
-            rowsShape(tool.hits),
+            rowsShape(hits),
             tool.done,
             tool.total,
             tool.finished,
@@ -11163,7 +11207,7 @@ function renderHistoryParts() {
               t('hist.toolsStop'),
             ),
       )
-      if (tool.finished && !tool.error && !tool.hits.length)
+      if (tool.finished && !tool.error && !hits.length)
         return h('p', { class: 'muted small' }, t('hist.toolsNone'))
       const out = [head]
       if (tool.error)
@@ -11173,12 +11217,12 @@ function renderHistoryParts() {
             startToolScan()
           }),
         )
-      if (tool.hits.length)
+      if (hits.length)
         out.push(
           h(
             'div',
             { class: 'group-list hist-rows', role: 'list' },
-            tool.hits.map((s) => historyRow(s, words)),
+            hits.map((s) => historyRow(s, words)),
           ),
         )
       else if (tool.finished && !tool.error) out.push(h('p', { class: 'muted small' }, t('hist.toolsNone')))
@@ -11279,7 +11323,7 @@ function historyTick() {
     const due = el._hage
     if (due && now < due.at && now >= due.from) continue
     const iso = el.getAttribute('data-hage')
-    const text = whenText(iso)
+    const text = el.hasAttribute('data-closed') ? t('hist.closedAt', { when: whenText(iso) }) : whenText(iso)
     if (el.textContent !== text) el.textContent = text
     el._hage = { at: historyWhenNext(iso, now), from: now }
   }

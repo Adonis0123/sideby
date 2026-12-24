@@ -14,6 +14,7 @@ import { UserError } from './errors.ts'
 import { watchesTitle } from './launch.ts'
 import {
   type LiveSession,
+  type LiveSessionsResult,
   listLiveSessions,
   type SessionCopyAs,
   sessionCopyText,
@@ -24,6 +25,7 @@ import type { LiveSessionDeps, ProcessInfo } from './live-sessions-procs.ts'
 import { sessionTitleOf, watchSessionTitle } from './live-sessions-title.ts'
 import { pickSession } from './session-select.ts'
 
+const shown = ({ sessions, problems }: LiveSessionsResult) => ({ sessions, problems })
 const START = Date.UTC(2026, 9, 20, 2, 14, 43)
 const PROC_START = 'Tue Oct 20 02:14:43 2026'
 const ID1 = '61230c3d-1111-4111-8111-111111111111'
@@ -257,7 +259,7 @@ describe('Live Sessions of every Family (spec §3.32)', () => {
       const rt = await createRuntime({ env: h.env })
       const idle = fakeDeps([proc(111, 'claude'), proc(700, 'codex'), proc(800, 'pi')])
       assert.deepEqual(
-        await listLiveSessions(rt, {}, idle),
+        shown(await listLiveSessions(rt, {}, idle)),
         { sessions: [], problems: [] },
         'codex and pi run, but no Account has a session file yet',
       )
@@ -279,7 +281,7 @@ describe('Live Sessions of every Family (spec §3.32)', () => {
         [ID1],
       )
       const none = await listLiveSessions(rt, { only: 'codex' }, deps)
-      assert.deepEqual(none, { sessions: [], problems: [] })
+      assert.deepEqual(shown(none), { sessions: [], problems: [] })
       await assert.rejects(listLiveSessions(rt, { only: 'nobody' }, deps), /no account named nobody/)
       const broken = await listLiveSessions(
         rt,

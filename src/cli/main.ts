@@ -206,10 +206,11 @@ Exit: 0 listed, copied or opened; 1 no such account or running session, several 
 in no run (or its report changed or did not open); 2 malformed command line.`,
   history: `sideby history [<words>...] [--project <path|name>] [--category <name>] [--family <id>]
                 [--account <account>] [--since today|7d|30d|all] [--group project|category|account|family|day|none]
-                [--scripts] [--tools] [--limit <n>] [--offset <n>] [--json]
+                [--closed] [--scripts] [--tools] [--limit <n>] [--offset <n>] [--json]
        sideby history show <session-id> [--account <account>] [--before <n>] [--limit <n>] [--json]
        sideby history open <session-id> [--account <account>] [--terminal <id>] [--surface chat|terminal] [--json]
-       sideby history projects [--family <id>] [--account <account>] [--since <s>] [--scripts] [--json]
+       sideby history projects [--family <id>] [--account <account>] [--since <s>] [--closed] [--scripts]
+                [--json]
        sideby history index [--clear] [--json]
 
 Find any past session of any account (Claude Code, Codex, Grok Build, pi), grouped by Project: the git repository it
@@ -219,7 +220,8 @@ a snippet of where they matched. Every word must match, in the title, project, b
 replies; one- and two-character words work too, and "two words" in double quotes match as one phrase. Results come
 best match first, newer ones ahead. --project takes a project's name or any folder in it (. for the current one).
 --group lists the sessions under a heading per project, category, account, AI or day; --category keeps one category
-when a plugin sorts projects into categories. --limit (at most 500, default 30) and --offset page through the list.
+when a plugin sorts projects into categories. --closed lists only sessions that ended, the last one closed first;
+--since then counts from when they were closed. --limit (at most 500, default 30) and --offset page through the list.
 
 sideby keeps a local search index (the History Index) of each session's title, project, your prompts and the replies,
 never tool output, in its state folder (mode 600). The first run builds it (it shows progress); later runs read only
@@ -842,7 +844,7 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
   'agy-shim': { flags: [] },
   sessions: { flags: ['json', 'self', 'yes', 'dry-run', 'all', 'undo'], valued: ['as', 'lang'] },
   history: {
-    flags: ['json', 'scripts', 'tools', 'clear'],
+    flags: ['json', 'closed', 'scripts', 'tools', 'clear'],
     valued: [
       'project',
       'category',

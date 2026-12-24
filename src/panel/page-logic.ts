@@ -2577,6 +2577,7 @@ export type HistFilters = {
   account: string
   project: string
   category: string
+  closed: boolean
   scripts: boolean
 }
 
@@ -2592,6 +2593,7 @@ export function histFilters(raw: unknown): HistFilters {
     account: str(o.account),
     project: str(o.project),
     category: str(o.category),
+    closed: o.closed === true,
     scripts: o.scripts === true,
   }
 }
