@@ -90,7 +90,7 @@ async function taskFiles(rt: Runtime) {
   )
 }
 
-it('writes every native AI Task prompt word for word as before the Task Spec', async () => {
+it('writes every native AI Task prompt word for word as the snapshot has it', async () => {
   await withFakeHome(async (h) => {
     await seed(h)
     const calls: Calls = { args: [] }
@@ -178,9 +178,9 @@ it('starts a Portal prompt in its folder, or sideby’s own one when it names no
     )
     // The terminal gets only the fixed command, never the prompt.
     assert.ok(!JSON.stringify(calls.args).includes('sync problem'), 'named folder')
-    // A Chinese prompt without Markdown headings gets the plain Chinese section.
+    // ADR-0134: the Portal's words pass through as they are; sideby's own section is English whatever `lang` says.
     const zh = await previewTaskSpec(rt, { lang: 'zh', prompt: '修好它', cwd, files: [png!] } as TaskSpec)
-    assert.equal(zh.prompt, `修好它\n\n附件\n- ${png} (图片)`, 'named folder')
+    assert.equal(zh.prompt, `修好它\n\nAttached files\n- ${png} (image)`, 'named folder')
     assert.equal(zh.removedSecrets, false, 'named folder')
   })
   await withFakeHome(async (h) => {

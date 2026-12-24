@@ -656,11 +656,6 @@ const en = {
   'fix.copyAiTitle':
     'Copy a prompt for your AI agent that asks it to fix the findings without an automatic fix',
   'fix.promptShown': 'the prompt for your AI agent',
-  'fix.promptLead':
-    "sideby's health check found these problems that it cannot fix by itself. Fix each one by following its hint. Ask me before you delete, move or overwrite any of my files. For sideby commands, use the sideby skill, or read https://github.com/Adonis0123/sideby/blob/main/llms.txt.",
-  'fix.promptHint': 'Hint: ',
-  'fix.promptFixFirst': 'First run `sideby doctor --fix`: it fixes the other findings by itself.',
-  'fix.promptCheck': 'When you are done, run `sideby doctor` and tell me what is left.',
   'fix.whyNothing': 'Nothing to fix.',
   'fix.result': 'Fixed {ok} of {n}.',
   'fix.nothing': 'Nothing needed fixing.',
@@ -3158,11 +3153,6 @@ const zh: Record<MessageKey, string> = {
   'fix.copyAi': '复制给 AI 修复',
   'fix.copyAiTitle': '复制一段提示词，粘贴给你的 AI agent，让它修好不能自动修复的问题',
   'fix.promptShown': '给 AI 的提示词',
-  'fix.promptLead':
-    'sideby 的健康检查发现了下面这些它不能自动修复的问题。请逐条按提示修好。删除、移动或覆盖我的文件前先问我。sideby 的命令用法看 sideby skill，或读 https://github.com/Adonis0123/sideby/blob/main/llms.txt。',
-  'fix.promptHint': '提示：',
-  'fix.promptFixFirst': '先运行 `sideby doctor --fix`，它会自动修好其余的问题。',
-  'fix.promptCheck': '修完运行 `sideby doctor`，告诉我还剩什么。',
   'fix.whyNothing': '没有需要修复的内容。',
   'fix.result': '已修复 {ok} / {n} 项。',
   'fix.nothing': '没有需要修复的内容。',

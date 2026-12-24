@@ -16,7 +16,6 @@ import {
   realCwdInHome,
   startAiTask,
   taskContext,
-  taskLang,
   terminals,
 } from './ask.ts'
 import { type Attachment, checkAttachmentFiles, copyAttachments, MAX_ATTACHMENTS } from './attachments.ts'
@@ -190,15 +189,11 @@ function nativeInput(spec: Extract<TaskSpec, { native: unknown }>): AiTaskInput 
 }
 
 /** A Portal's prompt as the Host gets it: keys removed again, then the attachments section at its heading level. */
-function specPrompt(
-  rt: Runtime,
-  spec: Extract<TaskSpec, { prompt: string }>,
-  attachments: readonly Attachment[],
-) {
+function specPrompt(spec: Extract<TaskSpec, { prompt: string }>, attachments: readonly Attachment[]) {
   const cleaned = stripSecrets(spec.prompt)
   const heading = /^(#{1,6} )\S/m.exec(cleaned.text)?.[1] ?? ''
   const files = attachments.map(({ path, kind }) => ({ path, kind }))
-  const section = attachedSection(files, taskLang(rt, spec.lang), heading)
+  const section = attachedSection(files, heading)
   return {
     prompt: section ? `${cleaned.text.trimEnd()}\n\n${section}` : cleaned.text,
     removedSecrets: cleaned.removed,
@@ -214,7 +209,7 @@ export async function previewTaskSpec(rt: Runtime, spec: TaskSpec) {
   }
   await specCwd(rt, spec.cwd)
   const files = spec.files ? await checkAttachmentFiles(spec.files) : []
-  return { schemaVersion: 1 as const, ...specPrompt(rt, spec, files) }
+  return { schemaVersion: 1 as const, ...specPrompt(spec, files) }
 }
 
 /** `sideby ask --spec -`: starts the AI Task the spec describes; the result is `startAiTask`'s. */
@@ -224,7 +219,7 @@ export async function startTaskSpec(rt: Runtime, spec: TaskSpec) {
   const cwd = await specCwd(rt, spec.cwd)
   const taskId = newTaskId()
   const attachments = spec.files ? await copyAttachments(rt.paths, spec.files, taskId) : []
-  const written = specPrompt(rt, spec, attachments)
+  const written = specPrompt(spec, attachments)
   return openPromptTask(rt, spec, { taskId, ...written, attachments, ...(cwd ? { cwd } : {}) })
 }
 

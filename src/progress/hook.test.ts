@@ -136,7 +136,7 @@ describe('progress hook: Stop', () => {
           assert.ok(text.startsWith(PROGRESS_MARK), text)
           assert.match(text, /2 tasks: command "long background wait"; subagent "probe subagent"/)
           assert.match(text, /since \d\d:\d\d, 10 minutes as of this reminder/)
-          assert.match(text, /one or two sentences/)
+          assert.match(text, /in the language they write in, in one or two sentences/)
           assert.match(text, /end your turn/)
           assert.match(text, /every 10 minutes/)
           assert.match(text, /sideby progress off/)

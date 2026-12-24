@@ -179,13 +179,12 @@ describe('panel "Send to it"', () => {
         const r = await request(port, '/api/sessions/send', good, {
           sessionId: SID,
           text: '  run the tests again  ',
-          lang: 'zh',
         })
         assert.equal(r.status, 200, JSON.stringify(r.body))
         // Sent as the user: the Panel never names a sender Session, so the Message carries no Reply line.
         assert.deepEqual(
           f.calls.map((c) => [c.target, c.opts]),
-          [[SID, { text: 'run the tests again', images: [], lang: 'zh', fromUser: true }]],
+          [[SID, { text: 'run the tests again', images: [], fromUser: true }]],
         )
         const m = r.body.message as MessageReceipt
         assert.equal(m.status, 'delivered')

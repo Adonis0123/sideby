@@ -24,8 +24,9 @@ describe('prompt origin', () => {
   it('tells every Message `sideby send` delivers, and the line it asks the user to paste', () => {
     assert.equal(sidebyMessage(deliveredText('0a47374f', 'claude:work · 12ab34cd', 'hi', ['/x.png'])), true)
     assert.equal(sidebyMessage(deliveredText('0a47374f', undefined, '', [])), true)
-    assert.equal(sidebyMessage(pasteLine('0a47374f', '/s/m.md', 1, 'en')), true)
-    assert.equal(sidebyMessage(pasteLine('0a47374f', '/s/m.md', 0, 'zh')), true)
+    assert.equal(sidebyMessage(pasteLine('0a47374f', '/s/m.md', 1)), true)
+    // The line as sideby wrote it in Chinese before ADR-0134; old session records hold it.
+    assert.equal(sidebyMessage('请读取 sideby 存好的消息 /s/m.md（sideby message 0a47374f）。'), true)
     assert.equal(sidebyMessage('send a sideby message to claude:work'), false)
   })
 

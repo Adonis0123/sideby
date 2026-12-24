@@ -132,24 +132,21 @@ function parseHistoryQuery(params: Record<string, unknown>): HistoryQuery {
   return q
 }
 
-function viewSession(s: HistorySession, home: string, lang: 'en' | 'zh') {
+function viewSession(s: HistorySession, home: string) {
   return {
     ...s,
     cwd: tildify(s.cwd, home),
     project: tildify(s.project, home),
     transcript: tildify(s.transcript, home),
-    reference: referenceText(
-      {
-        accountLabel: s.accountLabel,
-        sessionId: s.sessionId,
-        title: s.title,
-        cwd: s.cwd,
-        transcript: s.transcript,
-        guessed: false,
-        resumeCommand: s.resumeCommand,
-      },
-      lang,
-    ),
+    reference: referenceText({
+      accountLabel: s.accountLabel,
+      sessionId: s.sessionId,
+      title: s.title,
+      cwd: s.cwd,
+      transcript: s.transcript,
+      guessed: false,
+      resumeCommand: s.resumeCommand,
+    }),
   }
 }
 
@@ -374,7 +371,6 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
     }
     const rt = await opts.getRuntime()
     const home = rt.paths.home
-    const lang: 'en' | 'zh' = params.lang === 'zh' ? 'zh' : 'en'
 
     switch (method) {
       case 'meta': {
@@ -475,7 +471,7 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
           ...r,
           ...(q.closed ? { closed: true } : {}),
           sessions: r.sessions.map((x) => {
-            const v = viewSession(x, home, lang)
+            const v = viewSession(x, home)
             return v.group === undefined ? v : { ...v, group: key(v.group) }
           }),
           ...(r.groups ? { groups: r.groups.map((g) => ({ ...g, key: key(g.key) })) } : {}),
@@ -515,7 +511,7 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
           trimmed.session && live.has(liveKey(trimmed.session.account, trimmed.session.sessionId))
             ? { ...trimmed.session, live: true }
             : trimmed.session
-        return { ...trimmed, session: viewSession(withLive, home, lang) }
+        return { ...trimmed, session: viewSession(withLive, home) }
       }
 
       case 'history.open': {
@@ -528,7 +524,7 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
           ...(account ? { account } : {}),
           terminal: 'orca',
           ...(surface === 'chat' || surface === 'terminal' ? { surface } : {}),
-          lang,
+          lang: params.lang === 'zh' ? 'zh' : 'en',
         })
         const { orcaSessionId: _oid, ...safe } = r
         return safe
@@ -574,7 +570,7 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
                 }
               },
             })) {
-              hits.push(viewSession(hit.session, home, lang))
+              hits.push(viewSession(hit.session, home))
               lastEmit = Date.now()
               emit({ event: 'tools.progress', ...about, done, total, hits, finished: false })
               if (hits.length >= TOOL_SCAN_MAX_HITS) break
@@ -746,7 +742,7 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
         if (!text) throw new Error('Write a message first.')
         if (text.length > MAX_MESSAGE_TEXT)
           throw new Error(`The message is over ${MAX_MESSAGE_TEXT} characters; shorten it.`)
-        const receipt = await sendMessage(rt, sessionId, { text, lang, fromUser: true })
+        const receipt = await sendMessage(rt, sessionId, { text, fromUser: true })
         return {
           id: receipt.id,
           status: receipt.status,

@@ -388,18 +388,15 @@ export function withHandoffs<T extends { sessionId: string }>(
         delete maybe.titleFrom
         maybe.label = sessionLabel(maybe.accountLabel, inherited, s.sessionId)
         if (typeof maybe.reference === 'string' && typeof maybe.resumeCommand === 'string') {
-          maybe.reference = referenceText(
-            {
-              accountLabel: maybe.accountLabel,
-              sessionId: s.sessionId,
-              title: inherited,
-              ...(cwd ? { cwd } : {}),
-              ...(typeof maybe.transcript === 'string' ? { transcript: maybe.transcript } : {}),
-              guessed: Boolean(maybe.guessed),
-              resumeCommand: maybe.resumeCommand,
-            },
-            'en',
-          )
+          maybe.reference = referenceText({
+            accountLabel: maybe.accountLabel,
+            sessionId: s.sessionId,
+            title: inherited,
+            ...(cwd ? { cwd } : {}),
+            ...(typeof maybe.transcript === 'string' ? { transcript: maybe.transcript } : {}),
+            guessed: Boolean(maybe.guessed),
+            resumeCommand: maybe.resumeCommand,
+          })
         }
       }
     }

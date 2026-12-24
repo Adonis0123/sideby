@@ -1,5 +1,5 @@
-// The native AI Tasks whose Task Prompts `native-prompts.json` holds as they were written before the Task Spec
-// (ADR-0030): every task kind, both languages, with and without text, context and attachments. task-spec.test.ts
+// The native AI Tasks whose Task Prompts `native-prompts.json` holds (ADR-0030, ADR-0134): every task
+// kind, for both languages of the user, with and without text, context and attachments. task-spec.test.ts
 // checks that `sideby ask --spec` still writes each one byte for byte.
 export const NATIVE_CONTEXT = {
   account: 'claude:work',

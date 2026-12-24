@@ -1759,7 +1759,6 @@ async function loadHistory(append, { keep = false, need = 0 } = {}) {
       ...(folded.length ? { collapsed: folded } : {}),
       ...(group === 'project' ? { perGroup: PER_GROUP, expanded: [...keysOf(group, histOpen)] } : {}),
       ...(state.scripts ? { scripts: true } : {}),
-      lang: ZH ? 'zh' : 'en',
     }
     const ask = (limit, offset, more) =>
       orca.plugin.request('history.list', { ...query, limit, offset, append: more })
@@ -1873,7 +1872,6 @@ async function startToolScan() {
       ...(state.scripts ? { scripts: true } : {}),
       skip,
       tag,
-      lang: ZH ? 'zh' : 'en',
     })
     if (tag !== state.toolSeq) return
     if (res?.ok && state.toolScan) state.toolScan.job = res.job || ''
@@ -2002,7 +2000,6 @@ async function selectAndRead(row, openNarrow, byUser = false) {
       sessionId: row.sessionId,
       ...(row.account ? { account: row.account } : {}),
       ...(ref ? { ref } : {}),
-      lang: ZH ? 'zh' : 'en',
     })
     if (seq !== state.readerSeq) return
     if (!res?.ok) {
@@ -2066,7 +2063,6 @@ async function loadEarlierMessages() {
       account: d.session.account,
       ...(d.ref ? { ref: d.ref } : {}),
       before: d.before,
-      lang: ZH ? 'zh' : 'en',
     })
     if (seq !== state.readerSeq || key !== state.selectedKey) return
     if (!res?.ok) {
@@ -5290,7 +5286,6 @@ function renderPopover() {
         const res = await orca.plugin.request('sessions.send', {
           sessionId: target.sessionId,
           text,
-          lang: ZH ? 'zh' : 'en',
         })
         if (!res?.ok) {
           toast(res?.error || 'Failed to send message.')

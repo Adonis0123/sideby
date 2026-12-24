@@ -1,5 +1,7 @@
-// WHY: pure formatting helpers for Live Sessions labels and references, kept dependency-free so leaf modules such as
+// WHY: pure formatting helpers for Live Sessions labels and references, importing only `leaf-util.ts`, so leaf modules such as
 // `session-handoffs.ts` can update labels/references without pulling in family readers (ADR-0039, ADR-0121).
+
+import { ANSWER_IN_USERS_LANGUAGE } from './leaf-util.ts'
 
 export const shortId = (id: string): string => id.slice(0, 8)
 
@@ -16,22 +18,14 @@ export interface ReferenceFields {
   resumeCommand: string
 }
 
-export function referenceText(s: ReferenceFields, lang: 'en' | 'zh'): string {
+/** ADR-0134: English, whatever the Panel's language, since another AI reads it; the title stays as it is. */
+export function referenceText(s: ReferenceFields): string {
   const id = shortId(s.sessionId)
-  if (lang === 'zh') {
-    const parts = [
-      `${s.accountLabel} 的会话 ${id}${s.title ? `（${s.title}）` : ''}${s.guessed ? '（最新会话，推测）' : ''}`,
-    ]
-    if (s.cwd) parts.push(`工作目录 ${s.cwd}`)
-    if (s.transcript) parts.push(`记录在 ${s.transcript}`)
-    const tail = s.transcript ? '去读它的记录了解上下文。' : `用 \`${s.resumeCommand}\` 恢复它。`
-    return `${parts.join('，')}。${tail}`
-  }
   const parts = [
     `${s.accountLabel}'s session ${id}${s.title ? ` (${s.title})` : ''}${s.guessed ? ' (its newest session, a guess)' : ''}`,
   ]
   if (s.cwd) parts.push(`working directory ${s.cwd}`)
   if (s.transcript) parts.push(`record at ${s.transcript}`)
   const tail = s.transcript ? 'Read its record for the context.' : `Resume it with \`${s.resumeCommand}\`.`
-  return `${parts.join(', ')}. ${tail}`
+  return `${parts.join(', ')}. ${tail} ${ANSWER_IN_USERS_LANGUAGE}`
 }

@@ -452,7 +452,7 @@ async function takeAttachments(rt: Runtime, input: AiTaskInput, taskId: string):
   return []
 }
 
-/** The language of a Task Prompt: the one asked for, else Chinese under a `zh` locale, else English. */
+/** The language a Task Prompt says to talk to the user in (ADR-0134): the one asked for, else the locale's. */
 export function taskLang(rt: Runtime, lang?: string): string {
   return lang ?? (/^zh/i.test(rt.env.LC_ALL || rt.env.LC_MESSAGES || rt.env.LANG || '') ? 'zh' : 'en')
 }

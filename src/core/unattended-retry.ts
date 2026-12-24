@@ -1,7 +1,7 @@
 // Turn Retry (spec §3.37 item 6, ADR-0067): while Unattended Mode is on, a Claude turn that ended on a passing failure
 // (an overloaded or failing server, a rate limit that is not a used-up Quota, a dropped or refused connection) is
 // started again by `unattended-hook`'s background `StopFailure` entry, at most `RETRY_LIMIT` times in a row per
-// session, each after a longer wait. A leaf module (Node built-ins and core/fs-safe.ts only): the hook imports it.
+// session, each after a longer wait. A leaf module (it imports only Node built-ins and leaf modules): the hook imports it.
 //
 // The streak of one session is a file under `<state>/unattended/retries/`, named by a hash of the session id, so a
 // session id never becomes a path. Both folders must be real folders of the user that nobody else can write to
@@ -10,6 +10,7 @@ import { randomBytes } from 'node:crypto'
 import { readdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { ownedFolder, readSmallFile, sha256, writeFileAtomic } from './fs-safe.ts'
+import { ANSWER_IN_USERS_LANGUAGE } from './leaf-util.ts'
 import { takeFileLock } from './lock.ts'
 
 /** How many times in a row one session's failed turn is started again before it is left for the user. */
@@ -322,11 +323,9 @@ const clip = (s: string, max: number) => {
 }
 
 /** What the model reads when its session is woken to go on after a passing failure. */
-export function retryMessage(error: string, text: string, count: number, zh: boolean): string {
+export function retryMessage(error: string, text: string, count: number): string {
   const why = clip(`${error}${text ? `: ${text}` : ''}`, 200)
-  if (zh)
-    return `sideby 无人值守：你上一个回合因为暂时性的错误中断了（${why}），没人在，sideby 让会话接着做（第 ${count} 次，最多 ${RETRY_LIMIT} 次）。先看看已经做完了什么，不要重做，从中断的地方继续完成任务。`
-  return `sideby's Unattended Mode: your last turn failed for a passing reason (${why}), and nobody is here to start it again, so sideby did (retry ${count} of ${RETRY_LIMIT}). Check what is already done, do not redo it, and continue the task where it stopped.`
+  return `sideby's Unattended Mode: your last turn failed for a passing reason (${why}), and nobody is here to start it again, so sideby did (retry ${count} of ${RETRY_LIMIT}). Check what is already done, do not redo it, and continue the task where it stopped. ${ANSWER_IN_USERS_LANGUAGE}`
 }
 
 /** What the user reads in the morning when the retries ran out: kept as a Pending Decision. */

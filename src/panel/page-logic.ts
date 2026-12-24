@@ -883,9 +883,9 @@ export function panelFixes(f: { code?: string }, skillUpdatable: boolean): boole
 }
 
 /**
- * The prompt "Copy for AI" puts on the clipboard: `words.lead`, then each Finding that has no automatic fix
- * (numbered, with its account, item, level, message and hint), then `words.fixFirst` when some Findings do have
- * one, then `words.check`. Empty when every Finding has an automatic fix. `words.hint` labels a hint line.
+ * The prompt "Copy for AI" puts on the clipboard, in English (ADR-0134): each Finding that has no automatic fix
+ * (numbered, with its account, item, level, message and hint), `sideby doctor --fix` first when some Findings do have
+ * one, and the language (`lang`) to talk to the user in. Empty when every Finding has an automatic fix.
  */
 export function fixPrompt(
   findings: readonly {
@@ -896,17 +896,24 @@ export function fixPrompt(
     hint?: string
     fixable?: boolean
   }[],
-  words: { lead: string; hint: string; fixFirst: string; check: string },
+  lang: string,
 ): string {
   const manual = findings.filter((f) => !f.fixable)
   if (!manual.length) return ''
   const items = manual.map((f, i) => {
     const lines = [i + 1 + '. [' + f.level + '] ' + f.account + ' · ' + f.item, '   ' + f.message]
-    if (f.hint) lines.push('   ' + words.hint + f.hint)
+    if (f.hint) lines.push('   Hint: ' + f.hint)
     return lines.join('\n')
   })
-  const tail = manual.length < findings.length ? [words.fixFirst, words.check] : [words.check]
-  return [words.lead, items.join('\n\n'), ...tail].join('\n\n')
+  return [
+    "sideby's health check found these problems that it cannot fix by itself. Fix each one by following its hint. Ask me before you delete, move or overwrite any of my files. For sideby commands, use the sideby skill, or read https://github.com/Adonis0123/sideby/blob/main/llms.txt.",
+    items.join('\n\n'),
+    ...(manual.length < findings.length
+      ? ['First run `sideby doctor --fix`: it fixes the other findings by itself.']
+      : []),
+    'When you are done, run `sideby doctor` and tell me what is left.',
+    'Talk to me in ' + (lang === 'zh' ? 'Chinese' : 'English') + '.',
+  ].join('\n\n')
 }
 
 /**
@@ -1740,44 +1747,28 @@ export function portalRefresh(
 }
 
 /**
- * The "Attached files" section of a Task Prompt (spec §3.28 "附件"), in `lang` (`zh`, otherwise English): one line
- * per file with its absolute path and kind, plus how to look at a video. Empty without files. `heading` goes before
- * the section title, so a prompt with Markdown headings (`## `, a Task Spec from a Portal) gets one of its level.
- * sideby's own Task Prompts and the ones a Portal hands over (ADR-0030) share it, word for word.
+ * The "Attached files" section of a Task Prompt (spec §3.28 "附件"), in English (ADR-0134): one line per file with its
+ * absolute path and kind, plus how to look at a video. Empty without files. `heading` goes before the section title,
+ * so a prompt with Markdown headings (`## `, a Task Spec from a Portal) gets one of its level. sideby's own Task
+ * Prompts and the ones a Portal hands over (ADR-0030) share it, word for word.
  */
-export function attachedSection(
-  files: readonly { path: string; kind: string }[],
-  lang: string,
-  heading = '',
-): string {
+export function attachedSection(files: readonly { path: string; kind: string }[], heading = ''): string {
   if (!files.length) return ''
-  const L =
-    lang === 'zh'
-      ? {
-          attached: '附件',
-          image: '图片',
-          video: '视频',
-          videoHint:
-            '需要看视频内容时，用 ffmpeg 抽几帧再看，例如 `ffmpeg -i <视频> -vf fps=1 -frames:v 5 frame-%d.png`。',
-        }
-      : {
-          attached: 'Attached files',
-          image: 'image',
-          video: 'video',
-          videoHint:
-            'To see what a video shows, extract a few frames with ffmpeg first, for example `ffmpeg -i <video> -vf fps=1 -frames:v 5 frame-%d.png`.',
-        }
-  const lines = files.map((f) => '- ' + f.path + ' (' + (f.kind === 'video' ? L.video : L.image) + ')')
-  if (files.some((f) => f.kind === 'video')) lines.push(L.videoHint)
-  return heading + L.attached + '\n' + lines.join('\n')
+  const lines = files.map((f) => '- ' + f.path + ' (' + (f.kind === 'video' ? 'video' : 'image') + ')')
+  if (files.some((f) => f.kind === 'video'))
+    lines.push(
+      'To see what a video shows, extract a few frames with ffmpeg first, for example `ffmpeg -i <video> -vf fps=1 -frames:v 5 frame-%d.png`.',
+    )
+  return heading + 'Attached files\n' + lines.join('\n')
 }
 
 /**
- * The Task Prompt of an AI Task (spec §3.28), in `lang` (`zh`, otherwise English): what to do, the context given,
- * the fixed rules, pointers for the task and the invitation to contribute. For `free` the user's `text` is what to
- * do; for the other tasks it follows the task's own sentence. `text` and every context string go through `strip`
- * (pass `stripSecrets`), so no key-shaped string reaches the prompt; the caller still checks `text` itself to warn
- * the user. Context carries only what the caller passes, never a credential value.
+ * The Task Prompt of an AI Task (spec §3.28), in English (ADR-0134): what to do, the context given, the fixed rules,
+ * pointers for the task and the invitation to contribute. `lang` decides only the language it asks to be talked to
+ * in. For `free` the user's `text` is what to do; for the other tasks it follows the task's own sentence. `text` and
+ * every context string go through `strip` (pass `stripSecrets`), so no key-shaped string reaches the prompt; the
+ * caller still checks `text` itself to warn the user. Context carries only what the caller passes, never a credential
+ * value.
  */
 export function taskPrompt(
   input: {
@@ -1810,165 +1801,92 @@ export function taskPrompt(
   },
   strip: (text: string) => { text: string; removed: boolean },
 ): string {
-  const zh = input.lang === 'zh'
   const clean = (s: string | undefined) => strip(String(s || '')).text.trim()
   const c = input.context || {}
   const text = clean(input.text)
   const account = clean(c.account)
   const family = clean(c.family)
-  const L = zh
-    ? {
-        task: '要做的事',
-        context: '上下文',
-        rules: '规则',
-        pointers: '提示',
-        says: '我的原话：',
-        free: '问我想用 sideby 做什么，然后帮我做。',
-        fix: 'sideby 的体检发现了下面这些不能自动修复的问题，请帮我修好。',
-        quota: '额度格没有显示' + (account ? ' ' + account + ' 的' : '') + '额度，请找出原因并让它显示出来。',
-        account:
-          '帮我在 sideby 里加一个' +
-          (family ? ' ' + family + ' ' : '') +
-          '账号（订阅账号，或者用 API 地址的账号）。',
-        host: '帮我给 sideby 加一个它还不支持的 AI 编程工具（宿主），先做成本机的 Family 插件。',
-        plugin: '帮我写一个 sideby 插件或 hook。',
-        terminal: '帮我让 sideby 能在我用的终端里打开 AI 任务：写一条自定义终端命令。',
-        theme: '帮我给 sideby 面板配一套颜色（主题）。',
-        handoff: '帮我调好 sideby 的自动接力：根据我的账号推荐什么时候接力（阈值）和接力的顺序。',
-        menubar: 'sideby 的状态栏额度图标在 macOS 顶栏里看不到，请帮我找出原因并让它显示出来。',
-        hotkey: '帮我给 sideby 的状态栏菜单挑一个单手按着顺手、又没被别的程序占用的快捷键，并替我设好。',
-        pHotkey:
-          '先运行 `sideby menubar hotkey --json` 看现在用的组合。再查本机已经被占的组合：`defaults read com.apple.symbolichotkeys AppleSymbolicHotKeys` 里 enabled 为 1 的系统快捷键，以及 `/Applications` 里装了哪些常用全局快捷键的 App（Raycast、Alfred、ChatGPT、Claude 等），按它们的默认快捷键判断；不要打开它们的配置文件（里面可能有密钥），拿不准就问我。问我习惯用哪只手、平时常按哪些快捷键，然后推荐 2 到 3 个按起来顺手、又没被占的组合（两个键最顺手，比如 ⌥X；必须带 ⌥、⌘ 或 ⌃），说清每个会占掉什么（比如 ⌥X 不能再打出 ≈）。我选定后运行 `sideby menubar hotkey <组合>`，几秒内生效，不用重启；再请我按一下，确认能打开菜单。按了没反应，说明别的 App 先占了，换下一个。不要改系统或别的 App 的快捷键设置。',
-        pMenubar:
-          '先运行 `sideby menubar --json`。`state` 为 `off`：它被关掉了（常见于菜单里的「从状态栏隐藏…」），给我看 `sideby menubar on` 的预览，我同意后加 `--yes`。`state` 为 `on` 但 `loaded` 为 `false`：macOS 没在运行它，`sideby menubar on --yes` 只是重新启动，不改文件。`loaded` 为 `true`：它在运行但被挡住了，依次查：状态栏是否太满或被刘海挡住（按住 ⌘ 拖动图标）；有没有 Ice、Bartender、Hidden Bar 这类菜单栏整理工具把它收起来了（查 `/Applications`，告诉我去它的设置里把 sideby（显示为 osascript）挪出来）；macOS 26 及以上要在「系统设置 › 菜单栏」里允许 osascript（`sideby menubar --json` 里的快捷键 `hotkey.label` 可以在任何地方打开菜单，用来确认它在运行）。不要结束或重启任何不是 sideby 的进程。',
-        cHandoff: '自动接力现在的设置（来自 `sideby handoff status --json`）：',
-        network:
-          '帮我设置 sideby 的网络检查：请求要从我没允许的国家或地区发出时（比如代理断了、节点切错了），拦下 Claude 和 Codex。',
-        'network-diagnose': '根据下面的离线诊断 facts，向我解释当前网络异常和最可能的下一步。',
-        cNetwork: '网络检查现在的情况（来自 `sideby network --json`）：',
-        cNetworkDiagnose: '离线诊断（来自 `sideby network diagnose --json`）：',
-        update: '帮我把 sideby 和它的 skill 更新到最新版：面板检查更新或更新时出错了，请找出原因并修好。',
-        cUpdate: '面板上的报错：',
-        pUpdate:
-          '先运行 `sideby update --json`，看它能不能连上 npm、最新版是多少、是哪种安装方式（`canRun`）。连不上时先查网络：要走代理的话，看启动 sideby 的终端里有没有 `HTTPS_PROXY`、代理开没开；在中国大陆可以用镜像 `SIDEBY_UPDATE_REGISTRY=https://registry.npmmirror.com`，要写进 shell 配置文件前先问我。能更新时，`sideby update --json` 已经给出预览（退出码 10），我同意后再跑 `sideby update --yes --json`。`canRun` 为 `false` 时（npx、项目依赖、没有写权限的全局目录），把输出里的 `command` 给我，告诉我在哪里运行。skill 比 sideby 新不是问题，更新 sideby 就好。最后再跑一次 `sideby update --json`，确认 sideby 和 skill 都已是最新。',
-        pNetwork:
-          '先运行 `sideby network check --json`，告诉我现在每个地址的请求从哪里发出。问我允许哪些国家或地区；不要替我决定，也不要因为现在在哪就把它加进去（网络不对时那正是错的地区）。我说了以后，先不加 `--yes` 跑 `sideby network allow <代码>... --json` 和 `sideby network on --json` 给我看预览，我同意后再加 `--yes`。告诉我：只检查 sideby 启动的会话；Codex 要在 `/hooks` 里信任一次 `network-hook`；临时跳过一次用 `sideby run <账号> --ignore-network`。被拦过的话，先帮我查代理（开没开、哪个节点），再跑 `sideby network check --json` 确认。它只防代理出意外，不会让在不支持的地区使用变得合规；不要帮我隐藏所在地（时区、指纹之类）。',
-        pNetworkDiagnose:
-          '只解释这些 facts。TCP listener 可连接不代表 HTTP CONNECT、SOCKS 或上游代理可用。看到 SOCKS 或 HTTPS 代理时，明确说当前 Guard 只支持 HTTP CONNECT，建议我配置 HTTP 代理或直连。需要新的出口国家结果时，让我自己运行 `sideby network check --json`。不要修改网络、配置、代码或文件，不要切换出口，也不要运行任何写入命令。',
-        pHandoff:
-          '先运行 `sideby handoff status --json` 和 `sideby quota --json`，看清每个账号的额度来源和用量。只用 `sideby handoff enable …` 或 `sideby config set handoff.<键> <值>` 改设置；先不加 `--yes` 给我看预览，我同意后再加 `--yes`。没有额度数据的账号排在顺序后面，并告诉我怎么让它显示额度。',
-        cAccount: '账号：',
-        cFamily: '家族：',
-        cFindings: '体检发现：',
-        cQuota: '额度原因：',
-        cVersion: 'sideby 版本：',
-        cTheme: '现在的主题：',
-        cCustom: '现在的自定义终端命令：',
-        cTerminals: '本机装了的、sideby 支持的终端：',
-        cNoTerminals: '本机没找到 sideby 支持的终端',
-        cLang: '面板语言：中文（请用中文和我交流）',
-        r1: '先用 sideby skill，怎么做见它的 references/ai-tasks.md。没装 skill 就先问我，我同意后运行 `npx skills add Adonis0123/sideby -g`。',
-        r1ReadOnly:
-          '装了 sideby skill 就看它的 references/ai-tasks.md；没装就只说明，不安装，也不运行其他写入命令。',
-        r2: '会改文件的命令先给我看预览，我同意后才加 `--yes`。',
-        rReadOnly: '这是固定只读任务：不得修改网络、配置、代码或文件，不得切换出口，不得自动运行在线检查。',
-        r3: '不要替我登录，也不要让我把密钥发给你：密钥由我自己用 `sideby key <账号>` 输入。',
-        pFix: '先运行 `sideby doctor --json` 看清问题；能自动修的交给 `sideby doctor --fix`。修完再跑一次 `sideby doctor`，告诉我还剩什么。',
-        pQuota: '用 `sideby quota --json` 和 `sideby doctor --json` 看原因。',
-        pAccount:
-          '地址、模型名、环境变量以厂商的官方文档为准。账号建好后，让我用 `sideby key <账号>` 输入密钥，再用 `sideby try <账号>` 试一次。订阅账号要登录时，让我点面板上的「登录」，或者自己运行 `sideby login <账号>`。',
-        pHost:
-          '用 `sideby plugins new <id>` 生成插件骨架；收集事实时写明宿主的版本和日期；用 `sideby plugins check <id>` 检查，并在演示 HOME 里试一遍。',
-        pPlugin:
-          '照 sideby 仓库的插件指南 docs/guide/plugins.zh-CN.md 写；写完用 `sideby plugins check <id>` 检查。',
-        pTheme:
-          '先跑 `sideby theme --json` 看现有主题和正在用的那套，再问我想要的感觉；我给了截图、网址或品牌色，就从里面取色。写一个主题文件（JSON，只放颜色，不放代码）：`{"schemaVersion":1,"name":"…","base":"teal"、"leaf"、"celeste"、"claude" 或 "codex","accent":"#rrggbb","light":{…},"dark":{…}}`；多数时候给 `base` 和 `accent` 就够了，`light` / `dark` 只写要改的 token（`sideby theme export teal` 能看到全部 token）。先放在当前目录，跑 `sideby theme check <文件>`，有不达标的就按建议值改到全部通过；再跑 `sideby theme preview <文件>` 让我在面板里看一眼。我满意后才 `sideby theme import <文件>` 和 `sideby theme use <名字>`；不满意就接着改。随时可以用 `sideby theme use --undo` 换回去。',
-        pTerminal:
-          "先问我用的是什么终端。只看这个终端的官方文档和它的 `--help`，找出「在指定目录新开一个窗口运行一条命令」的写法，写明你看的版本。写成一个模板：`{cmd}` 是要运行的命令，`{cwd}` 是文件夹，sideby 按参数填入，不经过 shell。保存要用 `sideby terminal --custom '<模板>'`，它会改 sideby 的设置，先问我。保存后让我在面板上点一次「让 AI 帮我」试一下，打不开就一起看错误再改。",
-        share:
-          '做好之后，问我愿不愿意把这次的改进分享给 sideby。我同意后，按 sideby 仓库的 CONTRIBUTING.md 提一个 pull request，提交前去掉我自己的账号名、路径和邮箱。',
-        shareTerminal:
-          '跑通之后，问我愿不愿意把这个终端做成 sideby 的内置终端。我同意后，在 sideby 仓库 src/core/terminal.ts 的终端表里加一行并补上测试，按 CONTRIBUTING.md 提一个 pull request，提交前去掉我自己的账号名、路径和邮箱。',
-      }
-    : {
-        task: 'What to do',
-        context: 'Context',
-        rules: 'Rules',
-        pointers: 'Pointers',
-        says: 'In my words: ',
-        free: 'Ask me what I want to do with sideby, then do it for me.',
-        fix: "Fix the problems below that sideby's health check cannot fix by itself.",
-        quota:
-          'sideby shows no quota' + (account ? ' for ' + account : '') + '. Find out why and make it show.',
-        account:
-          'Help me add a ' +
-          (family ? family + ' ' : '') +
-          'account to sideby (a subscription, or an API address).',
-        host: 'Help me add an AI coding tool (Host) that sideby does not support yet, first as a local Family Plugin.',
-        plugin: 'Help me write a sideby plugin or hook.',
-        theme: 'Help me pick a set of colors (a Theme) for the sideby Panel.',
-        terminal: 'Help sideby open AI Tasks in the terminal I use: write a custom terminal command.',
-        handoff:
-          "Help me tune sideby's Auto Handoff: from my accounts, recommend when to hand over (the threshold) and in what order.",
-        menubar: "I can't see sideby's quota icon in the macOS menu bar. Find out why and make it show.",
-        hotkey:
-          "Pick a shortcut for sideby's menu bar menu that is easy to press with one hand and that nothing else uses, and set it for me.",
-        pHotkey:
-          'Run `sideby menubar hotkey --json` first to see the current shortcut. Then find the combinations already taken on this Mac: the system shortcuts with enabled 1 in `defaults read com.apple.symbolichotkeys AppleSymbolicHotKeys`, and the apps in /Applications that usually hold a global shortcut (Raycast, Alfred, ChatGPT, Claude and the like), judged by their default shortcuts; do not open their config files (they may hold keys), and ask me when unsure. Ask which hand I use and which shortcuts I press often, then recommend 2 or 3 combinations that are easy to press and free (two keys are easiest, such as ⌥X; each needs ⌥, ⌘ or ⌃), and say what each takes away (⌥X no longer types ≈). Once I pick one, run `sideby menubar hotkey <keys>`: it works within seconds, with no restart; then ask me to press it and check the menu opens. If nothing happens another app took it first, so try the next. Never change the shortcuts of macOS or another app.',
-        pMenubar:
-          'Run `sideby menubar --json` first. `state` is `off`: it was turned off (often with "Hide from Menu Bar…" in its menu); show me the preview of `sideby menubar on`, and add `--yes` after I agree. `state` is `on` with `loaded: false`: macOS is not running it; `sideby menubar on --yes` only starts it again and changes no file. `loaded: true`: it runs but is hidden; check in turn whether the menu bar is too full or the notch covers it (hold ⌘ and drag icons), whether a menu bar organizer such as Ice, Bartender or Hidden Bar tucked it away (look in /Applications, and tell me where in its settings to move sideby, shown as osascript, out), and, on macOS 26 and later, whether osascript is allowed under System Settings › Menu Bar. The shortcut in `hotkey.label` opens the menu from anywhere, which shows it is running. Never end or restart a process that is not sideby\'s.',
-        cHandoff: 'Auto Handoff now (from `sideby handoff status --json`):',
-        network:
-          "Help me set up sideby's network check: stop Claude and Codex when my requests would leave from a country I did not allow (for example when the proxy stopped or a node in the wrong country is picked).",
-        'network-diagnose':
-          'Explain the current network problem and the most likely next step from the offline diagnosis facts below.',
-        cNetwork: 'Network check now (from `sideby network --json`):',
-        cNetworkDiagnose: 'Offline diagnosis (from `sideby network diagnose --json`):',
-        update:
-          'Bring sideby and its skill up to date: the Panel showed an error while checking for or installing an update. Find out why and fix it.',
-        cUpdate: 'The error the Panel showed: ',
-        pUpdate:
-          'Run `sideby update --json` first to see whether it reaches npm, the latest version and how sideby is installed (`canRun`). When it cannot reach npm, check the network: behind a proxy, whether the terminal that starts sideby has `HTTPS_PROXY` and the proxy is on; in mainland China the mirror `SIDEBY_UPDATE_REGISTRY=https://registry.npmmirror.com` helps, but ask me before writing it into a shell config file. When it can update, `sideby update --json` already shows the change (exit 10); run `sideby update --yes --json` after I agree. When `canRun` is false (npx, a project dependency, a global folder I cannot write), give me the `command` from its output and tell me where to run it. A skill newer than sideby is fine: updating sideby is enough. Finish with `sideby update --json` again to confirm sideby and the skill are current.',
-        pNetwork:
-          "Run `sideby network check --json` first and tell me where each address's requests leave from now. Ask me which countries to allow; never decide for me, and never add the current country because it is current (on a wrong network that is the wrong one). Once I say, run `sideby network allow <codes>... --json` and `sideby network on --json` without `--yes` to show me the change, and add `--yes` after I agree. Tell me: only sessions sideby starts are checked; in Codex I trust `network-hook` once in `/hooks`; `sideby run <account> --ignore-network` skips it once. If something was blocked, help me check the proxy (is it on, which node) first, then run `sideby network check --json` to confirm. It guards against proxy accidents; it does not make use from an unsupported region allowed, and never help hide where I am (time zone, fingerprints).",
-        pNetworkDiagnose:
-          'Explain these facts only. A reachable TCP listener does not prove that HTTP CONNECT, SOCKS or the upstream proxy works. For a SOCKS or HTTPS proxy, say that Guard currently supports HTTP CONNECT only and suggest configuring an HTTP proxy or a direct connection. If a fresh egress country is needed, ask me to run `sideby network check --json` myself. Do not change the network, configuration, code or files, do not switch the exit, and do not run any write command.',
-        pHandoff:
-          'Run `sideby handoff status --json` and `sideby quota --json` first to see where each account gets its quota and how much is used. Change settings only with `sideby handoff enable …` or `sideby config set handoff.<key> <value>`; show me the preview without `--yes` first, and add `--yes` only after I agree. Put accounts without quota data last in the order, and tell me how to make them show it.',
-        cAccount: 'Account: ',
-        cFamily: 'Family: ',
-        cFindings: 'Health check findings:',
-        cQuota: 'Quota reason: ',
-        cVersion: 'sideby version: ',
-        cTheme: 'Theme now: ',
-        cCustom: 'Custom terminal command now: ',
-        cTerminals: 'Supported terminals installed here: ',
-        cNoTerminals: 'No supported terminal is installed here',
-        cLang: 'Panel language: English (talk to me in English)',
-        r1: 'Use the sideby skill; its references/ai-tasks.md says how. If the skill is not installed, ask me first, and with my yes run `npx skills add Adonis0123/sideby -g`.',
-        r1ReadOnly:
-          'If the sideby skill is installed, read its references/ai-tasks.md. If not, just say so; do not install it or run any other write command.',
-        r2: 'Show me the preview of any command that changes files; add `--yes` only after I agree.',
-        rReadOnly:
-          'This is a fixed read-only task: do not change the network, configuration, code or files, switch the exit, or automatically run an online check.',
-        r3: 'Never sign in for me and never ask me to send you an API key: I enter keys myself with `sideby key <account>`.',
-        pFix: 'Run `sideby doctor --json` first; `sideby doctor --fix` fixes what it can by itself. When you are done, run `sideby doctor` and tell me what is left.',
-        pQuota: 'Use `sideby quota --json` and `sideby doctor --json` to see why.',
-        pAccount:
-          "Take addresses, model names and variables from the vendor's official docs. When the account exists, have me enter the key with `sideby key <account>`, then try it with `sideby try <account>`. For a subscription sign-in, have me click Sign in in the Panel or run `sideby login <account>` myself.",
-        pHost:
-          'Start with `sideby plugins new <id>`; note the Host version and the date with every fact you gather; check it with `sideby plugins check <id>` and try it in a demo HOME.',
-        pPlugin:
-          'Follow the plugins guide in the sideby repository (docs/guide/plugins.md); check it with `sideby plugins check <id>`.',
-        pTheme:
-          'Run `sideby theme --json` first to see the Themes and the one in use, then ask me what feel I want; if I give you a screenshot, a website or a brand color, take the colors from it. Write a Theme File (JSON, colors only, never code): `{"schemaVersion":1,"name":"…","base":"teal", "leaf", "celeste", "claude" or "codex","accent":"#rrggbb","light":{…},"dark":{…}}`; usually `base` and `accent` are enough, and `light` / `dark` hold only the tokens to change (`sideby theme export teal` shows them all). Keep it in the current folder, run `sideby theme check <file>` and change what fails to the suggested values until every pair passes, then run `sideby theme preview <file>` so I can look at it in the Panel. Only when I like it, run `sideby theme import <file>` and `sideby theme use <name>`; otherwise keep changing it. `sideby theme use --undo` goes back at any time.',
-        pTerminal:
-          "Ask me which terminal I use first. Read only that terminal's official docs and its `--help` to find how it opens a new window that runs one command in a given folder, and note the version you read. Write it as a template: `{cmd}` is the command and `{cwd}` the folder; sideby fills them in as separate arguments, no shell runs it. Save it with `sideby terminal --custom '<template>'`, which changes sideby's settings, so ask me first. Then have me click Let AI do it in the Panel once to try it; if it does not open, look at the error with me and fix the template.",
-        share:
-          'When it works, ask me whether to share the improvement with sideby. Only with my yes, follow the CONTRIBUTING.md of the sideby repository to open a pull request, and first remove my own account names, paths and emails.',
-        shareTerminal:
-          'When it works, ask me whether to make this terminal built into sideby. Only with my yes, add a row to the terminal table in src/core/terminal.ts of the sideby repository with tests, follow its CONTRIBUTING.md to open a pull request, and first remove my own account names, paths and emails.',
-      }
+  const L = {
+    task: 'What to do',
+    context: 'Context',
+    rules: 'Rules',
+    pointers: 'Pointers',
+    says: 'In my words: ',
+    free: 'Ask me what I want to do with sideby, then do it for me.',
+    fix: "Fix the problems below that sideby's health check cannot fix by itself.",
+    quota: 'sideby shows no quota' + (account ? ' for ' + account : '') + '. Find out why and make it show.',
+    account:
+      'Help me add a ' +
+      (family ? family + ' ' : '') +
+      'account to sideby (a subscription, or an API address).',
+    host: 'Help me add an AI coding tool (Host) that sideby does not support yet, first as a local Family Plugin.',
+    plugin: 'Help me write a sideby plugin or hook.',
+    theme: 'Help me pick a set of colors (a Theme) for the sideby Panel.',
+    terminal: 'Help sideby open AI Tasks in the terminal I use: write a custom terminal command.',
+    handoff:
+      "Help me tune sideby's Auto Handoff: from my accounts, recommend when to hand over (the threshold) and in what order.",
+    menubar: "I can't see sideby's quota icon in the macOS menu bar. Find out why and make it show.",
+    hotkey:
+      "Pick a shortcut for sideby's menu bar menu that is easy to press with one hand and that nothing else uses, and set it for me.",
+    pHotkey:
+      'Run `sideby menubar hotkey --json` first to see the current shortcut. Then find the combinations already taken on this Mac: the system shortcuts with enabled 1 in `defaults read com.apple.symbolichotkeys AppleSymbolicHotKeys`, and the apps in /Applications that usually hold a global shortcut (Raycast, Alfred, ChatGPT, Claude and the like), judged by their default shortcuts; do not open their config files (they may hold keys), and ask me when unsure. Ask which hand I use and which shortcuts I press often, then recommend 2 or 3 combinations that are easy to press and free (two keys are easiest, such as ⌥X; each needs ⌥, ⌘ or ⌃), and say what each takes away (⌥X no longer types ≈). Once I pick one, run `sideby menubar hotkey <keys>`: it works within seconds, with no restart; then ask me to press it and check the menu opens. If nothing happens another app took it first, so try the next. Never change the shortcuts of macOS or another app.',
+    pMenubar:
+      'Run `sideby menubar --json` first. `state` is `off`: it was turned off (often with "Hide from Menu Bar…" in its menu); show me the preview of `sideby menubar on`, and add `--yes` after I agree. `state` is `on` with `loaded: false`: macOS is not running it; `sideby menubar on --yes` only starts it again and changes no file. `loaded: true`: it runs but is hidden; check in turn whether the menu bar is too full or the notch covers it (hold ⌘ and drag icons), whether a menu bar organizer such as Ice, Bartender or Hidden Bar tucked it away (look in /Applications, and tell me where in its settings to move sideby, shown as osascript, out), and, on macOS 26 and later, whether osascript is allowed under System Settings › Menu Bar. The shortcut in `hotkey.label` opens the menu from anywhere, which shows it is running. Never end or restart a process that is not sideby\'s.',
+    cHandoff: 'Auto Handoff now (from `sideby handoff status --json`):',
+    network:
+      "Help me set up sideby's network check: stop Claude and Codex when my requests would leave from a country I did not allow (for example when the proxy stopped or a node in the wrong country is picked).",
+    'network-diagnose':
+      'Explain the current network problem and the most likely next step from the offline diagnosis facts below.',
+    cNetwork: 'Network check now (from `sideby network --json`):',
+    cNetworkDiagnose: 'Offline diagnosis (from `sideby network diagnose --json`):',
+    update:
+      'Bring sideby and its skill up to date: the Panel showed an error while checking for or installing an update. Find out why and fix it.',
+    cUpdate: 'The error the Panel showed: ',
+    pUpdate:
+      'Run `sideby update --json` first to see whether it reaches npm, the latest version and how sideby is installed (`canRun`). When it cannot reach npm, check the network: behind a proxy, whether the terminal that starts sideby has `HTTPS_PROXY` and the proxy is on; in mainland China the mirror `SIDEBY_UPDATE_REGISTRY=https://registry.npmmirror.com` helps, but ask me before writing it into a shell config file. When it can update, `sideby update --json` already shows the change (exit 10); run `sideby update --yes --json` after I agree. When `canRun` is false (npx, a project dependency, a global folder I cannot write), give me the `command` from its output and tell me where to run it. A skill newer than sideby is fine: updating sideby is enough. Finish with `sideby update --json` again to confirm sideby and the skill are current.',
+    pNetwork:
+      "Run `sideby network check --json` first and tell me where each address's requests leave from now. Ask me which countries to allow; never decide for me, and never add the current country because it is current (on a wrong network that is the wrong one). Once I say, run `sideby network allow <codes>... --json` and `sideby network on --json` without `--yes` to show me the change, and add `--yes` after I agree. Tell me: only sessions sideby starts are checked; in Codex I trust `network-hook` once in `/hooks`; `sideby run <account> --ignore-network` skips it once. If something was blocked, help me check the proxy (is it on, which node) first, then run `sideby network check --json` to confirm. It guards against proxy accidents; it does not make use from an unsupported region allowed, and never help hide where I am (time zone, fingerprints).",
+    pNetworkDiagnose:
+      'Explain these facts only. A reachable TCP listener does not prove that HTTP CONNECT, SOCKS or the upstream proxy works. For a SOCKS or HTTPS proxy, say that Guard currently supports HTTP CONNECT only and suggest configuring an HTTP proxy or a direct connection. If a fresh egress country is needed, ask me to run `sideby network check --json` myself. Do not change the network, configuration, code or files, do not switch the exit, and do not run any write command.',
+    pHandoff:
+      'Run `sideby handoff status --json` and `sideby quota --json` first to see where each account gets its quota and how much is used. Change settings only with `sideby handoff enable …` or `sideby config set handoff.<key> <value>`; show me the preview without `--yes` first, and add `--yes` only after I agree. Put accounts without quota data last in the order, and tell me how to make them show it.',
+    cAccount: 'Account: ',
+    cFamily: 'Family: ',
+    cFindings: 'Health check findings:',
+    cQuota: 'Quota reason: ',
+    cVersion: 'sideby version: ',
+    cTheme: 'Theme now: ',
+    cCustom: 'Custom terminal command now: ',
+    cTerminals: 'Supported terminals installed here: ',
+    cNoTerminals: 'No supported terminal is installed here',
+    cLang:
+      input.lang === 'zh'
+        ? 'Panel language: Chinese (talk to me in Chinese)'
+        : 'Panel language: English (talk to me in English)',
+    r1: 'Use the sideby skill; its references/ai-tasks.md says how. If the skill is not installed, ask me first, and with my yes run `npx skills add Adonis0123/sideby -g`.',
+    r1ReadOnly:
+      'If the sideby skill is installed, read its references/ai-tasks.md. If not, just say so; do not install it or run any other write command.',
+    r2: 'Show me the preview of any command that changes files; add `--yes` only after I agree.',
+    rReadOnly:
+      'This is a fixed read-only task: do not change the network, configuration, code or files, switch the exit, or automatically run an online check.',
+    r3: 'Never sign in for me and never ask me to send you an API key: I enter keys myself with `sideby key <account>`.',
+    pFix: 'Run `sideby doctor --json` first; `sideby doctor --fix` fixes what it can by itself. When you are done, run `sideby doctor` and tell me what is left.',
+    pQuota: 'Use `sideby quota --json` and `sideby doctor --json` to see why.',
+    pAccount:
+      "Take addresses, model names and variables from the vendor's official docs. When the account exists, have me enter the key with `sideby key <account>`, then try it with `sideby try <account>`. For a subscription sign-in, have me click Sign in in the Panel or run `sideby login <account>` myself.",
+    pHost:
+      'Start with `sideby plugins new <id>`; note the Host version and the date with every fact you gather; check it with `sideby plugins check <id>` and try it in a demo HOME.',
+    pPlugin:
+      'Follow the plugins guide in the sideby repository (docs/guide/plugins.md); check it with `sideby plugins check <id>`.',
+    pTheme:
+      'Run `sideby theme --json` first to see the Themes and the one in use, then ask me what feel I want; if I give you a screenshot, a website or a brand color, take the colors from it. Write a Theme File (JSON, colors only, never code): `{"schemaVersion":1,"name":"…","base":"teal", "leaf", "celeste", "claude" or "codex","accent":"#rrggbb","light":{…},"dark":{…}}`; usually `base` and `accent` are enough, and `light` / `dark` hold only the tokens to change (`sideby theme export teal` shows them all). Keep it in the current folder, run `sideby theme check <file>` and change what fails to the suggested values until every pair passes, then run `sideby theme preview <file>` so I can look at it in the Panel. Only when I like it, run `sideby theme import <file>` and `sideby theme use <name>`; otherwise keep changing it. `sideby theme use --undo` goes back at any time.',
+    pTerminal:
+      "Ask me which terminal I use first. Read only that terminal's official docs and its `--help` to find how it opens a new window that runs one command in a given folder, and note the version you read. Write it as a template: `{cmd}` is the command and `{cwd}` the folder; sideby fills them in as separate arguments, no shell runs it. Save it with `sideby terminal --custom '<template>'`, which changes sideby's settings, so ask me first. Then have me click Let AI do it in the Panel once to try it; if it does not open, look at the error with me and fix the template.",
+    share:
+      'When it works, ask me whether to share the improvement with sideby. Only with my yes, follow the CONTRIBUTING.md of the sideby repository to open a pull request, and first remove my own account names, paths and emails.',
+    shareTerminal:
+      'When it works, ask me whether to make this terminal built into sideby. Only with my yes, add a row to the terminal table in src/core/terminal.ts of the sideby repository with tests, follow its CONTRIBUTING.md to open a pull request, and first remove my own account names, paths and emails.',
+  }
   const task = AI_TASK_KINDS.indexOf(input.task as AiTaskKind) >= 0 ? input.task : 'free'
   const fixedReadOnly = task === 'network-diagnose'
   const sentence = (L as Record<string, string>)[task] || L.free
@@ -2035,7 +1953,7 @@ export function taskPrompt(
     task === 'network-diagnose' ? 'pNetworkDiagnose' : 'p' + task.charAt(0).toUpperCase() + task.slice(1)
   const pointer = (L as Record<string, string>)[pointerKey]
   const parts = [L.task + '\n' + what, L.context + '\n' + facts.join('\n')]
-  const attached = fixedReadOnly ? '' : attachedSection(input.attachments || [], input.lang)
+  const attached = fixedReadOnly ? '' : attachedSection(input.attachments || [])
   if (attached) parts.push(attached)
   parts.push(
     L.rules +

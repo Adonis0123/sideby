@@ -400,13 +400,20 @@ describe('Pending Decisions by Project, with replies in the session (ADR-0078)',
   it('knows every note sideby puts into a session, in both languages', () => {
     const state = { on: true, reason: 'manual' as const, until: '2026-11-16T08:00:00.000Z' }
     const now = new Date('2026-11-16T01:00:00.000Z')
-    for (const zh of [false, true]) {
-      for (const waited of [undefined, 10]) {
-        assert.equal(typedReply(stopReason(state, now, zh, true, waited)), false)
-        assert.equal(typedReply(questionReason(state, now, zh, true, waited)), false)
-      }
-      assert.equal(typedReply(retryMessage('server_error', 'Overloaded', 1, zh)), false)
+    for (const waited of [undefined, 10]) {
+      assert.equal(typedReply(stopReason(state, now, true, waited)), false)
+      assert.equal(typedReply(questionReason(state, now, true, waited)), false)
     }
+    assert.equal(typedReply(retryMessage('server_error', 'Overloaded', 1)), false)
+    // As sideby wrote them in Chinese before ADR-0134; old session records hold them.
+    for (const old of [
+      '没人能回答：sideby 无人值守已开启（到 16:00），sideby 已替用户记下你的问题，用户回来会看到。不要等回复，也不要再问。',
+      '未显示：sideby 无人值守已开启（到 16:00），现在没人能回答，sideby 已替用户记下这个问题，用户回来会看到。',
+      '10 分钟没人回复你的问题：sideby 无人值守已开启（到 16:00），sideby 已替用户记下你的问题，用户回来会看到。这条不是用户的回复。',
+      '10 分钟没人回答：sideby 无人值守已开启（到 16:00），会话不再等回答，sideby 已替用户记下这个问题，用户回来会看到。',
+      'sideby 无人值守：你上一个回合因为暂时性的错误中断了（server_error: Overloaded），没人在，sideby 让会话接着做（第 1 次，最多 3 次）。',
+    ])
+      assert.equal(typedReply(old), false, old)
     for (const waited of [undefined, 10])
       assert.equal(typedReply(permissionReason(state, now, true, waited)), false)
     assert.equal(typedReply(reminderMessage({ tasks: [], since: now.toISOString(), now, every: 30 })), false)

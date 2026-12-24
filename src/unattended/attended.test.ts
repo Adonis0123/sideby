@@ -319,7 +319,7 @@ describe('Attended Sessions (unattended-hook on UserPromptSubmit)', () => {
             ['<task-notification>\n<task-id>b1</task-id>\n<status>failed</status>', {}],
             ['<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>', {}],
             [deliveredText('0a47374f', undefined, 'hello', []), {}],
-            [pasteLine('0a47374f', '/state/messages/x.md', 0, 'en'), {}],
+            [pasteLine('0a47374f', '/state/messages/x.md', 0), {}],
             ['Read the brief at /tmp/b.md and continue.', { env: { SIDEBY_LAUNCH_PROMPTS: launch } }],
             ['  Read the brief at   /tmp/b.md and continue.\n', { env: { SIDEBY_LAUNCH_PROMPTS: launch } }],
             // A launch prompt after 64 other values: too many to list, so the session counts none.

@@ -206,8 +206,9 @@ describe('unattended hook', () => {
           await turnOn(h)
           const r = await run(h, ['codex', 'PreToolUse'], ask('request_user_input'), { LANG: 'zh_CN.UTF-8' })
           assert.equal(r.code, 2)
-          assert.match(r.err, /无人值守已开启/)
-          assert.match(r.err, /用户自己的规则或项目文档已对这类操作常设授权的，照那份授权做/)
+          assert.match(r.err, /sideby's Unattended Mode is on/)
+          assert.match(r.err, /Write the report and any `defer` text in the user's language/)
+          assert.doesNotMatch(r.err, /\p{Script=Han}/u, 'ADR-0134')
           assert.equal((await listPendingDecisions(resolvePaths(h.env).stateDir))[0]?.family, 'codex')
           assert.deepEqual(await run(h, ['codex', 'PreToolUse'], bash('rm -f $D/*')), { code: 0, err: '' })
           assert.equal((await run(h, ['codex', 'PreToolUse'], ask())).code, 0)
@@ -231,11 +232,12 @@ describe('unattended hook', () => {
       assert.match(q.err, /only for a hard-to-undo action this question did not already cover/)
       const stop = await run(h, ['claude', 'Stop'], stopInput(ASKED), { LANG: 'zh_CN.UTF-8' })
       const stopKept = (await listPendingDecisions(dir)).find((d) => d.text.includes('旧接口'))
-      assert.ok(stop.out?.includes(`（${stopKept!.id}）`), stop.out)
-      assert.match(stop.out ?? '', /只有问题没覆盖到的难撤回操作/)
+      assert.ok(stop.out?.includes(`(${stopKept!.id})`), stop.out)
+      assert.match(stop.out ?? '', /only for a hard-to-undo action your question did not already cover/)
       const p = await run(h, ['claude', 'PermissionRequest'], permission('rm -rf build'))
       const permKept = (await listPendingDecisions(dir)).find((d) => d.kind === 'permission')
       assert.ok(p.out?.includes(`(${permKept!.id})`), p.out)
+      assert.match(p.out ?? '', /Write the report and any `defer` text in the user's language/)
     })
   })
 
@@ -547,7 +549,7 @@ describe('unattended hook', () => {
 })
 
 describe('unattended hook at the end of a turn', () => {
-  it('keeps a turn that ended on a question going once, with the reason, for Claude and Codex, in both languages', async () => {
+  it('keeps a turn that ended on a question going once, with the reason, for Claude and Codex, in English under any locale', async () => {
     await inCase(
       'keeps a turn that ended on a question going once, with the reason, and keeps the question',
       async () => {
@@ -592,7 +594,7 @@ describe('unattended hook at the end of a turn', () => {
         })
       },
     )
-    await inCase('says it in Chinese, and does the same for Codex', async () => {
+    await inCase('stays English under a Chinese locale, and does the same for Codex', async () => {
       await withFakeHome(async (h) => {
         await turnOn(h)
         const r = await run(h, ['codex', 'Stop'], stopInput('Want me to open the PR now?'), {
@@ -601,9 +603,9 @@ describe('unattended hook at the end of a turn', () => {
         assert.equal(r.code, 0)
         const answer = JSON.parse(r.out!)
         assert.equal(answer.decision, 'block')
-        assert.match(answer.reason, /没人能回答/)
-        assert.match(answer.reason, /用户自己的规则或项目文档已对这类操作常设授权的，照那份授权做/)
-        assert.match(answer.reason, /最终汇报/)
+        assert.match(answer.reason, /Nobody is here to answer/)
+        assert.match(answer.reason, /Write the report and any `defer` text in the user's language\.$/)
+        assert.doesNotMatch(answer.reason, /\p{Script=Han}/u, 'ADR-0134')
         assert.equal((await listPendingDecisions(resolvePaths(h.env).stateDir))[0]?.family, 'codex')
       })
     })
@@ -827,7 +829,7 @@ const retry = async (
 }
 
 describe('unattended hook after a turn failed for a passing reason (Turn Retry)', () => {
-  it('counts failures per session, waits longer each time and wakes the session with exit 2, then leaves it for the user after three, in both languages', async () => {
+  it('counts failures per session, waits longer each time and wakes the session with exit 2, then leaves it for the user after three, in English under any locale', async () => {
     await inCase(
       'waits longer each time and wakes the session with exit 2, then leaves it for the user after three',
       async () => {
@@ -906,13 +908,13 @@ describe('unattended hook after a turn failed for a passing reason (Turn Retry)'
         })
       },
     )
-    await inCase('says it in Chinese', async () => {
+    await inCase('stays English under a Chinese locale', async () => {
       await withFakeHome(async (h) => {
         await turnOn(h)
         const r = await retry(h, failed('server_error', OVERLOADED), { env: { LANG: 'zh_CN.UTF-8' } })
         assert.equal(r.code, 2)
-        assert.match(r.err, /暂时性的错误/)
-        assert.match(r.err, /第 1 次，最多 3 次/)
+        assert.match(r.err, /failed for a passing reason/)
+        assert.match(r.err, /retry 1 of 3\).*Answer the user in the language they write in\./)
       })
     })
   })

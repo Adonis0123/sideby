@@ -64,7 +64,7 @@ export interface LiveSession {
   orcaSessionId?: string
   /** The command that resumes the Session in the Account that holds it. */
   resumeCommand: string
-  /** The Session Reference in English, as `sessionCopyText(s, 'reference', 'en')` gives it. */
+  /** The Session Reference in English, as `sessionCopyText(s, 'reference')` gives it. */
   reference: string
   /** The Run of a local orchestrator the Session works for (spec §3.32 step 2b); set by `withRuns`, not the readers. */
   run?: SessionRun
@@ -164,7 +164,7 @@ export function toLiveSession(account: Account, accountLabel: string, raw: RawLi
     ...(raw.orcaSessionId ? { orcaSessionId: raw.orcaSessionId } : {}),
     resumeCommand: raw.resumeCommand ?? resumeCommandFor(account.family, account.ref, raw.sessionId),
   }
-  return { ...s, reference: referenceText(s, 'en') }
+  return { ...s, reference: referenceText(s) }
 }
 
 const time = (s: LiveSession) => Date.parse(s.updatedAt ?? s.startedAt ?? '') || 0
@@ -325,8 +325,8 @@ export async function listAndRecordSessions(
 }
 
 /** The text a copy button copies: the Session Reference (default), the bare id, or the resume command. */
-export function sessionCopyText(s: LiveSession, as: SessionCopyAs, lang: 'en' | 'zh'): string {
+export function sessionCopyText(s: LiveSession, as: SessionCopyAs): string {
   if (as === 'id') return s.sessionId
   if (as === 'resume') return s.resumeCommand
-  return referenceText(s, lang)
+  return referenceText(s)
 }

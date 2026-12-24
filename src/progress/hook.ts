@@ -150,7 +150,7 @@ export function reminderMessage(o: {
   const minutes = Math.max(1, Math.round((o.now.getTime() - since) / 60_000))
   return [
     `${PROGRESS_MARK} you are waiting on background work (${taskList(o.tasks)}), since ${hhmm(since)}, ${minutes} ${minutes === 1 ? 'minute' : 'minutes'} as of this reminder.`,
-    'Tell the user in one or two sentences what you are waiting for, how long it has been, and whether there is new output (look only if that is quick), then end your turn.',
+    'Tell the user, in the language they write in, in one or two sentences what you are waiting for, how long it has been, and whether there is new output (look only if that is quick), then end your turn.',
     'Do not start new work or stop the tasks.',
     `sideby sends this every ${o.every} ${o.every === 1 ? 'minute' : 'minutes'} while background work runs; if the user asks how to stop it, the command is \`sideby progress off\`.`,
   ].join(' ')

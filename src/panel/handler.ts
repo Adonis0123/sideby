@@ -1085,7 +1085,7 @@ function readBody(req: IncomingMessage): Promise<unknown> {
 }
 
 // Session History (spec §3.33, ADR-0042): the page's filters, checked here, and the rows it gets with `~` paths and
-// a Session Reference in the Panel's language. The continue command stays as typed, so a paste works anywhere.
+// a Session Reference. The continue command stays as typed, so a paste works anywhere.
 const HISTORY_SINCE = new Set(['today', '7d', '30d', 'all'])
 const HISTORY_GROUPS = new Set(['project', 'category', 'account', 'family', 'day', 'none'])
 type HistoryModule = typeof import('../core/history.ts')
@@ -1138,24 +1138,21 @@ function historyQuery(body: Record<string, unknown>): HistoryQueryIn {
 /** Project group keys go out with `~` like every path on the page, and come back the same way. */
 const untildify = (p: string, home: string) => (p === '~' || p.startsWith('~/') ? home + p.slice(1) : p)
 
-function historyView(s: HistorySessionOut, home: string, lang: 'en' | 'zh'): HistorySessionOut {
+function historyView(s: HistorySessionOut, home: string): HistorySessionOut {
   return {
     ...s,
     cwd: tildify(s.cwd, home),
     project: tildify(s.project, home),
     transcript: tildify(s.transcript, home),
-    reference: referenceText(
-      {
-        accountLabel: s.accountLabel,
-        sessionId: s.sessionId,
-        title: s.title,
-        cwd: s.cwd,
-        transcript: s.transcript,
-        guessed: false,
-        resumeCommand: s.resumeCommand,
-      },
-      lang,
-    ),
+    reference: referenceText({
+      accountLabel: s.accountLabel,
+      sessionId: s.sessionId,
+      title: s.title,
+      cwd: s.cwd,
+      transcript: s.transcript,
+      guessed: false,
+      resumeCommand: s.resumeCommand,
+    }),
   }
 }
 
@@ -3137,12 +3134,11 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
       },
     },
     // Sessions (spec §3.32, ADR-0039): what every Account is running now, read only, with the texts its copy buttons
-    // copy in the Panel's language. Polled every few seconds, so it runs beside the write queue.
+    // copy. Polled every few seconds, so it runs beside the write queue.
     '/api/sessions': {
       writes: () => false,
       queued: false,
-      async run(body) {
-        const lang = body.lang === 'zh' ? 'zh' : 'en'
+      async run() {
         const raw = await coalesce('sessions', async () => {
           const rt = await getRuntime()
           const listed = await liveSessions(rt)
@@ -3208,9 +3204,9 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
                 : {}),
               ...(tabs.has(s.sessionId) ? { orca: true as const } : {}),
               copy: {
-                reference: copyText(s, 'reference', lang),
-                id: copyText(s, 'id', lang),
-                resume: copyText(s, 'resume', lang),
+                reference: copyText(s, 'reference'),
+                id: copyText(s, 'id'),
+                resume: copyText(s, 'resume'),
               },
             }),
           ),
@@ -3225,7 +3221,6 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
       queued: false,
       async run(body) {
         return coalesce(`history:${JSON.stringify(body)}`, async () => {
-          const lang = body.lang === 'zh' ? 'zh' : 'en'
           const rt = await getRuntime()
           const home = rt.paths.home
           const h = await history()
@@ -3243,7 +3238,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           return {
             ...r,
             sessions: r.sessions.map((x) => {
-              const v = historyView(x, home, lang)
+              const v = historyView(x, home)
               return v.group === undefined ? v : { ...v, group: key(v.group) }
             }),
             ...(r.groups ? { groups: r.groups.map((g) => ({ ...g, key: key(g.key) })) } : {}),
@@ -3284,7 +3279,6 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         const before = body.before
         if (before !== undefined && (typeof before !== 'number' || !Number.isInteger(before) || before < 0))
           throw new HttpError(400, '"before" must be a whole number')
-        const lang = body.lang === 'zh' ? 'zh' : 'en'
         const rt = await getRuntime()
         const home = rt.paths.home
         const account = optString(body, 'account')
@@ -3292,7 +3286,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           ...(before === undefined ? {} : { before }),
           ...(account ? { account } : {}),
         })
-        return { ...r, session: historyView(r.session, home, lang) }
+        return { ...r, session: historyView(r.session, home) }
       },
     },
     // WHY: ADR-0098 opens a historical session in Orca Chat (for agy) or in-place in a terminal, omitting raw orcaSessionId.
@@ -3332,7 +3326,6 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
       queued: false,
       async run(body) {
         dropIdleScans()
-        const lang = body.lang === 'zh' ? 'zh' : 'en'
         const rt = await getRuntime()
         const home = rt.paths.home
         const job = optString(body, 'job')
@@ -3348,7 +3341,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           if (scan.finished) toolScans.delete(job)
           return {
             job,
-            hits: scan.hits.map((x) => historyView(x, home, lang)),
+            hits: scan.hits.map((x) => historyView(x, home)),
             done: scan.done,
             total: scan.total,
             finished: scan.finished,
@@ -3527,7 +3520,6 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           throw new HttpError(400, `The message is over ${MAX_MESSAGE_TEXT} characters; shorten it.`)
         const ids = uploadIds(body)
         if (!text && !ids.length) throw new HttpError(400, 'Write a message or add a screenshot first.')
-        const lang = body.lang === 'zh' ? 'zh' : 'en'
         const rt = await getRuntime()
         const images = ids.length ? await stagedAttachments(rt.paths, ids) : []
         if (images.some((f) => f.kind !== 'image')) throw new HttpError(415, IMAGE_ONLY)
@@ -3537,7 +3529,6 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         const receipt = await sendTo(rt, id, {
           text,
           images: images.map((f) => f.path),
-          lang,
           fromUser: true,
         })
         // The Message has its own copies now; the staged ones would only wait a day to be cleared.

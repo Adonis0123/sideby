@@ -99,9 +99,9 @@ describe('network hook', () => {
           await runNetworkHook(['codex', 'PreToolUse'], env2, bad, { fetcher: trace('HK'), print: 'p' }),
           2,
         )
-        assert.match(bad.lines.join(''), /香港（HK）/)
+        assert.match(bad.lines.join(''), /exits in HK/)
         assert.match(bad.lines.join(''), /direct/)
-        assert.match(bad.lines.join(''), /旧会话可能要重开/)
+        assert.match(bad.lines.join(''), /older session may need restarting/)
         assert.match(bad.lines.join(''), /sideby run cc008 --ignore-network/)
       })
     })
@@ -228,7 +228,7 @@ describe('network hook', () => {
             2,
             'HK',
           )
-          assert.match(hk.lines.join(''), /新加坡（SG）/)
+          assert.match(hk.lines.join(''), /not an allowed country \(US, SG\)/)
         })
       },
     )
@@ -298,14 +298,17 @@ describe('network hook', () => {
           const env = sessionEnv(h.path('net'), 'US')
           await writeGuard(env, { version: 2, guard: true, allow: ['US'] })
           const noRequest = async () => assert.fail('a newer format asks nothing')
-          for (const event of ['UserPromptSubmit', 'PreToolUse']) {
+          for (const [event, version] of [
+            ['UserPromptSubmit', /版本 2/],
+            ['PreToolUse', /version 2/],
+          ] as const) {
             const err = sink()
             assert.equal(
               await runNetworkHook(['claude', event], env, err, { fetcher: noRequest, print: 'p' }),
               2,
               event,
             )
-            assert.match(err.lines.join(''), /版本 2/, event)
+            assert.match(err.lines.join(''), version, event)
             assert.match(err.lines.join(''), /sideby update/, event)
           }
           await runNetworkHook(['claude', 'UserPromptSubmit'], env, sink(), {
@@ -386,19 +389,27 @@ describe('network hook', () => {
         assert.match(err.lines.join(''), /no answer within 3 seconds/)
       })
     })
-    await inCase('says how long it tried in Chinese too', async () => {
-      await withFakeHome(async (h) => {
-        const err = sink()
-        const time = fakeTime()
-        const deps = { fetcher: async () => time.timeout(), print: 'p', now: time.now, sleep: time.sleep }
-        assert.equal(
-          await runNetworkHook(['claude', 'PreToolUse'], sessionEnv(h.path('net')), err, deps),
-          2,
-          'zh',
-        )
-        assert.match(err.lines.join(''), /试了 5 次（约 30 秒）仍没能确认网络出口（3 秒内没有回应）/)
-      })
-    })
+    await inCase(
+      'says how long it tried in Chinese to the user, and in English to the model (ADR-0134)',
+      async () => {
+        await withFakeHome(async (h) => {
+          for (const [event, says] of [
+            ['UserPromptSubmit', /试了 5 次（约 30 秒）仍没能确认网络出口（3 秒内没有回应）/],
+            [
+              'PreToolUse',
+              /after 5 tries in about 30 s[^\p{Script=Han}]*Tell the user in the language they write in\.\n$/u,
+            ],
+          ] as const) {
+            const err = sink()
+            const time = fakeTime()
+            const deps = { fetcher: async () => time.timeout(), print: 'p', now: time.now, sleep: time.sleep }
+            const env = sessionEnv(h.path(`net-${event}`))
+            assert.equal(await runNetworkHook(['claude', event], env, err, deps), 2, event)
+            assert.match(err.lines.join(''), says, event)
+          }
+        })
+      },
+    )
     await inCase('stops asking when the next try would not fit the budget', async () => {
       await withFakeHome(async (h) => {
         const time = fakeTime()
@@ -519,7 +530,10 @@ describe('network hook: a prompt the Host made itself (spec §3.35)', () => {
           assert.deepEqual(time.waits, [15_000, 30_000])
           const text = held.lines.join('')
           assert.ok(text.includes(`<sideby-held-message>\n${NOTIFICATION}\n</sideby-held-message>`), text)
-          assert.match(text, /扣住/)
+          assert.match(
+            text,
+            /held back a message.*Answer the user in the language they write in\. The message as it was:/,
+          )
           assert.deepEqual(await markers(env[NETWORK_ENV.dir]), [])
           // Nothing outside sideby's own folders: no Host directory is written.
           assert.deepEqual(

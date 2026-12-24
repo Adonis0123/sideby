@@ -39,55 +39,34 @@ export interface HistoryOpenResult {
   detail?: string
 }
 
+/** ADR-0134: English, since the model reads it; `lang` decides only the language it answers in. */
 export function historyContinuationPrompt(
   session: Pick<HistorySession, 'sessionId' | 'title' | 'accountLabel' | 'cwd' | 'cwdGone' | 'resumeCommand'>,
   opts: { transcriptPath?: string; transcriptExists: boolean; fullTranscriptPath?: string; lang: string },
 ): string {
-  const zh = opts.lang === 'zh'
   const title = session.title || session.sessionId.slice(0, 8)
-  const lines: string[] = []
-  if (zh) {
+  const lines = [
+    `Continue the previous Antigravity conversation "${title}" (conversation ID: ${session.sessionId}, account: ${session.accountLabel}).`,
+  ]
+  if (session.cwd) {
     lines.push(
-      `请帮我接续之前的 Antigravity 历史对话「${title}」（会话 ID：${session.sessionId}，账号：${session.accountLabel}）。`,
+      `Original working directory: ${session.cwd}${session.cwdGone ? ' (folder no longer exists)' : ''}`,
     )
-    if (session.cwd) {
-      lines.push(`原工作目录：${session.cwd}${session.cwdGone ? '（该目录已不存在）' : ''}`)
-    }
-    if (opts.transcriptPath && opts.transcriptExists) {
-      lines.push(`历史对话记录文件：${opts.transcriptPath}`)
-      if (opts.fullTranscriptPath) lines.push(`完整记录文件（按需查阅被截断行）：${opts.fullTranscriptPath}`)
-      lines.push(
-        '请先读取上述 transcript.jsonl 了解上下文和上次停下的位置，用几句话简要总结现状，然后等我继续指示。不要在确认前修改文件。',
-      )
-    } else {
-      lines.push(
-        '该历史对话没有找到可读的 transcript.jsonl 文件。请告知我目前没有本地文字记录，并等待我补充背景，或提示我用终端原地恢复命令：',
-      )
-      if (session.resumeCommand) lines.push(session.resumeCommand)
-    }
+  }
+  if (opts.transcriptPath && opts.transcriptExists) {
+    lines.push(`Transcript file: ${opts.transcriptPath}`)
+    if (opts.fullTranscriptPath)
+      lines.push(`Full transcript (for truncated entries if needed): ${opts.fullTranscriptPath}`)
+    lines.push(
+      'Read the transcript.jsonl file first to recover the context and where we left off, give a brief summary of the current state, and wait for my next instruction before editing any files.',
+    )
   } else {
     lines.push(
-      `Continue the previous Antigravity conversation "${title}" (conversation ID: ${session.sessionId}, account: ${session.accountLabel}).`,
+      'No readable transcript.jsonl file was found for this conversation. Let me know no text transcript is available and wait for context, or remind me of the terminal resume command:',
     )
-    if (session.cwd) {
-      lines.push(
-        `Original working directory: ${session.cwd}${session.cwdGone ? ' (folder no longer exists)' : ''}`,
-      )
-    }
-    if (opts.transcriptPath && opts.transcriptExists) {
-      lines.push(`Transcript file: ${opts.transcriptPath}`)
-      if (opts.fullTranscriptPath)
-        lines.push(`Full transcript (for truncated entries if needed): ${opts.fullTranscriptPath}`)
-      lines.push(
-        'Read the transcript.jsonl file first to recover the context and where we left off, give a brief summary of the current state, and wait for my next instruction before editing any files.',
-      )
-    } else {
-      lines.push(
-        'No readable transcript.jsonl file was found for this conversation. Let me know no text transcript is available and wait for context, or remind me of the terminal resume command:',
-      )
-      if (session.resumeCommand) lines.push(session.resumeCommand)
-    }
+    if (session.resumeCommand) lines.push(session.resumeCommand)
   }
+  lines.push(`Talk to me in ${opts.lang === 'zh' ? 'Chinese' : 'English'}.`)
   return lines.join('\n')
 }
 

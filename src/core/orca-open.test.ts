@@ -6,7 +6,7 @@ import { orcaOpen } from './orca-open.ts'
 const REPO = '/demo/code/app'
 const WT = '/demo/orca/workspaces/app/fix-login'
 const COMMAND =
-  "/demo/bin/node /demo/sideby/main.js run claude:work -- -- 'Read /demo/brief.md and follow it.'"
+  "/demo/bin/node /demo/sideby/main.js run claude:work -- -- 'Read /demo/brief.md and follow it. Answer the user in the language the brief names or quotes them in.'"
 
 function fakeOrca(terminals: object[][], worktrees: object[] = []) {
   const calls: string[][] = []

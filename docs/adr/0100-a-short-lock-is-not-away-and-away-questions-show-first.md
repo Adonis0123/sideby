@@ -1,6 +1,6 @@
 # ADR-0100: A Short Lock Is Not Away, and Questions Asked While Away Show First
 
-Date: 2026-12-01 · Status: accepted
+Date: 2026-12-01 · Status: accepted, amended by ADR-0134 (the refusal note is English)
 
 Amends ADR-0094 (Desktop Presence) and ADR-0077 (Answer Wait).
 

@@ -8,6 +8,7 @@ import { withFakeHome } from '../../testing/index.ts'
 import { firstPrompt } from '../handoff/messages.ts'
 import { ASSEMBLED_NOTE, finishBrief, gitSection, UNFINISHED_NOTE } from './handoff-brief.ts'
 import { BRIEF_DONE } from './handoff-chain.ts'
+import { isHandoffBoilerplatePrompt } from './handoff-title.ts'
 
 const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' }
 
@@ -103,5 +104,11 @@ describe('firstPrompt', () => {
     const limit = firstPrompt('claude:008', '/b.md', 'limit')
     assert.match(limit, /check the working tree, git history and any remote state/)
     assert.match(limit, /do not repeat one that already happened/)
+    // ADR-0134: a Brief sideby put together names no language, but quotes the user.
+    assert.match(limit, /Answer the user in the language the brief names or quotes them in\.$/)
+    // Session History still tells it from what a person typed, with and without a task title.
+    assert.equal(isHandoffBoilerplatePrompt(limit), true)
+    const titled = firstPrompt('claude:008', '/b.md', 'limit', { taskTitle: '登录页收尾' })
+    assert.equal(isHandoffBoilerplatePrompt(titled), true)
   })
 })

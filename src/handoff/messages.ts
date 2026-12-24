@@ -1,9 +1,10 @@
 // Text the handoff hook puts in front of the model, and the first prompt of the next session (spec §3.17).
-// English, since Hosts and models read it; complete in itself, so it works without any skill installed.
+// English, since Hosts and models read it (ADR-0134); complete in itself, so it works without any skill installed.
 import { BRIEF_DONE, type WindowReading } from '../core/handoff-chain.ts'
+import { ANSWER_IN_BRIEF_LANGUAGE, ANSWER_IN_USERS_LANGUAGE } from '../core/leaf-util.ts'
 
 const TEMPLATE = [
-  'start with a short `# <task title>` line naming the task',
+  "start with a short `# <task title>` line naming the task in the user's language",
   'the goal of the task',
   'what is done',
   'the remaining steps',
@@ -11,14 +12,14 @@ const TEMPLATE = [
   'the files that matter',
 ].join('; ')
 
-const RULES = `Reference specs, ADRs, commits and diffs by path instead of repeating them, list the skills the next agent should use, and never include keys, passwords or personal data. Copy any standing permission or limit the user gave word for word, saying where it comes from (a file's path, or the user's message), and add no limit the user did not give. When the session's first message is an orchestrator's dispatch (such as an Orca worker preamble with a Task ID, a Dispatch ID and \`orca orchestration\` commands), copy its task and dispatch ids, its terminal handle and the commands it gives for asking and reporting word for word: they are not keys or personal data, and the next account needs them to report back. End the brief with the line ${BRIEF_DONE} once it covers all of this.`
+const RULES = `Write the rest of the brief in English, quote the user's own words in their original language, and name the language the user writes in, so the next agent answers in it. Reference specs, ADRs, commits and diffs by path instead of repeating them, list the skills the next agent should use, and never include keys, passwords or personal data. Copy any standing permission or limit the user gave word for word, untranslated, saying where it comes from (a file's path, or the user's message), and add no limit the user did not give. When the session's first message is an orchestrator's dispatch (such as an Orca worker preamble with a Task ID, a Dispatch ID and \`orca orchestration\` commands), copy its task and dispatch ids, its terminal handle and the commands it gives for asking and reporting word for word: they are not keys or personal data, and the next account needs them to report back. End the brief with the line ${BRIEF_DONE} once it covers all of this.`
 
 const WINDOW_NAMES: Record<string, string> = { '5h': '5-hour', '7d': 'weekly' }
 
 const when = (iso: string) => {
   const t = new Date(iso)
   if (Number.isNaN(t.getTime())) return 'an unknown time'
-  return t.toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' })
+  return t.toLocaleString('en-US', { weekday: 'short', hour: '2-digit', minute: '2-digit' })
 }
 
 /** Which window, how full and when it resets, so nobody mistakes the weekly window for the 5-hour one (ADR-0032). */
@@ -28,11 +29,11 @@ export function windowText(w: WindowReading): string {
 }
 
 export function prepareMessage(brief: string, window: WindowReading): string {
-  return `sideby: this account's ${windowText(window)}. Write a handoff brief to ${brief} now (${TEMPLATE}). ${RULES} Keep it current after each step, then go on with the task. Do not tell the user that the work will move to another account: sideby decides that and tells them itself.`
+  return `sideby: this account's ${windowText(window)}. Write a handoff brief to ${brief} now (${TEMPLATE}). ${RULES} Keep it current after each step, then go on with the task. Do not tell the user that the work will move to another account: sideby decides that and tells them itself. ${ANSWER_IN_USERS_LANGUAGE}`
 }
 
 export function thresholdMessage(brief: string, window: WindowReading): string {
-  return `sideby: this account's ${windowText(window)}. Finish the current step, update the handoff brief at ${brief} (${TEMPLATE}; ${RULES}), then end your turn. sideby will start the next account from that brief.`
+  return `sideby: this account's ${windowText(window)}. Finish the current step, update the handoff brief at ${brief} (${TEMPLATE}; ${RULES}), then end your turn. sideby will start the next account from that brief. ${ANSWER_IN_USERS_LANGUAGE}`
 }
 
 /**
@@ -40,21 +41,21 @@ export function thresholdMessage(brief: string, window: WindowReading): string {
  * and the Brief must carry the background tasks, which stop when sideby ends the session.
  */
 export function idleThresholdMessage(brief: string, window: WindowReading): string {
-  return `sideby: this is sideby Auto Handoff, set up when this session started. While you wait on background work, this account's ${windowText(window)}. Update the handoff brief at ${brief} (${TEMPLATE}; also name each background task still running, what it is doing and where its work lives: they stop when sideby ends this session, so the next account has to pick them up; ${RULES}). Start no new background work, then end your turn. sideby will start the next account from that brief.`
+  return `sideby: this is sideby Auto Handoff, set up when this session started. While you wait on background work, this account's ${windowText(window)}. Update the handoff brief at ${brief} (${TEMPLATE}; also name each background task still running, what it is doing and where its work lives: they stop when sideby ends this session, so the next account has to pick them up; ${RULES}). Start no new background work, then end your turn. sideby will start the next account from that brief. ${ANSWER_IN_USERS_LANGUAGE}`
 }
 
 /** At the threshold when the session cannot write a Brief: sideby puts one together from its records. */
 export function endTurnMessage(window: WindowReading): string {
-  return `sideby: this account's ${windowText(window)}. Finish the current step and end your turn; sideby will start the next account and tell it what you did.`
+  return `sideby: this account's ${windowText(window)}. Finish the current step and end your turn; sideby will start the next account and tell it what you did. ${ANSWER_IN_USERS_LANGUAGE}`
 }
 
 export function stopMessage(brief: string): string {
-  return `sideby: before you stop, update the handoff brief at ${brief} (${TEMPLATE}; ${RULES}), then end your turn.`
+  return `sideby: before you stop, update the handoff brief at ${brief} (${TEMPLATE}; ${RULES}), then end your turn. ${ANSWER_IN_USERS_LANGUAGE}`
 }
 
 /** At session start (Claude): this session may hand its task to another account when the user asks. */
 export function sessionStartMessage(ref: string, brief: string): string {
-  return `sideby: this session runs in ${ref} under sideby with Auto Handoff. If the user wants this task to go on in another account ("continue in cc008", "hand it back to cc008"), do not ask them to start that account: write a handoff brief to ${brief} (${TEMPLATE}; ${RULES}), run \`sideby handoff ready --to <account>\` (an account or short command), tell the user the account it prints, and end your turn. sideby then ends this session and starts that account in this terminal.`
+  return `sideby: this session runs in ${ref} under sideby with Auto Handoff. If the user wants this task to go on in another account ("continue in cc008", "hand it back to cc008"), do not ask them to start that account: write a handoff brief to ${brief} (${TEMPLATE}; ${RULES}), run \`sideby handoff ready --to <account>\` (an account or short command), tell the user the account it prints, and end your turn. sideby then ends this session and starts that account in this terminal. ${ANSWER_IN_USERS_LANGUAGE}`
 }
 
 const WHY = {
@@ -75,7 +76,7 @@ export function firstPrompt(
   opts?: { taskTitle?: string },
 ): string {
   const prefix = opts?.taskTitle ? `Task: ${opts.taskTitle}. ` : ''
-  return `${prefix}This task was handed over from ${fromRef} by sideby because ${WHY[trigger]}. Read ${brief} first, then continue the task it describes. The previous session may have stopped mid-step: check the working tree, git history and any remote state before you repeat an outside action such as a push, a message or a pull request, and do not repeat one that already happened. If the user asks to move the task to another account (back to ${fromRef}, say), run \`sideby handoff ready --to <account>\` and end your turn.`
+  return `${prefix}This task was handed over from ${fromRef} by sideby because ${WHY[trigger]}. Read ${brief} first, then continue the task it describes. The previous session may have stopped mid-step: check the working tree, git history and any remote state before you repeat an outside action such as a push, a message or a pull request, and do not repeat one that already happened. If the user asks to move the task to another account (back to ${fromRef}, say), run \`sideby handoff ready --to <account>\` and end your turn. ${ANSWER_IN_BRIEF_LANGUAGE}`
 }
 
 const clock = (iso: string) =>

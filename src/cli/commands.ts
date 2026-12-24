@@ -12,7 +12,7 @@ import type { HandoffIo } from '../core/handoff-run.ts'
 import type { HandoffDecision } from '../core/handoff-select.ts'
 import type { HandoffChange } from '../core/handoff-status.ts'
 import type { HistoryQuery, HistoryResult } from '../core/history.ts'
-import { shellQuote } from '../core/leaf-util.ts'
+import { ANSWER_IN_BRIEF_LANGUAGE, shellQuote } from '../core/leaf-util.ts'
 import type { LimitResetPlan } from '../core/limit-reset.ts'
 import type { LoginSnapshot } from '../core/login-check.ts'
 import type { ModelChange } from '../core/model-choice.ts'
@@ -4793,16 +4793,6 @@ function sessionStatusText(s: { status: string; reason?: string; unread?: boolea
   return s.status === 'needs-you' ? c.yellow(why ? `${text}: ${why}` : text) : text
 }
 
-/** The language of a copied Session Reference: `--lang`, else the user's locale. */
-function copyLang(a: ParsedArgs, env: Record<string, string | undefined>): 'en' | 'zh' {
-  const flag = a.flags.get('lang')
-  if (flag !== undefined) {
-    if (flag !== 'en' && flag !== 'zh') throw new UsageError('--lang takes en or zh')
-    return flag
-  }
-  return /^zh/i.test(env.LC_ALL || env.LC_MESSAGES || env.LANG || '') ? 'zh' : 'en'
-}
-
 /**
  * `sideby sessions [<account>|<family>]`: the Live Sessions of every Account (spec §3.32);
  * `sideby sessions copy <account|session-id> [--as reference|id|resume]` copies one of them for another AI;
@@ -5178,7 +5168,6 @@ async function sessionsCopy(a: ParsedArgs, args: string[], io: Io, runtime?: Run
   if (as !== 'reference' && as !== 'id' && as !== 'resume')
     throw new UsageError('--as takes reference, id or resume')
   const rt = runtime ?? (await createRuntime())
-  const lang = copyLang(a, rt.env)
   const { listLiveSessions, sessionCopyText } = await import('../core/live-sessions.ts')
   const { copyToClipboard } = await import('../core/live-sessions-copy.ts')
   let s: import('../core/live-sessions.ts').LiveSession
@@ -5212,7 +5201,7 @@ async function sessionsCopy(a: ParsedArgs, args: string[], io: Io, runtime?: Run
     s = picked.session
     handedOverFrom = picked.handedOverFrom
   }
-  const text = sessionCopyText(s, as, lang)
+  const text = sessionCopyText(s, as)
   const program = await copyToClipboard(text, rt.env)
   if (a.flags.has('json')) {
     json(io, {
@@ -5706,10 +5695,9 @@ export async function cmdSend(a: SendArgs, io: Io): Promise<number> {
   if (!target || (!text.trim() && !a.images?.length))
     throw new UsageError('usage: sideby send <account|session> "<text>" [--image <path>]... [--json]')
   const rt = await createRuntime()
-  const lang = copyLang(a, rt.env)
   const { sendMessage } = await import('../core/messages.ts')
   const { copyToClipboard } = await import('../core/live-sessions-copy.ts')
-  const r = await sendMessage(rt, target, { text, images: a.images ?? [], lang })
+  const r = await sendMessage(rt, target, { text, images: a.images ?? [] })
   const copied = r.status === 'paste-needed' ? (await copyToClipboard(r.pasteText, rt.env)) !== null : false
   if (a.flags.has('json')) {
     json(io, { message: r, copied })
@@ -8082,7 +8070,7 @@ async function cmdOrcaOpen(
       throw new UserError(
         `${family} cannot take a first message from sideby; leave out --brief and paste it into the session`,
       )
-    hostArgs = handoff.promptArgs(`Read ${brief} and follow it.`)
+    hostArgs = handoff.promptArgs(`Read ${brief} and follow it. ${ANSWER_IN_BRIEF_LANGUAGE}`)
   }
   const word = (s: string) => (/^[A-Za-z0-9_:./@%+=,-]+$/.test(s) ? s : quote(s))
   const command = [launcher.node, launcher.entry, ...words, ...(hostArgs.length ? ['--', ...hostArgs] : [])]

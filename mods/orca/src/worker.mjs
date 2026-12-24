@@ -415,11 +415,14 @@ export function historyKey(row) {
   return `${row?.account ?? ''}\u0000${row?.sessionId ?? ''}`
 }
 
+/** As in sideby's own references (ADR-0134): the text is English, the answer to the user need not be. */
+const ANSWER_IN_USERS_LANGUAGE = 'Answer the user in the language they write in.'
+
 /** What the panel may show when the clipboard is unavailable: no transcript path, no command (ADR-0116). */
 export function safeHistoryReference(row) {
   const short = extractShortId(row.sessionId) || row.sessionId
   const where = row.cwd ? `, working directory ${row.cwd}` : ''
-  return `${row.accountLabel}'s session ${short} (${row.title})${where}. Find it with: sideby history show ${row.sessionId}`
+  return `${row.accountLabel}'s session ${short} (${row.title})${where}. Find it with: sideby history show ${row.sessionId}. ${ANSWER_IN_USERS_LANGUAGE}`
 }
 
 function mapOrcaChatStatus(state) {
@@ -454,8 +457,8 @@ export function sleepingChatToPanelEntry(agent, opts = {}) {
       ? `Wake and message it with \`orca orchestration send --to ${addressableId} --type question --subject "<subject>" --body "<text>"\`.`
       : `Message it with \`orca orchestration send --to ${addressableId} --type question --subject "<subject>" --body "<text>"\`.`
   const reference = cwd
-    ? `Orca ${account} chat ${addressableId} (${title}), working directory ${cwd}. ${actionHint}`
-    : `Orca ${account} chat ${addressableId} (${title}). ${actionHint}`
+    ? `Orca ${account} chat ${addressableId} (${title}), working directory ${cwd}. ${actionHint} ${ANSWER_IN_USERS_LANGUAGE}`
+    : `Orca ${account} chat ${addressableId} (${title}). ${actionHint} ${ANSWER_IN_USERS_LANGUAGE}`
   const sessionId = `sleeping:${shortId}:${bareId.slice(-4)}`
   const accountBadge = typeof opts.accountBadge === 'string' ? opts.accountBadge : ''
   const bindingState = typeof opts.bindingState === 'string' ? opts.bindingState : ''
@@ -2749,9 +2752,8 @@ export default function activate(orca) {
   orca.panels.handle('sessions.send', async (input) => {
     const sessionId = typeof input?.sessionId === 'string' ? input.sessionId : ''
     const text = typeof input?.text === 'string' ? input.text.trim() : ''
-    const lang = input?.lang === 'zh' ? 'zh' : 'en'
     if (!sessionId || !text) return { ok: false, error: 'Write a message first.' }
-    const res = await deps.sendSessionMessage({ sessionId, text, lang }, controller.signal)
+    const res = await deps.sendSessionMessage({ sessionId, text }, controller.signal)
     if (!res?.ok) return { ok: false, error: res?.error || 'Could not send message.' }
     const pasteLine = typeof res.data?.pasteLine === 'string' ? res.data.pasteLine : ''
     const copied = pasteLine ? await deps.copyText(pasteLine) : false
@@ -2786,7 +2788,6 @@ export default function activate(orca) {
         ...(input?.closed === true ? { closed: true, openChats } : {}),
         limit: Number.isInteger(input?.limit) && input.limit > 0 ? Math.min(input.limit, 500) : HISTORY_LIMIT,
         ...(Number.isInteger(input?.offset) && input.offset > 0 ? { offset: input.offset } : {}),
-        lang: input?.lang === 'zh' ? 'zh' : 'en',
       }
       const res = await deps.listHistory(q, reqCtrl.signal)
       if (reqCtrl.signal.aborted || res?.cancelled) return { ok: false, cancelled: true }
@@ -2854,7 +2855,6 @@ export default function activate(orca) {
       ...(account ? { account } : {}),
       ...(Number.isInteger(input?.before) && input.before >= 0 ? { before: input.before } : {}),
       ...(Number.isInteger(input?.limit) && input.limit > 0 ? { limit: Math.min(input.limit, 200) } : {}),
-      lang: input?.lang === 'zh' ? 'zh' : 'en',
     }
     const res = await deps.showHistory(params, controller.signal)
     if (!res?.ok) return { ok: false, error: res?.error || 'Could not read conversation.', code: res?.code }

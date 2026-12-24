@@ -13,6 +13,7 @@ import type { Runtime } from '../runtime.ts'
 import type { Account, Env } from '../types.ts'
 import { UserError } from './errors.ts'
 import { openRegularFile, ownedFolder, UnsafeFolderError, writeFileAtomic } from './fs-safe.ts'
+import { ANSWER_IN_USERS_LANGUAGE } from './leaf-util.ts'
 import { type LiveSession, listLiveSessions } from './live-sessions.ts'
 import {
   type LiveSessionDeps,
@@ -71,7 +72,6 @@ export interface SendOptions {
   fromSessionId?: string
   /** The user sends it (the Panel): no sender Session is looked for, so it carries no Reply line. */
   fromUser?: boolean
-  lang?: 'en' | 'zh'
 }
 
 /** What sending touches on the machine; tests replace each part. */
@@ -343,11 +343,9 @@ const AI_VARS = [
 
 const runByAi = (env: Env): boolean => AI_VARS.some((name) => Boolean(env[name]?.trim()))
 
-/** The line the user pastes into the target (and keeps for reference when it was delivered). */
-export function pasteLine(id: string, file: string, screenshots: number, lang: 'en' | 'zh'): string {
-  if (lang === 'zh')
-    return `请读取 sideby 存好的消息 ${file}（sideby message ${id}）${screenshots ? '，以及里面列出的截图' : ''}。`
-  return `Read the message sideby kept for you at ${file} (sideby message ${id})${screenshots ? ' and the screenshots it lists' : ''}.`
+/** The line the user pastes into the target (and keeps for reference when it was delivered); English (ADR-0134). */
+export function pasteLine(id: string, file: string, screenshots: number): string {
+  return `Read the message sideby kept for you at ${file} (sideby message ${id})${screenshots ? ' and the screenshots it lists' : ''}. ${ANSWER_IN_USERS_LANGUAGE}`
 }
 
 /** The line that tells the receiving AI how to answer a sender sideby identified: `sideby send <its full id>`. */
@@ -412,13 +410,12 @@ export async function sendMessage(
     throw new UserError('the message is empty; write a message or attach a screenshot', {
       code: 'empty',
     })
-  const lang = opts.lang ?? 'en'
   const images = await openImages(paths)
   try {
     return await sendOpened(
       rt,
       target,
-      { text, lang, images, fromSessionId: opts.fromSessionId, fromUser: opts.fromUser === true },
+      { text, images, fromSessionId: opts.fromSessionId, fromUser: opts.fromUser === true },
       deps,
     )
   } finally {
@@ -431,14 +428,13 @@ async function sendOpened(
   target: string,
   opts: {
     text: string
-    lang: 'en' | 'zh'
     images: OpenImage[]
     fromSessionId: string | undefined
     fromUser: boolean
   },
   deps: MessageDeps,
 ): Promise<MessageReceipt> {
-  const { text, lang } = opts
+  const { text } = opts
   const procDeps = deps.procs ?? systemDeps(rt.env)
   const listDeps =
     deps.orcaAgents && !procDeps.orcaAgents ? { ...procDeps, orcaAgents: deps.orcaAgents } : procDeps
@@ -492,7 +488,7 @@ async function sendOpened(
     status: 'stored',
     file,
     attachments,
-    pasteText: pasteLine(id, file, attachments.length, lang),
+    pasteText: pasteLine(id, file, attachments.length),
     sentAt,
     ...(to.transcript ? { transcript: to.transcript } : {}),
   }

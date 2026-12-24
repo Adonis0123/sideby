@@ -783,7 +783,6 @@ describe('suggestName', () => {
 })
 
 describe('fixPrompt', () => {
-  const words = { lead: 'LEAD', hint: 'Hint: ', fixFirst: 'FIRST', check: 'CHECK' }
   const manual = {
     account: 'claude:work',
     item: 'skills',
@@ -802,19 +801,27 @@ describe('fixPrompt', () => {
     'lists the Findings without an automatic fix, asking for doctor --fix first when some have one',
     cases({
       'lists only the Findings without an automatic fix, with their hints': () => {
-        assert.equal(
-          fixPrompt([manual, { ...manual, account: 'grok:lab', hint: undefined }], words),
-          'LEAD\n\n1. [warn] claude:work · skills\n   is a real directory\n   Hint: move it aside\n\n2. [warn] grok:lab · skills\n   is a real directory\n\nCHECK',
+        const out = fixPrompt([manual, { ...manual, account: 'grok:lab', hint: undefined }], 'zh')
+        assert.ok(out.startsWith("sideby's health check found these problems"))
+        // ADR-0134: English, with the language to answer in.
+        assert.ok(
+          out.endsWith(
+            '\n\n1. [warn] claude:work · skills\n   is a real directory\n   Hint: move it aside\n\n2. [warn] grok:lab · skills\n   is a real directory\n\nWhen you are done, run `sideby doctor` and tell me what is left.\n\nTalk to me in Chinese.',
+          ),
+          out,
         )
       },
       'asks for doctor --fix first when some Findings have an automatic fix': () => {
-        const out = fixPrompt([auto, manual], words)
-        assert.ok(out.endsWith('\n\nFIRST\n\nCHECK'))
+        const out = fixPrompt([auto, manual], 'en')
+        assert.match(
+          out,
+          /\n\nFirst run `sideby doctor --fix`[^\n]*\n\nWhen you are done[^\n]*\n\nTalk to me in English\.$/,
+        )
         assert.ok(!out.includes('codex:team'))
       },
       'is empty when every Finding has an automatic fix, or there are none': () => {
-        assert.equal(fixPrompt([auto], words), '')
-        assert.equal(fixPrompt([], words), '')
+        assert.equal(fixPrompt([auto], 'en'), '')
+        assert.equal(fixPrompt([], 'en'), '')
       },
     }),
   )
@@ -1751,73 +1758,50 @@ describe('taskPrompt', () => {
     version: '0.16.1',
   }
   const tasks = ['free', 'fix', 'quota', 'account', 'host', 'plugin'] as const
-  const expect: Record<string, Record<(typeof tasks)[number], string[]>> = {
-    en: {
-      free: ['What to do\nAsk me what I want to do with sideby, then do it for me.'],
-      fix: [
-        "What to do\nFix the problems below that sideby's health check cannot fix by itself.",
-        'Pointers\nRun `sideby doctor --json` first',
-      ],
-      quota: [
-        'What to do\nsideby shows no quota for claude:work. Find out why and make it show.',
-        'Pointers\nUse `sideby quota --json`',
-      ],
-      account: [
-        'What to do\nHelp me add a claude account to sideby',
-        "vendor's official docs",
-        '`sideby key <account>`, then try it with `sideby try <account>`',
-        'run `sideby login <account>`',
-      ],
-      host: [
-        'first as a local Family Plugin',
-        '`sideby plugins new <id>`',
-        'Host version and the date',
-        '`sideby plugins check <id>` and try it in a demo HOME',
-      ],
-      plugin: ['What to do\nHelp me write a sideby plugin or hook.', 'docs/guide/plugins.md'],
-    },
-    zh: {
-      free: ['要做的事\n问我想用 sideby 做什么，然后帮我做。'],
-      fix: ['要做的事\nsideby 的体检发现了下面这些不能自动修复的问题', '提示\n先运行 `sideby doctor --json`'],
-      quota: ['额度格没有显示 claude:work 的额度', '提示\n用 `sideby quota --json`'],
-      account: [
-        '帮我在 sideby 里加一个 claude 账号',
-        '厂商的官方文档',
-        '`sideby try <账号>`',
-        '`sideby login <账号>`',
-      ],
-      host: ['先做成本机的 Family 插件', '`sideby plugins new <id>`', '宿主的版本和日期', '演示 HOME'],
-      plugin: ['帮我写一个 sideby 插件或 hook。', 'docs/guide/plugins.zh-CN.md'],
-    },
-  }
-  const fixed = {
-    en: [
-      'Context\n- Account: claude:work\n- Family: claude\n- Health check findings:\n  1. [link.dangling] claude:work · skills: points nowhere\n     remove it\n- Quota reason: no status line tap\n- sideby version: 0.16.1\n- Panel language: English',
-      'Rules\n- Use the sideby skill; its references/ai-tasks.md says how.',
-      '`npx skills add Adonis0123/sideby -g`',
-      'add `--yes` only after I agree',
-      'Never sign in for me and never ask me to send you an API key',
-      'ask me whether to share the improvement with sideby. Only with my yes, follow the CONTRIBUTING.md',
-      'remove my own account names, paths and emails.',
+  const expect: Record<(typeof tasks)[number], string[]> = {
+    free: ['What to do\nAsk me what I want to do with sideby, then do it for me.'],
+    fix: [
+      "What to do\nFix the problems below that sideby's health check cannot fix by itself.",
+      'Pointers\nRun `sideby doctor --json` first',
     ],
-    zh: [
-      '上下文\n- 账号：claude:work\n- 家族：claude\n- 体检发现：\n  1. [link.dangling] claude:work · skills: points nowhere\n     remove it\n- 额度原因：no status line tap\n- sideby 版本：0.16.1\n- 面板语言：中文',
-      '规则\n- 先用 sideby skill，怎么做见它的 references/ai-tasks.md。',
-      '`npx skills add Adonis0123/sideby -g`',
-      '我同意后才加 `--yes`',
-      '不要替我登录，也不要让我把密钥发给你',
-      '问我愿不愿意把这次的改进分享给 sideby。我同意后，按 sideby 仓库的 CONTRIBUTING.md',
-      '去掉我自己的账号名、路径和邮箱。',
+    quota: [
+      'What to do\nsideby shows no quota for claude:work. Find out why and make it show.',
+      'Pointers\nUse `sideby quota --json`',
     ],
+    account: [
+      'What to do\nHelp me add a claude account to sideby',
+      "vendor's official docs",
+      '`sideby key <account>`, then try it with `sideby try <account>`',
+      'run `sideby login <account>`',
+    ],
+    host: [
+      'first as a local Family Plugin',
+      '`sideby plugins new <id>`',
+      'Host version and the date',
+      '`sideby plugins check <id>` and try it in a demo HOME',
+    ],
+    plugin: ['What to do\nHelp me write a sideby plugin or hook.', 'docs/guide/plugins.md'],
   }
-  it('writes the prompt of every task in both languages', () => {
-    for (const lang of ['en', 'zh'] as const)
+  const fixed = [
+    'Context\n- Account: claude:work\n- Family: claude\n- Health check findings:\n  1. [link.dangling] claude:work · skills: points nowhere\n     remove it\n- Quota reason: no status line tap\n- sideby version: 0.16.1\n- Panel language: ',
+    'Rules\n- Use the sideby skill; its references/ai-tasks.md says how.',
+    '`npx skills add Adonis0123/sideby -g`',
+    'add `--yes` only after I agree',
+    'Never sign in for me and never ask me to send you an API key',
+    'ask me whether to share the improvement with sideby. Only with my yes, follow the CONTRIBUTING.md',
+    'remove my own account names, paths and emails.',
+  ]
+  it('writes the prompt of every task in English, saying which language to talk to the user in', () => {
+    for (const [lang, name] of [
+      ['en', 'English'],
+      ['zh', 'Chinese'],
+    ] as const)
       for (const task of tasks) {
         const out = taskPrompt({ task, context, lang }, stripSecrets)
-        for (const part of [...expect[lang]![task], ...fixed[lang]])
+        for (const part of [...expect[task], ...fixed, `(talk to me in ${name})`])
           assert.ok(out.includes(part), `${task} ${lang}: ${part}\n---\n${out}`)
-        assert.ok(out.startsWith(lang === 'zh' ? '要做的事\n' : 'What to do\n'), `${task} ${lang}`)
-        assert.ok(out.endsWith(lang === 'zh' ? '邮箱。' : 'emails.'), `${task} ${lang}`)
+        assert.ok(out.startsWith('What to do\n'), `${task} ${lang}`)
+        assert.ok(out.endsWith('emails.'), `${task} ${lang}`)
       }
   })
 
@@ -1848,17 +1832,13 @@ describe('taskPrompt', () => {
           assert.ok(en.endsWith('emails.'))
           assert.ok(!en.includes('share the improvement'))
           const zh = taskPrompt({ task: 'terminal', context: { terminals: [] }, lang: 'zh' }, stripSecrets)
-          for (const part of [
-            '要做的事\n帮我让 sideby 能在我用的终端里打开 AI 任务：写一条自定义终端命令。',
-            '上下文\n- 本机没找到 sideby 支持的终端\n- 面板语言：中文',
-            '提示\n先问我用的是什么终端。只看这个终端的官方文档和它的 `--help`',
-            "`sideby terminal --custom '<模板>'`，它会改 sideby 的设置，先问我",
-            '在面板上点一次「让 AI 帮我」试一下',
-            '在 sideby 仓库 src/core/terminal.ts 的终端表里加一行并补上测试',
-          ])
-            assert.ok(zh.includes(part), `${part}\n---\n${zh}`)
-          assert.ok(zh.endsWith('邮箱。'))
-          assert.ok(!zh.includes('现在的自定义终端命令'))
+          assert.ok(
+            zh.includes(
+              'Context\n- No supported terminal is installed here\n- Panel language: Chinese (talk to me in Chinese)\n\nRules',
+            ),
+            zh,
+          )
+          assert.ok(!zh.includes('Custom terminal command now'))
         },
       'keeps terminal context out of other tasks': () => {
         const out = taskPrompt({ task: 'fix', context: { terminals: ['Ghostty'] }, lang: 'en' }, stripSecrets)
@@ -1907,7 +1887,7 @@ describe('taskPrompt', () => {
         )
         assert.ok(
           zh.includes(
-            '\n\n附件\n- /tmp/sideby-demo/state/sideby/ai/attachments/0123456789abcdef/1.png (图片)\n\n规则',
+            '\n\nAttached files\n- /tmp/sideby-demo/state/sideby/ai/attachments/0123456789abcdef/1.png (image)\n\nRules',
           ),
         )
         assert.ok(!zh.includes('ffmpeg'))
@@ -1938,8 +1918,8 @@ describe('taskPrompt', () => {
           { task: 'nope', context: { quotaReason: `got ${XAI}0123456789abcdefABCD back` }, lang: 'zh' },
           stripSecrets,
         )
-        assert.ok(out.includes('- 额度原因：got [key removed] back'))
-        assert.ok(out.startsWith('要做的事\n问我想用 sideby 做什么'))
+        assert.ok(out.includes('- Quota reason: got [key removed] back'))
+        assert.ok(out.startsWith('What to do\nAsk me what I want to do with sideby'))
       },
       "keeps the user's quotes, command substitution, backticks and newlines verbatim": () => {
         const text = `fix "it" and 'that'\n$(touch /tmp/x) \`id\`; rm y`
@@ -2264,11 +2244,11 @@ describe('settings in config, start at login and Auto Handoff facts (spec §3.29
           assert.match(p, /socks5:\/\/127\.0\.0\.1:10808/)
           assert.match(p, /ECONNREFUSED/)
           assert.match(p, /HTTP CONNECT/)
-          assert.match(p, /read-only|只读/)
+          assert.match(p, /read-only/)
           assert.doesNotMatch(p, /network allow|--yes|pull request|npx skills add/)
-          assert.doesNotMatch(p, /In my words|我的原话|Also check|proxy\.example\.com/)
+          assert.doesNotMatch(p, /In my words|Also check|proxy\.example\.com/)
           assert.doesNotMatch(p, /user|password|private|token|secret|fragment|unrelated|9\.9\.9/)
-          assert.doesNotMatch(p, /Attached files|附件|unrelated-diagnostic/)
+          assert.doesNotMatch(p, /Attached files|unrelated-diagnostic/)
         }
         // An update that failed: the AI starts from `sideby update --json` with the Panel's error, and checks the proxy.
         for (const lang of ['en', 'zh']) {

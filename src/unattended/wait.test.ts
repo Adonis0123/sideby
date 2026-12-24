@@ -160,7 +160,7 @@ async function run(
 const pending = (h: FakeHome, all = false) => listPendingDecisions(resolvePaths(h.env).stateDir, { all })
 
 describe('Answer Wait: a question shown in a session', () => {
-  it('once the wait is over, refuses a question (go on with the recommended option) or a permission prompt (never "yes"), in both languages', async () => {
+  it('once the wait is over, refuses a question (go on with the recommended option) or a permission prompt (never "yes"), in English under any locale', async () => {
     await inCase('waits 10 minutes, then the session goes on with the recommended option', async () => {
       await withFakeHome(async (h) => {
         await configure(h)
@@ -208,7 +208,7 @@ describe('Answer Wait: a question shown in a session', () => {
         )
       })
     })
-    await inCase('says it in Chinese', async () => {
+    await inCase('stays English under a Chinese locale', async () => {
       await withFakeHome(async (h) => {
         await configure(h, 15)
         await turnOn(h)
@@ -217,7 +217,7 @@ describe('Answer Wait: a question shown in a session', () => {
         const r = await run(h, ['claude', 'PermissionRequest'], request('AskUserQuestion'), {
           env: { LANG: 'zh_CN.UTF-8' },
         })
-        assert.match(JSON.parse(r.out).hookSpecificOutput.decision.message, /^15 分钟没人回答/)
+        assert.match(JSON.parse(r.out).hookSpecificOutput.decision.message, /^No answer after 15 minutes/)
       })
     })
   })
@@ -474,7 +474,7 @@ describe('Answer Wait: a question shown in a session', () => {
 describe('Answer Wait: a turn that ended on a question written as text', () => {
   const ASKED = 'I can use React or Vue. Should I use React?'
 
-  it('wakes the session after the wait with no reply and keeps the question, also once a Slot begins, in both languages', async () => {
+  it('wakes the session after the wait with no reply and keeps the question, also once a Slot begins, in English under any locale', async () => {
     await inCase('wakes the session after 10 minutes with no reply and keeps the question', async () => {
       await withFakeHome(async (h) => {
         await configure(h)
@@ -503,8 +503,8 @@ describe('Answer Wait: a turn that ended on a question written as text', () => {
           },
         })
         assert.equal(r.code, 2)
-        assert.match(r.err, /^120 分钟没人回复你的问题/)
-        assert.match(r.err, /这条不是用户的回复/)
+        assert.match(r.err, /^Nobody replied to your question for 120 minutes/)
+        assert.match(r.err, /This note is not the user's reply/)
       })
     })
   })

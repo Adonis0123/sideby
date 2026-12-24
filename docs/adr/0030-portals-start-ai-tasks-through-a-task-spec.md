@@ -1,6 +1,6 @@
 # 0030. Portals start AI Tasks through a Task Spec
 
-Date: 2026-10-18 · Status: accepted · Amends ADR-0006 (Panel options) and ADR-0027
+Date: 2026-10-18 · Status: accepted, amended by ADR-0134 (prompts in English) · Amends ADR-0006 (Panel options) and ADR-0027
 
 ## Context
 

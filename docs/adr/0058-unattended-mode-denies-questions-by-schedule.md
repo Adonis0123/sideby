@@ -1,6 +1,6 @@
 # 0058. Unattended Mode denies the Host's questions through a hook, on a Schedule
 
-Date: 2026-10-29 · Status: accepted
+Date: 2026-10-29 · Status: accepted, amended by ADR-0134 (the reasons are English)
 
 ## Context
 

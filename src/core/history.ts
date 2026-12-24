@@ -1090,18 +1090,15 @@ function toSession(
     transcript: r.path,
     resumeCommand,
     continueCommand,
-    reference: referenceText(
-      {
-        accountLabel,
-        sessionId: r.sessionId,
-        title: r.title,
-        cwd: r.cwd,
-        transcript: r.path,
-        guessed: false,
-        resumeCommand,
-      },
-      'en',
-    ),
+    reference: referenceText({
+      accountLabel,
+      sessionId: r.sessionId,
+      title: r.title,
+      cwd: r.cwd,
+      transcript: r.path,
+      guessed: false,
+      resumeCommand,
+    }),
   }
   if (r.cwdGone) out.cwdGone = true
   if (r.branch) out.branch = r.branch

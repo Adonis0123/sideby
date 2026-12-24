@@ -693,7 +693,7 @@ describe('AI Task routes', () => {
         assert.equal(tasks.length, 1)
         const task = JSON.parse(await readFile(join(taskDir, tasks[0]!), 'utf8'))
         assert.equal(task.prompt, confirmedPrompt)
-        assert.doesNotMatch(task.prompt, /要做的事/)
+        assert.doesNotMatch(task.prompt, /talk to me in Chinese/)
       } finally {
         await s.close()
       }

@@ -1,6 +1,6 @@
 # ADR-0067: Unattended Mode starts a turn that failed for a passing reason again
 
-Status: accepted
+Status: accepted, amended by ADR-0134 (the note is English)
 Date: 2026-11-01
 
 ## Context

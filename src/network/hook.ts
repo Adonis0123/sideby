@@ -27,7 +27,7 @@ import {
   verdict,
 } from '../core/egress.ts'
 import { ownedFolder, readSmallFile, sha256, writeFileAtomic } from '../core/fs-safe.ts'
-import { readStreamText } from '../core/leaf-util.ts'
+import { ANSWER_IN_USERS_LANGUAGE, readStreamText } from '../core/leaf-util.ts'
 import { resolvePaths, tildify } from '../core/paths.ts'
 import { HELD_CLOSE, HELD_OPEN, hookWakeUp, hostMade } from '../core/prompt-origin.ts'
 
@@ -130,7 +130,7 @@ async function takeDecision(dir: string, id: string): Promise<Decision | undefin
 }
 
 /** What the session is woken with: why the message is late, and the message between the two tags. */
-function heldMessage(prompt: string, zh: boolean): string {
+function heldMessage(prompt: string): string {
   // A wake-up that was blocked again carries the first message inside the tags: hand over that one alone.
   const from = prompt.indexOf(HELD_OPEN)
   const to = prompt.lastIndexOf(HELD_CLOSE)
@@ -138,15 +138,8 @@ function heldMessage(prompt: string, zh: boolean): string {
   const inner = hookWakeUp(prompt) && from !== -1 && to > from
   const whole = (inner ? prompt.slice(from + HELD_OPEN.length, to) : prompt).trim()
   const text = whole.slice(0, HELD_MAX_CHARS)
-  const cut =
-    whole.length > HELD_MAX_CHARS
-      ? zh
-        ? `\n（原文在 ${HELD_MAX_CHARS} 个字符处截断。）`
-        : `\n(The message was cut at ${HELD_MAX_CHARS} characters.)`
-      : ''
-  const why = zh
-    ? 'sideby 的网络检查在网络出口不被允许或查不出期间，扣住了一条 Claude Code 自己生成的消息（例如后台任务的结果）。现在可以送达了，原文如下：'
-    : "sideby's Network Guard held back a message Claude Code made itself (such as a background task's result) while this network's exit was not allowed or could not be told. It can go through now. The message as it was:"
+  const cut = whole.length > HELD_MAX_CHARS ? `\n(The message was cut at ${HELD_MAX_CHARS} characters.)` : ''
+  const why = `sideby's Network Guard held back a message Claude Code made itself (such as a background task's result) while this network's exit was not allowed or could not be told. It can go through now. ${ANSWER_IN_USERS_LANGUAGE} The message as it was:`
   return `${why}\n${HELD_OPEN}\n${text}\n${HELD_CLOSE}${cut}\n`
 }
 
@@ -216,7 +209,7 @@ export async function runNetworkHook(
     }
     if (decision !== 'blocked') return 0
     const deliver = () => {
-      err.write(heldMessage(made.prompt, prefersChinese(env)))
+      err.write(heldMessage(made.prompt))
       return 2
     }
     if (off) return deliver()
@@ -238,6 +231,10 @@ export async function runNetworkHook(
   }
   const moment = MOMENTS[event]
   if (!moment) return 0
+  // ADR-0134: the user reads why a prompt was blocked; the model reads why a tool call was, so that is English.
+  const zh = moment !== 'tool' && prefersChinese(env)
+  const block = (why: string) =>
+    err.write(moment === 'tool' ? `${why} Tell the user in the language they write in.\n` : `${why}\n`)
   // A prompt the Host made itself is not sent again once blocked: tell `Held` what is decided for it.
   const made = event === 'UserPromptSubmit' ? await hostMadePrompt(deps.input, deps.inputWaitMs) : undefined
   const decided = async (d: Decision) => {
@@ -246,7 +243,7 @@ export async function runNetworkHook(
   if (current.state === 'newer' || current.state === 'unreadable') {
     await decided('blocked')
     const file = tildify(guardConfigPath(env), resolvePaths(env).home)
-    err.write(`${configProblemMessage(current, file, { at: moment, zh: prefersChinese(env) })}\n`)
+    block(configProblemMessage(current, file, { at: moment, zh }))
     return 2
   }
   try {
@@ -263,18 +260,22 @@ export async function runNetworkHook(
       return 0
     }
     await decided('blocked')
-    err.write(
-      `${blockMessage(v, allow, { ref: env.SIDEBY_LABEL || env.SIDEBY_ACCOUNT, at: moment, zh: prefersChinese(env), proxy: routeLabel(url, env), allowIp })}\n`,
+    block(
+      blockMessage(v, allow, {
+        ref: env.SIDEBY_LABEL || env.SIDEBY_ACCOUNT,
+        at: moment,
+        zh,
+        proxy: routeLabel(url, env),
+        allowIp,
+      }),
     )
     return 2
   } catch {
     await decided('blocked')
-    err.write(
-      `${
-        prefersChinese(env)
-          ? `已拦截：sideby 的网络检查出错，没能确认网络出口。本次检查使用${routeLabel(url, env) === 'direct' ? '直连（direct）' : `代理 \`${routeLabel(url, env)}\``}。重新发送试试；旧会话可能要重开才能继承新的代理环境；一直出错就运行 \`sideby network diagnose\`。`
-          : `Blocked: sideby's network check failed and could not tell this network's exit. This check used ${routeLabel(url, env) === 'direct' ? 'a direct connection (direct)' : `proxy \`${routeLabel(url, env)}\``}. Try again; an older session may need restarting to inherit a changed proxy environment; if it keeps failing, run \`sideby network diagnose\`.`
-      }\n`,
+    block(
+      zh
+        ? `已拦截：sideby 的网络检查出错，没能确认网络出口。本次检查使用${routeLabel(url, env) === 'direct' ? '直连（direct）' : `代理 \`${routeLabel(url, env)}\``}。重新发送试试；旧会话可能要重开才能继承新的代理环境；一直出错就运行 \`sideby network diagnose\`。`
+        : `Blocked: sideby's network check failed and could not tell this network's exit. This check used ${routeLabel(url, env) === 'direct' ? 'a direct connection (direct)' : `proxy \`${routeLabel(url, env)}\``}. Try again; an older session may need restarting to inherit a changed proxy environment; if it keeps failing, run \`sideby network diagnose\`.`,
     )
     return 2
   }

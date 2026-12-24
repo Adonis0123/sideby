@@ -6846,15 +6846,7 @@ function renderCheckup() {
           : forAi(all).length
             ? t('fix.whyManual')
             : t('fix.whyButton')
-  const prompt =
-    findings && !busy
-      ? fixPrompt(forAi(findings), {
-          lead: t('fix.promptLead'),
-          hint: t('fix.promptHint'),
-          fixFirst: t('fix.promptFixFirst'),
-          check: t('fix.promptCheck'),
-        })
-      : ''
+  const prompt = findings && !busy ? fixPrompt(forAi(findings), lang) : ''
   const status = S.checking
     ? t('health.running')
     : S.fixing
@@ -7901,7 +7893,6 @@ window.addEventListener('hashchange', () => {
 const SESS_MS = 5000
 const sp = {
   data: null,
-  lang: null,
   loading: null,
   error: null,
   at: 0,
@@ -7918,16 +7909,14 @@ function loadSessions() {
   return sp.loading
 }
 async function readSessions() {
-  const asked = lang
   try {
     // The chips of the latest Messages come with the list; when they cannot be read the rows keep the last ones.
     const seq = ++mn.asked
     const [data, msgs] = await Promise.all([
-      api('/api/sessions', { lang: asked }),
+      api('/api/sessions', {}),
       api('/api/sessions/messages', {}).catch(() => null),
     ])
     sp.data = data
-    sp.lang = asked
     sp.error = null
     if (msgs?.latest) noteMessages(msgs.latest, seq)
     if (Date.now() - ib.at >= INB_MS) loadInbound()
@@ -9337,11 +9326,6 @@ function renderSessionsPage() {
     renderHistoryPage()
     return
   }
-  // The copy texts come in the Panel's language: a switch reads them again.
-  if (sp.data && sp.lang !== lang && !sp.loading) {
-    loadSessions()
-    return
-  }
   const d = sp.data
   // Rows already on screen keep their places; only a Session that needs the user moves up.
   const list = d ? steadyOrder(sp.order || [], d.sessions) : []
@@ -9553,7 +9537,6 @@ function histParams(extra) {
       category: hs.category || undefined,
       closed: hs.closed || undefined,
       scripts: hs.scripts,
-      lang,
     },
     extra || {},
   )
@@ -9806,7 +9789,7 @@ async function startToolScan() {
 async function pollToolScan(tool) {
   if (hs.tool !== tool) return
   try {
-    const r = await api('/api/history/tools', { job: tool.job, lang })
+    const r = await api('/api/history/tools', { job: tool.job })
     if (hs.tool !== tool) return
     tool.hits = r.hits
     tool.done = r.done
@@ -11361,7 +11344,7 @@ async function openHistoryView(s, btn) {
     btn.prepend(spinner())
   }
   try {
-    hv.data = await api('/api/history/show', { id: s.sessionId, account: s.account, lang })
+    hv.data = await api('/api/history/show', { id: s.sessionId, account: s.account })
   } catch (e) {
     // A record removed since the list was read: say so plainly and drop it from the list.
     if (e.code === 'session-gone') {
@@ -11394,7 +11377,6 @@ async function historyEarlier(btn) {
       id: d.session.sessionId,
       account: d.session.account,
       before: d.before,
-      lang,
     })
     const box = dlg.el.querySelector('.hv-msgs')
     const fromEnd = box ? box.scrollHeight - box.scrollTop : 0
@@ -11902,7 +11884,6 @@ async function sendNow() {
       sessionId: mine.s.sessionId,
       text,
       attachments: ready.map((f) => f.id),
-      lang,
     })
     ready.forEach((f) => {
       f.sent = true

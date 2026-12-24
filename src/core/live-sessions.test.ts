@@ -16,7 +16,6 @@ import {
   type LiveSession,
   type LiveSessionsResult,
   listLiveSessions,
-  type SessionCopyAs,
   sessionCopyText,
   sortSessions,
   startedFromName,
@@ -328,27 +327,18 @@ describe('order and copy texts', () => {
     )
   })
 
-  it('copies the reference in English and Chinese, the id and the resume command', () => {
-    const s = session({})
-    const text = (as: SessionCopyAs, lang: 'en' | 'zh') => sessionCopyText(s, as, lang)
+  it('copies the reference in English with the title as it is, the id and the resume command', () => {
+    const s = session({ title: '登录页收尾' })
     assert.equal(
-      text('reference', 'en'),
-      "cc002's session 61230c3d (knip cleanup), working directory /work/repo, record at /home/.claude-002/projects/-work-repo/x.jsonl. Read its record for the context.",
+      sessionCopyText(s, 'reference'),
+      "cc002's session 61230c3d (登录页收尾), working directory /work/repo, record at /home/.claude-002/projects/-work-repo/x.jsonl. Read its record for the context. Answer the user in the language they write in.",
     )
-    assert.equal(
-      text('reference', 'zh'),
-      'cc002 的会话 61230c3d（knip cleanup），工作目录 /work/repo，记录在 /home/.claude-002/projects/-work-repo/x.jsonl。去读它的记录了解上下文。',
-    )
-    assert.equal(text('id', 'zh'), ID1)
-    assert.equal(text('resume', 'en'), `sideby resume claude -- --resume ${ID1}`)
+    assert.equal(sessionCopyText(s, 'id'), ID1)
+    assert.equal(sessionCopyText(s, 'resume'), `sideby resume claude -- --resume ${ID1}`)
     const bare = session({ transcript: undefined, cwd: undefined, guessed: true })
     assert.equal(
-      sessionCopyText(bare, 'reference', 'en'),
-      `cc002's session 61230c3d (knip cleanup) (its newest session, a guess). Resume it with \`sideby resume claude -- --resume ${ID1}\`.`,
-    )
-    assert.equal(
-      sessionCopyText(bare, 'reference', 'zh'),
-      `cc002 的会话 61230c3d（knip cleanup）（最新会话，推测）。用 \`sideby resume claude -- --resume ${ID1}\` 恢复它。`,
+      sessionCopyText(bare, 'reference'),
+      `cc002's session 61230c3d (knip cleanup) (its newest session, a guess). Resume it with \`sideby resume claude -- --resume ${ID1}\`. Answer the user in the language they write in.`,
     )
   })
 

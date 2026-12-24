@@ -425,17 +425,13 @@ export function awayCause(eff: Pick<UnattendedEffective, 'reason'>): AwayCause |
   return eff.reason === 'away-locked' ? 'locked' : eff.reason === 'away-idle' ? 'idle' : undefined
 }
 
+/** ADR-0134: the reasons are English, since the model reads them; what it writes for the user is not. */
+const WRITE_FOR_USER = "Write the report and any `defer` text in the user's language."
+
 /** How long the mode is on, as the refusal notes say it. */
-function whenText(state: UnattendedState, now: Date, zh: boolean, away: AwayCause | undefined): string {
-  const until = state.until ? clockText(Date.parse(state.until), now.getTime(), zh) : undefined
+function whenText(state: UnattendedState, now: Date, away: AwayCause | undefined): string {
+  const until = state.until ? clockText(Date.parse(state.until), now.getTime()) : undefined
   const session = state.reason === 'session'
-  if (zh) {
-    if (session) return '（这个会话）'
-    if (until) return `（到 ${until}）`
-    if (away === 'locked') return '（用户锁屏离开了，回来就恢复）'
-    if (away === 'idle') return `（电脑 ${AWAY_IDLE_MINUTES} 分钟以上没人用，用户回来就恢复）`
-    return '（没有结束时间）'
-  }
   if (session) return 'for this session'
   if (until) return `until ${until}`
   if (away === 'locked') return 'while the screen is locked, until the user is back'
@@ -451,25 +447,12 @@ function whenText(state: UnattendedState, now: Date, zh: boolean, away: AwayCaus
 export function questionReason(
   state: UnattendedState,
   now: Date,
-  zh: boolean,
   kept: boolean | string,
   waited?: number,
   away?: AwayCause,
 ): string {
-  const when = whenText(state, now, zh, away)
+  const when = whenText(state, now, away)
   const id = typeof kept === 'string' ? kept : undefined
-  if (zh) {
-    const keep = kept
-      ? `sideby 已替用户记下这个问题${id ? `（${id}）` : ''}，用户回来会看到`
-      : 'sideby 没能记下这个问题，请写进最终汇报'
-    const head = waited
-      ? `${waited} 分钟没人回答：sideby 无人值守已开启${when}，会话不再等回答，${keep}。`
-      : `未显示：sideby 无人值守已开启${when}，现在没人能回答，${keep}。`
-    const skip = kept
-      ? '跳过它，继续做其余的事。这个问题已经记下，不要再用 `sideby unattended defer` 记一遍；只有这个问题没覆盖到的难撤回操作，才运行 `sideby unattended defer "<一句话>"` 记下。'
-      : '跳过它，运行 `sideby unattended defer "<一句话>"` 记下，再继续做其余的事。'
-    return `${head}不要再问。能撤回的选择按推荐的选项继续，在最终汇报里写出这个问题和你的选择。删除、对外发送或发布、部署、付费等难撤回的操作不要做：${skip}用户自己的规则或项目文档已对这类操作常设授权的，照那份授权做。`
-  }
   const keep = kept
     ? `sideby already kept this question for the user${id ? ` (${id})` : ''}`
     : 'sideby could not keep this question, so put it in your final report'
@@ -479,7 +462,7 @@ export function questionReason(
   const skip = kept
     ? 'skip it and go on with the rest. The question is already kept, so do not record it again with `sideby unattended defer`; run `sideby unattended defer "<one sentence>"` only for a hard-to-undo action this question did not already cover.'
     : 'skip it, record it with `sideby unattended defer "<one sentence>"`, and go on with the rest.'
-  return `${head} Do not ask again. Where the choice can be undone, go on with the recommended option, and list the question and your choice in your final report. Do not do anything hard to undo (deleting, sending or posting anything outside, publishing, deploying, paying): ${skip} Where the user's own rules or project docs already give standing permission for that kind of action, follow that permission instead.`
+  return `${head} Do not ask again. Where the choice can be undone, go on with the recommended option, and list the question and your choice in your final report. Do not do anything hard to undo (deleting, sending or posting anything outside, publishing, deploying, paying): ${skip} Where the user's own rules or project docs already give standing permission for that kind of action, follow that permission instead. ${WRITE_FOR_USER}`
 }
 
 const minutesText = (n: number): string => (n === 1 ? '1 minute' : `${n} minutes`)
@@ -590,25 +573,12 @@ export function endingQuestion(message: string): string | undefined {
 export function stopReason(
   state: UnattendedState,
   now: Date,
-  zh: boolean,
   kept: boolean | string,
   waited?: number,
   away?: AwayCause,
 ): string {
-  const when = whenText(state, now, zh, away)
+  const when = whenText(state, now, away)
   const id = typeof kept === 'string' ? kept : undefined
-  if (zh) {
-    const keep = kept
-      ? `sideby 已替用户记下你的问题${id ? `（${id}）` : ''}，用户回来会看到`
-      : 'sideby 没能记下你的问题，请写进最终汇报'
-    const head = waited
-      ? `${waited} 分钟没人回复你的问题：sideby 无人值守已开启${when}，${keep}。这条不是用户的回复。`
-      : `没人能回答：sideby 无人值守已开启${when}，${keep}。`
-    const skip = kept
-      ? '跳过它，再做完其余的事。你的问题已经记下，不要再用 `sideby unattended defer` 记一遍；只有问题没覆盖到的难撤回操作，才运行 `sideby unattended defer "<一句话>"` 记下。'
-      : '跳过它，运行 `sideby unattended defer "<一句话>"` 记下，再做完其余的事。'
-    return `${head}不要等回复，也不要再问。能撤回的选择按推荐的选项继续，一直做到完。删除、对外发送或发布、部署、付费等难撤回的操作不要做：${skip}用户自己的规则或项目文档已对这类操作常设授权的，照那份授权做。最后写一份最终汇报，列出你做的每个选择和记下的每件事，不提任何问题。`
-  }
   const keep = kept
     ? `sideby already kept your question for the user${id ? ` (${id})` : ''}`
     : 'sideby could not keep your question, so put it in your final report'
@@ -618,7 +588,7 @@ export function stopReason(
   const skip = kept
     ? 'skip it and finish the rest. Your question is already kept, so do not record it again with `sideby unattended defer`; run `sideby unattended defer "<one sentence>"` only for a hard-to-undo action your question did not already cover.'
     : 'skip it, record it with `sideby unattended defer "<one sentence>"`, and finish the rest.'
-  return `${head} Do not wait for an answer and do not ask again. Where the choice can be undone, go on with the recommended option and carry on to the end. Do not do anything hard to undo (deleting, sending or posting anything outside, publishing, deploying, paying): ${skip} Where the user's own rules or project docs already give standing permission for that kind of action, follow that permission instead. Then end with a final report that lists each choice you made and each item you recorded, without asking anything.`
+  return `${head} Do not wait for an answer and do not ask again. Where the choice can be undone, go on with the recommended option and carry on to the end. Do not do anything hard to undo (deleting, sending or posting anything outside, publishing, deploying, paying): ${skip} Where the user's own rules or project docs already give standing permission for that kind of action, follow that permission instead. Then end with a final report that lists each choice you made and each item you recorded, without asking anything. ${WRITE_FOR_USER}`
 }
 
 /** What a declined MCP form is kept as: the server's name and what it asked, never a field's value. */
@@ -724,7 +694,7 @@ export function permissionReason(
   waited?: number,
   away?: AwayCause,
 ): string {
-  const when = whenText(state, now, false, away)
+  const when = whenText(state, now, away)
   const id = typeof kept === 'string' ? ` (${kept})` : ''
   const keep = kept ? ` sideby already kept this request for the user${id}.` : ''
   const head = waited
@@ -734,7 +704,7 @@ export function permissionReason(
     kept
       ? 'Or skip it and go on with the rest; it is already kept, so run `sideby unattended defer "<what and why>"` only for a hard-to-undo action this request did not already cover.'
       : 'Or skip it, record it with `sideby unattended defer "<what and why>"`, and go on with the rest.'
-  }`
+  } ${WRITE_FOR_USER}`
 }
 
 /**
@@ -913,7 +883,7 @@ async function decide(
       if (!question) return undefined
       return {
         json: (reason) => ({ decision: 'continue', reason }),
-        reason: (kept) => stopReason(state, now, zh, kept, undefined, away),
+        reason: (kept) => stopReason(state, now, kept, undefined, away),
         keep: () =>
           keepPending(env, paths.stateDir, { kind: 'question', ...agyWhere, text: question }, now, {
             dedupe: true,
@@ -928,7 +898,7 @@ async function decide(
       if (!question) return undefined
       return {
         json: (reason) => ({ decision: 'block', reason }),
-        reason: (kept) => stopReason(state, now, zh, kept, undefined, away),
+        reason: (kept) => stopReason(state, now, kept, undefined, away),
         keep: () =>
           keepPending(env, paths.stateDir, { kind: 'question', ...where, text: question }, now, {
             dedupe: true,
@@ -944,7 +914,7 @@ async function decide(
     if (!question) return undefined
     return {
       json: (reason) => ({ decision: 'block', reason }),
-      reason: (kept) => stopReason(state, now, zh, kept, undefined, away),
+      reason: (kept) => stopReason(state, now, kept, undefined, away),
       keep: () =>
         keepPending(env, paths.stateDir, { kind: 'question', ...where, text: question }, now, {
           dedupe: true,
@@ -1004,7 +974,7 @@ async function decide(
             }),
           }
         : {}),
-      reason: (kept) => questionReason(state, now, zh, kept, undefined, away),
+      reason: (kept) => questionReason(state, now, kept, undefined, away),
       keep: () =>
         keepPending(
           env,
@@ -1306,7 +1276,7 @@ async function answerAfterWait(
     json: deny,
     reason: () =>
       question
-        ? questionReason(state, at, prefersChinese(env), kept, waited, away)
+        ? questionReason(state, at, kept, waited, away)
         : permissionReason(state, at, kept, waited, away),
   }
 }
@@ -1365,7 +1335,7 @@ async function wakeAfterWait(
     }),
   })
   if (!done) return undefined
-  return stopReason(done.state, done.at, prefersChinese(env), done.kept, done.waited, done.away)
+  return stopReason(done.state, done.at, done.kept, done.waited, done.away)
 }
 
 /** A prompt id as Claude Code writes it; anything else is not looked for. */
@@ -1472,5 +1442,5 @@ async function retryAfterFailure(
   if ((await readRetryStreak(paths.stateDir, sessionId))?.token !== streak.token) return undefined
   if (!(await isOn(env, clock(), sessionId, deps)).on) return undefined
   if (!(await confirmRetryWake(paths.stateDir, sessionId, streak.token, clock(), lockOpts))) return undefined
-  return retryMessage(error, text(v.last_assistant_message, 1000) ?? '', streak.count, prefersChinese(env))
+  return retryMessage(error, text(v.last_assistant_message, 1000) ?? '', streak.count)
 }

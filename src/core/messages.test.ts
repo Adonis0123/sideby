@@ -211,7 +211,7 @@ describe('sideby send', () => {
       assert.match(
         r.pasteText,
         new RegExp(
-          `^Read the message sideby kept for you at .*\\(sideby message ${r.id}\\) and the screenshots it lists\\.$`,
+          `^Read the message sideby kept for you at .*\\(sideby message ${r.id}\\) and the screenshots it lists\\. Answer the user in the language they write in\\.$`,
         ),
       )
       assert.ok(!JSON.stringify(r).includes(SECRET))
@@ -493,13 +493,16 @@ describe('sideby send', () => {
           const s = await socketServer(h, '4102')
           const procs = await machine(h, s.path)
           const rt = await createRuntime({ env: h.env })
-          const g = await sendMessage(rt, 'grok:main', { text: 'x', lang: 'zh' }, depsFor(procs, s.root))
+          const g = await sendMessage(rt, 'grok:main', { text: 'x' }, depsFor(procs, s.root))
           assert.equal(g.status, 'paste-needed')
           assert.match(
             g.note!,
             /^Grok Build cannot receive messages directly yet; paste the line into its terminal tab$/,
           )
-          assert.match(g.pasteText, new RegExp(`^请读取 sideby 存好的消息 .*（sideby message ${g.id}）。$`))
+          assert.match(
+            g.pasteText,
+            new RegExp(`^Read the message .*\\(sideby message ${g.id}\\)\\. Answer the user in `),
+          )
           const p = await sendMessage(rt, 'pi:main', { text: 'x' }, depsFor(procs, s.root))
           assert.equal(p.status, 'paste-needed')
           assert.match(

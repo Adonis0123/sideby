@@ -106,10 +106,10 @@ describe('panel history endpoints', () => {
       try {
         const hdr = { origin: `http://127.0.0.1:${port}`, 'x-sideby-token': handler.token }
         // The first answer may come while the index is still being built; ask until it is in.
-        let r = await post(port, '/api/history', hdr, { since: 'all', lang: 'zh' })
+        let r = await post(port, '/api/history', hdr, { since: 'all' })
         for (let i = 0; i < 100 && (r.body.total as number) === 0; i++) {
           await new Promise((ok) => setTimeout(ok, 30))
-          r = await post(port, '/api/history', hdr, { since: 'all', lang: 'zh' })
+          r = await post(port, '/api/history', hdr, { since: 'all' })
         }
         assert.equal(r.status, 200, JSON.stringify(r.body))
         const sessions = r.body.sessions as Record<string, string>[]
@@ -156,7 +156,7 @@ describe('panel history endpoints', () => {
           assert.equal(r.status, 400, JSON.stringify(bad))
         }
 
-        const show = await post(port, '/api/history/show', hdr, { id: SID, lang: 'en' })
+        const show = await post(port, '/api/history/show', hdr, { id: SID })
         assert.equal(show.status, 200, JSON.stringify(show.body))
         const texts = (show.body.messages as { text: string }[]).map((m) => m.text)
         assert.ok(texts.includes('把登录页的按钮改成蓝色'))

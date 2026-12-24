@@ -64,15 +64,15 @@ function fakeOrca(
   return { deps, calls }
 }
 
-const fakeCopy = (s: LiveSession, as: SessionCopyAs, lang: 'en' | 'zh') =>
-  as === 'id' ? s.sessionId : as === 'resume' ? s.resumeCommand : `${lang}:${s.label}`
+const fakeCopy = (s: LiveSession, as: SessionCopyAs) =>
+  as === 'id' ? s.sessionId : as === 'resume' ? s.resumeCommand : `ref:${s.label}`
 
 function request(
   port: number,
   path: string,
   headers: Record<string, string>,
   method = 'POST',
-  body: object = { lang: 'zh' },
+  body: object = {},
 ): Promise<{ status: number; body: Record<string, unknown> }> {
   return new Promise((resolve, reject) => {
     const req = httpRequest(
@@ -109,7 +109,7 @@ const close = (s: Server) =>
   })
 
 describe('panel sessions endpoint', () => {
-  it('returns Live Sessions with their copy texts in the asked language and only allowed fields, and keeps the token and Host checks', async () => {
+  it('returns Live Sessions with their copy texts and only allowed fields, and keeps the token and Host checks', async () => {
     await withFakeHome(async (h) => {
       await seedDemoMain(h.write)
       const runtime = () => createRuntime({ env: h.env, builtins: [asBuiltin(demoPlugin(demoFamily()))] })
@@ -138,7 +138,7 @@ describe('panel sessions endpoint', () => {
         assert.equal(sessions.length, 2)
         assert.equal(sessions[0]!.cwd, '~/code/app')
         assert.deepEqual(sessions[0]!.copy, {
-          reference: 'zh:dw · knip cleanup · 61230c3d',
+          reference: 'ref:dw · knip cleanup · 61230c3d',
           id: '61230c3d-0000-4000-8000-000000000001',
           resume: 'sideby resume claude -- --resume 61230c3d-0000-4000-8000-000000000001',
         })

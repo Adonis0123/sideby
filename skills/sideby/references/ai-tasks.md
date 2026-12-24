@@ -25,7 +25,7 @@ Config `ask.permissions` decides how every AI Task starts the account (ADR-0070)
 
 ## Attached files
 
-When the user added screenshots or videos, the prompt has an "Attached files" section (「附件」 in Chinese): one absolute path per line with its kind, `image` or `video`. sideby saved them under its own `ai/attachments/<task-id>/` folder as `1.png`, `2.mp4` and so on, and deletes them after 7 days.
+When the user added screenshots or videos, the prompt has an "Attached files" section: one absolute path per line with its kind, `image` or `video`. sideby saved them under its own `ai/attachments/<task-id>/` folder as `1.png`, `2.mp4` and so on, and deletes them after 7 days.
 
 - Images: read the file at its path. Codex also received each image with `--image`, so it may already see it.
 - Videos: you cannot watch one directly. When you need to see it, extract a few frames with ffmpeg and look at those, for example `ffmpeg -i <path> -vf fps=1 -frames:v 5 /tmp/frame-%d.png` (one frame a second, five frames). Pick a time with `-ss <seconds>` before `-i` when the user names one. If ffmpeg is missing, ask before installing it.

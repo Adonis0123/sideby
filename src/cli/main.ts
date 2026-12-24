@@ -161,8 +161,8 @@ Examples:
 Exit: 0 opened, brought to the front or removed; 1 not macOS, no desktop app for that host, API account, app not
 installed, a bad window name, or the app did not open; 10 --remove without --yes; 2 malformed command line.`,
   sessions: `sideby sessions [<account>|<family>] [--json]
-       sideby sessions copy <account|session-id> [--as reference|id|resume] [--lang en|zh] [--json]
-       sideby sessions copy --self [--as reference|id|resume] [--lang en|zh] [--json]
+       sideby sessions copy <account|session-id> [--as reference|id|resume] [--json]
+       sideby sessions copy --self [--as reference|id|resume] [--json]
        sideby sessions open <account|session-id> [--json]
        sideby sessions open-run <account|session-id> [--json]
        sideby sessions restart <session-id|account|family>... | --all [--yes] [--dry-run] [--json]
@@ -176,7 +176,7 @@ newest session, marked "guessed". Read-only: sideby reads the hosts' session fil
 
 copy puts one session on the clipboard (pbcopy on macOS, wl-copy or xclip on Linux; without one it prints the text):
 by default a Session Reference, one sentence that points another AI at the session's record; --as id copies the bare
-id, --as resume the command that resumes it. The reference follows your locale; --lang chooses.
+id, --as resume the command that resumes it. The reference is in English, for the AI that reads it.
 When an account runs several sessions, copy lists them: copy one by its id.
 
 open brings a session to the front in Orca: the terminal tab it runs in, an Orca bot's own chat, or, when neither can
@@ -241,7 +241,7 @@ Examples:
   sideby history 登录 --family claude --json
   sideby history show 61230c3d
 Exit: 0 listed; 1 no such session, project or account, or several sessions match the id; 2 malformed command line.`,
-  send: `sideby send <account|session> "<text>" [--image <path>]... [--lang en|zh] [--json]
+  send: `sideby send <account|session> "<text>" [--image <path>]... [--json]
 
 Tell another running session something, with screenshots if you like. <account> is a short command or ref whose
 account runs one session now; <session> is a session id or its first 8 characters (see \`sideby sessions\`).
@@ -253,7 +253,8 @@ tab to paste it into. A Claude session in bypass permission mode holds the messa
 terminal (about 5 minutes); \`sideby messages inbound accept\` makes it show them at once.
 Screenshots: PNG, JPEG, GIF or WebP, up to 20 MB each. Run it inside a session and the message names that session as
 the sender and ends with a Reply line the other AI can answer with. "Not confirmed" means sideby handed it over but
-could not tell whether it arrived: look at that session before you send it again. --lang chooses the language of the line to paste (default: your locale).
+could not tell whether it arrived: look at that session before you send it again. Your text is sent as you wrote it; what sideby adds
+around it is in English.
 
 Examples:
   sideby send cc002 "the tests pass now, go ahead and release"
@@ -751,7 +752,7 @@ Manage Antigravity CLI (agy) account routing and labels for Orca Chats, and open
   open <account|family> --name <worktree>
                       Create an Orca worktree of this repository (or --repo) and start the account, or the family's
                       pick, in its first terminal. --title <text> sets the worktree's display name in Orca first, so
-                      the tab shows it. --branch <name> picks the git branch (Orca's default otherwise). --brief <file> makes "Read <file> and follow it." the first message.
+                      the tab shows it. --branch <name> picks the git branch (Orca's default otherwise). --brief <file> makes "Read <file> and follow it." (and to answer in the user's language) the first message.
                       --dry-run checks everything and shows the command without creating anything.
   launch-link --repo <folder> --prompt-file <file>
                       Register a launch and print a link to it, for a chat card's button. Opening the link shows
@@ -860,6 +861,7 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
       'lang',
     ],
   },
+  // ADR-0134: `--lang` here and on `sessions copy` is taken and ignored, so a script that passes it still works.
   send: { flags: ['json'], valued: ['image', 'lang'] },
   messages: { flags: ['json', 'yes'], valued: ['to', 'limit'] },
   edit: { flags: ['json', 'path'], valued: ['with'] },

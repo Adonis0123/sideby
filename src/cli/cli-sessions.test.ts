@@ -197,12 +197,13 @@ describe('sideby sessions (spec §3.32)', () => {
       assert.deepEqual([data.copied, data.as, data.text], [true, 'id', ID_A])
       assert.equal(await readFile(join(h.bin, 'clip.txt'), 'utf8'), ID_A)
 
+      // ADR-0134: `--lang` is still taken, and the reference is English.
       const zh = await sideby(h, ['sessions', 'copy', ID_A, '--lang', 'zh'])
       assert.equal(zh.code, 0, zh.err)
       assert.match(zh.out, /copied a reference to cc002 · knip cleanup · 61230c3d/)
       assert.match(
         await readFile(join(h.bin, 'clip.txt'), 'utf8'),
-        /^cc002 的会话 61230c3d（knip cleanup），工作目录 \/work\/repo/,
+        /^cc002's session 61230c3d \(knip cleanup\), working directory \/work\/repo/,
       )
       const bad = await sideby(h, ['sessions', 'copy', ID_A, '--as', 'path'])
       assert.equal(bad.code, 2)

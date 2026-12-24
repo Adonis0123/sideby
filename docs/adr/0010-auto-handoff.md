@@ -1,6 +1,6 @@
 # ADR 0010: Auto Handoff: move a running task to the next Account when its Quota runs low
 
-Date: 2026-10-09 · Status: proposed (accepted once the checks in spec §3.17 pass)
+Date: 2026-10-09 · Status: proposed (accepted once the checks in spec §3.17 pass) · Amended by ADR-0134 (the Brief's language)
 
 Amends ADR-0001: sideby may now move work to another Account on its own, only when the user turns it on. Everything else in ADR-0001 stands.
 
