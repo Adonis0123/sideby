@@ -2,6 +2,8 @@
 // copies a skill's call on a click. The list logic is shared with the web Panel (shared.js).
 import { highlightParts, newSkills, skillRows } from './shared.js'
 
+const ALT = /mac/i.test(globalThis.navigator?.platform ?? '') ? '⌥' : 'Alt'
+
 const TEXT = {
   en: {
     searchPh: 'Search what you are doing, or a skill',
@@ -16,12 +18,11 @@ const TEXT = {
     seeNew: (n) => `See all ${n}`,
     hide: 'Hide',
     show: 'Show',
-    add: 'Add',
-    front: 'Click adds to',
+    front: 'Click any skill to add it to',
     frontTip: (t) => `Go to “${t}”`,
-    noFront: 'No chat open. Clicks copy.',
+    noFront: 'No chat open. Click a skill to copy it.',
     noFrontTip: 'Open a chat in an Orca terminal, and a click adds the skill to it.',
-    addTip: (call, t) => `Add ${call} to “${t}”`,
+    addTip: (call, t) => `Add ${call} to “${t}” (${ALT}-click copies it)`,
     added: (call, t) => `Added ${call} to “${t}”. Go on typing, or press Enter.`,
     addedAfter: (call, t) => `Added ${call} after the text in “${t}”.`,
     addUnclear: 'It may have been added. Look at the input before you click again.',
@@ -94,12 +95,11 @@ const TEXT = {
     seeNew: (n) => `看全部 ${n} 个`,
     hide: '收起',
     show: '展开',
-    add: '加入',
-    front: '点一下加到',
+    front: '点任意 skill，加到',
     frontTip: (t) => `跳到「${t}」`,
-    noFront: '没有打开的对话，点击就是复制。',
+    noFront: '没有打开的对话，点 skill 就是复制。',
     noFrontTip: '在 Orca 终端里打开一个对话，点一下就能加进去。',
-    addTip: (call, t) => `把 ${call} 加到「${t}」`,
+    addTip: (call, t) => `把 ${call} 加到「${t}」（按住 ${ALT} 再点是复制）`,
     added: (call, t) => `已把 ${call} 加到「${t}」，接着打字或按回车`,
     addedAfter: (call, t) => `已把 ${call} 加在「${t}」已有文字的后面`,
     addUnclear: '可能已经加入，先看一眼输入框再点。',
@@ -407,8 +407,8 @@ export function createSkillsView(h) {
     return callOf(s, forms) ? T.addTip(form.call, st.front.title) : T.copyTip(form.call, form.ais.join(', '))
   }
 
-  async function use(key, s) {
-    if (!callOf(s)) return copy(key, s, mainForm(s))
+  async function use(key, s, ev) {
+    if (!callOf(s) || ev?.altKey) return copy(key, s, mainForm(s))
     // WHY: a second click before Orca answers would put the call in twice.
     if (adding) return
     adding = true
@@ -461,14 +461,11 @@ export function createSkillsView(h) {
     )
 
   /** ADR-0135: a click on the row is the main way, and the label says so; the button copies, or without a chat gives Codex's own form. */
-  const extras = (key, s, forms) => [
-    callOf(s, forms)
-      ? el('span', { key: `${key} add`, class: 'k-add', 'aria-hidden': 'true', text: T.add })
-      : null,
-    ...(callOf(s, forms) ? [callOf(s, forms)] : forms.slice(1)).map((f) => {
+  /** ADR-0135: with a chat in front the row itself is the button; without one, the other forms can be copied. */
+  const extras = (key, s, forms) =>
+    (callOf(s, forms) ? [] : forms.slice(1)).map((f) => {
       const at = `${key} ${f.call}`
       const tip = T.copyTip(f.call, f.ais.join(', '))
-      const icon = callOf(s, forms) ? svgIcon(st.copied === at ? 'check' : 'copy', 12) : sign(f.sign, at)
       return el(
         'button',
         {
@@ -479,10 +476,9 @@ export function createSkillsView(h) {
           'aria-label': tip,
           onclick: () => void copy(at, s, f),
         },
-        icon,
+        sign(f.sign, at),
       )
-    }),
-  ]
+    })
 
   const isManual = (s) =>
     s.manual || Object.values(s.families).every((f) => f.state !== 'listed' && f.state !== 'name-only')
@@ -499,7 +495,7 @@ export function createSkillsView(h) {
         class: 'k-name',
         type: 'button',
         title: mainTip(s, forms),
-        onclick: () => void use(place, s),
+        onclick: (ev) => void use(place, s, ev),
       },
       ...text,
     )
@@ -509,7 +505,7 @@ export function createSkillsView(h) {
     key: at,
     class: `k-item${forms.length ? '' : ' off'}${more}${st.copied === at ? ' done' : ''}${st.sel === s.name && marks.includes(s) && /^(hit|new)$/.test(place) ? ' sel' : ''}`,
     onclick: (ev) => {
-      if (forms.length && !ev.target.closest?.('button, .k-fold')) void use(at, s)
+      if (forms.length && !ev.target.closest?.('button, .k-fold')) void use(at, s, ev)
     },
   })
   const hintLine = (s, forms, full) =>
@@ -688,7 +684,7 @@ export function createSkillsView(h) {
           type: 'button',
           disabled: first ? null : '',
           title: first ? [mainTip(s, forms), ...about].filter(Boolean).join('\n') : offWhy(s),
-          onclick: () => void use(key, s),
+          onclick: (ev) => void use(key, s, ev),
         },
         label ? el('b', {}, ...marked(label)) : null,
         el('span', { class: 'k-call' }, sign(first?.sign ?? '–', key), el('span', {}, ...marked(s.name))),
@@ -783,7 +779,7 @@ export function createSkillsView(h) {
         disabled: forms.length ? null : '',
         title: forms.length ? `${mainTip(s, forms)} · ${manual ? T.manualTip : T.autoTip}` : offWhy(s),
         'aria-label': `${s.name}, ${forms.length ? (manual ? T.manual : T.auto) : offWhy(s)}`,
-        onclick: () => void use(key, s),
+        onclick: (ev) => void use(key, s, ev),
       },
       sign(mainForm(s, forms)?.sign[0] ?? '–', key),
       el('span', {}, ...marked(s.name)),
@@ -927,7 +923,7 @@ export function createSkillsView(h) {
                 text: f.title || family?.title || f.family,
                 onclick: () => st.front && h.openChat(st.front),
               }),
-              family ? el('span', { text: family.title }) : null,
+              family ? el('span', { class: 'k-ai', text: family.title }) : null,
             ]
           : [el('span', { title: T.noFrontTip, text: T.noFront })]),
       ),

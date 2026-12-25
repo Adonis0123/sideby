@@ -827,7 +827,8 @@ test('Skills view: a flow line copies the skill called most, a copy names the sk
   }
   front = { key: 'k', sessionId: 's1', ref: 'r1', family: 'codex', title: 'Cart total' }
   await refresh(answer)
-  assert.match(root.querySelector('.k-front').textContent, /Click adds to.*Cart total.*Codex/)
+  assert.match(root.querySelector('.k-front').textContent, /Click any skill to add it to.*Cart total.*Codex/)
+  assert.equal(root.querySelectorAll('.k-alt').length, 0, 'the row is the button')
   root.querySelector('.k-chat').click()
   await flushMicrotasks(20)
   assert.deepEqual(asked.at(-1), ['sessions.open', { sessionId: 's1', ref: 'r1' }])
@@ -838,6 +839,9 @@ test('Skills view: a flow line copies the skill called most, a copy names the sk
     return root.querySelector('.sb-toast').textContent
   }
   assert.match(await clicks(0), /Added \$deploy to “Cart total”/)
+  for (const fn of [root.querySelectorAll('.k-chip')[0]._on.click].flat()) fn({ altKey: true })
+  await flushMicrotasks(20)
+  assert.deepEqual(asked.at(-1), ['skills.copy', { name: 'deploy', family: 'codex' }], 'Alt copies')
   added = { ...added, outcome: 'skipped', reason: 'waits-for-you' }
   assert.match(await clicks(0), /asks you something first\. Copied/)
   added = { ...added, outcome: 'unconfirmed', reason: 'no-answer' }
@@ -845,7 +849,13 @@ test('Skills view: a flow line copies the skill called most, a copy names the sk
   const add = ['skills.add', { name: 'deploy' }]
   assert.deepEqual(
     asked.slice(from).filter(([m]) => /add|copy/.test(m)),
-    [add, add, ['skills.copy', { name: 'deploy', family: 'codex' }], add],
+    [
+      add,
+      ['skills.copy', { name: 'deploy', family: 'codex' }],
+      add,
+      ['skills.copy', { name: 'deploy', family: 'codex' }],
+      add,
+    ],
     'the call its AI takes, and no copy when it may be in already',
   )
   root.querySelectorAll('.k-seg-b')[3].click()
