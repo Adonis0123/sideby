@@ -3,6 +3,7 @@ import { lstat, mkdir, readFile, readlink, stat, symlink } from 'node:fs/promise
 import { describe, it } from 'node:test'
 import { type FakeHome, withFakeHome } from '../../../testing/index.ts'
 import { createRuntime } from '../../runtime.ts'
+import { invocations, seedSkills } from '../shared/skill-test-helpers.ts'
 import { claudeFamily, claudePlugin } from './index.ts'
 
 const builtins = [{ plugin: claudePlugin, version: '0.1.0', description: '', defaultEnabled: true }]
@@ -189,6 +190,21 @@ describe('claude family', () => {
         ['claude:main'],
         'symlinked Main Account',
       )
+    })
+  })
+
+  it('lists the skills of its own account and of .claude/skills up to the checkout, as /name (ADR-0135)', async () => {
+    await withFakeHome(async (h) => {
+      await seedSkills(h, [
+        ['.claude/skills', 'main-only'],
+        ['.claude-work/skills', 'work-only'],
+        ['.agents/skills', 'agents'],
+        ['app/.claude/skills', 'repo'],
+        ['app/web/.claude/skills', 'web'],
+        ['app/.agents/skills', 'repo-agents'],
+      ])
+      assert.deepEqual(await invocations(h, 'claude'), ['/main-only', '/repo', '/web'])
+      assert.deepEqual(await invocations(h, 'claude', 'claude:work'), ['/repo', '/web', '/work-only'])
     })
   })
 })

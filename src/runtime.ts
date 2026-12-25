@@ -251,6 +251,7 @@ import {
   SKILL_DELIVERIES,
   type SkillHost,
 } from './core/skill-delivery.ts'
+import { listSkills, type SkillList } from './core/skill-list.ts'
 import {
   type RepoLayer,
   type RepoSkills,
@@ -843,6 +844,31 @@ export interface Runtime {
     repoFiles: (RepoFilesPlan | null)[][]
     dir?: { path: string; skills: SessionSkills; hosts: SkillHost[] }
   }>
+  /**
+   * ADR-0135: `sideby skills list` (spec §3.61): the skills each Host loads in `dir`, with a hint and the text that
+   * calls each. `family` lists that Host's only; `account` (a ref or alias) reads that Account's own folders; with
+   * `all`, what that Host does not load is listed too, marked. Without either, every Host the user has an Account of,
+   * by its Main Account. Reads only; starts no Host.
+   */
+  skillList(o: { dir: string; family?: string; account?: string; all?: boolean }): Promise<SkillList>
+  /**
+   * ADR-0136: calls the skill `name` in these sessions (spec §3.62) by typing the Host's own call and Enter into each
+   * one's Orca terminal. Without `apply` only the plan. `known` is the listing the user picked from; `orca` replaces
+   * the Orca CLI in the Panel's tests.
+   */
+  skillSend(
+    o: import('./core/skill-send.ts').SkillSendOptions & {
+      caller?: import('./core/orca-type.ts').Caller
+      known?: import('./core/skill-send.ts').SeenSessions
+      orca?: import('./panel/orca.ts').OrcaDeps
+    },
+  ): Promise<import('./core/skill-send.ts').SkillSendItem[]>
+  /** ADR-0135: puts the skill's call into the input of one session's Orca terminal, without Enter (spec §3.61). */
+  skillAdd(o: {
+    name: string
+    target: import('./core/skill-send.ts').SkillSendTarget
+    orca?: import('./panel/orca.ts').OrcaDeps
+  }): Promise<import('./core/skill-send.ts').SkillSendItem>
   /**
    * ADR-0120: `sideby skills apply` (spec §3.57): each repo-file Host's files in the repository `dir` lies in. Without
    * `apply` the plans only; with it, written (or with `off`, removed). Writes only inside that repository's checkouts
@@ -2393,6 +2419,28 @@ export async function createRuntime(
         }
       : {}
 
+  const skillSendDeps = async (
+    orca?: import('./panel/orca.ts').OrcaDeps,
+  ): Promise<import('./core/skill-send.ts').SkillSendDeps> => {
+    const [{ terminalLocks }, { systemOrca }, { listWithProcesses }] = await Promise.all([
+      import('./core/orca-type.ts'),
+      import('./panel/orca.ts'),
+      import('./core/session-attention.ts'),
+    ])
+    return {
+      // WHY: waiting for a turn to start takes Orca longer than its other answers.
+      orca: orca ?? systemOrca(rt.env, { timeoutMs: 10_000 }),
+      sessions: () => listWithProcesses(rt),
+      invocation: async (s, name) => {
+        const { skills } = await rt.skillList({ dir: s.cwd ?? paths.home, account: s.account })
+        const f = skills.find((x) => x.name === name)?.families[s.family]
+        if (!f || f.state === 'off' || f.state === 'missing') return undefined
+        return f.invocation
+      },
+      lockTerminal: terminalLocks(paths.stateDir),
+      caller: { pid: process.pid },
+    }
+  }
   const rt: Runtime = {
     paths,
     config,
@@ -4186,6 +4234,44 @@ export async function createRuntime(
         }),
       )
       return { scopes, repoSkills, repoFiles, dir: { path: dir, skills, hosts } }
+    },
+    async skillList(o) {
+      const named = o.account === undefined ? undefined : await rt.resolve(o.account)
+      const only = named?.family ?? (o.family === undefined ? undefined : familyOf(o.family).id)
+      if (named && o.family !== undefined && familyOf(o.family).id !== named.family)
+        throw new UserError(
+          `${named.ref} is not a ${familyOf(o.family).title} account; leave out --family, or name one of its accounts.`,
+          { code: 'wrong-family' },
+        )
+      const [all, { scopes, repos }] = await Promise.all([accounts(), skillConfig()])
+      const used = [...families.values()].filter((f) => f.id === only || all.some((a) => a.family === f.id))
+      const shown = used.length ? used : [...families.values()]
+      return listSkills({
+        home: paths.home,
+        configDir: paths.configDir,
+        dir: o.dir,
+        hosts: shown.map((f) => {
+          const a = named?.family === f.id ? named : all.find((x) => x.family === f.id && x.isMain)
+          return {
+            id: f.id,
+            title: f.title,
+            account: a?.ref ?? `${f.id}:main`,
+            accountDir: a?.dir ?? mainDirOf(f, paths.home),
+          }
+        }),
+        ...(only ? { only } : {}),
+        ...(o.all ? { all: true } : {}),
+        session: await sessionSkills(scopes, repos, o.dir, paths.home),
+      })
+    },
+    async skillSend({ caller, known, orca, ...o }) {
+      const { sendSkill } = await import('./core/skill-send.ts')
+      const deps = await skillSendDeps(orca)
+      return sendSkill({ ...deps, ...(known ? { known } : {}), ...(caller ? { caller } : {}) }, o)
+    },
+    async skillAdd({ orca, ...o }) {
+      const { addSkill } = await import('./core/skill-send.ts')
+      return addSkill(await skillSendDeps(orca), o)
     },
     async skillFiles(dir, o) {
       const { scopes, repos } = await skillConfig()

@@ -293,6 +293,59 @@ export function histFilters(raw         )              {
   }
 }
 
+export function newSkills                    (list              , now        )      {
+  const given = list.filter((s) => s.installedFrom === 'file')
+  const since = new Date(now - 30 * 86_400_000).toISOString()
+  const text = (a        , b        ) => (a < b ? -1 : a > b ? 1 : 0)
+  return (given.length ? given : list.filter((s) => (s.installedAt ?? '') >= since)).toSorted((a, b) =>
+    text(b.installedAt ?? '', a.installedAt ?? ''),
+  )
+}
+
+export function rowSkills 
+                                                                                         
+ (skills                          , moment                    , max = 3)      {
+  const tied = (c   ) => Number(Boolean(moment && c.moments?.includes(moment)))
+  return (skills ?? [])
+    .filter((c) => c.count || tied(c))
+    .sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0) || tied(b) - tied(a))
+    .slice(0, max)
+}
+
+export function skillRows                    (
+  list              ,
+  o                                                               ,
+)                              {
+  const calls = o.order?.known ? o.order.calls : {}
+  const can = (f                               ) =>
+    Boolean(f?.invocation) && f?.state !== 'missing' && f?.state !== 'off'
+  const text = (a        , b        ) => (a < b ? -1 : a > b ? 1 : 0)
+  const words = (o.words ?? []).map((w) => w.toLowerCase().replace(/^[/$](?=.)/, '')).filter(Boolean)
+  const rank = (s   ) => {
+    const name = s.name.toLowerCase()
+    if (!words.length || name === words[0]) return 0
+    const all = [name, s.scene, s.hint, s.note].join('\n').toLowerCase()
+    if (!words.every((w) => all.includes(w))) return -1
+    return name.startsWith(words[0] ) ? 1 : words.every((w) => name.includes(w)) ? 2 : 3
+  }
+  return list
+    .map((s) => ({
+      s,
+      usable: Object.values(s.families).some(can),
+      at: rank(s),
+    }))
+    .filter((x) => x.at >= 0)
+    .sort(
+      (a, b) =>
+        Number(b.usable) - Number(a.usable) ||
+        a.at - b.at ||
+        (calls[b.s.name]?.count ?? 0) - (calls[a.s.name]?.count ?? 0) ||
+        text(b.s.installedAt ?? '', a.s.installedAt ?? '') ||
+        text(a.s.name, b.s.name),
+    )
+    .map(({ s, usable }) => ({ s, usable }))
+}
+
 export const BUILTIN_LOGOS = {
   "claude": {
     "title": "Claude",

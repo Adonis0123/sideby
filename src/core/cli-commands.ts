@@ -172,6 +172,18 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     feature: 'setting.memory',
   },
   {
+    id: 'skills.list',
+    group: 'accounts',
+    usage: 'sideby skills list [--dir <path>] [--family <id>] [--account <a>] [--untried] [--limit <n>]',
+    help: 'list the skills a session in a folder can use, newest first: when to use each and what to type in Claude Code, Codex, Grok Build, pi or Antigravity CLI (--family for one of them); --untried keeps the ones added in the last 30 days you have not called yet',
+    summary: {
+      en: 'See which skills you can use, when, and what to type',
+      zh: '看看有哪些技能可用、什么时候用、怎么输入',
+    },
+    example: 'sideby skills list --family codex',
+    feature: 'page.skills',
+  },
+  {
     id: 'skills',
     group: 'accounts',
     usage: 'sideby skills [--dir <path>]',

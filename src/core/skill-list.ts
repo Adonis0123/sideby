@@ -1,0 +1,582 @@
+// ADR-0135, spec §3.61: the skills a session can use, Host by Host, each with a one-line hint and the text that calls
+// it. Read-only and bounded: the folders in `families/skill-hosts.ts`, one level deep, only the frontmatter of each
+// SKILL.md, the `exclude` list of the files the Host itself reads, and one optional hint file any tool may write
+// (`<config dir>/skill-hints.json`). No network, no Host started, nothing written. One bad skill never ends the list.
+import { type Dirent, constants as FS } from 'node:fs'
+import { open, readdir, realpath, stat } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import { type SkillHostRow, type SkillPlaces, skillHostOf } from '../families/skill-hosts.ts'
+import { isPlainObject } from './leaf-util.ts'
+import { tildify } from './paths.ts'
+import { hostModes, SKILL_DELIVERIES } from './skill-delivery.ts'
+import { checkoutOf, type SessionSkills, SKILL_NAME } from './skill-scopes.ts'
+
+export const SKILL_HINT_FILE = 'skill-hints.json'
+
+const HEAD_BYTES = 64 * 1024
+const HINT_FILE_BYTES = 1024 * 1024
+const EXCLUDE_BYTES = 256 * 1024
+const MAX_PER_FOLDER = 1000
+const MAX_TEXT = 400
+const MAX_SCENE = 60
+const MAX_FLOW = { branches: 20, steps: 30, nodes: 40, scenes: 200, skills: 60 }
+const MAX_UP = 40
+
+export interface SkillFront {
+  front: boolean
+  name?: string
+  description?: string
+  manual: boolean
+  aiOnly: boolean
+}
+
+const oneLine = (s: string, max = MAX_TEXT) => {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this removes.
+  const flat = s.replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, ' ').trim()
+  return flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}…` : flat
+}
+
+function scalar(raw: string): string {
+  const v = raw.trim()
+  if (v.startsWith('"')) {
+    const m = /^"((?:[^"\\]|\\.)*)"/s.exec(v)
+    if (!m) return v.slice(1)
+    try {
+      return String(JSON.parse(`"${m[1]!.replace(/[\n\t]/g, ' ')}"`))
+    } catch {
+      return m[1]!.replace(/\\(.)/g, '$1')
+    }
+  }
+  if (v.startsWith("'")) return (/^'((?:[^']|'')*)'/s.exec(v)?.[1] ?? v.slice(1)).replace(/''/g, "'")
+  return v.replace(/(^|\s)#.*$/s, '').trim()
+}
+
+/**
+ * ADR-0135: the few top-level keys the list needs, from the YAML forms skills use: plain, quoted, folded or literal
+ * blocks, and values continued on indented lines. Anything else in the block is skipped, never an error.
+ */
+export function parseSkillFront(text: string): SkillFront {
+  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/)
+  if (lines[0]?.trimEnd() !== '---') return { front: false, manual: false, aiOnly: false }
+  const end = lines.findIndex((l, i) => i > 0 && /^(---|\.\.\.)\s*$/.test(l))
+  const body = lines.slice(1, end < 0 ? undefined : end)
+  const values = new Map<string, string>()
+  for (let i = 0; i < body.length; i++) {
+    const m = /^([A-Za-z][\w-]*):(?:\s+(.*))?$/.exec(body[i]!)
+    if (!m) continue
+    const more: string[] = []
+    while (i + 1 < body.length && (/^\s+\S/.test(body[i + 1]!) || !body[i + 1]!.trim())) more.push(body[++i]!)
+    const first = (m[2] ?? '').trim()
+    values.set(
+      m[1]!,
+      /^[>|][+-]?\d?[+-]?\s*(#.*)?$/.test(first)
+        ? more.map((l) => l.trim()).join(' ')
+        : scalar([first, ...more.map((l) => l.trim())].filter(Boolean).join(' ')),
+    )
+  }
+  const text1 = (k: string, max?: number) => oneLine(values.get(k) ?? '', max)
+  const name = text1('name', 200)
+  const description = text1('description')
+  return {
+    front: end > 0,
+    ...(name ? { name } : {}),
+    ...(description ? { description } : {}),
+    manual: /^true$/i.test(text1('disable-model-invocation')),
+    aiOnly: /^false$/i.test(text1('user-invocable')),
+  }
+}
+
+/** ADR-0135: the moments of a session sideby can tell apart; a hint file ties a skill to them by these names. */
+export const SKILL_MOMENTS = ['returned', 'turn-finished', 'new-session'] as const
+export type SkillMoment = (typeof SKILL_MOMENTS)[number]
+
+/** ADR-0135: one skill's entry in the hint file. */
+export interface SkillHint {
+  when?: string
+  say?: string
+  note?: string
+  installedAt?: string
+  scene?: string
+  moments?: SkillMoment[]
+}
+
+export interface SkillFlowNode {
+  label: string
+  scene?: string
+  skills: string[]
+}
+
+export interface SkillFlowBranch {
+  branch: string
+  steps: { step: number; nodes: SkillFlowNode[] }[]
+}
+
+export interface SkillScene {
+  name: string
+  skills: string[]
+  note?: string
+}
+
+/** ADR-0135: how the user works, in display order; a key is absent when it holds nothing. */
+export interface SkillGuide {
+  flowIntro?: string
+  flow?: SkillFlowBranch[]
+  scenes?: SkillScene[]
+}
+
+export interface SkillHints extends SkillGuide {
+  state: 'missing' | 'read' | 'invalid'
+  skills: Map<string, SkillHint>
+  problem?: string
+}
+
+const text = (v: unknown, max?: number) => (typeof v === 'string' ? oneLine(v, max) : '')
+const items = (v: unknown, max: number) => (Array.isArray(v) ? v.slice(0, max).filter(isPlainObject) : [])
+
+function parseGuide(j: Record<string, unknown>): SkillGuide {
+  const names = (v: unknown) =>
+    Array.isArray(v)
+      ? [...new Set(v.filter((x): x is string => typeof x === 'string' && SKILL_NAME.test(x)))].slice(
+          0,
+          MAX_FLOW.skills,
+        )
+      : []
+  const flow = items(j.flow, MAX_FLOW.branches).map((b) => ({
+    branch: text(b.branch, MAX_SCENE),
+    steps: items(b.steps, MAX_FLOW.steps).map((s, i) => ({
+      step: typeof s.step === 'number' && Number.isFinite(s.step) ? s.step : i + 1,
+      nodes: items(s.nodes, MAX_FLOW.nodes).flatMap((n): SkillFlowNode[] => {
+        const [label, scene] = [text(n.label, MAX_SCENE), text(n.scene, MAX_SCENE)]
+        return label ? [{ label, ...(scene ? { scene } : {}), skills: names(n.skills) }] : []
+      }),
+    })),
+  }))
+  const scenes = items(j.scenes, MAX_FLOW.scenes).flatMap((s): SkillScene[] => {
+    const [name, note] = [text(s.name, MAX_SCENE), text(s.note)]
+    return name ? [{ name, skills: names(s.skills), ...(note ? { note } : {}) }] : []
+  })
+  const flowIntro = text(j.flowIntro)
+  return { ...(flowIntro ? { flowIntro } : {}), flow, scenes }
+}
+
+/** ADR-0135: the guide with only the skills in `found` (a folder's name counts for its skill), and nothing left empty. */
+export function guideOf(g: SkillGuide, found: ReadonlyMap<string, string>): SkillGuide {
+  const named = <T extends { skills: string[] }>(x: T): T => ({
+    ...x,
+    skills: [...new Set(x.skills.flatMap((n) => found.get(n) ?? []))],
+  })
+  const some = (x: { skills: string[] }) => x.skills.length > 0
+  const flow = (g.flow ?? [])
+    .map((b) => ({
+      ...b,
+      steps: b.steps
+        .map((s) => ({ ...s, nodes: s.nodes.map(named).filter(some) }))
+        .filter((s) => s.nodes.length),
+    }))
+    .filter((b) => b.steps.length)
+  const scenes = (g.scenes ?? []).map(named).filter(some)
+  return {
+    ...(flow.length ? { flow, ...(g.flowIntro ? { flowIntro: g.flowIntro } : {}) } : {}),
+    ...(scenes.length ? { scenes } : {}),
+  }
+}
+
+/**
+ * ADR-0135: the hint file's text, checked key by key. Unknown keys and values of another type are skipped; a file that
+ * is not JSON, is not `schemaVersion: 1` or has no `skills` object gives no hints and one problem.
+ */
+export function parseSkillHints(text: string): SkillHints {
+  const bad = (why: string): SkillHints => ({ state: 'invalid', skills: new Map(), problem: why })
+  let j: unknown
+  try {
+    j = JSON.parse(text)
+  } catch {
+    return bad('it is not valid JSON')
+  }
+  if (!isPlainObject(j)) return bad('it is not a JSON object')
+  if (j.schemaVersion !== 1) return bad('its schemaVersion is not 1')
+  if (!isPlainObject(j.skills)) return bad('it has no "skills" object')
+  const skills = new Map<string, SkillHint>()
+  for (const [name, v] of Object.entries(j.skills)) {
+    if (!SKILL_NAME.test(name) || !isPlainObject(v)) continue
+    const hint: SkillHint = {}
+    for (const k of ['when', 'say', 'note'] as const) {
+      const s = typeof v[k] === 'string' ? oneLine(v[k]) : ''
+      if (s) hint[k] = s
+    }
+    const at = v.installedAt
+    if (typeof at === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(at) && Number.isFinite(Date.parse(at)))
+      hint.installedAt = at
+    const scene = typeof v.scene === 'string' ? oneLine(v.scene, MAX_SCENE) : ''
+    if (scene) hint.scene = scene
+    const moments = Array.isArray(v.moments)
+      ? SKILL_MOMENTS.filter((m) => (v.moments as unknown[]).includes(m))
+      : []
+    if (moments.length) hint.moments = moments
+    skills.set(name, hint)
+  }
+  return { state: 'read', skills, ...parseGuide(j) }
+}
+
+/** WHY: a folder may hold anything, a FIFO included: the first `max` bytes of a regular file, links followed; `size` is the whole file's. */
+async function readHead(path: string, max: number): Promise<{ text: string; size: number }> {
+  const fh = await open(path, FS.O_RDONLY | (FS.O_NONBLOCK ?? 0))
+  try {
+    const st = await fh.stat()
+    if (!st.isFile()) throw Object.assign(new Error('not a file'), { code: 'EINVAL' })
+    const buf = Buffer.alloc(Math.min(max, st.size))
+    let n = 0
+    while (n < buf.length) {
+      const { bytesRead } = await fh.read(buf, n, buf.length - n, n)
+      if (!bytesRead) break
+      n += bytesRead
+    }
+    return { text: buf.toString('utf8', 0, n), size: st.size }
+  } finally {
+    await fh.close()
+  }
+}
+
+const codeOf = (err: unknown) => (err as NodeJS.ErrnoException).code ?? 'error'
+const gone = (err: unknown) => ['ENOENT', 'ENOTDIR'].includes(codeOf(err))
+
+export async function readSkillHints(file: string): Promise<SkillHints> {
+  const bad = (problem: string): SkillHints => ({ state: 'invalid', skills: new Map(), problem })
+  try {
+    const { text, size } = await readHead(file, HINT_FILE_BYTES)
+    return size > HINT_FILE_BYTES ? bad('it is larger than 1 MB') : parseSkillHints(text)
+  } catch (err) {
+    return gone(err) ? { state: 'missing', skills: new Map() } : bad(`it could not be read (${codeOf(err)})`)
+  }
+}
+
+interface Found extends SkillFront {
+  folder: string
+  call: string
+  path: string
+  real: string
+  installedAt?: string
+}
+
+function reader(problems: string[], home: string) {
+  const roots = new Map<string, Promise<Found[]>>()
+  const files = new Map<string, Promise<{ front: SkillFront; installedAt?: string }>>()
+
+  async function readSkill(real: string, path: string) {
+    let front: SkillFront = { front: false, manual: false, aiOnly: false }
+    try {
+      front = parseSkillFront((await readHead(join(real, 'SKILL.md'), HEAD_BYTES)).text)
+      if (!front.front)
+        problems.push(
+          `${tildify(path, home)}/SKILL.md has no complete "---" header, so it shows without a hint`,
+        )
+    } catch (err) {
+      problems.push(`${tildify(path, home)}/SKILL.md could not be read (${codeOf(err)})`)
+    }
+    const st = await stat(real).catch(() => null)
+    const ms = st ? st.birthtimeMs || st.mtimeMs : 0
+    return { front, ...(ms > 0 ? { installedAt: new Date(ms).toISOString() } : {}) }
+  }
+
+  async function scan(root: string): Promise<Found[]> {
+    let entries: Dirent[]
+    try {
+      entries = await readdir(root, { withFileTypes: true })
+    } catch (err) {
+      if (!gone(err)) problems.push(`${tildify(root, home)} could not be read (${codeOf(err)})`)
+      return []
+    }
+    const named = entries
+      .filter((e) => SKILL_NAME.test(e.name) && (e.isDirectory() || e.isSymbolicLink()))
+      .sort((a, b) => (a.name < b.name ? -1 : 1))
+    if (named.length > MAX_PER_FOLDER)
+      problems.push(`${tildify(root, home)} holds over ${MAX_PER_FOLDER} folders; the rest are not shown`)
+    const found = await Promise.all(
+      named.slice(0, MAX_PER_FOLDER).map(async (e): Promise<Found | null> => {
+        const path = join(root, e.name)
+        try {
+          if (!(await stat(join(path, 'SKILL.md'))).isFile()) return null
+        } catch (err) {
+          if (gone(err)) return null
+        }
+        const real = await realpath(path).catch(() => null)
+        if (!real) return null
+        let file = files.get(real)
+        if (!file) {
+          file = readSkill(real, path)
+          files.set(real, file)
+        }
+        const { front, installedAt } = await file
+        return {
+          ...front,
+          folder: e.name,
+          call: front.name && SKILL_NAME.test(front.name) ? front.name : e.name,
+          path,
+          real,
+          ...(installedAt ? { installedAt } : {}),
+        }
+      }),
+    )
+    return found.filter((f): f is Found => f !== null)
+  }
+
+  return (root: string) => {
+    let p = roots.get(root)
+    if (!p) {
+      p = scan(root)
+      roots.set(root, p)
+    }
+    return p
+  }
+}
+
+/** ADR-0135: the names an `exclude` file turns off. A missing file turns off none; a broken one is what the Host ignores. */
+async function readExclude(file: string): Promise<string[]> {
+  try {
+    const { text, size } = await readHead(file, EXCLUDE_BYTES)
+    const j: unknown = size > EXCLUDE_BYTES ? null : JSON.parse(text)
+    const ex = isPlainObject(j) ? j.exclude : null
+    return Array.isArray(ex) ? ex.filter((x): x is string => typeof x === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+/** ADR-0135: the session's folder and every folder above it up to its checkout's root; outside a checkout only the folder. */
+async function foldersUp(folder: string): Promise<{ checkout?: string; dirs: string[] }> {
+  const real = await realpath(folder).catch(() => folder)
+  const checkout = await checkoutOf(real)
+  if (!checkout) return { dirs: [real] }
+  const dirs: string[] = []
+  for (let d = real; dirs.length < MAX_UP; d = dirname(d)) {
+    dirs.push(d)
+    if (d === checkout || dirname(d) === d) break
+  }
+  return { checkout, dirs: dirs.includes(checkout) ? dirs : [...dirs, checkout] }
+}
+
+/**
+ * ADR-0135: how one Host treats one skill in the folder. `listed`: as usual; `name-only`: listed without its
+ * description; `on-demand`: the AI does not see it, a user still calls it; `off`: turned off there; `missing`: this
+ * Host does not load it.
+ */
+export type SkillState = 'listed' | 'name-only' | 'on-demand' | 'off' | 'missing'
+
+/** ADR-0135: why a skill is not listed as usual: not in a folder the Host reads, no header or description, a Skill Scope, `repoSkills`, or the Host's own `exclude`. */
+export type SkillWhy = 'folders' | 'header' | 'scope' | 'repo' | 'excluded'
+
+export interface SkillInHost {
+  state: SkillState
+  why?: SkillWhy
+  /** ADR-0135: what the user types there; absent when typing it would do nothing. */
+  invocation?: string
+  say?: string
+  /** The Host leaves it to the user to call it (`disable-model-invocation`), where the Host follows that key. */
+  manual?: true
+}
+
+export interface ListedSkill {
+  name: string
+  hint?: string
+  hintFrom?: 'file' | 'description'
+  say?: string
+  note?: string
+  installedAt?: string
+  /** ADR-0135: whether the hint file gives that day, or only the date of the folder is known. */
+  installedFrom?: 'file' | 'folder'
+  scene?: string
+  moments?: SkillMoment[]
+  manual: boolean
+  aiOnly: boolean
+  inProject: boolean
+  origins: string[]
+  families: Record<string, SkillInHost>
+}
+
+export interface SkillListFamily {
+  id: string
+  title: string
+  account: string
+  known: boolean
+  lookedIn: string[]
+  invocation?: string
+}
+
+export interface SkillList extends SkillGuide {
+  family?: string
+  dir: { path: string; checkout?: string }
+  families: SkillListFamily[]
+  skills: ListedSkill[]
+  elsewhere: number
+  hintFile: { path: string; state: SkillHints['state'] }
+  problems: string[]
+}
+
+export interface SkillListInput {
+  home: string
+  configDir: string
+  dir: string
+  hosts: readonly { id: string; title: string; account: string; accountDir: string }[]
+  /** The one Host asked about: its copy describes a row, and without `all` only what it loads is listed. */
+  only?: string
+  all?: boolean
+  session: SessionSkills
+}
+
+const MODE_STATE = { off: 'off', 'user-invocable-only': 'on-demand', 'name-only': 'name-only' } as const
+
+function inHost(row: SkillHostRow, f: Found, excluded: ReadonlySet<string>, s: SessionSkills): SkillInHost {
+  if ((row.needs && !f.front) || (row.needs === 'description' && !f.description))
+    return { state: 'missing', why: 'header' }
+  const manual = row.honours.manual && f.manual ? { manual: true as const } : {}
+  if (excluded.has(f.folder)) return { state: 'off', why: 'excluded' }
+  const d = SKILL_DELIVERIES.find((x) => x.family === row.family)
+  // WHY: a repo-file Host is judged by the exclude files it really reads, never by what sideby would write there.
+  const modes = d?.via === 'session' ? hostModes(s, d) : {}
+  const key = [f.folder, f.call].find((k) => Object.hasOwn(modes, k))
+  const call = row.honours.hidden && f.aiOnly ? {} : { invocation: row.invoke(f.call) }
+  if (key === undefined) return { state: 'listed', ...call, ...manual }
+  const scoped = s.scope.status === 'hide' && s.scope.skills.includes(key)
+  const state = MODE_STATE[modes[key]!]
+  return { state, why: scoped ? 'scope' : 'repo', ...(state === 'off' ? {} : call), ...manual }
+}
+
+/**
+ * ADR-0135: the example `say` as typed in one Host: its own call first, whichever way the file wrote the name. A plain
+ * sentence stays one where the AI starts the skill by itself.
+ */
+export function sayLine(invocation: string, name: string, say: string, byItself = false): string {
+  const bare = say.replace(/^(?:\/skill:|[/$])/, '')
+  const named = bare === name || bare.startsWith(`${name} `)
+  if (byItself && !named && bare === say) return say.replace(/^(?:「(.+)」|“(.+)”|"(.+)")$/, '$1$2$3')
+  return `${invocation} ${named ? bare.slice(name.length + 1) : say}`.trimEnd()
+}
+
+const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
+
+const byDay = (a: ListedSkill, b: ListedSkill) => byText(b.installedAt ?? '', a.installedAt ?? '')
+
+/**
+ * ADR-0135: every skill the Hosts in `hosts` load in `dir`, one row per name (first found describes it), with each
+ * Host's own state and call text. With `only`, the skills that Host loads, turned-off ones included and marked.
+ */
+export async function listSkills(o: SkillListInput): Promise<SkillList> {
+  const problems: string[] = []
+  const scan = reader(problems, o.home)
+  const show = (p: string) => tildify(p, o.home)
+  const hintPath = join(o.configDir, SKILL_HINT_FILE)
+  const [{ checkout, dirs }, hints] = await Promise.all([foldersUp(o.dir), readSkillHints(hintPath)])
+  if (hints.problem)
+    problems.push(
+      `${show(hintPath)} is not used: ${hints.problem}. Fix it or delete it; skills show their own descriptions meanwhile`,
+    )
+
+  const rows = new Map<
+    string,
+    { first: Found; all: Found[]; project: boolean; in: Map<string, SkillInHost> }
+  >()
+  const families: SkillListFamily[] = []
+  // WHY: the asked Host goes first, so the row describes the copy that Host loads.
+  const hosts = [...o.hosts].sort((a, b) => Number(b.id === o.only) - Number(a.id === o.only))
+  for (const h of hosts) {
+    const row = skillHostOf(h.id)
+    if (!row) {
+      families.push({ id: h.id, title: h.title, account: h.account, known: false, lookedIn: [] })
+      continue
+    }
+    const places: SkillPlaces = { home: o.home, account: h.accountDir }
+    const user = row.user(places)
+    const project = [
+      ...(row.here ?? []).map((p) => join(dirs[0]!, p)),
+      ...dirs.flatMap((d) => row.project.map((p) => join(d, p))),
+    ].filter((p) => !user.includes(p))
+    const [off, inUser, inProject] = await Promise.all([
+      row.excludes
+        ? Promise.all(
+            [...row.excludes.user(places), ...dirs.map((d) => join(d, row.excludes!.project))].map(
+              readExclude,
+            ),
+          )
+        : [],
+      Promise.all(user.map(scan)),
+      Promise.all(project.map(scan)),
+    ])
+    const excluded = new Set(off.flat())
+    const add = (f: Found, fromProject: boolean) => {
+      const state = inHost(row, f, excluded, o.session)
+      const r = rows.get(f.call) ?? { first: f, all: [], project: false, in: new Map<string, SkillInHost>() }
+      if (!r.all.some((x) => x.path === f.path)) r.all.push(f)
+      r.project ||= fromProject
+      const had = r.in.get(h.id)
+      // WHY: a Host that loads two copies of one name still has it when either copy works.
+      if (!had || (had.state === 'missing' && state.state !== 'missing')) r.in.set(h.id, state)
+      rows.set(f.call, r)
+    }
+    for (const f of inUser.flat()) add(f, false)
+    for (const f of inProject.flat()) add(f, true)
+    families.push({
+      id: h.id,
+      title: h.title,
+      account: h.account,
+      known: true,
+      lookedIn: [...user, ...new Set(project)].map(show),
+      invocation: row.invoke('<name>'),
+    })
+  }
+
+  const all = [...rows].map(([name, r]): ListedSkill => {
+    const hint = hints.skills.get(name) ?? hints.skills.get(r.first.folder)
+    const text = hint?.when ?? r.first.description
+    const at = hint?.installedAt ?? r.first.installedAt
+    return {
+      name,
+      ...(text ? { hint: text, hintFrom: hint?.when ? 'file' : 'description' } : {}),
+      ...(hint?.say ? { say: hint.say } : {}),
+      ...(hint?.note ? { note: hint.note } : {}),
+      ...(at ? { installedAt: at, installedFrom: hint?.installedAt ? 'file' : 'folder' } : {}),
+      ...(hint?.scene ? { scene: hint.scene } : {}),
+      ...(hint?.moments ? { moments: hint.moments } : {}),
+      manual: r.first.manual,
+      aiOnly: r.first.aiOnly,
+      inProject: r.project,
+      origins: r.all.map((f) => show(f.path)),
+      families: Object.fromEntries(
+        families
+          .filter((f) => f.known)
+          .map((f): [string, SkillInHost] => {
+            const h = r.in.get(f.id) ?? { state: 'missing', why: 'folders' }
+            return [
+              f.id,
+              h.invocation && hint?.say
+                ? {
+                    ...h,
+                    say: sayLine(h.invocation, name, hint.say, !r.first.manual && h.state === 'listed'),
+                  }
+                : h,
+            ]
+          }),
+      ),
+    }
+  })
+  const skills =
+    o.only && !o.all ? all.filter((s) => (s.families[o.only!]?.state ?? 'missing') !== 'missing') : all
+  const shown = new Set(skills.map((s) => s.name))
+  // WHY: skills added on one day keep the order of the hint file, which is the order its writer shows them in.
+  const at = new Map([...hints.skills.keys()].map((k, i) => [k, i]))
+  const place = (s: ListedSkill) => at.get(s.name) ?? at.size
+  const found = new Map(
+    [...rows].flatMap(([name, r]) =>
+      shown.has(name) ? [...r.all.map((f) => [f.folder, name] as const), [name, name] as const] : [],
+    ),
+  )
+  return {
+    ...(o.only ? { family: o.only } : {}),
+    dir: { path: show(o.dir), ...(checkout ? { checkout: show(checkout) } : {}) },
+    families: o.hosts.flatMap((h) => families.filter((f) => f.id === h.id)),
+    skills: skills.sort((a, b) => byDay(a, b) || place(a) - place(b) || byText(a.name, b.name)),
+    ...guideOf(hints, found),
+    elsewhere: all.length - skills.length,
+    hintFile: { path: show(hintPath), state: hints.state },
+    problems,
+  }
+}

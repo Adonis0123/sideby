@@ -45,10 +45,12 @@ src/
 │                   claude-trust.ts (carried trust, §3.43, ADR-0078),
 │                   claude-memory.ts (Shared Project Memory & Doctor fold, §3.44, ADR-0081),
 │                   skill-scopes.ts (Skill Scopes, Repository skills on demand & Collapse List, §3.49–3.51, ADR-0106–0108),
-│                   skill-delivery.ts (per-Host delivery table, §3.57, ADR-0120), repo-skill-file.ts (Antigravity's `.agents/skills.json` in each checkout, ADR-0120)
+│                   skill-delivery.ts (per-Host delivery table, §3.57, ADR-0120), repo-skill-file.ts (Antigravity's `.agents/skills.json` in each checkout, ADR-0120),
+│                   skill-follow-ups.ts (which skills a waiting session is offered) and skill-send.ts (typing one into it, every guard), §3.62, ADR-0136,
+│                   skill-list.ts (every Host's skills, the hint file, `skills list`, §3.61, ADR-0135; folders and call syntax in families/skill-hosts.ts)
 │                 Sessions, history, messaging & Orca:
 │                   session-status.ts, session-attention.ts and session-seen.ts (what a session asks, its last reply, read marks, ADR-0130), session-closed.ts (when each session was closed, ADR-0133), session-select.ts, session-handoffs.ts, session-open.ts (`sessions open`, ADR-0113),
-│                   session-restart.ts (`sessions restart`, ADR-0112), run-link.ts (orchestrator Run Board link, ADR-0041),
+│                   orca-type.ts (what typing into a session's own Orca terminal needs: owner, lock, screen, send; ADR-0112, ADR-0136), session-restart.ts (`sessions restart`, ADR-0112), run-link.ts (orchestrator Run Board link, ADR-0041),
 │                   live-sessions-procs.ts, live-sessions-format.ts, live-sessions-title.ts, live-sessions-copy.ts (Live Sessions helpers, §3.32),
 │                   messages.ts (cross-session Messages, §3.32, ADR-0040), prompt-origin.ts (human vs injected prompt detection),
 │                   history.ts, history-index.ts (SQLite index, ADR-0042), history-group.ts, history-project.ts,
@@ -113,7 +115,7 @@ mods/claude/      Claude Code mod `sideby run` loads with `--plugin-dir` (§3.32
                   `/sessions` pane; hooks/register.js, tested with `claude plugin test mods/claude`
 mods/pi/          pi extension `sideby run` loads with `-e` (§3.32 step 3b): the prompt's output speed in pi's footer;
                   speed.js, tested from src/families/pi/mod.test.ts (families/pi/mod.ts decides when it is added)
-mods/orca/        Orca `sideby-sessions` plugin (ADR-0088, ADR-0116, ADR-0129): `src/worker.mjs` trusted worker + `panel/` isolated HTML panel built by `scripts/build-orca-panel.ts`
+mods/orca/        Orca `sideby-sessions` plugin (ADR-0088, ADR-0116, ADR-0129): `src/worker.mjs` trusted worker + `panel/` isolated HTML panel (`app.js`; `skills.js` is the Skills view, ADR-0135) built by `scripts/build-orca-panel.ts`
 scripts/          local.ts (`pnpm local`, Local Build, ADR-0024), orca-plugin-move.ts (approves the Orca plugin from sideby's own two folders, ADR-0119), release.ts (`pnpm release`), leak-check.sh, budget.ts (`pnpm budget`), test-time-reporter.ts (`pnpm test` slow-file warning), demo-home.ts, record-demo.ts (README demo GIF; demo-mark.ts writes its outro mark from brand-mark.ts), shoot-panel.ts (README screenshots), chrome.ts (shared by both), readme-assets.ts (run by `preversion`; manifest.ts formats what its `--mark` writes), sync-skill-version.ts (run by `npm version`), write-build-id.ts (run by `pnpm build`), build-orca-panel.ts (builds `mods/orca/panel/` from `panel/src` + `page-logic.ts` + `logos.ts`), pin-english-npm-readme.ts (run by `prepublishOnly`, so the npm readme is README.md), design-system.ts (`pnpm design-system`: the Design System's files from the code, into `design-system/dist/`)
 assets/brand/     the painted mark (Sai, ADR-0064) as PNGs, shipped in the package; core/brand-mark.ts reads them
 docs/             adr/, specs/, plans/, verification/, agents/ (rules for agents), architecture/ (architecture snapshots), grill/ (design interviews), guide/ (user guide, English and .zh-CN.md), assets/ (README banner and screenshots), release.md

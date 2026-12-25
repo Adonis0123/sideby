@@ -67,6 +67,7 @@ import {
   networkDiagnoseTaskFacts,
   networkTaskFacts,
   newAccountDir,
+  newSkills,
   nextReset,
   orderedAliases,
   panelFixes,
@@ -87,6 +88,7 @@ import {
   resetDate,
   resetWhen,
   rowBadge,
+  rowSkills,
   runCodeSwap,
   saveHandoffChange,
   sendBlock,
@@ -96,6 +98,8 @@ import {
   sessionLabelParts,
   sessionRowShape,
   shortCwd,
+  skillRows,
+  skillView,
   sortAccounts,
   sortMenu,
   sortSessions,
@@ -3877,5 +3881,95 @@ describe('page wiring', () => {
         failed.push(`${feature}: ${(e as Error).message}`)
       }
     assert.deepEqual(failed, [])
+  })
+})
+
+describe('skills (ADR-0135)', () => {
+  const now = Date.parse('2026-12-20T12:00:00Z')
+  const DAY = 86_400_000
+  const ago = (days: number) => new Date(now - days * DAY).toISOString()
+  const on = { state: 'listed', invocation: '/x' }
+  const row = (name: string, more = {}) => ({ name, families: { claude: on }, ...more })
+  const list = [
+    row('review', {
+      hint: 'Find bugs before you commit',
+      scene: 'Ship',
+      moments: ['returned', 'turn-finished'],
+    }),
+    row('deploy', { scene: 'Ship', manual: true, installedAt: ago(3), moments: ['returned'] }),
+    row('code-review', { scene: 'Read', installedAt: ago(40) }),
+    row('plan', {
+      installedAt: ago(2),
+      families: { claude: { state: 'missing', why: 'folders' }, codex: on },
+    }),
+    row('gone', { families: { claude: { state: 'off', why: 'scope', invocation: '/gone' } } }),
+  ]
+  const used = { known: true, calls: { review: { count: 4, last: now - DAY } } }
+  const names = (v: ReturnType<typeof skillView>) =>
+    v.groups.map((g) => [g.scene, g.items.map((i) => i.s.name).join(' ')])
+
+  it('groups by scene, counts each filter, and searches name, hint and scene, best match first', () => {
+    const all = skillView(list, { used, order: used, now })
+    assert.deepEqual(names(all), [
+      ['Ship', 'review deploy'],
+      ['Read', 'code-review'],
+      ['', 'plan gone'],
+    ])
+    assert.deepEqual(all.counts, { all: 5, usable: 4, manual: 1, untried: 2, recent: 1 })
+    const claude = skillView(list, { used, now, family: 'claude', filter: 'usable' })
+    assert.equal(claude.shown, 3, 'one the Family does not load is not usable there')
+    assert.equal(skillView(list, { used: null, now }).counts.untried, 0, 'untried needs Session History')
+    const find = (...words: string[]) => names(skillView(list, { used, order: used, now, words }))
+    assert.deepEqual(find('/Review'), [['', 'review code-review']])
+    assert.deepEqual(find('ship', 'bugs'), [['', 'review']])
+    assert.deepEqual(find('nothing'), [])
+    const before = skillView(list, { used: null, order: null, now })
+    const after = skillView(list, { used, order: null, now })
+    assert.deepEqual(names(after), names(before), 'counts that arrive later move no row')
+  })
+
+  it('lists every skill once, the most called first and what cannot be called last, and searches name, hint and scene', () => {
+    const find = (o: Parameters<typeof skillRows>[1]) => skillRows(list, o).map((x) => x.s.name)
+    assert.deepEqual(find({ order: used }), ['review', 'plan', 'deploy', 'code-review', 'gone'])
+    assert.deepEqual(
+      skillRows(list, {})
+        .filter((x) => !x.usable)
+        .map((x) => x.s.name),
+      ['gone'],
+    )
+    assert.deepEqual(find({ words: ['/Review'] }), ['review', 'code-review'])
+    assert.deepEqual(find({ words: ['ship', 'bugs'] }), ['review'])
+    assert.deepEqual(find({ words: ['nothing'] }), [])
+    const said = [row('a', { scene: 'Tidy the page' }), row('b', { note: 'Never twice' })]
+    assert.deepEqual(
+      ['tidy', 'twice'].map((w) => skillRows(said, { words: [w] })[0]?.s.name),
+      ['a', 'b'],
+    )
+  })
+
+  it('takes the days of the hint file for new skills, and only without any the folders of 30 days', () => {
+    const name = (l: typeof list) => newSkills(l, now).map((s) => s.name)
+    assert.deepEqual(name(list), ['plan', 'deploy'])
+    const given = { installedAt: ago(90).slice(0, 10), installedFrom: 'file' }
+    assert.deepEqual(name([...list, row('z', given), row('a', given)]), ['z', 'a'])
+  })
+
+  it('offers follow-ups by use; the moment only wins a tie and fills a free place (ADR-0136)', () => {
+    const chip = (n: string, count: number, rank: number, ...moments: string[]) => ({
+      name: n,
+      count,
+      rank,
+      moments,
+    })
+    const some = [
+      chip('most', 9, 0),
+      chip('x', 2, 1),
+      chip('y', 2, 1, 'returned'),
+      chip('never', 0, 3, 'returned'),
+    ]
+    const names = (l: typeof some, m?: string) => rowSkills(l, m).map((c) => c.name)
+    assert.deepEqual(names(some, 'returned'), ['most', 'y', 'x'])
+    assert.deepEqual(names(some.slice(0, 1).concat(some[3]!), 'returned'), ['most', 'never'])
+    assert.deepEqual(names(some, 'turn-finished'), ['most', 'x', 'y'])
   })
 })

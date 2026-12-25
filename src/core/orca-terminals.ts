@@ -31,6 +31,24 @@ export async function orcaTerminals(
   return orcaTabs(read, inOrca)
 }
 
+/**
+ * ADR-0136: the pane (`<tab>:<leaf>`, as `orca agent list` names it) of each listed terminal. Uses the answer of the
+ * terminal list `orcaTerminals` just read, so it starts no program of its own.
+ */
+export async function orcaPanes(deps: Pick<OrcaDeps, 'run'>): Promise<Map<string, string>> {
+  try {
+    const { stdout } = await deps.run(['terminal', 'list', '--json', '--limit', '1000'])
+    const rows = record(record(JSON.parse(stdout))?.result)?.terminals
+    return new Map(
+      (Array.isArray(rows) ? rows : [])
+        .filter((t) => typeof t?.handle === 'string' && t.tabId && t.leafId)
+        .map((t) => [t.handle, `${t.tabId}:${t.leafId}`]),
+    )
+  } catch {
+    return new Map()
+  }
+}
+
 const record = (v: unknown): Record<string, unknown> | undefined =>
   v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v)) : undefined
 

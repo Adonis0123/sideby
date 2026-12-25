@@ -64,6 +64,7 @@
     "mods/orca/panel/style.css",
     "mods/orca/panel/app.js",
     "mods/orca/panel/shared.js",
+    "mods/orca/panel/skills.js",
     "ai-tasks.json",
     "README.md",
     "README.zh-CN.md",

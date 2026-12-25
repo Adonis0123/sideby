@@ -5,8 +5,9 @@ import { lstat } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import { historyReader } from '../families/history.ts'
-import type { LiveSession } from './live-sessions.ts'
-import { mapLimit } from './live-sessions-procs.ts'
+import type { Runtime } from '../runtime.ts'
+import type { LiveSession, LiveSessionsResult } from './live-sessions.ts'
+import { mapLimit, type ProcessInfo } from './live-sessions-procs.ts'
 import { type UrgentCategory, urgentCategory } from './pending-urgent.ts'
 import { isUnread, readSeen, UNREAD_MAX_AGE_MS } from './session-seen.ts'
 import { typedReply } from './unattended-followup.ts'
@@ -219,4 +220,18 @@ export async function withReplies(
       ...(finished && now - at < UNREAD_MAX_AGE_MS ? { unread: isUnread(seen, s, at) } : {}),
     }
   })
+}
+
+/** ADR-0136: the running Sessions with their last replies, and the processes that listing saw. */
+export async function listWithProcesses(
+  rt: Runtime,
+): Promise<{ listed: LiveSessionsResult; procs: readonly ProcessInfo[] }> {
+  const { listLiveSessions } = await import('./live-sessions.ts')
+  let procs: readonly ProcessInfo[] = []
+  const listed = await listLiveSessions(rt, {
+    onProcesses: (p) => {
+      procs = p
+    },
+  })
+  return { listed: { ...listed, sessions: await withReplies(rt.paths.stateDir, listed.sessions) }, procs }
 }

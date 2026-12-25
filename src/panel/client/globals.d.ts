@@ -48,6 +48,8 @@ declare function resetWhen(a0: any, a1: any, a2: any, a3?: any): any
 declare function foldToolCalls(a0: any): any
 declare function highlightParts(a0: any, a1: any): any
 declare function historyEmpty(a0: any): any
+declare function skillUntried(a0: any, a1: any, a2: any): boolean
+declare function skillView(a0: any, a1: any): any
 declare function historyRowSig(a0: any, a1: any, a2: any, a3: any): any
 declare function historyWhen(a0: any, a1: any): any
 declare function historyWhenNext(a0: any, a1: any): any

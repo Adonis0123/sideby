@@ -202,7 +202,8 @@ export function systemOrca(env: Env, opts: { timeoutMs?: number } = {}): OrcaDep
         ctx.listCache.set(timeoutKey, { at: now, inFlight: pending })
         return pending
       }
-      ctx.listCache.clear()
+      // WHY: a read changes no terminal, so it does not make the next list start Orca again.
+      if (args[1] !== 'read' && args[1] !== 'list') ctx.listCache.clear()
       const resolved = await bin(ctx)
       try {
         return await runBounded(resolved, args, env, opts)

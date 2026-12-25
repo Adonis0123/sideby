@@ -17,6 +17,7 @@ import { defProblems } from '../../plugins/check.ts'
 import { mainOnlyProblem } from '../../plugins/loader.ts'
 import { createRuntime } from '../../runtime.ts'
 import type { FamilyDef } from '../../types.ts'
+import { invocations, seedSkills } from '../shared/skill-test-helpers.ts'
 import { AGY_FORCE_FILE_TOKEN_VAR, AGY_OAUTH_TOKEN_FILE, agyFamily, agyPlugin } from './index.ts'
 import { AGY_QUOTA_ARGS, agyLastActivityAt, agyQuota, agyQuotaFetch, fetchAgyQuota } from './quota.ts'
 
@@ -1172,6 +1173,32 @@ describe('Antigravity CLI pick commands, primary quota group, and Orca Chat rout
       const escapedDiscovery = await sideby(h, ['run', 'ag', '--', ...discoveryArgs])
       assert.notEqual(escapedDiscovery.code, 0)
       assert.match(escapedDiscovery.err, /manages the Antigravity CLI account directory/)
+    })
+  })
+
+  it('lists the skills Antigravity loads as /name, and marks what an exclude file turns off (ADR-0135)', async () => {
+    await withFakeHome(async (h) => {
+      await seedSkills(h, [
+        ['.gemini/antigravity-cli/skills', 'main-only'],
+        ['.gemini/antigravity-cli-work/skills', 'work-only'],
+        ['.gemini/config/skills', 'config'],
+        ['.gemini/skills', 'gemini'],
+        ['.agents/skills', 'agents'],
+        ['.agents/skills', 'dropped'],
+        ['.claude/skills', 'claude'],
+        ['app/.agents/skills', 'repo'],
+        ['app/.gemini/skills', 'repo-gemini'],
+      ])
+      await h.write('app/.agents/skills.json', '{ "exclude": ["dropped"] }')
+      await h.write('.gemini/config/skills.json', '{ "exclude": ["gemini"] }')
+      assert.deepEqual(await invocations(h, 'agy'), ['/agents', '/config', '/main-only', '/repo'])
+      assert.deepEqual(await invocations(h, 'agy', 'agy:work'), ['/agents', '/config', '/repo', '/work-only'])
+      const rt = await createRuntime({ env: h.env })
+      const r = await rt.skillList({ dir: h.path('app/web'), family: 'agy' })
+      assert.deepEqual(r.skills.find((s) => s.name === 'dropped')?.families.agy, {
+        state: 'off',
+        why: 'excluded',
+      })
     })
   })
 })

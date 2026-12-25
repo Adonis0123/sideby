@@ -11,7 +11,9 @@ import {
   historyWhenNext,
   mdBlocks,
   mdInline,
+  rowSkills,
 } from './shared.js'
+import { createSkillsView } from './skills.js'
 
 const orca = globalThis.orca
 const ZH = /^zh\b/i.test(orca?.locale || navigator.language || '')
@@ -26,6 +28,31 @@ const POPOVER_EXIT_MS = 115
 
 const STR = ZH
   ? {
+      skills: 'Skills',
+      chipTip: (call, hint) => (hint ? `发送 ${call}：${hint}` : `发送 ${call}`),
+      chipTo: (call, title) => `把 ${call} 发给 ${title}`,
+      chipSending: (call) => `正在发送 ${call}…`,
+      chipSent: (call) => `已发送 ${call}`,
+      chipWhy: {
+        ended: '没有发送：会话已结束',
+        guessed: '没有发送：认不准是哪个会话，请自己输入',
+        changed: '没有发送：会话有了新变化，先看一眼再发',
+        'not-in-orca': '没有发送：它不在 Orca 终端里',
+        'this-session': '没有发送：这是发起操作的会话',
+        'shared-terminal': '没有发送：同一个终端里有两个会话',
+        'not-supported': '没有发送：这个 AI 暂不支持',
+        'no-skill': '没有发送：这个会话里没有这个 skill',
+        busy: '没有发送：它正在工作',
+        'waits-for-you': '没有发送：它在等你回答',
+        'state-unknown': '没有发送：不确定它是否已完成，先看一眼',
+        'input-not-empty': '没有发送：输入框里有没发出的字',
+        'screen-unreadable': '没有发送：看不到输入框，先打开这个会话',
+        'in-progress': '没有发送：正在往这个会话里输入',
+        'send-failed': '没有发送：Orca 没有收下，打开会话再试',
+        old: '没有发送：先更新 sideby，再重启 Orca',
+        'no-answer': '可能已发送，先打开会话确认，别重复点',
+        'not-started': '已填入但没有开始，打开会话按回车',
+      },
       history: '历史',
       running: '运行中',
       searchPh: '搜索提问、标题、分支、目录…',
@@ -222,6 +249,31 @@ const STR = ZH
       manualCopy: '未能写入剪贴板，请手动复制',
     }
   : {
+      skills: 'Skills',
+      chipTip: (call, hint) => (hint ? `Sends ${call}: ${hint}` : `Sends ${call}`),
+      chipTo: (call, title) => `Send ${call} to ${title}`,
+      chipSending: (call) => `Sending ${call}…`,
+      chipSent: (call) => `Sent ${call}`,
+      chipWhy: {
+        ended: 'Not sent: the session has ended',
+        guessed: 'Not sent: sideby cannot tell which session this is',
+        changed: 'Not sent: the session changed. Look at it first',
+        'not-in-orca': 'Not sent: it is not in an Orca terminal',
+        'this-session': 'Not sent: this session asked for it',
+        'shared-terminal': 'Not sent: two sessions share its terminal',
+        'not-supported': 'Not sent: this AI is not supported yet',
+        'no-skill': 'Not sent: this session does not have the skill',
+        busy: 'Not sent: it is working',
+        'waits-for-you': 'Not sent: it waits for your answer',
+        'state-unknown': 'Not sent: not sure it is done. Look at it first',
+        'input-not-empty': 'Not sent: something is typed in its input',
+        'screen-unreadable': 'Not sent: cannot see its input. Open it first',
+        'in-progress': 'Not sent: something is being typed there now',
+        'send-failed': 'Not sent: Orca did not take it. Open it and try again',
+        old: 'Not sent: update sideby, then restart Orca',
+        'no-answer': 'May have been sent. Check the session first',
+        'not-started': 'Typed but not started. Open it and press Enter',
+      },
       history: 'History',
       running: 'Running',
       searchPh: 'Search prompts, titles, branches…',
@@ -891,6 +943,10 @@ function loadPrefs() {
     const raw = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}')
     return {
       mode: raw.mode === 'live' ? 'live' : 'history',
+      skills: raw.skills === true,
+      skillsRecentShut: raw.skillsRecentShut === true,
+      /** Whether rows had follow-up skills last time: then a line is kept for them before they are read. */
+      chips: raw.chips !== false,
       liveScope: ['all', 'here', 'attn', 'new'].includes(raw.liveScope) ? raw.liveScope : 'all',
       since: ['today', '7d', '30d', 'all'].includes(raw.since) ? raw.since : '30d',
       // WHY: before `view` 2 every saved setting stored the old default, project, also for a user who never chose it.
@@ -908,6 +964,9 @@ function loadPrefs() {
   } catch {
     return {
       mode: 'history',
+      skills: false,
+      skillsRecentShut: false,
+      chips: true,
       liveScope: 'all',
       since: '30d',
       groupBy: 'day',
@@ -929,6 +988,9 @@ function savePrefs() {
 
 const state = {
   mode: prefs.mode,
+  /** ADR-0135: the Skills view covers the session lists; `mode` keeps the one below it. */
+  skills: prefs.skills,
+  rowsMovedAt: -1e9,
   liveScope: prefs.liveScope,
   query: '',
   since: prefs.since,
@@ -1228,7 +1290,7 @@ function groupLabel(by, g) {
 
 function updateSegThumb(instant = false) {
   if (!els?.seg || !els?.segThumb) return
-  const active = state.mode === 'live' ? els.tabLive : els.tabHist
+  const active = state.skills ? els.tabSkills : state.mode === 'live' ? els.tabLive : els.tabHist
   if (!active) return
   if (instant) els.seg.classList.add('no-anim')
   const left = active.offsetLeft
@@ -1335,7 +1397,12 @@ function buildShell() {
     tabAttnDot,
     tabAttn,
   )
-  const seg = el('div', { class: 'sb-seg no-anim', role: 'tablist' }, segThumb, tabHist, tabLive)
+  const tabSkills = el(
+    'button',
+    { class: 'sb-seg-btn', type: 'button', role: 'tab', onclick: () => openSkills() },
+    STR.skills,
+  )
+  const seg = el('div', { class: 'sb-seg no-anim', role: 'tablist' }, segThumb, tabHist, tabLive, tabSkills)
 
   const agyDot = el('span', { class: 'status-dot warn', hidden: true })
   const agyPin = el('span', { class: 'agy-pill-pin', hidden: true }, svgIcon('pin', 12))
@@ -1590,7 +1657,36 @@ function buildShell() {
   const popover = el('div', { class: 'popover', hidden: true })
   const toastEl = el('div', { class: 'sb-toast', role: 'status', 'aria-live': 'polite' })
 
-  root.replaceChildren(head, warnStrip, indexStrip, noticeStrip, searchArea, body, popover, toastEl)
+  skills ??= createSkillsView({
+    el,
+    svgIcon,
+    morph,
+    toast,
+    request: (name, params) => orca.plugin.request(name, params),
+    zh: ZH,
+    recentShut: (shut) => {
+      if (typeof shut === 'boolean') {
+        prefs.skillsRecentShut = shut
+        savePrefs()
+      }
+      return prefs.skillsRecentShut
+    },
+    copyUpdate: () => {
+      state.manualCopy = { title: STR.skills, text: 'sideby update' }
+      openPopoverAt('manual', null)
+    },
+  })
+  root.replaceChildren(
+    head,
+    warnStrip,
+    indexStrip,
+    noticeStrip,
+    searchArea,
+    body,
+    skills.node,
+    popover,
+    toastEl,
+  )
 
   listPane.addEventListener('scroll', () => {
     if (!state.readerOpen) state.listScrollTop = listPane.scrollTop
@@ -1606,6 +1702,8 @@ function buildShell() {
     tabLiveCount,
     tabAttnDot,
     tabAttn,
+    tabSkills,
+    searchArea,
     agyPill,
     agyDot,
     agyPin,
@@ -1659,8 +1757,34 @@ function setLiveScope(scope) {
   renderList(true)
 }
 
+let skills = null
+
+function showSkills(on) {
+  state.skills = on
+  prefs.skills = on
+  savePrefs()
+  root.classList.toggle('mode-skills', on)
+  if (on) skills.show()
+  else skills.hide()
+}
+
+/** ADR-0135: the Skills view, painted from memory; `search` puts the keyboard in its search box. */
+function openSkills(search = false) {
+  if (!state.skills) {
+    closePopover()
+    showSkills(true)
+    renderHeader()
+  }
+  if (search) skills.focusSearch()
+}
+
 function setMode(mode) {
-  if (state.mode === mode) return
+  const back = state.skills
+  if (back) showSkills(false)
+  if (state.mode === mode) {
+    if (back) renderHeader()
+    return
+  }
   readHere.clear()
   state.mode = mode
   prefs.mode = mode
@@ -2094,6 +2218,10 @@ async function manualRefresh() {
   state.refreshing = true
   els.btnRefresh.classList.add('spinning')
   readerCache.clear()
+  if (state.skills) {
+    skills.lookFront()
+    void skills.refresh()
+  }
   try {
     const snap = await orca.plugin.request('sessions.refresh')
     applySnapshot(snap, true)
@@ -2304,6 +2432,7 @@ function renderHeader() {
       : null
   const sig = JSON.stringify([
     state.mode,
+    state.skills,
     sessions.length,
     needsCount,
     newCount,
@@ -2328,8 +2457,9 @@ function renderHeader() {
   if (sig === state.lastDrawnHeadSig) return
   state.lastDrawnHeadSig = sig
 
-  els.tabHist.setAttribute('aria-selected', String(state.mode === 'history'))
-  els.tabLive.setAttribute('aria-selected', String(state.mode === 'live'))
+  els.tabHist.setAttribute('aria-selected', String(!state.skills && state.mode === 'history'))
+  els.tabLive.setAttribute('aria-selected', String(!state.skills && state.mode === 'live'))
+  els.tabSkills.setAttribute('aria-selected', String(state.skills))
   els.tabHistCount.textContent = compactHist
   els.tabLiveCount.textContent = String(sessions.length)
   const badge = needsCount || newCount
@@ -2649,6 +2779,97 @@ function statusSignal(s) {
   return el('span', { class: 's-status-quiet', text: STR.idle })
 }
 
+const CHIP_NOTE_MS = 6_000
+const ROWS_SETTLE_MS = 350
+// ADR-0136: by session and reply: the skills its row offers stay the same while that reply waits, so none moves under
+// the pointer, and what came of a click stays until the session goes on.
+const chipRows = new Map()
+const chipSent = new Map()
+const chipKey = (s) => `${s.seenRef} ${s.sessionId} ${s.lastReply?.at ?? ''}`
+
+function pruneChips(sessions) {
+  const waiting = new Set(sessions.filter((s) => s.waits).map(chipKey))
+  for (const k of [...chipRows.keys()]) if (!waiting.has(k)) chipRows.delete(k)
+  // WHY: a list that lacks the row (sideby just failed) says nothing about it, and an unclear send stays with its reply
+  // even when the row stops waiting for a moment; otherwise the skill would be offered a second time.
+  const now = new Map(sessions.map((s) => [`${s.seenRef} ${s.sessionId}`, s]))
+  for (const [k, e] of [...chipSent]) {
+    const s = now.get(e.row)
+    if (s && (chipKey(s) !== k || (!s.waits && !(e.unclear && s.lastReply?.at)))) chipSent.delete(k)
+  }
+  while (chipSent.size > 200) chipSent.delete(chipSent.keys().next().value)
+  const read = sessions.filter((s) => s.waits && s.skills)
+  const some = read.some((s) => s.skills.length)
+  if (read.length && prefs.chips !== some) {
+    prefs.chips = some
+    savePrefs()
+  }
+}
+
+async function sendChip(s, c) {
+  const key = chipKey(s)
+  if (chipSent.has(key)) return
+  const row = `${s.seenRef} ${s.sessionId}`
+  const show = (entry) => {
+    if (entry) chipSent.set(key, { ...entry, row })
+    else chipSent.delete(key)
+    renderList()
+  }
+  show({ text: STR.chipSending(c.call), tone: '' })
+  const res = await orca.plugin
+    .request('skills.send', {
+      name: c.name,
+      sessionId: s.sessionId,
+      ref: s.seenRef,
+      since: s.lastReply?.at ?? '',
+    })
+    .catch(() => null)
+  const outcome = res?.outcome ?? 'unconfirmed'
+  if (outcome === 'sent') return show({ text: STR.chipSent(c.call), tone: 'ok' })
+  // WHY: only where nothing was typed may the row offer it again.
+  const unclear = outcome !== 'skipped' && outcome !== 'failed'
+  const text = STR.chipWhy[res?.reason] ?? STR.chipWhy[unclear ? 'no-answer' : 'send-failed']
+  show({ text, tone: 'warn', unclear })
+  if (!unclear) setTimeout(() => chipSent.get(key)?.text === text && show(null), CHIP_NOTE_MS)
+}
+
+function chipLine(s) {
+  if (!s.waits) return null
+  const key = chipKey(s)
+  const note = chipSent.get(key)
+  if (note)
+    return el(
+      'div',
+      { class: 's-chips' },
+      el('span', { key: 'note', class: `s-chip-note ${note.tone}`, role: 'status', text: note.text }),
+    )
+  if (!chipRows.has(key) && s.skills?.length) chipRows.set(key, rowSkills(s.skills, s.waits))
+  const chips = chipRows.get(key) ?? (s.skills ? [] : undefined)
+  if (chips ? !chips.length : !prefs.chips) return null
+  return el(
+    'div',
+    { class: 's-chips' },
+    ...(chips ?? []).map((c) =>
+      el('button', {
+        key: `chip ${c.name}`,
+        class: 's-chip',
+        type: 'button',
+        title: STR.chipTip(c.call, c.hint),
+        'aria-label': STR.chipTo(c.call, s.title || s.label),
+        text: c.name,
+        onclick: (ev) => {
+          ev.stopPropagation()
+          // WHY: rows move when a session starts to work, so the second click of a double click, or one right after a
+          // move, could land on another session.
+          if (ev.detail > 1 || performance.now() - state.rowsMovedAt < ROWS_SETTLE_MS) return
+          void sendChip(s, c)
+        },
+        ondblclick: (ev) => ev.stopPropagation(),
+      }),
+    ),
+  )
+}
+
 function buildLiveRow(s, words, hideFolder) {
   const key = `${s.account || ''}\u0000${s.sessionId}`
   const selected = state.selectedKey === key
@@ -2819,6 +3040,7 @@ function buildLiveRow(s, words, hideFolder) {
       ? el('div', { class: `s-said${attention ? '' : ' one-line'}`, title: said.text, text: said.text })
       : null,
     el('div', { class: 's-meta' }, ...metaNodes),
+    chipLine(s),
   )
 }
 
@@ -3053,6 +3275,8 @@ function putList(nodes, { ease = false, hold = false, held = false } = {}) {
       rows.find((n) => n.matches('.s-row:hover')) || rows.find((n) => n.getBoundingClientRect().bottom > edge)
   }
   const markTop = mark?.getBoundingClientRect().top
+  const rowsWere = [...pane.children].filter((n) => n.classList.contains('s-row'))
+  const topsWere = new Map(rowsWere.map((n) => [n, n.getBoundingClientRect().top]))
   for (const n of [...pane.children]) if (!staying.has(n)) n.remove()
   let at = pane.firstChild
   for (const [n, next] of want) {
@@ -3060,11 +3284,18 @@ function putList(nodes, { ease = false, hold = false, held = false } = {}) {
     else pane.insertBefore(n, at)
     if (next && next !== n) morph(n, next)
   }
+  const rowsNow = want.map(([n]) => n).filter((n) => n.classList.contains('s-row'))
   if (pane.scrollTop !== scroll) pane.scrollTop = scroll
   if (mark) {
     const moved = mark.getBoundingClientRect().top - markTop
     if (moved) pane.scrollTop += moved
   }
+  // WHY: also when a row above only grew or shrank by a line: a press may then land on another session's skill.
+  if (
+    rowsWere.length !== rowsNow.length ||
+    rowsNow.some((n, i) => n !== rowsWere[i] || Math.abs(n.getBoundingClientRect().top - topsWere.get(n)) > 1)
+  )
+    state.rowsMovedAt = performance.now()
   if (ease) easeIn(fresh)
 }
 
@@ -3125,6 +3356,7 @@ function drawList(force, ease = false) {
     state.liveLoaded,
     state.snapshot.workspaceName,
     state.snapshot.sessions,
+    [...chipSent],
     isWide(),
     h ? [h.total, h.state, h.rows, h.groups] : null,
     state.toolScan,
@@ -5387,6 +5619,7 @@ function applySnapshot(snapshot, force = false) {
     error: snapshot.error || null,
     updatedAt: snapshot.updatedAt || Date.now(),
   }
+  pruneChips(state.snapshot.sessions)
   const running = state.snapshot.sessions.map((s) => `${s.seenRef || s.account} ${s.sessionId}`)
   const ranThen = state.runningIds
   state.runningIds = running.sort().join()
@@ -5394,6 +5627,7 @@ function applySnapshot(snapshot, force = false) {
   state.liveLoaded = true
   if (ranThen !== state.runningIds && state.mode === 'history' && !state.historyLoading && !state.keepLoading)
     reloadClosed()
+  skills?.lookFront()
   renderHeader()
   renderIndexStrip()
   renderFilters()
@@ -5454,6 +5688,10 @@ function wireGlobalEvents() {
     const inField = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
     if ((ev.key === '/' && !inField) || ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k')) {
       ev.preventDefault()
+      if (state.skills) {
+        skills.focusSearch()
+        return
+      }
       if (state.readerOpen && !isWide()) {
         state.readerOpen = false
         renderReader(false)
@@ -5461,6 +5699,7 @@ function wireGlobalEvents() {
       els.searchInput.focus()
       return
     }
+    if (state.skills && !state.openPopover) return
     if (
       (ev.metaKey || ev.ctrlKey) &&
       ev.key.toLowerCase() === 'f' &&
@@ -5560,7 +5799,7 @@ function wireGlobalEvents() {
       }
     }
 
-    if (inField) return
+    if (inField || ev.target?.closest?.('.s-chip')) return
 
     const head = ev.target?.closest?.('.grp-head[data-group]')
     if (head && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) {
@@ -5631,10 +5870,15 @@ async function init() {
   syncTheme()
   buildShell()
   wireGlobalEvents()
+  if (state.skills) showSkills(true)
   renderHeader()
   renderFilters()
   renderReader(false)
   requestAnimationFrame(() => updateSegThumb(true))
+  const seen = () => document.visibilityState !== 'hidden' && skills.revalidate()
+  document.addEventListener('visibilitychange', seen)
+  window.addEventListener('focus', seen)
+  root.addEventListener('pointerenter', seen)
 
   if (typeof MutationObserver === 'function') {
     const mo = new MutationObserver(() => syncTheme())
@@ -5659,6 +5903,7 @@ async function init() {
   if (orca?.plugin?.on) {
     orca.plugin.on('sessions.updated', (snap) => applySnapshot(snap))
     orca.plugin.on('agy.openPicker', () => openAgyPickerFromBar())
+    orca.plugin.on('skills.open', () => openSkills(true))
     orca.plugin.on('history.tools', (ev) => {
       if (ev.tag !== undefined && ev.tag !== state.toolSeq) return
       if (!state.toolScan || (state.toolScan.job && ev.job && state.toolScan.job !== ev.job)) return
@@ -5723,6 +5968,7 @@ async function init() {
       if (res?.workspacePath) state.snapshot.workspacePath = res.workspacePath
       if (res?.snapshot) applySnapshot(res.snapshot, true)
       if (res?.openAgyPicker) openAgyPickerFromBar()
+      if (res?.openSkills) openSkills(true)
       if (isWide() && state.mode === 'live' && !state.selectedKey && state.snapshot.sessions.length) {
         const first =
           state.snapshot.sessions.find((s) => s.status === 'needs-you') ||

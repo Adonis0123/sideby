@@ -1458,6 +1458,22 @@ export class HistoryIndex {
     return r ?? { prompts: '', replies: '' }
   }
 
+  /** ADR-0136: a Session's prompts, and the first of them as far as it is stored. */
+  called(id: number): { prompts: string; first: string } {
+    const r = this.#q(
+      'SELECT text.prompts AS prompts, sessions.first_prompt AS first FROM text JOIN sessions ON sessions.id = text.rowid WHERE text.rowid = ?',
+    ).get(id) as { prompts: string; first: string } | undefined
+    return r ?? { prompts: '', first: '' }
+  }
+
+  /** ADR-0135: the Sessions a person started, each with a mark that changes when its text does. */
+  own(): { id: number; sig: string; at: number }[] {
+    const rows = this.#q(
+      "SELECT id, updated_at, messages FROM sessions WHERE script = 0 AND parent = ''",
+    ).all() as { id: number; updated_at: number; messages: number }[]
+    return rows.map((r) => ({ id: r.id, sig: `${r.updated_at}:${r.messages}`, at: r.updated_at }))
+  }
+
   /** How many subagent Sessions each Session (by account and id) started. */
   children(rows: SessionRow[]): Map<number, number> {
     const out = new Map<number, number>()

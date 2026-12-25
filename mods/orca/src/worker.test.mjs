@@ -1,4 +1,7 @@
 // ADR-0088: unit tests for the Orca worker (run via `orca plugin test mods/orca`).
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as main from './worker.mjs'
 
@@ -1864,4 +1867,262 @@ test('bot chats: a reply stays new after Orca puts the chat to sleep, opens its 
     agent(live, { updatedAt: at + 55_000, lastAssistantMessage: 'Another from live', state: 'waiting' }),
   ]
   assert.equal((await liveRow())?.unread, undefined)
+})
+
+/** WHY: Orca refuses a panel answer that holds `undefined`, and the panel then shows an error instead of the answer. */
+function strictJson(v, at = 'answer') {
+  assert.ok(
+    v === null || ['string', 'boolean', 'object', 'number'].includes(typeof v),
+    `${at} is ${typeof v}`,
+  )
+  if (typeof v === 'number') assert.ok(Number.isFinite(v), at)
+  if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) strictJson(x, `${at}.${k}`)
+  return v
+}
+const ask = async (name, input) => strictJson(await activeWorker.request(name, input))
+
+test('followUpMoment tells a reply that waited from one just seen, and says nothing while a session works or asks (ADR-0136)', () => {
+  const now = Date.parse('2026-12-25T12:00:00Z')
+  const at = (min, more) => ({
+    status: 'idle',
+    orcaTerminal: 'term',
+    lastReply: { at: new Date(now - min * 60_000).toISOString() },
+    ...more,
+  })
+  const of = (s, state = '') => main.followUpMoment(s, state, now)
+  assert.equal(of(at(2)), 'turn-finished')
+  assert.equal(of(at(40)), 'returned')
+  for (const more of [
+    { status: 'busy' },
+    { status: 'needs-you', hostStatus: 'idle' },
+    { status: 'unknown' },
+    { guessed: true },
+    { orcaTerminal: undefined },
+    { lastReply: undefined },
+  ])
+    assert.equal(of(at(2, more)), null, JSON.stringify(more))
+  assert.equal(of(at(2, { status: 'unknown' }), 'working'), null)
+  assert.equal(of(at(2, { status: 'unknown' }), 'done'), 'turn-finished')
+  assert.equal(of(at(2, { status: 'unknown', lastReply: undefined }), 'done'), 'turn-finished')
+})
+
+test('a waiting row offers its follow-up skills after the list is out, and a click sends one name to one session (ADR-0136)', async (t) => {
+  const reply = { text: 'Done.', at: '2026-01-02T03:04:05.000Z' }
+  const wait = { ...SAMPLE_RAW[1], orcaTerminal: 'term-secret', orcaPane: 't:l', lastReply: reply }
+  const codex = { ...wait, sessionId: 'c', family: 'codex', status: 'unknown', orcaTerminal: 'term-2' }
+  const places = []
+  const sends = []
+  let answer = { ok: true, data: { sessions: [{ outcome: 'sent', text: '/ship' }] } }
+  let agent = 'working'
+  let known = false
+  main.setWorkerDepsForTest({
+    readSessions: async () => ({
+      sessions: [wait, { ...SAMPLE_RAW[0], orcaTerminal: 'term-3' }, { ...codex, orcaPane: 't:2' }],
+      error: null,
+    }),
+    readOrcaCliAgents: async () => [{ kind: 'terminal', paneKey: 't:2', state: agent }],
+    readOrcaChats: async () => null,
+    skillChips: async (list) => {
+      if (!known) return { ok: true, data: { known, chips: list.map((p) => ({ ...p, skills: [] })) } }
+      places.push(list)
+      const skills = [{ name: 'ship', call: '/ship', hint: undefined, count: 3 }]
+      return { ok: true, data: { known: true, chips: list.map((p) => ({ ...p, skills })) } }
+    },
+    sendSkill: async (params) => {
+      sends.push(params)
+      return answer
+    },
+    cliAgentsCacheMs: 0,
+    pollIntervalMs: 0,
+  })
+  activeWorker = await mountWorker(main, { host: mockHost({ results: {} }) })
+  const first = await ask('sessions.list')
+  const row = (snap, id) => snap.sessions.find((x) => x.sessionId === id)
+  assert.equal(row(first, wait.sessionId).waits, 'returned')
+  assert.equal('skills' in row(first, wait.sessionId), false, 'the list never waits for them')
+  assert.equal(row(first, SAMPLE_RAW[0].sessionId).waits, undefined, 'it works')
+  assert.equal(row(first, 'c').waits, undefined, 'Orca says it works')
+  for (let i = 0; i < 20; i++) await Promise.resolve()
+  assert.equal(
+    'skills' in row(await ask('sessions.refresh'), wait.sessionId),
+    false,
+    'not known yet is not none',
+  )
+  known = true
+  const now = Date.now
+  Date.now = () => now() + 16_000
+  t.after(() => {
+    Date.now = now
+  })
+  await ask('sessions.refresh')
+  for (let i = 0; i < 20; i++) await Promise.resolve()
+  agent = 'done'
+  const next = await ask('sessions.refresh')
+  assert.deepEqual(row(next, wait.sessionId).skills, [{ name: 'ship', call: '/ship', count: 3 }])
+  assert.equal(row(next, 'c').waits, 'returned')
+  assert.deepEqual(places, [[{ account: 'claude:work', cwd: '/work/demo-repo' }]], 'read once per place')
+  assert.doesNotMatch(JSON.stringify(next), /term-secret|t:l/)
+  const pushed = activeWorker.posts.filter((p) => p.event === 'sessions.updated')
+  assert.ok(pushed.some((p) => strictJson(p).payload?.sessions.some((x) => x.skills?.length)))
+
+  const click = (more) =>
+    ask('skills.send', {
+      name: 'ship',
+      sessionId: wait.sessionId,
+      ref: row(next, wait.sessionId).seenRef,
+      since: reply.at,
+      ...more,
+    })
+  assert.equal((await click({ text: 'typed by the panel' })).outcome, 'sent')
+  assert.deepEqual(sends.splice(0), [
+    {
+      name: 'ship',
+      targets: [{ sessionId: wait.sessionId, account: 'claude:work', since: reply.at }],
+      apply: true,
+    },
+  ])
+  assert.equal((await click({ ref: 'other' })).reason, 'ended')
+  assert.deepEqual(sends, [])
+  answer = { ok: false, begun: true, error: 'x' }
+  assert.equal((await click()).outcome, 'unconfirmed', 'the keys may have gone in')
+  answer = { ok: false, begun: false, error: 'x' }
+  assert.equal((await click()).outcome, 'failed')
+  answer = { ok: false, unsupported: true, begun: false }
+  assert.equal((await click()).reason, 'old')
+})
+
+test('skills.copy copies what the list says a Host takes, never a text of the panel, and the list keeps paths back (ADR-0135)', async () => {
+  const copied = []
+  const listed = []
+  const claude = (more) => ({ claude: { state: 'listed', ...more } })
+  main.setWorkerDepsForTest({
+    readSessions: async () => ({ sessions: [], error: null }),
+    readOrcaCliAgents: async () => [],
+    readOrcaChats: async () => null,
+    copyText: async (t) => copied.push(t) > 0,
+    skillUsage: async (names) => ({
+      ok: true,
+      data: { known: true, calls: { [names[0]]: { count: 1, last: 2 } } },
+    }),
+    listSkills: async (params) => {
+      listed.push(params)
+      return {
+        ok: true,
+        data: {
+          families: [{ id: 'claude', title: 'Claude Code', known: true, lookedIn: ['~/.claude/skills'] }],
+          skills: [
+            {
+              name: 'deploy',
+              origins: ['~/.claude/skills/deploy'],
+              families: claude({ invocation: '/deploy' }),
+            },
+            { name: 'odd', families: claude({ invocation: 'rm -rf x' }) },
+            { name: 'hidden', families: { claude: { state: 'off', why: 'scope', invocation: '/hidden' } } },
+          ],
+          flow: [{ branch: 'Code', steps: [{ step: 1, nodes: [{ label: 'Ship', skills: ['deploy'] }] }] }],
+          problems: [],
+        },
+      }
+    },
+    pollIntervalMs: 0,
+  })
+  activeWorker = await mountWorker(main, { host: mockHost({ results: {} }) })
+  const list = await ask('skills.list')
+  assert.deepEqual(listed, [{ all: true }])
+  assert.doesNotMatch(JSON.stringify(list), /\.claude\/skills/)
+  assert.deepEqual([list.flow.length, list.scenes, list.flowIntro, list.hintsBroken], [1, [], '', false])
+  assert.deepEqual((await ask('skills.usage')).calls, { deploy: { count: 1, last: 2 } })
+  const copy = (more) => ask('skills.copy', { name: 'deploy', family: 'claude', text: 'x', ...more })
+  assert.deepEqual(await copy(), { ok: true, copied: true, text: '/deploy' })
+  for (const more of [
+    { name: 'odd' },
+    { name: 'hidden' },
+    { name: 'absent' },
+    { family: 'codex' },
+    { name: 7 },
+  ])
+    assert.equal((await copy(more)).ok, false)
+  assert.deepEqual(copied, ['/deploy'])
+})
+
+test('skills.add goes to the session in front at the click, says which, and to none when two are (ADR-0135)', async () => {
+  const pane = (n) => ({ type: 'terminal', handle: `term_${n}`, leafId: `leaf_${n}` })
+  const tab = (n, panes = pane(n)) => ({ tabId: `tab_${n}`, activeLeafId: `leaf_${n}`, panes })
+  const group = (n, ...tabs) => ({ type: 'group', activeTabId: `tab_${n}`, tabs })
+  const elsewhere = { worktreeId: 'repo::/other', root: group('c', tab('c')) }
+  const layouts = (root) => [elsewhere, { worktreeId: 'repo::/work', root }]
+  const ids = ['term_a', 'term_b']
+  const split = { type: 'split', first: pane('a'), second: pane('b') }
+  assert.deepEqual(main.frontTerminals(layouts(group('b', tab('a'), tab('b'))), ids), ['term_b'])
+  assert.deepEqual(main.frontTerminals(layouts(group('a', tab('a', split))), ids), ['term_a'])
+  assert.deepEqual(main.frontTerminals(null, ids), [])
+  const two = { type: 'split', children: [group('a', tab('a')), group('b', tab('b'))] }
+
+  let root = group('a', tab('a'), tab('b'))
+  const added = []
+  const live = (n) => ({
+    sessionId: `s-${n}`,
+    account: 'claude:work',
+    family: 'claude',
+    title: `Chat ${n}`,
+    status: 'idle',
+    cwd: '/work',
+    orcaTerminal: `term_${n}`,
+  })
+  main.setWorkerDepsForTest({
+    readSessions: async () => ({ sessions: [live('a'), live('b')], error: null }),
+    readOrcaCliAgents: async () => [],
+    readOrcaChats: async () => null,
+    readOrcaLayouts: async () => layouts(root),
+    addSkill: async (params) => {
+      added.push(params)
+      return { ok: true, data: { session: { outcome: 'added', text: '/deploy' } } }
+    },
+    pollIntervalMs: 0,
+  })
+  const host = mockHost({
+    results: {
+      'workspace.readContext': {
+        workspaceId: 'identity:ws',
+        branch: 'main',
+        displayName: 'app',
+        terminals: ids.map((id) => ({ id, title: '' })),
+      },
+    },
+  })
+  activeWorker = await mountWorker(main, { host })
+  const { front } = await ask('skills.front')
+  assert.deepEqual([front.family, front.title], ['claude', 'Chat a'])
+  const add = () => ask('skills.add', { name: 'deploy' })
+  const said = { ok: true, outcome: 'added', reason: '', text: '/deploy', after: false }
+  assert.deepEqual(await add(), { ...said, key: front.key, title: 'Chat a' })
+  root = group('b', tab('a'), tab('b'))
+  assert.equal((await add()).title, 'Chat b', 'the user changed chats after the panel drew the first one')
+  root = two
+  assert.equal((await add()).reason, 'no-chat')
+  assert.equal((await ask('skills.front')).front, null, 'two chats side by side')
+  assert.deepEqual(
+    added.map((x) => x.sessionId),
+    ['s-a', 's-b'],
+  )
+
+  // ADR-0135: a bridge that ends after it took the call may have typed it, so the panel must not offer a copy.
+  const dir = mkdtempSync(join(tmpdir(), 'sideby-bridge-'))
+  const before = process.env.SIDEBY_BIN
+  try {
+    process.env.SIDEBY_BIN = join(dir, 'sideby')
+    writeFileSync(process.env.SIDEBY_BIN, '#!/bin/sh\nread -r line\nexit 0\n', { mode: 0o755 })
+    main.setWorkerDepsForTest({
+      readSessions: async () => ({ sessions: [live('a')], error: null }),
+      readOrcaCliAgents: async () => [],
+      readOrcaChats: async () => null,
+      readOrcaLayouts: async () => layouts(group('a', tab('a'))),
+      pollIntervalMs: 0,
+    })
+    assert.equal((await add()).outcome, 'unconfirmed')
+  } finally {
+    if (before === undefined) delete process.env.SIDEBY_BIN
+    else process.env.SIDEBY_BIN = before
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

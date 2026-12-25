@@ -38,6 +38,7 @@ import {
 import type { ProjectCategories } from './project-categories.ts'
 import { closedAsOf, closedKey, sleeps } from './session-closed.ts'
 import { readHandoffChains } from './session-handoffs.ts'
+import { type RankedSkill, rankFollowUps } from './skill-follow-ups.ts'
 
 // The Project helpers live in history-project.ts; `projectsNamed` stays importable from here.
 export { projectsNamed }
@@ -210,6 +211,8 @@ interface State {
   lastHandoffKey?: string
   lastHandoffIds?: ReadonlySet<string>
   backfilling?: Promise<void>
+  /** ADR-0135: the names each Session's prompts call, by row id; memory only. */
+  calls?: Map<number, { sig: string; names: Map<string, number>; later: Map<string, number> }>
 }
 
 const STATES = new Map<string, State>()
@@ -841,6 +844,98 @@ export function syncHistoryInBackground(rt: Runtime): void {
 function progressOf(s: State): IndexProgress {
   return { state: s.state, progress: { done: s.done, total: s.total } }
 }
+
+/** ADR-0135: `known: false` when there is no text to look in, so nothing may be called unused. */
+export interface SkillCalls {
+  known: boolean
+  /** By name, only skills that were called: how many prompts, and when their last Session was last active (ms). */
+  calls: Record<string, { count: number; last: number }>
+}
+
+const CALL = /^(?:\/skill:|[/$])([A-Za-z0-9][\w.:-]{0,127})(?=\s|$)/gm
+const SLICE_MS = 8
+
+/** ADR-0136: the same calls, only those after each Session's first prompt, ranked. */
+export interface FollowUps {
+  known: boolean
+  ranked: RankedSkill[]
+}
+
+/** What each Session a person started called, in slices, so it never holds up another answer for long. */
+async function calledIn(idx: HistoryIndex, s: State) {
+  const had = s.calls ?? new Map()
+  const next: NonNullable<State['calls']> = new Map()
+  const out: { at: number; names: Map<string, number>; later: Map<string, number> }[] = []
+  let since = performance.now()
+  for (const { id, sig, at } of idx.own()) {
+    let one = had.get(id)
+    if (one?.sig !== sig) {
+      if (performance.now() - since > SLICE_MS) {
+        await new Promise((r) => setImmediate(r))
+        since = performance.now()
+      }
+      const names = new Map<string, number>()
+      const later = new Map<string, number>()
+      const { prompts, first } = idx.called(id)
+      const start = prompts.startsWith(first) ? prompts.indexOf('\n', first.length) : prompts.indexOf('\n')
+      for (const m of prompts.matchAll(CALL)) {
+        names.set(m[1]!, (names.get(m[1]!) ?? 0) + 1)
+        if (start >= 0 && m.index > start) later.set(m[1]!, (later.get(m[1]!) ?? 0) + 1)
+      }
+      one = { sig, names, later }
+    }
+    next.set(id, one)
+    out.push({ at, ...one })
+  }
+  s.calls = next
+  return out
+}
+
+const withCalls = <T>(
+  rt: Runtime,
+  opts: { sync?: boolean },
+  none: T,
+  use: (all: Awaited<ReturnType<typeof calledIn>>) => T,
+): Promise<T> =>
+  reading(rt, async (s) => {
+    if (opts.sync) await settle(s, syncHistory(rt))
+    const idx = s.enabled ? await indexOf(rt, s) : undefined
+    if (!idx?.keepText || !idx.hasRows() || s.state !== 'ready') return none
+    return use(await calledIn(idx, s))
+  })
+
+/**
+ * ADR-0135: how often each of `names` starts a line of a prompt as `/name`, `$name` or `/skill:name`, in Sessions a
+ * person started. From the History Index alone; what each Session held is remembered while the process runs, so a
+ * second call reads only the Sessions that changed.
+ */
+export function skillCalls(
+  rt: Runtime,
+  names: readonly string[],
+  opts: { sync?: boolean } = {},
+): Promise<SkillCalls> {
+  return withCalls<SkillCalls>(rt, opts, { known: false, calls: {} }, (all) => {
+    const want = new Set(names)
+    const calls = new Map<string, { count: number; last: number }>()
+    for (const { at, names: called } of all)
+      for (const [name, n] of called) {
+        if (!want.has(name)) continue
+        const c = calls.get(name)
+        calls.set(name, { count: (c?.count ?? 0) + n, last: Math.max(c?.last ?? 0, at) })
+      }
+    return { known: true, calls: Object.fromEntries(calls) }
+  })
+}
+
+export const skillFollowUps = (
+  rt: Runtime,
+  names: readonly string[],
+  opts: { sync?: boolean; now?: number } = {},
+): Promise<FollowUps> =>
+  withCalls<FollowUps>(rt, opts, { known: false, ranked: [] }, (all) => ({
+    known: true,
+    ranked: rankFollowUps(all, new Set(names), opts.now ?? Date.now()),
+  }))
 
 /** True once a first build finished (the Panel then answers without waiting). */
 export const historyBuilt = (rt: Runtime): boolean => stateOf(rt).built

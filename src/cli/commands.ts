@@ -6969,9 +6969,12 @@ export async function cmdMemory(a: ParsedArgs, io: Io): Promise<number> {
  */
 export async function cmdSkills(a: ParsedArgs, io: Io): Promise<number> {
   if (a.positionals[0] === 'apply') return cmdSkillsApply(a, io)
+  if (a.positionals[0] === 'list') return cmdSkillsList(a, io)
   const usage =
-    'usage: sideby skills [--dir <path>] [--json] | sideby skills apply [--dir <path>] [--off] [--yes]'
+    'usage: sideby skills [--dir <path>] [--json] | sideby skills list [--dir <path>] [--family <id>] [--account <a>] [--untried] [--limit <n>] | sideby skills apply [--dir <path>] [--off] [--yes]'
   if (a.positionals.length || a.rest.length) throw new UsageError(usage)
+  for (const k of ['family', 'account', 'limit', 'untried'])
+    if (a.flags.has(k)) throw new UsageError(`--${k} goes with \`sideby skills list\`; ${usage}`)
   if (a.flags.has('yes') || a.flags.has('off'))
     throw new UsageError(`--yes and --off go with \`sideby skills apply\`; ${usage}`)
   const dirFlag = a.flags.get('dir')
@@ -7080,6 +7083,133 @@ export async function cmdSkills(a: ParsedArgs, io: Io): Promise<number> {
       `Change them with \`sideby config set skillScopes '<json list>'\` or \`sideby config set repoSkills '<json list>'\`.`,
     ),
   )
+  return 0
+}
+
+/**
+ * ADR-0135: `sideby skills list [--dir <path>] [--family <id>] [--account <a>] [--untried] [--limit <n>]` (spec
+ * §3.61): the skills a session in the folder can use, newest first, each with a hint and what to type. Reads only.
+ */
+async function cmdSkillsList(a: ParsedArgs, io: Io): Promise<number> {
+  const usage =
+    'usage: sideby skills list [--dir <path>] [--family <id>] [--account <a>] [--untried] [--limit <n>] [--json]'
+  if (a.positionals.length > 1 || a.rest.length) throw new UsageError(usage)
+  for (const k of ['yes', 'off'])
+    if (a.flags.has(k)) throw new UsageError(`--${k} goes with \`sideby skills apply\`; ${usage}`)
+  const value = (k: string) => {
+    const v = a.flags.get(k)
+    if (v === true || v === '') throw new UsageError(`--${k} needs a value; ${usage}`)
+    return v
+  }
+  const [dirFlag, family, account, limitFlag] = ['dir', 'family', 'account', 'limit'].map(value)
+  const limit = limitFlag === undefined ? undefined : Number(limitFlag)
+  if (limit !== undefined && (!Number.isInteger(limit) || limit < 1))
+    throw new UsageError(`--limit takes a whole number from 1; ${usage}`)
+  const rt = await createRuntime()
+  const dir = resolve(dirFlag ?? process.cwd())
+  if (
+    !(await stat(dir).then(
+      (st) => st.isDirectory(),
+      () => false,
+    ))
+  )
+    throw new UserError(
+      `${tilde(dir, rt.paths.home)} is not a folder; give --dir the folder a session runs in.`,
+      {
+        code: 'not-found',
+      },
+    )
+  const r = await rt.skillList({ dir, ...(family ? { family } : {}), ...(account ? { account } : {}) })
+  const { closeHistory, skillCalls } = await import('../core/history.ts')
+  const { skillUntried } = await import('../panel/page-logic.ts')
+  const calls = a.flags.has('untried')
+    ? await skillCalls(
+        rt,
+        r.skills.map((s) => s.name),
+        { sync: true },
+      ).finally(() => closeHistory(rt))
+    : undefined
+  const match = calls ? r.skills.filter((s) => skillUntried(s, calls, Date.now())) : r.skills
+  const skills = limit === undefined ? match : match.slice(0, limit)
+  if (a.flags.has('json')) {
+    json(io, {
+      action: 'list',
+      ...r,
+      ...(calls ? { usageKnown: calls.known } : {}),
+      total: match.length,
+      skills,
+    })
+    return 0
+  }
+  for (const p of r.problems) io.err(c.yellow(p))
+  const asked = r.families.find((f) => f.id === r.family)
+  const some = (n: number) => `${n} ${n === 1 ? 'skill' : 'skills'}`
+  if (asked && !asked.known) {
+    io.out(
+      `sideby does not know where ${asked.title} keeps its skills, so it cannot list them. Look in ${asked.title} itself.`,
+    )
+    return 0
+  }
+  if (calls && !calls.known) {
+    io.out('sideby cannot tell yet: its Session History has not been read, or is off.')
+    io.out(
+      c.cyan(
+        'Run `sideby history` once and try again (`sideby config set history.index true` if you turned it off).',
+      ),
+    )
+    return 0
+  }
+  if (calls && r.skills.length && !skills.length) {
+    io.out('You have called every skill you added in the last 30 days. `sideby skills list` shows them all.')
+    return 0
+  }
+  if (!skills.length) {
+    const looked = [...new Set(r.families.flatMap((f) => (!asked || f.id === asked.id ? f.lookedIn : [])))]
+    io.out(asked ? `${asked.title} has no skills in ${r.dir.path}.` : `No skills found for ${r.dir.path}.`)
+    io.out(c.dim(`Looked in: ${looked.join(', ')}`))
+    if (r.elsewhere) io.out(c.dim(`${some(r.elsewhere)} only in folders other tools read.`))
+    io.out(
+      c.cyan(
+        'A skill is a folder with a SKILL.md in it. Add one with `npx skills add <owner/repo> -g`, or ask your AI to write one, then run this again.',
+      ),
+    )
+    return 0
+  }
+  const titles = new Map(r.families.map((f) => [f.id, f.title]))
+  const WHY: Record<string, string> = {
+    scope: 'a skill scope keeps it to other folders',
+    repo: 'set in repoSkills',
+    excluded: 'excluded in its skills.json',
+  }
+  const NOTE: Record<string, string> = {
+    'name-only': 'listed by name only',
+    'on-demand': 'the AI does not see it; you can still call it',
+    off: 'off here',
+  }
+  const note = (h: (typeof skills)[number]['families'][string]) =>
+    NOTE[h.state] ? `${NOTE[h.state]}${h.why && WHY[h.why] ? ` (${WHY[h.why]})` : ''}` : ''
+  for (const s of skills) {
+    const day = s.installedAt ? c.dim(`  ${s.installedAt.slice(0, 10)}`) : ''
+    const mine = asked ? s.families[asked.id] : undefined
+    const manual = mine ? mine.manual : s.manual
+    io.out(`${mine?.invocation ?? s.name}${manual ? c.dim('  only when you call it') : ''}${day}`)
+    io.out(`  ${s.hint ?? c.dim('(no description)')}`)
+    const say = mine ? mine.say : s.say
+    if (say) io.out(c.dim(`  e.g. ${say}`))
+    if (mine) {
+      if (note(mine)) io.out(c.yellow(`  ${note(mine)}`))
+      continue
+    }
+    const has = Object.entries(s.families).filter(([, h]) => h.state !== 'missing')
+    io.out(
+      c.dim(
+        `  ${has.map(([id, h]) => `${titles.get(id)} ${h.invocation ?? ''}${note(h) ? ` [${note(h)}]` : ''}`.trim()).join(' · ') || 'no tool loads it as it is'}`,
+      ),
+    )
+  }
+  if (skills.length < match.length)
+    io.out(c.dim(`${match.length - skills.length} more; raise --limit to see them.`))
+  if (r.elsewhere) io.out(c.dim(`And ${some(r.elsewhere)} only in folders other tools read.`))
   return 0
 }
 

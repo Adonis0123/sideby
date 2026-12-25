@@ -3038,3 +3038,197 @@ export function parseLaunchArgs(text: string): LaunchArgsParseResult {
   if (hasToken) out.push(cur)
   return { ok: true, args: out }
 }
+
+/** ADR-0135: one skill as the Panel and Orca's sideby panel list it: a row of `sideby skills list --json`. */
+export interface SkillRow {
+  name: string
+  hint?: string
+  say?: string
+  note?: string
+  scene?: string
+  moments?: readonly string[]
+  installedAt?: string
+  installedFrom?: string
+  manual?: boolean
+  families: Record<
+    string,
+    { state: string; why?: string; invocation?: string; say?: string; manual?: boolean }
+  >
+}
+
+/** ADR-0135: how often each skill was called; `known: false` before there is a Session History to look in. */
+export interface SkillCallCounts {
+  known: boolean
+  calls: Record<string, { count: number; last: number }>
+}
+
+export type SkillFilter = 'all' | 'usable' | 'manual' | 'untried' | 'recent'
+
+export interface SkillItem<S extends SkillRow> {
+  s: S
+  usable: boolean
+  manual: boolean
+  untried: boolean
+  recent: boolean
+}
+
+export interface SkillView<S extends SkillRow> {
+  counts: Record<SkillFilter, number>
+  groups: { scene: string; items: SkillItem<S>[] }[]
+  fresh: SkillItem<S>[]
+  shown: number
+}
+
+/** ADR-0135: added in the last 30 days and never called, as far as Session History knows. */
+export function skillUntried(
+  s: Pick<SkillRow, 'name' | 'installedAt'>,
+  used: SkillCallCounts | null,
+  now: number,
+): boolean {
+  if (!used?.known || !s.installedAt || Object.hasOwn(used.calls, s.name)) return false
+  return now - Date.parse(s.installedAt) < 30 * 86_400_000
+}
+
+/**
+ * ADR-0135: everything a list of skills shows: counts for the filters, groups by scene (usable first, then the ones
+ * called last, then the newest), or with search words one list, best match first. `order` is what was known of use when
+ * the list opened: rows keep their places when newer counts (`used`) arrive.
+ */
+export function skillView<S extends SkillRow>(
+  list: readonly S[],
+  o: {
+    family?: string
+    words?: readonly string[]
+    filter?: SkillFilter
+    used: SkillCallCounts | null
+    order?: SkillCallCounts | null
+    now: number
+  },
+): SkillView<S> {
+  const last = (s: S) => (o.order?.known ? (o.order.calls[s.name]?.last ?? 0) : 0)
+  const canCall = (f: SkillRow['families'][string] | undefined) =>
+    Boolean(f?.invocation) && f?.state !== 'missing' && f?.state !== 'off'
+  const items = list.map((s): SkillItem<S> => {
+    const mine = o.family ? s.families[o.family] : undefined
+    const usable = o.family ? canCall(mine) : Object.values(s.families).some(canCall)
+    const at = o.used?.known ? (o.used.calls[s.name]?.last ?? 0) : 0
+    return {
+      s,
+      usable,
+      manual: usable && (o.family ? mine?.manual === true : s.manual === true),
+      untried: usable && skillUntried(s, o.used, o.now),
+      recent: usable && at > 0 && o.now - at < 14 * 86_400_000,
+    }
+  })
+  const text = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
+  items.sort(
+    (a, b) =>
+      Number(b.usable) - Number(a.usable) ||
+      last(b.s) - last(a.s) ||
+      text(b.s.installedAt ?? '', a.s.installedAt ?? '') ||
+      text(a.s.name, b.s.name),
+  )
+  const counts = { all: items.length, usable: 0, manual: 0, untried: 0, recent: 0 }
+  for (const i of items)
+    for (const k of ['usable', 'manual', 'untried', 'recent'] as const) if (i[k]) counts[k]++
+  const filter = o.filter ?? 'all'
+  let shown = filter === 'all' ? items : items.filter((i) => i[filter])
+  const fresh = items
+    .filter((i) => i.untried)
+    .sort((a, b) => text(b.s.installedAt ?? '', a.s.installedAt ?? '') || text(a.s.name, b.s.name))
+  const words = (o.words ?? []).map((w) => w.toLowerCase()).filter(Boolean)
+  if (words.length) {
+    // WHY: people type the call as they know it, `/name` or `$name`.
+    const bare = words.map((w) => w.replace(/^[/$](?=.)/, ''))
+    const rank = (i: SkillItem<S>) => {
+      const name = i.s.name.toLowerCase()
+      const all = `${name}\n${i.s.hint ?? ''}\n${i.s.scene ?? ''}`.toLowerCase()
+      if (!bare.every((w) => all.includes(w))) return -1
+      const first = bare[0]!
+      if (name === first) return 0
+      if (name.startsWith(first)) return 1
+      if (bare.every((w) => name.includes(w))) return 2
+      return 3
+    }
+    const hits: { i: SkillItem<S>; at: number }[] = []
+    for (const i of shown) {
+      const at = rank(i)
+      if (at >= 0) hits.push({ i, at })
+    }
+    hits.sort((a, b) => Number(b.i.usable) - Number(a.i.usable) || a.at - b.at)
+    shown = hits.map((h) => h.i)
+    return { counts, groups: shown.length ? [{ scene: '', items: shown }] : [], fresh, shown: shown.length }
+  }
+  const byScene = new Map<string, SkillItem<S>[]>()
+  for (const i of shown) {
+    const k = i.s.scene ?? ''
+    byScene.get(k)?.push(i) ?? byScene.set(k, [i])
+  }
+  // WHY: the order of the whole list, not of what a filter leaves, so a filter never reorders the groups.
+  const size = new Map<string, number>()
+  for (const i of items) size.set(i.s.scene ?? '', (size.get(i.s.scene ?? '') ?? 0) + 1)
+  const groups = [...byScene]
+    .sort(
+      ([a], [b]) =>
+        Number(a === '') - Number(b === '') || (size.get(b) ?? 0) - (size.get(a) ?? 0) || text(a, b),
+    )
+    .map(([scene, of]) => ({ scene, items: of }))
+  return { counts, groups, fresh, shown: shown.length }
+}
+
+/** ADR-0135: one flat list: with words the best match first, else the most called, then the newest; unusable ones last. */
+export function skillRows<S extends SkillRow>(
+  list: readonly S[],
+  o: { words?: readonly string[]; order?: SkillCallCounts | null },
+): { s: S; usable: boolean }[] {
+  const calls = o.order?.known ? o.order.calls : {}
+  const can = (f?: SkillRow['families'][string]) =>
+    Boolean(f?.invocation) && f?.state !== 'missing' && f?.state !== 'off'
+  const text = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
+  // WHY: people type the call as they know it, `/name` or `$name`.
+  const words = (o.words ?? []).map((w) => w.toLowerCase().replace(/^[/$](?=.)/, '')).filter(Boolean)
+  const rank = (s: S) => {
+    const name = s.name.toLowerCase()
+    if (!words.length || name === words[0]) return 0
+    const all = [name, s.scene, s.hint, s.note].join('\n').toLowerCase()
+    if (!words.every((w) => all.includes(w))) return -1
+    return name.startsWith(words[0]!) ? 1 : words.every((w) => name.includes(w)) ? 2 : 3
+  }
+  return list
+    .map((s) => ({
+      s,
+      usable: Object.values(s.families).some(can),
+      at: rank(s),
+    }))
+    .filter((x) => x.at >= 0)
+    .sort(
+      (a, b) =>
+        Number(b.usable) - Number(a.usable) ||
+        a.at - b.at ||
+        (calls[b.s.name]?.count ?? 0) - (calls[a.s.name]?.count ?? 0) ||
+        text(b.s.installedAt ?? '', a.s.installedAt ?? '') ||
+        text(a.s.name, b.s.name),
+    )
+    .map(({ s, usable }) => ({ s, usable }))
+}
+
+/** ADR-0135: the skills added last, newest first: by the days the hint file gives, or without any, folders of 30 days. */
+export function newSkills<S extends SkillRow>(list: readonly S[], now: number): S[] {
+  const given = list.filter((s) => s.installedFrom === 'file')
+  const since = new Date(now - 30 * 86_400_000).toISOString()
+  const text = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
+  return (given.length ? given : list.filter((s) => (s.installedAt ?? '') >= since)).toSorted((a, b) =>
+    text(b.installedAt ?? '', a.installedAt ?? ''),
+  )
+}
+
+/** ADR-0136: the skills one waiting row offers: by use; one tied to its moment wins a tie and fills a free place. */
+export function rowSkills<
+  C extends { name: string; count?: number; rank?: number; moments?: readonly string[] },
+>(skills: readonly C[] | undefined, moment: string | undefined, max = 3): C[] {
+  const tied = (c: C) => Number(Boolean(moment && c.moments?.includes(moment)))
+  return (skills ?? [])
+    .filter((c) => c.count || tied(c))
+    .sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0) || tied(b) - tied(a))
+    .slice(0, max)
+}

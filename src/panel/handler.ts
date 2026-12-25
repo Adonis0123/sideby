@@ -2987,6 +2987,29 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
     // Context tuning (spec §3.18): replays recent local sessions; reads only, so a read-only Panel allows it.
     // The setting lives in a settings file that Accounts often share, so the answer comes grouped by file: one
     // suggestion and one thing to apply per group, with every Account's details alongside.
+    // ADR-0135: the skills of every AI in the user's own folders; a project's own are listed where a session runs.
+    '/api/skills': {
+      writes: () => false,
+      queued: false,
+      run: () =>
+        coalesce('skills', async () => {
+          const rt = await getRuntime()
+          return rt.skillList({ dir: rt.paths.home })
+        }),
+    },
+    '/api/skills/usage': {
+      writes: () => false,
+      queued: false,
+      run: () =>
+        coalesce('skills-usage', async () => {
+          const rt = await getRuntime()
+          const { skills } = await rt.skillList({ dir: rt.paths.home })
+          return (await history()).skillCalls(
+            rt,
+            skills.map((s) => s.name),
+          )
+        }),
+    },
     '/api/tuning': {
       writes: () => false,
       queued: false,

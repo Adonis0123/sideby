@@ -79,6 +79,45 @@ The switch at the top of the **Sessions** tab, **History / Running**, opens on *
 
 The search index holds titles, projects, your prompts and the replies, never tool output, in sideby's state folder where only you can read it. Config `history.index: false` turns it off and deletes it; then only titles and folders are searched. In Orca, the search box of the [sideby plugin](../../mods/orca/README.md)'s **sideby Sessions** sidebar searches the same index: **Open** switches to a session running in Orca, and **Resume** continues one that has ended in a new Orca terminal, in its own worktree, folder and account (`sideby history open <id> --terminal orca`); the row then shows **Jump**, which brings that terminal back. `sideby history` does the same in a terminal, and you can ask your AI, for example "Find the session where I fixed the login page last week."
 
+## Skills
+
+The **Skills** page lists every skill you have, for every AI: when to use it and what to type. Click a call such as `/deploy` or `$deploy` to copy it. Type what you want to do in the search box, or narrow the list to the ones you call yourself (**Manual**), the ones you called lately (**Recent**) or the ones you added and never tried (**Not tried**). A skill that an AI does not load says why.
+
+In Orca, open the sideby panel and choose **Skills** (or press `Cmd+Alt+K`, `Ctrl+Alt+K` on Windows and Linux). It starts from what you are doing. At the top is your own flow, one line for each thing you may be doing: click the line and its skill goes into the input of the chat in front of you. The top of the view says which chat that is, and nothing is sent until you press Enter. With no chat in an Orca terminal in front, or when sideby cannot type there, the click copies it instead and says why. When several skills fit, the line has the one you use most, and `+3` shows the others and how to choose. Rest the pointer on a line to see when to use the skill. Below are the skills you added last, then a cheat sheet, one row for each kind of work. sideby picks the form that chat's AI takes: `/deploy`, or `$deploy` for Codex. **New** lists the skills you added by date; the arrow on a row shows what to watch for. Point at a line and **Add** appears, and a copy button appears at its end. The search looks through all of it, and Enter uses the marked skill. The flow and the cheat sheet come from the file below; without it you see the last added skills and one list, the ones you use most first.
+
+On **Running**, a session that waits for your next prompt also offers up to three of the skills you use most at that point. One click sends the skill to that session.
+
+### Better lines for your skills
+
+Each line comes from the skill's own description, which is often written for the AI. To say it your way, put a `skill-hints.json` into sideby's config folder (`~/.config/sideby/`); you, your AI or any tool can write it, and sideby only reads it:
+
+```json
+{
+  "schemaVersion": 1,
+  "skills": {
+    "deploy": {
+      "when": "A change is merged and should go to staging",
+      "say": "/deploy the shop app",
+      "scene": "Ship"
+    }
+  },
+  "flow": [
+    {
+      "branch": "You change code",
+      "steps": [
+        { "step": 1, "nodes": [{ "label": "Look for bugs", "skills": ["review"] }] },
+        { "step": 2, "nodes": [{ "label": "Ship it", "scene": "Ship", "skills": ["deploy"] }] }
+      ]
+    }
+  ],
+  "scenes": [{ "name": "Ship", "skills": ["deploy", "release-notes"], "note": "Merge first" }]
+}
+```
+
+Every key is optional. `flow` is how you work: branches, numbered steps and, in each step, what you may be doing and the skills for it. `scenes` is the cheat sheet. A skill you do not have is left out. `scene` names the kind of work of one skill, `installedAt` (`2026-01-31`) the day you added it. `moments` (`turn-finished`, or `returned` when the reply waited over 15 minutes) lets Orca offer a skill on a waiting session where your own habits leave a place free.
+
+You can leave the writing to your AI: "Ask me how I work, then write my flow and cheat sheet into sideby's skill-hints.json."
+
 ## Unattended
 
 The **Unattended** tab (`sideby ui --page unattended`) is where you leave sessions working while you are away (see [Unattended Mode](usage.md#unattended-mode)). The status card reflects both Unattended Policy and macOS Desktop Presence across three states: **Asking normally** (for example, "Asking normally · active on this Mac (Schedule armed) · until 08:00" when a Slot is open while you work locally), **Paused** ("Paused · back on at 08:00", with **Resume automatic rules**), or **Unattended** ("Unattended · until 08:00 · Slot “Weeknights”", "Unattended · screen locked", "Unattended · Mac idle 10m+", or "Unattended · until 13:30 · turned on by you"). **Turn on now** opens a short choice: until the current or next Slot ends (when you have one), 4 hours, 12 hours, or until a time you pick (a time earlier than now means tomorrow, shown as "until tomorrow 07:30"). While effectively unattended, the same button turns off manual mode, pauses an active rule for 1 hour (`when-away`), or pauses until the current Slot ends; the header pill shows **Unattended · …**, **Paused · …**, or a calm **Schedule armed · Asking**, and clicking it brings you back here. Directly beneath the card sits **Turn on when away from this Mac**, which enables unattended automation outside a Schedule Slot when your Mac locks or sits idle for 10+ minutes.

@@ -598,8 +598,22 @@ Examples:
   sideby memory --dir ~/code/app
   sideby doctor claude --fix
 Exit: 0 shown or done; 10 a change was shown and waits for --yes; 2 malformed command line.`,
-  skills: `sideby skills [--dir <path>] [--json]
+  skills: `sideby skills list [--dir <path>] [--family <id>] [--account <a>] [--untried] [--limit <n>] [--json]
+       sideby skills [--dir <path>] [--json]
        sideby skills apply [--dir <path>] [--off] [--yes] [--json]
+
+sideby skills list: the skills a session in the current folder (--dir) can use, newest first, each with one line on
+when to use it and what to type. --family (claude, codex, grok, pi, agy) lists only what that tool loads, and --account
+reads that account's own folders; without either, every tool you have an account of. A skill sideby or the tool itself
+turns off in the folder is marked, not left out. --untried keeps the ones added in the last 30 days that no prompt of
+yours in the Session History starts with yet (skills the AI picked by itself do not count). The line is the skill's own description, or "when" from
+~/.config/sideby/skill-hints.json, an optional file any tool (or you) may write:
+{"schemaVersion": 1, "skills": {"deploy": {"when": "...", "say": "...", "note": "...", "installedAt": "2026-01-31",
+"scene": "Ship", "moments": ["turn-finished"]}}, "flow": [{"branch": "Code", "steps": [{"step": 1, "nodes":
+[{"label": "Ship it", "skills": ["deploy"]}]}]}], "scenes": [{"name": "Ship", "skills": ["deploy"], "note": "..."}]}.
+"flow" (the steps of your work) and "scenes" (a cheat sheet) are what the Skills view of Orca shows; "moments"
+(returned, turn-finished) lets Orca offer the skill on a session that waits.
+It reads folders and the header of each SKILL.md only; it starts no tool and writes nothing.
 
 Show your skill scopes: skills that belong to some folders only. A Claude Code or Codex session sideby starts (sideby
 run, short commands, pick commands, next, Auto Handoff, AI Tasks, headless runs too) in a git repository outside
@@ -643,6 +657,8 @@ repoSkills '<json list>' (it shows the change first and makes it with --yes); en
 {"root": "~/work/api", "keep": ["deploy"], "others": "user-invocable-only", "collapse": "lint": "name-only"}.
 
 Examples:
+  sideby skills list --family codex
+  sideby skills list --untried
   sideby skills --dir ~/code/app
   sideby config set skillScopes '[{"name":"work","paths":["~/work"],"skills":["deploy"]}]'
   sideby config set repoSkills '[{"root":"~/work/api","keep":["deploy"]}]'
@@ -812,7 +828,7 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
   trust: { flags: ['json', 'yes'], valued: ['dir'] },
   speed: { flags: ['json', 'yes'] },
   memory: { flags: ['json', 'yes'], valued: ['dir'] },
-  skills: { flags: ['json', 'yes', 'off'], valued: ['dir'] },
+  skills: { flags: ['json', 'yes', 'off', 'untried'], valued: ['dir', 'family', 'account', 'limit'] },
   new: { flags: ['api', 'json', 'next'], valued: ['alias', 'vendor'] },
   alias: { flags: ['json', 'yes'], valued: ['pick'] },
   doctor: { flags: ['fix', 'force', 'json'] },

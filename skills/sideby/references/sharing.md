@@ -92,6 +92,22 @@ Tell the user in one line each before applying:
 - sideby only writes a missing file or its own; `state: foreign` or `unsafe` means a file sideby leaves alone. A worktree Orca makes by itself gets the file at the next sideby start or apply.
 - Before removing a `repoSkills` entry, run the `--off` command to clean every copy at once; otherwise each copy's file goes at the next sideby start there. `failed[]` (exit 1) names copies sideby could not change and what to do.
 
+### Which skill to use, and how to call it
+
+`sideby skills list` (spec §3.61, ADR-0135) reads the skill folders of every tool and changes nothing:
+
+```sh
+sideby skills list --dir ~/work/api --json          # skills[]: { name, hint, say?, scene?, families: { claude: { state, invocation, why? }, … } }
+sideby skills list --family codex --json            # only what Codex loads there, with what to type in Codex
+sideby skills list --untried --json                 # added in the last 30 days and never called in a session of the user
+```
+
+- Answer with one to three skills that fit what the user wants to do, each with its `hint` in the user's language and the `invocation` of the tool they use: `/name` in Claude Code, Grok Build and Antigravity CLI, `$name` in Codex, `/skill:name` in pi. Take it from the output; do not guess it.
+- A tool with `state` `missing` or `off` does not take the skill; `why` says the reason (`folders`: that tool does not read the folder it is in; `scope`, `repo` and `excluded`: a setting turned it off; `header`: its SKILL.md lacks what the tool needs).
+- `--untried` counts a skill as used only when a prompt line of the user starts with its call; one the AI picked by itself does not count. `usageKnown: false` means there is no Session History to look in, so say that instead of calling skills unused.
+- Lines read badly, or the user wants groups and suggestions? With their agreement, write `~/.config/sideby/skill-hints.json` (`sideby skills list --help` shows its shape): `when` says when to use the skill, `say` is an example, `scene` groups skills, `moments` (`returned`, `turn-finished`, `new-session`) says when Orca suggests it. `flow` (branches, numbered steps, nodes with the skills to use) and `scenes` (a cheat sheet) turn Orca's Skills view into a map of how the user works; ask how they work before you write them. sideby reads it at once and never writes it.
+- To click instead: the Panel's Skills page (`sideby ui`, then Skills), or in Orca the Skills view of the sideby panel (Cmd/Ctrl+Alt+K), which shows the flow and the cheat sheet of the hint file and, on a click, puts the call into the input of the chat in front without sending it (or copies it when there is none).
+
 ### Which skills to keep (context advice)
 
 When the user says skills fill the AI's context, a repository has too many skills, Antigravity does not show their skills, or asks which skills to keep in a repository (spec §3.58), you do the analysis; sideby does not count use or size. Read only until the user agrees.
@@ -107,5 +123,6 @@ When the user says skills fill the AI's context, a repository has too many skill
 The full routing rows, with every example phrase and command.
 
 - **Keep some skills to some projects ("公司技能只在公司仓库里出现", "个人项目里别显示这些技能", "hide my work skills in personal projects", "这个项目里怎么没有 deploy 技能")**: `sideby skills --dir <folder> --json` (the scopes and what a session there hides), then `sideby config get skillScopes --json`, then `sideby config set skillScopes '<whole list>' --json` (exits 10 with the change; rerun with `--yes` after they agree); a repository ships too many skills ("仓库自带的技能太多", "仓库技能按需开启", "only show the repo skills I use"): `sideby skills --dir <repo> --json` (its `repoSkills` entry and on-demand list), then `sideby config get repoSkills --json` and `sideby config set repoSkills '<whole list>' --json` (exits 10; `--yes` after they agree); the same in Antigravity CLI ("agy 里也只留常驻技能", "make agy show only the kept repo skills"): `sideby skills apply --dir <repo> --json` (exits 10 with the files it writes; `--yes` after they agree; `--off` undoes)
+- **Which skill to use, what to type for it, or skills installed and never used ("我有哪些 skill", "这个场景该用哪个 skill", "Codex 里怎么叫这个 skill", "装了没用过的 skill", "which skill fits this?", "which skills have I never used?")**: `sideby skills list --dir <folder> --json`, `--family <id>` for one tool, `--untried --json` for the ones never called; see "Which skill to use, and how to call it" above.
 - **Skills fill the AI's context, or which skills to keep in a repository ("技能太多占满上下文", "上下文被技能占满", "帮我分析这个仓库该留哪些技能", "agy 里看不到我的技能", "which skills should I keep in this repo")**: follow "Which skills to keep (context advice)" above: `sideby skills --dir <repo> --json`, the user's skill manager (if any) for use counts and sizes, then advice with the room saved per tool; after they agree, the skill manager's settings, or `sideby config get repoSkills --json` and `sideby config set repoSkills '<whole list>' --json` (exits 10; `--yes` after they agree), then `sideby skills apply --dir <repo> --json` where Antigravity is set up
 - **Share Claude's project memory between accounts, or another account does not remember what one learned about a project ("别的账号不记得这个项目", "多账号共享 memory", "让所有 Claude 账号共用记忆", "share memory between my Claude accounts", "cc008 doesn't know what cc002 learned")**: `sideby memory --json` (setting, and while on, where `--dir <folder>`'s memory goes and which projects still wait to be moved), then `sideby memory on --json` (exits 10 with the change; rerun with `--yes` after they agree), then `sideby doctor claude --json` and `--fix` after they agree; `sideby memory off` keeps what is in the main account

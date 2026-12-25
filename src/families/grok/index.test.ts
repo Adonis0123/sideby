@@ -4,6 +4,7 @@ import { describe, it } from 'node:test'
 import { diffSnapshots, type FakeHome, snapshot, withFakeHome } from '../../../testing/index.ts'
 import { createRuntime, type Runtime } from '../../runtime.ts'
 import type { Finding } from '../../types.ts'
+import { invocations, seedSkills } from '../shared/skill-test-helpers.ts'
 import { grokFamily, grokPlugin } from './index.ts'
 
 const builtins = [{ plugin: grokPlugin, version: '0.1.0', description: '', defaultEnabled: true }]
@@ -136,6 +137,28 @@ describe('grok family', () => {
       // A signed-out Account is not asked about (spec §3.26) and has no billing line in its log yet.
       const q = await rt.quota(await rt.resolve('grok:work'))
       assert.equal(q.status === 'unavailable' && q.reason, 'no-session')
+    })
+  })
+
+  it('lists the .grok, .agents, .claude and .cursor skills, as /name (ADR-0135)', async () => {
+    await withFakeHome(async (h) => {
+      await seedSkills(h, [
+        ['.grok/skills', 'grok'],
+        ['.agents/skills', 'agents'],
+        ['.claude/skills', 'claude'],
+        ['.cursor/skills', 'cursor'],
+        ['.codex/skills', 'codex'],
+        ['app/.grok/skills', 'repo'],
+        ['app/web/.cursor/skills', 'web'],
+      ])
+      assert.deepEqual(await invocations(h, 'grok'), [
+        '/agents',
+        '/claude',
+        '/cursor',
+        '/grok',
+        '/repo',
+        '/web',
+      ])
     })
   })
 })

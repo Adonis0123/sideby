@@ -1,6 +1,7 @@
 // WHY: ADR-0129 warm NDJSON stdio bridge for the Orca `sideby-sessions` plugin. Keeps one Runtime, SQLite History Index,
 // category cache and short-TTL live-id cache hot across queries so searches and reads answer in tens of milliseconds.
 import { randomBytes } from 'node:crypto'
+import { resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { Readable, Writable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
@@ -20,15 +21,18 @@ import {
   type Since,
   scanToolOutput,
   searchHistory,
+  skillCalls,
+  skillFollowUps,
   syncHistoryInBackground,
 } from './history.ts'
 import { openHistorySession } from './history-open.ts'
 import { type LiveSessionsResult, listAndRecordSessions, listLiveSessions, liveKey } from './live-sessions.ts'
 import { referenceText } from './live-sessions-format.ts'
+import type { ProcessInfo } from './live-sessions-procs.ts'
 import { systemDeps } from './live-sessions-procs.ts'
 import { sendMessage } from './messages.ts'
 import { launchBlankAgyInOrcaChat } from './orca-chat-launch.ts'
-import { orcaTerminals } from './orca-terminals.ts'
+import { orcaPanes, orcaTerminals } from './orca-terminals.ts'
 import { tildify } from './paths.ts'
 import type { ProjectCategories } from './project-categories.ts'
 import { withRuns } from './run-link.ts'
@@ -36,6 +40,8 @@ import { chatReplies, withReplies } from './session-attention.ts'
 import { readHandoffChains } from './session-handoffs.ts'
 import { restartChecks, restartSessions } from './session-restart.ts'
 import { markSeen } from './session-seen.ts'
+import { skillChips } from './skill-follow-ups.ts'
+import type { SeenSessions, SkillSendTarget } from './skill-send.ts'
 import { askLauncher, launcherProblem } from './terminal.ts'
 import { inCi } from './update.ts'
 import { packageVersion } from './version.ts'
@@ -217,6 +223,8 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
     value?: ProjectCategories
     inFlight?: Promise<ProjectCategories | undefined>
   } | null = null
+  /** ADR-0136: the listing the panel last got, which a click on one of its rows refers to. */
+  let shown: SeenSessions | undefined
   let activeToolScan: { job: string; ctrl: AbortController } | null = null
   let lastAgyQuotaRefreshAt = 0
   let agyQuotaRefreshInFlight: Promise<void> | null = null
@@ -282,8 +290,11 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
     })
   }
 
-  async function listNow(rt: Runtime): Promise<LiveSessionsResult> {
-    const listed = await listAndRecordSessions(rt, {}, openChats)
+  async function listNow(
+    rt: Runtime,
+    onProcesses?: (p: readonly ProcessInfo[]) => void,
+  ): Promise<LiveSessionsResult> {
+    const listed = await listAndRecordSessions(rt, onProcesses ? { onProcesses } : {}, openChats)
     recordLive(listed)
     return listed
   }
@@ -396,18 +407,30 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
 
       case 'sessions.list': {
         noteChats(params)
+        let procs: readonly ProcessInfo[] = []
         const [{ systemOrca }, listed, chains] = await Promise.all([
           import('../panel/orca.ts'),
-          listNow(rt),
+          listNow(rt, (p) => {
+            procs = p
+          }),
           readHandoffChains(rt.paths.stateDir),
         ])
         const handed = await withResolvedHandoffs(chains, listed.sessions, () => rt.accounts())
         const sessions = await withReplies(rt.paths.stateDir, await withRuns(rt.env, home, handed))
-        const tabs = await orcaTerminals(systemOrca(rt.env), sessions)
+        shown = { listed: { ...listed, sessions }, procs }
+        const orca = systemOrca(rt.env)
+        const tabs = await orcaTerminals(orca, sessions)
+        const panes = tabs.size ? await orcaPanes(orca) : new Map<string, string>()
+        const at = (id: string) => {
+          const orcaTerminal = tabs.get(id)
+          if (!orcaTerminal) return {}
+          const orcaPane = panes.get(orcaTerminal)
+          return { orcaTerminal, ...(orcaPane ? { orcaPane } : {}) }
+        }
         return {
           sessions: sessions.map((s) => ({
             ...s,
-            ...(tabs.has(s.sessionId) ? { orcaTerminal: tabs.get(s.sessionId) } : {}),
+            ...at(s.sessionId),
             // WHY: an agy session in a data folder of its own resumes only with that folder named (ADR-0120).
             continueCommand: continueCommands(
               rt,
@@ -603,6 +626,72 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
       case 'history.index.clear': {
         const info = await historyIndexInfo(rt, { clear: true })
         return { ...info, path: tildify(info.path, home) }
+      }
+
+      // ADR-0135: the skills in `cwd`; `family` or `account` (a ref) answers for that Host, with `all` also what it does
+      // not load, marked. Nothing is cached: every folder read again costs about 15 ms, and an edit shows at once.
+      case 'skills.list': {
+        const cwd = str(params, 'cwd')
+        const [family, account] = [str(params, 'family'), str(params, 'account')]
+        return rt.skillList({
+          dir: cwd ? resolve(untildify(cwd, home)) : home,
+          ...(family ? { family } : {}),
+          ...(account ? { account } : {}),
+          ...(bool(params, 'all') ? { all: true } : {}),
+        })
+      }
+
+      // ADR-0135: how often each of `names` was called and when last; asked after the list, never with it.
+      case 'skills.usage': {
+        const names = Array.isArray(params.names)
+          ? params.names.filter((x): x is string => typeof x === 'string').slice(0, 2_000)
+          : []
+        return skillCalls(rt, names)
+      }
+
+      // ADR-0136: the follow-up skills for sessions of these Accounts in these folders; asked beside the list, never with it.
+      case 'skills.chips': {
+        const places = (Array.isArray(params.places) ? params.places.slice(0, 100) : []).flatMap((x) => {
+          const o = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>
+          const [account, cwd] = [str(o, 'account'), str(o, 'cwd')]
+          return account && cwd ? [{ account, dir: resolve(untildify(cwd, home)) }] : []
+        })
+        const { known, chips } = await skillChips(rt, places, (names) => skillFollowUps(rt, names))
+        return { known, chips: places.map((p) => ({ ...p, skills: chips[liveKey(p.account, p.dir)] ?? [] })) }
+      }
+
+      // ADR-0136: `name` and the sessions, never a text; without `apply` only what would happen.
+      case 'skills.send': {
+        const name = str(params, 'name')
+        const targets = (Array.isArray(params.targets) ? params.targets.slice(0, 100) : []).flatMap(
+          (x): SkillSendTarget[] => {
+            const o = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>
+            const [sessionId, account, since] = [str(o, 'sessionId'), str(o, 'account'), str(o, 'since')]
+            return sessionId && account ? [{ sessionId, account, ...(since ? { since } : {}) }] : []
+          },
+        )
+        if (!name || !targets.length) throw new Error('"name" and "targets" are required')
+        return {
+          sessions: await rt.skillSend({
+            name,
+            targets,
+            apply: params.apply === true,
+            ...(shown ? { known: shown } : {}),
+          }),
+        }
+      }
+
+      // ADR-0135: into the input of one session, without Enter.
+      case 'skills.add': {
+        const [name, sessionId, account] = [
+          str(params, 'name'),
+          str(params, 'sessionId'),
+          str(params, 'account'),
+        ]
+        if (!name || !sessionId || !account) throw new Error('"name", "sessionId" and "account" are required')
+        return {
+          session: await rt.skillAdd({ name, target: { sessionId, account } }),
+        }
       }
 
       case 'orca.chats': {

@@ -2,17 +2,24 @@
 // and types the same `sideby run` line with `--resume <id>` back into that terminal. Every check runs before the first
 // keystroke; a session that fails one is skipped with a reason, and sideby never kills a process. Tried with Orca
 // 1.4.290 and Claude Code on macOS on 2026-12-05.
-import { createHash } from 'node:crypto'
-import { join } from 'node:path'
 import { ORCA_HANDLE_VAR, type OrcaDeps, orcaHandles } from '../panel/orca.ts'
 import type { Runtime } from '../runtime.ts'
 import { isAccountDisabled } from './disabled.ts'
 import { UserError } from './errors.ts'
-import { ownedFolder } from './fs-safe.ts'
 import type { LiveSession, LiveSessionsResult } from './live-sessions.ts'
 import type { ProcessInfo } from './live-sessions-procs.ts'
-import { type ReleaseLock, takeFileLock } from './lock.ts'
+import type { ReleaseLock } from './lock.ts'
 import type { MessageReceipt } from './messages.ts'
+import {
+  type Caller,
+  ownTerminals,
+  readScreen,
+  type ScreenState,
+  sameProcess,
+  screenState,
+  terminalLocks,
+  typeLine,
+} from './orca-type.ts'
 import { MESSAGES_LOOKED_AT, readAttention, signalsOf } from './session-status.ts'
 
 export type RestartReason =
@@ -74,7 +81,7 @@ export interface RestartDeps {
   sessions(): Promise<LiveSessionsResult>
   accountRef(word: string): Promise<string | undefined>
   launcher: { node: string; entry: string }
-  caller: { handle?: string; pid: number }
+  caller: Caller
   messageWaiting(s: LiveSession): Promise<boolean>
   disabled(ref: string): Promise<boolean>
   /** WHY: one restart per terminal across the CLI and the Panel; null while another holds it. */
@@ -165,44 +172,6 @@ export function restartWords(
   return { words: ['run', accountWord, ...switches, '--', ...host.args, '--resume', sessionId] }
 }
 
-export type ScreenState = 'empty' | 'typed' | 'busy' | 'background' | 'unreadable'
-
-const RULE = /^[─━]{8,}$/
-const PROMPT = /^\s*❯/
-const BACKGROUND = /\b\d+\s+(background\s+tasks?|shells?|bash(es)?|agents?)\b|\bbackground task/i
-
-/**
- * ADR-0112: what Claude Code's screen shows, from `orca terminal read --screen --json`: `empty` only when Orca rendered the
- * screen, its own composer draft is empty, the input box (a `❯` line right between two rules) holds nothing, nothing
- * says a turn runs and the footer below the box names no background work.
- */
-export function screenState(answer: { exitCode: number; stdout: string }): ScreenState {
-  let terminal: { tail?: unknown; source?: unknown; draft?: unknown } | undefined
-  try {
-    const out = JSON.parse(answer.stdout) as { ok?: unknown; result?: { terminal?: typeof terminal } }
-    if (answer.exitCode !== 0 || out?.ok !== true) return 'unreadable'
-    terminal = out.result?.terminal
-  } catch {
-    return 'unreadable'
-  }
-  if (terminal?.source !== 'screen' || !Array.isArray(terminal.tail)) return 'unreadable'
-  if (typeof terminal.draft === 'string' ? terminal.draft !== '' : terminal.draft != null) return 'typed'
-  const lines = terminal.tail.map((l) => (typeof l === 'string' ? l.replace(/\s+$/, '') : ''))
-  if (lines.some((l) => l.includes('esc to interrupt'))) return 'busy'
-  let at = -1
-  for (let i = lines.length - 1; i > 0; i--) {
-    if (PROMPT.test(lines[i]!) && RULE.test(lines[i - 1]!.trim())) {
-      at = i
-      break
-    }
-  }
-  if (at === -1) return 'unreadable'
-  // WHY: Claude Code's grey hint (`Try "…"`) reads like typed text without colors, so it counts as typed.
-  if (lines[at]!.replace(PROMPT, '').trim() || !RULE.test((lines[at + 1] ?? '').trim())) return 'typed'
-  if (lines.slice(at + 2).some((l) => BACKGROUND.test(l))) return 'background'
-  return 'empty'
-}
-
 const SCREEN_REASON: Record<Exclude<ScreenState, 'empty'>, RestartReason> = {
   typed: 'input-not-empty',
   busy: 'busy',
@@ -261,15 +230,6 @@ export function messageWaitingFrom(
     const kept = await readAttention(stateDir, messages, problems)
     const signals = signalsOf({ ...s, status: s.hostStatus ?? s.status }, kept)
     return problems.length > 0 || signals.messagesToApprove + signals.messagesToPaste > 0
-  }
-}
-
-export function terminalLocks(stateDir: string): (terminal: string) => Promise<ReleaseLock | null> {
-  return async (terminal) => {
-    const dir = await ownedFolder(stateDir, ['restart'], { create: true, private: true })
-    if (!dir) return null
-    const name = createHash('sha256').update(terminal).digest('hex').slice(0, 32)
-    return takeFileLock(join(dir, `${name}.lock`), { staleMs: 30_000, beatMs: 5_000 }).catch(() => null)
   }
 }
 
@@ -332,11 +292,8 @@ const skip = (s: LiveSession, reason: RestartReason, detail?: string): RestartIt
   command: s.resumeCommand,
 })
 
-const readScreen = (orca: OrcaDeps, terminal: string) =>
-  orca
-    .run(['terminal', 'read', '--terminal', terminal, '--screen', '--json'])
-    .then(screenState)
-    .catch((): ScreenState => 'unreadable')
+const boxOf = async (orca: OrcaDeps, terminal: string): Promise<ScreenState> =>
+  screenState(await readScreen(orca, terminal))
 
 async function plan(
   deps: RestartDeps,
@@ -351,37 +308,17 @@ async function plan(
     deps.accountRef,
     opts.exact,
   )
-  const [procs, live] = await Promise.all([deps.processes(), orcaHandles(deps.orca)])
+  const procs = await deps.processes()
   const byPid = new Map(procs.map((p) => [p.pid, p]))
-  const handles = new Map<number, string | undefined>()
-  await Promise.all(
-    [...new Set(listing.sessions.map((s) => s.pid).filter((p): p is number => p !== undefined))].map(
-      async (pid) => {
-        handles.set(pid, (await deps.orca.envVar(pid, ORCA_HANDLE_VAR).catch(() => undefined))?.trim())
-      },
-    ),
-  )
-  const callerAncestors = new Set<number>()
-  for (let p = byPid.get(deps.caller.pid); p && !callerAncestors.has(p.pid); p = byPid.get(p.ppid))
-    callerAncestors.add(p.pid)
+  const terminalOf = await ownTerminals(deps.orca, listing.sessions, procs, deps.caller)
 
   const planned: Planned[] = []
   const items = await Promise.all(
     chosen.map(async (s): Promise<RestartItem> => {
       if (s.family !== 'claude') return skip(s, 'not-supported')
-      if (s.guessed || s.pid === undefined) return skip(s, 'guessed')
-      const host = byPid.get(s.pid)
-      if (!host) return skip(s, 'changed')
-      const terminal = handles.get(s.pid)
-      if (!terminal || !live.has(terminal)) return skip(s, 'not-in-orca')
-      if (terminal === deps.caller.handle?.trim() || callerAncestors.has(s.pid))
-        return skip(s, 'this-session')
-      if (
-        listing.sessions.some(
-          (o) => o !== s && o.pid !== s.pid && o.pid !== undefined && handles.get(o.pid) === terminal,
-        )
-      )
-        return skip(s, 'shared-terminal')
+      const own = terminalOf(s)
+      if (typeof own === 'string') return skip(s, own)
+      const { terminal, host } = own
       const hostStatus = s.hostStatus ?? s.status
       if (hostStatus === 'busy') return skip(s, 'busy')
       if (hostStatus === 'needs-you') return skip(s, 'waits-for-you')
@@ -401,7 +338,7 @@ async function plan(
           'args-unclear',
           `${rebuilt.problem}; end it, then run the line with the arguments you want`,
         )
-      const screen = await readScreen(deps.orca, terminal)
+      const screen = await boxOf(deps.orca, terminal)
       if (screen !== 'empty') return skip(s, SCREEN_REASON[screen])
       const command = [deps.launcher.node, deps.launcher.entry, ...rebuilt.words].map(shellWord).join(' ')
       const item: RestartItem = { ...base(s), command }
@@ -416,7 +353,7 @@ async function plan(
 async function send(orca: OrcaDeps, terminal: string, text: string): Promise<'sent' | 'refused' | 'unknown'> {
   let answer: { exitCode: number; stdout: string }
   try {
-    answer = await orca.run(['terminal', 'send', '--terminal', terminal, '--text', text, '--enter', '--json'])
+    answer = await typeLine(orca, terminal, text)
   } catch {
     return 'unknown'
   }
@@ -428,9 +365,6 @@ async function send(orca: OrcaDeps, terminal: string, text: string): Promise<'se
     return 'refused'
   }
 }
-
-const sameProcess = (procs: readonly ProcessInfo[], p: ProcessInfo) =>
-  procs.some((q) => q.pid === p.pid && q.startMs === p.startMs)
 
 async function act(deps: RestartDeps, p: Planned): Promise<RestartItem> {
   const release = await deps.lockTerminal(p.terminal)
@@ -463,7 +397,7 @@ async function actLocked(deps: RestartDeps, p: Planned): Promise<RestartItem> {
   if (status === 'needs-you') return failed('waits-for-you', 'skipped')
   if (await deps.messageWaiting(now).catch(() => true)) return failed('message-waiting', 'skipped')
   if (await deps.disabled(item.account).catch(() => true)) return failed('disabled', 'skipped')
-  const screen = await readScreen(deps.orca, terminal)
+  const screen = await boxOf(deps.orca, terminal)
   if (screen !== 'empty') return failed(SCREEN_REASON[screen], 'skipped')
   if ((await send(deps.orca, terminal, '/exit')) === 'refused') return failed('send-failed')
   const exitBy = Date.now() + (deps.waits?.exitMs ?? EXIT_MS)

@@ -4,6 +4,7 @@ import { describe, it } from 'node:test'
 import { type FakeHome, withFakeHome } from '../../../testing/index.ts'
 import { createRuntime } from '../../runtime.ts'
 import type { Account } from '../../types.ts'
+import { invocations, seedSkills } from '../shared/skill-test-helpers.ts'
 import { codexFamily, codexPlugin } from './index.ts'
 
 const builtins = [{ plugin: codexPlugin, version: '0.1.0', description: '', defaultEnabled: true }]
@@ -121,6 +122,28 @@ describe('codex family', () => {
       assert.equal(q.status === 'unavailable' && q.reason, 'no-session')
       const u = await rt.usage(main)
       assert.equal(u.status === 'unavailable' && u.reason, 'no-session')
+    })
+  })
+
+  it('lists its own skills, ~/.agents/skills and the checkout ones, as $name, with a description only (ADR-0135)', async () => {
+    await withFakeHome(async (h) => {
+      await seedSkills(h, [
+        ['.codex/skills', 'main-only'],
+        ['.codex-work/skills', 'work-only'],
+        ['.agents/skills', 'agents'],
+        ['.claude/skills', 'claude'],
+        ['app/.agents/skills', 'repo'],
+        ['app/.codex/skills', 'repo-codex'],
+        ['app/.claude/skills', 'repo-claude'],
+      ])
+      await h.write('.agents/skills/no-text/SKILL.md', '---\nname: no-text\n---\n')
+      assert.deepEqual(await invocations(h, 'codex'), ['$agents', '$main-only', '$repo', '$repo-codex'])
+      assert.deepEqual(await invocations(h, 'codex', 'codex:work'), [
+        '$agents',
+        '$repo',
+        '$repo-codex',
+        '$work-only',
+      ])
     })
   })
 })

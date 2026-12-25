@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { Value } from 'typebox/value'
 import { withFakeHome } from '../../testing/index.ts'
+import { seedSkills } from '../families/shared/skill-test-helpers.ts'
 import { runMain } from './cli-test-helpers.ts'
 import { OUTPUT_SCHEMAS } from './json-schemas.ts'
 
@@ -91,5 +92,28 @@ describe('sideby skills', () => {
       })
       assert.deepEqual(l.dir.codexOff, ['deploy', 'review'])
     })
+  })
+})
+
+it('sideby skills list prints what one tool loads, fits its schema, and says what to do when there is none', async () => {
+  await withFakeHome(async (h) => {
+    const run = (args: string[]) => runMain(args, { env: h.env, cwd: h.home })
+    const none = await run(['skills', 'list', '--dir', h.home])
+    assert.equal(none.code, 0)
+    assert.match(
+      none.out,
+      /No skills found for ~\.\nLooked in: .*~\/\.agents\/skills.*\nA skill is a folder/s,
+    )
+    await seedSkills(h, [
+      ['.codex/skills', 'sql'],
+      ['.claude/skills', 'review'],
+    ])
+    const codex = await run(['skills', 'list', '--dir', h.path('app'), '--family', 'codex'])
+    assert.match(codex.out, /^\$sql .*\n {2}marker sql\nAnd 1 skill only in folders other tools read\./)
+    const all: unknown = JSON.parse((await run(['skills', 'list', '--dir', h.path('app'), '--json'])).out)
+    assert.ok(Value.Check(OUTPUT_SCHEMAS['skills-list']!, all))
+    const wrong = await run(['skills', 'list', '--family', 'nope', '--json'])
+    assert.equal(wrong.code, 1)
+    assert.match(wrong.out, /unknown family/)
   })
 })

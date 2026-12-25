@@ -1,0 +1,464 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sideby/skills-list.json",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "action",
+    "dir",
+    "families",
+    "skills",
+    "total",
+    "elsewhere",
+    "hintFile",
+    "problems"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "action": {
+      "type": "string",
+      "const": "list"
+    },
+    "family": {
+      "type": "string",
+      "description": "The one Family asked for (`--family`, or that of `--account`)."
+    },
+    "dir": {
+      "type": "object",
+      "required": [
+        "path"
+      ],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "checkout": {
+          "type": "string",
+          "description": "The git checkout the folder lies in; its skill folders are read too."
+        }
+      }
+    },
+    "families": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "account",
+          "known",
+          "lookedIn"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "account": {
+            "type": "string",
+            "description": "The Account whose folders were read."
+          },
+          "known": {
+            "type": "boolean",
+            "description": "False when sideby does not know where this Host keeps skills (a plugin's Family)."
+          },
+          "lookedIn": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The folders this Host reads, missing ones included."
+          },
+          "invocation": {
+            "type": "string",
+            "description": "What a user types there, with `<name>` for the name."
+          }
+        }
+      }
+    },
+    "skills": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "manual",
+          "aiOnly",
+          "inProject",
+          "origins",
+          "families"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "hint": {
+            "type": "string",
+            "description": "One line on when to use it."
+          },
+          "hintFrom": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "file"
+              },
+              {
+                "type": "string",
+                "const": "description"
+              }
+            ],
+            "description": "The hint file's `when`, or the skill's own description."
+          },
+          "say": {
+            "type": "string",
+            "description": "An example of what to type (hint file)."
+          },
+          "note": {
+            "type": "string"
+          },
+          "installedAt": {
+            "type": "string",
+            "description": "A day (hint file) or when the folder was made (ISO time)."
+          },
+          "installedFrom": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "file"
+              },
+              {
+                "type": "string",
+                "const": "folder"
+              }
+            ],
+            "description": "Where `installedAt` comes from: the hint file, or the folder's own date."
+          },
+          "scene": {
+            "type": "string",
+            "description": "What kind of work it is for (hint file)."
+          },
+          "moments": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "const": "returned"
+                },
+                {
+                  "type": "string",
+                  "const": "turn-finished"
+                },
+                {
+                  "type": "string",
+                  "const": "new-session"
+                }
+              ]
+            },
+            "description": "When to suggest it (hint file)."
+          },
+          "manual": {
+            "type": "boolean",
+            "description": "Its SKILL.md says only the user calls it."
+          },
+          "aiOnly": {
+            "type": "boolean",
+            "description": "Its SKILL.md says only the AI calls it."
+          },
+          "inProject": {
+            "type": "boolean",
+            "description": "Found in a folder of the project."
+          },
+          "origins": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Every folder it was found in; the first describes it."
+          },
+          "families": {
+            "type": "object",
+            "patternProperties": {
+              "^.*$": {
+                "type": "object",
+                "required": [
+                  "state"
+                ],
+                "properties": {
+                  "state": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "const": "listed"
+                      },
+                      {
+                        "type": "string",
+                        "const": "name-only"
+                      },
+                      {
+                        "type": "string",
+                        "const": "on-demand"
+                      },
+                      {
+                        "type": "string",
+                        "const": "off"
+                      },
+                      {
+                        "type": "string",
+                        "const": "missing"
+                      }
+                    ],
+                    "description": "`listed` as usual; `name-only` without its description; `on-demand`: hidden from the AI, a user still calls it; `off` in the folder; `missing`: this Host does not load it. Skill Scopes and `repoSkills` count only in sessions sideby starts."
+                  },
+                  "why": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "const": "folders"
+                      },
+                      {
+                        "type": "string",
+                        "const": "header"
+                      },
+                      {
+                        "type": "string",
+                        "const": "scope"
+                      },
+                      {
+                        "type": "string",
+                        "const": "repo"
+                      },
+                      {
+                        "type": "string",
+                        "const": "excluded"
+                      }
+                    ],
+                    "description": "Why it is not `listed`: `folders`: in none this Host reads; `header`: its SKILL.md lacks the header or description this Host needs; `scope`: a Skill Scope; `repo`: config `repoSkills`; `excluded`: an `exclude` list the Host reads."
+                  },
+                  "invocation": {
+                    "type": "string",
+                    "description": "What the user types there; absent when that would do nothing."
+                  },
+                  "say": {
+                    "type": "string",
+                    "description": "The hint file's example as typed there."
+                  },
+                  "manual": {
+                    "type": "boolean",
+                    "const": true,
+                    "description": "This Host waits for the user to call it."
+                  }
+                }
+              }
+            },
+            "description": "By Family id, each known Host in `families`."
+          }
+        }
+      },
+      "description": "Newest first. With one Family asked for, only what it loads (`off` ones included)."
+    },
+    "total": {
+      "type": "integer",
+      "description": "How many there are before `--limit`."
+    },
+    "flowIntro": {
+      "type": "string",
+      "description": "One line on how to read the flow."
+    },
+    "flow": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "branch",
+          "steps"
+        ],
+        "properties": {
+          "branch": {
+            "type": "string"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "step",
+                "nodes"
+              ],
+              "properties": {
+                "step": {
+                  "type": "number"
+                },
+                "nodes": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "label",
+                      "skills"
+                    ],
+                    "properties": {
+                      "label": {
+                        "type": "string",
+                        "description": "What the user is doing (at most 60 characters)."
+                      },
+                      "scene": {
+                        "type": "string",
+                        "description": "The row of `scenes` it belongs to."
+                      },
+                      "skills": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "Names of the skills to use there."
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "description": "How the user works, step by step, in display order."
+    },
+    "scenes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "skills"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "skills": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "note": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "A cheat sheet: which skills fit which kind of work, in display order."
+    },
+    "usageKnown": {
+      "type": "boolean",
+      "description": "With `--untried`: false when there is no Session History to look in; `skills` is then empty."
+    },
+    "elsewhere": {
+      "type": "integer",
+      "description": "With one Family asked for: how many more skills only other Hosts load."
+    },
+    "hintFile": {
+      "type": "object",
+      "required": [
+        "path",
+        "state"
+      ],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "state": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "missing"
+            },
+            {
+              "type": "string",
+              "const": "read"
+            },
+            {
+              "type": "string",
+              "const": "invalid"
+            }
+          ]
+        }
+      }
+    },
+    "problems": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Files or folders that could not be read; the rest is listed."
+    },
+    "_notice": {
+      "type": "object",
+      "properties": {
+        "update": {
+          "type": "object",
+          "required": [
+            "current",
+            "latest",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "current": {
+              "type": "string"
+            },
+            "latest": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "Run it after the user agrees: it shows the plan and exits 10; then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        },
+        "skill": {
+          "type": "object",
+          "required": [
+            "installed",
+            "current",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "installed": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The skill's version; null when it has none."
+            },
+            "current": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "`sideby update`, which updates the skill with sideby: run it after the user agrees; it shows the plan and exits 10, then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "description": "Not the answer to the task: mention it briefly afterwards and offer to update."
+    }
+  },
+  "title": "sideby skills list [--dir <path>] [--family <id>] [--account <a>] [--untried] [--limit <n>] --json",
+  "description": "ADR-0135, spec §3.61: the skills a session in the folder can use, Host by Host."
+}

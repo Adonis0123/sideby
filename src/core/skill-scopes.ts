@@ -116,7 +116,7 @@ export const stricterMode = (a: RepoSkillMode | undefined, b: RepoSkillMode): Re
 export const REPO_SKILL_FOLDERS: readonly string[] = ['.claude/skills', '.agents/skills']
 
 /** The skill names config `skillScopes` and `repoSkills` take; a folder named otherwise is no skill sideby lists. */
-const SKILL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
+export const SKILL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 
 const errCode = (err: unknown) => (err as NodeJS.ErrnoException).code
 

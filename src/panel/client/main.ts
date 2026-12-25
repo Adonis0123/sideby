@@ -596,7 +596,7 @@ function uiBusy() {
 }
 
 const ICONS = {
-  // Lucide "users-round", "messages-square", "gauge" and "route" for the page tabs (ISC license)
+  // Lucide "users-round", "messages-square", "gauge", "route" and "wand-sparkles" for the page tabs (ISC license)
   tabAccounts:
     'M18 21a8 8 0 0 0-16 0M5 8a5 5 0 1 0 10 0 5 5 0 1 0-10 0M22 20c0-3.37-2-6.5-4-8a5 5 0 0 0-.45-8.3',
   tabSessions:
@@ -604,6 +604,8 @@ const ICONS = {
   tabTuning: 'm12 14 4-4M3.34 19a10 10 0 1 1 17.32 0',
   tabHandoff:
     'M3 19a3 3 0 1 0 6 0 3 3 0 1 0-6 0M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15M15 5a3 3 0 1 0 6 0 3 3 0 1 0-6 0',
+  tabSkills:
+    'm21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72M14 7l3 3M5 6v4M19 14v4M10 2v2M7 8H3M21 16h-4M11 3H9',
   refresh: 'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7',
   search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4.2-4.2',
   chevron: 'M9 6l6 6-6 6',
@@ -7118,9 +7120,11 @@ function pageFromHash() {
       ? 'handoff'
       : location.hash === '#unattended' || location.hash === '#urgent'
         ? 'unattended'
-        : location.hash === '#sessions' || location.hash === '#history' || location.hash === '#live'
-          ? 'sessions'
-          : 'accounts'
+        : location.hash === '#skills'
+          ? 'skills'
+          : location.hash === '#sessions' || location.hash === '#history' || location.hash === '#live'
+            ? 'sessions'
+            : 'accounts'
 }
 let curPage = pageFromHash()
 function tuneSize(n) {
@@ -7661,14 +7665,14 @@ function renderPageChrome() {
     S.state &&
     ((curPage === 'tuning' && !canTune) ||
       (curPage === 'handoff' && !canHandoff) ||
-      ((curPage === 'sessions' || curPage === 'unattended') && !canSessions))
+      ((curPage === 'sessions' || curPage === 'unattended' || curPage === 'skills') && !canSessions))
   )
     curPage = 'accounts'
   const tabs = [['accounts', t('page.accounts')]]
   if (canSessions) tabs.push(['sessions', t('page.sessions')])
   if (canTune) tabs.push(['tuning', t('page.tuning')])
   if (canHandoff) tabs.push(['handoff', t('page.handoff')])
-  if (S.state) tabs.push(['unattended', t('page.unattended')])
+  if (S.state) tabs.push(['skills', t('page.skills')], ['unattended', t('page.unattended')])
   nav.hidden = tabs.length < 2
   // Underline tabs: each page has its mark, the Accounts tab its count and Auto Handoff a dot while it is on.
   const tabIcon = {
@@ -7676,6 +7680,7 @@ function renderPageChrome() {
     sessions: 'tabSessions',
     tuning: 'tabTuning',
     handoff: 'tabHandoff',
+    skills: 'tabSkills',
     unattended: 'moon',
   }
   // The tab counts what the list shows: Hidden Accounts (spec §3.25) are counted on the line under it.
@@ -7773,6 +7778,12 @@ function renderPageChrome() {
   $('handoff-page').hidden = !onHandoff
   $('sessions-page').hidden = !onSessions
   $('unattended-page').hidden = !onUa
+  const onSkills = away && curPage === 'skills'
+  $('skills-page').hidden = !onSkills
+  if (onSkills) {
+    if (!sl.data && !sl.loading && !sl.error) loadSkills()
+    else renderSkillsPage()
+  }
   if (onUa) {
     // Read again when the list may have changed (a new Pending Decision) or a while after the last read; never
     // before ua.nextAt, which a failed read puts a full refresh round away, so a failing read is not repeated at once.
@@ -7867,6 +7878,416 @@ function renderTuningPage() {
   }
   setKids(box, kids)
 }
+
+// ---------- skills (spec §3.61, ADR-0135) ----------
+// Every skill the user has, when to use it and what to type in each AI. Read when the page opens and on Refresh; what
+// was read stays on screen meanwhile, and how often each was called comes a moment later and moves no row.
+const SKILL_HITS = 30
+const SKILL_FOLD_KEY = 'sideby.panel.skillFold'
+const sl = {
+  data: null,
+  error: null,
+  loading: false,
+  used: null,
+  order: null,
+  q: '',
+  filter: 'all',
+  family: '',
+  allHits: false,
+  els: null,
+  rows: new Map(),
+  groups: new Map(),
+  folds: {},
+}
+try {
+  sl.folds = JSON.parse(localStorage.getItem(SKILL_FOLD_KEY) || '{}') || {}
+} catch {}
+async function loadSkills() {
+  if (sl.loading) return
+  sl.loading = true
+  sl.error = null
+  renderSkillsPage()
+  try {
+    sl.data = await api('/api/skills', {})
+  } catch (e) {
+    sl.error = e
+  }
+  sl.loading = false
+  renderSkillsPage()
+  if (sl.error || !sl.data.skills.length) return
+  try {
+    sl.used = await api('/api/skills/usage', {})
+    renderSkillsPage()
+  } catch {}
+}
+function skillWords() {
+  return sl.q.trim().split(/\s+/).filter(Boolean)
+}
+function skillToolbar() {
+  const q = h('input', {
+    type: 'search',
+    class: 'search-input',
+    autocomplete: 'off',
+    spellcheck: 'false',
+    'aria-label': t('skp.searchPh'),
+    placeholder: t('skp.searchPh'),
+    value: sl.q || null,
+  })
+  q.addEventListener('input', () => {
+    sl.q = q.value
+    sl.allHits = false
+    renderSkillsPage()
+  })
+  q.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !q.value) return
+    e.preventDefault()
+    q.value = ''
+    sl.q = ''
+    renderSkillsPage()
+  })
+  const fam = selectMenu({ class: 'tb-select', 'aria-label': t('skp.family') })
+  fam.replaceChildren(
+    h('option', { value: '' }, t('skp.allAi')),
+    ...sl.data.families.filter((f) => f.known).map((f) => h('option', { value: f.id }, f.title)),
+  )
+  fam.value = sl.family
+  fam.addEventListener('change', () => {
+    sl.family = fam.value
+    renderSkillsPage()
+  })
+  const chips = h('div', { class: 'skp-chips' })
+  const list = h('div', { class: 'skp-list' })
+  sl.els = {
+    lang,
+    q,
+    chips,
+    list,
+    error: h('div', { class: 'skp-error' }),
+    shownError: null,
+    problems: h('div', { class: 'skp-error' }),
+    bar: h('div', { class: 'toolbar' }, h('label', { class: 'search' }, icon('search', 'search-ic'), q), fam),
+  }
+}
+function skillCallsOf(s) {
+  const by = new Map()
+  for (const f of sl.data.families) {
+    const x = s.families[f.id]
+    if (!x?.invocation || x.state === 'off' || x.state === 'missing' || (sl.family && f.id !== sl.family))
+      continue
+    if (!by.has(x.invocation)) by.set(x.invocation, { call: x.invocation, of: [] })
+    by.get(x.invocation).of.push(f)
+  }
+  return [...by.values()]
+}
+function skillRow(item) {
+  const { s } = item
+  const words = skillWords().map((w) => w.replace(/^[/$](?=.)/, ''))
+  const sig = JSON.stringify([s, item.usable, item.manual, item.untried, words, sl.family, lang])
+  // WHY: rows without marks are kept apart, so clearing the search puts them back instead of building them again.
+  const at = (words.length ? ' ' : '') + s.name
+  const had = sl.rows.get(at)
+  if (had?.sig === sig) return had.node
+  const mark = (text) =>
+    words.length ? highlightParts(text, words).map((p) => (p.hit ? h('mark', null, p.text) : p.text)) : text
+  const calls = skillCallsOf(s)
+  const fam = sl.family && family(sl.family).title
+  const why = sl.family ? s.families[sl.family]?.why : undefined
+  const node = h(
+    'li',
+    { class: 'skp-row' + (item.usable ? '' : ' off') },
+    h(
+      'div',
+      { class: 'skp-main' },
+      h(
+        'div',
+        { class: 'skp-name' },
+        h('b', { class: 'mono' }, mark(s.name)),
+        item.manual ? h('span', { class: 'tag', title: t('skp.manualTip') }, t('skp.manual')) : null,
+        item.untried
+          ? h('span', { class: 'tag skp-new', title: t('skp.untriedTip') }, t('skp.untried'))
+          : null,
+      ),
+      h(
+        'p',
+        { class: 'skp-hint', title: s.hint || null },
+        item.usable
+          ? s.hint
+            ? mark(s.hint)
+            : t('skp.noHint')
+          : t('skp.off.' + (fam ? why || 'ai' : 'none'), { ai: fam }),
+      ),
+      s.note ? h('p', { class: 'skp-say' }, s.note) : null,
+    ),
+    h(
+      'div',
+      { class: 'skp-calls' },
+      calls.map((c) =>
+        h(
+          'button',
+          {
+            class: 'chip chip-btn mono',
+            type: 'button',
+            'aria-label': t('skp.copyFor', { text: c.call, ai: c.of.map((f) => f.title).join(', ') }),
+            title: t('skp.copyFor', { text: c.call, ai: c.of.map((f) => f.title).join(', ') }),
+            onclick: () => copyText(c.call),
+          },
+          c.of.map((f) => badge(f.id, 'xs')),
+          h('span', { class: 'skp-call' }, c.call),
+          icon('copy'),
+        ),
+      ),
+    ),
+  )
+  sl.rows.set(at, { sig, node })
+  return node
+}
+// WHY: nodes already in place are not touched, so an open group and the focus stay.
+function placeKids(box, nodes) {
+  let at = box.firstChild
+  for (const n of nodes) {
+    if (n === at) at = at.nextSibling
+    else box.insertBefore(n, at)
+  }
+  while (at) {
+    const gone = at
+    at = at.nextSibling
+    gone.remove()
+  }
+}
+function skillMore(n) {
+  return h(
+    'li',
+    { class: 'skp-row' },
+    h(
+      'button',
+      {
+        class: 'link-btn',
+        type: 'button',
+        onclick: () => {
+          sl.allHits = true
+          renderSkillsPage()
+        },
+      },
+      t('skp.more', { n }),
+    ),
+  )
+}
+function skillGroup(key, title, items, open, total = items.length) {
+  let g = sl.groups.get(key)
+  if (!g) {
+    const name = h('span', { class: 'skp-title' })
+    const count = h('span', { class: 'muted small' })
+    const names = h('span', { class: 'skp-names muted small' })
+    const list = h('ul', { class: 'skp-rows' })
+    const box = h('details', { class: 'group-list skp-group' })
+    box.append(h('summary', null, icon('chevron'), name, names, count), list)
+    box.open = open
+    box.firstElementChild.addEventListener('click', () => {
+      if (!box.open) g.fill()
+    })
+    box.addEventListener('toggle', () => {
+      if (box.open === g.open) return
+      g.open = box.open
+      sl.folds[key] = !box.open
+      try {
+        localStorage.setItem(SKILL_FOLD_KEY, JSON.stringify(sl.folds))
+      } catch {}
+    })
+    g = { box, name, count, names, list, open }
+    sl.groups.set(key, g)
+  }
+  const said = [title, String(total), items.map((i) => i.s.name).join(', ')]
+  for (const [el, text] of [
+    [g.name, said[0]],
+    [g.count, said[1]],
+    [g.names, said[2]],
+  ])
+    if (el.textContent !== text) el.textContent = text
+  // WHY: a folded group builds its rows when it opens (ADR-0135: a keystroke stays under 8 ms at 200 skills).
+  g.fill = () => placeKids(g.list, items.map(skillRow).concat(total > items.length ? [skillMore(total)] : []))
+  if (g.box.open) g.fill()
+  return g.box
+}
+function renderSkillsPage() {
+  const box = $('skills-page')
+  if (box.hidden) return
+  const d = sl.data
+  const kids = [
+    h('div', { class: 'section-head' }, h('h2', { id: 'h-skills' }, t('page.skills'))),
+    h('p', { class: 'muted small' }, t('skp.desc')),
+  ]
+  if (sl.error && !d?.skills.length) kids.push(errorNote(sl.error, loadSkills))
+  if (!d) {
+    if (sl.loading) kids.push(h('p', { class: 'muted' }, spinner(), ' ', t('skp.loading')))
+    setKids(box, kids)
+    sl.els = null
+    return
+  }
+  if (!d.skills.length) {
+    kids.push(
+      h(
+        'div',
+        { class: 'panel skp-empty' },
+        h('b', null, t('skp.emptyTitle')),
+        h('p', { class: 'muted' }, t('skp.emptyDesc')),
+        h(
+          'div',
+          { class: 'btn-row' },
+          h(
+            'button',
+            {
+              class: 'btn btn-primary',
+              type: 'button',
+              onclick: () => openAsk({ text: t('ai.ask.skillsNew') }),
+            },
+            t('skp.askAi'),
+          ),
+        ),
+      ),
+    )
+    setKids(box, kids)
+    sl.els = null
+    return
+  }
+  const fresh = !sl.els || sl.els.lang !== lang || !box.contains(sl.els.q)
+  if (fresh) {
+    skillToolbar()
+    sl.order = sl.used?.known ? sl.used : null
+  }
+  const view = skillView(d.skills, {
+    family: sl.family,
+    words: skillWords(),
+    filter: sl.filter,
+    used: sl.used,
+    order: sl.order,
+    now: Date.now(),
+  })
+  const { chips, list, bar } = sl.els
+  const shown = ['all', 'usable', 'manual', 'recent', 'untried'].filter(
+    (f) =>
+      f === 'all' ||
+      f === sl.filter ||
+      (f === 'recent' || f === 'untried' ? !sl.used || (sl.used.known && view.counts[f]) : view.counts[f]),
+  )
+  const chipSig = JSON.stringify([shown, view.counts, sl.filter, Boolean(sl.used)])
+  if (chips._sig !== chipSig) {
+    chips._sig = chipSig
+    swapKids(
+      chips,
+      shown.map((f) =>
+        h(
+          'button',
+          {
+            class: 'chip chip-btn' + (sl.filter === f ? ' chip-accent' : ''),
+            type: 'button',
+            'data-key': 'skf:' + f,
+            title: f === 'all' || f === 'usable' ? null : t('skp.' + f + 'Tip'),
+            'aria-pressed': sl.filter === f ? 'true' : 'false',
+            onclick: () => {
+              sl.filter = sl.filter === f ? 'all' : f
+              renderSkillsPage()
+            },
+          },
+          t('skp.' + f),
+          h('b', null, (f === 'recent' || f === 'untried') && !sl.used ? '…' : String(view.counts[f])),
+        ),
+      ),
+    )
+  }
+  const many = view.counts.all > 30
+  const plain = view.groups.length === 1 && !view.groups[0].scene
+  const items = plain ? view.groups[0].items : []
+  const capped = skillWords().length > 0 && !sl.allHits && items.length > SKILL_HITS
+  const nodes = plain
+    ? [
+        skillGroup(
+          ' list',
+          skillWords().length ? t('skp.found') : t('page.skills'),
+          capped ? items.slice(0, SKILL_HITS) : items,
+          true,
+          items.length,
+        ),
+      ]
+    : view.groups.map((g) => {
+        const key = sl.filter + ' ' + g.scene
+        return skillGroup(
+          key,
+          g.scene || t('skp.other'),
+          g.items,
+          !(sl.folds[key] ?? (many && sl.filter === 'all')),
+        )
+      })
+  if (!view.shown)
+    nodes.push(
+      h(
+        'div',
+        { class: 'panel skp-empty' },
+        h('b', null, t('skp.noMatch')),
+        h(
+          'div',
+          { class: 'btn-row' },
+          h(
+            'button',
+            {
+              class: 'btn',
+              type: 'button',
+              onclick: () => {
+                sl.filter = 'all'
+                sl.q = ''
+                sl.els.q.value = ''
+                renderSkillsPage()
+                sl.els.q.focus()
+              },
+            },
+            t('skp.clear'),
+          ),
+        ),
+      ),
+    )
+  placeKids(list, nodes)
+  if (sl.els.shownError !== sl.error) {
+    sl.els.shownError = sl.error
+    swapKids(sl.els.error, sl.error ? [errorNote(sl.error, loadSkills)] : [])
+  }
+  const said = JSON.stringify(d.problems)
+  if (sl.els.said !== said) {
+    sl.els.said = said
+    swapKids(
+      sl.els.problems,
+      d.problems.length
+        ? [
+            h(
+              'details',
+              { class: 'note' },
+              h('summary', null, t('skp.problems', { n: d.problems.length })),
+              d.problems.map((p) => h('p', { class: 'mono small' }, p)),
+            ),
+          ]
+        : [],
+    )
+  }
+  if (!fresh) return
+  setKids(box, [
+    ...kids,
+    sl.els.error,
+    bar,
+    chips,
+    sl.els.problems,
+    list,
+    h(
+      'p',
+      { class: 'muted small' },
+      t('skp.orca'),
+      ' ',
+      h(
+        'button',
+        { class: 'link-btn', type: 'button', onclick: () => openAsk({ text: t('ai.ask.skillsUntried') }) },
+        t('skp.askUntried'),
+      ),
+    ),
+  ])
+}
+
 window.addEventListener('hashchange', () => {
   if (/^#reset=/.test(location.hash)) {
     resetFromHash()
@@ -16536,6 +16957,7 @@ async function refreshAll() {
       loadProjects()
     } else loadSessions()
   } else if (curPage === 'tuning') loadTuningPage()
+  else if (curPage === 'skills') loadSkills()
   else if (curPage === 'handoff') loadHandoffPage()
 }
 function checkOf(fam) {
@@ -19293,6 +19715,7 @@ const AI_ASKS = [
   'ai.ask.speed',
   'ai.ask.memory',
   'ai.ask.skillsAdvice',
+  'ai.ask.skillsUntried',
   'ai.ask.network',
   'ai.ask.unattended',
   'ai.ask.pending',

@@ -900,13 +900,41 @@ function defaultReadSessions(signal) {
 
 // WHY: null when Orca did not answer; an empty list says that no chat is open (ADR-0133).
 function defaultReadOrcaCliAgents(signal) {
+  return orcaList(['agent', 'list'], 'agents', signal)
+}
+
+/** ADR-0135: which terminal each workspace shows; Orca 1.4.322 names it per group of tabs. */
+const defaultReadOrcaLayouts = (signal) =>
+  orcaList(['terminal', 'list', '--include-visual-layouts', '--limit', '1000'], 'visualLayouts', signal)
+
+/** ADR-0135: the terminals in front in a workspace: of each group of tabs the open one, and of its panes the active one. */
+export function frontTerminals(layouts, inWorkspace) {
+  const found = []
+  const walk = (n, leaf) => {
+    if (!n || typeof n !== 'object') return
+    if (n.type === 'group') {
+      const tab = n.tabs?.find((t) => t.tabId === n.activeTabId)
+      return walk(tab?.panes, tab?.activeLeafId)
+    }
+    if (n.type === 'terminal') {
+      if (typeof n.handle === 'string' && (!leaf || n.leafId === leaf)) found.push(n.handle)
+      return
+    }
+    for (const x of Object.values(n)) walk(x, leaf)
+  }
+  for (const l of layouts ?? []) walk(l?.root)
+  // WHY: Orca 1.4.322 gives a plugin another id for a workspace than its CLI; the terminals have the same ones.
+  return found.filter((h) => inWorkspace.includes(h))
+}
+
+function orcaList(args, key, signal) {
   const bins = orcaBins()
   const tryBin = (idx) => {
     if (idx >= bins.length) return Promise.resolve(null)
     return new Promise((resolve) => {
       execFile(
         bins[idx],
-        ['agent', 'list', '--json'],
+        [...args, '--json'],
         { timeout: ORCA_LIST_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, signal },
         (err, stdout) => {
           if (err) {
@@ -921,8 +949,7 @@ function defaultReadOrcaCliAgents(signal) {
           preferredOrcaBin = bins[idx]
           try {
             const parsed = JSON.parse(String(stdout ?? ''))
-            const list = Array.isArray(parsed?.result?.agents) ? parsed.result.agents : null
-            resolve(list)
+            resolve(Array.isArray(parsed?.result?.[key]) ? parsed.result[key] : null)
           } catch {
             resolve(null)
           }
@@ -1027,6 +1054,8 @@ function runSidebyJsonCommand(args, signal, timeout = COMMAND_TIMEOUT_MS) {
   })
 }
 
+const NO_BRIDGE = 'bridge unavailable'
+
 // WHY: ADR-0129 persistent NDJSON bridge to one warm `sideby orca-bridge` process, with crash backoff and
 // transparent fallback to one-shot CLI calls when an older `sideby` binary lacks `orca-bridge`.
 function createBridgeClient() {
@@ -1117,7 +1146,7 @@ function createBridgeClient() {
     if (signal?.aborted) return Promise.resolve({ ok: false, aborted: true, error: 'Request cancelled.' })
     const proc = ensureStarted()
     if (!proc?.stdin || proc.stdin.destroyed) {
-      return Promise.resolve({ ok: false, bridgeError: true, unsupported, error: 'bridge unavailable' })
+      return Promise.resolve({ ok: false, bridgeError: true, unsupported, error: NO_BRIDGE })
     }
     const id = ++nextId
     return new Promise((resolve) => {
@@ -1576,8 +1605,59 @@ function defaultOpenInOrca(target) {
   return tryBin(0)
 }
 
+// ADR-0135: only text sideby built from a skill's name.
+const SKILL_CALL = /^(?:\/skill:|[/$])[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
+const RETURNED_AFTER_MS = 15 * 60_000
+const CHIPS_TTL_MS = 5 * 60_000
+const CHIPS_RETRY_MS = 15_000
+const MAX_CHIP_PLACES = 200
+
+const NEEDS_NEWER = 'The installed sideby does not list skills yet. Update sideby, then restart Orca.'
+async function bridgeSkills(method, params, signal, timeoutMs) {
+  const b = await bridgeClient.call(method, params, { signal, timeoutMs })
+  if (b.ok) return b
+  return b.bridgeError || b.unsupported || /unknown bridge method/i.test(String(b.error ?? ''))
+    ? { ok: false, unsupported: true, error: NEEDS_NEWER }
+    : b
+}
+const bridgeListSkills = (params, signal) => bridgeSkills('skills.list', params, signal, 10_000)
+const bridgeSkillChips = (places, signal) => bridgeSkills('skills.chips', { places }, signal, 20_000)
+async function bridgeTypeSkill(method, params, signal, timeoutMs) {
+  const b = await bridgeClient.call(method, params, { signal, timeoutMs })
+  if (b.ok) return b
+  // WHY: a bridge that ends in the middle is not an old one: what it was typing may have gone in.
+  const old = b.unsupported || /unknown bridge method/i.test(String(b.error ?? ''))
+  return {
+    ...b,
+    unsupported: old,
+    begun: Boolean(b.timeout || b.aborted || b.bridgeError) && b.error !== NO_BRIDGE,
+  }
+}
+const bridgeSendSkill = (params, signal) => bridgeTypeSkill('skills.send', params, signal, 60_000)
+const bridgeAddSkill = (params, signal) => bridgeTypeSkill('skills.add', params, signal, 30_000)
+const bridgeSkillUsage = (names, signal) => bridgeSkills('skills.usage', { names }, signal, 20_000)
+
+/**
+ * ADR-0136: `returned` (its reply waited over 15 minutes) or `turn-finished` for a session that waits for its next prompt
+ * after a turn, else null. `agentState` is Orca's word, asked only for a Host that gives no state of its own.
+ */
+export function followUpMoment(s, agentState, now = Date.now()) {
+  const own = s?.status === 'idle'
+  if (!own && !(s?.status === 'unknown' && agentState === 'done')) return null
+  if (s.guessed || !s.orcaTerminal) return null
+  const at = Date.parse(s.lastReply?.at ?? '')
+  if (!Number.isFinite(at)) return own ? null : 'turn-finished'
+  return now - at >= RETURNED_AFTER_MS ? 'returned' : 'turn-finished'
+}
+
 let deps = {
   readSessions: bridgeReadSessions,
+  listSkills: bridgeListSkills,
+  skillUsage: bridgeSkillUsage,
+  skillChips: bridgeSkillChips,
+  sendSkill: bridgeSendSkill,
+  addSkill: bridgeAddSkill,
+  readOrcaLayouts: defaultReadOrcaLayouts,
   readOrcaCliAgents: defaultReadOrcaCliAgents,
   readOrcaChats: bridgeReadOrcaChats,
   setOrcaTarget: bridgeSetOrcaTarget,
@@ -1623,6 +1703,12 @@ export function setWorkerDepsForTest(overrides) {
   if (!overrides) bridgeClient.close()
   deps = {
     readSessions: overrides?.readSessions ?? bridgeReadSessions,
+    listSkills: overrides?.listSkills ?? bridgeListSkills,
+    skillUsage: overrides?.skillUsage ?? bridgeSkillUsage,
+    skillChips: overrides?.skillChips ?? (overrides ? async () => ({ ok: false }) : bridgeSkillChips),
+    sendSkill: overrides?.sendSkill ?? bridgeSendSkill,
+    addSkill: overrides?.addSkill ?? bridgeAddSkill,
+    readOrcaLayouts: overrides?.readOrcaLayouts ?? (async () => null),
     readOrcaCliAgents: overrides?.readOrcaCliAgents ?? defaultReadOrcaCliAgents,
     readOrcaChats: overrides?.readOrcaChats ?? bridgeReadOrcaChats,
     setOrcaTarget: overrides?.setOrcaTarget ?? bridgeSetOrcaTarget,
@@ -1697,12 +1783,14 @@ export default function activate(orca) {
   let pendingHasContext = false
   let pendingContext
   let lastRawResult = null
+  let lastListed = []
   let lastRawResultAt = 0
   let consecutiveErrors = 0
   let pollSkipRemaining = 0
   let lastRefreshEndMs = 0
   let lastCliAgents = []
   let lastCliAgentsAt = 0
+  let cliAgentsReadAt = 0
   let bots = new Set()
   let botsAt = 0
   // ADR-0130: by chat id, the reply the user read, as shown. Orca stamps a chat again when it puts it to sleep, so
@@ -1733,6 +1821,13 @@ export default function activate(orca) {
     return seenRefs.get(account)
   }
   let currentSeenAt = ''
+  // ADR-0135: each skill's Hosts as the list on the panel has them; a copy is built from here, never from the panel's text.
+  let skillFamilies = new Map()
+  // ADR-0136: follow-up skills by account and folder, read beside the list and never on its way to the panel.
+  const chipsAt = new Map()
+  let chipsBusy = false
+  const agentStates = new Map()
+  let openSkillsUntil = 0
   let disposed = false
   const seenChatOrder = new Map()
   const eventStateById = new Map()
@@ -1831,6 +1926,71 @@ export default function activate(orca) {
     }
   }
 
+  function agentStateOf(s, agents, cliAgents) {
+    const near = agents.find((a) => a?.terminalId === s.orcaTerminal)?.state
+    const told = agentStates.get(s.orcaTerminal)
+    if (typeof near === 'string') return near
+    if (told && told.at >= cliAgentsReadAt) return told.state
+    const far = s.orcaPane && cliAgents?.find((a) => a?.paneKey === s.orcaPane)?.state
+    return typeof far === 'string' ? far : (told?.state ?? '')
+  }
+
+  const placeKey = (s) => `${s.account} ${s.cwd}`
+  const chipRows = (s) =>
+    (chipsAt.get(placeKey(s))?.skills ?? []).map((c) => ({
+      name: c.name,
+      call: c.call,
+      ...(c.hint ? { hint: c.hint } : {}),
+      ...(c.moments ? { moments: c.moments } : {}),
+      count: c.count,
+      ...(Number.isInteger(c.rank) ? { rank: c.rank } : {}),
+    }))
+
+  /** WHY: after the snapshot is out; the rows get their skills in a second one, only when they changed. */
+  async function readChips(waiting) {
+    const due = new Map()
+    for (const s of waiting) {
+      const had = chipsAt.get(placeKey(s))
+      if (!had || Date.now() - had.at > CHIPS_TTL_MS) due.set(placeKey(s), { account: s.account, cwd: s.cwd })
+    }
+    if (!due.size || chipsBusy || disposed) return
+    chipsBusy = true
+    const places = [...due]
+    const res = await deps
+      .skillChips(
+        places.map(([, p]) => p),
+        controller.signal,
+      )
+      .catch(() => null)
+    chipsBusy = false
+    if (disposed) return
+    places.forEach(([key], i) => {
+      const had = chipsAt.get(key)?.skills
+      // WHY: null while it cannot be told yet, so an early empty answer is not taken for "this row has none".
+      const read = res?.ok && (res.data?.known || res.data?.chips?.[i]?.skills?.length)
+      const skills = read ? (res.data.chips?.[i]?.skills ?? []) : (had ?? (res?.unsupported ? [] : null))
+      chipsAt.delete(key)
+      // WHY: Session History may still be read after a start; ask again soon then, not in five minutes.
+      const soon = res?.ok && res.data?.known ? 0 : CHIPS_TTL_MS - CHIPS_RETRY_MS
+      chipsAt.set(key, { at: Date.now() - soon, skills })
+    })
+    while (chipsAt.size > MAX_CHIP_PLACES) chipsAt.delete(chipsAt.keys().next().value)
+    if (!lastSnapshot) return
+    const byRow = new Map(waiting.map((s) => [`${refOf(s.account)} ${s.sessionId}`, s]))
+    let changed = false
+    const sessions = lastSnapshot.sessions.map((row) => {
+      const s = row.waits && byRow.get(`${row.seenRef} ${row.sessionId}`)
+      if (!s || !chipsAt.get(placeKey(s))?.skills) return row
+      const skills = chipRows(s)
+      if (JSON.stringify(skills) === JSON.stringify(row.skills)) return row
+      changed = true
+      return { ...row, skills }
+    })
+    if (!changed) return
+    lastSnapshot = { ...lastSnapshot, sessions }
+    orca.panels.post('sessions.updated', lastSnapshot)
+  }
+
   // WHY: the reply of the tab in front of the user is on their screen already (ADR-0130). `unread` is dropped from the
   // snapshot at once, and saved once per reply.
   function markCurrentSeen(sessions) {
@@ -1891,6 +2051,7 @@ export default function activate(orca) {
         // WHY: keep cache invalidated if a sessionId-less status event arrived while this CLI query was in flight (ADR-0088).
         const stale = cliAgentsInvalidationGen !== startGen
         lastCliAgentsAt = stale ? 0 : Date.now()
+        cliAgentsReadAt = fetchedAt
         if (!stale) {
           for (const [id, entry] of eventStateById) {
             if (entry.at <= fetchedAt) eventStateById.delete(id)
@@ -1983,6 +2144,7 @@ export default function activate(orca) {
       )
     }
     const listed = Array.isArray(rawResult?.sessions) ? rawResult.sessions : []
+    lastListed = listed
     const rawSessions = uniqueSessions(listed)
     const focusedAgentId = findFocusedAgentSessionId(orcaCtx.agents)
     const currentId = findCurrentSessionId(rawSessions, orcaCtx.agents)
@@ -2137,6 +2299,7 @@ export default function activate(orca) {
       return true
     }
 
+    const waiting = []
     const mapped = validRaw.map((s, idx) => {
       const oid = stripOrcaPrefix(s.orcaSessionId)
       const rawAccount =
@@ -2189,6 +2352,17 @@ export default function activate(orca) {
         ...(canTag && oid ? { tagKey: s.sessionId } : {}),
       })
       if (openTarget?.kind === 'chat' || openTarget?.group) panelSession.bot = true
+      const sole = s.orcaTerminal && listed.filter((x) => x?.orcaTerminal === s.orcaTerminal).length === 1
+      const moment =
+        sole && s.account && s.cwd
+          ? followUpMoment(s, agentStateOf(s, orcaCtx.agents, cliAgents ?? undefined))
+          : null
+      if (moment) {
+        panelSession.waits = moment
+        // WHY: absent until they were read once, so the row keeps a line for them.
+        if (chipsAt.get(placeKey(s))?.skills) panelSession.skills = chipRows(s)
+        waiting.push(s)
+      }
       // WHY: Orca's sidebar shows the workspace by this name, so the user looks for it here; a folder's own name adds nothing.
       const home = normalizePath(deepestWorkspace(s.cwd, allWorkspacePaths))
       const place = workspaceNames.get(home)
@@ -2395,6 +2569,7 @@ export default function activate(orca) {
     if ((postToPanels || inFlightShouldPost) && changed && !disposed) {
       orca.panels.post('sessions.updated', snapshot)
     }
+    void readChips(waiting)
     return snapshot
   }
 
@@ -2586,12 +2761,135 @@ export default function activate(orca) {
     ])
     const openAgyPicker = pendingOpenAgyPickerUntil > Date.now()
     if (openAgyPicker) pendingOpenAgyPickerUntil = 0
+    const openSkills = openSkillsUntil > Date.now()
+    openSkillsUntil = 0
     return {
       snapshot,
       meta,
       ...(lastWorkspacePath ? { workspacePath: lastWorkspacePath } : {}),
       ...(openAgyPicker ? { openAgyPicker: true } : {}),
+      ...(openSkills ? { openSkills: true } : {}),
     }
+  })
+
+  orca.panels.handle('skills.list', async () => {
+    if (!lastSnapshot) await refresh(false, undefined, false, { joinInFlight: true })
+    const cwd = lastWorkspacePath
+    const res = await deps
+      .listSkills({ ...(cwd ? { cwd } : {}), all: true }, controller.signal)
+      .catch((err) => ({ ok: false, error: err instanceof Error ? err.message : String(err) }))
+    if (!res?.ok) return { ok: false, unsupported: Boolean(res?.unsupported), error: res?.error || '' }
+    const data = res.data ?? {}
+    const skills = Array.isArray(data.skills) ? data.skills : []
+    skillFamilies = new Map(skills.map((s) => [s.name, s.families ?? {}]))
+    return {
+      ok: true,
+      // WHY: `origins` and `lookedIn` are paths the panel does not show (ADR-0088).
+      skills: skills.map(({ origins: _origins, ...s }) => s),
+      families: (Array.isArray(data.families) ? data.families : []).map((x) => ({
+        id: x.id,
+        title: x.title,
+        known: x.known !== false,
+      })),
+      flowIntro: typeof data.flowIntro === 'string' ? data.flowIntro : '',
+      flow: Array.isArray(data.flow) ? data.flow : [],
+      scenes: Array.isArray(data.scenes) ? data.scenes : [],
+      hintsBroken: data.hintFile?.state === 'invalid',
+    }
+  })
+
+  orca.panels.handle('skills.usage', async () => {
+    const names = [...skillFamilies.keys()]
+    const res = names.length ? await deps.skillUsage(names, controller.signal).catch(() => null) : null
+    return res?.ok && res.data?.known
+      ? { known: true, calls: res.data.calls ?? {} }
+      : { known: false, calls: {} }
+  })
+
+  // ADR-0135: the panel names a skill and a Host; what is copied is that Host's call.
+  orca.panels.handle('skills.copy', async (input) => {
+    const h = skillFamilies.get(input?.name)?.[typeof input?.family === 'string' ? input.family : '']
+    const call =
+      typeof h?.invocation === 'string' && h.state !== 'off' && h.state !== 'missing' ? h.invocation : ''
+    if (!SKILL_CALL.test(call))
+      return { ok: false, error: 'This skill is not in the list any more. Press Refresh.' }
+    return { ok: true, copied: Boolean(await deps.copyText(call)), text: call }
+  })
+
+  /** ADR-0135: the one session in front of the user; null when none or two of them are. */
+  async function frontSession() {
+    const [ctx, layouts] = await Promise.all([
+      orca.host.call('workspace.readContext', {}, { signal: controller.signal }).catch(() => null),
+      deps.readOrcaLayouts(controller.signal).catch(() => null),
+    ])
+    const ids = Array.isArray(ctx?.terminals) ? ctx.terminals.map((t) => t?.id) : []
+    const handles = frontTerminals(layouts, ids)
+    const find = () => lastListed.filter((s) => s?.account && handles.includes(s.orcaTerminal))
+    if (handles.length && !find().length) await refresh(false, undefined, false, { joinInFlight: true })
+    const found = find()
+    return found.length === 1 ? found[0] : null
+  }
+
+  const frontOf = (s) => {
+    const row = lastSnapshot?.sessions.find((x) => x.sessionId === s.sessionId)
+    return {
+      key: seenKey(refOf(s.account), s.sessionId),
+      family: s.family,
+      title: row?.title || (typeof s.title === 'string' && s.title) || s.sessionId.slice(0, 8),
+    }
+  }
+
+  orca.panels.handle('skills.front', async () => {
+    const s = await frontSession()
+    return { ok: true, front: s ? frontOf(s) : null }
+  })
+
+  // ADR-0135: the panel names only a skill; it goes to the session in front at the click, and the answer says which.
+  orca.panels.handle('skills.add', async (input) => {
+    const name = typeof input?.name === 'string' ? input.name : ''
+    const s = await frontSession()
+    const front = s ? frontOf(s) : null
+    const said = { ok: true, key: front?.key ?? '', title: front?.title ?? '', text: '', after: false }
+    if (!name || !s) return { ...said, outcome: 'skipped', reason: 'no-chat' }
+    const res = await deps
+      .addSkill({ name, sessionId: s.sessionId, account: s.account }, controller.signal)
+      .catch(() => null)
+    const one = res?.ok ? res.data?.session : null
+    if (!one)
+      return res?.unsupported || res?.error === NO_BRIDGE
+        ? { ...said, outcome: 'failed', reason: 'old' }
+        : { ...said, outcome: 'unconfirmed', reason: 'no-answer' }
+    return {
+      ...said,
+      outcome: one.outcome,
+      reason: one.reason ?? '',
+      text: one.text ?? '',
+      after: Boolean(one.after),
+    }
+  })
+
+  // ADR-0136: one click, one call, in the session the row names. The panel sends the skill's name; sideby builds the
+  // text, checks the session again and types it. An unclear answer is said to be unclear and never sent again.
+  orca.panels.handle('skills.send', async (input) => {
+    const name = typeof input?.name === 'string' ? input.name : ''
+    const sessionId = typeof input?.sessionId === 'string' ? input.sessionId : ''
+    const seen = seenAccounts.get(seenKey(input?.ref, sessionId))
+    const since = typeof input?.since === 'string' ? input.since : ''
+    if (!name || !seen?.account) return { ok: true, outcome: 'skipped', reason: 'ended', text: '' }
+    const res = await deps
+      .sendSkill(
+        { name, targets: [{ sessionId, account: seen.account, ...(since ? { since } : {}) }], apply: true },
+        controller.signal,
+      )
+      .catch(() => null)
+    scheduleEventRefresh(true)
+    const one = res?.ok ? res.data?.sessions?.[0] : null
+    if (one) return { ok: true, outcome: one.outcome, reason: one.reason ?? '', text: one.text ?? '' }
+    if (res?.unsupported) return { ok: true, outcome: 'failed', reason: 'old', text: '' }
+    // WHY: with no answer the keys may have gone in; only an error sideby itself gives comes before them.
+    return res && !res.begun
+      ? { ok: true, outcome: 'failed', reason: 'send-failed', text: '' }
+      : { ok: true, outcome: 'unconfirmed', reason: 'no-answer', text: '' }
   })
 
   orca.panels.handle('sessions.list', async () => {
@@ -3183,6 +3481,7 @@ export default function activate(orca) {
       lastSnapshot = { ...lastSnapshot, orcaChat, updatedAt: Date.now() }
       lastSnapshotJson = JSON.stringify({
         sessions: lastSnapshot.sessions,
+        focus: lastSnapshot.focus,
         workspaceName: lastSnapshot.workspaceName,
         orcaChat: lastSnapshot.orcaChat,
         error: lastSnapshot.error,
@@ -3240,11 +3539,23 @@ export default function activate(orca) {
     return opened ? 'Opened sideby Sessions.' : 'Could not open the sideby Sessions panel.'
   })
 
+  orca.commands.register('sideby-sessions.find-skill', async () => {
+    openSkillsUntil = Date.now() + OPEN_PICKER_TTL_MS
+    const opened = await deps.openPanel()
+    if (!disposed) orca.panels.post('skills.open', { at: Date.now() })
+    return opened ? 'Pick a skill in sideby.' : 'Could not open the sideby Sessions panel.'
+  })
+
   disposables.push(
     orca.events.on('agent.status.changed', (event) => {
       // WHY: keep live status for background-workspace Orca-only Chats fresh inside the 60s CLI cache window (ADR-0088).
       const sid = stripOrcaPrefix(event?.sessionId)
       const st = typeof event?.state === 'string' ? event.state : ''
+      if (st && typeof event.terminalId === 'string') {
+        agentStates.delete(event.terminalId)
+        agentStates.set(event.terminalId, { state: st, at: Date.now() })
+        if (agentStates.size > MAX_SEEN_CHAT_ORDER) agentStates.delete(agentStates.keys().next().value)
+      }
       if (sid && st) {
         if (eventStateById.size >= MAX_SEEN_CHAT_ORDER && !eventStateById.has(sid)) {
           const oldest = eventStateById.keys().next().value

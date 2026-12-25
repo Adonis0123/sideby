@@ -3,7 +3,7 @@
 // `sideby commands` searches it, so both find the same things. It names features only, never Accounts or Sessions.
 
 export type SearchKind = 'page' | 'setting' | 'action'
-export type PanelPage = 'accounts' | 'sessions' | 'tuning' | 'handoff' | 'unattended'
+export type PanelPage = 'accounts' | 'sessions' | 'tuning' | 'handoff' | 'unattended' | 'skills'
 
 /** Where the Panel takes the user. Internal: the CLI shows `panel`, never this. */
 export type SearchTarget =
@@ -100,6 +100,24 @@ const ENTRIES: SearchEntry[] = [
     panel: { en: 'Auto Handoff page', zh: '自动接力页' },
     target: { page: 'handoff' },
     cliCommand: 'sideby handoff',
+  },
+  {
+    id: 'page.skills',
+    kind: 'page',
+    title: { en: 'Skills', zh: 'Skills' },
+    synonyms: [
+      'skill list',
+      'slash command',
+      'what can i type',
+      'not tried',
+      '技能',
+      '斜杠命令',
+      '没试过',
+      '速查',
+    ],
+    panel: { en: 'Skills page', zh: 'Skills 页' },
+    target: { page: 'skills' },
+    cliCommand: 'sideby skills list',
   },
   {
     id: 'page.unattended',

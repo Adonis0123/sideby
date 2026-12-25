@@ -2,7 +2,9 @@
 import assert from 'node:assert/strict'
 import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
-import type { Runtime } from '../runtime.ts'
+import { withFakeHome } from '../../testing/index.ts'
+import { seedSkills } from '../families/shared/skill-test-helpers.ts'
+import { createRuntime, type Runtime } from '../runtime.ts'
 import type { HistoryShow } from './history.ts'
 import {
   createOrcaBridgeHandler,
@@ -11,6 +13,7 @@ import {
   runOrcaBridge,
   trimShowForFrame,
 } from './orca-bridge.ts'
+import type { SkillList } from './skill-list.ts'
 
 test('trimShowForFrame keeps newest messages within budget and adjusts before cursor', () => {
   const show: HistoryShow = {
@@ -191,4 +194,25 @@ test('orca-bridge strips orcaSessionId on orca.launchChat and enforces cooldown 
   assert.equal(refreshCalls, 2)
   assert.equal(ref3.cooledDown, false)
   bridge.close()
+})
+
+test('skills.list answers for the folder and Host it is given, as `sideby skills list --json` does (ADR-0135)', async () => {
+  await withFakeHome(async (h) => {
+    await seedSkills(h, [
+      ['.codex/skills', 'sql'],
+      ['app/.agents/skills', 'repo'],
+      ['.claude/skills', 'review'],
+    ])
+    const rt = await createRuntime({ env: h.env })
+    const bridge = createOrcaBridgeHandler({ getRuntime: () => Promise.resolve(rt), env: h.env })
+    try {
+      const r = (await bridge.handle('skills.list', { cwd: '~/app/web', account: 'codex:main' })) as SkillList
+      assert.equal(r.family, 'codex')
+      assert.equal(r.dir.checkout, '~/app')
+      assert.deepEqual(r.skills.map((s) => s.families.codex?.invocation).sort(), ['$repo', '$sql'])
+      assert.equal(r.elsewhere, 1)
+    } finally {
+      bridge.close()
+    }
+  })
 })

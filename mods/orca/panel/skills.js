@@ -1,0 +1,1056 @@
+// ADR-0135: the Skills view. It starts from what the user is doing (the flow and the cheat sheet of their hint file) and
+// copies a skill's call on a click. The list logic is shared with the web Panel (shared.js).
+import { highlightParts, newSkills, skillRows } from './shared.js'
+
+const TEXT = {
+  en: {
+    searchPh: 'Search what you are doing, or a skill',
+    clearSearch: 'Clear search',
+    all: 'All',
+    flow: 'Flow',
+    sheet: 'Cheat sheet',
+    fresh: (n) => `New ${n}`,
+    views: 'What to show',
+    recent: 'Recently installed',
+    recentSub: (n) => `Latest ${n}`,
+    seeNew: (n) => `See all ${n}`,
+    hide: 'Hide',
+    show: 'Show',
+    add: 'Add',
+    front: 'Click adds to',
+    frontTip: (t) => `A click puts the skill into the input of “${t}”. You press Enter.`,
+    noFront: 'No chat open. Clicks copy.',
+    noFrontTip: 'Open a chat in an Orca terminal, and a click adds the skill to it.',
+    addTip: (call, t) => `Add ${call} to “${t}”`,
+    added: (call, t) => `Added ${call} to “${t}”. Go on typing, or press Enter.`,
+    addedAfter: (call, t) => `Added ${call} after the text in “${t}”.`,
+    addUnclear: 'It may have been added. Look at the input before you click again.',
+    whyCopied: (why, call) => `${why} Copied ${call} instead.`,
+    why: {
+      'no-chat': 'No chat is open.',
+      'waits-for-you': 'This chat asks you something first.',
+      'no-skill': 'This chat cannot use this skill.',
+      'screen-unreadable': 'sideby cannot see the input of this chat.',
+      'this-session': 'sideby cannot type into this chat.',
+      'shared-terminal': 'Two chats share this terminal.',
+      old: 'Update sideby and restart Orca to add skills.',
+    },
+    whyElse: 'Could not add it.',
+    more: (n) => `${n} more for this`,
+    less: 'Show fewer',
+    sheetSub: 'Click a skill to use it. A dot means it runs only when you call it.',
+    newTitle: 'New skills',
+    newSub: 'Newest first. Auto ones can also start by themselves.',
+    about: 'Notes',
+    locale: 'en-US',
+    today: 'Today',
+    yesterday: 'Yesterday',
+    others: 'Other skills',
+    list: 'All skills',
+    listSub: 'The ones you use most come first.',
+    hits: 'Skills',
+    hitsSub: 'Enter uses the marked one',
+    seeAll: (n) => `Show all ${n}`,
+    manual: 'Manual',
+    auto: 'Auto',
+    manualTip: 'Runs only when you call it',
+    autoTip: 'The AI starts it by itself; you can also call it',
+    copyTip: (call, ais) => `Copy ${call} (${ais})`,
+    copied: (t) => `Copied ${t}`,
+    copyFailed: (t) => `Could not copy. The text is: ${t}`,
+    gone: 'This skill is not in the list any more. Press Refresh.',
+    scope: 'Your skill scopes keep it to other folders',
+    repo: 'Turned off for this project in your settings',
+    excluded: 'Turned off in the skills.json of your AI',
+    header: 'Its SKILL.md lacks the header your AI needs',
+    ai: 'Only the AI starts this one',
+    none: 'No AI here loads it',
+    noHint: 'No description',
+    hintsBroken:
+      'Your skill-hints.json could not be read, so your flow is missing. Run sideby skills list to see why.',
+    emptyTitle: 'No skills found',
+    emptyDesc:
+      'A skill is a folder with a SKILL.md in it. Ask your AI to write or install one, then refresh.',
+    noMatchTitle: 'Nothing matches',
+    noMatchDesc: (q) => `Nothing here matches “${q}”. Try other words.`,
+    searchAll: 'Search everything',
+    errTitle: 'Could not read your skills',
+    retry: 'Retry',
+    refresh: 'Refresh',
+    updateTitle: 'Update sideby',
+    updateDesc: 'This sideby is too old to list skills. Update it, then restart Orca.',
+    copyUpdate: 'Copy sideby update',
+  },
+  zh: {
+    searchPh: '搜你在做的事，或 skill 名',
+    clearSearch: '清空搜索',
+    all: '全部',
+    flow: '流程',
+    sheet: '速查表',
+    fresh: (n) => `新增 ${n}`,
+    views: '显示哪些',
+    recent: '最近安装',
+    recentSub: (n) => `最新 ${n} 个`,
+    seeNew: (n) => `看全部 ${n} 个`,
+    hide: '收起',
+    show: '展开',
+    add: '加入',
+    front: '点一下加到',
+    frontTip: (t) => `点一下，skill 就填进「${t}」的输入框，由你按回车。`,
+    noFront: '没有打开的对话，点击就是复制。',
+    noFrontTip: '在 Orca 终端里打开一个对话，点一下就能加进去。',
+    addTip: (call, t) => `把 ${call} 加到「${t}」`,
+    added: (call, t) => `已把 ${call} 加到「${t}」，接着打字或按回车`,
+    addedAfter: (call, t) => `已把 ${call} 加在「${t}」已有文字的后面`,
+    addUnclear: '可能已经加入，先看一眼输入框再点。',
+    whyCopied: (why, call) => `${why}已改为复制 ${call}。`,
+    why: {
+      'no-chat': '没有打开的对话。',
+      'waits-for-you': '这个对话正在问你问题。',
+      'no-skill': '这个对话用不了这个 skill。',
+      'screen-unreadable': '看不到这个对话的输入框。',
+      'this-session': 'sideby 不能往这个对话里输入。',
+      'shared-terminal': '同一个终端里有两个对话。',
+      old: '更新 sideby 并重启 Orca 后才能加入。',
+    },
+    whyElse: '没能加入。',
+    more: (n) => `这一步还有 ${n} 个`,
+    less: '收起',
+    sheetSub: '点 skill 名就能用。带点的要你自己叫才会用。',
+    newTitle: '新增 skill',
+    newSub: '最新的在前。标「自动」的，AI 也会自己用。',
+    about: '注意事项',
+    locale: 'zh-CN',
+    today: '今天',
+    yesterday: '昨天',
+    others: '其他 skill',
+    list: '全部 skill',
+    listSub: '用得最多的在前。',
+    hits: 'Skill',
+    hitsSub: '按回车用选中的',
+    seeAll: (n) => `显示全部 ${n} 个`,
+    manual: '手动',
+    auto: '自动',
+    manualTip: '你叫它才会用',
+    autoTip: 'AI 会自己用，你也可以叫它',
+    copyTip: (call, ais) => `复制 ${call}（${ais}）`,
+    copied: (t) => `已复制 ${t}`,
+    copyFailed: (t) => `复制失败，文字在这里：${t}`,
+    gone: '这个 skill 已经不在列表里了，点刷新再试。',
+    scope: '你的 skill 范围只让它在别的文件夹里用',
+    repo: '你在设置里为这个项目关掉了它',
+    excluded: '你的 AI 的 skills.json 关掉了它',
+    header: '它的 SKILL.md 缺少 AI 需要的开头信息',
+    ai: '只能由 AI 自己启动',
+    none: '这里没有 AI 能加载它',
+    noHint: '没有说明',
+    hintsBroken: '你的 skill-hints.json 读不了，所以没有流程。运行 sideby skills list 看原因。',
+    emptyTitle: '还没有 skill',
+    emptyDesc: '一个 skill 就是一个含 SKILL.md 的文件夹。让 AI 写一个或装一个，再点刷新。',
+    noMatchTitle: '没有匹配的内容',
+    noMatchDesc: (q) => `这里没有匹配「${q}」的内容，换个词试试。`,
+    searchAll: '搜全部',
+    errTitle: '没能读到你的 skill',
+    retry: '重试',
+    refresh: '刷新',
+    updateTitle: '需要更新 sideby',
+    updateDesc: '这个版本的 sideby 还不能列出 skill。更新后重启 Orca。',
+    copyUpdate: '复制 sideby update',
+  },
+}
+
+const REVALIDATE_GAP_MS = 2_000
+const SLOW_MS = 200
+const COUNT_WAIT_MS = 400
+const DONE_MS = 1_400
+const RECENT = 6
+const HITS = 8
+
+/**
+ * `h` gives what app.js already has: `el`, `svgIcon`, `morph`, `toast`, `request`, `zh`, `copyUpdate`, and `recentShut`,
+ * which reads and, given a value, saves whether Recently installed is collapsed.
+ */
+export function createSkillsView(h) {
+  const { el, svgIcon, morph } = h
+  const T = h.zh ? TEXT.zh : TEXT.en
+  const st = {
+    open: false,
+    query: '',
+    seg: 'all',
+    data: null,
+    error: null,
+    unsupported: false,
+    slow: false,
+    /** ADR-0135: how often each skill was called, as known when the view opened, so later counts move no row. */
+    order: null,
+    used: null,
+    more: new Set(),
+    sel: null,
+    allHits: false,
+    othersOpen: false,
+    copied: '',
+    /** ADR-0135: the chat in front of the user: undefined until known, null when there is none to type into. */
+    front: undefined,
+  }
+  let loading = null
+  let readAt = 0
+  let doneTimer = null
+  let looking = null
+  let adding = false
+  let marks = []
+
+  const input = el('input', {
+    class: 'sb-search-input',
+    type: 'search',
+    placeholder: T.searchPh,
+    'aria-label': T.searchPh,
+    'aria-controls': 'sb-skill-list',
+    autocomplete: 'off',
+    spellcheck: 'false',
+    oninput: () => search(input.value),
+    onkeydown: (ev) => onKey(ev),
+  })
+  const clearSearch = () => {
+    input.value = ''
+    search('')
+    input.focus()
+  }
+  const clearBtn = el(
+    'button',
+    {
+      class: 'search-clear',
+      type: 'button',
+      title: T.clearSearch,
+      'aria-label': T.clearSearch,
+      onclick: clearSearch,
+    },
+    svgIcon('clear', 12),
+  )
+  clearBtn.hidden = true
+  const seg = el('div', { class: 'k-seg', role: 'group', 'aria-label': T.views })
+  const list = el('div', { class: 'k-list', id: 'sb-skill-list' })
+  const where = el('div', { class: 'k-front', role: 'status' })
+  const node = el(
+    'section',
+    { class: 'sb-skills', 'aria-label': 'Skills' },
+    el(
+      'div',
+      { class: 'k-top' },
+      el(
+        'div',
+        { class: 'sb-search-box' },
+        svgIcon('search', 13.5),
+        input,
+        clearBtn,
+        el('span', { class: 'kbd-hint', text: '/' }),
+      ),
+      seg,
+      where,
+    ),
+    list,
+  )
+  node.hidden = true
+  // WHY: Orca tells nobody that another tab of the workspace came to the front; the pointer comes here before a click.
+  node.addEventListener('pointerenter', () => void lookFront())
+
+  function lookFront() {
+    if (!st.open) return Promise.resolve()
+    looking ??= h
+      .request('skills.front')
+      .catch(() => null)
+      .then((res) => {
+        looking = null
+        const next = res?.ok ? res.front : null
+        if (JSON.stringify(next) === JSON.stringify(st.front)) return
+        const switched = st.front && next && next.key !== st.front.key
+        st.front = next
+        draw()
+        if (switched && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
+          where.animate?.([{ background: 'var(--sb-brand-soft-strong)' }, { background: 'transparent' }], {
+            duration: 600,
+            easing: 'ease-out',
+          })
+      })
+    return looking
+  }
+
+  function load(force = false) {
+    if (loading) return loading
+    if (!force && Date.now() - readAt < REVALIDATE_GAP_MS) return Promise.resolve()
+    readAt = Date.now()
+    const slow = setTimeout(() => {
+      st.slow = true
+      if (!st.data) draw()
+    }, SLOW_MS)
+    loading = h
+      .request('skills.list')
+      .catch((err) => ({ ok: false, error: err instanceof Error ? err.message : String(err) }))
+      .then(async (res) => {
+        // WHY: the counts decide the order and the skill a flow line copies, so the first list waits a moment for them.
+        if (res?.ok && !st.order)
+          await Promise.race([count(), new Promise((r) => setTimeout(r, COUNT_WAIT_MS))])
+        clearTimeout(slow)
+        loading = null
+        st.slow = false
+        st.unsupported = Boolean(res?.unsupported)
+        if (!res?.ok) {
+          st.error = res?.error || T.errTitle
+          draw()
+          return
+        }
+        st.error = null
+        const sig = JSON.stringify(res)
+        if (st.data?.sig !== sig) st.data = shape(res, sig)
+        draw()
+        void count()
+      })
+    return loading
+  }
+
+  function shape(res, sig) {
+    const by = new Map(res.skills.map((s) => [s.name, s]))
+    const scenes = res.scenes ?? []
+    const scene = new Map(scenes.map((x) => [x.name, x]))
+    const nodes = []
+    const flow = (res.flow ?? []).map((b, bi) => ({
+      name: b.branch,
+      steps: b.steps.map((s, si) => ({
+        key: `${bi} ${si}`,
+        nodes: s.nodes.map((n) => {
+          const x = { ...n, key: `${b.branch} ${si} ${n.label}`, note: scene.get(n.scene)?.note }
+          nodes.push(x)
+          return x
+        }),
+      })),
+    }))
+    const mapped = new Set([...nodes, ...scenes].flatMap((x) => x.skills))
+    return {
+      sig,
+      skills: res.skills,
+      families: res.families,
+      by,
+      flow,
+      flowIntro: res.flowIntro,
+      nodes,
+      scenes,
+      hintsBroken: res.hintsBroken,
+      fresh: newSkills(res.skills, Date.now()),
+      guided: flow.length > 0 || scenes.length > 0,
+      others: res.skills.filter((s) => !mapped.has(s.name)),
+    }
+  }
+
+  async function count() {
+    const used = await h.request('skills.usage').catch(() => null)
+    if (!used?.known) return
+    st.used = used
+    st.order ??= st.data ? null : used
+  }
+
+  function search(q) {
+    st.query = q
+    st.allHits = false
+    st.sel = null
+    clearBtn.hidden = !q
+    draw()
+    list.scrollTop = 0
+  }
+
+  function show(name) {
+    st.seg = name
+    st.sel = null
+    st.allHits = false
+    draw()
+    list.scrollTop = 0
+  }
+
+  const words = () =>
+    st.query
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((w) => w.replace(/^[/$](?=.)/, ''))
+  const matches = (q, texts) => {
+    const all = texts.filter(Boolean).join('\n').toLowerCase()
+    return q.every((w) => all.includes(w.toLowerCase()))
+  }
+  const marked = (text) => {
+    const w = words()
+    return w.length
+      ? highlightParts(text, w).map((p) => (p.hit ? el('mark', { text: p.text }) : p.text))
+      : [text]
+  }
+
+  /** ADR-0135: the ways to call a skill here, each with the AIs that take it; pi's long form only where it is the only one. */
+  function formsOf(s) {
+    const by = new Map()
+    for (const f of st.data.families) {
+      const x = s.families[f.id]
+      if (!x?.invocation || x.state === 'off' || x.state === 'missing') continue
+      const had = by.get(x.invocation)
+      if (had) had.ais.push(f.title)
+      else by.set(x.invocation, { call: x.invocation, family: f.id, ais: [f.title] })
+    }
+    const all = [...by.values()].map((f) => ({
+      ...f,
+      sign: f.call.startsWith('/skill:') ? '/skill:' : f.call[0],
+    }))
+    const short = all.filter((f) => f.sign !== '/skill:')
+    return short.length ? short : all
+  }
+
+  const callOf = (s, forms = formsOf(s)) =>
+    (st.front && forms.find((f) => f.call === s.families[st.front.family]?.invocation)) || null
+  const mainForm = (s, forms = formsOf(s)) => callOf(s, forms) ?? forms[0]
+  const mainTip = (s, forms) => {
+    const form = mainForm(s, forms)
+    return callOf(s, forms) ? T.addTip(form.call, st.front.title) : T.copyTip(form.call, form.ais.join(', '))
+  }
+
+  async function use(key, s) {
+    if (!callOf(s)) return copy(key, s, mainForm(s))
+    // WHY: a second click before Orca answers would put the call in twice.
+    if (adding) return
+    adding = true
+    const res = await h.request('skills.add', { name: s.name }).catch(() => null)
+    adding = false
+    const { outcome = 'unconfirmed', reason = '' } = res ?? {}
+    // WHY: the user may have changed chats since the bar was drawn; it went to the one in front, so the bar follows.
+    if (res?.key !== st.front?.key) await lookFront()
+    if (outcome === 'added') {
+      h.toast((res.after ? T.addedAfter : T.added)(res.text, res.title))
+      return done(key)
+    }
+    if (outcome === 'unconfirmed') return h.toast(T.addUnclear)
+    await copy(key, s, mainForm(s), T.why[reason] ?? T.whyElse)
+  }
+
+  function done(key) {
+    st.copied = key
+    clearTimeout(doneTimer)
+    doneTimer = setTimeout(() => {
+      st.copied = ''
+      draw()
+    }, DONE_MS)
+    draw()
+  }
+
+  function offWhy(s) {
+    if (s.aiOnly) return T.ai
+    const why = Object.values(s.families).find((f) => f.why && f.why !== 'folders')?.why
+    return T[why] ?? T.none
+  }
+
+  async function copy(key, s, form, why = '') {
+    const res = await h
+      .request('skills.copy', { name: s.name, family: form.family })
+      .catch((err) => ({ ok: false, error: err instanceof Error ? err.message : String(err) }))
+    if (!res?.ok) return h.toast(res?.error || T.gone)
+    if (!res.copied) return h.toast(T.copyFailed(res.text))
+    h.toast(why ? T.whyCopied(why, res.text) : T.copied(res.text))
+    done(key)
+  }
+
+  /** WHY: the sign and the check share one cell, so a copied button keeps its width. */
+  const sign = (text, key) =>
+    el(
+      'span',
+      { class: `k-sign${st.copied === key ? ' done' : ''}`, 'aria-hidden': 'true' },
+      el('span', { text }),
+      el('span', { class: 'k-check', text: '✓' }),
+    )
+
+  /** ADR-0135: a click on the row is the main way, and the label says so; the button copies, or without a chat gives Codex's own form. */
+  const extras = (key, s, forms) => [
+    callOf(s, forms)
+      ? el('span', { key: `${key} add`, class: 'k-add', 'aria-hidden': 'true', text: T.add })
+      : null,
+    ...(callOf(s, forms) ? [callOf(s, forms)] : forms.slice(1)).map((f) => {
+      const at = `${key} ${f.call}`
+      const tip = T.copyTip(f.call, f.ais.join(', '))
+      const icon = callOf(s, forms) ? svgIcon(st.copied === at ? 'check' : 'copy', 12) : sign(f.sign, at)
+      return el(
+        'button',
+        {
+          key: at,
+          class: `k-alt${st.copied === at ? ' done' : ''}`,
+          type: 'button',
+          title: tip,
+          'aria-label': tip,
+          onclick: () => void copy(at, s, f),
+        },
+        icon,
+      )
+    }),
+  ]
+
+  const isManual = (s) =>
+    s.manual || Object.values(s.families).every((f) => f.state !== 'listed' && f.state !== 'name-only')
+
+  /** WHY: most skills run only when called, so only the others are marked. */
+  const tag = (s) => (isManual(s) ? null : el('span', { class: 'k-tag', title: T.autoTip, text: T.auto }))
+
+  function nameBtn(place, s, forms) {
+    const text = marked(s.name)
+    if (!forms.length) return el('span', { class: 'k-name', title: s.name }, ...text)
+    return el(
+      'button',
+      {
+        class: 'k-name',
+        type: 'button',
+        title: mainTip(s, forms),
+        onclick: () => void use(place, s),
+      },
+      ...text,
+    )
+  }
+
+  const itemAttrs = (at, place, s, forms, more = '') => ({
+    key: at,
+    class: `k-item${forms.length ? '' : ' off'}${more}${st.copied === at ? ' done' : ''}${st.sel === s.name && marks.includes(s) && /^(hit|new)$/.test(place) ? ' sel' : ''}`,
+    onclick: (ev) => {
+      if (forms.length && !ev.target.closest?.('button, .k-fold')) void use(at, s)
+    },
+  })
+  const hintLine = (s, forms, full) =>
+    el(
+      'div',
+      { class: 'k-hint', title: full ? null : (s.hint ?? '') },
+      ...(forms.length ? marked(s.hint || T.noHint) : [offWhy(s)]),
+    )
+
+  function item(place, s, { date = false } = {}) {
+    const forms = formsOf(s)
+    const at = `${place} ${s.name}`
+    const day = date && s.installedAt ? s.installedAt.slice(5, 10) : ''
+    return el(
+      'div',
+      itemAttrs(at, place, s, forms),
+      el(
+        'div',
+        { class: 'k-what' },
+        el(
+          'div',
+          { class: 'k-l1' },
+          nameBtn(at, s, forms),
+          forms.length ? tag(s) : null,
+          day ? el('span', { class: 'k-date', text: day }) : null,
+        ),
+        hintLine(s, forms),
+      ),
+      ...extras(at, s, forms),
+    )
+  }
+
+  /** ADR-0135: a new skill shows its name and use; the caveat opens below it. */
+  function newItem(s) {
+    const forms = formsOf(s)
+    const at = `new ${s.name}`
+    // WHY: a search that matched only the note must show where.
+    const found = words().some((w) => matches([w], [s.note]) && !matches([w], [s.name, s.hint]))
+    const open = found || st.more.has(at)
+    return el(
+      'div',
+      itemAttrs(at, 'new', s, forms, ' full'),
+      el(
+        'div',
+        { class: 'k-l1' },
+        nameBtn(at, s, forms),
+        forms.length ? tag(s) : null,
+        el('span', { class: 'k-gap' }),
+        ...extras(at, s, forms),
+        s.note
+          ? el(
+              'button',
+              {
+                key: `${at} more`,
+                class: 'k-more',
+                type: 'button',
+                title: T.about,
+                'aria-label': `${s.name}: ${T.about}`,
+                'aria-expanded': String(open),
+                onclick: () => {
+                  if (!st.more.delete(at)) st.more.add(at)
+                  draw()
+                },
+              },
+              svgIcon('chevDown', 12),
+            )
+          : null,
+      ),
+      hintLine(s, forms, true),
+      s.note
+        ? el(
+            'div',
+            { class: `k-fold${open ? ' open' : ''}`, inert: open ? null : '' },
+            el('div', { class: 'k-fold-in' }, el('div', { class: 'k-note' }, ...marked(s.note))),
+          )
+        : null,
+    )
+  }
+
+  function dayName(day) {
+    const [y, m, d] = day.split('-').map(Number)
+    const at = new Date(y, m - 1, d)
+    const now = new Date()
+    const ago = Math.round((new Date(now.getFullYear(), now.getMonth(), now.getDate()) - at) / 86_400_000)
+    if (!Number.isFinite(ago)) return day
+    if (ago === 0) return T.today
+    if (ago === 1) return T.yesterday
+    const year = y === now.getFullYear() ? {} : { year: 'numeric' }
+    return at.toLocaleDateString(T.locale, { month: 'short', day: 'numeric', ...year })
+  }
+
+  function newDays(rows) {
+    const days = Map.groupBy(rows, (s) => (s.installedAt ?? '').slice(0, 10))
+    return el(
+      'section',
+      { key: 'new', class: 'k-sec k-new', 'aria-label': T.newTitle },
+      el('p', { class: 'k-sub', text: T.newSub }),
+      ...[...days].map(([day, list]) =>
+        el(
+          'div',
+          { key: day, class: 'k-day' },
+          el('h4', {}, el('span', { text: dayName(day) }), el('span', { text: String(list.length) })),
+          card(...list.map(newItem)),
+        ),
+      ),
+    )
+  }
+
+  const link = (text, onclick, more = {}) =>
+    el('button', { class: 'k-link', type: 'button', text, onclick, ...more })
+
+  const section = (key, title, sub, ...body) =>
+    el(
+      'section',
+      { key, class: `k-sec k-${key}` },
+      el('h3', { text: title }),
+      sub ? el('p', { class: 'k-sub', text: sub }) : null,
+      ...body,
+    )
+
+  const card = (...rows) => el('div', { class: 'k-card' }, ...rows)
+
+  function recent({ fresh }) {
+    const shut = h.recentShut()
+    return el(
+      'section',
+      { key: 'recent', class: 'k-sec k-recent' },
+      ...[
+        el(
+          'div',
+          { class: 'k-head' },
+          el('h3', { text: T.recent }),
+          el('span', { class: 'k-sub', text: T.recentSub(Math.min(RECENT, fresh.length)) }),
+          fresh.length > RECENT ? link(T.seeNew(fresh.length), () => show('new')) : null,
+          link(
+            shut ? T.show : T.hide,
+            () => {
+              h.recentShut(!shut)
+              draw()
+            },
+            { 'aria-expanded': String(!shut) },
+          ),
+        ),
+        el(
+          'div',
+          { class: `k-fold${shut ? '' : ' open'}`, inert: shut ? '' : null },
+          el(
+            'div',
+            { class: 'k-fold-in' },
+            el(
+              'div',
+              { class: 'k-card k-grid' },
+              ...fresh.slice(0, RECENT).map((s) => item('recent', s, { date: true })),
+            ),
+          ),
+        ),
+      ],
+    )
+  }
+
+  const nodeTexts = (n) => [n.label, n.scene, ...n.skills, n.note]
+
+  function line(place, s, { label, scene, more = null }) {
+    const forms = formsOf(s)
+    const key = `${place} ${s.name}`
+    const first = mainForm(s, forms)
+    const hint = label ? '' : first ? (s.hint === scene ? '' : s.hint) : offWhy(s)
+    const about = [s.hint, s.note]
+    return el(
+      'div',
+      { class: `k-line${label ? '' : ' sub'}${st.copied === key ? ' done' : ''}`, key },
+      el(
+        'button',
+        {
+          class: 'k-go',
+          type: 'button',
+          disabled: first ? null : '',
+          title: first ? [mainTip(s, forms), ...about].filter(Boolean).join('\n') : offWhy(s),
+          onclick: () => void use(key, s),
+        },
+        label ? el('b', {}, ...marked(label)) : null,
+        el('span', { class: 'k-call' }, sign(first?.sign ?? '–', key), el('span', {}, ...marked(s.name))),
+        hint ? el('span', { class: 'k-hint' }, ...marked(hint)) : null,
+      ),
+      ...extras(key, s, forms),
+      more,
+    )
+  }
+
+  /** ADR-0135: a step with several skills copies the one the user calls most; the rest are one click away. */
+  function step(n) {
+    const usable = n.skills.map((k) => st.data.by.get(k)).filter(Boolean)
+    const calls = (s) => (formsOf(s).length ? (st.order?.calls?.[s.name]?.count ?? 0) : -1)
+    const [first, ...rest] = usable.toSorted((a, b) => calls(b) - calls(a))
+    if (!first) return []
+    const open = st.more.has(n.key)
+    const tip = open ? T.less : T.more(rest.length)
+    const more = rest.length
+      ? el(
+          'button',
+          {
+            class: 'k-more',
+            type: 'button',
+            title: tip,
+            'aria-label': `${n.label}: ${tip}`,
+            'aria-expanded': String(open),
+            onclick: () => {
+              if (!st.more.delete(n.key)) st.more.add(n.key)
+              draw()
+            },
+          },
+          el('span', { text: `+${rest.length}` }),
+          svgIcon('chevDown', 10),
+        )
+      : null
+    return [
+      line(n.key, first, { label: n.label, more }),
+      rest.length
+        ? el(
+            'div',
+            { class: `k-fold${open ? ' open' : ''}`, key: `${n.key} more`, inert: open ? null : '' },
+            el(
+              'div',
+              { class: 'k-fold-in' },
+              ...rest.map((s) => line(n.key, s, { scene: n.scene })),
+              n.note ? el('div', { class: 'k-note' }, ...marked(n.note)) : null,
+            ),
+          )
+        : null,
+    ]
+  }
+
+  function flow(q) {
+    const hits = new Set(st.data.nodes.filter((n) => matches(q, nodeTexts(n))))
+    if (!hits.size) return null
+    const cards = st.data.flow.map((b) => {
+      const steps = b.steps.filter((s) => s.nodes.some((n) => hits.has(n)))
+      if (!steps.length) return null
+      const numbered = b.steps.length > 1
+      return el(
+        'div',
+        { class: 'k-branch', key: b.name },
+        el('h4', { text: b.name }),
+        card(
+          ...steps.map((s) =>
+            el(
+              'div',
+              { class: `k-step${numbered ? '' : ' only'}`, key: s.key },
+              numbered
+                ? el('span', { class: 'k-no', 'aria-hidden': 'true', text: String(b.steps.indexOf(s) + 1) })
+                : null,
+              el('div', { class: 'k-lines' }, ...s.nodes.filter((n) => hits.has(n)).flatMap(step)),
+            ),
+          ),
+        ),
+      )
+    })
+    return section('flow', T.flow, st.data.flowIntro, el('div', { class: 'k-branches' }, ...cards))
+  }
+
+  function chip(place, s) {
+    const forms = formsOf(s)
+    const key = `${place} ${s.name}`
+    const manual = isManual(s)
+    return el(
+      'button',
+      {
+        key,
+        class: `k-chip${manual ? ' manual' : ''}${st.copied === key ? ' done' : ''}`,
+        type: 'button',
+        disabled: forms.length ? null : '',
+        title: forms.length ? `${mainTip(s, forms)} · ${manual ? T.manualTip : T.autoTip}` : offWhy(s),
+        'aria-label': `${s.name}, ${forms.length ? (manual ? T.manual : T.auto) : offWhy(s)}`,
+        onclick: () => void use(key, s),
+      },
+      sign(mainForm(s, forms)?.sign[0] ?? '–', key),
+      el('span', {}, ...marked(s.name)),
+    )
+  }
+
+  function sheet(q) {
+    const rows = st.data.scenes.filter((x) => matches(q, [x.name, ...x.skills, x.note]))
+    if (!rows.length) return null
+    return section(
+      'sheet',
+      T.sheet,
+      T.sheetSub,
+      card(
+        ...rows.map((x) =>
+          el(
+            'div',
+            { class: 'k-scene', key: `scene ${x.name}` },
+            el('h4', {}, ...marked(x.name)),
+            el(
+              'div',
+              { class: 'k-chips' },
+              ...x.skills
+                .map((k) => st.data.by.get(k))
+                .filter(Boolean)
+                .map((s) => chip(`scene ${x.name}`, s)),
+            ),
+            x.note ? el('div', { class: 'k-note' }, ...marked(x.note)) : null,
+          ),
+        ),
+      ),
+    )
+  }
+
+  const ordered = (skills, q = []) => skillRows(skills, { words: q, order: st.order }).map((x) => x.s)
+
+  function hits(q) {
+    const found = ordered(st.data.skills, q)
+    if (!found.length) return null
+    const rows = st.allHits ? found : found.slice(0, HITS)
+    marks = rows
+    if (!rows.some((s) => s.name === st.sel)) st.sel = rows[0].name
+    return section(
+      'hits',
+      T.hits,
+      T.hitsSub,
+      card(...rows.map((s) => item('hit', s))),
+      found.length > rows.length
+        ? link(T.seeAll(found.length), () => {
+            st.allHits = true
+            draw()
+          })
+        : null,
+    )
+  }
+
+  function others({ others: rest }) {
+    const open = st.othersOpen
+    return el(
+      'section',
+      { key: 'others', class: 'k-sec k-others' },
+      ...[
+        el(
+          'button',
+          {
+            class: 'k-head k-toggle',
+            type: 'button',
+            'aria-expanded': String(open),
+            onclick: () => {
+              st.othersOpen = !open
+              draw()
+            },
+          },
+          el('b', { text: T.others }),
+          el('span', { class: 'k-sub', text: String(rest.length) }),
+          svgIcon('chevDown', 12),
+        ),
+        el(
+          'div',
+          { class: `k-fold${open ? ' open' : ''}`, inert: open ? null : '' },
+          el('div', { class: 'k-fold-in' }, card(...ordered(rest).map((s) => item('other', s)))),
+        ),
+      ],
+    )
+  }
+
+  const box = (title, desc, ...actions) =>
+    el(
+      'div',
+      { class: 'state-box', key: `state ${title}` },
+      el('div', { class: 'state-title', text: title }),
+      el('div', { class: 'state-desc', text: desc }),
+      actions.length ? el('div', { class: 'state-actions' }, ...actions) : null,
+    )
+  const button = (text, run) => el('button', { class: 'btn btn-primary', type: 'button', text, onclick: run })
+  const again = (text = T.retry) => button(text, () => void load(true))
+
+  function drawSeg(segs) {
+    morph(
+      seg,
+      el(
+        'div',
+        {
+          class: 'k-seg',
+          role: 'group',
+          'aria-label': T.views,
+          hidden: segs.length < 2,
+          style: `--n:${segs.length};--at:${segs.findIndex(([id]) => id === st.seg)}`,
+        },
+        el('span', { key: 'thumb', class: 'k-seg-thumb', 'aria-hidden': 'true' }),
+        ...segs.map(([id, text]) =>
+          el('button', {
+            key: id,
+            class: `k-seg-b${st.seg === id ? ' on' : ''}`,
+            type: 'button',
+            'aria-pressed': String(st.seg === id),
+            text,
+            onclick: () => show(id),
+          }),
+        ),
+      ),
+    )
+  }
+
+  function drawFront(on) {
+    const f = st.front
+    const family = f && st.data?.families.find((x) => x.id === f.family)
+    morph(
+      where,
+      el(
+        'div',
+        { class: `k-front${f ? '' : ' none'}`, role: 'status', hidden: !on || f === undefined },
+        el('span', { class: 'k-dot', 'aria-hidden': 'true' }),
+        ...(f
+          ? [
+              el('span', { text: T.front }),
+              el('b', { title: T.frontTip(f.title), text: f.title || family?.title || f.family }),
+              family ? el('span', { text: family.title }) : null,
+            ]
+          : [el('span', { title: T.noFrontTip, text: T.noFront })]),
+      ),
+    )
+  }
+
+  const skeleton = () =>
+    Array.from({ length: 5 }, () =>
+      el(
+        'div',
+        { class: 'sk-row' },
+        el('div', { class: 'sk-line', style: { width: '48%' } }),
+        el('div', { class: 'sk-line', style: { width: '80%' } }),
+      ),
+    )
+
+  function body(d, q) {
+    if (st.seg === 'flow') return [flow(q)]
+    if (st.seg === 'sheet') return [sheet(q)]
+    if (st.seg === 'new') {
+      const rows = skillRows(d.fresh, { words: q }).length
+        ? d.fresh.filter((s) => matches(q, [s.name, s.scene, s.hint, s.note]))
+        : []
+      if (q.length) marks = rows
+      if (q.length && !rows.some((s) => s.name === st.sel)) st.sel = rows[0]?.name ?? null
+      return [rows.length ? newDays(rows) : null]
+    }
+    if (q.length) return [hits(q), flow(q), sheet(q)]
+    return [
+      d.nodes.length ? flow(q) : null,
+      d.fresh.length && d.skills.length > Math.min(RECENT, d.fresh.length) ? recent(d) : null,
+      d.scenes.length ? sheet(q) : null,
+      d.guided
+        ? d.others.length
+          ? others(d)
+          : null
+        : section('list', T.list, T.listSub, card(...ordered(d.skills).map((s) => item('list', s)))),
+    ]
+  }
+
+  function draw() {
+    if (!st.open) return
+    const d = st.data
+    marks = []
+    const segs = d?.skills.length
+      ? [
+          ['all', T.all],
+          ...(d.nodes.length ? [['flow', T.flow]] : []),
+          ...(d.scenes.length ? [['sheet', T.sheet]] : []),
+          ...(d.fresh.length ? [['new', T.fresh(d.fresh.length)]] : []),
+        ]
+      : []
+    if (!segs.some(([id]) => id === st.seg)) st.seg = 'all'
+    drawSeg(segs)
+    drawFront(segs.length > 0)
+    let nodes
+    if (!d) {
+      if (st.unsupported)
+        nodes = [
+          box(
+            T.updateTitle,
+            T.updateDesc,
+            button(T.copyUpdate, () => void h.copyUpdate()),
+          ),
+        ]
+      else if (st.error) nodes = [box(T.errTitle, st.error, again())]
+      else nodes = st.slow ? skeleton() : []
+    } else if (!d.skills.length) nodes = [box(T.emptyTitle, T.emptyDesc, again(T.refresh))]
+    else {
+      const q = words()
+      nodes = body(d, q).filter(Boolean)
+      if (!nodes.length)
+        nodes = [
+          box(
+            T.noMatchTitle,
+            T.noMatchDesc(st.query.trim()),
+            ...(st.seg === 'all' ? [] : [button(T.searchAll, () => show('all'))]),
+            button(T.clearSearch, clearSearch),
+          ),
+        ]
+      else if (d.hintsBroken && !q.length)
+        nodes.unshift(el('div', { class: 'k-broken', key: 'broken', text: T.hintsBroken }))
+    }
+    morph(list, el('div', { class: 'k-list', id: 'sb-skill-list' }, ...nodes))
+  }
+
+  function onKey(ev) {
+    if (ev.isComposing) return
+    const by = ev.key === 'ArrowDown' ? 1 : ev.key === 'ArrowUp' ? -1 : 0
+    const at = marks.findIndex((s) => s.name === st.sel)
+    if (by && marks.length) {
+      st.sel = marks[Math.min(marks.length - 1, Math.max(0, at + by))].name
+      draw()
+      list.querySelector('.k-item.sel')?.scrollIntoView?.({ block: 'nearest' })
+    } else if (ev.key === 'Enter' && marks[at]) {
+      const s = marks[at]
+      const form = mainForm(s)
+      if (form) void use(`${st.seg === 'new' ? 'new' : 'hit'} ${s.name}`, s)
+    } else if (ev.key === 'Escape' && st.query) clearSearch()
+    else return
+    ev.preventDefault()
+    ev.stopPropagation()
+  }
+
+  return {
+    node,
+    show() {
+      if (st.open) return
+      st.open = true
+      st.order = st.used
+      node.hidden = false
+      draw()
+      void lookFront()
+      void load()
+    },
+    hide() {
+      st.open = false
+      node.hidden = true
+    },
+    focusSearch() {
+      input.focus()
+      input.select?.()
+    },
+    revalidate() {
+      if (!st.open) return
+      void lookFront()
+      void load()
+    },
+    lookFront: () => void lookFront(),
+    refresh: () => load(true),
+  }
+}

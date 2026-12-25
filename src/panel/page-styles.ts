@@ -1260,7 +1260,7 @@ ${UI_CSS}
 .hist-pname, .hist-branch { min-width: 0; max-width: 18em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hist-age { white-space: nowrap; }
 .hist-snip { color: var(--muted); font-size: 12px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
-.hist mark, .hv-msgs mark { background: var(--accent-soft); color: var(--text); border-radius: var(--radius-sm); padding: 0 0; }
+.hist mark, .hv-msgs mark, .skp-list mark { background: var(--accent-soft); color: var(--text); border-radius: var(--radius-sm); padding: 0 0; }
 .hist-cont, .hist-chat { justify-content: center; transition: background-color var(--duration-fast), border-color var(--duration-fast), color var(--duration-fast); }
 .hist-cont { min-width: 6.5em; }
 .hist-cont.is-copied { background: var(--ok-soft); border-color: transparent; color: var(--ok); }
@@ -1359,6 +1359,40 @@ ${UI_CSS}
    is in full text color with its mark in the accent and a 2px accent line under it; the others are muted. Each label
    reserves its bold width, so picking a tab never moves the ones after it. */
 .pages { margin: 4px 0 24px; }
+/* Skills page (spec §3.61, ADR-0135). */
+.skp-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.skp-chips .chip b { color: var(--text); font-variant-numeric: tabular-nums; }
+.skp-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; interpolate-size: allow-keywords; }
+.skp-group > summary { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 16px; cursor: pointer; list-style: none; border-radius: var(--radius-xl); }
+.skp-group > summary::-webkit-details-marker { display: none; }
+.skp-group > summary:hover { background: var(--hover); }
+.skp-group > summary:focus-visible { outline: var(--focus-outline); outline-offset: 2px; box-shadow: var(--focus-ring); }
+.skp-group > summary .ic { flex: none; color: var(--muted); transition: transform var(--duration-fast); }
+.skp-group[open] > summary .ic { transform: rotate(90deg); }
+.skp-group[open] > summary .skp-names { visibility: hidden; }
+.skp-title { flex: none; max-width: 70%; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.skp-names { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.skp-group::details-content { block-size: 0; overflow: clip; transition: block-size .16s var(--ease-out, ease-out), content-visibility .16s allow-discrete; }
+.skp-group[open]::details-content { block-size: auto; }
+.skp-rows { list-style: none; margin: 0; padding: 0; }
+.skp-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 4px 16px; padding: 12px 16px; border-top: 1px solid var(--border); }
+.skp-main { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.skp-name { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.skp-new { background: var(--accent-soft, var(--surface-2)); color: var(--accent); }
+.skp-hint, .skp-say { margin: 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.skp-hint { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.skp-say { font-size: 12px; }
+.skp-say .link-btn { text-align: left; font-size: 12px; }
+.skp-calls { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; max-width: 320px; }
+.skp-calls .chip { min-height: 24px; color: var(--text); }
+.skp-calls .chip .ic { width: 12px; height: 12px; color: var(--muted); }
+.skp-call { overflow: hidden; text-overflow: ellipsis; }
+.skp-row.off .skp-name b, .skp-row.off .skp-hint { color: var(--faint); }
+.skp-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.skp-empty p { margin: 0; }
+.skp-error:not(:empty) { margin-bottom: 12px; }
+:where(:root[data-width=narrow], :root[data-width=phone]) .skp-row { grid-template-columns: minmax(0, 1fr); }
+:where(:root[data-width=narrow], :root[data-width=phone]) .skp-calls { justify-content: flex-start; max-width: none; }
 .tabs { display: flex; align-items: flex-end; gap: 4px; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
 .tab { position: relative; isolation: isolate; display: inline-flex; align-items: center; gap: 8px; flex: none; height: 44px; padding: 0 12px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; font-weight: 500; white-space: nowrap; cursor: pointer; transition: color var(--duration-fast); }
 .tab::before { content: ""; position: absolute; inset: 8px 4px 8px; z-index: -1; border-radius: var(--radius-md); background: var(--hover); opacity: 0; transition: opacity var(--duration-fast); }
@@ -1624,7 +1658,8 @@ input.ua-time::placeholder { color: var(--faint); }
 @media (prefers-reduced-motion: reduce) { .find-flash { animation: none; } .pal-opt, .orca-card-slot, .orca-card, .orca-row { transition: none; } }
 @media (prefers-reduced-motion: reduce) {
   .sk, .spin, .hidden-bar, .disabled-bar, .is-spinning svg, .toast, .toast.bump, .toast.toast-out, .view-in > *, .set-pane.view-in, .row.flash, .sess-row.flash, .sess-msg, .seg-badge, .card.flash, .pulse, .sess-busy .sess-dot, .menu, .menu.float-out, .dialog[open], .dialog[open]::backdrop, .enter, .fade-in, .hist-list.swap-in, .tip-body, .tip-float, .row-run.is-done .ic, .tab[aria-selected=true]::after { animation: none; }
-  .bar > span, .chev, .row, .sess-row, .sess-copy, .hist-row, .hist-cont, .hist-proj, .hist-catbody, .hist-opt, .hist-list, .icon-btn, .seg-btn, .menu-item, .set-tab, .link-btn, .tag-btn, .email-btn, .btn, .chip-btn, .set-link .ic, .dialog, .dialog[open], .dialog::backdrop, .tab, .tab::before, .tab .ic, .hp-status { transition: none; }
+  .skp-group::details-content { transition: none; }
+  .skp-group > summary .ic, .bar > span, .chev, .row, .sess-row, .sess-copy, .hist-row, .hist-cont, .hist-proj, .hist-catbody, .hist-opt, .hist-list, .icon-btn, .seg-btn, .menu-item, .set-tab, .link-btn, .tag-btn, .email-btn, .btn, .chip-btn, .set-link .ic, .dialog, .dialog[open], .dialog::backdrop, .tab, .tab::before, .tab .ic, .hp-status { transition: none; }
   :is(.btn, .icon-btn, .seg-btn, .set-tab, .chip-btn):active:not(:disabled), .set-link:hover .ic, .dialog:not([open]) { transform: none; }
 }
 `

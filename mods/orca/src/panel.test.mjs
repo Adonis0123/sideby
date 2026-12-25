@@ -338,6 +338,7 @@ class FakeElement extends FakeNode {
 async function mountPanel(requestHandler) {
   const clock = makeFakeClock()
   const intervals = []
+  const heard = new Map()
   const prev = {
     orca: globalThis.orca,
     document: globalThis.document,
@@ -419,7 +420,9 @@ async function mountPanel(requestHandler) {
     locale: 'en',
     on() {},
     plugin: {
-      on() {},
+      on(name, fn) {
+        heard.set(name, fn)
+      },
       request: requestHandler,
     },
   }
@@ -435,7 +438,7 @@ async function mountPanel(requestHandler) {
 
   await import(`../panel/app.js?case=${++caseSeq}`)
   await flushMicrotasks(12)
-  return { root, clock }
+  return { root, clock, heard }
 }
 
 function makeBaseResponses() {
@@ -714,4 +717,254 @@ test('toast clears prior hide timer on rapid successive calls without hiding the
 
   clock.advance(1300)
   assert.equal(toastEl.classList.contains('show'), false)
+})
+
+test('Skills view: a flow line copies the skill called most, a copy names the skill only, and it is whole without a flow (ADR-0135)', async () => {
+  const base = makeBaseResponses()
+  const both = (name) => ({
+    claude: { state: 'listed', invocation: `/${name}`, say: `/${name} the shop` },
+    codex: { state: 'listed', invocation: `$${name}`, say: `$${name} the shop` },
+  })
+  const off = { state: 'off', why: 'scope' }
+  const deploy = { name: 'deploy', hint: 'After a merge', manual: true, families: both('deploy') }
+  const skills = [
+    { ...deploy, note: 'Tell the team', installedAt: '2026-01-31', installedFrom: 'file' },
+    { name: 'sql', hint: 'Migrations', families: { claude: off, codex: { ...off, state: 'missing' } } },
+    { name: 'plan', hint: 'Still vague', note: 'Asks first', families: { claude: both('plan').claude } },
+    { name: 'spare', families: both('spare') },
+  ]
+  let answer = {
+    ok: true,
+    skills,
+    families: [
+      { id: 'claude', title: 'Claude Code', known: true },
+      { id: 'codex', title: 'Codex', known: true },
+    ],
+    flowIntro: 'Top to bottom',
+    flow: [
+      {
+        branch: 'Code',
+        steps: [
+          { step: 1, nodes: [{ label: 'Think', skills: ['plan'] }] },
+          { step: 2, nodes: [{ label: 'Ship', scene: 'Ship it', skills: ['deploy', 'spare'] }] },
+        ],
+      },
+    ],
+    scenes: [{ name: 'Ship it', skills: ['deploy', 'sql'], note: 'Tell the team' }],
+    hintsBroken: false,
+  }
+  const asked = []
+  let front = null
+  let added = {
+    ok: true,
+    key: 'k',
+    title: 'Cart total',
+    outcome: 'added',
+    reason: '',
+    text: '$deploy',
+    after: false,
+  }
+  const { root } = await mountPanel(async (method, params) => {
+    if (method in base) return base[method]
+    if (method === 'skills.front') return { ok: true, front }
+    if (method.startsWith('skills.')) asked.push([method, params])
+    if (method === 'skills.list') return answer
+    if (method === 'skills.usage')
+      return { known: true, calls: { spare: { count: 5, last: 1 }, plan: { count: 1, last: 1 } } }
+    if (method === 'skills.add') return added
+    if (method === 'skills.copy') return { ok: true, copied: true, text: `/${params.name}` }
+    return { ok: true }
+  })
+  root.querySelectorAll('.sb-seg-btn')[2].click()
+  await flushMicrotasks(20)
+  assert.deepEqual(
+    root.querySelectorAll('.k-seg-b').map((n) => n.textContent),
+    ['All', 'Flow', 'Cheat sheet', 'New 1'],
+  )
+  const lines = () => root.querySelectorAll('.k-line')
+  assert.deepEqual(
+    lines().map((n) => n.textContent.replace(/✓/g, '')),
+    ['Think/plan', 'Ship/spare$+1', '/deployAfter a merge$'],
+    'one line a step, with the skill called most; Codex only where it loads it',
+  )
+  const before = asked.length
+  root.querySelector('.k-more').click()
+  assert.equal(root.querySelector('.k-more').getAttribute('aria-expanded'), 'true')
+  const input = root.querySelector('.sb-skills').querySelector('.sb-search-input')
+  const type = (q) => {
+    input.value = q
+    for (const fn of [input._on.input].flat()) fn({ target: input })
+  }
+  type('team')
+  assert.equal(root.querySelectorAll('.k-step').length, 1, 'only the steps that match')
+  type('vague')
+  assert.deepEqual(
+    root.querySelectorAll('.k-item').map((n) => n.querySelector('.k-name').textContent),
+    ['plan'],
+  )
+  type('nothing like it')
+  assert.match(root.querySelector('.k-list').textContent, /Nothing matches/)
+  type('')
+  assert.equal(asked.length, before, 'neither a step nor the search asks')
+  const chips = root.querySelectorAll('.k-chip')
+  assert.equal(chips[1].getAttribute('title'), 'Your skill scopes keep it to other folders')
+  assert.equal(chips[1].hasAttribute('disabled'), true)
+  chips[0].click()
+  root.querySelectorAll('.k-go')[0].click()
+  root.querySelector('.k-recent').querySelector('.k-alt').click()
+  await flushMicrotasks(20)
+  assert.deepEqual(asked.slice(before), [
+    ['skills.copy', { name: 'deploy', family: 'claude' }],
+    ['skills.copy', { name: 'plan', family: 'claude' }],
+    ['skills.copy', { name: 'deploy', family: 'codex' }],
+  ])
+  assert.match(root.querySelector('.sb-toast').textContent, /Copied \/deploy/)
+
+  const refresh = async (next) => {
+    answer = next
+    root.querySelector('.ic-btn').click()
+    await flushMicrotasks(30)
+  }
+  front = { key: 'k', family: 'codex', title: 'Cart total' }
+  await refresh(answer)
+  assert.match(root.querySelector('.k-front').textContent, /Click adds to.*Cart total.*Codex/)
+  const from = asked.length
+  const clicks = async (n) => {
+    root.querySelectorAll('.k-chip')[n].click()
+    await flushMicrotasks(20)
+    return root.querySelector('.sb-toast').textContent
+  }
+  assert.match(await clicks(0), /Added \$deploy to “Cart total”/)
+  added = { ...added, outcome: 'skipped', reason: 'waits-for-you' }
+  assert.match(await clicks(0), /asks you something first\. Copied/)
+  added = { ...added, outcome: 'unconfirmed', reason: 'no-answer' }
+  assert.match(await clicks(0), /may have been added/)
+  const add = ['skills.add', { name: 'deploy' }]
+  assert.deepEqual(
+    asked.slice(from).filter(([m]) => /add|copy/.test(m)),
+    [add, add, ['skills.copy', { name: 'deploy', family: 'codex' }], add],
+    'the call its AI takes, and no copy when it may be in already',
+  )
+  root.querySelectorAll('.k-seg-b')[3].click()
+  const more = root.querySelector('.k-day').querySelector('.k-more')
+  more.click()
+  assert.equal(root.querySelector('.k-day').querySelector('.k-more').getAttribute('aria-expanded'), 'true')
+  root.querySelectorAll('.k-seg-b')[0].click()
+  const plain = skills.map(({ installedFrom: _from, ...s }) => s)
+  await refresh({ ...answer, skills: plain, flowIntro: '', flow: [], scenes: [] })
+  assert.equal(root.querySelector('.k-seg').hasAttribute('hidden'), true, 'nothing to switch between')
+  assert.deepEqual(
+    root.querySelectorAll('.k-item').map((n) => n.querySelector('.k-name').textContent),
+    ['spare', 'plan', 'deploy', 'sql'],
+  )
+  await refresh({ ...answer, skills: [] })
+  assert.match(root.querySelector('.k-list').textContent, /No skills found.*Ask your AI/)
+})
+
+test('a waiting row sends the skill of the chip once, to its own session, and offers it again only when nothing was typed (ADR-0136)', async () => {
+  const base = makeBaseResponses()
+  const row = (id, more) => ({
+    sessionId: id,
+    seenRef: `r${id}`,
+    account: 'claude:work',
+    family: 'claude',
+    title: `Task ${id}`,
+    status: 'idle',
+    openKind: 'tab',
+    lastReply: { text: 'Done.', at: '2026-01-02T03:04:05.000Z' },
+    ...more,
+  })
+  const skills = [
+    { name: 'ship', call: '/ship', count: 4, rank: 0 },
+    { name: 'recap', call: '/recap', count: 1, rank: 1, moments: ['returned'] },
+    { name: 'idle', call: '/idle', count: 0, rank: 2, moments: ['turn-finished'] },
+  ]
+  base.bootstrap.snapshot.sessions = [
+    row('a', { waits: 'returned', skills }),
+    row('b', { waits: 'returned' }),
+    row('c', { status: 'busy' }),
+  ]
+  const sends = []
+  const opened = []
+  let answer = deferred()
+  const { root, clock, heard } = await mountPanel(async (method, params) => {
+    if (method === 'skills.send') {
+      sends.push(params)
+      return answer.promise
+    }
+    if (method === 'sessions.open') opened.push(params)
+    return base[method] ?? { ok: true }
+  })
+  const now = performance.now
+  performance.now = () => now.call(performance) + 10_000
+  try {
+    root.querySelectorAll('.sb-seg-btn')[1].click()
+    await flushMicrotasks(20)
+    performance.now = () => now.call(performance) + 20_000
+    const line = (id) =>
+      root
+        .querySelectorAll('.s-row')
+        .find((n) => n.textContent.includes(`Task ${id}`))
+        .querySelector('.s-chips')
+    assert.equal(
+      line('a').textContent,
+      'shiprecap',
+      'by use, also where the hint file ties another one to the moment',
+    )
+    assert.equal(line('b').textContent, '', 'an empty line is kept until they are read')
+    assert.equal(line('c'), null)
+    line('a').querySelectorAll('.s-chip')[0].click()
+    await flushMicrotasks()
+    assert.match(line('a').textContent, /Sending \/ship/)
+    assert.equal(line('a').querySelectorAll('.s-chip').length, 0)
+    assert.deepEqual(sends, [{ name: 'ship', sessionId: 'a', ref: 'ra', since: '2026-01-02T03:04:05.000Z' }])
+    answer.resolve({ ok: true, outcome: 'skipped', reason: 'input-not-empty', text: '' })
+    await flushMicrotasks(20)
+    assert.match(line('a').textContent, /Not sent: something is typed/)
+    clock.advance(6_100)
+    assert.equal(line('a').textContent, 'shiprecap')
+    answer = deferred()
+    line('a').querySelectorAll('.s-chip')[0].click()
+    answer.resolve({ ok: true, outcome: 'unconfirmed', reason: 'no-answer', text: '' })
+    await flushMicrotasks(20)
+    clock.advance(60_000)
+    assert.match(line('a').textContent, /May have been sent/, 'an unclear send is not offered again')
+    const all = base.bootstrap.snapshot.sessions
+    for (const sessions of [[], all.map((s) => ({ ...s, waits: undefined })), all]) {
+      heard.get('sessions.updated')({ ...base.bootstrap.snapshot, sessions })
+      await flushMicrotasks(5)
+    }
+    assert.match(line('a').textContent, /May have been sent/, 'nor after a list that failed or lost the row')
+    assert.equal(sends.length, 2)
+    const later = '2026-01-02T04:00:00.000Z'
+    heard.get('sessions.updated')({
+      ...base.bootstrap.snapshot,
+      sessions: [{ ...all[0], lastReply: { text: 'More.', at: later } }, ...all.slice(1)],
+    })
+    await flushMicrotasks(5)
+    const press = () => line('a').querySelectorAll('.s-chip')[0].click()
+    const moved = root.querySelectorAll('.s-row').find((n) => n.textContent.includes('Task a'))
+    let reads = 0
+    moved.getBoundingClientRect = () => ({
+      left: 10,
+      top: 28 * ++reads,
+      right: 110,
+      bottom: 138,
+      width: 100,
+      height: 28,
+    })
+    heard.get('sessions.updated')({
+      ...base.bootstrap.snapshot,
+      sessions: [{ ...all[0], title: 'Task a!', lastReply: { text: 'More.', at: later } }, ...all.slice(1)],
+    })
+    await flushMicrotasks(5)
+    press()
+    assert.equal(sends.length, 2, 'a press right after the row moved is not taken')
+    performance.now = () => now.call(performance) + 30_000
+    press()
+    assert.equal(sends[2]?.since, later, 'the next reply is the one the press answers')
+    assert.deepEqual(opened, [], 'the click does not open the session')
+  } finally {
+    performance.now = now
+  }
 })

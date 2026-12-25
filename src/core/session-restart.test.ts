@@ -3,13 +3,8 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { LiveSession } from './live-sessions.ts'
 import type { ProcessInfo } from './live-sessions-procs.ts'
-import {
-  parseSidebyLine,
-  type RestartDeps,
-  restartSessions,
-  restartWords,
-  screenState,
-} from './session-restart.ts'
+import { screenState } from './orca-type.ts'
+import { parseSidebyLine, type RestartDeps, restartSessions, restartWords } from './session-restart.ts'
 
 const ID = '48dbccbc-fd8c-41c3-b89d-66f4d58c4e3a'
 const RULE = '─'.repeat(40)

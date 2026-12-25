@@ -179,7 +179,137 @@ function chromeLog(origin: string, names: string[]): Buffer {
 if (variant !== 'empty') {
   // Claude: main + a work subscription + a DeepSeek API account.
   await write('.claude/settings.json', '{\n  "model": "opus"\n}\n')
-  await write('.claude/skills/review/SKILL.md', '---\nname: review\n---\n')
+  // ADR-0135: skills for `sideby skills list`: shared ones, one of Claude Code's own, one of Codex's own, one the shop
+  // project ships, one only the user calls, and a hint file that covers some of them.
+  const skill = (rel: string, name: string, description: string, more = '') =>
+    write(
+      `${rel}/${name}/SKILL.md`,
+      `---\nname: ${name}\ndescription: ${description}\n${more}---\n\n# ${name}\n`,
+    )
+  await skill('.claude/skills', 'review', 'Review the current change for bugs before you commit it.')
+  await skill(
+    '.claude/skills',
+    'catch-up',
+    'Sum up what changed in this session and what still needs an answer.',
+  )
+  await skill('.agents/skills', 'plan', 'Turn a rough idea into steps, with the open questions first.')
+  await skill('.agents/skills', 'debug', 'Find the cause of a failing test before changing any code.')
+  await skill('.agents/skills', 'release-notes', 'Write release notes from the commits since the last tag.')
+  await skill('.agents/skills', 'deploy', 'Deploy the app to staging.', 'disable-model-invocation: true\n')
+  await skill('.agents/skills', 'explain', 'Explain how a part of the code works, with a picture.')
+  await skill('.agents/skills', 'commit', 'Commit the change with a clear message.')
+  await skill('.agents/skills', 'write-docs', 'Write or tidy a page of the docs in plain words.')
+  await skill('.codex/skills', 'sql-check', 'Check SQL migrations for locks and missing indexes.')
+  for (const n of ['plan', 'debug', 'release-notes', 'deploy', 'explain', 'commit', 'write-docs'])
+    await symlink(join(home, '.agents/skills', n), join(home, '.claude/skills', n))
+  const dayBefore = (ago: number) => iso(-ago * H).slice(0, 10)
+  const hints = {
+    review: {
+      when: 'You changed code and want bugs found before you commit',
+      scene: 'Check and ship',
+      moments: ['turn-finished'],
+      installedAt: dayBefore(24 * 90),
+    },
+    'catch-up': {
+      when: 'You were away and want to know what changed and what waits for you',
+      say: 'catch-up',
+      scene: 'Read and understand',
+      moments: ['returned'],
+      installedAt: dayBefore(48),
+    },
+    plan: {
+      when: 'The task is still vague and you want to think it through first',
+      say: 'plan a coupon field for the checkout',
+      scene: 'Think first',
+      moments: ['new-session'],
+      installedAt: dayBefore(24 * 60),
+    },
+    deploy: {
+      when: 'A change is merged and should go to staging',
+      say: 'deploy the shop app',
+      note: 'Asks before it touches production',
+      scene: 'Check and ship',
+      installedAt: dayBefore(24),
+    },
+    'release-notes': {
+      when: 'Right before you publish a new version',
+      scene: 'Check and ship',
+      installedAt: dayBefore(72),
+    },
+    explain: {
+      when: 'You want to know how something works before you change it',
+      say: '“How does the checkout work out the total?”',
+      note: 'For why it was built that way, ask for the commit that added it',
+      scene: 'Read and understand',
+      installedAt: dayBefore(24 * 9),
+    },
+    debug: { when: 'A test fails or something broke', scene: 'Fix a bug', installedAt: dayBefore(24 * 20) },
+    commit: { when: 'The change is ready to commit', scene: 'Check and ship' },
+  }
+  const guide = {
+    flowIntro: 'Do you change code? Then go from top to bottom.',
+    flow: [
+      {
+        branch: 'You change code',
+        steps: [
+          { step: 1, nodes: [{ label: 'Get clear first', scene: 'Think first', skills: ['plan'] }] },
+          {
+            step: 2,
+            nodes: [
+              { label: 'Fix a bug', scene: 'Fix a bug', skills: ['debug'] },
+              { label: 'Change the database', scene: 'Fix a bug', skills: ['sql-check'] },
+            ],
+          },
+          { step: 3, nodes: [{ label: 'Look for bugs', scene: 'Check and ship', skills: ['review'] }] },
+          {
+            step: 4,
+            nodes: [
+              {
+                label: 'Ship it',
+                scene: 'Check and ship',
+                skills: ['review', 'commit', 'deploy', 'release-notes'],
+              },
+            ],
+          },
+        ],
+      },
+      {
+        branch: 'You do not change code',
+        steps: [
+          {
+            step: 1,
+            nodes: [
+              {
+                label: 'Understand something',
+                scene: 'Read and understand',
+                skills: ['explain', 'catch-up'],
+              },
+              { label: 'Write', scene: 'Write docs', skills: ['write-docs'] },
+            ],
+          },
+        ],
+      },
+    ],
+    scenes: [
+      { name: 'Think first', skills: ['plan'], note: 'When the task is still vague' },
+      {
+        name: 'Fix a bug',
+        skills: ['debug', 'sql-check'],
+        note: 'Find the cause before you change anything',
+      },
+      {
+        name: 'Check and ship',
+        skills: ['review', 'commit', 'deploy', 'release-notes'],
+        note: 'Look for bugs before you commit',
+      },
+      { name: 'Read and understand', skills: ['explain', 'catch-up'] },
+      { name: 'Write docs', skills: ['write-docs'] },
+    ],
+  }
+  await write(
+    '.config/sideby/skill-hints.json',
+    `${JSON.stringify({ schemaVersion: 1, skills: hints, ...guide }, null, 2)}\n`,
+  )
   await write('.claude/CLAUDE.md', '# My rules\n')
   await write(
     '.claude.json',
@@ -392,6 +522,11 @@ if (variant !== 'empty') {
   const shop = join(home, 'code/shop')
   await mkdir(join(shop, '.git'), { recursive: true })
   await mkdir(join(shop, 'web'), { recursive: true })
+  await skill(
+    'code/shop/.claude/skills',
+    'shop-cart',
+    'How the shop cart works. Use when a change touches the cart.',
+  )
   await mkdir(join(home, 'code/blog'), { recursive: true })
   const D = 24 * H
   const lines = (recs: object[]) => `${recs.map((r) => JSON.stringify(r)).join('\n')}\n`

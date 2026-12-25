@@ -15,6 +15,9 @@ import {
   historyWhenNext,
   mdBlocks,
   mdInline,
+  newSkills,
+  rowSkills,
+  skillRows,
   sortSessions,
   steadyOrder,
   tailInView,
@@ -39,6 +42,9 @@ const HELPERS = [
   mdBlocks,
   mdInline,
   histFilters,
+  newSkills,
+  rowSkills,
+  skillRows,
 ]
 
 function stripStandaloneComments(src: string): string {

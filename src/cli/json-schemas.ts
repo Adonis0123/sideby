@@ -54,6 +54,35 @@ const NetworkProbeStatus = Type.Union([
 ])
 
 /** One Pending Decision of Unattended Mode (spec §3.37). */
+/** ADR-0135: in the hint file as written; in `skills list` only with names that were found. */
+const SkillGuide = {
+  flowIntro: Type.Optional(Type.String({ description: 'One line on how to read the flow.' })),
+  flow: Type.Optional(
+    Type.Array(
+      Type.Object({
+        branch: Str,
+        steps: Type.Array(
+          Type.Object({
+            step: Type.Number(),
+            nodes: Type.Array(
+              Type.Object({
+                label: Type.String({ description: 'What the user is doing (at most 60 characters).' }),
+                scene: Type.Optional(Type.String({ description: 'The row of `scenes` it belongs to.' })),
+                skills: Type.Array(Str, { description: 'Names of the skills to use there.' }),
+              }),
+            ),
+          }),
+        ),
+      }),
+      { description: 'How the user works, step by step, in display order.' },
+    ),
+  ),
+  scenes: Type.Optional(
+    Type.Array(Type.Object({ name: Str, skills: Type.Array(Str), note: Type.Optional(Str) }), {
+      description: 'A cheat sheet: which skills fit which kind of work, in display order.',
+    }),
+  ),
+}
 const PendingDecision = Type.Object({
   id: Str,
   at: Type.String({ description: 'When it was kept; ISO.' }),
@@ -3266,6 +3295,163 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
       ),
     },
     { title: 'sideby speed --json' },
+  ),
+  // ADR-0135: not an output: the optional file any tool may write for sideby to read.
+  'skill-hints': Type.Object(
+    {
+      schemaVersion: Version,
+      skills: Type.Record(
+        Type.String({ pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }),
+        Type.Object({
+          when: Type.Optional(
+            Type.String({
+              description: "One line on when to use it; shown in place of the skill's description.",
+            }),
+          ),
+          say: Type.Optional(Type.String({ description: 'An example of what to type.' })),
+          note: Type.Optional(Type.String({ description: 'Anything else worth knowing.' })),
+          installedAt: Type.Optional(
+            Type.String({
+              pattern: '^\\d{4}-\\d{2}-\\d{2}$',
+              description: 'When it was added, in place of the date of its folder.',
+            }),
+          ),
+          scene: Type.Optional(
+            Type.String({
+              description: 'What kind of work it is for (at most 60 characters).',
+            }),
+          ),
+          moments: Type.Optional(
+            Type.Array(Str, {
+              description:
+                'When it fits: `turn-finished`, `returned` (the reply waited over 15 minutes) or `new-session`. Orca offers it on a session that waits, after the skills the user calls most. Unknown values are skipped.',
+            }),
+          ),
+        }),
+        { description: "By skill name (the SKILL.md's `name`, else its folder's name)." },
+      ),
+      ...SkillGuide,
+    },
+    {
+      title: '<config dir>/skill-hints.json',
+      description:
+        'ADR-0135, spec §3.61: an optional hint file for `sideby skills list`, which any tool (or you) may write; sideby only reads it. Unknown keys are skipped, texts are cut at 400 characters, and a file over 1 MB or not of this shape is not used.',
+    },
+  ),
+  'skills-list': Type.Object(
+    {
+      schemaVersion: Version,
+      action: Type.Literal('list'),
+      family: Type.Optional(
+        Type.String({ description: 'The one Family asked for (`--family`, or that of `--account`).' }),
+      ),
+      dir: Type.Object({
+        path: Str,
+        checkout: Type.Optional(
+          Type.String({
+            description: 'The git checkout the folder lies in; its skill folders are read too.',
+          }),
+        ),
+      }),
+      families: Type.Array(
+        Type.Object({
+          id: Str,
+          title: Str,
+          account: Type.String({ description: 'The Account whose folders were read.' }),
+          known: Type.Boolean({
+            description: "False when sideby does not know where this Host keeps skills (a plugin's Family).",
+          }),
+          lookedIn: Type.Array(Str, { description: 'The folders this Host reads, missing ones included.' }),
+          invocation: Type.Optional(
+            Type.String({ description: 'What a user types there, with `<name>` for the name.' }),
+          ),
+        }),
+      ),
+      skills: Type.Array(
+        Type.Object({
+          name: Str,
+          hint: Type.Optional(Type.String({ description: 'One line on when to use it.' })),
+          hintFrom: Type.Optional(
+            Type.Union([Type.Literal('file'), Type.Literal('description')], {
+              description: "The hint file's `when`, or the skill's own description.",
+            }),
+          ),
+          say: Type.Optional(Type.String({ description: 'An example of what to type (hint file).' })),
+          note: Type.Optional(Str),
+          installedAt: Type.Optional(
+            Type.String({ description: 'A day (hint file) or when the folder was made (ISO time).' }),
+          ),
+          installedFrom: Type.Optional(
+            Type.Union([Type.Literal('file'), Type.Literal('folder')], {
+              description: "Where `installedAt` comes from: the hint file, or the folder's own date.",
+            }),
+          ),
+          scene: Type.Optional(Type.String({ description: 'What kind of work it is for (hint file).' })),
+          moments: Type.Optional(
+            Type.Array(Type.Union(['returned', 'turn-finished', 'new-session'].map((k) => Type.Literal(k))), {
+              description: 'When to suggest it (hint file).',
+            }),
+          ),
+          manual: Type.Boolean({ description: 'Its SKILL.md says only the user calls it.' }),
+          aiOnly: Type.Boolean({ description: 'Its SKILL.md says only the AI calls it.' }),
+          inProject: Type.Boolean({ description: 'Found in a folder of the project.' }),
+          origins: Type.Array(Str, { description: 'Every folder it was found in; the first describes it.' }),
+          families: Type.Record(
+            Str,
+            Type.Object({
+              state: Type.Union(
+                ['listed', 'name-only', 'on-demand', 'off', 'missing'].map((k) => Type.Literal(k)),
+                {
+                  description:
+                    '`listed` as usual; `name-only` without its description; `on-demand`: hidden from the AI, a user still calls it; `off` in the folder; `missing`: this Host does not load it. Skill Scopes and `repoSkills` count only in sessions sideby starts.',
+                },
+              ),
+              why: Type.Optional(
+                Type.Union(
+                  ['folders', 'header', 'scope', 'repo', 'excluded'].map((k) => Type.Literal(k)),
+                  {
+                    description:
+                      'Why it is not `listed`: `folders`: in none this Host reads; `header`: its SKILL.md lacks the header or description this Host needs; `scope`: a Skill Scope; `repo`: config `repoSkills`; `excluded`: an `exclude` list the Host reads.',
+                  },
+                ),
+              ),
+              invocation: Type.Optional(
+                Type.String({ description: 'What the user types there; absent when that would do nothing.' }),
+              ),
+              say: Type.Optional(Type.String({ description: "The hint file's example as typed there." })),
+              manual: Type.Optional(
+                Type.Literal(true, { description: 'This Host waits for the user to call it.' }),
+              ),
+            }),
+            { description: 'By Family id, each known Host in `families`.' },
+          ),
+        }),
+        { description: 'Newest first. With one Family asked for, only what it loads (`off` ones included).' },
+      ),
+      total: Type.Integer({ description: 'How many there are before `--limit`.' }),
+      ...SkillGuide,
+      usageKnown: Type.Optional(
+        Type.Boolean({
+          description:
+            'With `--untried`: false when there is no Session History to look in; `skills` is then empty.',
+        }),
+      ),
+      elsewhere: Type.Integer({
+        description: 'With one Family asked for: how many more skills only other Hosts load.',
+      }),
+      hintFile: Type.Object({
+        path: Str,
+        state: Type.Union(['missing', 'read', 'invalid'].map((k) => Type.Literal(k))),
+      }),
+      problems: Type.Array(Str, {
+        description: 'Files or folders that could not be read; the rest is listed.',
+      }),
+    },
+    {
+      title:
+        'sideby skills list [--dir <path>] [--family <id>] [--account <a>] [--untried] [--limit <n>] --json',
+      description: 'ADR-0135, spec §3.61: the skills a session in the folder can use, Host by Host.',
+    },
   ),
   'skills-apply': Type.Object(
     {
