@@ -3089,13 +3089,29 @@ mark {
   flex-shrink: 0;
 }
 
-.k-front b {
+.k-chat {
   min-width: 0;
+  margin: 0 -4px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  font: inherit;
+  text-align: start;
+  text-decoration: underline;
+  text-decoration-color: var(--sb-border-strong);
+  text-underline-offset: 3px;
+  cursor: pointer;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 500;
   color: var(--sb-fg);
+}
+
+.k-chat:hover {
+  background: var(--sb-brand-soft);
+  color: var(--sb-brand-text);
 }
 
 .k-dot {
@@ -3261,6 +3277,7 @@ mark {
 }
 
 .k-line {
+  --k-cut: 20px;
   position: relative;
   display: flex;
   align-items: center;
@@ -3606,6 +3623,16 @@ button.k-name {
 .k-line:not(.done):hover > .k-add,
 .k-line:not(.done):has(.k-go:focus-visible) > .k-add {
   opacity: 1;
+}
+
+/* WHY: the buttons lie over the end of the row, so its text fades out before them and nothing moves. */
+.k-item:not(.full, .done):has(> .k-add):is(:hover, .sel) .k-what,
+.k-line:is(:hover, :focus-within) :is(.k-call, .k-hint) {
+  mask-image: linear-gradient(to left, transparent var(--k-cut, 48px), #000 calc(var(--k-cut, 48px) + 28px));
+}
+
+.k-line:not(.done):has(> .k-add) {
+  --k-cut: 66px;
 }
 
 .k-line > .k-alt {

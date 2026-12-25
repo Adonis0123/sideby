@@ -2060,6 +2060,7 @@ test('skills.add goes to the session in front at the click, says which, and to n
 
   let root = group('a', tab('a'), tab('b'))
   const added = []
+  const shown = []
   const live = (n) => ({
     sessionId: `s-${n}`,
     account: 'claude:work',
@@ -2074,6 +2075,10 @@ test('skills.add goes to the session in front at the click, says which, and to n
     readOrcaCliAgents: async () => [],
     readOrcaChats: async () => null,
     readOrcaLayouts: async () => layouts(root),
+    openInOrca: async (target) => {
+      shown.push(target.handle)
+      return { ok: true }
+    },
     addSkill: async (params) => {
       added.push(params)
       return { ok: true, data: { session: { outcome: 'added', text: '/deploy' } } }
@@ -2093,6 +2098,8 @@ test('skills.add goes to the session in front at the click, says which, and to n
   activeWorker = await mountWorker(main, { host })
   const { front } = await ask('skills.front')
   assert.deepEqual([front.family, front.title], ['claude', 'Chat a'])
+  const open = await ask('sessions.open', { sessionId: front.sessionId, ref: front.ref })
+  assert.deepEqual([open.ok, open.kind, shown.splice(0)], [true, 'tab', ['term_a']], 'its name opens it')
   const add = () => ask('skills.add', { name: 'deploy' })
   const said = { ok: true, outcome: 'added', reason: '', text: '/deploy', after: false }
   assert.deepEqual(await add(), { ...said, key: front.key, title: 'Chat a' })

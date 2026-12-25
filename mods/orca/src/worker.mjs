@@ -2834,6 +2834,8 @@ export default function activate(orca) {
     const row = lastSnapshot?.sessions.find((x) => x.sessionId === s.sessionId)
     return {
       key: seenKey(refOf(s.account), s.sessionId),
+      sessionId: s.sessionId,
+      ref: refOf(s.account),
       family: s.family,
       title: row?.title || (typeof s.title === 'string' && s.title) || s.sessionId.slice(0, 8),
     }

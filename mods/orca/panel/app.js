@@ -1663,6 +1663,7 @@ function buildShell() {
     morph,
     toast,
     request: (name, params) => orca.plugin.request(name, params),
+    openChat: (f) => doOpenLive({ sessionId: f.sessionId, seenRef: f.ref }),
     zh: ZH,
     recentShut: (shut) => {
       if (typeof shut === 'boolean') {

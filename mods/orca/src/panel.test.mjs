@@ -767,7 +767,7 @@ test('Skills view: a flow line copies the skill called most, a copy names the sk
   const { root } = await mountPanel(async (method, params) => {
     if (method in base) return base[method]
     if (method === 'skills.front') return { ok: true, front }
-    if (method.startsWith('skills.')) asked.push([method, params])
+    if (method.startsWith('skills.') || method === 'sessions.open') asked.push([method, params])
     if (method === 'skills.list') return answer
     if (method === 'skills.usage')
       return { known: true, calls: { spare: { count: 5, last: 1 }, plan: { count: 1, last: 1 } } }
@@ -825,9 +825,12 @@ test('Skills view: a flow line copies the skill called most, a copy names the sk
     root.querySelector('.ic-btn').click()
     await flushMicrotasks(30)
   }
-  front = { key: 'k', family: 'codex', title: 'Cart total' }
+  front = { key: 'k', sessionId: 's1', ref: 'r1', family: 'codex', title: 'Cart total' }
   await refresh(answer)
   assert.match(root.querySelector('.k-front').textContent, /Click adds to.*Cart total.*Codex/)
+  root.querySelector('.k-chat').click()
+  await flushMicrotasks(20)
+  assert.deepEqual(asked.at(-1), ['sessions.open', { sessionId: 's1', ref: 'r1' }])
   const from = asked.length
   const clicks = async (n) => {
     root.querySelectorAll('.k-chip')[n].click()

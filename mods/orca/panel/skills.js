@@ -18,7 +18,7 @@ const TEXT = {
     show: 'Show',
     add: 'Add',
     front: 'Click adds to',
-    frontTip: (t) => `A click puts the skill into the input of “${t}”. You press Enter.`,
+    frontTip: (t) => `Go to “${t}”`,
     noFront: 'No chat open. Clicks copy.',
     noFrontTip: 'Open a chat in an Orca terminal, and a click adds the skill to it.',
     addTip: (call, t) => `Add ${call} to “${t}”`,
@@ -96,7 +96,7 @@ const TEXT = {
     show: '展开',
     add: '加入',
     front: '点一下加到',
-    frontTip: (t) => `点一下，skill 就填进「${t}」的输入框，由你按回车。`,
+    frontTip: (t) => `跳到「${t}」`,
     noFront: '没有打开的对话，点击就是复制。',
     noFrontTip: '在 Orca 终端里打开一个对话，点一下就能加进去。',
     addTip: (call, t) => `把 ${call} 加到「${t}」`,
@@ -522,7 +522,7 @@ export function createSkillsView(h) {
   function item(place, s, { date = false } = {}) {
     const forms = formsOf(s)
     const at = `${place} ${s.name}`
-    const day = date && s.installedAt ? s.installedAt.slice(5, 10) : ''
+    const day = date && s.installedAt ? dayName(s.installedAt.slice(0, 10)) : ''
     return el(
       'div',
       itemAttrs(at, place, s, forms),
@@ -920,7 +920,13 @@ export function createSkillsView(h) {
         ...(f
           ? [
               el('span', { text: T.front }),
-              el('b', { title: T.frontTip(f.title), text: f.title || family?.title || f.family }),
+              el('button', {
+                type: 'button',
+                class: 'k-chat',
+                title: T.frontTip(f.title),
+                text: f.title || family?.title || f.family,
+                onclick: () => st.front && h.openChat(st.front),
+              }),
               family ? el('span', { text: family.title }) : null,
             ]
           : [el('span', { title: T.noFrontTip, text: T.noFront })]),
