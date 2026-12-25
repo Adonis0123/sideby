@@ -20,6 +20,29 @@ const TEXT = {
     show: 'Show',
     front: 'Click any skill to add it to',
     frontTip: (t) => `Go to “${t}”`,
+    frontCopy: 'Click a skill to copy it for',
+    pickFront: 'Which one are you in?',
+    pickNone: 'Choose…',
+    pickTip: 'Orca does not say which chat you are looking at. Choose it here.',
+    pickTerminal: 'Terminal',
+    pickChat: 'Chat',
+    pickFirst: 'Choose the chat at the top first. The skill goes there.',
+    writeTip: (call, t) => `Write to “${t}” with ${call} (${ALT}-click copies it)`,
+    writePh: 'Add what you want, then press Enter',
+    writeTo: 'To',
+    writeKeys: 'Enter sends · Shift+Enter for a new line',
+    send: 'Send',
+    sending: 'Sending…',
+    cancel: 'Close',
+    sent: (t) => `Sent to “${t}”.`,
+    queued: (t) => `“${t}” is working. It gets your message when this turn ends.`,
+    sayWhy: {
+      ended: 'This chat is closed. Your text is still here.',
+      'waits-for-you': 'This chat asks you something first. Answer it in the chat.',
+      'in-progress': 'Your last message is still on its way.',
+    },
+    sayFailed: 'Orca did not take it, and nothing was sent. Try again.',
+    sayUnclear: 'It may have been sent. Look at the chat before you send it again.',
     noFront: 'No chat open. Click a skill to copy it.',
     noFrontTip: 'Open a chat in an Orca terminal, and a click adds the skill to it.',
     addTip: (call, t) => `Add ${call} to “${t}” (${ALT}-click copies it)`,
@@ -29,6 +52,7 @@ const TEXT = {
     whyCopied: (why, call) => `${why} Copied ${call} instead.`,
     why: {
       'no-chat': 'No chat is open.',
+      'orca-silent': 'Orca did not answer.',
       'waits-for-you': 'This chat asks you something first.',
       'no-skill': 'This chat cannot use this skill.',
       'screen-unreadable': 'sideby cannot see the input of this chat.',
@@ -97,6 +121,29 @@ const TEXT = {
     show: '展开',
     front: '点任意 skill，加到',
     frontTip: (t) => `跳到「${t}」`,
+    frontCopy: '点 skill 复制，用在',
+    pickFront: '你现在在哪个对话？',
+    pickNone: '请选择…',
+    pickTip: 'Orca 不会告诉插件你正看着哪个对话，请在这里选。',
+    pickTerminal: '终端',
+    pickChat: 'Chat',
+    pickFirst: '先在顶部选好对话，skill 会加到那里。',
+    writeTip: (call, t) => `用 ${call} 给「${t}」写一条（按住 ${ALT} 再点是复制）`,
+    writePh: '接着写你要做什么，按回车发送',
+    writeTo: '发给',
+    writeKeys: '回车发送 · Shift+回车换行',
+    send: '发送',
+    sending: '正在发送…',
+    cancel: '关闭',
+    sent: (t) => `已发给「${t}」`,
+    queued: (t) => `「${t}」正在工作，这一轮结束后会收到`,
+    sayWhy: {
+      ended: '这个对话已经关闭，你写的字还在。',
+      'waits-for-you': '这个对话正在问你问题，请先去回答。',
+      'in-progress': '上一条还在发送。',
+    },
+    sayFailed: 'Orca 没有收下，什么都没发出去，请再试一次。',
+    sayUnclear: '可能已经发出去了，先看一眼对话再决定要不要重发。',
     noFront: '没有打开的对话，点 skill 就是复制。',
     noFrontTip: '在 Orca 终端里打开一个对话，点一下就能加进去。',
     addTip: (call, t) => `把 ${call} 加到「${t}」（按住 ${ALT} 再点是复制）`,
@@ -106,6 +153,7 @@ const TEXT = {
     whyCopied: (why, call) => `${why}已改为复制 ${call}。`,
     why: {
       'no-chat': '没有打开的对话。',
+      'orca-silent': 'Orca 没有回答。',
       'waits-for-you': '这个对话正在问你问题。',
       'no-skill': '这个对话用不了这个 skill。',
       'screen-unreadable': '看不到这个对话的输入框。',
@@ -191,12 +239,18 @@ export function createSkillsView(h) {
     copied: '',
     /** ADR-0135: the chat in front of the user: undefined until known, null when there is none to type into. */
     front: undefined,
+    /** ADR-0137: every place a click could go, when there are several. */
+    targets: [],
+    /** ADR-0137: the Chat the draft is for; it stays the same when the user moves to another workspace. */
+    draft: null,
   }
   let loading = null
   let readAt = 0
   let doneTimer = null
   let looking = null
   let adding = false
+  let sending = false
+  let pending = null
   let marks = []
 
   const input = el('input', {
@@ -230,6 +284,44 @@ export function createSkillsView(h) {
   const seg = el('div', { class: 'k-seg', role: 'group', 'aria-label': T.views })
   const list = el('div', { class: 'k-list', id: 'sb-skill-list' })
   const where = el('div', { class: 'k-front', role: 'status' })
+  const draftBox = el('textarea', {
+    class: 'k-words',
+    rows: '1',
+    placeholder: T.writePh,
+    'aria-label': T.writePh,
+    spellcheck: 'false',
+    onkeydown: (ev) => onWriteKey(ev),
+  })
+  const to = el('span', { class: 'k-to' })
+  const sendBtn = el('button', {
+    class: 'btn btn-primary',
+    type: 'button',
+    text: T.send,
+    onclick: () => void say(),
+  })
+  const problem = el('p', { class: 'k-problem', role: 'alert' })
+  problem.hidden = true
+  const write = el(
+    'div',
+    { class: 'k-fold k-write', inert: '' },
+    el(
+      'div',
+      { class: 'k-fold-in' },
+      el(
+        'div',
+        { class: 'k-draft' },
+        draftBox,
+        problem,
+        el(
+          'div',
+          { class: 'k-draft-foot' },
+          to,
+          el('button', { class: 'btn', type: 'button', text: T.cancel, onclick: () => closeDraft() }),
+          sendBtn,
+        ),
+      ),
+    ),
+  )
   const node = el(
     'section',
     { class: 'sb-skills', 'aria-label': 'Skills' },
@@ -246,6 +338,7 @@ export function createSkillsView(h) {
       ),
       seg,
       where,
+      write,
     ),
     list,
   )
@@ -260,18 +353,32 @@ export function createSkillsView(h) {
       .catch(() => null)
       .then((res) => {
         looking = null
-        const next = res?.ok ? res.front : null
-        if (JSON.stringify(next) === JSON.stringify(st.front)) return
-        const switched = st.front && next && next.key !== st.front.key
-        st.front = next
-        draw()
-        if (switched && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
-          where.animate?.([{ background: 'var(--sb-brand-soft-strong)' }, { background: 'transparent' }], {
-            duration: 600,
-            easing: 'ease-out',
-          })
+        setFront(res)
       })
     return looking
+  }
+
+  function setFront(res) {
+    const next = res?.ok ? res.front : null
+    const targets = (res?.ok && res.targets) || []
+    if (JSON.stringify([next, targets]) === JSON.stringify([st.front, st.targets])) return
+    const switched = st.front && next && next.key !== st.front.key
+    st.front = next
+    st.targets = targets
+    draw()
+    if (switched && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
+      where.animate?.([{ background: 'var(--sb-brand-soft-strong)' }, { background: 'transparent' }], {
+        duration: 600,
+        easing: 'ease-out',
+      })
+  }
+
+  async function pick(key) {
+    const next = pending
+    pending = null
+    setFront(await h.request('skills.pick', { key }).catch(() => null))
+    if (st.draft && st.front?.sends && st.front.key !== st.draft.key) aim(st.front)
+    if (next && st.front) void use(next.key, next.s)
   }
 
   function load(force = false) {
@@ -404,11 +511,20 @@ export function createSkillsView(h) {
   const mainForm = (s, forms = formsOf(s)) => callOf(s, forms) ?? forms[0]
   const mainTip = (s, forms) => {
     const form = mainForm(s, forms)
-    return callOf(s, forms) ? T.addTip(form.call, st.front.title) : T.copyTip(form.call, form.ais.join(', '))
+    if (!callOf(s, forms) || (st.front.kind === 'chat' && !st.front.sends))
+      return T.copyTip(form.call, form.ais.join(', '))
+    return (st.front.kind === 'chat' ? T.writeTip : T.addTip)(form.call, st.front.title)
   }
 
-  async function use(key, s, ev) {
-    if (!callOf(s) || ev?.altKey) return copy(key, s, mainForm(s))
+  async function use(key, s, ev, again = false) {
+    if (ev?.altKey) return copy(key, s, mainForm(s))
+    if (!st.front && st.targets.length) {
+      pending = { key, s }
+      where.querySelector('.k-pick')?.focus()
+      return h.toast(T.pickFirst)
+    }
+    if (!callOf(s) || (st.front.kind === 'chat' && !st.front.sends)) return copy(key, s, mainForm(s))
+    if (st.front.kind === 'chat') return startDraft(s)
     // WHY: a second click before Orca answers would put the call in twice.
     if (adding) return
     adding = true
@@ -422,7 +538,81 @@ export function createSkillsView(h) {
       return done(key)
     }
     if (outcome === 'unconfirmed') return h.toast(T.addUnclear)
+    // WHY: the workspace changed after the bar was drawn, and the bar shows it now.
+    if (!again && (reason === 'chat' || reason === 'pick')) return use(key, s, null, true)
     await copy(key, s, mainForm(s), T.why[reason] ?? T.whyElse)
+  }
+
+  /** ADR-0137: Orca lets nobody fill a Chat's input, so the user writes here and sends with their own Enter. */
+  function startDraft(s) {
+    const { call } = callOf(s)
+    const rest = draftBox.value.replace(/^\s*[/$][^\s]+\s*/, '')
+    st.draft = { skill: s }
+    draftBox.value = `${call} ${rest}`
+    aim(st.front)
+    write.classList.add('open')
+    write.removeAttribute('inert')
+    draftBox.focus()
+    draftBox.setSelectionRange?.(draftBox.value.length, draftBox.value.length)
+  }
+
+  function aim(f) {
+    const { skill } = st.draft
+    const was = st.draft.family && skill.families[st.draft.family]?.invocation
+    const now = skill.families[f.family]?.invocation
+    if (was && now && was !== now && draftBox.value.startsWith(was))
+      draftBox.value = now + draftBox.value.slice(was.length)
+    st.draft = { skill, key: f.key, family: f.family, title: f.title }
+    const name = st.targets.length > 1 ? targetName(f) : f.title
+    to.replaceChildren(el('span', { text: T.writeTo }), el('b', { title: name, text: name }))
+    to.setAttribute('title', T.writeKeys)
+    tell('')
+  }
+
+  function tell(text) {
+    problem.textContent = text
+    problem.hidden = !text
+  }
+
+  function closeDraft() {
+    st.draft = null
+    draftBox.value = ''
+    tell('')
+    write.classList.remove('open')
+    write.setAttribute('inert', '')
+  }
+
+  function onWriteKey(ev) {
+    // WHY: Enter that ends a Chinese or Japanese composition must not send.
+    if (ev.isComposing || ev.keyCode === 229) return
+    if (ev.key === 'Escape') closeDraft()
+    else if (ev.key === 'Enter' && !ev.shiftKey) void say()
+    else return
+    ev.preventDefault()
+    ev.stopPropagation()
+  }
+
+  async function say() {
+    const { draft } = st
+    const text = draftBox.value.trim()
+    if (!draft || !text || sending) return
+    sending = true
+    sendBtn.disabled = true
+    sendBtn.textContent = T.sending
+    draftBox.readOnly = true
+    tell('')
+    const res = await h.request('skills.say', { key: draft.key, text }).catch(() => null)
+    sending = false
+    sendBtn.disabled = false
+    sendBtn.textContent = T.send
+    draftBox.readOnly = false
+    const { outcome = 'unconfirmed', reason = '' } = res ?? {}
+    if (outcome === 'sent' || outcome === 'queued') {
+      h.toast(T[outcome](draft.title))
+      return closeDraft()
+    }
+    tell(outcome === 'unconfirmed' ? T.sayUnclear : (T.sayWhy[reason] ?? T.sayFailed))
+    draftBox.focus()
   }
 
   function done(key) {
@@ -460,7 +650,6 @@ export function createSkillsView(h) {
       el('span', { class: 'k-check', text: '✓' }),
     )
 
-  /** ADR-0135: a click on the row is the main way, and the label says so; the button copies, or without a chat gives Codex's own form. */
   /** ADR-0135: with a chat in front the row itself is the button; without one, the other forms can be copied. */
   const extras = (key, s, forms) =>
     (callOf(s, forms) ? [] : forms.slice(1)).map((f) => {
@@ -904,30 +1093,73 @@ export function createSkillsView(h) {
     )
   }
 
+  const targetName = (t) => {
+    const twin = st.targets.some((x) => x !== t && x.title === t.title)
+    const said = (t.said ?? '').replace(/[*_`#>\s]+/g, ' ').trim()
+    const more = twin && said ? ` · ${said.length > 32 ? `${said.slice(0, 32)}…` : said}` : ''
+    return `${t.kind === 'chat' ? T.pickChat : T.pickTerminal} · ${t.title}${more}`
+  }
+
   function drawFront(on) {
     const f = st.front
+    const many = st.targets.length > 1
     const family = f && st.data?.families.find((x) => x.id === f.family)
+    const go = () => st.front && h.openChat(st.front)
+    const lead = f ? (f.kind === 'chat' && !f.sends ? T.frontCopy : T.front) : T.pickFront
+    const which = many
+      ? el(
+          'select',
+          {
+            class: 'k-pick',
+            title: T.pickTip,
+            'aria-label': T.pickFront,
+            onchange: (ev) => void pick(ev.target.value),
+          },
+          f ? null : el('option', { value: '', key: 'none', text: T.pickNone }),
+          ...st.targets.map((t) => el('option', { value: t.key, key: t.key, text: targetName(t) })),
+        )
+      : f &&
+        el('button', {
+          type: 'button',
+          class: 'k-chat',
+          title: T.frontTip(f.title),
+          text: f.title || family?.title || f.family,
+          onclick: go,
+        })
     morph(
       where,
       el(
         'div',
-        { class: `k-front${f ? '' : ' none'}`, role: 'status', hidden: !on || f === undefined },
+        {
+          class: `k-front${f ? '' : many ? ' ask' : ' none'}`,
+          role: 'status',
+          hidden: !on || f === undefined,
+        },
         el('span', { class: 'k-dot', 'aria-hidden': 'true' }),
-        ...(f
+        ...(f || many
           ? [
-              el('span', { text: T.front }),
-              el('button', {
-                type: 'button',
-                class: 'k-chat',
-                title: T.frontTip(f.title),
-                text: f.title || family?.title || f.family,
-                onclick: () => st.front && h.openChat(st.front),
-              }),
-              family ? el('span', { class: 'k-ai', text: family.title }) : null,
+              el('span', { class: many && f ? 'k-lead' : null, text: lead }),
+              which,
+              many && f
+                ? el(
+                    'button',
+                    {
+                      type: 'button',
+                      class: 'k-go-chat',
+                      title: T.frontTip(f.title),
+                      'aria-label': T.frontTip(f.title),
+                      onclick: go,
+                    },
+                    svgIcon('ext', 12),
+                  )
+                : null,
+              family && !many ? el('span', { class: 'k-ai', text: family.title }) : null,
             ]
           : [el('span', { title: T.noFrontTip, text: T.noFront })]),
       ),
     )
+    const select = where.querySelector('.k-pick')
+    if (select && select.value !== (f?.key ?? '')) select.value = f?.key ?? ''
   }
 
   const skeleton = () =>

@@ -3115,6 +3115,46 @@ mark {
   color: var(--sb-brand-text);
 }
 
+.k-pick {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  height: 22px;
+  margin: 0 -2px;
+  padding: 0 4px;
+  border: 1px solid var(--sb-input-border);
+  border-radius: 6px;
+  background: var(--sb-surface);
+  color: var(--sb-fg);
+  font: inherit;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.k-front.ask {
+  background: var(--sb-warn-bg);
+}
+
+.k-go-chat {
+  flex-shrink: 0;
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--sb-muted-fg);
+  cursor: pointer;
+}
+
+.k-go-chat:hover {
+  background: var(--sb-active);
+  color: var(--sb-fg);
+}
+
 /* WHY: the row and the chat it goes to light up together, so a click needs no button of its own. */
 .sb-skills:has(.k-item:not(.off):hover, .k-go:enabled:hover, .k-chip:enabled:hover) .k-front:not(.none) {
   background: var(--sb-brand-soft-strong);
@@ -3270,6 +3310,72 @@ mark {
 .k-fold-in {
   min-height: 0;
   overflow: hidden;
+}
+
+.k-write {
+  margin-top: -8px;
+}
+
+.k-draft {
+  display: grid;
+  gap: 6px;
+  margin: 6px 0 10px;
+  padding: 8px;
+  border: 1px solid var(--sb-brand-border);
+  border-radius: 10px;
+  background: var(--sb-surface);
+}
+
+.k-words {
+  width: 100%;
+  min-height: 20px;
+  max-height: 140px;
+  padding: 2px 4px;
+  border: 0;
+  outline: none;
+  background: none;
+  color: var(--sb-fg);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  resize: none;
+  field-sizing: content;
+}
+
+.k-draft:focus-within {
+  border-color: var(--sb-ring);
+}
+
+.k-draft-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.k-to {
+  flex: 1;
+  display: flex;
+  gap: 5px;
+  min-width: 0;
+  padding: 0 4px;
+  font-size: 11.5px;
+  color: var(--sb-muted-fg);
+}
+
+.k-to b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--sb-fg);
+}
+
+.k-problem {
+  margin: 0;
+  padding: 0 4px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--sb-warn);
 }
 
 .k-item {
@@ -3809,7 +3915,8 @@ button.k-name {
   .sb-seg-btn {
     padding: 0 6px;
   }
-  .k-ai {
+  .k-ai,
+  .k-lead {
     display: none;
   }
   .k-recent .k-head .k-sub {

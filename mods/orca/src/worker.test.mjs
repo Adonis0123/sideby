@@ -2061,6 +2061,18 @@ test('skills.add goes to the session in front at the click, says which, and to n
   let root = group('a', tab('a'), tab('b'))
   const added = []
   const shown = []
+  const told = []
+  let chats = []
+  const chat = (id, agent, updatedAt) => ({
+    orcaSessionId: id,
+    kind: 'chat',
+    hostId: 'local',
+    agent,
+    state: 'done',
+    title: `Talk ${id}`,
+    worktreeId: 'identity:ws',
+    updatedAt,
+  })
   const live = (n) => ({
     sessionId: `s-${n}`,
     account: 'claude:work',
@@ -2072,7 +2084,12 @@ test('skills.add goes to the session in front at the click, says which, and to n
   })
   main.setWorkerDepsForTest({
     readSessions: async () => ({ sessions: [live('a'), live('b')], error: null }),
-    readOrcaCliAgents: async () => [],
+    readOrcaCliAgents: async () => chats,
+    cliAgentsCacheMs: 0,
+    sayInChat: async (id, text) => {
+      told.push([id, text])
+      return 'sent'
+    },
     readOrcaChats: async () => null,
     readOrcaLayouts: async () => layouts(root),
     openInOrca: async (target) => {
@@ -2106,8 +2123,63 @@ test('skills.add goes to the session in front at the click, says which, and to n
   root = group('b', tab('a'), tab('b'))
   assert.equal((await add()).title, 'Chat b', 'the user changed chats after the panel drew the first one')
   root = two
-  assert.equal((await add()).reason, 'no-chat')
-  assert.equal((await ask('skills.front')).front, null, 'two chats side by side')
+  assert.equal((await add()).reason, 'pick')
+  const sides = await ask('skills.front')
+  assert.deepEqual([sides.front, sides.targets.length], [null, 2], 'two side by side: the user says which')
+
+  // ADR-0137: Orca never says that a Chat is in front, so nothing may go into the terminal behind it.
+  root = group('a', tab('a'))
+  await ask('skills.front')
+  const only = chat('c0', 'claude', 1)
+  // The CLI's id of the workspace, known only from the layout: the plugin has another, and no path is listed.
+  chats = [{ ...only, worktreeId: 'repo::/work' }]
+  assert.equal((await add()).reason, 'pick', 'a Chat opened after the last look')
+  chats = null
+  assert.equal((await add()).reason, 'orca-silent')
+  assert.equal((await ask('skills.front')).front, null, 'an unknown list never names the terminal')
+  chats = [{ ...only, worktreeId: 'repo::/other' }]
+  assert.equal(
+    (await ask('skills.front')).front.title,
+    'Chat a',
+    'a Chat of another workspace does not count',
+  )
+  chats = [chat('c1', 'antigravity', 5), chat('c2', 'codex', 9), chat('bot-group-member-1', 'claude', 20)]
+  assert.equal((await add()).reason, 'pick', 'a terminal and Chats: not before the user said which')
+  const { targets } = await ask('skills.front')
+  assert.deepEqual(
+    targets.map((t) => [t.kind, t.family, Boolean(t.sends)]),
+    [
+      ['terminal', 'claude', false],
+      ['chat', 'codex', false],
+      ['chat', 'agy', true],
+    ],
+  )
+  assert.doesNotMatch(JSON.stringify(targets), /"c1"|"chat c1"|claude:work/, 'no Orca id and no account')
+  const agy = await ask('skills.pick', { key: targets[2].key })
+  assert.equal(agy.front.key, targets[2].key)
+  assert.equal((await add()).reason, 'chat')
+  const say = (key, text) => ask('skills.say', { key, text })
+  assert.equal((await say(agy.front.key, ' /deploy the shop ')).outcome, 'sent')
+  assert.equal((await say(targets[1].key, '$deploy')).outcome, 'failed', 'an AI that was not proven')
+  assert.equal((await say(agy.front.key, '  ')).outcome, 'failed')
+  chats[0].state = 'waiting'
+  assert.equal((await say(agy.front.key, '/deploy')).reason, 'waits-for-you')
+  chats = []
+  assert.equal((await say(agy.front.key, '/deploy')).reason, 'ended')
+  assert.equal((await ask('skills.front')).front.title, 'Chat a', 'its Chats closed: the terminal again')
+  assert.deepEqual(told, [['c1', '/deploy the shop']])
+  const answer = (o) => main.sayOutcome(JSON.stringify(o))
+  const accepted = (delivery) => answer({ ok: true, result: { status: 'accepted', receipt: { delivery } } })
+  assert.deepEqual(
+    [
+      accepted('admitted_submitted'),
+      accepted('admitted_queued'),
+      answer({ ok: false, error: { code: 'agent_unknown', data: { effectsApplied: false } } }),
+      answer({ ok: false, error: { code: 'invalid_argument' } }),
+      main.sayOutcome(''),
+    ],
+    ['sent', 'queued', 'failed', 'unconfirmed', 'unconfirmed'],
+  )
   assert.deepEqual(
     added.map((x) => x.sessionId),
     ['s-a', 's-b'],

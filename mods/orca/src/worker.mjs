@@ -1605,8 +1605,37 @@ function defaultOpenInOrca(target) {
   return tryBin(0)
 }
 
+/** ADR-0137: what Orca's answer to `agent send` proves; only `effectsApplied: false` says nothing was sent. */
+export function sayOutcome(stdout) {
+  try {
+    const out = JSON.parse(String(stdout ?? ''))
+    if (out?.ok === true && out.result?.status === 'accepted')
+      return out.result.receipt?.delivery === 'admitted_queued' ? 'queued' : 'sent'
+    return out?.ok === false && out.error?.data?.effectsApplied === false ? 'failed' : 'unconfirmed'
+  } catch {
+    return 'unconfirmed'
+  }
+}
+
+function defaultSayInChat(chat, text) {
+  const bins = orcaBins()
+  const tryBin = (idx) =>
+    new Promise((resolve) => {
+      if (idx >= bins.length) return resolve('failed')
+      const args = ['agent', 'send', '--id', chat, `--text=${text}`, '--json']
+      execFile(bins[idx], args, { timeout: SAY_TIMEOUT_MS, maxBuffer: 256 * 1024 }, (err, stdout) =>
+        resolve(err?.code === 'ENOENT' ? tryBin(idx + 1) : sayOutcome(stdout)),
+      )
+    })
+  return tryBin(0)
+}
+
 // ADR-0135: only text sideby built from a skill's name.
 const SKILL_CALL = /^(?:\/skill:|[/$])[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
+// ADR-0137: the AIs whose Orca Chat was seen to run a skill sent this way (Orca 1.4.322, 2026-12-25).
+const CHAT_RUNS = new Set(['claude', 'agy'])
+const MAX_SAY = 20_000
+const SAY_TIMEOUT_MS = 30_000
 const RETURNED_AFTER_MS = 15 * 60_000
 const CHIPS_TTL_MS = 5 * 60_000
 const CHIPS_RETRY_MS = 15_000
@@ -1668,6 +1697,7 @@ let deps = {
   copyText: defaultCopyText,
   openPanel: defaultOpenPanel,
   openInOrca: defaultOpenInOrca,
+  sayInChat: defaultSayInChat,
   openUrlInOrca: defaultOpenUrlInOrca,
   searchHistory: defaultSearchHistory,
   listHistory: bridgeListHistory,
@@ -1719,6 +1749,7 @@ export function setWorkerDepsForTest(overrides) {
     copyText: overrides?.copyText ?? defaultCopyText,
     openPanel: overrides?.openPanel ?? defaultOpenPanel,
     openInOrca: overrides?.openInOrca ?? defaultOpenInOrca,
+    sayInChat: overrides?.sayInChat ?? (async () => 'failed'),
     openUrlInOrca: overrides?.openUrlInOrca ?? defaultOpenUrlInOrca,
     searchHistory: overrides?.searchHistory ?? defaultSearchHistory,
     listHistory: overrides?.listHistory ?? bridgeListHistory,
@@ -1804,6 +1835,9 @@ export default function activate(orca) {
   let openChats
   let agentsKnown = false
   let chatTargets = new Map()
+  const picked = new Map()
+  const sayTo = new Map()
+  const saying = new Set()
   // WHY: Undo names rows as they were when marked; a chat that went to sleep since has another row id.
   let lastMarked = new Map()
   let cliAgentsInvalidationGen = 0
@@ -2816,43 +2850,126 @@ export default function activate(orca) {
     return { ok: true, copied: Boolean(await deps.copyText(call)), text: call }
   })
 
-  /** ADR-0135: the one session in front of the user; null when none or two of them are. */
-  async function frontSession() {
-    const [ctx, layouts] = await Promise.all([
+  /**
+   * ADR-0137: where a click can go in the workspace in focus. Orca names the terminals in front but never a Chat, so
+   * the Chats of the workspace are listed too, and with a terminal among several the user says once which one it is.
+   */
+  async function frontPlace() {
+    const [ctx, layouts, cli, near] = await Promise.all([
       orca.host.call('workspace.readContext', {}, { signal: controller.signal }).catch(() => null),
       deps.readOrcaLayouts(controller.signal).catch(() => null),
+      deps.readOrcaCliAgents(controller.signal).catch(() => null),
+      orca.host.call('agents.list', {}, { signal: controller.signal }).catch(() => null),
     ])
     const ids = Array.isArray(ctx?.terminals) ? ctx.terminals.map((t) => t?.id) : []
     const handles = frontTerminals(layouts, ids)
+    const place = typeof ctx?.workspaceId === 'string' ? ctx.workspaceId : ''
     const find = () => lastListed.filter((s) => s?.account && handles.includes(s.orcaTerminal))
-    if (handles.length && !find().length) await refresh(false, undefined, false, { joinInFlight: true })
-    const found = find()
-    return found.length === 1 ? found[0] : null
+    if (!lastSnapshot || place !== (lastWorkspaceId ?? '') || (handles.length && !find().length))
+      await refresh(false, undefined, false, { joinInFlight: true })
+    // WHY: without the list a Chat may be in front of the terminal Orca names, so nothing is typed anywhere.
+    if (!Array.isArray(cli)) return { place, front: null, targets: [], silent: true }
+    const targets = [
+      ...find().map(frontOf),
+      ...chatsIn(cli, place, chatWorkspaces(layouts, ids), near?.agents),
+    ]
+    for (const t of targets) if (t.kind === 'chat') sayTo.set(t.key, t)
+    const had = picked.get(place)
+    const terminals = targets.filter((t) => t.kind === 'terminal')
+    const front =
+      targets.length === 1
+        ? targets[0]
+        : (targets.find((t) => t.key === had?.key) ??
+          (had?.kind === 'terminal' && terminals.length === 1 ? terminals[0] : null) ??
+          (terminals.length ? null : (targets[0] ?? null)))
+    return { place, front, targets }
+  }
+
+  /** WHY: Orca gives a plugin and its CLI different ids for one workspace; the layout with its terminals has the CLI's. */
+  const chatWorkspaces = (layouts, ids) =>
+    (layouts ?? []).filter((l) => frontTerminals([l], ids).length).map((l) => l.worktreeId)
+
+  function chatsIn(agents, place, workspaces, near) {
+    const here = normalizePath(lastWorkspacePath)
+    const told = new Set((Array.isArray(near) ? near : []).map((a) => stripOrcaPrefix(a?.sessionId)))
+    return agents
+      .filter((a) => a?.kind === 'chat' && (!a.hostId || a.hostId === 'local'))
+      .filter(
+        (a) =>
+          told.has(stripOrcaPrefix(a.orcaSessionId)) ||
+          (place && a.worktreeId === place) ||
+          (a.worktreeId && workspaces.includes(a.worktreeId)) ||
+          (here && normalizePath(cwdFromWorktreeId(a.worktreeId)) === here),
+      )
+      .map((a) => ({ a, chat: stripOrcaPrefix(a.orcaSessionId) }))
+      .filter(({ chat }) => chat && !chat.startsWith('-') && !GROUP_CHAT.test(chat))
+      .sort((x, y) => (y.a.updatedAt || 0) - (x.a.updatedAt || 0))
+      .map(({ a, chat }) => {
+        const live = lastListed.find((s) => stripOrcaPrefix(s?.orcaSessionId) === chat)
+        const sessionId = live?.sessionId ?? sleepingChatToPanelEntry(a)?.panelSession.sessionId ?? ''
+        const row = lastSnapshot?.sessions.find((x) => x.sessionId === sessionId)
+        const family = live?.family ?? normalizeFamily(a.agent)
+        return {
+          key: `chat ${chat}`,
+          kind: 'chat',
+          chat,
+          sessionId,
+          ref: row?.seenRef ?? '',
+          family,
+          title: row?.title || cleanTitle(a.title) || chat.slice(0, 8),
+          sends: CHAT_RUNS.has(family),
+          ...(Number.isFinite(a.updatedAt) ? { at: new Date(a.updatedAt).toISOString() } : {}),
+          said: typeof a.lastAssistantMessage === 'string' ? a.lastAssistantMessage.slice(0, 200) : '',
+        }
+      })
   }
 
   const frontOf = (s) => {
     const row = lastSnapshot?.sessions.find((x) => x.sessionId === s.sessionId)
     return {
       key: seenKey(refOf(s.account), s.sessionId),
+      kind: 'terminal',
       sessionId: s.sessionId,
       ref: refOf(s.account),
+      account: s.account,
       family: s.family,
       title: row?.title || (typeof s.title === 'string' && s.title) || s.sessionId.slice(0, 8),
     }
   }
 
-  orca.panels.handle('skills.front', async () => {
-    const s = await frontSession()
-    return { ok: true, front: s ? frontOf(s) : null }
+  // WHY: the account and Orca's own chat id stay in the worker (ADR-0088).
+  const shownTarget = ({ account: _account, chat: _chat, ...t }) =>
+    t.kind === 'chat' ? { ...t, key: chatRef(t.key) } : t
+  const chatRef = (key) => `chat ${refOf(key)}`
+
+  const frontAnswer = ({ front, targets }) => ({
+    ok: true,
+    front: front ? shownTarget(front) : null,
+    targets: targets.length > 1 ? targets.map(shownTarget) : [],
+  })
+
+  orca.panels.handle('skills.front', async () => frontAnswer(await frontPlace()))
+
+  orca.panels.handle('skills.pick', async (input) => {
+    const at = await frontPlace()
+    const t = at.targets.find((x) => shownTarget(x).key === input?.key)
+    if (t) picked.set(at.place, { key: t.key, kind: t.kind })
+    return frontAnswer(t ? { ...at, front: t } : at)
   })
 
   // ADR-0135: the panel names only a skill; it goes to the session in front at the click, and the answer says which.
   orca.panels.handle('skills.add', async (input) => {
     const name = typeof input?.name === 'string' ? input.name : ''
-    const s = await frontSession()
-    const front = s ? frontOf(s) : null
+    const { front: s, targets, silent } = await frontPlace()
+    const front = s ? shownTarget(s) : null
     const said = { ok: true, key: front?.key ?? '', title: front?.title ?? '', text: '', after: false }
-    if (!name || !s) return { ...said, outcome: 'skipped', reason: 'no-chat' }
+    if (s?.kind === 'chat') return { ...said, outcome: 'skipped', reason: 'chat' }
+    if (!name || !s)
+      return {
+        ...said,
+        outcome: 'skipped',
+        reason: silent ? 'orca-silent' : targets.length ? 'pick' : 'no-chat',
+      }
     const res = await deps
       .addSkill({ name, sessionId: s.sessionId, account: s.account }, controller.signal)
       .catch(() => null)
@@ -2867,6 +2984,31 @@ export default function activate(orca) {
       reason: one.reason ?? '',
       text: one.text ?? '',
       after: Boolean(one.after),
+    }
+  })
+
+  // ADR-0137: the user's own text, sent by the user's own Enter, to the Chat the draft names; never sent twice.
+  orca.panels.handle('skills.say', async (input) => {
+    const text = typeof input?.text === 'string' ? input.text.trim() : ''
+    const t = [...sayTo.values()].find((x) => chatRef(x.key) === input?.key)
+    if (!t?.sends || !text || text.length > MAX_SAY || text.includes('\0'))
+      return { ok: true, outcome: 'failed', reason: t ? 'send-failed' : 'ended' }
+    if (saying.has(t.key)) return { ok: true, outcome: 'skipped', reason: 'in-progress' }
+    saying.add(t.key)
+    try {
+      const agents = await deps.readOrcaCliAgents(controller.signal).catch(() => null)
+      if (!Array.isArray(agents)) return { ok: true, outcome: 'failed', reason: 'send-failed' }
+      const now = agents.find((a) => a?.kind === 'chat' && stripOrcaPrefix(a.orcaSessionId) === t.chat)
+      if (!now) return { ok: true, outcome: 'failed', reason: 'ended' }
+      if (now.state === 'blocked' || now.state === 'waiting')
+        return { ok: true, outcome: 'skipped', reason: 'waits-for-you' }
+      const outcome = await deps.sayInChat(t.chat, text)
+      const open = openTargets.get(t.sessionId)
+      if ((outcome === 'sent' || outcome === 'queued') && open?.kind === 'chat')
+        void Promise.resolve(deps.openInOrca(open)).catch(() => null)
+      return { ok: true, outcome, reason: outcome === 'failed' ? 'send-failed' : '' }
+    } finally {
+      saying.delete(t.key)
     }
   })
 

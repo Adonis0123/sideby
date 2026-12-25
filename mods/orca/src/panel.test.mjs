@@ -755,6 +755,8 @@ test('Skills view: a flow line copies the skill called most, a copy names the sk
   }
   const asked = []
   let front = null
+  let targets = []
+  let told = { ok: true, outcome: 'skipped', reason: 'waits-for-you' }
   let added = {
     ok: true,
     key: 'k',
@@ -766,12 +768,13 @@ test('Skills view: a flow line copies the skill called most, a copy names the sk
   }
   const { root } = await mountPanel(async (method, params) => {
     if (method in base) return base[method]
-    if (method === 'skills.front') return { ok: true, front }
+    if (method === 'skills.front' || method === 'skills.pick') return { ok: true, front, targets }
     if (method.startsWith('skills.') || method === 'sessions.open') asked.push([method, params])
     if (method === 'skills.list') return answer
     if (method === 'skills.usage')
       return { known: true, calls: { spare: { count: 5, last: 1 }, plan: { count: 1, last: 1 } } }
     if (method === 'skills.add') return added
+    if (method === 'skills.say') return told
     if (method === 'skills.copy') return { ok: true, copied: true, text: `/${params.name}` }
     return { ok: true }
   })
@@ -858,6 +861,46 @@ test('Skills view: a flow line copies the skill called most, a copy names the sk
     ],
     'the call its AI takes, and no copy when it may be in already',
   )
+  // ADR-0137: in an Orca Chat a click only opens a draft; the user's Enter sends it.
+  const chat = {
+    key: 'c',
+    kind: 'chat',
+    sessionId: 's2',
+    ref: '',
+    family: 'claude',
+    title: 'Docs',
+    sends: true,
+  }
+  targets = [{ ...front, kind: 'terminal' }, chat]
+  front = null
+  await refresh(answer)
+  assert.match(await clicks(0), /Choose the chat/)
+  front = chat
+  const select = root.querySelector('.k-pick')
+  select.value = 'c'
+  for (const fn of [select._on.change].flat()) fn({ target: select })
+  await flushMicrotasks(20)
+  const words = root.querySelector('.k-words')
+  assert.equal(words.value, '/deploy ', 'the skill clicked before the choice, as this AI takes it')
+  const said = () => asked.filter(([m]) => m === 'skills.say')
+  assert.equal(said().length, 0, 'nothing is sent by a click')
+  words.value = '/deploy the shop'
+  const enter = async (more) => {
+    const ev = { key: 'Enter', preventDefault() {}, stopPropagation() {}, ...more }
+    for (const fn of [words._on.keydown].flat()) fn(ev)
+    await flushMicrotasks(20)
+  }
+  await enter({ isComposing: true })
+  await enter({ shiftKey: true })
+  assert.equal(said().length, 0, 'neither the end of a composition nor a new line sends')
+  await enter()
+  assert.match(root.querySelector('.k-problem').textContent, /asks you something first/)
+  assert.equal(words.value, '/deploy the shop', 'the text stays when it was not sent')
+  told = { ok: true, outcome: 'sent' }
+  await enter()
+  assert.deepEqual(said().at(-1), ['skills.say', { key: 'c', text: '/deploy the shop' }])
+  assert.equal(words.value, '')
+  targets = []
   root.querySelectorAll('.k-seg-b')[3].click()
   const more = root.querySelector('.k-day').querySelector('.k-more')
   more.click()
