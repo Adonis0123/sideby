@@ -50,6 +50,10 @@
       },
       "description": "By skill name (the SKILL.md's `name`, else its folder's name)."
     },
+    "flowName": {
+      "type": "string",
+      "description": "What to call the flow among the workflows (at most 60 characters)."
+    },
     "flowIntro": {
       "type": "string",
       "description": "One line on how to read the flow."

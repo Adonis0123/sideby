@@ -599,6 +599,7 @@ Examples:
   sideby doctor claude --fix
 Exit: 0 shown or done; 10 a change was shown and waits for --yes; 2 malformed command line.`,
   skills: `sideby skills list [--dir <path>] [--family <id>] [--account <a>] [--untried] [--limit <n>] [--json]
+       sideby skills workflow [<id>|auto] [--dir <path>] [--yes] [--json]
        sideby skills [--dir <path>] [--json]
        sideby skills apply [--dir <path>] [--off] [--yes] [--json]
 
@@ -612,9 +613,13 @@ description, or "when" from
 {"schemaVersion": 1, "skills": {"deploy": {"when": "...", "say": "...", "note": "...", "installedAt": "2026-01-31",
 "scene": "Ship", "moments": ["turn-finished"]}}, "flow": [{"branch": "Code", "steps": [{"step": 1, "nodes":
 [{"label": "Ship it", "skills": ["deploy"]}]}]}], "scenes": [{"name": "Ship", "skills": ["deploy"], "note": "..."}]}.
-The Skills tab of Orca's sideby panel opens on "flow" (the steps of your work) and finds a skill by its "scenes" too; "moments"
+"flow" is the steps of your work, a workflow; the search finds a skill by its "scenes" too; "moments"
 (returned, turn-finished) lets Orca offer the skill on a session that waits.
 It reads folders and the header of each SKILL.md only; it starts no tool and writes nothing.
+
+sideby skills workflow: the workflows that fit your skills here, and the one your Skills lists show (Orca, the panel).
+With an id, shows another one (config skillWorkflow; \`auto\` lets sideby pick). Yours come first: "flow" above, and one
+file each in ~/.config/sideby/workflows/<id>.json: {"schemaVersion": 1, "name": "Write an article", "flow": [...]}.
 
 Show your skill scopes: skills that belong to some folders only. A Claude Code or Codex session sideby starts (sideby
 run, short commands, pick commands, next, Auto Handoff, AI Tasks, headless runs too) in a git repository outside

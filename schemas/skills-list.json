@@ -270,6 +270,39 @@
       "type": "integer",
       "description": "How many there are before `--limit`."
     },
+    "workflow": {
+      "type": "string",
+      "description": "The workflow `flow` is of (ADR-0141)."
+    },
+    "workflows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "own",
+          "skills"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "own": {
+            "type": "boolean",
+            "description": "Yours, not one that comes with sideby."
+          },
+          "skills": {
+            "type": "integer",
+            "description": "How many skills it holds here."
+          }
+        }
+      },
+      "description": "All that can be chosen here, yours first."
+    },
     "flowIntro": {
       "type": "string",
       "description": "One line on how to read the flow."

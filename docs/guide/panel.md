@@ -83,13 +83,13 @@ The search index holds titles, projects, your prompts and the replies, never too
 
 The **Skills** page lists every skill you have, for every AI: when to use it and what to type. Click a call such as `/deploy` or `$deploy` to copy it. Type what you want to do in the search box, or narrow the list to the ones you call yourself (**Manual**), the ones you called lately (**Recent**) or the ones you added and never tried (**Not tried**). A skill that an AI does not load says why.
 
-In Orca, open the **Skills** tab of the **sideby Sessions** sidebar (`Cmd+Alt+K`, `Ctrl+Alt+K` on Windows and Linux). It shows your workflow steps, with the skill you use most for each (`+3` shows the rest), and the skills you installed last. The search box finds any skill by its name, by what it is for or by the step you use it in. After the shortcut, click the search box before you type: until then your keys still go to the AI. Click a skill anywhere in the panel:
+In Orca, open the **Skills** tab of the **sideby Sessions** sidebar (`Cmd+Alt+K`, `Ctrl+Alt+K` on Windows and Linux). It shows the eight skills you use most, the steps of your workflow with the skill you use most for each (`+3` shows the rest), and the skills you installed last. Click a heading to fold that part; it stays as you left it. **Workflow** above the steps switches to another one: your own, or one that comes with sideby and fits the skills you have. The search box finds any skill by its name, by what it is for or by the step you use it in. After the shortcut, click the search box before you type: until then your keys still go to the AI. Click a skill anywhere in the panel:
 
 - **You are typing to an AI in a terminal**: the call appears at your cursor, without Enter, and you go on typing. Click more skills to add more.
 - **You are in an Orca Chat** (macOS): turn on **Click to fill in Chats too** at the bottom of the tab, and the call appears in the Chat's input as well, never sent. It uses Orca Computer Use, which macOS asks you to allow once; without it, or when two Chats stand side by side, the call is copied and you paste it. If you go to another Chat within about a third of a second after the click, the call can land there.
 - **Something else is in front**, or the AI is asking you something: the call is copied and the row says why it was not typed.
 
-Every click also copies the call. The row shows the form of the AI in front; the small grey `$` or `/` at its end copies the form another AI uses, such as Codex's `$deploy`. The workflow steps come from the file below; without it the panel starts with the skills you use most.
+Every click also copies the call. The row shows the form of the AI in front; the small grey `$` or `/` at its end copies the form another AI uses, such as Codex's `$deploy`. In Codex, press Enter to pick the skill from the list that opens.
 
 On **Running**, a session that waits for your next prompt also offers up to three of the skills you use most at that point. One click sends the skill to that session.
 
@@ -121,6 +121,8 @@ Each line comes from the skill's own description, which is often written for the
 ```
 
 Every key is optional. `flow` is how you work: branches, numbered steps and, in each step, what you may be doing and the skills for it. `scenes` names kinds of work and the skills for each, and the search finds a skill by those names. A skill you do not have is left out. `scene` names the kind of work of one skill, `installedAt` (`2026-01-31`) the day you added it. `moments` (`turn-finished`, or `returned` when the reply waited over 15 minutes) lets Orca offer a skill on a waiting session where your own habits leave a place free.
+
+To have more than one workflow, put each into a file of its own in `~/.config/sideby/workflows/`, such as `article.json`: `{"schemaVersion": 1, "name": "Write an article", "flow": [...]}`, with `flow` as above. Switch in Orca, on the panel's Skills page or with `sideby skills workflow article --yes`.
 
 You can leave the writing to your AI: "Ask me how I work, then write my workflow steps and kinds of work into sideby's skill-hints.json."
 

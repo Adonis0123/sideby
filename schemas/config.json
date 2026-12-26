@@ -509,6 +509,11 @@
       },
       "description": "Skill Scopes (spec §3.49, ADR-0106): skills that belong to some folders only. A Claude Code or Codex session sideby starts in a git repository outside every path of the scopes that list a skill does not see that skill (Claude: `skillOverrides` in sideby's `--settings`; Codex: `-c skills.config`). Outside any git repository, in a folder sideby cannot tell and in sessions sideby does not start, every skill stays visible; other tools are left as they are (a skill manager may turn skills off there for every project). Not set: nothing is hidden."
     },
+    "skillWorkflow": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,39}$",
+      "description": "The workflow the Skills lists show, by its id in `sideby skills workflow` (spec §3.61, ADR-0141). Not set, or not usable in a folder: your own, else one that fits the skills you have."
+    },
     "repoSkills": {
       "type": "array",
       "items": {

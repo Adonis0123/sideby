@@ -83,6 +83,12 @@ const SkillGuide = {
     }),
   ),
 }
+const SkillWorkflowRow = Type.Object({
+  id: Str,
+  name: Str,
+  own: Type.Boolean({ description: 'Yours, not one that comes with sideby.' }),
+  skills: Type.Integer({ description: 'How many skills it holds here.' }),
+})
 const PendingDecision = Type.Object({
   id: Str,
   at: Type.String({ description: 'When it was kept; ISO.' }),
@@ -3330,12 +3336,44 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
         }),
         { description: "By skill name (the SKILL.md's `name`, else its folder's name)." },
       ),
+      flowName: Type.Optional(
+        Type.String({ description: 'What to call the flow among the workflows (at most 60 characters).' }),
+      ),
       ...SkillGuide,
     },
     {
       title: '<config dir>/skill-hints.json',
       description:
         'ADR-0135, spec §3.61: an optional hint file for `sideby skills list`, which any tool (or you) may write; sideby only reads it. Unknown keys are skipped, texts are cut at 400 characters, and a file over 1 MB or not of this shape is not used.',
+    },
+  ),
+  'skills-workflow': Type.Object(
+    {
+      schemaVersion: Version,
+      action: Type.Literal('workflow'),
+      workflows: Type.Array(SkillWorkflowRow, {
+        description: 'Those that hold a skill found here, yours first.',
+      }),
+      current: Type.Optional(Type.String({ description: 'The one shown in this folder.' })),
+      chosen: Type.Optional(Type.String({ description: 'config `skillWorkflow`; absent, sideby picks.' })),
+      to: Type.Optional(Type.String({ description: 'The id asked for, or `auto`.' })),
+      previous: Type.Optional(Type.String({ description: 'What was chosen before, or `auto`.' })),
+      changed: Type.Boolean(),
+      applied: Type.Boolean(),
+    },
+    { title: 'sideby skills workflow --json' },
+  ),
+  'skill-workflow': Type.Object(
+    {
+      schemaVersion: Version,
+      name: Type.String({ description: 'What to call it (at most 60 characters).' }),
+      flowIntro: SkillGuide.flowIntro,
+      flow: SkillGuide.flow,
+    },
+    {
+      title: '<config dir>/workflows/<id>.json',
+      description:
+        'ADR-0141, spec §3.61: a workflow of your own, one file each, which you or any tool may write; sideby only reads it. The file name (lowercase letters, digits and dashes) is its id.',
     },
   ),
   'skills-list': Type.Object(
@@ -3434,6 +3472,10 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
         { description: 'Newest first. With one Family asked for, only what it loads (`off` ones included).' },
       ),
       total: Type.Integer({ description: 'How many there are before `--limit`.' }),
+      workflow: Type.Optional(Type.String({ description: 'The workflow `flow` is of (ADR-0141).' })),
+      workflows: Type.Optional(
+        Type.Array(SkillWorkflowRow, { description: 'All that can be chosen here, yours first.' }),
+      ),
       ...SkillGuide,
       usageKnown: Type.Optional(
         Type.Boolean({

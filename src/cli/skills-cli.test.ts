@@ -2,12 +2,22 @@
 // the list, and `sideby skills --dir` says what a session in a folder hides, in the shape its JSON Schema promises.
 // ADR-0107, spec §3.50: the same for config `repoSkills`.
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import { describe, it } from 'node:test'
 import { Value } from 'typebox/value'
-import { withFakeHome } from '../../testing/index.ts'
+import { diffSnapshots, snapshot, withFakeHome } from '../../testing/index.ts'
 import { seedSkills } from '../families/shared/skill-test-helpers.ts'
 import { runMain } from './cli-test-helpers.ts'
 import { OUTPUT_SCHEMAS } from './json-schemas.ts'
+
+interface WorkflowJson {
+  workflow?: string
+  workflows: { id: string }[]
+  current?: string
+  previous?: string
+  flow?: unknown
+  problems: string[]
+}
 
 describe('sideby skills', () => {
   it('sets the scopes through config and shows what a folder hides', async () => {
@@ -115,5 +125,58 @@ it('sideby skills list prints what one tool loads, fits its schema, and says wha
     const wrong = await run(['skills', 'list', '--family', 'nope', '--json'])
     assert.equal(wrong.code, 1)
     assert.match(wrong.out, /unknown family/)
+  })
+})
+
+it('sideby skills workflow previews, saves only its config key, and falls back where the choice holds nothing', async () => {
+  await withFakeHome(async (h) => {
+    await seedSkills(h, [
+      ['.claude/skills', 'grill-me'],
+      ['.claude/skills', 'writing-plans'],
+      ['.claude/skills', 'code-review'],
+      ['app/.claude/skills', 'draft'],
+    ])
+    const flow = (skill: string) => [
+      { branch: 'A', steps: [{ step: 1, nodes: [{ label: 'Go', skills: [skill] }] }] },
+    ]
+    const hints = JSON.stringify({ schemaVersion: 1, skills: {}, flow: flow('grill-me') })
+    await h.write('.config/sideby/skill-hints.json', hints)
+    await h.write(
+      '.config/sideby/workflows/article.json',
+      JSON.stringify({ schemaVersion: 1, name: 'Write an article', flow: flow('draft') }),
+    )
+    await h.write('.config/sideby/workflows/broken.json', '{ no')
+    await h.write('.config/sideby/config.json', JSON.stringify({ panel: { language: 'zh' } }))
+    const run = async (...args: string[]) => {
+      const r = await runMain(['skills', ...args, '--json'], { env: h.env, cwd: h.path('app') })
+      return { code: r.code, json: JSON.parse(r.out) as WorkflowJson }
+    }
+    const before = await snapshot(h.home)
+    const shown = await run('workflow')
+    assert.ok(Value.Check(OUTPUT_SCHEMAS['skills-workflow']!, shown.json))
+    assert.deepEqual(
+      shown.json.workflows.map((w) => w.id),
+      ['mine', 'article', 'common'],
+    )
+    assert.equal(shown.json.current, 'mine')
+    assert.equal((await run('workflow', 'article')).code, 10)
+    assert.equal((await run('workflow', 'nope', '--yes')).code, 1)
+    assert.deepEqual(diffSnapshots(before, await snapshot(h.home)), [])
+
+    const saved = await run('workflow', 'article', '--yes')
+    assert.deepEqual([saved.code, saved.json.current, saved.json.previous], [0, 'article', 'auto'])
+    const config = JSON.parse(await readFile(h.path('.config/sideby/config.json'), 'utf8'))
+    assert.deepEqual([config.skillWorkflow, config.panel], ['article', { language: 'zh' }])
+    const list = (await run('list')).json
+    assert.ok(Value.Check(OUTPUT_SCHEMAS['skills-list']!, list))
+    assert.deepEqual([list.workflow, list.flow], ['article', flow('draft')])
+    assert.match(list.problems.join(), /broken\.json is not used: it is not valid JSON/)
+    assert.equal((await run('list', '--dir', h.home)).json.workflow, 'mine')
+
+    await run('workflow', 'auto', '--yes')
+    assert.equal(
+      JSON.parse(await readFile(h.path('.config/sideby/config.json'), 'utf8')).skillWorkflow,
+      undefined,
+    )
   })
 })

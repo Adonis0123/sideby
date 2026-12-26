@@ -83,7 +83,7 @@ sideby ui --no-open    # 只打印地址
 
 **Skills** 页列出你在每个 AI 里有的所有 skill：什么时候用和要打的字。点 `/deploy`、`$deploy` 这样的写法就能复制。在搜索框里写你想做的事，或只看要你自己叫的（**手动**）、最近叫过的（**最近用过**）、装了还没试的（**没试过**）。某个 AI 不加载它时，会说明原因。
 
-在 Orca 里打开 **sideby Sessions** 侧栏的「**技能**」页（`Cmd+Alt+K`，Windows 和 Linux 是 `Ctrl+Alt+K`）。它先列出你的工作步骤，每步放你用得最多的 skill（点 `+3` 看其余的），再列出最近安装的 skill。搜索框可以按名字、用途或步骤找到任何一个。用快捷键打开后，先点一下搜索框再打字：在那之前，键盘还在 AI 那边。在面板里任何地方点一个 skill：
+在 Orca 里打开 **sideby Sessions** 侧栏的「**技能**」页（`Cmd+Alt+K`，Windows 和 Linux 是 `Ctrl+Alt+K`）。它先列出你最常用的 8 个 skill，再是流程的各个步骤，每步放你用得最多的（点 `+3` 看其余的），最后是最近安装的。点标题可以收起这一段，下次还是你留下的样子。步骤上面的「**流程**」可以换一套：你自己的，或 sideby 自带、又适合你已装 skill 的。搜索框可以按名字、用途或步骤找到任何一个。用快捷键打开后，先点一下搜索框再打字：在那之前，键盘还在 AI 那边。在面板里任何地方点一个 skill：
 
 - **正在终端里给 AI 打字**：写法直接出现在光标处，不按回车，你接着打字。要用几个就点几个。
 - **在 Orca Chat 里**（macOS）：打开页面底部的「**点一下也直接填进 Chat**」，写法就会直接出现在 Chat 的输入框里，不会发送。它用 Orca Computer Use，macOS 会请你允许一次；没有允许，或两个 Chat 并排时，只复制，由你粘贴。点完约三分之一秒内换到另一个 Chat，写法可能填到新的那个里。
@@ -121,6 +121,8 @@ sideby ui --no-open    # 只打印地址
 ```
 
 每个键都可以不写。`flow` 写你怎么干活：分支、编号的步骤，每一步可能在做什么、该用哪些 skill。`scenes` 给几类工作起名，并写各用哪些 skill，搜索时用这些名字也能找到。你没装的 skill 不会显示。`scene` 是一个 skill 属于哪种工作，`installedAt`（`2026-01-31`）是装它的日期。`moments`（`turn-finished`，或回复超过 15 分钟的 `returned`）让 Orca 在你的习惯没占满时，把它补到等待中的会话上。
+
+想要不止一套流程，就在 `~/.config/sideby/workflows/` 里一套放一个文件，比如 `article.json`：`{"schemaVersion": 1, "name": "写文章", "flow": [...]}`，`flow` 的写法同上。在 Orca、面板的 Skills 页或用 `sideby skills workflow article --yes` 切换。
 
 也可以让 AI 来写：「先问我平时怎么干活，再把工作步骤和几类工作写进 sideby 的 skill-hints.json。」
 

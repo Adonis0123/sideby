@@ -436,7 +436,7 @@
     }
   },
   "tests": {
-    "total": 1468,
+    "total": 1470,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 4,
@@ -474,7 +474,7 @@
       "src/cli/resume-handoff.test.ts": 2,
       "src/cli/sessions-open-run.test.ts": 4,
       "src/cli/skill-coverage.test.ts": 5,
-      "src/cli/skills-cli.test.ts": 2,
+      "src/cli/skills-cli.test.ts": 3,
       "src/cli/trust-cli.test.ts": 2,
       "src/cli/unattended-cli.test.ts": 7,
       "src/core/advisor.test.ts": 16,
@@ -570,6 +570,7 @@
       "src/core/skill-scopes.test.ts": 3,
       "src/core/skill-send.test.ts": 7,
       "src/core/skill-version.test.ts": 2,
+      "src/core/skill-workflows.test.ts": 1,
       "src/core/speed-grok.test.ts": 2,
       "src/core/task-spec.test.ts": 6,
       "src/core/terminal.test.ts": 9,
@@ -1084,6 +1085,12 @@
         "reason": "reproduces a bug by failing first: a Local State that cannot be read was shown as an account signed in nowhere, and its saved choices as gone",
         "from": 1467,
         "to": 1468
+      },
+      {
+        "date": "2026-12-26",
+        "reason": "ADR-0141: the workflow choice writes config, and placing skills by name is pure logic",
+        "from": 1468,
+        "to": 1470
       }
     ]
   },

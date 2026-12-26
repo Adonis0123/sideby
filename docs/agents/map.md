@@ -47,7 +47,8 @@ src/
 │                   skill-scopes.ts (Skill Scopes, Repository skills on demand & Collapse List, §3.49–3.51, ADR-0106–0108),
 │                   skill-delivery.ts (per-Host delivery table, §3.57, ADR-0120), repo-skill-file.ts (Antigravity's `.agents/skills.json` in each checkout, ADR-0120),
 │                   skill-follow-ups.ts (which skills a waiting session is offered) and skill-send.ts (typing one into it, every guard), §3.62, ADR-0136,
-│                   skill-list.ts (every Host's skills, the hint file, `skills list`, §3.61, ADR-0135; folders and call syntax in families/skill-hosts.ts)
+│                   skill-list.ts (every Host's skills, the hint file, `skills list`, §3.61, ADR-0135; folders and call syntax in families/skill-hosts.ts),
+│                   skill-workflows.ts (the workflows a Skills list can show, §3.61, ADR-0141)
 │                 Sessions, history, messaging & Orca:
 │                   session-status.ts, session-attention.ts and session-seen.ts (what a session asks, its last reply, read marks, ADR-0130), session-closed.ts (when each session was closed, ADR-0133), session-select.ts, session-handoffs.ts, session-open.ts (`sessions open`, ADR-0113),
 │                   orca-type.ts (what typing into a session's own Orca terminal needs: owner, lock, screen, send; ADR-0112, ADR-0136), session-restart.ts (`sessions restart`, ADR-0112), run-link.ts (orchestrator Run Board link, ADR-0041),

@@ -62,6 +62,7 @@ import {
   editConfigDisplay,
   editConfigOrca,
   editConfigQuotaCheck,
+  editSkillWorkflow,
   familyArgsOf,
   type HandoffSettings,
   handoffSettings,
@@ -263,6 +264,7 @@ import {
   skillScopeHookPart,
   skillScopeOwnLines,
 } from './core/skill-scopes.ts'
+import type { SkillWorkflowChoice } from './core/skill-workflows.ts'
 import { type SpeedOverview, speedOverview } from './core/speed.ts'
 import { type SpeedGrokSetup, speedGrokSetup } from './core/speed-grok.ts'
 import { systemTrash as systemTrashIn } from './core/trash.ts'
@@ -851,6 +853,8 @@ export interface Runtime {
    * by its Main Account. Reads only; starts no Host.
    */
   skillList(o: { dir: string; family?: string; account?: string; all?: boolean }): Promise<SkillList>
+  /** The workflows usable in `dir`; with `id` (or `auto`) what choosing it changes, and with `apply` config `skillWorkflow` (ADR-0141). */
+  skillWorkflow(o: { dir: string; id?: string; apply?: boolean }): Promise<SkillWorkflowChoice>
   /**
    * ADR-0136: calls the skill `name` in these sessions (spec §3.62) by typing the Host's own call and Enter into each
    * one's Orca terminal. Without `apply` only the plan. `known` is the listing the user picked from; `orca` replaces
@@ -1392,8 +1396,13 @@ export async function createRuntime(
     if (fresh) {
       config.skillScopes = fresh.skillScopes
       config.repoSkills = fresh.repoSkills
+      config.skillWorkflow = fresh.skillWorkflow
     }
-    return { scopes: config.skillScopes ?? [], repos: (config.repoSkills ?? []) as RepoSkills[] }
+    return {
+      scopes: config.skillScopes ?? [],
+      repos: (config.repoSkills ?? []) as RepoSkills[],
+      workflow: config.skillWorkflow,
+    }
   }
 
   /** What Doctor's Shared Project Memory check and Fix use (spec §3.44, ADR-0081). */
@@ -4248,7 +4257,7 @@ export async function createRuntime(
           `${named.ref} is not a ${familyOf(o.family).title} account; leave out --family, or name one of its accounts.`,
           { code: 'wrong-family' },
         )
-      const [all, { scopes, repos }] = await Promise.all([accounts(), skillConfig()])
+      const [all, { scopes, repos, workflow }] = await Promise.all([accounts(), skillConfig()])
       const used = [...families.values()].filter((f) => f.id === only || all.some((a) => a.family === f.id))
       const shown = used.length ? used : [...families.values()]
       return listSkills({
@@ -4266,8 +4275,41 @@ export async function createRuntime(
         }),
         ...(only ? { only } : {}),
         ...(o.all ? { all: true } : {}),
+        ...(workflow ? { workflow } : {}),
         session: await sessionSkills(scopes, repos, o.dir, paths.home),
       })
+    },
+    async skillWorkflow(o) {
+      const [{ workflow: current, workflows = [] }, { workflow: chosen }] = await Promise.all([
+        rt.skillList({ dir: o.dir }),
+        skillConfig(),
+      ])
+      const now = { workflows, ...(current ? { current } : {}), ...(chosen ? { chosen } : {}) }
+      if (o.id === undefined) return { ...now, changed: false, applied: false }
+      const to = o.id === 'auto' ? undefined : o.id
+      if (to && !workflows.some((w) => w.id === to))
+        throw new UserError(
+          `There is no workflow "${to}" here. ${
+            workflows.length
+              ? `Choose one of: ${workflows.map((w) => w.id).join(', ')}, or auto.`
+              : 'Add skills first, or write one (`sideby skills --help` shows how).'
+          }`,
+          { code: 'not-found' },
+        )
+      const changed = to !== chosen
+      if (!changed || !o.apply) return { ...now, to: o.id, changed, applied: false }
+      await editSkillWorkflow(paths.configFile, to)
+      config.skillWorkflow = to
+      const after = (await rt.skillList({ dir: o.dir })).workflow
+      return {
+        workflows,
+        ...(after ? { current: after } : {}),
+        ...(to ? { chosen: to } : {}),
+        to: o.id,
+        previous: chosen ?? 'auto',
+        changed,
+        applied: true,
+      }
     },
     async skillSend({ caller, known, orca, ...o }) {
       const { sendSkill } = await import('./core/skill-send.ts')

@@ -6974,8 +6974,9 @@ export async function cmdMemory(a: ParsedArgs, io: Io): Promise<number> {
 export async function cmdSkills(a: ParsedArgs, io: Io): Promise<number> {
   if (a.positionals[0] === 'apply') return cmdSkillsApply(a, io)
   if (a.positionals[0] === 'list') return cmdSkillsList(a, io)
+  if (a.positionals[0] === 'workflow') return cmdSkillsWorkflow(a, io)
   const usage =
-    'usage: sideby skills [--dir <path>] [--json] | sideby skills list [--dir <path>] [--family <id>] [--account <a>] [--untried] [--limit <n>] | sideby skills apply [--dir <path>] [--off] [--yes]'
+    'usage: sideby skills [--dir <path>] [--json] | sideby skills list [--dir <path>] [--family <id>] [--account <a>] [--untried] [--limit <n>] | sideby skills workflow [<id>|auto] [--dir <path>] [--yes] | sideby skills apply [--dir <path>] [--off] [--yes]'
   if (a.positionals.length || a.rest.length) throw new UsageError(usage)
   for (const k of ['family', 'account', 'limit', 'untried'])
     if (a.flags.has(k)) throw new UsageError(`--${k} goes with \`sideby skills list\`; ${usage}`)
@@ -7094,6 +7095,45 @@ export async function cmdSkills(a: ParsedArgs, io: Io): Promise<number> {
  * ADR-0135: `sideby skills list [--dir <path>] [--family <id>] [--account <a>] [--untried] [--limit <n>]` (spec
  * §3.61): the skills a session in the folder can use, newest first, each with a hint and what to type. Reads only.
  */
+/** ADR-0141: `sideby skills workflow [<id>|auto]`: the workflows the Skills lists can show here, and the choice. */
+async function cmdSkillsWorkflow(a: ParsedArgs, io: Io): Promise<number> {
+  const usage = 'usage: sideby skills workflow [<id>|auto] [--dir <path>] [--yes] [--json]'
+  const [, id, ...extra] = a.positionals
+  if (extra.length || a.rest.length) throw new UsageError(usage)
+  for (const k of ['family', 'account', 'limit', 'untried', 'off'])
+    if (a.flags.has(k)) throw new UsageError(`--${k} does not go with \`sideby skills workflow\`; ${usage}`)
+  const dir = a.flags.get('dir')
+  if (dir === true || dir === '') throw new UsageError(`--dir takes a folder; ${usage}`)
+  const yes = a.flags.has('yes')
+  const rt = await createRuntime()
+  const r = await rt.skillWorkflow({ dir: resolve(dir ?? process.cwd()), ...(id ? { id } : {}), apply: yes })
+  const waits = r.changed && !r.applied
+  if (a.flags.has('json')) {
+    json(io, { action: 'workflow', ...r })
+    return waits ? EXIT_PREVIEW : 0
+  }
+  const nameOf = (x: string | undefined) =>
+    x && x !== 'auto' ? (r.workflows.find((w) => w.id === x)?.name ?? x) : 'the one sideby picks'
+  if (id && r.applied) io.out(`${c.green('✓')} Your skills now show ${nameOf(id)}.`)
+  else if (waits) {
+    io.out(`Show another workflow with your skills: ${nameOf(r.chosen)} → ${nameOf(id)}`)
+    io.out(c.cyan(`Run \`sideby skills workflow ${id} --yes\` to save.`))
+  } else if (id) io.out(`Your skills already show ${nameOf(id)}.`)
+  else if (!r.workflows.length)
+    io.out(
+      'No workflow fits the skills here yet. Add some skills, or write one: `sideby skills --help` shows how.',
+    )
+  else {
+    const wide = Math.max(...r.workflows.map((w) => w.id.length))
+    for (const w of r.workflows)
+      io.out(
+        `${w.id === r.current ? c.green('●') : ' '} ${w.id.padEnd(wide)}  ${w.name}${c.dim(` · ${w.skills} ${w.skills === 1 ? 'skill' : 'skills'}${w.own ? ' · yours' : ''}`)}`,
+      )
+    io.out(c.dim('Switch: sideby skills workflow <id> --yes'))
+  }
+  return waits ? EXIT_PREVIEW : 0
+}
+
 async function cmdSkillsList(a: ParsedArgs, io: Io): Promise<number> {
   const usage =
     'usage: sideby skills list [--dir <path>] [--family <id>] [--account <a>] [--untried] [--limit <n>] [--json]'

@@ -1634,6 +1634,7 @@ async function bridgeSetOrcaTarget(value, signal) {
 }
 
 const bridgeReadFillChat = (signal) => bridgeClient.call('orca.fillChat', {}, { signal })
+const bridgeSetWorkflow = (params, signal) => bridgeSkills('skills.workflow', params, signal, 5_000)
 const bridgeSetFillChat = (enabled, signal) => bridgeClient.call('orca.fillChat', { enabled }, { signal })
 async function bridgeSetOrcaAutoTag(enabled, signal) {
   const b = await bridgeClient.call('orca.autoTag', { enabled: Boolean(enabled) }, { signal })
@@ -2158,6 +2159,7 @@ let deps = {
   setOrcaAutoTag: bridgeSetOrcaAutoTag,
   readFillChat: bridgeReadFillChat,
   setFillChat: bridgeSetFillChat,
+  setWorkflow: bridgeSetWorkflow,
   platform: process.platform,
   tagOrcaChat: bridgeTagOrcaChat,
   launchOrcaChat: bridgeLaunchOrcaChat,
@@ -2219,6 +2221,7 @@ export function setWorkerDepsForTest(overrides) {
     setOrcaAutoTag: overrides?.setOrcaAutoTag ?? bridgeSetOrcaAutoTag,
     readFillChat: overrides?.readFillChat ?? bridgeReadFillChat,
     setFillChat: overrides?.setFillChat ?? bridgeSetFillChat,
+    setWorkflow: overrides?.setWorkflow ?? bridgeSetWorkflow,
     platform: overrides?.platform ?? process.platform,
     tagOrcaChat: overrides?.tagOrcaChat ?? bridgeTagOrcaChat,
     launchOrcaChat: overrides?.launchOrcaChat ?? bridgeLaunchOrcaChat,
@@ -3406,7 +3409,7 @@ export default function activate(orca) {
       .catch(() => null)
     if (!res?.ok)
       return { failed: { ok: false, why: res?.unsupported ? 'old' : res?.missing ? 'missing' : '' } }
-    const { skills = [], flow = [], scenes = [], flowIntro = '' } = res.data ?? {}
+    const { skills = [], flow = [], scenes = [], flowIntro = '', workflow, workflows } = res.data ?? {}
     const tags = new Map(skills.map((s) => [s.name, []]))
     const steps = flow.flatMap((b) => b.steps.flatMap((x) => x.nodes))
     for (const at of [...scenes, ...steps])
@@ -3444,6 +3447,8 @@ export default function activate(orca) {
           .toSorted((a, b) => score(b.name) - score(a.name)),
         recent,
         flowIntro,
+        workflow,
+        workflows,
         flow: flow.map((b) => ({
           branch: b.branch,
           steps: b.steps.map((x) =>
@@ -3508,6 +3513,17 @@ export default function activate(orca) {
 
   orca.panels.handle('skills.list', (input) => {
     if (input?.again) deps.retryBridge()
+    return skillsNow()
+  })
+  // ADR-0141: the choice is sideby's, so the lists kept for every folder are of the workflow before it.
+  orca.panels.handle('skills.workflow', async (input) => {
+    const id = typeof input?.id === 'string' ? input.id : ''
+    const { folder } = await lookFront()
+    const res = await deps
+      .setWorkflow({ id, ...(folder ? { cwd: folder } : {}) }, controller.signal)
+      .catch(() => null)
+    if (!res?.ok) return { ok: false }
+    shownSkills.clear()
     return skillsNow()
   })
   orca.panels.handle('skills.front', async () => {

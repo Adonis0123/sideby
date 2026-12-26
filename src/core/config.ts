@@ -552,6 +552,13 @@ export const ConfigSchema = Type.Object(
         },
       ),
     ),
+    skillWorkflow: Type.Optional(
+      Type.String({
+        pattern: '^[a-z0-9][a-z0-9-]{0,39}$',
+        description:
+          'The workflow the Skills lists show, by its id in `sideby skills workflow` (spec §3.61, ADR-0141). Not set, or not usable in a folder: your own, else one that fits the skills you have.',
+      }),
+    ),
     repoSkills: Type.Optional(
       Type.Array(
         Type.Object(
@@ -1496,6 +1503,10 @@ export function editConfigOrca(
     opts,
   )
 }
+
+/** ADR-0141: writes config `skillWorkflow`; undefined leaves the choice to sideby. */
+export const editSkillWorkflow = (file: string, id: string | undefined) =>
+  editConfigKey(file, 'skillWorkflow', 'change the workflow', () => id)
 
 export type AccountsConfig = NonNullable<Config['accounts']>
 export type FamiliesConfig = NonNullable<Config['families']>

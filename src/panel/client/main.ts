@@ -8017,8 +8017,48 @@ function skillToolbar() {
     error: h('div', { class: 'skp-error' }),
     shownError: null,
     problems: h('div', { class: 'skp-error' }),
-    bar: h('div', { class: 'toolbar' }, h('label', { class: 'search' }, icon('search', 'search-ic'), q), fam),
+    bar: h(
+      'div',
+      { class: 'toolbar' },
+      h('label', { class: 'search' }, icon('search', 'search-ic'), q),
+      fam,
+      skillFlowPick(),
+    ),
   }
+}
+// ADR-0141: the choice is one for every list; this page has no steps itself, so it says where they show.
+const SKILL_FLOW_NAMES = { 'My workflow': 'skp.workflowMine', 'Idea to ship': 'skp.workflowCommon' }
+const skillFlowName = (w) =>
+  SKILL_FLOW_NAMES[w.name] && (!w.own || w.id === 'mine') ? t(SKILL_FLOW_NAMES[w.name]) : w.name
+function skillFlowPick() {
+  const all = sl.data.workflows ?? []
+  if (all.length < 2 || BOOT.readOnly) return null
+  const pick = selectMenu({ class: 'tb-select', 'aria-label': t('skp.workflow') })
+  pick.replaceChildren(...all.map((w) => h('option', { value: w.id }, skillFlowName(w))))
+  pick.value = sl.data.workflow
+  pick.addEventListener('change', () => saveSkillFlow(pick.value, sl.data.workflow))
+  return h('label', { class: 'skp-flow small muted', title: t('skp.workflowTip') }, t('skp.workflow'), pick)
+}
+async function saveSkillFlow(id, before) {
+  const nameOf = (x) => {
+    const w = sl.data.workflows.find((y) => y.id === x)
+    return w ? skillFlowName(w) : x
+  }
+  try {
+    const r = await api('/api/skills/workflow', { id })
+    sl.data = { ...sl.data, workflow: r.current ?? id }
+    toast(t('skp.workflowOn', { name: nameOf(sl.data.workflow) }), {
+      kind: 'ok',
+      key: 'skill-flow',
+      ...(before && before !== id
+        ? { duration: 10000, action: { label: t('toast.undo'), run: () => saveSkillFlow(before, null) } }
+        : {}),
+    })
+  } catch (e) {
+    toast(t('skp.workflowFailed', { msg: e.message }), { kind: 'fail', key: 'skill-flow' })
+  }
+  sl.els = null
+  renderSkillsPage()
 }
 function skillCallsOf(s) {
   const by = new Map()

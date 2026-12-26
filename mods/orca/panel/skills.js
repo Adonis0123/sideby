@@ -9,7 +9,9 @@ const REASON_MS = 6_000
 const DOUBLE_MS = 500
 const FRONT_MS = 2_000
 const RETRY_QUIET_MS = 200
-const MOST_USED = 12
+// WHY: over 30 days of one user's calls, 8 rows ordered by earlier use held 58% of them, and 14 steps held 42% (ADR-0141).
+const MOST_USED = 8
+const FEW_USED = 3
 const TEXT = {
   en: {
     search: 'Search skills',
@@ -28,8 +30,9 @@ const TEXT = {
     otherForm: (call) => `Copy ${call} for another AI`,
     mostUsed: 'Most used',
     recent: 'Recently installed',
-    hide: 'Hide',
-    show: 'Show',
+    workflow: 'Workflow',
+    workflowFailed: 'Could not switch. Try again.',
+    words: {},
     less: 'Show less',
     auto: 'Auto',
     fill: 'Click to fill in Chats too',
@@ -68,8 +71,24 @@ const TEXT = {
     otherForm: (call) => `复制 ${call} 给其他 AI 用`,
     mostUsed: '最常用',
     recent: '最近安装',
-    hide: '收起',
-    show: '展开',
+    workflow: '流程',
+    workflowFailed: '没切换成功，再试一次。',
+    words: {
+      'My workflow': '我的流程',
+      'Idea to ship': '从想法到上线',
+      Steps: '步骤',
+      Clarify: '理清想法',
+      'Write a spec': '写需求说明',
+      Plan: '定计划',
+      'Split into tasks': '拆任务',
+      'Set up a worktree': '建工作目录',
+      Build: '动手写',
+      'Fix a bug': '修 bug',
+      Review: '审查',
+      'Check it works': '验证',
+      Ship: '提交发布',
+      'Look back': '回顾',
+    },
     less: '收起',
     auto: '自动',
     fill: '点一下也直接填进 Chat',
@@ -99,7 +118,7 @@ const STAYS = ['filling', 'no-answer', 'not-copied', 'replaced']
 const outdated = (say, since) =>
   !say || STAYS.includes(say) ? say : Date.now() - since < DOUBLE_MS ? 'replaced' : null
 
-export function createSkillsView({ el, svgIcon, morph, request, zh, recentShut }) {
+export function createSkillsView({ el, svgIcon, morph, request, zh, kept }) {
   const t = TEXT[zh ? 'zh' : 'en']
   const dayForm = new Intl.DateTimeFormat(zh ? 'zh-CN' : 'en-US', { month: 'short', day: 'numeric' })
   const dayOf = (iso) => {
@@ -253,7 +272,7 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, recentShut }
   const sayOf = ({ say, call }) =>
     say === 'filling' ? t.filling + '.'.repeat(1 + dots) : (t[say] ?? t['no-answer'])(list.paste, call)
 
-  function row(s, at, { label, day, more, sel, line = s.hint } = {}) {
+  function row(s, at, { label, aside, day, more, sel, line = s.hint } = {}) {
     const { call, other } = formsOf(s)
     const now = said.get(at)
     const word = now ? sayOf(now) : ''
@@ -271,7 +290,7 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, recentShut }
           onclick: () => ask(`use ${at}`, 'skills.use', { name: s.name }, at),
         },
         label
-          ? [el('span', { class: 'k-name' }, label), say(word || call)]
+          ? [el('span', { class: 'k-name' }, label), say(word || (aside ? about : call))]
           : [
               el(
                 'span',
@@ -343,31 +362,109 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, recentShut }
     ]
   }
 
+  // WHY: what comes with sideby is named in English; what the user wrote stays as it is.
+  const mine = () => list.workflows?.find((w) => w.id === list.workflow)?.own !== false
+  const said1 = (text, own) => (own ? text : (t.words[text] ?? text))
+
+  /** ADR-0141: one part of the list under a heading that folds it; how it was left is kept. */
+  function part(key, title, count, dflt, body) {
+    const isOpen = kept(key) ?? dflt
+    return el(
+      'section',
+      { class: 'k-sec', key: `part ${key}` },
+      el(
+        'h3',
+        null,
+        el(
+          'button',
+          {
+            class: isOpen ? 'k-part open' : 'k-part',
+            type: 'button',
+            'aria-expanded': String(isOpen),
+            onclick: press(() => {
+              kept(key, !isOpen)
+              draw()
+            }),
+          },
+          el('span', { class: 'k-chev' }, svgIcon('chevDown', 12)),
+          el('span', { class: 'k-part-name' }, title),
+          el('span', { class: 'k-count' }, String(count)),
+        ),
+      ),
+      fold(key, isOpen, el('div', { class: 'k-card' }, body)),
+    )
+  }
+
   const flow = (names) =>
     list.flow.map((b, bi) =>
-      el(
-        'section',
-        { class: 'k-sec', key: `flow ${bi}` },
-        el('h3', { class: 'k-branch' }, b.branch),
-        el(
-          'div',
-          { class: 'k-card' },
-          b.steps.map((nodes, si) => {
-            const lines = nodes.flatMap((n, ni) => step(names, n, `${bi} ${si} ${ni}`))
-            return el(
-              'div',
-              { class: 'k-step', key: `${si}` },
-              b.steps.length > 1 ? el('span', { class: 'k-no' }, String(si + 1)) : null,
-              el('div', { class: 'k-nodes' }, lines),
-            )
-          }),
-        ),
+      part(
+        `${list.workflow} ${b.branch}`,
+        said1(b.branch, mine()),
+        b.steps.reduce((n, nodes) => n + nodes.length, 0),
+        bi === 0,
+        b.steps.map((nodes, si) => {
+          const lines = nodes.flatMap((n, ni) =>
+            step(names, { ...n, label: said1(n.label, mine()) }, `${list.workflow} ${bi} ${si} ${ni}`),
+          )
+          return el(
+            'div',
+            { class: 'k-step', key: `${si}` },
+            b.steps.length > 1 ? el('span', { class: 'k-no' }, String(si + 1)) : null,
+            el('div', { class: 'k-nodes' }, lines),
+          )
+        }),
       ),
     )
 
+  let choosing = ''
+  let chooseSay = ''
+  async function choose(id) {
+    if (choosing || id === list.workflow) return
+    choosing = id
+    chooseSay = ''
+    draw()
+    const got = await request('skills.workflow', { id }).catch(() => null)
+    choosing = ''
+    if (got?.ok) take(got)
+    else chooseSay = t.workflowFailed
+    draw()
+  }
+  function chooser() {
+    const all = list.workflows ?? []
+    if (all.length < 2 && !chooseSay) return null
+    const now = choosing || list.workflow
+    return el(
+      'div',
+      { class: 'k-flow', key: 'workflow' },
+      el(
+        'label',
+        { class: 'k-pick' },
+        el('span', null, t.workflow),
+        el(
+          'select',
+          { onchange: (ev) => void choose(ev.target.value) },
+          all.map((w) =>
+            el('option', { value: w.id, selected: w.id === now }, said1(w.name, w.own && w.id !== 'mine')),
+          ),
+        ),
+        el('span', { class: 'k-chev' }, svgIcon('chevDown', 12)),
+      ),
+      chooseSay || list.flowIntro ? el('p', { class: 'k-intro' }, chooseSay || list.flowIntro) : null,
+    )
+  }
+
   function idle() {
     const names = new Map(list.skills.map((s) => [s.name, s]))
-    const used = list.skills.filter((s) => s.used)
+    // WHY: the counts can come after the list, and a part that grows in above the others would push them down.
+    if (list.ranked)
+      kept(
+        'used names',
+        list.skills
+          .filter((s) => s.used)
+          .slice(0, MOST_USED)
+          .map((s) => s.name),
+      )
+    const used = (kept('used names') ?? []).map((k) => names.get(k)).filter(Boolean)
     const card = (rows) => el('div', { class: 'k-card' }, rows)
     if (!list.flow.length && !used.length)
       return el(
@@ -376,43 +473,24 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, recentShut }
         card(list.skills.map((s) => row(s, `all ${s.name}`))),
       )
     const recent = list.recent.map((k) => names.get(k)).filter(Boolean)
-    const shut = recentShut()
     return [
-      list.flow.length
-        ? [list.flowIntro ? el('p', { class: 'k-intro' }, list.flowIntro) : null, flow(names)]
-        : el(
-            'section',
-            { class: 'k-sec', key: 'used' },
-            el('h3', null, t.mostUsed),
-            card(used.slice(0, MOST_USED).map((s) => row(s, `used ${s.name}`))),
-          ),
+      used.length >= FEW_USED || !list.flow.length
+        ? part(
+            'used',
+            t.mostUsed,
+            used.length,
+            true,
+            used.map((s) => row(s, `used ${s.name}`, { label: formsOf(s).call, aside: true })),
+          )
+        : null,
+      list.flow.length ? [chooser(), flow(names)] : null,
       recent.length
-        ? el(
-            'section',
-            { class: 'k-sec', key: 'recent' },
-            el(
-              'div',
-              { class: 'k-head' },
-              el('h3', null, t.recent),
-              el(
-                'button',
-                {
-                  class: 'k-more',
-                  type: 'button',
-                  'aria-expanded': String(!shut),
-                  onclick: press(() => {
-                    recentShut(!shut)
-                    draw()
-                  }),
-                },
-                shut ? t.show : t.hide,
-              ),
-            ),
-            fold(
-              'recent',
-              !shut,
-              card(recent.map((s) => row(s, `recent ${s.name}`, { day: dayOf(s.installedAt) }))),
-            ),
+        ? part(
+            'recent',
+            t.recent,
+            recent.length,
+            !list.flow.length,
+            recent.map((s) => row(s, `recent ${s.name}`, { day: dayOf(s.installedAt) })),
           )
         : null,
     ]

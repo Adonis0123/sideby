@@ -10,6 +10,13 @@ import { isPlainObject } from './leaf-util.ts'
 import { tildify } from './paths.ts'
 import { hostModes, SKILL_DELIVERIES } from './skill-delivery.ts'
 import { checkoutOf, type SessionSkills, SKILL_NAME } from './skill-scopes.ts'
+import {
+  HINT_WORKFLOW,
+  offeredWorkflows,
+  type SkillWorkflow,
+  type SkillWorkflowRow,
+  workflowRow,
+} from './skill-workflows.ts'
 
 export const SKILL_HINT_FILE = 'skill-hints.json'
 
@@ -125,6 +132,7 @@ export interface SkillGuide {
 }
 
 export interface SkillHints extends SkillGuide {
+  flowName?: string
   state: 'missing' | 'read' | 'invalid'
   skills: Map<string, SkillHint>
   problem?: string
@@ -215,7 +223,8 @@ export function parseSkillHints(text: string): SkillHints {
     if (moments.length) hint.moments = moments
     skills.set(name, hint)
   }
-  return { state: 'read', skills, ...parseGuide(j) }
+  const flowName = typeof j.flowName === 'string' ? oneLine(j.flowName, MAX_SCENE) : ''
+  return { state: 'read', skills, ...(flowName ? { flowName } : {}), ...parseGuide(j) }
 }
 
 /** WHY: a folder may hold anything, a FIFO included: the first `max` bytes of a regular file, links followed; `size` is the whole file's. */
@@ -248,6 +257,48 @@ export async function readSkillHints(file: string): Promise<SkillHints> {
   } catch (err) {
     return gone(err) ? { state: 'missing', skills: new Map() } : bad(`it could not be read (${codeOf(err)})`)
   }
+}
+
+const WORKFLOW_FILE = /^([a-z0-9][a-z0-9-]{0,39})\.json$/
+const MAX_WORKFLOWS = 50
+
+/** ADR-0141: the user's own workflows, one file each, by file name; a bad one is told and skipped. */
+async function readWorkflows(dir: string, show: (p: string) => string, problems: string[]) {
+  const names = await readdir(dir).catch((err) => {
+    if (!gone(err)) problems.push(`${show(dir)} could not be read (${codeOf(err)})`)
+    return [] as string[]
+  })
+  const files = names.filter((n) => WORKFLOW_FILE.test(n)).sort()
+  const all = await Promise.all(
+    files.slice(0, MAX_WORKFLOWS).map(async (file): Promise<SkillWorkflow | null> => {
+      const bad = (why: string) => {
+        problems.push(`${show(join(dir, file))} is not used: ${why}. Fix it or delete it`)
+        return null
+      }
+      try {
+        const { text: raw, size } = await readHead(join(dir, file), HINT_FILE_BYTES)
+        if (size > HINT_FILE_BYTES) return bad('it is larger than 1 MB')
+        const j: unknown = JSON.parse(raw)
+        if (!isPlainObject(j) || j.schemaVersion !== 1) return bad('its schemaVersion is not 1')
+        const { flow = [], flowIntro } = parseGuide(j)
+        if (!flow.length) return bad('it has no "flow"')
+        const id = WORKFLOW_FILE.exec(file)![1]!
+        if (id === 'auto') return bad('"auto" stands for the one sideby picks; give the file another name')
+        return {
+          id,
+          name: text(j.name, MAX_SCENE) || id,
+          own: true,
+          flow,
+          ...(flowIntro ? { flowIntro } : {}),
+        }
+      } catch (err) {
+        return bad(
+          err instanceof SyntaxError ? 'it is not valid JSON' : `it could not be read (${codeOf(err)})`,
+        )
+      }
+    }),
+  )
+  return all.filter((w): w is SkillWorkflow => w !== null)
 }
 
 interface Found extends SkillFront {
@@ -405,6 +456,9 @@ export interface SkillListFamily {
 }
 
 export interface SkillList extends SkillGuide {
+  /** ADR-0141: the workflow `flow` is of, and all that can be chosen here; absent without any. */
+  workflow?: string
+  workflows?: SkillWorkflowRow[]
   family?: string
   dir: { path: string; checkout?: string }
   families: SkillListFamily[]
@@ -422,6 +476,8 @@ export interface SkillListInput {
   /** The one Host asked about: its copy describes a row, and without `all` only what it loads is listed. */
   only?: string
   all?: boolean
+  /** ADR-0141: config `skillWorkflow`. */
+  workflow?: string
   session: SessionSkills
 }
 
@@ -467,7 +523,11 @@ export async function listSkills(o: SkillListInput): Promise<SkillList> {
   const scan = reader(problems, o.home)
   const show = (p: string) => tildify(p, o.home)
   const hintPath = join(o.configDir, SKILL_HINT_FILE)
-  const [{ checkout, dirs }, hints] = await Promise.all([foldersUp(o.dir), readSkillHints(hintPath)])
+  const [{ checkout, dirs }, hints, files] = await Promise.all([
+    foldersUp(o.dir),
+    readSkillHints(hintPath),
+    readWorkflows(join(o.configDir, 'workflows'), show, problems),
+  ])
   if (hints.problem)
     problems.push(
       `${show(hintPath)} is not used: ${hints.problem}. Fix it or delete it; skills show their own descriptions meanwhile`,
@@ -572,12 +632,45 @@ export async function listSkills(o: SkillListInput): Promise<SkillList> {
       shown.has(name) ? [...r.all.map((f) => [f.folder, name] as const), [name, name] as const] : [],
     ),
   )
+  const { flow: hintFlow = [], flowIntro, scenes } = hints
+  const own: SkillWorkflow[] = [
+    ...(hintFlow.length && !files.some((w) => w.id === HINT_WORKFLOW)
+      ? [
+          {
+            id: HINT_WORKFLOW,
+            name: hints.flowName ?? 'My workflow',
+            own: true,
+            flow: hintFlow,
+            ...(flowIntro ? { flowIntro } : {}),
+          },
+        ]
+      : []),
+    ...files,
+  ]
+  const usable = skills.filter((s) =>
+    Object.values(s.families).some((f) => f.invocation && f.state !== 'off'),
+  )
+  const offered = offeredWorkflows(
+    own,
+    usable.map((s) => s.name),
+    (g) => guideOf(g, found),
+  )
+  // WHY: a chosen workflow may hold nothing in this folder and be right in the next, so the choice itself stays.
+  const current = offered.find((w) => w.id === o.workflow) ?? offered[0]
   return {
     ...(o.only ? { family: o.only } : {}),
     dir: { path: show(o.dir), ...(checkout ? { checkout: show(checkout) } : {}) },
     families: o.hosts.flatMap((h) => families.filter((f) => f.id === h.id)),
     skills: skills.sort((a, b) => byDay(a, b) || place(a) - place(b) || byText(a.name, b.name)),
-    ...guideOf(hints, found),
+    ...guideOf({ ...(scenes ? { scenes } : {}) }, found),
+    ...(current
+      ? {
+          workflow: current.id,
+          workflows: offered.map(workflowRow),
+          flow: current.flow,
+          ...(current.flowIntro ? { flowIntro: current.flowIntro } : {}),
+        }
+      : {}),
     elsewhere: all.length - skills.length,
     hintFile: { path: show(hintPath), state: hints.state },
     problems,

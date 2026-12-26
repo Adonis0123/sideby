@@ -963,7 +963,8 @@ function loadPrefs() {
     return {
       mode: raw.mode === 'live' ? 'live' : 'history',
       skills: raw.skills === true,
-      skillsRecentShut: raw.skillsRecentShut === true,
+      /** ADR-0141: which parts of the Skills list are open, by part, and the names used most last time. */
+      skillsKept: raw.skillsKept && typeof raw.skillsKept === 'object' ? raw.skillsKept : {},
       /** Whether rows had follow-up skills last time: then a line is kept for them before they are read. */
       chips: raw.chips !== false,
       liveScope: ['all', 'here', 'attn', 'new'].includes(raw.liveScope) ? raw.liveScope : 'all',
@@ -984,7 +985,7 @@ function loadPrefs() {
     return {
       mode: 'history',
       skills: false,
-      skillsRecentShut: false,
+      skillsKept: {},
       chips: true,
       liveScope: 'all',
       since: '30d',
@@ -1682,12 +1683,12 @@ function buildShell() {
     morph,
     request: (name, params) => orca.plugin.request(name, params),
     zh: ZH,
-    recentShut: (shut) => {
-      if (typeof shut === 'boolean') {
-        prefs.skillsRecentShut = shut
+    kept: (key, value) => {
+      if (value !== undefined && JSON.stringify(value) !== JSON.stringify(prefs.skillsKept[key])) {
+        prefs.skillsKept[key] = value
         savePrefs()
       }
-      return prefs.skillsRecentShut
+      return prefs.skillsKept[key]
     },
   })
   root.replaceChildren(

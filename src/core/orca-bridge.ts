@@ -646,6 +646,13 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
         })
       }
 
+      // ADR-0141: the choice is config `skillWorkflow`, the same for every list.
+      case 'skills.workflow': {
+        const [cwd, id] = [str(params, 'cwd'), str(params, 'id')]
+        if (!id) throw new Error('"id" is required')
+        return rt.skillWorkflow({ dir: cwd ? resolve(untildify(cwd, home)) : home, id, apply: true })
+      }
+
       // ADR-0135: how often each of `names` was called and when last; asked after the list, never with it.
       case 'skills.usage': {
         const names = Array.isArray(params.names)

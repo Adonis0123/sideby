@@ -3022,6 +3022,15 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           return rt.skillList({ dir: rt.paths.home })
         }),
     },
+    '/api/skills/workflow': {
+      writes: () => true,
+      async run(body) {
+        const id = optString(body, 'id')
+        if (!id) throw new HttpError(400, '"id" is required')
+        const rt = await getRuntime()
+        return rt.skillWorkflow({ dir: rt.paths.home, id, apply: true })
+      },
+    },
     '/api/skills/usage': {
       writes: () => false,
       queued: false,
