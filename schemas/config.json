@@ -514,6 +514,14 @@
       "pattern": "^[a-z0-9][a-z0-9-]{0,39}$",
       "description": "The workflow the Skills lists show, by its id in `sideby skills workflow` (spec §3.61, ADR-0141). Not set, or not usable in a folder: your own, else one that fits the skills you have."
     },
+    "manualSkills": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+      },
+      "description": "Skills only you call (spec §3.63, ADR-0143), by the names `sideby skills list` shows. A Claude Code session sideby starts, in any folder, does not show them to the AI (`skillOverrides: user-invocable-only`); `/<name>` still runs them. Other tools still see them. A name with no skill on disk is ignored. Change it with `sideby skills manual`."
+    },
     "repoSkills": {
       "type": "array",
       "items": {

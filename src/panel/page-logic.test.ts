@@ -4,6 +4,7 @@ import { inCase } from '../case-test-helpers.ts'
 import { advisorPending } from '../core/advisor.ts'
 import { ALIAS_NAME, RESERVED_ALIASES } from '../core/config.ts'
 import { remoteControlTodo } from '../core/remote-control.ts'
+import type { SkillWhy } from '../core/skill-list.ts'
 import { checkHotkey } from '../menubar/hotkey.ts'
 import { MESSAGES } from './i18n.ts'
 import { renderPage } from './page.ts'
@@ -3896,8 +3897,8 @@ describe('skills (ADR-0135)', () => {
       scene: 'Ship',
       moments: ['returned', 'turn-finished'],
     }),
-    row('deploy', { scene: 'Ship', manual: true, installedAt: ago(3), moments: ['returned'] }),
-    row('code-review', { scene: 'Read', installedAt: ago(40) }),
+    row('deploy', { scene: 'Ship', manualBy: 'own', installedAt: ago(3), moments: ['returned'] }),
+    row('code-review', { scene: 'Read', manualBy: 'user', installedAt: ago(40) }),
     row('plan', {
       installedAt: ago(2),
       families: { claude: { state: 'missing', why: 'folders' }, codex: on },
@@ -3910,12 +3911,29 @@ describe('skills (ADR-0135)', () => {
 
   it('groups by scene, counts each filter, and searches name, hint and scene, best match first', () => {
     const all = skillView(list, { used, order: used, now })
+    assert.deepEqual(
+      all.called.map((i) => i.s.name),
+      ['code-review', 'deploy'],
+      'what only the user calls, their own choice first, is listed once more (ADR-0143)',
+    )
     assert.deepEqual(names(all), [
       ['Ship', 'review deploy'],
       ['Read', 'code-review'],
       ['', 'plan gone'],
     ])
-    assert.deepEqual(all.counts, { all: 5, usable: 4, manual: 1, untried: 2, recent: 1 })
+    assert.deepEqual(all.counts, { all: 5, usable: 4, manual: 2, untried: 2, recent: 1 })
+    const whys: Record<SkillWhy | 'ai' | 'none', true> = {
+      folders: true,
+      header: true,
+      scope: true,
+      repo: true,
+      excluded: true,
+      manual: true,
+      ai: true,
+      none: true,
+    }
+    for (const messages of [MESSAGES.en, MESSAGES.zh] as Record<string, string>[])
+      for (const why of Object.keys(whys)) assert.ok(messages[`skp.off.${why}`], `a sentence for ${why}`)
     const claude = skillView(list, { used, now, family: 'claude', filter: 'usable' })
     assert.equal(claude.shown, 3, 'one the Family does not load is not usable there')
     assert.equal(skillView(list, { used: null, now }).counts.untried, 0, 'untried needs Session History')

@@ -90,6 +90,10 @@ const SkillWorkflowRow = Type.Object({
   own: Type.Boolean({ description: 'Yours, not one that comes with sideby.' }),
   skills: Type.Integer({ description: 'How many skills it holds here.' }),
 })
+const ManualBy = Type.Union([Type.Literal('own'), Type.Literal('user')], {
+  description:
+    'ADR-0143: only the user calls it: its SKILL.md says so (`own`, which wins), or config `manualSkills` does (`user`).',
+})
 const PendingDecision = Type.Object({
   id: Str,
   at: Type.String({ description: 'When it was kept; ISO.' }),
@@ -3367,6 +3371,46 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
     },
     { title: 'sideby skills workflow --json' },
   ),
+  'skills-manual': Type.Object(
+    {
+      schemaVersion: Version,
+      action: Type.Literal('manual'),
+      chosen: Type.Array(Str, { description: 'config `manualSkills` as it is now.' }),
+      skills: Type.Array(
+        Type.Object({
+          name: Str,
+          manualBy: ManualBy,
+          hides: Type.Record(Str, Type.Boolean(), {
+            description: 'By Family id, each Host that loads it: whether its AI does not see it.',
+          }),
+        }),
+        { description: 'Every manual skill found in the folder.' },
+      ),
+      notHere: Type.Array(Str, {
+        description: 'Names in `chosen` with no skill in the folder; ignored there.',
+      }),
+      names: Type.Optional(
+        Type.Array(Str, { description: 'The skills asked for, as `skills list` names them.' }),
+      ),
+      off: Type.Optional(Type.Boolean({ description: '`--off`: the AI may use them too.' })),
+      changes: Type.Optional(Type.Array(Str, { description: 'Those of `names` that change, or changed.' })),
+      changesInfo: Type.Optional(
+        Type.Array(
+          Type.Object({
+            name: Str,
+            hides: Type.Record(Str, Type.Boolean(), {
+              description:
+                'By Family id, each Host that loads it: whether its AI does not see it after the change.',
+            }),
+          }),
+          { description: 'What the change does to each of `changes`, a preview too.' },
+        ),
+      ),
+      changed: Type.Boolean(),
+      applied: Type.Boolean(),
+    },
+    { title: 'sideby skills manual --json' },
+  ),
   'skill-workflow': Type.Object(
     {
       schemaVersion: Version,
@@ -3442,6 +3486,7 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
             }),
           ),
           manual: Type.Boolean({ description: 'Its SKILL.md says only the user calls it.' }),
+          manualBy: Type.Optional(ManualBy),
           aiOnly: Type.Boolean({ description: 'Its SKILL.md says only the AI calls it.' }),
           inProject: Type.Boolean({ description: 'Found in a folder of the project.' }),
           origins: Type.Array(Str, { description: 'Every folder it was found in; the first describes it.' }),
@@ -3457,10 +3502,10 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
               ),
               why: Type.Optional(
                 Type.Union(
-                  ['folders', 'header', 'scope', 'repo', 'excluded'].map((k) => Type.Literal(k)),
+                  ['folders', 'header', 'scope', 'repo', 'excluded', 'manual'].map((k) => Type.Literal(k)),
                   {
                     description:
-                      'Why it is not `listed`: `folders`: in none this Host reads; `header`: its SKILL.md lacks the header or description this Host needs; `scope`: a Skill Scope; `repo`: config `repoSkills`; `excluded`: an `exclude` list the Host reads.',
+                      'Why it is not `listed`: `folders`: in none this Host reads; `header`: its SKILL.md lacks the header or description this Host needs; `scope`: a Skill Scope; `repo`: config `repoSkills`; `excluded`: an `exclude` list the Host reads; `manual`: config `manualSkills`.',
                   },
                 ),
               ),
@@ -3470,6 +3515,12 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
               say: Type.Optional(Type.String({ description: "The hint file's example as typed there." })),
               manual: Type.Optional(
                 Type.Literal(true, { description: 'This Host waits for the user to call it.' }),
+              ),
+              hides: Type.Optional(
+                Type.Boolean({
+                  description:
+                    'Only with `manualBy`: whether the AI there does not see it (config `manualSkills`: in sessions sideby starts).',
+                }),
               ),
             }),
             { description: 'By Family id, each known Host in `families`.' },
@@ -3721,6 +3772,9 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
         }),
         { description: 'Config `repoSkills` (spec §3.50, ADR-0107), in order; empty when none is set.' },
       ),
+      manualSkills: Type.Array(Str, {
+        description: 'Config `manualSkills` (spec §3.63, ADR-0143): the skills only the user calls.',
+      }),
       repoFiles: Type.Array(RepoFilesPlanJson(true), {
         description:
           'ADR-0120: for each `repoSkills` root that is a git repository, each Host that reads a skill file from the checkouts (Antigravity CLI) and that file in each checkout.',
@@ -3778,12 +3832,16 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
             Type.Union([Type.Literal('name-only'), Type.Literal('user-invocable-only'), Type.Literal('off')]),
             {
               description:
-                "Claude Code's `skillOverrides` a session sideby starts there gets: `hidden` at `off`, on-demand skills at `others`, `collapse` at its modes, the strictest winning (ADR-0108).",
+                "Claude Code's `skillOverrides` a session sideby starts there gets: `hidden` at `off`, on-demand skills at `others`, `collapse` at its modes, `manual` at `user-invocable-only`, the strictest winning (ADR-0108, ADR-0143).",
             },
           ),
+          manual: Type.Array(Str, {
+            description:
+              'Those of `overrides` that are there because of config `manualSkills`, by folder name, sorted; found in the folders a session of the main Claude account reads.',
+          }),
           codexOff: Type.Array(Str, {
             description:
-              'Skills a Codex session sideby starts there gets as `enabled=false`, sorted: every one of `overrides` but a name-only skill the checkout does not ship (ADR-0108).',
+              'Skills a Codex session sideby starts there gets as `enabled=false`, sorted: every one of `overrides` but a name-only skill the checkout does not ship (ADR-0108) and what only `manualSkills` asks for (ADR-0143).',
           }),
           hosts: Type.Array(
             Type.Object({

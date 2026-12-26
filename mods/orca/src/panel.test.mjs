@@ -826,3 +826,46 @@ test('a waiting row sends the skill of the chip once, to its own session, and of
     performance.now = now
   }
 })
+
+test('taking a skill out of "Only when you call it" names only the AIs that see it again (ADR-0143)', async () => {
+  const base = makeBaseResponses()
+  const list = {
+    ok: true,
+    ranked: true,
+    place: '/work/app',
+    skills: [
+      {
+        name: 'deploy',
+        calls: { claude: '/deploy', grok: '/deploy', codex: '$deploy' },
+        hint: 'Ship it',
+        used: false,
+        manualBy: 'user',
+        hides: { claude: true, grok: true, codex: false },
+      },
+    ],
+    flow: [],
+    recent: [],
+  }
+  const cases = [
+    [{ claude: true, grok: true, codex: false }, /This only takes the mark off/, /sees? deploy again/],
+    [{ claude: true, grok: false, codex: false }, /on, Grok Build sees deploy again/, /Claude Code/],
+  ]
+  for (const [hides, want, not] of cases) {
+    const { root } = await mountPanel(async (method) =>
+      method === 'skills.list'
+        ? list
+        : method === 'skills.manual'
+          ? { ok: true, hides }
+          : (base[method] ?? { ok: true }),
+    )
+    root.querySelectorAll('.sb-seg-btn')[2].click()
+    await flushMicrotasks(20)
+    root.querySelector('button.k-eye').click()
+    await flushMicrotasks(20)
+    const said = root.querySelector('.k-ask').textContent
+    assert.match(said, want)
+    assert.doesNotMatch(said, not)
+    activeCleanup()
+    activeCleanup = null
+  }
+})

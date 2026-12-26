@@ -81,9 +81,11 @@ The search index holds titles, projects, your prompts and the replies, never too
 
 ## Skills
 
-The **Skills** page lists every skill you have, for every AI: when to use it and what to type. Click a call such as `/deploy` or `$deploy` to copy it. Type what you want to do in the search box, or narrow the list to the ones you call yourself (**Manual**), the ones you called lately (**Recent**) or the ones you added and never tried (**Not tried**). A skill that an AI does not load says why.
+The **Skills** page lists every skill you have, for every AI: when to use it and what to type. Click a call such as `/deploy` or `$deploy` to copy it. Type what you want to do in the search box, or narrow the list to the ones you called lately (**Recent**) or the ones you added and never tried (**Not tried**). A skill that an AI does not load says why.
 
 **Workflow in Orca** chooses the steps that the **Skills** tab in Orca shows. In that tab, a click puts a skill where you type.
+
+**Only when you call it** holds the skills that the AI does not pick by itself. To move a skill there or back, click the eye at the end of its row. See [which AIs hide it](skills.md#what-each-ai-does-with-it).
 
 [Skills and workflows](skills.md) covers all of it: the tab in Orca, switching and writing workflows, better lines for your skills, and what to do when something does not show.
 

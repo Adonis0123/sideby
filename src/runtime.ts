@@ -62,6 +62,7 @@ import {
   editConfigDisplay,
   editConfigOrca,
   editConfigQuotaCheck,
+  editManualSkills,
   editSkillWorkflow,
   familyArgsOf,
   type HandoffSettings,
@@ -252,7 +253,7 @@ import {
   SKILL_DELIVERIES,
   type SkillHost,
 } from './core/skill-delivery.ts'
-import { listSkills, type SkillList } from './core/skill-list.ts'
+import { listSkills, manualSkills, type SkillList, skillFoldersNamed } from './core/skill-list.ts'
 import {
   type RepoLayer,
   type RepoSkills,
@@ -842,6 +843,8 @@ export interface Runtime {
   skillScopes(dir?: string): Promise<{
     scopes: SkillScope[]
     repoSkills: RepoLayer[]
+    /** ADR-0143: config `manualSkills`; with `dir`, `skills.manual` are those a session of the main Claude Account finds. */
+    manualSkills: string[]
     /** ADR-0120: for each `repoSkills` entry in order, each repo-file Host's plan for its root (null outside git). */
     repoFiles: (RepoFilesPlan | null)[][]
     dir?: { path: string; skills: SessionSkills; hosts: SkillHost[] }
@@ -861,6 +864,13 @@ export interface Runtime {
     /** An undo: the choice before may be one that holds nothing in `dir`. */
     restore?: boolean
   }): Promise<SkillWorkflowChoice>
+  /**
+   * ADR-0143: the skills only the user calls (spec §3.63). With `names`, what making them manual (or with `off` the
+   * AI's too) changes, and with `apply` config `manualSkills`.
+   */
+  skillManual(
+    o: import('./core/skill-list.ts').ManualSkillsOptions,
+  ): Promise<import('./core/skill-list.ts').ManualSkills>
   /**
    * ADR-0136: calls the skill `name` in these sessions (spec §3.62) by typing the Host's own call and Enter into each
    * one's Orca terminal. Without `apply` only the plan. `known` is the listing the user picked from; `orca` replaces
@@ -1377,6 +1387,7 @@ export async function createRuntime(
   const skillScopesPrepared = async (p: PreparedLaunch): Promise<SessionHookPart | null> => {
     const scopes = config.skillScopes ?? []
     const repos = config.repoSkills ?? []
+    const manual = config.manualSkills ?? []
     const d = deliveryOf(p.family.id)
     const cwd = opts.trust?.cwd?.() ?? process.cwd()
     // ADR-0120: any Launch sideby prepares in an applied repository brings the repo-file Hosts' files of that checkout
@@ -1384,13 +1395,18 @@ export async function createRuntime(
     const folder = d ? d.folder(p.args, cwd) : cwd
     for (const r of SKILL_DELIVERIES)
       if (r.via === 'repo-file') await refreshAtLaunch(r, scopes, repos, folder, paths.home)
-    if ((!scopes.length && !repos.length) || !d || d.via !== 'session') return null
-    const v = await sessionSkills(scopes, repos, folder, paths.home).catch(() => null)
+    if ((!scopes.length && !repos.length && !manual.length) || !d || d.via !== 'session') return null
+    // ADR-0143: only Claude Code can hide a skill and leave it to the user, so only there are the names looked up.
+    const own = p.family.id === 'claude' ? await manualFolders(manual, p.account.dir, folder) : []
+    const v = await sessionSkills(scopes, repos, folder, paths.home, own).catch(() => null)
     const modes = v ? hostModes(v, d) : {}
     if (!v || !Object.keys(modes).length) return null
     if (d.userSets(p.args)) {
       const hidden = v.scope.status === 'hide' ? v.scope.skills.length : 0
-      addNotice(p, skillScopeOwnLines(p.env, d.own, hidden, v.onDemand.length, v.collapsed.length))
+      addNotice(
+        p,
+        skillScopeOwnLines(p.env, d.own, hidden, v.onDemand.length, v.collapsed.length, v.manual.length),
+      )
       return null
     }
     return skillScopeHookPart(modes, Object.keys(modes))
@@ -1403,13 +1419,19 @@ export async function createRuntime(
       config.skillScopes = fresh.skillScopes
       config.repoSkills = fresh.repoSkills
       config.skillWorkflow = fresh.skillWorkflow
+      config.manualSkills = fresh.manualSkills
     }
     return {
       scopes: config.skillScopes ?? [],
       repos: (config.repoSkills ?? []) as RepoSkills[],
       workflow: config.skillWorkflow,
+      manual: config.manualSkills ?? [],
     }
   }
+
+  /** ADR-0143: the folders of the manual skills a Claude Code session of one Account finds in `dir`; none on any doubt. */
+  const manualFolders = (names: readonly string[], account: string, dir: string) =>
+    skillFoldersNamed('claude', names, { home: paths.home, account, dir }).catch(() => [])
 
   /** What Doctor's Shared Project Memory check and Fix use (spec §3.44, ADR-0081). */
   const memoryCtx = async (): Promise<MemoryDoctorContext> => {
@@ -3119,6 +3141,7 @@ export async function createRuntime(
         config.progress = fresh.progress
         config.skillScopes = fresh.skillScopes
         config.repoSkills = fresh.repoSkills
+        config.manualSkills = fresh.manualSkills
       }
       const all = await accounts()
       const inputs = launchInputs(ref, all, userArgs, command)
@@ -4228,7 +4251,7 @@ export async function createRuntime(
       return { on: config.claude?.shareMemory === true, folded: await readFolds(paths.stateDir) }
     },
     async skillScopes(dir) {
-      const { scopes, repos } = await skillConfig()
+      const { scopes, repos, manual } = await skillConfig()
       const fileHosts = SKILL_DELIVERIES.filter((d): d is RepoFileDelivery => d.via === 'repo-file')
       const [repoSkills, repoFiles] = await Promise.all([
         repoLayers(repos, paths.home),
@@ -4243,8 +4266,10 @@ export async function createRuntime(
           }),
         ),
       ])
-      if (dir === undefined) return { scopes, repoSkills, repoFiles }
-      const skills = await sessionSkills(scopes, repos, dir, paths.home)
+      if (dir === undefined) return { scopes, repoSkills, repoFiles, manualSkills: manual }
+      const claude = families.get('claude')
+      const folders = claude ? await manualFolders(manual, mainDirOf(claude, paths.home), dir) : []
+      const skills = await sessionSkills(scopes, repos, dir, paths.home, folders)
       const hosts = SKILL_DELIVERIES.map(
         (d): SkillHost => ({
           family: d.family,
@@ -4253,7 +4278,7 @@ export async function createRuntime(
           modes: hostModes(skills, d),
         }),
       )
-      return { scopes, repoSkills, repoFiles, dir: { path: dir, skills, hosts } }
+      return { scopes, repoSkills, repoFiles, manualSkills: manual, dir: { path: dir, skills, hosts } }
     },
     async skillList(o) {
       const named = o.account === undefined ? undefined : await rt.resolve(o.account)
@@ -4263,26 +4288,30 @@ export async function createRuntime(
           `${named.ref} is not a ${familyOf(o.family).title} account; leave out --family, or name one of its accounts.`,
           { code: 'wrong-family' },
         )
-      const [all, { scopes, repos, workflow }] = await Promise.all([accounts(), skillConfig()])
+      const [all, { scopes, repos, workflow, manual }] = await Promise.all([accounts(), skillConfig()])
       const used = [...families.values()].filter((f) => f.id === only || all.some((a) => a.family === f.id))
       const shown = used.length ? used : [...families.values()]
+      const hosts = shown.map((f) => {
+        const a = named?.family === f.id ? named : all.find((x) => x.family === f.id && x.isMain)
+        return {
+          id: f.id,
+          title: f.title,
+          account: a?.ref ?? `${f.id}:main`,
+          accountDir: a?.dir ?? mainDirOf(f, paths.home),
+        }
+      })
+      const claude = hosts.find((x) => x.id === 'claude')
+      const folders = claude ? await manualFolders(manual, claude.accountDir, o.dir) : []
       return listSkills({
         home: paths.home,
         configDir: paths.configDir,
         dir: o.dir,
-        hosts: shown.map((f) => {
-          const a = named?.family === f.id ? named : all.find((x) => x.family === f.id && x.isMain)
-          return {
-            id: f.id,
-            title: f.title,
-            account: a?.ref ?? `${f.id}:main`,
-            accountDir: a?.dir ?? mainDirOf(f, paths.home),
-          }
-        }),
+        hosts,
         ...(only ? { only } : {}),
         ...(o.all ? { all: true } : {}),
         ...(workflow ? { workflow } : {}),
-        session: await sessionSkills(scopes, repos, o.dir, paths.home),
+        manual,
+        session: await sessionSkills(scopes, repos, o.dir, paths.home, folders),
       })
     },
     async skillWorkflow(o) {
@@ -4317,6 +4346,16 @@ export async function createRuntime(
         changed: wrote,
         applied: wrote,
       }
+    },
+    async skillManual(o) {
+      return manualSkills(
+        {
+          list: () => rt.skillList({ dir: o.dir, all: true, ...(o.account ? { account: o.account } : {}) }),
+          chosen: async () => (await skillConfig()).manual,
+          save: (edit) => editManualSkills(paths.configFile, edit),
+        },
+        o,
+      )
     },
     async skillSend({ caller, known, orca, ...o }) {
       const { sendSkill } = await import('./core/skill-send.ts')

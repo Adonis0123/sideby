@@ -3031,6 +3031,22 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         return rt.skillWorkflow({ dir: rt.paths.home, id, apply: true, restore: body.undo === true })
       },
     },
+    // ADR-0143: without `confirm` what a move changes, with it the move; the answer then brings the list as it is after
+    // the write, so the page draws the move in one step.
+    '/api/skills/manual': {
+      writes: (body) => body.confirm === true,
+      async run(body) {
+        const { names } = body
+        if (!Array.isArray(names) || !names.length || names.some((n) => typeof n !== 'string' || !n))
+          throw new HttpError(400, '"names" must be a list of skill names')
+        const rt = await getRuntime()
+        const dir = rt.paths.home
+        const off = body.off === true
+        const apply = body.confirm === true
+        const r = await rt.skillManual({ dir, names, off, apply, restore: body.undo === true })
+        return apply ? { ...r, list: await rt.skillList({ dir }) } : r
+      },
+    },
     '/api/skills/usage': {
       writes: () => false,
       queued: false,

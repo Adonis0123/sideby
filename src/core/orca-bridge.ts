@@ -653,6 +653,23 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
         return rt.skillWorkflow({ dir: cwd ? resolve(untildify(cwd, home)) : home, id, apply: true })
       }
 
+      // ADR-0143: moves skills to "only when you call it" and back (config `manualSkills`); without `apply` only what
+      // would change. An undo is the same call the other way with `restore`.
+      case 'skills.manual': {
+        const [cwd, account] = [str(params, 'cwd'), str(params, 'account')]
+        const names = Array.isArray(params.names)
+          ? params.names.filter((x): x is string => typeof x === 'string').slice(0, 200)
+          : []
+        return rt.skillManual({
+          dir: cwd ? resolve(untildify(cwd, home)) : home,
+          names,
+          off: bool(params, 'off'),
+          apply: bool(params, 'apply'),
+          restore: bool(params, 'restore'),
+          ...(account ? { account } : {}),
+        })
+      }
+
       // ADR-0135: how often each of `names` was called and when last; asked after the list, never with it.
       case 'skills.usage': {
         const names = Array.isArray(params.names)

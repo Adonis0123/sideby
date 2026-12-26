@@ -7,6 +7,7 @@
     "action",
     "scopes",
     "repoSkills",
+    "manualSkills",
     "repoFiles",
     "families",
     "dir"
@@ -129,6 +130,13 @@
       },
       "description": "Config `repoSkills` (spec §3.50, ADR-0107), in order; empty when none is set."
     },
+    "manualSkills": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Config `manualSkills` (spec §3.63, ADR-0143): the skills only the user calls."
+    },
     "repoFiles": {
       "type": "array",
       "items": {
@@ -227,6 +235,7 @@
         "path",
         "hidden",
         "overrides",
+        "manual",
         "codexOff",
         "hosts"
       ],
@@ -343,14 +352,21 @@
               ]
             }
           },
-          "description": "Claude Code's `skillOverrides` a session sideby starts there gets: `hidden` at `off`, on-demand skills at `others`, `collapse` at its modes, the strictest winning (ADR-0108)."
+          "description": "Claude Code's `skillOverrides` a session sideby starts there gets: `hidden` at `off`, on-demand skills at `others`, `collapse` at its modes, `manual` at `user-invocable-only`, the strictest winning (ADR-0108, ADR-0143)."
+        },
+        "manual": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Those of `overrides` that are there because of config `manualSkills`, by folder name, sorted; found in the folders a session of the main Claude account reads."
         },
         "codexOff": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "description": "Skills a Codex session sideby starts there gets as `enabled=false`, sorted: every one of `overrides` but a name-only skill the checkout does not ship (ADR-0108)."
+          "description": "Skills a Codex session sideby starts there gets as `enabled=false`, sorted: every one of `overrides` but a name-only skill the checkout does not ship (ADR-0108) and what only `manualSkills` asks for (ADR-0143)."
         },
         "hosts": {
           "type": "array",

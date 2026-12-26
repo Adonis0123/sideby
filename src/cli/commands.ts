@@ -6975,13 +6975,16 @@ export async function cmdSkills(a: ParsedArgs, io: Io): Promise<number> {
   if (a.positionals[0] === 'apply') return cmdSkillsApply(a, io)
   if (a.positionals[0] === 'list') return cmdSkillsList(a, io)
   if (a.positionals[0] === 'workflow') return cmdSkillsWorkflow(a, io)
+  if (a.positionals[0] === 'manual') return cmdSkillsManual(a, io)
   const usage =
-    'usage: sideby skills [--dir <path>] [--json] | sideby skills list [--dir <path>] [--family <id>] [--account <a>] [--untried] [--limit <n>] | sideby skills workflow [<id>|auto] [--dir <path>] [--yes] | sideby skills apply [--dir <path>] [--off] [--yes]'
+    'usage: sideby skills [--dir <path>] [--json] | sideby skills list [--dir <path>] [--family <id>] [--account <a>] [--untried] [--limit <n>] | sideby skills workflow [<id>|auto] [--dir <path>] [--yes] | sideby skills manual [<name>...] [--off] [--yes] | sideby skills apply [--dir <path>] [--off] [--yes]'
   if (a.positionals.length || a.rest.length) throw new UsageError(usage)
   for (const k of ['family', 'account', 'limit', 'untried'])
     if (a.flags.has(k)) throw new UsageError(`--${k} goes with \`sideby skills list\`; ${usage}`)
   if (a.flags.has('yes') || a.flags.has('off'))
-    throw new UsageError(`--yes and --off go with \`sideby skills apply\`; ${usage}`)
+    throw new UsageError(
+      `--yes and --off go with \`sideby skills manual\` or \`sideby skills apply\`; ${usage}`,
+    )
   const dirFlag = a.flags.get('dir')
   if (dirFlag === true) throw new UsageError(`--dir takes a folder; ${usage}`)
   const [rt, { SKILL_SCOPE_FAMILIES }] = await Promise.all([
@@ -6991,7 +6994,7 @@ export async function cmdSkills(a: ParsedArgs, io: Io): Promise<number> {
   const show = (p: string) => tilde(p, rt.paths.home)
   const dir = typeof dirFlag === 'string' ? resolve(dirFlag) : process.cwd()
   const st = await rt.skillScopes(dir)
-  const { scope: v, repo, onDemand, collapsed, overrides, codexOff } = st.dir!.skills
+  const { scope: v, repo, onDemand, collapsed, overrides, codexOff, manual } = st.dir!.skills
   const fileRows = st.repoSkills.flatMap((r, i) =>
     (st.repoFiles[i] ?? []).flatMap((p) => (p ? [{ root: r.root, ...repoFilesJson(p, show) }] : [])),
   )
@@ -7001,6 +7004,7 @@ export async function cmdSkills(a: ParsedArgs, io: Io): Promise<number> {
       scopes: st.scopes,
       repoSkills: st.repoSkills,
       repoFiles: fileRows,
+      manualSkills: st.manualSkills,
       families: [...SKILL_SCOPE_FAMILIES],
       dir: {
         path: show(dir),
@@ -7019,6 +7023,7 @@ export async function cmdSkills(a: ParsedArgs, io: Io): Promise<number> {
             }
           : {}),
         overrides,
+        manual,
         codexOff,
         hosts: st.dir!.hosts,
       },
@@ -7028,8 +7033,20 @@ export async function cmdSkills(a: ParsedArgs, io: Io): Promise<number> {
   const example = `sideby config set skillScopes '[{"name":"work","paths":["~/work"],"skills":["deploy"]}]'`
   const others =
     'sideby changes Claude Code and Codex sessions it starts; Antigravity CLI only in repositories you applied (`sideby skills apply`); other tools (Grok Build, pi) keep their skills as they are, unless a skill manager turns some off in that tool everywhere.'
+  if (st.manualSkills.length) {
+    io.out(`Only when you call it: ${st.manualSkills.join(', ')}`)
+    io.out(
+      c.dim(
+        `  Here (${show(dir)}): ${manual.length ? `Claude Code does not show the AI ${manual.join(', ')}` : 'nothing more is hidden from the AI'}. \`sideby skills manual\` shows and changes them.`,
+      ),
+    )
+  }
   if (!st.scopes.length && !st.repoSkills.length) {
-    io.out('No skill scopes yet: every skill shows in every project.')
+    io.out(
+      st.manualSkills.length
+        ? 'No skill scopes yet: no skill is kept to some folders.'
+        : 'No skill scopes yet: every skill shows in every project.',
+    )
     io.out(
       c.dim(
         'A skill scope keeps some skills to some folders: Claude Code and Codex sessions sideby starts in a git project outside them do not see those skills.',
@@ -7135,6 +7152,91 @@ async function cmdSkillsWorkflow(a: ParsedArgs, io: Io): Promise<number> {
   return waits ? EXIT_PREVIEW : 0
 }
 
+/** ADR-0143: `sideby skills manual [<name>...] [--off]` (spec §3.63): the skills only the user calls, and the choice. */
+async function cmdSkillsManual(a: ParsedArgs, io: Io): Promise<number> {
+  const usage =
+    'usage: sideby skills manual [<name>...] [--off] [--dir <path>] [--account <a>] [--yes] [--json]'
+  const names = a.positionals.slice(1)
+  if (a.rest.length) throw new UsageError(usage)
+  for (const k of ['family', 'limit', 'untried'])
+    if (a.flags.has(k)) throw new UsageError(`--${k} does not go with \`sideby skills manual\`; ${usage}`)
+  const [dir, account] = ['dir', 'account'].map((k) => {
+    const v = a.flags.get(k)
+    if (v === true || v === '') throw new UsageError(`--${k} needs a value; ${usage}`)
+    return v
+  })
+  const [off, yes] = [a.flags.has('off'), a.flags.has('yes')]
+  if (!names.length && (off || yes))
+    throw new UsageError(`name the skills to ${off ? 'move back' : 'keep for your own calls'}; ${usage}`)
+  const rt = await createRuntime()
+  const r = await rt.skillManual({
+    dir: resolve(dir ?? process.cwd()),
+    names,
+    off,
+    apply: yes,
+    ...(account ? { account } : {}),
+  })
+  const waits = r.changed && !r.applied
+  if (a.flags.has('json')) {
+    json(io, { action: 'manual', ...r })
+    return waits ? EXIT_PREVIEW : 0
+  }
+  const quoted = (x: string) => (/^[\w@%+=:,./-]+$/.test(x) ? x : `'${x.replaceAll("'", "'\\''")}'`)
+  const what = (r.changes ?? []).join(', ')
+  const ais = (hides: Record<string, boolean>, hidden: boolean) =>
+    Object.entries(hides).flatMap(([id, h]) => (h === hidden ? [rt.families.get(id)?.title ?? id] : []))
+  if (names.length && !r.changed)
+    io.out(
+      off
+        ? `The AI may already use ${(r.names ?? []).join(', ')}.`
+        : `Already only for your own calls: ${(r.names ?? []).join(', ')}.`,
+    )
+  else if (names.length) {
+    io.out(
+      `${r.applied ? `${c.green('✓')} ` : ''}${off ? 'Let the AI use it too' : 'Only when you call it'}: ${what}`,
+    )
+    for (const x of r.changesInfo ?? []) {
+      const [hid, seen] = [ais(x.hides, true), ais(x.hides, false)]
+      const said = [
+        ...(hid.length ? [`hidden from the AI in ${hid.join(', ')}`] : []),
+        ...(seen.length ? [`the AI sees it in ${seen.join(', ')}`] : []),
+      ]
+      if (said.length) io.out(`  ${x.name}: ${said.join('; ')}`)
+    }
+    io.out(
+      c.dim(
+        `Counts from the next session you open with sideby.${off ? '' : ' You can still call it everywhere.'}`,
+      ),
+    )
+    const more = `${dir ? ` --dir ${quoted(dir)}` : ''}${account ? ` --account ${quoted(account)}` : ''}`
+    io.out(
+      waits
+        ? c.cyan(
+            `Run \`sideby skills manual ${(r.changes ?? []).join(' ')}${off ? ' --off' : ''}${more} --yes\` to save.`,
+          )
+        : c.dim(
+            `Undo: sideby skills manual ${(r.changes ?? []).join(' ')}${off ? '' : ' --off'}${more} --yes`,
+          ),
+    )
+  } else if (!r.skills.length && !r.notHere.length) {
+    io.out('No skill is only for your own calls yet: the AI sees them all.')
+    io.out(c.cyan('Keep one for yourself with `sideby skills manual <name>` (it shows the change first).'))
+  } else {
+    io.out('Only when you call it:')
+    for (const s of r.skills) {
+      const seen = ais(s.hides, false)
+      const notes = [
+        ...(s.manualBy === 'own' ? ['set by the skill itself'] : []),
+        ...(seen.length ? [`still seen by the AI in ${seen.join(', ')}`] : []),
+      ]
+      io.out(`  ${s.name}${notes.length ? c.dim(`  ${notes.join('; ')}`) : ''}`)
+    }
+    if (r.notHere.length) io.out(c.dim(`  not in this folder: ${r.notHere.join(', ')}`))
+    io.out(c.dim('Let the AI use one too: sideby skills manual <name> --off'))
+  }
+  return waits ? EXIT_PREVIEW : 0
+}
+
 async function cmdSkillsList(a: ParsedArgs, io: Io): Promise<number> {
   const usage =
     'usage: sideby skills list [--dir <path>] [--family <id>] [--account <a>] [--untried] [--limit <n>] [--json]'
@@ -7224,6 +7326,7 @@ async function cmdSkillsList(a: ParsedArgs, io: Io): Promise<number> {
   const WHY: Record<string, string> = {
     scope: 'a skill scope keeps it to other folders',
     repo: 'set in repoSkills',
+    manual: 'your choice in `sideby skills manual`',
     excluded: 'excluded in its skills.json',
   }
   const NOTE: Record<string, string> = {
@@ -7236,7 +7339,7 @@ async function cmdSkillsList(a: ParsedArgs, io: Io): Promise<number> {
   for (const s of skills) {
     const day = s.installedAt ? c.dim(`  ${s.installedAt.slice(0, 10)}`) : ''
     const mine = asked ? s.families[asked.id] : undefined
-    const manual = mine ? mine.manual : s.manual
+    const manual = mine ? mine.manual || mine.hides : s.manualBy
     io.out(`${mine?.invocation ?? s.name}${manual ? c.dim('  only when you call it') : ''}${day}`)
     io.out(`  ${s.hint ?? c.dim('(no description)')}`)
     const say = mine ? mine.say : s.say
