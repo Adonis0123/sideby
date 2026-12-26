@@ -722,7 +722,13 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
       }
 
       case 'orca.fillChat': {
-        if (typeof params.enabled !== 'boolean') throw new Error('"enabled" is required')
+        // ADR-0140: without a value it only answers, read again from the config as this program runs for days.
+        // A config that cannot be read is an error here, which the plugin takes as off.
+        if (params.enabled === undefined) {
+          const { loadConfig } = await import('./config.ts')
+          return { fillChat: (await loadConfig(rt.paths.configFile)).orca?.fillChat === true }
+        }
+        if (typeof params.enabled !== 'boolean') throw new Error('"enabled" must be true or false')
         return rt.orcaFillChatApply(params.enabled)
       }
 

@@ -10,6 +10,9 @@ import { ASSEMBLED_NOTE, finishBrief, gitSection, UNFINISHED_NOTE } from './hand
 import { BRIEF_DONE } from './handoff-chain.ts'
 import { isHandoffBoilerplatePrompt } from './handoff-title.ts'
 
+// WHY: under a git hook these name the real repository, and `git init` and `git add` here would write to it.
+for (const name of Object.keys(process.env)) if (name.startsWith('GIT_')) delete process.env[name]
+
 const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' }
 
 describe('gitSection', () => {

@@ -2242,7 +2242,8 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           const entry = browserCache
           entry.inFlight = browserReport(rt, accounts)
             .then((v) => {
-              if (browserCache === entry) {
+              if (v.unreadable && browserCache === entry) browserCache = null
+              else if (browserCache === entry) {
                 entry.value = v
                 entry.at = Date.now()
               }

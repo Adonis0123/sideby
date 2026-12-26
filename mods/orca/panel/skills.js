@@ -141,7 +141,7 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, recentShut }
       } else if (ev.key === 'Enter' && found[picked]) {
         ev.preventDefault()
         const s = found[picked]
-        void ask('search', 'skills.use', { name: s.name }, `find ${s.name}`).then((got) => {
+        void ask(`search ${s.name}`, 'skills.use', { name: s.name }, `find ${s.name}`).then((got) => {
           if (got?.say === null) search('')
         })
       } else if (ev.key === 'Escape' && input.value) {
@@ -539,7 +539,8 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, recentShut }
     see({ family, chat, fill })
     // WHY: a list on the screen stays when a later read fails or could not count the use, and the same list draws
     // nothing again.
-    if (list?.ok && (!got.ok || (list.ranked && !got.ranked))) return
+    const same = got.place === undefined || got.place === list?.place
+    if (list?.ok && same && (!got.ok || (list.ranked && !got.ranked))) return
     if (JSON.stringify(got) === JSON.stringify(list)) return
     list = got
     draw()

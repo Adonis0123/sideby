@@ -1,5 +1,5 @@
-// ADR-0139, ADR-0140, spec §3.61: which tab the user has in front in Orca, asked at the click. Orca's public answers name it only
-// by its last click and never say that a terminal is drawn as a Chat, so this asks through the client Orca's own CLI
+// ADR-0139, ADR-0140, spec §3.61: which tab the user has in front in Orca, asked at the click, and filling a Chat.
+// Orca's public answers name it only by its last click and never say that a terminal is drawn as a Chat, so this asks through the client Orca's own CLI
 // uses, kept open: a call takes a few ms and starts no program. The client keeps Orca's token to itself.
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
@@ -67,47 +67,66 @@ export function chatInput(state) {
 }
 
 /**
- * ADR-0140: puts `call` where the caret of the Chat `front` is, never with Enter, and never again unless the first is known to be lost. `ask` is `askOrca`,
- * `look` says what is in front now, `before` is the call filled there last, `clicks` counts the clicks in the panel, `tick` changes a word there. The answer is the word for the row: null
- * once the call is seen there, `chat` when nothing was typed and the keyboard is still in the panel, `paste` when the
- * Chat has it.
+ * ADR-0140: puts `call` where the caret of the Chat `front` is, never with Enter, and once more only when the first is
+ * known to be lost. `ask` is `askOrca`, `look` says what is in front now, `on` whether the switch still is, `before` is
+ * the call filled there last, `clicks` counts the clicks in the panel, `tick` changes a word there. The answer is the
+ * word for the row: null once the call is seen there, `chat` when nothing was typed and the keyboard is still in the
+ * panel, `paste` when the Chat has it.
  */
-export async function fillChat({ ask, look, pid, front, call, before, clicks, tick }) {
+export async function fillChat({ ask, look, on, pid, front, call, before, clicks, tick }) {
   const app = { app: `pid:${pid}`, noScreenshot: true }
   const here = async () => {
     const now = await look()
-    return now.kind === 'chat' && now.session === front.session
+    // WHY: asked last, so nothing is waited for between this answer and the next step.
+    return now.kind === 'chat' && now.session === front.session && (await on())
   }
-  if (!front.session) return 'chat'
-  const [state, all] = await Promise.all([
-    ask('computer.getAppState', app),
-    ask('computer.listWindows', { app: app.app }),
-  ])
-  const input = chatInput(state)
-  // WHY: a Chat in a second window is not the one `session.tabs.list` names.
-  if (!input || all?.windows?.length !== 1 || !(await here())) return 'chat'
-  // WHY: the helper leaves out a space at the end of the draft; after sideby's own call there is one.
-  const gap = input.draft && !(before && input.text.endsWith(before)) ? ' ' : ''
+  // WHY: the numbers of a window's parts change with it, so each click needs a fresh look. A Chat in a second window is
+  // not the one `session.tabs.list` names.
+  const find = async () => {
+    if (!(await on())) return null
+    const [state, all] = await Promise.all([
+      ask('computer.getAppState', app),
+      ask('computer.listWindows', { app: app.app }),
+    ])
+    const input = all?.windows?.length === 1 ? chatInput(state) : null
+    return input && (await here()) ? input : null
+  }
   const times = (text) => text.split(call).length
-  for (let again = false; ; again = true) {
+  if (!front.session) return 'chat'
+  for (let first = null; ; ) {
+    const again = first !== null
+    let input
     let seen = -1
     // WHY: a click on the next skill takes the keyboard back to the panel, and the text would be lost there.
     for (let tries = 0; seen !== clicks(); tries++) {
       if (tries === MAX_FOCUS_TRIES) return 'chat'
       seen = clicks()
+      input = await find()
+      if (!input) return 'chat'
       tick()
       if (!(await ask('computer.click', { ...app, elementIndex: input.index }))) return 'chat'
       if (!(await here())) return 'paste'
     }
+    // WHY: the first keys may have come late, even while the input got the keyboard back; then the call is there by now.
+    if (again) {
+      const still = chatInput(await ask('computer.getAppState', app))
+      if (still?.text !== first.text || !(await here())) return 'no-answer'
+    }
+    first = input
+    // WHY: the helper leaves out a space at the end of the draft; after sideby's own call there is one.
+    const gap = input.draft && !(before && input.text.endsWith(before)) ? ' ' : ''
     let clear = false
     const typed = await ask('computer.typeText', { ...app, text: `${gap}${call} ` }, (e) => {
       clear = e.clear
     })
+    const taken = seen !== clicks()
     if (!typed) return clear ? 'paste' : 'no-answer'
+    if (!(await here())) return 'no-answer'
     const now = chatInput(await ask('computer.getAppState', app))
     if (!now || !(await here())) return 'no-answer'
     if (times(now.text) > times(input.text)) return null
-    // WHY: the one case known to have typed nothing: such a click came during the keys and the draft is as it was.
-    if (again || seen === clicks() || now.text !== input.text) return 'no-answer'
+    // WHY: the one case known to have typed nothing: such a click came during the keys, the draft is as it was, and the
+    // call is nowhere in it, which it would be after replacing a selected one.
+    if (again || !taken || now.text !== input.text || times(now.text) > 1) return 'no-answer'
   }
 }

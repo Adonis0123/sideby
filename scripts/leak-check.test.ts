@@ -7,6 +7,9 @@ import { describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
+// WHY: under a git hook these name the real repository, and `git init` and `git add` here would write to it.
+for (const name of Object.keys(process.env)) if (name.startsWith('GIT_')) delete process.env[name]
+
 const execFileAsync = promisify(execFile)
 const SCRIPT = fileURLToPath(new URL('./leak-check.sh', import.meta.url))
 

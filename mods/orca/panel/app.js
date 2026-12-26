@@ -5715,7 +5715,10 @@ function wireGlobalEvents() {
     const inField = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
     if ((ev.key === '/' && !inField) || ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k')) {
       ev.preventDefault()
-      if (state.skills) return skills.focusSearch()
+      if (state.skills) {
+        skills.focusSearch()
+        return
+      }
       if (state.readerOpen && !isWide()) {
         state.readerOpen = false
         renderReader(false)
@@ -5723,6 +5726,7 @@ function wireGlobalEvents() {
       els.searchInput.focus()
       return
     }
+    if (state.skills && !state.openPopover) return
     if (
       (ev.metaKey || ev.ctrlKey) &&
       ev.key.toLowerCase() === 'f' &&
@@ -5822,7 +5826,8 @@ function wireGlobalEvents() {
       }
     }
 
-    if (inField || ev.target?.closest?.('.s-chip')) return
+    // WHY: the session lists under the Skills tab keep their selection, and no key may open or resume one unseen.
+    if (state.skills || inField || ev.target?.closest?.('.s-chip')) return
 
     const head = ev.target?.closest?.('.grp-head[data-group]')
     if (head && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) {

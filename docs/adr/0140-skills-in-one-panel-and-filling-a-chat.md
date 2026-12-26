@@ -29,12 +29,12 @@ Tried with Orca 1.4.323 on macOS on 2026-12-26, in an Orca with its own profile 
 1. **One panel, three tabs**: History, Running and Skills. `Mod+Alt+K` opens the Skills tab. The components panel is gone; everything it did stays, and an HTML search box adds the arrow keys.
 2. **Filling a Chat is a switch, off by default** (config `orca.fillChat`): at the bottom of the Skills tab, on the Panel's Orca card, and `sideby orca fill-chat on`. It exists on macOS, where it was tried. With it off, nothing of the helper is called.
 3. **The steps** (`fillChat` in `mods/orca/src/front.mjs`), any failure of which means copying:
-   1. The tab in front is an Orca Chat that names its session, and the helper is already allowed. A click never asks for the permission; the tab offers a button for it.
+   1. The switch is on, read from the config at the click and again before each step. The tab in front is an Orca Chat that names its session, and the helper is already allowed. A click never asks for the permission; the tab offers a button for it.
    2. Orca has one window, and it shows exactly one text input. A dialog hides the input, a split shows two.
    3. The helper clicks the input, which keeps the cursor, and the same Chat must still be in front.
    4. The helper types the call and one space, with a space before it where a draft stands. Never Enter, never through the clipboard.
    5. The window is read again. The row says nothing only when the call is there once more than before; otherwise "Might be in the input. Check it first."
-4. **Typed again in one case only**: a click in the panel took the keyboard during the keys and the draft is unchanged, so the keys are known to be lost. Once.
+4. **Typed again in one case only**: a click in the panel took the keyboard during the keys, the draft is unchanged and the call is nowhere in it, so the keys are known to be lost. Once.
 5. **The row says "Filling in"** at the moment the panel loses the keyboard, in a status region outside the buttons. A screen reader hears it, and the helper sees that its click did something and does not wait.
 6. **With the switch off, a copy in a Chat no longer gives the keyboard back**, as no call can from an HTML panel. The row says to paste it in the Chat.
 

@@ -1603,6 +1603,7 @@ async function bridgeSetOrcaTarget(value, signal) {
   return defaultSetOrcaTarget(value, signal)
 }
 
+const bridgeReadFillChat = (signal) => bridgeClient.call('orca.fillChat', {}, { signal })
 const bridgeSetFillChat = (enabled, signal) => bridgeClient.call('orca.fillChat', { enabled }, { signal })
 async function bridgeSetOrcaAutoTag(enabled, signal) {
   const b = await bridgeClient.call('orca.autoTag', { enabled: Boolean(enabled) }, { signal })
@@ -2049,6 +2050,7 @@ let deps = {
   readOrcaChats: bridgeReadOrcaChats,
   setOrcaTarget: bridgeSetOrcaTarget,
   setOrcaAutoTag: bridgeSetOrcaAutoTag,
+  readFillChat: bridgeReadFillChat,
   setFillChat: bridgeSetFillChat,
   platform: process.platform,
   tagOrcaChat: bridgeTagOrcaChat,
@@ -2109,6 +2111,7 @@ export function setWorkerDepsForTest(overrides) {
     readOrcaChats: overrides?.readOrcaChats ?? bridgeReadOrcaChats,
     setOrcaTarget: overrides?.setOrcaTarget ?? bridgeSetOrcaTarget,
     setOrcaAutoTag: overrides?.setOrcaAutoTag ?? bridgeSetOrcaAutoTag,
+    readFillChat: overrides?.readFillChat ?? bridgeReadFillChat,
     setFillChat: overrides?.setFillChat ?? bridgeSetFillChat,
     platform: overrides?.platform ?? process.platform,
     tagOrcaChat: overrides?.tagOrcaChat ?? bridgeTagOrcaChat,
@@ -2157,6 +2160,7 @@ export default function activate(orca) {
   let lastWorkspaceId = null
   let lastWorkspaceName = null
   let lastWorkspacePath = null
+  let lastPathOf = null
   let lastSnapshot = null
   let lastSnapshotJson = ''
   let lastStatusBarJson = ''
@@ -2221,7 +2225,7 @@ export default function activate(orca) {
   }
   let currentSeenAt = ''
   // ADR-0139: each skill's calls by Family, as last listed; a copy comes from here, never from the panel's text.
-  let skillCalls = new Map()
+  const skillCalls = new Map()
   // ADR-0136: follow-up skills by account and folder, read beside the list and never on its way to the panel.
   const chipsAt = new Map()
   let chipsBusy = false
@@ -2965,6 +2969,7 @@ export default function activate(orca) {
       updatedAt: Date.now(),
     }
     lastWorkspacePath = orcaCtx.workspacePath ?? null
+    lastPathOf = orcaCtx.workspaceId ?? null
     const contentKey = JSON.stringify({
       sessions: snapshot.sessions,
       workspaceName: snapshot.workspaceName,
@@ -3194,17 +3199,19 @@ export default function activate(orca) {
         : deps.askOrca(method, params)
 
   let helperReady = false
+  // WHY: asking takes 60 ms and a permission is seldom taken back; without it Orca's helper refuses, and nothing is typed.
+  async function readReady() {
+    if (helperReady) return true
+    const seen = await deps.askOrca('computer.permissionsStatus', {})
+    helperReady =
+      seen?.permissions?.length > 0 && seen.permissions.every(({ status }) => status === 'granted')
+    return helperReady
+  }
   /** ADR-0140: the switch and whether Orca's helper may act; null where the switch means nothing. */
   async function readFill() {
     const { fillChat: on } = await readMetaCached()
     if (on === undefined || deps.platform !== 'darwin') return null
-    // WHY: asking takes 60 ms and a permission is seldom taken back; without it Orca's helper refuses, and nothing is typed.
-    if (on && !helperReady) {
-      const seen = await deps.askOrca('computer.permissionsStatus', {})
-      helperReady =
-        seen?.permissions?.length > 0 && seen.permissions.every(({ status }) => status === 'granted')
-    }
-    return { on, ready: helperReady }
+    return { on, ready: on ? await readReady() : helperReady }
   }
 
   /** ADR-0139: what is in front right now, the AI in it, and the folder of the workspace in front. */
@@ -3238,14 +3245,18 @@ export default function activate(orca) {
     const listed = found && (await isRunning(found.pid)) ? found : undefined
     const family = normalizeFamily(front.agent ?? listed?.family)
     const own = normalizeFamily(listed?.family) === family ? listed : undefined
+    // WHY: the last path is of the workspace before this one until the next refresh is through.
+    const known = lastPathOf === (ctx?.workspaceId ?? null) ? lastWorkspacePath : null
+    const folder = cwdFromWorktreeId(tabs?.worktree) || known || ''
     return {
       ...front,
       ...(orcaEnv ? { orcaEnv } : {}),
       family,
       account: own?.account,
       asks: front.agent === undefined ? own?.status === 'needs-you' : front.asks,
-      cwd: own?.cwd || cwdFromWorktreeId(tabs?.worktree) || lastWorkspacePath || '',
-      folder: cwdFromWorktreeId(tabs?.worktree) || lastWorkspacePath || '',
+      cwd: own?.cwd || folder,
+      folder,
+      place: folder || ctx?.workspaceId || '',
     }
   }
 
@@ -3317,14 +3328,16 @@ export default function activate(orca) {
     return newestSkills
   }
   async function answerSkills(n) {
-    const [{ folder, family, kind }, fill] = await Promise.all([lookFront(), readFill()])
+    const [{ folder, place, family, kind }, fill] = await Promise.all([lookFront(), readFill()])
     const paste = deps.platform === 'darwin' ? '⌘V' : 'Ctrl+V'
-    const say = (list) => ({ paste, family, chat: kind === 'chat', fill, ...list })
-    const had = shownSkills.get(folder)
+    const say = (list) => ({ paste, family, chat: kind === 'chat', fill, place, ...list })
+    const had = shownSkills.get(place)
     const counted = readSkills(folder).then(async ({ failed, rank, names, calls }) => {
       if (failed) return { first: failed }
       if (n !== skillsAsked) return {}
-      skillCalls = calls
+      skillCalls.delete(place)
+      skillCalls.set(place, calls)
+      if (skillCalls.size > MAX_SKILL_FOLDERS) skillCalls.delete(skillCalls.keys().next().value)
       const used = deps
         .skillUsage(names, controller.signal)
         // WHY: a history index that is not ready answers at once, and has counted nothing.
@@ -3333,8 +3346,8 @@ export default function activate(orca) {
       const last = used.then((u) => {
         const list = rank(u)
         if (!list.ranked) return list
-        shownSkills.delete(folder)
-        shownSkills.set(folder, list)
+        shownSkills.delete(place)
+        shownSkills.set(place, list)
         if (shownSkills.size > MAX_SKILL_FOLDERS) shownSkills.delete(shownSkills.keys().next().value)
         return list
       })
@@ -3362,8 +3375,10 @@ export default function activate(orca) {
   })
   orca.panels.handle('skills.fill', async (input) => {
     const res = await deps.setFillChat(input?.on === true, controller.signal).catch(() => null)
-    if (res?.ok && cachedMeta) cachedMeta.fillChat = res.data?.fillChat === true
-    return { ok: Boolean(res?.ok), fill: await readFill() }
+    if (!res?.ok) return { ok: false }
+    const on = res.data?.fillChat === true
+    if (cachedMeta) cachedMeta.fillChat = on
+    return { ok: true, fill: { on, ready: on ? await readReady() : helperReady } }
   })
   // WHY: Orca's own setup window for its helper; only the user can give the permission.
   orca.panels.handle('skills.allow', async () => ({
@@ -3412,12 +3427,16 @@ export default function activate(orca) {
   // the helper has looked (ADR-0140).
   const tick = () => setTimeout(() => disposed || orca.panels.post('skills.tick', {}), TICK_MS)
   let filled = {}
+  // WHY: the switch may have been turned off anywhere a moment ago, so it is read from the config, and no answer is off.
+  const fillsNow = async () =>
+    (await deps.readFillChat(controller.signal).catch(() => null))?.data?.fillChat === true
   async function fillSkill(call, front) {
     const before = filled.session === front.session ? filled.call : ''
     filled = { session: front.session, call }
     return fillChat({
       ask: deps.askOrca,
       look: lookFront,
+      on: fillsNow,
       pid: process.ppid,
       front,
       call,
@@ -3431,28 +3450,53 @@ export default function activate(orca) {
     kind === 'terminal' && callOrca('terminal.focus', { terminal, navigation: 'host' }, undefined, orcaEnv)
 
   // WHY: a worker that started again has listed nothing yet, while the panel still shows its rows.
-  const callsOf = async (name, folder) =>
-    (skillCalls.has(name) ? skillCalls : (await readSkills(folder)).calls)?.get(name)
+  const callsOf = async (name, { place, folder }) =>
+    (skillCalls.get(place) ?? (await readSkills(folder)).calls)?.get(name)
+
+  // WHY: a click that fills takes a while, and the clipboard must hold what the user clicked last.
+  let copies = 0
+  let newestCopy = 0
+  let copying = Promise.resolve()
+  function copyAs(n, text) {
+    const done = copying.then(async () => {
+      if (n < newestCopy) return 'replaced'
+      if (!(await deps.copyText(text))) return 'not-copied'
+      newestCopy = n
+      return 'copied'
+    })
+    copying = done.catch(() => {})
+    return done
+  }
+  const copyLast = async (text) => (await copyAs(++copies, text)) === 'copied'
 
   // ADR-0139: one click does one thing. The call goes to the AI's input in the terminal in front, and always to the
   // clipboard too, after it, so nothing waits for that. The panel names a skill, and never a text; the answer is what
   // to say in the row, where null says nothing.
-  async function useSkill(name, at, since) {
-    const calls = await callsOf(name, at.folder)
+  async function useSkill(name, at, since, n) {
+    const calls = await callsOf(name, at)
     if (!calls) return { say: 'not-copied' }
     const no = noKeysIn(at)
-    const fills = no === 'chat' && calls[at.family] && (await readFill())
-    const { say, front } =
-      fills?.on && fills.ready
-        ? { say: await fillSkill(calls[at.family], at), front: at }
-        : no
-          ? { say: no, front: at }
-          : await typeSkill(name, at, since)
+    // WHY: which skills a project may use is known only with its folder.
+    const fills =
+      no === 'chat' &&
+      at.folder &&
+      calls[at.family] &&
+      deps.platform === 'darwin' &&
+      (await fillsNow()) &&
+      (await readReady())
+    const { say, front } = fills
+      ? { say: await fillSkill(calls[at.family], at), front: at }
+      : no
+        ? { say: no, front: at }
+        : await typeSkill(name, at, since)
     await backToTerminal(front)
     const { family } = front
-    const copied = deps.copyText(`${calls[family] ?? callOf(calls)} `)
-    if (!say) return { say, family }
-    if (!(await copied)) return { say: 'not-copied', family }
+    const copied = copyAs(n, `${calls[family] ?? callOf(calls)} `)
+    // WHY: a refusal can mean that the permission was taken back; it is asked for again next time.
+    if (fills && say) helperReady = false
+    if (!say || say === 'no-answer') return { say, family }
+    const got = await copied
+    if (got !== 'copied') return { say: got, family }
     return { say: !family || calls[family] || say === 'no-host' ? say : 'no-skill', family }
   }
   // WHY: quick clicks land one after another, each where the user was when they clicked.
@@ -3460,23 +3504,25 @@ export default function activate(orca) {
   let clicks = 0
   orca.panels.handle('skills.use', (input) => {
     clicks++
+    const n = ++copies
     const since = performance.now()
     const at = lookFront()
     at.catch(() => {})
     const name = typeof input?.name === 'string' ? input.name : ''
-    const done = using.then(async () => useSkill(name, await at, since))
+    const done = using.then(async () => useSkill(name, await at, since, n))
     using = done.catch(() => {}).then(() => unheld)
     return done
   })
 
   // ADR-0139: the other AI's form of the call, only copied; the keyboard goes back as after any click.
   orca.panels.handle('skills.copy', async (input) => {
+    const n = ++copies
     const at = await lookFront()
-    const call = (await callsOf(input?.name, at.folder))?.[input?.family]
+    const call = (await callsOf(input?.name, at))?.[input?.family]
     if (!call) return { say: 'not-copied' }
-    const copied = deps.copyText(`${call} `)
+    const copied = copyAs(n, `${call} `)
     await backToTerminal(at)
-    return { say: (await copied) ? 'copied' : 'not-copied' }
+    return { say: await copied }
   })
   orca.panels.handle('skills.back', async () => {
     await backToTerminal(await lookFront())
@@ -3520,7 +3566,7 @@ export default function activate(orca) {
   orca.panels.handle('clipboard.copy', async (input) => {
     const text = typeof input?.text === 'string' ? input.text : ''
     if (!text || text.length > 64 * 1024) return { ok: false, copied: false }
-    const copied = Boolean(await deps.copyText(text))
+    const copied = Boolean(await copyLast(text))
     return { ok: true, copied }
   })
 
@@ -3535,7 +3581,7 @@ export default function activate(orca) {
       const command = ran?.raw.continueCommand
       if (!command)
         return { ok: false, copied: false, text: '', as, error: 'No resume command for this session.' }
-      const copied = await deps.copyText(command)
+      const copied = await copyLast(command)
       return { ok: true, copied, text: copied ? '' : command, label: ran.row.title, as }
     }
     const snapshot = lastSnapshot ?? (await refresh(false))
@@ -3558,7 +3604,7 @@ export default function activate(orca) {
         ? found.sessionId
         : found.reference
     const label = target?.label ?? found?.label ?? sessionId
-    const copied = await deps.copyText(text)
+    const copied = await copyLast(text)
     return { ok: true, copied, text, label, as }
   })
 
@@ -3676,7 +3722,7 @@ export default function activate(orca) {
     const res = await deps.sendSessionMessage({ sessionId, text }, controller.signal)
     if (!res?.ok) return { ok: false, error: res?.error || 'Could not send message.' }
     const pasteLine = typeof res.data?.pasteLine === 'string' ? res.data.pasteLine : ''
-    const copied = pasteLine ? await deps.copyText(pasteLine) : false
+    const copied = pasteLine ? await copyLast(pasteLine) : false
     return {
       ok: true,
       status: res.data?.status ?? 'delivered',
@@ -3886,7 +3932,7 @@ export default function activate(orca) {
           ? target.row.sessionId
           : target.reference || safeHistoryReference(target.row)
     if (!value) return { ok: false, copied: false, text: '', error: 'No command available for this session.' }
-    const copied = await deps.copyText(value)
+    const copied = await copyLast(value)
     const fallback = as === 'reference' ? safeHistoryReference(target.row) : value
     return { ok: true, copied, text: copied ? '' : fallback, label: target.row.title, as }
   })
@@ -4134,7 +4180,7 @@ export default function activate(orca) {
     if (current) {
       const target = copyTargets.get(current.sessionId)
       const text = target?.referenceText ?? current.reference
-      const copied = await deps.copyText(text)
+      const copied = await copyLast(text)
       return copied ? `Copied for AI: ${current.label}` : `Clipboard unavailable. Copy manually:\n${text}`
     }
     if (snapshot.error) return snapshot.error
@@ -4198,11 +4244,15 @@ export default function activate(orca) {
   disposables.push(
     orca.events.on('workspace.changed', async (event) => {
       // ADR-0139: a project has skills of its own.
-      if (skillsAsked)
-        void skillsNow().then((list) => {
-          if (!disposed) orca.panels.post('skills.list', list)
-        })
+      const show = async () => {
+        const list = await skillsNow()
+        if (!disposed) orca.panels.post('skills.list', list)
+        return list.place
+      }
+      const shown = skillsAsked ? show().catch(() => null) : null
       await refresh(true, event.context ?? null, false, { reuseSessions: true })
+      // WHY: the folder of some workspaces is known only now.
+      if (shown && !disposed && (await shown) !== (await lookFront()).place) await show().catch(() => {})
     }),
   )
 

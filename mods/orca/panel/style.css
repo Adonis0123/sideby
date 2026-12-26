@@ -602,7 +602,7 @@ button:active:not(:disabled) {
 }
 
 @container panel (max-width: 559px) {
-  .sb-panel.in-reader .sb-search-area {
+  .sb-panel.in-reader > .sb-search-area {
     display: none;
   }
 }
