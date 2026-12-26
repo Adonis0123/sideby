@@ -1,0 +1,164 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sideby/skills-manual.json",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "action",
+    "chosen",
+    "skills",
+    "notHere",
+    "changed",
+    "applied"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "action": {
+      "type": "string",
+      "const": "manual"
+    },
+    "chosen": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "config `manualSkills` as it is now."
+    },
+    "skills": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "manualBy",
+          "hides"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "manualBy": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "own"
+              },
+              {
+                "type": "string",
+                "const": "user"
+              }
+            ],
+            "description": "ADR-0143: only the user calls it: its SKILL.md says so (`own`, which wins), or config `manualSkills` does (`user`)."
+          },
+          "hides": {
+            "type": "object",
+            "patternProperties": {
+              "^.*$": {
+                "type": "boolean"
+              }
+            },
+            "description": "By Family id, each Host that loads it: whether its AI does not see it."
+          }
+        }
+      },
+      "description": "Every manual skill found in the folder."
+    },
+    "notHere": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Names in `chosen` with no skill in the folder; ignored there."
+    },
+    "names": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The skills asked for, as `skills list` names them."
+    },
+    "off": {
+      "type": "boolean",
+      "description": "`--off`: the AI may use them too."
+    },
+    "changes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Those of `names` that change, or changed."
+    },
+    "changed": {
+      "type": "boolean"
+    },
+    "applied": {
+      "type": "boolean"
+    },
+    "_notice": {
+      "type": "object",
+      "properties": {
+        "update": {
+          "type": "object",
+          "required": [
+            "current",
+            "latest",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "current": {
+              "type": "string"
+            },
+            "latest": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "Run it after the user agrees: it shows the plan and exits 10; then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        },
+        "skill": {
+          "type": "object",
+          "required": [
+            "installed",
+            "current",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "installed": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The skill's version; null when it has none."
+            },
+            "current": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "`sideby update`, which updates the skill with sideby: run it after the user agrees; it shows the plan and exits 10, then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "description": "Not the answer to the task: mention it briefly afterwards and offer to update."
+    }
+  },
+  "title": "sideby skills manual --json"
+}

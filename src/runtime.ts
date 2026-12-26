@@ -62,6 +62,7 @@ import {
   editConfigDisplay,
   editConfigOrca,
   editConfigQuotaCheck,
+  editManualSkills,
   editSkillWorkflow,
   familyArgsOf,
   type HandoffSettings,
@@ -252,7 +253,7 @@ import {
   SKILL_DELIVERIES,
   type SkillHost,
 } from './core/skill-delivery.ts'
-import { listSkills, type SkillList } from './core/skill-list.ts'
+import { listSkills, manualSkills, type SkillList, skillFoldersNamed } from './core/skill-list.ts'
 import {
   type RepoLayer,
   type RepoSkills,
@@ -862,6 +863,13 @@ export interface Runtime {
     restore?: boolean
   }): Promise<SkillWorkflowChoice>
   /**
+   * ADR-0143: the skills only the user calls (spec §3.63). With `names`, what making them manual (or with `off` the
+   * AI's too) changes, and with `apply` config `manualSkills`.
+   */
+  skillManual(
+    o: import('./core/skill-list.ts').ManualSkillsOptions,
+  ): Promise<import('./core/skill-list.ts').ManualSkills>
+  /**
    * ADR-0136: calls the skill `name` in these sessions (spec §3.62) by typing the Host's own call and Enter into each
    * one's Orca terminal. Without `apply` only the plan. `known` is the listing the user picked from; `orca` replaces
    * the Orca CLI in the Panel's tests.
@@ -1403,13 +1411,19 @@ export async function createRuntime(
       config.skillScopes = fresh.skillScopes
       config.repoSkills = fresh.repoSkills
       config.skillWorkflow = fresh.skillWorkflow
+      config.manualSkills = fresh.manualSkills
     }
     return {
       scopes: config.skillScopes ?? [],
       repos: (config.repoSkills ?? []) as RepoSkills[],
       workflow: config.skillWorkflow,
+      manual: config.manualSkills ?? [],
     }
   }
+
+  /** ADR-0143: the folders of the manual skills a Claude Code session of one Account finds in `dir`; none on any doubt. */
+  const manualFolders = (names: readonly string[], account: string, dir: string) =>
+    skillFoldersNamed('claude', names, { home: paths.home, account, dir }).catch(() => [])
 
   /** What Doctor's Shared Project Memory check and Fix use (spec §3.44, ADR-0081). */
   const memoryCtx = async (): Promise<MemoryDoctorContext> => {
@@ -4263,26 +4277,30 @@ export async function createRuntime(
           `${named.ref} is not a ${familyOf(o.family).title} account; leave out --family, or name one of its accounts.`,
           { code: 'wrong-family' },
         )
-      const [all, { scopes, repos, workflow }] = await Promise.all([accounts(), skillConfig()])
+      const [all, { scopes, repos, workflow, manual }] = await Promise.all([accounts(), skillConfig()])
       const used = [...families.values()].filter((f) => f.id === only || all.some((a) => a.family === f.id))
       const shown = used.length ? used : [...families.values()]
+      const hosts = shown.map((f) => {
+        const a = named?.family === f.id ? named : all.find((x) => x.family === f.id && x.isMain)
+        return {
+          id: f.id,
+          title: f.title,
+          account: a?.ref ?? `${f.id}:main`,
+          accountDir: a?.dir ?? mainDirOf(f, paths.home),
+        }
+      })
+      const claude = hosts.find((x) => x.id === 'claude')
+      const folders = claude ? await manualFolders(manual, claude.accountDir, o.dir) : []
       return listSkills({
         home: paths.home,
         configDir: paths.configDir,
         dir: o.dir,
-        hosts: shown.map((f) => {
-          const a = named?.family === f.id ? named : all.find((x) => x.family === f.id && x.isMain)
-          return {
-            id: f.id,
-            title: f.title,
-            account: a?.ref ?? `${f.id}:main`,
-            accountDir: a?.dir ?? mainDirOf(f, paths.home),
-          }
-        }),
+        hosts,
         ...(only ? { only } : {}),
         ...(o.all ? { all: true } : {}),
         ...(workflow ? { workflow } : {}),
-        session: await sessionSkills(scopes, repos, o.dir, paths.home),
+        manual,
+        session: await sessionSkills(scopes, repos, o.dir, paths.home, folders),
       })
     },
     async skillWorkflow(o) {
@@ -4317,6 +4335,16 @@ export async function createRuntime(
         changed: wrote,
         applied: wrote,
       }
+    },
+    async skillManual(o) {
+      return manualSkills(
+        {
+          list: () => rt.skillList({ dir: o.dir, all: true, ...(o.account ? { account: o.account } : {}) }),
+          chosen: async () => (await skillConfig()).manual,
+          save: (edit) => editManualSkills(paths.configFile, edit),
+        },
+        o,
+      )
     },
     async skillSend({ caller, known, orca, ...o }) {
       const { sendSkill } = await import('./core/skill-send.ts')

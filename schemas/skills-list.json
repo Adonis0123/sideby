@@ -170,6 +170,19 @@
             "type": "boolean",
             "description": "Its SKILL.md says only the user calls it."
           },
+          "manualBy": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "own"
+              },
+              {
+                "type": "string",
+                "const": "user"
+              }
+            ],
+            "description": "ADR-0143: only the user calls it: its SKILL.md says so (`own`, which wins), or config `manualSkills` does (`user`)."
+          },
           "aiOnly": {
             "type": "boolean",
             "description": "Its SKILL.md says only the AI calls it."
@@ -240,9 +253,13 @@
                       {
                         "type": "string",
                         "const": "excluded"
+                      },
+                      {
+                        "type": "string",
+                        "const": "manual"
                       }
                     ],
-                    "description": "Why it is not `listed`: `folders`: in none this Host reads; `header`: its SKILL.md lacks the header or description this Host needs; `scope`: a Skill Scope; `repo`: config `repoSkills`; `excluded`: an `exclude` list the Host reads."
+                    "description": "Why it is not `listed`: `folders`: in none this Host reads; `header`: its SKILL.md lacks the header or description this Host needs; `scope`: a Skill Scope; `repo`: config `repoSkills`; `excluded`: an `exclude` list the Host reads; `manual`: config `manualSkills`."
                   },
                   "invocation": {
                     "type": "string",
@@ -256,6 +273,10 @@
                     "type": "boolean",
                     "const": true,
                     "description": "This Host waits for the user to call it."
+                  },
+                  "hides": {
+                    "type": "boolean",
+                    "description": "Only with `manualBy`: whether the AI there does not see it (config `manualSkills`: in sessions sideby starts)."
                   }
                 }
               }
