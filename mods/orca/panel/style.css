@@ -3075,6 +3075,7 @@ mark {
   margin-bottom: 4px;
 }
 
+.k-sec + .k-flow,
 .k-item + .k-flow {
   margin-top: 10px;
   padding-top: 10px;
@@ -3323,6 +3324,13 @@ mark {
   color: var(--sb-muted-fg);
 }
 
+.k-more.all {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  text-align: left;
+}
+
 .k-alt {
   margin-right: 2px;
   font-family: var(--sb-mono);
@@ -3357,17 +3365,19 @@ mark {
   overflow: hidden;
 }
 
-/* ADR-0143: a row, a step or the part itself, which folds away here and opens there when a skill moves. */
+/* ADR-0143: a row or the whole part, which opens or folds away as a skill joins it or leaves. */
 .k-item {
   display: grid;
   grid-template: 1fr / minmax(0, 1fr);
   transition:
     grid-template-rows 160ms var(--sb-ease),
-    opacity 160ms var(--sb-ease);
+    opacity 160ms var(--sb-ease),
+    visibility 160ms;
 }
 
 .k-item.gone {
   grid-template-rows: 0fr;
+  visibility: hidden;
   opacity: 0;
   pointer-events: none;
 }
@@ -3425,7 +3435,7 @@ mark {
   color: var(--sb-err);
 }
 
-.k-ask > .k-code {
+.k-ask .k-code {
   padding: 2px 6px;
   border-radius: 6px;
   background: var(--sb-muted);
@@ -3630,6 +3640,10 @@ button.k-eye:hover,
   to {
     opacity: 0.3;
   }
+}
+
+.k-eye.on {
+  opacity: 0.8;
 }
 
 @media (hover: none) {

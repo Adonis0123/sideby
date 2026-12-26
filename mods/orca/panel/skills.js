@@ -13,6 +13,7 @@ const RETRY_QUIET_MS = 200
 // WHY: over 30 days of one user's calls, 8 rows ordered by earlier use held 58% of them, and 14 steps held 42% (ADR-0141).
 const MOST_USED = 8
 const FEW_USED = 3
+const FEW_MANUAL = 8
 /** WHY: as long as the CSS takes to fold a row away. */
 const MOVE_MS = 160
 const UNDO_MS = 8_000
@@ -55,25 +56,28 @@ const TEXT = {
       make: 'Use only when I call it',
       makeTip: 'Use only when I call it: the AI stops seeing this skill, and you can still click it.',
       back: 'Let the AI use it too',
+      backTip: 'Only when you call it. Click to let the AI use it too.',
+      ownMark: 'Only when you call it, set by the skill itself',
+      more: (n) => `Show ${n} more`,
       and: ' and ',
       preview: (ais, name) =>
         `From the next session you open with sideby on, ${ais} no longer sees ${name}. You can still call it.`,
       previewStill: (ais, many) => `${ais} still ${many ? 'see' : 'sees'} it.`,
       previewNone: (ais, many) =>
-        `${ais} still ${many ? 'see' : 'sees'} it, so this only moves it in your list.`,
+        `${ais} still ${many ? 'see' : 'sees'} it, so this only marks it in your list.`,
       previewBack: (ais, name) =>
         `From the next session you open with sideby on, ${ais} sees ${name} again and may use it by itself.`,
-      previewBackNone: 'This only moves it back in your list.',
+      previewBackNone: 'This only takes the mark off in your list.',
       cancel: 'Cancel',
       saving: 'Saving…',
-      moved: 'Moved to “Only when you call it”.',
-      movedBack: 'Moved back.',
+      moved: 'Added to “Only when you call it”.',
+      movedBack: 'Taken out of “Only when you call it”.',
       undo: 'Undo',
-      failed: (name) => `Could not save, so ${name} has not moved. Try again.`,
+      failed: (name) => `Could not save, so nothing changed for ${name}. Try again.`,
       undoFailed: 'Could not undo. Try again.',
       lookFailed: 'sideby did not respond, so nothing changed. Try again.',
       gone: (name) => `${name} is no longer here, so nothing changed.`,
-      aiOnly: (name) => `${name} is only for the AI, and you cannot call it, so it stays where it is.`,
+      aiOnly: (name) => `${name} is only for the AI, and you cannot call it, so nothing changed.`,
       old: 'Your version of sideby is too old for this. Run this in a terminal, then try again:',
     },
     less: 'Show less',
@@ -141,22 +145,25 @@ const TEXT = {
       make: '只在我点的时候用',
       makeTip: '只在我点的时候用：AI 不再看到这个技能，你照样能点它。',
       back: '让 AI 也能用',
+      backTip: '只在你点的时候用。点一下，让 AI 也能用。',
+      ownMark: '只在你点的时候用，技能自己设定的',
+      more: (n) => `显示其余 ${n} 个`,
       and: '、',
       preview: (ais, name) => `从 sideby 下次打开的会话起，${ais} 看不到 ${name}，你照样能点它。`,
       previewStill: (ais) => `${ais} 仍会看到它。`,
-      previewNone: (ais) => `${ais} 仍会看到它，移过去只是在列表里换个位置。`,
+      previewNone: (ais) => `${ais} 仍会看到它，这只是在列表里做个标记。`,
       previewBack: (ais, name) => `从 sideby 下次打开的会话起，${ais} 又能看到 ${name}，也可能自己用它。`,
-      previewBackNone: '移回去只是在列表里换个位置。',
+      previewBackNone: '这只是去掉列表里的标记。',
       cancel: '取消',
       saving: '正在保存…',
-      moved: '已移到“只在你点的时候用”。',
-      movedBack: '已移回。',
+      moved: '已加到“只在你点的时候用”。',
+      movedBack: '已从“只在你点的时候用”移出。',
       undo: '撤销',
-      failed: (name) => `没保存成功，${name} 没有移动。再试一次。`,
+      failed: (name) => `没保存成功，${name} 没有变。再试一次。`,
       undoFailed: '没能撤销，再试一次。',
       lookFailed: 'sideby 没有响应，什么都没有改。再试一次。',
       gone: (name) => `${name} 已经不在了，什么都没有改。`,
-      aiOnly: (name) => `${name} 只给 AI 用，你不能直接点它，所以留在原处。`,
+      aiOnly: (name) => `${name} 只给 AI 用，你不能直接点它，所以什么都没有改。`,
       old: '已安装的 sideby 版本太旧，还不能这样做。在终端里运行下面的命令，再试一次：',
     },
     less: '收起',
@@ -377,11 +384,12 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
   const sayOf = ({ say, call }) =>
     say === 'filling' ? t.filling + '.'.repeat(1 + dots) : (t[say] ?? t['no-answer'])(list.paste, call)
 
-  function row(s, at, { label, aside, day, more, sel, tag, line = s.hint } = {}) {
+  function row(s, at, { label, aside, day, more, sel, tag, mark, line = s.hint } = {}) {
     const { call, other } = formsOf(s)
     const now = said.get(at)
     const word = now ? sayOf(now) : ''
     const about = !zh && CJK.test(line ?? '') ? (s.description ?? line) : line
+    const note = s.manualBy && !mark ? (tag ?? markOf(s)) : ''
     const say = (text) => el('span', { class: word ? 'k-say said' : 'k-say', key: 'say' }, text)
     return el(
       'div',
@@ -411,7 +419,7 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
                 { class: 'k-top' },
                 el('span', { class: 'k-name' }, call),
                 s.auto ? el('span', { class: 'k-tag' }, t.auto) : null,
-                s.manualBy ? el('span', { class: 'k-tag' }, tag ?? markOf(s)) : null,
+                note ? el('span', { class: 'k-tag' }, note) : null,
                 day ? el('span', { class: 'k-day' }, day) : null,
               ),
               say(word || about || '\u00a0'),
@@ -432,21 +440,30 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
             other[1].startsWith('/skill:') ? '/skill:' : other[1][0],
           )
         : null,
-      eye(s, at),
+      eye(s, at, mark),
     )
   }
 
-  // ADR-0143: a skill the user only ever calls. The eye of a row opens what will change under it; once that is saved the
-  // row stays with its Undo, then folds away here and opens in its new part. `move` is that row (`stage`: ask, busy, done
-  // or failed; `closed` while it folds away; `was`: in the part before), `going` a skill between two parts, drawn in both.
+  // ADR-0143: a skill the user only ever calls. The eye of a row opens what will change under it, and once that is saved
+  // the row says so there, with its Undo. The row stays in every part but the one for these skills, which gains or loses
+  // it. `move` is the row that was asked (`stage`: look, ask, busy, done or failed; `view`: which text it shows, `past`
+  // the one that folds away for it; `closed` while all of it does; `was`: manual before), `going` a skill on its way into
+  // that part or out of it.
   const m = t.manual
   let move = null
   let moveTimer = null
   let going = null
-  const isManual = (s) => (move?.name === s.name && going?.name !== s.name ? move.was : Boolean(s.manualBy))
-  const goesFrom = (s, manual) => going?.name === s.name && going.was === manual
-  const isIn = (s, manual) => isManual(s) === manual || goesFrom(s, manual)
-  const stateOf = (s, manual) => (going?.name !== s.name ? '' : goesFrom(s, manual) ? ' gone' : ' came')
+  const inPart = (at) => at.startsWith('manual ')
+  const stateOf = (s) => (going?.name !== s.name ? '' : going.out ? ' gone' : ' came')
+  function travel(name, out) {
+    const trip = { name, out }
+    going = trip
+    setTimeout(() => {
+      if (going !== trip) return
+      going = null
+      draw()
+    }, MOVE_MS)
+  }
   const aisOf = (ids) => ids.map((id) => AI[id] ?? id).join(m.and)
   const stillSeen = (s) => s.hides?.[front.family] === false
   const markOf = (s) =>
@@ -466,23 +483,21 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
     }
     return svg
   }
-  function eye(s, at) {
+  function eye(s, at, mark) {
+    const cls = mark && s.manualBy ? 'k-eye on' : 'k-eye'
+    const own = mark ? m.ownMark : m.own
     if (s.manualBy === 'own')
-      return el(
-        'span',
-        { class: 'k-eye', key: 'own', role: 'img', title: m.own, 'aria-label': m.own },
-        eyeIcon(true),
-      )
-    const manual = isManual(s)
+      return el('span', { class: cls, key: 'own', role: 'img', title: own, 'aria-label': own }, eyeIcon(true))
+    const manual = Boolean(s.manualBy)
     const label = manual ? m.back : m.make
     const asks = move?.at === at && !move.closed
     return el(
       'button',
       {
-        class: 'k-eye',
+        class: cls,
         key: 'eye',
         type: 'button',
-        title: manual ? m.back : m.makeTip,
+        title: manual ? m.backTip : m.makeTip,
         'aria-label': `${label}: ${s.name}`,
         'aria-expanded': String(asks),
         'aria-busy': asks && move.stage === 'look' ? 'true' : null,
@@ -496,18 +511,25 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
   }
 
   // WHY: what a move would change is read before the row opens, so it opens at its full height.
-  async function startMove(s, at) {
+  async function startMove(s, at, again) {
     if (move?.stage === 'busy') return
-    if (move) endMove(true)
+    if (move && !again) endMove(true)
     clearTimeout(moveTimer)
-    const mine = { name: s.name, at, was: Boolean(s.manualBy), stage: 'look', opened: Date.now() }
+    const mine = again
+      ? { ...move, stage: 'look' }
+      : { name: s.name, at, was: Boolean(s.manualBy), stage: 'look', opened: Date.now(), id: 0, hid: s.hides }
     move = mine
     draw()
     const got = await request('skills.manual', { name: s.name, off: mine.was, look: true }).catch(() => null)
     if (move !== mine) return
-    if (got?.ok) move = { ...mine, stage: 'ask', hides: got.hides ?? null }
-    else move = { ...mine, stage: 'failed', why: got?.why, looked: false }
+    if (got?.ok) turn('ask', { hides: got.hides ?? null, looked: true })
+    else turn('failed', { why: got?.why, looked: false })
     draw()
+  }
+  /** WHY: a text of another height would make the rows below jump, so the last one folds away as this one opens. */
+  function turn(view, what) {
+    const { past, ...now } = move
+    move = { ...now, ...what, stage: view, view, ...(now.view ? { id: now.id + 1, past: now } : {}) }
   }
   /** WHY: the text stays while its fold shuts, or the row would jump before the eye can follow. */
   function endMove(atOnce) {
@@ -515,12 +537,11 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
     clearTimeout(moveTimer)
     const shut = { ...move, closed: true }
     const now = list?.skills?.find((s) => s.name === shut.name)
-    const trip = now && Boolean(now.manualBy) !== shut.was ? { name: shut.name, was: shut.was } : null
-    if (trip) going = trip
+    if (now && !now.manualBy && inPart(shut.at)) travel(shut.name, true)
     move = atOnce ? null : shut
     setTimeout(() => {
-      if (trip && going === trip) going = null
-      if (move === shut) move = null
+      if (move !== shut) return
+      move = null
       draw()
     }, MOVE_MS)
     draw()
@@ -545,6 +566,8 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
     draw()
     const got = await request('skills.manual', { name: from.name, off, undo }).catch(() => null)
     if (got?.ok) {
+      const manual = () => Boolean(list?.skills?.find((s) => s.name === from.name)?.manualBy)
+      const before = manual()
       // WHY: the new list may be refused by `take` while the use is not counted, and the move must show all the same.
       const fresh = new Map((got.list?.skills ?? []).map((s) => [s.name, s]))
       const now = (s) => {
@@ -554,125 +577,162 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
       const patched = list?.ok && (!got.list?.place || got.list.place === list.place)
       if (patched) list = { ...list, skills: list.skills.map((s) => (s.name === from.name ? now(s) : s)) }
       if (got.list?.ok) take(got.list)
-    }
-    move = {
-      ...from,
-      stage: got?.ok ? 'done' : 'failed',
-      undo,
-      why: got?.why,
-      changed: got?.changed !== false,
-      since: Date.now(),
+      // WHY: a row in the part itself stays for its Undo and leaves with it.
+      if (manual() !== before && !inPart(from.at)) travel(from.name, before)
     }
     // WHY: with nothing changed there is nothing to undo.
-    if (got?.ok && (undo || !move.changed)) endMove()
-    else {
+    if (got?.ok && (undo || got.changed === false)) {
+      move = { ...move, stage: 'done' }
+      endMove()
+    } else {
+      turn(got?.ok ? 'done' : 'failed', { undo, why: got?.why, since: Date.now() })
       if (got?.ok) endLater(move)
       draw()
     }
-    if (hadKeys) box.querySelector('.k-ask .k-btn')?.focus({ preventScroll: true })
+    if (hadKeys) box.querySelector('.k-ask .k-btn:enabled')?.focus({ preventScroll: true })
   }
 
-  const moveWord = () =>
-    move?.stage === 'done' ? (move.was ? m.movedBack : m.moved) : move?.stage === 'failed' ? failWord() : ''
-  const failWord = () =>
-    move.why === 'old'
+  const failWord = ({ why, name, undo, looked }) =>
+    why === 'old'
       ? m.old
-      : move.why === 'gone' || move.why === 'aiOnly'
-        ? m[move.why](move.name)
-        : move.undo
+      : why === 'gone' || why === 'aiOnly'
+        ? m[why](name)
+        : undo
           ? m.undoFailed
-          : move.looked === false
+          : looked === false
             ? m.lookFailed
-            : m.failed(move.name)
+            : m.failed(name)
+  const wordOf = (mv) => (mv.view === 'failed' ? failWord(mv) : mv.was ? m.movedBack : m.moved)
+  const moveWord = () => (move && ['done', 'failed'].includes(move.stage) ? wordOf(move) : '')
 
-  function askOf(s, at, leaves) {
-    const mine = move?.at === at && move.name === s.name ? move : null
-    if (s.manualBy === 'own' && !mine) return null
-    const { stage, was, undo, why } = mine ?? {}
-    const act = (key, text, main, run, off) =>
+  function textOf(s, at, mv) {
+    const { view, was, undo, why } = mv
+    const busy = mv.stage === 'busy' || mv.stage === 'look'
+    const act = (key, text, main, run) =>
       el(
         'button',
-        { class: main ? 'k-btn main' : 'k-btn', key, type: 'button', disabled: off, onclick: press(run) },
+        { class: main ? 'k-btn main' : 'k-btn', key, type: 'button', disabled: busy, onclick: press(run) },
         text,
       )
-    const p = (text, cls) => el('p', { class: cls ?? 'k-p' }, text)
-    const body = () => {
-      const again = act('go', t.retry, true, () => (mine.looked === false ? startMove(s, at) : save(undo)))
-      if (stage === 'done')
-        return el(
-          'div',
-          { class: 'k-done', key: 'done' },
-          el('span', null, moveWord()),
-          act('undo', m.undo, false, () => save(true)),
-        )
-      const cancel = act('no', m.cancel, false, () => endMove(), stage === 'busy')
-      const acts = (...kids) => el('div', { class: 'k-acts' }, kids)
-      if (stage === 'failed')
-        return [
-          p(failWord(), 'k-bad'),
-          why === 'old' ? el('code', { class: 'k-code' }, FIX.old) : null,
-          acts(why === 'gone' || why === 'aiOnly' ? null : again, cancel),
-        ]
-      if (undo) return [p(was ? m.movedBack : m.moved), acts(act('go', m.saving, true, null, true))]
-      const loads = Object.keys(s.calls)
-      const hid = loads.filter((id) => (was ? s.hides : mine.hides)?.[id] ?? CAN_HIDE.includes(id))
-      const rest = loads.filter((id) => !hid.includes(id))
-      const text = was
-        ? [hid.length ? m.previewBack(aisOf(hid), s.name) : m.previewBackNone]
-        : hid.length
-          ? [m.preview(aisOf(hid), s.name), rest.length ? m.previewStill(aisOf(rest), rest.length > 1) : null]
-          : [m.previewNone(aisOf(rest), rest.length > 1)]
+    const p = (text, cls = 'k-p') => el('p', { class: cls }, text)
+    const cancel = act('no', m.cancel, false, () => endMove())
+    const acts = (...kids) => el('div', { class: 'k-acts' }, kids)
+    if (view === 'done')
+      return el(
+        'div',
+        { class: 'k-done' },
+        el('span', null, wordOf(mv)),
+        act('undo', busy ? m.saving : m.undo, false, () => save(true)),
+      )
+    if (view === 'failed') {
+      const retry = () => (mv.looked === false ? startMove(s, at, true) : save(undo))
       return [
-        text.filter(Boolean).map((x) => p(x)),
+        p(wordOf(mv), 'k-bad'),
+        why === 'old' ? el('code', { class: 'k-code' }, FIX.old) : null,
         acts(
-          stage === 'busy'
-            ? act('go', m.saving, true, null, true)
-            : act('go', was ? m.back : m.make, true, () => save(false)),
+          why === 'gone' || why === 'aiOnly'
+            ? null
+            : act('go', mv.stage === 'busy' ? m.saving : t.retry, true, retry),
           cancel,
         ),
       ]
     }
+    const loads = Object.keys(s.calls)
+    const hid = loads.filter((id) => (was ? mv.hid : mv.hides)?.[id] ?? CAN_HIDE.includes(id))
+    const rest = loads.filter((id) => !hid.includes(id))
+    const many = rest.length > 1
+    const text = was
+      ? [hid.length ? m.previewBack(aisOf(hid), s.name) : m.previewBackNone]
+      : hid.length
+        ? [m.preview(aisOf(hid), s.name), rest.length ? m.previewStill(aisOf(rest), many) : null]
+        : [m.previewNone(aisOf(rest), many)]
+    return [
+      text.filter(Boolean).map((x) => p(x)),
+      acts(
+        act('go', busy ? m.saving : was ? m.back : m.make, true, () => save(false)),
+        cancel,
+      ),
+    ]
+  }
+
+  function askOf(s, at, leaves) {
+    const mine = move?.at === at && move.name === s.name && move.view ? move : null
+    if (s.manualBy === 'own' && !mine) return null
+    const texts = mine && [
+      item(`text ${mine.id}`, mine.past ? ' came' : '', textOf(s, at, mine)),
+      mine.past ? item(`text ${mine.past.id}`, ' gone', textOf(s, at, mine.past)) : null,
+    ]
     return fold(
       `ask ${at}`,
-      Boolean(mine) && stage !== 'look' && (!mine.closed || leaves),
-      mine && stage !== 'look' ? el('div', { class: 'k-ask' }, body()) : null,
+      Boolean(mine) && (!mine.closed || leaves),
+      mine ? el('div', { class: 'k-ask' }, texts) : null,
     )
   }
   box.addEventListener('keydown', (ev) => {
     if (ev.key !== 'Escape' || !move || move.stage === 'busy') return
     ev.preventDefault()
     ev.stopPropagation()
-    const at = document.activeElement?.closest?.('.k-item')
+    const at = document.activeElement?.closest?.('.k-item:has(> .k-item-in > .k-row)')
     endMove()
     at?.querySelector('.k-eye')?.focus({ preventScroll: true })
   })
 
+  // WHY: a part that is long would push the workflow away. Asked once for a folder, so that it never folds by itself.
+  let startsOpen = null
   function manualPart() {
-    const all = list.skills.filter((s) => isIn(s, true))
+    const held = (s) => move?.name === s.name && inPart(move.at)
+    const here = list.skills.filter((s) => s.manualBy || held(s) || going?.name === s.name)
+    const chosen = (s) => s.manualBy !== 'own'
+    const all = [...here.filter(chosen), ...here.filter((s) => !chosen(s))]
+    const count = all.filter((s) => s.manualBy).length
+    if (startsOpen?.place !== list.place) startsOpen = { place: list.place, open: count <= FEW_MANUAL }
     if (!all.length) return null
-    const count = all.filter((s) => isManual(s)).length
     const still = all.every(stillSeen)
+    const isOpen = open.has('manual')
+    // WHY: a skill that leaves makes room for the next one, and one that comes takes it.
+    const extra =
+      !isOpen && all.length > FEW_MANUAL && all.slice(0, FEW_MANUAL).some((s) => s.name === going?.name)
+        ? 1
+        : 0
+    const draws = (s, i) => {
+      const tag = s.manualBy === 'own' ? m.own : ''
+      const state = stateOf(s) || (extra && i === FEW_MANUAL ? (going.out ? ' came' : ' gone') : '')
+      return line(s, `manual ${s.name}`, { tag: still || !stillSeen(s) ? tag : markOf(s) }, state)
+    }
+    const rest = count - FEW_MANUAL
     const node = part(
       'manual',
       m.title,
       count,
-      true,
+      startsOpen.open,
       [
         still ? el('p', { class: 'k-hint', key: 'front' }, m.front(aisOf([front.family]))) : null,
-        all.map((s) => {
-          const tag = s.manualBy === 'own' ? m.own : ''
-          return line(
-            s,
-            `manual ${s.name}`,
-            { tag: still || !stillSeen(s) ? tag : markOf(s) },
-            stateOf(s, true),
-          )
-        }),
+        all.slice(0, FEW_MANUAL + extra).map(draws),
+        all.length > FEW_MANUAL
+          ? item(
+              'more',
+              rest < 1 ? ' gone' : rest === 1 && going && !going.out ? ' came' : '',
+              el(
+                'button',
+                {
+                  class: 'k-more all',
+                  type: 'button',
+                  'aria-expanded': String(isOpen),
+                  onclick: press(() => {
+                    if (!open.delete('manual')) open.add('manual')
+                    draw()
+                  }),
+                },
+                isOpen ? t.less : m.more(Math.max(1, rest)),
+              ),
+              fold('manual rest', isOpen, all.slice(FEW_MANUAL + extra).map(draws)),
+            )
+          : null,
       ],
       m.hint,
     )
     // WHY: the part comes and goes with its only skill.
-    return item('part manual', all.length === 1 ? stateOf(all[0], true) : '', node)
+    return item('part manual', all.length === 1 ? stateOf(all[0]) : '', node)
   }
 
   const fold = (key, isOpen, kids) =>
@@ -683,7 +743,7 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
     )
 
   function step(names, n, at) {
-    const all = n.skills.map((k) => names.get(k)).filter((s) => s && isIn(s, false))
+    const all = n.skills.map((k) => names.get(k)).filter(Boolean)
     const [first, ...rest] = all
     if (!first) return []
     const isOpen = open.has(at)
@@ -706,12 +766,12 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
         )
       : null
     return [
-      line(first, at, { label: n.label, more }),
+      line(first, at, { label: n.label, more, mark: true }),
       rest.length
         ? fold(
             at,
             isOpen,
-            rest.map((s) => line(s, `${at} ${s.name}`, { line: about(s) }, stateOf(s, false))),
+            rest.map((s) => line(s, `${at} ${s.name}`, { line: about(s), mark: true })),
           )
         : null,
     ]
@@ -752,35 +812,25 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
   }
 
   const flow = (names) =>
-    list.flow.map((b, bi) => {
-      const left = (n) => n.skills.map((k) => names.get(k)).filter((s) => s && isIn(s, false))
-      const steps = b.steps.map((nodes, si) => ({ nodes, si, has: nodes.flatMap(left) }))
-      const shown = steps.filter((x) => x.has.length)
-      if (!shown.length) return null
-      const leaves = (x) => (x.has.every((s) => goesFrom(s, false)) ? ' gone' : '')
-      const comes = (x) => (x.has.every((s) => stateOf(s, false) === ' came') ? ' came' : '')
-      return part(
+    list.flow.map((b, bi) =>
+      part(
         JSON.stringify([list.workflow, b.branch]),
         b.branch ? said1(b.branch, mine()) : (t.words.Steps ?? 'Steps'),
-        shown.reduce((sum, x) => sum + x.nodes.filter((n) => left(n).length).length, 0),
+        b.steps.reduce((n, nodes) => n + nodes.length, 0),
         bi === 0,
-        shown.map((x, i) => {
-          const lines = x.nodes.flatMap((n, ni) =>
-            step(names, { ...n, label: said1(n.label, mine()) }, `${list.workflow} ${bi} ${x.si} ${ni}`),
+        b.steps.map((nodes, si) => {
+          const lines = nodes.flatMap((n, ni) =>
+            step(names, { ...n, label: said1(n.label, mine()) }, `${list.workflow} ${bi} ${si} ${ni}`),
           )
-          return item(
-            `step ${x.si}`,
-            leaves(x) || comes(x),
-            el(
-              'div',
-              { class: 'k-step' },
-              b.steps.length > 1 ? el('span', { class: 'k-no' }, String(i + 1)) : null,
-              el('div', { class: 'k-nodes' }, lines),
-            ),
+          return el(
+            'div',
+            { class: 'k-step', key: `${si}` },
+            b.steps.length > 1 ? el('span', { class: 'k-no' }, String(si + 1)) : null,
+            el('div', { class: 'k-nodes' }, lines),
           )
         }),
-      )
-    })
+      ),
+    )
 
   let choosing = ''
   let chooseSay = ''
@@ -824,45 +874,35 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
   function idle() {
     const names = new Map(list.skills.map((s) => [s.name, s]))
     // WHY: the counts can come after the list, and a part that grows in above the others would push them down.
-    const top = list.skills.filter((s) => s.used && isIn(s, false))
-    // WHY: a skill that goes makes room for the next one, and one that comes takes it.
-    const extra = top.slice(0, MOST_USED).some((s) => s.name === going?.name) ? 1 : 0
-    if (list.ranked) mostUsed(top.slice(0, MOST_USED + extra).map((s) => s.name))
+    if (list.ranked)
+      mostUsed(
+        list.skills
+          .filter((s) => s.used)
+          .slice(0, MOST_USED)
+          .map((s) => s.name),
+      )
     const used = mostUsed()
       .map((k) => names.get(k))
-      .filter((s) => s && isIn(s, false))
-    const usedState = (s, i) =>
-      stateOf(s, false) || (extra && i >= MOST_USED ? (going.was ? ' gone' : ' came') : '')
-    const stay = used.filter((s, i) => usedState(s, i) !== ' gone').length
+      .filter(Boolean)
     const card = (rows) => el('div', { class: 'k-card' }, rows)
-    if (!list.flow.length && !used.length) {
-      const rest = list.skills.filter((s) => isIn(s, false))
+    if (!list.flow.length && !used.length)
       return [
-        rest.length
-          ? el(
-              'section',
-              { class: 'k-sec', key: 'all' },
-              card(rest.map((s) => line(s, `all ${s.name}`, {}, stateOf(s, false)))),
-            )
-          : null,
+        el(
+          'section',
+          { class: 'k-sec', key: 'all' },
+          card(list.skills.map((s) => line(s, `all ${s.name}`, { mark: true }))),
+        ),
         manualPart(),
       ]
-    }
-    const recent = list.recent.map((k) => names.get(k)).filter((s) => s && isIn(s, false))
+    const recent = list.recent.map((k) => names.get(k)).filter(Boolean)
     return [
       used.length >= FEW_USED || !list.flow.length
-        ? item(
-            'part used',
-            (list.flow.length ? stay < FEW_USED : !stay) ? ' gone' : '',
-            part(
-              'used',
-              t.mostUsed,
-              stay,
-              true,
-              used.map((s, i) =>
-                line(s, `used ${s.name}`, { label: formsOf(s).call, aside: true }, usedState(s, i)),
-              ),
-            ),
+        ? part(
+            'used',
+            t.mostUsed,
+            used.length,
+            true,
+            used.map((s) => line(s, `used ${s.name}`, { label: formsOf(s).call, aside: true, mark: true })),
           )
         : null,
       manualPart(),
@@ -873,7 +913,7 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
             t.recent,
             recent.length,
             !list.flow.length,
-            recent.map((s) => line(s, `recent ${s.name}`, { day: dayOf(s.installedAt) }, stateOf(s, false))),
+            recent.map((s) => line(s, `recent ${s.name}`, { day: dayOf(s.installedAt), mark: true })),
           )
         : null,
     ]
