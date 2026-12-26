@@ -2060,21 +2060,31 @@ test('a click types the call of the AI in front and copies it after; anywhere el
   let fillOn = false
   let whileAsking = () => {}
   const sessions = []
+  const manual = new Set()
+  const asked = []
   main.setWorkerDepsForTest({
     readSessions: async () => ({ sessions, error: null }),
     readOrcaCliAgents: async () => [],
     readOrcaChats: async () => null,
     copyText: async (t) => done.push(`copy ${t}`) > 0,
     skillUsage: async () => ({ ok: true, data: { calls: {} } }),
+    setManual: async (p) => {
+      asked.push(p)
+      if (p.names[0] === 'odd') return { ok: false, code: 'not-found' }
+      if (p.names[0] === 'old') return { ok: false, unsupported: true }
+      p.off ? manual.delete(p.names[0]) : manual.add(p.names[0])
+      return { ok: true, data: { changed: true } }
+    },
     listSkills: async () => ({
       ok: true,
       data: {
         skills: [
           {
             name: 'deploy',
+            ...(manual.has('deploy') ? { manualBy: 'user' } : {}),
             families: {
-              claude: { state: 'listed', invocation: '/deploy' },
-              codex: { state: 'listed', invocation: '$deploy' },
+              claude: { state: 'listed', invocation: '/deploy', hides: true },
+              codex: { state: 'listed', invocation: '$deploy', hides: false },
             },
           },
           { name: 'ship', families: { claude: { state: 'listed', invocation: '/ship' } } },
@@ -2126,6 +2136,27 @@ test('a click types the call of the AI in front and copies it after; anywhere el
     (await ask('skills.list')).skills.map((s) => s.name),
     ['deploy', 'ship'],
   )
+  const deployOf = (got) => got.list.skills.find((s) => s.name === 'deploy')
+  const moved = await ask('skills.manual', { name: 'deploy' })
+  assert.deepEqual(
+    [moved.changed, deployOf(moved).manualBy, deployOf(moved).hides, deployOf(moved).auto],
+    [true, 'user', { claude: true, codex: false }, false],
+    'ADR-0143: the answer brings the new list',
+  )
+  assert.equal(
+    'manualBy' in deployOf(await ask('skills.manual', { name: 'deploy', off: true, undo: true })),
+    false,
+  )
+  assert.deepEqual(
+    asked.map(({ cwd, ...p }) => p),
+    [
+      { names: ['deploy'], off: false, apply: true },
+      { names: ['deploy'], off: true, apply: true, restore: true },
+    ],
+  )
+  assert.equal((await ask('skills.manual', { name: 'odd' })).why, 'gone')
+  assert.equal((await ask('skills.manual', { name: 'old' })).why, 'old')
+  assert.equal((await ask('skills.manual', {})).ok, false)
   const click = async (input = { name: 'deploy' }, method = 'skills.use') => {
     done.length = 0
     const { say } = await ask(method, input)
