@@ -529,15 +529,17 @@ function inHost(row: SkillHostRow, f: Found, excluded: ReadonlySet<string>, s: S
   const d = SKILL_DELIVERIES.find((x) => x.family === row.family)
   // WHY: a repo-file Host is judged by the exclude files it really reads, never by what sideby would write there.
   const modes = d?.via === 'session' ? hostModes(s, d) : {}
+  // ADR-0143: a Host that cannot hide a skill and leave it to the user gets nothing from the manual list.
+  const byUser = d?.between.includes('user-invocable-only') ? s.manual : []
   // WHY: a manual skill is keyed by its folder, so the same word as another skill's name says nothing about that one.
   const key = [f.folder, f.call].find(
-    (k) => Object.hasOwn(modes, k) && (k === f.folder || !s.manual.includes(k)),
+    (k) => Object.hasOwn(modes, k) && (k === f.folder || !byUser.includes(k)),
   )
   const call = row.honours.hidden && f.aiOnly ? {} : { invocation: row.invoke(f.call) }
   if (key === undefined) return { state: 'listed', ...call, ...manual }
   const scoped = s.scope.status === 'hide' && s.scope.skills.includes(key)
   const state = MODE_STATE[modes[key]!]
-  const why = s.manual.includes(key) ? 'manual' : scoped ? 'scope' : 'repo'
+  const why = byUser.includes(key) ? 'manual' : scoped ? 'scope' : 'repo'
   return { state, why, ...(state === 'off' ? {} : call), ...manual }
 }
 
