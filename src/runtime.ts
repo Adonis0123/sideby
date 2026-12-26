@@ -843,6 +843,8 @@ export interface Runtime {
   skillScopes(dir?: string): Promise<{
     scopes: SkillScope[]
     repoSkills: RepoLayer[]
+    /** ADR-0143: config `manualSkills`; with `dir`, `skills.manual` are those a session of the main Claude Account finds. */
+    manualSkills: string[]
     /** ADR-0120: for each `repoSkills` entry in order, each repo-file Host's plan for its root (null outside git). */
     repoFiles: (RepoFilesPlan | null)[][]
     dir?: { path: string; skills: SessionSkills; hosts: SkillHost[] }
@@ -4249,7 +4251,7 @@ export async function createRuntime(
       return { on: config.claude?.shareMemory === true, folded: await readFolds(paths.stateDir) }
     },
     async skillScopes(dir) {
-      const { scopes, repos } = await skillConfig()
+      const { scopes, repos, manual } = await skillConfig()
       const fileHosts = SKILL_DELIVERIES.filter((d): d is RepoFileDelivery => d.via === 'repo-file')
       const [repoSkills, repoFiles] = await Promise.all([
         repoLayers(repos, paths.home),
@@ -4264,8 +4266,10 @@ export async function createRuntime(
           }),
         ),
       ])
-      if (dir === undefined) return { scopes, repoSkills, repoFiles }
-      const skills = await sessionSkills(scopes, repos, dir, paths.home)
+      if (dir === undefined) return { scopes, repoSkills, repoFiles, manualSkills: manual }
+      const claude = families.get('claude')
+      const folders = claude ? await manualFolders(manual, mainDirOf(claude, paths.home), dir) : []
+      const skills = await sessionSkills(scopes, repos, dir, paths.home, folders)
       const hosts = SKILL_DELIVERIES.map(
         (d): SkillHost => ({
           family: d.family,
@@ -4274,7 +4278,7 @@ export async function createRuntime(
           modes: hostModes(skills, d),
         }),
       )
-      return { scopes, repoSkills, repoFiles, dir: { path: dir, skills, hosts } }
+      return { scopes, repoSkills, repoFiles, manualSkills: manual, dir: { path: dir, skills, hosts } }
     },
     async skillList(o) {
       const named = o.account === undefined ? undefined : await rt.resolve(o.account)

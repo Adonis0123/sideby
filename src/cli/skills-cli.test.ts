@@ -50,6 +50,7 @@ describe('sideby skills', () => {
         hidden: ['deploy', 'tickets'],
         scopes: ['work'],
         overrides: { deploy: 'off', tickets: 'off' },
+        manual: [],
         codexOff: ['deploy', 'tickets'],
         hosts: [
           {
@@ -230,6 +231,15 @@ it('sideby skills manual previews, saves only its config key, and puts the file 
     assert.deepEqual(diffSnapshots(before, await snapshot(h.home)), [])
 
     assert.equal((await run('deploy', '--yes')).code, 0)
+    const status = async (...a: string[]) =>
+      (await runMain(['skills', ...a], { env: h.env, cwd: h.path('app') })).out
+    const st = JSON.parse(await status('--json'))
+    assert.ok(Value.Check(OUTPUT_SCHEMAS.skills!, st))
+    assert.deepEqual(
+      [st.manualSkills, st.dir.manual, st.dir.overrides, st.dir.codexOff],
+      [['deploy'], ['deploy'], { deploy: 'user-invocable-only' }, []],
+    )
+    assert.match(await status(), /^Only when you call it: deploy\n/)
     const saved = JSON.parse(await readFile(h.path(file), 'utf8'))
     assert.deepEqual(saved, { panel: { language: 'zh' }, manualSkills: ['deploy'] })
     const shown = (await run()).json.skills as { name: string }[]

@@ -663,9 +663,9 @@ sideby only writes a file that is missing or one it wrote (its bytes exactly as 
 is left alone and shown. --off removes sideby's files and lines. Antigravity has no on-demand mode: those skills are
 off there until the entry keeps them.
 
-Without options: the scopes, the repoSkills roots (how many skills each keeps and lists on demand) and what a session
-in the current folder (--dir) gets. Change them with sideby config set skillScopes '<json list>' or sideby config set
-repoSkills '<json list>' (it shows the change first and makes it with --yes); entries are
+Without options: the skills only you call, the scopes, the repoSkills roots (how many skills each keeps and lists on
+demand) and what a session in the current folder (--dir) gets. Change the last two with sideby config set skillScopes
+'<json list>' or sideby config set repoSkills '<json list>' (it shows the change first and makes it with --yes); entries are
 {"name": "work", "paths": ["~/work"], "skills": ["deploy"]} and
 {"root": "~/work/api", "keep": ["deploy"], "others": "user-invocable-only", "collapse": "lint": "name-only"}.
 

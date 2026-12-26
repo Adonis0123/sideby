@@ -6994,7 +6994,7 @@ export async function cmdSkills(a: ParsedArgs, io: Io): Promise<number> {
   const show = (p: string) => tilde(p, rt.paths.home)
   const dir = typeof dirFlag === 'string' ? resolve(dirFlag) : process.cwd()
   const st = await rt.skillScopes(dir)
-  const { scope: v, repo, onDemand, collapsed, overrides, codexOff } = st.dir!.skills
+  const { scope: v, repo, onDemand, collapsed, overrides, codexOff, manual } = st.dir!.skills
   const fileRows = st.repoSkills.flatMap((r, i) =>
     (st.repoFiles[i] ?? []).flatMap((p) => (p ? [{ root: r.root, ...repoFilesJson(p, show) }] : [])),
   )
@@ -7004,6 +7004,7 @@ export async function cmdSkills(a: ParsedArgs, io: Io): Promise<number> {
       scopes: st.scopes,
       repoSkills: st.repoSkills,
       repoFiles: fileRows,
+      manualSkills: st.manualSkills,
       families: [...SKILL_SCOPE_FAMILIES],
       dir: {
         path: show(dir),
@@ -7022,6 +7023,7 @@ export async function cmdSkills(a: ParsedArgs, io: Io): Promise<number> {
             }
           : {}),
         overrides,
+        manual,
         codexOff,
         hosts: st.dir!.hosts,
       },
@@ -7031,8 +7033,20 @@ export async function cmdSkills(a: ParsedArgs, io: Io): Promise<number> {
   const example = `sideby config set skillScopes '[{"name":"work","paths":["~/work"],"skills":["deploy"]}]'`
   const others =
     'sideby changes Claude Code and Codex sessions it starts; Antigravity CLI only in repositories you applied (`sideby skills apply`); other tools (Grok Build, pi) keep their skills as they are, unless a skill manager turns some off in that tool everywhere.'
+  if (st.manualSkills.length) {
+    io.out(`Only when you call it: ${st.manualSkills.join(', ')}`)
+    io.out(
+      c.dim(
+        `  Here (${show(dir)}): ${manual.length ? `Claude Code does not show the AI ${manual.join(', ')}` : 'nothing more is hidden from the AI'}. \`sideby skills manual\` shows and changes them.`,
+      ),
+    )
+  }
   if (!st.scopes.length && !st.repoSkills.length) {
-    io.out('No skill scopes yet: every skill shows in every project.')
+    io.out(
+      st.manualSkills.length
+        ? 'No skill scopes yet: no skill is kept to some folders.'
+        : 'No skill scopes yet: every skill shows in every project.',
+    )
     io.out(
       c.dim(
         'A skill scope keeps some skills to some folders: Claude Code and Codex sessions sideby starts in a git project outside them do not see those skills.',

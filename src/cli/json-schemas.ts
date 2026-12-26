@@ -3772,6 +3772,9 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
         }),
         { description: 'Config `repoSkills` (spec §3.50, ADR-0107), in order; empty when none is set.' },
       ),
+      manualSkills: Type.Array(Str, {
+        description: 'Config `manualSkills` (spec §3.63, ADR-0143): the skills only the user calls.',
+      }),
       repoFiles: Type.Array(RepoFilesPlanJson(true), {
         description:
           'ADR-0120: for each `repoSkills` root that is a git repository, each Host that reads a skill file from the checkouts (Antigravity CLI) and that file in each checkout.',
@@ -3829,12 +3832,16 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
             Type.Union([Type.Literal('name-only'), Type.Literal('user-invocable-only'), Type.Literal('off')]),
             {
               description:
-                "Claude Code's `skillOverrides` a session sideby starts there gets: `hidden` at `off`, on-demand skills at `others`, `collapse` at its modes, the strictest winning (ADR-0108).",
+                "Claude Code's `skillOverrides` a session sideby starts there gets: `hidden` at `off`, on-demand skills at `others`, `collapse` at its modes, `manual` at `user-invocable-only`, the strictest winning (ADR-0108, ADR-0143).",
             },
           ),
+          manual: Type.Array(Str, {
+            description:
+              'Those of `overrides` that are there because of config `manualSkills`, by folder name, sorted; found in the folders a session of the main Claude account reads.',
+          }),
           codexOff: Type.Array(Str, {
             description:
-              'Skills a Codex session sideby starts there gets as `enabled=false`, sorted: every one of `overrides` but a name-only skill the checkout does not ship (ADR-0108).',
+              'Skills a Codex session sideby starts there gets as `enabled=false`, sorted: every one of `overrides` but a name-only skill the checkout does not ship (ADR-0108) and what only `manualSkills` asks for (ADR-0143).',
           }),
           hosts: Type.Array(
             Type.Object({

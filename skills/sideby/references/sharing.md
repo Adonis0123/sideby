@@ -43,7 +43,7 @@ Never read or quote the memory files' text to answer: `sideby memory --json` giv
 A skill scope keeps some skills to some folders (spec §3.49, ADR-0106). A Claude Code or Codex session sideby starts in a git repository outside every path of the scopes that list a skill does not see that skill, so it takes no room in the skill list and is never picked there. Inside, the skills show as usual. Nothing is hidden until the user sets one.
 
 ```sh
-sideby skills --json                       # { scopes[], repoSkills[], families, dir: { path, project?, hidden[], scopes?, why?, repo?, overrides, codexOff[] } }
+sideby skills --json                       # { scopes[], repoSkills[], manualSkills[], families, dir: { path, project?, hidden[], scopes?, why?, repo?, overrides, manual[], codexOff[] } }
 sideby skills --dir ~/code/app --json      # what a session started in that folder hides
 sideby config set skillScopes '[{"name":"work","paths":["~/work"],"skills":["deploy","tickets"]}]' --json
                                            # exit 10: the change; run again with --yes after the user agrees
