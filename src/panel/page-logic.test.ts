@@ -3896,7 +3896,7 @@ describe('skills (ADR-0135)', () => {
       scene: 'Ship',
       moments: ['returned', 'turn-finished'],
     }),
-    row('deploy', { scene: 'Ship', manual: true, installedAt: ago(3), moments: ['returned'] }),
+    row('deploy', { scene: 'Ship', manualBy: 'own', installedAt: ago(3), moments: ['returned'] }),
     row('code-review', { scene: 'Read', installedAt: ago(40) }),
     row('plan', {
       installedAt: ago(2),
@@ -3910,8 +3910,13 @@ describe('skills (ADR-0135)', () => {
 
   it('groups by scene, counts each filter, and searches name, hint and scene, best match first', () => {
     const all = skillView(list, { used, order: used, now })
+    assert.deepEqual(
+      all.called.map((i) => i.s.name),
+      ['deploy'],
+      'what only the user calls is apart (ADR-0143)',
+    )
     assert.deepEqual(names(all), [
-      ['Ship', 'review deploy'],
+      ['Ship', 'review'],
       ['Read', 'code-review'],
       ['', 'plan gone'],
     ])

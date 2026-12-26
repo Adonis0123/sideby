@@ -3049,10 +3049,20 @@ export interface SkillRow {
   moments?: readonly string[]
   installedAt?: string
   manual?: boolean
+  /** ADR-0143: only the user calls it, by its own SKILL.md or by the user's choice. */
+  manualBy?: string
   families: Record<
     string,
-    { state: string; why?: string; invocation?: string; say?: string; manual?: boolean }
+    { state: string; why?: string; invocation?: string; say?: string; manual?: boolean; hides?: boolean }
   >
+}
+
+/**
+ * ADR-0143: the AIs that do not see a skill only the user calls (`hide`), and those that see it all the same (`see`).
+ */
+export function skillSight(s: SkillRow): { hide: string[]; see: string[] } {
+  const of = (hides: boolean) => Object.keys(s.families).filter((id) => s.families[id]!.hides === hides)
+  return { hide: of(true), see: of(false) }
 }
 
 /** ADR-0135: how often each skill was called; `known: false` before there is a Session History to look in. */
@@ -3073,6 +3083,8 @@ export interface SkillItem<S extends SkillRow> {
 
 export interface SkillView<S extends SkillRow> {
   counts: Record<SkillFilter, number>
+  /** ADR-0143: the skills only the user calls, in a part of their own; empty while searching. */
+  called: SkillItem<S>[]
   groups: { scene: string; items: SkillItem<S>[] }[]
   fresh: SkillItem<S>[]
   shown: number
@@ -3114,7 +3126,7 @@ export function skillView<S extends SkillRow>(
     return {
       s,
       usable,
-      manual: usable && (o.family ? mine?.manual === true : s.manual === true),
+      manual: s.manualBy !== undefined || s.manual === true,
       untried: usable && skillUntried(s, o.used, o.now),
       recent: usable && at > 0 && o.now - at < 14 * 86_400_000,
     }
@@ -3156,10 +3168,12 @@ export function skillView<S extends SkillRow>(
     }
     hits.sort((a, b) => Number(b.i.usable) - Number(a.i.usable) || a.at - b.at)
     shown = hits.map((h) => h.i)
-    return { counts, groups: shown.length ? [{ scene: '', items: shown }] : [], fresh, shown: shown.length }
+    const groups = shown.length ? [{ scene: '', items: shown }] : []
+    return { counts, called: [], groups, fresh, shown: shown.length }
   }
   const byScene = new Map<string, SkillItem<S>[]>()
   for (const i of shown) {
+    if (i.manual) continue
     const k = i.s.scene ?? ''
     byScene.get(k)?.push(i) ?? byScene.set(k, [i])
   }
@@ -3172,7 +3186,7 @@ export function skillView<S extends SkillRow>(
         Number(a === '') - Number(b === '') || (size.get(b) ?? 0) - (size.get(a) ?? 0) || text(a, b),
     )
     .map(([scene, of]) => ({ scene, items: of }))
-  return { counts, groups, fresh, shown: shown.length }
+  return { counts, called: shown.filter((i) => i.manual), groups, fresh, shown: shown.length }
 }
 
 export interface FoundSkill {

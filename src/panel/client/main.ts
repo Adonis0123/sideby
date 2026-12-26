@@ -7950,6 +7950,11 @@ const sl = {
   rows: new Map(),
   groups: new Map(),
   folds: {},
+  tip: null,
+  ask: null,
+  moves: 0,
+  turn: 0,
+  easing: false,
 }
 try {
   sl.folds = JSON.parse(localStorage.getItem(SKILL_FOLD_KEY) || '{}') || {}
@@ -7960,7 +7965,10 @@ async function loadSkills() {
   sl.error = null
   renderSkillsPage()
   try {
-    sl.data = await api('/api/skills', {})
+    const { moves } = sl
+    const d = await api('/api/skills', {})
+    // WHY: a list read before a move that is now done would put the skill back for a moment.
+    if (moves === sl.moves) sl.data = d
   } catch (e) {
     sl.error = e
   }
@@ -8077,7 +8085,8 @@ function skillCallsOf(s) {
 function skillRow(item) {
   const { s } = item
   const words = skillWords().map((w) => w.replace(/^[/$](?=.)/, ''))
-  const sig = JSON.stringify([s, item.usable, item.manual, item.untried, words, sl.family, lang])
+  const still = s.manualBy ? skillSight(s).see.filter((id) => !item.common?.includes(id)) : []
+  const sig = JSON.stringify([s, item.usable, still, !item.common, item.untried, words, sl.family, lang])
   // WHY: rows without marks are kept apart, so clearing the search puts them back instead of building them again.
   const at = (words.length ? ' ' : '') + s.name
   const had = sl.rows.get(at)
@@ -8089,7 +8098,7 @@ function skillRow(item) {
   const why = sl.family ? s.families[sl.family]?.why : undefined
   const node = h(
     'li',
-    { class: 'skp-row' + (item.usable ? '' : ' off') },
+    { class: 'skp-row' + (item.usable ? '' : ' off'), 'data-skill': s.name },
     h(
       'div',
       { class: 'skp-main' },
@@ -8097,7 +8106,10 @@ function skillRow(item) {
         'div',
         { class: 'skp-name' },
         h('b', { class: 'mono' }, mark(s.name)),
-        item.manual ? h('span', { class: 'tag', title: t('skp.manualTip') }, t('skp.manual')) : null,
+        item.manual && !item.common
+          ? h('span', { class: 'tag', title: t('skp.calledHint') }, t('skp.called'))
+          : null,
+        item.common && s.manualBy === 'own' ? h('span', { class: 'tag' }, t('skp.callOwn')) : null,
         item.untried
           ? h('span', { class: 'tag skp-new', title: t('skp.untriedTip') }, t('skp.untried'))
           : null,
@@ -8112,6 +8124,7 @@ function skillRow(item) {
           : t('skp.off.' + (fam ? why || 'ai' : 'none'), { ai: fam }),
       ),
       s.note ? h('p', { class: 'skp-say' }, s.note) : null,
+      still.length ? h('p', { class: 'skp-say' }, skillAisSay('skp.callRow', still)) : null,
     ),
     h(
       'div',
@@ -8132,21 +8145,291 @@ function skillRow(item) {
         ),
       ),
     ),
+    skillEye(s),
   )
   sl.rows.set(at, { sig, node })
   return node
 }
+// ---------- only when you call it (spec §3.63, ADR-0143) ----------
+// The eye at the end of a row says first what moving the skill changes, in the row itself; its button writes, and the
+// toast carries the undo.
+const SKILL_MS = 180
+function skillAis(ids) {
+  const names = ids.map((id) => sl.data.families.find((f) => f.id === id)?.title ?? id)
+  if (names.length < 2) return names.join('')
+  return names.slice(0, -1).join(t('skp.andSep')) + t('skp.andLast') + names[names.length - 1]
+}
+const skillAisSay = (key, ids) => tn(key, ids.length, { ais: skillAis(ids) })
+function skillEye(s) {
+  if (BOOT.readOnly) return null
+  if (s.manualBy === 'own')
+    return h(
+      'span',
+      { class: 'skp-eye', role: 'img', title: t('skp.callOwn'), 'aria-label': t('skp.callOwn') },
+      icon('eyeOff'),
+    )
+  const off = s.manualBy === 'user'
+  // Hidden from the AI too, one only the AI can use would be of use to nobody.
+  if (!off && (s.aiOnly || !Object.values(s.families).some((f) => f.invocation && f.state !== 'off')))
+    return null
+  const label = t(off ? 'skp.callToo' : 'skp.callOnly')
+  return h(
+    'button',
+    {
+      class: 'icon-btn skp-eye',
+      type: 'button',
+      'data-key': 'ske:' + s.name,
+      title: label,
+      'aria-label': label + ': ' + s.name,
+      'aria-expanded': 'false',
+      onclick: () => (sl.ask?.name === s.name ? closeSkillAsk() : askSkill(s, off)),
+    },
+    icon(off ? 'eyeOff' : 'eye'),
+  )
+}
+const skillRowOf = (name) =>
+  sl.els?.list.querySelector('.skp-row[data-skill="' + CSS.escape(name) + '"]:not([inert])')
+async function askSkill(s, off) {
+  if (sl.ask?.busy) return
+  closeSkillAsk()
+  const { name } = s
+  const turn = ++sl.turn
+  let r
+  try {
+    r = await api('/api/skills/manual', { names: [name], off })
+  } catch (e) {
+    if (e.code === 'not-found') skillGone(name)
+    else toast(e.message, { kind: 'fail', key: 'skill-manual' })
+    return
+  }
+  if (turn !== sl.turn || sl.ask?.busy) return
+  // Moved from somewhere else since the list was read: show it where it is now.
+  if (!r.changed) {
+    loadSkills()
+    return
+  }
+  const after = r.changesInfo.find((x) => x.name === name)?.hides ?? {}
+  const see = Object.keys(after).filter((id) => !after[id])
+  const hide = off
+    ? skillSight(s).hide.filter((id) => see.includes(id))
+    : Object.keys(after).filter((id) => after[id])
+  const said = off
+    ? [hide.length ? t('skp.callBack', { ais: skillAis(hide), name }) : t('skp.callBackOnly')]
+    : hide.length
+      ? [
+          t('skp.callHides', { ais: skillAis(hide), name }),
+          see.length ? skillAisSay('skp.callSees', see) : null,
+        ]
+      : [skillAisSay('skp.callSeesOnly', see)]
+  const bad = h('div', { class: 'reveal-in note-fail-text', role: 'alert' })
+  const badBox = h('div', { class: 'reveal' }, bad)
+  const go = h(
+    'button',
+    {
+      class: 'btn btn-sm btn-primary',
+      type: 'button',
+      'data-key': 'skg:' + name,
+      onclick: () => moveSkill(name, off),
+    },
+    t(off ? 'skp.callToo' : 'skp.callOnly'),
+  )
+  const cancel = h(
+    'button',
+    { class: 'btn btn-sm btn-ghost', type: 'button', onclick: () => closeSkillAsk(true) },
+    t('btn.cancel'),
+  )
+  const el = h(
+    'div',
+    { class: 'reveal skp-ask' },
+    h(
+      'div',
+      { class: 'reveal-in' },
+      h(
+        'div',
+        { class: 'skp-ask-box' },
+        said.map((x) => x && h('p', null, x)),
+        badBox,
+        h('div', { class: 'btn-row' }, go, cancel),
+      ),
+    ),
+  )
+  el.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return
+    e.stopPropagation()
+    closeSkillAsk(true)
+  })
+  sl.ask = { name, el, bad, badBox, go, busy: false }
+  placeSkillAsk()
+  void el.offsetHeight
+  el.classList.add('is-open')
+}
+// The words and buttons are one element that goes with the skill, so a redraw of the list never closes them.
+function placeSkillAsk() {
+  const a = sl.ask
+  if (!a) return
+  const row = skillRowOf(a.name)
+  if (!row) {
+    if (!a.busy) sl.ask = null
+    return
+  }
+  if (a.el.parentNode !== row) row.append(a.el)
+  const eye = row.querySelector('.skp-eye')
+  if (eye?.getAttribute('aria-expanded') === 'false') eye.setAttribute('aria-expanded', 'true')
+}
+function closeSkillAsk(focus = false) {
+  const a = sl.ask
+  if (!a || a.busy) return
+  sl.ask = null
+  const eye = a.el.parentNode?.querySelector('.skp-eye')
+  eye?.setAttribute('aria-expanded', 'false')
+  if (focus) eye?.focus()
+  a.el.classList.remove('is-open')
+  a.el.inert = true
+  setTimeout(() => a.el.remove(), REDUCED ? 0 : 300)
+}
+function skillGone(name) {
+  toast(t('skp.callGone', { name }), { kind: 'fail', key: 'skill-manual' })
+  loadSkills()
+}
+async function moveSkill(name, off) {
+  const a = sl.ask
+  if (!a || a.busy) return
+  a.busy = true
+  a.go.style.minWidth = a.go.offsetWidth + 'px'
+  a.go.textContent = t('skp.callSaving')
+  a.go.setAttribute('aria-busy', 'true')
+  a.badBox.classList.remove('is-open')
+  try {
+    const r = await api('/api/skills/manual', { names: [name], off, confirm: true })
+    sl.ask = null
+    skillMoved(r, name)
+    toast(t(off ? 'skp.callMovedBack' : 'skp.callMoved', { name }), {
+      key: 'skill-manual',
+      ...(r.applied
+        ? {
+            duration: 10000,
+            action: { label: t('toast.undo'), run: () => undoSkillMove(name, r.changes, !off) },
+          }
+        : {}),
+    })
+  } catch (e) {
+    a.busy = false
+    a.go.removeAttribute('aria-busy')
+    a.go.textContent = t('btn.retry')
+    if (e.code === 'not-found') {
+      sl.ask = null
+      skillGone(name)
+      return
+    }
+    a.bad.textContent = t('skp.callFailed', {
+      name,
+      msg: e.message.replace(/[.。]$/, ''),
+      cmd: 'sideby skills manual ' + name + (off ? ' --off' : ''),
+    })
+    a.badBox.classList.add('is-open')
+  }
+}
+async function undoSkillMove(name, names, off) {
+  try {
+    skillMoved(await api('/api/skills/manual', { names, off, undo: true, confirm: true }), name)
+  } catch (e) {
+    toast(t('skp.callUndoFailed', { msg: e.message }), {
+      kind: 'fail',
+      key: 'skill-manual',
+      duration: 10000,
+      action: { label: t('btn.retry'), run: () => undoSkillMove(name, names, off) },
+    })
+  }
+}
+// The row folds away where it was and grows where it goes; focus that was in it goes along.
+function skillMoved(r, name) {
+  const focused = skillRowOf(name)?.contains(document.activeElement)
+  sl.moves++
+  sl.data = r.list
+  sl.easing = true
+  try {
+    renderSkillsPage()
+  } finally {
+    sl.easing = false
+  }
+  if (!focused) return
+  const row = skillRowOf(name)
+  const to = row?.closest('details')?.open
+    ? row.querySelector('button.skp-eye')
+    : sl.els?.list.querySelector('summary')
+  to?.focus({ preventScroll: true })
+}
+function settleSkill(node) {
+  if (node._going) node.querySelector('.skp-ask')?.remove()
+  node._move?.cancel()
+  node._move = null
+  node._going = false
+  node.inert = false
+  node.style.overflow = ''
+}
+function easeSkill(node, out) {
+  const css = getComputedStyle(node)
+  const gap = parseFloat(getComputedStyle(node.parentNode).rowGap) || 0
+  const full = {
+    height: css.height,
+    paddingTop: css.paddingTop,
+    paddingBottom: css.paddingBottom,
+    borderTopWidth: css.borderTopWidth,
+    borderBottomWidth: css.borderBottomWidth,
+    marginBottom: '0px',
+    opacity: 1,
+  }
+  const flat = Object.fromEntries(Object.keys(full).map((k) => [k, k === 'opacity' ? 0 : '0px']))
+  flat.marginBottom = -gap + 'px'
+  node.style.overflow = 'hidden'
+  const move = node.animate(out ? [full, flat] : [flat, full], {
+    duration: SKILL_MS,
+    easing: EASE,
+    fill: out ? 'forwards' : 'none',
+  })
+  node._move = move
+  move.finished.then(
+    () => {
+      if (node._move !== move) return
+      if (out) node.remove()
+      settleSkill(node)
+    },
+    () => {},
+  )
+}
 // WHY: nodes already in place are not touched, so an open group and the focus stay.
 function placeKids(box, nodes) {
-  let at = box.firstChild
-  for (const n of nodes) {
-    if (n === at) at = at.nextSibling
-    else box.insertBefore(n, at)
+  const ease = sl.easing && box.isConnected && moving()
+  const keep = new Set(nodes)
+  const next = new Map(nodes.map((n) => [n.dataset.skill, n]))
+  for (const old of [...box.children]) {
+    if (keep.has(old) || old._going) continue
+    const to = old.dataset.skill && next.get(old.dataset.skill)
+    if (to && to.parentNode !== box) {
+      const key = old.contains(document.activeElement) && document.activeElement.getAttribute('data-key')
+      old.replaceWith(to)
+      if (key) to.querySelector('[data-key="' + CSS.escape(key) + '"]')?.focus({ preventScroll: true })
+    } else if (ease) {
+      old._going = true
+      old.inert = true
+      easeSkill(old, true)
+    } else old.remove()
   }
-  while (at) {
-    const gone = at
-    at = at.nextSibling
-    gone.remove()
+  const here = (n) => {
+    while (n?._going && !keep.has(n)) n = n.nextElementSibling
+    return n
+  }
+  let at = here(box.firstElementChild)
+  for (const n of nodes) {
+    const back = n._going
+    if (back) settleSkill(n)
+    if (n === at) {
+      at = here(at.nextElementSibling)
+      continue
+    }
+    const enters = n.parentNode !== box
+    box.insertBefore(n, at)
+    if (ease && enters) easeSkill(n, false)
   }
 }
 function skillMore(n) {
@@ -8167,7 +8450,7 @@ function skillMore(n) {
     ),
   )
 }
-function skillGroup(key, title, items, open, total = items.length) {
+function skillGroup(key, title, items, open, total = items.length, tip = null) {
   let g = sl.groups.get(key)
   if (!g) {
     const name = h('span', { class: 'skp-title' })
@@ -8175,7 +8458,7 @@ function skillGroup(key, title, items, open, total = items.length) {
     const names = h('span', { class: 'skp-names muted small' })
     const list = h('ul', { class: 'skp-rows' })
     const box = h('details', { class: 'group-list skp-group' })
-    box.append(h('summary', null, icon('chevron'), name, names, count), list)
+    box.append(h('summary', null, icon('chevron'), name, names, count), ...(tip ? [tip] : []), list)
     box.open = open
     box.firstElementChild.addEventListener('click', () => {
       if (!box.open) g.fill()
@@ -8203,10 +8486,48 @@ function skillGroup(key, title, items, open, total = items.length) {
   if (g.box.open) g.fill()
   return g.box
 }
+// The part of the skills only the user calls: always there while the whole list shows, so an empty one says how to fill it.
+function skillCalled(items) {
+  if (!items.length && (BOOT.readOnly || sl.filter !== 'all')) return null
+  const sight = items.map((i) => skillSight(i.s))
+  const common = items.length
+    ? sl.data.families.map((f) => f.id).filter((id) => sight.every((x) => x.see.includes(id)))
+    : []
+  const sees = [...new Set(sight.flatMap((x) => x.see))]
+  const sig = JSON.stringify([items.length > 0, common, sight.some((x) => x.hide.length), sees, lang])
+  if (sl.tip?._sig !== sig) {
+    sl.tip ??= h('p', { class: 'skp-tip' })
+    sl.tip._sig = sig
+    setKids(
+      sl.tip,
+      !items.length
+        ? [
+            tx('skp.calledNone', { eye: icon('eye') }),
+            ' ',
+            h(
+              'button',
+              {
+                class: 'link-btn',
+                type: 'button',
+                onclick: () => openAsk({ text: t('ai.ask.skillsManual') }),
+              },
+              t('skp.calledAsk'),
+            ),
+          ]
+        : sight.some((x) => x.hide.length)
+          ? [t('skp.calledHint'), common.length ? ' ' + skillAisSay('skp.calledExcept', common) : null]
+          : [skillAisSay('skp.calledAll', sees)],
+    )
+  }
+  const key = sl.filter + ' called'
+  const rows = items.map((i) => ({ ...i, common }))
+  return skillGroup(key, t('skp.called'), rows, !sl.folds[key], items.length, sl.tip)
+}
 function renderSkillsPage() {
   const box = $('skills-page')
   if (box.hidden) return
   const d = sl.data
+  const asked = sl.ask?.el.contains(document.activeElement) ? document.activeElement : null
   const kids = [
     h('div', { class: 'section-head' }, h('h2', { id: 'h-skills' }, t('page.skills'))),
     h('p', { class: 'muted small' }, t('skp.desc')),
@@ -8247,6 +8568,7 @@ function renderSkillsPage() {
   const fresh = !sl.els || sl.els.lang !== lang || !box.contains(sl.els.q)
   if (fresh) {
     skillToolbar()
+    if (!sl.ask?.busy) sl.ask = null
     sl.order = sl.used?.known ? sl.used : null
   }
   const view = skillView(d.skills, {
@@ -8264,7 +8586,7 @@ function renderSkillsPage() {
     setKids(sl.els.flow, pick ? [pick] : [])
   }
   const { chips, list, bar } = sl.els
-  const shown = ['all', 'usable', 'manual', 'recent', 'untried'].filter(
+  const shown = ['all', 'usable', 'recent', 'untried'].filter(
     (f) =>
       f === 'all' ||
       f === sl.filter ||
@@ -8318,6 +8640,8 @@ function renderSkillsPage() {
           !(sl.folds[key] ?? (many && sl.filter === 'all')),
         )
       })
+  const called = skillWords().length ? null : skillCalled(view.called)
+  if (called) nodes.unshift(called)
   if (!view.shown)
     nodes.push(
       h(
@@ -8346,6 +8670,8 @@ function renderSkillsPage() {
       ),
     )
   placeKids(list, nodes)
+  placeSkillAsk()
+  if (asked && document.activeElement !== asked) asked.focus({ preventScroll: true })
   if (sl.els.shownError !== sl.error) {
     sl.els.shownError = sl.error
     swapKids(sl.els.error, sl.error ? [errorNote(sl.error, loadSkills)] : [])
@@ -19976,6 +20302,7 @@ const AI_ASKS = [
   'ai.ask.speed',
   'ai.ask.memory',
   'ai.ask.skillsAdvice',
+  'ai.ask.skillsManual',
   'ai.ask.skillsUntried',
   'ai.ask.network',
   'ai.ask.unattended',
