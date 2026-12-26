@@ -473,7 +473,6 @@ export interface ListedSkill {
   installedFrom?: 'file' | 'folder'
   scene?: string
   moments?: SkillMoment[]
-  /** Its SKILL.md says only the user calls it. */
   manual: boolean
   /** ADR-0143: only the user calls it: its SKILL.md says so (`own`, which wins), or config `manualSkills` does. */
   manualBy?: 'own' | 'user'
@@ -733,11 +732,11 @@ export async function listSkills(o: SkillListInput): Promise<SkillList> {
 export interface ManualSkillsOptions {
   dir: string
   names?: readonly string[]
-  /** Moves them back: the AI may use them too. */
+  /** ADR-0143: moves them back, so the AI may use them too. */
   off?: boolean
   account?: string
   apply?: boolean
-  /** An undo: the names were checked when they were changed, and may be of another folder. */
+  /** ADR-0143: an undo; the names were checked when they were changed, and may be of another folder. */
   restore?: boolean
 }
 
@@ -745,11 +744,10 @@ export interface ManualSkillsOptions {
 export interface ManualSkills {
   chosen: string[]
   skills: { name: string; manualBy: 'own' | 'user'; hides: Record<string, boolean> }[]
-  /** Chosen, with no such skill in the folder: kept, and ignored there. */
+  /** ADR-0143: chosen, with no such skill in the folder: kept, and ignored there. */
   notHere: string[]
   names?: string[]
   off?: boolean
-  /** The names that change, or changed. */
   changes?: string[]
   changed: boolean
   applied: boolean
@@ -761,7 +759,7 @@ export interface ManualSkillsDeps {
   save(edit: (current: readonly string[]) => string[]): Promise<unknown>
 }
 
-/** Every word config `manualSkills` may name a listed skill by. */
+/** ADR-0143: every word config `manualSkills` may name a listed skill by. */
 const wordsOf = (s: ListedSkill) => [s.name, ...s.origins.map((p) => basename(p))]
 
 function view(list: SkillList, chosen: readonly string[]) {
