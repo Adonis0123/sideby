@@ -234,7 +234,9 @@ it('sideby skills manual previews, saves only its config key, and puts the file 
     const status = async (...a: string[]) =>
       (await runMain(['skills', ...a], { env: h.env, cwd: h.path('app') })).out
     const st = JSON.parse(await status('--json'))
-    assert.ok(Value.Check(OUTPUT_SCHEMAS.skills!, st))
+    // WHY: as a type guard the check would narrow `st` to a type without the fields read below.
+    const fits: boolean = Value.Check(OUTPUT_SCHEMAS.skills!, st)
+    assert.ok(fits)
     assert.deepEqual(
       [st.manualSkills, st.dir.manual, st.dir.overrides, st.dir.codexOff],
       [['deploy'], ['deploy'], { deploy: 'user-invocable-only' }, []],

@@ -124,6 +124,7 @@ declare function updatedAge(a0: any): any
 declare function pinnedIn(a0: any, a1: any): any
 declare function hiddenIn(a0: any, a1: any): any
 declare function disabledIn(a0: any, a1?: any): any
+declare function skillSight(a0: any): any
 declare function widthFollower(a0: any, a1: any, a2: any, a3: any, a4: any): any
 declare function widthTier(a0: any): any
 declare function windowState(a0: any, a1: any, a2: any, a3: any, a4?: any): any

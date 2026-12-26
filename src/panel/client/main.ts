@@ -8170,7 +8170,7 @@ function skillEye(s) {
     )
   const off = s.manualBy === 'user'
   // WHY: hidden from the AI too, one only the AI can use would be of use to nobody.
-  if (!off && (s.aiOnly || !Object.values(s.families).some((f) => f.invocation && f.state !== 'off')))
+  if (!off && (s.aiOnly || !Object.values<any>(s.families).some((f) => f.invocation && f.state !== 'off')))
     return null
   const label = t(off ? 'skp.callToo' : 'skp.callOnly')
   return h(
@@ -8406,14 +8406,15 @@ function easeSkill(node, out) {
 function placeKids(box, nodes) {
   const ease = sl.easing && box.isConnected && moving()
   const keep = new Set(nodes)
-  const next = new Map(nodes.map((n) => [n.dataset.skill, n]))
+  const next = new Map<string, HTMLElement>(nodes.map((n) => [n.dataset.skill, n]))
   for (const old of [...box.children]) {
     if (keep.has(old) || old._going) continue
     const to = old.dataset.skill && next.get(old.dataset.skill)
     if (to && to.parentNode !== box) {
       const key = old.contains(document.activeElement) && document.activeElement.getAttribute('data-key')
       old.replaceWith(to)
-      if (key) to.querySelector('[data-key="' + CSS.escape(key) + '"]')?.focus({ preventScroll: true })
+      if (key)
+        to.querySelector<HTMLElement>('[data-key="' + CSS.escape(key) + '"]')?.focus({ preventScroll: true })
     } else if (ease) {
       old._going = true
       old.inert = true
@@ -8679,7 +8680,7 @@ function renderSkillsPage() {
     )
   placeKids(list, nodes)
   placeSkillAsk()
-  if (asked && document.activeElement !== asked) asked.focus({ preventScroll: true })
+  if (asked && document.activeElement !== asked) (asked as HTMLElement).focus({ preventScroll: true })
   if (sl.els.shownError !== sl.error) {
     sl.els.shownError = sl.error
     swapKids(sl.els.error, sl.error ? [errorNote(sl.error, loadSkills)] : [])
