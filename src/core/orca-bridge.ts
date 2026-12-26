@@ -681,16 +681,24 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
         }
       }
 
-      // ADR-0135: into the input of one session, without Enter.
+      // ADR-0135, ADR-0138: puts one or more skill calls into the input of one session, without Enter.
       case 'skills.add': {
         const [name, sessionId, account] = [
           str(params, 'name'),
           str(params, 'sessionId'),
           str(params, 'account'),
         ]
-        if (!name || !sessionId || !account) throw new Error('"name", "sessionId" and "account" are required')
+        const names = Array.isArray(params.names)
+          ? params.names.filter((x): x is string => typeof x === 'string' && x.length > 0).slice(0, 50)
+          : undefined
+        if ((!names?.length && !name) || !sessionId || !account)
+          throw new Error('"name" (or "names"), "sessionId" and "account" are required')
         return {
-          session: await rt.skillAdd({ name, target: { sessionId, account } }),
+          session: await rt.skillAdd({
+            ...(name ? { name } : {}),
+            ...(names?.length ? { names } : {}),
+            target: { sessionId, account },
+          }),
         }
       }
 

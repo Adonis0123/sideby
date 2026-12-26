@@ -1,6 +1,6 @@
 # ADR-0137: Use a skill in an Orca Chat from the Skills view
 
-Date: 2026-12-25. Status: accepted. Extends ADR-0135 (the Skills view), ADR-0136 (sending follow-up skills).
+Date: 2026-12-25. Status: superseded by ADR-0138. Extends ADR-0135 (the Skills view), ADR-0136 (sending follow-up skills).
 
 ## Context
 

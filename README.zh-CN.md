@@ -136,7 +136,7 @@ cc-switch 自己的说明是：切换时把配置写进宿主正在用的文件�
 | 离开电脑时让会话不停在提问上，回来后集中处理待你决定事项（Pending Decision） | 面板的「无人值守」，或 `sideby unattended on` | [无人值守](docs/guide/usage.zh-CN.md#无人值守unattended-mode) |
 | 查看每个账号的模型和 effort，并按账号设置 | `sideby model <账号>`（或在面板里点模型） | [模型与 effort](docs/guide/usage.zh-CN.md#模型与-effort) |
 | 一次设置所有账号的 Claude 会话要不要自动连到 claude.ai（Remote Control） | `sideby remote-control off` 或 `on`（或面板的「设置」） | [Remote Control](docs/guide/usage.zh-CN.md#remote-control) |
-| 按正在做的事找到该用的 skill，点一下就填进眼前的对话 | [Orca 插件](mods/orca/README.md)的 **Skills**；面板的 **Skills** 页可复制；或 `sideby skills list` | [Skills](docs/guide/panel.zh-CN.md#skills) |
+| 按正在做的事找到该用的 skill，连点组合立即复制 | [Orca 插件](mods/orca/README.md)的 **Skills**；面板的 **Skills** 页可复制；或 `sideby skills list` | [Skills](docs/guide/panel.zh-CN.md#skills) |
 | 让部分技能只在指定目录出现，或让仓库自带技能按需开启 | 面板的**设置 › 技能范围**，或 `sideby skills`（Antigravity CLI 用 `sideby skills apply`） | [命令](docs/guide/commands.zh-CN.md) |
 | 把常用账号置顶，按自己的习惯排工具和账号，隐藏从来不用的 | `sideby pin claude:work`、`sideby order`、`sideby hide grok`（或面板的设置） | [自己排顺序](docs/guide/usage.zh-CN.md#自己排顺序) |
 | 用 `ccw` 这样的短命令 | `sideby alias add ccw claude:work` | [Shell 函数](docs/guide/configuration.zh-CN.md#shell-函数) |

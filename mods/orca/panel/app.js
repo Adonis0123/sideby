@@ -16,7 +16,14 @@ import {
 import { createSkillsView } from './skills.js'
 
 const orca = globalThis.orca
-const ZH = /^zh\b/i.test(orca?.locale || navigator.language || '')
+// ADR-0138: Electron's default English host locale must not override a Chinese OS or browser preference.
+const NAV_LANGS = [...(globalThis.navigator?.languages || []), globalThis.navigator?.language || ''].filter(
+  Boolean,
+)
+const HOST_LOCALE = orca?.locale || ''
+const ZH =
+  /^zh\b/i.test(HOST_LOCALE) ||
+  ((!HOST_LOCALE || /^en\b/i.test(HOST_LOCALE)) && NAV_LANGS.some((l) => /^zh\b/i.test(l)))
 const PREFS_KEY = 'sideby.orcaPanel.prefs.v2'
 const PAGE_SIZE = 40
 const READER_CLIP = 3000
@@ -872,6 +879,10 @@ function svgIcon(name, size = 13) {
       ],
     ],
     loader: [['path', { d: 'M21 12a9 9 0 1 1-6.219-8.56' }]],
+    terminal: [
+      ['polyline', { points: '4 17 10 11 4 5' }],
+      ['line', { x1: 12, y1: 19, x2: 20, y2: 19 }],
+    ],
   }
   for (const [tag, attrs] of paths[name] || []) {
     const child = document.createElementNS(SVG_NS, tag)
@@ -1013,6 +1024,7 @@ const state = {
     updatedAt: null,
   },
   meta: { families: [], accounts: [] },
+  lastSkillsWsKey: null,
   liveLoaded: false,
   refreshing: false,
 
@@ -5612,14 +5624,20 @@ function renderPopover() {
 
 function applySnapshot(snapshot, force = false) {
   if (!snapshot) return
+  const nextWsPath =
+    'workspacePath' in snapshot ? snapshot.workspacePath || null : state.snapshot.workspacePath || null
   state.snapshot = {
     sessions: Array.isArray(snapshot.sessions) ? snapshot.sessions : [],
     workspaceName: snapshot.workspaceName || null,
-    workspacePath: snapshot.workspacePath || state.snapshot.workspacePath || null,
+    workspacePath: nextWsPath,
     orcaChat: snapshot.orcaChat || null,
     error: snapshot.error || null,
     updatedAt: snapshot.updatedAt || Date.now(),
   }
+  // ADR-0138: reload project-scoped skills and workspace terminal state immediately when switching workspaces.
+  const wsKey = `${state.snapshot.workspacePath || ''}\0${state.snapshot.workspaceName || ''}`
+  const wsChanged = state.lastSkillsWsKey !== null && state.lastSkillsWsKey !== wsKey
+  state.lastSkillsWsKey = wsKey
   pruneChips(state.snapshot.sessions)
   const running = state.snapshot.sessions.map((s) => `${s.seenRef || s.account} ${s.sessionId}`)
   const ranThen = state.runningIds
@@ -5628,7 +5646,8 @@ function applySnapshot(snapshot, force = false) {
   state.liveLoaded = true
   if (ranThen !== state.runningIds && state.mode === 'history' && !state.historyLoading && !state.keepLoading)
     reloadClosed()
-  skills?.lookFront()
+  if (wsChanged) skills?.onWorkspaceChanged?.()
+  else skills?.lookFront()
   renderHeader()
   renderIndexStrip()
   renderFilters()
@@ -5700,7 +5719,10 @@ function wireGlobalEvents() {
       els.searchInput.focus()
       return
     }
-    if (state.skills && !state.openPopover) return
+    if (state.skills && !state.openPopover) {
+      if (ev.key === 'Escape' && ev.keyCode !== 229 && skills?.onEscape?.()) ev.preventDefault()
+      return
+    }
     if (
       (ev.metaKey || ev.ctrlKey) &&
       ev.key.toLowerCase() === 'f' &&

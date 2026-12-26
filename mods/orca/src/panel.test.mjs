@@ -438,7 +438,7 @@ async function mountPanel(requestHandler) {
 
   await import(`../panel/app.js?case=${++caseSeq}`)
   await flushMicrotasks(12)
-  return { root, clock, heard }
+  return { root, clock, heard, docListeners }
 }
 
 function makeBaseResponses() {
@@ -719,7 +719,7 @@ test('toast clears prior hide timer on rapid successive calls without hiding the
   assert.equal(toastEl.classList.contains('show'), false)
 })
 
-test('Skills view: a flow line copies the skill called most, a copy names the skill only, and it is whole without a flow (ADR-0135)', async () => {
+test('Skills view: stacks and copies skills into one minimal floating pill without guessing the chat, and honors CJK hints and workspace changes (ADR-0135, ADR-0138)', async () => {
   const base = makeBaseResponses()
   const both = (name) => ({
     claude: { state: 'listed', invocation: `/${name}`, say: `/${name} the shop` },
@@ -755,8 +755,8 @@ test('Skills view: a flow line copies the skill called most, a copy names the sk
   }
   const asked = []
   let front = null
-  let targets = []
-  let told = { ok: true, outcome: 'skipped', reason: 'waits-for-you' }
+  let terminal = null
+  let chatCount = 0
   let added = {
     ok: true,
     key: 'k',
@@ -766,30 +766,74 @@ test('Skills view: a flow line copies the skill called most, a copy names the sk
     text: '$deploy',
     after: false,
   }
-  const { root } = await mountPanel(async (method, params) => {
+  let listGate = null
+  let usageGate = null
+  const defaultUsage = { known: true, calls: { spare: { count: 5, last: 1 }, plan: { count: 1, last: 1 } } }
+  const { root, heard, docListeners } = await mountPanel(async (method, params) => {
     if (method in base) return base[method]
-    if (method === 'skills.front' || method === 'skills.pick') return { ok: true, front, targets }
+    if (method === 'skills.front') return { ok: true, front, terminal, chatCount }
     if (method.startsWith('skills.') || method === 'sessions.open') asked.push([method, params])
-    if (method === 'skills.list') return answer
-    if (method === 'skills.usage')
-      return { known: true, calls: { spare: { count: 5, last: 1 }, plan: { count: 1, last: 1 } } }
+    if (method === 'skills.list') return listGate ? listGate() : answer
+    if (method === 'skills.usage') return usageGate ? usageGate() : defaultUsage
     if (method === 'skills.add') return added
-    if (method === 'skills.say') return told
-    if (method === 'skills.copy') return { ok: true, copied: true, text: `/${params.name}` }
+    if (method === 'skills.copy') {
+      const sign = params.family === 'codex' ? '$' : '/'
+      const text = (params.names || []).map((n) => `${sign}${n}`).join(' ')
+      return { ok: true, copied: true, text, clipText: `${text} ` }
+    }
     return { ok: true }
   })
+
+  // ADR-0138: minimal top bar (search + clean 4-tab control, no idle banner, no floating pill while empty).
+  const firstUsage = deferred()
+  let initLists = 0
+  listGate = () =>
+    Promise.resolve(
+      ++initLists === 1
+        ? {
+            ...answer,
+            flow: [
+              { branch: 'Code', steps: [{ step: 1, nodes: [{ label: 'Stale folder', skills: ['plan'] }] }] },
+            ],
+          }
+        : answer,
+    )
+  usageGate = () => (initLists === 1 ? firstUsage.promise : Promise.resolve(defaultUsage))
   root.querySelectorAll('.sb-seg-btn')[2].click()
-  await flushMicrotasks(20)
+  await flushMicrotasks(10)
+  heard.get('sessions.updated')({ ...base.bootstrap.snapshot, workspacePath: '/work/zero' })
+  listGate = null
+  usageGate = null
+  firstUsage.resolve(defaultUsage)
+  await flushMicrotasks(30)
+  assert.equal(
+    asked.filter(([m]) => m === 'skills.list').length,
+    2,
+    'a workspace switch during the initial usage-count wait reloads immediately without keeping stale folder skills',
+  )
   assert.deepEqual(
     root.querySelectorAll('.k-seg-b').map((n) => n.textContent),
-    ['All', 'Flow', 'Cheat sheet', 'New 1'],
+    ['Flow', 'Cheat sheet', 'All', 'New'],
   )
+  assert.equal(root.querySelector('.k-seg-b.on').textContent, 'Flow')
+  assert.equal(
+    root.querySelector('.k-pill').hasAttribute('hidden'),
+    true,
+    'no floating pill while stack is empty',
+  )
+  assert.equal(
+    root.querySelector('.k-flow').querySelector('h3'),
+    null,
+    'no duplicate Flow h3 repeating tab title',
+  )
+
   const lines = () => root.querySelectorAll('.k-line')
   assert.deepEqual(
     lines().map((n) => n.textContent.replace(/✓/g, '')),
     ['Think/plan', 'Ship/spare$+1', '/deployAfter a merge$'],
-    'one line a step, with the skill called most; Codex only where it loads it',
+    'one line a step, with the skill called most and zero Auto badge noise in Flow',
   )
+
   const before = asked.length
   root.querySelector('.k-more').click()
   assert.equal(root.querySelector('.k-more').getAttribute('aria-expanded'), 'true')
@@ -808,104 +852,237 @@ test('Skills view: a flow line copies the skill called most, a copy names the sk
   type('nothing like it')
   assert.match(root.querySelector('.k-list').textContent, /Nothing matches/)
   type('')
-  assert.equal(asked.length, before, 'neither a step nor the search asks')
-  const chips = root.querySelectorAll('.k-chip')
-  assert.equal(chips[1].getAttribute('title'), 'Your skill scopes keep it to other folders')
-  assert.equal(chips[1].hasAttribute('disabled'), true)
-  chips[0].click()
+  assert.equal(asked.length, before, 'neither unfolding a step nor searching triggers RPCs')
+
+  // ADR-0138: Cheat sheet lens (no duplicate heading or tutorial subtitle) and floating pill stacking.
+  root.querySelectorAll('.k-seg-b')[1].click()
+  assert.equal(root.querySelector('.k-sheet').querySelector('h3'), null)
+  const chips = () => root.querySelectorAll('.k-chip')
+  assert.equal(chips()[1].getAttribute('title'), 'Your skill scopes keep it to other folders')
+  assert.equal(chips()[1].hasAttribute('disabled'), true)
+  chips()[0].click()
+  await flushMicrotasks(20)
+  assert.equal(root.querySelector('.k-pill').hasAttribute('hidden'), false)
+  assert.equal(root.querySelector('.k-pill-text').textContent, '/deploy')
+  assert.deepEqual(asked.at(-1), ['skills.copy', { names: ['deploy'], family: 'claude' }])
+
+  // ADR-0138: switching back to Flow keeps the stack, and clicking a second skill appends it to the single pill.
+  root.querySelectorAll('.k-seg-b')[0].click()
   root.querySelectorAll('.k-go')[0].click()
+  await flushMicrotasks(20)
+  assert.deepEqual(asked.at(-1), ['skills.copy', { names: ['deploy', 'plan'], family: 'claude' }])
+  assert.equal(root.querySelector('.k-pill-text').textContent, '/deploy /plan')
+
+  // ADR-0138: clicking the pill's copied string re-copies on demand; clicking an active row toggles it off.
+  root.querySelector('.k-pill-copy').click()
+  await flushMicrotasks(20)
+  assert.match(root.querySelector('.sb-toast').textContent, /Copied \/deploy \/plan/)
+  root.querySelectorAll('.k-go')[0].click()
+  await flushMicrotasks(20)
+  assert.deepEqual(asked.at(-1), ['skills.copy', { names: ['deploy'], family: 'claude' }])
+  assert.equal(root.querySelector('.k-pill-text').textContent, '/deploy')
+
+  // ADR-0138: secondary `$` alt button copies that single skill in Codex syntax without wiping the active stack.
   root.querySelector('.k-recent').querySelector('.k-alt').click()
   await flushMicrotasks(20)
-  assert.deepEqual(asked.slice(before), [
-    ['skills.copy', { name: 'deploy', family: 'claude' }],
-    ['skills.copy', { name: 'plan', family: 'claude' }],
-    ['skills.copy', { name: 'deploy', family: 'codex' }],
-  ])
-  assert.match(root.querySelector('.sb-toast').textContent, /Copied \/deploy/)
+  assert.deepEqual(asked.at(-1), ['skills.copy', { names: ['deploy'], family: 'codex' }])
+  assert.equal(root.querySelector('.k-pill-text').textContent, '/deploy')
 
+  // ADR-0138: Escape clears search first, then hides and clears the floating pill — even when focus is on a button or body.
+  const kbdHint = root.querySelector('.sb-skills').querySelector('.kbd-hint')
+  assert.equal(kbdHint.hasAttribute('hidden'), false)
+  type('plan')
+  assert.equal(kbdHint.hasAttribute('hidden'), true, 'hides / hint while search query is non-empty')
+  const docKey = (k, more = {}) => {
+    let prevented = false
+    const ev = {
+      key: k,
+      preventDefault() {
+        prevented = true
+      },
+      stopPropagation() {},
+      ...more,
+    }
+    for (const fn of docListeners.get('keydown') || []) fn(ev)
+    return prevented
+  }
+  assert.equal(docKey('Escape'), true, 'document Escape clears search when focus moved to a button')
+  assert.equal(input.value, '', 'first Escape clears search')
+  assert.equal(kbdHint.hasAttribute('hidden'), false, 'restores / hint when search clears')
+  assert.equal(root.querySelector('.k-pill').hasAttribute('hidden'), false)
+  assert.equal(docKey('Escape'), true, 'second document Escape clears stack when focus is outside input')
+  assert.equal(root.querySelector('.k-pill').hasAttribute('hidden'), true, 'second Escape clears stack')
+
+  // ADR-0138: stale pointerdown coordinates never drop keyboard Enter/Space synthesized clicks (detail === 0), while real >4px drags still block.
+  const skillsSec = root.querySelector('.sb-skills')
+  for (const fn of skillsSec.listeners.get('pointerdown') || []) fn({ clientX: 180, clientY: 240 })
+  const firstGo = root.querySelectorAll('.k-go')[0]
+  for (const fn of [firstGo._on.click].flat()) fn({ detail: 0, clientX: 0, clientY: 0, target: firstGo })
+  await flushMicrotasks(20)
+  assert.equal(
+    root.querySelector('.k-pill-text').textContent,
+    '/plan',
+    'keyboard Enter/Space click works after pointerdown',
+  )
+  for (const fn of skillsSec.listeners.get('pointerdown') || []) fn({ clientX: 180, clientY: 240 })
+  for (const fn of [firstGo._on.click].flat()) fn({ detail: 1, clientX: 225, clientY: 240, target: firstGo })
+  await flushMicrotasks(10)
+  assert.equal(
+    root.querySelector('.k-pill-text').textContent,
+    '/plan',
+    'pointer drag >4px does not toggle row',
+  )
+  assert.equal(docKey('Escape'), true)
+  assert.equal(root.querySelector('.k-pill').hasAttribute('hidden'), true)
+
+  // ADR-0138: All segment is a single flat de-duplicated usage-ranked catalog without duplicate h3 or tutorial text.
+  root.querySelectorAll('.k-seg-b')[2].click()
+  assert.equal(root.querySelector('.k-list-sec').querySelector('h3'), null)
+  assert.deepEqual(
+    root.querySelectorAll('.k-item').map((n) => n.querySelector('.k-name').textContent),
+    ['spare', 'plan', 'deploy', 'sql'],
+  )
+
+  // ADR-0138: non-collapsed text selection suppresses pointer clicks (detail >= 1) while exempting keyboard clicks (detail === 0).
+  const prevSel = globalThis.window.getSelection
+  globalThis.window.getSelection = () => ({ isCollapsed: false, toString: () => 'After a merge' })
+  const copiesBeforeSel = asked.length
+  const thirdRow = root.querySelectorAll('.k-item')[2]
+  for (const fn of [thirdRow._on.click].flat()) fn({ detail: 1, target: thirdRow })
+  await flushMicrotasks(10)
+  assert.equal(asked.length, copiesBeforeSel, 'dragging over hint text must not stack or copy')
+  assert.equal(root.querySelector('.k-pill').hasAttribute('hidden'), true)
+  const thirdBtn = thirdRow.querySelector('.k-name')
+  for (const fn of [thirdBtn._on.click].flat()) fn({ detail: 0, target: thirdBtn })
+  await flushMicrotasks(10)
+  assert.equal(
+    root.querySelector('.k-pill-text').textContent,
+    '/deploy',
+    'keyboard click works with selection',
+  )
+  root.querySelector('.k-pill-clear').click()
+  globalThis.window.getSelection = prevSel
+
+  // ADR-0138: when any Chat exists in the workspace (`front === null`), `.k-pill-term` stays completely hidden.
   const refresh = async (next) => {
     answer = next
     root.querySelector('.ic-btn').click()
     await flushMicrotasks(30)
   }
-  front = { key: 'k', sessionId: 's1', ref: 'r1', family: 'codex', title: 'Cart total' }
-  await refresh(answer)
-  assert.match(root.querySelector('.k-front').textContent, /Click any skill to add it to.*Cart total.*Codex/)
-  assert.equal(root.querySelectorAll('.k-alt').length, 0, 'the row is the button')
-  root.querySelector('.k-chat').click()
-  await flushMicrotasks(20)
-  assert.deepEqual(asked.at(-1), ['sessions.open', { sessionId: 's1', ref: 'r1' }])
-  const from = asked.length
-  const clicks = async (n) => {
-    root.querySelectorAll('.k-chip')[n].click()
-    await flushMicrotasks(20)
-    return root.querySelector('.sb-toast').textContent
+  const soleTerm = {
+    key: 'k',
+    kind: 'terminal',
+    sessionId: 's1',
+    ref: 'r1',
+    family: 'codex',
+    title: 'Cart total',
   }
-  assert.match(await clicks(0), /Added \$deploy to “Cart total”/)
-  for (const fn of [root.querySelectorAll('.k-chip')[0]._on.click].flat()) fn({ altKey: true })
-  await flushMicrotasks(20)
-  assert.deepEqual(asked.at(-1), ['skills.copy', { name: 'deploy', family: 'codex' }], 'Alt copies')
-  added = { ...added, outcome: 'skipped', reason: 'waits-for-you' }
-  assert.match(await clicks(0), /asks you something first\. Copied/)
-  added = { ...added, outcome: 'unconfirmed', reason: 'no-answer' }
-  assert.match(await clicks(0), /may have been added/)
-  const add = ['skills.add', { name: 'deploy' }]
-  assert.deepEqual(
-    asked.slice(from).filter(([m]) => /add|copy/.test(m)),
-    [
-      add,
-      ['skills.copy', { name: 'deploy', family: 'codex' }],
-      add,
-      ['skills.copy', { name: 'deploy', family: 'codex' }],
-      add,
-    ],
-    'the call its AI takes, and no copy when it may be in already',
-  )
-  // ADR-0137: in an Orca Chat a click only opens a draft; the user's Enter sends it.
-  const chat = {
-    key: 'c',
-    kind: 'chat',
-    sessionId: 's2',
-    ref: '',
-    family: 'claude',
-    title: 'Docs',
-    sends: true,
-  }
-  targets = [{ ...front, kind: 'terminal' }, chat]
+  terminal = soleTerm
   front = null
+  chatCount = 2
   await refresh(answer)
-  assert.match(await clicks(0), /Choose the chat/)
-  front = chat
-  const select = root.querySelector('.k-pick')
-  select.value = 'c'
-  for (const fn of [select._on.change].flat()) fn({ target: select })
+  const deployRow = () => root.querySelectorAll('.k-item').find((n) => n.textContent.includes('deploy'))
+  deployRow().click()
   await flushMicrotasks(20)
-  const words = root.querySelector('.k-words')
-  assert.equal(words.value, '/deploy ', 'the skill clicked before the choice, as this AI takes it')
-  const said = () => asked.filter(([m]) => m === 'skills.say')
-  assert.equal(said().length, 0, 'nothing is sent by a click')
-  words.value = '/deploy the shop'
-  const enter = async (more) => {
-    const ev = { key: 'Enter', preventDefault() {}, stopPropagation() {}, ...more }
-    for (const fn of [words._on.keydown].flat()) fn(ev)
-    await flushMicrotasks(20)
-  }
-  await enter({ isComposing: true })
-  await enter({ shiftKey: true })
-  assert.equal(said().length, 0, 'neither the end of a composition nor a new line sends')
-  await enter()
-  assert.match(root.querySelector('.k-problem').textContent, /asks you something first/)
-  assert.equal(words.value, '/deploy the shop', 'the text stays when it was not sent')
-  told = { ok: true, outcome: 'sent' }
-  await enter()
-  assert.deepEqual(said().at(-1), ['skills.say', { key: 'c', text: '/deploy the shop' }])
-  assert.equal(words.value, '')
-  targets = []
+  assert.equal(root.querySelector('.k-pill-term'), null, 'hidden whenever any Chat exists in the workspace')
+  root.querySelector('.k-pill-clear').click()
+  assert.equal(root.querySelector('.k-pill').hasAttribute('hidden'), true)
+
+  // ADR-0138: in a pure single-terminal workspace (`front !== null`, `chatCount === 0`), `.k-pill-term` offers quiet direct insert.
+  front = soleTerm
+  chatCount = 0
+  await refresh(answer)
+  deployRow().click()
+  await flushMicrotasks(20)
+  assert.deepEqual(asked.at(-1), ['skills.copy', { names: ['deploy'], family: 'claude' }])
+  assert.equal(root.querySelector('.k-pill-term').textContent, 'Insert in Cart total')
+
+  // ADR-0138: Alt-click with a pure sole terminal copies that single skill in the terminal's syntax.
+  for (const fn of [deployRow().querySelector('.k-name')._on.click].flat()) fn({ altKey: true })
+  await flushMicrotasks(20)
+  assert.deepEqual(asked.at(-1), ['skills.copy', { names: ['deploy'], family: 'codex' }])
+
+  // ADR-0138: clicking `Insert in Cart total` calls skills.add with `names` + `key`, and arms freshNext so the next click starts fresh.
+  root.querySelector('.k-pill-term').click()
+  await flushMicrotasks(20)
+  assert.deepEqual(asked.at(-1), ['skills.add', { names: ['deploy'], key: 'k' }])
+  assert.match(root.querySelector('.sb-toast').textContent, /Added \$deploy to “Cart total”/)
+
+  // ADR-0138: Shift+click on a freshNext-armed stack appends AND clears freshNext so subsequent plain clicks keep appending.
+  const spareRow = () => root.querySelectorAll('.k-item').find((n) => n.textContent.includes('spare'))
+  const planRow = () => root.querySelectorAll('.k-item').find((n) => n.textContent.includes('plan'))
+  for (const fn of [spareRow().querySelector('.k-name')._on.click].flat()) fn({ detail: 0, shiftKey: true })
+  await flushMicrotasks(20)
+  planRow().click()
+  await flushMicrotasks(20)
+  assert.deepEqual(asked.at(-1), ['skills.copy', { names: ['deploy', 'spare', 'plan'], family: 'claude' }])
+  assert.equal(root.querySelector('.k-pill-term'), null, 'hides insert when a stacked skill is not in Codex')
+  planRow().click()
+  await flushMicrotasks(20)
+
+  root.querySelector('.k-pill-term').click()
+  await flushMicrotasks(20)
+  spareRow().click()
+  await flushMicrotasks(20)
+  assert.deepEqual(
+    asked.at(-1),
+    ['skills.copy', { names: ['spare'], family: 'claude' }],
+    'next plain click after terminal insert starts a fresh stack',
+  )
+
+  added = { ...added, outcome: 'skipped', reason: 'waits-for-you' }
+  root.querySelector('.k-pill-term').click()
+  await flushMicrotasks(20)
+  assert.match(root.querySelector('.sb-toast').textContent, /asks you something first.*still copied/)
+  assert.equal(
+    root.querySelector('.k-pill-text').textContent,
+    '/spare',
+    'clipboard stack stays intact on skip',
+  )
+
+  added = { ...added, outcome: 'unconfirmed', reason: 'no-answer' }
+  root.querySelector('.k-pill-term').click()
+  await flushMicrotasks(20)
+  assert.match(root.querySelector('.sb-toast').textContent, /may have been added/)
+  root.querySelector('.k-pill-clear').click()
+
+  // ADR-0138: New skills note disclosure, CJK hints under English host locale, and workspace switch reload.
   root.querySelectorAll('.k-seg-b')[3].click()
-  const more = root.querySelector('.k-day').querySelector('.k-more')
-  more.click()
+  root.querySelector('.k-day').querySelector('.k-more').click()
   assert.equal(root.querySelector('.k-day').querySelector('.k-more').getAttribute('aria-expanded'), 'true')
-  root.querySelectorAll('.k-seg-b')[0].click()
+
+  const firstLoad = deferred()
+  const staleAnswer = { ...answer }
+  const freshAnswer = {
+    ...answer,
+    flowIntro: '从上到下按阶段点选',
+    flow: [{ branch: '写代码', steps: [{ step: 1, nodes: [{ label: '先想清楚', skills: ['plan'] }] }] }],
+    scenes: [{ name: '上线检查', skills: ['deploy', 'sql'] }],
+  }
+  let listCall = 0
+  listGate = () => (++listCall === 1 ? firstLoad.promise : Promise.resolve(freshAnswer))
+  const beforeWs = asked.filter(([m]) => m === 'skills.list').length
+  heard.get('sessions.updated')({ ...base.bootstrap.snapshot, workspacePath: '/work/one' })
+  await flushMicrotasks(10)
+  heard.get('sessions.updated')({ ...base.bootstrap.snapshot, workspacePath: '/work/two' })
+  firstLoad.resolve(staleAnswer)
+  await flushMicrotasks(40)
+  listGate = null
+  answer = freshAnswer
+  assert.equal(
+    asked.filter(([m]) => m === 'skills.list').length,
+    beforeWs + 2,
+    'a workspace switch during an in-flight skills.list queues an immediate follow-up reload',
+  )
+  assert.deepEqual(
+    root.querySelectorAll('.k-seg-b').map((n) => n.textContent),
+    ['流程', '速查', '全部', '新增'],
+    'CJK skill-hints.json switches chrome to clean short Chinese tabs even when orca.locale is en',
+  )
+  assert.equal(input.getAttribute('placeholder'), '搜你在做的事，或 skill 名')
+
+  front = null
+  terminal = null
   const plain = skills.map(({ installedFrom: _from, ...s }) => s)
   await refresh({ ...answer, skills: plain, flowIntro: '', flow: [], scenes: [] })
   assert.equal(root.querySelector('.k-seg').hasAttribute('hidden'), true, 'nothing to switch between')

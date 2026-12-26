@@ -863,9 +863,10 @@ export interface Runtime {
       orca?: import('./panel/orca.ts').OrcaDeps
     },
   ): Promise<import('./core/skill-send.ts').SkillSendItem[]>
-  /** ADR-0135: puts the skill's call into the input of one session's Orca terminal, without Enter (spec §3.61). */
+  /** ADR-0135, ADR-0138: puts one or more skill calls into the input of one session's Orca terminal, without Enter (spec §3.61). */
   skillAdd(o: {
-    name: string
+    name?: string
+    names?: readonly string[]
     target: import('./core/skill-send.ts').SkillSendTarget
     orca?: import('./panel/orca.ts').OrcaDeps
   }): Promise<import('./core/skill-send.ts').SkillSendItem>

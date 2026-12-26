@@ -20,6 +20,8 @@ import { SKILL_NAME } from './skill-scopes.ts'
 
 /** ADR-0136: one batch reaches at most this many sessions. */
 export const MAX_SEND = 20
+/** ADR-0138: at most 6 inline skills may be stacked in one prompt. */
+export const MAX_SKILL_STACK = 6
 const WAIT_SUBMIT_S = 3
 
 export type SkillSendReason =
@@ -312,12 +314,13 @@ async function act(deps: SkillSendDeps, p: Planned): Promise<SkillSendItem> {
 }
 
 /**
- * ADR-0135: puts the call into the input of the session in front of the user, without Enter; the user goes on typing.
- * It may be working or hold a draft, as nothing is submitted. It types nothing where a letter could answer a question.
+ * ADR-0135, ADR-0138: puts one or more calls into the input of the session's Orca terminal, without Enter; the user
+ * goes on typing. It may be working or hold a draft, as nothing is submitted. It types nothing where a letter could
+ * answer a question.
  */
 export async function addSkill(
   deps: SkillSendDeps,
-  o: { name: string; target: SkillSendTarget },
+  o: { name?: string; names?: readonly string[]; target: SkillSendTarget },
 ): Promise<SkillSendItem> {
   const { listed, procs } = await deps.sessions()
   const s = find(listed.sessions, o.target)
@@ -330,8 +333,13 @@ export async function addSkill(
   const own = (await ownTerminals(deps.orca, listed.sessions, procs, deps.caller))(s)
   if (typeof own === 'string') return settle(item, 'skipped', own)
   if (s.status === 'needs-you') return settle(item, 'skipped', 'waits-for-you')
-  const text = SKILL_NAME.test(o.name) ? await deps.invocation(s, o.name) : undefined
-  if (!text) return settle(item, 'skipped', 'no-skill')
+  const raw = (o.names?.length ? o.names : o.name ? [o.name] : []).filter(Boolean)
+  const names = [...new Set(raw)]
+  if (!names.length || names.length > MAX_SKILL_STACK || names.some((n) => !SKILL_NAME.test(n)))
+    return settle(item, 'skipped', 'no-skill')
+  const calls = await Promise.all(names.map((n) => deps.invocation(s, n)))
+  if (calls.some((c) => !c)) return settle(item, 'skipped', 'no-skill')
+  const text = (calls as string[]).join(' ')
   const release = await deps.lockTerminal(own.terminal)
   if (!release) return settle(item, 'skipped', 'in-progress')
   try {

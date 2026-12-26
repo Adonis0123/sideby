@@ -79,7 +79,7 @@ function fake(
       },
     },
     sessions: async () => ({ listed: { sessions: w.sessions, problems: [] }, procs: w.procs }),
-    invocation: async (_, name) => (name === 'review' ? '/review' : undefined),
+    invocation: async (_, name) => (name === 'review' ? '/review' : name === 'plan' ? '/plan' : undefined),
     lockTerminal: async () => {
       Object.assign(w, o.later)
       return w.held ? null : async () => {}
@@ -201,6 +201,34 @@ describe('sendSkill (ADR-0136)', () => {
     ]
     for (const [reason, over] of cases) assert.deepEqual(await add(fake(over)), ['skipped', reason])
     assert.deepEqual(await add(fake(), 'review; rm x'), ['skipped', 'no-skill'])
+    const stacked = fake()
+    const stackedRes = await addSkill(stacked.deps, {
+      names: ['plan', 'review', 'plan'],
+      target: { sessionId: 'a', account: 'claude:work' },
+    })
+    assert.deepEqual(
+      [stackedRes.outcome, stackedRes.text, stacked.sent[0]?.[5]],
+      ['added', '/plan /review', '/plan /review '],
+    )
+    const stackedAfter = fake({ draft: 'half a thought' })
+    const stackedAfterRes = await addSkill(stackedAfter.deps, {
+      names: ['plan', 'review'],
+      target: { sessionId: 'a', account: 'claude:work' },
+    })
+    assert.deepEqual(
+      [stackedAfterRes.outcome, stackedAfterRes.after, stackedAfter.sent[0]?.[5]],
+      ['added', true, ' /plan /review '],
+    )
+    for (const names of [
+      ['plan', 'unknown-skill'],
+      ['plan', 'review; rm x'],
+      [],
+      ['s1', 's2', 's3', 's4', 's5', 's6', 's7'],
+    ]) {
+      const bad = fake()
+      const badRes = await addSkill(bad.deps, { names, target: { sessionId: 'a', account: 'claude:work' } })
+      assert.deepEqual([badRes.outcome, badRes.reason, bad.sent.length], ['skipped', 'no-skill', 0])
+    }
     assert.deepEqual(await add(fake({}, { answer: new Error('timed out') })), [
       'unconfirmed',
       'no-answer',
