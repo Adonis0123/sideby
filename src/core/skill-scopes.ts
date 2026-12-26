@@ -238,6 +238,10 @@ export interface SessionSkills {
   onDemand: string[]
   /** ADR-0108: the skills the entry's `collapse` names, sorted. */
   collapsed: string[]
+  /** ADR-0143: the folders of the user's manual skills no list already treats as strictly, sorted. */
+  manual: string[]
+  /** ADR-0143: `overrides` as it is without the manual skills. */
+  withoutManual: Record<string, RepoSkillMode>
   /**
    * ADR-0108: the skills Codex gets as `enabled=false`, sorted: every one of `overrides` but a name-only skill the
    * session's checkout does not ship (Codex has no name-only, and a user's own skill stays listed there).
@@ -249,12 +253,14 @@ export interface SessionSkills {
  * ADR-0107: Skill Scopes and `repoSkills` for one folder: the skills a scope hides are `off`, the on-demand ones take
  * their entry's `others`, and `off` wins where both name a skill. Either side failing leaves its skills visible.
  * ADR-0108: the entry's `collapse` joins in, the strictest mode winning wherever lists name one skill.
+ * ADR-0143: so do `manual`, the folder names of the skills only the user calls, in every folder, git or not.
  */
 export async function sessionSkills(
   scopes: readonly SkillScope[],
   repos: readonly RepoSkills[],
   folder: string,
   home: string,
+  manual: readonly string[] = [],
 ): Promise<SessionSkills> {
   const failed = (err: unknown) => ({ status: 'show' as const, why: String(err) })
   const hasScopes = scopes.some((s) => s.skills.length)
@@ -285,10 +291,27 @@ export async function sessionSkills(
     }
   }
   const byName = ([a]: [string, unknown], [b]: [string, unknown]) => (a < b ? -1 : a > b ? 1 : 0)
+  const withoutManual = Object.fromEntries([...modes].sort(byName))
+  const decided: string[] = []
+  for (const k of new Set(manual)) {
+    const mode = stricterMode(modes.get(k), 'user-invocable-only')
+    if (mode === modes.get(k)) continue
+    modes.set(k, mode)
+    decided.push(k)
+  }
   const overrides = Object.fromEntries([...modes].sort(byName))
   const shipped = repo.status === 'on-demand' ? [...repo.kept, ...repo.skills] : []
-  const codexOff = Object.keys(modesForHost(overrides, shipped, []))
-  return { scope, repo, overrides, onDemand, collapsed: collapsed.sort(), codexOff }
+  const codexOff = Object.keys(modesForHost(withoutManual, shipped, []))
+  return {
+    scope,
+    repo,
+    overrides,
+    onDemand,
+    collapsed: collapsed.sort(),
+    manual: decided.sort(),
+    withoutManual,
+    codexOff,
+  }
 }
 
 /**
@@ -417,7 +440,7 @@ export function skillScopeHookPart(
 /**
  * ADR-0106, ADR-0107: the lines a Launch prints when the user's own `--settings` or `skills.config` leaves no room:
  * one for the skills scopes hide, one for the repository's on-demand skills, each only when there are some.
- * ADR-0108: one more for the skills the repository's `collapse` names.
+ * ADR-0108: one more for the skills the repository's `collapse` names. ADR-0143: and one for the manual skills.
  */
 export function skillScopeOwnLines(
   env: Env,
@@ -425,6 +448,7 @@ export function skillScopeOwnLines(
   hidden: number,
   onDemand: number,
   collapsed = 0,
+  manual = 0,
 ): string[] {
   const s = (n: number) => (n === 1 ? '' : 's')
   const zh = prefersChinese(env)
@@ -446,6 +470,12 @@ export function skillScopeOwnLines(
       zh
         ? `sideby：已经给了 ${own}，这个会话照常列出本仓库收起清单里的 ${collapsed} 个技能（\`sideby skills\` 可查看）。`
         : `sideby: ${own} is already given, so this session also lists the ${collapsed} skill${s(collapsed)} this repository's collapse list names as usual (\`sideby skills\` lists them).`,
+    )
+  if (manual)
+    out.push(
+      zh
+        ? `sideby：已经给了 ${own}，这个会话里 AI 仍会看到 ${manual} 个你设为只在你点的时候用的技能（\`sideby skills manual\` 可查看）。`
+        : `sideby: ${own} is already given, so in this session the AI also sees the ${manual} skill${s(manual)} you keep for your own calls (\`sideby skills manual\` lists them).`,
     )
   return out
 }

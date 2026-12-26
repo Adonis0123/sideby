@@ -6975,13 +6975,16 @@ export async function cmdSkills(a: ParsedArgs, io: Io): Promise<number> {
   if (a.positionals[0] === 'apply') return cmdSkillsApply(a, io)
   if (a.positionals[0] === 'list') return cmdSkillsList(a, io)
   if (a.positionals[0] === 'workflow') return cmdSkillsWorkflow(a, io)
+  if (a.positionals[0] === 'manual') return cmdSkillsManual(a, io)
   const usage =
-    'usage: sideby skills [--dir <path>] [--json] | sideby skills list [--dir <path>] [--family <id>] [--account <a>] [--untried] [--limit <n>] | sideby skills workflow [<id>|auto] [--dir <path>] [--yes] | sideby skills apply [--dir <path>] [--off] [--yes]'
+    'usage: sideby skills [--dir <path>] [--json] | sideby skills list [--dir <path>] [--family <id>] [--account <a>] [--untried] [--limit <n>] | sideby skills workflow [<id>|auto] [--dir <path>] [--yes] | sideby skills manual [<name>...] [--off] [--yes] | sideby skills apply [--dir <path>] [--off] [--yes]'
   if (a.positionals.length || a.rest.length) throw new UsageError(usage)
   for (const k of ['family', 'account', 'limit', 'untried'])
     if (a.flags.has(k)) throw new UsageError(`--${k} goes with \`sideby skills list\`; ${usage}`)
   if (a.flags.has('yes') || a.flags.has('off'))
-    throw new UsageError(`--yes and --off go with \`sideby skills apply\`; ${usage}`)
+    throw new UsageError(
+      `--yes and --off go with \`sideby skills manual\` or \`sideby skills apply\`; ${usage}`,
+    )
   const dirFlag = a.flags.get('dir')
   if (dirFlag === true) throw new UsageError(`--dir takes a folder; ${usage}`)
   const [rt, { SKILL_SCOPE_FAMILIES }] = await Promise.all([
@@ -7135,6 +7138,80 @@ async function cmdSkillsWorkflow(a: ParsedArgs, io: Io): Promise<number> {
   return waits ? EXIT_PREVIEW : 0
 }
 
+/** ADR-0143: `sideby skills manual [<name>...] [--off]` (spec §3.63): the skills only the user calls, and the choice. */
+async function cmdSkillsManual(a: ParsedArgs, io: Io): Promise<number> {
+  const usage =
+    'usage: sideby skills manual [<name>...] [--off] [--dir <path>] [--account <a>] [--yes] [--json]'
+  const names = a.positionals.slice(1)
+  if (a.rest.length) throw new UsageError(usage)
+  for (const k of ['family', 'limit', 'untried'])
+    if (a.flags.has(k)) throw new UsageError(`--${k} does not go with \`sideby skills manual\`; ${usage}`)
+  const [dir, account] = ['dir', 'account'].map((k) => {
+    const v = a.flags.get(k)
+    if (v === true || v === '') throw new UsageError(`--${k} needs a value; ${usage}`)
+    return v
+  })
+  const [off, yes] = [a.flags.has('off'), a.flags.has('yes')]
+  if (!names.length && (off || yes))
+    throw new UsageError(`name the skills to ${off ? 'move back' : 'keep for your own calls'}; ${usage}`)
+  const rt = await createRuntime()
+  const r = await rt.skillManual({
+    dir: resolve(dir ?? process.cwd()),
+    names,
+    off,
+    apply: yes,
+    ...(account ? { account } : {}),
+  })
+  const waits = r.changed && !r.applied
+  if (a.flags.has('json')) {
+    json(io, { action: 'manual', ...r })
+    return waits ? EXIT_PREVIEW : 0
+  }
+  const quoted = (x: string) => (/^[\w@%+=:,./-]+$/.test(x) ? x : `'${x.replaceAll("'", "'\\''")}'`)
+  const what = (r.changes ?? []).join(', ')
+  const result = off
+    ? 'From the next session on, the AI may use it by itself again.'
+    : 'Claude Code sessions sideby starts from now on do not show it to the AI; you still call it. Other tools still show it.'
+  if (names.length && !r.changed)
+    io.out(
+      off
+        ? `The AI may already use ${(r.names ?? []).join(', ')}.`
+        : `Already only for your own calls: ${(r.names ?? []).join(', ')}.`,
+    )
+  else if (names.length) {
+    io.out(
+      `${r.applied ? `${c.green('✓')} ` : ''}${off ? 'Let the AI use it too' : 'Only when you call it'}: ${what}`,
+    )
+    io.out(c.dim(result))
+    const more = `${dir ? ` --dir ${quoted(dir)}` : ''}${account ? ` --account ${quoted(account)}` : ''}`
+    io.out(
+      waits
+        ? c.cyan(
+            `Run \`sideby skills manual ${(r.changes ?? []).join(' ')}${off ? ' --off' : ''}${more} --yes\` to save.`,
+          )
+        : c.dim(
+            `Undo: sideby skills manual ${(r.changes ?? []).join(' ')}${off ? '' : ' --off'}${more} --yes`,
+          ),
+    )
+  } else if (!r.skills.length && !r.notHere.length) {
+    io.out('No skill is only for your own calls yet: the AI sees them all.')
+    io.out(c.cyan('Keep one for yourself with `sideby skills manual <name>` (it shows the change first).'))
+  } else {
+    io.out('Only when you call it:')
+    for (const s of r.skills) {
+      const seen = Object.entries(s.hides).flatMap(([id, h]) => (h ? [] : [rt.families.get(id)?.title ?? id]))
+      const notes = [
+        ...(s.manualBy === 'own' ? ['set by the skill itself'] : []),
+        ...(seen.length ? [`still seen by the AI in ${seen.join(', ')}`] : []),
+      ]
+      io.out(`  ${s.name}${notes.length ? c.dim(`  ${notes.join('; ')}`) : ''}`)
+    }
+    if (r.notHere.length) io.out(c.dim(`  not in this folder: ${r.notHere.join(', ')}`))
+    io.out(c.dim('Let the AI use one too: sideby skills manual <name> --off'))
+  }
+  return waits ? EXIT_PREVIEW : 0
+}
+
 async function cmdSkillsList(a: ParsedArgs, io: Io): Promise<number> {
   const usage =
     'usage: sideby skills list [--dir <path>] [--family <id>] [--account <a>] [--untried] [--limit <n>] [--json]'
@@ -7224,6 +7301,7 @@ async function cmdSkillsList(a: ParsedArgs, io: Io): Promise<number> {
   const WHY: Record<string, string> = {
     scope: 'a skill scope keeps it to other folders',
     repo: 'set in repoSkills',
+    manual: 'your choice in `sideby skills manual`',
     excluded: 'excluded in its skills.json',
   }
   const NOTE: Record<string, string> = {
@@ -7236,7 +7314,7 @@ async function cmdSkillsList(a: ParsedArgs, io: Io): Promise<number> {
   for (const s of skills) {
     const day = s.installedAt ? c.dim(`  ${s.installedAt.slice(0, 10)}`) : ''
     const mine = asked ? s.families[asked.id] : undefined
-    const manual = mine ? mine.manual : s.manual
+    const manual = mine ? mine.manual || mine.hides : s.manualBy
     io.out(`${mine?.invocation ?? s.name}${manual ? c.dim('  only when you call it') : ''}${day}`)
     io.out(`  ${s.hint ?? c.dim('(no description)')}`)
     const say = mine ? mine.say : s.say

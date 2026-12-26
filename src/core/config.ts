@@ -559,6 +559,12 @@ export const ConfigSchema = Type.Object(
           'The workflow the Skills lists show, by its id in `sideby skills workflow` (spec §3.61, ADR-0141). Not set, or not usable in a folder: your own, else one that fits the skills you have.',
       }),
     ),
+    manualSkills: Type.Optional(
+      Type.Array(Type.String({ pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }), {
+        description:
+          'Skills only you call (spec §3.63, ADR-0143), by the names `sideby skills list` shows. A Claude Code session sideby starts, in any folder, does not show them to the AI (`skillOverrides: user-invocable-only`); `/<name>` still runs them. Other tools still see them. A name with no skill on disk is ignored. Change it with `sideby skills manual`.',
+      }),
+    ),
     repoSkills: Type.Optional(
       Type.Array(
         Type.Object(
@@ -1507,6 +1513,13 @@ export function editConfigOrca(
 /** ADR-0141: writes config `skillWorkflow`; undefined leaves the choice to sideby. */
 export const editSkillWorkflow = (file: string, id: string | undefined) =>
   editConfigKey(file, 'skillWorkflow', 'change the workflow', () => id)
+
+/** ADR-0143: writes config `manualSkills` with `edit`, each name once; an empty list removes the key. */
+export const editManualSkills = (file: string, edit: (current: readonly string[]) => string[]) =>
+  editConfigKey(file, 'manualSkills', 'change your manual skills', (current) => {
+    const next = [...new Set(edit(current ?? []))]
+    return next.length ? next : undefined
+  })
 
 export type AccountsConfig = NonNullable<Config['accounts']>
 export type FamiliesConfig = NonNullable<Config['families']>
