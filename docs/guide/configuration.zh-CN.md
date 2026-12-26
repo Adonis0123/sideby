@@ -58,6 +58,7 @@
 | `unattended.whenAway` | 可选布尔值（默认 `false`，`ADR-0094`）。不在时间表时段内时，检测到本机 macOS 屏幕锁定满 5 分钟或键鼠闲置满 10 分钟自动进入无人值守；这时 Claude 主会话的问题仍先显示出来，按 `answerWait` 等你（`ADR-0100`）。用 `sideby unattended when-away on\|off` 修改。 |
 | `unattended.answerWait` | Claude 会话给你看的提问或确认框等你多少分钟（1 到 120），之后无人值守政策生效时会话不再等（锁屏已满 5 分钟后再连续锁屏 60 秒也会提前放行，除非设成 `false`）；`false` 是一直等。没设时 10。用 `sideby unattended wait <分钟>\|off` 设置。 |
 | `skillWorkflow` | 可选。Skills 清单显示的[流程](skills.zh-CN.md#切换流程)的 id。用 `sideby skills workflow <id> --yes` 修改，也可以在 Orca 或面板里切换。不设时由 sideby 选。 |
+| `manualSkills` | 可选。[只由你来叫](skills.zh-CN.md#只在你点的时候用)的 skill 名字，比如 `["release-notes"]`，在所有文件夹都生效。sideby 启动的 Claude Code 会话不让 AI 看到它们，其他 AI 仍会看到。用 `sideby skills manual <名字> --yes` 修改，也可以在 Orca 或面板里改。列表空了，sideby 会删掉这个键。 |
 | `extraSharedItems.<family>` | 在内置清单之外加你自己的共享项，每项要写 Share Mode（`link`、`copy`、`link-or-copy`、`link-or-local`、`local`、`local-if-api`、`info`、`json-key`）。`path` 相对于账号目录，绝对路径和 `..` 会被拒绝。 |
 
 当前 sideby 不认识的键（较新的 sideby 写的，或者拼错了）会被忽略：命令照常运行，`sideby list` 和 `sideby doctor` 会写出这个键和怎么处理（`sideby update`，或 `sideby config unset <key> --yes`）。sideby 改配置时，这些键原样留在原位。认识的键填错了值，sideby 仍会停下，写明哪个键、怎么改。sideby 0.41.2 及更早版本遇到不认识的键也会停下，所以把配置拷到旧版本之前先升级。
