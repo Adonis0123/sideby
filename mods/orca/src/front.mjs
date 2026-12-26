@@ -7,11 +7,37 @@ import { join } from 'node:path'
 const CLIENT = 'app.asar.unpacked/out/cli/runtime/client.js'
 const ENV_STORE =
   'app.asar.unpacked/out/shared/remote-runtime/host-store/runtime-environment-store-execution.js'
+const WS_TRANSPORT = 'app.asar.unpacked/out/cli/runtime/connection/websocket-transport.js'
+const SESSION_CAPS =
+  'app.asar.unpacked/out/shared/agent-session/capabilities/agent-session-runtime-capabilities.js'
+const SURFACE_CAPS =
+  'app.asar.unpacked/out/shared/agent-session/capabilities/structured-agent-session-surface-capabilities.js'
 const ANSWER_MS = 2_000
+// WHY: Windows UIA walks the whole Electron window in PowerShell, which takes several seconds on long Chats.
+const WIN_COMPUTER_MS = 15_000
 const MAX_FOCUS_TRIES = 4
 const MAX_LIST_READS = 4
 // WHY: someone who clicks skill after skill takes the keyboard back during each try; the draft is checked every time.
 const MAX_TYPE_TRIES = 3
+// WHY: Windows UIA prints localized control types for ControlType.Edit; known locales back up the role read from sideby's own search box.
+const WIN_EDIT_ROLES = [
+  'controltype.edit',
+  'edit',
+  '编辑',
+  '編輯',
+  '編集',
+  '편집',
+  'bearbeiten',
+  'modifier',
+  'edición',
+  'editar',
+  'modifica',
+  'bewerken',
+  'edycja',
+  'поле',
+  'düzenle',
+  'redigera',
+]
 
 // WHY: Orca runs plugins in Electron or in a runtime of its own (1.4.323), which names this folder only in its environment.
 export const resourcesOf = ({ resourcesPath, env }) => resourcesPath || env.ORCA_APP_RESOURCES_PATH || ''
@@ -21,6 +47,7 @@ export const callText = (call) => (call.startsWith('$') ? call : `${call} `)
 
 const clients = new Map()
 let envStoreInlined = false
+let wsCapsReady = false
 export async function askOrca(method, params, onError, env = null) {
   const key = env || ''
   try {
@@ -35,12 +62,37 @@ export async function askOrca(method, params, onError, env = null) {
           envStoreInlined = true
         } catch {}
       }
+      if (env && !wsCapsReady && resources) {
+        // WHY: Orca's remote WebSocket CLI transport omits structured-session capabilities for `session.tabs.list`, which strips Chat tabs from WSL workspaces.
+        try {
+          const ws = req(join(resources, WS_TRANSPORT))
+          const sc = req(join(resources, SESSION_CAPS))
+          const sf = req(join(resources, SURFACE_CAPS))
+          if (Array.isArray(ws?.CLI_CLIENT_CAPABILITIES)) {
+            for (const cap of [
+              sc?.STRUCTURED_AGENT_SESSION_RUNTIME_CAPABILITY,
+              sc?.CLAUDE_STRUCTURED_AGENT_SESSION_RUNTIME_CAPABILITY,
+              sf?.STRUCTURED_AGENT_SESSION_REGISTERED_AGENTS_RUNTIME_CAPABILITY,
+              sf?.PI_STRUCTURED_DIALOGS_RUNTIME_CAPABILITY,
+            ]) {
+              if (cap && !ws.CLI_CLIENT_CAPABILITIES.includes(cap)) ws.CLI_CLIENT_CAPABILITIES.push(cap)
+            }
+          }
+          wsCapsReady = true
+        } catch {}
+      }
       const { RuntimeClient } = req(join(resources, CLIENT))
       // WHY: the nulls keep it to the Orca this worker runs in (or its named WSL environment), ignoring ambient env vars.
       client = new RuntimeClient(undefined, ANSWER_MS, null, env || null)
       clients.set(key, client)
     }
-    return (await client.call(method, params))?.result ?? null
+    const callOpts =
+      process.platform === 'win32' && method.startsWith('computer.')
+        ? { timeoutMs: WIN_COMPUTER_MS }
+        : undefined
+    return (
+      (await (callOpts ? client.call(method, params, callOpts) : client.call(method, params)))?.result ?? null
+    )
   } catch (err) {
     // WHY: only this answer says that nothing was typed; any other failure may have typed it.
     onError?.({ clear: err?.data?.effectsApplied === false })
@@ -70,21 +122,83 @@ export function frontOf(snap, terminals) {
   return { kind: 'terminal', terminal: tab.terminal, agent, asks: state === 'waiting' || state === 'blocked' }
 }
 
+const WIN_SET_VALUE = /, Secondary Actions: (?:[^,]+,\s*)*SetValue\b/
+const WIN_PANEL_SEARCH = /^\s*\d+\s+(.+?)\s+(?:Search skills|搜索技能)(?:$|,| )/
+
+function stripWinEditRole(line, roles) {
+  const m = /^\s*\d+\s+(.+)$/.exec(line)
+  if (!m) return null
+  const rest = m[1]
+  const lower = rest.toLowerCase()
+  for (const role of roles) {
+    if (!lower.startsWith(role)) continue
+    const tail = rest.slice(role.length)
+    if (tail && tail[0] !== ' ' && tail[0] !== ',') continue
+    if (/^\s*\([^)]*\bdisabled\b/i.test(tail)) return null
+    return tail.replace(/^\s*(?:\([a-z ]+\)\s*)?/, '')
+  }
+  return null
+}
+
 /**
  * ADR-0140: the one input a Chat shows, as Orca's helper lists it: `text` is the hint and then the draft, `draft`
  * whether there is one. A dialog hides the input and a split shows two: then null.
  */
 export function chatInput(state) {
+  if (state?.snapshot?.truncation?.truncated) return null
   const lines = String(state?.snapshot?.treeText ?? '').split('\n')
-  const at = lines.flatMap((l, i) => (/^\s*\d+ text entry area\b/.test(l) ? [i] : []))
-  if (at.length !== 1 || state.snapshot.truncation?.truncated) return null
   const depth = (l) => l.length - l.trimStart().length
-  const [line, ...after] = lines.slice(at[0])
+  const mac = lines.flatMap((l, i) => (/^\s*\d+ text entry area\b/.test(l) ? [i] : []))
+  if (mac.length) {
+    if (mac.length !== 1) return null
+    const [line, ...after] = lines.slice(mac[0])
+    const end = after.findIndex((l) => depth(l) <= depth(line))
+    const inside = after.slice(0, end < 0 ? after.length : end)
+    const text = line.replace(/^\s*\d+ text entry area(?: \([a-z ]+\))?\s*/, '').trimEnd()
+    const only = inside.length === 1 ? inside[0].replace(/^\s*\d+ text\s*/, '').trimEnd() : ''
+    return { index: Number.parseInt(line, 10), text, draft: text !== only }
+  }
+  let skip = -1
+  let panelRole = ''
+  const outside = []
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i]
+    const d = depth(l)
+    if (skip >= 0 && d <= skip) skip = -1
+    // WHY: skip plugin iframe subtrees so sideby's own search box is never counted as a Chat input, while learning this Windows locale's Edit role from it.
+    if (l.includes('orca-plugin-frame://')) {
+      skip = d
+      continue
+    }
+    if (skip >= 0) {
+      if (!panelRole && WIN_SET_VALUE.test(l)) {
+        const hit = WIN_PANEL_SEARCH.exec(l)
+        if (hit && !/\(disabled\)/i.test(hit[1])) panelRole = hit[1].trim().toLowerCase()
+      }
+      continue
+    }
+    if (WIN_SET_VALUE.test(l)) outside.push(i)
+  }
+  const roles = (
+    panelRole && !WIN_EDIT_ROLES.includes(panelRole) ? [panelRole, ...WIN_EDIT_ROLES] : WIN_EDIT_ROLES
+  ).toSorted((a, b) => b.length - a.length)
+  const win = outside.flatMap((i) => (stripWinEditRole(lines[i], roles) !== null ? [i] : []))
+  if (win.length !== 1) return null
+  const [line, ...after] = lines.slice(win[0])
   const end = after.findIndex((l) => depth(l) <= depth(line))
   const inside = after.slice(0, end < 0 ? after.length : end)
-  const text = line.replace(/^\s*\d+ text entry area(?: \([a-z ]+\))?\s*/, '').trimEnd()
-  const only = inside.length === 1 ? inside[0].replace(/^\s*\d+ text\s*/, '').trimEnd() : ''
-  return { index: Number.parseInt(line, 10), text, draft: text !== only }
+  // WHY: Chromium's contenteditable Chat input always exposes child text nodes, unlike single-line `<input>` dialogs.
+  if (!inside.length) return null
+  const body = stripWinEditRole(line, roles)
+    .replace(/, Secondary Actions: .*$/, '')
+    .trimEnd()
+  const kids = inside.map((l) => l.replace(/^\s*\d+\s+/, '').trimEnd())
+  const hintKid = body ? kids.find((k) => k.endsWith(` ${body}`)) : undefined
+  const textRole = hintKid ? hintKid.slice(0, hintKid.length - body.length - 1) : ''
+  const empty = body
+    ? Boolean(textRole) && kids.every((k) => k === hintKid || k === textRole)
+    : kids.every((k) => !k.includes(' '))
+  return { index: Number.parseInt(line, 10), text: body, draft: !empty }
 }
 
 /**
@@ -126,12 +240,49 @@ export async function lookAhead({ ask, pid }) {
  * the call is seen there, `chat` when nothing was typed and the keyboard is still in the panel, `paste` when the Chat
  * has it.
  */
-export async function fillChat({ ask, look, on, pid, front, call, ahead, tail, keep, clicks, tick }) {
+export async function fillChat({
+  ask,
+  look,
+  on,
+  pid,
+  front,
+  call,
+  ahead,
+  tail,
+  keep,
+  before,
+  clicks,
+  tick,
+  platform,
+  winFill,
+  checkedOn,
+}) {
   const app = { app: `pid:${pid}`, noScreenshot: true }
+  const win = platform === 'win32'
   const here = async () => {
     const now = await look()
     // WHY: asked last, so nothing is waited for between this answer and the next step.
     return now.kind === 'chat' && now.session === front.session && (await on())
+  }
+  if (!front.session) return 'chat'
+  if (win && winFill) {
+    if (!checkedOn && !(await on())) return 'chat'
+    tick()
+    for (let rounds = 0; ; rounds++) {
+      const seen = clicks()
+      const res = await winFill({ pid, call })
+      if (!res) return 'chat'
+      const taken = seen !== clicks()
+      if (res.clear) return 'chat'
+      if (!(await here())) return 'no-answer'
+      if (res.ok && res.verified) return null
+      // WHY: retry when another panel click took focus during typing and the composer text did not change (ADR-0142).
+      if (rounds < MAX_TYPE_TRIES && taken && res.unchanged) {
+        if (!(await on())) return 'chat'
+        continue
+      }
+      return 'no-answer'
+    }
   }
   const read = () => ask('computer.getAppState', app)
   // WHY: Orca's helper answers a step with the window after it, and reading it again takes 100 ms.
@@ -158,25 +309,42 @@ export async function fillChat({ ask, look, on, pid, front, call, ahead, tail, k
   const times = (text) => text.split(call).length
   // WHY: the space after the call is there only once the list is gone; a wrong tail would glue the next call on.
   const kept = (state) => keep?.(listedCall(state, call) === undefined ? chatInput(state)?.text : undefined)
-  if (!front.session) return 'chat'
   for (let first = null, rounds = 0; ; rounds++) {
     const again = first !== null
     let input
     let seen = -1
-    // WHY: a click on the next skill takes the keyboard back to the panel, and the text would be lost there.
-    for (let tries = 0; seen !== clicks(); tries++) {
-      if (tries === MAX_FOCUS_TRIES) return 'chat'
+    if (win) {
+      tick()
+      input = await find(null)
+      if (!input) return 'chat'
       seen = clicks()
-      input = await enter(tries || again ? null : ahead)
-      if (typeof input === 'string') return input
+      if (again && input.text !== first.text) return 'no-answer'
+    } else {
+      // WHY: a click on the next skill takes the keyboard back to the panel, and the text would be lost there.
+      for (let tries = 0; seen !== clicks(); tries++) {
+        if (tries === MAX_FOCUS_TRIES) return 'chat'
+        seen = clicks()
+        input = await enter(tries || again ? null : ahead)
+        if (typeof input === 'string') return input
+      }
+      // WHY: the first keys may have come late, even while the input got the keyboard back; then the call is there by now.
+      if (again && input.text !== first.text) return 'no-answer'
     }
-    // WHY: the first keys may have come late, even while the input got the keyboard back; then the call is there by now.
-    if (again && input.text !== first.text) return 'no-answer'
     first = input
     let clear = false
+    const winSpaced =
+      win &&
+      ((before && callText(before) !== before && input.text.endsWith(before)) ||
+        (tail !== undefined && input.text === tail))
+    const gap = input.draft && (win ? !winSpaced : input.text !== tail) ? ' ' : ''
     const did = await ask(
       'computer.typeText',
-      { ...app, text: (input.draft && input.text !== tail ? ' ' : '') + call },
+      {
+        ...app,
+        // WHY: Windows UIA fallback focuses the composer via SetFocus() without moving the mouse when elementIndex + restoreWindow are passed.
+        ...(win ? { elementIndex: input.index, restoreWindow: true } : {}),
+        text: gap + (win ? callText(call) : call),
+      },
       (e) => {
         clear = e.clear
       },
@@ -187,7 +355,13 @@ export async function fillChat({ ask, look, on, pid, front, call, ahead, tail, k
     const state = await after(did)
     const now = chatInput(state)
     if (!now) return 'no-answer'
-    if (times(now.text) > times(input.text)) return choose(state, seen)
+    if (times(now.text) > times(input.text)) {
+      if (win) {
+        keep?.(now.text)
+        return null
+      }
+      return choose(state, seen)
+    }
     // WHY: the one case known to have typed nothing: such a click came during the keys, the draft is as it was, and the
     // call is nowhere in it, which it would be after replacing a selected one.
     if (rounds === MAX_TYPE_TRIES || !taken || now.text !== input.text || times(now.text) > 1)

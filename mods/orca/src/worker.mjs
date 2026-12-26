@@ -9,6 +9,7 @@ import { basename, delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { newSkills } from '../panel/shared.js'
 import { askOrca, callText, fillChat, frontOf, lookAhead } from './front.mjs'
+import { createWinFillHelper } from './win-fill.mjs'
 
 const STATUS_BAR_ID = 'current-session'
 const CHAT_TARGET_BAR_ID = 'chat-target'
@@ -2154,6 +2155,7 @@ let deps = {
   sendSkill: bridgeSendSkill,
   addSkill: bridgeAddSkill,
   askOrca,
+  winFill: undefined,
   resolveWslEnv: resolveWslOrcaEnv,
   skillTyped: bridgeSkillTyped,
   readOrcaCliAgents: defaultReadOrcaCliAgents,
@@ -2217,6 +2219,7 @@ export function setWorkerDepsForTest(overrides) {
     sendSkill: overrides?.sendSkill ?? bridgeSendSkill,
     addSkill: overrides?.addSkill ?? bridgeAddSkill,
     askOrca: overrides?.askOrca ?? (overrides ? async () => null : askOrca),
+    winFill: overrides ? (overrides.winFill ?? null) : undefined,
     resolveWslEnv: overrides?.resolveWslEnv ?? (overrides ? async () => '' : resolveWslOrcaEnv),
     skillTyped: overrides?.skillTyped ?? (overrides ? async () => null : bridgeSkillTyped),
     readOrcaCliAgents: overrides?.readOrcaCliAgents ?? defaultReadOrcaCliAgents,
@@ -3327,6 +3330,7 @@ export default function activate(orca) {
         ? deps.askOrca(method, params, onError)
         : deps.askOrca(method, params)
 
+  const fillsPlatform = deps.platform === 'darwin' || deps.platform === 'win32'
   let helperReady = false
   // WHY: asking takes 60 ms and a permission is seldom taken back; without it Orca's helper refuses, and nothing is typed.
   async function readReady() {
@@ -3334,18 +3338,33 @@ export default function activate(orca) {
     const seen = await deps.askOrca('computer.permissionsStatus', {})
     // WHY: no answer says nothing about the permission, and the panel must not ask for one that is given.
     if (!seen?.permissions?.length) return null
+    if (seen.platform === 'win32' || (deps.platform === 'win32' && !seen.platform)) {
+      // WHY: Windows UIA needs no OS permission grant, so Orca reports `unsupported` when the helper is available.
+      helperReady =
+        !seen.helperUnavailableReason &&
+        seen.permissions.every(({ status }) => status === 'granted' || status === 'unsupported')
+      return helperReady
+    }
     helperReady = seen.permissions.every(({ status }) => status === 'granted')
     return helperReady
   }
   /** ADR-0140: the switch and whether Orca's helper may act; null where the switch means nothing. */
   async function readFill() {
     const { fillChat: on } = await readMetaCached()
-    if (on === undefined || deps.platform !== 'darwin') return null
+    if (on === undefined || !fillsPlatform) return null
     return { on, ready: on ? await readReady() : helperReady }
   }
 
   const fillsChats = async () =>
     (await deps.readFillChat(controller.signal).catch(() => null))?.data?.fillChat === true
+
+  // WHY: keep one persistent compiled Windows UIA filler per worker lifetime; tests inject or pass null to avoid spawning PowerShell.
+  const ownedWinFill =
+    deps.platform === 'win32' && deps.winFill === undefined
+      ? createWinFillHelper({ platform: deps.platform })
+      : null
+  if (ownedWinFill) disposables.push({ dispose: () => ownedWinFill.dispose() })
+  const winFillHelper = deps.winFill ?? ownedWinFill
 
   let warmed = false
   // WHY: the helper's first look at Orca's window takes over a second, and a first click must not wait for it.
@@ -3354,40 +3373,76 @@ export default function activate(orca) {
     warmed = true
     // WHY: `fill` may be a minute old, and the user may have turned it off since in the Panel or the CLI.
     warmed = await fillsChats()
-    if (warmed) void deps.askOrca('computer.getAppState', { app: `pid:${process.ppid}`, noScreenshot: true })
+    if (!warmed) return
+    if (winFillHelper) void winFillHelper.warm?.()
+    else if (deps.platform === 'win32')
+      void deps.askOrca('computer.listWindows', { app: `pid:${process.ppid}` })
+    else void deps.askOrca('computer.getAppState', { app: `pid:${process.ppid}`, noScreenshot: true })
   }
+
+  // WHY: `folder:` workspaces (including WSL Bots) carry no path in their worktree id, so cache `worktree.show` lookups and WSL routing.
+  const folderPathByWorktree = new Map()
+  const wslWorkspaces = new Set()
+  const MAX_FOLDER_PATHS = 64
 
   /** ADR-0139: what is in front right now, the AI in it, and the folder of the workspace in front. */
   async function lookFront() {
     const ctx = await orca.host
       .call('workspace.readContext', {}, { signal: controller.signal })
       .catch(() => null)
+    const wsId = ctx?.workspaceId
+    const hasTabs = (t) => Boolean(t && (t.activeTabId || t.tabs?.length > 0))
     let orcaEnv = ''
-    let tabs = ctx?.workspaceId ? await callOrca('session.tabs.list', { worktree: ctx.workspaceId }) : null
-    if (ctx?.workspaceId && (!tabs || (!tabs.activeTabId && !(tabs.tabs?.length > 0)))) {
-      const wslEnv = await deps.resolveWslEnv(controller.signal)
-      if (wslEnv) {
-        const wslTabs = await callOrca(
-          'session.tabs.list',
-          { worktree: wslWorktreeSelector(ctx.workspaceId) },
-          undefined,
-          wslEnv,
-        )
-        if (wslTabs) {
-          tabs = wslTabs
-          orcaEnv = wslEnv
+    let tabs = null
+    if (wsId) {
+      const wslSelector = wslWorktreeSelector(wsId)
+      const preferWsl = wslSelector !== wsId || wslWorkspaces.has(wsId)
+      if (preferWsl) {
+        const wslEnv = await deps.resolveWslEnv(controller.signal)
+        if (wslEnv) {
+          const wslTabs = await callOrca('session.tabs.list', { worktree: wslSelector }, undefined, wslEnv)
+          if (hasTabs(wslTabs)) {
+            tabs = wslTabs
+            orcaEnv = wslEnv
+          } else {
+            wslWorkspaces.delete(wsId)
+          }
+        }
+      }
+      if (!tabs) {
+        tabs = await callOrca('session.tabs.list', { worktree: wsId })
+        if (!hasTabs(tabs) && !preferWsl) {
+          const wslEnv = await deps.resolveWslEnv(controller.signal)
+          if (wslEnv) {
+            const wslTabs = await callOrca('session.tabs.list', { worktree: wslSelector }, undefined, wslEnv)
+            if (wslTabs) {
+              tabs = wslTabs
+              orcaEnv = wslEnv
+              if (hasTabs(wslTabs)) {
+                wslWorkspaces.add(wsId)
+                if (wslWorkspaces.size > MAX_FOLDER_PATHS)
+                  wslWorkspaces.delete(wslWorkspaces.values().next().value)
+              }
+            }
+          }
         }
       }
     }
     let terminals = (ctx?.terminals ?? []).map((t) => t?.id)
-    if (orcaEnv && tabs?.activeTabType === 'terminal' && !terminals.length && ctx?.workspaceId) {
+    const activeTerm = tabs?.tabs?.find((t) => t?.id === tabs?.activeTabId)?.terminal
+    if (
+      orcaEnv &&
+      tabs?.activeTabType === 'terminal' &&
+      (!terminals.length || (activeTerm && !terminals.includes(activeTerm))) &&
+      ctx?.workspaceId
+    ) {
       const listedTerms = await callOrca(
         'terminal.list',
         { worktree: wslWorktreeSelector(ctx.workspaceId), limit: 200 },
         undefined,
         orcaEnv,
       )
-      terminals = (listedTerms?.terminals ?? []).map((t) => t?.handle)
+      terminals = [...new Set([...terminals, ...(listedTerms?.terminals ?? []).map((t) => t?.handle)])]
     }
     const front = frontOf(tabs, terminals)
     // WHY: the listing can be 30 s old, and where its program has ended a shell would get the keys.
@@ -3397,7 +3452,23 @@ export default function activate(orca) {
     const own = normalizeFamily(listed?.family) === family ? listed : undefined
     // WHY: the last path is of the workspace before this one until the next refresh is through.
     const known = lastPathOf === (ctx?.workspaceId ?? null) ? lastWorkspacePath : null
-    const folder = cwdFromWorktreeId(tabs?.worktree) || known || ''
+    let folder = cwdFromWorktreeId(tabs?.worktree) || known || ''
+    if (!folder && orcaEnv && typeof tabs?.worktree === 'string' && tabs.worktree) {
+      const cached = folderPathByWorktree.get(tabs.worktree)
+      if (cached) {
+        folder = cached
+      } else {
+        const shown = await callOrca('worktree.show', { worktree: tabs.worktree }, undefined, orcaEnv)
+        const rawPath = typeof shown?.worktree?.path === 'string' ? shown.worktree.path.trim() : ''
+        const mapped = parseWslUnc(rawPath)?.linuxPath ?? rawPath
+        if (mapped) {
+          folder = mapped
+          folderPathByWorktree.set(tabs.worktree, mapped)
+          if (folderPathByWorktree.size > MAX_FOLDER_PATHS)
+            folderPathByWorktree.delete(folderPathByWorktree.keys().next().value)
+        }
+      }
+    }
     return {
       ...front,
       // WHY: Orca shows a workspace but does not say its tabs; the panel says so, or every click would quietly only copy.
@@ -3653,6 +3724,9 @@ export default function activate(orca) {
       },
       clicks: () => clicks,
       tick,
+      platform: deps.platform,
+      winFill: winFillHelper ? (req) => winFillHelper.fill(req) : null,
+      checkedOn: true,
     })
   }
 
@@ -3686,12 +3760,12 @@ export default function activate(orca) {
     const calls = await callsOf(name, at)
     if (!calls) return { say: 'not-copied' }
     const no = noKeysIn(at)
-    // WHY: which skills a project may use is known only with its folder.
+    // WHY: which skills a project may use is known only with its folder; keep fillsNow() short-circuiting before readReady() so off never calls the helper.
     const fills =
       no === 'chat' &&
       at.folder &&
       calls[at.family] &&
-      deps.platform === 'darwin' &&
+      fillsPlatform &&
       (await fillsNow()) &&
       (await readReady())
     const { say, front } = fills
@@ -3732,6 +3806,11 @@ export default function activate(orca) {
 
   // ADR-0142: the panel says that the mouse is over the list, and the click finds the window already read.
   orca.panels.handle('skills.ahead', async () => {
+    // WHY: on Windows the warm compiled UIA helper finds the composer directly (~20 ms), so hovering must not launch Orca's multi-second full-tree PowerShell walk.
+    if (winFillHelper) {
+      if (await fillsNow()) void winFillHelper.warm?.()
+      return {}
+    }
     const since = clicks
     const [front, on] = await Promise.all([lookFront(), fillsNow()])
     // WHY: a click that came meanwhile changes the input, so what is read now may be older than that.

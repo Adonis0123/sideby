@@ -777,7 +777,7 @@ Manage Antigravity CLI (agy) account routing and labels for Orca Chats, and open
   teardown [--yes]    Remove the shim and its login-shell PATH block (warns about restorable non-main Chats).
   target [<val>]      Show or set the default account for new Orca Chats (\`auto\` or \`agy:<name>\`).
   auto-tag [on|off]   Show or toggle automatic [agy00x] title prefixing for newly created Orca Chats.
-  fill-chat [on|off]  Show or toggle that a click on a skill in the Orca plugin fills the Chat in front (macOS, never sends).
+  fill-chat [on|off]  Show or toggle that a click on a skill in the Orca plugin fills the Chat in front (macOS and Windows, never sends).
   surface [chat|terminal] Show or set whether Orca opens agy AI Tasks and history in Chat or Terminal mode.
   tag <chat-id>       Add or update the [agy00x] prefix in an Orca Chat title via \`orca chat rename\`.
   chats --ids-stdin   Batch resolve Orca Chat bindings from stdin JSON \`{"ids":[...]}\` (up to 100 ids).

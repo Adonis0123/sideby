@@ -1,6 +1,8 @@
 // ADR-0088: unit tests for the Orca worker (run via `orca plugin test mods/orca`).
+import { EventEmitter } from 'node:events'
 import { afterEach, assert, mockHost, mountWorker, test } from 'orca/testing'
-import { fillChat, frontOf, resourcesOf } from './front.mjs'
+import { chatInput, fillChat, frontOf, resourcesOf } from './front.mjs'
+import { createWinFillHelper, skillPillLabel } from './win-fill.mjs'
 import * as main from './worker.mjs'
 
 let activeWorker
@@ -2477,6 +2479,264 @@ test('a click fills the Chat in front, takes its skill from the list Orca opens,
     ['not seen there', { lost: true, draft: '/deploy' }, ['no-answer', 'click 7', 'type  /deploy']],
   ]
   for (const [what, over, want] of cases) assert.deepEqual(await run(over), want, what)
+
+  const winTree = (draft = '', opts = {}) => {
+    const role = opts.role ?? '编辑'
+    const textRole = opts.textRole ?? '文本'
+    const hint = opts.hint ?? '有问题尽管问，@ 或 /'
+    const searchLabel = opts.searchLabel ?? '搜索技能'
+    const disabled = opts.disabled ? ' (disabled)' : ''
+    const val = draft ? (role === 'edit' ? ` ${draft}` : `, Value: ${draft}`) : ''
+    const kids = opts.noKids
+      ? []
+      : draft
+        ? [`\t\t\t398 ${textRole} ${draft}`]
+        : [`\t\t\t398 ${textRole} ${hint}`, `\t\t\t399 ${textRole}`]
+    return {
+      snapshot: {
+        truncation: { truncated: false },
+        treeText: [
+          '0 window Orca',
+          '\t12 文档 Orca, Value: file:///app/index.html, Secondary Actions: SetValue, Scroll',
+          ...Array(opts.inputs ?? 1)
+            .fill([`\t\t397 ${role}${disabled} ${hint}${val}, Secondary Actions: SetValue`, ...kids])
+            .flat(),
+          '\t420 文档 sideby Sessions, Value: orca-plugin-frame://abc/panel/index.html, Secondary Actions: SetValue, Scroll',
+          `\t\t431 ${role} ${searchLabel}, Secondary Actions: SetValue`,
+        ].join('\n'),
+      },
+    }
+  }
+  assert.deepEqual(chatInput(winTree('')), { index: 397, text: '有问题尽管问，@ 或 /', draft: false })
+  assert.deepEqual(chatInput(winTree('hello')), {
+    index: 397,
+    text: '有问题尽管问，@ 或 /, Value: hello',
+    draft: true,
+  })
+  assert.deepEqual(
+    chatInput(
+      winTree('', {
+        role: 'edit',
+        textRole: 'text',
+        hint: 'Ask anything, @ or /',
+        searchLabel: 'Search skills',
+      }),
+    ),
+    {
+      index: 397,
+      text: 'Ask anything, @ or /',
+      draft: false,
+    },
+  )
+  assert.deepEqual(
+    chatInput(
+      winTree('hello', {
+        role: 'edit',
+        textRole: 'text',
+        hint: 'Ask anything, @ or /',
+        searchLabel: 'Search skills',
+      }),
+    ),
+    {
+      index: 397,
+      text: 'Ask anything, @ or / hello',
+      draft: true,
+    },
+  )
+  assert.deepEqual(
+    chatInput(
+      winTree('', { role: 'champ texte', textRole: 'texte', hint: 'Demander', searchLabel: 'Search skills' }),
+    ),
+    {
+      index: 397,
+      text: 'Demander',
+      draft: false,
+    },
+  )
+  assert.equal(chatInput(winTree('', { inputs: 2 })), null)
+  assert.equal(chatInput(winTree('', { disabled: true })), null)
+  assert.equal(chatInput(winTree('', { noKids: true })), null)
+
+  const winRun = async (over = {}) => {
+    const did = []
+    let draft = over.draft ?? ''
+    let count = 0
+    const say = await fillChat({
+      pid: 42,
+      platform: 'win32',
+      front: { session: 'a' },
+      call: over.call ?? '/deploy',
+      before: over.before ?? '',
+      clicks: () => count,
+      tick: () => did.push('tick'),
+      on: async () => true,
+      look: async () => ({ kind: 'chat', session: 'a' }),
+      ask: async (method, params) => {
+        if (method === 'computer.listWindows') return { windows: [{}] }
+        if (method === 'computer.getAppState') {
+          did.push('state')
+          return winTree(draft.trim())
+        }
+        assert.equal(method, 'computer.typeText')
+        assert.equal(params.elementIndex, 397)
+        assert.equal(params.restoreWindow, true)
+        did.push(`type ${params.text}`)
+        if (over.during && did.filter((d) => d.startsWith('type ')).length === 1) count++
+        else draft += params.text
+        return winTree(draft.trim())
+      },
+    })
+    return [say, ...did]
+  }
+  assert.deepEqual(await winRun(), [null, 'tick', 'state', 'type /deploy '])
+  assert.deepEqual(await winRun({ draft: 'see' }), [null, 'tick', 'state', 'type  /deploy '])
+  assert.deepEqual(await winRun({ draft: 'see /ship ', before: '/ship' }), [
+    null,
+    'tick',
+    'state',
+    'type /deploy ',
+  ])
+  assert.deepEqual(await winRun({ during: true }), [
+    null,
+    'tick',
+    'state',
+    'type /deploy ',
+    'tick',
+    'state',
+    'type /deploy ',
+  ])
+
+  assert.equal(skillPillLabel('/workflow-gate'), 'Workflow Gate')
+  assert.equal(skillPillLabel('$goal-gate'), 'Goal Gate')
+  assert.equal(skillPillLabel('/skill:deploy_prod'), 'Deploy Prod')
+  assert.equal(skillPillLabel('/my-plugin:foo-bar'), 'Foo Bar (My Plugin)')
+
+  const fastRun = async (over = {}) => {
+    const calls = []
+    let session = 'a'
+    let count = 0
+    let onCalls = 0
+    const say = await fillChat({
+      pid: 42,
+      platform: 'win32',
+      front: { session: 'a' },
+      call: over.call ?? '/workflow-gate',
+      before: '',
+      clicks: () => count,
+      tick: () => calls.push('tick'),
+      on: async () => {
+        onCalls++
+        return over.offAt ? onCalls !== over.offAt : true
+      },
+      look: async () => ({ kind: 'chat', session }),
+      ask: async (method) => {
+        calls.push(`ask:${method}`)
+        return null
+      },
+      winFill: async ({ pid, call }) => {
+        calls.push(`winFill:${pid}:${call}`)
+        if (over.moves) session = 'b'
+        if (over.during && calls.filter((c) => c.startsWith('winFill:')).length === 1) {
+          count++
+          return {
+            ok: false,
+            verified: false,
+            formatted: false,
+            clear: false,
+            unchanged: true,
+            code: 'unverified',
+            ms: 12,
+          }
+        }
+        if (over.result) return over.result
+        return {
+          ok: true,
+          verified: true,
+          formatted: true,
+          clear: false,
+          unchanged: false,
+          code: 'ok',
+          ms: 42,
+        }
+      },
+    })
+    return [say, ...calls]
+  }
+  assert.deepEqual(await fastRun(), [null, 'tick', 'winFill:42:/workflow-gate'])
+  assert.deepEqual(await fastRun({ offAt: 1 }), ['chat'])
+  assert.deepEqual(
+    await fastRun({
+      result: {
+        ok: false,
+        verified: false,
+        formatted: false,
+        clear: true,
+        unchanged: true,
+        code: 'not_focused',
+        ms: 2,
+      },
+    }),
+    ['chat', 'tick', 'winFill:42:/workflow-gate'],
+  )
+  assert.deepEqual(await fastRun({ moves: true }), ['no-answer', 'tick', 'winFill:42:/workflow-gate'])
+  assert.deepEqual(await fastRun({ during: true }), [
+    null,
+    'tick',
+    'winFill:42:/workflow-gate',
+    'winFill:42:/workflow-gate',
+  ])
+  assert.deepEqual(
+    await fastRun({
+      result: {
+        ok: false,
+        verified: false,
+        formatted: false,
+        clear: false,
+        unchanged: false,
+        code: 'unverified',
+        ms: 50,
+      },
+    }),
+    ['no-answer', 'tick', 'winFill:42:/workflow-gate'],
+  )
+
+  const nonWin = createWinFillHelper({ platform: 'darwin' })
+  assert.equal(await nonWin.warm(), false)
+  assert.equal((await nonWin.fill({ pid: 42, call: '/deploy' })).code, 'unsupported')
+
+  let killed = false
+  const written = []
+  const fakeProc = new EventEmitter()
+  fakeProc.stdout = new EventEmitter()
+  fakeProc.stdin = {
+    write: (chunk) => {
+      written.push(chunk)
+      if (written.length === 1)
+        queueMicrotask(() => fakeProc.stdout.emit('data', Buffer.from('{"ready":true}\n')))
+      else {
+        queueMicrotask(() =>
+          fakeProc.stdout.emit(
+            'data',
+            Buffer.from(
+              '{"ok":true,"verified":true,"formatted":true,"clear":false,"unchanged":false,"code":"ok","ms":31}\n',
+            ),
+          ),
+        )
+      }
+    },
+    end: () => {},
+  }
+  fakeProc.kill = () => {
+    killed = true
+  }
+  const helper = createWinFillHelper({ platform: 'win32', spawn: () => fakeProc })
+  assert.equal(await helper.warm(), true)
+  const filled = await helper.fill({ pid: 99, call: '/workflow-gate' })
+  assert.equal(filled.ok, true)
+  assert.equal(filled.formatted, true)
+  assert.equal(written[1], '99\t/workflow-gate\tWorkflow Gate\n')
+  helper.dispose()
+  assert.equal(killed, true)
 })
 
 test('the clipboard keeps the last click, and a skill of another workspace is not used (ADR-0140)', async () => {
@@ -2736,10 +2996,7 @@ test('normalizes WSL UNC and Windows paths, host ids, WSL PATH, and Orca CLI can
   assert.equal(front.cutOff, false)
   assert.deepEqual(
     orcaCalls.map((c) => [c.method, c.params?.worktree, c.env]),
-    [
-      ['session.tabs.list', 'ws-wsl::\\\\wsl.localhost\\Ubuntu\\work\\demo-repo', null],
-      ['session.tabs.list', 'ws-wsl::/work/demo-repo', 'Ubuntu (WSL)'],
-    ],
+    [['session.tabs.list', 'ws-wsl::/work/demo-repo', 'Ubuntu (WSL)']],
   )
   wslTabMode = 'terminal'
   orcaCalls.length = 0
@@ -2748,7 +3005,6 @@ test('normalizes WSL UNC and Windows paths, host ids, WSL PATH, and Orca CLI can
   assert.deepEqual(
     orcaCalls.map((c) => [c.method, c.params?.worktree, c.env]),
     [
-      ['session.tabs.list', 'ws-wsl::\\\\wsl.localhost\\Ubuntu\\work\\demo-repo', null],
       ['session.tabs.list', 'ws-wsl::/work/demo-repo', 'Ubuntu (WSL)'],
       ['terminal.list', 'ws-wsl::/work/demo-repo', 'Ubuntu (WSL)'],
     ],
@@ -2817,4 +3073,193 @@ test('normalizes WSL UNC and Windows paths, host ids, WSL PATH, and Orca CLI can
   const clip = await activeWorker.request('clipboard.copy', { text: 'sideby orca setup --yes' })
   assert.deepEqual(clip, { ok: true, copied: true })
   assert.deepEqual(copiedTexts, ['sideby orca setup --yes'])
+
+  await activeWorker.deactivate()
+  activeWorker = undefined
+  const winActions = []
+  let winDraft = ''
+  const winSnap = (draft) => ({
+    snapshot: {
+      truncation: { truncated: false },
+      treeText: [
+        '0 window Orca',
+        `\t10 编辑 有问题尽管问，@ 或 /${draft ? `, Value: ${draft}` : ''}, Secondary Actions: SetValue`,
+        ...(draft ? [`\t\t11 文本 ${draft}`] : ['\t\t11 文本 有问题尽管问，@ 或 /', '\t\t12 文本']),
+        '\t20 文档 sideby Sessions, Value: orca-plugin-frame://x/panel/index.html, Secondary Actions: SetValue, Scroll',
+        '\t\t21 编辑 搜索技能, Secondary Actions: SetValue',
+      ].join('\n'),
+    },
+  })
+  main.setWorkerDepsForTest({
+    platform: 'win32',
+    readSessions: async () => ({ sessions: [], error: null }),
+    readOrcaCliAgents: async () => [],
+    readOrcaChats: async () => null,
+    resolveWslEnv: async () => 'Ubuntu (WSL)',
+    readMeta: async () => ({ ok: true, data: { fillChat: true } }),
+    readFillChat: async () => ({ ok: true, data: { fillChat: true } }),
+    listSkills: async () => ({
+      ok: true,
+      data: { skills: [{ name: 'deploy', families: { agy: { state: 'listed', invocation: '/deploy' } } }] },
+    }),
+    skillUsage: async () => ({ ok: true, data: { calls: {} } }),
+    copyText: async () => true,
+    askOrca: async (method, params, _onError, env) => {
+      winActions.push({
+        method,
+        env: env ?? null,
+        elementIndex: params?.elementIndex,
+        restoreWindow: params?.restoreWindow,
+      })
+      if (method === 'session.tabs.list' && env === 'Ubuntu (WSL)') {
+        return {
+          worktree: 'folder:bot-demo',
+          activeTabId: 'agent-session:s1',
+          activeTabType: 'agent-session',
+          tabs: [
+            {
+              id: 'agent-session:s1',
+              type: 'agent-session',
+              agent: 'antigravity',
+              sessionId: 's1',
+              isActive: true,
+            },
+          ],
+        }
+      }
+      if (method === 'worktree.show' && env === 'Ubuntu (WSL)' && params?.worktree === 'folder:bot-demo') {
+        return { worktree: { id: 'folder:bot-demo', path: '/work/demo-bot' } }
+      }
+      if (method === 'computer.permissionsStatus') {
+        return {
+          platform: 'win32',
+          helperUnavailableReason: null,
+          permissions: [
+            { id: 'accessibility', status: 'unsupported' },
+            { id: 'screenshots', status: 'unsupported' },
+          ],
+        }
+      }
+      if (method === 'computer.listWindows') return { windows: [{}] }
+      if (method === 'computer.getAppState') return winSnap(winDraft)
+      if (method === 'computer.typeText') {
+        winDraft = (winDraft + (params?.text ?? '')).trim()
+        return winSnap(winDraft)
+      }
+      return null
+    },
+    pollIntervalMs: 0,
+  })
+  activeWorker = await mountWorker(main, { host })
+  const winFront = await activeWorker.request('skills.front')
+  assert.deepEqual(winFront.fill, { on: true, ready: true })
+  assert.equal(winFront.family, 'agy')
+  assert.equal(winFront.chat, true)
+  const used = await activeWorker.request('skills.use', { name: 'deploy' })
+  assert.deepEqual(used, { say: null, family: 'agy' })
+  assert.equal(winDraft, '/deploy')
+  assert.ok(
+    winActions.some(
+      (a) => a.method === 'computer.typeText' && a.elementIndex === 10 && a.restoreWindow === true,
+    ),
+  )
+
+  await activeWorker.deactivate()
+  activeWorker = undefined
+  const wslLocalCalls = []
+  let warmedFast = 0
+  const fastCalls = []
+  const wslHost = mockHost({
+    results: {
+      'workspace.readContext': {
+        workspaceId: 'folder:bot-demo',
+        branch: 'main',
+        displayName: 'demo-bot',
+        terminals: [],
+      },
+      'workspace.list': { workspaces: [], truncated: false },
+      'agents.list': { agents: [] },
+    },
+  })
+  main.setWorkerDepsForTest({
+    platform: 'win32',
+    readSessions: async () => ({ sessions: [], error: null }),
+    readOrcaCliAgents: async () => [],
+    readOrcaChats: async () => null,
+    resolveWslEnv: async () => 'Ubuntu (WSL)',
+    readMeta: async () => ({ ok: true, data: { fillChat: true } }),
+    readFillChat: async () => ({ ok: true, data: { fillChat: true } }),
+    listSkills: async () => ({
+      ok: true,
+      data: {
+        skills: [
+          { name: 'workflow-gate', families: { agy: { state: 'listed', invocation: '/workflow-gate' } } },
+        ],
+      },
+    }),
+    skillUsage: async () => ({ ok: true, data: { calls: {} } }),
+    copyText: async () => true,
+    winFill: {
+      warm: async () => {
+        warmedFast++
+        return true
+      },
+      fill: async (req) => {
+        fastCalls.push(req)
+        return {
+          ok: true,
+          verified: true,
+          formatted: true,
+          clear: false,
+          unchanged: false,
+          code: 'ok',
+          ms: 38,
+        }
+      },
+      dispose: () => {},
+    },
+    askOrca: async (method, _params, _onError, env) => {
+      if (method === 'session.tabs.list') wslLocalCalls.push(env ?? 'local')
+      if (method === 'session.tabs.list' && env === 'Ubuntu (WSL)') {
+        return {
+          worktree: 'folder:bot-demo',
+          activeTabId: 'agent-session:s2',
+          activeTabType: 'agent-session',
+          tabs: [
+            {
+              id: 'agent-session:s2',
+              type: 'agent-session',
+              agent: 'antigravity',
+              sessionId: 's2',
+              isActive: true,
+            },
+          ],
+        }
+      }
+      if (method === 'worktree.show' && env === 'Ubuntu (WSL)') {
+        return { worktree: { id: 'folder:bot-demo', path: '/work/demo-bot' } }
+      }
+      if (method === 'computer.permissionsStatus') {
+        return {
+          platform: 'win32',
+          helperUnavailableReason: null,
+          permissions: [{ id: 'accessibility', status: 'unsupported' }],
+        }
+      }
+      return null
+    },
+    pollIntervalMs: 0,
+  })
+  activeWorker = await mountWorker(main, { host: wslHost })
+  const fastFront = await activeWorker.request('skills.front')
+  await new Promise((r) => setTimeout(r, 10))
+  assert.equal(warmedFast, 1, JSON.stringify({ fastFront, wslLocalCalls }))
+  await activeWorker.request('skills.ahead')
+  assert.equal(warmedFast, 2)
+  const fastUsed = await activeWorker.request('skills.use', { name: 'workflow-gate' })
+  assert.deepEqual(fastUsed, { say: null, family: 'agy' })
+  assert.equal(fastCalls.length, 1)
+  assert.equal(fastCalls[0].call, '/workflow-gate')
+  // WHY: after the first WSL discovery for `folder:bot-demo`, subsequent `lookFront()` calls route straight to WSL without a wasted local round-trip.
+  assert.deepEqual(wslLocalCalls, ['local', 'Ubuntu (WSL)', 'Ubuntu (WSL)', 'Ubuntu (WSL)'])
 })
