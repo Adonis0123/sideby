@@ -56,12 +56,12 @@ const TEXT = {
       back: 'Let the AI use it too',
       and: ' and ',
       preview: (ais, name) =>
-        `From the next session on, ${ais} no longer sees ${name}. You can still call it.`,
+        `From the next session you open with sideby on, ${ais} no longer sees ${name}. You can still call it.`,
       previewStill: (ais, many) => `${ais} still ${many ? 'see' : 'sees'} it.`,
       previewNone: (ais, many) =>
         `${ais} still ${many ? 'see' : 'sees'} it, so this only moves it in your list.`,
       previewBack: (ais, name) =>
-        `From the next session on, ${ais} sees ${name} again and may use it by itself.`,
+        `From the next session you open with sideby on, ${ais} sees ${name} again and may use it by itself.`,
       previewBackNone: 'This only moves it back in your list.',
       cancel: 'Cancel',
       saving: 'Saving…',
@@ -141,10 +141,10 @@ const TEXT = {
       makeTip: '只在我点的时候用：AI 不再看到这个技能，你照样能点它。',
       back: '让 AI 也能用',
       and: '、',
-      preview: (ais, name) => `从下次会话起，${ais} 看不到 ${name}，你照样能点它。`,
+      preview: (ais, name) => `从 sideby 下次打开的会话起，${ais} 看不到 ${name}，你照样能点它。`,
       previewStill: (ais) => `${ais} 仍会看到它。`,
       previewNone: (ais) => `${ais} 仍会看到它，移过去只是在列表里换个位置。`,
-      previewBack: (ais, name) => `从下次会话起，${ais} 又能看到 ${name}，也可能自己用它。`,
+      previewBack: (ais, name) => `从 sideby 下次打开的会话起，${ais} 又能看到 ${name}，也可能自己用它。`,
       previewBackNone: '移回去只是在列表里换个位置。',
       cancel: '取消',
       saving: '正在保存…',
