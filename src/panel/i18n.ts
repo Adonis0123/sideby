@@ -2254,6 +2254,8 @@ const en = {
   'skp.off.scope': 'Your skill scopes keep it to other folders',
   'skp.off.repo': 'Turned off for this project in your settings',
   'skp.off.excluded': "Turned off in {ai}'s own skills.json",
+  'skp.off.manual':
+    'Nobody can start it in {ai}: you keep it from the AI, and its SKILL.md lets only the AI start it. Click the crossed eye to let the AI use it again.',
   'skp.off.ai': 'Only the AI starts this one',
   'skp.off.none': 'No AI loads it as it is',
   'skp.emptyTitle': 'No skills found',
@@ -4758,6 +4760,8 @@ const zh: Record<MessageKey, string> = {
   'skp.off.scope': '你的技能范围只让它在别的文件夹里用',
   'skp.off.repo': '你在设置里为这个项目关掉了它',
   'skp.off.excluded': '{ai} 自己的 skills.json 关掉了它',
+  'skp.off.manual':
+    '在 {ai} 里现在谁都启动不了它：你不让 AI 看到它，而它的 SKILL.md 只允许 AI 启动。点划掉的眼睛，就能让 AI 重新用它。',
   'skp.off.ai': '只能由 AI 自己启动',
   'skp.off.none': '现在没有 AI 能加载它',
   'skp.emptyTitle': '还没有 skill',

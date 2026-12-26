@@ -8560,7 +8560,8 @@ function skillCalled(items) {
           : [skillAisSay('skp.calledAll', sees)],
     )
   }
-  const key = sl.filter + ' called'
+  // WHY: one part for every filter: its hint is one element, and a second part would take it from the first.
+  const key = 'called'
   const all = sl.allCalled || items.length <= SKILL_CALLED
   const rows = (all ? items : items.slice(0, SKILL_CALLED)).map((i) => ({ ...i, common }))
   const more = all

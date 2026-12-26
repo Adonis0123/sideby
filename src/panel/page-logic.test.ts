@@ -4,6 +4,7 @@ import { inCase } from '../case-test-helpers.ts'
 import { advisorPending } from '../core/advisor.ts'
 import { ALIAS_NAME, RESERVED_ALIASES } from '../core/config.ts'
 import { remoteControlTodo } from '../core/remote-control.ts'
+import type { SkillWhy } from '../core/skill-list.ts'
 import { checkHotkey } from '../menubar/hotkey.ts'
 import { MESSAGES } from './i18n.ts'
 import { renderPage } from './page.ts'
@@ -3921,6 +3922,18 @@ describe('skills (ADR-0135)', () => {
       ['', 'plan gone'],
     ])
     assert.deepEqual(all.counts, { all: 5, usable: 4, manual: 2, untried: 2, recent: 1 })
+    const whys: Record<SkillWhy | 'ai' | 'none', true> = {
+      folders: true,
+      header: true,
+      scope: true,
+      repo: true,
+      excluded: true,
+      manual: true,
+      ai: true,
+      none: true,
+    }
+    for (const messages of [MESSAGES.en, MESSAGES.zh] as Record<string, string>[])
+      for (const why of Object.keys(whys)) assert.ok(messages[`skp.off.${why}`], `a sentence for ${why}`)
     const claude = skillView(list, { used, now, family: 'claude', filter: 'usable' })
     assert.equal(claude.shown, 3, 'one the Family does not load is not usable there')
     assert.equal(skillView(list, { used: null, now }).counts.untried, 0, 'untried needs Session History')
