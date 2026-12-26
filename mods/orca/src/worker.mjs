@@ -8,7 +8,7 @@ import { access, constants as fsConstants, readFile, stat } from 'node:fs/promis
 import { basename, delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { newSkills } from '../panel/shared.js'
-import { askOrca, callText, fillChat, frontOf } from './front.mjs'
+import { askOrca, callText, fillChat, frontOf, lookAhead } from './front.mjs'
 
 const STATUS_BAR_ID = 'current-session'
 const CHAT_TARGET_BAR_ID = 'chat-target'
@@ -48,7 +48,8 @@ const MAX_LABEL_LEN = 64
 const VALID_STATUSES = new Set(['needs-you', 'busy', 'idle', 'sleeping', 'unknown'])
 const VALID_QUOTA_STATES = new Set(['ok', 'low', 'limited', 'signed-out', 'disabled', 'unknown'])
 const OPEN_PICKER_TTL_MS = 5_000
-const TICK_MS = 120
+// WHY: Orca's helper answers a click at once only when it sees a change 60 to 110 ms after it; measured, ADR-0142.
+const TICK_MS = [45, 110]
 const GENERIC_ORCA_TITLE = /^antigravity\s+chat$/i
 const ORCA_SESSION_PREFIX = 'orca_session_id:'
 
@@ -2079,6 +2080,7 @@ const SKILL_CALL = /^(?:\/skill:|[/$])[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 const USAGE_WAIT_MS = 1_000
 /** WHY: what the user sees and types moves on, so a call that takes longer is only copied. */
 const LATE_MS = 2_000
+const AHEAD_MS = 4_000
 const MAX_SKILL_FOLDERS = 20
 const RECENT_SKILLS = 6
 async function isRunning(pid) {
@@ -3596,13 +3598,19 @@ export default function activate(orca) {
 
   // WHY: Orca's helper waits a second after a click that changes nothing it can see, so the row changes its word once
   // the helper has looked (ADR-0140).
-  const tick = () => setTimeout(() => disposed || orca.panels.post('skills.tick', {}), TICK_MS)
-  let filled = {}
+  const tick = () => {
+    for (const ms of TICK_MS) setTimeout(() => disposed || orca.panels.post('skills.tick', {}), ms)
+  }
+  // ADR-0142: Orca's window as it was when the mouse came to the list.
+  let aheadOf = {}
+  // WHY: a skill taken from the list ends in a space of its own, which the window read does not show.
+  let tails = {}
   // WHY: the switch may have been turned off anywhere a moment ago, so it is read from the config, and no answer is off.
   const fillsNow = async () => await fillsChats()
-  async function fillSkill(call, front) {
-    const before = filled.session === front.session ? filled.call : ''
-    filled = { session: front.session, call }
+  async function fillSkill(call, front, since) {
+    const { at = 0, session, seen } = aheadOf
+    aheadOf = {}
+    const early = session === front.session && since - at < AHEAD_MS
     return fillChat({
       ask: deps.askOrca,
       look: lookFront,
@@ -3610,7 +3618,11 @@ export default function activate(orca) {
       pid: process.ppid,
       front,
       call,
-      before,
+      ahead: early ? await seen : null,
+      tail: tails.session === front.session ? tails.text : undefined,
+      keep: (text) => {
+        tails = { session: front.session, text }
+      },
       clicks: () => clicks,
       tick,
     })
@@ -3655,7 +3667,7 @@ export default function activate(orca) {
       (await fillsNow()) &&
       (await readReady())
     const { say, front } = fills
-      ? { say: await fillSkill(calls[at.family], at), front: at }
+      ? { say: await fillSkill(calls[at.family], at, since), front: at }
       : no
         ? { say: no, front: at }
         : await typeSkill(name, at, since)
@@ -3682,6 +3694,24 @@ export default function activate(orca) {
     const done = using.then(async () => useSkill(name, await at, since, n))
     using = done.catch(() => {}).then(() => unheld)
     return done
+  })
+
+  // ADR-0142: a press in the panel that starts no fill takes the keyboard from the Chat all the same.
+  orca.panels.handle('skills.pressed', () => {
+    clicks++
+    return {}
+  })
+
+  // ADR-0142: the panel says that the mouse is over the list, and the click finds the window already read.
+  orca.panels.handle('skills.ahead', async () => {
+    const [front, on] = await Promise.all([lookFront(), fillsNow()])
+    if (front.kind === 'chat' && front.session && on && (await readReady()))
+      aheadOf = {
+        at: performance.now(),
+        session: front.session,
+        seen: lookAhead({ ask: deps.askOrca, pid: process.ppid }).catch(() => null),
+      }
+    return {}
   })
 
   // ADR-0139: the other AI's form of the call, only copied; the keyboard goes back as after any click.

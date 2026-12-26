@@ -2254,18 +2254,22 @@ test('Orca is found in both of its plugin runtimes (ADR-0139)', () => {
   assert.equal(resourcesOf({ resourcesPath: undefined, env }), '/Orca/Resources')
 })
 
-test('a click fills the Chat in front only while everything says so, and only again when the first is known to be lost (ADR-0140)', async () => {
+test('a click fills the Chat in front, takes its skill from the list Orca opens, and types again only when the first is known to be lost (ADR-0140, ADR-0142)', async () => {
   const HINT = 'Ask anything'
-  const tree = (draft, inputs = 1, number = 7) =>
+  const tree = (draft, { inputs = 1, number = 7, list } = {}) =>
     [
       '\t1 window Orca',
       '\t\t2 search text field (settable) Search',
+      '\t\t3 tab (selected) /deploy',
+      '\t\t4 list box Worktrees',
+      '\t\t\t5 text (selected) $deploy',
       ...Array(inputs)
         .fill([
           `\t\t${number} text entry area (settable) ${HINT}${draft && ` ${draft}`}`,
           `\t\t\t8 text ${draft || HINT}`,
         ])
         .flat(),
+      ...(list ? ['\t\t20 list box', ...list.map((l, n) => `\t\t\t${21 + n} text ${l}`)] : []),
       '\t\t9 button Attach file',
     ].join('\n')
   const run = async (over = {}) => {
@@ -2275,11 +2279,27 @@ test('a click fills the Chat in front only while everything says so, and only ag
     let count = 0
     let asked = 0
     let reads = 0
+    let listed = false
+    const call = over.call ?? '/deploy'
+    // WHY: Orca lists a skill with its description, which may name another one.
+    const entries = () =>
+      over.list === 'other'
+        ? [`(selected) ${call}-all Runs ${call} everywhere. Personal`, `${call} Ships it. Personal`]
+        : over.list === 'late' && reads < 3
+          ? []
+          : [`(selected) ${call} After /build, ships it. Personal`]
+    const state = (shift = 0) => {
+      const list = listed && over.list !== 'none' ? entries() : null
+      const treeText = tree(draft.trim(), { inputs: over.inputs, number: 7 + shift, list })
+      return { snapshot: { treeText, truncation: { truncated: false } } }
+    }
+    const seen = over.ahead ? { index: over.ahead, text: HINT, draft: false, spaced: false } : null
     const say = await fillChat({
       pid: 42,
       front: { session: 'session' in over ? over.session : 'a' },
-      call: over.call ?? '/deploy',
-      before: over.before ?? '',
+      call,
+      ahead: seen,
+      tail: over.tail,
       clicks: () => count,
       tick: () => {},
       on: async () => {
@@ -2293,15 +2313,26 @@ test('a click fills the Chat in front only while everything says so, and only ag
         if (method === 'computer.getAppState') {
           if (over.refused) return null
           reads++
-          if (reads === over.lateAt) draft += '/deploy '
-          const treeText = tree(draft.trim(), over.inputs, 7 + (over.shifts ? did.length : 0))
-          return { snapshot: { treeText, truncation: { truncated: false } } }
+          if (reads === over.lateAt) draft += `${call} `
+          return state(over.shifts ? did.length : 0)
         }
         if (method === 'computer.click') {
           did.push(`click ${params.elementIndex}`)
           if (over.moves) session = 'b'
           if (over.again && did.length <= over.again) count++
-          return over.noClick ? null : {}
+          if (over.noClick || params.elementIndex === over.gone) return null
+          return over.answers ? state() : {}
+        }
+        if (method === 'computer.pressKey') {
+          did.push(`key ${params.key}`)
+          if (over.tabLost && !did.includes('lost')) {
+            did.push('lost')
+            count++
+            return {}
+          }
+          draft = draft.replace(call, `[${call}] `)
+          listed = false
+          return {}
         }
         assert.equal(method, 'computer.typeText')
         did.push(`type ${params.text}`)
@@ -2310,45 +2341,75 @@ test('a click fills the Chat in front only while everything says so, and only ag
           return null
         }
         if (over.during) count++
+        if (params.text === ' ') listed = false
+        else listed = !over.lost
         if (over.selected) draft = params.text
         else if (!over.lost && !(over.during && did.length === 2)) draft += params.text
-        return {}
+        return over.answers ? state() : {}
       },
     })
-    return [say, ...did]
+    return [say, ...did.filter((d) => d !== 'lost'), ...(over.reads ? [`reads ${reads}`] : [])]
   }
+  const TAB = 'key Tab'
   const cases = [
-    ['an empty input', {}, [null, 'click 7', 'type /deploy ']],
-    ['a draft', { draft: 'see' }, [null, 'click 7', 'type  /deploy ']],
-    ['its own call before it', { draft: 'see /ship ', before: '/ship' }, [null, 'click 7', 'type /deploy ']],
-    ['Codex, where a space would close its list', { call: '$deploy' }, [null, 'click 7', 'type $deploy']],
+    ['an empty input', {}, [null, 'click 7', 'type /deploy', TAB]],
+    ['a draft', { draft: 'see' }, [null, 'click 7', 'type  /deploy', TAB]],
     [
-      'Codex, after its own call',
-      { call: '$deploy', draft: '$ship', before: '$ship' },
-      [null, 'click 7', 'type  $deploy'],
+      'right after its own skill',
+      { draft: '[/ship] ', tail: 'Ask anything [/ship]' },
+      [null, 'click 7', 'type /deploy', TAB],
     ],
-    ['a click on the next skill', { again: 1 }, [null, 'click 7', 'click 7', 'type /deploy ']],
+    ['Codex', { call: '$deploy' }, [null, 'click 7', 'type $deploy', TAB]],
+    [
+      'answers that show the window are not read again',
+      { answers: true, reads: true },
+      [null, 'click 7', 'type /deploy', TAB, 'reads 1'],
+    ],
+    [
+      'the window read ahead',
+      { ahead: 7, answers: true, reads: true },
+      [null, 'click 7', 'type /deploy', TAB, 'reads 0'],
+    ],
+    [
+      'read ahead, for an input that is gone',
+      { ahead: 5 },
+      [null, 'click 5', 'click 7', 'type /deploy', TAB],
+    ],
+    [
+      'read ahead, and changed since',
+      { ahead: 5, gone: 5 },
+      [null, 'click 5', 'click 7', 'type /deploy', TAB],
+    ],
+    ['a list that comes late', { list: 'late' }, [null, 'click 7', 'type /deploy', TAB]],
+    ['another skill first in the list', { list: 'other' }, [null, 'click 7', 'type /deploy', 'type  ']],
+    ['no list', { list: 'none' }, [null, 'click 7', 'type /deploy', 'type  ']],
+    [
+      'no list in Codex, whose own list a space would close',
+      { call: '$deploy', list: 'none' },
+      [null, 'click 7', 'type $deploy'],
+    ],
+    ['a click during Tab', { tabLost: true }, [null, 'click 7', 'type /deploy', TAB, 'click 7', TAB]],
+    ['a click on the next skill', { again: 1 }, [null, 'click 7', 'click 7', 'type /deploy', TAB]],
     ['clicks without end', { again: 9 }, ['chat', 'click 7', 'click 7', 'click 7', 'click 7']],
-    ['new numbers after a click', { again: 1, shifts: true }, [null, 'click 7', 'click 8', 'type /deploy ']],
+    [
+      'new numbers after a click',
+      { again: 1, shifts: true },
+      [null, 'click 7', 'click 8', 'type /deploy', TAB],
+    ],
     [
       'the same call selected, and a click during the keys',
       { draft: '/deploy', selected: true, during: true },
-      ['no-answer', 'click 7', 'type  /deploy '],
+      ['no-answer', 'click 7', 'type  /deploy'],
     ],
     [
       'the first keys come late',
-      { during: true, lateAt: 3 },
-      ['no-answer', 'click 7', 'type /deploy ', 'click 7'],
-    ],
-    [
-      'the first keys come while the input gets the keyboard back',
       { during: true, lateAt: 4 },
-      ['no-answer', 'click 7', 'type /deploy ', 'click 7'],
+      ['no-answer', 'click 7', 'type /deploy', 'click 7'],
     ],
     ['turned off while the window is read', { offAt: 2 }, ['chat']],
     ['turned off before', { off: 0 }, ['chat']],
     ['turned off after the click', { off: 1 }, ['paste', 'click 7']],
-    ['turned off during the keys', { off: 2 }, ['no-answer', 'click 7', 'type /deploy ']],
+    ['turned off during the keys', { off: 2 }, ['no-answer', 'click 7', 'type /deploy']],
     ['no session', { session: undefined }, ['chat']],
     ['no permission', { refused: true }, ['chat']],
     ['a dialog over it', { inputs: 0 }, ['chat']],
@@ -2356,19 +2417,19 @@ test('a click fills the Chat in front only while everything says so, and only ag
     ['a second window', { windows: 2 }, ['chat']],
     ['a click that fails', { noClick: true }, ['chat', 'click 7']],
     ['another Chat by now', { moves: true }, ['paste', 'click 7']],
-    ['typing refused', { fails: 'clear' }, ['paste', 'click 7', 'type /deploy ']],
-    ['typing without an answer', { fails: 'late' }, ['no-answer', 'click 7', 'type /deploy ']],
+    ['typing refused', { fails: 'clear' }, ['paste', 'click 7', 'type /deploy']],
+    ['typing without an answer', { fails: 'late' }, ['no-answer', 'click 7', 'type /deploy']],
     [
       'a click during the keys',
       { during: true },
-      [null, 'click 7', 'type /deploy ', 'click 7', 'type /deploy '],
+      [null, 'click 7', 'type /deploy', 'click 7', 'type /deploy', 'click 7', TAB],
     ],
     [
       'and again',
       { during: true, lost: true },
-      ['no-answer', 'click 7', 'type /deploy ', 'click 7', 'type /deploy '],
+      ['no-answer', 'click 7', 'type /deploy', 'click 7', 'type /deploy'],
     ],
-    ['not seen there', { lost: true, draft: '/deploy' }, ['no-answer', 'click 7', 'type  /deploy ']],
+    ['not seen there', { lost: true, draft: '/deploy' }, ['no-answer', 'click 7', 'type  /deploy']],
   ]
   for (const [what, over, want] of cases) assert.deepEqual(await run(over), want, what)
 })

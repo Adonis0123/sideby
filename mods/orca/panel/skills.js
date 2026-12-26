@@ -8,6 +8,7 @@ const REASON_MS = 6_000
 /** WHY: macOS takes two presses this close for one double click, and one press is one call. */
 const DOUBLE_MS = 500
 const FRONT_MS = 2_000
+const AHEAD_MS = 1_500
 const RETRY_QUIET_MS = 200
 // WHY: over 30 days of one user's calls, 8 rows ordered by earlier use held 58% of them, and 14 steps held 42% (ADR-0141).
 const MOST_USED = 8
@@ -188,6 +189,8 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
     svgIcon('clear', 12),
   )
   const box = el('div', { class: 'k-list' })
+  // WHY: set here, as a redraw keeps only the handlers of what it draws.
+  box.addEventListener('pointermove', () => comes())
   const foot = el('div', { class: 'k-foot', hidden: true })
   // WHY: a status inside a button is read by nobody, neither a screen reader nor Orca's helper.
   const live = el('p', { class: 'k-live', role: 'status' })
@@ -254,15 +257,44 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
   /** ADR-0140: the change that tells Orca's helper that its click did something. */
   function tick() {
     dots = (dots + 1) % 3
-    draw()
+    // WHY: the helper answers at once only for one change in the panel shortly after its click, so the word comes now.
+    if (last.busy && last.fills && said.get(last.row)?.say !== 'filling') tell(last.row, 'filling')
+    else draw()
   }
-  // WHY: the word waits for this moment, as two changes close together reach the helper as one, too late.
-  window.addEventListener('blur', () => last.busy && last.fills && tell(last.row, 'filling'))
+
+  // WHY: any press here while a Chat is filled takes the keyboard from it, also one that starts nothing (the second of
+  // a double click). The worker must know, and the keys that still come here must not land in the search field.
+  const filling = () => last.busy && last.fills
+  window.addEventListener(
+    'pointerdown',
+    () => filling() && void request('skills.pressed').catch(() => {}),
+    true,
+  )
+  window.addEventListener(
+    'keydown',
+    (ev) => {
+      if (!filling() || ev.metaKey || ev.ctrlKey) return
+      ev.preventDefault()
+      ev.stopImmediatePropagation()
+    },
+    true,
+  )
 
   // WHY: a press with the mouse gives the keyboard back to the terminal; someone who came by keyboard stays here.
   const press = (run) => (ev) => {
     run()
     if (ev.detail) void request('skills.back').catch(() => {})
+  }
+
+  // WHY: a click waits for the press and the release of the button; the press alone says which skill it is.
+  let pressed = ''
+  // ADR-0142: with the mouse on its way, the worker reads Orca's window, and the click need not wait for that.
+  let aheadAt = 0
+  function comes() {
+    if (!front.chat || !front.fill?.on || !front.fill.ready || last.busy) return
+    if (Date.now() - aheadAt < AHEAD_MS) return
+    aheadAt = Date.now()
+    void request('skills.ahead').catch(() => {})
   }
 
   function formsOf(s) {
@@ -291,7 +323,16 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
           class: label ? 'k-go one' : 'k-go',
           type: 'button',
           title: label ? (about ?? '') : null,
-          onclick: () => ask(`use ${at}`, 'skills.use', { name: s.name }, at),
+          onpointerdown: (ev) => {
+            if (ev.button || ev.ctrlKey || ev.pointerType === 'touch') return
+            pressed = at
+            void ask(`use ${at}`, 'skills.use', { name: s.name }, at)
+          },
+          onclick: (ev) => {
+            const done = ev.detail > 0 && pressed === at
+            pressed = ''
+            if (!done) void ask(`use ${at}`, 'skills.use', { name: s.name }, at)
+          },
         },
         label
           ? [el('span', { class: 'k-name' }, label), say(word || (aside ? about : call))]
