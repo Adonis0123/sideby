@@ -8,14 +8,13 @@ import { access, constants as fsConstants, readFile, stat } from 'node:fs/promis
 import { basename, delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { newSkills } from '../panel/shared.js'
-import { askOrca, frontOf } from './front.mjs'
+import { askOrca, fillChat, frontOf } from './front.mjs'
 
 const STATUS_BAR_ID = 'current-session'
 const CHAT_TARGET_BAR_ID = 'chat-target'
 const MAX_CHAT_BATCH = 100
 const PLUGIN_KEY = 'local.sideby-sessions'
 const PANEL_ID = 'sessions'
-const SKILLS_PANEL_ID = 'skills'
 const COMMAND_TIMEOUT_MS = 12_000
 const ORCA_LIST_TIMEOUT_MS = 4_500
 const CLIPBOARD_TIMEOUT_MS = process.platform === 'win32' ? 5_000 : 3_000
@@ -49,6 +48,7 @@ const MAX_LABEL_LEN = 64
 const VALID_STATUSES = new Set(['needs-you', 'busy', 'idle', 'sleeping', 'unknown'])
 const VALID_QUOTA_STATES = new Set(['ok', 'low', 'limited', 'signed-out', 'disabled', 'unknown'])
 const OPEN_PICKER_TTL_MS = 5_000
+const TICK_MS = 120
 const GENERIC_ORCA_TITLE = /^antigravity\s+chat$/i
 const ORCA_SESSION_PREFIX = 'orca_session_id:'
 
@@ -1603,6 +1603,7 @@ async function bridgeSetOrcaTarget(value, signal) {
   return defaultSetOrcaTarget(value, signal)
 }
 
+const bridgeSetFillChat = (enabled, signal) => bridgeClient.call('orca.fillChat', { enabled }, { signal })
 async function bridgeSetOrcaAutoTag(enabled, signal) {
   const b = await bridgeClient.call('orca.autoTag', { enabled: Boolean(enabled) }, { signal })
   if (b.ok || (!b.bridgeError && !b.unsupported)) return b
@@ -1884,16 +1885,16 @@ async function defaultCopyText(text) {
   return false
 }
 
-async function defaultOpenPanel(panel = PANEL_ID) {
+async function defaultOpenPanel() {
   // WHY: starting the CLI for it takes about 150 ms.
-  if (await askOrca('plugins.open', { pluginKey: PLUGIN_KEY, panelId: panel })) return true
+  if (await askOrca('plugins.open', { pluginKey: PLUGIN_KEY, panelId: PANEL_ID })) return true
   const bins = orcaBins()
   const tryBin = (idx) => {
     if (idx >= bins.length) return Promise.resolve(false)
     return new Promise((resolve) => {
       execFile(
         bins[idx],
-        ['plugin', 'open', PLUGIN_KEY, '--panel', panel, '--json'],
+        ['plugin', 'open', PLUGIN_KEY, '--panel', PANEL_ID, '--json'],
         { timeout: OPEN_PANEL_TIMEOUT_MS, maxBuffer: 256 * 1024 },
         (err) => {
           if (!err) {
@@ -2048,6 +2049,8 @@ let deps = {
   readOrcaChats: bridgeReadOrcaChats,
   setOrcaTarget: bridgeSetOrcaTarget,
   setOrcaAutoTag: bridgeSetOrcaAutoTag,
+  setFillChat: bridgeSetFillChat,
+  platform: process.platform,
   tagOrcaChat: bridgeTagOrcaChat,
   launchOrcaChat: bridgeLaunchOrcaChat,
   refreshOrcaQuota: bridgeRefreshOrcaQuota,
@@ -2106,6 +2109,8 @@ export function setWorkerDepsForTest(overrides) {
     readOrcaChats: overrides?.readOrcaChats ?? bridgeReadOrcaChats,
     setOrcaTarget: overrides?.setOrcaTarget ?? bridgeSetOrcaTarget,
     setOrcaAutoTag: overrides?.setOrcaAutoTag ?? bridgeSetOrcaAutoTag,
+    setFillChat: overrides?.setFillChat ?? bridgeSetFillChat,
+    platform: overrides?.platform ?? process.platform,
     tagOrcaChat: overrides?.tagOrcaChat ?? bridgeTagOrcaChat,
     launchOrcaChat: overrides?.launchOrcaChat ?? bridgeLaunchOrcaChat,
     refreshOrcaQuota: overrides?.refreshOrcaQuota ?? bridgeRefreshOrcaQuota,
@@ -2204,6 +2209,7 @@ export default function activate(orca) {
   let lastOrcaChatsById = null
   let lastOrcaChatsAt = 0
   let pendingOpenAgyPickerUntil = 0
+  let pendingOpenSkillsUntil = 0
   let eventTimer = null
   let eventDueAt = 0
   let seenAccounts = new Map()
@@ -3134,6 +3140,8 @@ export default function activate(orca) {
         accounts: Array.isArray(res.data.accounts) ? res.data.accounts : [],
         // WHY: absent, it is not known, and what the panels kept stays.
         language: typeof res.data.language === 'string' ? res.data.language : '',
+        // WHY: a sideby that does not know the switch cannot keep it, so the panel must not offer it.
+        fillChat: typeof res.data.fillChat === 'boolean' ? res.data.fillChat : undefined,
       }
       cachedMetaAt = Date.now()
       return cachedMeta
@@ -3167,11 +3175,14 @@ export default function activate(orca) {
     ])
     const openAgyPicker = pendingOpenAgyPickerUntil > Date.now()
     if (openAgyPicker) pendingOpenAgyPickerUntil = 0
+    const openSkills = pendingOpenSkillsUntil > Date.now()
+    pendingOpenSkillsUntil = 0
     return {
       snapshot,
       meta,
       ...(lastWorkspacePath ? { workspacePath: lastWorkspacePath } : {}),
       ...(openAgyPicker ? { openAgyPicker: true } : {}),
+      ...(openSkills ? { openSkills: true } : {}),
     }
   })
 
@@ -3181,6 +3192,20 @@ export default function activate(orca) {
       : onError
         ? deps.askOrca(method, params, onError)
         : deps.askOrca(method, params)
+
+  let helperReady = false
+  /** ADR-0140: the switch and whether Orca's helper may act; null where the switch means nothing. */
+  async function readFill() {
+    const { fillChat: on } = await readMetaCached()
+    if (on === undefined || deps.platform !== 'darwin') return null
+    // WHY: asking takes 60 ms and a permission is seldom taken back; without it Orca's helper refuses, and nothing is typed.
+    if (on && !helperReady) {
+      const seen = await deps.askOrca('computer.permissionsStatus', {})
+      helperReady =
+        seen?.permissions?.length > 0 && seen.permissions.every(({ status }) => status === 'granted')
+    }
+    return { on, ready: helperReady }
+  }
 
   /** ADR-0139: what is in front right now, the AI in it, and the folder of the workspace in front. */
   async function lookFront() {
@@ -3292,9 +3317,9 @@ export default function activate(orca) {
     return newestSkills
   }
   async function answerSkills(n) {
-    const [{ folder, family }, meta] = await Promise.all([lookFront(), readMetaCached()])
-    const paste = process.platform === 'darwin' ? '⌘V' : 'Ctrl+V'
-    const say = (list) => ({ language: meta.language ?? null, paste, family, ...list })
+    const [{ folder, family, kind }, fill] = await Promise.all([lookFront(), readFill()])
+    const paste = deps.platform === 'darwin' ? '⌘V' : 'Ctrl+V'
+    const say = (list) => ({ paste, family, chat: kind === 'chat', fill, ...list })
     const had = shownSkills.get(folder)
     const counted = readSkills(folder).then(async ({ failed, rank, names, calls }) => {
       if (failed) return { first: failed }
@@ -3331,11 +3356,23 @@ export default function activate(orca) {
     if (input?.again) deps.retryBridge()
     return skillsNow()
   })
-  orca.panels.handle('skills.front', async () => ({ family: (await lookFront()).family }))
+  orca.panels.handle('skills.front', async () => {
+    const [{ family, kind }, fill] = await Promise.all([lookFront(), readFill()])
+    return { family, chat: kind === 'chat', fill }
+  })
+  orca.panels.handle('skills.fill', async (input) => {
+    const res = await deps.setFillChat(input?.on === true, controller.signal).catch(() => null)
+    if (res?.ok && cachedMeta) cachedMeta.fillChat = res.data?.fillChat === true
+    return { ok: Boolean(res?.ok), fill: await readFill() }
+  })
+  // WHY: Orca's own setup window for its helper; only the user can give the permission.
+  orca.panels.handle('skills.allow', async () => ({
+    ok: Boolean(await deps.askOrca('computer.permissions', {})),
+  }))
 
   /** ADR-0139: why this place gets no keys, as the word the row shows; undefined where the call can be typed. */
   const noKeysIn = ({ kind, family, asks }) => {
-    if (kind !== 'terminal') return kind === 'chat' ? 'paste' : 'copied'
+    if (kind !== 'terminal') return kind === 'chat' ? 'chat' : 'copied'
     return family ? (asks ? 'waits-for-you' : undefined) : 'no-host'
   }
 
@@ -3371,18 +3408,46 @@ export default function activate(orca) {
     return { say: typed ? null : clear ? 'paste' : 'no-answer', front }
   }
 
+  // WHY: Orca's helper waits a second after a click that changes nothing it can see, so the row changes its word once
+  // the helper has looked (ADR-0140).
+  const tick = () => setTimeout(() => disposed || orca.panels.post('skills.tick', {}), TICK_MS)
+  let filled = {}
+  async function fillSkill(call, front) {
+    const before = filled.session === front.session ? filled.call : ''
+    filled = { session: front.session, call }
+    return fillChat({
+      ask: deps.askOrca,
+      look: lookFront,
+      pid: process.ppid,
+      front,
+      call,
+      before,
+      clicks: () => clicks,
+      tick,
+    })
+  }
+
   const backToTerminal = async ({ kind, terminal, orcaEnv }) =>
     kind === 'terminal' && callOrca('terminal.focus', { terminal, navigation: 'host' }, undefined, orcaEnv)
+
+  // WHY: a worker that started again has listed nothing yet, while the panel still shows its rows.
+  const callsOf = async (name, folder) =>
+    (skillCalls.has(name) ? skillCalls : (await readSkills(folder)).calls)?.get(name)
 
   // ADR-0139: one click does one thing. The call goes to the AI's input in the terminal in front, and always to the
   // clipboard too, after it, so nothing waits for that. The panel names a skill, and never a text; the answer is what
   // to say in the row, where null says nothing.
   async function useSkill(name, at, since) {
-    // WHY: a worker that started again has listed nothing yet, while the panel still shows its rows.
-    const calls = (skillCalls.has(name) ? skillCalls : (await readSkills(at.folder)).calls)?.get(name)
+    const calls = await callsOf(name, at.folder)
     if (!calls) return { say: 'not-copied' }
     const no = noKeysIn(at)
-    const { say, front } = no ? { say: no, front: at } : await typeSkill(name, at, since)
+    const fills = no === 'chat' && calls[at.family] && (await readFill())
+    const { say, front } =
+      fills?.on && fills.ready
+        ? { say: await fillSkill(calls[at.family], at), front: at }
+        : no
+          ? { say: no, front: at }
+          : await typeSkill(name, at, since)
     await backToTerminal(front)
     const { family } = front
     const copied = deps.copyText(`${calls[family] ?? callOf(calls)} `)
@@ -3392,7 +3457,9 @@ export default function activate(orca) {
   }
   // WHY: quick clicks land one after another, each where the user was when they clicked.
   let using = Promise.resolve()
+  let clicks = 0
   orca.panels.handle('skills.use', (input) => {
+    clicks++
     const since = performance.now()
     const at = lookFront()
     at.catch(() => {})
@@ -3404,10 +3471,11 @@ export default function activate(orca) {
 
   // ADR-0139: the other AI's form of the call, only copied; the keyboard goes back as after any click.
   orca.panels.handle('skills.copy', async (input) => {
-    const call = skillCalls.get(input?.name)?.[input?.family]
+    const at = await lookFront()
+    const call = (await callsOf(input?.name, at.folder))?.[input?.family]
     if (!call) return { say: 'not-copied' }
     const copied = deps.copyText(`${call} `)
-    await backToTerminal(await lookFront())
+    await backToTerminal(at)
     return { say: (await copied) ? 'copied' : 'not-copied' }
   })
   orca.panels.handle('skills.back', async () => {
@@ -4097,8 +4165,10 @@ export default function activate(orca) {
   })
 
   orca.commands.register('sideby-sessions.find-skill', async () => {
-    const opened = await deps.openPanel(SKILLS_PANEL_ID)
-    return opened ? undefined : 'Could not open the sideby Skills panel.'
+    pendingOpenSkillsUntil = Date.now() + OPEN_PICKER_TTL_MS
+    const opened = await deps.openPanel()
+    if (!disposed) orca.panels.post('skills.open', { at: Date.now() })
+    return opened ? undefined : 'Could not open the sideby panel.'
   })
 
   disposables.push(

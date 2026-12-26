@@ -397,10 +397,11 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
         }))
         // ADR-0139: the plugin's panels follow the language set for the Panel, read again as this program runs for days.
         const { loadConfig } = await import('./config.ts')
-        const { panel } = await loadConfig(rt.paths.configFile).catch(() => rt.config)
+        const { panel, orca } = await loadConfig(rt.paths.configFile).catch(() => rt.config)
         return {
           families,
           ...(panel?.language ? { language: panel.language } : {}),
+          fillChat: orca?.fillChat === true,
           accounts: accounts.map((a) => ({
             ref: a.ref,
             family: a.family,
@@ -718,6 +719,11 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
         const value = str(params, 'value')
         if (!value) throw new Error('"value" is required')
         return rt.orcaTargetApply(value)
+      }
+
+      case 'orca.fillChat': {
+        if (typeof params.enabled !== 'boolean') throw new Error('"enabled" is required')
+        return rt.orcaFillChatApply(params.enabled)
       }
 
       case 'orca.autoTag': {

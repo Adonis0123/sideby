@@ -1,6 +1,6 @@
 // ADR-0088: unit tests for the Orca worker (run via `orca plugin test mods/orca`).
 import { afterEach, assert, mockHost, mountWorker, test } from 'orca/testing'
-import { frontOf } from './front.mjs'
+import { fillChat, frontOf } from './front.mjs'
 import * as main from './worker.mjs'
 
 let activeWorker
@@ -2030,6 +2030,11 @@ test('only a terminal the user sees as one is typed into (ADR-0139)', () => {
       { kind: 'chat', agent: 'claude' },
     ],
     ['an Orca Chat', inFront(chat), { kind: 'chat', agent: 'codex' }],
+    [
+      'an Orca Chat with its session',
+      inFront({ ...chat, isActive: true, sessionId: 's1' }),
+      { kind: 'chat', agent: 'codex', session: 's1' },
+    ],
     ['a view of tomorrow', inFront(orcaTab({ viewMode: 'split' })), other],
     ['no layout', inFront(orcaTab({ parentLayout: undefined })), other],
     ['not the active pane', inFront(orcaTab({ isActive: undefined })), other],
@@ -2051,6 +2056,7 @@ test('a click types the call of the AI in front and copies it after; anywhere el
   let hold = { text: '/deploy ' }
   let send = { send: { accepted: true } }
   let clear = false
+  let allowed = 'denied'
   let whileAsking = () => {}
   const sessions = []
   main.setWorkerDepsForTest({
@@ -2080,6 +2086,8 @@ test('a click types the call of the AI in front and copies it after; anywhere el
       if (method === 'session.tabs.list') return snap
       if (method === 'terminal.read') return { terminal: { tail: [] } }
       if (method === 'terminal.focus') return done.push(`focus ${params.terminal}`)
+      if (method === 'computer.permissionsStatus') return { permissions: [{ status: allowed }] }
+      if (method.startsWith('computer.')) return done.push(method) && null
       done.push(`type ${params.terminal} ${params.text}${params.enter || params.interrupt ? '!' : ''}`)
       if (!send) onError({ clear })
       return send
@@ -2090,6 +2098,9 @@ test('a click types the call of the AI in front and copies it after; anywhere el
       return { ok: true, data: hold }
     },
     skillTyped: async ({ typed }) => void done.push(`typed ${typed}`),
+    readMeta: async () => ({ ok: true, data: { fillChat: false } }),
+    setFillChat: async (on) => ({ ok: true, data: { fillChat: on } }),
+    platform: 'darwin',
     pollIntervalMs: 0,
   })
   const terminals = [{ id: 'term_a' }, { id: 'term_b' }]
@@ -2100,6 +2111,11 @@ test('a click types the call of the AI in front and copies it after; anywhere el
     },
   })
   activeWorker = await mountWorker(main, { host })
+  assert.equal(
+    (await ask('skills.copy', { name: 'deploy', family: 'codex' })).say,
+    'copied',
+    'before any list',
+  )
   assert.deepEqual(
     (await ask('skills.list')).skills.map((s) => s.name),
     ['deploy', 'ship'],
@@ -2134,7 +2150,7 @@ test('a click types the call of the AI in front and copies it after; anywhere el
     [{ agentStatus: { state: 'done' } }, 'no-host', 'focus term_a', 'copy /deploy '],
     [{ agentStatus: { agentType: 'codex', state: 'done' } }, 'copied', 'focus term_a', 'copy $deploy '],
     [{ terminal: 'term_b' }, 'copied', 'focus term_b', 'copy /deploy '],
-    [{ viewMode: 'chat' }, 'paste', 'copy /deploy '],
+    [{ viewMode: 'chat' }, 'chat', 'copy /deploy '],
   ]
   for (const [more, say, ...then] of moves) {
     snap = inFront(orcaTab())
@@ -2181,8 +2197,16 @@ test('a click types the call of the AI in front and copies it after; anywhere el
     await ask('sessions.refresh')
     await only(orcaTab({ agentStatus: undefined }), want)
   }
-  await only(orcaTab({ viewMode: 'chat' }), ['paste', 'copy /deploy '])
-  await only({ type: 'agent-session', id: 'chat_a', agent: 'codex' }, ['paste', 'copy $deploy '])
+  await only(orcaTab({ viewMode: 'chat' }), ['chat', 'copy /deploy '])
+  const chat = { type: 'agent-session', id: 'chat_a', agent: 'codex', isActive: true, sessionId: 's1' }
+  await only(chat, ['chat', 'copy $deploy '])
+  assert.deepEqual((await ask('skills.fill', { on: true })).fill, { on: true, ready: false })
+  await only(chat, ['chat', 'copy $deploy '])
+  allowed = 'granted'
+  await only(chat, ['chat', 'computer.getAppState', 'computer.listWindows', 'copy $deploy '])
+  await only(orcaTab({ viewMode: 'chat' }), ['chat', 'copy /deploy '])
+  assert.deepEqual((await ask('skills.fill', { on: false })).fill, { on: false, ready: true })
+  await only(chat, ['chat', 'copy $deploy '])
   await only({ type: 'browser', id: 'web' }, ['copied', 'copy /deploy '])
   await only(null, ['copied', 'copy /deploy '])
 
@@ -2194,6 +2218,89 @@ test('a click types the call of the AI in front and copies it after; anywhere el
     assert.deepEqual(await click({ name }), ['not-copied'])
     assert.deepEqual(await click({ name, family: 'claude' }, 'skills.copy'), ['not-copied'])
   }
+})
+
+test('a click fills the Chat in front only while everything says so, and only again when the first is known to be lost (ADR-0140)', async () => {
+  const HINT = 'Ask anything'
+  const tree = (draft, inputs = 1) =>
+    [
+      '\t1 window Orca',
+      '\t\t2 search text field (settable) Search',
+      ...Array(inputs)
+        .fill([
+          `\t\t7 text entry area (settable) ${HINT}${draft && ` ${draft}`}`,
+          `\t\t\t8 text ${draft || HINT}`,
+        ])
+        .flat(),
+      '\t\t9 button Attach file',
+    ].join('\n')
+  const run = async (over = {}) => {
+    const did = []
+    let draft = over.draft ?? ''
+    let session = 'a'
+    let count = 0
+    const say = await fillChat({
+      pid: 42,
+      front: { session: 'session' in over ? over.session : 'a' },
+      call: '/deploy',
+      before: over.before ?? '',
+      clicks: () => count,
+      tick: () => {},
+      look: async () => ({ kind: 'chat', session }),
+      ask: async (method, params, onError) => {
+        assert.ok(params.app === 'pid:42')
+        if (method === 'computer.listWindows') return { windows: Array(over.windows ?? 1).fill({}) }
+        if (method === 'computer.getAppState') {
+          if (over.refused) return null
+          return { snapshot: { treeText: tree(draft.trim(), over.inputs), truncation: { truncated: false } } }
+        }
+        if (method === 'computer.click') {
+          did.push(`click ${params.elementIndex}`)
+          if (over.moves) session = 'b'
+          if (over.again && did.length <= over.again) count++
+          return over.noClick ? null : {}
+        }
+        assert.equal(method, 'computer.typeText')
+        did.push(`type ${params.text}`)
+        if (over.fails) {
+          onError({ clear: over.fails === 'clear' })
+          return null
+        }
+        if (over.during) count++
+        if (!over.lost && !(over.during && did.length === 2)) draft += params.text
+        return {}
+      },
+    })
+    return [say, ...did]
+  }
+  const cases = [
+    ['an empty input', {}, [null, 'click 7', 'type /deploy ']],
+    ['a draft', { draft: 'see' }, [null, 'click 7', 'type  /deploy ']],
+    ['its own call before it', { draft: 'see /ship ', before: '/ship' }, [null, 'click 7', 'type /deploy ']],
+    ['a click on the next skill', { again: 1 }, [null, 'click 7', 'click 7', 'type /deploy ']],
+    ['clicks without end', { again: 9 }, ['chat', 'click 7', 'click 7', 'click 7', 'click 7']],
+    ['no session', { session: undefined }, ['chat']],
+    ['no permission', { refused: true }, ['chat']],
+    ['a dialog over it', { inputs: 0 }, ['chat']],
+    ['two Chats side by side', { inputs: 2 }, ['chat']],
+    ['a second window', { windows: 2 }, ['chat']],
+    ['a click that fails', { noClick: true }, ['chat', 'click 7']],
+    ['another Chat by now', { moves: true }, ['paste', 'click 7']],
+    ['typing refused', { fails: 'clear' }, ['paste', 'click 7', 'type /deploy ']],
+    ['typing without an answer', { fails: 'late' }, ['no-answer', 'click 7', 'type /deploy ']],
+    [
+      'a click during the keys',
+      { during: true },
+      [null, 'click 7', 'type /deploy ', 'click 7', 'type /deploy '],
+    ],
+    [
+      'and again',
+      { during: true, lost: true },
+      ['no-answer', 'click 7', 'type /deploy ', 'click 7', 'type /deploy '],
+    ],
+    ['not seen there', { lost: true, draft: '/deploy' }, ['no-answer', 'click 7', 'type  /deploy ']],
+  ]
+  for (const [what, over, want] of cases) assert.deepEqual(await run(over), want, what)
 })
 
 test('a slow count or a slow folder never takes the place of the list in front (ADR-0139)', async () => {

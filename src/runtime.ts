@@ -988,6 +988,9 @@ export interface Runtime {
     resolvedRef?: string
     label?: string
   }>
+  orcaFillChatPlan(enabled: boolean): Promise<{ current: boolean; fillChat: boolean; changed: boolean }>
+  /** Writes config `orca.fillChat` (ADR-0140). */
+  orcaFillChatApply(enabled: boolean): Promise<{ previous: boolean; fillChat: boolean; changed: boolean }>
   orcaAutoTagPlan(enabled: boolean): Promise<{
     current: boolean
     autoTag: boolean
@@ -1077,6 +1080,7 @@ export interface OrcaStatusReport {
   target: OrcaTargetSummary
   options: OrcaTargetOption[]
   autoTag: boolean
+  fillChat: boolean
   surface: OrcaSurface
   agyAccountCount: number
   nonMainBoundCount: number
@@ -4458,6 +4462,7 @@ export async function createRuntime(
         target: tv.target,
         options: tv.options,
         autoTag: Boolean(config.orca?.autoTag),
+        fillChat: Boolean(config.orca?.fillChat),
         surface: orcaSurfaceOf(config),
         agyAccountCount: tv.agyAccounts.length,
         nonMainBoundCount,
@@ -4574,6 +4579,18 @@ export async function createRuntime(
         ...(plan.resolvedRef ? { resolvedRef: plan.resolvedRef } : {}),
         ...(plan.label ? { label: plan.label } : {}),
       }
+    },
+    async orcaFillChatPlan(enabled) {
+      const fresh = await loadConfig(paths.configFile).catch(() => null)
+      if (fresh) config.orca = fresh.orca
+      const current = Boolean(config.orca?.fillChat)
+      return { current, fillChat: enabled, changed: current !== enabled }
+    },
+    async orcaFillChatApply(enabled) {
+      const plan = await rt.orcaFillChatPlan(enabled)
+      const r = await editConfigOrca(paths.configFile, (cur) => ({ ...cur, fillChat: enabled }))
+      config.orca = r.after
+      return { previous: plan.current, fillChat: enabled, changed: r.changed }
     },
     async orcaAutoTagPlan(enabled) {
       const fresh = await loadConfig(paths.configFile).catch(() => null)

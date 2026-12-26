@@ -26,13 +26,6 @@
         "entry": "panel/index.html",
         "ui": "html",
         "whenHidden": "keep"
-      },
-      {
-        "id": "skills",
-        "title": "sideby Skills",
-        "icon": "zap",
-        "entry": "panel/skills.js",
-        "ui": "components"
       }
     ],
     "statusBarItems": [

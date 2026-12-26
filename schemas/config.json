@@ -601,6 +601,10 @@
           "type": "boolean",
           "description": "Automatically prefix new Orca Antigravity Chat tab titles with `[agy00x]` on first start (ADR-0096). Defaults to `false`."
         },
+        "fillChat": {
+          "type": "boolean",
+          "description": "Let a click on a skill in Orca's sideby panel put its call into the Chat in front, through Orca's own computer-use helper on macOS; never sends it (ADR-0140). Defaults to `false`."
+        },
         "surface": {
           "anyOf": [
             {

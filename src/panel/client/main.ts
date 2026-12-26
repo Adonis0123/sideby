@@ -8834,6 +8834,29 @@ async function saveOrcaTarget(value, undo) {
   oc.busy = false
   renderOrcaCard()
 }
+async function saveOrcaFillChat(enabled, undo) {
+  if (oc.busy) return
+  oc.busy = true
+  renderOrcaCard()
+  try {
+    const r = await api('/api/orca/fill-chat', { enabled: Boolean(enabled) })
+    await loadOrcaStatus()
+    if (r.changed && !undo) {
+      toast(t(r.fillChat ? 'orca.fillChatOn' : 'orca.fillChatOff'), {
+        kind: 'ok',
+        key: 'orca-fill-chat',
+        duration: 10000,
+        action: { label: t('toast.undo'), run: () => saveOrcaFillChat(r.previous, true) },
+      })
+    } else if (undo) {
+      toast(t('hp.undone'), { kind: 'ok', key: 'orca-fill-chat' })
+    }
+  } catch (e) {
+    toast(t('orca.fillChatFailed', { msg: e.message }), { kind: 'fail', key: 'orca-fill-chat' })
+  }
+  oc.busy = false
+  renderOrcaCard()
+}
 async function saveOrcaAutoTag(enabled, undo) {
   if (oc.busy) return
   oc.busy = true
@@ -9164,6 +9187,47 @@ function renderOrcaCard() {
     )
   } else if (d.agyAccountCount === 1) {
     kids.push(h('p', { class: 'small muted' }, t('orca.hint.single')))
+  }
+  if (d.fillChatAvailable && d.plugin?.installed) {
+    const fillChatOn = Boolean(d.fillChat)
+    const fillChatCtrl = BOOT.readOnly
+      ? h('span', { class: 'chip chip-sm' }, t(fillChatOn ? 'ah.on' : 'ah.off'))
+      : h(
+          'div',
+          { class: 'seg', role: 'group', 'aria-label': t('orca.fillChatLabel') },
+          [
+            [true, t('ah.on')],
+            [false, t('ah.off')],
+          ].map(([v, text]) =>
+            h(
+              'button',
+              {
+                class: 'seg-btn',
+                type: 'button',
+                'data-key': 'orca-fillchat-' + v,
+                disabled: oc.busy,
+                'aria-pressed': String(fillChatOn === v),
+                onclick: () => {
+                  if (fillChatOn !== v) saveOrcaFillChat(v, false)
+                },
+              },
+              text,
+            ),
+          ),
+        )
+    kids.push(
+      h(
+        'div',
+        { class: 'orca-row' },
+        h(
+          'div',
+          { class: 'orca-select-wrap' },
+          h('span', { class: 'small muted' }, t('orca.fillChatLabel') + t('punct.colon')),
+          fillChatCtrl,
+        ),
+        h('span', { class: 'small muted' }, t('orca.fillChatHint')),
+      ),
+    )
   }
   if (d.agyAccountCount > 0) {
     const surface = d.surface === 'terminal' ? 'terminal' : 'chat'

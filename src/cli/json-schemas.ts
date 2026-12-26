@@ -4456,6 +4456,7 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
         }),
       ),
       autoTag: Type.Boolean(),
+      fillChat: Type.Boolean({ description: 'config `orca.fillChat` (ADR-0140).' }),
       surface: Type.Union([Type.Literal('chat'), Type.Literal('terminal')]),
       agyAccountCount: Type.Integer(),
       nonMainBoundCount: Type.Integer(),
@@ -4556,6 +4557,17 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
       ),
     },
     { title: 'sideby orca target --json' },
+  ),
+  'orca-fill-chat': Type.Object(
+    {
+      schemaVersion: Version,
+      fillChat: Type.Boolean(),
+      current: Type.Optional(Type.Boolean()),
+      previous: Type.Optional(Type.Boolean()),
+      changed: Type.Boolean(),
+      applied: Type.Boolean(),
+    },
+    { title: 'sideby orca fill-chat --json' },
   ),
   'orca-auto-tag': Type.Object(
     {

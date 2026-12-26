@@ -632,6 +632,12 @@ export const ConfigSchema = Type.Object(
                 'Automatically prefix new Orca Antigravity Chat tab titles with `[agy00x]` on first start (ADR-0096). Defaults to `false`.',
             }),
           ),
+          fillChat: Type.Optional(
+            Type.Boolean({
+              description:
+                "Let a click on a skill in Orca's sideby panel put its call into the Chat in front, through Orca's own computer-use helper on macOS; never sends it (ADR-0140). Defaults to `false`.",
+            }),
+          ),
           surface: Type.Optional(
             Type.Union([Type.Literal('chat'), Type.Literal('terminal')], {
               description:
@@ -1464,7 +1470,7 @@ export function orcaSurfaceOf(config: Pick<Config, 'orca'> | undefined): OrcaSur
   return config?.orca?.surface === 'terminal' ? 'terminal' : 'chat'
 }
 
-/** WHY: writes `config.orca` and drops defaults (`target: 'auto'`, `autoTag: false`, `surface: 'chat'`) so config stays minimal (ADR-0096, ADR-0098). */
+/** WHY: writes `config.orca` and drops defaults (`target: 'auto'`, `autoTag: false`, `fillChat: false`, `surface: 'chat'`) so config stays minimal (ADR-0096, ADR-0098). */
 export function editConfigOrca(
   file: string,
   edit: (current: OrcaConfig) => OrcaConfig | undefined,
@@ -1483,6 +1489,7 @@ export function editConfigOrca(
       }
       if (next.target === 'auto') delete cleaned.target
       if (!next.autoTag) delete cleaned.autoTag
+      if (!next.fillChat) delete cleaned.fillChat
       if (!next.surface || next.surface === 'chat') delete cleaned.surface
       return Object.keys(cleaned).length ? cleaned : undefined
     },

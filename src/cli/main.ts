@@ -612,7 +612,7 @@ description, or "when" from
 {"schemaVersion": 1, "skills": {"deploy": {"when": "...", "say": "...", "note": "...", "installedAt": "2026-01-31",
 "scene": "Ship", "moments": ["turn-finished"]}}, "flow": [{"branch": "Code", "steps": [{"step": 1, "nodes":
 [{"label": "Ship it", "skills": ["deploy"]}]}]}], "scenes": [{"name": "Ship", "skills": ["deploy"], "note": "..."}]}.
-Orca's sideby Skills panel opens on "flow" (the steps of your work) and finds a skill by its "scenes" too; "moments"
+The Skills tab of Orca's sideby panel opens on "flow" (the steps of your work) and finds a skill by its "scenes" too; "moments"
 (returned, turn-finished) lets Orca offer the skill on a session that waits.
 It reads folders and the header of each SKILL.md only; it starts no tool and writes nothing.
 
@@ -749,6 +749,7 @@ Exit: 0 shown, unchanged or written; 1 unknown family; 10 change shown and waits
        sideby orca teardown [--yes] [--json]
        sideby orca target [<auto|agy:<name>|alias>] [--yes] [--json]
        sideby orca auto-tag [on|off] [--yes] [--json]
+       sideby orca fill-chat [on|off] [--yes] [--json]
        sideby orca surface [chat|terminal] [--yes] [--json]
        sideby orca tag <chat-id> [--yes] [--json]
        sideby orca chats --ids-stdin [--json]
@@ -763,6 +764,7 @@ Manage Antigravity CLI (agy) account routing and labels for Orca Chats, and open
   teardown [--yes]    Remove the shim and its login-shell PATH block (warns about restorable non-main Chats).
   target [<val>]      Show or set the default account for new Orca Chats (\`auto\` or \`agy:<name>\`).
   auto-tag [on|off]   Show or toggle automatic [agy00x] title prefixing for newly created Orca Chats.
+  fill-chat [on|off]  Show or toggle that a click on a skill in the Orca plugin fills the Chat in front (macOS, never sends).
   surface [chat|terminal] Show or set whether Orca opens agy AI Tasks and history in Chat or Terminal mode.
   tag <chat-id>       Add or update the [agy00x] prefix in an Orca Chat title via \`orca chat rename\`.
   chats --ids-stdin   Batch resolve Orca Chat bindings from stdin JSON \`{"ids":[...]}\` (up to 100 ids).

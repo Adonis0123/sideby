@@ -1,4 +1,4 @@
-// ADR-0139, spec §3.61: which tab the user has in front in Orca, asked at the click. Orca's public answers name it only
+// ADR-0139, ADR-0140, spec §3.61: which tab the user has in front in Orca, asked at the click. Orca's public answers name it only
 // by its last click and never say that a terminal is drawn as a Chat, so this asks through the client Orca's own CLI
 // uses, kept open: a call takes a few ms and starts no program. The client keeps Orca's token to itself.
 import { createRequire } from 'node:module'
@@ -6,6 +6,7 @@ import { join } from 'node:path'
 
 const CLIENT = 'app.asar.unpacked/out/cli/runtime/client.js'
 const ANSWER_MS = 2_000
+const MAX_FOCUS_TRIES = 4
 
 const clients = new Map()
 export async function askOrca(method, params, onError, env = null) {
@@ -35,7 +36,8 @@ export function frontOf(snap, terminals) {
   const tabs = Array.isArray(snap?.tabs) ? snap.tabs.filter((t) => t && t.id === snap.activeTabId) : []
   const tab = tabs[0]
   if (tabs.length !== 1 || !tab.id || tab.type !== snap.activeTabType) return { kind: 'other' }
-  if (tab.type === 'agent-session') return { kind: 'chat', agent: tab.agent }
+  if (tab.type === 'agent-session')
+    return { kind: 'chat', agent: tab.agent, ...(tab.isActive === true ? { session: tab.sessionId } : {}) }
   if (tab.type !== 'terminal') return { kind: 'other' }
   // WHY: a status that names no agent is one that has ended; no status at all leaves it to sideby's own listing.
   const agent = tab.agentStatus ? (tab.agentStatus.agentType ?? '') : undefined
@@ -45,4 +47,67 @@ export function frontOf(snap, terminals) {
   if (!shown || typeof tab.terminal !== 'string' || !terminals.includes(tab.terminal))
     return { kind: 'other' }
   return { kind: 'terminal', terminal: tab.terminal, agent, asks: state === 'waiting' || state === 'blocked' }
+}
+
+/**
+ * ADR-0140: the one input a Chat shows, as Orca's helper lists it: `text` is the hint and then the draft, `draft`
+ * whether there is one. A dialog hides the input and a split shows two: then null.
+ */
+export function chatInput(state) {
+  const lines = String(state?.snapshot?.treeText ?? '').split('\n')
+  const at = lines.flatMap((l, i) => (/^\s*\d+ text entry area\b/.test(l) ? [i] : []))
+  if (at.length !== 1 || state.snapshot.truncation?.truncated) return null
+  const depth = (l) => l.length - l.trimStart().length
+  const [line, ...after] = lines.slice(at[0])
+  const end = after.findIndex((l) => depth(l) <= depth(line))
+  const inside = after.slice(0, end < 0 ? after.length : end)
+  const text = line.replace(/^\s*\d+ text entry area(?: \([a-z ]+\))?\s*/, '').trimEnd()
+  const only = inside.length === 1 ? inside[0].replace(/^\s*\d+ text\s*/, '').trimEnd() : ''
+  return { index: Number.parseInt(line, 10), text, draft: text !== only }
+}
+
+/**
+ * ADR-0140: puts `call` where the caret of the Chat `front` is, never with Enter, and never again unless the first is known to be lost. `ask` is `askOrca`,
+ * `look` says what is in front now, `before` is the call filled there last, `clicks` counts the clicks in the panel, `tick` changes a word there. The answer is the word for the row: null
+ * once the call is seen there, `chat` when nothing was typed and the keyboard is still in the panel, `paste` when the
+ * Chat has it.
+ */
+export async function fillChat({ ask, look, pid, front, call, before, clicks, tick }) {
+  const app = { app: `pid:${pid}`, noScreenshot: true }
+  const here = async () => {
+    const now = await look()
+    return now.kind === 'chat' && now.session === front.session
+  }
+  if (!front.session) return 'chat'
+  const [state, all] = await Promise.all([
+    ask('computer.getAppState', app),
+    ask('computer.listWindows', { app: app.app }),
+  ])
+  const input = chatInput(state)
+  // WHY: a Chat in a second window is not the one `session.tabs.list` names.
+  if (!input || all?.windows?.length !== 1 || !(await here())) return 'chat'
+  // WHY: the helper leaves out a space at the end of the draft; after sideby's own call there is one.
+  const gap = input.draft && !(before && input.text.endsWith(before)) ? ' ' : ''
+  const times = (text) => text.split(call).length
+  for (let again = false; ; again = true) {
+    let seen = -1
+    // WHY: a click on the next skill takes the keyboard back to the panel, and the text would be lost there.
+    for (let tries = 0; seen !== clicks(); tries++) {
+      if (tries === MAX_FOCUS_TRIES) return 'chat'
+      seen = clicks()
+      tick()
+      if (!(await ask('computer.click', { ...app, elementIndex: input.index }))) return 'chat'
+      if (!(await here())) return 'paste'
+    }
+    let clear = false
+    const typed = await ask('computer.typeText', { ...app, text: `${gap}${call} ` }, (e) => {
+      clear = e.clear
+    })
+    if (!typed) return clear ? 'paste' : 'no-answer'
+    const now = chatInput(await ask('computer.getAppState', app))
+    if (!now || !(await here())) return 'no-answer'
+    if (times(now.text) > times(input.text)) return null
+    // WHY: the one case known to have typed nothing: such a click came during the keys and the draft is as it was.
+    if (again || seen === clicks() || now.text !== input.text) return 'no-answer'
+  }
 }

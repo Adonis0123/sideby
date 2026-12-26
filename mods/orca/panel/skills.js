@@ -1,26 +1,6 @@
-// ADR-0139, spec §3.61: find a skill, click it, and its call is where the user types. One search box and one list; the
-// worker looks what is in front and says in one word what happened, shown for a moment in the row that was clicked.
-import {
-  atom,
-  Box,
-  Button,
-  Code,
-  EmptyState,
-  env,
-  h,
-  Input,
-  List,
-  ListItem,
-  plugin,
-  Row,
-  read,
-  Skeleton,
-  Stack,
-  set,
-  Text,
-  update,
-} from 'orca'
-import { findSkills, panelLang } from './shared.js'
+// ADR-0139, ADR-0140, spec §3.61: find a skill, click it, and its call is where the user types. One search box and one
+// list; the worker looks what is in front and says in one word what happened, shown for a moment in the clicked row.
+import { findSkills } from './shared.js'
 
 /** WHY: "copied" is read at a glance; a reason takes longer. */
 const SAID_MS = { copied: 3_000, paste: 3_000 }
@@ -33,7 +13,9 @@ const MOST_USED = 12
 const TEXT = {
   en: {
     search: 'Search skills',
+    filling: 'Filling in',
     paste: (key) => `Copied. Press ${key}.`,
+    chat: () => 'Copied. Paste it in the Chat.',
     copied: (_, call) => `Copied ${call}`.trim(),
     'no-host': () => 'Copied. No AI found. Paste into an AI.',
     'waits-for-you': () => 'Copied. The AI is waiting. Answer first.',
@@ -50,6 +32,11 @@ const TEXT = {
     show: 'Show',
     less: 'Show less',
     auto: 'Auto',
+    fill: 'Click to fill in Chats too',
+    fillTip: 'Uses Orca Computer Use to put the call into the Chat in front. It never sends.',
+    fillFailed: 'Could not save. Try again.',
+    allowText: 'One step left: let Orca Computer Use type.',
+    allow: 'Allow',
     emptyTitle: 'No skills yet',
     emptyText: 'Ask your AI to write a skill, or add one with this command:',
     noMatchTitle: (q) => `No skills match “${q}”`,
@@ -65,7 +52,9 @@ const TEXT = {
   },
   zh: {
     search: '搜索技能',
+    filling: '正在填入',
     paste: (key) => `已复制，按 ${key} 粘贴`,
+    chat: () => '已复制，去输入框粘贴',
     copied: (_, call) => `已复制 ${call}`.trim(),
     'no-host': () => '已复制，没找到 AI，请粘贴到 AI 里',
     'waits-for-you': () => '已复制，AI 在等你，先回复它',
@@ -82,6 +71,11 @@ const TEXT = {
     show: '展开',
     less: '收起',
     auto: '自动',
+    fill: '点一下也直接填进 Chat',
+    fillTip: '用 Orca Computer Use 把写法填进前面的 Chat，不会发送。',
+    fillFailed: '没保存成功，再试一次。',
+    allowText: '还差一步：允许 Orca Computer Use 输入文字。',
+    allow: '去允许',
     emptyTitle: '还没有技能',
     emptyText: '让 AI 写一个技能，或运行这条命令添加：',
     noMatchTitle: (q) => `没有找到“${q}”`,
@@ -97,365 +91,503 @@ const TEXT = {
 const FIX = { old: 'sideby update', missing: 'npm install -g sideby' }
 const CJK = /[\u3400-\u9fff]/
 
-// WHY: Orca keeps both for each workspace, so the panel opens with its rows and reads them again behind that.
-const list = atom('list', null, { persist: 'workspace' })
-const front = atom('front', '', { persist: 'workspace' })
-const query = atom('')
-const open = atom({})
-const recentShut = atom('recentShut', false, { persist: 'plugin' })
-const lang = atom('lang', '', { persist: 'plugin' })
-/** The control pressed last and how many presses there were; and what rows say, each for a moment. */
-const touched = atom({ id: '', n: 0 })
-const said = atom({})
-
-// WHY: a new key draws the pressed control anew, which takes the keyboard out of the panel at once: Orca then sends the
-// next key to the Chat in front. The worker gives it to a terminal.
-const keyOf = (id) => (read(touched).id === id ? `${id} ${read(touched).n}` : id)
-const touch = (id) => update(touched, (p) => ({ id, n: p.n + 1 }))
-const back = () => void plugin.request('skills.back').catch(() => {})
-const tap = (id, run) => ({
-  key: keyOf(id),
-  onPress: () => {
-    touch(id)
-    run()
-    back()
-  },
-})
-
-function take({ family, language, ...got }) {
-  if (family !== undefined && family !== read(front)) set(front, family)
-  if (typeof language === 'string' && language !== read(lang)) set(lang, language)
-  const had = read(list)
-  // WHY: a list on the screen stays when a later read fails or could not count the use, and the same list draws
-  // nothing again.
-  if (had?.ok && (!got.ok || (had.ranked && !got.ranked))) return
-  if (JSON.stringify(got) !== JSON.stringify(had)) set(list, got)
-}
-const load = (input) =>
-  plugin
-    .request('skills.list', input)
-    .catch(() => ({ ok: false }))
-    .then(take)
-
-/** WHY: a retry that takes a moment shows the bars of a first load; one that fails at once must not flash them. */
-const retry = () => {
-  const slow = setTimeout(() => set(list, null), RETRY_QUIET_MS)
-  void load({ again: true }).then(() => clearTimeout(slow))
-}
-
-const hush = new Map()
-function tell(at, say, call = '') {
-  clearTimeout(hush.get(at))
-  if (!say && !read(said)[at]) return
-  update(said, ({ [at]: _, ...rest }) => (say ? { ...rest, [at]: { say, call, since: Date.now() } } : rest))
-  if (say)
-    hush.set(
-      at,
-      setTimeout(() => tell(at), SAID_MS[say] ?? REASON_MS),
-    )
-}
 // WHY: every click copies, so after a later one a row must not say "copied" any more. It says that the call is gone when
 // there was no time to paste it; a word that something went wrong stays.
-const STAYS = ['no-answer', 'not-copied', 'replaced']
+const STAYS = ['filling', 'no-answer', 'not-copied', 'replaced']
 const outdated = (say, since) =>
   !say || STAYS.includes(say) ? say : Date.now() - since < DOUBLE_MS ? 'replaced' : null
 
-let last = { id: '', at: 0, busy: false }
-async function ask(id, method, input, at, call = '') {
-  touch(id)
-  if (last.id === id && (last.busy || Date.now() - last.at < DOUBLE_MS)) {
-    last.at = Date.now()
-    return back()
+export function createSkillsView({ el, svgIcon, morph, request, zh, recentShut }) {
+  const t = TEXT[zh ? 'zh' : 'en']
+  const dayForm = new Intl.DateTimeFormat(zh ? 'zh-CN' : 'en-US', { month: 'short', day: 'numeric' })
+  const dayOf = (iso) => {
+    const [y, m, d] = (iso ?? '').slice(0, 10).split('-').map(Number)
+    return d ? dayForm.format(new Date(y, m - 1, d)) : ''
   }
-  for (const [row, { say, since }] of Object.entries(read(said)))
-    if (row !== at && outdated(say, since) !== say) tell(row, outdated(say, since))
-  const mine = { id, row: at, at: Date.now(), busy: true }
-  last = mine
-  const got = await plugin.request(method, input).catch(() => ({ say: 'no-answer' }))
-  mine.busy = false
-  if (got.family !== undefined) set(front, got.family)
-  if (last === mine) tell(at, got.say, call)
-  else if (last.row !== at) tell(at, outdated(got.say, Date.now()))
-  return got
-}
 
-const enter = (s) =>
-  ask('search', 'skills.use', { name: s.name }, `find ${s.name}`).then((got) => {
-    if (got?.say === null) set(query, '')
+  let list = null
+  /** The AI in front, whether it is in a Chat, and the switch with whether Orca's helper may act. */
+  let front = { family: '', chat: false, fill: null }
+  let shown = false
+  let picked = 0
+  let timer = null
+  let fillSay = ''
+  const open = new Set()
+  /** What rows say, each for a moment. */
+  const said = new Map()
+  const hush = new Map()
+
+  const input = el('input', {
+    class: 'sb-search-input',
+    type: 'search',
+    placeholder: t.search,
+    'aria-label': t.search,
+    autocomplete: 'off',
+    spellcheck: 'false',
+    oninput: () => {
+      picked = 0
+      draw()
+      box.scrollTop = 0
+    },
+    onkeydown: (ev) => {
+      if (ev.isComposing || ev.keyCode === 229) return
+      const found = hits()
+      if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+        if (!found.length) return
+        ev.preventDefault()
+        picked = Math.max(0, Math.min(found.length - 1, picked + (ev.key === 'ArrowDown' ? 1 : -1)))
+        draw()
+        box.querySelector('.k-row.sel')?.scrollIntoView({ block: 'nearest' })
+      } else if (ev.key === 'Enter' && found[picked]) {
+        ev.preventDefault()
+        const s = found[picked]
+        void ask('search', 'skills.use', { name: s.name }, `find ${s.name}`).then((got) => {
+          if (got?.say === null) search('')
+        })
+      } else if (ev.key === 'Escape' && input.value) {
+        ev.preventDefault()
+        search('')
+      }
+    },
   })
+  const wipe = el(
+    'button',
+    {
+      class: 'search-clear',
+      type: 'button',
+      hidden: true,
+      title: t.clear,
+      'aria-label': t.clear,
+      onclick: () => {
+        search('')
+        input.focus()
+      },
+    },
+    svgIcon('clear', 12),
+  )
+  const box = el('div', { class: 'k-list' })
+  const foot = el('div', { class: 'k-foot', hidden: true })
+  // WHY: a status inside a button is read by nobody, neither a screen reader nor Orca's helper.
+  const live = el('p', { class: 'k-live', role: 'status' })
+  const node = el(
+    'section',
+    { class: 'sb-skills', hidden: true, 'aria-label': t.search },
+    el(
+      'div',
+      { class: 'sb-search-area' },
+      el('div', { class: 'sb-search-box' }, svgIcon('search', 13.5), input, wipe),
+    ),
+    box,
+    foot,
+    live,
+  )
 
-function formsOf(s) {
-  const all = Object.entries(s.calls)
-  const short = all.filter(([, c]) => !c.startsWith('/skill:'))
-  const forms = short.length ? short : all
-  const main = all.find(([id]) => id === read(front)) ?? forms.find(([, c]) => c[0] === '/') ?? forms[0]
-  return { call: main[1], other: forms.find(([, c]) => c[0] !== main[1][0]) }
-}
+  const hits = () => {
+    const q = input.value.trim()
+    return list?.ok && q ? findSkills(list.skills, q) : []
+  }
+  function search(q) {
+    input.value = q
+    picked = 0
+    draw()
+  }
 
-const card = (props, rows) => h(Box, { border: true, radius: 'md', padding: 'xs', ...props }, ...rows)
+  function tell(at, say, call = '') {
+    clearTimeout(hush.get(at))
+    if (!say && !said.has(at)) return
+    if (say) said.set(at, { say, call, since: Date.now() })
+    else said.delete(at)
+    if (say)
+      hush.set(
+        at,
+        setTimeout(() => tell(at), SAID_MS[say] ?? REASON_MS),
+      )
+    draw()
+  }
 
-const firm = (props, text) => h(Box, { shrink: false }, h(Text, props, text))
+  let last = { id: '', row: '', at: 0, busy: false }
+  async function ask(id, method, params, at, call = '') {
+    if (last.id === id && (last.busy || Date.now() - last.at < DOUBLE_MS)) {
+      last.at = Date.now()
+      return undefined
+    }
+    for (const [row, { say, since }] of [...said])
+      if (row !== at && outdated(say, since) !== say) tell(row, outdated(say, since))
+    const fills = method === 'skills.use' && front.chat && front.fill?.on && front.fill.ready
+    const mine = { id, row: at, at: Date.now(), busy: true, fills }
+    last = mine
+    const got = await request(method, params).catch(() => ({ say: 'no-answer' }))
+    mine.busy = false
+    if (got.family !== undefined) front.family = got.family
+    if (last === mine) tell(at, got.say, call)
+    else if (last.row !== at) tell(at, outdated(got.say, Date.now()))
+    draw()
+    return got
+  }
+  let dots = 0
+  /** ADR-0140: the change that tells Orca's helper that its click did something. */
+  function tick() {
+    dots = (dots + 1) % 3
+    draw()
+  }
+  // WHY: the word waits for this moment, as two changes close together reach the helper as one, too late.
+  window.addEventListener('blur', () => last.busy && last.fills && tell(last.row, 'filling'))
 
-function Skill(s, at, t, r, { label, day, more, current, line = s.hint } = {}) {
-  const { call, other } = formsOf(s)
-  const now = read(said)[at]
-  const word = now ? (t[now.say] ?? t['no-answer'])(r.paste, now.call) : ''
-  const about = !r.zh && CJK.test(line ?? '') ? (s.description ?? line) : line
-  const top = [
-    h(Text, { size: 'sm', weight: 'medium', truncate: true }, call),
-    s.auto ? firm({ size: 'xs', muted: true }, t.auto) : null,
-  ]
-  return h(
-    Row,
-    { key: at, gap: 'xs', align: 'center' },
-    h(
-      Box,
-      { grow: true, minWidth: 0 },
-      // WHY: Orca draws a ListItem only inside a List, and no button inside one, so each row is a list of its own.
-      h(
-        List,
-        null,
-        h(
-          ListItem,
-          {
-            key: keyOf(`use ${at}`),
-            current,
-            onPress: () => ask(`use ${at}`, 'skills.use', { name: s.name }, at),
-          },
-          label
-            ? h(
-                Row,
-                { gap: 'sm' },
-                // WHY: the name of the step stays whole beside a call; beside a message it gives way first, and never all of it.
-                h(
-                  Box,
-                  { shrink: Boolean(word), minWidth: 0 },
-                  h(Text, { size: 'sm', weight: 'medium', truncate: true }, label),
-                ),
-                word
-                  ? h(Box, { shrink: false, maxWidth: '75%' }, h(Text, { size: 'xs', truncate: true }, word))
-                  : h(Text, { size: 'sm', muted: true, truncate: true }, call),
-              )
-            : h(
-                Stack,
-                { gap: 'none' },
-                h(
-                  Row,
-                  { gap: 'sm', justify: 'between' },
-                  h(Row, { gap: 'sm' }, ...top),
-                  day ? firm({ size: 'xs', muted: true }, day) : null,
-                ),
-                h(Text, { size: 'xs', muted: !word, truncate: true }, word || about || ' '),
+  // WHY: a press with the mouse gives the keyboard back to the terminal; someone who came by keyboard stays here.
+  const press = (run) => (ev) => {
+    run()
+    if (ev.detail) void request('skills.back').catch(() => {})
+  }
+
+  function formsOf(s) {
+    const all = Object.entries(s.calls)
+    const short = all.filter(([, c]) => !c.startsWith('/skill:'))
+    const forms = short.length ? short : all
+    const main = all.find(([id]) => id === front.family) ?? forms.find(([, c]) => c[0] === '/') ?? forms[0]
+    return { call: main[1], other: forms.find(([, c]) => c[0] !== main[1][0]) }
+  }
+
+  const sayOf = ({ say, call }) =>
+    say === 'filling' ? t.filling + '.'.repeat(1 + dots) : (t[say] ?? t['no-answer'])(list.paste, call)
+
+  function row(s, at, { label, day, more, sel, line = s.hint } = {}) {
+    const { call, other } = formsOf(s)
+    const now = said.get(at)
+    const word = now ? sayOf(now) : ''
+    const about = !zh && CJK.test(line ?? '') ? (s.description ?? line) : line
+    const say = (text) => el('span', { class: word ? 'k-say said' : 'k-say', key: 'say' }, text)
+    return el(
+      'div',
+      { class: sel ? 'k-row sel' : 'k-row', key: at },
+      el(
+        'button',
+        {
+          class: label ? 'k-go one' : 'k-go',
+          type: 'button',
+          title: label ? (about ?? '') : null,
+          onclick: () => ask(`use ${at}`, 'skills.use', { name: s.name }, at),
+        },
+        label
+          ? [el('span', { class: 'k-name' }, label), say(word || call)]
+          : [
+              el(
+                'span',
+                { class: 'k-top' },
+                el('span', { class: 'k-name' }, call),
+                s.auto ? el('span', { class: 'k-tag' }, t.auto) : null,
+                day ? el('span', { class: 'k-day' }, day) : null,
               ),
+              say(word || about || '\u00a0'),
+            ],
+      ),
+      more ?? null,
+      other
+        ? el(
+            'button',
+            {
+              class: 'k-alt',
+              type: 'button',
+              title: t.otherForm(other[1]),
+              'aria-label': t.otherForm(other[1]),
+              onclick: () =>
+                ask(`other ${at}`, 'skills.copy', { name: s.name, family: other[0] }, at, other[1]),
+            },
+            other[1].startsWith('/skill:') ? '/skill:' : other[1][0],
+          )
+        : null,
+    )
+  }
+
+  const fold = (key, isOpen, kids) =>
+    el(
+      'div',
+      { class: isOpen ? 'k-fold open' : 'k-fold', key: `fold ${key}` },
+      el('div', { class: 'k-fold-in' }, kids),
+    )
+
+  function step(names, n, at) {
+    const all = n.skills.map((k) => names.get(k)).filter(Boolean)
+    const [first, ...rest] = all
+    if (!first) return []
+    const isOpen = open.has(at)
+    // WHY: skills of one step often share their short line, and then only the longer one tells them apart.
+    const own = (s) => s.description && (!zh || CJK.test(s.description))
+    const line = (s) => (own(s) && all.some((x) => x !== s && x.hint === s.hint) ? s.description : s.hint)
+    const more = rest.length
+      ? el(
+          'button',
+          {
+            class: 'k-more',
+            type: 'button',
+            'aria-expanded': String(isOpen),
+            onclick: press(() => {
+              if (!open.delete(at)) open.add(at)
+              draw()
+            }),
+          },
+          isOpen ? t.less : `+${rest.length}`,
+        )
+      : null
+    return [
+      row(first, at, { label: n.label, more }),
+      rest.length
+        ? fold(
+            at,
+            isOpen,
+            rest.map((s) => row(s, `${at} ${s.name}`, { line: line(s) })),
+          )
+        : null,
+    ]
+  }
+
+  const flow = (names) =>
+    list.flow.map((b, bi) =>
+      el(
+        'section',
+        { class: 'k-sec', key: `flow ${bi}` },
+        el('h3', { class: 'k-branch' }, b.branch),
+        el(
+          'div',
+          { class: 'k-card' },
+          b.steps.map((nodes, si) => {
+            const lines = nodes.flatMap((n, ni) => step(names, n, `${bi} ${si} ${ni}`))
+            return el(
+              'div',
+              { class: 'k-step', key: `${si}` },
+              b.steps.length > 1 ? el('span', { class: 'k-no' }, String(si + 1)) : null,
+              el('div', { class: 'k-nodes' }, lines),
+            )
+          }),
         ),
       ),
-    ),
-    more ?? null,
-    // WHY: on nearly every row, so it is quieter than any button Orca draws; the list's name reads it out.
-    other
-      ? h(
-          Box,
-          { shrink: false },
-          h(
-            List,
-            { label: t.otherForm(other[1]) },
-            h(
-              ListItem,
-              {
-                key: keyOf(`other ${at}`),
-                onPress: () =>
-                  ask(`other ${at}`, 'skills.copy', { name: s.name, family: other[0] }, at, other[1]),
-              },
-              h(Text, { size: 'xs', muted: true }, other[1].startsWith('/skill:') ? '/skill:' : other[1][0]),
-            ),
-          ),
-        )
-      : null,
-  )
-}
+    )
 
-function Step(names, node, at, t, r) {
-  const all = node.skills.map((k) => names.get(k)).filter(Boolean)
-  const [first, ...rest] = all
-  if (!first) return []
-  const shown = read(open)[at] === true
-  // WHY: skills of one step often share their short line, and then only the longer one tells them apart.
-  const own = (s) => s.description && (!r.zh || CJK.test(s.description))
-  const line = (s) => (own(s) && all.some((x) => x !== s && x.hint === s.hint) ? s.description : s.hint)
-  const more = rest.length
-    ? h(
-        Button,
-        {
-          ...tap(`more ${at}`, () => update(open, (o) => ({ ...o, [at]: !shown }))),
-          size: 'xs',
-          variant: 'ghost',
-        },
-        shown ? t.less : `+${rest.length}`,
+  function idle() {
+    const names = new Map(list.skills.map((s) => [s.name, s]))
+    const used = list.skills.filter((s) => s.used)
+    const card = (rows) => el('div', { class: 'k-card' }, rows)
+    if (!list.flow.length && !used.length)
+      return el(
+        'section',
+        { class: 'k-sec', key: 'all' },
+        card(list.skills.map((s) => row(s, `all ${s.name}`))),
       )
-    : null
-  return [
-    Skill(first, at, t, r, { label: node.label, more }),
-    ...(shown ? rest.map((s) => Skill(s, `${at} ${s.name}`, t, r, { line: line(s) })) : []),
-  ]
-}
-
-function Flow(names, t, r) {
-  return r.flow.map((b, bi) => {
-    const numbered = b.steps.length > 1
-    return h(
-      Stack,
-      { key: `flow ${bi}`, gap: 'xs' },
-      h(Text, { size: 'xs', muted: true }, b.branch),
-      h(
-        Box,
-        { border: true, radius: 'md', padding: 'xs', gap: 'xs' },
-        ...b.steps.map((nodes, si) => {
-          const lines = nodes.flatMap((n, ni) => Step(names, n, `${bi} ${si} ${ni}`, t, r))
-          if (!numbered) return h(Stack, { key: si, gap: 'none' }, ...lines)
-          return h(
-            Row,
-            { key: si, gap: 'xs', align: 'start' },
-            h(
-              Box,
-              { width: 20, shrink: false, paddingY: 'sm', align: 'center' },
-              h(Text, { size: 'xs', muted: true }, String(si + 1)),
+    const recent = list.recent.map((k) => names.get(k)).filter(Boolean)
+    const shut = recentShut()
+    return [
+      list.flow.length
+        ? [list.flowIntro ? el('p', { class: 'k-intro' }, list.flowIntro) : null, flow(names)]
+        : el(
+            'section',
+            { class: 'k-sec', key: 'used' },
+            el('h3', null, t.mostUsed),
+            card(used.slice(0, MOST_USED).map((s) => row(s, `used ${s.name}`))),
+          ),
+      recent.length
+        ? el(
+            'section',
+            { class: 'k-sec', key: 'recent' },
+            el(
+              'div',
+              { class: 'k-head' },
+              el('h3', null, t.recent),
+              el(
+                'button',
+                {
+                  class: 'k-more',
+                  type: 'button',
+                  'aria-expanded': String(!shut),
+                  onclick: press(() => {
+                    recentShut(!shut)
+                    draw()
+                  }),
+                },
+                shut ? t.show : t.hide,
+              ),
             ),
-            h(Box, { grow: true, minWidth: 0 }, ...lines),
+            fold(
+              'recent',
+              !shut,
+              card(recent.map((s) => row(s, `recent ${s.name}`, { day: dayOf(s.installedAt) }))),
+            ),
           )
+        : null,
+    ]
+  }
+
+  const empty = (key, title, text, code, action) =>
+    el(
+      'div',
+      { class: 'k-empty', key },
+      el('b', null, title),
+      el('p', { class: 'k-text' }, text),
+      code ? el('code', { class: 'k-code' }, code) : null,
+      action ?? null,
+    )
+  const button = (text, run) => el('button', { class: 'k-btn', type: 'button', onclick: run }, text)
+
+  function content() {
+    if (!list)
+      return el(
+        'div',
+        { class: 'k-bars', key: 'bars', 'aria-hidden': 'true' },
+        Array.from({ length: 8 }, () => el('i')),
+      )
+    if (!list.ok)
+      return empty(
+        'error',
+        t.errorTitle,
+        t[`error ${list.why}`] ?? t.errorText,
+        FIX[list.why],
+        button(t.retry, retry),
+      )
+    if (!list.skills.length) return empty('none', t.emptyTitle, t.emptyText, 'npx skills add <owner/repo> -g')
+    const q = input.value.trim()
+    if (!q) return idle()
+    const found = hits()
+    if (!found.length)
+      return empty(
+        'no-match',
+        t.noMatchTitle(q),
+        t.noMatchText,
+        null,
+        button(t.clear, () => {
+          search('')
+          input.focus()
         }),
+      )
+    return el(
+      'section',
+      { class: 'k-sec', key: 'found' },
+      el(
+        'div',
+        { class: 'k-card' },
+        found.map((s, i) => row(s, `find ${s.name}`, { sel: i === picked })),
       ),
     )
-  })
-}
-
-function Idle(names, t, r) {
-  const used = r.skills.filter((s) => s.used)
-  const guide = r.flow.length > 0
-  if (!guide && !used.length)
-    return card(
-      { key: 'all' },
-      r.skills.map((s) => Skill(s, `all ${s.name}`, t, r)),
-    )
-  const shut = read(recentShut)
-  const recent = r.recent.map((k) => names.get(k)).filter(Boolean)
-  return [
-    ...(guide
-      ? [
-          r.flowIntro ? h(Text, { key: 'intro', size: 'xs', muted: true }, r.flowIntro) : null,
-          ...Flow(names, t, r),
-        ]
-      : [
-          h(
-            Stack,
-            { key: 'used', gap: 'xs' },
-            h(Text, { size: 'sm', weight: 'semibold' }, t.mostUsed),
-            card(
-              {},
-              used.slice(0, MOST_USED).map((s) => Skill(s, `used ${s.name}`, t, r)),
-            ),
-          ),
-        ]),
-    recent.length
-      ? h(
-          Stack,
-          { key: 'recent', gap: 'xs' },
-          h(
-            Row,
-            { justify: 'between', align: 'center' },
-            h(Text, { size: 'sm', weight: 'semibold' }, t.recent),
-            h(
-              Button,
-              { ...tap('recent', () => update(recentShut, (v) => !v)), size: 'xs', variant: 'ghost' },
-              shut ? t.show : t.hide,
-            ),
-          ),
-          shut
-            ? null
-            : card(
-                {},
-                recent.map((s) => Skill(s, `recent ${s.name}`, t, r, { day: r.day(s.installedAt) })),
-              ),
-        )
-      : null,
-  ]
-}
-
-function body(r, t, found, q) {
-  if (!r) return h(Skeleton, { lines: 8 })
-  if (!r.ok)
-    return h(
-      EmptyState,
-      { title: t.errorTitle, description: t[`error ${r.why}`] ?? t.errorText },
-      FIX[r.why] ? h(Code, null, FIX[r.why]) : null,
-      h(Button, tap('again', retry), t.retry),
-    )
-  if (!r.skills.length)
-    return h(
-      EmptyState,
-      { title: t.emptyTitle, description: t.emptyText },
-      h(Code, null, 'npx skills add <owner/repo> -g'),
-    )
-  if (!q) return Idle(new Map(r.skills.map((s) => [s.name, s])), t, r)
-  if (found.length)
-    return card(
-      { key: 'found' },
-      found.map((s, i) => Skill(s, `find ${s.name}`, t, r, { current: i === 0 })),
-    )
-  return h(
-    EmptyState,
-    { title: t.noMatchTitle(q), description: t.noMatchText },
-    h(
-      Button,
-      tap('clear', () => set(query, '')),
-      t.clear,
-    ),
-  )
-}
-
-const dayOf = (locale) => {
-  const form = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' })
-  return (iso) => {
-    const [y, m, d] = (iso ?? '').slice(0, 10).split('-').map(Number)
-    return d ? form.format(new Date(y, m - 1, d)) : ''
   }
-}
 
-export default function Skills() {
-  const got = read(list)
-  const zh = panelLang(read(lang), '', env.locale) === 'zh'
-  const t = TEXT[zh ? 'zh' : 'en']
-  const r = got && { ...got, zh, day: dayOf(zh ? 'zh-CN' : 'en-US') }
-  const q = read(query).trim()
-  const found = r?.ok && q ? findSkills(r.skills, q) : []
-  const first = found[0]
-  return h(
-    Box,
-    { direction: 'column', gap: 'sm', height: '100%' },
-    h(Input, {
-      key: keyOf('search'),
-      type: 'search',
-      label: t.search,
-      labelHidden: true,
-      // WHY: the language is known with the first answer; until then the box says nothing in the wrong one.
-      placeholder: r || read(lang) ? t.search : '',
-      value: read(query),
-      onChange: (v) => set(query, v),
-      onSubmit: () => first && enter(first),
-    }),
-    h(Box, { direction: 'column', gap: 'md', grow: true, scroll: 'y', minHeight: 0 }, body(r, t, found, q)),
-  )
-}
+  function drawFoot() {
+    const { fill } = front
+    foot.hidden = !fill || !list?.ok || !list.skills.length
+    if (foot.hidden) return
+    const waits = fill.on && !fill.ready
+    const next = el(
+      'div',
+      { class: 'k-foot' },
+      el(
+        'button',
+        {
+          class: 'k-switch',
+          type: 'button',
+          role: 'switch',
+          'aria-checked': String(fill.on),
+          title: t.fillTip,
+          onclick: () => setFill(!front.fill.on),
+        },
+        el('span', { class: 'k-switch-text' }, t.fill),
+        el('span', { class: 'k-knob', 'aria-hidden': 'true' }),
+      ),
+      el(
+        'div',
+        { class: waits || fillSay ? 'k-fold open' : 'k-fold' },
+        el(
+          'div',
+          { class: 'k-fold-in k-allow' },
+          el('span', null, fillSay || t.allowText),
+          waits && !fillSay ? button(t.allow, () => void request('skills.allow').catch(() => {})) : null,
+        ),
+      ),
+    )
+    morph(foot, next)
+  }
 
-export function setup({ visible }) {
-  plugin.on('skills.list', take)
-  // WHY: Orca kept a failed answer too, and what it says may be long mended.
-  if (read(list)?.ok === false) set(list, null)
-  void load()
-  // WHY: Orca tells a plugin nothing when another tab comes to the front, and the row shows that AI's form of the call.
-  const timer = setInterval(async () => {
-    if (!read(visible)) return
-    const got = await plugin.request('skills.front').catch(() => null)
-    if (got && read(front) !== got.family) set(front, got.family)
-  }, FRONT_MS)
-  return () => clearInterval(timer)
+  function draw() {
+    wipe.hidden = !input.value
+    if (!shown) return
+    morph(box, el('div', { class: 'k-list' }, content()))
+    const now = said.get(last.row)
+    const word = now && list?.ok ? sayOf(now) : ''
+    if (live.textContent !== word) live.textContent = word
+    drawFoot()
+  }
+
+  let saving = false
+  async function setFill(on) {
+    if (saving) return
+    saving = true
+    fillSay = ''
+    const was = front.fill
+    // WHY: whether the helper may act is known with the answer; until then nothing below the switch may flash.
+    front.fill = { on, ready: true }
+    draw()
+    const got = await request('skills.fill', { on }).catch(() => null)
+    saving = false
+    front.fill = got?.ok && got.fill ? got.fill : was
+    if (!got?.ok) fillSay = t.fillFailed
+    draw()
+  }
+
+  function see(got) {
+    if (saving || !got) return
+    const next = { family: got.family ?? front.family, chat: got.chat === true, fill: got.fill ?? null }
+    if (JSON.stringify(next) === JSON.stringify(front)) return
+    front = next
+    draw()
+  }
+  function take({ family, chat, fill, ...got }) {
+    see({ family, chat, fill })
+    // WHY: a list on the screen stays when a later read fails or could not count the use, and the same list draws
+    // nothing again.
+    if (list?.ok && (!got.ok || (list.ranked && !got.ranked))) return
+    if (JSON.stringify(got) === JSON.stringify(list)) return
+    list = got
+    draw()
+  }
+  const load = (params) =>
+    request('skills.list', params)
+      .catch(() => ({ ok: false, lost: true }))
+      .then(take)
+  // WHY: a request made while Orca starts the plugin anew has no answer; the next one that has reads the list again.
+  function poll(got) {
+    see(got)
+    if (list?.lost) void load()
+  }
+  /** WHY: a retry that takes a moment shows the bars of a first load; one that fails at once must not flash them. */
+  function retry() {
+    const slow = setTimeout(() => {
+      list = null
+      draw()
+    }, RETRY_QUIET_MS)
+    void load({ again: true }).then(() => clearTimeout(slow))
+  }
+
+  return {
+    node,
+    take,
+    tick,
+    refresh: () => load(),
+    focusSearch: () => {
+      input.focus()
+      input.select()
+    },
+    show() {
+      shown = true
+      node.hidden = false
+      // WHY: a failed answer may be long mended.
+      if (list?.ok === false) list = null
+      draw()
+      void load()
+      // WHY: Orca tells a plugin nothing when another tab comes to the front, and the row shows that AI's form of the call.
+      timer ??= setInterval(() => {
+        if (document.visibilityState !== 'hidden') void request('skills.front').then(poll, () => {})
+      }, FRONT_MS)
+    },
+    hide() {
+      shown = false
+      node.hidden = true
+      clearInterval(timer)
+      timer = null
+    },
+  }
 }

@@ -9,6 +9,7 @@
     "target",
     "options",
     "autoTag",
+    "fillChat",
     "surface",
     "agyAccountCount",
     "nonMainBoundCount"
@@ -339,6 +340,10 @@
     },
     "autoTag": {
       "type": "boolean"
+    },
+    "fillChat": {
+      "type": "boolean",
+      "description": "config `orca.fillChat` (ADR-0140)."
     },
     "surface": {
       "anyOf": [
