@@ -7169,9 +7169,8 @@ async function cmdSkillsManual(a: ParsedArgs, io: Io): Promise<number> {
   }
   const quoted = (x: string) => (/^[\w@%+=:,./-]+$/.test(x) ? x : `'${x.replaceAll("'", "'\\''")}'`)
   const what = (r.changes ?? []).join(', ')
-  const result = off
-    ? 'From the next session on, the AI may use it by itself again.'
-    : 'Claude Code sessions sideby starts from now on do not show it to the AI; you still call it. Other tools still show it.'
+  const ais = (hides: Record<string, boolean>, hidden: boolean) =>
+    Object.entries(hides).flatMap(([id, h]) => (h === hidden ? [rt.families.get(id)?.title ?? id] : []))
   if (names.length && !r.changed)
     io.out(
       off
@@ -7182,7 +7181,19 @@ async function cmdSkillsManual(a: ParsedArgs, io: Io): Promise<number> {
     io.out(
       `${r.applied ? `${c.green('✓')} ` : ''}${off ? 'Let the AI use it too' : 'Only when you call it'}: ${what}`,
     )
-    io.out(c.dim(result))
+    for (const x of r.changesInfo ?? []) {
+      const [hid, seen] = [ais(x.hides, true), ais(x.hides, false)]
+      const said = [
+        ...(hid.length ? [`hidden from the AI in ${hid.join(', ')}`] : []),
+        ...(seen.length ? [`the AI sees it in ${seen.join(', ')}`] : []),
+      ]
+      if (said.length) io.out(`  ${x.name}: ${said.join('; ')}`)
+    }
+    io.out(
+      c.dim(
+        `Counts from the next session you open with sideby.${off ? '' : ' You can still call it everywhere.'}`,
+      ),
+    )
     const more = `${dir ? ` --dir ${quoted(dir)}` : ''}${account ? ` --account ${quoted(account)}` : ''}`
     io.out(
       waits
@@ -7199,7 +7210,7 @@ async function cmdSkillsManual(a: ParsedArgs, io: Io): Promise<number> {
   } else {
     io.out('Only when you call it:')
     for (const s of r.skills) {
-      const seen = Object.entries(s.hides).flatMap(([id, h]) => (h ? [] : [rt.families.get(id)?.title ?? id]))
+      const seen = ais(s.hides, false)
       const notes = [
         ...(s.manualBy === 'own' ? ['set by the skill itself'] : []),
         ...(seen.length ? [`still seen by the AI in ${seen.join(', ')}`] : []),

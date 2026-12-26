@@ -217,6 +217,8 @@ it('sideby skills manual previews, saves only its config key, and puts the file 
     const before = await snapshot(h.home)
     const plan = await run('/deploy')
     assert.deepEqual([plan.code, plan.json.changes, plan.json.chosen], [10, ['deploy'], []])
+    const then = (claude: boolean) => [{ name: 'deploy', hides: { claude, codex: false } }]
+    assert.deepEqual(plan.json.changesInfo, then(true))
     for (const [args, code] of [
       [['nope', '--yes'], 'not-found'],
       [['own', '--off', '--yes'], 'manual-own'],
@@ -235,7 +237,8 @@ it('sideby skills manual previews, saves only its config key, and puts the file 
       shown.sort((a, b) => (a.name < b.name ? -1 : 1)),
       [{ name: 'deploy', manualBy: 'user', hides: { claude: true, codex: false } }, own],
     )
-    assert.equal((await run('deploy', '--off', '--yes')).code, 0)
+    const back = await run('deploy', '--off', '--yes')
+    assert.deepEqual([back.code, back.json.changesInfo], [0, then(false)])
     assert.equal(await readFile(h.path(file), 'utf8'), text)
   })
 })
