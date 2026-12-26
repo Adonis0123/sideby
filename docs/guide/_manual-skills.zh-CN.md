@@ -1,8 +1,8 @@
 ## 只在你点的时候用
 
-有些 skill 你只会自己叫：发版时点一下 `release-notes`，从来不想让 AI 替你决定。把它移到「**只在你点的时候用**」，AI 就看不到它了，你照样能叫它，写法不变。
+有些 skill 只由你自己叫，比如发版时点一下的 `release-notes`，你不想让 AI 替你决定什么时候用。把它移到「**只在你点的时候用**」，AI 就看不到它了，你还是照原来的写法叫它。
 
-每次会话开始时，AI 会读一遍所有 skill 的名字和描述，好自己挑着用。对只由你来叫的 skill，这有两个坏处：
+每次会话开始时，AI 会读一遍所有 skill 的名字和描述，再自己挑着用。如果一个 skill 只由你来叫，这样有两个坏处：
 
 - 每次会话都占上下文的位置，哪怕你在那次会话里根本不用它。
 - AI 可能在不该用的时候用了它。
@@ -68,19 +68,19 @@ Let the AI use one too: sideby skills manual <name> --off
 | pi | 仍会看到 | 看不到 |
 | Antigravity CLI | 仍会看到 | 仍会看到 |
 
-Codex 可以在一次会话里关掉某个 skill，但关掉后 `$release-notes` 也不起作用了。叫不动的 skill 没有用，所以 sideby 让它开着。至于 Grok Build、pi 和 Antigravity CLI，sideby 没有办法只在一次会话里隐藏 skill 又让你叫得动。清单里会写明哪个 AI 仍会看到它。
+Codex 可以在一次会话里关掉某个 skill，但关掉后 `$release-notes` 也不起作用了。你叫不动的 skill 没有用，所以 sideby 不关它。在 Grok Build、pi 和 Antigravity CLI 里，sideby 也没有按会话的开关，能对 AI 隐藏 skill 又让你叫得动。清单里会写明哪个 AI 仍会看到它。
 
 以上用 Claude Code 2.1.358 和 Codex 0.180.0 试过，日期是 2026-12-26。
 
 ### skill 自己写明时
 
-skill 的作者可以在 `SKILL.md` 开头写 `disable-model-invocation: true`。这样的 skill 一开始就在「**只在你点的时候用**」里，标着「**技能自己设定的**」。这一行属于 skill 自己，所以 sideby 不能把它移回来。想让 AI 也能用它，就从它的 `SKILL.md` 里删掉这一行。
+skill 的作者可以在 `SKILL.md` 开头写 `disable-model-invocation: true`。这样的 skill 一开始就在「**只在你点的时候用**」里，Orca 标着「**技能自己设定的**」，面板标着「**skill 自己设定的**」。这一行属于 skill 自己，所以 sideby 不能把它移回来。想让 AI 也能用它，就从它的 `SKILL.md` 里删掉这一行。
 
 ### 同时设了技能范围时
 
 如果 [`skillScopes` 或 `repoSkills`](configuration.zh-CN.md) 已经在某个文件夹里隐藏了一个 skill，以更严的设置为准。在那里被关掉的 skill 还是关着，你在那里也叫不动它。「**让 AI 也能用**」只收回你在这里做的选择。
 
-### 手动 skill 不对劲时
+### 手动 skill 和预期不一样时
 
 | 现象 | 原因 | 怎么办 |
 |---|---|---|
@@ -89,7 +89,7 @@ skill 的作者可以在 `SKILL.md` 开头写 `disable-model-invocation: true`�
 | AI 仍会看到它，而你启动 Claude Code 时带了自己的 `--settings` | sideby 靠这个选项隐藏 skill，Claude Code 只认一份 | 启动时不带 `--settings` |
 | `There is no skill "release-notes" in ~` | 这个 skill 是某个项目的，或名字写得不一样 | 用 `sideby skills list` 核对名字。项目里的 skill 要加 `--dir <文件夹>`。插件带来的和 Claude Code 自带的 skill 不在清单里，不能移动 |
 | 清单里有 `not in this folder: shop-cart` | 你选过的这个 skill 在另一个项目里 | 不用管。你的选择还在，在那个项目里照样生效 |
-| `Only the AI can use "…"` | 这个 skill 写了 `user-invocable: false`，你叫不动它。再对 AI 隐藏，就没有人能用它了 | 不用动它，或先从它的 `SKILL.md` 里删掉那一行 |
+| `Only the AI can use "…"` | 这个 skill 写了 `user-invocable: false`，你叫不动它。再对 AI 隐藏，就没有人能用它了 | 保持原样，或先从它的 `SKILL.md` 里删掉那一行 |
 | 行上没有移回来的按钮 | [skill 自己写明的](#skill-自己写明时) | 从它的 `SKILL.md` 里删掉那一行 |
 
 ### `sideby skills manual` 的 JSON
@@ -140,7 +140,7 @@ skill 的作者可以在 `SKILL.md` 开头写 `disable-model-invocation: true`�
 | `notHere` | 你选过、但这个文件夹里没有的 skill |
 | `names` | 你写的 skill。写了名字才有，下面三个字段也一样 |
 | `off` | 加了 `--off` 时是 `true` |
-| `changes` | 有变化的 skill。撤销时把它们交回给命令，`--off` 反过来：原来有就去掉，没有就加上 |
+| `changes` | 有变化的 skill。撤销时把它们交回给命令，原来带 `--off` 就去掉，没带就加上 |
 | `changesInfo` | `changes` 里每个 skill 改动后的 `hides` |
 | `changed` | 这条命令改变了你的选择，或加上 `--yes` 就会改变 |
 | `applied` | 改动已保存 |
@@ -156,7 +156,7 @@ skill 的作者可以在 `SKILL.md` 开头写 `disable-model-invocation: true`�
 
 ### 检查手动 skill
 
-可以在演示用的主目录里把整个功能试一遍。里面的账号和 skill 都是编的，你自己的设置不会变。需要带这个功能的 sideby，以及 `git`、Node.js 和 `pnpm`。新开一个终端窗口来做：
+可以在演示用的主目录里把整个功能试一遍。里面的账号和 skill 都是编的，你自己的设置不会变。需要带这个功能的 sideby，以及 `git`、Node.js 22.18 或更新的版本和 `pnpm`。新开一个终端窗口来做：
 
 ```sh
 git clone https://github.com/Adonis0123/sideby
@@ -189,7 +189,7 @@ cd "$HOME"
 
 | 操作 | 应该看到 |
 |---|---|
-| 看「**只在你点的时候用**」 | 有 `deploy`，标着「**技能自己设定的**」 |
+| 看「**只在你点的时候用**」 | 有 `deploy`，标着「**skill 自己设定的**」 |
 | 点 `release-notes` 那一行最右边的眼睛 | 哪个 AI 会看不到它、哪个仍会看到。这时还没有移动 |
 | 点「**只在我点的时候用**」 | `release-notes` 到了「**只在你点的时候用**」里，并出现「**撤销**」 |
 | 点「**撤销**」 | `release-notes` 回到原来的位置 |

@@ -156,7 +156,7 @@ In `sideby skills list --json`, a skill that only you call has the same `manualB
 
 ### Check your manual skills
 
-You can try all of it in a demo home folder with made-up accounts and skills, so your own settings stay as they are. You need sideby with this feature, `git`, Node.js and `pnpm`. Open a new terminal window for it:
+You can try all of it in a demo home folder with made-up accounts and skills, so your own settings stay as they are. You need sideby with this feature, `git`, Node.js 22.18 or later and `pnpm`. Open a new terminal window for it:
 
 ```sh
 git clone https://github.com/Adonis0123/sideby
