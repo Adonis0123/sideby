@@ -749,6 +749,8 @@ export interface ManualSkills {
   names?: string[]
   off?: boolean
   changes?: string[]
+  /** ADR-0143: for each of `changes`, the Hosts that load it and whether the AI there does not see it once it is made. */
+  changesInfo?: { name: string; hides: Record<string, boolean> }[]
   changed: boolean
   applied: boolean
 }
@@ -783,6 +785,19 @@ function view(list: SkillList, chosen: readonly string[]) {
     ),
     notHere: chosen.filter((n) => !here.has(n)),
   }
+}
+
+/** ADR-0143: `hides` as it is once `s` is manual, or with `off` no longer the user's choice; told before it is saved. */
+function hidesThen(s: ListedSkill, off: boolean): Record<string, boolean> {
+  return Object.fromEntries(
+    Object.entries(s.families).flatMap(([id, h]) => {
+      if (h.state === 'missing') return []
+      const d = SKILL_DELIVERIES.find((x) => x.family === id)
+      const set = (h.state === 'on-demand' || h.state === 'off') && h.why !== 'manual'
+      const can = d?.via === 'session' && d.between.includes('user-invocable-only')
+      return [[id, h.manual === true || set || (!off && can)] as const]
+    }),
+  )
 }
 
 export async function manualSkills(d: ManualSkillsDeps, o: ManualSkillsOptions): Promise<ManualSkills> {
@@ -821,8 +836,17 @@ export async function manualSkills(d: ManualSkillsDeps, o: ManualSkillsOptions):
     })
   const names = [...new Set(picks.map((p) => p.name))]
   const plan = [...new Set(changing(chosen).map((p) => p.name))]
+  const told = (changes: string[]) => ({
+    names,
+    off,
+    changes,
+    changesInfo: changes.map((name) => {
+      const s = list.skills.find((x) => x.name === name)
+      return { name, hides: s ? hidesThen(s, off) : {} }
+    }),
+  })
   if (!plan.length || !o.apply)
-    return { ...view(list, chosen), names, off, changes: plan, changed: plan.length > 0, applied: false }
+    return { ...view(list, chosen), ...told(plan), changed: plan.length > 0, applied: false }
 
   let changes: string[] = []
   await d.save((current) => {
@@ -833,5 +857,5 @@ export async function manualSkills(d: ManualSkillsDeps, o: ManualSkillsOptions):
     return off ? current.filter((c) => !gone.has(c)) : [...current, ...changes]
   })
   const done = changes.length > 0
-  return { ...view(await d.list(), await d.chosen()), names, off, changes, changed: done, applied: done }
+  return { ...view(await d.list(), await d.chosen()), ...told(changes), changed: done, applied: done }
 }

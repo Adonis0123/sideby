@@ -91,6 +91,31 @@
       },
       "description": "Those of `names` that change, or changed."
     },
+    "changesInfo": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "hides"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "hides": {
+            "type": "object",
+            "patternProperties": {
+              "^.*$": {
+                "type": "boolean"
+              }
+            },
+            "description": "By Family id, each Host that loads it: whether its AI does not see it after the change."
+          }
+        }
+      },
+      "description": "What the change does to each of `changes`, a preview too."
+    },
     "changed": {
       "type": "boolean"
     },
