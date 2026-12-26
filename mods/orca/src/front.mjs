@@ -10,6 +10,8 @@ const ENV_STORE =
 const ANSWER_MS = 2_000
 const MAX_FOCUS_TRIES = 4
 const MAX_LIST_READS = 4
+// WHY: someone who clicks skill after skill takes the keyboard back during each try; the draft is checked every time.
+const MAX_TYPE_TRIES = 3
 
 // WHY: Orca runs plugins in Electron or in a runtime of its own (1.4.323), which names this folder only in its environment.
 export const resourcesOf = ({ resourcesPath, env }) => resourcesPath || env.ORCA_APP_RESOURCES_PATH || ''
@@ -101,8 +103,8 @@ export function listedCall(state, call) {
   const end = rest.findIndex((l) => depth(l) <= depth(after[box]))
   const at = rest
     .slice(0, end < 0 ? rest.length : end)
-    // WHY: a description may name another skill, so only the first name in the entry counts.
-    .flatMap((l) => /\(selected\) (?:.*? )??([/$][\w:.-]+)(?= |$)/.exec(l)?.[1] ?? [])
+    // WHY: a description may name another skill, so only the first word of the entry counts.
+    .flatMap((l) => /\(selected\) (\S+)/.exec(l)?.[1] ?? [])
   return at.length ? at.includes(call) : undefined
 }
 
@@ -118,7 +120,7 @@ export async function lookAhead({ ask, pid }) {
 
 /**
  * ADR-0140, ADR-0142: puts `call` where the caret of the Chat `front` is and takes it from the list Orca opens, so it is
- * a skill there and not only text; never with Enter, and once more only when the first is known to be lost. `ask` is
+ * a skill there and not only text; never with Enter, and again (three times at most) only when the keys before are known to be lost. `ask` is
  * `askOrca`, `look` says what is in front now, `on` whether the switch still is, `ahead` is an earlier `lookAhead`,
  * `tail` is the input's text as the last fill left it (which ends in a space the window does not show) and `keep` takes the next one, `clicks` counts the clicks in the panel, `tick` changes a word there. The answer is the word for the row: null once
  * the call is seen there, `chat` when nothing was typed and the keyboard is still in the panel, `paste` when the Chat
@@ -154,8 +156,10 @@ export async function fillChat({ ask, look, on, pid, front, call, ahead, tail, k
     return now ?? 'paste'
   }
   const times = (text) => text.split(call).length
+  // WHY: the space after the call is there only once the list is gone; a wrong tail would glue the next call on.
+  const kept = (state) => keep?.(listedCall(state, call) === undefined ? chatInput(state)?.text : undefined)
   if (!front.session) return 'chat'
-  for (let first = null; ; ) {
+  for (let first = null, rounds = 0; ; rounds++) {
     const again = first !== null
     let input
     let seen = -1
@@ -186,7 +190,8 @@ export async function fillChat({ ask, look, on, pid, front, call, ahead, tail, k
     if (times(now.text) > times(input.text)) return choose(state, seen)
     // WHY: the one case known to have typed nothing: such a click came during the keys, the draft is as it was, and the
     // call is nowhere in it, which it would be after replacing a selected one.
-    if (again || !taken || now.text !== input.text || times(now.text) > 1) return 'no-answer'
+    if (rounds === MAX_TYPE_TRIES || !taken || now.text !== input.text || times(now.text) > 1)
+      return 'no-answer'
   }
 
   /** ADR-0142: Tab takes the entry only where it is this skill; else the call stays as text, which works as well. */
@@ -210,13 +215,12 @@ export async function fillChat({ ask, look, on, pid, front, call, ahead, tail, k
       // WHY: with another entry chosen, Enter would take that one; a space closes the list.
       if (!listed) {
         if (listed === undefined && call.startsWith('$')) return null
-        const spaced = await ask('computer.typeText', { ...app, text: ' ' })
-        keep?.(chatInput(spaced)?.text)
+        kept(await ask('computer.typeText', { ...app, text: ' ' }))
         return null
       }
       const done = await ask('computer.pressKey', { ...app, key: 'Tab' })
       if (held === clicks()) {
-        keep?.(chatInput(done)?.text)
+        kept(done)
         return null
       }
       // WHY: a click during the key may have taken the key with it; an open list on this call says so.

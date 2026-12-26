@@ -3732,8 +3732,10 @@ export default function activate(orca) {
 
   // ADR-0142: the panel says that the mouse is over the list, and the click finds the window already read.
   orca.panels.handle('skills.ahead', async () => {
+    const since = clicks
     const [front, on] = await Promise.all([lookFront(), fillsNow()])
-    if (front.kind === 'chat' && front.session && on && (await readReady()))
+    // WHY: a click that came meanwhile changes the input, so what is read now may be older than that.
+    if (front.kind === 'chat' && front.session && on && (await readReady()) && since === clicks)
       aheadOf = {
         at: performance.now(),
         session: front.session,

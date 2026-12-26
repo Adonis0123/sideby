@@ -314,6 +314,7 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
   async function ask(id, method, params, at, call = '') {
     if (last.id === id && (last.busy || Date.now() - last.at < DOUBLE_MS)) {
       last.at = Date.now()
+      tookKeys()
       return undefined
     }
     for (const [row, { say, since }] of [...said])
@@ -341,11 +342,9 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
   // WHY: any press here while a Chat is filled takes the keyboard from it, also one that starts nothing (the second of
   // a double click). The worker must know, and the keys that still come here must not land in the search field.
   const filling = () => last.busy && last.fills
-  window.addEventListener(
-    'pointerdown',
-    () => filling() && void request('skills.pressed').catch(() => {}),
-    true,
-  )
+  const tookKeys = () => filling() && void request('skills.pressed').catch(() => {})
+  // WHY: a press on a skill is counted by the worker when it starts a fill, and in `ask` when it starts none.
+  window.addEventListener('pointerdown', (ev) => ev.target.closest?.('.k-go') || tookKeys(), true)
   window.addEventListener(
     'keydown',
     (ev) => {

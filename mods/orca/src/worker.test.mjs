@@ -2321,11 +2321,13 @@ test('a click fills the Chat in front, takes its skill from the list Orca opens,
     const call = over.call ?? '/deploy'
     // WHY: Orca lists a skill with its description, which may name another one.
     const entries = () =>
-      over.list === 'other'
-        ? [`(selected) ${call}-all Runs ${call} everywhere. Personal`, `${call} Ships it. Personal`]
-        : over.list === 'late' && reads < 3
-          ? []
-          : [`(selected) ${call} After /build, ships it. Personal`]
+      over.list === 'longer'
+        ? [`(selected) ${call}, and more. Runs ${call} too. Personal`]
+        : over.list === 'other'
+          ? [`(selected) ${call}-all Runs ${call} everywhere. Personal`, `${call} Ships it. Personal`]
+          : over.list === 'late' && reads < 5
+            ? []
+            : [`(selected) ${call} After /build, ships it. Personal`]
     const state = (shift = 0) => {
       const list = listed && over.list !== 'none' ? entries() : null
       const treeText = tree(draft.trim(), { inputs: over.inputs, number: 7 + shift, list })
@@ -2418,7 +2420,12 @@ test('a click fills the Chat in front, takes its skill from the list Orca opens,
       { ahead: 5, gone: 5 },
       [null, 'click 5', 'click 7', 'type /deploy', TAB],
     ],
-    ['a list that comes late', { list: 'late' }, [null, 'click 7', 'type /deploy', TAB]],
+    [
+      'a list that comes late',
+      { list: 'late', reads: true },
+      [null, 'click 7', 'type /deploy', TAB, 'reads 5'],
+    ],
+    ['a longer name first in the list', { list: 'longer' }, [null, 'click 7', 'type /deploy', 'type  ']],
     ['another skill first in the list', { list: 'other' }, [null, 'click 7', 'type /deploy', 'type  ']],
     ['no list', { list: 'none' }, [null, 'click 7', 'type /deploy', 'type  ']],
     [
@@ -2463,9 +2470,9 @@ test('a click fills the Chat in front, takes its skill from the list Orca opens,
       [null, 'click 7', 'type /deploy', 'click 7', 'type /deploy', 'click 7', TAB],
     ],
     [
-      'and again',
+      'and again, three times at most',
       { during: true, lost: true },
-      ['no-answer', 'click 7', 'type /deploy', 'click 7', 'type /deploy'],
+      ['no-answer', ...Array(4).fill(['click 7', 'type /deploy']).flat()],
     ],
     ['not seen there', { lost: true, draft: '/deploy' }, ['no-answer', 'click 7', 'type  /deploy']],
   ]
