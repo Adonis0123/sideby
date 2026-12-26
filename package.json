@@ -1,6 +1,6 @@
 {
   "name": "sideby",
-  "version": "0.78.1",
+  "version": "0.79.0",
   "description": "Run multiple Claude Code, Codex, Grok Build, pi and Antigravity accounts side by side with shared skills, live 5h/7d quota panel, and macOS menu bar.",
   "license": "MIT",
   "author": "Adonis0123 (https://github.com/Adonis0123)",
