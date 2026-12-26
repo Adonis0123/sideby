@@ -1377,7 +1377,7 @@ ${UI_CSS}
 .skp-group::details-content { block-size: 0; overflow: clip; transition: block-size .16s var(--ease-out, ease-out), content-visibility .16s allow-discrete; }
 .skp-group[open]::details-content { block-size: auto; }
 .skp-rows { list-style: none; margin: 0; padding: 0; }
-.skp-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: start; gap: 4px 16px; padding: 12px 16px; border-top: 1px solid var(--border); }
+.skp-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: start; gap: 0 16px; padding: 12px 16px; border-top: 1px solid var(--border); }
 .skp-main { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .skp-name { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; overflow-wrap: anywhere; }
 .skp-new { background: var(--accent-soft, var(--surface-2)); color: var(--accent); }
@@ -1394,8 +1394,9 @@ span.skp-eye { display: grid; place-items: center; color: var(--faint); }
 .skp-tip { margin: 0; padding: 0 16px 12px 40px; color: var(--muted); font-size: 13px; }
 .skp-tip .ic { width: 16px; height: 16px; vertical-align: -3px; }
 .skp-tip .link-btn { font-size: 13px; }
-/* ADR-0143: what a move changes, said in the row before it happens. The negative margin takes back the row gap. */
-.skp-ask { grid-column: 1 / -1; margin-top: -4px; }
+/* ADR-0143: what a move changes, said in the row before it happens. The row has no row gap, so closed words take no room. */
+.skp-ask { grid-column: 1 / -1; }
+.skp-ask > .reveal-in { padding-bottom: 0; }
 .skp-ask-box { margin-top: 12px; padding: 12px; border-radius: var(--radius-md); background: var(--surface-2); font-size: 13px; }
 .skp-ask-box p { margin: 0 0 4px; overflow-wrap: anywhere; }
 .skp-ask-box .btn-row { margin-top: 12px; }
@@ -1406,7 +1407,7 @@ span.skp-eye { display: grid; place-items: center; color: var(--faint); }
 :where(:root[data-width=narrow], :root[data-width=phone]) .skp-row { grid-template-columns: minmax(0, 1fr) auto; }
 :where(:root[data-width=narrow], :root[data-width=phone]) .skp-row .skp-eye { grid-area: 1 / 2; }
 :where(:root[data-width=narrow], :root[data-width=phone]) .skp-tip { padding-left: 16px; }
-:where(:root[data-width=narrow], :root[data-width=phone]) .skp-calls { grid-column: 1 / -1; justify-content: flex-start; max-width: none; }
+:where(:root[data-width=narrow], :root[data-width=phone]) .skp-calls { grid-column: 1 / -1; margin-top: 4px; justify-content: flex-start; max-width: none; }
 .tabs { display: flex; align-items: flex-end; gap: 4px; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
 .tab { position: relative; isolation: isolate; display: inline-flex; align-items: center; gap: 8px; flex: none; height: 44px; padding: 0 12px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; font-weight: 500; white-space: nowrap; cursor: pointer; transition: color var(--duration-fast); }
 .tab::before { content: ""; position: absolute; inset: 8px 4px 8px; z-index: -1; border-radius: var(--radius-md); background: var(--hover); opacity: 0; transition: opacity var(--duration-fast); }

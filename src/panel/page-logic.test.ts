@@ -3897,7 +3897,7 @@ describe('skills (ADR-0135)', () => {
       moments: ['returned', 'turn-finished'],
     }),
     row('deploy', { scene: 'Ship', manualBy: 'own', installedAt: ago(3), moments: ['returned'] }),
-    row('code-review', { scene: 'Read', installedAt: ago(40) }),
+    row('code-review', { scene: 'Read', manualBy: 'user', installedAt: ago(40) }),
     row('plan', {
       installedAt: ago(2),
       families: { claude: { state: 'missing', why: 'folders' }, codex: on },
@@ -3912,15 +3912,15 @@ describe('skills (ADR-0135)', () => {
     const all = skillView(list, { used, order: used, now })
     assert.deepEqual(
       all.called.map((i) => i.s.name),
-      ['deploy'],
-      'what only the user calls is apart (ADR-0143)',
+      ['code-review', 'deploy'],
+      'what only the user calls, their own choice first, is listed once more (ADR-0143)',
     )
     assert.deepEqual(names(all), [
-      ['Ship', 'review'],
+      ['Ship', 'review deploy'],
       ['Read', 'code-review'],
       ['', 'plan gone'],
     ])
-    assert.deepEqual(all.counts, { all: 5, usable: 4, manual: 1, untried: 2, recent: 1 })
+    assert.deepEqual(all.counts, { all: 5, usable: 4, manual: 2, untried: 2, recent: 1 })
     const claude = skillView(list, { used, now, family: 'claude', filter: 'usable' })
     assert.equal(claude.shown, 3, 'one the Family does not load is not usable there')
     assert.equal(skillView(list, { used: null, now }).counts.untried, 0, 'untried needs Session History')
