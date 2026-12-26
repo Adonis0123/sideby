@@ -84,7 +84,8 @@ If your [`skillScopes` or `repoSkills`](configuration.md) already hide a skill i
 |---|---|---|
 | The AI still picks the skill | The session was started before you moved it, or without sideby | Start a new session with sideby |
 | The AI still picks the skill, and it is not Claude Code | [That AI still sees it](#what-each-ai-does-with-it) | Use the skill in Claude Code, or tell the AI not to use it |
-| `There is no skill "release-notes" in ~` | The skill belongs to a project, or its name is written another way | Compare the name with `sideby skills list`. For a skill of a project, add `--dir <folder>` |
+| The AI still sees the skill, and you start Claude Code with your own `--settings` | sideby hides skills through that option, and Claude Code takes it once | Start without `--settings` |
+| `There is no skill "release-notes" in ~` | The skill belongs to a project, or its name is written another way | Compare the name with `sideby skills list`. For a skill of a project, add `--dir <folder>`. A skill that comes with a plugin or with Claude Code itself is not in the list and cannot be moved |
 | `not in this folder: shop-cart` in the list | You chose a skill that another project has | Nothing. The choice stays saved and counts in that project |
 | `Only the AI can use "…"` | The skill says `user-invocable: false`, so you cannot call it. Without the AI, nobody could use it | Leave it, or remove that line from its `SKILL.md` first |
 | There is no way to move it back on the row | [The skill says so itself](#skills-that-say-so-themselves) | Remove the line from its `SKILL.md` |

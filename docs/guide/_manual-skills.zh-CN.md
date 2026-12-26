@@ -84,7 +84,8 @@ skill 的作者可以在 `SKILL.md` 开头写 `disable-model-invocation: true`�
 |---|---|---|
 | AI 还是会自己用它 | 会话在你移动之前就开始了，或者不是 sideby 启动的 | 用 sideby 开一个新会话 |
 | AI 还是会自己用它，而且不是 Claude Code | [那个 AI 仍会看到它](#每个-ai-会怎么处理) | 在 Claude Code 里用这个 skill，或告诉 AI 不要用它 |
-| `There is no skill "release-notes" in ~` | 这个 skill 是某个项目的，或名字写得不一样 | 用 `sideby skills list` 核对名字。项目里的 skill 要加 `--dir <文件夹>` |
+| AI 仍会看到它，而你启动 Claude Code 时带了自己的 `--settings` | sideby 靠这个选项隐藏 skill，Claude Code 只认一份 | 启动时不带 `--settings` |
+| `There is no skill "release-notes" in ~` | 这个 skill 是某个项目的，或名字写得不一样 | 用 `sideby skills list` 核对名字。项目里的 skill 要加 `--dir <文件夹>`。插件带来的和 Claude Code 自带的 skill 不在清单里，不能移动 |
 | 清单里有 `not in this folder: shop-cart` | 你选过的这个 skill 在另一个项目里 | 不用管。你的选择还在，在那个项目里照样生效 |
 | `Only the AI can use "…"` | 这个 skill 写了 `user-invocable: false`，你叫不动它。再对 AI 隐藏，就没有人能用它了 | 不用动它，或先从它的 `SKILL.md` 里删掉那一行 |
 | 行上没有移回来的按钮 | [skill 自己写明的](#skill-自己写明时) | 从它的 `SKILL.md` 里删掉那一行 |
