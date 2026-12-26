@@ -56,12 +56,12 @@ const TEXT = {
       back: 'Let the AI use it too',
       and: ' and ',
       preview: (ais, name) =>
-        `From the next session you open with sideby, ${ais} no longer sees ${name}. You can still call it.`,
+        `From the next session on, ${ais} no longer sees ${name}. You can still call it.`,
       previewStill: (ais, many) => `${ais} still ${many ? 'see' : 'sees'} it.`,
       previewNone: (ais, many) =>
         `${ais} still ${many ? 'see' : 'sees'} it, so this only moves it in your list.`,
       previewBack: (ais, name) =>
-        `From the next session you open with sideby, ${ais} sees ${name} again and may use it by itself.`,
+        `From the next session on, ${ais} sees ${name} again and may use it by itself.`,
       previewBackNone: 'This only moves it back in your list.',
       cancel: 'Cancel',
       saving: 'Saving…',
@@ -70,6 +70,7 @@ const TEXT = {
       undo: 'Undo',
       failed: (name) => `Could not save, so ${name} has not moved. Try again.`,
       undoFailed: 'Could not undo. Try again.',
+      lookFailed: 'sideby did not respond, so nothing changed. Try again.',
       gone: (name) => `${name} is no longer here, so nothing changed.`,
       aiOnly: (name) => `${name} is only for the AI, and you cannot call it, so it stays where it is.`,
       old: 'Your version of sideby is too old for this. Run this in a terminal, then try again:',
@@ -140,10 +141,10 @@ const TEXT = {
       makeTip: '只在我点的时候用：AI 不再看到这个技能，你照样能点它。',
       back: '让 AI 也能用',
       and: '、',
-      preview: (ais, name) => `从 sideby 下次打开的会话起，${ais} 看不到 ${name}，你照样能点它。`,
+      preview: (ais, name) => `从下次会话起，${ais} 看不到 ${name}，你照样能点它。`,
       previewStill: (ais) => `${ais} 仍会看到它。`,
       previewNone: (ais) => `${ais} 仍会看到它，移过去只是在列表里换个位置。`,
-      previewBack: (ais, name) => `从 sideby 下次打开的会话起，${ais} 又能看到 ${name}，也可能自己用它。`,
+      previewBack: (ais, name) => `从下次会话起，${ais} 又能看到 ${name}，也可能自己用它。`,
       previewBackNone: '移回去只是在列表里换个位置。',
       cancel: '取消',
       saving: '正在保存…',
@@ -152,6 +153,7 @@ const TEXT = {
       undo: '撤销',
       failed: (name) => `没保存成功，${name} 没有移动。再试一次。`,
       undoFailed: '没能撤销，再试一次。',
+      lookFailed: 'sideby 没有响应，什么都没有改。再试一次。',
       gone: (name) => `${name} 已经不在了，什么都没有改。`,
       aiOnly: (name) => `${name} 只给 AI 用，你不能直接点它，所以留在原处。`,
       old: '已安装的 sideby 版本太旧，还不能这样做。在终端里运行下面的命令，再试一次：',
@@ -463,7 +465,7 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
     const got = await request('skills.manual', { name: s.name, off: mine.was, look: true }).catch(() => null)
     if (move !== mine) return
     if (got?.ok) move = { ...mine, stage: 'ask', hides: got.hides ?? null }
-    else move = { ...mine, stage: 'failed', why: got?.why, undo: false }
+    else move = { ...mine, stage: 'failed', why: got?.why, looked: false }
     draw()
   }
   /** WHY: the text stays while its fold shuts, or the row would jump before the eye can follow. */
@@ -538,7 +540,9 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
         ? m[move.why](move.name)
         : move.undo
           ? m.undoFailed
-          : m.failed(move.name)
+          : move.looked === false
+            ? m.lookFailed
+            : m.failed(move.name)
 
   function askOf(s, at, leaves) {
     const mine = move?.at === at && move.name === s.name ? move : null
@@ -552,7 +556,7 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
       )
     const p = (text, cls) => el('p', { class: cls ?? 'k-p' }, text)
     const body = () => {
-      const again = act('go', t.retry, true, () => save(undo))
+      const again = act('go', t.retry, true, () => (mine.looked === false ? startMove(s, at) : save(undo)))
       if (stage === 'done')
         return el(
           'div',

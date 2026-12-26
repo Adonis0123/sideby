@@ -3607,7 +3607,7 @@ mark {
 }
 
 .k-row:hover > .k-eye,
-.k-row:focus-within > .k-eye,
+.k-row:has(:focus-visible) > .k-eye,
 .k-eye[aria-expanded="true"] {
   opacity: 1;
 }
