@@ -1385,6 +1385,7 @@ export async function createRuntime(
   const skillScopesPrepared = async (p: PreparedLaunch): Promise<SessionHookPart | null> => {
     const scopes = config.skillScopes ?? []
     const repos = config.repoSkills ?? []
+    const manual = config.manualSkills ?? []
     const d = deliveryOf(p.family.id)
     const cwd = opts.trust?.cwd?.() ?? process.cwd()
     // ADR-0120: any Launch sideby prepares in an applied repository brings the repo-file Hosts' files of that checkout
@@ -1392,13 +1393,18 @@ export async function createRuntime(
     const folder = d ? d.folder(p.args, cwd) : cwd
     for (const r of SKILL_DELIVERIES)
       if (r.via === 'repo-file') await refreshAtLaunch(r, scopes, repos, folder, paths.home)
-    if ((!scopes.length && !repos.length) || !d || d.via !== 'session') return null
-    const v = await sessionSkills(scopes, repos, folder, paths.home).catch(() => null)
+    if ((!scopes.length && !repos.length && !manual.length) || !d || d.via !== 'session') return null
+    // ADR-0143: only Claude Code can hide a skill and leave it to the user, so only there are the names looked up.
+    const own = p.family.id === 'claude' ? await manualFolders(manual, p.account.dir, folder) : []
+    const v = await sessionSkills(scopes, repos, folder, paths.home, own).catch(() => null)
     const modes = v ? hostModes(v, d) : {}
     if (!v || !Object.keys(modes).length) return null
     if (d.userSets(p.args)) {
       const hidden = v.scope.status === 'hide' ? v.scope.skills.length : 0
-      addNotice(p, skillScopeOwnLines(p.env, d.own, hidden, v.onDemand.length, v.collapsed.length))
+      addNotice(
+        p,
+        skillScopeOwnLines(p.env, d.own, hidden, v.onDemand.length, v.collapsed.length, v.manual.length),
+      )
       return null
     }
     return skillScopeHookPart(modes, Object.keys(modes))
@@ -3133,6 +3139,7 @@ export async function createRuntime(
         config.progress = fresh.progress
         config.skillScopes = fresh.skillScopes
         config.repoSkills = fresh.repoSkills
+        config.manualSkills = fresh.manualSkills
       }
       const all = await accounts()
       const inputs = launchInputs(ref, all, userArgs, command)
