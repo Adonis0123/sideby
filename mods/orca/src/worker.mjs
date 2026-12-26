@@ -8,7 +8,7 @@ import { access, constants as fsConstants, readFile, stat } from 'node:fs/promis
 import { basename, delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { newSkills } from '../panel/shared.js'
-import { askOrca, fillChat, frontOf } from './front.mjs'
+import { askOrca, callText, fillChat, frontOf } from './front.mjs'
 
 const STATUS_BAR_ID = 'current-session'
 const CHAT_TARGET_BAR_ID = 'chat-target'
@@ -3336,6 +3336,14 @@ export default function activate(orca) {
     return { on, ready: on ? await readReady() : helperReady }
   }
 
+  let warmed = false
+  // WHY: the helper's first look at Orca's window takes over a second, and a first click must not wait for it.
+  function warmUp({ kind }, fill) {
+    if (warmed || kind !== 'chat' || !fill?.on || !fill.ready) return
+    warmed = true
+    void deps.askOrca('computer.getAppState', { app: `pid:${process.ppid}`, noScreenshot: true })
+  }
+
   /** ADR-0139: what is in front right now, the AI in it, and the folder of the workspace in front. */
   async function lookFront() {
     const ctx = await orca.host
@@ -3459,7 +3467,9 @@ export default function activate(orca) {
     return newestSkills
   }
   async function answerSkills(n) {
-    const [{ folder, place, family, kind, cutOff }, fill] = await Promise.all([lookFront(), readFill()])
+    const [front, fill] = await Promise.all([lookFront(), readFill()])
+    warmUp(front, fill)
+    const { folder, place, family, kind, cutOff } = front
     const paste = deps.platform === 'darwin' ? '⌘V' : 'Ctrl+V'
     const say = (list) => ({ paste, family, chat: kind === 'chat', fill, cutOff, place, ...list })
     const had = shownSkills.get(place)
@@ -3501,7 +3511,9 @@ export default function activate(orca) {
     return skillsNow()
   })
   orca.panels.handle('skills.front', async () => {
-    const [{ family, kind, cutOff }, fill] = await Promise.all([lookFront(), readFill()])
+    const [front, fill] = await Promise.all([lookFront(), readFill()])
+    warmUp(front, fill)
+    const { family, kind, cutOff } = front
     return { family, chat: kind === 'chat', fill, cutOff }
   })
   orca.panels.handle('skills.fill', async (input) => {
@@ -3622,7 +3634,7 @@ export default function activate(orca) {
         : await typeSkill(name, at, since)
     await backToTerminal(front)
     const { family } = front
-    const copied = copyAs(n, `${calls[family] ?? callOf(calls)} `)
+    const copied = copyAs(n, callText(calls[family] ?? callOf(calls)))
     // WHY: a refusal can mean that the permission was taken back; it is asked for again next time.
     if (fills && say) helperReady = false
     if (!say || say === 'no-answer') return { say, family }
@@ -3651,7 +3663,7 @@ export default function activate(orca) {
     const at = await lookFront()
     const call = (await callsOf(input?.name, at))?.[input?.family]
     if (!call) return { say: 'not-copied' }
-    const copied = copyAs(n, `${call} `)
+    const copied = copyAs(n, callText(call))
     await backToTerminal(at)
     return { say: await copied }
   })

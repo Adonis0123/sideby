@@ -190,7 +190,8 @@ describe('sendSkill (ADR-0136)', () => {
     const texts: [string, string[], string?, object?][] = [
       ['/review ', busy],
       [' /review ', claude(), 'fix the header'],
-      [' /review ', codex('›'), 'fix the header', { family: 'codex' }],
+      [' /review', codex('›'), 'fix the header', { family: 'codex' }],
+      ['/review', codex(), undefined, { family: 'codex' }],
     ]
     for (const [text, screen, draft, more] of texts) {
       assert.deepEqual(await hold(screen, draft, more), { text })
@@ -201,19 +202,21 @@ describe('sendSkill (ADR-0136)', () => {
     await typed(true)
     assert.deepEqual(await hold(claude('❯ fix the')), { text: '/review ' }, 'the screen does not show it yet')
     await typed(false)
+    assert.deepEqual(await hold(codex(), undefined, { family: 'codex' }), { text: ' /review' })
+    await typed(false)
     t.mock.timers.tick(250)
     const inCodex = { family: 'codex' }
     const own: [string, string[], string?, object?][] = [
       ['/review ', claude(), 'fix /review'],
       ['/review ', claude('❯ fix /review')],
-      ['/review ', codex('› fix /review'), undefined, inCodex],
+      [' /review', codex('› fix /review'), undefined, inCodex],
       [' /review ', ['❯ fix /review', ...claude('❯ now this')]],
       [' /review ', claude(), '/review\nabc'],
       ['/review ', claude(), 'abc\n/review'],
       [' /review ', [RULE, '❯ /review', '  a · b', RULE, '  manual mode on']],
       ['/review ', [RULE, '❯ abc', '  /review', RULE, '  manual mode on']],
-      [' /review ', ['› /review', '  abc', '  model · ~/app'], undefined, inCodex],
-      [' /review ', ['› /review', '  abc or a line of its own'], undefined, inCodex],
+      [' /review', ['› /review', '  abc', '  model · ~/app'], undefined, inCodex],
+      [' /review', ['› /review', '  abc or a line of its own'], undefined, inCodex],
     ]
     for (const [text, screen, draft, more] of own) {
       const why = `the last line decides: ${screen.join(' | ')} ${draft}`
@@ -241,6 +244,13 @@ describe('sendSkill (ADR-0136)', () => {
       ['claude', 'empty', ['⏺ ok', `${RULE} My name ─`, '❯', RULE]],
       ['codex', 'empty', codex()],
       ['codex', 'unreadable', codex('›')],
+      ['codex', 'empty', [RULE, '› Ask Codex to do anything', RULE, '  model · ~/app']],
+      [
+        'codex',
+        'typed',
+        ['› tdd  [Skill] Test first', '  enter insert · esc close', RULE, '› $tdd', RULE, '  model'],
+      ],
+      ['codex', 'empty', ['⠁  ⠈', '›⠁Ask Codex to do anything   ⠈  ⠂', '   ⢀⠐    ⠄', '  model · ~/app']],
       ['codex', 'typed', codex('› fix it')],
       ['codex', 'unreadable', codex('› 1. Yes, proceed')],
       ['codex', 'unreadable', ['› latte (current)', '', '  enter select · esc back']],

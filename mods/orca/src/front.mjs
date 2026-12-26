@@ -13,6 +13,9 @@ const MAX_FOCUS_TRIES = 4
 // WHY: Orca runs plugins in Electron or in a runtime of its own (1.4.323), which names this folder only in its environment.
 export const resourcesOf = ({ resourcesPath, env }) => resourcesPath || env.ORCA_APP_RESOURCES_PATH || ''
 
+// WHY: Codex shows a skill, and lets Enter pick it, only while the cursor touches its `$name` (ADR-0139).
+export const callText = (call) => (call.startsWith('$') ? call : `${call} `)
+
 const clients = new Map()
 let envStoreInlined = false
 export async function askOrca(method, params, onError, env = null) {
@@ -129,9 +132,10 @@ export async function fillChat({ ask, look, on, pid, front, call, before, clicks
     }
     first = input
     // WHY: the helper leaves out a space at the end of the draft; after sideby's own call there is one.
-    const gap = input.draft && !(before && input.text.endsWith(before)) ? ' ' : ''
+    const spaced = before && callText(before) !== before && input.text.endsWith(before)
+    const gap = input.draft && !spaced ? ' ' : ''
     let clear = false
-    const typed = await ask('computer.typeText', { ...app, text: `${gap}${call} ` }, (e) => {
+    const typed = await ask('computer.typeText', { ...app, text: gap + callText(call) }, (e) => {
       clear = e.clear
     })
     const taken = seen !== clicks()

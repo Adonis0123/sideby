@@ -18,6 +18,11 @@ export interface SkillHostRow {
   /** Project folders the Host reads only in the session's own folder. */
   here?: readonly string[]
   invoke(name: string): string
+  /**
+   * ADR-0139: the Host shows its skill, and lets Enter pick it, only while the cursor touches the name, so no space
+   * follows a call. Where Enter in such a list would run the skill at once, a space closes the list instead.
+   */
+  picks?: true
   /** What a SKILL.md must have before the Host loads it at all. */
   needs?: 'frontmatter' | 'description'
   /** Whether the Host follows `disable-model-invocation` and `user-invocable`; other Hosts are not known to. */
@@ -73,16 +78,21 @@ export const SKILL_HOSTS: readonly SkillHostRow[] = [
     user: (p) => [join(p.account, 'skills'), agents(p.home)],
     project: ['.agents/skills', '.codex/skills'],
     invoke: (name) => `$${name}`,
+    // ADR-0139: Codex 0.180.0, 2026-12-26, pasted and typed in a throwaway HOME.
+    picks: true,
     needs: 'description',
     honours: { manual: false, hidden: false },
     // ADR-0136, ADR-0139: Codex 0.180.0, 2026-12-26. It shows this hint only while its input is empty. The same sign
     // marks a row in its menus and an earlier prompt: under a prompt an answer starts at the edge, under the input
     // nothing does. Menus, views (`/status`) and its find line, which takes the keys, name the esc key below; its
     // search with ctrl+r names itself.
-    box: (lines, anyTurn) => {
+    box: (screen, anyTurn) => {
+      // WHY: an idle Codex lets dots of braille drift around its input and over the hint in it.
+      const lines = screen.map((l) => l.replace(/[\u2800-\u28ff]/g, ' ').trimEnd())
       if (!anyTurn && says(lines, 'esc to interrupt')) return 'busy'
       const at = lines.findLastIndex((l) => /^›/.test(l))
-      const under = lines.slice(at + 1)
+      // WHY: a rule closes the input in a window that has room for it.
+      const under = lines.slice(at + 1).filter((l) => !LINE.test(l))
       if (under.some((l) => /^\S/.test(l)) || CODEX_ESC.test(under.join(' '))) return 'unreadable'
       if (lines[at] === '› Ask Codex to do anything') return 'empty'
       return /^› (?!\d+\. )\S/.test(lines[at] ?? '') ? 'typed' : 'unreadable'

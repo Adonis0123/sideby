@@ -388,6 +388,8 @@ export async function holdSkill(
       await release().catch(() => {})
     },
   })
+  // WHY: with no space after the last call, the next one brings its own.
+  if (skillHostOf(o.family)?.picks) return { text: `${state === 'typed' || fresh ? ' ' : ''}${call}` }
   return { text: `${spaced ? '' : ' '}${call} ` }
 }
 

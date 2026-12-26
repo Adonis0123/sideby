@@ -2154,7 +2154,7 @@ test('a click types the call of the AI in front and copies it after; anywhere el
       'copy /deploy ',
     ],
     [{ agentStatus: { state: 'done' } }, 'no-host', 'focus term_a', 'copy /deploy '],
-    [{ agentStatus: { agentType: 'codex', state: 'done' } }, 'copied', 'focus term_a', 'copy $deploy '],
+    [{ agentStatus: { agentType: 'codex', state: 'done' } }, 'copied', 'focus term_a', 'copy $deploy'],
     [{ terminal: 'term_b' }, 'copied', 'focus term_b', 'copy /deploy '],
     [{ viewMode: 'chat' }, 'chat', 'copy /deploy '],
   ]
@@ -2177,7 +2177,7 @@ test('a click types the call of the AI in front and copies it after; anywhere el
 
   assert.deepEqual(
     await click({ name: 'deploy', family: 'codex' }, 'skills.copy'),
-    ['copied', 'focus term_a', 'copy $deploy '],
+    ['copied', 'focus term_a', 'copy $deploy'],
     'the other form is never typed',
   )
 
@@ -2205,7 +2205,7 @@ test('a click types the call of the AI in front and copies it after; anywhere el
   }
   await only(orcaTab({ viewMode: 'chat' }), ['chat', 'copy /deploy '])
   const chat = { type: 'agent-session', id: 'chat_a', agent: 'codex', isActive: true, sessionId: 's1' }
-  await only(chat, ['chat', 'copy $deploy '])
+  await only(chat, ['chat', 'copy $deploy'])
   allowed = undefined
   assert.equal(
     (await ask('skills.fill', { on: true })).fill.ready,
@@ -2214,18 +2214,18 @@ test('a click types the call of the AI in front and copies it after; anywhere el
   )
   allowed = 'denied'
   assert.deepEqual((await ask('skills.fill', { on: true })).fill, { on: true, ready: false })
-  await only(chat, ['chat', 'copy $deploy '])
+  await only(chat, ['chat', 'copy $deploy'])
   allowed = 'granted'
-  await only(chat, ['chat', 'computer.getAppState', 'computer.listWindows', 'copy $deploy '])
+  await only(chat, ['chat', 'computer.getAppState', 'computer.listWindows', 'copy $deploy'])
   snap = { ...inFront(chat), worktree: 'folder:unknown' }
-  assert.deepEqual(await click(), ['chat', 'copy $deploy '], 'the folder of the project is not known yet')
+  assert.deepEqual(await click(), ['chat', 'copy $deploy'], 'the folder of the project is not known yet')
   await only(orcaTab({ viewMode: 'chat' }), ['chat', 'copy /deploy '])
   for (const off of [false, null]) {
     fillOn = off
-    await only(chat, ['chat', 'copy $deploy '])
+    await only(chat, ['chat', 'copy $deploy'])
   }
   assert.deepEqual((await ask('skills.fill', { on: false })).fill, { on: false, ready: false })
-  await only(chat, ['chat', 'copy $deploy '])
+  await only(chat, ['chat', 'copy $deploy'])
   await only({ type: 'browser', id: 'web' }, ['copied', 'copy /deploy '])
   assert.equal((await ask('skills.front')).cutOff, false)
   await only(null, ['copied', 'copy /deploy '])
@@ -2233,7 +2233,7 @@ test('a click types the call of the AI in front and copies it after; anywhere el
 
   assert.deepEqual(await click({ name: 'deploy', family: 'codex' }, 'skills.copy'), [
     'copied',
-    'copy $deploy ',
+    'copy $deploy',
   ])
   for (const name of ['odd', 'hidden', 'absent', 7]) {
     assert.deepEqual(await click({ name }), ['not-copied'])
@@ -2271,7 +2271,7 @@ test('a click fills the Chat in front only while everything says so, and only ag
     const say = await fillChat({
       pid: 42,
       front: { session: 'session' in over ? over.session : 'a' },
-      call: '/deploy',
+      call: over.call ?? '/deploy',
       before: over.before ?? '',
       clicks: () => count,
       tick: () => {},
@@ -2314,6 +2314,12 @@ test('a click fills the Chat in front only while everything says so, and only ag
     ['an empty input', {}, [null, 'click 7', 'type /deploy ']],
     ['a draft', { draft: 'see' }, [null, 'click 7', 'type  /deploy ']],
     ['its own call before it', { draft: 'see /ship ', before: '/ship' }, [null, 'click 7', 'type /deploy ']],
+    ['Codex, where a space would close its list', { call: '$deploy' }, [null, 'click 7', 'type $deploy']],
+    [
+      'Codex, after its own call',
+      { call: '$deploy', draft: '$ship', before: '$ship' },
+      [null, 'click 7', 'type  $deploy'],
+    ],
     ['a click on the next skill', { again: 1 }, [null, 'click 7', 'click 7', 'type /deploy ']],
     ['clicks without end', { again: 9 }, ['chat', 'click 7', 'click 7', 'click 7', 'click 7']],
     ['new numbers after a click', { again: 1, shifts: true }, [null, 'click 7', 'click 8', 'type /deploy ']],
@@ -2413,12 +2419,12 @@ test('the clipboard keeps the last click, and a skill of another workspace is no
   assert.equal((await ask('skills.copy', { name: 'mine', family: 'codex' })).say, 'copied')
   release()
   assert.equal((await slow).say, 'replaced')
-  assert.deepEqual(copied, ['$mine-a '])
+  assert.deepEqual(copied, ['$mine-a'])
 
   folder = 'b'
   assert.equal((await ask('skills.use', { name: 'mine' })).say, 'not-copied')
   assert.equal((await ask('skills.use', { name: 'both' })).say, 'chat')
-  assert.deepEqual(copied, ['$mine-a ', '$both-b '])
+  assert.deepEqual(copied, ['$mine-a', '$both-b'])
   folder = 'c'
   fails = true
   assert.equal((await ask('skills.use', { name: 'both' })).say, 'not-copied')
