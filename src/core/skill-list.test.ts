@@ -167,8 +167,10 @@ test('a skill sideby lists less in the folder is marked for Claude Code and Code
       JSON.stringify({
         skillScopes: [{ name: 'work', paths: ['~/work'], skills: ['work'] }],
         repoSkills: [{ root: '~/app', keep: ['kept'] }],
+        manualSkills: ['work', 'called'],
       }),
     )
+    for (const d of ['.claude', '.codex']) await h.write(`${d}/skills/folder/SKILL.md`, skillText('called'))
     const rt = await createRuntime({ env: h.env })
     const of = async (family: string) =>
       Object.fromEntries(
@@ -177,8 +179,12 @@ test('a skill sideby lists less in the folder is marked for Claude Code and Code
     assert.deepEqual(await of('claude'), {
       kept: { state: 'listed', invocation: '/kept' },
       later: { state: 'on-demand', why: 'repo', invocation: '/later' },
-      work: { state: 'off', why: 'scope' },
+      work: { state: 'off', why: 'scope', hides: true },
+      called: { state: 'on-demand', why: 'manual', invocation: '/called', hides: true },
     })
-    assert.deepEqual(await of('codex'), { work: { state: 'off', why: 'scope' } })
+    assert.deepEqual(await of('codex'), {
+      work: { state: 'off', why: 'scope', hides: true },
+      called: { state: 'listed', invocation: '$called', hides: false },
+    })
   })
 })
