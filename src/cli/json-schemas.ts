@@ -3394,6 +3394,18 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
       ),
       off: Type.Optional(Type.Boolean({ description: '`--off`: the AI may use them too.' })),
       changes: Type.Optional(Type.Array(Str, { description: 'Those of `names` that change, or changed.' })),
+      changesInfo: Type.Optional(
+        Type.Array(
+          Type.Object({
+            name: Str,
+            hides: Type.Record(Str, Type.Boolean(), {
+              description:
+                'By Family id, each Host that loads it: whether its AI does not see it after the change.',
+            }),
+          }),
+          { description: 'What the change does to each of `changes`, a preview too.' },
+        ),
+      ),
       changed: Type.Boolean(),
       applied: Type.Boolean(),
     },

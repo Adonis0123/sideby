@@ -310,4 +310,38 @@ describe('skill scopes at Launch', () => {
       assert.equal((await bare.prepareLaunch('codex:work', ['exec', 'hi'], 'run')).sessionHookArgs, undefined)
     })
   })
+
+  // ADR-0143: Codex has no way to hide a skill and keep `$name`, so a manual skill alone changes nothing there.
+  it('hides manual skills from the AI in Claude Code in every folder, by folder name, and leaves Codex as it is', async () => {
+    await withFakeHome(async (h) => {
+      const md = (name: string) => `---\nname: ${name}\ndescription: x\n---\n`
+      const seed = async () => {
+        await h.write('.claude-work/skills/hand/SKILL.md', md('hand'))
+        await h.write('.claude-work/skills/folder/SKILL.md', md('called'))
+      }
+      const manualSkills = ['hand', 'called', 'gone', 'deploy']
+      const rt = await setup(h, 'notes', { manualSkills })
+      await seed()
+      const mine = { folder: 'user-invocable-only', hand: 'user-invocable-only' }
+      for (const args of [[], ['-p', 'hi']])
+        assert.deepEqual(await settingsFiles((await rt.prepareLaunch('claude:work', args, 'run')).args), [
+          { skillOverrides: mine },
+        ])
+      assert.equal((await rt.prepareLaunch('codex:work', ['exec', 'hi'], 'run')).sessionHookArgs, undefined)
+      const own = await rt.prepareLaunch('claude:work', ['--settings', h.path('mine.json')], 'run')
+      assert.match(own.notice ?? '', /the AI also sees the 2 skills you keep for your own calls/)
+
+      const scoped = await setup(h, 'own/app', {
+        manualSkills,
+        skillScopes: [{ name: 'work', paths: ['~/work'], skills: ['hand'] }],
+      })
+      assert.deepEqual(await settingsFiles((await scoped.prepareLaunch('claude:work', [], 'run')).args), [
+        { skillOverrides: { ...mine, hand: 'off' } },
+      ])
+      assert.deepEqual((await scoped.prepareLaunch('codex:work', ['exec', 'hi'], 'run')).sessionHookArgs, [
+        '-c',
+        'skills.config=[{name="hand",enabled=false}]',
+      ])
+    })
+  })
 })
