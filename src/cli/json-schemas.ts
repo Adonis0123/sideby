@@ -79,7 +79,7 @@ const SkillGuide = {
   ),
   scenes: Type.Optional(
     Type.Array(Type.Object({ name: Str, skills: Type.Array(Str), note: Type.Optional(Str) }), {
-      description: 'A cheat sheet: which skills fit which kind of work, in display order.',
+      description: 'Kinds of work and the skills for each, in display order.',
     }),
   ),
 }
@@ -3376,6 +3376,11 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
               description: "The hint file's `when`, or the skill's own description.",
             }),
           ),
+          description: Type.Optional(
+            Type.String({
+              description: "The skill's own description, only where `hint` is the hint file's.",
+            }),
+          ),
           say: Type.Optional(Type.String({ description: 'An example of what to type (hint file).' })),
           note: Type.Optional(Str),
           installedAt: Type.Optional(
@@ -3794,6 +3799,12 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
         description:
           "Account ref → the folder of the browser user the user chose for it (`sideby browser set`); such an account is in that profile's `signIns` alone. A choice whose folder is gone is left out and named in `problems`.",
       }),
+      unreadable: Type.Optional(
+        Type.Union([Type.Literal('denied'), Type.Literal('failed')], {
+          description:
+            'Chrome has data here but sideby could not read it: `denied` when the system refused this process, else `failed`. `profiles` and `choices` are then empty because nothing is known; `problems` says what to do.',
+        }),
+      ),
       problems: Type.Array(Str),
     },
     { title: 'sideby browser --json' },

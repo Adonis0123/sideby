@@ -863,13 +863,10 @@ export interface Runtime {
       orca?: import('./panel/orca.ts').OrcaDeps
     },
   ): Promise<import('./core/skill-send.ts').SkillSendItem[]>
-  /** ADR-0135, ADR-0138: puts one or more skill calls into the input of one session's Orca terminal, without Enter (spec §3.61). */
-  skillAdd(o: {
-    name?: string
-    names?: readonly string[]
-    target: import('./core/skill-send.ts').SkillSendTarget
-    orca?: import('./panel/orca.ts').OrcaDeps
-  }): Promise<import('./core/skill-send.ts').SkillSendItem>
+  /** ADR-0139: the text that puts one skill's call into an Orca terminal's input, or why not (spec §3.61); types nothing. */
+  skillAdd(
+    o: import('./core/skill-send.ts').SkillAdd,
+  ): ReturnType<typeof import('./core/skill-send.ts').holdSkill>
   /**
    * ADR-0120: `sideby skills apply` (spec §3.57): each repo-file Host's files in the repository `dir` lies in. Without
    * `apply` the plans only; with it, written (or with `off`, removed). Writes only inside that repository's checkouts
@@ -2433,7 +2430,10 @@ export async function createRuntime(
       orca: orca ?? systemOrca(rt.env, { timeoutMs: 10_000 }),
       sessions: () => listWithProcesses(rt),
       invocation: async (s, name) => {
-        const { skills } = await rt.skillList({ dir: s.cwd ?? paths.home, account: s.account })
+        const { skills } = await rt.skillList({
+          dir: s.cwd ?? paths.home,
+          ...(s.account ? { account: s.account } : { family: s.family }),
+        })
         const f = skills.find((x) => x.name === name)?.families[s.family]
         if (!f || f.state === 'off' || f.state === 'missing') return undefined
         return f.invocation
@@ -4270,9 +4270,9 @@ export async function createRuntime(
       const deps = await skillSendDeps(orca)
       return sendSkill({ ...deps, ...(known ? { known } : {}), ...(caller ? { caller } : {}) }, o)
     },
-    async skillAdd({ orca, ...o }) {
-      const { addSkill } = await import('./core/skill-send.ts')
-      return addSkill(await skillSendDeps(orca), o)
+    async skillAdd(o) {
+      const { holdSkill } = await import('./core/skill-send.ts')
+      return holdSkill(await skillSendDeps(), o)
     },
     async skillFiles(dir, o) {
       const { scopes, repos } = await skillConfig()

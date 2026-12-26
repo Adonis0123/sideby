@@ -1,8 +1,6 @@
 # ADR-0138: Stack and copy skills in Orca without guessing the chat
 
-Date: 2026-12-26. Status: accepted. Supersedes ADR-0137. Amends ADR-0135 §3–4.
-
-Architecture snapshot: [docs/architecture/2026-12-26-orca-skills-stack.md](../architecture/2026-12-26-orca-skills-stack.md)
+Date: 2026-12-26. Status: superseded by ADR-0139. Supersedes ADR-0137. Amends ADR-0135 §3–4.
 
 ## Context
 

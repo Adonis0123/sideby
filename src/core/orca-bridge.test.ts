@@ -153,7 +153,7 @@ test('orca-bridge strips orcaSessionId on orca.launchChat and enforces cooldown 
     orcaResolveChats: async () => fakeChat,
     skillAdd: async (o: unknown) => {
       addedCalls.push(o)
-      return { outcome: 'added', text: '/plan /review' }
+      return { text: '/review ' }
     },
   } as unknown as Runtime
 
@@ -199,21 +199,10 @@ test('orca-bridge strips orcaSessionId on orca.launchChat and enforces cooldown 
   assert.equal(refreshCalls, 2)
   assert.equal(ref3.cooledDown, false)
 
-  const addMany = (await bridge.handle('skills.add', {
-    names: ['plan', 'review'],
-    sessionId: 's-1',
-    account: 'claude:work',
-  })) as Record<string, unknown>
-  assert.deepEqual(addMany, { session: { outcome: 'added', text: '/plan /review' } })
-  await bridge.handle('skills.add', { name: 'review', sessionId: 's-1', account: 'claude:work' })
-  assert.deepEqual(addedCalls, [
-    { names: ['plan', 'review'], target: { sessionId: 's-1', account: 'claude:work' } },
-    { name: 'review', target: { sessionId: 's-1', account: 'claude:work' } },
-  ])
-  await assert.rejects(
-    () => bridge.handle('skills.add', { names: [], sessionId: 's-1', account: 'claude:work' }),
-    /required/,
-  )
+  const at = { name: 'review', terminal: 'term_a', family: 'claude', screen: { tail: [] } }
+  assert.deepEqual(await bridge.handle('skills.add', { ...at, text: 'rm -rf x' }), { text: '/review ' })
+  assert.deepEqual(addedCalls, [at], 'never a text')
+  await assert.rejects(() => bridge.handle('skills.add', { name: 'review' }), /required/)
   bridge.close()
 })
 

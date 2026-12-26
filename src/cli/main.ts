@@ -606,12 +606,13 @@ sideby skills list: the skills a session in the current folder (--dir) can use, 
 when to use it and what to type. --family (claude, codex, grok, pi, agy) lists only what that tool loads, and --account
 reads that account's own folders; without either, every tool you have an account of. A skill sideby or the tool itself
 turns off in the folder is marked, not left out. --untried keeps the ones added in the last 30 days that no prompt of
-yours in the Session History starts with yet (skills the AI picked by itself do not count). The line is the skill's own description, or "when" from
+yours in the Session History calls yet (skills the AI picked by itself do not count). The line is the skill's own
+description, or "when" from
 ~/.config/sideby/skill-hints.json, an optional file any tool (or you) may write:
 {"schemaVersion": 1, "skills": {"deploy": {"when": "...", "say": "...", "note": "...", "installedAt": "2026-01-31",
 "scene": "Ship", "moments": ["turn-finished"]}}, "flow": [{"branch": "Code", "steps": [{"step": 1, "nodes":
 [{"label": "Ship it", "skills": ["deploy"]}]}]}], "scenes": [{"name": "Ship", "skills": ["deploy"], "note": "..."}]}.
-"flow" (the steps of your work) and "scenes" (a cheat sheet) are what the Skills view of Orca shows; "moments"
+Orca's sideby Skills panel opens on "flow" (the steps of your work) and finds a skill by its "scenes" too; "moments"
 (returned, turn-finished) lets Orca offer the skill on a session that waits.
 It reads folders and the header of each SKILL.md only; it starts no tool and writes nothing.
 

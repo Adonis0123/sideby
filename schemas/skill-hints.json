@@ -135,7 +135,7 @@
           }
         }
       },
-      "description": "A cheat sheet: which skills fit which kind of work, in display order."
+      "description": "Kinds of work and the skills for each, in display order."
     },
     "_notice": {
       "type": "object",

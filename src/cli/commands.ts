@@ -3478,6 +3478,10 @@ export async function cmdBrowser(a: ParsedArgs, io: Io): Promise<number> {
     )
     return 0
   }
+  if (r.unreadable) {
+    io.out("Which browser user signed in to each account is not known until Chrome's data can be read.")
+    return 0
+  }
   if (!r.found) {
     io.out('Google Chrome has no data on this computer yet; open it once, then try again.')
     return 0

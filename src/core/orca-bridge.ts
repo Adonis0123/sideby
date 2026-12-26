@@ -395,8 +395,12 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
           id: f.id,
           title: f.title,
         }))
+        // ADR-0139: the plugin's panels follow the language set for the Panel, read again as this program runs for days.
+        const { loadConfig } = await import('./config.ts')
+        const { panel } = await loadConfig(rt.paths.configFile).catch(() => rt.config)
         return {
           families,
+          ...(panel?.language ? { language: panel.language } : {}),
           accounts: accounts.map((a) => ({
             ref: a.ref,
             family: a.family,
@@ -681,25 +685,19 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
         }
       }
 
-      // ADR-0135, ADR-0138: puts one or more skill calls into the input of one session, without Enter.
+      // ADR-0139: what to type for `name` in this terminal, or why not; the plugin types it and says so with `skills.typed`.
       case 'skills.add': {
-        const [name, sessionId, account] = [
-          str(params, 'name'),
-          str(params, 'sessionId'),
-          str(params, 'account'),
-        ]
-        const names = Array.isArray(params.names)
-          ? params.names.filter((x): x is string => typeof x === 'string' && x.length > 0).slice(0, 50)
-          : undefined
-        if ((!names?.length && !name) || !sessionId || !account)
-          throw new Error('"name" (or "names"), "sessionId" and "account" are required')
-        return {
-          session: await rt.skillAdd({
-            ...(name ? { name } : {}),
-            ...(names?.length ? { names } : {}),
-            target: { sessionId, account },
-          }),
-        }
+        const [name, terminal, family] = [str(params, 'name'), str(params, 'terminal'), str(params, 'family')]
+        const [account, cwd] = [str(params, 'account'), str(params, 'cwd')]
+        if (!name || !terminal || !family) throw new Error('"name", "terminal" and "family" are required')
+        const at = { ...(account ? { account } : {}), ...(cwd ? { cwd: resolve(untildify(cwd, home)) } : {}) }
+        return rt.skillAdd({ name, terminal, family, ...at, screen: params.screen })
+      }
+
+      case 'skills.typed': {
+        const { typedSkill } = await import('./skill-send.ts')
+        await typedSkill({ terminal: str(params, 'terminal') ?? '', typed: params.typed === true })
+        return {}
       }
 
       case 'orca.chats': {

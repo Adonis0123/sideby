@@ -107,6 +107,8 @@ export interface BrowserReport {
    * still exists; such an Account appears in that profile's `signIns` alone.
    */
   choices: Record<string, string>
+  /** WHY: `profiles` and `choices` are then empty because nothing is known, not because nothing was found. */
+  unreadable?: 'denied' | 'failed'
   /** Problems met while reading, without file contents. */
   problems: string[]
 }
@@ -117,40 +119,55 @@ interface ProfileEntry {
   email?: string
 }
 
+class BrowserUnreadable extends UserError {
+  readonly reason: 'denied' | 'failed'
+  constructor(file: string, why: string, reason: 'denied' | 'failed') {
+    super(
+      reason === 'denied'
+        ? `${file} could not be read: the system did not let this process open it (${why}); allow ${process.execPath} to read other apps' data in the system's privacy settings, or run \`sideby browser\` in a terminal`
+        : `${file} could not be read (${why}); open ${CHROME.title} once, then try again`,
+      { code: 'browser-unreadable' },
+    )
+    this.reason = reason
+  }
+}
+
+const errno = (e: unknown) => (e as NodeJS.ErrnoException | null)?.code ?? 'unknown error'
+const unreadableFor = (file: string, e: unknown) =>
+  new BrowserUnreadable(file, errno(e), ['EPERM', 'EACCES'].includes(errno(e)) ? 'denied' : 'failed')
+
 const EMAIL = /^[^\s@]{1,64}@[^\s@]{1,190}$/
 
 /**
  * Each profile's folder, display name and Google account email (`user_name`, kept only when it is an email) from
  * `Local State`; nothing else of the file is kept.
+ * WHY: throws `BrowserUnreadable`, so no caller takes a failed read for "no browser users"; null is "no Chrome data".
  */
 // WHY: cache parsed Chrome Local State profiles by (ino, size, mtimeMs) so warm Panel polls skip re-parsing multi-MB JSON.
 const localStateMemo = new Map<string, { sig: string; entries: ProfileEntry[] }>()
 
-async function profileEntries(userData: string, problems: string[]): Promise<ProfileEntry[] | null> {
+async function profileEntries(userData: string): Promise<ProfileEntry[] | null> {
   const file = join(userData, 'Local State')
   let text: string
   let sig: string
   try {
     const st = await stat(file)
-    if (!st.isFile() || st.size > MAX_LOCAL_STATE) {
-      problems.push(`${file} is not a readable file`)
-      return []
-    }
+    if (!st.isFile() || st.size > MAX_LOCAL_STATE)
+      throw new BrowserUnreadable(file, 'not a readable file', 'failed')
     sig = `${st.ino}:${st.size}:${st.mtimeMs}`
     const hit = localStateMemo.get(file)
     if (hit?.sig === sig) return hit.entries
     text = await readFile(file, 'utf8')
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null
-    problems.push(`${file} could not be read`)
-    return []
+    if (e instanceof BrowserUnreadable) throw e
+    if (errno(e) === 'ENOENT') return null
+    throw unreadableFor(file, e)
   }
   let cache: unknown
   try {
     cache = (JSON.parse(text) as { profile?: { info_cache?: unknown } } | null)?.profile?.info_cache
   } catch {
-    problems.push(`${file} is not valid JSON`)
-    return []
+    throw new BrowserUnreadable(file, 'not valid JSON', 'failed')
   }
   if (typeof cache !== 'object' || cache === null) return []
   const out: ProfileEntry[] = []
@@ -190,10 +207,13 @@ async function profileKeys(dir: string, origins: readonly string[]): Promise<Mem
       const st = stats[i]
       if (st) sig += `|${names[i]}:${st.size}:${st.mtimeMs}:${st.ino}`
     }
-  } catch {
+  } catch (e) {
     return {
       sig,
-      value: { keys: new Map<string, Set<string>>(), problems: [] as string[] },
+      value: {
+        keys: new Map<string, Set<string>>(),
+        problems: errno(e) === 'ENOENT' ? [] : [`${dir} could not be read (${errno(e)})`],
+      },
       lower: new Map(),
     }
   }
@@ -253,7 +273,13 @@ export async function browserReport(rt: Runtime, accounts: readonly Account[]): 
   const problems: string[] = []
   const userData = await userDataFor(rt, depsFor(rt), problems)
   if (userData === null) return { ...base, found: false, profiles: [], problems }
-  const entries = await profileEntries(userData, problems)
+  let entries: ProfileEntry[] | null
+  try {
+    entries = await profileEntries(userData)
+  } catch (e) {
+    if (!(e instanceof BrowserUnreadable)) throw e
+    return { ...base, found: true, unreadable: e.reason, profiles: [], problems: [...problems, e.message] }
+  }
   if (entries === null) return { ...base, found: false, profiles: [], problems }
   const origins = matchedOrigins(rt.families)
   // WHY: reading account sign-in ids, Chrome profile LevelDB keys, and account emails concurrently removes serial I/O walls.
@@ -445,7 +471,7 @@ export async function openInBrowser(
     throw new UserError(`${CHROME.title} is not installed; get it from ${CHROME_DOWNLOAD}`, {
       code: 'not-installed',
     })
-  const entries = (await profileEntries(launch.userData ?? chromeUserData(rt.paths.home), problems)) ?? []
+  const entries = (await profileEntries(launch.userData ?? chromeUserData(rt.paths.home))) ?? []
   if (!entries.length)
     throw new UserError(`${CHROME.title} has no browser users yet; open it once, then try again`, {
       code: 'no-profiles',
@@ -532,7 +558,7 @@ export async function openVendorPage(
         `${CHROME.title} is not installed; get it from ${CHROME_DOWNLOAD}, or open ${url} yourself`,
         { code: 'not-installed' },
       )
-    const entries = (await profileEntries(launch.userData ?? chromeUserData(rt.paths.home), problems)) ?? []
+    const entries = (await profileEntries(launch.userData ?? chromeUserData(rt.paths.home))) ?? []
     if (!entries.length)
       throw new UserError(`${CHROME.title} has no browser users yet; open it once, then try again`, {
         code: 'no-profiles',
@@ -556,7 +582,7 @@ export async function openVendorPage(
     const problems: string[] = []
     const launch = await chromeLauncher(deps, problems).catch(() => null)
     const entries = launch
-      ? ((await profileEntries(launch.userData ?? chromeUserData(rt.paths.home), problems)) ?? [])
+      ? ((await profileEntries(launch.userData ?? chromeUserData(rt.paths.home)).catch(() => null)) ?? [])
       : []
     let pick = chosen ? entries.find((e) => e.dir === chosen) : undefined
     if (launch && !pick && findIt) {
@@ -629,7 +655,7 @@ export async function setBrowserChoice(
     const deps = depsFor(rt)
     const userData =
       deps.platform === 'darwin' || deps.wslMount ? await userDataFor(rt, deps, problems) : null
-    const entries = userData ? ((await profileEntries(userData, problems)) ?? []) : []
+    const entries = userData ? ((await profileEntries(userData)) ?? []) : []
     if (!entries.length)
       throw new UserError(
         `${CHROME.title} has no browser users on this computer yet; open it once, then try again`,

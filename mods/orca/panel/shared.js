@@ -88,6 +88,28 @@ export function dateFormatter()                                                 
   }
 }
 
+export function findSkills                      (list              , query        )      {
+  const words = query
+    .toLowerCase()
+    .split(/\s+/)
+    .map((w) => w.replace(/^[/$](?=.)/, ''))
+    .filter(Boolean)
+  const rank = (s   ) => {
+    const name = s.name.toLowerCase()
+    const tags = [name, s.scene, ...(s.tags ?? [])].join('\n').toLowerCase()
+    const all = [tags, s.hint, s.note].join('\n').toLowerCase()
+    if (name === words[0]) return 0
+    if (!words.every((w) => all.includes(w))) return -1
+    if (name.startsWith(words[0] ?? '')) return 1
+    return words.every((w) => name.includes(w)) ? 2 : words.every((w) => tags.includes(w)) ? 3 : 4
+  }
+  return list
+    .map((s) => ({ s, at: rank(s) }))
+    .filter((x) => x.at >= 0)
+    .sort((a, b) => a.at - b.at)
+    .map((x) => x.s)
+}
+
 export function highlightParts(text        , words                   )                                   {
   const low = text.toLowerCase()
   const marks                     = []
@@ -293,13 +315,19 @@ export function histFilters(raw         )              {
   }
 }
 
-export function newSkills                    (list              , now        )      {
+export function newSkills                      (list              , now        )      {
   const given = list.filter((s) => s.installedFrom === 'file')
   const since = new Date(now - 30 * 86_400_000).toISOString()
   const text = (a        , b        ) => (a < b ? -1 : a > b ? 1 : 0)
   return (given.length ? given : list.filter((s) => (s.installedAt ?? '') >= since)).toSorted((a, b) =>
     text(b.installedAt ?? '', a.installedAt ?? ''),
   )
+}
+
+export function panelLang(host        , saved        , browser        )         {
+  if (host === 'en' || host === 'zh') return host
+  if (saved === 'en' || saved === 'zh') return saved
+  return /^zh/i.test(browser || '') ? 'zh' : 'en'
 }
 
 export function rowSkills 
@@ -310,40 +338,6 @@ export function rowSkills
     .filter((c) => c.count || tied(c))
     .sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0) || tied(b) - tied(a))
     .slice(0, max)
-}
-
-export function skillRows                    (
-  list              ,
-  o                                                               ,
-)                              {
-  const calls = o.order?.known ? o.order.calls : {}
-  const can = (f                               ) =>
-    Boolean(f?.invocation) && f?.state !== 'missing' && f?.state !== 'off'
-  const text = (a        , b        ) => (a < b ? -1 : a > b ? 1 : 0)
-  const words = (o.words ?? []).map((w) => w.toLowerCase().replace(/^[/$](?=.)/, '')).filter(Boolean)
-  const rank = (s   ) => {
-    const name = s.name.toLowerCase()
-    if (!words.length || name === words[0]) return 0
-    const all = [name, s.scene, s.hint, s.note].join('\n').toLowerCase()
-    if (!words.every((w) => all.includes(w))) return -1
-    return name.startsWith(words[0] ) ? 1 : words.every((w) => name.includes(w)) ? 2 : 3
-  }
-  return list
-    .map((s) => ({
-      s,
-      usable: Object.values(s.families).some(can),
-      at: rank(s),
-    }))
-    .filter((x) => x.at >= 0)
-    .sort(
-      (a, b) =>
-        Number(b.usable) - Number(a.usable) ||
-        a.at - b.at ||
-        (calls[b.s.name]?.count ?? 0) - (calls[a.s.name]?.count ?? 0) ||
-        text(b.s.installedAt ?? '', a.s.installedAt ?? '') ||
-        text(a.s.name, b.s.name),
-    )
-    .map(({ s, usable }) => ({ s, usable }))
 }
 
 export const BUILTIN_LOGOS = {

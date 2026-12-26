@@ -1,0 +1,77 @@
+# ADR-0139: One click puts a skill's call where the user types
+
+Date: 2026-12-26. Status: accepted. Supersedes ADR-0138. Replaces ADR-0135 §3, §4, §7 and the panel part of §8, and ADR-0136 §2.
+
+Architecture snapshot: [docs/architecture/2026-12-26-orca-skills-panel.md](../architecture/2026-12-26-orca-skills-panel.md)
+
+## Context
+
+The job is: find a skill, click it, and its call is in the input the user is typing in. ADR-0135, 0137 and 0138 each worked around one gap: Orca's public API does not say which tab is in front. So they guessed it, then asked the user, then only copied, and each time the panel grew: four tabs that show the same skills, a stack with its own order, a pill at the bottom, a second button that types only in workspaces with one terminal and no Chat, notices. A user had to learn the panel before it saved a paste.
+
+Measured with Orca 1.4.322, Claude Code 2.1.358 and Codex 0.180.0 on macOS on 2026-12-26, in an Orca with its own profile:
+
+| Question | Result |
+|---|---|
+| Which tab is in front? | `session.tabs.list`, the call Orca's own CLI makes, names the active tab of the workspace, its type, its terminal and whether that terminal is drawn as a Chat. The public answers (`terminal list --include-visual-layouts`, `terminal show`, `agent list`) are the same, field for field, in both of these views |
+| Does it matter? | Yes. A terminal drawn as a Chat accepts `terminal send`, and the text lands in an input the user cannot see |
+| Call typed after text the user wrote, twice in a row, with typing going on | Claude Code and Codex: added at the cursor, one space between, nothing lost |
+| Can the keyboard go back to a Chat? | Yes. A plugin has no call for it, but when the pressed control is drawn anew the focus leaves the panel, and Orca gives the next key to the Chat (650 of 650) |
+| Can the shortcut put the keyboard into the panel's search box? | No, with an HTML panel or a components one (0 of 5). `Input` takes no focus, `plugins.open` takes only the panel, and Orca has no list of its own a plugin could open |
+
+## Decision
+
+1. **One click, one result.** What is in front at the click decides:
+
+   | In front | What a click does |
+   |---|---|
+   | An AI in a terminal | Types the call and one space at the cursor, never Enter, and focuses the terminal. Says nothing, as the text is there to see |
+   | An Orca Chat, or a terminal drawn as one | Copies, gives the keyboard back, and the row says `Copied. Press ⌘V.` |
+   | A page, a file, or anything unclear | Copies, and the row says `Copied` |
+   | An AI that asks something, a menu or anything else sideby does not know as the AI's input, a shell | Copies, and the row says why nothing was typed |
+
+   The call is always copied too, after the typing, so the click never waits for it. There is no target to pick, no stack and no notice outside the row. Several skills are several clicks, and they land in the order of the clicks. Two presses of one row within half a second, a double click to macOS, are one.
+2. **The tab in front comes from Orca's own client.** `mods/orca/src/front.mjs` loads `out/cli/runtime/client.js` from the running Orca and keeps it: the calls Orca's CLI makes, without starting it. Orca's client finds and holds its own token; sideby never reads it. These calls are not a public contract, which is why ADR-0137 refused them. Three things answer that: the public API cannot tell the case that does harm; the answer is never kept: it is asked at the click and again right before the keys, and when the user has gone to another tab, view or AI in between, or 2 seconds have passed, the call is only copied; and typing needs every field to be there and to say so. A field that is missing, new or contradicting, or a client that is gone, means copying (`frontOf`, with its table of cases in `worker.test.mjs`). There is no second way to guess from public answers.
+3. **sideby still decides the text and whether it may be typed.** The panel names a skill, never a text. The bridge (`skills.add`, `holdSkill` in `src/core/skill-send.ts`) builds the call from sideby's own list for that Account and folder, checks that the Host's input box is on the screen and nothing else takes the keys, and holds the terminal's lock, shared with follow-up skills and `sessions restart`, until the worker says what came of it (`skills.typed`, or 5 seconds). The input may hold text, as nothing is submitted. An answer that does not say whether it was typed is said to be unclear and is not tried again. Orca often gives no draft for either Host, so the screen decides: Claude Code's input has a line above and one below, a question has none below; under Codex's input nothing starts at the edge and no line names the esc key, while its menus, views and the shell it leaves do. Where Orca names no AI for a terminal, sideby's own listing counts only while that program still runs.
+4. **A panel of its own, made of Orca's components.** "sideby Skills" is a second panel of the same plugin; the sessions panel keeps History and Running. From the top: a search box; the flow of the hint file, or without one the skills used most; the six installed last, which can be folded. Typing replaces all of that with one list over names, descriptions, flow steps and scenes. `Mod+Alt+K` opens it.
+5. **Both forms on the row.** The row shows the call of the AI in front, or the usual one when none is known. When another AI writes it with another sign, a small grey `$` or `/` stands at the end of the row: it only copies that form, whatever is in front, says which (`Copied $deploy`), and gives the keyboard back like any click. So do `+N`, Hide and the other buttons.
+6. **The plugin speaks the Panel's language.** Both panels follow config `panel.language`, else Orca's or the system's. A change shows the next time a panel opens, within a minute. ADR-0138's guess from the text of the hint file is gone.
+7. **What it shows at once.** Orca keeps the last list of each workspace, so the panel opens with its rows; the worker answers from memory, reads the folders again behind that, and sends a list only when it differs. Only the last request counts, so a slow folder cannot show in the workspace the user went on to, and a list without use counts never replaces one that is in their order. While the panel is visible it asks every 2 seconds which AI is in front (about 2 ms, no program started), as Orca sends no event for a change of tab.
+
+Measured the same day with 128 skills, 20 to 25 times each and 75 times for Claude Code (median, worst):
+
+| | Before | Now |
+|---|---|---|
+| Click to text in the terminal | about 240 ms, on a second button | 40, 113 ms (Claude Code; the next slowest 72); 49, 62 ms (Codex) |
+| Click to keyboard back in the terminal | about 240 ms | 25, 99 ms; 26, 39 ms |
+| Click to keyboard back in a Chat | not given back | 9, 11 ms |
+| Shortcut to rows on the screen | 131, 146 ms | 105, 117 ms |
+| Key in the search to the new list | | 22, 43 ms |
+| Other workspace to its own list | | 30, 47 ms |
+
+This changes how a click works in Orca, so it adds no CLI command: `sideby skills list` shows the same list, and an AI writes to a session with `sideby send`.
+
+## Considered
+
+- **An HTML panel, as before.** Its focus sits in a frame of its own: giving the keyboard back needs a detour through hiding and showing the panel, which can be seen, and it needs its own controls, themes and states (1,320 lines and 820 of CSS, against 390 and none). Orca's components cannot draw the thin line between step numbers. That is not worth a frame.
+- **Pressing ⌘V for the user through the system.** It needs the Accessibility permission, and goes to whatever has the focus at that moment.
+- **`orca agent send` to a Chat.** It submits, and drops what the user has written or attached.
+- **The public `terminal.sendText`.** It needs one more permission for the plugin and still does not say how the terminal is drawn.
+- **Guessing from public answers when Orca's client is missing.** They cannot exclude a terminal drawn as a Chat.
+- **The second form as a button.** Orca draws every small button in its strongest colour, and one on each row was the loudest thing in the panel. A grey sign in a small list item is quiet; it has no tooltip, so the row says what was copied.
+- **Keeping the cheat sheet as a view.** Its groups are the scenes of the same skills. Their names are found by the search.
+
+## Limits
+
+- In a Chat the user presses `⌘V`; Orca has no way to fill its input.
+- After the shortcut the keyboard stays in the AI until the user clicks the search box.
+- No arrow keys from the search box into the list: `Input` reports its text and Enter, and no other key. Enter takes the first match.
+- Presses on different rows less than about 50 ms apart: Orca itself may drop one.
+- A program that ends in the instant between the look and the keys leaves the call in the shell's line, never run. Killed from outside, Codex's old screen passes for its input for about 30 ms.
+- Several skills in one message work where the Host takes them (Claude Code does); sideby adds them as written.
+- A new Orca that changes these calls turns typing into copying until the plugin is updated.
+- Seen but not solved: a trailing space the user typed cannot be read from the screen, so a call after it may stand behind two spaces. After sideby's own call there is one.
+
+## Consequences
+
+- Orca counts a new panel as more access (tried with `orca plugin update` on 2026-12-26), so this update asks the user to approve the plugin once more. The permissions are the same as before.
+- Typing needs a sideby and a plugin of this version. With an older one of either, a click copies and types nothing; a sideby without `skills.list` makes the panel say to update. **Try again** starts sideby anew, so an update needs no restart of Orca.

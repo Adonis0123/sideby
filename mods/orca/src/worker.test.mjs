@@ -1,8 +1,6 @@
 // ADR-0088: unit tests for the Orca worker (run via `orca plugin test mods/orca`).
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { afterEach, assert, mockHost, mountWorker, test } from 'orca/testing'
+import { frontOf } from './front.mjs'
 import * as main from './worker.mjs'
 
 let activeWorker
@@ -1991,303 +1989,277 @@ test('a waiting row offers its follow-up skills after the list is out, and a cli
   assert.equal((await click()).reason, 'old')
 })
 
-test('skills.copy stacks validated Host calls with a trailing space, and skills.list tracks workspace switches (ADR-0135, ADR-0138)', async () => {
-  const copied = []
-  const listed = []
-  const claude = (more) => ({ claude: { state: 'listed', ...more } })
+// ADR-0139: `session.tabs.list` as Orca 1.4.322 answers it. `f` is a terminal drawn as a Chat, which still takes
+// keys into an input the user cannot see.
+const orcaTab = (more) => ({
+  type: 'terminal',
+  id: 'tab_a::leaf_a',
+  terminal: 'term_a',
+  isActive: true,
+  viewMode: 'terminal',
+  parentLayout: { activeLeafId: 'leaf_a' },
+  agentStatus: { agentType: 'claude', state: 'done' },
+  ...more,
+})
+const inFront = (tab, more) => ({
+  worktree: 'repo::/repo/one',
+  activeTabId: tab.id,
+  activeTabType: tab.type,
+  tabs: [orcaTab({ id: 'tab_z::leaf_z', terminal: 'term_z', isActive: false }), tab],
+  ...more,
+})
+
+test('only a terminal the user sees as one is typed into (ADR-0139)', () => {
+  const chat = { type: 'agent-session', id: 'chat_a', agent: 'codex' }
+  const typed = { kind: 'terminal', terminal: 'term_a', agent: 'claude', asks: false }
+  const other = { kind: 'other' }
+  const cases = [
+    ['a terminal', inFront(orcaTab()), typed],
+    ['no view named is the terminal', inFront(orcaTab({ viewMode: undefined })), typed],
+    [
+      'the AI waits',
+      inFront(orcaTab({ agentStatus: { agentType: 'claude', state: 'waiting' } })),
+      { ...typed, asks: true },
+    ],
+    ['the AI ended', inFront(orcaTab({ agentStatus: { state: 'done' } })), { ...typed, agent: '' }],
+    ['no status', inFront(orcaTab({ agentStatus: undefined })), { ...typed, agent: undefined }],
+    ['f: drawn as a Chat', inFront(orcaTab({ viewMode: 'chat' })), { kind: 'chat', agent: 'claude' }],
+    [
+      'f: a Chat pane',
+      inFront(orcaTab({ parentLayout: { chatLeafId: 'leaf_a' } })),
+      { kind: 'chat', agent: 'claude' },
+    ],
+    ['an Orca Chat', inFront(chat), { kind: 'chat', agent: 'codex' }],
+    ['a view of tomorrow', inFront(orcaTab({ viewMode: 'split' })), other],
+    ['no layout', inFront(orcaTab({ parentLayout: undefined })), other],
+    ['not the active pane', inFront(orcaTab({ isActive: undefined })), other],
+    ['a terminal the public API does not list', inFront(orcaTab({ terminal: 'term_x' })), other],
+    ['no handle', inFront(orcaTab({ terminal: undefined })), other],
+    ['a browser', inFront({ type: 'browser', id: 'web' }), other],
+    ['the types disagree', inFront(orcaTab(), { activeTabType: 'editor' }), other],
+    ['two tabs with the id', inFront(orcaTab(), { tabs: [orcaTab(), orcaTab()] }), other],
+    ['nothing in front', inFront(orcaTab(), { activeTabId: null }), other],
+    ['no tabs', { activeTabId: undefined, tabs: [{}] }, other],
+    ['no answer', null, other],
+  ]
+  for (const [what, snap, want] of cases) assert.deepEqual(frontOf(snap, ['term_a', 'term_z']), want, what)
+})
+
+test('a click types the call of the AI in front and copies it after; anywhere else it only copies (ADR-0139)', async () => {
+  const done = []
+  let snap = inFront(orcaTab())
+  let hold = { text: '/deploy ' }
+  let send = { send: { accepted: true } }
+  let clear = false
+  let whileAsking = () => {}
+  const sessions = []
+  main.setWorkerDepsForTest({
+    readSessions: async () => ({ sessions, error: null }),
+    readOrcaCliAgents: async () => [],
+    readOrcaChats: async () => null,
+    copyText: async (t) => done.push(`copy ${t}`) > 0,
+    skillUsage: async () => ({ ok: true, data: { calls: {} } }),
+    listSkills: async () => ({
+      ok: true,
+      data: {
+        skills: [
+          {
+            name: 'deploy',
+            families: {
+              claude: { state: 'listed', invocation: '/deploy' },
+              codex: { state: 'listed', invocation: '$deploy' },
+            },
+          },
+          { name: 'ship', families: { claude: { state: 'listed', invocation: '/ship' } } },
+          { name: 'odd', families: { claude: { state: 'listed', invocation: 'rm -rf x' } } },
+          { name: 'hidden', families: { claude: { state: 'off', invocation: '/hidden' } } },
+        ],
+      },
+    }),
+    askOrca: async (method, params, onError) => {
+      if (method === 'session.tabs.list') return snap
+      if (method === 'terminal.read') return { terminal: { tail: [] } }
+      if (method === 'terminal.focus') return done.push(`focus ${params.terminal}`)
+      done.push(`type ${params.terminal} ${params.text}${params.enter || params.interrupt ? '!' : ''}`)
+      if (!send) onError({ clear })
+      return send
+    },
+    addSkill: async (p) => {
+      done.push(`ask ${p.family} ${p.name}`)
+      whileAsking()
+      return { ok: true, data: hold }
+    },
+    skillTyped: async ({ typed }) => void done.push(`typed ${typed}`),
+    pollIntervalMs: 0,
+  })
+  const terminals = [{ id: 'term_a' }, { id: 'term_b' }]
+  const host = mockHost({
+    results: {
+      'workspace.readContext': { workspaceId: 'ws-1', branch: 'main', displayName: 'app', terminals },
+      'agents.list': { agents: [] },
+    },
+  })
+  activeWorker = await mountWorker(main, { host })
+  assert.deepEqual(
+    (await ask('skills.list')).skills.map((s) => s.name),
+    ['deploy', 'ship'],
+  )
+  const click = async (input = { name: 'deploy' }, method = 'skills.use') => {
+    done.length = 0
+    const { say } = await ask(method, input)
+    return [say, ...done]
+  }
+  const ok = ['ask claude deploy', 'type term_a /deploy ', 'typed true', 'focus term_a', 'copy /deploy ']
+  assert.deepEqual(await click({ name: 'deploy', text: 'rm -rf x', terminal: 'term_z' }), [null, ...ok])
+
+  const tried = ['ask claude deploy', 'type term_a /deploy ', 'typed false', 'focus term_a', 'copy /deploy ']
+  send = null
+  assert.deepEqual(await click(), ['no-answer', ...tried], 'it may be there, so no second try')
+  clear = true
+  assert.deepEqual(await click(), ['paste', ...tried])
+  hold = { reason: 'screen-unreadable' }
+  assert.deepEqual(await click(), ['screen-unreadable', 'ask claude deploy', 'focus term_a', 'copy /deploy '])
+
+  // WHY: between the look and the keys the user may go on; a terminal nobody looks at any more gets none.
+  hold = { text: '/deploy ' }
+  send = { send: { accepted: true } }
+  const left = ['ask claude deploy', 'typed false']
+  const moves = [
+    [
+      { agentStatus: { agentType: 'claude', state: 'waiting' } },
+      'waits-for-you',
+      'focus term_a',
+      'copy /deploy ',
+    ],
+    [{ agentStatus: { state: 'done' } }, 'no-host', 'focus term_a', 'copy /deploy '],
+    [{ agentStatus: { agentType: 'codex', state: 'done' } }, 'copied', 'focus term_a', 'copy $deploy '],
+    [{ terminal: 'term_b' }, 'copied', 'focus term_b', 'copy /deploy '],
+    [{ viewMode: 'chat' }, 'paste', 'copy /deploy '],
+  ]
+  for (const [more, say, ...then] of moves) {
+    snap = inFront(orcaTab())
+    whileAsking = () => {
+      snap = inFront(orcaTab(more))
+    }
+    assert.deepEqual(await click(), [say, ...left, ...then], JSON.stringify(more))
+  }
+  whileAsking = () => {}
+  snap = inFront(orcaTab())
+  done.length = 0
+  await Promise.all(['deploy', 'ship', 'deploy'].map((name) => ask('skills.use', { name })))
+  assert.deepEqual(
+    done.filter((d) => /^(ask|typed)/.test(d)),
+    ['deploy', 'ship', 'deploy'].flatMap((name) => [`ask claude ${name}`, 'typed true']),
+    'quick clicks land one after another',
+  )
+
+  assert.deepEqual(
+    await click({ name: 'deploy', family: 'codex' }, 'skills.copy'),
+    ['copied', 'copy $deploy ', 'focus term_a'],
+    'the other form is never typed',
+  )
+
+  const only = async (tab, want) => {
+    snap = tab && inFront(tab)
+    assert.deepEqual(await click(), want)
+  }
+  const waits = { agentStatus: { agentType: 'claude', state: 'waiting' } }
+  await only(orcaTab(waits), ['waits-for-you', 'focus term_a', 'copy /deploy '])
+  const ended = ['no-host', 'focus term_a', 'copy /deploy ']
+  await only(orcaTab({ agentStatus: { state: 'done' } }), ended)
+  for (const [pid, want] of [
+    [process.pid, [null, ...ok]],
+    [2 ** 30, ended],
+  ]) {
+    sessions.splice(0, 1, {
+      account: 'claude',
+      family: 'claude',
+      orcaTerminal: 'term_a',
+      status: 'idle',
+      pid,
+    })
+    await ask('sessions.refresh')
+    await only(orcaTab({ agentStatus: undefined }), want)
+  }
+  await only(orcaTab({ viewMode: 'chat' }), ['paste', 'copy /deploy '])
+  await only({ type: 'agent-session', id: 'chat_a', agent: 'codex' }, ['paste', 'copy $deploy '])
+  await only({ type: 'browser', id: 'web' }, ['copied', 'copy /deploy '])
+  await only(null, ['copied', 'copy /deploy '])
+
+  assert.deepEqual(await click({ name: 'deploy', family: 'codex' }, 'skills.copy'), [
+    'copied',
+    'copy $deploy ',
+  ])
+  for (const name of ['odd', 'hidden', 'absent', 7]) {
+    assert.deepEqual(await click({ name }), ['not-copied'])
+    assert.deepEqual(await click({ name, family: 'claude' }, 'skills.copy'), ['not-copied'])
+  }
+})
+
+test('a slow count or a slow folder never takes the place of the list in front (ADR-0139)', async () => {
+  const count = []
+  const later = () => new Promise((done) => count.push(done))
+  let go
+  const slow = new Promise((done) => {
+    go = done
+  })
+  let folder = '/repo/one'
   main.setWorkerDepsForTest({
     readSessions: async () => ({ sessions: [], error: null }),
     readOrcaCliAgents: async () => [],
     readOrcaChats: async () => null,
-    copyText: async (t) => copied.push(t) > 0,
-    skillUsage: async (names) => ({
-      ok: true,
-      data: { known: true, calls: { [names[0]]: { count: 1, last: 2 } } },
-    }),
-    listSkills: async (params) => {
-      listed.push(params)
+    askOrca: async () => ({ worktree: `repo::${folder}`, tabs: [] }),
+    skillUsage: later,
+    listSkills: async ({ cwd }) => {
+      if (cwd === '/repo/slow') await slow
+      const names = cwd === '/repo/two' ? ['two'] : ['one', 'most']
+      const claude = (name) => ({ state: 'listed', invocation: `/${name}` })
       return {
         ok: true,
-        data: {
-          families: [
-            { id: 'claude', title: 'Claude Code', known: true, lookedIn: ['~/.claude/skills'] },
-            { id: 'codex', title: 'Codex', known: true, lookedIn: ['~/.codex/skills'] },
-            { id: 'pi', title: 'pi', known: true, lookedIn: ['~/.pi/skills'] },
-          ],
-          skills: [
-            {
-              name: 'deploy',
-              origins: ['~/.claude/skills/deploy'],
-              families: {
-                ...claude({ invocation: '/deploy' }),
-                codex: { state: 'listed', invocation: '$deploy' },
-              },
-            },
-            {
-              name: 'plan',
-              families: {
-                pi: { state: 'listed', invocation: '/skill:plan' },
-                ...claude({ invocation: '/plan' }),
-              },
-            },
-            {
-              name: 'pi-only',
-              families: { pi: { state: 'listed', invocation: '/skill:pi-only' } },
-            },
-            { name: 'odd', families: claude({ invocation: 'rm -rf x' }) },
-            { name: 'hidden', families: { claude: { state: 'off', why: 'scope', invocation: '/hidden' } } },
-          ],
-          flow: [{ branch: 'Code', steps: [{ step: 1, nodes: [{ label: 'Ship', skills: ['deploy'] }] }] }],
-          problems: [],
-        },
+        data: { skills: names.map((name) => ({ name, families: { claude: claude(name) } })) },
       }
     },
     pollIntervalMs: 0,
   })
   const host = mockHost({
     results: {
-      'workspace.readContext': {
-        workspaceId: 'ws-1',
-        branch: 'main',
-        displayName: 'app',
-        terminals: [],
-      },
-      'workspace.list': {
-        workspaces: [
-          { id: 'ws-1', kind: 'worktree', name: 'app', path: '/repo/one', branch: 'main', hostId: 'local' },
-          { id: 'ws-2', kind: 'worktree', name: 'app', path: '/repo/two', branch: 'main', hostId: 'local' },
-        ],
-        truncated: false,
-      },
+      'workspace.readContext': { workspaceId: 'ws-1', branch: 'main', displayName: 'app', terminals: [] },
       'agents.list': { agents: [] },
     },
   })
   activeWorker = await mountWorker(main, { host })
-  const list = await ask('skills.list')
-  assert.deepEqual(listed, [{ cwd: '/repo/one', all: true }])
-  assert.doesNotMatch(JSON.stringify(list), /\.claude\/skills/)
-  assert.deepEqual([list.flow.length, list.scenes, list.flowIntro, list.hintsBroken], [1, [], '', false])
-  assert.deepEqual((await ask('skills.usage')).calls, { deploy: { count: 1, last: 2 } })
+  const names = (list) => list.skills.map((s) => s.name)
+  const settle = () => new Promise((done) => setImmediate(done))
+  const posts = () => activeWorker.posts.filter((p) => p.event === 'skills.list').map((p) => names(p.payload))
+  const used = { ok: true, data: { calls: { most: { score: 2 } } } }
 
-  const copy = (more) => ask('skills.copy', { name: 'deploy', family: 'claude', text: 'x', ...more })
-  assert.deepEqual(await copy(), { ok: true, copied: true, text: '/deploy', clipText: '/deploy ' })
-  assert.deepEqual(
-    await ask('skills.copy', { names: ['plan', 'deploy', 'plan'], family: 'claude', text: 'ignored' }),
-    { ok: true, copied: true, text: '/plan /deploy', clipText: '/plan /deploy ' },
-  )
-  assert.deepEqual(await ask('skills.copy', { names: ['plan', 'deploy'], family: 'codex' }), {
-    ok: true,
-    copied: true,
-    text: '/plan $deploy',
-    clipText: '/plan $deploy ',
-  })
-  assert.deepEqual(await ask('skills.copy', { names: ['pi-only'] }), {
-    ok: true,
-    copied: true,
-    text: '/skill:pi-only',
-    clipText: '/skill:pi-only ',
-  })
-  for (const more of [
-    { name: 'odd' },
-    { name: 'hidden' },
-    { name: 'absent' },
-    { names: ['deploy', 'hidden'] },
-    { names: [] },
-    { names: ['a', 'b', 'c', 'd', 'e', 'f', 'g'] },
-    { name: 7 },
-  ])
-    assert.equal((await copy(more)).ok, false)
-  assert.deepEqual(copied, ['/deploy ', '/plan /deploy ', '/plan $deploy ', '/skill:pi-only '])
-
-  // ADR-0138: switching between two workspaces with the same displayName still posts `sessions.updated` and reloads `cwd`.
-  const postsBefore = activeWorker.posts.filter((p) => p.event === 'sessions.updated').length
-  host.respond('workspace.readContext', {
-    workspaceId: 'ws-2',
-    branch: 'main',
-    displayName: 'app',
-    terminals: [],
-  })
+  const first = ask('skills.list')
+  while (!count.length) await settle()
+  count.shift()(used)
+  assert.deepEqual(names(await first), ['most', 'one'])
+  assert.deepEqual(names(await ask('skills.list')), ['most', 'one'], 'kept in its order while the count runs')
+  count.shift()({ ok: false })
+  await settle()
   await ask('skills.list')
-  assert.deepEqual(listed.at(-1), { cwd: '/repo/two', all: true })
-  const updatedPosts = activeWorker.posts.filter((p) => p.event === 'sessions.updated')
-  assert.ok(updatedPosts.length > postsBefore)
-  assert.equal(updatedPosts.at(-1).payload.workspacePath, '/repo/two')
-})
+  while (!count.length) await settle()
+  count.shift()({ ok: true, data: { known: false, calls: {} } })
+  await settle()
+  assert.deepEqual(posts(), [], 'and after a count that failed or was not ready')
 
-test('skills.front scopes Chats to the focused workspace without guessing, and skills.add inserts stacked calls into the sole terminal (ADR-0135, ADR-0138)', async () => {
-  const pane = (n) => ({ type: 'terminal', handle: `term_${n}`, leafId: `leaf_${n}` })
-  const tab = (n, panes = pane(n)) => ({ tabId: `tab_${n}`, activeLeafId: `leaf_${n}`, panes })
-  const group = (n, ...tabs) => ({ type: 'group', activeTabId: `tab_${n}`, tabs })
-  const elsewhere = { worktreeId: 'repo::/other', root: group('c', tab('c')) }
-  const layouts = (root) => [elsewhere, { worktreeId: 'repo::/work', root }]
-  const ids = ['term_a', 'term_b']
-  const split = { type: 'split', first: pane('a'), second: pane('b') }
-  assert.deepEqual(main.frontTerminals(layouts(group('b', tab('a'), tab('b'))), ids), ['term_b'])
-  assert.deepEqual(main.frontTerminals(layouts(group('a', tab('a', split))), ids), ['term_a'])
-  assert.deepEqual(main.frontTerminals(null, ids), [])
-  const two = { type: 'split', children: [group('a', tab('a')), group('b', tab('b'))] }
-
-  let root = group('a', tab('a'), tab('b'))
-  let sessionsList = [live('a')]
-  let oldBridgeMode = false
-  const added = []
-  const shown = []
-  let chats = []
-  const chat = (id, agent, updatedAt) => ({
-    orcaSessionId: id,
-    kind: 'chat',
-    hostId: 'local',
-    agent,
-    state: 'done',
-    title: `Talk ${id}`,
-    worktreeId: 'identity:ws',
-    updatedAt,
-  })
-  function live(n) {
-    return {
-      sessionId: `s-${n}`,
-      account: 'claude:work',
-      family: 'claude',
-      title: `Chat ${n}`,
-      status: 'idle',
-      cwd: '/work',
-      orcaTerminal: `term_${n}`,
-    }
-  }
-  main.setWorkerDepsForTest({
-    readSessions: async () => ({ sessions: sessionsList, error: null }),
-    readOrcaCliAgents: async () => chats,
-    cliAgentsCacheMs: 0,
-    sessionsReuseMs: 0,
-    readOrcaChats: async () => null,
-    readOrcaLayouts: async () => layouts(root),
-    openInOrca: async (target) => {
-      shown.push(target.handle)
-      return { ok: true }
-    },
-    addSkill: async (params) => {
-      if (oldBridgeMode && !params.name) {
-        return { ok: false, begun: false, error: '"name", "sessionId" and "account" are required' }
-      }
-      added.push(params)
-      const calls = (params.names ?? [params.name]).map((n) => `/${n}`).join(' ')
-      return { ok: true, data: { session: { outcome: 'added', text: calls } } }
-    },
-    pollIntervalMs: 0,
-  })
-  const host = mockHost({
-    results: {
-      'workspace.readContext': {
-        workspaceId: 'identity:ws',
-        branch: 'main',
-        displayName: 'app',
-        terminals: ids.map((id) => ({ id, title: '' })),
-      },
-      'agents.list': { agents: [] },
-    },
-  })
-  activeWorker = await mountWorker(main, { host })
-  const firstFront = await ask('skills.front')
-  assert.deepEqual(
-    [firstFront.front?.family, firstFront.front?.title, firstFront.terminal?.title, firstFront.chatCount],
-    ['claude', 'Chat a', 'Chat a', 0],
-  )
-  assert.doesNotMatch(JSON.stringify(firstFront), /claude:work|term_a/)
-  // ADR-0138: every `agents.list` call must scope strictly to `{ workspaceId }` so cross-workspace Chats never leak in.
-  for (const arg of host.callsOf('agents.list')) {
-    assert.deepEqual(arg, { workspaceId: 'identity:ws' })
-  }
-
-  const open = await ask('sessions.open', {
-    sessionId: firstFront.terminal.sessionId,
-    ref: firstFront.terminal.ref,
-  })
-  assert.deepEqual([open.ok, open.kind, shown.splice(0)], [true, 'tab', ['term_a']])
-
-  const add = (input = { name: 'deploy' }) => ask('skills.add', input)
-  assert.deepEqual(await add({ names: ['plan', 'deploy', 'plan'], key: firstFront.front.key }), {
-    ok: true,
-    key: firstFront.terminal.key,
-    title: 'Chat a',
-    outcome: 'added',
-    reason: '',
-    text: '/plan /deploy',
-    after: false,
-  })
-  assert.equal((await add({ names: ['deploy'], key: 'stale-key' })).reason, 'changed')
-  assert.equal((await add({ names: ['a', 'b', 'c', 'd', 'e', 'f', 'g'] })).reason, 'no-skill')
-
-  // ADR-0138: an older bridge without `names` support rejects >1 stacked skill before typing anything (`reason: 'old'`).
-  oldBridgeMode = true
-  const oldMulti = await add({ names: ['plan', 'deploy'] })
-  assert.deepEqual([oldMulti.outcome, oldMulti.reason], ['failed', 'old'])
-  oldBridgeMode = false
-
-  // ADR-0138: two live terminal sessions in one tab group hide `front` and skip `skills.add` (`shared-terminal`).
-  sessionsList = [live('a'), live('b')]
-  await ask('sessions.refresh')
-  const twoTabsFront = await ask('skills.front')
-  assert.deepEqual([twoTabsFront.front, twoTabsFront.terminal], [null, null])
-  assert.equal((await add()).reason, 'shared-terminal')
-
-  root = two
-  assert.equal((await add()).reason, 'shared-terminal')
-  const sides = await ask('skills.front')
-  assert.deepEqual([sides.front, sides.terminal], [null, null], 'two side by side: neither is sole terminal')
-
-  // ADR-0138: Chats in the same workspace clear `front` AND refuse `skills.add` (`has-chat`), while cross-workspace Chats do not.
-  sessionsList = [live('a')]
-  await ask('sessions.refresh')
-  root = group('a', tab('a'))
-  const only = chat('c0', 'claude', 1)
-  chats = [{ ...only, worktreeId: 'repo::/other' }]
-  const crossWs = await ask('skills.front')
-  assert.deepEqual(
-    [crossWs.front?.title, crossWs.terminal?.title, crossWs.chatCount],
-    ['Chat a', 'Chat a', 0],
-    'a Chat from another workspace never inflates chatCount',
-  )
-
-  chats = [
-    { ...only, worktreeId: 'repo::/work' },
-    chat('c1', 'antigravity', 5),
-    chat('bot-group-member-1', 'claude', 20),
-  ]
-  const withChats = await ask('skills.front')
-  assert.deepEqual(
-    [withChats.front, withChats.terminal?.title, withChats.chatCount, withChats.silent],
-    [null, 'Chat a', 2, false],
-  )
-  const blockedByChat = await add({ names: ['plan', 'deploy'] })
-  assert.deepEqual([blockedByChat.outcome, blockedByChat.reason], ['skipped', 'has-chat'])
-
-  chats = null
-  const silentFront = await ask('skills.front')
-  assert.deepEqual([silentFront.front, silentFront.silent], [null, true])
-  assert.equal((await add()).reason, 'orca-silent')
-  root = null
-  chats = []
-  assert.equal((await add()).reason, 'no-chat')
-
-  assert.deepEqual(added, [{ names: ['plan', 'deploy'], sessionId: 's-a', account: 'claude:work' }])
-
-  // ADR-0135: a bridge that ends after it took the call may have typed it, so the panel must not offer a copy.
-  const dir = mkdtempSync(join(tmpdir(), 'sideby-bridge-'))
-  const before = process.env.SIDEBY_BIN
-  try {
-    process.env.SIDEBY_BIN = join(dir, 'sideby')
-    writeFileSync(process.env.SIDEBY_BIN, '#!/bin/sh\nread -r line\nexit 0\n', { mode: 0o755 })
-    main.setWorkerDepsForTest({
-      readSessions: async () => ({ sessions: [live('a')], error: null }),
-      readOrcaCliAgents: async () => [],
-      readOrcaChats: async () => null,
-      readOrcaLayouts: async () => layouts(group('a', tab('a'))),
-      pollIntervalMs: 0,
-    })
-    assert.equal((await add()).outcome, 'unconfirmed')
-  } finally {
-    if (before === undefined) delete process.env.SIDEBY_BIN
-    else process.env.SIDEBY_BIN = before
-    rmSync(dir, { recursive: true, force: true })
-  }
+  await ask('skills.list')
+  while (!count.length) await settle()
+  const late = count.shift()
+  folder = '/repo/slow'
+  const old = ask('skills.list')
+  await settle()
+  folder = '/repo/two'
+  const two = ask('skills.list')
+  while (!count.length) await settle()
+  count.shift()({ ok: true, data: { calls: {} } })
+  assert.deepEqual(names(await two), ['two'])
+  go()
+  assert.deepEqual(names(await old), ['two'], 'an older request answers with the newest list')
+  late({ ok: true, data: { calls: { one: { score: 9 } } } })
+  await settle()
+  assert.deepEqual(posts(), [], 'the folder the user left says nothing')
 })

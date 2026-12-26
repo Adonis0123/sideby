@@ -39,14 +39,18 @@ function boxAt(
   close: RegExp,
 ): ScreenState {
   for (let i = lines.length - 1; i > 0; i--)
-    if (open.test(lines[i]!) && upper.test(lines[i - 1]!))
-      return empty.test(lines[i]!) && close.test(lines[i + 1] ?? '') ? 'empty' : 'typed'
+    if (open.test(lines[i]!) && upper.test(lines[i - 1]!)) {
+      if (empty.test(lines[i]!) && close.test(lines[i + 1] ?? '')) return 'empty'
+      return lines.slice(i + 1).some((l) => close.test(l)) ? 'typed' : 'unreadable'
+    }
   return 'unreadable'
 }
 const says = (lines: readonly string[], text: string) => lines.some((l) => l.includes(text))
 const LINE = /^\s*─{8,}$/
 // ADR-0136: Antigravity CLI 1.6.4 shows its mode as a grey text in an empty input for a while (2026-12-25).
 const AGY_EMPTY = /^\s*>\s*(Auto mode: .*\(shift\+tab to cycle\))?\s*$/
+
+const CODEX_ESC = /\besc (to )?(back|go back|close|cancel|exit)\b|\benter\b.*\besc\b/i
 
 const agents = (home: string) => join(home, '.agents', 'skills')
 
@@ -71,10 +75,16 @@ export const SKILL_HOSTS: readonly SkillHostRow[] = [
     invoke: (name) => `$${name}`,
     needs: 'description',
     honours: { manual: false, hidden: false },
-    // ADR-0136: Codex 0.180.0, 2026-12-25. It shows this hint only while its input is empty; any other line is not known.
+    // ADR-0136, ADR-0139: Codex 0.180.0, 2026-12-26. It shows this hint only while its input is empty. The same sign
+    // marks a row in its menus and an earlier prompt: under a prompt an answer starts at the edge, under the input
+    // nothing does. Menus, views (`/status`) and its find line, which takes the keys, name the esc key below.
     box: (lines, anyTurn) => {
       if (!anyTurn && says(lines, 'esc to interrupt')) return 'busy'
-      return lines.findLast((l) => /^›/.test(l)) === '› Ask Codex to do anything' ? 'empty' : 'unreadable'
+      const at = lines.findLastIndex((l) => /^›/.test(l))
+      const under = lines.slice(at + 1)
+      if (under.some((l) => /^\S/.test(l)) || CODEX_ESC.test(under.join(' '))) return 'unreadable'
+      if (lines[at] === '› Ask Codex to do anything') return 'empty'
+      return /^› (?!\d+\. )\S/.test(lines[at] ?? '') ? 'typed' : 'unreadable'
     },
   },
   // ADR-0135: the user guide Grok Build 2.0.25 installs, read on 2026-12-25; `grok inspect` in a throwaway HOME listed

@@ -32,6 +32,7 @@ import {
   enableOutcome,
   fileSize,
   findingSentence,
+  findSkills,
   fixPrompt,
   foldSkips,
   foldToolCalls,
@@ -98,7 +99,6 @@ import {
   sessionLabelParts,
   sessionRowShape,
   shortCwd,
-  skillRows,
   skillView,
   sortAccounts,
   sortMenu,
@@ -3928,23 +3928,18 @@ describe('skills (ADR-0135)', () => {
     assert.deepEqual(names(after), names(before), 'counts that arrive later move no row')
   })
 
-  it('lists every skill once, the most called first and what cannot be called last, and searches name, hint and scene', () => {
-    const find = (o: Parameters<typeof skillRows>[1]) => skillRows(list, o).map((x) => x.s.name)
-    assert.deepEqual(find({ order: used }), ['review', 'plan', 'deploy', 'code-review', 'gone'])
-    assert.deepEqual(
-      skillRows(list, {})
-        .filter((x) => !x.usable)
-        .map((x) => x.s.name),
-      ['gone'],
-    )
-    assert.deepEqual(find({ words: ['/Review'] }), ['review', 'code-review'])
-    assert.deepEqual(find({ words: ['ship', 'bugs'] }), ['review'])
-    assert.deepEqual(find({ words: ['nothing'] }), [])
-    const said = [row('a', { scene: 'Tidy the page' }), row('b', { note: 'Never twice' })]
-    assert.deepEqual(
-      ['tidy', 'twice'].map((w) => skillRows(said, { words: [w] })[0]?.s.name),
-      ['a', 'b'],
-    )
+  it('finds skills by name, then by a scene or step, then by their text (ADR-0139)', () => {
+    const said = [
+      row('b', { hint: 'After a 审查' }),
+      row('code-review', { tags: ['审查'] }),
+      row('review', { note: 'Never twice' }),
+    ]
+    const find = (q: string) => findSkills(said, q).map((s) => s.name)
+    assert.deepEqual(find(''), ['b', 'code-review', 'review'], 'the order of the list')
+    assert.deepEqual(find('/Review'), ['review', 'code-review'])
+    assert.deepEqual(find('审查'), ['code-review', 'b'])
+    assert.deepEqual(find('review twice'), ['review'])
+    assert.deepEqual(find('nothing'), [])
   })
 
   it('takes the days of the hint file for new skills, and only without any the folders of 30 days', () => {

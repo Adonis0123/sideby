@@ -1,6 +1,6 @@
 # ADR-0135: Show which skill fits what the user is doing, where they type
 
-Date: 2026-12-25. Status: accepted. Extends ADR-0106, ADR-0107, ADR-0120 (Skill Scopes, `repoSkills`). Amends ADR-0129 ("no new user-facing CLI command").
+Date: 2026-12-25. Status: accepted; the Orca view (§3, §4, §7, and where §8 puts the shortcut) is replaced by ADR-0139. Extends ADR-0106, ADR-0107, ADR-0120 (Skill Scopes, `repoSkills`). Amends ADR-0129 ("no new user-facing CLI command").
 
 ## Context
 

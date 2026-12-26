@@ -1078,6 +1078,11 @@ const en = {
   'br.others': 'Other browser users',
   'br.all': 'Browser users',
   'br.noChrome': 'Google Chrome has no data on this Mac yet. Open it once, or get it from google.com/chrome.',
+  'br.denied':
+    "sideby could not read Chrome's data: the system refused it, so the browser user of {ref} is not known. Your saved choices are still there.",
+  'br.unreadable':
+    "sideby could not read Chrome's data, so the browser user of {ref} is not known. Your saved choices are still there.",
+  'br.retry': 'Try again',
   'br.openIt': 'Open',
   'br.change': 'Change',
   'br.changeHint': 'Not the right browser user for {ref}? Choose another one',
@@ -3586,6 +3591,10 @@ const zh: Record<MessageKey, string> = {
   'br.others': '其他浏览器用户',
   'br.all': '浏览器用户',
   'br.noChrome': '这台 Mac 上还没有 Google Chrome 的数据。先打开一次 Chrome，或到 google.com/chrome 下载。',
+  'br.denied':
+    '系统不让 sideby 读取 Chrome 的数据，所以不知道 {ref} 登录在哪个浏览器用户里。你选过的都还在。',
+  'br.unreadable': '这次没读到 Chrome 的数据，所以不知道 {ref} 登录在哪个浏览器用户里。你选过的都还在。',
+  'br.retry': '重试',
   'br.openIt': '打开',
   'br.change': '更改',
   'br.changeHint': '{ref} 对应的浏览器用户不对？换一个',

@@ -83,7 +83,13 @@ The search index holds titles, projects, your prompts and the replies, never too
 
 The **Skills** page lists every skill you have, for every AI: when to use it and what to type. Click a call such as `/deploy` or `$deploy` to copy it. Type what you want to do in the search box, or narrow the list to the ones you call yourself (**Manual**), the ones you called lately (**Recent**) or the ones you added and never tried (**Not tried**). A skill that an AI does not load says why.
 
-In Orca, open the sideby panel and choose **Skills** (or press `Cmd+Alt+K`, `Ctrl+Alt+K` on Windows and Linux). It starts from what you are doing, split into four views: **Flow** (your own workflow steps plus the skills you added last), **Cheat sheet** (grouped by kind of work), **All** (every skill in one list, the ones you use most first), and **New** (by date, with an arrow for notes). Click any skill—or several in a row, up to six—to stack and copy `/s1 /s2 … ` at once; a slim pill at the bottom shows what is copied (click a selected skill again or `×` to clear, and paste into any Orca Chat or terminal with `Cmd+V` / `Ctrl+V`). When the workspace has a single open terminal session and no Orca Chats, the pill also offers **Insert in `<title>`**, which puts the stacked calls into that terminal's input without pressing Enter. To copy a single skill's alternate call (such as Codex's `$deploy`), click `$` on hover or hold `Option` (`Alt` on Windows and Linux) and click. When several skills fit a flow step, the line shows the one you use most and `+3` unfolds the rest. Search filters across all of it, and arrow keys plus Enter work right away. The flow and the cheat sheet come from the file below; without it you get **All** and **New**.
+In Orca, open the **sideby Skills** panel (`Cmd+Alt+K`, `Ctrl+Alt+K` on Windows and Linux). It shows your workflow steps, with the skill you use most for each (`+3` shows the rest), and the skills you installed last. The search box finds any skill by its name, by what it is for or by the step you use it in. After the shortcut, click the search box before you type: until then your keys still go to the AI. Click a skill anywhere in the panel:
+
+- **You are typing to an AI in a terminal**: the call appears at your cursor, without Enter, and you go on typing. Click more skills to add more.
+- **You are in an Orca Chat**: Orca lets no plugin type there, so the call is copied and you press `Cmd+V` (`Ctrl+V`).
+- **Something else is in front**, or the AI is asking you something: the call is copied and the row says why it was not typed.
+
+Every click also copies the call. The row shows the form of the AI in front; the small grey `$` or `/` at its end copies the form another AI uses, such as Codex's `$deploy`. The workflow steps come from the file below; without it the panel starts with the skills you use most. The update that brings this panel asks you to approve the plugin once more: that is for the new panel, and it asks for no new access.
 
 On **Running**, a session that waits for your next prompt also offers up to three of the skills you use most at that point. One click sends the skill to that session.
 
@@ -114,9 +120,9 @@ Each line comes from the skill's own description, which is often written for the
 }
 ```
 
-Every key is optional. `flow` is how you work: branches, numbered steps and, in each step, what you may be doing and the skills for it. `scenes` is the cheat sheet. A skill you do not have is left out. `scene` names the kind of work of one skill, `installedAt` (`2026-01-31`) the day you added it. `moments` (`turn-finished`, or `returned` when the reply waited over 15 minutes) lets Orca offer a skill on a waiting session where your own habits leave a place free.
+Every key is optional. `flow` is how you work: branches, numbered steps and, in each step, what you may be doing and the skills for it. `scenes` names kinds of work and the skills for each, and the search finds a skill by those names. A skill you do not have is left out. `scene` names the kind of work of one skill, `installedAt` (`2026-01-31`) the day you added it. `moments` (`turn-finished`, or `returned` when the reply waited over 15 minutes) lets Orca offer a skill on a waiting session where your own habits leave a place free.
 
-You can leave the writing to your AI: "Ask me how I work, then write my flow and cheat sheet into sideby's skill-hints.json."
+You can leave the writing to your AI: "Ask me how I work, then write my workflow steps and kinds of work into sideby's skill-hints.json."
 
 ## Unattended
 

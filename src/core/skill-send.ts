@@ -1,6 +1,7 @@
 // ADR-0136, spec §3.62: calls one skill in sessions the user picked, by typing the Host's own call and Enter into each
 // session's Orca terminal. The caller names a skill and sessions; the text is built here. Everything is checked when
 // planning and again under the terminal's lock right before the keys, and an unclear answer is never sent again.
+// ADR-0139, spec §3.61: `holdSkill` decides on one call for the terminal in front; the Orca plugin types it.
 import { skillHostOf } from '../families/skill-hosts.ts'
 import { type OrcaDeps, orcaHandles } from '../panel/orca.ts'
 import { type LiveSession, type LiveSessionsResult, liveKey } from './live-sessions.ts'
@@ -11,8 +12,10 @@ import {
   type NoTerminal,
   ownTerminals,
   readScreen,
+  type Screen,
   type ScreenState,
   sameProcess,
+  screenFrom,
   screenOf,
   typeLine,
 } from './orca-type.ts'
@@ -20,8 +23,6 @@ import { SKILL_NAME } from './skill-scopes.ts'
 
 /** ADR-0136: one batch reaches at most this many sessions. */
 export const MAX_SEND = 20
-/** ADR-0138: at most 6 inline skills may be stacked in one prompt. */
-export const MAX_SKILL_STACK = 6
 const WAIT_SUBMIT_S = 3
 
 export type SkillSendReason =
@@ -39,7 +40,7 @@ export type SkillSendReason =
   | 'no-answer'
   | 'not-started'
 
-export type SkillSendOutcome = 'planned' | 'skipped' | 'sent' | 'added' | 'unconfirmed' | 'failed'
+export type SkillSendOutcome = 'planned' | 'skipped' | 'sent' | 'unconfirmed' | 'failed'
 
 export interface SkillSendItem {
   sessionId: string
@@ -49,8 +50,6 @@ export interface SkillSendItem {
   family: string
   outcome: SkillSendOutcome
   text?: string
-  /** ADR-0135: with `added`, something was typed there already and the call landed at its cursor. */
-  after?: boolean
   reason?: SkillSendReason
   detail?: string
 }
@@ -67,12 +66,15 @@ export interface SeenSessions {
   procs: readonly ProcessInfo[]
 }
 
+/** Where a skill is called; without an Account, the Family's main one. */
+export type SkillPlace = Pick<LiveSession, 'family' | 'cwd'> & { account?: string }
+
 export interface SkillSendDeps {
   orca: OrcaDeps
   sessions(): Promise<SeenSessions>
   /** WHY: the listing the user picked from, so a click plans at once; everything is read again before the keys. */
   known?: SeenSessions
-  invocation(s: LiveSession, name: string): Promise<string | undefined>
+  invocation(s: SkillPlace, name: string): Promise<string | undefined>
   lockTerminal(terminal: string): Promise<ReleaseLock | null>
   caller: Caller
 }
@@ -180,12 +182,7 @@ const settle = (item: SkillSendItem, outcome: SkillSendOutcome, reason: SkillSen
   detail: DETAIL[reason],
 })
 
-const stateIn = (
-  family: string,
-  answer: { exitCode: number; stdout: string },
-  anyTurn = false,
-): ScreenState => {
-  const screen = screenOf(answer)
+const stateIn = (family: string, screen: Screen | undefined, anyTurn = false): ScreenState => {
   const box = skillHostOf(family)?.box
   if (!screen || !box) return 'unreadable'
   return screen.draft ? 'typed' : box(screen.lines, anyTurn)
@@ -231,7 +228,7 @@ async function plan(
       // WHY: with `apply` Orca is asked once, under the lock and right before the keys.
       const seen = o.apply
         ? undefined
-        : screenWhy(stateIn(s.family, await readScreen(deps.orca, own.terminal)))
+        : screenWhy(stateIn(s.family, screenOf(await readScreen(deps.orca, own.terminal))))
       if (seen) return settle(item, 'skipped', seen)
       const ready = { ...item, text }
       planned.push({ item: ready, target: t, quiet: s.status === 'unknown', ...own })
@@ -258,7 +255,7 @@ async function checkAgain(deps: SkillSendDeps, p: Planned): Promise<SkillSendRea
   const own = terminalOf(s)
   if (typeof own === 'string') return own
   if (own.terminal !== p.terminal) return 'changed'
-  return notReady(s, () => agents.get(own.terminal)) ?? screenWhy(stateIn(s.family, screen))
+  return notReady(s, () => agents.get(own.terminal)) ?? screenWhy(stateIn(s.family, screenOf(screen)))
 }
 
 type Answer = 'started' | 'accepted' | 'refused' | 'asks' | 'unknown'
@@ -302,72 +299,12 @@ async function act(deps: SkillSendDeps, p: Planned): Promise<SkillSendItem> {
     if (answer === 'unknown') return settle(p.item, 'unconfirmed', 'no-answer')
     // WHY: the keys are in; nothing from here on may throw, or the send would read as one that never happened.
     const after = await readScreen(deps.orca, p.terminal)
-      .then((screen) => stateIn(p.item.family, screen))
+      .then((screen) => stateIn(p.item.family, screenOf(screen)))
       .catch((): ScreenState => 'unreadable')
     if (after === 'typed') return settle(p.item, 'unconfirmed', 'not-started')
     return after === 'unreadable'
       ? settle(p.item, 'unconfirmed', 'no-answer')
       : { ...p.item, outcome: 'sent' }
-  } finally {
-    await release().catch(() => {})
-  }
-}
-
-/**
- * ADR-0135, ADR-0138: puts one or more calls into the input of the session's Orca terminal, without Enter; the user
- * goes on typing. It may be working or hold a draft, as nothing is submitted. It types nothing where a letter could
- * answer a question.
- */
-export async function addSkill(
-  deps: SkillSendDeps,
-  o: { name?: string; names?: readonly string[]; target: SkillSendTarget },
-): Promise<SkillSendItem> {
-  const { listed, procs } = await deps.sessions()
-  const s = find(listed.sessions, o.target)
-  if (!s) {
-    const none = { ...o.target, label: o.target.sessionId.slice(0, 8), title: '', family: '' }
-    return settle({ ...none, outcome: 'planned' }, 'skipped', 'ended')
-  }
-  const item = itemOf(s)
-  if (!skillHostOf(s.family)?.box) return settle(item, 'skipped', 'not-supported')
-  const own = (await ownTerminals(deps.orca, listed.sessions, procs, deps.caller))(s)
-  if (typeof own === 'string') return settle(item, 'skipped', own)
-  if (s.status === 'needs-you') return settle(item, 'skipped', 'waits-for-you')
-  const raw = (o.names?.length ? o.names : o.name ? [o.name] : []).filter(Boolean)
-  const names = [...new Set(raw)]
-  if (!names.length || names.length > MAX_SKILL_STACK || names.some((n) => !SKILL_NAME.test(n)))
-    return settle(item, 'skipped', 'no-skill')
-  const calls = await Promise.all(names.map((n) => deps.invocation(s, n)))
-  if (calls.some((c) => !c)) return settle(item, 'skipped', 'no-skill')
-  const text = (calls as string[]).join(' ')
-  const release = await deps.lockTerminal(own.terminal)
-  if (!release) return settle(item, 'skipped', 'in-progress')
-  try {
-    // WHY: read again under the lock, as `checkAgain` does: the terminal may belong to another session by now.
-    const [agents, screen, now] = await Promise.all([
-      agentStates(deps.orca),
-      readScreen(deps.orca, own.terminal),
-      deps.sessions(),
-    ])
-    const same = find(now.listed.sessions, o.target)
-    if (!same || same.pid !== own.host.pid || !sameProcess(now.procs, own.host))
-      return settle(item, 'skipped', 'changed')
-    const still = (await ownTerminals(deps.orca, now.listed.sessions, now.procs, deps.caller))(same)
-    if (typeof still === 'string') return settle(item, 'skipped', still)
-    if (still.terminal !== own.terminal) return settle(item, 'skipped', 'changed')
-    if (same.status === 'needs-you' || agents.get(own.terminal) === 'asks')
-      return settle(item, 'skipped', 'waits-for-you')
-    const state = stateIn(s.family, screen, true)
-    if (state === 'unreadable') return settle(item, 'skipped', 'screen-unreadable')
-    const after = state === 'typed'
-    const args = ['terminal', 'send', '--terminal', own.terminal, '--text', `${after ? ' ' : ''}${text} `]
-    const answer = await deps.orca.run([...args, '--json']).then(answerOf, (): Answer => 'unknown')
-    if (answer === 'asks') return settle(item, 'failed', 'waits-for-you')
-    if (answer === 'refused') return settle(item, 'failed', 'send-failed')
-    if (answer === 'unknown') return settle(item, 'unconfirmed', 'no-answer')
-    // WHY: the click was in the panel; this puts the keyboard back where the user goes on typing.
-    await deps.orca.run(['terminal', 'switch', '--terminal', own.terminal, '--json']).catch(() => {})
-    return { ...item, text, outcome: 'added', ...(after ? { after } : {}) }
   } finally {
     await release().catch(() => {})
   }
@@ -381,4 +318,74 @@ export async function sendSkill(deps: SkillSendDeps, o: SkillSendOptions): Promi
   const done = new Map<string, SkillSendItem>()
   for (const p of planned) done.set(liveKey(p.item.account, p.item.sessionId), await act(deps, p))
   return items.map((i) => done.get(liveKey(i.account, i.sessionId)) ?? i)
+}
+
+export interface SkillAdd extends SkillPlace {
+  name: string
+  terminal: string
+  /** The `terminal` of Orca's answer to a screen read, as it is. */
+  screen: unknown
+}
+
+const HOLD_MS = 5_000
+const held = new Map<string, { text: string; end(): Promise<void> }>()
+const REDRAW_MS = 250
+const lastTyped = new Map<string, { text: string; at: number }>()
+
+/**
+ * WHY: no reading shows a trailing space, so only what sideby typed last says that one is there already. Claude Code
+ * 2.1.358 draws no cursor while the click is in the panel, and Orca then leaves its text in the lines, not in `draft`.
+ */
+function endsWithCall(screen: Screen, last: string | undefined): boolean {
+  if (!last) return false
+  const at = screen.lines.findLastIndex((l) => /^\s*(│\s*)?[❯›>]/.test(l))
+  const input = [screen.draft, ...(at < 0 ? [] : screen.lines.slice(at))]
+  return input.some((l) => l.replace(/\s*│?$/, '').endsWith(last))
+}
+
+/**
+ * ADR-0135, ADR-0139: the text that puts one call at the cursor of the Host in this terminal, for the user to go on
+ * with, or why nothing may be typed there. The Host may be working or hold a draft, as nothing is submitted; where no
+ * input box shows, a letter could answer a question. With a text the terminal's lock is held until `typedSkill`.
+ */
+export async function holdSkill(
+  deps: Pick<SkillSendDeps, 'invocation' | 'lockTerminal'>,
+  o: SkillAdd,
+): Promise<{ text: string } | { reason: SkillSendReason }> {
+  if (!skillHostOf(o.family)?.box) return { reason: 'not-supported' }
+  const [release, call] = await Promise.all([
+    deps.lockTerminal(o.terminal),
+    SKILL_NAME.test(o.name) ? deps.invocation(o, o.name).catch(() => undefined) : undefined,
+  ])
+  if (!release) return { reason: 'in-progress' }
+  const no = async (reason: SkillSendReason) => {
+    await release().catch(() => {})
+    return { reason }
+  }
+  if (!call) return no('no-skill')
+  const screen = screenFrom(o.screen)
+  const state = stateIn(o.family, screen, true)
+  if (state === 'unreadable') return no('screen-unreadable')
+  const last = lastTyped.get(o.terminal)
+  // WHY: right after a call the screen may not show it yet; its space is there.
+  const fresh = last !== undefined && Date.now() - last.at < REDRAW_MS
+  const spaced = state !== 'typed' || fresh || endsWithCall(screen!, last?.text)
+  const timer = setTimeout(() => void typedSkill({ terminal: o.terminal, typed: false }), HOLD_MS)
+  timer.unref()
+  held.set(o.terminal, {
+    text: call,
+    end: async () => {
+      clearTimeout(timer)
+      await release().catch(() => {})
+    },
+  })
+  return { text: `${spaced ? '' : ' '}${call} ` }
+}
+
+/** ADR-0139: ends what `holdSkill` holds, once the text is in the terminal or did not get there. */
+export async function typedSkill(o: { terminal: string; typed: boolean }): Promise<void> {
+  const h = held.get(o.terminal)
+  held.delete(o.terminal)
+  if (h && o.typed) lastTyped.set(o.terminal, { text: h.text, at: Date.now() })
+  await h?.end()
 }

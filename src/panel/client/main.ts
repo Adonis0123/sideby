@@ -4096,6 +4096,13 @@ async function brChoose(a, dir) {
   br.busy = false
   renderBrowser()
 }
+async function brRetry() {
+  br.busy = true
+  renderBrowser()
+  await load({ silent: true })
+  br.busy = false
+  renderBrowser()
+}
 function renderBrowser() {
   if (!br || dlg.kind !== 'browser') return
   const a = S.state?.accounts.find((x) => x.ref === br.ref)
@@ -4159,6 +4166,29 @@ function renderBrowser() {
     )
   } else if (!info.b.found) {
     body.push(h('p', { class: 'note' }, t('br.noChrome')))
+  } else if (info.b.unreadable) {
+    body.push(
+      h(
+        'p',
+        { class: 'note note-warn' },
+        t(info.b.unreadable === 'denied' ? 'br.denied' : 'br.unreadable', { ref: a.ref }),
+      ),
+      h('p', { class: 'muted small mono' }, info.b.problems[0]),
+    )
+    foot.push(
+      h(
+        'button',
+        {
+          class: 'btn btn-primary',
+          type: 'button',
+          disabled: br.busy,
+          'aria-busy': br.busy ? 'true' : null,
+          onclick: brRetry,
+        },
+        br.busy ? spinner() : null,
+        t('br.retry'),
+      ),
+    )
   } else {
     const others = info.b.profiles.filter((p) => !info.found.includes(p))
     const chosen = browserChosen(a)

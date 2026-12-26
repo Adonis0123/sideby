@@ -379,6 +379,8 @@ export interface ListedSkill {
   name: string
   hint?: string
   hintFrom?: 'file' | 'description'
+  /** ADR-0139: the skill's own description, only where `hint` is the hint file's line. */
+  description?: string
   say?: string
   note?: string
   installedAt?: string
@@ -531,6 +533,7 @@ export async function listSkills(o: SkillListInput): Promise<SkillList> {
     return {
       name,
       ...(text ? { hint: text, hintFrom: hint?.when ? 'file' : 'description' } : {}),
+      ...(hint?.when && r.first.description ? { description: r.first.description } : {}),
       ...(hint?.say ? { say: hint.say } : {}),
       ...(hint?.note ? { note: hint.note } : {}),
       ...(at ? { installedAt: at, installedFrom: hint?.installedAt ? 'file' : 'folder' } : {}),

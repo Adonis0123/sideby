@@ -38,7 +38,7 @@ import {
 import type { ProjectCategories } from './project-categories.ts'
 import { closedAsOf, closedKey, sleeps } from './session-closed.ts'
 import { readHandoffChains } from './session-handoffs.ts'
-import { type RankedSkill, rankFollowUps } from './skill-follow-ups.ts'
+import { callWeight, type RankedSkill, rankFollowUps } from './skill-follow-ups.ts'
 
 // The Project helpers live in history-project.ts; `projectsNamed` stays importable from here.
 export { projectsNamed }
@@ -848,11 +848,15 @@ function progressOf(s: State): IndexProgress {
 /** ADR-0135: `known: false` when there is no text to look in, so nothing may be called unused. */
 export interface SkillCalls {
   known: boolean
-  /** By name, only skills that were called: how many prompts, and when their last Session was last active (ms). */
-  calls: Record<string, { count: number; last: number }>
+  /** By name, only called skills: how often, when their last Session was last active (ms), and `callWeight` summed. */
+  calls: Record<string, { count: number; last: number; score: number }>
 }
 
-const CALL = /^(?:\/skill:|[/$])([A-Za-z0-9][\w.:-]{0,127})(?=\s|$)/gm
+// WHY: a call added to a draft stands mid-line, so any place counts; a path (`src/review`, `/review/x`) and a name in
+// quotes do not, and a sentence may end right after one.
+const CALL =
+  /(?<![\w/.~:$-])(?:\/skill:|[/$])([A-Za-z0-9](?:[\w.:-]{0,126}[\w-])?)(?=[.:]?(?:[\s,;)!?，。、；：）！？]|$))/g
+const CODE_BLOCK = /```[\s\S]*?```/g
 const SLICE_MS = 8
 
 /** ADR-0136: the same calls, only those after each Session's first prompt, ranked. */
@@ -876,11 +880,14 @@ async function calledIn(idx: HistoryIndex, s: State) {
       }
       const names = new Map<string, number>()
       const later = new Map<string, number>()
-      const { prompts, first } = idx.called(id)
-      const start = prompts.startsWith(first) ? prompts.indexOf('\n', first.length) : prompts.indexOf('\n')
+      const { prompts: said, first } = idx.called(id)
+      const prompts = said.replace(CODE_BLOCK, (b) => ' '.repeat(b.length))
+      const start = said.startsWith(first) ? said.indexOf('\n', first.length) : said.indexOf('\n')
       for (const m of prompts.matchAll(CALL)) {
         names.set(m[1]!, (names.get(m[1]!) ?? 0) + 1)
-        if (start >= 0 && m.index > start) later.set(m[1]!, (later.get(m[1]!) ?? 0) + 1)
+        // WHY: spec §3.62 ranks follow-ups by calls that start a line.
+        if (start >= 0 && m.index > start && prompts[m.index - 1] === '\n')
+          later.set(m[1]!, (later.get(m[1]!) ?? 0) + 1)
       }
       one = { sig, names, later }
     }
@@ -905,23 +912,28 @@ const withCalls = <T>(
   })
 
 /**
- * ADR-0135: how often each of `names` starts a line of a prompt as `/name`, `$name` or `/skill:name`, in Sessions a
+ * ADR-0135, ADR-0139: how often a prompt calls each of `names` as `/name`, `$name` or `/skill:name`, in Sessions a
  * person started. From the History Index alone; what each Session held is remembered while the process runs, so a
  * second call reads only the Sessions that changed.
  */
 export function skillCalls(
   rt: Runtime,
   names: readonly string[],
-  opts: { sync?: boolean } = {},
+  opts: { sync?: boolean; now?: number } = {},
 ): Promise<SkillCalls> {
+  const now = opts.now ?? Date.now()
   return withCalls<SkillCalls>(rt, opts, { known: false, calls: {} }, (all) => {
     const want = new Set(names)
-    const calls = new Map<string, { count: number; last: number }>()
+    const calls = new Map<string, { count: number; last: number; score: number }>()
     for (const { at, names: called } of all)
       for (const [name, n] of called) {
         if (!want.has(name)) continue
         const c = calls.get(name)
-        calls.set(name, { count: (c?.count ?? 0) + n, last: Math.max(c?.last ?? 0, at) })
+        calls.set(name, {
+          count: (c?.count ?? 0) + n,
+          last: Math.max(c?.last ?? 0, at),
+          score: (c?.score ?? 0) + n * callWeight(at, now),
+        })
       }
     return { known: true, calls: Object.fromEntries(calls) }
   })

@@ -108,6 +108,19 @@
       },
       "description": "Account ref → the folder of the browser user the user chose for it (`sideby browser set`); such an account is in that profile's `signIns` alone. A choice whose folder is gone is left out and named in `problems`."
     },
+    "unreadable": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "denied"
+        },
+        {
+          "type": "string",
+          "const": "failed"
+        }
+      ],
+      "description": "Chrome has data here but sideby could not read it: `denied` when the system refused this process, else `failed`. `profiles` and `choices` are then empty because nothing is known; `problems` says what to do."
+    },
     "problems": {
       "type": "array",
       "items": {

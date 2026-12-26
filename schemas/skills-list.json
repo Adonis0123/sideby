@@ -114,6 +114,10 @@
             ],
             "description": "The hint file's `when`, or the skill's own description."
           },
+          "description": {
+            "type": "string",
+            "description": "The skill's own description, only where `hint` is the hint file's."
+          },
           "say": {
             "type": "string",
             "description": "An example of what to type (hint file)."
@@ -351,7 +355,7 @@
           }
         }
       },
-      "description": "A cheat sheet: which skills fit which kind of work, in display order."
+      "description": "Kinds of work and the skills for each, in display order."
     },
     "usageKnown": {
       "type": "boolean",

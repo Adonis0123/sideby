@@ -7,6 +7,7 @@ import { BUILTIN_LOGOS } from '../src/families/logos.ts'
 import {
   categoryOrder,
   dateFormatter,
+  findSkills,
   foldToolCalls,
   highlightParts,
   histFilters,
@@ -16,8 +17,8 @@ import {
   mdBlocks,
   mdInline,
   newSkills,
+  panelLang,
   rowSkills,
-  skillRows,
   sortSessions,
   steadyOrder,
   tailInView,
@@ -36,6 +37,7 @@ const HELPERS = [
   historyWhen,
   historyWhenNext,
   dateFormatter,
+  findSkills,
   highlightParts,
   historyEmpty,
   foldToolCalls,
@@ -43,8 +45,8 @@ const HELPERS = [
   mdInline,
   histFilters,
   newSkills,
+  panelLang,
   rowSkills,
-  skillRows,
 ]
 
 function stripStandaloneComments(src: string): string {

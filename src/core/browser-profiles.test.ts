@@ -2,7 +2,7 @@
 // through a fake `exec`, so no test reads a real browser or starts one.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { cp, mkdir, readFile, rm, utimes, writeFile } from 'node:fs/promises'
+import { chmod, cp, mkdir, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -561,6 +561,34 @@ describe('sideby browser: report', () => {
       await addProfiles(h, { 'Profile 4': { name: 'Team 2', user_name: 'team@example.com' } })
       const again = await createRuntime({ env: h.env, desktop: fakeDeps(h).deps })
       assert.deepEqual(await signedInTo(again, 'codex:team'), [], 'two Google account matches')
+    })
+  })
+})
+
+describe('sideby browser: Chrome data that cannot be read', () => {
+  it('says so instead of "no browser users", and keeps the user\'s choices', async () => {
+    await withFakeHome(async (h) => {
+      const { fake } = await setup(h)
+      const config = JSON.stringify({ browser: { signIns: true, choices: { 'claude:work': 'Profile 1' } } })
+      await h.write('.config/sideby/config.json', config)
+      const file = h.path(`${CHROME}/Local State`)
+      await chmod(file, 0o000)
+      const rt = await createRuntime({ env: h.env, desktop: fake.deps })
+      const r = await browserReport(rt, await rt.accounts())
+      assert.equal(r.unreadable, 'denied')
+      assert.equal(r.found, true)
+      assert.equal(r.problems.length, 1, 'no "chosen browser user is gone"')
+      assert.match(r.problems[0] as string, /EACCES/)
+      assert.ok(OUTPUT_SCHEMAS.browser && Value.Check(OUTPUT_SCHEMAS.browser, { schemaVersion: 1, ...r }))
+      const work = await rt.resolve('claude:work')
+      await refused(openInBrowser(rt, work), 'browser-unreadable')
+      await refused(setBrowserChoice(rt, work, 'Default'), 'browser-unreadable')
+      assert.equal(await readFile(h.path('.config/sideby/config.json'), 'utf8'), config)
+
+      await chmod(file, 0o600)
+      const again = await browserReport(rt, await rt.accounts())
+      assert.equal(again.unreadable, undefined)
+      assert.deepEqual(again.choices, { 'claude:work': 'Profile 1' })
     })
   })
 })

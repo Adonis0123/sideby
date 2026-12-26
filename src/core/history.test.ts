@@ -788,17 +788,28 @@ describe('Session History', () => {
         appendFile(file(id), jsonl([{ type: 'user', sessionId: id, timestamp: at, message: { content } }]))
       const at = ago(MIN)
       await say(B, at, '/review the diff\n$plan first')
-      await say(B, at, 'see /form/index.html and /reviewer, not a /review call')
+      await say(
+        B,
+        at,
+        [
+          'see /form/index.html, src/form, /usr/bin/plan, https://x.test/form, "/form", $HOME and /reviewer',
+          '```sh\n/form\n$plan\n```',
+          'now 用/review. Again',
+        ].join('\n'),
+      )
       await say(S, at, '/review')
-      const first = await skillCalls(rt, names, { sync: true })
+      const now = Date.parse(at) + 30 * 24 * 60 * MIN
+      const first = await skillCalls(rt, names, { sync: true, now })
+      const last = Date.parse(at)
       assert.deepEqual(first, {
         known: true,
-        calls: { review: { count: 1, last: Date.parse(at) }, plan: { count: 1, last: Date.parse(at) } },
+        calls: { review: { count: 2, last, score: 1 }, plan: { count: 1, last, score: 0.5 } },
       })
       const later = ago(0)
       await say(B, later, '/review again')
       await syncHistory(rt, { force: true })
-      assert.deepEqual((await skillCalls(rt, names)).calls.review, { count: 2, last: Date.parse(later) })
+      const { count, last: newest } = (await skillCalls(rt, names)).calls.review!
+      assert.deepEqual([count, newest], [3, Date.parse(later)])
     })
   })
 

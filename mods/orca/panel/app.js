@@ -11,19 +11,24 @@ import {
   historyWhenNext,
   mdBlocks,
   mdInline,
+  panelLang,
   rowSkills,
 } from './shared.js'
-import { createSkillsView } from './skills.js'
 
 const orca = globalThis.orca
-// ADR-0138: Electron's default English host locale must not override a Chinese OS or browser preference.
-const NAV_LANGS = [...(globalThis.navigator?.languages || []), globalThis.navigator?.language || ''].filter(
-  Boolean,
-)
-const HOST_LOCALE = orca?.locale || ''
-const ZH =
-  /^zh\b/i.test(HOST_LOCALE) ||
-  ((!HOST_LOCALE || /^en\b/i.test(HOST_LOCALE)) && NAV_LANGS.some((l) => /^zh\b/i.test(l)))
+// ADR-0139: the language set for the Panel, kept from the last answer so the first frame has it; without one, Chinese
+// where Orca or the system is, as Electron says English for both.
+const LANG_KEY = 'sideby.orcaPanel.lang'
+const savedLang = () => {
+  try {
+    return localStorage.getItem(LANG_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+const LOCALES = [orca?.locale, ...(globalThis.navigator?.languages ?? [])]
+const isZh = (saved) => panelLang(saved, '', LOCALES.find((l) => /^zh/i.test(l ?? '')) ?? '') === 'zh'
+const ZH = isZh(savedLang())
 const PREFS_KEY = 'sideby.orcaPanel.prefs.v2'
 const PAGE_SIZE = 40
 const READER_CLIP = 3000
@@ -35,7 +40,6 @@ const POPOVER_EXIT_MS = 115
 
 const STR = ZH
   ? {
-      skills: 'Skills',
       chipTip: (call, hint) => (hint ? `发送 ${call}：${hint}` : `发送 ${call}`),
       chipTo: (call, title) => `把 ${call} 发给 ${title}`,
       chipSending: (call) => `正在发送 ${call}…`,
@@ -256,7 +260,6 @@ const STR = ZH
       manualCopy: '未能写入剪贴板，请手动复制',
     }
   : {
-      skills: 'Skills',
       chipTip: (call, hint) => (hint ? `Sends ${call}: ${hint}` : `Sends ${call}`),
       chipTo: (call, title) => `Send ${call} to ${title}`,
       chipSending: (call) => `Sending ${call}…`,
@@ -954,8 +957,6 @@ function loadPrefs() {
     const raw = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}')
     return {
       mode: raw.mode === 'live' ? 'live' : 'history',
-      skills: raw.skills === true,
-      skillsRecentShut: raw.skillsRecentShut === true,
       /** Whether rows had follow-up skills last time: then a line is kept for them before they are read. */
       chips: raw.chips !== false,
       liveScope: ['all', 'here', 'attn', 'new'].includes(raw.liveScope) ? raw.liveScope : 'all',
@@ -975,8 +976,6 @@ function loadPrefs() {
   } catch {
     return {
       mode: 'history',
-      skills: false,
-      skillsRecentShut: false,
       chips: true,
       liveScope: 'all',
       since: '30d',
@@ -999,8 +998,6 @@ function savePrefs() {
 
 const state = {
   mode: prefs.mode,
-  /** ADR-0135: the Skills view covers the session lists; `mode` keeps the one below it. */
-  skills: prefs.skills,
   rowsMovedAt: -1e9,
   liveScope: prefs.liveScope,
   query: '',
@@ -1024,7 +1021,6 @@ const state = {
     updatedAt: null,
   },
   meta: { families: [], accounts: [] },
-  lastSkillsWsKey: null,
   liveLoaded: false,
   refreshing: false,
 
@@ -1302,7 +1298,7 @@ function groupLabel(by, g) {
 
 function updateSegThumb(instant = false) {
   if (!els?.seg || !els?.segThumb) return
-  const active = state.skills ? els.tabSkills : state.mode === 'live' ? els.tabLive : els.tabHist
+  const active = state.mode === 'live' ? els.tabLive : els.tabHist
   if (!active) return
   if (instant) els.seg.classList.add('no-anim')
   const left = active.offsetLeft
@@ -1409,12 +1405,7 @@ function buildShell() {
     tabAttnDot,
     tabAttn,
   )
-  const tabSkills = el(
-    'button',
-    { class: 'sb-seg-btn', type: 'button', role: 'tab', onclick: () => openSkills() },
-    STR.skills,
-  )
-  const seg = el('div', { class: 'sb-seg no-anim', role: 'tablist' }, segThumb, tabHist, tabLive, tabSkills)
+  const seg = el('div', { class: 'sb-seg no-anim', role: 'tablist' }, segThumb, tabHist, tabLive)
 
   const agyDot = el('span', { class: 'status-dot warn', hidden: true })
   const agyPin = el('span', { class: 'agy-pill-pin', hidden: true }, svgIcon('pin', 12))
@@ -1669,37 +1660,7 @@ function buildShell() {
   const popover = el('div', { class: 'popover', hidden: true })
   const toastEl = el('div', { class: 'sb-toast', role: 'status', 'aria-live': 'polite' })
 
-  skills ??= createSkillsView({
-    el,
-    svgIcon,
-    morph,
-    toast,
-    request: (name, params) => orca.plugin.request(name, params),
-    openChat: (f) => doOpenLive({ sessionId: f.sessionId, seenRef: f.ref }),
-    zh: ZH,
-    recentShut: (shut) => {
-      if (typeof shut === 'boolean') {
-        prefs.skillsRecentShut = shut
-        savePrefs()
-      }
-      return prefs.skillsRecentShut
-    },
-    copyUpdate: () => {
-      state.manualCopy = { title: STR.skills, text: 'sideby update' }
-      openPopoverAt('manual', null)
-    },
-  })
-  root.replaceChildren(
-    head,
-    warnStrip,
-    indexStrip,
-    noticeStrip,
-    searchArea,
-    body,
-    skills.node,
-    popover,
-    toastEl,
-  )
+  root.replaceChildren(head, warnStrip, indexStrip, noticeStrip, searchArea, body, popover, toastEl)
 
   listPane.addEventListener('scroll', () => {
     if (!state.readerOpen) state.listScrollTop = listPane.scrollTop
@@ -1715,7 +1676,6 @@ function buildShell() {
     tabLiveCount,
     tabAttnDot,
     tabAttn,
-    tabSkills,
     searchArea,
     agyPill,
     agyDot,
@@ -1770,34 +1730,8 @@ function setLiveScope(scope) {
   renderList(true)
 }
 
-let skills = null
-
-function showSkills(on) {
-  state.skills = on
-  prefs.skills = on
-  savePrefs()
-  root.classList.toggle('mode-skills', on)
-  if (on) skills.show()
-  else skills.hide()
-}
-
-/** ADR-0135: the Skills view, painted from memory; `search` puts the keyboard in its search box. */
-function openSkills(search = false) {
-  if (!state.skills) {
-    closePopover()
-    showSkills(true)
-    renderHeader()
-  }
-  if (search) skills.focusSearch()
-}
-
 function setMode(mode) {
-  const back = state.skills
-  if (back) showSkills(false)
-  if (state.mode === mode) {
-    if (back) renderHeader()
-    return
-  }
+  if (state.mode === mode) return
   readHere.clear()
   state.mode = mode
   prefs.mode = mode
@@ -2231,10 +2165,6 @@ async function manualRefresh() {
   state.refreshing = true
   els.btnRefresh.classList.add('spinning')
   readerCache.clear()
-  if (state.skills) {
-    skills.lookFront()
-    void skills.refresh()
-  }
   try {
     const snap = await orca.plugin.request('sessions.refresh')
     applySnapshot(snap, true)
@@ -2445,7 +2375,6 @@ function renderHeader() {
       : null
   const sig = JSON.stringify([
     state.mode,
-    state.skills,
     sessions.length,
     needsCount,
     newCount,
@@ -2470,9 +2399,8 @@ function renderHeader() {
   if (sig === state.lastDrawnHeadSig) return
   state.lastDrawnHeadSig = sig
 
-  els.tabHist.setAttribute('aria-selected', String(!state.skills && state.mode === 'history'))
-  els.tabLive.setAttribute('aria-selected', String(!state.skills && state.mode === 'live'))
-  els.tabSkills.setAttribute('aria-selected', String(state.skills))
+  els.tabHist.setAttribute('aria-selected', String(state.mode === 'history'))
+  els.tabLive.setAttribute('aria-selected', String(state.mode === 'live'))
   els.tabHistCount.textContent = compactHist
   els.tabLiveCount.textContent = String(sessions.length)
   const badge = needsCount || newCount
@@ -5634,10 +5562,6 @@ function applySnapshot(snapshot, force = false) {
     error: snapshot.error || null,
     updatedAt: snapshot.updatedAt || Date.now(),
   }
-  // ADR-0138: reload project-scoped skills and workspace terminal state immediately when switching workspaces.
-  const wsKey = `${state.snapshot.workspacePath || ''}\0${state.snapshot.workspaceName || ''}`
-  const wsChanged = state.lastSkillsWsKey !== null && state.lastSkillsWsKey !== wsKey
-  state.lastSkillsWsKey = wsKey
   pruneChips(state.snapshot.sessions)
   const running = state.snapshot.sessions.map((s) => `${s.seenRef || s.account} ${s.sessionId}`)
   const ranThen = state.runningIds
@@ -5646,8 +5570,6 @@ function applySnapshot(snapshot, force = false) {
   state.liveLoaded = true
   if (ranThen !== state.runningIds && state.mode === 'history' && !state.historyLoading && !state.keepLoading)
     reloadClosed()
-  if (wsChanged) skills?.onWorkspaceChanged?.()
-  else skills?.lookFront()
   renderHeader()
   renderIndexStrip()
   renderFilters()
@@ -5708,19 +5630,11 @@ function wireGlobalEvents() {
     const inField = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
     if ((ev.key === '/' && !inField) || ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k')) {
       ev.preventDefault()
-      if (state.skills) {
-        skills.focusSearch()
-        return
-      }
       if (state.readerOpen && !isWide()) {
         state.readerOpen = false
         renderReader(false)
       }
       els.searchInput.focus()
-      return
-    }
-    if (state.skills && !state.openPopover) {
-      if (ev.key === 'Escape' && ev.keyCode !== 229 && skills?.onEscape?.()) ev.preventDefault()
       return
     }
     if (
@@ -5893,16 +5807,10 @@ async function init() {
   syncTheme()
   buildShell()
   wireGlobalEvents()
-  if (state.skills) showSkills(true)
   renderHeader()
   renderFilters()
   renderReader(false)
   requestAnimationFrame(() => updateSegThumb(true))
-  const seen = () => document.visibilityState !== 'hidden' && skills.revalidate()
-  document.addEventListener('visibilitychange', seen)
-  window.addEventListener('focus', seen)
-  root.addEventListener('pointerenter', seen)
-
   if (typeof MutationObserver === 'function') {
     const mo = new MutationObserver(() => syncTheme())
     mo.observe(document.documentElement, {
@@ -5926,7 +5834,6 @@ async function init() {
   if (orca?.plugin?.on) {
     orca.plugin.on('sessions.updated', (snap) => applySnapshot(snap))
     orca.plugin.on('agy.openPicker', () => openAgyPickerFromBar())
-    orca.plugin.on('skills.open', () => openSkills(true))
     orca.plugin.on('history.tools', (ev) => {
       if (ev.tag !== undefined && ev.tag !== state.toolSeq) return
       if (!state.toolScan || (state.toolScan.job && ev.job && state.toolScan.job !== ev.job)) return
@@ -5987,11 +5894,20 @@ async function init() {
   const bootP = orca.plugin
     .request('bootstrap')
     .then((res) => {
-      if (res?.meta) state.meta = res.meta
+      if (res?.meta) {
+        state.meta = res.meta
+        const lang = res.meta.language
+        if (typeof lang === 'string' && lang !== savedLang()) {
+          try {
+            localStorage.setItem(LANG_KEY, lang)
+          } catch {}
+          // WHY: every text is chosen once, at the start; only a kept setting may start the page again, or it never ends.
+          if (savedLang() === lang && isZh(lang) !== ZH) location.reload()
+        }
+      }
       if (res?.workspacePath) state.snapshot.workspacePath = res.workspacePath
       if (res?.snapshot) applySnapshot(res.snapshot, true)
       if (res?.openAgyPicker) openAgyPickerFromBar()
-      if (res?.openSkills) openSkills(true)
       if (isWide() && state.mode === 'live' && !state.selectedKey && state.snapshot.sessions.length) {
         const first =
           state.snapshot.sessions.find((s) => s.status === 'needs-you') ||

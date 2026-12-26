@@ -1,6 +1,6 @@
 # ADR-0136: Send a follow-up skill to a session that waits, with one click
 
-Date: 2026-12-25. Status: accepted. Goes further than ADR-0039 item 4 and ADR-0103 (sideby does not type into another terminal). Shares its guards with ADR-0112 (`sessions restart`).
+Date: 2026-12-25. Status: accepted; decision 2 (the Skills view only copies) is replaced by ADR-0139. Goes further than ADR-0039 item 4 and ADR-0103 (sideby does not type into another terminal). Shares its guards with ADR-0112 (`sessions restart`).
 
 ## Context
 

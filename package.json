@@ -60,6 +60,7 @@
     "mods/orca/orca-plugin.json",
     "mods/orca/README.md",
     "mods/orca/src/worker.mjs",
+    "mods/orca/src/front.mjs",
     "mods/orca/panel/index.html",
     "mods/orca/panel/style.css",
     "mods/orca/panel/app.js",

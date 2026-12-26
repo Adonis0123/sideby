@@ -27,20 +27,28 @@ const NAMED_RULE = /^[─━]{8,} \S.* [─━]+$/
 const PROMPT = /^\s*❯/
 const BACKGROUND = /\b\d+\s+(background\s+tasks?|shells?|bash(es)?|agents?)\b|\bbackground task/i
 
-/** ADR-0136: Orca's rendered screen and the unsent text it keeps apart from it; undefined unless Orca drew the screen. */
-export function screenOf(answer: OrcaAnswer): { lines: string[]; draft: boolean } | undefined {
-  let terminal: { tail?: unknown; source?: unknown; draft?: unknown } | undefined
+export interface Screen {
+  lines: string[]
+  /** The unsent text Orca keeps apart from the lines, without its trailing spaces. */
+  draft: string
+}
+
+/** ADR-0136: the `terminal` of Orca's answer to a screen read; undefined unless Orca drew the screen. */
+export function screenFrom(terminal: unknown): Screen | undefined {
+  const t = terminal as { tail?: unknown; source?: unknown; draft?: unknown } | undefined
+  if (t?.source !== 'screen' || !Array.isArray(t.tail)) return undefined
+  return {
+    lines: t.tail.map((l) => (typeof l === 'string' ? l.replace(/\s+$/, '') : '')),
+    draft: typeof t.draft === 'string' ? t.draft : t.draft == null ? '' : '?',
+  }
+}
+
+export function screenOf(answer: OrcaAnswer): Screen | undefined {
   try {
-    const out = JSON.parse(answer.stdout) as { ok?: unknown; result?: { terminal?: typeof terminal } }
-    if (answer.exitCode !== 0 || out?.ok !== true) return undefined
-    terminal = out.result?.terminal
+    const out = JSON.parse(answer.stdout) as { ok?: unknown; result?: { terminal?: unknown } }
+    return answer.exitCode === 0 && out?.ok === true ? screenFrom(out.result?.terminal) : undefined
   } catch {
     return undefined
-  }
-  if (terminal?.source !== 'screen' || !Array.isArray(terminal.tail)) return undefined
-  return {
-    lines: terminal.tail.map((l) => (typeof l === 'string' ? l.replace(/\s+$/, '') : '')),
-    draft: typeof terminal.draft === 'string' ? terminal.draft !== '' : terminal.draft != null,
   }
 }
 
@@ -59,6 +67,8 @@ export function claudeBox(
     }
   }
   if (at === -1) return 'unreadable'
+  // WHY: an option of a question may stand under a line too; only the input has a line below it as well.
+  if (!lines.slice(at + 1).some((l) => RULE.test(l.trim()))) return 'unreadable'
   // WHY: Claude Code's grey hint (`Try "…"`) reads like typed text without colors, so it counts as typed.
   if (lines[at]!.replace(PROMPT, '').trim() || !RULE.test((lines[at + 1] ?? '').trim())) return 'typed'
   if (lines.slice(at + 2).some((l) => BACKGROUND.test(l))) return 'background'

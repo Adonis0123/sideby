@@ -15,9 +15,13 @@ export interface RankedSkill {
   name: string
   count: number
   last: number
-  /** ADR-0136: the sum of each call's weight: 0.5 ^ (days since its session was last active / HALF_LIFE_DAYS). */
+  /** ADR-0136: `callWeight` of each call, summed. */
   score: number
 }
+
+/** ADR-0136: 0.5 ^ (days since the call's session was last active / HALF_LIFE_DAYS). */
+export const callWeight = (at: number, now: number): number =>
+  0.5 ** (Math.max(0, now - at) / 86_400_000 / HALF_LIFE_DAYS)
 
 export function rankFollowUps(
   sessions: Iterable<{ at: number; later: ReadonlyMap<string, number> }>,
@@ -26,7 +30,7 @@ export function rankFollowUps(
 ): RankedSkill[] {
   const by = new Map<string, RankedSkill>()
   for (const { at, later } of sessions) {
-    const weight = 0.5 ** (Math.max(0, now - at) / 86_400_000 / HALF_LIFE_DAYS)
+    const weight = callWeight(at, now)
     for (const [name, n] of later) {
       if (!names.has(name)) continue
       const r = by.get(name) ?? { name, count: 0, last: 0, score: 0 }

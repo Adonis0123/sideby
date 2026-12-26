@@ -6,7 +6,7 @@ import type { LiveSession } from './live-sessions.ts'
 import type { ProcessInfo } from './live-sessions-procs.ts'
 import type { ScreenState } from './orca-type.ts'
 import { chipsFor, rankFollowUps } from './skill-follow-ups.ts'
-import { addSkill, type SkillSendDeps, sendSkill } from './skill-send.ts'
+import { holdSkill, type SkillSendDeps, sendSkill, typedSkill } from './skill-send.ts'
 
 const RULE = '─'.repeat(40)
 const AT = '2026-01-02T03:04:05.000Z'
@@ -169,71 +169,60 @@ describe('sendSkill (ADR-0136)', () => {
       assert.deepEqual(await send(fake({}, { answer, ...(after ? { after } : {}) })), want)
   })
 
-  it('adds the call without Enter, also while it works or holds a draft, but never where it asks (ADR-0135)', async () => {
-    const add = async (f: ReturnType<typeof fake>, name = 'review') => {
-      const r = await addSkill(f.deps, { name, target: { sessionId: 'a', account: 'claude:work' } })
-      return [r.outcome, r.reason ?? r.after, ...f.sent.map((a) => a[5])]
+  it('gives the text for the terminal in front, and none where a letter could answer a question (ADR-0139)', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'] })
+    let free = true
+    const lockTerminal = async () => {
+      if (!free) return null
+      free = false
+      return async () => {
+        free = true
+      }
     }
-    const f = fake()
-    assert.deepEqual(await add(f), ['added', undefined, '/review '])
-    assert.equal(f.sent[0]!.includes('--enter'), false)
-    assert.deepEqual(await add(fake({ draft: 'half a thought' })), ['added', true, ' /review '])
-    const busy = { sessions: [session({ status: 'busy' })], agent: 'working' }
-    assert.deepEqual(await add(fake(busy)), ['added', undefined, '/review '])
-    const working = (...screen: string[]) =>
-      fake({ ...busy, screen: ['✻ Thinking… (esc to interrupt)', ...screen] })
-    assert.deepEqual(await add(working(...claude('❯ hello'))), ['added', true, ' /review '])
-    assert.deepEqual(await add(working(...claude())), ['added', undefined, '/review '])
-    const moved: [string, Partial<World>][] = [
-      ['changed', { procs: [{ ...proc(11), startMs: 5 }, proc(12)] }],
-      ['changed', { sessions: [] }],
-      ['not-in-orca', { handles: {} }],
-      ['waits-for-you', { sessions: [session({ status: 'needs-you' })] }],
-    ]
-    for (const [reason, later] of moved) assert.deepEqual(await add(fake({}, { later })), ['skipped', reason])
-    const cases: [string, Partial<World>][] = [
-      ['waits-for-you', { sessions: [session({ status: 'needs-you' })] }],
-      ['waits-for-you', { agent: 'waiting' }],
-      ['screen-unreadable', { screen: ['Do you want to proceed?', '❯ 1. Yes'] }],
-      ['not-in-orca', { listed: [] }],
-      ['in-progress', { held: true }],
-      ['ended', { sessions: [] }],
-    ]
-    for (const [reason, over] of cases) assert.deepEqual(await add(fake(over)), ['skipped', reason])
-    assert.deepEqual(await add(fake(), 'review; rm x'), ['skipped', 'no-skill'])
-    const stacked = fake()
-    const stackedRes = await addSkill(stacked.deps, {
-      names: ['plan', 'review', 'plan'],
-      target: { sessionId: 'a', account: 'claude:work' },
-    })
-    assert.deepEqual(
-      [stackedRes.outcome, stackedRes.text, stacked.sent[0]?.[5]],
-      ['added', '/plan /review', '/plan /review '],
-    )
-    const stackedAfter = fake({ draft: 'half a thought' })
-    const stackedAfterRes = await addSkill(stackedAfter.deps, {
-      names: ['plan', 'review'],
-      target: { sessionId: 'a', account: 'claude:work' },
-    })
-    assert.deepEqual(
-      [stackedAfterRes.outcome, stackedAfterRes.after, stackedAfter.sent[0]?.[5]],
-      ['added', true, ' /plan /review '],
-    )
-    for (const names of [
-      ['plan', 'unknown-skill'],
-      ['plan', 'review; rm x'],
-      [],
-      ['s1', 's2', 's3', 's4', 's5', 's6', 's7'],
-    ]) {
-      const bad = fake()
-      const badRes = await addSkill(bad.deps, { names, target: { sessionId: 'a', account: 'claude:work' } })
-      assert.deepEqual([badRes.outcome, badRes.reason, bad.sent.length], ['skipped', 'no-skill', 0])
+    const { invocation } = fake().deps
+    const hold = (screen: string[], draft?: string, more = {}) => {
+      const seen = { source: 'screen', tail: screen, draft }
+      const at = { name: 'review', terminal: 'term_a', family: 'claude', screen: seen, ...more }
+      return holdSkill({ invocation, lockTerminal }, at)
     }
-    assert.deepEqual(await add(fake({}, { answer: new Error('timed out') })), [
-      'unconfirmed',
-      'no-answer',
-      '/review ',
-    ])
+    const typed = (yes: boolean) => typedSkill({ terminal: 'term_a', typed: yes })
+    const busy = ['✻ Thinking… (esc to interrupt)', ...claude()]
+    const texts: [string, string[], string?, object?][] = [
+      ['/review ', busy],
+      [' /review ', claude(), 'fix the header'],
+      [' /review ', codex('›'), 'fix the header', { family: 'codex' }],
+    ]
+    for (const [text, screen, draft, more] of texts) {
+      assert.deepEqual(await hold(screen, draft, more), { text })
+      assert.deepEqual(await hold(claude()), { reason: 'in-progress' }, 'the lock is held until it is typed')
+      await typed(false)
+    }
+    await hold(claude())
+    await typed(true)
+    assert.deepEqual(await hold(claude('❯ fix the')), { text: '/review ' }, 'the screen does not show it yet')
+    await typed(false)
+    t.mock.timers.tick(250)
+    const own: [string, string[], string?][] = [
+      ['/review ', claude(), 'fix /review'],
+      ['/review ', claude('❯ fix /review')],
+      [' /review ', ['❯ fix /review', ...claude('❯ now this')]],
+    ]
+    for (const [text, screen, draft] of own) {
+      assert.deepEqual(await hold(screen, draft), { text }, 'after its own call a space is there already')
+      await typed(false)
+    }
+
+    const cases: [string, string[], object?][] = [
+      ['screen-unreadable', ['Do you want to proceed?', '❯ 1. Yes']],
+      ['screen-unreadable', claude(), { screen: { source: 'stream', tail: claude() } }],
+      ['no-skill', claude(), { name: 'review; rm x' }],
+      ['no-skill', claude(), { name: 'unknown' }],
+      ['not-supported', claude(), { family: 'pi' }],
+    ]
+    for (const [reason, screen, more] of cases) {
+      assert.deepEqual(await hold(screen, undefined, more), { reason })
+      assert.equal(free, true, 'nothing stays locked')
+    }
   })
 
   it('knows an empty input on each Host’s own screen, and takes anything else for typed or unknown', () => {
@@ -243,7 +232,16 @@ describe('sendSkill (ADR-0136)', () => {
       ['claude', 'empty', ['⏺ ok', `${RULE} My name ─`, '❯', RULE]],
       ['codex', 'empty', codex()],
       ['codex', 'unreadable', codex('›')],
+      ['codex', 'typed', codex('› fix it')],
       ['codex', 'unreadable', codex('› 1. Yes, proceed')],
+      ['codex', 'unreadable', ['› latte (current)', '', '  enter select · esc back']],
+      ['codex', 'unreadable', ['› fix it', '• ok', '  No sessions yet', ' enter resume', ' esc exit']],
+      ['codex', 'unreadable', ['› permit', '• ok', '  Limits:  none', '  ←/→ tabs · c copy all · esc close']],
+      ['codex', 'unreadable', [...codex(), '  Find: ship', '  No matches · full transcript · esc cancel']],
+      ['codex', 'unreadable', ['› fix it', '  model · ~/app', 'zsh: killed     codex', '➜  app']],
+      ['codex', 'empty', [...codex(), '  esc again to edit previous message']],
+      ['claude', 'typed', [RULE, '❯ 1. first', '  2. then', RULE]],
+      ['claude', 'unreadable', [RULE, '❯ 1. Yes', '  2. No', '  esc to cancel']],
       ['codex', 'busy', ['• Working (1s • esc to interrupt)', ...codex()]],
       ['grok', 'empty', [grokTop, '  │ ❯          │', grokEnd]],
       ['grok', 'typed', [grokTop, '  │ ❯          │', '  │   line two │', grokEnd]],

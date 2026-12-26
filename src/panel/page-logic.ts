@@ -3048,7 +3048,6 @@ export interface SkillRow {
   scene?: string
   moments?: readonly string[]
   installedAt?: string
-  installedFrom?: string
   manual?: boolean
   families: Record<
     string,
@@ -3176,44 +3175,43 @@ export function skillView<S extends SkillRow>(
   return { counts, groups, fresh, shown: shown.length }
 }
 
-/** ADR-0135: one flat list: with words the best match first, else the most called, then the newest; unusable ones last. */
-export function skillRows<S extends SkillRow>(
-  list: readonly S[],
-  o: { words?: readonly string[]; order?: SkillCallCounts | null },
-): { s: S; usable: boolean }[] {
-  const calls = o.order?.known ? o.order.calls : {}
-  const can = (f?: SkillRow['families'][string]) =>
-    Boolean(f?.invocation) && f?.state !== 'missing' && f?.state !== 'off'
-  const text = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
+export interface FoundSkill {
+  name: string
+  hint?: string
+  note?: string
+  scene?: string
+  /** ADR-0139: the names of the scenes and steps the hint file puts it in. */
+  tags?: readonly string[]
+  installedAt?: string
+  installedFrom?: string
+}
+
+/** ADR-0139: the skills every word fits: by name first, then by a scene or step, then by their text; else in the list's order. */
+export function findSkills<S extends FoundSkill>(list: readonly S[], query: string): S[] {
   // WHY: people type the call as they know it, `/name` or `$name`.
-  const words = (o.words ?? []).map((w) => w.toLowerCase().replace(/^[/$](?=.)/, '')).filter(Boolean)
+  const words = query
+    .toLowerCase()
+    .split(/\s+/)
+    .map((w) => w.replace(/^[/$](?=.)/, ''))
+    .filter(Boolean)
   const rank = (s: S) => {
     const name = s.name.toLowerCase()
-    if (!words.length || name === words[0]) return 0
-    const all = [name, s.scene, s.hint, s.note].join('\n').toLowerCase()
+    const tags = [name, s.scene, ...(s.tags ?? [])].join('\n').toLowerCase()
+    const all = [tags, s.hint, s.note].join('\n').toLowerCase()
+    if (name === words[0]) return 0
     if (!words.every((w) => all.includes(w))) return -1
-    return name.startsWith(words[0]!) ? 1 : words.every((w) => name.includes(w)) ? 2 : 3
+    if (name.startsWith(words[0] ?? '')) return 1
+    return words.every((w) => name.includes(w)) ? 2 : words.every((w) => tags.includes(w)) ? 3 : 4
   }
   return list
-    .map((s) => ({
-      s,
-      usable: Object.values(s.families).some(can),
-      at: rank(s),
-    }))
+    .map((s) => ({ s, at: rank(s) }))
     .filter((x) => x.at >= 0)
-    .sort(
-      (a, b) =>
-        Number(b.usable) - Number(a.usable) ||
-        a.at - b.at ||
-        (calls[b.s.name]?.count ?? 0) - (calls[a.s.name]?.count ?? 0) ||
-        text(b.s.installedAt ?? '', a.s.installedAt ?? '') ||
-        text(a.s.name, b.s.name),
-    )
-    .map(({ s, usable }) => ({ s, usable }))
+    .sort((a, b) => a.at - b.at)
+    .map((x) => x.s)
 }
 
 /** ADR-0135: the skills added last, newest first: by the days the hint file gives, or without any, folders of 30 days. */
-export function newSkills<S extends SkillRow>(list: readonly S[], now: number): S[] {
+export function newSkills<S extends FoundSkill>(list: readonly S[], now: number): S[] {
   const given = list.filter((s) => s.installedFrom === 'file')
   const since = new Date(now - 30 * 86_400_000).toISOString()
   const text = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
