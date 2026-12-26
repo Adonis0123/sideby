@@ -21,11 +21,12 @@ Leave a skill where it is when you want the AI to think of it, such as one that 
 | Terminal | `sideby skills manual release-notes --yes` | `sideby skills manual release-notes --off --yes` |
 | Your AI | "Use release-notes only when I call it" | "Let the AI use release-notes again" |
 
-The first click in Orca or the panel only shows what changes. The second one saves it, and a message then offers **Undo** for a few seconds. In a terminal, leave out `--yes` to see the change first. The command then saves nothing and ends with exit code 10:
+The first click in Orca or the panel only shows what changes. The second one saves it, and **Undo** then shows for a few seconds. In a terminal, leave out `--yes` to see the change first. The command then saves nothing and ends with exit code 10:
 
 ```text
 Only when you call it: release-notes
-Claude Code sessions sideby starts from now on do not show it to the AI; you still call it. Other tools still show it.
+  release-notes: hidden from the AI in Claude Code; the AI sees it in Codex, Grok Build, pi
+Counts from the next session you open with sideby. You can still call it everywhere.
 Run `sideby skills manual release-notes --yes` to save.
 ```
 
@@ -33,7 +34,8 @@ With `--yes` it saves:
 
 ```text
 ✓ Only when you call it: release-notes
-Claude Code sessions sideby starts from now on do not show it to the AI; you still call it. Other tools still show it.
+  release-notes: hidden from the AI in Claude Code; the AI sees it in Codex, Grok Build, pi
+Counts from the next session you open with sideby. You can still call it everywhere.
 Undo: sideby skills manual release-notes --off --yes
 ```
 
@@ -136,9 +138,10 @@ If your [`skillScopes` or `repoSkills`](configuration.md) already hide a skill i
 | `skills[].manualBy` | `user`: you chose it. `own`: its `SKILL.md` says so, and sideby cannot move it back |
 | `skills[].hides` | For each AI that loads the skill: `true` when the AI does not see it, `false` when it still does |
 | `notHere` | The names you chose that have no skill in this folder |
-| `names` | The skills you named. Only when you give names, like the next two fields |
+| `names` | The skills you named. Only when you give names, like the next three fields |
 | `off` | `true` with `--off` |
 | `changes` | The skills that change. To undo, give them back to the command, with `--off` the other way round |
+| `changesInfo` | For each skill in `changes`, the `hides` that it has after the change |
 | `changed` | The command changes your choice, or would with `--yes` |
 | `applied` | The change is saved |
 
@@ -188,7 +191,7 @@ The last four lines count only in this window. Close it when you are done, and d
 |---|---|
 | Look at **Only when you call it** | `deploy`, with **Set by the skill itself** |
 | Click the eye at the end of the `release-notes` row | Which AI no longer sees it, and which still does. Nothing has moved yet |
-| Click **Use only when I call it** | `release-notes` is in **Only when you call it**, and a message offers **Undo** |
+| Click **Use only when I call it** | `release-notes` is in **Only when you call it**, and **Undo** shows |
 | Click **Undo** | `release-notes` is back where it was |
 
 **With a real Claude Code**, in your own home folder and with a skill of your own instead of `release-notes`:

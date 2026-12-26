@@ -21,11 +21,12 @@
 | 终端 | `sideby skills manual release-notes --yes` | `sideby skills manual release-notes --off --yes` |
 | 你的 AI | 「release-notes 只在我叫的时候用」 | 「让 AI 也能用 release-notes」 |
 
-在 Orca 和面板里，点第一下只显示改动，点第二下才保存。保存后的几秒内，可以点提示里的「**撤销**」。在终端里，不加 `--yes` 就能先看改动。这时命令什么都不保存，退出码是 10：
+在 Orca 和面板里，点第一下只显示改动，点第二下才保存。保存后的几秒内，可以点「**撤销**」。在终端里，不加 `--yes` 就能先看改动。这时命令什么都不保存，退出码是 10：
 
 ```text
 Only when you call it: release-notes
-Claude Code sessions sideby starts from now on do not show it to the AI; you still call it. Other tools still show it.
+  release-notes: hidden from the AI in Claude Code; the AI sees it in Codex, Grok Build, pi
+Counts from the next session you open with sideby. You can still call it everywhere.
 Run `sideby skills manual release-notes --yes` to save.
 ```
 
@@ -33,7 +34,8 @@ Run `sideby skills manual release-notes --yes` to save.
 
 ```text
 ✓ Only when you call it: release-notes
-Claude Code sessions sideby starts from now on do not show it to the AI; you still call it. Other tools still show it.
+  release-notes: hidden from the AI in Claude Code; the AI sees it in Codex, Grok Build, pi
+Counts from the next session you open with sideby. You can still call it everywhere.
 Undo: sideby skills manual release-notes --off --yes
 ```
 
@@ -136,9 +138,10 @@ skill 的作者可以在 `SKILL.md` 开头写 `disable-model-invocation: true`�
 | `skills[].manualBy` | `user`：你选的；`own`：它的 `SKILL.md` 自己写明的，sideby 不能移回来 |
 | `skills[].hides` | 每个会加载它的 AI 一项：`true` 是 AI 看不到它，`false` 是仍会看到 |
 | `notHere` | 你选过、但这个文件夹里没有的 skill |
-| `names` | 你写的 skill。写了名字才有，下面两个字段也一样 |
+| `names` | 你写的 skill。写了名字才有，下面三个字段也一样 |
 | `off` | 加了 `--off` 时是 `true` |
 | `changes` | 有变化的 skill。撤销时把它们交回给命令，`--off` 反过来：原来有就去掉，没有就加上 |
+| `changesInfo` | `changes` 里每个 skill 改动后的 `hides` |
 | `changed` | 这条命令改变了你的选择，或加上 `--yes` 就会改变 |
 | `applied` | 改动已保存 |
 
@@ -188,7 +191,7 @@ cd "$HOME"
 |---|---|
 | 看「**只在你点的时候用**」 | 有 `deploy`，标着「**技能自己设定的**」 |
 | 点 `release-notes` 那一行最右边的眼睛 | 哪个 AI 会看不到它、哪个仍会看到。这时还没有移动 |
-| 点「**只在我点的时候用**」 | `release-notes` 到了「**只在你点的时候用**」里，提示里有「**撤销**」 |
+| 点「**只在我点的时候用**」 | `release-notes` 到了「**只在你点的时候用**」里，并出现「**撤销**」 |
 | 点「**撤销**」 | `release-notes` 回到原来的位置 |
 
 **真正的 Claude Code**（在你自己的主目录里，把 `release-notes` 换成你自己的 skill）：
