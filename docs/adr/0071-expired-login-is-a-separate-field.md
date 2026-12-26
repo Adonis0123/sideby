@@ -33,3 +33,10 @@ A Grok login can stop working while `auth.json` stays in place. sideby still rea
 - Grok gains `readLoginEvents`. It reports no `expiredAt`. Its `workingAt` is the time of the newest billing line Grok wrote into `logs/unified.jsonl` (the line §3.26 already reads), since Grok fetched billing with that login. `auth.json` is still only checked as a file.
 - The shown Quota keeps `fetchError` when a local reading is newer than the kept answer but older than the failed ask. Before, that path dropped it, and the user saw a weeks-old `ok` reading with no error.
 
+## Amendment (2026-12-26): a second expiry phrase from Claude Code
+
+Claude Code can also find that its login can no longer be refreshed. It then empties its stored tokens, leaves `oauthAccount` in `.claude.json`, and refuses every session of that Account with another text, so sideby reported no `loginProblem`. Seen with Claude Code 2.1.358 on 2026-12-26, in a main-chain transcript record of a session with entrypoint `sdk-cli`: `type: "assistant"`, `isApiErrorMessage: true`, `error: "authentication_failed"`, `message.model: "<synthetic>"`, text "Failed to authenticate: OAuth session expired and could not be refreshed".
+
+- "OAuth session expired and could not be refreshed" joins "Login reached its time limit" as a known expiry phrase. Both structured fields are still required in a transcript. "Failed to authenticate" alone, a `/login` hint, "Not logged in" and "Invalid API key" still do not count.
+- The quota check shares the phrase list, so an error answer of `claude -p /usage` with this text marks an Expired Login too. The text has only been observed in a transcript so far.
+- Kept scan results are dropped once (the `claude-login` memo version goes up), so a transcript scanned before this change is read again.

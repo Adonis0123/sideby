@@ -8,6 +8,7 @@ import { LOGIN_SCAN_SESSIONS, readClaudeLoginEvents, saysLoginExpired } from './
 import { TAIL_BYTES } from './session-files.ts'
 
 const EXPIRED_TEXT = 'Login reached its time limit · Please run /login'
+const REFRESH_FAILED_TEXT = 'Failed to authenticate: OAuth session expired and could not be refreshed'
 
 const expiredRecord = (at: string, text = EXPIRED_TEXT) =>
   JSON.stringify({
@@ -40,9 +41,11 @@ const transcript = (h: FakeHome, session: string, lines: string[]) =>
   h.write(`.claude-work/projects/-demo/${session}.jsonl`, `${lines.join('\n')}\n`)
 
 describe('saysLoginExpired', () => {
-  it('matches the known phrase whatever the case, spacing or punctuation', () => {
+  it('matches the known phrases whatever the case, spacing or punctuation', () => {
     assert.equal(saysLoginExpired(EXPIRED_TEXT), true)
     assert.equal(saysLoginExpired('LOGIN  reached its time-limit!'), true)
+    assert.equal(saysLoginExpired(REFRESH_FAILED_TEXT), true)
+    assert.equal(saysLoginExpired('Failed to authenticate'), false)
     assert.equal(saysLoginExpired('Please run /login'), false)
     assert.equal(saysLoginExpired('Invalid API key · Please run /login'), false)
   })
@@ -68,6 +71,14 @@ describe('readClaudeLoginEvents', () => {
       const e = await readClaudeLoginEvents(account(h))
       assert.equal(e.expiredAt, '2026-11-08T10:00:00.000Z', 'later turn in another session')
       assert.equal(e.workingAt, '2026-11-08T11:00:00.000Z', 'later turn in another session')
+    })
+    await withFakeHome(async (h) => {
+      await transcript(h, 's1', [expiredRecord('2026-12-26T10:00:00.000Z', REFRESH_FAILED_TEXT)])
+      assert.deepEqual(
+        await readClaudeLoginEvents(account(h)),
+        { expiredAt: '2026-12-26T10:00:00.000Z' },
+        'a login that could not be refreshed',
+      )
     })
   })
 
