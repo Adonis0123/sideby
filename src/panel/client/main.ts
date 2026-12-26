@@ -8202,7 +8202,7 @@ async function askSkill(s, off, eye) {
     r = await api('/api/skills/manual', { names: [name], off })
   } catch (e) {
     if (e.code === 'not-found') skillGone(name)
-    else toast(e.message, { kind: 'fail', key: 'skill-manual' })
+    else toast(e.message, { kind: 'fail', key: 'skill-manual:' + name })
     return
   } finally {
     clearTimeout(wait)
@@ -8294,7 +8294,7 @@ function closeSkillAsk(focus = false) {
   setTimeout(() => a.el.remove(), REDUCED ? 0 : 300)
 }
 function skillGone(name) {
-  toast(t('skp.callGone', { name }), { kind: 'fail', key: 'skill-manual' })
+  toast(t('skp.callGone', { name }), { kind: 'fail', key: 'skill-manual:' + name })
   loadSkills()
 }
 async function moveSkill(name, off) {
@@ -8310,7 +8310,7 @@ async function moveSkill(name, off) {
     sl.ask = null
     skillMoved(r, name)
     toast(t(off ? 'skp.callMovedBack' : 'skp.callMoved', { name }), {
-      key: 'skill-manual',
+      key: 'skill-manual:' + name,
       ...(r.applied
         ? {
             duration: 10000,
@@ -8341,7 +8341,7 @@ async function undoSkillMove(name, names, off) {
   } catch (e) {
     toast(t('skp.callUndoFailed', { msg: e.message }), {
       kind: 'fail',
-      key: 'skill-manual',
+      key: 'skill-manual:' + name,
       duration: 10000,
       action: { label: t('btn.retry'), run: () => undoSkillMove(name, names, off) },
     })
