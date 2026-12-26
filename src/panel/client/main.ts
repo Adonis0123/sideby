@@ -8169,7 +8169,7 @@ function skillEye(s) {
       icon('eyeOff'),
     )
   const off = s.manualBy === 'user'
-  // Hidden from the AI too, one only the AI can use would be of use to nobody.
+  // WHY: hidden from the AI too, one only the AI can use would be of use to nobody.
   if (!off && (s.aiOnly || !Object.values(s.families).some((f) => f.invocation && f.state !== 'off')))
     return null
   const label = t(off ? 'skp.callToo' : 'skp.callOnly')
@@ -8182,28 +8182,34 @@ function skillEye(s) {
       title: label,
       'aria-label': label + ': ' + s.name,
       'aria-expanded': 'false',
-      onclick: () => (sl.ask?.name === s.name ? closeSkillAsk() : askSkill(s, off)),
+      onclick: (e) => (sl.ask?.name === s.name ? closeSkillAsk() : askSkill(s, off, e.currentTarget)),
     },
     icon(off ? 'eyeOff' : 'eye'),
   )
 }
 const skillRowOf = (name) =>
-  sl.els?.list.querySelector('.skp-row[data-skill="' + CSS.escape(name) + '"]:not([inert])')
-async function askSkill(s, off) {
+  [...(sl.els?.list.querySelectorAll('.skp-row[data-skill="' + CSS.escape(name) + '"]') ?? [])].find(
+    (x) => !x.closest('[inert]'),
+  )
+async function askSkill(s, off, eye) {
   if (sl.ask?.busy) return
   closeSkillAsk()
   const { name } = s
   const turn = ++sl.turn
-  let r
+  const wait = setTimeout(() => eye.replaceChildren(spinner()), 250)
+  let r = null
   try {
     r = await api('/api/skills/manual', { names: [name], off })
   } catch (e) {
     if (e.code === 'not-found') skillGone(name)
     else toast(e.message, { kind: 'fail', key: 'skill-manual' })
     return
+  } finally {
+    clearTimeout(wait)
+    if (eye.querySelector('.spin')) eye.replaceChildren(icon(off ? 'eyeOff' : 'eye'))
   }
   if (turn !== sl.turn || sl.ask?.busy) return
-  // Moved from somewhere else since the list was read: show it where it is now.
+  // WHY: moved from somewhere else since the list was read: show it where it is now.
   if (!r.changed) {
     loadSkills()
     return
@@ -8263,7 +8269,7 @@ async function askSkill(s, off) {
   void el.offsetHeight
   el.classList.add('is-open')
 }
-// The words and buttons are one element that goes with the skill, so a redraw of the list never closes them.
+// WHY: the words and buttons are one element that goes with the skill, so a redraw of the list never closes them.
 function placeSkillAsk() {
   const a = sl.ask
   if (!a) return
@@ -8341,7 +8347,6 @@ async function undoSkillMove(name, names, off) {
     })
   }
 }
-// The row folds away where it was and grows where it goes; focus that was in it goes along.
 function skillMoved(r, name) {
   const focused = skillRowOf(name)?.contains(document.activeElement)
   sl.moves++
@@ -8486,7 +8491,7 @@ function skillGroup(key, title, items, open, total = items.length, tip = null) {
   if (g.box.open) g.fill()
   return g.box
 }
-// The part of the skills only the user calls: always there while the whole list shows, so an empty one says how to fill it.
+// ADR-0143: the part of the skills only the user calls: always there while the whole list shows, so an empty one says how to fill it.
 function skillCalled(items) {
   if (!items.length && (BOOT.readOnly || sl.filter !== 'all')) return null
   const sight = items.map((i) => skillSight(i.s))
@@ -8515,7 +8520,10 @@ function skillCalled(items) {
             ),
           ]
         : sight.some((x) => x.hide.length)
-          ? [t('skp.calledHint'), common.length ? ' ' + skillAisSay('skp.calledExcept', common) : null]
+          ? [
+              t('skp.calledHint'),
+              common.length ? (lang === 'zh' ? '' : ' ') + skillAisSay('skp.calledExcept', common) : null,
+            ]
           : [skillAisSay('skp.calledAll', sees)],
     )
   }
