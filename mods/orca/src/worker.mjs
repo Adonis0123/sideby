@@ -3252,7 +3252,7 @@ export default function activate(orca) {
     return {
       ...front,
       // WHY: Orca shows a workspace but does not say its tabs; the panel says so, or every click would quietly only copy.
-      lost: Boolean(ctx?.workspaceId) && !tabs,
+      cutOff: Boolean(ctx?.workspaceId) && !tabs,
       ...(orcaEnv ? { orcaEnv } : {}),
       family,
       account: own?.account,
@@ -3331,9 +3331,9 @@ export default function activate(orca) {
     return newestSkills
   }
   async function answerSkills(n) {
-    const [{ folder, place, family, kind, lost }, fill] = await Promise.all([lookFront(), readFill()])
+    const [{ folder, place, family, kind, cutOff }, fill] = await Promise.all([lookFront(), readFill()])
     const paste = deps.platform === 'darwin' ? '⌘V' : 'Ctrl+V'
-    const say = (list) => ({ paste, family, chat: kind === 'chat', fill, lost, place, ...list })
+    const say = (list) => ({ paste, family, chat: kind === 'chat', fill, cutOff, place, ...list })
     const had = shownSkills.get(place)
     const counted = readSkills(folder).then(async ({ failed, rank, names, calls }) => {
       if (failed) return { first: failed }
@@ -3373,8 +3373,8 @@ export default function activate(orca) {
     return skillsNow()
   })
   orca.panels.handle('skills.front', async () => {
-    const [{ family, kind, lost }, fill] = await Promise.all([lookFront(), readFill()])
-    return { family, chat: kind === 'chat', fill, lost }
+    const [{ family, kind, cutOff }, fill] = await Promise.all([lookFront(), readFill()])
+    return { family, chat: kind === 'chat', fill, cutOff }
   })
   orca.panels.handle('skills.fill', async (input) => {
     const res = await deps.setFillChat(input?.on === true, controller.signal).catch(() => null)

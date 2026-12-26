@@ -17,8 +17,8 @@ import {
 import { createSkillsView } from './skills.js'
 
 const orca = globalThis.orca
-// ADR-0139: the language set for the Panel, kept from the last answer so the first frame has it; without one, Chinese
-// where Orca or the system is, as Electron says English for both.
+// ADR-0139: the panel speaks Orca's language; only an Orca that does not say it leaves this to the Panel's setting, kept
+// from the last answer so the first frame has it, and then to the system.
 const LANG_KEY = 'sideby.orcaPanel.lang'
 const savedLang = () => {
   try {
@@ -27,8 +27,10 @@ const savedLang = () => {
     return ''
   }
 }
-const LOCALES = [orca?.locale, ...(globalThis.navigator?.languages ?? [])]
-const isZh = (saved) => panelLang(saved, '', LOCALES.find((l) => /^zh/i.test(l ?? '')) ?? '') === 'zh'
+const isZh = (saved) =>
+  (orca?.locale
+    ? panelLang('', '', orca.locale)
+    : panelLang(saved, '', globalThis.navigator?.languages?.[0] ?? '')) === 'zh'
 const ZH = isZh(savedLang())
 const PREFS_KEY = 'sideby.orcaPanel.prefs.v2'
 const PAGE_SIZE = 40

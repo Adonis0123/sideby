@@ -37,7 +37,7 @@ const TEXT = {
     fillFailed: 'Could not save. Try again.',
     allowText: 'One step left: let Orca Computer Use type.',
     allow: 'Allow',
-    lost: "Can't reach Orca, so clicks only copy for now. Try updating sideby.",
+    cutOff: "Can't reach Orca, so clicks only copy for now. Try updating sideby.",
     emptyTitle: 'No skills yet',
     emptyText: 'Ask your AI to write a skill, or add one with this command:',
     noMatchTitle: (q) => `No skills match “${q}”`,
@@ -77,7 +77,7 @@ const TEXT = {
     fillFailed: '没保存成功，再试一次。',
     allowText: '还差一步：允许 Orca Computer Use 输入文字。',
     allow: '去允许',
-    lost: '暂时连不上 Orca，点击只会复制。更新 sideby 后再试。',
+    cutOff: '暂时连不上 Orca，点击只会复制。更新 sideby 后再试。',
     emptyTitle: '还没有技能',
     emptyText: '让 AI 写一个技能，或运行这条命令添加：',
     noMatchTitle: (q) => `没有找到“${q}”`,
@@ -108,8 +108,9 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, recentShut }
   }
 
   let list = null
+  let tries = 0
   /** The AI in front, whether it is in a Chat, and the switch with whether Orca's helper may act. */
-  let front = { family: '', chat: false, fill: null, lost: false }
+  let front = { family: '', chat: false, fill: null, cutOff: false }
   let shown = false
   let picked = 0
   let timer = null
@@ -470,11 +471,11 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, recentShut }
   }
 
   function drawFoot() {
-    const { fill, lost } = front
-    foot.hidden = (!fill && !lost) || !list?.ok || !list.skills.length
+    const { fill, cutOff } = front
+    foot.hidden = (!fill && !cutOff) || !list?.ok || !list.skills.length
     if (foot.hidden) return
-    const waits = !lost && fill?.on && fill.ready === false
-    const note = fillSay || (lost ? t.lost : '')
+    const waits = !cutOff && fill?.on && fill.ready === false
+    const note = fillSay || (cutOff ? t.cutOff : '')
     const next = el(
       'div',
       { class: 'k-foot' },
@@ -538,14 +539,15 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, recentShut }
       family: got.family ?? front.family,
       chat: got.chat === true,
       fill: got.fill ?? null,
-      lost: got.lost === true,
+      cutOff: got.cutOff === true,
     }
     if (JSON.stringify(next) === JSON.stringify(front)) return
     front = next
     draw()
   }
-  function take({ family, chat, fill, lost, ...got }) {
-    see({ family, chat, fill, lost })
+  function take({ family, chat, fill, cutOff, ...got }) {
+    see({ family, chat, fill, cutOff })
+    if (got.ok) tries = 0
     // WHY: a list on the screen stays when a later read fails or could not count the use, and the same list draws
     // nothing again.
     const same = got.place === undefined || got.place === list?.place
@@ -561,7 +563,12 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, recentShut }
   // WHY: a request made while Orca starts the plugin anew has no answer; the next one that has reads the list again.
   function poll(got) {
     see(got)
+    // WHY: sideby may still be starting; a failure that stays is left to the user's own click.
     if (list?.lost) void load()
+    else if (list?.ok === false && tries < 3) {
+      tries++
+      void load({ again: true })
+    }
   }
   /** WHY: a retry that takes a moment shows the bars of a first load; one that fails at once must not flash them. */
   function retry() {

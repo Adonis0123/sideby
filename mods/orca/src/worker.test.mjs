@@ -2227,9 +2227,9 @@ test('a click types the call of the AI in front and copies it after; anywhere el
   assert.deepEqual((await ask('skills.fill', { on: false })).fill, { on: false, ready: false })
   await only(chat, ['chat', 'copy $deploy '])
   await only({ type: 'browser', id: 'web' }, ['copied', 'copy /deploy '])
-  assert.equal((await ask('skills.front')).lost, false)
+  assert.equal((await ask('skills.front')).cutOff, false)
   await only(null, ['copied', 'copy /deploy '])
-  assert.equal((await ask('skills.front')).lost, true, 'Orca does not say its tabs')
+  assert.equal((await ask('skills.front')).cutOff, true, 'Orca does not say its tabs')
 
   assert.deepEqual(await click({ name: 'deploy', family: 'codex' }, 'skills.copy'), [
     'copied',
