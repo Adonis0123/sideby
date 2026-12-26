@@ -1396,6 +1396,7 @@ span.skp-eye { display: grid; place-items: center; color: var(--faint); }
 .skp-tip .link-btn { font-size: 13px; }
 /* ADR-0143: what a move changes, said in the row before it happens. The negative margin takes back the row gap. */
 .skp-ask { grid-column: 1 / -1; margin-top: -4px; }
+.skp-ask > .reveal-in { padding-bottom: 0; }
 .skp-ask-box { margin-top: 12px; padding: 12px; border-radius: var(--radius-md); background: var(--surface-2); font-size: 13px; }
 .skp-ask-box p { margin: 0 0 4px; overflow-wrap: anywhere; }
 .skp-ask-box .btn-row { margin-top: 12px; }

@@ -3083,7 +3083,7 @@ export interface SkillItem<S extends SkillRow> {
 
 export interface SkillView<S extends SkillRow> {
   counts: Record<SkillFilter, number>
-  /** ADR-0143: the skills only the user calls, in a part of their own; empty while searching. */
+  /** ADR-0143: the skills only the user calls, those the user chose first; empty while searching. They stay in `groups` too. */
   called: SkillItem<S>[]
   groups: { scene: string; items: SkillItem<S>[] }[]
   fresh: SkillItem<S>[]
@@ -3173,10 +3173,11 @@ export function skillView<S extends SkillRow>(
   }
   const byScene = new Map<string, SkillItem<S>[]>()
   for (const i of shown) {
-    if (i.manual) continue
     const k = i.s.scene ?? ''
     byScene.get(k)?.push(i) ?? byScene.set(k, [i])
   }
+  const own = (i: SkillItem<S>) => Number(i.s.manualBy !== 'user')
+  const called = shown.filter((i) => i.manual).sort((a, b) => own(a) - own(b))
   // WHY: the order of the whole list, not of what a filter leaves, so a filter never reorders the groups.
   const size = new Map<string, number>()
   for (const i of items) size.set(i.s.scene ?? '', (size.get(i.s.scene ?? '') ?? 0) + 1)
@@ -3186,7 +3187,7 @@ export function skillView<S extends SkillRow>(
         Number(a === '') - Number(b === '') || (size.get(b) ?? 0) - (size.get(a) ?? 0) || text(a, b),
     )
     .map(([scene, of]) => ({ scene, items: of }))
-  return { counts, called: shown.filter((i) => i.manual), groups, fresh, shown: shown.length }
+  return { counts, called, groups, fresh, shown: shown.length }
 }
 
 export interface FoundSkill {
