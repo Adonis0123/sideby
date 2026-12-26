@@ -140,6 +140,7 @@ Finish by telling the user how to start it: the short command in a new terminal,
 - [Using sideby](https://github.com/Adonis0123/sideby/blob/main/docs/guide/usage.md): accounts, API accounts, Doctor, Claude quota, Handoff, Host notes
 - [Commands](https://github.com/Adonis0123/sideby/blob/main/docs/guide/commands.md): every command, exit codes, `--json`
 - [Configuration](https://github.com/Adonis0123/sideby/blob/main/docs/guide/configuration.md): `config.json` fields, aliases, shell functions
+- [Skills and workflows](https://github.com/Adonis0123/sideby/blob/main/docs/guide/skills.md): the Skills lists, switching and writing a workflow, what a click does
 - [Panel](https://github.com/Adonis0123/sideby/blob/main/docs/guide/panel.md): panel, panel app, `createPanelHandler` embedding and theme tokens
 - [Plugins](https://github.com/Adonis0123/sideby/blob/main/docs/guide/plugins.md): plugin layout, extension points, `account-script`
 - [FAQ](https://github.com/Adonis0123/sideby/blob/main/docs/guide/faq.md): terms of service, data locations, alternatives, uninstall

@@ -1,0 +1,438 @@
+# Skills 和流程
+
+[English](skills.md) | 中文
+
+← [README](../../README.zh-CN.md)
+
+sideby 列出你有的 skill，按你干活的顺序排好，点一下就填到你正在打字的地方。流程功能要 sideby 0.79.0 或更新的版本。
+
+这一页写了整个功能，所以比较长。按需要跳着看：
+
+- 使用：[流程是什么](#流程是什么)、[在哪里看](#在哪里看-skill-和流程)、[切换流程](#切换流程)、[自带的流程](#sideby-自带的流程)、[点一下会怎样](#点一下会怎样)
+- 换成自己的：[自己写一套流程](#自己写一套流程)、[让 AI 来写](#让-ai-来写)、[给 skill 写更好懂的说明](#给-skill-写更好懂的说明)
+- 查资料：[排查问题](#排查问题)、[给脚本用的 JSON](#给脚本用的-json)、[验收清单](#验收清单)
+
+## 流程是什么
+
+skill 是一个带 `SKILL.md` 的文件夹，教 AI 做一种工作。流程（workflow）是一串步骤，每一步写着该用哪些 skill：先用 `review` 找 bug，再用 `deploy` 上线。
+
+skill 多到记不住时，流程就有用：你只看自己正在做的那一步，不用翻完整个清单。流程可以有好几套，比如写代码一套、写文章一套，随时切换。
+
+流程只负责显示 skill，不会启动任何东西，也不会替你执行这些步骤。
+
+## 在哪里看 skill 和流程
+
+| 在哪里 | 怎么打开 | 能看到什么 |
+|---|---|---|
+| Orca | **sideby Sessions** 侧栏的「**技能**」页，或按 `Cmd+Alt+K`（Windows 和 Linux 是 `Ctrl+Alt+K`）。要先装 [Orca 插件](../../mods/orca/README.md) | 各个步骤，以及每一步用的 skill |
+| 面板 | 运行 `sideby ui`，打开 **Skills** 页 | 所有 skill，以及用来选流程的「**Orca 里的流程**」。步骤本身在 Orca 里看 |
+| 终端 | `sideby skills workflow` | 在这个文件夹里能选哪些流程，正在显示哪一套 |
+
+终端里的回答是这样的。圆点标出正在显示的流程，`yours` 标出你自己写的：
+
+```text
+● ship    商城上线 · 2 skills · yours
+  common  Idea to ship · 6 skills
+Switch: sideby skills workflow <id> --yes
+```
+
+每行第一个词是流程的 id，写命令时用它。`common` 在 Orca 和面板的中文界面里叫「从想法到上线」。
+
+### Orca 的「技能」页
+
+从上到下是：
+
+1. 搜索框。可以按名字、用途或所在的步骤找到任何一个 skill。
+2. 「**最常用**」：你叫得最多的 8 个 skill。叫过 3 个以后才出现；没有流程时，叫过 1 个就出现。
+3. 「**流程**」：在这里切换流程，下面是各个步骤。每一步先放你在那里叫得最多的 skill，点 `+3` 看另外 3 个。
+4. 「**最近安装**」：近 30 天装的 skill，最多 6 个。日期也可以[自己写](#给-skill-写更好懂的说明)。
+
+用快捷键打开后，先点一下搜索框再打字。在那之前，键盘还在 AI 那边。
+
+### 收起用不到的部分
+
+点标题可以收起或展开那一段。「最常用」和流程的第一个分支一开始是展开的，其他分支和「最近安装」一开始是收起的。没有流程时，「最近安装」一开始就展开。
+
+Orca 会记住每一段的样子。分支按流程各记各的，「最常用」和「最近安装」在所有流程里都一样。`+3` 展开的几行不记，Orca 重新加载面板后会收起。
+
+## 切换流程
+
+所有账号、所有文件夹共用一个选择。在一个地方切换，Orca、面板和终端都跟着变。
+
+| 在哪里 | 切换 | 撤销 |
+|---|---|---|
+| Orca | 在步骤上面的「**流程**」里选另一套 | 选回原来那套 |
+| 面板 | 在「**Orca 里的流程**」里选另一套 | 点提示里的「**撤销**」（提示停留 10 秒），或选回原来那套 |
+| 终端 | `sideby skills workflow common --yes` | 用原来的 id 或 `auto` 再运行一次 |
+
+不加 `--yes` 时，命令只显示改动，什么都不保存，退出码是 10：
+
+```text
+Show another workflow with your skills: the one sideby picks → Idea to ship
+Run `sideby skills workflow common --yes` to save.
+```
+
+`auto` 会去掉你的选择，重新由 sideby 来选：
+
+```sh
+sideby skills workflow auto --yes
+```
+
+选择保存在 sideby 的 [`config.json`](configuration.zh-CN.md) 里，键名是 `skillWorkflow`。你自己写的流程文件不会被改动。
+
+### 会显示哪一套
+
+sideby 从上往下看，哪一套里有你在这个文件夹能用的 skill，就显示哪一套：
+
+1. 你选的那套。
+2. `skill-hints.json` 里的 `flow`，id 是 `mine`。
+3. `workflows/` 里你的文件，按文件名排序。
+4. 适合你的 skill 包，按下面表格的顺序。
+5. 从想法到上线。
+
+项目可以有自己的 skill，所以不同文件夹的结果可能不同。比如流程 `article` 用的 skill 只有博客项目才有，到了别的文件夹，你看到的是下一套合适的流程。你的选择还留着，回到博客项目就又显示 `article`。
+
+- **Orca** 看你当前工作区的文件夹。
+- **面板**看你的主目录，所以只列出到处都能用的流程。
+- **终端**看当前文件夹，或 `--dir` 给的文件夹。
+
+## sideby 自带的流程
+
+自带的流程要能用你的 skill 填起来才会出现：至少 3 步有你能用的 skill；如果是 skill 包，还要达到它步骤数的一半。没有 skill 的步骤不显示。
+
+| 流程 | id | 步骤（按顺序） | 至少要有 |
+|---|---|---|---|
+| Superpowers | `superpowers` | 理清想法、定计划、建工作目录、动手写、审查、提交发布 | 6 步里的 3 步 |
+| Matt Pocock | `matt-pocock` | 理清想法、写需求说明、拆任务、动手写、审查、提交发布、回顾 | 7 步里的 4 步 |
+| Spec Kit | `spec-kit` | 写需求说明、定计划、拆任务、动手写、验证 | 5 步里的 3 步 |
+| gstack | `gstack` | 理清想法、定计划、审查、提交发布 | 4 步里的 3 步 |
+| Compound Engineering | `compound-engineering` | 理清想法、定计划、动手写、修 bug、审查、提交发布、回顾 | 7 步里的 4 步 |
+| 从想法到上线（Idea to ship） | `common` | 理清想法、定计划、动手写、修 bug、审查、验证、提交发布 | 7 步里的 3 步 |
+
+前五个是公开的 skill 包，步骤顺序来自它们自己的文档。sideby 按完整的名字认出包里的 skill，不会替你安装这些包。
+
+### 「从想法到上线」怎么放 skill
+
+这一套不挑 skill。它看每个 skill 名字里的英文单词，比如 `code-review` 里的 `code` 和 `review`：
+
+| 步骤 | 名字里有这些词就放在这一步（`*` 代表任意结尾） |
+|---|---|
+| 理清想法 | `brainstorm*` `grill*` `clarify` `specify` `interview` `spec` `specs` `requirements` |
+| 定计划 | `plan` `plans` `planning` `autoplan` `tickets` `tasks` `roadmap` |
+| 动手写 | `tdd` `driven` `executing` `implement*` `prototype` `build` `feature` `scaffold` |
+| 修 bug | `debug*` `diagnos*` `bug` `bugs` `troubleshoot*` `investigate` |
+| 审查 | `review*` `critique` |
+| 验证 | `verif*` `qa` `e2e` `test` `testing` `tests` |
+| 提交发布 | `commit` `commits` `push` `ship` `pr` `mr` `pull` `release` `publish` `deploy` `finishing` |
+
+- 名字里有好几个这样的词时，看最后一个：`plan-review` 放在「审查」。
+- `driven`、`executing`、`implement`、`implementing`、`implementation` 无论在哪个位置都优先：`implement-spec` 放在「动手写」。
+- 名字里一个这样的词都没有的 skill 不在这套流程里，但仍然搜得到。想给它安排步骤，就自己写一套流程。
+
+## 自己写一套流程
+
+可以自己写这个文件，也可以[让 AI 来写](#让-ai-来写)。
+
+1. 查一下你的 skill 叫什么：
+
+   ```sh
+   sideby skills list
+   ```
+
+2. 建一个放流程的文件夹：
+
+   ```sh
+   mkdir -p ~/.config/sideby/workflows
+   ```
+
+3. 把下面的内容存到那里，文件名是 `ship.json`，并把 `review` 和 `deploy` 换成你自己的 skill 名：
+
+   ```json
+   {
+     "schemaVersion": 1,
+     "name": "商城上线",
+     "flow": [
+       {
+         "steps": [
+           { "nodes": [{ "label": "找 bug", "skills": ["review"] }] },
+           { "nodes": [{ "label": "放到线上", "skills": ["deploy"] }] }
+         ]
+       }
+     ]
+   }
+   ```
+
+4. 让所有地方都显示它：
+
+   ```sh
+   sideby skills workflow ship --yes
+   ```
+
+   你会看到 `✓ Your skills now show 商城上线.`
+
+在 Orca 里，切到侧栏的另一页再回到「技能」页，就能看到改动。在面板里，打开另一页再回来。
+
+设了 `XDG_CONFIG_HOME` 时，文件夹是 `$XDG_CONFIG_HOME/sideby/workflows`。Orca 在 Windows 上、sideby 在 WSL 里时，文件夹在 WSL 里。
+
+### 文件名就是 id
+
+文件名最多 40 个字符，只用小写字母、数字和短横线，以字母或数字开头，以 `.json` 结尾。`ship.json` 的 id 是 `ship`。
+
+| 文件名 | 为什么不要用 |
+|---|---|
+| `mine.json` | 保留名。`mine` 指 `skill-hints.json` 里的 `flow` |
+| `auto.json` | 保留名。`auto` 表示由 sideby 来选 |
+| `common.json`、`gstack.json` 等自带流程的 id | 能用，但你的文件会顶替那套自带流程 |
+
+### 所有字段
+
+一套流程有几个分支，分支里有步骤，步骤里有节点。分支是一类工作，比如「要改代码」。节点是能点的一行。
+
+| 字段 | 类型 | 必填 | 含义和上限 |
+|---|---|---|---|
+| `schemaVersion` | 数字 | 是 | 固定写 `1` |
+| `name` | 文字 | 否 | 切换时显示的名字，最多 60 个字符。不写就显示 id |
+| `flowIntro` | 文字 | 否 | 显示在步骤上面的一句话，说明怎么看这套流程，最多 400 个字符 |
+| `flow` | 列表 | 是 | 各个分支，最多 20 个，至少要有一个 |
+| `flow[].branch` | 文字 | 否 | 分支的标题，最多 60 个字符。不写时 Orca 显示「步骤」 |
+| `flow[].steps` | 列表 | 是 | 按顺序写的步骤，每个分支最多 30 个 |
+| `flow[].steps[].step` | 数字 | 否 | JSON 输出里的编号，不写就用它在列表里的位置。Orca 总是把显示出来的步骤从 1 数起 |
+| `flow[].steps[].nodes` | 列表 | 是 | 这一步可能要做的事，最多 40 个。Orca 里每个占一行 |
+| `flow[].steps[].nodes[].label` | 文字 | 是 | 在做什么，最多 60 个字符。没写的节点不显示 |
+| `flow[].steps[].nodes[].skills` | 文字列表 | 是 | skill 的名字，最多 60 个，区分大小写 |
+| `flow[].steps[].nodes[].scene` | 文字 | 否 | 属于哪类工作，最多 60 个字符。会出现在 JSON 输出里，Orca 不显示它 |
+
+文字超长时，sideby 会截短并以 `…` 结尾。列表超出上限的部分和不认识的字段会跳过，这些都不会提示。文件最大 1 MB，sideby 只读前 50 个文件。
+
+JSON Schema 在 [`schemas/skill-workflow.json`](../../schemas/skill-workflow.json)。
+
+下面这个文件用到了每个字段：
+
+```json
+{
+  "schemaVersion": 1,
+  "name": "做商城",
+  "flowIntro": "要改代码吗？那就从上往下走。",
+  "flow": [
+    {
+      "branch": "要改代码",
+      "steps": [
+        {
+          "step": 1,
+          "nodes": [
+            { "label": "修 bug", "scene": "写代码", "skills": ["debug"] },
+            { "label": "加新功能", "scene": "写代码", "skills": ["plan"] }
+          ]
+        },
+        { "step": 2, "nodes": [{ "label": "找 bug", "skills": ["review"] }] },
+        { "step": 3, "nodes": [{ "label": "上线", "skills": ["commit", "deploy"] }] }
+      ]
+    },
+    {
+      "branch": "不改代码",
+      "steps": [{ "nodes": [{ "label": "弄懂一段代码", "skills": ["explain"] }] }]
+    }
+  ]
+}
+```
+
+### 不止一套流程
+
+一套流程放一个文件。只要里面有你能用的 skill，每个文件都会列出来，一次显示一套。不想要某一套时，删掉它的文件；如果正好选着它，再运行 `sideby skills workflow auto --yes`。
+
+## 让 AI 来写
+
+AI 需要先装 [sideby skill](../../README.zh-CN.md)。没装的话，运行 `npx skills add Adonis0123/sideby -g`。然后直接说：
+
+- 「给我写一套写文章用的 sideby 流程，先问我平时怎么写。」
+- 「先问我平时怎么干活，再用我已有的 skill 写一套 sideby 流程。」
+- 「在我的 sideby 流程 `ship` 里加一步写发布说明。」
+- 「哪些 sideby 流程适合我的 skill？换成从想法到上线。」
+
+AI 会用 `sideby skills list` 查你的 skill，在 `workflows/` 里写一个文件，再切换过去。那就是普通的流程文件，之后你可以自己改。
+
+## 给 skill 写更好懂的说明
+
+清单里的每行说明来自 skill 自己的描述，那通常是写给 AI 看的。想换成自己的话，就在 sideby 的配置文件夹 `~/.config/sideby/` 里放一个 `skill-hints.json`。你、你的 AI 或任何工具都可以写它，sideby 只读：
+
+```json
+{
+  "schemaVersion": 1,
+  "skills": {
+    "deploy": {
+      "when": "改动合并后要上预发环境",
+      "say": "/deploy 商城应用",
+      "note": "动到线上之前会先问你",
+      "scene": "发布",
+      "installedAt": "2026-01-31",
+      "moments": ["turn-finished"]
+    }
+  },
+  "scenes": [{ "name": "发布", "skills": ["deploy", "release-notes"], "note": "先合并" }]
+}
+```
+
+`schemaVersion` 和 `skills` 必须写，`skills` 可以是空的（`{}`）。其余都可以不写：
+
+| skill 的字段 | 含义 |
+|---|---|
+| `when` | 什么时候用，显示时代替描述 |
+| `say` | 一个打字的例子 |
+| `note` | 其他值得知道的事。面板会显示，搜索也会看它 |
+| `scene` | 属于哪类工作，最多 60 个字符。面板按它分组 |
+| `installedAt` | 装这个 skill 的日期，比如 `2026-01-31`。只要有一个 skill 写了日期，「最近安装」就只显示写了日期的 |
+| `moments` | 会话在等你时，Orca 什么时候推荐这个 skill：`turn-finished`（刚做完一轮），或 `returned`（回复超过 15 分钟）。你自己的习惯排在前面。也可以写 `new-session`，Orca 目前还不用它 |
+
+`scenes` 给几类工作起名，并写明各用哪些 skill。在 Orca 里搜这些名字也能找到 skill。JSON Schema 在 [`schemas/skill-hints.json`](../../schemas/skill-hints.json)。
+
+也可以让 AI 来写：「先问我每个 skill 什么时候用，再把更好懂的说明写进 sideby 的 skill-hints.json。」
+
+### 写在提示文件里的流程
+
+提示文件里也能放一套流程。`flow` 和 `flowIntro` 的写法和流程文件一样，`flowName` 是名字：
+
+```json
+{
+  "schemaVersion": 1,
+  "skills": {},
+  "flowName": "我的上线步骤",
+  "flow": [
+    {
+      "steps": [
+        { "nodes": [{ "label": "找 bug", "skills": ["review"] }] },
+        { "nodes": [{ "label": "上线", "skills": ["deploy"] }] }
+      ]
+    }
+  ]
+}
+```
+
+这套流程的 id 是 `mine`，排在最前面。不写 `flowName` 时，它叫「我的流程」（终端里是 `My workflow`）。如果 `skill-hints.json` 由别的工具生成，请把流程放进 `workflows/` 的文件里，因为那个工具可能会覆盖你加的内容。
+
+## 点一下会怎样
+
+在 Orca 面板里，任何地方的 skill 都能点。结果取决于前面是什么：
+
+- **终端里的 AI**：`/deploy` 这样的写法出现在光标处。sideby 不按回车，你接着打字。要用几个 skill 就点几个。
+- **Orca Chat**：只复制写法，由你粘贴。在 macOS 上可以打开技能页最底下的 **点一下也直接填进 Chat**（或运行 `sideby orca fill-chat on --yes`）。之后点一下，skill 就进到 Chat 的输入框里，是真正的 skill，和你自己输入 `/` 再从 Chat 的列表里选中一样，大约一秒。不会发送，点几个就加几个。Chat 的列表里没有这个 skill 时，写法留作文字，AI 照样读得到。
+- **别的内容**，比如文件或网页：只复制写法，由你粘贴到需要的地方。
+
+AI 正在问你，或 sideby 找不到输入的地方时，只复制，这一行会写明原因。
+
+每次点都会同时复制。行里显示的是前面那个 AI 的写法。行尾浅灰的小 `$` 或 `/` 用来复制另一种 AI 的写法，比如 Codex 的 `$deploy`。在 Codex 里，按回车从弹出的列表里选中这个 skill。
+
+在面板里，点写法就是复制。
+
+在 Orca 的「运行中」里，等你下一条提问的会话还会给出最多 3 个你这时最常用的 skill。点那里的 skill 会**直接发送**给那个会话。
+
+## 排查问题
+
+| 现象 | 原因 | 怎么办 |
+|---|---|---|
+| 列表里没有你的流程 | 文件用不了 | 运行 `sideby skills list`，它会写明原因，比如 `~/.config/sideby/workflows/ship.json is not used: it is not valid JSON. Fix it or delete it`。面板的「没能正常读取」里也有同样的内容 |
+| 列表里没有你的流程，也没有写原因 | 文件名里有大写字母、空格或下划线，或者里面的 skill 在这个文件夹一个都用不了 | 按 `ship.json` 的样子起名。在同一个文件夹运行 `sideby skills list`，核对名字 |
+| `There is no workflow "article" here` | 里面的 skill 在这个文件夹一个都用不了 | 到有这些 skill 的文件夹去，或在命令后面加 `--dir <文件夹>` |
+| 提示文件没有生效：`it has no "skills" object` | 只写 `flow` 时，也必须有 `skills` | 加上 `"skills": {}` |
+| 少了一个步骤或 skill | 这里没有这个 skill，它在这里被关掉了，它只能由 AI 启动，或名字写得不一样 | 在这个文件夹运行 `sideby skills list`。少的是节点时，再看它有没有写 `label` |
+| 没有「**流程**」这个选项 | 能选的流程只有一套，或一套都没有 | 装几个 skill，或[自己写一套流程](#自己写一套流程) |
+| 没有「**流程**」这个选项，但 `sideby skills workflow` 列出了两套以上 | 面板只看你的主目录，只读的面板也不能切换。Orca 插件也可能早于 0.79.0 | 在主目录运行这条命令，看到的就是面板看到的。用 `sideby update` 更新 |
+| Orca 里一个步骤都没有 | 没有适合你的 skill 的流程 | 同上。`sideby skills workflow` 会说 `No workflow fits the skills here yet` |
+| 显示的不是你选的那套 | 你选的那套在这个文件夹里没有能用的 skill | 不用管。[你的选择还在](#会显示哪一套)，到合适的文件夹会再显示 |
+| 某套自带流程不见了 | 你有一个 id 相同的文件，或有 skill 的步骤不够 | 给文件改名，或看[每套至少要有几步](#sideby-自带的流程) |
+| Orca 还显示旧的步骤 | 改文件时，这一页一直开着 | 切到侧栏的另一页再回来 |
+
+## 给脚本用的 JSON
+
+`sideby skills workflow --json` 输出流程列表：
+
+```json
+{
+  "schemaVersion": 1,
+  "action": "workflow",
+  "workflows": [
+    { "id": "ship", "name": "商城上线", "own": true, "skills": 2 },
+    { "id": "common", "name": "Idea to ship", "own": false, "skills": 6 }
+  ],
+  "current": "ship",
+  "changed": false,
+  "applied": false
+}
+```
+
+| 字段 | 含义 |
+|---|---|
+| `workflows` | 在这个文件夹里能选的流程，你自己的在前。`own`：是你写的；`skills`：在这里有几个不同的 skill |
+| `current` | 这里正在显示的那套。一套都没有时不出现 |
+| `chosen` | 你选的那套。由 sideby 选时不出现。你选的那套在这里没有能用的 skill 时，它和 `current` 不同 |
+| `to` | 你要求的 id，或 `auto` |
+| `previous` | 切换前选的那套，或 `auto`。撤销时把它交回给命令 |
+| `changed` | 这条命令改变了你的选择，或加上 `--yes` 就会改变 |
+| `applied` | 改动已保存 |
+
+| 退出码 | 含义 |
+|---|---|
+| 0 | 列表已显示，切换已保存，或没有东西要改 |
+| 1 | 这里没有这套流程（`"code": "not-found"`） |
+| 2 | 命令写得不对，比如有不认识的选项 |
+| 10 | 改动已显示，等 `--yes` |
+
+`sideby skills list --json` 里有同样的 `workflows`，正在显示的那套的 id 是 `workflow`，它的步骤是 `flow`。下面只列这三个字段，省略了其余输出：
+
+```json
+{
+  "workflow": "ship",
+  "workflows": [
+    { "id": "ship", "name": "商城上线", "own": true, "skills": 2 },
+    { "id": "common", "name": "Idea to ship", "own": false, "skills": 6 }
+  ],
+  "flow": [
+    {
+      "branch": "",
+      "steps": [
+        { "step": 1, "nodes": [{ "label": "找 bug", "skills": ["review"] }] },
+        { "step": 2, "nodes": [{ "label": "放到线上", "skills": ["deploy"] }] }
+      ]
+    }
+  ]
+}
+```
+
+没有合适的流程时，这三个字段都不出现。同一份输出里的 `problems` 列出没用上的文件和原因。Schema 见 [`skills-workflow.json`](../../schemas/skills-workflow.json) 和 [`skills-list.json`](../../schemas/skills-list.json)。
+
+## 验收清单
+
+需要 sideby 0.79.0 或更新的版本，主目录里至少有两个 skill；Orca 部分还要装好 Orca 插件。先用你自己的两个 skill 名存好 [`ship.json`](#自己写一套流程)。为了检查两套流程之间的切换，再复制一份存成 `ship2.json`，把名字改成「第二套」。
+
+**终端**（在主目录里运行）：
+
+| 操作 | 应该看到 |
+|---|---|
+| `sideby skills workflow` | `ship` 和 `ship2`，都标着 `yours`，有一个圆点 |
+| `sideby skills workflow ship2 --yes` | `✓ Your skills now show 第二套.` |
+| `sideby skills workflow ship; echo $?` | 从「第二套」换到「商城上线」的改动，然后是 `10` |
+| `sideby skills workflow` | 圆点还在 `ship2`，因为没有保存 |
+| `sideby skills workflow ship --yes` | `✓ Your skills now show 商城上线.` |
+| `sideby skills workflow nope; echo $?` | `There is no workflow "nope" here.` 和能选的 id，然后是 `1` |
+| `echo '{ no' > ~/.config/sideby/workflows/broken.json`，再运行 `sideby skills list --limit 1` | `broken.json is not used: it is not valid JSON` |
+
+**面板**（运行 `sideby ui`，打开 **Skills**）：
+
+| 操作 | 应该看到 |
+|---|---|
+| 看「**Orca 里的流程**」 | 选中的是「商城上线」 |
+| 选「第二套」 | 提示「Orca 现在显示「第二套」。」，带「**撤销**」 |
+| 10 秒内点「**撤销**」 | 又选中「商城上线」 |
+| 展开「没能正常读取」那条提示 | 关于 `broken.json` 的那一行 |
+
+**Orca**（**sideby Sessions** 的「**技能**」页）：
+
+| 操作 | 应该看到 |
+|---|---|
+| 看「**流程**」 | 「商城上线」，下面是你的两个步骤，编号 1 和 2 |
+| 选「第二套」 | 选项变成「第二套」；在终端运行 `sideby skills workflow`，圆点在 `ship2` |
+| 收起步骤，打开「运行中」，再回到「技能」页 | 步骤还是收起的 |
+| 在搜索框里输入步骤里的字，比如「线上」 | 那一步的 skill |
+| 点进终端里的 AI，再点一个 skill | 写法出现在光标处，没有发送 |
+| 点进一个文件，再点一个 skill | 这一行显示「已复制」 |
+
+**清理**：删掉 `broken.json`、`ship2.json`，不想留的话也删掉 `ship.json`，然后运行 `sideby skills workflow auto --yes`。

@@ -83,48 +83,9 @@ sideby ui --no-open    # 只打印地址
 
 **Skills** 页列出你在每个 AI 里有的所有 skill：什么时候用和要打的字。点 `/deploy`、`$deploy` 这样的写法就能复制。在搜索框里写你想做的事，或只看要你自己叫的（**手动**）、最近叫过的（**最近用过**）、装了还没试的（**没试过**）。某个 AI 不加载它时，会说明原因。
 
-在 Orca 里打开 **sideby Sessions** 侧栏的「**技能**」页（`Cmd+Alt+K`，Windows 和 Linux 是 `Ctrl+Alt+K`）。它先列出你最常用的 8 个 skill，再是流程的各个步骤，每步放你用得最多的（点 `+3` 看其余的），最后是最近安装的。点标题可以收起这一段，下次还是你留下的样子。步骤上面的「**流程**」可以换一套：你自己的，或 sideby 自带、又适合你已装 skill 的。搜索框可以按名字、用途或步骤找到任何一个。用快捷键打开后，先点一下搜索框再打字：在那之前，键盘还在 AI 那边。在面板里任何地方点一个 skill：
+「**Orca 里的流程**」用来选 Orca「**技能**」页显示哪一套步骤。在那一页点一下，skill 就填到你正在打字的地方。
 
-- **正在终端里给 AI 打字**：写法直接出现在光标处，不按回车，你接着打字。要用几个就点几个。
-- **在 Orca Chat 里**（macOS）：打开页面底部的「**点一下也直接填进 Chat**」，写法就会直接出现在 Chat 的输入框里，不会发送。它用 Orca Computer Use，macOS 会请你允许一次；没有允许，或两个 Chat 并排时，只复制，由你粘贴。点完约三分之一秒内换到另一个 Chat，写法可能填到新的那个里。
-- **前面是别的内容**，或 AI 正在问你：只复制，这一行会写明为什么没有填入。
-
-每次点都会同时复制。行里显示的是前面那个 AI 的写法；行尾浅灰的小 `$` 或 `/` 用来复制另一种 AI 的写法，比如 Codex 的 `$deploy`。工作步骤来自下面这个文件；没有它时，面板先列出你最常用的 skill。
-
-在「运行中」里，等你下一条提问的会话还会给出最多三个你这时最常用的 skill，点一下就发给那个会话。
-
-### 给 skill 写更好懂的说明
-
-每行说明来自 skill 自己的描述，那通常是写给 AI 看的。想换成自己的话，就在 sideby 的配置文件夹（`~/.config/sideby/`）放一个 `skill-hints.json`；你、你的 AI 或任何工具都可以写它，sideby 只读：
-
-```json
-{
-  "schemaVersion": 1,
-  "skills": {
-    "deploy": {
-      "when": "改动合并后要上预发环境",
-      "say": "/deploy 商城应用",
-      "scene": "发布"
-    }
-  },
-  "flow": [
-    {
-      "branch": "要改代码",
-      "steps": [
-        { "step": 1, "nodes": [{ "label": "找 bug", "skills": ["review"] }] },
-        { "step": 2, "nodes": [{ "label": "发布", "scene": "发布", "skills": ["deploy"] }] }
-      ]
-    }
-  ],
-  "scenes": [{ "name": "发布", "skills": ["deploy", "release-notes"], "note": "先合并" }]
-}
-```
-
-每个键都可以不写。`flow` 写你怎么干活：分支、编号的步骤，每一步可能在做什么、该用哪些 skill。`scenes` 给几类工作起名，并写各用哪些 skill，搜索时用这些名字也能找到。你没装的 skill 不会显示。`scene` 是一个 skill 属于哪种工作，`installedAt`（`2026-01-31`）是装它的日期。`moments`（`turn-finished`，或回复超过 15 分钟的 `returned`）让 Orca 在你的习惯没占满时，把它补到等待中的会话上。
-
-想要不止一套流程，就在 `~/.config/sideby/workflows/` 里一套放一个文件，比如 `article.json`：`{"schemaVersion": 1, "name": "写文章", "flow": [...]}`，`flow` 的写法同上。在 Orca、面板的 Skills 页或用 `sideby skills workflow article --yes` 切换。
-
-也可以让 AI 来写：「先问我平时怎么干活，再把工作步骤和几类工作写进 sideby 的 skill-hints.json。」
+详细用法见 [Skills 和流程](skills.zh-CN.md)：Orca 的「技能」页、切换和编写流程、给 skill 写更好懂的说明，以及显示不对时怎么办。
 
 ## 无人值守
 

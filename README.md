@@ -136,7 +136,7 @@ cc-switch's docs describe that switch: it writes the live settings file ([README
 | Keep sessions working while you are away without stopping on questions, and review Pending Decisions when you are back | **Unattended** in the panel, or `sideby unattended on` | [Unattended Mode](docs/guide/usage.md#unattended-mode) |
 | See each account's model and effort, and set them per account | `sideby model <account>` (or click the model in the panel) | [Model and effort](docs/guide/usage.md#model-and-effort) |
 | Choose whether Claude sessions connect to claude.ai by themselves (Remote Control), for every account at once | `sideby remote-control off` or `on` (or the panel's Settings) | [Remote Control](docs/guide/usage.md#remote-control) |
-| Find the skill for what you are doing and put it where you type with one click | the **Skills** tab of the [Orca plugin](mods/orca/README.md); in the panel, **Skills** copies it; or `sideby skills list` | [Skills](docs/guide/panel.md#skills) |
+| Find the skill for what you are doing and put it where you type with one click | the **Skills** tab of the [Orca plugin](mods/orca/README.md); in the panel, **Skills** copies it; or `sideby skills list` | [Skills and workflows](docs/guide/skills.md) |
 | Show some skills only in matching folders, or keep a repository's skills on demand | **Settings › Skill scopes** in the panel, or `sideby skills` (`sideby skills apply` for Antigravity CLI) | [Commands](docs/guide/commands.md) |
 | Pin the accounts you use most, put tools and accounts in your own order, and hide the ones you never use | `sideby pin claude:work`, `sideby order`, `sideby hide grok` (or the panel's Settings) | [Your own order](docs/guide/usage.md#your-own-order) |
 | Short commands such as `ccw` | `sideby alias add ccw claude:work` | [Shell functions](docs/guide/configuration.md#shell-functions) |
@@ -192,6 +192,7 @@ Usage questions and ideas go in [Discussions](https://github.com/Adonis0123/side
 - [Commands](docs/guide/commands.md): every command, exit codes and `--json`
 - [Configuration](docs/guide/configuration.md): `config.json`, aliases, shell functions
 - [Panel](docs/guide/panel.md): the panel, sessions and their history, panel app and embedding
+- [Skills and workflows](docs/guide/skills.md): find a skill, switch the workflow, write your own
 - [Plugins](docs/guide/plugins.md): write your own Family, launch hook or project categories
 - [FAQ](docs/guide/faq.md): terms of service, data locations, alternatives, uninstall
 - [Changelog](https://github.com/Adonis0123/sideby/releases)
