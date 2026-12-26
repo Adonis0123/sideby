@@ -4096,6 +4096,15 @@ async function brChoose(a, dir) {
   br.busy = false
   renderBrowser()
 }
+async function brAccess() {
+  br.error = null
+  try {
+    await api('/api/browser/access', {})
+  } catch (e) {
+    br.error = e
+  }
+  renderBrowser()
+}
 async function brRetry() {
   br.busy = true
   renderBrowser()
@@ -4167,14 +4176,27 @@ function renderBrowser() {
   } else if (!info.b.found) {
     body.push(h('p', { class: 'note' }, t('br.noChrome')))
   } else if (info.b.unreadable) {
-    body.push(
-      h(
-        'p',
-        { class: 'note note-warn' },
-        t(info.b.unreadable === 'denied' ? 'br.denied' : 'br.unreadable', { ref: a.ref }),
-      ),
-      h('p', { class: 'muted small mono' }, info.b.problems[0]),
-    )
+    const program = info.b.allowProgram
+    body.push(h('p', { class: 'note note-warn' }, t(program ? 'br.denied' : 'br.unreadable', { ref: a.ref })))
+    if (program) {
+      body.push(
+        h(
+          'ol',
+          { class: 'steps' },
+          h('li', null, h('span', null, t('br.allow1'))),
+          h('li', null, h('span', null, t('br.allow2')), codeCopy(program)),
+          h('li', null, h('span', null, t('br.allow3'))),
+        ),
+        h('p', { class: 'muted small' }, t('br.allowNote')),
+      )
+      foot.push(
+        h(
+          'button',
+          { class: 'btn', type: 'button', disabled: br.busy, onclick: brAccess },
+          t('br.openAccess'),
+        ),
+      )
+    }
     foot.push(
       h(
         'button',

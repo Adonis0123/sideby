@@ -109,6 +109,7 @@ export interface BrowserReport {
   choices: Record<string, string>
   /** WHY: `profiles` and `choices` are then empty because nothing is known, not because nothing was found. */
   unreadable?: 'denied' | 'failed'
+  allowProgram?: string
   /** Problems met while reading, without file contents. */
   problems: string[]
 }
@@ -124,7 +125,7 @@ class BrowserUnreadable extends UserError {
   constructor(file: string, why: string, reason: 'denied' | 'failed') {
     super(
       reason === 'denied'
-        ? `${file} could not be read: the system did not let this process open it (${why}); allow ${process.execPath} to read other apps' data in the system's privacy settings, or run \`sideby browser\` in a terminal`
+        ? `${file} could not be read: the system did not let this process open it (${why}); on macOS allow ${process.execPath} in System Settings > Privacy & Security > Full Disk Access, or run \`sideby browser\` in a terminal that may`
         : `${file} could not be read (${why}); open ${CHROME.title} once, then try again`,
       { code: 'browser-unreadable' },
     )
@@ -278,7 +279,16 @@ export async function browserReport(rt: Runtime, accounts: readonly Account[]): 
     entries = await profileEntries(userData)
   } catch (e) {
     if (!(e instanceof BrowserUnreadable)) throw e
-    return { ...base, found: true, unreadable: e.reason, profiles: [], problems: [...problems, e.message] }
+    const program =
+      e.reason === 'denied' && depsFor(rt).platform === 'darwin' ? { allowProgram: process.execPath } : {}
+    return {
+      ...base,
+      found: true,
+      unreadable: e.reason,
+      ...program,
+      profiles: [],
+      problems: [...problems, e.message],
+    }
   }
   if (entries === null) return { ...base, found: false, profiles: [], problems }
   const origins = matchedOrigins(rt.families)
@@ -432,6 +442,18 @@ function applyChoices(
     out[a.ref] = dir
   }
   return out
+}
+
+const FULL_DISK_ACCESS_URL = 'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles'
+
+export async function openDiskAccessSettings(rt: Runtime): Promise<{ opened: true }> {
+  const deps = depsFor(rt)
+  if (deps.platform !== 'darwin' || (await deps.exec(OPEN, [FULL_DISK_ACCESS_URL])).code !== 0)
+    throw new UserError(
+      'could not open System Settings; on a Mac open System Settings > Privacy & Security > Full Disk Access yourself',
+      { code: 'open-failed' },
+    )
+  return { opened: true }
 }
 
 export interface BrowserOpenResult {

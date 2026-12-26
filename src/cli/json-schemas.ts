@@ -3805,6 +3805,11 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
             'Chrome has data here but sideby could not read it: `denied` when the system refused this process, else `failed`. `profiles` and `choices` are then empty because nothing is known; `problems` says what to do.',
         }),
       ),
+      allowProgram: Type.Optional(
+        Type.String({
+          description: 'The program to allow under Full Disk Access; only where macOS refused it.',
+        }),
+      ),
       problems: Type.Array(Str),
     },
     { title: 'sideby browser --json' },

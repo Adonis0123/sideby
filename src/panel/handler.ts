@@ -56,6 +56,7 @@ import { FAVICON_SVG, ICON_SVG } from '../core/brand-mark.ts'
 import {
   type BrowserReport,
   browserReport,
+  openDiskAccessSettings,
   openInBrowser,
   openVendorPage,
   setBrowserChoice,
@@ -4160,6 +4161,11 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         const rt = await getRuntime()
         const profile = optString(body, 'profile')
         return openInBrowser(rt, await rt.resolve(account), profile)
+      },
+    },
+    '/api/browser/access': {
+      async run() {
+        return openDiskAccessSettings(await getRuntime())
       },
     },
     // Chooses the Chrome browser user of an Account, or with profile null lets sideby find it again (spec §3.24 "手动指定").

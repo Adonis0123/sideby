@@ -1092,9 +1092,15 @@ const en = {
   'br.all': 'Browser users',
   'br.noChrome': 'Google Chrome has no data on this Mac yet. Open it once, or get it from google.com/chrome.',
   'br.denied':
-    "sideby could not read Chrome's data: the system refused it, so the browser user of {ref} is not known. Your saved choices are still there.",
+    "macOS did not let sideby read Chrome's data, so the browser user of {ref} is not known. Your saved choices are still there.",
   'br.unreadable':
-    "sideby could not read Chrome's data, so the browser user of {ref} is not known. Your saved choices are still there.",
+    "sideby could not read Chrome's data, so the browser user of {ref} is not known. Open Chrome once, then try again. Your saved choices are still there.",
+  'br.allow1': 'Open System Settings > Privacy & Security > Full Disk Access.',
+  'br.allow2': 'Click +, press Command-Shift-G, paste this path, then turn it on:',
+  'br.allow3': 'Come back and click Try again. Still not read? Restart the program that runs sideby.',
+  'br.allowNote':
+    'This lets every script this program runs in the background read all files on this Mac. To avoid that, run sideby browser in a terminal instead.',
+  'br.openAccess': 'Open System Settings',
   'br.retry': 'Try again',
   'br.openIt': 'Open',
   'br.change': 'Change',
@@ -3633,8 +3639,15 @@ const zh: Record<MessageKey, string> = {
   'br.all': '浏览器用户',
   'br.noChrome': '这台 Mac 上还没有 Google Chrome 的数据。先打开一次 Chrome，或到 google.com/chrome 下载。',
   'br.denied':
-    '系统不让 sideby 读取 Chrome 的数据，所以不知道 {ref} 登录在哪个浏览器用户里。你选过的都还在。',
-  'br.unreadable': '这次没读到 Chrome 的数据，所以不知道 {ref} 登录在哪个浏览器用户里。你选过的都还在。',
+    'macOS 不让 sideby 读取 Chrome 的数据，所以暂时不知道 {ref} 登录在哪个浏览器用户里。你选过的都还在。',
+  'br.unreadable':
+    '没读到 Chrome 的数据，所以暂时不知道 {ref} 登录在哪个浏览器用户里。先打开一次 Chrome，再点重试。你选过的都还在。',
+  'br.allow1': '打开「系统设置 > 隐私与安全性 > 完全磁盘访问权限」。',
+  'br.allow2': '点「+」，按 Command-Shift-G，粘贴下面的路径，添加后打开开关：',
+  'br.allow3': '回到这里点「重试」。还是读不到，就重启运行 sideby 的程序。',
+  'br.allowNote':
+    '放行后，这个程序在后台运行的所有脚本都能读这台 Mac 上的文件。不想放行，可以在终端运行 sideby browser 查看。',
+  'br.openAccess': '打开系统设置',
   'br.retry': '重试',
   'br.openIt': '打开',
   'br.change': '更改',

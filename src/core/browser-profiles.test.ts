@@ -575,7 +575,7 @@ describe('sideby browser: Chrome data that cannot be read', () => {
       await chmod(file, 0o000)
       const rt = await createRuntime({ env: h.env, desktop: fake.deps })
       const r = await browserReport(rt, await rt.accounts())
-      assert.equal(r.unreadable, 'denied')
+      assert.deepEqual([r.unreadable, r.allowProgram], ['denied', process.execPath])
       assert.equal(r.found, true)
       assert.equal(r.problems.length, 1, 'no "chosen browser user is gone"')
       assert.match(r.problems[0] as string, /EACCES/)
