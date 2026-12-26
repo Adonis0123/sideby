@@ -2699,6 +2699,7 @@ test('normalizes WSL UNC and Windows paths, host ids, WSL PATH, and Orca CLI can
       copiedTexts.push(text)
       return true
     },
+    openInOrca: async () => ({ ok: true }),
     pollIntervalMs: 0,
   })
   const host = mockHost({
@@ -2803,6 +2804,14 @@ test('normalizes WSL UNC and Windows paths, host ids, WSL PATH, and Orca CLI can
       ['repo::/work/demo-repo', 'structured-agent-session-chat-1', 'leaf-9', 'runtime:wsl%3Aubuntu', null],
       ['repo::/work/demo-repo', 'tab-7', 'leaf-7', 'runtime:wsl%3Aubuntu', null],
     ],
+  )
+
+  orcaCalls.length = 0
+  const jumped = await activeWorker.request('sessions.open', { sessionId: snapshot.sessions[0].sessionId })
+  assert.deepEqual(jumped, { ok: true, kind: 'workspace' })
+  assert.deepEqual(
+    orcaCalls.map((c) => [c.method, c.params?.panelId]),
+    [['plugins.open', 'sessions']],
   )
 
   const clip = await activeWorker.request('clipboard.copy', { text: 'sideby orca setup --yes' })

@@ -3847,6 +3847,16 @@ export default function activate(orca) {
         !(NAMES_ACCOUNT.test(p) || ABOUT_STATUS.test(p)),
     )
 
+  const keepPanelOpen = async (target) => {
+    if (
+      target?.kind === 'chat' ||
+      target?.kind === 'workspace' ||
+      String(lastWorkspaceId ?? '').startsWith('folder:')
+    ) {
+      await deps.askOrca('plugins.open', { pluginKey: PLUGIN_KEY, panelId: PANEL_ID }).catch(() => {})
+    }
+  }
+
   /** ADR-0132: what to do for a session that ended: its bot's chat, asleep now, or `ended` with the row to resume. */
   async function afterEnd(ref, sessionId) {
     if ((await refresh(true, undefined, true)).error) return null
@@ -3858,7 +3868,11 @@ export default function activate(orca) {
       const res = chat.isFolder
         ? null
         : await (reveal ? deps.openInOrca(chat, reveal) : deps.openInOrca(chat))
-      return res?.ok ? { ok: true, kind: 'tab' } : openFailure(chat, res)
+      if (res?.ok) {
+        await keepPanelOpen(chat)
+        return { ok: true, kind: 'tab' }
+      }
+      return openFailure(chat, res)
     }
     if (!historyTargets.has(ran.row.key)) recordHistoryTarget(ran.raw, { ...ran.row, action: 'resume' })
     return { ok: false, code: 'ended', key: ran.row.key, error: 'This session has ended.' }
@@ -3877,7 +3891,10 @@ export default function activate(orca) {
     const res = target.isFolder
       ? null
       : await (reveal ? deps.openInOrca(target, reveal) : deps.openInOrca(target))
-    if (res?.ok) return { ok: true, kind: panelKind(target) }
+    if (res?.ok) {
+      await keepPanelOpen(target)
+      return { ok: true, kind: panelKind(target) }
+    }
     const failure = openFailure(target, res)
     if (failure) return failure
     const ended = await afterEnd(input?.ref, sessionId)
@@ -4191,7 +4208,10 @@ export default function activate(orca) {
     }
     const reveal = revealTargets.get(sessionId)
     const res = open.isFolder ? null : await (reveal ? deps.openInOrca(open, reveal) : deps.openInOrca(open))
-    if (res?.ok) return { ok: true, kind: panelKind(open) }
+    if (res?.ok) {
+      await keepPanelOpen(open)
+      return { ok: true, kind: panelKind(open) }
+    }
     const failure = openFailure(open, res)
     if (failure) return failure
     const ended = await afterEnd(refOf(account), sessionId)
@@ -4239,7 +4259,10 @@ export default function activate(orca) {
       if (open && !open.isFolder && (!owner || owner === target.account)) {
         const reveal = revealTargets.get(sessionId)
         const shown = await (reveal ? deps.openInOrca(open, reveal) : deps.openInOrca(open))
-        if (shown?.ok) return { ok: true, switched: true }
+        if (shown?.ok) {
+          await keepPanelOpen(open)
+          return { ok: true, switched: true }
+        }
       }
       return { ok: false, started: true, error: 'It is running already. Search again to get Open.' }
     }
