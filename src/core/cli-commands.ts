@@ -184,6 +184,18 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     feature: 'page.skills',
   },
   {
+    id: 'skills.manual',
+    group: 'accounts',
+    usage: 'sideby skills manual [<name>...] [--off] [--dir <path>] [--account <a>] [--yes]',
+    help: 'keep skills for your own calls: Claude Code sessions sideby starts do not show them to the AI, and you still call them by name; other tools still show them (without names, the list; --off lets the AI use them again; shows the change first)',
+    summary: {
+      en: 'Keep a skill for your own calls, out of the sight of the AI',
+      zh: '让一个技能只在你点的时候用，AI 看不到它',
+    },
+    example: 'sideby skills manual deploy',
+    feature: 'page.skills',
+  },
+  {
     id: 'skills',
     group: 'accounts',
     usage: 'sideby skills [--dir <path>]',
