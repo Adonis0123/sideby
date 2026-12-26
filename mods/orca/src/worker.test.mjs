@@ -2072,6 +2072,7 @@ test('a click types the call of the AI in front and copies it after; anywhere el
       asked.push(p)
       if (p.names[0] === 'odd') return { ok: false, code: 'not-found' }
       if (p.names[0] === 'old') return { ok: false, unsupported: true }
+      if (!p.apply) return { ok: true, data: { changesInfo: [{ name: 'deploy', hides: { claude: true } }] } }
       p.off ? manual.delete(p.names[0]) : manual.add(p.names[0])
       return { ok: true, data: { changed: true } }
     },
@@ -2137,6 +2138,11 @@ test('a click types the call of the AI in front and copies it after; anywhere el
     ['deploy', 'ship'],
   )
   const deployOf = (got) => got.list.skills.find((s) => s.name === 'deploy')
+  assert.deepEqual(await ask('skills.manual', { name: 'deploy', look: true }), {
+    ok: true,
+    hides: { claude: true },
+  })
+  assert.equal(manual.size, 0, 'a look changes nothing')
   const moved = await ask('skills.manual', { name: 'deploy' })
   assert.deepEqual(
     [moved.changed, deployOf(moved).manualBy, deployOf(moved).hides, deployOf(moved).auto],
@@ -2150,6 +2156,7 @@ test('a click types the call of the AI in front and copies it after; anywhere el
   assert.deepEqual(
     asked.map(({ cwd, ...p }) => p),
     [
+      { names: ['deploy'], off: false, apply: false },
       { names: ['deploy'], off: false, apply: true },
       { names: ['deploy'], off: true, apply: true, restore: true },
     ],

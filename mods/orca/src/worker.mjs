@@ -3544,20 +3544,25 @@ export default function activate(orca) {
     shownSkills.clear()
     return skillsNow()
   })
-  // ADR-0143: the user's own choice for one skill; `undo` takes the last one back, also where the skill is gone since.
+  const WHY_NOT = { 'not-found': 'gone', 'ai-only': 'aiOnly' }
+  // ADR-0143: the user's own choice for one skill; `look` only says which AIs it would hide it from, `undo` takes the
+  // last one back, also where the skill is gone since.
   orca.panels.handle('skills.manual', async (input) => {
     const name = typeof input?.name === 'string' ? input.name : ''
     if (!name) return { ok: false, why: '' }
     const { folder } = await lookFront()
-    const what = { names: [name], off: input.off === true, apply: true }
+    const what = { names: [name], off: input.off === true, apply: input.look !== true }
     const res = await deps
       .setManual(
         { ...what, ...(folder ? { cwd: folder } : {}), ...(input.undo === true ? { restore: true } : {}) },
         controller.signal,
       )
       .catch(() => null)
-    if (!res?.ok)
-      return { ok: false, why: res?.unsupported ? 'old' : res?.code === 'not-found' ? 'gone' : '' }
+    if (!res?.ok) return { ok: false, why: res?.unsupported ? 'old' : (WHY_NOT[res?.code] ?? '') }
+    if (input.look === true) {
+      const hides = res.data?.changesInfo?.find((s) => s.name === name)?.hides
+      return { ok: true, ...(hides ? { hides } : {}) }
+    }
     shownSkills.clear()
     return { ok: true, changed: res.data?.changed !== false, list: await skillsNow() }
   })

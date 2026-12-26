@@ -15,7 +15,7 @@ const FEW_USED = 3
 /** WHY: as long as the CSS takes to fold a row away. */
 const MOVE_MS = 160
 const UNDO_MS = 8_000
-// ADR-0143: the AIs a choice of the user hides a skill from, needed for the preview, before the list can say it.
+// ADR-0143: the AIs a choice of the user hides a skill from, for a sideby whose preview does not say it.
 const CAN_HIDE = ['claude']
 const AI = {
   claude: 'Claude Code',
@@ -71,6 +71,7 @@ const TEXT = {
       failed: (name) => `Could not save, so ${name} has not moved. Try again.`,
       undoFailed: 'Could not undo. Try again.',
       gone: (name) => `${name} is no longer here, so nothing changed.`,
+      aiOnly: (name) => `${name} is only for the AI, and you cannot call it, so it stays where it is.`,
       old: 'Your version of sideby is too old for this. Run this in a terminal, then try again:',
     },
     less: 'Show less',
@@ -152,6 +153,7 @@ const TEXT = {
       failed: (name) => `没保存成功，${name} 没有移动。再试一次。`,
       undoFailed: '没能撤销，再试一次。',
       gone: (name) => `${name} 已经不在了，什么都没有改。`,
+      aiOnly: (name) => `${name} 只给 AI 用，你不能直接点它，所以留在原处。`,
       old: '已安装的 sideby 版本太旧，还不能这样做。在终端里运行下面的命令，再试一次：',
     },
     less: '收起',
@@ -440,8 +442,9 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
         title: manual ? m.back : m.makeTip,
         'aria-label': `${label}: ${s.name}`,
         'aria-expanded': String(asks),
+        'aria-busy': asks && move.stage === 'look' ? 'true' : null,
         onclick: press(() => {
-          if (!asks) startMove(s, at)
+          if (!asks) void startMove(s, at)
           else if (Date.now() - move.opened > DOUBLE_MS) endMove()
         }),
       },
@@ -449,11 +452,18 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
     )
   }
 
-  function startMove(s, at) {
+  // WHY: what a move would change is read before the row opens, so it opens at its full height.
+  async function startMove(s, at) {
     if (move?.stage === 'busy') return
     if (move) endMove(true)
     clearTimeout(moveTimer)
-    move = { name: s.name, at, was: Boolean(s.manualBy), stage: 'ask', opened: Date.now() }
+    const mine = { name: s.name, at, was: Boolean(s.manualBy), stage: 'look', opened: Date.now() }
+    move = mine
+    draw()
+    const got = await request('skills.manual', { name: s.name, off: mine.was, look: true }).catch(() => null)
+    if (move !== mine) return
+    if (got?.ok) move = { ...mine, stage: 'ask', hides: got.hides ?? null }
+    else move = { ...mine, stage: 'failed', why: got?.why, undo: false }
     draw()
   }
   /** WHY: the text stays while its fold shuts, or the row would jump before the eye can follow. */
@@ -524,8 +534,8 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
   const failWord = () =>
     move.why === 'old'
       ? m.old
-      : move.why === 'gone'
-        ? m.gone(move.name)
+      : move.why === 'gone' || move.why === 'aiOnly'
+        ? m[move.why](move.name)
         : move.undo
           ? m.undoFailed
           : m.failed(move.name)
@@ -556,11 +566,11 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
         return [
           p(failWord(), 'k-bad'),
           why === 'old' ? el('code', { class: 'k-code' }, FIX.old) : null,
-          acts(why === 'gone' ? null : again, cancel),
+          acts(why === 'gone' || why === 'aiOnly' ? null : again, cancel),
         ]
       if (undo) return [p(was ? m.movedBack : m.moved), acts(act('go', m.saving, true, null, true))]
       const loads = Object.keys(s.calls)
-      const hid = loads.filter((id) => (was ? s.hides?.[id] : CAN_HIDE.includes(id)))
+      const hid = loads.filter((id) => (was ? s.hides : mine.hides)?.[id] ?? CAN_HIDE.includes(id))
       const rest = loads.filter((id) => !hid.includes(id))
       const text = was
         ? [hid.length ? m.previewBack(aisOf(hid), s.name) : m.previewBackNone]
@@ -579,8 +589,8 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
     }
     return fold(
       `ask ${at}`,
-      Boolean(mine) && (!mine.closed || leaves),
-      mine ? el('div', { class: 'k-ask' }, body()) : null,
+      Boolean(mine) && stage !== 'look' && (!mine.closed || leaves),
+      mine && stage !== 'look' ? el('div', { class: 'k-ask' }, body()) : null,
     )
   }
   box.addEventListener('keydown', (ev) => {
@@ -810,8 +820,8 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
             ),
           )
         : null,
-      list.flow.length ? [chooser(), flow(names)] : null,
       manualPart(),
+      list.flow.length ? [chooser(), flow(names)] : null,
       recent.length
         ? part(
             'recent',

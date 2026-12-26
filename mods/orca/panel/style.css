@@ -3621,6 +3621,16 @@ button.k-eye:hover,
   color: var(--sb-fg);
 }
 
+.k-eye[aria-busy] > svg {
+  animation: k-wait 900ms 200ms ease-in-out infinite alternate;
+}
+
+@keyframes k-wait {
+  to {
+    opacity: 0.3;
+  }
+}
+
 @media (hover: none) {
   .k-eye {
     opacity: 1;
