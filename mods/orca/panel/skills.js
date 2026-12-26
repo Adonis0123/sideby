@@ -638,7 +638,10 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
       ]
     }
     const loads = Object.keys(s.calls)
-    const hid = loads.filter((id) => (was ? mv.hid : mv.hides)?.[id] ?? CAN_HIDE.includes(id))
+    // WHY: a scope, the repository or the skill itself can go on hiding a skill the user takes out.
+    const hid = loads.filter((id) =>
+      was ? mv.hid?.[id] && !mv.hides?.[id] : (mv.hides?.[id] ?? CAN_HIDE.includes(id)),
+    )
     const rest = loads.filter((id) => !hid.includes(id))
     const many = rest.length > 1
     const text = was
