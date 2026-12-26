@@ -338,9 +338,18 @@ const lastTyped = new Map<string, { text: string; at: number }>()
  */
 function endsWithCall(screen: Screen, last: string | undefined): boolean {
   if (!last) return false
-  const at = screen.lines.findLastIndex((l) => /^\s*(│\s*)?[❯›>]/.test(l))
-  const input = [screen.draft, ...(at < 0 ? [] : screen.lines.slice(at))]
-  return input.some((l) => l.replace(/\s*│?$/, '').endsWith(last))
+  const lines = screen.draft ? screen.draft.split('\n') : inputLines(screen.lines)
+  return lines.at(-1)?.endsWith(last) ?? false
+}
+
+/** WHY: Codex has no line under its input, only its model line, `model · folder`; with no edge at all this is empty. */
+function inputLines(lines: readonly string[]): string[] {
+  const at = lines.findLastIndex((l) => /^\s*(│\s*)?[❯›>]/.test(l))
+  const under = (re: RegExp) => lines.findIndex((l, i) => i > at && re.test(l))
+  const edge = under(/^\s*([─━]{8,}|╰)/)
+  const end = edge < 0 ? under(/\s·\s/) : edge
+  const input = at < 0 || end < 0 ? [] : lines.slice(at, end)
+  return input.map((l) => l.replace(/\s*│?$/, '')).filter((l) => /[^\s│]/.test(l))
 }
 
 /**

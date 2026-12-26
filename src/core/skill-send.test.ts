@@ -202,13 +202,22 @@ describe('sendSkill (ADR-0136)', () => {
     assert.deepEqual(await hold(claude('❯ fix the')), { text: '/review ' }, 'the screen does not show it yet')
     await typed(false)
     t.mock.timers.tick(250)
-    const own: [string, string[], string?][] = [
+    const inCodex = { family: 'codex' }
+    const own: [string, string[], string?, object?][] = [
       ['/review ', claude(), 'fix /review'],
       ['/review ', claude('❯ fix /review')],
+      ['/review ', codex('› fix /review'), undefined, inCodex],
       [' /review ', ['❯ fix /review', ...claude('❯ now this')]],
+      [' /review ', claude(), '/review\nabc'],
+      ['/review ', claude(), 'abc\n/review'],
+      [' /review ', [RULE, '❯ /review', '  a · b', RULE, '  manual mode on']],
+      ['/review ', [RULE, '❯ abc', '  /review', RULE, '  manual mode on']],
+      [' /review ', ['› /review', '  abc', '  model · ~/app'], undefined, inCodex],
+      [' /review ', ['› /review', '  abc or a line of its own'], undefined, inCodex],
     ]
-    for (const [text, screen, draft] of own) {
-      assert.deepEqual(await hold(screen, draft), { text }, 'after its own call a space is there already')
+    for (const [text, screen, draft, more] of own) {
+      const why = `the last line decides: ${screen.join(' | ')} ${draft}`
+      assert.deepEqual(await hold(screen, draft, more), { text }, why)
       await typed(false)
     }
 
@@ -239,6 +248,7 @@ describe('sendSkill (ADR-0136)', () => {
       ['codex', 'unreadable', ['› permit', '• ok', '  Limits:  none', '  ←/→ tabs · c copy all · esc close']],
       ['codex', 'unreadable', [...codex(), '  Find: ship', '  No matches · full transcript · esc cancel']],
       ['codex', 'unreadable', ['› fix it', '  model · ~/app', 'zsh: killed     codex', '➜  app']],
+      ['codex', 'unreadable', [...codex('› fix it'), '  reverse-i-search:']],
       ['codex', 'empty', [...codex(), '  esc again to edit previous message']],
       ['claude', 'typed', [RULE, '❯ 1. first', '  2. then', RULE]],
       ['claude', 'unreadable', [RULE, '❯ 1. Yes', '  2. No', '  esc to cancel']],

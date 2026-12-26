@@ -42,6 +42,7 @@ const TEXT = {
     'no-skill': () => "Copied. The AI doesn't have this skill.",
     'no-answer': () => 'Might be in the input. Check it first.',
     'not-copied': () => "Couldn't copy. Click again.",
+    replaced: () => 'Replaced. Click to copy again.',
     otherForm: (call) => `Copy ${call} for another AI`,
     mostUsed: 'Most used',
     recent: 'Recently installed',
@@ -73,6 +74,7 @@ const TEXT = {
     'no-skill': () => '已复制，当前 AI 没有这个技能',
     'no-answer': () => '可能已填入，先看一下输入框',
     'not-copied': () => '复制失败，再点一次',
+    replaced: () => '已被替换，点击重新复制',
     otherForm: (call) => `复制 ${call} 给其他 AI 用`,
     mostUsed: '最常用',
     recent: '最近安装',
@@ -102,9 +104,9 @@ const query = atom('')
 const open = atom({})
 const recentShut = atom('recentShut', false, { persist: 'plugin' })
 const lang = atom('lang', '', { persist: 'plugin' })
-/** The control pressed last and how many presses there were; and the row that says something, with the word for it. */
+/** The control pressed last and how many presses there were; and what rows say, each for a moment. */
 const touched = atom({ id: '', n: 0 })
-const said = atom({ at: '', say: '', call: '' })
+const said = atom({})
 
 // WHY: a new key draws the pressed control anew, which takes the keyboard out of the panel at once: Orca then sends the
 // next key to the Chat in front. The worker gives it to a terminal.
@@ -141,7 +143,23 @@ const retry = () => {
   void load({ again: true }).then(() => clearTimeout(slow))
 }
 
-let hush
+const hush = new Map()
+function tell(at, say, call = '') {
+  clearTimeout(hush.get(at))
+  if (!say && !read(said)[at]) return
+  update(said, ({ [at]: _, ...rest }) => (say ? { ...rest, [at]: { say, call, since: Date.now() } } : rest))
+  if (say)
+    hush.set(
+      at,
+      setTimeout(() => tell(at), SAID_MS[say] ?? REASON_MS),
+    )
+}
+// WHY: every click copies, so after a later one a row must not say "copied" any more. It says that the call is gone when
+// there was no time to paste it; a word that something went wrong stays.
+const STAYS = ['no-answer', 'not-copied', 'replaced']
+const outdated = (say, since) =>
+  !say || STAYS.includes(say) ? say : Date.now() - since < DOUBLE_MS ? 'replaced' : null
+
 let last = { id: '', at: 0, busy: false }
 async function ask(id, method, input, at, call = '') {
   touch(id)
@@ -149,17 +167,15 @@ async function ask(id, method, input, at, call = '') {
     last.at = Date.now()
     return back()
   }
-  clearTimeout(hush)
-  if (read(said).at !== at) set(said, { at, say: '', call })
-  const mine = { id, at: Date.now(), busy: true }
+  for (const [row, { say, since }] of Object.entries(read(said)))
+    if (row !== at && outdated(say, since) !== say) tell(row, outdated(say, since))
+  const mine = { id, row: at, at: Date.now(), busy: true }
   last = mine
   const got = await plugin.request(method, input).catch(() => ({ say: 'no-answer' }))
   mine.busy = false
   if (got.family !== undefined) set(front, got.family)
-  if (last !== mine) return got
-  set(said, { at, say: got.say ?? '', call })
-  if (got.say)
-    hush = setTimeout(() => set(said, { at: '', say: '', call: '' }), SAID_MS[got.say] ?? REASON_MS)
+  if (last === mine) tell(at, got.say, call)
+  else if (last.row !== at) tell(at, outdated(got.say, Date.now()))
   return got
 }
 
@@ -182,8 +198,8 @@ const firm = (props, text) => h(Box, { shrink: false }, h(Text, props, text))
 
 function Skill(s, at, t, r, { label, day, more, current, line = s.hint } = {}) {
   const { call, other } = formsOf(s)
-  const now = read(said)
-  const word = now.at === at && now.say ? (t[now.say] ?? t['no-answer'])(r.paste, now.call) : ''
+  const now = read(said)[at]
+  const word = now ? (t[now.say] ?? t['no-answer'])(r.paste, now.call) : ''
   const about = !r.zh && CJK.test(line ?? '') ? (s.description ?? line) : line
   const top = [
     h(Text, { size: 'sm', weight: 'medium', truncate: true }, call),

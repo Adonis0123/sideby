@@ -50,7 +50,7 @@ const LINE = /^\s*─{8,}$/
 // ADR-0136: Antigravity CLI 1.6.4 shows its mode as a grey text in an empty input for a while (2026-12-25).
 const AGY_EMPTY = /^\s*>\s*(Auto mode: .*\(shift\+tab to cycle\))?\s*$/
 
-const CODEX_ESC = /\besc (to )?(back|go back|close|cancel|exit)\b|\benter\b.*\besc\b/i
+const CODEX_ESC = /\besc (to )?(back|go back|close|cancel|exit)\b|\benter\b.*\besc\b|\breverse-i-search:/i
 
 const agents = (home: string) => join(home, '.agents', 'skills')
 
@@ -77,7 +77,8 @@ export const SKILL_HOSTS: readonly SkillHostRow[] = [
     honours: { manual: false, hidden: false },
     // ADR-0136, ADR-0139: Codex 0.180.0, 2026-12-26. It shows this hint only while its input is empty. The same sign
     // marks a row in its menus and an earlier prompt: under a prompt an answer starts at the edge, under the input
-    // nothing does. Menus, views (`/status`) and its find line, which takes the keys, name the esc key below.
+    // nothing does. Menus, views (`/status`) and its find line, which takes the keys, name the esc key below; its
+    // search with ctrl+r names itself.
     box: (lines, anyTurn) => {
       if (!anyTurn && says(lines, 'esc to interrupt')) return 'busy'
       const at = lines.findLastIndex((l) => /^›/.test(l))
