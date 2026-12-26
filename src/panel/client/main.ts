@@ -8170,7 +8170,13 @@ function skillEye(s) {
     )
   const off = s.manualBy === 'user'
   // WHY: hidden from the AI too, one only the AI can use would be of use to nobody.
-  if (!off && (s.aiOnly || !Object.values<any>(s.families).some((f) => f.invocation && f.state !== 'off')))
+  if (
+    !off &&
+    (s.aiOnly ||
+      !Object.values<{ invocation?: string; state?: string }>(s.families).some(
+        (f) => f.invocation && f.state !== 'off',
+      ))
+  )
     return null
   const label = t(off ? 'skp.callToo' : 'skp.callOnly')
   return h(
