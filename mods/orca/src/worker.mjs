@@ -4,8 +4,9 @@
 // forwards only minimal display/copy fields (never `orcaSessionId`, `pid`, or `transcript`).
 import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { stat } from 'node:fs/promises'
-import { basename } from 'node:path'
+import { access, constants as fsConstants, readFile, stat } from 'node:fs/promises'
+import { basename, delimiter, dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { newSkills } from '../panel/shared.js'
 import { askOrca, frontOf } from './front.mjs'
 
@@ -17,7 +18,7 @@ const PANEL_ID = 'sessions'
 const SKILLS_PANEL_ID = 'skills'
 const COMMAND_TIMEOUT_MS = 12_000
 const ORCA_LIST_TIMEOUT_MS = 4_500
-const CLIPBOARD_TIMEOUT_MS = 3_000
+const CLIPBOARD_TIMEOUT_MS = process.platform === 'win32' ? 5_000 : 3_000
 const OPEN_PANEL_TIMEOUT_MS = 4_000
 const OPEN_SESSION_TIMEOUT_MS = 6_000
 const HISTORY_LIMIT = 40
@@ -55,10 +56,24 @@ const NO_SIDEBY_MSG = 'Could not run sideby. Make sure sideby is installed and o
 const TIMEOUT_MSG = 'sideby sessions timed out. Check `sideby sessions` in a terminal, then press Refresh.'
 const BAD_OUTPUT_MSG = 'sideby did not return a valid session list. Check `sideby sessions` in a terminal.'
 
-function normalizePath(p) {
+const WSL_UNC_RE = /^\\\\wsl(?:\.localhost|\$)\\([^\\]+)\\(.*)$/i
+const WIN_DRIVE_RE = /^[a-zA-Z]:[\\/]/
+
+export function parseWslUnc(p) {
+  if (typeof p !== 'string') return null
+  const m = WSL_UNC_RE.exec(p.trim())
+  if (!m) return null
+  const rest = m[2].replace(/\\+/g, '/').replace(/^\/+/, '')
+  return { distro: m[1], linuxPath: `/${rest}` }
+}
+
+export function normalizePath(p) {
   if (typeof p !== 'string') return ''
-  const trimmed = p.trim()
+  let trimmed = p.trim()
   if (!trimmed) return ''
+  const unc = parseWslUnc(trimmed)
+  if (unc) trimmed = unc.linuxPath
+  else if (WIN_DRIVE_RE.test(trimmed)) trimmed = trimmed.replace(/\\+/g, '/')
   return trimmed.length > 1 ? trimmed.replace(/\/+$/, '') : trimmed
 }
 
@@ -66,6 +81,11 @@ function isInWorkspacePath(cwd, workspacePath) {
   const c = normalizePath(cwd)
   const w = normalizePath(workspacePath)
   if (!c || !w) return false
+  if (WIN_DRIVE_RE.test(c) && WIN_DRIVE_RE.test(w)) {
+    const cl = c.toLowerCase()
+    const wl = w.toLowerCase()
+    return cl === wl || cl.startsWith(`${wl}/`)
+  }
   return c === w || c.startsWith(`${w}/`)
 }
 
@@ -143,7 +163,19 @@ function cwdFromWorktreeId(worktreeId) {
   const sep = worktreeId.indexOf('::')
   if (sep < 0) return ''
   const candidate = worktreeId.slice(sep + 2).trim()
-  return candidate.startsWith('/') ? candidate : ''
+  if (candidate.startsWith('/')) return candidate
+  const unc = parseWslUnc(candidate)
+  if (unc) return unc.linuxPath
+  if (WIN_DRIVE_RE.test(candidate)) return candidate
+  return ''
+}
+
+function wslWorktreeSelector(worktreeId) {
+  if (typeof worktreeId !== 'string') return ''
+  const sep = worktreeId.indexOf('::')
+  if (sep < 0) return worktreeId
+  const unc = parseWslUnc(worktreeId.slice(sep + 2))
+  return unc ? `${worktreeId.slice(0, sep + 2)}${unc.linuxPath}` : worktreeId
 }
 
 function findMatchedAgentTitle(raw, agents) {
@@ -340,9 +372,13 @@ export function deepestWorkspace(cwd, paths) {
   const dir = normalizePath(cwd)
   let best = ''
   if (!dir) return best
+  const winDir = WIN_DRIVE_RE.test(dir)
+  const dirCmp = winDir ? dir.toLowerCase() : dir
   for (const p of paths) {
     const w = normalizePath(p)
-    if (w && (dir === w || dir.startsWith(`${w}/`)) && w.length > best.length) best = w
+    if (!w) continue
+    const wCmp = winDir && WIN_DRIVE_RE.test(w) ? w.toLowerCase() : w
+    if ((dirCmp === wCmp || dirCmp.startsWith(`${wCmp}/`)) && w.length > best.length) best = w
   }
   return best
 }
@@ -839,23 +875,307 @@ export function buildTargetBarUpdate(snapshot) {
 }
 
 let preferredOrcaBin = null
+let cachedSidebyExec = null
+let sidebyExecInFlight = null
+let activeWslDistro = ''
+const cachedWslOrcaEnv = new Map()
+const WSL_PROBE_TIMEOUT_MS = 10_000
+const WSL_ENV_MISS_TTL_MS = 60_000
+const MAX_WSL_PATH_LEN = 6_144
+const SKIP_WSL_DISTROS = /^docker-desktop(?:-data)?$/i
 
-function orcaBins() {
+export function orcaBins(platform = process.platform, env = process.env) {
+  const winFallback =
+    platform === 'win32' && typeof env?.LOCALAPPDATA === 'string' && env.LOCALAPPDATA
+      ? join(env.LOCALAPPDATA, 'Programs', 'orca', 'resources', 'bin', 'orca.exe')
+      : ''
   const raw = [
     preferredOrcaBin,
-    process.env.ORCA_CLI_COMMAND,
-    'orca',
-    '/Applications/Orca.app/Contents/Resources/bin/orca',
+    env?.ORCA_CLI_COMMAND,
+    ...(platform === 'win32' ? ['orca.exe', 'orca', winFallback] : ['orca']),
+    ...(platform === 'darwin' ? ['/Applications/Orca.app/Contents/Resources/bin/orca'] : []),
+    ...(platform === 'linux' ? ['orca-ide'] : []),
   ].filter((b) => typeof b === 'string' && b.length > 0)
   return [...new Set(raw)]
 }
 
-function defaultReadSessions(signal) {
-  const bin = process.env.SIDEBY_BIN || 'sideby'
+export function isMatchingHost(hostId, wslDistro = activeWslDistro) {
+  if (hostId === 'local' || hostId === null || hostId === undefined || hostId === '') return true
+  if (!wslDistro || typeof hostId !== 'string') return false
+  const norm = hostId.toLowerCase()
+  const d = wslDistro.toLowerCase()
+  return norm === `wsl:${d}` || norm === `runtime:wsl%3a${encodeURIComponent(d)}`
+}
+
+export function sanitizeWslPath(rawPath, binDir = '') {
+  const entries = [binDir, ...String(rawPath ?? '').split(':')].map((s) => s.trim()).filter(Boolean)
+  const seen = new Set()
+  const linux = []
+  const mnt = []
+  for (const dir of entries) {
+    if (seen.has(dir)) continue
+    seen.add(dir)
+    if (dir.startsWith('/mnt/')) mnt.push(dir)
+    else linux.push(dir)
+  }
+  const ordered = [...linux, ...mnt]
+  let out = ''
+  for (const dir of ordered) {
+    const next = out ? `${out}:${dir}` : dir
+    if (out && next.length > MAX_WSL_PATH_LEN) break
+    out = next
+  }
+  return out
+}
+
+export function parseWslDistroList(raw) {
+  return String(raw ?? '')
+    .replace(/\0/g, '')
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter((s) => s && !SKIP_WSL_DISTROS.test(s))
+}
+
+const WSL_PROBE_SCRIPT = [
+  `pkg_dir="\${1:-}"`,
+  'sh_path=""',
+  'sh_bin=""',
+  `case "\${SHELL:-}" in`,
+  '  */bash|*/zsh)',
+  '    if command -v timeout >/dev/null 2>&1; then',
+  '      out=$(timeout 4 "$SHELL" -ilc \'printf "\\037SIDEBY_PROBE:%s\\037%s\\037" "$PATH" "$(command -v sideby 2>/dev/null)"\' </dev/null 2>/dev/null || true)',
+  '    else',
+  '      out=$("$SHELL" -ilc \'printf "\\037SIDEBY_PROBE:%s\\037%s\\037" "$PATH" "$(command -v sideby 2>/dev/null)"\' </dev/null 2>/dev/null || true)',
+  '    fi',
+  '    case "$out" in',
+  '      *"$(printf "\\037SIDEBY_PROBE:")"*)',
+  `        tail=\${out#*"$(printf "\\037SIDEBY_PROBE:")"}`,
+  `        sh_path=\${tail%%"$(printf "\\037")"*}`,
+  `        rest=\${tail#*"$(printf "\\037")"}`,
+  `        sh_bin=\${rest%%"$(printf "\\037")"*}`,
+  '        ;;',
+  '    esac',
+  '    ;;',
+  'esac',
+  'if [ -n "$sh_path" ]; then PATH="$sh_path:$PATH"; fi',
+  'if [ -z "$sh_bin" ] || [ ! -x "$sh_bin" ]; then sh_bin=$(command -v sideby 2>/dev/null || true); fi',
+  'if [ -z "$sh_bin" ] || [ ! -x "$sh_bin" ]; then',
+  '  for cand in \\',
+  `    "\${pkg_dir:+$pkg_dir/../../../bin/sideby}" \\`,
+  `    "\${pkg_dir:+$pkg_dir/../../bin/sideby}" \\`,
+  '    "$HOME/.volta/bin/sideby" \\',
+  '    "$HOME/.fnm/aliases/default/bin/sideby" \\',
+  '    "$HOME/.local/share/fnm/aliases/default/bin/sideby" \\',
+  '    "$HOME/.local/share/mise/shims/sideby" \\',
+  '    "$HOME/.asdf/shims/sideby" \\',
+  '    "$HOME/.local/share/pnpm/sideby" \\',
+  '    "$HOME/.npm-global/bin/sideby" \\',
+  '    "$HOME/.bun/bin/sideby" \\',
+  '    "$HOME/.local/bin/sideby" \\',
+  '    "/usr/local/bin/sideby" \\',
+  `    "\${HOMEBREW_PREFIX:+$HOMEBREW_PREFIX/bin/sideby}"; do`,
+  '    if [ -n "$cand" ] && [ -x "$cand" ]; then sh_bin="$cand"; break; fi',
+  '  done',
+  'fi',
+  'if [ -z "$sh_bin" ] || [ ! -x "$sh_bin" ]; then',
+  '  for cand in "$HOME"/.nvm/versions/node/*/bin/sideby; do',
+  '    if [ -x "$cand" ]; then sh_bin="$cand"; fi',
+  '  done',
+  'fi',
+  'printf "%s\\n%s\\n" "$sh_bin" "$PATH"',
+].join('\n')
+
+function pkgDirFromModsOrca(linuxModsDir) {
+  if (typeof linuxModsDir !== 'string' || !linuxModsDir) return ''
+  const norm = linuxModsDir.replace(/\/+$/, '')
+  return /\/mods\/orca$/i.test(norm) ? norm.slice(0, -'/mods/orca'.length) : ''
+}
+
+async function detectWslPluginSource(workerFileUrl = import.meta.url, env = process.env) {
+  let workerPath = ''
+  try {
+    workerPath = fileURLToPath(workerFileUrl)
+  } catch {}
+  const fromSelf = parseWslUnc(workerPath)
+  if (fromSelf) {
+    const modsDir = dirname(dirname(fromSelf.linuxPath))
+    return { distro: fromSelf.distro, pkgDir: pkgDirFromModsOrca(modsDir) }
+  }
+  const lockCandidates = [
+    workerPath ? resolve(dirname(workerPath), '..', '..', '..', 'plugins.lock.json') : '',
+    env?.ORCA_USER_DATA_PATH ? join(env.ORCA_USER_DATA_PATH, 'plugins', 'plugins.lock.json') : '',
+    env?.APPDATA ? join(env.APPDATA, 'orca', 'plugins', 'plugins.lock.json') : '',
+  ].filter(Boolean)
+  for (const lockPath of [...new Set(lockCandidates)]) {
+    try {
+      const lock = JSON.parse(await readFile(lockPath, 'utf8'))
+      const srcPath = lock?.plugins?.[PLUGIN_KEY]?.source?.path
+      const unc = parseWslUnc(srcPath)
+      if (unc) return { distro: unc.distro, pkgDir: pkgDirFromModsOrca(unc.linuxPath) }
+    } catch {}
+  }
+  return null
+}
+
+function probeWslSideby(distro, pkgDir = '') {
+  return new Promise((resolveProbe) => {
+    const args = [
+      ...(distro ? ['-d', distro] : []),
+      '--exec',
+      '/bin/sh',
+      '-lc',
+      WSL_PROBE_SCRIPT,
+      '_',
+      pkgDir,
+    ]
+    execFile('wsl.exe', args, { timeout: WSL_PROBE_TIMEOUT_MS, maxBuffer: 256 * 1024 }, (err, stdout) => {
+      if (err) {
+        resolveProbe(null)
+        return
+      }
+      const [rawBin = '', rawPath = ''] = String(stdout ?? '')
+        .replace(/\r/g, '')
+        .split('\n')
+      const bin = rawBin.trim()
+      if (!bin?.startsWith('/')) {
+        resolveProbe(null)
+        return
+      }
+      const binDir = dirname(bin)
+      const cleanPath = sanitizeWslPath(rawPath, binDir)
+      resolveProbe({
+        kind: 'wsl',
+        distro,
+        file: 'wsl.exe',
+        prefixArgs: [
+          ...(distro ? ['-d', distro] : []),
+          '--exec',
+          '/usr/bin/env',
+          ...(cleanPath ? [`PATH=${cleanPath}`] : []),
+          bin,
+        ],
+      })
+    })
+  })
+}
+
+async function fileExists(p) {
+  try {
+    await access(p, fsConstants.F_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function findOnWinPath(names, env) {
+  const rawPath = env?.PATH || env?.Path || ''
+  const dirs = rawPath.split(delimiter).filter(Boolean)
+  if (env?.APPDATA) dirs.push(join(env.APPDATA, 'npm'))
+  for (const dir of [...new Set(dirs)]) {
+    for (const name of names) {
+      const full = join(dir, name)
+      if (await fileExists(full)) return full
+    }
+  }
+  return null
+}
+
+async function findWindowsNativeSideby(env = process.env) {
+  const exe = await findOnWinPath(['sideby.exe'], env)
+  if (exe) return { kind: 'native', file: exe, prefixArgs: [] }
+  const cmd = await findOnWinPath(['sideby.cmd'], env)
+  if (cmd) {
+    const mainJs = join(dirname(cmd), 'node_modules', 'sideby', 'dist', 'src', 'cli', 'main.js')
+    if (await fileExists(mainJs)) {
+      const nodeExe = (await findOnWinPath(['node.exe'], env)) || 'node.exe'
+      return { kind: 'native', file: nodeExe, prefixArgs: [mainJs] }
+    }
+  }
+  return null
+}
+
+function listWslDistros() {
+  return new Promise((resolveList) => {
+    execFile('wsl.exe', ['-l', '-q'], { timeout: 3_000, maxBuffer: 64 * 1024 }, (err, stdout) => {
+      resolveList(err ? [] : parseWslDistroList(stdout))
+    })
+  })
+}
+
+// WHY: Windows Orca runs this worker in Windows Node.js; when sideby lives in WSL (or as a Windows npm `.cmd` shim),
+// resolve the exact executable once so `orca-bridge` and one-shot commands run without a shell (ADR-0119).
+async function resolveSidebyExec() {
+  const explicit = process.env.SIDEBY_BIN
+  if (explicit) return { kind: 'native', file: explicit, prefixArgs: [] }
+  if (process.platform !== 'win32') return { kind: 'native', file: 'sideby', prefixArgs: [] }
+  if (cachedSidebyExec) return cachedSidebyExec
+  if (sidebyExecInFlight) return sidebyExecInFlight
+  sidebyExecInFlight = (async () => {
+    const wslSrc = await detectWslPluginSource()
+    if (wslSrc) {
+      activeWslDistro = wslSrc.distro
+      const probed = await probeWslSideby(wslSrc.distro, wslSrc.pkgDir)
+      if (probed) {
+        cachedSidebyExec = probed
+        return probed
+      }
+      return null
+    }
+    const winNative = await findWindowsNativeSideby()
+    if (winNative) {
+      cachedSidebyExec = winNative
+      return winNative
+    }
+    for (const distro of await listWslDistros()) {
+      const probed = await probeWslSideby(distro)
+      if (probed) {
+        activeWslDistro = distro
+        cachedSidebyExec = probed
+        return probed
+      }
+    }
+    return null
+  })().finally(() => {
+    sidebyExecInFlight = null
+  })
+  return sidebyExecInFlight
+}
+
+async function resolveWslOrcaEnv(signal) {
+  if (process.platform !== 'win32' || process.env.SIDEBY_BIN) return ''
+  let distro = activeWslDistro
+  if (!distro) {
+    const src = await detectWslPluginSource()
+    if (src) {
+      distro = src.distro
+      activeWslDistro = distro
+    } else {
+      const exec = await resolveSidebyExec()
+      distro = exec?.kind === 'wsl' ? exec.distro : ''
+    }
+  }
+  if (!distro) return ''
+  const key = distro.toLowerCase()
+  const hit = cachedWslOrcaEnv.get(key)
+  if (hit && (hit.confirmed || Date.now() - hit.at < WSL_ENV_MISS_TTL_MS)) return hit.name
+  const hosts = await orcaList(['host', 'list', '--include-wsl'], 'hosts', signal)
+  const targetId = `wsl:${key}`
+  const found = Array.isArray(hosts)
+    ? hosts.find((h) => typeof h?.id === 'string' && h.id.toLowerCase() === targetId)
+    : null
+  const name = typeof found?.name === 'string' && found.name.trim() ? found.name.trim() : `${distro} (WSL)`
+  cachedWslOrcaEnv.set(key, { name, confirmed: Boolean(found), at: Date.now() })
+  return name
+}
+
+async function defaultReadSessions(signal) {
+  const spec = await resolveSidebyExec()
+  if (!spec) return { sessions: [], error: NO_SIDEBY_MSG }
   return new Promise((resolve) => {
     execFile(
-      bin,
-      ['sessions', '--json'],
+      spec.file,
+      [...spec.prefixArgs, 'sessions', '--json'],
       { timeout: COMMAND_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, signal },
       (err, stdout) => {
         if (err) {
@@ -863,7 +1183,8 @@ function defaultReadSessions(signal) {
             resolve({ sessions: [], error: null, aborted: true })
             return
           }
-          if (err.code === 'ENOENT') {
+          if (err.code === 'ENOENT' || err.code === 127) {
+            cachedSidebyExec = null
             resolve({ sessions: [], error: NO_SIDEBY_MSG })
             return
           }
@@ -902,8 +1223,10 @@ function defaultReadSessions(signal) {
 }
 
 // WHY: null when Orca did not answer; an empty list says that no chat is open (ADR-0133).
-function defaultReadOrcaCliAgents(signal) {
-  return orcaList(['agent', 'list'], 'agents', signal)
+async function defaultReadOrcaCliAgents(signal) {
+  const wslEnv = await resolveWslOrcaEnv(signal)
+  const args = wslEnv ? ['agent', 'list', '--environment', wslEnv] : ['agent', 'list']
+  return orcaList(args, 'agents', signal)
 }
 
 function orcaList(args, key, signal) {
@@ -939,8 +1262,9 @@ function orcaList(args, key, signal) {
   return tryBin(0)
 }
 
-function defaultReadOrcaChats(ids, signal, titles) {
-  const bin = process.env.SIDEBY_BIN || 'sideby'
+async function defaultReadOrcaChats(ids, signal, titles) {
+  const spec = await resolveSidebyExec()
+  if (!spec) return null
   return new Promise((resolve) => {
     let done = false
     let stdout = ''
@@ -952,7 +1276,7 @@ function defaultReadOrcaChats(ids, signal, titles) {
       resolve(val)
     }
     try {
-      child = spawn(bin, ['orca', 'chats', '--ids-stdin', '--json'], {
+      child = spawn(spec.file, [...spec.prefixArgs, 'orca', 'chats', '--ids-stdin', '--json'], {
         stdio: ['pipe', 'pipe', 'ignore'],
         signal,
       })
@@ -974,6 +1298,7 @@ function defaultReadOrcaChats(ids, signal, titles) {
     child.once('error', () => finish(null))
     child.stdin?.once('error', () => {})
     child.once('close', (code) => {
+      if (code === 127) cachedSidebyExec = null
       if (code !== 0) {
         finish(null)
         return
@@ -994,42 +1319,49 @@ function defaultReadOrcaChats(ids, signal, titles) {
   })
 }
 
-function runSidebyJsonCommand(args, signal, timeout = COMMAND_TIMEOUT_MS) {
-  const bin = process.env.SIDEBY_BIN || 'sideby'
+async function runSidebyJsonCommand(args, signal, timeout = COMMAND_TIMEOUT_MS) {
+  const spec = await resolveSidebyExec()
+  if (!spec) return { ok: false, error: NO_SIDEBY_MSG }
   return new Promise((resolve) => {
-    execFile(bin, args, { timeout, maxBuffer: 2 * 1024 * 1024, signal }, (err, stdout, stderr) => {
-      if (!err) {
+    execFile(
+      spec.file,
+      [...spec.prefixArgs, ...args],
+      { timeout, maxBuffer: 2 * 1024 * 1024, signal },
+      (err, stdout, stderr) => {
+        if (!err) {
+          try {
+            resolve({ ok: true, data: JSON.parse(String(stdout ?? '')) })
+          } catch {
+            resolve({ ok: true, data: {} })
+          }
+          return
+        }
+        if (err.code === 'ABORT_ERR' || err.name === 'AbortError') {
+          resolve({ ok: false, error: 'Request cancelled.' })
+          return
+        }
+        if (err.code === 'ENOENT' || err.code === 127) {
+          cachedSidebyExec = null
+          resolve({ ok: false, error: NO_SIDEBY_MSG })
+          return
+        }
         try {
-          resolve({ ok: true, data: JSON.parse(String(stdout ?? '')) })
+          const parsed = JSON.parse(String(stdout ?? ''))
+          if (typeof parsed?.error === 'string' && parsed.error) {
+            resolve({ ok: false, error: parsed.error })
+            return
+          }
+          if (parsed && typeof parsed === 'object') {
+            const why = [parsed.detail, parsed.reason].find((v) => typeof v === 'string' && v)
+            resolve({ ok: false, error: why || String(stderr ?? '').trim() || err.message, data: parsed })
+            return
+          }
         } catch {
-          resolve({ ok: true, data: {} })
+          // WHY: fall back to stderr or generic message when non-JSON failure occurs.
         }
-        return
-      }
-      if (err.code === 'ABORT_ERR' || err.name === 'AbortError') {
-        resolve({ ok: false, error: 'Request cancelled.' })
-        return
-      }
-      if (err.code === 'ENOENT') {
-        resolve({ ok: false, error: NO_SIDEBY_MSG })
-        return
-      }
-      try {
-        const parsed = JSON.parse(String(stdout ?? ''))
-        if (typeof parsed?.error === 'string' && parsed.error) {
-          resolve({ ok: false, error: parsed.error })
-          return
-        }
-        if (parsed && typeof parsed === 'object') {
-          const why = [parsed.detail, parsed.reason].find((v) => typeof v === 'string' && v)
-          resolve({ ok: false, error: why || String(stderr ?? '').trim() || err.message, data: parsed })
-          return
-        }
-      } catch {
-        // WHY: fall back to stderr or generic message when non-JSON failure occurs.
-      }
-      resolve({ ok: false, error: String(stderr ?? '').trim() || err.message || 'sideby command failed.' })
-    })
+        resolve({ ok: false, error: String(stderr ?? '').trim() || err.message || 'sideby command failed.' })
+      },
+    )
   })
 }
 
@@ -1039,6 +1371,8 @@ const NO_BRIDGE = 'bridge unavailable'
 // transparent fallback to one-shot CLI calls when an older `sideby` binary lacks `orca-bridge`.
 function createBridgeClient() {
   let child = null
+  let starting = null
+  let gen = 0
   let buf = ''
   let nextId = 0
   let restarts = 0
@@ -1057,81 +1391,107 @@ function createBridgeClient() {
     }
   }
 
-  function ensureStarted() {
+  async function ensureStarted() {
     if (unsupported) return null
     if (child && child.exitCode === null && !child.killed) return child
     if (restarts >= BRIDGE_MAX_RESTARTS) return null
-    const bin = process.env.SIDEBY_BIN || 'sideby'
-    let stderrBuf = ''
-    try {
-      child = spawn(bin, ['orca-bridge'], { stdio: ['pipe', 'pipe', 'pipe'] })
-    } catch {
-      return null
-    }
-    buf = ''
-    child.stdout?.setEncoding('utf8')
-    child.stderr?.setEncoding('utf8')
-    child.stderr?.on('data', (chunk) => {
-      if (stderrBuf.length < 4096) stderrBuf += chunk
-    })
-    child.stdout?.on('data', (chunk) => {
-      buf += chunk
-      for (let nl = buf.indexOf('\n'); nl !== -1; nl = buf.indexOf('\n')) {
-        const line = buf.slice(0, nl)
-        buf = buf.slice(nl + 1)
-        if (!line.trim()) continue
-        let msg
-        try {
-          msg = JSON.parse(line)
-        } catch {
-          continue
-        }
-        if (typeof msg?.event === 'string') {
-          for (const fn of eventListeners) {
-            try {
-              fn(msg)
-            } catch {}
-          }
-          continue
-        }
-        const entry = pending.get(msg?.id)
-        if (!entry) continue
-        pending.delete(msg.id)
-        clearTimeout(entry.timer)
-        entry.cleanup?.()
-        restarts = 0
-        if (msg.ok) entry.resolve({ ok: true, data: msg.result })
-        else entry.resolve({ ok: false, error: msg.error || 'sideby bridge error', code: msg.code })
+    if (starting) return starting
+    const myGen = gen
+    starting = (async () => {
+      const spec = await resolveSidebyExec()
+      if (myGen !== gen) return null
+      if (!spec) {
+        unsupported = missing = true
+        return null
       }
-    })
-    const current = child
-    current.once('error', (err) => {
-      if (child === current) {
-        child = null
+      if (unsupported || restarts >= BRIDGE_MAX_RESTARTS) return null
+      let stderrBuf = ''
+      let proc
+      try {
+        proc = spawn(spec.file, [...spec.prefixArgs, 'orca-bridge'], { stdio: ['pipe', 'pipe', 'pipe'] })
+      } catch (err) {
         if (err?.code === 'ENOENT') unsupported = missing = true
-        else restarts++
+        return null
       }
-      failAll(err?.code === 'ENOENT' ? NO_SIDEBY_MSG : err?.message || 'bridge failed', current)
+      child = proc
+      buf = ''
+      proc.stdout?.setEncoding('utf8')
+      proc.stderr?.setEncoding('utf8')
+      proc.stderr?.on('data', (chunk) => {
+        if (stderrBuf.length < 4096) stderrBuf += chunk
+      })
+      proc.stdout?.on('data', (chunk) => {
+        buf += chunk
+        for (let nl = buf.indexOf('\n'); nl !== -1; nl = buf.indexOf('\n')) {
+          const line = buf.slice(0, nl)
+          buf = buf.slice(nl + 1)
+          if (!line.trim()) continue
+          let msg
+          try {
+            msg = JSON.parse(line)
+          } catch {
+            continue
+          }
+          if (typeof msg?.event === 'string') {
+            for (const fn of eventListeners) {
+              try {
+                fn(msg)
+              } catch {}
+            }
+            continue
+          }
+          const entry = pending.get(msg?.id)
+          if (!entry) continue
+          pending.delete(msg.id)
+          clearTimeout(entry.timer)
+          entry.cleanup?.()
+          restarts = 0
+          if (msg.ok) entry.resolve({ ok: true, data: msg.result })
+          else entry.resolve({ ok: false, error: msg.error || 'sideby bridge error', code: msg.code })
+        }
+      })
+      proc.once('error', (err) => {
+        if (child === proc) {
+          child = null
+          if (err?.code === 'ENOENT') {
+            cachedSidebyExec = null
+            unsupported = missing = true
+          } else {
+            restarts++
+          }
+        }
+        failAll(err?.code === 'ENOENT' ? NO_SIDEBY_MSG : err?.message || 'bridge failed', proc)
+      })
+      proc.stdin?.once('error', () => {})
+      proc.once('close', (code) => {
+        if (child === proc) {
+          child = null
+          if (code === 127) {
+            cachedSidebyExec = null
+            unsupported = missing = true
+          } else if (/unknown command\s+"orca-bridge"/i.test(stderrBuf)) {
+            unsupported = true
+          } else if (code !== 0) {
+            restarts++
+          }
+        }
+        failAll(stderrBuf.trim() || `sideby orca-bridge exited (${code ?? 'signal'})`, proc)
+      })
+      return proc
+    })().finally(() => {
+      if (myGen === gen) starting = null
     })
-    current.stdin?.once('error', () => {})
-    current.once('close', (code) => {
-      if (child === current) {
-        child = null
-        if (/unknown command\s+"orca-bridge"/i.test(stderrBuf)) unsupported = true
-        else if (code !== 0) restarts++
-      }
-      failAll(stderrBuf.trim() || `sideby orca-bridge exited (${code ?? 'signal'})`, current)
-    })
-    return child
+    return starting
   }
 
-  function call(method, params, opts = {}) {
+  async function call(method, params, opts = {}) {
     const signal = opts.signal
     const timeoutMs = opts.timeoutMs ?? COMMAND_TIMEOUT_MS
-    if (signal?.aborted) return Promise.resolve({ ok: false, aborted: true, error: 'Request cancelled.' })
-    const proc = ensureStarted()
+    if (signal?.aborted) return { ok: false, aborted: true, error: 'Request cancelled.' }
+    const proc = await ensureStarted()
+    if (signal?.aborted) return { ok: false, aborted: true, error: 'Request cancelled.' }
     if (!proc?.stdin || proc.stdin.destroyed) {
-      return Promise.resolve({ ok: false, bridgeError: true, unsupported, missing, error: NO_BRIDGE })
+      return { ok: false, bridgeError: true, unsupported, missing, error: NO_BRIDGE }
     }
     const id = ++nextId
     return new Promise((resolve) => {
@@ -1180,8 +1540,11 @@ function createBridgeClient() {
   }
 
   function end() {
+    gen++
     const proc = child
     child = null
+    starting = null
+    cachedSidebyExec = null
     restarts = 0
     unsupported = missing = false
     if (!proc) return
@@ -1389,23 +1752,9 @@ async function bridgeChatReplies(items, signal) {
 }
 
 /** ADR-0130: names of the user's Orca bots; none from an Orca that has no bots. */
-function defaultReadOrcaBots(signal) {
-  const bins = orcaBins()
-  return new Promise((resolve) => {
-    execFile(
-      bins[0],
-      ['bot', 'list', '--json'],
-      { timeout: ORCA_LIST_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, signal },
-      (err, stdout) => {
-        try {
-          const bots = err ? [] : JSON.parse(String(stdout ?? '')).result.bots
-          resolve(bots.map((b) => b?.name).filter((n) => typeof n === 'string' && n))
-        } catch {
-          resolve([])
-        }
-      },
-    )
-  })
+async function defaultReadOrcaBots(signal) {
+  const bots = await orcaList(['bot', 'list'], 'bots', signal)
+  return Array.isArray(bots) ? bots.map((b) => b?.name).filter((n) => typeof n === 'string' && n) : []
 }
 
 async function bridgeMarkSeen(items, undo, signal) {
@@ -1465,7 +1814,20 @@ const defaultResumeHistory = (sessionId, account, signal, surface, lang) =>
 
 function clipboardPrograms() {
   if (process.platform === 'darwin') return [['pbcopy', []]]
-  if (process.platform === 'win32') return [['clip', []]]
+  if (process.platform === 'win32') {
+    return [
+      [
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          '[Console]::InputEncoding=[System.Text.Encoding]::UTF8; $t=[Console]::In.ReadToEnd(); if ($t.Length -gt 0) { Set-Clipboard -Value $t }',
+        ],
+      ],
+      ['clip', []],
+    ]
+  }
   const wayland = ['wl-copy', []]
   const x11 = ['xclip', ['-selection', 'clipboard']]
   return process.env.WAYLAND_DISPLAY ? [wayland, x11] : [x11, wayland]
@@ -1550,13 +1912,15 @@ async function defaultOpenPanel(panel = PANEL_ID) {
 
 // WHY: the worker runs the Orca CLI with the handle it already holds instead of `sideby sessions open`, so a click
 // does not wait for sideby to list every session again; the result is the same command the CLI runs (ADR-0113).
-function defaultOpenInOrca(target) {
+async function defaultOpenInOrca(target) {
+  const wslEnv = await resolveWslOrcaEnv()
+  const envArgs = wslEnv ? ['--environment', wslEnv] : []
   const args =
     target.kind === 'tab'
-      ? ['terminal', 'switch', '--terminal', target.handle, '--json']
+      ? ['terminal', 'switch', '--terminal', target.handle, ...envArgs, '--json']
       : target.kind === 'chat'
-        ? ['bot', 'chats', 'open', target.chat, '--bot', target.bot, '--focus', '--json']
-        : ['worktree', 'activate', '--worktree', `path:${target.path}`, '--json']
+        ? ['bot', 'chats', 'open', target.chat, '--bot', target.bot, '--focus', ...envArgs, '--json']
+        : ['worktree', 'activate', '--worktree', `path:${target.path}`, ...envArgs, '--json']
   const bins = orcaBins()
   const tryBin = (idx) => {
     if (idx >= bins.length) return Promise.resolve({ ok: false, gone: false })
@@ -1608,9 +1972,16 @@ const USAGE_WAIT_MS = 1_000
 const LATE_MS = 2_000
 const MAX_SKILL_FOLDERS = 20
 const RECENT_SKILLS = 6
-const isRunning = (pid) => {
+async function isRunning(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  if (deps.readSessions === bridgeReadSessions && cachedSidebyExec?.kind === 'wsl') {
+    return stat(`\\\\wsl.localhost\\${cachedSidebyExec.distro}\\proc\\${pid}`).then(
+      () => true,
+      (err) => err?.code === 'EPERM' || err?.code === 'EACCES',
+    )
+  }
   try {
-    return Number.isInteger(pid) && pid > 0 && process.kill(pid, 0)
+    return process.kill(pid, 0)
   } catch (err) {
     return err?.code === 'EPERM'
   }
@@ -1671,6 +2042,7 @@ let deps = {
   sendSkill: bridgeSendSkill,
   addSkill: bridgeAddSkill,
   askOrca,
+  resolveWslEnv: resolveWslOrcaEnv,
   skillTyped: bridgeSkillTyped,
   readOrcaCliAgents: defaultReadOrcaCliAgents,
   readOrcaChats: bridgeReadOrcaChats,
@@ -1715,6 +2087,10 @@ let deps = {
 // spawning real `sideby`, `orca`, or clipboard subprocesses.
 export function setWorkerDepsForTest(overrides) {
   preferredOrcaBin = null
+  cachedSidebyExec = null
+  sidebyExecInFlight = null
+  activeWslDistro = ''
+  cachedWslOrcaEnv.clear()
   if (!overrides) bridgeClient.close()
   deps = {
     readSessions: overrides?.readSessions ?? bridgeReadSessions,
@@ -1724,6 +2100,7 @@ export function setWorkerDepsForTest(overrides) {
     sendSkill: overrides?.sendSkill ?? bridgeSendSkill,
     addSkill: overrides?.addSkill ?? bridgeAddSkill,
     askOrca: overrides?.askOrca ?? (overrides ? async () => null : askOrca),
+    resolveWslEnv: overrides?.resolveWslEnv ?? (overrides ? async () => '' : resolveWslOrcaEnv),
     skillTyped: overrides?.skillTyped ?? (overrides ? async () => null : bridgeSkillTyped),
     readOrcaCliAgents: overrides?.readOrcaCliAgents ?? defaultReadOrcaCliAgents,
     readOrcaChats: overrides?.readOrcaChats ?? bridgeReadOrcaChats,
@@ -1741,7 +2118,7 @@ export function setWorkerDepsForTest(overrides) {
     listHistoryProjects: overrides?.listHistoryProjects ?? bridgeListHistoryProjects,
     showHistory: overrides?.showHistory ?? bridgeShowHistory,
     resumeHistory: overrides?.resumeHistory ?? defaultResumeHistory,
-    readMeta: overrides?.readMeta ?? bridgeReadMeta,
+    readMeta: overrides?.readMeta ?? (overrides ? async () => ({}) : bridgeReadMeta),
     startToolScan: overrides?.startToolScan ?? bridgeStartToolScan,
     cancelToolScan: overrides?.cancelToolScan ?? bridgeCancelToolScan,
     clearHistoryIndex: overrides?.clearHistoryIndex ?? bridgeClearHistoryIndex,
@@ -1914,18 +2291,25 @@ export default function activate(orca) {
     ])
 
     if (Array.isArray(wsListRes?.workspaces)) {
+      const toSidebyPath = (p) => {
+        const unc = parseWslUnc(p)
+        return unc && (!activeWslDistro || unc.distro.toLowerCase() === activeWslDistro.toLowerCase())
+          ? unc.linuxPath
+          : p
+      }
       for (const w of wsListRes.workspaces) {
         if (typeof w?.id === 'string' && typeof w?.path === 'string' && w.path) {
-          workspaceById.set(w.id, w.path)
-          if (w.hostId === 'local' || w.hostId === null || w.hostId === undefined) {
-            workspacePaths.push(w.path)
-            if (typeof w.name === 'string') workspaceNames.set(normalizePath(w.path), w.name.trim())
-            if (w.kind === 'folder') folderWorkspacePaths.add(normalizePath(w.path))
+          const mappedPath = toSidebyPath(w.path)
+          workspaceById.set(w.id, mappedPath)
+          if (isMatchingHost(w.hostId)) {
+            workspacePaths.push(mappedPath)
+            if (typeof w.name === 'string') workspaceNames.set(normalizePath(mappedPath), w.name.trim())
+            if (w.kind === 'folder') folderWorkspacePaths.add(normalizePath(mappedPath))
           }
         }
       }
       const ws = wsListRes.workspaces.find((w) => w?.id === workspaceId)
-      if (typeof ws?.path === 'string' && ws.path) workspacePath = ws.path
+      if (typeof ws?.path === 'string' && ws.path) workspacePath = toSidebyPath(ws.path)
       if (!workspaceName && typeof ws?.name === 'string' && ws.name.trim()) workspaceName = ws.name.trim()
     }
     if (Array.isArray(agentsRes?.agents)) {
@@ -2195,7 +2579,7 @@ export default function activate(orca) {
     const workspaceNames = new Map(orcaCtx.workspaceNames)
     if (Array.isArray(cliAgents)) {
       for (const a of cliAgents) {
-        if (a?.hostId && a.hostId !== 'local') continue
+        if (a?.hostId && !isMatchingHost(a.hostId)) continue
         const wtPath = cwdFromWorktreeId(a?.worktreeId)
         const norm = normalizePath(wtPath)
         if (!norm) continue
@@ -2228,7 +2612,7 @@ export default function activate(orca) {
     const seenSleepingIds = new Set()
     if (!rawResult?.error && Array.isArray(cliAgents)) {
       for (const a of cliAgents) {
-        if (a?.kind !== 'chat' || a?.hostId !== 'local') continue
+        if (a?.kind !== 'chat' || !isMatchingHost(a?.hostId)) continue
         const bareId = stripOrcaPrefix(a?.orcaSessionId)
         if (!bareId || liveOrcaIds.has(bareId) || seenSleepingIds.has(bareId)) continue
         seenSleepingIds.add(bareId)
@@ -2275,7 +2659,8 @@ export default function activate(orca) {
 
     const agentByChat = new Map()
     for (const a of Array.isArray(cliAgents) ? cliAgents : [])
-      if (a?.kind === 'chat' && a?.hostId === 'local') agentByChat.set(stripOrcaPrefix(a.orcaSessionId), a)
+      if (a?.kind === 'chat' && isMatchingHost(a?.hostId))
+        agentByChat.set(stripOrcaPrefix(a.orcaSessionId), a)
     openChats = agentsKnown ? [...agentByChat.keys()].filter(Boolean).slice(0, 500) : undefined
     const unknownBot = [...agentByChat.values()].some(
       (a) =>
@@ -2790,24 +3175,47 @@ export default function activate(orca) {
     }
   })
 
+  const callOrca = (method, params, onError, env) =>
+    env
+      ? deps.askOrca(method, params, onError, env)
+      : onError
+        ? deps.askOrca(method, params, onError)
+        : deps.askOrca(method, params)
+
   /** ADR-0139: what is in front right now, the AI in it, and the folder of the workspace in front. */
   async function lookFront() {
     const ctx = await orca.host
       .call('workspace.readContext', {}, { signal: controller.signal })
       .catch(() => null)
-    const tabs = ctx?.workspaceId
-      ? await deps.askOrca('session.tabs.list', { worktree: ctx.workspaceId })
-      : null
+    let orcaEnv = ''
+    let tabs = ctx?.workspaceId ? await callOrca('session.tabs.list', { worktree: ctx.workspaceId }) : null
+    if (ctx?.workspaceId && (!tabs || (!tabs.activeTabId && !(tabs.tabs?.length > 0)))) {
+      const wslEnv = await deps.resolveWslEnv(controller.signal)
+      if (wslEnv) {
+        const wslTabs = await callOrca(
+          'session.tabs.list',
+          { worktree: wslWorktreeSelector(ctx.workspaceId) },
+          undefined,
+          wslEnv,
+        )
+        if (wslTabs) {
+          tabs = wslTabs
+          orcaEnv = wslEnv
+        }
+      }
+    }
     const front = frontOf(
       tabs,
       (ctx?.terminals ?? []).map((t) => t?.id),
     )
     // WHY: the listing can be 30 s old, and where its program has ended a shell would get the keys.
-    const listed = [inTerminal.get(front.terminal)].find((x) => x && isRunning(x.pid))
+    const found = inTerminal.get(front.terminal)
+    const listed = found && (await isRunning(found.pid)) ? found : undefined
     const family = normalizeFamily(front.agent ?? listed?.family)
     const own = normalizeFamily(listed?.family) === family ? listed : undefined
     return {
       ...front,
+      ...(orcaEnv ? { orcaEnv } : {}),
       family,
       account: own?.account,
       asks: front.agent === undefined ? own?.status === 'needs-you' : front.asks,
@@ -2934,8 +3342,8 @@ export default function activate(orca) {
   let unheld = Promise.resolve()
   /** ADR-0139: puts the call into the input of the AI in `front`; `say` is null once it is in. */
   async function typeSkill(name, front, since) {
-    const { terminal, family, account, cwd } = front
-    const seen = await deps.askOrca('terminal.read', { terminal, screen: true })
+    const { terminal, family, account, cwd, orcaEnv } = front
+    const seen = await callOrca('terminal.read', { terminal, screen: true }, undefined, orcaEnv)
     if (!seen) return { say: 'paste', front }
     const place = { family, account, cwd, screen: seen.terminal }
     const got = await deps.addSkill({ name, terminal, ...place }, controller.signal).catch(() => null)
@@ -2950,20 +3358,21 @@ export default function activate(orca) {
       return { say: no, front: now }
     }
     let clear = false
-    const said = await deps.askOrca(
+    const said = await callOrca(
       'terminal.send',
       { terminal, text, enter: false, interrupt: false, client: { id: 'sideby', type: 'desktop' } },
       (e) => {
         clear = e.clear
       },
+      orcaEnv,
     )
     const typed = said?.send?.accepted === true
     unheld = deps.skillTyped({ terminal, typed }).catch(() => {})
     return { say: typed ? null : clear ? 'paste' : 'no-answer', front }
   }
 
-  const backToTerminal = async ({ kind, terminal }) =>
-    kind === 'terminal' && deps.askOrca('terminal.focus', { terminal, navigation: 'host' })
+  const backToTerminal = async ({ kind, terminal, orcaEnv }) =>
+    kind === 'terminal' && callOrca('terminal.focus', { terminal, navigation: 'host' }, undefined, orcaEnv)
 
   // ADR-0139: one click does one thing. The call goes to the AI's input in the terminal in front, and always to the
   // clipboard too, after it, so nothing waits for that. The panel names a skill, and never a text; the answer is what
@@ -3040,6 +3449,13 @@ export default function activate(orca) {
     cachedMetaAt = 0
     return refresh(true, undefined, true)
   })
+  orca.panels.handle('clipboard.copy', async (input) => {
+    const text = typeof input?.text === 'string' ? input.text : ''
+    if (!text || text.length > 64 * 1024) return { ok: false, copied: false }
+    const copied = Boolean(await deps.copyText(text))
+    return { ok: true, copied }
+  })
+
   orca.panels.handle('sessions.copy', async (input) => {
     const sessionId = typeof input?.sessionId === 'string' ? input.sessionId : ''
     const as = input?.as === 'id' || input?.as === 'resume' ? input.as : 'reference'
@@ -3214,7 +3630,9 @@ export default function activate(orca) {
         ...(typeof input?.since === 'string' && input.since ? { since: input.since } : {}),
         ...(typeof input?.family === 'string' && input.family ? { family: input.family } : {}),
         ...(typeof input?.account === 'string' && input.account ? { account: input.account } : {}),
-        ...(typeof input?.project === 'string' && input.project ? { project: input.project } : {}),
+        ...(typeof input?.project === 'string' && input.project
+          ? { project: parseWslUnc(input.project)?.linuxPath ?? input.project }
+          : {}),
         ...(typeof input?.category === 'string' && input.category ? { category: input.category } : {}),
         ...(typeof input?.group === 'string' && input.group ? { group: input.group } : {}),
         ...(Array.isArray(input?.collapsed) ? { collapsed: input.collapsed } : {}),
@@ -3548,8 +3966,9 @@ export default function activate(orca) {
   orca.panels.handle('orca.launchChat', async (input) => {
     const account =
       typeof input?.account === 'string' && input.account.trim() ? input.account.trim() : undefined
-    const cwd =
+    const rawCwd =
       typeof input?.cwd === 'string' && input.cwd.trim() ? input.cwd.trim() : lastWorkspacePath || undefined
+    const cwd = rawCwd ? (parseWslUnc(rawCwd)?.linuxPath ?? rawCwd) : undefined
     const worktree =
       typeof input?.worktree === 'string' && input.worktree.trim() ? input.worktree.trim() : undefined
     const workspaceName =

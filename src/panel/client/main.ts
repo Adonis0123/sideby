@@ -8996,12 +8996,22 @@ function renderOrcaDialog() {
     dialogFrame(t(mode === 'setup' ? 'orca.dlg.setupTitle' : 'orca.dlg.teardownTitle'), null, body, foot),
   )
 }
+function orcaPluginHeadMeta(p) {
+  if (!p.installed) return ['', t('orca.plugin.notInstalled')]
+  if (p.sourceMoved) return ['warn', t('orca.plugin.moved')]
+  if (p.outdated) return ['warn', t('orca.plugin.outdated', { ver: p.version || t('upd.orcaNoVer') })]
+  return ['ok', t('orca.plugin.ready', { ver: p.version || '' }).trim()]
+}
 function renderOrcaCard() {
   const slot = orcaCardEl()
   if (curPage !== 'sessions' || $('sessions-page').hidden || !slot.isConnected) return
   if (sessionsMenuOpen()) return
   const d = oc.data
-  const show = d && (d.agyAccountCount > 0 || d.shim.installed || d.shim.profileAdded)
+  const hasAgy = Boolean(d && (d.agyAccountCount > 0 || d.shim.installed || d.shim.profileAdded))
+  const hasPlugin = Boolean(
+    d?.plugin && (d.plugin.installed || (d.orca?.orcaInstalled && d.plugin.installCommand)),
+  )
+  const show = Boolean(d && (hasAgy || hasPlugin))
   const key = JSON.stringify([
     lang,
     BOOT.readOnly,
@@ -9019,49 +9029,62 @@ function renderOrcaCard() {
     setKids(slot, [])
     return
   }
-  const [tone, statusKey] = orcaStatusMeta(d)
-  const actions = []
-  if (!BOOT.readOnly) {
-    if (!d.shim.active) {
-      actions.push(
-        h(
-          'button',
-          {
-            class: 'btn btn-sm btn-primary',
-            type: 'button',
-            'data-key': 'orca-setup-btn',
-            disabled: oc.busy,
-            onclick: () => openOrcaDialog('setup'),
-          },
-          t(d.shim.installed ? 'orca.btn.fix' : 'orca.btn.setup'),
-        ),
-      )
+  const kids = []
+  if (hasAgy) {
+    const [tone, statusKey] = orcaStatusMeta(d)
+    const actions = []
+    if (!BOOT.readOnly) {
+      if (!d.shim.active) {
+        actions.push(
+          h(
+            'button',
+            {
+              class: 'btn btn-sm btn-primary',
+              type: 'button',
+              'data-key': 'orca-setup-btn',
+              disabled: oc.busy,
+              onclick: () => openOrcaDialog('setup'),
+            },
+            t(d.shim.installed ? 'orca.btn.fix' : 'orca.btn.setup'),
+          ),
+        )
+      }
+      if (d.shim.installed || d.shim.profileAdded) {
+        actions.push(
+          h(
+            'button',
+            {
+              class: 'btn btn-sm',
+              type: 'button',
+              'data-key': 'orca-teardown-btn',
+              disabled: oc.busy,
+              onclick: () => openOrcaDialog('teardown'),
+            },
+            t('orca.btn.teardown'),
+          ),
+        )
+      }
     }
-    if (d.shim.installed || d.shim.profileAdded) {
-      actions.push(
-        h(
-          'button',
-          {
-            class: 'btn btn-sm',
-            type: 'button',
-            'data-key': 'orca-teardown-btn',
-            disabled: oc.busy,
-            onclick: () => openOrcaDialog('teardown'),
-          },
-          t('orca.btn.teardown'),
-        ),
-      )
-    }
+    kids.push(
+      h(
+        'div',
+        { class: 'orca-head' },
+        h('h3', { id: 'h-orca-chat' }, t('orca.title')),
+        h('span', { class: 'chip chip-sm' + (tone ? ' chip-' + tone : '') }, t(statusKey)),
+        actions.length ? h('div', { class: 'orca-head-actions' }, actions) : null,
+      ),
+    )
+  } else {
+    const [pTone, pChip] = orcaPluginHeadMeta(d.plugin)
+    kids.push(
+      h(
+        'div',
+        { class: 'orca-head' },
+        h('h3', { id: 'h-orca-chat' }, t('orca.plugin.title')),
+        h('span', { class: 'chip chip-sm' + (pTone ? ' chip-' + pTone : '') }, pChip),
+      ),
+    )
   }
-  const kids = [
-    h(
-      'div',
-      { class: 'orca-head' },
-      h('h3', { id: 'h-orca-chat' }, t('orca.title')),
-      h('span', { class: 'chip chip-sm' + (tone ? ' chip-' + tone : '') }, t(statusKey)),
-      actions.length ? h('div', { class: 'orca-head-actions' }, actions) : null,
-    ),
-  ]
   if (d.agyAccountCount > 1 && d.options && d.options.length) {
     const sel = BOOT.readOnly
       ? h('span', { class: 'chip chip-sm' }, d.target.resolvedLabel || d.target.value)
@@ -9194,25 +9217,98 @@ function renderOrcaCard() {
   }
   const warnNote = (msg) =>
     h('div', { class: 'note note-warn small' }, icon('alert'), h('span', { class: 'orca-note-text' }, msg))
-  if (d.orca?.orcaManagedConflict) {
-    kids.push(warnNote(t('orca.warn.conflict')))
-  } else if (d.shim.profileModified) {
-    kids.push(warnNote(t('orca.warn.modified', { file: d.shim.profileFile || 'profile' })))
-  } else if (d.shim.shadowed) {
-    kids.push(warnNote(t('orca.warn.shadowed', { by: d.shim.shadowedBy || 'agy' })))
-  } else if (d.shim.installed && d.shim.profileLoaded && d.shim.probeStatus === 'probe-failed') {
-    kids.push(warnNote(t('orca.warn.probeFailed', { shell: d.shim.profileShell || 'zsh' })))
-  } else if (d.shim.installed && d.shim.profileLoaded && d.shim.probeStatus === 'missing-from-path') {
-    kids.push(
-      warnNote(
-        t('orca.warn.missingPath', { dir: d.shim.shimDir || 'shims', shell: d.shim.profileShell || 'zsh' }),
-      ),
-    )
-  } else if (d.agyAccountCount > 1 && !d.shim.active) {
-    kids.push(warnNote(t('orca.warn.setup')))
+  if (hasAgy) {
+    if (d.orca?.orcaManagedConflict) {
+      kids.push(warnNote(t('orca.warn.conflict')))
+    } else if (d.shim.profileModified) {
+      kids.push(warnNote(t('orca.warn.modified', { file: d.shim.profileFile || 'profile' })))
+    } else if (d.shim.shadowed) {
+      kids.push(warnNote(t('orca.warn.shadowed', { by: d.shim.shadowedBy || 'agy' })))
+    } else if (d.shim.installed && d.shim.profileLoaded && d.shim.probeStatus === 'probe-failed') {
+      kids.push(warnNote(t('orca.warn.probeFailed', { shell: d.shim.profileShell || 'zsh' })))
+    } else if (d.shim.installed && d.shim.profileLoaded && d.shim.probeStatus === 'missing-from-path') {
+      kids.push(
+        warnNote(
+          t('orca.warn.missingPath', { dir: d.shim.shimDir || 'shims', shell: d.shim.profileShell || 'zsh' }),
+        ),
+      )
+    } else if (d.agyAccountCount > 1 && !d.shim.active) {
+      kids.push(warnNote(t('orca.warn.setup')))
+    }
+    if (d.agyAccountCount > 1 && d.orca && d.orca.chatAgySignedOut === true) {
+      kids.push(warnNote(t('orca.warn.signedOut')))
+    }
   }
-  if (d.agyAccountCount > 1 && d.orca && d.orca.chatAgySignedOut === true) {
-    kids.push(warnNote(t('orca.warn.signedOut')))
+  if (hasPlugin) {
+    const p = d.plugin
+    if (p.installed && p.sourceMoved && p.installCommand) {
+      kids.push(warnNote(t('orca.plugin.movedHint')))
+      kids.push(h('div', { class: 'orca-meta' }, codeCopy(p.installCommand)))
+    } else if (p.installed && p.outdated) {
+      kids.push(
+        h(
+          'div',
+          { class: 'orca-row' },
+          h(
+            'div',
+            { class: 'orca-select-wrap' },
+            hasAgy ? h('span', { class: 'small muted' }, t('orca.plugin.label') + t('punct.colon')) : null,
+            h(
+              'span',
+              { class: 'chip chip-sm chip-warn' },
+              t('orca.plugin.outdated', { ver: p.version || t('upd.orcaNoVer') }),
+            ),
+            !BOOT.readOnly
+              ? h(
+                  'button',
+                  {
+                    class: 'btn btn-sm',
+                    type: 'button',
+                    'data-key': 'orca-plugin-update-btn',
+                    onclick: openUpdate,
+                  },
+                  t('orca.plugin.update'),
+                )
+              : null,
+          ),
+          p.updateCommand ? codeCopy(p.updateCommand) : null,
+        ),
+      )
+    } else if (p.installed) {
+      if (hasAgy) {
+        kids.push(
+          h(
+            'div',
+            { class: 'orca-meta' },
+            h('span', { class: 'small muted' }, t('orca.plugin.label') + t('punct.colon')),
+            h(
+              'span',
+              { class: 'chip chip-sm chip-ok' },
+              t('orca.plugin.ready', { ver: p.version || '' }).trim(),
+            ),
+          ),
+        )
+      } else {
+        kids.push(h('p', { class: 'small muted' }, t('orca.plugin.syncedHint')))
+      }
+    } else if (p.installCommand) {
+      kids.push(
+        h(
+          'div',
+          { class: 'orca-row' },
+          hasAgy
+            ? h(
+                'div',
+                { class: 'orca-select-wrap' },
+                h('span', { class: 'small muted' }, t('orca.plugin.label') + t('punct.colon')),
+                h('span', { class: 'chip chip-sm' }, t('orca.plugin.notInstalled')),
+              )
+            : null,
+          h('span', { class: 'small muted' }, t('orca.plugin.installHint')),
+        ),
+      )
+      kids.push(h('div', { class: 'orca-meta' }, codeCopy(p.installCommand)))
+    }
   }
   setKids(slot, [h('section', { class: 'card orca-card', 'aria-labelledby': 'h-orca-chat' }, kids)])
 }
@@ -23482,6 +23578,10 @@ const isLocal = (u) => u.method.kind === 'local'
 const leavesLocal = (u) => canLeaveLocal(u, BOOT.readOnly)
 const skillOld = (u) => !!(u && !u.available && !isLocal(u) && u.skillUpdate?.outdated)
 const skillDue = (u) => skillOld(u) && u.skillUpdate.canRun
+const orcaOld = (u) =>
+  !!(u && !u.available && !isLocal(u) && (u.orcaPluginUpdate?.outdated || u.orcaPluginUpdate?.sourceMoved))
+const orcaDue = (u) => !!(orcaOld(u) && u.orcaPluginUpdate.outdated && u.orcaPluginUpdate.canRun)
+const orcaFor = (u) => u.orcaPluginUpdate?.installed || t('upd.orcaNoVer')
 function skillFor(u) {
   // Only a skill for an older sideby is behind; one for a newer sideby means the CLI is the one to update.
   const older = (a, b) => {
@@ -23508,30 +23608,33 @@ function renderUpdateButton() {
   const v = $('ver-top')
   v.hidden = !BOOT.version
   if (!v.hidden) {
-    const newer = !!(u && (u.available || skillDue(u)))
+    const newer = !!(u && (u.available || skillDue(u) || orcaDue(u)))
     v.textContent = verLabel()
     v.classList.toggle('has-update', newer)
     if (v instanceof HTMLButtonElement) v.disabled = !BOOT.updates
-    const tip = !BOOT.updates
-      ? ''
-      : u?.available
-        ? t('upd.labelLong', { v: u.latest, cur: u.current })
-        : skillDue(u)
-          ? t('upd.skillLabelLong', { s: skillFor(u), cur: u.current })
-          : t('upd.verTitle', { v: BOOT.version })
+    let tip = ''
+    if (BOOT.updates) {
+      if (u?.available) tip = t('upd.labelLong', { v: u.latest, cur: u.current })
+      else if (skillDue(u)) tip = t('upd.skillLabelLong', { s: skillFor(u), cur: u.current })
+      else if (orcaDue(u)) tip = t('upd.orcaLabelLong', { s: orcaFor(u), cur: u.current })
+      else tip = t('upd.verTitle', { v: BOOT.version })
+    }
     v.title = tip
     if (tip) v.setAttribute('aria-label', tip)
     else v.removeAttribute('aria-label')
   }
-  b.hidden = !(u && (u.available || skillDue(u)))
+  b.hidden = !(u && (u.available || skillDue(u) || orcaDue(u)))
   if (!b.hidden) {
-    const long = u.available
-      ? t('upd.labelLong', { v: u.latest, cur: u.current })
-      : t('upd.skillLabelLong', { s: skillFor(u), cur: u.current })
-    setKids(b, [
-      icon('arrowUp'),
-      h('span', null, u.available ? t('upd.label', { v: u.latest }) : t('upd.skillLabel')),
-    ])
+    let long = t('upd.orcaLabelLong', { s: orcaFor(u), cur: u.current })
+    let label = t('upd.orcaLabel')
+    if (u.available) {
+      long = t('upd.labelLong', { v: u.latest, cur: u.current })
+      label = t('upd.label', { v: u.latest })
+    } else if (skillDue(u)) {
+      long = t('upd.skillLabelLong', { s: skillFor(u), cur: u.current })
+      label = t('upd.skillLabel')
+    }
+    setKids(b, [icon('arrowUp'), h('span', null, label)])
     b.setAttribute('aria-label', long)
     b.title = long
   }
@@ -23549,6 +23652,9 @@ function openUpdate() {
     changed: false,
     skillDone: false,
     skillChanged: false,
+    orcaDone: false,
+    orcaChanged: false,
+    orcaResult: null,
     autoPlan: null,
     autoBusy: false,
     waitUntil: 0,
@@ -23646,6 +23752,29 @@ async function updSkillRun() {
   dlg.busy = false
   renderUpdate()
 }
+// WHY: standalone Orca plugin catch-up when the CLI is already current (ADR-0119).
+async function updOrcaRun() {
+  up.busy = true
+  dlg.busy = true
+  up.error = null
+  up.orcaChanged = false
+  up.orcaResult = null
+  renderUpdate()
+  try {
+    const r = await api('/api/update', { confirm: true, orcaPlugin: true })
+    if (r.changed) up.orcaChanged = true
+    else if (r.orcaPluginUpdated === true || r.orcaPluginStatus === 'up-to-date') {
+      up.orcaDone = true
+      toast(t('upd.orcaDoneOnly'))
+    } else up.orcaResult = r
+    await load({ silent: true })
+  } catch (e) {
+    up.error = e
+  }
+  up.busy = false
+  dlg.busy = false
+  renderUpdate()
+}
 // The version pill opens a small popover, not the dialog: the version, whether it is the newest, "Check for
 // updates" in place, and the way into the dialog when there is something to do (update, Auto Update).
 const vp = { checking: false, checked: false, error: null }
@@ -23699,7 +23828,7 @@ function verPopKids() {
     )
   let status = null
   if (!u) status = t('upd.loading')
-  else if (u.available || skillOld(u)) status = null
+  else if (u.available || skillOld(u) || orcaOld(u)) status = null
   else if (vp.checked && u.latest) status = t('upd.latestNow')
   else if (u.checksOff) status = offText(u)
   else if (u.latest)
@@ -23724,15 +23853,20 @@ function verPopKids() {
           h('button', { class: 'btn btn-sm btn-primary', type: 'button', onclick: toDialog }, t('upd.open')),
         ),
       )
-  } else if (skillOld(u)) {
-    kids.push(h('p', { class: 'small' }, t('upd.skillBehind', { s: skillFor(u) })))
+  } else if (skillOld(u) || orcaOld(u)) {
+    if (skillOld(u)) kids.push(h('p', { class: 'small' }, t('upd.skillBehind', { s: skillFor(u) })))
+    if (orcaOld(u)) kids.push(h('p', { class: 'small' }, t('upd.orcaBehind', { s: orcaFor(u) })))
     kids.push(
       h(
         'div',
         { class: 'popover-actions' },
         h(
           'button',
-          { class: 'btn btn-sm' + (skillDue(u) ? ' btn-primary' : ''), type: 'button', onclick: toDialog },
+          {
+            class: 'btn btn-sm' + (skillDue(u) || orcaDue(u) ? ' btn-primary' : ''),
+            type: 'button',
+            onclick: toDialog,
+          },
           t('upd.open'),
         ),
       ),
@@ -23965,6 +24099,12 @@ function updSkill(u) {
   if (s.canRun) return [h('p', { class: 'muted small' }, t('upd.skillToo'))]
   return [h('p', { class: 'small' }, t('upd.skillManaged', { why: why(s) })), codeCopy(s.command)]
 }
+function updOrca(u) {
+  const o = u.orcaPluginUpdate
+  if (!o) return []
+  if (o.canRun) return [h('p', { class: 'muted small' }, t('upd.orcaToo'))]
+  return [h('p', { class: 'small' }, t('upd.orcaMoved')), codeCopy(o.command)]
+}
 // What a person runs by hand, behind a click: the default path is the button.
 function updManual(cmds) {
   return h('details', { class: 'tune-details' }, h('summary', null, t('upd.manual')), cmds)
@@ -24005,8 +24145,10 @@ function renderUpdate() {
       body.push(h('p', { class: 'note note-warn small' }, up.done.orcaPluginMessage))
       if (up.done.orcaPluginApprovalCommand) body.push(codeCopy(up.done.orcaPluginApprovalCommand))
     }
-  } else if (up.skillDone && !skillOld(u)) {
+  } else if (up.skillDone && !skillOld(u) && !orcaOld(u)) {
     body.push(h('p', { class: 'note' }, t('upd.skillDoneOnly')))
+  } else if (up.orcaDone && !orcaOld(u) && !skillOld(u)) {
+    body.push(h('p', { class: 'note' }, t('upd.orcaDoneOnly')))
   } else if (u.available && isLocal(u) && (leavesLocal(u) || vs.busy || vs.stuck || vs.unknown)) {
     // A Local Build the Panel can leave (ADR-0024): switching to the release is the update, and brings the skill.
     body.push(
@@ -24047,7 +24189,7 @@ function renderUpdate() {
       ),
     )
     if (u.canRun) {
-      body.push(...updSkill(u))
+      body.push(...updSkill(u), ...updOrca(u))
       body.push(h('p', { class: 'muted small' }, t('upd.after')))
       body.push(updManual([h('p', { class: 'small' }, t('upd.runs')), codeCopy(u.command)]))
     } else {
@@ -24058,14 +24200,26 @@ function renderUpdate() {
       if (s?.outdated && s.canRun) body.push(h('p', { class: 'muted small' }, t('upd.skillLater')))
       else body.push(...updSkill(u))
     }
-  } else if (skillOld(u)) {
-    if (up.skillChanged) body.push(h('p', { class: 'note note-warn' }, t('upd.skillChanged')))
-    const s = u.skillUpdate
-    body.push(h('p', null, h('b', null, t('upd.skillBehind', { s: skillFor(u) }))))
-    if (s.canRun) {
-      body.push(h('p', { class: 'muted small' }, t('upd.skillWhat', { cur: u.current })))
-      body.push(updManual([codeCopy(s.command)]))
-    } else body.push(h('p', { class: 'small' }, t('upd.skillManaged', { why: why(s) })), codeCopy(s.command))
+  } else if (skillOld(u) || orcaOld(u)) {
+    if (skillOld(u)) {
+      if (up.skillChanged) body.push(h('p', { class: 'note note-warn' }, t('upd.skillChanged')))
+      const s = u.skillUpdate
+      body.push(h('p', null, h('b', null, t('upd.skillBehind', { s: skillFor(u) }))))
+      if (s.canRun) {
+        body.push(h('p', { class: 'muted small' }, t('upd.skillWhat', { cur: u.current })))
+        body.push(updManual([codeCopy(s.command)]))
+      } else
+        body.push(h('p', { class: 'small' }, t('upd.skillManaged', { why: why(s) })), codeCopy(s.command))
+    }
+    if (orcaOld(u)) {
+      if (up.orcaChanged) body.push(h('p', { class: 'note note-warn' }, t('upd.orcaChanged')))
+      const o = u.orcaPluginUpdate
+      body.push(h('p', null, h('b', null, t('upd.orcaBehind', { s: orcaFor(u) }))))
+      if (o.canRun) {
+        body.push(h('p', { class: 'muted small' }, t('upd.orcaWhat', { cur: u.current })))
+        body.push(updManual([codeCopy(o.command)]))
+      } else body.push(h('p', { class: 'small' }, t('upd.orcaMoved')), codeCopy(o.command))
+    }
   } else if (up.checked && u.latest) {
     body.push(h('p', { class: 'note' }, t('upd.latestNow')))
   } else if (u.checksOff) {
@@ -24080,7 +24234,7 @@ function renderUpdate() {
     )
   } else body.push(h('p', { class: 'muted small' }, t('upd.notYet')))
   // A read-only Panel sends no request and writes nothing, so it cannot check (spec §3.23).
-  if (!BOOT.readOnly && !swapping && !u.available && !skillDue(u))
+  if (!BOOT.readOnly && !swapping && !u.available && !skillDue(u) && !orcaDue(u))
     body.push(
       h(
         'p',
@@ -24137,7 +24291,10 @@ function renderUpdate() {
         ),
       )
   }
-  if (!up.done && u.orcaPluginNotice) {
+  if (up.orcaResult && up.orcaResult.orcaPluginUpdated === false && up.orcaResult.orcaPluginMessage) {
+    body.push(h('p', { class: 'note note-warn small' }, up.orcaResult.orcaPluginMessage))
+    if (up.orcaResult.orcaPluginApprovalCommand) body.push(codeCopy(up.orcaResult.orcaPluginApprovalCommand))
+  } else if (!up.done && u.orcaPluginNotice) {
     body.push(h('p', { class: 'note note-warn small' }, u.orcaPluginNotice.message))
     if (u.orcaPluginNotice.command) body.push(codeCopy(u.orcaPluginNotice.command))
   }
@@ -24189,7 +24346,17 @@ function renderUpdate() {
     )
   else if (u.available && u.canRun && !BOOT.readOnly && !swapping)
     foot.push(primary(t('upd.now', { v: u.latest }), updRun))
-  else if (skillDue(u) && !BOOT.readOnly && !swapping) foot.push(primary(t('upd.skillNow'), updSkillRun))
+  else if (skillDue(u) && !BOOT.readOnly && !swapping) {
+    if (orcaDue(u))
+      foot.push(
+        h(
+          'button',
+          { class: 'btn', type: 'button', disabled: up.busy, onclick: updOrcaRun },
+          t('upd.orcaNow'),
+        ),
+      )
+    foot.push(primary(t('upd.skillNow'), updSkillRun))
+  } else if (orcaDue(u) && !BOOT.readOnly && !swapping) foot.push(primary(t('upd.orcaNow'), updOrcaRun))
   setKids(dlg.el, dialogFrame(t('upd.title'), null, body, foot))
 }
 

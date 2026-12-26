@@ -10,15 +10,19 @@ import { MENUBAR_AGENT } from '../menubar/agent.ts'
 import { autostartInstalled, PANEL_AGENT } from './autostart.ts'
 import {
   isOrcaPluginOutdated,
+  linuxToWslUnc,
   ORCA_PLUGIN_KEY,
   ORCA_PLUGIN_UPDATE_COMMAND,
+  orcaPluginInstallCommand,
   orcaPluginSourceMismatch,
+  orcaPluginStatus,
   orcaPluginsDir,
   orcaPluginUpdatePlan,
   parseOrcaPluginUpdateOutput,
   readInstalledOrcaPlugin,
   refreshOrcaPlugin,
   resolveOrcaCli,
+  wslUncToLinux,
 } from './orca-plugin.ts'
 import { resolvePaths } from './paths.ts'
 import {
@@ -41,6 +45,9 @@ import {
   jsonNotice,
   markRunning,
   noticeLine,
+  orcaPluginAutoPending,
+  orcaPluginBehind,
+  orcaPluginNoticeLine,
   planFrom,
   planUpdate,
   readUpdateCache,
@@ -1090,6 +1097,274 @@ describe('the skill is part of the version (spec §3.23)', () => {
       assert.equal(planAfter.record!(persisted).orcaPlugin?.shown, true)
       await recordOrcaPluginOutcome(paths, { orcaPluginStatus: 'updated', orcaPluginUpdated: true })
       assert.equal((await readUpdateCache(paths)).orcaPlugin, undefined)
+
+      // WHY: regression tests for WSL -> Windows Orca detection, UNC path matching, and Windows orca.exe resolution (ADR-0119).
+      assert.equal(
+        wslUncToLinux('\\\\wsl.localhost\\Ubuntu\\opt\\demo\\sideby\\mods\\orca', 'Ubuntu'),
+        '/opt/demo/sideby/mods/orca',
+      )
+      assert.equal(wslUncToLinux('\\\\wsl.localhost\\Debian\\opt\\demo\\x', 'Ubuntu'), null)
+      assert.equal(
+        linuxToWslUnc('/opt/demo/sideby/mods/orca', 'Ubuntu'),
+        '\\\\wsl.localhost\\Ubuntu\\opt\\demo\\sideby\\mods\\orca',
+      )
+      const wslMount = h.path('mnt')
+      const winPluginsDir = join(wslMount, 'c', 'Users', 'me', 'AppData', 'Roaming', 'orca', 'plugins')
+      const winPluginDir = join(winPluginsDir, ORCA_PLUGIN_KEY)
+      await mkdir(join(winPluginDir, hash), { recursive: true })
+      await mkdir(join(winPluginDir, newHash), { recursive: true })
+      await writeFile(join(winPluginDir, 'current'), `${hash}\n`)
+      await writeFile(join(winPluginDir, hash, 'orca-plugin.json'), JSON.stringify({ version: '0.4.0' }))
+      await writeFile(join(winPluginDir, newHash, 'orca-plugin.json'), JSON.stringify({ version: '0.65.6' }))
+      const winOrcaExe = join(
+        wslMount,
+        'c',
+        'Users',
+        'me',
+        'AppData',
+        'Local',
+        'Programs',
+        'orca',
+        'resources',
+        'bin',
+        'orca.exe',
+      )
+      await mkdir(join(winOrcaExe, '..'), { recursive: true })
+      await writeFile(winOrcaExe, '#!/bin/sh\n')
+      await chmod(winOrcaExe, 0o755)
+      const wslPkg = h.path('wsl-pkg')
+      const wslMod = join(wslPkg, 'mods', 'orca')
+      await mkdir(wslMod, { recursive: true })
+      await writeFile(
+        join(winPluginsDir, 'plugins.lock.json'),
+        JSON.stringify({
+          plugins: {
+            [ORCA_PLUGIN_KEY]: { source: { kind: 'local-path', path: linuxToWslUnc(wslMod, 'Ubuntu') } },
+          },
+        }),
+      )
+      const winExec = async () => ({
+        code: 0,
+        stdout:
+          'C:\\Users\\me\\AppData\\Local|C:\\Program Files|C:\\Program Files (x86)|C:\\Users\\me\\AppData\\Roaming\r\n',
+      })
+      const wslEnv = {
+        ...h.env,
+        XDG_CONFIG_HOME: h.path('empty-xdg'),
+        ORCA_USER_DATA_PATH: h.path('.orca'),
+        ORCA_WSL_ORCAD_HOST: '1',
+        WSL_DISTRO_NAME: 'Ubuntu',
+      }
+      const winInst = await readInstalledOrcaPlugin(h.home, wslEnv, 'linux', { wslMount, winExec })
+      assert.equal(winInst.installed, true)
+      assert.equal(winInst.host, 'windows-wsl')
+      assert.equal(winInst.version, '0.4.0')
+      assert.equal(await orcaPluginSourceMismatch(winInst, wslPkg, { env: wslEnv }), null)
+      const movedWin = await orcaPluginSourceMismatch(winInst, h.path('other-wsl-pkg'), { env: wslEnv })
+      assert.ok(movedWin?.expected.startsWith('\\\\wsl.localhost\\Ubuntu\\'))
+      assert.equal(
+        await resolveOrcaCli({ PATH: binDir }, 'linux', { windowsFromWsl: true, wslMount, winExec }),
+        winOrcaExe,
+      )
+      const winCalls: [string, string[]][] = []
+      const winRefresh = await refreshOrcaPlugin(h.home, wslEnv, {
+        platform: 'linux',
+        packageDir: wslPkg,
+        targetVersion: '0.65.6',
+        wslMount,
+        winExec,
+        exec: async (bin, args) => {
+          winCalls.push([bin, [...args]])
+          await writeFile(join(winPluginDir, 'current'), `${newHash}\n`)
+          return { code: 0, stdout: JSON.stringify({ ok: true, result: { version: '0.65.6' } }) }
+        },
+      })
+      assert.equal(winRefresh.status, 'updated')
+      assert.deepEqual(winCalls, [[winOrcaExe, ['plugin', 'update', ORCA_PLUGIN_KEY, '--json']]])
+
+      const wslStatusOutdated = await orcaPluginStatus(h.home, wslEnv, '0.70.0', {
+        platform: 'linux',
+        packageDir: wslPkg,
+        wslMount,
+        winExec,
+      })
+      assert.equal(wslStatusOutdated.installed, true)
+      assert.equal(wslStatusOutdated.outdated, true)
+      assert.equal(wslStatusOutdated.updateCommand, `orca.exe plugin update ${ORCA_PLUGIN_KEY}`)
+      const wslStatusMoved = await orcaPluginStatus(h.home, wslEnv, '0.70.0', {
+        platform: 'linux',
+        packageDir: h.path('other-wsl-pkg'),
+        wslMount,
+        winExec,
+      })
+      assert.equal(wslStatusMoved.sourceMoved, true)
+      assert.match(
+        wslStatusMoved.installCommand ?? '',
+        /^orca\.exe plugin install '\\\\wsl\.localhost\\Ubuntu\\/,
+      )
+      const wslInstallFresh = await orcaPluginInstallCommand(wslPkg, h.home, wslEnv, 'linux', {
+        wslMount,
+        winExec,
+      })
+      assert.match(wslInstallFresh, /^orca\.exe plugin install '\\\\wsl\.localhost\\Ubuntu\\/)
+      const winCli = await resolveOrcaCli(
+        { PATH: h.path('empty-bin'), LOCALAPPDATA: join(wslMount, 'c', 'Users', 'me', 'AppData', 'Local') },
+        'win32',
+      )
+      assert.equal(winCli, winOrcaExe)
+      assert.equal(
+        await orcaPluginSourceMismatch(
+          { installed: true, sourceKind: 'local-path', sourcePath: 'c:\\opt\\demo\\mods\\orca' },
+          'C:\\opt\\demo',
+          { platform: 'win32' },
+        ),
+        null,
+      )
+      const wslApproval = parseOrcaPluginUpdateOutput(
+        3,
+        JSON.stringify({
+          ok: false,
+          error: { code: 'approval_required', data: { approvalFingerprint: 'ap1-0123456789abcdef' } },
+        }),
+        '',
+        'orca.exe',
+      )
+      assert.equal(
+        wslApproval.command,
+        `orca.exe plugin update ${ORCA_PLUGIN_KEY} --approve ap1-0123456789abcdef`,
+      )
+    })
+
+    // WHY: catch-up Auto Update for an Orca plugin behind a current CLI, retry cadences, and fresh post-install packageDir (ADR-0119).
+    await withFakeHome(async (h) => {
+      const paths = resolvePaths(h.env)
+      const env = { ...envWithChecks(h), XDG_CONFIG_HOME: h.path('.config') }
+      const pluginsDir = orcaPluginsDir(h.home, env, 'linux')
+      const pluginDir = join(pluginsDir, ORCA_PLUGIN_KEY)
+      const hash = 'c'.repeat(64)
+      await mkdir(join(pluginDir, hash), { recursive: true })
+      await writeFile(join(pluginDir, 'current'), `${hash}\n`)
+      await writeFile(join(pluginDir, hash, 'orca-plugin.json'), JSON.stringify({ version: '0.1.0' }))
+      const orcaBehind = orcaPluginBehind({
+        installed: '0.1.0',
+        target: CURRENT,
+        outdated: true,
+        command: ORCA_PLUGIN_UPDATE_COMMAND,
+        canRun: true,
+      })
+      assert.deepEqual(orcaBehind, { installed: '0.1.0', canRun: true })
+      assert.equal(orcaPluginAutoPending({ latest: CURRENT }, CURRENT, auto, orcaBehind, now), true)
+      assert.equal(orcaPluginAutoPending({ latest: NEXT_MAJOR }, CURRENT, auto, orcaBehind, now), false)
+      const transientFail = {
+        at: now.toISOString(),
+        ok: false,
+        status: 'failed',
+        to: CURRENT,
+        message: 'Orca is not running',
+      }
+      assert.equal(
+        orcaPluginAutoPending({ orcaPlugin: transientFail }, CURRENT, auto, orcaBehind, now),
+        false,
+      )
+      assert.equal(
+        orcaPluginAutoPending(
+          { orcaPlugin: transientFail },
+          CURRENT,
+          auto,
+          orcaBehind,
+          new Date(now.getTime() + 65 * 60_000),
+        ),
+        true,
+        'transient failure retries after an hour',
+      )
+      const approvalWait = { ...transientFail, status: 'approval-required' }
+      assert.equal(
+        orcaPluginAutoPending(
+          { orcaPlugin: approvalWait },
+          CURRENT,
+          auto,
+          orcaBehind,
+          new Date(now.getTime() + 2 * 3600_000),
+        ),
+        false,
+        'approval-required waits a day for the same CLI version',
+      )
+      assert.equal(
+        orcaPluginAutoPending(
+          { orcaPlugin: { ...approvalWait, to: '0.1.0' } },
+          CURRENT,
+          auto,
+          orcaBehind,
+          now,
+        ),
+        true,
+        'a newer CLI version retries immediately',
+      )
+      const offNotice = afterCommandPlan(
+        { latest: CURRENT, checkedAt: now.toISOString() },
+        CURRENT,
+        {},
+        env,
+        now,
+        null,
+        orcaBehind,
+      )
+      assert.match(offNotice.lines.join('\n'), /Orca sideby-sessions plugin is for 0\.1\.0/)
+      assert.equal(offNotice.startCheck, false)
+      const seenNotice = { latest: CURRENT, checkedAt: now.toISOString(), ...offNotice.record!({}) }
+      assert.equal(orcaPluginNoticeLine(seenNotice, CURRENT, {}, orcaBehind, now), null)
+      const onPlan = afterCommandPlan(
+        { latest: CURRENT, checkedAt: now.toISOString() },
+        CURRENT,
+        auto,
+        env,
+        now,
+        null,
+        orcaBehind,
+      )
+      assert.deepEqual([onPlan.lines, onPlan.startCheck], [[], true])
+
+      let refreshCalls = 0
+      const seenDirs: (string | undefined)[] = []
+      let currentPkgDir = h.path('prefix/lib/node_modules/sideby')
+      unbind?.()
+      machine(h, {
+        latest: CURRENT,
+        packageDir: async () => currentPkgDir,
+        refreshOrcaPlugin: async (_home, _env, opts) => {
+          refreshCalls++
+          seenDirs.push(opts?.packageDir)
+          await writeFile(join(pluginDir, hash, 'orca-plugin.json'), JSON.stringify({ version: CURRENT }))
+          return { status: 'updated', version: CURRENT, message: `updated to ${CURRENT}` }
+        },
+      })
+      await backgroundCheck(paths, env, auto, async () => null)
+      assert.equal(refreshCalls, 1, 'backgroundCheck catches up an outdated Orca plugin when CLI is current')
+      const afterCache = await readUpdateCache(paths)
+      assert.deepEqual(
+        afterCache.orcaPluginAuto && [afterCache.orcaPluginAuto.to, afterCache.orcaPluginAuto.ok],
+        [CURRENT, true],
+      )
+      const postLine = afterCommandPlan(afterCache, CURRENT, auto, env, now)
+      assert.match(postLine.lines.join('\n'), /updated the Orca sideby-sessions plugin/)
+      assert.equal(postLine.record!(afterCache).orcaPluginAuto?.shown, true)
+
+      const newPkgDir = h.path('pnpm/global/5/node_modules/.pnpm/sideby@0.12.0/node_modules/sideby')
+      const methodBefore = await installMethod(env)
+      unbind?.()
+      machine(h, {
+        packageDir: async () => currentPkgDir,
+        exec: async () => {
+          currentPkgDir = newPkgDir
+          return { code: 0, output: '' }
+        },
+        refreshOrcaPlugin: async (_home, _env, opts) => {
+          seenDirs.push(opts?.packageDir)
+          return { status: 'up-to-date', version: NEXT_MINOR }
+        },
+      })
+      await applyUpdate(paths, planFrom(methodBefore, CURRENT, NEXT_MINOR), env)
+      assert.equal(seenDirs.at(-1), newPkgDir, 'applyUpdate passes the fresh post-install packageDir')
     })
   })
 })

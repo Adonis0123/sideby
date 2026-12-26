@@ -56,4 +56,35 @@ it("approves only the sideby plugin from sideby's own folders, also with more ac
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+
+  // WHY: verify WSL -> Windows Orca move translates target to UNC and approves matching UNC source/move paths (ADR-0119).
+  const uncFrom = `\\\\wsl.localhost\\Ubuntu\\${from.replace(/^\/+/, '').replace(/\//g, '\\')}`
+  const uncTo = `\\\\wsl.localhost\\Ubuntu\\${to.replace(/^\/+/, '').replace(/\//g, '\\')}`
+  const wslCalls: string[][] = []
+  const wslOk = await moveOrcaPlugin(
+    d,
+    globalPkg(d),
+    { WSL_DISTRO_NAME: 'Ubuntu' },
+    async (args) => {
+      wslCalls.push(args)
+      if (args.includes('--approve')) return { code: 0, stdout: '{"ok":true}' }
+      return {
+        code: 3,
+        stdout: JSON.stringify({
+          ok: false,
+          error: {
+            data: {
+              pluginKey: 'local.sideby-sessions',
+              approvalFingerprint: fp,
+              source: { kind: 'local-path', path: uncTo },
+              update: { growth, repositoryMoved: { from: uncFrom, to: uncTo } },
+            },
+          },
+        }),
+      }
+    },
+    { windowsFromWsl: true, wslDistro: 'Ubuntu' },
+  )
+  assert.equal(wslOk, true)
+  assert.deepEqual(wslCalls.at(-1), ['plugin', 'install', uncTo, '--json', '--approve', fp])
 })

@@ -389,7 +389,7 @@ async function mountPanel(requestHandler) {
     },
   }
 
-  const storage = new Map()
+  const storage = new Map([['sideby.orcaPanel.lang', 'en']])
   globalThis.Node = FakeNode
   globalThis.document = fakeDoc
   globalThis.window = {

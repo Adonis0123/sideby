@@ -108,9 +108,14 @@ export async function localOff(
   // switchLocal ran `sideby update --skill --yes` of the npm code, which brings the skill to its version (spec §3.23).
   if (r.orcaPluginUpdated) console.log('The Orca sideby-sessions plugin was updated too.')
   else if (r.orcaPluginUpdated === false) {
-    if (await moveOrcaPlugin(d, globalPkg(d), opts.env ?? process.env).catch(() => false)) {
+    const paths = resolvePaths()
+    if (
+      await moveOrcaPlugin(d, globalPkg(d), opts.env ?? process.env, undefined, { home: paths.home }).catch(
+        () => false,
+      )
+    ) {
       const { recordOrcaPluginOutcome } = await import('../src/core/update.ts')
-      await recordOrcaPluginOutcome(resolvePaths(), { orcaPluginStatus: 'updated', orcaPluginUpdated: true })
+      await recordOrcaPluginOutcome(paths, { orcaPluginStatus: 'updated', orcaPluginUpdated: true })
       console.log('The Orca sideby-sessions plugin was updated too.')
     } else if (r.orcaPluginMessage) console.log(r.orcaPluginMessage)
   }
@@ -402,7 +407,7 @@ async function main(argv: string[]): Promise<void> {
     }).catch(() => null)
     if (
       (orcaPlugin?.status === 'source-moved' || orcaPlugin?.status === 'approval-required') &&
-      (await moveOrcaPlugin(d, pkgDir(d)).catch(() => false))
+      (await moveOrcaPlugin(d, pkgDir(d), process.env, undefined, { home: paths.home }).catch(() => false))
     )
       orcaPlugin = { status: 'updated' }
     if (orcaPlugin && orcaPlugin.status !== 'not-installed') {

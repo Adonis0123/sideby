@@ -10,6 +10,7 @@ import type { Env } from '../types.ts'
 import { afterInstall, runSkillUpdate } from './after-install.ts'
 import { fetchTrace, inCi, proxyFor } from './egress.ts'
 import { writeFileAtomic } from './fs-safe.ts'
+import { which } from './launch.ts'
 import { processAlive, takeFileLock } from './lock.ts'
 import {
   type OrcaPluginRefreshResult,
@@ -64,10 +65,15 @@ export interface UpdateCache {
     ok: boolean
     status: string
     message: string
+    to?: string
     command?: string
     details?: string
     shown?: boolean
   }
+  /** WHY: last time Auto Update caught up an outdated Orca plugin on its own; shown once (ADR-0119). */
+  orcaPluginAuto?: { to: string; at: string; ok: boolean; message: string; shown?: boolean }
+  /** WHY: last daily notice printed when Auto Update is off and the Orca plugin is behind `current` (ADR-0119). */
+  orcaPluginNotified?: { version: string; at: string }
 }
 
 /**
@@ -152,7 +158,7 @@ export interface UpdateDeps {
 export type LoginItemCommand = 'autostart' | 'menubar'
 
 /** The folder of the sideby package this module belongs to: two levels above src/, three above dist/src/. */
-async function ownPackageDir(): Promise<string> {
+export async function ownPackageDir(): Promise<string> {
   const here = dirname(fileURLToPath(import.meta.url))
   for (const up of ['../..', '../../..']) {
     const dir = join(here, up)
@@ -427,10 +433,22 @@ export async function readUpdateCache(paths: Paths): Promise<UpdateCache> {
         ok: op.ok,
         status: op.status,
         message: op.message,
+        ...(str(op.to) ? { to: op.to } : {}),
         ...(str(op.command) ? { command: op.command } : {}),
         ...(str(op.details) ? { details: op.details } : {}),
         ...(op.shown ? { shown: true } : {}),
       }
+    const opa = d.orcaPluginAuto as Record<string, unknown> | undefined
+    if (opa && str(opa.to) && str(opa.at) && typeof opa.ok === 'boolean' && str(opa.message))
+      out.orcaPluginAuto = {
+        to: opa.to,
+        at: opa.at,
+        ok: opa.ok,
+        message: opa.message,
+        ...(opa.shown ? { shown: true } : {}),
+      }
+    const opn = d.orcaPluginNotified as Record<string, unknown> | undefined
+    if (opn && str(opn.version) && str(opn.at)) out.orcaPluginNotified = { version: opn.version, at: opn.at }
     return out
   } catch {
     return {}
@@ -571,6 +589,71 @@ export function skillAutoLine(cache: UpdateCache): string | null {
     : `sideby could not update the sideby skill to ${a.to}: ${a.message}`
 }
 
+/** WHY: prints once when background Auto Update caught up an outdated Orca plugin (ADR-0119). */
+export function orcaPluginAutoLine(cache: UpdateCache): string | null {
+  const a = cache.orcaPluginAuto
+  if (!a || a.shown) return null
+  return a.ok
+    ? `sideby updated the Orca sideby-sessions plugin to ${a.to}`
+    : `sideby could not update the Orca sideby-sessions plugin to ${a.to}: ${a.message}`
+}
+
+export interface OrcaPluginBehind {
+  installed: string | null
+  canRun: boolean
+  sourceMoved?: boolean
+}
+
+export const orcaPluginBehind = (plan: OrcaPluginUpdatePlan | null): OrcaPluginBehind | null =>
+  plan && (plan.outdated || plan.sourceMoved)
+    ? {
+        installed: plan.installed,
+        canRun: plan.canRun,
+        ...(plan.sourceMoved ? { sourceMoved: true } : {}),
+      }
+    : null
+
+/** WHY: daily TTY reminder when Auto Update is off or the plugin source moved (ADR-0119). */
+export function orcaPluginNoticeLine(
+  cache: UpdateCache,
+  current: string,
+  config: UpdateSettings,
+  orca: OrcaPluginBehind | null,
+  now: Date,
+): string | null {
+  if (!orca || (config.update?.auto === true && orca.canRun)) return null
+  if (cache.orcaPlugin && !cache.orcaPlugin.ok && !cache.orcaPlugin.shown) return null
+  const n = cache.orcaPluginNotified
+  if (n && n.version === current && age(n.at, now) < NOTICE_INTERVAL_MS) return null
+  if (orca.sourceMoved)
+    return `the Orca sideby-sessions plugin points to another folder (installed ${orca.installed ?? 'unknown'}, this sideby is ${current}) · run \`sideby update\` to see the reinstall command`
+  return `the Orca sideby-sessions plugin is for ${orca.installed ?? 'an older sideby'} (this sideby is ${current}) · run \`sideby update\``
+}
+
+/**
+ * WHY: Auto Update catch-up predicate for an installed Orca plugin behind a current CLI (ADR-0119).
+ * Retries transient failures (e.g. Orca closed) after an hour; waits a day for the same version when
+ * Orca requested explicit `--approve`, and retries immediately when a newer CLI version lands.
+ */
+export function orcaPluginAutoPending(
+  cache: UpdateCache,
+  current: string,
+  config: UpdateSettings,
+  orca: OrcaPluginBehind | null,
+  now: Date,
+): boolean {
+  if (config.update?.auto !== true || !orca?.canRun || isNewer(cache.latest, current)) return false
+  const op = cache.orcaPlugin
+  if (op && !op.ok && (!op.to || op.to === current)) {
+    const waitMs =
+      op.status === 'approval-required' || op.status === 'source-moved' ? AUTO_RETRY_MS : RETRY_INTERVAL_MS
+    if (age(op.at, now) < waitMs) return false
+  }
+  const a = cache.orcaPluginAuto
+  if (a && a.to === current && age(a.at, now) < (a.ok ? RETRY_INTERVAL_MS : AUTO_RETRY_MS)) return false
+  return true
+}
+
 /**
  * The sideby skill an agent reads, as the CLI sees it after a command: the version of the first one behind
  * `current` (null: one without a version), and whether sideby may update it. Absent when none is behind.
@@ -672,19 +755,24 @@ export function afterCommandPlan(
   env: Env,
   now: Date,
   skill: SkillBehind | null = null,
+  orca: OrcaPluginBehind | null = null,
 ): { lines: string[]; record: ((cur: UpdateCache) => Partial<UpdateCache>) | null; startCheck: boolean } {
   if (checksOff(env, config)) return { lines: [], record: null, startCheck: false }
   const lines: string[] = []
   const auto = autoUpdateLine(cache)
   const skillAuto = skillAutoLine(cache)
+  const orcaAuto = orcaPluginAutoLine(cache)
   const orcaNotice =
     cache.orcaPlugin && !cache.orcaPlugin.ok && !cache.orcaPlugin.shown ? cache.orcaPlugin.message : null
   const notice = noticeLine(cache, current, now)
   // A newer CLI's notice already leads to `sideby update`, which brings the skill along.
   const skillNotice = notice ? null : skillNoticeLine(cache, current, config, skill, now)
-  for (const l of [auto, skillAuto, orcaNotice, notice, skillNotice]) if (l) lines.push(l)
+  const orcaPluginNotice = notice ? null : orcaPluginNoticeLine(cache, current, config, orca, now)
+  for (const l of [auto, skillAuto, orcaAuto, orcaNotice, notice, skillNotice, orcaPluginNotice])
+    if (l) lines.push(l)
   const shownAuto = cache.auto
   const shownSkillAuto = cache.skillAuto
+  const shownOrcaAuto = cache.orcaPluginAuto
   const shownOrca = cache.orcaPlugin
   const record = lines.length
     ? (cur: UpdateCache): Partial<UpdateCache> => ({
@@ -695,11 +783,15 @@ export function afterCommandPlan(
         ...(skillAuto && cur.skillAuto && cur.skillAuto.at === shownSkillAuto?.at
           ? { skillAuto: { ...cur.skillAuto, shown: true } }
           : {}),
+        ...(orcaAuto && cur.orcaPluginAuto && cur.orcaPluginAuto.at === shownOrcaAuto?.at
+          ? { orcaPluginAuto: { ...cur.orcaPluginAuto, shown: true } }
+          : {}),
         ...(orcaNotice && cur.orcaPlugin && cur.orcaPlugin.at === shownOrca?.at
           ? { orcaPlugin: { ...cur.orcaPlugin, shown: true } }
           : {}),
         ...(notice ? { notified: { version: cache.latest!, at: now.toISOString() } } : {}),
         ...(skillNotice ? { skillNotified: { version: current, at: now.toISOString() } } : {}),
+        ...(orcaPluginNotice ? { orcaPluginNotified: { version: current, at: now.toISOString() } } : {}),
       })
     : null
   return {
@@ -708,7 +800,8 @@ export function afterCommandPlan(
     startCheck:
       checkDue(cache, now) ||
       autoPending(cache, current, config, now) ||
-      skillAutoPending(cache, current, config, skill, now),
+      skillAutoPending(cache, current, config, skill, now) ||
+      orcaPluginAutoPending(cache, current, config, orca, now),
   }
 }
 
@@ -1017,6 +1110,7 @@ export async function recordOrcaPluginOutcome(
     orcaPluginMessage?: string
     orcaPluginApprovalCommand?: string
     orcaPluginApprovalDetails?: string
+    targetVersion?: string
   },
 ): Promise<void> {
   if (!outcome.orcaPluginStatus) return
@@ -1031,6 +1125,7 @@ export async function recordOrcaPluginOutcome(
       ok: false,
       status: outcome.orcaPluginStatus,
       message: outcome.orcaPluginMessage ?? 'Orca sideby-sessions plugin could not be updated',
+      ...(outcome.targetVersion ? { to: outcome.targetVersion } : {}),
       ...(outcome.orcaPluginApprovalCommand ? { command: outcome.orcaPluginApprovalCommand } : {}),
       ...(outcome.orcaPluginApprovalDetails ? { details: outcome.orcaPluginApprovalDetails } : {}),
     },
@@ -1074,6 +1169,7 @@ export async function applyOrcaPluginOnly(
         ...(res.message ? { orcaPluginMessage: res.message } : {}),
         ...(res.command ? { orcaPluginApprovalCommand: res.command } : {}),
         ...(res.details ? { orcaPluginApprovalDetails: res.details } : {}),
+        ...(opts.targetVersion ? { targetVersion: opts.targetVersion } : {}),
       })
     }
     return {
@@ -1174,19 +1270,21 @@ export async function applyUpdate(
     await updateUpdateCache(paths, {
       notified: { version: plan.latest, at: d.now().toISOString() },
     }).catch(() => {})
+    // WHY: re-resolve packageDir after install so pnpm/bun versioned symlink moves do not trigger false source-moved (ADR-0119).
+    const postPkgDir = await resolvePostInstallPackageDir(d, plan.method, env)
     // The skill teaches agents this version's commands, so it follows the CLI; a failure there keeps the Update.
     const after = await afterInstall(d, env, {
       home: paths.home,
       release: free,
       app: true,
-      packageDir: plan.method.packageDir,
+      packageDir: postPkgDir,
       targetVersion: plan.latest,
       skill: { plan: plan.skill },
       ...(opts.skillSync ? { skillSync: opts.skillSync } : {}),
       ...(opts.panelPort ? { panelPort: opts.panelPort } : {}),
       ...(opts.onOutput ? { onOutput: opts.onOutput } : {}),
     })
-    await recordOrcaPluginOutcome(paths, after)
+    await recordOrcaPluginOutcome(paths, { ...after, targetVersion: plan.latest })
     return {
       ok: true,
       code: 0,
@@ -1243,6 +1341,83 @@ async function skillAutoSync(
   })
 }
 
+async function resolvePostInstallPackageDir(d: UpdateDeps, method: InstallMethod, env: Env): Promise<string> {
+  if (d.packageDir !== realDeps.packageDir) return d.packageDir().catch(() => method.packageDir)
+  if (method.kind === 'npm' && method.prefix) {
+    return realpath(join(method.prefix, 'lib', 'node_modules', 'sideby')).catch(() => method.packageDir)
+  }
+  if (method.kind === 'pnpm' || method.kind === 'bun') {
+    const bin = await which('sideby', env).catch(() => null)
+    if (bin) {
+      const realBin = await realpath(bin).catch(() => null)
+      if (realBin) {
+        for (let dir = dirname(realBin), i = 0; i < 6; i++) {
+          const raw = await readFile(join(dir, 'package.json'), 'utf8').catch(() => null)
+          if (raw) {
+            try {
+              if ((JSON.parse(raw) as { name?: unknown }).name === 'sideby') return dir
+            } catch {}
+          }
+          const up = dirname(dir)
+          if (up === dir) break
+          dir = up
+        }
+      }
+    }
+  }
+  return method.packageDir
+}
+
+/**
+ * WHY: Orca plugin catch-up half of Auto Update (ADR-0119): when the CLI is already current (e.g. upgraded
+ * externally or after an earlier refresh failed while Orca was closed), refresh an outdated installed plugin.
+ */
+export async function orcaPluginAutoSync(
+  paths: Paths,
+  env: Env,
+  config: UpdateSettings,
+  cache: UpdateCache,
+  current: string,
+  now: Date,
+): Promise<void> {
+  const method = await installMethod(env).catch(() => null)
+  if (!method || method.kind === 'local') return
+  const plan = await orcaPluginUpdatePlan(paths.home, current, env, {
+    packageDir: method.packageDir,
+  }).catch(() => null)
+  // WHY: persist source-moved when Auto Update is on so repeated --json calls do not keep spawning update-check (ADR-0119).
+  if (
+    config.update?.auto === true &&
+    !isNewer(cache.latest, current) &&
+    plan?.outdated &&
+    plan.sourceMoved &&
+    !plan.canRun
+  ) {
+    const prev = cache.orcaPlugin
+    if (!prev || prev.ok || (prev.to && prev.to !== current) || age(prev.at, now) >= AUTO_RETRY_MS) {
+      await recordOrcaPluginOutcome(paths, {
+        orcaPluginStatus: 'source-moved',
+        orcaPluginUpdated: false,
+        orcaPluginMessage: `Orca sideby-sessions plugin ${plan.reason ?? 'points to another folder'}`,
+        orcaPluginApprovalCommand: plan.command,
+        targetVersion: current,
+      })
+    }
+    return
+  }
+  if (!orcaPluginAutoPending(cache, current, config, orcaPluginBehind(plan), now)) return
+  const r = await applyOrcaPluginOnly(paths, env, {
+    packageDir: method.packageDir,
+    targetVersion: current,
+  })
+  if (r.busy || r.status === 'not-installed') return
+  if (r.status === 'updated') {
+    await updateUpdateCache(paths, {
+      orcaPluginAuto: { to: current, at: deps().now().toISOString(), ok: true, message: r.message },
+    }).catch(() => {})
+  }
+}
+
 /**
  * Body of the detached `sideby update-check`: an Update Check when one is due, then an Auto Update when config
  * `update.auto` is on and nothing blocks it. Only one runs at a time; it never throws.
@@ -1263,6 +1438,7 @@ export async function backgroundCheck(
     const current = packageVersion()
     if (!autoPending(cache, current, config, now)) {
       await skillAutoSync(paths, env, config, cache, current, now)
+      await orcaPluginAutoSync(paths, env, config, await readUpdateCache(paths), current, now)
       return
     }
     // The skill teaches agents the new version's commands, so an Auto Update carries it as `sideby update` does.

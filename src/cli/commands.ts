@@ -8380,20 +8380,18 @@ export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
 
   if (sub === 'status') {
     if (arg1 || idsStdin) throw new UsageError('usage: sideby orca [status] [--json]')
-    const [
-      st,
-      { isOrcaPluginOutdated, ORCA_PLUGIN_UPDATE_COMMAND, readInstalledOrcaPlugin },
-      { packageVersion },
-    ] = await Promise.all([rt.orcaStatus(), import('../core/orca-plugin.ts'), import('../core/version.ts')])
-    const installedPlugin = await readInstalledOrcaPlugin(home, process.env)
+    const [st, { orcaPluginStatus }, { ownPackageDir }, { packageVersion }] = await Promise.all([
+      rt.orcaStatus(),
+      import('../core/orca-plugin.ts'),
+      import('../core/update.ts'),
+      import('../core/version.ts'),
+    ])
     const pkgVer = packageVersion()
-    const pluginOutdated = isOrcaPluginOutdated(installedPlugin, pkgVer)
-    const pluginSummary = {
-      installed: installedPlugin.installed,
-      ...(installedPlugin.installed ? { version: installedPlugin.version ?? null } : {}),
-      outdated: pluginOutdated,
-      ...(pluginOutdated ? { updateCommand: ORCA_PLUGIN_UPDATE_COMMAND } : {}),
-    }
+    const packageDir = await ownPackageDir().catch(() => undefined)
+    const pluginSummary = await orcaPluginStatus(home, process.env, pkgVer, {
+      ...(packageDir ? { packageDir } : {}),
+      fast: true,
+    })
     if (asJson) {
       json(io, {
         schemaVersion: 1,
@@ -8446,14 +8444,28 @@ export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
     )
     io.out(`Auto-tag new Chats: ${st.autoTag ? 'on' : 'off'}`)
     io.out(`Launch surface (agy): ${st.surface}`)
-    if (installedPlugin.installed) {
-      const pver = installedPlugin.version ?? 'unknown'
+    if (pluginSummary.installed) {
+      const pver = pluginSummary.version ?? 'unknown'
+      if (pluginSummary.sourceMoved && pluginSummary.installCommand) {
+        io.out(
+          c.yellow(
+            `Orca plugin (sideby-sessions): ${pver} (source folder moved; review permissions and run \`${pluginSummary.installCommand}\`)`,
+          ),
+        )
+      } else if (pluginSummary.outdated) {
+        io.out(
+          c.yellow(
+            `Orca plugin (sideby-sessions): ${pver} (behind sideby ${pkgVer}; run \`${pluginSummary.updateCommand ?? 'orca plugin update local.sideby-sessions'}\` or \`sideby update --yes\`)`,
+          ),
+        )
+      } else {
+        io.out(`Orca plugin (sideby-sessions): ${pver}`)
+      }
+    } else if (st.orca.orcaInstalled && pluginSummary.installCommand) {
       io.out(
-        pluginOutdated
-          ? c.yellow(
-              `Orca plugin (sideby-sessions): ${pver} (behind sideby ${pkgVer}; run \`${ORCA_PLUGIN_UPDATE_COMMAND}\` or \`sideby update --yes\`)`,
-            )
-          : `Orca plugin (sideby-sessions): ${pver}`,
+        c.cyan(
+          `Orca plugin (sideby-sessions): not installed (run \`${pluginSummary.installCommand}\`, then approve in Orca)`,
+        ),
       )
     }
     if (st.nonMainBoundCount > 0) {

@@ -24,28 +24,52 @@ An Orca plugin that brings sideby's unified Live Sessions, cross-account Session
 ## Requirements
 
 - Orca `>=1.4.291` with Plugins turned on (**Settings -> Plugins**).
-- `sideby` installed and available on `PATH`.
+- `sideby` installed and available on `PATH` (including inside WSL2 when using Windows Orca Desktop; the worker automatically resolves `sideby` in your WSL distribution across `bash`/`zsh`, `nvm`, `fnm`, `volta`, `mise`, `pnpm`, `bun`, and global `npm`).
 - To route new Antigravity Chats to a chosen `agy` account, run `sideby orca setup --yes` (or set it up from the sideby web panel) and restart Orca once.
 
 ## Install and enable
 
-From a global npm install of `sideby`:
+The easiest way on any OS or package manager (macOS, Linux, Windows, or WSL2) is to run:
 
 ```sh
-orca plugin install "$(npm root -g)/sideby/mods/orca" --json
+sideby orca status
 ```
 
-From a local `sideby` checkout:
+(Or open the sideby web panel → **Sessions**.) It prints the exact `install` command for your running `sideby` package and platform.
 
-```sh
-orca plugin install ./mods/orca --json
-```
+Or run it directly from a global npm install of `sideby`:
+
+- **macOS / native Linux**:
+
+  ```sh
+  orca plugin install "$(npm root -g)/sideby/mods/orca" --json
+  ```
+
+- **WSL2 with Windows Orca Desktop** (run inside WSL):
+
+  ```sh
+  orca.exe plugin install "$(wslpath -w "$(npm root -g)/sideby/mods/orca")" --json
+  ```
+
+- **Native Windows (PowerShell)**:
+
+  ```powershell
+  orca.exe plugin install "$(npm root -g)\sideby\mods\orca" --json
+  ```
+
+- **Local `sideby` checkout**:
+
+  ```sh
+  orca plugin install ./mods/orca --json
+  ```
 
 On first install (or when upgrading from an older `ui: "components"` version), Orca exits with `approval_required` (exit code `3`) and prints the requested access (`trusted-worker`, `agent:read`, `workspace:read`) together with the exact `--approve <fingerprint>` command. An update that adds a command, a shortcut or a panel (such as the one that adds **sideby Skills**) asks once more; the access it asks for is the same. Review the requested access and re-run that command with `--approve <fingerprint>` to enable the plugin.
 
+Once installed from your `sideby` package directory (including via `\\wsl.localhost\<distro>\...` on WSL2), `sideby update`, Auto Update, and the sideby Panel keep `local.sideby-sessions` in sync automatically whenever permissions do not expand.
+
 ## Privacy and access
 
-- Runs `sideby orca-bridge` (falling back to one-shot `sideby` CLI commands on older installs) and, when you press Open, Workspace, or Open full panel, `orca terminal switch`, `orca worktree activate`, or `orca tab create`, locally without a shell. Clicking a skill types its call into the terminal in front, never with Enter, and copies it; clicking a follow-up skill on a waiting session types it and presses Enter. Every call is built from sideby's own skill list by skill name, never from panel text. To know which tab is in front, the worker uses the client that Orca's own CLI uses, from the running Orca; that client keeps Orca's access token to itself, and when it gives no clear answer a click only copies. The HTML panel runs in an Orca isolated frame with all network and loopback requests blocked at the session layer.
+- Runs `sideby orca-bridge` (falling back to one-shot `sideby` CLI commands on older installs; on Windows Orca with WSL, invokes `wsl.exe --exec /usr/bin/env PATH=... <sideby>` with no shell interpolation and targets the matching WSL Orca environment for chats, terminals, and worktrees) and, when you press Open, Workspace, or Open full panel, `orca terminal switch`, `orca worktree activate`, or `orca tab create`, locally without a shell. Copy buttons route through the worker's local clipboard command (`pbcopy` on macOS, UTF-8 PowerShell `Set-Clipboard` / `clip` on Windows, `wl-copy` / `xclip` on Linux). Clicking a skill types its call into the terminal in front, never with Enter, and copies it; clicking a follow-up skill on a waiting session types it and presses Enter. Every call is built from sideby's own skill list by skill name, never from panel text. To know which tab is in front, the worker uses the client that Orca's own CLI uses, from the running Orca; that client keeps Orca's access token to itself, and when it gives no clear answer a click only copies. The HTML panel runs in an Orca isolated frame with all network and loopback requests blocked at the session layer.
 - Reads only Orca's focused workspace context and agent status (`workspace:read`, `agent:read`) to match a uniquely active Chat by session id (`sessionId` or `orcaSessionId`).
 - Forwards only display, badge, target option, and in-memory reader fields to the panel. Search snippets and conversation messages stay strictly in memory (never written to `localStorage` or plugin storage); Markdown is built with DOM nodes only (never `innerHTML`). Credentials, transcript file paths, PIDs, Orca terminal handles and `orcaSessionId` never leave the worker; a resume command is sent to the panel only on a failed Resume or unavailable clipboard so you can copy it manually.
 

@@ -2392,6 +2392,40 @@ describe('panel updates (spec §3.23, ADR-0021)', () => {
         const skillRan = await post(on.port, '/api/update', { confirm: true, skill: true }, good)
         assert.deepEqual([skillRan.body.updated, skillRan.body.skillUpdated], [false, true])
         assert.equal(execs.length, 2)
+        // WHY: CLI is current and an installed Orca plugin is behind: `orcaPlugin: true` refreshes it alone (ADR-0119).
+        const hash = 'd'.repeat(64)
+        const orcaRoot =
+          process.platform === 'darwin'
+            ? 'Library/Application Support/orca/plugins/local.sideby-sessions'
+            : '.config/orca/plugins/local.sideby-sessions'
+        await h.write(`${orcaRoot}/current`, `${hash}\n`)
+        await h.write(`${orcaRoot}/${hash}/orca-plugin.json`, JSON.stringify({ version: '0.0.1' }))
+        const unbindOrca = bindUpdateDeps({
+          refreshOrcaPlugin: async () => ({
+            status: 'updated',
+            version: '0.76.1',
+            message: 'updated the Orca sideby-sessions plugin to 0.76.1',
+          }),
+        })
+        try {
+          const opState = (await state(on.port)).update!
+          assert.deepEqual(
+            [opState.available, opState.orcaPluginUpdate?.outdated, opState.orcaPluginUpdate?.canRun],
+            [false, true, true],
+          )
+          const orcaSt = await post(on.port, '/api/orca/status', {}, good)
+          const plugin = orcaSt.body.plugin as { installed?: boolean; outdated?: boolean } | undefined
+          assert.equal(orcaSt.status, 200)
+          assert.equal(plugin?.installed, true)
+          assert.equal(plugin?.outdated, true)
+          const opRan = await post(on.port, '/api/update', { confirm: true, orcaPlugin: true }, good)
+          assert.deepEqual(
+            [opRan.status, opRan.body.updated, opRan.body.orcaPluginStatus, opRan.body.orcaPluginUpdated],
+            [200, false, 'updated', true],
+          )
+        } finally {
+          unbindOrca()
+        }
         unbindNone()
 
         const offGood = { origin: `http://127.0.0.1:${off.port}`, 'x-sideby-token': off.handler.token }

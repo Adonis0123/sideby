@@ -975,17 +975,23 @@ async function jsonNoticeFor(): Promise<object | null> {
         }),
       ),
     ])
+    let autoOn = false
     if (configRaw) {
       try {
-        const cfg = JSON.parse(configRaw) as { update?: { check?: unknown } }
-        if (cfg && typeof cfg === 'object' && !Array.isArray(cfg) && cfg.update?.check === false) return null
+        const cfg = JSON.parse(configRaw) as { update?: { check?: unknown; auto?: unknown } }
+        if (cfg && typeof cfg === 'object' && !Array.isArray(cfg)) {
+          if (cfg.update?.check === false) return null
+          autoOn = cfg.update?.auto === true
+        }
       } catch {
         // WHY: invalid config JSON falls back to default update settings, matching loadConfig().catch(() => ({})).
       }
     }
+    const current = packageVersion()
     let checkedAt: string | undefined
     let triedAt: string | undefined
     let latest: string | undefined
+    let orcaAutoBlocked = false
     if (cacheRaw) {
       try {
         const d = JSON.parse(cacheRaw) as Record<string, unknown>
@@ -993,6 +999,20 @@ async function jsonNoticeFor(): Promise<object | null> {
           if (typeof d.checkedAt === 'string') checkedAt = d.checkedAt
           if (typeof d.triedAt === 'string') triedAt = d.triedAt
           if (typeof d.latest === 'string' && parseVersion(d.latest)) latest = d.latest
+          const op = d.orcaPlugin as Record<string, unknown> | undefined
+          if (op && typeof op.at === 'string' && op.ok === false) {
+            const toMatch = typeof op.to !== 'string' || op.to === current
+            const waitMs =
+              op.status === 'approval-required' || op.status === 'source-moved'
+                ? 24 * 60 * 60 * 1000
+                : 60 * 60 * 1000
+            if (toMatch && Date.now() - Date.parse(op.at) < waitMs) orcaAutoBlocked = true
+          }
+          const opa = d.orcaPluginAuto as Record<string, unknown> | undefined
+          if (opa && typeof opa.at === 'string' && opa.to === current) {
+            const waitMs = opa.ok === true ? 60 * 60 * 1000 : 24 * 60 * 60 * 1000
+            if (Date.now() - Date.parse(opa.at) < waitMs) orcaAutoBlocked = true
+          }
         }
       } catch {
         // WHY: a broken update cache reads as empty, matching readUpdateCache.
@@ -1005,7 +1025,6 @@ async function jsonNoticeFor(): Promise<object | null> {
       seen.add(r.real)
       skills.push(skillVersionFromFrontmatter(r.text))
     }
-    const current = packageVersion()
     const out: Record<string, object> = {}
     if (latest && compareVersions(latest, current) === 1) {
       out.update = {
@@ -1027,7 +1046,16 @@ async function jsonNoticeFor(): Promise<object | null> {
     const nowMs = Date.now()
     const checkedAge = checkedAt ? nowMs - Date.parse(checkedAt) : Number.NaN
     const triedAge = triedAt ? nowMs - Date.parse(triedAt) : Number.NaN
-    if (!(checkedAge < 24 * 60 * 60 * 1000) && !(triedAge < 60 * 60 * 1000)) {
+    let startCheck = !(checkedAge < 24 * 60 * 60 * 1000) && !(triedAge < 60 * 60 * 1000)
+    // WHY: catch up an installed Orca plugin after external CLI upgrades even when only `--json` commands run (ADR-0119).
+    if (!startCheck && autoOn && !out.update && !orcaAutoBlocked) {
+      const { isOrcaPluginOutdated, readInstalledOrcaPlugin } = await import('../core/orca-plugin.ts')
+      const inst = await readInstalledOrcaPlugin(paths.home, process.env, process.platform, {
+        fast: true,
+      }).catch(() => ({ installed: false }))
+      if (isOrcaPluginOutdated(inst, current)) startCheck = true
+    }
+    if (startCheck) {
       const { spawn } = await import('node:child_process')
       const child = spawn(process.execPath, [fileURLToPath(import.meta.url), 'update-check'], {
         detached: true,
@@ -1051,20 +1079,30 @@ async function afterCommand(err: (s: string) => void): Promise<void> {
   try {
     const { localBuild, packageVersion } = await import('../core/version.ts')
     if (localBuild() !== null) return
-    const [u, { resolvePaths }, { loadConfig }] = await Promise.all([
+    const [u, { resolvePaths }, { loadConfig }, { orcaPluginUpdatePlan }] = await Promise.all([
       import('../core/update.ts'),
       import('../core/paths.ts'),
       import('../core/config.ts'),
+      import('../core/orca-plugin.ts'),
     ])
     const paths = resolvePaths(process.env)
     const current = packageVersion()
-    const [config, cache, skillPlan] = await Promise.all([
+    const [config, cache, skillPlan, method] = await Promise.all([
       loadConfig(paths.configFile).catch(() => ({})),
       u.readUpdateCache(paths),
       u.skillUpdatePlan(paths.home, current).catch(() => null),
+      u.installMethod(process.env).catch(() => null),
     ])
+    const orcaPlan =
+      method && method.kind === 'local'
+        ? null
+        : await orcaPluginUpdatePlan(paths.home, current, process.env, {
+            fast: true,
+            ...(method ? { packageDir: method.packageDir } : {}),
+          }).catch(() => null)
     const skill = u.skillBehind(skillPlan, current)
-    const plan = u.afterCommandPlan(cache, current, config, process.env, new Date(), skill)
+    const orca = u.orcaPluginBehind(orcaPlan)
+    const plan = u.afterCommandPlan(cache, current, config, process.env, new Date(), skill, orca)
     const dim = process.env.NO_COLOR ? (t: string) => t : (t: string) => `\x1b[2m${t}\x1b[22m`
     for (const l of plan.lines) err(dim(l))
     if (plan.record) await u.updateUpdateCache(paths, plan.record)

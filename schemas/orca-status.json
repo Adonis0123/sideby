@@ -226,6 +226,12 @@
         "outdated": {
           "type": "boolean"
         },
+        "sourceMoved": {
+          "type": "boolean"
+        },
+        "installCommand": {
+          "type": "string"
+        },
         "updateCommand": {
           "type": "string"
         }

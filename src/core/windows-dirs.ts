@@ -1,5 +1,5 @@
-// Windows' own folders as WSL sees them (spec §3.24, §3.28): one `cmd.exe` call names the current Windows user's
-// `%LOCALAPPDATA%` and the Program Files folders, so sideby never guesses between the users under `C:\Users`.
+// Windows' own folders as WSL sees them (spec §3.24, §3.28, ADR-0119): one `cmd.exe` call names the current Windows
+// user's `%LOCALAPPDATA%`, `%APPDATA%` and the Program Files folders, so sideby never guesses between the users under `C:\Users`.
 import { join } from 'node:path'
 
 export interface WindowsDir {
@@ -9,6 +9,7 @@ export interface WindowsDir {
 
 export interface WindowsDirs {
   localAppData?: WindowsDir
+  appData?: WindowsDir
   programs: WindowsDir[]
 }
 
@@ -33,7 +34,7 @@ export async function askWindowsDirs(exec: WindowsExec, mount: string): Promise<
   const r = await exec(join(mount, 'c', 'Windows', 'System32', 'cmd.exe'), [
     '/d',
     '/c',
-    'echo %LOCALAPPDATA%^|%ProgramFiles%^|%ProgramFiles(x86)%',
+    'echo %LOCALAPPDATA%^|%ProgramFiles%^|%ProgramFiles(x86)%^|%APPDATA%',
   ]).catch(() => null)
   const parts = r?.code === 0 ? r.stdout.trim().split('|') : []
   const dir = (win: string | undefined) => {
@@ -42,8 +43,15 @@ export async function askWindowsDirs(exec: WindowsExec, mount: string): Promise<
   }
   const local = dir(parts[0])
   if (!local) return null
+  // WHY: fall back to sibling `AppData\Roaming` when a 3-field stub omits `%APPDATA%` (ADR-0119).
+  const roaming =
+    dir(parts[3]) ??
+    (/\\AppData\\Local$/i.test(local.win)
+      ? dir(local.win.replace(/\\AppData\\Local$/i, '\\AppData\\Roaming'))
+      : undefined)
   const found: WindowsDirs = {
     localAppData: local,
+    ...(roaming ? { appData: roaming } : {}),
     programs: [dir(parts[1]), dir(parts[2])].filter((d) => d !== undefined),
   }
   memo.set(mount, found)

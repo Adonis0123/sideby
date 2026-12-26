@@ -4420,6 +4420,8 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
           installed: Type.Boolean(),
           version: Type.Optional(Type.Union([Str, Type.Null()])),
           outdated: Type.Boolean(),
+          sourceMoved: Type.Optional(Type.Boolean()),
+          installCommand: Type.Optional(Str),
           updateCommand: Type.Optional(Str),
         }),
       ),

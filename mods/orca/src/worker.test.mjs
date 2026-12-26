@@ -2263,3 +2263,108 @@ test('a slow count or a slow folder never takes the place of the list in front (
   await settle()
   assert.deepEqual(posts(), [], 'the folder the user left says nothing')
 })
+
+test('normalizes WSL UNC and Windows paths, host ids, WSL PATH, and Orca CLI candidates (ADR-0119)', async () => {
+  assert.deepEqual(main.parseWslUnc('\\\\wsl.localhost\\Ubuntu\\work\\demo-repo'), {
+    distro: 'Ubuntu',
+    linuxPath: '/work/demo-repo',
+  })
+  assert.deepEqual(main.parseWslUnc('\\\\wsl$\\Debian\\opt\\app\\'), {
+    distro: 'Debian',
+    linuxPath: '/opt/app/',
+  })
+  assert.equal(main.parseWslUnc('/work/demo-repo'), null)
+  assert.equal(main.normalizePath('\\\\wsl.localhost\\Ubuntu\\work\\demo-repo\\'), '/work/demo-repo')
+  assert.equal(main.normalizePath('C:\\work\\demo-repo\\'), 'C:/work/demo-repo')
+  assert.equal(
+    main.deepestWorkspace('/work/demo-repo/sub', [
+      '\\\\wsl.localhost\\Ubuntu\\work',
+      '\\\\wsl.localhost\\Ubuntu\\work\\demo-repo',
+    ]),
+    '/work/demo-repo',
+  )
+  assert.equal(main.deepestWorkspace('c:\\work\\demo\\sub', ['C:\\Work\\Demo']), 'C:/Work/Demo')
+  assert.equal(main.isMatchingHost('local', 'Ubuntu'), true)
+  assert.equal(main.isMatchingHost('wsl:ubuntu', 'Ubuntu'), true)
+  assert.equal(main.isMatchingHost('runtime:wsl%3Aubuntu', 'Ubuntu'), true)
+  assert.equal(main.isMatchingHost('wsl:debian', 'Ubuntu'), false)
+  assert.equal(main.isMatchingHost('remote-host', 'Ubuntu'), false)
+  assert.deepEqual(main.parseWslDistroList('U\0b\0u\0n\0t\0u\0\r\0\n\0docker-desktop\r\nDebian\n'), [
+    'Ubuntu',
+    'Debian',
+  ])
+  assert.equal(
+    main.sanitizeWslPath('/mnt/c/Windows:/usr/bin:/opt/node/bin:/usr/bin', '/opt/node/bin'),
+    '/opt/node/bin:/usr/bin:/mnt/c/Windows',
+  )
+  const winBins = main.orcaBins('win32', { LOCALAPPDATA: 'C:\\Users\\demo\\AppData\\Local' })
+  assert.equal(winBins[0], 'orca.exe')
+  assert.ok(winBins.some((b) => /Programs[\\/]orca[\\/]resources[\\/]bin[\\/]orca\.exe$/i.test(b)))
+
+  const copiedTexts = []
+  const orcaCalls = []
+  main.setWorkerDepsForTest({
+    readSessions: async () => ({ sessions: [SAMPLE_RAW[0]], error: null }),
+    readOrcaCliAgents: async () => [],
+    readOrcaChats: async () => null,
+    resolveWslEnv: async () => 'Ubuntu (WSL)',
+    askOrca: async (method, params, _onError, env) => {
+      orcaCalls.push({ method, params, env: env ?? null })
+      if (method === 'session.tabs.list' && env === 'Ubuntu (WSL)') {
+        return {
+          worktree: params.worktree,
+          activeTabId: 'tab-1',
+          activeTabType: 'agent-session',
+          tabs: [{ id: 'tab-1', type: 'agent-session', agent: 'claude' }],
+        }
+      }
+      return null
+    },
+    copyText: async (text) => {
+      copiedTexts.push(text)
+      return true
+    },
+    pollIntervalMs: 0,
+  })
+  const host = mockHost({
+    results: {
+      'workspace.readContext': {
+        workspaceId: 'ws-wsl::\\\\wsl.localhost\\Ubuntu\\work\\demo-repo',
+        branch: 'main',
+        displayName: 'demo-repo',
+        terminals: [],
+      },
+      'workspace.list': {
+        workspaces: [
+          {
+            id: 'ws-wsl::\\\\wsl.localhost\\Ubuntu\\work\\demo-repo',
+            kind: 'worktree',
+            name: 'demo-repo',
+            path: '\\\\wsl.localhost\\Ubuntu\\work\\demo-repo',
+            branch: 'main',
+            hostId: 'local',
+          },
+        ],
+        truncated: false,
+      },
+      'agents.list': { agents: [] },
+    },
+  })
+  activeWorker = await mountWorker(main, { host })
+  const snapshot = await activeWorker.request('sessions.list')
+  assert.equal(snapshot.workspacePath, '/work/demo-repo')
+  assert.equal(snapshot.sessions[0].inWorkspace, true)
+  assert.equal(snapshot.sessions[0].openKind, 'workspace')
+  const front = await activeWorker.request('skills.front')
+  assert.equal(front.family, 'claude')
+  assert.deepEqual(
+    orcaCalls.map((c) => [c.method, c.params?.worktree, c.env]),
+    [
+      ['session.tabs.list', 'ws-wsl::\\\\wsl.localhost\\Ubuntu\\work\\demo-repo', null],
+      ['session.tabs.list', 'ws-wsl::/work/demo-repo', 'Ubuntu (WSL)'],
+    ],
+  )
+  const clip = await activeWorker.request('clipboard.copy', { text: 'sideby orca setup --yes' })
+  assert.deepEqual(clip, { ok: true, copied: true })
+  assert.deepEqual(copiedTexts, ['sideby orca setup --yes'])
+})

@@ -2359,6 +2359,26 @@ async function doTagChat(tagKey) {
   }
 }
 
+async function copyPlainText(text, fallbackTitle, anchor = null) {
+  if (!text) return false
+  let copied = false
+  try {
+    const res = await orca.plugin.request('clipboard.copy', { text })
+    copied = Boolean(res?.ok && res?.copied)
+  } catch {}
+  if (!copied && typeof navigator?.clipboard?.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text)
+      copied = true
+    } catch {}
+  }
+  if (!copied && fallbackTitle) {
+    state.manualCopy = { title: fallbackTitle, text }
+    openPopoverAt('manual', anchor)
+  }
+  return copied
+}
+
 function renderHeader() {
   const sessions = state.snapshot.sessions || []
   const needsCount = sessions.filter((s) => s.status === 'needs-you').length
@@ -2476,9 +2496,19 @@ function renderHeader() {
                 class: 'sb-strip-btn',
                 type: 'button',
                 text: STR.copySetup,
-                onclick: () => {
-                  state.manualCopy = { title: msg, text: cmd }
-                  openPopoverAt('manual', null)
+                onclick: async (ev) => {
+                  ev.stopPropagation()
+                  const btn = ev.currentTarget
+                  const copied = await copyPlainText(cmd, msg, btn)
+                  if (copied) {
+                    toast(STR.copied)
+                    if (btn) {
+                      btn.textContent = STR.copied
+                      setTimeout(() => {
+                        if (btn.isConnected) btn.textContent = STR.copySetup
+                      }, 1400)
+                    }
+                  }
                 },
               })
             : null,
@@ -3915,16 +3945,9 @@ function mdBlockNodes(text, findWords) {
         class: 'code-copy',
         type: 'button',
         text: STR.copyCode,
-        onclick: () => {
-          state.manualCopy = { title: b.lang || 'Code', text: b.text }
-          if (navigator.clipboard?.writeText) {
-            navigator.clipboard.writeText(b.text).then(
-              () => toast(STR.copied),
-              () => openPopoverAt('manual', null),
-            )
-          } else {
-            openPopoverAt('manual', null)
-          }
+        onclick: async (ev) => {
+          ev.stopPropagation()
+          if (await copyPlainText(b.text, b.lang || 'Code', null)) toast(STR.copied)
         },
       })
       return el(
@@ -4711,12 +4734,9 @@ function renderAgyPopover() {
               text: state.agyCmdCopied ? STR.copied : STR.copySetup,
               onclick: async (ev) => {
                 ev.stopPropagation()
-                let copied = false
-                try {
-                  await navigator.clipboard?.writeText(copyCmd)
-                  copied = true
-                } catch {}
+                const copied = await copyPlainText(copyCmd, info.issue.msg, null)
                 if (copied) {
+                  toast(STR.copied)
                   state.agyCmdCopied = true
                   renderPopover()
                   setTimeout(() => {
@@ -4725,9 +4745,6 @@ function renderAgyPopover() {
                       if (state.openPopover === 'agy') renderPopover()
                     }
                   }, 1400)
-                } else {
-                  state.manualCopy = { title: info.issue.msg, text: copyCmd }
-                  openPopoverAt('manual', null)
                 }
               },
             })

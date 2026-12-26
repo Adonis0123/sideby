@@ -7,13 +7,16 @@ import { join } from 'node:path'
 const CLIENT = 'app.asar.unpacked/out/cli/runtime/client.js'
 const ANSWER_MS = 2_000
 
-let client
-export async function askOrca(method, params, onError) {
+const clients = new Map()
+export async function askOrca(method, params, onError, env = null) {
+  const key = env || ''
   try {
+    let client = clients.get(key)
     if (!client) {
       const { RuntimeClient } = createRequire(import.meta.url)(join(process.resourcesPath, CLIENT))
-      // WHY: the nulls keep it to the Orca this worker runs in, whatever Orca the user's environment names.
-      client = new RuntimeClient(undefined, ANSWER_MS, null, null)
+      // WHY: the nulls keep it to the Orca this worker runs in (or its named WSL environment), ignoring ambient env vars.
+      client = new RuntimeClient(undefined, ANSWER_MS, null, env || null)
+      clients.set(key, client)
     }
     return (await client.call(method, params))?.result ?? null
   } catch (err) {

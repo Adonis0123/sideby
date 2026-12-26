@@ -814,6 +814,27 @@ async function updateState(rt: Runtime, readOnly: boolean): Promise<PanelUpdate>
       .catch(() => null),
     localSwitchState(rt, method),
   ])
+  // WHY: catch up an outdated Orca plugin in-process on writable Panel reads when Auto Update is on (ADR-0119).
+  if (
+    !off &&
+    !readOnly &&
+    !checking &&
+    !plan?.available &&
+    method.kind !== 'local' &&
+    update.orcaPluginAutoPending(
+      cache,
+      current,
+      rt.config,
+      update.orcaPluginBehind(orcaPluginUpdate),
+      new Date(),
+    )
+  ) {
+    checking = update
+      .orcaPluginAutoSync(rt.paths, rt.env, rt.config, cache, current, new Date())
+      .finally(() => {
+        checking = null
+      })
+  }
   const orcaNotice =
     cache.orcaPlugin &&
     !cache.orcaPlugin.ok &&
@@ -4231,6 +4252,31 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           if (!r.ok) throw new UserError(r.message)
           return { ...shown, updated: false, skillUpdated: true, message: r.message }
         }
+        // WHY: standalone Orca plugin catch-up from the Panel when the CLI is already current (ADR-0119).
+        if (optBool(body, 'orcaPlugin')) {
+          if (plan.available || plan.method.kind === 'local')
+            return { ...shown, updated: false, changed: true }
+          if (!plan.orcaPlugin?.outdated || !plan.orcaPlugin.canRun)
+            return { ...shown, updated: false, changed: true }
+          const r = await update.applyOrcaPluginOnly(rt.paths, rt.env, {
+            packageDir: plan.method.packageDir,
+            targetVersion: plan.current,
+          })
+          if (r.busy) throw new UserError(r.message)
+          let orcaUpdated: boolean | undefined
+          if (r.status === 'updated') orcaUpdated = true
+          else if (r.status && r.status !== 'not-installed' && r.status !== 'up-to-date') orcaUpdated = false
+          return {
+            ...shown,
+            updated: false,
+            message: r.message,
+            ...(r.status && r.status !== 'not-installed' ? { orcaPluginStatus: r.status } : {}),
+            ...(orcaUpdated === undefined ? {} : { orcaPluginUpdated: orcaUpdated }),
+            ...(r.message ? { orcaPluginMessage: r.message } : {}),
+            ...(r.command ? { orcaPluginApprovalCommand: r.command } : {}),
+            ...(r.details ? { orcaPluginApprovalDetails: r.details } : {}),
+          }
+        }
         // A confirmation that runs nothing always says why: the registry names another version (or none newer) now.
         if (body.version !== plan.latest || !plan.available)
           return { ...shown, updated: false, changed: true }
@@ -4604,7 +4650,16 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         return coalesce('orca:status', async () => {
           const rt = await getRuntime()
           const home = rt.paths.home
-          const st = await rt.orcaStatus()
+          const [st, { orcaPluginStatus }, { ownPackageDir }] = await Promise.all([
+            rt.orcaStatus(),
+            import('../core/orca-plugin.ts'),
+            import('../core/update.ts'),
+          ])
+          const packageDir = await ownPackageDir().catch(() => undefined)
+          const plugin = await orcaPluginStatus(home, rt.env, packageVersion(), {
+            ...(packageDir ? { packageDir } : {}),
+            fast: true,
+          }).catch(() => undefined)
           return {
             shim: {
               ...st.shim,
@@ -4615,6 +4670,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
               ...(st.shim.shadowedBy ? { shadowedBy: tildify(st.shim.shadowedBy, home) } : {}),
             },
             orca: st.orca,
+            ...(plugin ? { plugin } : {}),
             target: st.target,
             options: st.options,
             autoTag: st.autoTag,

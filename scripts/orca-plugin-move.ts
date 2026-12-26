@@ -3,7 +3,16 @@
 import { realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { globalPkg, type LocalDirs, pkgDir } from '../src/core/local-build.ts'
-import { ORCA_PLUGIN_KEY, resolveOrcaCli, runOrcaPluginUpdate } from '../src/core/orca-plugin.ts'
+import {
+  linuxToWslUnc,
+  ORCA_PLUGIN_KEY,
+  readInstalledOrcaPlugin,
+  resolveOrcaCli,
+  resolveWslDistro,
+  resolveWslMount,
+  runOrcaPluginUpdate,
+  wslUncToLinux,
+} from '../src/core/orca-plugin.ts'
 import type { Env } from '../src/types.ts'
 
 type Exec = (args: string[]) => Promise<{ code: number; stdout: string }>
@@ -17,10 +26,18 @@ const parse = (text: string): Json => {
   }
 }
 
+const matchesFolder = (raw: unknown, folders: ReadonlySet<string>, distro?: string): boolean => {
+  const s = String(raw)
+  if (folders.has(s)) return true
+  const unix = wslUncToLinux(s, distro)
+  return Boolean(unix && folders.has(unix))
+}
+
 /** ADR-0119: the fingerprint to approve and the access it adds; null unless it is this plugin from `folders`. */
 export function approvable(
   data: Json | undefined,
   folders: ReadonlySet<string>,
+  distro?: string,
 ): { fingerprint: string; added: string[] } | null {
   const source = data?.source as Json | undefined
   const update = data?.update as { growth?: Json; repositoryMoved?: Json } | undefined
@@ -29,8 +46,8 @@ export function approvable(
   if (
     data?.pluginKey !== ORCA_PLUGIN_KEY ||
     source?.kind !== 'local-path' ||
-    !folders.has(String(source.path)) ||
-    (moved && !(folders.has(String(moved.from)) && folders.has(String(moved.to)))) ||
+    !matchesFolder(source.path, folders, distro) ||
+    (moved && !(matchesFolder(moved.from, folders, distro) && matchesFolder(moved.to, folders, distro))) ||
     typeof fingerprint !== 'string' ||
     !/^ap1-[a-f0-9]{16,128}$/i.test(fingerprint)
   )
@@ -47,6 +64,7 @@ export async function moveOrcaPlugin(
   active: string,
   env: Env = process.env,
   exec?: Exec,
+  opts: { home?: string; windowsFromWsl?: boolean; wslDistro?: string; wslMount?: string | null } = {},
 ): Promise<boolean> {
   const real = (p: string) => realpath(p).catch(() => p)
   // WHY: only the package folder may be a link (`pnpm local` makes one); a linked `mods/orca` could lead anywhere.
@@ -55,17 +73,41 @@ export async function moveOrcaPlugin(
   const folders = new Set([...packages, ...(await Promise.all(packages.map(real)))].map(inside))
   const target = await real(inside(active))
   if (!folders.has(target)) return false
+  const home = opts.home ?? env.HOME
+  const windowsFromWsl =
+    opts.windowsFromWsl ??
+    (home
+      ? await readInstalledOrcaPlugin(home, env, process.platform, {
+          ...(opts.wslMount !== undefined ? { wslMount: opts.wslMount } : {}),
+        })
+          .then((i) => i.host === 'windows-wsl')
+          .catch(() => false)
+      : false)
+  const distro = windowsFromWsl
+    ? await resolveWslDistro(env, { ...(opts.wslDistro ? { wslDistro: opts.wslDistro } : {}) })
+    : undefined
+  if (windowsFromWsl && !distro) return false
+  const installTarget = windowsFromWsl && distro ? linuxToWslUnc(target, distro) : target
   let run = exec
   if (!run) {
-    const bin = await resolveOrcaCli(env)
+    const mount =
+      windowsFromWsl && home
+        ? resolveWslMount(home, env, process.platform, {
+            ...(opts.wslMount !== undefined ? { wslMount: opts.wslMount } : {}),
+          })
+        : undefined
+    const bin = await resolveOrcaCli(env, process.platform, {
+      windowsFromWsl,
+      ...(mount ? { wslMount: mount } : {}),
+    })
     if (!bin) return false
-    run = (args) => runOrcaPluginUpdate(bin, args, env)
+    run = (args) => runOrcaPluginUpdate(bin, args, env, { windowsFromWsl })
   }
-  const install = ['plugin', 'install', target, '--json']
+  const install = ['plugin', 'install', installTarget, '--json']
   const first = await run(install)
   const answer = parse(first.stdout)
   if (first.code === 0) return answer.ok === true
-  const ask = approvable((answer.error as { data?: Json } | undefined)?.data, folders)
+  const ask = approvable((answer.error as { data?: Json } | undefined)?.data, folders, distro)
   if (!ask) return false
   const second = await run([...install, '--approve', ask.fingerprint])
   const ok = second.code === 0 && parse(second.stdout).ok === true

@@ -759,7 +759,7 @@ describe('sideby browser: WSL', () => {
       assert.deepEqual(fake.calls[0]?.args, [
         '/d',
         '/c',
-        'echo %LOCALAPPDATA%^|%ProgramFiles%^|%ProgramFiles(x86)%',
+        'echo %LOCALAPPDATA%^|%ProgramFiles%^|%ProgramFiles(x86)%^|%APPDATA%',
       ])
     })
     await withFakeHome(async (h) => {
