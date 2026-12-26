@@ -178,6 +178,27 @@ function wslWorktreeSelector(worktreeId) {
   return unc ? `${worktreeId.slice(0, sep + 2)}${unc.linuxPath}` : worktreeId
 }
 
+export function parsePaneKey(paneKey) {
+  if (typeof paneKey !== 'string') return null
+  const i = paneKey.lastIndexOf(':')
+  if (i <= 0 || i === paneKey.length - 1) return null
+  const tabId = paneKey.slice(0, i).trim()
+  const leafId = paneKey.slice(i + 1).trim()
+  return tabId && leafId ? { tabId, leafId } : null
+}
+
+export function runtimeExecutionHostId(environmentId) {
+  return typeof environmentId === 'string' && environmentId
+    ? `runtime:${encodeURIComponent(environmentId)}`
+    : ''
+}
+
+function revealTargetFor(agent) {
+  if (typeof agent?.worktreeId !== 'string' || !agent.worktreeId) return null
+  const pane = parsePaneKey(agent?.paneKey)
+  return pane ? { worktreeId: agent.worktreeId, ...pane } : null
+}
+
 function findMatchedAgentTitle(raw, agents) {
   if (!Array.isArray(agents) || !agents.length) return ''
   const sid = typeof raw?.sessionId === 'string' ? raw.sessionId : ''
@@ -1142,8 +1163,8 @@ async function resolveSidebyExec() {
   return sidebyExecInFlight
 }
 
-async function resolveWslOrcaEnv(signal) {
-  if (process.platform !== 'win32' || process.env.SIDEBY_BIN) return ''
+async function resolveWslOrcaInfo(signal) {
+  if (process.platform !== 'win32' || process.env.SIDEBY_BIN) return null
   let distro = activeWslDistro
   if (!distro) {
     const src = await detectWslPluginSource()
@@ -1155,18 +1176,27 @@ async function resolveWslOrcaEnv(signal) {
       distro = exec?.kind === 'wsl' ? exec.distro : ''
     }
   }
-  if (!distro) return ''
+  if (!distro) return null
   const key = distro.toLowerCase()
   const hit = cachedWslOrcaEnv.get(key)
-  if (hit && (hit.confirmed || Date.now() - hit.at < WSL_ENV_MISS_TTL_MS)) return hit.name
+  if (hit && (hit.confirmed || Date.now() - hit.at < WSL_ENV_MISS_TTL_MS)) return hit
   const hosts = await orcaList(['host', 'list', '--include-wsl'], 'hosts', signal)
   const targetId = `wsl:${key}`
   const found = Array.isArray(hosts)
     ? hosts.find((h) => typeof h?.id === 'string' && h.id.toLowerCase() === targetId)
     : null
-  const name = typeof found?.name === 'string' && found.name.trim() ? found.name.trim() : `${distro} (WSL)`
-  cachedWslOrcaEnv.set(key, { name, confirmed: Boolean(found), at: Date.now() })
-  return name
+  const entry = {
+    name: typeof found?.name === 'string' && found.name.trim() ? found.name.trim() : `${distro} (WSL)`,
+    id: typeof found?.id === 'string' && found.id.trim() ? found.id.trim() : targetId,
+    confirmed: Boolean(found),
+    at: Date.now(),
+  }
+  cachedWslOrcaEnv.set(key, entry)
+  return entry
+}
+
+async function resolveWslOrcaEnv(signal) {
+  return (await resolveWslOrcaInfo(signal))?.name ?? ''
 }
 
 async function defaultReadSessions(signal) {
@@ -1912,10 +1942,73 @@ async function defaultOpenPanel() {
   return tryBin(0)
 }
 
+export async function revealWslTarget(target, reveal, wslInfo, ask = askOrca) {
+  const executionHostId = runtimeExecutionHostId(wslInfo?.id)
+  if (!executionHostId || !wslInfo?.name) return false
+  const tryReveal = async (rev) => {
+    if (!rev?.worktreeId || !rev?.tabId) return false
+    const res = await ask('terminal.reveal', {
+      worktreeId: rev.worktreeId,
+      tabId: rev.tabId,
+      ...(rev.leafId ? { leafId: rev.leafId } : {}),
+      executionHostId,
+    })
+    return res?.reveal?.navigated === true
+  }
+  if (await tryReveal(reveal)) return true
+  if (target.kind === 'tab' && target.handle) {
+    const shown = await ask('terminal.show', { terminal: target.handle }, undefined, wslInfo.name)
+    const t = shown?.terminal
+    if (t?.worktreeId && t?.tabId) {
+      return tryReveal({
+        worktreeId: t.worktreeId,
+        tabId: t.tabId,
+        ...(t.leafId ? { leafId: t.leafId } : {}),
+      })
+    }
+    return false
+  }
+  if (target.kind === 'chat' && target.chat) {
+    const listed = await ask('agent.list', {}, undefined, wslInfo.name)
+    const match = (listed?.agents ?? []).find((a) => stripOrcaPrefix(a?.orcaSessionId) === target.chat)
+    return tryReveal(revealTargetFor(match))
+  }
+  if (target.kind === 'workspace' && target.path) {
+    const want = normalizePath(target.path)
+    const listed = await ask('agent.list', {}, undefined, wslInfo.name)
+    const match = (listed?.agents ?? []).find(
+      (a) => normalizePath(cwdFromWorktreeId(a?.worktreeId)) === want && revealTargetFor(a),
+    )
+    if (await tryReveal(revealTargetFor(match))) return true
+    const terms = await ask(
+      'terminal.list',
+      { worktree: `path:${target.path}`, limit: 20 },
+      undefined,
+      wslInfo.name,
+    )
+    const list = Array.isArray(terms?.terminals) ? terms.terminals : []
+    const pick =
+      list.find((t) => t?.connected && t?.worktreeId && t?.tabId) ??
+      list.find((t) => t?.worktreeId && t?.tabId)
+    if (pick) {
+      return tryReveal({
+        worktreeId: pick.worktreeId,
+        tabId: pick.tabId,
+        ...(pick.leafId ? { leafId: pick.leafId } : {}),
+      })
+    }
+  }
+  return false
+}
+
 // WHY: the worker runs the Orca CLI with the handle it already holds instead of `sideby sessions open`, so a click
 // does not wait for sideby to list every session again; the result is the same command the CLI runs (ADR-0113).
-async function defaultOpenInOrca(target) {
-  const wslEnv = await resolveWslOrcaEnv()
+async function defaultOpenInOrca(target, reveal) {
+  const wslInfo = await resolveWslOrcaInfo()
+  if (wslInfo && (target.kind !== 'chat' || reveal)) {
+    if (await revealWslTarget(target, reveal, wslInfo, deps.askOrca)) return { ok: true }
+  }
+  const wslEnv = wslInfo?.name ?? ''
   const envArgs = wslEnv ? ['--environment', wslEnv] : []
   const args =
     target.kind === 'tab'
@@ -1931,13 +2024,26 @@ async function defaultOpenInOrca(target) {
         bins[idx],
         args,
         { timeout: OPEN_SESSION_TIMEOUT_MS, maxBuffer: 256 * 1024 },
-        (err, stdout) => {
+        async (err, stdout) => {
           let parsed = null
           try {
             parsed = JSON.parse(String(stdout ?? ''))
           } catch {}
           if (parsed?.ok === true && !err) {
             preferredOrcaBin = bins[idx]
+            if (wslInfo && target.kind === 'chat') {
+              const revealed = await revealWslTarget(target, null, wslInfo, deps.askOrca)
+              resolve({ ok: revealed || parsed?.result?.focused === true, gone: false })
+              return
+            }
+            if (target.kind === 'workspace' && parsed?.result?.hostWindow === 'none') {
+              resolve({ ok: false, gone: false })
+              return
+            }
+            if (target.kind === 'tab' && parsed?.result?.focus?.navigated === false) {
+              resolve({ ok: false, gone: false })
+              return
+            }
             resolve({ ok: true })
             return
           }
@@ -2169,6 +2275,7 @@ export default function activate(orca) {
   let copyTargets = new Map()
   let tagTargets = new Map()
   let openTargets = new Map()
+  let revealTargets = new Map()
   const historyTargets = new Map()
   let openAccounts = new Map()
   let liveKeys = new Set()
@@ -2206,6 +2313,7 @@ export default function activate(orca) {
   let openChats
   let agentsKnown = false
   let chatTargets = new Map()
+  let chatReveals = new Map()
   // WHY: Undo names rows as they were when marked; a chat that went to sleep since has another row id.
   let lastMarked = new Map()
   let cliAgentsInvalidationGen = 0
@@ -2574,9 +2682,11 @@ export default function activate(orca) {
     const nextCopyTargets = new Map()
     const nextTagTargets = new Map()
     const nextOpenTargets = new Map()
+    const nextRevealTargets = new Map()
     const nextOpenAccounts = new Map()
     const nextSeenAccounts = new Map()
     const nextChatTargets = new Map()
+    const nextChatReveals = new Map()
     // WHY: two Accounts may run the same session id; the list shows one row, both are running.
     const nextLiveKeys = new Set(listed.filter((s) => s?.account && s.sessionId).map(historyKey))
     const nextLiveStatusByKey = new Map()
@@ -2744,13 +2854,16 @@ export default function activate(orca) {
         }
       }
       const near = openTargetFor(s, allWorkspacePaths)
-      const openTarget = near?.kind === 'tab' ? near : botChatTarget(agentByChat.get(oid), oid, bots) || near
+      const matchedAgent = oid ? agentByChat.get(oid) : undefined
+      const openTarget = near?.kind === 'tab' ? near : botChatTarget(matchedAgent, oid, bots) || near
+      const reveal = revealTargetFor(matchedAgent)
       if (openTarget) {
         if (openTarget.kind === 'workspace' && allFolderPaths.has(normalizePath(openTarget.path))) {
           nextOpenTargets.set(s.sessionId, { ...openTarget, isFolder: true })
         } else {
           nextOpenTargets.set(s.sessionId, openTarget)
         }
+        if (reveal) nextRevealTargets.set(s.sessionId, reveal)
       }
       const spokeInGroup = GROUP_CHAT.test(oid)
       const panelSession = toPanelSession(spokeInGroup ? { ...s, unread: undefined } : s, {
@@ -2910,11 +3023,16 @@ export default function activate(orca) {
       })
       mapped.push(row)
       const botChat = botChatTarget(a, bareId, bots)
+      const reveal = revealTargetFor(a)
       if (botChat) {
         row.bot = true
         row.openKind = panelKind(botChat)
         nextOpenTargets.set(row.sessionId, botChat)
         nextChatTargets.set(bareId, botChat)
+        if (reveal) {
+          nextRevealTargets.set(row.sessionId, reveal)
+          nextChatReveals.set(bareId, reveal)
+        }
       } else if (row.cwd) {
         const wsTargetPath =
           deepestWorkspace(entry.panelSession.cwd, allWorkspacePaths) || entry.panelSession.cwd
@@ -2925,6 +3043,7 @@ export default function activate(orca) {
           path: wsTargetPath,
           ...(isFolder ? { isFolder: true } : {}),
         })
+        if (reveal) nextRevealTargets.set(entry.panelSession.sessionId, reveal)
       }
       // WHY: freeze each Orca-only Chat's initial sort key across refreshes so background `updatedAt` ticks never shift rows under the cursor (ADR-0088).
       const sleepCreated = stableOrderFor(
@@ -2948,9 +3067,11 @@ export default function activate(orca) {
     copyTargets = nextCopyTargets
     tagTargets = nextTagTargets
     openTargets = nextOpenTargets
+    revealTargets = nextRevealTargets
     openAccounts = nextOpenAccounts
     seenAccounts = nextSeenAccounts
     chatTargets = nextChatTargets
+    chatReveals = nextChatReveals
     if (settled.length) {
       for (const m of settled) markedAt.set(m.sessionId, m.at)
       void Promise.resolve(deps.markSeen(settled, false, controller.signal)).catch(() => {})
@@ -3237,10 +3358,17 @@ export default function activate(orca) {
         }
       }
     }
-    const front = frontOf(
-      tabs,
-      (ctx?.terminals ?? []).map((t) => t?.id),
-    )
+    let terminals = (ctx?.terminals ?? []).map((t) => t?.id)
+    if (orcaEnv && tabs?.activeTabType === 'terminal' && !terminals.length && ctx?.workspaceId) {
+      const listedTerms = await callOrca(
+        'terminal.list',
+        { worktree: wslWorktreeSelector(ctx.workspaceId), limit: 200 },
+        undefined,
+        orcaEnv,
+      )
+      terminals = (listedTerms?.terminals ?? []).map((t) => t?.handle)
+    }
+    const front = frontOf(tabs, terminals)
     // WHY: the listing can be 30 s old, and where its program has ended a shell would get the keys.
     const found = inTerminal.get(front.terminal)
     const listed = found && (await isRunning(found.pid)) ? found : undefined
@@ -3627,7 +3755,10 @@ export default function activate(orca) {
     if (!ran || liveKeys.has(ran.row.key) || unsureOf(ran.raw.account)) return null
     const chat = chatTargets.get(ran.chat)
     if (chat) {
-      const res = chat.isFolder ? null : await deps.openInOrca(chat)
+      const reveal = chatReveals.get(ran.chat)
+      const res = chat.isFolder
+        ? null
+        : await (reveal ? deps.openInOrca(chat, reveal) : deps.openInOrca(chat))
       return res?.ok ? { ok: true, kind: 'tab' } : openFailure(chat, res)
     }
     if (!historyTargets.has(ran.row.key)) recordHistoryTarget(ran.raw, { ...ran.row, action: 'resume' })
@@ -3643,7 +3774,10 @@ export default function activate(orca) {
       if (ended) return ended
       return { ok: false, error: 'This session does not run in Orca. Switch to the app it runs in.' }
     }
-    const res = target.isFolder ? null : await deps.openInOrca(target)
+    const reveal = revealTargets.get(sessionId)
+    const res = target.isFolder
+      ? null
+      : await (reveal ? deps.openInOrca(target, reveal) : deps.openInOrca(target))
     if (res?.ok) return { ok: true, kind: panelKind(target) }
     const failure = openFailure(target, res)
     if (failure) return failure
@@ -3956,7 +4090,8 @@ export default function activate(orca) {
       if (ended) return ended
       return { ok: false, error: 'This session does not run in Orca now. Search again.' }
     }
-    const res = open.isFolder ? null : await deps.openInOrca(open)
+    const reveal = revealTargets.get(sessionId)
+    const res = open.isFolder ? null : await (reveal ? deps.openInOrca(open, reveal) : deps.openInOrca(open))
     if (res?.ok) return { ok: true, kind: panelKind(open) }
     const failure = openFailure(open, res)
     if (failure) return failure
@@ -4003,7 +4138,8 @@ export default function activate(orca) {
       const open = openTargets.get(sessionId)
       const owner = openAccounts.get(sessionId)
       if (open && !open.isFolder && (!owner || owner === target.account)) {
-        const shown = await deps.openInOrca(open)
+        const reveal = revealTargets.get(sessionId)
+        const shown = await (reveal ? deps.openInOrca(open, reveal) : deps.openInOrca(open))
         if (shown?.ok) return { ok: true, switched: true }
       }
       return { ok: false, started: true, error: 'It is running already. Search again to get Open.' }

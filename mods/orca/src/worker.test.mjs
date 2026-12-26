@@ -2538,6 +2538,7 @@ test('normalizes WSL UNC and Windows paths, host ids, WSL PATH, and Orca CLI can
 
   const copiedTexts = []
   const orcaCalls = []
+  let wslTabMode = 'chat'
   main.setWorkerDepsForTest({
     readSessions: async () => ({ sessions: [SAMPLE_RAW[0]], error: null }),
     readOrcaCliAgents: async () => [],
@@ -2546,12 +2547,32 @@ test('normalizes WSL UNC and Windows paths, host ids, WSL PATH, and Orca CLI can
     askOrca: async (method, params, _onError, env) => {
       orcaCalls.push({ method, params, env: env ?? null })
       if (method === 'session.tabs.list' && env === 'Ubuntu (WSL)') {
+        if (wslTabMode === 'terminal') {
+          return {
+            worktree: params.worktree,
+            activeTabId: 'tab-term',
+            activeTabType: 'terminal',
+            tabs: [
+              {
+                id: 'tab-term',
+                type: 'terminal',
+                terminal: 'term_wsl_1',
+                isActive: true,
+                parentLayout: {},
+                agentStatus: { agentType: 'codex', state: 'done' },
+              },
+            ],
+          }
+        }
         return {
           worktree: params.worktree,
           activeTabId: 'tab-1',
           activeTabType: 'agent-session',
           tabs: [{ id: 'tab-1', type: 'agent-session', agent: 'claude' }],
         }
+      }
+      if (method === 'terminal.list' && env === 'Ubuntu (WSL)') {
+        return { terminals: [{ handle: 'term_wsl_1' }] }
       }
       return null
     },
@@ -2592,6 +2613,7 @@ test('normalizes WSL UNC and Windows paths, host ids, WSL PATH, and Orca CLI can
   assert.equal(snapshot.sessions[0].openKind, 'workspace')
   const front = await activeWorker.request('skills.front')
   assert.equal(front.family, 'claude')
+  assert.equal(front.cutOff, false)
   assert.deepEqual(
     orcaCalls.map((c) => [c.method, c.params?.worktree, c.env]),
     [
@@ -2599,6 +2621,71 @@ test('normalizes WSL UNC and Windows paths, host ids, WSL PATH, and Orca CLI can
       ['session.tabs.list', 'ws-wsl::/work/demo-repo', 'Ubuntu (WSL)'],
     ],
   )
+  wslTabMode = 'terminal'
+  orcaCalls.length = 0
+  const termFront = await activeWorker.request('skills.front')
+  assert.deepEqual([termFront.family, termFront.chat, termFront.cutOff], ['codex', false, false])
+  assert.deepEqual(
+    orcaCalls.map((c) => [c.method, c.params?.worktree, c.env]),
+    [
+      ['session.tabs.list', 'ws-wsl::\\\\wsl.localhost\\Ubuntu\\work\\demo-repo', null],
+      ['session.tabs.list', 'ws-wsl::/work/demo-repo', 'Ubuntu (WSL)'],
+      ['terminal.list', 'ws-wsl::/work/demo-repo', 'Ubuntu (WSL)'],
+    ],
+  )
+  assert.deepEqual(main.parsePaneKey('structured-agent-session-abc:leaf-1'), {
+    tabId: 'structured-agent-session-abc',
+    leafId: 'leaf-1',
+  })
+  assert.equal(main.parsePaneKey('no-colon'), null)
+  assert.equal(main.runtimeExecutionHostId('wsl:ubuntu'), 'runtime:wsl%3Aubuntu')
+
+  const revealedCalls = []
+  const fakeAsk = async (method, params, _onError, env) => {
+    revealedCalls.push({ method, params, env: env ?? null })
+    if (method === 'terminal.reveal') return { reveal: { navigated: true } }
+    if (method === 'agent.list' && env === 'Ubuntu (WSL)') {
+      return {
+        agents: [
+          {
+            orcaSessionId: 'chat-1',
+            worktreeId: 'repo::/work/demo-repo',
+            paneKey: 'structured-agent-session-chat-1:leaf-9',
+          },
+        ],
+      }
+    }
+    if (method === 'terminal.show' && env === 'Ubuntu (WSL)') {
+      return { terminal: { worktreeId: 'repo::/work/demo-repo', tabId: 'tab-7', leafId: 'leaf-7' } }
+    }
+    return null
+  }
+  const wslInfo = { name: 'Ubuntu (WSL)', id: 'wsl:ubuntu' }
+  assert.equal(
+    await main.revealWslTarget(
+      { kind: 'chat', chat: 'bot-1', bot: 'helper' },
+      { worktreeId: 'folder:bot-1', tabId: 'structured-agent-session-bot-1', leafId: 'leaf-2' },
+      wslInfo,
+      fakeAsk,
+    ),
+    true,
+  )
+  assert.equal(
+    await main.revealWslTarget({ kind: 'workspace', path: '/work/demo-repo' }, null, wslInfo, fakeAsk),
+    true,
+  )
+  assert.equal(await main.revealWslTarget({ kind: 'tab', handle: 'term_7' }, null, wslInfo, fakeAsk), true)
+  assert.deepEqual(
+    revealedCalls
+      .filter((c) => c.method === 'terminal.reveal')
+      .map((c) => [c.params.worktreeId, c.params.tabId, c.params.leafId, c.params.executionHostId, c.env]),
+    [
+      ['folder:bot-1', 'structured-agent-session-bot-1', 'leaf-2', 'runtime:wsl%3Aubuntu', null],
+      ['repo::/work/demo-repo', 'structured-agent-session-chat-1', 'leaf-9', 'runtime:wsl%3Aubuntu', null],
+      ['repo::/work/demo-repo', 'tab-7', 'leaf-7', 'runtime:wsl%3Aubuntu', null],
+    ],
+  )
+
   const clip = await activeWorker.request('clipboard.copy', { text: 'sideby orca setup --yes' })
   assert.deepEqual(clip, { ok: true, copied: true })
   assert.deepEqual(copiedTexts, ['sideby orca setup --yes'])

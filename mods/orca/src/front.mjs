@@ -5,6 +5,8 @@ import { createRequire } from 'node:module'
 import { join } from 'node:path'
 
 const CLIENT = 'app.asar.unpacked/out/cli/runtime/client.js'
+const ENV_STORE =
+  'app.asar.unpacked/out/shared/remote-runtime/host-store/runtime-environment-store-execution.js'
 const ANSWER_MS = 2_000
 const MAX_FOCUS_TRIES = 4
 
@@ -12,12 +14,22 @@ const MAX_FOCUS_TRIES = 4
 export const resourcesOf = ({ resourcesPath, env }) => resourcesPath || env.ORCA_APP_RESOURCES_PATH || ''
 
 const clients = new Map()
+let envStoreInlined = false
 export async function askOrca(method, params, onError, env = null) {
   const key = env || ''
   try {
     let client = clients.get(key)
     if (!client) {
-      const { RuntimeClient } = createRequire(import.meta.url)(join(resourcesOf(process), CLIENT))
+      const resources = resourcesOf(process)
+      const req = createRequire(import.meta.url)
+      if (env && !envStoreInlined && resources) {
+        // WHY: Orca's Bun AOT plugin runtime lacks the external worker-thread entry, so mirror Orca's own CLI inline mode.
+        try {
+          req(join(resources, ENV_STORE)).useInlineEnvironmentStoreForCli?.()
+          envStoreInlined = true
+        } catch {}
+      }
+      const { RuntimeClient } = req(join(resources, CLIENT))
       // WHY: the nulls keep it to the Orca this worker runs in (or its named WSL environment), ignoring ambient env vars.
       client = new RuntimeClient(undefined, ANSWER_MS, null, env || null)
       clients.set(key, client)
