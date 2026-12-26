@@ -43,7 +43,7 @@ Never read or quote the memory files' text to answer: `sideby memory --json` giv
 A skill scope keeps some skills to some folders (spec §3.49, ADR-0106). A Claude Code or Codex session sideby starts in a git repository outside every path of the scopes that list a skill does not see that skill, so it takes no room in the skill list and is never picked there. Inside, the skills show as usual. Nothing is hidden until the user sets one.
 
 ```sh
-sideby skills --json                       # { scopes[], repoSkills[], families, dir: { path, project?, hidden[], scopes?, why?, repo?, overrides, codexOff[] } }
+sideby skills --json                       # { scopes[], repoSkills[], manualSkills[], families, dir: { path, project?, hidden[], scopes?, why?, repo?, overrides, manual[], codexOff[] } }
 sideby skills --dir ~/code/app --json      # what a session started in that folder hides
 sideby config set skillScopes '[{"name":"work","paths":["~/work"],"skills":["deploy","tickets"]}]' --json
                                            # exit 10: the change; run again with --yes after the user agrees
@@ -102,6 +102,8 @@ sideby skills list --family codex --json            # only what Codex loads ther
 sideby skills list --untried --json                 # added in the last 30 days and never called in a session of the user
 sideby skills workflow --json                       # workflows[] that fit the skills here, `current` is shown
 sideby skills workflow <id> --yes --json            # show another one in every Skills list (`auto`: sideby picks)
+sideby skills manual --json                         # the skills only the user calls, and which tools really hide them
+sideby skills manual <name> --yes --json            # keep one for the user's own calls (`--off`: the AI may use it again)
 ```
 
 - Answer with one to three skills that fit what the user wants to do, each with its `hint` in the user's language and the `invocation` of the tool they use: `/name` in Claude Code, Grok Build and Antigravity CLI, `$name` in Codex, `/skill:name` in pi. Take it from the output; do not guess it.
@@ -109,6 +111,7 @@ sideby skills workflow <id> --yes --json            # show another one in every 
 - `--untried` counts a skill as used only when a prompt of the user calls it, anywhere in the text; one the AI picked by itself does not count. `usageKnown: false` means there is no Session History to look in, so say that instead of calling skills unused.
 - Lines read badly, or the user wants groups and suggestions? With their agreement, write `~/.config/sideby/skill-hints.json` (`sideby skills list --help` shows its shape): `when` says when to use the skill, `say` is an example, `scene` groups skills, `moments` (`returned`, `turn-finished`, `new-session`) says when Orca suggests it. `flow` (branches, numbered steps, nodes with the skills to use) is what the Skills tab of Orca's sideby panel opens on, and `scenes` (named groups) are words its search finds; ask how the user works before you write them. sideby reads it at once and never writes it.
 - "Give me a workflow for writing", "换一套流程": see `skills workflow --json` first. If one fits, switch to it. Otherwise ask how the user works, write `~/.config/sideby/workflows/<id>.json` (`{"schemaVersion": 1, "name", "flow"}`, `flow` as in the hint file, only skills from `skills list`; every field and limit: https://github.com/Adonis0123/sideby/blob/main/docs/guide/skills.md#every-field), then switch. Never write it into `skill-hints.json` when another tool makes that file.
+- "Stop using X by yourself", "这个 skill 只在我点的时候用": run `skills manual X` without `--yes`, tell the user what changes, then add `--yes`. Claude Code sessions sideby starts from then on do not show it to the AI, and `/X` still runs it. Codex, Grok Build, pi and Antigravity CLI still show it (`hides: false`); say so. `manualBy: "own"` means its own SKILL.md says it, which sideby does not change.
 - To click instead: the Panel's Skills page (`sideby ui`, then Skills), or in Orca the **Skills** tab of the sideby sidebar (Cmd/Ctrl+Alt+K, then a click in the search box before typing). It shows the skills used most, the steps of the workflow (switched above them) and the ones installed last, and one search over all of them. A click types the call into the AI's terminal in front, without Enter; in an Orca Chat it copies the call for the user to paste, or fills it in, never sent, once `sideby orca fill-chat on --yes --json` is set (macOS; ask first: it uses Orca Computer Use, which the user allows once in Orca). The small `$` or `/` on a row copies the form another AI uses.
 
 ### Which skills to keep (context advice)

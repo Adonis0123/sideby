@@ -600,6 +600,7 @@ Examples:
 Exit: 0 shown or done; 10 a change was shown and waits for --yes; 2 malformed command line.`,
   skills: `sideby skills list [--dir <path>] [--family <id>] [--account <a>] [--untried] [--limit <n>] [--json]
        sideby skills workflow [<id>|auto] [--dir <path>] [--yes] [--json]
+       sideby skills manual [<name>...] [--off] [--dir <path>] [--account <a>] [--yes] [--json]
        sideby skills [--dir <path>] [--json]
        sideby skills apply [--dir <path>] [--off] [--yes] [--json]
 
@@ -620,6 +621,12 @@ It reads folders and the header of each SKILL.md only; it starts no tool and wri
 sideby skills workflow: the workflows that fit your skills here, and the one your Skills lists show (Orca, the panel).
 With an id, shows another one (config skillWorkflow; \`auto\` lets sideby pick). Yours come first: "flow" above, and one
 file each in ~/.config/sideby/workflows/<id>.json: {"schemaVersion": 1, "name": "Write an article", "flow": [...]}.
+
+sideby skills manual: the skills only you call. Name some to add them (--off moves them back): Claude Code sessions
+sideby starts from then on, in any folder, do not show them to the AI, so they take no room and are not picked by
+mistake; /<name> still runs them. Codex, Grok Build, pi and Antigravity CLI still show them (Codex can only turn a skill
+off, which would stop $<name> too). A skill whose own SKILL.md says disable-model-invocation: true is listed as set by
+the skill itself. The choice is config manualSkills; no skill file is changed.
 
 Show your skill scopes: skills that belong to some folders only. A Claude Code or Codex session sideby starts (sideby
 run, short commands, pick commands, next, Auto Handoff, AI Tasks, headless runs too) in a git repository outside
@@ -656,21 +663,22 @@ sideby only writes a file that is missing or one it wrote (its bytes exactly as 
 is left alone and shown. --off removes sideby's files and lines. Antigravity has no on-demand mode: those skills are
 off there until the entry keeps them.
 
-Without options: the scopes, the repoSkills roots (how many skills each keeps and lists on demand) and what a session
-in the current folder (--dir) gets. Change them with sideby config set skillScopes '<json list>' or sideby config set
-repoSkills '<json list>' (it shows the change first and makes it with --yes); entries are
+Without options: the skills only you call, the scopes, the repoSkills roots (how many skills each keeps and lists on
+demand) and what a session in the current folder (--dir) gets. Change the last two with sideby config set skillScopes
+'<json list>' or sideby config set repoSkills '<json list>' (it shows the change first and makes it with --yes); entries are
 {"name": "work", "paths": ["~/work"], "skills": ["deploy"]} and
 {"root": "~/work/api", "keep": ["deploy"], "others": "user-invocable-only", "collapse": "lint": "name-only"}.
 
 Examples:
   sideby skills list --family codex
   sideby skills list --untried
+  sideby skills manual deploy --yes
   sideby skills --dir ~/code/app
   sideby config set skillScopes '[{"name":"work","paths":["~/work"],"skills":["deploy"]}]'
   sideby config set repoSkills '[{"root":"~/work/api","keep":["deploy"]}]'
   sideby skills apply --dir ~/work/api --yes
   sideby skills apply --dir ~/work/api --off --yes
-Exit: 0 shown or done; 10 a change was shown and waits for --yes; 1 not a repository or no repoSkills entry names it;
+Exit: 0 shown or done; 10 a change was shown and waits for --yes; 1 no such skill, not a repository or no repoSkills entry names it;
 2 malformed command line.`,
   browser: `sideby browser [--enable|--disable] [--yes] [--json]
        sideby browser open <account> [--profile <folder|name>] [--json]

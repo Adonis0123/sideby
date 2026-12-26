@@ -92,11 +92,15 @@ export interface SkillHost {
   modes: Record<string, RepoSkillMode>
 }
 
-/** ADR-0120: what one Host gets in a folder, sorted by skill name. */
+/**
+ * ADR-0120: what one Host gets in a folder, sorted by skill name. ADR-0143: a Host that cannot hide a skill and still
+ * let the user call it keeps the manual ones listed: `off` would take them from the user too.
+ */
 export function hostModes(v: SessionSkills, d: SkillDelivery): Record<string, RepoSkillMode> {
   if (d.via === 'repo-file' && v.repo.status !== 'on-demand') return {}
   const shipped = v.repo.status === 'on-demand' ? [...v.repo.kept, ...v.repo.skills] : []
-  return modesForHost(v.overrides, shipped, d.between)
+  const modes = d.between.includes('user-invocable-only') ? v.overrides : v.withoutManual
+  return modesForHost(modes, shipped, d.between)
 }
 
 /** ADR-0120: `sideby skills apply` for one repository and one Host: each checkout's file now and what it should hold. */

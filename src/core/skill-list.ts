@@ -4,8 +4,9 @@
 // (`<config dir>/skill-hints.json`). No network, no Host started, nothing written. One bad skill never ends the list.
 import { type Dirent, constants as FS } from 'node:fs'
 import { open, readdir, realpath, stat } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { type SkillHostRow, type SkillPlaces, skillHostOf } from '../families/skill-hosts.ts'
+import { UserError } from './errors.ts'
 import { isPlainObject } from './leaf-util.ts'
 import { tildify } from './paths.ts'
 import { hostModes, SKILL_DELIVERIES } from './skill-delivery.ts'
@@ -415,8 +416,37 @@ async function foldersUp(folder: string): Promise<{ checkout?: string; dirs: str
  */
 export type SkillState = 'listed' | 'name-only' | 'on-demand' | 'off' | 'missing'
 
-/** ADR-0135: why a skill is not listed as usual: not in a folder the Host reads, no header or description, a Skill Scope, `repoSkills`, or the Host's own `exclude`. */
-export type SkillWhy = 'folders' | 'header' | 'scope' | 'repo' | 'excluded'
+/** ADR-0135: why a skill is not listed as usual: not in a folder the Host reads, no header or description, a Skill Scope, `repoSkills`, the Host's own `exclude`, or (ADR-0143) config `manualSkills`. */
+export type SkillWhy = 'folders' | 'header' | 'scope' | 'repo' | 'excluded' | 'manual'
+
+/** ADR-0143: whether config `manualSkills` names a skill: by what the lists call it, or by its folder. */
+const namedIn = (names: ReadonlySet<string>, f: { call: string; folder: string }) =>
+  names.has(f.call) || names.has(f.folder)
+
+/**
+ * ADR-0143: the folder names of the skills in `names` that a Family loads in `dir`, sorted. Claude Code 2.1.358 takes
+ * `skillOverrides` by folder name only, so a skill named otherwise in its header is looked up; one not there is left out.
+ */
+export async function skillFoldersNamed(
+  family: string,
+  names: readonly string[],
+  o: SkillPlaces & { dir: string },
+): Promise<string[]> {
+  const row = skillHostOf(family)
+  if (!row || !names.length) return []
+  const { dirs } = await foldersUp(o.dir)
+  const roots = [...row.user(o), ...dirs.flatMap((d) => row.project.map((p) => join(d, p)))]
+  const found = await Promise.all([...new Set(roots)].map(reader([], o.home)))
+  const wanted = new Set(names)
+  return [
+    ...new Set(
+      found
+        .flat()
+        .filter((f) => namedIn(wanted, f))
+        .map((f) => f.folder),
+    ),
+  ].sort()
+}
 
 export interface SkillInHost {
   state: SkillState
@@ -426,6 +456,8 @@ export interface SkillInHost {
   say?: string
   /** The Host leaves it to the user to call it (`disable-model-invocation`), where the Host follows that key. */
   manual?: true
+  /** ADR-0143: for a manual skill this Host loads, whether its AI really does not see it. */
+  hides?: boolean
 }
 
 export interface ListedSkill {
@@ -442,6 +474,8 @@ export interface ListedSkill {
   scene?: string
   moments?: SkillMoment[]
   manual: boolean
+  /** ADR-0143: only the user calls it: its SKILL.md says so (`own`, which wins), or config `manualSkills` does. */
+  manualBy?: 'own' | 'user'
   aiOnly: boolean
   inProject: boolean
   origins: string[]
@@ -480,6 +514,8 @@ export interface SkillListInput {
   all?: boolean
   /** ADR-0141: config `skillWorkflow`. */
   workflow?: string
+  /** ADR-0143: config `manualSkills`; `session` already holds what it does to the Hosts. */
+  manual?: readonly string[]
   session: SessionSkills
 }
 
@@ -493,12 +529,16 @@ function inHost(row: SkillHostRow, f: Found, excluded: ReadonlySet<string>, s: S
   const d = SKILL_DELIVERIES.find((x) => x.family === row.family)
   // WHY: a repo-file Host is judged by the exclude files it really reads, never by what sideby would write there.
   const modes = d?.via === 'session' ? hostModes(s, d) : {}
-  const key = [f.folder, f.call].find((k) => Object.hasOwn(modes, k))
+  // WHY: a manual skill is keyed by its folder, so the same word as another skill's name says nothing about that one.
+  const key = [f.folder, f.call].find(
+    (k) => Object.hasOwn(modes, k) && (k === f.folder || !s.manual.includes(k)),
+  )
   const call = row.honours.hidden && f.aiOnly ? {} : { invocation: row.invoke(f.call) }
   if (key === undefined) return { state: 'listed', ...call, ...manual }
   const scoped = s.scope.status === 'hide' && s.scope.skills.includes(key)
   const state = MODE_STATE[modes[key]!]
-  return { state, why: scoped ? 'scope' : 'repo', ...(state === 'off' ? {} : call), ...manual }
+  const why = s.manual.includes(key) ? 'manual' : scoped ? 'scope' : 'repo'
+  return { state, why, ...(state === 'off' ? {} : call), ...manual }
 }
 
 /**
@@ -588,7 +628,9 @@ export async function listSkills(o: SkillListInput): Promise<SkillList> {
     })
   }
 
+  const chosen = new Set(o.manual)
   const all = [...rows].map(([name, r]): ListedSkill => {
+    const manualBy = r.first.manual ? 'own' : r.all.some((f) => namedIn(chosen, f)) ? 'user' : undefined
     const hint = hints.skills.get(name) ?? hints.skills.get(r.first.folder)
     const text = hint?.when ?? r.first.description
     const at = hint?.installedAt ?? r.first.installedAt
@@ -602,6 +644,7 @@ export async function listSkills(o: SkillListInput): Promise<SkillList> {
       ...(hint?.scene ? { scene: hint.scene } : {}),
       ...(hint?.moments ? { moments: hint.moments } : {}),
       manual: r.first.manual,
+      ...(manualBy ? { manualBy } : {}),
       aiOnly: r.first.aiOnly,
       inProject: r.project,
       origins: r.all.map((f) => show(f.path)),
@@ -609,7 +652,9 @@ export async function listSkills(o: SkillListInput): Promise<SkillList> {
         families
           .filter((f) => f.known)
           .map((f): [string, SkillInHost] => {
-            const h = r.in.get(f.id) ?? { state: 'missing', why: 'folders' }
+            const h: SkillInHost = { ...(r.in.get(f.id) ?? { state: 'missing', why: 'folders' }) }
+            if (manualBy && h.state !== 'missing')
+              h.hides = h.manual === true || h.state === 'on-demand' || h.state === 'off'
             return [
               f.id,
               h.invocation && hint?.say
@@ -682,4 +727,135 @@ export async function listSkills(o: SkillListInput): Promise<SkillList> {
     hintFile: { path: show(hintPath), state: hints.state },
     problems,
   }
+}
+
+export interface ManualSkillsOptions {
+  dir: string
+  names?: readonly string[]
+  /** ADR-0143: moves them back, so the AI may use them too. */
+  off?: boolean
+  account?: string
+  apply?: boolean
+  /** ADR-0143: an undo; the names were checked when they were changed, and may be of another folder. */
+  restore?: boolean
+}
+
+/** ADR-0143: what `sideby skills manual --json` says; `chosen` is config `manualSkills` after the call. */
+export interface ManualSkills {
+  chosen: string[]
+  skills: { name: string; manualBy: 'own' | 'user'; hides: Record<string, boolean> }[]
+  /** ADR-0143: chosen, with no such skill in the folder: kept, and ignored there. */
+  notHere: string[]
+  names?: string[]
+  off?: boolean
+  changes?: string[]
+  /** ADR-0143: for each of `changes`, the Hosts that load it and whether the AI there does not see it once it is made. */
+  changesInfo?: { name: string; hides: Record<string, boolean> }[]
+  changed: boolean
+  applied: boolean
+}
+
+export interface ManualSkillsDeps {
+  list(): Promise<SkillList>
+  chosen(): Promise<readonly string[]>
+  save(edit: (current: readonly string[]) => string[]): Promise<unknown>
+}
+
+/** ADR-0143: every word config `manualSkills` may name a listed skill by. */
+const wordsOf = (s: ListedSkill) => [s.name, ...s.origins.map((p) => basename(p))]
+
+function view(list: SkillList, chosen: readonly string[]) {
+  const here = new Set(list.skills.flatMap(wordsOf))
+  return {
+    chosen: [...chosen],
+    skills: list.skills.flatMap((s) =>
+      s.manualBy
+        ? [
+            {
+              name: s.name,
+              manualBy: s.manualBy,
+              hides: Object.fromEntries(
+                Object.entries(s.families).flatMap(([id, h]) =>
+                  h.hides === undefined ? [] : [[id, h.hides] as const],
+                ),
+              ),
+            },
+          ]
+        : [],
+    ),
+    notHere: chosen.filter((n) => !here.has(n)),
+  }
+}
+
+/** ADR-0143: `hides` as it is once `s` is manual, or with `off` no longer the user's choice; told before it is saved. */
+function hidesThen(s: ListedSkill, off: boolean): Record<string, boolean> {
+  return Object.fromEntries(
+    Object.entries(s.families).flatMap(([id, h]) => {
+      if (h.state === 'missing') return []
+      const d = SKILL_DELIVERIES.find((x) => x.family === id)
+      const set = (h.state === 'on-demand' || h.state === 'off') && h.why !== 'manual'
+      const can = d?.via === 'session' && d.between.includes('user-invocable-only')
+      return [[id, h.manual === true || set || (!off && can)] as const]
+    }),
+  )
+}
+
+export async function manualSkills(d: ManualSkillsDeps, o: ManualSkillsOptions): Promise<ManualSkills> {
+  const [list, chosen] = [await d.list(), await d.chosen()]
+  const asked = [...new Set((o.names ?? []).map((n) => n.trim().replace(/^(?:\/skill:|[/$])/, '')))]
+  if (!asked.length) return { ...view(list, chosen), changed: false, applied: false }
+  const off = o.off === true
+
+  const picks = asked.map((n) => {
+    const s = list.skills.find((x) => x.name === n) ?? list.skills.find((x) => wordsOf(x).includes(n))
+    const pick = { name: s?.name ?? n, words: s ? wordsOf(s) : [n], own: s?.manualBy === 'own' }
+    const kept = chosen.some((c) => pick.words.includes(c))
+    if (o.restore) return pick
+    if (!s && !(off && kept))
+      throw new UserError(
+        `There is no skill "${n}" in ${list.dir.path}. \`sideby skills list\` shows the names; for a skill of another project, add --dir <its folder>.`,
+        { code: 'not-found' },
+      )
+    if (off && pick.own && !kept)
+      throw new UserError(
+        `"${pick.name}" is only for your own calls because its SKILL.md says so (disable-model-invocation: true), and sideby does not edit skills. Remove that line there if the AI should use it too.`,
+        { code: 'manual-own' },
+      )
+    if (!off && s?.aiOnly)
+      throw new UserError(
+        `Only the AI can use "${pick.name}": its SKILL.md says user-invocable: false. Hidden from the AI too, nobody could use it. Remove that line there first.`,
+        { code: 'ai-only' },
+      )
+    return pick
+  })
+
+  const changing = (current: readonly string[]) =>
+    picks.filter((p) => {
+      const kept = current.some((c) => p.words.includes(c))
+      return off ? kept : !kept && (o.restore || !p.own)
+    })
+  const names = [...new Set(picks.map((p) => p.name))]
+  const plan = [...new Set(changing(chosen).map((p) => p.name))]
+  const told = (changes: string[]) => ({
+    names,
+    off,
+    changes,
+    changesInfo: changes.map((name) => {
+      const s = list.skills.find((x) => x.name === name)
+      return { name, hides: s ? hidesThen(s, off) : {} }
+    }),
+  })
+  if (!plan.length || !o.apply)
+    return { ...view(list, chosen), ...told(plan), changed: plan.length > 0, applied: false }
+
+  let changes: string[] = []
+  await d.save((current) => {
+    // WHY: another client may have changed the list since the plan, so only what this write changes is told.
+    const now = changing(current)
+    changes = [...new Set(now.map((p) => p.name))]
+    const gone = new Set(now.flatMap((p) => p.words))
+    return off ? current.filter((c) => !gone.has(c)) : [...current, ...changes]
+  })
+  const done = changes.length > 0
+  return { ...view(await d.list(), await d.chosen()), ...told(changes), changed: done, applied: done }
 }
