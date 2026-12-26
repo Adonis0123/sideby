@@ -1239,7 +1239,7 @@ describe('the skill is part of the version (spec §3.23)', () => {
     await withFakeHome(async (h) => {
       const paths = resolvePaths(h.env)
       const env = { ...envWithChecks(h), XDG_CONFIG_HOME: h.path('.config') }
-      const pluginsDir = orcaPluginsDir(h.home, env, 'linux')
+      const pluginsDir = orcaPluginsDir(h.home, env)
       const pluginDir = join(pluginsDir, ORCA_PLUGIN_KEY)
       const hash = 'c'.repeat(64)
       await mkdir(join(pluginDir, hash), { recursive: true })
