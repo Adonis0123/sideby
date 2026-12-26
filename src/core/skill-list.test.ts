@@ -156,6 +156,8 @@ test('a skill sideby lists less in the folder is marked for Claude Code and Code
     await seedSkills(h, [
       ['app/.claude/skills', 'kept'],
       ['app/.claude/skills', 'later'],
+      ['app/.claude/skills', 'x'],
+      ['app/.agents/skills', 'x'],
       ['.claude/skills', 'work'],
       ['.codex/skills', 'work'],
     ])
@@ -166,8 +168,8 @@ test('a skill sideby lists less in the folder is marked for Claude Code and Code
       '.config/sideby/config.json',
       JSON.stringify({
         skillScopes: [{ name: 'work', paths: ['~/work'], skills: ['work'] }],
-        repoSkills: [{ root: '~/app', keep: ['kept'] }],
-        manualSkills: ['work', 'called'],
+        repoSkills: [{ root: '~/app', keep: ['kept', 'x'], collapse: { x: 'name-only' } }],
+        manualSkills: ['work', 'called', 'x'],
       }),
     )
     for (const d of ['.claude', '.codex']) await h.write(`${d}/skills/folder/SKILL.md`, skillText('called'))
@@ -181,10 +183,15 @@ test('a skill sideby lists less in the folder is marked for Claude Code and Code
       later: { state: 'on-demand', why: 'repo', invocation: '/later' },
       work: { state: 'off', why: 'scope', hides: true },
       called: { state: 'on-demand', why: 'manual', invocation: '/called', hides: true },
+      x: { state: 'on-demand', why: 'manual', invocation: '/x', hides: true },
     })
     assert.deepEqual(await of('codex'), {
       work: { state: 'off', why: 'scope', hides: true },
       called: { state: 'listed', invocation: '$called', hides: false },
+      x: { state: 'off', why: 'repo', hides: true },
     })
+    const back = await rt.skillManual({ dir: h.path('app'), names: ['x'], off: true })
+    assert.equal(back.changesInfo?.[0]?.hides.codex, true)
+    assert.equal(back.changesInfo?.[0]?.hides.claude, false)
   })
 })
