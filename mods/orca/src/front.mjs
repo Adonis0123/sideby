@@ -8,13 +8,16 @@ const CLIENT = 'app.asar.unpacked/out/cli/runtime/client.js'
 const ANSWER_MS = 2_000
 const MAX_FOCUS_TRIES = 4
 
+// WHY: Orca runs plugins in Electron or in a runtime of its own (1.4.323), which names this folder only in its environment.
+export const resourcesOf = ({ resourcesPath, env }) => resourcesPath || env.ORCA_APP_RESOURCES_PATH || ''
+
 const clients = new Map()
 export async function askOrca(method, params, onError, env = null) {
   const key = env || ''
   try {
     let client = clients.get(key)
     if (!client) {
-      const { RuntimeClient } = createRequire(import.meta.url)(join(process.resourcesPath, CLIENT))
+      const { RuntimeClient } = createRequire(import.meta.url)(join(resourcesOf(process), CLIENT))
       // WHY: the nulls keep it to the Orca this worker runs in (or its named WSL environment), ignoring ambient env vars.
       client = new RuntimeClient(undefined, ANSWER_MS, null, env || null)
       clients.set(key, client)

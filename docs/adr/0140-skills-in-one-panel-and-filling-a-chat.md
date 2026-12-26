@@ -29,7 +29,7 @@ Tried with Orca 1.4.323 on macOS on 2026-12-26, in an Orca with its own profile 
 1. **One panel, three tabs**: History, Running and Skills. `Mod+Alt+K` opens the Skills tab. The components panel is gone; everything it did stays, and an HTML search box adds the arrow keys.
 2. **Filling a Chat is a switch, off by default** (config `orca.fillChat`): at the bottom of the Skills tab, on the Panel's Orca card, and `sideby orca fill-chat on`. It exists on macOS, where it was tried. With it off, nothing of the helper is called.
 3. **The steps** (`fillChat` in `mods/orca/src/front.mjs`), any failure of which means copying:
-   1. The switch is on, read from the config at the click and again before each step. The tab in front is an Orca Chat that names its session, and the helper is already allowed. A click never asks for the permission; the tab offers a button for it.
+   1. The switch is on, read from the config at the click and again before each step. The tab in front is an Orca Chat that names its session, and the helper is already allowed. A click never asks for the permission; the tab offers a button for it. No answer about the permission is not a missing permission: the button shows only when Orca says it is not given.
    2. Orca has one window, and it shows exactly one text input. A dialog hides the input, a split shows two.
    3. The helper clicks the input, which keeps the cursor, and the same Chat must still be in front.
    4. The helper types the call and one space, with a space before it where a draft stands. Never Enter, never through the clipboard.

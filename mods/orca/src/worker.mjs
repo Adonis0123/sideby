@@ -3203,8 +3203,9 @@ export default function activate(orca) {
   async function readReady() {
     if (helperReady) return true
     const seen = await deps.askOrca('computer.permissionsStatus', {})
-    helperReady =
-      seen?.permissions?.length > 0 && seen.permissions.every(({ status }) => status === 'granted')
+    // WHY: no answer says nothing about the permission, and the panel must not ask for one that is given.
+    if (!seen?.permissions?.length) return null
+    helperReady = seen.permissions.every(({ status }) => status === 'granted')
     return helperReady
   }
   /** ADR-0140: the switch and whether Orca's helper may act; null where the switch means nothing. */
@@ -3250,6 +3251,8 @@ export default function activate(orca) {
     const folder = cwdFromWorktreeId(tabs?.worktree) || known || ''
     return {
       ...front,
+      // WHY: Orca shows a workspace but does not say its tabs; the panel says so, or every click would quietly only copy.
+      lost: Boolean(ctx?.workspaceId) && !tabs,
       ...(orcaEnv ? { orcaEnv } : {}),
       family,
       account: own?.account,
@@ -3328,9 +3331,9 @@ export default function activate(orca) {
     return newestSkills
   }
   async function answerSkills(n) {
-    const [{ folder, place, family, kind }, fill] = await Promise.all([lookFront(), readFill()])
+    const [{ folder, place, family, kind, lost }, fill] = await Promise.all([lookFront(), readFill()])
     const paste = deps.platform === 'darwin' ? '⌘V' : 'Ctrl+V'
-    const say = (list) => ({ paste, family, chat: kind === 'chat', fill, place, ...list })
+    const say = (list) => ({ paste, family, chat: kind === 'chat', fill, lost, place, ...list })
     const had = shownSkills.get(place)
     const counted = readSkills(folder).then(async ({ failed, rank, names, calls }) => {
       if (failed) return { first: failed }
@@ -3370,8 +3373,8 @@ export default function activate(orca) {
     return skillsNow()
   })
   orca.panels.handle('skills.front', async () => {
-    const [{ family, kind }, fill] = await Promise.all([lookFront(), readFill()])
-    return { family, chat: kind === 'chat', fill }
+    const [{ family, kind, lost }, fill] = await Promise.all([lookFront(), readFill()])
+    return { family, chat: kind === 'chat', fill, lost }
   })
   orca.panels.handle('skills.fill', async (input) => {
     const res = await deps.setFillChat(input?.on === true, controller.signal).catch(() => null)

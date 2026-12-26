@@ -1,6 +1,6 @@
 // ADR-0088: unit tests for the Orca worker (run via `orca plugin test mods/orca`).
 import { afterEach, assert, mockHost, mountWorker, test } from 'orca/testing'
-import { fillChat, frontOf } from './front.mjs'
+import { fillChat, frontOf, resourcesOf } from './front.mjs'
 import * as main from './worker.mjs'
 
 let activeWorker
@@ -2087,7 +2087,8 @@ test('a click types the call of the AI in front and copies it after; anywhere el
       if (method === 'session.tabs.list') return snap
       if (method === 'terminal.read') return { terminal: { tail: [] } }
       if (method === 'terminal.focus') return done.push(`focus ${params.terminal}`)
-      if (method === 'computer.permissionsStatus') return { permissions: [{ status: allowed }] }
+      if (method === 'computer.permissionsStatus')
+        return allowed ? { permissions: [{ status: allowed }] } : null
       if (method.startsWith('computer.')) return done.push(method) && null
       done.push(`type ${params.terminal} ${params.text}${params.enter || params.interrupt ? '!' : ''}`)
       if (!send) onError({ clear })
@@ -2205,6 +2206,13 @@ test('a click types the call of the AI in front and copies it after; anywhere el
   await only(orcaTab({ viewMode: 'chat' }), ['chat', 'copy /deploy '])
   const chat = { type: 'agent-session', id: 'chat_a', agent: 'codex', isActive: true, sessionId: 's1' }
   await only(chat, ['chat', 'copy $deploy '])
+  allowed = undefined
+  assert.equal(
+    (await ask('skills.fill', { on: true })).fill.ready,
+    null,
+    'no answer is not a missing permission',
+  )
+  allowed = 'denied'
   assert.deepEqual((await ask('skills.fill', { on: true })).fill, { on: true, ready: false })
   await only(chat, ['chat', 'copy $deploy '])
   allowed = 'granted'
@@ -2219,7 +2227,9 @@ test('a click types the call of the AI in front and copies it after; anywhere el
   assert.deepEqual((await ask('skills.fill', { on: false })).fill, { on: false, ready: false })
   await only(chat, ['chat', 'copy $deploy '])
   await only({ type: 'browser', id: 'web' }, ['copied', 'copy /deploy '])
+  assert.equal((await ask('skills.front')).lost, false)
   await only(null, ['copied', 'copy /deploy '])
+  assert.equal((await ask('skills.front')).lost, true, 'Orca does not say its tabs')
 
   assert.deepEqual(await click({ name: 'deploy', family: 'codex' }, 'skills.copy'), [
     'copied',
@@ -2229,6 +2239,12 @@ test('a click types the call of the AI in front and copies it after; anywhere el
     assert.deepEqual(await click({ name }), ['not-copied'])
     assert.deepEqual(await click({ name, family: 'claude' }, 'skills.copy'), ['not-copied'])
   }
+})
+
+test('Orca is found in both of its plugin runtimes (ADR-0139)', () => {
+  const env = { ORCA_APP_RESOURCES_PATH: '/Orca/Resources' }
+  assert.equal(resourcesOf({ resourcesPath: '/Electron/Resources', env: {} }), '/Electron/Resources')
+  assert.equal(resourcesOf({ resourcesPath: undefined, env }), '/Orca/Resources')
 })
 
 test('a click fills the Chat in front only while everything says so, and only again when the first is known to be lost (ADR-0140)', async () => {

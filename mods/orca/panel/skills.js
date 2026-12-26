@@ -37,6 +37,7 @@ const TEXT = {
     fillFailed: 'Could not save. Try again.',
     allowText: 'One step left: let Orca Computer Use type.',
     allow: 'Allow',
+    lost: "Can't reach Orca, so clicks only copy for now. Try updating sideby.",
     emptyTitle: 'No skills yet',
     emptyText: 'Ask your AI to write a skill, or add one with this command:',
     noMatchTitle: (q) => `No skills match “${q}”`,
@@ -76,6 +77,7 @@ const TEXT = {
     fillFailed: '没保存成功，再试一次。',
     allowText: '还差一步：允许 Orca Computer Use 输入文字。',
     allow: '去允许',
+    lost: '暂时连不上 Orca，点击只会复制。更新 sideby 后再试。',
     emptyTitle: '还没有技能',
     emptyText: '让 AI 写一个技能，或运行这条命令添加：',
     noMatchTitle: (q) => `没有找到“${q}”`,
@@ -107,7 +109,7 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, recentShut }
 
   let list = null
   /** The AI in front, whether it is in a Chat, and the switch with whether Orca's helper may act. */
-  let front = { family: '', chat: false, fill: null }
+  let front = { family: '', chat: false, fill: null, lost: false }
   let shown = false
   let picked = 0
   let timer = null
@@ -468,34 +470,36 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, recentShut }
   }
 
   function drawFoot() {
-    const { fill } = front
-    foot.hidden = !fill || !list?.ok || !list.skills.length
+    const { fill, lost } = front
+    foot.hidden = (!fill && !lost) || !list?.ok || !list.skills.length
     if (foot.hidden) return
-    const waits = fill.on && !fill.ready
+    const waits = !lost && fill?.on && fill.ready === false
+    const note = fillSay || (lost ? t.lost : '')
     const next = el(
       'div',
       { class: 'k-foot' },
-      el(
-        'button',
-        {
-          class: 'k-switch',
-          type: 'button',
-          role: 'switch',
-          'aria-checked': String(fill.on),
-          title: t.fillTip,
-          onclick: () => setFill(!front.fill.on),
-        },
-        el('span', { class: 'k-switch-text' }, t.fill),
-        el('span', { class: 'k-knob', 'aria-hidden': 'true' }),
-      ),
+      fill &&
+        el(
+          'button',
+          {
+            class: 'k-switch',
+            type: 'button',
+            role: 'switch',
+            'aria-checked': String(fill.on),
+            title: t.fillTip,
+            onclick: () => setFill(!front.fill.on),
+          },
+          el('span', { class: 'k-switch-text' }, t.fill),
+          el('span', { class: 'k-knob', 'aria-hidden': 'true' }),
+        ),
       el(
         'div',
-        { class: waits || fillSay ? 'k-fold open' : 'k-fold' },
+        { class: waits || note ? 'k-fold open' : 'k-fold' },
         el(
           'div',
           { class: 'k-fold-in k-allow' },
-          el('span', null, fillSay || t.allowText),
-          waits && !fillSay ? button(t.allow, () => void request('skills.allow').catch(() => {})) : null,
+          el('span', null, note || t.allowText),
+          waits && !note ? button(t.allow, () => void request('skills.allow').catch(() => {})) : null,
         ),
       ),
     )
@@ -530,13 +534,18 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, recentShut }
 
   function see(got) {
     if (saving || !got) return
-    const next = { family: got.family ?? front.family, chat: got.chat === true, fill: got.fill ?? null }
+    const next = {
+      family: got.family ?? front.family,
+      chat: got.chat === true,
+      fill: got.fill ?? null,
+      lost: got.lost === true,
+    }
     if (JSON.stringify(next) === JSON.stringify(front)) return
     front = next
     draw()
   }
-  function take({ family, chat, fill, ...got }) {
-    see({ family, chat, fill })
+  function take({ family, chat, fill, lost, ...got }) {
+    see({ family, chat, fill, lost })
     // WHY: a list on the screen stays when a later read fails or could not count the use, and the same list draws
     // nothing again.
     const same = got.place === undefined || got.place === list?.place
