@@ -3075,7 +3075,7 @@ mark {
   margin-bottom: 4px;
 }
 
-.k-sec + .k-flow {
+.k-item + .k-flow {
   margin-top: 10px;
   padding-top: 10px;
   border-top: 1px solid var(--sb-border);
@@ -3348,13 +3348,103 @@ mark {
 
 .k-fold.open {
   grid-template-rows: 1fr;
-  visibility: visible;
+  visibility: inherit;
   opacity: 1;
 }
 
 .k-fold-in {
   min-height: 0;
   overflow: hidden;
+}
+
+/* ADR-0143: a row, a step or the part itself, which folds away here and opens there when a skill moves. */
+.k-item {
+  display: grid;
+  grid-template: 1fr / minmax(0, 1fr);
+  transition:
+    grid-template-rows 160ms var(--sb-ease),
+    opacity 160ms var(--sb-ease);
+}
+
+.k-item.gone {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.k-item.came {
+  animation: k-came 160ms var(--sb-ease);
+}
+
+.k-item-in {
+  min-height: 0;
+}
+
+.k-item.gone > .k-item-in,
+.k-item.came > .k-item-in {
+  overflow: hidden;
+}
+
+@keyframes k-came {
+  from {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+}
+
+.k-item + .k-sec {
+  margin-top: 6px;
+}
+
+.k-item:not(:first-child) > .k-item-in > .k-sec {
+  padding-top: 6px;
+}
+
+.k-hint {
+  margin: 0;
+  padding: 4px 8px 6px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--sb-muted-fg);
+}
+
+.k-ask {
+  padding: 4px 8px 10px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--sb-fg-secondary);
+  overflow-wrap: anywhere;
+}
+
+.k-p,
+.k-bad {
+  margin: 0 0 4px;
+}
+
+.k-bad {
+  color: var(--sb-err);
+}
+
+.k-ask > .k-code {
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--sb-muted);
+  font: 11.5px var(--sb-mono);
+  user-select: all;
+}
+
+.k-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.k-done {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
 
 .k-empty {
@@ -3398,6 +3488,21 @@ mark {
 
 .k-btn:hover {
   background: var(--sb-muted);
+}
+
+.k-btn.main {
+  border-color: transparent;
+  background: var(--sb-primary);
+  color: var(--sb-primary-fg);
+}
+
+.k-btn.main:hover {
+  background: var(--sb-primary-hover);
+}
+
+.k-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
 .k-bars {
@@ -3479,6 +3584,60 @@ mark {
   outline-offset: -2px;
 }
 
+.k-eye {
+  flex: 0 0 24px;
+  display: grid;
+  place-items: center;
+  height: 24px;
+  margin-right: 2px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--sb-subtle-fg);
+  opacity: 0;
+  transition:
+    opacity 120ms var(--sb-ease),
+    background-color 120ms var(--sb-ease);
+}
+
+.k-eye:focus-visible {
+  outline: 2px solid var(--sb-ring);
+  outline-offset: -2px;
+}
+
+.k-row:hover > .k-eye,
+.k-row:has(:focus-visible) > .k-eye,
+.k-eye[aria-expanded="true"] {
+  opacity: 1;
+}
+
+button.k-eye {
+  cursor: pointer;
+}
+
+button.k-eye:hover,
+.k-eye[aria-expanded="true"] {
+  background: var(--sb-hover);
+  color: var(--sb-fg);
+}
+
+.k-eye[aria-busy] > svg {
+  animation: k-wait 900ms 200ms ease-in-out infinite alternate;
+}
+
+@keyframes k-wait {
+  to {
+    opacity: 0.3;
+  }
+}
+
+@media (hover: none) {
+  .k-eye {
+    opacity: 1;
+  }
+}
+
 .k-allow {
   display: flex;
   align-items: center;
@@ -3494,6 +3653,7 @@ mark {
 }
 @media (prefers-reduced-motion: reduce) {
   .sb-skills * {
+    animation: none;
     transition: none;
   }
 }

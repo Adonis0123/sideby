@@ -1636,6 +1636,7 @@ async function bridgeSetOrcaTarget(value, signal) {
 
 const bridgeReadFillChat = (signal) => bridgeClient.call('orca.fillChat', {}, { signal })
 const bridgeSetWorkflow = (params, signal) => bridgeSkills('skills.workflow', params, signal, 5_000)
+const bridgeSetManual = (params, signal) => bridgeSkills('skills.manual', params, signal, 5_000)
 const bridgeSetFillChat = (enabled, signal) => bridgeClient.call('orca.fillChat', { enabled }, { signal })
 async function bridgeSetOrcaAutoTag(enabled, signal) {
   const b = await bridgeClient.call('orca.autoTag', { enabled: Boolean(enabled) }, { signal })
@@ -2162,6 +2163,7 @@ let deps = {
   readFillChat: bridgeReadFillChat,
   setFillChat: bridgeSetFillChat,
   setWorkflow: bridgeSetWorkflow,
+  setManual: bridgeSetManual,
   platform: process.platform,
   tagOrcaChat: bridgeTagOrcaChat,
   launchOrcaChat: bridgeLaunchOrcaChat,
@@ -2224,6 +2226,7 @@ export function setWorkerDepsForTest(overrides) {
     readFillChat: overrides?.readFillChat ?? bridgeReadFillChat,
     setFillChat: overrides?.setFillChat ?? bridgeSetFillChat,
     setWorkflow: overrides?.setWorkflow ?? bridgeSetWorkflow,
+    setManual: overrides?.setManual ?? bridgeSetManual,
     platform: overrides?.platform ?? process.platform,
     tagOrcaChat: overrides?.tagOrcaChat ?? bridgeTagOrcaChat,
     launchOrcaChat: overrides?.launchOrcaChat ?? bridgeLaunchOrcaChat,
@@ -3436,7 +3439,10 @@ export default function activate(orca) {
         tags: tags.get(name),
         installedAt,
         installedFrom,
-        auto: !s.manual && hosts.some(([, f]) => f.state === 'listed' || f.state === 'name-only'),
+        manualBy: s.manualBy,
+        hides: s.manualBy && Object.fromEntries(hosts.map(([id, f]) => [id, f.hides === true])),
+        auto:
+          !s.manual && !s.manualBy && hosts.some(([, f]) => f.state === 'listed' || f.state === 'name-only'),
       }
     })
     const known = new Set(rows.map((s) => s.name))
@@ -3539,6 +3545,28 @@ export default function activate(orca) {
     if (!res?.ok) return { ok: false }
     shownSkills.clear()
     return skillsNow()
+  })
+  const WHY_NOT = { 'not-found': 'gone', 'ai-only': 'aiOnly' }
+  // ADR-0143: the user's own choice for one skill; `look` only says which AIs it would hide it from, `undo` takes the
+  // last one back, also where the skill is gone since.
+  orca.panels.handle('skills.manual', async (input) => {
+    const name = typeof input?.name === 'string' ? input.name : ''
+    if (!name) return { ok: false, why: '' }
+    const { folder } = await lookFront()
+    const what = { names: [name], off: input.off === true, apply: input.look !== true }
+    const res = await deps
+      .setManual(
+        { ...what, ...(folder ? { cwd: folder } : {}), ...(input.undo === true ? { restore: true } : {}) },
+        controller.signal,
+      )
+      .catch(() => null)
+    if (!res?.ok) return { ok: false, why: res?.unsupported ? 'old' : (WHY_NOT[res?.code] ?? '') }
+    if (input.look === true) {
+      const hides = res.data?.changesInfo?.find((s) => s.name === name)?.hides
+      return { ok: true, ...(hides ? { hides } : {}) }
+    }
+    shownSkills.clear()
+    return { ok: true, changed: res.data?.changed !== false, list: await skillsNow() }
   })
   orca.panels.handle('skills.front', async () => {
     const [front, fill] = await Promise.all([lookFront(), readFill()])
