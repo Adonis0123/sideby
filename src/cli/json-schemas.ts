@@ -55,27 +55,28 @@ const NetworkProbeStatus = Type.Union([
 
 /** One Pending Decision of Unattended Mode (spec §3.37). */
 /** ADR-0135: in the hint file as written; in `skills list` only with names that were found. */
+const SkillSteps = {
+  nodes: Type.Array(
+    Type.Object({
+      label: Type.String({ description: 'What the user is doing (at most 60 characters).' }),
+      scene: Type.Optional(Type.String({ description: 'The row of `scenes` it belongs to.' })),
+      skills: Type.Array(Str, { description: 'Names of the skills to use there.' }),
+    }),
+  ),
+}
+const SkillBranch = Type.Object({
+  branch: Str,
+  steps: Type.Array(Type.Object({ step: Type.Number(), ...SkillSteps })),
+})
+/** ADR-0141: as a file may write it; sideby numbers the steps itself where it does not. */
+const SkillBranchFile = Type.Object({
+  branch: Type.Optional(Str),
+  steps: Type.Array(Type.Object({ step: Type.Optional(Type.Number()), ...SkillSteps })),
+})
 const SkillGuide = {
   flowIntro: Type.Optional(Type.String({ description: 'One line on how to read the flow.' })),
   flow: Type.Optional(
-    Type.Array(
-      Type.Object({
-        branch: Str,
-        steps: Type.Array(
-          Type.Object({
-            step: Type.Number(),
-            nodes: Type.Array(
-              Type.Object({
-                label: Type.String({ description: 'What the user is doing (at most 60 characters).' }),
-                scene: Type.Optional(Type.String({ description: 'The row of `scenes` it belongs to.' })),
-                skills: Type.Array(Str, { description: 'Names of the skills to use there.' }),
-              }),
-            ),
-          }),
-        ),
-      }),
-      { description: 'How the user works, step by step, in display order.' },
-    ),
+    Type.Array(SkillBranch, { description: 'How the user works, step by step, in display order.' }),
   ),
   scenes: Type.Optional(
     Type.Array(Type.Object({ name: Str, skills: Type.Array(Str), note: Type.Optional(Str) }), {
@@ -3340,6 +3341,9 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
         Type.String({ description: 'What to call the flow among the workflows (at most 60 characters).' }),
       ),
       ...SkillGuide,
+      flow: Type.Optional(
+        Type.Array(SkillBranchFile, { description: 'How the user works, step by step, in display order.' }),
+      ),
     },
     {
       title: '<config dir>/skill-hints.json',
@@ -3366,14 +3370,16 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
   'skill-workflow': Type.Object(
     {
       schemaVersion: Version,
-      name: Type.String({ description: 'What to call it (at most 60 characters).' }),
+      name: Type.Optional(
+        Type.String({ description: 'What to call it (at most 60 characters); without it, its id.' }),
+      ),
       flowIntro: SkillGuide.flowIntro,
-      flow: SkillGuide.flow,
+      flow: Type.Array(SkillBranchFile, { minItems: 1, description: 'The steps, in display order.' }),
     },
     {
       title: '<config dir>/workflows/<id>.json',
       description:
-        'ADR-0141, spec §3.61: a workflow of your own, one file each, which you or any tool may write; sideby only reads it. The file name (lowercase letters, digits and dashes) is its id.',
+        'ADR-0141, spec §3.61: a workflow of your own, one file each, which you or any tool may write; sideby only reads it. The file name (lowercase letters, digits and dashes; not `auto` or `mine`) is its id.',
     },
   ),
   'skills-list': Type.Object(

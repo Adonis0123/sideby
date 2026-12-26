@@ -63,7 +63,6 @@
       "items": {
         "type": "object",
         "required": [
-          "branch",
           "steps"
         ],
         "properties": {
@@ -75,7 +74,6 @@
             "items": {
               "type": "object",
               "required": [
-                "step",
                 "nodes"
               ],
               "properties": {

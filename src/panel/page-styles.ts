@@ -1360,6 +1360,7 @@ ${UI_CSS}
    reserves its bold width, so picking a tab never moves the ones after it. */
 .pages { margin: 4px 0 24px; }
 /* Skills page (spec §3.61, ADR-0135). */
+.skp-flow-slot{display:contents}
 .skp-flow{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
 .skp-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 .skp-chips .chip b { color: var(--text); font-variant-numeric: tabular-nums; }

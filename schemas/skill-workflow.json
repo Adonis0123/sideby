@@ -4,7 +4,7 @@
   "type": "object",
   "required": [
     "schemaVersion",
-    "name"
+    "flow"
   ],
   "properties": {
     "schemaVersion": {
@@ -13,7 +13,7 @@
     },
     "name": {
       "type": "string",
-      "description": "What to call it (at most 60 characters)."
+      "description": "What to call it (at most 60 characters); without it, its id."
     },
     "flowIntro": {
       "type": "string",
@@ -24,7 +24,6 @@
       "items": {
         "type": "object",
         "required": [
-          "branch",
           "steps"
         ],
         "properties": {
@@ -36,7 +35,6 @@
             "items": {
               "type": "object",
               "required": [
-                "step",
                 "nodes"
               ],
               "properties": {
@@ -75,7 +73,8 @@
           }
         }
       },
-      "description": "How the user works, step by step, in display order."
+      "minItems": 1,
+      "description": "The steps, in display order."
     },
     "_notice": {
       "type": "object",
@@ -141,5 +140,5 @@
     }
   },
   "title": "<config dir>/workflows/<id>.json",
-  "description": "ADR-0141, spec §3.61: a workflow of your own, one file each, which you or any tool may write; sideby only reads it. The file name (lowercase letters, digits and dashes) is its id."
+  "description": "ADR-0141, spec §3.61: a workflow of your own, one file each, which you or any tool may write; sideby only reads it. The file name (lowercase letters, digits and dashes; not `auto` or `mine`) is its id."
 }

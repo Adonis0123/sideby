@@ -854,7 +854,13 @@ export interface Runtime {
    */
   skillList(o: { dir: string; family?: string; account?: string; all?: boolean }): Promise<SkillList>
   /** The workflows usable in `dir`; with `id` (or `auto`) what choosing it changes, and with `apply` config `skillWorkflow` (ADR-0141). */
-  skillWorkflow(o: { dir: string; id?: string; apply?: boolean }): Promise<SkillWorkflowChoice>
+  skillWorkflow(o: {
+    dir: string
+    id?: string
+    apply?: boolean
+    /** An undo: the choice before may be one that holds nothing in `dir`. */
+    restore?: boolean
+  }): Promise<SkillWorkflowChoice>
   /**
    * ADR-0136: calls the skill `name` in these sessions (spec §3.62) by typing the Host's own call and Enter into each
    * one's Orca terminal. Without `apply` only the plan. `known` is the listing the user picked from; `orca` replaces
@@ -4287,7 +4293,7 @@ export async function createRuntime(
       const now = { workflows, ...(current ? { current } : {}), ...(chosen ? { chosen } : {}) }
       if (o.id === undefined) return { ...now, changed: false, applied: false }
       const to = o.id === 'auto' ? undefined : o.id
-      if (to && !workflows.some((w) => w.id === to))
+      if (to && !o.restore && !workflows.some((w) => w.id === to))
         throw new UserError(
           `There is no workflow "${to}" here. ${
             workflows.length
@@ -4298,7 +4304,8 @@ export async function createRuntime(
         )
       const changed = to !== chosen
       if (!changed || !o.apply) return { ...now, to: o.id, changed, applied: false }
-      await editSkillWorkflow(paths.configFile, to)
+      // WHY: another client may have chosen since; an undo goes back to what this write replaced.
+      const { before, changed: wrote } = await editSkillWorkflow(paths.configFile, to)
       config.skillWorkflow = to
       const after = (await rt.skillList({ dir: o.dir })).workflow
       return {
@@ -4306,9 +4313,9 @@ export async function createRuntime(
         ...(after ? { current: after } : {}),
         ...(to ? { chosen: to } : {}),
         to: o.id,
-        previous: chosen ?? 'auto',
-        changed,
-        applied: true,
+        ...(wrote ? { previous: before ?? 'auto' } : {}),
+        changed: wrote,
+        applied: wrote,
       }
     },
     async skillSend({ caller, known, orca, ...o }) {

@@ -118,7 +118,7 @@ const STAYS = ['filling', 'no-answer', 'not-copied', 'replaced']
 const outdated = (say, since) =>
   !say || STAYS.includes(say) ? say : Date.now() - since < DOUBLE_MS ? 'replaced' : null
 
-export function createSkillsView({ el, svgIcon, morph, request, zh, kept }) {
+export function createSkillsView({ el, svgIcon, morph, request, zh, opened, mostUsed }) {
   const t = TEXT[zh ? 'zh' : 'en']
   const dayForm = new Intl.DateTimeFormat(zh ? 'zh-CN' : 'en-US', { month: 'short', day: 'numeric' })
   const dayOf = (iso) => {
@@ -206,7 +206,11 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, kept }) {
 
   const hits = () => {
     const q = input.value.trim()
-    return list?.ok && q ? findSkills(list.skills, q) : []
+    if (!list?.ok || !q) return []
+    // WHY: a step is found by the name it is shown with, also where that is a translation.
+    const as = (tag) => (t.words[tag] ? [tag, t.words[tag]] : [tag])
+    const rows = mine() ? list.skills : list.skills.map((s) => ({ ...s, tags: (s.tags ?? []).flatMap(as) }))
+    return findSkills(rows, q)
   }
   function search(q) {
     input.value = q
@@ -368,7 +372,7 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, kept }) {
 
   /** ADR-0141: one part of the list under a heading that folds it; how it was left is kept. */
   function part(key, title, count, dflt, body) {
-    const isOpen = kept(key) ?? dflt
+    const isOpen = opened(key) ?? dflt
     return el(
       'section',
       { class: 'k-sec', key: `part ${key}` },
@@ -382,7 +386,7 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, kept }) {
             type: 'button',
             'aria-expanded': String(isOpen),
             onclick: press(() => {
-              kept(key, !isOpen)
+              opened(key, !isOpen)
               draw()
             }),
           },
@@ -398,8 +402,8 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, kept }) {
   const flow = (names) =>
     list.flow.map((b, bi) =>
       part(
-        `${list.workflow} ${b.branch}`,
-        said1(b.branch, mine()),
+        JSON.stringify([list.workflow, b.branch]),
+        b.branch ? said1(b.branch, mine()) : (t.words.Steps ?? 'Steps'),
         b.steps.reduce((n, nodes) => n + nodes.length, 0),
         bi === 0,
         b.steps.map((nodes, si) => {
@@ -431,25 +435,27 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, kept }) {
   }
   function chooser() {
     const all = list.workflows ?? []
-    if (all.length < 2 && !chooseSay) return null
+    const intro = chooseSay || list.flowIntro
+    if (all.length < 2 && !intro) return null
     const now = choosing || list.workflow
     return el(
       'div',
       { class: 'k-flow', key: 'workflow' },
-      el(
-        'label',
-        { class: 'k-pick' },
-        el('span', null, t.workflow),
+      all.length > 1 &&
         el(
-          'select',
-          { onchange: (ev) => void choose(ev.target.value) },
-          all.map((w) =>
-            el('option', { value: w.id, selected: w.id === now }, said1(w.name, w.own && w.id !== 'mine')),
+          'label',
+          { class: 'k-pick' },
+          el('span', null, t.workflow),
+          el(
+            'select',
+            { onchange: (ev) => void choose(ev.target.value) },
+            all.map((w) =>
+              el('option', { value: w.id, selected: w.id === now }, said1(w.name, w.own && w.id !== 'mine')),
+            ),
           ),
+          el('span', { class: 'k-chev' }, svgIcon('chevDown', 12)),
         ),
-        el('span', { class: 'k-chev' }, svgIcon('chevDown', 12)),
-      ),
-      chooseSay || list.flowIntro ? el('p', { class: 'k-intro' }, chooseSay || list.flowIntro) : null,
+      intro ? el('p', { class: 'k-intro' }, intro) : null,
     )
   }
 
@@ -457,14 +463,15 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, kept }) {
     const names = new Map(list.skills.map((s) => [s.name, s]))
     // WHY: the counts can come after the list, and a part that grows in above the others would push them down.
     if (list.ranked)
-      kept(
-        'used names',
+      mostUsed(
         list.skills
           .filter((s) => s.used)
           .slice(0, MOST_USED)
           .map((s) => s.name),
       )
-    const used = (kept('used names') ?? []).map((k) => names.get(k)).filter(Boolean)
+    const used = mostUsed()
+      .map((k) => names.get(k))
+      .filter(Boolean)
     const card = (rows) => el('div', { class: 'k-card' }, rows)
     if (!list.flow.length && !used.length)
       return el(
@@ -629,7 +636,8 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, kept }) {
     // WHY: a list on the screen stays when a later read fails or could not count the use, and the same list draws
     // nothing again.
     const same = got.place === undefined || got.place === list?.place
-    if (list?.ok && same && (!got.ok || (list.ranked && !got.ranked))) return
+    const uncounted = list?.ranked && !got.ranked && got.workflow === list.workflow
+    if (list?.ok && same && (!got.ok || uncounted)) return
     if (JSON.stringify(got) === JSON.stringify(list)) return
     list = got
     draw()

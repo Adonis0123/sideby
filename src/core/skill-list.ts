@@ -283,6 +283,8 @@ async function readWorkflows(dir: string, show: (p: string) => string, problems:
         const { flow = [], flowIntro } = parseGuide(j)
         if (!flow.length) return bad('it has no "flow"')
         const id = WORKFLOW_FILE.exec(file)![1]!
+        if (id === HINT_WORKFLOW)
+          return bad(`"${id}" stands for the "flow" of skill-hints.json; give the file another name`)
         if (id === 'auto') return bad('"auto" stands for the one sideby picks; give the file another name')
         return {
           id,
@@ -634,7 +636,7 @@ export async function listSkills(o: SkillListInput): Promise<SkillList> {
   )
   const { flow: hintFlow = [], flowIntro, scenes } = hints
   const own: SkillWorkflow[] = [
-    ...(hintFlow.length && !files.some((w) => w.id === HINT_WORKFLOW)
+    ...(hintFlow.length
       ? [
           {
             id: HINT_WORKFLOW,
@@ -647,14 +649,19 @@ export async function listSkills(o: SkillListInput): Promise<SkillList> {
       : []),
     ...files,
   ]
-  const usable = skills.filter((s) =>
-    Object.values(s.families).some((f) => f.invocation && f.state !== 'off'),
+  // ADR-0141: a step holds only what can be called here, or a workflow would count and show empty steps.
+  const usable = new Set(
+    skills
+      .filter((s) =>
+        Object.entries(s.families).some(
+          ([id, f]) =>
+            (o.all || !o.only || id === o.only) && f.invocation && f.state !== 'off' && f.state !== 'missing',
+        ),
+      )
+      .map((s) => s.name),
   )
-  const offered = offeredWorkflows(
-    own,
-    usable.map((s) => s.name),
-    (g) => guideOf(g, found),
-  )
+  const callable = new Map([...found].filter(([, name]) => usable.has(name)))
+  const offered = offeredWorkflows(own, [...usable], (g) => guideOf(g, callable))
   // WHY: a chosen workflow may hold nothing in this folder and be right in the next, so the choice itself stays.
   const current = offered.find((w) => w.id === o.workflow) ?? offered[0]
   return {

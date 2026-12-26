@@ -7112,12 +7112,13 @@ async function cmdSkillsWorkflow(a: ParsedArgs, io: Io): Promise<number> {
     json(io, { action: 'workflow', ...r })
     return waits ? EXIT_PREVIEW : 0
   }
+  const where = dir ? ` --dir '${dir.replaceAll("'", "'\\''")}'` : ''
   const nameOf = (x: string | undefined) =>
     x && x !== 'auto' ? (r.workflows.find((w) => w.id === x)?.name ?? x) : 'the one sideby picks'
   if (id && r.applied) io.out(`${c.green('✓')} Your skills now show ${nameOf(id)}.`)
   else if (waits) {
     io.out(`Show another workflow with your skills: ${nameOf(r.chosen)} → ${nameOf(id)}`)
-    io.out(c.cyan(`Run \`sideby skills workflow ${id} --yes\` to save.`))
+    io.out(c.cyan(`Run \`sideby skills workflow ${id}${where} --yes\` to save.`))
   } else if (id) io.out(`Your skills already show ${nameOf(id)}.`)
   else if (!r.workflows.length)
     io.out(
@@ -7129,7 +7130,7 @@ async function cmdSkillsWorkflow(a: ParsedArgs, io: Io): Promise<number> {
       io.out(
         `${w.id === r.current ? c.green('●') : ' '} ${w.id.padEnd(wide)}  ${w.name}${c.dim(` · ${w.skills} ${w.skills === 1 ? 'skill' : 'skills'}${w.own ? ' · yours' : ''}`)}`,
       )
-    io.out(c.dim('Switch: sideby skills workflow <id> --yes'))
+    io.out(c.dim(`Switch: sideby skills workflow <id>${where} --yes`))
   }
   return waits ? EXIT_PREVIEW : 0
 }

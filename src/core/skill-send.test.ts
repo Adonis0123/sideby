@@ -245,6 +245,12 @@ describe('sendSkill (ADR-0136)', () => {
       ['codex', 'empty', codex()],
       ['codex', 'unreadable', codex('›')],
       ['codex', 'empty', [RULE, '› Ask Codex to do anything', RULE, '  model · ~/app']],
+      ['codex', 'typed', [RULE, '› Ask Codex to do anything', '', '  a draft', RULE, '  model · ~/app']],
+      ['codex', 'typed', ['› Ask Codex to do anything', '  a draft', '', '  model · ~/app']],
+      ['codex', 'typed', [RULE, '› Ask Codex to do anything', '  a · b', '  c', RULE, '  model · ~/app']],
+      ['codex', 'typed', ['› Ask Codex to do anything', '  a · b', '  model · ~/app']],
+      ['codex', 'typed', [RULE, '› Ask Codex to do anything', '  ⠓⠑⠇⠇⠕', RULE, '  model · ~/app']],
+      ['codex', 'typed', ['› Ask Codex to do anything', '  ⠓⠑⠇⠇⠕', '  model · ~/app']],
       [
         'codex',
         'typed',

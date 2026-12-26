@@ -2216,6 +2216,13 @@ test('a click types the call of the AI in front and copies it after; anywhere el
   assert.deepEqual((await ask('skills.fill', { on: true })).fill, { on: true, ready: false })
   await only(chat, ['chat', 'copy $deploy'])
   allowed = 'granted'
+  fillOn = false
+  done.length = 0
+  snap = inFront(chat)
+  await ask('skills.front')
+  await new Promise((r) => setImmediate(r))
+  assert.ok(!done.includes('computer.getAppState'), 'turned off elsewhere, the window is not looked at')
+  fillOn = true
   await only(chat, ['chat', 'computer.getAppState', 'computer.listWindows', 'copy $deploy'])
   snap = { ...inFront(chat), worktree: 'folder:unknown' }
   assert.deepEqual(await click(), ['chat', 'copy $deploy'], 'the folder of the project is not known yet')

@@ -155,7 +155,7 @@ export function offeredWorkflows(
 ): SkillWorkflow[] {
   const kept = (w: SkillWorkflow) => ({ ...w, flow: only({ flow: w.flow }).flow ?? [] })
   const mine = own.map(kept).filter((w) => w.flow.length)
-  const taken = new Set(own.map((w) => w.id))
+  const taken = new Set(mine.map((w) => w.id))
   const common = kept({ id: 'common', name: 'Idea to ship', own: false, flow: commonFlow(names) })
   const packs = PACKS.flatMap((p) => {
     const w = kept({

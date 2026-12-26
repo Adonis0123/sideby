@@ -3028,7 +3028,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         const id = optString(body, 'id')
         if (!id) throw new HttpError(400, '"id" is required')
         const rt = await getRuntime()
-        return rt.skillWorkflow({ dir: rt.paths.home, id, apply: true })
+        return rt.skillWorkflow({ dir: rt.paths.home, id, apply: true, restore: body.undo === true })
       },
     },
     '/api/skills/usage': {

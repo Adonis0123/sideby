@@ -8009,6 +8009,7 @@ function skillToolbar() {
   })
   const chips = h('div', { class: 'skp-chips' })
   const list = h('div', { class: 'skp-list' })
+  const flow = h('span', { class: 'skp-flow-slot' })
   sl.els = {
     lang,
     q,
@@ -8022,8 +8023,10 @@ function skillToolbar() {
       { class: 'toolbar' },
       h('label', { class: 'search' }, icon('search', 'search-ic'), q),
       fam,
-      skillFlowPick(),
+      flow,
     ),
+    flow,
+    flowSig: '',
   }
 }
 // ADR-0141: the choice is one for every list; this page has no steps itself, so it says where they show.
@@ -8036,28 +8039,28 @@ function skillFlowPick() {
   const pick = selectMenu({ class: 'tb-select', 'aria-label': t('skp.workflow') })
   pick.replaceChildren(...all.map((w) => h('option', { value: w.id }, skillFlowName(w))))
   pick.value = sl.data.workflow
-  pick.addEventListener('change', () => saveSkillFlow(pick.value, sl.data.workflow))
+  pick.addEventListener('change', () => saveSkillFlow(pick.value))
   return h('label', { class: 'skp-flow small muted', title: t('skp.workflowTip') }, t('skp.workflow'), pick)
 }
-async function saveSkillFlow(id, before) {
+async function saveSkillFlow(id, undo = false) {
   const nameOf = (x) => {
     const w = sl.data.workflows.find((y) => y.id === x)
     return w ? skillFlowName(w) : x
   }
   try {
-    const r = await api('/api/skills/workflow', { id })
-    sl.data = { ...sl.data, workflow: r.current ?? id }
+    const r = await api('/api/skills/workflow', { id, undo })
+    sl.data = { ...sl.data, workflow: r.current, workflows: r.workflows }
     toast(t('skp.workflowOn', { name: nameOf(sl.data.workflow) }), {
       kind: 'ok',
       key: 'skill-flow',
-      ...(before && before !== id
-        ? { duration: 10000, action: { label: t('toast.undo'), run: () => saveSkillFlow(before, null) } }
+      ...(!undo && r.applied
+        ? { duration: 10000, action: { label: t('toast.undo'), run: () => saveSkillFlow(r.previous, true) } }
         : {}),
     })
   } catch (e) {
     toast(t('skp.workflowFailed', { msg: e.message }), { kind: 'fail', key: 'skill-flow' })
   }
-  sl.els = null
+  if (sl.els) sl.els.flowSig = ''
   renderSkillsPage()
 }
 function skillCallsOf(s) {
@@ -8254,6 +8257,12 @@ function renderSkillsPage() {
     order: sl.order,
     now: Date.now(),
   })
+  const flowSig = JSON.stringify([d.workflow, d.workflows ?? []])
+  if (sl.els.flowSig !== flowSig) {
+    sl.els.flowSig = flowSig
+    const pick = skillFlowPick()
+    setKids(sl.els.flow, pick ? [pick] : [])
+  }
   const { chips, list, bar } = sl.els
   const shown = ['all', 'usable', 'manual', 'recent', 'untried'].filter(
     (f) =>

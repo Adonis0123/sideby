@@ -92,9 +92,20 @@ export const SKILL_HOSTS: readonly SkillHostRow[] = [
       if (!anyTurn && says(lines, 'esc to interrupt')) return 'busy'
       const at = lines.findLastIndex((l) => /^›/.test(l))
       // WHY: a rule closes the input in a window that has room for it.
-      const under = lines.slice(at + 1).filter((l) => !LINE.test(l))
+      const below = lines.slice(at + 1)
+      const rule = below.findLastIndex((l) => LINE.test(l))
+      const end = rule < 0 ? below.findLastIndex((l) => / · [~/]/.test(l)) : rule
+      const under = below.filter((l) => !LINE.test(l))
       if (under.some((l) => /^\S/.test(l)) || CODEX_ESC.test(under.join(' '))) return 'unreadable'
-      if (lines[at] === '› Ask Codex to do anything') return 'empty'
+      // WHY: a draft may begin with the words of the hint, and then its next lines stand
+      // under them, before the rule or, in a small window, the line with the model.
+      const inside = screen.slice(at + 1, at + 1 + (end < 0 ? below.length : end))
+      // WHY: braille can be a draft too: where a rule closes the input no dots drift, elsewhere three in a row are text.
+      const more =
+        below.slice(0, inside.length).some((l) => l) ||
+        [screen[at] ?? '', ...inside].some((l) => /[\u2801-\u28ff]{3}/.test(l)) ||
+        (rule >= 0 && inside.some((l) => l.trim()))
+      if (lines[at] === '› Ask Codex to do anything') return more ? 'typed' : 'empty'
       return /^› (?!\d+\. )\S/.test(lines[at] ?? '') ? 'typed' : 'unreadable'
     },
   },

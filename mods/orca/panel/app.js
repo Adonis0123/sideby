@@ -964,7 +964,10 @@ function loadPrefs() {
       mode: raw.mode === 'live' ? 'live' : 'history',
       skills: raw.skills === true,
       /** ADR-0141: which parts of the Skills list are open, by part, and the names used most last time. */
-      skillsKept: raw.skillsKept && typeof raw.skillsKept === 'object' ? raw.skillsKept : {},
+      skillsOpen: Object.fromEntries(
+        Object.entries(raw.skillsOpen ?? {}).filter(([, open]) => typeof open === 'boolean'),
+      ),
+      skillsUsed: Array.isArray(raw.skillsUsed) ? raw.skillsUsed : [],
       /** Whether rows had follow-up skills last time: then a line is kept for them before they are read. */
       chips: raw.chips !== false,
       liveScope: ['all', 'here', 'attn', 'new'].includes(raw.liveScope) ? raw.liveScope : 'all',
@@ -985,7 +988,8 @@ function loadPrefs() {
     return {
       mode: 'history',
       skills: false,
-      skillsKept: {},
+      skillsOpen: {},
+      skillsUsed: [],
       chips: true,
       liveScope: 'all',
       since: '30d',
@@ -1683,12 +1687,19 @@ function buildShell() {
     morph,
     request: (name, params) => orca.plugin.request(name, params),
     zh: ZH,
-    kept: (key, value) => {
-      if (value !== undefined && JSON.stringify(value) !== JSON.stringify(prefs.skillsKept[key])) {
-        prefs.skillsKept[key] = value
+    opened: (key, open) => {
+      if (open !== undefined) {
+        prefs.skillsOpen[key] = open
         savePrefs()
       }
-      return prefs.skillsKept[key]
+      return prefs.skillsOpen[key]
+    },
+    mostUsed: (names) => {
+      if (names && names.join() !== prefs.skillsUsed.join()) {
+        prefs.skillsUsed = names
+        savePrefs()
+      }
+      return prefs.skillsUsed
     },
   })
   root.replaceChildren(

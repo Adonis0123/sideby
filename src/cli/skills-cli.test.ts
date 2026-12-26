@@ -7,6 +7,7 @@ import { describe, it } from 'node:test'
 import { Value } from 'typebox/value'
 import { diffSnapshots, snapshot, withFakeHome } from '../../testing/index.ts'
 import { seedSkills } from '../families/shared/skill-test-helpers.ts'
+import { createRuntime } from '../runtime.ts'
 import { runMain } from './cli-test-helpers.ts'
 import { OUTPUT_SCHEMAS } from './json-schemas.ts'
 
@@ -146,6 +147,10 @@ it('sideby skills workflow previews, saves only its config key, and falls back w
       JSON.stringify({ schemaVersion: 1, name: 'Write an article', flow: flow('draft') }),
     )
     await h.write('.config/sideby/workflows/broken.json', '{ no')
+    await h.write(
+      '.config/sideby/workflows/mine.json',
+      JSON.stringify({ schemaVersion: 1, flow: flow('gone') }),
+    )
     await h.write('.config/sideby/config.json', JSON.stringify({ panel: { language: 'zh' } }))
     const run = async (...args: string[]) => {
       const r = await runMain(['skills', ...args, '--json'], { env: h.env, cwd: h.path('app') })
@@ -172,6 +177,15 @@ it('sideby skills workflow previews, saves only its config key, and falls back w
     assert.deepEqual([list.workflow, list.flow], ['article', flow('draft')])
     assert.match(list.problems.join(), /broken\.json is not used: it is not valid JSON/)
     assert.equal((await run('list', '--dir', h.home)).json.workflow, 'mine')
+
+    const rt = await createRuntime({ env: h.env })
+    await rt.skillWorkflow({ dir: h.home, id: 'common', apply: true })
+    await assert.rejects(
+      rt.skillWorkflow({ dir: h.home, id: 'article', apply: true }),
+      /no workflow "article"/,
+    )
+    const back = await rt.skillWorkflow({ dir: h.home, id: 'article', apply: true, restore: true })
+    assert.deepEqual([back.chosen, back.current], ['article', 'mine'])
 
     await run('workflow', 'auto', '--yes')
     assert.equal(

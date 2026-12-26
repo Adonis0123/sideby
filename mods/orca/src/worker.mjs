@@ -3339,12 +3339,17 @@ export default function activate(orca) {
     return { on, ready: on ? await readReady() : helperReady }
   }
 
+  const fillsChats = async () =>
+    (await deps.readFillChat(controller.signal).catch(() => null))?.data?.fillChat === true
+
   let warmed = false
   // WHY: the helper's first look at Orca's window takes over a second, and a first click must not wait for it.
-  function warmUp({ kind }, fill) {
+  async function warmUp({ kind }, fill) {
     if (warmed || kind !== 'chat' || !fill?.on || !fill.ready) return
     warmed = true
-    void deps.askOrca('computer.getAppState', { app: `pid:${process.ppid}`, noScreenshot: true })
+    // WHY: `fill` may be a minute old, and the user may have turned it off since in the Panel or the CLI.
+    warmed = await fillsChats()
+    if (warmed) void deps.askOrca('computer.getAppState', { app: `pid:${process.ppid}`, noScreenshot: true })
   }
 
   /** ADR-0139: what is in front right now, the AI in it, and the folder of the workspace in front. */
@@ -3466,6 +3471,8 @@ export default function activate(orca) {
   // change. Only the last request counts, so a slow folder never shows in the workspace the user went on to, and an
   // order without the use counts never takes the place of one with them.
   let skillsAsked = 0
+  // WHY: a history index that cannot count for a while must not hold back a list that changed.
+  const usedAt = new Map()
   let newestSkills = null
   const skillsNow = () => {
     newestSkills = answerSkills(++skillsAsked)
@@ -3473,7 +3480,7 @@ export default function activate(orca) {
   }
   async function answerSkills(n) {
     const [front, fill] = await Promise.all([lookFront(), readFill()])
-    warmUp(front, fill)
+    void warmUp(front, fill)
     const { folder, place, family, kind, cutOff } = front
     const paste = deps.platform === 'darwin' ? '⌘V' : 'Ctrl+V'
     const say = (list) => ({ paste, family, chat: kind === 'chat', fill, cutOff, place, ...list })
@@ -3490,11 +3497,16 @@ export default function activate(orca) {
         .then((res) => (res?.ok && res.data?.known !== false ? (res.data?.calls ?? {}) : null))
         .catch(() => null)
       const last = used.then((u) => {
-        const list = rank(u)
-        if (!list.ranked) return list
-        shownSkills.delete(place)
-        shownSkills.set(place, list)
-        if (shownSkills.size > MAX_SKILL_FOLDERS) shownSkills.delete(shownSkills.keys().next().value)
+        const list = rank(u ?? usedAt.get(place) ?? null)
+        if (!list.ranked || n !== skillsAsked) return list
+        for (const [kept, value] of [
+          [shownSkills, list],
+          [usedAt, u ?? usedAt.get(place)],
+        ]) {
+          kept.delete(place)
+          kept.set(place, value)
+          if (kept.size > MAX_SKILL_FOLDERS) kept.delete(kept.keys().next().value)
+        }
         return list
       })
       const wait = new Promise((done) => setTimeout(done, USAGE_WAIT_MS).unref?.())
@@ -3528,7 +3540,7 @@ export default function activate(orca) {
   })
   orca.panels.handle('skills.front', async () => {
     const [front, fill] = await Promise.all([lookFront(), readFill()])
-    warmUp(front, fill)
+    void warmUp(front, fill)
     const { family, kind, cutOff } = front
     return { family, chat: kind === 'chat', fill, cutOff }
   })
@@ -3587,8 +3599,7 @@ export default function activate(orca) {
   const tick = () => setTimeout(() => disposed || orca.panels.post('skills.tick', {}), TICK_MS)
   let filled = {}
   // WHY: the switch may have been turned off anywhere a moment ago, so it is read from the config, and no answer is off.
-  const fillsNow = async () =>
-    (await deps.readFillChat(controller.signal).catch(() => null))?.data?.fillChat === true
+  const fillsNow = async () => await fillsChats()
   async function fillSkill(call, front) {
     const before = filled.session === front.session ? filled.call : ''
     filled = { session: front.session, call }
