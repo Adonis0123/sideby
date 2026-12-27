@@ -1,0 +1,270 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sideby/orca-plugin.json",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "action"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "action": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "status"
+        },
+        {
+          "type": "string",
+          "const": "install"
+        },
+        {
+          "type": "string",
+          "const": "update"
+        },
+        {
+          "type": "string",
+          "const": "uninstall"
+        },
+        {
+          "type": "string",
+          "const": "open"
+        }
+      ]
+    },
+    "applied": {
+      "type": "boolean"
+    },
+    "status": {
+      "type": "string"
+    },
+    "installed": {
+      "type": "boolean"
+    },
+    "version": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "currentVersion": {
+      "type": "string"
+    },
+    "targetVersion": {
+      "type": "string"
+    },
+    "outdated": {
+      "type": "boolean"
+    },
+    "sourceMoved": {
+      "type": "boolean"
+    },
+    "orcaAvailable": {
+      "type": "boolean"
+    },
+    "alreadyInstalled": {
+      "type": "boolean"
+    },
+    "opened": {
+      "type": "boolean"
+    },
+    "installCommand": {
+      "type": "string"
+    },
+    "updateCommand": {
+      "type": "string"
+    },
+    "command": {
+      "type": "string"
+    },
+    "approveCommand": {
+      "type": "string"
+    },
+    "details": {
+      "type": "string"
+    },
+    "message": {
+      "type": "string"
+    },
+    "approval": {
+      "type": "object",
+      "properties": {
+        "pluginKey": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "sourcePath": {
+          "type": "string"
+        },
+        "approvalFingerprint": {
+          "type": "string"
+        },
+        "grants": {
+          "type": "object",
+          "required": [
+            "capabilities"
+          ],
+          "properties": {
+            "execution": {
+              "type": "string"
+            },
+            "executionDescription": {
+              "type": "string"
+            },
+            "capabilities": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "contributions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "kind",
+                  "name"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "growth": {
+          "type": "object",
+          "properties": {
+            "execution": {
+              "type": "string"
+            },
+            "capabilities": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "contributions": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "repositoryMoved": {
+          "type": "object",
+          "required": [
+            "from",
+            "to"
+          ],
+          "properties": {
+            "from": {
+              "type": "string"
+            },
+            "to": {
+              "type": "string"
+            }
+          }
+        },
+        "why": {
+          "type": "string"
+        },
+        "details": {
+          "type": "string"
+        }
+      }
+    },
+    "_notice": {
+      "type": "object",
+      "properties": {
+        "update": {
+          "type": "object",
+          "required": [
+            "current",
+            "latest",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "current": {
+              "type": "string"
+            },
+            "latest": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "Run it after the user agrees: it shows the plan and exits 10; then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        },
+        "skill": {
+          "type": "object",
+          "required": [
+            "installed",
+            "current",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "installed": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The skill's version; null when it has none."
+            },
+            "current": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "`sideby update`, which updates the skill with sideby: run it after the user agrees; it shows the plan and exits 10, then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "description": "Not the answer to the task: mention it briefly afterwards and offer to update."
+    }
+  },
+  "title": "sideby orca plugin --json"
+}

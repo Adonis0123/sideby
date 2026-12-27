@@ -8490,6 +8490,376 @@ async function cmdOrcaLaunchLink(a: ParsedArgs, io: Io, extra: string | undefine
   return 0
 }
 
+function printOrcaApprovalLines(
+  io: Io,
+  approval: import('../core/orca-plugin.ts').OrcaPluginApprovalInfo | undefined,
+): void {
+  if (!approval) return
+  if (approval.repositoryMoved) {
+    io.out(`  source moved: ${approval.repositoryMoved.from} -> ${approval.repositoryMoved.to}`)
+  }
+  if (approval.growth) {
+    const g = approval.growth
+    if (g.execution) io.out(`  new execution level: ${g.execution}`)
+    if (g.capabilities?.length) io.out(`  new capabilities: ${g.capabilities.join(', ')}`)
+    if (g.contributions?.length) io.out(`  new contributions: ${g.contributions.join(', ')}`)
+  }
+  if (approval.grants) {
+    const gr = approval.grants
+    if (gr.execution) {
+      io.out(
+        gr.executionDescription
+          ? `  execution: ${gr.execution} (${gr.executionDescription})`
+          : `  execution: ${gr.execution}`,
+      )
+    }
+    for (const cap of gr.capabilities) {
+      io.out(cap.description ? `  capability: ${cap.kind} — ${cap.description}` : `  capability: ${cap.kind}`)
+    }
+  }
+  if (approval.sourcePath) io.out(`  source: ${approval.sourcePath}`)
+  if (approval.approvalFingerprint) io.out(c.dim(`  fingerprint: ${approval.approvalFingerprint}`))
+}
+
+/** WHY: CLI entry for `sideby orca plugin [status|install|update|uninstall|open]` with exit-10 permission preview (ADR-0119). */
+async function cmdOrcaPlugin(
+  a: ParsedArgs,
+  io: Io,
+  arg1: string | undefined,
+  extra: string[],
+): Promise<number> {
+  if (extra.length || a.flags.has('ids-stdin') || a.flags.has('dry-run')) {
+    throw new UsageError(
+      'usage: sideby orca plugin [status|install|update|uninstall|open] [--yes] [--approve <fp>] [--json]',
+    )
+  }
+  const action = (arg1 ?? 'status') as string
+  if (!['status', 'install', 'update', 'uninstall', 'open'].includes(action)) {
+    throw new UsageError(
+      `unknown \`sideby orca plugin\` action "${action}"; use status, install, update, uninstall, or open`,
+    )
+  }
+  const asJson = a.flags.has('json')
+  const yes = a.flags.has('yes')
+  const approveRaw = a.flags.get('approve')
+  const approve = typeof approveRaw === 'string' && approveRaw.trim() ? approveRaw.trim() : undefined
+  const rt = await createRuntime()
+  const home = rt.paths.home
+  const [op, { clearOrcaPluginNotice, ownPackageDir }, { packageVersion }] = await Promise.all([
+    import('../core/orca-plugin.ts'),
+    import('../core/update.ts'),
+    import('../core/version.ts'),
+  ])
+  const pkgVer = packageVersion()
+  const packageDir = await ownPackageDir().catch(() => undefined)
+
+  if (action === 'status') {
+    const st = await op.orcaPluginStatus(home, process.env, pkgVer, {
+      ...(packageDir ? { packageDir } : {}),
+      fast: true,
+    })
+    if (asJson) {
+      json(io, { schemaVersion: 1, action: 'status', currentVersion: pkgVer, ...st })
+      return 0
+    }
+    if (st.installed) {
+      const pver = st.version ?? 'unknown'
+      if (st.sourceMoved) {
+        io.out(
+          c.yellow(
+            `Orca plugin (sideby-sessions): ${pver} (source folder moved; run \`sideby orca plugin install\` to review permissions and reconnect)`,
+          ),
+        )
+      } else if (st.outdated) {
+        io.out(
+          c.yellow(
+            `Orca plugin (sideby-sessions): ${pver} (behind sideby ${pkgVer}; syncs automatically or run \`sideby orca plugin update --yes\`)`,
+          ),
+        )
+      } else {
+        io.out(`Orca plugin (sideby-sessions): ${pver} (installed and auto-syncs with sideby)`)
+      }
+    } else if (st.orcaAvailable) {
+      io.out(
+        c.cyan(
+          'Orca plugin (sideby-sessions): not installed (run `sideby orca plugin install` to review permissions and install)',
+        ),
+      )
+    } else {
+      io.out('Orca plugin (sideby-sessions): not installed (Orca CLI not detected)')
+    }
+    return 0
+  }
+
+  if (action === 'open') {
+    const r = await op.openOrcaPlugin(home, process.env)
+    if (asJson) {
+      if (!r.opened) {
+        json(io, {
+          schemaVersion: 1,
+          error: r.message ?? 'could not open Orca plugin',
+          code: 'orca-plugin-open-failed',
+        })
+        return 1
+      }
+      json(io, { schemaVersion: 1, action: 'open', opened: true })
+      return 0
+    }
+    if (!r.opened) {
+      io.err(r.message ?? 'could not open Orca plugin')
+      return 1
+    }
+    io.out('Opened sideby Sessions in Orca.')
+    return 0
+  }
+
+  if (action === 'uninstall') {
+    const st = await op.orcaPluginStatus(home, process.env, pkgVer, {
+      ...(packageDir ? { packageDir } : {}),
+      fast: true,
+    })
+    if (!st.installed) {
+      if (asJson) {
+        json(io, {
+          schemaVersion: 1,
+          action: 'uninstall',
+          applied: false,
+          status: 'not-installed',
+          message: 'Orca sideby-sessions plugin is not installed',
+        })
+      } else {
+        io.out('Orca plugin (sideby-sessions) is not installed.')
+      }
+      return 0
+    }
+    if (!yes) {
+      if (asJson) {
+        json(io, {
+          schemaVersion: 1,
+          action: 'uninstall',
+          applied: false,
+          status: 'uninstall-ready',
+          installed: true,
+          version: st.version ?? null,
+          message:
+            'Will remove local.sideby-sessions and its Orca plugin preferences (accounts, sessions, and history stay untouched). Re-run with --yes to remove.',
+        })
+      } else {
+        io.out(
+          `Will remove the Orca sideby-sessions plugin (${st.version ?? 'installed'}) and its saved Orca preferences.`,
+        )
+        io.out(c.dim('  Your accounts, sessions, and history stay untouched.'))
+        io.out('Run `sideby orca plugin uninstall --yes` to remove.')
+      }
+      return EXIT_PREVIEW
+    }
+    const r = await op.uninstallOrcaPlugin(home, process.env)
+    if (r.status === 'uninstalled') await clearOrcaPluginNotice(rt.paths)
+    if (asJson) {
+      if (r.status === 'failed') {
+        json(io, { schemaVersion: 1, error: r.message, code: 'orca-plugin-failed' })
+        return 1
+      }
+      json(io, { schemaVersion: 1, action: 'uninstall', applied: r.status === 'uninstalled', ...r })
+      return 0
+    }
+    if (r.status === 'failed') {
+      io.err(r.message)
+      return 1
+    }
+    io.out(`${c.green('✓')} ${r.message}.`)
+    return 0
+  }
+
+  if (action === 'install') {
+    if (!packageDir) throw new UserError('could not locate the sideby package directory')
+    if (approve && !op.isValidOrcaApproveFingerprint(approve)) {
+      throw new UsageError('invalid `--approve` fingerprint')
+    }
+    if (!yes) {
+      const preview = await op.previewOrcaPluginInstall(home, process.env, { packageDir })
+      if (preview.status === 'already-installed') {
+        if (asJson) {
+          json(io, {
+            schemaVersion: 1,
+            action: 'install',
+            applied: false,
+            alreadyInstalled: true,
+            ...preview,
+          })
+        } else {
+          io.out(`${preview.message}.`)
+        }
+        return 0
+      }
+      if (preview.status === 'approval-required') {
+        if (asJson) {
+          json(io, { schemaVersion: 1, action: 'install', applied: false, ...preview })
+        } else {
+          io.out('Orca asks you to review permissions before installing sideby-sessions:')
+          printOrcaApprovalLines(io, preview.approval)
+          io.out(
+            c.dim(
+              '  After installing, future sideby updates stay in sync automatically unless permissions expand.',
+            ),
+          )
+          io.out(
+            preview.approval?.approvalFingerprint
+              ? `Run \`sideby orca plugin install --approve ${preview.approval.approvalFingerprint} --yes\` (or \`sideby orca plugin install --yes\`) to approve and install.`
+              : 'Run `sideby orca plugin install --yes` to approve and install.',
+          )
+        }
+        return EXIT_PREVIEW
+      }
+      if (asJson) {
+        json(io, { schemaVersion: 1, error: preview.message, code: 'orca-plugin-failed' })
+      } else {
+        io.err(preview.message)
+      }
+      return 1
+    }
+    const r = await op.applyOrcaPluginInstall(home, process.env, {
+      packageDir,
+      ...(approve ? { fingerprint: approve } : {}),
+    })
+    if (r.status === 'installed' || r.status === 'already-installed') {
+      await clearOrcaPluginNotice(rt.paths)
+      if (asJson) {
+        json(io, { schemaVersion: 1, action: 'install', applied: r.status === 'installed', ...r })
+      } else {
+        io.out(`${c.green('✓')} ${r.message}. Future sideby updates will keep it in sync automatically.`)
+      }
+      return 0
+    }
+    if (r.status === 'approval-required') {
+      if (asJson) {
+        json(io, { schemaVersion: 1, action: 'install', applied: false, ...r })
+      } else {
+        io.out(r.message)
+        printOrcaApprovalLines(io, r.approval)
+        if (r.approval?.approvalFingerprint) {
+          io.out(
+            `Run \`sideby orca plugin install --approve ${r.approval.approvalFingerprint} --yes\` to approve and install.`,
+          )
+        }
+      }
+      return EXIT_PREVIEW
+    }
+    if (asJson) {
+      json(io, { schemaVersion: 1, error: r.message, code: 'orca-plugin-failed' })
+    } else {
+      io.err(r.message)
+    }
+    return 1
+  }
+
+  // WHY: `sideby orca plugin update` previews before `--yes`, and stops at exit 10 if Orca asks for expanded permissions (ADR-0119).
+  if (approve && !op.isValidOrcaApproveFingerprint(approve)) {
+    throw new UsageError('invalid `--approve` fingerprint')
+  }
+  const st = await op.orcaPluginStatus(home, process.env, pkgVer, {
+    ...(packageDir ? { packageDir } : {}),
+    fast: true,
+  })
+  if (!st.installed) {
+    const msg = 'Orca sideby-sessions plugin is not installed; run `sideby orca plugin install` first'
+    if (asJson) json(io, { schemaVersion: 1, error: msg, code: 'not-installed' })
+    else io.err(msg)
+    return 1
+  }
+  if (st.sourceMoved) {
+    const msg =
+      'Orca sideby-sessions plugin points to another sideby folder; run `sideby orca plugin install` to review permissions and reconnect'
+    if (asJson) {
+      json(io, {
+        schemaVersion: 1,
+        action: 'update',
+        applied: false,
+        status: 'source-moved',
+        version: st.version ?? null,
+        targetVersion: pkgVer,
+        command: st.installCommand,
+        message: msg,
+      })
+    } else {
+      io.err(msg)
+    }
+    return 1
+  }
+  if (!yes) {
+    if (!st.outdated) {
+      const msg = st.version
+        ? `Orca sideby-sessions plugin is already at ${st.version}`
+        : 'Orca sideby-sessions plugin is already up to date'
+      if (asJson) {
+        json(io, {
+          schemaVersion: 1,
+          action: 'update',
+          applied: false,
+          status: 'up-to-date',
+          version: st.version ?? null,
+          targetVersion: pkgVer,
+          message: msg,
+        })
+      } else {
+        io.out(`${msg}.`)
+      }
+      return 0
+    }
+    const msg = `Will update Orca sideby-sessions plugin from ${st.version ?? 'older version'} to ${pkgVer}`
+    if (asJson) {
+      json(io, {
+        schemaVersion: 1,
+        action: 'update',
+        applied: false,
+        status: 'update-available',
+        version: st.version ?? null,
+        targetVersion: pkgVer,
+        command: st.updateCommand,
+        message: msg,
+      })
+    } else {
+      io.out(`${msg}.`)
+      io.out('Run `sideby orca plugin update --yes` to update.')
+    }
+    return EXIT_PREVIEW
+  }
+  const r = await op.applyOrcaPluginUpdate(home, process.env, {
+    ...(packageDir ? { packageDir } : {}),
+    targetVersion: pkgVer,
+    ...(approve ? { fingerprint: approve } : {}),
+  })
+  if (r.status === 'updated' || r.status === 'up-to-date') {
+    await clearOrcaPluginNotice(rt.paths)
+    if (asJson) {
+      json(io, { schemaVersion: 1, action: 'update', applied: r.status === 'updated', ...r })
+    } else {
+      io.out(`${c.green('✓')} ${r.message}.`)
+    }
+    return 0
+  }
+  if (r.status === 'approval-required') {
+    if (asJson) {
+      json(io, { schemaVersion: 1, action: 'update', applied: false, ...r })
+    } else {
+      io.out(r.message)
+      printOrcaApprovalLines(io, r.approval)
+      if (r.approval?.approvalFingerprint) {
+        io.out(
+          `Run \`sideby orca plugin update --approve ${r.approval.approvalFingerprint} --yes\` to approve and update.`,
+        )
+      }
+    }
+    return EXIT_PREVIEW
+  }
+  if (asJson) {
+    json(io, { schemaVersion: 1, error: r.message, code: 'orca-plugin-failed' })
+  } else {
+    io.err(r.message)
+  }
+  return 1
+}
+
 /**
  * `sideby orca status|setup|teardown|target|tag|chats` (ADR-0096): manage Orca Antigravity Chat routing and labels.
  */
@@ -8499,6 +8869,7 @@ export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
   const sub = rawSub ?? 'status'
   if (sub === 'open') return cmdOrcaOpen(a, io, arg1, extra)
   if (sub === 'launch-link') return cmdOrcaLaunchLink(a, io, arg1 ?? extra[0])
+  if (sub === 'plugin') return cmdOrcaPlugin(a, io, arg1, extra)
   const asJson = a.flags.has('json')
   const yes = a.flags.has('yes')
   const idsStdin = a.flags.has('ids-stdin')
@@ -8595,22 +8966,22 @@ export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
       if (pluginSummary.sourceMoved && pluginSummary.installCommand) {
         io.out(
           c.yellow(
-            `Orca plugin (sideby-sessions): ${pver} (source folder moved; review permissions and run \`${pluginSummary.installCommand}\`)`,
+            `Orca plugin (sideby-sessions): ${pver} (source folder moved; run \`sideby orca plugin install\` to review permissions and reconnect)`,
           ),
         )
       } else if (pluginSummary.outdated) {
         io.out(
           c.yellow(
-            `Orca plugin (sideby-sessions): ${pver} (behind sideby ${pkgVer}; run \`${pluginSummary.updateCommand ?? 'orca plugin update local.sideby-sessions'}\` or \`sideby update --yes\`)`,
+            `Orca plugin (sideby-sessions): ${pver} (behind sideby ${pkgVer}; syncs automatically or run \`sideby orca plugin update --yes\`)`,
           ),
         )
       } else {
-        io.out(`Orca plugin (sideby-sessions): ${pver}`)
+        io.out(`Orca plugin (sideby-sessions): ${pver} (auto-syncs with sideby)`)
       }
-    } else if (st.orca.orcaInstalled && pluginSummary.installCommand) {
+    } else if ((pluginSummary.orcaAvailable || st.orca.orcaInstalled) && pluginSummary.installCommand) {
       io.out(
         c.cyan(
-          `Orca plugin (sideby-sessions): not installed (run \`${pluginSummary.installCommand}\`, then approve in Orca)`,
+          'Orca plugin (sideby-sessions): not installed (run `sideby orca plugin install` to review permissions and install)',
         ),
       )
     }

@@ -613,27 +613,27 @@ export const orcaPluginBehind = (plan: OrcaPluginUpdatePlan | null): OrcaPluginB
       }
     : null
 
-/** WHY: daily TTY reminder when Auto Update is off or the plugin source moved (ADR-0119). */
+/** WHY: daily TTY reminder only when the plugin source moved and cannot auto-sync (ADR-0119). */
 export function orcaPluginNoticeLine(
   cache: UpdateCache,
   current: string,
-  config: UpdateSettings,
+  _config: UpdateSettings,
   orca: OrcaPluginBehind | null,
   now: Date,
 ): string | null {
-  if (!orca || (config.update?.auto === true && orca.canRun)) return null
+  if (!orca || orca.canRun) return null
   if (cache.orcaPlugin && !cache.orcaPlugin.ok && !cache.orcaPlugin.shown) return null
   const n = cache.orcaPluginNotified
   if (n && n.version === current && age(n.at, now) < NOTICE_INTERVAL_MS) return null
   if (orca.sourceMoved)
-    return `the Orca sideby-sessions plugin points to another folder (installed ${orca.installed ?? 'unknown'}, this sideby is ${current}) · run \`sideby update\` to see the reinstall command`
-  return `the Orca sideby-sessions plugin is for ${orca.installed ?? 'an older sideby'} (this sideby is ${current}) · run \`sideby update\``
+    return `the Orca sideby-sessions plugin points to another folder (installed ${orca.installed ?? 'unknown'}, this sideby is ${current}) · run \`sideby orca plugin install\` to reconnect`
+  return `the Orca sideby-sessions plugin is for ${orca.installed ?? 'an older sideby'} (this sideby is ${current}) · run \`sideby orca plugin update\``
 }
 
 /**
- * WHY: Auto Update catch-up predicate for an installed Orca plugin behind a current CLI (ADR-0119).
- * Retries transient failures (e.g. Orca closed) after an hour; waits a day for the same version when
- * Orca requested explicit `--approve`, and retries immediately when a newer CLI version lands.
+ * WHY: default-on local catch-up predicate for an installed same-source Orca plugin behind the running CLI (ADR-0119).
+ * Uses zero network and never passes `--approve`; waits when CLI Auto Update will upgrade both together, retries
+ * transient failures (e.g. Orca closed) after an hour, and waits a day for the same version on `approval-required`.
  */
 export function orcaPluginAutoPending(
   cache: UpdateCache,
@@ -642,7 +642,8 @@ export function orcaPluginAutoPending(
   orca: OrcaPluginBehind | null,
   now: Date,
 ): boolean {
-  if (config.update?.auto !== true || !orca?.canRun || isNewer(cache.latest, current)) return false
+  if (!orca?.canRun) return false
+  if (config.update?.auto === true && isNewer(cache.latest, current)) return false
   const op = cache.orcaPlugin
   if (op && !op.ok && (!op.to || op.to === current)) {
     const waitMs =
@@ -1368,9 +1369,14 @@ async function resolvePostInstallPackageDir(d: UpdateDeps, method: InstallMethod
   return method.packageDir
 }
 
+/** WHY: clears cached Orca plugin warnings after an explicit install, update, or uninstall (ADR-0119). */
+export async function clearOrcaPluginNotice(paths: Paths): Promise<void> {
+  await updateUpdateCache(paths, { orcaPlugin: undefined, orcaPluginAuto: undefined }).catch(() => {})
+}
+
 /**
- * WHY: Orca plugin catch-up half of Auto Update (ADR-0119): when the CLI is already current (e.g. upgraded
- * externally or after an earlier refresh failed while Orca was closed), refresh an outdated installed plugin.
+ * WHY: default-on local catch-up sync for an installed Orca plugin behind the running CLI (ADR-0119):
+ * after external CLI upgrades or an earlier refresh while Orca was closed, refreshes without `--approve`.
  */
 export async function orcaPluginAutoSync(
   paths: Paths,
@@ -1385,10 +1391,9 @@ export async function orcaPluginAutoSync(
   const plan = await orcaPluginUpdatePlan(paths.home, current, env, {
     packageDir: method.packageDir,
   }).catch(() => null)
-  // WHY: persist source-moved when Auto Update is on so repeated --json calls do not keep spawning update-check (ADR-0119).
+  // WHY: persist source-moved so repeated `--json` calls do not keep spawning update-check (ADR-0119).
   if (
-    config.update?.auto === true &&
-    !isNewer(cache.latest, current) &&
+    !(config.update?.auto === true && isNewer(cache.latest, current)) &&
     plan?.outdated &&
     plan.sourceMoved &&
     !plan.canRun

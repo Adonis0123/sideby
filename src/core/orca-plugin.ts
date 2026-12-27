@@ -52,11 +52,48 @@ export interface OrcaPluginUpdatePlan {
   reason?: string
 }
 
+export interface OrcaPluginGrantCapability {
+  kind: string
+  description?: string
+}
+
+export interface OrcaPluginGrantContribution {
+  kind: string
+  name: string
+  detail?: string
+}
+
+export interface OrcaPluginGrants {
+  execution?: string
+  executionDescription?: string
+  capabilities: OrcaPluginGrantCapability[]
+  contributions?: OrcaPluginGrantContribution[]
+}
+
+export interface OrcaPluginGrowth {
+  execution?: string
+  capabilities?: string[]
+  contributions?: string[]
+}
+
+export interface OrcaPluginApprovalInfo {
+  pluginKey?: string
+  version?: string
+  sourcePath?: string
+  approvalFingerprint?: string
+  grants?: OrcaPluginGrants
+  growth?: OrcaPluginGrowth
+  repositoryMoved?: { from: string; to: string }
+  why?: string
+  details?: string
+}
+
 export interface OrcaPluginStatus {
   installed: boolean
   version?: string | null
   outdated: boolean
   sourceMoved?: boolean
+  orcaAvailable?: boolean
   installCommand?: string
   updateCommand?: string
 }
@@ -67,6 +104,30 @@ export interface OrcaPluginRefreshResult {
   message?: string
   command?: string
   details?: string
+}
+
+export interface OrcaPluginActionResult {
+  status:
+    | 'approval-required'
+    | 'installed'
+    | 'already-installed'
+    | 'updated'
+    | 'up-to-date'
+    | 'uninstalled'
+    | 'not-installed'
+    | 'source-moved'
+    | 'failed'
+  version?: string
+  message: string
+  command?: string
+  approveCommand?: string
+  approval?: OrcaPluginApprovalInfo
+  details?: string
+}
+
+export interface OrcaPluginOpenResult {
+  opened: boolean
+  message?: string
 }
 
 let cachedKernelWsl: boolean | undefined
@@ -242,14 +303,15 @@ export async function readInstalledOrcaPlugin(
   const native = await readPluginInDir(nativeDir)
   if (native.installed) return native
   const mount = resolveWslMount(home, env, platform, opts)
-  if (!mount) return native
-  // WHY: on WSL, WSL orcad sets ORCA_USER_DATA_PATH=~/.orca without a plugin service; plugins live in Windows Orca (ADR-0119).
-  if (env.ORCA_USER_DATA_PATH?.trim() && env.ORCA_WSL_ORCAD_HOST !== '1') {
-    const xdgNative = await readPluginInDir(
-      join(env.XDG_CONFIG_HOME || join(home, '.config'), 'orca', 'plugins'),
-    )
-    if (xdgNative.installed) return xdgNative
+  // WHY: Orca terminals/orcad may set ORCA_USER_DATA_PATH=~/.orca while Desktop stores plugins in the OS default dir; on a real WSL orcad host plugins live in Windows Orca instead (ADR-0119).
+  if (env.ORCA_USER_DATA_PATH?.trim() && !(mount && env.ORCA_WSL_ORCAD_HOST === '1')) {
+    const defaultDir = orcaPluginsDir(home, { ...env, ORCA_USER_DATA_PATH: undefined }, platform)
+    if (defaultDir !== nativeDir) {
+      const fallback = await readPluginInDir(defaultDir)
+      if (fallback.installed) return fallback
+    }
   }
+  if (!mount) return native
   const winDir = await windowsOrcaPluginsDir(mount, opts)
   if (!winDir) return { installed: false }
   return readPluginInDir(winDir, 'windows-wsl')
@@ -268,8 +330,13 @@ async function normalizedPath(p: string): Promise<string> {
   return realpath(p).catch(() => p)
 }
 
-function quoteInstallPath(p: string, preferSingle: boolean): string {
+function quoteInstallPath(
+  p: string,
+  preferSingle: boolean,
+  platform: NodeJS.Platform = process.platform,
+): string {
   if (preferSingle && !p.includes("'")) return `'${p}'`
+  if (platform === 'win32' && !p.includes('"')) return `"${p}"`
   return JSON.stringify(p)
 }
 
@@ -323,7 +390,51 @@ export async function orcaPluginInstallCommand(
     if (distro) return `orca.exe plugin install ${quoteInstallPath(linuxToWslUnc(modsDir, distro), true)}`
   }
   const cli = cliNameFor(platform)
-  return `${cli} plugin install ${quoteInstallPath(modsDir, false)}`
+  return `${cli} plugin install ${quoteInstallPath(modsDir, false, platform)}`
+}
+
+async function detectOrcaAvailable(
+  home: string,
+  env: Env,
+  platform: NodeJS.Platform,
+  opts: OrcaWslOptions,
+): Promise<boolean> {
+  if (platform === 'darwin') {
+    if (await which('orca', env)) return true
+    return isExecutableFile(ORCA_APP_CLI)
+  }
+  if (platform === 'win32') {
+    return Boolean(await resolveOrcaCli(env, platform))
+  }
+  if (platform === 'linux') {
+    const mount = resolveWslMount(home, env, platform, opts)
+    if (mount) {
+      if (await which('orca.exe', env)) return true
+      if (opts.fast && !opts.winExec) {
+        const usersDir = join(mount, 'c', 'Users')
+        const users = await readdir(usersDir).catch(() => [] as string[])
+        for (const user of users) {
+          if (WIN_SYSTEM_USERS.has(user.toLowerCase())) continue
+          const cli = join(
+            usersDir,
+            user,
+            'AppData',
+            'Local',
+            'Programs',
+            'orca',
+            'resources',
+            'bin',
+            'orca.exe',
+          )
+          if (await isExecutableFile(cli)) return true
+        }
+      } else if (await resolveWindowsOrcaCliFromWsl(env, mount, opts.winExec)) {
+        return true
+      }
+    }
+    return Boolean(await which('orca-ide', env))
+  }
+  return false
 }
 
 /** Summarizes the Orca plugin's installed state, drift, and ready-to-run install/update command (ADR-0119). */
@@ -336,12 +447,16 @@ export async function orcaPluginStatus(
   const platform = opts.platform ?? process.platform
   const installed = await readInstalledOrcaPlugin(home, env, platform, opts)
   if (!installed.installed) {
-    const installCommand = opts.packageDir
-      ? await orcaPluginInstallCommand(opts.packageDir, home, env, platform, opts)
-      : undefined
+    const [installCommand, orcaAvailable] = await Promise.all([
+      opts.packageDir
+        ? orcaPluginInstallCommand(opts.packageDir, home, env, platform, opts)
+        : Promise.resolve(undefined),
+      detectOrcaAvailable(home, env, platform, opts),
+    ])
     return {
       installed: false,
       outdated: false,
+      orcaAvailable,
       ...(installCommand ? { installCommand } : {}),
     }
   }
@@ -359,13 +474,15 @@ export async function orcaPluginStatus(
       version: installed.version ?? null,
       outdated,
       sourceMoved: true,
-      installCommand: `${cli} plugin install ${quoteInstallPath(mismatch.expected, installed.host === 'windows-wsl')}`,
+      orcaAvailable: true,
+      installCommand: `${cli} plugin install ${quoteInstallPath(mismatch.expected, installed.host === 'windows-wsl', platform)}`,
     }
   }
   return {
     installed: true,
     version: installed.version ?? null,
     outdated,
+    orcaAvailable: true,
     ...(outdated ? { updateCommand: `${cli} plugin update ${ORCA_PLUGIN_KEY}` } : {}),
   }
 }
@@ -389,7 +506,7 @@ export async function orcaPluginUpdatePlan(
   const outdated = isOrcaPluginOutdated(installed, target)
   const cli = cliNameFor(platform, installed.host)
   if (mismatch) {
-    const installCmd = `${cli} plugin install ${quoteInstallPath(mismatch.expected, installed.host === 'windows-wsl')}`
+    const installCmd = `${cli} plugin install ${quoteInstallPath(mismatch.expected, installed.host === 'windows-wsl', platform)}`
     return {
       installed: installed.version ?? null,
       target,
@@ -476,6 +593,136 @@ function formatApprovalDetails(data: Record<string, unknown> | undefined): strin
   }
   if (typeof data.why === 'string' && data.why.trim()) parts.push(data.why.trim())
   return parts.length ? parts.join('; ') : undefined
+}
+
+function parseApprovalData(data: Record<string, unknown> | undefined): OrcaPluginApprovalInfo {
+  if (!data) return {}
+  const fp =
+    typeof data.approvalFingerprint === 'string' && APPROVE_FP_RE.test(data.approvalFingerprint.trim())
+      ? data.approvalFingerprint.trim()
+      : undefined
+  const pluginKey =
+    typeof data.pluginKey === 'string' && data.pluginKey.trim() ? data.pluginKey.trim() : undefined
+  const version = typeof data.version === 'string' && data.version.trim() ? data.version.trim() : undefined
+  const srcObj = data.source as { path?: unknown } | undefined
+  const sourcePath = typeof srcObj?.path === 'string' && srcObj.path.trim() ? srcObj.path.trim() : undefined
+  const grantsRaw = data.grants as
+    | {
+        execution?: unknown
+        executionDescription?: unknown
+        capabilities?: unknown[]
+        contributions?: unknown[]
+      }
+    | undefined
+  let grants: OrcaPluginGrants | undefined
+  if (grantsRaw && typeof grantsRaw === 'object') {
+    const capabilities: OrcaPluginGrantCapability[] = []
+    if (Array.isArray(grantsRaw.capabilities)) {
+      for (const c of grantsRaw.capabilities) {
+        if (typeof c === 'string' && c.trim()) capabilities.push({ kind: c.trim() })
+        else if (c && typeof c === 'object' && typeof (c as { kind?: unknown }).kind === 'string') {
+          const obj = c as { kind: string; description?: unknown }
+          capabilities.push({
+            kind: obj.kind.trim(),
+            ...(typeof obj.description === 'string' && obj.description.trim()
+              ? { description: obj.description.trim() }
+              : {}),
+          })
+        }
+      }
+    }
+    const contributions: OrcaPluginGrantContribution[] = []
+    if (Array.isArray(grantsRaw.contributions)) {
+      for (const c of grantsRaw.contributions) {
+        if (!c || typeof c !== 'object') continue
+        const obj = c as { kind?: unknown; name?: unknown; detail?: unknown }
+        if (typeof obj.kind === 'string' && typeof obj.name === 'string') {
+          contributions.push({
+            kind: obj.kind.trim(),
+            name: obj.name.trim(),
+            ...(typeof obj.detail === 'string' && obj.detail.trim() ? { detail: obj.detail.trim() } : {}),
+          })
+        }
+      }
+    }
+    const execution =
+      typeof grantsRaw.execution === 'string' && grantsRaw.execution.trim()
+        ? grantsRaw.execution.trim()
+        : undefined
+    const executionDescription =
+      typeof grantsRaw.executionDescription === 'string' && grantsRaw.executionDescription.trim()
+        ? grantsRaw.executionDescription.trim()
+        : undefined
+    if (execution || capabilities.length || contributions.length) {
+      grants = {
+        ...(execution ? { execution } : {}),
+        ...(executionDescription ? { executionDescription } : {}),
+        capabilities,
+        ...(contributions.length ? { contributions } : {}),
+      }
+    }
+  }
+  const updateRaw = data.update as
+    | {
+        growth?: { execution?: unknown; capabilities?: unknown[]; contributions?: unknown[] }
+        repositoryMoved?: { from?: unknown; to?: unknown }
+      }
+    | undefined
+  let growth: OrcaPluginGrowth | undefined
+  if (updateRaw?.growth) {
+    const g = updateRaw.growth
+    const execLvl = typeof g.execution === 'string' && g.execution.trim() ? g.execution.trim() : undefined
+    const caps = Array.isArray(g.capabilities)
+      ? g.capabilities
+          .map((c) =>
+            typeof c === 'string'
+              ? c.trim()
+              : typeof (c as { kind?: unknown })?.kind === 'string'
+                ? (c as { kind: string }).kind.trim()
+                : '',
+          )
+          .filter(Boolean)
+      : []
+    const contribs = Array.isArray(g.contributions)
+      ? g.contributions
+          .map((c) => {
+            const obj = c as { kind?: unknown; name?: unknown }
+            return typeof obj?.kind === 'string' && typeof obj?.name === 'string'
+              ? `${obj.kind} "${obj.name}"`
+              : ''
+          })
+          .filter(Boolean)
+      : []
+    if (execLvl || caps.length || contribs.length) {
+      growth = {
+        ...(execLvl ? { execution: execLvl } : {}),
+        ...(caps.length ? { capabilities: caps } : {}),
+        ...(contribs.length ? { contributions: contribs } : {}),
+      }
+    }
+  }
+  const movedRaw = updateRaw?.repositoryMoved
+  const repositoryMoved =
+    typeof movedRaw?.from === 'string' && typeof movedRaw?.to === 'string'
+      ? { from: movedRaw.from, to: movedRaw.to }
+      : undefined
+  const why = typeof data.why === 'string' && data.why.trim() ? data.why.trim() : undefined
+  const details = formatApprovalDetails(data)
+  return {
+    ...(pluginKey ? { pluginKey } : {}),
+    ...(version ? { version } : {}),
+    ...(sourcePath ? { sourcePath } : {}),
+    ...(fp ? { approvalFingerprint: fp } : {}),
+    ...(grants ? { grants } : {}),
+    ...(growth ? { growth } : {}),
+    ...(repositoryMoved ? { repositoryMoved } : {}),
+    ...(why ? { why } : {}),
+    ...(details ? { details } : {}),
+  }
+}
+
+export function isValidOrcaApproveFingerprint(fp: string): boolean {
+  return APPROVE_FP_RE.test(fp.trim())
 }
 
 /** Parses `orca plugin update local.sideby-sessions --json` output into a structured refresh result (ADR-0119). */
@@ -717,7 +964,7 @@ export async function refreshOrcaPlugin(
     ...(opts.winExec ? { winExec: opts.winExec } : {}),
   })
   if (mismatch) {
-    const command = `${cliName} plugin install ${quoteInstallPath(mismatch.expected, windowsFromWsl)}`
+    const command = `${cliName} plugin install ${quoteInstallPath(mismatch.expected, windowsFromWsl, platform)}`
     const details = `source moved: ${mismatch.recorded} -> ${mismatch.expected}`
     return {
       status: 'source-moved',
@@ -756,12 +1003,11 @@ export async function refreshOrcaPlugin(
     const afterVersion = parsed.version ?? after.version ?? undefined
     if (
       opts.targetVersion &&
-      afterVersion &&
-      isOrcaPluginOutdated({ installed: true, version: afterVersion }, opts.targetVersion)
+      isOrcaPluginOutdated({ installed: true, version: afterVersion ?? null }, opts.targetVersion)
     ) {
       return {
         status: 'failed',
-        message: `Orca sideby-sessions plugin is still at ${afterVersion} (expected ${opts.targetVersion}); check its installed source with \`${cliName} plugin list\``,
+        message: `Orca sideby-sessions plugin is still at ${afterVersion ?? 'an unknown version'} (expected ${opts.targetVersion}); check its installed source with \`${cliName} plugin list\``,
       }
     }
     if (parsed.status === 'updated' && installed.contentHash && after.contentHash === installed.contentHash) {
@@ -775,4 +1021,588 @@ export async function refreshOrcaPlugin(
     }
   }
   return parsed
+}
+
+export interface OrcaPluginExecOptions extends OrcaWslOptions {
+  platform?: NodeJS.Platform
+  packageDir?: string
+  targetVersion?: string
+  fingerprint?: string
+  findOrca?: (env: Env) => Promise<string | null>
+  exec?: (
+    file: string,
+    args: readonly string[],
+    env: Env,
+  ) => Promise<{ code: number; stdout?: string; stderr?: string; output?: string }>
+}
+
+function firstErrorDetail(
+  errObj: { code?: unknown; message?: unknown } | undefined,
+  code: number,
+  stdout: string,
+  stderr: string,
+): string {
+  const errCode = typeof errObj?.code === 'string' ? errObj.code : ''
+  const base =
+    (typeof errObj?.message === 'string' && errObj.message.trim().split('\n')[0]) ||
+    stderr.trim().split('\n')[0] ||
+    stdout.trim().split('\n')[0] ||
+    `exit ${code}`
+  if (errCode === 'plugins_disabled' || /plugins?\s+(?:are|is)\s+(?:disabled|off)/i.test(base)) {
+    return `${base} (turn on Plugins in Orca Settings -> Plugins, or run \`orca plugin system on\`)`
+  }
+  return base
+}
+
+async function resolveInstallTarget(
+  packageDir: string,
+  home: string,
+  env: Env,
+  platform: NodeJS.Platform,
+  opts: OrcaWslOptions,
+): Promise<{
+  modsDir: string
+  targetPath: string
+  windowsFromWsl: boolean
+  cliName: string
+  command: string
+  mount?: string
+}> {
+  const modsDir = await normalizedPath(join(packageDir, 'mods', 'orca'))
+  const mount = resolveWslMount(home, env, platform, opts)
+  if (mount) {
+    const distro = await resolveWslDistro(env, opts)
+    if (distro) {
+      const targetPath = linuxToWslUnc(modsDir, distro)
+      return {
+        modsDir,
+        targetPath,
+        windowsFromWsl: true,
+        cliName: 'orca.exe',
+        command: `orca.exe plugin install ${quoteInstallPath(targetPath, true)}`,
+        mount,
+      }
+    }
+  }
+  const cliName = cliNameFor(platform)
+  return {
+    modsDir,
+    targetPath: modsDir,
+    windowsFromWsl: false,
+    cliName,
+    command: `${cliName} plugin install ${quoteInstallPath(modsDir, false, platform)}`,
+    ...(mount ? { mount } : {}),
+  }
+}
+
+async function sourceMatchesModsDir(
+  reportedPath: string | undefined,
+  modsDir: string,
+  windowsFromWsl: boolean,
+  platform: NodeJS.Platform,
+  env: Env,
+  opts: OrcaWslOptions,
+): Promise<boolean> {
+  if (!reportedPath) return false
+  if (windowsFromWsl) {
+    const distro = await resolveWslDistro(env, opts)
+    if (!distro) return false
+    const linux = wslUncToLinux(reportedPath, distro)
+    if (!linux) return false
+    return (await normalizedPath(linux)) === modsDir
+  }
+  const norm = await normalizedPath(reportedPath)
+  return platform === 'win32' ? normalizeWinCompare(norm) === normalizeWinCompare(modsDir) : norm === modsDir
+}
+
+async function validateApprovalTarget(
+  data: Record<string, unknown> | undefined,
+  approval: OrcaPluginApprovalInfo,
+  expectedModsDir: string | undefined,
+  windowsFromWsl: boolean,
+  platform: NodeJS.Platform,
+  env: Env,
+  opts: OrcaWslOptions,
+): Promise<string | null> {
+  if (approval.pluginKey !== ORCA_PLUGIN_KEY) {
+    return `refused unexpected Orca plugin key "${approval.pluginKey ?? 'missing'}"`
+  }
+  const srcObj = data?.source as { kind?: unknown; path?: unknown } | undefined
+  const srcKind = typeof srcObj?.kind === 'string' && srcObj.kind.trim() ? srcObj.kind.trim() : undefined
+  if (srcKind !== 'local-path') {
+    return `refused unexpected Orca plugin source kind "${srcKind ?? 'missing'}"`
+  }
+  if (!approval.sourcePath) {
+    return 'refused Orca plugin approval without a verified source path'
+  }
+  if (expectedModsDir) {
+    const sourceOk = await sourceMatchesModsDir(
+      approval.sourcePath,
+      expectedModsDir,
+      windowsFromWsl,
+      platform,
+      env,
+      opts,
+    )
+    if (!sourceOk) {
+      return `refused mismatched Orca plugin source "${approval.sourcePath}"`
+    }
+  }
+  return null
+}
+
+/** WHY: runs `orca plugin install <mods/orca> --json` without `--approve` to read Orca's exact grants and fingerprint (ADR-0119). */
+export async function previewOrcaPluginInstall(
+  home: string,
+  env: Env,
+  opts: OrcaPluginExecOptions & { packageDir: string },
+): Promise<OrcaPluginActionResult> {
+  const platform = opts.platform ?? process.platform
+  const target = await resolveInstallTarget(opts.packageDir, home, env, platform, opts)
+  const bin = await (opts.findOrca
+    ? opts.findOrca(env)
+    : resolveOrcaCli(env, platform, {
+        windowsFromWsl: target.windowsFromWsl,
+        ...(target.mount ? { wslMount: target.mount } : {}),
+        ...(opts.winExec ? { winExec: opts.winExec } : {}),
+      }))
+  if (!bin) {
+    return {
+      status: 'failed',
+      command: target.command,
+      message: `Orca CLI was not found; install Orca Desktop and run \`${target.command}\``,
+    }
+  }
+  const run =
+    opts.exec ??
+    ((file: string, args: readonly string[], runEnv: Env) =>
+      runOrcaPluginUpdate(file, args, runEnv, { windowsFromWsl: target.windowsFromWsl }))
+  const r = await run(bin, ['plugin', 'install', target.targetPath, '--json'], env).catch((err: unknown) => ({
+    code: 1,
+    stdout: '',
+    stderr: err instanceof Error ? err.message : String(err),
+  }))
+  const out = r.stdout ?? ('output' in r ? r.output : undefined) ?? ''
+  const errStr = r.stderr ?? ''
+  const parsed = parseJsonObject(out) ?? parseJsonObject(errStr)
+  if (r.code === 0 && parsed?.ok === true) {
+    const res = parsed.result as { version?: unknown } | undefined
+    const version = typeof res?.version === 'string' && res.version ? res.version : undefined
+    return {
+      status: 'already-installed',
+      ...(version ? { version } : {}),
+      command: target.command,
+      message: version
+        ? `Orca sideby-sessions plugin is already installed (${version})`
+        : 'Orca sideby-sessions plugin is already installed',
+    }
+  }
+  const errObj = parsed?.error as
+    | { code?: unknown; message?: unknown; data?: Record<string, unknown> }
+    | undefined
+  const errCode = typeof errObj?.code === 'string' ? errObj.code : ''
+  if (r.code === 3 || errCode === 'approval_required' || errCode === 'approval_stale') {
+    const approval = parseApprovalData(errObj?.data)
+    const targetErr = await validateApprovalTarget(
+      errObj?.data,
+      approval,
+      target.modsDir,
+      target.windowsFromWsl,
+      platform,
+      env,
+      opts,
+    )
+    if (targetErr) {
+      return {
+        status: 'failed',
+        command: target.command,
+        message: targetErr,
+      }
+    }
+    const approveCommand = approval.approvalFingerprint
+      ? `${target.command} --approve ${approval.approvalFingerprint}`
+      : target.command
+    return {
+      status: 'approval-required',
+      ...(approval.version ? { version: approval.version } : {}),
+      command: target.command,
+      approveCommand,
+      approval,
+      ...(approval.details ? { details: approval.details } : {}),
+      message: approval.details
+        ? `Orca asks you to approve sideby-sessions (${approval.details})`
+        : 'Orca asks you to review and approve sideby-sessions before installing',
+    }
+  }
+  const detail = firstErrorDetail(errObj, r.code, out, errStr)
+  return {
+    status: 'failed',
+    command: target.command,
+    message: `could not prepare Orca plugin install (${detail})`,
+  }
+}
+
+/** WHY: installs `local.sideby-sessions` with `--approve <fp>` only after explicit user confirmation (ADR-0119). */
+export async function applyOrcaPluginInstall(
+  home: string,
+  env: Env,
+  opts: OrcaPluginExecOptions & { packageDir: string },
+): Promise<OrcaPluginActionResult> {
+  const platform = opts.platform ?? process.platform
+  const target = await resolveInstallTarget(opts.packageDir, home, env, platform, opts)
+  let fp = opts.fingerprint?.trim()
+  if (fp !== undefined && fp !== '') {
+    if (!APPROVE_FP_RE.test(fp)) {
+      return {
+        status: 'failed',
+        command: target.command,
+        message: 'invalid Orca approval fingerprint',
+      }
+    }
+  } else {
+    const preview = await previewOrcaPluginInstall(home, env, opts)
+    if (preview.status === 'already-installed') return preview
+    if (preview.status !== 'approval-required' || !preview.approval?.approvalFingerprint) {
+      return preview.status === 'failed'
+        ? preview
+        : {
+            status: 'failed',
+            command: target.command,
+            message: 'Orca did not return a valid approval fingerprint',
+          }
+    }
+    fp = preview.approval.approvalFingerprint
+  }
+  const bin = await (opts.findOrca
+    ? opts.findOrca(env)
+    : resolveOrcaCli(env, platform, {
+        windowsFromWsl: target.windowsFromWsl,
+        ...(target.mount ? { wslMount: target.mount } : {}),
+        ...(opts.winExec ? { winExec: opts.winExec } : {}),
+      }))
+  if (!bin) {
+    return {
+      status: 'failed',
+      command: target.command,
+      message: `Orca CLI was not found; install Orca Desktop and run \`${target.command}\``,
+    }
+  }
+  const run =
+    opts.exec ??
+    ((file: string, args: readonly string[], runEnv: Env) =>
+      runOrcaPluginUpdate(file, args, runEnv, { windowsFromWsl: target.windowsFromWsl }))
+  const r = await run(bin, ['plugin', 'install', target.targetPath, '--approve', fp, '--json'], env).catch(
+    (err: unknown) => ({
+      code: 1,
+      stdout: '',
+      stderr: err instanceof Error ? err.message : String(err),
+    }),
+  )
+  const out = r.stdout ?? ('output' in r ? r.output : undefined) ?? ''
+  const errStr = r.stderr ?? ''
+  const parsed = parseJsonObject(out) ?? parseJsonObject(errStr)
+  if (r.code === 0 && parsed?.ok === true) {
+    const res = parsed.result as { version?: unknown } | undefined
+    const after = await readInstalledOrcaPlugin(home, env, platform, opts)
+    const version =
+      (typeof res?.version === 'string' && res.version ? res.version : undefined) ??
+      after.version ??
+      undefined
+    return {
+      status: 'installed',
+      ...(version ? { version } : {}),
+      command: target.command,
+      message: version
+        ? `installed the Orca sideby-sessions plugin (${version})`
+        : 'installed the Orca sideby-sessions plugin',
+    }
+  }
+  const errObj = parsed?.error as
+    | { code?: unknown; message?: unknown; data?: Record<string, unknown> }
+    | undefined
+  const errCode = typeof errObj?.code === 'string' ? errObj.code : ''
+  if (r.code === 3 || errCode === 'approval_required' || errCode === 'approval_stale') {
+    const approval = parseApprovalData(errObj?.data)
+    const targetErr = await validateApprovalTarget(
+      errObj?.data,
+      approval,
+      target.modsDir,
+      target.windowsFromWsl,
+      platform,
+      env,
+      opts,
+    )
+    if (targetErr) {
+      return {
+        status: 'failed',
+        command: target.command,
+        message: targetErr,
+      }
+    }
+    const approveCommand = approval.approvalFingerprint
+      ? `${target.command} --approve ${approval.approvalFingerprint}`
+      : target.command
+    return {
+      status: 'approval-required',
+      ...(approval.version ? { version: approval.version } : {}),
+      command: target.command,
+      approveCommand,
+      approval,
+      ...(approval.details ? { details: approval.details } : {}),
+      message:
+        errCode === 'approval_stale'
+          ? 'Orca permissions changed while reviewing; review the updated permissions and approve again'
+          : 'Orca asks you to review and approve sideby-sessions before installing',
+    }
+  }
+  const detail = firstErrorDetail(errObj, r.code, out, errStr)
+  return {
+    status: 'failed',
+    command: target.command,
+    message: `could not install the Orca sideby-sessions plugin (${detail})`,
+  }
+}
+
+/** WHY: updates `local.sideby-sessions`, passing `--approve <fp>` only when explicitly supplied after user review (ADR-0119). */
+export async function applyOrcaPluginUpdate(
+  home: string,
+  env: Env,
+  opts: OrcaPluginExecOptions = {},
+): Promise<OrcaPluginActionResult> {
+  const platform = opts.platform ?? process.platform
+  const installed = await readInstalledOrcaPlugin(home, env, platform, opts)
+  if (!installed.installed) {
+    return { status: 'not-installed', message: 'Orca sideby-sessions plugin is not installed' }
+  }
+  const windowsFromWsl = installed.host === 'windows-wsl'
+  const cliName = cliNameFor(platform, installed.host)
+  const updateCmd = `${cliName} plugin update ${ORCA_PLUGIN_KEY}`
+  const mismatch = await orcaPluginSourceMismatch(installed, opts.packageDir, {
+    env,
+    platform,
+    ...(opts.wslDistro ? { wslDistro: opts.wslDistro } : {}),
+    ...(opts.winExec ? { winExec: opts.winExec } : {}),
+  })
+  if (mismatch) {
+    const command = `${cliName} plugin install ${quoteInstallPath(mismatch.expected, windowsFromWsl, platform)}`
+    const details = `source moved: ${mismatch.recorded} -> ${mismatch.expected}`
+    return {
+      status: 'source-moved',
+      command,
+      details,
+      message: `Orca sideby-sessions plugin points to ${mismatch.recorded} instead of ${mismatch.expected}; reinstall to reconnect`,
+    }
+  }
+  const fp = opts.fingerprint?.trim()
+  if (fp !== undefined && fp !== '' && !APPROVE_FP_RE.test(fp)) {
+    return { status: 'failed', command: updateCmd, message: 'invalid Orca approval fingerprint' }
+  }
+  const mount = resolveWslMount(home, env, platform, opts)
+  const bin = await (opts.findOrca
+    ? opts.findOrca(env)
+    : resolveOrcaCli(env, platform, {
+        windowsFromWsl,
+        ...(mount ? { wslMount: mount } : {}),
+        ...(opts.winExec ? { winExec: opts.winExec } : {}),
+      }))
+  if (!bin) {
+    return {
+      status: 'failed',
+      command: updateCmd,
+      message: `Orca CLI was not found; run \`${updateCmd}\` once Orca is installed`,
+    }
+  }
+  const run =
+    opts.exec ??
+    ((file: string, args: readonly string[], runEnv: Env) =>
+      runOrcaPluginUpdate(file, args, runEnv, { windowsFromWsl }))
+  const args = fp
+    ? ['plugin', 'update', ORCA_PLUGIN_KEY, '--approve', fp, '--json']
+    : ['plugin', 'update', ORCA_PLUGIN_KEY, '--json']
+  const r = await run(bin, args, env).catch((err: unknown) => ({
+    code: 1,
+    stdout: '',
+    stderr: err instanceof Error ? err.message : String(err),
+  }))
+  const out = r.stdout ?? ('output' in r ? r.output : undefined) ?? ''
+  const errStr = r.stderr ?? ''
+  const parsed = parseJsonObject(out) ?? parseJsonObject(errStr)
+  if (r.code === 0 && parsed?.ok === true) {
+    const res = parsed.result as { version?: unknown; status?: unknown; updated?: unknown } | undefined
+    const after = await readInstalledOrcaPlugin(home, env, platform, opts)
+    const version =
+      (typeof res?.version === 'string' && res.version ? res.version : undefined) ??
+      after.version ??
+      undefined
+    if (
+      opts.targetVersion &&
+      isOrcaPluginOutdated({ installed: true, version: version ?? null }, opts.targetVersion)
+    ) {
+      return {
+        status: 'failed',
+        command: updateCmd,
+        message: `Orca sideby-sessions plugin is still at ${version ?? 'an unknown version'} (expected ${opts.targetVersion})`,
+      }
+    }
+    const unchanged =
+      res?.status === 'up-to-date' ||
+      res?.updated === false ||
+      Boolean(installed.contentHash && after.contentHash === installed.contentHash)
+    return {
+      status: unchanged ? 'up-to-date' : 'updated',
+      ...(version ? { version } : {}),
+      command: updateCmd,
+      message: unchanged
+        ? version
+          ? `Orca sideby-sessions plugin is already at ${version}`
+          : 'Orca sideby-sessions plugin is already up to date'
+        : version
+          ? `updated the Orca sideby-sessions plugin to ${version}`
+          : 'updated the Orca sideby-sessions plugin',
+    }
+  }
+  const errObj = parsed?.error as
+    | { code?: unknown; message?: unknown; data?: Record<string, unknown> }
+    | undefined
+  const errCode = typeof errObj?.code === 'string' ? errObj.code : ''
+  if (r.code === 3 || errCode === 'approval_required' || errCode === 'approval_stale') {
+    const approval = parseApprovalData(errObj?.data)
+    const expectedModsDir = opts.packageDir
+      ? await normalizedPath(join(opts.packageDir, 'mods', 'orca'))
+      : undefined
+    const targetErr = await validateApprovalTarget(
+      errObj?.data,
+      approval,
+      expectedModsDir,
+      windowsFromWsl,
+      platform,
+      env,
+      opts,
+    )
+    if (targetErr) {
+      return {
+        status: 'failed',
+        command: updateCmd,
+        message: targetErr,
+      }
+    }
+    const approveCommand = approval.approvalFingerprint
+      ? `${updateCmd} --approve ${approval.approvalFingerprint}`
+      : updateCmd
+    return {
+      status: 'approval-required',
+      ...(approval.version ? { version: approval.version } : {}),
+      command: updateCmd,
+      approveCommand,
+      approval,
+      ...(approval.details ? { details: approval.details } : {}),
+      message:
+        errCode === 'approval_stale'
+          ? 'Orca permissions changed while reviewing; review the updated permissions and approve again'
+          : approval.details
+            ? `Orca asks you to approve updated permissions (${approval.details})`
+            : 'Orca asks you to approve updated permissions before updating',
+    }
+  }
+  const detail = firstErrorDetail(errObj, r.code, out, errStr)
+  return {
+    status: 'failed',
+    command: updateCmd,
+    message: `could not update the Orca sideby-sessions plugin (${detail})`,
+  }
+}
+
+/** WHY: removes `local.sideby-sessions` from Orca via `orca plugin uninstall` after explicit user confirmation (ADR-0119). */
+export async function uninstallOrcaPlugin(
+  home: string,
+  env: Env,
+  opts: OrcaPluginExecOptions = {},
+): Promise<OrcaPluginActionResult> {
+  const platform = opts.platform ?? process.platform
+  const installed = await readInstalledOrcaPlugin(home, env, platform, opts)
+  if (!installed.installed) {
+    return { status: 'not-installed', message: 'Orca sideby-sessions plugin is not installed' }
+  }
+  const windowsFromWsl = installed.host === 'windows-wsl'
+  const cliName = cliNameFor(platform, installed.host)
+  const uninstallCmd = `${cliName} plugin uninstall ${ORCA_PLUGIN_KEY}`
+  const mount = resolveWslMount(home, env, platform, opts)
+  const bin = await (opts.findOrca
+    ? opts.findOrca(env)
+    : resolveOrcaCli(env, platform, {
+        windowsFromWsl,
+        ...(mount ? { wslMount: mount } : {}),
+        ...(opts.winExec ? { winExec: opts.winExec } : {}),
+      }))
+  if (!bin) {
+    return {
+      status: 'failed',
+      command: uninstallCmd,
+      message: `Orca CLI was not found; run \`${uninstallCmd}\` yourself`,
+    }
+  }
+  const run =
+    opts.exec ??
+    ((file: string, args: readonly string[], runEnv: Env) =>
+      runOrcaPluginUpdate(file, args, runEnv, { windowsFromWsl }))
+  const r = await run(bin, ['plugin', 'uninstall', ORCA_PLUGIN_KEY, '--json'], env).catch((err: unknown) => ({
+    code: 1,
+    stdout: '',
+    stderr: err instanceof Error ? err.message : String(err),
+  }))
+  const out = r.stdout ?? ('output' in r ? r.output : undefined) ?? ''
+  const errStr = r.stderr ?? ''
+  const parsed = parseJsonObject(out) ?? parseJsonObject(errStr)
+  if (r.code === 0 && parsed?.ok === true) {
+    return {
+      status: 'uninstalled',
+      command: uninstallCmd,
+      message: 'removed the Orca sideby-sessions plugin',
+    }
+  }
+  const errObj = parsed?.error as { code?: unknown; message?: unknown } | undefined
+  const detail = firstErrorDetail(errObj, r.code, out, errStr)
+  return {
+    status: 'failed',
+    command: uninstallCmd,
+    message: `could not remove the Orca sideby-sessions plugin (${detail})`,
+  }
+}
+
+/** WHY: shows the installed `sideby Sessions` panel in Orca's right sidebar without stealing window focus (ADR-0119). */
+export async function openOrcaPlugin(
+  home: string,
+  env: Env,
+  opts: OrcaPluginExecOptions = {},
+): Promise<OrcaPluginOpenResult> {
+  const platform = opts.platform ?? process.platform
+  const installed = await readInstalledOrcaPlugin(home, env, platform, opts)
+  if (!installed.installed) {
+    return { opened: false, message: 'Orca sideby-sessions plugin is not installed' }
+  }
+  const windowsFromWsl = installed.host === 'windows-wsl'
+  const mount = resolveWslMount(home, env, platform, opts)
+  const bin = await (opts.findOrca
+    ? opts.findOrca(env)
+    : resolveOrcaCli(env, platform, {
+        windowsFromWsl,
+        ...(mount ? { wslMount: mount } : {}),
+        ...(opts.winExec ? { winExec: opts.winExec } : {}),
+      }))
+  if (!bin) return { opened: false, message: 'Orca CLI was not found' }
+  const run =
+    opts.exec ??
+    ((file: string, args: readonly string[], runEnv: Env) =>
+      runOrcaPluginUpdate(file, args, runEnv, { windowsFromWsl }))
+  const r = await run(bin, ['plugin', 'open', ORCA_PLUGIN_KEY, '--json'], env).catch((err: unknown) => ({
+    code: 1,
+    stdout: '',
+    stderr: err instanceof Error ? err.message : String(err),
+  }))
+  const out = r.stdout ?? ('output' in r ? r.output : undefined) ?? ''
+  const errStr = r.stderr ?? ''
+  const parsed = parseJsonObject(out) ?? parseJsonObject(errStr)
+  if (r.code === 0 && parsed?.ok === true) return { opened: true }
+  const errObj = parsed?.error as { code?: unknown; message?: unknown } | undefined
+  return { opened: false, message: firstErrorDetail(errObj, r.code, out, errStr) }
 }

@@ -4532,6 +4532,7 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
           version: Type.Optional(Type.Union([Str, Type.Null()])),
           outdated: Type.Boolean(),
           sourceMoved: Type.Optional(Type.Boolean()),
+          orcaAvailable: Type.Optional(Type.Boolean()),
           installCommand: Type.Optional(Str),
           updateCommand: Type.Optional(Str),
         }),
@@ -4573,6 +4574,75 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
       nonMainBoundCount: Type.Integer(),
     },
     { title: 'sideby orca status --json' },
+  ),
+  'orca-plugin': Type.Object(
+    {
+      schemaVersion: Version,
+      action: Type.Union([
+        Type.Literal('status'),
+        Type.Literal('install'),
+        Type.Literal('update'),
+        Type.Literal('uninstall'),
+        Type.Literal('open'),
+      ]),
+      applied: Type.Optional(Type.Boolean()),
+      status: Type.Optional(Str),
+      installed: Type.Optional(Type.Boolean()),
+      version: Type.Optional(Type.Union([Str, Type.Null()])),
+      currentVersion: Type.Optional(Str),
+      targetVersion: Type.Optional(Str),
+      outdated: Type.Optional(Type.Boolean()),
+      sourceMoved: Type.Optional(Type.Boolean()),
+      orcaAvailable: Type.Optional(Type.Boolean()),
+      alreadyInstalled: Type.Optional(Type.Boolean()),
+      opened: Type.Optional(Type.Boolean()),
+      installCommand: Type.Optional(Str),
+      updateCommand: Type.Optional(Str),
+      command: Type.Optional(Str),
+      approveCommand: Type.Optional(Str),
+      details: Type.Optional(Str),
+      message: Type.Optional(Str),
+      approval: Type.Optional(
+        Type.Object({
+          pluginKey: Type.Optional(Str),
+          version: Type.Optional(Str),
+          sourcePath: Type.Optional(Str),
+          approvalFingerprint: Type.Optional(Str),
+          grants: Type.Optional(
+            Type.Object({
+              execution: Type.Optional(Str),
+              executionDescription: Type.Optional(Str),
+              capabilities: Type.Array(
+                Type.Object({
+                  kind: Str,
+                  description: Type.Optional(Str),
+                }),
+              ),
+              contributions: Type.Optional(
+                Type.Array(
+                  Type.Object({
+                    kind: Str,
+                    name: Str,
+                    detail: Type.Optional(Str),
+                  }),
+                ),
+              ),
+            }),
+          ),
+          growth: Type.Optional(
+            Type.Object({
+              execution: Type.Optional(Str),
+              capabilities: Type.Optional(Type.Array(Str)),
+              contributions: Type.Optional(Type.Array(Str)),
+            }),
+          ),
+          repositoryMoved: Type.Optional(Type.Object({ from: Str, to: Str })),
+          why: Type.Optional(Str),
+          details: Type.Optional(Str),
+        }),
+      ),
+    },
+    { title: 'sideby orca plugin --json' },
   ),
   'orca-setup': Type.Object(
     {

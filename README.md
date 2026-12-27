@@ -149,7 +149,7 @@ cc-switch's docs describe that switch: it writes the live settings file ([README
 | Show the panel inside your own local page | `createPanelHandler()` | [Embed the panel](docs/guide/panel.md#embed-the-panel) |
 | Add a Host, a pre-launch check, or your own project categories for History | a local plugin | [Plugins](docs/guide/plugins.md) |
 | Reopen a session from Orca and the like in the account that holds it | `"resumeRouting": true` in config | [Resuming from other tools](docs/guide/configuration.md#resuming-from-other-tools) |
-| Choose which `agy` account new Orca Antigravity Chats use and see Chat account badges | **Sessions** in the panel, the Orca plugin, or `sideby orca setup` | [Orca Antigravity Chat](docs/guide/usage.md#show-which-account-a-session-is) |
+| Choose which `agy` account new Orca Antigravity Chats use and see Chat account badges | **Sessions** in the panel, the [Orca plugin](mods/orca/README.md) (`sideby orca plugin install`), or `sideby orca setup` | [Orca Antigravity Chat](docs/guide/usage.md#show-which-account-a-session-is) |
 | Restart idle Claude Code sessions in their Orca tabs so they load a new plugin or setting | **Restart session** in a session's **…** menu, or `sideby sessions restart` | [Commands](docs/guide/commands.md) |
 | Put a button on a chat card that starts an agent in an Orca worktree, or takes you back to a running Orca terminal, when you open it | `sideby orca launch-link` (`--switch-terminal` for a terminal); opening the link acts from a panel page | [Commands](docs/guide/commands.md) |
 

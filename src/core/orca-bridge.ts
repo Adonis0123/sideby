@@ -1,7 +1,8 @@
 // WHY: ADR-0129 warm NDJSON stdio bridge for the Orca `sideby-sessions` plugin. Keeps one Runtime, SQLite History Index,
 // category cache and short-TTL live-id cache hot across queries so searches and reads answer in tens of milliseconds.
+import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { resolve } from 'node:path'
+import { extname, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { Readable, Writable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
@@ -43,8 +44,15 @@ import { markSeen } from './session-seen.ts'
 import { skillChips } from './skill-follow-ups.ts'
 import type { SeenSessions, SkillSendTarget } from './skill-send.ts'
 import { askLauncher, launcherProblem } from './terminal.ts'
-import { inCi } from './update.ts'
-import { packageVersion } from './version.ts'
+import {
+  checksOff,
+  inCi,
+  installMethod,
+  orcaPluginAutoPending,
+  orcaPluginBehind,
+  readUpdateCache,
+} from './update.ts'
+import { localBuild, packageVersion } from './version.ts'
 
 export const ORCA_BRIDGE_PROTOCOL = 1
 // WHY: Orca caps `plugin.request` outputs at 1 MiB; keep `history.show` well below that ceiling (ADR-0129).
@@ -941,6 +949,7 @@ export async function runOrcaBridge(
   void getRuntime()
     .then((rt) => {
       bridge.warm(rt)
+      void maybeSyncOrcaPluginOnBridgeStart(rt, process.env)
     })
     .catch(() => {
       rtRef.current = null
@@ -1014,4 +1023,36 @@ export async function runOrcaBridge(
     if (rt) await closeHistory(rt).catch(() => {})
   }
   return 0
+}
+
+// WHY: opening Orca after an external `npm i -g sideby` starts `orca-bridge` with the new CLI; trigger detached
+// local catch-up sync so the installed plugin matches the running CLI without extra user steps (ADR-0119).
+async function maybeSyncOrcaPluginOnBridgeStart(rt: Runtime, env: Env): Promise<void> {
+  if (!rt?.paths?.home || checksOff(env, rt.config ?? {}) || localBuild() !== null) return
+  try {
+    const [{ orcaPluginUpdatePlan }, method, cache] = await Promise.all([
+      import('./orca-plugin.ts'),
+      installMethod(env).catch(() => null),
+      readUpdateCache(rt.paths),
+    ])
+    if (!method || method.kind === 'local') return
+    const current = packageVersion()
+    const plan = await orcaPluginUpdatePlan(rt.paths.home, current, env, {
+      fast: true,
+      packageDir: method.packageDir,
+    }).catch(() => null)
+    if (!orcaPluginAutoPending(cache, current, rt.config ?? {}, orcaPluginBehind(plan), new Date())) return
+    const cliMain = fileURLToPath(
+      new URL(`../cli/main${extname(fileURLToPath(import.meta.url))}`, import.meta.url),
+    )
+    const child = spawn(process.execPath, [cliMain, 'update-check'], {
+      env: env as NodeJS.ProcessEnv,
+      detached: true,
+      stdio: 'ignore',
+    })
+    child.on('error', () => {})
+    child.unref()
+  } catch {
+    // WHY: background plugin sync must never disrupt the live bridge session (ADR-0119).
+  }
 }

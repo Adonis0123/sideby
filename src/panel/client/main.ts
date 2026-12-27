@@ -112,6 +112,7 @@ function loadPrefs() {
     rcHide: undefined,
     inbHide: undefined,
     mbHintDone: undefined,
+    orcaPluginHintDone: undefined,
     cfgDone: undefined,
     setSec: undefined,
     histGroup: undefined,
@@ -125,6 +126,7 @@ function loadPrefs() {
   if (raw.rcHide === true) p.rcHide = true
   if (raw.inbHide === true) p.inbHide = true
   if (raw.mbHintDone === true) p.mbHintDone = true
+  if (raw.orcaPluginHintDone === true) p.orcaPluginHintDone = true
   if (raw.cfgDone === true) p.cfgDone = true
   if (typeof raw.setSec === 'string') p.setSec = raw.setSec
   if (typeof raw.family === 'string') p.family = raw.family
@@ -7713,6 +7715,7 @@ function renderPageChrome() {
   // Always offered, so the tabs do not change when the last account goes; the page has its own empty state.
   // WHY: allow #sessions to show immediately on direct load without waiting for /api/state.
   const canSessions = Boolean(S.state) || curPage === 'sessions'
+  const prevPage = curPage
   if (
     S.state &&
     ((curPage === 'tuning' && !canTune) ||
@@ -7720,6 +7723,7 @@ function renderPageChrome() {
       ((curPage === 'sessions' || curPage === 'unattended' || curPage === 'skills') && !canSessions))
   )
     curPage = 'accounts'
+  if (curPage !== prevPage) renderBanners()
   const tabs = [['accounts', t('page.accounts')]]
   if (canSessions) tabs.push(['sessions', t('page.sessions')])
   if (canTune) tabs.push(['tuning', t('page.tuning')])
@@ -8791,6 +8795,9 @@ window.addEventListener('hashchange', () => {
     }
   }
   renderPageChrome()
+  renderBanners()
+  if (curPage === 'sessions' && Date.now() - ib.at >= INB_MS) loadInbound()
+  if (curPage === 'sessions' && !oc.loading && (!oc.data || Date.now() - oc.at >= SESS_MS)) loadOrcaStatus()
 })
 
 // ---------- sessions (spec §3.32, ADR-0039) ----------
@@ -9224,6 +9231,7 @@ function messagesTick() {
 const oc = {
   data: null,
   loading: null,
+  queued: false,
   error: null,
   at: 0,
   busy: false,
@@ -9238,18 +9246,25 @@ function orcaCardEl() {
   if (!oc.el) oc.el = h('div', { class: 'orca-card-slot', 'data-key': 'orca-card-slot' })
   return oc.el
 }
-function loadOrcaStatus() {
-  if (oc.loading) return oc.loading
+function loadOrcaStatus(force = false) {
+  if (oc.loading) {
+    if (force) oc.queued = true
+    return oc.loading
+  }
   oc.loading = (async () => {
-    try {
-      oc.data = await api('/api/orca/status', {})
-      oc.error = null
-    } catch (e) {
-      oc.error = e
-    }
-    oc.at = Date.now()
+    do {
+      oc.queued = false
+      try {
+        oc.data = await api('/api/orca/status', {})
+        oc.error = null
+      } catch (e) {
+        oc.error = e
+      }
+      oc.at = Date.now()
+    } while (oc.queued)
     oc.loading = null
     renderOrcaCard()
+    renderBanners()
   })()
   return oc.loading
 }
@@ -9274,7 +9289,7 @@ async function saveOrcaTarget(value, undo) {
   renderOrcaCard()
   try {
     const r = await api('/api/orca/target', { value })
-    await loadOrcaStatus()
+    await loadOrcaStatus(true)
     if (r.changed && !undo) {
       toast(t('orca.targetSaved', { name: r.label || r.target }), {
         kind: 'ok',
@@ -9297,7 +9312,7 @@ async function saveOrcaFillChat(enabled, undo) {
   renderOrcaCard()
   try {
     const r = await api('/api/orca/fill-chat', { enabled: Boolean(enabled) })
-    await loadOrcaStatus()
+    await loadOrcaStatus(true)
     if (r.changed && !undo) {
       toast(t(r.fillChat ? 'orca.fillChatOn' : 'orca.fillChatOff'), {
         kind: 'ok',
@@ -9320,7 +9335,7 @@ async function saveOrcaAutoTag(enabled, undo) {
   renderOrcaCard()
   try {
     const r = await api('/api/orca/auto-tag', { enabled: Boolean(enabled) })
-    await loadOrcaStatus()
+    await loadOrcaStatus(true)
     if (r.changed && !undo) {
       toast(t(r.autoTag ? 'orca.autoTagOn' : 'orca.autoTagOff'), {
         kind: 'ok',
@@ -9343,7 +9358,7 @@ async function saveOrcaSurface(surface, undo) {
   renderOrcaCard()
   try {
     const r = await api('/api/orca/surface', { surface })
-    await loadOrcaStatus()
+    await loadOrcaStatus(true)
     if (r.changed && !undo) {
       toast(t('orca.surfaceSaved', { mode: t('orca.surface.' + r.surface) }), {
         kind: 'ok',
@@ -9386,7 +9401,7 @@ async function applyOrcaDialog() {
       key: 'orca-shim',
       duration: 9000,
     })
-    await loadOrcaStatus()
+    await loadOrcaStatus(true)
   } catch (e) {
     toast(t('orca.actionFailed', { msg: e.message }), { kind: 'fail', key: 'orca-shim' })
   }
@@ -9476,6 +9491,317 @@ function renderOrcaDialog() {
     dialogFrame(t(mode === 'setup' ? 'orca.dlg.setupTitle' : 'orca.dlg.teardownTitle'), null, body, foot),
   )
 }
+const opDlg = {
+  mode: null,
+  reconnect: false,
+  loading: false,
+  busy: false,
+  res: null,
+  err: null,
+  staleMsg: null,
+  seq: 0,
+}
+async function openOrcaPluginDialog(mode, preloaded = null) {
+  const seq = ++opDlg.seq
+  opDlg.mode = mode
+  opDlg.reconnect =
+    mode === 'install' &&
+    Boolean(oc.data?.plugin?.sourceMoved || S.state?.update?.orcaPluginUpdate?.sourceMoved)
+  opDlg.busy = false
+  opDlg.err = null
+  opDlg.staleMsg = null
+  opDlg.res = preloaded || null
+  opDlg.loading = !preloaded && (mode === 'install' || mode === 'uninstall')
+  showDialog('orca-plugin')
+  renderOrcaPluginDialog()
+  if (!opDlg.loading) return
+  try {
+    const res = await api('/api/orca/plugin', {
+      action: mode === 'uninstall' ? 'uninstall' : 'install',
+      apply: false,
+    })
+    if (seq !== opDlg.seq) return
+    opDlg.res = res
+  } catch (e) {
+    if (seq !== opDlg.seq) return
+    opDlg.err = e
+  }
+  opDlg.loading = false
+  if (dlg.kind === 'orca-plugin' && dlg.el && dlg.el.open) renderOrcaPluginDialog()
+}
+async function openOrcaPluginInApp() {
+  try {
+    const r = await api('/api/orca/plugin', { action: 'open' })
+    if (r.opened) toast(t('orca.plugin.openedToast'), { kind: 'ok', key: 'orca-plugin' })
+    else toast(t('orca.plugin.openFailed', { msg: r.message || '' }), { kind: 'warn', key: 'orca-plugin' })
+  } catch (e) {
+    toast(t('orca.plugin.openFailed', { msg: e.message }), { kind: 'fail', key: 'orca-plugin' })
+  }
+}
+async function runOrcaPluginUpdateClick() {
+  if (oc.busy) return
+  oc.busy = true
+  renderOrcaCard()
+  try {
+    const r = await api('/api/orca/plugin', { action: 'update', apply: true })
+    if (r.status === 'updated' || r.status === 'up-to-date') {
+      toast(t('orca.plugin.updatedToast'), { kind: 'ok', key: 'orca-plugin' })
+      await Promise.all([loadOrcaStatus(true), load({ silent: true })])
+    } else if (r.status === 'approval-required') {
+      openOrcaPluginDialog('update-approve', r)
+    } else if (r.status === 'source-moved') {
+      openOrcaPluginDialog('install')
+    } else {
+      toast(t('orca.plugin.failed', { msg: r.message || '' }), { kind: 'fail', key: 'orca-plugin' })
+    }
+  } catch (e) {
+    toast(t('orca.plugin.failed', { msg: e.message }), { kind: 'fail', key: 'orca-plugin' })
+  }
+  oc.busy = false
+  renderOrcaCard()
+}
+async function applyOrcaPluginDialog() {
+  if (opDlg.busy || !opDlg.mode) return
+  const seq = opDlg.seq
+  const mode = opDlg.mode
+  const fp = opDlg.res?.approval?.approvalFingerprint
+  if ((mode === 'install' || mode === 'update-approve') && !fp) return
+  opDlg.busy = true
+  opDlg.err = null
+  opDlg.staleMsg = null
+  renderOrcaPluginDialog()
+  try {
+    const body =
+      mode === 'uninstall'
+        ? { action: 'uninstall', apply: true }
+        : mode === 'update-approve'
+          ? { action: 'update', apply: true, fingerprint: fp }
+          : { action: 'install', apply: true, fingerprint: fp }
+    const r = await api('/api/orca/plugin', body)
+    if (seq !== opDlg.seq) return
+    if (r.status === 'installed' || r.status === 'already-installed') {
+      if (dlg.kind === 'orca-plugin' && dlg.el && dlg.el.open) dlg.el.close()
+      toast(t('orca.plugin.installedToast'), {
+        kind: 'ok',
+        key: 'orca-plugin',
+        duration: 10000,
+        action: { label: t('orca.plugin.open'), run: openOrcaPluginInApp },
+      })
+      await Promise.all([loadOrcaStatus(true), load({ silent: true })])
+    } else if (r.status === 'updated' || r.status === 'up-to-date') {
+      if (dlg.kind === 'orca-plugin' && dlg.el && dlg.el.open) dlg.el.close()
+      toast(t('orca.plugin.updatedToast'), { kind: 'ok', key: 'orca-plugin' })
+      await Promise.all([loadOrcaStatus(true), load({ silent: true })])
+    } else if (r.status === 'uninstalled') {
+      if (dlg.kind === 'orca-plugin' && dlg.el && dlg.el.open) dlg.el.close()
+      toast(t('orca.plugin.uninstalledToast'), { kind: 'ok', key: 'orca-plugin' })
+      await Promise.all([loadOrcaStatus(true), load({ silent: true })])
+    } else if (r.status === 'approval-required') {
+      opDlg.res = r
+      opDlg.staleMsg = r.message || null
+    } else {
+      opDlg.res = r
+      opDlg.err = new Error(r.message || 'Orca plugin action failed')
+    }
+  } catch (e) {
+    if (seq !== opDlg.seq) return
+    opDlg.err = e
+  }
+  if (seq !== opDlg.seq) return
+  opDlg.busy = false
+  if (dlg.kind === 'orca-plugin' && dlg.el && dlg.el.open) renderOrcaPluginDialog()
+}
+function renderOrcaPluginDialog() {
+  const mode = opDlg.mode
+  const r = opDlg.res
+  const titleKey =
+    mode === 'uninstall'
+      ? 'orca.plugin.dlg.uninstallTitle'
+      : mode === 'update-approve'
+        ? 'orca.plugin.dlg.approveUpdateTitle'
+        : opDlg.reconnect
+          ? 'orca.plugin.dlg.reconnectTitle'
+          : 'orca.plugin.dlg.installTitle'
+  const body = []
+  if (opDlg.loading) {
+    body.push(h('p', { class: 'muted small' }, spinner(), ' ', t('orca.plugin.dlg.loading')))
+  } else if (mode === 'uninstall') {
+    body.push(h('p', { class: 'small' }, t('orca.plugin.dlg.uninstallExplain')))
+    if (opDlg.err) body.push(errorNote(opDlg.err, null))
+  } else if (opDlg.err && (!r || r.status === 'failed')) {
+    body.push(errorNote(opDlg.err, mode === 'install' ? () => openOrcaPluginDialog('install') : null))
+    if (r?.command) body.push(codeCopy(r.command))
+  } else if (r?.status === 'already-installed') {
+    body.push(
+      h(
+        'p',
+        { class: 'note small' },
+        t('orca.plugin.dlg.alreadyInstalled', { ver: r.version || BOOT.version }),
+      ),
+    )
+  } else if (r?.status === 'failed') {
+    body.push(
+      errorNote(
+        new Error(r.message || 'Orca plugin action failed'),
+        mode === 'install' ? () => openOrcaPluginDialog('install') : null,
+      ),
+    )
+    if (r.command) body.push(codeCopy(r.command))
+  } else if (r?.status === 'approval-required') {
+    body.push(
+      h(
+        'p',
+        { class: 'small' },
+        t(mode === 'update-approve' ? 'orca.plugin.dlg.updateExplain' : 'orca.plugin.dlg.installExplain'),
+      ),
+    )
+    if (opDlg.staleMsg) {
+      body.push(
+        h(
+          'div',
+          { class: 'note note-warn small' },
+          icon('alert'),
+          h('span', { class: 'orca-note-text' }, opDlg.staleMsg),
+        ),
+      )
+    }
+    if (opDlg.err) body.push(errorNote(opDlg.err, null))
+    const ap = r.approval || {}
+    const rows = []
+    if (ap.repositoryMoved) {
+      rows.push(
+        h(
+          'div',
+          { class: 'orca-grant-row' },
+          h('div', { class: 'orca-grant-head' }, h('b', null, t('orca.plugin.dlg.changes'))),
+          h('div', { class: 'orca-grant-desc' }, `${ap.repositoryMoved.from} → ${ap.repositoryMoved.to}`),
+        ),
+      )
+    }
+    if (ap.growth) {
+      const bits = []
+      if (ap.growth.execution) bits.push(ap.growth.execution)
+      if (ap.growth.capabilities?.length) bits.push(...ap.growth.capabilities)
+      if (ap.growth.contributions?.length) bits.push(...ap.growth.contributions)
+      if (bits.length) {
+        rows.push(
+          h(
+            'div',
+            { class: 'orca-grant-row' },
+            h('div', { class: 'orca-grant-head' }, h('b', null, t('orca.plugin.dlg.changes'))),
+            h('div', { class: 'orca-grant-desc' }, bits.join(', ')),
+          ),
+        )
+      }
+    }
+    if (ap.grants?.execution) {
+      rows.push(
+        h(
+          'div',
+          { class: 'orca-grant-row' },
+          h(
+            'div',
+            { class: 'orca-grant-head' },
+            h('b', null, t('orca.plugin.dlg.execution')),
+            h('code', null, ap.grants.execution),
+          ),
+          ap.grants.executionDescription
+            ? h('div', { class: 'orca-grant-desc' }, ap.grants.executionDescription)
+            : null,
+        ),
+      )
+    }
+    if (ap.grants?.capabilities?.length) {
+      rows.push(h('div', { class: 'orca-grant-head' }, h('b', null, t('orca.plugin.dlg.capabilities'))))
+      for (const cap of ap.grants.capabilities) {
+        rows.push(
+          h(
+            'div',
+            { class: 'orca-grant-row' },
+            h('div', { class: 'orca-grant-head' }, h('code', null, cap.kind)),
+            cap.description ? h('div', { class: 'orca-grant-desc' }, cap.description) : null,
+          ),
+        )
+      }
+    }
+    if (ap.sourcePath) {
+      rows.push(
+        h(
+          'div',
+          { class: 'orca-grant-row' },
+          h('div', { class: 'orca-grant-head' }, h('b', null, t('orca.plugin.dlg.source'))),
+          h('div', { class: 'orca-grant-desc' }, h('code', null, ap.sourcePath)),
+        ),
+      )
+    }
+    if (rows.length) body.push(h('div', { class: 'orca-grants' }, rows))
+    else if (r.details) body.push(h('p', { class: 'small muted orca-grant-desc' }, r.details))
+    if (mode === 'install') body.push(h('p', { class: 'muted small' }, t('orca.plugin.dlg.autoSyncNote')))
+    if (r.approveCommand) {
+      body.push(
+        h(
+          'details',
+          { class: 'orca-manual' },
+          h('summary', null, t('orca.plugin.manual')),
+          codeCopy(r.approveCommand),
+        ),
+      )
+    }
+  }
+  const foot = [
+    h(
+      'button',
+      { class: 'btn', type: 'button', disabled: opDlg.busy, onclick: () => dlg.el.close() },
+      t('btn.close'),
+    ),
+  ]
+  if (!BOOT.readOnly && !opDlg.loading) {
+    if (mode === 'uninstall' && r?.status !== 'not-installed') {
+      foot.push(
+        h(
+          'button',
+          {
+            class: 'btn btn-danger',
+            type: 'button',
+            disabled: opDlg.busy,
+            'aria-busy': opDlg.busy ? 'true' : null,
+            onclick: applyOrcaPluginDialog,
+          },
+          opDlg.busy ? spinner() : null,
+          t('orca.plugin.dlg.confirmUninstall'),
+        ),
+      )
+    } else if (r?.status === 'approval-required' && r.approval?.approvalFingerprint) {
+      const btnKey =
+        mode === 'update-approve'
+          ? 'orca.plugin.dlg.approveUpdate'
+          : opDlg.reconnect
+            ? 'orca.plugin.dlg.approveReconnect'
+            : 'orca.plugin.dlg.approveInstall'
+      foot.push(
+        h(
+          'button',
+          {
+            class: 'btn btn-primary',
+            type: 'button',
+            'data-key': 'orca-plugin-approve-btn',
+            disabled: opDlg.busy,
+            'aria-busy': opDlg.busy ? 'true' : null,
+            onclick: applyOrcaPluginDialog,
+          },
+          opDlg.busy ? spinner() : null,
+          t(btnKey),
+        ),
+      )
+    }
+  }
+  setKids(dlg.el, dialogFrame(t(titleKey), null, body, foot))
+}
+function orcaPluginManualEl(cmd) {
+  if (!cmd) return null
+  if (BOOT.readOnly) return h('div', { class: 'orca-meta' }, codeCopy(cmd))
+  return h('details', { class: 'orca-manual' }, h('summary', null, t('orca.plugin.manual')), codeCopy(cmd))
+}
 function orcaPluginHeadMeta(p) {
   if (!p.installed) return ['', t('orca.plugin.notInstalled')]
   if (p.sourceMoved) return ['warn', t('orca.plugin.moved')]
@@ -9489,7 +9815,8 @@ function renderOrcaCard() {
   const d = oc.data
   const hasAgy = Boolean(d && (d.agyAccountCount > 0 || d.shim.installed || d.shim.profileAdded))
   const hasPlugin = Boolean(
-    d?.plugin && (d.plugin.installed || (d.orca?.orcaInstalled && d.plugin.installCommand)),
+    d?.plugin &&
+      (d.plugin.installed || ((d.plugin.orcaAvailable ?? d.orca?.orcaInstalled) && d.plugin.installCommand)),
   )
   const show = Boolean(d && (hasAgy || hasPlugin))
   const key = JSON.stringify([
@@ -9764,7 +10091,37 @@ function renderOrcaCard() {
     const p = d.plugin
     if (p.installed && p.sourceMoved && p.installCommand) {
       kids.push(warnNote(t('orca.plugin.movedHint')))
-      kids.push(h('div', { class: 'orca-meta' }, codeCopy(p.installCommand)))
+      if (!BOOT.readOnly) {
+        kids.push(
+          h(
+            'div',
+            { class: 'orca-plugin-actions' },
+            h(
+              'button',
+              {
+                class: 'btn btn-sm btn-primary',
+                type: 'button',
+                'data-key': 'orca-plugin-reconnect-btn',
+                disabled: oc.busy,
+                onclick: () => openOrcaPluginDialog('install'),
+              },
+              t('orca.plugin.reconnect'),
+            ),
+            h(
+              'button',
+              {
+                class: 'btn btn-sm',
+                type: 'button',
+                'data-key': 'orca-plugin-uninstall-btn',
+                disabled: oc.busy,
+                onclick: () => openOrcaPluginDialog('uninstall'),
+              },
+              t('orca.plugin.uninstall'),
+            ),
+          ),
+        )
+      }
+      kids.push(orcaPluginManualEl(p.installCommand))
     } else if (p.installed && p.outdated) {
       kids.push(
         h(
@@ -9783,52 +10140,116 @@ function renderOrcaCard() {
               ? h(
                   'button',
                   {
-                    class: 'btn btn-sm',
+                    class: 'btn btn-sm btn-primary',
                     type: 'button',
                     'data-key': 'orca-plugin-update-btn',
-                    onclick: openUpdate,
+                    disabled: oc.busy,
+                    'aria-busy': oc.busy ? 'true' : null,
+                    onclick: runOrcaPluginUpdateClick,
                   },
+                  oc.busy ? spinner() : null,
                   t('orca.plugin.update'),
                 )
               : null,
+            !BOOT.readOnly
+              ? h(
+                  'button',
+                  {
+                    class: 'btn btn-sm',
+                    type: 'button',
+                    'data-key': 'orca-plugin-uninstall-btn',
+                    disabled: oc.busy,
+                    onclick: () => openOrcaPluginDialog('uninstall'),
+                  },
+                  t('orca.plugin.uninstall'),
+                )
+              : null,
           ),
-          p.updateCommand ? codeCopy(p.updateCommand) : null,
         ),
       )
+      kids.push(orcaPluginManualEl(p.updateCommand))
     } else if (p.installed) {
-      if (hasAgy) {
-        kids.push(
+      kids.push(
+        h(
+          'div',
+          { class: 'orca-row' },
           h(
             'div',
-            { class: 'orca-meta' },
-            h('span', { class: 'small muted' }, t('orca.plugin.label') + t('punct.colon')),
-            h(
-              'span',
-              { class: 'chip chip-sm chip-ok' },
-              t('orca.plugin.ready', { ver: p.version || '' }).trim(),
-            ),
+            { class: 'orca-select-wrap' },
+            hasAgy ? h('span', { class: 'small muted' }, t('orca.plugin.label') + t('punct.colon')) : null,
+            hasAgy
+              ? h(
+                  'span',
+                  { class: 'chip chip-sm chip-ok' },
+                  t('orca.plugin.ready', { ver: p.version || '' }).trim(),
+                )
+              : null,
+            h('span', { class: 'small muted' }, t('orca.plugin.syncedHint')),
           ),
-        )
-      } else {
-        kids.push(h('p', { class: 'small muted' }, t('orca.plugin.syncedHint')))
-      }
+          !BOOT.readOnly
+            ? h(
+                'div',
+                { class: 'orca-plugin-actions' },
+                h(
+                  'button',
+                  {
+                    class: 'btn btn-sm',
+                    type: 'button',
+                    'data-key': 'orca-plugin-open-btn',
+                    disabled: oc.busy,
+                    onclick: openOrcaPluginInApp,
+                  },
+                  t('orca.plugin.open'),
+                ),
+                h(
+                  'button',
+                  {
+                    class: 'btn btn-sm',
+                    type: 'button',
+                    'data-key': 'orca-plugin-uninstall-btn',
+                    disabled: oc.busy,
+                    onclick: () => openOrcaPluginDialog('uninstall'),
+                  },
+                  t('orca.plugin.uninstall'),
+                ),
+              )
+            : null,
+        ),
+      )
     } else if (p.installCommand) {
       kids.push(
         h(
           'div',
           { class: 'orca-row' },
-          hasAgy
-            ? h(
-                'div',
-                { class: 'orca-select-wrap' },
-                h('span', { class: 'small muted' }, t('orca.plugin.label') + t('punct.colon')),
-                h('span', { class: 'chip chip-sm' }, t('orca.plugin.notInstalled')),
-              )
-            : null,
-          h('span', { class: 'small muted' }, t('orca.plugin.installHint')),
+          h(
+            'div',
+            { class: 'orca-select-wrap' },
+            hasAgy ? h('span', { class: 'small muted' }, t('orca.plugin.label') + t('punct.colon')) : null,
+            hasAgy ? h('span', { class: 'chip chip-sm' }, t('orca.plugin.notInstalled')) : null,
+            h('span', { class: 'small muted' }, t('orca.plugin.installHint')),
+          ),
         ),
       )
-      kids.push(h('div', { class: 'orca-meta' }, codeCopy(p.installCommand)))
+      if (!BOOT.readOnly) {
+        kids.push(
+          h(
+            'div',
+            { class: 'orca-plugin-actions' },
+            h(
+              'button',
+              {
+                class: 'btn btn-sm btn-primary',
+                type: 'button',
+                'data-key': 'orca-plugin-install-btn',
+                disabled: oc.busy,
+                onclick: () => openOrcaPluginDialog('install'),
+              },
+              t('orca.plugin.install'),
+            ),
+          ),
+        )
+      }
+      kids.push(orcaPluginManualEl(p.installCommand))
     }
   }
   setKids(slot, [h('section', { class: 'card orca-card', 'aria-labelledby': 'h-orca-chat' }, kids)])
@@ -17603,6 +18024,7 @@ async function refreshAll() {
       loadHistory(false, hs.data ? hs.data.sessions.length : 0)
       loadProjects()
     } else loadSessions()
+    loadOrcaStatus(true)
   } else if (curPage === 'tuning') loadTuningPage()
   else if (curPage === 'skills') loadSkills()
   else if (curPage === 'handoff') loadHandoffPage()
@@ -23764,6 +24186,40 @@ function menubarHint() {
     ),
   )
 }
+function orcaPluginHint() {
+  if (curPage !== 'accounts' || BOOT.readOnly || prefs.orcaPluginHintDone) return null
+  if (!oc.data) {
+    if (!oc.loading && !oc.error) loadOrcaStatus()
+    return null
+  }
+  const p = oc.data.plugin
+  if (!p || p.installed || !(p.orcaAvailable ?? oc.data.orca?.orcaInstalled) || !p.installCommand) return null
+  const done = () => {
+    prefs.orcaPluginHintDone = true
+    savePrefs()
+    renderBanners()
+  }
+  return h(
+    'div',
+    { class: 'banner', role: 'status', 'data-key': 'orca-plugin-banner' },
+    h('div', null, h('b', null, t('orca.plugin.hintTitle') + ' '), t('orca.plugin.hintBody')),
+    h(
+      'div',
+      { class: 'banner-actions' },
+      h(
+        'button',
+        {
+          class: 'btn btn-sm btn-primary',
+          type: 'button',
+          'data-key': 'orca-banner-install-btn',
+          onclick: () => openOrcaPluginDialog('install'),
+        },
+        t('orca.plugin.install'),
+      ),
+      h('button', { class: 'btn btn-sm', type: 'button', onclick: done }, t('orca.plugin.hintNo')),
+    ),
+  )
+}
 function renderBanners() {
   const out = []
   if (S.loadError && S.state)
@@ -23819,6 +24275,10 @@ function renderBanners() {
       // About the accounts' quota, so it shows on the Accounts page only.
       const mb = curPage === 'accounts' ? menubarHint() : null
       if (mb) out.push(mb)
+      else if (curPage === 'accounts') {
+        const op = orcaPluginHint()
+        if (op) out.push(op)
+      }
     }
     // On every page until answered: whether API accounts may still take over (ADR-0046).
     const apiBanner = hpApiBanner()
@@ -24665,6 +25125,33 @@ function renderUpdate() {
       )
     else if (up.done.orcaPluginUpdated === false && up.done.orcaPluginMessage) {
       body.push(h('p', { class: 'note note-warn small' }, up.done.orcaPluginMessage))
+      if (
+        !BOOT.readOnly &&
+        (up.done.orcaPluginStatus === 'approval-required' || up.done.orcaPluginStatus === 'source-moved')
+      ) {
+        body.push(
+          h(
+            'p',
+            null,
+            h(
+              'button',
+              {
+                class: 'btn btn-sm btn-primary',
+                type: 'button',
+                onclick: () =>
+                  up.done.orcaPluginStatus === 'source-moved'
+                    ? openOrcaPluginDialog('install')
+                    : runOrcaPluginUpdateClick(),
+              },
+              t(
+                up.done.orcaPluginStatus === 'source-moved'
+                  ? 'orca.plugin.reconnect'
+                  : 'orca.plugin.reviewApprove',
+              ),
+            ),
+          ),
+        )
+      }
       if (up.done.orcaPluginApprovalCommand) body.push(codeCopy(up.done.orcaPluginApprovalCommand))
     }
   } else if (up.skillDone && !skillOld(u) && !orcaOld(u)) {
@@ -24740,7 +25227,27 @@ function renderUpdate() {
       if (o.canRun) {
         body.push(h('p', { class: 'muted small' }, t('upd.orcaWhat', { cur: u.current })))
         body.push(updManual([codeCopy(o.command)]))
-      } else body.push(h('p', { class: 'small' }, t('upd.orcaMoved')), codeCopy(o.command))
+      } else {
+        body.push(h('p', { class: 'small' }, t('upd.orcaMoved')))
+        if (!BOOT.readOnly) {
+          body.push(
+            h(
+              'p',
+              null,
+              h(
+                'button',
+                {
+                  class: 'btn btn-sm btn-primary',
+                  type: 'button',
+                  onclick: () => openOrcaPluginDialog('install'),
+                },
+                t('orca.plugin.reconnect'),
+              ),
+            ),
+          )
+        }
+        body.push(codeCopy(o.command))
+      }
     }
   } else if (up.checked && u.latest) {
     body.push(h('p', { class: 'note' }, t('upd.latestNow')))
@@ -24815,9 +25322,64 @@ function renderUpdate() {
   }
   if (up.orcaResult && up.orcaResult.orcaPluginUpdated === false && up.orcaResult.orcaPluginMessage) {
     body.push(h('p', { class: 'note note-warn small' }, up.orcaResult.orcaPluginMessage))
+    if (
+      !BOOT.readOnly &&
+      (up.orcaResult.orcaPluginStatus === 'approval-required' ||
+        up.orcaResult.orcaPluginStatus === 'source-moved')
+    ) {
+      body.push(
+        h(
+          'p',
+          null,
+          h(
+            'button',
+            {
+              class: 'btn btn-sm btn-primary',
+              type: 'button',
+              onclick: () =>
+                up.orcaResult.orcaPluginStatus === 'source-moved'
+                  ? openOrcaPluginDialog('install')
+                  : runOrcaPluginUpdateClick(),
+            },
+            t(
+              up.orcaResult.orcaPluginStatus === 'source-moved'
+                ? 'orca.plugin.reconnect'
+                : 'orca.plugin.reviewApprove',
+            ),
+          ),
+        ),
+      )
+    }
     if (up.orcaResult.orcaPluginApprovalCommand) body.push(codeCopy(up.orcaResult.orcaPluginApprovalCommand))
   } else if (!up.done && u.orcaPluginNotice) {
     body.push(h('p', { class: 'note note-warn small' }, u.orcaPluginNotice.message))
+    if (
+      !BOOT.readOnly &&
+      (u.orcaPluginNotice.status === 'approval-required' || u.orcaPluginNotice.status === 'source-moved')
+    ) {
+      body.push(
+        h(
+          'p',
+          null,
+          h(
+            'button',
+            {
+              class: 'btn btn-sm btn-primary',
+              type: 'button',
+              onclick: () =>
+                u.orcaPluginNotice.status === 'source-moved'
+                  ? openOrcaPluginDialog('install')
+                  : runOrcaPluginUpdateClick(),
+            },
+            t(
+              u.orcaPluginNotice.status === 'source-moved'
+                ? 'orca.plugin.reconnect'
+                : 'orca.plugin.reviewApprove',
+            ),
+          ),
+        ),
+      )
+    }
     if (u.orcaPluginNotice.command) body.push(codeCopy(u.orcaPluginNotice.command))
   }
   if (BOOT.readOnly) body.push(h('p', { class: 'note' }, t('banner.readOnly')))

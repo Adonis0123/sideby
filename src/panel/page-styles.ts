@@ -1668,8 +1668,20 @@ input.ua-time::placeholder { color: var(--faint); }
 .orca-card .note { flex-wrap: nowrap; align-items: center; }
 .orca-card .note .ic { flex: none; }
 .orca-note-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.orca-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.orca-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-width: 0; }
+.orca-meta code { min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
 .orca-pre { margin: 8px 0 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-2); font-family: var(--mono); font-size: 12px; line-height: 18px; overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.orca-manual { margin-top: 2px; min-width: 0; max-width: 100%; }
+.orca-manual > summary { cursor: pointer; color: var(--muted); font-size: 12px; user-select: none; list-style: none; display: inline-flex; align-items: center; gap: 4px; }
+.orca-manual > summary::-webkit-details-marker { display: none; }
+.orca-manual > summary:hover { color: var(--text); }
+.orca-manual > .copy, .orca-manual > div { margin-top: 8px; }
+.orca-grants { display: flex; flex-direction: column; gap: 8px; min-width: 0; max-width: 100%; margin: 10px 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-2); }
+.orca-grant-row { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.orca-grant-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; font-size: 13px; }
+.orca-grant-head code, .orca-grants code { font-size: 12px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
+.orca-grant-desc { color: var(--muted); font-size: 12px; line-height: 17px; min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
+.orca-plugin-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 @media (prefers-reduced-motion: reduce) { .find-flash { animation: none; } .pal-opt, .orca-card-slot, .orca-card, .orca-row { transition: none; } }
 @media (prefers-reduced-motion: reduce) {
   .sk, .spin, .hidden-bar, .disabled-bar, .is-spinning svg, .toast, .toast.bump, .toast.toast-out, .view-in > *, .set-pane.view-in, .row.flash, .sess-row.flash, .sess-msg, .seg-badge, .card.flash, .pulse, .sess-busy .sess-dot, .menu, .menu.float-out, .dialog[open], .dialog[open]::backdrop, .enter, .fade-in, .hist-list.swap-in, .tip-body, .tip-float, .row-run.is-done .ic, .tab[aria-selected=true]::after { animation: none; }

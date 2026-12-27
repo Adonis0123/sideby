@@ -758,6 +758,7 @@ Examples:
   sideby args agy --clear --yes
 Exit: 0 shown, unchanged or written; 1 unknown family; 10 change shown and waits for --yes; 2 malformed command line.`,
   orca: `sideby orca [status] [--json]
+       sideby orca plugin [status|install|update|uninstall|open] [--yes] [--approve <fp>] [--json]
        sideby orca setup [--yes] [--json]
        sideby orca teardown [--yes] [--json]
        sideby orca target [<auto|agy:<name>|alias>] [--yes] [--json]
@@ -772,7 +773,10 @@ Exit: 0 shown, unchanged or written; 1 unknown family; 10 change shown and waits
 
 Manage Antigravity CLI (agy) account routing and labels for Orca Chats, and open a session in a new Orca worktree.
 
-  status              Show shim status, Orca managed-account conflict state, New Chat target, and launch surface.
+  status              Show shim status, Orca managed-account conflict state, New Chat target, plugin status, and launch surface.
+  plugin [action]     Inspect, install, update, uninstall, or open the Orca sideby-sessions sidebar plugin.
+                      \`install\` previews Orca's permissions (exit 10) before \`--yes\`; \`update\` applies safe updates and
+                      stops with exit 10 + \`--approve <fp>\` if Orca reports expanded permissions.
   setup [--yes]       Install ~/.local/share/sideby/shims/agy and add its PATH block to your login shell.
   teardown [--yes]    Remove the shim and its login-shell PATH block (warns about restorable non-main Chats).
   target [<val>]      Show or set the default account for new Orca Chats (\`auto\` or \`agy:<name>\`).
@@ -863,6 +867,7 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
   orca: {
     flags: ['json', 'yes', 'ids-stdin', 'dry-run'],
     valued: [
+      'approve',
       'name',
       'title',
       'branch',
@@ -1062,8 +1067,8 @@ async function jsonNoticeFor(): Promise<object | null> {
     const checkedAge = checkedAt ? nowMs - Date.parse(checkedAt) : Number.NaN
     const triedAge = triedAt ? nowMs - Date.parse(triedAt) : Number.NaN
     let startCheck = !(checkedAge < 24 * 60 * 60 * 1000) && !(triedAge < 60 * 60 * 1000)
-    // WHY: catch up an installed Orca plugin after external CLI upgrades even when only `--json` commands run (ADR-0119).
-    if (!startCheck && autoOn && !out.update && !orcaAutoBlocked) {
+    // WHY: catch up an installed Orca plugin by default after external CLI upgrades even on `--json` commands (ADR-0119).
+    if (!startCheck && !(autoOn && out.update) && !orcaAutoBlocked) {
       const { isOrcaPluginOutdated, readInstalledOrcaPlugin } = await import('../core/orca-plugin.ts')
       const inst = await readInstalledOrcaPlugin(paths.home, process.env, process.platform, {
         fast: true,

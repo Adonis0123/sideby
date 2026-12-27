@@ -2423,6 +2423,32 @@ describe('panel updates (spec §3.23, ADR-0021)', () => {
             [opRan.status, opRan.body.updated, opRan.body.orcaPluginStatus, opRan.body.orcaPluginUpdated],
             [200, false, 'updated', true],
           )
+          const badAct = await post(on.port, '/api/orca/plugin', { action: 'nope' }, good)
+          assert.equal(badAct.status, 400)
+          const badInstall = await post(on.port, '/api/orca/plugin', { action: 'install', apply: true }, good)
+          assert.equal(badInstall.status, 400)
+          const uninstPlan = await post(
+            on.port,
+            '/api/orca/plugin',
+            { action: 'uninstall', apply: false },
+            good,
+          )
+          assert.deepEqual(
+            [uninstPlan.status, uninstPlan.body.installed, uninstPlan.body.applied],
+            [200, true, false],
+          )
+          const updPreview = await post(on.port, '/api/orca/plugin', { action: 'update', apply: false }, good)
+          assert.deepEqual(
+            [updPreview.status, updPreview.body.applied, updPreview.body.status, updPreview.body.outdated],
+            [200, false, 'update-ready', true],
+          )
+          const badUpdPreview = await post(
+            on.port,
+            '/api/orca/plugin',
+            { action: 'update', apply: false, fingerprint: 'ap1-0123456789abcdef' },
+            good,
+          )
+          assert.equal(badUpdPreview.status, 400)
         } finally {
           unbindOrca()
         }

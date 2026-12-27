@@ -802,33 +802,32 @@ async function updateState(rt: Runtime, readOnly: boolean): Promise<PanelUpdate>
       checking = null
     })
   const plan = cache.latest ? update.shownPlan(update.planFrom(method, current, cache.latest, rt.env)) : null
+  const orcaMod = await import('../core/orca-plugin.ts')
   const [skillUpdate, orcaPluginUpdate, localSwitch] = await Promise.all([
     method.kind === 'local'
       ? Promise.resolve(null)
       : update.skillUpdatePlan(rt.paths.home, plan?.available ? plan.latest : current).catch(() => null),
-    import('../core/orca-plugin.ts')
-      .then((m) =>
-        m.orcaPluginUpdatePlan(rt.paths.home, plan?.available ? plan.latest : current, rt.env, {
-          packageDir: method.packageDir,
-        }),
-      )
+    orcaMod
+      .orcaPluginUpdatePlan(rt.paths.home, plan?.available ? plan.latest : current, rt.env, {
+        packageDir: method.packageDir,
+      })
       .catch(() => null),
     localSwitchState(rt, method),
   ])
-  // WHY: catch up an outdated Orca plugin in-process on writable Panel reads when Auto Update is on (ADR-0119).
+  const orcaBehindCurrent =
+    orcaPluginUpdate &&
+    (orcaPluginUpdate.sourceMoved ||
+      orcaMod.isOrcaPluginOutdated({ installed: true, version: orcaPluginUpdate.installed }, current))
+      ? update.orcaPluginBehind({ ...orcaPluginUpdate, outdated: true })
+      : null
+  // WHY: catch up an outdated same-source Orca plugin in-process on writable Panel reads by default (ADR-0119).
   if (
     !off &&
     !readOnly &&
     !checking &&
-    !plan?.available &&
+    !(rt.config.update?.auto === true && plan?.available) &&
     method.kind !== 'local' &&
-    update.orcaPluginAutoPending(
-      cache,
-      current,
-      rt.config,
-      update.orcaPluginBehind(orcaPluginUpdate),
-      new Date(),
-    )
+    update.orcaPluginAutoPending(cache, current, rt.config, orcaBehindCurrent, new Date())
   ) {
     checking = update
       .orcaPluginAutoSync(rt.paths, rt.env, rt.config, cache, current, new Date())
@@ -4824,6 +4823,105 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           if (err instanceof UserError) throw new HttpError(400, err.message, err.code)
           throw err
         }
+      },
+    },
+    // WHY: guided preview-then-approve Orca plugin install, update, uninstall, and open from the Panel (ADR-0119).
+    '/api/orca/plugin': {
+      writes: () => true,
+      async run(body) {
+        const action = optString(body, 'action')
+        if (action !== 'install' && action !== 'update' && action !== 'uninstall' && action !== 'open') {
+          throw new HttpError(400, '"action" must be "install", "update", "uninstall", or "open"')
+        }
+        const apply = body.apply === true
+        const fingerprint = optString(body, 'fingerprint')
+        const rt = await getRuntime()
+        const home = rt.paths.home
+        const [op, { clearOrcaPluginNotice, ownPackageDir }] = await Promise.all([
+          import('../core/orca-plugin.ts'),
+          import('../core/update.ts'),
+        ])
+        const packageDir = await ownPackageDir().catch(() => undefined)
+        const current = packageVersion()
+        if (action === 'open') {
+          return await op.openOrcaPlugin(home, rt.env)
+        }
+        if (action === 'uninstall') {
+          const st = await op.orcaPluginStatus(home, rt.env, current, {
+            ...(packageDir ? { packageDir } : {}),
+            fast: true,
+          })
+          if (!apply) {
+            return {
+              applied: false,
+              installed: st.installed,
+              version: st.version ?? null,
+              status: st.installed ? 'uninstall-ready' : 'not-installed',
+            }
+          }
+          const r = await op.uninstallOrcaPlugin(home, rt.env)
+          if (r.status === 'uninstalled') await clearOrcaPluginNotice(rt.paths)
+          return { applied: r.status === 'uninstalled', ...r }
+        }
+        if (action === 'install') {
+          if (!packageDir) throw new HttpError(500, 'could not locate the sideby package directory')
+          if (!apply) {
+            const preview = await op.previewOrcaPluginInstall(home, rt.env, { packageDir })
+            return { applied: false, ...preview }
+          }
+          if (!fingerprint || !op.isValidOrcaApproveFingerprint(fingerprint)) {
+            throw new HttpError(
+              400,
+              'a valid Orca approval "fingerprint" is required to approve installation',
+            )
+          }
+          const r = await op.applyOrcaPluginInstall(home, rt.env, { packageDir, fingerprint })
+          if (r.status === 'installed' || r.status === 'already-installed') {
+            await clearOrcaPluginNotice(rt.paths)
+          }
+          return { applied: r.status === 'installed', ...r }
+        }
+        if (!apply) {
+          if (fingerprint) {
+            throw new HttpError(400, '"fingerprint" is only accepted when "apply" is true')
+          }
+          const st = await op.orcaPluginStatus(home, rt.env, current, {
+            ...(packageDir ? { packageDir } : {}),
+            fast: true,
+          })
+          return {
+            applied: false,
+            installed: st.installed,
+            version: st.version ?? null,
+            outdated: st.outdated,
+            ...(st.sourceMoved ? { sourceMoved: true } : {}),
+            status: !st.installed
+              ? 'not-installed'
+              : st.sourceMoved
+                ? 'source-moved'
+                : st.outdated
+                  ? 'update-ready'
+                  : 'up-to-date',
+            ...(st.sourceMoved && st.installCommand
+              ? { command: st.installCommand }
+              : st.updateCommand
+                ? { command: st.updateCommand }
+                : {}),
+          }
+        }
+        if (!packageDir) throw new HttpError(500, 'could not locate the sideby package directory')
+        if (fingerprint && !op.isValidOrcaApproveFingerprint(fingerprint)) {
+          throw new HttpError(400, 'invalid Orca approval "fingerprint"')
+        }
+        const r = await op.applyOrcaPluginUpdate(home, rt.env, {
+          packageDir,
+          targetVersion: current,
+          ...(fingerprint ? { fingerprint } : {}),
+        })
+        if (r.status === 'updated' || r.status === 'up-to-date') {
+          await clearOrcaPluginNotice(rt.paths)
+        }
+        return { applied: r.status === 'updated' || r.status === 'up-to-date', ...r }
       },
     },
   }

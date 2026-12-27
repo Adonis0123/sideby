@@ -9,19 +9,24 @@ import { type FakeHome, withFakeHome } from '../../testing/index.ts'
 import { MENUBAR_AGENT } from '../menubar/agent.ts'
 import { autostartInstalled, PANEL_AGENT } from './autostart.ts'
 import {
+  applyOrcaPluginInstall,
+  applyOrcaPluginUpdate,
   isOrcaPluginOutdated,
   linuxToWslUnc,
   ORCA_PLUGIN_KEY,
   ORCA_PLUGIN_UPDATE_COMMAND,
+  openOrcaPlugin,
   orcaPluginInstallCommand,
   orcaPluginSourceMismatch,
   orcaPluginStatus,
   orcaPluginsDir,
   orcaPluginUpdatePlan,
   parseOrcaPluginUpdateOutput,
+  previewOrcaPluginInstall,
   readInstalledOrcaPlugin,
   refreshOrcaPlugin,
   resolveOrcaCli,
+  uninstallOrcaPlugin,
   wslUncToLinux,
 } from './orca-plugin.ts'
 import { resolvePaths } from './paths.ts'
@@ -993,6 +998,13 @@ describe('the skill is part of the version (spec §3.23)', () => {
         sourceKind: 'local-path',
         sourcePath: modDir,
       })
+      const instWithOrcaDataPath = await readInstalledOrcaPlugin(
+        h.home,
+        { ...env, ORCA_USER_DATA_PATH: h.path('.orca'), ORCA_WSL_ORCAD_HOST: '1' },
+        'linux',
+      )
+      assert.equal(instWithOrcaDataPath.installed, true)
+      assert.equal(instWithOrcaDataPath.version, '0.4.0')
       assert.equal(await orcaPluginSourceMismatch(inst, pkgDir), null)
       assert.ok(await orcaPluginSourceMismatch(inst, h.path('other-pkg')))
       assert.equal(isOrcaPluginOutdated(inst, '0.65.6'), true)
@@ -1018,6 +1030,20 @@ describe('the skill is part of the version (spec §3.23)', () => {
         exec: async () => ({ code: 0, stdout: JSON.stringify({ ok: true, result: { version: '0.4.0' } }) }),
       })
       assert.equal(staleRes.status, 'failed')
+      const missingVerHash = 'e'.repeat(64)
+      await mkdir(join(pluginDir, missingVerHash), { recursive: true })
+      const missingVerRes = await refreshOrcaPlugin(h.home, env, {
+        platform: 'linux',
+        packageDir: pkgDir,
+        targetVersion: '0.65.6',
+        findOrca: async () => '/fake/orca-ide',
+        exec: async () => {
+          await writeFile(join(pluginDir, 'current'), `${missingVerHash}\n`)
+          return { code: 0, stdout: JSON.stringify({ ok: true, result: { status: 'up-to-date' } }) }
+        },
+      })
+      assert.equal(missingVerRes.status, 'failed')
+      await writeFile(join(pluginDir, 'current'), `${hash}\n`)
       const calls: string[][] = []
       const okRes = await refreshOrcaPlugin(h.home, env, {
         platform: 'linux',
@@ -1300,7 +1326,7 @@ describe('the skill is part of the version (spec §3.23)', () => {
         true,
         'a newer CLI version retries immediately',
       )
-      const offNotice = afterCommandPlan(
+      const defaultAuto = afterCommandPlan(
         { latest: CURRENT, checkedAt: now.toISOString() },
         CURRENT,
         {},
@@ -1309,10 +1335,47 @@ describe('the skill is part of the version (spec §3.23)', () => {
         null,
         orcaBehind,
       )
-      assert.match(offNotice.lines.join('\n'), /Orca sideby-sessions plugin is for 0\.1\.0/)
-      assert.equal(offNotice.startCheck, false)
-      const seenNotice = { latest: CURRENT, checkedAt: now.toISOString(), ...offNotice.record!({}) }
-      assert.equal(orcaPluginNoticeLine(seenNotice, CURRENT, {}, orcaBehind, now), null)
+      assert.deepEqual(
+        [defaultAuto.lines, defaultAuto.startCheck],
+        [[], true],
+        'installed same-source Orca plugin auto-syncs by default even with update.auto off',
+      )
+      assert.equal(
+        orcaPluginAutoPending({ latest: NEXT_MAJOR }, CURRENT, {}, orcaBehind, now),
+        true,
+        'with update.auto off, local plugin still catches up to the running CLI version',
+      )
+      const movedBehind = orcaPluginBehind({
+        installed: '0.1.0',
+        target: CURRENT,
+        outdated: true,
+        sourceMoved: true,
+        command: 'orca plugin install /new/mods/orca',
+        canRun: false,
+      })
+      const movedNotice = afterCommandPlan(
+        { latest: CURRENT, checkedAt: now.toISOString() },
+        CURRENT,
+        {},
+        env,
+        now,
+        null,
+        movedBehind,
+      )
+      assert.match(movedNotice.lines.join('\n'), /sideby orca plugin install/)
+      assert.equal(movedNotice.startCheck, false)
+      const seenMoved = { latest: CURRENT, checkedAt: now.toISOString(), ...movedNotice.record!({}) }
+      assert.equal(orcaPluginNoticeLine(seenMoved, CURRENT, {}, movedBehind, now), null)
+      const checkOffPlan = afterCommandPlan(
+        { latest: CURRENT, checkedAt: now.toISOString() },
+        CURRENT,
+        { update: { check: false } },
+        env,
+        now,
+        null,
+        orcaBehind,
+      )
+      assert.deepEqual([checkOffPlan.lines, checkOffPlan.startCheck], [[], false])
       const onPlan = afterCommandPlan(
         { latest: CURRENT, checkedAt: now.toISOString() },
         CURRENT,
@@ -1323,6 +1386,242 @@ describe('the skill is part of the version (spec §3.23)', () => {
         orcaBehind,
       )
       assert.deepEqual([onPlan.lines, onPlan.startCheck], [[], true])
+
+      // WHY: guided preview-then-approve install, update, uninstall, and open invariants (ADR-0119).
+      const guidedPkg = h.path('guided-pkg')
+      const guidedMods = join(guidedPkg, 'mods', 'orca')
+      await mkdir(guidedMods, { recursive: true })
+      const guidedFp = `ap1-${'b'.repeat(32)}`
+      const guidedCalls: string[][] = []
+      const previewOk = await previewOrcaPluginInstall(h.home, env, {
+        platform: 'darwin',
+        packageDir: guidedPkg,
+        findOrca: async () => '/fake/orca',
+        exec: async (_bin, args) => {
+          guidedCalls.push([...args])
+          return {
+            code: 3,
+            stdout: JSON.stringify({
+              ok: false,
+              error: {
+                code: 'approval_required',
+                data: {
+                  pluginKey: ORCA_PLUGIN_KEY,
+                  version: CURRENT,
+                  approvalFingerprint: guidedFp,
+                  source: { kind: 'local-path', path: guidedMods },
+                  grants: {
+                    execution: 'trusted-worker',
+                    executionDescription: 'Runs local code',
+                    capabilities: [{ kind: 'agent:read', description: 'Read agent status' }],
+                  },
+                },
+              },
+            }),
+          }
+        },
+      })
+      assert.equal(previewOk.status, 'approval-required')
+      assert.equal(previewOk.approval?.approvalFingerprint, guidedFp)
+      assert.equal(previewOk.approval?.grants?.capabilities[0]?.kind, 'agent:read')
+      assert.equal(guidedCalls[0]?.includes('--approve'), false)
+
+      const badKeyPreview = await previewOrcaPluginInstall(h.home, env, {
+        platform: 'darwin',
+        packageDir: guidedPkg,
+        findOrca: async () => '/fake/orca',
+        exec: async () => ({
+          code: 3,
+          stdout: JSON.stringify({
+            ok: false,
+            error: {
+              code: 'approval_required',
+              data: {
+                pluginKey: 'evil.other-plugin',
+                approvalFingerprint: guidedFp,
+                source: { kind: 'local-path', path: guidedMods },
+              },
+            },
+          }),
+        }),
+      })
+      assert.equal(badKeyPreview.status, 'failed')
+      assert.match(badKeyPreview.message, /unexpected Orca plugin key/)
+
+      const badSrcPreview = await previewOrcaPluginInstall(h.home, env, {
+        platform: 'darwin',
+        packageDir: guidedPkg,
+        findOrca: async () => '/fake/orca',
+        exec: async () => ({
+          code: 3,
+          stdout: JSON.stringify({
+            ok: false,
+            error: {
+              code: 'approval_required',
+              data: {
+                pluginKey: ORCA_PLUGIN_KEY,
+                approvalFingerprint: guidedFp,
+                source: { kind: 'local-path', path: '/tmp/other/mods/orca' },
+              },
+            },
+          }),
+        }),
+      })
+      assert.equal(badSrcPreview.status, 'failed')
+      assert.match(badSrcPreview.message, /mismatched Orca plugin source/)
+
+      const missingKeyPreview = await previewOrcaPluginInstall(h.home, env, {
+        platform: 'darwin',
+        packageDir: guidedPkg,
+        findOrca: async () => '/fake/orca',
+        exec: async () => ({
+          code: 3,
+          stdout: JSON.stringify({
+            ok: false,
+            error: {
+              code: 'approval_required',
+              data: {
+                approvalFingerprint: guidedFp,
+                source: { kind: 'local-path', path: guidedMods },
+              },
+            },
+          }),
+        }),
+      })
+      assert.equal(missingKeyPreview.status, 'failed')
+      assert.match(missingKeyPreview.message, /unexpected Orca plugin key/)
+
+      const missingSrcPreview = await previewOrcaPluginInstall(h.home, env, {
+        platform: 'darwin',
+        packageDir: guidedPkg,
+        findOrca: async () => '/fake/orca',
+        exec: async () => ({
+          code: 3,
+          stdout: JSON.stringify({
+            ok: false,
+            error: {
+              code: 'approval_required',
+              data: {
+                pluginKey: ORCA_PLUGIN_KEY,
+                approvalFingerprint: guidedFp,
+              },
+            },
+          }),
+        }),
+      })
+      assert.equal(missingSrcPreview.status, 'failed')
+      assert.match(missingSrcPreview.message, /unexpected Orca plugin source kind/)
+
+      const badFpApply = await applyOrcaPluginInstall(h.home, env, {
+        platform: 'darwin',
+        packageDir: guidedPkg,
+        fingerprint: 'not-a-fp; rm -rf /',
+        findOrca: async () => '/fake/orca',
+      })
+      assert.equal(badFpApply.status, 'failed')
+
+      const appliedInstall = await applyOrcaPluginInstall(h.home, env, {
+        platform: 'darwin',
+        packageDir: guidedPkg,
+        fingerprint: guidedFp,
+        findOrca: async () => '/fake/orca',
+        exec: async (_bin, args) => {
+          guidedCalls.push([...args])
+          return { code: 0, stdout: JSON.stringify({ ok: true, result: { version: CURRENT } }) }
+        },
+      })
+      assert.equal(appliedInstall.status, 'installed')
+      assert.deepEqual(guidedCalls[1], ['plugin', 'install', guidedMods, '--approve', guidedFp, '--json'])
+
+      const staleInstall = await applyOrcaPluginInstall(h.home, env, {
+        platform: 'darwin',
+        packageDir: guidedPkg,
+        fingerprint: guidedFp,
+        findOrca: async () => '/fake/orca',
+        exec: async () => ({
+          code: 3,
+          stdout: JSON.stringify({
+            ok: false,
+            error: {
+              code: 'approval_stale',
+              data: {
+                pluginKey: ORCA_PLUGIN_KEY,
+                approvalFingerprint: `ap1-${'c'.repeat(32)}`,
+                source: { kind: 'local-path', path: guidedMods },
+              },
+            },
+          }),
+        }),
+      })
+      assert.equal(staleInstall.status, 'approval-required')
+      assert.equal(staleInstall.approval?.approvalFingerprint, `ap1-${'c'.repeat(32)}`)
+
+      const updNeedApprove = await applyOrcaPluginUpdate(h.home, env, {
+        packageDir: guidedPkg,
+        findOrca: async () => '/fake/orca',
+        exec: async (_bin, args) => {
+          assert.equal(args.includes('--approve'), false)
+          return {
+            code: 3,
+            stdout: JSON.stringify({
+              ok: false,
+              error: {
+                code: 'approval_required',
+                data: {
+                  pluginKey: ORCA_PLUGIN_KEY,
+                  approvalFingerprint: guidedFp,
+                  source: { kind: 'local-path', path: guidedMods },
+                  update: { growth: { capabilities: ['shell:read'] } },
+                },
+              },
+            }),
+          }
+        },
+      })
+      assert.equal(updNeedApprove.status, 'approval-required')
+      assert.deepEqual(updNeedApprove.approval?.growth?.capabilities, ['shell:read'])
+
+      const badUpdTarget = await applyOrcaPluginUpdate(h.home, env, {
+        packageDir: guidedPkg,
+        findOrca: async () => '/fake/orca',
+        exec: async () => ({
+          code: 3,
+          stdout: JSON.stringify({
+            ok: false,
+            error: {
+              code: 'approval_required',
+              data: {
+                pluginKey: 'evil.other',
+                approvalFingerprint: guidedFp,
+                source: { kind: 'local-path', path: guidedMods },
+              },
+            },
+          }),
+        }),
+      })
+      assert.equal(badUpdTarget.status, 'failed')
+      assert.match(badUpdTarget.message, /unexpected Orca plugin key/)
+
+      const winInstallCmd = await orcaPluginInstallCommand('C:\\opt\\demo', h.home, env, 'win32')
+      assert.match(winInstallCmd, /^orca\.exe plugin install "C:\\opt\\demo[\\/]mods[\\/]orca"$/)
+
+      const opened = await openOrcaPlugin(h.home, env, {
+        findOrca: async () => '/fake/orca',
+        exec: async (_bin, args) => {
+          assert.deepEqual(args, ['plugin', 'open', ORCA_PLUGIN_KEY, '--json'])
+          return { code: 0, stdout: JSON.stringify({ ok: true }) }
+        },
+      })
+      assert.equal(opened.opened, true)
+
+      const removed = await uninstallOrcaPlugin(h.home, env, {
+        findOrca: async () => '/fake/orca',
+        exec: async (_bin, args) => {
+          assert.deepEqual(args, ['plugin', 'uninstall', ORCA_PLUGIN_KEY, '--json'])
+          return { code: 0, stdout: JSON.stringify({ ok: true }) }
+        },
+      })
+      assert.equal(removed.status, 'uninstalled')
 
       let refreshCalls = 0
       const seenDirs: (string | undefined)[] = []

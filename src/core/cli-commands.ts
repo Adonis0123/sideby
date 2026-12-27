@@ -707,6 +707,18 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     feature: 'setting.orca-target',
   },
   {
+    id: 'orca.plugin',
+    group: 'sessions',
+    usage: 'sideby orca plugin [status|install|update|uninstall|open] [--yes] [--approve <fp>]',
+    help: 'install, update, uninstall, or open the Orca sideby-sessions sidebar plugin after reviewing Orca permissions',
+    summary: {
+      en: 'Install, update, or open the Orca sideby-sessions plugin',
+      zh: '安装、更新或打开 Orca 的 sideby Sessions 侧栏插件',
+    },
+    example: 'sideby orca plugin install',
+    feature: 'action.orca-plugin',
+  },
+  {
     id: 'orca.open',
     group: 'sessions',
     usage: 'sideby orca open <account|family> --name <worktree> [--brief <file>] [--dry-run]',

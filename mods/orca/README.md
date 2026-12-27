@@ -30,15 +30,17 @@ An Orca plugin that brings sideby's unified Live Sessions, cross-account Session
 
 ## Install and enable
 
-The easiest way on any OS or package manager (macOS, Linux, Windows, or WSL2) is to run:
+The easiest way on any OS or package manager (macOS, Linux, Windows, or WSL2) is either:
+
+- **In the sideby web panel**: open `sideby ui` → click **Install in Orca** (on the home banner or **Sessions** page), review the permissions Orca lists, and click **Approve & install**.
+- **From the CLI**:
 
 ```sh
-sideby orca status
+sideby orca plugin install          # previews Orca's permissions (exits 10)
+sideby orca plugin install --yes    # approves and installs
 ```
 
-(Or open the sideby web panel → **Sessions**.) It prints the exact `install` command for your running `sideby` package and platform.
-
-Or run it directly from a global npm install of `sideby`:
+Or run Orca's own install command directly from a global npm install of `sideby`:
 
 - **macOS / native Linux**:
 
@@ -64,9 +66,9 @@ Or run it directly from a global npm install of `sideby`:
   orca plugin install ./mods/orca --json
   ```
 
-On first install (or when upgrading from an older `ui: "components"` version), Orca exits with `approval_required` (exit code `3`) and prints the requested access (`trusted-worker`, `agent:read`, `workspace:read`) together with the exact `--approve <fingerprint>` command. An update that adds a command, a shortcut or a panel asks once more; the access it asks for is the same. Review the requested access and re-run that command with `--approve <fingerprint>` to enable the plugin.
+On first install (or when upgrading from an older `ui: "components"` version), Orca exits with `approval_required` (exit code `3`) and lists the requested access (`trusted-worker`, `agent:read`, `workspace:read`) together with the exact `--approve <fingerprint>` command. An update that adds a command, a shortcut or a panel asks once more; the access it asks for is the same.
 
-Once installed from your `sideby` package directory (including via `\\wsl.localhost\<distro>\...` on WSL2), `sideby update`, Auto Update, and the sideby Panel keep `local.sideby-sessions` in sync automatically whenever permissions do not expand.
+Once installed from your `sideby` package directory (including via `\\wsl.localhost\<distro>\...` on WSL2), `sideby` keeps `local.sideby-sessions` in sync **automatically by default** across `sideby update`, `npm i -g sideby@latest`, the sideby Panel, and Orca startup whenever permissions do not expand — and surfaces a one-click **Review & approve** prompt if a release asks for new access. Remove it anytime with `sideby orca plugin uninstall --yes` (or **Uninstall** in the Panel).
 
 ## Privacy and access
 

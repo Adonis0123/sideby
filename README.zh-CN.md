@@ -149,7 +149,7 @@ cc-switch 自己的说明是：切换时把配置写进宿主正在用的文件�
 | 把面板嵌进自己的本地页面 | `createPanelHandler()` | [嵌入面板](docs/guide/panel.zh-CN.md#嵌入面板) |
 | 新增一个宿主、加启动前检查，或给历史加自己的项目分类 | 本地插件 | [插件](docs/guide/plugins.zh-CN.md) |
 | 在 Orca 这类工具里重开会话时，自动进到存有它的账号 | config 里写 `"resumeRouting": true` | [从其他工具恢复会话](docs/guide/configuration.zh-CN.md#从其他工具恢复会话) |
-| 选择 Orca 新建 Antigravity Chat 默认用的 `agy` 账号并显示所属标识 | 面板「会话」页、Orca 插件，或 `sideby orca setup` | [在会话里显示是哪个账号](docs/guide/usage.zh-CN.md#在会话里显示是哪个账号) |
+| 选择 Orca 新建 Antigravity Chat 默认用的 `agy` 账号并显示所属标识 | 面板「会话」页、[Orca 插件](mods/orca/README.md)（`sideby orca plugin install`），或 `sideby orca setup` | [在会话里显示是哪个账号](docs/guide/usage.zh-CN.md#在会话里显示是哪个账号) |
 | 在 Orca 标签页里重启空闲的 Claude Code 会话，让新插件或设置生效 | 会话「…」菜单里的「重启会话」，或 `sideby sessions restart` | [命令](docs/guide/commands.zh-CN.md) |
 | 在聊天卡片上放一个按钮，点开就在 Orca worktree 里启动 agent，或切回正在运行的 Orca 终端 | `sideby orca launch-link`（切终端用 `--switch-terminal`），点开链接后由面板页面执行 | [命令](docs/guide/commands.zh-CN.md) |
 

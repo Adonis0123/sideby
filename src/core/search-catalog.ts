@@ -719,6 +719,23 @@ const ENTRIES: SearchEntry[] = [
     target: { page: 'sessions' },
     cliCommand: 'sideby orca target',
   },
+  {
+    id: 'action.orca-plugin',
+    kind: 'action',
+    title: { en: 'Orca sidebar plugin (sideby Sessions)', zh: 'Orca 侧栏插件（sideby Sessions）' },
+    synonyms: [
+      'orca plugin',
+      'sideby sessions',
+      'install plugin',
+      'orca sidebar',
+      'orca 插件',
+      '侧栏插件',
+      '安装插件',
+    ],
+    panel: at({ en: 'Sessions', zh: '会话' }, { en: 'Orca plugin (sideby Sessions)', zh: 'Orca 侧栏插件' }),
+    target: { page: 'sessions' },
+    cliCommand: 'sideby orca plugin install',
+  },
 ]
 
 /** The catalog; a row of the Settings dialog or the Display popover names itself at the end of its place. */
