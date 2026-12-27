@@ -2,7 +2,7 @@
 import { spawn } from 'node:child_process'
 
 const READY_TIMEOUT_MS = 15_000
-const FILL_TIMEOUT_MS = 3_000
+const FILL_TIMEOUT_MS = 5_000
 
 const titleSegment = (s) =>
   s
@@ -158,13 +158,21 @@ public static class SidebyWinFill {
     return null;
   }
 
-  private static AutomationElement FindPicker(AutomationElement scope, bool allowDeep) {
-    if (scope == null) return null;
+  private static AutomationElement FindPicker(
+    AutomationElement portalHost,
+    AutomationElement mainDoc,
+    bool allowDeep
+  ) {
     var w = TreeWalker.ControlViewWalker;
-    var direct = FindPickerInTail(w, scope);
+    if (portalHost != null && portalHost != mainDoc) {
+      var inPortal = FindPickerInTail(w, portalHost);
+      if (inPortal != null) return inPortal;
+    }
+    if (mainDoc == null) return null;
+    var direct = FindPickerInTail(w, mainDoc);
     if (direct != null) return direct;
     try {
-      var tail = w.GetLastChild(scope);
+      var tail = w.GetLastChild(mainDoc);
       for (int i = 0; i < 3 && tail != null; i++) {
         var nested = FindPickerInTail(w, tail);
         if (nested != null) return nested;
@@ -176,7 +184,7 @@ public static class SidebyWinFill {
       var cr = new CacheRequest();
       cr.Add(AutomationElement.AutomationIdProperty);
       using (cr.Activate()) {
-        var lists = scope.FindAll(
+        var lists = mainDoc.FindAll(
           TreeScope.Descendants,
           new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.List)
         );
@@ -187,6 +195,52 @@ public static class SidebyWinFill {
       }
     } catch {}
     return null;
+  }
+
+  private static bool EndsWithEllipsis(string s) {
+    if (string.IsNullOrEmpty(s)) return false;
+    string t = s.Trim();
+    return t.Length > 0 && (t.EndsWith("...", StringComparison.Ordinal) || t[t.Length - 1] == (char)0x2026);
+  }
+
+  private static bool IsPickerLoadingNode(TreeWalker w, AutomationElement node, int depth, ref int budget) {
+    if (node == null || depth > 5 || budget <= 0) return false;
+    int hops = 0;
+    var child = w.GetLastChild(node);
+    while (child != null && hops < 64 && budget > 0) {
+      hops++;
+      if (child.Current.ControlType != ControlType.ListItem) {
+        budget--;
+        if (EndsWithEllipsis(child.Current.Name)) return true;
+        if (depth < 5 && IsPickerLoadingNode(w, child, depth + 1, ref budget)) return true;
+      }
+      child = w.GetPreviousSibling(child);
+    }
+    return false;
+  }
+
+  private static bool IsPickerLoading(AutomationElement picker) {
+    if (picker == null) return false;
+    try {
+      int budget = 32;
+      return IsPickerLoadingNode(TreeWalker.ControlViewWalker, picker, 1, ref budget);
+    } catch {}
+    return false;
+  }
+
+  private static bool IsEditFocused(AutomationElement edit) {
+    try { return edit != null && edit.Current.HasKeyboardFocus; } catch { return false; }
+  }
+
+  private static bool EnsureEditFocus(AutomationElement edit, IntPtr hwnd, int maxChecks) {
+    if (GetForegroundWindow() != hwnd) return false;
+    if (IsEditFocused(edit)) return true;
+    try { edit.SetFocus(); } catch { return false; }
+    for (int i = 0; i < maxChecks; i++) {
+      if (IsEditFocused(edit)) return GetForegroundWindow() == hwnd;
+      Thread.Sleep(2);
+    }
+    return false;
   }
 
   private static int CountGroupChildren(AutomationElement edit) {
@@ -317,6 +371,7 @@ public static class SidebyWinFill {
     var walker = TreeWalker.ControlViewWalker;
     AutomationElement edit = null;
     AutomationElement mainDoc = null;
+    AutomationElement portalHost = null;
     string placeholder = "";
     int count = 0;
 
@@ -336,7 +391,12 @@ public static class SidebyWinFill {
           var p = walker.GetParent(e);
           bool inPlugin = false;
           AutomationElement doc = null;
+          AutomationElement appearance = null;
+          AutomationElement grandParent = null;
+          int depth = 0;
           while (p != null && p != root) {
+            depth++;
+            if (depth == 2) grandParent = p;
             if (p.Current.ControlType == ControlType.Document) {
               doc = p;
               try {
@@ -348,6 +408,12 @@ public static class SidebyWinFill {
               } catch {}
               break;
             }
+            if (appearance == null) {
+              try {
+                var cls = p.Current.ClassName ?? "";
+                if (cls.IndexOf("native-chat-appearance", StringComparison.Ordinal) >= 0) appearance = p;
+              } catch {}
+            }
             p = walker.GetParent(p);
           }
           if (inPlugin) continue;
@@ -355,6 +421,7 @@ public static class SidebyWinFill {
           count++;
           edit = e;
           mainDoc = doc ?? root;
+          portalHost = appearance ?? (grandParent != null && grandParent != doc ? grandParent : null);
           placeholder = e.Cached.Name ?? "";
         }
       }
@@ -418,12 +485,12 @@ public static class SidebyWinFill {
     var waitSw = Stopwatch.StartNew();
 
     int pollCount = 0;
-    while (waitSw.ElapsedMilliseconds < 650) {
+    while (waitSw.ElapsedMilliseconds < 2500) {
       if (GetForegroundWindow() != hwnd) break;
-      var picker = FindPicker(mainDoc, (pollCount % 3) == 0);
+      var picker = FindPicker(portalHost, mainDoc, pickerSeen || (pollCount % 3) == 0);
       pollCount++;
       if (picker == null) {
-        if (!pickerSeen && waitSw.ElapsedMilliseconds >= 260) break;
+        if (!pickerSeen && waitSw.ElapsedMilliseconds >= 350) break;
         if (pickerSeen) break;
         Thread.Sleep(5);
         continue;
@@ -431,9 +498,13 @@ public static class SidebyWinFill {
       pickerSeen = true;
       var options = ReadOptions(picker);
       if (options.Count == 0) {
-        if (firstEmptyAt < 0) firstEmptyAt = waitSw.ElapsedMilliseconds;
-        if (waitSw.ElapsedMilliseconds - firstEmptyAt >= 350) break;
-        Thread.Sleep(8);
+        if (IsPickerLoading(picker)) {
+          firstEmptyAt = -1;
+        } else {
+          if (firstEmptyAt < 0) firstEmptyAt = waitSw.ElapsedMilliseconds;
+          if (waitSw.ElapsedMilliseconds - firstEmptyAt >= 180) break;
+        }
+        Thread.Sleep(10);
         continue;
       }
       firstEmptyAt = -1;
@@ -445,7 +516,7 @@ public static class SidebyWinFill {
         }
         if (selIdx < 0) selIdx = 0;
         int guard = 0;
-        while (selIdx != matchIdx && guard < 12 && GetForegroundWindow() == hwnd) {
+        while (selIdx != matchIdx && guard < 12 && EnsureEditFocus(edit, hwnd, 10)) {
           ushort vk = selIdx < matchIdx ? VK_DOWN : VK_UP;
           SendVk(vk);
           Thread.Sleep(6);
@@ -460,15 +531,22 @@ public static class SidebyWinFill {
           if (selIdx < 0) break;
           guard++;
         }
-        if (matchIdx >= 0 && selIdx == matchIdx && GetForegroundWindow() == hwnd) {
+        if (matchIdx >= 0 && selIdx == matchIdx && EnsureEditFocus(edit, hwnd, 10)) {
           SendVk(VK_TAB);
           confirmed = true;
         }
         break;
       }
+      bool stillLoading = IsPickerLoading(picker);
+      bool tokenReady = CountIgnoreCase(ReadValue(vpEdit), call) > beforeTokenCount;
+      if (stillLoading || (!tokenReady && waitSw.ElapsedMilliseconds < 400)) {
+        firstNonEmptyAt = -1;
+        Thread.Sleep(10);
+        continue;
+      }
       if (firstNonEmptyAt < 0) firstNonEmptyAt = waitSw.ElapsedMilliseconds;
-      if (waitSw.ElapsedMilliseconds - firstNonEmptyAt >= 110) {
-        if (GetForegroundWindow() == hwnd) {
+      if (waitSw.ElapsedMilliseconds - firstNonEmptyAt >= 150) {
+        if (EnsureEditFocus(edit, hwnd, 10)) {
           SendVk(VK_ESCAPE);
           dismissed = true;
         }
@@ -482,16 +560,22 @@ public static class SidebyWinFill {
       while (pillSw.ElapsedMilliseconds < 220) {
         Thread.Sleep(5);
         if (CountGroupChildren(edit) > beforePillGroups) break;
-        if (FindPicker(mainDoc, false) == null && pillSw.ElapsedMilliseconds >= 30) break;
+        if (FindPicker(portalHost, mainDoc, true) == null && pillSw.ElapsedMilliseconds >= 30) break;
       }
     } else if (GetForegroundWindow() == hwnd) {
-      if (pickerSeen && !dismissed && FindPicker(mainDoc, true) != null) {
+      bool pickerOpen = pickerSeen && !dismissed && FindPicker(portalHost, mainDoc, true) != null;
+      if (pickerOpen && EnsureEditFocus(edit, hwnd, 10)) {
         SendVk(VK_ESCAPE);
         dismissed = true;
       }
       if (dismissed) Thread.Sleep(8);
       string cur = ReadValue(vpEdit);
-      if (!call.StartsWith("$", StringComparison.Ordinal) && CountIgnoreCase(cur, call) > beforeTokenCount) {
+      if (
+        !call.StartsWith("$", StringComparison.Ordinal) &&
+        CountIgnoreCase(cur, call) > beforeTokenCount &&
+        GetForegroundWindow() == hwnd &&
+        IsEditFocused(edit)
+      ) {
         SendUnicodeText(" ");
         Thread.Sleep(8);
       }

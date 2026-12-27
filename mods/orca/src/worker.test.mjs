@@ -2731,6 +2731,16 @@ test('a click fills the Chat in front, takes its skill from the list Orca opens,
   }
   const helper = createWinFillHelper({ platform: 'win32', spawn: () => fakeProc })
   assert.equal(await helper.warm(), true)
+  const csSource = Buffer.from(written[0].trim(), 'base64').toString('utf8')
+  assert.ok(csSource.includes('native-chat-appearance'), 'captures Orca picker portal host')
+  assert.ok(csSource.includes('FindPickerInTail(w, portalHost)'), 'checks portal host tail directly')
+  assert.ok(csSource.includes('pickerSeen || (pollCount % 3) == 0'), 'never false-nulls a seen picker')
+  assert.ok(csSource.includes('IsPickerLoading(picker)'), 'waits while Orca loads cold skills')
+  assert.ok(csSource.includes('IsPickerLoadingNode('), 'walks nested non-ListItem loading descendants')
+  assert.ok(
+    csSource.includes('FindPicker(portalHost, mainDoc, true) == null'),
+    'post-Tab checks deep fallback',
+  )
   const filled = await helper.fill({ pid: 99, call: '/workflow-gate' })
   assert.equal(filled.ok, true)
   assert.equal(filled.formatted, true)
