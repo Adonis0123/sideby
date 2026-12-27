@@ -46,7 +46,14 @@ export type PickChoice =
   /** The Accounts with Quota data are full; this one has none yet. */
   | { ref: string; reason: 'others-full' }
   /** `signIn`: the Accounts to sign in, signed out or with an Expired Login (ADR-0071). */
-  | { ref: null; reason: 'none-usable'; earliestReset?: { ref: string; at: string }; signIn: string[] }
+  | {
+      ref: null
+      reason: 'none-usable'
+      earliestReset?: { ref: string; at: string }
+      signIn: string[]
+      /** The model whose own Quota is what stops at least one Account; another model could start (ADR-0145). */
+      model?: string
+    }
 
 /**
  * Turns a Handoff plan into the Account to start (ADR-0035). With some Quota data: the pick. Without any: the Main
@@ -86,10 +93,17 @@ export function choosePick(plan: HandoffPlan, mainRef: string | null): PickChoic
     ref: null,
     reason: 'none-usable',
     ...(plan.earliestReset ? { earliestReset: plan.earliestReset } : {}),
+    ...modelFullOf(plan),
     signIn: plan.accounts
       .filter((e) => e.state === 'logged-out' || e.skip?.reason === 'login-expired')
       .map((e) => e.ref),
   }
+}
+
+/** The model whose own window stops an Account of the plan that another model could still use (ADR-0145). */
+export function modelFullOf(plan: HandoffPlan): { model?: string } {
+  const model = plan.accounts.find((e) => e.modelFull && !blocked(e))?.modelFull
+  return model ? { model } : {}
 }
 
 /** The line a Pick Command prints before it starts the Host. */

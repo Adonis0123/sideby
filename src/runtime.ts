@@ -602,7 +602,7 @@ export interface Runtime {
    */
   pickChoice(
     name: string,
-    opts?: { record?: boolean; recorded?: (rec: PickRecord) => void },
+    opts?: { record?: boolean; recorded?: (rec: PickRecord) => void; args?: readonly string[] },
   ): Promise<{ name: string; family: string; choice: PickChoice }>
   /**
    * The Account a start in `family` makes now, by the rules of a Pick Command of that Family (`pickChoice`), whether
@@ -610,7 +610,7 @@ export interface Runtime {
    */
   familyPick(
     family: string,
-    opts?: { record?: boolean; recorded?: (rec: PickRecord) => void },
+    opts?: { record?: boolean; recorded?: (rec: PickRecord) => void; args?: readonly string[] },
   ): Promise<{ family: string; choice: PickChoice }>
   /**
    * The Pick Command to offer for a Family: the existing one, else a free name following its Aliases (or cc, cx, gk),
@@ -686,6 +686,8 @@ export interface Runtime {
    * out; null when they resume nothing by id, the Family cannot route, or no Account has the session.
    */
   resumeTarget(familyId: string, userArgs: readonly string[]): Promise<ResumeTarget | null>
+  /** The model these Host arguments name, whose own window then counts in a pick (ADR-0145). */
+  namedModel(familyId: string, args: readonly string[]): string | undefined
   /** Primary model group ranked for a Family whose Quota only reports per-group windows (ADR-0091). */
   quotaGroup(familyId: string): string | undefined
   /**
@@ -916,6 +918,8 @@ export interface Runtime {
       includeApi?: boolean
       fetch?: QuotaFetchMode
       picks?: 'read' | ((plan: HandoffPlan) => string | null)
+      /** The Host arguments of the start: the model they name decides which model window counts (ADR-0145). */
+      args?: readonly string[]
       /** Gets the Pick Record written, the token `cancelPick` takes back when the start does not happen. */
       recorded?: (rec: PickRecord) => void
       /**
@@ -945,6 +949,8 @@ export interface Runtime {
       manual?: boolean
       picks?: 'read' | 'record'
       recorded?: (rec: PickRecord) => void
+      /** The model the session's arguments name, which its next Account of the same Family starts with (ADR-0145). */
+      model?: string
     },
   ): Promise<HandoffDecision>
   /**
@@ -3064,6 +3070,7 @@ export async function createRuntime(
       }
       const plan = await rt.handoff(f.id, {
         picks: po.record ? (p) => choosePick(p, main).ref : 'read',
+        ...(po.args ? { args: po.args } : {}),
         ...(po.recorded ? { recorded: po.recorded } : {}),
       })
       return { family, choice: choosePick(plan, main) }
@@ -3667,6 +3674,10 @@ export async function createRuntime(
         args: family.withoutResume(userArgs),
         newSession: true,
       }
+    },
+    namedModel(familyId, args) {
+      if (rt.quotaGroup(familyId)) return undefined
+      return families.get(familyId)?.modelChoice?.fromArgs(args).choice.model
     },
     quotaGroup(familyId) {
       const f = families.get(familyId)
@@ -4450,6 +4461,7 @@ export async function createRuntime(
       const pass = makePass()
       const groups = await groupsOf(list, pass)
       const quotas = await quotasOf(list, o.fetch, groups, pass)
+      const named = rt.namedModel(f.id, o.args ?? [])
       const candidates = await Promise.all(
         list.map(async (a) => {
           const peers = groups.get(a.ref)
@@ -4463,6 +4475,7 @@ export async function createRuntime(
             login,
             ...(loginProblem ? { loginProblem } : {}),
             quota: quotas.get(a.ref)!,
+            ...(named ? { model: named } : {}),
             ...(peers ? { sameLogin: peers } : {}),
           }
         }),
@@ -4473,7 +4486,7 @@ export async function createRuntime(
       // The Takeover Limits follow the user's Handoff Threshold, so `sideby next` and Auto Handoff agree on "full".
       // A start the user asks for may still go past them (a Last Resort, spec §3.13); Auto Handoff never does.
       const limits = takeoverLimits(handoffSettings(config).threshold)
-      const { picks: mode, recorded, among: _among, ...rest } = o
+      const { picks: mode, recorded, among: _among, args: _args, ...rest } = o
       const quotaGroup = rt.quotaGroup(f.id)
       const plan = (list: typeof candidates, picks?: readonly PickRecord[]) =>
         planHandoff(f.id, list, readContext().now, {
@@ -4951,7 +4964,9 @@ export async function createRuntime(
           }
       }
       const active = all.filter((a) => a.ref === origin.ref || !isAccountDisabled(a, config.disabled))
-      const candidates = await buildHandoffCandidates(active)
+      const candidates = (await buildHandoffCandidates(active)).map((c) =>
+        opts.model && c.family === origin.family ? { ...c, model: opts.model } : c,
+      )
       const self = candidates.find((c) => c.ref === origin.ref)
       if (!self) throw new UserError(`${origin.ref} is not an account sideby can find; run \`sideby list\``)
       try {

@@ -47,6 +47,8 @@ export interface PlanFile {
   agentBrief?: boolean
   /** The parent reads `to` from a manual request; a parent from before 0.9.3 does not write it and ignores `to`. */
   acceptsTo?: true
+  /** The model this run's arguments name, so a manual request previews the same pick (ADR-0145). */
+  model?: string
 }
 
 /** What the hook already did in one run. */

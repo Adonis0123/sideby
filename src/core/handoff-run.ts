@@ -45,7 +45,7 @@ import { isInside } from './live-sessions-procs.ts'
 import { ORCA_NAME_MS } from './live-sessions-title.ts'
 import { withoutArgs } from './network.ts'
 import { orcaWorktreeName } from './orca-terminals.ts'
-import { quotaPressure } from './quota-levels.ts'
+import { quotaForModel, quotaPressure } from './quota-levels.ts'
 import { withClaudeDirs, withClaudeSessionHooks } from './session-hooks.ts'
 
 export interface HandoffIo {
@@ -290,6 +290,7 @@ async function decide(
   used: readonly UsedAccount[],
   to?: string,
   manual = false,
+  model?: string,
   /** Set when the handoff starts its pick: a Pick Record is written and given here. */
   recorded?: (rec: PickRecord) => void,
 ): Promise<HandoffDecision> {
@@ -297,6 +298,7 @@ async function decide(
     return await rt.handoffDecision(account, used, {
       ...(to !== undefined ? { to } : {}),
       ...(manual ? { manual: true } : {}),
+      ...(model ? { model } : {}),
       picks: recorded ? 'record' : 'read',
       ...(recorded ? { recorded } : {}),
     })
@@ -453,6 +455,7 @@ export async function runWithHandoff(
 
       // Plan writes run one after another, and none lands after this hop is over: a late one would carry this
       // run's id into the next hop's plan.json and silence its hook.
+      const hopModel = rt.namedModel(account.family, h.continueArgs(hop.args))
       let stopped = false
       let pending = Promise.resolve()
       let lastPlanKey = ''
@@ -460,7 +463,10 @@ export async function runWithHandoff(
         pending = pending.then(async () => {
           try {
             // Read by the hook once the threshold is crossed, so it answers for that moment (spec §3.17 "选号" 1).
-            const d = await rt.handoffDecision(account, hops.hops, { ahead: true })
+            const d = await rt.handoffDecision(account, hops.hops, {
+              ahead: true,
+              ...(hopModel ? { model: hopModel } : {}),
+            })
             if (stopped) return
             const body = {
               runId,
@@ -473,6 +479,7 @@ export async function runWithHandoff(
               adaptive: settings.adaptive,
               ...(elig.agentBrief === false ? { agentBrief: false } : {}),
               acceptsTo: true as const,
+              ...(hopModel ? { model: hopModel } : {}),
             }
             // WHY: avoid atomic disk rewrites every 60 s when the handoff plan fields did not change.
             const key = JSON.stringify(body)
@@ -507,9 +514,17 @@ export async function runWithHandoff(
           outcome = got
           break
         }
-        const d = await decide(rt, account, hops.hops, got.ready.to, got.ready.trigger === 'manual', (r) => {
-          picked = r
-        })
+        const d = await decide(
+          rt,
+          account,
+          hops.hops,
+          got.ready.to,
+          got.ready.trigger === 'manual',
+          hopModel,
+          (r) => {
+            picked = r
+          },
+        )
         if (d.kind === 'pick') {
           outcome = { ...got, decision: d }
           break
@@ -536,7 +551,7 @@ export async function runWithHandoff(
 
       if (outcome.kind === 'exit') {
         if (kept) io.err(`sideby: ${account.ref} did not hand over: ${explain(kept)}`)
-        else await noteUnhandedHighQuota(rt, account, hops.hops, settings.threshold, io)
+        else await noteUnhandedHighQuota(rt, account, hops.hops, settings.threshold, io, hopModel)
         return outcome.code
       }
       const decision = outcome.decision
@@ -696,11 +711,12 @@ async function noteUnhandedHighQuota(
   used: readonly UsedAccount[],
   threshold: number,
   io: HandoffIo,
+  model?: string,
 ): Promise<void> {
   try {
-    const pressure = quotaPressure(await rt.quota(account), new Date())
+    const pressure = quotaPressure(quotaForModel(await rt.quota(account), model), new Date())
     if (pressure === null || pressure < threshold) return
-    const d = await rt.handoffDecision(account, used)
+    const d = await rt.handoffDecision(account, used, model ? { model } : {})
     if (d.kind !== 'pick')
       io.err(`sideby: ${account.ref} is at ${Math.round(pressure)}%; no Auto Handoff: ${explain(d)}`)
   } catch {
@@ -716,9 +732,10 @@ export async function readyDecision(rt: Runtime, env: Env, to?: string): Promise
   const dir = env[HANDOFF_ENV.dir]
   const ref = env.SIDEBY_ACCOUNT
   if (!env[HANDOFF_ENV.run] || !dir || !ref) return null
+  const file = await readJsonFile<PlanFile>(join(dir, FILES.plan))
+  const plan = file?.runId === env[HANDOFF_ENV.run] ? file : undefined
   if (to !== undefined) {
-    const plan = await readJsonFile<PlanFile>(join(dir, FILES.plan))
-    if (plan && plan.runId === env[HANDOFF_ENV.run] && !plan.acceptsTo)
+    if (plan && !plan.acceptsTo)
       throw new UserError(
         `this session was started by an older sideby, which cannot hand over to a named account; exit it and start ${to} yourself (\`sideby run ${to}\`), or run \`sideby handoff ready\` without --to`,
         { code: 'parent-too-old' },
@@ -726,5 +743,5 @@ export async function readyDecision(rt: Runtime, env: Env, to?: string): Promise
   }
   const account = await rt.resolve(ref)
   const chain = await readJsonFile<ChainFile>(join(dir, FILES.chain))
-  return decide(rt, account, chain?.hops ?? [account.ref], to, true)
+  return decide(rt, account, chain?.hops ?? [account.ref], to, true, plan?.model)
 }

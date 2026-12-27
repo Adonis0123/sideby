@@ -7,7 +7,7 @@ import { type SelectCandidate, sameOrganization, selectNext } from './handoff-se
 
 const NOW = new Date('2026-10-09T12:00:00Z')
 const inMinutes = (m: number) => new Date(NOW.getTime() + m * 60_000).toISOString()
-const quota = (used: number, resetsInMinutes = 120): QuotaResult => ({
+const quota = (used: number, resetsInMinutes = 120): Extract<QuotaResult, { status: 'ok' }> => ({
   status: 'ok',
   windows: [{ label: '5h', windowMinutes: 300, usedPercent: used, resetsAt: inMinutes(resetsInMinutes) }],
   observedAt: NOW.toISOString(),
@@ -59,6 +59,40 @@ describe('selectNext', () => {
       pick('claude:002'),
       'one minute later: pick',
     )
+    // ADR-0145: another model's used-up week neither stops the wait nor a pick; the named one's does both.
+    const fable = (q: Extract<QuotaResult, { status: 'ok' }>) => ({
+      ...q,
+      windows: [
+        ...q.windows,
+        {
+          ...q.windows[0]!,
+          label: '7d',
+          windowMinutes: 10080,
+          name: 'Fable',
+          usedPercent: 100,
+          resetsAt: inMinutes(4000),
+        },
+      ],
+    })
+    const named = (model: string) =>
+      selectNext({
+        ...base,
+        candidates: [acct('claude:002', { quota: fable(quota(10)), model })],
+        origin: acct('claude:001', { quota: fable(quota(96, 5)), resumesAtReset: true, model }),
+        settings: s,
+      })
+    assert.deepEqual(named('opus'), { kind: 'wait', until: inMinutes(5) })
+    const none = named('fable')
+    const direct = selectNext({
+      ...base,
+      candidates: [acct('claude:002', { quota: fable(quota(30)), model: 'fable' })],
+      origin: acct('claude:001', { quota: quota(96, 5), model: 'fable' }),
+      settings: s,
+      to: 'claude:002',
+    })
+    assert.match(direct.kind === 'none' ? direct.reason : '', /quota for fable is full; another model/)
+    assert.equal(none.kind, 'none')
+    assert.match(none.kind === 'none' ? none.reason : '', /for fable; another model still has room/)
 
     const full = (resumesAtReset?: boolean) =>
       acct('claude:001', {

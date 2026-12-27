@@ -458,7 +458,24 @@ describe('Room per Session (spec §3.13 "分摊选号", ADR-0083)', () => {
     }
   })
 
-  it('puts weekly room that resets within 24 hours before more room elsewhere', () => {
+  it('puts weekly room that resets within 24 hours before more room elsewhere, and says when only the named model is used up', () => {
+    const fable = (five: number) => {
+      const base = q(five)
+      assert.ok(base.status === 'ok')
+      const windows = [...base.windows, { ...base.windows[1]!, name: 'Fable', usedPercent: 100 }]
+      return cand('a', { ...base, windows }, { model: 'claude-fable-5-2' })
+    }
+    const only = (c: HandoffCandidate) => {
+      const p = planHandoff('claude', [c], NOW, { lastResort: true })
+      return [p.pick, p.accounts[0]?.modelFull]
+    }
+    assert.deepEqual(
+      only(fable(90)),
+      [null, 'claude-fable-5-2'],
+      'another model could start as a Last Resort',
+    )
+    assert.deepEqual(only({ ...fable(90), model: 'opus' }), ['claude:a', undefined])
+    assert.deepEqual(only(fable(100)), [null, undefined], 'no model has room')
     const soon = cand('soon', q(10, 77, 10))
     const roomy = cand('roomy', q(5, 10))
     const plan = planHandoff('claude', [roomy, soon], NOW)

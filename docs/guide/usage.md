@@ -525,6 +525,8 @@ sideby next claude -- --model opus  # Host arguments go after --
 sideby next claude --among work,lab  # pick only from these accounts
 ```
 
+When you name a model, as in the third line, an account that has used up its own weekly quota for that model (Claude has one for Fable) is passed over too. Short commands such as `cc` do the same: `cc --model fable`.
+
 `next` ranks the family's accounts by how close each one is to its limits, starts the one furthest from them, and lists the rest with why they were left out:
 
 ```

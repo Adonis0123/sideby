@@ -1598,9 +1598,15 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
               }),
               {
                 description:
-                  'Every counted window (no model name) that has not reset yet, so a caller can show what the pick has left; absent when none is open.',
+                  'Every counted window that has not reset yet: the ones for all models and, when the start names a model, the one of that model (label such as `Fable 7d`), so a caller can show what the pick has left; absent when none is open.',
               },
             ),
+          ),
+          modelFull: Type.Optional(
+            Type.String({
+              description:
+                'For full: the model named by the host arguments (`-- --model <m>`), when only the window of that model makes it full; another model could still start there.',
+            }),
           ),
           resetsAt: Type.Optional(
             Type.String({

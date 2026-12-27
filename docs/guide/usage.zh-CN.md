@@ -525,6 +525,8 @@ sideby next claude -- --model opus  # 宿主参数放在 -- 之后
 sideby next claude --among work,lab  # 只在这几个账号里选
 ```
 
+像第三行那样写明模型时，这个模型自己的每周额度已经用完的账号也会跳过（Claude 的 Fable 有单独的每周额度）。`cc` 这类短命令也一样：`cc --model fable`。
+
 `next` 按每个账号离自己上限有多近排序，启动离上限最远的那个，并列出其余账号和没选它们的原因：
 
 ```

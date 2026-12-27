@@ -3,7 +3,7 @@
 import type { Account, AccountIdentity, LoginProblem, LoginState, QuotaResult } from '../types.ts'
 import type { HandoffSettings } from './config.ts'
 import { type HandoffEntry, type PickRecord, planHandoff } from './handoff.ts'
-import { takeoverLimits, windowReset } from './quota-levels.ts'
+import { quotaForModel, takeoverLimits, windowReset } from './quota-levels.ts'
 
 export interface SelectCandidate {
   ref: string
@@ -15,6 +15,8 @@ export interface SelectCandidate {
   /** Its Expired Login (ADR-0071): such an Account never takes over. */
   loginProblem?: LoginProblem
   quota: QuotaResult
+  /** The model the next session would run there, when its arguments name one (ADR-0145). */
+  model?: string
   identity?: AccountIdentity
   /** The other Accounts of its Same Login (spec §3.21); they share its Quota. */
   sameLogin?: readonly string[]
@@ -116,7 +118,11 @@ function waitUntil(
   // Waiting only makes sense when the session goes on by itself at the reset (ADR-0018).
   if (origin.quota.status !== 'ok' || s.waitIfResetWithinMinutes <= 0 || origin.resumesAtReset !== true)
     return undefined
-  const open = origin.quota.windows.filter((w) => !windowReset(w.resetsAt, now))
+  const { windows } = origin.quota
+  const mine = quotaForModel(origin.quota, origin.model)
+  // ADR-0145: with a model named, another model's window never decides the wait.
+  const counted = origin.model && mine.status === 'ok' ? mine.windows.filter((w) => !w.name) : windows
+  const open = counted.filter((w) => !windowReset(w.resetsAt, now))
   const top = Math.max(0, ...open.map((w) => w.usedPercent))
   let last: number | undefined
   for (const w of open) {
@@ -262,8 +268,10 @@ export function selectNext(input: {
       : null,
     !s.api && list.some((c) => c.kind === 'api' && couldTake(c)) ? 'API accounts (`handoff.api`)' : null,
   ].filter(Boolean)
+  const model = states.find(({ e }) => e.modelFull)?.e.modelFull
+  const spent = model ? ` (for ${model}; another model still has room, start it yourself)` : ''
   const why = eligible.length
-    ? 'every account that may take over is full or signed out'
+    ? `every account that may take over is full or signed out${spent}`
     : 'no account may take over'
   return {
     kind: 'none',
@@ -308,7 +316,7 @@ function toTarget(
     return { kind: 'pick', ref: target.ref }
   return {
     kind: 'none',
-    reason: `${target.ref} cannot take over now: ${e.state === 'full' ? 'its quota is full' : 'it is signed out'}`,
+    reason: `${target.ref} cannot take over now: ${e.state === 'full' ? `its quota${e.modelFull ? ` for ${e.modelFull}` : ''} is full${e.modelFull ? '; another model still has room, start it yourself' : ''}` : 'it is signed out'}`,
     ...(e.state === 'full' && e.resetsAt ? { earliestReset: { ref: target.ref, at: e.resetsAt } } : {}),
   }
 }

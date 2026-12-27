@@ -4,7 +4,7 @@ Use this when the user says an account hit its 5-hour or weekly limit ("usage li
 
 ## Steps
 
-1. Run `sideby next <family> --json` (`claude` or `codex`). It only recommends; it starts nothing.
+1. Run `sideby next <family> --json` (`claude` or `codex`). It only recommends; it starts nothing. When the user wants a certain model ("which account still has Fable?"), name it: `sideby next <family> --json -- --model <m>`, and keep the same `-- --model <m>` in the command you give them in step 3.
 2. Tell the user the pick and why, from `pick` and `accounts`:
 
    | `state` | Meaning | Can be picked |
@@ -21,7 +21,7 @@ Use this when the user says an account hit its 5-hour or weekly limit ("usage li
 
    The two limits differ because one full 5-hour window costs only about a fifth of a week: a week at 87% is still `ready` and yellow, not red. When the user asks why such an account was picked, say that.
 
-   Each entry's `windows` lists every counted window not reset yet (`label`, `usedPercent`, `resetsAt`): say what is left in each, such as "claude:002 has 72% of its 5-hour window and 40% of its week left". The Panel's top line, **Best to use now**, shows the same pick and numbers for one tool and starts it on a click; point a user who is not in a terminal there.
+   Each entry's `windows` lists every counted window not reset yet (`label`, `usedPercent`, `resetsAt`): say what is left in each, such as "claude:002 has 72% of its 5-hour window and 40% of its week left". The Panel's top line, **Best to use now**, shows the same pick and numbers for one tool and starts it on a click (for a start that names no model: it does not look at a model's own window); point a user who is not in a terminal there.
 
    Each entry's `observedAt` says when its quota was recorded (`quotaFrom` when it was read from another account of the same login). An entry with `sameLoginAs` is signed in as the same login as the account you run in: it shares that quota and is never picked. If `hasQuota` is `false`, no account has quota data: the pick is only a guess, so say so and suggest turning quota on (see the routing table in SKILL.md) or letting the user choose.
 3. Give the user the command to run in their own terminal: `sideby next <family>` (starts the pick) or `sideby run <pick>`. Host arguments go after `--`. Do not run it yourself.
@@ -69,7 +69,7 @@ When the user asks what the rules are, when it switches, who takes over, or whet
 
 ## Picking an account for a subtask
 
-Before you delegate work to another account (for example a review in a headless run), run `sideby next <family> --json` and use its `pick`, so the subtask lands on the account with the most room. When only some accounts may be used (an orchestrator's or the user's allow-list), add `--among <ref,ref,...>`: the pick then comes only from those, with the same rules. An item that is not an enabled account of that family is an error (`code: bad-value`) that lists the valid refs; fix the list, do not drop the option. Prefer an account of the same family for speed; running two subscriptions of one vendor at once carries the same vendor risk as `sameFamily`, so say so. A headless run such as `sideby run <pick> -- -p "<task>"` is yours to start only when the user asked for the delegation.
+Before you delegate work to another account (for example a review in a headless run), run `sideby next <family> --json` and use its `pick`, so the subtask lands on the account with the most room. When the subtask will run a certain model, name it: `sideby next <family> --json -- --model <m>`. An account whose own quota for that model is used up (Claude's Fable week) is then passed over; `modelFull` marks an account that another model could still use. When only some accounts may be used (an orchestrator's or the user's allow-list), add `--among <ref,ref,...>`: the pick then comes only from those, with the same rules. An item that is not an enabled account of that family is an error (`code: bad-value`) that lists the valid refs; fix the list, do not drop the option. Prefer an account of the same family for speed; running two subscriptions of one vendor at once carries the same vendor risk as `sameFamily`, so say so. A headless run such as `sideby run <pick> -- -p "<task>"` is yours to start only when the user asked for the delegation.
 
 ## Never
 

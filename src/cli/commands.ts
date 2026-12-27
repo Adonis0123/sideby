@@ -1143,17 +1143,18 @@ async function runPick(
     io.err(c.dim(`sideby: Orca chat ${bound.orcaSessionId} is in ${bound.account.ref}; starting it there`))
     return runAccount(rt, bound.account.ref, args, io, opts)
   }
-  const { choice, family } = await rt.pickChoice(name, { record: true })
+  const { choice, family } = await rt.pickChoice(name, { record: true, args })
   if (choice.ref === null) {
     const { resetWhen } = await import('../panel/page-logic.ts')
     const now = rt.readContext().now
     const why = choice.earliestReset
-      ? `every signed-in ${family} account has used up its quota; ${choice.earliestReset.ref} is back ${resetWhen(choice.earliestReset.at, now.getTime(), 'en')}`
+      ? `every signed-in ${family} account has used up its quota${choice.model ? ` for ${choice.model}` : ''}; ${choice.earliestReset.ref} is back ${resetWhen(choice.earliestReset.at, now.getTime(), 'en')}`
       : `no ${family} account can be used now`
     const signIn = choice.signIn.length
       ? `; sign in with \`sideby login ${choice.signIn.join('` or `sideby login ')}\``
       : ''
-    io.err(c.yellow(`${name}: ${why}${signIn}, or start one yourself with \`sideby run <account>\`.`))
+    const other = choice.model ? `; another model still has room, pass it with \`--model\`` : ''
+    io.err(c.yellow(`${name}: ${why}${other}${signIn}, or start one yourself with \`sideby run <account>\`.`))
     return 1
   }
   const { pickLine } = await import('../core/pick-commands.ts')
@@ -1226,6 +1227,7 @@ export async function cmdNext(a: ParsedArgs, io: Io): Promise<number> {
   const plan = await rt.handoff(family, {
     includeApi,
     ...(among ? { among } : {}),
+    args: a.rest,
     picks: preview ? 'read' : (p) => (p.pick && p.hasQuota ? p.pick : null),
   })
   if (a.flags.has('json')) {
@@ -1289,15 +1291,18 @@ export async function cmdNext(a: ParsedArgs, io: Io): Promise<number> {
     const out = plan.accounts
       .filter((e) => e.state === 'logged-out' || e.skip?.reason === 'login-expired')
       .map((e) => `sideby login ${e.ref}`)
+    const { modelFullOf } = await import('../core/pick-commands.ts')
+    const full = modelFullOf(plan)
     const apiLeft = !includeApi && plan.accounts.some((e) => e.state === 'api')
     const why = plan.earliestReset
-      ? `every signed-in ${among ? 'listed ' : ''}${family} account has used up its quota; ${plan.earliestReset.ref} is back ${resetWhen(plan.earliestReset.at, now.getTime(), 'en')}`
+      ? `every signed-in ${among ? 'listed ' : ''}${family} account has used up its quota${full.model ? ` for ${full.model}` : ''}; ${plan.earliestReset.ref} is back ${resetWhen(plan.earliestReset.at, now.getTime(), 'en')}`
       : among
         ? `none of the listed ${family} accounts can be used now`
         : `no ${family} account can be used now`
     const same = plan.accounts.filter((e) => e.sameLoginAs).map((e) => e.ref)
     const sameNote = same.length ? `; ${same.join(', ')} share the quota of ${plan.from}` : ''
     const next = [
+      ...(full.model ? ['pass another model after `--`, which still has room'] : []),
       ...(out.length ? [`sign in with \`${out.join('` or `')}\``] : []),
       ...(apiLeft ? ['add --include-api to use an API account'] : []),
     ]

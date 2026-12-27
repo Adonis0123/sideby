@@ -272,6 +272,28 @@ export function windowReset(resetsAt: string, now: Date): boolean {
   return Number.isFinite(t) && t > 0 && t <= now.getTime()
 }
 
+/**
+ * WHY: a Launch whose model is known stops at that model's own window too (Claude's `Fable` week), so that window
+ * counts for it like the plan-wide ones; a name counts when each of its words is one of the model's (ADR-0145).
+ */
+export function quotaForModel(quota: QuotaResult, model: string | undefined): QuotaResult {
+  if (quota.status !== 'ok' || !model) return quota
+  const words = new Set(nameWords(model))
+  const windows = quota.windows.map((w) => {
+    const name = nameWords(w.name ?? '')
+    if (!name.length || !name.every((x) => words.has(x))) return w
+    const { name: shown, ...rest } = w
+    return { ...rest, windowMinutes: windowLength(w), label: `${shown} ${w.label}` }
+  })
+  return { ...quota, windows }
+}
+
+const nameWords = (s: string): string[] =>
+  s
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+
 /** WHY: shared matcher so unnamed plan-wide windows stay default while per-group Families rank one primary group (ADR-0091). */
 export function matchesQuotaWindow(w: { name?: string }, quotaGroup?: string): boolean {
   const wanted = quotaGroup?.trim().toLowerCase()

@@ -436,7 +436,7 @@
     }
   },
   "tests": {
-    "total": 1473,
+    "total": 1474,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 4,
@@ -456,7 +456,7 @@
       "src/cli/cli-commands.test.ts": 11,
       "src/cli/cli-config.test.ts": 9,
       "src/cli/cli-handoff.test.ts": 11,
-      "src/cli/cli-next.test.ts": 7,
+      "src/cli/cli-next.test.ts": 8,
       "src/cli/cli-parity.test.ts": 4,
       "src/cli/cli-run.test.ts": 11,
       "src/cli/cli-sessions.test.ts": 6,
@@ -1103,6 +1103,12 @@
         "reason": "fails before the change: a lost Claude Code sign-in found from /usage where the Account had Quota before, through the Runtime with a fake Host (ADR-0071, 2026-12-27)",
         "from": 1472,
         "to": 1473
+      },
+      {
+        "date": "2026-12-27",
+        "reason": "fails before the change: a start that names a model was sent to an account whose own window for that model is used up (ADR-0145)",
+        "from": 1473,
+        "to": 1474
       }
     ]
   },

@@ -8,6 +8,7 @@ import {
   limitUse,
   matchesQuotaWindow,
   openWindows,
+  quotaForModel,
   quotaPressure,
   type TakeoverLimits,
   windowReset,
@@ -24,6 +25,8 @@ export interface HandoffCandidate {
   /** Its Expired Login (ADR-0071): such an Account is never picked. */
   loginProblem?: LoginProblem
   quota: QuotaResult
+  /** The model this start would run there, when the start's Host arguments name one: its own window counts too (ADR-0145). */
+  model?: string
   /** The other Accounts of its Same Login (spec §3.21). */
   sameLogin?: readonly string[]
   /** Its own Live Sessions now (ADR-0083); the ranking sums them over its Same Login. Left out: none. */
@@ -92,6 +95,8 @@ export interface HandoffEntry {
    * never picked.
    */
   sameLoginAs?: string
+  /** For `full`: the model whose own window alone makes it so; another model could start there (ADR-0145). */
+  modelFull?: string
   /** Set when the Account is never picked for a reason its state does not show: its login expired (ADR-0071). */
   skip?: HandoffSkip
   /**
@@ -373,10 +378,17 @@ export function planHandoff(
   // With `lastResort`, a full Account with no window used up ranks after `unknown` and before `api`, lowest Limit Use
   // first.
   const rank = (e: HandoffEntry) => (opts.lastResort && lastResortOk(e) ? 1.5 : ORDER[e.state])
+  const lastResort = (e: HandoffEntry) => Boolean(opts.lastResort) && lastResortOk(e)
+  const onlyModelStops = (withModel: HandoffEntry, without: HandoffEntry) =>
+    withModel.state === 'full' &&
+    (without.state === 'ready' || (lastResort(without) && !lastResort(withModel)))
   const accounts = candidates
     .filter((c) => !opts.among || opts.among.has(c.ref))
     .map((c) => {
-      const e = entry(c, now, limits, Boolean(opts.lastResort), load(c), opts.quotaGroup)
+      const at = (quota: QuotaResult) =>
+        entry({ ...c, quota }, now, limits, Boolean(opts.lastResort), load(c), opts.quotaGroup)
+      const ranked = at(opts.quotaGroup ? c.quota : quotaForModel(c.quota, c.model))
+      const e = c.model && onlyModelStops(ranked, at(c.quota)) ? { ...ranked, modelFull: c.model } : ranked
       return current?.sameLogin?.includes(c.ref) ? { ...e, sameLoginAs: current.ref } : e
     })
     .sort(
