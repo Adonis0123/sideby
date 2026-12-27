@@ -1256,7 +1256,8 @@ export async function cmdNext(a: ParsedArgs, io: Io): Promise<number> {
     if (e.sameLoginAs) return `same login as ${e.sameLoginAs}, which shares its quota; skipped`
     if (e.skip?.reason === 'login-expired')
       return `sign-in expired; skipped, sign in with \`${e.skip.command}\``
-    if (e.state === 'ready') return `closest to its limit: ${closest(e)}${running(e)}`
+    if (e.state === 'ready')
+      return `closest to its limit: ${closest(e)}${running(e)}${e.modelSpent ? `; its ${e.modelSpent} quota is used up` : ''}`
     if (e.state === 'unknown') return `no quota data yet${running(e)}`
     if (e.state === 'api')
       return includeApi ? 'API account, pay per use' : 'left out; add --include-api to use it'
@@ -1339,7 +1340,8 @@ export async function cmdNext(a: ParsedArgs, io: Io): Promise<number> {
           : picked.state === 'unknown'
             ? 'no account with known room; this one has no quota data yet'
             : 'API account, pay per use'
-  io.out(`\nNext: ${c.bold(plan.pick)} (${reason}).`)
+  const spent = picked.modelSpent ? `; its ${picked.modelSpent} quota is used up, so use another model` : ''
+  io.out(`\nNext: ${c.bold(plan.pick)} (${reason}${spent}).`)
   if (a.flags.has('dry-run')) {
     io.out(`Start it with \`${runCmd}\`.`)
     return 0

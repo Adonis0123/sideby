@@ -1602,6 +1602,12 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
               },
             ),
           ),
+          modelSpent: Type.Optional(
+            Type.String({
+              description:
+                'When the start names no model: a model (such as `Fable`) whose own window is at its limit in this account. The account ranks after the ones where every model has room, and can still be picked.',
+            }),
+          ),
           modelFull: Type.Optional(
             Type.String({
               description:

@@ -97,6 +97,11 @@ export interface HandoffEntry {
   sameLoginAs?: string
   /** For `full`: the model whose own window alone makes it so; another model could start there (ADR-0145). */
   modelFull?: string
+  /**
+   * For a start that names no model: a model whose own window is at its limit here (`Fable`). The Account ranks after
+   * the ones where every model has room, and can still be picked (ADR-0145).
+   */
+  modelSpent?: string
   /** Set when the Account is never picked for a reason its state does not show: its login expired (ADR-0071). */
   skip?: HandoffSkip
   /**
@@ -168,6 +173,14 @@ function lastReset(
     }
   return last
 }
+
+/** The name of a model window at or past its own limit that has not reset (ADR-0145). */
+const spentModel = (quota: QuotaResult, now: Date, limits: TakeoverLimits): string | undefined =>
+  quota.status === 'ok'
+    ? quota.windows.find(
+        (w) => w.name && w.usedPercent >= limitOf(w, limits) && !windowReset(w.resetsAt, now),
+      )?.name
+    : undefined
 
 /** A full Subscription Account a Last Resort may start: no window used up (pressure under 100). */
 const lastResortOk = (e: HandoffEntry) =>
@@ -388,7 +401,12 @@ export function planHandoff(
       const at = (quota: QuotaResult) =>
         entry({ ...c, quota }, now, limits, Boolean(opts.lastResort), load(c), opts.quotaGroup)
       const ranked = at(opts.quotaGroup ? c.quota : quotaForModel(c.quota, c.model))
-      const e = c.model && onlyModelStops(ranked, at(c.quota)) ? { ...ranked, modelFull: c.model } : ranked
+      const spent = c.model || opts.quotaGroup ? undefined : spentModel(c.quota, now, limits)
+      const e: HandoffEntry = {
+        ...ranked,
+        ...(c.model && onlyModelStops(ranked, at(c.quota)) ? { modelFull: c.model } : {}),
+        ...(spent && c.kind !== 'api' ? { modelSpent: spent } : {}),
+      }
       return current?.sameLogin?.includes(c.ref) ? { ...e, sameLoginAs: current.ref } : e
     })
     .sort(
@@ -397,6 +415,7 @@ export function planHandoff(
         // others that cannot.
         Number(blocked(a)) - Number(blocked(b)) ||
         rank(a) - rank(b) ||
+        Number(Boolean(a.modelSpent)) - Number(Boolean(b.modelSpent)) ||
         // Ready: weekly room about to be lost at its reset first, then the most Room per Session (ADR-0083).
         (a.state === 'ready' ? Number(Boolean(b.expiring)) - Number(Boolean(a.expiring)) : 0) ||
         (a.state === 'ready' ? roomPerSession(b) - roomPerSession(a) : 0) ||

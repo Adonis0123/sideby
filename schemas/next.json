@@ -181,6 +181,10 @@
             },
             "description": "Every counted window that has not reset yet: the ones for all models and, when the start names a model, the one of that model (label such as `Fable 7d`), so a caller can show what the pick has left; absent when none is open."
           },
+          "modelSpent": {
+            "type": "string",
+            "description": "When the start names no model: a model (such as `Fable`) whose own window is at its limit in this account. The account ranks after the ones where every model has room, and can still be picked."
+          },
           "modelFull": {
             "type": "string",
             "description": "For full: the model named by the host arguments (`-- --model <m>`), when only the window of that model makes it full; another model could still start there."

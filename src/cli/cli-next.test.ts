@@ -219,7 +219,11 @@ describe('next (Handoff, spec §3.13)', () => {
         return (await readHostLog(h, 'claude')).at(-1)?.env.CLAUDE_CONFIG_DIR
       }
       const work = h.path('.claude-work')
-      assert.equal(await started('run', 'cc', '--', '--print', 'hi'), work, 'no model named')
+      assert.notEqual(
+        await started('run', 'cc', '--', '--print', 'hi'),
+        work,
+        'no model named: every model has room',
+      )
       assert.equal(await started('run', 'cc', '--', '--model=claude-opus-5-6', '--print', 'hi'), work)
       assert.notEqual(await started('run', 'cc', '--', '--model=claude-fable-5-2', '--print', 'hi'), work)
       assert.notEqual(await started('next', 'claude', '--', '--model', 'fable', '--print', 'hi'), work)
@@ -231,6 +235,9 @@ describe('next (Handoff, spec §3.13)', () => {
       const full = plan.accounts.find((a) => a.ref === 'claude:work')
       assert.deepEqual([full?.modelFull, full?.window?.label], ['fable', 'Fable 7d'])
       await put('main', 60, 90, 100)
+      const last = await sideby(h, ['run', 'cc', '--', '--print', 'hi'])
+      assert.equal(last.code, 0, 'no model named never refuses')
+      assert.match(last.err, /claude:work .*its Fable quota is used up, so use another model/)
       const none = await sideby(h, ['run', 'cc', '--', '--model=fable', '--print', 'hi'])
       assert.equal(none.code, 1)
       assert.match(none.err, /used up its quota for fable; .*another model still has room/)

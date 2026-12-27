@@ -35,7 +35,15 @@ export type PickChoice =
    * Sessions of its login, Pick Records included, when any; `expiring`: its weekly room resets within 24 hours, which
    * is why it goes first (ADR-0083).
    */
-  | { ref: string; reason: 'most-room'; pressure: number; window: string; running?: number; expiring?: true }
+  | {
+      ref: string
+      reason: 'most-room'
+      pressure: number
+      window: string
+      running?: number
+      expiring?: true
+      modelSpent?: string
+    }
   /**
    * A Last Resort (spec §3.13): every Account is past its Takeover Limits (`limit` for Short Windows, `longLimit` for
    * Long ones); this one is the furthest from them.
@@ -86,6 +94,7 @@ export function choosePick(plan: HandoffPlan, mainRef: string | null): PickChoic
           window: w.label,
           ...(e.liveSessions ? { running: e.liveSessions } : {}),
           ...(plan.reason === 'expiring' ? { expiring: true as const } : {}),
+          ...(e.modelSpent ? { modelSpent: e.modelSpent } : {}),
         }
       : { ref: plan.pick, reason: 'others-full' }
   }
@@ -113,11 +122,12 @@ export function pickLine(name: string, choice: Exclude<PickChoice, { ref: null }
   if (choice.reason === 'tight')
     return `${name} → ${choice.ref} (every ${family} account is past its limit, ${choice.limit}% of a 5-hour window or ${choice.longLimit}% of a weekly one; this one has the most left, ${used(choice)})`
   if (choice.reason === 'most-room') {
+    const note = choice.modelSpent ? `; its ${choice.modelSpent} quota is used up, so use another model` : ''
     if (choice.expiring)
-      return `${name} → ${choice.ref} (${used(choice)}; its weekly or monthly quota resets within a day, so it goes first)`
+      return `${name} → ${choice.ref} (${used(choice)}; its weekly or monthly quota resets within a day, so it goes first${note})`
     return choice.running
-      ? `${name} → ${choice.ref} (${used(choice)}, ${choice.running} running, the most room per session)`
-      : `${name} → ${choice.ref} (${used(choice)}, the most room)`
+      ? `${name} → ${choice.ref} (${used(choice)}, ${choice.running} running, the most room per session${note})`
+      : `${name} → ${choice.ref} (${used(choice)}, the most room${note})`
   }
   if (choice.reason === 'others-full')
     return `${name} → ${choice.ref} (no quota data for it yet; the accounts with data are full)`

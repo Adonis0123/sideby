@@ -17,7 +17,7 @@ That is wrong for a start that names the model. Orca starts a Claude Chat as `si
 - An Account that is `full` only because of it carries `modelFull: <model>`. When nothing can be picked, the message names the model and says another one still has room.
 - It applies to `sideby next`, Pick Commands and a running session's Auto Handoff, where the next Account of the same Family starts with the `--model` the session was started with.
 - Waiting for a reset looks at the windows for all models and the named model's only.
-- With no model named, nothing else changes. Families ranked by one model group (`quotaGroup`, agy) are unchanged.
+- With no model named, sideby cannot tell which one the session will use, so it prefers Accounts where any would work: an Account with a named window at its limit carries `modelSpent: <name>` and ranks after the others of its state, before expiring room and Room per Session. It never refuses: when every Account has one, the best of them starts and the line says which model is used up there. This is part of the one plan, so it holds for `sideby next`, Pick Commands, AI Tasks, the Panel's pick and Auto Handoff. Families ranked by one model group (`quotaGroup`, agy) are unchanged.
 
 Options considered:
 
@@ -27,7 +27,7 @@ Options considered:
 
 ## Consequences
 
-- The Panel's pick, AI Tasks and the Auto Handoff overview start or preview without a named model, so model windows do not count there. An Account whose default model is used up can still be picked by them.
+- A start for another model that names none may leave expiring room in an Account whose Fable week is used up. Naming the model (`cc --model opus`) uses it.
 - A session that resumes by id still starts in its own Account, whatever its Quota (§3.13).
 - A Same Login shows its freshest reading whole. When that is a status line reading of an Account that was never asked for `/usage` itself, it has no model windows, so a used-up one is not seen until the next `/usage` answer. Merging windows across the login's readings needs to know which `/usage` answer each came from; left for its own change.
 - A model changed inside a session (`/model`) is not seen; Auto Handoff uses the one the session started with.
