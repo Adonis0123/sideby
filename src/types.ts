@@ -539,6 +539,15 @@ export interface QuotaFetchContext extends ReadContext {
   hostEnv: Env
   /** Host arguments from `FamilyDef.selectArgs` for non-main Accounts (empty for Main; ADR-0090). */
   hostArgs?: readonly string[]
+  /**
+   * What sideby keeps from this Account's earlier fetches, left out when it keeps neither (ADR-0071): `observedAt` of
+   * its last good answer that had windows, also when a later fetch failed (left out once a fetch answered with reason
+   * `api-account`, until the next good answer), and `loginExpiredAt` while a fetch marked
+   * the login expired and no good answer came since. For a Host whose answer means "signed out" only beside an
+   * earlier good one (Claude Code's cost summary): set `loginExpired` with `observedAt` and without
+   * `loginExpiredAt`, so an Account that never had Quota is not marked and a repeat keeps the first time.
+   */
+  kept?: { observedAt?: string; loginExpiredAt?: string }
 }
 
 export interface QuotaWindow {
@@ -652,8 +661,9 @@ export type QuotaResult =
       reason: QuotaUnavailableReason
       detail?: string
       /**
-       * Set by a `fetchQuota` answer that clearly says the login expired or asks for a new sign-in (ADR-0071). A
-       * generic failure leaves it out.
+       * Set by a `fetchQuota` answer that clearly says the login expired or asks for a new sign-in, or that shows
+       * the sign-in is gone where the Account had Quota before (`QuotaFetchContext.kept`; ADR-0071). A generic
+       * failure leaves it out.
        */
       loginExpired?: true
     }

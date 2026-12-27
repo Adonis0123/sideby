@@ -4,7 +4,8 @@ import { readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { type FakeHome, fakeHost, readHostLog, snapshot, withFakeHome } from '../../../testing/index.ts'
-import { quotaStoreFile } from '../../core/quota-store.ts'
+import { inCase } from '../../case-test-helpers.ts'
+import { quotaStoreFile, readQuotaStore } from '../../core/quota-store.ts'
 import { createRuntime } from '../../runtime.ts'
 import type { Account } from '../../types.ts'
 import { claudeFamily, claudePlugin } from './index.ts'
@@ -73,6 +74,17 @@ const a = fs.readFileSync(${JSON.stringify(join(h.bin, 'claude.answer'))}, 'utf8
 if (a !== 'hang') process.stdout.write(a)`,
   })
 }
+
+/** ADR-0071: what Claude Code 2.1.358 answers `/usage` with when no subscription login is in effect (2026-12-27). */
+const COST_SUMMARY = [
+  'Estimated cost:        $0.0000',
+  'Total duration (API):  0s',
+  'Total duration (wall): 0s',
+  'Total code changes:    0 lines added, 0 lines removed',
+  'Usage:                 0 input, 0 output, 0 cache read, 0 cache write',
+].join('\n')
+/** ADR-0071: and with a stored login it could not use, offline or rejected by the server (same version and day). */
+const NO_NUMBERS = 'You are currently using your subscription to power your Claude Code usage'
 
 /** A signed-in main Account and `work`, and an API Account. */
 async function seed(h: FakeHome): Promise<void> {
@@ -194,6 +206,155 @@ describe('Claude quota from /usage (ADR-0063)', () => {
     assert.equal(turnError.status === 'unavailable' && turnError.loginExpired, undefined, 'turn error')
     const host = claudeUsageAnswer(answer(phrase, { is_error: true }), acct('work'), NOW)
     assert.equal(host.status === 'unavailable' && host.loginExpired, true, 'Host error')
+    // The cost summary beside an earlier good answer of the same Account is a lost sign-in (ADR-0071, 2026-12-27).
+    const had = { observedAt: '2026-10-30T09:00:00.000Z' }
+    const mark = '2026-10-30T09:30:00.000Z'
+    const signIn = /sideby login claude:work/
+    const unclear = /does not recognise/
+    const summary = (more: Record<string, unknown>) => answer(COST_SUMMARY, more)
+    const lost: [string, unknown, Parameters<typeof claudeUsageAnswer>[3], true | undefined, RegExp][] = [
+      ['after a good answer', answer(COST_SUMMARY), had, true, signIn],
+      ['never had Quota, as with API billing', answer(COST_SUMMARY), undefined, undefined, signIn],
+      ['a mark alone', answer(COST_SUMMARY), { loginExpiredAt: mark }, undefined, signIn],
+      ['marked before', answer(COST_SUMMARY), { ...had, loginExpiredAt: mark }, undefined, signIn],
+      ['offline or a rejected login', answer(NO_NUMBERS), had, undefined, /no quota numbers.*asks again/],
+      ['an error result', summary({ is_error: true }), had, undefined, /cannot report/],
+      ['a model turn', summary({ num_turns: 1 }), had, undefined, /cannot report/],
+      ['no local command', summary({ local_command: undefined }), had, undefined, /cannot report/],
+      ['another local command', summary({ local_command: 'cost' }), had, undefined, /cannot report/],
+      ['no is_error', summary({ is_error: undefined }), had, undefined, unclear],
+      ['is_error that is not false', summary({ is_error: 'false' }), had, undefined, unclear],
+      ['no num_turns', summary({ num_turns: undefined }), had, undefined, unclear],
+      ['num_turns that is not the number 0', summary({ num_turns: '0' }), had, undefined, unclear],
+      ['an unused window', answer(`${COST_SUMMARY}\nCurrent session: 0% used`), had, undefined, unclear],
+      [
+        'an unused window first',
+        answer(`Current session: 0% used\n${COST_SUMMARY}`),
+        had,
+        undefined,
+        unclear,
+      ],
+      [
+        'an unreadable window',
+        answer(`${COST_SUMMARY}\nCurrent session: lots used`),
+        had,
+        undefined,
+        unclear,
+      ],
+      ['a line of another kind', answer(`${COST_SUMMARY}\nSomething new: 1`), had, undefined, unclear],
+      [
+        'only its first two lines',
+        answer(COST_SUMMARY.split('\n').slice(0, 2).join('\n')),
+        had,
+        undefined,
+        unclear,
+      ],
+      ['an unclear form, never had Quota', summary({ is_error: undefined }), undefined, undefined, unclear],
+      ['CRLF line ends', answer(`${COST_SUMMARY.replaceAll('\n', '\r\n')}\r\n`), had, true, signIn],
+      ...['\r', '\u2028', '\u2029'].map((sep): (typeof lost)[number] => [
+        `a window after ${JSON.stringify(sep)}`,
+        answer(`${COST_SUMMARY}${sep}Current session: 0% used`),
+        had,
+        undefined,
+        unclear,
+      ]),
+      ['an empty line first', answer(`\n${COST_SUMMARY}`), had, undefined, unclear],
+      ['two line ends last', answer(`${COST_SUMMARY}\n\n`), had, undefined, unclear],
+      [
+        'Quota lines after it',
+        answer(`${COST_SUMMARY}\n${text}`),
+        { ...had, loginExpiredAt: mark },
+        undefined,
+        unclear,
+      ],
+      [
+        'Quota lines before it',
+        answer(`${text}\n${COST_SUMMARY}`),
+        { ...had, loginExpiredAt: mark },
+        undefined,
+        unclear,
+      ],
+    ]
+    for (const line of COST_SUMMARY.split('\n'))
+      for (const mixed of [`${line}\n${text}`, `${text}\r\n${line}`])
+        lost.push([`${line.split(':')[0]} beside Quota lines`, answer(mixed), had, undefined, unclear])
+    for (const [why, a, kept, expired, says] of lost) {
+      const r = claudeUsageAnswer(a, acct('work'), NOW, kept)
+      assert.equal(r.status, 'unavailable', why)
+      assert.equal(r.status === 'unavailable' && r.loginExpired, expired, why)
+      const detail = r.status === 'unavailable' ? r.detail! : ''
+      assert.match(detail, says, why)
+      assert.ok(!detail.includes('$0.0000') && !detail.includes('cache read'), why)
+    }
+    const again = claudeUsageAnswer(answer(COST_SUMMARY), acct('work'), NOW, { ...had, loginExpiredAt: mark })
+    assert.doesNotMatch(again.status === 'unavailable' ? again.detail! : '', /is signed out of/, 'a repeat')
+    const reasons: [string, string][] = [
+      ['You are using your API key', 'api-account'],
+      ['You are using your API key. Please run /login to use a subscription.', 'api-account'],
+      ['API usage billing. Please run /login', 'api-account'],
+      ['Invalid API key · Please run /login', 'fetch-failed'],
+      ['Please run /login', 'fetch-failed'],
+    ]
+    for (const [says, reason] of reasons) {
+      const r = claudeUsageAnswer(answer(says), acct('work'), NOW, had)
+      assert.equal(r.status === 'unavailable' && r.reason, reason, says)
+      assert.equal(r.status === 'unavailable' && r.loginExpired, undefined, says)
+    }
+  })
+
+  it('finds a lost sign-in from /usage only where the Account had Quota before (ADR-0071, 2026-12-27)', async () => {
+    await withFakeHome(async (h) => {
+      const login = JSON.stringify({ oauthAccount: { emailAddress: 'me@example.com' } })
+      await h.write('.claude.json', login, 0o600)
+      await h.write('.claude/settings.json', '{}\n')
+      await h.write('.claude-work/settings.json', '{}\n')
+      await h.write('.claude-work/.claude.json', login, 0o600)
+      const { session, week } = live()
+      const good = answer(usageText(session, week))
+      await fakeClaude(h, good)
+      const answers = (body: unknown) => writeFile(join(h.bin, 'claude.answer'), JSON.stringify(body))
+      const rt = await createRuntime({ env: h.env, builtins })
+      const [main, work] = await Promise.all(['claude:main', 'claude:work'].map((r) => rt.resolve(r)))
+      const kept = (name: string) => readQuotaStore(quotaStoreFile(rt.paths.stateDir, 'claude', name))
+      const asked = async () =>
+        (await readHostLog(h, 'claude')).map((r) => (r.env.CLAUDE_CONFIG_DIR ? 'work' : 'main'))
+      await inCase(
+        'a folder that never had Quota, as with API or Console billing, is not marked; the login’s answer still shows',
+        async () => {
+          await rt.quota(work!)
+          await answers(answer(COST_SUMMARY))
+          await rt.refreshQuota([work!])
+          assert.deepEqual(
+            await asked(),
+            ['main', 'work'],
+            'the first folder for the login, then the one named',
+          )
+          const never = await kept('work')
+          assert.equal(never?.loginExpiredAt, undefined)
+          assert.match(never?.error ?? '', /sideby login claude:work/)
+          for (const p of ['$0.0000', 'cache read']) assert.ok(!JSON.stringify(never).includes(p), p)
+          assert.equal(await rt.loginProblem(work!), undefined)
+          const shown = await rt.quota(work!)
+          assert.equal(shown.status === 'ok' && shown.from, 'claude:main', 'its failed ask is not what shows')
+        },
+      )
+      let since: string | undefined
+      await inCase('a folder that had Quota is marked, and a repeat keeps the first time', async () => {
+        await rt.refreshQuota([main!])
+        since = (await kept('main'))?.loginExpiredAt
+        assert.ok(since)
+        assert.equal((await rt.loginProblem(main!))?.kind, 'expired')
+        await rt.refreshQuota([main!])
+        assert.equal((await kept('main'))?.loginExpiredAt, since)
+        assert.equal((await rt.loginProblem(main!))?.kind, 'expired')
+      })
+      await inCase('signed in again: the folder’s own good answer clears the mark', async () => {
+        await answers(good)
+        await rt.refreshQuota([main!])
+        assert.equal((await kept('main'))?.loginExpiredAt, undefined)
+        assert.equal(await rt.loginProblem(main!), undefined)
+      })
+    })
   })
 
   it('asks each subscription Account without a session and keeps only the Quota', async () => {

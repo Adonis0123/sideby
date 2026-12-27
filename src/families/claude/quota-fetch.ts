@@ -12,6 +12,7 @@ import { ownedFolder } from '../../core/fs-safe.ts'
 import { mapLimit } from '../../core/live-sessions-procs.ts'
 import { IN_USE_MS } from '../../core/quota-fetch.ts'
 import { USAGE_DAYS } from '../../core/quota-levels.ts'
+import { API_ACCOUNT_DETAIL } from '../../core/quota-store.ts'
 import type { Account, QuotaFetch, QuotaFetchContext, QuotaResult, QuotaWindow } from '../../types.ts'
 import { saysLoginExpired } from './login-events.ts'
 import { TAIL_BYTES, tailLinesWith } from './session-files.ts'
@@ -37,6 +38,26 @@ export const QUOTA_FETCH_SOURCE = 'claude /usage'
 
 const failed = (detail: string): QuotaResult => ({ status: 'unavailable', reason: 'fetch-failed', detail })
 const UNRECOGNISED = 'Claude Code answered /usage in a form sideby does not recognise; update sideby'
+/**
+ * WHY: what the local `/usage` answers with when no subscription login is in effect: only the session cost summary,
+ * these five lines and nothing else (ADR-0071, amendment of 2026-12-27; Claude Code 2.1.358). A folder billed
+ * through an API key or the Console answers the same, so it tells a lost sign-in only beside an earlier good answer
+ * of the same Account. A text with any other line, a `Current …` one included, is not this form; lines end in LF or
+ * CRLF, one line end may follow the last, and no other line separator may stand inside a line.
+ */
+const REST = '[^\\n\\r\\u2028\\u2029]*'
+const COST_SUMMARY = new RegExp(
+  `^Estimated cost:${REST}\\nTotal duration \\(API\\):${REST}\\nTotal duration \\(wall\\):${REST}\\nTotal code changes:${REST}\\nUsage:${REST}$`,
+)
+const isCostSummary = (text: string): boolean =>
+  COST_SUMMARY.test(text.replace(/\r\n/g, '\n').replace(/\n$/, ''))
+/** WHY: a line of the cost summary anywhere in the text: beside Quota lines the answer is of no known form (ADR-0071). */
+const SUMMARY_LINE = /^(?:Estimated cost|Total duration \((?:API|wall)\)|Total code changes|Usage):/m
+/**
+ * WHY: all the local `/usage` says with a stored login it could not use just now: offline, or one the server
+ * rejected, which Claude Code then removes (same ADR and version). It is never a lost sign-in by itself.
+ */
+const NO_NUMBERS = /^You are currently using your subscription[^\n]*$/i
 
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
 const SESSION = { label: '5h', minutes: 300 }
@@ -160,10 +181,15 @@ export function usageQuota(text: string, now: number): QuotaWindow[] | null {
 }
 
 /**
- * The Quota in Claude Code's JSON answer, or why there is none. Claude Code's own words are only matched, never
- * repeated: the text holds this computer's sessions, skills and MCP servers.
+ * The Quota in Claude Code's JSON answer, or why there is none (`kept`: `QuotaFetchContext.kept`, ADR-0071). Claude
+ * Code's own words are only matched, never repeated: the text holds this computer's sessions, skills and MCP servers.
  */
-export function claudeUsageAnswer(answer: unknown, account: Account, now: number): QuotaResult {
+export function claudeUsageAnswer(
+  answer: unknown,
+  account: Account,
+  now: number,
+  kept?: QuotaFetchContext['kept'],
+): QuotaResult {
   if (typeof answer !== 'object' || answer === null) return failed(UNRECOGNISED)
   const a = answer as { result?: unknown; local_command?: unknown; is_error?: unknown; num_turns?: unknown }
   const text = typeof a.result === 'string' ? a.result : ''
@@ -171,7 +197,7 @@ export function claudeUsageAnswer(answer: unknown, account: Account, now: number
     a.local_command === 'usage' &&
     a.is_error !== true &&
     !(typeof a.num_turns === 'number' && a.num_turns > 0)
-  const windows = local ? usageQuota(text, now) : null
+  const windows = local && !SUMMARY_LINE.test(text) ? usageQuota(text, now) : null
   if (windows)
     return { status: 'ok', windows, observedAt: new Date(now).toISOString(), source: QUOTA_FETCH_SOURCE }
   // A model turn is never read for sign-in words: its text may merely quote them (it is not a local /usage either).
@@ -180,8 +206,8 @@ export function claudeUsageAnswer(answer: unknown, account: Account, now: number
       'this Claude Code version cannot report quota through /usage; update Claude Code, then refresh',
     )
   // Only an answer with a known expiry phrase is an Expired Login (ADR-0071, Q10); a `/login` hint, "Not logged in" or
-  // an API key problem alone is not.
-  // Only Claude Code's own error result counts as an expiry.
+  // an API key problem alone is not. The cost summary beside an earlier good answer is one too (`COST_SUMMARY`).
+  // Only Claude Code's own error result counts as an expiry by phrase.
   if (a.is_error === true && saysLoginExpired(text) && !/invalid api key/i.test(text))
     return {
       status: 'unavailable',
@@ -189,13 +215,42 @@ export function claudeUsageAnswer(answer: unknown, account: Account, now: number
       detail: `Claude Code says the sign-in expired; run \`sideby login ${account.ref}\`, then refresh`,
       loginExpired: true,
     }
+  if (/using your API key|API usage billing/i.test(text))
+    // ADR-0071: `api-account` tells the core that an earlier good answer no longer shows a subscription here. It
+    // is read before the `/login` hint, which such an answer may carry too.
+    return { status: 'unavailable', reason: 'api-account', detail: API_ACCOUNT_DETAIL }
   if (/not logged in|please (?:run )?\/login|please log ?in/i.test(text))
     return failed(`Claude Code is not signed in; run \`sideby login ${account.ref}\`, then refresh`)
-  if (/using your API key|API usage billing/i.test(text))
-    return failed('this account uses an API key, which has no subscription quota')
   if (!local)
     return failed(
       'this Claude Code version cannot report quota through /usage; update Claude Code, then refresh',
+    )
+  // WHY: a sign-in is judged gone only from an answer that is certainly the local `/usage` (ADR-0071): each of the
+  // three fields present with exactly this value, and the text the cost summary alone. Any other form is a plain
+  // failure below.
+  const summaryOnly =
+    a.local_command === 'usage' && a.is_error === false && a.num_turns === 0 && isCostSummary(text)
+  if (summaryOnly) {
+    if (!kept?.observedAt)
+      return failed(
+        `Claude Code reported no subscription quota for ${account.ref}: it is signed out, or billed through an API key or the Console; to use a subscription run \`sideby login ${account.ref}\`, then refresh`,
+      )
+    // ADR-0071: a repeat leaves the mark at the first time, so a later working turn can clear it; it then no
+    // longer says the Account is signed out, which that turn may have disproved.
+    if (kept.loginExpiredAt)
+      return failed(
+        `Claude Code still reports no subscription quota for ${account.ref}; if it is signed out, run \`sideby login ${account.ref}\`, then refresh`,
+      )
+    return {
+      status: 'unavailable',
+      reason: 'fetch-failed',
+      detail: `Claude Code is signed out of ${account.ref}: it reported quota here before and now reports none; run \`sideby login ${account.ref}\`, then refresh`,
+      loginExpired: true,
+    }
+  }
+  if (NO_NUMBERS.test(text.trim()))
+    return failed(
+      'Claude Code gave no quota numbers this time (it may be offline); sideby asks again later, or refresh',
     )
   return failed(UNRECOGNISED)
 }
@@ -252,7 +307,7 @@ export async function fetchClaudeQuota(account: Account, ctx: QuotaFetchContext)
         } catch {
           return resolve(failed('Claude Code exited without answering; sideby asks again later'))
         }
-        resolve(claudeUsageAnswer(answer, account, ctx.now.getTime()))
+        resolve(claudeUsageAnswer(answer, account, ctx.now.getTime(), ctx.kept))
       })
     })
   } finally {

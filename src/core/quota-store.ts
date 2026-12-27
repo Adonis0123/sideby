@@ -24,10 +24,16 @@ export interface QuotaStoreEntry {
   /** Why the latest fetch failed, when it did. */
   error?: string
   /**
-   * When a fetch answered that the login expired (ADR-0071). Kept through later generic failures, dropped by the next
-   * good answer.
+   * When a fetch answered that the login expired (ADR-0071). Kept through later generic failures, a repeated cost
+   * summary of Claude Code included, and dropped by the next good answer.
    */
   loginExpiredAt?: string
+  /**
+   * When a fetch answered that the Account is billed through an API key (reason `api-account`; ADR-0071). Kept
+   * through later failures and dropped by the next good answer; while it stands, the kept answer is not told to the
+   * Family as an earlier good one.
+   */
+  noSubscriptionAt?: string
   /**
    * The published reset instants (ISO) sideby already asked once more for (ADR-0073), written before that ask so a
    * failed one is not repeated. Only instants of the kept answer's own windows are kept.
@@ -53,6 +59,9 @@ const isWindow = (w: unknown): w is QuotaWindow => {
     (v.source === undefined || typeof v.source === 'string')
   )
 }
+
+/** WHY: the text kept as `error` for an answer that said API billing; `readQuotaStore` knows old entries by it (ADR-0071). */
+export const API_ACCOUNT_DETAIL = 'this account uses an API key, which has no subscription quota'
 
 const isTime = (v: unknown): v is string => typeof v === 'string' && Number.isFinite(Date.parse(v))
 
@@ -105,6 +114,10 @@ export async function readQuotaStore(file: string): Promise<QuotaStoreEntry | nu
     q && q.status === 'ok' && Array.isArray(q.windows) && typeof q.observedAt === 'string'
       ? keptQuota({ ...q, source: typeof q.source === 'string' ? q.source : '' })
       : undefined
+  // WHY: a sideby from before `noSubscriptionAt` kept only this text for an answer that said API billing, beside the
+  // earlier good answer; read as that time, the old entry does not count as a subscription seen here (ADR-0071).
+  const billedAt = e.error === API_ACCOUNT_DETAIL && isTime(e.attemptedAt) ? e.attemptedAt : undefined
+  const noSubscriptionAt = isTime(e.noSubscriptionAt) ? e.noSubscriptionAt : billedAt
   return {
     version: 1,
     attemptedAt: e.attemptedAt,
@@ -114,6 +127,7 @@ export async function readQuotaStore(file: string): Promise<QuotaStoreEntry | nu
     ...(typeof e.loginExpiredAt === 'string' && Number.isFinite(Date.parse(e.loginExpiredAt))
       ? { loginExpiredAt: e.loginExpiredAt }
       : {}),
+    ...(noSubscriptionAt ? { noSubscriptionAt } : {}),
     ...(Array.isArray(e.resetAsked) && e.resetAsked.some(isTime)
       ? { resetAsked: [...new Set(e.resetAsked.filter(isTime))] }
       : {}),

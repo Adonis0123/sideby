@@ -17,7 +17,13 @@ import {
   quotaAsking,
   shownQuota,
 } from './quota-fetch.ts'
-import { type QuotaStoreEntry, quotaStoreFile, readQuotaStore, writeQuotaStore } from './quota-store.ts'
+import {
+  API_ACCOUNT_DETAIL,
+  type QuotaStoreEntry,
+  quotaStoreFile,
+  readQuotaStore,
+  writeQuotaStore,
+} from './quota-store.ts'
 
 const win = (label: string, usedPercent: number, name?: string): QuotaWindow => ({
   label,
@@ -290,14 +296,60 @@ test('a fetch that asks for a new sign-in keeps the time; a good one clears it; 
         observedAt: '2026-11-08T10:10:00.000Z',
         source: 'claude /usage',
       },
+      { status: 'unavailable', reason: 'fetch-failed', detail: 'no answer' },
     ]
-    const fq: QuotaFetch = { everyMinutes: 15, summary: 'test', fetch: async () => answers.shift()! }
+    const told: unknown[] = []
+    const fq: QuotaFetch = {
+      everyMinutes: 15,
+      summary: 'test',
+      fetch: async (_a, c) => {
+        told.push(c.kept)
+        return answers.shift()!
+      },
+    }
     const first = await fetchedQuota(fq, account, ctx, {}, 'force')
     assert.ok(first?.loginExpiredAt)
     const second = await fetchedQuota(fq, account, ctx, {}, 'force')
     assert.equal(second?.loginExpiredAt, first?.loginExpiredAt)
     const third = await fetchedQuota(fq, account, ctx, {}, 'force')
     assert.equal(third?.loginExpiredAt, undefined)
+    await fetchedQuota(fq, account, ctx, {}, 'force')
+    const marked = { loginExpiredAt: first?.loginExpiredAt }
+    assert.deepEqual(
+      told,
+      [undefined, marked, marked, { observedAt: '2026-11-08T10:10:00.000Z' }],
+      'a fetch is told what is kept: the mark, then the last good answer, also after a failure',
+    )
+    // ADR-0071: after the Host said API billing, the earlier good answer no longer counts; a new good one does again.
+    const good = '2026-11-08T10:20:00.000Z'
+    answers.push(
+      { status: 'unavailable', reason: 'api-account', detail: 'uses an API key' },
+      { status: 'unavailable', reason: 'fetch-failed', detail: 'no answer' },
+      { status: 'ok', windows: [win('5h', 3)], observedAt: good, source: 'claude /usage' },
+      { status: 'unavailable', reason: 'fetch-failed', detail: 'no answer' },
+    )
+    told.length = 0
+    for (let i = 0; i < 4; i++) await fetchedQuota(fq, account, ctx, {}, 'force')
+    const file = quotaStoreFile(ctx.stateDir, 'claude', 'work')
+    const now = await readQuotaStore(file)
+    assert.equal(now?.noSubscriptionAt, undefined, 'a good answer drops the API billing time')
+    await writeQuotaStore(file, { ...now!, quota: { ...now!.quota!, observedAt: 'not-a-date' } })
+    answers.push({ status: 'unavailable', reason: 'fetch-failed', detail: 'no answer' })
+    await fetchedQuota(fq, account, ctx, {}, 'force')
+    assert.deepEqual(
+      told,
+      [{ observedAt: '2026-11-08T10:10:00.000Z' }, undefined, undefined, { observedAt: good }, undefined],
+      'told after API billing, and with a kept time that is no time',
+    )
+    // WHY: an entry from before `noSubscriptionAt` holds only the API billing text beside the good answer (ADR-0071).
+    await writeQuotaStore(file, { ...now!, attemptedAt: good, error: API_ACCOUNT_DETAIL })
+    answers.push(
+      ...[1, 2].map((): QuotaResult => ({ status: 'unavailable', reason: 'fetch-failed', detail: 'no' })),
+    )
+    told.length = 0
+    for (let i = 0; i < 2; i++) await fetchedQuota(fq, account, ctx, {}, 'force')
+    assert.deepEqual(told, [undefined, undefined], 'an old entry that said API billing is no good answer')
+    assert.equal((await readQuotaStore(file))?.noSubscriptionAt, good)
   })
 })
 

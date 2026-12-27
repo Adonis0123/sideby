@@ -166,7 +166,9 @@ Claude Code 的登录可能已经过期，但账号看起来仍是已登录：�
 - 面板在那一行标 **登录已过期**，旁边是 **重新登录**（在你的终端里打开 `sideby login <账号>`）；只要有账号过期，顶部就有一条横幅。两个目录同一个登录合成一行时，会写明是哪个目录过期。状态栏在该账号旁标 **⚠ 登录已过期**。
 - `sideby next`、挑选命令（pick command）、面板推荐和自动接力在它恢复前都跳过它。
 
-账号下一次会话成功或额度查询成功后，标记自动消失。`sideby login`（或 **重新登录**）正常结束后，如果额度查询开着，sideby 立刻查一次这个账号的额度，并打印 `claude:work is signed in again`；否则面板显示 **已重新登录，等待确认**，直到下一次会话确认。对 Claude Code 来说，只有它自己说 “Login reached its time limit” 或 “OAuth session expired and could not be refreshed” 才算，会话里和额度查询的回答里都一样：只有 `/login` 提示、“Not logged in” 或 “Invalid API key” 不算过期。API 账号从不检查，目前检查 Claude Code、Grok 和 Antigravity CLI（`agy`）。
+账号下一次会话成功或额度查询成功后，标记自动消失。`sideby login`（或 **重新登录**）正常结束后，如果额度查询开着，sideby 立刻查一次这个账号的额度，并打印 `claude:work is signed in again`；否则面板显示 **已重新登录，等待确认**，直到下一次会话确认。Claude Code 的各种提示里，只有它自己说 “Login reached its time limit” 或 “OAuth session expired and could not be refreshed” 才算，会话里和额度查询的回答里都一样：只有 `/login` 提示、“Not logged in” 或 “Invalid API key” 不算过期。API 账号从不检查，目前检查 Claude Code、Grok 和 Antigravity CLI（`agy`）。
+
+Claude Code 账号的登录也可能整个丢了，而且没有任何这类提示。sideby 下一次向这个账号查额度时就能发现，不用等会话失败：这个账号自己的额度查询之前拿到过数字，现在 Claude Code 说它没有额度了。同一登录的几个账号，sideby 平时只问其中一个（见下文 [数字有多新](#数字有多新)），所以平时这样检查的是被问的那个；这个登录的其他目录丢了登录，一般要等那里的会话失败才能发现。自己的额度查询从没拿到过数字的账号不会这样标记，因为用 API key 或 Console 计费的账号也是同样的回答。这时它的额度显示为查询失败，下一步是 `sideby login <账号>`。它有状态栏读到的数字时，数字照常显示，并注明这次查询失败；只有同一登录的另一个账号有成功读数时，你看到的就是共用的那份读数。只是这次没拿到数字（比如断网）的查询稍后再试，不标记任何东西。
 
 ## Codex 额度
 

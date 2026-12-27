@@ -373,9 +373,22 @@ async function runFetch(
   aborted.catch(() => {})
   let answer: QuotaResult | undefined
   let error: string | undefined
+  // ADR-0071: only two times of what is kept reach the Family, never the numbers. A good answer from before the
+  // Host said the Account is billed through an API key (`noSubscriptionAt`) no longer counts as one.
+  const goodAt = kept?.quota?.windows.length && !kept.noSubscriptionAt ? kept.quota.observedAt : undefined
+  const earlier = {
+    ...(goodAt && Number.isFinite(Date.parse(goodAt)) ? { observedAt: goodAt } : {}),
+    ...(kept?.loginExpiredAt ? { loginExpiredAt: kept.loginExpiredAt } : {}),
+  }
   try {
     answer = await Promise.race([
-      fq.fetch(account, { ...ctx, signal: ac.signal, hostEnv, hostArgs: hint.hostArgs ?? [] }),
+      fq.fetch(account, {
+        ...ctx,
+        signal: ac.signal,
+        hostEnv,
+        hostArgs: hint.hostArgs ?? [],
+        ...(Object.keys(earlier).length ? { kept: earlier } : {}),
+      }),
       aborted,
     ])
   } catch (err) {
@@ -398,12 +411,13 @@ async function runFetch(
   const attemptedAt = new Date().toISOString()
   // An answer that asks for a new sign-in marks the login expired; a good answer clears it; any other failure keeps
   // what was known (ADR-0071).
-  const loginExpiredAt =
-    answer?.status === 'unavailable' && answer.loginExpired === true
-      ? attemptedAt
-      : answer?.status === 'ok'
-        ? undefined
-        : kept?.loginExpiredAt
+  const since = (now: boolean, before?: string): string | undefined => {
+    if (answer?.status === 'ok') return undefined
+    return now ? attemptedAt : before
+  }
+  const said = answer?.status === 'unavailable' ? answer : undefined
+  const loginExpiredAt = since(said?.loginExpired === true, kept?.loginExpiredAt)
+  const noSubscriptionAt = since(said?.reason === 'api-account', kept?.noSubscriptionAt)
   // Marks of reset instants already asked for (ADR-0073) stay only while the kept answer still has that instant.
   const instants = new Set((quota?.windows ?? []).map((w) => Date.parse(w.resetsAt)))
   const resetAsked = (kept?.resetAsked ?? []).filter((t) => instants.has(Date.parse(t)))
@@ -414,6 +428,7 @@ async function runFetch(
     ...(quota ? { quota } : {}),
     ...(error ? { error } : {}),
     ...(loginExpiredAt ? { loginExpiredAt } : {}),
+    ...(noSubscriptionAt ? { noSubscriptionAt } : {}),
     ...(resetAsked.length ? { resetAsked } : {}),
   }
   await writeQuotaStore(file, entry).then(

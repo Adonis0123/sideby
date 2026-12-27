@@ -436,7 +436,7 @@
     }
   },
   "tests": {
-    "total": 1472,
+    "total": 1473,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 4,
@@ -601,7 +601,7 @@
       "src/families/claude/login-events.test.ts": 6,
       "src/families/claude/mod.test.ts": 6,
       "src/families/claude/quota-cache.test.ts": 5,
-      "src/families/claude/quota-fetch.test.ts": 6,
+      "src/families/claude/quota-fetch.test.ts": 7,
       "src/families/claude/quota.test.ts": 2,
       "src/families/claude/session-files.test.ts": 1,
       "src/families/claude/tuning.test.ts": 7,
@@ -1097,6 +1097,12 @@
         "reason": "ADR-0143: a config data write and a Launch argument for manual skills",
         "from": 1470,
         "to": 1472
+      },
+      {
+        "date": "2026-12-27",
+        "reason": "fails before the change: a lost Claude Code sign-in found from /usage where the Account had Quota before, through the Runtime with a fake Host (ADR-0071, 2026-12-27)",
+        "from": 1472,
+        "to": 1473
       }
     ]
   },
