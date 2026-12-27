@@ -2738,6 +2738,20 @@ test('a click fills the Chat in front, takes its skill from the list Orca opens,
   assert.ok(csSource.includes('IsPickerLoading(picker)'), 'waits while Orca loads cold skills')
   assert.ok(csSource.includes('IsPickerLoadingNode('), 'walks nested non-ListItem loading descendants')
   assert.ok(
+    csSource.includes('aid.IndexOf("-option-", StringComparison.Ordinal) < 0'),
+    'never treats picker option descriptions as loading ellipsis',
+  )
+  assert.ok(
+    csSource.includes('IsComposerOrPickerFocused(edit)') &&
+      csSource.includes('AutomationElement.FocusedElement') &&
+      csSource.includes('aid.StartsWith("native-chat-picker-", StringComparison.Ordinal)'),
+    'accepts aria-activedescendant UIA focus on native-chat-picker-* options so Tab confirms pills',
+  )
+  assert.ok(
+    csSource.includes('EnsureComposerFocus(edit, hwnd, 10)') && !csSource.includes('EnsureEditFocus('),
+    'replaces edit-only focus check with composer-or-picker focus check without disturbing activedescendant',
+  )
+  assert.ok(
     csSource.includes('FindPicker(portalHost, mainDoc, true) == null'),
     'post-Tab checks deep fallback',
   )

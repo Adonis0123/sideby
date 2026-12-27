@@ -209,7 +209,11 @@ public static class SidebyWinFill {
     var child = w.GetLastChild(node);
     while (child != null && hops < 64 && budget > 0) {
       hops++;
-      if (child.Current.ControlType != ControlType.ListItem) {
+      var aid = child.Current.AutomationId ?? "";
+      if (
+        child.Current.ControlType != ControlType.ListItem &&
+        aid.IndexOf("-option-", StringComparison.Ordinal) < 0
+      ) {
         budget--;
         if (EndsWithEllipsis(child.Current.Name)) return true;
         if (depth < 5 && IsPickerLoadingNode(w, child, depth + 1, ref budget)) return true;
@@ -228,16 +232,30 @@ public static class SidebyWinFill {
     return false;
   }
 
-  private static bool IsEditFocused(AutomationElement edit) {
-    try { return edit != null && edit.Current.HasKeyboardFocus; } catch { return false; }
+  private static bool IsComposerOrPickerFocused(AutomationElement edit) {
+    if (edit == null) return false;
+    try { if (edit.Current.HasKeyboardFocus) return true; } catch {}
+    try {
+      var foc = AutomationElement.FocusedElement;
+      if (foc == null) return false;
+      var w = TreeWalker.ControlViewWalker;
+      var cur = foc;
+      for (int d = 0; d < 6 && cur != null; d++) {
+        if (Automation.Compare(cur, edit)) return true;
+        var aid = cur.Current.AutomationId ?? "";
+        if (aid.StartsWith("native-chat-picker-", StringComparison.Ordinal)) return true;
+        cur = w.GetParent(cur);
+      }
+    } catch {}
+    return false;
   }
 
-  private static bool EnsureEditFocus(AutomationElement edit, IntPtr hwnd, int maxChecks) {
+  private static bool EnsureComposerFocus(AutomationElement edit, IntPtr hwnd, int maxChecks) {
     if (GetForegroundWindow() != hwnd) return false;
-    if (IsEditFocused(edit)) return true;
+    if (IsComposerOrPickerFocused(edit)) return true;
     try { edit.SetFocus(); } catch { return false; }
     for (int i = 0; i < maxChecks; i++) {
-      if (IsEditFocused(edit)) return GetForegroundWindow() == hwnd;
+      if (IsComposerOrPickerFocused(edit)) return GetForegroundWindow() == hwnd;
       Thread.Sleep(2);
     }
     return false;
@@ -464,7 +482,7 @@ public static class SidebyWinFill {
     }
     bool focused = false;
     for (int i = 0; i < 20; i++) {
-      try { if (edit.Current.HasKeyboardFocus) { focused = true; break; } } catch {}
+      if (IsComposerOrPickerFocused(edit)) { focused = true; break; }
       Thread.Sleep(2);
     }
     if (!focused || GetForegroundWindow() != hwnd) {
@@ -516,7 +534,7 @@ public static class SidebyWinFill {
         }
         if (selIdx < 0) selIdx = 0;
         int guard = 0;
-        while (selIdx != matchIdx && guard < 12 && EnsureEditFocus(edit, hwnd, 10)) {
+        while (selIdx != matchIdx && guard < 12 && EnsureComposerFocus(edit, hwnd, 10)) {
           ushort vk = selIdx < matchIdx ? VK_DOWN : VK_UP;
           SendVk(vk);
           Thread.Sleep(6);
@@ -531,7 +549,7 @@ public static class SidebyWinFill {
           if (selIdx < 0) break;
           guard++;
         }
-        if (matchIdx >= 0 && selIdx == matchIdx && EnsureEditFocus(edit, hwnd, 10)) {
+        if (matchIdx >= 0 && selIdx == matchIdx && EnsureComposerFocus(edit, hwnd, 10)) {
           SendVk(VK_TAB);
           confirmed = true;
         }
@@ -546,7 +564,7 @@ public static class SidebyWinFill {
       }
       if (firstNonEmptyAt < 0) firstNonEmptyAt = waitSw.ElapsedMilliseconds;
       if (waitSw.ElapsedMilliseconds - firstNonEmptyAt >= 150) {
-        if (EnsureEditFocus(edit, hwnd, 10)) {
+        if (FindPicker(portalHost, mainDoc, true) != null && EnsureComposerFocus(edit, hwnd, 10)) {
           SendVk(VK_ESCAPE);
           dismissed = true;
         }
@@ -560,11 +578,15 @@ public static class SidebyWinFill {
       while (pillSw.ElapsedMilliseconds < 220) {
         Thread.Sleep(5);
         if (CountGroupChildren(edit) > beforePillGroups) break;
-        if (FindPicker(portalHost, mainDoc, true) == null && pillSw.ElapsedMilliseconds >= 30) break;
+        if (
+          FindPicker(portalHost, mainDoc, true) == null &&
+          pillSw.ElapsedMilliseconds >= 30 &&
+          (!string.IsNullOrEmpty(pillLabel) ? CountIgnoreCase(ReadValue(vpEdit), pillLabel) > beforePillCount : pillSw.ElapsedMilliseconds >= 80)
+        ) break;
       }
     } else if (GetForegroundWindow() == hwnd) {
       bool pickerOpen = pickerSeen && !dismissed && FindPicker(portalHost, mainDoc, true) != null;
-      if (pickerOpen && EnsureEditFocus(edit, hwnd, 10)) {
+      if (pickerOpen && EnsureComposerFocus(edit, hwnd, 10)) {
         SendVk(VK_ESCAPE);
         dismissed = true;
       }
@@ -574,7 +596,7 @@ public static class SidebyWinFill {
         !call.StartsWith("$", StringComparison.Ordinal) &&
         CountIgnoreCase(cur, call) > beforeTokenCount &&
         GetForegroundWindow() == hwnd &&
-        IsEditFocused(edit)
+        IsComposerOrPickerFocused(edit)
       ) {
         SendUnicodeText(" ");
         Thread.Sleep(8);
