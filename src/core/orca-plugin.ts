@@ -4,9 +4,9 @@
 // --json`, and never passes `--approve` automatically.
 import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { access, constants, readdir, readFile, realpath, stat } from 'node:fs/promises'
+import { access, constants, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { ORCA_APP_CLI } from '../panel/orca.ts'
 import type { Env } from '../types.ts'
 import { which } from './launch.ts'
@@ -14,6 +14,17 @@ import { compareVersions } from './version.ts'
 import { askWindowsDirs, type WindowsExec } from './windows-dirs.ts'
 
 export const ORCA_PLUGIN_KEY = 'local.sideby-sessions'
+/** ADR-0152: the same plugin as Orca's community catalog installs it; the catalog names the repository's owner. */
+export const ORCA_CATALOG_PLUGIN_KEY = 'adonis0123.sideby-sessions'
+/** ADR-0152: how long Orca may take to read its catalog before the copy in the sideby package is installed instead. */
+const CATALOG_ASK_TIMEOUT_MS = 5_000
+/** ADR-0152: Orca fetches the plugin over the network here. */
+const CATALOG_INSTALL_TIMEOUT_MS = 30_000
+/** ADR-0152: `runOrcaPluginUpdate` answers this when it stopped waiting. */
+const TIMED_OUT = 124
+/** ADR-0152: after a download that never finished, installs use the copy in the sideby package for this long. */
+const CATALOG_STUCK_MS = 60 * 60_000
+const COMMUNITY_CATALOG = 'github.com/stablyai/orca-community-plugins'
 export const ORCA_PLUGIN_UPDATE_COMMAND = `orca plugin update ${ORCA_PLUGIN_KEY}`
 const HASH_RE = /^[a-f0-9]{16,128}$/i
 const APPROVE_FP_RE = /^ap1-[a-f0-9]{16,128}$/i
@@ -40,7 +51,14 @@ export interface InstalledOrcaPlugin {
   sourceKind?: string
   sourcePath?: string
   host?: OrcaPluginHost
+  /** ADR-0152: installed from Orca's catalog, so Orca updates it and sideby does not. */
+  catalog?: boolean
+  /** ADR-0152: a copy from the sideby package beside the catalog copy; Orca runs only one of them. */
+  oldCopy?: { version: string | null }
 }
+
+const pluginKeyOf = (installed: InstalledOrcaPlugin): string =>
+  installed.catalog ? ORCA_CATALOG_PLUGIN_KEY : ORCA_PLUGIN_KEY
 
 export interface OrcaPluginUpdatePlan {
   installed: string | null
@@ -96,6 +114,8 @@ export interface OrcaPluginStatus {
   orcaAvailable?: boolean
   installCommand?: string
   updateCommand?: string
+  catalog?: boolean
+  oldCopy?: { version: string | null }
 }
 
 export interface OrcaPluginRefreshResult {
@@ -116,9 +136,16 @@ export interface OrcaPluginActionResult {
     | 'uninstalled'
     | 'not-installed'
     | 'source-moved'
+    | 'old-copy'
     | 'failed'
   version?: string
   message: string
+  /** ADR-0152: Orca could not read its catalog, so this is about the copy in the sideby package. */
+  catalogNoAnswer?: true
+  /** ADR-0152: this install is, or would be, from Orca's catalog. */
+  catalog?: boolean
+  /** ADR-0152: the copy from the sideby package that is removed with it; `keepsView` when its view choices carry over. */
+  replaces?: { version: string | null; keepsView?: boolean }
   command?: string
   approveCommand?: string
   approval?: OrcaPluginApprovalInfo
@@ -227,7 +254,24 @@ export function orcaPluginsDir(home: string, env: Env, platform: NodeJS.Platform
 }
 
 async function readPluginInDir(pluginsDir: string, host?: OrcaPluginHost): Promise<InstalledOrcaPlugin> {
-  const pluginRoot = join(pluginsDir, ORCA_PLUGIN_KEY)
+  const [listed, folder] = await Promise.all([
+    readCopyInDir(pluginsDir, ORCA_CATALOG_PLUGIN_KEY, host),
+    readCopyInDir(pluginsDir, ORCA_PLUGIN_KEY, host),
+  ])
+  if (!listed.installed) return folder
+  return {
+    ...listed,
+    catalog: true,
+    ...(folder.installed ? { oldCopy: { version: folder.version ?? null } } : {}),
+  }
+}
+
+async function readCopyInDir(
+  pluginsDir: string,
+  key: string,
+  host?: OrcaPluginHost,
+): Promise<InstalledOrcaPlugin> {
+  const pluginRoot = join(pluginsDir, key)
   const currentRaw = await readFile(join(pluginRoot, 'current'), 'utf8').catch(() => null)
   const contentHash = currentRaw?.trim()
   if (!contentHash || !HASH_RE.test(contentHash)) return { installed: false }
@@ -251,7 +295,7 @@ async function readPluginInDir(pluginsDir: string, host?: OrcaPluginHost): Promi
       const lock = JSON.parse(lockRaw) as {
         plugins?: Record<string, { source?: { kind?: unknown; path?: unknown } }>
       }
-      const src = lock.plugins?.[ORCA_PLUGIN_KEY]?.source
+      const src = lock.plugins?.[key]?.source
       if (typeof src?.kind === 'string') sourceKind = src.kind
       if (typeof src?.path === 'string') sourcePath = src.path
     } catch {
@@ -275,8 +319,7 @@ async function scanWindowsPluginDirs(mount: string): Promise<string[]> {
   for (const user of entries) {
     if (WIN_SYSTEM_USERS.has(user.toLowerCase())) continue
     const pluginsDir = join(usersDir, user, 'AppData', 'Roaming', 'orca', 'plugins')
-    const cur = await readFile(join(pluginsDir, ORCA_PLUGIN_KEY, 'current'), 'utf8').catch(() => null)
-    if (cur && HASH_RE.test(cur.trim())) hits.push(pluginsDir)
+    if ((await readPluginInDir(pluginsDir)).installed) hits.push(pluginsDir)
   }
   return hits
 }
@@ -460,6 +503,16 @@ export async function orcaPluginStatus(
       ...(installCommand ? { installCommand } : {}),
     }
   }
+  if (installed.catalog) {
+    return {
+      installed: true,
+      version: installed.version ?? null,
+      outdated: false,
+      orcaAvailable: true,
+      catalog: true,
+      ...(installed.oldCopy ? { oldCopy: installed.oldCopy } : {}),
+    }
+  }
   const outdated = isOrcaPluginOutdated(installed, currentVersion)
   const mismatch = await orcaPluginSourceMismatch(installed, opts.packageDir, {
     env,
@@ -496,7 +549,8 @@ export async function orcaPluginUpdatePlan(
 ): Promise<OrcaPluginUpdatePlan | null> {
   const platform = opts.platform ?? process.platform
   const installed = await readInstalledOrcaPlugin(home, env, platform, opts)
-  if (!installed.installed) return null
+  // WHY: Orca updates a catalog copy by itself (ADR-0152).
+  if (!installed.installed || installed.catalog) return null
   const mismatch = await orcaPluginSourceMismatch(installed, opts.packageDir, {
     env,
     platform,
@@ -790,6 +844,12 @@ export function parseOrcaPluginUpdateOutput(
   }
 }
 
+const isFile = (p: string): Promise<boolean> =>
+  stat(p).then(
+    (s) => s.isFile(),
+    () => false,
+  )
+
 async function isExecutableFile(p: string): Promise<boolean> {
   return (
     (await stat(p).then(
@@ -955,6 +1015,16 @@ export async function refreshOrcaPlugin(
   const platform = opts.platform ?? process.platform
   const installed = await readInstalledOrcaPlugin(home, env, platform, opts)
   if (!installed.installed) return { status: 'not-installed' }
+  if (installed.catalog) {
+    // WHY: a copy from before ADR-0152 does not switch itself off, and Orca then runs neither (one shortcut, two owners).
+    if (installed.oldCopy) {
+      const status = await copyStatus(home, env, installed, opts)
+      const [listed, folder] = [status(ORCA_CATALOG_PLUGIN_KEY), status(ORCA_PLUGIN_KEY)]
+      if (listed && folder && listed !== 'disabled' && folder !== 'disabled')
+        await runOnOrca(home, env, installed, ['disable', ORCA_PLUGIN_KEY], opts)
+    }
+    return { status: 'not-installed' }
+  }
   const windowsFromWsl = installed.host === 'windows-wsl'
   const cliName = cliNameFor(platform, installed.host)
   const mismatch = await orcaPluginSourceMismatch(installed, opts.packageDir, {
@@ -1034,6 +1104,295 @@ export interface OrcaPluginExecOptions extends OrcaWslOptions {
     args: readonly string[],
     env: Env,
   ) => Promise<{ code: number; stdout?: string; stderr?: string; output?: string }>
+}
+
+interface OrcaAnswer {
+  ok: boolean
+  code: number
+  out: string
+  err: string
+  parsed: Record<string, unknown> | undefined
+  error: { code?: unknown; message?: unknown; data?: Record<string, unknown> } | undefined
+}
+
+/** ADR-0152: runs one `orca plugin <args> --json` on the Orca that holds (or would hold) the plugin; null without its CLI. */
+async function runOnOrca(
+  home: string,
+  env: Env,
+  installed: Pick<InstalledOrcaPlugin, 'installed' | 'host'>,
+  args: readonly string[],
+  opts: OrcaPluginExecOptions,
+  timeoutMs?: number,
+): Promise<OrcaAnswer | null> {
+  const platform = opts.platform ?? process.platform
+  const mount = resolveWslMount(home, env, platform, opts)
+  const windowsFromWsl = installed.installed ? installed.host === 'windows-wsl' : Boolean(mount)
+  const bin = await (opts.findOrca
+    ? opts.findOrca(env)
+    : resolveOrcaCli(env, platform, {
+        windowsFromWsl,
+        ...(mount ? { wslMount: mount } : {}),
+        ...(opts.winExec ? { winExec: opts.winExec } : {}),
+      }))
+  if (!bin) return null
+  const run =
+    opts.exec ??
+    ((file: string, a: readonly string[], runEnv: Env) =>
+      runOrcaPluginUpdate(file, a, runEnv, { windowsFromWsl, ...(timeoutMs ? { timeoutMs } : {}) }))
+  const r = await run(bin, ['plugin', ...args, '--json'], env).catch((e: unknown) => ({
+    code: 1,
+    stdout: '',
+    stderr: e instanceof Error ? e.message : String(e),
+  }))
+  const out = r.stdout ?? ('output' in r ? r.output : undefined) ?? ''
+  const err = r.stderr ?? ''
+  const parsed = parseJsonObject(out) ?? parseJsonObject(err)
+  return {
+    ok: r.code === 0 && parsed?.ok === true,
+    code: r.code,
+    out,
+    err,
+    parsed,
+    error: parsed?.error as OrcaAnswer['error'],
+  }
+}
+
+/** ADR-0152: what Orca says about each copy; a copy the user switched off is `disabled`. */
+async function copyStatus(
+  home: string,
+  env: Env,
+  installed: InstalledOrcaPlugin,
+  opts: OrcaPluginExecOptions,
+): Promise<(key: string) => string | undefined> {
+  const a = await runOnOrca(home, env, installed, ['list'], opts)
+  const { plugins } = (a?.parsed?.result ?? {}) as { plugins?: { pluginKey?: string; status?: string }[] }
+  return (key) => (Array.isArray(plugins) ? plugins.find((p) => p?.pluginKey === key)?.status : undefined)
+}
+
+const needsApproval = (a: OrcaAnswer): boolean =>
+  a.code === 3 || a.error?.code === 'approval_required' || a.error?.code === 'approval_stale'
+
+/** ADR-0152: Orca refuses this plugin itself; installing the same code from a folder would go around that. */
+const refused = (a: OrcaAnswer): boolean =>
+  a.error?.code === 'plugin_blocked' ||
+  a.error?.code === 'plugin_system_disabled' ||
+  /\bblocked by\b/i.test(String(a.error?.message ?? ''))
+
+const refusedResult = (a: OrcaAnswer): OrcaPluginActionResult => ({
+  status: 'failed',
+  catalog: true,
+  message: `Orca does not allow sideby-sessions now (${firstErrorDetail(a.error, a.code, a.out, a.err)}); nothing was changed. See why under Plugins in Orca`,
+})
+
+const CATALOG_INSTALL = ['install', ORCA_CATALOG_PLUGIN_KEY, '--catalog', 'community'] as const
+
+/** The view choices the panel keeps for the next copy of the plugin (`mods/orca/src/worker.mjs`, ADR-0152). */
+export const orcaPanelPrefsFile = (home: string): string =>
+  join(home, '.local', 'state', 'sideby', 'orca-panel.json')
+
+const catalogStuckFile = (home: string, env: Env): string =>
+  join(env.XDG_STATE_HOME?.trim() || join(home, '.local', 'state'), 'sideby', 'orca-catalog-stuck')
+
+const catalogStuck = (home: string, env: Env): Promise<boolean> =>
+  stat(catalogStuckFile(home, env)).then(
+    (s) => Math.abs(Date.now() - s.mtimeMs) < CATALOG_STUCK_MS,
+    () => false,
+  )
+
+async function isLocalBuildDir(packageDir: string | undefined): Promise<boolean> {
+  if (!packageDir) return false
+  const { parseLocalBuild } = await import('./version.ts')
+  return readFile(join(packageDir, 'dist', 'build.json'), 'utf8').then(
+    (t) => Boolean(parseLocalBuild(JSON.parse(t))),
+    () => false,
+  )
+}
+
+/** ADR-0152: why an approval Orca asks for is not the one for sideby's plugin from Orca's own community catalog, or null. */
+function catalogApprovalProblem(data: Record<string, unknown> | undefined): string | null {
+  if (data?.pluginKey !== ORCA_CATALOG_PLUGIN_KEY)
+    return `refused unexpected Orca plugin key "${String(data?.pluginKey ?? 'missing')}"`
+  const source = data.source as { kind?: unknown; catalog?: { url?: unknown } } | undefined
+  const url = String(source?.catalog?.url ?? '')
+    .toLowerCase()
+    .replace(/^https:\/\//, '')
+    .replace(/\.git$/, '')
+  if (source?.kind !== 'catalog' || url !== COMMUNITY_CATALOG)
+    return 'refused an Orca plugin that is not from the Orca community catalog'
+  return null
+}
+
+/**
+ * ADR-0152: what installing from Orca's catalog would do. Null where the copy in the sideby package is the one to
+ * install: a Local Build, or a catalog that does not list the plugin (yet). `no-answer` is the same, for an Orca that
+ * could not read its catalog (offline, too slow, or too old to have one).
+ */
+async function previewCatalogInstall(
+  home: string,
+  env: Env,
+  installed: InstalledOrcaPlugin,
+  opts: OrcaPluginExecOptions,
+): Promise<OrcaPluginActionResult | 'no-answer' | null> {
+  if (await isLocalBuildDir(opts.packageDir)) return null
+  if (await catalogStuck(home, env)) return 'no-answer'
+  const a = await runOnOrca(home, env, installed, CATALOG_INSTALL, opts, CATALOG_ASK_TIMEOUT_MS)
+  if (!a || a.error?.code === 'plugin_not_found') return null
+  if (refused(a)) return refusedResult(a)
+  if (!needsApproval(a)) return 'no-answer'
+  if (catalogApprovalProblem(a.error?.data)) return null
+  const approval = parseApprovalData(a.error?.data)
+  if (!approval.approvalFingerprint) return null
+  const command = `${cliNameFor(opts.platform ?? process.platform, installed.host)} plugin ${CATALOG_INSTALL.join(' ')}`
+  const replaces = installed.installed
+    ? {
+        version: installed.version ?? null,
+        ...(installed.host ? {} : { keepsView: await isFile(orcaPanelPrefsFile(home)) }),
+      }
+    : undefined
+  return {
+    status: 'approval-required',
+    catalog: true,
+    ...(approval.version ? { version: approval.version } : {}),
+    ...(replaces ? { replaces } : {}),
+    command,
+    approveCommand: `${command} --approve ${approval.approvalFingerprint}`,
+    approval,
+    ...(approval.details ? { details: approval.details } : {}),
+    message: replaces
+      ? `sideby-sessions is in Orca's plugin catalog now. This installs that copy, which Orca keeps up to date, and removes the one sideby installed (${replaces.version ?? 'unknown version'})`
+      : 'Orca asks you to review and approve sideby-sessions from its plugin catalog before installing',
+  }
+}
+
+const oldCopyResult = (installed: InstalledOrcaPlugin): OrcaPluginActionResult => ({
+  status: 'old-copy',
+  catalog: true,
+  ...(installed.version ? { version: installed.version } : {}),
+  replaces: { version: installed.oldCopy?.version ?? null },
+  message:
+    `sideby-sessions ${installed.version ?? ''} from Orca's plugin catalog is installed. The older copy sideby installed (${installed.oldCopy?.version ?? 'unknown version'}) is still there and will be removed`.replace(
+      '  ',
+      ' ',
+    ),
+})
+
+/** ADR-0152: removing the copy that runs would leave a user who switched the other one off with none. */
+async function catalogCopyOff(
+  home: string,
+  env: Env,
+  installed: InstalledOrcaPlugin,
+  opts: OrcaPluginExecOptions,
+): Promise<OrcaPluginActionResult | null> {
+  const status = await copyStatus(home, env, installed, opts)
+  if (status(ORCA_CATALOG_PLUGIN_KEY) !== 'disabled') return null
+  return {
+    status: 'failed',
+    catalog: true,
+    message:
+      "you switched off the sideby-sessions plugin from Orca's catalog, so the older copy was kept. To use the one from the catalog, switch it on in Orca under Plugins, then run `sideby orca plugin install` again",
+  }
+}
+
+const alreadyFromCatalog = (installed: InstalledOrcaPlugin): OrcaPluginActionResult => ({
+  status: 'already-installed',
+  catalog: true,
+  ...(installed.version ? { version: installed.version } : {}),
+  message: `Orca sideby-sessions plugin is already installed from Orca's plugin catalog${installed.version ? ` (${installed.version})` : ''}; Orca keeps it up to date`,
+})
+
+/** ADR-0152: removes the copy sideby installed, only while the catalog copy is on disk, so the user is never left with none. */
+async function removeOldCopy(
+  home: string,
+  env: Env,
+  opts: OrcaPluginExecOptions,
+): Promise<OrcaPluginActionResult> {
+  const now = await readInstalledOrcaPlugin(home, env, opts.platform ?? process.platform, opts)
+  const command = `${cliNameFor(opts.platform ?? process.platform, now.host)} plugin uninstall ${ORCA_PLUGIN_KEY}`
+  const base = { catalog: true, ...(now.version ? { version: now.version } : {}) }
+  if (!now.catalog)
+    return {
+      status: 'failed',
+      command,
+      message: 'the plugin from the Orca catalog is not installed, so nothing was removed',
+    }
+  if (now.oldCopy) {
+    const a = await runOnOrca(home, env, now, ['uninstall', ORCA_PLUGIN_KEY], opts)
+    if (!a?.ok)
+      return {
+        status: 'failed',
+        ...base,
+        command,
+        message: `the plugin from the Orca catalog is installed, but the older copy could not be removed (${a ? firstErrorDetail(a.error, a.code, a.out, a.err) : 'Orca CLI was not found'}); run \`${command}\``,
+      }
+  }
+  return {
+    status: 'installed',
+    ...base,
+    replaces: { version: now.oldCopy?.version ?? null },
+    message: `sideby-sessions now comes from Orca's plugin catalog${now.version ? ` (${now.version})` : ''}, and the older copy was removed`,
+  }
+}
+
+/** ADR-0152: installs from Orca's catalog first and removes the older copy after, so a failure leaves the old one. */
+async function applyCatalogInstall(
+  home: string,
+  env: Env,
+  installed: InstalledOrcaPlugin,
+  preview: OrcaPluginActionResult,
+  opts: OrcaPluginExecOptions & { packageDir: string },
+): Promise<OrcaPluginActionResult> {
+  const fp = preview.approval!.approvalFingerprint!
+  const a = await runOnOrca(
+    home,
+    env,
+    installed,
+    [...CATALOG_INSTALL, '--approve', fp],
+    opts,
+    CATALOG_INSTALL_TIMEOUT_MS,
+  )
+  if (a?.ok) {
+    if (installed.installed) return removeOldCopy(home, env, opts)
+    const { version } = (a.parsed?.result ?? {}) as { version?: unknown }
+    return {
+      status: 'installed',
+      catalog: true,
+      ...(typeof version === 'string' && version ? { version } : {}),
+      ...(preview.command ? { command: preview.command } : {}),
+      message: `installed the Orca sideby-sessions plugin from Orca's plugin catalog${typeof version === 'string' && version ? ` (${version})` : ''}`,
+    }
+  }
+  if (a && needsApproval(a)) {
+    const again = await previewCatalogInstall(home, env, installed, opts)
+    if (again && again !== 'no-answer')
+      return {
+        ...again,
+        message: 'Orca permissions changed while reviewing; review the updated permissions and approve again',
+      }
+  }
+  if (a && refused(a)) return refusedResult(a)
+  if (a?.code === TIMED_OUT) {
+    // WHY: Orca runs one install at a time and gives a download up to 2 minutes, so no other copy goes in now either.
+    const file = catalogStuckFile(home, env)
+    await mkdir(dirname(file), { recursive: true, mode: 0o700 })
+      .then(() => writeFile(file, '', { mode: 0o600 }))
+      .catch(() => {})
+    return {
+      status: 'failed',
+      catalog: true,
+      message: `Orca is stuck downloading sideby-sessions from its plugin catalog. ${installed.installed ? 'The copy you have still works' : 'Nothing was installed'}. Wait 2 minutes or restart Orca, then run \`sideby orca plugin install\` again: it uses the copy that comes with sideby`,
+    }
+  }
+  // ADR-0152: the approval was for the catalog copy, so a user who gave it is shown the other copy's own before it is installed.
+  if (!installed.installed)
+    return withoutCatalog(
+      await (opts.fingerprint?.trim() ? previewFolderInstall : applyFolderInstall)(home, env, opts),
+    )
+  return {
+    status: 'failed',
+    catalog: true,
+    ...(preview.command ? { command: preview.command } : {}),
+    message: `could not install sideby-sessions from the Orca catalog (${a ? firstErrorDetail(a.error, a.code, a.out, a.err) : 'Orca CLI was not found'}); nothing was removed`,
+  }
 }
 
 function firstErrorDetail(
@@ -1158,6 +1517,29 @@ export async function previewOrcaPluginInstall(
   opts: OrcaPluginExecOptions & { packageDir: string },
 ): Promise<OrcaPluginActionResult> {
   const platform = opts.platform ?? process.platform
+  const installed = await readInstalledOrcaPlugin(home, env, platform, opts)
+  if (installed.catalog)
+    return installed.oldCopy
+      ? ((await catalogCopyOff(home, env, installed, opts)) ?? oldCopyResult(installed))
+      : alreadyFromCatalog(installed)
+  const listed = await previewCatalogInstall(home, env, installed, opts)
+  if (listed && listed !== 'no-answer') return listed
+  const folder = await previewFolderInstall(home, env, opts)
+  return listed ? withoutCatalog(folder) : folder
+}
+
+const withoutCatalog = (r: OrcaPluginActionResult): OrcaPluginActionResult => ({
+  ...r,
+  catalogNoAnswer: true,
+  message: `${r.message}. Orca could not get it from its plugin catalog, so this is the copy that comes with sideby`,
+})
+
+async function previewFolderInstall(
+  home: string,
+  env: Env,
+  opts: OrcaPluginExecOptions & { packageDir: string },
+): Promise<OrcaPluginActionResult> {
+  const platform = opts.platform ?? process.platform
   const target = await resolveInstallTarget(opts.packageDir, home, env, platform, opts)
   const bin = await (opts.findOrca
     ? opts.findOrca(env)
@@ -1249,18 +1631,33 @@ export async function applyOrcaPluginInstall(
   opts: OrcaPluginExecOptions & { packageDir: string },
 ): Promise<OrcaPluginActionResult> {
   const platform = opts.platform ?? process.platform
+  const fp = opts.fingerprint?.trim()
+  if (fp && !APPROVE_FP_RE.test(fp)) return { status: 'failed', message: 'invalid Orca approval fingerprint' }
+  const installed = await readInstalledOrcaPlugin(home, env, platform, opts)
+  if (installed.catalog)
+    return installed.oldCopy
+      ? ((await catalogCopyOff(home, env, installed, opts)) ?? removeOldCopy(home, env, opts))
+      : alreadyFromCatalog(installed)
+  const listed = await previewCatalogInstall(home, env, installed, opts)
+  if (listed && listed !== 'no-answer') {
+    // WHY: the user approved another version or other access than the catalog offers now.
+    if (listed.status === 'failed' || (fp && fp !== listed.approval?.approvalFingerprint)) return listed
+    return applyCatalogInstall(home, env, installed, listed, opts)
+  }
+  const folder = await applyFolderInstall(home, env, opts)
+  return listed ? withoutCatalog(folder) : folder
+}
+
+async function applyFolderInstall(
+  home: string,
+  env: Env,
+  opts: OrcaPluginExecOptions & { packageDir: string },
+): Promise<OrcaPluginActionResult> {
+  const platform = opts.platform ?? process.platform
   const target = await resolveInstallTarget(opts.packageDir, home, env, platform, opts)
   let fp = opts.fingerprint?.trim()
-  if (fp !== undefined && fp !== '') {
-    if (!APPROVE_FP_RE.test(fp)) {
-      return {
-        status: 'failed',
-        command: target.command,
-        message: 'invalid Orca approval fingerprint',
-      }
-    }
-  } else {
-    const preview = await previewOrcaPluginInstall(home, env, opts)
+  if (!fp) {
+    const preview = await previewFolderInstall(home, env, opts)
     if (preview.status === 'already-installed') return preview
     if (preview.status !== 'approval-required' || !preview.approval?.approvalFingerprint) {
       return preview.status === 'failed'
@@ -1374,6 +1771,7 @@ export async function applyOrcaPluginUpdate(
   if (!installed.installed) {
     return { status: 'not-installed', message: 'Orca sideby-sessions plugin is not installed' }
   }
+  if (installed.catalog) return { ...alreadyFromCatalog(installed), status: 'up-to-date' }
   const windowsFromWsl = installed.host === 'windows-wsl'
   const cliName = cliNameFor(platform, installed.host)
   const updateCmd = `${cliName} plugin update ${ORCA_PLUGIN_KEY}`
@@ -1512,7 +1910,7 @@ export async function applyOrcaPluginUpdate(
   }
 }
 
-/** WHY: removes `local.sideby-sessions` from Orca via `orca plugin uninstall` after explicit user confirmation (ADR-0119). */
+/** WHY: removes every copy of the plugin via `orca plugin uninstall` after explicit user confirmation (ADR-0119, ADR-0152). */
 export async function uninstallOrcaPlugin(
   home: string,
   env: Env,
@@ -1523,49 +1921,25 @@ export async function uninstallOrcaPlugin(
   if (!installed.installed) {
     return { status: 'not-installed', message: 'Orca sideby-sessions plugin is not installed' }
   }
-  const windowsFromWsl = installed.host === 'windows-wsl'
   const cliName = cliNameFor(platform, installed.host)
-  const uninstallCmd = `${cliName} plugin uninstall ${ORCA_PLUGIN_KEY}`
-  const mount = resolveWslMount(home, env, platform, opts)
-  const bin = await (opts.findOrca
-    ? opts.findOrca(env)
-    : resolveOrcaCli(env, platform, {
-        windowsFromWsl,
-        ...(mount ? { wslMount: mount } : {}),
-        ...(opts.winExec ? { winExec: opts.winExec } : {}),
-      }))
-  if (!bin) {
-    return {
-      status: 'failed',
-      command: uninstallCmd,
-      message: `Orca CLI was not found; run \`${uninstallCmd}\` yourself`,
-    }
+  const keys = [...(installed.oldCopy ? [ORCA_PLUGIN_KEY] : []), pluginKeyOf(installed)]
+  for (const key of keys) {
+    const command = `${cliName} plugin uninstall ${key}`
+    const a = await runOnOrca(home, env, installed, ['uninstall', key], opts)
+    if (!a)
+      return { status: 'failed', command, message: `Orca CLI was not found; run \`${command}\` yourself` }
+    if (!a.ok)
+      return {
+        status: 'failed',
+        command,
+        message: `could not remove the Orca sideby-sessions plugin (${firstErrorDetail(a.error, a.code, a.out, a.err)})`,
+      }
   }
-  const run =
-    opts.exec ??
-    ((file: string, args: readonly string[], runEnv: Env) =>
-      runOrcaPluginUpdate(file, args, runEnv, { windowsFromWsl }))
-  const r = await run(bin, ['plugin', 'uninstall', ORCA_PLUGIN_KEY, '--json'], env).catch((err: unknown) => ({
-    code: 1,
-    stdout: '',
-    stderr: err instanceof Error ? err.message : String(err),
-  }))
-  const out = r.stdout ?? ('output' in r ? r.output : undefined) ?? ''
-  const errStr = r.stderr ?? ''
-  const parsed = parseJsonObject(out) ?? parseJsonObject(errStr)
-  if (r.code === 0 && parsed?.ok === true) {
-    return {
-      status: 'uninstalled',
-      command: uninstallCmd,
-      message: 'removed the Orca sideby-sessions plugin',
-    }
-  }
-  const errObj = parsed?.error as { code?: unknown; message?: unknown } | undefined
-  const detail = firstErrorDetail(errObj, r.code, out, errStr)
+  await rm(orcaPanelPrefsFile(home), { force: true }).catch(() => {})
   return {
-    status: 'failed',
-    command: uninstallCmd,
-    message: `could not remove the Orca sideby-sessions plugin (${detail})`,
+    status: 'uninstalled',
+    command: `${cliName} plugin uninstall ${keys.at(-1)}`,
+    message: 'removed the Orca sideby-sessions plugin',
   }
 }
 
@@ -1594,11 +1968,13 @@ export async function openOrcaPlugin(
     opts.exec ??
     ((file: string, args: readonly string[], runEnv: Env) =>
       runOrcaPluginUpdate(file, args, runEnv, { windowsFromWsl }))
-  const r = await run(bin, ['plugin', 'open', ORCA_PLUGIN_KEY, '--json'], env).catch((err: unknown) => ({
-    code: 1,
-    stdout: '',
-    stderr: err instanceof Error ? err.message : String(err),
-  }))
+  const r = await run(bin, ['plugin', 'open', pluginKeyOf(installed), '--json'], env).catch(
+    (err: unknown) => ({
+      code: 1,
+      stdout: '',
+      stderr: err instanceof Error ? err.message : String(err),
+    }),
+  )
   const out = r.stdout ?? ('output' in r ? r.output : undefined) ?? ''
   const errStr = r.stderr ?? ''
   const parsed = parseJsonObject(out) ?? parseJsonObject(errStr)

@@ -40,6 +40,9 @@ const SEARCH_DEBOUNCE_MS = 120
 const INDEX_POLL_MS = 2200
 const AGE_TICK_MS = 15_000
 const POPOVER_EXIT_MS = 115
+const KEPT_PREFS_MS = 800
+const SIDEBY_URL = 'https://github.com/Adonis0123/sideby'
+const INSTALL_COMMAND = 'npm install -g sideby'
 
 const STR = ZH
   ? {
@@ -200,7 +203,9 @@ const STR = ZH
       showAllLive: '查看全部',
       noHistTitle: '没有匹配的历史会话',
       noHistDesc: '在任意 AI 里开始对话，或放宽时间范围与筛选条件即可看到历史会话。',
-      noAccountsDesc: '还没有配置账号，请先运行 sideby new 或在 sideby 面板里添加账号。',
+      noAccountsTitle: '还没找到 AI 工具',
+      noAccountsDesc:
+        '在这台电脑上用一次 Claude Code、Codex、Grok、pi 或 Antigravity，再按「刷新」，会话就会出现在这里。',
       indexingBar: (d, t) => (t ? `正在建立历史索引 ${d} / ${t}…` : '正在建立历史索引…'),
       toolsScanning: (d, t) => (t ? `正在扫描工具输出 ${d} / ${t}…` : '正在启动工具输出扫描…'),
       toolsDone: (n) => `扫描完成，命中 ${n} 条`,
@@ -246,6 +251,15 @@ const STR = ZH
       copySetup: '复制命令',
       copied: '已复制',
       retry: '重试',
+      setupTitle: '先安装 sideby',
+      setupWhat: 'sideby 是一个免费的命令行应用，让你的多个 AI 编程账号并排使用。这个面板显示它们的会话。',
+      setupHow: '在终端里运行这条命令：',
+      setupCopy: '复制安装命令',
+      setupThen: '装好后按「刷新」。需要 Node.js 22.18 或更新版本。',
+      setupRefresh: '刷新',
+      setupChecking: '正在检查…',
+      setupStill: '还是没找到 sideby。等安装跑完再刷新；如果刚装好 Node.js，先重启 Orca。',
+      setupAbout: 'sideby 是什么？',
       sendTitle: '发送消息',
       sendPh: '输入要发给该运行中会话的内容（⌘Enter 发送）…',
       sendBtn: '发送',
@@ -419,7 +433,9 @@ const STR = ZH
       noHistTitle: 'No matching past sessions',
       noHistDesc:
         'Start a session in any AI tool, or widen the time range and filters to browse past sessions here.',
-      noAccountsDesc: 'No accounts configured yet. Run sideby new or open the sideby panel to add one.',
+      noAccountsTitle: 'No AI tools found yet',
+      noAccountsDesc:
+        'Use Claude Code, Codex, Grok, pi or Antigravity once on this computer, then press Refresh. Its sessions show here.',
       indexingBar: (d, t) => (t ? `Building History Index ${d} / ${t}…` : 'Building History Index…'),
       toolsScanning: (d, t) => (t ? `Scanning tool output ${d} / ${t}…` : 'Starting tool output scan…'),
       toolsDone: (n) => `Scan finished, ${n} match${n === 1 ? '' : 'es'}`,
@@ -465,6 +481,17 @@ const STR = ZH
       copySetup: 'Copy command',
       copied: 'Copied',
       retry: 'Try again',
+      setupTitle: 'Install sideby to start',
+      setupWhat:
+        'sideby is a free command-line app that runs all your AI coding accounts side by side. This panel shows their sessions.',
+      setupHow: 'Run this in a terminal:',
+      setupCopy: 'Copy the install command',
+      setupThen: 'Then press Refresh. It needs Node.js 22.18 or later.',
+      setupRefresh: 'Refresh',
+      setupChecking: 'Checking…',
+      setupStill:
+        'sideby is still not found. Let the install finish, then refresh again. If you have just installed Node.js, restart Orca first.',
+      setupAbout: 'What is sideby?',
       sendTitle: 'Send message',
       sendPh: 'Write a message for this running session (⌘Enter to send)…',
       sendBtn: 'Send',
@@ -1003,11 +1030,21 @@ function loadPrefs() {
   }
 }
 
+// ADR-0152: a copy from Orca's catalog starts with an empty storage; the worker has what the copy before it kept.
+try {
+  if (!localStorage.getItem(PREFS_KEY)) {
+    const late = new Promise((r) => setTimeout(r, KEPT_PREFS_MS))
+    const kept = (await Promise.race([orca.plugin.request('prefs.load'), late]))?.prefs
+    if (kept) localStorage.setItem(PREFS_KEY, JSON.stringify(kept))
+  }
+} catch {}
 const prefs = loadPrefs()
+const keepPrefs = () => void orca.plugin.request('prefs.save', { prefs }).catch(() => {})
 function savePrefs() {
   try {
     localStorage.setItem(PREFS_KEY, JSON.stringify(prefs))
   } catch {}
+  keepPrefs()
 }
 
 const state = {
@@ -1034,11 +1071,13 @@ const state = {
     workspacePath: null,
     orcaChat: null,
     error: null,
+    missing: false,
     updatedAt: null,
   },
   meta: { families: [], accounts: [] },
   liveLoaded: false,
   refreshing: false,
+  setupTried: false,
 
   history: null,
   historyLoading: false,
@@ -1702,6 +1741,7 @@ function buildShell() {
       return prefs.skillsUsed
     },
   })
+  const setup = el('main', { class: 'sb-setup', hidden: true })
   root.replaceChildren(
     head,
     warnStrip,
@@ -1710,6 +1750,7 @@ function buildShell() {
     searchArea,
     body,
     skills.node,
+    setup,
     popover,
     toastEl,
   )
@@ -1741,6 +1782,7 @@ function buildShell() {
     warnStrip,
     indexStrip,
     noticeStrip,
+    setup,
     searchInput,
     searchClear,
     kbdSlash,
@@ -2244,16 +2286,20 @@ async function manualRefresh() {
   state.refreshing = true
   els.btnRefresh.classList.add('spinning')
   readerCache.clear()
-  if (state.skills) void skills.refresh()
+  const { missing } = state.snapshot
+  if (missing) renderSetup()
+  else if (state.skills) void skills.refresh()
   try {
     const snap = await orca.plugin.request('sessions.refresh')
+    state.setupTried = missing && snap?.missing === true
     applySnapshot(snap, true)
-    await Promise.all([loadHistory(false), loadProjects()])
+    if (!missing) await Promise.all([loadHistory(false), loadProjects()])
   } catch (err) {
     toast(err instanceof Error ? err.message : STR.errLoad)
   } finally {
     state.refreshing = false
     els.btnRefresh.classList.remove('spinning')
+    if (missing) renderSetup()
   }
 }
 
@@ -2604,6 +2650,76 @@ function renderHeader() {
   requestAnimationFrame(() => updateSegThumb(false))
 }
 
+/** ADR-0152: the first screen of a user who has the plugin and not sideby. It covers every tab. */
+function renderSetup() {
+  const { missing } = state.snapshot
+  root.classList.toggle('mode-setup', missing)
+  els.setup.hidden = !missing
+  if (!missing) {
+    state.setupTried = false
+    return
+  }
+  if (!els.setup.firstChild) {
+    const copy = el(
+      'button',
+      {
+        class: 'btn setup-copy',
+        type: 'button',
+        title: STR.setupCopy,
+        'aria-label': STR.setupCopy,
+        onclick: async () => {
+          if (!(await copyPlainText(INSTALL_COMMAND, STR.setupCopy, copy))) return
+          copy.classList.add('done')
+          copy.replaceChildren(svgIcon('check'))
+          els.setupSay.textContent = STR.copied
+          setTimeout(() => {
+            copy.classList.remove('done')
+            copy.replaceChildren(svgIcon('copy'))
+            els.setupSay.textContent = ''
+          }, 1600)
+        },
+      },
+      svgIcon('copy'),
+    )
+    els.setupStill = el('p', { class: 'setup-p setup-still', role: 'status' })
+    els.setupGo = el('button', {
+      class: 'btn btn-primary setup-go',
+      type: 'button',
+      onclick: () => void manualRefresh(),
+    })
+    els.setupSay = el('span', { class: 'setup-say', role: 'status' })
+    els.setup.append(
+      el(
+        'div',
+        { class: 'setup-card' },
+        el('h1', { class: 'setup-title', text: STR.setupTitle }),
+        el('p', { class: 'setup-p setup-what', text: STR.setupWhat }),
+        el('p', { class: 'setup-p setup-how', text: STR.setupHow }),
+        el('div', { class: 'setup-cmd' }, el('code', { class: 'setup-code', text: INSTALL_COMMAND }), copy),
+        el('p', { class: 'setup-p setup-then', text: STR.setupThen }),
+        el(
+          'div',
+          { class: 'setup-actions' },
+          els.setupGo,
+          el('button', {
+            class: 'setup-about',
+            type: 'button',
+            text: STR.setupAbout,
+            onclick: () => void orca?.shell?.openExternal?.(SIDEBY_URL),
+          }),
+        ),
+        els.setupStill,
+        els.setupSay,
+      ),
+    )
+  }
+  els.setupGo.textContent = state.refreshing ? STR.setupChecking : STR.setupRefresh
+  els.setupGo.setAttribute('aria-busy', String(state.refreshing))
+  const still = state.setupTried && !state.refreshing ? STR.setupStill : ''
+  if (still || !state.refreshing) els.setupStill.textContent = still
+  els.setupStill.classList.toggle('dim', state.refreshing)
+}
+
 function renderIndexStrip() {
   const h = state.history
   const building = h?.state === 'building'
@@ -2621,7 +2737,7 @@ function renderIndexStrip() {
       ),
     )
   }
-  const err = state.snapshot.error
+  const err = state.snapshot.missing ? null : state.snapshot.error
   els.noticeStrip.hidden = !err
   if (err) {
     morphKids(els.noticeStrip, [
@@ -3708,6 +3824,16 @@ function drawList(force, ease = false) {
         }),
       )
     }
+    if (emptyInfo.accounts) {
+      acts.push(
+        el('button', {
+          class: 'btn btn-primary',
+          type: 'button',
+          text: STR.setupRefresh,
+          onclick: () => void manualRefresh(),
+        }),
+      )
+    }
     if (emptyInfo.tools && hasQuery) {
       acts.push(
         el('button', {
@@ -3728,7 +3854,13 @@ function drawList(force, ease = false) {
         { class: 'state-box' },
         el('div', {
           class: 'state-title',
-          text: !state.closed ? STR.noHistTitle : filtered ? STR.closedNoMatch : STR.closedNoneTitle,
+          text: emptyInfo.accounts
+            ? STR.noAccountsTitle
+            : !state.closed
+              ? STR.noHistTitle
+              : filtered
+                ? STR.closedNoMatch
+                : STR.closedNoneTitle,
         }),
         el('div', {
           class: 'state-desc',
@@ -5651,6 +5783,7 @@ function renderPopover() {
 
 function applySnapshot(snapshot, force = false) {
   if (!snapshot) return
+  const wasMissing = state.snapshot.missing
   const nextWsPath =
     'workspacePath' in snapshot ? snapshot.workspacePath || null : state.snapshot.workspacePath || null
   state.snapshot = {
@@ -5659,6 +5792,7 @@ function applySnapshot(snapshot, force = false) {
     workspacePath: nextWsPath,
     orcaChat: snapshot.orcaChat || null,
     error: snapshot.error || null,
+    missing: snapshot.missing === true,
     updatedAt: snapshot.updatedAt || Date.now(),
   }
   pruneChips(state.snapshot.sessions)
@@ -5669,6 +5803,12 @@ function applySnapshot(snapshot, force = false) {
   state.liveLoaded = true
   if (ranThen !== state.runningIds && state.mode === 'history' && !state.historyLoading && !state.keepLoading)
     reloadClosed()
+  renderSetup()
+  if (wasMissing && !state.snapshot.missing) {
+    void loadHistory(false)
+    void loadProjects()
+    if (state.skills) void skills.refresh()
+  }
   renderHeader()
   renderIndexStrip()
   renderFilters()
@@ -5998,6 +6138,8 @@ async function init() {
     })
     ro.observe(root)
   }
+
+  if (localStorage.getItem(PREFS_KEY)) keepPrefs()
 
   // WHY: load bootstrap, first history page, and project sidebar concurrently so the panel paints in one burst (ADR-0129).
   const bootP = orca.plugin

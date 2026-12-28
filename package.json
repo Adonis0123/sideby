@@ -59,6 +59,8 @@
     "mods/pi/speed.js",
     "mods/orca/orca-plugin.json",
     "mods/orca/README.md",
+    "mods/orca/LICENSE",
+    "mods/orca/assets",
     "mods/orca/src/worker.mjs",
     "mods/orca/src/front.mjs",
     "mods/orca/src/win-fill.mjs",
@@ -86,7 +88,7 @@
     "budget": "node scripts/budget.ts",
     "check": "pnpm typecheck && pnpm lint && node scripts/build-orca-panel.ts --check && pnpm test && pnpm leak-check && pnpm budget",
     "preversion": "node scripts/readme-assets.ts",
-    "version": "node scripts/sync-skill-version.ts && git add skills/sideby/SKILL.md mods/orca/orca-plugin.json",
+    "version": "node scripts/sync-skill-version.ts && node scripts/orca-catalog.ts",
     "prepublishOnly": "node scripts/pin-english-npm-readme.ts",
     "postpublish": "node scripts/pin-english-npm-readme.ts --restore"
   },

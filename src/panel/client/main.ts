@@ -9565,7 +9565,8 @@ async function applyOrcaPluginDialog() {
   const seq = opDlg.seq
   const mode = opDlg.mode
   const fp = opDlg.res?.approval?.approvalFingerprint
-  if ((mode === 'install' || mode === 'update-approve') && !fp) return
+  const oldCopy = mode === 'install' && opDlg.res?.status === 'old-copy'
+  if ((mode === 'install' || mode === 'update-approve') && !fp && !oldCopy) return
   opDlg.busy = true
   opDlg.err = null
   opDlg.staleMsg = null
@@ -9576,12 +9577,12 @@ async function applyOrcaPluginDialog() {
         ? { action: 'uninstall', apply: true }
         : mode === 'update-approve'
           ? { action: 'update', apply: true, fingerprint: fp }
-          : { action: 'install', apply: true, fingerprint: fp }
+          : { action: 'install', apply: true, ...(fp ? { fingerprint: fp } : {}) }
     const r = await api('/api/orca/plugin', body)
     if (seq !== opDlg.seq) return
     if (r.status === 'installed' || r.status === 'already-installed') {
       if (dlg.kind === 'orca-plugin' && dlg.el && dlg.el.open) dlg.el.close()
-      toast(t('orca.plugin.installedToast'), {
+      toast(t(oldCopy ? 'orca.plugin.oldRemovedToast' : 'orca.plugin.installedToast'), {
         kind: 'ok',
         key: 'orca-plugin',
         duration: 10000,
@@ -9619,9 +9620,11 @@ function renderOrcaPluginDialog() {
       ? 'orca.plugin.dlg.uninstallTitle'
       : mode === 'update-approve'
         ? 'orca.plugin.dlg.approveUpdateTitle'
-        : opDlg.reconnect
+        : opDlg.reconnect && !r?.catalog
           ? 'orca.plugin.dlg.reconnectTitle'
-          : 'orca.plugin.dlg.installTitle'
+          : r?.status === 'old-copy'
+            ? 'orca.plugin.dlg.oldTitle'
+            : 'orca.plugin.dlg.installTitle'
   const body = []
   if (opDlg.loading) {
     body.push(h('p', { class: 'muted small' }, spinner(), ' ', t('orca.plugin.dlg.loading')))
@@ -9647,7 +9650,28 @@ function renderOrcaPluginDialog() {
       ),
     )
     if (r.command) body.push(codeCopy(r.command))
+  } else if (r?.status === 'old-copy') {
+    body.push(
+      h(
+        'p',
+        { class: 'small' },
+        t('orca.plugin.dlg.oldExplain', { ver: r.replaces?.version || t('upd.orcaNoVer') }),
+      ),
+    )
+    if (opDlg.err) body.push(errorNote(opDlg.err, null))
   } else if (r?.status === 'approval-required') {
+    if (r.catalogNoAnswer) body.push(h('p', { class: 'note small' }, t('orca.plugin.dlg.noCatalog')))
+    if (r.replaces) {
+      body.push(
+        h(
+          'p',
+          { class: 'small' },
+          t('orca.plugin.dlg.replaces', { ver: r.replaces.version || t('upd.orcaNoVer') }),
+          ' ',
+          t(r.replaces.keepsView ? 'orca.plugin.dlg.viewKept' : 'orca.plugin.dlg.viewReset'),
+        ),
+      )
+    }
     body.push(
       h(
         'p',
@@ -9736,7 +9760,10 @@ function renderOrcaPluginDialog() {
     }
     if (rows.length) body.push(h('div', { class: 'orca-grants' }, rows))
     else if (r.details) body.push(h('p', { class: 'small muted orca-grant-desc' }, r.details))
-    if (mode === 'install') body.push(h('p', { class: 'muted small' }, t('orca.plugin.dlg.autoSyncNote')))
+    if (mode === 'install') {
+      const note = r.catalog ? 'orca.plugin.catalogHint' : 'orca.plugin.dlg.autoSyncNote'
+      body.push(h('p', { class: 'muted small' }, t(note)))
+    }
     if (r.approveCommand) {
       body.push(
         h(
@@ -9771,13 +9798,18 @@ function renderOrcaPluginDialog() {
           t('orca.plugin.dlg.confirmUninstall'),
         ),
       )
-    } else if (r?.status === 'approval-required' && r.approval?.approvalFingerprint) {
+    } else if (
+      r?.status === 'old-copy' ||
+      (r?.status === 'approval-required' && r.approval?.approvalFingerprint)
+    ) {
       const btnKey =
-        mode === 'update-approve'
-          ? 'orca.plugin.dlg.approveUpdate'
-          : opDlg.reconnect
-            ? 'orca.plugin.dlg.approveReconnect'
-            : 'orca.plugin.dlg.approveInstall'
+        r.status === 'old-copy'
+          ? 'orca.plugin.oldRemove'
+          : mode === 'update-approve'
+            ? 'orca.plugin.dlg.approveUpdate'
+            : opDlg.reconnect && !r.catalog
+              ? 'orca.plugin.dlg.approveReconnect'
+              : 'orca.plugin.dlg.approveInstall'
       foot.push(
         h(
           'button',
@@ -10184,7 +10216,11 @@ function renderOrcaCard() {
                   t('orca.plugin.ready', { ver: p.version || '' }).trim(),
                 )
               : null,
-            h('span', { class: 'small muted' }, t('orca.plugin.syncedHint')),
+            h(
+              'span',
+              { class: 'small muted' },
+              t(p.catalog ? 'orca.plugin.catalogHint' : 'orca.plugin.syncedHint'),
+            ),
           ),
           !BOOT.readOnly
             ? h(
@@ -10201,6 +10237,19 @@ function renderOrcaCard() {
                   },
                   t('orca.plugin.open'),
                 ),
+                p.oldCopy
+                  ? h(
+                      'button',
+                      {
+                        class: 'btn btn-sm',
+                        type: 'button',
+                        'data-key': 'orca-plugin-old-btn',
+                        disabled: oc.busy,
+                        onclick: () => openOrcaPluginDialog('install'),
+                      },
+                      t('orca.plugin.oldRemove'),
+                    )
+                  : null,
                 h(
                   'button',
                   {

@@ -1,0 +1,73 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-catalog.v2.schema.json",
+  "catalogVersion": 2,
+  "name": "sideby",
+  "owner": "Adonis0123",
+  "plugins": [
+    {
+      "id": "adonis0123.sideby-sessions",
+      "source": {
+        "kind": "git",
+        "url": "https://github.com/Adonis0123/sideby.git",
+        "ref": "main",
+        "path": "mods/orca"
+      },
+      "description": "See every Claude Code, Codex, Grok, pi and Antigravity session of all your accounts in one sidebar. Search, read and resume them, and click a skill into what you type. Needs the free sideby app.",
+      "categories": ["panels", "commands", "integrations"],
+      "releases": [
+        {
+          "version": "0.81.3",
+          "commit": "85eeb7aa7b8669b6fa88c8c024a2e8a2d4e5825d",
+          "contentHash": "1027e43b57454189da9fd445ac4786b8a8ff4463aa531b404ce3f590f7c0cb54",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.291",
+          "name": "sideby Sessions",
+          "contributes": [
+            {
+              "kind": "panels",
+              "name": "sideby Sessions"
+            },
+            {
+              "kind": "commands",
+              "name": "sideby: Copy current session for AI"
+            },
+            {
+              "kind": "commands",
+              "name": "sideby: Refresh live sessions"
+            },
+            {
+              "kind": "commands",
+              "name": "sideby: Open sideby Sessions"
+            },
+            {
+              "kind": "commands",
+              "name": "sideby: Find a skill"
+            },
+            {
+              "kind": "events",
+              "name": "agent.status.changed"
+            },
+            {
+              "kind": "events",
+              "name": "workspace.changed"
+            },
+            {
+              "kind": "keybindings",
+              "name": "Mod+Alt+K",
+              "detail": "sideby-sessions.find-skill"
+            },
+            {
+              "kind": "statusBarItems",
+              "name": "sideby"
+            },
+            {
+              "kind": "statusBarItems",
+              "name": "New Chat: Auto"
+            }
+          ],
+          "capabilities": ["agent:read", "workspace:read"]
+        }
+      ]
+    }
+  ]
+}

@@ -3,7 +3,32 @@
   "id": "sideby-sessions",
   "name": "sideby Sessions",
   "version": "0.81.4",
-  "description": "Shows active sideby sessions and Antigravity Chat accounts in Orca's status bar and sidebar, searches past sessions of every account and AI, opens or resumes a session in one click, puts the skill you click into the input you are typing in and sends one to a session that waits, and lets you choose the default account for new Chats.",
+  "description": "See every Claude Code, Codex, Grok, pi and Antigravity session of all your accounts in one sidebar. Search, read and resume them, and click a skill into what you type. Needs the free sideby app.",
+  "icon": "assets/icon.png",
+  "cover": {
+    "path": "assets/cover.webp",
+    "alt": "The sideby Sessions sidebar with past sessions of several AI tools, and its Skills tab"
+  },
+  "screenshots": [
+    {
+      "path": "assets/history.webp",
+      "alt": "Past sessions of Claude Code, Codex, Grok and pi by day, with one conversation open beside the list",
+      "caption": "Every past session, from every account and tool",
+      "theme": "light"
+    },
+    {
+      "path": "assets/search.webp",
+      "alt": "A search for the word cart finds two sessions and marks the word in the open conversation",
+      "caption": "Find a session by what was said in it",
+      "theme": "dark"
+    },
+    {
+      "path": "assets/skills.webp",
+      "alt": "The Skills tab with the steps of a workflow and the skill for each step",
+      "caption": "Click a skill and it is typed where you are",
+      "theme": "light"
+    }
+  ],
   "author": {
     "name": "sideby",
     "url": "https://github.com/Adonis0123/sideby"

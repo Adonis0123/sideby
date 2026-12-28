@@ -4,7 +4,9 @@
 // forwards only minimal display/copy fields (never `orcaSessionId`, `pid`, or `transcript`).
 import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { access, constants as fsConstants, readFile, stat } from 'node:fs/promises'
+import { existsSync, readdirSync } from 'node:fs'
+import { access, constants as fsConstants, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { basename, delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { newSkills } from '../panel/shared.js'
@@ -14,7 +16,11 @@ import { createWinFillHelper } from './win-fill.mjs'
 const STATUS_BAR_ID = 'current-session'
 const CHAT_TARGET_BAR_ID = 'chat-target'
 const MAX_CHAT_BATCH = 100
-const PLUGIN_KEY = 'local.sideby-sessions'
+const FOLDER_KEY = 'local.sideby-sessions'
+const COPY_KEY = /^[a-z0-9][a-z0-9._-]*\.sideby-sessions$/
+const { key: PLUGIN_KEY, root: PLUGINS_ROOT } = installedAs(import.meta.url)
+const SWITCH_OFF_WAIT_MS = 400
+const MAX_PREFS_BYTES = 64 * 1024
 const PANEL_ID = 'sessions'
 const COMMAND_TIMEOUT_MS = 12_000
 const ORCA_LIST_TIMEOUT_MS = 4_500
@@ -54,7 +60,8 @@ const TICK_MS = [45, 110]
 const GENERIC_ORCA_TITLE = /^antigravity\s+chat$/i
 const ORCA_SESSION_PREFIX = 'orca_session_id:'
 
-const NO_SIDEBY_MSG = 'Could not run sideby. Make sure sideby is installed and on PATH, then press Refresh.'
+const NO_SIDEBY_MSG =
+  'sideby is not installed. Run `npm install -g sideby` in a terminal, then press Refresh in the sideby Sessions panel.'
 const TIMEOUT_MSG = 'sideby sessions timed out. Check `sideby sessions` in a terminal, then press Refresh.'
 const BAD_OUTPUT_MSG = 'sideby did not return a valid session list. Check `sideby sessions` in a terminal.'
 
@@ -681,7 +688,7 @@ export function buildStatusBarUpdate(snapshot) {
   if (snapshot.error) {
     return {
       id: STATUS_BAR_ID,
-      text: 'sideby · unavailable',
+      text: snapshot.missing ? 'sideby · set up' : 'sideby · unavailable',
       icon: 'layers',
       tone: 'warning',
       tooltip: snapshot.error,
@@ -1032,7 +1039,7 @@ async function detectWslPluginSource(workerFileUrl = import.meta.url, env = proc
   for (const lockPath of [...new Set(lockCandidates)]) {
     try {
       const lock = JSON.parse(await readFile(lockPath, 'utf8'))
-      const srcPath = lock?.plugins?.[PLUGIN_KEY]?.source?.path
+      const srcPath = lock?.plugins?.[FOLDER_KEY]?.source?.path
       const unc = parseWslUnc(srcPath)
       if (unc) return { distro: unc.distro, pkgDir: pkgDirFromModsOrca(unc.linuxPath) }
     } catch {}
@@ -2192,6 +2199,10 @@ let deps = {
   onBridgeEvent: bridgeClient.onEvent,
   closeBridge: bridgeClient.close,
   retryBridge: bridgeClient.again,
+  otherCopy,
+  pluginKey: PLUGIN_KEY,
+  readPrefs: defaultReadPrefs,
+  writePrefs: defaultWritePrefs,
   pollIntervalMs: DEFAULT_POLL_MS,
   eventDebounceMs: DEFAULT_EVENT_DEBOUNCE_MS,
   eventMinGapMs: DEFAULT_EVENT_MIN_GAP_MS,
@@ -2200,6 +2211,84 @@ let deps = {
   cliAgentsCacheMs: DEFAULT_CLI_AGENTS_CACHE_MS,
   orcaChatsCacheMs: DEFAULT_ORCA_CHATS_CACHE_MS,
   sessionsReuseMs: DEFAULT_SESSIONS_REUSE_MS,
+}
+
+export const noSidebyResult = () => ({ sessions: [], error: NO_SIDEBY_MSG })
+
+/**
+ * ADR-0152: the key Orca installed this copy under, from `<plugins>/<key>/<hash>/src/worker.mjs`. The catalog copy is
+ * `<owner>.sideby-sessions`; a folder install and a development folder are `local.sideby-sessions`.
+ */
+export function installedAs(url) {
+  try {
+    const parts = fileURLToPath(url).split(/[\\/]/)
+    const key = parts.at(-4) ?? ''
+    if (COPY_KEY.test(key)) return { key, root: resolve(fileURLToPath(url), '..', '..', '..', '..') }
+  } catch {}
+  return { key: FOLDER_KEY, root: '' }
+}
+
+function otherCopy(key = PLUGIN_KEY, root = PLUGINS_ROOT) {
+  if (!root) return null
+  try {
+    return (
+      readdirSync(root).find(
+        (k) =>
+          k !== key &&
+          COPY_KEY.test(k) &&
+          (key === FOLDER_KEY || k === FOLDER_KEY) &&
+          existsSync(join(root, k, 'current')),
+      ) ?? null
+    )
+  } catch {
+    return null
+  }
+}
+
+// WHY: ADR-0152. Two copies claim one shortcut, and Orca then stops both, so the folder copy is switched off (never
+// removed). `off` is a catalog copy the user switched off, beside which the folder copy goes on.
+let otherIsOff = false
+let settledAt = 0
+const SETTLE_AGAIN_MS = 5 * 60_000
+const switchOffFolderCopy = () =>
+  deps.askOrca('plugins.setEnabled', { pluginKey: FOLDER_KEY, enabled: false })
+
+async function settleCopies() {
+  settledAt = Date.now()
+  const other = deps.otherCopy()
+  if (!other) {
+    otherIsOff = false
+    return
+  }
+  const list = await deps.askOrca('plugins.list', {})
+  const status = Array.isArray(list) ? list.find((p) => p?.pluginKey === other)?.status : undefined
+  if (status) otherIsOff = status === 'disabled'
+  if (status === 'running' || status === 'idle') await switchOffFolderCopy()
+}
+
+// ADR-0152: Orca keeps a panel's storage per copy and deletes it with the copy, so the view choices also stay here.
+const prefsFile = () => join(homedir(), '.local', 'state', 'sideby', 'orca-panel.json')
+async function defaultReadPrefs() {
+  try {
+    const kept = JSON.parse(await readFile(prefsFile(), 'utf8'))
+    return kept && typeof kept === 'object' && !Array.isArray(kept) ? kept : null
+  } catch {
+    return null
+  }
+}
+let prefsWrite = Promise.resolve()
+function defaultWritePrefs(text) {
+  prefsWrite = prefsWrite
+    .then(async () => {
+      const file = prefsFile()
+      await mkdir(dirname(file), { recursive: true, mode: 0o700 })
+      const temp = `${file}.${randomUUID()}.tmp`
+      await writeFile(temp, text, { mode: 0o600, flag: 'wx' })
+      await rename(temp, file)
+      return true
+    })
+    .catch(() => false)
+  return prefsWrite
 }
 
 // WHY: injectable seams let worker unit tests verify matching, projection, and copy paths without
@@ -2256,6 +2345,10 @@ export function setWorkerDepsForTest(overrides) {
     onBridgeEvent: overrides?.onBridgeEvent ?? bridgeClient.onEvent,
     closeBridge: overrides?.closeBridge ?? bridgeClient.close,
     retryBridge: overrides?.retryBridge ?? bridgeClient.again,
+    otherCopy: overrides?.otherCopy ?? (overrides ? () => null : otherCopy),
+    pluginKey: overrides?.pluginKey ?? PLUGIN_KEY,
+    readPrefs: overrides?.readPrefs ?? (overrides ? async () => null : defaultReadPrefs),
+    writePrefs: overrides?.writePrefs ?? (overrides ? async () => true : defaultWritePrefs),
     pollIntervalMs: overrides?.pollIntervalMs ?? DEFAULT_POLL_MS,
     eventDebounceMs: overrides?.eventDebounceMs ?? DEFAULT_EVENT_DEBOUNCE_MS,
     eventMinGapMs: overrides?.eventMinGapMs ?? DEFAULT_EVENT_MIN_GAP_MS,
@@ -3098,8 +3191,11 @@ export default function activate(orca) {
       ...(orcaCtx.workspacePath ? { workspacePath: orcaCtx.workspacePath } : {}),
       orcaChat,
       error: typeof rawResult?.error === 'string' ? rawResult.error : null,
+      ...(rawResult?.error === NO_SIDEBY_MSG ? { missing: true } : {}),
       updatedAt: Date.now(),
     }
+    // WHY: the bridge stops trying once sideby is missing; the user has installed it since.
+    if (lastSnapshot?.missing && !snapshot.missing) deps.retryBridge()
     lastWorkspacePath = orcaCtx.workspacePath ?? null
     lastPathOf = orcaCtx.workspaceId ?? null
     const contentKey = JSON.stringify({
@@ -3887,7 +3983,15 @@ export default function activate(orca) {
   })
   orca.panels.handle('sessions.refresh', async () => {
     cachedMetaAt = 0
+    if (lastSnapshot?.missing) deps.retryBridge()
     return refresh(true, undefined, true)
+  })
+  orca.panels.handle('prefs.load', async () => ({ prefs: await deps.readPrefs() }))
+  orca.panels.handle('prefs.save', async (input) => {
+    const prefs = input?.prefs
+    if (!prefs || typeof prefs !== 'object' || Array.isArray(prefs)) return { ok: false }
+    const text = JSON.stringify(prefs)
+    return { ok: Buffer.byteLength(text) <= MAX_PREFS_BYTES && (await deps.writePrefs(text)) }
   })
   orca.panels.handle('clipboard.copy', async (input) => {
     const text = typeof input?.text === 'string' ? input.text : ''
@@ -4540,8 +4644,9 @@ export default function activate(orca) {
       const copied = await copyLast(text)
       return copied ? `Copied for AI: ${current.label}` : `Clipboard unavailable. Copy manually:\n${text}`
     }
-    if (snapshot.error) return snapshot.error
+    if (snapshot.error && !snapshot.missing) return snapshot.error
     const opened = await deps.openPanel()
+    if (snapshot.missing) return opened ? 'Opened sideby Sessions: install sideby to start.' : snapshot.error
     const count = snapshot.sessions.length
     if (opened) {
       return count > 0
@@ -4616,6 +4721,7 @@ export default function activate(orca) {
   let timer = null
   if (deps.pollIntervalMs > 0) {
     timer = setInterval(() => {
+      if (Date.now() - settledAt > SETTLE_AGAIN_MS && deps.otherCopy()) void settleCopies()
       // WHY: skip overlapping ticks, ticks immediately after a recent refresh, and back off on repeated CLI failures.
       if (inFlight) return
       if (lastRefreshEndMs > 0 && Date.now() - lastRefreshEndMs < deps.pollIntervalMs * 0.5) return
@@ -4643,10 +4749,21 @@ export default function activate(orca) {
     activeCleanup = null
   }
 
+  if (deps.otherCopy()) {
+    // WHY: until Orca has said so, a catalog copy that was here before this start may be one the user switched off.
+    otherIsOff = true
+    void settleCopies()
+  } else otherIsOff = false
+
   // WHY: a panel left open across a worker restart is waiting for a push, not asking again (ADR-0113).
   void refresh(true, undefined, false, { joinInFlight: true })
 }
 
-export function deactivate() {
+export async function deactivate() {
   activeCleanup?.()
+  // WHY: Orca stops both copies at once and answers `plugins.list` only after this worker has gone, so the request is
+  // sent unasked; Orca handles it next. An Orca that quits never does.
+  const other = deps.otherCopy()
+  if (!other || (deps.pluginKey === FOLDER_KEY && otherIsOff)) return
+  await Promise.race([switchOffFolderCopy(), new Promise((r) => setTimeout(r, SWITCH_OFF_WAIT_MS))])
 }

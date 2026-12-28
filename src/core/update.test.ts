@@ -1531,7 +1531,7 @@ describe('the skill is part of the version (spec §3.23)', () => {
         },
       })
       assert.equal(appliedInstall.status, 'installed')
-      assert.deepEqual(guidedCalls[1], ['plugin', 'install', guidedMods, '--approve', guidedFp, '--json'])
+      assert.deepEqual(guidedCalls.at(-1), ['plugin', 'install', guidedMods, '--approve', guidedFp, '--json'])
 
       const staleInstall = await applyOrcaPluginInstall(h.home, env, {
         platform: 'darwin',
