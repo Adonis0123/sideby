@@ -561,6 +561,110 @@ export async function cmdRemove(a: ParsedArgs, io: Io): Promise<number> {
   return 0
 }
 
+/** `sideby merge` (spec §3.66, ADR-0144): preview first (exit 10), `--yes` folds the folder into the Main Account. */
+export async function cmdMerge(a: ParsedArgs, io: Io): Promise<number> {
+  if (a.positionals.length !== 1 || a.rest.length)
+    throw new UsageError('usage: sideby merge <account|short command> [--yes] [--json]')
+  const target = a.positionals[0]!
+  const rt = await createRuntime()
+  const home = rt.paths.home
+  const asJson = a.flags.has('json')
+  const also = (r: { ask: boolean; pinned: boolean; handoff: boolean; crossOrganization: boolean }) =>
+    [
+      r.ask ? 'the account used by AI Tasks' : '',
+      r.pinned ? 'its pin at the top' : '',
+      r.handoff ? 'its place in the handoff order' : '',
+      r.crossOrganization ? 'its permission to take over from another organization' : '',
+    ]
+      .filter(Boolean)
+      .join(', ')
+  const cleaned = (entry: string) => {
+    if (entry === 'display') return 'its settings in the account list'
+    if (entry === 'quota cache') return 'its saved quota numbers'
+    return entry.startsWith('accounts.') ? `its own start options (${entry})` : entry
+  }
+  if (!a.flags.has('yes')) {
+    const plan = await rt.mergeAccountPlan(target)
+    if (plan.blocked) throw new UserError(plan.blocked.message, { code: plan.blocked.code })
+    const { blocked: _none, ...rest } = plan
+    if (asJson) {
+      json(io, { action: 'merge', merged: false, ...rest, next: `sideby merge ${plan.ref} --yes` })
+      return EXIT_PREVIEW
+    }
+    const n = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`
+    const moves = [
+      `${n(plan.sessions, 'session')} in ${n(plan.projects, 'project')}`,
+      plan.memory.files ? `memory of ${n(plan.memory.projects, 'project')}` : '',
+      plan.otherFiles ? `${n(plan.otherFiles, 'other session file')}` : '',
+    ].filter(Boolean)
+    const lines = [
+      `Plan to merge ${plan.ref} into ${plan.into} (the same login, so one folder is enough):`,
+      `  Brought into ${plan.into}: ${moves.join(', ')}`,
+    ]
+    if (plan.repoint.aliases.length)
+      lines.push(`  Short commands that will start ${plan.into}: ${plan.repoint.aliases.join(', ')}`)
+    if (also(plan.repoint)) lines.push(`  Also switched to ${plan.into}: ${also(plan.repoint)}`)
+    lines.push(
+      `  Then ${tildify(plan.dir, home)} goes to the trash whole, with its saved sign-in (and MCP servers added only there), its input history and its links to shared settings (the settings themselves stay)`,
+    )
+    if (plan.ownSettings)
+      lines.push(
+        `  Not brought over: its own ${plan.ownSettings.join(', ')}. Afterwards only the trash has ${plan.ownSettings.length === 1 ? 'it' : 'them'}; copy what you still need first`,
+      )
+    if (plan.appData) lines.push(`  Desktop app data, to the trash too: ${tildify(plan.appData, home)}`)
+    if (plan.configCleanup.length)
+      lines.push(`  Cleaned up in sideby: ${plan.configCleanup.map(cleaned).join(', ')}`)
+    lines.push(
+      '',
+      `Nothing in ${plan.into} is replaced: where both folders have a file of the same name with different content, ${plan.into} keeps its own and the other one is kept next to it. Nothing is deleted.`,
+      `There is no automatic undo, but the folder stays complete in the trash: put it back and you have it as it was. What ${plan.into} got and the changed settings stay as they are.`,
+      `Run \`sideby merge ${plan.ref} --yes\` to do it.`,
+    )
+    io.out(lines.join('\n'))
+    return EXIT_PREVIEW
+  }
+  const r = await rt.mergeAccount(target)
+  if (asJson) {
+    json(io, { action: 'merge', merged: true, ...r })
+    return 0
+  }
+  const lines = [
+    r.resumed
+      ? `Finished merging ${r.ref} into ${r.into}: an earlier try had stopped partway, and its sessions and memory are in ${r.into} now.`
+      : `Merged ${r.ref} into ${r.into}: ${r.sessions} session${r.sessions === 1 ? '' : 's'} of its own now there${r.sessionsThere ? ` (${r.sessionsThere} more already ${r.sessionsThere === 1 ? 'was' : 'were'})` : ''}${r.memory.files ? `, memory of ${r.memory.projects} project${r.memory.projects === 1 ? '' : 's'}` : ''}.`,
+  ]
+  if (r.renamed.length)
+    lines.push(
+      `${r.renamed.length === 1 ? '1 file had' : `${r.renamed.length} files had`} the same name as a file in ${r.into}, with different content. ${r.into} kept its own (the one that opens when you resume a session); the other ${r.renamed.length === 1 ? 'copy is' : 'copies are'} saved at: ${r.renamed
+        .slice(0, 3)
+        .map((x) => x.to)
+        .join(', ')}${r.renamed.length > 3 ? ', …' : ''}.`,
+    )
+  if (r.repointed.aliases.length)
+    lines.push(`Short commands now start ${r.into}: ${r.repointed.aliases.join(', ')}.`)
+  if (also(r.repointed)) lines.push(`Also switched to ${r.into}: ${also(r.repointed)}.`)
+  lines.push(`Moved ${tildify(r.dir, home)} to ${tildify(r.trashedTo, home)}.`)
+  const left = r.notCleaned?.filter((x) => x !== 'record').map(cleaned) ?? []
+  if (left.length)
+    lines.push(
+      `Not cleaned up in sideby: ${left.join(', ')}. This changes nothing for ${r.into}; it only matters if you use the name ${r.ref} again.`,
+    )
+  if (r.ownSettings)
+    lines.push(
+      `Not brought over, so only the trash has: ${r.ownSettings.join(', ')}. Copy what you still need from there before you empty it.`,
+    )
+  if (r.appDataTrashedTo) lines.push(`Moved desktop app data to ${tildify(r.appDataTrashedTo, home)}.`)
+  lines.push(
+    r.notCleaned?.includes('record')
+      ? `The record of this merge could not be finished, so ${tildify(r.record, home)} may leave out part of what was done; keep this answer if you may want to look it up. The merge itself is complete.`
+      : `What ${r.into} got and what was changed is listed in ${tildify(r.record, home)}.`,
+    `The folder in the trash is complete, so putting it back restores it as it was; ${r.into} keeps what it got, and the short commands keep starting ${r.into}. Files that are in both places are one file on disk: emptying the trash leaves them in ${r.into}, overwriting files in the trash changes both.`,
+  )
+  io.out(lines.join('\n'))
+  printShellInitWrites(io, r.shellInitFiles ?? [], home)
+  return 0
+}
+
 export async function cmdOrder(a: ParsedArgs, io: Io): Promise<number> {
   const reset = a.flags.has('reset')
   const families = a.flags.has('families')
@@ -744,12 +848,23 @@ export async function cmdList(a: ParsedArgs, io: Io): Promise<number> {
     const extras = sameLoginExtras(shown)
     if (shown.some((s) => s.sameLogin?.length))
       io.out(c.dim('\n= <account>: signed in as the same login as that account, so they share one quota.'))
-    if (extras.length)
+    if (extras.length) {
+      // ADR-0144: a Claude folder of the Main Account's login can be folded into it; any other duplicate only removed.
+      const merges = extras.filter((ref) =>
+        shown.some((s) => s.ref === ref && s.family === 'claude' && s.sameLogin?.includes('claude:main')),
+      )
+      const one = extras.length > 1 ? '<account>' : extras[0]
+      const merge = `fold ${merges.length > 1 ? 'one' : 'it'} into the main account with \`sideby merge ${merges.length > 1 ? '<account>' : merges[0]}\` (its sessions and memory move, the folder goes to the trash)`
+      const remove = `remove it with \`sideby remove ${one}\``
+      let or = remove
+      if (merges.length === extras.length) or = merge
+      else if (merges.length) or = `${merge.replace(/^fold (one|it)/, 'fold a Claude one')}, or ${remove}`
       io.out(
         c.yellow(
-          `${extras.join(', ')} ${extras.length > 1 ? 'add' : 'adds'} no quota of ${extras.length > 1 ? 'their' : 'its'} own. To get more quota, sign ${extras.length > 1 ? 'one' : 'it'} in to another login with \`sideby login ${extras.length > 1 ? '<account>' : extras[0]}\` (sign out of the website in the browser first, or open the sign-in link in a private window); or remove it with \`sideby remove ${extras.length > 1 ? '<account>' : extras[0]}\`.`,
+          `${extras.join(', ')} ${extras.length > 1 ? 'add' : 'adds'} no quota of ${extras.length > 1 ? 'their' : 'its'} own. To get more quota, sign ${extras.length > 1 ? 'one' : 'it'} in to another login with \`sideby login ${one}\` (sign out of the website in the browser first, or open the sign-in link in a private window); or ${or}.`,
         ),
       )
+    }
     // An Expired Login (ADR-0071): the login file is there, but the Host said it no longer works.
     for (const s of shown.filter((x) => x.loginProblem?.kind === 'expired'))
       io.out(

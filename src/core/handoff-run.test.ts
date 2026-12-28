@@ -580,9 +580,9 @@ if (process.argv[2] === '-p') {
 
   it('leaves a Host that will not exit running and starts nothing else', async () => {
     await withFakeHome(async (h) => {
-      // WHY: it outlives the 100 ms grace by a margin, then exits on its own instead of running out its 3 s sleep.
+      // WHY: it outlives the 100 ms grace by a margin, then exits on its own instead of running out its 10 s sleep.
       const stubborn = `${READY_ON_FIRST_RUN}\nprocess.removeAllListeners('SIGTERM'); process.on('SIGTERM', () => setTimeout(() => process.exit(0), 400))`
-      await fakeHost(h, 'claude', { sleep: 3, onStart: stubborn })
+      await fakeHost(h, 'claude', { sleep: 10, onStart: stubborn })
       const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 })
       const lines: string[] = []
       const code = await runWithHandoff(

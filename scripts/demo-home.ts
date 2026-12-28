@@ -1,16 +1,17 @@
 // Builds a throwaway HOME with realistic, fake accounts for screenshots and manual testing.
-// Usage: node scripts/demo-home.ts <dir> [normal|empty|error|slow|resets]
+// Usage: node scripts/demo-home.ts <dir> [normal|empty|error|slow|resets|duplicate]
 // `resets` is `normal` plus a Codex account that holds a Limit Reset and one whose quota check stopped answering, so
-// its kept numbers are old (spec §3.26).
+// its kept numbers are old (spec §3.26). `duplicate` is `normal` plus `claude:001`, a second folder signed in as the
+// main account's login, for `sideby merge` (ADR-0144).
 // Then:  HOME=<dir>/home XDG_CONFIG_HOME=<dir>/home/.config XDG_STATE_HOME=<dir>/home/.local/state \
 //        PATH=<dir>/bin:$PATH node src/cli/main.ts ui
-import { chmod, mkdir, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createRuntime } from '../src/runtime.ts'
 
 const [root, variant = 'normal'] = process.argv.slice(2)
-if (!root || !['normal', 'empty', 'error', 'slow', 'resets'].includes(variant)) {
-  console.error('usage: node scripts/demo-home.ts <dir> [normal|empty|error|slow|resets]')
+if (!root || !['normal', 'empty', 'error', 'slow', 'resets', 'duplicate'].includes(variant)) {
+  console.error('usage: node scripts/demo-home.ts <dir> [normal|empty|error|slow|resets|duplicate]')
   process.exit(2)
 }
 const home = join(root, 'home')
@@ -937,6 +938,77 @@ if (variant !== 'empty') {
     2,
   )
   await write('.claude/settings.json', `${wrapped}\n`)
+
+  if (variant === 'duplicate') {
+    // ADR-0144: a second Claude folder signed in as the main account's login, with sessions, memory, a short command,
+    // a pin and a place in the handoff order of its own, so a merge has something of each kind to move or point at main.
+    await rt.createAccount('claude', '001')
+    await rt.addAlias('cc001', 'claude:001')
+    await write(
+      '.claude-001/.claude.json',
+      JSON.stringify({
+        oauthAccount: {
+          emailAddress: 'me@example.com',
+          organizationName: "me@example.com's Organization",
+          accountUuid: CLAUDE_MAIN_ID,
+        },
+      }),
+      0o600,
+    )
+    const turn = (session: string, id: string, at: number, text: string) =>
+      [
+        JSON.stringify({
+          type: 'user',
+          timestamp: iso(-at - 0.01 * H),
+          sessionId: session,
+          cwd: '/code/shop',
+          message: { role: 'user', content: text },
+        }),
+        JSON.stringify({
+          type: 'assistant',
+          timestamp: iso(-at),
+          sessionId: session,
+          cwd: '/code/shop',
+          message: {
+            id,
+            model: 'claude-opus-5-5',
+            content: [{ type: 'text', text: 'Done.' }],
+            usage: { input_tokens: 12_000, output_tokens: 2_400, cache_read_input_tokens: 900_000 },
+          },
+        }),
+      ].join('\n')
+    const refund = '4c1da01f-0000-4000-8000-000000000a01'
+    const search = '4c1da02f-0000-4000-8000-000000000a02'
+    await write(
+      `.claude-001/projects/-code-shop/${refund}.jsonl`,
+      turn(refund, 'd1', 3 * H, 'Add a refund button'),
+    )
+    await write(
+      `.claude-001/projects/-code-shop/${refund}/subagents/agent-a1.jsonl`,
+      turn(refund, 'd2', 2.9 * H, 'Find the order model'),
+    )
+    await write(
+      `.claude-001/projects/-code-docs/${search}.jsonl`,
+      turn(search, 'd3', 30 * H, 'Fix the search box'),
+    )
+    await write('.claude-001/projects/-code-shop/memory/MEMORY.md', '- [Refunds](refunds.md)\n')
+    await write(
+      '.claude-001/projects/-code-shop/memory/refunds.md',
+      'Refunds go through the orders service.\n',
+    )
+    await write(`.claude-001/file-history/${refund}/checkout.ts@v1`, 'export const total = 0\n')
+    await write(`.claude-001/session-env/${refund}/hook-env`, '')
+    await write('.claude-001/history.jsonl', `${JSON.stringify({ display: 'Add a refund button' })}\n`)
+    await write('.local/state/sideby/quota/claude/001.json', cache(35, 44, 3 * H))
+    const configFile = join(home, '.config/sideby/config.json')
+    const config = JSON.parse(await readFile(configFile, 'utf8'))
+    config.display = { ...config.display, pinned: { ...config.display?.pinned, claude: ['001'] } }
+    config.handoff = {
+      ...config.handoff,
+      families: { claude: { policy: 'order', order: ['claude:001', 'claude:work'] } },
+    }
+    await writeFile(configFile, `${JSON.stringify(config, null, 2)}\n`)
+  }
 
   if (variant === 'error' || variant === 'slow') {
     // A local plugin Family that fails (error) or answers slowly (slow), to show those Panel states.

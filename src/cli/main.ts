@@ -88,6 +88,33 @@ Examples:
 
 Exit: 0 moved to trash; 1 main account, live session, running desktop app, or error; 10 plan shown, rerun with --yes; 2 malformed.`,
   rm: `Alias for \`sideby remove\`. Run \`sideby remove --help\` for details.`,
+  merge: `sideby merge <account|short command> [--yes] [--json]
+
+Fold a duplicate Claude Code folder into the main account. Two folders signed in as the same login share one quota,
+so the second folder adds nothing: this moves its sessions and memory into the main account, points its short
+commands (and the AI Tasks account, pin and handoff order entries that name it) at the main account, and moves the
+folder to the trash, where it stays until you empty it.
+
+Nothing in the main account is replaced: a file that differs is kept beside it under another name. Nothing is deleted.
+Only for a Claude Code folder signed in as the same login as the main account (\`sideby list\` marks it "= main").
+Codex and Grok Build history does not merge by moving files. A folder with a live session or a running desktop app
+is refused until closed. Refused too, before anything changes: a link among the session files of either folder (one
+that already leads to the same place in the main account is fine), a part of the main account that lives in the
+folder through a link, a folder or file sideby has to read and cannot, and a folder on another disk.
+
+Without --yes, prints the plan and exits 10 without touching disk or config.
+
+Examples:
+  sideby merge claude:001
+  sideby merge claude:001 --yes
+  sideby merge cc001 --yes --json
+
+No automatic undo: putting the folder back from the trash restores only that folder. Its sessions, memory and changed
+settings stay with the main account; each merge is recorded in sideby's state folder (merges/), with what moved and
+what was changed, so you can move them back by hand.
+Exit: 0 merged; 1 refused, or stopped before it finished: name the folder by its account (claude:001) and run it
+again to finish, because its short command may already start the main account; 10 plan shown, rerun with --yes;
+2 malformed.`,
   disable: `sideby disable [<family|account|short command>] [--keep <accounts>] [--all] [--json]
 sideby enable <family|account|short command> [--json]
 
@@ -861,6 +888,7 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
   enable: { flags: ['json'] },
   remove: { flags: ['yes', 'json'] },
   rm: { flags: ['yes', 'json'] },
+  merge: { flags: ['yes', 'json'] },
   unpin: { flags: ['json'] },
   order: { flags: ['json', 'families', 'reset'] },
   run: { flags: [] },
@@ -1404,6 +1432,8 @@ async function dispatch(
     case 'remove':
     case 'rm':
       return await cmds.cmdRemove(parsed, io)
+    case 'merge':
+      return await cmds.cmdMerge(parsed, io)
     case 'order':
       return await cmds.cmdOrder(parsed, io)
     case 'list':

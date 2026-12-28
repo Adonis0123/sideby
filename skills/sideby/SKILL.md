@@ -69,6 +69,7 @@ Account refs are `<family>:<name>`; a bare `<name>` works only when it is unique
 | Hide or show a tool or an account in the lists ("too many shown") | `sideby hide <family\|ref> --json` … | `references/panel.md` |
 | Pause or resume a tool's subscription accounts ("暂停 Claude") | `sideby disable <family\|ref> [--keep <accounts>] [--all] --json` … | `references/accounts.md` |
 | Remove a non-main account ("delete cc002") | `sideby remove <ref\|alias> --json`, `sideby rm` … | `references/accounts.md` |
+| Merge a duplicate Claude folder of the same login into the main account ("两个目录是同一个号，合并掉", "merge cc001 into main") | `sideby merge <ref\|alias> --json` … | `references/accounts.md` |
 | Turn quota checks on or off, or fix outdated Codex/Grok quota | `sideby quota check <family> on|off --json`, `sideby quota [family] --refresh --json` | `references/quota.md` |
 | See whether an account holds a limit reset ("do I have a reset?"), or how old a quota number is | `sideby quota [family] --json`, `quota.limitResets` … | `references/quota.md` |
 | Use a limit reset ("use a reset") | `sideby quota reset <ref> --json` … | `references/quota.md` |

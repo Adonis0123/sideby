@@ -1,4 +1,5 @@
 import { unlink } from 'node:fs/promises'
+import { claudeQuotaCacheFile } from '../families/claude/quota-cache.ts'
 import type { Account } from '../types.ts'
 import {
   aliasRefs,
@@ -10,7 +11,7 @@ import {
 } from './config.ts'
 import { appDataDir } from './desktop-app.ts'
 import { UserError } from './errors.ts'
-import { lstatOrNull } from './fs-safe.ts'
+import { lstatOrNull, ownedFolder } from './fs-safe.ts'
 import { quotaStoreFile } from './quota-store.ts'
 import type { Trash } from './trash.ts'
 
@@ -64,6 +65,22 @@ export interface RemoveDeps {
   trash: Trash
 }
 
+/**
+ * ADR-0144: the kept Quota readings of an Account that are there (sideby's own fetch, Claude Code's status line), only in a real
+ * folder of the user's: through a link a name in it could be somebody else's file.
+ */
+export async function quotaCaches(
+  stateDir: string,
+  account: Pick<Account, 'family' | 'name'>,
+): Promise<string[]> {
+  const dir = await ownedFolder(stateDir, ['quota', account.family], { create: false }).catch(() => null)
+  if (!dir) return []
+  const files = [quotaStoreFile(stateDir, account.family, account.name)]
+  if (account.family === 'claude') files.push(claudeQuotaCacheFile(stateDir, account.name))
+  const there = await Promise.all(files.map(async (f) => (await lstatOrNull(f))?.isFile()))
+  return files.filter((_, i) => there[i])
+}
+
 export async function planRemoveAccount(deps: RemoveDeps): Promise<RemovePlan> {
   const { account, familyTitle, config, home, stateDir } = deps
   const aliases = Object.entries(aliasRefs(config.aliases))
@@ -92,8 +109,7 @@ export async function planRemoveAccount(deps: RemoveDeps): Promise<RemovePlan> {
   if (hasHandoffRef) configCleanup.push('handoff')
   if (config.accounts && Object.hasOwn(config.accounts, account.ref))
     configCleanup.push(`accounts.${account.ref}`)
-  const quotaFile = quotaStoreFile(stateDir, account.family, account.name)
-  if (await lstatOrNull(quotaFile)) configCleanup.push('quota cache')
+  if ((await quotaCaches(stateDir, account)).length) configCleanup.push('quota cache')
 
   const base: RemovePlan = {
     ref: account.ref,
@@ -242,8 +258,7 @@ export async function applyRemoveAccount(deps: RemoveDeps): Promise<RemoveResult
     })
   }
 
-  const quotaFile = quotaStoreFile(stateDir, account.family, account.name)
-  await unlink(quotaFile).catch(() => {})
+  for (const f of await quotaCaches(stateDir, account)) await unlink(f).catch(() => {})
 
   return {
     ref: plan.ref,

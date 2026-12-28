@@ -333,6 +333,123 @@ const en = {
   'remove.busy': 'Moving to trash…',
   'remove.done': 'Moved {ref} to {to}.',
   'remove.failed': 'Could not remove {ref}: {msg}',
+  'merge.menu': 'Merge into main…',
+  'merge.menuHint':
+    'Same login as main: move its sessions and memory into main, then put this folder in the trash',
+  'merge.title': 'Merge {name} into main?',
+  'merge.loading': 'Checking what will move…',
+  'merge.intro':
+    '{name} has the same login as main, so they share one quota and one folder is enough. Its sessions and memory move into main, then this folder goes to the trash.',
+  'merge.moves': 'Moves into main',
+  'merge.sessions.one': '1 session',
+  'merge.sessions.other': '{n} sessions',
+  'merge.memory.one': 'memory of 1 project',
+  'merge.memory.other': 'memory of {n} projects',
+  'merge.files.one': '1 other session file',
+  'merge.files.other': '{n} other session files',
+  'merge.nothing': 'Nothing: it has no sessions or memory of its own',
+  'merge.aliases': 'Short commands',
+  'merge.aliasesNote': '{names} will start main',
+  'merge.also': 'Also changed to main',
+  'merge.also.ask': 'the account used by AI Tasks',
+  'merge.also.pinned': 'its pin at the top',
+  'merge.also.handoff': 'its place in the handoff order',
+  'merge.also.crossOrganization': 'its permission to take over from another organization',
+  'merge.trash': 'Goes to the trash',
+  'merge.trashNote':
+    '{dir}, with its saved sign-in (and MCP servers added only there), its input history and its links to shared settings (the settings themselves stay)',
+  'merge.own': 'Not brought over',
+  'merge.ownNote': 'its own {names}. Afterwards only the trash has them, so copy what you still need first',
+  'merge.appData': 'Desktop app data',
+  'merge.appDataNote': '{dir}, to the trash too',
+  'merge.cleanup': 'Cleaned up in sideby',
+  'merge.clean.display': 'its settings in the account list',
+  'merge.clean.args': 'its own start options',
+  'merge.clean.quota': 'its saved quota numbers',
+  'merge.undo':
+    'There is no automatic undo, but the folder stays complete in the trash: put it back and you have it as it was. What main got and the changed settings stay as they are.',
+  'merge.safe':
+    'Nothing in main is replaced: if both folders have a file with the same name but different content, main keeps its own and the other one is kept next to it. Nothing is deleted.',
+  'merge.why.live-sessions.one': '{name} has a session running. Close it, then check again.',
+  'merge.why.live-sessions.other': '{name} has {n} sessions running. Close them, then check again.',
+  'merge.why.live-unknown':
+    'sideby cannot tell right now whether a session of {name} is running, so it will not move anything. Check again in a moment.',
+  'merge.why.desktop-running': 'The desktop app for {name} is open. Quit it, then check again.',
+  'merge.why.link':
+    '{path} is a link (a shortcut to another place) or something sideby does not expect there, so it changed nothing. Replace it with a real file or folder, or move it somewhere else, then check again. What it points to is not touched.',
+  'merge.why.unreadable':
+    'sideby cannot read {path}, so it cannot tell what is in it and changed nothing. Make it readable for you, then check again.',
+  'merge.why.memory-index':
+    'sideby cannot add to the memory index {path}, so it changed nothing: the file has a second name (a hard link) that would change too, or it would grow past 1 MB. Make it a file of its own, or shorten it, then check again.',
+  'merge.why.same-folder':
+    'The main folder and the folder of {name} are the same folder, or one is inside the other, so there is nothing to merge and sideby changed nothing. Give the main account a real folder of its own, then check again.',
+  'merge.why.other-disk':
+    'The folder of {name} is on another disk than main. sideby can only merge folders on the same disk, so it changed nothing. Move the folder to that disk, then check again.',
+  'merge.why.missing-dir':
+    'sideby cannot find the main folder or the folder of {name}, so it changed nothing. If {name} is already gone, there is nothing left to do. Otherwise start Claude Code once with the main account, then check again.',
+  'merge.why.symlink-dir':
+    'The folder of {name} is itself a link (a shortcut to another place), so sideby will not move it. Remove the link yourself if you do not need it. What it points to is not touched.',
+  'merge.why.not-same-login':
+    '{name} and main are signed in to different logins now, so the sessions of {name} stay where they are. To merge, sign both in to the same login, then check again.',
+  'merge.why.main-account':
+    '{name} is the main account, and other folders merge into it. Open the duplicate folder and merge that one instead.',
+  'merge.why.merge-family':
+    'sideby can only merge Claude Code folders, so {name} is unchanged. Sign it in to another login, or use its menu to remove it.',
+  'merge.sep': ', ',
+  'merge.yes': 'Merge into main',
+  'merge.why.merge-incomplete':
+    'The merge stopped before it finished. The folder of {name} is still there with everything in it, and its short commands and settings are unchanged. Check again, then merge again to finish. Until then Usage may count its sessions for both accounts.',
+  'merge.why.merge-incomplete-switched':
+    'The merge stopped just before the end. The short commands and settings sideby changed now use main, and the old folder of {name} is still there with everything in it. Check again, then merge again to finish. Until then Usage may count its sessions for both accounts.',
+  'merge.why.merge-incomplete-gone':
+    'The merge stopped before it finished: the old folder of {name} is no longer in its place, or cannot be looked at. Find out where it went (look in the trash too) before you merge again.',
+  'merge.why.merge-busy':
+    'Another merge is still running, so sideby changed nothing. Wait until it is done, then check again.',
+  'merge.busy': 'Merging…',
+  'merge.retry': 'Check again',
+  'merge.doneTitle': 'Merged into main',
+  'merge.stoppedAt': 'What stopped it: {why}',
+  'merge.done.resumed':
+    'This finished a merge that had stopped partway. The sessions and memory of {name} are in main now.',
+  'merge.done.sessions.one': '1 session is now in main.',
+  'merge.done.sessions.other': '{n} sessions are now in main.',
+  'merge.done.there.one': '1 more session was already there.',
+  'merge.done.there.other': '{n} more sessions were already there.',
+  'merge.done.renamed.one':
+    '1 file had the same name as a file in main, with different content. The main account kept its own; the other copy is saved at {names}',
+  'merge.done.renamed.other':
+    '{n} files had the same names as files in main, with different content. The main account kept its own; the other copies are saved at {names}',
+  'merge.done.memory.one': 'Its memory of 1 project moved too.',
+  'merge.done.memory.other': 'Its memory of {n} projects moved too.',
+  'merge.done.also': 'Also changed to main: {what}',
+  'merge.done.notCleaned':
+    'Not cleaned up in sideby: {what}. It only matters if you use the name {name} again.',
+  'merge.done.aliases': 'Short commands that now start main: {names}',
+  'merge.inTrash': 'the trash',
+  'merge.done.trash': 'The old folder is in {to}.',
+  'merge.done.appData': 'Its desktop app data is in {to}.',
+  'merge.done.record': 'What main got and what changed is listed in {file}.',
+  'merge.done.recordCut':
+    'The merge is complete, but its record could not be finished: {file} may leave out part of what was done.',
+  'merge.done.shell':
+    'The merge is complete, but your terminal setup file was not updated: {why}. Fix that, then run sideby shell-init --write in a terminal. Do not merge again.',
+  'merge.changed': 'Something changed since you opened this. Here is the plan as it is now.',
+  'merge.done.own':
+    'Not brought over, so only the trash has: {names}. Copy what you still need from there before you empty it.',
+  'merge.done.undo':
+    'The old folder is complete in the trash. Emptying the trash does not touch what main got, but do not use a tool that overwrites the files in it: main shares them. If you put it back, it is as it was, and main keeps what it got and the short commands.',
+  'merge.close': 'Done',
+  'mg.title': 'Duplicate folders',
+  'mg.hint':
+    'Two folders signed in as the same login share one quota, so the second one adds nothing. Merge it into main to keep one folder per login. Or run sideby merge in a terminal.',
+  'mg.none': 'No duplicate folders. Each login has one folder.',
+  'mg.same': 'same login as {names}',
+  'mg.notMain':
+    'This folder has the same login as {names}, not the main account. sideby only merges into the main account. Sign one of them in to another login, or use its menu to remove it.',
+  'mg.otherHost':
+    'sideby cannot merge {host} history. Keep this folder, sign it in to another login, or use its menu to remove it.',
+  'ai.ask.merge':
+    'Two of my Claude folders are the same login; merge the extra one into main. Show me the plan first.',
   'quota.fetchFailed': 'Could not get the quota',
   'quota.checkOff': 'Quota check off',
   'quota.checkOffHint': 'Turn it on in Settings to see this quota.',
@@ -3139,6 +3256,113 @@ const zh: Record<MessageKey, string> = {
   'remove.busy': '正在移入废纸篓…',
   'remove.done': '已将 {ref} 移入 {to}。',
   'remove.failed': '没能删除 {ref}：{msg}',
+  'merge.menu': '并入主账号…',
+  'merge.menuHint': '它和主账号是同一登录：把它的会话和记忆移进主账号，再把这个目录移入废纸篓',
+  'merge.title': '把 {name} 并入主账号？',
+  'merge.loading': '正在检查要移动的内容…',
+  'merge.intro':
+    '{name} 和主账号登录的是同一个号，额度只有一份，留一个目录就够了。它的会话和记忆会移进主账号，这个目录随后移入废纸篓。',
+  'merge.moves': '移进主账号',
+  'merge.sessions.one': '1 个会话',
+  'merge.sessions.other': '{n} 个会话',
+  'merge.memory.one': '1 个项目的记忆',
+  'merge.memory.other': '{n} 个项目的记忆',
+  'merge.files.one': '1 个其他会话文件',
+  'merge.files.other': '{n} 个其他会话文件',
+  'merge.nothing': '没有：它没有自己的会话和记忆',
+  'merge.aliases': '短命令',
+  'merge.aliasesNote': '{names} 以后启动主账号',
+  'merge.also': '同时改成主账号',
+  'merge.also.ask': '「让 AI 帮我」启动的账号',
+  'merge.also.pinned': '置顶的账号',
+  'merge.also.handoff': '接力顺序里的位置',
+  'merge.also.crossOrganization': '可以接手其他组织账号的许可',
+  'merge.trash': '移入废纸篓',
+  'merge.trashNote':
+    '{dir}，连同它的登录信息（含只在它里面加过的 MCP 服务器）、输入历史和指向共享设置的链接（共享设置本身保留）',
+  'merge.own': '不会移过去',
+  'merge.ownNote': '它自己的 {names}。合并后只有废纸篓里有，还要用的先复制出来',
+  'merge.appData': '桌面应用数据',
+  'merge.appDataNote': '{dir}，也移入废纸篓',
+  'merge.cleanup': 'sideby 里清掉',
+  'merge.clean.display': '它在账号列表里的设置',
+  'merge.clean.args': '它自己的启动参数',
+  'merge.clean.quota': '它保存的额度数字',
+  'merge.undo':
+    '合并不能自动撤销，但废纸篓里的目录是完整的：移回来就和原来一样。主账号得到的内容和改过的设置保持不变。',
+  'merge.safe':
+    '主账号里的文件一个都不会被替换：两个目录里有同名但内容不同的文件时，主账号保留自己的那份，另一份放在旁边。不删除任何东西。',
+  'merge.why.live-sessions.one': '{name} 有 1 个会话正在运行。先关掉它，再检查一次。',
+  'merge.why.live-sessions.other': '{name} 有 {n} 个会话正在运行。先关掉它们，再检查一次。',
+  'merge.why.live-unknown': 'sideby 现在看不出 {name} 有没有会话在运行，所以什么都不移。过一会儿再检查一次。',
+  'merge.why.desktop-running': '{name} 的桌面应用开着。先退出它，再检查一次。',
+  'merge.why.link':
+    '{path} 是一个链接（指向别处的快捷方式），或者是这里不该有的东西，所以 sideby 什么都没改。把它换成真实的文件或目录，或者移到别处，再检查一次。它指向的内容不受影响。',
+  'merge.why.unreadable':
+    'sideby 读不了 {path}，不知道里面有什么，所以什么都没改。先让自己有权限读它，再检查一次。',
+  'merge.why.memory-index':
+    'sideby 不能往记忆索引 {path} 里加内容，所以什么都没改：这个文件还有另一个名字（硬链接），会被一起改掉；或者加完会超过 1 MB。先把它换成独立的文件，或删短一些，再检查一次。',
+  'merge.why.same-folder':
+    '主账号的目录和 {name} 的目录是同一个，或者一个在另一个里面，没有可合并的，sideby 什么都没改。先让主账号有自己的真实目录，再检查一次。',
+  'merge.why.other-disk':
+    '{name} 的目录和主账号不在同一个磁盘上。sideby 只能合并同一个磁盘上的目录，所以什么都没改。先把它移到主账号所在的磁盘，再检查一次。',
+  'merge.why.missing-dir':
+    'sideby 找不到主账号的目录或 {name} 的目录，所以什么都没改。如果 {name} 已经不在了，就不用再做什么；否则先用主账号启动一次 Claude Code，再检查一次。',
+  'merge.why.symlink-dir':
+    '{name} 的目录本身是一个链接（指向别处的快捷方式），sideby 不会移动它。不需要的话，请自己删掉这个链接。它指向的内容不受影响。',
+  'merge.why.not-same-login':
+    '{name} 和主账号现在登录的不是同一个号，所以 {name} 的会话留在原处。想合并的话，先让两边登录同一个号，再检查一次。',
+  'merge.why.main-account': '{name} 就是主账号，其他目录是并进它的。请打开重复的那个目录来合并。',
+  'merge.why.merge-family':
+    'sideby 只能合并 Claude Code 的目录，{name} 没有改动。可以给它换个号登录，或在它的菜单里删除。',
+  'merge.sep': '、',
+  'merge.yes': '并入主账号',
+  'merge.why.merge-incomplete':
+    '合并没做完就停下了。{name} 的目录还在原处，内容完整，它的短命令和设置都没改。再检查一次，然后再合并一次就能完成。在那之前，用量里它的会话可能在两个账号里各算一次。',
+  'merge.why.merge-incomplete-switched':
+    '合并在快结束时停下了。sideby 改过的短命令和设置现在用主账号，{name} 的旧目录还在原处，内容完整。再检查一次，然后再合并一次就能完成。在那之前，用量里它的会话可能在两个账号里各算一次。',
+  'merge.why.merge-incomplete-gone':
+    '合并没做完就停下了：{name} 的旧目录已经不在原处，或者读不到。先弄清它去了哪里（废纸篓里也找一下），再重新合并。',
+  'merge.why.merge-busy': '另一个合并还没做完，所以 sideby 什么都没改。等它做完，再检查一次。',
+  'merge.busy': '正在合并…',
+  'merge.retry': '再检查一次',
+  'merge.doneTitle': '已并入主账号',
+  'merge.stoppedAt': '停在这里：{why}',
+  'merge.done.resumed': '上次中途停下的合并，这次做完了。{name} 的会话和记忆现在都在主账号里。',
+  'merge.done.sessions.one': '1 个会话已移进主账号。',
+  'merge.done.sessions.other': '{n} 个会话已移进主账号。',
+  'merge.done.there.one': '另有 1 个会话，主账号本来就有。',
+  'merge.done.there.other': '另有 {n} 个会话，主账号本来就有。',
+  'merge.done.renamed.one':
+    '有 1 个文件和主账号里的同名文件内容不同。主账号保留了自己的那份，另一份保存在 {names}',
+  'merge.done.renamed.other':
+    '有 {n} 个文件和主账号里的同名文件内容不同。主账号保留了自己的那份，另外几份保存在 {names}',
+  'merge.done.memory.one': '1 个项目的记忆也移过去了。',
+  'merge.done.memory.other': '{n} 个项目的记忆也移过去了。',
+  'merge.done.also': '同时改成了主账号：{what}',
+  'merge.done.notCleaned': 'sideby 里没清掉：{what}。只有再用 {name} 这个名字时才有影响。',
+  'merge.done.aliases': '已改为启动主账号的短命令：{names}',
+  'merge.inTrash': '废纸篓',
+  'merge.done.trash': '原目录已移到 {to}。',
+  'merge.done.appData': '它的桌面应用数据已移到 {to}。',
+  'merge.done.record': '主账号得到了什么、改了什么，都记在 {file}。',
+  'merge.done.recordCut': '合并已经完成，但记录没写完整：{file} 里可能缺一部分。',
+  'merge.done.shell':
+    '合并已经完成，但终端的初始化文件没更新：{why}。先处理好它，再在终端运行 sideby shell-init --write。不用重新合并。',
+  'merge.changed': '你打开这个窗口之后有东西变了。下面是现在的计划。',
+  'merge.done.own': '没有移过来，只有废纸篓里有：{names}。清空之前，先把还要用的复制出来。',
+  'merge.done.undo':
+    '废纸篓里的原目录是完整的。清空废纸篓不影响主账号得到的内容，但别用覆盖文件的「安全擦除」工具，主账号和它共用这些文件。如果把它移回来，它和原来一样；主账号得到的内容和短命令保持不变。',
+  'merge.close': '完成',
+  'mg.title': '重复目录',
+  'mg.hint':
+    '两个目录登录同一个号时共用一份额度，多出来的那个没有用处。把它并入主账号，一个登录只留一个目录。也可以在终端运行 sideby merge。',
+  'mg.none': '没有重复目录，每个登录各有一个目录。',
+  'mg.same': '与 {names} 同一登录',
+  'mg.notMain':
+    '这个目录和 {names} 是同一登录，但它们都不是主账号。sideby 只把目录并入主账号：可以给其中一个换个号登录，或在它的菜单里删除。',
+  'mg.otherHost': 'sideby 无法合并 {host} 的历史记录。可以保留这个目录、给它换个号登录，或在它的菜单里删除。',
+  'ai.ask.merge': '我有两个 Claude 目录登录的是同一个号，把多出来的那个并入主账号，先给我看计划。',
   'quota.fetchFailed': '没拿到额度',
   'quota.checkOff': '额度查询已关',
   'quota.checkOffHint': '在「设置」里打开，就能看到这份额度。',

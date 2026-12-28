@@ -145,6 +145,16 @@ import { mapLimit } from './core/live-sessions-procs.ts'
 import { loginMarkFile, readLoginMark, writeLoginMark } from './core/login-mark.ts'
 import { memoStore } from './core/memo-store.ts'
 import {
+  applyMergeAccount,
+  changedSince,
+  type MergeDeps,
+  MergeError,
+  type MergePlan,
+  type MergeResult,
+  planMergeAccount,
+  takeMergeLock,
+} from './core/merge.ts'
+import {
   codexNetworkTrustLine,
   guardLaunch,
   guardOn,
@@ -583,6 +593,16 @@ export interface Runtime {
   removeAccountPlan(ref: string): Promise<RemovePlan>
   /** Moves a non-main Account to the trash and cleans up its aliases, display entries, handoff order and cache. */
   removeAccount(ref: string): Promise<RemoveResult & { shellInitFiles?: ShellInitWrite[] }>
+  /** Previews folding a duplicate Claude folder of the Main Account's login into it (spec §3.66, ADR-0144). */
+  mergeAccountPlan(ref: string): Promise<MergePlan>
+  /**
+   * ADR-0144: moves that folder's sessions and memory into the Main Account, points its short commands, `ask.account`,
+   * pin and Handoff Order entries at the Main Account, then moves the folder to the trash as `removeAccount` does.
+   */
+  mergeAccount(
+    ref: string,
+    o?: { fingerprint?: string },
+  ): Promise<MergeResult & { shellInitFiles?: ShellInitWrite[] }>
   /**
    * Gives an Alias a new name: the new one starts the same Account with the same arguments, then the old one is
    * removed and every `shellInitFile` rewritten. Refuses a Pick Command, a missing alias and a taken name.
@@ -1204,7 +1224,7 @@ export async function createRuntime(
      * with `ps`. Not part of the plugin or Portal contract.
      */
     picks?: { liveSessions?: () => Promise<ReadonlyMap<string, number>> }
-    remove?: { trash?: Trash }
+    remove?: { trash?: Trash; mergeStep?: MergeDeps['step'] }
     /** WHY: internal ADR-0094 Desktop Presence probe override for tests; not part of public contract. */
     desktopPresence?: DesktopPresenceProbe
     /**
@@ -1479,6 +1499,48 @@ export async function createRuntime(
       show: (p) => p.split(`${paths.home}/`).join('~/'),
     }
   }
+
+  /** ADR-0144: what a merge reads, changes or writes by, as the file says now: this Runtime may be the Panel's, up for days. */
+  const rereadConfig = async (): Promise<void> => {
+    const {
+      aliases,
+      pickCommands,
+      display,
+      handoff,
+      accounts: own,
+      ask,
+      shellInitFile,
+    } = await loadConfig(paths.configFile)
+    Object.assign(config, { aliases, pickCommands, display, handoff, accounts: own, ask, shellInitFile })
+  }
+
+  /** ADR-0144: what `sideby merge` reads and uses; Live Sessions come from Claude Code's own records, read fresh. */
+  const mergeDeps = async (account: Account, seen = new Map<string, string>()): Promise<MergeDeps> => ({
+    account,
+    seen,
+    main: (await accounts()).find((a) => a.family === account.family && a.isMain),
+    accounts: await accounts(),
+    familyTitle: families.get(account.family)?.title ?? account.family,
+    config,
+    configFile: paths.configFile,
+    home: paths.home,
+    stateDir: paths.stateDir,
+    sameLogin: await rt.sameLogin(account),
+    stillSameLogin: async () => (await rt.sameLogin(account)).includes(`${account.family}:main`),
+    // ADR-0144: a listing that fails or did not read this Account throws, which the merge takes as "in use".
+    liveSessionCount: async () => {
+      if (opts.picks?.liveSessions) return (await opts.picks.liveSessions()).get(account.ref) ?? 0
+      const { listLiveSessions } = await import('./core/live-sessions.ts')
+      const list = await listLiveSessions(rt, { only: account.ref, deadlineMs: 10_000 })
+      if (!list.read?.includes(account.ref)) throw new Error('its sessions could not be listed')
+      return list.sessions.filter((s) => s.account === account.ref).length
+    },
+    liveRuns: async () => (await memoryCtx()).liveRuns(account, { fresh: true }),
+    desktopRunning: async () => (await import('./core/desktop-app.ts')).desktopAppRuns(rt, account),
+    trash: opts.remove?.trash ?? systemTrashIn(env, paths.stateDir, now, ['trash']),
+    now,
+    ...(opts.remove?.mergeStep ? { step: opts.remove.mergeStep } : {}),
+  })
 
   /** Puts every session hook into the Launch's arguments: one `--settings` for Claude, `-c hooks.*` for Codex. */
   const addSessionHooks = async (p: PreparedLaunch, list: readonly (SessionHookPart | null)[]) => {
@@ -2981,6 +3043,30 @@ export async function createRuntime(
         ...result,
         ...(shellInitFiles.length ? { shellInitFiles } : {}),
       }
+    },
+    async mergeAccountPlan(ref) {
+      await rereadConfig()
+      return planMergeAccount(await mergeDeps(await rt.resolve(ref)))
+    },
+    async mergeAccount(ref, o = {}) {
+      await rereadConfig()
+      const account = await rt.resolve(ref)
+      // WHY: a refusal writes nothing, not even the lock.
+      const seen = new Map<string, string>()
+      const plan = await planMergeAccount(await mergeDeps(account, seen))
+      if (plan.blocked) throw new MergeError(plan.blocked.code, plan.blocked.message)
+      const release = await takeMergeLock(paths.stateDir)
+      const result = await (async () => {
+        // WHY: the short command may have been given to another Account while this waited for its turn.
+        await rereadConfig()
+        if ((await rt.resolve(ref)).ref !== account.ref) throw changedSince(ref)
+        return applyMergeAccount(await mergeDeps(account, seen), o.fingerprint)
+      })().finally(async () => {
+        await release()
+        await rereadConfig().catch(() => {})
+      })
+      const shellInitFiles = await rt.writeShellInitFiles()
+      return { ...result, ...(shellInitFiles.length ? { shellInitFiles } : {}) }
     },
     async addPickCommand(name, familyId, o = {}) {
       const f = familyOf(familyId)

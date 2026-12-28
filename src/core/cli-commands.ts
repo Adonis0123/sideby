@@ -298,6 +298,18 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     feature: 'setting.order',
   },
   {
+    id: 'merge',
+    group: 'accounts',
+    usage: 'sideby merge <account|short command> [--yes] [--json]',
+    help: 'fold a duplicate Claude folder of the same login into the main account',
+    summary: {
+      en: 'Fold a duplicate Claude folder into the main account: its sessions and memory move, the folder goes to the trash',
+      zh: '把同一登录的重复 Claude 目录并进主账号：会话和记忆移过去，目录进废纸篓',
+    },
+    example: 'sideby merge claude:001',
+    feature: 'setting.merge',
+  },
+  {
     id: 'order',
     group: 'accounts',
     usage: 'sideby order [--json]',

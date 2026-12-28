@@ -439,7 +439,7 @@
     }
   },
   "tests": {
-    "total": 1553,
+    "total": 1568,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 4,
@@ -490,7 +490,7 @@
       "src/core/autostart.test.ts": 9,
       "src/core/browser-profiles.test.ts": 17,
       "src/core/claude-memory-launch.test.ts": 8,
-      "src/core/claude-memory.test.ts": 17,
+      "src/core/claude-memory.test.ts": 18,
       "src/core/claude-trust-launch.test.ts": 4,
       "src/core/claude-trust.test.ts": 13,
       "src/core/cli-commands.test.ts": 4,
@@ -532,6 +532,8 @@
       "src/core/login-path.test.ts": 3,
       "src/core/mcp-merge.test.ts": 4,
       "src/core/memo-store.test.ts": 3,
+      "src/core/merge-safety.test.ts": 10,
+      "src/core/merge.test.ts": 4,
       "src/core/messages-review.test.ts": 8,
       "src/core/messages.test.ts": 14,
       "src/core/model-choice.test.ts": 5,
@@ -1216,6 +1218,24 @@
         "reason": "reproduces a bug by failing first: a handoff picked beside a running Quota refresh used the older Quota",
         "from": 1552,
         "to": 1553
+      },
+      {
+        "date": "2026-12-28",
+        "reason": "ADR-0144 data writes: bringing session files and notes of a duplicate folder into the Main Account, its refusals, stops, races, turns and cleanup, without losing or overwriting one",
+        "from": 1553,
+        "to": 1565
+      },
+      {
+        "date": "2026-12-28",
+        "reason": "ADR-0144 data writes: a merge acts only on the account and plan the user confirmed, and leaves alone what was made under the old name",
+        "from": 1565,
+        "to": 1567
+      },
+      {
+        "date": "2026-12-28",
+        "reason": "ADR-0144 data writes: a session folder that comes back while a merge looks is not left to the trash",
+        "from": 1567,
+        "to": 1568
       }
     ]
   },

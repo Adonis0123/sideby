@@ -153,7 +153,34 @@ Sometimes two accounts of Claude Code are signed in as the same claude.ai login,
 - marks them: `claude:001 = main` in `sideby list`; in the panel they are one row, marked **2 directories · shared quota**, with the quota and its warning shown once. Open the row to see each directory with its own short command, last use and tokens, and a **Copy start command** button; the row's **⋯** menu has a part for each directory;
 - never hands over between them: `sideby next` run inside a session sideby started skips the other directory of that login, and Auto Handoff skips it too, also when your `order` lists it, and says why.
 
-Usage (tokens) still counts per directory. Nothing is moved or deleted; keep both or remove one yourself. Codex accounts group the same way when they share the email and the ChatGPT workspace: one email can belong to several workspaces, each with its own quota, so sideby also compares which workspace each directory is signed in to. It reads this from the directory's `auth.json` only to compare, never shows or keeps it, and two directories in different workspaces stay apart. Grok Build accounts group the same way when they share the email, the x.ai user and the team, read from `auth.json` the same way. Grok Build 2.0 signs in through Cursor and keeps no email: its accounts group when they are signed in as the same Cursor user, and show no email.
+Usage (tokens) still counts per directory. sideby moves or deletes nothing by itself: keep both, give one another login, or merge the extra one into the main account (below). Codex accounts group the same way when they share the email and the ChatGPT workspace: one email can belong to several workspaces, each with its own quota, so sideby also compares which workspace each directory is signed in to. It reads this from the directory's `auth.json` only to compare, never shows or keeps it, and two directories in different workspaces stay apart. Grok Build accounts group the same way when they share the email, the x.ai user and the team, read from `auth.json` the same way. Grok Build 2.0 signs in through Cursor and keeps no email: its accounts group when they are signed in as the same Cursor user, and show no email.
+
+#### Keep one folder: merge the extra one into main
+
+A second folder of the same login adds no quota, and it splits your sessions, project memory and short commands in two. For Claude Code, sideby can fold it into the main account:
+
+```sh
+sideby merge claude:001        # shows the plan and changes nothing
+sideby merge claude:001 --yes  # does it
+```
+
+In the panel, open the row marked **2 directories · shared quota** and click **Merge into main…** on the extra directory, or open **Settings → Duplicate folders**. Both show the same plan first.
+
+What it does, in this order:
+
+1. Brings the folder's sessions (with their subagent records, checkpoints, plans and task lists) and its project memory into the main account. Nothing in the main account is replaced, and a memory index only gets the lines it lacks. If both folders hold the same session with different content, the main account keeps its own copy (the one a resume opens) and the other copy is kept in a `merged-from-001` folder inside that project's folder; any other file that differs is kept beside the main one as `<name>.001.<ext>`.
+2. Points its short commands at the main account (`cc001` starts the main account from then on, with the arguments it had), and the same for the account AI Tasks start, its pin, its place in a handoff order and its permission to take over from another organization.
+3. Moves the folder to the trash, complete, once every file has its place in the main account. Until then nothing in it is changed. Settings, skills or scripts that only this folder has are not brought over: the plan and the result name them, so copy what you still need before you empty the trash. If it has desktop app data, that goes to the trash too. Nothing is deleted.
+
+After the merge the sessions show under the main account, and tokens are counted once.
+
+sideby refuses, and says what to do, when the folder is not the same login as the main account, when one of its sessions still runs or its desktop app is open, when a link sits among the session files on either side (sideby never follows one), when a part of the main account really lives in the folder through a link, when it cannot read what it has to read, and when the two folders are on different disks. It checks all of this before it changes anything.
+
+If something still stops it halfway, sideby leaves the folder where it is with everything in it (or says that something else moved it), and says how far it got: either no short command or setting was changed, or they already use the main account and the old folder still has to go. Fix what it names, then run `sideby merge claude:001 --yes` again to finish. Until then usage may count its sessions under both accounts. Use the account's name, not its short command, which may already start the main account.
+
+There is no automatic undo, but the folder in the trash is complete: put it back and it is the account it was. The main account keeps what it got, and your short commands keep starting the main account. A file that is in both places is one file on disk, so emptying the trash leaves the main account's copy, but a tool that overwrites files in the trash would change the main account's too. Each merge is written down in `merges/` in sideby's state folder (`~/.local/state/sideby/merges/`): which files the main account got, which were kept beside its own, and what your short commands, pin and handoff order said before.
+
+Codex and Grok Build history does not merge by moving files, so `sideby merge` is for Claude Code only. For those, keep the folder, sign it in to another login (`sideby login <account>`), or remove it (`sideby remove <account>`, which moves it to the trash with its history).
 
 To give one of them a login of its own, click **Use another account** on its line in the panel, or run `sideby login <account>` (for example `sideby login codex:team`). You cannot do it inside the tool: Codex has no `/login`, and its `/logout` is blocked while a task runs. Your browser usually signs in as the login it already has. On macOS, a Claude Code account other than the main one therefore signs in in a private window of Google Chrome, Microsoft Edge, Brave, Chromium or Firefox (the first one installed); `--private` does this for the main account too, and `--default-browser` uses your usual browser. For Codex and Grok Build, sign out of that login in the browser before you approve, or copy the link they print into a private window. sideby says who the directory is signed in as before you start, and afterwards whether it now has its own login or is still the same one. Nothing is signed out first: if you give up halfway, the old login stays.
 

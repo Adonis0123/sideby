@@ -14,6 +14,7 @@ import {
   appDataDir,
   checkAppData,
   type DesktopDeps,
+  desktopAppRuns,
   desktopStatuses,
   type ExecResult,
   openDesktopApp,
@@ -324,6 +325,11 @@ describe('sideby desktop: one instance per account', () => {
       assert.equal(map.has('pi:main'), false, 'a family without a desktop app gets none')
       // Listing never asks Spotlight.
       assert.equal(fake.calls.filter((c) => c.cmd === '/usr/bin/mdfind').length, 0)
+      const work = (await rt.accounts()).find((x) => x.ref === 'claude:work')!
+      fake.procs = [`  501 /Apps/Claude Beta.app/Contents/MacOS/Claude --user-data-dir=${data}`]
+      assert.equal(await desktopAppRuns(rt, work), true, 'another copy of the app uses its data')
+      fake.procs = [`  501 /Apps/Claude Beta.app/Contents/MacOS/Claude --user-data-dir=${data}-2`]
+      assert.equal(await desktopAppRuns(rt, work), false)
     })
   })
 })

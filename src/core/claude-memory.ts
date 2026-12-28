@@ -9,6 +9,7 @@
 // state folder when there is no trash sideby may use.
 
 import { randomBytes } from 'node:crypto'
+import type { Stats } from 'node:fs'
 import {
   type FileHandle,
   link,
@@ -20,25 +21,25 @@ import {
   rename,
   rm,
   rmdir,
-  unlink,
   utimes,
 } from 'node:fs/promises'
-import { basename, dirname, extname, join, posix } from 'node:path'
+import { basename, dirname, join, posix } from 'node:path'
 import { claudeProjectDirName } from '../families/claude/layout.ts'
 import { claudeSessionTitle } from '../families/claude/live-sessions.ts'
 import { readSessionRecord, recordRunsOn, recordStart } from '../families/claude/session-files.ts'
 import type { Account, CheckResult, Env, Finding, FixResult } from '../types.ts'
 import { trustRoot } from './claude-trust.ts'
+import { altName, moveNoClobber, realFolder } from './fold-files.ts'
 import {
   assertInside,
   lstatOrNull,
   openRegularFile,
+  openWriteNoFollow,
   ownedFolder,
   readRegularFile,
   readSmallFile,
   sha256,
   writeFileAtomic,
-  writeIfUnchanged,
 } from './fs-safe.ts'
 import { prefersChinese } from './leaf-util.ts'
 import type { ProcessView } from './live-sessions-procs.ts'
@@ -59,7 +60,7 @@ const MAX_INDEX_BYTES = 1024 * 1024
 /** Folders sideby looks into for the name check, at most; each is one small read. */
 const NAME_CHECK_FOLDERS = 40
 
-async function mapConcurrent<T, R>(
+export async function mapConcurrent<T, R>(
   items: readonly T[],
   limit: number,
   fn: (item: T, index: number) => Promise<R>,
@@ -83,13 +84,6 @@ async function mapConcurrent<T, R>(
 export type MemoryTarget =
   /** `root` is the Project's key, `name` its folder under `projects/`, `dir` the Main Account's memory folder. */
   { status: 'ok'; root: string; name: string; dir: string } | { status: 'skip'; why: string }
-
-/** The entry at `p` is a real folder (not a link), missing (`null`), or something else (`false`). */
-async function realFolder(p: string): Promise<boolean | null> {
-  const st = await lstatOrNull(p)
-  if (!st) return null
-  return st.isDirectory() && !st.isSymbolicLink()
-}
 
 /**
  * Where Claude Code keeps auto memory for `cwd`, by its own rule (ADR-0081): the git repository's main checkout root
@@ -313,26 +307,46 @@ export interface FoldOutcome {
   why?: string
 }
 
-/** `name` with `.<account>` before its extension, then `-2`, `-3`… (`notes.md` → `notes.work.md`, `notes.work-2.md`). */
-function altName(name: string, account: string, n: number): string {
-  const ext = extname(name)
-  const stem = ext ? name.slice(0, -ext.length) : name
-  return `${stem}.${account}${n > 1 ? `-${n}` : ''}${ext}`
-}
-
 /**
  * The memory file a link in `MEMORY.md` points at, with its `#fragment`: the target resolved against the memory
  * folder (`a.md`, `./a.md`, `../memory/a.md` and `a.md#section` all name `a.md`). Null for a link with a scheme, an
- * absolute path, or a file outside the memory folder.
+ * absolute path, or a file outside the memory folder; also for one in a folder inside it, unless `nested`.
  */
-export function memoryLink(target: string): { file: string; fragment: string } | null {
+export function memoryLink(target: string, nested = false): { file: string; fragment: string } | null {
   const at = target.indexOf('#')
   const path = at < 0 ? target : target.slice(0, at)
   const fragment = at < 0 ? '' : target.slice(at)
   if (!path || path.startsWith('/') || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(path)) return null
   const resolved = posix.normalize(posix.join('project/memory', path))
-  return posix.dirname(resolved) === 'project/memory' ? { file: posix.basename(resolved), fragment } : null
+  if (posix.dirname(resolved) === 'project/memory') return { file: posix.basename(resolved), fragment }
+  return nested && resolved.startsWith('project/memory/')
+    ? { file: resolved.slice('project/memory/'.length), fragment }
+    : null
 }
+
+/**
+ * ADR-0144: a Markdown link from its `](` on: the target (`<...>`, or without spaces and with paired parentheses, or a
+ * file name with spaces as people write it), then its title.
+ */
+const LINK =
+  /\]\(\s*(<[^<>\n]*>|(?:\\.|[^\s()\\]|\((?:\\.|[^\s()\\])*\))+|[^\n()<>"']+\.md(?:#[^\s()]*)?)(\s+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?\s*\)/g
+
+/** ADR-0144: a link target as the file name it stands for: no angle brackets, no escapes. */
+function plainTarget(target: string): string {
+  const bare = target.replace(/^<(.*)>$/, '$1').replace(/\\([!-/:-@[-`{-~])/g, '$1')
+  const at = bare.indexOf('#')
+  const [path, fragment] = at < 0 ? [bare, ''] : [bare.slice(0, at), bare.slice(at)]
+  try {
+    return decodeURIComponent(path).replaceAll('#', '%23') + fragment
+  } catch {
+    return bare
+  }
+}
+
+const linkTarget = (file: string, fragment: string): string =>
+  /[\s()<>\\%#]/.test(file)
+    ? `<${file.replace(/[<>\\%#]/g, (c) => encodeURIComponent(c))}${fragment}>`
+    : `${file}${fragment}`
 
 /**
  * An index with every link to a renamed file pointing at its new name (its `#fragment` kept), in one pass over the
@@ -340,10 +354,15 @@ export function memoryLink(target: string): { file: string; fragment: string } |
  */
 export function rewriteLinks(text: string, renamed: ReadonlyMap<string, string>): string {
   if (!renamed.size) return text
-  return text.replace(/\]\(([^)\s]+)\)/g, (all, target: string) => {
-    const link = memoryLink(target)
-    const to = link && renamed.get(link.file)
-    return to === undefined || to === null ? all : `](${to}${link!.fragment})`
+  return text.replace(LINK, (all, target: string, title = '') => {
+    for (const read of [target, plainTarget(target)]) {
+      const link = memoryLink(read, true)
+      const to = link && renamed.get(link.file.replaceAll('%23', '#'))
+      // WHY: a link to a file that keeps its name stays as written; another spelling would be one more line.
+      if (to === link?.file.replaceAll('%23', '#')) return all
+      if (to) return `](${linkTarget(to, link!.fragment)}${title})`
+    }
+    return all
   })
 }
 
@@ -431,6 +450,79 @@ export function mergeIndex(into: string, from: string): { text: string; added: n
   return { text: `${base}${add.join('\n')}\n`, added: add.length }
 }
 
+/**
+ * ADR-0144: what adding the lines of `from` that the index at `path` lacks would write at its end, and how many lines
+ * that is; or why sideby leaves the index alone: a link, too large with them, or one file with a second name (a hard
+ * link), which would change too. `planned` is what the index will hold by then, for a merge that only looks.
+ */
+export async function indexAddition(
+  path: string,
+  from: string,
+  planned?: string,
+): Promise<{ st: Stats | null; ours: string; data: string; added: number } | { why: string }> {
+  const st = await lstatOrNull(path)
+  if (st && !st.isFile()) return { why: `${path} is a link or not a file; sideby left the index as it is` }
+  const ours = planned ?? (st ? await readSmallFile(path, MAX_INDEX_BYTES) : '')
+  if (ours === undefined) return { why: `${path} cannot be read or is too large` }
+  const merged = mergeIndex(ours, from)
+  if (!merged.added) return { st, ours, data: '', added: 0 }
+  if (st && st.nlink > 1)
+    return {
+      why: `${path} shares its file with another name (a hard link), which would change too; make it a file of its own (copy it, then put the copy in its place)`,
+    }
+  const data = st || ours ? merged.text.slice(ours.length) : from
+  if (Buffer.byteLength(ours) + Buffer.byteLength(data) > MAX_INDEX_BYTES)
+    return { why: `${path} would grow past 1 MB; shorten it first` }
+  return { st, ours, data, added: merged.added }
+}
+
+/**
+ * ADR-0081, ADR-0144: puts the lines of `from` that the index at `path` lacks at its end, and never writes over what is
+ * there: a missing index is made whole under a free name (`writeNew`), an existing one is only appended to, so what
+ * another session writes meanwhile stays. It reads the index again after each try, because a session that rewrites the
+ * whole file at that moment drops the added lines. Answers how many lines were added, or why it could not.
+ * `adding` is internal, for tests: it runs after a read and before the write.
+ */
+export async function addToIndex(
+  path: string,
+  from: string,
+  adding?: () => Promise<void>,
+): Promise<{ added: number; why?: string }> {
+  let added = 0
+  for (let i = 0; ; i++) {
+    const add = await indexAddition(path, from)
+    if ('why' in add) return { added, why: add.why }
+    if (!add.added) return { added }
+    if (i === 4) return { added, why: `${path} keeps changing while sideby adds to it; run it again` }
+    const data = Buffer.from(add.data)
+    await adding?.()
+    try {
+      if (!add.st) {
+        const at = new Date()
+        await writeNew(path, { data, hash: '', atime: at, mtime: at }, (fh, d) => fh.writeFile(d))
+      } else {
+        const fh = await openWriteNoFollow(path, { append: true, mode: 0o644 })
+        try {
+          const now = await fh.stat()
+          if (!now.isFile() || now.nlink > 1) continue
+          // WHY: a session may just have left a last line without its line break, or added these very lines.
+          if ((await readSmallFile(path, MAX_INDEX_BYTES)) !== add.ours) continue
+          // WHY: `write` may take only part of it; `writeFile` goes on until all of it is there.
+          await fh.writeFile(data)
+          await fh.sync()
+        } finally {
+          await fh.close()
+        }
+      }
+      added = Math.max(added, add.added)
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code
+      if (code !== 'EEXIST' && code !== 'ENOENT')
+        return { added, why: `${path} could not be written (${code})` }
+    }
+  }
+}
+
 export interface FoldInput {
   /** The Main Account's folder (`~/.claude`). */
   mainDir: string
@@ -447,21 +539,6 @@ export interface FoldInput {
 
 /** The folder beside an Account's `memory` that holds the files being taken out, until they go to the trash. */
 export const FOLD_STAGE = 'memory-folded-by-sideby'
-
-/**
- * Moves a plain file to `to` without ever replacing one there: a hard link (which fails when the name is taken), then
- * the old name removed. `taken` when `to` exists, `error` when the move cannot be made at all.
- */
-async function moveNoClobber(from: string, to: string): Promise<'moved' | 'taken' | 'error'> {
-  try {
-    await link(from, to)
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === 'EEXIST' ? 'taken' : 'error'
-  }
-  // Should removing the old name fail, both names point at the same file: trashing the stage leaves `to` intact.
-  await unlink(from).catch(() => {})
-  return 'moved'
-}
 
 /**
  * A stage left by a fold that stopped halfway: each plain file goes back into the memory folder where its name is
@@ -593,22 +670,9 @@ export async function foldProject(input: FoldInput): Promise<FoldOutcome> {
     if (index.data.length > MAX_INDEX_BYTES)
       return fail(project, `${join(src, MEMORY_INDEX)} is too large`, sofar)
     const text = rewriteLinks(index.data.toString('utf8'), new Map(renamed.map((r) => [r.from, r.to])))
-    const target = join(dst, MEMORY_INDEX)
-    const st = await lstatOrNull(target)
-    if (st && !st.isFile())
-      return fail(project, `${target} is a link or not a file; sideby left the index as it is`, sofar)
-    const ours = st ? await readSmallFile(target, MAX_INDEX_BYTES) : ''
-    if (ours === undefined) return fail(project, `${target} cannot be read or is too large`, sofar)
-    const merged = st
-      ? mergeIndex(ours, text)
-      : { text, added: text.split('\n').filter((l) => l.trim()).length }
-    if (merged.text !== ours) {
-      const wrote = await writeIfUnchanged(target, st ? sha256(ours) : null, merged.text, 0o644).catch(
-        () => false,
-      )
-      if (!wrote) return fail(project, `${target} changed while sideby merged it; run the fix again`, sofar)
-    }
-    indexLines = merged.added
+    const wrote = await addToIndex(join(dst, MEMORY_INDEX), text)
+    if (wrote.why) return fail(project, wrote.why, { ...sofar, indexLines: wrote.added })
+    indexLines = wrote.added
   }
 
   for (const x of plan)
@@ -922,9 +986,9 @@ export async function memoryFindings(ctx: MemoryDoctorContext, account: Account)
 /** The memory files an index links to (`memoryLink`); links to anything else are left out. */
 export function indexTargets(text: string): string[] {
   const out = new Set<string>()
-  for (const m of text.matchAll(/\]\(([^)\s]+)\)/g)) {
-    const link = memoryLink(m[1]!)
-    if (link) out.add(link.file)
+  for (const m of text.matchAll(LINK)) {
+    const link = memoryLink(plainTarget(m[1]!))
+    if (link) out.add(link.file.replaceAll('%23', '#'))
   }
   return [...out]
 }

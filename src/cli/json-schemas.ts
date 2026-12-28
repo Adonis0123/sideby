@@ -3908,6 +3908,126 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
     },
     { title: 'sideby memory [--dir <path>] --json' },
   ),
+  merge: Type.Object(
+    {
+      schemaVersion: Version,
+      action: Type.Literal('merge'),
+      merged: Type.Boolean({
+        description: 'False when only the plan was shown; run again with --yes (exit 10).',
+      }),
+      ref: Type.String({ description: 'The duplicate folder, as an Account ref.' }),
+      family: Str,
+      name: Str,
+      dir: Type.String({ description: 'The folder that is merged and then moved to the trash.' }),
+      into: Type.String({ description: 'The main account everything goes into.' }),
+      sessions: Type.Number({
+        description:
+          'Session transcripts of the folder; after the merge, those now in the main account under their own name.',
+      }),
+      sessionsThere: Type.Optional(
+        Type.Number({ description: 'Sessions the main account already had; after the merge.' }),
+      ),
+      projects: Type.Optional(
+        Type.Number({ description: 'Projects that hold those sessions; in the plan.' }),
+      ),
+      memory: Type.Object(
+        { projects: Type.Number(), files: Type.Number() },
+        { description: 'Memory files of its own, and how many projects have some.' },
+      ),
+      otherFiles: Type.Optional(
+        Type.Number({
+          description:
+            'Other session files it brings over (subagent records, checkpoints, plans); in the plan.',
+        }),
+      ),
+      repoint: Type.Optional(
+        Type.Object(
+          {
+            aliases: Type.Array(Str, { description: 'Short commands that will start the main account.' }),
+            ask: Type.Boolean({ description: 'Config `ask.account` names the folder.' }),
+            pinned: Type.Boolean(),
+            handoff: Type.Boolean({ description: 'A handoff order names it.' }),
+            crossOrganization: Type.Boolean({
+              description:
+                '`handoff.crossOrganization` names it: the main account may then take over from an account of another organization.',
+            }),
+          },
+          { description: 'What in the config names the folder and will name the main account; in the plan.' },
+        ),
+      ),
+      repointed: Type.Optional(
+        Type.Object(
+          {
+            aliases: Type.Array(Str),
+            ask: Type.Boolean(),
+            pinned: Type.Boolean(),
+            handoff: Type.Boolean(),
+            crossOrganization: Type.Boolean(),
+          },
+          { description: 'What now names the main account; after the merge.' },
+        ),
+      ),
+      configCleanup: Type.Array(Str, {
+        description:
+          'Config entries and caches removed with the folder: `display`, `accounts.<ref>`, `quota cache`.',
+      }),
+      ownSettings: Type.Optional(
+        Type.Array(Str, {
+          description:
+            'What the folder has of its own (not links to shared settings, not caches) that is not brought over; only the trash has it afterwards.',
+        }),
+      ),
+      fingerprint: Type.Optional(
+        Type.String({
+          description:
+            'Stands for the folders and settings the plan is about; it changes when they do. In the plan.',
+        }),
+      ),
+      notCleaned: Type.Optional(
+        Type.Array(Str, {
+          description:
+            'What could not be cleaned up after the folder had left (as in `configCleanup`, or `record`); the merge itself is done.',
+        }),
+      ),
+      appData: Type.Optional(
+        Type.String({ description: 'Desktop app data that goes to the trash too; in the plan.' }),
+      ),
+      next: Type.Optional(Type.String({ description: 'The command that does it; in the plan.' })),
+      moved: Type.Optional(
+        Type.Number({ description: 'Files now in the main account under their own name.' }),
+      ),
+      renamed: Type.Optional(
+        Type.Array(Type.Object({ from: Str, to: Str }), {
+          description:
+            'Files kept without replacing a different file of the same name in the main account, as paths inside the account folders: a transcript goes to `merged-from-<account>/` in its project folder, any other file is kept as `<name>.<account>.<ext>`.',
+        }),
+      ),
+      same: Type.Optional(
+        Type.Number({ description: 'Files the main account already held with the same content.' }),
+      ),
+      trashedTo: Type.Optional(
+        Type.String({
+          description:
+            'Where the folder went, still complete. Putting it back restores the folder; what the main account got and the changed config stay with the main account.',
+        }),
+      ),
+      appDataTrashedTo: Type.Optional(Type.String({ description: 'Where its desktop app data went.' })),
+      record: Type.Optional(
+        Type.String({
+          description:
+            "The record of this merge in sideby's state folder: what the main account got and what was changed in the config.",
+        }),
+      ),
+      resumed: Type.Optional(
+        Type.Boolean({
+          description:
+            'This run finished a merge an earlier run had to stop; its numbers are those of the whole merge.',
+        }),
+      ),
+      shellInitFiles: Type.Optional(ShellInitFiles),
+    },
+    { title: 'sideby merge <account> [--yes] --json' },
+  ),
   'memory-set': Type.Object(
     {
       schemaVersion: Version,

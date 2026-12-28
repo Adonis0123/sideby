@@ -2,11 +2,13 @@
 // Account's own memory into the Main Account.
 import assert from 'node:assert/strict'
 import {
+  appendFile,
   chmod,
   type FileHandle,
   lstat,
   readdir,
   readFile,
+  rename,
   stat,
   symlink,
   utimes,
@@ -19,6 +21,7 @@ import { claudeProjectDirName } from '../families/claude/layout.ts'
 import type { Account } from '../types.ts'
 import {
   accountMemories,
+  addToIndex,
   claudeLiveRuns,
   FOLD_STAGE,
   foldAccount,
@@ -570,6 +573,40 @@ describe('review rounds: the fold never loses or mislinks memory', () => {
     return { r, src, stage, trashed, trashedText }
   }
 
+  it('keeps what a session of the main account writes to its index while a fold adds lines (ADR-0144)', async () => {
+    const race = (before: string | null, write: (index: string) => Promise<unknown>) =>
+      withFakeHome(async (h) => {
+        const index = h.path('.claude/projects/-p/memory/MEMORY.md')
+        if (before === null) await h.write('.claude/projects/-p/memory/x.md', 'x\n')
+        else await h.write('.claude/projects/-p/memory/MEMORY.md', before)
+        let first = true
+        const made = await addToIndex(index, '- [B](b.md)\n', async () => {
+          if (first) await write(index)
+          first = false
+        })
+        assert.deepEqual(made, { added: 1 })
+        return readFile(index, 'utf8')
+      })
+    const theirs = '- [New](new.md)\n'
+    assert.equal(await race(null, (p) => writeFile(p, theirs)), `${theirs}- [B](b.md)\n`)
+    assert.equal(await race('- [A](a.md)\n', (p) => writeFile(p, theirs)), `${theirs}- [B](b.md)\n`)
+    assert.equal(await race('- [A](a.md)\n', (p) => writeFile(p, 'no break')), 'no break\n- [B](b.md)\n')
+    const replaced = await race('- [A](a.md)\n', async (p) => {
+      await writeFile(`${p}.new`, theirs)
+      await rename(`${p}.new`, p)
+    })
+    assert.equal(replaced, `${theirs}- [B](b.md)\n`)
+    await withFakeHome(async (h) => {
+      const index = await h.write('.claude/projects/-p/memory/MEMORY.md', theirs)
+      let n = 0
+      const busy = async () => {
+        if (n++ < 3) await appendFile(index, `- line ${n}\n`)
+      }
+      assert.deepEqual(await addToIndex(index, '- [B](b.md)\n', busy), { added: 1 }, 'the fourth try counts')
+      assert.equal((await readFile(index, 'utf8')).split('- [B](b.md)').length, 2)
+    })
+  })
+
   const foldWith = (h: FakeHome, change: (src: string) => Promise<unknown>) => foldHooked(h, { change })
 
   it('keeps a file written or changed after the check in the account, and trashes only the checked copies', async () => {
@@ -757,8 +794,23 @@ describe('review rounds: the fold never loses or mislinks memory', () => {
         ),
         '[x](a.work.md) [y](a.work.work.md) [z](a.work.md#h) [w](a.work.md) [o](../other/a.md) [u](https://x/a.md)',
       )
+      const kept = '[a](./a.md) [b](my%20note.md) [c](a.md#h)'
+      const same = new Map(['a.md', 'my note.md'].map((x) => [x, x]))
+      assert.equal(rewriteLinks(kept, same), kept, 'a note that keeps its name keeps its link')
+      const odd = new Map([
+        ['a.md', 'a.001.md'],
+        ['my note.md', 'my note.001.md'],
+        ['sub/n(1).md', 'sub/n(1).001.md'],
+      ])
+      assert.equal(
+        rewriteLinks(
+          `[a](a.md "t") [b](<a.md#h> 't') [c](my%20note.md) [d](my note.md) [e](<my note.md>) [f](sub/n(1).md) [g](sub/n\\(1\\).md) [h](https://x/a.md "t") (a.md)`,
+          odd,
+        ),
+        `[a](a.001.md "t") [b](a.001.md#h 't') [c](<my note.001.md>) [d](<my note.001.md>) [e](<my note.001.md>) [f](<sub/n(1).001.md>) [g](<sub/n(1).001.md>) [h](https://x/a.md "t") (a.md)`,
+      )
       assert.deepEqual(
-        indexTargets('[a](a.md#s) [b](./b.md) [c](../memory/c.md) [d](sub/d.md) [e](mailto:x)'),
+        indexTargets('[a](a.md#s "title") [b](<./b.md>) [c](../memory/c.md) [d](sub/d.md) [e](mailto:x)'),
         ['a.md', 'b.md', 'c.md'],
       )
     })

@@ -24,7 +24,8 @@ import { claudeQuotaFetch } from './quota-fetch.ts'
 import { readClaudeTuning } from './tuning.ts'
 import { readClaudeUsage } from './usage.ts'
 
-const LINKED = [
+/** ADR-0144: what a user sets up in an Account folder; `sideby new` links each to the Main Account's. */
+export const LINKED = [
   'settings.json',
   'settings.local.json',
   'skills',

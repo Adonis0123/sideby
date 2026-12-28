@@ -115,6 +115,7 @@ import {
   resumeCommandFor,
   sessionCopyText,
 } from '../core/live-sessions.ts'
+import { MergeError } from '../core/merge.ts'
 import { listMessages, type MessageReceipt, sendMessage } from '../core/messages.ts'
 import { type AccountModel, accountModel, setAccountModel } from '../core/model-choice.ts'
 import {
@@ -4556,6 +4557,63 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
               ? { appDataTrashedTo: tildify(removed.appDataTrashedTo, rt.paths.home) }
               : {}),
           },
+        }
+      },
+    },
+    // ADR-0144 (spec §3.66): the plan without `confirm`, the merge with it; paths are shown from `~`.
+    '/api/accounts/merge': {
+      async run(body) {
+        const ref = optString(body, 'ref')
+        if (!ref) throw new HttpError(400, '"ref" is required')
+        const rt = await getRuntime()
+        const home = rt.paths.home
+        const short = (text: string) => text.split(`${home}/`).join('~/')
+        if (!optBool(body, 'confirm')) {
+          const plan = await rt.mergeAccountPlan(ref)
+          return {
+            plan: {
+              ...plan,
+              dir: tildify(plan.dir, home),
+              ...(plan.appData ? { appData: tildify(plan.appData, home) } : {}),
+              ...(plan.blocked
+                ? {
+                    blocked: {
+                      ...plan.blocked,
+                      message: short(plan.blocked.message),
+                      ...(plan.blocked.path ? { path: tildify(plan.blocked.path, home) } : {}),
+                    },
+                  }
+                : {}),
+            },
+          }
+        }
+        try {
+          // WHY: the user confirms the plan they saw; the folder or the config may be another one since.
+          const fingerprint = optString(body, 'fingerprint')
+          if (!fingerprint) throw new HttpError(400, '"fingerprint" of the plan is required')
+          const merged = await rt.mergeAccount(ref, { fingerprint })
+          return {
+            merged: {
+              ...merged,
+              dir: tildify(merged.dir, home),
+              trashedTo: tildify(merged.trashedTo, home),
+              record: tildify(merged.record, home),
+              ...(merged.shellInitFiles
+                ? {
+                    shellInitFiles: merged.shellInitFiles.map((f) =>
+                      f.message ? { ...f, message: short(f.message) } : f,
+                    ),
+                  }
+                : {}),
+              ...(merged.appDataTrashedTo
+                ? { appDataTrashedTo: tildify(merged.appDataTrashedTo, home) }
+                : {}),
+            },
+          }
+        } catch (err) {
+          if (err instanceof MergeError && err.detail) throw new HttpError(400, short(err.detail), err.code)
+          if (err instanceof UserError) throw new HttpError(400, short(err.message), err.code)
+          throw err
         }
       },
     },

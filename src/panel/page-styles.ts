@@ -307,6 +307,15 @@ code, .mono { font-family: var(--mono); font-size: 12px; }
 .login-dir .ld-name .name { font-weight: 600; }
 .login-dir .usage { justify-content: flex-start; }
 .login-dir .btn .ic { width: 13px; height: 13px; }
+.login-dir .ld-links { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.mg-body { min-height: 236px; }
+.mg-list { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); }
+.mg-dup { padding: 8px 12px; }
+.mg-dup + .mg-dup { border-top: 1px solid var(--border); }
+.mg-dup-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.mg-dup-head .name { font-weight: 600; }
+.mg-dup-head .mg-go { margin-left: auto; }
+.mg-dup p { margin: 4px 0 0; }
 /* The arrange mode (spec §3.25): a bar over the list, short rows, grips, up and down, pin. Drag only here. */
 .arrange-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; padding: 8px 12px 8px 16px; border: 1px solid var(--primary-border); border-radius: var(--radius-xl); background: var(--accent-soft); color: var(--text); }
 .arrange-text { display: inline-flex; align-items: center; gap: 8px; }
@@ -1159,6 +1168,7 @@ ${UI_CSS}
   .login-dir { grid-template-columns: minmax(0, 1fr) auto auto; column-gap: 16px; row-gap: 8px; }
   .login-dir .usage, .login-dir .health { display: none; }
   .login-dir .ld-other { grid-column: 1 / -1; order: 1; }
+  .login-dir .ld-links { flex-direction: row; gap: 16px; }
   .grid { grid-template-columns: 1fr; }
   .panel { padding: 16px; }
   .dlg-head { padding: 16px 16px 4px; } .dlg-body { padding: 12px 16px 16px; } .dlg-foot { padding: 12px 16px; flex-wrap: wrap; }

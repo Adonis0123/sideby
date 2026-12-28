@@ -1,0 +1,334 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sideby/merge.json",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "action",
+    "merged",
+    "ref",
+    "family",
+    "name",
+    "dir",
+    "into",
+    "sessions",
+    "memory",
+    "configCleanup"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "action": {
+      "type": "string",
+      "const": "merge"
+    },
+    "merged": {
+      "type": "boolean",
+      "description": "False when only the plan was shown; run again with --yes (exit 10)."
+    },
+    "ref": {
+      "type": "string",
+      "description": "The duplicate folder, as an Account ref."
+    },
+    "family": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "dir": {
+      "type": "string",
+      "description": "The folder that is merged and then moved to the trash."
+    },
+    "into": {
+      "type": "string",
+      "description": "The main account everything goes into."
+    },
+    "sessions": {
+      "type": "number",
+      "description": "Session transcripts of the folder; after the merge, those now in the main account under their own name."
+    },
+    "sessionsThere": {
+      "type": "number",
+      "description": "Sessions the main account already had; after the merge."
+    },
+    "projects": {
+      "type": "number",
+      "description": "Projects that hold those sessions; in the plan."
+    },
+    "memory": {
+      "type": "object",
+      "required": [
+        "projects",
+        "files"
+      ],
+      "properties": {
+        "projects": {
+          "type": "number"
+        },
+        "files": {
+          "type": "number"
+        }
+      },
+      "description": "Memory files of its own, and how many projects have some."
+    },
+    "otherFiles": {
+      "type": "number",
+      "description": "Other session files it brings over (subagent records, checkpoints, plans); in the plan."
+    },
+    "repoint": {
+      "type": "object",
+      "required": [
+        "aliases",
+        "ask",
+        "pinned",
+        "handoff",
+        "crossOrganization"
+      ],
+      "properties": {
+        "aliases": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Short commands that will start the main account."
+        },
+        "ask": {
+          "type": "boolean",
+          "description": "Config `ask.account` names the folder."
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "handoff": {
+          "type": "boolean",
+          "description": "A handoff order names it."
+        },
+        "crossOrganization": {
+          "type": "boolean",
+          "description": "`handoff.crossOrganization` names it: the main account may then take over from an account of another organization."
+        }
+      },
+      "description": "What in the config names the folder and will name the main account; in the plan."
+    },
+    "repointed": {
+      "type": "object",
+      "required": [
+        "aliases",
+        "ask",
+        "pinned",
+        "handoff",
+        "crossOrganization"
+      ],
+      "properties": {
+        "aliases": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "ask": {
+          "type": "boolean"
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "handoff": {
+          "type": "boolean"
+        },
+        "crossOrganization": {
+          "type": "boolean"
+        }
+      },
+      "description": "What now names the main account; after the merge."
+    },
+    "configCleanup": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Config entries and caches removed with the folder: `display`, `accounts.<ref>`, `quota cache`."
+    },
+    "ownSettings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "What the folder has of its own (not links to shared settings, not caches) that is not brought over; only the trash has it afterwards."
+    },
+    "fingerprint": {
+      "type": "string",
+      "description": "Stands for the folders and settings the plan is about; it changes when they do. In the plan."
+    },
+    "notCleaned": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "What could not be cleaned up after the folder had left (as in `configCleanup`, or `record`); the merge itself is done."
+    },
+    "appData": {
+      "type": "string",
+      "description": "Desktop app data that goes to the trash too; in the plan."
+    },
+    "next": {
+      "type": "string",
+      "description": "The command that does it; in the plan."
+    },
+    "moved": {
+      "type": "number",
+      "description": "Files now in the main account under their own name."
+    },
+    "renamed": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "from",
+          "to"
+        ],
+        "properties": {
+          "from": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "Files kept without replacing a different file of the same name in the main account, as paths inside the account folders: a transcript goes to `merged-from-<account>/` in its project folder, any other file is kept as `<name>.<account>.<ext>`."
+    },
+    "same": {
+      "type": "number",
+      "description": "Files the main account already held with the same content."
+    },
+    "trashedTo": {
+      "type": "string",
+      "description": "Where the folder went, still complete. Putting it back restores the folder; what the main account got and the changed config stay with the main account."
+    },
+    "appDataTrashedTo": {
+      "type": "string",
+      "description": "Where its desktop app data went."
+    },
+    "record": {
+      "type": "string",
+      "description": "The record of this merge in sideby's state folder: what the main account got and what was changed in the config."
+    },
+    "resumed": {
+      "type": "boolean",
+      "description": "This run finished a merge an earlier run had to stop; its numbers are those of the whole merge."
+    },
+    "shellInitFiles": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "shell",
+          "path",
+          "ok"
+        ],
+        "properties": {
+          "shell": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "zsh"
+              },
+              {
+                "type": "string",
+                "const": "bash"
+              }
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "action": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "written"
+              },
+              {
+                "type": "string",
+                "const": "unchanged"
+              }
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "One entry per config `shellInitFile`, rewritten after the change."
+    },
+    "_notice": {
+      "type": "object",
+      "properties": {
+        "update": {
+          "type": "object",
+          "required": [
+            "current",
+            "latest",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "current": {
+              "type": "string"
+            },
+            "latest": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "Run it after the user agrees: it shows the plan and exits 10; then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        },
+        "skill": {
+          "type": "object",
+          "required": [
+            "installed",
+            "current",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "installed": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The skill's version; null when it has none."
+            },
+            "current": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "`sideby update`, which updates the skill with sideby: run it after the user agrees; it shows the plan and exits 10, then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "description": "Not the answer to the task: mention it briefly afterwards and offer to update."
+    }
+  },
+  "title": "sideby merge <account> [--yes] --json"
+}

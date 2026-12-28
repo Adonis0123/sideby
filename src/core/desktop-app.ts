@@ -474,6 +474,19 @@ export async function desktopStatuses(
   return out
 }
 
+/** ADR-0144: whether the Account's desktop app runs; throws where the running programs cannot be listed. */
+export async function desktopAppRuns(rt: Runtime, account: Account): Promise<boolean> {
+  const deps = depsFor(rt)
+  if (deps.platform !== 'darwin' || !desktopAppOf(rt.plugins, account.family)) return false
+  const app = await findApp(desktopDef(account.family)!, deps, { spotlight: true })
+  const procs = await processes(deps)
+  if (!procs) throw new Error('the running programs could not be listed')
+  if (app && instanceOf(app, account.isMain ? null : appDataDir(rt.paths.home, account), procs)) return true
+  // WHY: another copy of the app may run, or one sideby cannot find; its App Data on a command line tells.
+  const flag = `--user-data-dir=${appDataDir(rt.paths.home, account)}`
+  return !account.isMain && procs.some((p) => `${p.command} `.replaceAll('/ ', ' ').includes(`${flag} `))
+}
+
 /**
  * Adds `desktopApp` to each status whose Account has one, for `sideby list` and the Panel. The process listing runs
  * while `statuses` is still being built; the order of the statuses is kept.

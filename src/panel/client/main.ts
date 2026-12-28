@@ -1682,6 +1682,7 @@ function accountMenu(a, anchor, others = undefined) {
         ...dirItems(m),
         ...dirTools(m),
         rm ? '-' : null,
+        mergeItem(m),
         rm,
       ],
     }
@@ -1710,6 +1711,7 @@ function accountMenu(a, anchor, others = undefined) {
     ...dirTools(a),
     likeItem(a),
     rm ? '-' : null,
+    mergeItem(a),
     rm,
     ...(dirs.length ? ['-', { header: t('menu.groupOtherDirs') }, ...dirs.map((d) => d.item)] : []),
   ]
@@ -4772,7 +4774,9 @@ function loginDetail(ms) {
               icon('terminal'),
               t('login.copyRun'),
             ),
-            useOtherButton(m),
+            canMerge(m)
+              ? h('span', { class: 'ld-other ld-links' }, useOtherButton(m), mergeButton(m))
+              : useOtherButton(m),
             moreButton(m),
           ),
           (anchor) => accountMenu(m, anchor),
@@ -4790,6 +4794,8 @@ function sameLoginNote(a) {
     t('acct.sameLogin', { names }),
     ' ',
     useOtherButton(a),
+    ' ',
+    mergeButton(a),
   )
 }
 // Gives one directory of a Same Login a login of its own (spec §3.21 "换个账号登录"): its sign-in, in a terminal.
@@ -6233,6 +6239,468 @@ function renderRemoveAccount() {
     ),
   ]
   setKids(dlg.el, dialogFrame(t('remove.title', { ref: a.ref }), a.family, body, foot))
+}
+
+// ADR-0144 (spec §3.66): a Claude folder signed in as the same login as main can be folded into main. The dialog
+// shows the plan before anything moves, the reason when it cannot be done, and what happened afterwards.
+function canMerge(a) {
+  return (
+    !BOOT.readOnly && a.family === 'claude' && !a.isMain && (a.sameLogin || []).includes(a.family + ':main')
+  )
+}
+function mergeItem(a) {
+  if (!canMerge(a)) return null
+  return { icon: 'swap', label: t('merge.menu'), title: t('merge.menuHint'), run: () => openMergeAccount(a) }
+}
+function mergeButton(a) {
+  if (!canMerge(a)) return null
+  return h(
+    'button',
+    {
+      class: 'link-btn small',
+      type: 'button',
+      'data-key': 'merge-' + a.ref,
+      title: t('merge.menuHint'),
+      onclick: (e) => {
+        e.stopPropagation()
+        openMergeAccount(a)
+      },
+    },
+    t('merge.menu'),
+  )
+}
+const mgState = {
+  account: null,
+  loading: false,
+  busy: false,
+  plan: null,
+  error: null,
+  detail: null,
+  done: null,
+  changed: false,
+  asked: 0,
+}
+function openMergeAccount(a) {
+  Object.assign(mgState, {
+    account: a,
+    loading: true,
+    changed: false,
+    busy: false,
+    plan: null,
+    error: null,
+    detail: null,
+    done: null,
+  })
+  showDialog('merge')
+  dlg.onClose = () => {
+    const into = mgState.done?.into
+    const row = () =>
+      into ? document.querySelector('#accounts [data-ref="' + CSS.escape(into) + '"]') : null
+    const from = row()?.getBoundingClientRect().height
+    Object.assign(mgState, {
+      account: null,
+      loading: false,
+      busy: false,
+      plan: null,
+      error: null,
+      detail: null,
+      done: null,
+    })
+    // WHY: rows skip background renders while a dialog is open; a merged folder leaves the list as the dialog closes,
+    // and the row it was under eases to its new height instead of jumping.
+    renderAccounts()
+    const el = row()
+    if (from && el instanceof HTMLElement && moving()) ease(el, from, [], [], 1, () => {})
+  }
+  renderMergeAccount()
+  loadMergePlan()
+}
+async function loadMergePlan() {
+  const a = mgState.account
+  if (!a) return
+  mgState.loading = true
+  mgState.error = null
+  mgState.detail = null
+  renderMergeAccount()
+  // WHY: the dialog may be closed and opened again for the same folder while an older answer is on its way.
+  const asked = ++mgState.asked
+  const mine = () => mgState.account === a && mgState.asked === asked
+  try {
+    const r = await api('/api/accounts/merge', { ref: a.ref, confirm: false })
+    if (mine()) mgState.plan = r.plan
+  } catch (e) {
+    if (mine()) mgState.error = e.message
+  } finally {
+    if (mine()) {
+      mgState.loading = false
+      renderMergeAccount()
+    }
+  }
+}
+async function confirmMergeAccount() {
+  const a = mgState.account
+  if (!a || mgState.busy || mgState.loading || !mgState.plan || mgState.plan.blocked) return
+  mgState.busy = true
+  dlg.busy = true
+  renderMergeAccount()
+  mgState.changed = false
+  let refused = false
+  let changed = false
+  try {
+    const r = await api('/api/accounts/merge', {
+      ref: a.ref,
+      confirm: true,
+      fingerprint: mgState.plan.fingerprint,
+    })
+    mgState.done = r.merged
+  } catch (e) {
+    const stopped = Boolean(e.code?.startsWith('merge-incomplete'))
+    const said = stopped || e.code === 'merge-busy'
+    mgState.error = said ? t('merge.why.' + e.code, { name: a.name }) : e.message
+    mgState.detail = stopped ? e.message : null
+    refused = Boolean(e.code) && !said
+    changed = e.code === 'merge-changed'
+  }
+  mgState.busy = false
+  dlg.busy = false
+  // WHY: a refusal met only at the merge (a session started since the plan) is shown as the plan shows it, in the
+  // page's language; the server's sentence is the CLI's and stays only when the new plan no longer says why.
+  if (refused) {
+    const why = mgState.error
+    await loadMergePlan()
+    if (changed) mgState.changed = mgState.account === a
+    else if (mgState.account === a && mgState.plan && !mgState.plan.blocked && !mgState.error)
+      mgState.error = why
+  }
+  renderMergeAccount()
+  load({ silent: true })
+}
+// ADR-0144: the config entries the plan names, in words; one this page does not know is shown as sideby names it.
+function mergeCleaned(entry) {
+  if (entry === 'display') return t('merge.clean.display')
+  if (entry === 'quota cache') return t('merge.clean.quota')
+  return entry.startsWith('accounts.') ? t('merge.clean.args') : entry
+}
+// ADR-0144: the system trash has no path, so sideby answers with these words; the page says them in its language.
+function mergePlace(to) {
+  return to === 'the trash' ? t('merge.inTrash') : to
+}
+function mergeAlso(r) {
+  const keys = ['ask', 'pinned', 'handoff', 'crossOrganization'].filter((k) => r[k])
+  return keys.map((k) => t('merge.also.' + k)).join(t('merge.sep'))
+}
+function mergeRow(key, value) {
+  return h('div', { class: 'rm-row' }, h('span', { class: 'rm-k' }, key), h('span', null, value))
+}
+function renderMergeAccount() {
+  const a = mgState.account
+  if (!a) return
+  const p = mgState.plan
+  const d = mgState.done
+  const body = []
+  if (d) {
+    body.push(
+      h(
+        'p',
+        null,
+        d.resumed ? t('merge.done.resumed', { name: a.name }) : tn('merge.done.sessions', d.sessions),
+      ),
+    )
+    const notes = []
+    if (d.sessionsThere) notes.push(tn('merge.done.there', d.sessionsThere))
+    if (d.memory.files) notes.push(tn('merge.done.memory', d.memory.projects))
+    if (d.renamed.length)
+      notes.push(
+        tn('merge.done.renamed', d.renamed.length, {
+          names:
+            d.renamed
+              .slice(0, 2)
+              .map((x) => x.to)
+              .join(t('merge.sep')) + (d.renamed.length > 2 ? t('merge.sep') + '…' : ''),
+        }),
+      )
+    if (d.repointed.aliases.length)
+      notes.push(t('merge.done.aliases', { names: d.repointed.aliases.join(t('merge.sep')) }))
+    const also = mergeAlso(d.repointed)
+    if (also) notes.push(t('merge.done.also', { what: also }))
+    const left = (d.notCleaned || []).filter((x) => x !== 'record')
+    if (left.length)
+      notes.push(
+        t('merge.done.notCleaned', { what: left.map(mergeCleaned).join(t('merge.sep')), name: a.name }),
+      )
+    const shells = (d.shellInitFiles || []).filter((f) => !f.ok)
+    if (shells.length)
+      notes.push(t('merge.done.shell', { why: shells.map((f) => f.message).join(t('merge.sep')) }))
+    notes.push(t('merge.done.trash', { to: mergePlace(d.trashedTo) }))
+    if (d.appDataTrashedTo) notes.push(t('merge.done.appData', { to: mergePlace(d.appDataTrashedTo) }))
+    notes.push(
+      t(d.notCleaned?.includes('record') ? 'merge.done.recordCut' : 'merge.done.record', { file: d.record }),
+    )
+    if (d.ownSettings) notes.push(t('merge.done.own', { names: d.ownSettings.join(t('merge.sep')) }))
+    notes.push(t('merge.done.undo'))
+    body.push(
+      h(
+        'ul',
+        { class: 'pr-notes' },
+        notes.map((n) => h('li', null, n)),
+      ),
+    )
+  } else if (mgState.loading) {
+    body.push(h('p', { class: 'muted' }, spinner(), ' ', t('merge.loading')))
+  } else if (mgState.error) {
+    body.push(h('p', { class: 'note-fail-text', role: 'alert' }, mgState.error))
+    if (mgState.detail) body.push(h('p', { class: 'muted' }, t('merge.stoppedAt', { why: mgState.detail })))
+  } else if (p) {
+    if (mgState.changed && !p.blocked)
+      body.push(h('p', { class: 'note-fail-text', role: 'alert' }, t('merge.changed')))
+    if (!p.blocked) body.push(h('p', { class: 'muted' }, t('merge.intro', { name: a.name })))
+    else {
+      const key = 'merge.why.' + p.blocked.code
+      const vars = { name: a.name, path: p.blocked.path || '', n: p.blocked.count || 1 }
+      const why = key === 'merge.why.live-sessions' ? tn(key, vars.n, vars) : t(key, vars)
+      body.push(h('p', { class: 'note-fail-text', role: 'alert' }, why === key ? p.blocked.message : why))
+    }
+  }
+  // WHY: a plan refused before the folder was read carries no counts; its rows would say there is nothing to move.
+  if (p && !p.blocked && !d && !mgState.loading && !mgState.error) {
+    const moves = [
+      p.sessions ? tn('merge.sessions', p.sessions) : '',
+      p.memory.files ? tn('merge.memory', p.memory.projects) : '',
+      p.otherFiles ? tn('merge.files', p.otherFiles) : '',
+    ].filter(Boolean)
+    const also = mergeAlso(p.repoint)
+    const rows = [mergeRow(t('merge.moves'), moves.length ? moves.join(t('merge.sep')) : t('merge.nothing'))]
+    if (p.repoint.aliases.length)
+      rows.push(
+        mergeRow(
+          t('merge.aliases'),
+          t('merge.aliasesNote', { names: p.repoint.aliases.join(t('merge.sep')) }),
+        ),
+      )
+    if (also) rows.push(mergeRow(t('merge.also'), also))
+    rows.push(mergeRow(t('merge.trash'), tx('merge.trashNote', { dir: h('code', { class: 'mono' }, p.dir) })))
+    if (p.ownSettings)
+      rows.push(mergeRow(t('merge.own'), t('merge.ownNote', { names: p.ownSettings.join(t('merge.sep')) })))
+    if (p.appData)
+      rows.push(
+        mergeRow(
+          t('merge.appData'),
+          tx('merge.appDataNote', { dir: h('code', { class: 'mono' }, p.appData) }),
+        ),
+      )
+    if (p.configCleanup?.length)
+      rows.push(mergeRow(t('merge.cleanup'), p.configCleanup.map(mergeCleaned).join(t('merge.sep'))))
+    body.push(h('div', { class: 'rm-list' }, rows))
+    body.push(h('p', { class: 'muted small' }, t('merge.safe')))
+    body.push(h('p', { class: 'muted small' }, t('merge.undo')))
+  }
+  const foot = d
+    ? [
+        h(
+          'button',
+          { class: 'btn btn-primary', type: 'button', onclick: () => dlg.el.close() },
+          t('merge.close'),
+        ),
+      ]
+    : [
+        h(
+          'button',
+          { class: 'btn', type: 'button', disabled: mgState.busy, onclick: () => dlg.el.close() },
+          t('btn.cancel'),
+        ),
+        mgState.error || p?.blocked
+          ? h('button', { class: 'btn', type: 'button', onclick: loadMergePlan }, t('merge.retry'))
+          : h(
+              'button',
+              {
+                class: 'btn btn-primary',
+                type: 'button',
+                disabled: mgState.loading || mgState.busy || !p,
+                onclick: confirmMergeAccount,
+              },
+              mgState.busy ? spinner() : null,
+              t(mgState.busy ? 'merge.busy' : 'merge.yes'),
+            ),
+      ]
+  const was = dlg.el.querySelector('.mg-body')?.offsetHeight
+  setKids(
+    dlg.el,
+    dialogFrame(
+      d ? t('merge.doneTitle') : t('merge.title', { name: a.name }),
+      a.family,
+      h('div', { class: 'mg-body' }, body),
+      foot,
+    ),
+  )
+  // ADR-0144: how much there is to show is known only once the folder was read, so the dialog grows to it.
+  const now = dlg.el.querySelector('.mg-body')
+  if (was && now && was !== now.offsetHeight && moving())
+    now.animate(
+      [
+        { height: was + 'px', overflow: 'hidden' },
+        { height: now.offsetHeight + 'px', overflow: 'hidden' },
+      ],
+      { duration: 180, easing: 'ease-in-out' },
+    )
+}
+// ADR-0144: every folder that is a second copy of a login, where the user can merge it or read why not; and the
+// place that says there is none.
+function duplicateFolders() {
+  return (S.state?.accounts || []).filter((a) => !a.isMain && (a.sameLogin || []).length)
+}
+// WHY: Settings draws from the state, and a folder that was merged or removed is no longer in it. Its row stays for
+// one more draw, built again from what was drawn, while it shrinks away as the Sessions banner does (180 ms, none
+// under reduced motion); a row that is new while the section is open grows in the same way.
+const mgRows = { drawn: new Map(), leaving: new Set(), live: false, hooked: false }
+function mergeRowView(a) {
+  const names = a.sameLogin.map(refName).join(', ')
+  const can = canMerge(a)
+  let why = null
+  if (a.family !== 'claude') why = t('mg.otherHost', { host: famTitle(a) })
+  else if (!can && !BOOT.readOnly) why = t('mg.notMain', { names })
+  return { a, ref: a.ref, names, can, why }
+}
+function mergeRowsShown() {
+  const views = duplicateFolders().map(mergeRowView)
+  const open = dlg.kind === 'settings' && Boolean(dlg.el?.open)
+  const live = mgRows.live && open && moving()
+  mgRows.live = open && prefs.setSec === 'merge'
+  if (mgRows.live && !mgRows.hooked) {
+    mgRows.hooked = true
+    dlg.el.addEventListener(
+      'close',
+      () => {
+        mgRows.live = false
+        mgRows.hooked = false
+      },
+      { once: true },
+    )
+  }
+  const pane = live ? dlg.el.querySelector('#set-pane') : null
+  const refOf = (el) => el.getAttribute('data-ref')
+  const shown = pane ? [...pane.querySelectorAll('.mg-dup[data-ref]')] : []
+  if (!pane) {
+    mgRows.leaving.clear()
+    mgRows.drawn = new Map(views.map((v) => [v.ref, v]))
+    return views
+  }
+  const now = new Map(views.map((v) => [v.ref, v]))
+  const had = shown.map(refOf)
+  const going = shown.filter((el) => !now.has(refOf(el)) && mgRows.drawn.has(refOf(el)))
+  const fresh = going.filter((el) => !mgRows.leaving.has(refOf(el)))
+  if (fresh.length) {
+    const refs = fresh.map(refOf)
+    for (const r of refs) mgRows.leaving.add(r)
+    // WHY: the list itself folds away only when nothing takes the place of its rows; it is kept across draws.
+    const all = going.length === shown.length && !views.length
+    const out = all
+      ? [shown[0].closest('.mg-list'), pane.querySelector('[data-key="mg-ask"]')?.parentElement].filter(
+          Boolean,
+        )
+      : fresh
+    for (const el of out)
+      el.animate(bannerFrames(el).reverse(), { duration: 180, easing: 'ease-in-out', fill: 'forwards' })
+    setTimeout(() => {
+      for (const r of refs) {
+        mgRows.leaving.delete(r)
+        mgRows.drawn.delete(r)
+      }
+      refreshSettings()
+      const none = all && mgRows.live ? dlg.el.querySelector('#set-pane [data-key="mg-none"]') : null
+      if (!none) return
+      none.classList.add('fade-in')
+      none.addEventListener('animationend', () => none.classList.remove('fade-in'), { once: true })
+    }, 180)
+  }
+  if (views.length)
+    for (const el of [
+      shown[0]?.closest('.mg-list'),
+      pane.querySelector('[data-key="mg-ask"]')?.parentElement,
+    ])
+      for (const anim of el?.getAnimations() || [])
+        if (anim.effect?.getTiming().fill === 'forwards') anim.cancel()
+  const kept = had
+    .map((r) => now.get(r) || (mgRows.leaving.has(r) ? mgRows.drawn.get(r) : null))
+    .filter(Boolean)
+  const coming = views.filter((v) => !had.includes(v.ref))
+  if (coming.length)
+    setTimeout(() => {
+      if (!mgRows.live) return
+      const rows = coming
+        .map((v) => dlg.el.querySelector('#set-pane .mg-dup[data-ref="' + CSS.escape(v.ref) + '"]'))
+        .filter(Boolean)
+      const els = had.length ? rows : [rows[0]?.closest('.mg-list')].filter(Boolean)
+      for (const el of els) el.animate(bannerFrames(el), { duration: 180, easing: 'ease-out' })
+    }, 0)
+  for (const v of views) mgRows.drawn.set(v.ref, v)
+  return [...kept, ...coming]
+}
+function mergeItems() {
+  const rows = mergeRowsShown()
+  const out = []
+  if (!rows.length) out.push(fm('merge', h('p', { class: 'muted', 'data-key': 'mg-none' }, t('mg.none'))))
+  else
+    out.push(
+      fm(
+        'merge',
+        h(
+          'div',
+          { class: 'mg-list', role: 'list', 'data-patch': '' },
+          rows.map(({ a, names, can, why }) =>
+            h(
+              'div',
+              {
+                class: 'mg-dup',
+                role: 'listitem',
+                'data-ref': a.ref,
+                'data-key': 'mg-' + a.ref,
+                'data-patch': '',
+              },
+              h(
+                'div',
+                { class: 'mg-dup-head', 'data-patch': '' },
+                badge(a.family, 'sm'),
+                h('span', { class: 'name' }, a.name),
+                (a.aliases || []).slice(0, 2).map((x) => h('span', { class: 'tag tag-alias' }, x)),
+                h('span', { class: 'muted small' }, t('mg.same', { names })),
+                can
+                  ? h(
+                      'button',
+                      {
+                        class: 'btn btn-sm mg-go',
+                        type: 'button',
+                        onclick: () => {
+                          if (!mgRows.leaving.has(a.ref)) openMergeAccount(a)
+                        },
+                      },
+                      t('merge.menu'),
+                    )
+                  : null,
+              ),
+              why ? h('p', { class: 'muted small' }, why) : null,
+            ),
+          ),
+        ),
+      ),
+    )
+  if (!BOOT.readOnly && !askBridged(BOOT, window) && rows.some((v) => v.can))
+    out.push(
+      h(
+        'p',
+        { class: 'small' },
+        h(
+          'button',
+          {
+            class: 'link-btn small',
+            type: 'button',
+            'data-key': 'mg-ask',
+            onclick: () => openAsk({ text: t('ai.ask.merge') }),
+          },
+          t('adv.ask'),
+        ),
+      ),
+    )
+  return out
 }
 
 // The arrange mode: the only place to drag (spec §3.25). It starts from the order on screen, saves each move at
@@ -20885,6 +21353,13 @@ function famTitleOf(fam) {
 }
 // One header button opens the settings; settingsSections() lists the sections that have something to show
 // right now, and the button hides when none do. A dot on it says Remote Control starts by itself, so that state stays visible after its banner is gone.
+// ADR-0144: the section has something to say once a tool that can hold duplicates has two folders.
+function mergeSectionShown() {
+  const list = S.state?.accounts || []
+  // WHY: the section stays while the user looks at it, so the last folder can leave and the page says there is none.
+  if (mgRows.live) return true
+  return ['claude', 'codex', 'grok'].some((f) => list.filter((a) => a.family === f).length > 1)
+}
 function settingsSections() {
   const out = []
   if (!LANG_FIXED) out.push('lang')
@@ -20902,6 +21377,7 @@ function settingsSections() {
   if (S.state?.trust) out.push('trust')
   if (S.state?.memory) out.push('memory')
   if (S.state?.skillScopes) out.push('scopes')
+  if (mergeSectionShown()) out.push('merge')
   return out
 }
 function renderSettingsButton() {
@@ -21230,6 +21706,12 @@ function settingsGroups(leave) {
       title: t('sk.title'),
       items: secs.includes('scopes') ? scopesItems() : [],
       foot: t('sk.hint'),
+    },
+    {
+      id: 'merge',
+      title: t('mg.title'),
+      items: secs.includes('merge') ? mergeItems() : [],
+      foot: t('mg.hint'),
     },
     { id: 'network', title: t('net.title'), items: netItems, foot: t('net.hint') },
     { id: 'ai', title: t('set.g.ai'), items: ai, foot: t('set.aiHint') },
@@ -22625,6 +23107,7 @@ const AI_ASKS = [
   'ai.ask.trust',
   'ai.ask.speed',
   'ai.ask.memory',
+  'ai.ask.merge',
   'ai.ask.skillsAdvice',
   'ai.ask.skillsManual',
   'ai.ask.skillsUntried',

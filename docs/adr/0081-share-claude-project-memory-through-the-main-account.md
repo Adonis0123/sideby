@@ -46,6 +46,7 @@ Ways to share:
 ## Consequences
 
 - A user who turns it on sees one memory per Project in every Claude Account that sideby starts. Sessions started with plain `claude` or by an app that picks the Account itself write their own copy until the next Doctor Fix.
+- (ADR-0144, 2026-12-28: the Fix itself adds its lines to an index that is there by appending, not by replacing the file, so it no longer drops a line a session of the Main Account writes at that moment.)
 - Two Accounts writing the same Project at once can overwrite `MEMORY.md`; Doctor's index check finds the damage, it does not prevent it.
 - The folder name follows Claude Code's current rule. If Claude Code changes it, the mismatch warning fires and the derivation must follow. Re-check the probe above with new Claude Code releases, together with anthropics/claude-code#108770: if linked memory paths stop being denied, a link would also cover sessions sideby did not start.
 - Preferences that apply to every Project still land in one Project's memory. Promoting them into the shared rules file is outside sideby.

@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path'
 import { type Static, Type } from 'typebox'
 import { Value } from 'typebox/value'
 import { RENAMED_THEMES } from '../panel/themes.ts'
+import type { Account } from '../types.ts'
 import { UserError } from './errors.ts'
 import { lstatOrNull, parseJsonSafely, realpathOrNull, sha256, writeIfUnchanged } from './fs-safe.ts'
 import { isPlainObject as isObj } from './leaf-util.ts'
@@ -1603,6 +1604,111 @@ export async function addConfigAlias(
     return null
   })
   return { status, aliases }
+}
+
+/** ADR-0144: what the config said about an Account before it was pointed at another one; nothing when it named it nowhere. */
+export interface RepointedConfig {
+  /** Each Alias that started the Account, with the target it had (never its arguments). */
+  aliases: Record<string, string>
+  ask?: string
+  pinned?: string[]
+  handoff?: { crossOrganization?: string[]; orders?: Record<string, string[]> }
+  /** What only described the Account and was dropped: its place in the lists, and the names of the options in its own
+   * `accounts` entry (never their values, which are free text). */
+  dropped?: { accounts?: string[]; hidden?: string[]; settings?: string[] }
+}
+
+/**
+ * ADR-0144: points everything in the config that names the Account `from` at `to`, in one write of the file as it is
+ * now. `names` says whether a saved target means `from`; an Alias keeps its arguments. `before` gets what the file
+ * said and runs before the write; the write is refused when the file changed since it was read. Without `before`,
+ * nothing is written. What only describes `from` stays (`dropConfigAccount`).
+ */
+export async function repointConfigAccount(
+  file: string,
+  from: Account,
+  to: Account,
+  names: (target: string) => boolean,
+  before?: (was: RepointedConfig) => Promise<void>,
+): Promise<RepointedConfig> {
+  const { target, raw, data } = await readConfigForEdit(file, 'run the command')
+  const was: RepointedConfig = { aliases: {} }
+  if (raw === null) return was
+  const next = structuredClone(data) as Config & Record<string, unknown>
+  for (const [name, value] of Object.entries(next.aliases ?? {})) {
+    if (!names(aliasAccount(value))) continue
+    was.aliases[name] = aliasAccount(value)
+    next.aliases![name] = typeof value === 'string' ? to.ref : { ...value, account: to.ref }
+  }
+  // WHY: read as Auto Handoff reads these lists (`refOf` in `handoff-select.ts`): a short command, else a full ref. A
+  // bare account name means nothing there, and must not start to mean the Main Account.
+  const means = (x: string) =>
+    Object.hasOwn(next.aliases ?? {}, x) ? Object.hasOwn(was.aliases, x) : x === from.ref
+  const swap = (list: string[], is: (x: string) => boolean, into: string) => [
+    ...new Set(list.map((x) => (is(x) ? into : x))),
+  ]
+  // WHY: AI Tasks compare this with an Account's full ref, so a short command here is written as one.
+  const ask = next.ask?.account
+  if (ask && (Object.hasOwn(next.aliases ?? {}, ask) ? Object.hasOwn(was.aliases, ask) : names(ask))) {
+    was.ask = ask
+    next.ask!.account = to.ref
+  }
+  const d = next.display
+  const own = (x: string) => x === from.name
+  const pinned = d?.pinned?.[from.family]
+  if (pinned?.some(own)) {
+    was.pinned = [...pinned]
+    d!.pinned![from.family] = swap(pinned, own, to.name)
+  }
+  const h = next.handoff
+  if (h?.crossOrganization?.some(means)) {
+    was.handoff = { crossOrganization: [...h.crossOrganization] }
+    h.crossOrganization = swap(h.crossOrganization, means, to.ref)
+  }
+  for (const [id, f] of Object.entries(h?.families ?? {})) {
+    if (!f.order?.some(means)) continue
+    was.handoff = { ...was.handoff, orders: { ...was.handoff?.orders, [id]: [...f.order] } }
+    f.order = swap(f.order, means, to.ref)
+  }
+  if (!before) return was
+  await before(was)
+  if (JSON.stringify(next) !== JSON.stringify(data)) await writeConfigFile(file, target, raw, next)
+  return was
+}
+
+/**
+ * ADR-0144: drops what only describes the Account `from` (its place in the lists, its own `accounts` entry), in one
+ * write, for when its folder is gone: until then it is an Account that may be started again. `may` is asked
+ * right before the write: an Account made again under that name, or a setting nobody confirmed, is kept. Answers what it dropped.
+ */
+export async function dropConfigAccount(
+  file: string,
+  from: Pick<Account, 'family' | 'name' | 'ref'>,
+  may: (config: Config) => Promise<boolean>,
+): Promise<NonNullable<RepointedConfig['dropped']>> {
+  const { target, raw, data } = await readConfigForEdit(file, 'run the command')
+  const was: NonNullable<RepointedConfig['dropped']> = {}
+  if (raw === null) return was
+  const next = structuredClone(data) as Config & Record<string, unknown>
+  const d = next.display
+  for (const key of ['accounts', 'hidden'] as const) {
+    const lists = d?.[key]
+    if (!lists?.[from.family]?.includes(from.name)) continue
+    was[key] = [...lists[from.family]!]
+    const left = lists[from.family]!.filter((x) => x !== from.name)
+    if (left.length) lists[from.family] = left
+    else delete lists[from.family]
+    if (!Object.keys(lists).length) delete d![key]
+    if (!Object.keys(d!).length) delete next.display
+  }
+  if (next.accounts && Object.hasOwn(next.accounts, from.ref)) {
+    was.settings = Object.keys(next.accounts[from.ref] ?? {})
+    delete next.accounts[from.ref]
+    if (!Object.keys(next.accounts).length) delete next.accounts
+  }
+  if (!(await may(data))) return {}
+  if (Object.keys(was).length) await writeConfigFile(file, target, raw, next)
+  return was
 }
 
 /** Removes `alias` from the config file's `aliases`; `absent` when it was not there (nothing is written then). */

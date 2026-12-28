@@ -1,6 +1,6 @@
 # ADR 0016: Accounts with the Same Login share one Quota
 
-Date: 2026-10-14 · Status: accepted
+Date: 2026-10-14 · Status: accepted; its last decision line ("No directory is moved, merged or written") is reversed for one confirmed action by ADR-0144 (2026-12-27)
 
 ## Context
 
@@ -20,7 +20,7 @@ Options:
 - Quota: every member shows the group's freshest reading (latest `observedAt`), marked with the Account it was read from (`from`). Usage stays per Account: it counts each directory's own records.
 - Handoff: ranking uses the shared Quota. `sideby next`, run from an Account sideby started (`SIDEBY_ACCOUNT`), and Auto Handoff never pick an Account of the current Account's Same Login; a Handoff Order entry that names one is skipped with the reason in the output.
 - Panel: one row per Account as before, with a "Same login as …" tag; the Quota warning appears once per group, on the member the reading comes from. (Replaced by ADR-0026, 2026-10-17: a Same Login is one row in the Panel.)
-- Doctor reports nothing about it. No directory is moved, merged or written.
+- Doctor reports nothing about it. No directory is moved, merged or written. (Reversed in part by ADR-0144, 2026-12-27: sideby still never touches the directories on its own, and Doctor still reports nothing; but `sideby merge`, after the user confirms, brings the sessions and memory of a duplicate Claude folder into the Main Account and sends the folder to the trash. "Usage stays per Account" still holds: once the folder is in the trash, each file is counted once.)
 
 ## Consequences
 

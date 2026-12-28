@@ -10,7 +10,7 @@ Options considered:
 
 - Ask each terminal manager to prefix the select variable. Out of our hands, and every tool would need it.
 - Point the terminal manager at a per-Account command. A pane reopens many sessions over time; one fixed command cannot fit them all.
-- Copy or move sessions into the Main Account. Breaks "the directory is the identity" and double counts Usage (spec §3.13 already declined it).
+- Copy or move sessions into the Main Account. Breaks "the directory is the identity" and double counts Usage (spec §3.13 already declined it). (ADR-0144, 2026-12-27: this still holds for routing a resume, which copies nothing. A Same Login is the one case where it does not apply: both folders are one identity, and after `sideby merge` the duplicate folder is in the trash, so Usage counts each file once.)
 - A shell function with the Host's own name that asks sideby which Account holds the session. Works for any tool that types the bare command, needs no change in the tool, and copies nothing.
 
 ## Decision

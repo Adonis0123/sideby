@@ -82,6 +82,29 @@ Use `sideby remove <account|short command> --json` (or `sideby rm <account|short
 3. Only after the user confirms, run `sideby remove <ref> --yes --json`.
 4. Main accounts cannot be removed (sibling accounts link to them); suggest `sideby hide <ref>` instead. Accounts with a live session or running desktop app are refused until closed.
 
+## Merge a duplicate folder into the main account
+
+Two folders signed in as the same login share one quota (`sameLogin` in `sideby list --json`), so the second adds nothing. For Claude Code, `sideby merge <account|short command> --json` folds it into the main account: its sessions and project memory move there, its short commands start the main account from then on, and the folder goes to the trash.
+
+1. Run without `--yes` first. It exits 10 and prints the plan: `into` (the main account), `sessions`, `projects`, `memory`, `otherFiles`, `repoint` (`aliases`, `ask`, `pinned`, `handoff`, `crossOrganization`: what will name the main account instead), `configCleanup` (what is dropped with the folder: `display`, its settings in the account list; `accounts.<ref>`, its own start options; `quota cache`), `dir`, optional `appData` (its desktop app data, which goes to the trash too) and `next`.
+2. Tell the user in plain words what goes into the main account, which short commands will start the main account, that the main account may take over from another organization when `crossOrganization` is true, what is dropped, and that the folder (and `appData`, when there) goes to the trash. Say that there is no automatic undo (step 5), and that nothing in the main account is replaced and nothing is deleted: where both folders hold a file of the same name with different content, the main account keeps its own and the other copy is kept next to it. When the plan has `ownSettings`, tell the user these settings are not brought over and offer to copy what they still need first.
+3. Only after the user confirms, run `sideby merge <ref> --yes --json`. The answer has `merged: true`, `renamed` (files kept at another path because the main account has a different file of that name; when one is a session, tell the user the main account's copy is the one a resume opens and where the other copy is), `notCleaned` when something in sideby could not be cleaned up afterwards (the merge is done; say so), `trashedTo`, `appDataTrashedTo` when there was desktop app data, and `record` (a file in sideby's state folder that lists what the main account got and what was changed in the config).
+4. A refusal exits 1 with `code` and a message that names the next step. Pass it on; do not work around it:
+   - `not-same-login`: the folder is another login, so its sessions stay. Offer `sideby remove <ref>` only if the user wants the folder gone.
+   - `merge-family`: only Claude Code merges. For Codex or Grok Build, offer `sideby login <ref>` (another login, for the user to run) or `sideby remove <ref>`.
+   - `main-account`: name the duplicate folder, not the main account.
+   - `live-sessions`, `live-unknown`, `desktop-running`: ask the user to close that session or app, then run it again.
+   - `link`, `unreadable`: a link or odd file sits among the session files of either folder, or one cannot be read. Tell the user which path the message names; never move, delete or change it for them.
+   - `memory-index`: the main account's memory index has a second name (a hard link) or would grow past 1 MB. Tell the user which file; do not change it for them.
+   - `same-folder`, `other-disk`, `missing-dir`, `symlink-dir`: the two folders are one or nested, are on different disks, one is not there, or the folder is itself a link. Nothing was changed; pass on the step the message names and let the user do it.
+   - `merge-incomplete`: it stopped before the config changed. The folder is still there, complete, and its short commands and settings are unchanged. Until the merge is finished, usage may count its sessions for both accounts. After the cause the message names is fixed, run `sideby merge <ref> --yes --json` again to finish.
+   - `merge-incomplete-switched`: it stopped after the config changed. The short commands and settings already use the main account, and the old folder is still there, complete (it may hold a session written meanwhile, so never remove it instead). Do not change the short commands back. After the cause is fixed, run `sideby merge <ref> --yes --json` again with the ref (`claude:001`), never the short command, which now means the main account.
+   - `merge-incomplete-gone`: the old folder is no longer in its place, or cannot be read. Do not run the merge again; help the user find where it went first (the trash included).
+   - `merge-changed`: a short command or a folder changed while it ran, and nothing was changed. Show the user the new plan and ask again.
+   - `merge-busy`: another merge is running. Wait until it is done, then run it again.
+   - The run that finishes a stopped merge answers `resumed: true`; its numbers are those of the whole merge.
+5. There is no automatic undo; say so when the user asks to undo, and before they confirm. The folder in the trash is complete: put back, it is the account it was, while the main account keeps what it got and the changed settings stay (`record` lists what the short commands, `ask.account`, pin and handoff order said before). Files in both places are one file on disk: emptying the trash does not touch the main account's, overwriting files in the trash does. When the result has `ownSettings`, those are only in the trash: tell the user to copy what they need before emptying it. Never move session files between account folders by hand, and never run `sideby merge` for a folder the user did not name.
+
 ## Pause or resume a tool or account
 
 Use `sideby disable` and `sideby enable` to pause a host family's subscription accounts (or an individual account) without deleting credentials, symlinks or session history (`sideby history` stays searchable):
@@ -112,6 +135,7 @@ Use `sideby args` to set Host arguments shared by every account of a family (sto
 The full routing rows, with every example phrase and command.
 
 - **Pause or resume a tool's subscription accounts ("暂停 Claude", "pause claude subscriptions", "re-enable claude")**: `sideby disable <family|ref> [--keep <accounts>] [--all] --json`, `sideby enable <family|ref> --json`, `sideby disable --json`
+- **Merge a duplicate Claude folder of the same login into the main account ("两个目录是同一个号，合并掉", "把 cc001 并进主账号", "merge cc001 into main")**: `sideby merge <ref|alias> --json` (exits 10 with the plan; show it and ask the user), then `--yes --json`
 - **Remove a non-main account ("delete cc002", "remove claude:work", "删除这个废弃账号")**: `sideby remove <ref|alias> --json` (alias `sideby rm`, exits 10 with the plan; show it and ask the user), then `--yes --json`
 - **Sign an account in again or switch it to another login ("换个账号登录", "两个目录登录的是同一个号", "sign claude:work in with another account")**: `sideby list --json` (`identity`, `sameLogin`), then give the user `sideby login <ref>`
 - **Sign in again an account whose sign-in expired ("re-login cc003", "重新登录 cc003", "登录过期了帮我重新登录")**: `sideby list --json` (`loginProblem`), then give the user `sideby login <ref>`
