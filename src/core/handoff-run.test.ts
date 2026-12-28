@@ -284,6 +284,54 @@ if (process.env.SIDEBY_HANDOFF_DIR) fs.writeFileSync(path.join(process.env.SIDEB
     }
   })
 
+  it('starts the Host before any Host is asked for its Quota, with a plan already there', async () => {
+    await withFakeHome(async (h) => {
+      // WHY: the question answers only once the session runs; a session that waits for the answer comes too late for it.
+      const onStart = `
+const mark = (n) => path.join(${JSON.stringify(h.bin)}, n)
+const until = (n, then) => setInterval(() => { if (fs.existsSync(mark(n))) { then(); process.exit(0) } }, 10)
+if (process.argv[2] === '-p') {
+  setTimeout(() => process.exit(0), 900)
+  until('session', () => fs.writeFileSync(mark('asked-after'), ''))
+} else {
+  if (fs.existsSync(path.join(process.env.SIDEBY_HANDOFF_DIR, 'plan.json'))) fs.writeFileSync(mark('planned'), '')
+  fs.writeFileSync(mark('session'), '')
+  until('asked-after', () => {})
+}
+`
+      await fakeHost(h, 'claude', { quota: true, sleep: 5, onStart })
+      await setup(h, {}, ['001'])
+      await h.write(
+        '.config/sideby/config.json',
+        JSON.stringify({ aliases: { cc001: 'claude:001' }, handoff: { auto: true, sameFamily: true } }),
+      )
+      const rt = await createRuntime({ env: h.env, builtins: builtins.slice(0, 1) })
+      assert.equal(await runWithHandoff(rt, 'cc001', [], { err: () => {}, stdin: terminal() }), 0)
+      const marks = await readdir(h.bin)
+      assert.ok(marks.includes('asked-after'), 'the Quota question was still open when the session started')
+      assert.ok(marks.includes('planned'), 'plan.json was there when the session started')
+    })
+  })
+
+  it('picks the next Account only after a refresh still under way has ended', async () => {
+    await withFakeHome(async (h) => {
+      await fakeHost(h, 'claude', { sleep: 20, onStart: READY_ON_FIRST_RUN })
+      const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 })
+      const order: string[] = []
+      const slow: typeof rt = {
+        ...rt,
+        handoffDecision: async (origin, used, opts) => {
+          const refresh = opts?.ahead && opts.fetch === 'wait'
+          if (refresh) await new Promise((r) => setTimeout(r, 600))
+          order.push(refresh ? 'refreshed' : opts?.ahead ? 'planned' : 'picked')
+          return rt.handoffDecision(origin, used, opts)
+        },
+      }
+      assert.equal(await runWithHandoff(slow, 'cc001', [], { err: () => {}, stdin: terminal() }), 0)
+      assert.deepEqual(order.slice(0, 3), ['planned', 'refreshed', 'picked'])
+    })
+  })
+
   it('ends the ready Host and starts the next Account with the Brief path after --, and keeps sideby’s options before the user’s own --', async () => {
     {
       const c = 'hand over'

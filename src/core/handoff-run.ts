@@ -459,12 +459,13 @@ export async function runWithHandoff(
       let stopped = false
       let pending = Promise.resolve()
       let lastPlanKey = ''
-      const writePlan = () => {
+      const writePlan = (fetch: 'never' | 'wait' = 'wait') => {
         pending = pending.then(async () => {
           try {
             // Read by the hook once the threshold is crossed, so it answers for that moment (spec §3.17 "选号" 1).
             const d = await rt.handoffDecision(account, hops.hops, {
               ahead: true,
+              fetch,
               ...(hopModel ? { model: hopModel } : {}),
             })
             if (stopped) return
@@ -493,9 +494,11 @@ export async function runWithHandoff(
         })
         return pending
       }
-      await writePlan()
-      const refresh = setInterval(() => void writePlan(), PLAN_REFRESH_MS)
+      // WHY: asking a Host for its Quota can take 20 s, so the first plan uses what is kept and the ask follows the start.
+      await writePlan('never')
       const host = started({ ...launch, args, env, ...(hop.title ? { handoffTitle: hop.title } : {}) })
+      void writePlan()
+      const refresh = setInterval(() => void writePlan(), PLAN_REFRESH_MS)
       const exited = host.exited.then((code) => ({ kind: 'exit' as const, code }))
       // Nothing to move on to (or better to wait): leave the session alone, keep listening (the user may still ask to
       // move on while it waits, ADR-0018), and say why once it ends.
@@ -514,6 +517,8 @@ export async function runWithHandoff(
           outcome = got
           break
         }
+        // WHY: a refresh under way has marked its reset ask as made, so a pick beside it would read the older Quota.
+        await pending
         const d = await decide(
           rt,
           account,

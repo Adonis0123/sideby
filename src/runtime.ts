@@ -948,7 +948,7 @@ export interface Runtime {
    * window reaches the threshold, as plan.json and the Panel need. `to` names the only candidate (`handoff ready --to`);
    * `manual` (`handoff ready`) never waits for a reset. `picks` counts Live Sessions and Pick Records into the ranking
    * (ADR-0083); `record` also writes a Pick Record for a pick, as the real handoff that starts it does, and gives it to
-   * `recorded`.
+   * `recorded`. `fetch` is as in `quota` (default `wait`); `never` decides from what is kept, so nothing waits for a Host.
    */
   handoffDecision(
     origin: Account,
@@ -961,6 +961,7 @@ export interface Runtime {
       recorded?: (rec: PickRecord) => void
       /** The model the session's arguments name, which its next Account of the same Family starts with (ADR-0145). */
       model?: string
+      fetch?: QuotaFetchMode
     },
   ): Promise<HandoffDecision>
   /**
@@ -4989,7 +4990,7 @@ export async function createRuntime(
           }
       }
       const active = all.filter((a) => a.ref === origin.ref || !isAccountDisabled(a, config.disabled))
-      const candidates = (await buildHandoffCandidates(active)).map((c) =>
+      const candidates = (await buildHandoffCandidates(active, opts.fetch)).map((c) =>
         opts.model && c.family === origin.family ? { ...c, model: opts.model } : c,
       )
       const self = candidates.find((c) => c.ref === origin.ref)
@@ -5025,10 +5026,13 @@ export async function createRuntime(
     },
     readContext,
   }
-  const buildHandoffCandidates = async (active: readonly Account[]): Promise<SelectCandidate[]> => {
+  const buildHandoffCandidates = async (
+    active: readonly Account[],
+    fetch: QuotaFetchMode = 'wait',
+  ): Promise<SelectCandidate[]> => {
     const pass = makePass()
     const groups = await groupsOf(active, pass)
-    const quotas = await quotasOf(active, 'wait', groups, pass)
+    const quotas = await quotasOf(active, fetch, groups, pass)
     const binInstalled = new Map<string, Promise<boolean>>()
     const isInstalled = (bin: string) => {
       let p = binInstalled.get(bin)

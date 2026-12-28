@@ -439,7 +439,7 @@
     }
   },
   "tests": {
-    "total": 1551,
+    "total": 1553,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 4,
@@ -507,7 +507,7 @@
       "src/core/handoff-doctor.test.ts": 2,
       "src/core/handoff-enable.test.ts": 7,
       "src/core/handoff-rules.test.ts": 3,
-      "src/core/handoff-run.test.ts": 13,
+      "src/core/handoff-run.test.ts": 15,
       "src/core/handoff-select.test.ts": 15,
       "src/core/handoff-status.test.ts": 4,
       "src/core/handoff-title.test.ts": 2,
@@ -1204,6 +1204,18 @@
         "reason": "each reproduces a finding of the second side chat review by failing first (ADR-0150)",
         "from": 1547,
         "to": 1551
+      },
+      {
+        "date": "2026-12-28",
+        "reason": "reproduces a bug by failing first: Auto Handoff held the Host's start until a Quota ask answered",
+        "from": 1551,
+        "to": 1552
+      },
+      {
+        "date": "2026-12-28",
+        "reason": "reproduces a bug by failing first: a handoff picked beside a running Quota refresh used the older Quota",
+        "from": 1552,
+        "to": 1553
       }
     ]
   },
