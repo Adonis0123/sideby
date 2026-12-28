@@ -2729,6 +2729,7 @@ test('a workspace is placed only once it is known where sideby runs (ADR-0158)',
 test('"Here" never lists the sessions of a folder here for a workspace elsewhere (ADR-0158)', async () => {
   const inFront = async (hostId, path) => {
     const asked = []
+    let skillsOf
     main.setWorkerDepsForTest({
       readSessions: async () => ({ sessions: [SAMPLE_RAW[0]], error: null }),
       readOrcaCliAgents: async () => [],
@@ -2736,6 +2737,10 @@ test('"Here" never lists the sessions of a folder here for a workspace elsewhere
       listHistory: async (q) => {
         asked.push(q.project)
         return { ok: true, data: { sessions: [] } }
+      },
+      listSkills: async (q) => {
+        skillsOf = q?.cwd ?? ''
+        return { ok: true, data: { skills: [] } }
       },
       startToolScan: async (q) => {
         asked.push(q.project)
@@ -2763,6 +2768,8 @@ test('"Here" never lists the sessions of a folder here for a workspace elsewhere
     assert.equal(list.elsewhere === true, workspaceElsewhere)
     // WHY: the same folder picked by its name is one of this side.
     await w.request('history.list', { project: '/work/demo-repo' })
+    await w.request('skills.list')
+    assert.equal(skillsOf, workspaceElsewhere ? '' : '/work/demo-repo')
     await w.deactivate()
     return [workspaceElsewhere, asked.length]
   }

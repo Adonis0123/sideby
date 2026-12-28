@@ -2203,6 +2203,7 @@ let deps = {
   setWorkflow: bridgeSetWorkflow,
   setManual: bridgeSetManual,
   platform: process.platform,
+  findSideby: resolveSidebyExec,
   tagOrcaChat: bridgeTagOrcaChat,
   launchOrcaChat: bridgeLaunchOrcaChat,
   refreshOrcaQuota: bridgeRefreshOrcaQuota,
@@ -3314,7 +3315,7 @@ export default function activate(orca) {
     }
 
     const lookup = await projectLookup(
-      [...mapped.map((s) => s.cwd), orcaCtx.workspacePath].filter(Boolean),
+      [...mapped.map((s) => s.cwd), orcaCtx.workspaceLocal && orcaCtx.workspacePath].filter(Boolean),
       orcaCtx,
       allWorkspacePaths,
     )
@@ -3640,8 +3641,10 @@ export default function activate(orca) {
     const family = normalizeFamily(front.agent ?? listed?.family)
     const own = normalizeFamily(listed?.family) === family ? listed : undefined
     // WHY: the last path is of the workspace before this one until the next refresh is through.
-    const known = lastPathOf === (ctx?.workspaceId ?? null) ? lastWorkspacePath : null
-    const folder = cwdFromWorktreeId(tabs?.worktree) || known || ''
+    const same = lastPathOf === (ctx?.workspaceId ?? null)
+    // WHY: a folder elsewhere can have the same path as one here, whose skills are not its own (ADR-0158).
+    const folder =
+      same && lastElsewhere ? '' : cwdFromWorktreeId(tabs?.worktree) || (same && lastWorkspacePath) || ''
     return {
       ...front,
       // WHY: Orca shows a workspace but does not say its tabs; the panel says so, or every click would quietly only copy.
