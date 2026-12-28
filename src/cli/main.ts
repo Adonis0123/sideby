@@ -262,6 +262,34 @@ Examples:
   sideby send codex:team "read the plan in docs/plan.md" --json
 Exit: 0 delivered, not confirmed, or kept for pasting; 1 no such running session, several to choose from, or a screenshot sideby
 refuses; 2 malformed command line.`,
+  sidechat: `sideby sidechat ask <session> "<question>"|- [--account <a>] [--model <m>] [--effort <e>]
+                           [--session-account <a>] [--json]
+       sideby sidechat ask --chat <chat> "<question>"|-
+       sideby sidechat list [--session <session>] | show <chat> | stop <chat> [--turn <id>]
+       sideby sidechat remove <chat> [--yes]
+       sideby sidechat accounts [--family <family>] [--session-account <a>] | models <account>
+
+Ask about a session while it works, without interrupting it. sideby reads that session's record and one of your own
+accounts answers from it, in its own tool and with its own login; the answer costs that account one model call. The
+session you ask about sees nothing and its record is only read. The answering tool gets no tools: it cannot read
+files, change anything or run commands.
+<session> is a session id or its first 8 characters (\`sideby sessions\`, \`sideby history\`), or an account that runs
+one session now; --session-account says which account's session when two accounts have the same id. "-" reads the
+question from standard input.
+sideby picks a signed-in account with room of the service that sees the session already: the same tool's
+subscriptions, or the session's own API account. When none can answer it picks nobody; \`accounts\` lists the others.
+--account, --model and --effort choose another and are remembered; an account of another service is used only when named. Claude Code, Codex subscriptions, Grok Build and Antigravity CLI can answer; any session sideby
+can read can be asked about. When another tool answers, its vendor gets the excerpt; things shaped like keys are
+taken out first.
+stop --turn <id> stops only that question.
+An API account always uses the model in its own settings, so it takes no --model and --effort.
+With --json, ask prints one JSON object per line: start, delta (\`at\` is where its text begins in the answer), end.
+
+Examples:
+  sideby sidechat ask 61230c3d "what is it doing now, in plain words?"
+  sideby sidechat ask 61230c3d "why did it change the config?" --account codex:team
+Exit: 0 answered or done; 1 no answer (the message says what to do next); 2 malformed command line; 10 shown, waits
+for --yes.`,
   messages: `sideby messages [--to <account|session>] [--limit <n>] [--json]
        sideby messages inbound [accept|undo] [--yes] [--json]
 
@@ -900,6 +928,10 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
   },
   // ADR-0134: `--lang` here and on `sessions copy` is taken and ignored, so a script that passes it still works.
   send: { flags: ['json'], valued: ['image', 'lang'] },
+  sidechat: {
+    flags: ['json', 'yes'],
+    valued: ['chat', 'account', 'model', 'effort', 'session', 'session-account', 'turn', 'family'],
+  },
   messages: { flags: ['json', 'yes'], valued: ['to', 'limit'] },
   edit: { flags: ['json', 'path'], valued: ['with'] },
   browser: { flags: ['json', 'enable', 'disable', 'yes', 'auto'], valued: ['profile'] },
@@ -1333,7 +1365,8 @@ export async function main(
             ...(notice ? { _notice: notice } : {}),
           },
           null,
-          2,
+          // WHY: ADR-0150: `sidechat ask --json` is read line by line, its errors too.
+          cmd === 'sidechat' ? undefined : 2,
         ),
       )
     } else io.err(`sideby: ${message}`)
@@ -1419,6 +1452,8 @@ async function dispatch(
       return await cmds.cmdSend(parsed, io)
     case 'messages':
       return await cmds.cmdMessages(parsed, io)
+    case 'sidechat':
+      return await (await import('./sidechat.ts')).cmdSidechat(parsed, io)
     case 'edit':
       return await cmds.cmdEdit(parsed, io)
     case 'browser':

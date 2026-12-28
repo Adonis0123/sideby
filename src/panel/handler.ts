@@ -236,6 +236,7 @@ import { type OrcaDeps, orcaTabs, switchOrcaTab, systemOrca } from './orca.ts'
 import { renderPage } from './page.ts'
 import { AI_TASK_KINDS, networkDiagnoseTaskFacts } from './page-logic.ts'
 import { tokenStyles } from './page-styles.ts'
+import { type SideMark, sideChatRoutes } from './sidechat.ts'
 import { type PanelTheme, type ResolvedTheme, resolveTheme } from './theme.ts'
 import { BUILTIN_THEMES, DEFAULT_THEME_ID } from './themes.ts'
 
@@ -349,6 +350,8 @@ export interface PanelSession extends Omit<LiveSession, 'orcaSessionId'> {
   copy: { reference: string; id: string; resume: string }
   /** True when the Session runs in a live Orca terminal tab the Panel can bring to the front. */
   orca?: true
+  /** Side Chats about it this Panel answered or is answering (ADR-0150); absent when there are none. */
+  side?: SideMark
 }
 
 /** The `ask` and `open` options: `{ bridge: 'postMessage' }` or left out; anything else is a TypeError. */
@@ -2497,6 +2500,14 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
     if (!listed) throw new HttpError(503, 'could not list the running sessions; refresh to try again')
     return listed
   }
+  const sideChats = sideChatRoutes({
+    runtime: () => getRuntime(),
+    // WHY: Only a complete list from the last seconds: with an older one, a session that just started is not found.
+    live: () =>
+      liveMark?.last?.complete && Date.now() - liveMark.at < 10_000
+        ? liveMark.last.listed?.sessions
+        : undefined,
+  })
   const toolScans = new Map<string, ToolScan>()
   const dropIdleScans = () => {
     for (const [id, scan] of toolScans)
@@ -2512,7 +2523,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
     writes?: (body: Record<string, unknown>) => boolean
     /** False runs it beside the write queue: a slow read or a probe must not hold other changes back. */
     queued?: boolean
-    run(body: Record<string, unknown>): Promise<unknown>
+    run(body: Record<string, unknown>, gone: AbortSignal): Promise<unknown>
   }
   /**
    * A change of one key in Claude's settings files that the page showed file by file before the user confirmed
@@ -2619,6 +2630,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
       throw new HttpError(400, 'the fixed network diagnosis requires networkDiagnose facts')
   }
   const routes: Record<string, Route> = {
+    ...sideChats.routes,
     // Orca Launch Links (spec §3.55, ADR-0114): the confirmation page's button. Origin, Host, the Panel token and
     // read-only are checked before this runs; the one-time confirmation is checked here.
     '/api/orca/launch': {
@@ -3238,6 +3250,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           return { sessions, tabs, problems: listed.problems, home }
         })
         const { sessions, tabs, problems, home } = raw
+        const side = sideChats.marks()
         return {
           sessions: sessions.map(
             // WHY: explicit field allowlist keeps server-only `orcaSessionId` out of the browser Panel (ADR-0088, ADR-0039 item 7).
@@ -3275,6 +3288,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
                   }
                 : {}),
               ...(tabs.has(s.sessionId) ? { orca: true as const } : {}),
+              ...(side(s.account, s.sessionId) ? { side: side(s.account, s.sessionId)! } : {}),
               copy: {
                 reference: copyText(s, 'reference'),
                 id: copyText(s, 'id'),
@@ -4879,7 +4893,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           }
           const r = await op.applyOrcaPluginInstall(home, rt.env, {
             packageDir,
-            ...(fingerprint ? { fingerprint } : {}),
+            ...(fingerprint ? { fingerprint } : { removeOnly: true }),
           })
           if (r.status === 'installed' || r.status === 'already-installed') {
             await clearOrcaPluginNotice(rt.paths)
@@ -5247,15 +5261,17 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         inFlightReads.clear()
       }
       // Reads that record history (doctor) also run in this queue, so overlapping checks merge in order.
+      const gone = new AbortController()
+      res.once('close', () => gone.abort())
       const result = await (route.queued === false
-        ? route.run(body)
+        ? route.run(body, gone.signal)
         : serial(() => {
             if (isWrite) rtInFlight = null
-            return route.run(body)
+            return route.run(body, gone.signal)
           }))
       // A change may concern an Account whose read began before it: the next state reads again.
       if (isWrite) invalidateReads()
-      send(res, 200, result)
+      if (!res.destroyed) send(res, 200, result)
       return true
     } catch (err) {
       if (res.headersSent) {
@@ -5271,9 +5287,14 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
       } else if (err instanceof UserError) {
         // A Limit Reset that got no final answer names its operation, so the page retries that one (ADR-0072).
         const operationId = err instanceof LimitResetError ? err.operationId : undefined
+        const { command, request, choice } = err as { command?: string; request?: string; choice?: object }
         send(res, 400, {
           error: err.message,
           ...(err.code ? { code: err.code } : {}),
+          ...(command ? { command } : {}),
+          // WHY: ADR-0150: the message that has to be settled first, and what would answer now.
+          ...(request ? { request } : {}),
+          ...(choice ? { choice } : {}),
           ...(operationId ? { operationId } : {}),
         })
       } else {
@@ -5282,5 +5303,11 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
       return true
     }
   }
-  return Object.assign(handle, { token, [PANEL_CLOSE]: () => changes.close() })
+  return Object.assign(handle, {
+    token,
+    [PANEL_CLOSE]: () => {
+      changes.close()
+      sideChats.close()
+    },
+  })
 }

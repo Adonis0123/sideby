@@ -1550,19 +1550,22 @@ export function stripSecrets(text: string): { text: string; removed: boolean } {
       }
     })
     // Proxy environment values also allow user:password@host without a scheme. Keep only the host and port.
-    w = w.replace(
-      /(?<![A-Za-z0-9_@])[^:@\s/]+:[^@\s/]+@(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::\d{1,5})?(?:[/?#]\S*)?/g,
-      (value) => {
-        const trailing = /[),.;!?]+$/.exec(value)?.[0] ?? ''
-        try {
-          const url = new URL(`http://${value.slice(0, value.length - trailing.length)}`)
-          removed = true
-          return `${url.host}${trailing}`
-        } catch {
-          return value
-        }
-      },
-    )
+    // WHY: both parts are bounded and a word without "@" is skipped, so a long run without spaces (200,000 CJK
+    // characters took 27 s) costs time in proportion to its length.
+    if (w.includes('@'))
+      w = w.replace(
+        /(?<![A-Za-z0-9_@])[^:@\s/]{1,512}:[^@\s/]{1,512}@(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::\d{1,5})?(?:[/?#]\S*)?/g,
+        (value) => {
+          const trailing = /[),.;!?]+$/.exec(value)?.[0] ?? ''
+          try {
+            const url = new URL(`http://${value.slice(0, value.length - trailing.length)}`)
+            removed = true
+            return `${url.host}${trailing}`
+          } catch {
+            return value
+          }
+        },
+      )
     if (w.includes('/')) return w
     w = w.replace(/[A-Za-z0-9_+-]{32,}=*/g, (run) => {
       if (!/[A-Za-z]/.test(run) || !/[0-9]/.test(run)) return run
@@ -3244,4 +3247,25 @@ export function rowSkills<
     .filter((c) => c.count || tied(c))
     .sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0) || tied(b) - tied(a))
     .slice(0, max)
+}
+
+// WHY: ADR-0150. A streamed piece of a side answer says where it starts; a start past what is held means pieces were
+// lost and the chat has to be read again.
+export function applySideProgress(
+  held: string,
+  at: number,
+  text: string,
+): { answer: string; missed: boolean } {
+  if (!(at >= 0) || at > held.length) return { answer: held, missed: true }
+  return { answer: held.slice(0, at) + text, missed: false }
+}
+
+export function sidePhase(
+  turn: { status?: string; answer?: string; askedAt?: string },
+  now: number,
+): 'reading' | 'slow' | 'streaming' | 'done' | 'stopped' | 'failed' {
+  if (turn.status === 'done' || turn.status === 'stopped' || turn.status === 'failed') return turn.status
+  if (turn.answer) return 'streaming'
+  const asked = Date.parse(turn.askedAt || '')
+  return Number.isFinite(asked) && now - asked >= 15000 ? 'slow' : 'reading'
 }

@@ -1,0 +1,301 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sideby/sidechat-stop.json",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "stopped"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "stopped": {
+      "type": "boolean",
+      "description": "False: nothing, or another question than --turn, was being answered."
+    },
+    "chat": {
+      "type": "object",
+      "required": [
+        "id",
+        "session",
+        "title",
+        "createdAt",
+        "updatedAt",
+        "turns"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "session": {
+          "type": "object",
+          "required": [
+            "account",
+            "accountLabel",
+            "family",
+            "sessionId",
+            "title"
+          ],
+          "properties": {
+            "account": {
+              "type": "string"
+            },
+            "accountLabel": {
+              "type": "string"
+            },
+            "family": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "description": "The session asked about."
+        },
+        "title": {
+          "type": "string",
+          "description": "The start of the first question."
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        },
+        "turns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "question",
+              "askedAt",
+              "account",
+              "accountLabel",
+              "status",
+              "answer"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "question": {
+                "type": "string"
+              },
+              "askedAt": {
+                "type": "string"
+              },
+              "account": {
+                "type": "string",
+                "description": "The Account that answers."
+              },
+              "accountLabel": {
+                "type": "string"
+              },
+              "model": {
+                "type": "string"
+              },
+              "effort": {
+                "type": "string"
+              },
+              "status": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "const": "answering"
+                  },
+                  {
+                    "type": "string",
+                    "const": "done"
+                  },
+                  {
+                    "type": "string",
+                    "const": "stopped"
+                  },
+                  {
+                    "type": "string",
+                    "const": "failed"
+                  }
+                ]
+              },
+              "answer": {
+                "type": "string",
+                "description": "Markdown; what was written so far when not `done`."
+              },
+              "firstTextMs": {
+                "type": "integer"
+              },
+              "totalMs": {
+                "type": "integer"
+              },
+              "excerpt": {
+                "type": "object",
+                "required": [
+                  "entries",
+                  "leftOut",
+                  "matched",
+                  "running"
+                ],
+                "properties": {
+                  "entries": {
+                    "type": "integer"
+                  },
+                  "leftOut": {
+                    "type": "integer"
+                  },
+                  "matched": {
+                    "type": "integer"
+                  },
+                  "running": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Tool calls without a result when the question was asked."
+                  }
+                },
+                "description": "What of the session's record it was answered from."
+              },
+              "usage": {
+                "type": "object",
+                "required": [
+                  "inputTokens",
+                  "outputTokens"
+                ],
+                "properties": {
+                  "inputTokens": {
+                    "type": "integer"
+                  },
+                  "outputTokens": {
+                    "type": "integer"
+                  }
+                }
+              },
+              "error": {
+                "type": "object",
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string",
+                    "description": "Says what to do next."
+                  },
+                  "command": {
+                    "type": "string",
+                    "description": "The command that solves it, where one does."
+                  },
+                  "url": {
+                    "type": "string",
+                    "description": "With `not-installed`: the page that says how to install it."
+                  },
+                  "choice": {
+                    "type": "object",
+                    "required": [
+                      "account",
+                      "service",
+                      "source",
+                      "model",
+                      "effort"
+                    ],
+                    "properties": {
+                      "account": {
+                        "type": "string"
+                      },
+                      "service": {
+                        "type": "string"
+                      },
+                      "source": {
+                        "type": "string"
+                      },
+                      "model": {
+                        "type": "string"
+                      },
+                      "effort": {
+                        "type": "string"
+                      }
+                    },
+                    "description": "With `cannot-answer`: what would answer now, after it changed."
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "description": "A side chat (spec §3.64, ADR-0150)."
+    },
+    "_notice": {
+      "type": "object",
+      "properties": {
+        "update": {
+          "type": "object",
+          "required": [
+            "current",
+            "latest",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "current": {
+              "type": "string"
+            },
+            "latest": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "Run it after the user agrees: it shows the plan and exits 10; then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        },
+        "skill": {
+          "type": "object",
+          "required": [
+            "installed",
+            "current",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "installed": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The skill's version; null when it has none."
+            },
+            "current": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "`sideby update`, which updates the skill with sideby: run it after the user agrees; it shows the plan and exits 10, then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "description": "Not the answer to the task: mention it briefly afterwards and offer to update."
+    }
+  },
+  "title": "sideby sidechat stop --json"
+}

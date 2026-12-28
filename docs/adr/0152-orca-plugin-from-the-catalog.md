@@ -49,3 +49,7 @@ A catalog install is another plugin to Orca than the one sideby installs: `adoni
 - sideby makes no request for any of this. Orca reads its catalog and downloads the plugin.
 - The plugin writes one more file, in sideby's own state folder.
 - Every release changes `orca-catalog.json`. A plugin that was released never changes afterwards.
+
+## Amended 2026-12-28
+
+A confirmation without a fingerprint can only remove the older copy. When the copy from the catalog is no longer installed at that moment, the answer is a new preview and nothing is installed.

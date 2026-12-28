@@ -1,0 +1,555 @@
+// WHY: ADR-0150, spec §3.64. Side chats on disk, under `<state>/sidechat/chats`, and the rules every function here keeps:
+//
+// 1. `<id>.json` is the chat. It is written, removed and judged ("is it answering?") only under `<id>.lock`, and the
+//    judgement and the change it allows happen inside the same hold. Reading to show a chat takes no lock. Only one
+//    chat lock is held at a time, and never together with the lock of `prefs.json`.
+// 2. While its last turn is `answering`, the chat names the process that answers it. That process running is what makes
+//    a turn "being answered"; no other file is needed to know it. Saving an older turn leaves that name as it is.
+// 3. `<id>.<turn>.live.json` holds the text so far and, once there, the finished turn. Only the answering process writes
+//    it, before the chat names the turn, and removes it after the chat holds the finished turn.
+// 4. A file is there, absent (ENOENT), or unreadable. Unreadable is never taken for absent: a chat that cannot be read is
+//    an error, nothing is written over it, and pruning leaves it alone. Every write is a rename, so no file is ever half
+//    written; a live file with other content than JSON holds nothing.
+//    What is there is judged whole (`isChat`, `isLive`): a chat with a broken shape is unreadable too, a
+//    live file with one holds nothing.
+// 5. Removed means `<id>.json` is absent. The answering process then starts no Host, or stops the one it runs, and never
+//    writes the chat again. `<id>.<turn>.stop` asks for a stop without a removal.
+// 6. Every file that holds the user's text goes with its chat: the answering process removes its own (live, prompt),
+//    `remove` those nobody answers from any more, and `sweep` what a crash left. A prompt is
+//    `prompts/<id>.<turn>.<pid>.txt`; while that process runs, or cannot be looked at, it is still needed.
+// 7. Only names sideby writes itself (`ownFile`) are ever deleted; anything else in these folders is somebody else's.
+import { randomBytes } from 'node:crypto'
+import { lstat, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { UserError } from './errors.ts'
+import { ownedFolder, readRegularFile, writeFileAtomic } from './fs-safe.ts'
+import { isPlainObject } from './leaf-util.ts'
+import { processAlive, takeFileLock } from './lock.ts'
+
+export type SideTurnStatus = 'answering' | 'done' | 'stopped' | 'failed'
+
+/** WHY: ADR-0150: who answers and how, as the user is shown it; '' where there is none. */
+export interface SideChoice {
+  account: string
+  service: string
+  source: string
+  model: string
+  effort: string
+}
+
+export interface SideTurn {
+  id: string
+  question: string
+  askedAt: string
+  account: string
+  accountLabel: string
+  model?: string
+  effort?: string
+  status: SideTurnStatus
+  answer: string
+  firstTextMs?: number
+  totalMs?: number
+  excerpt?: { entries: number; leftOut: number; matched: number; running: string[] }
+  usage?: { inputTokens: number; outputTokens: number }
+  error?: {
+    code: string
+    message: string
+    command?: string
+    /** WHY: a web page is no command: whoever shows it offers to open it. */
+    url?: string
+    /** WHY: ADR-0150: with `cannot-answer`: what would answer now, when that is no longer what the user saw. */
+    choice?: SideChoice
+  }
+}
+
+export interface SideChat {
+  id: string
+  session: {
+    account: string
+    accountLabel: string
+    family: string
+    sessionId: string
+    title: string
+  }
+  title: string
+  createdAt: string
+  updatedAt: string
+  turns: SideTurn[]
+}
+
+export interface SidePrefs {
+  account?: string
+  choices?: Record<string, { model?: string; effort?: string }>
+}
+
+type StoredChat = SideChat & { answering?: { turn: string; pid: number } }
+
+interface LiveAnswer {
+  turn: string
+  answer: string
+  firstTextMs?: number
+  end?: SideTurn
+}
+
+type Shape = Record<string, unknown>
+const text = (v: unknown): v is string => typeof v === 'string'
+const named = (v: unknown): boolean => text(v) && v !== ''
+const optional = (v: unknown, is: (v: unknown) => boolean): boolean => v === undefined || is(v)
+const count = (v: unknown): boolean => typeof v === 'number' && Number.isFinite(v)
+const time = (v: unknown): boolean => text(v) && !Number.isNaN(Date.parse(v))
+const pidOf = (v: unknown): boolean => Number.isInteger(v) && (v as number) > 0
+const shape = (v: unknown, is: Record<string, (v: unknown) => boolean>): boolean =>
+  isPlainObject(v) && Object.entries(is).every(([k, ok]) => ok((v as Shape)[k]))
+
+const TURN_STATUS: Record<SideTurnStatus, true> = { answering: true, done: true, stopped: true, failed: true }
+const oneOf = (all: object) => (v: unknown) => text(v) && Object.hasOwn(all, v)
+
+const isTurn = (v: unknown): v is SideTurn =>
+  shape(v, {
+    id: (x) => text(x) && /^[a-f0-9]+$/.test(x),
+    question: text,
+    askedAt: time,
+    account: named,
+    accountLabel: text,
+    model: (x) => optional(x, text),
+    effort: (x) => optional(x, text),
+    status: oneOf(TURN_STATUS),
+    answer: text,
+    firstTextMs: (x) => optional(x, count),
+    totalMs: (x) => optional(x, count),
+    excerpt: (x) =>
+      optional(x, (e) =>
+        shape(e, {
+          entries: count,
+          leftOut: count,
+          matched: count,
+          running: (r) => Array.isArray(r) && r.every(text),
+        }),
+      ),
+    usage: (x) => optional(x, (u) => shape(u, { inputTokens: count, outputTokens: count })),
+    error: (x) =>
+      optional(x, (e) =>
+        shape(e, {
+          code: text,
+          message: text,
+          command: (c) => optional(c, text),
+          url: (u) => optional(u, text),
+          choice: (c) =>
+            optional(c, (s) =>
+              shape(s, { account: named, service: text, source: text, model: text, effort: text }),
+            ),
+        }),
+      ),
+  })
+
+const isChat = (v: unknown, id: string): v is StoredChat => isChatShape(v, id) && answersOnce(v)
+
+/** WHY: ADR-0150: the chat names who answers its last turn, exactly while that is being answered; else two could at once. */
+const answersOnce = ({ turns, answering }: StoredChat): boolean => {
+  const last = turns.at(-1)
+  return (last?.status === 'answering' ? last.id : undefined) === answering?.turn
+}
+
+const isChatShape = (v: unknown, id: string): v is StoredChat =>
+  shape(v, {
+    id: (x) => x === id,
+    session: (x) =>
+      shape(x, { account: named, accountLabel: text, family: named, sessionId: named, title: text }),
+    title: text,
+    createdAt: time,
+    updatedAt: time,
+    turns: (x) => Array.isArray(x) && x.every(isTurn),
+    answering: (x) => optional(x, (a) => shape(a, { turn: named, pid: pidOf })),
+  })
+
+const isLive = (v: unknown, turn: string): v is LiveAnswer =>
+  shape(v, {
+    turn: (x) => x === turn,
+    answer: text,
+    firstTextMs: (x) => optional(x, count),
+    end: (x) => optional(x, (e) => isTurn(e) && e.id === turn && e.status !== 'answering'),
+  })
+
+/**
+ * WHY: ADR-0150: the names sideby writes in `chats`, and the atomic writer's temporary file of one (`fs-safe.ts`).
+ * Nothing reads a `<id>.<request>.sent.json`; it holds the user's words, so it still goes with its chat.
+ */
+const OWN =
+  /^([a-f0-9]{16})\.(?:([a-f0-9]+)\.(?=live|stop)|([a-f0-9]{16,32})\.(?=sent))?(json|live\.json|stop|sent\.json)$/
+const TEMP = /^\.(.+)\.sideby-[a-f0-9]{12}\.tmp$/
+function ownFile(name: string): { id: string; key: string; kind: string; temp: boolean } | undefined {
+  const temp = TEMP.exec(name)?.[1]
+  const [, id, turn, old, kind] = OWN.exec(temp ?? name) ?? []
+  const key = turn ?? old ?? ''
+  return id && kind && (kind === 'json') === !key ? { id, key, kind, temp: Boolean(temp) } : undefined
+}
+
+export const MAX_CHATS_PER_SESSION = 50
+export const MAX_CHATS = 500
+const CHAT_ID = /^[a-f0-9]{16}$/
+const MAX_BYTES = 8 * 1024 * 1024
+const SWEEP_MS = 24 * 60 * 60_000
+export const INTERRUPTED = {
+  code: 'interrupted',
+  message: 'The answer was cut off because sideby or Orca closed; ask the question again.',
+}
+
+const unreadable = (what: string): UserError =>
+  new UserError(
+    `sideby could not read what it saved for side chats (${what}), so it changed nothing. Try again in a moment; if it stays so, check the files in sidechat in sideby's state folder`,
+    { code: 'unreadable' },
+  )
+
+const missing = (err: unknown): boolean =>
+  ['ENOENT', 'ENOTDIR'].includes((err as NodeJS.ErrnoException)?.code ?? '')
+
+export const isChatId = (id: string): boolean => CHAT_ID.test(id)
+export const newId = (bytes = 8): string => randomBytes(bytes).toString('hex')
+export const chatTitle = (question: string): string => {
+  const one = question.replace(/\s+/g, ' ').trim()
+  const chars = [...one]
+  return chars.length > 60 ? `${chars.slice(0, 60).join('')}…` : one
+}
+
+// WHY: ADR-0150: answers this process could not save anywhere on disk, by turn id, so it can still show them.
+const unsaved = new Map<string, SideTurn>()
+
+async function exists(file: string): Promise<boolean> {
+  try {
+    await lstat(file)
+    return true
+  } catch (err) {
+    if (missing(err)) return false
+    throw unreadable((err as NodeJS.ErrnoException).code ?? 'unexpected error')
+  }
+}
+
+export class SidechatStore {
+  readonly stateDir: string
+  constructor(stateDir: string) {
+    this.stateDir = stateDir
+  }
+
+  folder(name: 'chats' | 'run' | 'prompts', create: boolean): Promise<string | null> {
+    // WHY: a look must change nothing, not even a mode: a read-only Panel looks too.
+    return ownedFolder(this.stateDir, ['sidechat', name], { create, private: create })
+  }
+
+  private async read(file: string): Promise<{ text: string } | undefined> {
+    const r = await readRegularFile(file, { maxBytes: MAX_BYTES, checkOwner: true, encoding: 'utf8' })
+    if (r.ok) return { text: r.data }
+    if (r.reason === 'missing') return undefined
+    throw unreadable(r.code ?? r.reason)
+  }
+
+  private async json(file: string): Promise<unknown> {
+    const r = await this.read(file)
+    if (!r) return undefined
+    try {
+      const v: unknown = JSON.parse(r.text)
+      return isPlainObject(v) ? v : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  private async stored(dir: string, id: string): Promise<StoredChat | undefined> {
+    const file = join(dir, `${id}.json`)
+    const chat = await this.json(file)
+    if (isChat(chat, id)) return chat
+    if (!chat && !(await exists(file))) return undefined
+    throw unreadable('unexpected content')
+  }
+
+  async get(id: string): Promise<SideChat | undefined> {
+    const dir = isChatId(id) ? await this.folder('chats', false) : null
+    if (!dir) return undefined
+    let seen = ''
+    for (;;) {
+      const chat = await this.stored(dir, id)
+      if (!chat) return undefined
+      const { answering, ...shown } = chat
+      const last = shown.turns.at(-1)
+      if (last?.status !== 'answering') return shown
+      const alive = answering?.turn === last.id && processAlive(answering.pid)
+      const held = await this.json(join(dir, `${id}.${last.id}.live.json`)).catch((err) => {
+        // WHY: with its process running the text can wait; without it this file may hold the whole answer.
+        if (alive) return undefined
+        throw err
+      })
+      const live = isLive(held, last.id) ? held : undefined
+      const end = unsaved.get(last.id) ?? live?.end
+      if (end) return { ...shown, turns: [...shown.turns.slice(0, -1), end] }
+      if (live) {
+        last.answer = live.answer
+        if (live.firstTextMs !== undefined) last.firstTextMs = live.firstTextMs
+        if (alive) return shown
+      }
+      // WHY: the answer may have ended, and the next one begun, between the two reads; only a second look is sure.
+      if (seen === last.id) {
+        if (alive) return shown
+        last.status = 'failed'
+        last.error = INTERRUPTED
+        return shown
+      }
+      seen = last.id
+    }
+  }
+
+  async list(session?: { account: string; sessionId: string }): Promise<SideChat[]> {
+    const dir = await this.folder('chats', false)
+    if (!dir) return []
+    const ids = (await readdir(dir)).flatMap((n) => /^([a-f0-9]{16})\.json$/.exec(n)?.[1] ?? [])
+    // WHY: one chat that cannot be read must not hide the others; whoever opens it is told.
+    const all = (await Promise.all(ids.map((id) => this.get(id).catch(() => undefined)))).filter(
+      (c): c is SideChat => Boolean(c),
+    )
+    return all
+      .filter(
+        (c) =>
+          !session || (c.session.account === session.account && c.session.sessionId === session.sessionId),
+      )
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  }
+
+  private async locked<T>(file: string, fn: () => Promise<T>): Promise<T> {
+    const release = await takeFileLock(file, {
+      staleMs: 10_000,
+      beatMs: 2_000,
+      wait: { timeoutMs: 5_000, pollMs: 25 },
+    })
+    if (!release)
+      throw new UserError('Another sideby process is using this side chat; try again in a moment', {
+        code: 'busy',
+      })
+    try {
+      return await fn()
+    } finally {
+      await release()
+    }
+  }
+
+  /** WHY: ADR-0150: `reserve` keeps room for bytes still to come, so a chat never grows past what `get` can read. */
+  async update(
+    id: string,
+    change: (chat: SideChat | undefined) => SideChat | undefined | Promise<SideChat | undefined>,
+    reserve = 0,
+  ): Promise<SideChat | undefined> {
+    const dir = (await this.folder('chats', true))!
+    return this.locked(join(dir, `${id}.lock`), async () => {
+      const held = (await this.stored(dir, id))?.answering
+      const next = await change(await this.get(id))
+      if (!next) return undefined
+      const last = next.turns.at(-1)
+      const stored: StoredChat =
+        last?.status === 'answering'
+          ? { ...next, answering: held?.turn === last.id ? held : { turn: last.id, pid: process.pid } }
+          : next
+      // WHY: what could not be read back would be hidden from the list and could not be removed.
+      if (!isChat(stored, id)) throw unreadable('refused to save an incomplete side chat')
+      const text = JSON.stringify(stored)
+      if (Buffer.byteLength(text, 'utf8') + reserve > MAX_BYTES)
+        throw new UserError(
+          'This side chat has become too long to go on; start a new one about the session',
+          {
+            code: 'chat-full',
+          },
+        )
+      await writeFileAtomic(join(dir, `${id}.json`), text, 0o600)
+      for (const t of next.turns) if (t.status !== 'answering') unsaved.delete(t.id)
+      return next
+    })
+  }
+
+  /** WHY: ADR-0150: resolves to the error when the answer could not be saved; the live file is then kept. */
+  async finish(id: string, turn: SideTurn): Promise<unknown> {
+    let failed: unknown
+    await this.writeLive(id, { turn: turn.id, answer: turn.answer, end: turn }).catch(() => {})
+    for (let i = 0; i < 3; i++)
+      try {
+        if (i) await new Promise((r) => setTimeout(r, 100))
+        await this.update(
+          id,
+          (now) =>
+            now && {
+              ...now,
+              updatedAt: new Date().toISOString(),
+              turns: now.turns.map((t) => (t.id === turn.id ? turn : t)),
+            },
+        )
+        await this.clearLive(id, turn.id).catch(() => {})
+        return undefined
+      } catch (err) {
+        failed = err
+      }
+    return failed
+  }
+
+  async keepUnsaved(id: string, turn: SideTurn): Promise<void> {
+    unsaved.set(turn.id, turn)
+    await this.writeLive(id, { turn: turn.id, answer: turn.answer, end: turn }).catch(() => {})
+    const dir = await this.folder('chats', false).catch(() => null)
+    if (dir && !(await exists(join(dir, `${id}.json`)).catch(() => true))) {
+      unsaved.delete(turn.id)
+      await this.clearLive(id, turn.id).catch(() => {})
+    }
+  }
+
+  async writeLive(id: string, live: LiveAnswer): Promise<void> {
+    const dir = (await this.folder('chats', true))!
+    await writeFileAtomic(join(dir, `${id}.${live.turn}.live.json`), JSON.stringify(live), 0o600)
+  }
+
+  async clearLive(id: string, turn: string): Promise<void> {
+    const dir = await this.folder('chats', false)
+    if (dir)
+      await Promise.all(
+        ['live.json', 'stop'].map((e) => rm(join(dir, `${id}.${turn}.${e}`), { force: true })),
+      )
+  }
+
+  /** WHY: ADR-0150: the chat as it is when `turn` (any, when left out) is not being answered; judged and asked in one hold of the lock. */
+  async stop(id: string, turn?: string): Promise<'stopped' | SideChat | undefined> {
+    const dir = await this.folder('chats', false)
+    if (!dir) return undefined
+    return this.locked(join(dir, `${id}.lock`), async () => {
+      const chat = await this.get(id)
+      const last = chat?.turns.at(-1)
+      if (last?.status !== 'answering' || (turn && turn !== last.id)) return chat
+      await writeFile(join(dir, `${id}.${last.id}.stop`), '', { mode: 0o600 })
+      return 'stopped'
+    })
+  }
+
+  /** WHY: ADR-0150: a turn must stop when asked to, and when its chat is gone; a failed look says nothing. */
+  async mustStop(id: string, turn: string): Promise<boolean> {
+    const dir = await this.folder('chats', false)
+    if (!dir) return true
+    return (await exists(join(dir, `${id}.${turn}.stop`))) || !(await exists(join(dir, `${id}.json`)))
+  }
+
+  /**
+   * WHY: ADR-0150: the last look and the start of the Host are one hold of the lock, so a stop or a removal is either seen
+   * here and no Host starts, or comes after the start and `mustStop` tells the running one. `run` is not waited for;
+   * `last` is, and starts nothing when it throws.
+   */
+  async start<T>(
+    id: string,
+    turn: string,
+    last: () => Promise<void>,
+    run: () => Promise<T>,
+  ): Promise<{ ended: Promise<T> } | undefined> {
+    const dir = (await this.folder('chats', true))!
+    return this.locked(join(dir, `${id}.lock`), async () => {
+      await last()
+      if (await this.mustStop(id, turn)) return undefined
+      // WHY: ADR-0150: a chat that is there but cannot be read gets no Host; `get` says so with `unreadable`.
+      if (!(await this.get(id))) return undefined
+      const ended = run()
+      ended.catch(() => {})
+      return { ended }
+    })
+  }
+
+  /** WHY: ADR-0150: `when` is asked under the lock, because a chat may go on after the caller read it. */
+  async remove(
+    id: string,
+    when: (chat: SideChat) => boolean = () => true,
+  ): Promise<SideChat | 'gone' | 'kept'> {
+    const dir = isChatId(id) ? await this.folder('chats', false) : null
+    if (!dir) return 'gone'
+    return this.locked(join(dir, `${id}.lock`), async () => {
+      const chat = await this.get(id)
+      if (!chat) return 'gone'
+      if (!when(chat)) return 'kept'
+      await rm(join(dir, `${id}.json`), { force: true })
+      // WHY: ADR-0150: they hold the user's words, which go with the chat; a process that still answers takes its own.
+      const last = chat.turns.at(-1)
+      const live = last?.status === 'answering' ? last.id : undefined
+      const files = (await readdir(dir)).filter((n) => {
+        const own = ownFile(n)
+        return own?.id === id && !(live && own.key === live)
+      })
+      await Promise.all(files.map((n) => rm(join(dir, n), { force: true })))
+      await this.dropPrompts(id)
+      return chat
+    })
+  }
+
+  async writePrompt(id: string, turn: string, prompt: string): Promise<string> {
+    const file = join((await this.folder('prompts', true))!, `${id}.${turn}.${process.pid}.txt`)
+    try {
+      await writeFile(file, prompt, { mode: 0o600 })
+    } catch (err) {
+      // WHY: a full disk leaves the first part of the excerpt, and nobody else knows this name.
+      await rm(file, { force: true }).catch(() => {})
+      throw err
+    }
+    return file
+  }
+
+  /** WHY: ADR-0150: a prompt holds the excerpt; once its process is gone nobody reads it, whatever became of the chat. */
+  private async dropPrompts(id?: string): Promise<void> {
+    const dir = await this.folder('prompts', false)
+    if (!dir) return
+    for (const name of await readdir(dir)) {
+      const m = /^([a-f0-9]{16})\.[a-f0-9]+\.(\d+)\.txt$/.exec(name)
+      if (!m || (id && m[1] !== id)) continue
+      if (!processAlive(Number(m[2]))) await rm(join(dir, name), { force: true })
+    }
+  }
+
+  /** WHY: Drops the least recently used chats over the limits, never one being answered or one that cannot be read. */
+  async prune(session: { account: string; sessionId: string }): Promise<void> {
+    const drop = async (of: () => Promise<SideChat[]>, max: number) => {
+      const list = await of()
+      let over = list.length - max
+      for (const seen of list.reverse()) {
+        if (over <= 0) return
+        const idle = (c: SideChat) => c.updatedAt === seen.updatedAt && c.turns.at(-1)?.status !== 'answering'
+        if (idle(seen) && (await this.remove(seen.id, idle).catch(() => 'kept')) !== 'kept') over--
+      }
+    }
+    await drop(() => this.list(session), MAX_CHATS_PER_SESSION)
+    await drop(() => this.list(), MAX_CHATS)
+    await this.sweep()
+  }
+
+  /** WHY: ADR-0150: an answering process that died leaves its files; a day later nobody waits for them. */
+  private async sweep(): Promise<void> {
+    await this.dropPrompts().catch(() => {})
+    const dir = await this.folder('chats', false)
+    if (!dir) return
+    for (const name of await readdir(dir)) {
+      const own = ownFile(name)
+      if (!own || (own.kind === 'json' && !own.temp)) continue
+      const at = await stat(join(dir, name)).catch(() => undefined)
+      if (!at || Date.now() - at.mtimeMs < SWEEP_MS) continue
+      await this.locked(join(dir, `${own.id}.lock`), async () => {
+        const chat = await this.stored(dir, own.id)
+        const last = chat?.turns.at(-1)
+        // WHY: a write cut off by a crash leaves its temporary file, with the same text and of no use to anybody.
+        const used =
+          !own.temp && (own.kind === 'sent.json' ? chat : last?.id === own.key && last.status === 'answering')
+        if (!used) await rm(join(dir, name), { force: true })
+      }).catch(() => {})
+    }
+  }
+
+  private async prefsFile(create: boolean): Promise<string | null> {
+    const dir = await ownedFolder(this.stateDir, ['sidechat'], { create, private: create })
+    return dir && join(dir, 'prefs.json')
+  }
+
+  async prefs(): Promise<SidePrefs> {
+    const file = await this.prefsFile(false)
+    return (file && ((await this.json(file)) as SidePrefs | undefined)) || {}
+  }
+
+  async updatePrefs(change: (prefs: SidePrefs) => SidePrefs): Promise<void> {
+    const file = (await this.prefsFile(true))!
+    await this.locked(`${file}.lock`, async () => {
+      await writeFileAtomic(file, JSON.stringify(change(await this.prefs())), 0o600)
+    })
+  }
+}

@@ -41,6 +41,18 @@ import { chatReplies, withReplies } from './session-attention.ts'
 import { readHandoffChains } from './session-handoffs.ts'
 import { restartChecks, restartSessions } from './session-restart.ts'
 import { markSeen } from './session-seen.ts'
+import {
+  askSide,
+  closeSide,
+  getSide,
+  listSide,
+  removeSide,
+  type SideEvent,
+  sideAccounts,
+  sideModels,
+  stopSide,
+} from './sidechat.ts'
+import type { SideChat, SideTurn } from './sidechat-store.ts'
 import { skillChips } from './skill-follow-ups.ts'
 import type { SeenSessions, SkillSendTarget } from './skill-send.ts'
 import { askLauncher, launcherProblem } from './terminal.ts'
@@ -67,6 +79,11 @@ const CATEGORIES_MAX_MS = 300_000
 const TOOL_SCAN_MAX_HITS = 100
 const TOOL_SCAN_MAX_MS = 120_000
 const ORCA_QUOTA_REFRESH_COOLDOWN_MS = 30_000
+// WHY: Orca forwards at most 200 posts per 10 s to a panel; side answers take half of that at most, all together (ADR-0150).
+const SIDE_TICK_MS = 100
+const SIDE_MAX_EVENTS = 100
+const SIDE_WINDOW_MS = 10_000
+const SIDE_MAX_TEXT = 60_000
 type BridgeGroup = NonNullable<HistoryQuery['group']>
 const HISTORY_GROUPS = new Set<BridgeGroup>(['project', 'category', 'account', 'family', 'day', 'none'])
 const HISTORY_SINCE = new Set<Since>(['today', '7d', '30d', 'all'])
@@ -92,6 +109,7 @@ export interface BridgeHandlerOptions {
   launchBlankChat?: typeof launchBlankAgyInOrcaChat
   quotaRefreshCooldownMs?: number
   now?: () => number
+  askSide?: typeof askSide
   env?: Env
   version?: string
 }
@@ -194,6 +212,15 @@ export function trimShowForFrame(show: HistoryShow, maxBytes = MAX_SHOW_BYTES): 
   }
 }
 
+/** WHY: ADR-0150: keeps `sidechat.show` inside Orca's frame limit by leaving out the oldest questions; `omitted` says how many. */
+function trimSide(chat: SideChat): SideChat & { omitted?: number } {
+  let from = 0
+  let size = Buffer.byteLength(JSON.stringify(chat), 'utf8')
+  while (size > MAX_SHOW_BYTES && from < chat.turns.length - 1)
+    size -= Buffer.byteLength(JSON.stringify(chat.turns[from++]), 'utf8')
+  return from ? { ...chat, turns: chat.turns.slice(from), omitted: from } : chat
+}
+
 export function resolvePanelUrlOverride(env: Env): string | null {
   const raw = env.SIDEBY_PANEL_URL?.trim().replace(/#.*$/, '')
   if (!raw || !LOCAL_PANEL_URL.test(raw)) return null
@@ -209,9 +236,88 @@ async function defaultEnsurePanelUrl(rt: Runtime): Promise<string> {
   return `${res.url.replace(/#.*$/, '')}#sessions`
 }
 
+interface SidePending {
+  chat: string
+  turn: string
+  at: number
+  text: string
+  end?: SideTurn
+}
+
+/** ADR-0150: joins the text of every side answer into few `sidechat.progress` events; an answer's end is never dropped. */
+export function sideEvents(
+  emit: (ev: BridgeEvent) => void,
+  now: () => number = Date.now,
+  later: (fn: () => void, ms: number) => { unref?: () => void } = setTimeout,
+) {
+  const pending = new Map<string, SidePending>()
+  // WHY: ADR-0150: numbers the events of one answer, so a panel that lost one knows it, whatever the lengths say.
+  const counts = new Map<string, number>()
+  let sent: number[] = []
+  let timer: { unref?: () => void } | undefined
+  let nextAt = 0
+  const flush = () => {
+    timer = undefined
+    const t = now()
+    sent = sent.filter((x) => t - x < SIDE_WINDOW_MS)
+    const before = sent.length
+    for (const [key, p] of pending) {
+      if (sent.length >= SIDE_MAX_EVENTS) break
+      const text = p.text.slice(0, SIDE_MAX_TEXT)
+      const rest = p.text.slice(SIDE_MAX_TEXT)
+      const last = !rest && p.end
+      const n = (counts.get(key) ?? 0) + 1
+      if (last) counts.delete(key)
+      else counts.set(key, n)
+      emit({
+        event: 'sidechat.progress',
+        chat: p.chat,
+        turn: p.turn,
+        n,
+        at: p.at,
+        text,
+        ...(last ? { end: { ...last, answer: undefined, length: last.answer.length } } : {}),
+      })
+      sent.push(t)
+      if (rest) {
+        p.at += text.length
+        p.text = rest
+      } else pending.delete(key)
+    }
+    // WHY: ADR-0150: answers share the budget, so the wait grows with how many were sent; none stands still while
+    // another uses the events up (two answers at once paused for 2 to 5 s).
+    nextAt = t + SIDE_TICK_MS * Math.max(1, sent.length - before)
+    if (pending.size) plan()
+  }
+  const plan = () => {
+    timer ??= later(flush, Math.max(SIDE_TICK_MS, nextAt - now()))
+    timer.unref?.()
+  }
+  return {
+    on(ev: SideEvent) {
+      if (ev.type === 'start') return
+      const turn = ev.type === 'end' ? ev.turn.id : ev.turn
+      const key = `${ev.chat} ${turn}`
+      const at = ev.type === 'delta' ? ev.at : ev.turn.answer.length
+      const p = pending.get(key) ?? { chat: ev.chat, turn, at, text: '' }
+      if (ev.type === 'delta') {
+        if (ev.at < p.at) p.at = ev.at
+        p.text = p.text.slice(0, ev.at - p.at) + ev.text
+      } else p.end = ev.turn
+      pending.set(key, p)
+      plan()
+    },
+    close() {
+      clearTimeout(timer as NodeJS.Timeout | undefined)
+      pending.clear()
+    },
+  }
+}
+
 export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
   const emit = opts.emit ?? (() => {})
   const env = opts.env ?? (process.env as Env)
+  const side = sideEvents(emit)
   let openChats: ReadonlySet<string> | undefined
   let closedListing: { key: string; p: Promise<LiveSessionsResult> } | undefined
   const chatsKey = (chats?: ReadonlySet<string>) => (chats ? JSON.stringify([...chats].sort()) : '')
@@ -890,6 +996,65 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
         }
       }
 
+      // ADR-0150, spec §3.64: side chats. `ask` answers once the question is on its way; the text comes as events.
+      case 'sidechat.ask': {
+        const known = shown?.listed.sessions ?? liveCache.listed?.sessions
+        const optional = Object.fromEntries(
+          (['chat', 'session', 'sessionAccount', 'account', 'model', 'effort'] as const).flatMap((k) => {
+            const v = str(params, k)
+            return v ? [[k, v]] : []
+          }),
+        )
+        const { chat, turn } = await (opts.askSide ?? askSide)(
+          rt,
+          {
+            question: str(params, 'question') ?? '',
+            ...optional,
+            ...(params.effort === '' ? { effort: '' } : {}),
+            ...(params.remember === false ? { remember: false } : {}),
+            ...(params.expect ? { expect: params.expect } : {}),
+          },
+          side.on,
+          { ...(known ? { live: known } : {}), ...(signal ? { signal } : {}) },
+        )
+        return { chat: { ...chat, turns: undefined, questions: chat.turns.length }, turn }
+      }
+
+      case 'sidechat.list': {
+        const [account, sessionId] = [str(params, 'account'), str(params, 'sessionId')]
+        if (Boolean(account) !== Boolean(sessionId))
+          throw new Error('Give both "account" and "sessionId", or neither for every side chat')
+        const chats = await listSide(rt, account && sessionId ? { account, sessionId } : undefined)
+        return {
+          chats: chats.map(({ turns, ...c }) => ({
+            ...c,
+            questions: turns.length,
+            status: turns.at(-1)?.status,
+            turn: turns.at(-1)?.id,
+          })),
+        }
+      }
+
+      case 'sidechat.show':
+        return { chat: trimSide(await getSide(rt, str(params, 'chat') ?? '')) }
+
+      case 'sidechat.stop': {
+        const r = await stopSide(rt, str(params, 'chat') ?? '', str(params, 'turn'))
+        return r.stopped ? r : { ...r, chat: trimSide(r.chat) }
+      }
+
+      case 'sidechat.remove':
+        return { removed: (await removeSide(rt, str(params, 'chat') ?? '')).id }
+
+      case 'sidechat.accounts':
+        return sideAccounts(rt, { family: str(params, 'family'), for: str(params, 'for') })
+
+      case 'sidechat.models': {
+        const account = str(params, 'account')
+        if (!account) throw new Error('"account" is required')
+        return sideModels(rt, account, signal)
+      }
+
       case 'panel.ensureUrl': {
         const url = await (opts.ensurePanelUrl ? opts.ensurePanelUrl(rt) : defaultEnsurePanelUrl(rt))
         return { url }
@@ -906,6 +1071,8 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
 
   function close(): void {
     stopToolScan()
+    side.close()
+    closeSide()
     catCache = null
     liveCache = { at: 0, ids: new Set() }
     lastAgyQuotaRefreshAt = 0
@@ -993,7 +1160,16 @@ export async function runOrcaBridge(
           const msg = err instanceof Error ? err.message : String(err)
           const code =
             typeof (err as { code?: unknown })?.code === 'string' ? (err as { code: string }).code : undefined
-          writeLine({ id, ok: false, error: msg, ...(code ? { code } : {}) })
+          const { command, request, choice } = (err ?? {}) as Record<string, unknown>
+          writeLine({
+            id,
+            ok: false,
+            error: msg,
+            ...(code ? { code } : {}),
+            ...(typeof command === 'string' ? { command } : {}),
+            ...(typeof request === 'string' ? { request } : {}),
+            ...(choice && typeof choice === 'object' ? { choice } : {}),
+          })
         },
       )
       .finally(() => {

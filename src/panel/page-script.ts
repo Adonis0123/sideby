@@ -16,6 +16,7 @@ import {
   aliasArgsOf,
   aliasIssue,
   aliasPrefix,
+  applySideProgress,
   askBridge,
   askBridged,
   askCopy,
@@ -103,6 +104,7 @@ import {
   sessionSaid,
   shortCwd,
   shortSessionLabel,
+  sidePhase,
   skillSight,
   skillUntried,
   skillView,
@@ -141,6 +143,18 @@ import {
   windowState,
   withPinned,
 } from './page-logic.ts'
+import {
+  sideAnswerer,
+  sideCompany,
+  sideCut,
+  sideEffort,
+  sideJoin,
+  sideMark,
+  sideMerge,
+  sideNumbers,
+  sideSame,
+  sideTabs,
+} from './sidechat-page.ts'
 // WHY: component library dropdown menu copied by the brand repo's add script (--html into ui/); do not edit it.
 import { CHECK, menuItem, menuScript } from './ui/dropdown-menu/dropdown-menu.html.ts'
 import { cn, esc } from './ui/lib/cn.ts'
@@ -288,6 +302,18 @@ const LOGIC = [
   uaStepClock,
   uaShouldRead,
   uaWaitingCount,
+  applySideProgress,
+  sidePhase,
+  sideCut,
+  sideTabs,
+  sideMerge,
+  sideCompany,
+  sideAnswerer,
+  sideSame,
+  sideJoin,
+  sideEffort,
+  sideNumbers,
+  sideMark,
 ]
   .map((fn) => fn.toString())
   .join('\n')

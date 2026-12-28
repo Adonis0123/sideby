@@ -1636,6 +1636,14 @@ export interface HistoryShow {
   before?: number
 }
 
+/** ADR-0150: what the History Index says of `id` as it stands: nothing is created, brought up to date or read of a record. */
+export async function historyRows(rt: Runtime, id: string): Promise<SessionRow[]> {
+  return reading(rt, async (s) => {
+    if (!s.index && !(await stat(s.key).catch(() => undefined))) return []
+    return (await indexOf(rt, s))?.find(id) ?? []
+  })
+}
+
 /**
  * One Session's messages, oldest first: the newest `limit` (default 200) before message `before`. `id` is the
  * Session id or its first eight characters or more.

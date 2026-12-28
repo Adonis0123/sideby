@@ -1168,6 +1168,62 @@ const SpeedAccount = Type.Object({
   diff: Type.Optional(Type.String()),
 })
 
+const SideTurnJson = Type.Object({
+  id: Str,
+  question: Str,
+  askedAt: Str,
+  account: Type.String({ description: 'The Account that answers.' }),
+  accountLabel: Str,
+  model: Type.Optional(Str),
+  effort: Type.Optional(Str),
+  status: Type.Union(['answering', 'done', 'stopped', 'failed'].map((s) => Type.Literal(s))),
+  answer: Type.String({ description: 'Markdown; what was written so far when not `done`.' }),
+  firstTextMs: Type.Optional(Type.Integer()),
+  totalMs: Type.Optional(Type.Integer()),
+  excerpt: Type.Optional(
+    Type.Object(
+      {
+        entries: Type.Integer(),
+        leftOut: Type.Integer(),
+        matched: Type.Integer(),
+        running: Type.Array(Str, { description: 'Tool calls without a result when the question was asked.' }),
+      },
+      { description: "What of the session's record it was answered from." },
+    ),
+  ),
+  usage: Type.Optional(Type.Object({ inputTokens: Type.Integer(), outputTokens: Type.Integer() })),
+  error: Type.Optional(
+    Type.Object({
+      code: Str,
+      message: Type.String({ description: 'Says what to do next.' }),
+      command: Type.Optional(Type.String({ description: 'The command that solves it, where one does.' })),
+      url: Type.Optional(
+        Type.String({ description: 'With `not-installed`: the page that says how to install it.' }),
+      ),
+      choice: Type.Optional(
+        Type.Object(
+          { account: Str, service: Str, source: Str, model: Str, effort: Str },
+          { description: 'With `cannot-answer`: what would answer now, after it changed.' },
+        ),
+      ),
+    }),
+  ),
+})
+const SideChatJson = Type.Object(
+  {
+    id: Str,
+    session: Type.Object(
+      { account: Str, accountLabel: Str, family: Str, sessionId: Str, title: Str },
+      { description: 'The session asked about.' },
+    ),
+    title: Type.String({ description: 'The start of the first question.' }),
+    createdAt: Str,
+    updatedAt: Str,
+    turns: Type.Array(SideTurnJson),
+  },
+  { description: 'A side chat (spec §3.64, ADR-0150).' },
+)
+
 export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
   pin: PinResult,
   unpin: PinResult,
@@ -2544,6 +2600,133 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
       ),
     },
     { title: 'sideby history index --json' },
+  ),
+  'sidechat-ask': Type.Union(
+    [
+      Type.Object({
+        schemaVersion: Version,
+        type: Type.Literal('start'),
+        chat: SideChatJson,
+        turn: SideTurnJson,
+        receiver: Type.Optional(
+          Type.Object(
+            {
+              account: Str,
+              familyTitle: Str,
+              api: Type.Boolean({ description: 'It uses its own key and address.' }),
+              company: Type.Optional(Type.String({ description: 'Absent for an account with its own key.' })),
+            },
+            {
+              description:
+                "Only when another service than the session's own answers: who receives part of the session.",
+            },
+          ),
+        ),
+      }),
+      Type.Object({
+        schemaVersion: Version,
+        type: Type.Literal('delta'),
+        chat: Str,
+        turn: Str,
+        at: Type.Integer({ description: 'The answer is what it was up to here, then `text`.' }),
+        text: Str,
+      }),
+      Type.Object({ schemaVersion: Version, type: Type.Literal('end'), chat: Str, turn: SideTurnJson }),
+    ],
+    { title: 'sideby sidechat ask --json (one object per line)' },
+  ),
+  'sidechat-list': Type.Object(
+    { schemaVersion: Version, chats: Type.Array(SideChatJson, { description: 'The last used first.' }) },
+    { title: 'sideby sidechat list --json' },
+  ),
+  'sidechat-show': Type.Object(
+    { schemaVersion: Version, chat: SideChatJson },
+    { title: 'sideby sidechat show --json' },
+  ),
+  'sidechat-stop': Type.Object(
+    {
+      schemaVersion: Version,
+      stopped: Type.Boolean({
+        description: 'False: nothing, or another question than --turn, was being answered.',
+      }),
+      chat: Type.Optional(SideChatJson),
+    },
+    { title: 'sideby sidechat stop --json' },
+  ),
+  'sidechat-remove': Type.Object(
+    { schemaVersion: Version, chat: Str, title: Str, questions: Type.Integer(), applied: Type.Boolean() },
+    { title: 'sideby sidechat remove --json' },
+  ),
+  'sidechat-accounts': Type.Object(
+    {
+      schemaVersion: Version,
+      accounts: Type.Array(
+        Type.Object({
+          ref: Str,
+          label: Str,
+          family: Str,
+          familyTitle: Str,
+          canAnswer: Type.Boolean(),
+          why: Type.Optional(Type.String({ description: 'Why it cannot answer.' })),
+          code: Type.Optional(
+            Type.String({ description: '`why` as a code: not-signed-in, no-safe-way or api-unsupported.' }),
+          ),
+          command: Type.Optional(
+            Type.String({ description: 'The command after which it can answer, where one does it.' }),
+          ),
+          api: Type.Optional(Type.Boolean({ description: 'It uses its own key and address.' })),
+          fullUntil: Type.Optional(
+            Type.String({ description: 'While its quota is used up: when it can be used again.' }),
+          ),
+          usedPercent: Type.Optional(Type.Integer()),
+          model: Type.Optional(Str),
+          effort: Type.Optional(Str),
+        }),
+      ),
+      source: Type.Optional(
+        Type.Object(
+          {
+            ref: Str,
+            family: Str,
+            familyTitle: Str,
+            api: Type.Boolean({ description: 'It uses its own key and address.' }),
+            known: Type.Boolean({
+              description: 'False when the Account is gone, so its service is not known.',
+            }),
+          },
+          { description: 'With --session-account: the service that sees the session already.' },
+        ),
+      ),
+      next: Type.Optional(
+        Type.String({
+          description:
+            'The Account the next question goes to: of the same service as the session. Absent when the user has to choose.',
+        }),
+      ),
+      reason: Type.Optional(Type.Object({ code: Str, message: Str })),
+    },
+    { title: 'sideby sidechat accounts --json' },
+  ),
+  'sidechat-models': Type.Object(
+    {
+      schemaVersion: Version,
+      account: Str,
+      models: Type.Array(
+        Type.Object({
+          id: Str,
+          title: Type.Optional(Str),
+          efforts: Type.Optional(Type.Array(Str)),
+        }),
+      ),
+      efforts: Type.Array(Str, { description: 'For a model that names none; empty: no effort setting.' }),
+      model: Type.Optional(Str),
+      effort: Type.Optional(Str),
+      effortInModel: Type.Optional(
+        Type.Literal(true, { description: 'A model name already says the effort: give none with a model.' }),
+      ),
+      problem: Type.Optional(Str),
+    },
+    { title: 'sideby sidechat models --json' },
   ),
   send: Type.Object(
     {
@@ -4614,6 +4797,21 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
       approveCommand: Type.Optional(Str),
       details: Type.Optional(Str),
       message: Type.Optional(Str),
+      catalog: Type.Optional(
+        Type.Boolean({ description: "Installed from Orca's plugin catalog (ADR-0152)" }),
+      ),
+      catalogNoAnswer: Type.Optional(
+        Type.Literal(true, {
+          description: 'Orca could not read its catalog; this is the copy in the package',
+        }),
+      ),
+      oldCopy: Type.Optional(Type.Object({ version: Type.Union([Str, Type.Null()]) })),
+      replaces: Type.Optional(
+        Type.Object({
+          version: Type.Union([Str, Type.Null()]),
+          keepsView: Type.Optional(Type.Boolean()),
+        }),
+      ),
       approval: Type.Optional(
         Type.Object({
           pluginKey: Type.Optional(Str),

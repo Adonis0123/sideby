@@ -1,0 +1,484 @@
+// WHY: ADR-0150. What a side question needs from each Host: the entries of a session's record with its tool calls, and
+// how the Host answers once without a terminal and without any tool. Internal, not part of the public FamilyDef.
+import { basename, dirname, extname } from 'node:path'
+import { openRegularFile } from '../core/fs-safe.ts'
+import type { Account, FamilyDef, ModelChoice } from '../types.ts'
+import { transcriptForRecord, userPromptFrom } from './agy/history.ts'
+import { historyReader } from './history.ts'
+import { blockText, isoTime, jsonText, parseRecord, str, typedText } from './shared/history-text.ts'
+
+export type RecordEntry =
+  | { kind: 'user' | 'assistant' | 'message'; text: string; at?: string }
+  | { kind: 'call'; id?: string; tool: string; input: string; at?: string }
+  | { kind: 'result'; id?: string; text: string }
+
+type Obj = Record<string, unknown>
+const obj = (v: unknown): Obj => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Obj) : {})
+const list = (v: unknown): Obj[] => (Array.isArray(v) ? v.map(obj) : [])
+
+function* claudeEntries(rec: Obj, when: { at?: string }): Generator<RecordEntry> {
+  if (rec.isSidechain === true) return
+  const content = obj(rec.message).content
+  if (rec.type === 'assistant') {
+    const text = blockText(content).trim()
+    if (text) yield { kind: 'assistant', text, ...when }
+    for (const b of list(content))
+      if (b.type === 'tool_use')
+        yield { kind: 'call', id: str(b.id), tool: str(b.name) ?? 'tool', input: jsonText(b.input), ...when }
+  } else if (rec.type === 'user') {
+    for (const b of list(content))
+      if (b.type === 'tool_result')
+        yield { kind: 'result', id: str(b.tool_use_id), text: resultText(b.content) }
+    if (rec.isMeta === true || rec.isCompactSummary === true || rec.isVisibleInTranscriptOnly === true) return
+    const text = typedText(blockText(content))
+    // WHY: Claude Code names who made a prompt; one from another session or a program is not the user's.
+    const by = str(obj(rec.origin).kind)
+    if (text) yield { kind: by && by !== 'human' ? 'message' : 'user', text, ...when }
+  }
+}
+
+function* codexEntries(rec: Obj, when: { at?: string }): Generator<RecordEntry> {
+  if (rec.type !== 'response_item') return
+  const p = obj(rec.payload)
+  const id = str(p.call_id)
+  if (p.type === 'message') {
+    if (p.role === 'user') {
+      const text = typedText(blockText(p.content, ['input_text']))
+      if (text) yield { kind: 'user', text, ...when }
+    } else if (p.role === 'assistant' && (p.channel === undefined || p.channel === 'final')) {
+      const text = blockText(p.content, ['output_text']).trim()
+      if (text) yield { kind: 'assistant', text, ...when }
+    }
+  } else if (p.type === 'function_call' || p.type === 'custom_tool_call' || p.type === 'local_shell_call')
+    yield {
+      kind: 'call',
+      id,
+      tool: str(p.name) ?? 'shell',
+      input: jsonText(p.arguments ?? p.input ?? p.action),
+      ...when,
+    }
+  else if (/_call_output$/.test(String(p.type))) yield { kind: 'result', id, text: resultText(p.output) }
+}
+
+function* grokEntries(rec: Obj, when: { at?: string }): Generator<RecordEntry> {
+  if (
+    rec.type === 'tool' ||
+    rec.type === 'tool_result' ||
+    (rec.type === 'user' && rec.synthetic_reason === 'tool_result')
+  )
+    yield { kind: 'result', id: str(rec.tool_call_id), text: resultText(rec.content) }
+  else if (rec.type === 'user') {
+    if (rec.synthetic_reason !== undefined && rec.synthetic_reason !== null) return
+    const text = typedText(blockText(rec.content))
+    if (text) yield { kind: 'user', text, ...when }
+  } else if (rec.type === 'assistant') {
+    const text = blockText(rec.content).trim()
+    if (text) yield { kind: 'assistant', text, ...when }
+    for (const c of list(rec.tool_calls)) {
+      const fn = c.function ? obj(c.function) : c
+      yield {
+        kind: 'call',
+        id: str(c.id),
+        tool: str(fn.name) ?? 'tool',
+        input: jsonText(fn.arguments),
+        ...when,
+      }
+    }
+  }
+}
+
+const UUID_END = /-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i
+
+/** WHY: ADR-0150: a record is found by the name its tool gave it, never by reading it. */
+function idInName(family: string, path: string): string | undefined {
+  const name = basename(path, extname(path))
+  if (family === 'codex') return UUID_END.exec(name)?.[1]
+  if (family === 'grok') return basename(dirname(path))
+  return family === 'pi' ? name.slice(name.indexOf('_') + 1) : name
+}
+
+/** WHY: ADR-0150: the records of one Account whose Session `wanted` accepts, from its list of files alone. */
+export async function recordsNamed(
+  account: Account,
+  families: ReadonlyMap<string, FamilyDef>,
+  wanted: (id: string) => boolean,
+): Promise<{ sessionId: string; path: string }[]> {
+  const files = (await historyReader(account.family, families)?.list(account, [])) ?? []
+  return files.flatMap(({ path }) => {
+    const sessionId = idInName(account.family, path)
+    return sessionId && wanted(sessionId) ? [{ sessionId, path }] : []
+  })
+}
+
+/** WHY: ADR-0150: Session History knows an Antigravity session by its database; what was said is in its transcript. */
+export const recordFile = (family: string, path: string): string =>
+  family === 'agy' && path.endsWith('.db') ? (transcriptForRecord(path) ?? path) : path
+
+function* piEntries(rec: Obj, when: { at?: string }): Generator<RecordEntry> {
+  const m = obj(rec.message)
+  if (m.role === 'user') {
+    const text = typedText(blockText(m.content))
+    if (text) yield { kind: 'user', text, ...when }
+  } else if (m.role === 'assistant') {
+    const text = blockText(m.content).trim()
+    if (text) yield { kind: 'assistant', text, ...when }
+    for (const b of list(m.content))
+      if (b.type === 'toolCall')
+        yield {
+          kind: 'call',
+          id: str(b.id),
+          tool: str(b.name) ?? 'tool',
+          input: jsonText(b.arguments),
+          ...when,
+        }
+  } else if (m.role === 'toolResult')
+    yield { kind: 'result', id: str(m.toolCallId), text: resultText(m.content) }
+}
+
+function* agyEntries(rec: Obj, when: { at?: string }): Generator<RecordEntry> {
+  if (rec.type === 'USER_INPUT') {
+    const text = userPromptFrom(rec.content)
+    if (text) yield { kind: 'user', text, ...when }
+  } else if (rec.type === 'PLANNER_RESPONSE') {
+    const text = (str(rec.content) ?? '').trim()
+    if (text) yield { kind: 'assistant', text, ...when }
+    for (const c of list(rec.tool_calls))
+      yield { kind: 'call', tool: str(c.name) ?? 'tool', input: jsonText(c.args), ...when }
+  } else if (rec.type === 'GENERIC')
+    // WHY: agy names no call here; the builder gives a result without an id to the oldest call still waiting.
+    yield { kind: 'result', text: str(rec.content) ?? str(rec.error) ?? '' }
+}
+
+const ENTRIES: Record<string, (rec: Obj, when: { at?: string }) => Generator<RecordEntry>> = {
+  claude: claudeEntries,
+  codex: codexEntries,
+  grok: grokEntries,
+  pi: piEntries,
+  agy: agyEntries,
+}
+
+function resultText(v: unknown): string {
+  if (typeof v === 'string') return v
+  const text = blockText(v, ['text', 'input_text', 'output_text'])
+  return text || (v === undefined || v === null || Array.isArray(v) ? '' : jsonText(v))
+}
+
+/** WHY: ADR-0150: the bound is on the bytes read, so nothing in a record can make it read more. A cut line is no JSON. */
+async function linesWithin(path: string, start: number, bytes: number): Promise<string[]> {
+  const opened = await openRegularFile(path)
+  if (!opened.ok)
+    throw opened.error ?? Object.assign(new Error('no record'), { code: opened.code ?? 'EINVAL' })
+  try {
+    const { size } = await opened.handle.stat()
+    const buf = Buffer.alloc(Math.max(0, Math.min(bytes, size - start)))
+    let held = 0
+    while (held < buf.length) {
+      const { bytesRead } = await opened.handle.read(buf, held, buf.length - held, start + held)
+      if (!bytesRead) break
+      held += bytesRead
+    }
+    return buf.toString('utf8', 0, held).split('\n')
+  } finally {
+    await opened.handle.close()
+  }
+}
+
+/** WHY: ADR-0150: a plugin's reader can only read a record whole, so one over the bound is not read at all. */
+export class RecordTooBig extends Error {}
+
+/** WHY: The entries in `bytes` bytes of a record from byte `start` on, in order; a plugin Family's record gives tool names only. */
+export async function* recordEntries(
+  family: string,
+  path: string,
+  { start, bytes }: { start: number; bytes: number },
+  families?: ReadonlyMap<string, FamilyDef>,
+): AsyncGenerator<RecordEntry> {
+  const read = ENTRIES[family]
+  if (read) {
+    for (const line of await linesWithin(path, start, bytes)) {
+      const rec = parseRecord(line)
+      if (!rec) continue
+      const at = isoTime(rec.timestamp ?? rec.created_at)
+      yield* read(rec, at ? { at } : {})
+    }
+    return
+  }
+  const reader = historyReader(family, families)
+  if (!reader) return
+  if (start > 0) throw new RecordTooBig()
+  let room = bytes
+  for await (const m of reader.messages(path)) {
+    room -= m.text.length
+    if (room < 0) throw new RecordTooBig()
+    if (m.role === 'tool') {
+      yield { kind: 'call', tool: m.tool ?? m.text, input: '' }
+      yield { kind: 'result', text: '' }
+    } else yield { kind: m.role, text: m.text, ...(m.at ? { at: m.at } : {}) }
+  }
+}
+
+export interface AnswerPart {
+  text?: string
+  whole?: boolean
+  /** WHY: The message this text belongs to; a new one takes the place of what was written before. */
+  message?: string
+  ends?: boolean
+  done?: boolean
+  error?: string
+  usage?: { inputTokens: number; outputTokens: number }
+}
+
+export interface Answerer {
+  /** WHY: ADR-0150: who receives the excerpt when a subscription Account of this Family answers. */
+  company: string
+  args(choice: ModelChoice, promptFile: string): string[]
+  stdin: boolean
+  env?: Record<string, string>
+  defaults: ModelChoice
+  efforts: readonly string[]
+  models: readonly string[]
+  /** WHY: ADR-0150: its model names already say the effort (`…-low`), so with a model no effort is passed, shown or kept. */
+  effortInModel?: true
+  listModels?: { args: string[]; parse(out: string): SideModel[] }
+  part(line: Obj): AnswerPart | undefined
+}
+
+export interface SideModel {
+  id: string
+  title?: string
+  efforts?: string[]
+}
+
+const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+const usageOf = (v: unknown, cachedInside = false): AnswerPart['usage'] => {
+  const u = obj(v)
+  const cached = num(u.cache_read_input_tokens) + num(u.cache_creation_input_tokens)
+  return {
+    inputTokens: num(u.input_tokens) + (cachedInside ? 0 : cached),
+    outputTokens: num(u.output_tokens),
+  }
+}
+
+const CODEX_OFF = [
+  'shell_tool',
+  'unified_exec',
+  'apps',
+  'plugins',
+  'browser_use',
+  'computer_use',
+  'image_generation',
+  'memories',
+  'hooks',
+  'goals',
+]
+const GROK_CLASSES = ['Bash', 'Edit', 'Write', 'Read', 'Grep', 'WebFetch', 'MCPTool']
+const GROK_TOOLS =
+  'read_file,grep,list_dir,run_terminal_cmd,search_replace,write,search_tool,use_tool,web_search,web_fetch,Agent'
+// WHY: ADR-0150: the user's hooks, MCP servers, skills and instructions are for sessions, not for a side answer. These
+// switch off the ones Grok reads from other tools; Grok Build 2.0.25 has no switch for one run for those in `~/.grok`.
+const GROK_ENV: Record<string, string> = {
+  GROK_MANAGED_MCPS_ENABLED: 'false',
+  ...Object.fromEntries(
+    ['CLAUDE', 'CURSOR'].flatMap((v) =>
+      ['HOOKS', 'MCPS', 'SKILLS', 'RULES', 'AGENTS'].map((k) => [`GROK_${v}_${k}_ENABLED`, 'false']),
+    ),
+  ),
+}
+const AGY_SETTINGS = JSON.stringify({
+  permissions: {
+    allow: [],
+    deny: ['read_file(*)', 'write_file(*)', 'command(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)'],
+  },
+})
+
+const claudeAnswerer: Answerer = {
+  company: 'Anthropic',
+  stdin: true,
+  defaults: { model: 'sonnet', effort: 'low' },
+  efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+  models: ['sonnet', 'opus', 'haiku', 'fable'],
+  args: (c) => [
+    '-p',
+    '--no-session-persistence',
+    '--output-format',
+    'stream-json',
+    '--verbose',
+    '--include-partial-messages',
+    '--permission-mode',
+    'dontAsk',
+    '--tools',
+    '',
+    '--restricted',
+    '--safe-mode',
+    '--strict-mcp-config',
+    '--disable-slash-commands',
+    ...(c.model ? ['--model', c.model] : []),
+    ...(c.effort ? ['--effort', c.effort] : []),
+  ],
+  part(j) {
+    if (j.type === 'stream_event') {
+      const text = str(obj(obj(j.event).delta).text)
+      return text ? { text } : undefined
+    }
+    if (j.type !== 'result') return undefined
+    const usage = usageOf(j.usage)
+    if (j.is_error === true || (j.subtype !== undefined && j.subtype !== 'success'))
+      return { error: str(j.result) ?? str(j.subtype) ?? 'error', usage }
+    return { done: true, usage }
+  },
+}
+
+const codexAnswerer: Answerer = {
+  company: 'OpenAI',
+  stdin: true,
+  defaults: { effort: 'low' },
+  efforts: ['low', 'medium', 'high', 'xhigh'],
+  models: [],
+  args: (c) => [
+    'exec',
+    '--ephemeral',
+    '--json',
+    '--skip-git-repo-check',
+    '-s',
+    'read-only',
+    '--ignore-user-config',
+    '--ignore-rules',
+    '-c',
+    'approval_policy="never"',
+    '--web-search',
+    'disabled',
+    '--no-subagents',
+    ...CODEX_OFF.flatMap((f) => ['--disable', f]),
+    ...(c.model ? ['-m', c.model] : []),
+    ...(c.effort ? ['--effort', c.effort] : []),
+    '-',
+  ],
+  listModels: {
+    args: ['debug', 'models'],
+    parse: (out) =>
+      list(obj(JSON.parse(out)).models)
+        .filter((m) => m.visibility !== 'hide' && str(m.slug))
+        .map((m) => ({
+          id: str(m.slug)!,
+          ...(str(m.display_name) ? { title: str(m.display_name)! } : {}),
+          efforts: list(m.supported_reasoning_levels).flatMap((e) => str(e.effort) ?? []),
+        })),
+  },
+  part(j) {
+    if (j.type === 'item.completed') {
+      const item = obj(j.item)
+      const text = item.type === 'agent_message' ? str(item.text) : undefined
+      return text ? { text, whole: true } : undefined
+    }
+    if (j.type === 'turn.completed') return { done: true, usage: usageOf(j.usage, true) }
+    if (j.type === 'turn.failed') return { error: str(obj(j.error).message) ?? 'turn failed' }
+    return undefined
+  },
+}
+
+const grokAnswerer: Answerer = {
+  company: 'xAI',
+  stdin: false,
+  env: GROK_ENV,
+  defaults: { effort: 'low' },
+  efforts: ['low', 'medium', 'high'],
+  models: [],
+  args: (c, promptFile) => [
+    '--output-format',
+    'streaming-json',
+    '--permission-mode',
+    'dontAsk',
+    '--tools',
+    'todo_write',
+    '--disallowed-tools',
+    GROK_TOOLS,
+    ...GROK_CLASSES.flatMap((r) => ['--deny', r]),
+    '--no-memory',
+    '--no-subagents',
+    '--no-plan',
+    '--disable-web-search',
+    ...(c.model ? ['-m', c.model] : []),
+    ...(c.effort ? ['--effort', c.effort] : []),
+    '--prompt-file',
+    promptFile,
+  ],
+  listModels: {
+    args: ['models'],
+    parse: (out) =>
+      [...out.matchAll(/^\s+[-*]\s+(\S+)/gm)].map((m) => ({ id: m[1]! })).filter((m) => m.id !== 'default'),
+  },
+  part(j) {
+    if (j.type === 'text') {
+      const text = str(j.data)
+      return text ? { text } : undefined
+    }
+    if (j.type === 'usage') return { ends: true }
+    if (j.type === 'error') return { error: str(j.message) ?? 'error' }
+    if (j.type !== 'end') return undefined
+    const usage = usageOf(j.usage)
+    const error = str(j.error)
+    return error ? { error, usage } : { done: true, usage }
+  },
+}
+
+const agyAnswerer: Answerer = {
+  company: 'Google',
+  stdin: true,
+  env: { AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },
+  effortInModel: true,
+  defaults: { effort: 'low' },
+  efforts: ['low', 'medium', 'high'],
+  models: [],
+  args: (c) => [
+    '--output-format',
+    'stream-json',
+    '--mode',
+    'plan',
+    '--sandbox',
+    '--settings',
+    AGY_SETTINGS,
+    ...(c.model ? ['--model', c.model] : []),
+    ...(c.effort ? ['--effort', c.effort] : []),
+  ],
+  listModels: {
+    args: ['models'],
+    parse: (out) =>
+      out.split('\n').flatMap((l) => {
+        const m = /^([a-z0-9][\w.-]*)\t(.+)$/.exec(l.trim())
+        return m ? [{ id: m[1]!, title: m[2]!.trim(), efforts: [] }] : []
+      }),
+  },
+  part(j) {
+    if (j.event === 'step_update') {
+      const s = obj(j.step_update)
+      const text = s.step_type === 'agent_response' ? str(s.text_delta) : undefined
+      // WHY: agy 1.6.4 has no switch for the user's hooks, and one of them can make it write its answer again.
+      return text ? { text, message: String(s.step_index) } : undefined
+    }
+    if (j.event !== 'result') return undefined
+    const r = obj(j.result)
+    const usage = usageOf(r.usage)
+    return r.status === 'SUCCESS' ? { done: true, usage } : { error: str(r.error) ?? String(r.status), usage }
+  },
+}
+
+const ANSWERERS: Record<string, Answerer> = {
+  claude: claudeAnswerer,
+  codex: codexAnswerer,
+  grok: grokAnswerer,
+  agy: agyAnswerer,
+}
+
+export const ANSWER_FAMILIES: readonly string[] = ['claude', 'codex', 'grok', 'agy']
+
+export const answererOf = (family: string): Answerer | undefined =>
+  Object.hasOwn(ANSWERERS, family) ? ANSWERERS[family] : undefined
+
+/** Why this Account cannot answer a side question (ADR-0150); undefined when it can. */
+export function cannotAnswer(account: Pick<Account, 'family' | 'kind'>): string | undefined {
+  if (!answererOf(account.family))
+    return 'sideby has no safe way yet to have this tool answer a side question'
+  if (account.family === 'codex' && account.kind === 'api')
+    return 'Codex loses the address of its API when its tools are turned off'
+  return undefined
+}

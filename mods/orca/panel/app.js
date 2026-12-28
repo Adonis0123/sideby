@@ -14,6 +14,7 @@ import {
   panelLang,
   rowSkills,
 } from './shared.js'
+import { createSideView, SIDE_TEXT } from './sidechat.js'
 import { createSkillsView } from './skills.js'
 
 const orca = globalThis.orca
@@ -363,7 +364,7 @@ const STR = ZH
       copyAi: 'Copy for AI',
       copyCmd: 'Copy resume command',
       copyId: 'Copy ID',
-      copyCode: 'Copy',
+      copyCode: 'Copy code',
       viewConv: 'Preview',
       openChat: 'Open in Orca Chat',
       openTerm: 'Resume in terminal',
@@ -509,6 +510,8 @@ const STR = ZH
       errLoad: 'Could not load sessions',
       manualCopy: 'Clipboard unavailable — copy manually',
     }
+
+const SIDE = SIDE_TEXT[ZH ? 'zh' : 'en']
 
 const FAMILY_NAMES = {
   claude: 'Claude Code',
@@ -914,6 +917,25 @@ function svgIcon(name, size = 13) {
       ],
     ],
     loader: [['path', { d: 'M21 12a9 9 0 1 1-6.219-8.56' }]],
+    ask: [
+      ['path', { d: 'M21 11.5a8.4 8.4 0 0 1-12.2 7.5L3 21l2-5.8A8.4 8.4 0 1 1 21 11.5Z' }],
+      ['path', { d: 'M9.9 9.2a2.2 2.2 0 0 1 4.2.8c0 1.4-2.1 1.7-2.1 3' }],
+      ['path', { d: 'M12 15.8h.01' }],
+    ],
+    clock: [
+      ['circle', { cx: 12, cy: 12, r: 9 }],
+      ['polyline', { points: '12 7 12 12 15.5 14' }],
+    ],
+    trash: [
+      ['path', { d: 'M4 7h16' }],
+      ['path', { d: 'M9 7V4h6v3' }],
+      ['path', { d: 'M6 7l1 13h10l1-13' }],
+    ],
+    send: [
+      ['path', { d: 'M12 19V5' }],
+      ['polyline', { points: '6 11 12 5 18 11' }],
+    ],
+    stop: [['rect', { x: 7, y: 7, width: 10, height: 10, rx: 1.5, fill: 'currentColor' }]],
     terminal: [
       ['polyline', { points: '4 17 10 11 4 5' }],
       ['line', { x1: 12, y1: 19, x2: 20, y2: 19 }],
@@ -984,12 +1006,26 @@ function shortFolder(cwd) {
   return parts[parts.length - 1] ?? cwd
 }
 
-function loadPrefs() {
+/** ADR-0150: ids and nothing else; an older copy also kept the beginning of every question. */
+const sideTabsOf = (tabs) =>
+  Object.fromEntries(
+    Object.entries(tabs && typeof tabs === 'object' ? tabs : {}).map(([session, x]) => [
+      session,
+      { tabs: Array.isArray(x?.tabs) ? x.tabs.map(String) : [], on: String(x?.on ?? '') },
+    ]),
+  )
+
+function loadPrefs(held) {
   try {
-    const raw = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}')
+    const raw = JSON.parse(held || '{}')
     return {
       mode: raw.mode === 'live' ? 'live' : 'history',
-      skills: raw.skills === true,
+      /** ADR-0140, ADR-0150: the tab that covers the session lists, if any; `skills` is how an older copy kept it. */
+      tab: ['', 'skills', 'side'].includes(raw.tab) ? raw.tab : raw.skills === true ? 'skills' : '',
+      /** ADR-0150: ids only: the side chats open as tabs by session, and those whose answer was not looked at yet. */
+      sideTabs: sideTabsOf(raw.sideTabs),
+      sideWait: Array.isArray(raw.sideWait) ? raw.sideWait.slice(-100) : [],
+      sideWho: raw.sideWho && typeof raw.sideWho === 'object' ? raw.sideWho : {},
       /** ADR-0141: which parts of the Skills list are open, by part, and the names used most last time. */
       skillsOpen: Object.fromEntries(
         Object.entries(raw.skillsOpen ?? {}).filter(([, open]) => typeof open === 'boolean'),
@@ -1014,7 +1050,10 @@ function loadPrefs() {
   } catch {
     return {
       mode: 'history',
-      skills: false,
+      tab: '',
+      sideTabs: {},
+      sideWait: [],
+      sideWho: {},
       skillsOpen: {},
       skillsUsed: [],
       chips: true,
@@ -1031,26 +1070,50 @@ function loadPrefs() {
 }
 
 // ADR-0152: a copy from Orca's catalog starts with an empty storage; the worker has what the copy before it kept.
-try {
-  if (!localStorage.getItem(PREFS_KEY)) {
-    const late = new Promise((r) => setTimeout(r, KEPT_PREFS_MS))
-    const kept = (await Promise.race([orca.plugin.request('prefs.load'), late]))?.prefs
-    if (kept) localStorage.setItem(PREFS_KEY, JSON.stringify(kept))
+const heldPrefs = () => {
+  try {
+    return localStorage.getItem(PREFS_KEY) ?? ''
+  } catch {
+    return ''
   }
-} catch {}
-const prefs = loadPrefs()
-const keepPrefs = () => void orca.plugin.request('prefs.save', { prefs }).catch(() => {})
+}
+let held = heldPrefs()
+/** WHY: until one copy was read, what is here are defaults, which must not take the place of the user's settings. */
+let prefsKnown = Boolean(held)
+if (!held) {
+  const late = new Promise((r) => setTimeout(r, KEPT_PREFS_MS))
+  const got = await Promise.race([
+    Promise.resolve()
+      .then(() => orca.plugin.request('prefs.load'))
+      .catch(() => undefined),
+    late,
+  ])
+  prefsKnown = Boolean(got && !got.error)
+  if (got?.prefs) {
+    held = JSON.stringify(got.prefs)
+    try {
+      localStorage.setItem(PREFS_KEY, held)
+    } catch {}
+  }
+}
+const prefs = loadPrefs(held)
+const keepPrefs = () => {
+  void orca.plugin.request('prefs.save', { prefs }).catch(() => {})
+}
 function savePrefs() {
+  if (!prefsKnown) return
   try {
     localStorage.setItem(PREFS_KEY, JSON.stringify(prefs))
   } catch {}
   keepPrefs()
 }
 
+if (held.includes('"names"')) savePrefs()
+
 const state = {
   mode: prefs.mode,
-  /** ADR-0140: the Skills view covers the session lists; `mode` keeps the one below it. */
-  skills: prefs.skills,
+  /** ADR-0140: the Skills or the Side Chat view covers the session lists; `mode` keeps the one below it. */
+  tab: prefs.tab,
   rowsMovedAt: -1e9,
   liveScope: prefs.liveScope,
   query: '',
@@ -1353,7 +1416,8 @@ function groupLabel(by, g) {
 
 function updateSegThumb(instant = false) {
   if (!els?.seg || !els?.segThumb) return
-  const active = state.skills ? els.tabSkills : state.mode === 'live' ? els.tabLive : els.tabHist
+  const covers = { skills: els.tabSkills, side: els.tabSide }
+  const active = covers[state.tab] ?? (state.mode === 'live' ? els.tabLive : els.tabHist)
   if (!active) return
   if (instant) els.seg.classList.add('no-anim')
   const left = active.offsetLeft
@@ -1465,7 +1529,22 @@ function buildShell() {
     { class: 'sb-seg-btn', type: 'button', role: 'tab', onclick: () => openSkills() },
     STR.skills,
   )
-  const seg = el('div', { class: 'sb-seg no-anim', role: 'tablist' }, segThumb, tabHist, tabLive, tabSkills)
+  const tabSideDot = el('span', { class: 'sb-side-dot', hidden: true })
+  const tabSide = el(
+    'button',
+    { class: 'sb-seg-btn', type: 'button', role: 'tab', title: SIDE.tabTip, onclick: () => openSide() },
+    SIDE.tab,
+    tabSideDot,
+  )
+  const seg = el(
+    'div',
+    { class: 'sb-seg no-anim', role: 'tablist' },
+    segThumb,
+    tabHist,
+    tabLive,
+    tabSkills,
+    tabSide,
+  )
 
   const agyDot = el('span', { class: 'status-dot warn', hidden: true })
   const agyPin = el('span', { class: 'agy-pill-pin', hidden: true }, svgIcon('pin', 12))
@@ -1495,7 +1574,7 @@ function buildShell() {
   const btnRefresh = el(
     'button',
     {
-      class: 'ic-btn',
+      class: 'ic-btn sb-refresh',
       type: 'button',
       title: STR.refreshTip,
       'aria-label': STR.refreshTip,
@@ -1741,6 +1820,39 @@ function buildShell() {
       return prefs.skillsUsed
     },
   })
+  side ??= createSideView({
+    el,
+    svgIcon,
+    morph,
+    mdBlockNode,
+    familyBadge,
+    familyName: (family) => FAMILY_NAMES[family] ?? family,
+    request: (name, params, timeoutMs) => orca.plugin.request(name, params, timeoutMs ? { timeoutMs } : {}),
+    copyText: async (text) =>
+      (await orca.plugin.request('clipboard.copy', { text }).catch(() => null))?.copied === true,
+    text: SIDE,
+    kept: () => ({
+      tabs: prefs.sideTabs,
+      wait: prefs.sideWait,
+      who: prefs.sideWho,
+    }),
+    keep: ({ tabs, wait, who }) => {
+      const next = JSON.stringify([tabs, wait, who])
+      if (next === JSON.stringify([prefs.sideTabs, prefs.sideWait, prefs.sideWho])) return
+      prefs.sideTabs = tabs
+      prefs.sideWait = wait
+      prefs.sideWho = who
+      savePrefs()
+    },
+    sessions: () => state.snapshot.sessions,
+    openHistory: () => setMode('history'),
+    whenLabel,
+    badge: ({ busy = false, fresh = false }) => {
+      els.tabSideDot.hidden = !busy && !fresh
+      els.tabSideDot.classList.toggle('busy', busy && !fresh)
+      els.tabSideDot.title = fresh ? SIDE.unread : SIDE.answering
+    },
+  })
   const setup = el('main', { class: 'sb-setup', hidden: true })
   root.replaceChildren(
     head,
@@ -1750,6 +1862,7 @@ function buildShell() {
     searchArea,
     body,
     skills.node,
+    side.node,
     setup,
     popover,
     toastEl,
@@ -1770,6 +1883,8 @@ function buildShell() {
     tabAttnDot,
     tabAttn,
     tabSkills,
+    tabSide,
+    tabSideDot,
     searchArea,
     agyPill,
     agyDot,
@@ -1826,29 +1941,44 @@ function setLiveScope(scope) {
 }
 
 let skills = null
+let side = null
 
-function showSkills(on) {
-  state.skills = on
-  prefs.skills = on
+/** ADR-0140, ADR-0150: covers the session lists with the Skills or the Side Chat view, or shows them again (''). */
+function showTab(tab) {
+  state.tab = tab
+  prefs.tab = tab
   savePrefs()
-  root.classList.toggle('mode-skills', on)
-  if (on) skills.show()
+  root.classList.toggle('mode-skills', tab === 'skills')
+  root.classList.toggle('mode-side', tab === 'side')
+  if (tab === 'skills') skills.show()
   else skills.hide()
+  if (tab !== 'side') side.hide()
 }
+
+/** ADR-0150: `row` is the session the user asks about; without one it is the AI in front in Orca. */
+function openSide(row) {
+  closePopover()
+  if (state.tab !== 'side') {
+    showTab('side')
+    renderHeader()
+  }
+  void side.show(row)
+}
+const askable = (row) => Boolean(row?.sessionId) && !row.sessionId.startsWith('sleeping:')
 
 /** ADR-0140: `search` is the shortcut, which puts the keyboard into the search box where Orca lets the panel have it. */
 function openSkills(search = false) {
-  if (!state.skills) {
+  if (state.tab !== 'skills') {
     closePopover()
-    showSkills(true)
+    showTab('skills')
     renderHeader()
   }
   if (search) skills.focusSearch()
 }
 
 function setMode(mode) {
-  const back = state.skills
-  if (back) showSkills(false)
+  const back = state.tab
+  if (back) showTab('')
   if (state.mode === mode) {
     if (back) renderHeader()
     return
@@ -2288,7 +2418,8 @@ async function manualRefresh() {
   readerCache.clear()
   const { missing } = state.snapshot
   if (missing) renderSetup()
-  else if (state.skills) void skills.refresh()
+  else if (state.tab === 'skills') void skills.refresh()
+  else if (state.tab === 'side') void side.show()
   try {
     const snap = await orca.plugin.request('sessions.refresh')
     state.setupTried = missing && snap?.missing === true
@@ -2521,7 +2652,7 @@ function renderHeader() {
       : null
   const sig = JSON.stringify([
     state.mode,
-    state.skills,
+    state.tab,
     sessions.length,
     needsCount,
     newCount,
@@ -2546,9 +2677,10 @@ function renderHeader() {
   if (sig === state.lastDrawnHeadSig) return
   state.lastDrawnHeadSig = sig
 
-  els.tabHist.setAttribute('aria-selected', String(!state.skills && state.mode === 'history'))
-  els.tabLive.setAttribute('aria-selected', String(!state.skills && state.mode === 'live'))
-  els.tabSkills.setAttribute('aria-selected', String(state.skills))
+  els.tabHist.setAttribute('aria-selected', String(!state.tab && state.mode === 'history'))
+  els.tabLive.setAttribute('aria-selected', String(!state.tab && state.mode === 'live'))
+  els.tabSkills.setAttribute('aria-selected', String(state.tab === 'skills'))
+  els.tabSide.setAttribute('aria-selected', String(state.tab === 'side'))
   els.tabHistCount.textContent = compactHist
   els.tabLiveCount.textContent = String(sessions.length)
   const badge = needsCount || newCount
@@ -3039,6 +3171,23 @@ function chipLine(s) {
   )
 }
 
+const askButton = (row) =>
+  el(
+    'button',
+    {
+      key: 'ask',
+      class: 'ic-btn act-ic act-ask',
+      type: 'button',
+      title: SIDE.rowTip,
+      'aria-label': SIDE.rowTip,
+      onclick: (ev) => {
+        ev.stopPropagation()
+        openSide(row)
+      },
+    },
+    svgIcon('ask', 13),
+  )
+
 function buildLiveRow(s, words, hideFolder) {
   const key = `${s.account || ''}\u0000${s.sessionId}`
   const selected = state.selectedKey === key
@@ -3111,6 +3260,7 @@ function buildLiveRow(s, words, hideFolder) {
           },
         })
       : null,
+    askable(s) ? askButton(s) : null,
     !wide && !isSleeping
       ? el(
           'button',
@@ -4152,79 +4302,79 @@ function mdInlineNodes(text, findWords) {
   return out
 }
 
-function mdBlockNodes(text, findWords) {
-  return mdBlocks(text).map((b) => {
-    if (b.type === 'code') {
-      const copyBtn = el('button', {
-        class: 'code-copy',
-        type: 'button',
-        text: STR.copyCode,
-        onclick: async (ev) => {
-          ev.stopPropagation()
-          if (await copyPlainText(b.text, b.lang || 'Code', null)) toast(STR.copied)
-        },
-      })
-      return el(
-        'div',
-        { class: 'code-wrap' },
-        el('div', { class: 'code-bar' }, el('span', { text: b.lang || 'code' }), copyBtn),
-        el('pre', null, el('code', null, ...highlightNodes(b.text, findWords))),
-      )
-    }
-    if (b.type === 'h') return el('div', { class: 'msg-h' }, ...mdInlineNodes(b.text, findWords))
-    if (b.type === 'hr') return el('hr')
-    if (b.type === 'quote') return el('blockquote', null, ...mdInlineNodes(b.text, findWords))
-    if (b.type === 'list') {
-      return el(
-        b.ordered ? 'ol' : 'ul',
-        null,
-        ...b.items.map((it) => el('li', null, ...mdInlineNodes(it, findWords))),
-      )
-    }
-    if (b.type === 'table') {
-      return el(
-        'div',
-        { class: 'md-table-wrap' },
+const mdBlockNodes = (text, findWords) => mdBlocks(text).map((b) => mdBlockNode(b, findWords))
+
+function mdBlockNode(b, findWords) {
+  if (b.type === 'code') {
+    const copyBtn = el('button', {
+      class: 'code-copy',
+      type: 'button',
+      text: STR.copyCode,
+      onclick: async (ev) => {
+        ev.stopPropagation()
+        if (await copyPlainText(b.text, b.lang || 'Code', null)) toast(STR.copied)
+      },
+    })
+    return el(
+      'div',
+      { class: 'code-wrap' },
+      el('div', { class: 'code-bar' }, el('span', { text: b.lang || 'code' }), copyBtn),
+      el('pre', null, el('code', null, ...highlightNodes(b.text, findWords))),
+    )
+  }
+  if (b.type === 'h') return el('div', { class: 'msg-h' }, ...mdInlineNodes(b.text, findWords))
+  if (b.type === 'hr') return el('hr')
+  if (b.type === 'quote') return el('blockquote', null, ...mdInlineNodes(b.text, findWords))
+  if (b.type === 'list') {
+    return el(
+      b.ordered ? 'ol' : 'ul',
+      null,
+      ...b.items.map((it) => el('li', null, ...mdInlineNodes(it, findWords))),
+    )
+  }
+  if (b.type === 'table') {
+    return el(
+      'div',
+      { class: 'md-table-wrap' },
+      el(
+        'table',
+        { class: 'md-table' },
         el(
-          'table',
-          { class: 'md-table' },
+          'thead',
+          null,
           el(
-            'thead',
+            'tr',
             null,
+            ...b.head.map((c, i) =>
+              el(
+                'th',
+                { style: b.align[i] ? { textAlign: b.align[i] } : null },
+                ...mdInlineNodes(c, findWords),
+              ),
+            ),
+          ),
+        ),
+        el(
+          'tbody',
+          null,
+          ...b.rows.map((r) =>
             el(
               'tr',
               null,
-              ...b.head.map((c, i) =>
+              ...r.map((c, i) =>
                 el(
-                  'th',
+                  'td',
                   { style: b.align[i] ? { textAlign: b.align[i] } : null },
                   ...mdInlineNodes(c, findWords),
                 ),
               ),
             ),
           ),
-          el(
-            'tbody',
-            null,
-            ...b.rows.map((r) =>
-              el(
-                'tr',
-                null,
-                ...r.map((c, i) =>
-                  el(
-                    'td',
-                    { style: b.align[i] ? { textAlign: b.align[i] } : null },
-                    ...mdInlineNodes(c, findWords),
-                  ),
-                ),
-              ),
-            ),
-          ),
         ),
-      )
-    }
-    return el('p', null, ...mdInlineNodes(b.text, findWords))
-  })
+      ),
+    )
+  }
+  return el('p', null, ...mdInlineNodes(b.text, findWords))
 }
 
 function buildReaderPrimaryCta(rawSession, compact = false) {
@@ -4603,6 +4753,20 @@ function renderReader(scrollToBottom = false) {
     el(
       'div',
       { class: 'foot-btns' },
+      askable(s) && s.account
+        ? el(
+            'button',
+            {
+              key: 'ask',
+              class: 'btn btn-ask',
+              type: 'button',
+              title: SIDE.rowTip,
+              onclick: () => openSide(s),
+            },
+            svgIcon('ask', 13),
+            SIDE.tab,
+          )
+        : null,
       el('button', {
         class: 'btn btn-copy-locked',
         type: 'button',
@@ -5510,6 +5674,11 @@ function renderPopover() {
         }),
       )
     }
+    if (askable(row)) {
+      items.push(
+        el('button', { class: 'pop-opt', type: 'button', text: SIDE.rowTip, onclick: () => openSide(row) }),
+      )
+    }
     if (rowKind === 'history') {
       if (normalizeFamily(row.family, row.account) === 'agy' && !row.live) {
         items.push(
@@ -5807,7 +5976,8 @@ function applySnapshot(snapshot, force = false) {
   if (wasMissing && !state.snapshot.missing) {
     void loadHistory(false)
     void loadProjects()
-    if (state.skills) void skills.refresh()
+    if (state.tab === 'skills') void skills.refresh()
+    if (state.tab === 'side') void side.show()
   }
   renderHeader()
   renderIndexStrip()
@@ -5821,6 +5991,7 @@ function applySnapshot(snapshot, force = false) {
     openAgyPickerFromBar()
   }
   if (state.readerData && !state.readerLoading) renderReader(false)
+  side.sessionsChanged()
 }
 
 function tickAges() {
@@ -5869,10 +6040,11 @@ function wireGlobalEvents() {
     const inField = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
     if ((ev.key === '/' && !inField) || ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k')) {
       ev.preventDefault()
-      if (state.skills) {
+      if (state.tab === 'skills') {
         skills.focusSearch()
         return
       }
+      if (state.tab) setMode(state.mode)
       if (state.readerOpen && !isWide()) {
         state.readerOpen = false
         renderReader(false)
@@ -5880,7 +6052,7 @@ function wireGlobalEvents() {
       els.searchInput.focus()
       return
     }
-    if (state.skills && !state.openPopover) return
+    if (state.tab && !state.openPopover) return
     if (
       (ev.metaKey || ev.ctrlKey) &&
       ev.key.toLowerCase() === 'f' &&
@@ -5980,8 +6152,8 @@ function wireGlobalEvents() {
       }
     }
 
-    // WHY: the session lists under the Skills tab keep their selection, and no key may open or resume one unseen.
-    if (state.skills || inField || ev.target?.closest?.('.s-chip')) return
+    // WHY: the session lists under another tab keep their selection, and no key may open or resume one unseen.
+    if (state.tab || inField || ev.target?.closest?.('.s-chip')) return
 
     const head = ev.target?.closest?.('.grp-head[data-group]')
     if (head && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) {
@@ -6052,7 +6224,8 @@ async function init() {
   syncTheme()
   buildShell()
   wireGlobalEvents()
-  if (state.skills) showSkills(true)
+  if (state.tab) showTab(state.tab)
+  if (state.tab === 'side') void side.show()
   renderHeader()
   renderFilters()
   renderReader(false)
@@ -6083,6 +6256,8 @@ async function init() {
     orca.plugin.on('skills.open', () => openSkills(true))
     orca.plugin.on('skills.list', (list) => skills.take(list))
     orca.plugin.on('skills.tick', () => skills.tick())
+    orca.plugin.on('sidechat.progress', (ev) => side.progress(ev))
+    orca.plugin.on('sidechat.lost', (ev) => side.lost(ev.chats))
     orca.plugin.on('history.tools', (ev) => {
       if (ev.tag !== undefined && ev.tag !== state.toolSeq) return
       if (!state.toolScan || (state.toolScan.job && ev.job && state.toolScan.job !== ev.job)) return
@@ -6139,7 +6314,7 @@ async function init() {
     ro.observe(root)
   }
 
-  if (localStorage.getItem(PREFS_KEY)) keepPrefs()
+  if (held) keepPrefs()
 
   // WHY: load bootstrap, first history page, and project sidebar concurrently so the panel paints in one burst (ADR-0129).
   const bootP = orca.plugin
@@ -6160,6 +6335,7 @@ async function init() {
       if (res?.snapshot) applySnapshot(res.snapshot, true)
       if (res?.openAgyPicker) openAgyPickerFromBar()
       if (res?.openSkills) openSkills(true)
+      void side.wake()
       if (isWide() && state.mode === 'live' && !state.selectedKey && state.snapshot.sessions.length) {
         const first =
           state.snapshot.sessions.find((s) => s.status === 'needs-you') ||

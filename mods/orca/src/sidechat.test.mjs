@@ -1,0 +1,242 @@
+// ADR-0150: who answers, which late results count, and which session is in front (`orca plugin test mods/orca`).
+import { afterEach, assert, mockHost, mountWorker, test } from 'orca/testing'
+import {
+  isRowOf,
+  joinTurns,
+  namedChoice,
+  reasonOf,
+  SIDE_TEXT,
+  sameAnswer,
+  whoAnswers,
+} from '../panel/sidechat.js'
+import * as main from './worker.mjs'
+
+let worker
+afterEach(async () => {
+  await worker?.deactivate()
+  worker = undefined
+  main.setWorkerDepsForTest(null)
+})
+
+const account = (ref, more) => ({ ref, family: ref.split(':')[0], canAnswer: true, ...more })
+const accounts = [account('claude:main', { usedPercent: 90 }), account('claude:work'), account('grok:main')]
+
+test('a choice for one service never decides who answers another', () => {
+  const source = { ref: 'claude:work', family: 'claude', api: false, known: true }
+  const next = 'claude:work'
+  const picked = { claude: 'claude:main', 'api claude:api': 'grok:main' }
+  const shown = whoAnswers({ accounts, next, source })
+  assert.equal(shown.ref, 'claude:work')
+  const mine = whoAnswers({ accounts, next, source, picked })
+  assert.equal(mine.ref, 'claude:main')
+  const api = { ...source, ref: 'claude:api', api: true }
+  assert.equal(whoAnswers({ accounts, source: api, picked }).ref, 'grok:main')
+  assert.equal(whoAnswers({ accounts, source: { ...api, ref: 'claude:other' }, picked }), null)
+  assert.equal(whoAnswers({ accounts, source: { ...source, known: false }, picked }), null)
+  const seen = { ...shown, model: 'opus', service: 'claude', source: 'claude' }
+  assert.equal(sameAnswer(seen, { ...seen, effort: '' }), true)
+  assert.equal(sameAnswer(null, seen), true)
+  assert.equal(sameAnswer(null, { ...seen, service: 'grok' }), false)
+  for (const other of [
+    { ref: 'claude:main' },
+    { service: 'api claude:work' },
+    { source: 'api claude:work' },
+    { model: 'sonnet' },
+    { effort: 'low' },
+  ])
+    assert.equal(sameAnswer(seen, { ...seen, ...other }), false)
+  const expect = { service: 'claude', source: 'claude', model: 'opus', effort: '' }
+  assert.deepEqual(namedChoice({ shown: seen }), { account: 'claude:work', remember: false, expect })
+  const choice = { account: 'claude:main', model: 'opus' }
+  assert.deepEqual(namedChoice({ shown: seen, picked: shown.ref, choice }), {
+    account: 'claude:work',
+    expect,
+  })
+  const own = { ...mine, model: 'opus', service: 'claude', source: 'claude' }
+  assert.deepEqual(namedChoice({ shown: own, choice }), { ...choice, expect })
+  const plain = { ...choice, effort: '' }
+  assert.deepEqual(namedChoice({ shown: own, choice: plain }), { ...plain, expect })
+})
+
+test('a late read takes back neither a newer question nor an end', () => {
+  const t = (id, askedAt, status, answer = '') => ({ id, askedAt, status, answer })
+  const old = t('a', '1', 'done', 'first')
+  const next = t('b', '2', 'done', 'second')
+  assert.deepEqual(joinTurns([old, next], [old]), [old, next])
+  assert.deepEqual(joinTurns([next], [old]), [old, next])
+  assert.deepEqual(joinTurns([old, next], [old, t('b', '2', 'answering', 'sec')]), [old, next])
+  const longer = t('b', '2', 'answering', 'second and')
+  assert.deepEqual(joinTurns([longer], [t('b', '2', 'answering', 'second')]), [longer])
+  assert.deepEqual(joinTurns([longer], [next]), [next])
+})
+
+test('why an account cannot answer comes from its code, from the words only without one', () => {
+  assert.equal(reasonOf({ code: 'no-safe-way', why: 'not signed in' }), 'no-safe-way')
+  assert.equal(reasonOf({ why: 'not signed in' }), 'not-signed-in')
+  assert.equal(reasonOf({ why: 'something else' }), undefined)
+})
+
+test('a row stands for a session only with its account', () => {
+  const session = { account: 'claude:work', accountLabel: 'work', sessionId: 's' }
+  assert.equal(isRowOf({ account: 'work', sessionId: 's' }, session), true)
+  assert.equal(isRowOf({ account: 'studio', sessionId: 's' }, session), false)
+})
+
+test('every text and every problem is there in both languages', () => {
+  const { en, zh } = SIDE_TEXT
+  assert.deepEqual(Object.keys(en), Object.keys(zh))
+  assert.deepEqual(Object.keys(en.errors), Object.keys(zh.errors))
+})
+
+const session = (id, family, more) => ({
+  account: `${family}:main`,
+  accountLabel: `${family}:main`,
+  family,
+  sessionId: id,
+  title: id,
+  label: id,
+  status: 'busy',
+  cwd: '/repo/one',
+  pid: process.pid,
+  orcaTerminal: 'term_a',
+  guessed: false,
+  ...more,
+})
+const GONE = 2 ** 30
+async function mount({ sessions, agent, agents = [], tab, side, onBridgeEvent, retryBridge }) {
+  let list = sessions
+  main.setWorkerDepsForTest({
+    readSessions: async () => ({ sessions: list, error: null }),
+    readOrcaCliAgents: async () => [],
+    readOrcaChats: async () => null,
+    askOrca: async (method) =>
+      method === 'session.tabs.list'
+        ? {
+            worktree: 'repo::/repo/one',
+            activeTabId: 't',
+            activeTabType: tab?.type ?? 'terminal',
+            tabs: [
+              {
+                type: 'terminal',
+                id: 't',
+                terminal: 'term_a',
+                isActive: true,
+                parentLayout: {},
+                ...tab,
+                ...(agent ? { agentStatus: { agentType: agent, state: 'working' } } : {}),
+              },
+            ],
+          }
+        : null,
+    ...(side ? { side } : {}),
+    ...(onBridgeEvent ? { onBridgeEvent } : {}),
+    ...(retryBridge ? { retryBridge } : {}),
+    pollIntervalMs: 0,
+  })
+  const host = mockHost({
+    results: {
+      'workspace.readContext': {
+        workspaceId: 'repo::/repo/one',
+        branch: 'main',
+        displayName: 'app',
+        terminals: [{ id: 'term_a' }],
+      },
+      'agents.list': { agents },
+    },
+  })
+  worker = await mountWorker(main, { host })
+  await worker.request('sessions.list')
+  return {
+    front: async () => (await worker.request('sidechat.front')).session?.sessionId,
+    now: (l) => (list = l),
+  }
+}
+
+test('the session in front runs there, is of the AI Orca names and is the only one', async () => {
+  const claude = session('c', 'claude')
+  const codex = session('x', 'codex')
+  const { front } = await mount({ sessions: [claude, codex], agent: 'claude' })
+  assert.equal(await front(), 'c')
+  await worker.deactivate()
+  const turned = await mount({ sessions: [codex, claude], agent: 'claude' })
+  assert.equal(await turned.front(), 'c')
+  await worker.deactivate()
+  const ended = await mount({ sessions: [{ ...claude, pid: GONE }, codex], agent: 'codex' })
+  assert.equal(await ended.front(), 'x')
+  await worker.deactivate()
+  const two = await mount({ sessions: [claude, session('d', 'claude')], agent: 'claude' })
+  assert.equal(await two.front(), undefined)
+  await worker.deactivate()
+  const stale = await mount({ sessions: [{ ...claude, pid: GONE }], agent: 'codex' })
+  stale.now([codex])
+  assert.equal(await stale.front(), 'x')
+})
+
+test('a Chat in front is a session that runs there, of the AI Orca names', async () => {
+  const current = { agentSessionId: 'c' }
+  const claude = session('c', 'claude', { orcaSessionId: 'c' })
+  const codex = session('x', 'codex')
+  const chat = { viewMode: 'chat' }
+  // WHY: the listing still calls the Claude that has ended the current one.
+  const gone = await mount({
+    sessions: [{ ...claude, pid: GONE }],
+    agent: 'codex',
+    tab: chat,
+    agents: [current],
+  })
+  assert.equal(await gone.front(), undefined)
+  gone.now([{ ...claude, pid: GONE }, codex])
+  assert.equal(await gone.front(), 'x')
+  await worker.deactivate()
+  const named = { type: 'agent-session', agent: 'claude', sessionId: 'c', terminal: undefined }
+  const own = await mount({ sessions: [codex, claude], tab: named })
+  assert.equal(await own.front(), 'c')
+  await worker.deactivate()
+  const ended = await mount({ sessions: [codex, { ...claude, pid: GONE }], tab: named })
+  assert.equal(await ended.front(), undefined)
+})
+
+test('the end of an old bridge leaves the answers of the new one alone', async () => {
+  let tell
+  let retried = 0
+  const turn = { id: 't1', status: 'answering' }
+  await mount({
+    sessions: [],
+    side: async (what) => ({
+      ok: true,
+      bridge: 2,
+      data: what === 'ask' ? { chat: { id: 'c1' }, turn } : { chats: [] },
+    }),
+    onBridgeEvent: (fn) => {
+      tell = fn
+      return () => {}
+    },
+    retryBridge: () => retried++,
+  })
+  await worker.request('sidechat.ask', { session: 's', question: 'why?' })
+  const lost = () => worker.posts.filter((p) => p.event === 'sidechat.lost').map((p) => p.payload)
+  tell({ event: 'bridge.ended', bridge: 1 })
+  await worker.request('sidechat.list', { again: true })
+  assert.deepEqual([lost(), retried], [[], 0])
+  tell({ event: 'bridge.ended', bridge: 2 })
+  await worker.request('sidechat.list', { again: true })
+  assert.deepEqual([lost(), retried], [[{ chats: ['c1'] }], 1])
+})
+
+test('what a question and a refusal carry goes through the worker whole', async () => {
+  const calls = []
+  await mount({
+    sessions: [],
+    side: async (_what, params) => {
+      calls.push(params)
+      return { ok: false, code: 'login-needed', error: 'x', command: 'sideby login claude:work' }
+    },
+  })
+  const choice = { account: 'claude:work', effort: '', remember: false, expect: { service: 'claude' } }
+  const got = await worker.request('sidechat.ask', { chat: 'c1', question: 'why?', ...choice })
+  assert.equal(got.command, 'sideby login claude:work')
+  const about = { family: 'claude', for: 'claude:api' }
+  await worker.request('sidechat.accounts', about)
+  await worker.request('sidechat.stop', { chat: 'c1', turn: 't1' })
+  assert.deepEqual(calls, [{ chat: 'c1', question: 'why?', ...choice }, about, { chat: 'c1', turn: 't1' }])
+})
