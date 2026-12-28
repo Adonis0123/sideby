@@ -35,11 +35,16 @@ export interface SideChoice {
   source: string
   model: string
   effort: string
+  read: SideRead
 }
+
+export type SideRead = 'whole' | 'part'
 
 export interface SideTurn {
   id: string
+  /** ADR-0150: the user's own words; what they quote stands beside them, never in them. */
   question: string
+  quotes?: string[]
   askedAt: string
   account: string
   accountLabel: string
@@ -50,7 +55,10 @@ export interface SideTurn {
   firstTextMs?: number
   totalMs?: number
   excerpt?: { entries: number; leftOut: number; matched: number; running: string[] }
-  usage?: { inputTokens: number; outputTokens: number }
+  /** WHY: ADR-0156: a fork's usage says how much of it came from the cache. */
+  usage?: { inputTokens: number; outputTokens: number; cachedTokens?: number }
+  /** ADR-0156: answered from the whole conversation, by a fork of it, or from its last part, by the excerpt. */
+  read?: SideRead
   error?: {
     code: string
     message: string
@@ -60,6 +68,16 @@ export interface SideTurn {
     /** WHY: ADR-0150: with `cannot-answer`: what would answer now, when that is no longer what the user saw. */
     choice?: SideChoice
   }
+}
+
+/** ADR-0155: what the user keeps of a side chat for a session to take; one per chat, in the chat's own file. */
+export interface SideKept {
+  id: string
+  text: string
+  /** WHY: the questions whose answers it came from, so an edit can start from them. */
+  turns: string[]
+  savedAt: string
+  taken?: { at: string; account?: string; accountLabel?: string; sessionId?: string }
 }
 
 export interface SideChat {
@@ -75,14 +93,21 @@ export interface SideChat {
   createdAt: string
   updatedAt: string
   turns: SideTurn[]
+  kept?: SideKept
+  /** ADR-0155: goes up with every change of `kept`, also when it goes; who changes it names the one they read. */
+  keptRev: number
 }
 
 export interface SidePrefs {
   account?: string
+  /** ADR-0156: only what the user chose. */
+  read?: SideRead
   choices?: Record<string, { model?: string; effort?: string }>
 }
 
-type StoredChat = SideChat & { answering?: { turn: string; pid: number } }
+type StoredChat = Omit<SideChat, 'keptRev'> & { keptRev?: number } & {
+  answering?: { turn: string; pid: number }
+}
 
 interface LiveAnswer {
   turn: string
@@ -108,6 +133,7 @@ const isTurn = (v: unknown): v is SideTurn =>
   shape(v, {
     id: (x) => text(x) && /^[a-f0-9]+$/.test(x),
     question: text,
+    quotes: (x) => optional(x, (q) => Array.isArray(q) && q.every(text)),
     askedAt: time,
     account: named,
     accountLabel: text,
@@ -117,6 +143,7 @@ const isTurn = (v: unknown): v is SideTurn =>
     answer: text,
     firstTextMs: (x) => optional(x, count),
     totalMs: (x) => optional(x, count),
+    read: (x) => optional(x, (v) => v === 'whole' || v === 'part'),
     excerpt: (x) =>
       optional(x, (e) =>
         shape(e, {
@@ -126,7 +153,10 @@ const isTurn = (v: unknown): v is SideTurn =>
           running: (r) => Array.isArray(r) && r.every(text),
         }),
       ),
-    usage: (x) => optional(x, (u) => shape(u, { inputTokens: count, outputTokens: count })),
+    usage: (x) =>
+      optional(x, (u) =>
+        shape(u, { inputTokens: count, outputTokens: count, cachedTokens: (n) => optional(n, count) }),
+      ),
     error: (x) =>
       optional(x, (e) =>
         shape(e, {
@@ -136,7 +166,14 @@ const isTurn = (v: unknown): v is SideTurn =>
           url: (u) => optional(u, text),
           choice: (c) =>
             optional(c, (s) =>
-              shape(s, { account: named, service: text, source: text, model: text, effort: text }),
+              shape(s, {
+                account: named,
+                service: text,
+                source: text,
+                model: text,
+                effort: text,
+                read: (r) => optional(r, (v) => v === 'whole' || v === 'part'),
+              }),
             ),
         }),
       ),
@@ -160,6 +197,25 @@ const isChatShape = (v: unknown, id: string): v is StoredChat =>
     updatedAt: time,
     turns: (x) => Array.isArray(x) && x.every(isTurn),
     answering: (x) => optional(x, (a) => shape(a, { turn: named, pid: pidOf })),
+    keptRev: (x) => optional(x, (n) => Number.isInteger(n) && (n as number) >= 0),
+    kept: (x) =>
+      optional(x, (k) =>
+        shape(k, {
+          id: named,
+          text: named,
+          turns: (r) => Array.isArray(r) && r.every(text),
+          savedAt: time,
+          taken: (r) =>
+            optional(r, (by) =>
+              shape(by, {
+                at: time,
+                account: (a) => optional(a, text),
+                accountLabel: (a) => optional(a, text),
+                sessionId: (a) => optional(a, text),
+              }),
+            ),
+        }),
+      ),
   })
 
 const isLive = (v: unknown, turn: string): v is LiveAnswer =>
@@ -253,10 +309,10 @@ export class SidechatStore {
     }
   }
 
-  private async stored(dir: string, id: string): Promise<StoredChat | undefined> {
+  private async stored(dir: string, id: string): Promise<(StoredChat & SideChat) | undefined> {
     const file = join(dir, `${id}.json`)
     const chat = await this.json(file)
-    if (isChat(chat, id)) return chat
+    if (isChat(chat, id)) return { ...chat, keptRev: chat.keptRev ?? (chat.kept ? 1 : 0) }
     if (!chat && !(await exists(file))) return undefined
     throw unreadable('unexpected content')
   }
@@ -281,8 +337,10 @@ export class SidechatStore {
       const end = unsaved.get(last.id) ?? live?.end
       if (end) return { ...shown, turns: [...shown.turns.slice(0, -1), end] }
       if (live) {
-        last.answer = live.answer
-        if (live.firstTextMs !== undefined) last.firstTextMs = live.firstTextMs
+        // WHY: ADR-0156: a fork whose process is gone never ended, so nothing it wrote is kept.
+        const keeps = alive || last.read !== 'whole'
+        last.answer = keeps ? live.answer : ''
+        if (keeps && live.firstTextMs !== undefined) last.firstTextMs = live.firstTextMs
         if (alive) return shown
       }
       // WHY: the answer may have ended, and the next one begun, between the two reads; only a second look is sure.
@@ -499,14 +557,20 @@ export class SidechatStore {
     }
   }
 
-  /** WHY: Drops the least recently used chats over the limits, never one being answered or one that cannot be read. */
+  /**
+   * WHY: Drops the least recently used chats over the limits, never one being answered, one that cannot be read, or one
+   * whose conclusion no session has taken yet (ADR-0155).
+   */
   async prune(session: { account: string; sessionId: string }): Promise<void> {
     const drop = async (of: () => Promise<SideChat[]>, max: number) => {
       const list = await of()
       let over = list.length - max
       for (const seen of list.reverse()) {
         if (over <= 0) return
-        const idle = (c: SideChat) => c.updatedAt === seen.updatedAt && c.turns.at(-1)?.status !== 'answering'
+        const idle = (c: SideChat) =>
+          c.updatedAt === seen.updatedAt &&
+          c.turns.at(-1)?.status !== 'answering' &&
+          !(c.kept && !c.kept.taken)
         if (idle(seen) && (await this.remove(seen.id, idle).catch(() => 'kept')) !== 'kept') over--
       }
     }

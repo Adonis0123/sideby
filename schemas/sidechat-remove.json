@@ -7,7 +7,8 @@
     "chat",
     "title",
     "questions",
-    "applied"
+    "applied",
+    "rev"
   ],
   "properties": {
     "schemaVersion": {
@@ -25,6 +26,10 @@
     },
     "applied": {
       "type": "boolean"
+    },
+    "rev": {
+      "type": "integer",
+      "description": "The revision of the conclusion as it is now; `--rev` takes it to replace or delete what was read."
     },
     "_notice": {
       "type": "object",

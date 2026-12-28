@@ -692,7 +692,7 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     id: 'sidechat',
     group: 'sessions',
     usage: 'sideby sidechat ask <session> "<question>"',
-    help: 'ask about a session while it works, without interrupting it: another of your accounts answers from its record (also list, show, stop, remove, accounts, models)',
+    help: 'ask about a session while it works, without interrupting it: another of your accounts answers from its record (also list, show, stop, remove, keep, take, accounts, models)',
     summary: {
       en: 'Ask about a session without interrupting it',
       zh: '问一问正在跑的会话，不打断它',

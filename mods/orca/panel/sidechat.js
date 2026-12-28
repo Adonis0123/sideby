@@ -1,7 +1,19 @@
 // ADR-0150, spec §3.64: side chats. The user asks about a session while it works; one of their accounts answers here.
 // sideby keeps the chats and runs the answers. This view keeps what belongs to one chat (draft, choice, error,
 // reading position) in that chat's slot, so nothing depends on which tab is in front.
-import { applySideProgress, mdBlocks, sidePhase } from './shared.js'
+import {
+  applySideProgress,
+  keptEdited,
+  keptNewer,
+  keptPick,
+  mdBlocks,
+  selectOffer,
+  sideBackIn,
+  sideFailed,
+  sidePhase,
+  sideQuote,
+  sideRead,
+} from './shared.js'
 
 const SLOW_MS = 15_000
 const POLL_MS = 1_000
@@ -63,6 +75,7 @@ const CURES = {
   'bad-value': ['model'],
   lost: ['again'],
   gap: ['again'],
+  'whole-failed': ['part'],
   any: ['again', 'other'],
 }
 const ANSWERS = ['claude', 'codex', 'grok', 'agy']
@@ -157,6 +170,52 @@ export const SIDE_TEXT = {
     reload: 'Reload the panel',
     fullStop: '. ',
     stopFailed: 'It could not be stopped. Try again.',
+    give: 'Give to the session',
+    giveTip: 'Save this answer so the session can read it',
+    giveTitle: 'What should the session know?',
+    givePick: 'Answers to include',
+    giveText: 'Conclusion',
+    giveHint: 'You can edit it. Nothing is sent: the session reads it when you ask it to.',
+    giveYours: 'You changed this text, so unticking an answer takes nothing out of it.',
+    giveChanged: 'Nothing was deleted: the conclusion has changed. Look at it, then delete it again.',
+    giveUnread: 'The conclusion saved here could not be read, so nothing was changed. Try again.',
+    giveSave: 'Save',
+    giveSaved: 'Saved. Paste this line into the session, and it reads the conclusion:',
+    giveLine: 'Read what my side chat concluded: run {cmd}',
+    giveCopy: 'Copy this line',
+    giveEdit: 'Edit',
+    giveDrop: 'Delete',
+    giveDropAsk: 'Delete this conclusion? The side chat stays.',
+    giveTaken: 'The session read the conclusion ({when}).',
+    giveTakenBy: '{who} read the conclusion ({when}).',
+    giveTakenAny: 'The conclusion was read ({when}).',
+    giveMark: 'Conclusion not read yet',
+    offer: 'Ask about the selected text',
+    quote: 'Quote',
+    quoteNew: 'New side chat',
+    quoteCut: 'First 1,000 characters only',
+    quoteDrop: 'Leave out “{text}”',
+    quoteFull: 'A question can quote 4 texts. Remove one to add another.',
+    quotePlaceholder: 'Ask about what you quoted',
+    read: 'Reads',
+    readWhole: 'Whole conversation',
+    readPart: 'Last part',
+    readWholeNote:
+      "This session's own account and model answer. One question uses about as much as one more step of the session.",
+    readPartNote: 'Quick, and any account can answer. Something said much earlier may be missing.',
+    fromWhole: 'From the whole conversation',
+    fromPart: 'From the last part of the conversation',
+    askPart: 'Answer from the last part instead',
+    noWhole: {
+      tool: 'Only Claude Code sessions can be read whole for now.',
+      api: 'This session uses an account with its own key, so only its last part is read.',
+      account: "This session's own account cannot answer now, so only the last part is read.",
+      record: "This session's record lacks what is needed to read it whole.",
+      version: 'Reading it whole was not tried yet with this version of Claude Code.',
+      old: 'This session was quiet for a while. Reading it whole again would use a lot, so only the last part is read.',
+      cache: 'Last time it was not clear that reading it whole stays cheap, so only the last part is read.',
+      failed: 'Reading it whole did not work last time, so only the last part is read.',
+    },
     errors: {
       'quota-reached': ['{account} reached its limit', 'Switch to another account to ask right away.'],
       'login-needed': [
@@ -195,7 +254,7 @@ export const SIDE_TEXT = {
       ],
       'who-changed': [
         'Who answers has changed',
-        'The account, model or effort is another one now, so nothing was sent. Look at it below, then ask.',
+        'The account or model is another one now, or less of the conversation can be read, so nothing was sent. Look at it below, then ask.',
       ],
       'other-company': [
         'Another company would see this',
@@ -243,7 +302,17 @@ export const SIDE_TEXT = {
       'no-chat': ['This side chat was deleted', 'Start a new side chat to ask again.'],
       'too-long': ['Your question is too long', 'Shorten it to 8,000 characters or less.'],
       'empty-question': ['Type a question first', ''],
+      'empty-conclusion': ['There is nothing to save yet', 'Write something first.'],
+      'kept-changed': [
+        'Nothing was saved',
+        'The conclusion kept here has changed. Your text is still here; save again to keep it instead.',
+      ],
+      'kept-too-long': ['The conclusion is too long', 'Shorten it to 20,000 characters or less.'],
       'bad-value': ["Model or thinking level won't work", 'Pick a different option for {account}.'],
+      'whole-failed': [
+        'No answer from the whole conversation',
+        '{tool} could not do it this time. sideby kept nothing of it.',
+      ],
       lost: ["sideby didn't respond", 'Wait a moment, then try again.'],
       gap: [
         'Part of the answer is missing',
@@ -338,6 +407,51 @@ export const SIDE_TEXT = {
     reload: '重新加载面板',
     fullStop: '。',
     stopFailed: '没能停止，再试一次。',
+    give: '交给会话',
+    giveTip: '保存这个回答，让会话能读到',
+    giveTitle: '要让会话知道什么？',
+    givePick: '包含哪些回答',
+    giveText: '结论',
+    giveHint: '可以改。sideby 不会发送，你让会话去看，它才会读。',
+    giveYours: '你改过这段文字，取消勾选不会再删掉里面的内容。',
+    giveChanged: '还没有删除：这份结论刚刚变过。请看一下，再删除。',
+    giveUnread: '这里存的结论没能读出来，所以什么都没有改。请重试。',
+    giveSave: '保存',
+    giveSaved: '已保存。把这句话粘贴到会话里，它就会读这份结论：',
+    giveLine: '看看我侧聊的结论：运行 {cmd}',
+    giveCopy: '复制这句',
+    giveEdit: '修改',
+    giveDrop: '删除',
+    giveDropAsk: '删除这份结论吗？侧聊会保留。',
+    giveTaken: '会话已读过这份结论（{when}）。',
+    giveTakenBy: '{who} 已读过这份结论（{when}）。',
+    giveTakenAny: '这份结论已被读过（{when}）。',
+    giveMark: '结论还没被读',
+    offer: '就选中的文字提问',
+    quote: '引用',
+    quoteNew: '另开侧聊问',
+    quoteCut: '只取前 1,000 字',
+    quoteDrop: '去掉引用“{text}”',
+    quoteFull: '一个问题最多引用 4 段。先去掉一段，再加新的。',
+    quotePlaceholder: '就引用的内容提问',
+    read: '读多少',
+    readWhole: '整段会话',
+    readPart: '最后一部分',
+    readWholeNote: '由这个会话自己的账号和模型回答。一个问题的用量，大约等于会话多走一步。',
+    readPartNote: '更快，任何账号都能回答。很早说过的内容可能不在里面。',
+    fromWhole: '来自整段会话',
+    fromPart: '来自会话的最后一部分',
+    askPart: '用最后一部分来答',
+    noWhole: {
+      tool: '目前只有 Claude Code 的会话可以整段读。',
+      api: '这个会话用的是自己带 key 的账号，只读最后一部分。',
+      account: '这个会话自己的账号现在不能回答，只读最后一部分。',
+      record: '这个会话的记录缺少需要的信息，不能整段读。',
+      version: '还没在这个版本的 Claude Code 上试过整段读。',
+      old: '这个会话停了一阵子。现在整段重读用量很大，所以只读最后一部分。',
+      cache: '上次整段读没能确认用量不大，所以只读最后一部分。',
+      failed: '上次整段读没有成功，所以只读最后一部分。',
+    },
     errors: {
       'quota-reached': ['{account} 的额度用完了', '换个账号就能继续问。'],
       'login-needed': ['{account} 没有登录', '在终端运行下面的命令登录，或换个账号来回答。'],
@@ -358,7 +472,7 @@ export const SIDE_TEXT = {
       ],
       'who-changed': [
         '回答的账号或模型变了',
-        '账号、模型或思考强度刚刚变了，所以问题还没有发出。看一下下方现在的选择，再提问。',
+        '账号、模型、思考强度或读多少刚刚变了，所以问题还没有发出。看一下下方现在的选择，再提问。',
       ],
       'other-company': [
         '另一家公司会看到会话内容',
@@ -382,7 +496,11 @@ export const SIDE_TEXT = {
       'no-chat': ['这个侧聊已删除', '可以新开一个侧聊重新问。'],
       'too-long': ['问题太长了', '请精简到 8,000 字以内再发。'],
       'empty-question': ['请先输入问题', ''],
+      'empty-conclusion': ['还没有可以保存的内容', '请先写一点。'],
+      'kept-changed': ['还没有保存', '这里存的结论刚刚变过。你写的文字还在，再点一次「保存」就换成它。'],
+      'kept-too-long': ['结论太长了', '请精简到 20,000 字以内再保存。'],
       'bad-value': ['当前模型或思考强度不可用', '请为 {account} 换一个选项。'],
+      'whole-failed': ['没能用整段会话来回答', '{tool} 这次没有做到，sideby 没有保留任何内容。'],
       lost: ['sideby 没有响应', '请稍等一会儿，再试一次。'],
       gap: ['回答缺了一部分', '回答已经保存，只是没有全部加载出来。点“重试”会加载剩下的，不会再问一遍。'],
       any: ['没能得到回答', '稍等一下再问一次。'],
@@ -426,7 +544,9 @@ export function whoAnswers({ accounts = [], next, source, picked = {} } = {}) {
  */
 export function sameAnswer(shown, now) {
   if (!shown) return now.service === now.source
-  return ['ref', 'service', 'source', 'model', 'effort'].every((k) => (shown[k] ?? '') === (now[k] ?? ''))
+  return ['ref', 'service', 'source', 'model', 'effort', 'read'].every(
+    (k) => (shown[k] ?? '') === (now[k] ?? ''),
+  )
 }
 
 /** ADR-0150: the model and effort picked for this account, while it is still the service they were picked for. */
@@ -438,19 +558,34 @@ const chosen = (choice, a) =>
 const modelsKey = (a) => `${serviceOf(a)} ${a.ref}`
 
 /** ADR-0150: the choice a request names: always the account on screen, so nobody else can answer; sideby remembers it only when the user picked it. */
-export function namedChoice({ shown, picked, choice = {} }) {
+export function namedChoice({ shown, picked, choice = {}, read }) {
   if (!shown) return {}
+  const reads = shown.read ? { read: shown.read, rememberRead: read === shown.read } : {}
+  const expect = {
+    account: shown.ref,
+    service: shown.service,
+    source: shown.source,
+    model: shown.model ?? '',
+    effort: shown.effort ?? '',
+    ...(shown.read ? { read: shown.read } : {}),
+  }
+  // WHY: ADR-0156: the session's own Account and model answer then, which is not a choice of who answers.
+  if (shown.read === 'whole' || shown.stays)
+    return {
+      ...reads,
+      account: shown.ref,
+      ...(shown.model ? { model: shown.model } : {}),
+      effort: shown.effort ?? '',
+      expect,
+      remember: false,
+    }
   const { model, effort } = choice.account === shown.ref ? choice : {}
   return {
+    ...reads,
     account: shown.ref,
     ...(model ? { model } : {}),
     // WHY: sideby looks at this once more; when what it would use is not this, nothing starts.
-    expect: {
-      service: shown.service,
-      source: shown.source,
-      model: shown.model ?? '',
-      effort: shown.effort ?? '',
-    },
+    expect,
     // WHY: '' asks with no effort at all, for a model that has none; left out, the remembered one would count.
     ...(effort === undefined ? {} : { effort }),
     ...(picked === shown.ref || model || effort ? {} : { remember: false }),
@@ -512,12 +647,16 @@ export function createSideView({
   openHistory,
   whenLabel,
   badge,
+  reading = () => null,
+  openReading = () => {},
 }) {
   const chats = new Map()
   /** ADR-0150: by tab: a chat's id, or `new<n>` for a question not asked yet. */
   const slots = new Map()
   const subjects = new Map()
   const answerers = new Map()
+  /** ADR-0156: by session: its Account decides who is proposed, its record whether it can be read whole. */
+  const whosKey = (x) => `${x.account} ${x.sessionId}`
   const models = new Map()
   /** ADR-0150: a list or a chat asked for before it was removed must not bring it back. */
   const removed = new Set()
@@ -531,11 +670,21 @@ export function createSideView({
   const wait = new Set(kept().wait)
   /** ADR-0150: by the service of the session asked about, so a choice made for one never sends another's session anywhere. */
   const picked = { ...kept().who }
+  /** ADR-0156: how much is read, once the user chose it here: `whole` or `part`; sideby keeps the choice. */
+  let readChoice = ''
 
   const subject = () => subjects.get(at)
   const slotOf = (id) => {
     if (!slots.has(id))
-      slots.set(id, { id, uid: `s${++seq}`, draft: '', choice: {}, stick: true, turns: new Map() })
+      slots.set(id, {
+        id,
+        uid: `s${++seq}`,
+        draft: '',
+        quotes: [],
+        choice: {},
+        stick: true,
+        turns: new Map(),
+      })
     return slots.get(id)
   }
   const current = () => (subject() ? slotOf(subject().on) : null)
@@ -632,11 +781,14 @@ export function createSideView({
   })
   const go = el('button', { class: 'c-go', type: 'button', onclick: () => (busyHere() ? stop() : submit()) })
   const vendor = el('p', { class: 'c-note c-vendor', hidden: true })
+  const giveBox = el('div', { class: 'c-give-box' })
+  const quoteBox = el('div', { class: 'c-quotes' })
   const composer = el(
     'div',
     { class: 'c-composer' },
+    giveBox,
     vendor,
-    el('div', { class: 'c-box' }, input, el('div', { class: 'c-tools' }, who, go)),
+    el('div', { class: 'c-box' }, quoteBox, input, el('div', { class: 'c-tools' }, who, go)),
   )
   const foot = el('div', { class: 'c-foot' }, composer)
   const pop = el('div', { class: 'popover c-pop', hidden: true })
@@ -754,7 +906,9 @@ export function createSideView({
 
   const nameOf = (id) => (isDraft(id) ? draftName(slotOf(id)) || t.newTab : chats.get(id)?.title || t.newTab)
   const draftName = (s) =>
-    s.sending?.question || s.error?.question || (s.id !== subject()?.on && s.draft.trim().slice(0, 60))
+    s.sending?.question.trim() ||
+    s.error?.question?.trim() ||
+    (s.id !== subject()?.on && s.draft.trim().slice(0, 60))
 
   function drawStrip() {
     const sub = subject()
@@ -950,7 +1104,7 @@ export function createSideView({
   /** ADR-0150: the commands that solve a problem, each to be copied; they name real accounts, never a placeholder. */
   function commandsFor(kind, err) {
     const family = subject().session.family
-    const all = answerers.get(subject().session.account)?.accounts ?? []
+    const all = answerers.get(whosKey(subject().session))?.accounts ?? []
     const add = `sideby new ${ANSWERS.includes(family) ? family : 'claude'} --next`
     const out = all.filter((a) => reasonOf(a) === 'not-signed-in')
     const login = out.find((a) => a.family === family) ?? out[0]
@@ -1003,7 +1157,7 @@ export function createSideView({
 
   /** ADR-0150: what can be done about a problem: only what can work now, the cure first. */
   function cures(s, err) {
-    const { accounts = [], source } = answerers.get(subject().session.account) ?? {}
+    const { accounts = [], source } = answerers.get(whosKey(subject().session)) ?? {}
     const failed = err.account
     const able = accounts.filter((a) => a.canAnswer && a.ref !== failed)
     const spare = source && leastUsed(able.filter((a) => serviceOf(a) === serviceOf(source)))
@@ -1011,7 +1165,7 @@ export function createSideView({
       again: () => [
         err.load ? t.retry : err.kind === 'other-company' ? t.askAnyway : t.again,
         () => {
-          if (!err.load) return void send(s.id, err.question)
+          if (!err.load) return void send(s.id, err)
           misses.delete(s.id)
           void load(s.id)
         },
@@ -1021,17 +1175,27 @@ export function createSideView({
           fill(t.swap, { account: spare.label }),
           () => {
             pickAccount(s, spare.ref)
-            void send(s.id, err.question)
+            void send(s.id, err)
           },
         ],
       other: () => able.some((a) => a !== spare || err.kind === 'any') && [t.other, () => openWho()],
       model: () => [t.pickModel, () => openWho()],
-      fresh: () => [t.askNew, () => fresh(err.question, true)],
+      fresh: () => [t.askNew, () => fresh(err, true)],
       close: () => [t.closeThis, () => close(s.id)],
       edit: () => [t.edit, () => input.focus({ preventScroll: true })],
       session: () => [
         err.kind === 'several-sessions' ? t.pickOne : t.pickSession,
         () => (wide() ? rail.querySelector('button')?.focus() : openSubjects()),
+      ],
+      part: () => [
+        t.askPart,
+        () => {
+          // WHY: ADR-0156: what the button below says goes: who failed, or whom the user chose since. When who failed
+          // cannot answer now, someone picked earlier may be of a company that has not seen the session yet.
+          const stay = failedIn(s)
+          if (stay && answerer(s)?.ref !== stay.account) return openWho()
+          void send(s.id, err)
+        },
       ],
       copy: () => [
         s.copied === err.turn?.id ? (s.copyFailed ? t.copyFailed : t.copied) : t.copyAnswer,
@@ -1109,7 +1273,13 @@ export function createSideView({
   function putTurn(s, v, turn, isLast) {
     const phase = turn.sending ? 'reading' : sidePhase(turn, Date.now())
     const growing = phase === 'reading' || phase === 'slow' || phase === 'streaming'
-    if (v.q.textContent !== turn.question) v.q.textContent = turn.question
+    const asks = JSON.stringify([turn.question, turn.quotes])
+    if (v.asks !== asks) {
+      v.asks = asks
+      const quoted = (turn.quotes ?? []).map((x) => el('div', { class: 'c-quoted', title: x }, x))
+      v.q.replaceChildren(...quoted, turn.question.trim())
+    }
+    v.node.classList.toggle('growing', growing)
     const from = accountOf(turn.account)
     morph(
       v.by,
@@ -1142,6 +1312,11 @@ export function createSideView({
       el(
         'div',
         { class: 'c-tail' },
+        // WHY: below the answer, so an answer that ends moves none of its lines.
+        !growing &&
+          turn.answer &&
+          turn.read &&
+          el('div', { class: 'c-note', key: 'from' }, turn.read === 'whole' ? t.fromWhole : t.fromPart),
         phase === 'stopped' && el('div', { class: 'c-note', key: 'stopped' }, t.stopped),
         phase === 'failed' &&
           (isLast || turn.answer) &&
@@ -1151,6 +1326,7 @@ export function createSideView({
             command: turn.error?.command,
             url: turn.error?.url,
             question: turn.question,
+            quotes: turn.quotes,
             account: turn.account,
             accountLabel: turn.accountLabel,
             turn,
@@ -1163,7 +1339,9 @@ export function createSideView({
             copy,
             phase === 'stopped' &&
               isLast &&
-              textButton(t.again, () => void send(s.id, turn.question), { key: 'again' }),
+              textButton(t.again, () => void send(s.id, turn), { key: 'again' }),
+            phase === 'done' &&
+              textButton(t.give, () => void openGive(s, turn), { key: 'give', title: t.giveTip }),
           ]),
         growing &&
           s.stopFailed === turn.id &&
@@ -1185,7 +1363,12 @@ export function createSideView({
         [t.example1, t.example2, t.example3].map((q) =>
           el(
             'button',
-            { class: 'c-example', key: q, type: 'button', onclick: () => void send(subject().on, q) },
+            {
+              class: 'c-example',
+              key: q,
+              type: 'button',
+              onclick: () => void send(subject().on, { question: q }),
+            },
             q,
           ),
         ),
@@ -1244,11 +1427,11 @@ export function createSideView({
     const all = chat?.turns ?? []
     // WHY: a question asked again takes the place of the one that got no answer, instead of standing there twice.
     const list = all.filter(
-      (x, i) => x.status !== 'failed' || x.answer || all[i + 1]?.question !== x.question,
+      (x, i) => x.status !== 'failed' || x.answer || !all[i + 1] || !sameAsk(all[i + 1], x),
     )
     if (s.sending) {
       const last = list.at(-1)
-      if (last?.status === 'failed' && !last.answer && last.question === s.sending.question) list.pop()
+      if (last?.status === 'failed' && !last.answer && sameAsk(last, s.sending)) list.pop()
       list.push({ ...s.sending, id: 'sending', status: 'answering', sending: true })
     }
     s.box ??= el('div', { class: 'c-turns' })
@@ -1338,10 +1521,41 @@ export function createSideView({
     }
     return undefined
   }
-  const proposal = (session = subject().session) => ({ ...answerers.get(session.account), picked })
+  const proposal = (session = subject().session) => ({ ...answerers.get(whosKey(session)), picked })
+  const failedIn = (s) => sideFailed(chats.get(s.id)?.turns, s.chose)
   /** ADR-0150: the one place that says who answers: the button shows it, and a click sends it. */
   function answerer(s, session = subject()?.session) {
+    const failed = failedIn(s)
     const a = session && whoAnswers(proposal(session))
+    const got = session && answerers.get(whosKey(session))
+    // WHY: sideby itself counts who was picked before, so `read` says what holds until the user chooses here.
+    const whole =
+      got?.whole && sideRead(got, failed ? 'part' : readChoice, false) === 'whole' ? got.whole : null
+    const its = whole && got.accounts.find((x) => x.ref === whole.account)
+    if (its)
+      return {
+        ...its,
+        model: whole.model,
+        effort: whole.effort,
+        service: serviceOf(its),
+        source: serviceOf(got.source),
+        read: 'whole',
+      }
+    // WHY: ADR-0156: when the whole conversation was wanted and cannot be read now, the session's own account goes on
+    // from the last part, and nobody who was picked for something else takes over unasked.
+    const why = readChoice === 'whole' && !whole && got?.whole?.why
+    const stay = session && (failed ?? (why && !['tool', 'api', 'account'].includes(why) ? got.whole : null))
+    const own = stay && got?.accounts?.find((x) => x.canAnswer && x.ref === stay.account)
+    if (own)
+      return {
+        ...own,
+        model: stay.model || own.model,
+        effort: stay.effort || own.effort,
+        service: serviceOf(own),
+        source: serviceOf(got.source),
+        read: 'part',
+        stays: true,
+      }
     if (!a) return null
     const mine = chosen(s.choice, a)
     return {
@@ -1349,28 +1563,420 @@ export function createSideView({
       model: mine.model ?? a.model,
       effort: mine.effort ?? a.effort,
       service: serviceOf(a),
-      source: serviceOf(answerers.get(session.account).source),
+      source: serviceOf(got.source),
+      ...(got.whole ? { read: 'part' } : {}),
     }
   }
   /** ADR-0150: a choice of an account holds for the sessions of this Family only, and stays. */
   function pickAccount(s, ref) {
-    picked[serviceOf(answerers.get(subject().session.account).source)] = ref
+    picked[serviceOf(answerers.get(whosKey(subject().session)).source)] = ref
     s.choice = {}
+    s.chose = lastTurn(s.id)?.id
+    // WHY: ADR-0156: only the excerpt can be answered by whom the user picks.
+    if (answerers.get(whosKey(subject().session)).whole) readChoice = 'part'
     remember()
+  }
+
+  // ADR-0155: what a session should know. The user saves it here and gives the session one line; sideby sends nothing.
+  /**
+   * ADR-0155: the field the user edits is the one draft and the one text that is saved. While it is open another answer is
+   * added to what stands in it, and the same one changes nothing.
+   */
+  async function openGive(s, turn) {
+    if (s.keep?.busy) return
+    s.unseen = null
+    s.dropError = ''
+    if (!s.keep && !(await readKept(s))) {
+      // WHY: ADR-0155: one that waits and could not be read must not be replaced unseen.
+      s.unseen = { turn }
+      return drawComposer()
+    }
+    if (s.keep?.busy) return
+    const { turns = [], kept, keptRev } = chats.get(s.id) ?? {}
+    if (!turn && !s.keep && !kept) return
+    const draft = s.keep ?? (kept && (!turn || !kept.taken) ? kept : { text: '', turns: [] })
+    const ids = !turn || draft.turns.includes(turn.id) ? draft.turns : [...draft.turns, turn.id]
+    const next = turn ? keptPick(draft, turns, ids) : { text: draft.text, turns: ids }
+    if (s.keep) {
+      if (turn) Object.assign(s.keep, next)
+      drawComposer()
+      return s.keep.area.focus({ preventScroll: true })
+    }
+    const area = el('textarea', {
+      class: 'c-give-text',
+      rows: '4',
+      'aria-label': t.giveText,
+      oninput: () => {
+        s.keep.text = area.value
+        giveBox.querySelector('[data-save]').disabled = !area.value.trim()
+        giveBox.querySelector('[data-hint]').textContent = giveHint(s)
+      },
+    })
+    s.keep = { ...next, area, rev: keptRev, now: '', busy: false, error: '' }
+    s.dropKept = false
+    drawComposer()
+    if (current() === s) area.focus({ preventScroll: true })
+  }
+  /** ADR-0155: whether the conclusion kept in this side chat, if any, is here with its text; a list leaves the text out. */
+  async function readKept(s) {
+    const unread = () => {
+      const { kept } = chats.get(s.id) ?? {}
+      return Boolean(kept) && kept.text === undefined
+    }
+    if (unread()) await load(s.id)
+    return !unread()
+  }
+  /** ADR-0155: once the words are the user's, a tick says only where the conclusion came from. */
+  const giveHint = ({ id, keep }) => {
+    const { turns = [] } = chats.get(id) ?? {}
+    const several = turns.filter((x) => x.status === 'done' && x.answer.trim()).length > 1
+    return several && (keep.edited || keptEdited(keep.text, turns, keep.turns)) ? t.giveYours : t.giveHint
+  }
+  async function keepGive(s, clear = false) {
+    const mine = s.keep
+    const asked = s.dropRev
+    if (mine) Object.assign(mine, { text: mine.area.value, busy: true, error: '' })
+    s.dropError = ''
+    drawComposer()
+    if (clear && !(await readKept(s))) {
+      s.dropError = t.giveUnread
+      return drawComposer()
+    }
+    const got = await ask('keep', {
+      chat: s.id,
+      ...(clear ? { clear, rev: asked } : { text: mine.text, turns: mine.turns, rev: mine.rev }),
+    })
+    if (!got.ok && got.code === 'no-chat') {
+      gone(s.id)
+      return draw()
+    }
+    if (got.ok) {
+      const chat = chats.get(s.id)
+      if (chat) chats.set(s.id, { ...chat, ...keptNewer(chat, got.chat) })
+      if (s.keep === mine) s.keep = null
+      s.dropKept = false
+      live.textContent = clear ? '' : t.giveSaved
+    } else {
+      if (got.code === 'kept-changed') {
+        await load(s.id)
+        // WHY: ADR-0155: the user may replace it only after it stands on the screen; unread, the next try is refused too.
+        const { kept, keptRev } = chats.get(s.id) ?? {}
+        if (mine && (!kept || kept.text !== undefined))
+          Object.assign(mine, { rev: keptRev, now: kept?.text ?? '' })
+      }
+      if (mine) Object.assign(mine, { busy: false, error: sayAll(got) })
+      else s.dropError = got.code === 'kept-changed' ? t.giveChanged : sayAll(got)
+      if (clear && got.code === 'kept-changed') s.dropKept = false
+    }
+    drawComposer()
+  }
+  let looks = false
+  /** WHY: ADR-0155: nothing says that a session took it, so it is looked at when the sessions changed anyway. */
+  async function lookKept() {
+    const { kept, session } = chats.get(current()?.id) ?? {}
+    if (!kept || kept.taken || looks || document.visibilityState === 'hidden') return
+    looks = true
+    const got = await ask('list', { account: session.account, sessionId: session.sessionId })
+    looks = false
+    if (!got.ok) return
+    takeList(got.chats)
+    drawComposer()
+  }
+  const giveButton = (key, label, onclick, more = {}) =>
+    el('button', { class: `btn btn-sm${more.tone ?? ''}`, type: 'button', 'data-give': key, onclick }, label)
+  function giveEdit(s) {
+    const { keep } = s
+    const turns = chats.get(s.id)?.turns ?? []
+    const done = turns.filter((x) => x.status === 'done' && x.answer.trim())
+    keep.area.disabled = keep.busy
+    const pickOne = (x) => {
+      const on = keep.turns.includes(x.id)
+      const box = el('input', {
+        type: 'checkbox',
+        'data-give': x.id,
+        disabled: keep.busy,
+        onchange: () => {
+          const next = turns.map((y) => y.id).filter((id) => (id === x.id ? !on : keep.turns.includes(id)))
+          Object.assign(keep, keptPick(keep, turns, next))
+          drawComposer()
+        },
+      })
+      box.checked = on
+      return el(
+        'label',
+        { class: 'c-give-pick', title: x.question.trim() },
+        box,
+        el('span', { class: 'c-item-title' }, x.question.trim()),
+      )
+    }
+    return el(
+      'div',
+      { class: 'c-give' },
+      el('div', { class: 'c-give-title' }, t.giveTitle),
+      done.length > 1 &&
+        el('div', { class: 'c-give-picks', role: 'group', 'aria-label': t.givePick }, done.map(pickOne)),
+      keep.area,
+      el('p', { class: 'c-note', 'data-hint': '' }, giveHint(s)),
+      keep.error && el('p', { class: 'c-note warn', role: 'alert' }, keep.error),
+      keep.error && keep.now && el('div', { class: 'c-quoted', title: keep.now }, keep.now),
+      el(
+        'div',
+        { class: 'c-give-acts' },
+        el(
+          'button',
+          {
+            class: 'btn btn-sm btn-primary',
+            type: 'button',
+            'data-save': '',
+            'data-give': 'save',
+            disabled: keep.busy || !keep.text.trim(),
+            onclick: () => void keepGive(s),
+          },
+          t.giveSave,
+        ),
+        giveButton('cancel', t.cancel, () => {
+          s.keep = null
+          drawComposer()
+          input.focus({ preventScroll: true })
+        }),
+      ),
+    )
+  }
+  function takenLine({ taken }, session) {
+    const when = whenLabel(taken.at)
+    if (taken.sessionId === session.sessionId) return fill(t.giveTaken, { when })
+    return taken.accountLabel
+      ? fill(t.giveTakenBy, { who: taken.accountLabel, when })
+      : fill(t.giveTakenAny, { when })
+  }
+  function giveKept(s, kept) {
+    const drop = (on) => () => {
+      s.dropKept = on
+      // WHY: ADR-0155: a yes deletes the conclusion this question was asked about, never one that came while it waited.
+      s.dropRev = chats.get(s.id)?.keptRev
+      s.dropError = ''
+      drawComposer()
+    }
+    const changed = s.dropError && el('p', { class: 'c-note warn', role: 'alert' }, s.dropError)
+    if (s.unseen)
+      return el(
+        'div',
+        { class: 'c-give' },
+        el('span', { role: 'alert' }, t.giveUnread),
+        el(
+          'div',
+          { class: 'c-give-acts' },
+          giveButton('retry', t.retry, () => void openGive(s, s.unseen.turn), { tone: ' btn-primary' }),
+          giveButton('later', t.cancel, () => {
+            s.unseen = null
+            drawComposer()
+          }),
+        ),
+      )
+    if (s.dropKept)
+      return el(
+        'div',
+        { class: 'c-give' },
+        el('span', { role: 'status' }, s.dropError || t.giveDropAsk),
+        el(
+          'div',
+          { class: 'c-give-acts' },
+          giveButton('yes', t.giveDrop, () => void keepGive(s, true), { tone: ' c-danger' }),
+          giveButton('no', t.cancel, drop(false)),
+        ),
+      )
+    const more = [
+      textButton(t.giveEdit, () => void openGive(s), { 'data-give': 'edit' }),
+      textButton(t.giveDrop, drop(true), { 'data-give': 'drop' }),
+    ]
+    if (kept.taken)
+      return el(
+        'div',
+        { class: 'c-give taken' },
+        changed,
+        el('span', { class: 'c-give-said' }, icon('check', 12), takenLine(kept, chats.get(s.id).session)),
+        el('div', { class: 'c-give-acts' }, more),
+      )
+    const line = fill(t.giveLine, { cmd: `sideby sidechat take ${s.id}` })
+    return el(
+      'div',
+      { class: 'c-give' },
+      changed,
+      el('span', null, t.giveSaved),
+      el('code', { class: 'setup-code c-give-line' }, line),
+      el(
+        'div',
+        { class: 'c-give-acts' },
+        giveButton(
+          'copy',
+          s.lineCopied === undefined ? t.giveCopy : s.lineCopied ? t.copied : t.copyFailed,
+          async () => {
+            s.lineCopied = await copyText(line)
+            live.textContent = s.lineCopied ? t.copied : t.copyFailed
+            drawGive()
+            setTimeout(() => {
+              s.lineCopied = undefined
+              drawGive()
+            }, SAID_MS)
+          },
+          { tone: ' btn-primary' },
+        ),
+        more,
+      ),
+    )
+  }
+  function drawGive() {
+    const s = current()
+    if (!s) return
+    const chat = chats.get(s.id)
+    const { keep } = s
+    if (keep && keep.area.value !== keep.text) keep.area.value = keep.text
+    const about = keep
+      ? [keep.turns, keep.busy, keep.error, keep.now, giveHint(s), chat?.turns?.map((x) => x.status)]
+      : [
+          chat?.kept,
+          Boolean(s.unseen),
+          s.dropKept,
+          s.dropError,
+          s.lineCopied,
+          chat?.kept?.taken && whenLabel(chat.kept.taken.at),
+        ]
+    const key = JSON.stringify([s.uid, Boolean(keep), about])
+    if (giveBox._key === key) return
+    const moves = giveBox._of === s
+    const held = giveBox.contains(document.activeElement) ? document.activeElement : null
+    const name = held?.getAttribute('data-give')
+    giveBox._key = key
+    giveBox._of = s
+    const body = keep ? giveEdit(s) : chat?.kept ? giveKept(s, chat.kept) : ''
+    grow(giveBox, moves, () => giveBox.replaceChildren(body))
+    const back = keep && held === keep.area ? held : name && giveBox.querySelector(`[data-give="${name}"]`)
+    back?.focus({ preventScroll: true })
+  }
+
+  // ADR-0150, §3.64 item 19: asking from selected text.
+  /** ADR-0150: a question and what it quotes go side by side all the way, so words that look like a quote stay words. */
+  const inBox = (s) => ({ question: s.draft, quotes: s.quotes.map((x) => x.text) })
+  const sameAsk = (a, b) =>
+    a.question.trim() === b.question.trim() &&
+    JSON.stringify(a.quotes ?? []) === JSON.stringify(b.quotes ?? [])
+  const draftOf = ({ question, quotes = [] }) => ({
+    draft: question,
+    quotes: quotes.map((x) => ({ text: x, cut: false, range: null })),
+    full: false,
+  })
+  function quoteIn(s, x) {
+    const known = s.quotes.some((y) => y.text === x.text)
+    s.full = !known && s.quotes.length >= 4
+    if (!known && !s.full) s.quotes = [...s.quotes, x]
+    drawComposer()
+    input.focus({ preventScroll: true })
+  }
+  /** ADR-0150: `row`: the conversation the text was selected in; none for an answer of the side chat on screen. */
+  async function quote(which, text, range, row) {
+    const x = { ...sideQuote(text), range }
+    if (row) {
+      await view.show(row)
+      const session = subject()?.session
+      if (!session || session.sessionId !== row.sessionId) return
+    }
+    if (which === 1) fresh()
+    if (current()) quoteIn(current(), x)
+  }
+  const offerBar = el(
+    'div',
+    { class: 'c-offer-bar', role: 'toolbar', 'aria-label': t.offer },
+    el('button', { class: 'btn btn-sm', type: 'button' }, t.quote),
+    el('button', { class: 'btn btn-sm', type: 'button' }, t.quoteNew),
+  )
+  const offers = selectOffer({
+    bar: offerBar,
+    place(node) {
+      const at = node.nodeType === 1 ? node : node.parentElement
+      const box = at?.closest('.c-turn')
+      if (!box) return reading(at)
+      return box.classList.contains('growing') || !thread.contains(box)
+        ? null
+        : { box, host: thread.parentNode, view: thread }
+    },
+    pick(which, text, range) {
+      const inside = thread.contains(range.startContainer)
+      if (inside) void quote(which, text, range)
+      else openReading((row) => quote(which, text, null, row))
+    },
+  })
+  function drawQuotes(s) {
+    const key = JSON.stringify([s.uid, s.quotes.map((x) => [x.text, x.cut]), s.full])
+    if (quoteBox._key !== key) {
+      const moves = quoteBox._of === s
+      quoteBox._key = key
+      quoteBox._of = s
+      const rows = s.quotes.map((x, i) =>
+        el(
+          'div',
+          { class: 'c-quote' },
+          el('span', { class: 'c-item-title', title: x.text }, x.text.replace(/\s+/g, ' ')),
+          x.cut && el('span', { class: 'c-item-side' }, t.quoteCut),
+          el(
+            'button',
+            {
+              class: 'c-quote-x',
+              type: 'button',
+              title: fill(t.quoteDrop, { text: x.text.slice(0, 60) }),
+              'aria-label': fill(t.quoteDrop, { text: x.text.slice(0, 60) }),
+              onclick: () => {
+                s.quotes = s.quotes.filter((y) => y !== x)
+                s.full = false
+                drawComposer()
+                ;(quoteBox.querySelectorAll('.c-quote-x')[i] ?? input).focus({ preventScroll: true })
+              },
+            },
+            icon('clear', 11),
+          ),
+        ),
+      )
+      if (s.full) rows.push(el('p', { class: 'c-note', role: 'status' }, t.quoteFull))
+      grow(quoteBox, moves, () => quoteBox.replaceChildren(...rows))
+    }
+    light(s)
+  }
+  /** WHY: a highlight changes nothing in the page, so what was quoted stays marked while the user types. */
+  function light(s) {
+    const marks = globalThis.CSS?.highlights
+    if (!marks) return
+    const ranges = (s?.quotes ?? []).flatMap((x) =>
+      x.range?.startContainer.isConnected && !x.range.collapsed ? [x.range] : [],
+    )
+    if (ranges.length) marks.set('sc-quote', new Highlight(...ranges))
+    else marks.delete('sc-quote')
+  }
+  /** WHY: what an answer stands above changes its height in one short move. */
+  function grow(box, moves, change) {
+    const from = moves && !calm() ? box.offsetHeight : null
+    change()
+    if (from === null || from === box.offsetHeight) return
+    const size = (n) => ({ height: `${n}px`, overflow: 'clip' })
+    box.animate([size(from), size(box.offsetHeight)], { duration: MOVE_MS, easing: 'ease-out' })
   }
 
   function drawComposer() {
     const s = current()
     foot.hidden = !s || Boolean(trouble)
     if (foot.hidden) return
+    drawGive()
+    drawQuotes(s)
     if (input._of !== s) {
       input._of = s
       input.value = s.draft
     } else if (input.value !== s.draft) input.value = s.draft
-    const hint = lastTurn(s.id) || s.sending ? t.followPlaceholder : t.placeholder
+    const hint = s.quotes.length
+      ? t.quotePlaceholder
+      : lastTurn(s.id) || s.sending
+        ? t.followPlaceholder
+        : t.placeholder
     if (input.placeholder !== hint) input.placeholder = hint
     const a = answerer(s)
-    const got = answerers.get(subject().session.account)
+    const got = answerers.get(whosKey(subject().session))
     const nobody = !a && Boolean(got)
     const next = el(
       'button',
@@ -1386,7 +1992,9 @@ export function createSideView({
         el(
           'span',
           { class: 'c-who-model' },
-          [a.model, a.effort && (t[a.effort] ?? a.effort)].filter(Boolean).join(' · '),
+          a.read === 'whole'
+            ? t.readWhole
+            : [a.model, a.effort && (t[a.effort] ?? a.effort)].filter(Boolean).join(' · '),
         ),
       el('span', { class: 'c-chev', 'aria-hidden': 'true' }, icon('chevDown', 11)),
     )
@@ -1416,13 +2024,14 @@ export function createSideView({
 
   function submit() {
     const s = current()
-    if (s && !busyHere() && s.draft.trim()) void send(s.id, s.draft)
+    if (s && !busyHere() && s.draft.trim()) void send(s.id, inBox(s))
   }
 
   /** ADR-0150: every question goes through here: typed, an example, asked again, a follow-up, to another account. */
-  async function send(id, text) {
+  async function send(id, asks) {
     const s = slotOf(id)
-    const question = text.trim()
+    const question = asks.question.trim()
+    const quotes = asks.quotes ?? []
     const sub = [...subjects.values()].find((x) => x.tabs.includes(id))
     if (!question || !sub || s.sending || answering(id)) return
     const { session } = sub
@@ -1430,18 +2039,23 @@ export function createSideView({
     // WHY: this is the account the user sees when they send, so it is the one the request is made for.
     const shown = answerer(s, session)
     let who = shown
-    const mine = { question, askedAt: new Date().toISOString(), asked: false, ...sayWho(who) }
+    const mine = { question, quotes, askedAt: new Date().toISOString(), asked: false, ...sayWho(who) }
     s.sending = mine
     s.error = null
     s.gap = false
     s.stopFailed = ''
     s.stick = true
-    if (s.draft.trim() === question) s.draft = ''
+    if (sameAsk(inBox(s), mine)) {
+      mine.typed = { draft: s.draft, quotes: s.quotes, full: false }
+      s.draft = ''
+      s.quotes = []
+      s.full = false
+    }
     closePop()
     draw()
     // WHY: ADR-0150: what is on screen is only as good as the last read of the accounts; when that failed, or is still
     // under way, nothing goes before it worked and says the same.
-    if (!who || answerers.get(session.account)?.failed || reads.has(session.account)) {
+    if (!who || answerers.get(whosKey(session))?.failed || reads.has(whosKey(session))) {
       const read = await readAnswerers(session)
       // WHY: Stop or closing the tab took the question back while nothing had been asked.
       if (s.sending !== mine) return
@@ -1465,10 +2079,12 @@ export function createSideView({
       {
         ...about,
         question,
+        ...(quotes.length ? { quotes } : {}),
         ...namedChoice({
           shown: who,
           picked: picked[who.source],
           choice: { account: who.ref, ...chosen(choice, who) },
+          read: failedIn(s) ? '' : readChoice,
         }),
       },
       ASK_MS,
@@ -1494,12 +2110,13 @@ export function createSideView({
     chats.set(got.chat.id, {
       ...chat,
       ...got.chat,
+      ...keptNewer(chat, got.chat),
       status: there ? turns.at(-1).status : 'answering',
       turns: there ? turns : [...turns, got.turn],
     })
     if (isDraft(id)) {
       const twin = slots.get(got.chat.id)
-      if (!s.draft && twin) s.draft = twin.draft
+      if (!s.draft && !s.quotes.length && twin) Object.assign(s, { draft: twin.draft, quotes: twin.quotes })
       slots.delete(id)
       s.id = got.chat.id
       slots.set(s.id, s)
@@ -1517,20 +2134,25 @@ export function createSideView({
     if (same(s.choice, choice)) s.choice = {}
     void readAnswerers(session)
   }
+  const joined = ({ draft, quotes }, back) => {
+    const box = sideBackIn({ text: draft, quotes }, back && { text: back.draft, quotes: back.quotes })
+    return { draft: box.text, quotes: box.quotes }
+  }
   /** ADR-0150: the question goes back where it was typed; nothing was asked. */
   function unsend(s) {
-    const { question } = s.sending
+    const back = s.sending.typed ?? draftOf(s.sending)
     s.sending = null
     s.stopping = ''
     s.stopWanted = false
-    if (!s.draft) s.draft = question
+    if (!s.draft.trim()) Object.assign(s, joined(s, back), { full: false })
     draw()
   }
   function refused(s, got) {
-    const { question, account, accountLabel } = s.sending
+    const { question, quotes, account, accountLabel } = s.sending
     unsend(s)
     if (FIX[got.code] && slots.get(s.id) === s) trouble = got.code
-    s.error = { code: got.code, message: got.error, command: got.command, question, account, accountLabel }
+    const { code, error: message, command } = got
+    s.error = { code, message, command, question, quotes, account, accountLabel }
     draw()
   }
   const sayWho = (a) => (a ? { account: a.ref, accountLabel: a.label, model: a.model } : {})
@@ -1686,7 +2308,7 @@ export function createSideView({
     return loads.get(id)
   }
   /** ADR-0150: with words in the box the view stays: sending them says what is wrong, and they are never hidden by it. */
-  const writing = () => Boolean(current()?.draft.trim() || current()?.sending)
+  const writing = () => Boolean(current()?.draft.trim() || current()?.quotes.length || current()?.sending)
   async function read(id) {
     const before = heldIds(id)
     const got = await ask('show', { chat: id })
@@ -1713,6 +2335,7 @@ export function createSideView({
     const was = chats.get(id)
     const s = slotOf(id)
     const chat = { ...was, ...now, stale: false, turns: joinTurns(was.turns, now.turns, before) }
+    Object.assign(chat, keptNewer(was, now))
     chat.omitted = now.omitted
     const last = chat.turns.at(-1)
     // WHY: what sideby saved is a moment behind the events, so what follows it cannot be told from here.
@@ -1769,17 +2392,20 @@ export function createSideView({
     const chat = isDraft(id) ? null : chats.get(id)
     if (chat && (!chat.turns || chat.stale)) void load(id)
   }
-  function fresh(text = '', now = false) {
+  function fresh(asks = { question: '' }, now = false) {
     const sub = subject()
     if (!sub) return
-    let id = sub.tabs.find((x) => isDraft(x) && !slotOf(x).sending && !slotOf(x).draft && !slotOf(x).error)
+    let id = sub.tabs.find(
+      (x) =>
+        isDraft(x) && !slotOf(x).sending && !slotOf(x).draft && !slotOf(x).quotes.length && !slotOf(x).error,
+    )
     if (!id) {
       id = `new${++seq}`
       sub.tabs.push(id)
     }
-    slotOf(id).draft = text
+    Object.assign(slotOf(id), draftOf(asks))
     pick(id)
-    if (now) void send(id, text)
+    if (now) void send(id, asks)
   }
   function close(id) {
     const sub = subject()
@@ -1796,7 +2422,10 @@ export function createSideView({
     }
   }
   function gone(id) {
-    const { draft = '', sending } = slots.get(id) ?? {}
+    const { draft = '', quotes = [], sending } = slots.get(id) ?? {}
+    // WHY: what was typed for the removed chat is still the user's, quotes alone too, and belongs in no other chat's box.
+    const box = joined({ draft, quotes }, sending && (sending.typed ?? draftOf(sending)))
+    const left = box.draft.trim() || box.quotes.length ? box : null
     removed.add(id)
     places.delete(id)
     chats.delete(id)
@@ -1805,12 +2434,10 @@ export function createSideView({
     for (const sub of subjects.values()) {
       if (!sub.tabs.includes(id)) continue
       sub.tabs = sub.tabs.filter((x) => x !== id)
-      // WHY: what was typed for the removed chat is still the user's, and belongs in no other chat's box.
-      const words = sub.on === id && (draft.trim() ? draft : sending?.question)
-      if (words || !sub.tabs.length) sub.tabs.push(`new${++seq}`)
+      if (left || !sub.tabs.length) sub.tabs.push(`new${++seq}`)
+      if (left) Object.assign(slotOf(sub.tabs.at(-1)), left)
       if (sub.on !== id) continue
       sub.on = sub.tabs.at(-1)
-      if (words) slotOf(sub.on).draft = words
       if (sub === subject()) readIfOld(sub.on)
     }
     remember()
@@ -1827,9 +2454,12 @@ export function createSideView({
       const status = held?.at(-1)?.status
       // WHY: a list asked for before the newest question here, or before its end, is older than what is held.
       const older = count > c.questions || (status !== 'answering' && c.status === 'answering')
-      if (held && older && count >= c.questions) continue
+      if (held && older && count >= c.questions) {
+        Object.assign(was, keptNewer(was, c))
+        continue
+      }
       const stale = Boolean(held) && (count !== c.questions || status !== c.status)
-      chats.set(c.id, { ...was, ...c, stale })
+      chats.set(c.id, { ...was, ...c, stale, ...keptNewer(was, c) })
     }
   }
   const chatsOf = (key) =>
@@ -1924,23 +2554,24 @@ export function createSideView({
 
   const reads = new Map()
   /** ADR-0150: by the session's own account, which decides who is proposed. A read that failed marks what is held. */
-  function readAnswerers({ account, family }) {
-    if (!reads.has(account))
+  function readAnswerers({ account, family, sessionId }) {
+    const key = whosKey({ account, sessionId })
+    if (!reads.has(key))
       reads.set(
-        account,
-        ask('accounts', { family, for: account }).then((got) => {
-          reads.delete(account)
-          const held = answerers.get(account)
-          if (got.ok) answerers.set(account, { source: { ref: account, family, known: false }, ...got })
-          else if (held) answerers.set(account, { ...held, failed: true })
+        key,
+        ask('accounts', { family, for: account, session: sessionId }).then((got) => {
+          reads.delete(key)
+          const held = answerers.get(key)
+          if (got.ok) answerers.set(key, { source: { ref: account, family, known: false }, ...got })
+          else if (held) answerers.set(key, { ...held, failed: true })
           if (shown) {
             drawComposer()
             if (open?.kind === 'who') drawWho()
           }
-          return got.ok ? answerers.get(account) : got
+          return got.ok ? answerers.get(key) : got
         }),
       )
-    return reads.get(account)
+    return reads.get(key)
   }
 
   let pendingSession = null
@@ -1976,7 +2607,7 @@ export function createSideView({
   /** ADR-0150: nothing asked, typed or opened: only then may the view follow the AI in front in Orca by itself. */
   const idle = () => {
     const s = current()
-    return !s || (isDraft(s.id) && !s.draft && !s.sending && !open)
+    return !s || (isDraft(s.id) && !s.draft && !s.quotes.length && !s.sending && !open)
   }
   /** ADR-0150: the tab was opened or refreshed: the AI in front in Orca is what the user means, unless they are reading here. */
   async function start() {
@@ -2155,6 +2786,7 @@ export function createSideView({
   }
 
   let removing = ''
+  let removeRev
   let removeError = ''
   function chatRows() {
     const sub = subject()
@@ -2187,7 +2819,13 @@ export function createSideView({
               el(
                 'span',
                 { class: 'c-item-side' },
-                answering(c.id) ? t.answering : isOpen ? t.openMark : whenLabel(c.updatedAt),
+                answering(c.id)
+                  ? t.answering
+                  : c.kept && !c.kept.taken
+                    ? t.giveMark
+                    : isOpen
+                      ? t.openMark
+                      : whenLabel(c.updatedAt),
               ),
             ),
             iconButton('trash', `${t.remove}: ${c.title}`, () => askRemove(removing === c.id ? '' : c.id)),
@@ -2231,6 +2869,7 @@ export function createSideView({
   }
   function askRemove(id) {
     removing = id
+    removeRev = chats.get(id)?.keptRev
     removeError = ''
     redrawChats()
   }
@@ -2246,10 +2885,16 @@ export function createSideView({
     openPop('chats', chatRows(), t.allChats)
   }
   async function remove(id) {
-    const got = await ask('remove', { chat: id })
+    const got = await ask('remove', { chat: id, rev: removing === id ? removeRev : chats.get(id)?.keptRev })
     if (!got.ok && got.code !== 'no-chat') {
+      const stale = got.code === 'kept-changed'
+      if (stale) await load(id)
       if (removing !== id) return
-      removeError = sayAll(got)
+      // WHY: ADR-0155: the row stays to say what happened, so the yes after it is the one about what was read just now.
+      const now = chats.get(id)
+      const seen = !now?.kept || now.kept.text !== undefined
+      if (stale && seen) removeRev = now?.keptRev
+      removeError = !stale ? sayAll(got) : seen ? t.giveChanged : t.giveUnread
       if (open?.kind === 'chats') redrawChats()
       return
     }
@@ -2267,7 +2912,7 @@ export function createSideView({
     const s = current()
     const was = open
     const a = answerer(s)
-    const held = answerers.get(session.account)
+    const held = answerers.get(whosKey(session))
     // WHY: what is known soon is waited for, so the list opens at its final size.
     const ready = Promise.all([held && !held.failed ? null : readAnswerers(session), a && readModels(a)])
     await Promise.race([ready, new Promise((r) => setTimeout(r, MODELS_WAIT_MS))])
@@ -2294,6 +2939,8 @@ export function createSideView({
       if (a) void readModels(a)
     } else {
       const a = answerer(s)
+      // WHY: ADR-0156: another model than the session's own reads the last part only, still of the account shown here.
+      if (a.read === 'whole' || a.stays) pickAccount(s, a.ref)
       s.choice = { ...chosen(s.choice, a), account: a.ref, service: a.service, ...next }
     }
     drawWho()
@@ -2306,8 +2953,8 @@ export function createSideView({
     ] ?? a.why
   function whoRows() {
     const s = current()
-    const { family, account } = subject().session
-    const got = answerers.get(account)
+    const { family } = subject().session
+    const got = answerers.get(whosKey(subject().session))
     const now = answerer(s)
     const row = (a) =>
       el(
@@ -2359,7 +3006,49 @@ export function createSideView({
         ],
       ),
       now && modelRows(now, s),
+      now && got.whole && readRows(now, got.whole),
     ].filter(Boolean)
+  }
+  function readRows(now, whole) {
+    const pickRead = (read, label) =>
+      el(
+        'button',
+        {
+          class: `c-seg-btn${now.read === read ? ' on' : ''}`,
+          key: read,
+          type: 'button',
+          role: 'radio',
+          'aria-checked': String(now.read === read),
+          disabled: read === 'whole' && !whole.can,
+          onclick: () => {
+            readChoice = read
+            const s = current()
+            s.chose = lastTurn(s.id)?.id
+            const a = answerer(s)
+            if (a) void readModels(a)
+            drawWho()
+            drawComposer()
+          },
+        },
+        label,
+      )
+    const note = !whole.can ? t.noWhole[whole.why] : now.read === 'whole' ? t.readWholeNote : t.readPartNote
+    return el(
+      'div',
+      { class: 'c-model c-read', key: 'read' },
+      el(
+        'div',
+        { class: 'c-effort' },
+        el('span', { class: 'c-field-name' }, t.read),
+        el(
+          'div',
+          { class: 'c-seg', role: 'radiogroup', 'aria-label': t.read },
+          pickRead('whole', t.readWhole),
+          pickRead('part', t.readPart),
+        ),
+      ),
+      el('p', { class: 'c-note' }, note),
+    )
   }
   /** ADR-0150: the efforts a model can be asked with: none where its name already says one. */
   const effortsOf = (got, model) =>
@@ -2521,7 +3210,7 @@ export function createSideView({
     }).observe(thread)
   }
 
-  return {
+  const view = {
     node,
     progress,
     lost(ids) {
@@ -2535,6 +3224,7 @@ export function createSideView({
       if (!shown || trouble) return
       drawBar()
       drawRail()
+      void lookKept()
       if (!at && !looking) drawThread()
       if (open?.kind === 'subjects') redraw(sessionLists())
     },
@@ -2552,6 +3242,8 @@ export function createSideView({
     },
     hide() {
       shown = false
+      offers.hide()
+      light(null)
       closePop()
       node.hidden = true
       tellBadge()
@@ -2561,4 +3253,5 @@ export function createSideView({
     /** WHY: an answer that came while this panel was closed is marked on the tab without opening it. */
     wake: () => (wait.size ? readEnded() : null),
   }
+  return view
 }

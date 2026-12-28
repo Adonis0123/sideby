@@ -8,6 +8,7 @@ import { PAGE_SCRIPT } from './page-script.ts'
 import * as pure from './sidechat-page.ts'
 
 class El {
+  tag = ''
   kids: (El | string)[] = []
   attrs: Record<string, string> = {}
   listeners: Record<string, ((e: unknown) => void)[]> = {}
@@ -75,8 +76,8 @@ class El {
   click(): void {
     for (const fn of this.listeners.click ?? []) fn({ currentTarget: this, preventDefault() {} })
   }
-  querySelector(): null {
-    return null
+  querySelector(tag: string): El | null {
+    return this.all().find((x) => x.tag === tag) ?? null
   }
   focus(): void {}
   scrollIntoView(): void {}
@@ -91,7 +92,11 @@ interface Tab {
   tried: boolean
   asking: unknown
   error: { error: { code: string } } | null
-  els: Record<'who' | 'go' | 'sees' | 'view' | 'input', El>
+  els: Record<'who' | 'go' | 'sees' | 'view' | 'input' | 'give' | 'note', El>
+  quotes: { text: string }[]
+  kept: { text: string; turns: string[]; taken?: object } | null
+  keptRev: number
+  keep: { text: string; busy: boolean; rev: number; error: { code: string } | null } | null
 }
 interface Side {
   tabs: Tab[]
@@ -102,19 +107,26 @@ interface Side {
 interface Page {
   sideOpen(s: object): void
   sideLoad(ss: Side): Promise<void>
-  sideAsk(tab: Tab, question: string): Promise<void>
+  sideAsk(tab: Tab, question: string, quotes?: string[]): Promise<void>
+  sideGive(tab: Tab, turn?: object | null): void
+  sideKeep(tab: Tab): Promise<void>
+  sideKeptLook(): Promise<void>
+  sideChoice(tab: Tab): { a: { ref: string }; model: string; read: string } | null
   sideStop(tab: Tab): Promise<void>
   sideModelsLoad(ss: Side): Promise<void>
-  sidePick(ss: Side, pick: object): void
+  sidePick(tab: Tab, pick: object): void
   sideTake(tab: Tab, chat: object): void
   sideDraw(tab: Tab): void
   sideReopen(ss: Side, chat: object): Promise<void>
   sidePast(ss: Side): unknown[]
   sideWhoOpen(tab: Tab): void
+  sideNew(ss: Side): Tab
+  sideFront(tab: Tab): void
+  sidePiece(tab: Tab, piece: object): void
   sideWho(ss: Side, again?: boolean): { loading: Promise<void> | null }
   sideUnread(tab: Tab): boolean
   sideKept: { seen: Record<string, string>; tabs: Record<string, object> }
-  sc: { cur: Side; picks: Map<string, object>; models: Map<string, object> }
+  sc: { read: string; cur: Side; picks: Map<string, object>; models: Map<string, object> }
 }
 type Answer = (body: Record<string, unknown>) => unknown
 
@@ -173,8 +185,9 @@ async function page(answers: Record<string, Answer>, over: object = {}, more: ob
     removeItem: (k: string) => void storage.delete(k),
     ...over,
   }
-  const h = (_tag: string, props: Record<string, unknown> | null, ...kids: unknown[]) => {
+  const h = (tag: string, props: Record<string, unknown> | null, ...kids: unknown[]) => {
     const el = new El()
+    el.tag = tag
     for (const [k, v] of Object.entries(props ?? {}))
       if (k.startsWith('on')) el.addEventListener(k.slice(2), v as () => void)
       else if (k === 'disabled' || k === 'hidden') el[k] = Boolean(v)
@@ -225,6 +238,9 @@ async function page(answers: Record<string, Answer>, over: object = {}, more: ob
     localStorage: store,
     sessionStorage: store,
     setTimeout: () => 0,
+    ResizeObserver: class {
+      observe() {}
+    },
     clearTimeout: () => {},
     ...more,
   }
@@ -242,7 +258,8 @@ async function page(answers: Record<string, Answer>, over: object = {}, more: ob
   })
   const names = `sideOpen, sideLoad, sideAsk, sideStop, sideModelsLoad, sidePick,
     sideTake, sideDraw, sideWho, sideUnread, sideKept, sc,
-    sideReopen, sidePast, sideWhoOpen`
+    sideReopen, sidePast, sideWhoOpen, sideGive, sideKeep, sideKeptLook, sideChoice,
+    sideNew, sideFront, sidePiece`
   const run = new Function(
     'scope',
     `with (scope) { return (() => { ${PAGE_SCRIPT.slice(start, end)}\nreturn { ${names} } })() }`,
@@ -343,10 +360,12 @@ it('what the button says at the click is what goes: nobody shown sends to no new
   answer = Object.assign(refusal('cannot-answer'), { choice: {} })
   await say(p, tab, 'why?')
   assert.deepEqual(of('ask').at(-1)!.expect, {
+    account: 'claude:work',
     service: 'claude',
     source: 'claude',
     model: 'opus',
     effort: 'high',
+    read: 'part',
   })
   assert.deepEqual([tab.error?.error.code, tab.text], ['who-changed', 'why?'])
 })
@@ -417,7 +436,7 @@ it('an account that became another service keeps no model, effort or list of the
     models: () => ({ models: [{ id: 'opus', efforts: ['high'] }], efforts: ['high'] }),
     ask: () => answer,
   })
-  p.sidePick(p.sc.cur, { account: 'claude:two', model: 'opus', effort: 'high' })
+  p.sidePick(p.sc.cur.front, { account: 'claude:two', model: 'opus', effort: 'high' })
   await p.sideModelsLoad(p.sc.cur)
   assert.match(tab.els.who.textContent, /claude:two · opus · High/)
   now = two({ api: true, model: 'own' })
@@ -436,7 +455,16 @@ it('an account that became another service keeps no model, effort or list of the
     sessionAccount: 'claude:work',
     account: 'claude:two',
     remember: true,
-    expect: { service: 'api claude:two', source: 'claude', model: 'own', effort: '' },
+    read: 'part',
+    rememberRead: false,
+    expect: {
+      account: 'claude:two',
+      service: 'api claude:two',
+      source: 'claude',
+      model: 'own',
+      effort: '',
+      read: 'part',
+    },
   })
 })
 
@@ -565,4 +593,272 @@ it('a chat being removed is neither opened by an older click nor left open once 
     assert.deepEqual([ss.tabs.map((x) => x.id), ss.chats, ss.front.id], [[null], [], null])
     assert.doesNotMatch(JSON.stringify(p.sideKept.tabs), /c1/)
   }
+})
+
+it('after a whole answer that failed, asking from the last part stays with the account and model that failed, not one of another company picked before (ADR-0156)', async () => {
+  const whole = { can: true, account: 'claude:work', model: 'opus-x', effort: 'high' }
+  const failed = {
+    ...turnOf('t1', 'failed'),
+    read: 'whole',
+    model: 'opus-x',
+    effort: 'high',
+    error: { code: 'whole-failed', message: 'no' },
+  }
+  const accounts = [account('claude:work', { model: 'haiku' }), account('grok:main')]
+  const { p, tab, of } = await page({
+    accounts: () => ({ ...ACCOUNTS, accounts, whole, read: 'whole' }),
+    ask: () => ({ chat: { id: 'c1', title: 'Q', questions: 1 }, turn: failed }),
+  })
+  p.sidePick(tab, { account: 'grok:main' })
+  p.sc.read = 'whole'
+  await say(p, tab, 'why?')
+  tab.els.view.key('sc-part').click()
+  await settle()
+  const sent = of('ask').map((x) => [x.account, x.model, x.effort, x.read, x.remember, x.rememberRead])
+  assert.deepEqual(sent[1], ['claude:work', 'opus-x', 'high', 'part', false, false])
+  assert.equal(p.sideChoice(tab)?.a.ref, 'claude:work')
+  p.sidePick(tab, { account: 'grok:main' })
+  assert.equal(p.sideChoice(tab)?.a.ref, 'grok:main', 'who is picked after that answers')
+  tab.els.view.key('sc-part').click()
+  await settle()
+  assert.deepEqual([of('ask')[2]!.account, of('ask')[2]!.read], ['grok:main', 'part'])
+})
+
+it('a question goes with its quotes beside it, and comes back the same when it was refused (§3.64 item 19)', async () => {
+  const { p, tab, of } = await page({ ask: () => refusal('record-empty') })
+  const typed = '>= 5\n\nis that the limit?'
+  for (const n of [0, 4]) {
+    tab.text = typed
+    tab.quotes = ['a', 'b', 'c', 'd'].slice(0, n).map((text) => ({ text }))
+    const texts = tab.quotes.map((x) => x.text)
+    await p.sideAsk(tab, typed, texts)
+    const sent = of('ask').at(-1)!
+    assert.deepEqual([sent.question, sent.quotes ?? []], [typed, texts])
+    assert.deepEqual([tab.text, tab.quotes.map((x) => x.text)], [typed, texts])
+  }
+  let refuse = (_: unknown): void => {}
+  const slow = await page({ ask: () => new Promise((resolve) => (refuse = resolve)) })
+  slow.tab.text = 'why?'
+  slow.tab.quotes = [{ text: 'a' }]
+  const asking = slow.p.sideAsk(slow.tab, 'why?', ['a'])
+  slow.tab.quotes = [{ text: 'since' }]
+  refuse(refusal('record-empty'))
+  await asking
+  assert.deepEqual([slow.tab.text, slow.tab.quotes.map((x) => x.text)], ['why?', ['a', 'since']])
+})
+
+it('a side chat that fails behind another one changes nothing about who the other one asks (ADR-0156)', async () => {
+  const whole = { can: true, account: 'claude:work', model: 'opus-x', effort: 'high' }
+  let known: object = whole
+  const accounts = [account('claude:work'), account('grok:main')]
+  const {
+    p,
+    tab: a,
+    of,
+  } = await page({
+    accounts: () => ({ ...ACCOUNTS, accounts, whole: known, read: 'whole' }),
+    ask: ({ session }) => ({
+      chat: { id: `c${of('ask').length}`, title: 'Q', questions: 1, session },
+      turn: turnOf('t1', 'answering'),
+    }),
+  })
+  await say(p, a, 'why?')
+  const b = p.sideNew(p.sc.cur)
+  p.sidePick(b, { account: 'grok:main' })
+  p.sideDraw(b)
+  known = { ...whole, can: false, why: 'failed' }
+  const error = { code: 'whole-failed', message: 'no' }
+  const end = { ...turnOf('t1', 'failed'), model: 'opus-x', effort: 'high', error }
+  p.sidePiece(a, { turn: 't1', at: 0, text: '', cursor: 'x' })
+  Object.assign(a.turns[0]!, end)
+  p.sideDraw(a)
+  assert.match(b.els.who.textContent, /grok:main/)
+  await say(p, b, 'another question')
+  const sent = of('ask')[1]!
+  assert.deepEqual([sent.account, (sent.expect as { account: string }).account], ['grok:main', 'grok:main'])
+  assert.deepEqual([p.sideChoice(a)?.a.ref, p.sideChoice(a)?.model], ['claude:work', 'opus-x'])
+})
+
+it('what was typed for a side chat that is gone moves to a new one, however the page learns of it (§3.64 item 19)', async () => {
+  for (const [text, quotes] of [
+    ['', ['a', 'b']],
+    ['why?', ['a']],
+  ] as const)
+    for (const how of ['list', 'show', 'ask'] as const) {
+      let gone = false
+      const chats = ['c1', 'c2'].map((id) => ({ ...chatOf(turnOf('t1', 'done', 'x')), id, keptRev: 0 }))
+      const { p, of } = await page({
+        list: () => ({ chats: gone ? chats.slice(1) : chats, open: gone ? chats.slice(1) : chats }),
+        show: ({ chat }) => (gone ? refusal('no-chat') : { chat: chats.find((x) => x.id === chat) }),
+        ask: ({ chat }) =>
+          chat === 'c1' ? refusal('no-chat') : { chat: chatOf(), turn: turnOf('t9', 'done') },
+      })
+      const ss = p.sc.cur
+      await p.sideReopen(ss, chats[1]!)
+      const [first, second] = ss.tabs as [Tab, Tab]
+      Object.assign(first, { text, quotes: quotes.map((x) => ({ text: x })) })
+      second.text = 'its own'
+      p.sideFront(first)
+      gone = true
+      if (how === 'list') await p.sideLoad(ss)
+      else if (how === 'show') p.sidePiece(first, { gone: true })
+      else await p.sideAsk(first, 'why?', [...quotes])
+      const why = `${how}: ${text || 'quotes alone'}`
+      assert.equal(ss.tabs.includes(first), false, why)
+      const to = ss.tabs.find((x) => !x.id)!
+      const asked = how === 'ask' ? 'why?' : text
+      assert.deepEqual(
+        [to?.text, to?.quotes.map((x) => x.text), ss.front === to],
+        [asked, [...quotes], true],
+        why,
+      )
+      assert.deepEqual([second.text, second.quotes.length], ['its own', 0], why)
+      await p.sideAsk(to, 'now?', [...quotes])
+      const sent = of('ask').at(-1)!
+      assert.deepEqual([sent.chat, sent.session, sent.quotes], [undefined, 's1', [...quotes]], why)
+    }
+})
+
+it('a conclusion another one changed is shown before it can be replaced, and a late answer brings no older one back (ADR-0155)', async () => {
+  const kept = (text: string, turns = ['a']) => ({
+    id: text,
+    text,
+    turns,
+    savedAt: '2026-12-28T00:00:00.000Z',
+  })
+  let [now, rev, reads] = [kept('old'), 1, true]
+  const asking = later<unknown>()
+  const { p, tab, of } = await page({
+    show: () => (reads ? { chat: { ...chatOf(), kept: now, keptRev: rev } } : refusal('unreadable')),
+    keep: (body) => {
+      if (body.rev !== rev) return refusal('kept-changed')
+      now = kept(String(body.text), body.turns as string[])
+      return { chat: { ...chatOf(), kept: now, keptRev: ++rev } }
+    },
+    ask: () => asking.promise,
+  })
+  tab.id = 'c1'
+  p.sideTake(tab, { ...chatOf(turnOf('a', 'done', 'because')), kept: now, keptRev: rev })
+  const late = say(p, tab, 'more?')
+  p.sideGive(tab)
+  tab.keep!.text = 'mine'
+  now = kept('from elsewhere')
+  rev++
+  reads = false
+  for (const seen of [1, 1, 2]) {
+    await p.sideKeep(tab)
+    assert.deepEqual([tab.keep?.text, tab.keep?.rev, now.text], ['mine', seen, 'from elsewhere'])
+    reads = of('keep').length > 1
+  }
+  assert.equal(tab.keep?.error?.code, 'kept-changed')
+  assert.match(tab.els.give.textContent, /from elsewhere/)
+  await p.sideKeep(tab)
+  assert.deepEqual([tab.keep, tab.kept?.text, tab.keptRev], [null, 'mine', 3])
+  asking.done({
+    chat: { ...chatOf(), kept: kept('old'), keptRev: 1, questions: 2 },
+    turn: turnOf('b', 'done'),
+  })
+  await late
+  assert.deepEqual([tab.kept?.text, tab.keptRev, tab.turns.length], ['mine', 3, 2])
+})
+
+it('deleting a conclusion names the one that stood there when the user was asked; one that changed since stays, and is asked about again (ADR-0155)', async () => {
+  const kept = (text: string) => ({ id: text, text, turns: ['a'], savedAt: '2026-12-28T00:00:00.000Z' })
+  let now: ReturnType<typeof kept> | null = kept('old')
+  let rev = 1
+  const toasts: string[] = []
+  const { p, tab, of } = await page(
+    {
+      show: () => ({ chat: { ...chatOf(), kept: now, keptRev: rev } }),
+      keep: (body) => {
+        if (body.rev !== rev) return refusal('kept-changed')
+        now = null
+        return { chat: { ...chatOf(), kept: null, keptRev: ++rev } }
+      },
+    },
+    {},
+    { toast: (said: string) => toasts.push(said) },
+  )
+  tab.id = 'c1'
+  p.sideTake(tab, { ...chatOf(turnOf('a', 'done', 'because')), kept: now, keptRev: rev })
+  p.sideDraw(tab)
+  const asks = () => tab.els.give.all().some((x) => x.attrs['data-key'] === 'sc-give-yes')
+  const click = async (key: string) => {
+    tab.els.give.key(`sc-give-${key}`).click()
+    await settle()
+  }
+  await click('drop')
+  now = kept('from elsewhere')
+  rev = 2
+  await p.sideKeptLook()
+  assert.deepEqual([tab.keptRev, asks()], [2, true])
+  await click('yes')
+  assert.deepEqual(
+    [of('keep').map((x) => x.rev), now?.text, tab.kept?.text],
+    [[1], 'from elsewhere', 'from elsewhere'],
+  )
+  assert.deepEqual([asks(), toasts], [false, [MESSAGES.en['sc.giveChanged']]])
+  await click('drop')
+  await click('yes')
+  assert.deepEqual([of('keep').map((x) => x.rev), now, tab.kept ?? null], [[1, 2], null, null])
+})
+
+it('what stands in the field is what is saved, also after the same answer was given again, and an older read changes nothing (ADR-0155)', async () => {
+  const [show, keep] = [later<unknown>(), later<unknown>()]
+  const old = { text: 'old', turns: ['a'], savedAt: '2026-12-28T00:00:00.000Z' }
+  const { p, tab, of } = await page({ show: () => show.promise, keep: () => keep.promise })
+  const turns = [turnOf('a', 'done', 'because'), turnOf('b', 'done', 'wait')]
+  p.sideTake(tab, { ...chatOf(...turns), kept: old, keptRev: 1 })
+  tab.id = 'c1'
+  const look = p.sideKeptLook()
+  p.sideGive(tab, turns[0])
+  const field = () => tab.els.give.querySelector('textarea')!
+  field().value = 'my own words'
+  for (const fn of field().listeners.input!) fn({})
+  p.sideGive(tab, turns[0])
+  assert.deepEqual([field().value, tab.keep?.text], ['my own words', 'my own words'])
+  p.sideGive(tab, turns[1])
+  assert.equal(field().value, 'my own words\n\n**Q b**\n\nwait')
+  const saving = p.sideKeep(tab)
+  const kept = { text: String(of('keep')[0]!.text), turns: ['a', 'b'], savedAt: '2026-12-28T00:01:00.000Z' }
+  keep.done({ chat: { id: 'c1', kept, keptRev: 2 } })
+  await saving
+  show.done({ chat: { ...chatOf(), kept: old, keptRev: 1 } })
+  await look
+  assert.equal(kept.text, 'my own words\n\n**Q b**\n\nwait')
+  assert.deepEqual([tab.keep, tab.kept], [null, kept])
+})
+
+it('removing a side chat names the conclusion that stood there when the user was asked; a changed one is asked about again (ADR-0155)', async () => {
+  let rev = 1
+  let removed = 0
+  const row = { id: 'c1', title: 'Q', questions: 1, updatedAt: '2026-12-28T00:00:00.000Z', keptRev: 1 }
+  const { p, of } = await page(
+    {
+      show: () => ({ chat: { ...chatOf(), kept: null, keptRev: rev } }),
+      remove: (body) => {
+        if (body.rev !== rev) return refusal('kept-changed')
+        removed++
+        return { ok: true }
+      },
+    },
+    {},
+    { toast: () => {}, refreshPopover: () => {} },
+  )
+  const ss = p.sc.cur
+  ss.chats = [row]
+  type Node = { attrs: Record<string, string>; all(): Node[]; click(): void }
+  const button = (cls: string) =>
+    (p.sidePast(ss) as Node[])
+      .flatMap((r) => [r, ...r.all()])
+      .find((x) => (x.attrs.class ?? '').includes(cls))!
+  button('icon-btn').click()
+  row.keptRev = rev = 2
+  button('btn-danger').click()
+  await settle()
+  assert.deepEqual([of('remove').map((x) => x.rev), removed, ss.removing], [[1], 0, ''])
+  button('icon-btn').click()
+  button('btn-danger').click()
+  await settle()
+  assert.deepEqual([of('remove').map((x) => x.rev), removed], [[1, 2], 1])
 })

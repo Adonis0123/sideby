@@ -441,7 +441,7 @@
     }
   },
   "tests": {
-    "total": 1585,
+    "total": 1616,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 4,
@@ -479,7 +479,7 @@
       "src/cli/remote-control-cli.test.ts": 3,
       "src/cli/resume-handoff.test.ts": 2,
       "src/cli/sessions-open-run.test.ts": 4,
-      "src/cli/sidechat-cli.test.ts": 2,
+      "src/cli/sidechat-cli.test.ts": 4,
       "src/cli/skill-coverage.test.ts": 5,
       "src/cli/skills-cli.test.ts": 4,
       "src/cli/trust-cli.test.ts": 2,
@@ -576,8 +576,10 @@
       "src/core/share-modes.test.ts": 15,
       "src/core/shell-setup.test.ts": 3,
       "src/core/sidechat-excerpt.test.ts": 3,
+      "src/core/sidechat-kept.test.ts": 5,
       "src/core/sidechat-safety.test.ts": 29,
-      "src/core/sidechat.test.ts": 5,
+      "src/core/sidechat-whole.test.ts": 11,
+      "src/core/sidechat.test.ts": 6,
       "src/core/skill-check.test.ts": 5,
       "src/core/skill-delivery.test.ts": 3,
       "src/core/skill-list.test.ts": 5,
@@ -667,8 +669,8 @@
       "src/panel/portal-refresh.test.ts": 2,
       "src/panel/send.test.ts": 7,
       "src/panel/sessions.test.ts": 5,
-      "src/panel/sidechat-client.test.ts": 11,
-      "src/panel/sidechat.test.ts": 16,
+      "src/panel/sidechat-client.test.ts": 19,
+      "src/panel/sidechat.test.ts": 20,
       "src/panel/unattended.test.ts": 7,
       "src/plugins/check.test.ts": 8,
       "src/plugins/plugins.test.ts": 15,
@@ -1281,6 +1283,18 @@
         "reason": "ADR-0157: a limit right after a recovery was lost, reproduced by a failing test",
         "from": 1584,
         "to": 1585
+      },
+      {
+        "date": "2026-12-28",
+        "reason": "Side chat (ADR-0155, ADR-0156): conclusions are written and given once, also to two readers at once, and change only by who read them; answers from the whole conversation start only on full facts and keep nothing unless they ended; quotes and previews are pure helpers both panels share; each bug a review reproduced fails first",
+        "from": 1585,
+        "to": 1615
+      },
+      {
+        "date": "2026-12-28",
+        "reason": "Side chat (ADR-0155): removing a side chat with a conclusion that changed since the user was asked is refused; a review reproduced it",
+        "from": 1615,
+        "to": 1616
       }
     ]
   },

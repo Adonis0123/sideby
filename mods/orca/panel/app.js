@@ -1953,6 +1953,22 @@ function buildShell() {
     },
     sessions: () => state.snapshot.sessions,
     openHistory: () => setMode('history'),
+    // ADR-0150, §3.64 item 19: the conversation in the reader can be quoted too.
+    reading: (at) => {
+      const box = at?.closest('.reader-msgs')
+      return box && askable(state.readerData?.session) && state.readerData.session.account
+        ? { box, host: els.body, view: box }
+        : null
+    },
+    openReading: (then) => {
+      const read = state.readerData?.session
+      if (!read) return
+      const s = read._live ? read : resolveHistoryRow(read)
+      closePopover()
+      showTab('side')
+      renderHeader()
+      then(s)
+    },
     whenLabel,
     badge: ({ busy = false, fresh = false }) => {
       els.tabSideDot.hidden = !busy && !fresh

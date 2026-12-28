@@ -2181,6 +2181,7 @@ const bridgeAddSkill = (params, signal) => bridgeSkills('skills.add', params, si
 const bridgeSkillTyped = (params) => bridgeSkills('skills.typed', params, undefined, 5_000)
 const bridgeSkillUsage = (names, signal) => bridgeSkills('skills.usage', { names }, signal, 20_000)
 
+const SIDE_MAX_CHARS = 200_000
 const SIDE_MS = { ask: 90_000, models: 25_000, accounts: 20_000 }
 const bridgeSide = (what, params, signal) =>
   bridgeSkills(`sidechat.${what}`, params, signal, SIDE_MS[what] ?? COMMAND_TIMEOUT_MS)
@@ -4261,17 +4262,24 @@ export default function activate(orca) {
     const last = res.chat?.turns?.at(-1)
     return res.ok ? { ...res, events: sideAnswers.get(res.chat.id)?.turn === last?.id } : res
   })
+  /** WHY: ADR-0150: no message to sideby carries megabytes; what is far over every limit is refused here, never cut. */
+  const sideHuge = (...texts) =>
+    texts.flat().reduce((n, x) => n + (typeof x === 'string' ? x.length : 0), 0) > SIDE_MAX_CHARS
   orca.panels.handle('sidechat.ask', async (input) => {
+    if (sideHuge(input?.question, input?.quotes)) return { ok: false, code: 'too-long' }
     const pick = (keys) =>
       Object.fromEntries(keys.flatMap((k) => (sideText(input?.[k]) ? [[k, sideText(input[k])]] : [])))
     sideAsks++
     const res = await side('ask', {
-      question: sideText(input?.question, 20_000),
+      // WHY: ADR-0150: as it came, quotes too: sideby holds the limits and says them; a text cut here would pass for whole.
+      question: input?.question,
       ...pick(input?.chat ? ['chat'] : ['session', 'sessionAccount']),
-      ...pick(['account', 'model', 'effort']),
+      ...pick(['account', 'model', 'effort', 'read']),
       ...(input?.effort === '' ? { effort: '' } : {}),
       ...(input?.remember === false ? { remember: false } : {}),
+      ...(typeof input?.rememberRead === 'boolean' ? { rememberRead: input.rememberRead } : {}),
       ...(input?.expect ? { expect: input.expect } : {}),
+      ...(input?.quotes === undefined ? {} : { quotes: input.quotes }),
     }).finally(() => sideAsks--)
     if (res.ok && !sideEnded.delete(res.turn.id))
       sideAnswers.set(res.chat.id, { turn: res.turn.id, bridge: res.bridge })
@@ -4281,9 +4289,31 @@ export default function activate(orca) {
     const turn = sideText(input?.turn)
     return side('stop', { chat: sideText(input?.chat), ...(turn ? { turn } : {}) })
   })
-  orca.panels.handle('sidechat.remove', async (input) => side('remove', { chat: sideText(input?.chat) }))
+  /** ADR-0155: the conclusion the user saw; without it sideby replaces and deletes none. */
+  const revOf = (input) => (typeof input?.rev === 'number' ? { rev: input.rev } : {})
+  orca.panels.handle('sidechat.remove', async (input) =>
+    side('remove', { chat: sideText(input?.chat), ...revOf(input) }),
+  )
+  orca.panels.handle('sidechat.keep', async (input) => {
+    if (sideHuge(input?.text)) return { ok: false, code: 'kept-too-long' }
+    return side('keep', {
+      chat: sideText(input?.chat),
+      ...(input?.clear === true
+        ? { clear: true }
+        : {
+            // WHY: ADR-0155: a longer one is refused by sideby, never cut here.
+            text: input?.text,
+            turns: input?.turns,
+          }),
+      ...revOf(input),
+    })
+  })
   orca.panels.handle('sidechat.accounts', async (input) =>
-    side('accounts', { family: sideText(input?.family), for: sideText(input?.for) }),
+    side('accounts', {
+      family: sideText(input?.family),
+      for: sideText(input?.for),
+      ...(input?.session ? { session: sideText(input.session) } : {}),
+    }),
   )
   orca.panels.handle('sidechat.models', async (input) =>
     side('models', { account: sideText(input?.account) }),

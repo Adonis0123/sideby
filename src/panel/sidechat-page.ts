@@ -86,7 +86,21 @@ export function sideAnswerer<A extends Answers, P extends { account: string }>(
   return a ? { a } : null
 }
 
+/**
+ * ADR-0156: how much of the session the next answer reads: what the user chose on this page, else what sideby would do
+ * unasked. A user who picked who answers gets that, which only the excerpt can follow.
+ */
+export function sideRead(
+  data: { whole?: { can: boolean }; read?: string },
+  chosen: string,
+  picked: boolean,
+): 'whole' | 'part' {
+  const want = chosen || (picked ? 'part' : data.read)
+  return want === 'whole' && data.whole?.can ? 'whole' : 'part'
+}
+
 interface Shown {
+  read?: string
   a: { ref: string }
   service: string
   source: string
@@ -100,7 +114,7 @@ interface Shown {
  */
 export function sideSame(shown: Shown | null, now: Shown): boolean {
   if (!shown) return now.service === now.source
-  const all = (x: Shown) => [x.a.ref, x.service, x.source, x.model, x.effort].join('\n')
+  const all = (x: Shown) => [x.a.ref, x.service, x.source, x.model, x.effort, x.read].join('\n')
   return all(shown) === all(now)
 }
 
@@ -136,4 +150,126 @@ export function sideNumbers(titles: readonly string[]): number[] {
   return titles.map((x, i) =>
     titles.filter((y) => y === x).length > 1 ? titles.slice(0, i + 1).filter((y) => y === x).length : 0,
   )
+}
+
+/** ADR-0150, §3.64 item 19: one selected text as it goes into a question: at most 1,000 characters, the cut one ending in `…`. */
+export function sideQuote(text: string): { text: string; cut: boolean } {
+  const all = text
+    .replace(/\r\n?/g, '\n')
+    .replace(/[^\S\n]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+  if (all.length <= 1_000) return { text: all, cut: false }
+  return { text: `${all.slice(0, 999).replace(/[\ud800-\udbff]$/, '')}…`, cut: true }
+}
+
+interface Asked {
+  id: string
+  question: string
+  answer: string
+}
+
+/** ADR-0155: the text a conclusion starts from: one answer as it is, several each under its question. */
+export function keptText(turns: readonly Asked[], ids: readonly string[]): string {
+  const picked = turns.filter((x) => ids.includes(x.id) && x.answer.trim())
+  if (picked.length < 2) return picked.map((x) => x.answer.trim()).join('')
+  return picked.map((x) => `**${x.question.replace(/\s+/g, ' ').trim()}**\n\n${x.answer.trim()}`).join('\n\n')
+}
+
+/**
+ * ADR-0155: whether the user changed the preview; from then on its words are theirs, and nothing is taken out of it.
+ * A draft keeps that as `edited`: words made equal to one answer later are still the user's.
+ */
+export function keptEdited(text: string, turns: readonly Asked[], ids: readonly string[]): boolean {
+  return text.trim() !== keptText(turns, ids)
+}
+
+/**
+ * ADR-0155: the preview after answers were picked or left out. As sideby wrote it, it is written again from the picked
+ * ones. An edited one only grows: which answer a passage of it belongs to cannot be told. `put` are the answers that went
+ * into it so far; one of them that still stands there is not added twice.
+ */
+export function keptNext(
+  text: string,
+  turns: readonly Asked[],
+  was: readonly string[],
+  now: readonly string[],
+  put: readonly string[] = was,
+  theirs = keptEdited(text, turns, was),
+): string {
+  if (!theirs) return keptText(turns, now)
+  let out = text
+  for (const x of turns) {
+    const answer = x.answer.trim()
+    if (!answer || was.includes(x.id) || !now.includes(x.id)) continue
+    if (put.includes(x.id) && out.includes(answer)) continue
+    const gap = !out.trim() ? '' : /\n[^\S\n]*\n[^\S\n]*$/.test(out) ? out : `${out.replace(/\n$/, '')}\n\n`
+    out = `${gap}**${x.question.replace(/\s+/g, ' ').trim()}**\n\n${answer}`
+  }
+  return out
+}
+
+/** ADR-0155: the draft of a conclusion after its answers were picked or left out: see `keptNext`. */
+export function keptPick(
+  draft: { text: string; turns: readonly string[]; put?: readonly string[]; edited?: boolean },
+  turns: readonly Asked[],
+  now: readonly string[],
+): { text: string; turns: string[]; put: string[]; edited?: true } {
+  const put = draft.put ?? draft.turns
+  const theirs = Boolean(draft.edited) || keptEdited(draft.text, turns, draft.turns)
+  return {
+    text: keptNext(draft.text, turns, draft.turns, now, put, theirs),
+    turns: [...now],
+    put: theirs ? [...new Set([...put, ...now])] : [...now],
+    ...(theirs ? { edited: true } : {}),
+  }
+}
+
+interface Kept {
+  kept?: { id: string; text?: string } | null
+  keptRev?: number
+}
+
+/**
+ * ADR-0155: the conclusion that holds when an answer brings a side chat, by the revision the core counts: whatever was
+ * asked for earlier brings back no older one. A list may leave the text out; what is held of the same one stays.
+ */
+export function keptNewer<K extends Kept>(
+  was: K | undefined,
+  now: K,
+): { kept: K['kept'] | null; keptRev: number } {
+  const [had, got] = [was?.keptRev ?? -1, now.keptRev ?? 0]
+  const held = was?.kept
+  if (got < had || (got === had && (held?.text !== undefined || !now.kept)))
+    return { kept: held ?? null, keptRev: had }
+  const text = now.kept?.text ?? (held && held.id === now.kept?.id ? held.text : undefined)
+  return { kept: now.kept ? { ...now.kept, text } : null, keptRev: got }
+}
+
+/**
+ * ADR-0156: who a side chat goes on with after its last answer from the whole conversation failed: the Account and model
+ * that failed, from the last part, until the user chooses (`chose`: the question that stood last then). It is read from
+ * the side chat itself, so it says nothing about another one.
+ */
+export function sideFailed<T extends { id: string; error?: { code: string } }>(
+  turns: readonly T[] | undefined,
+  chose: string | undefined,
+): T | null {
+  const last = turns?.at(-1)
+  return last?.error?.code === 'whole-failed' && last.id !== chose ? last : null
+}
+
+interface Draft<Q> {
+  text: string
+  quotes: Q[]
+}
+
+/**
+ * ADR-0150, §3.64 item 19: a question that was not sent goes back as it was typed. Quotes alone are a draft too, so what
+ * was quoted since then stays beside its own; words typed since then are a question of their own, and stay alone.
+ */
+export function sideBackIn<Q extends { text: string }>(box: Draft<Q>, back: Draft<Q> | null): Draft<Q> {
+  if (!back || box.text.trim()) return { text: box.text, quotes: box.quotes }
+  const since = box.quotes.filter((x) => !back.quotes.some((y) => y.text === x.text))
+  return { text: back.text, quotes: [...back.quotes, ...since].slice(0, 4) }
 }

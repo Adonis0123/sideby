@@ -295,11 +295,14 @@ Examples:
 Exit: 0 delivered, not confirmed, or kept for pasting; 1 no such running session, several to choose from, or a screenshot sideby
 refuses; 2 malformed command line.`,
   sidechat: `sideby sidechat ask <session> "<question>"|- [--account <a>] [--model <m>] [--effort <e>]
-                           [--session-account <a>] [--json]
+                           [--read whole|part] [--quote "<text>"]... [--session-account <a>] [--json]
        sideby sidechat ask --chat <chat> "<question>"|-
        sideby sidechat list [--session <session>] | show <chat> | stop <chat> [--turn <id>]
-       sideby sidechat remove <chat> [--yes]
-       sideby sidechat accounts [--family <family>] [--session-account <a>] | models <account>
+       sideby sidechat remove <chat> [--rev <n>] [--yes]
+       sideby sidechat keep <chat> [--turn <id>,<id>] ["<text>"|-] [--rev <n>] [--yes]
+       sideby sidechat keep <chat> --clear [--rev <n>] [--yes]
+       sideby sidechat take [<chat>] [--again]
+       sideby sidechat accounts [--family <family>] [--session <session>] [--session-account <a>] | models <account>
 
 Ask about a session while it works, without interrupting it. sideby reads that session's record and one of your own
 accounts answers from it, in its own tool and with its own login; the answer costs that account one model call. The
@@ -314,12 +317,23 @@ subscriptions, or the session's own API account. When none can answer it picks n
 can read can be asked about. When another tool answers, its vendor gets the excerpt; things shaped like keys are
 taken out first.
 stop --turn <id> stops only that question.
+--read whole answers from the whole conversation, by a copy of the session that can use no tool and leaves no trace in
+it: only for Claude Code, with the session's own account and model, while its prompt cache is fresh. Anything else, and
+--read part, answers from the last part of it. The choice is remembered; \`accounts --session <session>\` says what is
+possible now.
+--quote gives text the question is about, beside it; up to 4, each of at most 1,000 characters.
+keep saves a conclusion of a side chat for a session to read: the answers you name with --turn (the last one without
+it), or your own text. A side chat has one. To replace or delete it, or the side chat with it, add the --rev the
+preview gives: when it changed since, nothing is done. sideby sends it nowhere: tell the session to run
+\`sideby sidechat take <chat>\`. take gives the text once, then says when it was taken; --again gives it once more.
+Without a chat, take finds what was kept from side chats about the session that runs it.
 An API account always uses the model in its own settings, so it takes no --model and --effort.
 With --json, ask prints one JSON object per line: start, delta (\`at\` is where its text begins in the answer), end.
 
 Examples:
   sideby sidechat ask 61230c3d "what is it doing now, in plain words?"
   sideby sidechat ask 61230c3d "why did it change the config?" --account codex:team
+  sideby sidechat keep 5ade0c4a00000001 --yes
 Exit: 0 answered or done; 1 no answer (the message says what to do next); 2 malformed command line; 10 shown, waits
 for --yes.`,
   messages: `sideby messages [--to <account|session>] [--limit <n>] [--json]
@@ -967,8 +981,20 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
   // ADR-0134: `--lang` here and on `sessions copy` is taken and ignored, so a script that passes it still works.
   send: { flags: ['json'], valued: ['image', 'lang'] },
   sidechat: {
-    flags: ['json', 'yes'],
-    valued: ['chat', 'account', 'model', 'effort', 'session', 'session-account', 'turn', 'family'],
+    flags: ['json', 'yes', 'clear', 'again'],
+    valued: [
+      'chat',
+      'account',
+      'model',
+      'effort',
+      'session',
+      'session-account',
+      'turn',
+      'family',
+      'quote',
+      'read',
+      'rev',
+    ],
   },
   messages: { flags: ['json', 'yes'], valued: ['to', 'limit'] },
   edit: { flags: ['json', 'path'], valued: ['with'] },

@@ -66,6 +66,7 @@ const chatOf = (n: number, turns: SideTurn[], at = n): SideChat => ({
   createdAt: '2026-12-28T00:00:00.000Z',
   updatedAt: new Date(Date.UTC(2026, 11, 28) + at * 1000).toISOString(),
   turns,
+  keptRev: 0,
 })
 
 it('no key reaches the prompt from the title, an earlier turn or a cut message, and results share one cap', () => {
@@ -962,8 +963,9 @@ it('a question starts nothing when what would answer is not what the user saw, a
         spawn: says('x', runs),
       })
     const st = new SidechatStore(rt.paths.stateDir)
-    const own = { service: 'api claude:api', source: 'claude', model: 'own-model', effort: '' }
-    const seen = { service: 'claude', source: 'claude', model: 'opus', effort: 'high' }
+    const read = 'part' as const
+    const own = { service: 'api claude:api', source: 'claude', model: 'own-model', effort: '', read }
+    const seen = { service: 'claude', source: 'claude', model: 'opus', effort: 'high', read }
     const named = { model: 'opus', effort: 'high' }
     for (const [account, expect, more] of [
       ['claude:api', { ...own, service: 'claude' }, {}],
@@ -1003,8 +1005,9 @@ it('what the user saw is looked at again after their choice was saved and right 
     await st.folder('chats', true)
     const prefs = join(rt.paths.stateDir, 'sidechat', 'prefs.json')
     const source = 'claude'
-    const seen = { service: 'claude', source, model: 'opus', effort: 'low' }
-    const own = { service: 'api claude:work', source, model: 'own', effort: '' }
+    const read = 'part' as const
+    const seen = { service: 'claude', source, model: 'opus', effort: 'low', read }
+    const own = { service: 'api claude:work', source, model: 'own', effort: '', read }
     const ask = (o: object, r = rt) =>
       askSide(r, { session: SID, question: 'q', ...o }, () => {}, { spawn: says('x', runs) })
     const named = { account: 'claude:work', model: 'opus', expect: seen }
