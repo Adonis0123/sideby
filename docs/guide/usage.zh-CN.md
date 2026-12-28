@@ -583,6 +583,8 @@ sideby 只推荐，账号由你启动；除非你打开下面的自动接力，�
 
 打开后，sideby 启动的会话（`sideby run`、短命令或 `sideby next`）在额度快用完时，会把任务交给下一个账号：旧会话写好接力说明（Brief），sideby 结束它，下一个账号在同一个终端里开一个新会话，从接力说明接着做。
 
+Orca 里的 Claude Chat 也会接力，更新后由 sideby 新启动的 Chat 开始生效：下一个账号在同一个 Chat 里接着做，先撞上限额、或者过后重新打开 Chat 也一样。sideby 会在 Chat 里加一条消息，说明任务从哪个账号接来。Orca 里其他 AI 的 Chat 暂不支持；Chat 只在 Claude 账号之间换。
+
 ```sh
 sideby handoff status
 sideby handoff rules                        # 用大白话列出每条规则，以及现在每个账号会交给谁
@@ -610,7 +612,7 @@ sideby handoff disable --yes
 | Grok Build | 按它命令行查到的额度到达阈值时（见 [Grok 额度](#grok-额度)），以及某一轮撞上用量上限失败时 | `sideby handoff setup grok --yes`，再 `sideby doctor grok --fix`；默认 sandbox（`off` 或 `devbox`）；`workspace`、`read-only` 只能接手；`strict` 和自定义 profile 不参与。macOS 设备管理下发的 sandbox，sideby 看不到 |
 | pi | 不发起，可以接手 | — |
 
-Claude Code 会话结束这一轮、停下来等后台子代理时也会接力：某个窗口到了交接档，sideby 叫醒它，让它写好接力说明（写明还在跑的后台任务，它们会随会话一起停掉）再结束这一轮。这些消息只发给主会话，不发给子代理。headless 运行（`claude -p`、`codex exec`、`grok -p`）、带 `--remote` 的 Codex、不是 sideby 启动的会话，都不会接力。自动接力打开但缺 Claude 额度 tap 或 Grok hook 文件，或 `order` 为空、里面有找不到的账号时，`sideby doctor` 会提醒。`PATH` 上的 `sideby` 不存在、来自 npx 缓存，或版本太旧没有 hook 入口时，这次运行不启用自动接力，并在终端说明。
+Claude Code 会话结束这一轮、停下来等后台子代理时也会接力：某个窗口到了交接档，sideby 叫醒它，让它写好接力说明（写明还在跑的后台任务，它们会随会话一起停掉）再结束这一轮。这些消息只发给主会话，不发给子代理。headless 运行（`claude -p`、`codex exec`、`grok -p`；Orca 的 Claude Chat 不算）、带 `--remote` 的 Codex、不是 sideby 启动的会话，都不会接力。自动接力打开但缺 Claude 额度 tap 或 Grok hook 文件，或 `order` 为空、里面有找不到的账号时，`sideby doctor` 会提醒。`PATH` 上的 `sideby` 不存在、来自 npx 缓存，或版本太旧没有 hook 入口时，这次运行不启用自动接力，并在终端说明。
 
 ## 开机启动
 

@@ -19,10 +19,11 @@ import {
 import { readStreamText } from '../core/leaf-util.ts'
 import { resolvePaths } from '../core/paths.ts'
 import { progressReminderTurn } from '../core/progress-state.ts'
+import { openWindows } from '../core/quota-levels.ts'
 import { claudeHookReader } from '../families/claude/handoff-hook.ts'
 import { codexHookReader } from '../families/codex/handoff-hook.ts'
 import { grokHookReader } from '../families/grok/handoff-hook.ts'
-import type { Env, HandoffHookEvent } from '../types.ts'
+import type { Env, HandoffHookEvent, QuotaResult } from '../types.ts'
 import { crossedWindow, firstMark, fullestWindow, recordTurn } from './levels.ts'
 import {
   endTurnMessage,
@@ -61,6 +62,16 @@ const contextOutput = (text: string, hookEventName: 'SessionStart' | 'PostToolUs
   hookSpecificOutput: { hookEventName, additionalContext: text },
 })
 const blockOutput = (reason: string) => ({ decision: 'block', reason })
+
+/** ADR-0157: the Account's open windows, from the plan where the parent keeps them (an Orca Claude Chat), else the Host's own. */
+async function readWindows(plan: PlanFile | null, reader: HookReader, input: HookInput, env: Env, now: Date) {
+  if (plan?.windows)
+    return openWindows(
+      { status: 'ok', windows: plan.windows, observedAt: plan.at, source: 'plan' } as QuotaResult,
+      now,
+    )
+  return reader.windows ? reader.windows(input, env, now) : null
+}
 
 /** The session's Brief was written after `since` and ends finished (`BRIEF_DONE`, ADR-0032). */
 async function briefFinished(path: string, since: number): Promise<boolean> {
@@ -104,7 +115,8 @@ export async function decide(opts: {
   const save = (next: RunState) => writeJsonFile(runFile, { ...next, ...session })
   const readyFile = join(dir, FILES.ready)
   const ready = async (r: Omit<ReadyFile, 'runId' | 'at'>) => {
-    if (await readJsonFile<ReadyFile>(readyFile)) return
+    // WHY: a Chat's session can work again and run out again before sideby has looked at the first limit (ADR-0157).
+    if (!(r.trigger === 'limit' && usable?.chat) && (await readJsonFile<ReadyFile>(readyFile))) return
     await writeJsonFile(readyFile, { runId, at: now.toISOString(), ...session, ...r })
   }
 
@@ -112,14 +124,17 @@ export async function decide(opts: {
   // other account by hand.
   if (event === 'SessionStart') {
     const ref = env.SIDEBY_ACCOUNT
-    return ref && usable
-      ? { output: contextOutput(sessionStartMessage(ref, usable.brief), 'SessionStart') }
-      : {}
+    if (!ref || !usable) return {}
+    const text = sessionStartMessage(ref, usable.brief, usable.chat === true)
+    // WHY: not after `/clear` or a compaction: the task is under way by then.
+    const source = field(input, 'source')
+    const note = source === 'startup' || source === 'resume' ? usable.startNote : undefined
+    return { output: contextOutput(note ? `${note}\n\n${text}` : text, 'SessionStart') }
   }
 
   const threshold = usable?.threshold ?? 95
   const levels = usable ?? { prepareAt: 80, threshold }
-  const windows = reader.windows ? await reader.windows(input, env, now) : null
+  const windows = await readWindows(usable, reader, input, env, now)
   const pressure = windows ? Math.max(0, ...windows.map((w) => w.usedPercent)) : null
   const ref = env.SIDEBY_ACCOUNT ?? family
   const waiting = usable?.decision === 'wait' && usable.until ? usable.until : undefined
@@ -284,7 +299,7 @@ export async function idleWatch(o: IdleWatchOptions): Promise<{ exit: 0 | 2; mes
     const state = (await readJsonFile<RunState>(runFile)) ?? {}
     if (state.thresholdSentAt) return { exit: 0 }
     if (plan.decision !== 'pick') continue
-    const windows = await reader.windows(input, env, now)
+    const windows = await readWindows(plan, reader, input, env, now)
     const crossed = windows ? crossedWindow(windows, plan, state) : undefined
     if (!crossed) continue
     // Read again just before marking, so a turn that handled the threshold meanwhile is neither repeated nor undone.

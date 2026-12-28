@@ -583,6 +583,8 @@ Off by default. The easiest way to turn it on is the panel's **Auto Handoff** pa
 
 With it on, a session that sideby started (`sideby run`, a short command or `sideby next`) hands its task to the next account when its quota runs low: the old session writes a handoff brief, sideby ends it, and the next account starts a new session from that brief in the same terminal.
 
+A Claude chat in Orca takes part too, from the first message sideby starts after you update: the next account goes on in the same chat, also when the limit was hit first or the chat is opened again later. sideby adds one message to the chat that says where the work came from. Chats of other AIs in Orca do not take part yet, and a chat moves only between Claude accounts.
+
 ```sh
 sideby handoff status
 sideby handoff rules                        # every rule in plain words, and where each account's work goes now
@@ -610,7 +612,7 @@ The same settings live under `handoff` in the config file (see the [configuratio
 | Grok Build | at the threshold, from the quota its CLI reports (see [Grok quota](#grok-quota)), and when a turn fails at the usage limit | `sideby handoff setup grok --yes`, then `sideby doctor grok --fix`; the default sandbox (`off` or `devbox`); `workspace` and `read-only` can only take over; `strict` and custom profiles take no part. A sandbox set by macOS device management is invisible to sideby |
 | pi | never; it can take over | — |
 
-A Claude Code session that ends its turn to wait on background agents still hands over: sideby wakes it when a window reaches its level, asks it to write the brief (naming the background work still running, which stops with the session) and end its turn. Messages go only to the main conversation, never to a subagent. A headless run (`claude -p`, `codex exec`, `grok -p`), Codex with `--remote`, or a session started without sideby never hands over. `sideby doctor` warns when Auto Handoff is on but the Claude quota tap or the Grok hook file is missing, or when `order` is empty or names an account sideby cannot find. Auto Handoff turns itself off for a run, and says so, when the `sideby` on your `PATH` is missing, comes from the npx cache, or is too old to have the hook.
+A Claude Code session that ends its turn to wait on background agents still hands over: sideby wakes it when a window reaches its level, asks it to write the brief (naming the background work still running, which stops with the session) and end its turn. Messages go only to the main conversation, never to a subagent. A headless run (`claude -p`, `codex exec`, `grok -p`; an Orca Claude chat is not one), Codex with `--remote`, or a session started without sideby never hands over. `sideby doctor` warns when Auto Handoff is on but the Claude quota tap or the Grok hook file is missing, or when `order` is empty or names an account sideby cannot find. Auto Handoff turns itself off for a run, and says so, when the `sideby` on your `PATH` is missing, comes from the npx cache, or is too old to have the hook.
 
 ## Start at login
 

@@ -361,6 +361,18 @@ describe('handoff hook', () => {
         assert.equal((await readJsonFile<{ trigger: string }>(join(dir, FILES.ready)))?.trigger, 'limit')
       })
     })
+    await inCase('in an Orca Chat, a later limit takes the place of one not looked at yet', async () => {
+      await withFakeHome(async (h) => {
+        const { env, dir } = await setup(h, { chat: true })
+        await writeJsonFile(join(dir, FILES.ready), {
+          runId: 'r1',
+          at: '2026-10-09T11:00:00Z',
+          trigger: 'limit',
+        })
+        await call(env, 'StopFailure', { error: 'rate_limit', error_details: 'Claude usage limit reached' })
+        assert.equal((await readJsonFile<ReadyFile>(join(dir, FILES.ready)))?.at, NOW.toISOString())
+      })
+    })
     await inCase(
       'at the limit while the plan is to wait, marks the run and sends a desktop notification',
       async () => {

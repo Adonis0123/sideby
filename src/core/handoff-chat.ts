@@ -1,0 +1,484 @@
+// Auto Handoff for an Orca Claude Chat (spec §3.17 "Orca 的 Claude Chat", ADR-0157). Orca talks to Claude Code over
+// pipes and starts the Chat's process again, with the same session id, when a message arrives and none runs. So
+// sideby ends the used-up Host between two turns, marks where the Chat goes on, wakes it through Orca's CLI and
+// exits; the `sideby run` Orca starts next reads the mark. sideby never reads or writes the Chat's stdin.
+import { spawn } from 'node:child_process'
+import { readFile, rm } from 'node:fs/promises'
+import { join } from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
+import { firstPrompt, windowText } from '../handoff/messages.ts'
+import type { Runtime } from '../runtime.ts'
+import type { Account, Env } from '../types.ts'
+import { aliasArgs, familyArgsOf } from './config.ts'
+import { isAccountDisabled } from './disabled.ts'
+import type { PickRecord } from './handoff.ts'
+import {
+  briefPath,
+  type ChainFile,
+  chainDir,
+  ensureChainDir,
+  FILES,
+  HANDOFF_ENV,
+  newId,
+  type ReadyFile,
+  readJsonFile,
+  type WaitingFile,
+  writeJsonFile,
+} from './handoff-chain.ts'
+import {
+  type ChatMark,
+  chatSessionArgs,
+  type OrcaClaudeChat,
+  orcaClaudeChat,
+  readChatMark,
+  writeChatMark,
+} from './handoff-chat-mark.ts'
+import {
+  decide,
+  EXIT_GRACE_MS,
+  explain,
+  type HandoffIo,
+  hookCommand,
+  hookEntryWorks,
+  limitUntil,
+  PLAN_REFRESH_MS,
+  planWriter,
+  saveBrief,
+  skippedText,
+  WHY,
+  watchReady,
+  withoutNetwork,
+} from './handoff-run.ts'
+import { beforeDashes, runHost, sidebyBinProblem, spawnHost } from './launch.ts'
+import { findOrcaBin } from './orca-chat.ts'
+import { openWindows, quotaForModel } from './quota-levels.ts'
+import { withClaudeDirs, withClaudeHooks } from './session-hooks.ts'
+
+export interface ChatRunOptions {
+  exitGraceMs?: number
+  aiTask?: boolean
+  ignoreNetwork?: boolean
+  unattended?: boolean
+  wake?: typeof wakeChat
+  /** The user's `--settings`, read before the Chat moved here: the file may be gone since. */
+  settings?: Record<string, unknown>
+}
+
+/** ADR-0157: how long the `result` of the turn that made the run ready may take; it follows its hooks at once. */
+const RESULT_MS = 30_000
+const LIMIT_HOOK_MS = 5000
+
+async function savedIn(rt: Runtime, account: Account, sessionId: string): Promise<boolean> {
+  const at = await rt.families.get(account.family)?.sessionWrittenAt?.(account, sessionId)
+  return at !== null && at !== undefined
+}
+
+/** ADR-0157: Where a Chat that was handed over starts, whatever Account Orca's command names; null for any other start. */
+export async function routeOrcaChat(
+  rt: Runtime,
+  args: readonly string[],
+): Promise<{ ref: string; args: string[] } | null> {
+  const chat = orcaClaudeChat(rt.env, args)
+  const mark = chat && (await readChatMark(rt.paths.stateDir, chat))
+  if (!chat || !mark) return null
+  const account = await rt.resolve(mark.account).catch(() => null)
+  if (!account || isAccountDisabled(account, rt.config.disabled)) return null
+  // WHY: an Account that became a paid one since its pick takes over only where the user allows that (ADR-0046).
+  if (account.kind === 'api' && !rt.handoffSettings().api) return null
+  return {
+    ref: account.ref,
+    args: chatSessionArgs(args, chat.sessionId, await savedIn(rt, account, chat.sessionId)),
+  }
+}
+
+/** ADR-0157: follows the Host's stream-json output: whether a turn is running, and how turns ended. */
+export function turnWatcher(onResult: (ok: boolean) => void) {
+  const decoder = new StringDecoder('utf8')
+  let rest = ''
+  let open = false
+  let ended: number[] = []
+  // The last thing the turns said about the Quota: when it ran out, or that a turn succeeded since.
+  let quota: { at: number; out: boolean } | undefined
+  let changed: (() => void)[] = []
+  const line = (l: string) => {
+    let type = /^\{"type":"(\w+)"/.exec(l)?.[1]
+    let ok = true
+    let out = false
+    if (type === 'result' || (!type && l.includes('"type":"result"'))) {
+      try {
+        const v = JSON.parse(l) as { type?: string; is_error?: boolean; api_error?: unknown }
+        type = v.type
+        ok = v.is_error !== true
+        out = !ok && String(v.api_error).startsWith('usage_limit_reached')
+      } catch {
+        return
+      }
+    }
+    if (type === 'result') {
+      open = false
+      const at = Date.now()
+      ended = [...ended.slice(-49), at]
+      if (ok || out) quota = { at, out }
+      onResult(ok)
+    } else if (
+      (type === 'user' || type === 'assistant' || type === 'stream_event') &&
+      // WHY: a background subagent speaks between turns too.
+      !/"parent_tool_use_id":"/.test(l)
+    )
+      open = true
+  }
+  const since = (iso: string) => ended.filter((at) => at >= Date.parse(iso))
+  return {
+    read(chunk: Buffer) {
+      const lines = (rest + decoder.write(chunk)).split('\n')
+      rest = lines.pop()!
+      for (const l of lines) line(l)
+      const wake = changed
+      changed = []
+      for (const f of wake) f()
+    },
+    endedSince: (iso: string) => since(iso).length,
+    running: () => open,
+    /** Whether the session works again after it stopped at `iso`. */
+    recoveredSince: (iso: string) => quota !== undefined && !quota.out && quota.at >= Date.parse(iso),
+    outAt: () => (quota?.out ? new Date(quota.at).toISOString() : undefined),
+    /**
+     * WHY: resolves once the turn that began before `iso` has given its `result` (waited for `resultMs` at most) and
+     * no later turn runs, judged after a whole chunk: one chunk can end a turn and begin the next.
+     */
+    async settled(iso: string, resultMs: number) {
+      const until = Date.now() + resultMs
+      // WHY: at a limit Claude Code prints the `result` just before its hook runs, else after it (2.1.358).
+      const given = () =>
+        since(iso).length > 0 || (quota?.out === true && quota.at >= Date.parse(iso) - LIMIT_HOOK_MS)
+      while (open || (!given() && Date.now() < until)) {
+        if (open && !given() && Date.now() >= until) return
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 1000)
+          timer.unref()
+          changed.push(() => {
+            clearTimeout(timer)
+            resolve()
+          })
+        })
+      }
+    },
+  }
+}
+
+/** ADR-0157: Claude Code reads the last `--settings`: its object, undefined without one, null when it is unreadable. */
+async function givenSettings(args: readonly string[]): Promise<Record<string, unknown> | null | undefined> {
+  let value: string | undefined
+  for (let i = 0; i < args.length && args[i] !== '--'; i++) {
+    if (args[i] === '--settings') value = args[++i] ?? ''
+    else if (args[i]!.startsWith('--settings=')) value = args[i]!.slice('--settings='.length)
+  }
+  if (value === undefined) return undefined
+  try {
+    const v = JSON.parse(value.trimStart().startsWith('{') ? value : await readFile(value, 'utf8'))
+    return v !== null && typeof v === 'object' && !Array.isArray(v) ? v : null
+  } catch {
+    return null
+  }
+}
+
+const BAD_SETTINGS = 'its `--settings` cannot be read'
+
+function withoutSettings(args: readonly string[]): string[] {
+  const out: string[] = []
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--') return [...out, ...args.slice(i)]
+    if (args[i] === '--settings') i++
+    else if (!args[i]!.startsWith('--settings=')) out.push(args[i]!)
+  }
+  return out
+}
+
+// WHY: sent once: a reply that fails may still be a message that arrived, and Orca tries a start itself.
+const WAKE = `( i=0; while kill -0 "$1" 2>/dev/null && [ $i -lt 150 ]; do sleep 0.2; i=$((i+1)); done
+out=$2; shift 2; "$@" >"$out" 2>&1 ) </dev/null >/dev/null 2>&1 &`
+
+const OWN_IDENTITY =
+  /^(ORCA_PROVIDER_TREE|ORCA_AGENT_SESSION_\w+|ORCA_STRUCTURED_SESSION|ORCA_TERMINAL_HANDLE|SIDEBY_\w+)$/
+
+/**
+ * Sends `text` to the Chat once this process has ended, so that Orca starts it again.
+ * WHY: Orca ends everything under the Chat's process with it, found by parent and by `ORCA_PROVIDER_TREE`, so the
+ * sender gets another parent and loses that variable; the Chat's own identity goes too, or the Chat would write to itself.
+ */
+export async function wakeChat(env: Env, chat: OrcaClaudeChat, text: string, dir: string): Promise<boolean> {
+  const orca = env.ORCA_CLI_COMMAND || (await findOrcaBin(env))
+  if (!orca) return false
+  const clean = Object.fromEntries(Object.entries(env).filter(([k]) => !OWN_IDENTITY.test(k)))
+  const to = `orca_session_id:${chat.orcaSessionId}`
+  const args = [String(process.pid), join(dir, FILES.wake), orca, 'agent', 'send', to, text, '--json']
+  return new Promise((resolve) => {
+    const sh = spawn('/bin/sh', ['-c', WAKE, 'sideby-wake', ...args], {
+      detached: true,
+      stdio: 'ignore',
+      env: clean as NodeJS.ProcessEnv,
+    })
+    sh.once('error', () => resolve(false))
+    sh.once('exit', (code) => resolve(code === 0))
+  })
+}
+
+/** ADR-0157: Runs one Host for the Chat; returns its exit code, or null when the caller should run it as usual. */
+export async function runChatWithHandoff(
+  rt: Runtime,
+  ref: string,
+  given: readonly string[],
+  io: HandoffIo,
+  opts: ChatRunOptions = {},
+): Promise<number | null> {
+  // WHY: the next Account keeps the short command's own arguments, and its model decides which Quota counts.
+  const userArgs = [...aliasArgs(rt.config.aliases?.[ref]), ...given]
+  const chat = orcaClaudeChat(rt.env, userArgs)
+  if (!chat) return null
+  const account = await rt.resolve(ref)
+  const h = rt.families.get(account.family)?.handoff
+  if (account.family !== 'claude' || !h?.hookArgs) return null
+  const off = (why: string) => {
+    io.err(`sideby: Auto Handoff is off for this chat: ${why}`)
+    return null
+  }
+  const configured = [
+    ...familyArgsOf(rt.config, account.family),
+    ...(rt.config.accounts?.[account.ref]?.args ?? []),
+  ]
+  const had = opts.settings ?? (await givenSettings([...configured, ...userArgs]))
+  if (had === null) return off(BAD_SETTINGS)
+  const settingsTyped = withoutSettings(userArgs).length < userArgs.length
+  const binProblem = await sidebyBinProblem(rt.env, 'the Host runs `sideby handoff-hook` for Auto Handoff')
+  if (binProblem) return off(binProblem)
+  if (!(await hookEntryWorks(rt.env)))
+    return off('the sideby on PATH is older than this one; upgrade it with `npm i -g sideby`')
+
+  const read = await readChatMark(rt.paths.stateDir, chat)
+  const mark = read?.account === account.ref ? read : null
+  const chain = mark?.chain ?? newId()
+  const dir = chainDir(rt.paths.stateDir, chain)
+  await ensureChainDir(dir)
+  const hops = (await readJsonFile<ChainFile>(join(dir, FILES.chain))) ?? { hops: [] }
+  const last = hops.hops.at(-1)
+  // WHY: Orca also starts a Chat's process again without a Handoff: that is the same hop.
+  if (last?.ref !== account.ref || last.trigger)
+    hops.hops.push({ ref: account.ref, startedAt: new Date().toISOString() })
+  await writeJsonFile(join(dir, FILES.chain), hops)
+  // WHY: What an earlier process of this Chat left behind belongs to its run.
+  for (const f of [FILES.ready, FILES.request, FILES.waiting]) await rm(join(dir, f), { force: true })
+
+  const launchOpts = {
+    ...(opts.aiTask ? { aiTask: true } : {}),
+    ...(opts.ignoreNetwork ? { ignoreNetwork: true } : {}),
+    ...(opts.unattended ? { unattended: true } : {}),
+  }
+  const runId = newId()
+  const brief = briefPath(dir, hops.hops.length, account.ref)
+  const model = rt.namedModel(account.family, h.continueArgs(userArgs))
+  let picked: PickRecord | undefined
+  const recorded = (rec: PickRecord) => {
+    picked = rec
+  }
+  const pick = (r: ReadyFile, fetch?: 'never') =>
+    decide(rt, account, hops.hops, r.to, r.trigger === 'manual', model, recorded, {
+      ...(fetch ? { fetch } : {}),
+    })
+  const dropPicked = async () => {
+    const rec = picked
+    picked = undefined
+    if (rec) await rt.cancelPick(rec)
+  }
+  let marks = Promise.resolve()
+  const saveMark = (m: ChatMark) => {
+    marks = marks.then(() => writeChatMark(rt.paths.stateDir, chat, m))
+    return marks
+  }
+  /** ADR-0157: Saves the Brief and marks the next Account; gives the message the next session starts from. */
+  const moveTo = async (to: string, ready: ReadyFile, lateTurns = false): Promise<string> => {
+    const hop = hops.hops.at(-1)!
+    let pending = mark?.pending
+    if (!pending) {
+      const cwd = process.cwd()
+      const { done } = await saveBrief(h, account, ready, { dir, brief, runId, cwd, lateTurns })
+      pending = { from: account.ref, brief: done.path, trigger: ready.trigger }
+      hop.briefSource = done.source
+    }
+    Object.assign(hop, {
+      trigger: ready.trigger,
+      brief: pending.brief,
+      ...(ready.window ? { window: ready.window } : {}),
+    })
+    await writeJsonFile(join(dir, FILES.chain), hops)
+    const { sessionId } = chat
+    await saveMark({ version: 1, sessionId, account: to, chain, pending })
+    // WHY: The next session starts from the mark, so its pick counts.
+    picked = undefined
+    const why = `${WHY[ready.trigger]}${ready.window ? ` (${windowText(ready.window)})` : ''}`
+    io.err(
+      `sideby: handing this chat over from ${account.ref} to ${to} because ${why}. Brief: ${pending.brief}`,
+    )
+    return firstPrompt(pending.from, pending.brief, pending.trigger)
+  }
+
+  const chainSettings = join(rt.paths.stateDir, 'handoff', 'chains', `${chain}-claude.json`)
+  try {
+    // WHY: A Chat opened again after its Account ran out goes on in the next one at once: nobody is there to move it.
+    if (mark?.pending || (await savedIn(rt, account, chat.sessionId))) {
+      const now = new Date()
+      const kept = quotaForModel(await rt.quota(account, { fetch: 'never' }), model)
+      const full = openWindows(kept, now)
+        ?.filter((w) => w.usedPercent >= 100)
+        .sort((a, b) => Date.parse(b.resetsAt) - Date.parse(a.resetsAt))[0]
+      if (full) {
+        const window = { label: full.label, usedPercent: full.usedPercent, resetsAt: full.resetsAt }
+        const { sessionId } = chat
+        const ready: ReadyFile = { runId, at: now.toISOString(), trigger: 'limit', sessionId, window }
+        const d = await pick(ready)
+        if (d.kind === 'pick') {
+          await moveTo(d.ref, ready)
+          const next = await routeOrcaChat(rt, userArgs)
+          if (next) {
+            const code = await runChatWithHandoff(rt, next.ref, next.args, io, {
+              ...opts,
+              ...(settingsTyped && had ? { settings: had } : {}),
+            })
+            // WHY: null means "start it as usual", and the caller would start the used-up Account.
+            return code ?? (await runHost(await rt.prepareLaunch(next.ref, next.args, 'run', launchOpts)))
+          }
+        }
+      }
+    }
+
+    const launch = await rt.prepareLaunch(account.ref, userArgs, 'run', launchOpts)
+    const own = withoutNetwork(launch)
+    const elig = await h.eligibility(withoutSettings(own), account, launch.env)
+    if (!elig.start) return null
+    const base = had
+      ? ['--settings', JSON.stringify(had)]
+      : (launch.sessionHookArgs ?? launch.networkArgs ?? [])
+    const hookFile = (await h.hookArgs(hookCommand(account.family), rt.paths.stateDir))[1]!
+    const { hooks } = JSON.parse(await readFile(hookFile, 'utf8'))
+    const settings = await withClaudeDirs(
+      await withClaudeHooks(base, hooks, chainSettings),
+      [dir],
+      chainSettings,
+    )
+    const env = {
+      ...launch.env,
+      [HANDOFF_ENV.run]: runId,
+      [HANDOFF_ENV.family]: account.family,
+      [HANDOFF_ENV.dir]: dir,
+    }
+    if (launch.notice) io.err(launch.notice)
+    const todo = mark?.pending
+    const plan = planWriter(rt, account, hops.hops, dir, {
+      runId,
+      brief,
+      agentBrief: elig.agentBrief !== false,
+      ...(model ? { model } : {}),
+      chat: todo ? { startNote: firstPrompt(todo.from, todo.brief, todo.trigger) } : {},
+    })
+    await plan.write('never')
+
+    const turns = turnWatcher((ok) => {
+      if (!ok || !mark?.pending) return
+      delete mark.pending
+      void saveMark({ ...mark }).catch(() => {})
+    })
+    const args = beforeDashes(withoutSettings(own), settings)
+    const host = spawnHost({ ...launch, args, env }, (chunk) => turns.read(chunk))
+    void plan.write()
+    let stuck: ReadyFile | undefined
+    const refresh = setInterval(async () => {
+      void plan.write()
+      // WHY: stopped at the limit, and nobody could take over or its hook's file was cleared with an earlier limit: look
+      // again, since nothing else would.
+      const at = turns.outAt() ?? (stuck && !turns.recoveredSince(stuck.at) ? stuck.at : undefined)
+      if (!at || turns.running() || (await readJsonFile(join(dir, FILES.ready)))) return
+      const again: ReadyFile = { runId, trigger: 'limit', sessionId: chat.sessionId, ...stuck, at }
+      await writeJsonFile(join(dir, FILES.ready), again).catch(() => {})
+    }, PLAN_REFRESH_MS)
+    const exited = host.exited.then((code) => ({ code }))
+    try {
+      for (;;) {
+        const watcher = watchReady(dir, runId)
+        const got = await Promise.race([exited, watcher.ready.then((ready) => ({ ready }))])
+        watcher.stop()
+        if ('code' in got) {
+          // WHY: a Host that ended by itself (Orca closed the Chat, say) is not woken, but the Chat goes on in the next
+          // Account when it is opened again.
+          const left = await readJsonFile<ReadyFile>(join(dir, FILES.ready))
+          if (left?.runId !== runId || (left.trigger === 'limit' && turns.recoveredSince(left.at)))
+            return got.code
+          const d = await pick(left, 'never')
+          if (d.kind === 'pick') await moveTo(d.ref, left)
+          return got.code
+        }
+        const { ready } = got
+        // WHY: the hook may have written a later limit since; that one is still to be looked at.
+        const clear = async () => {
+          const now = await readJsonFile<ReadyFile>(join(dir, FILES.ready))
+          if (!now || now.at === ready.at) await rm(join(dir, FILES.ready), { force: true })
+        }
+        await plan.settled()
+        // WHY: the Stop hook runs before the turn's `result` is out, and Orca may have sent a queued message since;
+        // ending the Host inside a turn would lose both. A look repeated at the limit has no result to wait for.
+        await Promise.race([turns.settled(ready.at, ready.at === stuck?.at ? 0 : RESULT_MS), exited])
+        const recovered = () => ready.trigger === 'limit' && turns.recoveredSince(ready.at)
+        if (recovered()) {
+          stuck = undefined
+          await clear()
+          continue
+        }
+        const d = await pick(ready)
+        if (d.kind !== 'pick') {
+          if (!stuck) io.err(`sideby: ${account.ref} did not hand over: ${explain(d)}`)
+          await clear()
+          if (ready.trigger === 'limit') {
+            stuck = ready
+            const body = { runId, until: limitUntil(ready), at: new Date().toISOString() }
+            const waiting: WaitingFile = { ...body, trigger: 'limit' }
+            await writeJsonFile(join(dir, FILES.waiting), waiting)
+          }
+          continue
+        }
+        // WHY: nothing is awaited between this look and SIGTERM. A turn that began, a session that works again or a Host
+        // that ended while sideby picked goes through the loop once more.
+        if (turns.running() || recovered() || !host.child.kill('SIGTERM')) {
+          await dropPicked()
+          continue
+        }
+        const ended = await Promise.race([
+          exited,
+          new Promise<null>((r) => setTimeout(() => r(null), opts.exitGraceMs ?? EXIT_GRACE_MS).unref()),
+        ])
+        if (!ended) {
+          await dropPicked()
+          io.err(`sideby: ${account.ref} did not exit, so nothing was handed over`)
+          return await host.exited
+        }
+        await plan.stop()
+        const text = await moveTo(
+          d.ref,
+          ready,
+          // WHY: a Brief finished before the limit does not say what was done since.
+          ready.trigger === 'limit' || turns.endedSince(ready.at) > 1,
+        )
+        const skipped = skippedText(d)
+        if (skipped) io.err(`sideby: ${skipped.slice(2)}`)
+        if (!(await (opts.wake ?? wakeChat)(rt.env, chat, text, dir)))
+          io.err('sideby: Orca could not be asked to go on; send any message in this chat to continue')
+        return ended.code
+      }
+    } finally {
+      clearInterval(refresh)
+      await marks.catch(() => {})
+      await plan.stop()
+      await rm(join(dir, FILES.waiting), { force: true })
+    }
+  } finally {
+    await dropPicked()
+    await rm(chainSettings, { force: true })
+  }
+}

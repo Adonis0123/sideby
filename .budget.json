@@ -441,7 +441,7 @@
     }
   },
   "tests": {
-    "total": 1577,
+    "total": 1585,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 4,
@@ -506,6 +506,7 @@
       "src/core/fs-safe.test.ts": 2,
       "src/core/handoff-brief.test.ts": 3,
       "src/core/handoff-chain.test.ts": 3,
+      "src/core/handoff-chat.test.ts": 8,
       "src/core/handoff-doctor.test.ts": 2,
       "src/core/handoff-enable.test.ts": 7,
       "src/core/handoff-rules.test.ts": 3,
@@ -1257,6 +1258,29 @@
         "reason": "Orca bots answered by Claude Code: two bugs reproduced by failing first (chat id of a Claude session, sender inside a chat)",
         "from": 1575,
         "to": 1577
+      },
+      {
+        "reason": "ADR-0157: reproduces a Chat stranded at its limit, and that the handoff writes nothing in an Account folder",
+        "from": 1577,
+        "to": 1580
+      },
+      {
+        "date": "2026-12-28",
+        "reason": "ADR-0157: three handoff bugs a review reproduced (a turn cut short, a lost handoff, a session that recovered)",
+        "from": 1580,
+        "to": 1583
+      },
+      {
+        "date": "2026-12-28",
+        "reason": "ADR-0157: a chat must not go on in a paid Account the user did not allow (money)",
+        "from": 1583,
+        "to": 1584
+      },
+      {
+        "date": "2026-12-28",
+        "reason": "ADR-0157: a limit right after a recovery was lost, reproduced by a failing test",
+        "from": 1584,
+        "to": 1585
       }
     ]
   },

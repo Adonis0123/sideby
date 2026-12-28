@@ -984,6 +984,8 @@ export interface Runtime {
       /** The model the session's arguments name, which its next Account of the same Family starts with (ADR-0145). */
       model?: string
       fetch?: QuotaFetchMode
+      /** An Orca Claude Chat (ADR-0157): the next Account is of the same Family, and it never waits for a reset. */
+      chat?: boolean
     },
   ): Promise<HandoffDecision>
   /**
@@ -5088,14 +5090,22 @@ export async function createRuntime(
             reason: `${explicit.ref} is disabled; run \`sideby enable ${explicit.family}\` to use it again`,
           }
       }
-      const active = all.filter((a) => a.ref === origin.ref || !isAccountDisabled(a, config.disabled))
+      const active = all.filter(
+        (a) =>
+          (a.ref === origin.ref || !isAccountDisabled(a, config.disabled)) &&
+          // WHY: a Chat starts again by itself, so a paid Account needs the setting even when it was named (ADR-0157).
+          (!opts.chat ||
+            (a.family === origin.family &&
+              (a.ref === origin.ref || a.kind !== 'api' || handoffSettings(config).api))),
+      )
       const candidates = (await buildHandoffCandidates(active, opts.fetch)).map((c) =>
         opts.model && c.family === origin.family ? { ...c, model: opts.model } : c,
       )
       const self = candidates.find((c) => c.ref === origin.ref)
       if (!self) throw new UserError(`${origin.ref} is not an account sideby can find; run \`sideby list\``)
       try {
-        self.resumesAtReset = (await familyOf(origin.family).handoff?.resumesAtReset?.(origin)) === true
+        self.resumesAtReset =
+          !opts.chat && (await familyOf(origin.family).handoff?.resumesAtReset?.(origin)) === true
       } catch {
         // cannot tell: do not wait
       }

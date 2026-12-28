@@ -1,5 +1,6 @@
 // `sideby handoff status|enable|disable` (spec §3.17 "交给 AI 开启"): what Auto Handoff still needs on this machine,
 // and the one config change that turns it on or off. Status only reads; enable and disable write the `handoff` key.
+
 import { join } from 'node:path'
 import { HOOK_FAMILIES } from '../handoff/hook.ts'
 import type { Runtime } from '../runtime.ts'
@@ -14,6 +15,7 @@ import {
 } from './config.ts'
 import { UserError } from './errors.ts'
 import { ensureChainDir, readJsonFile, writeJsonFile } from './handoff-chain.ts'
+import { unwokenChats } from './handoff-chat-mark.ts'
 import { hookEntryWorks } from './handoff-run.ts'
 import { sidebyBinProblem } from './launch.ts'
 import { quotaPressure } from './quota-levels.ts'
@@ -97,6 +99,11 @@ export async function handoffStatus(rt: Runtime): Promise<HandoffStatus> {
         steps.push(`sideby handoff setup ${f.id}`, `sideby doctor ${f.id} --fix`)
       }
     }
+    if (f.id === 'claude' && starts.length)
+      notes.push(
+        'a Claude chat in Orca goes on in the next account by itself, in the same chat',
+        ...(await unwokenChats(rt.paths.stateDir)),
+      )
     if (f.id === 'codex' && starts.length)
       notes.push('each Codex account asks once to trust sideby’s hooks: type /hooks in Codex and trust them')
     if (f.id === 'grok' && starts.length)

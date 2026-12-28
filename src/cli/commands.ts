@@ -164,6 +164,15 @@ async function runAccountNow(
   io: Io,
   opts: LaunchFlags & { aiTask?: boolean; replaceIfRemoved?: boolean },
 ): Promise<number> {
+  if (process.env.ORCA_STRUCTURED_SESSION === '1') {
+    const { routeOrcaChat } = await import('../core/handoff-chat.ts')
+    const moved = await routeOrcaChat(rt, args)
+    if (moved) {
+      const { aliasArgs } = await import('../core/config.ts')
+      args = [...aliasArgs(rt.config.aliases?.[ref]), ...moved.args]
+      ref = moved.ref
+    }
+  }
   const { runWithHandoff } = await import('../core/handoff-run.ts')
   const handed = await runWithHandoff(
     rt,
@@ -1240,6 +1249,12 @@ async function runPick(
         })
       }
     }
+  }
+  // An Orca Claude Chat that Auto Handoff moved goes on where its mark says (ADR-0157).
+  if (pickFamily === 'claude') {
+    const { routeOrcaChat } = await import('../core/handoff-chat.ts')
+    const moved = await routeOrcaChat(rt, args)
+    if (moved) return runAccount(rt, moved.ref, moved.args, io, opts)
   }
   // A resumed session lives in one Account only, so it starts there whatever the Quota (spec §3.13 "按 id 恢复").
   const target = pickFamily === undefined ? null : await rt.resumeTarget(pickFamily, args)

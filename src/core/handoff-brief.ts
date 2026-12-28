@@ -71,6 +71,8 @@ export async function finishBrief(opts: {
   target: string
   ready: Pick<ReadyFile, 'brief' | 'briefSource'>
   assembled?: string
+  /** ADR-0157: turns ran after the session finished its Brief, so what the records say is added to a finished one too. */
+  lateTurns?: boolean
   cwd: string
 }): Promise<{ path: string; source: 'agent' | 'sideby' | 'user'; rawHead?: string }> {
   let body = await nonEmpty(opts.ready.brief)
@@ -83,7 +85,7 @@ export async function finishBrief(opts: {
   if (!body) {
     source = 'sideby'
     body = `${ASSEMBLED_NOTE}\n\n${opts.assembled ?? 'sideby could not read the previous session’s records.\n'}`
-  } else if (source === 'agent' && !body.includes(BRIEF_DONE) && opts.assembled)
+  } else if (source === 'agent' && (opts.lateTurns || !body.includes(BRIEF_DONE)) && opts.assembled)
     body = `${body.trimEnd()}\n\n${UNFINISHED_NOTE}\n\n${opts.assembled}`
   const repo = await gitSection(opts.cwd)
   await writeFileAtomic(opts.target, `${body.trimEnd()}\n${repo ? `\n${repo}` : ''}`, 0o600)

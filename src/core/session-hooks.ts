@@ -169,7 +169,7 @@ async function settingsOf(
   const file = at === -1 ? undefined : args[at + 1]
   if (!file) return {}
   try {
-    const v = JSON.parse(await readFile(file, 'utf8')) as unknown
+    const v = JSON.parse(file.trimStart().startsWith('{') ? file : await readFile(file, 'utf8')) as unknown
     return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {}
   } catch {
     return {}

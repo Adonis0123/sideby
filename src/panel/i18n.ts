@@ -1323,7 +1323,7 @@ const en = {
   'hp.stepFailed': 'Stopped at: {step}. {why}',
   'hp.tryAgain': 'Nothing after it was changed. Try again, or ask for help.',
   'hp.onNote':
-    'Sessions you start with sideby move to the next account by themselves, following the rules below.',
+    'Sessions you start with sideby move to the next account by themselves, following the rules below. A Claude chat in Orca goes on in the same chat.',
   'hp.takeover': 'Where work goes next',
   'hp.used': '{p}% used',
   'hp.noQuota': 'quota unknown',
@@ -4183,7 +4183,8 @@ const zh: Record<MessageKey, string> = {
   'hp.applying': '正在开启…',
   'hp.stepFailed': '停在这一步：{step}。{why}',
   'hp.tryAgain': '它之后的步骤没有执行。可以重试，或找人帮忙。',
-  'hp.onNote': '用 sideby 启动的会话会按下面的规则自动换到下一个账号。',
+  'hp.onNote':
+    '用 sideby 启动的会话会按下面的规则自动换到下一个账号。Orca 里的 Claude Chat 会在原来的 Chat 里接着做。',
   'hp.takeover': '接下来会交给谁',
   'hp.used': '已用 {p}%',
   'hp.noQuota': '额度未知',

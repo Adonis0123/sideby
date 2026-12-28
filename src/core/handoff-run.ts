@@ -12,7 +12,7 @@ import { optionValue } from '../families/shared/handoff-args.ts'
 import { HOOK_FAMILIES } from '../handoff/hook.ts'
 import { firstPrompt, windowText } from '../handoff/messages.ts'
 import type { Runtime } from '../runtime.ts'
-import type { Account, Env, HandoffHookEvent } from '../types.ts'
+import type { Account, Env, FamilyHandoff, HandoffHookEvent } from '../types.ts'
 import { aliasArgs } from './config.ts'
 import { UserError } from './errors.ts'
 import { lstatOrNull, realpathOrNull } from './fs-safe.ts'
@@ -32,6 +32,8 @@ import {
   type WaitingFile,
   writeJsonFile,
 } from './handoff-chain.ts'
+import type { ChatRunOptions } from './handoff-chat.ts'
+import { orcaClaudeChat } from './handoff-chat-mark.ts'
 import type { HandoffDecision, UsedAccount } from './handoff-select.ts'
 import { extractBriefTitle, resolveNextHandoffTitle } from './handoff-title.ts'
 import {
@@ -45,7 +47,7 @@ import { isInside } from './live-sessions-procs.ts'
 import { ORCA_NAME_MS } from './live-sessions-title.ts'
 import { withoutArgs } from './network.ts'
 import { orcaWorktreeName } from './orca-terminals.ts'
-import { quotaForModel, quotaPressure } from './quota-levels.ts'
+import { openWindows, quotaForModel, quotaPressure } from './quota-levels.ts'
 import { withClaudeDirs, withClaudeSessionHooks } from './session-hooks.ts'
 
 export interface HandoffIo {
@@ -55,11 +57,12 @@ export interface HandoffIo {
 
 /** How long the Host gets to exit after SIGTERM (time for its SessionEnd hooks) before sideby gives up. */
 export const EXIT_GRACE_MS = 10_000
-const PLAN_REFRESH_MS = 60_000
+export const PLAN_REFRESH_MS = 60_000
 const READY_POLL_MS = 1000
 const READY_WATCH_FALLBACK_MS = 5000
 
-const hookCommand = (family: string) => (event: HandoffHookEvent) => `sideby handoff-hook ${family} ${event}`
+export const hookCommand = (family: string) => (event: HandoffHookEvent) =>
+  `sideby handoff-hook ${family} ${event}`
 
 const clock = (iso: string) =>
   new Date(iso).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
@@ -82,7 +85,7 @@ export function explain(d: HandoffDecision): string {
 }
 
 /** Resolves with the ready file once the hook writes one for `runId`; `stop()` ends the watch. */
-function watchReady(dir: string, runId: string): { ready: Promise<ReadyFile>; stop(): void } {
+export function watchReady(dir: string, runId: string): { ready: Promise<ReadyFile>; stop(): void } {
   let stop = () => {}
   const ready = new Promise<ReadyFile>((resolve) => {
     const check = async () => {
@@ -112,7 +115,7 @@ function watchReady(dir: string, runId: string): { ready: Promise<ReadyFile>; st
   return { ready, stop: () => stop() }
 }
 
-const WHY: Record<ReadyFile['trigger'], string> = {
+export const WHY: Record<ReadyFile['trigger'], string> = {
   threshold: 'its quota reached the hand-over level',
   limit: 'it hit its usage limit',
   manual: 'you asked to hand over',
@@ -165,6 +168,109 @@ async function codexTrustNotice(rt: Runtime, account: Account, io: HandoffIo): P
   )
   await ensureChainDir(join(rt.paths.stateDir, 'handoff'))
   await writeJsonFile(file, { refs: [...seen, account.ref] })
+}
+
+/**
+ * WHY: writes run one after another, and none lands after `stop()`: a late one would carry
+ * this run's id into the next hop's plan.json and silence its hook.
+ */
+export function planWriter(
+  rt: Runtime,
+  account: Account,
+  used: readonly UsedAccount[],
+  dir: string,
+  o: {
+    runId: string
+    brief: string
+    agentBrief: boolean
+    model?: string
+    /** An Orca Claude Chat (ADR-0157): the hook reads the Account's Quota from the plan. */
+    chat?: { startNote?: string }
+  },
+) {
+  const settings = rt.handoffSettings()
+  let stopped = false
+  let pending = Promise.resolve()
+  let lastKey = ''
+  const write = (fetch: 'never' | 'wait' = 'wait') => {
+    pending = pending.then(async () => {
+      try {
+        // Read by the hook once the threshold is crossed, so it answers for that moment (spec §3.17 "选号" 1).
+        const d = await rt.handoffDecision(account, used, {
+          ahead: true,
+          fetch,
+          ...(o.model ? { model: o.model } : {}),
+          ...(o.chat ? { chat: true } : {}),
+        })
+        const windows = o.chat
+          ? openWindows(quotaForModel(await rt.quota(account, { fetch: 'never' }), o.model), new Date())
+          : null
+        if (stopped) return
+        const body = {
+          runId: o.runId,
+          brief: o.brief,
+          decision: d.kind,
+          ...(d.kind === 'pick' ? { pick: d.ref } : {}),
+          ...(d.kind === 'wait' ? { until: d.until } : {}),
+          prepareAt: settings.prepareAt,
+          threshold: settings.threshold,
+          adaptive: settings.adaptive,
+          ...(o.agentBrief ? {} : { agentBrief: false }),
+          acceptsTo: true as const,
+          ...(o.model ? { model: o.model } : {}),
+          ...(o.chat ? { chat: true as const } : {}),
+          ...(windows ? { windows } : {}),
+          ...(o.chat?.startNote ? { startNote: o.chat.startNote } : {}),
+        }
+        // WHY: avoid atomic disk rewrites every 60 s when the handoff plan fields did not change.
+        const key = JSON.stringify(body)
+        if (key === lastKey) return
+        const plan: PlanFile = { ...body, at: new Date().toISOString() }
+        await writeJsonFile(join(dir, FILES.plan), plan)
+        lastKey = key
+      } catch {
+        // the hook treats a missing plan as "do not interrupt"
+      }
+    })
+    return pending
+  }
+  return {
+    write,
+    settled: () => pending,
+    stop: () => {
+      stopped = true
+      return pending
+    },
+  }
+}
+
+/** ADR-0157: finishes the Brief of a session that ended (or never started here), from what the hook named and its records. */
+export async function saveBrief(
+  h: FamilyHandoff,
+  account: Account,
+  ready: ReadyFile,
+  o: { dir: string; brief: string; runId: string; cwd: string; lateTurns?: boolean },
+) {
+  const verifiedTranscript = await safeAccountTranscript(account, ready.transcriptPath)
+  // WHY: when ready.json named a transcriptPath that failed validation (symlink or outside account dir), do not
+  // fall back to ready.sessionId lest family readers open that same rejected path via ID lookup (ADR-0121).
+  const transcriptRejected = Boolean(ready.transcriptPath && !verifiedTranscript)
+  const verifiedId = !transcriptRejected && safeSessionId(ready.sessionId) ? ready.sessionId : undefined
+  const assembled = await h
+    .briefFromSession?.(account, {
+      ...(verifiedId ? { id: verifiedId } : {}),
+      ...(verifiedTranscript ? { transcriptPath: verifiedTranscript } : {}),
+    })
+    .catch(() => undefined)
+  const verifiedBrief = await safeChainBrief(o.dir, [o.brief, join(o.dir, `user-${o.runId}.md`)], ready.brief)
+  const done = await finishBrief({
+    target: o.brief,
+    ready: { ...ready, ...(verifiedBrief ? { brief: verifiedBrief } : { brief: undefined }) },
+    ...(assembled ? { assembled } : {}),
+    ...(o.lateTurns ? { lateTurns: true } : {}),
+    cwd: o.cwd,
+  })
+  return { done, verifiedId, verifiedTranscript }
 }
 
 interface Hop {
@@ -248,7 +354,7 @@ async function readOutgoingTitle(
 export { beforeDashes }
 
 /** A Launch's arguments without sideby's own Claude `--settings` (its session hooks), which would read as the user's. */
-function withoutNetwork(l: PreparedLaunch): string[] {
+export function withoutNetwork(l: PreparedLaunch): string[] {
   return l.family.id === 'claude'
     ? withoutArgs(l.args, l.sessionHookArgs ?? l.networkArgs ?? [])
     : [...l.args]
@@ -273,7 +379,7 @@ const LIMIT_WAIT_FALLBACK_MS = 5 * 60 * 60_000
  * When a Host stopped at its limit continues by itself: the reset of the window that stopped it, or, without a future
  * one, `LIMIT_WAIT_FALLBACK_MS` from now (the hook also clears the file at the next finished turn).
  */
-function limitUntil(ready: ReadyFile, now: Date = new Date()): string {
+export function limitUntil(ready: ReadyFile, now: Date = new Date()): string {
   const at = ready.window ? Date.parse(ready.window.resetsAt) : Number.NaN
   return Number.isFinite(at) && at > now.getTime()
     ? new Date(at).toISOString()
@@ -284,7 +390,7 @@ function limitUntil(ready: ReadyFile, now: Date = new Date()): string {
  * The decision, or `none` with the reason when sideby cannot tell (an account removed mid-chain, say). Counts the Live
  * Sessions into the ranking (ADR-0083); `record` when the handoff starts its pick, so a Pick Record is written.
  */
-async function decide(
+export async function decide(
   rt: Runtime,
   account: Account,
   used: readonly UsedAccount[],
@@ -293,11 +399,13 @@ async function decide(
   model?: string,
   /** Set when the handoff starts its pick: a Pick Record is written and given here. */
   recorded?: (rec: PickRecord) => void,
+  chat?: { fetch?: 'never' },
 ): Promise<HandoffDecision> {
   try {
     return await rt.handoffDecision(account, used, {
       ...(to !== undefined ? { to } : {}),
       ...(manual ? { manual: true } : {}),
+      ...(chat ? { chat: true, ...chat } : {}),
       ...(model ? { model } : {}),
       picks: recorded ? 'record' : 'read',
       ...(recorded ? { recorded } : {}),
@@ -325,11 +433,17 @@ export async function runWithHandoff(
     ignoreNetwork?: boolean
     /** `--unattended` (spec §3.37): every Launch of this run is unattended, whatever the Schedule says. */
     unattended?: boolean
+    wake?: ChatRunOptions['wake']
   } = {},
 ): Promise<number | null> {
   const grace = opts.exitGraceMs ?? EXIT_GRACE_MS
   const settings = rt.handoffSettings()
-  if (!settings.auto || !io.stdin.isTTY) return null
+  if (!settings.auto) return null
+  if (orcaClaudeChat(rt.env, userArgs)) {
+    const { runChatWithHandoff } = await import('./handoff-chat.ts')
+    return runChatWithHandoff(rt, ref, userArgs, io, opts)
+  }
+  if (!io.stdin.isTTY) return null
   const launchOpts = {
     ...(opts.aiTask ? { aiTask: true } : {}),
     ...(opts.ignoreNetwork ? { ignoreNetwork: true } : {}),
@@ -453,52 +567,18 @@ export async function runWithHandoff(
           .exited
       }
 
-      // Plan writes run one after another, and none lands after this hop is over: a late one would carry this
-      // run's id into the next hop's plan.json and silence its hook.
       const hopModel = rt.namedModel(account.family, h.continueArgs(hop.args))
-      let stopped = false
-      let pending = Promise.resolve()
-      let lastPlanKey = ''
-      const writePlan = (fetch: 'never' | 'wait' = 'wait') => {
-        pending = pending.then(async () => {
-          try {
-            // Read by the hook once the threshold is crossed, so it answers for that moment (spec §3.17 "选号" 1).
-            const d = await rt.handoffDecision(account, hops.hops, {
-              ahead: true,
-              fetch,
-              ...(hopModel ? { model: hopModel } : {}),
-            })
-            if (stopped) return
-            const body = {
-              runId,
-              brief,
-              decision: d.kind,
-              ...(d.kind === 'pick' ? { pick: d.ref } : {}),
-              ...(d.kind === 'wait' ? { until: d.until } : {}),
-              prepareAt: settings.prepareAt,
-              threshold: settings.threshold,
-              adaptive: settings.adaptive,
-              ...(elig.agentBrief === false ? { agentBrief: false } : {}),
-              acceptsTo: true as const,
-              ...(hopModel ? { model: hopModel } : {}),
-            }
-            // WHY: avoid atomic disk rewrites every 60 s when the handoff plan fields did not change.
-            const key = JSON.stringify(body)
-            if (key === lastPlanKey) return
-            const plan: PlanFile = { ...body, at: new Date().toISOString() }
-            await writeJsonFile(join(dir, FILES.plan), plan)
-            lastPlanKey = key
-          } catch {
-            // the hook treats a missing plan as "do not interrupt"
-          }
-        })
-        return pending
-      }
+      const plan = planWriter(rt, account, hops.hops, dir, {
+        runId,
+        brief,
+        agentBrief: elig.agentBrief !== false,
+        ...(hopModel ? { model: hopModel } : {}),
+      })
       // WHY: asking a Host for its Quota can take 20 s, so the first plan uses what is kept and the ask follows the start.
-      await writePlan('never')
+      await plan.write('never')
       const host = started({ ...launch, args, env, ...(hop.title ? { handoffTitle: hop.title } : {}) })
-      void writePlan()
-      const refresh = setInterval(() => void writePlan(), PLAN_REFRESH_MS)
+      void plan.write()
+      const refresh = setInterval(() => void plan.write(), PLAN_REFRESH_MS)
       const exited = host.exited.then((code) => ({ kind: 'exit' as const, code }))
       // Nothing to move on to (or better to wait): leave the session alone, keep listening (the user may still ask to
       // move on while it waits, ADR-0018), and say why once it ends.
@@ -518,7 +598,7 @@ export async function runWithHandoff(
           break
         }
         // WHY: a refresh under way has marked its reset ask as made, so a pick beside it would read the older Quota.
-        await pending
+        await plan.settled()
         const d = await decide(
           rt,
           account,
@@ -550,8 +630,7 @@ export async function runWithHandoff(
         kept = d
       }
       clearInterval(refresh)
-      stopped = true
-      await pending
+      await plan.stop()
       await rm(join(dir, FILES.waiting), { force: true })
 
       if (outcome.kind === 'exit') {
@@ -578,27 +657,10 @@ export async function runWithHandoff(
 
       const ready = outcome.ready
       const cwd = process.cwd()
-      const verifiedTranscript = await safeAccountTranscript(account, ready.transcriptPath)
-      // WHY: when ready.json named a transcriptPath that failed validation (symlink or outside account dir), do not
-      // fall back to ready.sessionId lest family readers open that same rejected path via ID lookup (ADR-0121).
-      const transcriptRejected = Boolean(ready.transcriptPath && !verifiedTranscript)
-      const verifiedId = !transcriptRejected && safeSessionId(ready.sessionId) ? ready.sessionId : undefined
-      const assembled = await h
-        .briefFromSession?.(account, {
-          ...(verifiedId ? { id: verifiedId } : {}),
-          ...(verifiedTranscript ? { transcriptPath: verifiedTranscript } : {}),
-        })
-        .catch(() => undefined)
-      const expectedBriefs = [brief, join(dir, `user-${runId}.md`)]
-      const verifiedBrief = await safeChainBrief(dir, expectedBriefs, ready.brief)
-      const safeReady: ReadyFile = {
-        ...ready,
-        ...(verifiedBrief ? { brief: verifiedBrief } : { brief: undefined }),
-      }
-      const done = await finishBrief({
-        target: brief,
-        ready: safeReady,
-        ...(assembled ? { assembled } : {}),
+      const { done, verifiedId, verifiedTranscript } = await saveBrief(h, account, ready, {
+        dir,
+        brief,
+        runId,
         cwd,
       })
       // WHY: when hop 1 resumed a previously handed-over session (via CLI `--resume` or in-TUI `/resume`),
@@ -748,5 +810,6 @@ export async function readyDecision(rt: Runtime, env: Env, to?: string): Promise
   }
   const account = await rt.resolve(ref)
   const chain = await readJsonFile<ChainFile>(join(dir, FILES.chain))
-  return decide(rt, account, chain?.hops ?? [account.ref], to, true, plan?.model)
+  const chat = plan?.chat ? {} : undefined
+  return decide(rt, account, chain?.hops ?? [account.ref], to, true, plan?.model, undefined, chat)
 }

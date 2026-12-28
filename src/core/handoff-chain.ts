@@ -6,6 +6,7 @@
 import { randomBytes } from 'node:crypto'
 import { chmod, mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { QuotaWindow } from '../types.ts'
 import { writeFileAtomic } from './fs-safe.ts'
 
 /** Environment sideby sets for a Host run that may start a Handoff. The hook does nothing without all three. */
@@ -47,6 +48,12 @@ export interface PlanFile {
   agentBrief?: boolean
   /** The parent reads `to` from a manual request; a parent from before 0.9.3 does not write it and ignores `to`. */
   acceptsTo?: true
+  /** ADR-0157: this run is an Orca Claude Chat, which moves only between Accounts of its Family. */
+  chat?: true
+  /** An Orca Claude Chat's Quota, read by the parent: Claude Code runs no status line there (ADR-0157). */
+  windows?: QuotaWindow[]
+  /** What the first session of a Chat's next Account is told at its start (ADR-0157). */
+  startNote?: string
   /** The model this run's arguments name, so a manual request previews the same pick (ADR-0145). */
   model?: string
 }
@@ -123,6 +130,8 @@ export const FILES = {
   request: 'request.json',
   waiting: 'waiting.json',
   chain: 'chain.json',
+  /** ADR-0157: what Orca answered to the message that wakes a Chat. */
+  wake: 'wake.json',
   run: (runId: string) => `run-${runId}.json`,
   /** `{ id }` of the run's current `IdleWatch` (ADR-0056): a later one replaces it, and the earlier one then ends. */
   watch: (runId: string) => `watch-${runId}.json`,

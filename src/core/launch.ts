@@ -300,7 +300,11 @@ export function hostEnv(p: Pick<HostLaunch, 'args' | 'env'>): Env {
  * `runHost` with the child process exposed, so the Auto Handoff (spec §3.17) can end the Host and start the next
  * Account in the same terminal. Same signal handling, exit codes and title as `runHost`.
  */
-export function spawnHost(p: HostLaunch): { child: ChildProcess; exited: Promise<number> } {
+export function spawnHost(
+  p: HostLaunch,
+  /** Reads the Host's stdout while it passes through unchanged (ADR-0157); without it the Host writes to ours itself. */
+  onOutput?: (chunk: Buffer) => void,
+): { child: ChildProcess; exited: Promise<number> } {
   // OSC 0 sets the terminal's tab and window title; only on a terminal, never into a pipe.
   if (p.title && process.stdout.isTTY) {
     const cleanHandoff = p.handoffTitle ? stripControlChars(p.handoffTitle).trim() : ''
@@ -336,13 +340,20 @@ export function spawnHost(p: HostLaunch): { child: ChildProcess; exited: Promise
   }
   for (const [s, h] of handlers) process.on(s, h)
   try {
-    child = spawn(p.bin, p.args, { stdio: 'inherit', env: hostEnv(p) as NodeJS.ProcessEnv })
+    child = spawn(p.bin, p.args, {
+      stdio: onOutput ? ['inherit', 'pipe', 'inherit'] : 'inherit',
+      env: hostEnv(p) as NodeJS.ProcessEnv,
+    })
   } catch (err) {
     cleanup()
     void Promise.resolve(p.cleanup?.()).catch(() => {})
     throw err
   }
   const host = child
+  if (onOutput && host.stdout) {
+    host.stdout.on('data', onOutput)
+    host.stdout.pipe(process.stdout, { end: false })
+  }
   if (watchesTitle(p, process.stdout.isTTY) && host.pid !== undefined) {
     const watch = { account: p.account!, accountLabel: p.env.SIDEBY_LABEL || p.account!.ref, pid: host.pid }
     // Loaded only here, so a Launch without the title pays nothing for it.
@@ -374,7 +385,15 @@ export function spawnHost(p: HostLaunch): { child: ChildProcess; exited: Promise
         .catch(() => {})
         .finally(() => resolve(1))
     })
-    host.once('exit', (code, signal) => {
+    // WHY: `close` also waits for the last piped output; a background task may hold a pipe open, so only for a second.
+    host.once('exit', async (code, signal) => {
+      if (onOutput)
+        await Promise.race([
+          new Promise((r) => host.once('close', r)),
+          new Promise((r) => setTimeout(r, 1000).unref()),
+        ])
+      host.stdout?.unpipe()
+      host.stdout?.destroy()
       cleanup()
       const exitCode = signal ? 128 + (osConstants.signals[signal] ?? 0) : (code ?? 1)
       void Promise.resolve(p.cleanup?.(host.pid))
