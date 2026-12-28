@@ -2789,6 +2789,7 @@ function renderHeader() {
     startAi,
     start.failed(),
     start.settled(),
+    start.reading(),
     start.family(startAi)?.auto,
     start.family(startAi)?.accounts[0],
     state.mode,
@@ -2837,7 +2838,7 @@ function renderHeader() {
   }
   els.tabAttn.textContent = String(badge)
 
-  els.agyPill.hidden = !start.settled() || (!startAi && !start.failed())
+  els.agyPill.hidden = !start.settled() || (!startAi && !start.failed() && !start.reading())
   const pinned = startAi === 'agy' && agyChat && oc.target?.mode === 'pinned'
   const next =
     (!pinned && start.family(startAi)?.auto?.label) || (startAi === 'agy' && oc?.target?.resolvedLabel)
@@ -5350,7 +5351,7 @@ async function selectAgyDefault(value, label, keepOpen = false) {
 async function launchAgyOnce(accountValue, fallbackLabel) {
   if (state.agyLaunchingKey || start.launching()) return
   // WHY: sideby then ranks, checks the workspace and cancels as for every other AI; an older one has only the Chat call.
-  if (start.family('agy')) {
+  if (!start.legacy()) {
     void start.open(accountValue === 'auto' ? 'agy' : accountValue, fallbackLabel)
     return
   }
@@ -5403,6 +5404,7 @@ async function refreshAgyQuota() {
       state.snapshot.orcaChat = res.orcaChat
       renderHeader()
     }
+    await start.read(true)
     toast(res.cooledDown ? STR.agyCooledDown : STR.agyRefreshed)
   } catch (err) {
     toast(err instanceof Error ? err.message : 'Could not refresh Antigravity quota.')
@@ -5651,7 +5653,7 @@ function agyParts() {
     )
   }
 
-  const launchBusy = Boolean(state.agyLaunchingKey || start.launching())
+  const launchBusy = Boolean(state.agyLaunchingKey || start.launching() || state.agyQuotaRefreshing)
   const known = start.family('agy')
   const folder = Boolean(state.snapshot.workspacePath)
   const runs = new Map((known?.accounts ?? []).map((a) => [a.ref, a.running]))
@@ -5696,7 +5698,8 @@ function agyParts() {
       typeof o.remainingPercent === 'number' && Number.isFinite(o.remainingPercent)
         ? Math.max(0, Math.min(100, Math.round(o.remainingPercent)))
         : null
-    const resetDur = formatResetDuration(o.resetsAt)
+    const backAt = limited ? known?.accounts.find((a) => a.ref === val)?.resetsAt : null
+    const resetDur = formatResetDuration(backAt || o.resetsAt)
     const resetText = resetDur ? STR.agyResetsIn(resetDur) : ''
     const showInlineReset = Boolean(resetText && (low || limited) && !unusable)
     const stateWord =
@@ -6452,6 +6455,7 @@ function wireGlobalEvents() {
         skills.focusSearch()
         return
       }
+      if (state.openPopover) closePopover()
       if (state.tab) setMode(state.mode)
       if (state.readerOpen && !isWide()) {
         state.readerOpen = false
@@ -6521,7 +6525,7 @@ function wireGlobalEvents() {
         }
         const onControl =
           els.popover.contains(document.activeElement) && document.activeElement?.closest('button, input')
-        if (ev.key === 'Enter' && !onControl) {
+        if (ev.key === 'Enter' && !onControl && !inField) {
           ev.preventDefault()
           const picked = rowEls[state.menuFocusIdx]
           if (!picked) return

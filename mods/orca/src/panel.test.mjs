@@ -1742,6 +1742,8 @@ test('the New session menu keeps the chosen account through a refresh, starts on
 
   key('Enter', pop.querySelector('.agy-foot-btn'))
   assert.equal(calls.filter(([m]) => m === 'start.open').length, 0)
+  key('Enter', { tagName: 'INPUT' })
+  assert.equal(calls.filter(([m]) => m === 'start.open').length, 0, 'Enter in the search field is a search')
 
   key('Enter', pop.querySelector('.agy-kb-box'))
   pop.querySelector('[data-start-tab="agy"]').click()
@@ -1810,4 +1812,29 @@ test('Antigravity Auto names and starts the same account as the other AIs do, on
   heard.get('sessions.updated')({ ...base.bootstrap.snapshot, workspacePath: null })
   pop.querySelector('[data-start-tab="agy"]').click()
   assert.equal(auto().querySelector('.agy-plus-btn').disabled, true)
+})
+
+test('an Antigravity Chat takes the old call only from a sideby that has no New session menu, never while its accounts are unread (ADR-0153)', async () => {
+  const base = makeBaseResponses()
+  const calls = []
+  let choices = { error: 'The account list could not be read.' }
+  const { root } = await mountPanel(async (method) => {
+    if (method in base) return base[method]
+    if (method === 'start.choices') return choices
+    if (method === 'start.open' || method === 'orca.launchChat') calls.push(method)
+    return { ok: false, detail: 'no' }
+  })
+  const pop = root.querySelector('.popover')
+  const plus = () => [...pop.querySelectorAll('.agy-plus-btn')].find((b) => !b.disabled)
+  root.querySelector('.agy-pill').click()
+  plus().click()
+  await flushMicrotasks()
+  assert.deepEqual(calls, ['start.open'])
+
+  choices = { unsupported: true }
+  pop.querySelector('.start-note button').click()
+  await flushMicrotasks()
+  plus().click()
+  await flushMicrotasks()
+  assert.deepEqual(calls, ['start.open', 'orca.launchChat'])
 })

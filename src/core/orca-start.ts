@@ -150,7 +150,7 @@ export async function startChoices(rt: Runtime): Promise<StartChoices> {
       if (!own.length || f.noHandoff || (!f.readQuota && !f.fetchQuota)) return null
       try {
         const [plan, peers] = await Promise.all([
-          rt.handoff(f.id, { fetch: 'never', picks: 'read' }),
+          rt.handoff(f.id, { fetch: 'never', picks: 'read', live: reading }),
           Promise.all(own.map(async (a) => [a.ref, await rt.sameLogin(a)] as const)),
         ])
         return startFamily(plan, {
@@ -215,6 +215,17 @@ async function workspaceFor(rt: Runtime, cwd: string, folder?: boolean): Promise
   return !wt || wt.fallback ? `path:${cwd}` : wt.selector
 }
 
+/** ADR-0153: whether the kept Quota answers say this Account is used up, as its row in the menu does. No network. */
+async function usedUp(rt: Runtime, account: Account): Promise<boolean> {
+  const plan = await rt.handoff(account.family, { fetch: 'never' }).catch((err) => {
+    // WHY: a Family sideby cannot rank has no row that says used up, and its Accounts still start.
+    if (!(err instanceof UserError)) throw err
+    return undefined
+  })
+  const e = plan?.accounts.find((x) => x.ref === account.ref)
+  return e !== undefined && stateOf(e) === 'full'
+}
+
 /**
  * ADR-0153: starts a new session in the Orca workspace that holds `cwd`: `target` is an Account, or a Family (or its Pick
  * Command) for Auto. The Account is fixed before anything opens and goes into the command, so the session starts in the
@@ -252,6 +263,13 @@ export async function startInOrca(
           reason: 'none-signed-in',
           detail: `${label(account.ref)} is signed out; sign it in first.`,
           command: `sideby login ${account.ref}`,
+        }
+      if (account.kind !== 'api' && (await usedUp(rt, account)))
+        return {
+          ok: false,
+          reason: 'account-full',
+          detail: `${label(account.ref)} has used up its quota; start another account, or use Auto.`,
+          command: `sideby orca open ${account.family} --here`,
         }
     } else {
       const main = mainOf(all.filter((a) => a.family === family && !isAccountDisabled(a, dis)))
@@ -301,7 +319,7 @@ export async function startInOrca(
     const r = await openRunInTerminal(rt, account.ref, {
       cwd: o.cwd,
       terminal: 'orca',
-      orcaExact: o.signal ? { signal: o.signal } : {},
+      orcaExact: { ...(o.signal ? { signal: o.signal } : {}), ...(o.folder ? { orcaFolder: true } : {}) },
       ...(orcaWorktree ? { orcaWorktree } : {}),
     })
     if (!r.opened) return { ok: false, reason: r.reason!, detail: r.detail!, command: r.command }

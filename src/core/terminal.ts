@@ -323,6 +323,8 @@ export interface TerminalLaunchOptions {
   orcaWslShell?: boolean
   /** ADR-0153: fail when Orca has no workspace for `cwd`, instead of opening in the one used last. */
   orcaExact?: boolean
+  /** ADR-0153: with `orcaExact`, `cwd` is a folder workspace of its own, which a worktree that holds it is not. */
+  orcaFolder?: boolean
   signal?: AbortSignal
 }
 
@@ -571,6 +573,7 @@ export async function openTerminal(
       cwd: opts.cwd,
       preferCwd: true,
       ...(opts.orcaExact ? { exact: true } : {}),
+      ...(opts.orcaExact && opts.orcaFolder ? { folder: true } : {}),
     })
     if (!resolved && opts.orcaExact) return { ok: false, reason: 'failed', detail: NO_ORCA_WORKSPACE }
     if (!resolved)
@@ -766,7 +769,7 @@ export function parseOrcaWorktreeList(stdout: string): ParsedWorktreeList | null
 
 export async function pickLocalPosixWorktree(
   worktrees: readonly RawOrcaWorktree[],
-  opts: { cwd?: string; preferCwd?: boolean },
+  opts: { cwd?: string; preferCwd?: boolean; folder?: boolean },
 ): Promise<{ selector: string; fallback: boolean; path?: string; displayName?: string } | null> {
   const localPosix = worktrees.filter(
     (w) => w.path.startsWith('/') && (w.hostId === undefined || w.hostId === 'local'),
@@ -777,7 +780,7 @@ export async function pickLocalPosixWorktree(
     let best: { wt: RawOrcaWorktree; len: number } | undefined
     for (const w of localPosix) {
       const wp = await safePosixRealPath(w.path)
-      if (target === wp || target.startsWith(`${wp}${sep}`)) {
+      if (target === wp || (!opts.folder && target.startsWith(`${wp}${sep}`))) {
         if (!best || wp.length > best.len) best = { wt: w, len: wp.length }
       }
     }
@@ -857,7 +860,7 @@ async function findWslEnvironment(
 export async function resolveOrcaWslWorktree(
   orca: string,
   exec: DesktopDeps['exec'],
-  opts: { wslDistro?: string; cwd?: string; preferCwd?: boolean; exact?: boolean },
+  opts: { wslDistro?: string; cwd?: string; preferCwd?: boolean; exact?: boolean; folder?: boolean },
 ): Promise<ResolvedOrcaWslWorktree | null> {
   try {
     const r = await exec(orca, ['worktree', 'list', '--json'])
@@ -879,7 +882,7 @@ export async function resolveOrcaWslWorktree(
       const at = `/${w.path.slice(prefix.length).replaceAll('\\', '/').replace(/\/+$/, '')}`
       if (
         opts.preferCwd &&
-        (opts.cwd === at || opts.cwd?.startsWith(`${at}/`)) &&
+        (opts.cwd === at || (!opts.folder && opts.cwd?.startsWith(`${at}/`))) &&
         at.length > (holds?.at.length ?? 0)
       )
         holds = { wt: w, at }

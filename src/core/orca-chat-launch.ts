@@ -346,6 +346,7 @@ export async function resolveOrcaWorktree(
     cwd?: string
     preferCwd?: boolean
     exact?: boolean
+    folder?: boolean
     platform: NodeJS.Platform
     wslDistro?: string
   },
@@ -362,6 +363,7 @@ export async function resolveOrcaWorktree(
       ...(opts.cwd ? { cwd: opts.cwd } : {}),
       ...(opts.preferCwd !== undefined ? { preferCwd: opts.preferCwd } : {}),
       ...(opts.exact ? { exact: true } : {}),
+      ...(opts.folder ? { folder: true } : {}),
     })
     return resolved
       ? {
@@ -726,6 +728,7 @@ export async function launchBlankAgyInOrcaChat(
     const wt = await resolveOrcaWorktree(orcaBin, deps.exec, {
       ...(explicitCwd ? { cwd: explicitCwd, preferCwd: true } : {}),
       ...(opts.exact ? { exact: true } : {}),
+      ...(opts.exact && opts.folder ? { folder: true } : {}),
       platform,
       ...(distro ? { wslDistro: distro } : {}),
     })
@@ -754,8 +757,12 @@ export async function launchBlankAgyInOrcaChat(
     }
   }
 
-  if (opts.signal?.aborted)
-    return { ok: false, reason: 'failed', detail: 'Cancelled before anything opened; try again.' }
+  const cancelled = {
+    ok: false,
+    reason: 'failed',
+    detail: 'Cancelled before anything opened; try again.',
+  } as const
+  if (opts.signal?.aborted) return cancelled
   let intentPath: string | undefined
   if (status.shim.active) {
     const written = await writeOrcaBlankLaunchIntent(rt.paths.stateDir, {
@@ -764,6 +771,10 @@ export async function launchBlankAgyInOrcaChat(
       now: rt.readContext().now,
     })
     intentPath = written.path
+    if (opts.signal?.aborted) {
+      await removeOrcaChatIntent(intentPath)
+      return cancelled
+    }
   }
 
   const labelOf = (ref: string) => chats.options.find((o) => o.ref === ref)?.label ?? ref

@@ -37,6 +37,7 @@ import {
   openTerminal,
   TERMINALS,
   type TerminalId,
+  type TerminalLaunchOptions,
   validateCustomTemplate,
   wslDistro,
 } from './terminal.ts'
@@ -508,7 +509,7 @@ async function openTerminalTask(
   taskId: string = newTaskId(),
   surface?: OrcaSurface,
   orcaWorktree?: string,
-  orcaExact?: { signal?: AbortSignal },
+  opening: Pick<TerminalLaunchOptions, 'orcaExact' | 'orcaFolder' | 'signal'> = {},
 ) {
   const choices = await terminals(rt)
   const id = terminal ?? choices.guess.id
@@ -542,7 +543,7 @@ async function openTerminalTask(
         installed: choices.installed,
         platform: deps.platform,
         ...(orcaWorktree ? { orcaWorktree } : {}),
-        ...(orcaExact ? { orcaExact: true, ...orcaExact } : {}),
+        ...opening,
         // Both open from WSL into this distribution (Orca picks its worktree from it).
         ...(id === 'windows-terminal' || (id === 'orca' && deps.platform === 'linux')
           ? { wslDistro: await wslDistro(rt.env, deps.exec), shell: userInfo().shell ?? undefined }
@@ -739,9 +740,18 @@ export async function openPromptTask(
   if (!opened.opened && rec) await rt.cancelPick(rec)
   return { ...opened, removedSecrets, attachments }
 }
-export async function openLoginInTerminal(rt: Runtime, ref: string) {
+export async function openLoginInTerminal(rt: Runtime, ref: string, signal?: AbortSignal) {
   const account = await rt.resolve(ref)
-  return openTerminalTask(rt, { kind: 'login', account: account.ref, cwd: await taskWorkDir(rt.paths) })
+  return openTerminalTask(
+    rt,
+    { kind: 'login', account: account.ref, cwd: await taskWorkDir(rt.paths) },
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    signal ? { signal } : {},
+  )
 }
 
 /**
@@ -755,7 +765,7 @@ export async function openRunInTerminal(
     cwd?: string
     terminal?: string
     orcaWorktree?: string
-    orcaExact?: { signal?: AbortSignal }
+    orcaExact?: { signal?: AbortSignal; orcaFolder?: boolean }
   } = {},
 ) {
   const account = await rt.resolve(ref)
@@ -767,7 +777,7 @@ export async function openRunInTerminal(
     undefined,
     undefined,
     at.orcaWorktree,
-    at.orcaExact,
+    at.orcaExact ? { orcaExact: true, ...at.orcaExact } : {},
   )
 }
 

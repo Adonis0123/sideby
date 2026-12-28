@@ -204,6 +204,10 @@ it('shared Panel launch helpers open prompt and login tasks through injected exe
     const login = await openLoginInTerminal(rt, 'claude:main')
     assert.equal(login.opened, true)
     assert.equal((await readTask(login.task, rt.paths)).kind, 'login')
+    const before = calls.length
+    const cancelled = await openLoginInTerminal(rt, 'claude:main', AbortSignal.abort())
+    assert.equal(cancelled.opened, false)
+    assert.equal(calls.length, before, 'a cancelled sign-in opens no terminal')
     const started = await openRunInTerminal(rt, 'main')
     assert.equal(started.opened, true)
     const runTask = await readTask(started.task, rt.paths)

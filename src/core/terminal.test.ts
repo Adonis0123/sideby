@@ -478,6 +478,30 @@ test("opens Orca's terminal in the right worktree and brings Orca to the front, 
         '--json',
       ])
 
+      const inFolder = await openTerminal(
+        'orca',
+        {
+          cwd: '/tmp/work/app/sub',
+          command,
+          platform: 'linux',
+          wslDistro: 'Ubuntu',
+          installed: [{ id: 'orca', executable: wslOrca }],
+          orcaExact: true,
+          orcaFolder: true,
+        },
+        nativeExec,
+      )
+      assert.ok(
+        !inFolder.ok &&
+          inFolder.reason === 'failed' &&
+          /no workspace open for this folder/.test(inFolder.detail),
+      )
+      assert.equal(
+        nativeCalls.filter((c) => c[1] === 'terminal').length,
+        1,
+        'not in the worktree around the folder',
+      )
+
       const winOrca = `/${USERS}/me/AppData/Local/Programs/orca/resources/bin/orca.exe`
       const envCalls: string[][] = []
       const envExec = async (file: string, args: readonly string[]) => {

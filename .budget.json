@@ -441,7 +441,7 @@
     }
   },
   "tests": {
-    "total": 1571,
+    "total": 1575,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 4,
@@ -1245,6 +1245,12 @@
         "reason": "Running sessions by project (ADR-0154): two cases on the shared grouping and one on which Project a folder is, all pure logic",
         "from": 1568,
         "to": 1571
+      },
+      {
+        "date": "2026-12-28",
+        "reason": "ADR-0153: folding a Handoff plan into menu rows is pure logic, and two tests reproduce review findings by failing first (when a used-up account is back; opens only in the workspace asked for and takes its Pick Record back)",
+        "from": 1571,
+        "to": 1575
       }
     ]
   },

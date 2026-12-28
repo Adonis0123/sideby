@@ -381,7 +381,7 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
     if (!asking) {
       const ask: Promise<void> = (async () => {
         const own = (await rt.accounts()).filter((a) => a.family === family)
-        if (own.length) await rt.refreshQuota(own)
+        if (own.length && life === quotaLife) await rt.refreshQuota(own)
         if (quotaAsking.get(family) === ask) quotaAskedAt.set(family, nowFn())
       })().finally(() => {
         if (quotaAsking.get(family) === ask) quotaAsking.delete(family)
@@ -390,6 +390,7 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
       quotaAsking.set(family, ask)
     }
     await asking
+    if (life !== quotaLife) return { cooledDown: true }
     return { cooledDown: false, at: new Date(quotaAskedAt.get(family) ?? nowFn()).toISOString() }
   }
 
@@ -1000,7 +1001,7 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
         const account = str(params, 'account')
         if (!account) throw new Error('"account" is required')
         const { openLoginInTerminal } = await import('./ask.ts')
-        const r = await openLoginInTerminal(rt, account)
+        const r = await openLoginInTerminal(rt, account, signal)
         return r.opened ? { ok: true } : { ok: false, reason: r.reason, detail: r.detail }
       }
 

@@ -391,7 +391,7 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
         path: '/tmp/work/app',
       })
       // ADR-0153: a start in one folder takes the worktree that holds it, listed under its Windows path or not at all.
-      const exactIn = (cwd: string) =>
+      const exactIn = (cwd: string, folder?: boolean) =>
         resolveOrcaWorktree(
           h.path('.orca/cli/bin/orca'),
           async (_file, args) => ({
@@ -412,7 +412,14 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
             }),
             stderr: '',
           }),
-          { platform: 'linux', wslDistro: 'Ubuntu', cwd, preferCwd: true, exact: true },
+          {
+            platform: 'linux',
+            wslDistro: 'Ubuntu',
+            cwd,
+            preferCwd: true,
+            exact: true,
+            ...(folder ? { folder: true } : {}),
+          },
         )
       assert.deepEqual(await exactIn('/srv/demo/sub'), {
         selector: 'id:unc-1',
@@ -420,6 +427,17 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
         path: '/srv/demo',
       })
       assert.equal(await exactIn('/srv/elsewhere'), null)
+      assert.equal(
+        await exactIn('/srv/demo/sub', true),
+        null,
+        'a folder workspace is not the worktree around it',
+      )
+      assert.equal(await exactIn('/tmp/work/app/sub', true), null)
+      assert.deepEqual(await exactIn('/srv/demo', true), {
+        selector: 'id:unc-1',
+        fallback: false,
+        path: '/srv/demo',
+      })
 
       const wslEnvCalls: string[][] = []
       const wslEnvExec = async (file: string, args: readonly string[]) => {
@@ -848,6 +866,28 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
       )
       const binding = await readOrcaChatBinding(h.path('.local/state/sideby'), 'blank-chat-1', 'agy')
       assert.equal(binding, 'agy:main')
+
+      let reads = 0
+      const midway = {
+        get aborted() {
+          return reads++ > 0
+        },
+      } as AbortSignal
+      const stopped = await launchBlankAgyInOrcaChat(rt, {
+        account: 'agy:main',
+        cwd: folderDir,
+        signal: midway,
+      })
+      assert.equal(stopped.ok, false)
+      assert.equal(launchCalls.length, 1, 'a cancel that arrives while the intent is written opens no Chat')
+      assert.equal(
+        await claimOrcaBlankLaunchIntent(h.path('.local/state/sideby'), {
+          cwd: folderDir,
+          now: new Date('2026-12-21T11:00:07.000Z'),
+        }),
+        null,
+        'and leaves no intent for the next Chat',
+      )
 
       const expiredWrite = await writeOrcaBlankLaunchIntent(h.path('.local/state/sideby'), {
         account: 'agy:002',

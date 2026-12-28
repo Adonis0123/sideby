@@ -19,6 +19,7 @@ export const START_TEXT = {
     hint: '点击 + 在当前工作区打开新标签页',
     noWorkspace: '请先打开工作区，再新建会话',
     failed: '读取账号失败',
+    loading: '正在读取账号…',
     retry: '重试',
     refreshTip: (ai) => `刷新 ${ai} 额度`,
     signIn: '登录',
@@ -41,6 +42,7 @@ export const START_TEXT = {
     hint: '+ opens a new tab in the current workspace',
     noWorkspace: 'Open a workspace first to start a session',
     failed: "Couldn't load accounts",
+    loading: 'Loading accounts…',
     retry: 'Retry',
     refreshTip: (ai) => `Refresh ${ai} quota`,
     signIn: 'Sign in',
@@ -230,8 +232,7 @@ export function createStartView({
         if (res?.unsupported) unsupported = true
         else if (Array.isArray(res?.families)) {
           if (!take(res) && !first) return
-        } else if (first) failed = res?.error || text.failed
-        else return
+        } else failed = res?.error || text.failed
         redraw()
       })
     return reading
@@ -316,7 +317,7 @@ export function createStartView({
     return el(
       'div',
       { class: 'start-note', role: 'alert' },
-      el('span', { text: failed || text.failed }),
+      el('span', { text: failed || (reading ? text.loading : text.failed) }),
       el('button', {
         class: 'btn btn-sm',
         type: 'button',
@@ -401,6 +402,7 @@ export function createStartView({
       : null
     const apiShown = apiOpen || !own.length
     return [
+      failed ? failNote() : null,
       problem
         ? el(
             'div',
@@ -470,6 +472,8 @@ export function createStartView({
     settled: () =>
       Boolean(readAt || failed || unsupported || (triedAt && Date.now() - triedAt > FIRST_WAIT_MS)),
     failed: () => Boolean(failed),
+    reading: () => Boolean(reading),
+    legacy: () => unsupported,
     failNote,
   }
 }

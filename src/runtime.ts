@@ -957,6 +957,8 @@ export interface Runtime {
        * that is unknown, of another Family or disabled is an error naming the valid ones.
        */
       among?: readonly string[]
+      /** ADR-0153: with `picks: 'read'`, the Live Session counts one request already reads, so its rankings agree. */
+      live?: PromiseLike<ReadonlyMap<string, number>>
     },
   ): Promise<HandoffPlan>
   /** The config `handoff` settings with every default filled in (spec §3.17). */
@@ -999,6 +1001,8 @@ export interface Runtime {
     started: (result: T) => string | null,
     /** Gets the record written, if any: the token for `cancelPick`. */
     recorded?: (rec: PickRecord) => void,
+    /** ADR-0153: counts already being read, used in place of a count of its own; never with `record`. */
+    live?: PromiseLike<ReadonlyMap<string, number>>,
   ): Promise<T>
   /** Takes back exactly this Pick Record, when the start it was written for did not happen after all. */
   cancelPick(rec: PickRecord): Promise<void>
@@ -4605,7 +4609,7 @@ export async function createRuntime(
       // The Takeover Limits follow the user's Handoff Threshold, so `sideby next` and Auto Handoff agree on "full".
       // A start the user asks for may still go past them (a Last Resort, spec §3.13); Auto Handoff never does.
       const limits = takeoverLimits(handoffSettings(config).threshold)
-      const { picks: mode, recorded, among: _among, args: _args, ...rest } = o
+      const { picks: mode, recorded, live: counted, among: _among, args: _args, ...rest } = o
       const quotaGroup = rt.quotaGroup(f.id)
       const plan = (list: typeof candidates, picks?: readonly PickRecord[]) =>
         planHandoff(f.id, list, readContext().now, {
@@ -4626,9 +4630,10 @@ export async function createRuntime(
         },
         (p) => (typeof mode === 'function' ? mode(p) : null),
         recorded,
+        counted,
       )
     },
-    async pickLoad(record, rank, started, recorded) {
+    async pickLoad(record, rank, started, recorded, counted) {
       const { withPickRecords } = await import('./core/pick-records.ts')
       let seen: { live: ReadonlyMap<string, number>; candidates: readonly HandoffCandidate[] } | undefined
       return withPickRecords(
@@ -4637,7 +4642,7 @@ export async function createRuntime(
         record,
         async (picks) => {
           // WHY: rankings that are only read together share one scan; a pick that is recorded counts afresh (ADR-0153).
-          const live = await (record ? liveSessionCounts() : sharedLiveCounts())
+          const live = await (record ? liveSessionCounts() : (counted ?? sharedLiveCounts()))
           const r = rank(live, picks)
           seen = { live, candidates: r.candidates }
           return r.result

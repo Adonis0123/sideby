@@ -3,7 +3,7 @@ import { it } from 'node:test'
 import { withFakeHome } from '../../testing/index.ts'
 import { createRuntime } from '../runtime.ts'
 import type { HandoffEntry, HandoffPlan } from './handoff.ts'
-import { startFamily, startInOrca } from './orca-start.ts'
+import { startChoices, startFamily, startInOrca } from './orca-start.ts'
 import { readPickRecords } from './pick-records.ts'
 
 const entry = (ref: string, o: Partial<HandoffEntry> = {}): HandoffEntry => ({
@@ -98,8 +98,15 @@ it('opens only in the workspace asked for, never after a cancel, and takes its P
     const cwd = h.path('code/app')
     const worktrees = [{ id: 'other', path: '/work/other', lastActivityAt: 9 }]
     const opened: string[] = []
-    const rt = await createRuntime({
+    let scans = 0
+    const options: Parameters<typeof createRuntime>[0] = {
       env: h.env,
+      picks: {
+        liveSessions: async () => {
+          scans++
+          return new Map<string, number>()
+        },
+      },
       desktop: {
         platform: 'darwin',
         appDirs: [h.path('Apps')],
@@ -114,8 +121,12 @@ it('opens only in the workspace asked for, never after a cancel, and takes its P
             : { code: 0, stdout: '{"ok":true}', stderr: '' }
         },
       },
-    })
+    }
+    const rt = await createRuntime(options)
     const picks = () => readPickRecords(rt.paths.stateDir, new Date())
+
+    await startChoices(rt)
+    assert.equal(scans, 1, 'every row and ranking of one menu counts the running sessions once')
 
     const lost = await startInOrca(rt, { target: 'agy', cwd })
     assert.equal(lost.ok, false)
@@ -136,6 +147,27 @@ it('opens only in the workspace asked for, never after a cancel, and takes its P
       (await picks()).map((r) => r.ref),
       [done.account],
     )
+
+    const at = new Date().toISOString()
+    const window = {
+      name: 'Gemini Models',
+      label: 'Gemini Models',
+      windowMinutes: 300,
+      usedPercent: 100,
+      resetsAt: new Date(Date.now() + 3_600_000).toISOString(),
+    }
+    await h.write(
+      '.local/state/sideby/quota/agy/work.fetched.json',
+      JSON.stringify({
+        version: 1,
+        attemptedAt: at,
+        quota: { status: 'ok', observedAt: at, source: 'cli', windows: [window] },
+      }),
+    )
+    const spent = await startInOrca(await createRuntime(options), { target: 'agy:work', cwd })
+    assert.equal(spent.ok, false, 'a named account that is used up does not start')
+    assert.match(spent.ok ? '' : spent.detail, /used up its quota; start another account/)
+    assert.equal(opened.length, 2)
   })
 })
 

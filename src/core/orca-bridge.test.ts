@@ -132,21 +132,25 @@ test('orca-bridge strips orcaSessionId on orca.launchChat and enforces cooldown 
     agyAccountCount: 1,
     quotaUpdatedAt: '2026-12-21T11:00:00.000Z',
   }
+  let whileListing = () => {}
   const fakeRt = {
     paths: { home: '/tmp/fake', stateDir: '/tmp/fake-state' },
     env: {},
     config: {},
     families: new Map(),
-    accounts: async () => [
-      {
-        ref: 'agy:002',
-        family: 'agy',
-        name: '002',
-        dir: '/tmp/fake/.a',
-        isMain: false,
-        kind: 'subscription',
-      },
-    ],
+    accounts: async () => {
+      whileListing()
+      return [
+        {
+          ref: 'agy:002',
+          family: 'agy',
+          name: '002',
+          dir: '/tmp/fake/.a',
+          isMain: false,
+          kind: 'subscription',
+        },
+      ]
+    },
     refreshQuota: async () => {
       refreshCalls += 1
     },
@@ -204,6 +208,12 @@ test('orca-bridge strips orcaSessionId on orca.launchChat and enforces cooldown 
   assert.deepEqual(await bridge.handle('skills.add', { ...at, text: 'rm -rf x' }), { text: '/review ' })
   assert.deepEqual(addedCalls, [at], 'never a text')
   await assert.rejects(() => bridge.handle('skills.add', { name: 'review' }), /required/)
+
+  nowMs += 35_000
+  whileListing = () => bridge.close()
+  const closed = (await bridge.handle('orca.refreshQuota')) as Record<string, unknown>
+  assert.equal(refreshCalls, 2, 'closed while the accounts were listed: no Host is asked')
+  assert.equal(closed.cooledDown, true)
   bridge.close()
 })
 
