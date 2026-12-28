@@ -101,7 +101,13 @@ export async function unlinkGlobal(d: LocalDirs): Promise<boolean> {
   if ((await kind(target)) === 'link') await rm(target, { force: true })
   else if (await kind(target)) return true // a real package is already there
   if (!(await kind(join(d.dev, 'npm')))) return false
-  await rename(join(d.dev, 'npm'), target)
+  try {
+    await rename(join(d.dev, 'npm'), target)
+  } catch (err) {
+    // WHY: a global `sideby` that runs the Local Build beats none.
+    await linkGlobal(d)
+    throw err
+  }
   return true
 }
 
@@ -316,7 +322,15 @@ export async function switchLocal(
         message = `the global sideby runs the npm package ${before.kept} again`
       } else {
         const want = latest ?? 'latest'
-        await rm(globalPkg(d), { force: true })
+        // WHY: until npm swaps it, `sideby` must keep working: Orca refuses an agent whose command is missing, and a
+        // Host's hooks run it by name. So the kept package goes back first, and npm replaces that one.
+        try {
+          if (!(await unlinkGlobal(d))) await rm(globalPkg(d), { force: true })
+        } catch (err) {
+          return fail(
+            `the kept npm package could not be moved back (${(err as Error).message}); the local build stays`,
+          )
+        }
         // Without pnpm's `--dir`: from `pnpm -C <checkout> local --off` npm would install into the checkout.
         const r = await runProgram('npm', ['install', '-g', `sideby@${want}`], {
           env: npmEnv(env),
