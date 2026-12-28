@@ -379,15 +379,16 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
       }
     let asking = quotaAsking.get(family)
     if (!asking) {
-      const ask: Promise<void> = (async () => {
+      const mine: { ask?: Promise<void> } = {}
+      mine.ask = (async () => {
         const own = (await rt.accounts()).filter((a) => a.family === family)
         if (own.length && life === quotaLife) await rt.refreshQuota(own)
-        if (quotaAsking.get(family) === ask) quotaAskedAt.set(family, nowFn())
+        if (quotaAsking.get(family) === mine.ask) quotaAskedAt.set(family, nowFn())
       })().finally(() => {
-        if (quotaAsking.get(family) === ask) quotaAsking.delete(family)
+        if (quotaAsking.get(family) === mine.ask) quotaAsking.delete(family)
       })
-      asking = ask
-      quotaAsking.set(family, ask)
+      asking = mine.ask
+      quotaAsking.set(family, mine.ask)
     }
     await asking
     if (life !== quotaLife) return { cooledDown: true }
