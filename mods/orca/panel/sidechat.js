@@ -1,0 +1,2564 @@
+// ADR-0150, spec §3.64: side chats. The user asks about a session while it works; one of their accounts answers here.
+// sideby keeps the chats and runs the answers. This view keeps what belongs to one chat (draft, choice, error,
+// reading position) in that chat's slot, so nothing depends on which tab is in front.
+import { applySideProgress, mdBlocks, sidePhase } from './shared.js'
+
+const SLOW_MS = 15_000
+const POLL_MS = 1_000
+/** WHY: sideby writes a running answer down about every 0.3 s, so a gap can be filled only after that. */
+const GAP_MS = 350
+const FRONT_QUIET_MS = 1_500
+const SAID_MS = 1_800
+const MOVE_MS = 160
+const MODELS_WAIT_MS = 150
+const ASK_MS = 100_000
+const END_PX = 32
+const EDGE_PX = 18
+const FADE_PX = 36
+const MAX_KEPT_SESSIONS = 40
+const MAX_READS = 5
+const BEHIND_READS = 5
+const STOP_MS = 10_000
+/** WHY: an answer that says nothing for this long is read once, so an end that never came does not leave Stop there for good. */
+const QUIET_MS = 20_000
+const MODELS_MS = 600_000
+const RAIL_PX = 840
+const SENDING = 'sending'
+// WHY: measured first text of these tools is 12 to 16 s, a whole answer up to 52 s (spec §3.64).
+const SLOW_TOOLS = ['grok', 'agy']
+/** ADR-0150: which cures a problem gets, the best first; a cure that cannot work now is left out when it is shown. */
+const CURES = {
+  'quota-reached': ['swap', 'other', 'again'],
+  'login-needed': ['swap', 'other', 'again'],
+  'none-signed-in': ['again'],
+  'no-accounts': ['again'],
+  'all-full': ['again'],
+  'cannot-answer': ['swap', 'other'],
+  choose: ['other'],
+  'who-changed': ['again', 'other'],
+  'not-installed': ['swap', 'other', 'again'],
+  disabled: ['swap', 'other', 'again'],
+  network: ['again'],
+  'network-unknown': ['again'],
+  timeout: ['again', 'other'],
+  interrupted: ['again'],
+  'host-failed': ['again', 'other'],
+  failed: ['again', 'other'],
+  'not-saved': ['copy', 'again'],
+  'chat-full': ['fresh'],
+  'too-many': ['again'],
+  busy: ['fresh', 'again'],
+  refused: ['again'],
+  'other-company': ['again', 'other'],
+  'record-unreadable': ['session', 'again'],
+  'record-too-big': ['session'],
+  'answer-cut': ['again'],
+  'record-empty': ['again'],
+  unreadable: ['again', 'close'],
+  'no-session': ['session'],
+  'several-sessions': ['session'],
+  'no-chat': ['fresh'],
+  'too-long': ['edit'],
+  'empty-question': ['edit'],
+  'bad-value': ['model'],
+  lost: ['again'],
+  gap: ['again'],
+  any: ['again', 'other'],
+}
+const ANSWERS = ['claude', 'codex', 'grok', 'agy']
+const FIX = { old: 'sideby update', missing: 'npm install -g sideby' }
+
+export const SIDE_TEXT = {
+  en: {
+    tab: 'Side chat',
+    tabTip: 'Ask about a session while it works',
+    rowTip: 'Open a side chat about this session',
+    emptyTitle: 'Ask without interrupting it',
+    emptyText:
+      'It keeps working and never sees your question. One of your accounts reads its record and answers here.',
+    example1: 'What is it doing right now, in plain words?',
+    example2: 'Why did it choose this way?',
+    example3: 'What should I check when it is done?',
+    placeholder: 'Ask about this session',
+    followPlaceholder: 'Ask a follow-up',
+    send: 'Send',
+    stop: 'Stop',
+    stopping: 'Stopping…',
+    newChat: 'New side chat',
+    newTab: 'New side chat',
+    closeTab: 'Close, the side chat is kept',
+    allChats: 'Side chats about this session',
+    noChats: 'No side chats yet',
+    openMark: 'In a tab',
+    remove: 'Remove',
+    removeAsk: 'Remove it? This cannot be undone.',
+    cancel: 'Cancel',
+    chooseSession: 'Choose a session for the side chat',
+    running: 'Running',
+    ended: 'Ended, with side chats',
+    noSessionTitle: 'No session is running',
+    noSessionText: 'Start one in Orca, or open a past session in History and start a side chat there.',
+    frontNow: 'You are now in “{title}”',
+    frontGo: 'Open side chat',
+    reading: 'Reading its record…',
+    runningTool: 'It is running {tool} now',
+    ranTool: 'It was running {tool} when you asked',
+    slow: 'Taking longer than usual. You can wait or stop.',
+    slowTool: '{tool} often takes up to a minute. You can wait or stop.',
+    stopped: 'You stopped this answer.',
+    answering: 'Answering',
+    unread: 'New answer',
+    newest: 'Newest',
+    omitted: 'The {n} oldest questions are not shown.',
+    copy: 'Copy',
+    copied: 'Copied',
+    copyFailed: "Couldn't copy. Try again.",
+    who: 'Who answers',
+    whoTip: 'Choose who answers',
+    otherTools: 'Other services',
+    otherNote: 'If you choose one of these, the company behind it sees the part of the session that is read.',
+    used: '{n}% used',
+    model: 'Model',
+    effort: 'Thinking',
+    ownModel: 'This account always uses the model in its own settings.',
+    modelType: 'Type a model name',
+    modelDefault: 'Default model',
+    low: 'Low',
+    medium: 'Medium',
+    high: 'High',
+    xhigh: 'Extra',
+    max: 'Max',
+    again: 'Ask again',
+    oldTitle: 'sideby needs an update',
+    oldText: 'Run this in a terminal to update sideby, then try again:',
+    retry: 'Try again',
+    endedWord: 'Ended',
+    working: 'Working',
+    needsYou: 'Waiting for you',
+    emptyIdle: 'It never sees your question. One of your accounts reads its record and answers here.',
+    openHistory: 'Open History',
+    otherApi:
+      '{account} uses its own key. The service it connects to will see the part of the session that is read.',
+    otherUsed: 'The company behind {tool} will see the part of the session that is read.',
+    whyLogin: 'Not signed in',
+    whyTool: "sideby can't use this tool safely for side chats yet",
+    whyCodexApi: "Codex can't reach its API while its tools are off",
+    swap: 'Ask {account} instead',
+    other: 'Choose another account',
+    askNew: 'Ask in a new side chat',
+    closeThis: 'Close this tab',
+    edit: 'Edit the question',
+    pickSession: 'Choose another session',
+    pickOne: 'Choose a session',
+    askAnyway: 'Ask anyway',
+    coreSays: 'sideby says: ',
+    pickModel: 'Choose another model',
+    copyAnswer: 'Copy answer',
+    reload: 'Reload the panel',
+    fullStop: '. ',
+    stopFailed: 'It could not be stopped. Try again.',
+    errors: {
+      'quota-reached': ['{account} reached its limit', 'Switch to another account to ask right away.'],
+      'login-needed': [
+        '{account} is signed out',
+        'Sign in with this command in a terminal, or let another account answer.',
+      ],
+      'none-signed-in': [
+        'Sign in to an account first',
+        'Run the command below in your terminal to sign in. Then come back and ask again.',
+      ],
+      'no-accounts': [
+        'Add an account that can answer',
+        'Run this in a terminal, follow the steps, then ask again.',
+      ],
+      'all-full': [
+        'All accounts reached their limit',
+        'Run the first command to check when they reset. Run the second to add another account.',
+      ],
+      'cannot-answer': [
+        "{account} can't answer here",
+        "This account can't answer questions safely yet. Choose another one.",
+      ],
+      'not-installed': ["{tool} isn't installed", 'Install {tool} first, or pick another account to answer.'],
+      disabled: ['{account} is paused', 'Run this command to turn it back on, or pick another account.'],
+      network: [
+        "Can't ask from this network",
+        "sideby doesn't send questions from this location. Check your proxy and try again.",
+      ],
+      'network-unknown': [
+        "Couldn't check the network",
+        'sideby checks where you are before it asks. This command says what is wrong.',
+      ],
+      choose: [
+        'Choose who answers',
+        'No account of the service this session uses can answer now. The company behind the one you choose will see the part of the session that is read.',
+      ],
+      'who-changed': [
+        'Who answers has changed',
+        'The account, model or effort is another one now, so nothing was sent. Look at it below, then ask.',
+      ],
+      'other-company': [
+        'Another company would see this',
+        'You chose {account}. The company behind it would see the part of the session that is read. Nothing was sent yet.',
+      ],
+      timeout: [
+        'No full answer after 5 minutes',
+        'sideby stopped waiting. Ask again, or choose a faster account or model.',
+      ],
+      interrupted: ['The answer was cut off', 'sideby or Orca closed before it was finished.'],
+      'host-failed': ['{tool} stopped before it finished', 'Ask again, or let another account answer.'],
+      failed: ["Couldn't start the answer", 'Please try asking again in a moment.'],
+      'not-saved': [
+        "This answer wasn't saved",
+        'The disk may be full. Copy the answer now, or it is gone when Orca closes.',
+      ],
+      'chat-full': ['This side chat is full', 'Go on in a new side chat. This one is kept.'],
+      'too-many': ['4 answers are already running', 'Stop one, or wait for one to finish.'],
+      busy: ['Still answering', 'Wait for it to finish, or ask in a new side chat.'],
+      'record-unreadable': [
+        "Can't read this session's record",
+        'The AI tool may have moved or deleted it. Ask about another session instead.',
+      ],
+      'record-too-big': [
+        'This session is too long to read',
+        'sideby cannot read a record this long from this tool. Ask about another session instead.',
+      ],
+      'answer-cut': [
+        'The end of this answer is missing',
+        'It is longer than sideby keeps. Ask for a shorter answer.',
+      ],
+      'record-empty': [
+        'Nothing to read yet',
+        'This session has only just started. Ask again once it has done something.',
+      ],
+      unreadable: ["Can't read this right now", 'Nothing was changed or deleted. Try again in a moment.'],
+      'no-session': [
+        "Can't find this session",
+        'It may have been deleted. Pick another session to ask about.',
+      ],
+      'several-sessions': [
+        'More than one session matches',
+        'Pick the session you want to ask about from the list.',
+      ],
+      'no-chat': ['This side chat was deleted', 'Start a new side chat to ask again.'],
+      'too-long': ['Your question is too long', 'Shorten it to 8,000 characters or less.'],
+      'empty-question': ['Type a question first', ''],
+      'bad-value': ["Model or thinking level won't work", 'Pick a different option for {account}.'],
+      lost: ["sideby didn't respond", 'Wait a moment, then try again.'],
+      gap: [
+        'Part of the answer is missing',
+        'The answer is saved, but not all of it has loaded. Try again loads the rest; it does not ask again.',
+      ],
+      any: ["Couldn't get an answer", 'Ask again in a moment.'],
+    },
+  },
+  zh: {
+    tab: '侧聊',
+    tabTip: '会话在工作时，在旁边问一句',
+    rowTip: '打开这个会话的侧聊',
+    emptyTitle: '问一句，不打断它',
+    emptyText: '它会继续工作，也看不到你的问题。你的一个账号会读它的记录，在这里回答。',
+    example1: '用大白话说，它现在在做什么？',
+    example2: '它为什么选了这种做法？',
+    example3: '它做完后我该检查哪些地方？',
+    placeholder: '问问这个会话',
+    followPlaceholder: '继续问',
+    send: '发送',
+    stop: '停止',
+    stopping: '正在停止…',
+    newChat: '新侧聊',
+    newTab: '新侧聊',
+    closeTab: '关闭，侧聊会保留',
+    allChats: '这个会话的侧聊',
+    noChats: '还没有侧聊',
+    openMark: '标签中',
+    remove: '删除',
+    removeAsk: '删除后无法恢复，确定吗？',
+    cancel: '取消',
+    chooseSession: '选一个会话来侧聊',
+    running: '运行中',
+    ended: '已结束，有过侧聊',
+    noSessionTitle: '没有正在运行的会话',
+    noSessionText: '在 Orca 里启动一个，或在“历史”里打开以前的会话，再开侧聊。',
+    frontNow: '你现在在“{title}”',
+    frontGo: '打开侧聊',
+    reading: '正在读它的记录…',
+    runningTool: '它正在运行 {tool}',
+    ranTool: '你问的时候它在运行 {tool}',
+    slow: '比平时久一些，可以再等等，或停止。',
+    slowTool: '{tool} 常常要一分钟左右，可以再等等，或停止。',
+    stopped: '你停止了这次回答。',
+    answering: '正在回答',
+    unread: '有新回答',
+    newest: '最新',
+    omitted: '最早的 {n} 个问题没有显示。',
+    copy: '复制',
+    copied: '已复制',
+    copyFailed: '没复制成功，再试一次。',
+    who: '谁来回答',
+    whoTip: '选择谁来回答',
+    otherTools: '其他服务',
+    otherNote: '选下面的账号回答时，对应的公司会看到被读取的那部分会话。',
+    used: '已用 {n}%',
+    model: '模型',
+    effort: '思考强度',
+    ownModel: '这个账号始终用它自己设置里的模型。',
+    modelType: '输入模型名',
+    modelDefault: '默认模型',
+    low: '低',
+    medium: '中',
+    high: '高',
+    xhigh: '很高',
+    max: '最高',
+    again: '再问一次',
+    oldTitle: 'sideby 需要更新',
+    oldText: '在终端运行下面的命令更新 sideby，再点“重试”：',
+    retry: '重试',
+    endedWord: '已结束',
+    working: '工作中',
+    needsYou: '在等你',
+    emptyIdle: '它看不到你的问题。你的一个账号会读它的记录，在这里回答。',
+    openHistory: '打开历史',
+    otherApi: '{account} 用的是自己的 key，它连接的服务会看到被读取的那部分会话。',
+    otherUsed: '{tool} 背后的公司会看到被读取的那部分会话。',
+    whyLogin: '没有登录',
+    whyTool: 'sideby 还不能安全地用这个工具做侧聊',
+    whyCodexApi: '关掉工具后，Codex 连不上它的 API',
+    swap: '改用 {account} 回答',
+    other: '换个账号',
+    askNew: '新开一个侧聊',
+    closeThis: '关闭这个标签',
+    edit: '修改问题',
+    pickSession: '换一个会话',
+    pickOne: '选一个会话',
+    askAnyway: '仍然提问',
+    coreSays: 'sideby 的原话：',
+    pickModel: '换个模型',
+    copyAnswer: '复制回答',
+    reload: '重新加载面板',
+    fullStop: '。',
+    stopFailed: '没能停止，再试一次。',
+    errors: {
+      'quota-reached': ['{account} 的额度用完了', '换个账号就能继续问。'],
+      'login-needed': ['{account} 没有登录', '在终端运行下面的命令登录，或换个账号来回答。'],
+      'none-signed-in': ['先登录一个账号', '在终端里运行下面的命令完成登录，再回来问。'],
+      'no-accounts': ['先添加一个能回答的账号', '在终端运行下面的命令，按提示完成，再来问。'],
+      'all-full': ['所有账号额度都用完了', '第一条命令查恢复时间，第二条添加新账号。'],
+      'cannot-answer': ['{account} 不能在这里回答', '这个账号还不能安全地回答问题，换一个就行。'],
+      'not-installed': ['还没安装 {tool}', '先安装 {tool}，或者换个账号来回答。'],
+      disabled: ['{account} 已停用', '运行下面的命令重新启用，或换个账号来问。'],
+      network: ['当前网络不能侧聊', '当前网络位置不支持发送问题，请检查代理后重试。'],
+      'network-unknown': [
+        '没能检查网络',
+        'sideby 提问前会先确认你的网络位置。运行下面的命令，可以看到哪里有问题。',
+      ],
+      choose: [
+        '选一下由谁回答',
+        '这个会话所用的服务，现在没有账号能回答。你选的账号背后的公司会看到被读取的那部分会话。',
+      ],
+      'who-changed': [
+        '回答的账号或模型变了',
+        '账号、模型或思考强度刚刚变了，所以问题还没有发出。看一下下方现在的选择，再提问。',
+      ],
+      'other-company': [
+        '另一家公司会看到会话内容',
+        '你之前选了 {account}。它背后的公司会看到被读取的那部分会话。问题还没有发出。',
+      ],
+      timeout: ['等了 5 分钟还没答完', 'sideby 已停止等待。可以再问一次，或换个更快的账号或模型。'],
+      interrupted: ['回答中断了', 'sideby 或 Orca 在答完之前关闭了。'],
+      'host-failed': ['{tool} 没答完就停了', '可以再问一次，或换个账号来回答。'],
+      failed: ['暂时无法开始回答', '请稍后再试一次。'],
+      'not-saved': ['这个回答没能保存', '磁盘可能满了。请现在复制，关闭 Orca 后就没有了。'],
+      'chat-full': ['这个侧聊太长了', '新开一个侧聊继续问，这个会保留。'],
+      'too-many': ['已有 4 个回答在进行', '停掉一个，或等其中一个答完。'],
+      busy: ['还在回答', '等它答完，或新开一个侧聊。'],
+      'record-unreadable': ['读不到这个会话的记录', 'AI 工具可能移动或删除了它。可以换一个会话来问。'],
+      'record-too-big': ['这个会话太长，读不了', 'sideby 读不了这个工具这么长的记录。可以换一个会话来问。'],
+      'answer-cut': ['这个回答缺了后半段', '它太长，sideby 只保留了前面的部分。可以让它答得短一些。'],
+      'record-empty': ['还没有内容可读', '这个会话刚开始，等它做了些事再问。'],
+      unreadable: ['暂时读不出来', '内容没有改动，也没有删除。稍等一下再试。'],
+      'no-session': ['找不到这个会话', '会话可能已删除，请换一个会话再问。'],
+      'several-sessions': ['找到多个匹配的会话', '请从列表中选择要问的会话。'],
+      'no-chat': ['这个侧聊已删除', '可以新开一个侧聊重新问。'],
+      'too-long': ['问题太长了', '请精简到 8,000 字以内再发。'],
+      'empty-question': ['请先输入问题', ''],
+      'bad-value': ['当前模型或思考强度不可用', '请为 {account} 换一个选项。'],
+      lost: ['sideby 没有响应', '请稍等一会儿，再试一次。'],
+      gap: ['回答缺了一部分', '回答已经保存，只是没有全部加载出来。点“重试”会加载剩下的，不会再问一遍。'],
+      any: ['没能得到回答', '稍等一下再问一次。'],
+    },
+  },
+}
+
+const fill = (text, values) => text.replace(/\{(\w+)\}/g, (_, k) => String(values[k] ?? ''))
+const keyOf = (s) => `${s.account} ${s.sessionId}`
+const isDraft = (id) => id.startsWith('new')
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+
+/** ADR-0150: why an account cannot answer, as a code; a sideby from before it had one says it in words only. */
+export const reasonOf = ({ code, why = '' }) =>
+  code ??
+  (/not signed in/i.test(why)
+    ? 'not-signed-in'
+    : /safe way/i.test(why)
+      ? 'no-safe-way'
+      : /address of its API/i.test(why)
+        ? 'api-unsupported'
+        : undefined)
+
+const roomLeft = (a) => a.canAnswer && !(a.usedPercent >= 100)
+const leastUsed = (list) =>
+  list.filter(roomLeft).toSorted((a, b) => (a.usedPercent ?? 0) - (b.usedPercent ?? 0))[0]
+
+/** ADR-0150: whose service an account is, or the session's own (`source`): one with its own key is a service of its own. */
+export const serviceOf = ({ ref, family, api, known }) =>
+  known === false ? `? ${ref}` : api ? `api ${ref}` : family
+
+/** ADR-0150: who answers: what the user picked for this very service, else sideby's proposal, else nobody. */
+export function whoAnswers({ accounts = [], next, source, picked = {} } = {}) {
+  const find = (ref) => accounts.find((a) => a.ref === ref && a.canAnswer)
+  return (source && find(picked[serviceOf(source)])) ?? find(next) ?? null
+}
+
+/**
+ * ADR-0150: whether what would answer `now` is what stood on the screen at the click. With nobody there, only the service
+ * that sees the session already needs no look first.
+ */
+export function sameAnswer(shown, now) {
+  if (!shown) return now.service === now.source
+  return ['ref', 'service', 'source', 'model', 'effort'].every((k) => (shown[k] ?? '') === (now[k] ?? ''))
+}
+
+/** ADR-0150: the model and effort picked for this account, while it is still the service they were picked for. */
+const chosen = (choice, a) =>
+  choice.account === a.ref && choice.service === serviceOf(a)
+    ? { model: choice.model, effort: choice.effort }
+    : {}
+/** ADR-0150: what an account can be asked with belongs to its service too. */
+const modelsKey = (a) => `${serviceOf(a)} ${a.ref}`
+
+/** ADR-0150: the choice a request names: always the account on screen, so nobody else can answer; sideby remembers it only when the user picked it. */
+export function namedChoice({ shown, picked, choice = {} }) {
+  if (!shown) return {}
+  const { model, effort } = choice.account === shown.ref ? choice : {}
+  return {
+    account: shown.ref,
+    ...(model ? { model } : {}),
+    // WHY: sideby looks at this once more; when what it would use is not this, nothing starts.
+    expect: {
+      service: shown.service,
+      source: shown.source,
+      model: shown.model ?? '',
+      effort: shown.effort ?? '',
+    },
+    // WHY: '' asks with no effort at all, for a model that has none; left out, the remembered one would count.
+    ...(effort === undefined ? {} : { effort }),
+    ...(picked === shown.ref || model || effort ? {} : { remember: false }),
+  }
+}
+
+/**
+ * ADR-0150: what a read brought, joined to what is held: a late read takes back neither a newer question nor an end.
+ * `before`: the questions held when the read was asked for; one it leaves out is gone, any other came after it.
+ */
+export function joinTurns(held = [], got = [], before = new Set()) {
+  const mine = new Map(held.map((t) => [t.id, t]))
+  const joined = got.map((t) => {
+    const h = mine.get(t.id)
+    if (!h || t.status !== 'answering') return t
+    return h.status !== 'answering' || h.answer.startsWith(t.answer) ? h : t
+  })
+  const known = new Set(got.map((t) => t.id))
+  return [...joined, ...held.filter((t) => !known.has(t.id) && !before.has(t.id))]
+}
+
+/** WHY: two accounts can hold a session with the same id; a row of the panel names its account by the label. */
+export const isRowOf = (row, session) =>
+  row.sessionId === session.sessionId &&
+  (row.account === session.accountLabel || row.account === session.account)
+
+/** WHY: a mark whose other half is still on its way would show as a star or a backtick and then vanish. */
+function untilClosed(text) {
+  const table = /(?:^|\n)((?:\|[^\n]*\n)*)(\|[^\n]*)?$/.exec(text)
+  if (table?.[0].includes('|')) {
+    const [, rows, last = ''] = table
+    const head = rows.split('\n').length < 3
+    if (head || last) return text.slice(0, text.length - last.length - (head ? rows.length : 0))
+  }
+  const from = text.lastIndexOf('\n') + 1
+  let line = text.slice(from)
+  if (/^\s*(#{1,6}|[-*+>]|\d+[.)]|\*{1,2}|`{1,2}|_{1,2})\s*$/.test(line)) return text.slice(0, from)
+  for (const mark of ['**', '`']) {
+    if (/^\s*```/.test(line) || line.split(mark).length % 2) continue
+    const at = line.lastIndexOf(mark)
+    line = line.slice(0, at) + line.slice(at + mark.length)
+  }
+  return text.slice(0, from) + line
+}
+
+export function createSideView({
+  el,
+  svgIcon,
+  morph,
+  mdBlockNode,
+  familyBadge,
+  familyName,
+  request,
+  copyText,
+  text: t,
+  kept,
+  keep,
+  sessions,
+  openHistory,
+  whenLabel,
+  badge,
+}) {
+  const chats = new Map()
+  /** ADR-0150: by tab: a chat's id, or `new<n>` for a question not asked yet. */
+  const slots = new Map()
+  const subjects = new Map()
+  const answerers = new Map()
+  const models = new Map()
+  /** ADR-0150: a list or a chat asked for before it was removed must not bring it back. */
+  const removed = new Set()
+  let at = ''
+  let shown = false
+  let trouble = null
+  let looking = false
+  let offer = null
+  let open = null
+  let seq = 0
+  const wait = new Set(kept().wait)
+  /** ADR-0150: by the service of the session asked about, so a choice made for one never sends another's session anywhere. */
+  const picked = { ...kept().who }
+
+  const subject = () => subjects.get(at)
+  const slotOf = (id) => {
+    if (!slots.has(id))
+      slots.set(id, { id, uid: `s${++seq}`, draft: '', choice: {}, stick: true, turns: new Map() })
+    return slots.get(id)
+  }
+  const current = () => (subject() ? slotOf(subject().on) : null)
+  const lastTurn = (id) => chats.get(id)?.turns?.at(-1)
+  const answering = (id) => {
+    const chat = chats.get(id)
+    return (chat?.stale ? chat.status : (lastTurn(id)?.status ?? chat?.status)) === 'answering'
+  }
+  const seen = (id) => shown && document.visibilityState !== 'hidden' && subject()?.on === id
+  const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches
+  const wide = () => node.clientWidth >= RAIL_PX
+
+  function remember() {
+    const tabs = { ...kept().tabs }
+    // WHY: the session on screen goes last, where a reopened panel looks for it.
+    for (const [key, s] of [...subjects].sort(([a], [b]) => (a === at) - (b === at))) {
+      delete tabs[key]
+      // WHY: ADR-0150: ids only: a question kept here would outlive its removed chat.
+      tabs[key] = { tabs: s.tabs.filter((id) => !isDraft(id)), on: isDraft(s.on) ? '' : s.on }
+    }
+    // WHY: ADR-0150: also of a session not opened yet, whose chat was found to be removed while it was read.
+    for (const [key, s] of Object.entries(tabs))
+      if (removed.has(s.on) || s.tabs.some((id) => removed.has(id)))
+        tabs[key] = { tabs: s.tabs.filter((id) => !removed.has(id)), on: removed.has(s.on) ? '' : s.on }
+    keep({
+      tabs: Object.fromEntries(Object.entries(tabs).slice(-MAX_KEPT_SESSIONS)),
+      wait: [...wait],
+      who: { ...picked },
+    })
+  }
+  function tellBadge() {
+    const busy = [...chats.keys()].some(answering)
+    // WHY: while the view is open its own tabs and session names carry the marks.
+    badge(shown ? {} : { busy, fresh: [...wait].some((id) => chats.has(id) && !answering(id)) })
+    if (shown) {
+      drawBar()
+      if (wide()) drawRail()
+    }
+  }
+  function look(id) {
+    if (!wait.has(id) || answering(id) || !seen(id)) return
+    wait.delete(id)
+    remember()
+    tellBadge()
+  }
+
+  const ask = async (method, params, timeoutMs) => {
+    const got = await request(`sidechat.${method}`, params, timeoutMs).catch(() => null)
+    return got ?? { ok: false, code: 'lost', error: '' }
+  }
+
+  const icon = (name, size = 13) => svgIcon(name, size)
+  const iconButton = (name, label, onclick, extra = {}) =>
+    el(
+      'button',
+      { type: 'button', class: 'ic-btn', title: label, 'aria-label': label, onclick, ...extra },
+      icon(name),
+    )
+
+  const bar = el('div', { class: 'c-bar' })
+  const strip = el('div', { class: 'c-strip' })
+  const offerBox = el('div', { class: 'k-fold' })
+  const rail = el('nav', { class: 'c-rail', 'aria-label': t.chooseSession })
+  const thread = el('div', { class: 'c-thread', role: 'log', tabindex: '-1', 'aria-live': 'off' })
+  const newest = el(
+    'button',
+    { class: 'c-newest', type: 'button', tabindex: '-1', onclick: () => toEnd(true) },
+    icon('chevDown', 12),
+    t.newest,
+  )
+  const input = el('textarea', {
+    class: 'c-input',
+    rows: '1',
+    'aria-label': t.placeholder,
+    oninput: () => {
+      const s = current()
+      if (!s) return
+      s.draft = input.value
+      drawComposer()
+    },
+    onkeydown: (ev) => {
+      // WHY: the Enter that ends an input method's word must not send; some report it only by key code 229.
+      if (ev.key !== 'Enter' || ev.shiftKey || ev.isComposing || ev.keyCode === 229) return
+      ev.preventDefault()
+      submit()
+    },
+  })
+  const who = el('button', {
+    class: 'c-who',
+    type: 'button',
+    title: t.whoTip,
+    'aria-haspopup': 'dialog',
+    onclick: () => openWho(),
+  })
+  const go = el('button', { class: 'c-go', type: 'button', onclick: () => (busyHere() ? stop() : submit()) })
+  const vendor = el('p', { class: 'c-note c-vendor', hidden: true })
+  const composer = el(
+    'div',
+    { class: 'c-composer' },
+    vendor,
+    el('div', { class: 'c-box' }, input, el('div', { class: 'c-tools' }, who, go)),
+  )
+  const foot = el('div', { class: 'c-foot' }, composer)
+  const pop = el('div', { class: 'popover c-pop', hidden: true })
+  const live = el('p', { class: 'k-live', role: 'status' })
+  const main = el(
+    'div',
+    { class: 'c-main' },
+    bar,
+    offerBox,
+    strip,
+    el('div', { class: 'c-stage' }, thread, newest),
+    foot,
+  )
+  const node = el('section', { class: 'sb-side', hidden: true, 'aria-label': t.tab }, rail, main, live)
+
+  const busyHere = () => {
+    const s = current()
+    return Boolean(s && (s.sending || answering(s.id)))
+  }
+
+  function draw() {
+    if (!shown) return
+    const sub = subject()
+    node.classList.toggle('bare', !sub || Boolean(trouble))
+    drawBar()
+    drawOffer()
+    drawStrip()
+    drawRail()
+    drawThread()
+    drawComposer()
+  }
+
+  const rowOf = (s) => sessions().find((r) => isRowOf(r, s))
+  const stateOf = (s) => {
+    const row = rowOf(s)
+    if (!row) return { word: t.endedWord, tone: '' }
+    if (row.status === 'busy') return { word: t.working, tone: 'working' }
+    if (row.status === 'needs-you') return { word: t.needsYou, tone: 'warn' }
+    return { word: '', tone: '' }
+  }
+
+  function drawBar() {
+    const s = subject()?.session
+    const state = s && stateOf(s)
+    morph(
+      bar,
+      el(
+        'div',
+        { class: 'c-bar' },
+        s &&
+          el(
+            'button',
+            {
+              class: 'c-subject',
+              key: at,
+              type: 'button',
+              title: `${s.title}\n${t.chooseSession}`,
+              'aria-haspopup': 'dialog',
+              'aria-expanded': String(open?.kind === 'subjects'),
+              onclick: () => togglePop('subjects', openSubjects),
+            },
+            familyBadge(s.family, s.account),
+            el('span', { class: 'c-subject-title' }, s.title),
+            el('span', { class: 'c-subject-acct' }, s.accountLabel),
+            state.word &&
+              el(
+                'span',
+                { class: `c-state ${state.tone}`, title: state.word },
+                state.tone && el('span', { class: `status-dot ${state.tone}` }),
+                el('span', { class: 'c-state-word' }, state.word),
+              ),
+            elsewhere() &&
+              el('span', { class: 'c-fresh', role: 'img', 'aria-label': t.unread, title: t.unread }),
+            el('span', { class: 'c-chev', 'aria-hidden': 'true' }, icon('chevDown', 12)),
+          ),
+      ),
+    )
+  }
+  const elsewhere = () =>
+    [...wait].some((id) => chats.has(id) && keyOf(chats.get(id).session) !== at && !answering(id))
+
+  function drawOffer() {
+    const next = offer && !trouble ? offer : null
+    offerBox.classList.toggle('open', Boolean(next))
+    offerBox.inert = !next
+    // WHY: the line keeps its words while it folds away.
+    if (!next) return
+    morph(
+      offerBox,
+      el(
+        'div',
+        { class: 'k-fold open' },
+        el(
+          'div',
+          { class: 'k-fold-in' },
+          el(
+            'div',
+            { class: 'c-offer' },
+            el('span', { class: 'c-offer-text', title: next.title }, fill(t.frontNow, { title: next.title })),
+            el(
+              'button',
+              {
+                class: 'btn btn-sm',
+                type: 'button',
+                key: keyOf(next),
+                onclick: () => void openSubject(next),
+              },
+              t.frontGo,
+            ),
+          ),
+        ),
+      ),
+    )
+  }
+
+  const nameOf = (id) => (isDraft(id) ? draftName(slotOf(id)) || t.newTab : chats.get(id)?.title || t.newTab)
+  const draftName = (s) =>
+    s.sending?.question || s.error?.question || (s.id !== subject()?.on && s.draft.trim().slice(0, 60))
+
+  function drawStrip() {
+    const sub = subject()
+    const tab = (id) => {
+      const s = slotOf(id)
+      const busy = s.sending || answering(id)
+      const fresh = !busy && wait.has(id) && sub.on !== id
+      const state = busy ? t.answering : fresh ? t.unread : ''
+      const alone = sub.tabs.length === 1 && isDraft(id)
+      return el(
+        'div',
+        { class: `c-tab${sub.on === id ? ' on' : ''}${alone ? ' alone' : ''}`, key: s.uid },
+        el(
+          'button',
+          {
+            class: 'c-tab-go',
+            type: 'button',
+            role: 'tab',
+            'aria-selected': String(sub.on === id),
+            title: nameOf(id),
+            'aria-label': [nameOf(id), state].filter(Boolean).join(', '),
+            onclick: () => pick(id),
+            onauxclick: (ev) => ev.button === 1 && close(id),
+          },
+          nameOf(id),
+        ),
+        el(
+          'span',
+          { class: 'c-tab-end' },
+          state && el('span', { class: busy ? 'c-spin' : 'c-fresh', 'aria-hidden': 'true' }),
+          el(
+            'button',
+            {
+              class: 'c-tab-x',
+              type: 'button',
+              title: t.closeTab,
+              'aria-label': `${t.closeTab}: ${nameOf(id)}`,
+              onclick: () => close(id),
+            },
+            icon('clear', 11),
+          ),
+        ),
+      )
+    }
+    morph(
+      strip,
+      el(
+        'div',
+        { class: 'c-strip' },
+        sub && el('div', { class: 'c-tabs', role: 'tablist' }, sub.tabs.map(tab)),
+        sub && iconButton('plus', t.newChat, () => fresh(), { key: 'new' }),
+        sub && el('span', { class: 'c-gap' }),
+        sub &&
+          iconButton('clock', t.allChats, () => togglePop('chats', openChats), {
+            key: 'all',
+            'data-all': '',
+            'aria-haspopup': 'dialog',
+            'aria-expanded': String(open?.kind === 'chats'),
+          }),
+      ),
+    )
+    const on = strip.querySelector('.c-tab.on')
+    const name = on && `${on._key} ${nameOf(sub.on)}`
+    if (name !== strip._tab) {
+      strip._tab = name
+      if (on) follow()
+    }
+    drawEdges()
+  }
+  const tabsBox = () => strip.querySelector('.c-tabs')
+  const count = el('span', { class: 'c-count', 'aria-hidden': 'true', hidden: true })
+  function drawEdges() {
+    const box = tabsBox()
+    if (!box) return
+    const on = box.querySelector('.c-tab.on')
+    const before = on ? on.offsetLeft - box.scrollLeft : EDGE_PX
+    const after = on ? box.clientWidth - before - on.offsetWidth : EDGE_PX
+    // WHY: the tab in front is never faded while it fits; a narrow strip has less room for the fade beside it.
+    const room = (px) => `${px < 0 ? EDGE_PX : Math.min(px, FADE_PX)}px`
+    box.style.setProperty('--c-left', room(before))
+    box.style.setProperty('--c-right', room(after))
+    box.classList.toggle('more-left', box.scrollLeft > 1)
+    box.classList.toggle('more-right', box.scrollWidth - box.clientWidth - box.scrollLeft > 1)
+    // WHY: a narrow strip can show one tab only, so the list of chats says how many are open.
+    const n = box.scrollWidth - box.clientWidth > 1 ? String(box.childElementCount) : ''
+    if (count.textContent !== n) count.textContent = n
+    count.hidden = !n
+    const all = strip.querySelector('[data-all]')
+    if (all && count.parentNode !== all) all.append(count)
+  }
+  strip.addEventListener('scroll', drawEdges, { capture: true, passive: true })
+  let followUntil = 0
+  /** WHY: a tab grows as it comes in, so the strip keeps it in sight on every frame until it has its size. */
+  function follow(atOnce = calm()) {
+    const going = followUntil > performance.now()
+    // WHY: a move in one step leaves nothing running that a later call could count on.
+    if (!atOnce) followUntil = performance.now() + MOVE_MS + 40
+    if (going) return
+    const from = tabsBox()?.scrollLeft ?? 0
+    const start = performance.now()
+    const step = () => {
+      const box = tabsBox()
+      const on = box?.querySelector('.c-tab.on')
+      if (!on) return
+      const right = on.nextElementSibling ? EDGE_PX : 0
+      const least = on.offsetLeft + on.offsetWidth + right - box.clientWidth
+      const left = Math.max(0, Math.min(EDGE_PX, box.clientWidth - on.offsetWidth - right))
+      const to = Math.max(0, Math.min(Math.max(box.scrollLeft, least), on.offsetLeft - left))
+      const k = atOnce ? 1 : Math.min(1, (performance.now() - start) / MOVE_MS)
+      const grows = on.getAnimations().length > 0
+      box.scrollLeft = grows ? to : from + (to - from) * (1 - (1 - k) ** 3)
+      drawEdges()
+      if (performance.now() < followUntil && !atOnce) requestAnimationFrame(step)
+      else {
+        box.scrollLeft = to
+        drawEdges()
+      }
+    }
+    step()
+  }
+
+  const actions = (kids) => el('div', { class: 'c-acts' }, kids)
+  const textButton = (label, onclick, extra = {}) =>
+    el('button', { class: 'c-act', type: 'button', key: label, onclick, ...extra }, label)
+
+  /** ADR-0150: one question with its answer. It stays on the page and is changed in place, so a long answer is not built again. */
+  function turnView() {
+    const q = el('div', { class: 'c-q' })
+    const by = el('div', { class: 'c-by' })
+    const line = el('div', { class: 'c-line' })
+    const answer = el('div', { class: 'msg assistant c-a' })
+    const tail = el('div', { class: 'c-tail' })
+    return {
+      node: el('div', { class: 'c-turn' }, q, el('div', { class: 'c-reply' }, by, line, answer, tail)),
+      q,
+      by,
+      line,
+      answer,
+      tail,
+      blocks: [],
+    }
+  }
+
+  function putAnswer(v, text, growing) {
+    const now = `${growing} ${text.length}`
+    if (v.text === text && v.now === now) return
+    v.text = text
+    v.now = now
+    const next = mdBlocks(growing ? untilClosed(text) : text)
+    let i = 0
+    while (i < next.length && i < v.blocks.length && same(next[i], v.blocks[i].block)) i++
+    const held = v.blocks[i]
+    const b = next[i]
+    // WHY: a long code block is one text; adding to it costs the same at its end as at its start.
+    if (
+      held &&
+      b?.type === 'code' &&
+      held.block.type === 'code' &&
+      held.block.lang === b.lang &&
+      b.text.startsWith(held.block.text)
+    ) {
+      const code = held.node.querySelector('pre code')
+      const more = b.text.slice(held.block.text.length)
+      if (code.lastChild) code.lastChild.appendData(more)
+      else code.append(more)
+      held.block.text = b.text
+      i++
+    }
+    for (const old of v.blocks.splice(i)) old.node.remove()
+    for (; i < next.length; i++) {
+      const block = { block: next[i], node: mdBlockNode(next[i], []) }
+      v.blocks.push(block)
+      v.answer.append(block.node)
+    }
+  }
+
+  function lineOf(turn, phase) {
+    const tool = (turn.excerpt?.running ?? []).join(', ')
+    if (phase === 'reading') return tool ? `${t.reading} · ${fill(t.runningTool, { tool })}` : t.reading
+    if (phase === 'slow') {
+      const family = accountOf(turn.account)?.family
+      return SLOW_TOOLS.includes(family) ? fill(t.slowTool, { tool: familyName(family) }) : t.slow
+    }
+    return tool ? fill(phase === 'streaming' ? t.runningTool : t.ranTool, { tool }) : ''
+  }
+
+  const seconds = (ms) => (ms > 0 ? `${Math.max(1, Math.round(ms / 1000))} s` : '')
+
+  const labelOf = (ref) => accountOf(ref)?.label ?? ref
+  const familyOf = (ref) => accountOf(ref)?.family ?? String(ref ?? '').split(':')[0]
+  // WHY: only for a sideby from before it named the command and the reason as fields of their own.
+  const inCode = (message, pattern) => pattern.exec(message ?? '')?.[1]
+  /** ADR-0150: the commands that solve a problem, each to be copied; they name real accounts, never a placeholder. */
+  function commandsFor(kind, err) {
+    const family = subject().session.family
+    const all = answerers.get(subject().session.account)?.accounts ?? []
+    const add = `sideby new ${ANSWERS.includes(family) ? family : 'claude'} --next`
+    const out = all.filter((a) => reasonOf(a) === 'not-signed-in')
+    const login = out.find((a) => a.family === family) ?? out[0]
+    const known = {
+      'login-needed': [err.command ?? `sideby login ${err.account}`],
+      'none-signed-in': [login?.command ?? `sideby login ${login?.ref ?? `${family}:main`}`],
+      'no-accounts': [add],
+      'all-full': ['sideby quota', add],
+      disabled: [err.command ?? inCode(err.message, /`(sideby enable [\w:.-]+)`/)],
+      'not-installed': [err.command ?? err.url],
+      'network-unknown': ['sideby network check'],
+    }
+    return (known[kind] ?? [err.command]).filter(Boolean)
+  }
+  function commandBox(command) {
+    return el(
+      'div',
+      { class: 'setup-cmd', key: command },
+      el(
+        'code',
+        { class: 'setup-code' },
+        command.split(' ').map((word, i) => [i ? ' ' : '', el('span', { class: 'c-word' }, word)]),
+      ),
+      el(
+        'button',
+        {
+          class: 'btn setup-copy',
+          type: 'button',
+          title: t.copy,
+          'aria-label': `${t.copy}: ${command}`,
+          onclick: async (ev) => {
+            const btn = ev.currentTarget
+            const done = await copyText(command)
+            live.textContent = done ? t.copied : t.copyFailed
+            btn.title = done ? t.copied : t.copyFailed
+            btn.replaceChildren(icon(done ? 'check' : 'clear'))
+            setTimeout(() => {
+              btn.title = t.copy
+              btn.replaceChildren(icon('copy'))
+            }, SAID_MS)
+          },
+        },
+        icon('copy'),
+      ),
+    )
+  }
+
+  const sayAll = ({ code, error }) =>
+    t.errors[code]?.filter(Boolean).join(t.fullStop) ?? (error || t.errors.lost.join(t.fullStop))
+
+  /** ADR-0150: what can be done about a problem: only what can work now, the cure first. */
+  function cures(s, err) {
+    const { accounts = [], source } = answerers.get(subject().session.account) ?? {}
+    const failed = err.account
+    const able = accounts.filter((a) => a.canAnswer && a.ref !== failed)
+    const spare = source && leastUsed(able.filter((a) => serviceOf(a) === serviceOf(source)))
+    const cure = {
+      again: () => [
+        err.load ? t.retry : err.kind === 'other-company' ? t.askAnyway : t.again,
+        () => {
+          if (!err.load) return void send(s.id, err.question)
+          misses.delete(s.id)
+          void load(s.id)
+        },
+      ],
+      swap: () =>
+        spare && [
+          fill(t.swap, { account: spare.label }),
+          () => {
+            pickAccount(s, spare.ref)
+            void send(s.id, err.question)
+          },
+        ],
+      other: () => able.some((a) => a !== spare || err.kind === 'any') && [t.other, () => openWho()],
+      model: () => [t.pickModel, () => openWho()],
+      fresh: () => [t.askNew, () => fresh(err.question, true)],
+      close: () => [t.closeThis, () => close(s.id)],
+      edit: () => [t.edit, () => input.focus({ preventScroll: true })],
+      session: () => [
+        err.kind === 'several-sessions' ? t.pickOne : t.pickSession,
+        () => (wide() ? rail.querySelector('button')?.focus() : openSubjects()),
+      ],
+      copy: () => [
+        s.copied === err.turn?.id ? (s.copyFailed ? t.copyFailed : t.copied) : t.copyAnswer,
+        () => void copyAnswer(s, err.turn),
+      ],
+    }
+    return (CURES[err.kind === 'any' ? err.code : err.kind] ?? CURES.any).flatMap((name) => {
+      const got = cure[name]()
+      return got ? [{ name, label: got[0], run: got[1] }] : []
+    })
+  }
+
+  const codeOf = (code = '') =>
+    !code.startsWith('network') ? code : code === 'network-blocked' ? 'network' : 'network-unknown'
+
+  /** WHY: a code of sideby's core is told in the panel's language; its own sentence is only for a code not known here. */
+  function errorCard(s, given) {
+    const code = codeOf(given.code)
+    const words = t.errors[code]
+    const err = { ...given, kind: words ? code : 'any' }
+    const say = (text) =>
+      fill(text, {
+        account: err.accountLabel || labelOf(err.account),
+        tool: familyName(familyOf(err.account)),
+      })
+    const said = given.message?.trim()
+    const text = words
+      ? words[1]
+      : said
+        ? `${t.coreSays}${said}${/[.!?。！？]$/.test(said) ? '' : '.'}`
+        : t.errors.any[1]
+    const list = err.done ? [] : cures(s, err)
+    return el(
+      'div',
+      { class: 'c-err', key: `err ${code}`, role: 'alert' },
+      el('div', { class: 'c-err-title' }, say((words ?? t.errors.any)[0])),
+      text && el('div', { class: 'c-err-text' }, say(text)),
+      !err.done && commandsFor(err.kind, err).map(commandBox),
+      err.kind === 'too-many' && el('div', { class: 'c-busy' }, [...wait].filter(answering).map(busyRow)),
+      list.length > 0 &&
+        el(
+          'div',
+          { class: 'c-err-acts' },
+          list.map((x, i) =>
+            el(
+              'button',
+              { class: `btn btn-sm${i ? '' : ' btn-primary'}`, key: x.name, type: 'button', onclick: x.run },
+              x.label,
+            ),
+          ),
+        ),
+    )
+  }
+  const busyRow = (id) => {
+    const b = slotOf(id)
+    return el(
+      'div',
+      { class: 'c-busy-row', key: id },
+      el('span', { class: 'c-spin', 'aria-hidden': 'true' }),
+      el('span', { class: 'c-item-title' }, chats.get(id)?.title ?? ''),
+      el(
+        'button',
+        {
+          class: 'btn btn-sm',
+          type: 'button',
+          disabled: stoppingNow(b),
+          'aria-label': `${t.stop}: ${chats.get(id)?.title ?? ''}`,
+          onclick: () => void stopChat(b, turnOf(id)),
+        },
+        stoppingNow(b) ? t.stopping : t.stop,
+      ),
+    )
+  }
+
+  function putTurn(s, v, turn, isLast) {
+    const phase = turn.sending ? 'reading' : sidePhase(turn, Date.now())
+    const growing = phase === 'reading' || phase === 'slow' || phase === 'streaming'
+    if (v.q.textContent !== turn.question) v.q.textContent = turn.question
+    const from = accountOf(turn.account)
+    morph(
+      v.by,
+      el(
+        'div',
+        { class: 'c-by' },
+        turn.account && familyBadge(from?.family ?? turn.account.split(':')[0], turn.account),
+        el('span', { class: 'c-by-name' }, turn.accountLabel ?? ''),
+        el(
+          'span',
+          { class: 'c-by-model' },
+          [turn.model, growing ? '' : seconds(turn.totalMs)].filter(Boolean).join(' · '),
+        ),
+      ),
+    )
+    const line = lineOf(turn, phase)
+    v.line.hidden = !line
+    if (v.line.textContent !== line) v.line.textContent = line
+    v.line.classList.toggle('wait', phase === 'reading' || phase === 'slow')
+    putAnswer(v, turn.answer ?? '', phase === 'streaming')
+    const copied = s.copied === turn.id
+    const copy =
+      turn.answer &&
+      !growing &&
+      textButton(copied ? (s.copyFailed ? t.copyFailed : t.copied) : t.copy, () => void copyAnswer(s, turn), {
+        key: 'copy',
+      })
+    morph(
+      v.tail,
+      el(
+        'div',
+        { class: 'c-tail' },
+        phase === 'stopped' && el('div', { class: 'c-note', key: 'stopped' }, t.stopped),
+        phase === 'failed' &&
+          (isLast || turn.answer) &&
+          errorCard(s, {
+            code: turn.error?.choice ? 'who-changed' : turn.error?.code,
+            message: turn.error?.message,
+            command: turn.error?.command,
+            url: turn.error?.url,
+            question: turn.question,
+            account: turn.account,
+            accountLabel: turn.accountLabel,
+            turn,
+            done: !isLast,
+          }),
+        !growing &&
+          (turn.answer || phase === 'stopped') &&
+          !(phase === 'failed' && turn.error?.code === 'not-saved' && isLast) &&
+          actions([
+            copy,
+            phase === 'stopped' &&
+              isLast &&
+              textButton(t.again, () => void send(s.id, turn.question), { key: 'again' }),
+          ]),
+        growing &&
+          s.stopFailed === turn.id &&
+          el('div', { class: 'c-note warn', key: 'stop', role: 'alert' }, t.stopFailed),
+      ),
+    )
+  }
+
+  const emptyWords = () => (stateOf(subject().session).tone === 'working' ? t.emptyText : t.emptyIdle)
+  function empty() {
+    return el(
+      'div',
+      { class: 'c-empty', key: 'empty' },
+      el('div', { class: 'state-title' }, t.emptyTitle),
+      el('p', { class: 'state-desc c-empty-text' }, emptyWords()),
+      el(
+        'div',
+        { class: 'c-examples' },
+        [t.example1, t.example2, t.example3].map((q) =>
+          el(
+            'button',
+            { class: 'c-example', key: q, type: 'button', onclick: () => void send(subject().on, q) },
+            q,
+          ),
+        ),
+      ),
+    )
+  }
+
+  function troubleView() {
+    const command = FIX[trouble]
+    const [title, text] = trouble === 'old' ? [t.oldTitle, t.oldText] : t.errors.lost
+    return el(
+      'div',
+      { class: 'c-empty', key: `trouble ${trouble}` },
+      el('div', { class: 'state-title' }, title),
+      el('p', { class: 'state-desc' }, text),
+      command && commandBox(command),
+      el(
+        'div',
+        { class: 'c-err-acts' },
+        el('button', { class: 'btn btn-primary', type: 'button', onclick: () => void again() }, t.retry),
+        !command &&
+          el('button', { class: 'btn', type: 'button', onclick: () => location.reload() }, t.reload),
+      ),
+    )
+  }
+
+  function chooseView() {
+    const rows = running()
+    return el(
+      'div',
+      { class: 'c-choose', key: 'choose' },
+      rows.length
+        ? [
+            el('div', { class: 'state-title' }, t.chooseSession),
+            el('div', { class: 'c-list' }, rows.map(sessionRow)),
+          ]
+        : [
+            el('div', { class: 'state-title' }, t.noSessionTitle),
+            el('p', { class: 'state-desc' }, t.noSessionText),
+            el('button', { class: 'btn btn-primary', type: 'button', onclick: openHistory }, t.openHistory),
+          ],
+      ended().length > 0 &&
+        el('div', { class: 'c-list' }, el('div', { class: 'c-list-h' }, t.ended), ended().map(endedRow)),
+    )
+  }
+
+  function drawThread() {
+    const s = trouble ? null : current()
+    if (!s) {
+      thread._of = null
+      thread.replaceChildren(trouble ? troubleView() : looking ? '' : chooseView())
+      newest.classList.remove('on')
+      return
+    }
+    const chat = chats.get(s.id)
+    const all = chat?.turns ?? []
+    // WHY: a question asked again takes the place of the one that got no answer, instead of standing there twice.
+    const list = all.filter(
+      (x, i) => x.status !== 'failed' || x.answer || all[i + 1]?.question !== x.question,
+    )
+    if (s.sending) {
+      const last = list.at(-1)
+      if (last?.status === 'failed' && !last.answer && last.question === s.sending.question) list.pop()
+      list.push({ ...s.sending, id: 'sending', status: 'answering', sending: true })
+    }
+    s.box ??= el('div', { class: 'c-turns' })
+    const nodes = []
+    if (chat?.omitted) nodes.push(el('div', { class: 'c-note' }, fill(t.omitted, { n: chat.omitted })))
+    for (const [i, turn] of list.entries()) {
+      let v = s.turns.get(turn.id)
+      if (!v) {
+        // WHY: the question on its way becomes the real one in place, so nothing on the page moves.
+        const waited = turn.id !== 'sending' && i === list.length - 1 ? s.turns.get('sending') : null
+        if (waited) s.turns.delete('sending')
+        v = waited ?? turnView()
+        s.turns.set(turn.id, v)
+      }
+      putTurn(s, v, turn, i === list.length - 1)
+      nodes.push(v.node)
+    }
+    if (s.error) nodes.push(errorCard(s, s.error))
+    else if (s.unread && !chat?.turns) nodes.push(errorCard(s, { ...s.unread, load: true }))
+    else if (s.gap) nodes.push(errorCard(s, { code: 'gap', load: true }))
+    const reads = !list.length && !s.error && !isDraft(s.id) && !chat?.turns
+    if (!list.length && !s.error && !reads) {
+      s.empty ??= empty()
+      s.empty.querySelector('.c-empty-text').textContent = emptyWords()
+      nodes.push(s.empty)
+    }
+    if (nodes.length !== s.box.childNodes.length || nodes.some((n, i) => s.box.childNodes[i] !== n))
+      s.box.replaceChildren(...nodes)
+    for (const id of [...s.turns.keys()]) if (!list.some((x) => x.id === id)) s.turns.delete(id)
+    if (thread._of !== s) {
+      const old = thread._of && !calm() ? thread.firstElementChild : null
+      const top = thread.scrollTop
+      thread._of = s
+      thread.replaceChildren(s.box)
+      thread.scrollTop = s.stick ? thread.scrollHeight : (s.top ?? 0)
+      if (old) crossFade(old, top)
+    } else if (s.stick) toEnd(false)
+    newest.classList.toggle('on', !s.stick)
+    watch(s)
+    look(s.id)
+  }
+
+  /** WHY: the old thread stays for the time the new one comes in, so no frame is empty. */
+  function crossFade(old, top) {
+    const ghost = el('div', { class: 'c-thread c-ghost', 'aria-hidden': 'true', inert: true }, old)
+    thread.after(ghost)
+    ghost.scrollTop = top
+    const move = { duration: 140, easing: 'ease-out' }
+    ghost.animate([{ opacity: 1 }, { opacity: 0 }], move).finished.then(
+      () => ghost.remove(),
+      () => ghost.remove(),
+    )
+    thread.firstElementChild.animate([{ opacity: 0 }, { opacity: 1 }], move)
+  }
+
+  thread.addEventListener('scroll', () => {
+    const s = thread._of
+    if (!s) return
+    // WHY: only going up means the user reads elsewhere; a box growing below also leaves the end for a frame.
+    const up = thread.scrollTop < (s.top ?? 0)
+    if (up || !s.stick) s.stick = thread.scrollHeight - thread.scrollTop - thread.clientHeight < END_PX
+    s.top = thread.scrollTop
+    newest.classList.toggle('on', !s.stick)
+  })
+  function toEnd(byUser) {
+    const s = thread._of
+    if (!s) return
+    s.stick = true
+    thread.scrollTo({ top: thread.scrollHeight, behavior: byUser && !calm() ? 'smooth' : 'instant' })
+  }
+
+  let frame = 0
+  /** WHY: pieces of several answers can come within one frame; the page is drawn once for all of them. */
+  function drawSoon() {
+    if (!shown || document.visibilityState === 'hidden') return
+    if (frame) return
+    frame = requestAnimationFrame(() => {
+      frame = 0
+      drawThread()
+    })
+  }
+
+  function accountOf(ref) {
+    for (const got of answerers.values()) {
+      const hit = got.accounts?.find((a) => a.ref === ref)
+      if (hit) return hit
+    }
+    return undefined
+  }
+  const proposal = (session = subject().session) => ({ ...answerers.get(session.account), picked })
+  /** ADR-0150: the one place that says who answers: the button shows it, and a click sends it. */
+  function answerer(s, session = subject()?.session) {
+    const a = session && whoAnswers(proposal(session))
+    if (!a) return null
+    const mine = chosen(s.choice, a)
+    return {
+      ...a,
+      model: mine.model ?? a.model,
+      effort: mine.effort ?? a.effort,
+      service: serviceOf(a),
+      source: serviceOf(answerers.get(session.account).source),
+    }
+  }
+  /** ADR-0150: a choice of an account holds for the sessions of this Family only, and stays. */
+  function pickAccount(s, ref) {
+    picked[serviceOf(answerers.get(subject().session.account).source)] = ref
+    s.choice = {}
+    remember()
+  }
+
+  function drawComposer() {
+    const s = current()
+    foot.hidden = !s || Boolean(trouble)
+    if (foot.hidden) return
+    if (input._of !== s) {
+      input._of = s
+      input.value = s.draft
+    } else if (input.value !== s.draft) input.value = s.draft
+    const hint = lastTurn(s.id) || s.sending ? t.followPlaceholder : t.placeholder
+    if (input.placeholder !== hint) input.placeholder = hint
+    const a = answerer(s)
+    const got = answerers.get(subject().session.account)
+    const nobody = !a && Boolean(got)
+    const next = el(
+      'button',
+      {
+        class: `c-who${nobody ? ' warn' : ''}`,
+        type: 'button',
+        title: t.whoTip,
+        'aria-haspopup': 'dialog',
+      },
+      a && familyBadge(a.family, a.ref),
+      el('span', { class: 'c-who-name' }, a?.label ?? (nobody ? t.who : '')),
+      a &&
+        el(
+          'span',
+          { class: 'c-who-model' },
+          [a.model, a.effort && (t[a.effort] ?? a.effort)].filter(Boolean).join(' · '),
+        ),
+      el('span', { class: 'c-chev', 'aria-hidden': 'true' }, icon('chevDown', 11)),
+    )
+    next._on = who._on
+    morph(who, next)
+    const away = a && a.service !== a.source
+    vendor.hidden = !away
+    if (away)
+      vendor.textContent = fill(a.api ? t.otherApi : t.otherUsed, {
+        tool: familyName(a.family),
+        account: a.label,
+      })
+    who.setAttribute('aria-expanded', String(open?.kind === 'who'))
+    const busy = busyHere()
+    const word = busy ? (stoppingNow(s) ? t.stopping : t.stop) : t.send
+    // WHY: the card says what to do and asks again; the arrow could only show the same card again.
+    const stuck = nobody && ['no-accounts', 'none-signed-in'].includes(s.error?.code)
+    go.disabled = busy ? stoppingNow(s) : stuck || !s.draft.trim()
+    if (go._word !== word) {
+      go._word = word
+      go.title = word
+      go.setAttribute('aria-label', word)
+      go.replaceChildren(icon(busy ? 'stop' : 'send', 13))
+      go.classList.toggle('busy', busy)
+    }
+  }
+
+  function submit() {
+    const s = current()
+    if (s && !busyHere() && s.draft.trim()) void send(s.id, s.draft)
+  }
+
+  /** ADR-0150: every question goes through here: typed, an example, asked again, a follow-up, to another account. */
+  async function send(id, text) {
+    const s = slotOf(id)
+    const question = text.trim()
+    const sub = [...subjects.values()].find((x) => x.tabs.includes(id))
+    if (!question || !sub || s.sending || answering(id)) return
+    const { session } = sub
+    const choice = { ...s.choice }
+    // WHY: this is the account the user sees when they send, so it is the one the request is made for.
+    const shown = answerer(s, session)
+    let who = shown
+    const mine = { question, askedAt: new Date().toISOString(), asked: false, ...sayWho(who) }
+    s.sending = mine
+    s.error = null
+    s.gap = false
+    s.stopFailed = ''
+    s.stick = true
+    if (s.draft.trim() === question) s.draft = ''
+    closePop()
+    draw()
+    // WHY: ADR-0150: what is on screen is only as good as the last read of the accounts; when that failed, or is still
+    // under way, nothing goes before it worked and says the same.
+    if (!who || answerers.get(session.account)?.failed || reads.has(session.account)) {
+      const read = await readAnswerers(session)
+      // WHY: Stop or closing the tab took the question back while nothing had been asked.
+      if (s.sending !== mine) return
+      if (!read.ok) return refused(s, read)
+      who = answerer(s, session)
+      if (!who) {
+        const { code = 'no-accounts', message = '', command } = read.reason ?? {}
+        return refused(s, { code: code === 'cannot-answer' ? 'choose' : code, error: message, command })
+      }
+      Object.assign(mine, sayWho(who))
+      if (!sameAnswer(shown, who))
+        return refused(s, { code: who.service === who.source ? 'who-changed' : 'other-company' })
+    }
+    mine.asked = true
+    owed.delete(id)
+    const about = isDraft(id)
+      ? { session: sub.session.sessionId, sessionAccount: sub.session.account }
+      : { chat: id }
+    const got = await ask(
+      'ask',
+      {
+        ...about,
+        question,
+        ...namedChoice({
+          shown: who,
+          picked: picked[who.source],
+          choice: { account: who.ref, ...chosen(choice, who) },
+        }),
+      },
+      ASK_MS,
+    )
+    if (!got.ok) {
+      refused(s, got.choice ? { code: 'who-changed' } : got)
+      // WHY: what stopped it can have changed who is able to answer.
+      void readAnswerers(session)
+      if (got.code === 'too-many') {
+        await readEnded()
+        draw()
+      }
+      return
+    }
+    // WHY: ADR-0150: the chat was removed before the answer to its question came; nothing may bring it back.
+    if (removed.has(got.chat.id)) return slots.get(id) === s ? unsend(s) : undefined
+    s.sending = null
+    // WHY: ADR-0150: a list can have brought this very chat while the question was on its way: it stays one chat, one
+    // tab and one place in the answer.
+    const chat = chats.get(got.chat.id)
+    const turns = chat?.turns ?? []
+    const there = turns.some((x) => x.id === got.turn.id)
+    chats.set(got.chat.id, {
+      ...chat,
+      ...got.chat,
+      status: there ? turns.at(-1).status : 'answering',
+      turns: there ? turns : [...turns, got.turn],
+    })
+    if (isDraft(id)) {
+      const twin = slots.get(got.chat.id)
+      if (!s.draft && twin) s.draft = twin.draft
+      slots.delete(id)
+      s.id = got.chat.id
+      slots.set(s.id, s)
+      sub.tabs = [...new Set(sub.tabs.map((x) => (x === id ? s.id : x)))]
+      if (sub.on === id) sub.on = s.id
+    }
+    wait.add(s.id)
+    remember()
+    tellBadge()
+    // WHY: ADR-0150: another question of this chat was answered elsewhere while this one was on its way.
+    if (got.chat.questions > countOf(chats.get(s.id))) void load(s.id)
+    else if (early.has(s.id) || owed.has(s.id)) catchUp(s.id)
+    draw()
+    if (s.stopWanted) void stopChat(s, got.turn.id)
+    if (same(s.choice, choice)) s.choice = {}
+    void readAnswerers(session)
+  }
+  /** ADR-0150: the question goes back where it was typed; nothing was asked. */
+  function unsend(s) {
+    const { question } = s.sending
+    s.sending = null
+    s.stopping = ''
+    s.stopWanted = false
+    if (!s.draft) s.draft = question
+    draw()
+  }
+  function refused(s, got) {
+    const { question, account, accountLabel } = s.sending
+    unsend(s)
+    if (FIX[got.code] && slots.get(s.id) === s) trouble = got.code
+    s.error = { code: got.code, message: got.error, command: got.command, question, account, accountLabel }
+    draw()
+  }
+  const sayWho = (a) => (a ? { account: a.ref, accountLabel: a.label, model: a.model } : {})
+
+  function stop() {
+    const s = current()
+    if (!s || stoppingNow(s)) return
+    if (s.sending && !s.sending.asked) return unsend(s)
+    s.stopping = s.sending ? SENDING : turnOf(s.id)
+    if (s.sending) s.stopWanted = true
+    else void stopChat(s, turnOf(s.id))
+    drawComposer()
+  }
+  /** ADR-0150: the question a chat shows; one that was never opened is known by its line in the list only. */
+  const turnOf = (id) => lastTurn(id)?.id ?? chats.get(id)?.turn
+  /** ADR-0150: by question: one asked elsewhere takes the place of the stopped one, and has a Stop of its own. */
+  const stoppingNow = (s) => Boolean(s.stopping) && s.stopping === (s.sending ? SENDING : turnOf(s.id))
+  const stopOver = (s, turn) => {
+    if (s.stopping === turn) s.stopping = ''
+  }
+  /** ADR-0150: `turn` is the question the user saw; sideby stops no other one. */
+  async function stopChat(s, turn) {
+    s.stopWanted = false
+    s.stopping = turn
+    s.stopFailed = ''
+    draw()
+    const before = heldIds(s.id)
+    const got = await ask('stop', { chat: s.id, turn })
+    if (got.ok && !got.stopped && got.chat && chats.has(s.id)) {
+      stopOver(s, turn)
+      // WHY: that question has ended already; this is the chat as it is, maybe with one asked elsewhere going on.
+      return took(s.id, got.chat, false, before)
+    }
+    // WHY: the end comes as an event; without a running answer there is none, so the chat is read again.
+    if (!got.ok || !got.stopped) return stopLate(s, turn)
+    setTimeout(() => void (s.stopping === turn && stopLate(s, turn)), STOP_MS)
+  }
+  async function stopLate(s, turn) {
+    await load(s.id)
+    stopOver(s, turn)
+    if (lastTurn(s.id)?.id === turn && answering(s.id)) s.stopFailed = turn
+    draw()
+  }
+
+  /** ADR-0150: pieces that did not fit what is held here, by chat, until the text before them has been read. */
+  const early = new Map()
+  /** ADR-0150: chats whose answer ended with its bridge: how it ended is only in what sideby saved. */
+  const owed = new Set()
+  const gaps = new Map()
+
+  /**
+   * ADR-0150: by chat, the last event of its answer and whether every one before it came. An event that takes text back
+   * can be lost without the lengths saying so; the end then counts only as saved by sideby.
+   */
+  const places = new Map()
+  const placeOf = (chat, turn) => {
+    const held = places.get(chat)
+    return held?.turn === turn ? held : { turn, n: 0, whole: true }
+  }
+
+  function put(turn, ev) {
+    const place = placeOf(ev.chat, turn.id)
+    const whole = place.whole && ev.n === place.n + 1
+    if (ev.end && !whole) return false
+    const { answer, missed } = applySideProgress(turn.answer ?? '', ev.at, ev.text)
+    if (missed || (ev.end && ev.end.length !== answer.length)) return false
+    turn.answer = answer
+    places.set(ev.chat, { turn: turn.id, n: ev.n, whole })
+    if (ev.end) Object.assign(turn, ev.end, { answer })
+    return true
+  }
+  function progress(ev) {
+    const turn = lastTurn(ev.chat)
+    if (turn?.id !== ev.turn || early.has(ev.chat) || !put(turn, ev)) {
+      if (!early.has(ev.chat)) early.set(ev.chat, [])
+      early.get(ev.chat).push(ev)
+      const chat = chats.get(ev.chat)
+      if (chat?.turns && !loads.has(ev.chat)) catchUp(ev.chat)
+      else if (chat && ev.end && !loads.has(ev.chat)) {
+        // WHY: a chat behind another tab is known by its line in the list only; it is read when it is opened.
+        chat.status = ev.end.status
+        finished(ev.chat)
+      }
+      return
+    }
+    if (ev.end) finished(ev.chat)
+    else if (subject()?.on === ev.chat) drawSoon()
+  }
+  const misses = new Map()
+  /**
+   * WHY: an answer that lost a piece is read again until it is whole, then the user is told. What sideby saved is a
+   * moment behind the pieces, so a read that comes too early is tried again soon; one that fails waits longer each time.
+   */
+  function catchUp(id, failed = false) {
+    if (gaps.has(id)) return
+    const n = (misses.get(id) ?? 0) + (failed ? 1 : 1 / BEHIND_READS)
+    if (n > MAX_READS) {
+      slotOf(id).gap = true
+      draw()
+      return
+    }
+    misses.set(id, n)
+    gaps.set(
+      id,
+      setTimeout(
+        async () => {
+          gaps.delete(id)
+          if (chats.has(id)) await load(id)
+        },
+        failed ? GAP_MS * 2 ** Math.floor(n) : GAP_MS,
+      ),
+    )
+  }
+  function finished(id) {
+    const chat = chats.get(id)
+    chat.status = lastTurn(id)?.status ?? chat.status
+    early.delete(id)
+    owed.delete(id)
+    places.delete(id)
+    const s = slots.get(id)
+    if (s) {
+      s.stopping = s.stopFailed = ''
+      s.gap = false
+    }
+    misses.delete(id)
+    if (chat.status === 'stopped') wait.delete(id)
+    if (seen(id)) live.textContent = chat.status === 'done' ? t.unread : ''
+    if (chat.status === 'failed') void readAnswerers(chat.session)
+    look(id)
+    tellBadge()
+    draw()
+  }
+
+  const loads = new Map()
+  const heldIds = (id) => new Set(chats.get(id)?.turns?.map((x) => x.id))
+  /**
+   * ADR-0150: one read of a chat at a time. When a question or a list said meanwhile that there is more than it brought,
+   * the read was too early, and the chat is read once more before anyone who waits for it goes on.
+   */
+  function load(id) {
+    if (!loads.has(id)) {
+      const known = chats.get(id)?.questions
+      loads.set(
+        id,
+        read(id)
+          .finally(() => loads.delete(id))
+          .then(() => {
+            const now = chats.get(id)
+            return now && now.questions !== known && now.questions > countOf(now) ? load(id) : undefined
+          }),
+      )
+    }
+    return loads.get(id)
+  }
+  /** ADR-0150: with words in the box the view stays: sending them says what is wrong, and they are never hidden by it. */
+  const writing = () => Boolean(current()?.draft.trim() || current()?.sending)
+  async function read(id) {
+    const before = heldIds(id)
+    const got = await ask('show', { chat: id })
+    const was = chats.get(id)
+    // WHY: the chat was removed while it was read.
+    if (!was) return
+    const s = slotOf(id)
+    if (!got.ok) {
+      if (got.code === 'no-chat') gone(id)
+      else if (FIX[got.code] && !writing()) trouble = got.code
+      else {
+        // WHY: ADR-0150: a read that failed says nothing of a question asked after it.
+        if (!was.turns?.some((x) => !before.has(x.id)))
+          s.unread = { code: got.code, message: got.error, command: got.command }
+        if (owed.has(id) || (was.turns && answering(id))) catchUp(id, true)
+      }
+      draw()
+      return
+    }
+    took(id, got.chat, got.events, before)
+  }
+  /** ADR-0150: the chat as sideby has it, joined to what is held; `events`: its answer comes piece by piece. `before`: `joinTurns`. */
+  function took(id, now, events, before) {
+    const was = chats.get(id)
+    const s = slotOf(id)
+    const chat = { ...was, ...now, stale: false, turns: joinTurns(was.turns, now.turns, before) }
+    chat.omitted = now.omitted
+    const last = chat.turns.at(-1)
+    // WHY: what sideby saved is a moment behind the events, so what follows it cannot be told from here.
+    if (last?.status === 'answering' && !was.turns?.includes(last))
+      places.set(id, { ...placeOf(id, last.id), whole: false })
+    chat.status = last?.status
+    chats.set(id, chat)
+    s.events = events
+    s.unread = null
+    s.gap = false
+    const pieces = early.get(id)
+    early.delete(id)
+    if (last?.status === 'answering' && pieces) {
+      const from = pieces.findIndex((ev) => ev.turn === last.id && !put(last, ev))
+      if (from >= 0) early.set(id, pieces.slice(from))
+      chat.status = last.status
+    }
+    if (chat.status !== 'answering') owed.delete(id)
+    if (early.has(id) || owed.has(id)) catchUp(id)
+    else misses.delete(id)
+    if (was.status === 'answering' && chat.status !== 'answering') finished(id)
+    tellBadge()
+    draw()
+  }
+
+  let timer = null
+  /** WHY: one timer, only while the answer on screen has no text yet or is written by another program (spec §3.64). */
+  function watch(s) {
+    clearTimeout(timer)
+    timer = null
+    const turn = lastTurn(s.id)
+    // WHY: with the card on screen the user has been told, and its button reads again.
+    if (turn?.status !== 'answering' || s.gap || !shown || document.visibilityState === 'hidden') return
+    if (s.events === false) {
+      timer = setTimeout(() => void load(s.id), POLL_MS)
+      return
+    }
+    const left = Date.parse(turn.askedAt) + SLOW_MS - Date.now()
+    if (!turn.answer && left > 0 && left < QUIET_MS) timer = setTimeout(drawThread, left + 20)
+    else timer = setTimeout(() => void load(s.id), QUIET_MS)
+  }
+
+  function pick(id) {
+    const sub = subject()
+    if (!sub) return
+    sub.on = id
+    remember()
+    draw()
+    input.focus({ preventScroll: true })
+    readIfOld(id)
+  }
+  /** ADR-0150: whatever brought this chat to the front, it shows what is saved now. */
+  function readIfOld(id) {
+    const chat = isDraft(id) ? null : chats.get(id)
+    if (chat && (!chat.turns || chat.stale)) void load(id)
+  }
+  function fresh(text = '', now = false) {
+    const sub = subject()
+    if (!sub) return
+    let id = sub.tabs.find((x) => isDraft(x) && !slotOf(x).sending && !slotOf(x).draft && !slotOf(x).error)
+    if (!id) {
+      id = `new${++seq}`
+      sub.tabs.push(id)
+    }
+    slotOf(id).draft = text
+    pick(id)
+    if (now) void send(id, text)
+  }
+  function close(id) {
+    const sub = subject()
+    const i = sub.tabs.indexOf(id)
+    sub.tabs.splice(i, 1)
+    const s = slots.get(id)
+    if (s?.sending && !s.sending.asked) unsend(s)
+    if (isDraft(id)) slots.delete(id)
+    if (!sub.tabs.length) sub.tabs.push(`new${++seq}`)
+    if (sub.on === id) pick(sub.tabs[Math.min(i, sub.tabs.length - 1)])
+    else {
+      remember()
+      drawStrip()
+    }
+  }
+  function gone(id) {
+    const { draft = '', sending } = slots.get(id) ?? {}
+    removed.add(id)
+    places.delete(id)
+    chats.delete(id)
+    slots.delete(id)
+    wait.delete(id)
+    for (const sub of subjects.values()) {
+      if (!sub.tabs.includes(id)) continue
+      sub.tabs = sub.tabs.filter((x) => x !== id)
+      // WHY: what was typed for the removed chat is still the user's, and belongs in no other chat's box.
+      const words = sub.on === id && (draft.trim() ? draft : sending?.question)
+      if (words || !sub.tabs.length) sub.tabs.push(`new${++seq}`)
+      if (sub.on !== id) continue
+      sub.on = sub.tabs.at(-1)
+      if (words) slotOf(sub.on).draft = words
+      if (sub === subject()) readIfOld(sub.on)
+    }
+    remember()
+    tellBadge()
+  }
+
+  const countOf = (chat) => (chat?.turns?.length ?? 0) + (chat?.omitted ?? 0)
+  function takeList(list) {
+    for (const c of list) {
+      if (removed.has(c.id)) continue
+      const was = chats.get(c.id)
+      const held = was?.turns
+      const count = countOf(was)
+      const status = held?.at(-1)?.status
+      // WHY: a list asked for before the newest question here, or before its end, is older than what is held.
+      const older = count > c.questions || (status !== 'answering' && c.status === 'answering')
+      if (held && older && count >= c.questions) continue
+      const stale = Boolean(held) && (count !== c.questions || status !== c.status)
+      chats.set(c.id, { ...was, ...c, stale })
+    }
+  }
+  const chatsOf = (key) =>
+    [...chats.values()]
+      .filter((c) => keyOf(c.session) === key)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+
+  let turnTo = 0
+  /** WHY: `still` is given when the view follows the front by itself; it then gives way to typing and takes no focus. */
+  async function openSubject(session, still, focus = !still) {
+    const key = keyOf(session)
+    const mine = ++turnTo
+    const here = key === at
+    offer = null
+    // WHY: a refresh comes back to the same session, with a list or a field the user may be using.
+    if (!here || open?.kind === 'subjects') closePop()
+    if (!subjects.has(key)) {
+      // WHY: the accounts take 160 ms more and only fill a line that is already there.
+      void readAnswerers(session)
+      const got = await ask('list', session)
+      if (mine !== turnTo) return
+      if (still?.() === false) return offered(session)
+      if (!got.ok) {
+        trouble = FIX[got.code] ? got.code : 'lost'
+        pendingSession = session
+        looking = false
+        draw()
+        return
+      }
+      takeList(got.chats)
+      const all = chatsOf(key)
+      const was = kept().tabs[key]
+      const lost = (was?.tabs ?? []).filter((id) => !chats.has(id))
+      for (const id of lost) if (!removed.has(id)) chats.set(id, { id, session, title: '', updatedAt: '' })
+      await Promise.all(lost.map(load))
+      const open = was
+        ? was.tabs
+        : all
+            .filter((c, i) => !i || c.status === 'answering')
+            .map((c) => c.id)
+            .reverse()
+      const there = () => open.filter((id) => chats.has(id))
+      const front = () => (there().includes(was?.on) ? was.on : there().at(-1))
+      // WHY: ADR-0150: a chat can be removed between the list and its own read; the next one is then read in its place.
+      for (let id = front(), last; id && id !== last; last = id, id = front()) await load(id)
+      if (mine !== turnTo) return
+      if (still?.() === false) return offered(session)
+      const tabs = there()
+      if (!tabs.length) tabs.push(`new${++seq}`)
+      if (!subjects.has(key)) subjects.set(key, { session, tabs, on: front() ?? tabs[0] })
+    } else {
+      subjects.get(key).session = session
+      void readAnswerers(session)
+      void refresh(key)
+    }
+    trouble = null
+    pendingSession = null
+    looking = false
+    at = key
+    remember()
+    draw()
+    if (here && node.contains(document.activeElement)) return
+    if (focus || document.hasFocus()) input.focus({ preventScroll: true })
+  }
+  /** ADR-0150: the user began something here while the other session was read: it is offered, not opened. */
+  function offered(session) {
+    offer = session
+    trouble = null
+    looking = false
+    draw()
+  }
+  async function refresh(key = at) {
+    const sub = subjects.get(key)
+    if (!sub) return
+    const got = await ask('list', sub.session)
+    if (!got.ok) {
+      if (FIX[got.code] && key === at && !writing()) {
+        trouble = got.code
+        draw()
+      }
+      return
+    }
+    const there = new Set(got.chats.map((c) => c.id))
+    takeList(got.chats)
+    // WHY: the list leaves out a chat sideby cannot read right now, so only a look at the chat itself says it is gone.
+    await Promise.all(chatsOf(key).flatMap((c) => (there.has(c.id) ? [] : [load(c.id)])))
+    if (answering(sub.on)) await load(sub.on)
+    else if (key === at) readIfOld(sub.on)
+    tellBadge()
+    draw()
+  }
+
+  const reads = new Map()
+  /** ADR-0150: by the session's own account, which decides who is proposed. A read that failed marks what is held. */
+  function readAnswerers({ account, family }) {
+    if (!reads.has(account))
+      reads.set(
+        account,
+        ask('accounts', { family, for: account }).then((got) => {
+          reads.delete(account)
+          const held = answerers.get(account)
+          if (got.ok) answerers.set(account, { source: { ref: account, family, known: false }, ...got })
+          else if (held) answerers.set(account, { ...held, failed: true })
+          if (shown) {
+            drawComposer()
+            if (open?.kind === 'who') drawWho()
+          }
+          return got.ok ? answerers.get(account) : got
+        }),
+      )
+    return reads.get(account)
+  }
+
+  let pendingSession = null
+  async function again() {
+    trouble = null
+    looking = true
+    draw()
+    const mine = turnTo
+    const words = current()?.draft
+    // WHY: ADR-0150: the box is there again while this is read, so what is typed meanwhile keeps the view here.
+    const still = at ? () => current()?.draft === words && !current()?.sending : undefined
+    await ask('list', { again: true })
+    if (mine !== turnTo) return
+    const session = pendingSession
+    pendingSession = null
+    return session ? openSubject(session, still, true) : start()
+  }
+
+  async function readEnded() {
+    const got = await ask('list', {})
+    if (!got.ok) return got
+    takeList(got.chats)
+    tellBadge()
+    return got
+  }
+
+  /** ADR-0150: sessions with side chats that no row of the panel stands for now, so they are found from either list. */
+  const ended = () =>
+    [...new Map([...chats.values()].map((c) => [keyOf(c.session), c.session])).values()].filter(
+      (s) => !rowOf(s),
+    )
+
+  /** ADR-0150: nothing asked, typed or opened: only then may the view follow the AI in front in Orca by itself. */
+  const idle = () => {
+    const s = current()
+    return !s || (isDraft(s.id) && !s.draft && !s.sending && !open)
+  }
+  /** ADR-0150: the tab was opened or refreshed: the AI in front in Orca is what the user means, unless they are reading here. */
+  async function start() {
+    const mine = ++turnTo
+    const { session } = await ask('front', {})
+    if (mine !== turnTo) return
+    if (session && keyOf(session) === at) return openSubject(session)
+    if (session && idle()) return openSubject(session, idle, true)
+    if (at) {
+      offer = session ?? null
+      trouble = null
+      looking = false
+      void readAnswerers(subject().session)
+      void refresh()
+      draw()
+      input.focus({ preventScroll: true })
+      return
+    }
+    const got = await readEnded()
+    if (mine !== turnTo) return
+    // WHY: a panel that was closed opens where it was left.
+    const last = Object.keys(kept().tabs).at(-1)
+    const before = got.chats?.find((c) => keyOf(c.session) === last)?.session
+    if (before) return openSubject(before)
+    looking = false
+    if (!got.ok) trouble = FIX[got.code] ? got.code : 'lost'
+    draw()
+  }
+
+  let lookedAt = 0
+  /** WHY: Orca says nothing when another tab comes to the front, so it is asked when the user comes to this panel. */
+  async function comes() {
+    if (!shown || !at || Date.now() - lookedAt < FRONT_QUIET_MS) return
+    lookedAt = Date.now()
+    const mine = turnTo
+    const { session } = await ask('front', {})
+    lookedAt = Date.now()
+    if (!shown || !session || mine !== turnTo) return
+    if (keyOf(session) === at) offer = null
+    else if (idle()) return openSubject(session, idle)
+    else offer = session
+    drawOffer()
+  }
+  node.addEventListener('pointerenter', () => void comes())
+  window.addEventListener('focus', () => void comes())
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') return clearTimeout(timer)
+    if (shown) void refresh()
+  })
+
+  let hideTimer = null
+  function closePop(back = false) {
+    if (!open) return
+    const { anchor } = open
+    open = null
+    pop.classList.remove('open')
+    clearTimeout(hideTimer)
+    hideTimer = setTimeout(
+      () => {
+        pop.hidden = true
+        pop.replaceChildren()
+      },
+      calm() ? 0 : MOVE_MS,
+    )
+    if (back) (anchor?.isConnected ? anchor : input).focus({ preventScroll: true })
+    drawBar()
+    drawStrip()
+    who.setAttribute('aria-expanded', 'false')
+  }
+  function placePop() {
+    if (!open) return
+    const under = open.kind === 'chats' ? strip : bar
+    pop.style.bottom = open.kind === 'who' ? `${composer.offsetHeight + 6}px` : ''
+    pop.style.top = open.kind === 'who' ? '' : `${under.offsetTop + under.offsetHeight - 2}px`
+  }
+  function openPop(kind, body, label, up = false) {
+    clearTimeout(hideTimer)
+    open = { kind, anchor: document.activeElement }
+    if (!pop.parentNode) main.append(pop)
+    pop.className = `popover c-pop ${up ? 'up' : 'down'} c-pop-${kind}`
+    pop.setAttribute('role', 'dialog')
+    pop.setAttribute('aria-label', label)
+    pop.replaceChildren(...body)
+    placePop()
+    pop.hidden = false
+    requestAnimationFrame(() => open?.kind === kind && pop.classList.add('open'))
+    drawBar()
+    drawStrip()
+  }
+  const togglePop = (kind, run) => (open?.kind === kind ? closePop() : void run())
+  document.addEventListener('pointerdown', (ev) => {
+    if (open && !pop.contains(ev.target) && !ev.target.closest?.('[aria-haspopup="dialog"]')) closePop()
+  })
+  node.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Escape' || ev.isComposing) return
+    if (!open) return
+    closePop(true)
+    ev.preventDefault()
+    ev.stopPropagation()
+  })
+
+  const running = () =>
+    sessions()
+      .filter((s) => !s.sessionId.startsWith('sleeping:'))
+      .toSorted((a, b) => (b.status === 'busy') - (a.status === 'busy'))
+  const about = (row) =>
+    [...chats.values()].flatMap((c) => (isRowOf(row, c.session) || row === c.session ? [c.id] : []))
+  const mark = (session, busy) => {
+    if (about(session).some(answering))
+      return el('span', { class: 'c-spin', role: 'img', 'aria-label': t.answering })
+    return busy && el('span', { class: 'status-dot working', role: 'img', 'aria-label': t.working })
+  }
+  const news = (session) => about(session).some((id) => wait.has(id) && !answering(id))
+  const titleOf = (session, title) =>
+    el(
+      'span',
+      { class: `c-item-title${news(session) ? ' c-news' : ''}`, title: news(session) ? t.unread : null },
+      title,
+    )
+  function sessionRow(r) {
+    const on = Boolean(subject()) && isRowOf(r, subject().session)
+    const busy = r.status === 'busy'
+    return el(
+      'button',
+      {
+        class: `c-item${on ? ' on' : ''}`,
+        key: `${r.seenRef} ${r.sessionId}`,
+        type: 'button',
+        title: r.title,
+        'aria-current': on ? 'true' : null,
+        onclick: () => void askAbout(r),
+      },
+      familyBadge(r.family, r.account),
+      titleOf(r, r.title || r.label),
+      mark(r, busy),
+      el('span', { class: 'c-item-side' }, r.account),
+    )
+  }
+  const endedRow = (s) =>
+    el(
+      'button',
+      {
+        class: `c-item${at === keyOf(s) ? ' on' : ''}`,
+        key: keyOf(s),
+        type: 'button',
+        title: s.title,
+        onclick: () => void openSubject(s),
+      },
+      familyBadge(s.family, s.account),
+      titleOf(s, s.title),
+      mark(s, false),
+      el('span', { class: 'c-item-side' }, s.accountLabel),
+    )
+  const sessionLists = () => {
+    const now = running()
+    const past = ended()
+    return [
+      ...(now.length
+        ? [el('div', { class: 'c-list-h', key: 'running' }, t.running), ...now.map(sessionRow)]
+        : []),
+      ...(past.length
+        ? [el('div', { class: 'c-list-h', key: 'ended' }, t.ended), ...past.map(endedRow)]
+        : []),
+    ]
+  }
+  async function openSubjects() {
+    if (wide()) return
+    const was = open
+    await readEnded()
+    if (!shown || wide() || open !== was) return
+    openPop('subjects', sessionLists(), t.chooseSession)
+  }
+  function drawRail() {
+    morph(rail, el('nav', { class: 'c-rail' }, wide() ? sessionLists() : null))
+    rail.setAttribute('aria-label', t.chooseSession)
+  }
+
+  let removing = ''
+  let removeError = ''
+  function chatRows() {
+    const sub = subject()
+    const rows = chatsOf(at)
+    return [
+      el('div', { class: 'c-list-h' }, t.allChats),
+      ...(rows.length ? [] : [el('p', { class: 'c-none' }, t.noChats)]),
+      ...rows.map((c) => {
+        const isOpen = sub.tabs.includes(c.id)
+        return el(
+          'div',
+          { class: 'c-kept', key: c.id },
+          el(
+            'div',
+            { class: `c-kept-row${sub.on === c.id ? ' on' : ''}` },
+            el(
+              'button',
+              {
+                class: 'c-item',
+                type: 'button',
+                title: c.title,
+                'aria-current': sub.on === c.id ? 'true' : null,
+                onclick: () => {
+                  if (!isOpen) sub.tabs.push(c.id)
+                  closePop()
+                  pick(c.id)
+                },
+              },
+              el('span', { class: 'c-item-title' }, c.title),
+              el(
+                'span',
+                { class: 'c-item-side' },
+                answering(c.id) ? t.answering : isOpen ? t.openMark : whenLabel(c.updatedAt),
+              ),
+            ),
+            iconButton('trash', `${t.remove}: ${c.title}`, () => askRemove(removing === c.id ? '' : c.id)),
+          ),
+          el(
+            'div',
+            { class: removing === c.id ? 'k-fold open' : 'k-fold' },
+            el(
+              'div',
+              { class: 'k-fold-in' },
+              el(
+                'div',
+                { class: 'c-sure' },
+                el('span', { role: 'status' }, (removing === c.id && removeError) || t.removeAsk),
+                el(
+                  'button',
+                  {
+                    class: 'btn btn-sm',
+                    type: 'button',
+                    key: 'no',
+                    onclick: () => askRemove(''),
+                  },
+                  t.cancel,
+                ),
+                el(
+                  'button',
+                  {
+                    class: 'btn btn-sm c-danger',
+                    type: 'button',
+                    key: 'yes',
+                    onclick: () => void remove(c.id),
+                  },
+                  t.remove,
+                ),
+              ),
+            ),
+          ),
+        )
+      }),
+    ]
+  }
+  function askRemove(id) {
+    removing = id
+    removeError = ''
+    redrawChats()
+  }
+  const redraw = (body) => {
+    const next = pop.cloneNode(false)
+    next.append(...body)
+    morph(pop, next)
+  }
+  const redrawChats = () => redraw(chatRows())
+  function openChats() {
+    removing = ''
+    void refresh().then(() => open?.kind === 'chats' && redrawChats())
+    openPop('chats', chatRows(), t.allChats)
+  }
+  async function remove(id) {
+    const got = await ask('remove', { chat: id })
+    if (!got.ok && got.code !== 'no-chat') {
+      if (removing !== id) return
+      removeError = sayAll(got)
+      if (open?.kind === 'chats') redrawChats()
+      return
+    }
+    if (removing === id) removing = ''
+    gone(id)
+    draw()
+    if (open?.kind === 'chats') redrawChats()
+  }
+
+  let listing = false
+  async function openWho() {
+    if (open?.kind === 'who') return closePop(true)
+    listing = false
+    const { session } = subject()
+    const s = current()
+    const was = open
+    const a = answerer(s)
+    const held = answerers.get(session.account)
+    // WHY: what is known soon is waited for, so the list opens at its final size.
+    const ready = Promise.all([held && !held.failed ? null : readAnswerers(session), a && readModels(a)])
+    await Promise.race([ready, new Promise((r) => setTimeout(r, MODELS_WAIT_MS))])
+    if (!shown || current() !== s || open !== was) return
+    openPop('who', whoRows(), t.who, true)
+    pop.querySelector('.c-pick.on')?.focus({ preventScroll: true })
+    who.setAttribute('aria-expanded', 'true')
+  }
+  async function readModels(a) {
+    const key = modelsKey(a)
+    const held = models.get(key)
+    if (held?.ok && !held.problem && Date.now() - held.at < MODELS_MS) return
+    const got = await ask('models', { account: a.ref })
+    if (got.ok || !held?.ok) models.set(key, { ...got, at: Date.now() })
+    if (open?.kind === 'who') drawWho()
+  }
+  const drawWho = () => redraw(whoRows())
+  function choose(next) {
+    const s = current()
+    if (next.account) {
+      pickAccount(s, next.account)
+      listing = false
+      const a = answerer(s)
+      if (a) void readModels(a)
+    } else {
+      const a = answerer(s)
+      s.choice = { ...chosen(s.choice, a), account: a.ref, service: a.service, ...next }
+    }
+    drawWho()
+    drawComposer()
+    drawThread()
+  }
+  const whyNot = (a) =>
+    ({ 'not-signed-in': t.whyLogin, 'no-safe-way': t.whyTool, 'api-unsupported': t.whyCodexApi })[
+      reasonOf(a)
+    ] ?? a.why
+  function whoRows() {
+    const s = current()
+    const { family, account } = subject().session
+    const got = answerers.get(account)
+    const now = answerer(s)
+    const row = (a) =>
+      el(
+        'button',
+        {
+          class: `c-item c-pick${a.ref === now?.ref ? ' on' : ''}`,
+          key: a.ref,
+          type: 'button',
+          role: 'radio',
+          'aria-checked': String(a.ref === now?.ref),
+          disabled: !a.canAnswer,
+          onclick: () => choose({ account: a.ref }),
+        },
+        familyBadge(a.family, a.ref),
+        el(
+          'span',
+          { class: 'c-item-title' },
+          a.label,
+          !a.canAnswer && el('span', { class: 'c-item-why' }, whyNot(a)),
+        ),
+        a.canAnswer &&
+          a.usedPercent !== undefined &&
+          el('span', { class: 'c-item-side' }, fill(t.used, { n: a.usedPercent })),
+        el('span', { class: 'c-tick', 'aria-hidden': 'true' }, a.ref === now?.ref && icon('check', 12)),
+      )
+    const all = got?.accounts ?? []
+    // WHY: ADR-0150: an API session's own tool is another service too; one that cannot answer stands with its tool.
+    const own = (a) => (a.canAnswer ? serviceOf(a) === serviceOf(got.source) : a.family === family)
+    const others = all.filter((a) => !own(a))
+    return [
+      el('div', { class: 'c-list-h', key: 'h' }, t.who),
+      got?.reason &&
+        !now &&
+        el(
+          'p',
+          { class: 'c-note warn', key: 'reason' },
+          got.reason.code === 'cannot-answer'
+            ? t.errors.choose[1]
+            : (t.errors[got.reason.code]?.[0] ?? got.reason.message),
+        ),
+      el(
+        'div',
+        { class: 'c-picks', role: 'radiogroup', 'aria-label': t.who, key: 'list' },
+        all.filter(own).map(row),
+        others.length > 0 && [
+          el('div', { class: 'c-list-h', key: 'other' }, t.otherTools),
+          el('p', { class: 'c-none', key: 'note' }, t.otherNote),
+          others.map(row),
+        ],
+      ),
+      now && modelRows(now, s),
+    ].filter(Boolean)
+  }
+  /** ADR-0150: the efforts a model can be asked with: none where its name already says one. */
+  const effortsOf = (got, model) =>
+    got?.models?.find((m) => m.id === model)?.efforts ??
+    (got?.effortInModel && model ? [] : (got?.efforts ?? []))
+  function modelRows(now, s) {
+    const got = models.get(modelsKey(now))
+    const list = got?.models ?? []
+    const efforts = effortsOf(got, now.model)
+    if (got?.ok && !got.efforts?.length && list.length < 2)
+      return el('p', { class: 'c-none c-own', key: 'own' }, t.ownModel)
+    const typed = !got?.ok || got.problem || !list.length
+    return el(
+      'div',
+      { class: 'c-model', key: 'model' },
+      el(
+        'button',
+        {
+          class: 'c-field',
+          type: 'button',
+          'aria-expanded': String(listing),
+          onclick: () => {
+            listing = !listing
+            drawWho()
+            // WHY: in a low panel the models open below what the popover shows.
+            if (listing)
+              setTimeout(() => {
+                const smooth = { block: 'nearest', behavior: calm() ? 'auto' : 'smooth' }
+                pop.querySelector('.c-models')?.scrollIntoView(smooth)
+              }, MOVE_MS + 60)
+          },
+        },
+        el('span', { class: 'c-field-name' }, t.model),
+        el(
+          'span',
+          { class: 'c-field-value' },
+          list.find((m) => m.id === now.model)?.title ?? now.model ?? t.modelDefault,
+        ),
+        el('span', { class: 'c-chev', 'aria-hidden': 'true' }, icon('chevDown', 11)),
+      ),
+      el(
+        'div',
+        { class: listing ? 'k-fold open' : 'k-fold' },
+        el(
+          'div',
+          { class: 'k-fold-in' },
+          el(
+            'div',
+            { class: 'c-models' },
+            list.map((m) =>
+              el(
+                'button',
+                {
+                  class: `c-item${m.id === now.model ? ' on' : ''}`,
+                  key: m.id,
+                  type: 'button',
+                  tabindex: listing ? null : '-1',
+                  onclick: () => {
+                    listing = false
+                    const fits = !m.efforts || m.efforts.includes(now.effort)
+                    choose({ model: m.id, ...(fits ? {} : { effort: '' }) })
+                  },
+                },
+                el('span', { class: 'c-item-title' }, m.title ?? m.id),
+                el(
+                  'span',
+                  { class: 'c-tick', 'aria-hidden': 'true' },
+                  m.id === now.model && icon('check', 12),
+                ),
+              ),
+            ),
+            typed &&
+              el('input', {
+                class: 'c-type',
+                key: 'type',
+                type: 'text',
+                placeholder: t.modelType,
+                'aria-label': t.modelType,
+                spellcheck: 'false',
+                value: chosen(s.choice, now).model ?? '',
+                tabindex: listing ? null : '-1',
+                onchange: (ev) => {
+                  const model = ev.target.value.trim()
+                  // WHY: what an unlisted model can be asked with is unknown, so an effort shown before it is not sent along.
+                  if (model) choose({ model, ...(got?.ok && !got.effortInModel ? {} : { effort: '' }) })
+                },
+              }),
+          ),
+        ),
+      ),
+      (!got || efforts.length > 0) &&
+        el(
+          'div',
+          { class: 'c-effort' },
+          el('span', { class: 'c-field-name' }, t.effort),
+          el(
+            'div',
+            { class: `c-seg${got ? '' : ' wait'}`, role: 'radiogroup', 'aria-label': t.effort },
+            efforts.map((e) =>
+              el(
+                'button',
+                {
+                  class: `c-seg-btn${e === now.effort ? ' on' : ''}`,
+                  key: e,
+                  type: 'button',
+                  role: 'radio',
+                  'aria-checked': String(e === now.effort),
+                  onclick: () => choose({ effort: e }),
+                },
+                t[e] ?? e,
+              ),
+            ),
+          ),
+        ),
+    )
+  }
+
+  async function copyAnswer(s, turn) {
+    const got = await ask('copy', { chat: s.id, turn: turn.id })
+    // WHY: an answer that could not be saved is only here.
+    const done = got.copied || (await copyText(turn.answer))
+    s.copied = turn.id
+    s.copyFailed = !done
+    drawThread()
+    setTimeout(() => {
+      if (s.copied !== turn.id) return
+      s.copied = null
+      if (current() === s) drawThread()
+    }, SAID_MS)
+  }
+
+  /** ADR-0150: a row of the panel's lists, or the conversation being read: its side chats, whatever is in front in Orca. */
+  async function askAbout(row) {
+    const mine = ++turnTo
+    const { session } = row.seenRef
+      ? await ask('session', { ref: row.seenRef, sessionId: row.sessionId })
+      : {}
+    if (mine !== turnTo) return
+    if (session) return openSubject(session)
+    const { account, sessionId, family, title } = row
+    return openSubject({ account, sessionId, family, title, accountLabel: row.accountLabel || account })
+  }
+
+  if (typeof ResizeObserver === 'function') {
+    let was = false
+    new ResizeObserver(() => {
+      if (!shown || was === wide()) return
+      was = wide()
+      // WHY: only the list of sessions has another place when the panel is wide; the rest stays open while it changes size.
+      if (open?.kind === 'subjects') closePop()
+      if (was) void readEnded().then(drawRail)
+      drawRail()
+    }).observe(node)
+    // WHY: a sidebar made narrower, or a taller box below, must not push the end of the answer out of sight.
+    new ResizeObserver(() => {
+      if (thread._of?.stick) thread.scrollTop = thread.scrollHeight
+      placePop()
+      follow(true)
+    }).observe(thread)
+  }
+
+  return {
+    node,
+    progress,
+    lost(ids) {
+      for (const id of ids) {
+        early.delete(id)
+        owed.add(id)
+        void load(id)
+      }
+    },
+    sessionsChanged() {
+      if (!shown || trouble) return
+      drawBar()
+      drawRail()
+      if (!at && !looking) drawThread()
+      if (open?.kind === 'subjects') redraw(sessionLists())
+    },
+    show(row) {
+      const first = !shown
+      shown = true
+      node.hidden = false
+      if (first && !at) looking = true
+      // WHY: a hidden strip loses its place, so it is found again.
+      if (first) strip._tab = null
+      draw()
+      tellBadge()
+      if (first && wide()) void readEnded().then(drawRail)
+      return row ? askAbout(row) : start()
+    },
+    hide() {
+      shown = false
+      closePop()
+      node.hidden = true
+      tellBadge()
+      clearTimeout(timer)
+      timer = null
+    },
+    /** WHY: an answer that came while this panel was closed is marked on the tab without opening it. */
+    wake: () => (wait.size ? readEnded() : null),
+  }
+}

@@ -116,7 +116,13 @@ export function frontOf(snap, terminals) {
   // WHY: a status that names no agent is one that has ended; no status at all leaves it to sideby's own listing.
   const agent = tab.agentStatus ? (tab.agentStatus.agentType ?? '') : undefined
   const state = tab.agentStatus?.state
-  if (tab.viewMode === 'chat' || tab.parentLayout?.chatLeafId) return { kind: 'chat', agent }
+  // WHY: `pane` says whose Chat this is; nothing is typed there.
+  if (tab.viewMode === 'chat' || tab.parentLayout?.chatLeafId)
+    return {
+      kind: 'chat',
+      agent,
+      ...(tab.isActive === true && typeof tab.terminal === 'string' ? { pane: tab.terminal } : {}),
+    }
   const shown = tab.parentLayout && tab.isActive === true && (tab.viewMode ?? 'terminal') === 'terminal'
   if (!shown || typeof tab.terminal !== 'string' || !terminals.includes(tab.terminal))
     return { kind: 'other' }

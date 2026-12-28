@@ -1,0 +1,186 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sideby/sidechat-accounts.json",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "accounts"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "accounts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "ref",
+          "label",
+          "family",
+          "familyTitle",
+          "canAnswer"
+        ],
+        "properties": {
+          "ref": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "family": {
+            "type": "string"
+          },
+          "familyTitle": {
+            "type": "string"
+          },
+          "canAnswer": {
+            "type": "boolean"
+          },
+          "why": {
+            "type": "string",
+            "description": "Why it cannot answer."
+          },
+          "code": {
+            "type": "string",
+            "description": "`why` as a code: not-signed-in, no-safe-way or api-unsupported."
+          },
+          "command": {
+            "type": "string",
+            "description": "The command after which it can answer, where one does it."
+          },
+          "api": {
+            "type": "boolean",
+            "description": "It uses its own key and address."
+          },
+          "fullUntil": {
+            "type": "string",
+            "description": "While its quota is used up: when it can be used again."
+          },
+          "usedPercent": {
+            "type": "integer"
+          },
+          "model": {
+            "type": "string"
+          },
+          "effort": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "source": {
+      "type": "object",
+      "required": [
+        "ref",
+        "family",
+        "familyTitle",
+        "api",
+        "known"
+      ],
+      "properties": {
+        "ref": {
+          "type": "string"
+        },
+        "family": {
+          "type": "string"
+        },
+        "familyTitle": {
+          "type": "string"
+        },
+        "api": {
+          "type": "boolean",
+          "description": "It uses its own key and address."
+        },
+        "known": {
+          "type": "boolean",
+          "description": "False when the Account is gone, so its service is not known."
+        }
+      },
+      "description": "With --session-account: the service that sees the session already."
+    },
+    "next": {
+      "type": "string",
+      "description": "The Account the next question goes to: of the same service as the session. Absent when the user has to choose."
+    },
+    "reason": {
+      "type": "object",
+      "required": [
+        "code",
+        "message"
+      ],
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    },
+    "_notice": {
+      "type": "object",
+      "properties": {
+        "update": {
+          "type": "object",
+          "required": [
+            "current",
+            "latest",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "current": {
+              "type": "string"
+            },
+            "latest": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "Run it after the user agrees: it shows the plan and exits 10; then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        },
+        "skill": {
+          "type": "object",
+          "required": [
+            "installed",
+            "current",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "installed": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The skill's version; null when it has none."
+            },
+            "current": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "`sideby update`, which updates the skill with sideby: run it after the user agrees; it shows the plan and exits 10, then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "description": "Not the answer to the task: mention it briefly afterwards and offer to update."
+    }
+  },
+  "title": "sideby sidechat accounts --json"
+}

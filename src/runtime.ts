@@ -638,7 +638,17 @@ export interface Runtime {
     ref: string,
     userArgs: readonly string[],
     command: 'run' | 'login',
-    opts?: { aiTask?: boolean; ignoreNetwork?: boolean; unattended?: boolean; replaceIfRemoved?: boolean },
+    opts?: {
+      aiTask?: boolean
+      /**
+       * ADR-0150: one headless answer to a side question. Only `userArgs` and the Family's own defaults reach the Host:
+       * no configured arguments, mods or session hooks. Network Guard still decides whether it may start.
+       */
+      sideAnswer?: boolean
+      ignoreNetwork?: boolean
+      unattended?: boolean
+      replaceIfRemoved?: boolean
+    },
   ): Promise<PreparedLaunch>
   /** Network Guard's state (spec §3.35): the cached result per address, or with `check` one request per address. */
   networkStatus(opts?: { check?: boolean }): Promise<NetworkOverview>
@@ -3201,6 +3211,21 @@ export async function createRuntime(
             )
           }
         }
+      }
+      if (opts.sideAnswer) {
+        const p = await prepareLaunch({
+          ...inputs,
+          familyArgs: [],
+          accountArgs: [],
+          userArgs,
+          title: false,
+          ...(config.claude?.apiBetasOff === true ? { apiBetasOff: true } : {}),
+          label: launchLabel(ref, inputs.account, all),
+          baseEnv: env,
+          bus,
+        })
+        await sessionReady(p, false, {})
+        return p
       }
       const p = await prepareLaunch({
         ...inputs,

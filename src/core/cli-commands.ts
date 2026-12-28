@@ -677,6 +677,17 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     example: 'sideby send cc008 "the build is green"',
   },
   {
+    id: 'sidechat',
+    group: 'sessions',
+    usage: 'sideby sidechat ask <session> "<question>"',
+    help: 'ask about a session while it works, without interrupting it: another of your accounts answers from its record (also list, show, stop, remove, accounts, models)',
+    summary: {
+      en: 'Ask about a session without interrupting it',
+      zh: '问一问正在跑的会话，不打断它',
+    },
+    example: 'sideby sidechat ask 61230c3d "what is it doing now?"',
+  },
+  {
     id: 'messages',
     group: 'sessions',
     usage: 'sideby messages [--to <account|session>]',

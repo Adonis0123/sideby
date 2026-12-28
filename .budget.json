@@ -1,11 +1,12 @@
 {
   "comments": {
-    "total": 9790,
+    "total": 9785,
     "files": {
       "mods/claude/hooks/register.js": 24,
       "mods/claude/hooks/register.test.ts": 16,
       "mods/orca/panel/app.js": 1,
-      "mods/orca/panel/skills.js": 1,
+      "mods/orca/panel/skills.js": 2,
+      "mods/orca/src/front.mjs": 1,
       "mods/orca/src/worker.mjs": 2,
       "scripts/check-families.ts": 3,
       "scripts/chrome.test.ts": 1,
@@ -169,7 +170,7 @@
       "src/core/orca-launch-link.ts": 1,
       "src/core/orca-open.test.ts": 2,
       "src/core/orca-open.ts": 7,
-      "src/core/orca-plugin.ts": 2,
+      "src/core/orca-plugin-catalog.test.ts": 1,
       "src/core/orca-shim.ts": 2,
       "src/core/orca-type.ts": 1,
       "src/core/paths.ts": 2,
@@ -216,6 +217,7 @@
       "src/core/share-modes.ts": 11,
       "src/core/shell-init.ts": 39,
       "src/core/shell-setup.ts": 14,
+      "src/core/sidechat-safety.test.ts": 1,
       "src/core/skill-check.test.ts": 2,
       "src/core/skill-check.ts": 36,
       "src/core/skill-delivery.test.ts": 1,
@@ -258,7 +260,7 @@
       "src/core/update.ts": 182,
       "src/core/usage-days.ts": 8,
       "src/core/version.ts": 16,
-      "src/core/windows-dirs.ts": 7,
+      "src/core/windows-dirs.ts": 5,
       "src/desktop/app.test.ts": 12,
       "src/desktop/app.ts": 30,
       "src/desktop/icon.ts": 19,
@@ -291,7 +293,7 @@
       "src/families/claude/quota-cache.test.ts": 3,
       "src/families/claude/quota-cache.ts": 30,
       "src/families/claude/quota-fetch.test.ts": 10,
-      "src/families/claude/quota-fetch.ts": 30,
+      "src/families/claude/quota-fetch.ts": 26,
       "src/families/claude/quota.ts": 3,
       "src/families/claude/session-files.test.ts": 1,
       "src/families/claude/session-files.ts": 16,
@@ -390,7 +392,7 @@
       "src/panel/background.ts": 45,
       "src/panel/changes.test.ts": 3,
       "src/panel/changes.ts": 28,
-      "src/panel/client/main.ts": 791,
+      "src/panel/client/main.ts": 789,
       "src/panel/handler.ts": 353,
       "src/panel/history.test.ts": 2,
       "src/panel/i18n.ts": 3,
@@ -399,7 +401,7 @@
       "src/panel/orca.test.ts": 2,
       "src/panel/orca.ts": 22,
       "src/panel/page-logic.test.ts": 98,
-      "src/panel/page-logic.ts": 479,
+      "src/panel/page-logic.ts": 478,
       "src/panel/page-script-scope.test.ts": 12,
       "src/panel/page-script.ts": 1,
       "src/panel/page-styles.ts": 158,
@@ -408,6 +410,7 @@
       "src/panel/send.test.ts": 14,
       "src/panel/server.ts": 21,
       "src/panel/sessions.test.ts": 6,
+      "src/panel/sidechat-client.test.ts": 1,
       "src/panel/theme.ts": 51,
       "src/panel/unattended.test.ts": 17,
       "src/plugins/account-script.ts": 9,
@@ -424,7 +427,7 @@
       "src/quota/statusline-tap.test.ts": 3,
       "src/quota/statusline-tap.ts": 15,
       "src/runtime.test.ts": 5,
-      "src/runtime.ts": 325,
+      "src/runtime.ts": 326,
       "src/speed/grok-line.ts": 11,
       "src/types.ts": 296,
       "src/unattended/attended.test.ts": 29,
@@ -436,7 +439,7 @@
     }
   },
   "tests": {
-    "total": 1474,
+    "total": 1551,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 4,
@@ -446,6 +449,7 @@
       "scripts/leak-check.test.ts": 1,
       "scripts/local.test.ts": 7,
       "scripts/manifest.test.ts": 1,
+      "scripts/orca-catalog.test.ts": 1,
       "scripts/orca-plugin-move.test.ts": 1,
       "scripts/release.test.ts": 3,
       "src/agy/statusline.test.ts": 4,
@@ -473,6 +477,7 @@
       "src/cli/remote-control-cli.test.ts": 3,
       "src/cli/resume-handoff.test.ts": 2,
       "src/cli/sessions-open-run.test.ts": 4,
+      "src/cli/sidechat-cli.test.ts": 2,
       "src/cli/skill-coverage.test.ts": 5,
       "src/cli/skills-cli.test.ts": 4,
       "src/cli/trust-cli.test.ts": 2,
@@ -536,6 +541,7 @@
       "src/core/orca-chat-launch.test.ts": 6,
       "src/core/orca-launch-link.test.ts": 2,
       "src/core/orca-open.test.ts": 2,
+      "src/core/orca-plugin-catalog.test.ts": 8,
       "src/core/orca-shim.test.ts": 3,
       "src/core/orca-terminals.test.ts": 2,
       "src/core/pending-urgent.test.ts": 1,
@@ -563,6 +569,9 @@
       "src/core/session-status.test.ts": 5,
       "src/core/share-modes.test.ts": 15,
       "src/core/shell-setup.test.ts": 3,
+      "src/core/sidechat-excerpt.test.ts": 3,
+      "src/core/sidechat-safety.test.ts": 29,
+      "src/core/sidechat.test.ts": 5,
       "src/core/skill-check.test.ts": 5,
       "src/core/skill-delivery.test.ts": 3,
       "src/core/skill-list.test.ts": 5,
@@ -646,12 +655,14 @@
       "src/panel/network-page.test.ts": 4,
       "src/panel/open-bridge.test.ts": 4,
       "src/panel/orca.test.ts": 3,
-      "src/panel/page-logic.test.ts": 109,
+      "src/panel/page-logic.test.ts": 111,
       "src/panel/page-script-scope.test.ts": 3,
       "src/panel/panel.test.ts": 45,
       "src/panel/portal-refresh.test.ts": 2,
       "src/panel/send.test.ts": 7,
       "src/panel/sessions.test.ts": 5,
+      "src/panel/sidechat-client.test.ts": 11,
+      "src/panel/sidechat.test.ts": 16,
       "src/panel/unattended.test.ts": 7,
       "src/plugins/check.test.ts": 8,
       "src/plugins/plugins.test.ts": 15,
@@ -1109,6 +1120,90 @@
         "reason": "fails before the change: a start that names a model was sent to an account whose own window for that model is used up (ADR-0145)",
         "from": 1473,
         "to": 1474
+      },
+      {
+        "date": "2026-12-27",
+        "reason": "ADR-0150 side chats: excerpt caps and fence, the no-write proof, the store across processes, rewritten answers and event order, CLI shapes and exit codes (assigned in the lane's acceptance)",
+        "from": 1474,
+        "to": 1482
+      },
+      {
+        "date": "2026-12-27",
+        "reason": "Side chats, each reproduces a reviewed bug by failing first: keys in the prompt, answering Account and API limits, confirmed Bring Back, removal, pruning, unsaved and oversized answers, the answer limit and close, Antigravity and Grok records",
+        "from": 1482,
+        "to": 1491
+      },
+      {
+        "date": "2026-12-27",
+        "reason": "Side Chat re-review: five tests, each fails without its fix (a message sent to a session the user did not confirm, a Host started for a removed chat, a second answer or a lost one after an unreadable file, one process taking over another's answer, injected text sent as the user's)",
+        "from": 1491,
+        "to": 1496
+      },
+      {
+        "date": "2026-12-27",
+        "reason": "Side Chat panel helpers and stripSecrets slowdown (pure logic, failing first); two review findings reproduced failing first (a foreign Handoff chain, an unreadable chat at start); one Orca plugin: moving between the two copies writes and removes data (ADR-0152)",
+        "from": 1496,
+        "to": 1508
+      },
+      {
+        "date": "2026-12-27",
+        "reason": "sidechat routes: a page gets every piece of an answer once and never mistakes an unreadable chat for a deleted one; pure stream and tab helpers callable without rendering",
+        "from": 1508,
+        "to": 1512
+      },
+      {
+        "date": "2026-12-27",
+        "reason": "bridge: two side answers at once share the event budget instead of one standing still (reproduced failing first)",
+        "from": 1512,
+        "to": 1513
+      },
+      {
+        "date": "2026-12-27",
+        "reason": "Side Chat round 2: review findings reproduced failing first (a confirm sent twice, a late response, a restart of the Panel, a read-only Panel starting a Host) and the core's additive fields",
+        "from": 1513,
+        "to": 1522
+      },
+      {
+        "date": "2026-12-27",
+        "reason": "Side chat: a brought-back message never goes to another Account's session after two Handoffs of one id, and the bridge passes the once-only request id (both failing first)",
+        "from": 1522,
+        "to": 1524
+      },
+      {
+        "date": "2026-12-27",
+        "reason": "Side Chat's four rules: each new test fails on the code before it (a message sent twice, an answer sent to another session, a session shown to another company, two tabs for one chat); pure decisions of the page callable without rendering",
+        "from": 1524,
+        "to": 1528
+      },
+      {
+        "date": "2026-12-27",
+        "reason": "two reviews of Side Chat: each new test reproduces a finding by failing first (a message sent twice or after it was called off, a damaged record taken for a success, text left behind after a removal, a question sent to another service, a Stop of another question, a plugin install nobody approved)",
+        "from": 1528,
+        "to": 1542
+      },
+      {
+        "date": "2026-12-27",
+        "reason": "round 3 of the Side Chat reviews: each new test reproduces a finding by failing first (a second message beside an unknown one, a foreign file deleted by the cleanup, a question answered by another service or model than the one shown, an older answer served as the newest)",
+        "from": 1542,
+        "to": 1548
+      },
+      {
+        "date": "2026-12-27",
+        "reason": "two unknown messages of one side chat blocked each other for good: the test fails before the fix",
+        "from": 1548,
+        "to": 1549
+      },
+      {
+        "date": "2026-12-28",
+        "reason": "each reproduces a finding of the side chat review by failing first (ADR-0150)",
+        "from": 1538,
+        "to": 1547
+      },
+      {
+        "date": "2026-12-28",
+        "reason": "each reproduces a finding of the second side chat review by failing first (ADR-0150)",
+        "from": 1547,
+        "to": 1551
       }
     ]
   },

@@ -5,6 +5,7 @@ import { dirname, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { BUILTIN_LOGOS } from '../src/families/logos.ts'
 import {
+  applySideProgress,
   categoryOrder,
   dateFormatter,
   findSkills,
@@ -19,6 +20,7 @@ import {
   newSkills,
   panelLang,
   rowSkills,
+  sidePhase,
   sortSessions,
   steadyOrder,
   tailInView,
@@ -47,6 +49,8 @@ const HELPERS = [
   newSkills,
   panelLang,
   rowSkills,
+  applySideProgress,
+  sidePhase,
 ]
 
 function stripStandaloneComments(src: string): string {

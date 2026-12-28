@@ -296,6 +296,11 @@ class FakeElement extends FakeNode {
       cur = cur.parentNode
     }
   }
+  cloneNode() {
+    const copy = new FakeElement(this.tagName)
+    for (const { name, value } of this.attributes) copy.setAttribute(name, value)
+    return copy
+  }
   contains(node) {
     let cur = node
     while (cur) {
@@ -331,11 +336,18 @@ class FakeElement extends FakeNode {
   getBoundingClientRect() {
     return { left: 10, top: 10, right: 110, bottom: 38, width: 100, height: 28 }
   }
+  after(node) {
+    this.parentNode.insertBefore(node, this.nextSibling)
+  }
   focus() {}
   scrollIntoView() {}
+  scrollTo() {}
+  getAnimations() {
+    return []
+  }
 }
 
-async function mountPanel(requestHandler) {
+async function mountPanel(requestHandler, itsStorage, slowMs = 0) {
   const clock = makeFakeClock()
   const intervals = []
   const heard = new Map()
@@ -353,6 +365,7 @@ async function mountPanel(requestHandler) {
     clearInterval: globalThis.clearInterval,
     ResizeObserver: globalThis.ResizeObserver,
     MutationObserver: globalThis.MutationObserver,
+    matchMedia: globalThis.matchMedia,
   }
 
   const root = new FakeElement('div')
@@ -404,7 +417,7 @@ async function mountPanel(requestHandler) {
     matchMedia: () => ({ matches: false, addEventListener() {} }),
     getSelection: () => '',
   }
-  globalThis.localStorage = {
+  globalThis.localStorage = itsStorage ?? {
     getItem: (k) => (storage.has(k) ? storage.get(k) : null),
     setItem: (k, v) => storage.set(k, String(v)),
   }
@@ -420,6 +433,7 @@ async function mountPanel(requestHandler) {
   globalThis.clearInterval = (id) => clock.clearTimeout(id)
   globalThis.ResizeObserver = undefined
   globalThis.MutationObserver = undefined
+  globalThis.matchMedia = () => ({ matches: true, addEventListener() {} })
 
   globalThis.orca = {
     locale: 'en',
@@ -441,7 +455,15 @@ async function mountPanel(requestHandler) {
     }
   }
 
-  await import(`../panel/app.js?case=${++caseSeq}`)
+  const started = import(`../panel/app.js?case=${++caseSeq}`)
+  // WHY: the panel waits for its settings before it draws anything.
+  let up = !slowMs
+  void started.finally(() => (up = true)).catch(() => {})
+  while (!up) {
+    await new Promise((r) => setImmediate(r))
+    clock.advance(slowMs)
+  }
+  await started
   await flushMicrotasks(12)
   return { root, clock, heard, docListeners, windowListeners }
 }
@@ -952,5 +974,669 @@ test('taking a skill out of "Only when you call it" names only the AIs that see 
     assert.doesNotMatch(said, not)
     activeCleanup()
     activeCleanup = null
+  }
+})
+
+const SIDE_ACCOUNTS = {
+  ok: true,
+  source: { ref: 'claude:main', family: 'claude', familyTitle: 'Claude Code', api: false, known: true },
+  next: 'claude:main',
+  accounts: ['claude:main', 'grok:main'].map((ref) => ({
+    ref,
+    label: ref,
+    family: ref.split(':')[0],
+    canAnswer: true,
+  })),
+}
+const SIDE_SESSION = { account: 'claude:main', accountLabel: 'claude:main', family: 'claude', sessionId: 's' }
+const sideTurn = (more) => ({
+  id: 't1',
+  question: 'why?',
+  askedAt: '1',
+  status: 'answering',
+  answer: '',
+  ...more,
+})
+/** ADR-0150: the Side chat tab on a running session; `replies` answer its requests, `asked` keeps them. */
+async function mountSide(replies, kept, { storage, saves = [], slowMs } = {}) {
+  const base = makeBaseResponses()
+  const asked = []
+  const chat = { id: 'c1', title: 'why?', session: SIDE_SESSION, status: 'answering' }
+  const all = {
+    front: () => ({ session: SIDE_SESSION }),
+    list: () => ({ ok: true, chats: [] }),
+    accounts: () => SIDE_ACCOUNTS,
+    models: () => ({ ok: true, models: [] }),
+    ask: () => ({ ok: true, chat, turn: sideTurn() }),
+    ...replies,
+  }
+  let prefs = kept
+  const panel = await mountPanel(
+    async (method, params) => {
+      if (method === 'prefs.load') return { prefs: await prefs }
+      if (method === 'prefs.save') {
+        const next = JSON.parse(JSON.stringify(params.prefs))
+        saves.push(next)
+        prefs = next
+        return { ok: true }
+      }
+      if (!method.startsWith('sidechat.')) return base[method] ?? { ok: true }
+      const name = method.slice(9)
+      asked.push([name, params])
+      return all[name]?.(name === 'show' ? { ...chat, ...params } : chat) ?? { ok: false, code: 'lost' }
+    },
+    storage,
+    slowMs,
+  )
+  const tick = () => flushMicrotasks(40)
+  panel.root.querySelectorAll('.sb-seg-btn')[3].click()
+  await tick()
+  const go = () => panel.root.querySelector('.c-go').click()
+  return {
+    ...panel,
+    answers: all,
+    tick,
+    go,
+    prefs: () => prefs,
+    of: (name) => asked.filter(([n]) => n === name).map(([, p]) => p),
+    input: panel.root.querySelector('.c-input'),
+    send: async (text) => {
+      const input = panel.root.querySelector('.c-input')
+      input.value = text
+      for (const fn of input.listeners.get('input')) fn({ target: input })
+      go()
+      await tick()
+    },
+    wait: async (ms) => {
+      for (let t = 0; t < ms; t += 100) {
+        panel.clock.advance(100)
+        await flushMicrotasks(10)
+      }
+    },
+  }
+}
+
+test('a question goes to the account on screen, and nowhere when the accounts could not be read again (ADR-0150)', async () => {
+  let reads = 0
+  const done = sideTurn({ status: 'done', answer: 'whole' })
+  const side = await mountSide({
+    accounts: () => (reads++ ? { ok: false, code: 'lost' } : SIDE_ACCOUNTS),
+    ask: (chat) => ({ ok: true, chat, turn: done }),
+  })
+  assert.match(side.root.querySelector('.c-who').textContent, /claude:main/)
+  await side.send('why?')
+  const asked = () => side.of('ask').map((p) => p.account)
+  assert.deepEqual(asked(), ['claude:main'])
+  assert.deepEqual(side.of('accounts')[0], { family: 'claude', for: 'claude:main' })
+  await side.send('and then?')
+  assert.deepEqual(asked(), ['claude:main'])
+  assert.equal(side.input.value, 'and then?')
+  assert.ok(side.root.querySelector('.c-err'))
+})
+
+test('a session whose service has nobody to answer is asked about only by the account the user then picks (ADR-0150)', async () => {
+  const session = { ...SIDE_SESSION, account: 'claude:api', accountLabel: 'api' }
+  const source = { ...SIDE_ACCOUNTS.source, ref: 'claude:api', api: true }
+  const { next: _, ...rest } = SIDE_ACCOUNTS
+  const side = await mountSide({
+    front: () => ({ session }),
+    accounts: () => ({ ...rest, source, reason: { code: 'cannot-answer', message: 'x' } }),
+    ask: () => ({ ok: false, code: 'timeout' }),
+  })
+  await side.send('why?')
+  assert.equal(side.of('ask').length, 0)
+  assert.match(side.root.querySelector('.c-err').textContent, /Choose who answers/)
+  side.root.querySelector('.c-who').click()
+  await side.wait(300)
+  side.root
+    .querySelectorAll('.c-pick')
+    .find((x) => x.textContent.includes('claude:main'))
+    .click()
+  await side.tick()
+  assert.equal(side.root.querySelector('.c-vendor').hidden, false)
+  await side.send('why?')
+  assert.deepEqual(
+    side.of('ask').map((p) => p.account),
+    ['claude:main'],
+  )
+  assert.deepEqual(side.prefs().sideWho, { 'api claude:api': 'claude:main' })
+})
+
+test('Stop names the question on screen, and a chat that went on elsewhere is shown as it is (ADR-0150)', async () => {
+  const later = sideTurn({ id: 't2', question: 'and now?', askedAt: '2', answer: 'It' })
+  const side = await mountSide({
+    stop: (chat) => ({
+      ok: true,
+      stopped: false,
+      chat: { ...chat, turns: [sideTurn({ status: 'done', answer: 'whole' }), later] },
+    }),
+  })
+  await side.send('why?')
+  side.go()
+  await side.tick()
+  assert.deepEqual(side.of('stop'), [{ chat: 'c1', turn: 't1' }])
+  assert.match(side.root.querySelector('.c-thread').textContent, /and now\?/)
+  assert.equal(side.root.querySelector('.c-go').disabled, false)
+  assert.equal(side.root.querySelector('.c-go').classList.contains('busy'), true)
+})
+
+test('a chat the list brought before its question was answered for stays one tab with one answer (ADR-0150)', async () => {
+  const late = deferred()
+  const held = {
+    id: 'c1',
+    title: 'why?',
+    session: SIDE_SESSION,
+    status: 'answering',
+    questions: 1,
+    turn: 't1',
+  }
+  let there = false
+  const side = await mountSide({
+    ask: () => late.promise,
+    list: () => ({ ok: true, chats: there ? [{ ...held, updatedAt: '1' }] : [] }),
+    show: () => ({ ok: true, events: true, chat: { ...held, turns: [sideTurn({ answer: 'It runs' })] } }),
+  })
+  await side.send('why?')
+  there = true
+  side.root.querySelector('[data-all]').click()
+  await side.tick()
+  side.root.querySelector('.c-kept .c-item').click()
+  await side.tick()
+  assert.equal(side.root.querySelectorAll('.c-tab').length, 2)
+  late.resolve({ ok: true, chat: held, turn: sideTurn() })
+  await side.tick()
+  assert.equal(side.root.querySelectorAll('.c-tab').length, 1)
+  assert.equal(side.root.querySelectorAll('.c-turn').length, 1)
+  assert.match(side.root.querySelector('.c-a').textContent, /It runs/)
+  assert.equal(side.of('show').length, 1)
+})
+
+test('an answer that falls silent is read again, so its end is never missed for good (ADR-0150)', async () => {
+  const chat = { id: 'c1', title: 'why?', session: SIDE_SESSION }
+  const side = await mountSide({
+    show: () => ({
+      ok: true,
+      events: false,
+      chat: { ...chat, turns: [sideTurn({ status: 'done', answer: 'whole' })] },
+    }),
+  })
+  await side.send('why?')
+  await side.wait(60_000)
+  assert.equal(side.of('show').length, 1)
+  assert.equal(side.root.querySelector('.c-go').classList.contains('busy'), false)
+})
+
+test('an account that became another service while it was read again gets nothing before the user asks again (ADR-0150)', async () => {
+  const late = deferred()
+  const own = { ref: 'claude:main', api: true }
+  const now = {
+    ...SIDE_ACCOUNTS,
+    source: { ...SIDE_ACCOUNTS.source, ...own },
+    accounts: SIDE_ACCOUNTS.accounts.map((a) => (a.ref === own.ref ? { ...a, ...own } : a)),
+  }
+  let reads = 0
+  const side = await mountSide({
+    accounts: () => (reads++ === 1 ? late.promise : reads > 1 ? now : SIDE_ACCOUNTS),
+    ask: (chat) => ({ ok: true, chat, turn: sideTurn({ status: 'done', answer: 'whole' }) }),
+  })
+  await side.send('why?')
+  assert.equal(side.of('ask').length, 1)
+  await side.send('and then?')
+  assert.equal(side.of('ask').length, 1)
+  late.resolve(now)
+  await side.tick()
+  assert.equal(side.of('ask').length, 1)
+  assert.equal(side.input.value, 'and then?')
+  assert.ok(side.root.querySelector('.c-err'))
+  side.go()
+  await side.tick()
+  assert.equal(side.of('ask').length, 2)
+})
+
+test('the Stop of a question asked elsewhere works after the one before it was stopped (ADR-0150)', async () => {
+  const later = sideTurn({ id: 't2', question: 'and now?', askedAt: '2', answer: 'It' })
+  const side = await mountSide({
+    stop: () => ({ ok: true, stopped: true }),
+    show: (chat) => ({
+      ok: true,
+      events: false,
+      chat: { ...chat, turns: [sideTurn({ status: 'stopped', answer: 'half' }), later] },
+    }),
+  })
+  await side.send('why?')
+  side.go()
+  await side.tick()
+  assert.equal(side.root.querySelector('.c-go').disabled, true)
+  await side.wait(14_000)
+  assert.match(side.root.querySelector('.c-thread').textContent, /and now\?/)
+  assert.equal(side.root.querySelector('.c-go').disabled, false)
+  assert.equal(side.root.querySelector('.c-go').title, 'Stop')
+  assert.equal(side.of('stop').length, 1)
+  side.go()
+  await side.tick()
+  assert.deepEqual(side.of('stop').at(-1), { chat: 'c1', turn: 't2' })
+})
+
+test('settings that come late are not written over, neither in the worker nor in the storage the next panel reads (ADR-0150)', async () => {
+  const late = deferred()
+  const saves = []
+  const stored = []
+  const storage = { getItem: (k) => (k.includes('lang') ? 'en' : null), setItem: (k) => stored.push(k) }
+  const side = await mountSide({}, late.promise, { storage, saves, slowMs: 900 })
+  late.resolve({ since: '7d' })
+  await side.tick()
+  side.root.querySelectorAll('.sb-seg-btn')[0].click()
+  await side.tick()
+  assert.deepEqual([saves, stored], [[], []])
+})
+
+test('a question that was stopped before it was asked is not asked (ADR-0150)', async () => {
+  const late = deferred()
+  const side = await mountSide({ accounts: () => late.promise })
+  await side.send('why?')
+  side.go()
+  assert.equal(side.input.value, 'why?')
+  late.resolve(SIDE_ACCOUNTS)
+  await side.tick()
+  assert.equal(side.of('ask').length, 0)
+  assert.equal(side.root.querySelector('.c-go').disabled, false)
+  side.go()
+  await side.tick()
+  assert.equal(side.of('ask').length, 1)
+})
+
+test('without accounts to read a question is kept and the reason is shown (ADR-0150)', async () => {
+  const side = await mountSide({ accounts: () => ({ ok: false, code: 'no-answer' }) })
+  await side.send('why?')
+  assert.equal(side.of('ask').length, 0)
+  assert.equal(side.input.value, 'why?')
+  assert.ok(side.root.querySelector('.c-err'))
+})
+
+test('an answer whose bridge ended is read until its end is known, or the user is told (ADR-0150)', async () => {
+  let shows = []
+  const chat = { id: 'c1', title: 'why?', session: SIDE_SESSION }
+  const got = (more) => ({ ok: true, events: false, chat: { ...chat, turns: [sideTurn(more)] } })
+  const lose = async () => {
+    const side = await mountSide({ show: () => shows.shift() ?? { ok: false, code: 'lost' } })
+    await side.send('why?')
+    side.heard.get('sidechat.lost')({ chats: ['c1'] })
+    return side
+  }
+  shows = [{ ok: false, code: 'lost' }, got(), got({ status: 'done', answer: 'whole' })]
+  const back = await lose()
+  await back.wait(5_000)
+  assert.equal(back.root.querySelector('.c-go').classList.contains('busy'), false)
+  activeCleanup()
+  const side = await lose()
+  await side.wait(60_000)
+  const reads = side.of('show').length
+  await side.wait(60_000)
+  assert.equal(side.of('show').length, reads)
+  assert.match(side.root.querySelector('.c-err').textContent, /Try again/)
+  shows = [got({ status: 'done', answer: 'whole' })]
+  side.root.querySelector('.c-err button').click()
+  await side.tick()
+  assert.equal(side.root.querySelector('.c-err'), null)
+  assert.equal(side.root.querySelector('.c-go').classList.contains('busy'), false)
+})
+
+test('a question another company would see is asked only once the user knows (ADR-0150)', async () => {
+  const late = deferred()
+  const side = await mountSide({ accounts: () => late.promise })
+  await side.send('why?')
+  late.resolve({ ...SIDE_ACCOUNTS, accounts: SIDE_ACCOUNTS.accounts.slice(1), next: 'grok:main' })
+  await side.tick()
+  assert.equal(side.of('ask').length, 0)
+  assert.match(side.root.querySelector('.c-err').textContent, /You chose grok:main/)
+  side.root.querySelector('.c-err button').click()
+  await side.tick()
+  assert.deepEqual(
+    side.of('ask').map((p) => p.account),
+    ['grok:main'],
+  )
+})
+
+test('an account that became another service keeps no model, effort or list of the old one, and the next try goes through (ADR-0150)', async () => {
+  const two = (over) => ({
+    ...SIDE_ACCOUNTS,
+    accounts: [
+      SIDE_ACCOUNTS.accounts[0],
+      { ref: 'claude:two', label: 'claude:two', family: 'claude', canAnswer: true, ...over },
+    ],
+  })
+  let now = two({ model: 'sonnet', effort: 'low' })
+  let refuse = true
+  const side = await mountSide({
+    accounts: () => now,
+    models: () => ({ ok: true, models: [{ id: 'sonnet' }, { id: 'opus' }], efforts: ['low', 'high'] }),
+    ask: (chat) =>
+      refuse ? { ok: false, code: 'cannot-answer', choice: {} } : { ok: true, chat, turn: sideTurn() },
+  })
+  const press = async (sel, word) => {
+    side.root
+      .querySelectorAll(sel)
+      .find((x) => x.textContent.includes(word))
+      .click()
+    await side.wait(300)
+  }
+  await press('.c-who', '')
+  await press('.c-pick', 'claude:two')
+  await press('.c-seg-btn', 'High')
+  assert.match(side.root.querySelector('.c-who').textContent, /sonnet · High/)
+  now = two({ api: true, model: 'own' })
+  await side.send('why?')
+  await side.tick()
+  assert.match(side.root.querySelector('.c-err').textContent, /Who answers has changed/)
+  assert.doesNotMatch(side.root.querySelector('.c-who').textContent, /High|sonnet/)
+  await press('.c-who', '')
+  assert.deepEqual(
+    side.of('models').map((x) => x.account),
+    ['claude:main', 'claude:two', 'claude:two'],
+  )
+  refuse = false
+  await side.send('why?')
+  assert.deepEqual(side.of('ask')[1], {
+    session: 's',
+    sessionAccount: 'claude:main',
+    question: 'why?',
+    account: 'claude:two',
+    expect: { service: 'api claude:two', source: 'claude', model: 'own', effort: '' },
+  })
+})
+
+test('Refresh and a tab opened again leave the side chat the user reads where it is, and only an empty one follows (ADR-0150)', async () => {
+  const other = { ...SIDE_SESSION, sessionId: 'z', title: 'Other' }
+  let front = { ...SIDE_SESSION, title: 'Mine' }
+  const side = await mountSide({
+    front: () => ({ session: front }),
+    ask: (chat) => ({ ok: true, chat, turn: sideTurn({ status: 'done', answer: 'whole' }) }),
+    show: (chat) => ({ ok: true, chat: { ...chat, turns: [sideTurn({ status: 'done', answer: 'whole' })] } }),
+  })
+  const subject = () => side.root.querySelector('.c-subject-title').textContent
+  const offered = () => side.root.querySelector('.k-fold').classList.contains('open')
+  const refresh = async () => {
+    side.root.querySelector('.sb-refresh').click()
+    await side.tick()
+  }
+  await side.send('why?')
+  front = other
+  await refresh()
+  assert.deepEqual([subject(), offered()], ['Mine', true])
+  assert.match(side.root.querySelector('.c-a').textContent, /whole/)
+  side.root.querySelectorAll('.sb-seg-btn')[0].click()
+  await side.tick()
+  side.root.querySelectorAll('.sb-seg-btn')[3].click()
+  await side.tick()
+  assert.equal(subject(), 'Mine')
+
+  side.root
+    .querySelectorAll('.ic-btn')
+    .find((b) => b.getAttribute('title') === 'New side chat')
+    .click()
+  await side.tick()
+  side.input.value = 'half a question'
+  for (const fn of side.input.listeners.get('input')) fn({ target: side.input })
+  await refresh()
+  assert.equal(subject(), 'Mine')
+  side.input.value = ''
+  for (const fn of side.input.listeners.get('input')) fn({ target: side.input })
+  await refresh()
+  assert.equal(subject(), 'Other')
+})
+
+test('the settings hold ids only, and what an older copy kept of a question is cleaned when they are read (ADR-0150)', async () => {
+  const stored = new Map([['sideby.orcaPanel.lang', 'en']])
+  const storage = { getItem: (k) => stored.get(k) ?? null, setItem: (k, v) => void stored.set(k, v) }
+  const old = { tabs: ['aa'], on: 'aa', names: ['zebra question'] }
+  stored.set('sideby.orcaPanel.prefs.v2', JSON.stringify({ sideTabs: { 'claude:x\nold': old } }))
+  const side = await mountSide({}, undefined, { storage })
+  const kept = () => JSON.stringify([[...stored], side.prefs()])
+  assert.doesNotMatch(kept(), /zebra/)
+  assert.deepEqual(side.prefs().sideTabs['claude:x\nold'], { tabs: ['aa'], on: 'aa' })
+  const chat = { id: 'c1', title: 'giraffe question', session: SIDE_SESSION, questions: 1 }
+  side.answers.ask = () => ({ ok: true, chat, turn: sideTurn({ status: 'done', answer: 'x' }) })
+  await side.send('giraffe question')
+  assert.match(kept(), /c1/)
+  assert.doesNotMatch(kept(), /giraffe/)
+})
+
+test('an answer that lost a rewrite is shown as sideby saved it, whatever its length (ADR-0150)', async () => {
+  const chat = { id: 'c1', title: 'why?', session: SIDE_SESSION }
+  const saved = (answer) => ({
+    ok: true,
+    events: true,
+    chat: { ...chat, turns: [sideTurn({ status: 'done', answer })] },
+  })
+  for (const [lost, answer, reads] of [
+    [true, 'bravo', 1],
+    [true, 'bra', 1],
+    [false, 'alpha', 0],
+  ]) {
+    const side = await mountSide({ show: () => saved(answer) })
+    await side.send('why?')
+    const hear = (n, at, text, end) =>
+      side.heard.get('sidechat.progress')({ chat: 'c1', turn: 't1', n, at, text, ...(end ? { end } : {}) })
+    hear(1, 0, 'alpha')
+    hear(lost ? 3 : 2, answer.length, '', { status: 'done', length: answer.length })
+    await side.wait(1_000)
+    assert.equal(side.root.querySelector('.c-a').textContent.trim(), answer)
+    assert.equal(side.of('show').length, reads)
+    assert.equal(side.root.querySelector('.c-go').classList.contains('busy'), false)
+    activeCleanup()
+  }
+})
+
+test('what the user began while the session in front was read stays, and that session is only offered (ADR-0150)', async () => {
+  const late = deferred()
+  let front = { ...SIDE_SESSION, title: 'Mine' }
+  let slow = false
+  const side = await mountSide({
+    front: () => ({ session: front }),
+    list: () => (slow ? late.promise : { ok: true, chats: [] }),
+  })
+  front = { ...SIDE_SESSION, sessionId: 'z', title: 'Other' }
+  slow = true
+  side.root.querySelector('.sb-refresh').click()
+  await side.tick()
+  side.input.value = 'half a question'
+  for (const fn of side.input.listeners.get('input')) fn({ target: side.input })
+  late.resolve({ ok: true, chats: [] })
+  await side.tick()
+  assert.equal(side.root.querySelector('.c-subject-title').textContent, 'Mine')
+  assert.equal(side.input.value, 'half a question')
+  assert.equal(side.root.querySelector('.k-fold').classList.contains('open'), true)
+})
+
+test('a question answered elsewhere meanwhile is shown, and a removed chat is not brought back by a late list (ADR-0150)', async () => {
+  const chat = { id: 'c1', title: 'why?', session: SIDE_SESSION, updatedAt: '1' }
+  const [one, two, three] = ['1', '2', '3'].map((n) =>
+    sideTurn({ id: `t${n}`, question: `Q${n}`, askedAt: n, status: 'done', answer: `A${n}` }),
+  )
+  const late = deferred()
+  let lists = 0
+  let asked = false
+  const side = await mountSide({
+    list: () =>
+      lists++ ? late.promise : { ok: true, chats: [{ ...chat, questions: 1, status: 'done', turn: 't1' }] },
+    ask: () => {
+      asked = true
+      return {
+        ok: true,
+        chat: { ...chat, questions: 3 },
+        turn: { ...three, status: 'answering', answer: '' },
+      }
+    },
+    show: () => ({
+      ok: true,
+      events: true,
+      chat: { ...chat, turns: asked ? [one, two, three] : [one] },
+    }),
+    remove: () => ({ ok: true }),
+  })
+  await side.send('Q3')
+  await side.wait(500)
+  assert.deepEqual(
+    side.root.querySelectorAll('.c-turn').map((x) => /Q\d/.exec(x.textContent)[0]),
+    ['Q1', 'Q2', 'Q3'],
+  )
+  side.root.querySelector('[data-all]').click()
+  await side.tick()
+  side.root.querySelector('.c-kept .c-danger').click()
+  await side.tick()
+  late.resolve({ ok: true, chats: [{ ...chat, questions: 3, status: 'done', turn: 't3' }] })
+  await side.tick()
+  assert.equal(side.root.querySelectorAll('.c-kept').length, 0)
+  assert.equal(side.root.querySelectorAll('.c-turn').length, 0)
+})
+
+test('a model typed while the list could not be read is asked with no effort of the one before (ADR-0150)', async () => {
+  const accounts = [{ ...SIDE_ACCOUNTS.accounts[0], effort: 'low' }]
+  const side = await mountSide({
+    accounts: () => ({ ...SIDE_ACCOUNTS, accounts }),
+    models: () => ({ ok: false, code: 'lost' }),
+  })
+  side.root.querySelector('.c-who').click()
+  await side.wait(300)
+  const type = side.root.querySelector('.c-type')
+  type.value = 'gem-medium'
+  for (const fn of type.listeners.get('change')) fn({ target: type })
+  await side.send('why?')
+  const [{ model, effort, expect }] = side.of('ask')
+  assert.deepEqual([model, effort, expect.effort], ['gem-medium', '', ''])
+})
+
+test('a chat removed between the list and its own read leaves a real new question, and no trace in the settings (ADR-0150)', async () => {
+  const chat = {
+    id: 'c1',
+    title: 'why?',
+    session: SIDE_SESSION,
+    updatedAt: '1',
+    questions: 1,
+    status: 'done',
+  }
+  const kept = { sideTabs: { 'claude:main\ns': { tabs: ['c1'], on: 'c1' } } }
+  for (const prefs of [undefined, kept]) {
+    const side = await mountSide(
+      { list: () => ({ ok: true, chats: [chat] }), show: () => ({ ok: false, code: 'no-chat' }) },
+      prefs,
+    )
+    assert.equal(side.root.querySelectorAll('.c-tab').length, 1)
+    assert.doesNotMatch(JSON.stringify(side.prefs()?.sideTabs ?? {}), /c1/)
+    side.answers.list = () => ({ ok: true, chats: [] })
+    side.answers.ask = () => ({ ok: true, chat: { ...chat, id: 'c2' }, turn: sideTurn() })
+    await side.send('again?')
+    const [{ chat: to, session, sessionAccount }] = side.of('ask')
+    assert.deepEqual([to, session, sessionAccount], [undefined, 's', 'claude:main'])
+    assert.equal(side.of('show').length, 1)
+    activeCleanup()
+  }
+  const two = ['c1', 'c2'].map((id) => ({ ...chat, id, turn: 't1' }))
+  let gone = false
+  const side = await mountSide(
+    {
+      list: () => ({ ok: true, chats: gone ? [two[1]] : two }),
+      show: ({ chat: id }) =>
+        gone && id === 'c1'
+          ? { ok: false, code: 'no-chat' }
+          : {
+              ok: true,
+              events: true,
+              chat: { ...chat, id, turns: [sideTurn({ status: 'done', answer: 'x' })] },
+            },
+    },
+    { sideTabs: { 'claude:main\ns': { tabs: ['c1', 'c2'], on: 'c1' } } },
+  )
+  side.input.value = 'half a question'
+  for (const fn of side.input.listeners.get('input')) fn({ target: side.input })
+  gone = true
+  side.root.querySelector('[data-all]').click()
+  await side.tick()
+  assert.equal(side.input.value, 'half a question')
+  await side.send('half a question')
+  assert.equal(side.of('ask')[0].chat, undefined)
+})
+
+test('a read asked for before the newest question is followed by another, so no question stays away (ADR-0150)', async () => {
+  const chat = { id: 'c1', title: 'why?', session: SIDE_SESSION, updatedAt: '1' }
+  const turn = (n, askedAt) =>
+    sideTurn({ id: `t${n}`, question: `Q${n}`, askedAt, status: 'done', answer: `A${n}` })
+  // WHY: Q3 was asked before Q2, which another program asked and finished while Q3 was being prepared.
+  const [one, two, three] = [turn(1, '1'), turn(2, '3'), turn(3, '2')]
+  for (const [older, most] of [
+    [[one, two], 2],
+    [[one], 4],
+    [null, 4],
+  ]) {
+    const late = deferred()
+    const ask = deferred()
+    let shows = 0
+    const show = (turns) => ({ ok: true, events: true, chat: { ...chat, turns } })
+    let questions = 1
+    const side = await mountSide({
+      list: () => ({ ok: true, chats: [{ ...chat, questions, status: 'done', turn: 't1' }] }),
+      ask: () => ask.promise,
+      show: () => [show([one]), late.promise][shows++] ?? show([one, two, three]),
+    })
+    await side.send('Q3')
+    questions = 2
+    side.root.querySelector('[data-all]').click()
+    await side.tick()
+    assert.equal(shows, 2)
+    side.heard.get('sidechat.progress')({
+      chat: 'c1',
+      turn: 't3',
+      n: 1,
+      at: 0,
+      text: 'A3',
+      end: { status: 'done', length: 2 },
+    })
+    ask.resolve({
+      ok: true,
+      chat: { ...chat, questions: 3 },
+      turn: { ...three, status: 'answering', answer: '' },
+    })
+    await side.tick()
+    late.resolve(older ? show(older) : { ok: false, code: 'unreadable' })
+    await side.wait(3_000)
+    assert.deepEqual(
+      side.root.querySelectorAll('.c-turn').map((x) => /Q\d/.exec(x.textContent)[0]),
+      ['Q1', 'Q2', 'Q3'],
+    )
+    assert.equal(side.root.querySelector('.c-go').classList.contains('busy'), false)
+    assert.ok(shows <= most, `${shows}`)
+    activeCleanup()
+  }
+})
+
+test('a session in front that cannot be read, and a retry of it, leave the session and the words typed here (ADR-0150)', async () => {
+  const other = { ...SIDE_SESSION, sessionId: 'z', title: 'Other' }
+  for (const retry of [false, true]) {
+    let front = { ...SIDE_SESSION, title: 'Mine' }
+    let list = () => ({ ok: true, chats: [] })
+    const side = await mountSide({ front: () => ({ session: front }), list: () => list() })
+    const type = () => {
+      side.input.value = 'half a question'
+      for (const fn of side.input.listeners.get('input')) fn({ target: side.input })
+    }
+    front = other
+    if (retry) list = () => ({ ok: false, code: 'lost' })
+    const late = deferred()
+    if (!retry) list = () => late.promise
+    side.root.querySelector('.sb-refresh').click()
+    await side.tick()
+    if (retry) {
+      list = () => late.promise
+      side.root.querySelector('.c-err-acts button').click()
+      await side.tick()
+    }
+    type()
+    late.resolve(retry ? { ok: true, chats: [] } : { ok: false, code: 'lost' })
+    await side.tick()
+    assert.equal(side.root.querySelector('.c-subject-title').textContent, 'Mine')
+    assert.equal(side.input.value, 'half a question')
+    assert.equal(side.root.querySelector('.c-foot')?.hidden ?? false, false)
+    assert.equal(side.root.querySelector('.k-fold').classList.contains('open'), true)
+    activeCleanup()
   }
 })

@@ -132,6 +132,7 @@ cc-switch's docs describe that switch: it writes the live settings file ([README
 | See every account's quota (no setup) | `sideby quota` | [Claude quota](docs/guide/usage.md#claude-quota) |
 | See what every account is running right now and copy one session for another AI | **Sessions › Running** in the panel, or `sideby sessions` | [Sessions](docs/guide/panel.md#sessions) |
 | Send a running session a message, screenshots included | **Send to it** on a running session, or `sideby send claude:work "run the tests"` | [Send to a session](docs/guide/panel.md#send-to-a-session) |
+| Ask what a session is doing, or why, without interrupting it: one of your accounts answers beside it | **Side chat** on a running session, the [Orca plugin](mods/orca/README.md)'s Side chat tab, or `sideby sidechat ask claude:work "what is it doing now?"` | [Side chat](docs/guide/panel.md#side-chat) |
 | Hand a task to your own AI from the panel: set up an account, fix a problem, support a new tool | **Let AI do it** in the panel, or `sideby ask` | [Let AI do it](docs/guide/panel.md#let-ai-do-it) |
 | Keep sessions working while you are away without stopping on questions, and review Pending Decisions when you are back | **Unattended** in the panel, or `sideby unattended on` | [Unattended Mode](docs/guide/usage.md#unattended-mode) |
 | See each account's model and effort, and set them per account | `sideby model <account>` (or click the model in the panel) | [Model and effort](docs/guide/usage.md#model-and-effort) |

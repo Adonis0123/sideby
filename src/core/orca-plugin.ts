@@ -1628,12 +1628,17 @@ async function previewFolderInstall(
 export async function applyOrcaPluginInstall(
   home: string,
   env: Env,
-  opts: OrcaPluginExecOptions & { packageDir: string },
+  opts: OrcaPluginExecOptions & {
+    packageDir: string
+    /** ADR-0152: the user agreed only to the removal of the older copy; anything else is a new preview, nothing runs. */
+    removeOnly?: boolean
+  },
 ): Promise<OrcaPluginActionResult> {
   const platform = opts.platform ?? process.platform
   const fp = opts.fingerprint?.trim()
   if (fp && !APPROVE_FP_RE.test(fp)) return { status: 'failed', message: 'invalid Orca approval fingerprint' }
   const installed = await readInstalledOrcaPlugin(home, env, platform, opts)
+  if (opts.removeOnly && !installed.catalog) return previewOrcaPluginInstall(home, env, opts)
   if (installed.catalog)
     return installed.oldCopy
       ? ((await catalogCopyOff(home, env, installed, opts)) ?? removeOldCopy(home, env, opts))

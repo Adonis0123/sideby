@@ -10,6 +10,7 @@ import { claudeLiveSessions } from './claude/live-sessions.ts'
 import { codexLiveSessions } from './codex/live-sessions.ts'
 import { grokLiveSessions } from './grok/live-sessions.ts'
 import { piLiveSessions } from './pi/live-sessions.ts'
+import { isSideRun } from './side-run.ts'
 
 /** A Live Session as a Family reads it, before sideby adds the Account's name, the Label and the commands. */
 export interface RawLiveSession {
@@ -59,7 +60,12 @@ export interface LiveSessionReader {
 const READERS: ReadonlyMap<string, LiveSessionReader> = new Map(
   [claudeLiveSessions, codexLiveSessions, grokLiveSessions, piLiveSessions, agyLiveSessions].map((r) => [
     r.family,
-    r,
+    {
+      family: r.family,
+      // WHY: ADR-0150: the run that answers a side question is not a session of the user.
+      read: async (...args: Parameters<LiveSessionReader['read']>) =>
+        (await r.read(...args)).filter((s) => !isSideRun(s.cwd)),
+    },
   ]),
 )
 

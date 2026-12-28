@@ -92,7 +92,7 @@ const recordPath = (dir: string, id: string) => join(dir, 'conversations', `${id
 const USER_REQ_RE = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/
 const EXTRA_META_RE = /<(ADDITIONAL_METADATA|CONTEXT_SUMMARY)>[\s\S]*?<\/\1>/g
 
-function transcriptForRecord(filePath: string): string | undefined {
+export function transcriptForRecord(filePath: string): string | undefined {
   const id = basename(filePath, '.db')
   if (!plainId(id)) return undefined
   return agyTranscriptPath(dirname(dirname(filePath)), id)
@@ -109,7 +109,7 @@ async function regularTranscriptStat(filePath: string) {
   }
 }
 
-function userPromptFrom(content: unknown): string {
+export function userPromptFrom(content: unknown): string {
   const raw = str(content)
   if (!raw) return ''
   const matched = USER_REQ_RE.exec(raw)

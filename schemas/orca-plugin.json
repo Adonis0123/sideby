@@ -93,6 +93,54 @@
     "message": {
       "type": "string"
     },
+    "catalog": {
+      "type": "boolean",
+      "description": "Installed from Orca's plugin catalog (ADR-0152)"
+    },
+    "catalogNoAnswer": {
+      "type": "boolean",
+      "const": true,
+      "description": "Orca could not read its catalog; this is the copy in the package"
+    },
+    "oldCopy": {
+      "type": "object",
+      "required": [
+        "version"
+      ],
+      "properties": {
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "replaces": {
+      "type": "object",
+      "required": [
+        "version"
+      ],
+      "properties": {
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "keepsView": {
+          "type": "boolean"
+        }
+      }
+    },
     "approval": {
       "type": "object",
       "properties": {

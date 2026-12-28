@@ -17,6 +17,7 @@ import {
   aliasArgsOf,
   aliasIssue,
   aliasPrefix,
+  applySideProgress,
   askCopy,
   askPermissionNote,
   attentionReasons,
@@ -100,6 +101,7 @@ import {
   sessionLabelParts,
   sessionRowShape,
   shortCwd,
+  sidePhase,
   skillView,
   sortAccounts,
   sortMenu,
@@ -3984,5 +3986,28 @@ describe('skills (ADR-0135)', () => {
     assert.deepEqual(names(some, 'returned'), ['most', 'y', 'x'])
     assert.deepEqual(names(some.slice(0, 1).concat(some[3]!), 'returned'), ['most', 'never'])
     assert.deepEqual(names(some, 'turn-finished'), ['most', 'x', 'y'])
+  })
+})
+
+describe('Side Chat helpers', () => {
+  it('stripSecrets stays fast on a long run without spaces and still strips user:password@host', () => {
+    const long = '\u4e2d'.repeat(200_000)
+    const t0 = performance.now()
+    assert.equal(stripSecrets(`${long}@`).removed, false)
+    assert.ok(performance.now() - t0 < 2000)
+    assert.equal(stripSecrets('user:pass@proxy.example:8080').text, 'proxy.example:8080')
+  })
+
+  it('applies a streamed piece, reports a missed one, and names the phase of a turn', () => {
+    assert.deepEqual(applySideProgress('It ', 3, 'runs'), { answer: 'It runs', missed: false })
+    assert.deepEqual(applySideProgress('It runs twice', 3, 'ran'), { answer: 'It ran', missed: false })
+    assert.deepEqual(applySideProgress('It', 9, 'x'), { answer: 'It', missed: true })
+    assert.deepEqual(applySideProgress('', 0, ''), { answer: '', missed: false })
+    const asked = '2026-01-01T00:00:00.000Z'
+    const t = Date.parse(asked)
+    assert.equal(sidePhase({ status: 'answering', askedAt: asked }, t + 14_999), 'reading')
+    assert.equal(sidePhase({ status: 'answering', askedAt: asked }, t + 15_000), 'slow')
+    assert.equal(sidePhase({ status: 'answering', answer: 'a', askedAt: asked }, t + 60_000), 'streaming')
+    assert.equal(sidePhase({ status: 'failed', answer: 'a' }, t), 'failed')
   })
 })

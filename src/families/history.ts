@@ -2,13 +2,21 @@
 // its own through FamilyDef.history (ADR-0044), and what it returns is checked and cut to the built-in limits here.
 import { type Dirent, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import type { Account, FamilyDef, FamilyHistory, HistoryMessage, ParsedSession } from '../types.ts'
+import type {
+  Account,
+  FamilyDef,
+  FamilyHistory,
+  HistoryFile,
+  HistoryMessage,
+  ParsedSession,
+} from '../types.ts'
 import { agyHistory } from './agy/history.ts'
 import { claudeHistory } from './claude/history.ts'
 import { codexHistory } from './codex/history.ts'
 import { grokHistory } from './grok/history.ts'
 import { piHistory } from './pi/history.ts'
 import { cutText, SESSION_TEXT_MAX, TITLE_MAX, titleFromText } from './shared/history-text.ts'
+import { isSideRun } from './side-run.ts'
 
 export type { HistoryFile, HistoryMessage, ParsedSession, TitleSource } from '../types.ts'
 
@@ -38,7 +46,17 @@ export interface HistoryReader extends Omit<FamilyHistory, 'resumeArgs' | 'toolT
 }
 
 const READERS: ReadonlyMap<string, HistoryReader> = new Map(
-  [claudeHistory, codexHistory, grokHistory, piHistory, agyHistory].map((r) => [r.family, r]),
+  [claudeHistory, codexHistory, grokHistory, piHistory, agyHistory].map((r) => [
+    r.family,
+    {
+      ...r,
+      // WHY: ADR-0150: Hosts that cannot leave a run unsaved keep the answer to a side question; it is not a session.
+      parse: async (file: HistoryFile, account: Account) => {
+        const s = await r.parse(file, account)
+        return isSideRun(s?.cwd) ? undefined : s
+      },
+    },
+  ]),
 )
 
 const PLUGIN_READERS = new WeakMap<FamilyHistory, HistoryReader>()

@@ -64,6 +64,17 @@ When you split work across sessions with a local orchestrator such as the `agent
 
 Each row shows where your last message to it is: **Delivered**, **Waits for approval**, **Read**, **Needs you to paste** or **Not confirmed**. Whichever page you are on, a short notice in the corner says when a session gets a message (also one another AI sent with `sideby send`), when it reads one, or when one waits for you to paste it; **Show** takes you to that session's row. When a message waits for you, the notice has **Copy this line**, the Sessions tab shows how many are waiting, and clicking **Needs you to paste** on a row shows the line and why. **Not confirmed** means sideby handed the message over but could not tell whether it arrived (the tool took too long to answer): it may still show up, so look at that session before you send it again. Clicking the tag shows why and the line to paste, but paste it only if the message never shows up, or the session gets it twice; it turns to **Read** once the session shows it. The Sessions tab counts these too, as messages to check. A read-only panel hides **Send to it**. `sideby send <account> "<text>" --image <path>` does the same in a terminal, and you can ask your AI, for example "Tell cc002 to run the tests again and send me the result."
 
+### Side chat
+
+While a session works, you can ask about it without interrupting it. **Side chat** on a running session's row, in its **…** menu, in History and in the session reader opens a pane beside the conversation. Type a question ("What is it doing now?", "Why did it change that file?") and one of your own accounts answers from that session's record. The session itself never learns of it, and nothing in it changes.
+
+- **Who answers** is shown under the box: an account, a model and an effort. sideby starts with an account of the same tool as the session, on a small model, and remembers what you pick. The answering AI can only write: it runs no command and opens no file.
+- **Where the text goes**: part of that session's record is sent to the company behind the account that answers, as with any question you ask it. Picking an account of another tool means another company sees it, and the pane says so before you send.
+- Each question costs that account one model call. **Stop** ends an answer early; what was written stays.
+- Each side chat is a tab named after its first question. Closing a tab keeps it: **Earlier side chats** lists them, and deletes one after asking.
+
+A read-only panel does not show Side chat. In a terminal: `sideby sidechat ask <session> "<question>"`.
+
 ### History
 
 The switch at the top of the **Sessions** tab, **History / Running**, opens on **History**: every session you had before, in every account of every tool (Session History); **Running** lists the sessions running now. sideby reads them only the first time you open it; the first time it also builds its local search index, and the page says how far it is.

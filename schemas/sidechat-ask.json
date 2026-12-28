@@ -1,0 +1,648 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sideby/sidechat-ask.json",
+  "anyOf": [
+    {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "type",
+        "chat",
+        "turn"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "type": "number",
+          "const": 1
+        },
+        "type": {
+          "type": "string",
+          "const": "start"
+        },
+        "chat": {
+          "type": "object",
+          "required": [
+            "id",
+            "session",
+            "title",
+            "createdAt",
+            "updatedAt",
+            "turns"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "session": {
+              "type": "object",
+              "required": [
+                "account",
+                "accountLabel",
+                "family",
+                "sessionId",
+                "title"
+              ],
+              "properties": {
+                "account": {
+                  "type": "string"
+                },
+                "accountLabel": {
+                  "type": "string"
+                },
+                "family": {
+                  "type": "string"
+                },
+                "sessionId": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "description": "The session asked about."
+            },
+            "title": {
+              "type": "string",
+              "description": "The start of the first question."
+            },
+            "createdAt": {
+              "type": "string"
+            },
+            "updatedAt": {
+              "type": "string"
+            },
+            "turns": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "question",
+                  "askedAt",
+                  "account",
+                  "accountLabel",
+                  "status",
+                  "answer"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "question": {
+                    "type": "string"
+                  },
+                  "askedAt": {
+                    "type": "string"
+                  },
+                  "account": {
+                    "type": "string",
+                    "description": "The Account that answers."
+                  },
+                  "accountLabel": {
+                    "type": "string"
+                  },
+                  "model": {
+                    "type": "string"
+                  },
+                  "effort": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "const": "answering"
+                      },
+                      {
+                        "type": "string",
+                        "const": "done"
+                      },
+                      {
+                        "type": "string",
+                        "const": "stopped"
+                      },
+                      {
+                        "type": "string",
+                        "const": "failed"
+                      }
+                    ]
+                  },
+                  "answer": {
+                    "type": "string",
+                    "description": "Markdown; what was written so far when not `done`."
+                  },
+                  "firstTextMs": {
+                    "type": "integer"
+                  },
+                  "totalMs": {
+                    "type": "integer"
+                  },
+                  "excerpt": {
+                    "type": "object",
+                    "required": [
+                      "entries",
+                      "leftOut",
+                      "matched",
+                      "running"
+                    ],
+                    "properties": {
+                      "entries": {
+                        "type": "integer"
+                      },
+                      "leftOut": {
+                        "type": "integer"
+                      },
+                      "matched": {
+                        "type": "integer"
+                      },
+                      "running": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "Tool calls without a result when the question was asked."
+                      }
+                    },
+                    "description": "What of the session's record it was answered from."
+                  },
+                  "usage": {
+                    "type": "object",
+                    "required": [
+                      "inputTokens",
+                      "outputTokens"
+                    ],
+                    "properties": {
+                      "inputTokens": {
+                        "type": "integer"
+                      },
+                      "outputTokens": {
+                        "type": "integer"
+                      }
+                    }
+                  },
+                  "error": {
+                    "type": "object",
+                    "required": [
+                      "code",
+                      "message"
+                    ],
+                    "properties": {
+                      "code": {
+                        "type": "string"
+                      },
+                      "message": {
+                        "type": "string",
+                        "description": "Says what to do next."
+                      },
+                      "command": {
+                        "type": "string",
+                        "description": "The command that solves it, where one does."
+                      },
+                      "url": {
+                        "type": "string",
+                        "description": "With `not-installed`: the page that says how to install it."
+                      },
+                      "choice": {
+                        "type": "object",
+                        "required": [
+                          "account",
+                          "service",
+                          "source",
+                          "model",
+                          "effort"
+                        ],
+                        "properties": {
+                          "account": {
+                            "type": "string"
+                          },
+                          "service": {
+                            "type": "string"
+                          },
+                          "source": {
+                            "type": "string"
+                          },
+                          "model": {
+                            "type": "string"
+                          },
+                          "effort": {
+                            "type": "string"
+                          }
+                        },
+                        "description": "With `cannot-answer`: what would answer now, after it changed."
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "description": "A side chat (spec §3.64, ADR-0150)."
+        },
+        "turn": {
+          "type": "object",
+          "required": [
+            "id",
+            "question",
+            "askedAt",
+            "account",
+            "accountLabel",
+            "status",
+            "answer"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "question": {
+              "type": "string"
+            },
+            "askedAt": {
+              "type": "string"
+            },
+            "account": {
+              "type": "string",
+              "description": "The Account that answers."
+            },
+            "accountLabel": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "effort": {
+              "type": "string"
+            },
+            "status": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "const": "answering"
+                },
+                {
+                  "type": "string",
+                  "const": "done"
+                },
+                {
+                  "type": "string",
+                  "const": "stopped"
+                },
+                {
+                  "type": "string",
+                  "const": "failed"
+                }
+              ]
+            },
+            "answer": {
+              "type": "string",
+              "description": "Markdown; what was written so far when not `done`."
+            },
+            "firstTextMs": {
+              "type": "integer"
+            },
+            "totalMs": {
+              "type": "integer"
+            },
+            "excerpt": {
+              "type": "object",
+              "required": [
+                "entries",
+                "leftOut",
+                "matched",
+                "running"
+              ],
+              "properties": {
+                "entries": {
+                  "type": "integer"
+                },
+                "leftOut": {
+                  "type": "integer"
+                },
+                "matched": {
+                  "type": "integer"
+                },
+                "running": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Tool calls without a result when the question was asked."
+                }
+              },
+              "description": "What of the session's record it was answered from."
+            },
+            "usage": {
+              "type": "object",
+              "required": [
+                "inputTokens",
+                "outputTokens"
+              ],
+              "properties": {
+                "inputTokens": {
+                  "type": "integer"
+                },
+                "outputTokens": {
+                  "type": "integer"
+                }
+              }
+            },
+            "error": {
+              "type": "object",
+              "required": [
+                "code",
+                "message"
+              ],
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string",
+                  "description": "Says what to do next."
+                },
+                "command": {
+                  "type": "string",
+                  "description": "The command that solves it, where one does."
+                },
+                "url": {
+                  "type": "string",
+                  "description": "With `not-installed`: the page that says how to install it."
+                },
+                "choice": {
+                  "type": "object",
+                  "required": [
+                    "account",
+                    "service",
+                    "source",
+                    "model",
+                    "effort"
+                  ],
+                  "properties": {
+                    "account": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    },
+                    "source": {
+                      "type": "string"
+                    },
+                    "model": {
+                      "type": "string"
+                    },
+                    "effort": {
+                      "type": "string"
+                    }
+                  },
+                  "description": "With `cannot-answer`: what would answer now, after it changed."
+                }
+              }
+            }
+          }
+        },
+        "receiver": {
+          "type": "object",
+          "required": [
+            "account",
+            "familyTitle",
+            "api"
+          ],
+          "properties": {
+            "account": {
+              "type": "string"
+            },
+            "familyTitle": {
+              "type": "string"
+            },
+            "api": {
+              "type": "boolean",
+              "description": "It uses its own key and address."
+            },
+            "company": {
+              "type": "string",
+              "description": "Absent for an account with its own key."
+            }
+          },
+          "description": "Only when another service than the session's own answers: who receives part of the session."
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "type",
+        "chat",
+        "turn",
+        "at",
+        "text"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "type": "number",
+          "const": 1
+        },
+        "type": {
+          "type": "string",
+          "const": "delta"
+        },
+        "chat": {
+          "type": "string"
+        },
+        "turn": {
+          "type": "string"
+        },
+        "at": {
+          "type": "integer",
+          "description": "The answer is what it was up to here, then `text`."
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "type",
+        "chat",
+        "turn"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "type": "number",
+          "const": 1
+        },
+        "type": {
+          "type": "string",
+          "const": "end"
+        },
+        "chat": {
+          "type": "string"
+        },
+        "turn": {
+          "type": "object",
+          "required": [
+            "id",
+            "question",
+            "askedAt",
+            "account",
+            "accountLabel",
+            "status",
+            "answer"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "question": {
+              "type": "string"
+            },
+            "askedAt": {
+              "type": "string"
+            },
+            "account": {
+              "type": "string",
+              "description": "The Account that answers."
+            },
+            "accountLabel": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "effort": {
+              "type": "string"
+            },
+            "status": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "const": "answering"
+                },
+                {
+                  "type": "string",
+                  "const": "done"
+                },
+                {
+                  "type": "string",
+                  "const": "stopped"
+                },
+                {
+                  "type": "string",
+                  "const": "failed"
+                }
+              ]
+            },
+            "answer": {
+              "type": "string",
+              "description": "Markdown; what was written so far when not `done`."
+            },
+            "firstTextMs": {
+              "type": "integer"
+            },
+            "totalMs": {
+              "type": "integer"
+            },
+            "excerpt": {
+              "type": "object",
+              "required": [
+                "entries",
+                "leftOut",
+                "matched",
+                "running"
+              ],
+              "properties": {
+                "entries": {
+                  "type": "integer"
+                },
+                "leftOut": {
+                  "type": "integer"
+                },
+                "matched": {
+                  "type": "integer"
+                },
+                "running": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Tool calls without a result when the question was asked."
+                }
+              },
+              "description": "What of the session's record it was answered from."
+            },
+            "usage": {
+              "type": "object",
+              "required": [
+                "inputTokens",
+                "outputTokens"
+              ],
+              "properties": {
+                "inputTokens": {
+                  "type": "integer"
+                },
+                "outputTokens": {
+                  "type": "integer"
+                }
+              }
+            },
+            "error": {
+              "type": "object",
+              "required": [
+                "code",
+                "message"
+              ],
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string",
+                  "description": "Says what to do next."
+                },
+                "command": {
+                  "type": "string",
+                  "description": "The command that solves it, where one does."
+                },
+                "url": {
+                  "type": "string",
+                  "description": "With `not-installed`: the page that says how to install it."
+                },
+                "choice": {
+                  "type": "object",
+                  "required": [
+                    "account",
+                    "service",
+                    "source",
+                    "model",
+                    "effort"
+                  ],
+                  "properties": {
+                    "account": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    },
+                    "source": {
+                      "type": "string"
+                    },
+                    "model": {
+                      "type": "string"
+                    },
+                    "effort": {
+                      "type": "string"
+                    }
+                  },
+                  "description": "With `cannot-answer`: what would answer now, after it changed."
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "title": "sideby sidechat ask --json (one object per line)"
+}

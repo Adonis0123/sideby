@@ -784,6 +784,57 @@ if (variant !== 'empty') {
       ),
     ]),
   )
+  // ADR-0150: one Side Chat about the blog session, for the reader on the Sessions page.
+  const sideDir = '.local/state/sideby/sidechat/chats'
+  const sideChat = '5ade0c4a00000001'
+  const sideTurn = (id: string, ago: number, question: string, answer: string) => ({
+    id,
+    question,
+    askedAt: iso(-ago),
+    account: 'claude:main',
+    accountLabel: 'claude:main',
+    model: 'sonnet',
+    effort: 'low',
+    status: 'done',
+    answer,
+    firstTextMs: 2300,
+    totalMs: 4600,
+    excerpt: { entries: 2, leftOut: 0, matched: 0, running: [] },
+    usage: { inputTokens: 3552, outputTokens: 96 },
+  })
+  await write(
+    `${sideDir}/${sideChat}.json`,
+    JSON.stringify({
+      id: sideChat,
+      session: {
+        account: 'claude:work',
+        accountLabel: 'ccw',
+        family: 'claude',
+        sessionId: night.blog,
+        title: 'Write a post that announces the RSS feed.',
+      },
+      title: 'What is left to do?',
+      createdAt: iso(-2.9 * H),
+      updatedAt: iso(-2.8 * H),
+      turns: [
+        sideTurn(
+          'a1b2c3d4',
+          2.9 * H,
+          'What is left to do?',
+          'The post is **written but not published**. The session asked you one thing:\n\n- Publish it now, or\n- keep it as a draft',
+        ),
+        sideTurn(
+          'a1b2c3d5',
+          2.8 * H,
+          'Does the post say where the feed is?',
+          'The record does not show the text of the post, so I cannot tell.',
+        ),
+      ],
+    }),
+    0o600,
+  )
+  for (const dir of ['.local/state/sideby', '.local/state/sideby/sidechat', sideDir])
+    await chmod(join(home, dir), 0o700)
   const pendingDir = '.local/state/sideby/unattended/pending'
   let n = 0
   const decide = async (ago: number, d: Record<string, unknown>) => {

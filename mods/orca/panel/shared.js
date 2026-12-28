@@ -340,6 +340,25 @@ export function rowSkills
     .slice(0, max)
 }
 
+export function applySideProgress(
+  held        ,
+  at        ,
+  text        ,
+)                                      {
+  if (!(at >= 0) || at > held.length) return { answer: held, missed: true }
+  return { answer: held.slice(0, at) + text, missed: false }
+}
+
+export function sidePhase(
+  turn                                                        ,
+  now        ,
+)                                                                   {
+  if (turn.status === 'done' || turn.status === 'stopped' || turn.status === 'failed') return turn.status
+  if (turn.answer) return 'streaming'
+  const asked = Date.parse(turn.askedAt || '')
+  return Number.isFinite(asked) && now - asked >= 15000 ? 'slow' : 'reading'
+}
+
 export const BUILTIN_LOGOS = {
   "claude": {
     "title": "Claude",

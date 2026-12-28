@@ -115,6 +115,18 @@ declare function sortSessions(a0: any): any
 declare function steadyOrder(a0: any, a1: any): any
 declare function histFilters(a0: any): any
 declare function mdBlocks(a0: any): any
+declare function applySideProgress(a0: any, a1: any, a2: any): any
+declare function sidePhase(a0: any, a1: any): any
+declare function sideCut(a0: any, a1: any): any
+declare function sideTabs(a0: any, a1: any): any
+declare function sideMerge(a0: any, a1: any, a2: any, a3: any): any
+declare function sideCompany(a0: any): any
+declare function sideAnswerer(a0: any, a1: any): any
+declare function sideSame(a0: any, a1: any): any
+declare function sideJoin(a0: any, a1: any, a2: any, a3: any): any
+declare function sideEffort(a0: any, a1: any): any
+declare function sideNumbers(a0: any): any
+declare function sideMark(a0: any, a1: any): any
 declare function mdInline(a0: any): any
 declare function suggestAlias(a0: any, a1: any, a2: any): any
 declare function suggestName(a0: any): any

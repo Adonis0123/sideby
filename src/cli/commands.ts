@@ -202,7 +202,7 @@ let notice: object | null = null
 export function setJsonNotice(n: object | null): void {
   notice = n
 }
-const json = (io: Io, data: object) =>
+export const json = (io: Io, data: object) =>
   io.out(JSON.stringify({ schemaVersion: 1, ...data, ...(notice ? { _notice: notice } : {}) }, null, 2))
 
 function stripFix(f: Finding): Omit<Finding, 'fix'> {
@@ -8584,8 +8584,16 @@ async function cmdOrcaPlugin(
           ),
         )
       } else {
-        io.out(`Orca plugin (sideby-sessions): ${pver} (installed and auto-syncs with sideby)`)
+        io.out(
+          `Orca plugin (sideby-sessions): ${pver} (${st.catalog ? "from Orca's plugin catalog; Orca keeps it up to date" : 'installed and auto-syncs with sideby'})`,
+        )
       }
+      if (st.oldCopy)
+        io.out(
+          c.yellow(
+            `  an older copy (${st.oldCopy.version ?? 'unknown'}) is still there; run \`sideby orca plugin install\` to remove it`,
+          ),
+        )
     } else if (st.orcaAvailable) {
       io.out(
         c.cyan(
@@ -8649,7 +8657,7 @@ async function cmdOrcaPlugin(
           installed: true,
           version: st.version ?? null,
           message:
-            'Will remove local.sideby-sessions and its Orca plugin preferences (accounts, sessions, and history stay untouched). Re-run with --yes to remove.',
+            'Will remove the Orca sideby-sessions plugin and its preferences (accounts, sessions, and history stay untouched). Re-run with --yes to remove.',
         })
       } else {
         io.out(
@@ -8699,15 +8707,38 @@ async function cmdOrcaPlugin(
         }
         return 0
       }
+      if (preview.status === 'old-copy') {
+        if (asJson) {
+          json(io, { schemaVersion: 1, action: 'install', applied: false, ...preview })
+        } else {
+          io.out(`${preview.message}.`)
+          io.out('Run `sideby orca plugin install --yes` to remove it.')
+        }
+        return EXIT_PREVIEW
+      }
       if (preview.status === 'approval-required') {
         if (asJson) {
           json(io, { schemaVersion: 1, action: 'install', applied: false, ...preview })
         } else {
+          if (preview.replaces) {
+            io.out(`${preview.message}.`)
+            io.out(
+              preview.replaces.keepsView
+                ? 'Your filters and view choices are kept.'
+                : 'Its filters and view choices start fresh.',
+            )
+          }
+          if (preview.catalogNoAnswer)
+            io.out(
+              'Orca could not get it from its plugin catalog, so this installs the copy that comes with sideby.',
+            )
           io.out('Orca asks you to review permissions before installing sideby-sessions:')
           printOrcaApprovalLines(io, preview.approval)
           io.out(
             c.dim(
-              '  After installing, future sideby updates stay in sync automatically unless permissions expand.',
+              preview.catalog
+                ? '  Orca keeps it up to date from its plugin catalog.'
+                : '  After installing, future sideby updates stay in sync automatically unless permissions expand.',
             ),
           )
           io.out(
@@ -8734,7 +8765,9 @@ async function cmdOrcaPlugin(
       if (asJson) {
         json(io, { schemaVersion: 1, action: 'install', applied: r.status === 'installed', ...r })
       } else {
-        io.out(`${c.green('✓')} ${r.message}. Future sideby updates will keep it in sync automatically.`)
+        io.out(
+          `${c.green('✓')} ${r.message}.${r.catalog ? '' : ' Future sideby updates will keep it in sync automatically.'}`,
+        )
       }
       return 0
     }

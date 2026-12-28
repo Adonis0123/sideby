@@ -1412,7 +1412,7 @@ function createBridgeClient() {
   let child = null
   let starting = null
   let gen = 0
-  let buf = ''
+  let bridges = 0
   let nextId = 0
   let restarts = 0
   let unsupported = false
@@ -1453,7 +1453,8 @@ function createBridgeClient() {
         return null
       }
       child = proc
-      buf = ''
+      const bridge = ++bridges
+      let buf = ''
       proc.stdout?.setEncoding('utf8')
       proc.stderr?.setEncoding('utf8')
       proc.stderr?.on('data', (chunk) => {
@@ -1474,7 +1475,7 @@ function createBridgeClient() {
           if (typeof msg?.event === 'string') {
             for (const fn of eventListeners) {
               try {
-                fn(msg)
+                fn({ ...msg, bridge })
               } catch {}
             }
             continue
@@ -1485,8 +1486,16 @@ function createBridgeClient() {
           clearTimeout(entry.timer)
           entry.cleanup?.()
           restarts = 0
-          if (msg.ok) entry.resolve({ ok: true, data: msg.result })
-          else entry.resolve({ ok: false, error: msg.error || 'sideby bridge error', code: msg.code })
+          if (msg.ok) entry.resolve({ ok: true, data: msg.result, bridge })
+          else
+            entry.resolve({
+              ok: false,
+              error: msg.error || 'sideby bridge error',
+              code: msg.code,
+              command: msg.command,
+              request: msg.request,
+              choice: msg.choice,
+            })
         }
       })
       proc.once('error', (err) => {
@@ -1515,6 +1524,7 @@ function createBridgeClient() {
           }
         }
         failAll(stderrBuf.trim() || `sideby orca-bridge exited (${code ?? 'signal'})`, proc)
+        for (const fn of eventListeners) fn({ event: 'bridge.ended', bridge })
       })
       return proc
     })().finally(() => {
@@ -2141,6 +2151,10 @@ const bridgeAddSkill = (params, signal) => bridgeSkills('skills.add', params, si
 const bridgeSkillTyped = (params) => bridgeSkills('skills.typed', params, undefined, 5_000)
 const bridgeSkillUsage = (names, signal) => bridgeSkills('skills.usage', { names }, signal, 20_000)
 
+const SIDE_MS = { ask: 90_000, models: 25_000, accounts: 20_000 }
+const bridgeSide = (what, params, signal) =>
+  bridgeSkills(`sidechat.${what}`, params, signal, SIDE_MS[what] ?? COMMAND_TIMEOUT_MS)
+
 /**
  * ADR-0136: `returned` (its reply waited over 15 minutes) or `turn-finished` for a session that waits for its next prompt
  * after a turn, else null. `agentState` is Orca's word, asked only for a Host that gives no state of its own.
@@ -2165,6 +2179,7 @@ let deps = {
   winFill: undefined,
   resolveWslEnv: resolveWslOrcaEnv,
   skillTyped: bridgeSkillTyped,
+  side: bridgeSide,
   readOrcaCliAgents: defaultReadOrcaCliAgents,
   readOrcaChats: bridgeReadOrcaChats,
   setOrcaTarget: bridgeSetOrcaTarget,
@@ -2311,6 +2326,7 @@ export function setWorkerDepsForTest(overrides) {
     winFill: overrides ? (overrides.winFill ?? null) : undefined,
     resolveWslEnv: overrides?.resolveWslEnv ?? (overrides ? async () => '' : resolveWslOrcaEnv),
     skillTyped: overrides?.skillTyped ?? (overrides ? async () => null : bridgeSkillTyped),
+    side: overrides?.side ?? bridgeSide,
     readOrcaCliAgents: overrides?.readOrcaCliAgents ?? defaultReadOrcaCliAgents,
     readOrcaChats: overrides?.readOrcaChats ?? bridgeReadOrcaChats,
     setOrcaTarget: overrides?.setOrcaTarget ?? bridgeSetOrcaTarget,
@@ -2444,6 +2460,7 @@ export default function activate(orca) {
   const agentStates = new Map()
   // ADR-0139: the listed sessions by their terminal, for one Orca gives no agent for; the list last shown, by folder.
   let inTerminal = new Map()
+  let listedRows = []
   const shownSkills = new Map()
   let disposed = false
   const seenChatOrder = new Map()
@@ -2768,7 +2785,8 @@ export default function activate(orca) {
       )
     }
     const listed = Array.isArray(rawResult?.sessions) ? rawResult.sessions : []
-    inTerminal = new Map(listed.filter((x) => x?.orcaTerminal && !x.guessed).map((x) => [x.orcaTerminal, x]))
+    listedRows = listed.filter((x) => x && !x.guessed)
+    inTerminal = new Map(listedRows.flatMap((x) => (x.orcaTerminal ? [[x.orcaTerminal, x]] : [])))
     const rawSessions = uniqueSessions(listed)
     const focusedAgentId = findFocusedAgentSessionId(orcaCtx.agents)
     const currentId = findCurrentSessionId(rawSessions, orcaCtx.agents)
@@ -3382,8 +3400,36 @@ export default function activate(orca) {
     return cachedMeta ?? { families: [], accounts: [] }
   }
 
+  // ADR-0150: the side answers this worker's bridge writes, by chat; an answer started elsewhere sends no events here.
+  const sideAnswers = new Map()
+  const sideEnded = new Set()
+  let sideAsks = 0
+  const retryBridge = () => {
+    // WHY: the bridge runs the answers, so ending it to look for a newer sideby would cut them off.
+    if (!sideAnswers.size && !sideAsks) deps.retryBridge()
+  }
+  function onSideEvent(ev) {
+    if (ev.event === 'bridge.ended') {
+      // WHY: an old bridge can end after its successor took over, whose answers go on.
+      const lost = [...sideAnswers].flatMap(([chat, a]) => (a.bridge === ev.bridge ? [chat] : []))
+      for (const chat of lost) sideAnswers.delete(chat)
+      if (lost.length) orca.panels.post('sidechat.lost', { chats: lost })
+      return
+    }
+    const { chat, turn, n, at, text, end } = ev
+    if (end) {
+      if (sideAnswers.get(chat)?.turn === turn) sideAnswers.delete(chat)
+      // WHY: a short answer can end before the reply that names its turn is handled.
+      else sideEnded.add(turn)
+      if (sideEnded.size > 50) sideEnded.delete(sideEnded.values().next().value)
+    }
+    orca.panels.post('sidechat.progress', { chat, turn, n, at, text, ...(end ? { end } : {}) })
+  }
+
   const unsubBridge = deps.onBridgeEvent((ev) => {
-    if (disposed || ev?.event !== 'tools.progress') return
+    if (disposed) return
+    if (ev?.event === 'sidechat.progress' || ev?.event === 'bridge.ended') return onSideEvent(ev)
+    if (ev?.event !== 'tools.progress') return
     const rawHits = Array.isArray(ev.hits) ? ev.hits : []
     const hits = projectHistoryRows(rawHits, ev.closed === true)
     orca.panels.post('history.tools', {
@@ -3699,7 +3745,7 @@ export default function activate(orca) {
   }
 
   orca.panels.handle('skills.list', (input) => {
-    if (input?.again) deps.retryBridge()
+    if (input?.again) retryBridge()
     return skillsNow()
   })
   // ADR-0141: the choice is sideby's, so the lists kept for every folder are of the workflow before it.
@@ -3975,6 +4021,117 @@ export default function activate(orca) {
       : { ok: true, outcome: 'unconfirmed', reason: 'no-answer', text: '' }
   })
 
+  // ADR-0150, spec §3.64: side chats. sideby keeps them and runs the answers; here they only pass through, with the
+  // row's session named by the account sideby knows it under.
+  const sideText = (v, max = 200) => (typeof v === 'string' ? v.slice(0, max) : '')
+  async function side(what, params) {
+    const res = await deps.side(what, params, controller.signal).catch(() => null)
+    if (res?.ok) return { ok: true, ...res.data, bridge: res.bridge }
+    const code = res?.unsupported ? 'old' : res?.missing ? 'missing' : res?.timeout ? 'no-answer' : res?.code
+    const command = sideText(res?.command, 500)
+    return {
+      ok: false,
+      code: code || 'lost',
+      error: sideText(res?.error, 2_000),
+      ...(command ? { command } : {}),
+      ...(res?.choice ? { choice: res.choice } : {}),
+    }
+  }
+  const sideSession = (raw, row) => ({
+    account: raw.account,
+    accountLabel: raw.accountLabel || raw.account,
+    family: normalizeFamily(raw.family, raw.account),
+    sessionId: raw.sessionId,
+    title: row?.title || sideText(raw.title) || extractShortId(raw.sessionId),
+  })
+  const shownRow = (raw) =>
+    lastSnapshot?.sessions.find((s) => s.sessionId === raw.sessionId && s.seenRef === refOf(raw.account))
+  /** ADR-0150: the running session the tab in front stands for, as side chats name it; null when it is not certain. */
+  function runningSide(match) {
+    const raws = (lastSnapshot?.sessions ?? [])
+      .map((row) => ranHere.get(seenKey(row.seenRef, row.sessionId))?.raw)
+      .filter((r) => r && match(r))
+    return raws.length === 1 ? sideSession(raws[0], shownRow(raws[0])) : null
+  }
+  /** ADR-0150: the listed sessions the front names, by its terminal or its Chat, whose program still runs, of the AI Orca names there if it does. */
+  async function inFront({ kind, terminal, pane, session, agent }) {
+    const own = stripOrcaPrefix(session)
+    const place = kind === 'chat' ? pane : terminal
+    const listed = listedRows.filter((x) =>
+      own
+        ? x.sessionId === own || (x.orcaSessionId && stripOrcaPrefix(x.orcaSessionId) === own)
+        : x.orcaTerminal === place,
+    )
+    const runs = await Promise.all(listed.map((x) => isRunning(x.pid)))
+    const rows = listed.filter(
+      (x, i) => runs[i] && (agent === undefined || normalizeFamily(x.family) === normalizeFamily(agent)),
+    )
+    return { rows, stale: agent ? rows.length !== 1 : listed.length > rows.length }
+  }
+  async function frontSide() {
+    if (!lastSnapshot) await refresh(false, undefined, false, { joinInFlight: true })
+    const front = await lookFront()
+    if (!(front.terminal || front.pane || front.session) || front.agent === '') return null
+    let here = await inFront(front)
+    if (here.stale) {
+      // WHY: the listing can be older than the program that took over this place.
+      await refresh(true, undefined, false, { joinInFlight: true })
+      here = await inFront(front)
+    }
+    if (here.rows.length !== 1) return null
+    const [own] = here.rows
+    return runningSide((raw) => raw.sessionId === own.sessionId && raw.account === own.account)
+  }
+  orca.panels.handle('sidechat.front', async () => ({ session: await frontSide() }))
+  orca.panels.handle('sidechat.session', async (input) => {
+    // WHY: a session that ended since its row was drawn can still be asked about; its record is there.
+    const raw = ranHere.get(seenKey(input?.ref, input?.sessionId))?.raw
+    return { session: raw ? sideSession(raw, shownRow(raw)) : null }
+  })
+  orca.panels.handle('sidechat.list', async (input) => {
+    if (input?.again) retryBridge()
+    const [account, sessionId] = [sideText(input?.account), sideText(input?.sessionId)]
+    return side('list', account && sessionId ? { account, sessionId } : {})
+  })
+  orca.panels.handle('sidechat.show', async (input) => {
+    const res = await side('show', { chat: sideText(input?.chat) })
+    const last = res.chat?.turns?.at(-1)
+    return res.ok ? { ...res, events: sideAnswers.get(res.chat.id)?.turn === last?.id } : res
+  })
+  orca.panels.handle('sidechat.ask', async (input) => {
+    const pick = (keys) =>
+      Object.fromEntries(keys.flatMap((k) => (sideText(input?.[k]) ? [[k, sideText(input[k])]] : [])))
+    sideAsks++
+    const res = await side('ask', {
+      question: sideText(input?.question, 20_000),
+      ...pick(input?.chat ? ['chat'] : ['session', 'sessionAccount']),
+      ...pick(['account', 'model', 'effort']),
+      ...(input?.effort === '' ? { effort: '' } : {}),
+      ...(input?.remember === false ? { remember: false } : {}),
+      ...(input?.expect ? { expect: input.expect } : {}),
+    }).finally(() => sideAsks--)
+    if (res.ok && !sideEnded.delete(res.turn.id))
+      sideAnswers.set(res.chat.id, { turn: res.turn.id, bridge: res.bridge })
+    return res
+  })
+  orca.panels.handle('sidechat.stop', async (input) => {
+    const turn = sideText(input?.turn)
+    return side('stop', { chat: sideText(input?.chat), ...(turn ? { turn } : {}) })
+  })
+  orca.panels.handle('sidechat.remove', async (input) => side('remove', { chat: sideText(input?.chat) }))
+  orca.panels.handle('sidechat.accounts', async (input) =>
+    side('accounts', { family: sideText(input?.family), for: sideText(input?.for) }),
+  )
+  orca.panels.handle('sidechat.models', async (input) =>
+    side('models', { account: sideText(input?.account) }),
+  )
+  // WHY: an answer can be longer than what a panel may send, so the panel names it and the text comes from sideby.
+  orca.panels.handle('sidechat.copy', async (input) => {
+    const res = await side('show', { chat: sideText(input?.chat) })
+    const text = res.chat?.turns?.find((t) => t.id === input?.turn)?.answer
+    return { copied: Boolean(text) && Boolean(await copyLast(text)) }
+  })
+
   orca.panels.handle('sessions.list', async () => {
     if (lastSnapshot && Date.now() - lastSnapshot.updatedAt < FRESH_SNAPSHOT_MS) {
       return lastSnapshot
@@ -3983,7 +4140,7 @@ export default function activate(orca) {
   })
   orca.panels.handle('sessions.refresh', async () => {
     cachedMetaAt = 0
-    if (lastSnapshot?.missing) deps.retryBridge()
+    if (lastSnapshot?.missing) retryBridge()
     return refresh(true, undefined, true)
   })
   orca.panels.handle('prefs.load', async () => ({ prefs: await deps.readPrefs() }))
