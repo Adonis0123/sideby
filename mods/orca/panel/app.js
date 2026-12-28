@@ -217,6 +217,8 @@ const STR = ZH
       noScopeDesc: '切回「全部」查看其他工作区的运行中会话。',
       showAllLive: '查看全部',
       noHistTitle: '没有匹配的历史会话',
+      elsewhereTitle: '当前工作区不在 sideby 这一边',
+      elsewhereDesc: '它在另一台机器或另一个 WSL 发行版上，这里没有它的历史会话。清除筛选可以看其他会话。',
       noHistDesc: '在任意 AI 里开始对话，或放宽时间范围与筛选条件即可看到历史会话。',
       noAccountsTitle: '还没找到 AI 工具',
       noAccountsDesc:
@@ -454,6 +456,9 @@ const STR = ZH
       noScopeDesc: 'Switch back to All to see active sessions across other workspaces.',
       showAllLive: 'Show all',
       noHistTitle: 'No matching past sessions',
+      elsewhereTitle: 'This workspace is somewhere else',
+      elsewhereDesc:
+        'It is on another machine or WSL distribution than sideby, so its past sessions are not here. Clear the filters to see the others.',
       noHistDesc:
         'Start a session in any AI tool, or widen the time range and filters to browse past sessions here.',
       noAccountsTitle: 'No AI tools found yet',
@@ -1428,6 +1433,10 @@ function effectiveProjectFilter() {
   return state.project
 }
 
+/** ADR-0158: what "Here" stands for, so a list read for another workspace is read again. */
+const hereKey = () =>
+  JSON.stringify([state.onlyHere, effectiveProjectFilter(), state.snapshot.workspaceElsewhere === true])
+
 function matchesLive(s, words) {
   const liveOnly = isLiveViewOnly()
   if (liveOnly) {
@@ -2224,6 +2233,7 @@ async function loadHistory(append, { keep = false, need = 0 } = {}) {
   try {
     const _filter = filterKey()
     const project = effectiveProjectFilter()
+    if (!append) state.hereAsked = hereKey()
     const group = effectiveGroupBy()
     const folded = [...keysOf(group, histFold)]
     const query = {
@@ -2232,6 +2242,7 @@ async function loadHistory(append, { keep = false, need = 0 } = {}) {
       ...(state.family ? { family: state.family } : {}),
       ...(state.account ? { account: state.account } : {}),
       ...(project ? { project } : {}),
+      ...(state.onlyHere ? { here: true } : {}),
       ...(state.category ? { category: state.category } : {}),
       group,
       ...(folded.length ? { collapsed: folded } : {}),
@@ -2346,6 +2357,7 @@ async function startToolScan() {
       ...(state.family ? { family: state.family } : {}),
       ...(state.account ? { account: state.account } : {}),
       ...(project ? { project } : {}),
+      ...(state.onlyHere ? { here: true } : {}),
       ...(state.category ? { category: state.category } : {}),
       ...(state.scripts ? { scripts: true } : {}),
       skip,
@@ -4313,18 +4325,21 @@ function drawList(force, ease = false) {
   const groups = Array.isArray(h?.groups) ? h.groups : null
   const by = h?._group || effectiveGroupBy()
 
-  const emptyInfo = h
-    ? historyEmpty({
-        q: state.query,
-        since: state.since,
-        state: h.state || 'ready',
-        total: h.total || 0,
-        tools: state.tools,
-        project: effectiveProjectFilter() || state.category,
-        accounts: (h.sources || []).length,
-        stored: (h.sources || []).reduce((n, x) => n + (Number(x.sessions) || 0), 0),
-      })
-    : null
+  const elsewhere = h?.elsewhere === true
+  const emptyInfo = elsewhere
+    ? { widen: false, tools: false }
+    : h
+      ? historyEmpty({
+          q: state.query,
+          since: state.since,
+          state: h.state || 'ready',
+          total: h.total || 0,
+          tools: state.tools,
+          project: effectiveProjectFilter() || state.category,
+          accounts: (h.sources || []).length,
+          stored: (h.sources || []).reduce((n, x) => n + (Number(x.sessions) || 0), 0),
+        })
+      : null
 
   if (emptyInfo && !groups?.length && shownLiveKeys.size === 0) {
     const acts = []
@@ -4388,17 +4403,25 @@ function drawList(force, ease = false) {
         { class: 'state-box' },
         el('div', {
           class: 'state-title',
-          text: emptyInfo.accounts
-            ? STR.noAccountsTitle
-            : !state.closed
-              ? STR.noHistTitle
-              : filtered
-                ? STR.closedNoMatch
-                : STR.closedNoneTitle,
+          text: elsewhere
+            ? STR.elsewhereTitle
+            : emptyInfo.accounts
+              ? STR.noAccountsTitle
+              : !state.closed
+                ? STR.noHistTitle
+                : filtered
+                  ? STR.closedNoMatch
+                  : STR.closedNoneTitle,
         }),
         el('div', {
           class: 'state-desc',
-          text: emptyInfo.accounts ? STR.noAccountsDesc : state.closed ? STR.closedNoneDesc : STR.noHistDesc,
+          text: elsewhere
+            ? STR.elsewhereDesc
+            : emptyInfo.accounts
+              ? STR.noAccountsDesc
+              : state.closed
+                ? STR.closedNoneDesc
+                : STR.noHistDesc,
         }),
         acts.length ? el('div', { class: 'state-actions' }, ...acts) : null,
       ),
@@ -6380,6 +6403,7 @@ function applySnapshot(snapshot, force = false) {
     sessions: Array.isArray(snapshot.sessions) ? snapshot.sessions : [],
     workspaceName: snapshot.workspaceName || null,
     workspacePath: nextWsPath,
+    workspaceElsewhere: snapshot.workspaceElsewhere === true,
     project: snapshot.project || '',
     // WHY: one failed listing must not turn the open Antigravity list into another one under the pointer.
     orcaChat: (snapshot.error && state.snapshot.orcaChat) || snapshot.orcaChat || null,
@@ -6400,6 +6424,7 @@ function applySnapshot(snapshot, force = false) {
   if (ranThen !== state.runningIds && state.mode === 'history' && !state.historyLoading && !state.keepLoading)
     reloadClosed()
   renderSetup()
+  if (state.onlyHere && state.hereAsked && state.hereAsked !== hereKey()) void loadHistory(false)
   if (wasMissing && !state.snapshot.missing) {
     void loadHistory(false)
     void loadProjects()

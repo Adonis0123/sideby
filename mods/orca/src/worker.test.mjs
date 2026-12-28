@@ -2680,11 +2680,98 @@ test('two WSL distributions with the same folder are never taken for one another
     [[SAMPLE_RAW[0].sessionId, false, 'Ubuntu']],
   )
   for (const distro of ['Debian', 'Ubuntu']) {
-    await activeWorker.request('history.list', { project: unc(distro) })
+    const listed = await activeWorker.request('history.list', { project: unc(distro) })
+    assert.equal(listed.elsewhere === true, distro === 'Debian')
     const started = await activeWorker.request('orca.launchChat', { cwd: unc(distro) })
     assert.equal(started.ok, distro === 'Ubuntu')
   }
-  assert.deepEqual(asked, [unc('Debian'), '/work/demo-repo', '/work/demo-repo'])
+  assert.deepEqual(asked, ['/work/demo-repo', '/work/demo-repo'])
+})
+
+test('a workspace is placed only once it is known where sideby runs (ADR-0158)', async () => {
+  const path = '\\\\wsl.localhost\\Debian\\work\\demo-repo'
+  const id = `repo::${path}`
+  let found
+  const finding = new Promise((resolve) => {
+    found = resolve
+  })
+  main.setWorkerDepsForTest({
+    platform: 'win32',
+    findSideby: () => finding,
+    readSessions: async () => ({ sessions: [SAMPLE_RAW[0]], error: null }),
+    readOrcaCliAgents: async () => [],
+    readOrcaChats: async () => null,
+    pollIntervalMs: 0,
+  })
+  activeWorker = await mountWorker(main, {
+    host: mockHost({
+      results: {
+        'workspace.readContext': { workspaceId: id, branch: 'main', displayName: 'far', terminals: [] },
+        'workspace.list': {
+          workspaces: [{ id, kind: 'worktree', name: 'far', path, branch: 'main', hostId: 'local' }],
+          truncated: false,
+        },
+        'agents.list': { agents: [] },
+      },
+    }),
+  })
+  const first = activeWorker.request('sessions.list')
+  await new Promise((r) => setImmediate(r))
+  found({ kind: 'wsl', distro: 'Ubuntu' })
+  const { sessions, workspaceElsewhere } = await first
+  assert.deepEqual(
+    sessions.map((s) => [s.inWorkspace, s.place]),
+    [[false, undefined]],
+  )
+  assert.equal(workspaceElsewhere, true)
+})
+
+test('"Here" never lists the sessions of a folder here for a workspace elsewhere (ADR-0158)', async () => {
+  const inFront = async (hostId, path) => {
+    const asked = []
+    main.setWorkerDepsForTest({
+      readSessions: async () => ({ sessions: [SAMPLE_RAW[0]], error: null }),
+      readOrcaCliAgents: async () => [],
+      readOrcaChats: async () => null,
+      listHistory: async (q) => {
+        asked.push(q.project)
+        return { ok: true, data: { sessions: [] } }
+      },
+      startToolScan: async (q) => {
+        asked.push(q.project)
+        return { ok: true, data: { job: 'j' } }
+      },
+      wslDistro: 'Ubuntu',
+      pollIntervalMs: 0,
+    })
+    const w = await mountWorker(main, {
+      host: mockHost({
+        results: {
+          'workspace.readContext': { workspaceId: 'w', branch: 'main', displayName: 'w', terminals: [] },
+          'workspace.list': {
+            workspaces: [{ id: 'w', kind: 'worktree', name: 'w', path, branch: 'main', hostId }],
+            truncated: false,
+          },
+          'agents.list': { agents: [] },
+        },
+      }),
+    })
+    const { workspacePath, workspaceElsewhere = false } = await w.request('sessions.list')
+    const list = await w.request('history.list', { project: workspacePath, here: true })
+    await w.request('history.tools.start', { q: 'x', project: workspacePath, here: true })
+    assert.equal(list.ok, true)
+    assert.equal(list.elsewhere === true, workspaceElsewhere)
+    // WHY: the same folder picked by its name is one of this side.
+    await w.request('history.list', { project: '/work/demo-repo' })
+    await w.deactivate()
+    return [workspaceElsewhere, asked.length]
+  }
+  const unc = (distro) => `\\\\wsl.localhost\\${distro}\\work\\demo-repo`
+  assert.deepEqual(await inFront('ssh:box', '/work/demo-repo'), [true, 1])
+  assert.deepEqual(await inFront('runtime:wsl%3Adebian', '/work/demo-repo'), [true, 1])
+  assert.deepEqual(await inFront('local', unc('Debian')), [true, 1])
+  assert.deepEqual(await inFront('runtime:wsl%3Aubuntu', '/work/demo-repo'), [false, 3])
+  assert.deepEqual(await inFront('local', unc('Ubuntu')), [false, 3])
 })
 
 test('without sideby the snapshot says so, and one refresh after the install finds it again (ADR-0152)', async () => {

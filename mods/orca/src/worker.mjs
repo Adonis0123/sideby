@@ -923,12 +923,21 @@ export function isMatchingHost(hostId, wslDistro = activeWslDistro) {
   return norm === `wsl:${d}` || norm === `runtime:wsl%3a${encodeURIComponent(d)}`
 }
 
+// WHY: on Windows sideby runs there or in one WSL distribution, and which one is known only once it was found (ADR-0158).
+const sideKnown = () =>
+  deps.platform !== 'win32' || Boolean(process.env.SIDEBY_BIN || activeWslDistro || cachedSidebyExec)
+async function knowSide() {
+  const found = await deps.findSideby().catch(() => null)
+  if (found?.kind === 'wsl' && found.distro) activeWslDistro = found.distro
+}
+
 /**
  * ADR-0158: whether a row of Orca's, by its host and its path or worktree id, can be on the side sideby runs on. Two WSL
  * distributions can hold the same path, and `normalizePath` drops the name, so this is asked first.
  */
 export function isHere(hostId, place, wslDistro = activeWslDistro) {
   const named = parseWslUnc(String(place ?? '').replace(/^[^\\]*?::/, ''))?.distro
+  if (named && !wslDistro && !sideKnown()) return false
   if (named && wslDistro && named.toLowerCase() !== wslDistro.toLowerCase()) return false
   return isMatchingHost(hostId, wslDistro)
 }
@@ -2331,6 +2340,7 @@ export function setWorkerDepsForTest(overrides) {
     setWorkflow: overrides?.setWorkflow ?? bridgeSetWorkflow,
     setManual: overrides?.setManual ?? bridgeSetManual,
     platform: overrides?.platform ?? process.platform,
+    findSideby: overrides?.findSideby ?? (overrides ? async () => null : resolveSidebyExec),
     tagOrcaChat: overrides?.tagOrcaChat ?? bridgeTagOrcaChat,
     launchOrcaChat: overrides?.launchOrcaChat ?? bridgeLaunchOrcaChat,
     refreshOrcaQuota: overrides?.refreshOrcaQuota ?? bridgeRefreshOrcaQuota,
@@ -2384,6 +2394,7 @@ export default function activate(orca) {
   let lastWorkspaceId = null
   let lastWorkspaceName = null
   let lastWorkspacePath = null
+  let lastElsewhere = false
   let lastPathOf = null
   let lastSnapshot = null
   let lastSnapshotJson = ''
@@ -2495,6 +2506,7 @@ export default function activate(orca) {
   // WHY: the panel's copy, and the one kept from the last refresh, can be of a workspace closed or left since; a session
   // starts in the one in front at the click, or not at all.
   async function workspaceInFront() {
+    if (!sideKnown()) await knowSide()
     const ask = (method, params) =>
       orca.host.call(method, params, { signal: controller.signal }).catch(() => null)
     const ctx = await ask('workspace.readContext', {})
@@ -2513,7 +2525,7 @@ export default function activate(orca) {
     return { cwd: unc?.linuxPath ?? w.path, ...(w.kind === 'folder' ? { folder: true } : {}) }
   }
 
-  async function readOrcaContext(overrideContext) {
+  async function readOrcaContext(overrideContext, sessionsRead) {
     let workspaceId =
       overrideContext !== undefined
         ? typeof overrideContext?.workspaceId === 'string'
@@ -2560,6 +2572,13 @@ export default function activate(orca) {
         ? orca.host.call('agents.list', { workspaceId }, { signal: controller.signal }).catch(() => null)
         : Promise.resolve(null),
     ])
+
+    // WHY: reading the sessions finds sideby; before that a folder of any distribution would pass for one of ours. Without
+    // sideby there is nothing to compare, and looking again on every poll would start programs for nothing.
+    if (!sideKnown()) {
+      const read = await sessionsRead.catch(() => null)
+      if (read && !read.error && !sideKnown()) await knowSide()
+    }
 
     if (Array.isArray(wsListRes?.workspaces)) {
       for (const w of wsListRes.workspaces) {
@@ -2839,9 +2858,12 @@ export default function activate(orca) {
       !lastRawResult.error &&
       deps.sessionsReuseMs > 0 &&
       Date.now() - lastRawResultAt < deps.sessionsReuseMs
+    const sessionsRead = canReuseSessions
+      ? Promise.resolve(lastRawResult)
+      : deps.readSessions(controller.signal, openChats)
     const [rawResult, orcaCtx, cliAgents] = await Promise.all([
-      canReuseSessions ? Promise.resolve(lastRawResult) : deps.readSessions(controller.signal, openChats),
-      readOrcaContext(overrideContext),
+      sessionsRead,
+      readOrcaContext(overrideContext, sessionsRead),
       readCliAgentsCached(forceCliAgents),
     ])
     if (!disposed && !rawResult?.aborted) {
@@ -3331,10 +3353,12 @@ export default function activate(orca) {
     const chatsKnown = chatsInfo ?? lastOrcaChats
     const orcaChat =
       chatsKnown && !rawResult?.error ? projectOrcaChat(chatsKnown) : { supported: false, agyAccountCount: 0 }
+    const workspaceElsewhere = Boolean(orcaCtx.workspacePath) && !orcaCtx.workspaceLocal
     const snapshot = {
       sessions,
       workspaceName: orcaCtx.workspaceName,
       workspacePath: orcaCtx.workspacePath ?? null,
+      ...(workspaceElsewhere ? { workspaceElsewhere } : {}),
       ...(here ? { project: here.project } : {}),
       orcaChat,
       error: typeof rawResult?.error === 'string' ? rawResult.error : null,
@@ -3345,11 +3369,13 @@ export default function activate(orca) {
     // WHY: the bridge stops trying once sideby is missing; the user has installed it since.
     if (lastSnapshot?.missing && !snapshot.missing) deps.retryBridge()
     lastWorkspacePath = orcaCtx.workspacePath ?? null
+    lastElsewhere = workspaceElsewhere
     lastPathOf = orcaCtx.workspaceId ?? null
     const contentKey = JSON.stringify({
       sessions: snapshot.sessions,
       workspaceName: snapshot.workspaceName,
       workspacePath: snapshot.workspacePath ?? null,
+      workspaceElsewhere,
       project: snapshot.project ?? null,
       orcaChat: snapshot.orcaChat,
       error: snapshot.error,
@@ -3597,6 +3623,7 @@ export default function activate(orca) {
 
   /** ADR-0139: what is in front right now, the AI in it, and the folder of the workspace in front. */
   async function lookFront() {
+    if (!sideKnown()) await knowSide()
     const ctx = await orca.host
       .call('workspace.readContext', {}, { signal: controller.signal })
       .catch(() => null)
@@ -4283,9 +4310,14 @@ export default function activate(orca) {
     }
   })
 
+  // WHY: sideby lists the sessions of its own side, and a folder elsewhere can have the same path as one here (ADR-0158).
+  const asksElsewhere = (input) => (input?.here === true && lastElsewhere) || !isHere(null, input?.project)
+
   orca.panels.handle('history.list', async (input) => {
     const append = input?.append === true
     if (!append) historyListAbort?.abort()
+    if (asksElsewhere(input))
+      return { ok: true, rows: [], total: 0, state: 'ready', sources: [], problems: [], elsewhere: true }
     const reqCtrl = new AbortController()
     if (!append) historyListAbort = reqCtrl
     const onStop = () => reqCtrl.abort()
@@ -4413,7 +4445,9 @@ export default function activate(orca) {
   })
 
   orca.panels.handle('history.tools.start', async (input) => {
-    const q = { ...(input ?? {}), ...(input?.closed === true ? { openChats } : {}) }
+    if (asksElsewhere(input)) return { ok: false, error: ELSEWHERE_MSG }
+    const { here: _here, ...rest } = input ?? {}
+    const q = { ...rest, ...(input?.closed === true ? { openChats } : {}) }
     const res = await deps.startToolScan(q, controller.signal)
     if (!res?.ok) return { ok: false, error: res?.error || 'Could not start tool-output search.' }
     return { ok: true, job: res.data?.job ?? '' }
@@ -4642,7 +4676,8 @@ export default function activate(orca) {
       typeof input?.account === 'string' && input.account.trim() ? input.account.trim() : undefined
     const rawCwd =
       typeof input?.cwd === 'string' && input.cwd.trim() ? input.cwd.trim() : lastWorkspacePath || undefined
-    if (!isHere(null, rawCwd)) return { ok: false, reason: 'failed', detail: ELSEWHERE_MSG }
+    if (!isHere(null, rawCwd) || (lastElsewhere && rawCwd === lastWorkspacePath))
+      return { ok: false, reason: 'failed', detail: ELSEWHERE_MSG }
     const cwd = toSidebyPath(rawCwd)
     const worktree =
       typeof input?.worktree === 'string' && input.worktree.trim() ? input.worktree.trim() : undefined

@@ -854,6 +854,33 @@ test('a waiting row sends the skill of the chip once, to its own session, and of
   }
 })
 
+test('"Here" is read again when the workspace in front is one elsewhere with the same path, and says so (ADR-0158)', async () => {
+  const base = makeBaseResponses()
+  base.bootstrap.snapshot = { ...base.bootstrap.snapshot, workspaceName: 'demo', workspacePath: '/work/demo' }
+  const asked = []
+  const { root, heard } = await mountPanel(async (method, params) => {
+    if (method !== 'history.list') return base[method] ?? { ok: true }
+    asked.push([params.here === true, params.project])
+    return asked.length > 2
+      ? { ok: true, rows: [], total: 0, state: 'ready', sources: [], elsewhere: true }
+      : base[method]
+  })
+  root.querySelector('.here-chip').click()
+  await flushMicrotasks()
+  assert.deepEqual(asked, [
+    [false, undefined],
+    [true, '/work/demo'],
+  ])
+  const update = heard.get('sessions.updated')
+  update({ ...base.bootstrap.snapshot })
+  await flushMicrotasks()
+  assert.equal(asked.length, 2, 'the same workspace asks nothing')
+  update({ ...base.bootstrap.snapshot, workspaceElsewhere: true })
+  await flushMicrotasks()
+  assert.deepEqual(asked[2], [true, '/work/demo'])
+  assert.match(root.querySelector('.state-box').textContent, /another machine or WSL distribution/)
+})
+
 test('the panel says which copy to switch off only while both are on (ADR-0158)', async () => {
   const base = makeBaseResponses()
   const { root, heard } = await mountPanel(async (method) => base[method] ?? { ok: true })
