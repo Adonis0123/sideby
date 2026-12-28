@@ -1786,6 +1786,7 @@ test('bot chats: a reply stays new after Orca puts the chat to sleep, opens its 
   let gone = false
   let botsKnown = false
   let record = true
+  let run = false
   let opens = true
   let agents = [agent(live), agent(asleep), agent(group), agent('4444dddd-notes', { workspace: 'Notes' })]
   main.setWorkerDepsForTest({
@@ -1800,8 +1801,10 @@ test('bot chats: a reply stays new after Orca puts the chat to sleep, opens its 
               orcaSessionId: live,
               cwd: '/work/.orca/bots/ranger',
               status: 'idle',
+              ...(run ? { run: { title: 'r' } } : {}),
               ...(record
                 ? {
+                    transcript: '/none',
                     lastReply: { text: `Done ${live}`, at: new Date(at).toISOString() },
                     unread: !marked.some((m) => m.account === 'agy:work'),
                   }
@@ -1846,6 +1849,19 @@ test('bot chats: a reply stays new after Orca puts the chat to sleep, opens its 
     [`Done ${live}`, true],
     'no record: as Orca tells it',
   )
+  const read = { ref: unread.seenRef, sessionId: unread.sessionId, at: unread.lastReply.at }
+  await activeWorker.request('sessions.seen', { items: [read] })
+  assert.deepEqual(
+    marked.splice(0).map((m) => m.account),
+    ['orca'],
+    "Orca's time marks only the chat",
+  )
+  await activeWorker.request('sessions.seen', { items: [read], undo: true })
+  undone.length = 0
+  run = true
+  const worked = (await activeWorker.request('sessions.refresh')).sessions.find((s) => s.status === 'idle')
+  assert.equal(worked.unread, undefined, 'an orchestrator reads it')
+  run = false
   record = true
   const { sessions } = await activeWorker.request('sessions.refresh')
   assert.equal(sessions.length, 4)

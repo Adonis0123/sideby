@@ -3141,14 +3141,14 @@ export default function activate(orca) {
       const place = workspaceNames.get(home)
       if (place && place !== basename(home)) panelSession.place = place
       // WHY: a session whose record cannot be read has no reply of its own; Orca still tells the chat's.
-      const told = panelSession.lastReply || panelSession.status !== 'idle' ? undefined : replyOf.get(oid)
+      const told = s.transcript || panelSession.status !== 'idle' ? undefined : replyOf.get(oid)
       if (told)
         Object.assign(
           panelSession,
           attentionFields(
             {
               lastReply: { text: told.text, at: toldAt.get(oid) },
-              ...(spokeInGroup ? {} : { unread: !wasRead(oid, told) && told.unread }),
+              ...(spokeInGroup || s.run ? {} : { unread: !wasRead(oid, told) && told.unread }),
             },
             panelSession.status,
           ),
@@ -3160,13 +3160,14 @@ export default function activate(orca) {
       if (typeof s.account === 'string' && s.account) {
         panelSession.seenRef = refOf(s.account)
         nextSeenAccounts.set(seenKey(panelSession.seenRef, s.sessionId), {
-          account: s.account,
+          // WHY: `told` has Orca's time, later than the record's, so it is marked under the chat only.
+          ...(told ? {} : { account: s.account }),
           sessionId: s.sessionId,
           chat: oid,
           text: panelSession.lastReply?.text,
           at: panelSession.lastReply?.at,
         })
-        if (oid && panelSession.lastReply?.at)
+        if (oid && !told && panelSession.lastReply?.at)
           lastLive.set(oid, {
             account: s.account,
             sessionId: s.sessionId,
@@ -4456,7 +4457,7 @@ export default function activate(orca) {
           same,
           marks: [
             ...marksOf(seen, x.at),
-            ...(ran && ran.text === seen.text
+            ...(ran && ran.text === seen.text && ran.at <= x.at
               ? [{ account: ran.account, sessionId: ran.sessionId, at: ran.at }]
               : []),
             ...(moved && moved !== x.at ? [{ account: ORCA_CHATS, sessionId: seen.chat, at: moved }] : []),
