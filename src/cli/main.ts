@@ -191,6 +191,7 @@ installed, a bad window name, or the app did not open; 10 --remove without --yes
        sideby sessions copy <account|session-id> [--as reference|id|resume] [--json]
        sideby sessions copy --self [--as reference|id|resume] [--json]
        sideby sessions open <account|session-id> [--json]
+       sideby sessions next [--json]
        sideby sessions open-run <account|session-id> [--json]
        sideby sessions restart <session-id|account|family>... | --all [--yes] [--dry-run] [--json]
        sideby sessions seen <session-id>... [--undo] | --all [--json]
@@ -212,7 +213,10 @@ When an account runs several sessions, copy lists them: copy one by its id.
 
 open brings a session to the front in Orca: the terminal tab it runs in, an Orca bot's own chat, or, when neither can
 be found (another Orca Chat, a Codex session sideby cannot tie to a program), the Orca workspace its folder belongs to. A session that runs
-outside Orca exits 1 and says so. It picks the session the way copy does.
+outside Orca exits 1 and says so. It picks the session the way copy does, and its new reply counts as read.
+
+next does the same for the session that needs you, or else for the newest new reply, the replies of Orca bots last. Run
+it again for the next one; it goes on also when you did not answer yet.
 
 open-run opens the run report (Run Board) of the task a session works for, when a local orchestrator such as the
 agent-dispatch skill says so, with the default program. It picks the session the way copy does.
@@ -224,7 +228,7 @@ their input box; the others are listed with the reason. Without --yes it shows t
 be restarted); --dry-run shows it and exits 0; with --yes it exits 0 when every planned session came back, else 1.
 
 seen marks new replies as read, here, in the Panel and in the Orca plugin; --undo makes one new again. A session that needs
-you stays marked until you answer it.
+you stays marked until you answer it. A reply you already looked at in Orca is read here too.
 
 Examples:
   sideby sessions
@@ -233,8 +237,9 @@ Examples:
   sideby sessions copy cc002
   sideby sessions copy 61230c3d --as resume
   sideby sessions open cc002
+  sideby sessions next
   sideby sessions open-run cc002
-Exit: 0 listed, copied or opened; 1 no such account or running session, several to choose from, not in Orca, or the session is
+Exit: 0 listed, copied, opened, or nothing waits for you (next); 1 no such account or running session, several to choose from, not in Orca, or the session is
 in no run (or its report changed or did not open); 2 malformed command line.`,
   history: `sideby history [<words>...] [--project <path|name>] [--category <name>] [--family <id>]
                 [--account <account>] [--since today|7d|30d|all] [--group project|category|account|family|day|none]

@@ -137,6 +137,12 @@ describe('sideby sessions (spec §3.32)', () => {
         ['repo', 2, [ID_A, ID_B].sort()],
       )
       assert.equal((await sideby(h, ['sessions', '--group', 'day'])).code, 2)
+      const next = await sideby(h, ['sessions', 'next', '--json'])
+      assert.deepEqual([next.code, JSON.parse(next.out).code], [1, 'not-in-orca'], next.out)
+    })
+    await withFakeHome(async (h) => {
+      const next = checkSchema('sessions-next', (await sideby(h, ['sessions', 'next', '--json'])).out)
+      assert.deepEqual([next.next, next.left], [null, 0])
     })
     await withFakeHome(async (h) => {
       await claudeSessions(h, true)

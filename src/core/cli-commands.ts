@@ -621,6 +621,16 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     example: 'sideby sessions copy cc008 --as resume',
   },
   {
+    id: 'sessions.next',
+    group: 'sessions',
+    usage: 'sideby sessions next',
+    help: 'go to the session that needs you in Orca, or else to the newest new reply',
+    summary: {
+      en: 'Go to the session that needs you, then to the next new reply',
+      zh: '切到等你处理的会话，没有就切到下一条新回复',
+    },
+  },
+  {
     id: 'sessions.open-run',
     group: 'sessions',
     usage: 'sideby sessions open-run <account|session-id>',

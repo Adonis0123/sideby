@@ -28,13 +28,14 @@ function fakeOrca(live: string[], envs: Record<number, string>) {
 describe('Orca terminals for sessions --json (ADR-0101)', () => {
   it('names only a live Orca terminal, and asks Orca only when a session names one', async () => {
     const sessions = [
-      { sessionId: 'in-orca', pid: 101 },
-      { sessionId: 'closed-tab', pid: 102 },
-      { sessionId: 'plain', pid: 103 },
-      { sessionId: 'no-pid' },
+      { account: 'claude:main', sessionId: 'in-orca', pid: 101 },
+      { account: 'claude:main', sessionId: 'closed-tab', pid: 102 },
+      { account: 'claude:main', sessionId: 'plain', pid: 103 },
+      { account: 'claude:work', sessionId: 'in-orca', pid: 103 },
+      { account: 'claude:main', sessionId: 'no-pid' },
     ]
     const orca = fakeOrca([LIVE], { 101: LIVE, 102: GONE })
-    assert.deepEqual([...(await orcaTerminals(orca.deps, sessions))], [['in-orca', LIVE]])
+    assert.deepEqual([...(await orcaTerminals(orca.deps, sessions))], [['claude:main in-orca', LIVE]])
     assert.deepEqual(orca.reads, [101, 102, 103])
     const none = fakeOrca([LIVE], {})
     assert.equal((await orcaTerminals(none.deps, sessions)).size, 0)

@@ -137,6 +137,7 @@ import {
   runLaunch,
   runSwitch,
 } from '../core/orca-launch-link.ts'
+import { sessionKey } from '../core/orca-terminals.ts'
 import { tildify } from '../core/paths.ts'
 import { summarize, writePendingSummary } from '../core/pending-summary.ts'
 import { readPickRecords } from '../core/pick-records.ts'
@@ -148,7 +149,7 @@ import { takeoverLimits } from '../core/quota-levels.ts'
 import { type RemoteControlGroup, remoteControlTodo } from '../core/remote-control.ts'
 import { openRunBoard, withRuns } from '../core/run-link.ts'
 import { SECRET_VAR_NAME, secretVarFor, setSecret } from '../core/secret-file.ts'
-import { withReplies } from '../core/session-attention.ts'
+import { withAttention } from '../core/session-attention.ts'
 import { closedAsOf } from '../core/session-closed.ts'
 import { readHandoffChains } from '../core/session-handoffs.ts'
 import { markSeen, type SeenTarget } from '../core/session-seen.ts'
@@ -3239,18 +3240,18 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           liveMark = { at: Date.now(), ids: Promise.resolve(scan), last: scan }
           const home = rt.paths.home
           // The Run each Session works for, only where the Session Index and its board file check out (ADR-0041).
-          const [linked, tabs] = await Promise.all([
-            // A Session an Auto Handoff chain led to stays linked to its Run under the earlier ids (ADR-0057).
-            readHandoffChains(rt.paths.stateDir).then(async (chains) =>
-              withRuns(
-                rt.env,
-                home,
-                await withResolvedHandoffs(chains, listed.sessions, () => rt.accounts()),
-              ),
+          // A Session an Auto Handoff chain led to stays linked to its Run under the earlier ids (ADR-0057).
+          const linked = await withRuns(
+            rt.env,
+            home,
+            await withResolvedHandoffs(await readHandoffChains(rt.paths.stateDir), listed.sessions, () =>
+              rt.accounts(),
             ),
-            orcaTabs(orcaOf(rt), listed.sessions),
-          ])
-          const sessions = await withProjects(await withReplies(rt.paths.stateDir, linked))
+          )
+          const { sessions: heard, tabs } = await withAttention(rt.paths.stateDir, orcaOf(rt), linked, {
+            readOnly: opts.readOnly,
+          })
+          const sessions = await withProjects(heard)
           return { sessions, tabs, problems: listed.problems, home }
         })
         const { sessions, tabs, problems, home } = raw
@@ -3293,7 +3294,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
                     },
                   }
                 : {}),
-              ...(!s.orcaSessionId && tabs.has(s.sessionId) ? { orca: true as const } : {}),
+              ...(!s.orcaSessionId && tabs.has(sessionKey(s)) ? { orca: true as const } : {}),
               ...(side(s.account, s.sessionId) ? { side: side(s.account, s.sessionId)! } : {}),
               copy: {
                 reference: copyText(s, 'reference'),
@@ -3514,7 +3515,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         return { marked: items.length }
       },
     },
-    // Brings the Orca tab a Session runs in to the front (ADR-0039). The page sends only the Session id: the handle is
+    // Brings the Orca tab a Session runs in to the front (ADR-0039). The page sends only the Session id and its Account: the handle is
     // found again here, from the running process and Orca's own list. It starts a program, so a read-only Panel
     // refuses it (writes defaults to true).
     '/api/sessions/orca': {
@@ -3522,8 +3523,11 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
       async run(body) {
         const id = optString(body, 'sessionId')
         if (!id) throw new HttpError(400, '"sessionId" is required')
+        const account = optString(body, 'account')
         const rt = await getRuntime()
-        const session = (await liveSessions(rt)).sessions.find((s) => s.sessionId === id)
+        const session = (await liveSessions(rt)).sessions.find(
+          (s) => s.sessionId === id && (!account || s.account === account),
+        )
         if (!session) throw new HttpError(404, 'This session is no longer running; refresh the list.')
         const orca = orcaOf(rt)
         const handle = (await orcaTabs(orca, [session])).get(id)

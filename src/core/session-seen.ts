@@ -7,7 +7,7 @@ import { takeFileLock } from './lock.ts'
 /** WHY: a reply older than this is not called new, so a first listing does not call every open Session unread. */
 export const UNREAD_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
 // WHY: KEPT_MAX marks of KEY_MAX characters always fit in FILE_MAX bytes, so what is written can be read back.
-const FILE_MAX = 8 * 1024 * 1024
+const FILE_MAX = 16 * 1024 * 1024
 const KEPT_MAX = 5_000
 const KEY_MAX = 400
 const PARTS = ['sessions'] as const
@@ -19,12 +19,18 @@ export interface SeenTarget {
   at: string
 }
 
-type Seen = Map<string, number>
+type Times = Map<string, number>
+/** `again`: what the user marked as new again. WHY: ADR-0159, only that stands against Orca having it as read. */
+export interface Seen {
+  read: Times
+  again: Times
+}
+const noMarks = (): Seen => ({ read: new Map(), again: new Map() })
 const keyOf = (s: { account: string; sessionId: string }) => `${s.account} ${s.sessionId}`
 
 /** WHY: a writer must tell a missing file from one it cannot read, or it would replace every mark with its own. */
 async function loadSeen(stateDir: string): Promise<Seen> {
-  const out: Seen = new Map()
+  const out = noMarks()
   const dir = await ownedFolder(stateDir, PARTS, { create: false })
   if (!dir) return out
   const file = join(dir, 'seen.json')
@@ -33,32 +39,43 @@ async function loadSeen(stateDir: string): Promise<Seen> {
     if (read.reason === 'missing') return out
     throw new Error(`could not read ${file} (${read.code ?? read.reason}); move it away to start over`)
   }
-  let seen: unknown
+  let kept: { seen?: unknown; again?: unknown } | null = null
   try {
-    seen = (JSON.parse(read.data) as { seen?: unknown } | null)?.seen
-  } catch {
-    seen = undefined
-  }
+    kept = JSON.parse(read.data)
+  } catch {}
+  const seen = kept?.seen
   const bad = () => new Error(`${file} is not a list of read marks; move it away to start over`)
   if (!seen || typeof seen !== 'object' || Array.isArray(seen)) throw bad()
-  for (const [k, v] of Object.entries(seen)) {
-    const at = typeof v === 'string' ? Date.parse(v) : Number.NaN
-    if (!Number.isFinite(at)) throw bad()
-    out.set(k, at)
-  }
+  const again = kept?.again ?? {}
+  if (typeof again !== 'object' || Array.isArray(again)) throw bad()
+  for (const [to, from] of [
+    [out.read, seen],
+    [out.again, again],
+  ] as const)
+    for (const [k, v] of Object.entries(from)) {
+      const at = typeof v === 'string' ? Date.parse(v) : Number.NaN
+      if (!Number.isFinite(at)) throw bad()
+      to.set(k, at)
+    }
   return out
 }
 
-export const readSeen = (stateDir: string): Promise<Seen> => loadSeen(stateDir).catch(() => new Map())
+export const readSeen = (stateDir: string): Promise<Seen> => loadSeen(stateDir).catch(noMarks)
 
 export const isUnread = (seen: Seen, s: { account: string; sessionId: string }, at: number): boolean =>
-  at > (seen.get(keyOf(s)) ?? 0)
+  at > (seen.read.get(keyOf(s)) ?? 0)
 
-/** ADR-0130: `undo` makes a reply new again, unless a newer one was marked since. Never touches a Pending Decision. */
+export const isNewAgain = (seen: Seen, s: { account: string; sessionId: string }, at: number): boolean =>
+  seen.again.get(keyOf(s)) === at
+
+/**
+ * ADR-0130: `undo` makes a reply new again, unless a newer one was marked since. Never touches a Pending Decision.
+ * `fromOrca` (ADR-0159): not what the user did here, so it never undoes a reply the user made new again.
+ */
 export async function markSeen(
   stateDir: string,
   targets: readonly SeenTarget[],
-  opts: { undo?: boolean; now?: number } = {},
+  opts: { undo?: boolean; fromOrca?: boolean; now?: number } = {},
 ): Promise<void> {
   if (!targets.length) return
   if (
@@ -82,18 +99,31 @@ export async function markSeen(
     const seen = await loadSeen(stateDir)
     for (const t of targets) {
       const [key, at] = [keyOf(t), Date.parse(t.at)]
-      const had = seen.get(key) ?? 0
-      if (opts.undo && had !== at) continue
+      const had = seen.read.get(key) ?? 0
+      const again = seen.again.get(key) ?? 0
+      if (opts.undo && (had > at || again > at)) continue
+      if (opts.fromOrca && again >= at) continue
       // WHY: set again at the end, so the cap below drops what was marked longest ago, never this user's last marks.
-      seen.delete(key)
-      if (!opts.undo) seen.set(key, Math.max(at, had))
+      if (!opts.undo || had === at) seen.read.delete(key)
+      if (opts.undo || again <= at) seen.again.delete(key)
+      if (opts.undo) seen.again.set(key, at)
+      else seen.read.set(key, Math.max(at, had))
     }
     const oldest = (opts.now ?? Date.now()) - UNREAD_MAX_AGE_MS
-    const kept = [...seen]
-      .filter(([, at]) => at > oldest)
-      .slice(-KEPT_MAX)
-      .map(([k, at]) => [k, new Date(at).toISOString()])
-    await writeFileAtomic(file, `${JSON.stringify({ schemaVersion: 1, seen: Object.fromEntries(kept) })}\n`)
+    const kept = (times: Times) =>
+      Object.fromEntries(
+        [...times]
+          .filter(([, at]) => at > oldest)
+          .slice(-KEPT_MAX)
+          .map(([k, at]) => [k, new Date(at).toISOString()]),
+      )
+    const again = kept(seen.again)
+    const text = JSON.stringify({
+      schemaVersion: 1,
+      seen: kept(seen.read),
+      ...(Object.keys(again).length ? { again } : {}),
+    })
+    await writeFileAtomic(file, `${text}\n`)
   } finally {
     await release()
   }

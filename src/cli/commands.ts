@@ -14,6 +14,7 @@ import type { HandoffChange } from '../core/handoff-status.ts'
 import type { HistoryQuery, HistoryResult } from '../core/history.ts'
 import { ANSWER_IN_BRIEF_LANGUAGE, shellQuote } from '../core/leaf-util.ts'
 import type { LimitResetPlan } from '../core/limit-reset.ts'
+import type { LiveSession } from '../core/live-sessions.ts'
 import type { LoginSnapshot } from '../core/login-check.ts'
 import type { ModelChange } from '../core/model-choice.ts'
 import { resolvePaths, tildify } from '../core/paths.ts'
@@ -4948,10 +4949,11 @@ function sessionStatusText(s: { status: string; reason?: string; unread?: boolea
  * `sideby sessions [<account>|<family>]`: the Live Sessions of every Account (spec §3.32);
  * `sideby sessions copy <account|session-id> [--as reference|id|resume]` copies one of them for another AI;
  * `sideby sessions open <account|session-id>` brings one to the front in Orca (ADR-0113);
+ * `sideby sessions next` brings the one that needs the user, or else has a new reply, to the front (ADR-0159);
  * `sideby sessions open-run <account|session-id>` opens the Run Board of one (spec §3.32 step 2b);
  * `sideby sessions restart` restarts idle ones in their Orca terminal (spec §3.54, ADR-0112).
  */
-const SESSIONS_SUBS = new Set(['copy', 'open', 'open-run', 'restart', 'seen'])
+const SESSIONS_SUBS = new Set(['copy', 'open', 'next', 'open-run', 'restart', 'seen'])
 
 export async function cmdSessions(a: ParsedArgs, io: Io, runtime?: Runtime): Promise<number> {
   const [first, ...more] = a.positionals
@@ -4968,28 +4970,18 @@ export async function cmdSessions(a: ParsedArgs, io: Io, runtime?: Runtime): Pro
   if (first === 'copy') return sessionsCopy(a, more, io, runtime)
   if (first === 'open-run') return sessionsOpenRun(a, more, io, runtime)
   if (first === 'open') return sessionsOpen(a, more, io, runtime)
+  if (first === 'next') return sessionsNext(a, more, io, runtime)
   if (first === 'restart') return sessionsRestart(a, more, io, runtime)
   if (first === 'seen') return sessionsSeen(a, more, io, runtime)
   if (more.length || a.rest.length)
     throw new UsageError(
-      'usage: sideby sessions [<account>|<family>] | sideby sessions copy <account|session-id> | sideby sessions open <account|session-id> | sideby sessions open-run <account|session-id> | sideby sessions restart <session-id|account|family>... | --all | sideby sessions seen <session-id>... [--undo] | --all',
+      'usage: sideby sessions [<account>|<family>] | sideby sessions copy <account|session-id> | sideby sessions open <account|session-id> | sideby sessions next | sideby sessions open-run <account|session-id> | sideby sessions restart <session-id|account|family>... | --all | sideby sessions seen <session-id>... [--undo] | --all',
     )
   const rt = runtime ?? (await createRuntime())
-  const { withReplies } = await import('../core/session-attention.ts')
   const { listAndRecordSessions, sessionLabel, startedFromName } = await import('../core/live-sessions.ts')
-  const { withRuns } = await import('../core/run-link.ts')
-  const { readHandoffChains } = await import('../core/session-handoffs.ts')
-  const { withResolvedHandoffs } = await import('../core/handoff-title-lookup.ts')
-  const [r, chains] = await Promise.all([
-    listAndRecordSessions(rt, first ? { only: first } : {}),
-    readHandoffChains(rt.paths.stateDir),
-  ])
-  // Where an Auto Handoff chain led to a Session, its earlier ids; the Run Link falls back to them (ADR-0057).
-  const handed = await withResolvedHandoffs(chains, r.sessions, () => rt.accounts())
-  const { projectsOf, withProjects } = await import('../core/history-project.ts')
-  const found = await withProjects(
-    await withReplies(rt.paths.stateDir, await withRuns(rt.env, rt.paths.home, handed)),
-  )
+  const r = await listAndRecordSessions(rt, first ? { only: first } : {})
+  const { projectsOf } = await import('../core/history-project.ts')
+  const { sessions: found, tabs } = await heardSessions(rt, r.sessions)
   const { projectGroups, groupWords } = await import('../panel/page-logic.ts')
   const cwd = process.cwd()
   const groups = byProject
@@ -4997,14 +4989,10 @@ export async function cmdSessions(a: ParsedArgs, io: Io, runtime?: Runtime): Pro
     : undefined
   const sessions = groups ? groups.flatMap((g) => g.rows) : found
   if (a.flags.has('json')) {
-    const [{ orcaTerminals }, { systemOrca }] = await Promise.all([
-      import('../core/orca-terminals.ts'),
-      import('../panel/orca.ts'),
-    ])
-    const tabs = await orcaTerminals(systemOrca(rt.env), sessions)
+    const { sessionKey } = await import('../core/orca-terminals.ts')
     json(io, {
       sessions: sessions.map((s) =>
-        !s.orcaSessionId && tabs.has(s.sessionId) ? { ...s, orcaTerminal: tabs.get(s.sessionId) } : s,
+        !s.orcaSessionId && tabs.has(sessionKey(s)) ? { ...s, orcaTerminal: tabs.get(sessionKey(s)) } : s,
       ),
       ...(groups
         ? {
@@ -5100,17 +5088,11 @@ async function sessionsSeen(a: ParsedArgs, ids: string[], io: Io, runtime?: Runt
   if (all === ids.length > 0 || (all && undo) || a.rest.length)
     throw new UsageError('usage: sideby sessions seen <session-id>... [--undo] | --all [--json]')
   const rt = runtime ?? (await createRuntime())
-  const [{ listLiveSessions }, { withReplies }, { withRuns }, { markSeen }] = await Promise.all([
+  const [{ listLiveSessions }, { markSeen }] = await Promise.all([
     import('../core/live-sessions.ts'),
-    import('../core/session-attention.ts'),
-    import('../core/run-link.ts'),
     import('../core/session-seen.ts'),
   ])
-  const [{ readHandoffChains }, { withResolvedHandoffs }] = await Promise.all([
-    import('../core/session-handoffs.ts'),
-    import('../core/handoff-title-lookup.ts'),
-  ])
-  const [r, chains] = await Promise.all([listLiveSessions(rt), readHandoffChains(rt.paths.stateDir)])
+  const r = await listLiveSessions(rt)
   if (!a.flags.has('json')) for (const p of r.problems) io.err(c.yellow(`sideby: ${p}`))
   // WHY: a list with Accounts missing would mark only some, or take a short id for the wrong session.
   const short = ids.some((id) => !r.sessions.some((s) => s.sessionId === id))
@@ -5118,8 +5100,7 @@ async function sessionsSeen(a: ParsedArgs, ids: string[], io: Io, runtime?: Runt
     throw new UserError(
       `could not list every session now (${r.problems.join('; ')}); nothing was marked, ${short ? 'give the full session id' : 'try again'}`,
     )
-  const handed = await withResolvedHandoffs(chains, r.sessions, () => rt.accounts())
-  const sessions = await withReplies(rt.paths.stateDir, await withRuns(rt.env, rt.paths.home, handed))
+  const { sessions } = await heardSessions(rt, r.sessions)
   const named = ids.map((id) => {
     const hits = sessions.filter((s) => s.sessionId === id || (id.length >= 8 && s.sessionId.startsWith(id)))
     if (hits.length === 1) return hits[0]!
@@ -5293,15 +5274,13 @@ async function sessionsOpen(a: ParsedArgs, args: string[], io: Io, runtime?: Run
     next: { verb: 'bring to the front', command: (id) => `sideby sessions open ${id}` },
     onListed: listedProblems(a, io),
   })
-  const { withReplies } = await import('../core/session-attention.ts')
+  const { withAttention, markOpened } = await import('../core/session-attention.ts')
   const { withRuns } = await import('../core/run-link.ts')
-  const [shown] = await withReplies(rt.paths.stateDir, await withRuns(rt.env, rt.paths.home, [s]))
-  const r = await focusSession(systemOrca(rt.env), s)
-  if (r.focused === 'tab' && shown?.unread && shown.lastReply?.at) {
-    const { markSeen } = await import('../core/session-seen.ts')
-    // WHY: the switch is what was asked for; a read mark that cannot be saved only leaves the reply new.
-    await markSeen(rt.paths.stateDir, [{ ...shown, at: shown.lastReply.at }]).catch(() => {})
-  }
+  const orca = systemOrca(rt.env)
+  const linked = await withRuns(rt.env, rt.paths.home, [s])
+  const { sessions } = await withAttention(rt.paths.stateDir, orca, linked)
+  const r = await focusSession(orca, s)
+  if (sessions[0]) await markOpened(rt.paths.stateDir, sessions[0])
   const workspace = r.focused === 'workspace' ? tildify(r.workspace, rt.paths.home) : undefined
   if (a.flags.has('json')) {
     json(io, {
@@ -5318,6 +5297,86 @@ async function sessionsOpen(a: ParsedArgs, args: string[], io: Io, runtime?: Run
     io.out(`${c.green('✓')} opened the Orca workspace of ${c.bold(s.label)}`)
     io.out(c.dim(`  ${workspace} (its own tab could not be found; pick it in the workspace)`))
   } else io.out(`${c.green('✓')} switched Orca to the tab of ${c.bold(s.label)}`)
+  return 0
+}
+
+const NEXT_TRIES_MS = 10_000
+
+/** The listed Sessions with what the user acts on: their Runs, replies, read marks, Orca tabs, projects and bots. */
+async function heardSessions(rt: Runtime, listed: readonly LiveSession[]) {
+  const [{ withAttention }, { systemOrca }, { withRuns }, { readHandoffChains }, handoffs, { withProjects }] =
+    await Promise.all([
+      import('../core/session-attention.ts'),
+      import('../panel/orca.ts'),
+      import('../core/run-link.ts'),
+      import('../core/session-handoffs.ts'),
+      import('../core/handoff-title-lookup.ts'),
+      import('../core/history-project.ts'),
+    ])
+  // WHY: where an Auto Handoff chain led to a Session, the Run Link falls back to its earlier ids (ADR-0057).
+  const chains = await readHandoffChains(rt.paths.stateDir)
+  const handed = await handoffs.withResolvedHandoffs(chains, listed, () => rt.accounts())
+  const linked = await withRuns(rt.env, rt.paths.home, handed)
+  const { sessions, tabs } = await withAttention(rt.paths.stateDir, systemOrca(rt.env), linked)
+  return { sessions: await withProjects(sessions), tabs }
+}
+
+/** `sideby sessions next` (ADR-0159): goes to what waits for the user, the way `sessions open` does. */
+async function sessionsNext(a: ParsedArgs, args: string[], io: Io, runtime?: Runtime): Promise<number> {
+  if (args.length || a.rest.length) throw new UsageError('usage: sideby sessions next [--json]')
+  const rt = runtime ?? (await createRuntime())
+  const [{ listLiveSessions }, { markOpened, openedBefore }, { focusSession }] = await Promise.all([
+    import('../core/live-sessions.ts'),
+    import('../core/session-attention.ts'),
+    import('../core/session-open.ts'),
+  ])
+  const [{ systemOrca }, { nextUp, turnKey }] = await Promise.all([
+    import('../panel/orca.ts'),
+    import('../panel/page-logic.ts'),
+  ])
+  const orca = systemOrca(rt.env)
+  const listed = await listLiveSessions(rt)
+  if (!a.flags.has('json')) for (const p of listed.problems) io.err(c.yellow(`sideby: ${p}`))
+  let left = (await heardSessions(rt, listed.sessions)).sessions.filter(
+    (s) => s.status === 'needs-you' || s.unread,
+  )
+  const total = left.length
+  // WHY: going to a Session answers nothing; run again, this goes on to the next one instead of staying there.
+  const visited = (await openedBefore(rt.paths.stateDir, left)).map(turnKey)
+  let refused: unknown
+  // WHY: while Orca does not answer, each session would take its whole time limit.
+  const until = Date.now() + NEXT_TRIES_MS
+  for (let s = nextUp(left, visited); s && Date.now() < until; s = nextUp(left, visited)) {
+    const it = s
+    left = left.filter((x) => x !== it)
+    let focused: 'tab' | 'workspace'
+    try {
+      focused = (await focusSession(orca, it)).focused
+    } catch (err) {
+      // WHY: one that runs outside Orca must not keep the user from the next one that can be shown.
+      refused ??= err
+      continue
+    }
+    await markOpened(rt.paths.stateDir, it)
+    const why = it.status === 'needs-you' ? 'needs-you' : 'new-reply'
+    if (a.flags.has('json')) {
+      json(io, {
+        next: { account: it.account, sessionId: it.sessionId, label: it.label, why },
+        focused,
+        left: total - 1,
+        problems: listed.problems,
+      })
+      return 0
+    }
+    io.out(
+      `${c.green('✓')} switched Orca to ${c.bold(it.label)} (${why === 'needs-you' ? 'needs you' : 'new reply'})`,
+    )
+    if (total > 1) io.out(c.dim(`  ${total - 1} more: sideby sessions next`))
+    return 0
+  }
+  if (refused) throw refused
+  if (a.flags.has('json')) json(io, { next: null, left: 0, problems: listed.problems })
+  else io.out('Nothing needs you now, and no reply is new.')
   return 0
 }
 

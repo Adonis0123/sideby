@@ -3,13 +3,13 @@
 // using read-only host/CLI APIs, updates the status bar, opens the sidebar panel on click, and
 // forwards only minimal display/copy fields (never `orcaSessionId`, `pid`, or `transcript`).
 import { execFile, spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, readdirSync } from 'node:fs'
 import { access, constants as fsConstants, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { newSkills } from '../panel/shared.js'
+import { newSkills, nextUp, runningCount, turnKey } from '../panel/shared.js'
 import { askOrca, callText, fillChat, frontOf, lookAhead } from './front.mjs'
 import { createWinFillHelper } from './win-fill.mjs'
 
@@ -268,6 +268,8 @@ const ORCA_CHATS = 'orca'
 const BOTS_CACHE_MS = 60_000
 const BOTS_RETRY_MS = 15_000
 const MAX_RAN_HERE = 500
+const MAX_VISITED = 200
+const MAX_NEXT_TRIES = 5
 const NAMES_ACCOUNT = /^[\w-]+:[^\s:]+: /
 // WHY: these hide no session, or name the Accounts they may hide.
 const ABOUT_STATUS =
@@ -275,7 +277,10 @@ const ABOUT_STATUS =
 const GROUP_CHAT = /^bot-group-/
 const marksOf = (seen, at) => [
   ...(seen.account ? [{ account: seen.account, sessionId: seen.sessionId, at }] : []),
-  ...(seen.chat ? [{ account: ORCA_CHATS, sessionId: seen.chat, at }] : []),
+  // WHY: ADR-0159: once the chat sleeps, Orca's time of that turn is all there is to compare with.
+  ...(seen.chat
+    ? [{ account: ORCA_CHATS, sessionId: seen.chat, at: (at === seen.at && seen.turnAt) || at }]
+    : []),
 ]
 
 /** ADR-0130: the bot chat a row opens: `orca bot chats open` takes the chat's id and its bot's name (Orca 1.4.318). */
@@ -286,6 +291,13 @@ function botChatTarget(agent, chat, bots) {
   if (GROUP_CHAT.test(chat)) return { kind: 'workspace', path: '', isFolder: true, group: true }
   return { kind: 'chat', chat, bot }
 }
+/** The words tell, and Orca's time of the turn where both have it: a bot can say the same again. */
+export function sameReply(before, now) {
+  if (!before?.text || before.text !== now?.text) return false
+  const [a, b] = [Date.parse(before.turnAt ?? before.at), Date.parse(now.turnAt ?? '')]
+  return !(b > a + 2_000)
+}
+
 const panelKind = (target) => (target?.kind === 'chat' ? 'tab' : target?.kind)
 
 function openFailure(target, res) {
@@ -314,6 +326,8 @@ function attentionFields(raw, status) {
   const out = {}
   if (status === 'needs-you' && NEEDS_REASONS.has(raw?.reason)) out.reason = raw.reason
   const w = raw?.waitingFor
+  // WHY: a dialog has no time of its own; Next puts the newest one first.
+  if (status === 'needs-you' && !w && isoText(raw?.updatedAt)) out.updatedAt = raw.updatedAt
   if (status === 'needs-you' && shortText(w?.text)) {
     out.waitingFor = {
       text: shortText(w.text),
@@ -673,6 +687,8 @@ export function attentionText(sessions) {
 export function buildStatusBarUpdate(snapshot) {
   const current = snapshot.sessions.find((s) => s.isCurrent)
   const attention = attentionText(snapshot.sessions)
+  const next = snapshot.next && snapshot.sessions.find((s) => s.sessionId === snapshot.next.sessionId)
+  const goes = next ? `Click to go to: ${truncateLabel(next.title || next.label, 120)}` : ''
   const needsYou = snapshot.sessions.some((s) => s.status === 'needs-you')
   if (current) {
     const tone = needsYou ? 'warning' : current.status === 'busy' ? 'accent' : 'neutral'
@@ -682,7 +698,7 @@ export function buildStatusBarUpdate(snapshot) {
       text: `${attention ? `${attention} · ` : ''}${truncateLabel(current.label, room)}`,
       icon: 'layers',
       tone,
-      tooltip: `${attention ? `Other sessions: ${attention}. ` : ''}${current.label} — click to copy for AI`,
+      tooltip: `${attention ? `Other sessions: ${attention}. ${goes}. ` : ''}Now: ${current.label}`,
       visible: true,
     }
   }
@@ -696,7 +712,7 @@ export function buildStatusBarUpdate(snapshot) {
       visible: true,
     }
   }
-  const count = snapshot.sessions.length
+  const count = runningCount(snapshot.sessions)
   const label = attention
     ? `sideby · ${attention}`
     : count === 1
@@ -707,7 +723,8 @@ export function buildStatusBarUpdate(snapshot) {
     text: label,
     icon: 'layers',
     tone: needsYou ? 'warning' : 'neutral',
-    tooltip: count > 0 ? 'Click to open the sideby Sessions panel' : 'No running sideby sessions',
+    tooltip:
+      goes || (count > 0 ? 'Nothing needs you. Click to open sideby Sessions' : 'No running sideby sessions'),
     visible: true,
   }
 }
@@ -2086,7 +2103,7 @@ async function defaultOpenInOrca(target, reveal) {
               resolve({ ok: revealed || parsed?.result?.focused === true, gone: false })
               return
             }
-            if (target.kind === 'workspace' && parsed?.result?.hostWindow === 'none') {
+            if (target.kind === 'workspace' && ['none', 'unavailable'].includes(parsed?.result?.hostWindow)) {
               resolve({ ok: false, gone: false })
               return
             }
@@ -2151,6 +2168,8 @@ const callOf = (calls) => {
   return all.find((c) => /^\/(?!skill:)/.test(c)) ?? all.find((c) => c[0] === '$') ?? all[0]
 }
 const RETURNED_AFTER_MS = 15 * 60_000
+// WHY: ADR-0159: these Hosts give no state of their own, so `idle` is Orca's word that their turn ended.
+const STATE_FROM_ORCA = new Set(['codex', 'grok', 'pi'])
 const CHIPS_TTL_MS = 5 * 60_000
 const CHIPS_RETRY_MS = 15_000
 const PROJECTS_RETRY_MS = 30_000
@@ -2191,8 +2210,9 @@ const bridgeSide = (what, params, signal) =>
  * after a turn, else null. `agentState` is Orca's word, asked only for a Host that gives no state of its own.
  */
 export function followUpMoment(s, agentState, now = Date.now()) {
-  const own = s?.status === 'idle'
-  if (!own && !(s?.status === 'unknown' && agentState === 'done')) return null
+  const own = s?.status === 'idle' && !STATE_FROM_ORCA.has(s.family)
+  const done = s?.status === 'idle' || (s?.status === 'unknown' && agentState === 'done')
+  if (!done) return null
   if (s.guessed || !s.orcaTerminal) return null
   const at = Date.parse(s.lastReply?.at ?? '')
   if (!Number.isFinite(at)) return own ? null : 'turn-finished'
@@ -2449,6 +2469,7 @@ export default function activate(orca) {
   let pendingContext
   let lastRawResult = null
   let lastRawResultAt = 0
+  let lastRawResultFrom = 0
   let consecutiveErrors = 0
   let pollSkipRemaining = 0
   let lastRefreshEndMs = 0
@@ -2462,6 +2483,10 @@ export default function activate(orca) {
   const readText = new Map()
   const markedAt = new Map()
   const lastLive = new Map()
+  // ADR-0159: what Next went to, oldest first.
+  let visited = []
+  // WHY: a listing read before the mark was saved would show the reply the user just opened as new again.
+  const openedReply = new Map()
   // ADR-0132: sessions seen running, so one that ended since its row was drawn can be resumed from that row.
   const ranHere = new Map()
   // ADR-0133: Orca ends an idle chat's program and keeps the chat open, so its session was not closed.
@@ -2481,9 +2506,11 @@ export default function activate(orca) {
   let eventDueAt = 0
   let seenAccounts = new Map()
   const seenRefs = new Map()
-  // WHY: an alias can move to another account, so the panel names an account by an id of its own.
+  // WHY: an alias can move to another account, so the panel names an account by an id of its own. The same id after the
+  // worker restarts, so a click on a row from before never goes to another account's session.
   const refOf = (account) => {
-    if (!seenRefs.has(account)) seenRefs.set(account, randomUUID())
+    if (!seenRefs.has(account))
+      seenRefs.set(account, createHash('sha256').update(`row ${account}`).digest('hex').slice(0, 24))
     return seenRefs.get(account)
   }
   let currentSeenAt = ''
@@ -2873,6 +2900,7 @@ export default function activate(orca) {
       !lastRawResult.error &&
       deps.sessionsReuseMs > 0 &&
       Date.now() - lastRawResultAt < deps.sessionsReuseMs
+    const from = canReuseSessions ? lastRawResultFrom : Date.now()
     const [rawResult, orcaCtx, cliAgents] = await Promise.all([
       canReuseSessions ? Promise.resolve(lastRawResult) : deps.readSessions(controller.signal, openChats),
       readOrcaContext(overrideContext),
@@ -2883,6 +2911,7 @@ export default function activate(orca) {
       if (!canReuseSessions) {
         lastRawResult = rawResult
         lastRawResultAt = Date.now()
+        lastRawResultFrom = from
         if (rawResult?.error) {
           consecutiveErrors = Math.min(consecutiveErrors + 1, MAX_POLL_BACKOFF_STEPS)
         } else {
@@ -3057,11 +3086,12 @@ export default function activate(orca) {
           .catch(() => [])
       : []
     const replyOf = new Map(replies.map((r) => [r.sessionId, r]))
-    const toldAt = new Map(told.map((t) => [t.sessionId, t.at]))
+    const toldAt = new Map([...told, ...replies.filter((r) => isoText(r.at))].map((t) => [t.sessionId, t.at]))
     const settled = []
     /** ADR-0130: whether the chat's last reply is one the user read; its mark then moves to the time Orca gives it now. */
     const wasRead = (chat, reply) => {
-      if (!reply || readText.get(chat) !== reply.text) return false
+      // WHY: ADR-0159: with Orca's turn sideby knows which reply it is; a bot can say the same words again.
+      if (!reply || reply.turn || readText.get(chat) !== reply.text) return false
       if (reply.unread) settled.push({ account: ORCA_CHATS, sessionId: chat, at: toldAt.get(chat) })
       return true
     }
@@ -3167,6 +3197,7 @@ export default function activate(orca) {
           chat: oid,
           text: panelSession.lastReply?.text,
           at: panelSession.lastReply?.at,
+          ...(isoText(s.orcaTurnAt) ? { turnAt: s.orcaTurnAt } : {}),
         })
         if (oid && !told && panelSession.lastReply?.at)
           lastLive.set(oid, {
@@ -3282,7 +3313,10 @@ export default function activate(orca) {
         chat: bareId,
         text: row.lastReply?.text,
         at: row.lastReply?.at,
+        ...(reply?.turn && row.lastReply?.at ? { turnAt: row.lastReply.at } : {}),
       })
+      if (row.status === 'needs-you' && a.updatedAt > 0 && a.updatedAt < 8e15)
+        row.updatedAt = new Date(a.updatedAt).toISOString()
       mapped.push(row)
       const botChat = botChatTarget(a, bareId, bots)
       const reveal = revealTargetFor(a)
@@ -3365,7 +3399,9 @@ export default function activate(orca) {
     const chatsKnown = chatsInfo ?? lastOrcaChats
     const orcaChat =
       chatsKnown && !rawResult?.error ? projectOrcaChat(chatsKnown) : { supported: false, agyAccountCount: 0 }
-    const snapshot = {
+    // WHY: a listing begun after the mark was saved says it all, also that the user made the reply new again elsewhere.
+    for (const [k, o] of openedReply) if (o.saved && o.saved <= from) openedReply.delete(k)
+    const snapshot = withNext({
       sessions,
       workspaceName: orcaCtx.workspaceName,
       workspacePath: orcaCtx.workspacePath ?? null,
@@ -3374,7 +3410,7 @@ export default function activate(orca) {
       error: typeof rawResult?.error === 'string' ? rawResult.error : null,
       ...(rawResult?.error === NO_SIDEBY_MSG ? { missing: true } : {}),
       updatedAt: Date.now(),
-    }
+    })
     // WHY: the bridge stops trying once sideby is missing; the user has installed it since.
     if (lastSnapshot?.missing && !snapshot.missing) deps.retryBridge()
     lastWorkspacePath = orcaCtx.workspacePath ?? null
@@ -3385,6 +3421,7 @@ export default function activate(orca) {
       workspacePath: snapshot.workspacePath ?? null,
       project: snapshot.project ?? null,
       orcaChat: snapshot.orcaChat,
+      next: snapshot.next ?? null,
       error: snapshot.error,
     })
     const changed = contentKey !== lastSnapshotJson
@@ -4407,47 +4444,109 @@ export default function activate(orca) {
     }
   }
 
-  /** ADR-0132: what to do for a session that ended: its bot's chat, asleep now, or `ended` with the row to resume. */
-  async function afterEnd(ref, sessionId) {
-    if ((await refresh(true, undefined, true)).error) return null
-    const ran = ranHere.get(seenKey(ref, sessionId))
-    if (!ran || liveKeys.has(ran.row.key) || unsureOf(ran.raw.account)) return null
-    const chat = chatTargets.get(ran.chat)
-    if (chat) {
-      const reveal = chatReveals.get(ran.chat)
-      const res = chat.isFolder
-        ? null
-        : await (reveal ? deps.openInOrca(chat, reveal) : deps.openInOrca(chat))
-      if (res?.ok) {
-        await keepPanelOpen(chat)
-        return { ok: true, kind: 'tab' }
-      }
-      return openFailure(chat, res)
-    }
-    if (!historyTargets.has(ran.row.key)) recordHistoryTarget(ran.raw, { ...ran.row, action: 'resume' })
-    return { ok: false, code: 'ended', key: ran.row.key, error: 'This session has ended.' }
+  /** ADR-0159: the session "Next" goes to, as the row's own key; the panel and the status bar both show it. */
+  const upNext = (sessions) =>
+    nextUp(
+      sessions.filter((s) => !s.isCurrent),
+      visited,
+    )
+
+  function visit(row) {
+    const key = turnKey(row)
+    visited = [...visited.filter((k) => k !== key), key].slice(-MAX_VISITED)
   }
 
-  orca.panels.handle('sessions.open', async (input) => {
-    const sessionId = typeof input?.sessionId === 'string' ? input.sessionId : ''
+  function showSnapshot() {
+    lastSnapshot = withNext(lastSnapshot)
+    // WHY: a listing equal to the one before this change must still reach the panel.
+    lastSnapshotJson = ''
+    orca.panels.post('sessions.updated', lastSnapshot)
+    void updateStatusBar(lastSnapshot)
+  }
+
+  const withNext = (snapshot) => {
+    const { next: _was, ...rest } = snapshot
+    rest.sessions = rest.sessions.map((s) =>
+      s.unread && openedReply.get(seenKey(s.seenRef, s.sessionId))?.at === s.lastReply?.at
+        ? { ...s, unread: false }
+        : s,
+    )
+    const s = upNext(rest.sessions)
+    if (!s) return rest
+    return { ...rest, next: { sessionId: s.sessionId, ...(s.seenRef ? { ref: s.seenRef } : {}) } }
+  }
+
+  /** WHY: taken when the user clicks; a reply that comes while Orca switches is one the click was not about. */
+  function shownNow(sessionId, ref) {
+    const row = rowOf(sessionId, ref)
+    if (!row) return null
+    const key = seenKey(row.seenRef, sessionId)
+    return { row, key, seen: row.unread ? seenAccounts.get(key) : undefined }
+  }
+
+  /** ADR-0159: the user was brought to this session, so the reply its row showed is read. */
+  async function markOpened(was) {
+    if (!was) return
+    const { row, key, seen } = was
+    visit(row)
+    const opened = { at: row.lastReply?.at }
+    if (seen) openedReply.set(key, opened)
+    showSnapshot()
+    if (!seen) return
+    if (openedReply.size > MAX_VISITED) openedReply.delete(openedReply.keys().next().value)
+    try {
+      await deps.markSeen(marksOf(seen, opened.at), false, controller.signal)
+      if (seen.chat) readText.set(seen.chat, seen.text)
+      opened.saved = Date.now()
+    } catch {
+      // WHY: going there is what was asked for; a mark that cannot be saved leaves the reply new in the next listing.
+      openedReply.delete(key)
+    }
+  }
+
+  const bring = (target, reveal) => {
+    if (target.isFolder) return null
+    return reveal ? deps.openInOrca(target, reveal) : deps.openInOrca(target)
+  }
+
+  const rowOf = (sessionId, ref) =>
+    lastSnapshot?.sessions.find((s) => s.sessionId === sessionId && (!ref || s.seenRef === ref))
+
+  /** WHY: one that cannot be shown counts as visited too, or Next would stay on it. */
+  function pass(sessionId, ref) {
+    const row = rowOf(sessionId, ref)
+    if (!row) return
+    visit(row)
+    showSnapshot()
+  }
+
+  async function openSession(sessionId, ref) {
+    // WHY: the panel still shows the rows of a worker that stopped; this one does not know them yet.
+    if (!lastSnapshot) await refresh(false, undefined, false, { joinInFlight: true })
+    const res = await showInOrca(sessionId, ref)
+    if (!res.ok) pass(sessionId, ref)
+    return res
+  }
+
+  async function showInOrca(sessionId, ref) {
     const owner = openAccounts.get(sessionId)
-    const target = input?.ref && owner && refOf(owner) !== input.ref ? null : openTargets.get(sessionId)
+    const target = ref && owner && refOf(owner) !== ref ? null : openTargets.get(sessionId)
     if (!target) {
-      const ended = await afterEnd(input?.ref, sessionId)
+      const ended = await afterEnd(ref, sessionId)
       if (ended) return ended
       return { ok: false, error: 'This session does not run in Orca. Switch to the app it runs in.' }
     }
     const reveal = revealTargets.get(sessionId)
-    const res = target.isFolder
-      ? null
-      : await (reveal ? deps.openInOrca(target, reveal) : deps.openInOrca(target))
+    const was = shownNow(sessionId, ref)
+    const res = await bring(target, reveal)
     if (res?.ok) {
+      await markOpened(was)
       await keepPanelOpen(target)
       return { ok: true, kind: panelKind(target) }
     }
     const failure = openFailure(target, res)
     if (failure) return failure
-    const ended = await afterEnd(input?.ref, sessionId)
+    const ended = await afterEnd(ref, sessionId, was)
     if (ended) return ended
     return {
       ok: false,
@@ -4458,6 +4557,43 @@ export default function activate(orca) {
           : 'That workspace is gone from Orca. List refreshed.'
         : 'Orca did not switch. Make sure Orca is open, then try again.',
     }
+  }
+
+  /**
+   * ADR-0132: what to do for a session that ended: its bot's chat, asleep now, or `ended` with the row to resume. `was` is
+   * the row as the user saw it (`shownNow`).
+   */
+  async function afterEnd(ref, sessionId, was) {
+    if ((await refresh(true, undefined, true)).error) return null
+    const ran = ranHere.get(seenKey(ref, sessionId))
+    if (!ran || liveKeys.has(ran.row.key) || unsureOf(ran.raw.account)) return null
+    const chat = chatTargets.get(ran.chat)
+    if (chat) {
+      const reveal = chatReveals.get(ran.chat)
+      const [asleep, now] = [...seenAccounts].find(([, v]) => !v.account && v.chat === ran.chat) ?? []
+      const row = lastSnapshot?.sessions.find((s) => seenKey(s.seenRef, s.sessionId) === asleep)
+      // WHY: the chat may have said more while Orca tried; only the reply the user clicked on is read by the click.
+      const opened = row && (!was || sameReply(was.seen, now)) ? shownNow(row.sessionId, row.seenRef) : was
+      const res = chat.isFolder
+        ? null
+        : await (reveal ? deps.openInOrca(chat, reveal) : deps.openInOrca(chat))
+      if (res?.ok) {
+        await markOpened(opened)
+        await keepPanelOpen(chat)
+        return { ok: true, kind: 'tab' }
+      }
+      return openFailure(chat, res)
+    }
+    if (!historyTargets.has(ran.row.key)) recordHistoryTarget(ran.raw, { ...ran.row, action: 'resume' })
+    return { ok: false, code: 'ended', key: ran.row.key, error: 'This session has ended.' }
+  }
+
+  orca.panels.handle('sessions.open', (input) =>
+    openSession(typeof input?.sessionId === 'string' ? input.sessionId : '', input?.ref),
+  )
+  orca.panels.handle('sessions.pass', async (input) => {
+    pass(typeof input?.sessionId === 'string' ? input.sessionId : '', input?.ref)
+    return { ok: true }
   })
 
   // ADR-0130: `items` are `{ ref, sessionId, at }` of the replies that were on screen; a newer reply stays new.
@@ -4504,6 +4640,7 @@ export default function activate(orca) {
         controller.signal,
       )
       if (!undo) lastMarked = new Map(items.map((i) => [i.key, i.seen]))
+      else for (const i of items) openedReply.delete(i.key)
       for (const { seen, same } of items) {
         if (!seen.chat || !same) continue
         if (!undo) readText.set(seen.chat, seen.text)
@@ -4768,14 +4905,16 @@ export default function activate(orca) {
       return { ok: false, error: 'This session does not run in Orca now. Search again.' }
     }
     const reveal = revealTargets.get(sessionId)
-    const res = open.isFolder ? null : await (reveal ? deps.openInOrca(open, reveal) : deps.openInOrca(open))
+    const was = shownNow(sessionId, owner && refOf(owner))
+    const res = await bring(open, reveal)
     if (res?.ok) {
+      await markOpened(was)
       await keepPanelOpen(open)
       return { ok: true, kind: panelKind(open) }
     }
     const failure = openFailure(open, res)
     if (failure) return failure
-    const ended = await afterEnd(refOf(account), sessionId)
+    const ended = await afterEnd(refOf(account), sessionId, was)
     if (ended) return ended
     return {
       ok: false,
@@ -5035,6 +5174,35 @@ export default function activate(orca) {
       : 'No running sideby sessions.'
   })
 
+  // ADR-0159: what the status bar and its command do: one press goes to what waits for the user.
+  orca.commands.register('sideby-sessions.next', async () => {
+    // WHY: the listing on screen says where it goes; a new one would take a second and might say another.
+    const snapshot = lastSnapshot ?? (await refresh(true, undefined, false, { joinInFlight: true }))
+    const tried = new Set()
+    let failed
+    while (tried.size < MAX_NEXT_TRIES) {
+      const rowKey = (s) => seenKey(s.seenRef, s.sessionId)
+      const next = upNext((lastSnapshot?.sessions ?? []).filter((s) => !tried.has(rowKey(s))))
+      if (!next) break
+      tried.add(rowKey(next))
+      if (!openTargets.has(next.sessionId)) {
+        // WHY: it is the one that waits, so the user learns where it is instead of landing in another one.
+        pass(next.sessionId, next.seenRef)
+        await deps.openPanel()
+        return `${next.title || next.label} does not run in Orca. Switch to the app it runs in.`
+      }
+      const res = await openSession(next.sessionId, next.seenRef)
+      if (res?.ok)
+        return `${next.status === 'needs-you' ? 'Needs you' : 'New reply'}: ${next.title || next.label}`
+      failed = res?.error
+    }
+    const opened = await deps.openPanel()
+    if (failed) return failed
+    if (snapshot.error) return snapshot.error
+    if (!opened) return 'Could not open the sideby Sessions panel.'
+    return attentionText(snapshot.sessions) ? undefined : 'Nothing needs you now, and no reply is new.'
+  })
+
   orca.commands.register('sideby-sessions.refresh', async () => {
     const snapshot = await refresh(true, undefined, true)
     if (snapshot.error) return snapshot.error
@@ -5090,6 +5258,8 @@ export default function activate(orca) {
       }
       const shown = skillsAsked ? show().catch(() => null) : null
       await refresh(true, event.context ?? null, false, { reuseSessions: true })
+      // WHY: ADR-0159: Orca has a reply as read a moment after the user is at its tab, and no event says so.
+      if (!disposed && lastSnapshot?.sessions.some((s) => s.unread)) scheduleEventRefresh(true)
       // WHY: the folder of some workspaces is known only now.
       if (shown && !disposed && (await shown) !== (await lookFront()).place) await show().catch(() => {})
     }),

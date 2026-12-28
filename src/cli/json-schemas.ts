@@ -2335,7 +2335,7 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
           unread: Type.Optional(
             Type.Boolean({
               description:
-                "Only when that reply ended a turn within the last 7 days and is the user's to read (not a script's or a Run's): true while new, false once read (`sideby sessions seen`). Only for hosts that say a session is idle (Claude Code, Antigravity CLI).",
+                "Only when that reply ended a turn within the last 7 days and is the user's to read (not a script's or a Run's): true while new, false once read (`sideby sessions seen`, or looked at in Orca, ADR-0159). Only for a session something says is idle: its host (Claude Code, Antigravity CLI), or Orca for any session in one of its terminals.",
             }),
           ),
           cwd: Type.Optional(Str),
@@ -2524,6 +2524,31 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
       }),
     },
     { title: 'sideby sessions seen --json' },
+  ),
+  'sessions-next': Type.Object(
+    {
+      schemaVersion: Version,
+      next: Type.Union(
+        [
+          Type.Object({
+            account: Str,
+            sessionId: Str,
+            label: Str,
+            why: Type.Union([Type.Literal('needs-you'), Type.Literal('new-reply')]),
+          }),
+          Type.Null(),
+        ],
+        { description: 'The session Orca now shows; null when nothing needs the user and no reply is new.' },
+      ),
+      focused: Type.Optional(
+        Type.Union([Type.Literal('tab'), Type.Literal('workspace')], {
+          description: 'What Orca shows of it, as in `sessions open`.',
+        }),
+      ),
+      left: Type.Integer({ description: 'How many others need the user or have a new reply.' }),
+      problems: Type.Array(Str, { description: 'Accounts that could not be read.' }),
+    },
+    { title: 'sideby sessions next --json' },
   ),
   'sessions-open': Type.Object(
     {

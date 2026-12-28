@@ -71,8 +71,8 @@
         "text": "sideby",
         "icon": "layers",
         "tone": "neutral",
-        "tooltip": "sideby Sessions — click to copy current session for AI",
-        "command": "sideby-sessions.copy-current"
+        "tooltip": "sideby Sessions — click to go to the session that needs you",
+        "command": "sideby-sessions.next"
       },
       {
         "id": "chat-target",
@@ -84,6 +84,10 @@
       }
     ],
     "commands": [
+      {
+        "id": "sideby-sessions.next",
+        "title": "sideby: Go to the next session that needs you"
+      },
       {
         "id": "sideby-sessions.copy-current",
         "title": "sideby: Copy current session for AI"

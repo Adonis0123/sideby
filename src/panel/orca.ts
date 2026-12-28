@@ -294,14 +294,21 @@ export async function switchOrcaTab(deps: OrcaDeps, handle: string): Promise<voi
   try {
     answer = await deps.run(['terminal', 'switch', '--terminal', handle, '--json'])
   } catch {
-    throw new UserError(ORCA_MESSAGES.notRunning)
+    throw new UserError(ORCA_MESSAGES.notRunning, { code: 'orca-refused' })
   }
-  if (confirmed(answer)) return
+  const said = confirmed(answer)
+  if (said) {
+    // WHY: Orca answers `navigated: false` when no window showed the tab (Orca 1.4.323).
+    const { focus } = (said.result ?? {}) as { focus?: { navigated?: unknown } }
+    if (focus?.navigated === false) throw new UserError(ORCA_MESSAGES.unconfirmed, { code: 'orca-refused' })
+    return
+  }
   let code: unknown
   try {
     code = (JSON.parse(answer.stdout) as { error?: { code?: unknown } } | null)?.error?.code
   } catch {}
   throw new UserError(
     typeof code === 'string' && GONE_CODES.has(code) ? ORCA_MESSAGES.gone : ORCA_MESSAGES.unconfirmed,
+    { code: 'orca-refused' },
   )
 }

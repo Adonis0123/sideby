@@ -1,0 +1,144 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sideby/sessions-next.json",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "next",
+    "left",
+    "problems"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "next": {
+      "anyOf": [
+        {
+          "type": "object",
+          "required": [
+            "account",
+            "sessionId",
+            "label",
+            "why"
+          ],
+          "properties": {
+            "account": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "why": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "const": "needs-you"
+                },
+                {
+                  "type": "string",
+                  "const": "new-reply"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The session Orca now shows; null when nothing needs the user and no reply is new."
+    },
+    "focused": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "tab"
+        },
+        {
+          "type": "string",
+          "const": "workspace"
+        }
+      ],
+      "description": "What Orca shows of it, as in `sessions open`."
+    },
+    "left": {
+      "type": "integer",
+      "description": "How many others need the user or have a new reply."
+    },
+    "problems": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Accounts that could not be read."
+    },
+    "_notice": {
+      "type": "object",
+      "properties": {
+        "update": {
+          "type": "object",
+          "required": [
+            "current",
+            "latest",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "current": {
+              "type": "string"
+            },
+            "latest": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "Run it after the user agrees: it shows the plan and exits 10; then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        },
+        "skill": {
+          "type": "object",
+          "required": [
+            "installed",
+            "current",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "installed": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The skill's version; null when it has none."
+            },
+            "current": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "`sideby update`, which updates the skill with sideby: run it after the user agrees; it shows the plan and exits 10, then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "description": "Not the answer to the task: mention it briefly afterwards and offer to update."
+    }
+  },
+  "title": "sideby sessions next --json"
+}

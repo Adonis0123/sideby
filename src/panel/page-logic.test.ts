@@ -75,6 +75,7 @@ import {
   newAccountDir,
   newSkills,
   nextReset,
+  nextUp,
   orderedAliases,
   panelFixes,
   panelHint,
@@ -97,6 +98,7 @@ import {
   rowBadge,
   rowSkills,
   runCodeSwap,
+  runningCount,
   saveHandoffChange,
   sendBlock,
   sendFileProblem,
@@ -119,6 +121,7 @@ import {
   taskFindings,
   taskPrompt,
   toastMerge,
+  turnKey,
   uaDayRuns,
   uaEffectiveParts,
   uaGroupByProject,
@@ -2560,6 +2563,33 @@ describe('Sessions page', () => {
     )
     const began = (id: string, day: string) => run(id, 'web', { startedAt: `2026-12-${day}T08:00:00Z` })
     assert.deepEqual(drawn([began('old', '01'), began('new', '25')]), ['web: new old (2 working)'])
+  })
+
+  it('goes to what needs the user, then to new replies, bots last, and never stays on one (ADR-0159)', () => {
+    const at = (h: number) => ({ at: `2026-12-28T0${h}:00:00Z` })
+    const list: (GroupSession & { title?: string })[] = [
+      run('works', 'web'),
+      run('read', 'web', { status: 'idle', unread: false }),
+      run('quiet', 'web', { status: 'sleeping' }),
+      run('bot', 'web', { status: 'sleeping', unread: true, bot: true, lastReply: at(9) }),
+      run('old', 'web', { status: 'idle', unread: true, lastReply: at(1) }),
+      run('new', 'web', { status: 'sleeping', unread: true, lastReply: at(8) }),
+      run('asks', 'web', { status: 'needs-you', lastReply: at(7) }),
+      run('danger', 'web', { status: 'needs-you', waitingFor: { ...at(2), urgent: 'delete' } }),
+    ]
+    assert.equal(runningCount(list), 7, 'a chat asleep with nothing new does not run')
+    const visited: string[] = []
+    const walk = (n: number) =>
+      Array.from({ length: n }, () => {
+        const s = nextUp(list, visited)
+        if (s) visited.push(turnKey(s))
+        return s?.sessionId
+      })
+    assert.deepEqual(walk(5), ['danger', 'asks', 'new', 'old', 'bot'])
+    assert.deepEqual(walk(2), ['danger', 'asks'], 'then round again, the longest ago first')
+    list.push(run('asks', 'web', { status: 'needs-you', lastReply: at(9) }))
+    assert.deepEqual(walk(1), ['asks'], 'one that asks anew comes first')
+    assert.equal(nextUp(list.slice(0, 3)), undefined)
   })
 
   it('holds groups and rows while the list is open, though what they say changes (ADR-0154)', () => {

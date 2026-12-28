@@ -170,7 +170,7 @@
           },
           "unread": {
             "type": "boolean",
-            "description": "Only when that reply ended a turn within the last 7 days and is the user's to read (not a script's or a Run's): true while new, false once read (`sideby sessions seen`). Only for hosts that say a session is idle (Claude Code, Antigravity CLI)."
+            "description": "Only when that reply ended a turn within the last 7 days and is the user's to read (not a script's or a Run's): true while new, false once read (`sideby sessions seen`, or looked at in Orca, ADR-0159). Only for a session something says is idle: its host (Claude Code, Antigravity CLI), or Orca for any session in one of its terminals."
           },
           "cwd": {
             "type": "string"
