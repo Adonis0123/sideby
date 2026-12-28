@@ -16,9 +16,9 @@
       "categories": ["panels", "commands", "integrations"],
       "releases": [
         {
-          "version": "0.88.0",
-          "commit": "63bcd028bba9ceff13bb497e3246066b228be6f8",
-          "contentHash": "330e02f6714a3f1b347668f6052ba745486f2c7e0cf8a44ef87eb85c2f9dcc27",
+          "version": "0.89.0",
+          "commit": "947f9b7d3848a366cf9e7e1939f6a21332fa3399",
+          "contentHash": "a33d826f2422c75e557d00c482265e111f4ccd3b49408018e7aacfbe468abb81",
           "execution": "trusted-worker",
           "minimumOrca": "1.4.291",
           "name": "sideby Sessions",
@@ -26,6 +26,10 @@
             {
               "kind": "panels",
               "name": "sideby Sessions"
+            },
+            {
+              "kind": "commands",
+              "name": "sideby: Go to the next session that needs you"
             },
             {
               "kind": "commands",
