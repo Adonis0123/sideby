@@ -715,7 +715,7 @@ test('opens a session in its Orca tab or workspace without sending the handle to
   const none = await activeWorker.request('sessions.open', { sessionId: raw[2].sessionId })
   assert.equal(none.ok, false)
   assert.deepEqual(opened, [
-    { kind: 'tab', handle: 'term_fake-1111' },
+    { kind: 'tab', handle: 'term_fake-1111', path: '/work/demo-repo' },
     { kind: 'workspace', path: '/work/demo-repo' },
   ])
 })
@@ -1210,6 +1210,7 @@ test('serves bootstrap, paged history.list, privacy-stripped history.show, and p
 })
 
 test('associates History rows with live Orca tabs/worktrees even when cold bridge omits live or workspace.list truncates', async () => {
+  let shownAs = ''
   const opened = []
   const closedTabs = new Set()
   let resumes = 0
@@ -1301,7 +1302,9 @@ test('associates History rows with live Orca tabs/worktrees even when cold bridg
     }),
     openInOrca: async (target) => {
       opened.push(target)
-      return closedTabs.has(target.handle) ? { ok: false, gone: true } : { ok: true }
+      return closedTabs.has(target.handle)
+        ? { ok: false, gone: true }
+        : { ok: true, ...(shownAs ? { kind: shownAs } : {}) }
     },
     resumeHistory: async () => ({
       ok: true,
@@ -1367,15 +1370,17 @@ test('associates History rows with live Orca tabs/worktrees even when cold bridg
   const openWs = await activeWorker.request('history.open', { key: rWs.key })
   assert.deepEqual(openWs, { ok: true, kind: 'workspace' })
   assert.deepEqual(opened, [
-    { kind: 'tab', handle: 'term_live-1111' },
+    { kind: 'tab', handle: 'term_live-1111', path: '/work/demo-repo' },
     { kind: 'workspace', path: '/work/truncated-wt' },
   ])
 
   // ADR-0116: a second press goes back to the tab the first one opened; once that tab is closed it starts again.
   const resume = () => activeWorker.request('history.resume', { key: rEnd.key })
   assert.deepEqual(await resume(), { ok: true, surface: 'terminal', hasTab: true })
-  assert.deepEqual(await resume(), { ok: true, switched: true })
+  assert.deepEqual(await resume(), { ok: true, switched: true, kind: 'tab' })
   assert.deepEqual(opened.at(-1), { kind: 'tab', handle: 'term_resumed-1' })
+  shownAs = 'workspace'
+  assert.deepEqual(await resume(), { ok: true, switched: true, kind: 'workspace' }, 'what was really opened')
   assert.equal(resumes, 1)
   closedTabs.add('term_resumed-1')
   assert.deepEqual(await resume(), { ok: true, surface: 'terminal', hasTab: true })
@@ -2123,6 +2128,7 @@ test('a click types the call of the AI in front and copies it after; anywhere el
   let refusal = ''
   let screen = { source: 'screen', tail: [] }
   let whileAsking = () => {}
+  let whileReading = () => {}
   const sessions = []
   const manual = new Set()
   const asked = []
@@ -2159,7 +2165,10 @@ test('a click types the call of the AI in front and copies it after; anywhere el
       },
     }),
     readTabs: async () => snap,
-    readScreen: async () => screen,
+    readScreen: async () => {
+      whileReading()
+      return screen
+    },
     addSkill: async (p) => {
       done.push(`ask ${p.family} ${p.name}`)
       whileAsking()
@@ -2240,6 +2249,16 @@ test('a click types the call of the AI in front and copies it after; anywhere el
   refusal = ''
   screen = null
   assert.deepEqual(await click(), ['paste', 'focus term_a', 'copy /deploy '], 'no screen, no keys')
+  whileReading = () => {
+    snap = inFront(orcaTab({ terminal: 'term_b' }))
+  }
+  assert.deepEqual(
+    await click(),
+    ['paste', 'focus term_b', 'copy /deploy '],
+    'the keyboard is not taken back',
+  )
+  whileReading = () => {}
+  snap = inFront(orcaTab())
   screen = { source: 'screen', tail: [] }
   hold = { reason: 'screen-unreadable' }
   assert.deepEqual(await click(), ['screen-unreadable', 'ask claude deploy', 'focus term_a', 'copy /deploy '])
@@ -2434,6 +2453,12 @@ test('a slow count or a slow folder never takes the place of the list in front (
   const host = mockHost({
     results: {
       'workspace.readContext': { workspaceId: 'ws-1', branch: 'main', displayName: 'app', terminals: [] },
+      'workspace.list': {
+        workspaces: [
+          { id: 'ws-1', kind: 'worktree', name: 'app', path: '/repo/one', branch: 'main', hostId: 'local' },
+        ],
+        truncated: false,
+      },
       'agents.list': { agents: [] },
     },
   })
@@ -2613,6 +2638,7 @@ test('two WSL distributions with the same folder are never taken for one another
   const near = { id: 'ubuntu', path: '/work/demo-repo', hostId: 'runtime:wsl%3Aubuntu' }
   const exact = { id: 'repo::/work/demo-repo', path: '/work/other', hostId: 'runtime:wsl%3Aubuntu' }
   const asked = []
+  let revealed
   const show = async (workspaces, target, reveal) => {
     let opened = null
     const ok = await main.showWslWorkspace(
@@ -2635,6 +2661,8 @@ test('two WSL distributions with the same folder are never taken for one another
   assert.equal(await show([near], { ...here, path: unc('Debian') }), null)
   assert.equal(await show([near], here, { worktreeId: row('Debian').id }), null, 'the session is in Debian')
   assert.equal(await show([near, exact], here, { worktreeId: exact.id }), exact.id, 'the exact id wins')
+  const tab = { kind: 'tab', handle: 'term_7', path: '/work/demo-repo' }
+  assert.equal(await show([far, near], tab), 'ubuntu', 'a tab Orca does not show leaves its folder')
   assert.equal(await show([{ ...exact, hostId: far.hostId }, near], here, { worktreeId: exact.id }), null)
 
   main.setWorkerDepsForTest({
@@ -2647,7 +2675,12 @@ test('two WSL distributions with the same folder are never taken for one another
         worktreeId: row('Debian').id,
         title: 'Far',
       },
+      { kind: 'chat', orcaSessionId: 'orca-chat-1', hostId: 'local', worktreeId: row('Ubuntu').id },
     ],
+    openInOrca: async (_target, reveal) => {
+      revealed = reveal
+      return { ok: true }
+    },
     readOrcaChats: async () => null,
     listHistory: async (q) => {
       asked.push(q.project)
@@ -2679,6 +2712,8 @@ test('two WSL distributions with the same folder are never taken for one another
     sessions.map((s) => [s.sessionId, s.inWorkspace, s.place]),
     [[SAMPLE_RAW[0].sessionId, false, 'Ubuntu']],
   )
+  await activeWorker.request('sessions.open', { sessionId: SAMPLE_RAW[0].sessionId })
+  assert.deepEqual(revealed, { worktreeId: row('Ubuntu').id }, 'the id is kept without a tab')
   for (const distro of ['Debian', 'Ubuntu']) {
     const listed = await activeWorker.request('history.list', { project: unc(distro) })
     assert.equal(listed.elsewhere === true, distro === 'Debian')
@@ -2727,11 +2762,16 @@ test('a workspace is placed only once it is known where sideby runs (ADR-0158)',
 })
 
 test('"Here" never lists the sessions of a folder here for a workspace elsewhere (ADR-0158)', async () => {
-  const inFront = async (hostId, path) => {
+  const inFront = async (hostId, path, listed = true) => {
     const asked = []
     let skillsOf
+    let read
+    const reading = new Promise((resolve) => {
+      read = resolve
+    })
     main.setWorkerDepsForTest({
-      readSessions: async () => ({ sessions: [SAMPLE_RAW[0]], error: null }),
+      readSessions: () => reading,
+      readTabs: async () => ({ worktree: `repo::${path}`, tabs: [] }),
       readOrcaCliAgents: async () => [],
       readOrcaChats: async () => null,
       listHistory: async (q) => {
@@ -2754,22 +2794,28 @@ test('"Here" never lists the sessions of a folder here for a workspace elsewhere
         results: {
           'workspace.readContext': { workspaceId: 'w', branch: 'main', displayName: 'w', terminals: [] },
           'workspace.list': {
-            workspaces: [{ id: 'w', kind: 'worktree', name: 'w', path, branch: 'main', hostId }],
-            truncated: false,
+            workspaces: listed
+              ? [{ id: 'w', kind: 'worktree', name: 'w', path, branch: 'main', hostId }]
+              : [],
+            truncated: !listed,
           },
           'agents.list': { agents: [] },
         },
       }),
     })
+    await w.request('skills.list')
+    const early = skillsOf
+    read({ sessions: [SAMPLE_RAW[0]], error: null })
     const { workspacePath, workspaceElsewhere = false } = await w.request('sessions.list')
     const list = await w.request('history.list', { project: workspacePath, here: true })
     await w.request('history.tools.start', { q: 'x', project: workspacePath, here: true })
-    assert.equal(list.ok, true)
+    assert.equal(list.ok, listed)
     assert.equal(list.elsewhere === true, workspaceElsewhere)
     // WHY: the same folder picked by its name is one of this side.
     await w.request('history.list', { project: '/work/demo-repo' })
     await w.request('skills.list')
-    assert.equal(skillsOf, workspaceElsewhere ? '' : '/work/demo-repo')
+    const own = listed && !workspaceElsewhere ? '/work/demo-repo' : ''
+    assert.deepEqual([early, skillsOf], [own, own], 'before the first list as after it')
     await w.deactivate()
     return [workspaceElsewhere, asked.length]
   }
@@ -2779,6 +2825,44 @@ test('"Here" never lists the sessions of a folder here for a workspace elsewhere
   assert.deepEqual(await inFront('local', unc('Debian')), [true, 1])
   assert.deepEqual(await inFront('runtime:wsl%3Aubuntu', '/work/demo-repo'), [false, 3])
   assert.deepEqual(await inFront('local', unc('Ubuntu')), [false, 3])
+  assert.deepEqual(await inFront('ssh:box', '/work/demo-repo', false), [false, 1], 'Orca did not list it')
+})
+
+test('a sideby in Windows itself keeps the distribution in a WSL folder (ADR-0158)', async () => {
+  const unc = (distro) => `\\\\wsl.localhost\\${distro}\\work\\demo-repo`
+  for (const distro of ['Ubuntu', 'Debian']) {
+    const asked = []
+    const path = unc(distro)
+    main.setWorkerDepsForTest({
+      platform: 'win32',
+      findSideby: async () => ({ kind: 'native', file: 'sideby', prefixArgs: [] }),
+      readSessions: async () => ({ sessions: [{ ...SAMPLE_RAW[0], cwd: unc('Ubuntu') }], error: null }),
+      readOrcaCliAgents: async () => [],
+      readOrcaChats: async () => null,
+      listHistory: async (q) => {
+        asked.push(q.project)
+        return { ok: true, data: { sessions: [] } }
+      },
+      pollIntervalMs: 0,
+    })
+    const w = await mountWorker(main, {
+      host: mockHost({
+        results: {
+          'workspace.readContext': { workspaceId: 'w', branch: 'main', displayName: 'w', terminals: [] },
+          'workspace.list': {
+            workspaces: [{ id: 'w', kind: 'worktree', name: 'w', path, branch: 'main', hostId: 'local' }],
+            truncated: false,
+          },
+          'agents.list': { agents: [] },
+        },
+      }),
+    })
+    const { sessions, workspacePath } = await w.request('sessions.list')
+    assert.equal(sessions[0].inWorkspace, distro === 'Ubuntu')
+    await w.request('history.list', { project: workspacePath, here: true })
+    assert.deepEqual(asked, [path])
+    await w.deactivate()
+  }
 })
 
 test('without sideby the snapshot says so, and one refresh after the install finds it again (ADR-0152)', async () => {

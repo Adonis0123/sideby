@@ -2744,7 +2744,16 @@ async function doOpenOrResumeHistory(rawRow, surface, jumpOnly = false) {
           if (r.action === 'resume') r.action = 'started'
           if (!res.switched) r.hasTab = Boolean(res.hasTab)
         }
-        toast(res.switched ? STR.switchedTab : surface === 'chat' ? STR.openChat : STR.started)
+        const place = row.projectName || shortFolder(row.cwd)
+        toast(
+          res.switched
+            ? res.kind === 'workspace'
+              ? STR.switchedWs(place)
+              : STR.switchedTab
+            : surface === 'chat'
+              ? STR.openChat
+              : STR.started,
+        )
       }
       return
     }
@@ -6424,7 +6433,11 @@ function applySnapshot(snapshot, force = false) {
   if (ranThen !== state.runningIds && state.mode === 'history' && !state.historyLoading && !state.keepLoading)
     reloadClosed()
   renderSetup()
-  if (state.onlyHere && state.hereAsked && state.hereAsked !== hereKey()) void loadHistory(false)
+  if (state.onlyHere && state.hereAsked && state.hereAsked !== hereKey()) {
+    // WHY: its hits are of the workspace before this one, and more of them may be on their way.
+    if (state.toolScan) void stopToolScan()
+    void loadHistory(false)
+  }
   if (wasMissing && !state.snapshot.missing) {
     void loadHistory(false)
     void loadProjects()

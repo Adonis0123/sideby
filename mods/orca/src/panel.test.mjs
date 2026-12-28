@@ -881,6 +881,54 @@ test('"Here" is read again when the workspace in front is one elsewhere with the
   assert.match(root.querySelector('.state-box').textContent, /another machine or WSL distribution/)
 })
 
+test('hits of a tool search leave with the workspace they were found in, also those still on their way (ADR-0158)', async () => {
+  const base = makeBaseResponses()
+  base.bootstrap.snapshot = { ...base.bootstrap.snapshot, workspaceName: 'demo', workspacePath: '/work/demo' }
+  let tag
+  const { root, heard, clock } = await mountPanel(async (method, params) => {
+    if (method === 'history.tools.start') tag = params.tag
+    if (method === 'history.tools.start') return { ok: true, job: 'job-1' }
+    if (method !== 'history.list' || !params.q) return base[method] ?? { ok: true }
+    return { ok: true, rows: [], total: 0, state: 'ready', sources: [{ sessions: 2 }] }
+  })
+  root.querySelector('.here-chip').click()
+  const input = root.querySelector('input')
+  input.value = 'needle'
+  for (const fn of input.listeners.get('input')) fn({ target: input })
+  clock.advance(200)
+  await flushMicrotasks()
+  root
+    .querySelectorAll('.btn')
+    .find((b) => b.textContent === 'Also search tool output')
+    .click()
+  await flushMicrotasks()
+  const hit = { ...base['history.list'].rows[0], title: 'Local hit' }
+  const found = () => heard.get('history.tools')({ tag, job: 'job-1', done: 1, total: 2, hits: [hit] })
+  found()
+  assert.match(root.querySelector('.tool-box').textContent, /Local hit/)
+  heard.get('sessions.updated')({ ...base.bootstrap.snapshot, workspaceElsewhere: true })
+  await flushMicrotasks()
+  assert.equal(root.querySelector('.tool-box'), null)
+  found()
+  assert.equal(root.querySelector('.tool-box'), null)
+})
+
+test('Resume says that the workspace was opened when the tab was not (ADR-0158)', async () => {
+  const base = makeBaseResponses()
+  base['history.list'].rows = [{ ...base['history.list'].rows[0], action: 'resume', cwd: '/work/demo' }]
+  const { root } = await mountPanel(async (method) =>
+    method === 'history.resume'
+      ? { ok: true, switched: true, kind: 'workspace' }
+      : (base[method] ?? { ok: true }),
+  )
+  root
+    .querySelectorAll('button')
+    .find((b) => /^Resume/.test(b.textContent))
+    .click()
+  await flushMicrotasks()
+  assert.match(root.querySelector('.sb-toast').textContent, /Switched to worktree/)
+})
+
 test('the panel says which copy to switch off only while both are on (ADR-0158)', async () => {
   const base = makeBaseResponses()
   const { root, heard } = await mountPanel(async (method) => base[method] ?? { ok: true })

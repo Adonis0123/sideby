@@ -61,6 +61,7 @@ const NO_SIDEBY_MSG =
 const TIMEOUT_MSG = 'sideby sessions timed out. Check `sideby sessions` in a terminal, then press Refresh.'
 const BAD_OUTPUT_MSG = 'sideby did not return a valid session list. Check `sideby sessions` in a terminal.'
 
+const NO_FRONT_MSG = 'Orca did not say which workspace is in front; try again.'
 const ELSEWHERE_MSG =
   'This workspace is on another machine or WSL distribution than sideby; open one that is on the same one.'
 
@@ -80,7 +81,8 @@ export function normalizePath(p) {
   let trimmed = p.trim()
   if (!trimmed) return ''
   const unc = parseWslUnc(trimmed)
-  if (unc) trimmed = unc.linuxPath
+  if (unc)
+    trimmed = runsInWindows() ? `//wsl.localhost/${unc.distro.toLowerCase()}${unc.linuxPath}` : unc.linuxPath
   else if (WIN_DRIVE_RE.test(trimmed)) trimmed = trimmed.replace(/\\+/g, '/')
   return trimmed.length > 1 ? trimmed.replace(/\/+$/, '') : trimmed
 }
@@ -173,7 +175,7 @@ function cwdFromWorktreeId(worktreeId, distro = activeWslDistro) {
   const candidate = worktreeId.slice(sep + 2).trim()
   if (candidate.startsWith('/')) return candidate
   const unc = parseWslUnc(candidate)
-  if (unc) return unc.linuxPath
+  if (unc) return runsInWindows() ? candidate : unc.linuxPath
   if (WIN_DRIVE_RE.test(candidate)) return candidate
   return ''
 }
@@ -189,8 +191,7 @@ export function parsePaneKey(paneKey) {
 
 function revealTargetFor(agent) {
   if (typeof agent?.worktreeId !== 'string' || !agent.worktreeId) return null
-  const pane = parsePaneKey(agent?.paneKey)
-  return pane ? { worktreeId: agent.worktreeId, ...pane } : null
+  return { worktreeId: agent.worktreeId, ...parsePaneKey(agent.paneKey) }
 }
 
 function findMatchedAgentTitle(raw, agents) {
@@ -924,10 +925,13 @@ export function isMatchingHost(hostId, wslDistro = activeWslDistro) {
 }
 
 // WHY: on Windows sideby runs there or in one WSL distribution, and which one is known only once it was found (ADR-0158).
+// A sideby in Windows itself knows a WSL folder by its full name only, so the distribution stays in the path.
+const runsInWindows = () => deps.platform === 'win32' && !activeWslDistro
 const sideKnown = () =>
   deps.platform !== 'win32' || Boolean(process.env.SIDEBY_BIN || activeWslDistro || cachedSidebyExec)
 async function knowSide() {
   const found = await deps.findSideby().catch(() => null)
+  if (found) cachedSidebyExec ??= found
   if (found?.kind === 'wsl' && found.distro) activeWslDistro = found.distro
 }
 
@@ -943,7 +947,7 @@ export function isHere(hostId, place, wslDistro = activeWslDistro) {
 }
 
 // WHY: a folder of another distribution keeps its full name, so it matches nothing here (ADR-0158).
-const toSidebyPath = (p) => (isHere(null, p) && parseWslUnc(p)?.linuxPath) || p
+const toSidebyPath = (p) => (!runsInWindows() && isHere(null, p) && parseWslUnc(p)?.linuxPath) || p
 
 export function sanitizeWslPath(rawPath, binDir = '') {
   const entries = [binDir, ...String(rawPath ?? '').split(':')].map((s) => s.trim()).filter(Boolean)
@@ -2514,16 +2518,14 @@ export default function activate(orca) {
     const listed = ctx?.workspaceId
       ? await ask('workspace.list', { includeStatus: false })
       : { workspaces: [] }
-    if (!ctx || !Array.isArray(listed?.workspaces))
-      return { error: 'Orca did not say which workspace is in front; try again.' }
+    if (!ctx || !Array.isArray(listed?.workspaces)) return { error: NO_FRONT_MSG }
     const w = listed.workspaces.find((x) => x?.id === ctx.workspaceId)
     if (typeof w?.path !== 'string' || !w.path) return {}
-    const unc = parseWslUnc(w.path)
     if (!isHere(w.hostId, w.path))
       return {
         error: ELSEWHERE_MSG,
       }
-    return { cwd: unc?.linuxPath ?? w.path, ...(w.kind === 'folder' ? { folder: true } : {}) }
+    return { cwd: toSidebyPath(w.path), ...(w.kind === 'folder' ? { folder: true } : {}) }
   }
 
   async function readOrcaContext(overrideContext, sessionsRead) {
@@ -3092,7 +3094,11 @@ export default function activate(orca) {
       const openTarget = near?.kind === 'tab' ? near : botChat || near
       const reveal = revealTargetFor(matchedAgent)
       if (openTarget) {
-        if (openTarget.kind === 'workspace' && allFolderPaths.has(normalizePath(openTarget.path))) {
+        const at = openTarget.kind === 'tab' ? deepestWorkspace(s.cwd, allWorkspacePaths) : ''
+        if (at && !allFolderPaths.has(at)) {
+          // WHY: a tab Orca does not show leaves the workspace it is in, which is then opened by its folder.
+          nextOpenTargets.set(s.sessionId, { ...openTarget, path: at })
+        } else if (openTarget.kind === 'workspace' && allFolderPaths.has(normalizePath(openTarget.path))) {
           nextOpenTargets.set(s.sessionId, { ...openTarget, isFolder: true })
         } else {
           nextOpenTargets.set(s.sessionId, openTarget)
@@ -3622,6 +3628,15 @@ export default function activate(orca) {
     }
   })
 
+  /** ADR-0158: whether a workspace the last refresh did not see yet is elsewhere; one Orca does not list counts as that. */
+  async function isAway(id) {
+    const listed = await orca.host
+      .call('workspace.list', { includeStatus: false }, { signal: controller.signal })
+      .catch(() => null)
+    const w = listed?.workspaces?.find?.((x) => x?.id === id)
+    return !w || !isHere(w.hostId, w.path)
+  }
+
   /** ADR-0139: what is in front right now, the AI in it, and the folder of the workspace in front. */
   async function lookFront() {
     if (!sideKnown()) await knowSide()
@@ -3643,8 +3658,8 @@ export default function activate(orca) {
     // WHY: the last path is of the workspace before this one until the next refresh is through.
     const same = lastPathOf === (ctx?.workspaceId ?? null)
     // WHY: a folder elsewhere can have the same path as one here, whose skills are not its own (ADR-0158).
-    const folder =
-      same && lastElsewhere ? '' : cwdFromWorktreeId(tabs?.worktree) || (same && lastWorkspacePath) || ''
+    const away = same ? lastElsewhere || !lastWorkspacePath : await isAway(wsId)
+    const folder = away ? '' : cwdFromWorktreeId(tabs?.worktree) || (same && lastWorkspacePath) || ''
     return {
       ...front,
       // WHY: Orca shows a workspace but does not say its tabs; the panel says so, or every click would quietly only copy.
@@ -3837,11 +3852,12 @@ export default function activate(orca) {
   async function typeSkill(name, front, since) {
     const { terminal, family, account, cwd } = front
     const screen = await deps.readScreen(terminal, controller.signal).catch(() => null)
-    if (!screen) return { say: 'paste', front }
+    // WHY: the user may be in another terminal by now, and the keyboard stays where they are.
+    if (!screen) return { say: 'paste', front: await lookFront() }
     const place = { family, account, cwd, screen }
     const got = await deps.addSkill({ name, terminal, ...place }, controller.signal).catch(() => null)
     const text = got?.data?.text
-    if (!text) return { say: got?.data?.reason ?? 'paste', front }
+    if (!text) return { say: got?.data?.reason ?? 'paste', front: await lookFront() }
     // WHY: the user may have gone to another tab or to the Chat view while sideby looked, and nobody sees keys there.
     const now = await lookFront()
     const same = now.terminal === terminal && now.family === family
@@ -4315,10 +4331,19 @@ export default function activate(orca) {
 
   // WHY: sideby lists the sessions of its own side, and a folder elsewhere can have the same path as one here (ADR-0158).
   const asksElsewhere = (input) => (input?.here === true && lastElsewhere) || !isHere(null, input?.project)
+  /** ADR-0158: the folder "Here" stands for; `error` when Orca named a workspace in front and did not list it. */
+  async function hereProject(input) {
+    if (input?.here !== true) return { project: input?.project }
+    if (!lastSnapshot) await refresh(false, undefined, false, { joinInFlight: true })
+    if (lastPathOf && !lastWorkspacePath) return { error: NO_FRONT_MSG }
+    return { project: lastWorkspacePath ?? input.project }
+  }
 
   orca.panels.handle('history.list', async (input) => {
     const append = input?.append === true
     if (!append) historyListAbort?.abort()
+    const at = await hereProject(input)
+    if (at.error) return { ok: false, error: at.error }
     if (asksElsewhere(input))
       return { ok: true, rows: [], total: 0, state: 'ready', sources: [], problems: [], elsewhere: true }
     const reqCtrl = new AbortController()
@@ -4331,9 +4356,7 @@ export default function activate(orca) {
         ...(typeof input?.since === 'string' && input.since ? { since: input.since } : {}),
         ...(typeof input?.family === 'string' && input.family ? { family: input.family } : {}),
         ...(typeof input?.account === 'string' && input.account ? { account: input.account } : {}),
-        ...(typeof input?.project === 'string' && input.project
-          ? { project: toSidebyPath(input.project) }
-          : {}),
+        ...(typeof at.project === 'string' && at.project ? { project: toSidebyPath(at.project) } : {}),
         ...(typeof input?.category === 'string' && input.category ? { category: input.category } : {}),
         ...(typeof input?.group === 'string' && input.group ? { group: input.group } : {}),
         ...(Array.isArray(input?.collapsed) ? { collapsed: input.collapsed } : {}),
@@ -4448,9 +4471,14 @@ export default function activate(orca) {
   })
 
   orca.panels.handle('history.tools.start', async (input) => {
-    if (asksElsewhere(input)) return { ok: false, error: ELSEWHERE_MSG }
-    const { here: _here, ...rest } = input ?? {}
-    const q = { ...rest, ...(input?.closed === true ? { openChats } : {}) }
+    const { project, error } = await hereProject(input)
+    if (error || asksElsewhere(input)) return { ok: false, error: error || ELSEWHERE_MSG }
+    const { here: _here, project: _project, ...rest } = input ?? {}
+    const q = {
+      ...rest,
+      ...(typeof project === 'string' && project ? { project: toSidebyPath(project) } : {}),
+      ...(input?.closed === true ? { openChats } : {}),
+    }
     const res = await deps.startToolScan(q, controller.signal)
     if (!res?.ok) return { ok: false, error: res?.error || 'Could not start tool-output search.' }
     return { ok: true, job: res.data?.job ?? '' }
@@ -4571,7 +4599,7 @@ export default function activate(orca) {
       const tab = since.handle
         ? await deps.openInOrca({ kind: 'tab', handle: since.handle })
         : { ok: false, gone: false }
-      if (tab?.ok) return { ok: true, switched: true }
+      if (tab?.ok) return { ok: true, switched: true, kind: tab.kind ?? 'tab' }
       if (!tab?.gone) {
         return { ok: false, started: true, error: 'It was just started. Find its tab in Orca.' }
       }
@@ -4597,7 +4625,7 @@ export default function activate(orca) {
         const shown = await (reveal ? deps.openInOrca(open, reveal) : deps.openInOrca(open))
         if (shown?.ok) {
           await keepPanelOpen(open)
-          return { ok: true, switched: true }
+          return { ok: true, switched: true, kind: shown.kind ?? panelKind(open) }
         }
       }
       return { ok: false, started: true, error: 'It is running already. Search again to get Open.' }
