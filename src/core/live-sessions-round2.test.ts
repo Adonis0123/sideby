@@ -85,7 +85,8 @@ describe('time limits', () => {
       const bin = join(h.bin, 'stubborn')
       await writeFile(
         bin,
-        `#!${process.execPath}\nprocess.on('SIGTERM', () => {})\nrequire('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid))\nsetInterval(() => {}, 1000)\n`,
+        // WHY: a shell, not Node: on a busy machine Node may take longer to start than the time limit.
+        `#!/bin/sh\ntrap '' TERM\necho $$ > '${pidFile}'\nwhile :; do sleep 1 >/dev/null 2>&1; done\n`,
         { mode: 0o755 },
       )
       const t = Date.now()

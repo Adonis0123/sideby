@@ -4056,9 +4056,10 @@ describe('skills (ADR-0135)', () => {
 describe('Side Chat helpers', () => {
   it('stripSecrets stays fast on a long run without spaces and still strips user:password@host', () => {
     const long = '\u4e2d'.repeat(200_000)
-    const t0 = performance.now()
+    // WHY: CPU time: on a busy machine the clock alone runs past any limit.
+    const before = process.cpuUsage()
     assert.equal(stripSecrets(`${long}@`).removed, false)
-    assert.ok(performance.now() - t0 < 2000)
+    assert.ok(process.cpuUsage(before).user < 2_000_000)
     assert.equal(stripSecrets('user:pass@proxy.example:8080').text, 'proxy.example:8080')
   })
 
