@@ -933,7 +933,7 @@ test('the panel says which copy to switch off only while both are on (ADR-0158)'
   const base = makeBaseResponses()
   const { root, heard } = await mountPanel(async (method) => base[method] ?? { ok: true })
   const strip = () =>
-    root.querySelectorAll('.sb-strip').find((n) => /local\.sideby-sessions/.test(n.textContent))
+    root.querySelectorAll('.sb-strip').find((n) => /sideby Sessions \(local\)/.test(n.textContent))
   assert.equal(strip().hidden, true)
   for (const twoCopies of [true, false]) {
     heard.get('sessions.updated')({ ...base.bootstrap.snapshot, twoCopies })
@@ -1359,7 +1359,7 @@ test('a yes deletes the conclusion, or the side chat, it was asked about; what c
     [a.revs('keep'), a.now().kept?.text, Boolean(giveKey(a.side, 'yes'))],
     [[1], 'from elsewhere', false],
   )
-  assert.match(a.side.root.querySelector('.c-give').textContent, /conclusion has changed/)
+  assert.match(a.side.root.querySelector('.c-give').textContent, /conclusion changed/)
   await a.click(giveKey(a.side, 'drop'))
   await a.click(giveKey(a.side, 'yes'))
   assert.deepEqual([a.revs('keep'), a.now().kept], [[1, 2], undefined])
@@ -1373,7 +1373,7 @@ test('a yes deletes the conclusion, or the side chat, it was asked about; what c
   await b.side.tick()
   await b.click(yes())
   assert.deepEqual([b.revs('remove'), b.side.root.querySelectorAll('.c-kept').length], [[1], 1])
-  assert.match(b.side.root.querySelector('.c-kept').textContent, /conclusion has changed/)
+  assert.match(b.side.root.querySelector('.c-kept').textContent, /conclusion changed/)
   await b.click(yes())
   // WHY: the removed row stays while it folds away.
   await b.side.wait(1)

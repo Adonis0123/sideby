@@ -266,8 +266,7 @@ const STR = ZH
       copySetup: '复制命令',
       copied: '已复制',
       retry: '重试',
-      twoCopies:
-        '这个插件装了两份，都开着。请在 Orca 的 Plugins 页关闭或移除旧的那份：local.sideby-sessions。',
+      twoCopies: '这个插件同时开了两份。打开 Orca 的「插件」页，关闭或移除 sideby Sessions (local)。',
       setupTitle: '先安装 sideby',
       setupWhat: 'sideby 是一个免费的命令行应用，让你的多个 AI 编程账号并排使用。这个面板显示它们的会话。',
       setupHow: '在终端里运行这条命令：',
@@ -508,7 +507,7 @@ const STR = ZH
       copied: 'Copied',
       retry: 'Try again',
       twoCopies:
-        'Two copies of this plugin are on. In Orca, open Plugins and switch off or remove the older one: local.sideby-sessions.',
+        'Two copies of this plugin are on. Open Orca\'s Plugins page and switch off or remove "sideby Sessions (local)".',
       setupTitle: 'Install sideby to start',
       setupWhat:
         'sideby is a free command-line app that runs all your AI coding accounts side by side. This panel shows their sessions.',
