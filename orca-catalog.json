@@ -16,9 +16,9 @@
       "categories": ["panels", "commands", "integrations"],
       "releases": [
         {
-          "version": "0.81.3",
-          "commit": "85eeb7aa7b8669b6fa88c8c024a2e8a2d4e5825d",
-          "contentHash": "1027e43b57454189da9fd445ac4786b8a8ff4463aa531b404ce3f590f7c0cb54",
+          "version": "0.82.0",
+          "commit": "f62e7f664fd4c5911e8070212fa100a015ada4f4",
+          "contentHash": "8d3d366df16c3d49c147efa1a3c53ad6fb3c027ef7a9fffdc6917ef89bb39fe1",
           "execution": "trusted-worker",
           "minimumOrca": "1.4.291",
           "name": "sideby Sessions",
@@ -65,7 +65,46 @@
               "name": "New Chat: Auto"
             }
           ],
-          "capabilities": ["agent:read", "workspace:read"]
+          "capabilities": ["agent:read", "workspace:read"],
+          "images": {
+            "icon": {
+              "path": "mods/orca/assets/icon.png",
+              "alt": "sideby Sessions",
+              "sha256": "43ebe37f1de82458e3403aba0f16cda74d40486c6dcfc1a520c60ad40b56038f",
+              "width": 256,
+              "height": 256
+            },
+            "cover": {
+              "path": "mods/orca/assets/cover.webp",
+              "alt": "The sideby Sessions sidebar with past sessions of several AI tools, and its Skills tab",
+              "sha256": "07309e86c6835bac4f624d390e30de90198906d881d4cd87678d8dee0c8fa147",
+              "width": 1600,
+              "height": 1000
+            },
+            "screenshots": [
+              {
+                "path": "mods/orca/assets/history.webp",
+                "alt": "Past sessions of Claude Code, Codex, Grok and pi by day, with one conversation open beside the list",
+                "sha256": "194d490028757fb978f9b275f70a8c0ce474e83025d723e831639f3a40cb5d3e",
+                "width": 2560,
+                "height": 1778
+              },
+              {
+                "path": "mods/orca/assets/search.webp",
+                "alt": "A search for the word cart finds two sessions and marks the word in the open conversation",
+                "sha256": "15f711303faa318101be92ba4919ce6361947224e8b66b24aa1abba8224fcbfc",
+                "width": 2560,
+                "height": 1778
+              },
+              {
+                "path": "mods/orca/assets/skills.webp",
+                "alt": "The Skills tab with the steps of a workflow and the skill for each step",
+                "sha256": "587e094730ea66ca7c73e9382de128fe9cbecb637de102397573c1a064b09d80",
+                "width": 2560,
+                "height": 1778
+              }
+            ]
+          }
         }
       ]
     }
