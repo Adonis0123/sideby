@@ -50,6 +50,7 @@ export const START_TEXT = {
 
 export const START_FRESH_MS = 20_000
 const START_STALE_MS = 5 * 60_000
+const FIRST_WAIT_MS = 2_000
 
 // WHY: an older sideby answers Antigravity's Chat routing alone, and that must still show. Without the routing its Chats
 // have no list here: a click on a row would mean something else than it does in that list.
@@ -218,6 +219,7 @@ export function createStartView({
     if (unsupported || (!force && Date.now() - readAt < START_FRESH_MS)) return Promise.resolve()
     const before = answers
     triedAt = Date.now()
+    if (!readAt) setTimeout(() => reading && !readAt && redraw(), FIRST_WAIT_MS + 50)
     reading = request('start.choices')
       .catch((err) => ({ error: err instanceof Error ? err.message : '' }))
       .then((res) => {
@@ -464,6 +466,9 @@ export function createStartView({
     },
     family: (id) => families.find((x) => x.family === id),
     refreshing: () => refreshing,
+    // WHY: opened before its first answer the menu would hold one AI and then grow; a slow answer holds it up this long at most.
+    settled: () =>
+      Boolean(readAt || failed || unsupported || (triedAt && Date.now() - triedAt > FIRST_WAIT_MS)),
     failed: () => Boolean(failed),
     failNote,
   }

@@ -2788,6 +2788,7 @@ function renderHeader() {
   const sig = JSON.stringify([
     startAi,
     start.failed(),
+    start.settled(),
     start.family(startAi)?.auto,
     start.family(startAi)?.accounts[0],
     state.mode,
@@ -2836,7 +2837,7 @@ function renderHeader() {
   }
   els.tabAttn.textContent = String(badge)
 
-  els.agyPill.hidden = !startAi && !start.failed()
+  els.agyPill.hidden = !start.settled() || (!startAi && !start.failed())
   const pinned = startAi === 'agy' && agyChat && oc.target?.mode === 'pinned'
   const next =
     (!pinned && start.family(startAi)?.auto?.label) || (startAi === 'agy' && oc?.target?.resolvedLabel)
