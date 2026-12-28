@@ -441,7 +441,7 @@
     }
   },
   "tests": {
-    "total": 1575,
+    "total": 1577,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 4,
@@ -527,7 +527,7 @@
       "src/core/live-sessions-procs.test.ts": 2,
       "src/core/live-sessions-round2.test.ts": 6,
       "src/core/live-sessions-title.test.ts": 2,
-      "src/core/live-sessions.test.ts": 9,
+      "src/core/live-sessions.test.ts": 10,
       "src/core/local-build.test.ts": 8,
       "src/core/lock.test.ts": 8,
       "src/core/login-check.test.ts": 4,
@@ -537,7 +537,7 @@
       "src/core/merge-safety.test.ts": 10,
       "src/core/merge.test.ts": 4,
       "src/core/messages-review.test.ts": 8,
-      "src/core/messages.test.ts": 14,
+      "src/core/messages.test.ts": 15,
       "src/core/model-choice.test.ts": 5,
       "src/core/network.test.ts": 20,
       "src/core/orca-bridge.test.ts": 5,
@@ -1251,6 +1251,12 @@
         "reason": "ADR-0153: folding a Handoff plan into menu rows is pure logic, and two tests reproduce review findings by failing first (when a used-up account is back; opens only in the workspace asked for and takes its Pick Record back)",
         "from": 1571,
         "to": 1575
+      },
+      {
+        "date": "2026-12-28",
+        "reason": "Orca bots answered by Claude Code: two bugs reproduced by failing first (chat id of a Claude session, sender inside a chat)",
+        "from": 1575,
+        "to": 1577
       }
     ]
   },

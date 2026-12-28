@@ -28,7 +28,7 @@ export interface RawLiveSession {
   transcript?: string
   /** The app the Session was started from (Started From), as the Host's own record says; Claude and agy (ADR-0088). */
   startedFrom?: string
-  /** Confirmed Orca Chat session id for local Orca `agy acp` Chats (ADR-0088). */
+  /** Orca Chat session id of a local Orca Chat: `agy acp` (ADR-0088) and Claude Code (ADR-0130). */
   orcaSessionId?: string
   /** WHY: override default account-dir resume command when a Host stores a session in an isolated directory (ADR-0088). */
   resumeCommand?: string

@@ -212,7 +212,7 @@
           },
           "orcaSessionId": {
             "type": "string",
-            "description": "Confirmed Orca Chat session id for a local Orca `agy acp` Chat (ADR-0088). Exposed by CLI `sideby sessions --json` only; omitted by the browser Panel."
+            "description": "Orca Chat session id of a session that runs in a local Orca Chat: `agy acp` (ADR-0088) and Claude Code (ADR-0130). Exposed by CLI `sideby sessions --json` only; omitted by the browser Panel."
           },
           "hostStatus": {
             "anyOf": [

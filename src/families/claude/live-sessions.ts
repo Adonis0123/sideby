@@ -7,7 +7,14 @@ import { basename, join } from 'node:path'
 import { lstatOrNull, realpathOrNull, statOrNull } from '../../core/fs-safe.ts'
 import type { LiveTitleSource } from '../../core/handoff-title.ts'
 import type { LiveSessionStatus } from '../../core/live-sessions.ts'
-import { isInside, isoOf, mapLimit, type ProcessInfo } from '../../core/live-sessions-procs.ts'
+import {
+  isInside,
+  isoOf,
+  mapLimit,
+  type ProcessInfo,
+  type ProcessView,
+} from '../../core/live-sessions-procs.ts'
+import { normalizeOrcaSessionId, ORCA_AGENT_SESSION_VAR, ORCA_STRUCTURED_VAR } from '../../core/orca-chat.ts'
 import type { LiveSessionReader, RawLiveSession } from '../live-sessions.ts'
 import { titleFromText } from '../shared/history-text.ts'
 import { claudeProjectDirName } from './layout.ts'
@@ -163,6 +170,29 @@ export async function claudeSessionTitle(
   }
 }
 
+const CLAUDE_PROGRAM = /^(?:\S*\/)?claude(?:\s|$)/
+
+/**
+ * ADR-0130: the Orca Chat a Claude Code process runs, by the id Orca starts it with. A Claude Code started inside a
+ * chat inherits that id, so a process below another Claude Code names none.
+ */
+async function orcaChatOf(proc: ProcessInfo, procs: ProcessView): Promise<string | undefined> {
+  const seen = new Set([proc.pid])
+  for (let pid = proc.ppid; pid > 1 && !seen.has(pid); ) {
+    seen.add(pid)
+    const parent = await procs.get(pid)
+    if (!parent) break
+    if (CLAUDE_PROGRAM.test(parent.command)) return undefined
+    pid = parent.ppid
+  }
+  const [structured, id] = await Promise.all(
+    [ORCA_STRUCTURED_VAR, ORCA_AGENT_SESSION_VAR].map((name) =>
+      procs.envVar(proc.pid, name).catch(() => undefined),
+    ),
+  )
+  return structured === '1' ? normalizeOrcaSessionId(id) : undefined
+}
+
 export const claudeLiveSessions: LiveSessionReader = {
   family: 'claude',
   async read(account, procs, problems) {
@@ -210,6 +240,7 @@ export const claudeLiveSessions: LiveSessionReader = {
         const cwd = str(rec.cwd)
         const { title, titleFrom, transcript } = await claudeSessionTitle(account.dir, rec, sessionId)
         const startedFrom = claudeStartedFrom(rec.entrypoint)
+        const orcaSessionId = startedFrom === 'orca' ? await orcaChatOf(proc, procs) : undefined
         const startedAt = isoOf(num(rec.startedAt))
         const updatedAt = isoOf(num(rec.updatedAt) ?? num(rec.statusUpdatedAt))
         return {
@@ -224,6 +255,7 @@ export const claudeLiveSessions: LiveSessionReader = {
           guessed: false,
           ...(transcript ? { transcript } : {}),
           ...(startedFrom ? { startedFrom } : {}),
+          ...(orcaSessionId ? { orcaSessionId } : {}),
         }
       },
     )

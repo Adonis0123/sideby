@@ -258,6 +258,23 @@ export function senderSession(
   return undefined
 }
 
+function isAncestorPid(
+  above: number | undefined,
+  pid: number | undefined,
+  procs: readonly ProcessInfo[],
+): boolean {
+  if (above === undefined || pid === undefined) return false
+  const byPid = new Map(procs.map((p) => [p.pid, p]))
+  const seen = new Set<number>()
+  let cur = byPid.get(pid)?.ppid
+  while (cur !== undefined && cur > 1 && !seen.has(cur)) {
+    if (cur === above) return true
+    seen.add(cur)
+    cur = byPid.get(cur)?.ppid
+  }
+  return false
+}
+
 /** Whether a shared Codex daemon is an ancestor of `pid` nearer than any listed session's Host (ADR-0127). */
 export function underCodexDaemonPid(
   pid: number,
@@ -305,8 +322,11 @@ export function resolveSenderSession(
   if (pidMatch) {
     if (envConvId && pidMatch.sessionId !== envConvId) return { conflict: true }
     if (envOrcaId && pidMatch.orcaSessionId && pidMatch.orcaSessionId !== envOrcaId) return { conflict: true }
-    if (envOrcaId && orcaMatches.length === 1 && orcaMatches[0]!.sessionId !== pidMatch.sessionId)
-      return { conflict: true }
+    if (envOrcaId && orcaMatches.length === 1 && orcaMatches[0]!.sessionId !== pidMatch.sessionId) {
+      // WHY: ADR-0130. A session started inside an Orca Chat inherits the chat's id; the nearer process is the sender.
+      const inside = !pidMatch.orcaSessionId && isAncestorPid(orcaMatches[0]!.pid, pidMatch.pid, procs)
+      return inside ? { from: pidMatch, conflict: false } : { conflict: true }
+    }
     return { from: pidMatch, conflict: false }
   }
 

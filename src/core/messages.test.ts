@@ -1146,6 +1146,29 @@ describe('a receipt that cannot be recorded', () => {
     })
   })
 
+  it('names a session started inside an Orca Chat as the sender, though it inherits the id of the chat (ADR-0130)', () => {
+    const claude = (sessionId: string, pid: number, orcaSessionId?: string) => ({
+      account: 'claude:main',
+      accountLabel: 'claude:main',
+      family: 'claude',
+      sessionId,
+      title: 'Demo',
+      label: `claude:main · ${sessionId}`,
+      status: 'idle' as const,
+      pid,
+      guessed: false,
+      ...(orcaSessionId ? { orcaSessionId } : {}),
+      resumeCommand: '',
+      reference: '',
+    })
+    const proc = (pid: number, ppid: number) => ({ pid, ppid, startMs: 0, command: 'x' })
+    const sessions = [claude('chat', 10, 'chat-1'), claude('inner', 20), claude('apart', 30)]
+    const procs = [proc(10, 1), proc(20, 10), proc(21, 20), proc(30, 1), proc(31, 30)]
+    const env = { ORCA_AGENT_SESSION_ID: 'chat-1' }
+    assert.equal(resolveSenderSession(21, procs, sessions, env).from?.sessionId, 'inner')
+    assert.deepEqual(resolveSenderSession(31, procs, sessions, env), { conflict: true })
+  })
+
   it('names a Codex sender by CODEX_THREAD_ID, and none from the shared daemon’s ancestry (ADR-0127, ADR-0128)', () => {
     const codex = (sessionId: string, pid: number) => ({
       account: 'codex:main',

@@ -64,7 +64,7 @@ export interface LiveSession {
    * `script`, or the Host's own value cleaned. Left out for a plain terminal.
    */
   startedFrom?: string
-  /** Confirmed Orca Chat session id for local Orca `agy acp` Chats; CLI `--json` only, omitted by Panel (ADR-0088). */
+  /** Session id of the local Orca Chat (agy, Claude Code) it runs in; CLI `--json` only, omitted by Panel (ADR-0088, ADR-0130). */
   orcaSessionId?: string
   /** The command that resumes the Session in the Account that holds it. */
   resumeCommand: string

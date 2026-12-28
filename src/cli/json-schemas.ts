@@ -2313,7 +2313,7 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
           orcaSessionId: Type.Optional(
             Type.String({
               description:
-                'Confirmed Orca Chat session id for a local Orca `agy acp` Chat (ADR-0088). Exposed by CLI `sideby sessions --json` only; omitted by the browser Panel.',
+                'Orca Chat session id of a session that runs in a local Orca Chat: `agy acp` (ADR-0088) and Claude Code (ADR-0130). Exposed by CLI `sideby sessions --json` only; omitted by the browser Panel.',
             }),
           ),
           hostStatus: Type.Optional(

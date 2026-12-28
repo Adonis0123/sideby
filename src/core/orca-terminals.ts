@@ -10,7 +10,7 @@ import type { Env } from '../types.ts'
  */
 export async function orcaTerminals(
   deps: OrcaDeps,
-  sessions: readonly { sessionId: string; pid?: number }[],
+  sessions: readonly { sessionId: string; pid?: number; orcaSessionId?: string }[],
 ): Promise<Map<string, string>> {
   const handles = new Map<number, string>()
   await Promise.all(

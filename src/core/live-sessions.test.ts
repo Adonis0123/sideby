@@ -437,6 +437,33 @@ describe('tab title (spec §3.32)', () => {
   })
 })
 
+describe('the Orca Chat a Claude session runs in (ADR-0130)', () => {
+  it('names the chat its process was started for, and not for a session started inside that chat or outside Orca', async () => {
+    await withFakeHome(async (h) => {
+      await h.write('.claude/settings.json', '{}')
+      const at = { cwd: '/work/.orca/bots/ranger', status: 'idle' }
+      const chat = { ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: 'orca_session_id:chat-1' }
+      await claudeSession(h, '.claude', 111, { ...at, sessionId: ID1, entrypoint: 'orca' })
+      await claudeSession(h, '.claude', 222, { ...at, sessionId: ID2, entrypoint: 'orca' })
+      await claudeSession(h, '.claude', 333, { ...at, sessionId: ID3, entrypoint: 'cli' })
+      await claudeSession(h, '.claude', 444, { ...at, sessionId: ID4, entrypoint: 'orca' })
+      const procs = [
+        proc(110, 'node /opt/bin/sideby run claude:work'),
+        proc(111, 'claude --input-format stream-json', 110),
+        proc(221, 'zsh -c claude', 111),
+        proc(222, '/opt/bin/claude -p hi', 221),
+        proc(333, 'claude'),
+        proc(444, 'claude'),
+      ]
+      const env = { 111: chat, 222: chat, 333: chat, 444: { ORCA_AGENT_SESSION_ID: 'chat-4' } }
+      const rt = await createRuntime({ env: h.env })
+      const { sessions } = await listLiveSessions(rt, { only: 'claude' }, fakeDeps(procs, env))
+      const ids = Object.fromEntries(sessions.map((s) => [s.sessionId, s.orcaSessionId]))
+      assert.deepEqual(ids, { [ID1]: 'chat-1', [ID2]: undefined, [ID3]: undefined, [ID4]: undefined })
+    })
+  })
+})
+
 describe('Claude session title (spec §3.32)', () => {
   it("takes the title (a name the user gave, then Claude Code's own ai-title, then the derived name) and Started From from the record", async () => {
     await withFakeHome(async (h) => {

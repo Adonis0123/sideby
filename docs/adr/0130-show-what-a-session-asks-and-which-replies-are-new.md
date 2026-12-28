@@ -34,6 +34,15 @@ Orca ends the program of an idle chat. The session then left the listing, and it
 - What a bot said as a member of a group chat is shown but never new, and its row says to open the group in Orca: the chat behind it is read-only.
 - A chat's earlier messages that Orca puts before the first message to a new agent are not something the user typed; Session History leaves them out.
 
+### Claude Code chats too (2026-12-28, Orca 1.4.323, Claude Code 2.1.358)
+
+Only Antigravity chats named their Orca Chat. A bot that answers with Claude Code was not recognised while its program ran: a click said "Orca opens this folder only from its own sidebar", and the bot was listed twice, once as the running session and once as the chat.
+
+- Orca starts a chat's Claude Code with `ORCA_STRUCTURED_SESSION=1` and `ORCA_AGENT_SESSION_ID`, the id `orca agent list` gives. In one listing all 9 running Claude chats carried an id that `orca agent list` had, each a different one. sideby reads these two variables, only for a session whose record says `entrypoint: orca`, and gives the id as `orcaSessionId`, as it does for Antigravity.
+- A Claude Code started inside a chat inherits both variables and the entrypoint. One that runs below another Claude Code gets no id, so a chat always belongs to one session, and `sideby send` from it names it, not the chat, as the sender.
+- A chat's process can also carry the `ORCA_TERMINAL_HANDLE` of a terminal it does not run in. A session with a chat id is never tied to a terminal.
+- The folder, the bot's name and the title are not used to find the chat: a bot can run several chats at once in one folder.
+
 ## Considered
 
 - Keeping read marks in the Orca plugin's storage: needs a new capability the user must approve, and the CLI and the Panel would disagree with it.

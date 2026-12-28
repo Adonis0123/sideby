@@ -47,8 +47,9 @@ describe('orca tabs', () => {
       { sessionId: 's2', pid: 2 },
       { sessionId: 's3', pid: 3 },
       { sessionId: 's4' },
+      { sessionId: 'chat', pid: 1, orcaSessionId: 'chat-1' },
     ])
-    assert.deepEqual([...tabs], [['s1', 'h1']])
+    assert.deepEqual([...tabs], [['s1', 'h1']], 'a chat is in no terminal, though it can inherit a handle')
     const noPid = fake(listOf([{ handle: 'h1' }]))
     assert.equal((await orcaTabs(noPid.deps, [{ sessionId: 's' }])).size, 0)
     assert.equal(noPid.calls.length, 0, 'no process id: Orca is not asked')

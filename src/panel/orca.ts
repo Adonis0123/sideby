@@ -260,14 +260,15 @@ export async function orcaHandles(deps: OrcaDeps): Promise<Set<string>> {
 
 /**
  * The Orca terminal of each Session that runs in one, by Session id. Asks Orca only when some Session has a process
- * id; a Session whose process has no listed handle is left out.
+ * id; a Session whose process has no listed handle is left out, and so is an Orca Chat, whose process can carry the
+ * handle of a terminal it does not run in (ADR-0130).
  */
 export async function orcaTabs(
   deps: OrcaDeps,
-  sessions: readonly { sessionId: string; pid?: number }[],
+  sessions: readonly { sessionId: string; pid?: number; orcaSessionId?: string }[],
 ): Promise<Map<string, string>> {
   const out = new Map<string, string>()
-  const withPid = sessions.filter((s) => typeof s.pid === 'number' && s.pid > 0)
+  const withPid = sessions.filter((s) => typeof s.pid === 'number' && s.pid > 0 && !s.orcaSessionId)
   if (!withPid.length) return out
   const live = await orcaHandles(deps)
   if (!live.size) return out
