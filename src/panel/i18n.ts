@@ -1410,6 +1410,19 @@ const en = {
   'orca.plugin.movedHint':
     'The Orca plugin points to another sideby folder. Reconnect it so future updates stay in sync automatically.',
   'orca.plugin.syncedHint': 'Stays up to date automatically whenever sideby updates.',
+  'orca.plugin.catalogHint': 'Orca keeps it up to date from its plugin catalog.',
+  'orca.plugin.oldRemove': 'Remove the older copy',
+  'orca.plugin.oldRemovedToast':
+    'Removed the older copy. sideby Sessions now comes from the Orca catalog only.',
+  'orca.plugin.dlg.oldTitle': 'Remove the older copy',
+  'orca.plugin.dlg.oldExplain':
+    'You now have sideby Sessions from the Orca catalog. The copy sideby installed before ({ver}) is not needed any more and will be removed. Your accounts, sessions and history stay as they are.',
+  'orca.plugin.dlg.replaces':
+    'sideby Sessions is in the Orca catalog now. This installs that copy and removes the one sideby installed ({ver}).',
+  'orca.plugin.dlg.noCatalog':
+    'Orca could not get it from its plugin catalog, so this installs the copy that comes with sideby. It works the same.',
+  'orca.plugin.dlg.viewKept': 'Your filters and view choices are kept.',
+  'orca.plugin.dlg.viewReset': 'Its filters and view choices start fresh.',
   'orca.plugin.hintTitle': 'Orca sidebar plugin',
   'orca.plugin.hintBody': 'See all sessions, search history, and click skills straight inside Orca.',
   'orca.plugin.hintNo': 'Not now',
@@ -4013,6 +4026,17 @@ const zh: Record<MessageKey, string> = {
     '在 Orca 侧栏直接查看全部运行中与历史会话、切换 Antigravity 账号，并一键把技能填入输入框。装好后随 sideby 自动同步。',
   'orca.plugin.movedHint': 'Orca 插件指向了另一个 sideby 目录。重新连接后，后续更新会自动同步。',
   'orca.plugin.syncedHint': '每次 sideby 更新都会自动保持同步。',
+  'orca.plugin.catalogHint': '由 Orca 从插件目录自动更新。',
+  'orca.plugin.oldRemove': '移除旧的那份',
+  'orca.plugin.oldRemovedToast': '旧的那份已移除，现在只用 Orca 插件目录里的 sideby Sessions。',
+  'orca.plugin.dlg.oldTitle': '移除旧的那份插件',
+  'orca.plugin.dlg.oldExplain':
+    '你已经从 Orca 插件目录装好了 sideby Sessions。之前由 sideby 安装的那份（{ver}）不再需要，将被移除。账号、会话和历史记录不受影响。',
+  'orca.plugin.dlg.replaces':
+    'sideby Sessions 已上架 Orca 插件目录。这一步会安装目录里的版本，并移除之前由 sideby 安装的那份（{ver}）。',
+  'orca.plugin.dlg.noCatalog': 'Orca 暂时没法从插件目录下载，所以这里安装 sideby 自带的那份，功能一样。',
+  'orca.plugin.dlg.viewKept': '筛选和显示方式会保留。',
+  'orca.plugin.dlg.viewReset': '筛选和显示方式会恢复默认。',
   'orca.plugin.hintTitle': 'Orca 侧栏插件',
   'orca.plugin.hintBody': '在 Orca 侧栏查看全部会话、搜索历史记录并一键选用技能。',
   'orca.plugin.hintNo': '以后再说',

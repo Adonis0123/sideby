@@ -3409,3 +3409,92 @@ test('normalizes WSL UNC and Windows paths, host ids, WSL PATH, and Orca CLI can
   // WHY: after the first WSL discovery for `folder:bot-demo`, subsequent `lookFront()` calls route straight to WSL without a wasted local round-trip.
   assert.deepEqual(wslLocalCalls, ['local', 'Ubuntu (WSL)', 'Ubuntu (WSL)', 'Ubuntu (WSL)'])
 })
+
+test('without sideby the snapshot says so, and one refresh after the install finds it again (ADR-0152)', async () => {
+  let installed = false
+  let retries = 0
+  const missing = main.noSidebyResult()
+  main.setWorkerDepsForTest({
+    readSessions: async () => (installed ? { sessions: SAMPLE_RAW, error: null } : missing),
+    readOrcaCliAgents: async () => [],
+    readOrcaChats: async () => null,
+    retryBridge: () => {
+      retries++
+    },
+    pollIntervalMs: 0,
+  })
+  activeWorker = await mountWorker(main, { host: mockHost({}) })
+  const first = await activeWorker.request('sessions.refresh')
+  assert.equal(first.missing, true)
+  assert.match(first.error, /npm install -g sideby/)
+  installed = true
+  const next = await activeWorker.request('sessions.refresh')
+  assert.equal(next.missing, undefined)
+  assert.equal(next.sessions.length, 2)
+  assert.ok(retries >= 1)
+})
+
+test('of two copies the folder copy is switched off when Orca stops them, never beside a catalog copy the user switched off (ADR-0152)', async () => {
+  const run = async ({ pluginKey, other, atStart, status }) => {
+    let here = atStart
+    const calls = []
+    main.setWorkerDepsForTest({
+      readSessions: async () => ({ sessions: [], error: null }),
+      readOrcaCliAgents: async () => [],
+      readOrcaChats: async () => null,
+      pluginKey,
+      otherCopy: () => (here ? other : null),
+      askOrca: async (method, params) => {
+        if (method === 'plugins.list') return [{ pluginKey: other, status }]
+        if (method === 'plugins.setEnabled') calls.push(params)
+        return null
+      },
+      pollIntervalMs: 0,
+    })
+    const w = await mountWorker(main, { host: mockHost({}) })
+    await new Promise((r) => setTimeout(r, 5))
+    const whileRunning = calls.length
+    here = true
+    await w.deactivate()
+    return [whileRunning, calls.length - whileRunning, calls[0]]
+  }
+  const local = 'local.sideby-sessions'
+  const listed = 'adonis0123.sideby-sessions'
+  const off = { pluginKey: local, enabled: false }
+  assert.deepEqual(await run({ pluginKey: local, other: listed, atStart: false }), [0, 1, off])
+  assert.deepEqual(await run({ pluginKey: listed, other: local, atStart: false }), [0, 1, off])
+  assert.deepEqual(await run({ pluginKey: local, other: listed, atStart: true, status: 'disabled' }), [
+    0,
+    0,
+    undefined,
+  ])
+  assert.equal((await run({ pluginKey: local, other: listed, atStart: true, status: 'running' }))[0], 1)
+})
+
+test('view choices are kept outside Orca, and nothing else is (ADR-0152)', async () => {
+  const written = []
+  main.setWorkerDepsForTest({
+    readSessions: async () => ({ sessions: [], error: null }),
+    readOrcaCliAgents: async () => [],
+    readOrcaChats: async () => null,
+    readPrefs: async () => ({ days: 7 }),
+    writePrefs: async (text) => {
+      written.push(text)
+      return true
+    },
+    pollIntervalMs: 0,
+  })
+  activeWorker = await mountWorker(main, { host: mockHost({}) })
+  assert.deepEqual(await activeWorker.request('prefs.load'), { prefs: { days: 7 } })
+  assert.deepEqual(await activeWorker.request('prefs.save', { prefs: { days: 30 } }), { ok: true })
+  assert.deepEqual(await activeWorker.request('prefs.save', { prefs: 'x' }), { ok: false })
+  assert.deepEqual(await activeWorker.request('prefs.save', { prefs: { a: 'x'.repeat(70_000) } }), {
+    ok: false,
+  })
+  assert.deepEqual(written, ['{"days":30}'])
+  assert.deepEqual(
+    main.installedAs('file:///p/plugins/adonis0123.sideby-sessions/abc/src/worker.mjs').key,
+    'adonis0123.sideby-sessions',
+  )
+  assert.equal(main.installedAs('file:///work/sideby/mods/orca/src/worker.mjs').key, 'local.sideby-sessions')
+})

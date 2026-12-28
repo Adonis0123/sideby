@@ -4869,13 +4869,18 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
             const preview = await op.previewOrcaPluginInstall(home, rt.env, { packageDir })
             return { applied: false, ...preview }
           }
-          if (!fingerprint || !op.isValidOrcaApproveFingerprint(fingerprint)) {
+          // ADR-0152: removing the older copy beside the catalog copy installs nothing, so Orca gives no fingerprint.
+          const { oldCopy } = await op.readInstalledOrcaPlugin(home, rt.env)
+          if (fingerprint ? !op.isValidOrcaApproveFingerprint(fingerprint) : !oldCopy) {
             throw new HttpError(
               400,
               'a valid Orca approval "fingerprint" is required to approve installation',
             )
           }
-          const r = await op.applyOrcaPluginInstall(home, rt.env, { packageDir, fingerprint })
+          const r = await op.applyOrcaPluginInstall(home, rt.env, {
+            packageDir,
+            ...(fingerprint ? { fingerprint } : {}),
+          })
           if (r.status === 'installed' || r.status === 'already-installed') {
             await clearOrcaPluginNotice(rt.paths)
           }

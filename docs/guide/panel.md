@@ -89,6 +89,13 @@ The **Skills** page lists every skill you have, for every AI: when to use it and
 
 [Skills and workflows](skills.md) covers all of it: the tab in Orca, switching and writing workflows, better lines for your skills, and what to do when something does not show.
 
+### Install the plugin in Orca
+
+In Orca, open **Plugins**, find **sideby Sessions** and click **Install**. Or click **Install in Orca** on the **Sessions** page of the panel, or run `sideby orca plugin install`. Each shows what the plugin may do before you agree, and Orca keeps it up to date.
+
+- When Orca cannot get the plugin from its catalog, sideby installs the copy that comes with it. It works the same.
+- When you have both, only the one from the catalog runs. **Remove the older copy** on the **Sessions** page takes the other one away, after asking.
+
 ## Unattended
 
 The **Unattended** tab (`sideby ui --page unattended`) is where you leave sessions working while you are away (see [Unattended Mode](usage.md#unattended-mode)). The status card reflects both Unattended Policy and macOS Desktop Presence across three states: **Asking normally** (for example, "Asking normally · active on this Mac (Schedule armed) · until 08:00" when a Slot is open while you work locally), **Paused** ("Paused · back on at 08:00", with **Resume automatic rules**), or **Unattended** ("Unattended · until 08:00 · Slot “Weeknights”", "Unattended · screen locked", "Unattended · Mac idle 10m+", or "Unattended · until 13:30 · turned on by you"). **Turn on now** opens a short choice: until the current or next Slot ends (when you have one), 4 hours, 12 hours, or until a time you pick (a time earlier than now means tomorrow, shown as "until tomorrow 07:30"). While effectively unattended, the same button turns off manual mode, pauses an active rule for 1 hour (`when-away`), or pauses until the current Slot ends; the header pill shows **Unattended · …**, **Paused · …**, or a calm **Schedule armed · Asking**, and clicking it brings you back here. Directly beneath the card sits **Turn on when away from this Mac**, which enables unattended automation outside a Schedule Slot when your Mac locks or sits idle for 10+ minutes.

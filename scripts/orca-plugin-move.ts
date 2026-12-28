@@ -74,6 +74,8 @@ export async function moveOrcaPlugin(
   const target = await real(inside(active))
   if (!folders.has(target)) return false
   const home = opts.home ?? env.HOME
+  // ADR-0152: Orca keeps a catalog copy up to date, and a folder install beside it would be a second one.
+  if (home && (await readInstalledOrcaPlugin(home, env).catch(() => null))?.catalog) return false
   const windowsFromWsl =
     opts.windowsFromWsl ??
     (home
