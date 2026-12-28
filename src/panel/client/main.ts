@@ -8180,6 +8180,7 @@ function setPage(next, ready = undefined) {
     return
   }
   if (next !== 'sessions') leaveHistory()
+  else orderAnew()
   curPage = next
   try {
     history.replaceState(
@@ -9304,6 +9305,17 @@ const sp = {
   opening: false,
   msgs: {},
   order: [],
+  touchedAt: 0,
+  anew: false,
+}
+// ADR-0154: the order holds while the list is in use; a new visit, Refresh or five quiet minutes order it anew.
+const SESS_HOLD_MS = 5 * 60_000
+for (const type of ['pointermove', 'pointerdown', 'wheel', 'keydown'])
+  $('sessions-page').addEventListener(type, () => (sp.touchedAt = performance.now()), { passive: true })
+function orderAnew() {
+  sp.order = []
+  // WHY: the list kept from before is drawn first, and the answer on its way may put another project on top.
+  sp.anew = true
 }
 function loadSessions() {
   if (sp.loading) return sp.loading
@@ -9320,6 +9332,8 @@ async function readSessions() {
     ])
     sp.data = data
     sp.error = null
+    if (sp.anew) sp.order = []
+    sp.anew = false
     if (msgs?.latest) noteMessages(msgs.latest, seq)
     if (Date.now() - ib.at >= INB_MS) loadInbound()
     if (!oc.loading && (!oc.data || Date.now() - oc.at >= SESS_MS)) loadOrcaStatus()
@@ -9670,6 +9684,14 @@ function showSession(sessionId, paste = undefined) {
 function revealSession() {
   const want = mn.show
   if (!want || curPage !== 'sessions' || hs.mode === 'history') return
+  const s = sp.data?.sessions.find((x) => x.sessionId === want.sessionId)
+  const fold = s && 'live:' + (s.bot ? 'bots' : 'project:' + (s.project || ''))
+  if (fold && prefs.collapsed[fold]) {
+    delete prefs.collapsed[fold]
+    savePrefs()
+    renderSessionsPage()
+    return
+  }
   const row = $('sessions-page').querySelector('[data-session="' + CSS.escape(want.sessionId) + '"]')
   if (!(row instanceof HTMLElement)) {
     if (sp.data && !sp.loading) mn.show = null
@@ -11353,6 +11375,58 @@ function msgChip(chip, msg, s) {
   )
   return btn
 }
+// ADR-0154: one Project and its running Sessions. The heading says what is inside, so a folded one still tells.
+function liveGroup(g) {
+  const { name, marks } = groupWords(g, lang)
+  const open = prefs.collapsed['live:' + g.key] !== true
+  const btn = h(
+    'button',
+    {
+      class: 'group-toggle hist-gtoggle',
+      type: 'button',
+      'data-key': 'live-g-' + g.key,
+      'aria-expanded': String(open),
+      'aria-label': t('group.toggle', {
+        title: name,
+        count: marks.map((m) => m.text).join(', '),
+        action: t(open ? 'hist.fold' : 'hist.unfoldOne'),
+      }),
+      title: g.kind === 'project' ? g.key.slice('project:'.length) : null,
+    },
+    icon('chevron', 'chev'),
+    h('span', { class: 'hist-gtitle' }, name),
+    marks.map((m) => h('span', { class: 'live-mark is-' + m.kind }, m.text)),
+  )
+  const sec = h(
+    'section',
+    { class: 'hist-group' + (open ? '' : ' is-folded'), 'aria-label': name, 'data-live': g.key },
+    h('div', { class: 'hist-ghead' }, btn),
+    open
+      ? h(
+          'div',
+          { class: 'group-list sess-list hist-rows', role: 'list' },
+          g.rows.map((s) => {
+            const r = sessionRow(s)
+            r.setAttribute('role', 'listitem')
+            return r
+          }),
+        )
+      : null,
+  )
+  btn.addEventListener('click', () => {
+    if (open) {
+      prefs.collapsed['live:' + g.key] = true
+      savePrefs()
+      foldSection(sec, btn, renderSessionsPage)
+      return
+    }
+    delete prefs.collapsed['live:' + g.key]
+    savePrefs()
+    renderSessionsPage()
+    growSection($('sessions-page').querySelector('[data-live="' + CSS.escape(g.key) + '"]'))
+  })
+  return sec
+}
 function renderSessionsPage() {
   const box = $('sessions-page')
   if (box.hidden) return
@@ -11361,9 +11435,10 @@ function renderSessionsPage() {
     return
   }
   const d = sp.data
-  // Rows already on screen keep their places; only a Session that needs the user moves up.
-  const list = d ? steadyOrder(sp.order || [], d.sessions) : []
-  sp.order = list.map((s) => s.sessionId)
+  if (performance.now() - sp.touchedAt > SESS_HOLD_MS) sp.order = []
+  const groups = d ? projectGroups(sortSessions(d.sessions), { shown: sp.order }) : []
+  const list = groups.flatMap((g) => g.rows)
+  sp.order = groups.flatMap((g) => [g.key, ...g.rows.map(groupRowId)])
   // Everything a row shows except its age, which renderSessionAges keeps current in place.
   const shape = JSON.stringify([
     lang,
@@ -11373,6 +11448,7 @@ function renderSessionsPage() {
     d ? d.problems : [],
     list.map((s) => sessionRowShape(s, sp.msgs[s.sessionId])),
     list.map((s) => sideMark(s.side, sideKept.seen)),
+    groups.map((g) => [g.key, groupWords(g, lang), prefs.collapsed['live:' + g.key] === true]),
     inboundShape(),
   ])
   if (shape === sp.drawn) {
@@ -11451,18 +11527,7 @@ function renderSessionsPage() {
         ),
       ),
     )
-  if (list.length)
-    kids.push(
-      h(
-        'div',
-        { class: 'group-list sess-list', role: 'list' },
-        list.map((s) => {
-          const r = sessionRow(s)
-          r.setAttribute('role', 'listitem')
-          return r
-        }),
-      ),
-    )
+  for (const g of groups) kids.push(liveGroup(g))
   if (d)
     for (const problem of d.problems)
       kids.push(h('p', { class: 'note note-warn small' }, t('spage.problem', { problem })))
@@ -11912,6 +11977,7 @@ function setSessMode(m, ready = undefined) {
     history.replaceState(null, '', '#' + (m === 'live' ? 'live' : 'sessions'))
   } catch {}
   if (m === 'live') {
+    orderAnew()
     leaveHistory()
     loadSessions()
   }
@@ -12606,7 +12672,9 @@ function toggleHistGroup(by, g, btn) {
     renderHistoryParts()
     loadHistory(false, d.sessions.length, true, { rows: d.sessions })
   }
-  const sec = btn.closest('.hist-group')
+  foldSection(btn.closest('.hist-group'), btn, done)
+}
+function foldSection(sec, btn, done) {
   const body = sec?.querySelector('.hist-rows')
   const head = sec?.querySelector('.hist-ghead')
   if (!body || !head || !moving()) {
@@ -12640,8 +12708,11 @@ function toggleHistGroup(by, g, btn) {
 // An opened group grows from its header to its rows once they are drawn, as one motion; its rows do not grow
 // in one by one (125 small motions stutter).
 function growOpened(by, key) {
-  const e = hs.els
-  const sec = e?.list.querySelector('.hist-group[data-key="' + CSS.escape('hg-' + by + '-' + key) + '"]')
+  growSection(
+    hs.els?.list.querySelector('.hist-group[data-key="' + CSS.escape('hg-' + by + '-' + key) + '"]'),
+  )
+}
+function growSection(sec) {
   const body = sec?.querySelector('.hist-rows')
   const head = sec?.querySelector('.hist-ghead')
   if (!body || !head || !moving()) return
@@ -20332,7 +20403,10 @@ async function refreshAll() {
       hs.projError = null
       loadHistory(false, hs.data ? hs.data.sessions.length : 0)
       loadProjects()
-    } else loadSessions()
+    } else {
+      orderAnew()
+      loadSessions()
+    }
     loadOrcaStatus(true)
   } else if (curPage === 'tuning') loadTuningPage()
   else if (curPage === 'skills') loadSkills()
@@ -23096,6 +23170,7 @@ const AI_ASKS = [
   'ai.ask.handoff',
   'ai.ask.handoffRules',
   'ai.ask.session',
+  'ai.ask.byProject',
   'ai.ask.restart',
   'ai.ask.history',
   'ai.ask.side',

@@ -95,6 +95,7 @@ import { handoffOverview } from '../core/handoff-overview.ts'
 import { apiUndecided, handoffRulesView } from '../core/handoff-rules.ts'
 import { configureHandoff, type HandoffChange, handoffStatus } from '../core/handoff-status.ts'
 import { withResolvedHandoffs } from '../core/handoff-title-lookup.ts'
+import { withProjects } from '../core/history-project.ts'
 import {
   acceptInbound,
   groupsToAccept,
@@ -3247,7 +3248,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
             ),
             orcaTabs(orcaOf(rt), listed.sessions),
           ])
-          const sessions = await withReplies(rt.paths.stateDir, linked)
+          const sessions = await withProjects(await withReplies(rt.paths.stateDir, linked))
           return { sessions, tabs, problems: listed.problems, home }
         })
         const { sessions, tabs, problems, home } = raw
@@ -3268,6 +3269,8 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
               ...(s.lastReply ? { lastReply: s.lastReply } : {}),
               ...(s.unread !== undefined ? { unread: s.unread } : {}),
               ...(s.cwd ? { cwd: tildify(s.cwd, home) } : {}),
+              ...(s.project ? { project: tildify(s.project, home), projectName: s.projectName } : {}),
+              ...(s.bot ? { bot: s.bot } : {}),
               ...(s.pid !== undefined ? { pid: s.pid } : {}),
               ...(s.startedAt ? { startedAt: s.startedAt } : {}),
               ...(s.updatedAt ? { updatedAt: s.updatedAt } : {}),

@@ -2279,6 +2279,23 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
             }),
           ),
           cwd: Type.Optional(Str),
+          project: Type.Optional(
+            Type.String({
+              description:
+                "The Project it works in: its git repository's folder (a worktree counts as its repository), else its working directory (ADR-0154).",
+            }),
+          ),
+          projectName: Type.Optional(
+            Type.String({
+              description:
+                "The Project's short name, with parent folders where two listed Projects share one.",
+            }),
+          ),
+          bot: Type.Optional(
+            Type.String({
+              description: 'Set for a session in the folder of an Orca bot: that folder’s name.',
+            }),
+          ),
           pid: Type.Optional(Type.Integer({ description: 'The host process running it.' })),
           startedAt: Type.Optional(Str),
           updatedAt: Type.Optional(Type.String({ description: 'Its most recent activity.' })),
@@ -2364,6 +2381,24 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
           ),
         }),
         { description: 'Running sessions, those that need the user first, then by most recent activity.' },
+      ),
+      groups: Type.Optional(
+        Type.Array(
+          Type.Object({
+            kind: Type.Union([Type.Literal('project'), Type.Literal('bots'), Type.Literal('asleep')]),
+            name: Type.String({ description: 'The heading, as every list shows it.' }),
+            project: Type.Optional(Type.String({ description: "The Project's path; only with `project`." })),
+            here: Type.Boolean({ description: 'The Project of the folder the command runs in.' }),
+            needsYou: Type.Integer(),
+            newReplies: Type.Integer(),
+            working: Type.Integer(),
+            sessions: Type.Array(Str, { description: 'Session ids, in the order shown.' }),
+          }),
+          {
+            description:
+              'Only with `--group project`: the sessions project by project, the Project the command runs in first, then the ones with the most that needs the user; sessions of Orca bots share the kind `bots` (ADR-0154). `sessions` is in the same order.',
+          },
+        ),
       ),
       problems: Type.Array(Str, {
         description: 'An account or family that could not be read, and what to do; never aborts the listing.',

@@ -603,8 +603,8 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
   {
     id: 'sessions',
     group: 'sessions',
-    usage: 'sideby sessions [<account>|<family>]',
-    help: 'which session each account runs now, needing you first',
+    usage: 'sideby sessions [<account>|<family>] [--group project]',
+    help: 'which session each account runs now, needing you first; --group project lists them project by project',
     summary: { en: 'Which session each account runs now', zh: '每个账号现在在跑哪个会话' },
     example: 'sideby sessions',
     feature: 'page.sessions',

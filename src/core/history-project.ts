@@ -186,3 +186,38 @@ export function projectsNamed(names: ReadonlyMap<string, string>, p: string): st
   if (named.length === 1) return named
   return all.filter((x) => names.get(x) === p || x.endsWith(`/${p}`))
 }
+
+/** The folder name of the Orca bot a working directory belongs to: `~/.orca/bots/<folder>` (ADR-0130). */
+export const orcaBotOf = (cwd: string | undefined): string | undefined =>
+  /[\\/]\.orca[\\/]bots[\\/]([^\\/]+)/.exec(cwd ?? '')?.[1]
+
+/** ADR-0154: `projectName` is unique among the folders asked about together; `bot` is an Orca bot's folder name. */
+export interface ProjectOf {
+  project: string
+  projectName: string
+  bot?: string
+}
+
+/** ADR-0154: the Project of each folder, named together, so every list that groups by Project says the same. */
+export async function projectsOf(
+  folders: Iterable<string>,
+  resolver = new ProjectResolver(),
+): Promise<Map<string, ProjectOf>> {
+  const at = new Map<string, string>()
+  for (const f of new Set(folders)) if (f) at.set(f, (await resolver.resolve(f)).path)
+  const names = projectNames([...at.values()].filter(Boolean))
+  return new Map(
+    [...at].map(([f, project]) => {
+      const bot = orcaBotOf(f)
+      return [f, { project, projectName: names.get(project) || project, ...(bot ? { bot } : {}) }]
+    }),
+  )
+}
+
+/** ADR-0154: `sessions` with the Project each works in; one without a working directory is left as it is. */
+export async function withProjects<T extends { cwd?: string }>(
+  sessions: readonly T[],
+): Promise<(T & Partial<ProjectOf>)[]> {
+  const of = await projectsOf(sessions.flatMap((s) => (s.cwd ? [s.cwd] : [])))
+  return sessions.map((s) => ({ ...s, ...(s.cwd ? of.get(s.cwd) : undefined) }))
+}

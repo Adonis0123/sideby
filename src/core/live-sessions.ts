@@ -48,6 +48,10 @@ export interface LiveSession {
   /** The Host's own status, set only where something sideby keeps (a decision, a Message) changed `status` (ADR-0112). */
   hostStatus?: LiveSessionStatus
   cwd?: string
+  /** The Project it works in, its short name, and the Orca bot whose folder that is; set by `withProjects` (ADR-0154). */
+  project?: string
+  projectName?: string
+  bot?: string
   pid?: number
   startedAt?: string
   updatedAt?: string

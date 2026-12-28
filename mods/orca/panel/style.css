@@ -1226,6 +1226,81 @@ button:active:not(:disabled) {
   font-variant-numeric: tabular-nums;
 }
 
+/* ADR-0154: a Project's heading says in words what waits inside, so a folded list still answers "where am I needed". */
+.grp-line .grp-proj {
+  justify-content: space-between;
+  min-height: 34px;
+}
+
+.grp-marks {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--sb-muted-fg);
+  font-variant-numeric: tabular-nums;
+}
+
+.grp-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.grp-mark.needs {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--sb-warn-border);
+  background: var(--sb-warn-bg);
+  color: var(--sb-warn);
+  font-weight: 600;
+}
+
+.grp-mark.fresh {
+  color: var(--sb-brand-text);
+  font-weight: 600;
+}
+
+.grp-mark.fresh::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.live-filters {
+  flex-wrap: wrap;
+}
+
+/* The name says which project, so in a narrow panel the less pressing words go first. */
+@container panel (max-width: 340px) {
+  .grp-mark.busy:not(:last-child) {
+    display: none;
+  }
+}
+
+@container panel (max-width: 270px) {
+  .grp-mark:not(:last-child) {
+    display: none;
+  }
+}
+
+.live-tools .ic-btn[hidden] {
+  display: none;
+}
+
+.live-tools {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
 .grp-more {
   display: block;
   width: 100%;
@@ -1250,10 +1325,68 @@ button:active:not(:disabled) {
   cursor: default;
 }
 
+.grp-asleep {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 34px;
+  color: var(--sb-muted-fg);
+  font-weight: 500;
+}
+
+.grp-asleep[aria-expanded="false"] .grp-chev {
+  transform: rotate(-90deg);
+}
+
+/* ADR-0154: appears with the pointer; the marks step aside for it, and nothing else moves. */
+.grp-read {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  opacity: 0;
+  transition: opacity 120ms var(--sb-ease);
+}
+
+.grp-marks {
+  transition: transform 120ms var(--sb-ease);
+}
+
+@media (hover: hover) {
+  .grp-read:focus-visible,
+  .grp-proj-line:hover .grp-read {
+    opacity: 1;
+  }
+
+  .grp-proj-line:has(.grp-read):is(:hover, :has(.grp-read:focus-visible)) .grp-marks {
+    transform: translateX(-26px);
+  }
+}
+
+@media (hover: none) {
+  .grp-read {
+    display: none;
+  }
+}
+
+.grp-tally {
+  position: static;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 30px;
+  padding-left: 10px;
+  font-size: 11px;
+  color: var(--sb-muted-fg);
+}
+
 .grp-title {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.grp-proj .grp-title {
+  font-size: 12.5px;
 }
 
 .grp-sub {

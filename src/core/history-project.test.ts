@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { withFakeHome } from '../../testing/index.ts'
-import { ProjectResolver, projectNames } from './history-project.ts'
+import { ProjectResolver, projectNames, withProjects } from './history-project.ts'
 
 describe('ProjectResolver', () => {
   it('resolves a live folder to its repository root, the main repository of a worktree, or itself', async () => {
@@ -114,6 +114,29 @@ describe('ProjectResolver', () => {
       await h.mkdir('code/late/.git')
       assert.deepEqual(await r.resolve(dir), { path: dir, gone: false })
       assert.equal(r.resolve(dir), r.resolve(dir))
+    })
+  })
+})
+
+describe('withProjects', () => {
+  it('names the repository of a worktree, tells namesakes apart and marks the folder of an Orca bot (ADR-0154)', async () => {
+    await withFakeHome(async (h) => {
+      await h.mkdir('code/app/.git/worktrees/wt')
+      await h.write('trees/app-wt/.git', `gitdir: ${h.path('code/app/.git/worktrees/wt')}\n`)
+      await h.mkdir('work/app/.git')
+      await h.mkdir('.orca/bots/helper')
+      const cwds = ['trees/app-wt', 'code/app', 'work/app', '.orca/bots/helper'].map((p) => h.path(p))
+      const got = await withProjects([...cwds.map((cwd) => ({ cwd })), {}])
+      assert.deepEqual(
+        got.map((s) => [s.project, s.projectName, s.bot]),
+        [
+          [cwds[1], 'code/app', undefined],
+          [cwds[1], 'code/app', undefined],
+          [cwds[2], 'work/app', undefined],
+          [cwds[3], 'helper', 'helper'],
+          [undefined, undefined, undefined],
+        ],
+      )
     })
   })
 })

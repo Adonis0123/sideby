@@ -1804,6 +1804,13 @@ async function bridgeChatReplies(items, signal) {
   return out
 }
 
+/** ADR-0154: folder to its Project, as sideby names it everywhere; null from an older sideby, which cannot say. */
+async function bridgeProjectsOf(folders, signal, timeoutMs = 2_000) {
+  const res = await bridgeClient.call('sessions.projects', { folders }, { signal, timeoutMs })
+  if (!res?.ok || !Array.isArray(res.data?.projects)) return null
+  return new Map(res.data.projects.map(({ folder, ...p }) => [folder, p]))
+}
+
 /** ADR-0130: names of the user's Orca bots; none from an Orca that has no bots. */
 async function defaultReadOrcaBots(signal) {
   const bots = await orcaList(['bot', 'list'], 'bots', signal)
@@ -2124,6 +2131,7 @@ const callOf = (calls) => {
 const RETURNED_AFTER_MS = 15 * 60_000
 const CHIPS_TTL_MS = 5 * 60_000
 const CHIPS_RETRY_MS = 15_000
+const PROJECTS_RETRY_MS = 30_000
 const MAX_CHIP_PLACES = 200
 
 const NEEDS_NEWER = 'The installed sideby does not list skills yet. Update sideby, then restart Orca.'
@@ -2210,6 +2218,7 @@ let deps = {
   markSeen: bridgeMarkSeen,
   chatReplies: bridgeChatReplies,
   readOrcaBots: defaultReadOrcaBots,
+  projectsOf: bridgeProjectsOf,
   ensurePanelUrl: bridgeEnsurePanelUrl,
   onBridgeEvent: bridgeClient.onEvent,
   closeBridge: bridgeClient.close,
@@ -2356,6 +2365,7 @@ export function setWorkerDepsForTest(overrides) {
     sendSessionMessage: overrides?.sendSessionMessage ?? bridgeSendSessionMessage,
     markSeen: overrides?.markSeen ?? bridgeMarkSeen,
     readOrcaBots: overrides?.readOrcaBots ?? (overrides ? async () => [] : defaultReadOrcaBots),
+    projectsOf: overrides?.projectsOf ?? (overrides ? async () => null : bridgeProjectsOf),
     chatReplies: overrides?.chatReplies ?? (overrides ? async () => [] : bridgeChatReplies),
     ensurePanelUrl: overrides?.ensurePanelUrl ?? bridgeEnsurePanelUrl,
     onBridgeEvent: overrides?.onBridgeEvent ?? bridgeClient.onEvent,
@@ -2514,9 +2524,11 @@ export default function activate(orca) {
     }
 
     let workspacePath = null
+    let workspaceLocal = true
     const workspaceById = new Map()
     const workspacePaths = []
     const workspaceNames = new Map()
+    const workspaceProjects = new Map()
     const folderWorkspacePaths = new Set()
     let agents = []
 
@@ -2543,12 +2555,18 @@ export default function activate(orca) {
           if (isMatchingHost(w.hostId)) {
             workspacePaths.push(mappedPath)
             if (typeof w.name === 'string') workspaceNames.set(normalizePath(mappedPath), w.name.trim())
+            if (typeof w.project === 'string' && w.project.trim())
+              workspaceProjects.set(normalizePath(mappedPath), {
+                project: `orca:${w.projectId || w.project}`,
+                projectName: w.project.trim(),
+              })
             if (w.kind === 'folder') folderWorkspacePaths.add(normalizePath(mappedPath))
           }
         }
       }
       const ws = wsListRes.workspaces.find((w) => w?.id === workspaceId)
       if (typeof ws?.path === 'string' && ws.path) workspacePath = toSidebyPath(ws.path)
+      workspaceLocal = isMatchingHost(ws?.hostId)
       if (!workspaceName && typeof ws?.name === 'string' && ws.name.trim()) workspaceName = ws.name.trim()
     }
     if (Array.isArray(agentsRes?.agents)) {
@@ -2559,11 +2577,62 @@ export default function activate(orca) {
       workspaceId,
       workspaceName,
       workspacePath,
+      workspaceLocal,
       workspaceById,
       workspacePaths,
       workspaceNames,
+      workspaceProjects,
       folderWorkspacePaths,
       agents,
+    }
+  }
+
+  // ADR-0154: asked again only when a folder is new, since a folder keeps its Project and names depend on the whole set.
+  // An answer that did not come leaves the ones before it, so a slow machine never renames a group on screen.
+  let projectsKey = ''
+  let projectsKnown = new Map()
+  let projectsMissed = 0
+  async function projectLookup(cwds, orcaCtx, paths) {
+    const homeOf = (cwd) => deepestWorkspace(cwd, paths)
+    // WHY: sideby answers for 1,000 folders at most, so the ones the sessions run in come first.
+    const folders = [...new Set([...cwds.toSorted(), ...cwds.map(homeOf).sort()])]
+      .filter(Boolean)
+      .slice(0, 1_000)
+    const key = JSON.stringify(folders)
+    const retry = projectsMissed && Date.now() - projectsMissed > PROJECTS_RETRY_MS
+    if (folders.length && (key !== projectsKey || retry)) {
+      projectsKey = key
+      // WHY: the first answer is worth a longer wait: the groups get their final names before they are shown.
+      const got = await deps
+        .projectsOf(folders, controller.signal, projectsKnown.size ? 2_000 : 6_000)
+        .catch(() => null)
+      if (got) projectsKnown = got
+      projectsMissed = got ? 0 : Date.now()
+    }
+    // WHY: a folder workspace, such as the home folder, can hold many repositories, so it speaks only for itself.
+    const inFolder = (cwd) =>
+      orcaCtx.folderWorkspacePaths.has(homeOf(cwd)) && homeOf(cwd) !== normalizePath(cwd)
+    const orcaProject = (cwd) => (inFolder(cwd) ? undefined : orcaCtx.workspaceProjects.get(homeOf(cwd)))
+    // WHY: a sideby that runs in WSL cannot read a Windows path, and answers with the path itself.
+    const unreadable = (cwd) => Boolean(activeWslDistro) && WIN_DRIVE_RE.test(normalizePath(cwd))
+    const byOrca = new Map()
+    const names = new Map()
+    for (const [folder, p] of projectsKnown) {
+      const theirs = homeOf(folder) === normalizePath(folder) ? orcaProject(folder) : undefined
+      if (!theirs || p.bot || unreadable(folder)) continue
+      byOrca.set(theirs.project, p)
+      names.set(p.project, theirs.projectName)
+    }
+    return (cwd) => {
+      const theirs = orcaProject(cwd)
+      const own = projectsKnown.get(cwd)
+      const known = own && (own.bot || !unreadable(cwd)) ? own : byOrca.get(theirs?.project)
+      const folder = (!inFolder(cwd) && homeOf(cwd)) || normalizePath(cwd)
+      if (!known) return theirs ?? (folder ? { project: folder, projectName: basename(folder) } : undefined)
+      // WHY: a project renamed in Orca is looked for by the name its sidebar shows.
+      const shown =
+        names.get(known.project) ?? orcaCtx.workspaceProjects.get(normalizePath(known.project))?.projectName
+      return { ...known, ...(shown ? { projectName: shown } : {}) }
     }
   }
 
@@ -2977,7 +3046,8 @@ export default function activate(orca) {
       }
       const near = openTargetFor(s, allWorkspacePaths)
       const matchedAgent = oid ? agentByChat.get(oid) : undefined
-      const openTarget = near?.kind === 'tab' ? near : botChatTarget(matchedAgent, oid, bots) || near
+      const botChat = botChatTarget(matchedAgent, oid, bots)
+      const openTarget = near?.kind === 'tab' ? near : botChat || near
       const reveal = revealTargetFor(matchedAgent)
       if (openTarget) {
         if (openTarget.kind === 'workspace' && allFolderPaths.has(normalizePath(openTarget.path))) {
@@ -2999,7 +3069,10 @@ export default function activate(orca) {
         canTag,
         ...(canTag && oid ? { tagKey: s.sessionId } : {}),
       })
-      if (openTarget?.kind === 'chat' || openTarget?.group) panelSession.bot = true
+      if (botChat) {
+        panelSession.bot = true
+        panelSession.place = String(matchedAgent?.workspace ?? '').trim()
+      }
       const sole = s.orcaTerminal && listed.filter((x) => x?.orcaTerminal === s.orcaTerminal).length === 1
       const moment =
         sole && s.account && s.cwd
@@ -3148,6 +3221,7 @@ export default function activate(orca) {
       const reveal = revealTargetFor(a)
       if (botChat) {
         row.bot = true
+        row.place = String(a.workspace).trim()
         row.openKind = panelKind(botChat)
         nextOpenTargets.set(row.sessionId, botChat)
         nextChatTargets.set(bareId, botChat)
@@ -3184,6 +3258,25 @@ export default function activate(orca) {
       }
     }
 
+    const lookup = await projectLookup(
+      [...mapped.map((s) => s.cwd), orcaCtx.workspacePath].filter(Boolean),
+      orcaCtx,
+      allWorkspacePaths,
+    )
+    for (const row of mapped) {
+      const at = orderById.get(row.sessionId)
+      if (at > 0 && at < 8e15) row.startedAt = new Date(at).toISOString()
+      const p = lookup(row.cwd)
+      if (!p) continue
+      row.project = p.project
+      row.projectName = p.projectName
+      if (p.bot) {
+        row.bot = true
+        row.place ||= p.bot
+      }
+    }
+    const here = orcaCtx.workspacePath && orcaCtx.workspaceLocal ? lookup(orcaCtx.workspacePath) : undefined
+
     pruneSeenChatOrder(orderById)
     const sessions = sortSessions(mapped, orderById)
     copyTargets = nextCopyTargets
@@ -3207,6 +3300,7 @@ export default function activate(orca) {
       sessions,
       workspaceName: orcaCtx.workspaceName,
       ...(orcaCtx.workspacePath ? { workspacePath: orcaCtx.workspacePath } : {}),
+      ...(here ? { project: here.project } : {}),
       orcaChat,
       error: typeof rawResult?.error === 'string' ? rawResult.error : null,
       ...(rawResult?.error === NO_SIDEBY_MSG ? { missing: true } : {}),
@@ -3220,6 +3314,7 @@ export default function activate(orca) {
       sessions: snapshot.sessions,
       workspaceName: snapshot.workspaceName,
       workspacePath: snapshot.workspacePath ?? null,
+      project: snapshot.project ?? null,
       orcaChat: snapshot.orcaChat,
       error: snapshot.error,
     })

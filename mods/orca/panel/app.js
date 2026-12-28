@@ -5,6 +5,8 @@ import {
   categoryOrder,
   dateFormatter,
   foldToolCalls,
+  groupRowId,
+  groupWords,
   highlightParts,
   historyEmpty,
   historyWhen,
@@ -12,7 +14,9 @@ import {
   mdBlocks,
   mdInline,
   panelLang,
+  projectGroups,
   rowSkills,
+  sessionSaid,
 } from './shared.js'
 import { createSideView, SIDE_TEXT } from './sidechat.js'
 import { createSkillsView } from './skills.js'
@@ -41,6 +45,7 @@ const SEARCH_DEBOUNCE_MS = 120
 const INDEX_POLL_MS = 2200
 const AGE_TICK_MS = 15_000
 const POPOVER_EXIT_MS = 115
+const LIVE_HOLD_MS = 5 * 60_000
 const KEPT_PREFS_MS = 800
 const SIDEBY_URL = 'https://github.com/Adonis0123/sideby'
 const INSTALL_COMMAND = 'npm install -g sideby'
@@ -183,6 +188,13 @@ const STR = ZH
       liveHere: '当前工作区',
       liveOther: '其他工作区',
       liveSleeping: '休眠 Chat',
+      grpStatus: '按状态',
+      groupBy: '分组方式',
+      foldAll: '全部收起',
+      openAll: '全部展开',
+      nNew: (n) => `${n} 条新回复`,
+      nAsleep: (n) => `${n} 个已休眠的 Chat`,
+      markGroup: (n) => `把这 ${n} 条新回复标为已读`,
       needsYou: '等你处理',
       working: '运行中',
       idle: '空闲',
@@ -197,6 +209,7 @@ const STR = ZH
       clearFilters: '清除筛选',
       tryTools: '同时扫工具输出',
       browseHistory: '浏览历史会话',
+      liveErrTitle: '暂时无法加载运行中的会话',
       noLiveTitle: '没有运行中的会话',
       noLiveDesc: '用 sideby run 启动 AI，或在 Orca 中新开 Chat 后会自动显示在这里。',
       noScopeTitle: '当前范围下没有运行中会话',
@@ -412,6 +425,13 @@ const STR = ZH
       liveHere: 'Current workspace',
       liveOther: 'Other workspaces',
       liveSleeping: 'Sleeping Chats',
+      grpStatus: 'By status',
+      groupBy: 'Group by',
+      foldAll: 'Collapse all',
+      openAll: 'Expand all',
+      nNew: (n) => `${n} new`,
+      nAsleep: (n) => (n === 1 ? '1 sleeping chat' : `${n} sleeping chats`),
+      markGroup: (n) => (n === 1 ? 'Mark 1 reply as read' : `Mark ${n} replies as read`),
       needsYou: 'Needs you',
       working: 'Working',
       idle: 'Idle',
@@ -426,6 +446,7 @@ const STR = ZH
       clearFilters: 'Clear filters',
       tryTools: 'Also search tool output',
       browseHistory: 'Browse history',
+      liveErrTitle: "Couldn't load running sessions",
       noLiveTitle: 'No running sessions',
       noLiveDesc: 'Start an AI with sideby run, or open a Chat in Orca, and it shows up here.',
       noScopeTitle: 'No sessions in this view',
@@ -870,6 +891,14 @@ function svgIcon(name, size = 13) {
       ['path', { d: 'M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6' }],
     ],
     chevDown: [['polyline', { points: '6 9 12 15 18 9' }]],
+    foldAll: [
+      ['polyline', { points: '7 20 12 15 17 20' }],
+      ['polyline', { points: '7 4 12 9 17 4' }],
+    ],
+    openAll: [
+      ['polyline', { points: '7 15 12 20 17 15' }],
+      ['polyline', { points: '7 9 12 4 17 9' }],
+    ],
     filter: [
       ['line', { x1: 4, y1: 6, x2: 20, y2: 6 }],
       ['line', { x1: 7, y1: 12, x2: 17, y2: 12 }],
@@ -1034,6 +1063,7 @@ function loadPrefs(held) {
       /** Whether rows had follow-up skills last time: then a line is kept for them before they are read. */
       chips: raw.chips !== false,
       liveScope: ['all', 'here', 'attn', 'new'].includes(raw.liveScope) ? raw.liveScope : 'all',
+      liveBy: raw.liveBy === 'status' ? 'status' : 'project',
       since: ['today', '7d', '30d', 'all'].includes(raw.since) ? raw.since : '30d',
       // WHY: before `view` 2 every saved setting stored the old default, project, also for a user who never chose it.
       groupBy:
@@ -1058,6 +1088,7 @@ function loadPrefs(held) {
       skillsUsed: [],
       chips: true,
       liveScope: 'all',
+      liveBy: 'project',
       since: '30d',
       groupBy: 'day',
       view: 2,
@@ -1116,6 +1147,14 @@ const state = {
   tab: prefs.tab,
   rowsMovedAt: -1e9,
   liveScope: prefs.liveScope,
+  /** ADR-0154: how Running is grouped; the order on screen and which groups began folded, held while the list is open. */
+  liveBy: prefs.liveBy,
+  liveShown: [],
+  liveFold: new Map(),
+  liveHeads: [],
+  touchedAt: 0,
+  scopeFold: {},
+  asleepOpen: new Set(),
   query: '',
   since: prefs.since,
   groupBy: prefs.groupBy,
@@ -1132,6 +1171,7 @@ const state = {
     sessions: [],
     workspaceName: null,
     workspacePath: null,
+    project: '',
     orcaChat: null,
     error: null,
     missing: false,
@@ -1303,7 +1343,7 @@ async function markReplies(list, { undo = false, all = false } = {}) {
     renderFilters()
     renderList()
   }
-  if (all) readHere.clear()
+  if (all) for (const s of list) readHere.delete(replyKey(s))
   else for (const s of hit) readHere[undo ? 'delete' : 'add'](replyKey(s))
   const shown = hit.map((s) => ({ ...s }))
   paint(shown, undo)
@@ -1395,7 +1435,17 @@ function matchesLive(s, words) {
     if (state.account && s.account && s.account !== state.account) return false
   }
   if (!words.length) return true
-  const hay = [s.title, s.place, s.account, s.accountBadge, s.label, s.shortId, s.sessionId, s.cwd]
+  const hay = [
+    s.title,
+    s.place,
+    s.projectName,
+    s.account,
+    s.accountBadge,
+    s.label,
+    s.shortId,
+    s.sessionId,
+    s.cwd,
+  ]
     .filter(Boolean)
     .join('\n')
     .toLowerCase()
@@ -1484,6 +1534,11 @@ function setClosed(on) {
   void loadProjects()
   if (state.tools && state.query.trim()) void startToolScan()
 }
+
+const liveGroupOptions = () => [
+  { value: 'project', label: STR.grpProject },
+  { value: 'status', label: STR.grpStatus },
+]
 
 function selectGroupValue(val) {
   if (state.groupBy === val) return
@@ -1698,13 +1753,37 @@ function buildShell() {
     STR.liveNew,
     scopeNewN,
   )
+  const btnFoldAll = el('button', {
+    class: 'ic-btn',
+    type: 'button',
+    onclick: () => foldAllLive(),
+  })
+  const liveByLabel = el('span', { class: 'f-menu-label' })
+  const btnLiveBy = el(
+    'button',
+    {
+      class: 'f-chip f-menu-btn',
+      type: 'button',
+      'aria-label': STR.groupBy,
+      title: STR.groupBy,
+      'aria-haspopup': 'listbox',
+      'aria-expanded': 'false',
+      onclick: (ev) => {
+        ev.stopPropagation()
+        togglePopover('group', ev.currentTarget)
+      },
+    },
+    liveByLabel,
+    el('span', { class: 'f-menu-chev', 'aria-hidden': 'true' }, svgIcon('chevDown', 12)),
+  )
   const liveFilters = el(
     'div',
-    { class: 'sb-filters', hidden: true },
+    { class: 'sb-filters live-filters', hidden: true },
     scopeAll,
     scopeAttn,
     scopeNew,
     scopeHere,
+    el('span', { class: 'live-tools' }, btnFoldAll, btnLiveBy),
   )
 
   const chipHere = el('button', {
@@ -1920,6 +1999,9 @@ function buildShell() {
     sinceLabel,
     btnGroup,
     groupLabelEl,
+    btnFoldAll,
+    btnLiveBy,
+    liveByLabel,
     activeFilterChip,
     projPane,
     listPane,
@@ -1930,9 +2012,29 @@ function buildShell() {
   }
 }
 
+/** ADR-0154: the next draw orders and folds Running anew; until then nothing in it moves by itself. */
+function freshLive() {
+  readHere.clear()
+  state.liveShown = []
+  state.liveFold.clear()
+  state.scopeFold = {}
+  state.asleepOpen.clear()
+}
+
+function setLiveBy(by) {
+  if (state.liveBy === by) return
+  freshLive()
+  state.liveBy = by
+  prefs.liveBy = by
+  savePrefs()
+  renderFilters()
+  els.listPane.scrollTop = 0
+  renderList(true, true)
+}
+
 function setLiveScope(scope) {
   if (state.liveScope === scope) return
-  readHere.clear()
+  freshLive()
   state.liveScope = scope
   prefs.liveScope = scope
   savePrefs()
@@ -1983,7 +2085,7 @@ function setMode(mode) {
     if (back) renderHeader()
     return
   }
-  readHere.clear()
+  freshLive()
   state.mode = mode
   prefs.mode = mode
   savePrefs()
@@ -2422,6 +2524,7 @@ async function manualRefresh() {
   else if (state.tab === 'side') void side.show()
   try {
     const snap = await orca.plugin.request('sessions.refresh')
+    freshLive()
     state.setupTried = missing && snap?.missing === true
     applySnapshot(snap, true)
     if (!missing) await Promise.all([loadHistory(false), loadProjects()])
@@ -2896,6 +2999,9 @@ function renderFilters() {
   const hereCount = sessions.filter((s) => s.inWorkspace).length
   const attnCount = sessions.filter((s) => s.status === 'needs-you').length
   const newCount = sessions.filter((s) => s.unread).length
+  const byProject = state.liveBy === 'project'
+  // WHY: the project in front is already the first group.
+  if (byProject && state.liveScope === 'here') state.liveScope = 'all'
   if (state.liveScope === 'attn' && attnCount === 0) state.liveScope = 'all'
   if (state.liveScope === 'new' && !sessions.some(isNewReply)) state.liveScope = 'all'
   els.scopeNew.hidden = newCount === 0 && state.liveScope !== 'new'
@@ -2906,7 +3012,7 @@ function renderFilters() {
   els.scopeAll.classList.toggle('on', state.liveScope === 'all')
 
   const ws = state.snapshot.workspaceName
-  els.scopeHere.hidden = !ws && hereCount === 0
+  els.scopeHere.hidden = byProject || (!ws && hereCount === 0)
   els.scopeHereText.textContent = root.clientWidth < 400 ? STR.scopeHereShort : STR.scopeHere
   els.scopeHere.title = ws ? `${STR.scopeHere}: ${ws}` : STR.scopeHere
   els.scopeHereN.textContent = String(hereCount)
@@ -2915,6 +3021,8 @@ function renderFilters() {
   els.scopeAttn.hidden = attnCount === 0
   els.scopeAttnN.textContent = String(attnCount)
   els.scopeAttn.classList.toggle('on', state.liveScope === 'attn')
+
+  els.liveByLabel.textContent = byProject ? STR.grpProject : STR.grpStatus
 
   els.chipHere.hidden = !ws
   if (ws) {
@@ -3188,7 +3296,15 @@ const askButton = (row) =>
     svgIcon('ask', 13),
   )
 
-function buildLiveRow(s, words, hideFolder) {
+/** ADR-0154: where a row works: its Project unless the heading says it, then its workspace where that has a name of its own. */
+function livePlace(s, inProject) {
+  if (s.bot) return s.place && s.place !== s.title ? s.place : ''
+  const name = s.projectName || ''
+  const own = s.place || (s.cwd && s.cwd !== s.project ? shortFolder(s.cwd).split(' / ').pop() : '')
+  return [inProject ? '' : name, own === name ? '' : own].filter(Boolean).join(' / ')
+}
+
+function buildLiveRow(s, words, inProject) {
   const key = `${s.account || ''}\u0000${s.sessionId}`
   const selected = state.selectedKey === key
   const jumping = state.jumpingKey === key
@@ -3209,9 +3325,9 @@ function buildLiveRow(s, words, hideFolder) {
           text: s.accountBadge,
         })
       : null,
-    s.bot ? el('span', { class: 's-badge neutral', text: 'Bot' }) : null,
-    !hideFolder && s.cwd && !s.bot
-      ? el('span', { class: 's-meta-proj', text: s.place || shortFolder(s.cwd), title: s.cwd })
+    s.bot && !inProject ? el('span', { class: 's-badge neutral', text: 'Bot' }) : null,
+    livePlace(s, inProject)
+      ? el('span', { class: 's-meta-proj', text: livePlace(s, inProject), title: s.cwd })
       : null,
     s.isCurrent ? el('span', { class: 's-badge brand', text: STR.currentTag }) : null,
     !s.openKind && s.status !== 'sleeping'
@@ -3311,7 +3427,7 @@ function buildLiveRow(s, words, hideFolder) {
   )
 
   const attention = s.status === 'needs-you' || isNewReply(s)
-  const said = s.waitingFor || s.lastReply
+  const said = sessionSaid(s)
   const age = said?.at ? el('span', { class: 's-time', 'data-age': said.at, text: whenLabel(said.at) }) : null
   const jumpHint =
     !age && s.openKind && !s.isCurrent
@@ -3556,6 +3672,7 @@ function buildHistoryRow(rawRow, words, hideProject) {
 function renderList(force = false, ease = false) {
   const key = document.activeElement?.closest?.('.s-row')?.getAttribute('data-key')
   drawList(force, ease)
+  syncFoldAll()
   if (key && !els.listPane.contains(document.activeElement)) {
     // WHY: a key holds a NUL, which CSS.escape rewrites, so a selector never matches it.
     findRowEl(key)?.focus({ preventScroll: true })
@@ -3587,7 +3704,10 @@ function putList(nodes, { ease = false, hold = false, held = false } = {}) {
   })
   const staying = new Set(want.map(([n]) => n))
   let mark = null
-  if (hold && (scroll > 0 || held)) {
+  // WHY: also at the top of the list, where rows above the heading under the pointer may grow by a reply.
+  const heading = hold ? pane.querySelector('.grp-line:hover') : null
+  if (heading && staying.has(heading)) mark = heading
+  else if (hold && (scroll > 0 || held)) {
     const edge = pane.getBoundingClientRect().top
     const rows = [...pane.children].filter((n) => staying.has(n) && n.classList.contains('s-row'))
     mark =
@@ -3641,6 +3761,158 @@ function historyRow(r, words, hideProject, onPage) {
   return row
 }
 
+/** ADR-0154: folds are remembered for the whole list; one narrowed to some sessions opens in full each time. */
+const liveFolds = () => (state.liveScope === 'all' ? prefs.collapsed : state.scopeFold)
+const MAX_PROJECT_FOLDS = 100
+
+function setLiveFold(key, folded) {
+  const folds = liveFolds()
+  delete folds[key]
+  folds[key] = folded
+  const onScreen = new Set(state.liveHeads.map((h) => h.key))
+  const kept = Object.keys(folds).filter((k) => k.startsWith('project:') && !onScreen.has(k))
+  for (const k of kept.slice(0, -MAX_PROJECT_FOLDS)) delete folds[k]
+  if (folds === prefs.collapsed) savePrefs()
+}
+
+function toggleLive(key, folded) {
+  setLiveFold(key, folded)
+  foldList(key, folded)
+}
+
+function foldAllLive() {
+  const folded = state.liveHeads.some((h) => !h.folded)
+  for (const h of state.liveHeads) setLiveFold(h.key, folded)
+  els.listPane.scrollTop = 0
+  renderList(true, true)
+}
+
+function syncFoldAll() {
+  const any = state.liveHeads.some((h) => !h.folded)
+  const label = any ? STR.foldAll : STR.openAll
+  els.btnFoldAll.hidden = state.liveHeads.length < 2
+  if (els.btnFoldAll.title === label) return
+  els.btnFoldAll.title = label
+  els.btnFoldAll.setAttribute('aria-label', label)
+  els.btnFoldAll.replaceChildren(svgIcon(any ? 'foldAll' : 'openAll', 13))
+}
+
+function projectHead(g, folded) {
+  const { name, marks } = groupWords(g, ZH ? 'zh' : 'en')
+  const head = el(
+    'button',
+    {
+      class: `grp-head grp-proj${g.here ? ' grp-here' : ''}`,
+      type: 'button',
+      title: g.kind === 'project' ? g.key.slice('project:'.length) : undefined,
+      'data-group': g.key,
+      'aria-expanded': String(!folded),
+      'aria-label': [name, g.here ? STR.currentTag : '', ...marks.map((m) => m.text)]
+        .filter(Boolean)
+        .join(', '),
+      onclick: () => toggleLive(g.key, !folded),
+    },
+    el(
+      'span',
+      { class: 'grp-left' },
+      el('span', { class: 'grp-chev' }, svgIcon('chevDown', 12)),
+      el('span', { class: 'grp-title', text: name }),
+      g.here ? el('span', { class: 's-badge brand', text: STR.currentTag }) : null,
+    ),
+    el(
+      'span',
+      { class: 'grp-marks' },
+      // WHY: the most pressing one stands at the right edge, where the headings line up.
+      ...marks
+        .toReversed()
+        .map((m) => el('span', { key: m.kind, class: `grp-mark ${m.kind}`, text: m.text })),
+    ),
+  )
+  const line = el(
+    'div',
+    { class: 'grp-line grp-proj-line' },
+    head,
+    g.fresh
+      ? el(
+          'button',
+          {
+            key: 'read',
+            class: 'ic-btn grp-read',
+            type: 'button',
+            title: STR.markGroup(g.fresh),
+            'aria-label': `${STR.markGroup(g.fresh)}: ${name}`,
+            onclick: () => void markReplies(g.rows, { all: true }),
+          },
+          svgIcon('check', 13),
+        )
+      : null,
+  )
+  line._key = g.key
+  return line
+}
+
+/** ADR-0154: on top of the New replies filter. It marks what is on screen; a reply that came since stays new. */
+function newTally(list) {
+  const n = state.liveScope === 'new' ? list.filter((s) => s.unread).length : 0
+  if (!n) return []
+  return [
+    el(
+      'div',
+      { class: 'grp-line grp-tally', key: 'tally' },
+      el('span', { text: STR.nNew(n) }),
+      el('button', {
+        class: 'grp-act',
+        type: 'button',
+        text: STR.markAllRead,
+        onclick: () => void markReplies(list, { all: true }),
+      }),
+    ),
+  ]
+}
+
+function projectNodes(list, words) {
+  const groups = projectGroups(list, { here: state.snapshot.project, shown: state.liveShown })
+  const nodes = newTally(list)
+  state.liveHeads = groups.map((g) => {
+    if (!state.liveFold.has(g.key)) state.liveFold.set(g.key, state.liveScope === 'all' && !g.open)
+    return { key: g.key, folded: liveFolds()[g.key] ?? state.liveFold.get(g.key) }
+  })
+  // WHY: rows of a folded group are not on screen, so nothing has to keep its place there.
+  state.liveShown = groups.flatMap((g, i) => [
+    g.key,
+    ...(state.liveHeads[i].folded ? [] : g.rows.map(groupRowId)),
+  ])
+  for (const [i, g] of groups.entries()) {
+    const { folded } = state.liveHeads[i]
+    nodes.push(projectHead(g, folded))
+    if (folded) continue
+    const inProject = g.kind !== 'asleep'
+    for (const s of g.rows) nodes.push(buildLiveRow(s, words, inProject))
+    if (!g.asleep.length) continue
+    const open = g.kind === 'asleep' || !g.rows.length || state.asleepOpen.has(g.key)
+    if (g.kind !== 'asleep' && g.rows.length) {
+      const more = el(
+        'button',
+        {
+          class: 'grp-more grp-asleep',
+          type: 'button',
+          'aria-expanded': String(open),
+          onclick: () => {
+            state.asleepOpen[open ? 'delete' : 'add'](g.key)
+            foldList(`asleep:${g.key}`, open)
+          },
+        },
+        el('span', { class: 'grp-chev' }, svgIcon('chevDown', 11)),
+        STR.nAsleep(g.asleep.length),
+      )
+      more._key = `asleep:${g.key}`
+      nodes.push(more)
+    }
+    if (open) for (const s of g.asleep) nodes.push(buildLiveRow(s, words, inProject))
+  }
+  return nodes
+}
+
 function drawList(force, ease = false) {
   if (state.pressing || (state.openPopover && !force)) {
     state.pendingRedraw = true
@@ -3656,6 +3928,8 @@ function drawList(force, ease = false) {
   const sig = JSON.stringify([
     state.mode,
     state.liveScope,
+    state.liveBy,
+    state.snapshot.project,
     state.query,
     state.onlyHere,
     state.closed,
@@ -3675,6 +3949,7 @@ function drawList(force, ease = false) {
     state.liveLoaded,
     state.snapshot.workspaceName,
     state.snapshot.sessions,
+    state.snapshot.error,
     [...chipSent],
     isWide(),
     h ? [h.total, h.state, h.rows, h.groups] : null,
@@ -3688,6 +3963,7 @@ function drawList(force, ease = false) {
   const how = { ease, hold: !force || late, held: late }
   const onPage = new Map([...els.listPane.children].map((n) => [n.getAttribute('data-key'), n]))
   const nodes = []
+  state.liveHeads = []
 
   if (state.mode === 'live' && !hasQuery) {
     if (!state.liveLoaded && !liveAll.length) {
@@ -3706,13 +3982,19 @@ function drawList(force, ease = false) {
     }
     if (!liveAll.length) {
       const hasAny = (state.snapshot.sessions || []).length > 0
+      const failed = !hasAny && Boolean(state.snapshot.error)
       putList(
         [
           el(
             'div',
             { class: 'state-box' },
-            el('div', { class: 'state-title', text: hasAny ? STR.noScopeTitle : STR.noLiveTitle }),
-            el('div', { class: 'state-desc', text: hasAny ? STR.noScopeDesc : STR.noLiveDesc }),
+            el('div', {
+              class: 'state-title',
+              text: hasAny ? STR.noScopeTitle : failed ? STR.liveErrTitle : STR.noLiveTitle,
+            }),
+            failed
+              ? null
+              : el('div', { class: 'state-desc', text: hasAny ? STR.noScopeDesc : STR.noLiveDesc }),
             el(
               'div',
               { class: 'state-actions' },
@@ -3737,8 +4019,14 @@ function drawList(force, ease = false) {
       return
     }
 
+    if (state.liveBy === 'project') {
+      putList(projectNodes(liveAll, words), how)
+      return
+    }
+
     if (state.liveScope !== 'all') {
-      for (const s of liveAll) nodes.push(buildLiveRow(s, words, state.liveScope === 'here'))
+      nodes.push(...newTally(liveAll))
+      for (const s of liveAll) nodes.push(buildLiveRow(s, words, false))
       putList(nodes, how)
       return
     }
@@ -3766,7 +4054,6 @@ function drawList(force, ease = false) {
         title: STR.liveAttn,
         sub: '',
         warn: true,
-        hideFolder: false,
         defaultFold: false,
         items: attnItems,
       },
@@ -3775,7 +4062,6 @@ function drawList(force, ease = false) {
         title: STR.working,
         sub: '',
         warn: false,
-        hideFolder: false,
         defaultFold: false,
         items: busyItems,
       },
@@ -3784,7 +4070,6 @@ function drawList(force, ease = false) {
         title: STR.liveNew,
         sub: '',
         warn: false,
-        hideFolder: false,
         defaultFold: false,
         items: newItems,
         count: newItems.filter((s) => s.unread).length,
@@ -3797,7 +4082,6 @@ function drawList(force, ease = false) {
         title: STR.liveHere,
         sub: state.snapshot.workspaceName || '',
         warn: false,
-        hideFolder: true,
         defaultFold: false,
         items: hereItems,
       },
@@ -3806,7 +4090,6 @@ function drawList(force, ease = false) {
         title: STR.liveOther,
         sub: '',
         warn: false,
-        hideFolder: false,
         defaultFold: false,
         items: otherActive,
       },
@@ -3815,13 +4098,16 @@ function drawList(force, ease = false) {
         title: STR.liveSleeping,
         sub: '',
         warn: false,
-        hideFolder: false,
         defaultFold:
           attnItems.length + busyItems.length + newItems.length + hereItems.length + otherActive.length > 0,
         items: sleepingItems,
       },
     ].filter((g) => g.items.length > 0)
 
+    state.liveHeads = groups.map((g) => ({
+      key: g.key,
+      folded: prefs.collapsed[g.key] === undefined ? g.defaultFold : Boolean(prefs.collapsed[g.key]),
+    }))
     for (const g of groups) {
       const stored = prefs.collapsed[g.key]
       const folded = stored === undefined ? g.defaultFold : Boolean(stored)
@@ -3857,7 +4143,7 @@ function drawList(force, ease = false) {
       line._key = g.key
       nodes.push(line)
       if (!folded) {
-        for (const s of g.items) nodes.push(buildLiveRow(s, words, g.hideFolder))
+        for (const s of g.items) nodes.push(buildLiveRow(s, words, false))
       }
     }
     putList(nodes, how)
@@ -4809,6 +5095,7 @@ function closePopover(immediate = false, restoreFocus = false) {
   state.restartTarget = null
   els.btnSince?.setAttribute('aria-expanded', 'false')
   els.btnGroup?.setAttribute('aria-expanded', 'false')
+  els.btnLiveBy?.setAttribute('aria-expanded', 'false')
   els.agyPill?.setAttribute('aria-expanded', 'false')
   clearTimeout(popoverHideTimer)
   els.popover.classList.remove('open')
@@ -4853,6 +5140,7 @@ function openPopoverAt(kind, anchor) {
   }
   els.btnSince?.setAttribute('aria-expanded', String(kind === 'since'))
   els.btnGroup?.setAttribute('aria-expanded', String(kind === 'group'))
+  els.btnLiveBy?.setAttribute('aria-expanded', String(kind === 'group'))
   els.agyPill?.setAttribute('aria-expanded', String(kind === 'agy'))
 
   const isSelectMenu = kind === 'since' || kind === 'group'
@@ -5450,6 +5738,11 @@ function renderPopover() {
     return
   }
 
+  if (kind === 'group' && isLiveViewOnly()) {
+    renderSelectMenu(liveGroupOptions(), state.liveBy, setLiveBy)
+    return
+  }
+
   if (kind === 'group') {
     const activeGroup = state.groupBy === 'category' && !state.projectCategories ? 'day' : state.groupBy
     renderSelectMenu(groupOptions(), activeGroup, selectGroupValue)
@@ -5953,17 +6246,22 @@ function renderPopover() {
 function applySnapshot(snapshot, force = false) {
   if (!snapshot) return
   const wasMissing = state.snapshot.missing
+  const wasHere = state.snapshot.project
   const nextWsPath =
     'workspacePath' in snapshot ? snapshot.workspacePath || null : state.snapshot.workspacePath || null
   state.snapshot = {
     sessions: Array.isArray(snapshot.sessions) ? snapshot.sessions : [],
     workspaceName: snapshot.workspaceName || null,
     workspacePath: nextWsPath,
+    project: snapshot.project || '',
     orcaChat: snapshot.orcaChat || null,
     error: snapshot.error || null,
     missing: snapshot.missing === true,
     updatedAt: snapshot.updatedAt || Date.now(),
   }
+  // ADR-0154: the user moved to another project, so that one opens; a fold they chose stays.
+  if (wasHere !== state.snapshot.project)
+    for (const p of [wasHere, state.snapshot.project]) state.liveFold.delete(`project:${p}`)
   pruneChips(state.snapshot.sessions)
   const running = state.snapshot.sessions.map((s) => `${s.seenRef || s.account} ${s.sessionId}`)
   const ranThen = state.runningIds
@@ -5982,6 +6280,8 @@ function applySnapshot(snapshot, force = false) {
   renderHeader()
   renderIndexStrip()
   renderFilters()
+  // ADR-0154: the held order is for someone who is using the list; left alone, it follows what matters now.
+  if (performance.now() - state.touchedAt > LIVE_HOLD_MS) state.liveShown = []
   renderList(force)
   if (state.openPopover === 'agy') {
     const hadFocus = els.popover.contains(document.activeElement)
@@ -6008,6 +6308,8 @@ function tickAges() {
 
 // ADR-0131: a redraw under a held button could move the row away and lose the click, so it waits for the release.
 function wirePress() {
+  for (const type of ['pointermove', 'pointerdown', 'wheel', 'keydown'])
+    root.addEventListener(type, () => (state.touchedAt = performance.now()), { passive: true })
   const release = () => {
     if (!state.pressing) return
     state.pressing = false
@@ -6165,8 +6467,11 @@ function wireGlobalEvents() {
     if (!rowEls.length) return
     const keys = rowEls.map((n) => n.getAttribute('data-key'))
     const idx = keys.indexOf(state.selectedKey)
+    // WHY: Enter belongs to the button that has the focus; the arrows hand it back to the list.
+    if (ev.key === 'Enter' && ev.target?.closest?.('button')) return
     if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
       ev.preventDefault()
+      ev.target?.closest?.('button')?.blur()
       const nextIdx =
         ev.key === 'ArrowDown' ? Math.min(keys.length - 1, idx + 1) : Math.max(0, idx <= 0 ? 0 : idx - 1)
       const nextKey = keys[nextIdx]
@@ -6177,7 +6482,7 @@ function wireGlobalEvents() {
         const r = findRowByKey(nextKey)
         if (r) void selectAndRead(r, false, true)
       }
-    } else if (ev.key === 'Enter' && state.selectedKey) {
+    } else if (ev.key === 'Enter' && idx >= 0) {
       ev.preventDefault()
       const r = findRowByKey(state.selectedKey)
       if (!r) return

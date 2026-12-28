@@ -25,20 +25,6 @@ export function sortSessions                        (list              )      {
     )
 }
 
-export function steadyOrder                        (shown                   , list              )      {
-  const sorted = sortSessions(list)
-  if (!shown.length) return sorted
-  const pos = new Map(shown.map((id, i) => [id, i]))
-  const needs = (s   ) => (s.status === 'needs-you' ? 0 : 1)
-  const rank = sorted.map((s, i) => ({
-    s,
-    seen: pos.has(s.sessionId) ? 1 : 0,
-    at: pos.get(s.sessionId) ?? i,
-  }))
-  rank.sort((a, b) => needs(a.s) - needs(b.s) || a.seen - b.seen || a.at - b.at)
-  return rank.map((x) => x.s)
-}
-
 export function categoryOrder(seen                   , saved                   )           {
   const has = new Set(seen)
   const out           = []
@@ -328,6 +314,123 @@ export function panelLang(host        , saved        , browser        )         
   if (host === 'en' || host === 'zh') return host
   if (saved === 'en' || saved === 'zh') return saved
   return /^zh/i.test(browser || '') ? 'zh' : 'en'
+}
+
+export function projectGroups                        (
+  list              ,
+  opts                                               = {},
+)                    {
+  const at = new Map((opts.shown ?? []).map((k, i) => [k, i]))
+  const stateOf = (s   ) =>
+    s.status === 'needs-you' ? 'needs' : s.status === 'busy' ? 'busy' : s.unread ? 'fresh' : 'idle'
+  const rank = { needs: 0, fresh: 1, busy: 2, idle: 3 }
+  const quiet = (s   ) => s.status === 'sleeping' && !s.unread && !at.has(groupRowId(s))
+  const groups = new Map                         ()
+  const add = (s   , kind                         , key        , name        ) => {
+    const g = groups.get(key) ?? {
+      key,
+      kind,
+      name,
+      here: kind === 'project' && Boolean(opts.here) && s.project === opts.here,
+      rows: [],
+      asleep: [],
+      needs: 0,
+      fresh: 0,
+      busy: 0,
+      idle: 0,
+      open: false,
+    }
+    groups.set(key, g)
+    if (quiet(s)) g.asleep.push(s)
+    else {
+      g.rows.push(s)
+      g[stateOf(s)]++
+    }
+  }
+  const awake = new Set(
+    list
+      .filter((s) => !s.bot && (!quiet(s) || at.has(`project:${s.project || ''}`)))
+      .map((s) => s.project || ''),
+  )
+  const said = (s   ) =>
+    Date.parse(s.waitingFor?.at || (s.status === 'busy' ? '' : s.lastReply?.at) || '') || 0
+  const newest = (a   , b   ) =>
+    said(b) - said(a) || (Date.parse(b.startedAt || '') || 0) - (Date.parse(a.startedAt || '') || 0)
+  for (const s of list) {
+    if (s.bot) add(s, 'bots', 'bots', '')
+    else if (awake.has(s.project || '')) add(s, 'project', `project:${s.project || ''}`, s.projectName || '')
+    else add(s, 'asleep', 'asleep', '')
+  }
+  const last = { project: 0, bots: 1, asleep: 2 }
+  const out = [...groups.values()].sort(
+    (a, b) =>
+      last[a.kind] - last[b.kind] ||
+      Number(b.here) - Number(a.here) ||
+      (at.get(a.key) ?? at.size) - (at.get(b.key) ?? at.size) ||
+      b.needs - a.needs ||
+      b.fresh - a.fresh ||
+      b.busy - a.busy,
+  )
+  const few = out.reduce((n, g) => n + (g.kind === 'asleep' ? 0 : g.rows.length || g.asleep.length), 0) <= 12
+  for (const g of out) {
+    g.open = g.kind !== 'asleep' ? few || g.here || g.needs > 0 : out.length === 1
+    g.rows.sort((a, b) => {
+      const [x, y] = [at.get(groupRowId(a)), at.get(groupRowId(b))]
+      return (
+        Number(b.status === 'needs-you') - Number(a.status === 'needs-you') ||
+        Number(x !== undefined) - Number(y !== undefined) ||
+        (x ?? 0) - (y ?? 0) ||
+        rank[stateOf(a)] - rank[stateOf(b)] ||
+        newest(a, b)
+      )
+    })
+    g.asleep.sort(newest)
+  }
+  return out
+}
+
+export function groupRowId(s              )         {
+  return `${s.account || ''} ${s.sessionId}`
+}
+
+export function groupWords(
+  g                                     ,
+  lang        ,
+)                                                                                                    {
+  const zh = lang === 'zh'
+  const name =
+    g.kind === 'bots'
+      ? zh
+        ? 'Orca bot'
+        : 'Orca bots'
+      : g.kind === 'asleep'
+        ? zh
+          ? '其他项目的休眠 Chat'
+          : 'Sleeping in other projects'
+        : g.name || (zh ? '无文件夹' : 'No folder')
+  const asleep = g.asleep.length
+  const quiet = !g.needs && !g.fresh && !g.busy
+  const marks = [
+    {
+      kind: 'needs'         ,
+      n: g.needs,
+      text: zh ? `${g.needs} 个在等你` : `${g.needs} need${g.needs === 1 ? 's' : ''} you`,
+    },
+    { kind: 'fresh'         , n: g.fresh, text: zh ? `${g.fresh} 条新回复` : `${g.fresh} new` },
+    { kind: 'busy'         , n: g.busy, text: zh ? `${g.busy} 个运行中` : `${g.busy} working` },
+    { kind: 'idle'         , n: quiet ? g.idle : 0, text: zh ? `${g.idle} 个空闲` : `${g.idle} idle` },
+    {
+      kind: 'idle'         ,
+      n: quiet && !g.idle ? asleep : 0,
+      text: zh ? `${asleep} 个已休眠` : `${asleep} asleep`,
+    },
+  ]
+  return { name, marks: marks.filter((m) => m.n > 0) }
+}
+
+export function sessionSaid(s              )                                                      {
+  if (s.waitingFor) return s.waitingFor
+  return s.status !== 'busy' && s.lastReply ? s.lastReply : null
 }
 
 export function rowSkills 

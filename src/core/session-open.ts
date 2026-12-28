@@ -3,6 +3,7 @@
 // from the handles its worker already holds, and the Panel's `/api/sessions/orca` offers only the tab.
 import { type OrcaDeps, orcaTabs, switchOrcaTab } from '../panel/orca.ts'
 import { UserError } from './errors.ts'
+import { orcaBotOf } from './history-project.ts'
 
 export type FocusOutcome = { focused: 'tab' } | { focused: 'workspace'; workspace: string }
 
@@ -45,7 +46,7 @@ async function openBotChat(
   session: { orcaSessionId?: string; cwd?: string },
 ): Promise<boolean> {
   const chat = session.orcaSessionId?.replace(/^orca_session_id:/, '')
-  const folder = /\/\.orca\/bots\/([^/]+)(?:\/|$)/.exec(session.cwd ?? '')?.[1]
+  const folder = orcaBotOf(session.cwd)
   if (!chat || !folder || chat.startsWith('bot-group-') || chat.startsWith('-')) return false
   const ask = async (args: string[]) => {
     try {

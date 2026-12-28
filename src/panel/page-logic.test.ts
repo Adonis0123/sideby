@@ -40,6 +40,9 @@ import {
   foldToolCalls,
   formatDuration,
   formatLaunchArgs,
+  type GroupSession,
+  groupRowId,
+  groupWords,
   handoffChangeOf,
   handoffHintAccount,
   handoffTaskFacts,
@@ -82,6 +85,7 @@ import {
   passedWindow,
   pickNowChoice,
   pinnedIn,
+  projectGroups,
   quotaAskable,
   quotaHighLevel,
   radioStep,
@@ -107,7 +111,6 @@ import {
   sortMenu,
   sortSessions,
   startedFromView,
-  steadyOrder,
   stripSecrets,
   suggestAlias,
   suggestName,
@@ -2478,7 +2481,7 @@ describe('Sessions page', () => {
   })
 
   it(
-    'orders Sessions by need, then recency, keeping shown ones in place on a refresh',
+    'orders Sessions by need, then recency',
     cases({
       'puts a Session that needs the user first, then the most recent, then by label': () => {
         const list = [
@@ -2496,37 +2499,98 @@ describe('Sessions page', () => {
         assert.deepEqual(sortSessions([]), [])
         assert.equal(list[0]!.sessionId, 'aaaaaaaa1', 'leaves the given list alone')
       },
-      'keeps shown Sessions in place on a refresh, puts new ones ahead and one that needs the user first':
-        () => {
-          const first = steadyOrder(
-            [],
-            [
-              s('aaaaaaaa1', { updatedAt: '2026-10-20T11:50:00Z' }),
-              s('bbbbbbbb2', { updatedAt: '2026-10-20T11:40:00Z' }),
-            ],
-          )
-          assert.deepEqual(
-            first.map((x) => x.sessionId),
-            ['aaaaaaaa1', 'bbbbbbbb2'],
-          )
-          const shown = first.map((x) => x.sessionId)
-          const later = [
-            s('aaaaaaaa1', { updatedAt: '2026-10-20T11:50:00Z' }),
-            s('bbbbbbbb2', { updatedAt: '2026-10-20T11:58:00Z' }),
-            s('cccccccc3', { updatedAt: '2026-10-20T11:55:00Z' }),
-          ]
-          assert.deepEqual(
-            steadyOrder(shown, later).map((x) => x.sessionId),
-            ['cccccccc3', 'aaaaaaaa1', 'bbbbbbbb2'],
-          )
-          later[1] = s('bbbbbbbb2', { status: 'needs-you', updatedAt: '2026-10-20T11:58:00Z' })
-          assert.deepEqual(
-            steadyOrder(shown, later).map((x) => x.sessionId),
-            ['bbbbbbbb2', 'cccccccc3', 'aaaaaaaa1'],
-          )
-        },
     }),
   )
+
+  const run = (sessionId: string, app: string, over: Partial<GroupSession> = {}): GroupSession => ({
+    sessionId,
+    status: 'busy',
+    project: `/code/${app}`,
+    projectName: app,
+    ...over,
+  })
+  const drawn = (list: GroupSession[], opts: Parameters<typeof projectGroups>[1] = {}) =>
+    projectGroups(list, opts).map(
+      (g) =>
+        `${groupWords(g, 'en').name}${g.here ? '*' : ''}: ${g.rows.map((x) => x.sessionId).join(' ')}` +
+        `${g.asleep.length ? ` +${g.asleep.length}` : ''} (${groupWords(g, 'en')
+          .marks.map((m) => m.text)
+          .join(', ')})`,
+    )
+
+  it('groups running Sessions by Project, Orca bots in one group and chats asleep elsewhere in the last (ADR-0154)', () => {
+    const asleep = { status: 'sleeping' }
+    const fresh = (at: string) => ({ status: 'idle', unread: true, lastReply: { at } })
+    const list = [
+      run('b1', 'bot-folder', { bot: 'helper', ...asleep }),
+      run('z1', 'zoo', asleep),
+      run('w1', 'web'),
+      run('s1', 'shop', fresh('2026-12-28T08:00:00Z')),
+      run('s2', 'shop', asleep),
+      run('s3', 'shop', fresh('2026-12-28T09:00:00Z')),
+      run('b2', 'other-bot', { bot: true, ...asleep, unread: true }),
+      run('h1', 'here', { status: 'idle' }),
+      run('p1', 'pay'),
+      run('p2', 'pay', { status: 'needs-you' }),
+      { sessionId: 'n1', status: 'unknown' },
+    ]
+    assert.deepEqual(drawn(list, { here: '/code/here' }), [
+      'here*: h1 (1 idle)',
+      'pay: p2 p1 (1 needs you, 1 working)',
+      'shop: s3 s1 +1 (2 new)',
+      'web: w1 (1 working)',
+      'No folder: n1 (1 idle)',
+      'Orca bots: b2 +1 (1 new)',
+      'Sleeping in other projects:  +1 (1 asleep)',
+    ])
+    const open = (more: number) =>
+      projectGroups([...list, ...Array.from({ length: more }, (_, i) => run(`m${i}`, 'web'))], {
+        here: '/code/here',
+      })
+        .filter((g) => g.open)
+        .map((g) => g.name)
+    assert.deepEqual(open(0), ['here', 'pay', 'shop', 'web', '', ''], 'a short list opens in full')
+    assert.deepEqual(open(9), ['here', 'pay'], 'a long one opens where the user is and is needed')
+    const bots = Array.from({ length: 13 }, (_, i) => run(`b${i}`, 'bot', { bot: true, ...asleep }))
+    const long = projectGroups([run('w1', 'web'), ...bots])
+    assert.deepEqual(
+      long.map((g) => g.open),
+      [false, false],
+      'chats that would be listed count too',
+    )
+    const began = (id: string, day: string) => run(id, 'web', { startedAt: `2026-12-${day}T08:00:00Z` })
+    assert.deepEqual(drawn([began('old', '01'), began('new', '25')]), ['web: new old (2 working)'])
+  })
+
+  it('holds groups and rows while the list is open, though what they say changes (ADR-0154)', () => {
+    const before = [
+      run('a1', 'app', { status: 'idle', unread: true }),
+      run('a2', 'app'),
+      run('w1', 'web'),
+      run('c1', 'chat', { status: 'sleeping', unread: true }),
+    ]
+    const first = projectGroups(before)
+    assert.deepEqual(
+      first.map((g) => g.name),
+      ['app', 'chat', 'web'],
+    )
+    const shown = first.flatMap((g) => [g.key, ...g.rows.map(groupRowId)])
+    const after = [
+      run('w1', 'web', { status: 'needs-you' }),
+      run('n1', 'new', { status: 'needs-you' }),
+      run('a1', 'app', { status: 'idle', unread: false }),
+      run('a2', 'app', { status: 'idle', unread: true }),
+      run('c1', 'chat', { status: 'sleeping', unread: false }),
+    ]
+    assert.deepEqual(drawn(after, { shown }), [
+      'app: a1 a2 (1 new)',
+      'chat: c1 (1 idle)',
+      'web: w1 (1 needs you)',
+      'new: n1 (1 needs you)',
+    ])
+    after[3]!.status = 'needs-you'
+    assert.equal(drawn(after, { shown })[0], 'app: a2 a1 (1 needs you)', 'only that moves up, in its group')
+  })
 
   it(
     'redraws a row when the reason it needs the user or where it was started from changes',

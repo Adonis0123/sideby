@@ -102,6 +102,8 @@ test('projects only minimal panel fields and stays on session count without host
     'inWorkspace',
     'isCurrent',
     'label',
+    'project',
+    'projectName',
     'reference',
     'seenRef',
     'sessionId',
@@ -3501,4 +3503,187 @@ test('view choices are kept outside Orca, and nothing else is (ADR-0152)', async
     'adonis0123.sideby-sessions',
   )
   assert.equal(main.installedAs('file:///work/sideby/mods/orca/src/worker.mjs').key, 'local.sideby-sessions')
+})
+
+test('every row says its project, an answer that did not come changes no name, and without one Orca names them (ADR-0154)', async () => {
+  const row = (sessionId, cwd) => ({ ...SAMPLE_RAW[1], sessionId, cwd })
+  const orcaRow = (path, project, projectId) => ({
+    id: `${projectId}::${path}`,
+    kind: 'worktree',
+    name: path.split('/').at(-1),
+    project,
+    projectId,
+    path,
+    branch: null,
+    hostId: 'local',
+  })
+  let sessions = [row('s1', '/work/shop'), row('s2', '/trees/shop/pay'), row('s3', '/bots/.orca/bots/helper')]
+  let answers = true
+  const asked = []
+  const mount = async () => {
+    main.setWorkerDepsForTest({
+      readSessions: async () => ({ sessions, error: null }),
+      readOrcaCliAgents: async () => [],
+      projectsOf: async (folders) => {
+        asked.push(folders)
+        if (!answers) return null
+        return new Map(
+          folders.map((f) => [
+            f,
+            f.includes('/bots/')
+              ? { project: f, projectName: 'helper', bot: 'helper' }
+              : { project: '/work/shop', projectName: 'shop' },
+          ]),
+        )
+      },
+      pollIntervalMs: 0,
+    })
+    const host = mockHost({
+      results: {
+        'workspace.readContext': {
+          workspaceId: 'p1::/trees/shop/pay',
+          branch: '',
+          displayName: 'pay',
+          terminals: [],
+        },
+        'workspace.list': {
+          workspaces: [
+            orcaRow('/work/shop', 'Shop front', 'p1'),
+            orcaRow('/trees/shop/pay', 'Shop front', 'p1'),
+            orcaRow('/trees/shop/new', 'Shop front', 'p1'),
+          ],
+          truncated: false,
+        },
+        'agents.list': { agents: [] },
+      },
+    })
+    activeWorker = await mountWorker(main, { host })
+  }
+  const read = async (method = 'sessions.refresh') => {
+    const snap = await activeWorker.request(method)
+    return [
+      snap.project,
+      ...snap.sessions
+        .map((s) => `${s.sessionId} ${s.project} ${s.projectName} ${s.bot ?? ''}`.trim())
+        .sort(),
+    ]
+  }
+  await mount()
+  const first = [
+    '/work/shop',
+    's1 /work/shop Shop front',
+    's2 /work/shop Shop front',
+    's3 /bots/.orca/bots/helper helper true',
+  ]
+  assert.deepEqual(await read(), first)
+  assert.deepEqual(await read(), first)
+  assert.equal(asked.length, 1, 'the same folders are asked about once')
+  answers = false
+  sessions = [...sessions, row('s4', '/trees/shop/new')]
+  assert.deepEqual(await read(), [...first, 's4 /work/shop Shop front'])
+  await activeWorker.deactivate()
+  sessions = sessions.slice(1, 2)
+  await mount()
+  assert.deepEqual(await read(), ['orca:p1', 's2 orca:p1 Shop front'], 'an older sideby cannot say')
+})
+
+test('a project keeps its Orca name, a remote workspace is not here, and only a bot is a bot (ADR-0154)', async () => {
+  const read = async ({ cwds, workspaces, front, known, raw = {}, agents = [], bots = [] }) => {
+    let answers = true
+    let sessions = cwds.map((cwd, i) => ({ ...SAMPLE_RAW[1], ...raw, sessionId: `s${i + 1}`, cwd }))
+    main.setWorkerDepsForTest({
+      readSessions: async () => ({ sessions, error: null }),
+      readOrcaCliAgents: async () => agents,
+      readOrcaBots: async () => bots,
+      projectsOf: async (folders) =>
+        answers
+          ? new Map(folders.map((f) => [f, known[f] ?? { project: f, projectName: f.split('/').at(-1) }]))
+          : null,
+      pollIntervalMs: 0,
+    })
+    const host = mockHost({
+      results: {
+        'workspace.readContext': { workspaceId: front, branch: '', displayName: 'x', terminals: [] },
+        'workspace.list': {
+          workspaces: workspaces.map(([id, path, project, more]) => ({
+            id,
+            kind: 'worktree',
+            name: path.split('/').at(-1),
+            project,
+            projectId: id.split('::')[0],
+            path,
+            branch: null,
+            hostId: 'local',
+            ...more,
+          })),
+          truncated: false,
+        },
+        'agents.list': { agents: [] },
+      },
+    })
+    activeWorker = await mountWorker(main, { host })
+    const rows = async () => {
+      const snap = await activeWorker.request('sessions.refresh')
+      return [
+        snap.project ?? '',
+        ...snap.sessions.map((s) => `${s.sessionId} ${s.projectName}${s.bot ? ' bot' : ''}`).sort(),
+      ]
+    }
+    const later = async (cwd) => {
+      answers = false
+      sessions = [...sessions, { ...SAMPLE_RAW[1], sessionId: 'late', cwd }]
+      return rows()
+    }
+    return { rows, later }
+  }
+  const shop = { project: '/work/shop', projectName: 'shop' }
+
+  const renamed = await read({
+    cwds: ['/tree/pay', '/work/shop'],
+    workspaces: [['p1::a', '/tree/pay', 'Shop Front']],
+    front: 'p1::a',
+    known: { '/tree/pay': shop, '/work/shop': shop },
+  })
+  assert.deepEqual(await renamed.rows(), ['/work/shop', 's1 Shop Front', 's2 Shop Front'])
+  await activeWorker.deactivate()
+
+  const remote = await read({
+    cwds: ['/work/shop'],
+    workspaces: [['p1::a', '/work/shop', 'shop', { hostId: 'ssh:box' }]],
+    front: 'p1::a',
+    known: {},
+  })
+  assert.deepEqual(await remote.rows(), ['', 's1 shop'])
+  await activeWorker.deactivate()
+
+  const home = await read({
+    cwds: ['/me/.orca/bots/helper'],
+    workspaces: [['p0::a', '/me', 'home', { kind: 'folder' }]],
+    front: 'p0::a',
+    known: {
+      '/me/.orca/bots/helper': { project: '/me/.orca/bots/helper', projectName: 'helper', bot: 'helper' },
+    },
+  })
+  assert.deepEqual((await home.rows()).slice(1), ['s1 helper bot'])
+  assert.deepEqual((await home.later('/me/code/new')).slice(1), ['late new', 's1 helper bot'])
+  await activeWorker.deactivate()
+
+  const tab = await read({
+    cwds: ['/docs/notes'],
+    workspaces: [],
+    front: 'p0::a',
+    known: {},
+    raw: { orcaSessionId: 'chat-1', orcaTerminal: 'term_a' },
+    agents: [
+      {
+        kind: 'chat',
+        orcaSessionId: 'chat-1',
+        workspace: 'helper',
+        worktreeId: 'folder:helper',
+        agent: 'claude',
+      },
+    ],
+    bots: ['helper'],
+  })
+  assert.deepEqual((await tab.rows()).slice(1), ['s1 notes bot'], 'also when it has a terminal of its own')
 })

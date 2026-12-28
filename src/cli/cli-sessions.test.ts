@@ -124,6 +124,19 @@ describe('sideby sessions (spec §3.32)', () => {
           [ID_B, 'needs-you', 'pending-decision'],
         ].sort(),
       )
+      const byProject = await sideby(h, ['sessions', '--group', 'project'])
+      assert.match(byProject.out, /^repo\s.*2 need you/m)
+      const grouped = checkSchema(
+        'sessions',
+        (await sideby(h, ['sessions', '--group', 'project', '--json'])).out,
+      )
+      const [group, ...others] = grouped.groups as { name: string; needsYou: number; sessions: string[] }[]
+      assert.deepEqual(others, [])
+      assert.deepEqual(
+        [group?.name, group?.needsYou, [...(group?.sessions ?? [])].sort()],
+        ['repo', 2, [ID_A, ID_B].sort()],
+      )
+      assert.equal((await sideby(h, ['sessions', '--group', 'day'])).code, 2)
     })
     await withFakeHome(async (h) => {
       await claudeSessions(h, true)

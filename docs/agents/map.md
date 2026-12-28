@@ -57,7 +57,7 @@ src/
 │                   messages.ts (cross-session Messages, §3.32, ADR-0040), prompt-origin.ts (human vs injected prompt detection),
 │                   sidechat.ts, sidechat-excerpt.ts, sidechat-store.ts (Side Chats, §3.64, ADR-0150; per-Host record entries and
 │                   answer arguments in families/sidechat.ts, side runs recognised by families/side-run.ts),
-│                   history.ts, history-index.ts (SQLite index, ADR-0042), history-group.ts, history-project.ts,
+│                   history.ts, history-index.ts (SQLite index, ADR-0042), history-group.ts, history-project.ts (which Project a folder is, for every list, ADR-0154),
 │                   history-open.ts (`history open`, ADR-0098), project-categories.ts (plugin categories, ADR-0044),
 │                   orca-chat.ts (Orca Chat CLI adapter, ADR-0088), orca-chat-bindings.ts (sticky `agy` Chat bindings, ADR-0091/0096),
 │                   orca-chat-launch.ts (prompt-hash intents & Chat launch, ADR-0098), orca-shim.ts (opt-in `agy` PATH shim, ADR-0096),
@@ -102,6 +102,7 @@ src/
 ├── network/      the `network-hook` entry (leaf imports only) for Network Guard (§3.35, ADR-0053): exit 2 blocks a prompt or tool call
 ├── panel/        createPanelHandler, the standalone server, the inline page and theme.ts (host theme tokens);
 │                 client/ holds the typechecked browser script (`main.ts` + `globals.d.ts`, checked by `tsconfig.panel.json`) assembled into `page-script.ts`;
+│                 page-logic.ts projectGroups/groupWords: the one grouping of running Sessions by Project, for the Panel, the Orca plugin and `sessions --group project` (ADR-0154)
 │                 page-logic.ts suggestName/suggestAlias also pick the name and short command for `new --next`;
 │                 background.ts runs the server detached (`ui --background`, `--stop`);
 │                 changes.ts: the change feed (`GET /api/changes`, §3.45, ADR-0084) that watches Quota files while a page asks (folders in families/quota-watch.ts);

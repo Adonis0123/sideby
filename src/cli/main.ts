@@ -187,7 +187,7 @@ Examples:
   sideby desktop grok-bot:002 --remove --yes
 Exit: 0 opened, brought to the front or removed; 1 not macOS, no desktop app for that host, API account, app not
 installed, a bad window name, or the app did not open; 10 --remove without --yes; 2 malformed command line.`,
-  sessions: `sideby sessions [<account>|<family>] [--json]
+  sessions: `sideby sessions [<account>|<family>] [--group project] [--json]
        sideby sessions copy <account|session-id> [--as reference|id|resume] [--json]
        sideby sessions copy --self [--as reference|id|resume] [--json]
        sideby sessions open <account|session-id> [--json]
@@ -200,6 +200,10 @@ List the sessions every account runs now (Claude Code, Codex, Grok Build, pi): e
 Sessions that need you come first; under the table, each one that needs you says what it asks, and each new reply shows
 how it ends. Codex and pi sessions sideby cannot tie to a running program show the account's
 newest session, marked "guessed". Read-only: sideby reads the hosts' session files, never a credential.
+
+--group project lists them project by project, as the Panel and the Orca plugin do: a project is the git repository the
+session works in (its worktrees count as the repository), the one you are in comes first, then those with the most
+waiting for you, and sessions of Orca bots share one group. Each heading says how many need you, have a new reply or work.
 
 copy puts one session on the clipboard (pbcopy on macOS, wl-copy or xclip on Linux; without one it prints the text):
 by default a Session Reference, one sentence that points another AI at the session's record; --as id copies the bare
@@ -224,6 +228,7 @@ you stays marked until you answer it.
 
 Examples:
   sideby sessions
+  sideby sessions --group project
   sideby sessions cc002 --json
   sideby sessions copy cc002
   sideby sessions copy 61230c3d --as resume
@@ -936,7 +941,7 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
     ],
   },
   'agy-shim': { flags: [] },
-  sessions: { flags: ['json', 'self', 'yes', 'dry-run', 'all', 'undo'], valued: ['as', 'lang'] },
+  sessions: { flags: ['json', 'self', 'yes', 'dry-run', 'all', 'undo'], valued: ['as', 'lang', 'group'] },
   history: {
     flags: ['json', 'closed', 'scripts', 'tools', 'clear'],
     valued: [

@@ -112,7 +112,9 @@ declare function shortSessionLabel(a0: any): any
 declare function sortAccounts(a0: any, a1: any, a2: any, a3?: any): any
 declare function startedFromView(a0: any): any
 declare function sortSessions(a0: any): any
-declare function steadyOrder(a0: any, a1: any): any
+declare function projectGroups(a0: any, a1?: any): any
+declare function groupRowId(a0: any): any
+declare function groupWords(a0: any, a1: any): any
 declare function histFilters(a0: any): any
 declare function mdBlocks(a0: any): any
 declare function applySideProgress(a0: any, a1: any, a2: any): any

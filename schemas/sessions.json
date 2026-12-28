@@ -175,6 +175,18 @@
           "cwd": {
             "type": "string"
           },
+          "project": {
+            "type": "string",
+            "description": "The Project it works in: its git repository's folder (a worktree counts as its repository), else its working directory (ADR-0154)."
+          },
+          "projectName": {
+            "type": "string",
+            "description": "The Project's short name, with parent folders where two listed Projects share one."
+          },
+          "bot": {
+            "type": "string",
+            "description": "Set for a session in the folder of an Orca bot: that folder’s name."
+          },
           "pid": {
             "type": "integer",
             "description": "The host process running it."
@@ -294,6 +306,68 @@
         }
       },
       "description": "Running sessions, those that need the user first, then by most recent activity."
+    },
+    "groups": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "kind",
+          "name",
+          "here",
+          "needsYou",
+          "newReplies",
+          "working",
+          "sessions"
+        ],
+        "properties": {
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "project"
+              },
+              {
+                "type": "string",
+                "const": "bots"
+              },
+              {
+                "type": "string",
+                "const": "asleep"
+              }
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "The heading, as every list shows it."
+          },
+          "project": {
+            "type": "string",
+            "description": "The Project's path; only with `project`."
+          },
+          "here": {
+            "type": "boolean",
+            "description": "The Project of the folder the command runs in."
+          },
+          "needsYou": {
+            "type": "integer"
+          },
+          "newReplies": {
+            "type": "integer"
+          },
+          "working": {
+            "type": "integer"
+          },
+          "sessions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Session ids, in the order shown."
+          }
+        }
+      },
+      "description": "Only with `--group project`: the sessions project by project, the Project the command runs in first, then the ones with the most that needs the user; sessions of Orca bots share the kind `bots` (ADR-0154). `sessions` is in the same order."
     },
     "problems": {
       "type": "array",

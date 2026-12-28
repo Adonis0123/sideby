@@ -130,7 +130,7 @@ cc-switch's docs describe that switch: it writes the live settings file ([README
 | You want to | Run | Guide |
 |---|---|---|
 | See every account's quota (no setup) | `sideby quota` | [Claude quota](docs/guide/usage.md#claude-quota) |
-| See what every account is running right now and copy one session for another AI | **Sessions › Running** in the panel, or `sideby sessions` | [Sessions](docs/guide/panel.md#sessions) |
+| See what every account is running right now, project by project, and copy one session for another AI | **Sessions › Running** in the panel, or `sideby sessions --group project` | [Sessions](docs/guide/panel.md#sessions) |
 | Send a running session a message, screenshots included | **Send to it** on a running session, or `sideby send claude:work "run the tests"` | [Send to a session](docs/guide/panel.md#send-to-a-session) |
 | Ask what a session is doing, or why, without interrupting it: one of your accounts answers beside it | **Side chat** on a running session, the [Orca plugin](mods/orca/README.md)'s Side chat tab, or `sideby sidechat ask claude:work "what is it doing now?"` | [Side chat](docs/guide/panel.md#side-chat) |
 | Hand a task to your own AI from the panel: set up an account, fix a problem, support a new tool | **Let AI do it** in the panel, or `sideby ask` | [Let AI do it](docs/guide/panel.md#let-ai-do-it) |

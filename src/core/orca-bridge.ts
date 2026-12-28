@@ -27,6 +27,7 @@ import {
   syncHistoryInBackground,
 } from './history.ts'
 import { openHistorySession } from './history-open.ts'
+import { projectsOf } from './history-project.ts'
 import { type LiveSessionsResult, listAndRecordSessions, listLiveSessions, liveKey } from './live-sessions.ts'
 import { referenceText } from './live-sessions-format.ts'
 import type { ProcessInfo } from './live-sessions-procs.ts'
@@ -580,6 +581,12 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
           return sessionId && at && text ? [{ sessionId, at, text, ...was }] : []
         })
         return { replies: await chatReplies(rt.paths.stateDir, chats) }
+      }
+
+      case 'sessions.projects': {
+        const folders = Array.isArray(params.folders) ? params.folders.slice(0, 1_000) : []
+        const of = await projectsOf(folders.filter((f): f is string => typeof f === 'string'))
+        return { projects: [...of].map(([folder, p]) => ({ folder, ...p })) }
       }
 
       case 'sessions.seen': {

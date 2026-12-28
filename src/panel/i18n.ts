@@ -1771,6 +1771,7 @@ const en = {
   'spage.copyFail':
     'The browser did not let sideby copy. The text is selected below: press {keys} to copy it.',
   'ai.ask.session': "Copy cc002's current session for another AI.",
+  'ai.ask.byProject': "What's running in each project, and which ones need me?",
   'ai.ask.restart': 'Restart my idle Claude sessions so they load the new plugin.',
   'ai.ask.send': 'Tell cc002 to run the tests again and send me the result.',
   'ai.ask.inbound': 'Let my Claude sessions get messages without me approving each one.',
@@ -4593,6 +4594,7 @@ const zh: Record<MessageKey, string> = {
   'spage.copyFailTitle': '请手动复制',
   'spage.copyFail': '浏览器没让 sideby 自动复制。下面的文字已选中，按 {keys} 复制。',
   'ai.ask.session': '把 cc002 当前的会话复制给另一个 AI。',
+  'ai.ask.byProject': '按项目说说都在跑什么，哪个项目在等我？',
   'ai.ask.restart': '把空闲的 Claude 会话都重启一下，让新插件生效。',
   'ai.ask.send': '告诉 cc002 再跑一遍测试，把结果发给我。',
   'ai.ask.inbound': '让我的 Claude 会话直接收消息，不用每条都批准。',

@@ -1068,23 +1068,162 @@ export function sortSessions<T extends LogicSession>(list: readonly T[]): T[] {
     )
 }
 
+/** What a running list needs of a Session to group it by Project (ADR-0154). */
+export interface GroupSession {
+  account?: string
+  sessionId: string
+  status: string
+  unread?: boolean
+  project?: string
+  projectName?: string
+  bot?: string | boolean
+  waitingFor?: { at?: string }
+  lastReply?: { at?: string }
+  startedAt?: string
+}
+
 /**
- * The order a refresh shows: Sessions already on screen keep their places (`shown`, their ids in screen order), so a
- * Session that just answered does not jump past another. A Session that needs the user still goes first, and one not
- * shown before comes ahead of the shown ones, in `sortSessions` order.
+ * ADR-0154: one heading of a running list grouped by Project, and what it says while it is folded. `key` is
+ * `project:<path>`, `bots` or `asleep`, by which a fold is remembered; `here` is the Project of the workspace in
+ * front; `asleep` holds chats with nothing new, behind one line; `open` says whether it starts unfolded.
  */
-export function steadyOrder<T extends LogicSession>(shown: readonly string[], list: readonly T[]): T[] {
-  const sorted = sortSessions(list)
-  if (!shown.length) return sorted
-  const pos = new Map(shown.map((id, i) => [id, i]))
-  const needs = (s: T) => (s.status === 'needs-you' ? 0 : 1)
-  const rank = sorted.map((s, i) => ({
-    s,
-    seen: pos.has(s.sessionId) ? 1 : 0,
-    at: pos.get(s.sessionId) ?? i,
-  }))
-  rank.sort((a, b) => needs(a.s) - needs(b.s) || a.seen - b.seen || a.at - b.at)
-  return rank.map((x) => x.s)
+export interface ProjectGroup<T> {
+  key: string
+  kind: 'project' | 'bots' | 'asleep'
+  name: string
+  here: boolean
+  rows: T[]
+  asleep: T[]
+  needs: number
+  fresh: number
+  busy: number
+  idle: number
+  open: boolean
+}
+
+export function groupRowId(s: GroupSession): string {
+  return `${s.account || ''} ${s.sessionId}`
+}
+
+/**
+ * WHY: ADR-0154. One grouping for the Orca plugin, the Panel and `sideby sessions --group project`. A Project has a
+ * heading only while one of its Sessions is awake or has something new; chats asleep elsewhere share the last group,
+ * and Orca bots, which work in no repository, one of their own. The Project in front comes first, then the ones with
+ * the most that needs the user, the most new replies and the most at work. `shown` (group keys and row ids in screen
+ * order) holds all that while the list is open: only a Session that needs the user moves up, inside its group.
+ */
+export function projectGroups<T extends GroupSession>(
+  list: readonly T[],
+  opts: { here?: string; shown?: readonly string[] } = {},
+): ProjectGroup<T>[] {
+  const at = new Map((opts.shown ?? []).map((k, i) => [k, i]))
+  const stateOf = (s: T) =>
+    s.status === 'needs-you' ? 'needs' : s.status === 'busy' ? 'busy' : s.unread ? 'fresh' : 'idle'
+  const rank = { needs: 0, fresh: 1, busy: 2, idle: 3 }
+  // WHY: a chat read in the open list stays where it is, though it is asleep and holds nothing new now.
+  const quiet = (s: T) => s.status === 'sleeping' && !s.unread && !at.has(groupRowId(s))
+  const groups = new Map<string, ProjectGroup<T>>()
+  const add = (s: T, kind: ProjectGroup<T>['kind'], key: string, name: string) => {
+    const g = groups.get(key) ?? {
+      key,
+      kind,
+      name,
+      here: kind === 'project' && Boolean(opts.here) && s.project === opts.here,
+      rows: [],
+      asleep: [],
+      needs: 0,
+      fresh: 0,
+      busy: 0,
+      idle: 0,
+      open: false,
+    }
+    groups.set(key, g)
+    if (quiet(s)) g.asleep.push(s)
+    else {
+      g.rows.push(s)
+      g[stateOf(s)]++
+    }
+  }
+  const awake = new Set(
+    list
+      .filter((s) => !s.bot && (!quiet(s) || at.has(`project:${s.project || ''}`)))
+      .map((s) => s.project || ''),
+  )
+  const said = (s: T) =>
+    Date.parse(s.waitingFor?.at || (s.status === 'busy' ? '' : s.lastReply?.at) || '') || 0
+  const newest = (a: T, b: T) =>
+    said(b) - said(a) || (Date.parse(b.startedAt || '') || 0) - (Date.parse(a.startedAt || '') || 0)
+  for (const s of list) {
+    if (s.bot) add(s, 'bots', 'bots', '')
+    else if (awake.has(s.project || '')) add(s, 'project', `project:${s.project || ''}`, s.projectName || '')
+    else add(s, 'asleep', 'asleep', '')
+  }
+  const last = { project: 0, bots: 1, asleep: 2 }
+  const out = [...groups.values()].sort(
+    (a, b) =>
+      last[a.kind] - last[b.kind] ||
+      Number(b.here) - Number(a.here) ||
+      (at.get(a.key) ?? at.size) - (at.get(b.key) ?? at.size) ||
+      b.needs - a.needs ||
+      b.fresh - a.fresh ||
+      b.busy - a.busy,
+  )
+  // WHY: a group with no other row lists its sleeping chats when it opens, so they count too.
+  const few = out.reduce((n, g) => n + (g.kind === 'asleep' ? 0 : g.rows.length || g.asleep.length), 0) <= 12
+  for (const g of out) {
+    g.open = g.kind !== 'asleep' ? few || g.here || g.needs > 0 : out.length === 1
+    g.rows.sort((a, b) => {
+      const [x, y] = [at.get(groupRowId(a)), at.get(groupRowId(b))]
+      return (
+        Number(b.status === 'needs-you') - Number(a.status === 'needs-you') ||
+        Number(x !== undefined) - Number(y !== undefined) ||
+        (x ?? 0) - (y ?? 0) ||
+        rank[stateOf(a)] - rank[stateOf(b)] ||
+        newest(a, b)
+      )
+    })
+    g.asleep.sort(newest)
+  }
+  return out
+}
+
+/**
+ * ADR-0154: a group's name and what its heading says is inside, most pressing first; `n` alone fits where the words do not.
+ * What is idle or asleep is said only when nothing else is.
+ */
+export function groupWords(
+  g: Omit<ProjectGroup<unknown>, 'rows'>,
+  lang: string,
+): { name: string; marks: { kind: 'needs' | 'fresh' | 'busy' | 'idle'; n: number; text: string }[] } {
+  const zh = lang === 'zh'
+  const name =
+    g.kind === 'bots'
+      ? zh
+        ? 'Orca bot'
+        : 'Orca bots'
+      : g.kind === 'asleep'
+        ? zh
+          ? '其他项目的休眠 Chat'
+          : 'Sleeping in other projects'
+        : g.name || (zh ? '无文件夹' : 'No folder')
+  const asleep = g.asleep.length
+  const quiet = !g.needs && !g.fresh && !g.busy
+  const marks = [
+    {
+      kind: 'needs' as const,
+      n: g.needs,
+      text: zh ? `${g.needs} 个在等你` : `${g.needs} need${g.needs === 1 ? 's' : ''} you`,
+    },
+    { kind: 'fresh' as const, n: g.fresh, text: zh ? `${g.fresh} 条新回复` : `${g.fresh} new` },
+    { kind: 'busy' as const, n: g.busy, text: zh ? `${g.busy} 个运行中` : `${g.busy} working` },
+    { kind: 'idle' as const, n: quiet ? g.idle : 0, text: zh ? `${g.idle} 个空闲` : `${g.idle} idle` },
+    {
+      kind: 'idle' as const,
+      n: quiet && !g.idle ? asleep : 0,
+      text: zh ? `${asleep} 个已休眠` : `${asleep} asleep`,
+    },
+  ]
+  return { name, marks: marks.filter((m) => m.n > 0) }
 }
 
 /**

@@ -4926,6 +4926,8 @@ function sessionStatusText(s: { status: string; reason?: string; unread?: boolea
  * `sideby sessions open-run <account|session-id>` opens the Run Board of one (spec §3.32 step 2b);
  * `sideby sessions restart` restarts idle ones in their Orca terminal (spec §3.54, ADR-0112).
  */
+const SESSIONS_SUBS = new Set(['copy', 'open', 'open-run', 'restart', 'seen'])
+
 export async function cmdSessions(a: ParsedArgs, io: Io, runtime?: Runtime): Promise<number> {
   const [first, ...more] = a.positionals
   const only = (flags: string[], sub: string) => {
@@ -4935,6 +4937,9 @@ export async function cmdSessions(a: ParsedArgs, io: Io, runtime?: Runtime): Pro
   }
   only(['undo'], 'seen')
   only(['yes', 'dry-run'], 'restart')
+  const byProject = a.flags.has('group')
+  if (byProject && (a.flags.get('group') !== 'project' || SESSIONS_SUBS.has(first ?? '')))
+    throw new UsageError('--group takes project, and only when listing: sideby sessions --group project')
   if (first === 'copy') return sessionsCopy(a, more, io, runtime)
   if (first === 'open-run') return sessionsOpenRun(a, more, io, runtime)
   if (first === 'open') return sessionsOpen(a, more, io, runtime)
@@ -4956,7 +4961,16 @@ export async function cmdSessions(a: ParsedArgs, io: Io, runtime?: Runtime): Pro
   ])
   // Where an Auto Handoff chain led to a Session, its earlier ids; the Run Link falls back to them (ADR-0057).
   const handed = await withResolvedHandoffs(chains, r.sessions, () => rt.accounts())
-  const sessions = await withReplies(rt.paths.stateDir, await withRuns(rt.env, rt.paths.home, handed))
+  const { projectsOf, withProjects } = await import('../core/history-project.ts')
+  const found = await withProjects(
+    await withReplies(rt.paths.stateDir, await withRuns(rt.env, rt.paths.home, handed)),
+  )
+  const { projectGroups, groupWords } = await import('../panel/page-logic.ts')
+  const cwd = process.cwd()
+  const groups = byProject
+    ? projectGroups(found, { here: (await projectsOf([cwd])).get(cwd)?.project })
+    : undefined
+  const sessions = groups ? groups.flatMap((g) => g.rows) : found
   if (a.flags.has('json')) {
     const [{ orcaTerminals }, { systemOrca }] = await Promise.all([
       import('../core/orca-terminals.ts'),
@@ -4967,6 +4981,20 @@ export async function cmdSessions(a: ParsedArgs, io: Io, runtime?: Runtime): Pro
       sessions: sessions.map((s) =>
         tabs.has(s.sessionId) ? { ...s, orcaTerminal: tabs.get(s.sessionId) } : s,
       ),
+      ...(groups
+        ? {
+            groups: groups.map((g) => ({
+              kind: g.kind,
+              name: groupWords(g, 'en').name,
+              ...(g.kind === 'project' ? { project: g.rows[0]?.project ?? '' } : {}),
+              here: g.here,
+              needsYou: g.needs,
+              newReplies: g.fresh,
+              working: g.busy,
+              sessions: g.rows.map((s) => s.sessionId),
+            })),
+          }
+        : {}),
       problems: r.problems,
     })
     return 0
@@ -4987,18 +5015,33 @@ export async function cmdSessions(a: ParsedArgs, io: Io, runtime?: Runtime): Pro
   // The RUN column shows only when an orchestrator's Session Index ties a Session to a Run (spec §3.32 step 2b).
   const anyRun = sessions.some((s) => s.run)
   // Where a Session was started from, when not a plain terminal (Started From, spec §3.32): `· Orca`.
-  const rows = sessions.map((s) => [
-    c.bold(sessionLabel(s.accountLabel, truncate(s.title, 40), s.sessionId)) +
-      (s.startedFrom ? c.dim(` · ${startedFromName(s.startedFrom)}`) : ''),
-    sessionStatusText(s),
-    s.cwd ? tildify(s.cwd, home) : '',
-    s.startedAt ? clock(s.startedAt, now) : '',
-    ...(anyRun
-      ? [s.run ? truncate(s.run.title, 30) + (s.run.others ? ` +${s.run.others.length}` : '') : '']
-      : []),
-    s.guessed ? c.dim('newest session (guessed)') : '',
-  ])
-  io.out(table(rows, ['SESSION', 'STATUS', 'DIRECTORY', 'STARTED', ...(anyRun ? ['RUN'] : []), '']))
+  const rows = sessions.map((s) =>
+    [
+      c.bold(sessionLabel(s.accountLabel, truncate(s.title, 40), s.sessionId)) +
+        (s.startedFrom ? c.dim(` · ${startedFromName(s.startedFrom)}`) : ''),
+      sessionStatusText(s),
+      s.cwd ? tildify(s.cwd, home) : '',
+      s.startedAt ? clock(s.startedAt, now) : '',
+      ...(anyRun
+        ? [s.run ? truncate(s.run.title, 30) + (s.run.others ? ` +${s.run.others.length}` : '') : '']
+        : []),
+      s.guessed ? c.dim('newest session (guessed)') : '',
+    ].map((cell) => cell.replace(/[\r\n]+/g, ' ')),
+  )
+  const lines = table(rows, ['SESSION', 'STATUS', 'DIRECTORY', 'STARTED', ...(anyRun ? ['RUN'] : []), ''])
+  if (!groups) io.out(lines)
+  else {
+    const [head = '', ...body] = lines.split('\n')
+    io.out(head)
+    for (const g of groups) {
+      const { name, marks } = groupWords(g, 'en')
+      const says = marks.map((m) =>
+        m.kind === 'needs' ? c.yellow(m.text) : m.kind === 'fresh' ? c.green(m.text) : c.dim(m.text),
+      )
+      io.out(`\n${[c.bold(name), ...(g.here ? [c.dim('(here)')] : []), ...says].join('  ')}`)
+      for (const _ of g.rows) io.out(body.shift() ?? '')
+    }
+  }
   // WHY: ADR-0130: under the table, what each Session that needs the user or has a new reply says.
   for (const s of sessions) {
     const at = s.waitingFor?.at ?? s.lastReply?.at

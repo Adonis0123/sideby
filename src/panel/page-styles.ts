@@ -1200,6 +1200,9 @@ ${UI_CSS}
 .hist-group { display: flex; flex-direction: column; gap: 4px; }
 .hist-group + .hist-group { margin-top: 12px; }
 .hist-group.is-folded + .hist-group.is-folded { margin-top: 0; }
+.live-mark { flex: none; font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
+.live-mark.is-fresh { color: var(--accent); font-weight: 600; }
+.live-mark.is-needs { color: var(--warn); font-weight: 600; }
 .hist-ghead { display: flex; align-items: center; min-width: 0; padding-left: 16px; }
 .hist-gtoggle { max-width: 100%; padding: 4px 8px 4px 4px; font-size: 12px; font-weight: 600; }
 .hist-gtitle { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
