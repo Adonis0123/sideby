@@ -3,22 +3,22 @@
   "id": "sideby-sessions",
   "name": "sideby Sessions",
   "version": "0.82.0",
-  "description": "See every Claude Code, Codex, Grok, pi and Antigravity session of all your accounts in one sidebar. Search, read and resume them, and click a skill into what you type. Needs the free sideby app.",
+  "description": "See every Claude Code, Codex, Grok, pi and Antigravity session of all your accounts in one sidebar. Search, read and resume them, ask a question about a running session without interrupting it (Side chat), and click a skill into what you type. Needs the free sideby app.",
   "icon": "assets/icon.png",
   "cover": {
     "path": "assets/cover.webp",
-    "alt": "The sideby Sessions sidebar with past sessions of several AI tools, and its Skills tab"
+    "alt": "The sideby Sessions sidebar with past sessions of several AI tools, and its Side chat tab answering a question about a running session"
   },
   "screenshots": [
     {
       "path": "assets/history.webp",
-      "alt": "Past sessions of Claude Code, Codex, Grok and pi by day, with one conversation open beside the list",
+      "alt": "Sessions of Claude Code, Codex, Grok and pi by day, with one conversation open beside the list",
       "caption": "Every past session, from every account and tool",
       "theme": "light"
     },
     {
       "path": "assets/search.webp",
-      "alt": "A search for the word cart finds two sessions and marks the word in the open conversation",
+      "alt": "A search for the word coupon finds two sessions and marks the word in the open conversation",
       "caption": "Find a session by what was said in it",
       "theme": "dark"
     },
@@ -27,6 +27,18 @@
       "alt": "The Skills tab with the steps of a workflow and the skill for each step",
       "caption": "Click a skill and it is typed where you are",
       "theme": "light"
+    },
+    {
+      "path": "assets/sidechat.webp",
+      "alt": "The Side chat tab: a question about a running session and its answer, with the session still working",
+      "caption": "Ask about a running session without interrupting it",
+      "theme": "light"
+    },
+    {
+      "path": "assets/sidechat-dark.webp",
+      "alt": "The Side chat tab: a question about a running session and its answer, with the session still working",
+      "caption": "Ask about a running session without interrupting it",
+      "theme": "dark"
     }
   ],
   "author": {
