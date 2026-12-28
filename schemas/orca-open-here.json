@@ -1,0 +1,249 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sideby/orca-open-here.json",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "dryRun"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "dryRun": {
+      "type": "boolean"
+    },
+    "ok": {
+      "type": "boolean",
+      "const": true
+    },
+    "account": {
+      "type": "string",
+      "description": "The account the new session runs in."
+    },
+    "accountLabel": {
+      "type": "string"
+    },
+    "family": {
+      "type": "string"
+    },
+    "opened": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "terminal"
+        },
+        {
+          "type": "string",
+          "const": "chat"
+        }
+      ]
+    },
+    "why": {
+      "type": "string",
+      "description": "For a family: why this account was picked, as in `families[].auto.why`."
+    },
+    "families": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "family",
+          "title",
+          "opens",
+          "auto",
+          "accounts"
+        ],
+        "properties": {
+          "family": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "opens": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "terminal"
+              },
+              {
+                "type": "string",
+                "const": "chat"
+              }
+            ]
+          },
+          "auto": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "ref",
+                  "label",
+                  "why"
+                ],
+                "properties": {
+                  "ref": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "why": {
+                    "type": "string",
+                    "description": "`expiring` (its weekly or monthly quota resets within a day), `most-room`, `tight` (every account is past its limit), `others-full` or `no-quota-data`."
+                  },
+                  "resetsAt": {
+                    "type": "string"
+                  }
+                }
+              }
+            ]
+          },
+          "back": {
+            "type": "object",
+            "required": [
+              "ref",
+              "label",
+              "at"
+            ],
+            "properties": {
+              "ref": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "at": {
+                "type": "string"
+              }
+            },
+            "description": "With `auto` null and every account used up: the first to come back."
+          },
+          "accounts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "ref",
+                "label",
+                "state"
+              ],
+              "properties": {
+                "ref": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string",
+                  "description": "`ok`, `low`, `full`, `unknown`, `signed-out` or `api` (pay per use)."
+                },
+                "leftPercent": {
+                  "type": "number",
+                  "description": "Left of its fullest open quota window."
+                },
+                "window": {
+                  "type": "string"
+                },
+                "resetsAt": {
+                  "type": "string"
+                },
+                "running": {
+                  "type": "integer",
+                  "description": "Live sessions of its login."
+                },
+                "sharedWith": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Other accounts of the same login, which share its quota."
+                },
+                "modelSpent": {
+                  "type": "string"
+                },
+                "command": {
+                  "type": "string",
+                  "description": "The command that signs a signed-out account in."
+                }
+              }
+            }
+          },
+          "observedAt": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "With --dry-run: what each AI would start, from kept quota answers only."
+    },
+    "_notice": {
+      "type": "object",
+      "properties": {
+        "update": {
+          "type": "object",
+          "required": [
+            "current",
+            "latest",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "current": {
+              "type": "string"
+            },
+            "latest": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "Run it after the user agrees: it shows the plan and exits 10; then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        },
+        "skill": {
+          "type": "object",
+          "required": [
+            "installed",
+            "current",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "installed": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The skill's version; null when it has none."
+            },
+            "current": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "`sideby update`, which updates the skill with sideby: run it after the user agrees; it shows the plan and exits 10, then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "description": "Not the answer to the task: mention it briefly afterwards and offer to update."
+    }
+  },
+  "title": "sideby orca open --here --json"
+}

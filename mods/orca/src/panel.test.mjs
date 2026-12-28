@@ -1640,3 +1640,174 @@ test('a session in front that cannot be read, and a retry of it, leave the sessi
     activeCleanup()
   }
 })
+
+test('the New session menu lists each AI, starts the account clicked in this workspace, and says why a start failed (ADR-0153)', async () => {
+  const base = makeBaseResponses()
+  const calls = []
+  const account = (ref, leftPercent, more = {}) => ({ ref, label: ref, state: 'ok', leftPercent, ...more })
+  const families = [
+    {
+      family: 'claude',
+      title: 'Claude Code',
+      opens: 'terminal',
+      auto: { ref: 'claude:work', label: 'claude:work', why: 'most-room' },
+      accounts: [
+        account('claude:work', 80, { running: 2 }),
+        account('claude:main', 0, { state: 'full' }),
+        { ref: 'claude:old', label: 'claude:old', state: 'signed-out', command: 'sideby login claude:old' },
+        { ref: 'claude:api', label: 'claude:api', state: 'api' },
+      ],
+    },
+  ]
+  let answer = { ok: false, detail: 'Orca has no workspace open.' }
+  const { root } = await mountPanel(async (method, params) => {
+    if (method in base) return base[method]
+    if (method === 'start.choices') return { families }
+    if (method.startsWith('start.')) {
+      calls.push([method, params])
+      return method === 'start.open' ? answer : { ok: true }
+    }
+    return { ok: true }
+  })
+  const pop = root.querySelector('.popover')
+  const row = (ref) => pop.querySelector(`.agy-row[data-agy-val="${ref}"]`)
+  assert.match(root.querySelector('.agy-pill').textContent, /claude:work/)
+  root.querySelector('.agy-pill').click()
+  assert.equal(pop.querySelectorAll('.start-tab').length, 2, 'Claude Code and Antigravity')
+  assert.match(row('claude').textContent, /Auto → claude:work.*most quota per session/)
+  assert.equal(row('claude:api'), null, 'folded away')
+
+  row('claude:main').click()
+  await flushMicrotasks()
+  assert.deepEqual(calls, [], 'a used-up account does not start')
+
+  row('claude:work').click()
+  row('claude').click()
+  await flushMicrotasks()
+  assert.deepEqual(calls, [['start.open', { target: 'claude:work' }]], 'one start at a time')
+  assert.match(pop.querySelector('[role="alert"]').textContent, /no workspace open/)
+  assert.equal(pop.hidden, false, 'the menu stays, to show why')
+
+  answer = { ok: true, accountLabel: 'claude:work' }
+  row('claude').click()
+  await flushMicrotasks()
+  assert.deepEqual(calls.at(-1), ['start.open', { target: 'claude' }])
+  assert.match(root.querySelector('.sb-toast').textContent, /claude:work/)
+
+  root.querySelector('.agy-pill').click()
+  row('claude:old').querySelector('.start-act').click()
+  await flushMicrotasks()
+  assert.deepEqual(calls.at(-1), ['start.signIn', { account: 'claude:old' }])
+})
+
+test('the New session menu keeps the chosen account through a refresh, starts once across AIs, and leaves Enter to a focused button (ADR-0153)', async () => {
+  const base = makeBaseResponses()
+  const calls = []
+  const account = (ref) => ({ ref, label: ref, state: 'ok', leftPercent: 60 })
+  const menu = (...refs) => ({
+    families: [
+      {
+        family: 'claude',
+        title: 'Claude Code',
+        opens: 'terminal',
+        auto: { ref: refs[0], label: refs[0], why: 'most-room' },
+        accounts: refs.map(account),
+      },
+    ],
+  })
+  const slow = deferred()
+  const { root, docListeners } = await mountPanel(async (method, params) => {
+    if (method in base) return base[method]
+    if (method === 'start.choices') return menu('claude:work', 'claude:main')
+    if (method === 'start.refresh') return menu('claude:main', 'claude:work')
+    calls.push([method, params])
+    return method === 'start.open' ? slow.promise : { ok: true }
+  })
+  const pop = root.querySelector('.popover')
+  const row = (ref) => pop.querySelector(`.agy-row[data-agy-val="${ref}"]`)
+  const key = (k, on = null) => {
+    globalThis.document.activeElement = on
+    for (const fn of docListeners.get('keydown')) fn({ key: k, preventDefault() {} })
+  }
+  root.querySelector('.agy-pill').click()
+  key('ArrowDown')
+  assert.equal(row('claude:work').classList.contains('kb-focus'), true)
+  pop.querySelector('.agy-foot-btn').click()
+  await flushMicrotasks()
+  assert.equal(
+    row('claude:work').classList.contains('kb-focus'),
+    true,
+    'the same account after the order changed',
+  )
+
+  key('Enter', pop.querySelector('.agy-foot-btn'))
+  assert.equal(calls.filter(([m]) => m === 'start.open').length, 0)
+
+  key('Enter', pop.querySelector('.agy-kb-box'))
+  pop.querySelector('[data-start-tab="agy"]').click()
+  for (const b of pop.querySelectorAll('.agy-plus-btn')) b.click()
+  await flushMicrotasks()
+  assert.deepEqual(
+    calls.filter(([m]) => /open|launch/i.test(m)),
+    [['start.open', { target: 'claude:work' }]],
+  )
+  slow.resolve({ ok: true, accountLabel: 'claude:work' })
+  await flushMicrotasks()
+})
+
+test('Antigravity Auto names and starts the same account as the other AIs do, only in an open workspace, and a lost row takes no Enter (ADR-0153)', async () => {
+  const base = makeBaseResponses()
+  const calls = []
+  let left = 60
+  const menu = () => ({
+    families: [
+      {
+        family: 'agy',
+        title: 'Antigravity CLI',
+        opens: 'chat',
+        auto: { ref: 'agy:main', label: 'agy:main', why: 'most-room' },
+        accounts: [{ ref: 'agy:main', label: 'agy:main', state: 'ok', leftPercent: 70 }],
+      },
+      {
+        family: 'codex',
+        title: 'Codex',
+        opens: 'terminal',
+        auto: { ref: 'codex:main', label: 'codex:main', why: 'most-room' },
+        accounts: [
+          { ref: 'codex:work', label: 'codex:work', state: left ? 'ok' : 'full', leftPercent: left },
+          { ref: 'codex:main', label: 'codex:main', state: 'ok', leftPercent: 80 },
+        ],
+      },
+    ],
+  })
+  const { root, heard, docListeners } = await mountPanel(async (method, params) => {
+    if (method in base) return base[method]
+    if (method === 'start.choices' || method === 'start.refresh') return menu()
+    if (method === 'start.open') calls.push([method, params])
+    return { ok: false, detail: 'no' }
+  })
+  const key = (k) => {
+    for (const fn of docListeners.get('keydown')) fn({ key: k, preventDefault() {} })
+  }
+  const pop = root.querySelector('.popover')
+  root.querySelector('.agy-pill').click()
+  pop.querySelector('[data-start-tab="agy"]').click()
+  const auto = () => pop.querySelector('.agy-row[data-agy-val="auto"]')
+  assert.match(auto().textContent, /agy:main.*most quota per session/)
+  auto().querySelector('.agy-plus-btn').click()
+  await flushMicrotasks()
+  assert.deepEqual(calls, [['start.open', { target: 'agy' }]])
+
+  pop.querySelector('[data-start-tab="codex"]').click()
+  key('ArrowDown')
+  left = 0
+  pop.querySelector('.agy-foot-btn').click()
+  await flushMicrotasks()
+  key('Enter')
+  await flushMicrotasks()
+  assert.equal(calls.length, 1)
+
+  heard.get('sessions.updated')({ ...base.bootstrap.snapshot, workspacePath: null })
+  pop.querySelector('[data-start-tab="agy"]').click()
+  assert.equal(auto().querySelector('.agy-plus-btn').disabled, true)
+})

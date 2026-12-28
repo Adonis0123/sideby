@@ -5195,6 +5195,76 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
     },
     { title: 'sideby orca open --json' },
   ),
+  'orca-open-here': Type.Object(
+    {
+      schemaVersion: Version,
+      dryRun: Type.Boolean(),
+      ok: Type.Optional(Type.Literal(true)),
+      account: Type.Optional(Type.String({ description: 'The account the new session runs in.' })),
+      accountLabel: Type.Optional(Str),
+      family: Type.Optional(Str),
+      opened: Type.Optional(Type.Union([Type.Literal('terminal'), Type.Literal('chat')])),
+      why: Type.Optional(
+        Type.String({
+          description: 'For a family: why this account was picked, as in `families[].auto.why`.',
+        }),
+      ),
+      families: Type.Optional(
+        Type.Array(
+          Type.Object({
+            family: Str,
+            title: Str,
+            opens: Type.Union([Type.Literal('terminal'), Type.Literal('chat')]),
+            auto: Type.Union([
+              Type.Null(),
+              Type.Object({
+                ref: Str,
+                label: Str,
+                why: Type.String({
+                  description:
+                    '`expiring` (its weekly or monthly quota resets within a day), `most-room`, `tight` (every account is past its limit), `others-full` or `no-quota-data`.',
+                }),
+                resetsAt: Type.Optional(Str),
+              }),
+            ]),
+            back: Type.Optional(
+              Type.Object(
+                { ref: Str, label: Str, at: Str },
+                { description: 'With `auto` null and every account used up: the first to come back.' },
+              ),
+            ),
+            accounts: Type.Array(
+              Type.Object({
+                ref: Str,
+                label: Str,
+                state: Type.String({
+                  description: '`ok`, `low`, `full`, `unknown`, `signed-out` or `api` (pay per use).',
+                }),
+                leftPercent: Type.Optional(
+                  Type.Number({ description: 'Left of its fullest open quota window.' }),
+                ),
+                window: Type.Optional(Str),
+                resetsAt: Type.Optional(Str),
+                running: Type.Optional(Type.Integer({ description: 'Live sessions of its login.' })),
+                sharedWith: Type.Optional(
+                  Type.Array(Str, {
+                    description: 'Other accounts of the same login, which share its quota.',
+                  }),
+                ),
+                modelSpent: Type.Optional(Str),
+                command: Type.Optional(
+                  Type.String({ description: 'The command that signs a signed-out account in.' }),
+                ),
+              }),
+            ),
+            observedAt: Type.Optional(Str),
+          }),
+          { description: 'With --dry-run: what each AI would start, from kept quota answers only.' },
+        ),
+      ),
+    },
+    { title: 'sideby orca open --here --json' },
+  ),
   'history-open': Type.Object(
     {
       schemaVersion: Version,

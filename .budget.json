@@ -547,6 +547,7 @@
       "src/core/orca-open.test.ts": 2,
       "src/core/orca-plugin-catalog.test.ts": 8,
       "src/core/orca-shim.test.ts": 3,
+      "src/core/orca-start.test.ts": 4,
       "src/core/orca-terminals.test.ts": 2,
       "src/core/pending-urgent.test.ts": 1,
       "src/core/pick-commands.test.ts": 2,

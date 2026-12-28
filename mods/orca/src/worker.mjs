@@ -1685,6 +1685,27 @@ async function bridgeLaunchOrcaChat(params, signal) {
   return b
 }
 
+/** ADR-0153: the New session menu. An older sideby has none of it, and the panel then shows Antigravity alone. */
+const START_CALLS = {
+  choices: ['start.choices', 15_000],
+  open: ['start.open', HISTORY_RESUME_TIMEOUT_MS],
+  signIn: ['start.signIn', HISTORY_RESUME_TIMEOUT_MS],
+  refresh: ['start.refresh', 60_000],
+}
+async function bridgeStart(call, params, signal) {
+  const [method, timeoutMs] = START_CALLS[call]
+  const b = await bridgeClient.call(method, params, { signal, timeoutMs })
+  if (b.ok) return b.data
+  if (b.unsupported || /unknown bridge method/i.test(String(b.error ?? '')))
+    return { ok: false, unsupported: true, error: 'Update sideby to start sessions here, then restart Orca.' }
+  if (call === 'open' && b.timeout)
+    return {
+      ok: false,
+      error: 'Orca is slow to answer. Look for a new tab first; if there is none, try again.',
+    }
+  return { ok: false, error: b.error || 'sideby did not answer; try again.' }
+}
+
 async function bridgeRefreshOrcaQuota(signal) {
   const b = await bridgeClient.call('orca.refreshQuota', {}, { signal, timeoutMs: 30_000 })
   if (b.ok) return b
@@ -2200,6 +2221,7 @@ let deps = {
   tagOrcaChat: bridgeTagOrcaChat,
   launchOrcaChat: bridgeLaunchOrcaChat,
   refreshOrcaQuota: bridgeRefreshOrcaQuota,
+  start: bridgeStart,
   copyText: defaultCopyText,
   openPanel: defaultOpenPanel,
   openInOrca: defaultOpenInOrca,
@@ -2348,6 +2370,7 @@ export function setWorkerDepsForTest(overrides) {
     tagOrcaChat: overrides?.tagOrcaChat ?? bridgeTagOrcaChat,
     launchOrcaChat: overrides?.launchOrcaChat ?? bridgeLaunchOrcaChat,
     refreshOrcaQuota: overrides?.refreshOrcaQuota ?? bridgeRefreshOrcaQuota,
+    start: overrides?.start ?? (overrides ? async () => ({ ok: false, unsupported: true }) : bridgeStart),
     copyText: overrides?.copyText ?? defaultCopyText,
     openPanel: overrides?.openPanel ?? defaultOpenPanel,
     openInOrca: overrides?.openInOrca ?? defaultOpenInOrca,
@@ -2491,6 +2514,29 @@ export default function activate(orca) {
       if (seenChatOrder.size <= MAX_SEEN_CHAT_ORDER) break
       if (!activeOrderById.has(key)) seenChatOrder.delete(key)
     }
+  }
+
+  // WHY: the panel's copy, and the one kept from the last refresh, can be of a workspace closed or left since; a session
+  // starts in the one in front at the click, or not at all.
+  async function workspaceInFront() {
+    const ask = (method, params) =>
+      orca.host.call(method, params, { signal: controller.signal }).catch(() => null)
+    const ctx = await ask('workspace.readContext', {})
+    const listed = ctx?.workspaceId
+      ? await ask('workspace.list', { includeStatus: false })
+      : { workspaces: [] }
+    if (!ctx || !Array.isArray(listed?.workspaces))
+      return { error: 'Orca did not say which workspace is in front; try again.' }
+    const w = listed.workspaces.find((x) => x?.id === ctx.workspaceId)
+    if (typeof w?.path !== 'string' || !w.path) return {}
+    const unc = parseWslUnc(w.path)
+    const elsewhere = unc && activeWslDistro && unc.distro.toLowerCase() !== activeWslDistro.toLowerCase()
+    if (elsewhere || !isMatchingHost(w.hostId))
+      return {
+        error:
+          'This workspace is on another machine or WSL distribution than sideby; open one that is on the same one.',
+      }
+    return { cwd: unc?.linuxPath ?? w.path, ...(w.kind === 'folder' ? { folder: true } : {}) }
   }
 
   async function readOrcaContext(overrideContext) {
@@ -3294,12 +3340,14 @@ export default function activate(orca) {
     markCurrentSeen(sessions)
     liveKeys = nextLiveKeys
     liveStatusByKey = nextLiveStatusByKey
+    // WHY: one lookup that failed must not take the Antigravity list away; the last answer stays.
+    const chatsKnown = chatsInfo ?? lastOrcaChats
     const orcaChat =
-      chatsInfo && !rawResult?.error ? projectOrcaChat(chatsInfo) : { supported: false, agyAccountCount: 0 }
+      chatsKnown && !rawResult?.error ? projectOrcaChat(chatsKnown) : { supported: false, agyAccountCount: 0 }
     const snapshot = {
       sessions,
       workspaceName: orcaCtx.workspaceName,
-      ...(orcaCtx.workspacePath ? { workspacePath: orcaCtx.workspacePath } : {}),
+      workspacePath: orcaCtx.workspacePath ?? null,
       ...(here ? { project: here.project } : {}),
       orcaChat,
       error: typeof rawResult?.error === 'string' ? rawResult.error : null,
@@ -4843,6 +4891,22 @@ export default function activate(orca) {
       ...(typeof data.workspaceLabel === 'string' ? { workspaceLabel: data.workspaceLabel } : {}),
       worktreeFallback: Boolean(data.worktreeFallback),
     }
+  })
+
+  const startText = (v) => (typeof v === 'string' ? v.trim() : '')
+  orca.panels.handle('start.choices', () => deps.start('choices', {}, controller.signal))
+  orca.panels.handle('start.refresh', (input) =>
+    deps.start('refresh', { family: startText(input?.family) }, controller.signal),
+  )
+  orca.panels.handle('start.signIn', (input) =>
+    deps.start('signIn', { account: startText(input?.account) }, controller.signal),
+  )
+  orca.panels.handle('start.open', async (input) => {
+    const at = await workspaceInFront()
+    if (at.error) return { ok: false, reason: 'no-workspace', detail: at.error }
+    const res = await deps.start('open', { target: startText(input?.target), ...at }, controller.signal)
+    if (res?.ok) void refresh(true, undefined, true)
+    return res
   })
 
   orca.panels.handle('orca.refreshQuota', async () => {

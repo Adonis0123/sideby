@@ -20,6 +20,7 @@ import {
 } from './shared.js'
 import { createSideView, SIDE_TEXT } from './sidechat.js'
 import { createSkillsView } from './skills.js'
+import { autoLine, createStartView, START_TEXT, startRow } from './start.js'
 
 const orca = globalThis.orca
 // ADR-0139: the panel speaks Orca's language; only an Orca that does not say it leaves this to the Panel's setting, kept
@@ -227,9 +228,7 @@ const STR = ZH
       refreshTip: '刷新会话',
       fullTip: '在 Orca 浏览器打开完整 sideby #sessions',
       fullOpened: '已在 Orca 浏览器打开完整 sideby 面板',
-      agyHead: 'Antigravity 路由',
       agyAuto: 'Auto',
-      agyAutoSub: (label) => (label ? `最高余量 → ${label}` : '最高余量'),
       agyNext: 'Next',
       agyHint: '原生 + New Chat 遵循默认路由，点右侧 + 仅本次单开',
       agyLaunchAutoTip: '按 Auto 新开空对话',
@@ -465,9 +464,7 @@ const STR = ZH
       refreshTip: 'Refresh sessions',
       fullTip: 'Open full sideby #sessions in Orca browser',
       fullOpened: 'Opened full sideby #sessions in Orca browser',
-      agyHead: 'Antigravity Chat',
       agyAuto: 'Auto',
-      agyAutoSub: (label) => (label ? `Highest quota → ${label}` : 'Highest quota'),
       agyNext: 'Next',
       agyHint: 'Native + New Chat follows default; + opens once without changing it',
       agyLaunchAutoTip: 'Open new chat with Auto',
@@ -533,6 +530,7 @@ const STR = ZH
     }
 
 const SIDE = SIDE_TEXT[ZH ? 'zh' : 'en']
+const START = START_TEXT[ZH ? 'zh' : 'en']
 
 const FAMILY_NAMES = {
   claude: 'Claude Code',
@@ -1055,6 +1053,8 @@ function loadPrefs(held) {
       sideTabs: sideTabsOf(raw.sideTabs),
       sideWait: Array.isArray(raw.sideWait) ? raw.sideWait.slice(-100) : [],
       sideWho: raw.sideWho && typeof raw.sideWho === 'object' ? raw.sideWho : {},
+      /** ADR-0153: the AI the New session menu was left on. */
+      startAi: typeof raw.startAi === 'string' ? raw.startAi : '',
       /** ADR-0141: which parts of the Skills list are open, by part, and the names used most last time. */
       skillsOpen: Object.fromEntries(
         Object.entries(raw.skillsOpen ?? {}).filter(([, open]) => typeof open === 'boolean'),
@@ -1084,6 +1084,7 @@ function loadPrefs(held) {
       sideTabs: {},
       sideWait: [],
       sideWho: {},
+      startAi: '',
       skillsOpen: {},
       skillsUsed: [],
       chips: true,
@@ -1601,6 +1602,7 @@ function buildShell() {
     tabSide,
   )
 
+  const agyLogo = el('span', { class: 'start-pill-logo' })
   const agyDot = el('span', { class: 'status-dot warn', hidden: true })
   const agyPin = el('span', { class: 'agy-pill-pin', hidden: true }, svgIcon('pin', 12))
   const agyText = el('span', { class: 'agy-pill-text' })
@@ -1619,6 +1621,7 @@ function buildShell() {
         togglePopover('agy', ev.currentTarget)
       },
     },
+    agyLogo,
     agyDot,
     agyPin,
     agyText,
@@ -1899,6 +1902,31 @@ function buildShell() {
       return prefs.skillsUsed
     },
   })
+  start ??= createStartView({
+    el,
+    svgIcon,
+    logo: {
+      mark: (id) => familyBadge(id),
+      title: (id) => FAMILY_NAMES[id] ?? start.family(id)?.title ?? id,
+    },
+    request: (name, params) => orca.plugin.request(name, params),
+    text: START,
+    until: formatResetDuration,
+    popup: toast,
+    close: () => state.openPopover === 'agy' && closePopover(false, true),
+    isOpen: () => state.openPopover === 'agy',
+    busyElsewhere: () => Boolean(state.agyLaunchingKey),
+    where: () => ({ ...(state.snapshot.workspacePath ? { cwd: state.snapshot.workspacePath } : {}) }),
+    kept: () => prefs.startAi,
+    keep: (id) => {
+      prefs.startAi = id
+      savePrefs()
+    },
+    redraw: ({ moved = false } = {}) => {
+      renderHeader()
+      if (state.openPopover === 'agy') redrawStart(moved)
+    },
+  })
   side ??= createSideView({
     el,
     svgIcon,
@@ -1966,6 +1994,7 @@ function buildShell() {
     tabSideDot,
     searchArea,
     agyPill,
+    agyLogo,
     agyDot,
     agyPin,
     agyText,
@@ -2044,6 +2073,7 @@ function setLiveScope(scope) {
 
 let skills = null
 let side = null
+let start = null
 
 /** ADR-0140, ADR-0150: covers the session lists with the Skills or the Side Chat view, or shows them again (''). */
 function showTab(tab) {
@@ -2753,7 +2783,13 @@ function renderHeader() {
     Number.isFinite(agyInfo.activeOpt.remainingPercent)
       ? Math.round(agyInfo.activeOpt.remainingPercent)
       : null
+  const agyChat = Boolean(oc?.supported && agyInfo && agyInfo.count >= 1)
+  const startAi = start.current(agyChat)
   const sig = JSON.stringify([
+    startAi,
+    start.failed(),
+    start.family(startAi)?.auto,
+    start.family(startAi)?.accounts[0],
     state.mode,
     state.tab,
     sessions.length,
@@ -2800,53 +2836,19 @@ function renderHeader() {
   }
   els.tabAttn.textContent = String(badge)
 
-  const showAgy = Boolean(oc?.supported && agyInfo && agyInfo.count >= 1)
-  els.agyPill.hidden = !showAgy
-  if (showAgy && agyInfo) {
-    const t = oc.target
-    const resolved =
-      (agyInfo.single ? agyInfo.activeOpt?.label : t?.resolvedLabel || agyInfo.activeOpt?.label) ||
-      t?.resolvedAccount ||
-      t?.account ||
-      STR.agyAuto
-    const hasAlert = Boolean(agyInfo.issue || agyInfo.pinnedLow || agyInfo.singleLow)
-    const isDanger = Boolean(
-      agyInfo.issue?.severity === 'danger' ||
-        ((agyInfo.pinnedLow || agyInfo.singleLow) && agyInfo.activeLimited),
-    )
-    const isPinned = !agyInfo.single && agyInfo.mode === 'pinned'
-
-    els.agyPill.classList.toggle('warn', hasAlert && !isDanger)
-    els.agyPill.classList.toggle('danger', isDanger)
-    els.agyPill.classList.toggle('pinned', isPinned && !hasAlert)
-    els.agyPill.classList.toggle('single', agyInfo.single)
-
-    els.agyDot.hidden = !hasAlert
-    els.agyDot.className = `status-dot ${isDanger ? 'danger' : 'warn'}`
-    els.agyPin.hidden = !isPinned || Boolean(agyInfo.issue)
-
-    if (agyInfo.issue) {
-      els.agyText.replaceChildren(document.createTextNode(agyInfo.issue.badge))
-      els.agyPct.hidden = true
-      els.agyPct.textContent = ''
-    } else if (agyInfo.single) {
-      els.agyText.replaceChildren(document.createTextNode(resolved))
-      els.agyPct.hidden = activePct === null
-      els.agyPct.textContent = activePct !== null ? `${activePct}%` : ''
-    } else if (isPinned) {
-      els.agyText.replaceChildren(document.createTextNode(resolved))
-      els.agyPct.hidden = activePct === null
-      els.agyPct.textContent = activePct !== null ? `${activePct}%` : ''
-    } else {
-      els.agyText.replaceChildren(
-        el('span', { class: 'agy-pill-auto', text: STR.agyAuto }),
-        el('span', { class: 'agy-pill-arrow', text: '→' }),
-        el('span', { class: 'agy-pill-target', text: resolved }),
-      )
-      els.agyPct.hidden = activePct === null
-      els.agyPct.textContent = activePct !== null ? `${activePct}%` : ''
-    }
-
+  els.agyPill.hidden = !startAi && !start.failed()
+  const pinned = startAi === 'agy' && agyChat && oc.target?.mode === 'pinned'
+  const next =
+    (!pinned && start.family(startAi)?.auto?.label) || (startAi === 'agy' && oc?.target?.resolvedLabel)
+  els.agyPill.title = next ? `${START.title} · ${next}` : START.title
+  els.agyPill.setAttribute('aria-label', els.agyPill.title)
+  if (els.agyLogo.dataset.ai !== startAi) {
+    els.agyLogo.dataset.ai = startAi
+    els.agyLogo.replaceChildren(...(startAi ? [familyBadge(startAi)] : []))
+  }
+  if (startAi !== 'agy' || !agyChat) renderStartPill(start.family(startAi))
+  if (agyChat && agyInfo) {
+    if (startAi === 'agy') renderAgyPill(oc, agyInfo, activePct)
     const warn = Boolean(agyInfo.issue)
     els.warnStrip.hidden = !warn
     if (warn && agyInfo.issue) {
@@ -2883,6 +2885,75 @@ function renderHeader() {
   }
 
   requestAnimationFrame(() => updateSegThumb(false))
+}
+
+function renderAgyPill(oc, agyInfo, optPct) {
+  const t = oc.target
+  const known = !agyInfo.single && agyInfo.mode === 'auto' ? start.family('agy') : null
+  const activePct = known?.auto
+    ? (known.accounts.find((a) => a.ref === known.auto.ref)?.leftPercent ?? null)
+    : optPct
+  const resolved =
+    known?.auto?.label ||
+    (agyInfo.single ? agyInfo.activeOpt?.label : t?.resolvedLabel || agyInfo.activeOpt?.label) ||
+    t?.resolvedAccount ||
+    t?.account ||
+    STR.agyAuto
+  const hasAlert = Boolean(agyInfo.issue || agyInfo.pinnedLow || agyInfo.singleLow)
+  const isDanger = Boolean(
+    agyInfo.issue?.severity === 'danger' ||
+      ((agyInfo.pinnedLow || agyInfo.singleLow) && agyInfo.activeLimited),
+  )
+  const isPinned = !agyInfo.single && agyInfo.mode === 'pinned'
+
+  els.agyPill.classList.toggle('warn', hasAlert && !isDanger)
+  els.agyPill.classList.toggle('danger', isDanger)
+  els.agyPill.classList.toggle('pinned', isPinned && !hasAlert)
+  els.agyPill.classList.toggle('single', agyInfo.single)
+
+  els.agyDot.hidden = !hasAlert
+  els.agyDot.className = `status-dot ${isDanger ? 'danger' : 'warn'}`
+  els.agyPin.hidden = !isPinned || Boolean(agyInfo.issue)
+
+  if (agyInfo.issue) {
+    els.agyText.replaceChildren(document.createTextNode(agyInfo.issue.badge))
+    els.agyPct.hidden = true
+    els.agyPct.textContent = ''
+  } else if (agyInfo.single) {
+    els.agyText.replaceChildren(document.createTextNode(resolved))
+    els.agyPct.hidden = activePct === null
+    els.agyPct.textContent = activePct !== null ? `${activePct}%` : ''
+  } else if (isPinned) {
+    els.agyText.replaceChildren(document.createTextNode(resolved))
+    els.agyPct.hidden = activePct === null
+    els.agyPct.textContent = activePct !== null ? `${activePct}%` : ''
+  } else {
+    els.agyText.replaceChildren(
+      el('span', { class: 'agy-pill-auto', text: STR.agyAuto }),
+      el('span', { class: 'agy-pill-arrow', text: '→' }),
+      el('span', { class: 'agy-pill-target', text: resolved }),
+    )
+    els.agyPct.hidden = activePct === null
+    els.agyPct.textContent = activePct !== null ? `${activePct}%` : ''
+  }
+}
+
+/** ADR-0153: the button shows the account Auto would start, or that this AI has none now. */
+function renderStartPill(family) {
+  els.agyPill.classList.remove('danger', 'pinned')
+  els.agyPill.classList.toggle(
+    'warn',
+    Boolean(family && !family.auto && family.accounts.some((a) => a.state !== 'api')),
+  )
+  els.agyPill.classList.remove('single')
+  els.agyDot.hidden = true
+  els.agyPin.hidden = true
+  els.agyText.replaceChildren(
+    el('span', { class: 'agy-pill-target', text: family?.auto?.label ?? START.title }),
+  )
+  const left = family?.accounts.find((a) => a.ref === family.auto?.ref)?.leftPercent
+  els.agyPct.hidden = left === undefined
+  els.agyPct.textContent = left === undefined ? '' : `${left}%`
 }
 
 /** ADR-0152: the first screen of a user who has the plugin and not sideby. It covers every tab. */
@@ -5137,6 +5208,7 @@ function openPopoverAt(kind, anchor) {
   if (kind === 'agy') {
     state.agyLaunchError = ''
     state.agyCmdCopied = false
+    start.opened()
   }
   els.btnSince?.setAttribute('aria-expanded', String(kind === 'since'))
   els.btnGroup?.setAttribute('aria-expanded', String(kind === 'group'))
@@ -5275,7 +5347,12 @@ async function selectAgyDefault(value, label, keepOpen = false) {
 }
 
 async function launchAgyOnce(accountValue, fallbackLabel) {
-  if (state.agyLaunchingKey) return
+  if (state.agyLaunchingKey || start.launching()) return
+  // WHY: sideby then ranks, checks the workspace and cancels as for every other AI; an older one has only the Chat call.
+  if (start.family('agy')) {
+    void start.open(accountValue === 'auto' ? 'agy' : accountValue, fallbackLabel)
+    return
+  }
   state.agyLaunchingKey = accountValue
   state.agyLaunchError = ''
   if (state.openPopover === 'agy') renderPopover()
@@ -5299,7 +5376,7 @@ async function launchAgyOnce(accountValue, fallbackLabel) {
       : res.defaultMode === 'pinned'
         ? STR.agyLaunchedPinned(label, res.defaultLabel || oc?.target?.resolvedLabel || label)
         : STR.agyLaunchedAuto(label)
-    closePopover(false, true)
+    if (state.openPopover === 'agy') closePopover(false, true)
     toast(msg)
   } catch (err) {
     state.agyLaunchError = err instanceof Error ? err.message : 'Could not open Antigravity Chat in Orca.'
@@ -5341,14 +5418,119 @@ function openAgyPickerFromBar() {
     return
   }
   state.pendingOpenAgyPicker = false
+  start.show('agy')
+  renderHeader()
   if (state.openPopover === 'agy') {
+    renderPopover()
     els.popover.querySelector('.agy-kb-box')?.focus({ preventScroll: true })
     return
   }
   openPopoverAt('agy', els.agyPill)
 }
 
-function renderAgyPopover() {
+function focusStartRow(idx) {
+  state.menuFocusIdx = idx
+  syncPopoverOptionFocus()
+}
+
+const MENU_ROW_LOST = -2
+
+/** ADR-0153: the New session menu: its AIs, then the rows of the one chosen. */
+function renderStartPopover() {
+  const held = els.popover.querySelector('.agy-row.kb-focus')?.getAttribute('data-agy-val')
+  const scrolled = els.popover.querySelector('.agy-list')?.scrollTop ?? 0
+  drawStartPopover()
+  if (held) {
+    const row = [...els.popover.querySelectorAll('.agy-row[data-agy-idx]')].find(
+      (r) => r.getAttribute('data-agy-val') === held,
+    )
+    // WHY: a row that can no longer start must not hand Enter to whichever row took its place.
+    state.menuFocusIdx = row ? Number(row.getAttribute('data-agy-idx')) : MENU_ROW_LOST
+    syncPopoverOptionFocus()
+  }
+  const list = els.popover.querySelector('.agy-list')
+  if (list && scrolled) list.scrollTop = scrolled
+}
+
+function drawStartPopover() {
+  const oc = state.snapshot.orcaChat
+  const agyChat = Boolean(oc?.supported && analyzeOrcaChat(oc).count >= 1)
+  const id = start.current(agyChat)
+  const parts = id === 'agy' && agyChat ? agyParts() : null
+  const head = el(
+    'div',
+    { class: 'agy-head' },
+    el('span', { class: 'agy-head-title', text: START.title }),
+    start.strip(agyChat),
+  )
+  if (parts) {
+    els.popover.replaceChildren(head, ...parts)
+    return
+  }
+  const family = start.family(id)
+  if (state.menuFocusIdx === -1) state.menuFocusIdx = 0
+  const nodes = start.body(id, { kb: state.menuFocusIdx, onHover: focusStartRow })
+  els.popover.replaceChildren(
+    head,
+    ...nodes,
+    ...(family
+      ? [
+          el('div', { class: 'agy-sep' }),
+          el(
+            'div',
+            { class: 'agy-foot' },
+            startFreshness(family.observedAt, {
+              busy: start.refreshing() === id,
+              tip: START.refreshTip(FAMILY_NAMES[id] ?? family.title),
+              run: () => void start.refresh(id),
+            }),
+          ),
+        ]
+      : []),
+  )
+}
+
+function startFreshness(at, { busy, tip, run }) {
+  return el(
+    'div',
+    { class: 'agy-foot-left' },
+    el('span', { class: 'agy-updated', text: quotaUpdatedLabel(at) }),
+    el(
+      'button',
+      {
+        class: `agy-foot-btn${busy ? ' spinning' : ''}`,
+        type: 'button',
+        disabled: busy,
+        title: tip,
+        'aria-label': tip,
+        onclick: (ev) => {
+          ev.stopPropagation()
+          run()
+        },
+      },
+      svgIcon('refresh', 12.5),
+    ),
+  )
+}
+
+function redrawStart(moved) {
+  const box = els.popover
+  const before = box.offsetHeight
+  const hadFocus = box.contains(document.activeElement)
+  if (moved) {
+    state.menuFocusIdx = -1
+    box.querySelector('.agy-row.kb-focus')?.classList.remove('kb-focus')
+  }
+  renderPopover()
+  if (hadFocus) box.querySelector('.agy-kb-box')?.focus({ preventScroll: true })
+  const after = box.offsetHeight
+  if (before === after || !box.animate || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
+    return
+  box.animate([{ height: `${before}px` }, { height: `${after}px` }], { duration: 160, easing: 'ease-out' })
+}
+
+/** ADR-0153: Antigravity's own list; its rows also set the default account of Orca's New Chat button. */
+function agyParts() {
   const oc = state.snapshot.orcaChat
   const info = analyzeOrcaChat(oc)
   const curVal = info.single
@@ -5371,19 +5553,10 @@ function renderAgyPopover() {
     }
   }
 
-  if (state.menuFocusIdx < 0 || state.menuFocusIdx >= kbItems.length) {
+  if (state.menuFocusIdx === -1 || state.menuFocusIdx >= kbItems.length) {
     const activeIdx = kbItems.findIndex((it) => it.value === curVal)
     state.menuFocusIdx = activeIdx >= 0 ? activeIdx : kbItems.length ? 0 : -1
   }
-
-  const head = el(
-    'div',
-    { class: 'agy-head' },
-    el('span', { class: 'agy-head-title', text: STR.agyHead }),
-    info.issue
-      ? el('span', { class: `agy-alert-pill ${info.issue.severity}`, text: info.issue.badge })
-      : null,
-  )
 
   const banners = []
   if (info.issue) {
@@ -5443,6 +5616,16 @@ function renderAgyPopover() {
     )
   }
 
+  if (start.failed()) banners.push(start.failNote())
+  if (start.problem()) {
+    banners.push(
+      el(
+        'div',
+        { class: 'agy-banner danger agy-err-banner', role: 'alert' },
+        el('div', { class: 'agy-banner-msg', text: start.problem() }),
+      ),
+    )
+  }
   if (state.agyLaunchError) {
     banners.push(
       el(
@@ -5467,63 +5650,38 @@ function renderAgyPopover() {
     )
   }
 
+  const launchBusy = Boolean(state.agyLaunchingKey || start.launching())
+  const known = start.family('agy')
+  const folder = Boolean(state.snapshot.workspacePath)
+  const runs = new Map((known?.accounts ?? []).map((a) => [a.ref, a.running]))
   let kbCursor = 0
   let autoRow = null
   if (!info.single) {
     const idx = kbCursor++
     const active = info.mode === 'auto'
-    const kb = idx === state.menuFocusIdx
-    const launching = state.agyLaunchingKey === 'auto'
-    const canLaunchAuto = Boolean(
-      info.autoTargetOpt && !info.isUnusable(info.autoTargetOpt) && !info.isLimited(info.autoTargetOpt),
-    )
-    const autoSub = STR.agyAutoSub(info.autoTargetOpt?.label || oc?.target?.resolvedLabel || '')
-    autoRow = el(
-      'div',
-      {
-        class: `agy-row agy-auto-row${active ? ' active' : ''}${kb ? ' kb-focus' : ''}`,
-        role: 'option',
-        'aria-selected': String(active),
-        'data-agy-idx': String(idx),
-        'data-agy-val': 'auto',
-        'data-agy-label': STR.agyAuto,
-        onmouseenter: () => {
-          state.menuFocusIdx = idx
-          syncPopoverOptionFocus()
-        },
-        onclick: () => void selectAgyDefault('auto', STR.agyAuto),
-      },
-      el(
-        'div',
-        { class: 'agy-row-main' },
-        el('span', { class: 'agy-name', text: STR.agyAuto }),
-        el('span', { class: 'agy-auto-sub', text: autoSub }),
-      ),
-      el(
-        'div',
-        { class: 'agy-row-ops' },
-        el(
-          'span',
-          { class: 'agy-check-slot', 'aria-hidden': 'true' },
-          active ? svgIcon('check', 12.5) : null,
-        ),
-        el(
-          'button',
-          {
-            class: `agy-plus-btn${launching ? ' spinning' : ''}`,
-            type: 'button',
-            disabled: Boolean(state.agyLaunchingKey) || !canLaunchAuto,
-            title: STR.agyLaunchAutoTip,
-            'aria-label': STR.agyLaunchAutoTip,
-            onclick: (ev) => {
-              ev.stopPropagation()
-              void launchAgyOnce('auto', info.autoTargetOpt?.label || STR.agyAuto)
-            },
-          },
-          svgIcon(launching ? 'loader' : 'plus', 13),
-        ),
-      ),
-    )
+    const canLaunchAuto = known
+      ? Boolean(known.auto) && folder
+      : Boolean(
+          info.autoTargetOpt && !info.isUnusable(info.autoTargetOpt) && !info.isLimited(info.autoTargetOpt),
+        )
+    const target = known ? known.auto?.label : info.autoTargetOpt?.label || oc?.target?.resolvedLabel || ''
+    autoRow = startRow(el, svgIcon, {
+      auto: true,
+      check: true,
+      idx,
+      kb: idx === state.menuFocusIdx,
+      active,
+      value: 'auto',
+      label: target ? `${STR.agyAuto} → ${target}` : STR.agyAuto,
+      sub: known ? autoLine(START, known, formatResetDuration) : '',
+      busy: launchBusy,
+      canLaunch: canLaunchAuto,
+      launching: state.agyLaunchingKey === 'auto' || start.launching() === 'agy',
+      plusTip: STR.agyLaunchAutoTip,
+      onHover: focusStartRow,
+      onPick: () => void selectAgyDefault('auto', STR.agyAuto),
+      onPlus: () => void launchAgyOnce('auto', target || STR.agyAuto),
+    })
   }
 
   const accountNodes = info.accounts.map((o) => {
@@ -5533,7 +5691,6 @@ function renderAgyPopover() {
     const low = info.isLow(o)
     const idx = unusable ? -1 : kbCursor++
     const active = info.single ? true : info.mode === 'pinned' && (o.value === curVal || o.ref === curVal)
-    const kb = idx >= 0 && idx === state.menuFocusIdx
     const pct =
       typeof o.remainingPercent === 'number' && Number.isFinite(o.remainingPercent)
         ? Math.max(0, Math.min(100, Math.round(o.remainingPercent)))
@@ -5550,88 +5707,41 @@ function renderAgyPopover() {
             ? STR.agyStateLim
             : ''
     const barTone = limited || pct === 0 ? 'danger' : low ? 'warn' : 'ok'
-    const launching = state.agyLaunchingKey === val
-    const canLaunch = !unusable && !limited
     const rowTitleParts = [o.label]
     if (pct !== null) rowTitleParts.push(`${pct}%`)
     if (stateWord) rowTitleParts.push(stateWord)
     if (resetText) rowTitleParts.push(resetText)
 
-    return el(
-      'div',
-      {
-        class: `agy-row${active ? ' active' : ''}${kb ? ' kb-focus' : ''}${unusable ? ' is-disabled' : ''}${limited && !unusable ? ' is-limited' : ''}`,
-        role: 'option',
-        'aria-selected': String(active),
-        'aria-disabled': unusable ? 'true' : null,
-        'data-agy-idx': idx >= 0 ? String(idx) : null,
-        'data-agy-val': val,
-        'data-agy-label': o.label,
-        title: rowTitleParts.join(' '),
-        onmouseenter: () => {
-          if (idx >= 0) {
-            state.menuFocusIdx = idx
-            syncPopoverOptionFocus()
-          }
-        },
-        onclick: () => {
-          if (unusable || info.single) return
-          void selectAgyDefault(val, o.label)
-        },
-      },
-      el(
-        'div',
-        { class: 'agy-row-main' },
-        el('span', { class: 'agy-name', text: o.label }),
-        o.autoPicked && !info.single ? el('span', { class: 'agy-next-tag', text: STR.agyNext }) : null,
-      ),
-      el(
-        'div',
-        { class: 'agy-row-data' },
-        showInlineReset
-          ? el('span', { class: `agy-reset${limited ? ' danger' : ''}`, text: resetText })
+    return startRow(el, svgIcon, {
+      check: true,
+      idx,
+      kb: idx >= 0 && idx === state.menuFocusIdx,
+      active,
+      value: val,
+      label: o.label,
+      tag: (known ? known.auto?.ref === val : o.autoPicked) && !info.single ? STR.agyNext : '',
+      sub: runs.get(val) ? START.running(runs.get(val)) : '',
+      unusable,
+      limited,
+      pct,
+      tone: barTone,
+      word: stateWord,
+      reset: showInlineReset ? resetText : '',
+      tip: rowTitleParts.join(' '),
+      busy: launchBusy,
+      canLaunch: !unusable && !limited && (!known || folder),
+      launching: state.agyLaunchingKey === val || start.launching() === val,
+      action:
+        o.state === 'signed-out' && !o.disabled && known
+          ? { text: START.signIn, run: () => void start.signIn(val) }
           : null,
-        stateWord
-          ? el('span', { class: 'agy-state-word', text: stateWord })
-          : [
-              pct !== null
-                ? el(
-                    'span',
-                    { class: 'agy-bar', 'aria-hidden': 'true' },
-                    el('span', { class: `agy-bar-fill ${barTone}`, style: { width: `${pct}%` } }),
-                  )
-                : el('span', { class: 'agy-bar is-empty', 'aria-hidden': 'true' }),
-              el('span', {
-                class: `agy-pct${limited || pct === 0 ? ' danger' : low ? ' warn' : ''}`,
-                text: pct !== null ? `${pct}%` : '—',
-              }),
-            ],
-      ),
-      el(
-        'div',
-        { class: 'agy-row-ops' },
-        el(
-          'span',
-          { class: 'agy-check-slot', 'aria-hidden': 'true' },
-          active ? svgIcon('check', 12.5) : null,
-        ),
-        el(
-          'button',
-          {
-            class: `agy-plus-btn${launching ? ' spinning' : ''}`,
-            type: 'button',
-            disabled: Boolean(state.agyLaunchingKey) || !canLaunch,
-            title: STR.agyLaunchOnceTip(o.label),
-            'aria-label': STR.agyLaunchOnceTip(o.label),
-            onclick: (ev) => {
-              ev.stopPropagation()
-              void launchAgyOnce(val, o.label)
-            },
-          },
-          svgIcon(launching ? 'loader' : 'plus', 13),
-        ),
-      ),
-    )
+      plusTip: STR.agyLaunchOnceTip(o.label),
+      onHover: focusStartRow,
+      onPick: () => {
+        if (!unusable && !info.single) void selectAgyDefault(val, o.label)
+      },
+      onPlus: () => void launchAgyOnce(val, o.label),
+    })
   })
 
   const chk = el('input', {
@@ -5650,26 +5760,11 @@ function renderAgyPopover() {
   const foot = el(
     'div',
     { class: 'agy-foot' },
-    el(
-      'div',
-      { class: 'agy-foot-left' },
-      el('span', { class: 'agy-updated', text: quotaUpdatedLabel(oc?.quotaUpdatedAt) }),
-      el(
-        'button',
-        {
-          class: `agy-foot-btn${state.agyQuotaRefreshing ? ' spinning' : ''}`,
-          type: 'button',
-          disabled: state.agyQuotaRefreshing,
-          title: STR.agyRefreshTip,
-          'aria-label': STR.agyRefreshTip,
-          onclick: (ev) => {
-            ev.stopPropagation()
-            void refreshAgyQuota()
-          },
-        },
-        svgIcon('refresh', 12.5),
-      ),
-    ),
+    startFreshness(oc?.quotaUpdatedAt, {
+      busy: state.agyQuotaRefreshing,
+      tip: STR.agyRefreshTip,
+      run: () => void refreshAgyQuota(),
+    }),
     el(
       'button',
       {
@@ -5712,21 +5807,20 @@ function renderAgyPopover() {
 
   const kbBox = el(
     'div',
-    { class: 'agy-kb-box', tabindex: '-1', role: 'listbox', 'aria-label': STR.agyHead },
+    { class: 'agy-kb-box', tabindex: '-1', role: 'listbox', 'aria-label': START.title },
     autoRow,
     autoRow ? el('div', { class: 'agy-sep' }) : null,
     el('div', { class: 'agy-list' }, ...accountNodes),
   )
 
-  els.popover.replaceChildren(
-    head,
+  return [
     ...banners,
     kbBox,
-    el('div', { class: 'agy-hint', text: STR.agyHint }),
+    el('div', { class: 'agy-hint', text: known && !folder ? START.noWorkspace : STR.agyHint }),
     el('div', { class: 'agy-sep' }),
     foot,
     settingsWrap,
-  )
+  ]
 }
 
 function renderPopover() {
@@ -5750,7 +5844,7 @@ function renderPopover() {
   }
 
   if (kind === 'agy') {
-    renderAgyPopover()
+    renderStartPopover()
     return
   }
 
@@ -6254,7 +6348,8 @@ function applySnapshot(snapshot, force = false) {
     workspaceName: snapshot.workspaceName || null,
     workspacePath: nextWsPath,
     project: snapshot.project || '',
-    orcaChat: snapshot.orcaChat || null,
+    // WHY: one failed listing must not turn the open Antigravity list into another one under the pointer.
+    orcaChat: (snapshot.error && state.snapshot.orcaChat) || snapshot.orcaChat || null,
     error: snapshot.error || null,
     missing: snapshot.missing === true,
     updatedAt: snapshot.updatedAt || Date.now(),
@@ -6274,6 +6369,7 @@ function applySnapshot(snapshot, force = false) {
   if (wasMissing && !state.snapshot.missing) {
     void loadHistory(false)
     void loadProjects()
+    void start.read(true)
     if (state.tab === 'skills') void skills.refresh()
     if (state.tab === 'side') void side.show()
   }
@@ -6283,13 +6379,22 @@ function applySnapshot(snapshot, force = false) {
   // ADR-0154: the held order is for someone who is using the list; left alone, it follows what matters now.
   if (performance.now() - state.touchedAt > LIVE_HOLD_MS) state.liveShown = []
   renderList(force)
+  if (!document.hidden && !state.snapshot.missing) start.keepFresh()
+  const menuKey = JSON.stringify([state.snapshot.orcaChat, state.snapshot.workspacePath])
+  const menuSame = menuKey === state.startMenuKey
+  state.startMenuKey = menuKey
   if (state.openPopover === 'agy') {
+    if (menuSame) return afterSnapshot()
     const hadFocus = els.popover.contains(document.activeElement)
     renderPopover()
     if (hadFocus) els.popover.querySelector('.agy-kb-box')?.focus({ preventScroll: true })
   } else if (state.pendingOpenAgyPicker && state.snapshot.orcaChat?.supported) {
     openAgyPickerFromBar()
   }
+  afterSnapshot()
+}
+
+function afterSnapshot() {
   if (state.readerData && !state.readerLoading) renderReader(false)
   side.sessionsChanged()
 }
@@ -6408,27 +6513,24 @@ function wireGlobalEvents() {
       if (rowEls.length) {
         if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
           ev.preventDefault()
-          const cur = Math.max(state.menuFocusIdx, 0)
-          state.menuFocusIdx =
-            ev.key === 'ArrowDown' ? (cur + 1) % rowEls.length : (cur - 1 + rowEls.length) % rowEls.length
+          const cur = state.menuFocusIdx < 0 ? (ev.key === 'ArrowDown' ? -1 : 0) : state.menuFocusIdx
+          state.menuFocusIdx = (cur + (ev.key === 'ArrowDown' ? 1 : -1) + rowEls.length) % rowEls.length
           syncPopoverOptionFocus()
           return
         }
-        if (ev.key === 'Enter') {
+        const onControl =
+          els.popover.contains(document.activeElement) && document.activeElement?.closest('button, input')
+        if (ev.key === 'Enter' && !onControl) {
           ev.preventDefault()
-          const picked = rowEls[Math.max(state.menuFocusIdx, 0)]
+          const picked = rowEls[state.menuFocusIdx]
           if (!picked) return
-          const val = picked.getAttribute('data-agy-val')
-          const label = picked.getAttribute('data-agy-label') || val
-          if (ev.metaKey || ev.ctrlKey || ev.shiftKey) {
-            const plusBtn = picked.querySelector('.agy-plus-btn')
-            if (plusBtn && !plusBtn.disabled && val) void launchAgyOnce(val, label)
-          } else {
-            picked.click()
-          }
+          if (ev.metaKey || ev.ctrlKey || ev.shiftKey) picked.querySelector('.agy-plus-btn')?.click()
+          else picked.click()
           return
         }
       }
+      // WHY: the rows of the page below have shortcuts of their own, which are not for a key pressed in this menu.
+      return
     }
     if (
       state.openPopover === 'since' ||
@@ -6639,6 +6741,7 @@ async function init() {
       if (res?.workspacePath) state.snapshot.workspacePath = res.workspacePath
       if (res?.snapshot) applySnapshot(res.snapshot, true)
       if (res?.openAgyPicker) openAgyPickerFromBar()
+      void start.read()
       if (res?.openSkills) openSkills(true)
       void side.wake()
       if (isWide() && state.mode === 'live' && !state.selectedKey && state.snapshot.sessions.length) {

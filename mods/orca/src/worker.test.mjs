@@ -1025,6 +1025,7 @@ test('keeps Orca-only Chat row order stable across updatedAt changes, maps real 
 })
 
 test('serves bootstrap, paged history.list, privacy-stripped history.show, and panel.openFull (ADR-0129)', async () => {
+  const startCalls = []
   const asked = []
   const copied = []
   let openedUrl = ''
@@ -1100,6 +1101,10 @@ test('serves bootstrap, paged history.list, privacy-stripped history.show, and p
         total: 2,
       },
     }),
+    start: async (call, params) => {
+      startCalls.push([call, params])
+      return { ok: true }
+    },
     ensurePanelUrl: async () => ({ ok: true, data: { url: 'http://127.0.0.1:17420/#sessions' } }),
     openUrlInOrca: async (url) => {
       openedUrl = url
@@ -1140,6 +1145,13 @@ test('serves bootstrap, paged history.list, privacy-stripped history.show, and p
   const boot = await activeWorker.request('bootstrap')
   assert.equal(boot.meta.families.length, 1)
   assert.equal(boot.workspacePath, '/work/demo-repo')
+
+  await activeWorker.request('start.open', { target: 'claude', cwd: '/work/left-since' })
+  assert.deepEqual(
+    startCalls,
+    [['open', { target: 'claude', cwd: '/work/demo-repo' }]],
+    'the one in front now',
+  )
 
   const list = await activeWorker.request('history.list', { limit: 40, since: '30d', group: 'project' })
   assert.equal(list.ok, true)

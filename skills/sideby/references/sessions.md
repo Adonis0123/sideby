@@ -143,6 +143,15 @@ At most `opened.limit` (config `orca.openLimit`, default 3) worktrees this comma
 
 If something fails after the worktree exists, the error names the worktree folder and the line to run in its terminal; sideby never removes the worktree. Removing it later (in Orca, or `orca worktree rm`) is the user's call. Do not open terminals with `orca terminal create --command` or `orca agent launch` instead: in a worktree Orca has not shown yet, such a terminal can end up outside the tab layout (`orphaned`), where the user cannot see it. Outside Orca there is no such command: give the user the `sideby run <ref>` line to start in a terminal of their own.
 
+## Start a session in the Orca workspace the user is in
+
+For a plain new tab in the same workspace, with no task to hand over ("用 claude:work 在这里新开一个会话", "open a new Codex tab here"):
+
+1. `sideby orca open --here --dry-run --json` lists, for every AI sideby can rank (not pi: start that with `sideby orca open <pi account> --here`), what each account has left (`accounts[].leftPercent`), which one Auto would start (`auto`) and why (`auto.why`: `expiring` means its quota resets within a day, so it goes first; `most-room`; `tight`, all are nearly used up). Accounts of one login are one row (`sharedWith`). Use it too when the user asks why new sessions keep going to one account.
+2. `sideby orca open <account|family> --here --json` starts it: a terminal tab, or a Chat for Antigravity unless the user chose terminals (`sideby orca surface`). It switches Orca to the new tab, so run it only when the user asked. Answer with `accountLabel`.
+
+It takes no `--brief`; to hand a task over, use `--name` as above. The user has the same thing in Orca: the button at the top of the sideby Sessions sidebar opens the New AI session menu.
+
 ## A link that starts an agent in Orca
 
 When something else (a reminder card, a report) should offer a button that starts an agent in an Orca worktree with a prompt, make an Orca Launch Link:

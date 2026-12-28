@@ -8437,6 +8437,86 @@ async function readOrcaChatIdsStdin(): Promise<{ ids: string[]; titles?: Record<
   return titles ? { ids: ids as string[], titles } : { ids: ids as string[] }
 }
 
+/** Why Auto chose an Account, for `orca open --here --dry-run` (ADR-0153). */
+const START_WHY = {
+  expiring: 'its quota resets within a day, so it goes first',
+  'most-room': 'the most room per session',
+  tight: 'every account is nearly used up; this one has the most left',
+  'others-full': 'no quota data for it yet; the others are used up',
+  'no-quota-data': 'no quota data yet',
+} as const
+
+/**
+ * `sideby orca open <account|family> --here` (ADR-0153): a new session in the Orca workspace of this folder. Without a
+ * target, `--dry-run` lists what each AI would start, as the picker in Orca shows it.
+ */
+async function cmdOrcaOpenHere(
+  a: ParsedArgs,
+  io: Io,
+  target: string | undefined,
+  extra: string[],
+): Promise<number> {
+  const repoFlag = a.flags.get('repo')
+  const dry = a.flags.has('dry-run')
+  if (
+    extra.length ||
+    (!target && !dry) ||
+    repoFlag === true ||
+    [...a.flags.keys()].some((f) => !['here', 'repo', 'dry-run', 'json'].includes(f))
+  )
+    throw new UsageError(
+      'usage: sideby orca open <account|family> --here [--repo <folder>] [--dry-run] [--json]\n' +
+        '       sideby orca open --here --dry-run [--json]',
+    )
+  const { startChoices, startInOrca } = await import('../core/orca-start.ts')
+  const { accountLabels } = await import('../core/live-sessions.ts')
+  const rt = await createRuntime()
+  if (dry) {
+    const { families } = await startChoices(rt)
+    const family = target && (rt.families.has(target) ? target : rt.pickCommandFamily(target))
+    const ref = target && !family ? (await rt.resolve(target)).ref : undefined
+    const label = ref && (accountLabels(rt, await rt.accounts()).get(ref) ?? ref)
+    const shown = families.flatMap((f) => {
+      if (family && f.family !== family) return []
+      const accounts = ref
+        ? f.accounts.filter((x) => x.ref === ref || x.sharedWith?.includes(label!))
+        : f.accounts
+      return accounts.length ? [{ ...f, accounts }] : []
+    })
+    if (a.flags.has('json')) {
+      json(io, { schemaVersion: 1, dryRun: true, families: shown })
+      return 0
+    }
+    if (!shown.length) io.out('No account to show here; `sideby list` shows every account.')
+    for (const f of shown) {
+      io.out(
+        `${c.bold(f.title)}  ${f.auto ? `auto: ${f.auto.label} (${START_WHY[f.auto.why]})` : 'auto: none can start now'}`,
+      )
+      for (const x of f.accounts) {
+        const left = x.leftPercent === undefined ? x.state : `${x.leftPercent}% left`
+        const notes = [
+          x.state === 'api' ? 'pay per use' : x.command ? `signed out; run \`${x.command}\`` : left,
+          ...(x.running ? [`${x.running} running`] : []),
+          ...(x.sharedWith ? [`same login as ${x.sharedWith.join(', ')}`] : []),
+        ]
+        io.out(`  ${x.label}  ${c.dim(notes.join(', '))}`)
+      }
+    }
+    return 0
+  }
+  const out = await startInOrca(rt, {
+    target: target!,
+    cwd: resolve(typeof repoFlag === 'string' ? repoFlag : process.cwd()),
+  })
+  if (!out.ok)
+    throw new UserError(`${out.detail}${out.command ? ` Run this yourself: ${out.command}` : ''}`, {
+      code: out.reason,
+    })
+  if (a.flags.has('json')) json(io, { schemaVersion: 1, dryRun: false, ...out })
+  else io.out(c.green(`Started ${out.accountLabel} in a new Orca ${out.opened === 'chat' ? 'Chat' : 'tab'}.`))
+  return 0
+}
+
 /** `sideby orca open` (ADR-0111, spec §3.53): a session of one Account, or of a Family's pick, in a new Orca worktree. */
 async function cmdOrcaOpen(
   a: ParsedArgs,
@@ -8449,6 +8529,7 @@ async function cmdOrcaOpen(
   const briefFlag = a.flags.get('brief')
   const titleFlag = a.flags.get('title')
   const branchFlag = a.flags.get('branch')
+  if (a.flags.has('here')) return cmdOrcaOpenHere(a, io, target, extra)
   if (
     !target ||
     extra.length ||
@@ -8461,7 +8542,8 @@ async function cmdOrcaOpen(
     a.flags.has('ids-stdin')
   )
     throw new UsageError(
-      'usage: sideby orca open <account|family> --name <worktree> [--title <text>] [--branch <name>] [--repo <folder>] [--brief <file>] [--dry-run] [--json]',
+      'usage: sideby orca open <account|family> --name <worktree> [--title <text>] [--branch <name>] [--repo <folder>] [--brief <file>] [--dry-run] [--json]\n' +
+        '       sideby orca open <account|family> --here [--repo <folder>] [--dry-run] [--json]',
     )
   const [
     { askLauncher, launcherProblem, quote, safePath },

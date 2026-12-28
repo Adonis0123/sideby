@@ -34,6 +34,7 @@ import type { ProcessInfo } from './live-sessions-procs.ts'
 import { systemDeps } from './live-sessions-procs.ts'
 import { sendMessage } from './messages.ts'
 import { launchBlankAgyInOrcaChat } from './orca-chat-launch.ts'
+import { startChoices, startInOrca } from './orca-start.ts'
 import { orcaPanes, orcaTerminals } from './orca-terminals.ts'
 import { tildify } from './paths.ts'
 import type { ProjectCategories } from './project-categories.ts'
@@ -108,6 +109,7 @@ export interface BridgeHandlerOptions {
   emit?: (ev: BridgeEvent) => void
   ensurePanelUrl?: (rt: Runtime) => Promise<string>
   launchBlankChat?: typeof launchBlankAgyInOrcaChat
+  startInOrca?: typeof startInOrca
   quotaRefreshCooldownMs?: number
   now?: () => number
   askSide?: typeof askSide
@@ -341,8 +343,55 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
   /** ADR-0136: the listing the panel last got, which a click on one of its rows refers to. */
   let shown: SeenSessions | undefined
   let activeToolScan: { job: string; ctrl: AbortController } | null = null
-  let lastAgyQuotaRefreshAt = 0
-  let agyQuotaRefreshInFlight: Promise<void> | null = null
+  const quotaAskedAt = new Map<string, number>()
+  const quotaAsking = new Map<string, Promise<void>>()
+  // WHY: this program runs for days; a quota check or an account turned off since must hold for the next ask and start.
+  // One at a time, so an older read never undoes a newer one; a config that cannot be read stops what asked for it.
+  let configTurn: Promise<unknown> = Promise.resolve()
+  const freshConfig = (rt: Runtime): Promise<void> => {
+    const turn = configTurn.then(async () => {
+      if (!rt.paths?.configFile) return
+      const { loadConfig } = await import('./config.ts')
+      const { quota, disabled, aliases, orca, handoff, agy } = await loadConfig(rt.paths.configFile)
+      Object.assign(rt.config, { quota, disabled, aliases, orca, handoff, agy })
+    })
+    configTurn = turn.catch(() => {})
+    return turn
+  }
+  let quotaLife = 0
+  const refreshFamilyQuota = async (
+    rt: Runtime,
+    family: string,
+  ): Promise<{ cooledDown: boolean; at?: string; retryAfterMs?: number }> => {
+    const nowFn = opts.now ?? Date.now
+    const cooldownMs = opts.quotaRefreshCooldownMs ?? ORCA_QUOTA_REFRESH_COOLDOWN_MS
+    const life = quotaLife
+    await freshConfig(rt)
+    if (life !== quotaLife) return { cooledDown: true }
+    if (rt.config.quota?.check?.[family] === false || inCi(rt.env)) return { cooledDown: true }
+    const last = quotaAskedAt.get(family)
+    const since = last === undefined ? Number.POSITIVE_INFINITY : nowFn() - last
+    if (since < cooldownMs)
+      return {
+        cooledDown: true,
+        at: new Date(last!).toISOString(),
+        retryAfterMs: Math.max(0, cooldownMs - since),
+      }
+    let asking = quotaAsking.get(family)
+    if (!asking) {
+      const ask: Promise<void> = (async () => {
+        const own = (await rt.accounts()).filter((a) => a.family === family)
+        if (own.length) await rt.refreshQuota(own)
+        if (quotaAsking.get(family) === ask) quotaAskedAt.set(family, nowFn())
+      })().finally(() => {
+        if (quotaAsking.get(family) === ask) quotaAsking.delete(family)
+      })
+      asking = ask
+      quotaAsking.set(family, ask)
+    }
+    await asking
+    return { cooledDown: false, at: new Date(quotaAskedAt.get(family) ?? nowFn()).toISOString() }
+  }
 
   function recordLive(listed: LiveSessionsResult): Set<string> {
     const ids = new Set<string>()
@@ -497,6 +546,8 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
     }
     const rt = await opts.getRuntime()
     const home = rt.paths.home
+    // WHY: a caller that gave up while sideby was loading may already have asked again; opening now would open two.
+    if (signal?.aborted) throw new Error('Request cancelled.')
 
     switch (method) {
       case 'meta': {
@@ -908,45 +959,56 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
       }
 
       case 'orca.refreshQuota': {
-        const nowFn = opts.now ?? Date.now
-        const cooldownMs = opts.quotaRefreshCooldownMs ?? ORCA_QUOTA_REFRESH_COOLDOWN_MS
-        const nowMs = nowFn()
-        if (rt.config.quota?.check?.agy === false || inCi(rt.env)) {
-          const orcaChat = await rt.orcaResolveChats([])
-          return {
-            ok: true,
-            orcaChat,
-            refreshedAt: orcaChat.quotaUpdatedAt ?? new Date(nowMs).toISOString(),
-            cooledDown: true,
-          }
-        }
-        if (lastAgyQuotaRefreshAt > 0 && nowMs - lastAgyQuotaRefreshAt < cooldownMs) {
-          const orcaChat = await rt.orcaResolveChats([])
-          return {
-            ok: true,
-            orcaChat,
-            refreshedAt: new Date(lastAgyQuotaRefreshAt).toISOString(),
-            cooledDown: true,
-            retryAfterMs: Math.max(0, cooldownMs - (nowMs - lastAgyQuotaRefreshAt)),
-          }
-        }
-        if (!agyQuotaRefreshInFlight) {
-          agyQuotaRefreshInFlight = (async () => {
-            const agyAccounts = (await rt.accounts()).filter((a) => a.family === 'agy')
-            if (agyAccounts.length) await rt.refreshQuota(agyAccounts)
-            lastAgyQuotaRefreshAt = nowFn()
-          })().finally(() => {
-            agyQuotaRefreshInFlight = null
-          })
-        }
-        await agyQuotaRefreshInFlight
+        const asked = await refreshFamilyQuota(rt, 'agy')
         const orcaChat = await rt.orcaResolveChats([])
         return {
           ok: true,
           orcaChat,
-          refreshedAt: new Date(lastAgyQuotaRefreshAt || nowFn()).toISOString(),
-          cooledDown: false,
+          refreshedAt:
+            asked.at ?? orcaChat.quotaUpdatedAt ?? new Date((opts.now ?? Date.now)()).toISOString(),
+          cooledDown: asked.cooledDown,
+          ...(asked.retryAfterMs !== undefined ? { retryAfterMs: asked.retryAfterMs } : {}),
         }
+      }
+
+      case 'start.choices':
+        await freshConfig(rt)
+        return startChoices(rt)
+
+      case 'start.open': {
+        const target = str(params, 'target')
+        const cwd = str(params, 'cwd')
+        if (!target) throw new Error('"target" is required')
+        if (!cwd)
+          return {
+            ok: false,
+            reason: 'no-workspace',
+            detail: 'Open a workspace in Orca first, then try again.',
+          }
+        await freshConfig(rt)
+        const r = await (opts.startInOrca ?? startInOrca)(rt, {
+          target,
+          cwd: untildify(cwd, home),
+          ...(params.folder === true ? { folder: true } : {}),
+          ...(signal ? { signal } : {}),
+        })
+        // WHY: the recovery command holds local paths and a one-time task id, which the isolated panel never gets.
+        return r.ok ? r : { ok: false, reason: r.reason, detail: r.detail }
+      }
+
+      case 'start.signIn': {
+        const account = str(params, 'account')
+        if (!account) throw new Error('"account" is required')
+        const { openLoginInTerminal } = await import('./ask.ts')
+        const r = await openLoginInTerminal(rt, account)
+        return r.opened ? { ok: true } : { ok: false, reason: r.reason, detail: r.detail }
+      }
+
+      case 'start.refresh': {
+        const family = str(params, 'family')
+        if (!family || !rt.families.has(family)) throw new Error('"family" must name an AI sideby knows')
+        const asked = await refreshFamilyQuota(rt, family)
+        return { ...(await startChoices(rt)), cooledDown: asked.cooledDown }
       }
 
       case 'sessions.restart': {
@@ -1082,8 +1144,9 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
     closeSide()
     catCache = null
     liveCache = { at: 0, ids: new Set() }
-    lastAgyQuotaRefreshAt = 0
-    agyQuotaRefreshInFlight = null
+    quotaLife++
+    quotaAskedAt.clear()
+    quotaAsking.clear()
   }
 
   return { handle, warm, close, env }

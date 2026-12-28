@@ -828,6 +828,7 @@ Exit: 0 shown, unchanged or written; 1 unknown family; 10 change shown and waits
        sideby orca tag <chat-id> [--yes] [--json]
        sideby orca chats --ids-stdin [--json]
        sideby orca open <account|family> --name <worktree> [--title <text>] [--branch <name>] [--repo <folder>] [--brief <file>] [--dry-run] [--json]
+       sideby orca open <account|family> --here [--repo <folder>] [--dry-run] [--json]
        sideby orca launch-link --repo <folder> --prompt-file <file> [--agent claude] [--title <text>] [--ttl-days 7] [--json]
        sideby orca launch-link --switch-terminal <term_handle> [--title <text>] [--ttl-days 7] [--json]
 
@@ -850,6 +851,10 @@ Manage Antigravity CLI (agy) account routing and labels for Orca Chats, and open
                       pick, in its first terminal. --title <text> sets the worktree's display name in Orca first, so
                       the tab shows it. --branch <name> picks the git branch (Orca's default otherwise). --brief <file> makes "Read <file> and follow it." (and to answer in the user's language) the first message.
                       --dry-run checks everything and shows the command without creating anything.
+  open <account|family> --here
+                      Start the account, or the one sideby would pick for the family, in a new tab of the Orca workspace
+                      this folder (or --repo) is in; agy opens as a Chat unless \`surface\` is terminal. --dry-run opens
+                      nothing and lists each account's room, and works without an account to list every AI.
   launch-link --repo <folder> --prompt-file <file>
                       Register a launch and print a link to it, for a chat card's button. Opening the link shows
                       a confirmation page in the Panel; its button starts the agent (--agent: claude, codex, grok, pi
@@ -926,7 +931,7 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
   app: { flags: ['json'], valued: ['url'] },
   desktop: { flags: ['json', 'remove', 'yes'] },
   orca: {
-    flags: ['json', 'yes', 'ids-stdin', 'dry-run'],
+    flags: ['json', 'yes', 'ids-stdin', 'dry-run', 'here'],
     valued: [
       'approve',
       'name',

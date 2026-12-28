@@ -385,7 +385,41 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
         }),
         { platform: 'linux', wslDistro: 'Ubuntu', cwd: '/tmp/work/app/sub', preferCwd: true },
       )
-      assert.deepEqual(nativeResolved, { selector: 'id:wsl-1::/tmp/work/app', fallback: false })
+      assert.deepEqual(nativeResolved, {
+        selector: 'id:wsl-1::/tmp/work/app',
+        fallback: false,
+        path: '/tmp/work/app',
+      })
+      // ADR-0153: a start in one folder takes the worktree that holds it, listed under its Windows path or not at all.
+      const exactIn = (cwd: string) =>
+        resolveOrcaWorktree(
+          h.path('.orca/cli/bin/orca'),
+          async (_file, args) => ({
+            code: args[0] === 'worktree' && !args.includes('--environment') ? 0 : 1,
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                worktrees: [
+                  ...wslWorktrees,
+                  {
+                    id: 'unc-1',
+                    path: '\\\\wsl.localhost\\Ubuntu\\srv\\demo',
+                    hostId: 'local',
+                    lastActivityAt: 1,
+                  },
+                ],
+              },
+            }),
+            stderr: '',
+          }),
+          { platform: 'linux', wslDistro: 'Ubuntu', cwd, preferCwd: true, exact: true },
+        )
+      assert.deepEqual(await exactIn('/srv/demo/sub'), {
+        selector: 'id:unc-1',
+        fallback: false,
+        path: '/srv/demo',
+      })
+      assert.equal(await exactIn('/srv/elsewhere'), null)
 
       const wslEnvCalls: string[][] = []
       const wslEnvExec = async (file: string, args: readonly string[]) => {

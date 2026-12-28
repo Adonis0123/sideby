@@ -181,6 +181,7 @@ test('orca-bridge strips orcaSessionId on orca.launchChat and enforces cooldown 
   })) as Record<string, unknown>
   assert.equal(launched.ok, true)
   assert.equal(launched.account, 'agy:002')
+  await assert.rejects(bridge.handle('orca.launchChat', {}, AbortSignal.abort()), /cancelled/)
   assert.equal(launched.worktreeName, 'demo')
   assert.equal(launched.workspaceLabel, 'demo')
   assert.equal('orcaSessionId' in launched, false)

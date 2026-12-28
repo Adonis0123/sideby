@@ -305,6 +305,8 @@ export function askRunCommand(
   return `${quote(launcher.node)} ${quote(launcher.entry)} ask --run '${taskId}' --state-dir ${quote(stateDir)}`
 }
 
+const NO_ORCA_WORKSPACE = 'Orca has no workspace open for this folder; open it in Orca first, then try again.'
+
 export interface TerminalLaunchOptions {
   cwd: string
   command: string
@@ -319,6 +321,9 @@ export interface TerminalLaunchOptions {
   orcaWorktree?: string
   orcaEnvironment?: string
   orcaWslShell?: boolean
+  /** ADR-0153: fail when Orca has no workspace for `cwd`, instead of opening in the one used last. */
+  orcaExact?: boolean
+  signal?: AbortSignal
 }
 
 export interface TerminalCommand {
@@ -565,7 +570,9 @@ export async function openTerminal(
       wslDistro: opts.wslDistro,
       cwd: opts.cwd,
       preferCwd: true,
+      ...(opts.orcaExact ? { exact: true } : {}),
     })
+    if (!resolved && opts.orcaExact) return { ok: false, reason: 'failed', detail: NO_ORCA_WORKSPACE }
     if (!resolved)
       return {
         ok: false,
@@ -582,11 +589,20 @@ export async function openTerminal(
   }
   try {
     let launch = launchArgs(id, { ...opts, ...installed })
+    if (opts.signal?.aborted)
+      return { ok: false, reason: 'failed', detail: 'Cancelled before anything opened; try again.' }
     let result = await exec(launch.file, launch.args)
     // WHY: when invoked from a background daemon (cwd outside any Orca workspace), `--worktree active` fails with
     // `selector_not_found`; retry once against the most recently active non-archived macOS worktree.
-    const gone = /selector_not_found/.test(`${result.stdout}${result.stderr}`)
-    if (result.code !== 0 && id === 'orca' && platform === 'darwin' && (!opts.orcaWorktree || gone)) {
+    const gone = result.code !== 0 && /selector_not_found/.test(`${result.stdout}${result.stderr}`)
+    if (gone && opts.orcaExact) return { ok: false, reason: 'failed', detail: NO_ORCA_WORKSPACE }
+    if (
+      result.code !== 0 &&
+      id === 'orca' &&
+      platform === 'darwin' &&
+      !opts.orcaExact &&
+      (!opts.orcaWorktree || gone)
+    ) {
       const fallbackWt = await orcaMacWorktree(installed?.executable ?? 'orca', exec)
       if (fallbackWt) {
         launch = launchArgs(id, { ...opts, ...installed, orcaWorktree: fallbackWt })
@@ -680,6 +696,7 @@ export interface ResolvedOrcaWslWorktree {
   environment?: string
   fallback: boolean
   posix: boolean
+  path?: string
 }
 
 interface RawOrcaWorktree {
@@ -840,7 +857,7 @@ async function findWslEnvironment(
 export async function resolveOrcaWslWorktree(
   orca: string,
   exec: DesktopDeps['exec'],
-  opts: { wslDistro?: string; cwd?: string; preferCwd?: boolean },
+  opts: { wslDistro?: string; cwd?: string; preferCwd?: boolean; exact?: boolean },
 ): Promise<ResolvedOrcaWslWorktree | null> {
   try {
     const r = await exec(orca, ['worktree', 'list', '--json'])
@@ -848,17 +865,29 @@ export async function resolveOrcaWslWorktree(
     const parsed = parseOrcaWorktreeList(r.stdout)
     if (!parsed) return null
     const directPosix = await pickLocalPosixWorktree(parsed.worktrees, opts)
-    if (directPosix) return { ...directPosix, posix: true }
-    if (!opts.wslDistro) return null
+    if (directPosix && !directPosix.fallback) return { ...directPosix, posix: true }
+    const posixFallback = directPosix && !opts.exact ? { ...directPosix, posix: true } : null
+    if (!opts.wslDistro) return posixFallback
     const prefixes = [`\\\\wsl.localhost\\${opts.wslDistro}\\`, `\\\\wsl$\\${opts.wslDistro}\\`].map((p) =>
       p.toLowerCase(),
     )
     let bestUnc: RawOrcaWorktree | undefined
+    let holds: { wt: RawOrcaWorktree; at: string } | undefined
     for (const w of parsed.worktrees) {
-      if (!prefixes.some((p) => w.path.toLowerCase().startsWith(p))) continue
+      const prefix = prefixes.find((p) => w.path.toLowerCase().startsWith(p))
+      if (!prefix) continue
+      const at = `/${w.path.slice(prefix.length).replaceAll('\\', '/').replace(/\/+$/, '')}`
+      if (
+        opts.preferCwd &&
+        (opts.cwd === at || opts.cwd?.startsWith(`${at}/`)) &&
+        at.length > (holds?.at.length ?? 0)
+      )
+        holds = { wt: w, at }
       if (!bestUnc || w.lastActivityAt > bestUnc.lastActivityAt) bestUnc = w
     }
-    if (bestUnc) {
+    if (holds) return { selector: `id:${holds.wt.id}`, fallback: false, posix: false, path: holds.at }
+    if (posixFallback) return posixFallback
+    if (bestUnc && !opts.exact) {
       return {
         selector: `id:${bestUnc.id}`,
         fallback: Boolean(opts.cwd && opts.preferCwd),
@@ -874,7 +903,9 @@ export async function resolveOrcaWslWorktree(
     const envParsed = parseOrcaWorktreeList(envRes.stdout)
     if (!envParsed) return null
     const envPosix = await pickLocalPosixWorktree(envParsed.worktrees, opts)
-    return envPosix ? { ...envPosix, environment: envId, posix: true } : null
+    return envPosix && !(opts.exact && envPosix.fallback)
+      ? { ...envPosix, environment: envId, posix: true }
+      : null
   } catch {
     return null
   }

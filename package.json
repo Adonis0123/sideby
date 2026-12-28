@@ -70,6 +70,7 @@
     "mods/orca/panel/shared.js",
     "mods/orca/panel/skills.js",
     "mods/orca/panel/sidechat.js",
+    "mods/orca/panel/start.js",
     "ai-tasks.json",
     "README.md",
     "README.zh-CN.md",

@@ -753,6 +753,17 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     example: 'sideby orca open claude --name fix-login --dry-run',
   },
   {
+    id: 'orca.open-here',
+    group: 'sessions',
+    usage: 'sideby orca open <account|family> --here [--repo <folder>] [--dry-run]',
+    help: 'start a session in a new tab of the Orca workspace this folder is in; --dry-run lists the room each account has and which one a family would start',
+    summary: {
+      en: 'Start a session in this Orca workspace',
+      zh: '在当前 Orca 工作区新开会话',
+    },
+    example: 'sideby orca open claude --here',
+  },
+  {
     id: 'orca.target',
     group: 'sessions',
     usage: 'sideby orca target [<auto|agy:<name>>] [--yes]',

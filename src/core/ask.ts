@@ -508,6 +508,7 @@ async function openTerminalTask(
   taskId: string = newTaskId(),
   surface?: OrcaSurface,
   orcaWorktree?: string,
+  orcaExact?: { signal?: AbortSignal },
 ) {
   const choices = await terminals(rt)
   const id = terminal ?? choices.guess.id
@@ -541,6 +542,7 @@ async function openTerminalTask(
         installed: choices.installed,
         platform: deps.platform,
         ...(orcaWorktree ? { orcaWorktree } : {}),
+        ...(orcaExact ? { orcaExact: true, ...orcaExact } : {}),
         // Both open from WSL into this distribution (Orca picks its worktree from it).
         ...(id === 'windows-terminal' || (id === 'orca' && deps.platform === 'linux')
           ? { wslDistro: await wslDistro(rt.env, deps.exec), shell: userInfo().shell ?? undefined }
@@ -742,10 +744,31 @@ export async function openLoginInTerminal(rt: Runtime, ref: string) {
   return openTerminalTask(rt, { kind: 'login', account: account.ref, cwd: await taskWorkDir(rt.paths) })
 }
 
-/** Starts an Account in the Preferred Terminal as `sideby run` would, in the HOME folder (spec §3.31). */
-export async function openRunInTerminal(rt: Runtime, ref: string) {
+/**
+ * Starts an Account in the Preferred Terminal as `sideby run` would, in the HOME folder (spec §3.31), or in the folder,
+ * terminal and Orca worktree given (ADR-0153).
+ */
+export async function openRunInTerminal(
+  rt: Runtime,
+  ref: string,
+  at: {
+    cwd?: string
+    terminal?: string
+    orcaWorktree?: string
+    orcaExact?: { signal?: AbortSignal }
+  } = {},
+) {
   const account = await rt.resolve(ref)
-  return openTerminalTask(rt, { kind: 'run', account: account.ref, cwd: rt.paths.home })
+  return openTerminalTask(
+    rt,
+    { kind: 'run', account: account.ref, cwd: at.cwd ?? rt.paths.home },
+    at.terminal,
+    undefined,
+    undefined,
+    undefined,
+    at.orcaWorktree,
+    at.orcaExact,
+  )
 }
 
 /** Opens a historical session in a terminal via `sideby ask --run` (`kind: 'resume'`, ADR-0098). */

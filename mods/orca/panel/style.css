@@ -471,6 +471,14 @@ button:active:not(:disabled) {
   display: inline;
 }
 
+/* ADR-0153: too narrow for a name, the button is the AI's mark; its tooltip and the menu name the account. */
+@container panel (max-width: 400px) {
+  .agy-pill-text,
+  .agy-pill.single .agy-pill-pct {
+    display: none;
+  }
+}
+
 @container panel (min-width: 560px) {
   .agy-pill {
     max-width: 224px;
@@ -2346,30 +2354,94 @@ mark {
 }
 
 .agy-head-title {
+  white-space: nowrap;
   font-size: 12px;
   font-weight: 600;
   color: var(--sb-fg);
 }
 
-.agy-alert-pill {
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 1;
-  padding: 3px 7px;
-  border-radius: 999px;
-  white-space: nowrap;
+.start-pill-logo {
+  display: inline-flex;
+  flex-shrink: 0;
 }
 
-.agy-alert-pill.warn {
-  background: var(--sb-warn-bg);
-  color: var(--sb-warn);
-  border: 1px solid var(--sb-warn-border);
+.start-tabs {
+  display: flex;
+  gap: 2px;
+  margin-left: auto;
 }
 
-.agy-alert-pill.danger {
-  background: var(--sb-err-bg);
-  color: var(--sb-err);
-  border: 1px solid var(--sb-err-border);
+.start-tab {
+  width: 26px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0.55;
+  transition:
+    background-color 140ms var(--sb-ease),
+    opacity 140ms var(--sb-ease);
+}
+
+.start-tab:hover {
+  background: var(--sb-hover);
+  opacity: 1;
+}
+
+.start-tab.on {
+  background: var(--sb-brand-soft);
+  opacity: 1;
+}
+
+.start-note {
+  min-height: 108px;
+  padding: 12px 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 10px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--sb-muted-fg);
+}
+
+.start-act {
+  flex-shrink: 0;
+}
+
+.start-api {
+  height: 30px;
+  flex-shrink: 0;
+  padding: 0 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--sb-muted-fg);
+  cursor: pointer;
+}
+
+.start-api:hover {
+  background: var(--sb-hover);
+}
+
+.start-api-mark {
+  display: inline-flex;
+  transform: rotate(-90deg);
+  transition: transform 150ms var(--sb-ease);
+}
+
+.start-api.open .start-api-mark {
+  transform: none;
 }
 
 .agy-banner {
@@ -3120,12 +3192,6 @@ mark {
 .sb-attn-pill[hidden],
 .sb-attn-dot[hidden] {
   display: none;
-}
-
-@container panel (max-width: 279px) {
-  .agy-pill {
-    display: none;
-  }
 }
 
 @container panel (max-width: 389px) {

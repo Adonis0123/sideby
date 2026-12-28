@@ -9,7 +9,7 @@ import type { Account } from '../types.ts'
 import { depsFor } from './desktop-app.ts'
 import { ownedFolder, readRegularFile, sha256, writeFileAtomic } from './fs-safe.ts'
 import { findOrcaBin, normalizeOrcaSessionId } from './orca-chat.ts'
-import { bindOrcaChatIfAbsent } from './orca-chat-bindings.ts'
+import { bindOrcaChatIfAbsent, readOrcaChatBinding } from './orca-chat-bindings.ts'
 import {
   type InstalledTerminal,
   installedTerminals,
@@ -342,7 +342,13 @@ export async function claimOrcaChatIntent(
 export async function resolveOrcaWorktree(
   orcaBin: string,
   exec: ReturnType<typeof depsFor>['exec'],
-  opts: { cwd?: string; preferCwd?: boolean; platform: NodeJS.Platform; wslDistro?: string },
+  opts: {
+    cwd?: string
+    preferCwd?: boolean
+    exact?: boolean
+    platform: NodeJS.Platform
+    wslDistro?: string
+  },
 ): Promise<{
   selector: string
   environment?: string
@@ -355,12 +361,14 @@ export async function resolveOrcaWorktree(
       ...(opts.wslDistro ? { wslDistro: opts.wslDistro } : {}),
       ...(opts.cwd ? { cwd: opts.cwd } : {}),
       ...(opts.preferCwd !== undefined ? { preferCwd: opts.preferCwd } : {}),
+      ...(opts.exact ? { exact: true } : {}),
     })
     return resolved
       ? {
           selector: resolved.selector,
           ...(resolved.environment ? { environment: resolved.environment } : {}),
           fallback: resolved.fallback,
+          ...(opts.cwd && resolved.path && !resolved.fallback ? { path: resolved.path } : {}),
         }
       : null
   }
@@ -597,6 +605,11 @@ export async function launchBlankAgyInOrcaChat(
     worktree?: string
     workspaceName?: string
     installed?: readonly InstalledTerminal[]
+    /** ADR-0153: only in the workspace of `cwd`, never in the one used last. */
+    exact?: boolean
+    /** ADR-0153: with `exact`, `cwd` is itself a folder workspace, also when a listed worktree holds it. */
+    folder?: boolean
+    signal?: AbortSignal
   } = {},
 ): Promise<OrcaBlankChatLaunchResult> {
   const deps = depsFor(rt)
@@ -712,6 +725,7 @@ export async function launchBlankAgyInOrcaChat(
   } else {
     const wt = await resolveOrcaWorktree(orcaBin, deps.exec, {
       ...(explicitCwd ? { cwd: explicitCwd, preferCwd: true } : {}),
+      ...(opts.exact ? { exact: true } : {}),
       platform,
       ...(distro ? { wslDistro: distro } : {}),
     })
@@ -719,10 +733,12 @@ export async function launchBlankAgyInOrcaChat(
       return {
         ok: false,
         reason: 'no-workspace',
-        detail: 'No Orca workspace is open; open a repository or folder workspace in Orca first.',
+        detail: opts.exact
+          ? 'Orca has no workspace open for this folder; open it in Orca first, then try again.'
+          : 'No Orca workspace is open; open a repository or folder workspace in Orca first.',
       }
     }
-    if (explicitCwd && wt.fallback && platform !== 'linux') {
+    if (explicitCwd && (wt.fallback || opts.folder) && platform !== 'linux') {
       // WHY: Folder Workspaces do not appear in `orca worktree list`; target them directly via `path:<cwd>`
       // instead of silently launching in a different repository's worktree.
       selector = `path:${explicitCwd}`
@@ -738,6 +754,8 @@ export async function launchBlankAgyInOrcaChat(
     }
   }
 
+  if (opts.signal?.aborted)
+    return { ok: false, reason: 'failed', detail: 'Cancelled before anything opened; try again.' }
   let intentPath: string | undefined
   if (status.shim.active) {
     const written = await writeOrcaBlankLaunchIntent(rt.paths.stateDir, {
@@ -748,7 +766,7 @@ export async function launchBlankAgyInOrcaChat(
     intentPath = written.path
   }
 
-  const accountLabel = chats.options.find((o) => o.ref === chosen!.ref)?.label ?? chosen.ref
+  const labelOf = (ref: string) => chats.options.find((o) => o.ref === ref)?.label ?? ref
 
   try {
     const args = [
@@ -797,8 +815,11 @@ export async function launchBlankAgyInOrcaChat(
           'Orca could not open Antigravity in Chat mode for this workspace and fell back to a terminal.',
       }
     }
+    // WHY: another new Chat may have taken the intent first, and then this one is already bound to the default account:
+    // the answer names the account that Chat really has.
+    let account = chosen.ref
     if (parsed.orcaSessionId) {
-      await bindOrcaChatIfAbsent(
+      const bound = await bindOrcaChatIfAbsent(
         rt.paths.stateDir,
         parsed.orcaSessionId,
         chosen,
@@ -809,11 +830,15 @@ export async function launchBlankAgyInOrcaChat(
           replaceIfMissingFor: agyAccounts,
         },
       ).catch(() => undefined)
+      account = bound?.ok
+        ? bound.binding.account
+        : ((await readOrcaChatBinding(rt.paths.stateDir, parsed.orcaSessionId, 'agy').catch(() => null)) ??
+          account)
     }
     return {
       ok: true,
-      account: chosen.ref,
-      accountLabel,
+      account,
+      accountLabel: labelOf(account),
       defaultMode,
       defaultLabel,
       worktree: selector,

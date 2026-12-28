@@ -2332,6 +2332,13 @@ export async function createRuntime(
 
   // The Live Sessions of each Account, for spreading picks (ADR-0083). A listing that fails counts none: the pick
   // still happens, ranked as if no Account had a Live Session.
+  let countingLive: Promise<ReadonlyMap<string, number>> | undefined
+  const sharedLiveCounts = () => {
+    countingLive ??= liveSessionCounts().finally(() => {
+      countingLive = undefined
+    })
+    return countingLive
+  }
   const liveSessionCounts = async (): Promise<ReadonlyMap<string, number>> => {
     if (opts.picks?.liveSessions) return opts.picks.liveSessions()
     try {
@@ -4629,7 +4636,8 @@ export async function createRuntime(
         now,
         record,
         async (picks) => {
-          const live = await liveSessionCounts()
+          // WHY: rankings that are only read together share one scan; a pick that is recorded counts afresh (ADR-0153).
+          const live = await (record ? liveSessionCounts() : sharedLiveCounts())
           const r = rank(live, picks)
           seen = { live, candidates: r.candidates }
           return r.result
