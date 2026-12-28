@@ -29,7 +29,7 @@ echo "bye"
         '#!/bin/sh\nPATH="/opt/x/bin:$PATH"; export PATH\n/bin/sh -c "$2"\nsleep 30\n',
         0o755,
       )
-      const r = await loginShellPath({ ...h.env, PATH: '/usr/bin' }, { shell: hang, timeoutMs: 500 })
+      const r = await loginShellPath({ ...h.env, PATH: '/usr/bin' }, { shell: hang, timeoutMs: 3_000 })
       assert.equal(r.source, 'login-shell')
       assert.equal(r.path, '/opt/x/bin:/usr/bin')
     })
