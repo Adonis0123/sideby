@@ -9,6 +9,7 @@ import { depsFor } from './desktop-app.ts'
 import { disabledLaunchError, isAccountDisabled } from './disabled.ts'
 import { UserError } from './errors.ts'
 import type { HandoffEntry, HandoffPlan, PickRecord } from './handoff.ts'
+import { shellQuote } from './leaf-util.ts'
 import { accountLabels } from './live-sessions.ts'
 import { launchBlankAgyInOrcaChat, resolveOrcaWorktree } from './orca-chat-launch.ts'
 import { choosePick, type PickChoice } from './pick-commands.ts'
@@ -46,10 +47,12 @@ export interface StartChoices {
   families: StartFamily[]
 }
 
+const spent = (e: HandoffEntry): boolean => e.state === 'full' && !(e.pressure !== null && e.pressure < 100)
+
 function stateOf(e: HandoffEntry): StartState {
   if (e.state === 'logged-out' || e.skip) return 'signed-out'
   if (e.state === 'api' || e.state === 'unknown') return e.state
-  if (e.state === 'full') return e.pressure !== null && e.pressure < 100 ? 'low' : 'full'
+  if (e.state === 'full') return spent(e) ? 'full' : 'low'
   return 'ok'
 }
 
@@ -223,7 +226,7 @@ async function usedUp(rt: Runtime, account: Account): Promise<boolean> {
     return undefined
   })
   const e = plan?.accounts.find((x) => x.ref === account.ref)
-  return e !== undefined && stateOf(e) === 'full'
+  return e !== undefined && spent(e)
 }
 
 /**
@@ -269,7 +272,7 @@ export async function startInOrca(
           ok: false,
           reason: 'account-full',
           detail: `${label(account.ref)} has used up its quota; start another account, or use Auto.`,
-          command: `sideby orca open ${account.family} --here`,
+          command: `sideby orca open ${account.family} --here --repo ${shellQuote(o.cwd)}`,
         }
     } else {
       const main = mainOf(all.filter((a) => a.family === family && !isAccountDisabled(a, dis)))

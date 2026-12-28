@@ -5654,7 +5654,8 @@ function agyParts() {
   }
 
   const launchBusy = Boolean(state.agyLaunchingKey || start.launching() || state.agyQuotaRefreshing)
-  const known = start.family('agy')
+  // WHY: a ranking that could not be read again may name an account that is used up by now.
+  const known = start.failed() ? undefined : start.family('agy')
   const folder = Boolean(state.snapshot.workspacePath)
   const runs = new Map((known?.accounts ?? []).map((a) => [a.ref, a.running]))
   let kbCursor = 0
@@ -5665,7 +5666,10 @@ function agyParts() {
     const canLaunchAuto = known
       ? Boolean(known.auto) && folder
       : Boolean(
-          info.autoTargetOpt && !info.isUnusable(info.autoTargetOpt) && !info.isLimited(info.autoTargetOpt),
+          start.legacy() &&
+            info.autoTargetOpt &&
+            !info.isUnusable(info.autoTargetOpt) &&
+            !info.isLimited(info.autoTargetOpt),
         )
     const target = known ? known.auto?.label : info.autoTargetOpt?.label || oc?.target?.resolvedLabel || ''
     autoRow = startRow(el, svgIcon, {
@@ -5698,7 +5702,7 @@ function agyParts() {
       typeof o.remainingPercent === 'number' && Number.isFinite(o.remainingPercent)
         ? Math.max(0, Math.min(100, Math.round(o.remainingPercent)))
         : null
-    const backAt = limited ? known?.accounts.find((a) => a.ref === val)?.resetsAt : null
+    const backAt = limited ? known?.accounts.find((a) => a.ref === val && a.state === 'full')?.resetsAt : null
     const resetDur = formatResetDuration(backAt || o.resetsAt)
     const resetText = resetDur ? STR.agyResetsIn(resetDur) : ''
     const showInlineReset = Boolean(resetText && (low || limited) && !unusable)
@@ -6451,11 +6455,11 @@ function wireGlobalEvents() {
     const inField = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
     if ((ev.key === '/' && !inField) || ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k')) {
       ev.preventDefault()
+      if (state.openPopover) closePopover()
       if (state.tab === 'skills') {
         skills.focusSearch()
         return
       }
-      if (state.openPopover) closePopover()
       if (state.tab) setMode(state.mode)
       if (state.readerOpen && !isWide()) {
         state.readerOpen = false

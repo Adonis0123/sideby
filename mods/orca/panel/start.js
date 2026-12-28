@@ -229,8 +229,10 @@ export function createStartView({
         // WHY: a refresh that answered meanwhile is newer than what this read found.
         if (answers !== before) return
         const first = !readAt
-        if (res?.unsupported) unsupported = true
-        else if (Array.isArray(res?.families)) {
+        if (res?.unsupported) {
+          unsupported = true
+          failed = ''
+        } else if (Array.isArray(res?.families)) {
           if (!take(res) && !first) return
         } else failed = res?.error || text.failed
         redraw()

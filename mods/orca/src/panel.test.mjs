@@ -1827,6 +1827,8 @@ test('an Antigravity Chat takes the old call only from a sideby that has no New 
   const pop = root.querySelector('.popover')
   const plus = () => [...pop.querySelectorAll('.agy-plus-btn')].find((b) => !b.disabled)
   root.querySelector('.agy-pill').click()
+  const auto = pop.querySelector('.agy-row[data-agy-val="auto"] .agy-plus-btn')
+  assert.equal(auto.disabled, true, 'Auto waits for a ranking it can name')
   plus().click()
   await flushMicrotasks()
   assert.deepEqual(calls, ['start.open'])

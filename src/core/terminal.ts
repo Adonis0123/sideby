@@ -608,6 +608,8 @@ export async function openTerminal(
     ) {
       const fallbackWt = await orcaMacWorktree(installed?.executable ?? 'orca', exec)
       if (fallbackWt) {
+        if (opts.signal?.aborted)
+          return { ok: false, reason: 'failed', detail: 'Cancelled before anything opened; try again.' }
         launch = launchArgs(id, { ...opts, ...installed, orcaWorktree: fallbackWt })
         result = await exec(launch.file, launch.args)
       }

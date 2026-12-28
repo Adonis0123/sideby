@@ -167,6 +167,7 @@ it('opens only in the workspace asked for, never after a cancel, and takes its P
     const spent = await startInOrca(await createRuntime(options), { target: 'agy:work', cwd })
     assert.equal(spent.ok, false, 'a named account that is used up does not start')
     assert.match(spent.ok ? '' : spent.detail, /used up its quota; start another account/)
+    assert.match(spent.ok ? '' : (spent.command ?? ''), /--here --repo \S/, 'the retry opens in this folder')
     assert.equal(opened.length, 2)
   })
 })
