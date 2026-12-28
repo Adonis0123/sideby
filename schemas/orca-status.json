@@ -346,7 +346,7 @@
     },
     "fillChat": {
       "type": "boolean",
-      "description": "config `orca.fillChat` (ADR-0140)."
+      "description": "config `orca.fillChat`, no longer used (ADR-0158)."
     },
     "surface": {
       "anyOf": [

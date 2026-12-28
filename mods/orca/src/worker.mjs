@@ -10,8 +10,7 @@ import { homedir } from 'node:os'
 import { basename, delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { newSkills } from '../panel/shared.js'
-import { askOrca, callText, fillChat, frontOf, lookAhead } from './front.mjs'
-import { createWinFillHelper } from './win-fill.mjs'
+import { callText, frontOf, readTabs } from './front.mjs'
 
 const STATUS_BAR_ID = 'current-session'
 const CHAT_TARGET_BAR_ID = 'chat-target'
@@ -19,7 +18,6 @@ const MAX_CHAT_BATCH = 100
 const FOLDER_KEY = 'local.sideby-sessions'
 const COPY_KEY = /^[a-z0-9][a-z0-9._-]*\.sideby-sessions$/
 const { key: PLUGIN_KEY, root: PLUGINS_ROOT } = installedAs(import.meta.url)
-const SWITCH_OFF_WAIT_MS = 400
 const MAX_PREFS_BYTES = 64 * 1024
 const PANEL_ID = 'sessions'
 const COMMAND_TIMEOUT_MS = 12_000
@@ -55,8 +53,6 @@ const MAX_LABEL_LEN = 64
 const VALID_STATUSES = new Set(['needs-you', 'busy', 'idle', 'sleeping', 'unknown'])
 const VALID_QUOTA_STATES = new Set(['ok', 'low', 'limited', 'signed-out', 'disabled', 'unknown'])
 const OPEN_PICKER_TTL_MS = 5_000
-// WHY: Orca's helper answers a click at once only when it sees a change 60 to 110 ms after it; measured, ADR-0142.
-const TICK_MS = [45, 110]
 const GENERIC_ORCA_TITLE = /^antigravity\s+chat$/i
 const ORCA_SESSION_PREFIX = 'orca_session_id:'
 
@@ -179,14 +175,6 @@ function cwdFromWorktreeId(worktreeId) {
   return ''
 }
 
-function wslWorktreeSelector(worktreeId) {
-  if (typeof worktreeId !== 'string') return ''
-  const sep = worktreeId.indexOf('::')
-  if (sep < 0) return worktreeId
-  const unc = parseWslUnc(worktreeId.slice(sep + 2))
-  return unc ? `${worktreeId.slice(0, sep + 2)}${unc.linuxPath}` : worktreeId
-}
-
 export function parsePaneKey(paneKey) {
   if (typeof paneKey !== 'string') return null
   const i = paneKey.lastIndexOf(':')
@@ -194,12 +182,6 @@ export function parsePaneKey(paneKey) {
   const tabId = paneKey.slice(0, i).trim()
   const leafId = paneKey.slice(i + 1).trim()
   return tabId && leafId ? { tabId, leafId } : null
-}
-
-export function runtimeExecutionHostId(environmentId) {
-  return typeof environmentId === 'string' && environmentId
-    ? `runtime:${encodeURIComponent(environmentId)}`
-    : ''
 }
 
 function revealTargetFor(agent) {
@@ -1262,6 +1244,13 @@ async function defaultReadSessions(signal) {
   })
 }
 
+// ADR-0158: Orca's plugin API reads what a terminal printed, not the screen it shows, and a call may be typed only where
+// the screen shows an AI's input (ADR-0139). So the screen comes from Orca's documented CLI command.
+const defaultReadScreen = (terminal, signal) =>
+  orcaResult(['terminal', 'read', '--terminal', terminal, '--screen'], 'terminal', signal)
+
+const defaultListPlugins = (signal) => orcaList(['plugin', 'list'], 'plugins', signal)
+
 // WHY: null when Orca did not answer; an empty list says that no chat is open (ADR-0133).
 async function defaultReadOrcaCliAgents(signal) {
   const wslEnv = await resolveWslOrcaEnv(signal)
@@ -1269,7 +1258,13 @@ async function defaultReadOrcaCliAgents(signal) {
   return orcaList(args, 'agents', signal)
 }
 
-function orcaList(args, key, signal) {
+const orcaList = async (args, key, signal) => {
+  const list = await orcaResult(args, key, signal)
+  return Array.isArray(list) ? list : null
+}
+
+/** One field of what an Orca CLI command answers; null when it gives none. */
+function orcaResult(args, key, signal) {
   const bins = orcaBins()
   const tryBin = (idx) => {
     if (idx >= bins.length) return Promise.resolve(null)
@@ -1291,7 +1286,7 @@ function orcaList(args, key, signal) {
           preferredOrcaBin = bins[idx]
           try {
             const parsed = JSON.parse(String(stdout ?? ''))
-            resolve(Array.isArray(parsed?.result?.[key]) ? parsed.result[key] : null)
+            resolve(parsed?.result?.[key] ?? null)
           } catch {
             resolve(null)
           }
@@ -1653,10 +1648,8 @@ async function bridgeSetOrcaTarget(value, signal) {
   return defaultSetOrcaTarget(value, signal)
 }
 
-const bridgeReadFillChat = (signal) => bridgeClient.call('orca.fillChat', {}, { signal })
 const bridgeSetWorkflow = (params, signal) => bridgeSkills('skills.workflow', params, signal, 5_000)
 const bridgeSetManual = (params, signal) => bridgeSkills('skills.manual', params, signal, 5_000)
-const bridgeSetFillChat = (enabled, signal) => bridgeClient.call('orca.fillChat', { enabled }, { signal })
 async function bridgeSetOrcaAutoTag(enabled, signal) {
   const b = await bridgeClient.call('orca.autoTag', { enabled: Boolean(enabled) }, { signal })
   if (b.ok || (!b.bridgeError && !b.unsupported)) return b
@@ -1967,8 +1960,6 @@ async function defaultCopyText(text) {
 }
 
 async function defaultOpenPanel() {
-  // WHY: starting the CLI for it takes about 150 ms.
-  if (await askOrca('plugins.open', { pluginKey: PLUGIN_KEY, panelId: PANEL_ID })) return true
   const bins = orcaBins()
   const tryBin = (idx) => {
     if (idx >= bins.length) return Promise.resolve(false)
@@ -1992,72 +1983,42 @@ async function defaultOpenPanel() {
   return tryBin(0)
 }
 
-export async function revealWslTarget(target, reveal, wslInfo, ask = askOrca) {
-  const executionHostId = runtimeExecutionHostId(wslInfo?.id)
-  if (!executionHostId || !wslInfo?.name) return false
-  const tryReveal = async (rev) => {
-    if (!rev?.worktreeId || !rev?.tabId) return false
-    const res = await ask('terminal.reveal', {
-      worktreeId: rev.worktreeId,
-      tabId: rev.tabId,
-      ...(rev.leafId ? { leafId: rev.leafId } : {}),
-      executionHostId,
-    })
-    return res?.reveal?.navigated === true
-  }
-  if (await tryReveal(reveal)) return true
-  if (target.kind === 'tab' && target.handle) {
-    const shown = await ask('terminal.show', { terminal: target.handle }, undefined, wslInfo.name)
-    const t = shown?.terminal
-    if (t?.worktreeId && t?.tabId) {
-      return tryReveal({
-        worktreeId: t.worktreeId,
-        tabId: t.tabId,
-        ...(t.leafId ? { leafId: t.leafId } : {}),
-      })
-    }
-    return false
-  }
-  if (target.kind === 'chat' && target.chat) {
-    const listed = await ask('agent.list', {}, undefined, wslInfo.name)
-    const match = (listed?.agents ?? []).find((a) => stripOrcaPrefix(a?.orcaSessionId) === target.chat)
-    return tryReveal(revealTargetFor(match))
-  }
-  if (target.kind === 'workspace' && target.path) {
-    const want = normalizePath(target.path)
-    const listed = await ask('agent.list', {}, undefined, wslInfo.name)
-    const match = (listed?.agents ?? []).find(
-      (a) => normalizePath(cwdFromWorktreeId(a?.worktreeId)) === want && revealTargetFor(a),
-    )
-    if (await tryReveal(revealTargetFor(match))) return true
-    const terms = await ask(
-      'terminal.list',
-      { worktree: `path:${target.path}`, limit: 20 },
-      undefined,
-      wslInfo.name,
-    )
-    const list = Array.isArray(terms?.terminals) ? terms.terminals : []
-    const pick =
-      list.find((t) => t?.connected && t?.worktreeId && t?.tabId) ??
-      list.find((t) => t?.worktreeId && t?.tabId)
-    if (pick) {
-      return tryReveal({
-        worktreeId: pick.worktreeId,
-        tabId: pick.tabId,
-        ...(pick.leafId ? { leafId: pick.leafId } : {}),
-      })
-    }
-  }
-  return false
+/** Orca's plugin API as the running worker holds it; null for a call that was refused or got no answer. */
+let hostCall = async () => null
+
+/**
+ * ADR-0158: shows the workspace of a session that runs in WSL. Orca's own CLI cannot: it asks the Orca inside WSL, which
+ * has no window. A folder listed for both sides is opened on the WSL one.
+ */
+export async function showWslWorkspace(target, reveal, call, distro = activeWslDistro) {
+  const listed = (await call('workspace.list', { includeStatus: false }))?.workspaces
+  const path = normalizePath(target.path || cwdFromWorktreeId(reveal?.worktreeId))
+  const here = (Array.isArray(listed) ? listed : []).filter(
+    (w) =>
+      isMatchingHost(w?.hostId, distro) &&
+      (w.id === reveal?.worktreeId || (path && normalizePath(w.path) === path)),
+  )
+  const at = here.find((w) => w.hostId && w.hostId !== 'local') ?? here[0]
+  return at ? (await call('workspace.open', { workspaceId: at.id }))?.opened === true : false
+}
+
+async function defaultOpenInOrca(target, reveal) {
+  const wslInfo = await resolveWslOrcaInfo()
+  if (!wslInfo) return openWithCli(target)
+  const showWorkspace = () => showWslWorkspace(target, reveal, hostCall)
+  if (target.kind === 'workspace')
+    return (await showWorkspace()) ? { ok: true } : openWithCli(target, wslInfo)
+  if (target.kind === 'tab' && (await hostCall('terminal.focus', { terminalId: target.handle }))?.focused)
+    return { ok: true }
+  const res = await openWithCli(target, wslInfo)
+  if (res.ok || res.gone) return res
+  // WHY: the kind says that only the workspace is in front, so no reply in the tab counts as read.
+  return (await showWorkspace()) ? { ok: true, kind: 'workspace' } : res
 }
 
 // WHY: the worker runs the Orca CLI with the handle it already holds instead of `sideby sessions open`, so a click
 // does not wait for sideby to list every session again; the result is the same command the CLI runs (ADR-0113).
-async function defaultOpenInOrca(target, reveal) {
-  const wslInfo = await resolveWslOrcaInfo()
-  if (wslInfo && (target.kind !== 'chat' || reveal)) {
-    if (await revealWslTarget(target, reveal, wslInfo, deps.askOrca)) return { ok: true }
-  }
+function openWithCli(target, wslInfo) {
   const wslEnv = wslInfo?.name ?? ''
   const envArgs = wslEnv ? ['--environment', wslEnv] : []
   const args =
@@ -2074,7 +2035,7 @@ async function defaultOpenInOrca(target, reveal) {
         bins[idx],
         args,
         { timeout: OPEN_SESSION_TIMEOUT_MS, maxBuffer: 256 * 1024 },
-        async (err, stdout) => {
+        (err, stdout) => {
           let parsed = null
           try {
             parsed = JSON.parse(String(stdout ?? ''))
@@ -2082,8 +2043,7 @@ async function defaultOpenInOrca(target, reveal) {
           if (parsed?.ok === true && !err) {
             preferredOrcaBin = bins[idx]
             if (wslInfo && target.kind === 'chat') {
-              const revealed = await revealWslTarget(target, null, wslInfo, deps.askOrca)
-              resolve({ ok: revealed || parsed?.result?.focused === true, gone: false })
+              resolve({ ok: parsed?.result?.focused === true, gone: false })
               return
             }
             if (target.kind === 'workspace' && parsed?.result?.hostWindow === 'none') {
@@ -2128,7 +2088,6 @@ const SKILL_CALL = /^(?:\/skill:|[/$])[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 const USAGE_WAIT_MS = 1_000
 /** WHY: what the user sees and types moves on, so a call that takes longer is only copied. */
 const LATE_MS = 2_000
-const AHEAD_MS = 4_000
 const MAX_SKILL_FOLDERS = 20
 const RECENT_SKILLS = 6
 async function isRunning(pid) {
@@ -2206,17 +2165,15 @@ let deps = {
   skillChips: bridgeSkillChips,
   sendSkill: bridgeSendSkill,
   addSkill: bridgeAddSkill,
-  askOrca,
-  winFill: undefined,
-  resolveWslEnv: resolveWslOrcaEnv,
+  readTabs,
+  readScreen: defaultReadScreen,
+  listPlugins: defaultListPlugins,
   skillTyped: bridgeSkillTyped,
   side: bridgeSide,
   readOrcaCliAgents: defaultReadOrcaCliAgents,
   readOrcaChats: bridgeReadOrcaChats,
   setOrcaTarget: bridgeSetOrcaTarget,
   setOrcaAutoTag: bridgeSetOrcaAutoTag,
-  readFillChat: bridgeReadFillChat,
-  setFillChat: bridgeSetFillChat,
   setWorkflow: bridgeSetWorkflow,
   setManual: bridgeSetManual,
   platform: process.platform,
@@ -2248,7 +2205,6 @@ let deps = {
   closeBridge: bridgeClient.close,
   retryBridge: bridgeClient.again,
   otherCopy,
-  pluginKey: PLUGIN_KEY,
   readPrefs: defaultReadPrefs,
   writePrefs: defaultWritePrefs,
   pollIntervalMs: DEFAULT_POLL_MS,
@@ -2293,25 +2249,14 @@ function otherCopy(key = PLUGIN_KEY, root = PLUGINS_ROOT) {
   }
 }
 
-// WHY: ADR-0152. Two copies claim one shortcut, and Orca then stops both, so the folder copy is switched off (never
-// removed). `off` is a catalog copy the user switched off, beside which the folder copy goes on.
-let otherIsOff = false
-let settledAt = 0
-const SETTLE_AGAIN_MS = 5 * 60_000
-const switchOffFolderCopy = () =>
-  deps.askOrca('plugins.setEnabled', { pluginKey: FOLDER_KEY, enabled: false })
-
-async function settleCopies() {
-  settledAt = Date.now()
+// ADR-0152, ADR-0158: whether the other copy is switched on too. The plugin changes no plugin's state; the panel says
+// which copy to switch off.
+const COPIES_AGAIN_MS = 5 * 60_000
+async function bothCopiesOn(signal) {
   const other = deps.otherCopy()
-  if (!other) {
-    otherIsOff = false
-    return
-  }
-  const list = await deps.askOrca('plugins.list', {})
-  const status = Array.isArray(list) ? list.find((p) => p?.pluginKey === other)?.status : undefined
-  if (status) otherIsOff = status === 'disabled'
-  if (status === 'running' || status === 'idle') await switchOffFolderCopy()
+  const list = other ? await deps.listPlugins(signal).catch(() => null) : null
+  const status = list?.find((p) => p?.pluginKey === other)?.status
+  return status === 'running' || status === 'idle'
 }
 
 // ADR-0152: Orca keeps a panel's storage per copy and deletes it with the copy, so the view choices also stay here.
@@ -2355,17 +2300,15 @@ export function setWorkerDepsForTest(overrides) {
     skillChips: overrides?.skillChips ?? (overrides ? async () => ({ ok: false }) : bridgeSkillChips),
     sendSkill: overrides?.sendSkill ?? bridgeSendSkill,
     addSkill: overrides?.addSkill ?? bridgeAddSkill,
-    askOrca: overrides?.askOrca ?? (overrides ? async () => null : askOrca),
-    winFill: overrides ? (overrides.winFill ?? null) : undefined,
-    resolveWslEnv: overrides?.resolveWslEnv ?? (overrides ? async () => '' : resolveWslOrcaEnv),
+    readTabs: overrides?.readTabs ?? (overrides ? async () => null : readTabs),
+    readScreen: overrides?.readScreen ?? (overrides ? async () => null : defaultReadScreen),
+    listPlugins: overrides?.listPlugins ?? (overrides ? async () => null : defaultListPlugins),
     skillTyped: overrides?.skillTyped ?? (overrides ? async () => null : bridgeSkillTyped),
     side: overrides?.side ?? bridgeSide,
     readOrcaCliAgents: overrides?.readOrcaCliAgents ?? defaultReadOrcaCliAgents,
     readOrcaChats: overrides?.readOrcaChats ?? bridgeReadOrcaChats,
     setOrcaTarget: overrides?.setOrcaTarget ?? bridgeSetOrcaTarget,
     setOrcaAutoTag: overrides?.setOrcaAutoTag ?? bridgeSetOrcaAutoTag,
-    readFillChat: overrides?.readFillChat ?? bridgeReadFillChat,
-    setFillChat: overrides?.setFillChat ?? bridgeSetFillChat,
     setWorkflow: overrides?.setWorkflow ?? bridgeSetWorkflow,
     setManual: overrides?.setManual ?? bridgeSetManual,
     platform: overrides?.platform ?? process.platform,
@@ -2374,7 +2317,7 @@ export function setWorkerDepsForTest(overrides) {
     refreshOrcaQuota: overrides?.refreshOrcaQuota ?? bridgeRefreshOrcaQuota,
     start: overrides?.start ?? (overrides ? async () => ({ ok: false, unsupported: true }) : bridgeStart),
     copyText: overrides?.copyText ?? defaultCopyText,
-    openPanel: overrides?.openPanel ?? defaultOpenPanel,
+    openPanel: overrides?.openPanel ?? (overrides ? async () => true : defaultOpenPanel),
     openInOrca: overrides?.openInOrca ?? defaultOpenInOrca,
     openUrlInOrca: overrides?.openUrlInOrca ?? defaultOpenUrlInOrca,
     searchHistory: overrides?.searchHistory ?? defaultSearchHistory,
@@ -2397,7 +2340,6 @@ export function setWorkerDepsForTest(overrides) {
     closeBridge: overrides?.closeBridge ?? bridgeClient.close,
     retryBridge: overrides?.retryBridge ?? bridgeClient.again,
     otherCopy: overrides?.otherCopy ?? (overrides ? () => null : otherCopy),
-    pluginKey: overrides?.pluginKey ?? PLUGIN_KEY,
     readPrefs: overrides?.readPrefs ?? (overrides ? async () => null : defaultReadPrefs),
     writePrefs: overrides?.writePrefs ?? (overrides ? async () => true : defaultWritePrefs),
     pollIntervalMs: overrides?.pollIntervalMs ?? DEFAULT_POLL_MS,
@@ -2417,6 +2359,8 @@ export default function activate(orca) {
   activeCleanup?.()
 
   const controller = new AbortController()
+  hostCall = (method, params) =>
+    orca.host.call(method, params, { signal: controller.signal }).catch(() => null)
   const disposables = []
   let lastWorkspaceId = null
   let lastWorkspaceName = null
@@ -2487,6 +2431,17 @@ export default function activate(orca) {
     return seenRefs.get(account)
   }
   let currentSeenAt = ''
+  let twoCopies = false
+  let copiesAt = 0
+  async function lookForCopies() {
+    copiesAt = Date.now()
+    const now = await bothCopiesOn(controller.signal)
+    if (disposed || now === twoCopies) return
+    twoCopies = now
+    if (!lastSnapshot) return
+    lastSnapshot = { ...lastSnapshot, twoCopies }
+    orca.panels.post('sessions.updated', lastSnapshot)
+  }
   // ADR-0139: each skill's calls by Family, as last listed; a copy comes from here, never from the panel's text.
   const skillCalls = new Map()
   // ADR-0136: follow-up skills by account and folder, read beside the list and never on its way to the panel.
@@ -3373,6 +3328,7 @@ export default function activate(orca) {
       orcaChat,
       error: typeof rawResult?.error === 'string' ? rawResult.error : null,
       ...(rawResult?.error === NO_SIDEBY_MSG ? { missing: true } : {}),
+      ...(twoCopies ? { twoCopies } : {}),
       updatedAt: Date.now(),
     }
     // WHY: the bridge stops trying once sideby is missing; the user has installed it since.
@@ -3386,6 +3342,7 @@ export default function activate(orca) {
       project: snapshot.project ?? null,
       orcaChat: snapshot.orcaChat,
       error: snapshot.error,
+      twoCopies,
     })
     const changed = contentKey !== lastSnapshotJson
     lastSnapshot = snapshot
@@ -3555,8 +3512,6 @@ export default function activate(orca) {
         accounts: Array.isArray(res.data.accounts) ? res.data.accounts : [],
         // WHY: absent, it is not known, and what the panels kept stays.
         language: typeof res.data.language === 'string' ? res.data.language : '',
-        // WHY: a sideby that does not know the switch cannot keep it, so the panel must not offer it.
-        fillChat: typeof res.data.fillChat === 'boolean' ? res.data.fillChat : undefined,
       }
       cachedMetaAt = Date.now()
       return cachedMeta
@@ -3629,128 +3584,18 @@ export default function activate(orca) {
     }
   })
 
-  const callOrca = (method, params, onError, env) =>
-    env
-      ? deps.askOrca(method, params, onError, env)
-      : onError
-        ? deps.askOrca(method, params, onError)
-        : deps.askOrca(method, params)
-
-  const fillsPlatform = deps.platform === 'darwin' || deps.platform === 'win32'
-  let helperReady = false
-  // WHY: asking takes 60 ms and a permission is seldom taken back; without it Orca's helper refuses, and nothing is typed.
-  async function readReady() {
-    if (helperReady) return true
-    const seen = await deps.askOrca('computer.permissionsStatus', {})
-    // WHY: no answer says nothing about the permission, and the panel must not ask for one that is given.
-    if (!seen?.permissions?.length) return null
-    if (seen.platform === 'win32' || (deps.platform === 'win32' && !seen.platform)) {
-      // WHY: Windows UIA needs no OS permission grant, so Orca reports `unsupported` when the helper is available.
-      helperReady =
-        !seen.helperUnavailableReason &&
-        seen.permissions.every(({ status }) => status === 'granted' || status === 'unsupported')
-      return helperReady
-    }
-    helperReady = seen.permissions.every(({ status }) => status === 'granted')
-    return helperReady
-  }
-  /** ADR-0140: the switch and whether Orca's helper may act; null where the switch means nothing. */
-  async function readFill() {
-    const { fillChat: on } = await readMetaCached()
-    if (on === undefined || !fillsPlatform) return null
-    return { on, ready: on ? await readReady() : helperReady }
-  }
-
-  const fillsChats = async () =>
-    (await deps.readFillChat(controller.signal).catch(() => null))?.data?.fillChat === true
-
-  // WHY: keep one persistent compiled Windows UIA filler per worker lifetime; tests inject or pass null to avoid spawning PowerShell.
-  const ownedWinFill =
-    deps.platform === 'win32' && deps.winFill === undefined
-      ? createWinFillHelper({ platform: deps.platform })
-      : null
-  if (ownedWinFill) disposables.push({ dispose: () => ownedWinFill.dispose() })
-  const winFillHelper = deps.winFill ?? ownedWinFill
-
-  let warmed = false
-  // WHY: the helper's first look at Orca's window takes over a second, and a first click must not wait for it.
-  async function warmUp(front, fill) {
-    if (warmed || front.kind !== 'chat' || !fill?.on || !fill.ready) return
-    warmed = true
-    // WHY: `fill` may be a minute old, and the user may have turned it off since in the Panel or the CLI.
-    warmed = await fillsChats()
-    if (!warmed) return
-    if (winFillHelper) void winFillHelper.warm?.()
-    else if (deps.platform === 'win32')
-      void deps.askOrca('computer.listWindows', { app: `pid:${process.ppid}` })
-    else prepareClick(front)
-  }
-
-  // WHY: `folder:` workspaces (including WSL Bots) carry no path in their worktree id, so cache `worktree.show` lookups and WSL routing.
-  const folderPathByWorktree = new Map()
-  const wslWorkspaces = new Set()
-  const MAX_FOLDER_PATHS = 64
-
   /** ADR-0139: what is in front right now, the AI in it, and the folder of the workspace in front. */
   async function lookFront() {
     const ctx = await orca.host
       .call('workspace.readContext', {}, { signal: controller.signal })
       .catch(() => null)
     const wsId = ctx?.workspaceId
-    const hasTabs = (t) => Boolean(t && (t.activeTabId || t.tabs?.length > 0))
-    let orcaEnv = ''
-    let tabs = null
-    if (wsId) {
-      const wslSelector = wslWorktreeSelector(wsId)
-      const preferWsl = wslSelector !== wsId || wslWorkspaces.has(wsId)
-      if (preferWsl) {
-        const wslEnv = await deps.resolveWslEnv(controller.signal)
-        if (wslEnv) {
-          const wslTabs = await callOrca('session.tabs.list', { worktree: wslSelector }, undefined, wslEnv)
-          if (hasTabs(wslTabs)) {
-            tabs = wslTabs
-            orcaEnv = wslEnv
-          } else {
-            wslWorkspaces.delete(wsId)
-          }
-        }
-      }
-      if (!tabs) {
-        tabs = await callOrca('session.tabs.list', { worktree: wsId })
-        if (!hasTabs(tabs) && !preferWsl) {
-          const wslEnv = await deps.resolveWslEnv(controller.signal)
-          if (wslEnv) {
-            const wslTabs = await callOrca('session.tabs.list', { worktree: wslSelector }, undefined, wslEnv)
-            if (wslTabs) {
-              tabs = wslTabs
-              orcaEnv = wslEnv
-              if (hasTabs(wslTabs)) {
-                wslWorkspaces.add(wsId)
-                if (wslWorkspaces.size > MAX_FOLDER_PATHS)
-                  wslWorkspaces.delete(wslWorkspaces.values().next().value)
-              }
-            }
-          }
-        }
-      }
-    }
-    let terminals = (ctx?.terminals ?? []).map((t) => t?.id)
-    const activeTerm = tabs?.tabs?.find((t) => t?.id === tabs?.activeTabId)?.terminal
-    if (
-      orcaEnv &&
-      tabs?.activeTabType === 'terminal' &&
-      (!terminals.length || (activeTerm && !terminals.includes(activeTerm))) &&
-      ctx?.workspaceId
-    ) {
-      const listedTerms = await callOrca(
-        'terminal.list',
-        { worktree: wslWorktreeSelector(ctx.workspaceId), limit: 200 },
-        undefined,
-        orcaEnv,
-      )
-      terminals = [...new Set([...terminals, ...(listedTerms?.terminals ?? []).map((t) => t?.handle)])]
-    }
-    const front = frontOf(tabs, terminals)
+    // WHY: Orca does not answer this for a workspace that lives in WSL; a click there copies (ADR-0158).
+    const tabs = wsId ? await deps.readTabs(wsId) : null
+    const front = frontOf(
+      tabs,
+      (ctx?.terminals ?? []).map((t) => t?.id),
+    )
     // WHY: the listing can be 30 s old, and where its program has ended a shell would get the keys.
     const found = inTerminal.get(front.terminal)
     const listed = found && (await isRunning(found.pid)) ? found : undefined
@@ -3758,34 +3603,17 @@ export default function activate(orca) {
     const own = normalizeFamily(listed?.family) === family ? listed : undefined
     // WHY: the last path is of the workspace before this one until the next refresh is through.
     const known = lastPathOf === (ctx?.workspaceId ?? null) ? lastWorkspacePath : null
-    let folder = cwdFromWorktreeId(tabs?.worktree) || known || ''
-    if (!folder && orcaEnv && typeof tabs?.worktree === 'string' && tabs.worktree) {
-      const cached = folderPathByWorktree.get(tabs.worktree)
-      if (cached) {
-        folder = cached
-      } else {
-        const shown = await callOrca('worktree.show', { worktree: tabs.worktree }, undefined, orcaEnv)
-        const rawPath = typeof shown?.worktree?.path === 'string' ? shown.worktree.path.trim() : ''
-        const mapped = parseWslUnc(rawPath)?.linuxPath ?? rawPath
-        if (mapped) {
-          folder = mapped
-          folderPathByWorktree.set(tabs.worktree, mapped)
-          if (folderPathByWorktree.size > MAX_FOLDER_PATHS)
-            folderPathByWorktree.delete(folderPathByWorktree.keys().next().value)
-        }
-      }
-    }
+    const folder = cwdFromWorktreeId(tabs?.worktree) || known || ''
     return {
       ...front,
       // WHY: Orca shows a workspace but does not say its tabs; the panel says so, or every click would quietly only copy.
-      cutOff: Boolean(ctx?.workspaceId) && !tabs,
-      ...(orcaEnv ? { orcaEnv } : {}),
+      cutOff: Boolean(wsId) && !tabs,
       family,
       account: own?.account,
       asks: front.agent === undefined ? own?.status === 'needs-you' : front.asks,
       cwd: own?.cwd || folder,
       folder,
-      place: folder || ctx?.workspaceId || '',
+      place: folder || wsId || '',
     }
   }
 
@@ -3864,11 +3692,9 @@ export default function activate(orca) {
     return newestSkills
   }
   async function answerSkills(n) {
-    const [front, fill] = await Promise.all([lookFront(), readFill()])
-    void warmUp(front, fill)
-    const { folder, place, family, kind, cutOff } = front
+    const { folder, place, family, kind, cutOff } = await lookFront()
     const paste = deps.platform === 'darwin' ? '⌘V' : 'Ctrl+V'
-    const say = (list) => ({ paste, family, chat: kind === 'chat', fill, cutOff, place, ...list })
+    const say = (list) => ({ paste, family, chat: kind === 'chat', cutOff, place, ...list })
     const had = shownSkills.get(place)
     const counted = readSkills(folder).then(async ({ failed, rank, names, calls }) => {
       if (failed) return { first: failed }
@@ -3946,36 +3772,32 @@ export default function activate(orca) {
     return { ok: true, changed: res.data?.changed !== false, list: await skillsNow() }
   })
   orca.panels.handle('skills.front', async () => {
-    const [front, fill] = await Promise.all([lookFront(), readFill()])
-    void warmUp(front, fill)
-    const { family, kind, cutOff } = front
-    return { family, chat: kind === 'chat', fill, cutOff }
+    const { family, kind, cutOff } = await lookFront()
+    return { family, chat: kind === 'chat', cutOff }
   })
-  orca.panels.handle('skills.fill', async (input) => {
-    const res = await deps.setFillChat(input?.on === true, controller.signal).catch(() => null)
-    if (!res?.ok) return { ok: false }
-    const on = res.data?.fillChat === true
-    if (cachedMeta) cachedMeta.fillChat = on
-    return { ok: true, fill: { on, ready: on ? await readReady() : helperReady } }
-  })
-  // WHY: Orca's own setup window for its helper; only the user can give the permission.
-  orca.panels.handle('skills.allow', async () => ({
-    ok: Boolean(await deps.askOrca('computer.permissions', {})),
-  }))
-
   /** ADR-0139: why this place gets no keys, as the word the row shows; undefined where the call can be typed. */
   const noKeysIn = ({ kind, family, asks }) => {
     if (kind !== 'terminal') return kind === 'chat' ? 'chat' : 'copied'
     return family ? (asks ? 'waits-for-you' : undefined) : 'no-host'
   }
 
+  // WHY: Orca answers these before it touches a terminal; after any other failure the call may be there.
+  const NOTHING_TYPED = new Set([
+    'invalid_request',
+    'invalid_params',
+    'unknown_method',
+    'capability_denied',
+    'consent_required',
+    'not_permitted',
+    'rate_limited',
+  ])
   let unheld = Promise.resolve()
   /** ADR-0139: puts the call into the input of the AI in `front`; `say` is null once it is in. */
   async function typeSkill(name, front, since) {
-    const { terminal, family, account, cwd, orcaEnv } = front
-    const seen = await callOrca('terminal.read', { terminal, screen: true }, undefined, orcaEnv)
-    if (!seen) return { say: 'paste', front }
-    const place = { family, account, cwd, screen: seen.terminal }
+    const { terminal, family, account, cwd } = front
+    const screen = await deps.readScreen(terminal, controller.signal).catch(() => null)
+    if (!screen) return { say: 'paste', front }
+    const place = { family, account, cwd, screen }
     const got = await deps.addSkill({ name, terminal, ...place }, controller.signal).catch(() => null)
     const text = got?.data?.text
     if (!text) return { say: got?.data?.reason ?? 'paste', front }
@@ -3987,84 +3809,26 @@ export default function activate(orca) {
       unheld = deps.skillTyped({ terminal, typed: false }).catch(() => {})
       return { say: no, front: now }
     }
-    let clear = false
-    const said = await callOrca(
-      'terminal.send',
-      { terminal, text, enter: false, interrupt: false, client: { id: 'sideby', type: 'desktop' } },
-      (e) => {
-        clear = e.clear
-      },
-      orcaEnv,
-    )
-    const typed = said?.send?.accepted === true
+    let refused = false
+    const said = await orca.host
+      .call('terminal.sendText', { terminalId: terminal, text, enter: false })
+      .catch((err) => {
+        refused = NOTHING_TYPED.has(err?.code)
+        return null
+      })
+    const typed = said?.accepted === true
     unheld = deps.skillTyped({ terminal, typed }).catch(() => {})
-    return { say: typed ? null : clear ? 'paste' : 'no-answer', front }
+    return { say: typed ? null : refused ? 'paste' : 'no-answer', front }
   }
 
-  // WHY: Orca's helper waits a second after a click that changes nothing it can see, so the row changes its word once
-  // the helper has looked (ADR-0140).
-  const tick = () => {
-    for (const ms of TICK_MS) setTimeout(() => disposed || orca.panels.post('skills.tick', {}), ms)
-  }
-  // ADR-0142: Orca's window as it was when the mouse came to the list.
-  let aheadOf = {}
-  const location = (input) => input && { index: input.index, windowId: input.windowId }
-  const prepared = (front) =>
-    front.session &&
-    aheadOf.session === front.session &&
-    aheadOf.place === front.place &&
-    performance.now() - aheadOf.at < AHEAD_MS
-  function prepareClick(front, input) {
-    if (!front.session || (!input && prepared(front))) return
-    aheadOf = {
-      at: performance.now(),
-      session: front.session,
-      place: front.place,
-      seen: input
-        ? location(input)
-        : lookAhead({ ask: deps.askOrca, pid: process.ppid, platform: deps.platform }).then(
-            location,
-            () => null,
-          ),
-    }
-  }
-  // WHY: a skill taken from the list ends in a space of its own, which the window read does not show.
-  let tails = {}
-  // WHY: the switch may have been turned off anywhere a moment ago, so it is read from the config, and no answer is off.
-  const fillsNow = async () => await fillsChats()
-  async function fillSkill(call, front, since) {
-    // WHY: a queued press can predate the previous fill. The editor may already have focus again.
-    const ahead = prepared(front) && aheadOf.at <= since ? aheadOf.seen : null
-    aheadOf = {}
-    return fillChat({
-      ask: deps.askOrca,
-      look: lookFront,
-      on: fillsNow,
-      pid: process.ppid,
-      front,
-      call,
-      ahead: await ahead,
-      tail: tails.session === front.session ? tails.text : undefined,
-      keep: (text, input) => {
-        tails = { session: front.session, text }
-        if (input) prepareClick(front, input)
-      },
-      clicks: () => clicks,
-      tick,
-      platform: deps.platform,
-      winFill: winFillHelper ? (req) => winFillHelper.fill(req) : null,
-      checkedOn: true,
-    })
-  }
-
-  const backToTerminal = async ({ kind, terminal, orcaEnv }) =>
-    kind === 'terminal' && callOrca('terminal.focus', { terminal, navigation: 'host' }, undefined, orcaEnv)
+  const backToTerminal = async ({ kind, terminal }) =>
+    kind === 'terminal' && hostCall('terminal.focus', { terminalId: terminal })
 
   // WHY: a worker that started again has listed nothing yet, while the panel still shows its rows.
   const callsOf = async (name, { place, folder }) =>
     (skillCalls.get(place) ?? (await readSkills(folder)).calls)?.get(name)
 
-  // WHY: a click that fills takes a while, and the clipboard must hold what the user clicked last.
+  // WHY: a click that types takes a while, and the clipboard must hold what the user clicked last.
   let copies = 0
   let newestCopy = 0
   let copying = Promise.resolve()
@@ -4087,34 +3851,18 @@ export default function activate(orca) {
     const calls = await callsOf(name, at)
     if (!calls) return { say: 'not-copied' }
     const no = noKeysIn(at)
-    // WHY: which skills a project may use is known only with its folder; keep fillsNow() short-circuiting before readReady() so off never calls the helper.
-    const fills =
-      no === 'chat' &&
-      at.folder &&
-      calls[at.family] &&
-      fillsPlatform &&
-      (await fillsNow()) &&
-      (await readReady())
-    const { say, front } = fills
-      ? { say: await fillSkill(calls[at.family], at, since), front: at }
-      : no
-        ? { say: no, front: at }
-        : await typeSkill(name, at, since)
+    const { say, front } = no ? { say: no, front: at } : await typeSkill(name, at, since)
     await backToTerminal(front)
     const { family } = front
     const copied = copyAs(n, callText(calls[family] ?? callOf(calls)))
-    // WHY: a refusal can mean that the permission was taken back; it is asked for again next time.
-    if (fills && say && say !== 'text') helperReady = false
-    if (!say || say === 'no-answer' || say === 'text') return { say, family }
+    if (!say || say === 'no-answer') return { say, family }
     const got = await copied
     if (got !== 'copied') return { say: got, family }
     return { say: !family || calls[family] || say === 'no-host' ? say : 'no-skill', family }
   }
   // WHY: quick clicks land one after another, each where the user was when they clicked.
   let using = Promise.resolve()
-  let clicks = 0
   orca.panels.handle('skills.use', (input) => {
-    clicks++
     const n = ++copies
     const since = performance.now()
     const at = lookFront()
@@ -4123,27 +3871,6 @@ export default function activate(orca) {
     const done = using.then(async () => useSkill(name, await at, since, n))
     using = done.catch(() => {}).then(() => unheld)
     return done
-  })
-
-  // ADR-0142: a press in the panel that starts no fill takes the keyboard from the Chat all the same.
-  orca.panels.handle('skills.pressed', () => {
-    clicks++
-    return {}
-  })
-
-  // ADR-0142: a search or a hover can get the window ready before the press.
-  orca.panels.handle('skills.ahead', async () => {
-    // WHY: on Windows the warm compiled UIA helper finds the composer directly (~20 ms), so hovering must not launch Orca's multi-second full-tree PowerShell walk.
-    if (winFillHelper) {
-      if (await fillsNow()) void winFillHelper.warm?.()
-      return {}
-    }
-    const since = clicks
-    const [front, on] = await Promise.all([lookFront(), fillsNow()])
-    // WHY: a click that came meanwhile changes the input, so what is read now may be older than that.
-    if (front.kind === 'chat' && front.session && on && (await readReady()) && since === clicks)
-      prepareClick(front)
-    return {}
   })
 
   // ADR-0139: the other AI's form of the call, only copied; the keyboard goes back as after any click.
@@ -4403,7 +4130,7 @@ export default function activate(orca) {
       target?.kind === 'workspace' ||
       String(lastWorkspaceId ?? '').startsWith('folder:')
     ) {
-      await deps.askOrca('plugins.open', { pluginKey: PLUGIN_KEY, panelId: PANEL_ID }).catch(() => {})
+      await deps.openPanel().catch(() => {})
     }
   }
 
@@ -4420,7 +4147,7 @@ export default function activate(orca) {
         : await (reveal ? deps.openInOrca(chat, reveal) : deps.openInOrca(chat))
       if (res?.ok) {
         await keepPanelOpen(chat)
-        return { ok: true, kind: 'tab' }
+        return { ok: true, kind: res.kind ?? 'tab' }
       }
       return openFailure(chat, res)
     }
@@ -4443,7 +4170,7 @@ export default function activate(orca) {
       : await (reveal ? deps.openInOrca(target, reveal) : deps.openInOrca(target))
     if (res?.ok) {
       await keepPanelOpen(target)
-      return { ok: true, kind: panelKind(target) }
+      return { ok: true, kind: res.kind ?? panelKind(target) }
     }
     const failure = openFailure(target, res)
     if (failure) return failure
@@ -4771,7 +4498,7 @@ export default function activate(orca) {
     const res = open.isFolder ? null : await (reveal ? deps.openInOrca(open, reveal) : deps.openInOrca(open))
     if (res?.ok) {
       await keepPanelOpen(open)
-      return { ok: true, kind: panelKind(open) }
+      return { ok: true, kind: res.kind ?? panelKind(open) }
     }
     const failure = openFailure(open, res)
     if (failure) return failure
@@ -5098,7 +4825,7 @@ export default function activate(orca) {
   let timer = null
   if (deps.pollIntervalMs > 0) {
     timer = setInterval(() => {
-      if (Date.now() - settledAt > SETTLE_AGAIN_MS && deps.otherCopy()) void settleCopies()
+      if (Date.now() - copiesAt > COPIES_AGAIN_MS) void lookForCopies()
       // WHY: skip overlapping ticks, ticks immediately after a recent refresh, and back off on repeated CLI failures.
       if (inFlight) return
       if (lastRefreshEndMs > 0 && Date.now() - lastRefreshEndMs < deps.pollIntervalMs * 0.5) return
@@ -5123,14 +4850,11 @@ export default function activate(orca) {
     }
     for (const d of disposables) d?.dispose?.()
     deps.closeBridge?.()
+    hostCall = async () => null
     activeCleanup = null
   }
 
-  if (deps.otherCopy()) {
-    // WHY: until Orca has said so, a catalog copy that was here before this start may be one the user switched off.
-    otherIsOff = true
-    void settleCopies()
-  } else otherIsOff = false
+  void lookForCopies()
 
   // WHY: a panel left open across a worker restart is waiting for a push, not asking again (ADR-0113).
   void refresh(true, undefined, false, { joinInFlight: true })
@@ -5138,9 +4862,4 @@ export default function activate(orca) {
 
 export async function deactivate() {
   activeCleanup?.()
-  // WHY: Orca stops both copies at once and answers `plugins.list` only after this worker has gone, so the request is
-  // sent unasked; Orca handles it next. An Orca that quits never does.
-  const other = deps.otherCopy()
-  if (!other || (deps.pluginKey === FOLDER_KEY && otherIsOff)) return
-  await Promise.race([switchOffFolderCopy(), new Promise((r) => setTimeout(r, SWITCH_OFF_WAIT_MS))])
 }

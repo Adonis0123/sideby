@@ -1,6 +1,6 @@
 # ADR-0140: Skills move back into the sessions panel, and a click can fill an Orca Chat
 
-Date: 2026-12-26. Status: accepted. Replaces ADR-0139 §4 and its row for an Orca Chat; the rest of ADR-0139 stands.
+Date: 2026-12-26. Status: accepted. Replaces ADR-0139 §4 and its row for an Orca Chat; the rest of ADR-0139 stands. §2 to §5 (filling a Chat) are replaced by ADR-0158: a click in a Chat copies.
 
 Architecture snapshot: [docs/architecture/2026-12-26-orca-one-panel.md](../architecture/2026-12-26-orca-one-panel.md)
 

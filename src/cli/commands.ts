@@ -9238,7 +9238,8 @@ export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
       }`,
     )
     io.out(`Auto-tag new Chats: ${st.autoTag ? 'on' : 'off'}`)
-    io.out(`Fill the Chat in front from the skills list: ${st.fillChat ? 'on' : 'off'}`)
+    if (st.fillChat)
+      io.out('Fill the Chat in front: on, but no longer used (`sideby orca fill-chat off --yes` clears it)')
     io.out(`Launch surface (agy): ${st.surface}`)
     if (pluginSummary.installed) {
       const pver = pluginSummary.version ?? 'unknown'
@@ -9531,8 +9532,7 @@ export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
   }
 
   if (sub === 'fill-chat') {
-    if (extra.length || idsStdin)
-      throw new UsageError('usage: sideby orca fill-chat [on|off] [--yes] [--json]')
+    if (extra.length || idsStdin) throw new UsageError('usage: sideby orca fill-chat [off] [--yes] [--json]')
     if (!arg1) {
       const st = await rt.orcaStatus()
       if (asJson) {
@@ -9544,29 +9544,27 @@ export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
     }
     const mode = arg1.trim().toLowerCase()
     if (mode !== 'on' && mode !== 'off') {
-      throw new UsageError('usage: sideby orca fill-chat [on|off] [--yes] [--json]')
+      throw new UsageError('usage: sideby orca fill-chat [off] [--yes] [--json]')
     }
     const enabled = mode === 'on'
     const plan = await rt.orcaFillChatPlan(enabled)
     if (!plan.changed) {
       if (asJson) json(io, { schemaVersion: 1, ...plan, applied: false })
-      else io.out(`Filling Orca Chats is already ${enabled ? 'on' : 'off'}.`)
+      else io.out('Filling Orca Chats is already off.')
       return 0
     }
     if (!yes) {
       if (asJson) json(io, { schemaVersion: 1, ...plan, applied: false })
       else {
-        io.out(
-          `A click on a skill fills the Orca Chat in front (never sends): ${plan.current ? 'on' : 'off'} → ${mode}`,
-        )
-        io.out(c.cyan(`Run \`sideby orca fill-chat ${mode} --yes\` to save.`))
+        io.out('A click on a skill fills the Orca Chat in front (no longer used): on → off')
+        io.out(c.cyan('Run `sideby orca fill-chat off --yes` to save.'))
       }
       return EXIT_PREVIEW
     }
     const applied = await rt.orcaFillChatApply(enabled)
     if (asJson) json(io, { schemaVersion: 1, ...applied, applied: true })
     else {
-      io.out(`${c.green('✓')} Filling the Orca Chat in front is now ${applied.fillChat ? 'on' : 'off'}.`)
+      io.out(`${c.green('✓')} The old setting is off. In an Orca Chat, a click on a skill copies it.`)
     }
     return 0
   }

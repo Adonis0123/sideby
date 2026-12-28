@@ -264,6 +264,8 @@ const STR = ZH
       copySetup: '复制命令',
       copied: '已复制',
       retry: '重试',
+      twoCopies:
+        '这个插件装了两份，都开着。请在 Orca 的 Plugins 页关闭或移除旧的那份：local.sideby-sessions。',
       setupTitle: '先安装 sideby',
       setupWhat: 'sideby 是一个免费的命令行应用，让你的多个 AI 编程账号并排使用。这个面板显示它们的会话。',
       setupHow: '在终端里运行这条命令：',
@@ -500,6 +502,8 @@ const STR = ZH
       copySetup: 'Copy command',
       copied: 'Copied',
       retry: 'Try again',
+      twoCopies:
+        'Two copies of this plugin are on. In Orca, open Plugins and switch off or remove the older one: local.sideby-sessions.',
       setupTitle: 'Install sideby to start',
       setupWhat:
         'sideby is a free command-line app that runs all your AI coding accounts side by side. This panel shows their sessions.',
@@ -1660,6 +1664,8 @@ function buildShell() {
   )
 
   const warnStrip = el('div', { class: 'sb-strip warn', hidden: true })
+  // ADR-0158: the plugin switches no other plugin off, so it says how to.
+  const copiesStrip = el('div', { class: 'sb-strip warn', role: 'status', hidden: true }, STR.twoCopies)
   const indexStrip = el('div', { class: 'sb-strip info', hidden: true })
   const noticeStrip = el('div', { class: 'sb-strip err', hidden: true })
 
@@ -1979,6 +1985,7 @@ function buildShell() {
   const setup = el('main', { class: 'sb-setup', hidden: true })
   root.replaceChildren(
     head,
+    copiesStrip,
     warnStrip,
     indexStrip,
     noticeStrip,
@@ -2018,6 +2025,7 @@ function buildShell() {
     agyChev,
     btnRefresh,
     btnFull,
+    copiesStrip,
     warnStrip,
     indexStrip,
     noticeStrip,
@@ -3047,6 +3055,7 @@ function renderSetup() {
 function renderIndexStrip() {
   const h = state.history
   const building = h?.state === 'building'
+  els.copiesStrip.hidden = !state.snapshot.twoCopies
   els.indexStrip.hidden = !building
   if (building) {
     const done = Number(h.progress?.done) || 0
@@ -6376,6 +6385,7 @@ function applySnapshot(snapshot, force = false) {
     orcaChat: (snapshot.error && state.snapshot.orcaChat) || snapshot.orcaChat || null,
     error: snapshot.error || null,
     missing: snapshot.missing === true,
+    twoCopies: snapshot.twoCopies === true,
     updatedAt: snapshot.updatedAt || Date.now(),
   }
   // ADR-0154: the user moved to another project, so that one opens; a fold they chose stays.
@@ -6687,7 +6697,6 @@ async function init() {
     orca.plugin.on('agy.openPicker', () => openAgyPickerFromBar())
     orca.plugin.on('skills.open', () => openSkills(true))
     orca.plugin.on('skills.list', (list) => skills.take(list))
-    orca.plugin.on('skills.tick', () => skills.tick())
     orca.plugin.on('sidechat.progress', (ev) => side.progress(ev))
     orca.plugin.on('sidechat.lost', (ev) => side.lost(ev.chats))
     orca.plugin.on('history.tools', (ev) => {

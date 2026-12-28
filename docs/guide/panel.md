@@ -108,7 +108,7 @@ The **Skills** page lists every skill you have, for every AI: when to use it and
 In Orca, open **Plugins**, find **sideby Sessions** and click **Install**. Or click **Install in Orca** on the **Sessions** page of the panel, or run `sideby orca plugin install`. Each shows what the plugin may do before you agree, and Orca keeps it up to date.
 
 - When Orca cannot get the plugin from its catalog, sideby installs the copy that comes with it. It works the same.
-- When you have both, only the one from the catalog runs. **Remove the older copy** on the **Sessions** page takes the other one away, after asking.
+- Keep only one of the two. With both switched on, Orca may stop both and show "conflicts with another plugin" under **Plugins**. **Remove the older copy** on the **Sessions** page takes the older one away, after asking.
 
 ## Unattended
 

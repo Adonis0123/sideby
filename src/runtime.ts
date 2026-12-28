@@ -1051,8 +1051,8 @@ export interface Runtime {
     resolvedRef?: string
     label?: string
   }>
+  /** Turns the retired config `orca.fillChat` off; refuses to turn it on, as the Orca plugin only copies in a Chat (ADR-0158). */
   orcaFillChatPlan(enabled: boolean): Promise<{ current: boolean; fillChat: boolean; changed: boolean }>
-  /** Writes config `orca.fillChat` (ADR-0140). */
   orcaFillChatApply(enabled: boolean): Promise<{ previous: boolean; fillChat: boolean; changed: boolean }>
   orcaAutoTagPlan(enabled: boolean): Promise<{
     current: boolean
@@ -4809,6 +4809,11 @@ export async function createRuntime(
       }
     },
     async orcaFillChatPlan(enabled) {
+      if (enabled)
+        throw new UserError(
+          'the Orca plugin no longer fills Orca Chats; click a skill there and it is copied, then paste it in the Chat',
+          { code: 'fill-chat-retired' },
+        )
       const fresh = await loadConfig(paths.configFile).catch(() => null)
       if (fresh) config.orca = fresh.orca
       const current = Boolean(config.orca?.fillChat)

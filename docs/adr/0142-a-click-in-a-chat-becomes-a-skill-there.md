@@ -1,6 +1,6 @@
 # ADR-0142: A click in a Chat becomes a skill there, sooner
 
-Date: 2026-12-26. Status: accepted. Amends ADR-0140 (how a click fills an Orca Chat).
+Date: 2026-12-26. Status: superseded by ADR-0158. Amended ADR-0140 (how a click fills an Orca Chat).
 
 ## Context
 

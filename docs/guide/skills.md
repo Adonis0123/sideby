@@ -314,8 +314,8 @@ This workflow has the id `mine` and comes first in the list. Without `flowName`,
 
 In Orca, click a skill anywhere in the panel. What happens depends on what is in front:
 
-- **An AI in a terminal**: the call, such as `/deploy`, appears at your cursor. sideby does not press Enter, and you go on typing. Click more skills to add more.
-- **An Orca Chat** copies the call by default. On macOS and Windows, turn on **Click to fill in Chats too** at the bottom of Skills (or run `sideby orca fill-chat on --yes`). Click a skill to insert it at the cursor. You can add several in order. Nothing is sent. If the row says **Text only**, choose the skill in Chat. If sideby cannot tell which Chat to use, it just copies the call.
+- **An AI in a terminal** of the workspace in front: the call, such as `/deploy`, appears at your cursor. sideby does not press Enter, and you go on typing. Click more skills to add more.
+- **An Orca Chat**: the call is copied. Paste it in the Chat.
 - **Something else**, such as a file or a web page: the call is copied, and you paste it where you want it.
 
 When the AI is asking you something, or sideby finds no place to type, the call is copied and the row says why.

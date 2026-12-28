@@ -63,7 +63,6 @@
     "mods/orca/assets",
     "mods/orca/src/worker.mjs",
     "mods/orca/src/front.mjs",
-    "mods/orca/src/win-fill.mjs",
     "mods/orca/panel/index.html",
     "mods/orca/panel/style.css",
     "mods/orca/panel/app.js",

@@ -108,7 +108,7 @@ sideby ui --no-open    # 只打印地址
 在 Orca 里打开 **Plugins**，找到 **sideby Sessions**，点 **Install**。也可以在面板的「会话」页点「**在 Orca 中安装**」，或运行 `sideby orca plugin install`。三种方式都会先列出插件能做什么，等你同意；之后由 Orca 自动更新。
 
 - Orca 没法从插件目录下载时，sideby 会装自带的那份，功能一样。
-- 两份都装了时，只有目录里的那份会运行。在「会话」页点「**移除旧的那份**」，确认后就能去掉另一份。
+- 两份只留一份。两份都开着时，Orca 可能把两份都停掉，并在 **Plugins** 页显示 “conflicts with another plugin”。在「会话」页点「**移除旧的那份**」，确认后就能去掉旧的。
 
 ## 无人值守
 
