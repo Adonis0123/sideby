@@ -1,7 +1,7 @@
 // ADR-0088: unit tests for the Orca worker (run via `orca plugin test mods/orca`).
 import { EventEmitter } from 'node:events'
 import { afterEach, assert, mockHost, mountWorker, test } from 'orca/testing'
-import { chatInput, fillChat, frontOf, resourcesOf } from './front.mjs'
+import { chatInput, fillChat, frontOf, listedCall, resourcesOf } from './front.mjs'
 import { createWinFillHelper, skillPillLabel } from './win-fill.mjs'
 import * as main from './worker.mjs'
 
@@ -2296,13 +2296,14 @@ test('Orca is found in both of its plugin runtimes (ADR-0139)', () => {
 
 test('a click fills the Chat in front, takes its skill from the list Orca opens, and types again only when the first is known to be lost (ADR-0140, ADR-0142)', async () => {
   const HINT = 'Ask anything'
-  const tree = (draft, { inputs = 1, number = 7, list } = {}) =>
+  const tree = (draft, { inputs = 1, number = 7, list, chooser } = {}) =>
     [
       '\t1 window Orca',
       '\t\t2 search text field (settable) Search',
       '\t\t3 tab (selected) /deploy',
       '\t\t4 list box Worktrees',
       '\t\t\t5 text (selected) $deploy',
+      ...(chooser ? ['\t\t6 combo box (expanded, settable) Search agents and files'] : []),
       ...Array(inputs)
         .fill([
           `\t\t${number} text entry area (settable) ${HINT}${draft && ` ${draft}`}`,
@@ -2312,6 +2313,20 @@ test('a click fills the Chat in front, takes its skill from the list Orca opens,
       ...(list ? ['\t\t20 list box', ...list.map((l, n) => `\t\t\t${21 + n} text ${l}`)] : []),
       '\t\t9 button Attach file',
     ].join('\n')
+  const picker = (list, extra) => ({
+    snapshot: { treeText: tree('$deploy', { list }), focusedElementId: 21, ...extra },
+  })
+  const named = ['(selected) Release app $deploy Ships the app. Personal']
+  assert.equal(listedCall(picker(named), '$deploy'), true, 'a display name can precede the call')
+  const option = picker(named)
+  option.snapshot.treeText = option.snapshot.treeText.replace('21 text', '21 option')
+  assert.equal(listedCall(option, '$deploy'), true)
+  assert.equal(listedCall(picker(['(selected) Other $deploy-all Also calls $deploy']), '$deploy'), false)
+  assert.equal(listedCall(picker(named, { disabledElementIndexes: [21] }), '$deploy'), false)
+  assert.notEqual(listedCall(picker([...named, '(selected) $other']), '$deploy'), true)
+  assert.notEqual(listedCall(picker(named, { truncation: { truncated: true } }), '$deploy'), true)
+  assert.equal(chatInput(picker(named, { disabledElementIndexes: [7] })), null)
+  assert.ok(chatInput({ snapshot: { treeText: tree('explain text entry area (disabled)') } }))
   const run = async (over = {}) => {
     const did = []
     let draft = over.draft ?? ''
@@ -2320,6 +2335,7 @@ test('a click fills the Chat in front, takes its skill from the list Orca opens,
     let asked = 0
     let reads = 0
     let listed = false
+    let focused = over.focused
     const call = over.call ?? '/deploy'
     // WHY: Orca lists a skill with its description, which may name another one.
     const entries = () =>
@@ -2332,26 +2348,45 @@ test('a click fills the Chat in front, takes its skill from the list Orca opens,
             : [`(selected) ${call} After /build, ships it. Personal`]
     const state = (shift = 0) => {
       const list = listed && over.list !== 'none' ? entries() : null
-      const treeText = tree(draft.trim(), { inputs: over.inputs, number: 7 + shift, list })
-      return { snapshot: { treeText, truncation: { truncated: false } } }
+      const treeText = tree(draft.trim(), {
+        inputs: over.inputs,
+        number: 7 + shift,
+        list,
+        chooser: over.chooser,
+      })
+      const focusedElementId = !focused ? 2 : listed && list?.length ? (over.pickerFocus ?? 21) : 7 + shift
+      return {
+        snapshot: { treeText, focusedElementId, window: { id: 10 }, truncation: { truncated: false } },
+      }
     }
-    const seen = over.ahead ? { index: over.ahead, text: HINT, draft: false, spaced: false } : null
+    const seen = over.ahead
+      ? { index: over.ahead, text: HINT, draft: false, focused: over.aheadFocused, windowId: 10 }
+      : null
     const say = await fillChat({
       pid: 42,
-      front: { session: 'session' in over ? over.session : 'a' },
+      front: { session: 'session' in over ? over.session : 'a', family: 'claude', place: 'project' },
       call,
       ahead: seen,
       tail: over.tail,
+      keep: over.keep,
       clicks: () => count,
       tick: () => {},
       on: async () => {
         asked++
         return over.off === undefined ? asked !== over.offAt : did.length < over.off
       },
-      look: async () => ({ kind: 'chat', session }),
+      look: async () => ({
+        kind: 'chat',
+        session,
+        family: over.familyMoved && did.length ? 'codex' : 'claude',
+        place: over.placeMoved && did.length ? 'other' : 'project',
+      }),
       ask: async (method, params, onError) => {
         assert.ok(params.app === 'pid:42')
-        if (method === 'computer.listWindows') return { windows: Array(over.windows ?? 1).fill({}) }
+        if (method === 'computer.listWindows')
+          return { windows: Array(over.windows ?? 1).fill({ id: over.windowMoves && did.length ? 11 : 10 }) }
+        assert.equal(params.session, 'sideby-skills')
+        if (method !== 'computer.getAppState') assert.equal(params.windowId, 10)
         if (method === 'computer.getAppState') {
           if (over.refused) return null
           reads++
@@ -2363,6 +2398,15 @@ test('a click fills the Chat in front, takes its skill from the list Orca opens,
           if (over.moves) session = 'b'
           if (over.again && did.length <= over.again) count++
           if (over.noClick || params.elementIndex === over.gone) return null
+          focused =
+            !over.noFocus &&
+            params.elementIndex === 7 + (over.shifts ? did.length - 1 : 0) &&
+            !(over.again && did.length <= over.again)
+          if (over.focusLate) {
+            const r = state()
+            r.snapshot.focusedElementId = 2
+            return r
+          }
           return over.answers ? state() : {}
         }
         if (method === 'computer.pressKey') {
@@ -2370,11 +2414,18 @@ test('a click fills the Chat in front, takes its skill from the list Orca opens,
           if (over.tabLost && !did.includes('lost')) {
             did.push('lost')
             count++
+            focused = false
             return {}
           }
-          draft = draft.replace(call, `[${call}] `)
+          if (over.tabMissing) return null
+          if (over.tabIgnored) return state()
+          if (over.tabMoves) session = 'b'
+          const label = over.wrongPill ? 'Deploy All' : skillPillLabel(call)
+          const at = draft.indexOf(call, over.caret ?? draft.length - call.length)
+          assert.ok(at >= 0)
+          draft = `${draft.slice(0, at)}${over.prefix ?? 'Skill: '}${label} ${draft.slice(at + call.length)}`
           listed = false
-          return {}
+          return state()
         }
         assert.equal(method, 'computer.typeText')
         did.push(`type ${params.text}`)
@@ -2382,12 +2433,18 @@ test('a click fills the Chat in front, takes its skill from the list Orca opens,
           onError({ clear: over.fails === 'clear' })
           return null
         }
-        if (over.during) count++
+        if (over.during) {
+          count++
+          focused = false
+        }
         if (params.text === ' ') listed = false
-        else listed = !over.lost
+        else listed = !over.lost && !(over.during && did.length === 2)
         if (over.selected) draft = params.text
-        else if (!over.lost && !(over.during && did.length === 2)) draft += params.text
-        return over.answers ? state() : {}
+        else if (!over.lost && !(over.during && did.length === 2)) {
+          const at = over.caret ?? draft.length
+          draft = draft.slice(0, at) + params.text + draft.slice(at)
+        }
+        return over.answers ? state(params.text === ' ' && over.shiftClosed ? 1 : 0) : {}
       },
     })
     return [say, ...did.filter((d) => d !== 'lost'), ...(over.reads ? [`reads ${reads}`] : [])]
@@ -2395,6 +2452,37 @@ test('a click fills the Chat in front, takes its skill from the list Orca opens,
   const TAB = 'key Tab'
   const cases = [
     ['an empty input', {}, [null, 'click 7', 'type /deploy', TAB]],
+    ['already focused', { focused: true }, [null, 'type /deploy', TAB]],
+    [
+      'focus arrives just after the click response',
+      { focusLate: true, reads: true, answers: true },
+      [null, 'click 7', 'type /deploy', TAB, 'reads 2'],
+    ],
+    [
+      'focus changed after hovering',
+      { ahead: 7, aheadFocused: true },
+      [null, 'click 7', 'type /deploy', TAB],
+    ],
+    ['window changed while typing', { focused: true, windowMoves: true }, ['no-answer', 'type /deploy']],
+    ['family changed while typing', { focused: true, familyMoved: true }, ['no-answer', 'type /deploy']],
+    ['folder changed while typing', { focused: true, placeMoved: true }, ['no-answer', 'type /deploy']],
+    ['a French label', { prefix: 'Skill\u00a0: ' }, [null, 'click 7', 'type /deploy', TAB]],
+    ['a file with the same name', { prefix: 'File: ' }, ['no-answer', 'click 7', 'type /deploy', TAB]],
+    ['focus did not move to the input', { noFocus: true }, ['chat', 'click 7']],
+    ['focus left the picker', { pickerFocus: 2 }, ['no-answer', 'click 7', 'type /deploy']],
+    [
+      'a missing Tab reply is not a confirmed skill',
+      { tabMissing: true },
+      ['no-answer', 'click 7', 'type /deploy', TAB],
+    ],
+    ['a lost Tab without another press', { tabIgnored: true }, ['no-answer', 'click 7', 'type /deploy', TAB]],
+    ['a different label', { wrongPill: true }, ['no-answer', 'click 7', 'type /deploy', TAB]],
+    ['switched during Tab', { tabMoves: true }, ['no-answer', 'click 7', 'type /deploy', TAB]],
+    [
+      'a second copy with a translated label',
+      { draft: '技能：Deploy', prefix: '技能：' },
+      [null, 'click 7', 'type  /deploy', TAB],
+    ],
     ['a draft', { draft: 'see' }, [null, 'click 7', 'type  /deploy', TAB]],
     [
       'right after its own skill',
@@ -2427,13 +2515,18 @@ test('a click fills the Chat in front, takes its skill from the list Orca opens,
       { list: 'late', reads: true },
       [null, 'click 7', 'type /deploy', TAB, 'reads 5'],
     ],
-    ['a longer name first in the list', { list: 'longer' }, [null, 'click 7', 'type /deploy', 'type  ']],
-    ['another skill first in the list', { list: 'other' }, [null, 'click 7', 'type /deploy', 'type  ']],
-    ['no list', { list: 'none' }, [null, 'click 7', 'type /deploy', 'type  ']],
+    ['a longer name first in the list', { list: 'longer' }, ['text', 'click 7', 'type /deploy', 'type  ']],
+    ['another skill first in the list', { list: 'other' }, ['text', 'click 7', 'type /deploy', 'type  ']],
+    [
+      'the input number changes as the list closes',
+      { list: 'other', shiftClosed: true, answers: true },
+      ['text', 'click 7', 'type /deploy', 'type  '],
+    ],
+    ['no list', { list: 'none' }, ['text', 'click 7', 'type /deploy', 'type  ']],
     [
       'no list in Codex, whose own list a space would close',
       { call: '$deploy', list: 'none' },
-      [null, 'click 7', 'type $deploy'],
+      ['text', 'click 7', 'type $deploy'],
     ],
     ['a click during Tab', { tabLost: true }, [null, 'click 7', 'type /deploy', TAB, 'click 7', TAB]],
     ['a click on the next skill', { again: 1 }, [null, 'click 7', 'click 7', 'type /deploy', TAB]],
@@ -2461,6 +2554,8 @@ test('a click fills the Chat in front, takes its skill from the list Orca opens,
     ['no permission', { refused: true }, ['chat']],
     ['a dialog over it', { inputs: 0 }, ['chat']],
     ['two Chats side by side', { inputs: 2 }, ['chat']],
+    ['another pane is choosing an agent', { chooser: true }, ['chat']],
+    ['a new pane since the hover', { chooser: true, ahead: 7 }, ['chat', 'click 7']],
     ['a second window', { windows: 2 }, ['chat']],
     ['a click that fails', { noClick: true }, ['chat', 'click 7']],
     ['another Chat by now', { moves: true }, ['paste', 'click 7']],
@@ -2479,6 +2574,19 @@ test('a click fills the Chat in front, takes its skill from the list Orca opens,
     ['not seen there', { lost: true, draft: '/deploy' }, ['no-answer', 'click 7', 'type  /deploy']],
   ]
   for (const [what, over, want] of cases) assert.deepEqual(await run(over), want, what)
+
+  let tail
+  const keep = (text) => {
+    tail = text
+  }
+  await run({ keep })
+  assert.equal(tail, 'Ask anything Skill: Deploy')
+  assert.deepEqual(await run({ draft: 'edit this', caret: 4, keep }), [null, 'click 7', 'type  /deploy', TAB])
+  assert.deepEqual(
+    await run({ draft: 'edit Skill: Deploy  this', tail, call: '$ship' }),
+    [null, 'click 7', 'type  $ship', TAB],
+    'moving to the end of unchanged prose must not join the next call to the last word',
+  )
 
   const winTree = (draft = '', opts = {}) => {
     const role = opts.role ?? '编辑'
@@ -2572,32 +2680,39 @@ test('a click fills the Chat in front, takes its skill from the list Orca opens,
       on: async () => true,
       look: async () => ({ kind: 'chat', session: 'a' }),
       ask: async (method, params) => {
-        if (method === 'computer.listWindows') return { windows: [{}] }
+        if (method === 'computer.listWindows')
+          return { windows: [{ id: over.moves && did.some((s) => s.startsWith('type ')) ? 9 : 8 }] }
+        const snapshot = () => {
+          const state = winTree(draft.trim())
+          state.snapshot.window = { id: 8 }
+          return state
+        }
         if (method === 'computer.getAppState') {
           did.push('state')
-          return winTree(draft.trim())
+          return snapshot()
         }
         assert.equal(method, 'computer.typeText')
+        assert.equal(params.windowId, 8)
         assert.equal(params.elementIndex, 397)
         assert.equal(params.restoreWindow, true)
         did.push(`type ${params.text}`)
         if (over.during && did.filter((d) => d.startsWith('type ')).length === 1) count++
         else draft += params.text
-        return winTree(draft.trim())
+        return snapshot()
       },
     })
     return [say, ...did]
   }
-  assert.deepEqual(await winRun(), [null, 'tick', 'state', 'type /deploy '])
-  assert.deepEqual(await winRun({ draft: 'see' }), [null, 'tick', 'state', 'type  /deploy '])
+  assert.deepEqual(await winRun(), ['text', 'tick', 'state', 'type /deploy '])
+  assert.deepEqual(await winRun({ draft: 'see' }), ['text', 'tick', 'state', 'type  /deploy '])
   assert.deepEqual(await winRun({ draft: 'see /ship ', before: '/ship' }), [
-    null,
+    'text',
     'tick',
     'state',
     'type /deploy ',
   ])
   assert.deepEqual(await winRun({ during: true }), [
-    null,
+    'text',
     'tick',
     'state',
     'type /deploy ',
@@ -2605,6 +2720,8 @@ test('a click fills the Chat in front, takes its skill from the list Orca opens,
     'state',
     'type /deploy ',
   ])
+
+  assert.deepEqual(await winRun({ moves: true }), ['no-answer', 'tick', 'state', 'type /deploy '])
 
   assert.equal(skillPillLabel('/workflow-gate'), 'Workflow Gate')
   assert.equal(skillPillLabel('$goal-gate'), 'Goal Gate')
@@ -2663,6 +2780,11 @@ test('a click fills the Chat in front, takes its skill from the list Orca opens,
     return [say, ...calls]
   }
   assert.deepEqual(await fastRun(), [null, 'tick', 'winFill:42:/workflow-gate'])
+  assert.deepEqual(await fastRun({ result: { ok: true, verified: true, formatted: false } }), [
+    'text',
+    'tick',
+    'winFill:42:/workflow-gate',
+  ])
   assert.deepEqual(await fastRun({ offAt: 1 }), ['chat'])
   assert.deepEqual(
     await fastRun({
@@ -3180,7 +3302,7 @@ test('normalizes WSL UNC and Windows paths, host ids, WSL PATH, and Orca CLI can
   assert.equal(winFront.family, 'agy')
   assert.equal(winFront.chat, true)
   const used = await activeWorker.request('skills.use', { name: 'deploy' })
-  assert.deepEqual(used, { say: null, family: 'agy' })
+  assert.deepEqual(used, { say: 'text', family: 'agy' })
   assert.equal(winDraft, '/deploy')
   assert.ok(
     winActions.some(

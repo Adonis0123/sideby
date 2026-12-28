@@ -315,7 +315,7 @@ AI 会用 `sideby skills list` 查你的 skill，在 `workflows/` 里写一个�
 在 Orca 面板里，任何地方的 skill 都能点。结果取决于前面是什么：
 
 - **终端里的 AI**：`/deploy` 这样的写法出现在光标处。sideby 不按回车，你接着打字。要用几个 skill 就点几个。
-- **Orca Chat**：只复制写法，由你粘贴。在 macOS 上可以打开技能页最底下的 **点一下也直接填进 Chat**（或运行 `sideby orca fill-chat on --yes`）。之后点一下，skill 就进到 Chat 的输入框里，是真正的 skill，和你自己输入 `/` 再从 Chat 的列表里选中一样，大约一秒。不会发送，点几个就加几个。Chat 的列表里没有这个 skill 时，写法留作文字，AI 照样读得到。
+- **Orca Chat** 默认只复制。macOS 和 Windows 用户可以打开技能页底部的 **点一下也直接填进 Chat**（或运行 `sideby orca fill-chat on --yes`）。点技能就能插到光标处。连点几个会按顺序插入，不会发送。看到「只填入了文字」时，请在 Chat 里选中技能。如果无法确定目标 Chat，sideby 只会复制。
 - **别的内容**，比如文件或网页：只复制写法，由你粘贴到需要的地方。
 
 AI 正在问你，或 sideby 找不到输入的地方时，只复制，这一行会写明原因。

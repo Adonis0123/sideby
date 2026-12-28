@@ -30,6 +30,8 @@ const TEXT = {
   en: {
     search: 'Search skills',
     filling: 'Filling in',
+    queued: 'Queued',
+    text: () => 'Text only. Choose the skill in Chat.',
     paste: (key) => `Copied. Press ${key}.`,
     chat: () => 'Copied. Paste it in the Chat.',
     copied: (_, call) => `Copied ${call}`.trim(),
@@ -104,6 +106,8 @@ const TEXT = {
   zh: {
     search: '搜索技能',
     filling: '正在填入',
+    queued: '排队中',
+    text: () => '只填入了文字，请在 Chat 里选技能',
     paste: (key) => `已复制，按 ${key} 粘贴`,
     chat: () => '已复制，去输入框粘贴',
     copied: (_, call) => `已复制 ${call}`.trim(),
@@ -191,7 +195,7 @@ const CJK = /[\u3400-\u9fff]/
 
 // WHY: every click copies, so after a later one a row must not say "copied" any more. It says that the call is gone when
 // there was no time to paste it; a word that something went wrong stays.
-const STAYS = ['filling', 'no-answer', 'not-copied', 'replaced']
+const STAYS = ['filling', 'text', 'no-answer', 'not-copied', 'replaced']
 const outdated = (say, since) =>
   !say || STAYS.includes(say) ? say : Date.now() - since < DOUBLE_MS ? 'replaced' : null
 
@@ -227,6 +231,7 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
       picked = 0
       draw()
       box.scrollTop = 0
+      if (input.value.trim()) comes()
     },
     onkeydown: (ev) => {
       if (ev.isComposing || ev.keyCode === 229) return
@@ -302,7 +307,7 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
     if (!say && !said.has(at)) return
     if (say) said.set(at, { say, call, since: Date.now() })
     else said.delete(at)
-    if (say)
+    if (say && say !== 'filling')
       hush.set(
         at,
         setTimeout(() => tell(at), SAID_MS[say] ?? REASON_MS),
@@ -311,6 +316,9 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
   }
 
   let last = { id: '', row: '', at: 0, busy: false }
+  const pendingFills = new Set()
+  const activeFill = () => pendingFills.values().next().value
+  const canFill = () => front.chat && front.fill?.on && front.fill.ready
   async function ask(id, method, params, at, call = '') {
     if (last.id === id && (last.busy || Date.now() - last.at < DOUBLE_MS)) {
       last.at = Date.now()
@@ -319,29 +327,37 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
     }
     for (const [row, { say, since }] of [...said])
       if (row !== at && outdated(say, since) !== say) tell(row, outdated(say, since))
-    const fills = method === 'skills.use' && front.chat && front.fill?.on && front.fill.ready
-    const mine = { id, row: at, at: Date.now(), busy: true, fills }
+    const fills = method === 'skills.use' && canFill()
+    const mine = { id, row: at, at: Date.now(), busy: true }
     last = mine
-    const got = await request(method, params).catch(() => ({ say: 'no-answer' }))
+    const answer = request(method, params).catch(() => ({ say: 'no-answer' }))
+    if (fills) {
+      pendingFills.add(mine)
+      tell(at, 'filling')
+    }
+    const got = (await answer) ?? { say: 'no-answer' }
+    if (fills) pendingFills.delete(mine)
     mine.busy = false
-    if (got.family !== undefined) front.family = got.family
+    if (last === mine && got.family !== undefined && got.family !== front.family) {
+      front.family = got.family
+      draw()
+    }
     if (last === mine) tell(at, got.say, call)
-    else if (last.row !== at) tell(at, outdated(got.say, Date.now()))
-    draw()
+    else if (last.row !== at && ![...pendingFills].some((p) => p.row === at))
+      tell(at, outdated(got.say, Date.now()))
+    else if (fills) draw()
     return got
   }
   let dots = 0
   /** ADR-0140: the change that tells Orca's helper that its click did something. */
   function tick() {
+    if (!pendingFills.size) return
     dots = (dots + 1) % 3
-    // WHY: the helper answers at once only for one change in the panel shortly after its click, so the word comes now.
-    if (last.busy && last.fills && said.get(last.row)?.say !== 'filling') tell(last.row, 'filling')
-    else draw()
+    draw()
   }
 
-  // WHY: any press here while a Chat is filled takes the keyboard from it, also one that starts nothing (the second of
-  // a double click). The worker must know, and the keys that still come here must not land in the search field.
-  const filling = () => last.busy && last.fills
+  // WHY: copying another form can finish while an earlier fill still has keys in flight.
+  const filling = () => pendingFills.size > 0
   const tookKeys = () => filling() && void request('skills.pressed').catch(() => {})
   // WHY: a press on a skill is counted by the worker when it starts a fill, and in `ask` when it starts none.
   window.addEventListener('pointerdown', (ev) => ev.target.closest?.('.k-go') || tookKeys(), true)
@@ -363,10 +379,10 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
 
   // WHY: a click waits for the press and the release of the button; the press alone says which skill it is.
   let pressed = ''
-  // ADR-0142: with the mouse on its way, the worker reads Orca's window, and the click need not wait for that.
+  // ADR-0142: searching and hovering share one read of Orca's window before a click.
   let aheadAt = 0
   function comes() {
-    if (!front.chat || !front.fill?.on || !front.fill.ready || last.busy) return
+    if (!canFill() || filling()) return
     if (Date.now() - aheadAt < AHEAD_MS) return
     aheadAt = Date.now()
     void request('skills.ahead').catch(() => {})
@@ -386,7 +402,7 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
   function row(s, at, { label, aside, day, more, sel, tag, mark, line = s.hint } = {}) {
     const { call, other } = formsOf(s)
     const now = said.get(at)
-    const word = now ? sayOf(now) : ''
+    const word = now?.say === 'filling' && activeFill()?.row !== at ? t.queued : now ? sayOf(now) : ''
     const about = !zh && CJK.test(line ?? '') ? (s.description ?? line) : line
     const note = s.manualBy && !mark ? (tag ?? markOf(s)) : ''
     const say = (text) => el('span', { class: word ? 'k-say said' : 'k-say', key: 'say' }, text)
@@ -400,7 +416,11 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
           type: 'button',
           title: label ? (about ?? '') : null,
           onpointerdown: (ev) => {
-            if (ev.button || ev.ctrlKey || ev.pointerType === 'touch') return
+            if (ev.button || ev.ctrlKey || ev.pointerType === 'touch') {
+              pressed = ''
+              tookKeys()
+              return
+            }
             pressed = at
             void ask(`use ${at}`, 'skills.use', { name: s.name }, at)
           },

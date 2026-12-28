@@ -3,6 +3,7 @@
 // uses, kept open: a call takes a few ms and starts no program. The client keeps Orca's token to itself.
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
+import { skillPillLabel } from './win-fill.mjs'
 
 const CLIENT = 'app.asar.unpacked/out/cli/runtime/client.js'
 const ENV_STORE =
@@ -145,18 +146,24 @@ function stripWinEditRole(line, roles) {
  * whether there is one. A dialog hides the input and a split shows two: then null.
  */
 export function chatInput(state) {
-  if (state?.snapshot?.truncation?.truncated) return null
+  const snapshot = state?.snapshot
+  if (snapshot?.truncation?.truncated || snapshot?.treeDiff || snapshot?.rootElementIndex != null) return null
   const lines = String(state?.snapshot?.treeText ?? '').split('\n')
   const depth = (l) => l.length - l.trimStart().length
   const mac = lines.flatMap((l, i) => (/^\s*\d+ text entry area\b/.test(l) ? [i] : []))
   if (mac.length) {
-    if (mac.length !== 1) return null
+    // WHY: a new split's chooser can have the keyboard while Orca still names the other pane's Chat.
+    if (mac.length !== 1 || lines.some((l) => /^\s*\d+ combo box \([^)]*\bexpanded\b/.test(l))) return null
     const [line, ...after] = lines.slice(mac[0])
     const end = after.findIndex((l) => depth(l) <= depth(line))
     const inside = after.slice(0, end < 0 ? after.length : end)
     const text = line.replace(/^\s*\d+ text entry area(?: \([a-z ]+\))?\s*/, '').trimEnd()
     const only = inside.length === 1 ? inside[0].replace(/^\s*\d+ text\s*/, '').trimEnd() : ''
-    return { index: Number.parseInt(line, 10), text, draft: text !== only }
+    const index = Number.parseInt(line, 10)
+    const { focusedElementId, window, disabledElementIndexes } = snapshot
+    if (/^\s*\d+ text entry area \([^)]*\bdisabled\b/.test(line) || disabledElementIndexes?.includes(index))
+      return null
+    return { index, text, draft: text !== only, focused: focusedElementId === index, windowId: window?.id }
   }
   let skip = -1
   let panelRole = ''
@@ -198,14 +205,22 @@ export function chatInput(state) {
   const empty = body
     ? Boolean(textRole) && kids.every((k) => k === hintKid || k === textRole)
     : kids.every((k) => !k.includes(' '))
-  return { index: Number.parseInt(line, 10), text: body, draft: !empty }
+  const windowId = state.snapshot.window?.id
+  return {
+    index: Number.parseInt(line, 10),
+    text: body,
+    draft: !empty,
+    ...(Number.isSafeInteger(windowId) ? { windowId } : {}),
+  }
 }
 
 /**
  * ADR-0142: whether the entry that Tab would take in the list under the Chat's input is `call`; undefined while no
- * entry is there. Only that list counts: a tab or a row elsewhere in the window can be marked as chosen too.
+ * entry is there, null when the target is uncertain. Only that list counts.
  */
 export function listedCall(state, call) {
+  const composer = chatInput(state)
+  if (!composer) return null
   const lines = String(state?.snapshot?.treeText ?? '').split('\n')
   const depth = (l) => l.length - l.trimStart().length
   const input = lines.findIndex((l) => /^\s*\d+ text entry area\b/.test(l))
@@ -213,32 +228,66 @@ export function listedCall(state, call) {
   const after = lines.slice(input + 1)
   const box = after.findIndex((l) => /^\s*\d+ list box\s*$/.test(l) && depth(l) <= depth(lines[input]))
   if (box < 0) return undefined
+  if (depth(after[box]) < depth(lines[input]) - 1) return null
   const rest = after.slice(box + 1)
   const end = rest.findIndex((l) => depth(l) <= depth(after[box]))
-  const at = rest
+  const selected = rest
     .slice(0, end < 0 ? rest.length : end)
-    // WHY: a description may name another skill, so only the first word of the entry counts.
-    .flatMap((l) => /\(selected\) (\S+)/.exec(l)?.[1] ?? [])
-  return at.length ? at.includes(call) : undefined
+    .map((l) => /^\s*(\d+) (?:text|option) \(([^)]*\bselected\b[^)]*)\) (.+)$/.exec(l))
+    .filter(Boolean)
+  if (!selected.length) return undefined
+  if (selected.length !== 1) return null
+  const [, id, flags, item] = selected[0]
+  const { focusedElementId, disabledElementIndexes } = state.snapshot
+  // WHY: Orca reports the active descendant as focused while the picker owns the caret.
+  if (!composer.focused && focusedElementId !== Number(id)) return null
+  if (flags.includes('disabled') || disabledElementIndexes?.includes(Number(id))) return false
+  // WHY: a display name can precede the call, and the description can mention another call.
+  return item.split(/\s+/).find((word) => /^[/$]/.test(word)) === call
 }
 
+// ADR-0142: a pill replaces just this call. The window spells out its localized accessibility label.
+function tookCall(typed, result, call) {
+  const clean = (s) => s.replace(/\s+/gu, ' ').trim()
+  const before = clean(typed)
+  const after = clean(result)
+  let at = 0
+  while (at < before.length && before[at] === after[at]) at++
+  if (!before.startsWith(call, at)) return false
+  const label = /^(?:Skill|技能|スキル|스킬|Habilidad|Навык|Beceri)\s*[:：]\s*(.+)$/u.exec(
+    after.slice(at),
+  )?.[1]
+  const name = skillPillLabel(call)
+  return (
+    label?.startsWith(name) &&
+    label.slice(name.length).trimStart() === before.slice(at + call.length).trimStart()
+  )
+}
+
+// WHY: another user of Orca Computer Use can refresh its element numbers between our read and click.
+const target = (pid, platform) => ({
+  app: `pid:${pid}`,
+  noScreenshot: true,
+  ...(platform === 'win32' ? {} : { session: 'sideby-skills' }),
+})
+
 /** ADR-0142: what a click needs to know of the window, which the panel asks for while the mouse is still on its way. */
-export async function lookAhead({ ask, pid }) {
-  const app = { app: `pid:${pid}`, noScreenshot: true }
+export async function lookAhead({ ask, pid, platform }) {
+  const app = target(pid, platform)
   const [state, all] = await Promise.all([
     ask('computer.getAppState', app),
     ask('computer.listWindows', { app: app.app }),
   ])
-  return all?.windows?.length === 1 ? chatInput(state) : null
+  if (all?.windows?.length !== 1) return null
+  const input = chatInput(state)
+  if (input?.windowId != null && input.windowId !== all.windows[0]?.id) return null
+  return input
 }
 
 /**
- * ADR-0140, ADR-0142: puts `call` where the caret of the Chat `front` is and takes it from the list Orca opens, so it is
- * a skill there and not only text; never with Enter, and again (three times at most) only when the keys before are known to be lost. `ask` is
- * `askOrca`, `look` says what is in front now, `on` whether the switch still is, `ahead` is an earlier `lookAhead`,
- * `tail` is the input's text as the last fill left it (which ends in a space the window does not show) and `keep` takes the next one, `clicks` counts the clicks in the panel, `tick` changes a word there. The answer is the word for the row: null once
- * the call is seen there, `chat` when nothing was typed and the keyboard is still in the panel, `paste` when the Chat
- * has it.
+ * ADR-0140, ADR-0142: insert one skill at the caret, never send. A cached location can target a click only.
+ * A confirmed skill returns null. A plain call returns `text`. If no keys landed, `chat` or `paste` tells
+ * the user where to paste. An uncertain result returns `no-answer` and must not be typed again.
  */
 export async function fillChat({
   ask,
@@ -257,12 +306,22 @@ export async function fillChat({
   winFill,
   checkedOn,
 }) {
-  const app = { app: `pid:${pid}`, noScreenshot: true }
+  const app = target(pid, platform)
   const win = platform === 'win32'
   const here = async () => {
+    if (app.windowId !== undefined) {
+      const all = await ask('computer.listWindows', { app: app.app })
+      if (all?.windows?.length !== 1 || all.windows[0].id !== app.windowId) return false
+    }
     const now = await look()
     // WHY: asked last, so nothing is waited for between this answer and the next step.
-    return now.kind === 'chat' && now.session === front.session && (await on())
+    return (
+      now.kind === 'chat' &&
+      now.session === front.session &&
+      now.family === front.family &&
+      now.place === front.place &&
+      (await on())
+    )
   }
   if (!front.session) return 'chat'
   if (win && winFill) {
@@ -275,7 +334,7 @@ export async function fillChat({
       const taken = seen !== clicks()
       if (res.clear) return 'chat'
       if (!(await here())) return 'no-answer'
-      if (res.ok && res.verified) return null
+      if (res.ok && res.verified) return res.formatted === false ? 'text' : null
       // WHY: retry when another panel click took focus during typing and the composer text did not change (ADR-0142).
       if (rounds < MAX_TYPE_TRIES && taken && res.unchanged) {
         if (!(await on())) return 'chat'
@@ -286,29 +345,40 @@ export async function fillChat({
   }
   const read = () => ask('computer.getAppState', app)
   // WHY: Orca's helper answers a step with the window after it, and reading it again takes 100 ms.
-  const after = async (did) => (did?.snapshot?.treeText ? did : read())
+  const after = async (did) => (did?.snapshot?.treeText && !did.snapshot.treeDiff ? did : read())
   // WHY: the numbers of a window's parts change with it, so each click needs a fresh look; the helper refuses a number
   // whose part is gone. A Chat in a second window is not the one `session.tabs.list` names.
   const find = async (seen) => {
-    const input = seen ?? ((await on()) ? await lookAhead({ ask, pid }) : null)
-    return input && (await here()) ? input : null
+    const input = seen ?? ((await on()) ? await lookAhead({ ask, pid, platform }) : null)
+    if (!input || (app.windowId !== undefined && input.windowId !== app.windowId)) return null
+    if (Number.isSafeInteger(input.windowId)) app.windowId = input.windowId
+    return (await here()) ? input : null
   }
   /** The Chat's input with the keyboard in it, as it is then; a word when there is none. */
-  const enter = async (seen) => {
+  const enter = async (seen, typed) => {
     const input = await find(seen)
     if (!input) return 'chat'
+    if (typed && input.text !== typed) return 'no-answer'
+    if (!seen && input.focused) return input
     tick()
     const did = await ask('computer.click', { ...app, elementIndex: input.index })
-    if (!did) return seen ? enter() : 'chat'
+    if (!did) return seen ? enter(null, typed) : 'chat'
+    let state = await after(did)
+    let now = chatInput(state)
+    // WHY: Orca can return the click with the panel still focused, just before the editor gets the caret.
+    const ready = () => now?.focused || (typed && typeof listedCall(state, call) === 'boolean')
+    if (now && !ready() && (await here())) {
+      state = await read()
+      now = chatInput(state)
+    }
     if (!(await here())) return 'paste'
-    const now = chatInput(await after(did))
     // WHY: a place read ahead may belong to an input that is gone; the one there now must be the one clicked.
-    if (seen && now?.index !== input.index) return enter()
-    return now ?? 'paste'
+    if (seen && now?.index !== input.index) return enter(null, typed)
+    if (!now || now.windowId !== input.windowId || (typed && now.text !== typed)) return 'chat'
+    if (!ready()) return 'chat'
+    return now
   }
   const times = (text) => text.split(call).length
-  // WHY: the space after the call is there only once the list is gone; a wrong tail would glue the next call on.
-  const kept = (state) => keep?.(listedCall(state, call) === undefined ? chatInput(state)?.text : undefined)
   for (let first = null, rounds = 0; ; rounds++) {
     const again = first !== null
     let input
@@ -322,10 +392,10 @@ export async function fillChat({
     } else {
       // WHY: a click on the next skill takes the keyboard back to the panel, and the text would be lost there.
       for (let tries = 0; seen !== clicks(); tries++) {
-        if (tries === MAX_FOCUS_TRIES) return 'chat'
+        if (tries === MAX_FOCUS_TRIES) return again ? 'no-answer' : 'chat'
         seen = clicks()
         input = await enter(tries || again ? null : ahead)
-        if (typeof input === 'string') return input
+        if (typeof input === 'string' && seen === clicks()) return again ? 'no-answer' : input
       }
       // WHY: the first keys may have come late, even while the input got the keyboard back; then the call is there by now.
       if (again && input.text !== first.text) return 'no-answer'
@@ -351,16 +421,16 @@ export async function fillChat({
     )
     const taken = seen !== clicks()
     if (!did) return clear ? 'paste' : 'no-answer'
-    if (!(await here())) return 'no-answer'
     const state = await after(did)
     const now = chatInput(state)
-    if (!now) return 'no-answer'
+    if (!now || now.windowId !== input.windowId) return 'no-answer'
     if (times(now.text) > times(input.text)) {
       if (win) {
+        if (!(await here())) return 'no-answer'
         keep?.(now.text)
-        return null
+        return 'text'
       }
-      return choose(state, seen)
+      return choose(state, seen, now, !input.draft || input.text === tail)
     }
     // WHY: the one case known to have typed nothing: such a click came during the keys, the draft is as it was, and the
     // call is nowhere in it, which it would be after replacing a selected one.
@@ -368,39 +438,64 @@ export async function fillChat({
       return 'no-answer'
   }
 
-  /** ADR-0142: Tab takes the entry only where it is this skill; else the call stays as text, which works as well. */
-  async function choose(state, held) {
+  /** ADR-0142: only a picker still on this call in this exact draft gets Tab. */
+  async function choose(state, held, typed, onlySkills) {
+    const unchanged = (s) => {
+      const input = chatInput(s)
+      return input?.index === typed.index && input.windowId === typed.windowId && input.text === typed.text
+    }
     for (let tries = 0; tries < MAX_FOCUS_TRIES; tries++) {
-      // WHY: a click on the next skill took the keyboard to the panel, where Tab would be lost.
       if (held !== clicks()) {
         held = clicks()
-        if (typeof (await enter(null)) === 'string') return null
+        if (!(await here())) return 'no-answer'
         state = await read()
+        if (!unchanged(state)) return 'no-answer'
+        if (!chatInput(state).focused && typeof listedCall(state, call) !== 'boolean') {
+          if (typeof (await enter(null, typed.text)) === 'string') return 'no-answer'
+          state = await read()
+        }
         if (held !== clicks()) continue
       }
       let listed = listedCall(state, call)
       // WHY: Orca reads the skills of a Chat when its list opens for the first time.
       for (let waits = 0; listed === undefined && waits < MAX_LIST_READS; waits++) {
+        if (!unchanged(state) || !(await here())) return 'no-answer'
         state = await read()
         listed = listedCall(state, call)
       }
-      if (!(await here())) return null
+      if (!unchanged(state) || !(await here())) return 'no-answer'
       if (held !== clicks()) continue
-      // WHY: with another entry chosen, Enter would take that one; a space closes the list.
+      if (listed === null) return 'no-answer'
       if (!listed) {
-        if (listed === undefined && call.startsWith('$')) return null
-        kept(await ask('computer.typeText', { ...app, text: ' ' }))
-        return null
+        if (listed === undefined && call.startsWith('$')) return 'text'
+        if (listed === undefined && !chatInput(state)?.focused) return 'no-answer'
+        const spaced = await ask('computer.typeText', { ...app, text: ' ' })
+        if (!spaced || !(await here())) return 'no-answer'
+        const closed = await after(spaced)
+        const result = chatInput(closed)
+        if (
+          !result ||
+          result.windowId !== typed.windowId ||
+          result.text !== typed.text ||
+          listedCall(closed, call) !== undefined
+        )
+          return 'no-answer'
+        keep?.()
+        return 'text'
       }
       const done = await ask('computer.pressKey', { ...app, key: 'Tab' })
-      if (held === clicks()) {
-        kept(done)
+      if (!(await here())) return 'no-answer'
+      state = await after(done)
+      const result = chatInput(state)
+      if (!result || result.windowId !== typed.windowId) return 'no-answer'
+      if (tookCall(typed.text, result.text, call) && listedCall(state, call) === undefined) {
+        // WHY: the Mac window does not report a caret move from a pill to the end of another word.
+        keep?.(onlySkills ? result.text : undefined, result)
         return null
       }
-      // WHY: a click during the key may have taken the key with it; an open list on this call says so.
-      state = await read()
-      if (listedCall(state, call) === undefined) return null
+      // WHY: only a known panel press and a picker still on this call can justify another Tab.
+      if (!done || held === clicks() || !unchanged(state)) return 'no-answer'
     }
-    return null
+    return 'no-answer'
   }
 }

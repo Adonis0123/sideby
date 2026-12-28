@@ -3368,8 +3368,8 @@ export default function activate(orca) {
 
   let warmed = false
   // WHY: the helper's first look at Orca's window takes over a second, and a first click must not wait for it.
-  async function warmUp({ kind }, fill) {
-    if (warmed || kind !== 'chat' || !fill?.on || !fill.ready) return
+  async function warmUp(front, fill) {
+    if (warmed || front.kind !== 'chat' || !fill?.on || !fill.ready) return
     warmed = true
     // WHY: `fill` may be a minute old, and the user may have turned it off since in the Panel or the CLI.
     warmed = await fillsChats()
@@ -3377,7 +3377,7 @@ export default function activate(orca) {
     if (winFillHelper) void winFillHelper.warm?.()
     else if (deps.platform === 'win32')
       void deps.askOrca('computer.listWindows', { app: `pid:${process.ppid}` })
-    else void deps.askOrca('computer.getAppState', { app: `pid:${process.ppid}`, noScreenshot: true })
+    else prepareClick(front)
   }
 
   // WHY: `folder:` workspaces (including WSL Bots) carry no path in their worktree id, so cache `worktree.show` lookups and WSL routing.
@@ -3702,14 +3702,34 @@ export default function activate(orca) {
   }
   // ADR-0142: Orca's window as it was when the mouse came to the list.
   let aheadOf = {}
+  const location = (input) => input && { index: input.index, windowId: input.windowId }
+  const prepared = (front) =>
+    front.session &&
+    aheadOf.session === front.session &&
+    aheadOf.place === front.place &&
+    performance.now() - aheadOf.at < AHEAD_MS
+  function prepareClick(front, input) {
+    if (!front.session || (!input && prepared(front))) return
+    aheadOf = {
+      at: performance.now(),
+      session: front.session,
+      place: front.place,
+      seen: input
+        ? location(input)
+        : lookAhead({ ask: deps.askOrca, pid: process.ppid, platform: deps.platform }).then(
+            location,
+            () => null,
+          ),
+    }
+  }
   // WHY: a skill taken from the list ends in a space of its own, which the window read does not show.
   let tails = {}
   // WHY: the switch may have been turned off anywhere a moment ago, so it is read from the config, and no answer is off.
   const fillsNow = async () => await fillsChats()
   async function fillSkill(call, front, since) {
-    const { at = 0, session, seen } = aheadOf
+    // WHY: a queued press can predate the previous fill. The editor may already have focus again.
+    const ahead = prepared(front) && aheadOf.at <= since ? aheadOf.seen : null
     aheadOf = {}
-    const early = session === front.session && since - at < AHEAD_MS
     return fillChat({
       ask: deps.askOrca,
       look: lookFront,
@@ -3717,10 +3737,11 @@ export default function activate(orca) {
       pid: process.ppid,
       front,
       call,
-      ahead: early ? await seen : null,
+      ahead: await ahead,
       tail: tails.session === front.session ? tails.text : undefined,
-      keep: (text) => {
+      keep: (text, input) => {
         tails = { session: front.session, text }
+        if (input) prepareClick(front, input)
       },
       clicks: () => clicks,
       tick,
@@ -3777,8 +3798,8 @@ export default function activate(orca) {
     const { family } = front
     const copied = copyAs(n, callText(calls[family] ?? callOf(calls)))
     // WHY: a refusal can mean that the permission was taken back; it is asked for again next time.
-    if (fills && say) helperReady = false
-    if (!say || say === 'no-answer') return { say, family }
+    if (fills && say && say !== 'text') helperReady = false
+    if (!say || say === 'no-answer' || say === 'text') return { say, family }
     const got = await copied
     if (got !== 'copied') return { say: got, family }
     return { say: !family || calls[family] || say === 'no-host' ? say : 'no-skill', family }
@@ -3804,7 +3825,7 @@ export default function activate(orca) {
     return {}
   })
 
-  // ADR-0142: the panel says that the mouse is over the list, and the click finds the window already read.
+  // ADR-0142: a search or a hover can get the window ready before the press.
   orca.panels.handle('skills.ahead', async () => {
     // WHY: on Windows the warm compiled UIA helper finds the composer directly (~20 ms), so hovering must not launch Orca's multi-second full-tree PowerShell walk.
     if (winFillHelper) {
@@ -3815,11 +3836,7 @@ export default function activate(orca) {
     const [front, on] = await Promise.all([lookFront(), fillsNow()])
     // WHY: a click that came meanwhile changes the input, so what is read now may be older than that.
     if (front.kind === 'chat' && front.session && on && (await readReady()) && since === clicks)
-      aheadOf = {
-        at: performance.now(),
-        session: front.session,
-        seen: lookAhead({ ask: deps.askOrca, pid: process.ppid }).catch(() => null),
-      }
+      prepareClick(front)
     return {}
   })
 

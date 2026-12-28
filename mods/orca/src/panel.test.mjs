@@ -390,12 +390,17 @@ async function mountPanel(requestHandler) {
   }
 
   const storage = new Map([['sideby.orcaPanel.lang', 'en']])
+  const windowListeners = new Map()
   globalThis.Node = FakeNode
   globalThis.document = fakeDoc
   globalThis.window = {
     innerWidth: 800,
     innerHeight: 600,
-    addEventListener() {},
+    addEventListener(type, fn) {
+      const list = windowListeners.get(type) ?? []
+      list.push(fn)
+      windowListeners.set(type, list)
+    },
     matchMedia: () => ({ matches: false, addEventListener() {} }),
     getSelection: () => '',
   }
@@ -438,7 +443,7 @@ async function mountPanel(requestHandler) {
 
   await import(`../panel/app.js?case=${++caseSeq}`)
   await flushMicrotasks(12)
-  return { root, clock, heard, docListeners }
+  return { root, clock, heard, docListeners, windowListeners }
 }
 
 function makeBaseResponses() {
@@ -825,6 +830,86 @@ test('a waiting row sends the skill of the chip once, to its own session, and of
   } finally {
     performance.now = now
   }
+})
+
+test('a quick copy cannot release a pending Chat fill into the search field (ADR-0142)', async () => {
+  const base = makeBaseResponses()
+  const first = deferred()
+  const second = deferred()
+  const calls = []
+  const { root, windowListeners } = await mountPanel(async (method) => {
+    if (method === 'skills.ahead') calls.push(method)
+    if (method === 'skills.list')
+      return {
+        ok: true,
+        chat: true,
+        family: 'codex',
+        fill: { on: true, ready: true },
+        skills: ['deploy', 'build', 'ship'].map((name) => ({
+          name,
+          calls: { claude: `/${name}`, codex: `$${name}` },
+        })),
+        flow: [],
+        recent: [],
+      }
+    if (method === 'skills.use' || method === 'skills.copy') {
+      calls.push(method)
+      if (method === 'skills.copy') return { say: 'copied' }
+      return calls.length === 1 ? first.promise : second.promise
+    }
+    return base[method] ?? { ok: true }
+  })
+  root.querySelectorAll('.sb-seg-btn')[2].click()
+  await flushMicrotasks(20)
+  const input = root.querySelector('.sb-skills').querySelector('.sb-search-input')
+  for (const term of ['de', 'dep', '']) {
+    input.value = term
+    input._on.input()
+  }
+  assert.deepEqual(calls.splice(0), ['skills.ahead'])
+  const button = root.querySelector('button.k-go')
+  button._on.pointerdown({
+    button: 0,
+    pointerType: 'mouse',
+    preventDefault: () => {
+      throw new Error('let Orca move focus')
+    },
+  })
+  button._on.click({ detail: 1 })
+  root.querySelectorAll('button.k-alt')[1].click()
+  await flushMicrotasks()
+  assert.deepEqual(calls, ['skills.use', 'skills.copy'])
+  const blocked = () => {
+    let stopped = false
+    for (const fn of windowListeners.get('keydown') ?? []) {
+      fn({
+        key: 'x',
+        target: button,
+        preventDefault() {},
+        stopImmediatePropagation: () => {
+          stopped = true
+        },
+      })
+      if (stopped) break
+    }
+    return stopped
+  }
+  assert.equal(blocked(), true)
+  assert.match(button.textContent, /Filling in/)
+  const next = root.querySelectorAll('button.k-go')[2]
+  next.click()
+  await flushMicrotasks()
+  assert.match(next.textContent, /Queued/)
+  assert.match(button.textContent, /Filling in/)
+  first.resolve({ say: 'text' })
+  await flushMicrotasks()
+  assert.match(button.textContent, /Text only/)
+  assert.equal(blocked(), true)
+  assert.match(next.textContent, /Filling in/)
+  second.resolve({ say: null })
+  await flushMicrotasks()
+  assert.equal(blocked(), false)
+  assert.doesNotMatch(next.textContent, /Filling in|Queued/)
 })
 
 test('taking a skill out of "Only when you call it" names only the AIs that see it again (ADR-0143)', async () => {
