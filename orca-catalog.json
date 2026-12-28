@@ -12,13 +12,13 @@
         "ref": "main",
         "path": "mods/orca"
       },
-      "description": "See every Claude Code, Codex, Grok, pi and Antigravity session of all your accounts in one sidebar. Search, read and resume them, and click a skill into what you type. Needs the free sideby app.",
+      "description": "See every Claude Code, Codex, Grok, pi and Antigravity session of all your accounts in one sidebar. Search, read and resume them, ask a question about a running session without interrupting it (Side chat), and click a skill into what you type. Needs the free sideby app.",
       "categories": ["panels", "commands", "integrations"],
       "releases": [
         {
-          "version": "0.82.0",
-          "commit": "f62e7f664fd4c5911e8070212fa100a015ada4f4",
-          "contentHash": "8d3d366df16c3d49c147efa1a3c53ad6fb3c027ef7a9fffdc6917ef89bb39fe1",
+          "version": "0.82.1",
+          "commit": "70c89ce22bb6b6f3fee4d75d25ce0aa893750375",
+          "contentHash": "f8536ed8ed45fb8ef553fa66780234fed5ef2bf0665bfdabe77da89f40b1a501",
           "execution": "trusted-worker",
           "minimumOrca": "1.4.291",
           "name": "sideby Sessions",
@@ -76,30 +76,44 @@
             },
             "cover": {
               "path": "mods/orca/assets/cover.webp",
-              "alt": "The sideby Sessions sidebar with past sessions of several AI tools, and its Skills tab",
-              "sha256": "07309e86c6835bac4f624d390e30de90198906d881d4cd87678d8dee0c8fa147",
+              "alt": "The sideby Sessions sidebar with past sessions of several AI tools, and its Side chat tab answering a question about a running session",
+              "sha256": "21e53e4185df27b01f727c3a4d1669f22798f230a9f4d1d454bf0b94590c98bd",
               "width": 1600,
               "height": 1000
             },
             "screenshots": [
               {
                 "path": "mods/orca/assets/history.webp",
-                "alt": "Past sessions of Claude Code, Codex, Grok and pi by day, with one conversation open beside the list",
-                "sha256": "194d490028757fb978f9b275f70a8c0ce474e83025d723e831639f3a40cb5d3e",
+                "alt": "Sessions of Claude Code, Codex, Grok and pi by day, with one conversation open beside the list",
+                "sha256": "4d62aa28a10bd96bd66f1efabe8254a31694f70dc3b0c4359a31807be6bd8ec3",
                 "width": 2560,
                 "height": 1778
               },
               {
                 "path": "mods/orca/assets/search.webp",
-                "alt": "A search for the word cart finds two sessions and marks the word in the open conversation",
-                "sha256": "15f711303faa318101be92ba4919ce6361947224e8b66b24aa1abba8224fcbfc",
+                "alt": "A search for the word coupon finds two sessions and marks the word in the open conversation",
+                "sha256": "bd722bdbc0864b2e63d12af968ce9bc1ca5a4f657b62040af9006fa59534a30f",
                 "width": 2560,
                 "height": 1778
               },
               {
                 "path": "mods/orca/assets/skills.webp",
                 "alt": "The Skills tab with the steps of a workflow and the skill for each step",
-                "sha256": "587e094730ea66ca7c73e9382de128fe9cbecb637de102397573c1a064b09d80",
+                "sha256": "08c46a7e2df5c96698b0dc8c3bc0a2b987637df6c743a70babefcbb0e614820f",
+                "width": 2560,
+                "height": 1778
+              },
+              {
+                "path": "mods/orca/assets/sidechat.webp",
+                "alt": "The Side chat tab: a question about a running session and its answer, with the session still working",
+                "sha256": "bae4775ca7295c109520e1620c34455961995d3e14753caec823c7ad441e7946",
+                "width": 2560,
+                "height": 1778
+              },
+              {
+                "path": "mods/orca/assets/sidechat-dark.webp",
+                "alt": "The Side chat tab: a question about a running session and its answer, with the session still working",
+                "sha256": "f454f470fea25c9217fc4a3864dd250bf75249793906bcaed551c4788f6c9654",
                 "width": 2560,
                 "height": 1778
               }
