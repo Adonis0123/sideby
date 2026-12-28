@@ -266,6 +266,7 @@ const seenKey = (ref, sessionId) => `${ref} ${sessionId}`
 // once Orca puts the chat to sleep.
 const ORCA_CHATS = 'orca'
 const BOTS_CACHE_MS = 60_000
+const BOTS_RETRY_MS = 15_000
 const MAX_RAN_HERE = 500
 const NAMES_ACCOUNT = /^[\w-]+:[^\s:]+: /
 // WHY: these hide no session, or name the Accounts they may hide.
@@ -1832,10 +1833,10 @@ async function bridgeProjectsOf(folders, signal, timeoutMs = 2_000) {
   return new Map(res.data.projects.map(({ folder, ...p }) => [folder, p]))
 }
 
-/** ADR-0130: names of the user's Orca bots; none from an Orca that has no bots. */
+/** ADR-0130: names of the user's Orca bots, or null when Orca did not say. */
 async function defaultReadOrcaBots(signal) {
   const bots = await orcaList(['bot', 'list'], 'bots', signal)
-  return Array.isArray(bots) ? bots.map((b) => b?.name).filter((n) => typeof n === 'string' && n) : []
+  return Array.isArray(bots) ? bots.map((b) => b?.name).filter((n) => typeof n === 'string' && n) : null
 }
 
 async function bridgeMarkSeen(items, undo, signal) {
@@ -3024,9 +3025,14 @@ export default function activate(orca) {
         String(a?.worktreeId ?? '').startsWith('folder:') && !bots.has(String(a?.workspace ?? '').trim()),
     )
     const botsAge = Date.now() - botsAt
-    if ((unknownBot && botsAge > BOTS_CACHE_MS) || (bots.size && botsAge > 10 * BOTS_CACHE_MS)) {
-      botsAt = Date.now()
-      bots = new Set(await deps.readOrcaBots(controller.signal).catch(() => []))
+    if (
+      (unknownBot && (forceCliAgents || botsAge > BOTS_CACHE_MS)) ||
+      (bots.size && botsAge > 10 * BOTS_CACHE_MS)
+    ) {
+      const names = await deps.readOrcaBots(controller.signal).catch(() => null)
+      // WHY: without an answer the known bots stay, and it is asked again soon: their chats open only by name.
+      botsAt = names ? Date.now() : Date.now() - BOTS_CACHE_MS + BOTS_RETRY_MS
+      if (names) bots = new Set(names)
     }
     const told = [...agentByChat].flatMap(([bareId, a]) => {
       const text = typeof a?.lastAssistantMessage === 'string' ? a.lastAssistantMessage.slice(0, 1_000) : ''
@@ -3134,6 +3140,19 @@ export default function activate(orca) {
       const home = normalizePath(deepestWorkspace(s.cwd, allWorkspacePaths))
       const place = workspaceNames.get(home)
       if (place && place !== basename(home)) panelSession.place = place
+      // WHY: a session whose record cannot be read has no reply of its own; Orca still tells the chat's.
+      const told = panelSession.lastReply || panelSession.status !== 'idle' ? undefined : replyOf.get(oid)
+      if (told)
+        Object.assign(
+          panelSession,
+          attentionFields(
+            {
+              lastReply: { text: told.text, at: toldAt.get(oid) },
+              ...(spokeInGroup ? {} : { unread: !wasRead(oid, told) && told.unread }),
+            },
+            panelSession.status,
+          ),
+        )
       if (oid && panelSession.unread === false) {
         readText.set(oid, panelSession.lastReply.text)
         wasRead(oid, replyOf.get(oid))
@@ -4413,15 +4432,23 @@ export default function activate(orca) {
   // ADR-0130: `items` are `{ ref, sessionId, at }` of the replies that were on screen; a newer reply stays new.
   orca.panels.handle('sessions.seen', async (input) => {
     const undo = input?.undo === true
+    // WHY: a chat can fall asleep between the click and this mark; its row then has another key.
+    const sleptSince = (key) => {
+      const chat = ranHere.get(key)?.chat
+      const was = chat && lastLive.get(chat)
+      return was ? { ...was, chat } : undefined
+    }
     const items = (Array.isArray(input?.items) ? input.items : []).slice(0, 500).flatMap((x) => {
       const key = seenKey(x?.ref, x?.sessionId)
-      const seen = (undo && lastMarked.get(key)) || seenAccounts.get(key)
+      const seen = (undo && lastMarked.get(key)) || seenAccounts.get(key) || sleptSince(key)
       if (!seen || !isoText(x?.at)) return []
       const same = seen.at === x.at
       const moved =
         undo && same && seen.chat && readText.get(seen.chat) === seen.text
           ? markedAt.get(seen.chat)
           : undefined
+      // WHY: read while its program ran, the reply was marked under that session too.
+      const ran = undo && !seen.account && seen.chat ? lastLive.get(seen.chat) : undefined
       return [
         {
           key,
@@ -4429,6 +4456,9 @@ export default function activate(orca) {
           same,
           marks: [
             ...marksOf(seen, x.at),
+            ...(ran && ran.text === seen.text
+              ? [{ account: ran.account, sessionId: ran.sessionId, at: ran.at }]
+              : []),
             ...(moved && moved !== x.at ? [{ account: ORCA_CHATS, sessionId: seen.chat, at: moved }] : []),
           ],
         },

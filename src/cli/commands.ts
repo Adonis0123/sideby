@@ -4979,7 +4979,7 @@ export async function cmdSessions(a: ParsedArgs, io: Io, runtime?: Runtime): Pro
     const tabs = await orcaTerminals(systemOrca(rt.env), sessions)
     json(io, {
       sessions: sessions.map((s) =>
-        tabs.has(s.sessionId) ? { ...s, orcaTerminal: tabs.get(s.sessionId) } : s,
+        !s.orcaSessionId && tabs.has(s.sessionId) ? { ...s, orcaTerminal: tabs.get(s.sessionId) } : s,
       ),
       ...(groups
         ? {

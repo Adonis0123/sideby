@@ -40,6 +40,7 @@ Only Antigravity chats named their Orca Chat. A bot that answers with Claude Cod
 
 - Orca starts a chat's Claude Code with `ORCA_STRUCTURED_SESSION=1` and `ORCA_AGENT_SESSION_ID`, the id `orca agent list` gives. In one listing all 9 running Claude chats carried an id that `orca agent list` had, each a different one. sideby reads these two variables, only for a session whose record says `entrypoint: orca`, and gives the id as `orcaSessionId`, as it does for Antigravity.
 - A Claude Code started inside a chat inherits both variables and the entrypoint. One that runs below another Claude Code gets no id, so a chat always belongs to one session, and `sideby send` from it names it, not the chat, as the sender.
+- A message from a session inside a chat still travels with the chat as Orca's sender: the command runs in that chat, and the message itself names the session that wrote it. For Claude Code, Orca is asked first whether it still lists the chat.
 - A chat's process can also carry the `ORCA_TERMINAL_HANDLE` of a terminal it does not run in. A session with a chat id is never tied to a terminal.
 - The folder, the bot's name and the title are not used to find the chat: a bot can run several chats at once in one folder.
 

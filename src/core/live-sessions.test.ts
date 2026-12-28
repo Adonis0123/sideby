@@ -449,7 +449,7 @@ describe('the Orca Chat a Claude session runs in (ADR-0130)', () => {
       await claudeSession(h, '.claude', 444, { ...at, sessionId: ID4, entrypoint: 'orca' })
       const procs = [
         proc(110, 'node /opt/bin/sideby run claude:work'),
-        proc(111, 'claude --input-format stream-json', 110),
+        proc(111, 'node /opt/bin/claude.js --input-format stream-json', 110),
         proc(221, 'zsh -c claude', 111),
         proc(222, '/opt/bin/claude -p hi', 221),
         proc(333, 'claude'),

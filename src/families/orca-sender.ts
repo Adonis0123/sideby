@@ -61,7 +61,8 @@ export async function verifyOrcaSender(req: DeliveryRequest, tab: string): Promi
   }
   const callerAgentId = normalizeOrcaSessionId(rt.env[ORCA_AGENT_SESSION_VAR])
   if (callerAgentId) {
-    if (req.from && !req.from.guessed && req.from.orcaSessionId === callerAgentId) {
+    // WHY: ADR-0130. The agy reader checked its id with Orca; a Claude Code one is only what its process was started with.
+    if (req.from?.family === 'agy' && !req.from.guessed && req.from.orcaSessionId === callerAgentId) {
       return { from: `${ORCA_SESSION_PREFIX}${callerAgentId}` }
     }
     const agents = await orcaAgents(rt.env, {

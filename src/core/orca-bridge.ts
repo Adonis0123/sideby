@@ -603,7 +603,8 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
         return {
           sessions: sessions.map((s) => ({
             ...s,
-            ...at(s.sessionId),
+            // WHY: two Accounts can run one session id; a chat never takes the other one's terminal (ADR-0130).
+            ...(s.orcaSessionId ? {} : at(s.sessionId)),
             // WHY: an agy session in a data folder of its own resumes only with that folder named (ADR-0120).
             continueCommand: continueCommands(
               rt,

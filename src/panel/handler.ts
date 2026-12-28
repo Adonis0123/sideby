@@ -3291,7 +3291,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
                     },
                   }
                 : {}),
-              ...(tabs.has(s.sessionId) ? { orca: true as const } : {}),
+              ...(!s.orcaSessionId && tabs.has(s.sessionId) ? { orca: true as const } : {}),
               ...(side(s.account, s.sessionId) ? { side: side(s.account, s.sessionId)! } : {}),
               copy: {
                 reference: copyText(s, 'reference'),

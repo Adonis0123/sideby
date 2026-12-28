@@ -1167,6 +1167,9 @@ describe('a receipt that cannot be recorded', () => {
     const env = { ORCA_AGENT_SESSION_ID: 'chat-1' }
     assert.equal(resolveSenderSession(21, procs, sessions, env).from?.sessionId, 'inner')
     assert.deepEqual(resolveSenderSession(31, procs, sessions, env), { conflict: true })
+    assert.equal(resolveSenderSession(99, procs, sessions, env).from?.sessionId, 'chat')
+    const detached = { ...env, CLAUDE_CODE_SESSION_ID: 'inner' }
+    assert.equal(resolveSenderSession(99, procs, sessions, detached).from, undefined)
   })
 
   it('names a Codex sender by CODEX_THREAD_ID, and none from the shared daemon’s ancestry (ADR-0127, ADR-0128)', () => {

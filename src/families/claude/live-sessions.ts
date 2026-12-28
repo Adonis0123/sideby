@@ -13,6 +13,7 @@ import {
   mapLimit,
   type ProcessInfo,
   type ProcessView,
+  runsHost,
 } from '../../core/live-sessions-procs.ts'
 import { normalizeOrcaSessionId, ORCA_AGENT_SESSION_VAR, ORCA_STRUCTURED_VAR } from '../../core/orca-chat.ts'
 import type { LiveSessionReader, RawLiveSession } from '../live-sessions.ts'
@@ -170,8 +171,6 @@ export async function claudeSessionTitle(
   }
 }
 
-const CLAUDE_PROGRAM = /^(?:\S*\/)?claude(?:\s|$)/
-
 /**
  * ADR-0130: the Orca Chat a Claude Code process runs, by the id Orca starts it with. A Claude Code started inside a
  * chat inherits that id, so a process below another Claude Code names none.
@@ -182,7 +181,7 @@ async function orcaChatOf(proc: ProcessInfo, procs: ProcessView): Promise<string
     seen.add(pid)
     const parent = await procs.get(pid)
     if (!parent) break
-    if (CLAUDE_PROGRAM.test(parent.command)) return undefined
+    if (runsHost(parent.command, 'claude')) return undefined
     pid = parent.ppid
   }
   const [structured, id] = await Promise.all(

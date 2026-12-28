@@ -347,7 +347,13 @@ export function resolveSenderSession(
   }
 
   if (envConvId && convMatches.length === 1) return { from: convMatches[0]!, conflict: false }
-  if (envOrcaId && orcaMatches.length === 1) return { from: orcaMatches[0]!, conflict: false }
+  if (envOrcaId && orcaMatches.length === 1) {
+    const m = orcaMatches[0]!
+    // WHY: ADR-0130. Claude Code names itself to what it runs; another name is a session inside the chat, already gone.
+    const own = env.CLAUDE_CODE_SESSION_ID?.trim()
+    if (m.family === 'claude' && own && own !== m.sessionId) return { conflict: false }
+    return { from: m, conflict: false }
+  }
   return { conflict: false }
 }
 

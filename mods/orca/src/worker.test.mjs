@@ -1784,6 +1784,8 @@ test('bot chats: a reply stays new after Orca puts the chat to sleep, opens its 
   })
   const [opened, marked, undone] = [[], [], []]
   let gone = false
+  let botsKnown = false
+  let record = true
   let opens = true
   let agents = [agent(live), agent(asleep), agent(group), agent('4444dddd-notes', { workspace: 'Notes' })]
   main.setWorkerDepsForTest({
@@ -1798,15 +1800,19 @@ test('bot chats: a reply stays new after Orca puts the chat to sleep, opens its 
               orcaSessionId: live,
               cwd: '/work/.orca/bots/ranger',
               status: 'idle',
-              lastReply: { text: `Done ${live}`, at: new Date(at).toISOString() },
-              unread: !marked.some((m) => m.account === 'agy:work'),
+              ...(record
+                ? {
+                    lastReply: { text: `Done ${live}`, at: new Date(at).toISOString() },
+                    unread: !marked.some((m) => m.account === 'agy:work'),
+                  }
+                : {}),
             },
           ],
       error: null,
     }),
     readOrcaCliAgents: async () => agents,
     readOrcaChats: async () => null,
-    readOrcaBots: async () => ['ranger'],
+    readOrcaBots: async () => (botsKnown ? ['ranger'] : null),
     chatReplies: async (items) =>
       items.map((i) => ({
         sessionId: i.sessionId,
@@ -1831,7 +1837,17 @@ test('bot chats: a reply stays new after Orca puts the chat to sleep, opens its 
       },
     }),
   })
-  const { sessions } = await activeWorker.request('sessions.list')
+  assert.ok(!(await activeWorker.request('sessions.list')).sessions.some((s) => s.bot))
+  botsKnown = true
+  record = false
+  const unread = (await activeWorker.request('sessions.refresh')).sessions.find((s) => s.status === 'idle')
+  assert.deepEqual(
+    [unread.lastReply.text, unread.unread],
+    [`Done ${live}`, true],
+    'no record: as Orca tells it',
+  )
+  record = true
+  const { sessions } = await activeWorker.request('sessions.refresh')
   assert.equal(sessions.length, 4)
   assert.equal(sessions.find((s) => s.title === 'ranger' && !s.bot)?.openKind, undefined, 'not a bot')
   const awake = sessions.find((s) => s.status === 'idle')
@@ -1866,6 +1882,13 @@ test('bot chats: a reply stays new after Orca puts the chat to sleep, opens its 
   agents = [agent(live, { updatedAt: at + 30_000 })]
   const jump = () => activeWorker.request('sessions.open', { sessionId: awake.sessionId, ref: awake.seenRef })
   assert.deepEqual(await jump(), { ok: true, kind: 'tab' }, 'its chat only went to sleep')
+  marked.length = 0
+  const late = { ref: awake.seenRef, sessionId: awake.sessionId, at: awake.lastReply.at }
+  assert.equal((await activeWorker.request('sessions.seen', { items: [late] })).ok, true, 'slept since')
+  assert.deepEqual(
+    marked.map((m) => m.account),
+    ['agy:work', 'orca'],
+  )
   opens = false
   assert.equal((await jump()).code, 'chat', 'a chat that does not open never offers a new session')
   opens = true
@@ -1874,7 +1897,15 @@ test('bot chats: a reply stays new after Orca puts the chat to sleep, opens its 
   assert.equal((await activeWorker.request('sessions.seen', { items: undo, undo: true })).ok, true)
   assert.equal(undone.length, 3, 'the row it was marked on is gone, and its mark had moved')
   marked.length = 0
-  assert.equal((await liveRow()).unread, true)
+  const again = await liveRow()
+  assert.equal(again.unread, true)
+  undone.length = 0
+  const slept2 = { ref: again.seenRef, sessionId: again.sessionId, at: again.lastReply.at }
+  assert.equal((await activeWorker.request('sessions.seen', { items: [slept2], undo: true })).ok, true)
+  assert.ok(
+    undone.some((m) => m.account === 'agy:work'),
+    'the mark made while it ran is undone too',
+  )
   agents = [agent(live, { updatedAt: at + 50_000, lastAssistantMessage: 'Another from live' })]
   assert.equal((await liveRow()).unread, true, 'a different reply is new at once')
   agents = [
