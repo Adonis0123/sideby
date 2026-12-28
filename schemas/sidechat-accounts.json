@@ -119,6 +119,45 @@
         }
       }
     },
+    "whole": {
+      "type": "object",
+      "required": [
+        "can",
+        "account"
+      ],
+      "properties": {
+        "can": {
+          "type": "boolean"
+        },
+        "why": {
+          "type": "string",
+          "description": "Why not: tool, api, account, record, version, old (quiet for longer than its prompt cache lasts), cache (the last one had to pay for all of it) or failed."
+        },
+        "account": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "effort": {
+          "type": "string"
+        }
+      },
+      "description": "With --session: whether the whole conversation can be read now (ADR-0156), and who then answers."
+    },
+    "read": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "whole"
+        },
+        {
+          "type": "string",
+          "const": "part"
+        }
+      ],
+      "description": "Answered from the whole conversation, or from the last part of it."
+    },
     "_notice": {
       "type": "object",
       "properties": {

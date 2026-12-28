@@ -47,6 +47,7 @@ import {
   askSide,
   closeSide,
   getSide,
+  keepSide,
   listSide,
   removeSide,
   type SideEvent,
@@ -214,6 +215,15 @@ export function trimShowForFrame(show: HistoryShow, maxBytes = MAX_SHOW_BYTES): 
     ...(nextBefore !== undefined ? { before: nextBefore } : {}),
   }
 }
+
+const keptRev = (params: Record<string, unknown>) => (typeof params.rev === 'number' ? params.rev : undefined)
+const keptInput = (params: Record<string, unknown>) =>
+  params.clear === true
+    ? undefined
+    : {
+        text: str(params, 'text') ?? '',
+        ...(params.turns == null ? {} : { turns: params.turns as string[] }),
+      }
 
 /** WHY: ADR-0150: keeps `sidechat.show` inside Orca's frame limit by leaving out the oldest questions; `omitted` says how many. */
 function trimSide(chat: SideChat): SideChat & { omitted?: number } {
@@ -1072,10 +1082,12 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
       case 'sidechat.ask': {
         const known = shown?.listed.sessions ?? liveCache.listed?.sessions
         const optional = Object.fromEntries(
-          (['chat', 'session', 'sessionAccount', 'account', 'model', 'effort'] as const).flatMap((k) => {
-            const v = str(params, k)
-            return v ? [[k, v]] : []
-          }),
+          (['chat', 'session', 'sessionAccount', 'account', 'model', 'effort', 'read'] as const).flatMap(
+            (k) => {
+              const v = str(params, k)
+              return v ? [[k, v]] : []
+            },
+          ),
         )
         const { chat, turn } = await (opts.askSide ?? askSide)(
           rt,
@@ -1084,6 +1096,8 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
             ...optional,
             ...(params.effort === '' ? { effort: '' } : {}),
             ...(params.remember === false ? { remember: false } : {}),
+            ...(typeof params.rememberRead === 'boolean' ? { rememberRead: params.rememberRead } : {}),
+            ...(params.quotes == null ? {} : { quotes: params.quotes as string[] }),
             ...(params.expect ? { expect: params.expect } : {}),
           },
           side.on,
@@ -1098,8 +1112,10 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
           throw new Error('Give both "account" and "sessionId", or neither for every side chat')
         const chats = await listSide(rt, account && sessionId ? { account, sessionId } : undefined)
         return {
-          chats: chats.map(({ turns, ...c }) => ({
+          chats: chats.map(({ turns, kept, ...c }) => ({
             ...c,
+            // WHY: a list of every chat must stay inside Orca's frame limit; `show` brings the text.
+            ...(kept ? { kept: { ...kept, text: undefined } } : {}),
             questions: turns.length,
             status: turns.at(-1)?.status,
             turn: turns.at(-1)?.id,
@@ -1116,10 +1132,22 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
       }
 
       case 'sidechat.remove':
-        return { removed: (await removeSide(rt, str(params, 'chat') ?? '')).id }
+        return { removed: (await removeSide(rt, str(params, 'chat') ?? '', keptRev(params))).id }
 
-      case 'sidechat.accounts':
-        return sideAccounts(rt, { family: str(params, 'family'), for: str(params, 'for') })
+      // ADR-0155: saved here, taken by the session itself; nothing is sent to it.
+      case 'sidechat.keep':
+        return {
+          chat: trimSide(await keepSide(rt, str(params, 'chat') ?? '', keptInput(params), keptRev(params))),
+        }
+
+      case 'sidechat.accounts': {
+        const known = shown?.listed.sessions ?? liveCache.listed?.sessions
+        return sideAccounts(
+          rt,
+          { family: str(params, 'family'), for: str(params, 'for'), session: str(params, 'session') },
+          known ? { live: known } : {},
+        )
+      }
 
       case 'sidechat.models': {
         const account = str(params, 'account')

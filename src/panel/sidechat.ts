@@ -199,7 +199,7 @@ interface SideRoute {
 
 type SideCore = Pick<
   typeof Core,
-  'askSide' | 'getSide' | 'listSide' | 'removeSide' | 'sideAccounts' | 'sideModels' | 'stopSide'
+  'askSide' | 'getSide' | 'keepSide' | 'listSide' | 'removeSide' | 'sideAccounts' | 'sideModels' | 'stopSide'
 >
 
 export interface SideRoutesOptions {
@@ -207,6 +207,7 @@ export interface SideRoutesOptions {
   /** WHY: Running sessions the Panel listed a moment ago, so a question does not wait for a new listing. */
   live?: () => readonly LiveSession[] | undefined
   core?: () => Promise<SideCore>
+  readOnly?: boolean
 }
 
 export function sideChatRoutes(opts: SideRoutesOptions): {
@@ -245,6 +246,7 @@ export function sideChatRoutes(opts: SideRoutesOptions): {
     if (!v) throw new UserError(`"${key}" is required`, { code: 'bad-value' })
     return v
   }
+  const revOf = (body: Body) => (typeof body.rev === 'number' ? body.rev : undefined)
   const read = { writes: () => false, queued: false } as const
 
   const routes: Record<string, SideRoute> = {
@@ -273,7 +275,9 @@ export function sideChatRoutes(opts: SideRoutesOptions): {
       ...read,
       async run(body) {
         const [c, rt] = await ready()
-        return { chat: await c.getSide(rt, need(body, 'chat')) }
+        const chat = await c.getSide(rt, need(body, 'chat'))
+        // WHY: ADR-0155: whether a session took the conclusion is asked again and again; the answers are not needed for it.
+        return { chat: body.brief === true ? { ...chat, turns: [] } : chat }
       },
     },
     '/api/sidechat/ask': {
@@ -285,9 +289,12 @@ export function sideChatRoutes(opts: SideRoutesOptions): {
           rt,
           {
             question: str(body, 'question') ?? '',
-            ...some(body, ['chat', 'session', 'sessionAccount', 'account', 'model', 'effort']),
+            ...some(body, ['chat', 'session', 'sessionAccount', 'account', 'model', 'effort', 'read']),
             ...(body.effort === '' ? { effort: '' } : {}),
             ...(body.remember === false ? { remember: false } : {}),
+            ...(typeof body.rememberRead === 'boolean' ? { rememberRead: body.rememberRead } : {}),
+            // WHY: ADR-0150: as it came: the core refuses what is not a list of texts, nothing is left out here.
+            ...(body.quotes == null ? {} : { quotes: body.quotes as string[] }),
             ...(body.expect ? { expect: body.expect } : {}),
           },
           feed.on,
@@ -387,16 +394,31 @@ export function sideChatRoutes(opts: SideRoutesOptions): {
       queued: false,
       async run(body) {
         const [c, rt] = await ready()
-        const { id } = await c.removeSide(rt, need(body, 'chat'))
+        const { id } = await c.removeSide(rt, need(body, 'chat'), revOf(body))
         feed.forget(id)
         return { removed: id }
+      },
+    },
+    '/api/sidechat/keep': {
+      queued: false,
+      async run(body) {
+        const [c, rt] = await ready()
+        const { turns } = body
+        const kept =
+          body.clear === true
+            ? undefined
+            : { text: str(body, 'text') ?? '', ...(turns == null ? {} : { turns: turns as string[] }) }
+        return { chat: await c.keepSide(rt, need(body, 'chat'), kept, revOf(body)) }
       },
     },
     '/api/sidechat/accounts': {
       ...read,
       async run(body) {
         const [c, rt] = await ready()
-        return c.sideAccounts(rt, some(body, ['family', 'for']))
+        const live = opts.live?.()
+        // WHY: ADR-0156: whether a session can be read whole asks the Host for its version and keeps the answer.
+        const keys = opts.readOnly ? (['family', 'for'] as const) : (['family', 'for', 'session'] as const)
+        return c.sideAccounts(rt, some(body, keys), live ? { live } : {})
       },
     },
     // WHY: ADR-0150: a Host is started to list its models, which a read-only Panel must not do.

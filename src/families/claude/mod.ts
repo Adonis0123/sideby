@@ -49,6 +49,8 @@ interface VersionCache {
   mtimeMs: number
   size: number
   version: string
+  /** ADR-0156: all the program printed; a build with a suffix has the same `version` as its release. */
+  said: string
 }
 
 /**
@@ -56,12 +58,17 @@ interface VersionCache {
  * `<state>/cache/claude-version.json` with the binary's real path, size and change time, and asked again when any
  * of them differs (an update replaces the binary or moves the link). Undefined when it cannot be told.
  */
-export async function claudeVersion(
+export async function claudeVersion(...given: Parameters<typeof claudeSays>): Promise<string | undefined> {
+  return (await claudeSays(...given))?.version
+}
+
+/** ADR-0156: `claudeVersion` with `said`, the whole of what was printed. */
+export async function claudeSays(
   bin: string,
   env: Env,
   stateDir: string,
   run: VersionRunner = runVersion,
-): Promise<string | undefined> {
+): Promise<{ version: string; said: string } | undefined> {
   let path: string
   let mtimeMs: number
   let size: number
@@ -79,27 +86,29 @@ export async function claudeVersion(
       kept.path === path &&
       kept.mtimeMs === mtimeMs &&
       kept.size === size &&
-      typeof kept.version === 'string'
+      typeof kept.version === 'string' &&
+      typeof kept.said === 'string'
     )
-      return kept.version
+      return { version: kept.version, said: kept.said }
   } catch {
     // Not kept yet, or unreadable: ask the binary.
   }
-  let version: string | undefined
+  let said: string
   try {
-    version = parseClaudeVersion(await run(path, env))
+    said = (await run(path, env)).trim()
   } catch {
     return undefined
   }
+  const version = parseClaudeVersion(said)
   if (!version) return undefined
   try {
     await mkdir(dirname(file), { recursive: true, mode: 0o700 })
-    const entry: VersionCache = { format: 1, path, mtimeMs, size, version }
+    const entry: VersionCache = { format: 1, path, mtimeMs, size, version, said }
     await writeFileAtomic(file, `${JSON.stringify(entry)}\n`, 0o600)
   } catch {
     // Asked again next time.
   }
-  return version
+  return { version, said }
 }
 
 /** Options after which Claude Code prints and exits, so there is nothing for the mod to show. */

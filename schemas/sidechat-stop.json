@@ -23,7 +23,8 @@
         "title",
         "createdAt",
         "updatedAt",
-        "turns"
+        "turns",
+        "keptRev"
       ],
       "properties": {
         "id": {
@@ -87,6 +88,13 @@
               "question": {
                 "type": "string"
               },
+              "quotes": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "What the user selected to ask about."
+              },
               "askedAt": {
                 "type": "string"
               },
@@ -125,7 +133,7 @@
               },
               "answer": {
                 "type": "string",
-                "description": "Markdown; what was written so far when not `done`."
+                "description": "Markdown; what was written so far when not `done`, and empty when it was to come from the whole conversation and did not end."
               },
               "firstTextMs": {
                 "type": "integer"
@@ -161,6 +169,19 @@
                 },
                 "description": "What of the session's record it was answered from."
               },
+              "read": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "const": "whole"
+                  },
+                  {
+                    "type": "string",
+                    "const": "part"
+                  }
+                ],
+                "description": "Answered from the whole conversation, or from the last part of it."
+              },
               "usage": {
                 "type": "object",
                 "required": [
@@ -173,6 +194,10 @@
                   },
                   "outputTokens": {
                     "type": "integer"
+                  },
+                  "cachedTokens": {
+                    "type": "integer",
+                    "description": "With `read: whole`: how many of the input tokens came from the cache."
                   }
                 }
               },
@@ -222,6 +247,19 @@
                       },
                       "effort": {
                         "type": "string"
+                      },
+                      "read": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "const": "whole"
+                          },
+                          {
+                            "type": "string",
+                            "const": "part"
+                          }
+                        ],
+                        "description": "Answered from the whole conversation, or from the last part of it."
                       }
                     },
                     "description": "With `cannot-answer`: what would answer now, after it changed."
@@ -230,6 +268,59 @@
               }
             }
           }
+        },
+        "kept": {
+          "type": "object",
+          "required": [
+            "id",
+            "text",
+            "turns",
+            "savedAt"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            },
+            "turns": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The questions whose answers it came from."
+            },
+            "savedAt": {
+              "type": "string"
+            },
+            "taken": {
+              "type": "object",
+              "required": [
+                "at"
+              ],
+              "properties": {
+                "at": {
+                  "type": "string"
+                },
+                "account": {
+                  "type": "string"
+                },
+                "accountLabel": {
+                  "type": "string"
+                },
+                "sessionId": {
+                  "type": "string",
+                  "description": "Where its Host names the session to its commands."
+                }
+              }
+            }
+          },
+          "description": "What the user kept for a session to read (ADR-0155); with `taken` once one has."
+        },
+        "keptRev": {
+          "type": "integer",
+          "description": "Goes up with every change of `kept`; `--rev` takes it."
         }
       },
       "description": "A side chat (spec §3.64, ADR-0150)."

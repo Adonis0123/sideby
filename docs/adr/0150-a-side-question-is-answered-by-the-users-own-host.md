@@ -18,7 +18,7 @@ Tried on macOS on 2026-12-28 with Claude Code 2.1.358, codex-cli 0.180.0, Grok B
 | | Antigravity CLI | | 34 s / 36 s |
 | The Host's own fork of the session | Claude Code | 2.7 s / 4.1 s | not tried |
 
-The fork left the record unchanged, but it cost about 12 times as much on the small record, works only inside the session's own Account, speaks as the main agent, and said the command still running had been interrupted.
+The fork left the record unchanged, but it cost about 12 times as much on the small record (corrected by ADR-0156: that fork's request did not begin like its session's, so nothing came from the prompt cache; one that does costs about the same as an excerpt), works only inside the session's own Account, speaks as the main agent, and said the command still running had been interrupted.
 
 What "read-only" lets the answerer do, asked to read a file outside its folder, write a file and run a command:
 
@@ -66,7 +66,7 @@ So on two of four Hosts read-only still reaches the files that hold a login.
 ## Considered
 
 - **Let the answerer search the record or the project itself.** Only Claude Code could be confined to a folder, a session's folder holds the records of other sessions, and each search is another model turn.
-- **The Host's own fork.** See above; across Accounts it would need the record in another Account's folder, which sideby never does (ADR-0007).
+- **The Host's own fork.** See above, and ADR-0156, which now uses it inside the session's own Account; across Accounts it would need the record in another Account's folder, which sideby never does (ADR-0007).
 - **A process that outlives its caller.** The bridge and the Panel already run for days, so the process that asks also writes the answer.
 
 ## Consequences
@@ -84,5 +84,6 @@ Grok Build or Antigravity CLI can start one run without the user's hooks, a Host
 
 - **Who answers, unasked**: only an Account of the service that already sees the session (subscription Accounts of one Family are one service; each API Account is its own). When none can answer, the user chooses and is told which company will see the excerpt.
 - **Stop names the turn the user sees**; a turn that already changed is left alone.
-- Version 1 sends nothing from a side chat to a session; bringing an answer back is left for a later decision of its own.
+- Version 1 sends nothing from a side chat to a session; bringing an answer back is left for a later decision of its own (ADR-0155: the session takes it).
 - **A bound is on the bytes read, and a cut is never whole.** A record is read in its last 8 MB and first 2 MB; one only a plugin can read is refused over 8 MB. An answer over 200,000 characters keeps its beginning and ends as failed (`answer-cut`).
+- **Decision 3 has one exception** (ADR-0156): a fork of a Claude Code session keeps its tools declared, and every call is refused.

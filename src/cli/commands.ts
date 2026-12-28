@@ -8253,24 +8253,8 @@ export async function cmdUnattended(a: ParsedArgs, io: Io): Promise<number> {
     const { clipPendingText, deferPendingDecision } = await import('../core/unattended-pending.ts')
     const deferEnv = process.env
     const family = deferFamily(deferEnv)
-    // ADR-0126: only the session variable of the Host the record names: one inherited from a parent session of
-    // another Host would attach it to that session. Grok and pi give none, so theirs have no session.
-    // Without an Account to name the Host, two Hosts' variables mean one was inherited: no session is safer.
-    const hostVars = [
-      deferEnv.CLAUDE_CODE_SESSION_ID,
-      deferEnv.CODEX_THREAD_ID,
-      deferEnv.ANTIGRAVITY_CONVERSATION_ID,
-    ].filter(Boolean).length
-    const sessionId =
-      !deferEnv.SIDEBY_ACCOUNT?.includes(':') && hostVars > 1
-        ? undefined
-        : family === 'claude'
-          ? deferEnv.CLAUDE_CODE_SESSION_ID
-          : family === 'codex'
-            ? deferEnv.CODEX_THREAD_ID
-            : family === 'agy'
-              ? deferEnv.ANTIGRAVITY_CONVERSATION_ID
-              : undefined
+    const { callerSession } = await import('../core/caller-session.ts')
+    const sessionId = callerSession(deferEnv)
     const input = {
       kind: 'deferred' as const,
       family,

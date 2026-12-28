@@ -12,6 +12,10 @@ import { createPanelHandler } from './handler.ts'
 import { mdBlocks } from './page-logic.ts'
 import { type SidePiece, sideChatRoutes } from './sidechat.ts'
 import {
+  keptEdited,
+  keptNewer,
+  keptPick,
+  keptText,
   sideAnswerer,
   sideCompany,
   sideCut,
@@ -19,6 +23,7 @@ import {
   sideJoin,
   sideMark,
   sideMerge,
+  sideQuote,
   sideSame,
   sideTabs,
 } from './sidechat-page.ts'
@@ -41,6 +46,7 @@ const chat = (t: SideTurn): SideChat => ({
   createdAt: t.askedAt,
   updatedAt: t.askedAt,
   turns: [t],
+  keptRev: 0,
 })
 
 function panel(getSide: () => Promise<SideChat> = async () => chat(turn())) {
@@ -254,7 +260,15 @@ it('a Panel that closes ends only its own answers, and one still getting ready s
 it('a read-only Panel starts no Host for a list of models, and changes no file or mode', async () => {
   await withFakeHome(async (h) => {
     await fakeHost(h, 'agy')
+    await fakeHost(h, 'claude', { version: '2.1.358 (Claude Code)' })
     await h.write('.gemini/antigravity-cli/settings.json', '{}')
+    const sessionId = '11111111-2222-4333-8444-555555555555'
+    await h.write('.claude/settings.json', '{}')
+    await h.write('.claude.json', JSON.stringify({ oauthAccount: { emailAddress: 'me@example.com' } }))
+    await h.write(
+      `.claude/projects/-work-demo/${sessionId}.jsonl`,
+      `${JSON.stringify({ type: 'assistant', sessionId, cwd: '/work/demo', version: '2.1.358', timestamp: new Date().toISOString(), requestedModel: 'opus', promptCacheRequested: '1h', message: { role: 'assistant', content: [{ type: 'text', text: 'hi' }] } })}\n`,
+    )
     const state = h.path('.local/state/sideby')
     await mkdir(join(state, 'sidechat'), { recursive: true })
     await chmod(join(state, 'sidechat'), 0o755)
@@ -281,6 +295,8 @@ it('a read-only Panel starts no Host for a list of models, and changes no file o
       const before = await snapshot(h.home)
       assert.equal((await post('models', { account: 'agy:main' })).status, 403)
       assert.equal((await post('accounts', { family: 'agy' })).status, 200)
+      const about = { family: 'claude', for: 'claude:main', session: sessionId }
+      assert.equal((await post('accounts', about)).status, 200)
       assert.deepEqual(diffSnapshots(before, await snapshot(h.home)), [])
       assert.equal((await stat(join(state, 'sidechat'))).mode & 0o777, 0o755)
     } finally {
@@ -360,6 +376,72 @@ it('a chat a list brought before its question was answered for stays one tab, wi
   assert.deepEqual([j.tabs, j.twin, j.turns, j.cursor], [[draft], listed, listed.turns, 'k.3'])
   const alone = sideJoin([draft], draft, ID, turn() as never)
   assert.deepEqual([alone.tabs.length, alone.turns.length, alone.cursor], [1, 1, ''])
+})
+
+it('a selected text is cut at 1,000 characters without splitting one, and its blank lines are kept to one (§3.64 item 19)', () => {
+  const long = sideQuote(`${'x'.repeat(998)}😀${'y'.repeat(9)}`)
+  assert.deepEqual([long.cut, long.text], [true, `${'x'.repeat(998)}…`])
+  assert.deepEqual(sideQuote(long.text), { text: long.text, cut: false })
+  assert.equal(sideQuote(' a  \r\n\n\n\nb ').text, 'a\n\nb')
+})
+
+it('picking answers writes the preview again until the user changed it; from then on nothing is taken out of it (ADR-0155)', () => {
+  const turns = [
+    { id: 'a', question: 'why?', answer: 'Yes.' },
+    { id: 'b', question: 'and now?', answer: 'Yes.\n\nWait.' },
+  ]
+  const both = '**why?**\n\nYes.\n\n**and now?**\n\nYes.\n\nWait.'
+  assert.equal(keptText(turns, ['a', 'b']), both)
+  let draft = keptPick({ text: '', turns: [] }, turns, ['a'])
+  for (const [ids, text] of [
+    [['a', 'b'], both],
+    [['b'], 'Yes.\n\nWait.'],
+    [[], ''],
+    [['a', 'b'], both],
+  ] as [string[], string][]) {
+    draft = keptPick(draft, turns, ids)
+    assert.deepEqual(draft, { text, turns: ids, put: ids })
+  }
+  const mine = both.replace('Yes.', 'No.').replace('Wait.', 'Wait a day.')
+  assert.equal(keptEdited(mine, turns, draft.turns), true)
+  draft = keptPick({ ...draft, text: mine }, turns, ['b'])
+  assert.deepEqual(draft, { text: mine, turns: ['b'], put: ['a', 'b'], edited: true })
+  draft = keptPick({ text: 'my words\n', turns: ['b'], put: ['b'] }, turns, ['a', 'b'])
+  const added = 'my words\n\n**why?**\n\nYes.'
+  assert.deepEqual(draft, { text: added, turns: ['a', 'b'], put: ['b', 'a'], edited: true })
+  for (const ids of [['b'], ['a', 'b']]) draft = keptPick(draft, turns, ids)
+  assert.equal(draft.text, added, 'one that still stands there is not added twice')
+  draft = keptPick(keptPick({ ...draft, text: 'my words' }, turns, ['b']), turns, ['a', 'b'])
+  assert.equal(draft.text, added, 'one the user took out comes back when it is picked again')
+})
+
+it('a preview the user changed stays theirs through every pick, also when its words are those of one answer (ADR-0155)', () => {
+  const turns = [
+    { id: 'a', question: 'why?', answer: 'Yes.' },
+    { id: 'b', question: 'and now?', answer: 'Wait.' },
+  ]
+  const keep = { rev: 1, ...keptPick({ text: '', turns: [] }, turns, ['a', 'b']) }
+  keep.text = 'Wait.'
+  for (const ids of [['b'], [], ['b'], []]) {
+    Object.assign(keep, keptPick(keep, turns, ids))
+    assert.deepEqual([keep.text, keep.turns, keep.rev], ['Wait.', ids, 1])
+  }
+  const again = keptPick({ text: keep.text, turns: ['b'] }, turns, [])
+  assert.equal(again.text, '', 'a draft opened anew is as sideby wrote it until it is changed')
+})
+
+it('the newest conclusion holds whatever answer comes late, and one without its text counts as not read (ADR-0155)', () => {
+  const kept = (id: string, text?: string) => ({ id, ...(text === undefined ? {} : { text }) })
+  type Held = { kept?: { id: string; text?: string } | null; keptRev: number }
+  const now: Held = { kept: kept('k2', 'new'), keptRev: 2 }
+  assert.deepEqual(keptNewer(now, { kept: kept('k1', 'old'), keptRev: 1 }), now)
+  assert.deepEqual(keptNewer({ kept: null, keptRev: 3 }, now), { kept: null, keptRev: 3 }, 'deleted since')
+  assert.deepEqual(keptNewer(now, { keptRev: 3 }), { kept: null, keptRev: 3 })
+  assert.deepEqual(keptNewer(now, { kept: kept('k2'), keptRev: 2 }), now, 'a list leaves the text out')
+  assert.equal(keptNewer(now, { kept: kept('k2'), keptRev: 3 }).kept?.text, 'new', 'taken, so the same text')
+  const unread = keptNewer(now, { kept: kept('k3'), keptRev: 3 })
+  assert.deepEqual([unread.kept?.id, unread.kept?.text], ['k3', undefined])
+  assert.equal(keptNewer(unread, { kept: kept('k3', 'read'), keptRev: 3 }).kept?.text, 'read')
 })
 
 it('a Stop names the turn on screen', async () => {

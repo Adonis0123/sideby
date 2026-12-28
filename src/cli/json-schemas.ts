@@ -1168,16 +1168,23 @@ const SpeedAccount = Type.Object({
   diff: Type.Optional(Type.String()),
 })
 
+const SideReadJson = Type.Union([Type.Literal('whole'), Type.Literal('part')], {
+  description: 'Answered from the whole conversation, or from the last part of it.',
+})
 const SideTurnJson = Type.Object({
   id: Str,
   question: Str,
+  quotes: Type.Optional(Type.Array(Str, { description: 'What the user selected to ask about.' })),
   askedAt: Str,
   account: Type.String({ description: 'The Account that answers.' }),
   accountLabel: Str,
   model: Type.Optional(Str),
   effort: Type.Optional(Str),
   status: Type.Union(['answering', 'done', 'stopped', 'failed'].map((s) => Type.Literal(s))),
-  answer: Type.String({ description: 'Markdown; what was written so far when not `done`.' }),
+  answer: Type.String({
+    description:
+      'Markdown; what was written so far when not `done`, and empty when it was to come from the whole conversation and did not end.',
+  }),
   firstTextMs: Type.Optional(Type.Integer()),
   totalMs: Type.Optional(Type.Integer()),
   excerpt: Type.Optional(
@@ -1191,7 +1198,18 @@ const SideTurnJson = Type.Object({
       { description: "What of the session's record it was answered from." },
     ),
   ),
-  usage: Type.Optional(Type.Object({ inputTokens: Type.Integer(), outputTokens: Type.Integer() })),
+  read: Type.Optional(SideReadJson),
+  usage: Type.Optional(
+    Type.Object({
+      inputTokens: Type.Integer(),
+      outputTokens: Type.Integer(),
+      cachedTokens: Type.Optional(
+        Type.Integer({
+          description: 'With `read: whole`: how many of the input tokens came from the cache.',
+        }),
+      ),
+    }),
+  ),
   error: Type.Optional(
     Type.Object({
       code: Str,
@@ -1202,12 +1220,40 @@ const SideTurnJson = Type.Object({
       ),
       choice: Type.Optional(
         Type.Object(
-          { account: Str, service: Str, source: Str, model: Str, effort: Str },
+          {
+            account: Str,
+            service: Str,
+            source: Str,
+            model: Str,
+            effort: Str,
+            // WHY: ADR-0156: a refusal kept by an earlier version has none.
+            read: Type.Optional(SideReadJson),
+          },
           { description: 'With `cannot-answer`: what would answer now, after it changed.' },
         ),
       ),
     }),
   ),
+})
+const SideTakenJson = Type.Object({
+  at: Str,
+  account: Type.Optional(Str),
+  accountLabel: Type.Optional(Str),
+  sessionId: Type.Optional(Type.String({ description: 'Where its Host names the session to its commands.' })),
+})
+const SideKeptJson = Type.Object(
+  {
+    id: Str,
+    text: Str,
+    turns: Type.Array(Str, { description: 'The questions whose answers it came from.' }),
+    savedAt: Str,
+    taken: Type.Optional(SideTakenJson),
+  },
+  { description: 'What the user kept for a session to read (ADR-0155); with `taken` once one has.' },
+)
+const KeptRev = Type.Integer({
+  description:
+    'The revision of the conclusion as it is now; `--rev` takes it to replace or delete what was read.',
 })
 const SideChatJson = Type.Object(
   {
@@ -1220,6 +1266,8 @@ const SideChatJson = Type.Object(
     createdAt: Str,
     updatedAt: Str,
     turns: Type.Array(SideTurnJson),
+    kept: Type.Optional(SideKeptJson),
+    keptRev: Type.Integer({ description: 'Goes up with every change of `kept`; `--rev` takes it.' }),
   },
   { description: 'A side chat (spec §3.64, ADR-0150).' },
 )
@@ -2689,8 +2737,52 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
     { title: 'sideby sidechat stop --json' },
   ),
   'sidechat-remove': Type.Object(
-    { schemaVersion: Version, chat: Str, title: Str, questions: Type.Integer(), applied: Type.Boolean() },
+    {
+      schemaVersion: Version,
+      chat: Str,
+      title: Str,
+      questions: Type.Integer(),
+      applied: Type.Boolean(),
+      rev: KeptRev,
+    },
     { title: 'sideby sidechat remove --json' },
+  ),
+  'sidechat-keep': Type.Object(
+    {
+      schemaVersion: Version,
+      chat: Str,
+      applied: Type.Boolean(),
+      cleared: Type.Optional(Type.Literal(true, { description: 'With --clear.' })),
+      text: Type.Optional(Type.String({ description: 'What is kept, or would be with --yes.' })),
+      line: Type.Optional(Type.String({ description: 'What to tell the session so that it reads it.' })),
+      kept: Type.Optional(SideKeptJson),
+      rev: KeptRev,
+    },
+    { title: 'sideby sidechat keep --json' },
+  ),
+  'sidechat-take': Type.Object(
+    {
+      schemaVersion: Version,
+      note: Type.String({ description: 'What a conclusion is: something to consider, not an instruction.' }),
+      conclusions: Type.Array(
+        Type.Object({
+          chat: Str,
+          title: Str,
+          session: SideChatJson.properties.session,
+          savedAt: Str,
+          taken: SideTakenJson,
+          already: Type.Boolean({ description: 'It was taken before, so `text` comes only with --again.' }),
+          text: Type.Optional(Str),
+        }),
+      ),
+      retry: Type.Optional(
+        Type.Array(Type.Object({ chat: Str, title: Str, code: Str, error: Str, command: Str }), {
+          description:
+            'Conclusions that could not be read now; they were not marked, so `command` still gets them.',
+        }),
+      ),
+    },
+    { title: 'sideby sidechat take --json' },
   ),
   'sidechat-accounts': Type.Object(
     {
@@ -2739,6 +2831,27 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
         }),
       ),
       reason: Type.Optional(Type.Object({ code: Str, message: Str })),
+      whole: Type.Optional(
+        Type.Object(
+          {
+            can: Type.Boolean(),
+            why: Type.Optional(
+              Type.String({
+                description:
+                  'Why not: tool, api, account, record, version, old (quiet for longer than its prompt cache lasts), cache (the last one had to pay for all of it) or failed.',
+              }),
+            ),
+            account: Str,
+            model: Type.Optional(Str),
+            effort: Type.Optional(Str),
+          },
+          {
+            description:
+              'With --session: whether the whole conversation can be read now (ADR-0156), and who then answers.',
+          },
+        ),
+      ),
+      read: Type.Optional(SideReadJson),
     },
     { title: 'sideby sidechat accounts --json' },
   ),

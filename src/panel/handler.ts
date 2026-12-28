@@ -2504,6 +2504,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
   }
   const sideChats = sideChatRoutes({
     runtime: () => getRuntime(),
+    readOnly,
     // WHY: Only a complete list from the last seconds: with an older one, a session that just started is not found.
     live: () =>
       liveMark?.last?.complete && Date.now() - liveMark.at < 10_000

@@ -1,5 +1,6 @@
 // WHY: ADR-0150. What a side question needs from each Host: the entries of a session's record with its tool calls, and
 // how the Host answers once without a terminal and without any tool. Internal, not part of the public FamilyDef.
+import { stat } from 'node:fs/promises'
 import { basename, dirname, extname } from 'node:path'
 import { openRegularFile } from '../core/fs-safe.ts'
 import type { Account, FamilyDef, ModelChoice } from '../types.ts'
@@ -85,6 +86,37 @@ function* grokEntries(rec: Obj, when: { at?: string }): Generator<RecordEntry> {
       }
     }
   }
+}
+
+/** ADR-0156: what a fork of a session needs to know from its record, as its last request to the model wrote it. */
+export interface WholeFacts {
+  version: string
+  model: string
+  effort?: string
+  /** WHY: how long the service keeps what that request sent, so that a fork reads it instead of paying for it again. */
+  cacheMs: number
+  at: number
+}
+const CACHE_MS: Record<string, number> = { '5m': 300_000, '1h': 3_600_000 }
+const FACT_BYTES = 2 * 1024 * 1024
+
+export async function wholeFacts(path: string): Promise<WholeFacts | undefined> {
+  const { size } = await stat(path)
+  const lines = await linesWithin(path, Math.max(0, size - FACT_BYTES), FACT_BYTES)
+  // WHY: each line of a request carries all of this, so the newest one decides alone. One that lacks something, or cannot
+  // be read, is a newer request nobody knows enough about: an older one must not answer for it.
+  for (const line of lines.reverse()) {
+    if (!line.trim()) continue
+    const rec = parseRecord(line)
+    if (!rec) return undefined
+    if (rec.type !== 'assistant' || rec.isSidechain === true) continue
+    const [version, model, effort] = [str(rec.version), str(rec.requestedModel), str(rec.effort)]
+    const cacheMs = CACHE_MS[str(rec.promptCacheRequested) ?? '']
+    const at = Date.parse(str(rec.timestamp) ?? '')
+    if (!version || !model || !cacheMs || Number.isNaN(at)) return undefined
+    return { version, model, cacheMs, at, ...(effort ? { effort } : {}) }
+  }
+  return undefined
 }
 
 const UUID_END = /-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i
@@ -225,7 +257,9 @@ export interface AnswerPart {
   ends?: boolean
   done?: boolean
   error?: string
-  usage?: { inputTokens: number; outputTokens: number }
+  /** WHY: ADR-0156: the run did something it must not be able to do, or its hooks did not report: it ends at once. */
+  broke?: boolean
+  usage?: { inputTokens: number; outputTokens: number; cachedTokens?: number }
 }
 
 export interface Answerer {
@@ -240,6 +274,13 @@ export interface Answerer {
   /** WHY: ADR-0150: its model names already say the effort (`…-low`), so with a model no effort is passed, shown or kept. */
   effortInModel?: true
   listModels?: { args: string[]; parse(out: string): SideModel[] }
+  /** WHY: ADR-0156: answering from a fork of the whole session; `tried` says whether a version may be asked. */
+  whole?: {
+    tried(version: string | undefined): boolean
+    args(record: string, choice: ModelChoice): string[]
+    /** WHY: one for each run: what a line means depends on the ones before it. */
+    reader(): (line: Obj) => AnswerPart | undefined
+  }
   part(line: Obj): AnswerPart | undefined
 }
 
@@ -291,9 +332,113 @@ const AGY_SETTINGS = JSON.stringify({
   },
 })
 
+/** ADR-0156: the versions of Claude Code a fork was tried with; add one only after a run that tried to act and could not. */
+export const WHOLE_TRIED: readonly string[] = ['2.1.356', '2.1.358']
+
+/**
+ * ADR-0156: a later version of a tried minor line counts too, because each run checks itself and ends when it could act.
+ * `said` is all the record or the program says of its version: anything more than a release number is another build.
+ */
+export const wholeTried = (said: string | undefined, tried: readonly string[] = WHOLE_TRIED): boolean => {
+  const [, minor, patch] = /^(\d+\.\d+)\.(\d+)(?: \(Claude Code\))?$/.exec(said ?? '') ?? []
+  return tried.some((t) => {
+    const at = t.lastIndexOf('.')
+    return t.slice(0, at) === minor && Number(patch) >= Number(t.slice(at + 1))
+  })
+}
+
+// WHY: ADR-0156: every tool stays declared, since taking one away loses the prompt cache, and each call is refused twice
+// over: by the hook, and by deny rules with a scope (a rule for a whole tool also takes the tool away). The hook on the
+// prompt only reports, so that a run whose hooks do not work is seen before its first words.
+const WHOLE_SETTINGS = JSON.stringify({
+  hooks: {
+    UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'true' }] }],
+    PreToolUse: [
+      {
+        matcher: '*',
+        hooks: [
+          {
+            type: 'command',
+            command:
+              "echo 'This is a side question: no tool can be used. Answer from the conversation.' >&2; exit 2",
+          },
+        ],
+      },
+    ],
+  },
+  permissions: { allow: [], deny: ['Bash(:*)', 'Read(//**)', 'Edit(//**)', 'WebFetch(domain:*)'] },
+})
+
+const claudeWhole: Answerer['whole'] = {
+  tried: wholeTried,
+  args: (record, c) => [
+    '-p',
+    '--resume',
+    record,
+    '--fork-session',
+    '--no-session-persistence',
+    '--output-format',
+    'stream-json',
+    '--verbose',
+    '--include-partial-messages',
+    '--include-hook-events',
+    '--setting-sources',
+    '',
+    '--strict-mcp-config',
+    '--permission-mode',
+    'dontAsk',
+    '--max-turns',
+    '3',
+    '--settings',
+    WHOLE_SETTINGS,
+    ...(c.model ? ['--model', c.model] : []),
+    ...(c.effort ? ['--effort', c.effort] : []),
+  ],
+  reader() {
+    let armed = false
+    let message: string | undefined
+    return (j) => {
+      if (j.type === 'system') {
+        if (j.subtype === 'hook_response' && j.hook_event === 'UserPromptSubmit')
+          armed = j.outcome === 'success'
+        return undefined
+      }
+      if (j.type === 'user') {
+        const results = list(obj(j.message).content).filter((b) => b.type === 'tool_result')
+        return results.some((b) => b.is_error !== true) ? { broke: true } : undefined
+      }
+      const event = obj(j.event)
+      if (event.type === 'message_start') {
+        message = str(obj(event.message).id)
+        return armed ? undefined : { broke: true }
+      }
+      // WHY: a tool the service runs itself never passes the hook.
+      if (event.type === 'content_block_start' && obj(event.content_block).type === 'server_tool_use')
+        return { broke: true }
+      const part = claudePart(j)
+      if (part?.text) return armed ? { ...part, message } : { broke: true }
+      const { cache_read_input_tokens: cached } = obj(j.usage)
+      return part?.usage ? { ...part, usage: { ...part.usage, cachedTokens: num(cached) } } : part
+    }
+  },
+}
+
+function claudePart(j: Obj): AnswerPart | undefined {
+  if (j.type === 'stream_event') {
+    const text = str(obj(obj(j.event).delta).text)
+    return text ? { text } : undefined
+  }
+  if (j.type !== 'result') return undefined
+  const usage = usageOf(j.usage)
+  if (j.is_error === true || (j.subtype !== undefined && j.subtype !== 'success'))
+    return { error: str(j.result) ?? str(j.subtype) ?? 'error', usage }
+  return { done: true, usage }
+}
+
 const claudeAnswerer: Answerer = {
   company: 'Anthropic',
   stdin: true,
+  whole: claudeWhole,
   defaults: { model: 'sonnet', effort: 'low' },
   efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
   models: ['sonnet', 'opus', 'haiku', 'fable'],
@@ -315,17 +460,7 @@ const claudeAnswerer: Answerer = {
     ...(c.model ? ['--model', c.model] : []),
     ...(c.effort ? ['--effort', c.effort] : []),
   ],
-  part(j) {
-    if (j.type === 'stream_event') {
-      const text = str(obj(obj(j.event).delta).text)
-      return text ? { text } : undefined
-    }
-    if (j.type !== 'result') return undefined
-    const usage = usageOf(j.usage)
-    if (j.is_error === true || (j.subtype !== undefined && j.subtype !== 'success'))
-      return { error: str(j.result) ?? str(j.subtype) ?? 'error', usage }
-    return { done: true, usage }
-  },
+  part: claudePart,
 }
 
 const codexAnswerer: Answerer = {

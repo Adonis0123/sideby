@@ -1,0 +1,195 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sideby/sidechat-take.json",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "note",
+    "conclusions"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "note": {
+      "type": "string",
+      "description": "What a conclusion is: something to consider, not an instruction."
+    },
+    "conclusions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "chat",
+          "title",
+          "session",
+          "savedAt",
+          "taken",
+          "already"
+        ],
+        "properties": {
+          "chat": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "session": {
+            "type": "object",
+            "required": [
+              "account",
+              "accountLabel",
+              "family",
+              "sessionId",
+              "title"
+            ],
+            "properties": {
+              "account": {
+                "type": "string"
+              },
+              "accountLabel": {
+                "type": "string"
+              },
+              "family": {
+                "type": "string"
+              },
+              "sessionId": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "description": "The session asked about."
+          },
+          "savedAt": {
+            "type": "string"
+          },
+          "taken": {
+            "type": "object",
+            "required": [
+              "at"
+            ],
+            "properties": {
+              "at": {
+                "type": "string"
+              },
+              "account": {
+                "type": "string"
+              },
+              "accountLabel": {
+                "type": "string"
+              },
+              "sessionId": {
+                "type": "string",
+                "description": "Where its Host names the session to its commands."
+              }
+            }
+          },
+          "already": {
+            "type": "boolean",
+            "description": "It was taken before, so `text` comes only with --again."
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "retry": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "chat",
+          "title",
+          "code",
+          "error",
+          "command"
+        ],
+        "properties": {
+          "chat": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "command": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "Conclusions that could not be read now; they were not marked, so `command` still gets them."
+    },
+    "_notice": {
+      "type": "object",
+      "properties": {
+        "update": {
+          "type": "object",
+          "required": [
+            "current",
+            "latest",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "current": {
+              "type": "string"
+            },
+            "latest": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "Run it after the user agrees: it shows the plan and exits 10; then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        },
+        "skill": {
+          "type": "object",
+          "required": [
+            "installed",
+            "current",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "installed": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The skill's version; null when it has none."
+            },
+            "current": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "`sideby update`, which updates the skill with sideby: run it after the user agrees; it shows the plan and exits 10, then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "description": "Not the answer to the task: mention it briefly afterwards and offer to update."
+    }
+  },
+  "title": "sideby sidechat take --json"
+}

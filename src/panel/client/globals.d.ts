@@ -120,6 +120,16 @@ declare function mdBlocks(a0: any): any
 declare function applySideProgress(a0: any, a1: any, a2: any): any
 declare function sidePhase(a0: any, a1: any): any
 declare function sideCut(a0: any, a1: any): any
+declare function selectOffer(a0: any): any
+declare function sideQuote(a0: any): any
+declare function sideRead(a0: any, a1: any, a2: any): any
+declare const Highlight: any
+declare function keptText(a0: any, a1: any): any
+declare function keptEdited(a0: any, a1: any, a2: any): any
+declare function keptPick(a0: any, a1: any, a2: any): any
+declare function keptNewer(a0: any, a1: any): any
+declare function sideFailed(a0: any, a1: any): any
+declare function sideBackIn(a0: any, a1: any): any
 declare function sideTabs(a0: any, a1: any): any
 declare function sideMerge(a0: any, a1: any, a2: any, a3: any): any
 declare function sideCompany(a0: any): any

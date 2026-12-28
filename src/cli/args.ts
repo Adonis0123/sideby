@@ -3,6 +3,8 @@ export class UsageError extends Error {}
 export interface ParsedArgs {
   positionals: string[]
   flags: Map<string, string | true>
+  /** WHY: `flags` holds only the last value of a flag given more than once; this holds all of them, in order. */
+  every?: Map<string, string[]>
   /** Everything after the first `--`, untouched. */
   rest: string[]
 }
@@ -18,9 +20,10 @@ export function parseArgs(
 ): ParsedArgs {
   const positionals: string[] = []
   const flags = new Map<string, string | true>()
+  const every = new Map<string, string[]>()
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!
-    if (a === '--') return { positionals, flags, rest: argv.slice(i + 1) }
+    if (a === '--') return { positionals, flags, every, rest: argv.slice(i + 1) }
     if (a.startsWith('--') && a.length > 2) {
       const [name, value] = a.slice(2).split(/=(.*)/s, 2) as [string, string | undefined]
       if (!known.includes(name) && !valued.includes(name)) throw new UsageError(`unknown option --${name}`)
@@ -28,6 +31,7 @@ export function parseArgs(
         const v = value ?? argv[++i]
         if (v === undefined) throw new UsageError(`--${name} needs a value`)
         flags.set(name, v)
+        every.set(name, [...(every.get(name) ?? []), v])
       } else {
         if (value !== undefined) throw new UsageError(`--${name} does not take a value`)
         flags.set(name, true)
@@ -40,5 +44,5 @@ export function parseArgs(
     }
     positionals.push(a)
   }
-  return { positionals, flags, rest: [] }
+  return { positionals, flags, every, rest: [] }
 }

@@ -45,7 +45,7 @@ test('a choice for one service never decides who answers another', () => {
     { effort: 'low' },
   ])
     assert.equal(sameAnswer(seen, { ...seen, ...other }), false)
-  const expect = { service: 'claude', source: 'claude', model: 'opus', effort: '' }
+  const expect = { account: 'claude:work', service: 'claude', source: 'claude', model: 'opus', effort: '' }
   assert.deepEqual(namedChoice({ shown: seen }), { account: 'claude:work', remember: false, expect })
   const choice = { account: 'claude:main', model: 'opus' }
   assert.deepEqual(namedChoice({ shown: seen, picked: shown.ref, choice }), {
@@ -53,9 +53,12 @@ test('a choice for one service never decides who answers another', () => {
     expect,
   })
   const own = { ...mine, model: 'opus', service: 'claude', source: 'claude' }
+  expect.account = 'claude:main'
   assert.deepEqual(namedChoice({ shown: own, choice }), { ...choice, expect })
   const plain = { ...choice, effort: '' }
   assert.deepEqual(namedChoice({ shown: own, choice: plain }), { ...plain, expect })
+  const part = { ...own, read: 'part' }
+  assert.deepEqual(namedChoice({ shown: part, choice }).expect, { ...expect, read: 'part' })
 })
 
 test('a late read takes back neither a newer question nor an end', () => {
@@ -239,4 +242,25 @@ test('what a question and a refusal carry goes through the worker whole', async 
   await worker.request('sidechat.accounts', about)
   await worker.request('sidechat.stop', { chat: 'c1', turn: 't1' })
   assert.deepEqual(calls, [{ chat: 'c1', question: 'why?', ...choice }, about, { chat: 'c1', turn: 't1' }])
+  calls.length = 0
+  // WHY: sideby holds the limits, so a text over one must reach it whole; the revision is what lets a user replace one.
+  const long = `What?${' '.repeat(110_000)}and more`
+  const sent = [
+    ['ask', { chat: 'c1', question: long, quotes: ['q'.repeat(3_000), 1] }],
+    ['keep', { chat: 'c1', text: long, turns: ['t1'], rev: 0 }],
+    ['keep', { chat: 'c1', clear: true, rev: 3 }],
+    ['remove', { chat: 'c1', rev: 3 }],
+  ]
+  for (const [name, params] of sent) await worker.request(`sidechat.${name}`, params)
+  assert.deepEqual(
+    calls,
+    sent.map(([, params]) => params),
+  )
+  const huge = 'x'.repeat(200_001)
+  const refused = [
+    await worker.request('sidechat.ask', { chat: 'c1', question: huge }),
+    await worker.request('sidechat.ask', { chat: 'c1', question: 'why?', quotes: [huge] }),
+    await worker.request('sidechat.keep', { chat: 'c1', text: huge, rev: 0 }),
+  ]
+  assert.deepEqual([refused.map((x) => x.code), calls.length], [['too-long', 'too-long', 'kept-too-long'], 4])
 })

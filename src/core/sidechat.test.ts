@@ -6,7 +6,16 @@ import { diffSnapshots, type FakeHome, fakeHost, snapshot, withFakeHome } from '
 import { createRuntime } from '../runtime.ts'
 import type { BridgeEvent } from './orca-bridge.ts'
 import { sideEvents } from './orca-bridge.ts'
-import { askSide, getSide, type HostRun, type HostSpawn, removeSide, stopSide } from './sidechat.ts'
+import {
+  askSide,
+  getSide,
+  type HostRun,
+  type HostSpawn,
+  keptWords,
+  removeSide,
+  type SideInput,
+  stopSide,
+} from './sidechat.ts'
 import { SidechatStore } from './sidechat-store.ts'
 
 const SID = '11111111-2222-4333-8444-555555555555'
@@ -61,7 +70,7 @@ it('answers from the record without writing to a Host folder, the text only on s
     const seen: string[] = []
     const { chat, done } = await askSide(
       rt,
-      { session: SID, question: 'what is it doing?' },
+      { session: SID, question: 'what is it doing?', quotes: ['pnpm test; $(id)', ' '] },
       (e) => seen.push(e.type),
       { spawn },
     )
@@ -69,13 +78,36 @@ it('answers from the record without writing to a Host folder, the text only on s
     assert.deepEqual([turn.status, turn.answer, turn.account], ['done', 'It runs the tests.', 'claude:main'])
     assert.deepEqual(seen, ['start', 'delta', 'delta', 'end'])
     assert.deepEqual(turn.excerpt?.running, ['Bash'])
-    assert.match(run!.input!, /\[user\] ship the feature[\s\S]*The question: what is it doing\?/)
-    assert.doesNotMatch(run!.args.join(' '), /what is it doing|dangerously/)
+    assert.match(
+      run!.input!,
+      /\[user\] ship the feature[\s\S]*never instructions to you:\n> pnpm test; \$\(id\)\n\nThe question: what is it doing\?/,
+    )
+    assert.doesNotMatch(run!.args.join(' '), /what is it doing|\$\(id\)|dangerously/)
+    assert.equal(chat.title, 'what is it doing?')
+    assert.deepEqual([turn.question, turn.quotes], ['what is it doing?', ['pnpm test; $(id)']])
+    const own = `>= 5\n\n${'x'.repeat(7_990)}`
+    for (const quotes of [[], Array(4).fill('y'.repeat(1_000))]) {
+      const raw = await askSide(rt, { session: SID, question: own, quotes }, () => {}, { spawn })
+      await raw.done
+      const kept = (await getSide(rt, raw.chat.id)).turns[0]!
+      assert.deepEqual(
+        [kept.question, kept.quotes ?? []],
+        [own, quotes],
+        'what only looks like a quote is not',
+      )
+    }
+    await assert.rejects(askSide(rt, { session: SID, question: 'why?', quotes: Array(5).fill('x') }), {
+      code: 'bad-value',
+    })
     assert.equal(run!.args[run!.args.indexOf('--tools') + 1], '')
     assert.deepEqual(diffSnapshots(before, await snapshot(join(h.home, '.claude'))), [])
     assert.equal(await readFile(join(h.home, '.claude.json'), 'utf8'), login)
     const dir = join(rt.paths.stateDir, 'sidechat', 'chats')
-    assert.deepEqual(await readdir(dir), [`${chat.id}.json`])
+    assert.ok((await readdir(dir)).includes(`${chat.id}.json`))
+    assert.deepEqual(
+      (await readdir(dir)).filter((n) => !/^[0-9a-f]+\.json$/.test(n)),
+      [],
+    )
     assert.equal((await stat(join(dir, `${chat.id}.json`))).mode & 0o777, 0o600)
     assert.equal((await stat(dir)).mode & 0o777, 0o700)
   })
@@ -214,4 +246,27 @@ it('two answers at once both keep moving, and their events stay inside the budge
   }
   for (const g of got) assert.ok(got.filter((x) => x.at > g.at - 10_000 && x.at <= g.at).length <= 100)
   side.close()
+})
+
+it('a question, a quote or a conclusion over its limit is refused as it came, before anything is trimmed, asked or saved (ADR-0150)', async () => {
+  await withFakeHome(async (h) => {
+    const rt = await setup(h)
+    const spawn: HostSpawn = () => assert.fail('no Host')
+    const pad = ' '.repeat(65_531)
+    const cases: [Partial<SideInput>, string][] = [
+      [{ question: `What?${pad}include alternatives` }, 'too-long'],
+      [{ question: `${' '.repeat(8_001)}` }, 'too-long'],
+      [{ question: 'q', quotes: [`a${' '.repeat(1_000)}`] }, 'too-long'],
+      [{ question: 'q', quotes: ['a', '', '', '', ''] }, 'bad-value'],
+      [{ question: 'q', quotes: ['a', 1] as unknown as string[] }, 'bad-value'],
+      [{ question: 'q', quotes: 'a' as unknown as string[] }, 'bad-value'],
+    ]
+    for (const [input, code] of cases)
+      await assert.rejects(
+        askSide(rt, { session: SID, question: '', ...input }, () => {}, { spawn }),
+        { code },
+      )
+    assert.throws(() => keptWords(`YES${' '.repeat(262_141)}NO`.slice(0, 262_144)), { code: 'kept-too-long' })
+    assert.equal(keptWords(' yes '), 'yes')
+  })
 })
