@@ -2612,6 +2612,7 @@ test('two WSL distributions with the same folder are never taken for one another
   const far = { id: 'debian', path: '/work/demo-repo', hostId: 'runtime:wsl%3Adebian' }
   const near = { id: 'ubuntu', path: '/work/demo-repo', hostId: 'runtime:wsl%3Aubuntu' }
   const exact = { id: 'repo::/work/demo-repo', path: '/work/other', hostId: 'runtime:wsl%3Aubuntu' }
+  const asked = []
   const show = async (workspaces, target, reveal) => {
     let opened = null
     const ok = await main.showWslWorkspace(
@@ -2648,6 +2649,14 @@ test('two WSL distributions with the same folder are never taken for one another
       },
     ],
     readOrcaChats: async () => null,
+    listHistory: async (q) => {
+      asked.push(q.project)
+      return { sessions: [] }
+    },
+    launchOrcaChat: async (p) => {
+      asked.push(p.cwd)
+      return { ok: true, data: { ok: true } }
+    },
     wslDistro: 'Ubuntu',
     pollIntervalMs: 0,
   })
@@ -2670,6 +2679,12 @@ test('two WSL distributions with the same folder are never taken for one another
     sessions.map((s) => [s.sessionId, s.inWorkspace, s.place]),
     [[SAMPLE_RAW[0].sessionId, false, 'Ubuntu']],
   )
+  for (const distro of ['Debian', 'Ubuntu']) {
+    await activeWorker.request('history.list', { project: unc(distro) })
+    const started = await activeWorker.request('orca.launchChat', { cwd: unc(distro) })
+    assert.equal(started.ok, distro === 'Ubuntu')
+  }
+  assert.deepEqual(asked, [unc('Debian'), '/work/demo-repo', '/work/demo-repo'])
 })
 
 test('without sideby the snapshot says so, and one refresh after the install finds it again (ADR-0152)', async () => {

@@ -61,6 +61,9 @@ const NO_SIDEBY_MSG =
 const TIMEOUT_MSG = 'sideby sessions timed out. Check `sideby sessions` in a terminal, then press Refresh.'
 const BAD_OUTPUT_MSG = 'sideby did not return a valid session list. Check `sideby sessions` in a terminal.'
 
+const ELSEWHERE_MSG =
+  'This workspace is on another machine or WSL distribution than sideby; open one that is on the same one.'
+
 const WSL_UNC_RE = /^\\\\wsl(?:\.localhost|\$)\\([^\\]+)\\(.*)$/i
 const WIN_DRIVE_RE = /^[a-zA-Z]:[\\/]/
 
@@ -929,6 +932,9 @@ export function isHere(hostId, place, wslDistro = activeWslDistro) {
   if (named && wslDistro && named.toLowerCase() !== wslDistro.toLowerCase()) return false
   return isMatchingHost(hostId, wslDistro)
 }
+
+// WHY: a folder of another distribution keeps its full name, so it matches nothing here (ADR-0158).
+const toSidebyPath = (p) => (isHere(null, p) && parseWslUnc(p)?.linuxPath) || p
 
 export function sanitizeWslPath(rawPath, binDir = '') {
   const entries = [binDir, ...String(rawPath ?? '').split(':')].map((s) => s.trim()).filter(Boolean)
@@ -2264,7 +2270,7 @@ function otherCopy(key = PLUGIN_KEY, root = PLUGINS_ROOT) {
 // which copy to switch off.
 const COPIES_AGAIN_MS = 5 * 60_000
 // WHY: sooner while the panel says so, so the words leave soon after the user switched one off.
-const COPIES_GONE_MS = 30_000
+const COPIES_GONE_MS = 25_000
 async function bothCopiesOn(signal) {
   const other = deps.otherCopy()
   const list = other ? await deps.listPlugins(signal).catch(() => null) : null
@@ -2502,8 +2508,7 @@ export default function activate(orca) {
     const unc = parseWslUnc(w.path)
     if (!isHere(w.hostId, w.path))
       return {
-        error:
-          'This workspace is on another machine or WSL distribution than sideby; open one that is on the same one.',
+        error: ELSEWHERE_MSG,
       }
     return { cwd: unc?.linuxPath ?? w.path, ...(w.kind === 'folder' ? { folder: true } : {}) }
   }
@@ -2557,7 +2562,6 @@ export default function activate(orca) {
     ])
 
     if (Array.isArray(wsListRes?.workspaces)) {
-      const toSidebyPath = (p) => (isHere(null, p) && parseWslUnc(p)?.linuxPath) || p
       for (const w of wsListRes.workspaces) {
         if (typeof w?.id === 'string' && typeof w?.path === 'string' && w.path) {
           const mappedPath = toSidebyPath(w.path)
@@ -4293,7 +4297,7 @@ export default function activate(orca) {
         ...(typeof input?.family === 'string' && input.family ? { family: input.family } : {}),
         ...(typeof input?.account === 'string' && input.account ? { account: input.account } : {}),
         ...(typeof input?.project === 'string' && input.project
-          ? { project: parseWslUnc(input.project)?.linuxPath ?? input.project }
+          ? { project: toSidebyPath(input.project) }
           : {}),
         ...(typeof input?.category === 'string' && input.category ? { category: input.category } : {}),
         ...(typeof input?.group === 'string' && input.group ? { group: input.group } : {}),
@@ -4638,7 +4642,8 @@ export default function activate(orca) {
       typeof input?.account === 'string' && input.account.trim() ? input.account.trim() : undefined
     const rawCwd =
       typeof input?.cwd === 'string' && input.cwd.trim() ? input.cwd.trim() : lastWorkspacePath || undefined
-    const cwd = rawCwd ? (parseWslUnc(rawCwd)?.linuxPath ?? rawCwd) : undefined
+    if (!isHere(null, rawCwd)) return { ok: false, reason: 'failed', detail: ELSEWHERE_MSG }
+    const cwd = toSidebyPath(rawCwd)
     const worktree =
       typeof input?.worktree === 'string' && input.worktree.trim() ? input.worktree.trim() : undefined
     const workspaceName =
