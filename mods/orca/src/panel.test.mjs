@@ -1375,6 +1375,8 @@ test('a yes deletes the conclusion, or the side chat, it was asked about; what c
   assert.deepEqual([b.revs('remove'), b.side.root.querySelectorAll('.c-kept').length], [[1], 1])
   assert.match(b.side.root.querySelector('.c-kept').textContent, /conclusion has changed/)
   await b.click(yes())
+  // WHY: the removed row stays while it folds away.
+  await b.side.wait(1)
   assert.deepEqual([b.revs('remove'), b.side.root.querySelectorAll('.c-kept').length], [[1, 2], 0])
 })
 
@@ -1888,7 +1890,8 @@ test('a question answered elsewhere meanwhile is shown, and a removed chat is no
   side.root.querySelector('.c-kept .c-danger').click()
   await side.tick()
   late.resolve({ ok: true, chats: [{ ...chat, questions: 3, status: 'done', turn: 't3' }] })
-  await side.tick()
+  // WHY: the removed row stays while it folds away.
+  await side.wait(1)
   assert.equal(side.root.querySelectorAll('.c-kept').length, 0)
   assert.equal(side.root.querySelectorAll('.c-turn').length, 0)
 })

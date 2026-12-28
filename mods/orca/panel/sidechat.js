@@ -22,6 +22,8 @@ const GAP_MS = 350
 const FRONT_QUIET_MS = 1_500
 const SAID_MS = 1_800
 const MOVE_MS = 160
+/** WHY: where the focus goes when the button it stood on is not there after its press. */
+const GIVE_NEXT = { save: 'copy', drop: 'no', no: 'drop', yes: 'drop' }
 const MODELS_WAIT_MS = 150
 const ASK_MS = 100_000
 const END_PX = 32
@@ -1845,13 +1847,22 @@ export function createSideView({
     if (giveBox._key === key) return
     const moves = giveBox._of === s
     const held = giveBox.contains(document.activeElement) ? document.activeElement : null
-    const name = held?.getAttribute('data-give')
+    // WHY: a button that goes grey while its request runs gives the focus up; it comes back to what stands there after.
+    const lost = document.activeElement === document.body ? giveBox._lost : null
+    const name = (held ? held.getAttribute('data-give') : lost) || null
     giveBox._key = key
     giveBox._of = s
-    const body = keep ? giveEdit(s) : chat?.kept ? giveKept(s, chat.kept) : ''
-    grow(giveBox, moves, () => giveBox.replaceChildren(body))
-    const back = keep && held === keep.area ? held : name && giveBox.querySelector(`[data-give="${name}"]`)
-    back?.focus({ preventScroll: true })
+    giveBox._lost = null
+    const empties = !keep && !chat?.kept
+    // WHY: the text field is one node, so the box is measured before the next body takes it away.
+    const body = () => (keep ? giveEdit(s) : empties ? '' : giveKept(s, chat.kept))
+    grow(giveBox, moves, () => giveBox.replaceChildren(body()), { empties })
+    if (empties) return void (name && input.focus({ preventScroll: true }))
+    if (keep && held === keep.area) return held.focus({ preventScroll: true })
+    const find = (x) => x && giveBox.querySelector(`[data-give="${x}"]:not(:disabled)`)
+    const back = find(name) ?? find(GIVE_NEXT[name])
+    if (back) back.focus({ preventScroll: true })
+    else if (keep?.busy) giveBox._lost = name
   }
 
   // ADR-0150, §3.64 item 19: asking from selected text.
@@ -1950,13 +1961,41 @@ export function createSideView({
     if (ranges.length) marks.set('sc-quote', new Highlight(...ranges))
     else marks.delete('sc-quote')
   }
-  /** WHY: what an answer stands above changes its height in one short move. */
-  function grow(box, moves, change) {
-    const from = moves && !calm() ? box.offsetHeight : null
-    change()
-    if (from === null || from === box.offsetHeight) return
+  /**
+   * WHY: what an answer stands above changes its height in one short move, which starts where the last one stood.
+   * `card`: the box holds one card. The card is what moves, so no bare band opens under it, and with `empties` what
+   * the box held stays until it has closed, since an empty box takes no room at all.
+   */
+  function grow(box, moves, change, card = null) {
+    const from = moves && !calm() ? box.getBoundingClientRect().height : null
+    box._move?.cancel()
+    box.inert = false
     const size = (n) => ({ height: `${n}px`, overflow: 'clip' })
-    box.animate([size(from), size(box.offsetHeight)], { duration: MOVE_MS, easing: 'ease-out' })
+    if (card?.empties && from) {
+      const move = box.animate([size(from), { ...size(0), opacity: 0 }], {
+        duration: MOVE_MS,
+        easing: 'ease-out',
+        fill: 'forwards',
+      })
+      box._move = move
+      box.inert = true
+      const end = () => {
+        if (box._move !== move) return
+        change()
+        move.cancel()
+        box.inert = false
+      }
+      return void move.finished.then(end, () => {})
+    }
+    change()
+    const to = box.getBoundingClientRect().height
+    if (from === null || from === to) return
+    const one = card && from && to ? box.firstElementChild : null
+    const under = one ? to - one.getBoundingClientRect().height : 0
+    box._move = (one ?? box).animate([size(from - under), size(to - under)], {
+      duration: MOVE_MS,
+      easing: 'ease-out',
+    })
   }
 
   function drawComposer() {
@@ -2788,17 +2827,30 @@ export function createSideView({
   let removing = ''
   let removeRev
   let removeError = ''
+  /** WHY: a removed side chat folds away in its place: its row, where it stood and whose list it was in. */
+  let leaving = null
+  const item = (key, state, ...kids) =>
+    el(
+      'div',
+      { class: `${key === 'none' ? '' : 'c-kept '}k-item${state}`, key, inert: state === ' gone' },
+      el('div', { class: 'k-item-in' }, kids),
+    )
   function chatRows() {
     const sub = subject()
     const rows = chatsOf(at)
+    const none = rows.length
+      ? []
+      : [item('none', leaving?.of === at ? ' came' : '', el('p', { class: 'c-none' }, t.noChats))]
+    if (leaving?.of === at) rows.splice(leaving.place, 0, leaving.chat)
     return [
       el('div', { class: 'c-list-h' }, t.allChats),
-      ...(rows.length ? [] : [el('p', { class: 'c-none' }, t.noChats)]),
+      ...none,
       ...rows.map((c) => {
         const isOpen = sub.tabs.includes(c.id)
-        return el(
-          'div',
-          { class: 'c-kept', key: c.id },
+        const goes = leaving?.chat === c
+        return item(
+          c.id,
+          goes ? ' gone' : '',
           el(
             'div',
             { class: `c-kept-row${sub.on === c.id ? ' on' : ''}` },
@@ -2832,21 +2884,25 @@ export function createSideView({
           ),
           el(
             'div',
-            { class: removing === c.id ? 'k-fold open' : 'k-fold' },
+            { class: removing === c.id || goes ? 'k-fold open' : 'k-fold' },
             el(
               'div',
               { class: 'k-fold-in' },
               el(
                 'div',
                 { class: 'c-sure' },
-                el('span', { role: 'status' }, (removing === c.id && removeError) || t.removeAsk),
+                el('span', { role: 'status' }, ((removing === c.id || goes) && removeError) || t.removeAsk),
                 el(
                   'button',
                   {
                     class: 'btn btn-sm',
                     type: 'button',
                     key: 'no',
-                    onclick: () => askRemove(''),
+                    onclick: (ev) => {
+                      const asked = ev.currentTarget.closest('.c-kept')?.querySelector('.ic-btn')
+                      askRemove('')
+                      asked?.focus({ preventScroll: true })
+                    },
                   },
                   t.cancel,
                 ),
@@ -2899,9 +2955,28 @@ export function createSideView({
       return
     }
     if (removing === id) removing = ''
+    const trip = { chat: chats.get(id), of: at, place: chatsOf(at).findIndex((c) => c.id === id) }
+    const listed = open?.kind === 'chats' && trip.place >= 0
+    const held = listed && pop.contains(document.activeElement)
     gone(id)
+    if (listed) {
+      leaving = trip
+      setTimeout(
+        () => {
+          if (leaving !== trip) return
+          leaving = null
+          if (open?.kind === 'chats') redrawChats()
+        },
+        calm() ? 0 : MOVE_MS,
+      )
+    }
     draw()
-    if (open?.kind === 'chats') redrawChats()
+    if (open?.kind !== 'chats') return
+    redrawChats()
+    if (!held) return
+    const row = [...pop.children].find((x) => x._key === id)
+    const near = row?.nextElementSibling ?? row?.previousElementSibling
+    ;(near?.querySelector('.c-item') ?? input).focus({ preventScroll: true })
   }
 
   let listing = false
