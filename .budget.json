@@ -442,7 +442,7 @@
     }
   },
   "tests": {
-    "total": 1616,
+    "total": 1619,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 4,
@@ -670,7 +670,7 @@
       "src/panel/portal-refresh.test.ts": 2,
       "src/panel/send.test.ts": 7,
       "src/panel/sessions.test.ts": 5,
-      "src/panel/sidechat-client.test.ts": 19,
+      "src/panel/sidechat-client.test.ts": 22,
       "src/panel/sidechat.test.ts": 20,
       "src/panel/unattended.test.ts": 7,
       "src/plugins/check.test.ts": 8,
@@ -1296,6 +1296,12 @@
         "reason": "Side chat (ADR-0155): removing a side chat with a conclusion that changed since the user was asked is refused; a review reproduced it",
         "from": 1615,
         "to": 1616
+      },
+      {
+        "date": "2026-12-28",
+        "reason": "three bugs of the side chat folds, each reproduced by a test that failed first: a Give editor opened again while its box closes was emptied, a removal answered late took the focus from another row, and a folded row stayed referenced with an empty list box",
+        "from": 1616,
+        "to": 1619
       }
     ]
   },

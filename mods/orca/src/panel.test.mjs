@@ -228,6 +228,14 @@ class FakeElement extends FakeNode {
     if (this.className) all.set('class', this.className)
     return [...all].map(([name, value]) => ({ name, value }))
   }
+  get nextElementSibling() {
+    const kin = this.parentNode?.children ?? []
+    return kin[kin.indexOf(this) + 1] ?? null
+  }
+  get previousElementSibling() {
+    const kin = this.parentNode?.children ?? []
+    return kin[kin.indexOf(this) - 1] ?? null
+  }
   hasAttribute(k) {
     return this.getAttribute(k) !== null
   }
@@ -1378,6 +1386,86 @@ test('a yes deletes the conclusion, or the side chat, it was asked about; what c
   // WHY: the removed row stays while it folds away.
   await b.side.wait(1)
   assert.deepEqual([b.revs('remove'), b.side.root.querySelectorAll('.c-kept').length], [[1, 2], 0])
+})
+
+/** WHY: the fake DOM keeps no focus; for one test it does, as a browser would. `press` is a key on what has it. */
+function withFocus(side) {
+  const was = FakeElement.prototype.focus
+  FakeElement.prototype.focus = function () {
+    globalThis.document.activeElement = this
+  }
+  const press = (key) => {
+    const ev = { key, target: globalThis.document.activeElement, preventDefault() {}, stopPropagation() {} }
+    for (let at = ev.target; at; at = at.parentNode)
+      for (const fn of at.listeners?.get('keydown') ?? []) fn(ev)
+    return side.tick()
+  }
+  const click = async (el) => {
+    el.focus()
+    el.click()
+    await side.tick()
+  }
+  return { press, click, done: () => (FakeElement.prototype.focus = was) }
+}
+const rowOf = (side, title) =>
+  side.root
+    .querySelectorAll('.c-kept')
+    .find((x) => x.querySelector('.c-item').getAttribute('title') === title)
+
+test('removing the last side chat leaves the focus on the button of the list, so Enter asks nothing (ADR-0150)', async () => {
+  const side = await mountSide({
+    list: () => ({ ok: true, chats: [KEPT_CHAT] }),
+    show: () => ({ ok: true, chat: { ...KEPT_CHAT, turns: TWO_TURNS } }),
+    remove: () => ({ ok: true }),
+  })
+  const { press, click, done } = withFocus(side)
+  try {
+    side.input.value = 'not sent yet'
+    for (const fn of side.input.listeners.get('input')) fn({ target: side.input })
+    const list = side.root.querySelector('[data-all]')
+    await click(list)
+    await click(side.root.querySelector('.c-kept-row .ic-btn'))
+    await click(side.root.querySelector('.c-kept .c-danger'))
+    await side.wait(1)
+    await press('Enter')
+    await press('Enter')
+    assert.deepEqual(
+      [side.root.querySelectorAll('.c-kept').length, side.of('ask').length, side.input.value],
+      [0, 0, 'not sent yet'],
+    )
+    assert.equal(globalThis.document.activeElement, side.root.querySelector('[data-all]'))
+  } finally {
+    done()
+  }
+})
+
+test('a side chat whose removal is answered late takes the focus only from its own row (ADR-0150)', async () => {
+  for (const reduced of [true, false]) {
+    const late = deferred()
+    const chats = ['A', 'B', 'C'].map((id) => ({ ...KEPT_CHAT, id, title: id }))
+    const side = await mountSide({
+      list: () => ({ ok: true, chats }),
+      show: () => ({ ok: true, chat: { ...KEPT_CHAT, turns: TWO_TURNS } }),
+      remove: () => late.promise,
+    })
+    globalThis.matchMedia = () => ({ matches: reduced, addEventListener() {} })
+    const { click, done } = withFocus(side)
+    try {
+      await click(side.root.querySelector('[data-all]'))
+      await click(rowOf(side, 'A').querySelector('.ic-btn'))
+      await click(rowOf(side, 'A').querySelector('.c-danger'))
+      rowOf(side, 'C').querySelector('.c-item').focus()
+      late.resolve({ ok: true })
+      await side.tick()
+      await side.wait(200)
+      assert.equal(globalThis.document.activeElement.getAttribute('title'), 'C', `reduced motion ${reduced}`)
+      assert.equal(side.root.querySelectorAll('.c-kept').length, 2)
+    } finally {
+      done()
+      activeCleanup()
+      activeCleanup = null
+    }
+  }
 })
 
 test('a question and its quotes go side by side, come back the same, and quotes alone never move to another side chat (§3.64 item 19)', async () => {

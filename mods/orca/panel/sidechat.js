@@ -160,7 +160,7 @@ export const SIDE_TEXT = {
     whyCodexApi: "Codex can't reach its API while its tools are off",
     swap: 'Ask {account} instead',
     other: 'Choose another account',
-    askNew: 'New side chat',
+    askNew: 'Ask again in a new side chat',
     closeThis: 'Close this tab',
     edit: 'Edit the question',
     pickSession: 'Choose another session',
@@ -398,7 +398,7 @@ export const SIDE_TEXT = {
     whyCodexApi: '关掉工具后，Codex 连不上它的 API',
     swap: '改用 {account} 回答',
     other: '换个账号',
-    askNew: '新开一个侧聊',
+    askNew: '在新侧聊里再问一次',
     closeThis: '关闭这个标签',
     edit: '修改问题',
     pickSession: '换一个会话',
@@ -1344,7 +1344,11 @@ export function createSideView({
               isLast &&
               textButton(t.again, () => void send(s.id, turn), { key: 'again' }),
             phase === 'done' &&
-              textButton(t.give, () => void openGive(s, turn), { key: 'give', title: t.giveTip }),
+              textButton(t.give, () => void openGive(s, turn), {
+                key: 'give',
+                title: t.giveTip,
+                'data-give-open': '',
+              }),
           ]),
         growing &&
           s.stopFailed === turn.id &&
@@ -1858,7 +1862,11 @@ export function createSideView({
     // WHY: the text field is one node, so the box is measured before the next body takes it away.
     const body = () => (keep ? giveEdit(s) : empties ? '' : giveKept(s, chat.kept))
     grow(giveBox, moves, () => giveBox.replaceChildren(body()), { empties })
-    if (empties) return void (name && input.focus({ preventScroll: true }))
+    // WHY: never the question field: a second Enter after the one on Delete would ask what stands there.
+    if (empties) {
+      if (name) [...thread.querySelectorAll('[data-give-open]')].at(-1)?.focus({ preventScroll: true })
+      return
+    }
     if (keep && held === keep.area) return held.focus({ preventScroll: true })
     const find = (x) => x && giveBox.querySelector(`[data-give="${x}"]:not(:disabled)`)
     const back = find(name) ?? find(GIVE_NEXT[name])
@@ -2958,7 +2966,8 @@ export function createSideView({
     if (removing === id) removing = ''
     const trip = { chat: chats.get(id), of: at, place: chatsOf(at).findIndex((c) => c.id === id) }
     const listed = open?.kind === 'chats' && trip.place >= 0
-    const held = listed && pop.contains(document.activeElement)
+    // WHY: the answer may come late: a focus the user has moved to another row since stays where it is.
+    const held = listed && [...pop.children].find((x) => x._key === id)?.contains(document.activeElement)
     gone(id)
     if (listed) {
       leaving = trip
@@ -2977,7 +2986,8 @@ export function createSideView({
     if (!held) return
     const row = [...pop.children].find((x) => x._key === id)
     const near = row?.nextElementSibling ?? row?.previousElementSibling
-    ;(near?.querySelector('.c-item') ?? input).focus({ preventScroll: true })
+    // WHY: with no side chat left, the button of this list, never the question field, where Enter asks.
+    ;(near?.querySelector('.c-item') ?? strip.querySelector('[data-all]'))?.focus({ preventScroll: true })
   }
 
   let listing = false

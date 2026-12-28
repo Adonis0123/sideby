@@ -1420,7 +1420,7 @@ ${UI_CSS}
 .sc-box { display: flex; flex-direction: column; border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--surface); transition: border-color var(--duration-fast); }
 .sc-box:focus-within { border-color: var(--focus); }
 .sc-quotes:empty { display: none; }
-.sc-quotes { display: grid; gap: 4px; padding: 8px 8px 0; }
+.sc-quotes { display: grid; align-content: start; gap: 4px; padding: 8px 8px 0; }
 .sc-quotes > p { margin: 0; padding: 0 4px; }
 .sc-quote { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 28px; padding-left: 8px; border-left: 2px solid var(--accent); border-radius: 2px var(--radius-sm) var(--radius-sm) 2px; background: var(--surface-2); font-size: 12px; }
 .sc-quote > .sc-tab-t { flex: 1; }

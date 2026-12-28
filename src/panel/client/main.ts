@@ -14261,9 +14261,10 @@ function sideTakenLine(tab) {
     : t('sc.giveTakenAny', { when: at })
 }
 // WHY: the box changes its height while an answer stands above it, so the change is one short move, which starts where
-// the last one stood. Its card is what moves, so no bare band opens under it. `empties`: what the box held stays until
-// it has closed, since an empty box takes no room at all.
-function sideFold(el, draw, empties = false) {
+// the last one stood. `card`: the box holds one card, which is what moves, so no bare band opens under it; with
+// `empties`, what the box held stays until it has closed, since an empty box takes no room at all.
+function sideFold(el, draw, card = null) {
+  const empties = Boolean(card?.empties)
   if (empties && el._closing) return
   const from = REDUCED ? 0 : el.getBoundingClientRect().height
   if (el._move) el._move.cancel()
@@ -14279,6 +14280,8 @@ function sideFold(el, draw, empties = false) {
     el._move = move
     el._closing = true
     el.inert = true
+    // WHY: what the box shows is on its way out, so the same content asked for again meanwhile is drawn again.
+    el._drawn = null
     const end = () => {
       if (el._move !== move) return
       el._closing = false
@@ -14292,9 +14295,9 @@ function sideFold(el, draw, empties = false) {
   draw()
   const to = REDUCED ? 0 : el.getBoundingClientRect().height
   if (from === to) return
-  const card = from && to ? el.firstElementChild : null
-  const under = card ? to - card.getBoundingClientRect().height : 0
-  el._move = (card || el).animate([size(from - under), size(to - under)], {
+  const one = card && from && to ? el.firstElementChild : null
+  const under = one ? to - one.getBoundingClientRect().height : 0
+  el._move = (one || el).animate([size(from - under), size(to - under)], {
     duration: 160,
     easing: 'ease-out',
   })
@@ -14324,13 +14327,13 @@ function sideDrawGive(tab) {
   const held = active && el.contains(active) ? active.getAttribute('data-key') : lost
   const empties = !keep && !kept
   el._lost = null
-  sideFold(
-    el,
-    () => drawIf(el, text, () => (keep ? sideGiveEdit(tab) : kept ? sideGiveKept(tab) : [])),
+  sideFold(el, () => drawIf(el, text, () => (keep ? sideGiveEdit(tab) : kept ? sideGiveKept(tab) : [])), {
     empties,
-  )
+  })
   if (empties) {
-    if (held) tab.els.input.focus()
+    // WHY: never the question field: a second Enter after the one on Delete would ask what stands there.
+    const gives = tab.els.view.querySelectorAll('[data-key^="sc-give-turn-"]')
+    if (held && gives.length) gives[gives.length - 1].focus()
     return
   }
   const again = at && el.querySelector('textarea')
@@ -14532,6 +14535,7 @@ function sideBuild(ss) {
   )
   past.addEventListener('click', () => {
     ss.removing = ''
+    ss.leaving = null
     openPopover(past, 'sc-past', t('sc.past'), () => sidePast(ss), 'end')
   })
   const back = h(
@@ -14716,22 +14720,40 @@ function sidePastDraw(id) {
   now.animate([size(from), size(to)], { duration: 160, easing: 'ease-out' })
 }
 // WHY: a removed side chat folds away in its place: its row stays as it stood, takes no clicks and leaves by itself.
-function sidePastLeave(ss, asked) {
+// `had`: its Delete button had the focus at the click, and has lost it to the page since, being disabled.
+function sidePastLeave(ss, asked, had) {
   if (!menu.el || menu.kind !== 'sc-past') return
   const row = asked.closest('.sc-past-row')
   const rows = [...menu.el.querySelectorAll('.sc-past-row')]
   const place = rows.indexOf(row)
-  const held = menu.el.contains(document.activeElement) || document.activeElement === document.body
+  const active = document.activeElement
+  // WHY: the answer may come late: a focus the user has moved to another row since stays where it is.
+  const held = row.contains(active) || (had && active === document.body)
   if (place >= 0 && !REDUCED) {
-    ss.leaving = { row, place }
+    const trip = { row, place }
+    ss.leaving = trip
     row.style.minHeight = '0'
-    uaShrink(row)
+    void uaShrink(row).then(() => {
+      if (ss.leaving !== trip) return
+      ss.leaving = null
+      // WHY: the last row leaves the box of the rows behind, which a list without rows does not have.
+      const box = menu.kind === 'sc-past' && menu.el?.querySelector('.sc-past')
+      if (box && !box.children.length) refreshPopover('sc-past')
+    })
   }
   refreshPopover('sc-past')
+  // WHY: the last row takes the box of the rows with it, so the gap above that box closes in the same move.
+  const box = ss.leaving?.row === row ? row.parentNode : null
+  if (box?.children.length === 1)
+    box.animate([{ marginTop: '0px' }, { marginTop: '-' + getComputedStyle(menu.el).rowGap }], {
+      duration: 160,
+      easing: EASE,
+      fill: 'forwards',
+    })
   if (!held || place < 0) return
   const left = [...menu.el.querySelectorAll('.sc-past-row')].filter((x) => x !== row)
   const near = left[place] || left[place - 1]
-  ;(near ? near.querySelector('.sc-past-go') : menu.anchor).focus()
+  ;(near?.querySelector('.sc-past-go') || menu.anchor).focus()
 }
 function sidePast(ss) {
   const kids = sidePastRows(ss)
@@ -14753,6 +14775,7 @@ function sidePastRows(ss) {
         if (ss.removing === c.id) {
           const yes = h('button', { class: 'btn btn-sm btn-danger', type: 'button' }, t('sc.removeYes'))
           yes.addEventListener('click', async () => {
+            const had = document.activeElement === yes
             yes.disabled = true
             // WHY: ADR-0150: an answer to an older click on this chat may come while it is being removed.
             if (ss.want === c.id) ss.want = ''
@@ -14785,7 +14808,7 @@ function sidePastRows(ss) {
               sideDrop(tab)
             }
             sideKeepTabs(ss)
-            sidePastLeave(ss, yes)
+            sidePastLeave(ss, yes, had)
           })
           return h(
             'div',
@@ -14816,6 +14839,7 @@ function sidePastRows(ss) {
               class: 'menu-item sc-past-go',
               type: 'button',
               title: c.title,
+              'data-key': 'sc-go-' + c.id,
               onclick: () => sideReopen(ss, c),
             },
             h('span', { class: 'sc-tab-t' }, c.title),
@@ -18875,7 +18899,7 @@ function uaShrink(el) {
     folding.delete(el)
     el.remove()
   }
-  a.finished.then(end, end)
+  return a.finished.then(end, end)
 }
 
 function uaOpenChooser() {
