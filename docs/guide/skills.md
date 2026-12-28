@@ -24,7 +24,7 @@ A workflow only shows skills. It starts nothing, and it does not run the steps f
 
 | Where | How to open it | What you see |
 |---|---|---|
-| Orca | The **Skills** tab of the **sideby Sessions** sidebar, or `Cmd+Alt+K` (`Ctrl+Alt+K` on Windows and Linux). It needs the [Orca plugin](../../mods/orca/README.md) | The steps, and the skills for each |
+| Orca | The **Skills** tab of the **sideby Sessions** sidebar, or Orca's command **sideby: Find a skill**, which you can give a shortcut in Orca's settings. It needs the [Orca plugin](../../mods/orca/README.md) | The steps, and the skills for each |
 | Panel | Run `sideby ui`, then open **Skills** | Every skill, and **Workflow in Orca**, which chooses the workflow. The steps themselves show in Orca |
 | Terminal | `sideby skills workflow` | The workflows you can choose in this folder, and the one that is shown |
 

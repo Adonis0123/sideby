@@ -1,4 +1,5 @@
 // ADR-0088: unit tests for the Orca worker (run via `orca plugin test mods/orca`).
+import { readFileSync } from 'node:fs'
 import { afterEach, assert, hostError, mockHost, mountWorker, test } from 'orca/testing'
 import { frontOf, resourcesOf } from './front.mjs'
 import * as main from './worker.mjs'
@@ -2598,6 +2599,79 @@ test('normalizes WSL UNC and Windows paths, host ids, WSL PATH, and Orca CLI can
   assert.deepEqual(copiedTexts, ['sideby orca setup --yes'])
 })
 
+test('two WSL distributions with the same folder are never taken for one another (ADR-0158)', async () => {
+  const unc = (distro) => `\\\\wsl.localhost\\${distro}\\work\\demo-repo`
+  const row = (distro) => ({
+    id: `repo::${unc(distro)}`,
+    kind: 'worktree',
+    name: distro,
+    path: unc(distro),
+    branch: 'main',
+    hostId: 'local',
+  })
+  const far = { id: 'debian', path: '/work/demo-repo', hostId: 'runtime:wsl%3Adebian' }
+  const near = { id: 'ubuntu', path: '/work/demo-repo', hostId: 'runtime:wsl%3Aubuntu' }
+  const exact = { id: 'repo::/work/demo-repo', path: '/work/other', hostId: 'runtime:wsl%3Aubuntu' }
+  const show = async (workspaces, target, reveal) => {
+    let opened = null
+    const ok = await main.showWslWorkspace(
+      target,
+      reveal,
+      async (method, params) => {
+        if (method === 'workspace.list') return { workspaces }
+        opened = params.workspaceId
+        return { opened: true }
+      },
+      'Ubuntu',
+    )
+    assert.equal(ok, opened !== null)
+    return opened
+  }
+  const here = { kind: 'workspace', path: '/work/demo-repo' }
+  assert.equal(await show([row('Debian'), row('Ubuntu')], here), row('Ubuntu').id)
+  assert.equal(await show([far, row('Debian'), near], here), 'ubuntu')
+  assert.equal(await show([far, row('Debian')], here), null, 'Debian alone is no answer for Ubuntu')
+  assert.equal(await show([near], { ...here, path: unc('Debian') }), null)
+  assert.equal(await show([near], here, { worktreeId: row('Debian').id }), null, 'the session is in Debian')
+  assert.equal(await show([near, exact], here, { worktreeId: exact.id }), exact.id, 'the exact id wins')
+  assert.equal(await show([{ ...exact, hostId: far.hostId }, near], here, { worktreeId: exact.id }), null)
+
+  main.setWorkerDepsForTest({
+    readSessions: async () => ({ sessions: [SAMPLE_RAW[0]], error: null }),
+    readOrcaCliAgents: async () => [
+      {
+        kind: 'chat',
+        orcaSessionId: 'chat-far',
+        hostId: 'local',
+        worktreeId: row('Debian').id,
+        title: 'Far',
+      },
+    ],
+    readOrcaChats: async () => null,
+    wslDistro: 'Ubuntu',
+    pollIntervalMs: 0,
+  })
+  activeWorker = await mountWorker(main, {
+    host: mockHost({
+      results: {
+        'workspace.readContext': {
+          workspaceId: row('Debian').id,
+          branch: 'main',
+          displayName: 'Debian',
+          terminals: [],
+        },
+        'workspace.list': { workspaces: [row('Ubuntu'), row('Debian')], truncated: false },
+        'agents.list': { agents: [] },
+      },
+    }),
+  })
+  const { sessions } = await activeWorker.request('sessions.list')
+  assert.deepEqual(
+    sessions.map((s) => [s.sessionId, s.inWorkspace, s.place]),
+    [[SAMPLE_RAW[0].sessionId, false, 'Ubuntu']],
+  )
+})
+
 test('without sideby the snapshot says so, and one refresh after the install finds it again (ADR-0152)', async () => {
   let installed = false
   let retries = 0
@@ -2647,6 +2721,9 @@ test('with both copies on, the panel is told and Orca is asked to change nothing
   assert.equal(await run('idle'), true)
   assert.equal(await run('disabled'), false)
   assert.equal(await run(null), false, 'no answer is no reason to say so')
+  // WHY: Orca stops every plugin that shares a shortcut with another, so a copy beside another one must claim none.
+  const { contributes } = JSON.parse(readFileSync(new URL('../orca-plugin.json', import.meta.url), 'utf8'))
+  assert.deepEqual(contributes.keybindings ?? [], [], 'copies up to 0.87.0 claim Mod+Alt+K')
 })
 
 test('view choices are kept outside Orca, and nothing else is (ADR-0152)', async () => {

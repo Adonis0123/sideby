@@ -24,7 +24,7 @@ skill 多到记不住时，流程就有用：你只看自己正在做的那一�
 
 | 在哪里 | 怎么打开 | 能看到什么 |
 |---|---|---|
-| Orca | **sideby Sessions** 侧栏的「**技能**」页，或按 `Cmd+Alt+K`（Windows 和 Linux 是 `Ctrl+Alt+K`）。要先装 [Orca 插件](../../mods/orca/README.md) | 各个步骤，以及每一步用的 skill |
+| Orca | **sideby Sessions** 侧栏的「**技能**」页，或用 Orca 命令 **sideby: Find a skill**（可以在 Orca 的设置里给它指定快捷键）。要先装 [Orca 插件](../../mods/orca/README.md) | 各个步骤，以及每一步用的 skill |
 | 面板 | 运行 `sideby ui`，打开 **Skills** 页 | 所有 skill，以及用来选流程的「**Orca 里的流程**」。步骤本身在 Orca 里看 |
 | 终端 | `sideby skills workflow` | 在这个文件夹里能选哪些流程，正在显示哪一套 |
 

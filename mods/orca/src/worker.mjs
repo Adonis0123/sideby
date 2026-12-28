@@ -163,8 +163,8 @@ function parseTitleFromLabel(label) {
   return parts.length === 2 ? '' : label.trim()
 }
 
-function cwdFromWorktreeId(worktreeId) {
-  if (typeof worktreeId !== 'string') return ''
+function cwdFromWorktreeId(worktreeId, distro = activeWslDistro) {
+  if (typeof worktreeId !== 'string' || !isHere(null, worktreeId, distro)) return ''
   const sep = worktreeId.indexOf('::')
   if (sep < 0) return ''
   const candidate = worktreeId.slice(sep + 2).trim()
@@ -918,6 +918,16 @@ export function isMatchingHost(hostId, wslDistro = activeWslDistro) {
   const norm = hostId.toLowerCase()
   const d = wslDistro.toLowerCase()
   return norm === `wsl:${d}` || norm === `runtime:wsl%3a${encodeURIComponent(d)}`
+}
+
+/**
+ * ADR-0158: whether a row of Orca's, by its host and its path or worktree id, can be on the side sideby runs on. Two WSL
+ * distributions can hold the same path, and `normalizePath` drops the name, so this is asked first.
+ */
+export function isHere(hostId, place, wslDistro = activeWslDistro) {
+  const named = parseWslUnc(String(place ?? '').replace(/^[^\\]*?::/, ''))?.distro
+  if (named && wslDistro && named.toLowerCase() !== wslDistro.toLowerCase()) return false
+  return isMatchingHost(hostId, wslDistro)
 }
 
 export function sanitizeWslPath(rawPath, binDir = '') {
@@ -1988,16 +1998,17 @@ let hostCall = async () => null
 
 /**
  * ADR-0158: shows the workspace of a session that runs in WSL. Orca's own CLI cannot: it asks the Orca inside WSL, which
- * has no window. A folder listed for both sides is opened on the WSL one.
+ * has no window. The workspace Orca itself names for the session wins; only without one is it looked for by folder. A
+ * folder listed for both sides is opened on the WSL one, and never one of another distribution.
  */
 export async function showWslWorkspace(target, reveal, call, distro = activeWslDistro) {
-  const listed = (await call('workspace.list', { includeStatus: false }))?.workspaces
-  const path = normalizePath(target.path || cwdFromWorktreeId(reveal?.worktreeId))
-  const here = (Array.isArray(listed) ? listed : []).filter(
-    (w) =>
-      isMatchingHost(w?.hostId, distro) &&
-      (w.id === reveal?.worktreeId || (path && normalizePath(w.path) === path)),
-  )
+  if (!isHere(null, target.path, distro) || !isHere(null, reveal?.worktreeId, distro)) return false
+  const answer = (await call('workspace.list', { includeStatus: false }))?.workspaces
+  const listed = Array.isArray(answer) ? answer : []
+  const path = normalizePath(target.path || cwdFromWorktreeId(reveal?.worktreeId, distro))
+  const named = listed.filter((w) => w?.id && w.id === reveal?.worktreeId)
+  const found = named.length ? named : listed.filter((w) => path && normalizePath(w?.path) === path)
+  const here = found.filter((w) => isHere(w.hostId, w.path, distro))
   const at = here.find((w) => w.hostId && w.hostId !== 'local') ?? here[0]
   return at ? (await call('workspace.open', { workspaceId: at.id }))?.opened === true : false
 }
@@ -2252,6 +2263,8 @@ function otherCopy(key = PLUGIN_KEY, root = PLUGINS_ROOT) {
 // ADR-0152, ADR-0158: whether the other copy is switched on too. The plugin changes no plugin's state; the panel says
 // which copy to switch off.
 const COPIES_AGAIN_MS = 5 * 60_000
+// WHY: sooner while the panel says so, so the words leave soon after the user switched one off.
+const COPIES_GONE_MS = 30_000
 async function bothCopiesOn(signal) {
   const other = deps.otherCopy()
   const list = other ? await deps.listPlugins(signal).catch(() => null) : null
@@ -2290,7 +2303,7 @@ export function setWorkerDepsForTest(overrides) {
   preferredOrcaBin = null
   cachedSidebyExec = null
   sidebyExecInFlight = null
-  activeWslDistro = ''
+  activeWslDistro = overrides?.wslDistro ?? ''
   cachedWslOrcaEnv.clear()
   if (!overrides) bridgeClient.close()
   deps = {
@@ -2487,8 +2500,7 @@ export default function activate(orca) {
     const w = listed.workspaces.find((x) => x?.id === ctx.workspaceId)
     if (typeof w?.path !== 'string' || !w.path) return {}
     const unc = parseWslUnc(w.path)
-    const elsewhere = unc && activeWslDistro && unc.distro.toLowerCase() !== activeWslDistro.toLowerCase()
-    if (elsewhere || !isMatchingHost(w.hostId))
+    if (!isHere(w.hostId, w.path))
       return {
         error:
           'This workspace is on another machine or WSL distribution than sideby; open one that is on the same one.',
@@ -2545,17 +2557,12 @@ export default function activate(orca) {
     ])
 
     if (Array.isArray(wsListRes?.workspaces)) {
-      const toSidebyPath = (p) => {
-        const unc = parseWslUnc(p)
-        return unc && (!activeWslDistro || unc.distro.toLowerCase() === activeWslDistro.toLowerCase())
-          ? unc.linuxPath
-          : p
-      }
+      const toSidebyPath = (p) => (isHere(null, p) && parseWslUnc(p)?.linuxPath) || p
       for (const w of wsListRes.workspaces) {
         if (typeof w?.id === 'string' && typeof w?.path === 'string' && w.path) {
           const mappedPath = toSidebyPath(w.path)
           workspaceById.set(w.id, mappedPath)
-          if (isMatchingHost(w.hostId)) {
+          if (isHere(w.hostId, w.path)) {
             workspacePaths.push(mappedPath)
             if (typeof w.name === 'string') workspaceNames.set(normalizePath(mappedPath), w.name.trim())
             if (typeof w.project === 'string' && w.project.trim())
@@ -2569,7 +2576,7 @@ export default function activate(orca) {
       }
       const ws = wsListRes.workspaces.find((w) => w?.id === workspaceId)
       if (typeof ws?.path === 'string' && ws.path) workspacePath = toSidebyPath(ws.path)
-      workspaceLocal = isMatchingHost(ws?.hostId)
+      workspaceLocal = isHere(ws?.hostId, ws?.path)
       if (!workspaceName && typeof ws?.name === 'string' && ws.name.trim()) workspaceName = ws.name.trim()
     }
     if (Array.isArray(agentsRes?.agents)) {
@@ -2893,7 +2900,7 @@ export default function activate(orca) {
     const workspaceNames = new Map(orcaCtx.workspaceNames)
     if (Array.isArray(cliAgents)) {
       for (const a of cliAgents) {
-        if (a?.hostId && !isMatchingHost(a.hostId)) continue
+        if (!isHere(a?.hostId, a?.worktreeId)) continue
         const wtPath = cwdFromWorktreeId(a?.worktreeId)
         const norm = normalizePath(wtPath)
         if (!norm) continue
@@ -2926,7 +2933,7 @@ export default function activate(orca) {
     const seenSleepingIds = new Set()
     if (!rawResult?.error && Array.isArray(cliAgents)) {
       for (const a of cliAgents) {
-        if (a?.kind !== 'chat' || !isMatchingHost(a?.hostId)) continue
+        if (a?.kind !== 'chat' || !isHere(a.hostId, a.worktreeId)) continue
         const bareId = stripOrcaPrefix(a?.orcaSessionId)
         if (!bareId || liveOrcaIds.has(bareId) || seenSleepingIds.has(bareId)) continue
         seenSleepingIds.add(bareId)
@@ -2973,7 +2980,7 @@ export default function activate(orca) {
 
     const agentByChat = new Map()
     for (const a of Array.isArray(cliAgents) ? cliAgents : [])
-      if (a?.kind === 'chat' && isMatchingHost(a?.hostId))
+      if (a?.kind === 'chat' && isHere(a.hostId, a.worktreeId))
         agentByChat.set(stripOrcaPrefix(a.orcaSessionId), a)
     openChats = agentsKnown ? [...agentByChat.keys()].filter(Boolean).slice(0, 500) : undefined
     const unknownBot = [...agentByChat.values()].some(
@@ -3069,7 +3076,7 @@ export default function activate(orca) {
       const panelSession = toPanelSession(spokeInGroup ? { ...s, unread: undefined } : s, {
         openKind: panelKind(openTarget),
         isCurrent: currentId !== null && s.sessionId === currentId,
-        inWorkspace: isInWorkspacePath(s.cwd, orcaCtx.workspacePath),
+        inWorkspace: isInWorkspacePath(s.cwd, orcaCtx.workspaceLocal && orcaCtx.workspacePath),
         workspaceName: orcaCtx.workspaceName,
         agentTitle: findMatchedAgentTitle(s, orcaCtx.agents),
         accountBadge,
@@ -3181,7 +3188,7 @@ export default function activate(orca) {
         (typeof a?.worktreeId === 'string' &&
           orcaCtx.workspaceId !== null &&
           a.worktreeId === orcaCtx.workspaceId) ||
-        isInWorkspacePath(wsPath, orcaCtx.workspacePath)
+        isInWorkspacePath(wsPath, orcaCtx.workspaceLocal && orcaCtx.workspacePath)
       const b = isAgyChat ? bindingByOid.get(bareId) : undefined
       let accountOverride = ''
       let accountBadge = ''
@@ -4825,7 +4832,7 @@ export default function activate(orca) {
   let timer = null
   if (deps.pollIntervalMs > 0) {
     timer = setInterval(() => {
-      if (Date.now() - copiesAt > COPIES_AGAIN_MS) void lookForCopies()
+      if (Date.now() - copiesAt > (twoCopies ? COPIES_GONE_MS : COPIES_AGAIN_MS)) void lookForCopies()
       // WHY: skip overlapping ticks, ticks immediately after a recent refresh, and back off on repeated CLI failures.
       if (inFlight) return
       if (lastRefreshEndMs > 0 && Date.now() - lastRefreshEndMs < deps.pollIntervalMs * 0.5) return
