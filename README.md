@@ -118,7 +118,7 @@ cc-switch's docs describe that switch: it writes the live settings file ([README
 | See quota at a glance in the macOS menu bar | **Settings › Startup** in the panel, or `sideby menubar on` | [Quota in the menu bar](docs/guide/usage.md#quota-in-the-menu-bar) |
 | Find any past session of any account by what you remember, grouped by project, read it and continue it where it was | **Sessions › History** in the panel, the [Orca plugin](mods/orca/README.md)'s search box, or `sideby history "fix login" --project .` | [History](docs/guide/panel.md#history) |
 | Move on when an account hits its limit | `sideby next claude` | [Handoff](docs/guide/usage.md#when-an-account-hits-its-limit) |
-| Let a running task move to the next account by itself when quota runs low (off by default; see the risk) | `sideby handoff enable` (or the panel) | [Auto Handoff](docs/guide/usage.md#auto-handoff) |
+| Let a running task move to the next account by itself when quota runs low, a Claude chat in Orca included (off by default; see the risk) | `sideby handoff enable --same-family` (or the panel) | [Auto Handoff](docs/guide/usage.md#auto-handoff) |
 | Add an API key account (DeepSeek, a gateway, …) | `sideby new claude deepseek --api` | [API accounts](docs/guide/usage.md#api-accounts) |
 | Find and fix config drift between accounts | `sideby doctor --fix` | [Doctor](docs/guide/usage.md#doctor) |
 | Find the cheapest auto-compact size from your own sessions, and use it in one click | `sideby tune` (or the panel's Context tuning tab) | [Context tuning](docs/guide/usage.md#context-tuning) |

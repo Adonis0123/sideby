@@ -115,8 +115,10 @@ export async function decide(opts: {
   const save = (next: RunState) => writeJsonFile(runFile, { ...next, ...session })
   const readyFile = join(dir, FILES.ready)
   const ready = async (r: Omit<ReadyFile, 'runId' | 'at'>) => {
-    // WHY: a Chat's session can work again and run out again before sideby has looked at the first limit (ADR-0157).
-    if (!(r.trigger === 'limit' && usable?.chat) && (await readJsonFile<ReadyFile>(readyFile))) return
+    // WHY: a Chat's session can work again and run out again before sideby has looked at the first limit (ADR-0157). What
+    // the user asked for stays, with its Account and Brief.
+    const first = await readJsonFile<ReadyFile>(readyFile)
+    if (first && !(usable?.chat && r.trigger === 'limit' && first.trigger === 'limit')) return
     await writeJsonFile(readyFile, { runId, at: now.toISOString(), ...session, ...r })
   }
 

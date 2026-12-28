@@ -2574,6 +2574,16 @@ async function cmdHandoffStatus(a: ParsedArgs, io: Io): Promise<number> {
     for (const p of f.problems) io.out(c.yellow(`${f.family}: ${p}`))
     for (const n of f.notes) io.out(c.dim(`${f.family}: ${n}`))
   }
+  for (const chat of st.chats)
+    io.out(
+      c.yellow(
+        `${chat.project ? `${chat.project}: ` : ''}${
+          chat.state === 'waiting'
+            ? `Orca chat at its limit in ${chat.account}: no other Claude account can take over now. It goes on by itself as soon as one can (Claude session ${chat.sessionId})`
+            : `Orca chat handed over from ${chat.from} to ${chat.account}, but Orca did not start it again: send any message in it (Claude session ${chat.sessionId})`
+        }`,
+      ),
+    )
   if (st.nextSteps.length) {
     io.out('\nNext:')
     for (const [i, step] of st.nextSteps.entries()) io.out(`  ${i + 1}. ${step}`)

@@ -2166,6 +2166,10 @@ const en = {
   'ah.checking': 'Checking…',
   'ah.ready': 'Ready',
   'ah.notYet': 'Not ready',
+  'hp.chatWaiting':
+    '{chat}: this Orca chat hit its limit in {account}, and no other Claude account can take over right now. It goes on by itself as soon as one can.',
+  'hp.chatNotStarted':
+    '{chat}: this Orca chat was handed over from {from} to {account}, but Orca did not start it again. Send any message in that chat to go on.',
   'ah.takesOver': 'Takes over only',
   'ah.steps': 'Still to do, in a terminal:',
   'ah.review': 'Review change',
@@ -5017,6 +5021,10 @@ const zh: Record<MessageKey, string> = {
   'ah.checking': '正在检查…',
   'ah.ready': '已就绪',
   'ah.notYet': '未就绪',
+  'hp.chatWaiting':
+    '{chat}：这个 Orca Chat 用完了 {account} 的额度，暂时没有其他 Claude 账号能接手。有账号能接手时，它会自动继续。',
+  'hp.chatNotStarted':
+    '{chat}：这个 Orca Chat 已从 {from} 交给 {account}，但 Orca 没有重新启动它。在那个 Chat 里随便发一条消息就能继续。',
   'ah.takesOver': '只能接手',
   'ah.steps': '还要在终端里做：',
   'ah.review': '查看改动',

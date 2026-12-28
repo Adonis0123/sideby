@@ -5059,9 +5059,20 @@ export async function createRuntime(
     },
     handoffSettings: () => handoffSettings(config),
     async handoffDecision(origin, used, opts = {}) {
-      // WHY: reload config.disabled on every handoff check so mid-chain disables never pick a paused account (ADR-0095 F10).
-      const freshDisabled = await loadConfig(paths.configFile).catch(() => null)
-      if (freshDisabled) config.disabled = freshDisabled.disabled
+      // WHY: read again on every handoff check, so an account paused or a Handoff Rule changed while a session runs (paid
+      // accounts not allowed any more, say) counts at once (ADR-0095 F10).
+      const fresh = await loadConfig(paths.configFile).catch(() => null)
+      if (fresh) {
+        config.disabled = fresh.disabled
+        config.handoff = fresh.handoff
+        config.aliases = fresh.aliases
+      }
+      // WHY: one decision goes by one read; another check may read again while this one waits.
+      const settings = handoffSettings(config)
+      const names = aliasRefs(config.aliases)
+      const disabled = config.disabled
+      if (!opts.manual && !opts.ahead && opts.to === undefined && !settings.auto)
+        return { kind: 'none', reason: 'Auto Handoff is off' }
       // An Account left for a full window comes back early when a Limit Reset the user confirmed was spent for it
       // since, and the Quota read after that spend is kept (ADR-0072, amending ADR-0060); `selectNext` then takes
       // it only when that Quota shows it under the Takeover Limit.
@@ -5080,11 +5091,11 @@ export async function createRuntime(
       if (opts.to !== undefined) {
         let explicit: Account | undefined
         try {
-          explicit = resolveRef(opts.to, all, aliasRefs(config.aliases))
+          explicit = resolveRef(opts.to, all, names)
         } catch {
           explicit = undefined
         }
-        if (explicit && isAccountDisabled(explicit, config.disabled))
+        if (explicit && isAccountDisabled(explicit, disabled))
           return {
             kind: 'none',
             reason: `${explicit.ref} is disabled; run \`sideby enable ${explicit.family}\` to use it again`,
@@ -5092,11 +5103,10 @@ export async function createRuntime(
       }
       const active = all.filter(
         (a) =>
-          (a.ref === origin.ref || !isAccountDisabled(a, config.disabled)) &&
+          (a.ref === origin.ref || !isAccountDisabled(a, disabled)) &&
           // WHY: a Chat starts again by itself, so a paid Account needs the setting even when it was named (ADR-0157).
           (!opts.chat ||
-            (a.family === origin.family &&
-              (a.ref === origin.ref || a.kind !== 'api' || handoffSettings(config).api))),
+            (a.family === origin.family && (a.ref === origin.ref || a.kind !== 'api' || settings.api))),
       )
       const candidates = (await buildHandoffCandidates(active, opts.fetch)).map((c) =>
         opts.model && c.family === origin.family ? { ...c, model: opts.model } : c,
@@ -5113,8 +5123,8 @@ export async function createRuntime(
         selectNext({
           origin: list.find((c) => c.ref === origin.ref)!,
           candidates: list,
-          settings: handoffSettings(config),
-          aliases: aliasRefs(config.aliases),
+          settings,
+          aliases: names,
           used,
           now: now(),
           ...(opts.ahead ? { ahead: true } : {}),

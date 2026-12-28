@@ -17837,6 +17837,7 @@ function renderModel() {
 // still missing. Turning on is one plan shown first (hp.preview) and one confirmation; no commands to copy.
 const hp = {
   data: null,
+  at: 0,
   plan: null,
   loading: false,
   error: null,
@@ -17848,6 +17849,18 @@ const hp = {
   busyOff: false,
   askSame: false,
   askApi: false,
+}
+// WHY: while the page is open, and when it is opened again, a Chat that stops or goes on shows without a refresh. A look that
+// brings the same answer redraws nothing.
+const HP_LOOK_MS = 30_000
+async function hpLook() {
+  const busy = hp.loading || hp.preview || hp.previewing || hp.applying || hp.askSame || hp.askApi || uiBusy()
+  if (curPage !== 'handoff' || !hp.data || busy || conn.lost || Date.now() - hp.at < HP_LOOK_MS) return
+  hp.at = Date.now()
+  const data = await api('/api/handoff/overview', {}).catch(() => null)
+  if (!data || hp.loading || uiBusy() || JSON.stringify(data) === JSON.stringify(hp.data)) return
+  hp.data = data
+  renderHandoffPage()
 }
 async function loadHandoffPage() {
   // One read at a time: a second refresh while one runs would end its spinner early.
@@ -17863,6 +17876,7 @@ async function loadHandoffPage() {
     ])
     hp.data = data
     hp.plan = plan
+    hp.at = Date.now()
   } catch (e) {
     hp.error = e
   }
@@ -18475,6 +18489,18 @@ function renderHandoffPage() {
         ),
       ),
     )
+    for (const c of d?.chats || [])
+      kids.push(
+        h(
+          'p',
+          { class: c.state === 'waiting' ? 'note' : 'note note-warn', 'data-enter': 'chat-' + c.sessionId },
+          t(c.state === 'waiting' ? 'hp.chatWaiting' : 'hp.chatNotStarted', {
+            chat: (c.project ? c.project + ' · ' : '') + c.sessionId.slice(0, 8),
+            account: accountLabel(c.account),
+            from: c.from ? accountLabel(c.from) : '',
+          }),
+        ),
+      )
     if (d) {
       kids.push(h('h3', { class: 'page-sec' }, t('hp.takeover')), hpRows(d), hpNoneHint(d))
       kids.push(...(hpRules(d) || []))
@@ -27467,6 +27493,7 @@ function tick() {
   if (document.visibilityState !== 'visible' || !S.state) return
   watchChanges()
   if (Date.now() - sc.kept >= SIDE_KEPT_MS) void sideKeptLook()
+  void hpLook()
   if (S.pending && !S.loading && !uiBusy()) {
     S.pending = false
     renderAll()

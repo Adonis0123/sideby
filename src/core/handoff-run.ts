@@ -196,12 +196,16 @@ export function planWriter(
     pending = pending.then(async () => {
       try {
         // Read by the hook once the threshold is crossed, so it answers for that moment (spec §3.17 "选号" 1).
-        const d = await rt.handoffDecision(account, used, {
+        const next = await rt.handoffDecision(account, used, {
           ahead: true,
           fetch,
           ...(o.model ? { model: o.model } : {}),
           ...(o.chat ? { chat: true } : {}),
         })
+        // WHY: once the user turned it off, the hook must not ask the session to stop for a handoff that never comes.
+        const d: HandoffDecision = rt.handoffSettings().auto
+          ? next
+          : { kind: 'none', reason: 'Auto Handoff is off' }
         const windows = o.chat
           ? openWindows(quotaForModel(await rt.quota(account, { fetch: 'never' }), o.model), new Date())
           : null

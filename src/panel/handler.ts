@@ -90,6 +90,7 @@ import {
 import { editSettings, isEditor } from '../core/edit-settings.ts'
 import { UserError } from '../core/errors.ts'
 import { blocked, type HandoffPlan, type PickRecord, planHandoff } from '../core/handoff.ts'
+import { stoppedChats } from '../core/handoff-chat-mark.ts'
 import { applyHandoffEnable, type EnablePlan, planHandoffEnable } from '../core/handoff-enable.ts'
 import { handoffOverview } from '../core/handoff-overview.ts'
 import { apiUndecided, handoffRulesView } from '../core/handoff-rules.ts'
@@ -4259,7 +4260,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           // The Handoff Rules and where work would go now, also while it is off (spec §3.17 "接力规则").
           const overview = await handoffOverview(rt, { always: true })
           const { rules, apiUndecided } = await handoffRulesView(rt, overview)
-          return { ...overview, rules, apiUndecided }
+          return { ...overview, rules, apiUndecided, chats: await stoppedChats(rt.paths.stateDir) }
         })
       },
     },

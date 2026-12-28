@@ -1915,6 +1915,18 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
           }),
         }),
       ),
+      chats: Type.Array(
+        Type.Object({
+          state: Type.Union([Type.Literal('waiting'), Type.Literal('not-started')], {
+            description:
+              'waiting: an Orca Claude Chat is at its limit and goes on by itself once another Claude account can take over. not-started: it was handed over but Orca did not start it again; any message in it does.',
+          }),
+          account: Str,
+          from: Type.Optional(Str),
+          sessionId: Str,
+          project: Type.Optional(Str),
+        }),
+      ),
       nextSteps: Type.Array(Str),
     },
     { title: 'sideby handoff status --json' },

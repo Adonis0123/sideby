@@ -441,7 +441,7 @@
     }
   },
   "tests": {
-    "total": 1616,
+    "total": 1617,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 4,
@@ -506,7 +506,7 @@
       "src/core/fs-safe.test.ts": 2,
       "src/core/handoff-brief.test.ts": 3,
       "src/core/handoff-chain.test.ts": 3,
-      "src/core/handoff-chat.test.ts": 8,
+      "src/core/handoff-chat.test.ts": 9,
       "src/core/handoff-doctor.test.ts": 2,
       "src/core/handoff-enable.test.ts": 7,
       "src/core/handoff-rules.test.ts": 3,
@@ -1295,6 +1295,12 @@
         "reason": "Side chat (ADR-0155): removing a side chat with a conclusion that changed since the user was asked is refused; a review reproduced it",
         "from": 1615,
         "to": 1616
+      },
+      {
+        "date": "2026-12-28",
+        "reason": "a Chat standing still at its limit is listed for the user (pure logic callable without rendering)",
+        "from": 1616,
+        "to": 1617
       }
     ]
   },

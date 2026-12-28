@@ -583,7 +583,7 @@ Off by default. The easiest way to turn it on is the panel's **Auto Handoff** pa
 
 With it on, a session that sideby started (`sideby run`, a short command or `sideby next`) hands its task to the next account when its quota runs low: the old session writes a handoff brief, sideby ends it, and the next account starts a new session from that brief in the same terminal.
 
-A Claude chat in Orca takes part too, from the first message sideby starts after you update: the next account goes on in the same chat, also when the limit was hit first or the chat is opened again later. sideby adds one message to the chat that says where the work came from. Chats of other AIs in Orca do not take part yet, and a chat moves only between Claude accounts.
+A Claude chat in Orca takes part too, from the first message sideby starts after you update: the next account goes on in the same chat, also when the limit was hit first or the chat is opened again later. sideby adds one message to the chat that says where the work came from. Chats of other AIs in Orca do not take part yet, and a chat moves only between Claude accounts. A chat that stands still is listed on the panel's **Auto Handoff** page and by `sideby handoff status`: either it waits until an account can take over and then goes on by itself, or it needs one message from you.
 
 ```sh
 sideby handoff status
