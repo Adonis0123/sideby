@@ -1455,7 +1455,7 @@ function effectiveProjectFilter() {
   return state.project
 }
 
-/** ADR-0158: what "Here" stands for, so a list read for another workspace is read again. */
+/** ADR-0160: what "Here" stands for, so a list read for another workspace is read again. */
 const hereKey = () =>
   JSON.stringify([state.onlyHere, effectiveProjectFilter(), state.snapshot.workspaceElsewhere === true])
 
@@ -1695,7 +1695,7 @@ function buildShell() {
   )
 
   const warnStrip = el('div', { class: 'sb-strip warn', hidden: true })
-  // ADR-0158: the plugin switches no other plugin off, so it says how to.
+  // ADR-0160: the plugin switches no other plugin off, so it says how to.
   const copiesStrip = el('div', { class: 'sb-strip warn', role: 'status', hidden: true }, STR.twoCopies)
   const indexStrip = el('div', { class: 'sb-strip info', hidden: true })
   const noticeStrip = el('div', { class: 'sb-strip err', hidden: true })

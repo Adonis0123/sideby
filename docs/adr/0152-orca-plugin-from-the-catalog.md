@@ -1,6 +1,6 @@
 # ADR-0152: The Orca plugin comes from Orca's catalog, and only one copy of it runs
 
-Date: 2026-12-28. Status: accepted; §1 is changed by ADR-0158 (the plugin switches no copy off by itself, and has no default shortcut, so two copies can run and the panel says so). Extends ADR-0119, which stays the rule for a copy installed from the sideby package.
+Date: 2026-12-28. Status: accepted; §1 is changed by ADR-0160 (the plugin switches no copy off by itself, and has no default shortcut, so two copies can run and the panel says so). Extends ADR-0119, which stays the rule for a copy installed from the sideby package.
 
 ## Context
 

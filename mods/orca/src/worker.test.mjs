@@ -2779,7 +2779,7 @@ test('normalizes WSL UNC and Windows paths, host ids, WSL PATH, and Orca CLI can
   assert.deepEqual(copiedTexts, ['sideby orca setup --yes'])
 })
 
-test('two WSL distributions with the same folder are never taken for one another (ADR-0158)', async () => {
+test('two WSL distributions with the same folder are never taken for one another (ADR-0160)', async () => {
   const unc = (distro) => `\\\\wsl.localhost\\${distro}\\work\\demo-repo`
   const row = (distro) => ({
     id: `repo::${unc(distro)}`,
@@ -2878,7 +2878,7 @@ test('two WSL distributions with the same folder are never taken for one another
   assert.deepEqual(asked, ['/work/demo-repo', '/work/demo-repo'])
 })
 
-test('a workspace is placed only once it is known where sideby runs (ADR-0158)', async () => {
+test('a workspace is placed only once it is known where sideby runs (ADR-0160)', async () => {
   const path = '\\\\wsl.localhost\\Debian\\work\\demo-repo'
   const id = `repo::${path}`
   let found
@@ -2916,7 +2916,7 @@ test('a workspace is placed only once it is known where sideby runs (ADR-0158)',
   assert.equal(workspaceElsewhere, true)
 })
 
-test('"Here" never lists the sessions of a folder here for a workspace elsewhere (ADR-0158)', async () => {
+test('"Here" never lists the sessions of a folder here for a workspace elsewhere (ADR-0160)', async () => {
   const inFront = async (hostId, path, listed = true) => {
     const asked = []
     let skillsOf
@@ -2983,7 +2983,7 @@ test('"Here" never lists the sessions of a folder here for a workspace elsewhere
   assert.deepEqual(await inFront('ssh:box', '/work/demo-repo', false), [false, 1], 'Orca did not list it')
 })
 
-test('a sideby in Windows itself keeps the distribution in a WSL folder (ADR-0158)', async () => {
+test('a sideby in Windows itself keeps the distribution in a WSL folder (ADR-0160)', async () => {
   const unc = (distro) => `\\\\wsl.localhost\\${distro}\\work\\demo-repo`
   for (const distro of ['Ubuntu', 'Debian']) {
     const asked = []
@@ -3044,7 +3044,7 @@ test('without sideby the snapshot says so, and one refresh after the install fin
   assert.ok(retries >= 1)
 })
 
-test('with both copies on, the panel is told and Orca is asked to change nothing (ADR-0158)', async () => {
+test('with both copies on, the panel is told and Orca is asked to change nothing (ADR-0160)', async () => {
   const run = async (status) => {
     main.setWorkerDepsForTest({
       readSessions: async () => ({ sessions: [], error: null }),

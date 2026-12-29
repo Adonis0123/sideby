@@ -1,4 +1,4 @@
-# ADR-0158: The Orca plugin acts only through Orca's public API
+# ADR-0160: The Orca plugin acts only through Orca's public API
 
 Date: 2026-12-28. Status: accepted. Replaces the parts of ADR-0140 and ADR-0142 about filling an Orca Chat, ADR-0139 §2 for everything but one read, ADR-0152 §1 for how the older copy is switched off, and the default shortcut of ADR-0135 §8, ADR-0139 and ADR-0140.
 

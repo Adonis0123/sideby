@@ -941,7 +941,7 @@ export function isMatchingHost(hostId, wslDistro = activeWslDistro) {
   return norm === `wsl:${d}` || norm === `runtime:wsl%3a${encodeURIComponent(d)}`
 }
 
-// WHY: on Windows sideby runs there or in one WSL distribution, and which one is known only once it was found (ADR-0158).
+// WHY: on Windows sideby runs there or in one WSL distribution, and which one is known only once it was found (ADR-0160).
 // A sideby in Windows itself knows a WSL folder by its full name only, so the distribution stays in the path.
 const runsInWindows = () => deps.platform === 'win32' && !activeWslDistro
 const sideKnown = () =>
@@ -953,7 +953,7 @@ async function knowSide() {
 }
 
 /**
- * ADR-0158: whether a row of Orca's, by its host and its path or worktree id, can be on the side sideby runs on. Two WSL
+ * ADR-0160: whether a row of Orca's, by its host and its path or worktree id, can be on the side sideby runs on. Two WSL
  * distributions can hold the same path, and `normalizePath` drops the name, so this is asked first.
  */
 export function isHere(hostId, place, wslDistro = activeWslDistro) {
@@ -963,7 +963,7 @@ export function isHere(hostId, place, wslDistro = activeWslDistro) {
   return isMatchingHost(hostId, wslDistro)
 }
 
-// WHY: a folder of another distribution keeps its full name, so it matches nothing here (ADR-0158).
+// WHY: a folder of another distribution keeps its full name, so it matches nothing here (ADR-0160).
 const toSidebyPath = (p) => (!runsInWindows() && isHere(null, p) && parseWslUnc(p)?.linuxPath) || p
 
 export function sanitizeWslPath(rawPath, binDir = '') {
@@ -1290,7 +1290,7 @@ async function defaultReadSessions(signal) {
   })
 }
 
-// ADR-0158: Orca's plugin API reads what a terminal printed, not the screen it shows, and a call may be typed only where
+// ADR-0160: Orca's plugin API reads what a terminal printed, not the screen it shows, and a call may be typed only where
 // the screen shows an AI's input (ADR-0139). So the screen comes from Orca's documented CLI command.
 const defaultReadScreen = (terminal, signal) =>
   orcaResult(['terminal', 'read', '--terminal', terminal, '--screen'], 'terminal', signal)
@@ -2033,7 +2033,7 @@ async function defaultOpenPanel() {
 let hostCall = async () => null
 
 /**
- * ADR-0158: shows the workspace of a session that runs in WSL. Orca's own CLI cannot: it asks the Orca inside WSL, which
+ * ADR-0160: shows the workspace of a session that runs in WSL. Orca's own CLI cannot: it asks the Orca inside WSL, which
  * has no window. The workspace Orca itself names for the session wins; only without one is it looked for by folder. A
  * folder listed for both sides is opened on the WSL one, and never one of another distribution.
  */
@@ -2300,7 +2300,7 @@ function otherCopy(key = PLUGIN_KEY, root = PLUGINS_ROOT) {
   }
 }
 
-// ADR-0152, ADR-0158: whether the other copy is switched on too. The plugin changes no plugin's state; the panel says
+// ADR-0152, ADR-0160: whether the other copy is switched on too. The plugin changes no plugin's state; the panel says
 // which copy to switch off.
 const COPIES_AGAIN_MS = 5 * 60_000
 // WHY: sooner while the panel says so, so the words leave soon after the user switched one off.
@@ -3665,7 +3665,7 @@ export default function activate(orca) {
     }
   })
 
-  /** ADR-0158: whether a workspace the last refresh did not see yet is elsewhere; one Orca does not list counts as that. */
+  /** ADR-0160: whether a workspace the last refresh did not see yet is elsewhere; one Orca does not list counts as that. */
   async function isAway(id) {
     const listed = await orca.host
       .call('workspace.list', { includeStatus: false }, { signal: controller.signal })
@@ -3681,7 +3681,7 @@ export default function activate(orca) {
       .call('workspace.readContext', {}, { signal: controller.signal })
       .catch(() => null)
     const wsId = ctx?.workspaceId
-    // WHY: Orca does not answer this for a workspace that lives in WSL; a click there copies (ADR-0158).
+    // WHY: Orca does not answer this for a workspace that lives in WSL; a click there copies (ADR-0160).
     const tabs = wsId ? await deps.readTabs(wsId) : null
     const front = frontOf(
       tabs,
@@ -3694,7 +3694,7 @@ export default function activate(orca) {
     const own = normalizeFamily(listed?.family) === family ? listed : undefined
     // WHY: the last path is of the workspace before this one until the next refresh is through.
     const same = lastPathOf === (ctx?.workspaceId ?? null)
-    // WHY: a folder elsewhere can have the same path as one here, whose skills are not its own (ADR-0158).
+    // WHY: a folder elsewhere can have the same path as one here, whose skills are not its own (ADR-0160).
     const away = same ? lastElsewhere || !lastWorkspacePath : await isAway(wsId)
     const folder = away ? '' : cwdFromWorktreeId(tabs?.worktree) || (same && lastWorkspacePath) || ''
     return {
@@ -4466,9 +4466,9 @@ export default function activate(orca) {
     }
   })
 
-  // WHY: sideby lists the sessions of its own side, and a folder elsewhere can have the same path as one here (ADR-0158).
+  // WHY: sideby lists the sessions of its own side, and a folder elsewhere can have the same path as one here (ADR-0160).
   const asksElsewhere = (input) => (input?.here === true && lastElsewhere) || !isHere(null, input?.project)
-  /** ADR-0158: the folder "Here" stands for; `error` when Orca named a workspace in front and did not list it. */
+  /** ADR-0160: the folder "Here" stands for; `error` when Orca named a workspace in front and did not list it. */
   async function hereProject(input) {
     if (input?.here !== true) return { project: input?.project }
     if (!lastSnapshot) await refresh(false, undefined, false, { joinInFlight: true })

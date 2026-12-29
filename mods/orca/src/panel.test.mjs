@@ -854,7 +854,7 @@ test('a waiting row sends the skill of the chip once, to its own session, and of
   }
 })
 
-test('"Here" is read again when the workspace in front is one elsewhere with the same path, and says so (ADR-0158)', async () => {
+test('"Here" is read again when the workspace in front is one elsewhere with the same path, and says so (ADR-0160)', async () => {
   const base = makeBaseResponses()
   base.bootstrap.snapshot = { ...base.bootstrap.snapshot, workspaceName: 'demo', workspacePath: '/work/demo' }
   const asked = []
@@ -881,7 +881,7 @@ test('"Here" is read again when the workspace in front is one elsewhere with the
   assert.match(root.querySelector('.state-box').textContent, /another machine or WSL distribution/)
 })
 
-test('hits of a tool search leave with the workspace they were found in, also those still on their way (ADR-0158)', async () => {
+test('hits of a tool search leave with the workspace they were found in, also those still on their way (ADR-0160)', async () => {
   const base = makeBaseResponses()
   base.bootstrap.snapshot = { ...base.bootstrap.snapshot, workspaceName: 'demo', workspacePath: '/work/demo' }
   let tag
@@ -913,7 +913,7 @@ test('hits of a tool search leave with the workspace they were found in, also th
   assert.equal(root.querySelector('.tool-box'), null)
 })
 
-test('Resume says that the workspace was opened when the tab was not (ADR-0158)', async () => {
+test('Resume says that the workspace was opened when the tab was not (ADR-0160)', async () => {
   const base = makeBaseResponses()
   base['history.list'].rows = [{ ...base['history.list'].rows[0], action: 'resume', cwd: '/work/demo' }]
   const { root } = await mountPanel(async (method) =>
@@ -929,7 +929,7 @@ test('Resume says that the workspace was opened when the tab was not (ADR-0158)'
   assert.match(root.querySelector('.sb-toast').textContent, /Switched to worktree/)
 })
 
-test('the panel says which copy to switch off only while both are on (ADR-0158)', async () => {
+test('the panel says which copy to switch off only while both are on (ADR-0160)', async () => {
   const base = makeBaseResponses()
   const { root, heard } = await mountPanel(async (method) => base[method] ?? { ok: true })
   const strip = () =>
