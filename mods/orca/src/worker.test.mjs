@@ -1025,6 +1025,7 @@ test('keeps Orca-only Chat row order stable across updatedAt changes, maps real 
 
 test('serves bootstrap, paged history.list, privacy-stripped history.show, and panel.openFull (ADR-0129)', async () => {
   const startCalls = []
+  let startDoes = () => ({ ok: true })
   const asked = []
   const copied = []
   let openedUrl = ''
@@ -1102,7 +1103,7 @@ test('serves bootstrap, paged history.list, privacy-stripped history.show, and p
     }),
     start: async (call, params) => {
       startCalls.push([call, params])
-      return { ok: true }
+      return startDoes()
     },
     ensurePanelUrl: async () => ({ ok: true, data: { url: 'http://127.0.0.1:17420/#sessions' } }),
     openUrlInOrca: async (url) => {
@@ -1151,6 +1152,22 @@ test('serves bootstrap, paged history.list, privacy-stripped history.show, and p
     [['open', { target: 'claude', cwd: '/work/demo-repo' }]],
     'the one in front now',
   )
+  // WHY: Orca goes on naming a workspace for a moment after it was removed; the start then fails for a reason that
+  // reads as another one, and by then Orca says that none is in front.
+  const failed = { ok: false, detail: 'Could not open the terminal.' }
+  startDoes = () => failed
+  assert.deepEqual(await activeWorker.request('start.open', { target: 'claude' }), failed)
+  startDoes = () => {
+    host.respond('workspace.readContext', null)
+    return failed
+  }
+  assert.deepEqual(await activeWorker.request('start.open', { target: 'claude' }), {
+    ok: false,
+    reason: 'no-workspace',
+    detail: 'Open a workspace in Orca first, then try again.',
+    none: true,
+  })
+  host.respond('workspace.readContext', { workspaceId: 'ws-1', branch: 'main', displayName: 'demo-repo' })
 
   const list = await activeWorker.request('history.list', { limit: 40, since: '30d', group: 'project' })
   assert.equal(list.ok, true)
@@ -1448,6 +1465,7 @@ test('forwards structured quota fields, handles orca.launchChat and orca.refresh
   let launchMode = 'ok'
   let refreshMode = 'fresh'
   let openPanelCalls = 0
+  let panelShown = true
   let chatsPayload = {
     schemaVersion: 1,
     bindings: [],
@@ -1497,8 +1515,9 @@ test('forwards structured quota fields, handles orca.launchChat and orca.refresh
     orcaSessionId: 'secret-top-oid',
   }
 
+  let live = []
   main.setWorkerDepsForTest({
-    readSessions: async () => ({ sessions: [], error: null }),
+    readSessions: async () => ({ sessions: live, error: null }),
     readOrcaCliAgents: async () => [],
     readOrcaChats: async () => chatsPayload,
     launchOrcaChat: async (params) => {
@@ -1570,8 +1589,9 @@ test('forwards structured quota fields, handles orca.launchChat and orca.refresh
     },
     openPanel: async () => {
       openPanelCalls++
-      return true
+      return panelShown
     },
+    barSaysMs: 400,
     pollIntervalMs: 0,
   })
 
@@ -1699,6 +1719,53 @@ test('forwards structured quota fields, handles orca.launchChat and orca.refresh
   assert.equal(boot1.openAgyPicker, true)
   const boot2 = await activeWorker.request('bootstrap')
   assert.equal(boot2.openAgyPicker, undefined)
+
+  // WHY: Orca shows nothing of what a command answers when a status bar item ran it, so the item says it itself,
+  // each item for its own time, and the other one goes on as usual.
+  const bar = (id) => {
+    const { text, tone } = host.callsOf('statusBar.update').findLast((u) => u.id === id)
+    return [text, tone]
+  }
+  const hint = ['Open a workspace first', 'warning']
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms))
+  const own = bar('chat-target')
+  panelShown = 'no-workspace'
+  assert.match(await activeWorker.command('sideby-sessions.open-panel'), /Open a workspace, then try again/)
+  assert.deepEqual(bar('chat-target'), hint)
+  live = [SAMPLE_RAW[0]]
+  await activeWorker.request('sessions.refresh')
+  const count = bar('current-session')
+  assert.match(count[0], /1 session/, 'the item that says nothing is kept up to date')
+  await pause(200)
+  await activeWorker.command('sideby-sessions.next')
+  assert.deepEqual(bar('current-session'), hint)
+  await pause(300)
+  assert.deepEqual([bar('chat-target'), bar('current-session')], [own, hint], 'each for its own time')
+  await pause(200)
+  assert.deepEqual(bar('current-session'), count, 'and its own words are back')
+  assert.deepEqual(host.refusals, [])
+
+  // WHY: two clicks in a row: what becomes of the first hint's request says nothing of the second hint.
+  const seen = {}
+  let failFirst
+  let hints = 0
+  host.respond('statusBar.update', (u) => {
+    if (u.id === 'chat-target' && u.text === hint[0]) {
+      hints++
+      if (hints === 1) return new Promise((_, no) => (failFirst = no))
+      if (hints === 3) throw hostError('unavailable')
+    }
+    seen[u.id] = u.text
+    return { ok: true }
+  })
+  const clicks = [1, 2].map(() => activeWorker.command('sideby-sessions.open-panel'))
+  await pause(20)
+  failFirst(hostError('unavailable'))
+  await Promise.all(clicks)
+  await pause(0)
+  const second = seen['chat-target']
+  await pause(450)
+  assert.deepEqual([second, seen['chat-target']], [hint[0], own[0]], 'the second hint has its own time')
 })
 
 test('passes what a session asks and says to the panel, and marks replies read by account ref (ADR-0130)', async () => {
@@ -1989,14 +2056,17 @@ test('Next goes to what needs the user, then to new replies, bots last, and read
   ]
   const [opened, marked, panels] = [[], [], []]
   let during = async () => {}
+  let listing = null
+  let panelShown = true
   main.setWorkerDepsForTest({
-    readSessions: async () => ({
-      sessions: raw.map((s) => ({
-        ...s,
-        ...(marked.some((m) => m.sessionId === s.sessionId) ? { unread: false } : {}),
-      })),
-      error: null,
-    }),
+    readSessions: async () =>
+      listing ?? {
+        sessions: raw.map((s) => ({
+          ...s,
+          ...(marked.some((m) => m.sessionId === s.sessionId) ? { unread: false } : {}),
+        })),
+        error: null,
+      },
     readOrcaCliAgents: async () => [
       {
         orcaSessionId: chat,
@@ -2021,9 +2091,10 @@ test('Next goes to what needs the user, then to new replies, bots last, and read
     },
     openPanel: async () => {
       panels.push(1)
-      return true
+      return panelShown
     },
     markSeen: async (items) => void marked.push(...items),
+    barSaysMs: 20,
     pollIntervalMs: 0,
   })
   const host = mockHost({
@@ -2085,6 +2156,110 @@ test('Next goes to what needs the user, then to new replies, bots last, and read
     marked.map((m) => m.at),
     [clicked],
     'a reply that came while Orca switched stays new',
+  )
+
+  // WHY: on a page of Orca without a workspace the panel cannot open, and Orca shows nothing of what the command
+  // answers. Whatever else it has to say, the item that was clicked says what to do, within the 256 characters Orca
+  // takes for a tooltip, and then its own words again.
+  during = async () => {}
+  panelShown = 'no-workspace'
+  const sentence =
+    'Orca shows the sideby Sessions panel only beside a workspace. Open a workspace, then try again.'
+  const outside = ' does not run in Orca. Switch to the app it runs in.'
+  const item = () => host.callsOf('statusBar.update').findLast((u) => u.id === 'current-session')
+  const clickNext = async ([sessions, error, old, kept = '']) => {
+    listing = { sessions, error }
+    await activeWorker.request('sessions.refresh')
+    const said = await next()
+    const { text, tooltip } = item()
+    await new Promise((r) => setTimeout(r, 60))
+    const whole = `${old} ${sentence}`
+    const fits = whole.length > 256 ? tooltip.length > 250 && tooltip.isWellFormed() : tooltip === whole
+    return [
+      said === whole || said,
+      text,
+      (fits && tooltip.length <= 256 && tooltip.endsWith(`${kept} ${sentence}`)) || tooltip,
+      item().text.startsWith('sideby · '),
+      host.refusals.length,
+    ]
+  }
+  const elsewhere = (title, i) => [
+    [
+      row(`away${i}`, {
+        title,
+        status: 'needs-you',
+        reason: 'host-waits',
+        orcaTerminal: undefined,
+        cwd: '/x',
+      }),
+    ],
+    null,
+    `${title}${outside}`,
+    outside,
+  ]
+  const more = { ...raw[1], lastReply: { text: 'More', at: at(0) }, orcaTurnAt: at(0) }
+  const cases = [
+    [[], main.noSidebyResult().error, main.noSidebyResult().error],
+    ...[160, 161, 300].map((n) => [[], 'e'.repeat(n), 'e'.repeat(n)]),
+    ...['t'.repeat(108), 't'.repeat(109), 't'.repeat(120), '🙂'.repeat(60)].map(elsewhere),
+    [[raw[5]], null, 'Orca did not switch. Make sure Orca is open, then try again.'],
+    [[more], null, 'New reply: bot-chat'],
+  ]
+  const got = []
+  for (const c of cases) got.push(await clickNext(c))
+  assert.deepEqual(
+    got,
+    cases.map(() => [true, 'Open a workspace first', true, true, 0]),
+  )
+
+  // WHY: without an Antigravity account the worker never writes the Chat item, which then shows what the manifest
+  // gives it and can be clicked all the same. Orca has no call that puts the manifest's words back.
+  const chatItem = () => host.callsOf('statusBar.update').filter((u) => u.id === 'chat-target')
+  const unwritten = chatItem().length
+  const answer = await activeWorker.command('sideby-sessions.open-panel')
+  const hinted = chatItem().at(-1)
+  await new Promise((r) => setTimeout(r, 60))
+  const {
+    id: _,
+    command,
+    ...own
+  } = JSON.parse(
+    readFileSync(new URL('../orca-plugin.json', import.meta.url), 'utf8'),
+  ).contributes.statusBarItems.find((i) => i.id === 'chat-target')
+  assert.deepEqual(
+    [unwritten, answer, hinted?.text, hinted?.tooltip, chatItem().at(-1), host.refusals.length],
+    [0, sentence, 'Open a workspace first', sentence, { id: 'chat-target', ...own, visible: true }, 0],
+  )
+  assert.equal(command, 'sideby-sessions.open-panel')
+
+  // WHY: Orca may fail any one update. Words that could not be put back are put back by the next list, and a hint
+  // whose time is over does not come back when its own request fails late.
+  const shows = {}
+  const plan = { ownFails: 0, hintFailsIn: 0 }
+  host.respond('statusBar.update', (u) => {
+    if (u.text === own.text && plan.ownFails-- > 0) throw hostError('unavailable')
+    if (u.text === 'Open a workspace first' && plan.hintFailsIn) {
+      const ms = plan.hintFailsIn
+      plan.hintFailsIn = 0
+      return new Promise((_, no) => setTimeout(() => no(hostError('unavailable')), ms))
+    }
+    shows[u.id] = u.text
+    return { ok: true }
+  })
+  const later = (ms) => new Promise((r) => setTimeout(r, ms))
+  plan.ownFails = 1
+  await activeWorker.command('sideby-sessions.open-panel')
+  await later(60)
+  const stuck = shows['chat-target']
+  await activeWorker.request('sessions.refresh')
+  listing = { sessions: [], error: null }
+  await activeWorker.request('sessions.refresh')
+  plan.hintFailsIn = 60
+  await next()
+  await later(60)
+  assert.deepEqual(
+    [stuck, shows['chat-target'], shows['current-session']],
+    ['Open a workspace first', own.text, 'sideby · 0 sessions'],
   )
 })
 
@@ -3212,8 +3387,10 @@ test('a Chat of an older sideby starts only in a workspace Orca names at the cli
   activeWorker = await mountWorker(main, {
     host: mockHost({
       results: {
-        'workspace.readContext': () =>
-          front && { workspaceId: front, branch: 'main', displayName: 'w', terminals: [] },
+        'workspace.readContext': () => {
+          if (front === 'down') throw hostError('unavailable')
+          return front && { workspaceId: front, branch: 'main', displayName: 'w', terminals: [] }
+        },
         'workspace.list': () => ({ workspaces, truncated: false }),
         'agents.list': { agents: [] },
         'statusBar.update': {},
@@ -3258,6 +3435,21 @@ test('a Chat of an older sideby starts only in a workspace Orca names at the cli
   front = null
   await ask('sessions.refresh')
   assert.deepEqual(await start(), [false], 'no workspace in front')
+  // WHY: Orca answers null when none is in front, which asking again does not change; only a call that failed may.
+  const none = {
+    ok: false,
+    reason: 'no-workspace',
+    detail: 'Open a workspace in Orca first, then try again.',
+  }
+  assert.deepEqual(await ask('start.open', { target: 'claude' }), { ...none, none: true })
+  const old = await ask('orca.launchChat', {})
+  assert.deepEqual(
+    [old.detail, old.none],
+    [none.detail, true],
+    'the same word to the start of an older sideby',
+  )
+  front = 'down'
+  assert.match((await ask('start.open', { target: 'claude' })).detail, /did not say which workspace/)
 })
 
 test('a Chat of an older sideby is started in the workspace itself, never only in its folder (ADR-0160)', async () => {

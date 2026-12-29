@@ -942,11 +942,13 @@ test('the panel says which copy to switch off only while both are on (ADR-0160)'
   const { root, heard } = await mountPanel(async (method) => base[method] ?? { ok: true })
   const strip = () =>
     root.querySelectorAll('.sb-strip').find((n) => /sideby Sessions \(local\)/.test(n.textContent))
-  assert.equal(strip().hidden, true)
+  // WHY: the note folds in and out, so it stays in the page and only its fold opens and closes.
+  const fold = () => strip().parentNode.parentNode
+  assert.equal(fold().className, 'sb-fold')
   for (const twoCopies of [true, false]) {
     heard.get('sessions.updated')({ ...base.bootstrap.snapshot, twoCopies })
     await flushMicrotasks()
-    assert.equal(strip().hidden, !twoCopies)
+    assert.equal(fold().className, twoCopies ? 'sb-fold open' : 'sb-fold')
   }
 })
 
@@ -979,10 +981,20 @@ test('taking a skill out of "Only when you call it" names only the AIs that see 
         ? list
         : method === 'skills.manual'
           ? { ok: true, hides }
-          : (base[method] ?? { ok: true }),
+          : method === 'skills.use'
+            ? { say: 'no-host' }
+            : (base[method] ?? { ok: true }),
     )
     root.querySelectorAll('.sb-seg-btn')[2].click()
     await flushMicrotasks(20)
+    root.querySelector('button.k-go').click()
+    await flushMicrotasks(20)
+    const told = root.querySelector('.k-say.said')
+    // WHY: a narrow panel can cut what a row says after a click, and its tooltip then has the rest.
+    assert.deepEqual(
+      [told.textContent, told.getAttribute('title')],
+      Array(2).fill('Copied. No AI found. Paste into an AI.'),
+    )
     root.querySelector('button.k-eye').click()
     await flushMicrotasks(20)
     const said = root.querySelector('.k-ask').textContent
@@ -1735,9 +1747,44 @@ test('a yes deletes the conclusion, or the side chat, it was asked about; what c
   await b.click(yes())
   assert.deepEqual([b.revs('remove'), b.side.root.querySelectorAll('.c-kept').length], [[1], 1])
   assert.match(b.side.root.querySelector('.c-kept').textContent, /conclusion changed/)
-  await b.click(yes())
+  // WHY: the removed side chat was the one open; its words leave before the empty state's come, never through them.
+  const moves = []
+  globalThis.matchMedia = () => ({ matches: false, addEventListener() {} })
+  FakeElement.prototype.animate = function (frames, how) {
+    moves.push([
+      this.classList.contains('c-ghost') ? 'old' : 'new',
+      frames.map((f) => f.opacity),
+      how.duration,
+    ])
+    return { finished: Promise.resolve() }
+  }
+  Object.defineProperty(FakeElement.prototype, 'firstElementChild', {
+    configurable: true,
+    get() {
+      return this.childNodes.find((n) => n.nodeType === 1) ?? null
+    },
+  })
+  try {
+    await b.click(yes())
+  } finally {
+    delete FakeElement.prototype.animate
+    delete FakeElement.prototype.firstElementChild
+  }
+  const seen = (which, at) => {
+    const [, opacity] = moves.find(([name]) => name === which)
+    return opacity[at] > 0
+  }
+  assert.deepEqual(
+    moves.map(([name, opacity, ms]) => [name, opacity.length, ms]),
+    [
+      ['old', 3, 160],
+      ['new', 3, 160],
+    ],
+  )
+  for (const at of [0, 1, 2])
+    assert.equal(seen('old', at) && seen('new', at), false, `both drawn at step ${at}`)
   // WHY: the removed row stays while it folds away.
-  await b.side.wait(1)
+  await b.side.wait(200)
   assert.deepEqual([b.revs('remove'), b.side.root.querySelectorAll('.c-kept').length], [[1, 2], 0])
 })
 
@@ -2509,7 +2556,7 @@ test('the New session menu lists each AI, starts the account clicked in this wor
     },
   ]
   let answer = { ok: false, detail: 'Orca has no workspace open.' }
-  const { root } = await mountPanel(async (method, params) => {
+  const { root, heard, clock } = await mountPanel(async (method, params) => {
     if (method in base) return base[method]
     if (method === 'start.choices') return { families }
     if (method.startsWith('start.')) {
@@ -2536,6 +2583,112 @@ test('the New session menu lists each AI, starts the account clicked in this wor
   assert.deepEqual(calls, [['start.open', { target: 'claude:work' }]], 'one start at a time')
   assert.match(pop.querySelector('[role="alert"]').textContent, /no workspace open/)
   assert.equal(pop.hidden, false, 'the menu stays, to show why')
+  // WHY: the reason folds in and out, so the rows under it never jump; a frame after it is drawn it has its height.
+  const fold = () => pop.querySelector('.agy-err-banner')?.parentNode.parentNode.className
+  const frame = () => {
+    const drawn = fold()
+    clock.advance(0)
+    return [drawn, fold()]
+  }
+  const came = frame()
+  const move = (workspacePath, workspaceId = workspacePath && `wt::${workspacePath}`) =>
+    heard.get('sessions.updated')({ ...base.bootstrap.snapshot, workspacePath, workspaceId })
+  move(null)
+  const kept = frame()
+  move('/work/demo')
+  assert.deepEqual(
+    [came, kept, frame(), pop.querySelectorAll('[role="alert"]').length],
+    [['sb-fold', 'sb-fold open'], ['sb-fold open', 'sb-fold open'], ['sb-fold open', 'sb-fold'], 0],
+    'it was said of a start before this workspace came to the front',
+  )
+
+  // WHY: Orca said at the click that no workspace is in front, which the panel's own copy learns a moment later.
+  answer = {
+    ok: false,
+    reason: 'no-workspace',
+    none: true,
+    detail: 'Open a workspace in Orca first, then try again.',
+  }
+  row('claude').click()
+  await flushMicrotasks()
+  const said = [...pop.querySelectorAll('[role="alert"]')].map((x) => [x.className, x.textContent])
+  assert.deepEqual(
+    said,
+    [['agy-hint told', 'Open a workspace first to start a session']],
+    'one line, at once',
+  )
+  assert.equal(row('claude').querySelector('.agy-plus-btn').disabled, true)
+  row('claude:work').click()
+  await flushMicrotasks()
+  assert.equal(calls.length, 2, 'nothing starts until a workspace is in front')
+  const plus = () => [...pop.querySelectorAll('.agy-plus-btn')].map((b) => b.disabled)
+  const hint = () => [pop.querySelector('.agy-hint').className, pop.querySelector('.agy-hint').textContent]
+  pop.querySelector('[data-start-tab="agy"]').click()
+  const shut = plus()
+  for (const b of pop.querySelectorAll('.agy-plus-btn')) b.click()
+  await flushMicrotasks()
+  assert.deepEqual(
+    [calls.length, shut.length > 1 && shut.every(Boolean), ...hint()],
+    [2, true, 'agy-hint told', 'Open a workspace first to start a session'],
+    'nor for Antigravity, whose accounts sideby did not rank here',
+  )
+  move('/work/demo', 'folder:demo')
+  assert.equal(
+    hint()[0],
+    'agy-hint',
+    'another workspace on this folder is in front, and the open menu shows it',
+  )
+  pop.querySelector('[data-start-tab="claude"]').click()
+  const reopen = () => {
+    root.querySelector('.agy-pill').click()
+    root.querySelector('.agy-pill').click()
+  }
+  reopen()
+  assert.equal(pop.querySelector('.agy-hint').className, 'agy-hint', 'opened again, it asks Orca again')
+
+  // WHY: an answer says something of the workspace and the menu it was asked for, and nothing of what came after,
+  // also when the same workspace is in front again by then.
+  const none = answer
+  const askThen = async (meanwhile) => {
+    const slow = deferred()
+    answer = slow.promise
+    move('/work/demo')
+    reopen()
+    row('claude').click()
+    await flushMicrotasks()
+    meanwhile()
+    slow.resolve(none)
+    await flushMicrotasks()
+  }
+  const late = []
+  for (const meanwhile of [
+    () => move('/work/other'),
+    reopen,
+    () => [null, '/work/demo'].map((path) => move(path)),
+    () => ['/work/other', '/work/demo'].map((path) => move(path)),
+    () => move('/work/demo', 'folder:demo'),
+  ]) {
+    await askThen(meanwhile)
+    late.push([hint()[0], row('claude').querySelector('.agy-plus-btn').disabled])
+  }
+  assert.deepEqual(
+    late,
+    late.map(() => ['agy-hint', false]),
+  )
+
+  // WHY: the panel's own copy lost the workspace before Orca's answer came; no start control is left on by that.
+  await askThen(() => move(null))
+  const sent = calls.length
+  pop.querySelector('[data-start-tab="agy"]').click()
+  const off = plus()
+  for (const b of pop.querySelectorAll('.agy-plus-btn')) b.click()
+  await flushMicrotasks()
+  assert.deepEqual(
+    [calls.length - sent, off.length > 1 && off.every(Boolean), hint()[1]],
+    [0, true, 'Open a workspace first to start a session'],
+  )
+  pop.querySelector('[data-start-tab="claude"]').click()
+  move('/work/demo')
 
   answer = { ok: true, accountLabel: 'claude:work' }
   row('claude').click()

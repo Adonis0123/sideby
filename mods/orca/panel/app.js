@@ -21,7 +21,7 @@ import {
 } from './shared.js'
 import { createSideView, SIDE_TEXT } from './sidechat.js'
 import { createSkillsView } from './skills.js'
-import { autoLine, createStartView, START_TEXT, startRow } from './start.js'
+import { autoLine, createStartView, foldedNote, START_TEXT, startRow } from './start.js'
 
 const orca = globalThis.orca
 // ADR-0139: the panel speaks Orca's language; only an Orca that does not say it leaves this to the Panel's setting, kept
@@ -1710,8 +1710,13 @@ function buildShell() {
   )
 
   const warnStrip = el('div', { class: 'sb-strip warn', hidden: true })
-  // ADR-0160: the plugin switches no other plugin off, so it says how to.
-  const copiesStrip = el('div', { class: 'sb-strip warn', role: 'status', hidden: true }, STR.twoCopies)
+  // ADR-0160: the plugin switches no other plugin off, so it says how to. The note folds in and out, so the list
+  // under it never jumps.
+  const copiesStrip = el(
+    'div',
+    { class: 'sb-fold' },
+    el('div', { class: 'sb-fold-in' }, el('div', { class: 'sb-strip warn', role: 'status' }, STR.twoCopies)),
+  )
   const indexStrip = el('div', { class: 'sb-strip info', hidden: true })
   const noticeStrip = el('div', { class: 'sb-strip err', hidden: true })
 
@@ -1974,7 +1979,10 @@ function buildShell() {
     close: () => state.openPopover === 'agy' && closePopover(false, true),
     isOpen: () => state.openPopover === 'agy',
     busyElsewhere: () => Boolean(state.agyLaunchingKey),
-    where: () => ({ ...(state.snapshot.workspacePath ? { cwd: state.snapshot.workspacePath } : {}) }),
+    where: () => ({
+      ...(state.snapshot.workspacePath ? { cwd: state.snapshot.workspacePath } : {}),
+      ...(state.snapshot.workspaceId ? { id: state.snapshot.workspaceId } : {}),
+    }),
     kept: () => prefs.startAi,
     keep: (id) => {
       prefs.startAi = id
@@ -2148,6 +2156,7 @@ function setLiveScope(scope) {
 let skills = null
 let side = null
 let start = null
+const agyErrorShown = { text: '' }
 
 /** ADR-0140, ADR-0150: covers the session lists with the Skills or the Side Chat view, or shows them again (''). */
 function showTab(tab) {
@@ -3143,10 +3152,19 @@ function renderSetup() {
   els.setupStill.classList.toggle('dim', state.refreshing)
 }
 
+let copiesKnown = false
 function renderIndexStrip() {
   const h = state.history
   const building = h?.state === 'building'
-  els.copiesStrip.hidden = !state.snapshot.twoCopies
+  const two = Boolean(state.snapshot.twoCopies)
+  if (state.liveLoaded && !copiesKnown) {
+    // WHY: a panel that opens with the note has it at once; it folds only when it comes or goes later.
+    copiesKnown = true
+    els.copiesStrip.classList.add('at-once')
+    els.copiesStrip.classList.toggle('open', two)
+    void els.copiesStrip.offsetHeight
+    els.copiesStrip.classList.remove('at-once')
+  } else els.copiesStrip.classList.toggle('open', two)
   els.indexStrip.hidden = !building
   if (building) {
     const done = Number(h.progress?.done) || 0
@@ -5388,6 +5406,7 @@ function openPopoverAt(kind, anchor) {
   if (kind !== 'filter') state.filterAcctOpen = false
   if (kind === 'agy') {
     state.agyLaunchError = ''
+    agyErrorShown.text = ''
     state.agyCmdCopied = false
     start.opened()
   }
@@ -5528,7 +5547,7 @@ async function selectAgyDefault(value, label, keepOpen = false) {
 }
 
 async function launchAgyOnce(accountValue, fallbackLabel) {
-  if (state.agyLaunchingKey || start.launching()) return
+  if (state.agyLaunchingKey || start.launching() || start.workspace().none) return
   // WHY: sideby then ranks, checks the workspace and cancels as for every other AI; an older one has only the Chat call.
   if (!start.legacy()) {
     void start.open(accountValue === 'auto' ? 'agy' : accountValue, fallbackLabel)
@@ -5537,9 +5556,14 @@ async function launchAgyOnce(accountValue, fallbackLabel) {
   state.agyLaunchingKey = accountValue
   state.agyLaunchError = ''
   if (state.openPopover === 'agy') renderPopover()
+  const asked = start.asking()
   try {
     // WHY: the folder shown here is of the last list; the worker asks Orca which workspace is in front now (ADR-0160).
     const res = await orca.plugin.request('orca.launchChat', { account: accountValue, here: true })
+    if (start.answered(asked, res)) {
+      if (state.openPopover !== 'agy') toast(res.detail)
+      return
+    }
     if (!res?.ok) {
       state.agyLaunchError = res?.detail || res?.error || 'Could not open Antigravity Chat in Orca.'
       if (state.openPopover === 'agy') renderPopover()
@@ -5796,21 +5820,13 @@ function agyParts() {
   }
 
   if (start.failed()) banners.push(start.failNote())
-  if (start.problem()) {
-    banners.push(
+  const reasons = [
+    start.problemNote(),
+    foldedNote(el, agyErrorShown, state.agyLaunchError, (said, live) =>
       el(
         'div',
-        { class: 'agy-banner danger agy-err-banner', role: 'alert' },
-        el('div', { class: 'agy-banner-msg', text: start.problem() }),
-      ),
-    )
-  }
-  if (state.agyLaunchError) {
-    banners.push(
-      el(
-        'div',
-        { class: 'agy-banner danger agy-err-banner', role: 'alert' },
-        el('div', { class: 'agy-banner-msg', text: state.agyLaunchError }),
+        { class: 'agy-banner danger agy-err-banner', role: live ? 'alert' : null },
+        el('div', { class: 'agy-banner-msg', text: said }),
         el(
           'button',
           {
@@ -5826,13 +5842,15 @@ function agyParts() {
           svgIcon('clear', 12),
         ),
       ),
-    )
-  }
+    ),
+  ]
+  banners.push(...reasons.filter(Boolean))
 
   const launchBusy = Boolean(state.agyLaunchingKey || start.launching() || state.agyQuotaRefreshing)
   // WHY: a ranking that could not be read again may name an account that is used up by now.
   const known = start.failed() ? undefined : start.family('agy')
-  const folder = Boolean(state.snapshot.workspacePath)
+  const { none, told } = start.workspace()
+  const folder = !none
   const runs = new Map((known?.accounts ?? []).map((a) => [a.ref, a.running]))
   let kbCursor = 0
   let autoRow = null
@@ -5842,7 +5860,8 @@ function agyParts() {
     const canLaunchAuto = known
       ? Boolean(known.auto) && folder
       : Boolean(
-          start.legacy() &&
+          folder &&
+            start.legacy() &&
             info.autoTargetOpt &&
             !info.isUnusable(info.autoTargetOpt) &&
             !info.isLimited(info.autoTargetOpt),
@@ -5913,7 +5932,7 @@ function agyParts() {
       reset: showInlineReset ? resetText : '',
       tip: rowTitleParts.join(' '),
       busy: launchBusy,
-      canLaunch: !unusable && !limited && (!known || folder),
+      canLaunch: !unusable && !limited && folder,
       launching: state.agyLaunchingKey === val || start.launching() === val,
       action:
         o.state === 'signed-out' && !o.disabled && known
@@ -6000,7 +6019,11 @@ function agyParts() {
   return [
     ...banners,
     kbBox,
-    el('div', { class: 'agy-hint', text: known && !folder ? START.noWorkspace : STR.agyHint }),
+    el('div', {
+      class: told ? 'agy-hint told' : 'agy-hint',
+      role: told ? 'alert' : null,
+      text: folder ? STR.agyHint : START.noWorkspace,
+    }),
     el('div', { class: 'agy-sep' }),
     foot,
     settingsWrap,
@@ -6531,6 +6554,7 @@ function applySnapshot(snapshot, force = false) {
     sessions: Array.isArray(snapshot.sessions) ? snapshot.sessions : [],
     workspaceName: snapshot.workspaceName || null,
     workspacePath: nextWsPath,
+    workspaceId: ('workspaceId' in snapshot ? snapshot.workspaceId : state.snapshot.workspaceId) || null,
     workspaceElsewhere: snapshot.workspaceElsewhere === true,
     project: snapshot.project || '',
     next: snapshot.next || null,
@@ -6541,6 +6565,7 @@ function applySnapshot(snapshot, force = false) {
     twoCopies: snapshot.twoCopies === true,
     updatedAt: snapshot.updatedAt || Date.now(),
   }
+  if (start.moved(nextWsPath, state.snapshot.workspaceId)) state.agyLaunchError = ''
   // ADR-0154: the user moved to another project, so that one opens; a fold they chose stays.
   if (wasHere !== state.snapshot.project)
     for (const p of [wasHere, state.snapshot.project]) state.liveFold.delete(`project:${p}`)
@@ -6572,7 +6597,11 @@ function applySnapshot(snapshot, force = false) {
   if (performance.now() - state.touchedAt > LIVE_HOLD_MS) state.liveShown = []
   renderList(force)
   if (!document.hidden && !state.snapshot.missing) start.keepFresh()
-  const menuKey = JSON.stringify([state.snapshot.orcaChat, state.snapshot.workspacePath])
+  const menuKey = JSON.stringify([
+    state.snapshot.orcaChat,
+    state.snapshot.workspacePath,
+    state.snapshot.workspaceId,
+  ])
   const menuSame = menuKey === state.startMenuKey
   state.startMenuKey = menuKey
   if (state.openPopover === 'agy') {
@@ -6936,6 +6965,7 @@ async function init() {
         }
       }
       if (res?.workspacePath) state.snapshot.workspacePath = res.workspacePath
+      start.moved(state.snapshot.workspacePath, state.snapshot.workspaceId)
       if (res?.snapshot) applySnapshot(res.snapshot, true)
       if (res?.openAgyPicker) openAgyPickerFromBar()
       void start.read()

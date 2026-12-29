@@ -61,7 +61,25 @@ const NO_SIDEBY_MSG =
 const TIMEOUT_MSG = 'sideby sessions timed out. Check `sideby sessions` in a terminal, then press Refresh.'
 const BAD_OUTPUT_MSG = 'sideby did not return a valid session list. Check `sideby sessions` in a terminal.'
 
+const NO_PANEL_MSG =
+  'Orca shows the sideby Sessions panel only beside a workspace. Open a workspace, then try again.'
+const PANEL_FAILED_MSG = 'Could not open the sideby Sessions panel.'
+const BAR_SAYS_MS = 5_000
+// WHY: Orca refuses a `statusBar.update` whose text or tooltip is longer (host API 1.10), and the item then keeps
+// what it showed before.
+const BAR_TEXT_MAX = 64
+const BAR_TIP_MAX = 256
+// WHY: the Chat item shows what `orca-plugin.json` gives it until the worker writes it, which it never does without
+// an Antigravity account, and Orca has no call that puts that back after the item said something else. A test keeps
+// this the same as the manifest.
+const CHAT_BAR_OWN = {
+  text: 'New Chat: Auto',
+  icon: 'agent',
+  tone: 'neutral',
+  tooltip: 'Default agy account for new Antigravity Chats — click to choose in sideby Sessions',
+}
 const NO_FRONT_MSG = 'Orca did not say which workspace is in front; try again.'
+const NO_WORKSPACE_MSG = 'Open a workspace in Orca first, then try again.'
 const NOT_LISTED_MSG = 'Orca has no workspace open for this folder; open it in Orca first, then try again.'
 const OTHER_FRONT_MSG =
   'Orca has another workspace in front than the one asked for; open it there, then try again.'
@@ -673,6 +691,30 @@ export function attentionText(sessions) {
   return [needs ? `${needs} need${needs === 1 ? 's' : ''} you` : '', fresh ? `${fresh} new` : '']
     .filter(Boolean)
     .join(' · ')
+}
+
+// WHY: a string cut between the two halves of one character is not text any more, and Orca may refuse it.
+function clipText(text, max) {
+  if (text.length <= max) return text
+  return `${text.slice(0, Math.max(0, max - 1)).replace(/[\uD800-\uDBFF]$/, '')}…`
+}
+
+// WHY: titles, labels and errors of any length go into an item's text and tooltip.
+function fitBar(update) {
+  return {
+    ...update,
+    ...(typeof update.text === 'string' ? { text: clipText(update.text, BAR_TEXT_MAX) } : {}),
+    ...(typeof update.tooltip === 'string' ? { tooltip: clipText(update.tooltip, BAR_TIP_MAX) } : {}),
+  }
+}
+
+// WHY: after a click that could open no panel the tooltip holds what the command answers, and what to do must not be
+// the part that is cut: of `said`, `[before, name, after]` or one string, only the name (a title, an error) gives way.
+function barTip(said) {
+  const [before, name, after] = Array.isArray(said) ? said : ['', said ?? '', '']
+  const room = BAR_TIP_MAX - NO_PANEL_MSG.length - 1 - before.length - after.length
+  if (!name && !before && !after) return NO_PANEL_MSG
+  return room > 0 ? `${before}${clipText(name, room)}${after} ${NO_PANEL_MSG}` : NO_PANEL_MSG
 }
 
 export function buildStatusBarUpdate(snapshot) {
@@ -2019,14 +2061,21 @@ async function defaultOpenPanel() {
         bins[idx],
         ['plugin', 'open', PLUGIN_KEY, '--panel', PANEL_ID, '--json'],
         { timeout: OPEN_PANEL_TIMEOUT_MS, maxBuffer: 256 * 1024 },
-        (err) => {
+        (err, stdout) => {
           if (!err) {
             preferredOrcaBin = bins[idx]
             resolve(true)
             return
           }
           if (err.code === 'ENOENT' && preferredOrcaBin === bins[idx]) preferredOrcaBin = null
-          resolve(tryBin(idx + 1))
+          let refused = null
+          try {
+            refused = JSON.parse(String(stdout ?? ''))?.error
+          } catch {}
+          // WHY: Orca answers so when no workspace is showing to put the panel beside, as on its Tasks page (seen with
+          // Orca 1.4.323 on 2026-12-29); its other program would answer the same.
+          const none = refused?.code === 'invalid_argument' && /workspace/i.test(String(refused.message))
+          resolve(none ? 'no-workspace' : tryBin(idx + 1))
         },
       )
     })
@@ -2300,6 +2349,7 @@ let deps = {
   cliAgentsCacheMs: DEFAULT_CLI_AGENTS_CACHE_MS,
   orcaChatsCacheMs: DEFAULT_ORCA_CHATS_CACHE_MS,
   sessionsReuseMs: DEFAULT_SESSIONS_REUSE_MS,
+  barSaysMs: BAR_SAYS_MS,
 }
 
 export const noSidebyResult = () => ({ sessions: [], error: NO_SIDEBY_MSG })
@@ -2438,6 +2488,7 @@ export function setWorkerDepsForTest(overrides) {
     cliAgentsCacheMs: overrides?.cliAgentsCacheMs ?? DEFAULT_CLI_AGENTS_CACHE_MS,
     orcaChatsCacheMs: overrides?.orcaChatsCacheMs ?? DEFAULT_ORCA_CHATS_CACHE_MS,
     sessionsReuseMs: overrides?.sessionsReuseMs ?? DEFAULT_SESSIONS_REUSE_MS,
+    barSaysMs: overrides?.barSaysMs ?? BAR_SAYS_MS,
   }
 }
 
@@ -2460,6 +2511,7 @@ export default function activate(orca) {
   let lastStatusBarJson = ''
   let lastTargetBarJson = ''
   let targetBarShown = false
+  let targetBarHidden = false
   let copyTargets = new Map()
   let tagTargets = new Map()
   let openTargets = new Map()
@@ -2588,7 +2640,12 @@ export default function activate(orca) {
   // starts in the one in front at the click, or not at all.
   async function workspaceInFront() {
     if (!sideKnown()) await knowSide()
-    const ctx = await askHost('workspace.readContext', {})
+    // WHY: Orca answers null when no workspace is in front, which asking again does not change; a call that failed
+    // says nothing about it.
+    const ctx = await orca.host
+      .call('workspace.readContext', {}, { signal: controller.signal })
+      .catch(() => undefined)
+    if (ctx === null) return { error: NO_WORKSPACE_MSG, none: true }
     const listed = ctx?.workspaceId
       ? await askHost('workspace.list', { includeStatus: false })
       : { workspaces: [] }
@@ -2847,27 +2904,109 @@ export default function activate(orca) {
     )
   }
 
+  // WHY: the one place a status bar item is written, so that none of it is ever longer than Orca takes.
+  const sendBar = (update) =>
+    orca.host.call('statusBar.update', fitBar(update), { signal: controller.signal })
+
+  // WHY: Orca shows nothing of what a command answers when a status bar item ran it, so the item says it itself for
+  // a moment, and then its own words again. Each item has its own time, and the other one goes on as usual.
+  const barHints = new Map()
+  let barSeq = 0
+  let chatOwnDue = false
+  // WHY: Orca may fail this write too; until it took one, the words are still owed, and each list tries again.
+  const putChatOwn = async () => {
+    chatOwnDue = true
+    try {
+      await sendBar({ id: CHAT_TARGET_BAR_ID, ...CHAT_BAR_OWN, visible: true })
+      chatOwnDue = false
+    } catch {}
+  }
+  const barBack = (id) => {
+    clearTimeout(barHints.get(id)?.timer)
+    barHints.delete(id)
+    if (id === STATUS_BAR_ID) lastStatusBarJson = ''
+    else lastTargetBarJson = ''
+    if (id === CHAT_TARGET_BAR_ID && !targetBarShown) void putChatOwn()
+    else if (lastSnapshot) void updateStatusBar(lastSnapshot)
+  }
+  async function sayOnBar(id, tooltip) {
+    // WHY: an item the worker hid is not on screen; one it has not written yet is, with the manifest's words.
+    if (disposed || (id === CHAT_TARGET_BAR_ID && targetBarHidden)) return
+    // WHY: Orca may answer a write late, or fail it. Only the hint that is still the item's own, within its time,
+    // may write once more or end itself; one whose time is over, or that a later click replaced, changes nothing.
+    const seq = ++barSeq
+    const mine = () => !disposed && barHints.get(id)?.seq === seq
+    clearTimeout(barHints.get(id)?.timer)
+    const timer = setTimeout(() => mine() && barBack(id), deps.barSaysMs)
+    timer.unref?.()
+    barHints.set(id, { seq, timer })
+    const icon = id === STATUS_BAR_ID ? 'layers' : 'agent'
+    const says = { id, text: 'Open a workspace first', icon, tone: 'warning', visible: true }
+    const write = (tip) =>
+      sendBar({ ...says, tooltip: tip }).then(
+        () => true,
+        () => false,
+      )
+    let took = await write(tooltip)
+    // WHY: Orca may count a name's characters another way than this does; the sentence alone always fits.
+    if (!took && mine()) took = await write(NO_PANEL_MSG)
+    if (mine()) {
+      if (!took) barBack(id)
+    } else if (took && !disposed && !barHints.has(id)) barBack(id)
+  }
+
+  // WHY: every way to the panel goes through here, so a click on a status bar item (`click`) learns what Orca
+  // answered whichever way its command took: true, `'no-workspace'` or false.
+  const showPanel = async (click) => {
+    const shown = await deps.openPanel().catch(() => false)
+    if (click) click.shown = shown
+    return shown
+  }
+
+  // WHY: a command of a status bar item can end in many places, with the panel asked for or not on its way. Where
+  // Orca had no workspace to show the panel beside, this is the one place that says so, after whatever else the
+  // command has to say. `run` gets the click, which it hands on to whatever may open the panel, and answers a string
+  // or `[before, name, after]`.
+  const barCommand = (id, run) => async () => {
+    const click = {}
+    let said
+    try {
+      said = await run(click)
+    } finally {
+      if (click.shown === 'no-workspace') await sayOnBar(id, barTip(said))
+    }
+    const whole = Array.isArray(said) ? said.join('') : said
+    if (click.shown !== 'no-workspace') return whole
+    return whole ? `${whole} ${NO_PANEL_MSG}` : NO_PANEL_MSG
+  }
+
   async function updateStatusBar(snapshot) {
     if (disposed) return
     const next = buildStatusBarUpdate(snapshot)
     const serialized = JSON.stringify(next)
-    if (serialized !== lastStatusBarJson) {
+    if (serialized !== lastStatusBarJson && !barHints.has(STATUS_BAR_ID)) {
       lastStatusBarJson = serialized
       try {
-        await orca.host.call('statusBar.update', next, { signal: controller.signal })
+        await sendBar(next)
       } catch (err) {
         lastStatusBarJson = ''
         orca.log(`statusBar.update failed: ${err instanceof Error ? err.message : String(err)}`)
       }
     }
     const nextTarget = buildTargetBarUpdate(snapshot)
-    if (!nextTarget.visible && !targetBarShown) return
+    if (barHints.has(CHAT_TARGET_BAR_ID)) return
+    if (!nextTarget.visible && !targetBarShown) {
+      if (chatOwnDue) await putChatOwn()
+      return
+    }
     const serializedTarget = JSON.stringify(nextTarget)
     if (serializedTarget === lastTargetBarJson) return
     lastTargetBarJson = serializedTarget
     try {
-      await orca.host.call('statusBar.update', nextTarget, { signal: controller.signal })
+      await sendBar(nextTarget)
       targetBarShown = nextTarget.visible
+      targetBarHidden = !nextTarget.visible
+      chatOwnDue = false
     } catch (err) {
       lastTargetBarJson = ''
       orca.log(`statusBar.update failed: ${err instanceof Error ? err.message : String(err)}`)
@@ -3481,6 +3620,7 @@ export default function activate(orca) {
       sessions,
       workspaceName: orcaCtx.workspaceName,
       workspacePath: orcaCtx.workspacePath ?? null,
+      workspaceId: orcaCtx.workspaceId ?? null,
       ...(workspaceElsewhere ? { workspaceElsewhere } : {}),
       ...(here ? { project: here.project } : {}),
       orcaChat,
@@ -3498,6 +3638,7 @@ export default function activate(orca) {
       sessions: snapshot.sessions,
       workspaceName: snapshot.workspaceName,
       workspacePath: snapshot.workspacePath ?? null,
+      workspaceId: snapshot.workspaceId,
       workspaceElsewhere,
       project: snapshot.project ?? null,
       orcaChat: snapshot.orcaChat,
@@ -4316,13 +4457,13 @@ export default function activate(orca) {
         !(NAMES_ACCOUNT.test(p) || ABOUT_STATUS.test(p)),
     )
 
-  const keepPanelOpen = async (target) => {
+  const keepPanelOpen = async (target, click) => {
     if (
       target?.kind === 'chat' ||
       target?.kind === 'workspace' ||
       String(lastWorkspaceId ?? '').startsWith('folder:')
     ) {
-      await deps.openPanel().catch(() => {})
+      await showPanel(click)
     }
   }
 
@@ -4402,19 +4543,19 @@ export default function activate(orca) {
     showSnapshot()
   }
 
-  async function openSession(sessionId, ref) {
+  async function openSession(sessionId, ref, click) {
     // WHY: the panel still shows the rows of a worker that stopped; this one does not know them yet.
     if (!lastSnapshot) await refresh(false, undefined, false, { joinInFlight: true })
-    const res = await showInOrca(sessionId, ref)
+    const res = await showInOrca(sessionId, ref, click)
     if (!res.ok) pass(sessionId, ref)
     return res
   }
 
-  async function showInOrca(sessionId, ref) {
+  async function showInOrca(sessionId, ref, click) {
     const owner = openAccounts.get(sessionId)
     const target = ref && owner && refOf(owner) !== ref ? null : openTargets.get(sessionId)
     if (!target) {
-      const ended = await afterEnd(ref, sessionId)
+      const ended = await afterEnd(ref, sessionId, undefined, click)
       if (ended) return ended
       return { ok: false, error: 'This session does not run in Orca. Switch to the app it runs in.' }
     }
@@ -4423,12 +4564,12 @@ export default function activate(orca) {
     const res = await bring(target, reveal)
     if (res?.ok) {
       await markOpened(was)
-      await keepPanelOpen(target)
+      await keepPanelOpen(target, click)
       return { ok: true, kind: res.kind ?? panelKind(target) }
     }
     const failure = openFailure(target, res)
     if (failure) return failure
-    const ended = await afterEnd(ref, sessionId, was)
+    const ended = await afterEnd(ref, sessionId, was, click)
     if (ended) return ended
     return {
       ok: false,
@@ -4445,7 +4586,7 @@ export default function activate(orca) {
    * ADR-0132: what to do for a session that ended: its bot's chat, asleep now, or `ended` with the row to resume. `was` is
    * the row as the user saw it (`shownNow`).
    */
-  async function afterEnd(ref, sessionId, was) {
+  async function afterEnd(ref, sessionId, was, click) {
     if ((await refresh(true, undefined, true)).error) return null
     const ran = ranHere.get(seenKey(ref, sessionId))
     if (!ran || liveKeys.has(ran.row.key) || unsureOf(ran.raw.account)) return null
@@ -4461,7 +4602,7 @@ export default function activate(orca) {
         : await (reveal ? deps.openInOrca(chat, reveal) : deps.openInOrca(chat))
       if (res?.ok) {
         await markOpened(opened)
-        await keepPanelOpen(chat)
+        await keepPanelOpen(chat, click)
         return { ok: true, kind: res.kind ?? 'tab' }
       }
       return openFailure(chat, res)
@@ -4945,14 +5086,19 @@ export default function activate(orca) {
   orca.panels.handle('orca.launchChat', async (input) => {
     const account =
       typeof input?.account === 'string' && input.account.trim() ? input.account.trim() : undefined
-    const refused = (detail) => ({ ok: false, reason: 'failed', detail })
+    const refused = (detail, none) => ({
+      ok: false,
+      reason: 'failed',
+      detail,
+      ...(none ? { none: true } : {}),
+    })
     // ADR-0160: an older sideby finds the workspace again by its folder alone: it takes a repository that holds the
     // folder for it, or the workspace used last. So the workspace Orca lists at the click goes along by its id, which
     // that sideby hands to Orca as it is, and a folder alone is never sent. `here` marks the folder the panel shows:
     // a copy of some earlier list, never a choice. A folder named without it is one the caller chose.
     const named = input?.here !== true && typeof input?.cwd === 'string' ? input.cwd.trim() : ''
     const at = named ? await workspaceNamed(named) : await folderInFront()
-    if (!at.cwd) return refused(at.error)
+    if (!at.cwd) return refused(at.error, at.none)
     // WHY: Orca needs the environment named too for a workspace inside WSL, and that sideby names it only for a
     // workspace it found itself.
     if (at.hosted) return refused(OLD_FOR_WSL_MSG)
@@ -5013,10 +5159,17 @@ export default function activate(orca) {
   )
   orca.panels.handle('start.open', async (input) => {
     const at = await workspaceInFront()
-    if (at.error) return { ok: false, reason: 'no-workspace', detail: at.error }
+    if (at.error)
+      return { ok: false, reason: 'no-workspace', detail: at.error, ...(at.none ? { none: true } : {}) }
     const where = { ...(at.cwd ? { cwd: at.cwd } : {}), ...(at.folder ? { folder: true } : {}) }
     const res = await deps.start('open', { target: startText(input?.target), ...where }, controller.signal)
     if (res?.ok) void refresh(true, undefined, true)
+    else {
+      // WHY: Orca goes on naming a workspace for a moment after it was removed (about 0.3 s, Orca 1.4.323 on
+      // 2026-12-29). The start then fails for a reason that reads as another one; by now Orca may say what it is.
+      const now = await workspaceInFront()
+      if (now.none) return { ok: false, reason: 'no-workspace', detail: now.error, none: true }
+    }
     return res
   })
 
@@ -5072,7 +5225,7 @@ export default function activate(orca) {
       return copied ? `Copied for AI: ${current.label}` : `Clipboard unavailable. Copy manually:\n${text}`
     }
     if (snapshot.error && !snapshot.missing) return snapshot.error
-    const opened = await deps.openPanel()
+    const opened = (await showPanel()) === true
     if (snapshot.missing) return opened ? 'Opened sideby Sessions: install sideby to start.' : snapshot.error
     const count = snapshot.sessions.length
     if (opened) {
@@ -5086,7 +5239,7 @@ export default function activate(orca) {
   })
 
   // ADR-0159: what the status bar and its command do: one press goes to what waits for the user.
-  orca.commands.register('sideby-sessions.next', async () => {
+  const goNext = async (click) => {
     // WHY: the listing on screen says where it goes; a new one would take a second and might say another.
     const snapshot = lastSnapshot ?? (await refresh(true, undefined, false, { joinInFlight: true }))
     const tried = new Set()
@@ -5099,20 +5252,21 @@ export default function activate(orca) {
       if (!openTargets.has(next.sessionId)) {
         // WHY: it is the one that waits, so the user learns where it is instead of landing in another one.
         pass(next.sessionId, next.seenRef)
-        await deps.openPanel()
-        return `${next.title || next.label} does not run in Orca. Switch to the app it runs in.`
+        await showPanel(click)
+        return ['', next.title || next.label, ' does not run in Orca. Switch to the app it runs in.']
       }
-      const res = await openSession(next.sessionId, next.seenRef)
+      const res = await openSession(next.sessionId, next.seenRef, click)
       if (res?.ok)
-        return `${next.status === 'needs-you' ? 'Needs you' : 'New reply'}: ${next.title || next.label}`
+        return [next.status === 'needs-you' ? 'Needs you: ' : 'New reply: ', next.title || next.label, '']
       failed = res?.error
     }
-    const opened = await deps.openPanel()
+    const shown = await showPanel(click)
     if (failed) return failed
     if (snapshot.error) return snapshot.error
-    if (!opened) return 'Could not open the sideby Sessions panel.'
+    if (shown !== true) return shown === 'no-workspace' ? undefined : PANEL_FAILED_MSG
     return attentionText(snapshot.sessions) ? undefined : 'Nothing needs you now, and no reply is new.'
-  })
+  }
+  orca.commands.register('sideby-sessions.next', barCommand(STATUS_BAR_ID, goNext))
 
   orca.commands.register('sideby-sessions.refresh', async () => {
     const snapshot = await refresh(true, undefined, true)
@@ -5121,18 +5275,27 @@ export default function activate(orca) {
     return count === 1 ? 'Refreshed: 1 session.' : `Refreshed: ${count} sessions.`
   })
 
-  orca.commands.register('sideby-sessions.open-panel', async () => {
+  const openPicker = async (click) => {
     pendingOpenAgyPickerUntil = Date.now() + OPEN_PICKER_TTL_MS
-    const opened = await deps.openPanel()
+    const shown = await showPanel(click)
     if (!disposed) orca.panels.post('agy.openPicker', { at: Date.now() })
-    return opened ? 'Opened sideby Sessions.' : 'Could not open the sideby Sessions panel.'
-  })
+    return shown === true
+      ? 'Opened sideby Sessions.'
+      : shown === 'no-workspace'
+        ? undefined
+        : PANEL_FAILED_MSG
+  }
+  orca.commands.register('sideby-sessions.open-panel', barCommand(CHAT_TARGET_BAR_ID, openPicker))
 
   orca.commands.register('sideby-sessions.find-skill', async () => {
     pendingOpenSkillsUntil = Date.now() + OPEN_PICKER_TTL_MS
-    const opened = await deps.openPanel()
+    const shown = await showPanel()
     if (!disposed) orca.panels.post('skills.open', { at: Date.now() })
-    return opened ? undefined : 'Could not open the sideby panel.'
+    return shown === true
+      ? undefined
+      : shown === 'no-workspace'
+        ? NO_PANEL_MSG
+        : 'Could not open the sideby panel.'
   })
 
   disposables.push(
@@ -5198,6 +5361,7 @@ export default function activate(orca) {
     controller.abort()
     historyListAbort?.abort()
     if (timer) clearInterval(timer)
+    for (const hint of barHints.values()) clearTimeout(hint.timer)
     if (eventTimer) {
       clearTimeout(eventTimer)
       eventTimer = null
