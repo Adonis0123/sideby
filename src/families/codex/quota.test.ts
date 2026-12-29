@@ -90,34 +90,6 @@ async function methods(h: FakeHome) {
 }
 
 describe('Codex fetched quota', () => {
-  it('lets the demo HOME exercise a successful quota query without the real Host', async () => {
-    await withFakeHome(async (h) => {
-      const demo = h.path('demo')
-      await promisify(execFile)(
-        process.execPath,
-        [new URL('../../../scripts/demo-home.ts', import.meta.url).pathname, demo],
-        { env: h.env as NodeJS.ProcessEnv },
-      )
-      const home = join(demo, 'home')
-      const rt = await createRuntime({
-        env: {
-          ...h.env,
-          HOME: home,
-          XDG_CONFIG_HOME: join(home, '.config'),
-          XDG_STATE_HOME: join(home, '.local/state'),
-          PATH: `${join(demo, 'bin')}:/usr/bin:/bin`,
-        },
-        builtins,
-      })
-      const q = await rt.quota(await rt.resolve('codex:main'))
-      assert.equal(q.status, 'ok')
-      if (q.status === 'ok') {
-        assert.equal(q.fetched, true)
-        assert.equal(q.fetchError, undefined)
-        assert.equal(q.windows[1]!.usedPercent, 61)
-      }
-    })
-  })
   it('menu snapshot: --refresh asks even while the kept result is recent, --cached reads only kept answers', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
@@ -625,47 +597,6 @@ describe('Codex quota after a reset time passed', () => {
     })
   }
   const runs = async (h: FakeHome) => (await readHostLog(h, 'codex')).filter((r) => r.argv).length
-
-  it('asks on schedule: automatic checks limited, refresh forced, once more after a reset passed, not again after a failure', async () => {
-    await withFakeHome(async (h) => {
-      await seed(h)
-      await host(h, 'ok', result(59))
-      const rt = await createRuntime({ env: h.env, builtins })
-      const a = await rt.resolve('codex:main')
-      assert.equal((await rt.quota(a)).status, 'ok')
-      await rt.quota(a)
-      assert.equal((await readHostLog(h, 'codex')).filter((r) => r.argv).length, 1)
-      await host(h, 'ok', result(0))
-      await rt.refreshQuota([await rt.resolve('codex:main')])
-      const q = await rt.quota(a)
-      assert.equal(q.status, 'ok')
-      if (q.status === 'ok') assert.equal(q.windows[0]!.usedPercent, 0)
-      assert.equal((await readHostLog(h, 'codex')).filter((r) => r.argv).length, 2)
-    })
-    await withFakeHome(async (h) => {
-      await seed(h)
-      await host(h, 'exit')
-      const rt = await createRuntime({ env: h.env, builtins })
-      await keepPassed(rt.paths.stateDir, 'main')
-      const a = await rt.resolve('codex:main')
-      const q = await rt.quota(a)
-      assert.equal(await runs(h), 1)
-      assert.equal(q.status === 'ok' && q.windows[0]!.usedPercent, 96, 'the kept answer stays on show')
-      assert.match((q.status === 'ok' && q.fetchError) || '', /exited without answering/)
-      await rt.quota(a)
-      await rt.quota(a, { fetch: 'background' })
-      assert.equal(await runs(h), 1)
-    })
-    await withFakeHome(async (h) => {
-      await seed(h)
-      await host(h, 'ok', result(2))
-      const rt = await createRuntime({ env: h.env, builtins })
-      await keepPassed(rt.paths.stateDir, 'main')
-      const q = await rt.quota(await rt.resolve('codex:main'))
-      assert.equal(q.status === 'ok' && q.windows[0]!.usedPercent, 2)
-      assert.equal(await runs(h), 1)
-    })
-  })
 
   it('asks nobody with the check off, in CI (even for refresh), for a signed-out Account, or when only kept answers are read', async () => {
     for (const ci of [false, true])

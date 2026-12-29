@@ -78,6 +78,8 @@ describe('sideby unattended', () => {
       assert.equal(first.on, false)
       assert.equal(first.configured, false)
       assert.equal(first.coverage.claude, 'not-covered')
+      assert.equal(first.coverage.codex, 'not-covered')
+      assert.equal(first.pending, 0)
       const on = await json(h, ['on', '--for', '60m'])
       assert.equal(on.on, true)
       assert.equal(on.reason, 'manual')
@@ -213,6 +215,7 @@ export default { name: 'notify', register(api) {
         "A user's Slot",
       ])
       assert.deepEqual(added.schedule[0].days, ['mon', 'fri', 'sat', 'sun'])
+      assert.equal(added.undo, 'sideby unattended schedule remove 1')
       assert.equal(added.schedule[0].end, '08:00')
       assert.equal((await json(h, ['schedule', 'preset', 'weeknights'])).schedule.length, 2)
       const again = await json(h, ['schedule', 'preset', 'weeknights'])

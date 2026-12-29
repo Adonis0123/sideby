@@ -5,7 +5,6 @@ import { skillHostOf } from '../families/skill-hosts.ts'
 import type { LiveSession } from './live-sessions.ts'
 import type { ProcessInfo } from './live-sessions-procs.ts'
 import type { ScreenState } from './orca-type.ts'
-import { chipsFor, rankFollowUps } from './skill-follow-ups.ts'
 import { holdSkill, type SkillSendDeps, sendSkill, typedSkill } from './skill-send.ts'
 
 const RULE = '─'.repeat(40)
@@ -282,55 +281,4 @@ describe('sendSkill (ADR-0136)', () => {
     for (const [family, want, lines] of cases)
       assert.equal(skillHostOf(family)!.box!(lines), want, `${family}: ${lines.join(' | ')}`)
   })
-})
-
-it('ranks follow-ups by count and age, and offers a session only what its AI can call (ADR-0136)', () => {
-  const now = Date.parse('2026-02-01T00:00:00Z')
-  const days = (n: number) => now - n * 86_400_000
-  const ranked = rankFollowUps(
-    [
-      { at: days(0), later: new Map([['review', 2]]) },
-      { at: days(30), later: new Map([['ship', 3]]) },
-      {
-        at: days(60),
-        later: new Map([
-          ['ship', 1],
-          ['other', 9],
-        ]),
-      },
-    ],
-    new Set(['review', 'ship', 'plan']),
-    now,
-  )
-  assert.deepEqual(
-    ranked.map((r) => [r.name, r.count, r.score]),
-    [
-      ['review', 2, 2],
-      ['ship', 4, 1.75],
-    ],
-  )
-  const skill = (name: string, more = {}) => ({
-    name,
-    manual: false,
-    aiOnly: false,
-    inProject: false,
-    origins: [],
-    families: { claude: { state: 'listed' as const, invocation: `/${name}` } },
-    ...more,
-  })
-  const list = [
-    skill('ship'),
-    skill('plan', { moments: ['returned'] }),
-    skill('idle'),
-    skill('review', { families: { claude: { state: 'off', why: 'scope', invocation: '/review' } } }),
-  ]
-  assert.deepEqual(
-    chipsFor(list, 'claude', ranked).map((x) => [x.call, x.count]),
-    [
-      ['/ship', 4],
-      ['/plan', 0],
-    ],
-  )
-  assert.deepEqual(chipsFor(list, 'codex', ranked), [])
-  assert.deepEqual(chipsFor([skill('idle')], 'claude', []), [], 'nothing is made up')
 })

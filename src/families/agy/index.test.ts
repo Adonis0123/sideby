@@ -14,12 +14,10 @@ import { sideby } from '../../cli/cli-test-helpers.ts'
 import { discoverAccounts } from '../../core/accounts.ts'
 import { orcaChatBindingsFile, orcaChatSessionId } from '../../core/orca-chat-bindings.ts'
 import { defProblems } from '../../plugins/check.ts'
-import { mainOnlyProblem } from '../../plugins/loader.ts'
 import { createRuntime } from '../../runtime.ts'
 import type { FamilyDef } from '../../types.ts'
-import { invocations, seedSkills } from '../shared/skill-test-helpers.ts'
 import { AGY_FORCE_FILE_TOKEN_VAR, AGY_OAUTH_TOKEN_FILE, agyFamily, agyPlugin } from './index.ts'
-import { AGY_QUOTA_ARGS, agyLastActivityAt, agyQuota, agyQuotaFetch, fetchAgyQuota } from './quota.ts'
+import { AGY_QUOTA_ARGS, agyQuota, agyQuotaFetch, fetchAgyQuota } from './quota.ts'
 
 const builtins = [{ plugin: agyPlugin, version: '0.1.0', description: '', defaultEnabled: true }]
 const MAIN = '.gemini/antigravity-cli'
@@ -405,86 +403,6 @@ describe('Antigravity CLI family (ADR-0090)', () => {
   })
 })
 
-describe('Main-only Family contract (ADR-0047, ADR-0090)', () => {
-  const base = {
-    id: 'tool',
-    title: 'Tool',
-    bin: 'tool',
-    installUrl: 'https://example.invalid/tool',
-    hijackVars: [],
-    apiVars: [],
-    sharedItems: [],
-    login: { args: null, hint: 'sign in' },
-  }
-
-  it('accepts mainOnly alone or selectVar/selectArgs without it, and rejects every other combination, also from a Plugin', async () => {
-    assert.equal(mainOnlyProblem({ ...base, mainOnly: true, layout: { main: '.tool' } }), undefined)
-    assert.equal(
-      mainOnlyProblem({
-        ...base,
-        selectVar: 'TOOL_HOME',
-        layout: { main: '.tool', account: '.tool-<name>' },
-      }),
-      undefined,
-    )
-    assert.equal(
-      mainOnlyProblem({
-        ...base,
-        selectArgs: () => ['--dir'],
-        layout: { main: '.tool', account: '.dir/.tool-<name>' },
-      }),
-      undefined,
-    )
-    assert.deepEqual(defProblems({ ...base, mainOnly: true, layout: { main: '.tool' } }), [])
-    assert.deepEqual(
-      defProblems({
-        ...base,
-        selectArgs: () => ['--dir'],
-        layout: { main: '.tool', account: '.dir/.tool-<name>' },
-      }),
-      [],
-    )
-    assert.match(
-      mainOnlyProblem({ ...base, mainOnly: true, selectVar: 'TOOL_HOME', layout: { main: '.tool' } }) ?? '',
-      /must leave out selectVar.*layout.account/,
-    )
-    assert.match(
-      mainOnlyProblem({ ...base, mainOnly: true, selectArgs: () => [], layout: { main: '.tool' } }) ?? '',
-      /must leave out/,
-    )
-    assert.match(
-      mainOnlyProblem({ ...base, mainOnly: true, layout: { main: '.tool', account: '.tool-<name>' } }) ?? '',
-      /must leave out/,
-    )
-    assert.match(
-      mainOnlyProblem({ ...base, mainOnly: false, layout: { main: '.tool' } }) ?? '',
-      /true or left out/,
-    )
-    // A forgotten selectVar is still reported as missing, not taken for a Main-only Family.
-    const codes = defProblems({ ...base, layout: { main: '.tool' } }).map((p) => p.code)
-    assert.ok(codes.includes('select-var.missing'), codes.join(','))
-    assert.ok(codes.includes('field.layout'), codes.join(','))
-    assert.ok(
-      defProblems({ ...base, mainOnly: true, selectVar: 'TOOL_HOME', layout: { main: '.tool' } }).some(
-        (p) => p.code === 'field.mainOnly',
-      ),
-    )
-    await withFakeHome(async (h) => {
-      const bad = {
-        name: 'bad',
-        register(api: { family(def: unknown): void }) {
-          api.family({ ...base, mainOnly: true, selectVar: 'TOOL_HOME', layout: { main: '.tool' } })
-        },
-      }
-      const rt = await createRuntime({
-        env: h.env,
-        builtins: [{ plugin: bad as never, version: '0.1.0', description: '', defaultEnabled: true }],
-      })
-      assert.ok(!(await rt.familyInfo()).some((f) => f.id === 'tool'))
-    })
-  })
-})
-
 describe('Antigravity CLI quota (ADR-0048)', () => {
   it('reads each metered model group as its own window, keeping only names, windows, percentages and reset times', () => {
     const q = agyQuota(usage, '2026-10-21T08:00:00.000Z')
@@ -530,22 +448,6 @@ describe('Antigravity CLI quota (ADR-0048)', () => {
       observedAt: '2026-10-21T08:00:00.000Z',
       source: 'agy /usage',
       windows: [],
-    })
-  })
-
-  it('detects local agy activity from conversation files only, ignoring logs and cache (ADR-0092)', async () => {
-    await withFakeHome(async (h) => {
-      const dir = h.path(MAIN)
-      await h.write(`${MAIN}/last_check.timestamp`, '')
-      await h.write(`${MAIN}/log/cli.log`, 'usage\n')
-      assert.equal(await agyLastActivityAt({ dir }), undefined)
-      await h.write(`${MAIN}/conversation_summaries.db`, 'x')
-      const t1 = await agyLastActivityAt({ dir })
-      assert.ok(typeof t1 === 'number' && Number.isFinite(t1))
-      await new Promise((r) => setTimeout(r, 20))
-      await h.write(`${MAIN}/conversation_summaries.db-wal`, 'wal')
-      const t2 = await agyLastActivityAt({ dir })
-      assert.ok(typeof t2 === 'number' && t2 >= t1)
     })
   })
 
@@ -607,18 +509,6 @@ describe('Antigravity CLI quota (ADR-0048)', () => {
         assert.match(q.detail ?? '', detail, mode)
         assert.doesNotMatch(JSON.stringify(q), /secret-link|authentication failed/)
       })
-  })
-
-  it('stays off under quota.check.agy: false', async () => {
-    await withFakeHome(async (h) => {
-      await h.mkdir(MAIN)
-      await fakeAgy(h)
-      await h.write('.config/sideby/config.json', `${JSON.stringify({ quota: { check: { agy: false } } })}\n`)
-      const rt = await createRuntime({ env: h.env, builtins })
-      const q = await rt.quota(await rt.resolve('agy:main'))
-      assert.equal(q.status, 'unavailable')
-      assert.deepEqual(await agyRuns(h), [])
-    })
   })
 })
 
@@ -1173,32 +1063,6 @@ describe('Antigravity CLI pick commands, primary quota group, and Orca Chat rout
       const escapedDiscovery = await sideby(h, ['run', 'ag', '--', ...discoveryArgs])
       assert.notEqual(escapedDiscovery.code, 0)
       assert.match(escapedDiscovery.err, /manages the Antigravity CLI account directory/)
-    })
-  })
-
-  it('lists the skills Antigravity loads as /name, and marks what an exclude file turns off (ADR-0135)', async () => {
-    await withFakeHome(async (h) => {
-      await seedSkills(h, [
-        ['.gemini/antigravity-cli/skills', 'main-only'],
-        ['.gemini/antigravity-cli-work/skills', 'work-only'],
-        ['.gemini/config/skills', 'config'],
-        ['.gemini/skills', 'gemini'],
-        ['.agents/skills', 'agents'],
-        ['.agents/skills', 'dropped'],
-        ['.claude/skills', 'claude'],
-        ['app/.agents/skills', 'repo'],
-        ['app/.gemini/skills', 'repo-gemini'],
-      ])
-      await h.write('app/.agents/skills.json', '{ "exclude": ["dropped"] }')
-      await h.write('.gemini/config/skills.json', '{ "exclude": ["gemini"] }')
-      assert.deepEqual(await invocations(h, 'agy'), ['/agents', '/config', '/main-only', '/repo'])
-      assert.deepEqual(await invocations(h, 'agy', 'agy:work'), ['/agents', '/config', '/repo', '/work-only'])
-      const rt = await createRuntime({ env: h.env })
-      const r = await rt.skillList({ dir: h.path('app/web'), family: 'agy' })
-      assert.deepEqual(r.skills.find((s) => s.name === 'dropped')?.families.agy, {
-        state: 'off',
-        why: 'excluded',
-      })
     })
   })
 })

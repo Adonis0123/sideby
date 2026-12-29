@@ -3613,7 +3613,7 @@ export async function createRuntime(
         if (!net && !unattended && !progress) return h
         if (!main) return h
         const p: PreparedLaunch = { ...h, account: main, args: [...h.args], env: { ...h.env } }
-        // WHY: Shared Project Memory stays limited to `prepareLaunch` per host-directories.md; direct resume runs only
+        // WHY: Shared Project Memory stays limited to `prepareLaunch` (spec §3.44); direct resume runs only
         // Network Guard, Unattended Mode and Progress Reminders here.
         await sessionReady(p, true, {
           ignoreNetwork: !net,

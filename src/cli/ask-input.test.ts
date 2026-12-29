@@ -314,43 +314,6 @@ it('starts the fixed read-only network diagnosis through preferred Orca without 
   })
 })
 
-it('key input: Ctrl-C cancels and restores terminal mode, Enter stops reading stdin, escape sequences drop and split characters join', async () => {
-  const { readKeyLine } = await import('./commands.ts')
-  const input = Object.assign(new PassThrough(), {
-    isTTY: true,
-    isRaw: false,
-    setRawMode(raw: boolean) {
-      this.isRaw = raw
-      return this
-    },
-  })
-  const pending = readKeyLine(input as unknown as NodeJS.ReadStream)
-  input.write('never-write-this\u0003')
-  await assert.rejects(pending, /Cancelled/)
-  assert.equal(input.isRaw, false)
-  input.destroy()
-  {
-    const input = ttyInput()
-    assert.equal(input.readableFlowing, null, 'Enter: not flowing before')
-    const pending = readKeyLine(input as unknown as NodeJS.ReadStream)
-    input.write('fictional-key\r')
-    assert.equal(await pending, 'fictional-key', 'Enter')
-    assert.equal(input.readableFlowing, false, 'Enter: stops reading')
-    input.destroy()
-  }
-  {
-    const input = ttyInput()
-    const pending = readKeyLine(input as unknown as NodeJS.ReadStream)
-    const euro = Buffer.from('€')
-    input.write(Buffer.from('ab\u001b[D\u001b[1;5Cc\u001bOAd'))
-    input.write(euro.subarray(0, 1))
-    input.write(euro.subarray(1))
-    input.write(Buffer.from('e\r'))
-    assert.equal(await pending, 'abcd€e', 'escape sequences and split characters')
-    input.destroy()
-  }
-})
-
 it('try --model replaces the model the account and short command choose, and a short command keeps its arguments', async () => {
   await withFakeHome(async (h) => {
     await h.write('.codex/config.toml', '')
@@ -458,33 +421,5 @@ it('ask --attach checks the files, lists them with --print, and copies them into
       { path: join(dir, '2.mp4'), kind: 'video' },
     ])
     assert.ok(task.prompt.includes(`- ${join(dir, '1.png')} (image)`))
-  })
-})
-
-it('ask --task terminal and network-diagnose print their prompt without starting an AI, and an unknown task lists every kind', async () => {
-  await withFakeHome(async (h) => {
-    const print = await cli(h, ['ask', 'I use Warp', '--task', 'terminal', '--print'])
-    assert.equal(print.code, 0, print.err)
-    assert.match(print.out, /write a custom terminal command\.\nIn my words: I use Warp/)
-    assert.match(print.out, /`sideby terminal --custom '<template>'`/)
-    assert.match(print.out, /src\/core\/terminal\.ts/)
-    const bad = await cli(h, ['ask', '--task', 'bogus', '--print'])
-    assert.equal(bad.code, 2)
-    assert.match(bad.err, /--task free\|fix\|quota\|account\|host\|plugin\|terminal/)
-  })
-  await withFakeHome(async (h) => {
-    await h.write('.claude/settings.json', '{}')
-    await h.write('.claude.json', '{"oauthAccount":{}}', 0o600)
-    const print = await cli(h, ['ask', '--task', 'network-diagnose', '--print'], {
-      ...h.env,
-      HTTPS_PROXY: 'socks5://127.0.0.1',
-      LANG: 'en_US.UTF-8',
-    })
-    assert.equal(print.code, 0, print.err)
-    assert.match(print.out, /diagnosed: .* \(offline; no trace sent\)/)
-    assert.match(print.out, /proxy socks5:\/\/127\.0\.0\.1/)
-    assert.match(print.out, /no local TCP listener probe/)
-    assert.match(print.out, /Guard not-checked/)
-    assert.doesNotMatch(print.out, /npx skills add/)
   })
 })

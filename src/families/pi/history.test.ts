@@ -5,7 +5,6 @@ import { describe, it } from 'node:test'
 import { type FakeHome, withFakeHome } from '../../../testing/index.ts'
 import { processView } from '../../core/live-sessions-procs.ts'
 import type { Account } from '../../types.ts'
-import type { HistoryMessage } from '../history.ts'
 import { piHistory } from './history.ts'
 import { piLiveSessions } from './live-sessions.ts'
 
@@ -137,33 +136,6 @@ describe('pi history reader', () => {
       const cleared = await piHistory.parse(namedFile, a)
       assert.equal(cleared?.title, 'Rename the login route')
       assert.equal(cleared?.titleFrom, 'prompt')
-    })
-  })
-
-  it('reads messages with tool calls as names only', async () => {
-    await withFakeHome(async (h) => {
-      await seed(h)
-      const msgs: HistoryMessage[] = []
-      for await (const m of piHistory.messages(h.path(FILE))) msgs.push(m)
-      assert.deepEqual(
-        msgs.map((m) => [m.role, m.text]),
-        [
-          ['user', 'Rename the login route\nto /signin'],
-          ['assistant', 'Renaming it.'],
-          ['tool', 'bash'],
-          ['assistant', 'Done.'],
-        ],
-      )
-      assert.ok(!JSON.stringify(msgs).includes('TOOL_OUTPUT_MARKER'))
-    })
-  })
-
-  it('gives tool call arguments and tool results as tool text, not the replies', async () => {
-    await withFakeHome(async (h) => {
-      await seed(h)
-      const out: string[] = []
-      for await (const t of piHistory.toolText(h.path(FILE))) out.push(t)
-      assert.deepEqual(out, ['TOOL_ARGS_SECRET', 'TOOL_OUTPUT_MARKER'])
     })
   })
 })

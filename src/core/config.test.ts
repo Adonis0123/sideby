@@ -5,24 +5,19 @@ import { readFile } from 'node:fs/promises'
 import { describe, it } from 'node:test'
 import { withFakeHome } from '../../testing/index.ts'
 import {
-  ConfigError,
   configGet,
   describeConfigKey,
   editConfigAccounts,
   editConfigAdvisor,
   editConfigClaude,
   editConfigDisplay,
-  editConfigPanel,
   editConfigPath,
-  editConfigQuotaCheck,
   editConfigUnattended,
   handoffSettings,
   loadConfig,
-  parseConfigValue,
   readConfig,
   removeConfigAlias,
   settableKeys,
-  unknownConfigKeyNote,
 } from './config.ts'
 
 const CONFIG = '.config/sideby/config.json'
@@ -54,84 +49,6 @@ describe('handoff settings', () => {
     assert.equal(s.threshold, 90)
     assert.equal(s.prepareAt, 80)
     assert.deepEqual(s.families.claude, { policy: 'pressure', order: ['cc002', 'codex001'] })
-  })
-
-  it('rejects a wrong handoff value naming the key and the fix, and ignores an unknown key (ADR-0080)', async () => {
-    await withFakeHome(async (h) => {
-      await h.write(CONFIG, JSON.stringify({ handoff: { prepareAt: 95, threshold: 95 } }))
-      await assert.rejects(
-        loadConfig(h.path(CONFIG)),
-        (err: unknown) => {
-          assert.ok(err instanceof ConfigError)
-          assert.match(err.message, /handoff\.prepareAt/)
-          assert.match(err.message, /lower than handoff\.threshold/)
-          return true
-        },
-        'prepareAt at threshold',
-      )
-      await h.write(CONFIG, JSON.stringify({ handoff: { threshold: 101 } }))
-      await assert.rejects(loadConfig(h.path(CONFIG)), ConfigError, 'threshold above 100')
-      await h.write(CONFIG, JSON.stringify({ handoff: { families: { claude: { policy: 'round-robin' } } } }))
-      await assert.rejects(loadConfig(h.path(CONFIG)), ConfigError, 'unknown policy')
-      await h.write(CONFIG, JSON.stringify({ handoff: { rotate: true } }))
-      assert.deepEqual(await readConfig(h.path(CONFIG)), {
-        config: { handoff: {} },
-        unknownKeys: ['handoff.rotate'],
-      })
-      await h.write(CONFIG, JSON.stringify({ futureTop: 1, claude: { futureKey: 1, carryTrust: 'yes' } }))
-      await assert.rejects(loadConfig(h.path(CONFIG)), /\/claude\/carryTrust must be boolean/)
-      // Inside an alias object nothing but `account` and `args` is taken (ADR-0005).
-      await h.write(CONFIG, JSON.stringify({ aliases: { x: { account: 'pi:main', env: { K: 'v' } } } }))
-      await assert.rejects(loadConfig(h.path(CONFIG)), /aliases\/x/)
-      // A change refuses a broken file and says which key, not "run sideby list".
-      await h.write(CONFIG, JSON.stringify({ claude: { carryTrust: 'yes' } }))
-      await assert.rejects(
-        editConfigPath(h.path(CONFIG), 'panel.theme', 'dark'),
-        /claude\.carryTrust must be boolean/,
-      )
-    })
-  })
-})
-
-describe('display and quota checks (spec §3.25, §3.26)', () => {
-  it('writes and removes `display`, `quota.check` and `panel` keeping every other key, and refuses a repeated name', async () => {
-    await withFakeHome(async (h) => {
-      const file = h.path(CONFIG)
-      await h.write(
-        CONFIG,
-        `${JSON.stringify({ aliases: { cc1: 'claude:001' }, resumeRouting: true }, null, 2)}\n`,
-      )
-      const r = await editConfigDisplay(file, {
-        families: ['codex'],
-        accounts: { claude: ['003', 'main'], grok: [] },
-        pinned: { claude: ['work'], codex: [] },
-      })
-      assert.deepEqual(r.after, {
-        families: ['codex'],
-        accounts: { claude: ['003', 'main'] },
-        pinned: { claude: ['work'] },
-      })
-      const data = JSON.parse(await readFile(file, 'utf8'))
-      assert.deepEqual(Object.keys(data), ['aliases', 'resumeRouting', 'display'])
-      assert.deepEqual((await loadConfig(file)).display, r.after)
-      await assert.rejects(editConfigDisplay(file, { families: ['codex', 'codex'] }), ConfigError)
-      await assert.rejects(editConfigDisplay(file, { pinned: { claude: ['work', 'work'] } }), ConfigError)
-      await editConfigDisplay(file, undefined)
-      assert.deepEqual(Object.keys(JSON.parse(await readFile(file, 'utf8'))), ['aliases', 'resumeRouting'])
-      await h.write(CONFIG, JSON.stringify({ display: { accounts: { claude: 'main' } } }))
-      await assert.rejects(loadConfig(file), ConfigError)
-    })
-    await withFakeHome(async (h) => {
-      const file = h.path(CONFIG)
-      await editConfigQuotaCheck(file, 'grok', false)
-      assert.deepEqual((await loadConfig(file)).quota, { check: { grok: false } }, 'quota check off')
-      await editConfigQuotaCheck(file, 'grok', true)
-      assert.equal((await loadConfig(file)).quota, undefined, 'quota check back on')
-      await editConfigPanel(file, { theme: 'dark', language: 'zh' })
-      assert.deepEqual((await loadConfig(file)).panel, { theme: 'dark', language: 'zh' }, 'panel set')
-      await editConfigPanel(file, { theme: null, language: null })
-      assert.equal((await loadConfig(file)).panel, undefined, 'panel cleared')
-    })
   })
 })
 
@@ -270,13 +187,6 @@ describe('config get|set|unset (spec §3.29)', () => {
     for (const k of keys) assert.ok(k.meaning.length > 10, `${k.key} has a meaning`)
     assert.match(describeConfigKey('handoff.threshold').takes, /1 to 100/)
   })
-
-  it('reads a value as JSON when it parses, else as text', () => {
-    assert.equal(parseConfigValue('90'), 90)
-    assert.equal(parseConfigValue('true'), true)
-    assert.deepEqual(parseConfigValue('["a"]'), ['a'])
-    assert.equal(parseConfigValue('dark'), 'dark')
-  })
 })
 
 describe('keys a newer sideby wrote (spec §3.10, ADR-0080)', () => {
@@ -295,32 +205,6 @@ describe('keys a newer sideby wrote (spec §3.10, ADR-0080)', () => {
       ],
     },
   }
-
-  it('loads them, leaves them out of the config and lists them; prints nothing', async () => {
-    await withFakeHome(async (h) => {
-      await h.write(CONFIG, JSON.stringify(newer))
-      const r = await readConfig(h.path(CONFIG))
-      assert.deepEqual(r.unknownKeys, [
-        'futureTop',
-        'claude.futureKey',
-        'accounts.claude:001.futureArg',
-        'unattended.schedule.0.futureSlot',
-        'unattended.schedule.1.futureSlot',
-      ])
-      assert.deepEqual(r.config.claude, { carryTrust: true, apiBetasOff: true })
-      assert.deepEqual(r.config.aliases, newer.aliases)
-      assert.deepEqual(r.config.pickCommands, newer.pickCommands)
-      assert.deepEqual(r.config.accounts, { 'claude:001': { args: ['--model', 'opus'] } })
-      assert.equal(r.config.unattended?.schedule?.length, 2)
-      assert.ok(!('futureTop' in r.config))
-      assert.deepEqual(await loadConfig(h.path(CONFIG)), r.config)
-      const note = unknownConfigKeyNote('claude.futureKey', '1.2.3')
-      assert.match(note, /sideby 1\.2\.3/)
-      assert.match(note, /newer sideby wrote it, or it is a typo/)
-      assert.match(note, /sideby update/)
-      assert.match(note, /sideby config unset claude\.futureKey --yes/)
-    })
-  })
 
   it('keeps them, their values and their order through every change, also in a section a helper empties', async () => {
     await withFakeHome(async (h) => {

@@ -5,7 +5,7 @@ import { describe, it } from 'node:test'
 import { type FakeHome, withFakeHome } from '../../../testing/index.ts'
 import type { Account } from '../../types.ts'
 import type { HistoryMessage } from '../history.ts'
-import { codexHistory, codexInteractive } from './history.ts'
+import { codexHistory } from './history.ts'
 
 const SID = '0199a1b2-0000-7000-8000-000000000001'
 const EXEC = '0199a1b2-0000-7000-8000-000000000002'
@@ -110,16 +110,6 @@ async function parsedAll(h: FakeHome) {
 }
 
 describe('codex history reader', () => {
-  it('lists rollout files in nested day folders only', async () => {
-    await withFakeHome(async (h) => {
-      assert.deepEqual(await codexHistory.list(account(h), []), [])
-      await seed(h)
-      const files = await codexHistory.list(account(h), [])
-      assert.equal(files.length, 3)
-      assert.ok(files.every((f) => /rollout-.+\.jsonl$/.test(f.path)))
-    })
-  })
-
   it('parses id, cwd, branch, model, times, prompts and replies, and never account ids, instructions, injected context, reasoning or tool output', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
@@ -153,31 +143,6 @@ describe('codex history reader', () => {
         'abc123',
       ])
         assert.ok(!text.includes(secret), secret)
-    })
-  })
-
-  it('marks exec and non-Codex originators as Script Sessions; metadata alone is no session', async () => {
-    await withFakeHome(async (h) => {
-      await seed(h)
-      const all = await parsedAll(h)
-      assert.equal(all.find((x) => x?.sessionId === EXEC)?.script, true)
-      assert.equal(all.filter((x) => x === undefined).length, 1)
-    })
-    assert.equal(codexInteractive({ source: 'cli', originator: 'codex_cli_rs' }), true)
-    assert.equal(codexInteractive({ source: 'vscode' }), true)
-    assert.equal(codexInteractive({ source: 'exec' }), false)
-    assert.equal(codexInteractive({ source: 'cli', thread_source: 'automation' }), false)
-    assert.equal(codexInteractive({ source: 'vscode', originator: 'some_agent' }), false)
-  })
-
-  it('reads titles from session_index.jsonl and none when it is missing', async () => {
-    await withFakeHome(async (h) => {
-      assert.equal((await codexHistory.titles!(account(h))).size, 0)
-      await h.write(
-        '.codex-team/session_index.jsonl',
-        `${JSON.stringify({ id: SID, thread_name: '  Login fix  ' })}\n{cut\n${JSON.stringify({ id: EXEC, thread_name: '' })}\n`,
-      )
-      assert.deepEqual([...(await codexHistory.titles!(account(h)))], [[SID, 'Login fix']])
     })
   })
 

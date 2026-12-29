@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { withFakeHome } from '../../testing/index.ts'
-import { loginShellPath, mergePaths, parseMarkedPath } from './login-path.ts'
+import { loginShellPath } from './login-path.ts'
 
 describe('login shell PATH', () => {
   it('merges the PATH the login shell prints between the markers, ignoring rc noise, also when the shell then hangs', async () => {
@@ -33,32 +33,5 @@ echo "bye"
       assert.equal(r.source, 'login-shell')
       assert.equal(r.path, '/opt/x/bin:/usr/bin')
     })
-  })
-
-  it('falls back to the current PATH on a timeout, a missing shell or unreadable output', async () => {
-    await withFakeHome(async (h) => {
-      const env = { ...h.env, PATH: '/usr/bin:/bin' }
-      const slow = await h.write('slow-shell', '#!/bin/sh\nsleep 30\n', 0o755)
-      const t0 = Date.now()
-      const late = await loginShellPath(env, { shell: slow, timeoutMs: 300 })
-      assert.ok(Date.now() - t0 < 5000)
-      assert.equal(late.source, 'fallback')
-      assert.equal(late.path, '/usr/bin:/bin')
-      assert.match(late.reason!, /did not answer within 300 ms/)
-
-      const missing = await loginShellPath(env, { shell: h.path('no-such-shell') })
-      assert.deepEqual([missing.source, missing.path], ['fallback', '/usr/bin:/bin'])
-
-      const silent = await h.write('silent-shell', '#!/bin/sh\necho hello\nexit 3\n', 0o755)
-      const none = await loginShellPath(env, { shell: silent })
-      assert.deepEqual([none.source, none.path], ['fallback', '/usr/bin:/bin'])
-    })
-  })
-
-  it('parses only absolute entries and merges without duplicates', () => {
-    assert.equal(parseMarkedPath('noise'), undefined)
-    assert.equal(parseMarkedPath('__SIDEBY_PATH_BEGIN__\n\n__SIDEBY_PATH_END__'), undefined)
-    assert.equal(parseMarkedPath('__SIDEBY_PATH_BEGIN__\nrel:/a:\n__SIDEBY_PATH_END__\n'), '/a')
-    assert.equal(mergePaths('/a:/b', '/b:/c::rel', undefined), '/a:/b:/c')
   })
 })

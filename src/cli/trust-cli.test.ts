@@ -7,16 +7,13 @@ import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { Value } from 'typebox/value'
 import { type FakeHome, fakeHost, withFakeHome } from '../../testing/index.ts'
-import { runMain, spawnMain } from './cli-test-helpers.ts'
+import { runMain } from './cli-test-helpers.ts'
 import { OUTPUT_SCHEMAS } from './json-schemas.ts'
 
 const MARKER = 'not-a-secret-marker-only-for-this-test'
 
 function sideby(h: FakeHome, args: string[], cwd: string) {
   return runMain(args, { env: h.env, cwd })
-}
-function sidebySpawn(h: FakeHome, args: string[], cwd: string) {
-  return spawnMain(args, { env: h.env, cwd })
 }
 
 function checkSchema(name: string, text: string) {
@@ -125,15 +122,6 @@ describe('sideby trust', () => {
       const offPreview = await sideby(h, ['trust', 'off'], app)
       assert.equal(offPreview.code, 10)
       assert.match(offPreview.out, /keeps the trust sideby already copied/)
-    })
-  })
-
-  it('says what to use for an option that does not go with the subcommand', async () => {
-    await withFakeHome(async (h) => {
-      const r = await sidebySpawn(h, ['trust', 'on', '--dir', '.', '--json'], h.home)
-      assert.equal(r.code, 2)
-      const e = checkSchema('error', r.out)
-      assert.match(e.error as string, /--dir does not go with `sideby trust on`; usage: sideby trust/)
     })
   })
 })

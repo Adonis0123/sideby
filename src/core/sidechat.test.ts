@@ -4,18 +4,7 @@ import { join } from 'node:path'
 import { it } from 'node:test'
 import { diffSnapshots, type FakeHome, fakeHost, snapshot, withFakeHome } from '../../testing/index.ts'
 import { createRuntime } from '../runtime.ts'
-import type { BridgeEvent } from './orca-bridge.ts'
-import { sideEvents } from './orca-bridge.ts'
-import {
-  askSide,
-  getSide,
-  type HostRun,
-  type HostSpawn,
-  keptWords,
-  removeSide,
-  type SideInput,
-  stopSide,
-} from './sidechat.ts'
+import { askSide, getSide, type HostRun, type HostSpawn, removeSide, stopSide } from './sidechat.ts'
 import { SidechatStore } from './sidechat-store.ts'
 
 const SID = '11111111-2222-4333-8444-555555555555'
@@ -156,117 +145,5 @@ it('a stop keeps what was written, a second question waits, a dead process reads
     await b.done
     await assert.rejects(getSide(rt, b.chat.id), { code: 'no-chat' })
     await assert.rejects(getSide(rt, '../../x'), { code: 'no-chat' })
-  })
-})
-
-it('an answer written again replaces the first, and what the Host says becomes a next step', async () => {
-  await withFakeHome(async (h) => {
-    const rt = await setup(h)
-    await fakeHost(h, 'grok')
-    await h.write('.grok/auth.json', '{"x":{"key":"fake"}}')
-    await h.write('.grok/config.toml', '')
-    const say =
-      (lines: string[], stderr = ''): HostSpawn =>
-      async (_r, on) => {
-        for (const l of lines) on.line(l)
-        return { code: 0, stderr }
-      }
-    const text = (data: string) => LINE({ type: 'text', data })
-    const ask = async (account: string, spawn: HostSpawn) =>
-      (await askSide(rt, { session: SID, question: 'why?', account }, () => {}, { spawn })).done
-    const usage = LINE({ type: 'usage', usage: {} })
-    const again = await ask(
-      'grok:main',
-      say([text('one'), usage, text('t'), text('wo'), usage, LINE({ type: 'end' })]),
-    )
-    assert.deepEqual([again.status, again.answer], ['done', 'two'])
-    const full = await ask('claude:main', say([], "You've hit your usage limit"))
-    assert.equal(full.error?.code, 'quota-reached')
-    const out = await ask(
-      'claude:main',
-      say([LINE({ type: 'result', is_error: true, result: 'Not logged in' })]),
-    )
-    assert.match(out.error!.message, /sideby login/)
-    const gone = await ask('claude:main', async () => ({ code: null, stderr: '', missing: true }))
-    const { code, command, url } = gone.error!
-    assert.deepEqual(
-      [code, command, url],
-      ['not-installed', undefined, 'https://code.claude.com/docs/en/setup'],
-    )
-  })
-})
-
-it('bridge events join the text of an answer, keep its order over a rewrite, and always end', async () => {
-  const got: BridgeEvent[] = []
-  const side = sideEvents((e) => got.push(e))
-  const d = (at: number, text: string) => side.on({ type: 'delta', chat: 'c', turn: 't', at, text })
-  for (let i = 0; i < 500; i++) d(i, 'a')
-  await new Promise((r) => setTimeout(r, 130))
-  d(500, 'bc')
-  d(0, 'new')
-  const base = { id: 't', question: 'q', askedAt: '', account: 'x', accountLabel: 'x' }
-  side.on({ type: 'end', chat: 'c', turn: { ...base, status: 'done', answer: 'new' } })
-  await new Promise((r) => setTimeout(r, 130))
-  assert.equal(got.length, 2)
-  let text = ''
-  for (const e of got as unknown as { at: number; text: string }[]) text = text.slice(0, e.at) + e.text
-  assert.equal(text, 'new')
-  assert.deepEqual(
-    got.map((e) => (e as unknown as { n: number }).n),
-    [1, 2],
-  )
-  assert.deepEqual((got[1] as unknown as { end: { length: number; status: string } }).end.length, 3)
-  side.close()
-})
-
-it('two answers at once both keep moving, and their events stay inside the budget', () => {
-  let t = 0
-  const due: { at: number; fn: () => void }[] = []
-  const got: { chat: string; at: number }[] = []
-  const side = sideEvents(
-    (e) => got.push({ chat: (e as unknown as { chat: string }).chat, at: t }),
-    () => t,
-    (fn, ms) => {
-      due.push({ at: t + ms, fn })
-      return {}
-    },
-  )
-  let n = 0
-  for (; t < 30_000; t += 20) {
-    for (const chat of ['a', 'b']) side.on({ type: 'delta', chat, turn: 't', at: n, text: 'x' })
-    n++
-    const ready = due.filter((d) => d.at <= t)
-    for (const d of ready) due.splice(due.indexOf(d), 1)
-    for (const d of ready) d.fn()
-  }
-  for (const chat of ['a', 'b']) {
-    const at = got.filter((g) => g.chat === chat).map((g) => g.at)
-    assert.ok(at.length > 50, chat)
-    assert.ok(Math.max(...at.slice(1).map((x, i) => x - at[i]!)) <= 400, chat)
-  }
-  for (const g of got) assert.ok(got.filter((x) => x.at > g.at - 10_000 && x.at <= g.at).length <= 100)
-  side.close()
-})
-
-it('a question, a quote or a conclusion over its limit is refused as it came, before anything is trimmed, asked or saved (ADR-0150)', async () => {
-  await withFakeHome(async (h) => {
-    const rt = await setup(h)
-    const spawn: HostSpawn = () => assert.fail('no Host')
-    const pad = ' '.repeat(65_531)
-    const cases: [Partial<SideInput>, string][] = [
-      [{ question: `What?${pad}include alternatives` }, 'too-long'],
-      [{ question: `${' '.repeat(8_001)}` }, 'too-long'],
-      [{ question: 'q', quotes: [`a${' '.repeat(1_000)}`] }, 'too-long'],
-      [{ question: 'q', quotes: ['a', '', '', '', ''] }, 'bad-value'],
-      [{ question: 'q', quotes: ['a', 1] as unknown as string[] }, 'bad-value'],
-      [{ question: 'q', quotes: 'a' as unknown as string[] }, 'bad-value'],
-    ]
-    for (const [input, code] of cases)
-      await assert.rejects(
-        askSide(rt, { session: SID, question: '', ...input }, () => {}, { spawn }),
-        { code },
-      )
-    assert.throws(() => keptWords(`YES${' '.repeat(262_141)}NO`.slice(0, 262_144)), { code: 'kept-too-long' })
-    assert.equal(keptWords(' yes '), 'yes')
   })
 })

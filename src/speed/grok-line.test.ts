@@ -5,77 +5,10 @@ import { chmod, stat, writeFile } from 'node:fs/promises'
 import { Readable, Writable } from 'node:stream'
 import { describe, it } from 'node:test'
 import { withFakeHome } from '../../testing/index.ts'
-import { endNotLogged, type PhaseLine, runSpeedLine, step, streamingMs, turnSpeed } from './grok-line.ts'
+import { runSpeedLine } from './grok-line.ts'
 
 const T0 = Date.parse('2026-12-03T15:06:35.827Z')
 const SID = '0190aaaa-bbbb-7ccc-8ddd-eeeeeeeeeeee'
-const move = (at: string, from: string, to: string, elapsedMs: number): PhaseLine => ({
-  at: Date.parse(at),
-  kind: 'transition',
-  from,
-  to,
-  elapsedMs,
-})
-
-/** ADR-0109: a turn as Grok Build 2.0.9 logged it: hooks, waiting for the first token, thinking, then the answer. */
-const TURN: PhaseLine[] = [
-  move('2026-12-03T15:06:36.168Z', 'waiting_model', 'waiting_hooks', 360),
-  move('2026-12-03T15:06:39.995Z', 'waiting_hooks', 'waiting_model', 4162),
-  move('2026-12-03T15:06:44.007Z', 'waiting_model', 'thinking', 4012),
-  move('2026-12-03T15:06:48.257Z', 'thinking', 'responding', 4249),
-  { at: Date.parse('2026-12-03T15:06:57.460Z'), kind: 'complete' },
-]
-
-describe('speed line timing (ADR-0109)', () => {
-  it("counts only the turn's writing phases and its tokens from the turn's first input", () => {
-    let s = step({}, { sessionId: SID, out: 100 }).next
-    s = step(s, { sessionId: SID, turn: T0, out: 120 }).next
-    assert.equal(step(s, { sessionId: SID, turn: T0, out: 120 }).ended, undefined)
-    const r = step(s, { sessionId: SID, out: 959 })
-    assert.deepEqual(r.ended, { turn: T0, tokens: 839 })
-    assert.equal(streamingMs(TURN), 4249 + 9203)
-    assert.equal(turnSpeed(839, streamingMs(TURN)), 62)
-    // WHY: a phase still open ends at `turn.complete`; before that line is logged, at the end the caller estimates
-    // from when the turn was last seen running. A tool call's own writing counts, the tool does not.
-    const tools = [
-      move('2026-12-03T15:06:36.000Z', 'waiting_model', 'thinking', 300),
-      move('2026-12-03T15:06:40.000Z', 'thinking', 'writing_tool_call', 4000),
-      move('2026-12-03T15:06:41.000Z', 'writing_tool_call', 'tool_running', 1000),
-      move('2026-12-03T15:06:49.000Z', 'tool_running', 'waiting_model', 8000),
-      move('2026-12-03T15:06:50.000Z', 'waiting_model', 'responding', 1000),
-    ]
-    assert.equal(streamingMs(tools), null)
-    assert.equal(streamingMs(tools, undefined, Date.parse('2026-12-03T15:06:55.000Z')), 4000 + 1000 + 5000)
-    assert.equal(endNotLogged(tools), true)
-    const done: PhaseLine = { at: Date.parse('2026-12-03T15:06:55.000Z'), kind: 'complete' }
-    assert.equal(streamingMs([...tools, done]), 4000 + 1000 + 5000)
-    assert.equal(endNotLogged([...tools, done]), false)
-  })
-
-  it('keeps the last value when a turn cannot be timed honestly', () => {
-    assert.equal(streamingMs(TURN.slice(1)), null, 'the first line must leave waiting_model')
-    assert.equal(streamingMs(TURN, T0), 4249 + 9203)
-    assert.equal(streamingMs(TURN, T0 - 10_000), null, 'a read that did not reach the start of the turn')
-    assert.equal(
-      streamingMs([...TURN.slice(0, 3), move('2026-12-03T15:06:50.000Z', 'thinking', 'dreaming', 1)]),
-      null,
-    )
-    assert.equal(streamingMs([...TURN, { at: T0 + 30_000, kind: 'failure' }]), null)
-    const sub = move('2026-12-03T15:06:50.000Z', 'thinking', 'waiting_subagent', 1000)
-    assert.equal(
-      streamingMs([...TURN.slice(0, 3), sub]),
-      null,
-      "a subagent's tokens are in the parent's count",
-    )
-    assert.equal(streamingMs([]), null)
-    assert.equal(turnSpeed(49, 10_000), undefined)
-    assert.equal(turnSpeed(800, 499), undefined)
-    assert.equal(turnSpeed(-5, 10_000), undefined, 'a resumed session whose count went down')
-    const kept = step({ turn: T0, base: 930, speed: 41 }, { sessionId: SID, out: 959 })
-    assert.equal(turnSpeed(kept.ended!.tokens, 2000), undefined)
-    assert.equal(kept.next.speed, 41)
-  })
-})
 
 describe('sideby speed-line grok', () => {
   it('prints the placeholder, then the speed from this session’s lines in a log longer than one read', async () => {

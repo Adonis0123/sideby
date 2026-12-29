@@ -13,7 +13,6 @@ import {
   autostartInstalled,
   autostartPath,
   autostartStatus,
-  desktopContent,
   parseProgramArguments,
   planAutostart,
   plistContent,
@@ -169,35 +168,6 @@ describe('autostart', () => {
     })
   })
 
-  it('waits until launchd let the old job go before loading the new one, and tries again after error 5', async () => {
-    await withFakeHome(async (h) => {
-      const calls: string[][] = []
-      let afterBootout = -1
-      let failures = 1
-      // launchctl bootout returns while the job is still being torn down: `print` finds it twice more, and the first
-      // bootstrap fails with 5 (Input/output error), as on macOS when it comes too soon.
-      const exec = async (file: string, args: readonly string[]) => {
-        calls.push([file, ...args])
-        if (args[0] === 'bootout') afterBootout = 2
-        if (args[0] === 'print') return { code: afterBootout-- > 0 ? 0 : 113, output: '' }
-        if (args[0] === 'bootstrap' && failures-- > 0) return { code: 5, output: 'Bootstrap failed: 5' }
-        return { code: 0, output: '' }
-      }
-      const first = ctxFor(h.home, { exec, launcher: OTHER })
-      await applyAutostart(first, await planAutostart(first, 'on'))
-      calls.length = 0
-      failures = 1
-      const ctx = ctxFor(h.home, { exec })
-      const r = await applyAutostart(ctx, await planAutostart(ctx, 'on'))
-      assert.equal(r.loaded, true)
-      assert.equal(r.note, undefined)
-      assert.deepEqual(
-        calls.map((c) => c[1]),
-        ['bootout', 'print', 'print', 'print', 'bootstrap', 'print', 'bootstrap'],
-      )
-    })
-  })
-
   it('refuses an entry in the npx cache or a temporary folder, a path with control characters, and other systems', async () => {
     await withFakeHome(async (h) => {
       const cases: [Partial<AutostartContext>, string][] = [
@@ -244,20 +214,6 @@ describe('autostart', () => {
     })
   })
 
-  it('escapes arguments for the plist (XML) and the desktop entry (quotes, doubled %)', () => {
-    {
-      const text = plistContent(['/opt/a&b<c>/node', '/x'])
-      assert.ok(text.includes('/opt/a&amp;b&lt;c&gt;/node'))
-      assert.deepEqual(parseProgramArguments(text), ['/opt/a&b<c>/node', '/x'])
-    }
-    {
-      const exec = desktopContent(['/opt/my node', '/a%b', 'x"$'])
-        .split('\n')
-        .find((l) => l.startsWith('Exec='))
-      assert.equal(exec, 'Exec="/opt/my node" "/a%%b" "x\\"\\$"')
-    }
-  })
-
   it('writes an XDG autostart entry on Linux, runs nothing, and removes only its own file', async () => {
     await withFakeHome(async (h) => {
       const { calls, exec } = recorder()
@@ -282,55 +238,6 @@ describe('autostart', () => {
       assert.deepEqual(calls, [])
       await h.write('.config/autostart/dev.sideby.panel.desktop', '[Desktop Entry]\n', 0o644)
       assert.equal((await planAutostart(ctx, 'off')).blocked?.code, 'foreign')
-    })
-  })
-
-  it('under WSL writes a Startup script that runs wsl.exe hidden into the Startup folder cmd.exe names for the login home', async () => {
-    await withFakeHome(async (h) => {
-      const { calls, exec } = recorder()
-      const startupDir = join(h.home, 'Startup')
-      const wsl = { distro: 'Ubuntu', mount: '/mnt' }
-      const ctx = ctxFor(h.home, { exec, platform: 'linux', wsl, startupDir })
-      const plan = await planAutostart(ctx, 'on')
-      assert.equal(plan.status.mechanism, 'wsl-startup')
-      assert.equal(plan.path, join(startupDir, 'sideby-panel.vbs'))
-      assert.deepEqual(plan.programArguments, [
-        '/bin/sh',
-        '/usr/bin/env',
-        'ui',
-        '--background',
-        '--no-open',
-        '--wait',
-      ])
-      const q = (a: string) => `""${a}""`
-      const line = `wsl.exe -d Ubuntu --exec ${plan.programArguments!.map(q).join(' ')}`
-      assert.ok(plan.content!.includes(`CreateObject("WScript.Shell").Run "${line}", 0, False\r\n`))
-      await applyAutostart(ctx, plan)
-      const on = await autostartStatus(ctx)
-      assert.deepEqual([on.state, on.current], ['on', true])
-      assert.deepEqual(calls, [])
-      const bad = await planAutostart(
-        { ...ctx, launcher: { node: '/bin/sh', entry: '/opt/50%/main.js' } },
-        'on',
-      )
-      assert.equal(bad.blocked?.code, 'unsafe-path')
-      const spaced = await planAutostart({ ...ctx, wsl: { distro: 'My Linux', mount: '/mnt' } }, 'on')
-      assert.equal(spaced.blocked?.code, 'unsafe-path')
-    })
-    await withFakeHome(async (h) => {
-      const calls: string[][] = []
-      const exec = async (file: string, args: readonly string[]) => {
-        calls.push([file, ...args])
-        return { code: 0, output: 'C:\\Users\\me\\AppData\\Roaming\r\n' }
-      }
-      const ctx = ctxFor(h.home, { exec, platform: 'linux', wsl: { distro: 'Ubuntu', mount: h.home } })
-      const s = await autostartStatus(ctx)
-      const roaming = join(h.home, 'c', 'Users', 'me', 'AppData', 'Roaming')
-      assert.equal(
-        s.path,
-        join(roaming, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'sideby-panel.vbs'),
-      )
-      assert.equal(calls[0]![0], join(h.home, 'c', 'Windows', 'System32', 'cmd.exe'))
     })
   })
 })

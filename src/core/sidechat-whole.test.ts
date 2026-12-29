@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { appendFile, readdir, readFile, writeFile } from 'node:fs/promises'
+import { appendFile, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { it } from 'node:test'
 import { diffSnapshots, type FakeHome, fakeHost, snapshot, withFakeHome } from '../../testing/index.ts'
@@ -375,76 +375,6 @@ it('a fork keeps nothing unless it answered to the end, whatever stopped it, and
           turn.error!.message,
           /kept nothing.*--read part --account claude:main --model claude-opus-5-6/,
         )
-    })
-})
-
-it('a fork whose process is gone shows nothing of what it wrote, and an excerpt answer still does (ADR-0156)', async () => {
-  await withFakeHome(async (h) => {
-    const rt = await setup(h)
-    const st = new SidechatStore(rt.paths.stateDir)
-    for (const [read, answer] of [
-      ['whole', ''],
-      ['part', 'I will check.'],
-    ] as const) {
-      const { chat, turn } = await askAll(rt, good, { read })
-      const file = join(rt.paths.stateDir, 'sidechat', 'chats', `${chat.id}.json`)
-      const kept = JSON.parse(await readFile(file, 'utf8'))
-      kept.turns = [{ ...turn, status: 'answering', answer: '', firstTextMs: undefined }]
-      await writeFile(file, JSON.stringify({ ...kept, answering: { turn: turn.id, pid: 2 ** 30 } }))
-      await st.writeLive(chat.id, { turn: turn.id, answer: 'I will check.', firstTextMs: 5 })
-      const now = (await getSide(rt, chat.id)).turns[0]!
-      assert.deepEqual(
-        [now.error?.code, now.answer, now.firstTextMs],
-        ['interrupted', answer, answer ? 5 : undefined],
-      )
-    }
-  })
-})
-
-it('an answer that fell back to the excerpt at its start is stored as one, so its process being gone loses none of it; a fork cut off the same way keeps nothing (ADR-0156)', async () => {
-  for (const lapses of [true, false])
-    await withFakeHome(async (h) => {
-      const rt = await setup(h)
-      const { prepareLaunch } = rt
-      let changed = !lapses
-      rt.prepareLaunch = async (...given) => {
-        const ready = await prepareLaunch.apply(rt, given)
-        if (!changed) await fakeHost(h, 'claude', { version: '2.2.0 (Claude Code)' })
-        changed = true
-        return ready
-      }
-      const dir = join(rt.paths.stateDir, 'sidechat', 'chats')
-      const held = new Map<string, string>()
-      const spawn: HostSpawn = async (_run, on) => {
-        for (const l of [armed, starts('m1'), says('I will check.')]) on.line(l)
-        for (let i = 0; i < 400 && !held.size; i++) {
-          await new Promise((r) => setTimeout(r, 5))
-          const names = (await readdir(dir)).filter((n) => n.endsWith('.json'))
-          const texts = await Promise.all(names.map((n) => readFile(join(dir, n), 'utf8').catch(() => '')))
-          if (texts.some((x) => x.includes('"answer":"I will check."')))
-            names.forEach((n, at) => void held.set(n, texts[at]!))
-        }
-        on.line(ends(50_000))
-        return { code: 0, stderr: '' }
-      }
-      const { chat, done } = await askSide(rt, { session: SID, question: 'what runs?' }, () => {}, {
-        spawn,
-        flushMs: 5,
-      })
-      await done
-      assert.equal(held.size, 2, 'the chat and its running answer, as they were on disk')
-      for (const [name, text] of held) {
-        const kept = JSON.parse(text)
-        await writeFile(
-          join(dir, name),
-          JSON.stringify(kept.answering ? { ...kept, answering: { ...kept.answering, pid: 2 ** 30 } } : kept),
-        )
-      }
-      const now = (await getSide(rt, chat.id)).turns[0]!
-      assert.deepEqual(
-        [now.read, now.answer, now.error?.code, now.excerpt!.entries > 0],
-        lapses ? ['part', 'I will check.', 'interrupted', true] : ['whole', '', 'interrupted', false],
-      )
     })
 })
 

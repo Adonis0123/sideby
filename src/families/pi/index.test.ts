@@ -3,19 +3,11 @@ import { lstat, readlink, symlink } from 'node:fs/promises'
 import { describe, it } from 'node:test'
 import { withFakeHome } from '../../../testing/index.ts'
 import { createRuntime } from '../../runtime.ts'
-import { invocations, seedSkills } from '../shared/skill-test-helpers.ts'
-import { piFamily, piPlugin } from './index.ts'
+import { piPlugin } from './index.ts'
 
 const builtins = [{ plugin: piPlugin, version: '0.1.0', description: '', defaultEnabled: true }]
 
 describe('pi family', () => {
-  it('names the first template key and a one-shot probe', () => {
-    assert.equal(piFamily.secretVar, 'ANTHROPIC_API_KEY')
-    assert.deepEqual(piFamily.probe?.args, ['-p', 'Reply with OK'])
-    assert.deepEqual(piFamily.probe?.model?.flags, ['--model'])
-    assert.deepEqual(piFamily.probe?.model?.args('m-1'), ['--model', 'm-1', '-p', 'Reply with OK'])
-  })
-
   it('uses the extra agent/ level for discovery, creation, doctor and login state', async () => {
     await withFakeHome(async (h) => {
       await h.write('.pi/agent/AGENTS.md', '# shared rules\n')
@@ -80,25 +72,6 @@ describe('pi family', () => {
       assert.equal((await rt.status(main)).login, 'logged-in')
       const launch = await rt.prepareLaunch('pi:main', [], 'run')
       assert.equal(launch.env.GLM_API_KEY, 'fake-glm')
-    })
-  })
-
-  it('lists its own skills, ~/.agents/skills and the checkout ones, as /skill:name (ADR-0135)', async () => {
-    await withFakeHome(async (h) => {
-      await seedSkills(h, [
-        ['.pi/agent/skills', 'pi'],
-        ['.agents/skills', 'agents'],
-        ['.claude/skills', 'claude'],
-        ['app/.agents/skills', 'repo'],
-        ['app/.pi/skills', 'above'],
-        ['app/web/.pi/skills', 'here'],
-      ])
-      assert.deepEqual(await invocations(h, 'pi'), [
-        '/skill:agents',
-        '/skill:here',
-        '/skill:pi',
-        '/skill:repo',
-      ])
     })
   })
 })

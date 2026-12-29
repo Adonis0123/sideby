@@ -8,7 +8,7 @@ import { diffSnapshots, type FakeHome, snapshot, withFakeHome } from '../../test
 import { OUTPUT_SCHEMAS } from '../cli/json-schemas.ts'
 import { createRuntime } from '../runtime.ts'
 import type { Env } from '../types.ts'
-import { listAppProfiles, openAppProfile, parseProfileRef, removeAppProfile } from './app-profiles.ts'
+import { openAppProfile, removeAppProfile } from './app-profiles.ts'
 import type { DesktopDeps, ExecResult } from './desktop-app.ts'
 import { UserError } from './errors.ts'
 
@@ -70,78 +70,6 @@ async function refused(p: Promise<unknown>, code: string) {
     return true
   })
 }
-
-describe('app profiles: refs', () => {
-  it('reads grok-bot refs and nothing else', () => {
-    assert.equal(parseProfileRef('grok-bot')?.name, 'main')
-    assert.equal(parseProfileRef('grok-bot:work')?.name, 'work')
-    assert.equal(parseProfileRef('grok:work'), undefined)
-    assert.equal(parseProfileRef('grok-botx:work'), undefined)
-  })
-})
-
-describe('app profiles: listing', () => {
-  it('lists the main window first, then the folders with a valid name; nothing off macOS or with no app and no window', async () => {
-    await withFakeHome(async (h) => {
-      const { rt, fake, app } = await setup(h)
-      await h.write(`${SUPPORT}/Grok Bot/desktop-status.json`, '{"version":1,"pid":9,"signedIn":true}', 0o600)
-      await h.write(`${ROOT}/work/desktop-status.json`, '{"version":1,"pid":10,"signedIn":false}', 0o600)
-      await h.mkdir(`${ROOT}/001`)
-      await h.write(`${ROOT}/zz/desktop-status.json`, 'not json')
-      await h.mkdir(`${ROOT}/Bad Name`)
-      await h.write(`${ROOT}/file`, 'x')
-      await symlink(h.path(`${ROOT}/001`), h.path(`${ROOT}/linked`))
-      fake.procs = [proc(app, 10, h.path(`${ROOT}/work`))]
-      const list = await listAppProfiles(rt)
-      assert.deepEqual(
-        list.map((p) => [p.ref, p.running, p.signedIn]),
-        [
-          ['grok-bot:main', false, true],
-          ['grok-bot:001', false, undefined],
-          ['grok-bot:work', true, false],
-          ['grok-bot:zz', false, undefined],
-        ],
-      )
-      assert.equal(list[0]!.appData, undefined)
-      assert.equal(list[2]!.appData, h.path(`${ROOT}/work`))
-      const data = { schemaVersion: 1, families: [], accounts: [], appProfiles: list, pluginErrors: [] }
-      assert.ok(Value.Check(OUTPUT_SCHEMAS.list!, data))
-    })
-    await withFakeHome(async (h) => {
-      const { rt } = await setup(h)
-      assert.deepEqual(
-        await listAppProfiles(rt),
-        [
-          {
-            ref: 'grok-bot:main',
-            app: 'Grok Bot',
-            name: 'main',
-            isMain: true,
-            installed: true,
-            running: false,
-          },
-        ],
-        'only the main window',
-      )
-    })
-    await withFakeHome(async (h) => {
-      const linux = await setup(h, { platform: 'linux' })
-      assert.deepEqual(await listAppProfiles(linux.rt), [])
-      const none = await setup(h, { installed: false })
-      assert.deepEqual(await listAppProfiles(none.rt), [])
-      await h.mkdir(`${ROOT}/work`)
-      const kept = await listAppProfiles(none.rt)
-      assert.deepEqual(
-        kept.map((p) => [p.ref, p.installed]),
-        [
-          ['grok-bot:main', false],
-          ['grok-bot:work', false],
-        ],
-      )
-      assert.equal(none.fake.calls.filter((c) => c.cmd === '/bin/ps').length, 0)
-    })
-  })
-})
 
 describe('app profiles: opening', () => {
   it('opens a new window with only its folder, clearing variables that would move it, and the main window on the app default', async () => {

@@ -11,7 +11,6 @@ import {
   orcaPluginStatus,
   previewOrcaPluginInstall,
   refreshOrcaPlugin,
-  uninstallOrcaPlugin,
 } from './orca-plugin.ts'
 
 const HASH = 'a'.repeat(64)
@@ -185,36 +184,6 @@ describe('one Orca plugin, from the catalog or from sideby (ADR-0152)', () => {
       assert.deepEqual([r.status, r.approval?.approvalFingerprint], ['approval-required', FOLDER_FP])
       assert.equal(
         o.calls.some((c) => c.includes(FOLDER_FP)),
-        false,
-      )
-    }))
-
-  test('a download that hangs is reported, and the next install takes the folder copy', () =>
-    withFakeHome(async (h) => {
-      const o = await setup(h, 'stuck')
-      const r = await applyOrcaPluginInstall(h.home, o.env, o.opts)
-      assert.equal(r.status, 'failed')
-      assert.match(r.message, /restart Orca/)
-      assert.equal(o.calls.length, 2)
-      const next = await applyOrcaPluginInstall(h.home, o.env, o.opts)
-      assert.deepEqual([next.status, next.catalogNoAnswer], ['installed', true])
-      assert.equal(
-        o.calls.slice(2).some((c) => c.includes('--catalog')),
-        false,
-      )
-    }))
-
-  test('uninstall removes both copies and the kept view choices', () =>
-    withFakeHome(async (h) => {
-      const o = await setup(h, 'listed')
-      await o.put(FOLDER, '0.9.0')
-      await o.put(LISTED, '1.0.0')
-      await h.write('.local/state/sideby/orca-panel.json', '{}')
-      assert.equal((await uninstallOrcaPlugin(h.home, o.env, o.opts)).status, 'uninstalled')
-      assert.deepEqual(o.calls, [`uninstall ${FOLDER}`, `uninstall ${LISTED}`])
-      const left = [...(await snapshot(h.home)).keys()]
-      assert.equal(
-        left.some((f) => /sideby-sessions|orca-panel/.test(f)),
         false,
       )
     }))

@@ -151,7 +151,6 @@ Finish by telling the user how to start it: the short command in a new terminal,
 - [README (中文)](https://github.com/Adonis0123/sideby/blob/main/README.zh-CN.md): Chinese README; each guide has a `.zh-CN.md` twin
 - [Agent Skill](https://github.com/Adonis0123/sideby/blob/main/skills/sideby/SKILL.md): one skill that routes agents to short references (diagnose, accounts, quota, handoff); install with `npx skills add Adonis0123/sideby -g`
 - [Plugin types](https://github.com/Adonis0123/sideby/blob/main/src/types.ts): `Plugin`, `PluginApi`, `FamilyDef`, `Finding`, `QuotaResult`, `UsageResult`
-- [Glossary](https://github.com/Adonis0123/sideby/blob/main/CONTEXT.md): Account, Family, Shared Item, Share Mode, Hijack Variable, Finding
 
 ## Optional
 
@@ -159,7 +158,7 @@ Finish by telling the user how to start it: the short command in a new terminal,
 - [ADR-0002](https://github.com/Adonis0123/sideby/blob/main/docs/adr/0002-typescript-npm-local-plugins.md): TypeScript on npm, local plugins, type-only imports
 - [ADR-0003](https://github.com/Adonis0123/sideby/blob/main/docs/adr/0003-quota-from-local-and-official-sources.md): quota from local records and official CLI output only
 - [AGENTS.md](https://github.com/Adonis0123/sideby/blob/main/AGENTS.md): rules for agents maintaining the repository
-- [Release process](https://github.com/Adonis0123/sideby/blob/main/docs/release.md): first publish and tag-based releases (Chinese)
+- [Release process](https://github.com/Adonis0123/sideby/blob/main/docs/release.md): tag-based releases (Chinese)
 
 ## Panel settings through the CLI
 

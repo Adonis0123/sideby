@@ -80,7 +80,7 @@ export function panelLoaded(lang?: string): string {
  * Calls `check` until it returns something truthy. A check that throws counts as "not yet": while a page navigates,
  * its old context goes away and its new one may have no document element.
  */
-export async function pollUntil(
+async function pollUntil(
   check: () => Promise<unknown>,
   { tries = 100, waitMs = 150 } = {},
 ): Promise<{ ok: true } | { ok: false; lastError?: unknown }> {

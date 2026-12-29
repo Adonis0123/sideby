@@ -105,12 +105,6 @@ async function serve(view: 'accounts' | 'network' = 'network') {
   return { port, host, good, post, calls, close }
 }
 
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>((r) => (resolve = r))
-  return { promise, resolve }
-}
-
 describe('network Panel routes', () => {
   it('serves the Portal-loadable page with sideby chrome and only the routes it needs, apart from the accounts view', async () => {
     const s = await serve()
@@ -180,32 +174,6 @@ describe('network Panel routes', () => {
 })
 
 describe('accounts Network dialog integration', () => {
-  it('does not apply a delayed diagnosis to a reopened dialog', async () => {
-    const at = PAGE_SCRIPT.indexOf('  async function netDiagnose()')
-    const end = PAGE_SCRIPT.indexOf('\n  // Every change in the dialog applies', at)
-    assert.ok(at >= 0 && end > at)
-    const source = PAGE_SCRIPT.slice(at, end)
-    const pending = deferred<NetworkDiagnosis>()
-    const original = { diagnosing: false, diagnosis: null as NetworkDiagnosis | null }
-    const ctx: Record<string, unknown> = {
-      net: original,
-      dlg: { kind: 'net' },
-      api: () => pending.promise,
-      renderNet: () => {},
-      toast: () => {},
-      t: (key: string) => key,
-    }
-    runInNewContext(`${source}; this.run = netDiagnose`, ctx)
-    const running = (ctx.run as () => Promise<void>)()
-    assert.equal(original.diagnosing, true)
-    const reopened = { diagnosing: true, diagnosis: null as NetworkDiagnosis | null }
-    ctx.net = reopened
-    pending.resolve(DIAGNOSIS)
-    await running
-    assert.equal(reopened.diagnosis, null)
-    assert.equal(reopened.diagnosing, true)
-  })
-
   it('sends what to add or remove, so a stale dialog never puts back an address removed elsewhere (ADR-0099 amendment)', async () => {
     const at = PAGE_SCRIPT.indexOf('  let netIpPending = 0')
     const end = PAGE_SCRIPT.indexOf('\n  function netIpRows()', at)

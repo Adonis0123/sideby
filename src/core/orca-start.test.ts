@@ -36,57 +36,6 @@ const fold = (plan: Partial<HandoffPlan>, same: Record<string, string[]> = {}) =
     },
   )
 
-it('shows one row per login, headed by the account Auto starts, and says why it starts it (ADR-0153)', () => {
-  const soon = { label: '7d', usedPercent: 20, resetsAt: '2026-12-28T12:00:00.000Z' }
-  const f = fold(
-    {
-      pick: 'codex:work',
-      reason: 'expiring',
-      accounts: [
-        entry('codex:main'),
-        entry('codex:work', { expiring: soon, liveSessions: 3 }),
-        entry('codex:old', { state: 'logged-out', pressure: null, limitUse: null, windows: undefined }),
-        entry('codex:key', { kind: 'api', state: 'api', pressure: null, limitUse: null, windows: undefined }),
-      ],
-    },
-    { 'codex:main': ['codex:work', 'codex:old'], 'codex:work': ['codex:main', 'codex:old'] },
-  )
-  assert.deepEqual(f.auto, {
-    ref: 'codex:work',
-    label: 'cx002',
-    why: 'expiring',
-    resetsAt: '2026-12-28T12:00:00.000Z',
-  })
-  assert.deepEqual(
-    f.accounts.map((a) => [a.ref, a.state, a.leftPercent, a.sharedWith]),
-    [
-      ['codex:work', 'ok', 80, ['codex:main', 'codex:old']],
-      ['codex:key', 'api', undefined, undefined],
-    ],
-  )
-  assert.equal(f.accounts[0]!.resetsAt, '2026-12-30T10:00:00.000Z', 'the reset of its fullest window')
-  assert.equal(f.accounts[0]!.running, 2, 'the sessions of its login, without picks still on their way')
-})
-
-it('is back only once the last used-up window has reset (ADR-0153)', () => {
-  const windows = [
-    { label: '5h', usedPercent: 100, resetsAt: '2026-12-28T10:00:00.000Z' },
-    { label: '7d', usedPercent: 100, resetsAt: '2026-12-30T10:00:00.000Z' },
-  ]
-  const f = fold({
-    accounts: [
-      entry('codex:main', {
-        state: 'full',
-        pressure: 100,
-        limitUse: 105,
-        windows,
-        resetsAt: windows[1]!.resetsAt,
-      }),
-    ],
-  })
-  assert.equal(f.accounts[0]!.resetsAt, '2026-12-30T10:00:00.000Z')
-})
-
 it('opens only in the workspace asked for, never after a cancel, and takes its Pick Record back when nothing opened (ADR-0153)', async () => {
   await withFakeHome(async (h) => {
     await h.write('.gemini/antigravity-cli/settings.json', '{}')

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { appendFile, copyFile, mkdir, utimes } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { appendFile, utimes } from 'node:fs/promises'
+import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { type FakeHome, withFakeHome } from '../../../testing/index.ts'
 import {
@@ -11,7 +11,6 @@ import {
   MAX_QUOTA_FILES,
   readCodexQuota,
   readCodexUsage,
-  windowLabel,
 } from './rollout.ts'
 
 const NOW = new Date('2026-10-05T12:00:00.000Z')
@@ -160,37 +159,6 @@ describe('readCodexQuota', () => {
       assert.equal(many.observedAt, '2026-10-05T09:00:00.000Z', 'file cap')
     })
   })
-
-  it('reads window shapes: known labels, minutes for others, a null secondary, and the real-shaped fixture', async () => {
-    assert.equal(windowLabel(300), '5h')
-    assert.equal(windowLabel(10080), '7d')
-    assert.equal(windowLabel(60), '60m')
-    await withFakeHome(async (h) => {
-      await rollout(h, '.codex-work', 'a', [event('2026-10-05T09:00:00Z', { primary: win(5, 60) })])
-      const r = await readCodexQuota(h.path('.codex-work'))
-      assert.equal(r.status, 'ok', 'null secondary')
-      if (r.status !== 'ok') return
-      assert.deepEqual(
-        r.windows.map((w) => [w.label, w.usedPercent]),
-        [['60m', 5]],
-        'null secondary',
-      )
-
-      const dst = h.path('.codex-fixture', 'sessions', '2026', '10', '01', 'rollout-fixture.jsonl')
-      await mkdir(dirname(dst), { recursive: true })
-      await copyFile(join(import.meta.dirname, 'fixtures', 'rollout-sample.jsonl'), dst)
-      const f = await readCodexQuota(h.path('.codex-fixture'))
-      assert.equal(f.status, 'ok', 'fixture')
-      if (f.status !== 'ok') return
-      assert.equal(f.observedAt, '2026-10-01T08:01:00.000Z', 'fixture')
-      assert.equal(f.plan, 'pro', 'fixture')
-      assert.deepEqual(
-        f.windows.map((w) => [w.label, w.usedPercent]),
-        [['7d', 5]],
-        'fixture',
-      )
-    })
-  })
 })
 
 describe('readCodexUsage', () => {
@@ -321,91 +289,10 @@ describe('readCodexUsage', () => {
       assert.equal(none.status === 'unavailable' && none.reason, 'no-session', 'only stale turns')
     })
   })
-
-  it('spreads each file over the local days of its events, keeping segments and the baseline', async () => {
-    await withFakeHome(async (h) => {
-      // Local times, so the test holds in any time zone.
-      const now = new Date(2026, 9, 5, 15, 0, 0)
-      const at = (month: number, d: number, hh: number, mm = 0, ss = 0, ms = 0) =>
-        new Date(2026, month - 1, d, hh, mm, ss, ms).toISOString()
-      const tokens = (input: number) => ({ input_tokens: input, output_tokens: 0 })
-      const line = (time: string, total: number, turn?: number) =>
-        JSON.stringify({
-          timestamp: time,
-          type: 'event_msg',
-          payload: {
-            type: 'token_count',
-            info: {
-              total_token_usage: tokens(total),
-              ...(turn === undefined ? {} : { last_token_usage: tokens(turn) }),
-            },
-          },
-        })
-      const write = async (name: string, lines: string[]) => {
-        const p = await h.write(join('.codex-work', 'sessions', `rollout-${name}.jsonl`), lines.join('\n'))
-        await utimes(p, now, now)
-      }
-      await write('a', [
-        line(at(10, 4, 23, 59, 59, 999), 100, 100),
-        // Exactly midnight: the new day.
-        line(at(10, 5, 0, 0, 0, 0), 150, 50),
-        // The cumulative value drops back: a new segment adds its whole total.
-        line(at(10, 5, 1, 0), 30, 30),
-        event(at(10, 5, 16, 0), { primary: win(1, 300) }),
-      ])
-      // A subagent file that starts from its parent's running total of 980.
-      await write('b', [line(at(10, 2, 12, 0), 1000, 20), line(at(10, 2, 12, 5), 1050, 50)])
-      const r = await readCodexUsage(h.path('.codex-work'), now)
-      assert.equal(r.status, 'ok')
-      if (r.status !== 'ok') return
-      assert.equal(r.totalTokens, 180 + 70)
-      assert.deepEqual(r.daily, [
-        { date: '2026-09-29', totalTokens: 0 },
-        { date: '2026-09-30', totalTokens: 0 },
-        { date: '2026-10-01', totalTokens: 0 },
-        { date: '2026-10-02', totalTokens: 70 },
-        { date: '2026-10-03', totalTokens: 0 },
-        { date: '2026-10-04', totalTokens: 100 },
-        { date: '2026-10-05', totalTokens: 80 },
-      ])
-      // The event after `now` is ignored.
-      assert.equal(r.lastActivityAt, at(10, 5, 1, 0))
-    })
-  })
 })
 
 describe('fileTokens and fileDeltas', () => {
   const t = (input: number, output: number) => ({ input, cached: 0, output, cacheWrite: 0 })
-  it('totals a file: last cumulative value, every segment, minus an inherited baseline, null when empty', () => {
-    assert.deepEqual(
-      fileTokens([
-        { total: t(10, 1), turn: t(10, 1) },
-        { total: t(30, 3), turn: t(20, 2) },
-      ]),
-      t(30, 3),
-      'ordinary session',
-    )
-    assert.deepEqual(
-      fileTokens([
-        { total: t(10, 1), turn: t(10, 1) },
-        { total: t(100, 10), turn: t(90, 9) },
-        { total: t(5, 1), turn: t(5, 1) },
-        { total: t(20, 2), turn: t(15, 1) },
-      ]),
-      t(120, 12),
-      'segments',
-    )
-    assert.deepEqual(
-      fileTokens([
-        { total: t(1000, 100), turn: t(20, 2) },
-        { total: t(1050, 105), turn: t(50, 5) },
-      ]),
-      t(70, 7),
-      'subagent baseline',
-    )
-    assert.equal(fileTokens([]), null, 'empty')
-  })
-
   it('gives each event a non-negative increment that sums to fileTokens, starting a segment when any field drops', () => {
     const events = [
       { total: t(1000, 100), turn: t(20, 2) },

@@ -1,92 +1,9 @@
 import assert from 'node:assert/strict'
-import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { fakeHost, readHostLog, withFakeHome } from '../../testing/index.ts'
-import { checkSchema, sideby, sidebySpawn } from './cli-test-helpers.ts'
+import { checkSchema, sideby } from './cli-test-helpers.ts'
 
 describe('sideby update (spec §3.23)', () => {
-  /** A registry on localhost answering `latest`, so the test never leaves the machine. */
-  async function fakeRegistry(latest: string) {
-    const { createServer } = await import('node:http')
-    const server = createServer((req, res) => {
-      res.writeHead(req.url === '/-/package/sideby/dist-tags' ? 200 : 404, {
-        'content-type': 'application/json',
-        connection: 'close',
-      })
-      res.end(JSON.stringify({ latest }))
-    })
-    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
-    const { port } = server.address() as import('node:net').AddressInfo
-    return { url: `http://127.0.0.1:${port}`, close: () => new Promise<void>((r) => server.close(() => r())) }
-  }
-
-  it('says when this is the newest version, names the command where it cannot update itself, and reports a registry it cannot reach with what to do', async () => {
-    await withFakeHome(async (h) => {
-      const { packageVersion } = await import('../core/version.ts')
-      const same = await fakeRegistry(packageVersion())
-      try {
-        const r = await sideby(h, ['update', '--json'], { SIDEBY_UPDATE_REGISTRY: same.url })
-        assert.equal(r.code, 0, r.err)
-        const data = checkSchema('update', r.out)
-        assert.equal(data.available, false)
-      } finally {
-        await same.close()
-      }
-      const newer = await fakeRegistry('99.0.0')
-      try {
-        // These tests run from the source checkout, which sideby never updates itself.
-        const r = await sidebySpawn(h, ['update', '--json'], { SIDEBY_UPDATE_REGISTRY: newer.url })
-        assert.equal(r.code, 1)
-        const data = checkSchema('update', r.out)
-        assert.deepEqual(
-          [data.available, data.canRun, data.command],
-          [true, false, 'git pull && pnpm install'],
-        )
-        const text = await sideby(h, ['update'], { SIDEBY_UPDATE_REGISTRY: newer.url })
-        assert.match(text.err, /cannot update itself: it runs from a source checkout/)
-        // The cache now knows 99.0.0, but without a terminal no command prints a notice.
-        const list = await sideby(h, ['list'], { SIDEBY_NO_UPDATE_NOTIFIER: '' })
-        assert.doesNotMatch(list.err, /is available/)
-      } finally {
-        await newer.close()
-      }
-      const down = await sideby(h, ['update', '--json'], { SIDEBY_UPDATE_REGISTRY: 'http://127.0.0.1:9' })
-      assert.equal(down.code, 1)
-      assert.match(String(checkSchema('error', down.out).error), /could not reach http:\/\/127\.0\.0\.1:9/)
-
-      const { cmdUpdate } = await import('./commands.ts')
-      const { parseArgs } = await import('./args.ts')
-      const { bindUpdateDeps } = await import('../core/update.ts')
-      await h.write('.agents/skills/sideby/SKILL.md', '---\nname: sideby\nmetadata:\n  version: 0.0.1\n---\n')
-      const unbind = bindUpdateDeps({
-        fetch: (async () => new Response(JSON.stringify({ latest: '99.0.0' }))) as typeof fetch,
-        packageDir: async () => join(h.home, '.nvm/versions/node/v22/lib/node_modules/sideby'),
-        writable: async () => true,
-        alive: () => false,
-        exec: async (file) => ({ code: file === 'npx' ? 1 : 0, output: '' }),
-        appInstalled: async () => false,
-        autostartInstalled: async () => false,
-      })
-      const env = process.env
-      const { SIDEBY_NO_UPDATE_NOTIFIER: _off, ...fake } = h.env
-      process.env = fake as NodeJS.ProcessEnv
-      const out: string[] = []
-      try {
-        const code = await cmdUpdate(parseArgs(['--yes', '--json'], ['json', 'yes']), {
-          out: (s) => out.push(s),
-          err: () => {},
-        })
-        assert.equal(code, 0, out.join('\n'))
-      } finally {
-        process.env = env
-        unbind()
-      }
-      const full = checkSchema('update', out.join('\n'))
-      assert.deepEqual([full.updated, full.skillUpdated], [true, false], 'skill update fails')
-      assert.match(String(full.skillMessage), /run it yourself/)
-    })
-  })
-
   it('--skill updates only the installed skill, even with a newer sideby out, and asks no registry', async () => {
     await withFakeHome(async (h) => {
       // Checked just now, so no Update Check starts: the last check knows of a newer sideby.

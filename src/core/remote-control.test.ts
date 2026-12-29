@@ -50,23 +50,6 @@ async function setUp(h: FakeHome) {
 }
 
 describe('Remote Control off by default', () => {
-  it('groups Accounts by the file they share and reads only the one key', async () => {
-    await withFakeHome(async (h) => {
-      const { all } = await setUp(h)
-      const groups = await remoteControlGroups(all, ctx(h))
-      assert.deepEqual(
-        groups.map((g) => [g.accounts, g.state, g.undo]),
-        [
-          [['claude:main', 'claude:001'], 'on', false],
-          [['claude:002'], 'default', false],
-          [['claude:003'], 'missing', false],
-        ],
-      )
-      assert.match(groups[2]?.reason ?? '', /doctor --fix/)
-      assert.ok(!JSON.stringify(groups).includes(MARKER))
-    })
-  })
-
   it('off writes false where it was on or missing the key, keeps the rest, and creates no file or link', async () => {
     await withFakeHome(async (h) => {
       const { main, linked, own, none, all } = await setUp(h)
@@ -98,6 +81,9 @@ describe('Remote Control off by default', () => {
           ['missing', false],
         ],
       )
+      assert.deepEqual(after[0]?.accounts, ['claude:main', 'claude:001'])
+      assert.match(after[2]?.reason ?? '', /doctor --fix/)
+      assert.ok(!JSON.stringify(after).includes(MARKER))
       const again = await turnRemoteControlOff(all, ctx(h))
       assert.deepEqual([again.ok, again.results.length], [false, 0])
       assert.match(again.message, /already off, nothing changed/)

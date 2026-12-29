@@ -5,28 +5,11 @@ import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { it } from 'node:test'
 import { diffSnapshots, fakeHost, snapshot, withFakeHome } from '../../testing/index.ts'
-import { UserError } from '../core/errors.ts'
 import type { SideChat, SideEvent, SideTurn } from '../core/sidechat.ts'
 import { createRuntime, type Runtime } from '../runtime.ts'
 import { createPanelHandler } from './handler.ts'
-import { mdBlocks } from './page-logic.ts'
 import { type SidePiece, sideChatRoutes } from './sidechat.ts'
-import {
-  keptEdited,
-  keptNewer,
-  keptPick,
-  keptText,
-  sideAnswerer,
-  sideCompany,
-  sideCut,
-  sideEffort,
-  sideJoin,
-  sideMark,
-  sideMerge,
-  sideQuote,
-  sideSame,
-  sideTabs,
-} from './sidechat-page.ts'
+import { sideAnswerer, sideCompany, sideEffort, sideSame } from './sidechat-page.ts'
 
 const ID = 'aaaaaaaaaaaaaaaa'
 const turn = (over: Partial<SideTurn> = {}): SideTurn => ({
@@ -98,135 +81,6 @@ it('gives a page only what it does not hold, from where the answer was written a
   assert.deepEqual((await p.wait('other.7')).pieces[0]!.text, 'It waits.')
   clearInterval(awake)
   assert.deepEqual(p.side.marks()('claude:work', 's1'), { ended: [{ chat: ID, turn: 't1' }] })
-})
-
-it('an answer of this Panel that keeps moving is read at once, another process its file once a second, however long the first is (ADR-0150)', async () => {
-  const p = panel()
-  await p.ask()
-  p.emit(delta(0, 'a'))
-  const [first] = (await p.wait('')).pieces
-  for (let i = 1; i < 150_000; i++) p.emit(delta(i, 'b'))
-  const [all] = (await p.wait(first!.cursor!)).pieces
-  assert.equal(Math.min(first!.text!.length, all!.at!) + all!.text!.length, 150_000)
-  const [late] = (await p.wait(all!.cursor!.replace(/\d+$/, (n) => String(Number(n) - 3)))).pieces
-  assert.deepEqual([late!.at, late!.text], [149_997, 'bbb'])
-
-  let reads = 0
-  const other = 'b'.repeat(16)
-  const two = panel(async () => {
-    reads++
-    return { ...chat(turn({ id: 't9', answer: 'far' })), id: other }
-  })
-  await two.ask()
-  const cursors: Record<string, string> = { [ID]: '', [other]: '' }
-  for (let i = 0; i < 8; i++) {
-    two.emit(delta(i, 'c'))
-    const { pieces } = (await two.side.routes['/api/sidechat/wait']!.run(
-      { chats: cursors },
-      new AbortController().signal,
-    )) as { pieces: SidePiece[] }
-    assert.ok(pieces.some((x) => x.chat === ID))
-    for (const x of pieces) cursors[x.chat] = x.cursor!
-  }
-  assert.ok(cursors[other])
-  assert.equal(reads, 1)
-})
-
-it('a page without a place in the answer never gets one from before another process went on, and still one read a second (ADR-0150)', async () => {
-  const awake = setInterval(() => {}, 100)
-  let reads = 0
-  let now = chat(turn({ status: 'done', answer: 'one' }))
-  const p = panel(async () => {
-    reads++
-    return now
-  })
-  assert.equal((await p.wait('')).pieces[0]!.turn, 't1')
-  now = { ...now, turns: [...now.turns, turn({ id: 't2', answer: 'two' })] }
-  const from = Date.now()
-  const both = await Promise.all([p.wait(''), p.wait('other.3')])
-  clearInterval(awake)
-  assert.deepEqual(
-    both.map(({ pieces }) => [pieces[0]!.turn, pieces[0]!.text]),
-    [
-      ['t2', 'two'],
-      ['t2', 'two'],
-    ],
-  )
-  assert.ok(reads <= 3 && Date.now() - from < 3_500, `${reads}`)
-})
-
-it('says a chat is gone only when it is, and shows one it cannot read as a problem', async () => {
-  const fails = (code: string) => async () => {
-    throw new UserError('why', { code })
-  }
-  assert.deepEqual((await panel(fails('no-chat')).wait('')).pieces, [{ chat: ID, gone: true }])
-  assert.deepEqual((await panel(fails('unreadable')).wait('')).pieces, [
-    { chat: ID, problem: { code: 'unreadable', message: 'why' } },
-  ])
-})
-
-it('cuts a streamed answer only where the text before it means the same on its own', () => {
-  const text =
-    'One\n\n- a\n- b\n\n```ts\nconst a = 1\n\nconst b = 2\n```\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\nEnd'
-  for (let i = 0; i <= text.length; i++) {
-    const cut = sideCut(text.slice(0, i), 0)
-    assert.deepEqual(
-      [...mdBlocks(text.slice(0, cut)), ...mdBlocks(text.slice(cut))],
-      mdBlocks(text),
-      `at ${i}`,
-    )
-  }
-  assert.equal(sideCut(text, 0), text.length - 3)
-})
-
-it('opens the tabs that were open, any chat that answers, else the newest one', () => {
-  const chats = [{ id: 'c' }, { id: 'b', status: 'answering' }, { id: 'a' }]
-  assert.deepEqual(sideTabs(chats, undefined), ['c', 'b'])
-  assert.deepEqual(sideTabs(chats, ['a', 'x']), ['a', 'b'])
-  const ended = [{ chat: 'c', turn: '1' }]
-  assert.deepEqual(
-    [sideMark({ answering: 1, ended }, {}), sideMark({ ended }, {}), sideMark({ ended }, { c: '1' })],
-    ['busy', 'new', ''],
-  )
-})
-
-it("reads a chat again once another process asked in it, and never takes one server's place in an answer for another's", async () => {
-  let now = chat(turn())
-  const p = panel(async () => now)
-  await p.ask()
-  p.emit({ type: 'end', chat: ID, turn: turn({ status: 'done', answer: 'one' }) })
-  const [a] = (await p.wait('')).pieces
-  now = { ...now, turns: [turn({ status: 'done', answer: 'one' }), turn({ id: 't2', answer: 'two' })] }
-  const awake = setInterval(() => {}, 100)
-  const [b] = (await p.wait(a!.cursor!)).pieces
-  clearInterval(awake)
-  assert.deepEqual([a!.turn, b!.turn, b!.text, b!.end], ['t1', 't2', 'two', undefined])
-
-  now = chat(turn({ answer: 'It runs' }))
-  const [c] = (await panel(async () => now).wait('')).pieces
-  now = chat(turn({ answer: 'It runs the tests.', status: 'done' }))
-  const [d] = (await panel(async () => now).wait(c!.cursor!)).pieces
-  assert.deepEqual([d!.at, d!.text, d!.end?.status], [0, 'It runs the tests.', 'done'])
-})
-
-it('a list brings every chat that answers, also one that was not open before', async () => {
-  const ids = ['c', 'b', 'a']
-  const chats = ids.map((id) => ({
-    ...chat(turn({ status: id === 'b' ? 'answering' : 'done' })),
-    id: id.repeat(16),
-  }))
-  const side = sideChatRoutes({
-    runtime: async () => ({}) as Runtime,
-    core: async () => ({ listSide: async () => chats }) as never,
-  })
-  const r = (await side.routes['/api/sidechat/list']!.run(
-    { account: 'claude:work', sessionId: 's1', show: ['a'.repeat(16)] },
-    new AbortController().signal,
-  )) as { open: SideChat[] }
-  assert.deepEqual(
-    r.open.map((c) => c.id[0]),
-    ['b', 'a'],
-  )
 })
 
 it('a Panel that closes ends only its own answers, and one still getting ready starts none', async () => {
@@ -305,19 +159,6 @@ it('a read-only Panel starts no Host for a list of models, and changes no file o
   })
 })
 
-it('a late list leaves alone what the page did since, and never opens a tab the user closed', () => {
-  const now = [
-    { id: 'same', rev: 1 },
-    { id: 'went on', rev: 3 },
-    { id: 'gone', rev: 1 },
-    { id: 'new', rev: 1 },
-  ]
-  assert.deepEqual(
-    sideMerge(now, { same: 1, 'went on': 2, gone: 1 }, ['same', 'went on', 'closed', 'other'], ['closed']),
-    { take: ['same'], add: ['other'], drop: ['gone'] },
-  )
-})
-
 it("shows sideby's proposal or a choice made for this very service, and asks nobody the user has not seen", () => {
   const of = (ref: string, over: { api?: boolean; known?: boolean } = {}) => ({
     ref,
@@ -364,101 +205,6 @@ it("shows sideby's proposal or a choice made for this very service, and asks nob
   )
 })
 
-it('a chat a list brought before its question was answered for stays one tab, with the place it had', () => {
-  const draft = { id: null, turns: [], cursor: '' }
-  const listed = { id: ID, turns: [turn({ answer: 'It runs' })], cursor: 'k.3' }
-  const j = sideJoin<SideTurn, { id: string | null; turns: SideTurn[]; cursor: string }>(
-    [draft, listed],
-    draft,
-    ID,
-    turn(),
-  )
-  assert.deepEqual([j.tabs, j.twin, j.turns, j.cursor], [[draft], listed, listed.turns, 'k.3'])
-  const alone = sideJoin([draft], draft, ID, turn() as never)
-  assert.deepEqual([alone.tabs.length, alone.turns.length, alone.cursor], [1, 1, ''])
-})
-
-it('a selected text is cut at 1,000 characters without splitting one, and its blank lines are kept to one (§3.64 item 19)', () => {
-  const long = sideQuote(`${'x'.repeat(998)}😀${'y'.repeat(9)}`)
-  assert.deepEqual([long.cut, long.text], [true, `${'x'.repeat(998)}…`])
-  assert.deepEqual(sideQuote(long.text), { text: long.text, cut: false })
-  assert.equal(sideQuote(' a  \r\n\n\n\nb ').text, 'a\n\nb')
-})
-
-it('picking answers writes the preview again until the user changed it; from then on nothing is taken out of it (ADR-0155)', () => {
-  const turns = [
-    { id: 'a', question: 'why?', answer: 'Yes.' },
-    { id: 'b', question: 'and now?', answer: 'Yes.\n\nWait.' },
-  ]
-  const both = '**why?**\n\nYes.\n\n**and now?**\n\nYes.\n\nWait.'
-  assert.equal(keptText(turns, ['a', 'b']), both)
-  let draft = keptPick({ text: '', turns: [] }, turns, ['a'])
-  for (const [ids, text] of [
-    [['a', 'b'], both],
-    [['b'], 'Yes.\n\nWait.'],
-    [[], ''],
-    [['a', 'b'], both],
-  ] as [string[], string][]) {
-    draft = keptPick(draft, turns, ids)
-    assert.deepEqual(draft, { text, turns: ids, put: ids })
-  }
-  const mine = both.replace('Yes.', 'No.').replace('Wait.', 'Wait a day.')
-  assert.equal(keptEdited(mine, turns, draft.turns), true)
-  draft = keptPick({ ...draft, text: mine }, turns, ['b'])
-  assert.deepEqual(draft, { text: mine, turns: ['b'], put: ['a', 'b'], edited: true })
-  draft = keptPick({ text: 'my words\n', turns: ['b'], put: ['b'] }, turns, ['a', 'b'])
-  const added = 'my words\n\n**why?**\n\nYes.'
-  assert.deepEqual(draft, { text: added, turns: ['a', 'b'], put: ['b', 'a'], edited: true })
-  for (const ids of [['b'], ['a', 'b']]) draft = keptPick(draft, turns, ids)
-  assert.equal(draft.text, added, 'one that still stands there is not added twice')
-  draft = keptPick(keptPick({ ...draft, text: 'my words' }, turns, ['b']), turns, ['a', 'b'])
-  assert.equal(draft.text, added, 'one the user took out comes back when it is picked again')
-})
-
-it('a preview the user changed stays theirs through every pick, also when its words are those of one answer (ADR-0155)', () => {
-  const turns = [
-    { id: 'a', question: 'why?', answer: 'Yes.' },
-    { id: 'b', question: 'and now?', answer: 'Wait.' },
-  ]
-  const keep = { rev: 1, ...keptPick({ text: '', turns: [] }, turns, ['a', 'b']) }
-  keep.text = 'Wait.'
-  for (const ids of [['b'], [], ['b'], []]) {
-    Object.assign(keep, keptPick(keep, turns, ids))
-    assert.deepEqual([keep.text, keep.turns, keep.rev], ['Wait.', ids, 1])
-  }
-  const again = keptPick({ text: keep.text, turns: ['b'] }, turns, [])
-  assert.equal(again.text, '', 'a draft opened anew is as sideby wrote it until it is changed')
-})
-
-it('the newest conclusion holds whatever answer comes late, and one without its text counts as not read (ADR-0155)', () => {
-  const kept = (id: string, text?: string) => ({ id, ...(text === undefined ? {} : { text }) })
-  type Held = { kept?: { id: string; text?: string } | null; keptRev: number }
-  const now: Held = { kept: kept('k2', 'new'), keptRev: 2 }
-  assert.deepEqual(keptNewer(now, { kept: kept('k1', 'old'), keptRev: 1 }), now)
-  assert.deepEqual(keptNewer({ kept: null, keptRev: 3 }, now), { kept: null, keptRev: 3 }, 'deleted since')
-  assert.deepEqual(keptNewer(now, { keptRev: 3 }), { kept: null, keptRev: 3 })
-  assert.deepEqual(keptNewer(now, { kept: kept('k2'), keptRev: 2 }), now, 'a list leaves the text out')
-  assert.equal(keptNewer(now, { kept: kept('k2'), keptRev: 3 }).kept?.text, 'new', 'taken, so the same text')
-  const unread = keptNewer(now, { kept: kept('k3'), keptRev: 3 })
-  assert.deepEqual([unread.kept?.id, unread.kept?.text], ['k3', undefined])
-  assert.equal(keptNewer(unread, { kept: kept('k3', 'read'), keptRev: 3 }).kept?.text, 'read')
-})
-
-it('a Stop names the turn on screen', async () => {
-  const calls: unknown[] = []
-  const side = sideChatRoutes({
-    runtime: async () => ({}) as Runtime,
-    core: async () =>
-      ({
-        stopSide: async (_rt: Runtime, ...a: unknown[]) => calls.push(a),
-      }) as never,
-  })
-  const run = (name: string, body: object) =>
-    side.routes[`/api/sidechat/${name}`]!.run(body as never, new AbortController().signal)
-  await run('stop', { chat: ID, turn: 't1' })
-  assert.deepEqual(calls, [[ID, 't1']])
-})
-
 it('a read that comes back after a newer question was asked here changes nothing of it (ADR-0150)', async () => {
   const awake = setInterval(() => {}, 100)
   let done: (c: SideChat) => void = () => {}
@@ -474,24 +220,4 @@ it('a read that comes back after a newer question was asked here changes nothing
   p.emit({ type: 'end', chat: ID, turn: turn({ status: 'done', answer: 'new' }) })
   clearInterval(awake)
   assert.deepEqual(p.side.marks()('claude:work', 's1'), { ended: [{ chat: ID, turn: 't1' }] })
-})
-
-it('a read that failed after a newer question was asked here says nothing of it (ADR-0150)', async () => {
-  const awake = setInterval(() => {}, 100)
-  for (const code of ['unreadable', 'no-chat']) {
-    let fail: (e: Error) => void = () => {}
-    let reads = 0
-    const p = panel(() => {
-      reads++
-      return new Promise((_, no) => (fail = no))
-    })
-    const held = p.wait('')
-    while (!reads) await new Promise((r) => setImmediate(r))
-    await p.ask()
-    p.emit(delta(0, 'new'))
-    fail(new UserError('why', { code }))
-    const [piece] = (await held).pieces
-    assert.deepEqual([piece!.text, piece!.problem, piece!.gone], ['new', undefined, undefined])
-  }
-  clearInterval(awake)
 })

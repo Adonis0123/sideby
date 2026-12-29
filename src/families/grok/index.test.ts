@@ -4,8 +4,7 @@ import { describe, it } from 'node:test'
 import { diffSnapshots, type FakeHome, snapshot, withFakeHome } from '../../../testing/index.ts'
 import { createRuntime, type Runtime } from '../../runtime.ts'
 import type { Finding } from '../../types.ts'
-import { invocations, seedSkills } from '../shared/skill-test-helpers.ts'
-import { grokFamily, grokPlugin } from './index.ts'
+import { grokPlugin } from './index.ts'
 
 const builtins = [{ plugin: grokPlugin, version: '0.1.0', description: '', defaultEnabled: true }]
 
@@ -27,13 +26,6 @@ async function findings(rt: Runtime, ref: string): Promise<Finding[]> {
 const at = (list: Finding[], item: string) => list.filter((f) => f.item === item)
 
 describe('grok family', () => {
-  it('names the key variable and a one-shot probe', () => {
-    assert.equal(grokFamily.secretVar, 'XAI_API_KEY')
-    assert.deepEqual(grokFamily.probe?.args, ['-p', 'Reply with OK'])
-    assert.deepEqual(grokFamily.probe?.model?.flags, ['-m', '--model'])
-    assert.deepEqual(grokFamily.probe?.model?.args('m-1'), ['--model', 'm-1', '-p', 'Reply with OK'])
-  })
-
   it('creates an account that passes doctor, with copies where Grok forbids links', async () => {
     await withFakeHome(async (h) => {
       await seedMain(h)
@@ -96,6 +88,12 @@ describe('grok family', () => {
       assert.equal((await lstat(h.path('.grok-work/config.toml'))).isFile(), true)
       assert.equal(await readFile(h.path('.grok-work/config.toml'), 'utf8'), 'model = "grok-main"\n')
       assert.equal((await lstat(h.path('.grok-api1/config.toml'))).isSymbolicLink(), true)
+      // I05: a link to any other file is refused too, not accepted as a deliberate other target.
+      const own = h.path('.grok-work/config.toml')
+      await rm(own)
+      await symlink(await h.write('elsewhere.toml', ''), own)
+      const other = at(await findings(rt, 'grok:work'), 'config.toml')[0]
+      assert.deepEqual([other?.code, other?.level], ['symlink-forbidden', 'fail'])
     })
   })
 
@@ -137,28 +135,6 @@ describe('grok family', () => {
       // A signed-out Account is not asked about (spec §3.26) and has no billing line in its log yet.
       const q = await rt.quota(await rt.resolve('grok:work'))
       assert.equal(q.status === 'unavailable' && q.reason, 'no-session')
-    })
-  })
-
-  it('lists the .grok, .agents, .claude and .cursor skills, as /name (ADR-0135)', async () => {
-    await withFakeHome(async (h) => {
-      await seedSkills(h, [
-        ['.grok/skills', 'grok'],
-        ['.agents/skills', 'agents'],
-        ['.claude/skills', 'claude'],
-        ['.cursor/skills', 'cursor'],
-        ['.codex/skills', 'codex'],
-        ['app/.grok/skills', 'repo'],
-        ['app/web/.cursor/skills', 'web'],
-      ])
-      assert.deepEqual(await invocations(h, 'grok'), [
-        '/agents',
-        '/claude',
-        '/cursor',
-        '/grok',
-        '/repo',
-        '/web',
-      ])
     })
   })
 })

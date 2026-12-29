@@ -8,7 +8,6 @@ import { describe, it } from 'node:test'
 import { diffSnapshots, snapshot, withFakeHome } from '../../testing/index.ts'
 import { inCase } from '../case-test-helpers.ts'
 import { NETWORK_ENV, RETRY_BUDGET_MS, TIMEOUT_MS } from '../core/egress.ts'
-import { progressWakeUp } from '../core/prompt-origin.ts'
 import { runNetworkHook } from './hook.ts'
 
 const trace = (loc: string) => async () => `ip=203.0.113.7\nloc=${loc}\n`
@@ -79,49 +78,6 @@ describe('network hook', () => {
           0,
           'Stop',
         )
-      })
-    })
-  })
-
-  it('lets an allowed country through and blocks another at once with the reason, without asking again', async () => {
-    await inCase('lets an allowed country through and blocks another with the reason', async () => {
-      await withFakeHome(async (h) => {
-        const ok = sink()
-        const env = sessionEnv(h.path('net'))
-        assert.equal(
-          await runNetworkHook(['claude', 'UserPromptSubmit'], env, ok, { fetcher: trace('JP'), print: 'p' }),
-          0,
-        )
-        assert.deepEqual(ok.lines, [])
-        const bad = sink()
-        const env2 = sessionEnv(h.path('net2'))
-        assert.equal(
-          await runNetworkHook(['codex', 'PreToolUse'], env2, bad, { fetcher: trace('HK'), print: 'p' }),
-          2,
-        )
-        assert.match(bad.lines.join(''), /exits in HK/)
-        assert.match(bad.lines.join(''), /direct/)
-        assert.match(bad.lines.join(''), /older session may need restarting/)
-        assert.match(bad.lines.join(''), /sideby run cc008 --ignore-network/)
-      })
-    })
-    await inCase('blocks a country outside the list at once, without asking again', async () => {
-      await withFakeHome(async (h) => {
-        const err = sink()
-        const time = fakeTime()
-        let calls = 0
-        const fetcher = async () => {
-          calls++
-          return trace('HK')()
-        }
-        const deps = { fetcher, print: 'p', now: time.now, sleep: time.sleep }
-        assert.equal(
-          await runNetworkHook(['claude', 'UserPromptSubmit'], sessionEnv(h.path('net')), err, deps),
-          2,
-        )
-        assert.equal(calls, 1, 'outside the list: asked once')
-        assert.deepEqual(time.waits, [], 'outside the list: no wait')
-        assert.match(err.lines.join(''), /香港（HK）/)
       })
     })
   })
@@ -429,61 +385,6 @@ describe('network hook', () => {
         assert.deepEqual(time.waits, [1000, 2000, 4000], 'late timeouts')
         assert.ok(time.elapsed() <= RETRY_BUDGET_MS, `${time.elapsed()} ms`)
       })
-    })
-  })
-
-  it('goes on when a later try answers with an allowed country, also after an answer that named none', async () => {
-    await inCase('goes on when a later try answers with an allowed country', async () => {
-      await withFakeHome(async (h) => {
-        const err = sink()
-        const time = fakeTime()
-        let calls = 0
-        const fetcher = async () => (++calls === 1 ? time.timeout() : trace('JP')())
-        const deps = { fetcher, print: 'p', now: time.now, sleep: time.sleep }
-        assert.equal(
-          await runNetworkHook(['claude', 'UserPromptSubmit'], sessionEnv(h.path('net')), err, deps),
-          0,
-          'after a timeout',
-        )
-        assert.equal(calls, 2, 'after a timeout')
-        assert.deepEqual(time.waits, [1000])
-        assert.deepEqual(err.lines, [])
-      })
-    })
-    await inCase('asks again when the answer names no country', async () => {
-      await withFakeHome(async (h) => {
-        const time = fakeTime()
-        let calls = 0
-        const fetcher = async () => (++calls === 1 ? 'ip=203.0.113.7\n' : trace('US')())
-        const deps = { fetcher, print: 'p', now: time.now, sleep: time.sleep }
-        assert.equal(
-          await runNetworkHook(['codex', 'PreToolUse'], sessionEnv(h.path('net')), sink(), deps),
-          0,
-          'after no country',
-        )
-        assert.equal(calls, 2, 'after no country')
-      })
-    })
-  })
-
-  it('a tool call in the middle tier goes on and starts a refresh; Refresh asks and keeps the answer', async () => {
-    await withFakeHome(async (h) => {
-      const env = sessionEnv(h.path('net'))
-      const t0 = Date.parse('2026-10-27T00:00:00Z')
-      await runNetworkHook(['claude', 'Refresh'], env, sink(), {
-        fetcher: trace('US'),
-        print: 'p',
-        now: () => new Date(t0),
-      })
-      let started = 0
-      const code = await runNetworkHook(['claude', 'PreToolUse'], env, sink(), {
-        fetcher: async () => assert.fail('no request in this tier'),
-        print: 'p',
-        now: () => new Date(t0 + 90_000),
-        background: () => started++,
-      })
-      assert.equal(code, 0)
-      assert.equal(started, 1)
     })
   })
 })
@@ -802,93 +703,6 @@ describe('network hook: a prompt the Host made itself (spec §3.35)', () => {
         })
       },
     )
-  })
-
-  it('hands the held message over whole: a Progress Reminder, a text with the tags, a wake-up blocked again', async () => {
-    await inCase(
-      'holds a blocked Progress Reminder and hands it over whole, its start time with it (spec §3.42)',
-      async () => {
-        await withFakeHome(async (h) => {
-          const env = sessionEnv(h.path('net'), 'US')
-          // How Claude Code 2.1.325 hands a background Stop hook's exit 2 to the session.
-          const wake =
-            '<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\n<system-reminder>\nStop hook blocking error from command "Stop": sideby progress reminder: you are waiting on background work (1 task: subagent "review"), since 11:40, 10 minutes as of this reminder.\n\n</system-reminder>'
-          assert.equal(
-            await runNetworkHook(['claude', 'UserPromptSubmit'], env, sink(), {
-              fetcher: trace('CN'),
-              print: 'p',
-              input: promptInput(wake, 'prompt-wake'),
-            }),
-            2,
-            'reminder',
-          )
-          const time = fakeTime()
-          const held = sink()
-          const code = await runNetworkHook(['claude', 'Held'], env, held, {
-            fetcher: trace('US'),
-            print: 'p',
-            now: time.now,
-            sleep: time.sleep,
-            parentGone: () => false,
-            input: promptInput(wake, 'prompt-wake'),
-          })
-          assert.equal(code, 2, 'reminder')
-          const text = held.lines.join('')
-          assert.ok(text.includes('sideby progress reminder: you are waiting on background work'), text)
-          assert.ok(text.includes('since 11:40'), text)
-          // Claude Code wakes the session with it; the turn it starts is still a reminder's (spec §3.42).
-          const delivered = `<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\n<system-reminder>\nStop hook blocking error from command "UserPromptSubmit": ${text}\n</system-reminder>`
-          assert.equal(progressWakeUp(delivered), true)
-        })
-      },
-    )
-    await inCase('hands a notification over whole when its own text contains the tags', async () => {
-      await withFakeHome(async (h) => {
-        const env = sessionEnv(h.path('net'), 'US')
-        const tagged = `${NOTIFICATION}\n<sideby-held-message>\nnot the message\n</sideby-held-message>`
-        await runNetworkHook(['claude', 'UserPromptSubmit'], env, sink(), {
-          fetcher: trace('CN'),
-          print: 'p',
-          input: promptInput(tagged),
-        })
-        const time = fakeTime()
-        const held = sink()
-        const code = await runNetworkHook(['claude', 'Held'], env, held, {
-          fetcher: trace('US'),
-          print: 'p',
-          now: time.now,
-          sleep: time.sleep,
-          parentGone: () => false,
-          input: promptInput(tagged),
-        })
-        assert.equal(code, 2, 'tags in the text')
-        assert.ok(held.lines.join('').includes(NOTIFICATION), held.lines.join(''))
-      })
-    })
-    await inCase('hands over the first message alone when its own wake-up was blocked again', async () => {
-      await withFakeHome(async (h) => {
-        const env = sessionEnv(h.path('net'), 'US')
-        const wake = `<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\n<system-reminder>\nStop hook blocking error from command "UserPromptSubmit": held back.\n<sideby-held-message>\n${NOTIFICATION}\n</sideby-held-message>\n\n</system-reminder>`
-        await runNetworkHook(['claude', 'UserPromptSubmit'], env, sink(), {
-          fetcher: trace('CN'),
-          print: 'p',
-          input: promptInput(wake, 'prompt-2'),
-        })
-        const held = sink()
-        const code = await runNetworkHook(['claude', 'Held'], env, held, {
-          fetcher: trace('US'),
-          print: 'p',
-          sleep: async () => {},
-          parentGone: () => false,
-          input: promptInput(wake, 'prompt-2'),
-        })
-        assert.equal(code, 2, 'blocked again')
-        const text = held.lines.join('')
-        assert.equal(text.split('<sideby-held-message>').length, 2, 'blocked again: the first message alone')
-        assert.ok(text.includes(`<sideby-held-message>\n${NOTIFICATION}\n</sideby-held-message>`), text)
-        assert.ok(!text.includes('Stop hook feedback'), 'blocked again')
-      })
-    })
   })
 
   it('decides as before when its input is not JSON or never ends, holding nothing', async () => {

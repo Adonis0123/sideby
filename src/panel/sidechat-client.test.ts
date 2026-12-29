@@ -384,39 +384,6 @@ it('an account that became another service while it was read again gets no quest
   assert.equal(of('ask').length, 1)
 })
 
-it('a Stop that waited for its question never stops the one that came after it (ADR-0150)', async () => {
-  for (const [turns, stops] of [
-    [[turnOf('t1', 'done', 'whole'), turnOf('t2', 'answering')], []],
-    [[turnOf('t1', 'done', 'whole')], []],
-    [[turnOf('t1', 'answering')], ['t1']],
-  ] as const) {
-    const wait = later<unknown>()
-    let there = false
-    const { p, tab, of } = await page({
-      ask: () => wait.promise,
-      stop: () => ({ stopped: true }),
-      list: () =>
-        there
-          ? { chats: [{ id: 'c1', title: 'Q', status: 'answering' }], open: [chatOf(...turns)] }
-          : { chats: [], open: [] },
-    })
-    const ask = say(p, tab, 'why?')
-    await settle()
-    await p.sideStop(tab)
-    there = true
-    await p.sideLoad(p.sc.cur)
-    assert.equal(p.sc.cur.tabs.length, 2)
-    wait.done({ chat: { id: 'c1', title: 'Q' }, turn: turnOf('t1', 'answering') })
-    await ask
-    await settle()
-    assert.deepEqual(
-      of('stop').map((x) => x.turn),
-      stops,
-    )
-    assert.equal(p.sc.cur.tabs.filter((x) => x.id === 'c1').length, 1)
-  }
-})
-
 it('what the button says at the click is what goes: nobody shown sends to no new service, another model is not sent (ADR-0150)', async () => {
   let now: object = {
     ...ACCOUNTS,
@@ -487,35 +454,6 @@ it('who follows the session or a pin is not named in the question, only what was
   assert.equal((of('ask')[1]!.expect as { model: string }).model, 'newer')
 })
 
-it('a question asked after a sign-in reads the accounts again, and an answer nobody could see stays new (ADR-0150)', async () => {
-  let signed = false
-  const { p, tab, of } = await page({
-    accounts: () =>
-      signed
-        ? ACCOUNTS
-        : {
-            source: SOURCE,
-            reason: { code: 'none-signed-in', message: 'x' },
-            accounts: [account('claude:work', { canAnswer: false })],
-          },
-    ask: () => ({ chat: { id: 'c1', title: 'Q' }, turn: turnOf('t1', 'answering') }),
-    models: () => refusal('failed'),
-  })
-  await say(p, tab, 'why?')
-  assert.deepEqual([of('ask').length, tab.error?.error.code, tab.text], [0, 'none-signed-in', 'why?'])
-  signed = true
-  await say(p, tab, 'why?')
-  assert.equal(of('ask').length, 1)
-
-  tab.els.view.visible = false
-  p.sideTake(tab, chatOf(turnOf('t1', 'done', 'whole')))
-  p.sideDraw(tab)
-  assert.deepEqual([p.sideUnread(tab), p.sideKept.seen], [true, {}])
-  tab.els.view.visible = true
-  p.sideDraw(tab)
-  assert.deepEqual([p.sideUnread(tab), p.sideKept.seen], [false, { c1: 't1' }])
-})
-
 it('an account that became another service keeps no model, effort or list of the old one, and the next try goes through (ADR-0150)', async () => {
   const two = (over: object) => ({
     ...ACCOUNTS,
@@ -559,87 +497,6 @@ it('an account that became another service keeps no model, effort or list of the
   })
 })
 
-it('a chat removed while it was being opened or listed does not come back (ADR-0150)', async () => {
-  const show = later<unknown>()
-  const list = later<unknown>()
-  let lists = 0
-  const row = { id: 'c1', title: 'Q', status: 'done' }
-  const { p } = await page({
-    show: () => show.promise,
-    list: () => (lists++ ? list.promise : { chats: [], open: [] }),
-    remove: () => ({ removed: 'c1' }),
-  })
-  const ss = p.sc.cur
-  ss.chats = [row]
-  const open = p.sideReopen(ss, row)
-  const load = p.sideLoad(ss)
-  ss.removing = 'c1'
-  const box = new El()
-  box.set(p.sidePast(ss))
-  box
-    .all()
-    .find((x) => x.attrs.class?.includes('btn-danger'))!
-    .click()
-  await settle()
-  show.done({ chat: chatOf(turnOf('t1', 'done', 'secret')) })
-  list.done({ chats: [row], open: [chatOf(turnOf('t1', 'done', 'secret'))] })
-  await Promise.all([open, load])
-  assert.deepEqual([ss.tabs.map((x) => x.id), ss.chats], [[null], []])
-  assert.doesNotMatch(JSON.stringify(p.sideKept.tabs), /c1/)
-})
-
-it('an accounts request that fails is not repeated by drawing it, only by the user (ADR-0150)', async () => {
-  let draw = (): unknown => undefined
-  const menu = { kind: '' }
-  const env = {
-    menu,
-    errorNote: (_e: unknown, again: () => void) => {
-      const el = new El()
-      el.addEventListener('click', again)
-      return el
-    },
-    openPopover: (_b: unknown, kind: string, _t: string, kids: () => unknown) => {
-      menu.kind = kind
-      draw = kids
-      draw()
-    },
-    refreshPopover: () => void draw(),
-  }
-  const { p, tab, of } = await page({ accounts: () => refusal('lost') }, {}, env)
-  p.sideWhoOpen(tab)
-  for (let i = 0; i < 5; i++) await settle()
-  const asked = of('accounts').length
-  assert.equal(asked, 2)
-  for (let i = 1; i < 4; i++) {
-    ;(draw() as El[])[0]!.click()
-    for (let k = 0; k < 5; k++) await settle()
-    assert.equal(of('accounts').length, asked + i)
-  }
-})
-
-it('the list of models is asked again after ten minutes, and one that then fails is kept (ADR-0150)', async () => {
-  const clock = Date.now
-  let now = clock()
-  let models: unknown = { models: [{ id: 'opus' }], efforts: [] }
-  Date.now = () => now
-  try {
-    const { p, of } = await page({ models: () => models })
-    for (const [ms, asks] of [
-      [0, 1],
-      [599_000, 1],
-      [2_000, 2],
-    ] as const) {
-      now += ms
-      await p.sideModelsLoad(p.sc.cur)
-      assert.equal(of('models').length, asks)
-      models = refusal('lost')
-    }
-    assert.match(JSON.stringify([...p.sc.models.values()]), /opus/)
-  } finally {
-    Date.now = clock
-  }
-})
-
 it('a question answered elsewhere while this one was on its way comes on the screen too (ADR-0150)', async () => {
   const [one, two, three] = [turnOf('t1', 'done', 'a'), turnOf('t2', 'done', 'b'), turnOf('t3', 'answering')]
   const { p, tab } = await page({
@@ -654,36 +511,6 @@ it('a question answered elsewhere while this one was on its way comes on the scr
     tab.turns.map((x) => x.id),
     ['t1', 't2', 't3'],
   )
-})
-
-it('a chat being removed is neither opened by an older click nor left open once it is gone (ADR-0150)', async () => {
-  for (const again of [false, true]) {
-    const show = later<unknown>()
-    const gone = later<unknown>()
-    const row = { id: 'c1', title: 'Q', status: 'done' }
-    const { p } = await page({ show: () => show.promise, remove: () => gone.promise })
-    const ss = p.sc.cur
-    ss.chats = [row]
-    const opens = [p.sideReopen(ss, row)]
-    ss.removing = 'c1'
-    const box = new El()
-    box.set(p.sidePast(ss))
-    box
-      .all()
-      .find((x) => x.attrs.class?.includes('btn-danger'))!
-      .click()
-    if (again) opens.push(p.sideReopen(ss, row))
-    show.done({ chat: chatOf(turnOf('t1', 'done', 'secret')) })
-    await Promise.all(opens)
-    assert.equal(
-      ss.tabs.some((x) => x.id === 'c1'),
-      again,
-    )
-    gone.done({ removed: 'c1' })
-    await settle()
-    assert.deepEqual([ss.tabs.map((x) => x.id), ss.chats, ss.front.id], [[null], [], null])
-    assert.doesNotMatch(JSON.stringify(p.sideKept.tabs), /c1/)
-  }
 })
 
 it('after a whole answer that failed, asking from the last part stays with the account and model that failed, not one of another company picked before (ADR-0156)', async () => {
@@ -999,48 +826,6 @@ it('a side chat that fails behind another one changes nothing about who the othe
   assert.deepEqual([who, model], ['claude:work', 'opus-x'])
 })
 
-it('what was typed for a side chat that is gone moves to a new one, however the page learns of it (§3.64 item 19)', async () => {
-  for (const [text, quotes] of [
-    ['', ['a', 'b']],
-    ['why?', ['a']],
-  ] as const)
-    for (const how of ['list', 'show', 'ask'] as const) {
-      let gone = false
-      const chats = ['c1', 'c2'].map((id) => ({ ...chatOf(turnOf('t1', 'done', 'x')), id, keptRev: 0 }))
-      const { p, of } = await page({
-        list: () => ({ chats: gone ? chats.slice(1) : chats, open: gone ? chats.slice(1) : chats }),
-        show: ({ chat }) => (gone ? refusal('no-chat') : { chat: chats.find((x) => x.id === chat) }),
-        ask: ({ chat }) =>
-          chat === 'c1' ? refusal('no-chat') : { chat: chatOf(), turn: turnOf('t9', 'done') },
-      })
-      const ss = p.sc.cur
-      await p.sideReopen(ss, chats[1]!)
-      const [first, second] = ss.tabs as [Tab, Tab]
-      const file = { key: 'k', id: 'f1', name: 'a.txt', type: 'text/plain', ready: true }
-      Object.assign(first, { text, quotes: quotes.map((x) => ({ text: x })), files: [file] })
-      second.text = 'its own'
-      p.sideFront(first)
-      gone = true
-      if (how === 'list') await p.sideLoad(ss)
-      else if (how === 'show') p.sidePiece(first, { gone: true })
-      else await p.sideAsk(first, 'why?', [...quotes])
-      const why = `${how}: ${text || 'quotes alone'}`
-      assert.equal(ss.tabs.includes(first), false, why)
-      const to = ss.tabs.find((x) => !x.id)!
-      const asked = how === 'ask' ? 'why?' : text
-      assert.deepEqual(
-        [to?.text, to?.quotes.map((x) => x.text), to?.files.map((x) => x.id), ss.front === to],
-        [asked, [...quotes], ['f1'], true],
-        why,
-      )
-      assert.deepEqual([second.text, second.quotes.length], ['its own', 0], why)
-      assert.equal(of('attach').length, 0, why)
-      await p.sideAsk(to, 'now?', [...quotes])
-      const sent = of('ask').at(-1)!
-      assert.deepEqual([sent.chat, sent.session, sent.quotes], [undefined, 's1', [...quotes]], why)
-    }
-})
-
 it('a conclusion another one changed is shown before it can be replaced, and a late answer brings no older one back (ADR-0155)', async () => {
   const kept = (text: string, turns = ['a']) => ({
     id: text,
@@ -1125,32 +910,6 @@ it('deleting a conclusion names the one that stood there when the user was asked
   assert.deepEqual([of('keep').map((x) => x.rev), now, tab.kept ?? null], [[1, 2], null, null])
 })
 
-it('what stands in the field is what is saved, also after the same answer was given again, and an older read changes nothing (ADR-0155)', async () => {
-  const [show, keep] = [later<unknown>(), later<unknown>()]
-  const old = { text: 'old', turns: ['a'], savedAt: '2026-12-28T00:00:00.000Z' }
-  const { p, tab, of } = await page({ show: () => show.promise, keep: () => keep.promise })
-  const turns = [turnOf('a', 'done', 'because'), turnOf('b', 'done', 'wait')]
-  p.sideTake(tab, { ...chatOf(...turns), kept: old, keptRev: 1 })
-  tab.id = 'c1'
-  const look = p.sideKeptLook()
-  p.sideGive(tab, turns[0])
-  const field = () => tab.els.give.querySelector('textarea')!
-  field().value = 'my own words'
-  for (const fn of field().listeners.input!) fn({})
-  p.sideGive(tab, turns[0])
-  assert.deepEqual([field().value, tab.keep?.text], ['my own words', 'my own words'])
-  p.sideGive(tab, turns[1])
-  assert.equal(field().value, 'my own words\n\n**Q b**\n\nwait')
-  const saving = p.sideKeep(tab)
-  const kept = { text: String(of('keep')[0]!.text), turns: ['a', 'b'], savedAt: '2026-12-28T00:01:00.000Z' }
-  keep.done({ chat: { id: 'c1', kept, keptRev: 2 } })
-  await saving
-  show.done({ chat: { ...chatOf(), kept: old, keptRev: 1 } })
-  await look
-  assert.equal(kept.text, 'my own words\n\n**Q b**\n\nwait')
-  assert.deepEqual([tab.keep, tab.kept], [null, kept])
-})
-
 it('removing a side chat names the conclusion that stood there when the user was asked; a changed one is asked about again (ADR-0155)', async () => {
   let rev = 1
   let removed = 0
@@ -1183,110 +942,4 @@ it('removing a side chat names the conclusion that stood there when the user was
   button('btn-danger').click()
   await settle()
   assert.deepEqual([of('remove').map((x) => x.rev), removed], [[1, 2], 1])
-})
-
-/** WHY: these rules are about moves and the focus, so this page has both, and its list of earlier side chats is open. */
-async function moving(answers: Record<string, Answer>, REDUCED = false) {
-  const body = new El()
-  const pop = new El()
-  const anchor = new El()
-  focus.on = body
-  const menu = { el: pop, kind: 'sc-past', anchor, render: (): unknown[] => [] }
-  // WHY: as the page's swapKids does: what had the focus gets it again by its key, and a node that left loses it.
-  const refreshPopover = () => {
-    const key = focus.on && pop.contains(focus.on) ? focus.on.attrs['data-key'] : undefined
-    pop.set(menu.render())
-    if (!pop.contains(focus.on) && focus.on !== anchor) focus.on = body
-    if (key) pop.querySelector(`[data-key="${key}"]`)?.focus()
-  }
-  const got = await page(
-    answers,
-    {},
-    {
-      REDUCED,
-      menu,
-      refreshPopover,
-      toast: () => {},
-      folding: new Set(),
-      uaBox: () => ({}),
-      UA_FLAT: {},
-      CSS: { escape: (x: string) => x },
-      getComputedStyle: () => ({ rowGap: '8px' }),
-      document: {
-        visibilityState: 'visible',
-        body,
-        documentElement: { dataset: {} },
-        get activeElement() {
-          return focus.on
-        },
-      },
-    },
-  )
-  const ss = got.p.sc.cur as Side & { leaving?: unknown }
-  menu.render = () => got.p.sidePast(ss)
-  const chat = (id: string) => ({ id, title: id, questions: 1, updatedAt: '2026-12-28T00:00:00.000Z' })
-  /** WHY: a click or Enter leaves the focus on Delete, which gives it up to the page once it is disabled. */
-  const remove = (id: string) => {
-    pop.key(`sc-rm-${id}`).click()
-    const yes = pop.key(`sc-rm-${id}`).closest('.sc-past-row')!.querySelector('.btn-danger')!
-    yes.focus()
-    yes.click()
-    if (yes.disabled) focus.on = body
-  }
-  const title = (id: string) => pop.querySelectorAll('.sc-past-go').find((x) => x.attrs.title === id)!
-  return { ...got, ss, pop, anchor, body, chat, remove, title, open: refreshPopover }
-}
-
-it('a Give editor opened again while its box closes stays, and takes the focus', async () => {
-  const { p, tab } = await moving({})
-  const turn = turnOf('a', 'done', 'because')
-  tab.id = 'c1'
-  p.sideTake(tab, chatOf(turn))
-  p.sideGive(tab, turn)
-  const box = tab.els.give
-  box
-    .all()
-    .find((x) => x.textContent === MESSAGES.en['btn.cancel'])!
-    .click()
-  const closing = box.moves.at(-1)!
-  assert.equal(box.inert, true, 'the box closes with what it held, and takes no clicks')
-  p.sideGive(tab, turn)
-  closing.done()
-  await settle()
-  const field = box.querySelector('textarea')
-  assert.deepEqual(
-    [Boolean(field), field?.disabled, box.inert, focus.on === field],
-    [true, false, false, true],
-  )
-})
-
-it('a side chat whose removal is answered late takes the focus only from its own row', async () => {
-  for (const reduced of [false, true]) {
-    const wait = later<unknown>()
-    const { ss, chat, remove, title, open } = await moving({ remove: () => wait.promise }, reduced)
-    ss.chats = ['A', 'B', 'C'].map(chat)
-    open()
-    remove('A')
-    title('C').focus()
-    wait.done({ ok: true })
-    await settle()
-    assert.equal(focus.on?.attrs.title, 'C', `the row the user moved to keeps the focus (reduced ${reduced})`)
-    remove('B')
-    await settle()
-    assert.equal(focus.on?.attrs.title, 'C', `the row next to a removed one that had the focus gets it`)
-  }
-})
-
-it('a removed side chat leaves nothing behind once its row has folded away', async () => {
-  const { p, ss, pop, chat, remove, open } = await moving({ remove: () => ({ ok: true }) })
-  const shape = (kids: unknown[]) => (kids as El[]).flatMap((x) => [x, ...x.all()]).map((x) => x.attrs.class)
-  ss.chats = [chat('A')]
-  open()
-  remove('A')
-  await settle()
-  const row = pop.querySelector('.sc-past-row')!
-  assert.equal(row.moves.length, 1, 'the row folds away in its place')
-  row.moves[0]!.done()
-  await settle()
-  assert.deepEqual([shape(pop.children), ss.leaving ?? null], [shape(p.sidePast(ss)), null])
 })

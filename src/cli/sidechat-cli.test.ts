@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict'
-import { writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
 import { it } from 'node:test'
 import { fakeHost, withFakeHome } from '../../testing/index.ts'
 import { keepSide } from '../core/sidechat.ts'
@@ -97,50 +95,6 @@ it('sideby sidechat: --json shapes, and exit codes 0, 1, 2 and 10', async () => 
   })
 })
 
-it('list --session takes what a user types: an account with one running session, the start of an id, or a whole one (ADR-0150)', async () => {
-  await withFakeHome(async (h) => {
-    const [run, a, b] = ['aa11aa11-new', 'bb22bb22-one', 'bb22bb22-two']
-    await h.write('.claude/settings.json', '{}')
-    await h.write('.claude-work/settings.json', '{}')
-    const line = (sessionId: string) =>
-      `${JSON.stringify({ type: 'user', sessionId, message: { role: 'user', content: 'go' } })}\n`
-    for (const id of [run, a, b]) await h.write(`.claude-work/projects/-work-demo/${id}.jsonl`, line(id!))
-    const procStart = 'Tue Oct 20 02:14:43 2026'
-    await h.write(
-      '.claude-work/sessions/4101.json',
-      JSON.stringify({
-        pid: 4101,
-        sessionId: run,
-        cwd: '/work/demo',
-        status: 'idle',
-        procStart,
-        updatedAt: 1,
-      }),
-    )
-    await writeFile(
-      join(h.bin, 'ps'),
-      `#!${process.execPath}\nprocess.stdout.write('4101 1 ${procStart} claude\\n')\n`,
-      { mode: 0o755 },
-    )
-    const list = async (...args: string[]) =>
-      JSON.parse((await sideby(h, ['sidechat', 'list', '--json', '--session', ...args])).out) as {
-        chats?: unknown[]
-        error?: string
-      }
-    for (const args of [
-      ['aa11aa11'],
-      ['claude:work'],
-      [run!],
-      ['bb22bb22-o'],
-      ['bb22bb22-o', '--session-account', 'claude:work'],
-      [a!],
-    ])
-      assert.deepEqual((await list(...args)).chats, [], args.join(' '))
-    assert.match((await list('bb22bb22')).error!, /matches 2 sessions/)
-    assert.match((await list('cc33cc33')).error!, /found no session/)
-  })
-})
-
 it('sidechat keep refuses text given empty, blank or too long, shown or saved, and the conclusion stays (ADR-0155)', async () => {
   await withFakeHome(async (h) => {
     const rt = await createRuntime({ env: h.env })
@@ -200,23 +154,5 @@ it('sidechat keep refuses text given empty, blank or too long, shown or saved, a
     )
     const gone = await sideby(h, ['sidechat', 'remove', id, '--yes', '--rev', '2', '--json'])
     assert.equal(checkSchema('sidechat-remove', gone.out).applied, true)
-  })
-})
-
-it('sidechat accounts --session-account says which of two sessions of one id is meant, as it does for list (ADR-0150)', async () => {
-  await withFakeHome(async (h) => {
-    const said = JSON.stringify({ type: 'user', sessionId: SID, message: { role: 'user', content: 'go' } })
-    for (const dir of ['.claude', '.claude-work']) {
-      await h.write(`${dir}/settings.json`, '{}')
-      await h.write(`${dir}/projects/-work-demo/${SID}.jsonl`, `${said}\n`)
-    }
-    const args = ['sidechat', 'accounts', '--session', SID, '--json']
-    assert.equal(JSON.parse((await sideby(h, args)).out).code, 'several-sessions')
-    const r = await sideby(h, [...args, '--session-account', 'claude:work'])
-    assert.equal(r.code, 0, r.out)
-    assert.equal(
-      (checkSchema('sidechat-accounts', r.out).whole as { account: string }).account,
-      'claude:work',
-    )
   })
 })

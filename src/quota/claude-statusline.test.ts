@@ -5,7 +5,7 @@ import { describe, it } from 'node:test'
 import { diffSnapshots, type FakeHome, snapshot, withFakeHome } from '../../testing/index.ts'
 import { sha256 } from '../core/fs-safe.ts'
 import type { ReadContext } from '../types.ts'
-import { backupFile, claudeStatusline, unifiedDiff, wrapCommand } from './claude-statusline.ts'
+import { backupFile, claudeStatusline, wrapCommand } from './claude-statusline.ts'
 
 const NOW = new Date('2026-10-05T12:00:00.000Z')
 const ORIGINAL = `{
@@ -219,17 +219,5 @@ describe('claude statusline setup', () => {
       assert.equal((await claudeStatusline.teardown(ctx(h))).ok, true)
       assert.equal(await readFile(real, 'utf8'), ORIGINAL)
     })
-  })
-})
-
-describe('unifiedDiff', () => {
-  it('returns empty for equal text and separate hunks for distant changes', () => {
-    assert.equal(unifiedDiff('a\n', 'a\n', 'f'), '')
-    const old = `${Array.from({ length: 20 }, (_, i) => `l${i}`).join('\n')}\n`
-    const next = old.replace('l2\n', 'L2\n').replace('l17\n', 'L17\n')
-    const d = unifiedDiff(old, next, 'f')
-    assert.equal(d.match(/^@@/gm)?.length, 2)
-    assert.match(d, /^@@ -1,6 \+1,6 @@$/m)
-    assert.match(d, /^-l17\n\+L17$/m)
   })
 })

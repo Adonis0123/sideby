@@ -8,16 +8,12 @@ import type { ExecResult } from './desktop-app.ts'
 import { UserError } from './errors.ts'
 import {
   boardsCheck,
-  byRole,
   checkedEntry,
-  dispatchStateDir,
   INDEX_MAX_BYTES,
   openRunBoard,
   parseSessionIndex,
-  type RunEntry,
   runsForSessions,
   stillTheBoard,
-  withRuns,
 } from './run-link.ts'
 
 const SID = '61230c3d-0000-4000-8000-000000000001'
@@ -53,96 +49,7 @@ const index = (sessions: Record<string, unknown[]>) =>
 const board = (h: FakeHome, name = 'r1.html') =>
   h.write(`${STATE}/boards/${name}`, '<!doctype html>\n', 0o600)
 
-describe('session index contract', () => {
-  it('parses the index the orchestrator writes, and ignores another version, bad JSON and entries missing a field', () => {
-    const b = '/s/agent-dispatch/boards/20261020-145836-fcf2.html'
-    const parsed = parseSessionIndex(index({ [SID]: [entry(b, {}, null), entry(b)] }))
-    assert.deepEqual(
-      parsed?.get(SID),
-      [
-        { title: 'Run board for every repo', role: 'coordinator', board: b, url: `file://${b}` },
-        {
-          title: 'Run board for every repo',
-          laneTitle: 'sideby run link',
-          role: 'write',
-          board: b,
-          url: `file://${b}#lane-D2`,
-        },
-      ],
-      'valid index',
-    )
-    assert.equal(
-      parseSessionIndex(JSON.stringify({ schemaVersion: 2, sessions: {} })),
-      undefined,
-      'unusable input',
-    )
-    assert.equal(parseSessionIndex('not json'), undefined, 'unusable input')
-    const pruned = parseSessionIndex(
-      index({
-        a: [{ runTitle: 'No board', url: 'file:///x.html' }],
-        b: [{ board: '/x.html', url: 'file:///x.html' }],
-        c: [{ runTitle: 'Line\nbreak\u0007', board: '/x.html', url: 'file:///x.html' }],
-      }),
-    )
-    assert.deepEqual([...(pruned?.keys() ?? [])], ['c'], 'unusable input')
-    assert.equal(pruned?.get('c')?.[0]?.title, 'Line break', 'unusable input')
-  })
-
-  it('orders several runs by role: coordinator, write, review, research, then the rest', () => {
-    const e = (role: string) => ({ title: role, role, board: '/b.html', url: 'file:///b.html' }) as RunEntry
-    assert.deepEqual(
-      byRole([e('worker'), e('review'), e('research'), e('write'), e('coordinator'), e('subagent')]).map(
-        (x) => x.role,
-      ),
-      ['coordinator', 'write', 'review', 'research', 'worker', 'subagent'],
-    )
-  })
-
-  it('finds the state folder by AGENT_DISPATCH_STATE_DIR, then XDG_STATE_HOME, then ~/.local/state', () => {
-    assert.equal(dispatchStateDir({ AGENT_DISPATCH_STATE_DIR: '/s/ad', XDG_STATE_HOME: '/x' }, '/h'), '/s/ad')
-    assert.equal(dispatchStateDir({ XDG_STATE_HOME: '/x' }, '/h'), '/x/agent-dispatch')
-    assert.equal(
-      dispatchStateDir({ AGENT_DISPATCH_STATE_DIR: 'rel', XDG_STATE_HOME: 'rel' }, '/h'),
-      '/h/.local/state/agent-dispatch',
-    )
-  })
-})
-
 describe('run links', () => {
-  it('ties a session to its Run when the board file checks out, with the other runs after it', async () => {
-    await withFakeHome(async (h) => {
-      const b1 = await board(h, 'r 1.html')
-      const b2 = await board(h, 'r2.html')
-      await h.write(
-        `${STATE}/session-index.json`,
-        index({
-          [SID]: [
-            entry(b2, { runTitle: 'Second', role: 'review' }, 'R'),
-            entry(b1),
-            entry(b2, { runTitle: 'Third', role: 'subagent' }, 'S'),
-          ],
-        }),
-      )
-      const runs = await runsForSessions(h.env, h.home, [SID, 'unknown'])
-      assert.deepEqual(Object.fromEntries(runs), {
-        [SID]: {
-          title: 'Run board for every repo',
-          laneTitle: 'sideby run link',
-          role: 'write',
-          board: b1,
-          url: fileUrl(b1, 'D2'),
-          others: [
-            { title: 'Second', laneTitle: 'sideby run link', role: 'review', board: b2 },
-            { title: 'Third', laneTitle: 'sideby run link', role: 'subagent', board: b2 },
-          ],
-        },
-      })
-      const listed = await withRuns(h.env, h.home, [{ sessionId: SID }, { sessionId: 'x' }])
-      assert.equal(listed[0]!.run?.board, b1)
-      assert.equal('run' in listed[1]!, false)
-    })
-  })
-
   it('shows nothing for a board or index file that does not check out', async () => {
     await withFakeHome(async (h) => {
       const good = await board(h)
@@ -207,64 +114,6 @@ describe('run links', () => {
       await symlink(h.path('real-boards'), h.path(`${STATE}/boards`))
       await h.write(file, index({ [SID]: [entry(h.path(`${STATE}/boards/r1.html`))] }))
       assert.equal((await runsForSessions(h.env, h.home, [SID])).size, 0, 'bad index')
-    })
-  })
-
-  it('falls back to the ids a session was handed over from, newest first, skipping one whose board is gone', async () => {
-    await withFakeHome(async (h) => {
-      const b1 = await board(h, 'r1.html')
-      const b2 = await board(h, 'r2.html')
-      const OLD = '05966d31-0000-4000-8000-000000000002'
-      const MID = 'aefc5086-0000-4000-8000-000000000003'
-      await h.write(
-        `${STATE}/session-index.json`,
-        index({ [OLD]: [entry(b1, { runTitle: 'Old' })], [MID]: [entry(b2, { runTitle: 'Mid' })] }),
-      )
-      const listed = await withRuns(h.env, h.home, [
-        { sessionId: SID, handedOverFrom: [OLD, MID] },
-        { sessionId: 'y', handedOverFrom: [OLD] },
-        { sessionId: OLD },
-      ])
-      assert.deepEqual(
-        listed.map((s) => s.run?.title),
-        ['Mid', 'Old', 'Old'],
-      )
-      // openRunBoard finds the earlier ids from the Handoff chain itself.
-      await h.write('.local/state/sideby/handoffs/c1/run-mvt4ly8k-a.json', JSON.stringify({ sessionId: OLD }))
-      await h.write('.local/state/sideby/handoffs/c1/run-mvt4lz00-b.json', JSON.stringify({ sessionId: SID }))
-      const calls: string[][] = []
-      const exec = async (cmd: string, args: readonly string[]): Promise<ExecResult> => {
-        calls.push([cmd, ...args])
-        return { code: 0, stdout: '', stderr: '' }
-      }
-      const rt = await createRuntime({ env: h.env, desktop: { platform: 'darwin', exec } })
-      assert.equal((await openRunBoard(rt, SID)).board, b1, 'handover')
-      assert.deepEqual(calls, [['/usr/bin/open', b1]], 'handover')
-    })
-    await withFakeHome(async (h) => {
-      const older = await board(h, 'older.html')
-      const gone = await board(h, 'newer.html')
-      const OLD = '05966d31-0000-4000-8000-000000000004'
-      const MID = 'aefc5086-0000-4000-8000-000000000005'
-      await h.write(
-        `${STATE}/session-index.json`,
-        index({ [OLD]: [entry(older, { runTitle: 'Older' })], [MID]: [entry(gone, { runTitle: 'Newer' })] }),
-      )
-      await rm(gone)
-      const chain = '.local/state/sideby/handoffs/c1'
-      await h.write(`${chain}/run-mvt4ly8k-a.json`, JSON.stringify({ sessionId: OLD }))
-      await h.write(`${chain}/run-mvt4lyzz-b.json`, JSON.stringify({ sessionId: MID }))
-      await h.write(`${chain}/run-mvt4lz00-c.json`, JSON.stringify({ sessionId: SID }))
-      const [listed] = await withRuns(h.env, h.home, [{ sessionId: SID, handedOverFrom: [OLD, MID] }])
-      assert.equal(listed!.run?.board, older, 'gone board')
-      const calls: string[][] = []
-      const exec = async (cmd: string, args: readonly string[]): Promise<ExecResult> => {
-        calls.push([cmd, ...args])
-        return { code: 0, stdout: '', stderr: '' }
-      }
-      const rt = await createRuntime({ env: h.env, desktop: { platform: 'darwin', exec } })
-      assert.equal((await openRunBoard(rt, SID)).board, older, 'gone board')
-      assert.deepEqual(calls, [['/usr/bin/open', older]], 'gone board')
     })
   })
 

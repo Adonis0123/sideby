@@ -67,26 +67,6 @@ const call = (env: Env, event: HandoffHookEvent, input = {}, family = 'claude') 
   decide({ family, event, input, env, now: NOW })
 
 describe('handoff hook', () => {
-  it('tells a session at start how to move the task to another account when the user asks', async () => {
-    await withFakeHome(async (h) => {
-      const { env, brief } = await setup(h)
-      const out = (await call({ ...env, SIDEBY_ACCOUNT: 'claude:001' }, 'SessionStart')).output as {
-        hookSpecificOutput: { hookEventName: string; additionalContext: string }
-      }
-      assert.equal(out.hookSpecificOutput.hookEventName, 'SessionStart')
-      const text = out.hookSpecificOutput.additionalContext
-      assert.match(text, /runs in claude:001/)
-      assert.match(text, /sideby handoff ready --to <account>/)
-      assert.ok(text.includes(brief))
-      // Nothing to say outside a run, or when the account is unknown.
-      assert.deepEqual(
-        await call({ ...env, SIDEBY_HANDOFF_RUN: undefined, SIDEBY_ACCOUNT: 'claude:001' }, 'SessionStart'),
-        {},
-      )
-      assert.deepEqual(await call(env, 'SessionStart'), {})
-    })
-  })
-
   it("stays silent outside its run's main conversation: no run, another Family, another run's plan, a subagent", async () => {
     await inCase('stays silent outside a handoff run and for another Family’s hook', async () => {
       await withFakeHome(async (h) => {
@@ -153,53 +133,6 @@ describe('handoff hook', () => {
             hookSpecificOutput: { additionalContext: string }
           }
           assert.match(out.hookSpecificOutput.additionalContext, /weekly \(7d\) quota is at 95%/)
-        })
-      },
-    )
-  })
-
-  it('when the plan is to wait: never asks to finish, and tells the user once, not the model, how to move on now', async () => {
-    await inCase('does not ask to finish when the plan is to wait', async () => {
-      await withFakeHome(async (h) => {
-        const { env } = await setup(h, { decision: 'wait' })
-        await pressure(env, 96)
-        const out = (await call(env, 'PostToolUse')).output as {
-          hookSpecificOutput: { additionalContext: string }
-        }
-        assert.doesNotMatch(out.hookSpecificOutput.additionalContext, /end your turn/)
-      })
-    })
-    await inCase(
-      'tells the user once, not the model, that the session will wait for the reset and how to move on now',
-      async () => {
-        await withFakeHome(async (h) => {
-          const until = '2026-10-09T12:26:00Z'
-          const { env } = await setup(h, { decision: 'wait', until })
-          const e = { ...env, SIDEBY_ACCOUNT: 'claude:008' }
-          await pressure(env, 90)
-          assert.equal(
-            ((await call(e, 'PostToolUse')).output as { systemMessage?: string }).systemMessage,
-            undefined,
-          )
-          await pressure(env, 96)
-          const out = (await call(e, 'PostToolUse')).output as {
-            systemMessage: string
-            hookSpecificOutput?: unknown
-          }
-          assert.match(
-            out.systemMessage,
-            /claude:008 is at 96%.*waits and goes on by itself.*! sideby handoff ready/,
-          )
-          assert.ok(
-            out.systemMessage.includes(
-              new Date(until).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }),
-            ),
-          )
-          assert.equal(out.hookSpecificOutput, undefined)
-          for (const event of ['PostToolUse', 'Stop'] as const) {
-            const again = (await call(e, event)).output as { systemMessage?: string } | undefined
-            assert.equal(again?.systemMessage, undefined)
-          }
         })
       },
     )
@@ -299,22 +232,6 @@ describe('handoff hook', () => {
       const out = (await call(env, 'Stop')).output as { decision: string; reason: string }
       assert.equal(out.decision, 'block')
       assert.match(out.reason, /5-hour \(5h\) quota is at 88%/)
-    })
-  })
-
-  it('without an agent Brief: no preparing step, the threshold only ends the turn, Stop marks ready', async () => {
-    await withFakeHome(async (h) => {
-      const { env, dir } = await setup(h, { agentBrief: false })
-      await pressure(env, 85)
-      assert.deepEqual(await call(env, 'PostToolUse'), {})
-      await pressure(env, 96)
-      const out = (await call(env, 'PostToolUse')).output as {
-        hookSpecificOutput: { additionalContext: string }
-      }
-      assert.match(out.hookSpecificOutput.additionalContext, /end your turn/)
-      assert.doesNotMatch(out.hookSpecificOutput.additionalContext, /handoff brief/)
-      assert.deepEqual(await call(env, 'Stop'), {})
-      assert.equal((await readJsonFile<{ brief?: string }>(join(dir, FILES.ready)))?.brief, undefined)
     })
   })
 

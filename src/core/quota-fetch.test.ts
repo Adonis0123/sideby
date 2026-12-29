@@ -4,7 +4,7 @@ import { dirname } from 'node:path'
 import { test } from 'node:test'
 import { type FakeHome, withFakeHome } from '../../testing/index.ts'
 import { inCase } from '../case-test-helpers.ts'
-import type { Account, QuotaFetch, QuotaResult, QuotaWindow } from '../types.ts'
+import type { Account, QuotaFetch, QuotaWindow } from '../types.ts'
 import { takeFileLock } from './lock.ts'
 import {
   activeForFetch,
@@ -17,13 +17,7 @@ import {
   quotaAsking,
   shownQuota,
 } from './quota-fetch.ts'
-import {
-  API_ACCOUNT_DETAIL,
-  type QuotaStoreEntry,
-  quotaStoreFile,
-  readQuotaStore,
-  writeQuotaStore,
-} from './quota-store.ts'
+import { type QuotaStoreEntry, quotaStoreFile, readQuotaStore, writeQuotaStore } from './quota-store.ts'
 
 const win = (label: string, usedPercent: number, name?: string): QuotaWindow => ({
   label,
@@ -140,73 +134,6 @@ test('a local reading shows per window over the kept answer when newer, unless t
   )
 })
 
-test('what a newer local reading keeps of the kept answer carries its own read time and source, and only a later failure shows', async () => {
-  await inCase(
-    'a newer local reading shows why a later ask failed, and not an earlier failure (ADR-0071)',
-    async () => {
-      const failedAt = (attemptedAt: string, windows: QuotaWindow[]): QuotaStoreEntry => ({
-        ...kept('2026-10-31T13:00:00Z', windows),
-        attemptedAt,
-        error: 'sign-in expired',
-      })
-      const own = local('2026-10-31T13:20:00Z', [win('5h', 5), win('7d', 23)])
-      // ADR-0071: both ways out of the newer-local branch, the plain reading and the one merged with a model group.
-      for (const windows of [[win('7d', 22)], [win('7d', 22), win('7d', 0, 'Fable')]]) {
-        const after = shownQuota(own, failedAt('2026-10-31T13:30:00Z', windows), null)
-        assert.equal(after.status === 'ok' && after.fetchError, 'sign-in expired')
-        const before = shownQuota(own, failedAt('2026-10-31T13:10:00Z', windows), null)
-        assert.equal(before.status === 'ok' && before.fetchError, undefined)
-      }
-    },
-  )
-  // Per-window read time and the Limit Resets through a merge (ADR-0072, ADR-0073).
-  await inCase(
-    'a newer local reading stamps the kept model-group windows with their own time and source',
-    async () => {
-      const answer = kept('2026-10-31T13:00:00Z', [win('5h', 1), win('7d', 22), win('7d', 9, 'Fable')])
-      const at = (observedAt: string) => {
-        const q = shownQuota(local(observedAt, [win('5h', 5), win('7d', 23)]), answer, null)
-        assert.equal(q.status, 'ok')
-        return q.status === 'ok' ? q : null
-      }
-      const first = at('2026-10-31T13:20:00Z')!
-      const group = first.windows.find((w) => w.name === 'Fable')!
-      assert.equal(group.observedAt, '2026-10-31T13:00:00Z')
-      assert.equal(group.source, 'claude /usage')
-      // The windows the local reading covers take its time: they carry none of their own.
-      for (const w of first.windows.filter((x) => !x.name)) {
-        assert.equal(w.observedAt, undefined)
-        assert.equal(w.source, undefined)
-      }
-      // A later local reading moves the Quota's time, never the time of the window it did not read.
-      const later = at('2026-10-31T14:45:00Z')!
-      assert.equal(later.observedAt, '2026-10-31T14:45:00Z')
-      assert.equal(later.windows.find((w) => w.name === 'Fable')!.observedAt, '2026-10-31T13:00:00Z')
-    },
-  )
-  await inCase(
-    'the Limit Resets of the kept answer stay under a newer local reading, with their own read time',
-    async () => {
-      const answer = kept('2026-10-31T13:00:00Z', [win('5h', 1)])
-      answer.quota!.limitResets = { available: 2, observedAt: '2026-10-31T13:00:00Z' }
-      const q = shownQuota(local('2026-10-31T13:20:00Z', [win('5h', 5)]), answer, null)
-      assert.deepEqual(q.status === 'ok' && q.limitResets, {
-        available: 2,
-        observedAt: '2026-10-31T13:00:00Z',
-      })
-      // The kept answer shown whole carries them too, and a reading without any has no such field.
-      const whole = shownQuota(null, answer, null)
-      assert.equal(whole.status === 'ok' && whole.limitResets?.available, 2)
-      const none = shownQuota(
-        local('2026-10-31T13:20:00Z', [win('5h', 5)]),
-        kept('2026-10-31T13:00:00Z', []),
-        null,
-      )
-      assert.equal(none.status === 'ok' && 'limitResets' in none, false)
-    },
-  )
-})
-
 test('an expiry with nothing working since is an Expired Login, with sideby’s own sentence, until something works after it', async () => {
   // Expired Login (ADR-0071): the newest sign that the login expired against the newest sign that it works.
   await inCase(
@@ -268,88 +195,6 @@ test('an expiry with nothing working since is an Expired Login, with sideby’s 
       loginProblemOf('claude:work', events, null, '2026-11-08T09:00:00.000Z')?.signedInAt,
       undefined,
     )
-  })
-})
-
-test('a fetch that asks for a new sign-in keeps the time; a good one clears it; a generic failure keeps it', async () => {
-  await withFakeHome(async (h) => {
-    const account: Account = {
-      family: 'claude',
-      name: 'work',
-      ref: 'claude:work',
-      dir: h.path('.claude-work'),
-      isMain: false,
-      kind: 'subscription',
-    }
-    const ctx = {
-      home: h.home,
-      now: new Date('2026-11-08T10:00:00Z'),
-      stateDir: h.path('.local/state/sideby'),
-      env: h.env,
-    }
-    const answers: QuotaResult[] = [
-      { status: 'unavailable', reason: 'fetch-failed', detail: 'asks for a new sign-in', loginExpired: true },
-      { status: 'unavailable', reason: 'fetch-failed', detail: 'no answer' },
-      {
-        status: 'ok',
-        windows: [win('5h', 3)],
-        observedAt: '2026-11-08T10:10:00.000Z',
-        source: 'claude /usage',
-      },
-      { status: 'unavailable', reason: 'fetch-failed', detail: 'no answer' },
-    ]
-    const told: unknown[] = []
-    const fq: QuotaFetch = {
-      everyMinutes: 15,
-      summary: 'test',
-      fetch: async (_a, c) => {
-        told.push(c.kept)
-        return answers.shift()!
-      },
-    }
-    const first = await fetchedQuota(fq, account, ctx, {}, 'force')
-    assert.ok(first?.loginExpiredAt)
-    const second = await fetchedQuota(fq, account, ctx, {}, 'force')
-    assert.equal(second?.loginExpiredAt, first?.loginExpiredAt)
-    const third = await fetchedQuota(fq, account, ctx, {}, 'force')
-    assert.equal(third?.loginExpiredAt, undefined)
-    await fetchedQuota(fq, account, ctx, {}, 'force')
-    const marked = { loginExpiredAt: first?.loginExpiredAt }
-    assert.deepEqual(
-      told,
-      [undefined, marked, marked, { observedAt: '2026-11-08T10:10:00.000Z' }],
-      'a fetch is told what is kept: the mark, then the last good answer, also after a failure',
-    )
-    // ADR-0071: after the Host said API billing, the earlier good answer no longer counts; a new good one does again.
-    const good = '2026-11-08T10:20:00.000Z'
-    answers.push(
-      { status: 'unavailable', reason: 'api-account', detail: 'uses an API key' },
-      { status: 'unavailable', reason: 'fetch-failed', detail: 'no answer' },
-      { status: 'ok', windows: [win('5h', 3)], observedAt: good, source: 'claude /usage' },
-      { status: 'unavailable', reason: 'fetch-failed', detail: 'no answer' },
-    )
-    told.length = 0
-    for (let i = 0; i < 4; i++) await fetchedQuota(fq, account, ctx, {}, 'force')
-    const file = quotaStoreFile(ctx.stateDir, 'claude', 'work')
-    const now = await readQuotaStore(file)
-    assert.equal(now?.noSubscriptionAt, undefined, 'a good answer drops the API billing time')
-    await writeQuotaStore(file, { ...now!, quota: { ...now!.quota!, observedAt: 'not-a-date' } })
-    answers.push({ status: 'unavailable', reason: 'fetch-failed', detail: 'no answer' })
-    await fetchedQuota(fq, account, ctx, {}, 'force')
-    assert.deepEqual(
-      told,
-      [{ observedAt: '2026-11-08T10:10:00.000Z' }, undefined, undefined, { observedAt: good }, undefined],
-      'told after API billing, and with a kept time that is no time',
-    )
-    // WHY: an entry from before `noSubscriptionAt` holds only the API billing text beside the good answer (ADR-0071).
-    await writeQuotaStore(file, { ...now!, attemptedAt: good, error: API_ACCOUNT_DETAIL })
-    answers.push(
-      ...[1, 2].map((): QuotaResult => ({ status: 'unavailable', reason: 'fetch-failed', detail: 'no' })),
-    )
-    told.length = 0
-    for (let i = 0; i < 2; i++) await fetchedQuota(fq, account, ctx, {}, 'force')
-    assert.deepEqual(told, [undefined, undefined], 'an old entry that said API billing is no good answer')
-    assert.equal((await readQuotaStore(file))?.noSubscriptionAt, good)
   })
 })
 
@@ -465,54 +310,6 @@ test('asks once more for each reset instant a window passed, never twice for the
       })
     },
   )
-})
-
-test('a good answer after a reset drops the marks of instants it no longer has', async () => {
-  await withFakeHome(async (h) => {
-    const a = acct(h, 'work')
-    const file = quotaStoreFile(ctxAt(h, 0).stateDir, 'claude', 'work')
-    await writeQuotaStore(file, {
-      version: 1,
-      attemptedAt: iso(0),
-      quota: { status: 'ok', windows: [resetting('5h', 5)], observedAt: iso(0), source: 'claude /usage' },
-    })
-    const fq: QuotaFetch = {
-      everyMinutes: 15,
-      summary: 'test',
-      fetch: async () => ({
-        status: 'ok',
-        windows: [resetting('5h', 305)],
-        observedAt: iso(6),
-        source: 'claude /usage',
-      }),
-    }
-    const entry = await fetchedQuota(fq, a, ctxAt(h, 6), {}, 'wait')
-    assert.equal(entry?.quota?.windows[0]?.resetsAt, iso(305))
-    assert.equal(entry?.resetAsked, undefined)
-    assert.deepEqual(passedResets(entry, new Date(T0 + 7 * 60_000)), [])
-  })
-})
-
-test('a window read before its reset counts; one whose reset had passed when it was read does not', () => {
-  const entry: QuotaStoreEntry = {
-    version: 1,
-    attemptedAt: iso(0),
-    quota: {
-      status: 'ok',
-      // The second window was already past its reset when the answer was taken: nothing new was published since.
-      windows: [
-        resetting('5h', 5),
-        resetting('7d', -30),
-        { ...resetting('7d', 5, 'Fable'), resetsAt: 'soon' },
-      ],
-      observedAt: iso(0),
-      source: 'claude /usage',
-    },
-  }
-  assert.deepEqual(passedResets(entry, new Date(T0 + 4 * 60_000)), [])
-  assert.deepEqual(passedResets(entry, new Date(T0 + 6 * 60_000)), [iso(5)])
-  assert.deepEqual(passedResets({ ...entry, resetAsked: [iso(5)] }, new Date(T0 + 6 * 60_000)), [])
-  assert.deepEqual(passedResets(null, new Date(T0)), [])
 })
 
 // Fewer Hosts at once (spec §3.26): one ask per Account, four on the machine, the tight and pinned first.

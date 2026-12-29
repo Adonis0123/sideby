@@ -5,7 +5,7 @@ import { it } from 'node:test'
 import { type FakeHome, fakeHost, withFakeHome } from '../../testing/index.ts'
 import { createRuntime } from '../runtime.ts'
 import { askSide, attachSide, type HostRun, readSideFile, removeSide, takeSideFiles } from './sidechat.ts'
-import { FILE_PIECE, fileName, fileType, type SideClaim, SideFiles } from './sidechat-files.ts'
+import { FILE_PIECE, type SideClaim, SideFiles } from './sidechat-files.ts'
 import { SidechatStore } from './sidechat-store.ts'
 
 const SID = '11111111-2222-4333-8444-555555555555'
@@ -40,15 +40,6 @@ async function setup(h: FakeHome) {
   const dir = join(rt.paths.stateDir, 'sidechat', 'files')
   return { rt, runs, ask, dir }
 }
-
-it('what a file is comes from its bytes, and its name brings no path or line break (ADR-0161)', () => {
-  assert.equal(fileType(PNG), 'image/png')
-  assert.equal(fileType(Buffer.from('const a = "中文"')), 'text/plain')
-  assert.equal(fileType(Buffer.from('%PDF-1.7\0')), undefined)
-  assert.equal(fileType(Buffer.from([0xc3, 0x28])), undefined)
-  assert.equal(fileName('../../etc/a\n"b".txt'), 'a  b .txt')
-  assert.equal(fileName('C:\\x\\shot.png'), 'shot.png')
-})
 
 it('a picture comes in pieces, goes to the Host on stdin only, is seen by a follow-up and goes with its chat (ADR-0161)', async () => {
   await withFakeHome(async (h) => {

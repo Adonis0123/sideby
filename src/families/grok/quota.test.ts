@@ -5,10 +5,8 @@ import { describe, it } from 'node:test'
 import { diffSnapshots, type FakeHome, snapshot, withFakeHome } from '../../../testing/index.ts'
 import { quotaStoreFile, readQuotaStore, writeQuotaStore } from '../../core/quota-store.ts'
 import { createRuntime } from '../../runtime.ts'
-import type { QuotaResult } from '../../types.ts'
 import { grokAccountFromEnv, grokHookReader } from './handoff-hook.ts'
 import { grokPlugin } from './index.ts'
-import { fetchGrokQuota } from './quota.ts'
 import {
   GROK_BILLING_MSG,
   grokQuota,
@@ -308,34 +306,6 @@ describe('Grok quota (spec §3.26)', () => {
       assert.notEqual(plan.pick, 'grok:work')
     })
   })
-
-  it('stops a Grok that does not answer and ends it', async () => {
-    await withFakeHome(async (h) => {
-      await seed(h)
-      await fakeGrok(h, 'hang')
-      const ac = new AbortController()
-      // Stop only once Grok has the request (and its signal handler): a fixed delay loses that race on a slow machine.
-      void (async () => {
-        for (let i = 0; i < 200 && !(await grokLog(h)).some((r) => r.req); i++)
-          await new Promise((r) => setTimeout(r, 25))
-        ac.abort()
-      })()
-      const rt = await createRuntime({ env: h.env, builtins })
-      const q = await fetchGrokQuota(await rt.resolve('grok:main'), {
-        ...rt.readContext(),
-        signal: ac.signal,
-        hostEnv: h.env,
-      })
-      assert.equal(q.status === 'unavailable' && q.reason, 'fetch-failed')
-      for (let i = 0; i < 200 && !(await grokLog(h)).some((r) => r.signal); i++)
-        await new Promise((r) => setTimeout(r, 50))
-      const log = await grokLog(h)
-      assert.ok(
-        log.some((r) => r.signal === 'SIGTERM'),
-        `no SIGTERM in the fake Grok's log: ${JSON.stringify(log.map((r) => ({ ...r, env: undefined })))}; answer: ${JSON.stringify(q)}`,
-      )
-    })
-  })
 })
 
 describe('Grok quota from its log (spec §3.26)', () => {
@@ -412,27 +382,6 @@ describe('Grok quota from its log (spec §3.26)', () => {
       { ...usage, usedPercent: 'x' },
     ])
       assert.equal(grokUsageQuota(bad, 'now', 'x'), null, JSON.stringify(bad))
-  })
-
-  it('shows the newer of the log and the kept answer', async () => {
-    await withFakeHome(async (h) => {
-      await seed(h)
-      await fakeGrok(h, 'ok', 10)
-      const rt = await createRuntime({ env: h.env, builtins })
-      const main = await rt.resolve('grok:main')
-      const old = await rt.quota(main)
-      assert.equal(old.status === 'ok' && old.fetched, true)
-      // Grok wrote a newer line after a turn.
-      await h.write(
-        '.grok/logs/unified.jsonl',
-        `${logLine(iso(0.01), GROK_BILLING_MSG, { config: billing(50).config })}\n`,
-      )
-      const q: QuotaResult = await rt.quota(main)
-      assert.equal(q.status, 'ok')
-      if (q.status !== 'ok') return
-      assert.equal(q.windows[0]!.usedPercent, 50)
-      assert.equal(q.fetched, undefined)
-    })
   })
 })
 

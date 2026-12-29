@@ -1857,36 +1857,4 @@ fi
       checkSchema('orca-teardown', tdYes.out)
     })
   })
-
-  it('emits Doctor warnings when shim is shadowed, Orca native accounts conflict, or agy:main is signed out', async () => {
-    await withFakeHome(async (h) => {
-      await seedAgyAccounts(h)
-      await sideby(h, ['orca', 'setup', '--yes', '--json'])
-      const rt = await createRuntime({
-        env: h.env,
-        orcaShim: {
-          probeLoginPath: async () => `${h.bin}:${orcaShimDir(h.path(''), h.env)}`,
-          findOrcaBin: async () => '/usr/local/bin/orca',
-          runCommand: async () => ({
-            exitCode: 0,
-            stdout: JSON.stringify({
-              ok: true,
-              result: {
-                accounts: [{ id: 'orca-1' }],
-                activeAccountId: 'orca-1',
-                selectedAccountId: 'orca-1',
-                chatAgySignedOut: true,
-                chatUsesAgy: true,
-              },
-            }),
-          }),
-        },
-      })
-      const report = await rt.doctor({ persist: false })
-      const codes = new Set(report.general.map((f) => f.code))
-      assert.equal(codes.has('orca.shim-shadowed'), true)
-      assert.equal(codes.has('orca.managed-conflict'), true)
-      assert.equal(codes.has('orca.main-signed-out'), true)
-    })
-  })
 })

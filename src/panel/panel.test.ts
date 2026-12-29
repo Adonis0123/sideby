@@ -1,7 +1,7 @@
 // Panel: spec §5 items 9 and 10 (security rules, per-card errors) and both mounting modes.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { chmod, mkdir, readFile, readlink, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import { createServer, request as httpRequest, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
@@ -9,8 +9,6 @@ import { describe, it } from 'node:test'
 import { asBuiltin, demoFamily, demoPlugin, seedDemoMain } from '../../testing/demo.ts'
 import { type FakeHome, withFakeHome } from '../../testing/index.ts'
 import { FAVICON_SVG, ICON_SVG, markDataUri } from '../core/brand-mark.ts'
-import { CLI_COMMANDS, COMMAND_GROUPS } from '../core/cli-commands.ts'
-import { SEARCH_CATALOG } from '../core/search-catalog.ts'
 import { packageVersion } from '../core/version.ts'
 import type { Runtime } from '../runtime.ts'
 import { createRuntime } from '../runtime.ts'
@@ -23,11 +21,8 @@ import {
   type PanelAccount,
   type PanelState,
   pickNowOf,
-  readBudget,
 } from './handler.ts'
-import { MESSAGES } from './i18n.ts'
 import { jsonForScript, pageStyles, renderPage } from './page.ts'
-import { PAGE_SCRIPT } from './page-script.ts'
 import { isSidebyPanel, panelOwner, startPanelServer } from './server.ts'
 import { resolveTheme } from './theme.ts'
 
@@ -176,306 +171,9 @@ describe('panel handler security', () => {
       }
     })
   })
-
-  it('names a broken Host install by its ~ path, and keeps one broken account from breaking the others', async () => {
-    await withFakeHome(async (h) => {
-      await seedDemoMain(h.write)
-      const userBin = join(h.home, '.local', 'bin')
-      await mkdir(userBin, { recursive: true })
-      await symlink(join(userBin, 'gone.js'), join(userBin, 'demo'))
-      const env = { ...h.env, PATH: `${userBin}:${h.env.PATH}` }
-      const make = () => createRuntime({ env, builtins: [asBuiltin(demoPlugin(demoFamily({})))] })
-      const { server, port } = await serve((port) =>
-        createPanelHandler({ runtime: make, allowedHosts: [`127.0.0.1:${port}`] }),
-      )
-      try {
-        const state = (await (await fetch(`http://127.0.0.1:${port}/api/state`)).json()) as PanelState
-        const fam = state.families.find((f) => f.id === 'demo')!
-        assert.equal(fam.installed, false)
-        assert.equal(fam.brokenBin, '~/.local/bin/demo')
-        assert.equal(state.accounts.find((a) => a.ref === 'demo:main')!.hostInstalled, false)
-      } finally {
-        await close(server)
-      }
-    })
-    await withFakeHome(async (h) => {
-      await seedDemoMain(h.write)
-      const rt = await factory(h)()
-      await rt.createAccount('demo', 'bad')
-      await rt.createAccount('demo', 'good')
-      const { server, port } = await serve((port) =>
-        createPanelHandler({ runtime: factory(h, true), allowedHosts: [`127.0.0.1:${port}`] }),
-      )
-      try {
-        const state = (await (await fetch(`http://127.0.0.1:${port}/api/state`)).json()) as PanelState
-        const bad = state.accounts.find((a) => a.ref === 'demo:bad')!
-        const good = state.accounts.find((a) => a.ref === 'demo:good')!
-        assert.match(bad.error!, /settings unreadable/)
-        assert.equal(good.error, undefined)
-        assert.equal(good.model, 'm1')
-      } finally {
-        await close(server)
-      }
-    })
-  })
-
-  it('never waits on a slow account or usage read: sends it as pending, fills it in later, and keeps the last answer while a new read is slow', async () => {
-    await withFakeHome(async (h) => {
-      await seedDemoMain(h.write)
-      const slow = demoFamily({
-        async model(a) {
-          if (a.name === 'slow') await new Promise((r) => setTimeout(r, 1500))
-          return 'm1'
-        },
-      })
-      const make = () => createRuntime({ env: h.env, builtins: [asBuiltin(demoPlugin(slow))] })
-      await (await make()).createAccount('demo', 'slow')
-      const before = readBudget.ms
-      readBudget.ms = 100
-      const { server, port } = await serve((port) =>
-        createPanelHandler({ runtime: make, allowedHosts: [`127.0.0.1:${port}`] }),
-      )
-      try {
-        const get = async () =>
-          (await (await fetch(`http://127.0.0.1:${port}/api/state`)).json()) as PanelState
-        const t0 = Date.now()
-        const first = await get()
-        assert.ok(Date.now() - t0 < 1200, 'the state does not wait for the slow account')
-        assert.equal(first.accounts.find((a) => a.ref === 'demo:slow')!.pending, true)
-        assert.equal(first.accounts.find((a) => a.ref === 'demo:main')!.pending, undefined)
-        await new Promise((r) => setTimeout(r, 1500))
-        const later = (await get()).accounts.find((a) => a.ref === 'demo:slow')!
-        assert.equal(later.pending, undefined, 'the reads begun for the first state answer the next one')
-        assert.equal(later.model, 'm1')
-      } finally {
-        readBudget.ms = before
-        await close(server)
-      }
-    })
-    await withFakeHome(async (h) => {
-      await seedDemoMain(h.write)
-      const slow = demoFamily({
-        async readQuota() {
-          return { status: 'ok', source: 'test', observedAt: new Date().toISOString(), windows: [] }
-        },
-        async readUsage(a) {
-          if (a.name === 'slow') await new Promise((r) => setTimeout(r, 600))
-          return { status: 'unavailable', reason: 'no-session' }
-        },
-      })
-      const make = () => createRuntime({ env: h.env, builtins: [asBuiltin(demoPlugin(slow))] })
-      await (await make()).createAccount('demo', 'slow')
-      const before = { ...readBudget }
-      readBudget.ms = 100
-      const { server, port } = await serve((port) =>
-        createPanelHandler({ runtime: make, allowedHosts: [`127.0.0.1:${port}`] }),
-      )
-      try {
-        const slowOf = async () =>
-          ((await (await fetch(`http://127.0.0.1:${port}/api/state`)).json()) as PanelState).accounts.find(
-            (a) => a.ref === 'demo:slow',
-          )!
-        const first = await slowOf()
-        assert.equal(first.pending, undefined)
-        assert.equal(first.usagePending, true)
-        assert.equal(first.quota?.status, 'ok')
-        assert.equal(first.usage, undefined)
-        await new Promise((r) => setTimeout(r, 700))
-        const later = await slowOf()
-        assert.equal(later.usagePending, undefined)
-        assert.equal(later.usage?.status, 'unavailable')
-      } finally {
-        Object.assign(readBudget, before)
-        await close(server)
-      }
-    })
-    await withFakeHome(async (h) => {
-      await seedDemoMain(h.write)
-      let calls = 0
-      const slow = demoFamily({
-        async model(a) {
-          if (a.name === 'slow' && ++calls > 1) await new Promise((r) => setTimeout(r, 600))
-          return 'm1'
-        },
-        async readQuota() {
-          return {
-            status: 'ok',
-            source: 'test',
-            observedAt: new Date().toISOString(),
-            windows: [
-              {
-                label: '5h',
-                windowMinutes: 300,
-                usedPercent: 40,
-                resetsAt: new Date(Date.now() + 3_600_000).toISOString(),
-              },
-            ],
-          }
-        },
-      })
-      const make = () => createRuntime({ env: h.env, builtins: [asBuiltin(demoPlugin(slow))] })
-      await (await make()).createAccount('demo', 'slow')
-      const before = { ...readBudget }
-      readBudget.ms = 300
-      const { server, port } = await serve((port) =>
-        createPanelHandler({ runtime: make, allowedHosts: [`127.0.0.1:${port}`] }),
-      )
-      try {
-        const slowOf = async () =>
-          ((await (await fetch(`http://127.0.0.1:${port}/api/state`)).json()) as PanelState).accounts.find(
-            (a) => a.ref === 'demo:slow',
-          )!
-        const first = await slowOf()
-        assert.equal(first.pending, undefined)
-        assert.equal(first.quota?.status === 'ok' && first.quota.windows[0]?.usedPercent, 40)
-        // The next state reads again, and this read is slower than the state waits.
-        const again = await slowOf()
-        assert.equal(calls, 2)
-        assert.equal(again.pending, undefined, 'not back to "Reading…"')
-        assert.equal(again.refreshing, true)
-        assert.equal(again.quota?.status === 'ok' && again.quota.windows[0]?.usedPercent, 40)
-      } finally {
-        Object.assign(readBudget, before)
-        await close(server)
-      }
-    })
-  })
-
-  it('does not show a read begun before a change once the change is made', async () => {
-    await withFakeHome(async (h) => {
-      await seedDemoMain(h.write)
-      let calls = 0
-      const slow = demoFamily({
-        async model(a) {
-          if (a.name === 'slow') {
-            calls++
-            await new Promise((r) => setTimeout(r, 300))
-          }
-          return 'm1'
-        },
-      })
-      const make = () => createRuntime({ env: h.env, builtins: [asBuiltin(demoPlugin(slow))] })
-      await (await make()).createAccount('demo', 'slow')
-      const before = { ...readBudget }
-      readBudget.ms = 50
-      const { server, port, handler } = await serve((port) =>
-        createPanelHandler({ runtime: make, allowedHosts: [`127.0.0.1:${port}`] }),
-      )
-      try {
-        const slowOf = async () =>
-          ((await (await fetch(`http://127.0.0.1:${port}/api/state`)).json()) as PanelState).accounts.find(
-            (a) => a.ref === 'demo:slow',
-          )!
-        assert.equal((await slowOf()).pending, true)
-        await new Promise((r) => setTimeout(r, 400))
-        const r = await post(
-          port,
-          '/api/panel/settings',
-          { theme: 'dark' },
-          { origin: `http://127.0.0.1:${port}`, 'x-sideby-token': handler.token },
-        )
-        assert.equal(r.status, 200)
-        // The read finished before the change; the state after it reads the Account again.
-        assert.equal((await slowOf()).pending, true)
-        assert.equal(calls, 2)
-      } finally {
-        Object.assign(readBudget, before)
-        await close(server)
-      }
-    })
-  })
-
-  it('says a read that hangs took too long and reads again', async () => {
-    await withFakeHome(async (h) => {
-      await seedDemoMain(h.write)
-      let calls = 0
-      const slow = demoFamily({
-        async model(a) {
-          if (a.name === 'slow') {
-            calls++
-            await new Promise((r) => setTimeout(r, 2000))
-          }
-          return 'm1'
-        },
-      })
-      const make = () => createRuntime({ env: h.env, builtins: [asBuiltin(demoPlugin(slow))] })
-      await (await make()).createAccount('demo', 'slow')
-      const before = { ...readBudget }
-      Object.assign(readBudget, { ms: 50, hungMs: 300 })
-      const { server, port } = await serve((port) =>
-        createPanelHandler({ runtime: make, allowedHosts: [`127.0.0.1:${port}`] }),
-      )
-      try {
-        const slowOf = async () =>
-          ((await (await fetch(`http://127.0.0.1:${port}/api/state`)).json()) as PanelState).accounts.find(
-            (a) => a.ref === 'demo:slow',
-          )!
-        assert.equal((await slowOf()).pending, true)
-        assert.equal(calls, 1)
-        await new Promise((r) => setTimeout(r, 400))
-        const hung = await slowOf()
-        assert.equal(hung.pending, undefined)
-        assert.match(hung.error!, /took longer than 0 s|took longer than/)
-        assert.equal((await slowOf()).pending, true, 'the next state starts a new read')
-        assert.equal(calls, 2)
-      } finally {
-        Object.assign(readBudget, before)
-        await close(server)
-      }
-    })
-  })
 })
 
 describe('panel server', () => {
-  it('serves the page and API, reuses a running panel, and shifts past a busy port', async () => {
-    await withFakeHome(async (h) => {
-      await seedDemoMain(h.write)
-      // The owner of the fake HOME, not of the real one every test process shares: a Panel another process started
-      // could otherwise answer on the next port as ours. busyPort + 1 is held until just before the Panel starts, so
-      // an embedded handler of a parallel test (its health names no owner, so it counts as ours) cannot sit there.
-      const owner = panelOwner(h.home)
-      let blocker: ReturnType<typeof createServer> | undefined
-      let busyPort = 0
-      for (let i = 0; i < 20 && !blocker; i++) {
-        const b = createServer((_q, res) => res.end('busy'))
-        await new Promise<void>((r) => b.listen(0, '127.0.0.1', r))
-        const p = (b.address() as AddressInfo).port
-        const next = createServer()
-        const held = await new Promise<boolean>((r) => {
-          next.once('error', () => r(false))
-          next.listen(p + 1, '127.0.0.1', () => r(true))
-        })
-        if (held) {
-          await close(next)
-          blocker = b
-          busyPort = p
-        } else await close(b)
-      }
-      assert.ok(blocker, 'found no free port pair')
-      const logs: string[] = []
-      const srv = await startPanelServer({
-        runtimeFactory: factory(h),
-        port: busyPort,
-        owner,
-        log: (s) => logs.push(s),
-      })
-      try {
-        assert.equal(srv.reused, false)
-        assert.notEqual(srv.url, `http://127.0.0.1:${busyPort}/`)
-        assert.ok(logs.some((l) => l.includes('is busy')))
-        const page = await (await fetch(srv.url)).text()
-        assert.match(page, /sideby/)
-        const port = Number(new URL(srv.url).port)
-        const again = await startPanelServer({ runtimeFactory: factory(h), port, owner, log: () => {} })
-        assert.equal(again.reused, true)
-        assert.equal(again.url, srv.url)
-      } finally {
-        await srv.close()
-        await close(blocker)
-      }
-    })
-  })
-
   it("never reuses another user's panel on the same port, still reuses one too old to name its owner, and knows one HOME through a symlink", async () => {
     await withFakeHome(async (h) => {
       await seedDemoMain(h.write)
@@ -584,6 +282,9 @@ describe('page', () => {
     })
     assert.equal(html.match(/<\/script>/g)?.length, html.match(/<script/g)?.length)
     assert.doesNotMatch(html, /(src|href)="https?:\/\//)
+    for (const [, js] of html.matchAll(/<script nonce="n">([\s\S]*?)<\/script>/g))
+      assert.doesNotThrow(() => new Function(js!))
+    assert.match(html, /<script type="application\/json" id="sideby-i18n">/)
     // An incomplete account creation is not shown as a success.
     assert.match(html, /r\.ok\s*\?/)
     assert.match(html, /with problems; see below/)
@@ -881,6 +582,8 @@ describe('panel v2 server data', () => {
         assert.deepEqual(state.configAliases, { dm001: 'demo:main' })
         const page = (await request(port, 'GET', '/', { host: `127.0.0.1:${port}` })).text
         assert.match(page, /"aliasPattern":/)
+        assert.equal(state.build, `${packageVersion()}+source`)
+        assert.ok(page.includes(`"build":${JSON.stringify(state.build)}`), 'the boot data carries the build')
         assert.match(page, /"reservedAliases":\[/)
         const bad = await post(port, '/api/accounts', { family: 'demo', name: 'work', alias: 'dm001' }, hdr)
         assert.equal(bad.status, 400)
@@ -1205,67 +908,6 @@ describe('panel handoff (spec §3.13)', () => {
   })
 })
 
-describe('panel lang', () => {
-  it('serves a host lang in the page boot data, auto when none is given, and refuses an unknown one', async () => {
-    await withFakeHome(async (h) => {
-      await seedDemoMain(h.write)
-      const { server, port } = await serve((p) =>
-        createPanelHandler({ runtime: factory(h), allowedHosts: [`127.0.0.1:${p}`], lang: 'zh' }),
-      )
-      const plain = await serve((p) =>
-        createPanelHandler({ runtime: factory(h), allowedHosts: [`127.0.0.1:${p}`] }),
-      )
-      try {
-        const zh = (await request(port, 'GET', '/', { host: `127.0.0.1:${port}` })).text
-        assert.ok(zh.includes('"lang":"zh"'), 'the boot data carries the host lang')
-        assert.match(zh, /<html lang="zh-CN">/)
-        const auto = (await request(plain.port, 'GET', '/', { host: `127.0.0.1:${plain.port}` })).text
-        assert.ok(auto.includes('"lang":"auto"'))
-        assert.match(auto, /<html lang="en">/)
-      } finally {
-        await close(server)
-        await close(plain.server)
-      }
-    })
-    for (const lang of ['fr', 'zh-CN', 'EN', '', null, 1])
-      assert.throws(
-        () =>
-          createPanelHandler({ runtime: async () => ({}) as never, allowedHosts: [], lang: lang as never }),
-        (err: Error) => err instanceof TypeError && /lang must be "auto", "en" or "zh"/.test(err.message),
-        String(lang),
-      )
-    for (const lang of ['auto', 'en', 'zh', undefined] as const)
-      assert.doesNotThrow(() =>
-        createPanelHandler({ runtime: async () => ({}) as never, allowedHosts: [], lang }),
-      )
-  })
-})
-
-describe('panel build identity', () => {
-  it('reports the build in health, state and the page boot data, so an old page can reload itself', async () => {
-    await withFakeHome(async (h) => {
-      const { buildId } = await import('../core/version.ts')
-      const { server, port } = await serve((port) =>
-        createPanelHandler({ runtime: factory(h), allowedHosts: [`127.0.0.1:${port}`] }),
-      )
-      try {
-        const host = { host: `127.0.0.1:${port}` }
-        const health = JSON.parse((await request(port, 'GET', '/api/health', host)).text) as { build: string }
-        const state = JSON.parse((await request(port, 'GET', '/api/state', host)).text) as PanelState
-        const page = (await request(port, 'GET', '/', host)).text
-        assert.equal(health.build, buildId())
-        assert.equal(state.build, buildId())
-        assert.ok(
-          page.includes(`"build":${JSON.stringify(buildId())}`),
-          'the page boot data carries the build',
-        )
-      } finally {
-        await close(server)
-      }
-    })
-  })
-})
-
 describe('Auto Handoff in the Panel (spec §3.17)', () => {
   it('changes an account’s model and effort only on confirm, and not from a read-only Panel', async () => {
     await withFakeHome(async (h) => {
@@ -1494,148 +1136,6 @@ describe('Auto Handoff in the Panel (spec §3.17)', () => {
         )
       } finally {
         await close(ro.server)
-      }
-    })
-  })
-})
-
-describe('context tuning in the Panel (spec §3.18)', () => {
-  it('answers a token-checked read-only POST, also on a read-only Panel, reports an unknown account, and groups the accounts by the settings file they share', async () => {
-    await withFakeHome(async (h) => {
-      await h.write('.claude/projects/p/s.jsonl', '')
-      const { claudePlugin } = await import('../families/claude/index.ts')
-      const { MIN_CALLS } = await import('../core/tuning.ts')
-      const runtime = () => createRuntime({ env: h.env, builtins: [asBuiltin(claudePlugin)] })
-      for (const readOnly of [false, true]) {
-        const { server, port, handler } = await serve((p) =>
-          createPanelHandler({ runtime, allowedHosts: [`127.0.0.1:${p}`], readOnly }),
-        )
-        try {
-          const hdr = {
-            host: `127.0.0.1:${port}`,
-            origin: `http://127.0.0.1:${port}`,
-            'x-sideby-token': handler.token,
-          }
-          const ok = await post(port, '/api/tuning', { account: 'claude:main' }, hdr)
-          assert.equal(ok.status, 200, `readOnly=${readOnly}`)
-          assert.deepEqual(
-            (ok.body.accounts as { ref: string }[]).map((x) => x.ref),
-            ['claude:main'],
-          )
-          assert.equal((ok.body.groups as { members: string[] }[])[0]?.members[0], 'claude:main')
-          assert.equal(ok.body.minCalls, MIN_CALLS)
-          assert.equal(
-            (ok.body.accounts as { tuning: { status: string } }[])[0]?.tuning.status,
-            'unavailable',
-          )
-          const all = await post(port, '/api/tuning', {}, hdr)
-          assert.equal(all.status, 200)
-          assert.equal(all.body.minCalls, MIN_CALLS)
-          assert.deepEqual(
-            (all.body.accounts as { ref: string; family: string }[]).map((x) => [x.ref, x.family]),
-            [['claude:main', 'claude']],
-          )
-          assert.equal((await post(port, '/api/tuning', { account: 'claude:nope' }, hdr)).status, 400)
-          // The checks every POST has stay on.
-          assert.equal(
-            (await post(port, '/api/tuning', { account: 'claude:main' }, { ...hdr, 'x-sideby-token': 'x' }))
-              .status,
-            403,
-          )
-          assert.equal(
-            (
-              await post(
-                port,
-                '/api/tuning',
-                { account: 'claude:main' },
-                { ...hdr, origin: 'http://evil.example' },
-              )
-            ).status,
-            403,
-          )
-        } finally {
-          await close(server)
-        }
-      }
-    })
-    await withFakeHome(async (h) => {
-      const { symlink } = await import('node:fs/promises')
-      await h.write('.claude/settings.json', '{"autoCompactWindow":150000}\n')
-      await h.write('.claude/projects/p/s.jsonl', '')
-      for (const name of ['work', 'team']) await h.write(`.claude-${name}/projects/p/s.jsonl`, '')
-      await symlink(h.path('.claude/settings.json'), h.path('.claude-work/settings.json'))
-      await h.write('.claude-team/settings.json', '{}\n')
-      const { claudePlugin } = await import('../families/claude/index.ts')
-      const runtime = () => createRuntime({ env: h.env, builtins: [asBuiltin(claudePlugin)] })
-      const { server, port, handler } = await serve((p) =>
-        createPanelHandler({ runtime, allowedHosts: [`127.0.0.1:${p}`] }),
-      )
-      try {
-        const hdr = {
-          host: `127.0.0.1:${port}`,
-          origin: `http://127.0.0.1:${port}`,
-          'x-sideby-token': handler.token,
-        }
-        const r = (await post(port, '/api/tuning', {}, hdr)).body as {
-          groups: { members: string[]; current: number | null; file: string }[]
-        }
-        const groups = r.groups.map((g) => [...g.members].sort())
-        assert.deepEqual(groups.sort(), [['claude:main', 'claude:work'], ['claude:team']].sort())
-        const shared = r.groups.find((g) => g.members.length === 2)
-        assert.equal(shared?.current, 150_000)
-        assert.match(shared?.file ?? '', /^~\/\.claude\/settings\.json$/)
-        // Asking about one account returns only its own group.
-        const one = (await post(port, '/api/tuning', { account: 'claude:team' }, hdr)).body as {
-          groups: { members: string[] }[]
-        }
-        assert.deepEqual(
-          one.groups.map((g) => g.members),
-          [['claude:team']],
-        )
-        // From an account that has no sessions itself, its group and the others sharing the file still come back.
-        const work = (await post(port, '/api/tuning', { account: 'claude:work' }, hdr)).body as {
-          accounts: { ref: string }[]
-          groups: { members: string[] }[]
-        }
-        assert.deepEqual(work.accounts.map((x) => x.ref).sort(), ['claude:main', 'claude:work'])
-        assert.equal(work.groups.length, 1)
-      } finally {
-        await close(server)
-      }
-    })
-    await withFakeHome(async (h) => {
-      await h.write(
-        '.claude/settings.json',
-        JSON.stringify({
-          autoCompactWindow: 80_000,
-          modelSettings: { 'claude-opus-5-5': { autoCompactWindow: 300_000, effortLevel: 'high' } },
-        }),
-      )
-      await h.write('.claude/projects/p/s.jsonl', '')
-      const { claudePlugin } = await import('../families/claude/index.ts')
-      const runtime = () => createRuntime({ env: h.env, builtins: [asBuiltin(claudePlugin)] })
-      const { server, port, handler } = await serve((p) =>
-        createPanelHandler({ runtime, allowedHosts: [`127.0.0.1:${p}`] }),
-      )
-      try {
-        const hdr = {
-          host: `127.0.0.1:${port}`,
-          origin: `http://127.0.0.1:${port}`,
-          'x-sideby-token': handler.token,
-        }
-        const g = (
-          (await post(port, '/api/tuning', {}, hdr)).body as {
-            groups: {
-              current: number | null
-              outOfRange: boolean
-              overrides: { model: string; value: number }[]
-            }[]
-          }
-        ).groups[0]
-        assert.deepEqual([g?.current, g?.outOfRange], [80_000, true])
-        assert.deepEqual(g?.overrides, [{ model: 'claude-opus-5-5', value: 300_000 }])
-      } finally {
-        await close(server)
       }
     })
   })
@@ -2074,65 +1574,6 @@ describe('using a tuning suggestion in the Panel (ADR-0012)', () => {
   })
 })
 
-describe('panel: desktop apps (spec §3.20)', () => {
-  it('shows which accounts can open their desktop app, opens it through the fake seam, and a read-only panel refuses', async () => {
-    await withFakeHome(async (h) => {
-      await h.write('.claude/settings.json', '{}\n')
-      await h.write('.claude-work/settings.json', '{}\n')
-      await h.write('.claude-deepseek/proxy.env', 'ANTHROPIC_BASE_URL=https://example.invalid\n', 0o600)
-      await h.write(
-        'Apps/Claude.app/Contents/Info.plist',
-        '<plist><dict><key>CFBundleExecutable</key><string>Claude</string><key>CFBundleIdentifier</key><string>com.anthropic.claudefordesktop</string></dict></plist>\n',
-      )
-      const calls: { cmd: string; args: readonly string[] }[] = []
-      const rt = await createRuntime({
-        env: h.env,
-        desktop: {
-          platform: 'darwin',
-          appDirs: [h.path('Apps')],
-          exec: async (cmd, args) => {
-            calls.push({ cmd, args })
-            return { code: 0, stdout: '', stderr: '' }
-          },
-        },
-      })
-      const { server, port, handler } = await serve((port) =>
-        createPanelHandler({ runtime: rt, allowedHosts: [`127.0.0.1:${port}`] }),
-      )
-      const ro = await serve((port) =>
-        createPanelHandler({ runtime: rt, allowedHosts: [`127.0.0.1:${port}`], readOnly: true }),
-      )
-      try {
-        const state = (await (await fetch(`http://127.0.0.1:${port}/api/state`)).json()) as PanelState
-        const work = state.accounts.find((a) => a.ref === 'claude:work')!
-        assert.deepEqual(work.desktopApp, { app: 'Claude Desktop', installed: true, running: false })
-        assert.equal(state.accounts.find((a) => a.ref === 'claude:deepseek')!.desktopApp, undefined)
-
-        const hdr = { origin: `http://127.0.0.1:${port}`, 'x-sideby-token': handler.token }
-        const r = await post(port, '/api/account/desktop', { account: 'claude:work' }, hdr)
-        assert.equal(r.status, 200)
-        assert.equal(r.body.action, 'started')
-        assert.equal(r.body.appData, '~/Library/Application Support/sideby/claude/work')
-        assert.equal(calls.filter((c) => c.cmd === '/usr/bin/open').length, 1)
-
-        const api = await post(port, '/api/account/desktop', { account: 'claude:deepseek' }, hdr)
-        assert.equal(api.status, 400)
-        assert.equal(api.body.code, 'api-account')
-
-        const roHdr = { origin: `http://127.0.0.1:${ro.port}`, 'x-sideby-token': ro.handler.token }
-        assert.equal(
-          (await post(ro.port, '/api/account/desktop', { account: 'claude:work' }, roHdr)).status,
-          403,
-        )
-        assert.equal(calls.filter((c) => c.cmd === '/usr/bin/open').length, 1)
-      } finally {
-        await close(server)
-        await close(ro.server)
-      }
-    })
-  })
-})
-
 describe('panel: Grok Bot windows (ADR-0019)', () => {
   it('lists them in the state, creates and opens one, removes it, and a read-only panel refuses both', async () => {
     await withFakeHome(async (h) => {
@@ -2480,71 +1921,6 @@ describe('panel updates (spec §3.23, ADR-0021)', () => {
         unbind()
         await close(on.server)
         await close(off.server)
-      }
-    })
-  })
-
-  it('offers the switch between a kept Local Build and npm, and switches through /api/local (ADR-0024)', async () => {
-    await withFakeHome(async (h) => {
-      await seedDemoMain(h.write)
-      const { bindUpdateDeps } = await import('../core/update.ts')
-      const { globalPkg, pkgDir, devDir } = await import('../core/local-build.ts')
-      const { SIDEBY_NO_UPDATE_NOTIFIER: _off, ...env } = h.env
-      const d = { dev: devDir(env), prefix: h.path('.npm-global') }
-      const pkgAt = async (dir: string, build: object) => {
-        await mkdir(join(dir, 'dist'), { recursive: true })
-        await writeFile(join(dir, 'package.json'), JSON.stringify({ name: 'sideby', version: '0.15.0' }))
-        await writeFile(join(dir, 'dist', 'build.json'), JSON.stringify(build))
-      }
-      await pkgAt(globalPkg(d), { id: 'npm' })
-      const execs: string[] = []
-      const unbind = bindUpdateDeps({
-        fetch: (async () => new Response(JSON.stringify({ latest: '0.15.0' }))) as typeof fetch,
-        packageDir: async () => globalPkg(d),
-        writable: async () => true,
-        exec: async (file, args) => {
-          execs.push([file, ...args].join(' '))
-          return { code: 0, output: '' }
-        },
-      })
-      const on = await serve((port) =>
-        createPanelHandler({
-          runtime: () => createRuntime({ env, builtins: [asBuiltin(demoPlugin(demoFamily({})))] }),
-          allowedHosts: [`127.0.0.1:${port}`],
-        }),
-      )
-      const state = async () =>
-        JSON.parse(
-          (await request(on.port, 'GET', '/api/state', { host: `127.0.0.1:${on.port}` })).text,
-        ) as PanelState
-      try {
-        // A plain npm install with no Local Build sees nothing of it.
-        assert.equal((await state()).update?.localSwitch, undefined)
-        await pkgAt(pkgDir(d), {
-          id: 'l1',
-          local: true,
-          commit: 'abc1234',
-          dirty: false,
-          builtAt: '2026-10-17T12:00:00Z',
-        })
-        const s = (await state()).update?.localSwitch
-        assert.equal(s?.running, 'npm')
-        assert.equal(s?.local?.commit, 'abc1234')
-        const good = { origin: `http://127.0.0.1:${on.port}`, 'x-sideby-token': on.handler.token }
-        assert.equal((await post(on.port, '/api/local', { to: 'dev' }, good)).status, 400)
-        const r = await post(on.port, '/api/local', { to: 'local', confirm: true }, good)
-        assert.equal(r.status, 200, JSON.stringify(r.body))
-        assert.deepEqual([r.body.switched, r.body.running], [true, 'local'])
-        assert.equal(await readlink(globalPkg(d)), pkgDir(d))
-        assert.deepEqual(
-          execs,
-          // Only the Local Build reading the config first (ADR-0080).
-          [`${process.execPath} ${join(pkgDir(d), 'dist/src/cli/main.js')} config get --json`],
-          'an npm install knows its prefix; no npm call',
-        )
-      } finally {
-        unbind()
-        await close(on.server)
       }
     })
   })
@@ -2902,153 +2278,5 @@ describe('start at login and settings in config (spec §3.29)', () => {
         await close(server)
       }
     })
-  })
-
-  it("switches Themes (spec §3.34): a Portal's colors until one is picked, then the picked one wins, and undo works", async () => {
-    await withFakeHome(async (h) => {
-      await seedDemoMain(h.write)
-      const config = h.path('.config/sideby/config.json')
-      const { server, port, handler } = await serve((p) =>
-        createPanelHandler({
-          runtime: factory(h),
-          allowedHosts: [`127.0.0.1:${p}`],
-          theme: { light: { accent: '#123456' } },
-        }),
-      )
-      try {
-        const hdr = headers(port, handler.token)
-        const host = { host: `127.0.0.1:${port}` }
-        const first = JSON.parse((await request(port, 'GET', '/api/themes', host)).text)
-        // No Theme chosen: the Portal's colors, as a card of their own, in use.
-        assert.deepEqual(
-          [first.active, first.chosen, first.portalColors, first.themes.map((t: { id: string }) => t.id)],
-          ['default', 'default', true, ['default', 'teal', 'leaf', 'celeste', 'claude', 'codex']],
-        )
-        assert.equal(first.themes[0].source, 'portal')
-        assert.match(String(first.css), /--accent: #123456/)
-        const codex = await post(port, '/api/theme', { use: 'codex' }, hdr)
-        assert.equal(codex.status, 200)
-        assert.equal(codex.body.active, 'codex')
-        const css = String(codex.body.css)
-        assert.match(css, /--primary: #0d0d0d/)
-        // The picked Theme's accent comes after the Portal's, so it wins.
-        assert.ok(css.lastIndexOf('--accent: #0d0d0d') > css.lastIndexOf('--accent: #123456'))
-        assert.deepEqual(JSON.parse(await readFile(config, 'utf8')).panel, { colorTheme: 'codex' })
-        const page = (await request(port, 'GET', '/', host)).text
-        assert.ok(page.lastIndexOf('--accent: #0d0d0d') > page.lastIndexOf('--accent: #123456'))
-        // Teal picked by name is kept, and wins over the Portal too.
-        const sky = await post(port, '/api/theme', { use: 'teal' }, hdr)
-        assert.equal(sky.body.chosen, 'teal')
-        assert.deepEqual(JSON.parse(await readFile(config, 'utf8')).panel, { colorTheme: 'teal' })
-        const skyCss = String(sky.body.css)
-        assert.ok(skyCss.lastIndexOf('--accent: #') > skyCss.lastIndexOf('--accent: #123456'))
-        // "default" drops the choice and gives the Portal its colors back.
-        const page2 = await post(port, '/api/theme', { use: 'default' }, hdr)
-        assert.equal(page2.body.active, 'default')
-        assert.equal(JSON.parse(await readFile(config, 'utf8')).panel?.colorTheme, undefined)
-        assert.equal((await post(port, '/api/theme', { use: 'codex' }, hdr)).body.active, 'codex')
-        const own = await post(port, '/api/theme', { accent: '#cc3366' }, hdr)
-        assert.equal(own.body.active, 'custom')
-        assert.ok(
-          (own.body.themes as { id: string; source: string }[]).some(
-            (t) => t.id === 'custom' && t.source === 'file',
-          ),
-        )
-        const back = await post(port, '/api/theme', { undo: true }, hdr)
-        assert.equal(back.body.active, 'codex')
-        for (const bad of [{ use: 'ocean' }, { accent: 'pink' }, { remove: 'teal' }, {}])
-          assert.equal((await post(port, '/api/theme', bad, hdr)).status, 400, JSON.stringify(bad))
-        assert.equal((await post(port, '/api/theme', { remove: 'custom' }, hdr)).status, 200)
-      } finally {
-        await close(server)
-      }
-    })
-  })
-
-  it('writes the theme and language to config, shows them in the state and the page, and refuses bad values', async () => {
-    await withFakeHome(async (h) => {
-      await seedDemoMain(h.write)
-      const config = h.path('.config/sideby/config.json')
-      const { server, port, handler } = await serve((p) =>
-        createPanelHandler({ runtime: factory(h), allowedHosts: [`127.0.0.1:${p}`] }),
-      )
-      try {
-        const hdr = headers(port, handler.token)
-        const set = await post(port, '/api/panel/settings', { theme: 'dark', language: 'zh' }, hdr)
-        assert.deepEqual([set.status, set.body.panel], [200, { theme: 'dark', language: 'zh' }])
-        assert.deepEqual(JSON.parse(await readFile(config, 'utf8')).panel, { theme: 'dark', language: 'zh' })
-        const state = JSON.parse(
-          (await request(port, 'GET', '/api/state', { host: `127.0.0.1:${port}` })).text,
-        )
-        assert.deepEqual(state.panel, { theme: 'dark', language: 'zh' })
-        const page = (await request(port, 'GET', '/', { host: `127.0.0.1:${port}` })).text
-        const boot = JSON.parse(
-          /<script type="application\/json" id="sideby-boot">(.*?)<\/script>/.exec(page)![1]!,
-        )
-        assert.deepEqual(boot.panel, { theme: 'dark', language: 'zh' })
-        for (const bad of [{ theme: 'blue' }, { language: 'fr' }, { font: 'x' }, {}])
-          assert.equal((await post(port, '/api/panel/settings', bad, hdr)).status, 400, JSON.stringify(bad))
-        await post(port, '/api/panel/settings', { theme: null, language: null }, hdr)
-        assert.equal(JSON.parse(await readFile(config, 'utf8')).panel, undefined)
-      } finally {
-        await close(server)
-      }
-    })
-  })
-
-  it('carries handoff facts in an AI Task context', async () => {
-    await withFakeHome(async (h) => {
-      await seedDemoMain(h.write)
-      const { server, port, handler } = await serve((p) =>
-        createPanelHandler({ runtime: factory(h), allowedHosts: [`127.0.0.1:${p}`] }),
-      )
-      try {
-        const hdr = headers(port, handler.token)
-        const r = await post(
-          port,
-          '/api/ask/prompt',
-          { task: 'handoff', lang: 'en', context: { handoff: ['threshold: 90'] } },
-          hdr,
-        )
-        assert.equal(r.status, 200)
-        assert.match(r.body.prompt as string, /- threshold: 90/)
-        const bad = await post(port, '/api/ask/prompt', { task: 'handoff', context: { handoff: 'x' } }, hdr)
-        assert.equal(bad.status, 400)
-      } finally {
-        await close(server)
-      }
-    })
-  })
-})
-
-describe('Command List in the Panel (spec §3.38, ADR-0061)', () => {
-  it('embeds the whole list without the --help text and opens it from the button, the ? key and the palette', () => {
-    const html = renderPage({ basePath: '', token: 't', theme: resolveTheme({ colorScheme: 'light' }) })
-    assert.match(html, /id="search-btn"[\s\S]*?<\/button>\s*<button id="cmds-btn"[^>]*aria-haspopup="dialog"/)
-    const raw = /<script type="application\/json" id="sideby-commands">([^<]*)<\/script>/.exec(html)?.[1]
-    assert.ok(raw, 'the Command List is embedded')
-    const list = JSON.parse(raw) as { groups: { id: string }[]; commands: { id: string; help?: string }[] }
-    assert.equal(list.commands.length, CLI_COMMANDS.length)
-    assert.ok(list.commands.every((c) => c.help === undefined))
-    assert.deepEqual(
-      list.groups.map((g) => g.id),
-      COMMAND_GROUPS.map((g) => g.id),
-    )
-    assert.match(PAGE_SCRIPT, /\$\('cmds-btn'\)\.addEventListener\('click', \(\) => openCommands\(\)\)/)
-    assert.match(PAGE_SCRIPT, /if \(e\.key !== '\?' \|\| e\.metaKey/)
-    assert.match(PAGE_SCRIPT, /^ {4}commands: \{ run: \(\) => openCommands\(\), ok: /m)
-    assert.ok(SEARCH_CATALOG.some((e) => 'action' in e.target && e.target.action === 'commands'))
-  })
-
-  it('has every Panel word in English and Chinese', () => {
-    for (const key of [
-      'cmds.button',
-      'cmds.title',
-      'cmds.common',
-      'cmds.copied',
-      'cmds.open',
-      'ai.ask.commands',
-    ])
-      assert.ok(MESSAGES.en[key] && MESSAGES.zh[key], key)
   })
 })

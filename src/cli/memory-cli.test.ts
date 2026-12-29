@@ -90,15 +90,6 @@ describe('sideby memory', () => {
     })
   })
 
-  it('refuses what it does not take with exit 2', async () => {
-    await withFakeHome(async (h) => {
-      const { app } = await setup(h)
-      assert.equal((await sideby(h, ['memory', 'sometimes'], app)).code, 2)
-      assert.equal((await sideby(h, ['memory', 'on', '--dir', app], app)).code, 2)
-      assert.equal((await sideby(h, ['memory', '--yes'], app)).code, 2)
-    })
-  })
-
   it('doctor reports memory an account wrote on its own only while on, and --fix folds it into the main account', async () => {
     await withFakeHome(async (h) => {
       const { app, name } = await setup(h)

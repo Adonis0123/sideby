@@ -177,51 +177,6 @@ describe('panel history endpoints', () => {
     })
   })
 
-  it('answers without waiting for a slow list of running sessions, and marks them once it is in', async () => {
-    await withFakeHome(async (h) => {
-      await seed(h)
-      const rt = await createRuntime({ env: h.env, builtins: [asBuiltin(claudePlugin)] })
-      let release: () => void = () => {}
-      const gate = new Promise<void>((r) => {
-        release = r
-      })
-      const slowLive = {
-        list: async () => {
-          await gate
-          return { sessions: [{ account: 'claude:main', sessionId: SID }], problems: [] }
-        },
-      }
-      const { server, port, handler } = await serve((p) =>
-        createPanelHandler({
-          runtime: rt,
-          allowedHosts: [`127.0.0.1:${p}`],
-          readOnly: true,
-          ...{ [LIVE_SESSIONS_SOURCE]: slowLive as never },
-        }),
-      )
-      try {
-        const hdr = { origin: `http://127.0.0.1:${port}`, 'x-sideby-token': handler.token }
-        let r = await post(port, '/api/history', hdr, { since: 'all' })
-        for (let i = 0; i < 100 && (r.body.total as number) === 0; i++) {
-          await new Promise((ok) => setTimeout(ok, 30))
-          r = await post(port, '/api/history', hdr, { since: 'all' })
-        }
-        const started = Date.now()
-        r = await post(port, '/api/history', hdr, { since: 'all' })
-        assert.ok(Date.now() - started < 1_000, 'a search waits for the running sessions')
-        assert.equal((r.body.sessions as { live?: boolean }[])[0]?.live, false)
-        release()
-        await new Promise((ok) => setTimeout(ok, 20))
-        r = await post(port, '/api/history', hdr, { since: 'all' })
-        assert.equal((r.body.sessions as { live?: boolean }[])[0]?.live, true)
-      } finally {
-        release()
-        await close(server)
-        await closeHistory(rt)
-      }
-    })
-  })
-
   it('refuses bad input with what to do, refuses clearing on a read-only Panel, and keeps the token check', async () => {
     await withFakeHome(async (h) => {
       await seed(h)

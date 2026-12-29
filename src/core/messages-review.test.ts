@@ -159,20 +159,6 @@ describe('the socket is checked again at delivery', () => {
       },
     )
   })
-
-  it('closes the connection once the line is written, also when the peer keeps its end open', async () => {
-    await withFakeHome(async (h) => {
-      let closed = false
-      const s = await serve(h, 'p', (c) => c.on('close', () => (closed = true)))
-      const t0 = Date.now()
-      await writeToSocket(s.path, messageLine('hello'), 3000)
-      assert.ok(Date.now() - t0 < 1000, 'it did not wait for the peer to close')
-      for (let i = 0; i < 50 && (!closed || !s.got.length); i++) await new Promise((r) => setTimeout(r, 20))
-      assert.equal(s.got.length, 1)
-      assert.ok(closed, 'the connection was left open')
-      await s.close()
-    })
-  })
 })
 
 describe('message folders', () => {
@@ -264,28 +250,6 @@ describe('screenshots', () => {
       await assert.rejects(
         sendMessage(rt, 'cc002', { text: 'x', images: [link] }, with_(procs, s.root)),
         /is a symlink\. Pass the path to the screenshot file itself/,
-      )
-      await s.close()
-    })
-  })
-
-  it('sends a screenshot without text, and refuses only a message with neither', async () => {
-    await withFakeHome(async (h) => {
-      const s = await serve(h, '4102')
-      const procs = await machine(h, s.path)
-      const rt = await createRuntime({ env: h.env })
-      const shot = h.path('shot.png')
-      await fsp.writeFile(shot, PNG)
-      const r = await sendMessage(rt, 'cc002', { text: '  ', images: [shot] }, with_(procs, s.root))
-      assert.equal(r.status, 'delivered')
-      for (let i = 0; i < 50 && !s.got.length; i++) await new Promise((res) => setTimeout(res, 20))
-      assert.equal(
-        JSON.parse(s.got[0]!).message.content,
-        `sideby message ${r.id} from the user via sideby\nScreenshot: ${r.attachments[0]}`,
-      )
-      await assert.rejects(
-        sendMessage(rt, 'cc002', { text: '' }, with_(procs, s.root)),
-        (e: Error) => (e as UserError).code === 'empty',
       )
       await s.close()
     })

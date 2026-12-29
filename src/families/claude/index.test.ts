@@ -3,8 +3,7 @@ import { lstat, mkdir, readFile, readlink, stat, symlink } from 'node:fs/promise
 import { describe, it } from 'node:test'
 import { type FakeHome, withFakeHome } from '../../../testing/index.ts'
 import { createRuntime } from '../../runtime.ts'
-import { invocations, seedSkills } from '../shared/skill-test-helpers.ts'
-import { claudeFamily, claudePlugin } from './index.ts'
+import { claudePlugin } from './index.ts'
 
 const builtins = [{ plugin: claudePlugin, version: '0.1.0', description: '', defaultEnabled: true }]
 
@@ -24,13 +23,6 @@ async function mainAccount(h: FakeHome): Promise<void> {
 }
 
 describe('claude family', () => {
-  it('names the key variable and a one-shot probe', () => {
-    assert.equal(claudeFamily.secretVar, 'ANTHROPIC_AUTH_TOKEN')
-    assert.deepEqual(claudeFamily.probe?.args, ['-p', 'Reply with OK'])
-    assert.deepEqual(claudeFamily.probe?.model?.flags, ['--model'])
-    assert.deepEqual(claudeFamily.probe?.model?.args('m-1'), ['--model', 'm-1', '-p', 'Reply with OK'])
-  })
-
   it('discovers accounts, reports drift and login state in a fake HOME', async () => {
     await withFakeHome(async (h) => {
       await mainAccount(h)
@@ -190,21 +182,6 @@ describe('claude family', () => {
         ['claude:main'],
         'symlinked Main Account',
       )
-    })
-  })
-
-  it('lists the skills of its own account and of .claude/skills up to the checkout, as /name (ADR-0135)', async () => {
-    await withFakeHome(async (h) => {
-      await seedSkills(h, [
-        ['.claude/skills', 'main-only'],
-        ['.claude-work/skills', 'work-only'],
-        ['.agents/skills', 'agents'],
-        ['app/.claude/skills', 'repo'],
-        ['app/web/.claude/skills', 'web'],
-        ['app/.agents/skills', 'repo-agents'],
-      ])
-      assert.deepEqual(await invocations(h, 'claude'), ['/main-only', '/repo', '/web'])
-      assert.deepEqual(await invocations(h, 'claude', 'claude:work'), ['/repo', '/web', '/work-only'])
     })
   })
 })

@@ -1,10 +1,8 @@
-import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
-import { dirname, join, relative, resolve } from 'node:path'
-import { describe, it } from 'node:test'
-import { fileURLToPath } from 'node:url'
+// WHY: a tokenizer, not a regex, so a type-only import, a comment or a string that looks like an import never counts.
+import { posix } from 'node:path'
+import { minus, type Rule, read } from './repo.ts'
 
-const SRC_ROOT = fileURLToPath(new URL('..', import.meta.url))
+const MAIN = 'src/cli/main.ts'
 
 type Token = { kind: 'ident' | 'string' | 'punct'; value: string }
 
@@ -217,6 +215,7 @@ export function extractRuntimeImports(src: string): { specifiers: string[]; dyna
   return { specifiers, dynamicExpr }
 }
 
+/** What a Host starts on every turn, before the Node check: leaf modules only. */
 interface FastPathEntry {
   entry: string
   mustReach: string
@@ -334,92 +333,43 @@ const FORBIDDEN = (rel: string) =>
   rel === 'core/quota-fetch.ts' ||
   /^families\/[^/]+\/index\.ts$/.test(rel)
 
-describe('fast-path leaf imports', () => {
-  it('extracts static imports, re-exports, and dynamic imports while ignoring type-only, comments, and strings', () => {
-    const sample = `
-      import a from './a.ts'
-      import './side.ts'
-      import type { T } from './type-only.ts'
-      import type DefaultT from './type-default.ts'
-      export { x } from './reexport.ts'
-      export * from './star.ts'
-      export * as ns from './ns.ts'
-      export type { U } from './export-type.ts'
-      // import './commented.ts'
-      /* export * from './block-commented.ts' */
-      const msg = "import('./in-string.ts')"
-      const re = /import\\('\\.\\/in-regex\\.ts'\\)/
-      const url = import.meta.url
-      const dyn = await import('./dynamic.ts')
-    `
-    const res = extractRuntimeImports(sample)
-    assert.equal(res.dynamicExpr, false)
-    assert.deepEqual(res.specifiers, [
-      './a.ts',
-      './side.ts',
-      './reexport.ts',
-      './star.ts',
-      './ns.ts',
-      './dynamic.ts',
-    ])
-
-    const nonLiteral = extractRuntimeImports('const m = await import(specifier)')
-    assert.equal(nonLiteral.dynamicExpr, true)
-  })
-
-  it('covers every pre-Node-check fast-path entry in src/cli/main.ts and keeps all 7 leaf-only', async () => {
-    const mainSrc = await readFile(join(SRC_ROOT, 'cli/main.ts'), 'utf8')
-    const mainStart = mainSrc.indexOf('export async function main(')
-    const nodeCheck = mainSrc.indexOf('if (nodeTooOld())', mainStart)
-    assert.ok(mainStart > 0 && nodeCheck > mainStart, 'fast-path section in src/cli/main.ts not found')
-    const fastBlock = mainSrc.slice(mainStart, nodeCheck)
-    const mainEntries = extractRuntimeImports(fastBlock)
-      .specifiers.map((s) => relative(SRC_ROOT, resolve(join(SRC_ROOT, 'cli'), s)).replaceAll('\\', '/'))
-      .sort()
-    assert.deepEqual(
-      mainEntries,
-      FAST_PATH_ENTRIES.map((e) => e.entry).sort(),
-      'Every pre-Node-check fast-path entry in src/cli/main.ts must be in FAST_PATH_ENTRIES',
-    )
-
-    for (const spec of FAST_PATH_ENTRIES) {
-      const seen = new Set<string>()
-      const packages = new Set<string>()
-      const dynamicFiles: string[] = []
-      const walk = async (absFile: string) => {
-        const rel = relative(SRC_ROOT, absFile).replaceAll('\\', '/')
-        if (seen.has(rel)) return
-        seen.add(rel)
-        const text = await readFile(absFile, 'utf8')
-        const { specifiers, dynamicExpr } = extractRuntimeImports(text)
-        if (dynamicExpr) dynamicFiles.push(rel)
-        for (const s of specifiers) {
-          if (s.startsWith('./') || s.startsWith('../')) {
-            await walk(resolve(dirname(absFile), s))
-          } else if (!s.startsWith('node:')) {
-            packages.add(s)
-          }
-        }
+function fastPaths(): string[] {
+  const main = read(MAIN)
+  const start = main.indexOf('export async function main(')
+  const end = main.indexOf('if (nodeTooOld())', start)
+  if (start < 0 || end < start) throw new Error(`the fast-path section of ${MAIN} was not found`)
+  const found = extractRuntimeImports(main.slice(start, end)).specifiers.map((s) => posix.join('cli', s))
+  const known = FAST_PATH_ENTRIES.map((e) => e.entry)
+  const out = [
+    ...minus(found, known).map((f) => `${f} runs before the Node check but is not in FAST_PATH_ENTRIES`),
+    ...minus(known, found).map((f) => `${f} is in FAST_PATH_ENTRIES but ${MAIN} no longer runs it early`),
+  ]
+  for (const e of FAST_PATH_ENTRIES) {
+    const seen = new Set<string>()
+    const walk = (f: string): void => {
+      if (seen.has(f)) return
+      seen.add(f)
+      const { specifiers, dynamicExpr } = extractRuntimeImports(read(`src/${f}`))
+      if (dynamicExpr) out.push(`${e.entry}: ${f} has an import() without a literal name`)
+      for (const s of specifiers) {
+        if (s.startsWith('.')) walk(posix.join(posix.dirname(f), s))
+        else if (!s.startsWith('node:') && !e.allowedPackages?.includes(s))
+          out.push(`${e.entry}: ${f} imports the package ${s}`)
       }
-      await walk(join(SRC_ROOT, spec.entry))
-      assert.ok(seen.has(spec.mustReach), `${spec.entry}: walk did not reach ${spec.mustReach}`)
-      const forbidden = [...seen].filter(FORBIDDEN)
-      assert.deepEqual(forbidden, [], `${spec.entry}: forbidden modules reached: ${forbidden.join(', ')}`)
-      const allowed = new Set(spec.allowed)
-      const unexpected = [...seen].filter((f) => !allowed.has(f))
-      assert.deepEqual(unexpected, [], `${spec.entry}: unexpected modules reached: ${unexpected.join(', ')}`)
-      assert.deepEqual(
-        dynamicFiles,
-        [],
-        `${spec.entry}: dynamic non-literal import() in ${dynamicFiles.join(', ')}`,
-      )
-      const allowedPkgs = new Set(spec.allowedPackages ?? [])
-      const unexpectedPkgs = [...packages].filter((p) => !allowedPkgs.has(p))
-      assert.deepEqual(
-        unexpectedPkgs,
-        [],
-        `${spec.entry}: unexpected package imports: ${unexpectedPkgs.join(', ')}`,
-      )
     }
-  })
-})
+    walk(e.entry)
+    if (!seen.has(e.mustReach)) out.push(`${e.entry}: the walk did not reach ${e.mustReach}`)
+    for (const f of seen)
+      if (FORBIDDEN(f)) out.push(`${e.entry}: reaches ${f}, which is never allowed`)
+      else if (!e.allowed.includes(f)) out.push(`${e.entry}: reaches ${f}`)
+  }
+  return out
+}
+
+export const importRules: Rule[] = [
+  {
+    id: 'fast-path-imports',
+    fix: 'A hook or status line entry runs on every turn, so it loads leaf modules only. Move what it needs into a leaf module, or add a leaf module to FAST_PATH_ENTRIES in scripts/repo-lint/imports.ts.',
+    find: fastPaths,
+  },
+]

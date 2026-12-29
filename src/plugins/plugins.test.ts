@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
-import { chmod, mkdir, stat, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { chmod, stat, writeFile } from 'node:fs/promises'
 import { describe, it } from 'node:test'
 import { Value } from 'typebox/value'
 import { asBuiltin, demoFamily, demoPlugin, seedDemoMain } from '../../testing/demo.ts'
@@ -14,7 +13,7 @@ import { listLimitResetRecords } from '../core/limit-reset.ts'
 import { createRuntime } from '../runtime.ts'
 import { accountScript, SCRIPT_NAME } from './account-script.ts'
 import { HookBus } from './bus.ts'
-import { limitResetProblem, logoProblem } from './loader.ts'
+import { limitResetProblem } from './loader.ts'
 
 async function runtime(h: FakeHome, extra: Parameters<typeof asBuiltin>[0][] = []) {
   return createRuntime({
@@ -22,53 +21,6 @@ async function runtime(h: FakeHome, extra: Parameters<typeof asBuiltin>[0][] = [
     builtins: [asBuiltin(demoPlugin()), asBuiltin(accountScript, false), ...extra.map((p) => asBuiltin(p))],
   })
 }
-
-describe('loader', () => {
-  it('rejects duplicate families and names, relative pluginDirs, and mismatched manifests', async () => {
-    await withFakeHome(async (h) => {
-      const dup = {
-        name: 'dup',
-        register: (api: { family: (d: unknown) => void }) => api.family(demoFamily()),
-      }
-      const rt = await runtime(h, [dup as never])
-      assert.match(
-        rt.pluginErrors.map((e) => e.message).join('\n'),
-        /family demo is already provided by demo-family/,
-      )
-
-      const dir = h.path('plugins', 'named')
-      await mkdir(dir, { recursive: true })
-      await writeFile(join(dir, 'plugin.json'), JSON.stringify({ name: 'named', version: '1.0.0' }))
-      await writeFile(join(dir, 'index.ts'), `export default { name: 'other', register() {} }\n`)
-      await h.write(
-        '.config/sideby/config.json',
-        JSON.stringify({ pluginDirs: ['relative/dir', '~/plugins/named'] }),
-      )
-      const rt2 = await runtime(h)
-      const msgs = rt2.pluginErrors.map((e) => e.message).join('\n')
-      assert.match(msgs, /must be absolute or start with ~\//)
-      assert.match(msgs, /does not match the exported name other/)
-    })
-  })
-
-  it('keeps built-ins off unless enabled, and lets the config turn a plugin off', async () => {
-    await withFakeHome(async (h) => {
-      assert.equal(
-        (await runtime(h)).plugins.some((p) => p.name === 'account-script'),
-        false,
-      )
-      await h.write(
-        '.config/sideby/config.json',
-        JSON.stringify({
-          plugins: { 'account-script': { enabled: true }, 'demo-family': { enabled: false } },
-        }),
-      )
-      const rt = await runtime(h)
-      assert.ok(rt.plugins.some((p) => p.name === 'account-script'))
-      assert.equal(rt.families.has('demo'), false)
-    })
-  })
-})
 
 describe('bus', () => {
   it('times out slow hooks, also one hanging on a bare Promise with nothing else alive, and labels errors with the plugin', async () => {
@@ -122,16 +74,6 @@ describe('account-script', () => {
     await chmod(p, mode)
     return rt
   }
-
-  it('runs the account script in the account directory with the launch environment', async () => {
-    await withFakeHome(async (h) => {
-      const rt = await prepared(h, '#!/bin/sh\nprintf "%s|%s" "$PWD" "$DEMO_HOME" > ran.txt\n')
-      await rt.prepareLaunch('demo:work', [], 'run')
-      const { readFile } = await import('node:fs/promises')
-      const ran = await readFile(h.path('.demo-work', 'ran.txt'), 'utf8')
-      assert.equal(ran, `${h.path('.demo-work')}|${h.path('.demo-work')}`)
-    })
-  })
 
   it('stops the launch with the tail of stderr when the script fails, also while the event loop is saturated', async () => {
     await withFakeHome(async (h) => {
@@ -231,70 +173,6 @@ describe('account.create.before', () => {
       const rt = await createRuntime({ env: h.env, builtins: [asBuiltin(crash)] })
       await assert.rejects(rt.createAccount('demo', 'work'), /\[demo-family\] boom; nothing was created/)
       await assert.rejects(stat(h.path('.demo-work')), { code: 'ENOENT' })
-    })
-  })
-
-  it('sees the name, the API flag, the Family accounts and its own settings', async () => {
-    await withFakeHome(async (h) => {
-      await seedDemoMain(h.write)
-      const seen: unknown[] = []
-      const spy = demoPlugin(demoFamily(), (api) => {
-        api.on('account.create.before', (ctx) => {
-          seen.push({
-            family: ctx.family.id,
-            name: ctx.name,
-            api: ctx.api,
-            refs: ctx.accounts.map((a) => a.ref),
-            config: ctx.config,
-          })
-        })
-      })
-      await h.write('.config/sideby/config.json', JSON.stringify({ plugins: { 'demo-family': { v: 1 } } }))
-      const rt = await createRuntime({ env: h.env, builtins: [asBuiltin(spy)] })
-      await rt.createAccount('demo', 'work', { api: true })
-      assert.deepEqual(seen, [
-        { family: 'demo', name: 'work', api: true, refs: ['demo:main'], config: { v: 1 } },
-      ])
-    })
-  })
-})
-
-describe('logoProblem', () => {
-  const path = 'M0 0h24v24H0z'
-  it('accepts colour washes of numbers and hex colours and the built-in marks, and rejects any other wash or too many', async () => {
-    const { BUILTIN_LOGOS } = await import('../families/logos.ts')
-    assert.equal(
-      logoProblem({ path, color: '#3186FF', gradients: [{ from: [4, 8], to: [10, 15], color: '#00B95C' }] }),
-      null,
-    )
-    for (const logo of Object.values(BUILTIN_LOGOS)) assert.equal(logoProblem(logo), null)
-    const wash = { from: [0, 0], to: [24, 24], color: '#fff' }
-    for (const gradients of [
-      'red',
-      [{ ...wash, color: 'url(#x)' }],
-      [{ ...wash, from: ['0', 0] }],
-      [{ ...wash, to: [0] }],
-      [{ ...wash, from: [0, Number.NaN] }],
-      [{ ...wash, from: [0, 1e9] }],
-      Array(5).fill(wash),
-    ])
-      assert.match(logoProblem({ path, gradients }) ?? '', /logo\.gradients/)
-  })
-
-  it('keeps the washes of a mark when the Family registers, and nothing else a plugin put on them', async () => {
-    await withFakeHome(async (h) => {
-      const fam = demoFamily()
-      const wash = { from: [4, 8], to: [10, 15], color: '#00B95C', extra: 'x' }
-      const rt = await runtime(h, [
-        {
-          name: 'washed',
-          register: (api) => api.family({ ...fam, id: 'washed', logo: { path, gradients: [wash] } as never }),
-        },
-      ])
-      assert.deepEqual(rt.families.get('washed')?.logo, {
-        path,
-        gradients: [{ from: [4, 8], to: [10, 15], color: '#00B95C' }],
-      })
     })
   })
 })

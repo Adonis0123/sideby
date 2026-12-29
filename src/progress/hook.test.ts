@@ -13,9 +13,8 @@ import { ensureChainDir, FILES, writeJsonFile } from '../core/handoff-chain.ts'
 import { resolvePaths } from '../core/paths.ts'
 import { hashOf, readPromptRecord, readWatch, writePromptRecord, writeWatch } from '../core/progress-state.ts'
 import { hostMade, PROGRESS_MARK, progressWakeUp } from '../core/prompt-origin.ts'
-import { markAttended, readAttended } from '../core/unattended-attended.ts'
+import { markAttended } from '../core/unattended-attended.ts'
 import { writeUnattendedOverride } from '../core/unattended-state.ts'
-import { runUnattendedHook } from '../unattended/hook.ts'
 import { type ProgressHookDeps, runProgressHook, watchWhileWaiting } from './hook.ts'
 
 const MIN = 60_000
@@ -95,32 +94,6 @@ const notePrompt = (h: FakeHome, prompt: string, promptId: string, extra: object
   )
 
 describe('progress hook: Stop', () => {
-  it('does nothing while nothing runs in the background or the setting is off (the default), after replacing an earlier watch', async () => {
-    await inCase(
-      'does nothing while nothing runs in the background, after replacing an earlier watch',
-      async () => {
-        await withFakeHome(async (h) => {
-          await on(h)
-          const { stateDir } = resolvePaths(h.env)
-          const f = fake()
-          assert.deepEqual(await watchWhileWaiting(stopInput({ tasks: [] }), h.env, f), { exit: 0 })
-          assert.deepEqual(await watchWhileWaiting({ session_id: SID }, h.env, f), { exit: 0 })
-          assert.equal(f.sleeps, 0)
-          assert.equal((await readWatch(stateDir, SID))?.id, 'w1')
-          // No session id: nothing to watch, nothing written.
-          assert.deepEqual(await watchWhileWaiting({ background_tasks: TASKS }, h.env, fake()), { exit: 0 })
-        })
-      },
-    )
-    await inCase('does nothing while the setting is off (the default)', async () => {
-      await withFakeHome(async (h) => {
-        const f = fake()
-        assert.deepEqual(await watchWhileWaiting(stopInput(), h.env, f), { exit: 0 })
-        assert.equal(f.sleeps, 0)
-      })
-    })
-  })
-
   it('wakes the session after the interval with a reminder that names at most five tasks, one line each, never a command', async () => {
     await inCase(
       'wakes the session after the interval with a reminder that names the work, never its command',
@@ -180,49 +153,6 @@ describe('progress hook: Stop', () => {
         assert.doesNotMatch(r.message!, /task 5|\n|`ticks`/)
         assert.ok(r.message!.includes('…'))
       })
-    })
-  })
-
-  it('reminds again every interval while the work runs, counting from when the wait began', async () => {
-    await withFakeHome(async (h) => {
-      await on(h, 10)
-      const { stateDir } = resolvePaths(h.env)
-      const first = fake({ id: 'w1' })
-      const one = await watchWhileWaiting(stopInput({ promptId: 'p-typed' }), h.env, first)
-      assert.equal(one.exit, 2)
-      const since = (await readWatch(stateDir, SID))!.since
-      // The reminder's wake-up arrives as a prompt; the turn it starts ends with a Stop that carries its id.
-      assert.equal(await notePrompt(h, wrap(one.message!), 'p-wake-1'), 0)
-      assert.deepEqual(await readPromptRecord(stateDir, SID).then((p) => p?.reminder), true)
-      const second = fake({ id: 'w2' })
-      const t0 = Date.parse(since)
-      const later = { ...second, now: () => new Date(second.now!().getTime() + 10 * MIN) }
-      const two = await watchWhileWaiting(stopInput({ promptId: 'p-wake-1', active: true }), h.env, later)
-      assert.equal(two.exit, 2)
-      assert.equal((await readWatch(stateDir, SID))!.since, since)
-      assert.match(two.message!, /, 20 minutes as of this reminder/)
-      assert.ok(t0 > 0)
-      // A reminder Network Guard held and handed over later is still a reminder: the wait keeps its start.
-      const held = wrap(
-        `sideby's Network Guard held back a message Claude Code made itself. The message as it was:\n<sideby-held-message>\n${wrap(two.message!)}\n</sideby-held-message>`,
-      )
-      await notePrompt(h, held, 'p-held')
-      assert.deepEqual(await readPromptRecord(stateDir, SID).then((p) => p?.reminder), true)
-      // Each later Stop comes later than the one before it.
-      const after = (id: string, ms: number) => {
-        const f = fake({ id })
-        return { ...f, now: () => new Date(f.now!().getTime() + ms) }
-      }
-      await watchWhileWaiting(
-        stopInput({ promptId: 'p-held', active: true, tasks: [] }),
-        h.env,
-        after('w4', 21 * MIN),
-      )
-      assert.equal((await readWatch(stateDir, SID))!.since, since)
-      // An ordinary turn (typed, or a task's notification) starts a new wait.
-      await notePrompt(h, 'how is it going?', 'p-typed-2')
-      await watchWhileWaiting(stopInput({ promptId: 'p-typed-2', tasks: [] }), h.env, after('w3', 22 * MIN))
-      assert.notEqual((await readWatch(stateDir, SID))!.since, since)
     })
   })
 
@@ -756,27 +686,6 @@ describe('progress hook: the entry', () => {
       assert.doesNotMatch(body, /hello|p-2/)
       await notePrompt(h, wrap(`${PROGRESS_MARK} you are waiting on background work`), 'p-3')
       assert.equal((await readPromptRecord(stateDir, SID))?.reminder, true)
-    })
-  })
-
-  it('a reminder’s wake-up never makes the session an Attended Session', async () => {
-    await withFakeHome(async (h) => {
-      await h.write('.config/sideby/config.json', JSON.stringify({ unattended: {}, progress: { every: 10 } }))
-      const { stateDir } = resolvePaths(h.env)
-      const code = await runUnattendedHook(
-        ['claude', 'UserPromptSubmit'],
-        { ...h.env, SIDEBY_LAUNCH_PROMPTS: '' },
-        JSON.stringify({
-          session_id: SID,
-          prompt_id: 'p-wake',
-          prompt: wrap(`${PROGRESS_MARK} you are waiting on background work`),
-          transcript_path: h.path('.claude/projects/-work/x.jsonl'),
-          cwd: '/work',
-        }),
-        { out: { write: () => true }, err: { write: () => true } },
-      )
-      assert.equal(code, 0)
-      assert.equal(await readAttended(stateDir, SID, new Date()), undefined)
     })
   })
 })

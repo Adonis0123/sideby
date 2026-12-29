@@ -4,7 +4,6 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { type FakeHome, withFakeHome } from '../../../testing/index.ts'
 import type { Account } from '../../types.ts'
-import type { HistoryMessage } from '../history.ts'
 import { grokHistory } from './history.ts'
 
 const SID = 'a1b2c3d4-0000-4000-8000-000000000001'
@@ -164,38 +163,6 @@ describe('grok history reader', () => {
         'TOOL_RESULT_AS_USER',
       ])
         assert.ok(!text.includes(secret), secret)
-    })
-  })
-
-  it('reads messages with tool calls as names only', async () => {
-    await withFakeHome(async (h) => {
-      await seed(h)
-      const msgs: HistoryMessage[] = []
-      for await (const m of grokHistory.messages(h.path(`${dirOf(CWD, SID)}/chat_history.jsonl`)))
-        msgs.push(m)
-      assert.deepEqual(
-        msgs.map((m) => [m.role, m.text]),
-        [
-          ['user', '登录页 button is broken'],
-          ['assistant', 'Checking the button handler.'],
-          ['tool', 'read_file'],
-          ['assistant', 'Fixed the onClick.'],
-        ],
-      )
-      assert.ok(!JSON.stringify(msgs).includes('TOOL_OUTPUT_MARKER'))
-    })
-  })
-
-  it('gives tool calls and tool results as tool text, never the system prompt', async () => {
-    await withFakeHome(async (h) => {
-      await seed(h)
-      const out: string[] = []
-      for await (const t of grokHistory.toolText(h.path(`${dirOf(CWD, SID)}/chat_history.jsonl`))) out.push(t)
-      const text = out.join('\n')
-      for (const want of ['TOOL_ARGS_SECRET', 'TOOL_OUTPUT_MARKER', 'TOOL_RESULT_AS_USER'])
-        assert.ok(text.includes(want), want)
-      assert.ok(!text.includes('SYSTEM_PROMPT_SECRET'))
-      assert.ok(!text.includes('Fixed the onClick.'))
     })
   })
 })

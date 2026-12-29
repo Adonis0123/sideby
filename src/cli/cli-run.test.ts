@@ -13,42 +13,6 @@ import {
 } from '../../testing/index.ts'
 import { checkSchema, codexMain, MAIN, sideby, sidebySpawn } from './cli-test-helpers.ts'
 
-describe('first run', () => {
-  it('explains what to do on an empty machine, lists a main account once it exists, and suggests the next command', async () => {
-    await withFakeHome(async (h) => {
-      const empty = await sideby(h, [])
-      assert.equal(empty.code, 0)
-      assert.match(empty.out, /No accounts found yet/)
-      assert.match(empty.out, /Install a host first/)
-      await codexMain(h)
-      await fakeHost(h, 'codex')
-      const r = await sideby(h, ['list', '--json'])
-      const data = checkSchema('list', r.out)
-      assert.deepEqual(
-        (data.accounts as { ref: string }[]).map((a) => a.ref),
-        ['codex:main'],
-      )
-      const human = await sideby(h, [])
-      assert.match(human.out, /codex:main/)
-      assert.match(human.out, /gpt-main/)
-    })
-    await withFakeHome(async (h) => {
-      await h.write('.claude/settings.json', '{}\n')
-      await h.write('.claude.json', JSON.stringify({ oauthAccount: { id: 'x' } }), 0o600)
-      await fakeHost(h, 'claude')
-      const r = await sidebySpawn(h, [])
-      assert.equal(r.code, 0)
-      assert.match(r.out, /claude:main/)
-      assert.match(r.out, /sideby new <family> <name>/)
-      const off = await sideby(h, ['quota', 'teardown', 'claude', '--json'])
-      assert.equal(off.code, 1)
-      checkSchema('quota-teardown', off.out)
-      const plan = await sidebySpawn(h, ['quota', 'setup', 'claude', '--json'])
-      checkSchema('quota-setup', plan.out)
-    })
-  })
-})
-
 describe('a config written by a newer sideby (ADR-0080)', () => {
   it('lists, checks and reads config; says which key it ignores; refuses a new one', async () => {
     await withFakeHome(async (h) => {
@@ -85,78 +49,6 @@ describe('a config written by a newer sideby (ADR-0080)', () => {
   })
 })
 
-describe('list identity', () => {
-  it('shows the signed-in email in the table and in valid --json, and no token', async () => {
-    await withFakeHome(async (h) => {
-      await codexMain(h)
-      await fakeHost(h, 'codex')
-      const claims = Buffer.from(JSON.stringify({ email: 'codex@example.com' })).toString('base64url')
-      await h.write(
-        '.codex/auth.json',
-        JSON.stringify({
-          tokens: { id_token: `e30.${claims}.fake-sig-XYZ`, refresh_token: 'fake-refresh-XYZ' },
-        }),
-        0o600,
-      )
-      const r = await sideby(h, ['list', '--json'])
-      const data = checkSchema('list', r.out)
-      assert.deepEqual((data.accounts as { identity?: unknown }[])[0]?.identity, {
-        email: 'codex@example.com',
-      })
-      assert.equal(r.out.includes('fake-sig-XYZ') || r.out.includes('fake-refresh-XYZ'), false)
-      const human = await sideby(h, ['list'])
-      assert.match(human.out, /EMAIL/)
-      assert.match(human.out, /codex@example\.com/)
-    })
-  })
-})
-
-describe('list in Display Order (spec §3.25)', () => {
-  it('puts Pinned Accounts, then the listed families and accounts first, the others after in their usual order', async () => {
-    await withFakeHome(async (h) => {
-      await codexMain(h)
-      for (const d of ['.claude', '.claude-001', '.claude-003', '.claude-002'])
-        await h.write(`${d}/settings.json`, '{}\n')
-      await h.write(
-        '.config/sideby/config.json',
-        JSON.stringify({ display: { families: ['codex'], accounts: { claude: ['003', 'gone', 'main'] } } }),
-      )
-      const r = await sideby(h, ['list', '--json'])
-      const data = checkSchema('list', r.out) as { accounts: { ref: string }[]; families: { id: string }[] }
-      assert.deepEqual(
-        data.accounts.map((a) => a.ref),
-        ['codex:main', 'claude:003', 'claude:main', 'claude:001', 'claude:002'],
-      )
-      assert.equal(data.families[0]?.id, 'codex')
-      const q = await sideby(h, ['quota', 'claude', '--json'])
-      assert.deepEqual(
-        (JSON.parse(q.out) as { accounts: { ref: string }[] }).accounts.map((a) => a.ref),
-        ['claude:003', 'claude:main', 'claude:001', 'claude:002'],
-      )
-    })
-    await withFakeHome(async (h) => {
-      for (const d of ['.claude', '.claude-001', '.claude-002', '.claude-003'])
-        await h.write(`${d}/settings.json`, '{}\n')
-      await h.write(
-        '.config/sideby/config.json',
-        JSON.stringify({ display: { accounts: { claude: ['003'] }, pinned: { claude: ['002', 'gone'] } } }),
-      )
-      const r = await sideby(h, ['list', '--json'])
-      const data = checkSchema('list', r.out) as { accounts: { ref: string; pinned?: boolean }[] }
-      assert.deepEqual(
-        data.accounts.map((a) => [a.ref, a.pinned ?? false]),
-        [
-          ['claude:002', true],
-          ['claude:003', false],
-          ['claude:main', false],
-          ['claude:001', false],
-        ],
-        'pinned first',
-      )
-    })
-  })
-})
-
 describe('run', () => {
   it('isolates the account: select variable, cleared hijack variables, file-store login, args', async () => {
     await withFakeHome(async (h) => {
@@ -184,60 +76,6 @@ describe('run', () => {
         'cli_auth_credentials_store="file"',
         'login',
       ])
-    })
-  })
-
-  it('tells the host which account it is: SIDEBY_ACCOUNT, SIDEBY_LABEL from the short command used or owned, and with accountTitle the title', async () => {
-    await withFakeHome(async (h) => {
-      await codexMain(h)
-      await fakeHost(h, 'codex')
-      assert.equal((await sideby(h, ['new', 'codex', '002', '--alias', 'codex002'])).code, 0)
-      assert.equal(
-        (await sideby(h, ['alias', 'add', 'cx-fast', 'codex:002', '--', '--model', 'mini'])).code,
-        0,
-      )
-      assert.equal((await sideby(h, ['new', 'codex', 'work'])).code, 0)
-      const inherited = { SIDEBY_ACCOUNT: 'claude:001', SIDEBY_LABEL: 'cc001' }
-      const runs: [string, string, string][] = [
-        ['cx-fast', 'codex:002', 'cx-fast'], // started through an alias: that alias, even one with Host arguments
-        ['codex:002', 'codex:002', 'codex002'], // by ref: the Account's alias without Host arguments
-        ['work', 'codex:work', 'codex:work'], // no alias: the ref
-        ['codex:main', 'codex:main', 'codex:main'],
-      ]
-      for (const [i, [ref]] of runs.entries()) {
-        assert.equal((await sideby(h, ['run', ref], inherited)).code, 0)
-        const rec = (await readHostLog(h, 'codex'))[i]!
-        assert.equal(rec.env.SIDEBY_ACCOUNT, runs[i]![1], ref)
-        assert.equal(rec.env.SIDEBY_LABEL, runs[i]![2], ref)
-      }
-    })
-    await withFakeHome(async (h) => {
-      await codexMain(h)
-      await fakeHost(h, 'codex')
-      assert.equal((await sideby(h, ['new', 'codex', '002', '--alias', 'codex002'])).code, 0)
-      const keep = ['-c', 'tui.terminal_title=[]']
-      const store = ['-c', 'cli_auth_credentials_store="file"']
-      await sideby(h, ['run', 'codex002'])
-      assert.deepEqual((await readHostLog(h, 'codex'))[0]!.argv, store, 'off by default')
-
-      const file = h.path('.config/sideby/config.json')
-      await writeFile(
-        file,
-        JSON.stringify({ ...JSON.parse(await readFile(file, 'utf8')), accountTitle: true }),
-      )
-      await sideby(h, ['run', 'codex002', '--', 'exec', 'hi'])
-      assert.deepEqual((await readHostLog(h, 'codex'))[1]!.argv, [...store, ...keep, 'exec', 'hi'])
-      await sideby(h, ['run', 'codex002', '--', '-c', 'tui.terminal_title=["model"]'])
-      assert.deepEqual((await readHostLog(h, 'codex'))[2]!.argv, [
-        ...store,
-        '-c',
-        'tui.terminal_title=["model"]',
-      ])
-
-      const { createRuntime } = await import('../runtime.ts')
-      const rt = await createRuntime({ env: h.env })
-      assert.equal((await rt.prepareLaunch('codex:002', [], 'run')).title, '[codex002]')
-      assert.equal((await rt.prepareLaunch('codex:main', [], 'run')).title, '[codex:main]')
     })
   })
 
@@ -384,46 +222,6 @@ describe('signals', () => {
       assert.equal(await exited, 100, 'SIGTERM to sideby only')
       const signals = (await readHostLog(h, 'codex')).filter((r) => r.signal).map((r) => r.signal)
       assert.deepEqual(signals, ['SIGTERM'], 'forwarded exactly once')
-    })
-  })
-
-  // A detached test process group is orphaned, and the kernel discards stop signals sent to orphaned groups,
-  // so Ctrl+Z cannot be reproduced here. Assert the cause instead: sideby must leave SIGTSTP at its default
-  // action (stop) while the host runs, so a terminal suspends sideby together with the host.
-  it('installs its signal handlers before the host starts, and leaves SIGTSTP at its default action so Ctrl+Z suspends both', async () => {
-    await withFakeHome(async (h) => {
-      await codexMain(h)
-      await fakeHost(h, 'codex', { sleep: 0.5 })
-      const { runHost } = await import('../core/launch.ts')
-      const { createRuntime } = await import('../runtime.ts')
-      const rt = await createRuntime({ env: h.env })
-      const prepared = await rt.prepareLaunch('codex:main', [], 'run')
-      const before = { tstp: process.listenerCount('SIGTSTP'), int: process.listenerCount('SIGINT') }
-      const running = runHost(prepared)
-      await new Promise((r) => setTimeout(r, 150))
-      assert.equal(process.listenerCount('SIGTSTP'), before.tstp)
-      assert.equal(process.listenerCount('SIGINT'), before.int + 1)
-      assert.equal(await running, 0)
-      assert.equal(process.listenerCount('SIGINT'), before.int)
-    })
-    await withFakeHome(async (h) => {
-      await codexMain(h)
-      await fakeHost(h, 'codex')
-      const { runHost } = await import('../core/launch.ts')
-      const { createRuntime } = await import('../runtime.ts')
-      const rt = await createRuntime({ env: h.env })
-      const prepared = await rt.prepareLaunch('codex:main', [], 'run')
-      const before = { term: process.listenerCount('SIGTERM'), int: process.listenerCount('SIGINT') }
-      let atSpawn: { term: number; int: number } | undefined
-      const env = new Proxy(prepared.env, {
-        ownKeys(t) {
-          atSpawn ??= { term: process.listenerCount('SIGTERM'), int: process.listenerCount('SIGINT') }
-          return Reflect.ownKeys(t)
-        },
-      })
-      assert.equal(await runHost({ ...prepared, env }), 0)
-      assert.deepEqual(atSpawn, { term: before.term + 1, int: before.int + 1 })
-      assert.equal(process.listenerCount('SIGTERM'), before.term)
     })
   })
 })

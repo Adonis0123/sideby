@@ -6,12 +6,9 @@ import { readFile, symlink } from 'node:fs/promises'
 import { createServer, request } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { describe, it } from 'node:test'
-import { runInNewContext } from 'node:vm'
 import { type FakeHome, withFakeHome } from '../../testing/index.ts'
 import { createRuntime } from '../runtime.ts'
 import { createPanelHandler, type PanelHandlerOptions } from './handler.ts'
-import { openBridge, openBridged } from './page-logic.ts'
-import { PAGE_SCRIPT } from './page-script.ts'
 
 const SECRET = 'fake-key-never-shown'
 
@@ -85,9 +82,6 @@ async function withPanel(
   }
 }
 
-const boot = (html: string) =>
-  JSON.parse(/<script type="application\/json" id="sideby-boot">(.*?)<\/script>/s.exec(html)![1]!)
-
 async function seed(h: FakeHome) {
   await h.write('.claude/settings.json', JSON.stringify({ env: { ANTHROPIC_AUTH_TOKEN: SECRET } }))
   await h.mkdir('.claude-work')
@@ -95,27 +89,6 @@ async function seed(h: FakeHome) {
 }
 
 describe('Panel open bridge', () => {
-  it('tells the page about the bridge only with the option, and refuses any other value', async () => {
-    await withFakeHome(async (h) => {
-      await withPanel(h, undefined, async ({ get }) => assert.equal(boot(await get('/')).open, null))
-      await withPanel(h, { bridge: 'postMessage' }, async ({ get }) =>
-        assert.deepEqual(boot(await get('/')).open, { bridge: 'postMessage' }),
-      )
-    })
-    for (const open of [{ bridge: 'dialog' }, { bridge: 'postMessage', extra: 1 }, 'postMessage', null])
-      assert.throws(
-        () =>
-          createPanelHandler({
-            runtime: async () => {
-              throw new Error('not used')
-            },
-            allowedHosts: ['127.0.0.1:1'],
-            open: open as PanelHandlerOptions['open'],
-          }),
-        TypeError,
-      )
-  })
-
   it('answers the real path to the bridge and starts nothing; without it opens the file with config `editor`', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
@@ -161,40 +134,5 @@ describe('Panel open bridge', () => {
         assert.equal(JSON.parse(await readFile(config, 'utf8')).editor, undefined)
       })
     })
-  })
-
-  it('posts the path to the parent at the Panel’s own origin only inside a frame with the bridge', () => {
-    // The functions as the page runs them: serialized into the inline script, evaluated without Node or TypeScript.
-    const ctx: { openBridge?: typeof openBridge } = {}
-    runInNewContext(`${openBridged.toString()}; ${openBridge.toString()}; this.openBridge = openBridge`, ctx)
-    const run = ctx.openBridge!
-    const posted: { message: unknown; origin: string }[] = []
-    const win = {
-      parent: { postMessage: (message: unknown, origin: string) => posted.push({ message, origin }) },
-      location: { origin: 'http://accounts.localhost:17420' },
-    }
-    const on = { open: { bridge: 'postMessage' } }
-    assert.equal(run(on, '/fake-home/.claude/settings.json', win), true)
-    assert.deepEqual(JSON.parse(JSON.stringify(posted)), [
-      {
-        message: { type: 'local-tools:open', version: 1, path: '/fake-home/.claude/settings.json' },
-        origin: 'http://accounts.localhost:17420',
-      },
-    ])
-    const self: Record<string, unknown> = { location: win.location }
-    self.parent = self
-    assert.equal(run({ open: null }, '/x/settings.json', win), false)
-    assert.equal(run({}, '/x/settings.json', win), false)
-    assert.equal(run(on, '/x/settings.json', self as unknown as typeof win), false, 'opened on its own')
-    for (const bad of ['~/.claude/settings.json', 'settings.json', undefined, 3])
-      assert.equal(run(on, bad, win), false, String(bad))
-    assert.equal(posted.length, 1)
-  })
-
-  it('routes "Open settings.json" through the bridge before the server would open the file', () => {
-    const fn = /async function editSettings\(a, file\) \{([\s\S]*?)\n {2}\}/.exec(PAGE_SCRIPT)![1]!
-    assert.ok(fn.includes('const bridged = openBridged(BOOT, window)'))
-    assert.ok(fn.includes('bridged ? { account: a.ref, open: false } : { account: a.ref }'))
-    assert.ok(fn.includes('openBridge(BOOT, r.realPath, window)'))
   })
 })

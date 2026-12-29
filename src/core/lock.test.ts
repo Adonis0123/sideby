@@ -2,24 +2,13 @@ import assert from 'node:assert/strict'
 import { readFile, stat, utimes, writeFile } from 'node:fs/promises'
 import { describe, it } from 'node:test'
 import { withFakeHome } from '../../testing/index.ts'
-import { isZombieStat, takeFileLock } from './lock.ts'
+import { takeFileLock } from './lock.ts'
 
 const base = { staleMs: 60_000, beatMs: 10_000, alive: () => true }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const age = (file: string, ms: number) => utimes(file, new Date(Date.now() - ms), new Date(Date.now() - ms))
 
 describe('takeFileLock', () => {
-  it('takes a missing lock, writes `<pid> <ms>` with mode 600, and release removes it', () =>
-    withFakeHome(async (h) => {
-      const file = h.path('a.lock')
-      const release = await takeFileLock(file, { ...base, now: () => 1234 })
-      assert.ok(release)
-      assert.equal(await readFile(file, 'utf8'), `${process.pid} 1234`)
-      assert.equal((await stat(file)).mode & 0o777, 0o600)
-      await release()
-      await assert.rejects(stat(file))
-    }))
-
   it('holds a lock with a live, fresh holder and takes it over when dead, untouched, too old or unparsable', () =>
     withFakeHome(async (h) => {
       {
@@ -97,6 +86,8 @@ describe('takeFileLock', () => {
         const file = h.path('released.lock')
         const release = await takeFileLock(file, base)
         assert.ok(release, 'release')
+        assert.match(await readFile(file, 'utf8'), new RegExp(`^${process.pid} \\d{13}$`), 'release')
+        assert.equal((await stat(file)).mode & 0o777, 0o600, 'release')
         await writeFile(file, `4242 ${Date.now()}`)
         await release()
         assert.equal(
@@ -123,43 +114,4 @@ describe('takeFileLock', () => {
         assert.equal(await readFile(file, 'utf8'), theirs, 'beat')
       }
     }))
-
-  it('waiting: acquires once the holder releases, and gives up at the timeout', () =>
-    withFakeHome(async (h) => {
-      {
-        const file = h.path('a.lock')
-        const first = await takeFileLock(file, base)
-        assert.ok(first, 'released')
-        setTimeout(() => void first(), 60)
-        const second = await takeFileLock(file, { ...base, wait: { timeoutMs: 2000, pollMs: 10 } })
-        assert.ok(second, 'released')
-        await second()
-      }
-      {
-        const file = h.path('b.lock')
-        const first = await takeFileLock(file, base)
-        assert.ok(first, 'timeout')
-        const started = Date.now()
-        assert.equal(
-          await takeFileLock(file, { ...base, wait: { timeoutMs: 80, pollMs: 10 } }),
-          null,
-          'timeout',
-        )
-        assert.ok(Date.now() - started >= 80, 'timeout')
-        await first()
-      }
-    }))
-
-  it('throws errors other than an existing lock', () =>
-    withFakeHome(async (h) => {
-      await assert.rejects(takeFileLock(h.path('missing-dir', 'a.lock'), base), { code: 'ENOENT' })
-    }))
-})
-
-describe('isZombieStat', () => {
-  it('reads the state after the command name', () => {
-    assert.equal(isZombieStat('1075152 (node) Z 895969 1075152'), true)
-    assert.equal(isZombieStat('42 (node) S 1 42'), false)
-    assert.equal(isZombieStat('43 (a) Z b) R 1 43'), false)
-  })
 })

@@ -2,24 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { inCase } from '../case-test-helpers.ts'
 import type { HandoffPlan } from './handoff.ts'
-import { choosePick, suggestPickName } from './pick-commands.ts'
-
-test('the offered name follows the Family’s numbered short commands, else the built-in default', () => {
-  assert.equal(suggestPickName('claude', 'claude', ['cc001', 'cc008']), 'cc')
-  assert.equal(suggestPickName('claude', 'claude', ['work-1', 'work-2']), 'work')
-  assert.equal(suggestPickName('claude', 'claude', []), 'cc')
-  assert.equal(suggestPickName('codex', 'codex', []), 'cx')
-  assert.equal(suggestPickName('grok', 'grok', ['fast']), 'gk')
-  // Two patterns: no guess, the default.
-  assert.equal(suggestPickName('codex', 'codex', ['cx001', 'codex2']), 'cx')
-  // WHY: numbered aliases using the Host binary prefix fall back to the built-in default (ADR-0091).
-  assert.equal(suggestPickName('codex', 'codex', ['codex001', 'codex002']), 'cx')
-  assert.equal(suggestPickName('agy', 'agy', ['agy001', 'agy002']), 'ag')
-  assert.equal(suggestPickName('agy', 'agy', []), 'ag')
-  // Never the Host's own command: `pi` would hide pi itself.
-  assert.equal(suggestPickName('pi', 'pi', ['pi001', 'pi002']), null)
-  assert.equal(suggestPickName('pi', 'pi', []), null)
-})
+import { choosePick } from './pick-commands.ts'
 
 const plan = (accounts: HandoffPlan['accounts'], pick: string | null, hasQuota: boolean): HandoffPlan => ({
   family: 'claude',

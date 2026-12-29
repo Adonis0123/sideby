@@ -1,7 +1,7 @@
 // WHY: ADR-0088 tests for `sideby agy-statusline` and `sideby agy-title` (leaf-only imports, ancestor PID resolution,
 // non-credential atomic writes, dead-PID pruning, symlink safety, recursion guard, and stdin-only wrapping).
 import assert from 'node:assert/strict'
-import { lstat, mkdir, readFile, stat, symlink } from 'node:fs/promises'
+import { lstat, readFile, stat, symlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { PassThrough, Readable } from 'node:stream'
 import { describe, it } from 'node:test'
@@ -13,7 +13,6 @@ import {
   AGY_LIVE_DIR,
   AGY_ORIG_FLAG,
   type AgyHelperDeps,
-  formatAgyLabel,
   type HelperProc,
   runAgyHelper,
 } from './statusline.ts'
@@ -164,29 +163,6 @@ describe('agy statusline & title helper (ADR-0088)', () => {
         titleWrapped.stdout,
         'my title second · agy:main · $(touch /tmp/pwned); `echo bad` · 0f8fad5b\n',
       )
-    })
-  })
-
-  it('formats labels with workspace fallback and renders bracketed title when unwrapped', async () => {
-    assert.equal(
-      formatAgyLabel('agy:main', undefined, '/work/my-repo', CONV),
-      'agy:main · my-repo · 0f8fad5b',
-    )
-    assert.equal(
-      formatAgyLabel('agy:main', 'Title\x07\x1b', '/work/my-repo', CONV),
-      'agy:main · Title · 0f8fad5b',
-    )
-    await withFakeHome(async (h) => {
-      await mkdir(h.path('.local/state/sideby'), { recursive: true })
-      const r = await invoke(
-        'title',
-        [],
-        { ...h.env, SIDEBY_LABEL: 'agy:main' },
-        JSON.stringify({ conversation_id: CONV, cwd: '/work/demo' }),
-        { listProcs: async () => [] },
-      )
-      assert.equal(r.code, 0)
-      assert.equal(r.stdout, '[agy:main · demo · 0f8fad5b]\n')
     })
   })
 

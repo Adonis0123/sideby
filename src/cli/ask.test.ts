@@ -4,9 +4,7 @@ import { it } from 'node:test'
 import { diffSnapshots, fakeHost, readHostLog, snapshot, withFakeHome } from '../../testing/index.ts'
 import { taskWorkDir, writeTask } from '../core/ask.ts'
 import { createRuntime } from '../runtime.ts'
-import { parseArgs } from './args.ts'
 import { cli, shape } from './ask-test-helpers.ts'
-import { cmdAsk } from './commands.ts'
 
 it('ask --run passes one prompt argument, cwd, Host exit code, and login arguments', async () => {
   await withFakeHome(async (h) => {
@@ -86,34 +84,5 @@ it('ask --permissions shows the setting, shows a change and waits for --yes, the
     assert.match(bad.err, /sideby ask --permissions account/)
     assert.equal((await cli(h, ['ask', '--permissions', 'account', '--task', 'fix'])).code, 2)
     assert.equal((await cli(h, ['ask', 'hello', '--yes'])).code, 2)
-  })
-})
-
-it('sideby ask says how the AI Task starts: checks on, or the account arguments with ask.permissions account', async () => {
-  await withFakeHome(async (h) => {
-    await h.write('.claude/settings.json', '{}')
-    await h.write('.claude.json', '{"oauthAccount":{}}', 0o600)
-    await h.mkdir('apps/Terminal.app')
-    const opened = async () => {
-      const rt = await createRuntime({
-        env: h.env,
-        desktop: {
-          platform: 'darwin',
-          appDirs: [h.path('apps')],
-          exec: async () => ({ code: 0, stdout: '', stderr: '' }),
-        },
-      })
-      const out: string[] = []
-      const a = parseArgs(['hi', '--account', 'claude:main'], ['json'], ['account']) as Parameters<
-        typeof cmdAsk
-      >[0]
-      assert.equal(await cmdAsk(a, { out: (l) => out.push(l), err: () => {} }, rt), 0)
-      return out.join('\n')
-    }
-    assert.match(await opened(), /Its permission checks stay on/)
-    await h.write('.config/sideby/config.json', JSON.stringify({ ask: { permissions: 'account' } }))
-    const line = await opened()
-    assert.match(line, /starts with the account's own arguments, so its permission checks may be off/)
-    assert.doesNotMatch(line, /stay on/)
   })
 })

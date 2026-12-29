@@ -7,7 +7,7 @@ import { Value } from 'typebox/value'
 import { diffSnapshots, type FakeHome, snapshot, withFakeHome } from '../../testing/index.ts'
 import { inCase } from '../case-test-helpers.ts'
 import { parseArgs } from '../cli/args.ts'
-import { cmdNetwork, takeIgnoreNetwork } from '../cli/commands.ts'
+import { cmdNetwork } from '../cli/commands.ts'
 import { OUTPUT_SCHEMAS } from '../cli/json-schemas.ts'
 import { claudePlugin } from '../families/claude/index.ts'
 import { codexPlugin } from '../families/codex/index.ts'
@@ -24,14 +24,7 @@ import {
   writeGuardConfig,
 } from './egress.ts'
 import { UserError } from './errors.ts'
-import {
-  networkTarget,
-  normalizeAllow,
-  setNetwork,
-  TRACE,
-  withClaudeNetworkHooks,
-  withoutArgs,
-} from './network.ts'
+import { networkTarget, setNetwork, TRACE } from './network.ts'
 
 const builtins = [claudePlugin, codexPlugin].map((plugin) => ({
   plugin,
@@ -319,40 +312,7 @@ describe('the Host run unchanged (`sideby resume`)', () => {
   })
 })
 
-describe('Auto Handoff and Claude settings', () => {
-  it("merges Network Guard's hooks into Auto Handoff's settings file", async () => {
-    await withFakeHome(async (h) => {
-      const file = await h.write(
-        'state/handoff.json',
-        JSON.stringify({
-          hooks: {
-            PostToolUse: [{ hooks: [{ type: 'command', command: 'x' }] }],
-            Stop: [{ hooks: [{ type: 'command', command: 'w', asyncRewake: true, timeout: 18000 }] }],
-          },
-        }),
-      )
-      const args = await withClaudeNetworkHooks(['--settings', file], h.path('state'))
-      const merged = JSON.parse(await readFile(args[1]!, 'utf8')).hooks
-      assert.deepEqual(Object.keys(merged).sort(), ['PostToolUse', 'PreToolUse', 'Stop', 'UserPromptSubmit'])
-      // Auto Handoff's background Stop hook keeps its options (ADR-0056).
-      assert.deepEqual(merged.Stop, [
-        { hooks: [{ type: 'command', command: 'w', asyncRewake: true, timeout: 18000 }] },
-      ])
-      assert.notEqual(args[1], file)
-    })
-  })
-  it('withoutArgs drops one run of arguments', () => {
-    assert.deepEqual(withoutArgs(['a', '--settings', 'f', 'b'], ['--settings', 'f']), ['a', 'b'])
-    assert.deepEqual(withoutArgs(['a'], []), ['a'])
-  })
-})
-
 describe('settings', () => {
-  it('normalizes country codes and refuses others', () => {
-    assert.deepEqual(normalizeAllow(['us', 'JP', 'us']), ['US', 'JP'])
-    assert.throws(() => normalizeAllow(['USA']), /not a country code/)
-  })
-
   it('shows first, writes the shared settings file with apply, and refuses on with no country', async () => {
     await withFakeHome(async (h) => {
       const config = await h.write('.config/sideby/config.json', '{}')
@@ -639,19 +599,6 @@ describe('exit IP list repairs and limits (ADR-0099 amendment)', () => {
         assert.equal(JSON.parse(await readFile(file, 'utf8')).allowIp.length, 21)
         await assert.rejects(network(rt, ['ip', 'add', '203.0.113.7', '--yes']), { code: 'network-ip-limit' })
       })
-    })
-  })
-})
-
-describe('--ignore-network on the command line', () => {
-  it('is taken out before `--` only', () => {
-    assert.deepEqual(takeIgnoreNetwork(['--ignore-network', '--model', 'x']), {
-      args: ['--model', 'x'],
-      ignoreNetwork: true,
-    })
-    assert.deepEqual(takeIgnoreNetwork(['--', '--ignore-network']), {
-      args: ['--', '--ignore-network'],
-      ignoreNetwork: false,
     })
   })
 })

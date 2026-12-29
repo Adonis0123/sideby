@@ -262,6 +262,14 @@ if (process.env.SIDEBY_HANDOFF_DIR) fs.writeFileSync(path.join(process.env.SIDEB
         const starts = (await readHostLog(h, 'claude')).filter((r) => r.argv)
         assert.equal(starts[1]?.env.CLAUDE_CONFIG_DIR, h.path('.claude-002'), c)
         assert.match(starts[1]!.argv.at(-1)!, /because its quota ran out/, c)
+        assert.match(
+          starts[1]!.argv.at(-1)!,
+          /handed over from claude:001 by sideby because .+\. Read .+ first\b/,
+          c,
+        )
+        assert.match(starts[1]!.argv.at(-1)!, /check the working tree, git history and any remote state/, c)
+        assert.match(starts[1]!.argv.at(-1)!, /do not repeat one that already happened/, c)
+        assert.match(starts[1]!.argv.at(-1)!, /in the language the brief names or quotes them in\.$/, c)
       })
     }
     {

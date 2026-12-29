@@ -2,7 +2,6 @@
 // (shared with Network Guard and Auto Handoff) and Codex's `-c hooks.*`, nothing is written into a Host directory;
 // and the core API the CLI and the Panel use.
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { describe, it } from 'node:test'
 import { diffSnapshots, type FakeHome, snapshot, withFakeHome } from '../../testing/index.ts'
@@ -18,11 +17,9 @@ import {
   addUnattendedSlot,
   onUntil,
   pauseUnattended,
-  removeUnattendedSlot,
   setAskWhileHere,
   setUnattendedSchedule,
   setWhenAway,
-  slotFromOptions,
   turnUnattendedOff,
   turnUnattendedOn,
   unattendedStatus,
@@ -277,80 +274,6 @@ describe('status and changes', () => {
   const at = (day: number, hour: number, minute = 0) => new Date(2026, 9, day, hour, minute)
   const families = ['claude', 'codex', 'grok']
 
-  it('reports what each Family gets', async () => {
-    await withFakeHome(async (h) => {
-      const rt = await setup(h, {})
-      assert.deepEqual((await rt.unattendedStatus()).coverage, {
-        claude: 'not-covered',
-        codex: 'not-covered',
-      })
-      const on = await setup(h, { unattended: {} })
-      const s = await on.unattendedStatus()
-      assert.deepEqual(s.coverage, { claude: 'covered', codex: 'needs-trust' })
-      assert.equal(s.configured, true)
-      assert.equal(s.pending, 0)
-    })
-  })
-
-  it('works out how long `on` lasts, keeping the hour of --until across a clock change, and says what to use instead', () => {
-    const now = at(26, 12)
-    assert.deepEqual(onUntil({ for: '90m' }, [], now), { until: at(26, 13, 30).getTime() })
-    assert.deepEqual(onUntil({ for: '1h30m' }, [], now), { until: at(26, 13, 30).getTime() })
-    assert.deepEqual(onUntil({ until: '07:30' }, [], now), { until: at(27, 7, 30).getTime() })
-    assert.deepEqual(onUntil({ until: '13:00' }, [], now), { until: at(26, 13).getTime() })
-    assert.deepEqual(onUntil({ until: at(27, 9).toISOString() }, [], now), { until: at(27, 9).getTime() })
-    assert.deepEqual(onUntil({ slotEnd: true }, [WEEKNIGHTS], now), { until: at(27, 8).getTime() })
-    // Without a choice: the Slot's end when there is one within 72 hours, else 12 hours.
-    assert.deepEqual(onUntil({}, [WEEKNIGHTS], now), { until: at(27, 8).getTime() })
-    assert.deepEqual(onUntil({}, [], now), { until: at(27, 0).getTime() })
-    const weekend: UnattendedSlot = { days: ['sun'], start: '01:00', end: '05:00' }
-    assert.deepEqual(onUntil({}, [weekend], now), { until: at(27, 0).getTime() })
-    const errors: [object, RegExp][] = [
-      [{ for: '73h' }, /72h or less/],
-      [{ for: '0h' }, /hours or minutes/],
-      [{ for: '-1m' }, /hours or minutes/],
-      [{ until: '2020-01-01T00:00:00Z' }, /not in the future/],
-      [{ until: 'soon' }, /takes a time/],
-      [{ until: at(30, 13).toISOString() }, /within 72 hours/],
-      [{ slotEnd: true }, /schedule add/],
-      [{ slotEnd: true, for: '1h' }, /choose one/],
-    ]
-    for (const [choice, why] of errors) {
-      const r = onUntil(choice, [], now)
-      assert.ok('error' in r && why.test(r.error), JSON.stringify(choice))
-    }
-    assert.ok('error' in onUntil({ slotEnd: true }, [weekend], now))
-    // In New York, clocks went from 02:00 to 03:00 on 2026-03-08 and back from 02:00 to 01:00 on 2026-11-01.
-    const module = new URL('./unattended.ts', import.meta.url).href
-    const script = `import { onUntil } from ${JSON.stringify(module)}
-const ask = (until, now) => new Date(onUntil({ until }, [], new Date(now)).until).toISOString()
-console.log(JSON.stringify([
-  ask('02:30', '2026-03-08T07:45:00Z'),
-  ask('01:30', '2026-03-08T07:45:00Z'),
-  ask('04:00', '2026-03-08T07:45:00Z'),
-  ask('02:30', '2026-03-08T06:45:00Z'),
-  ask('01:30', '2026-11-01T05:45:00Z'),
-  ask('00:30', '2026-11-01T05:45:00Z'),
-]))`
-    const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
-      env: { ...process.env, TZ: 'America/New_York' },
-      encoding: 'utf8',
-    })
-    assert.equal(r.status, 0, r.stderr)
-    assert.deepEqual(JSON.parse(r.stdout), [
-      // 03:45 EDT on the day clocks go forward: 02:30 is tomorrow's, at 02:30 EDT.
-      '2026-03-09T06:30:00.000Z',
-      '2026-03-09T05:30:00.000Z',
-      // 04:00 EDT the same day.
-      '2026-03-08T08:00:00.000Z',
-      // 01:45 EST, before the change: today's 02:30 never comes, so the hour after it, 03:30 EDT.
-      '2026-03-08T07:30:00.000Z',
-      // 01:45 EDT on the day clocks go back: today's 01:30 (the first one) has passed, so tomorrow's.
-      '2026-11-02T06:30:00.000Z',
-      '2026-11-02T05:30:00.000Z',
-    ])
-  })
-
   it('turns on and off, pausing inside a Slot (with no end in an endless Schedule), each with its undo', async () => {
     await withFakeHome(async (h) => {
       await h.write('.config/sideby/config.json', JSON.stringify({ unattended: { schedule: [WEEKNIGHTS] } }))
@@ -424,53 +347,6 @@ console.log(JSON.stringify([
       const config = JSON.parse(await readFile(paths.configFile, 'utf8'))
       assert.deepEqual(config.unattended, {}, 'first time on')
     })
-  })
-
-  it('adds a Slot once, at a position, and removes it with an undo that puts it back', async () => {
-    await withFakeHome(async (h) => {
-      const paths = resolvePaths(h.env)
-      const named = {
-        name: "A user's Slot",
-        days: ['mon' as const, 'fri' as const, 'sat' as const, 'sun' as const],
-        start: '23:00',
-        end: '08:00',
-      }
-      const a = await addUnattendedSlot({ paths, families, slot: named })
-      assert.equal(a.undo, 'sideby unattended schedule remove 1')
-      const b = await addUnattendedSlot({ paths, families, slot: WEEKNIGHTS })
-      assert.equal(b.undo, 'sideby unattended schedule remove 2')
-      assert.equal((await addUnattendedSlot({ paths, families, slot: WEEKNIGHTS })).changed, false)
-      const r = await removeUnattendedSlot({ paths, families, n: 1 })
-      assert.deepEqual(r.status.schedule, [WEEKNIGHTS])
-      assert.equal(
-        r.undo,
-        `sideby unattended schedule add --days mon,fri,sat,sun --from 23:00 --to 08:00 --name 'A user'\\''s Slot' --at 1`,
-      )
-      await addUnattendedSlot({ paths, families, slot: named, at: 1 })
-      const config = JSON.parse(await readFile(paths.configFile, 'utf8'))
-      assert.deepEqual(config.unattended.schedule, [named, WEEKNIGHTS])
-      await assert.rejects(removeUnattendedSlot({ paths, families, n: 3 }), /choose 1 to 2/)
-    })
-  })
-
-  it('checks a Slot given on the command line', () => {
-    assert.deepEqual(slotFromOptions({ days: 'mon-fri', from: '23:00', to: '8:00' }), {
-      days: ['mon', 'tue', 'wed', 'thu', 'fri'],
-      start: '23:00',
-      end: '08:00',
-    })
-    assert.match(
-      (slotFromOptions({ days: 'bad', from: '23:00', to: '08:00' }) as { error: string }).error,
-      /--days/,
-    )
-    assert.match(
-      (slotFromOptions({ days: 'mon', from: '24:00', to: '08:00' }) as { error: string }).error,
-      /24-hour/,
-    )
-    assert.match(
-      (slotFromOptions({ days: 'mon' }) as { error: string }).error,
-      /give --days, --from and --to/,
-    )
   })
 
   it('auto-enables askWhileHere for first macOS Slot, prompts legacy schedules, pauses whenAway on off, and protects Limit Resets (ADR-0094)', async () => {

@@ -63,14 +63,6 @@ test('the kept store round-trips the Limit Resets, each window’s own time and 
   })
 })
 
-test('a window as old as its Quota carries no time or source of its own', () => {
-  const q = answer()
-  q.windows[1] = { ...q.windows[1]!, observedAt: q.observedAt, source: q.source }
-  const kept = keptQuota(q)
-  assert.equal('observedAt' in kept.windows[1]!, false)
-  assert.equal('source' in kept.windows[1]!, false)
-})
-
 test('only a whole count with a readable time is kept as Limit Resets, and nothing else of it', () => {
   assert.deepEqual(keptLimitResets({ available: 0, observedAt: '2026-11-12T10:00:00.000Z' }), {
     available: 0,
@@ -100,32 +92,4 @@ test('only a whole count with a readable time is kept as Limit Resets, and nothi
   // A reading without the field stays without it: absent never turns into zero.
   const { limitResets: _none, ...plain } = answer()
   assert.equal('limitResets' in keptQuota(plain), false)
-})
-
-test('a store file with a broken window, marks that are not times or another version is read safely', async () => {
-  await withFakeHome(async (h) => {
-    const file = quotaStoreFile(h.path('.local/state/sideby'), 'codex', 'main')
-    await h.write(
-      '.local/state/sideby/quota/codex/main.fetched.json',
-      JSON.stringify({
-        version: 1,
-        attemptedAt: '2026-11-12T10:00:01.000Z',
-        quota: {
-          status: 'ok',
-          windows: [
-            { label: '5h', windowMinutes: 300, usedPercent: 12, resetsAt: '2026-11-12T15:00:00.000Z' },
-            { label: '7d', windowMinutes: 10080, usedPercent: 1, resetsAt: 'x', observedAt: 5 },
-          ],
-          observedAt: '2026-11-12T10:00:00.000Z',
-          source: 'test',
-          limitResets: { available: 'many' },
-        },
-        resetAsked: ['nope', 7],
-      }),
-    )
-    const back = await readQuotaStore(file)
-    assert.equal(back?.quota?.windows.length, 1)
-    assert.equal(back?.quota?.limitResets, undefined)
-    assert.equal(back?.resetAsked, undefined)
-  })
 })

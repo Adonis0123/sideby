@@ -1,64 +1,10 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { chmod, mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises'
-import { join, relative } from 'node:path'
+import { chmod, mkdir, symlink, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { describe, it } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { withFakeHome } from '../../testing/index.ts'
 import { openRegularFile, readRegularFile } from './fs-safe.ts'
-
-const SRC_ROOT = fileURLToPath(new URL('..', import.meta.url))
-
-function stripCommentsAndStrings(src: string): string {
-  let out = ''
-  let i = 0
-  while (i < src.length) {
-    const c = src[i]!
-    const n = src[i + 1]
-    if (c === '/' && n === '/') {
-      while (i < src.length && src[i] !== '\n') i++
-      continue
-    }
-    if (c === '/' && n === '*') {
-      i += 2
-      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) {
-        if (src[i] === '\n') out += '\n'
-        i++
-      }
-      i += 2
-      continue
-    }
-    if (c === "'" || c === '"' || c === '`') {
-      const q = c
-      out += ' '
-      i++
-      while (i < src.length && src[i] !== q) {
-        if (src[i] === '\\') i++
-        else if (src[i] === '\n') out += '\n'
-        i++
-      }
-      i++
-      continue
-    }
-    out += c
-    i++
-  }
-  return out
-}
-
-async function listProdTs(dir: string): Promise<string[]> {
-  const out: string[] = []
-  for (const e of await readdir(dir, { withFileTypes: true })) {
-    const p = join(dir, e.name)
-    if (e.isDirectory()) {
-      if (e.name === 'fixtures' || e.name === 'ui') continue
-      out.push(...(await listProdTs(p)))
-    } else if (e.name.endsWith('.ts') && !e.name.endsWith('.test.ts')) {
-      out.push(p)
-    }
-  }
-  return out
-}
 
 describe('fs-safe regular-file readers', () => {
   it('reads regular files and rejects symlinks, directories, FIFOs, oversized files, and bad modes', async () => {
@@ -120,23 +66,5 @@ describe('fs-safe regular-file readers', () => {
         if (!fifoRes.ok) assert.equal(fifoRes.reason, 'not-file')
       }
     })
-  })
-
-  it('bans direct O_NOFOLLOW outside src/core/fs-safe.ts', async () => {
-    const violations: string[] = []
-    for (const file of await listProdTs(SRC_ROOT)) {
-      const rel = relative(SRC_ROOT, file).replaceAll('\\', '/')
-      if (rel === 'core/fs-safe.ts') continue
-      const code = stripCommentsAndStrings(await readFile(file, 'utf8'))
-      const lines = code.split('\n')
-      lines.forEach((line, i) => {
-        if (/\bO_NOFOLLOW\b/.test(line)) violations.push(`src/${rel}:${i + 1}`)
-      })
-    }
-    assert.deepEqual(
-      violations,
-      [],
-      `Use openRegularFile / readRegularFile / openWriteNoFollow from src/core/fs-safe.ts instead of direct O_NOFOLLOW: ${violations.join(', ')}`,
-    )
   })
 })

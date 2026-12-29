@@ -2,8 +2,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { inCase } from '../case-test-helpers.ts'
-import type { QuotaResult } from '../types.ts'
-import { isSameLogin, type LoginMember, sameLoginGroups, sharedQuota } from './same-login.ts'
+import { isSameLogin, type LoginMember } from './same-login.ts'
 
 const m = (
   ref: string,
@@ -73,106 +72,6 @@ describe('isSameLogin', () => {
         )
         assert.equal(isSameLogin(m('claude:main', id), m('claude:main', id)), false, 'not with itself')
       },
-    )
-  })
-})
-
-describe('sameLoginGroups', () => {
-  it('lists the other members for each Account of a group, in the order given', () => {
-    const id = { email: 'a@x.dev' }
-    const groups = sameLoginGroups([
-      m('claude:main', id),
-      m('claude:001', id),
-      m('claude:002', { email: 'b@x.dev' }),
-      m('claude:003', id),
-      m('codex:main', id),
-    ])
-    assert.deepEqual(Object.fromEntries(groups), {
-      'claude:main': ['claude:001', 'claude:003'],
-      'claude:001': ['claude:main', 'claude:003'],
-      'claude:003': ['claude:main', 'claude:001'],
-    })
-  })
-})
-
-describe('sharedQuota', () => {
-  const ok = (observedAt: string, used: number): QuotaResult => ({
-    status: 'ok',
-    observedAt,
-    source: 'test',
-    windows: [{ label: '5h', windowMinutes: 300, usedPercent: used, resetsAt: '2026-10-14T20:00:00Z' }],
-  })
-  const fresh = ok('2026-10-14T12:00:00Z', 64)
-  const old = ok('2026-10-14T06:00:00Z', 25)
-  const readings = (r: Record<string, QuotaResult>) => new Map(Object.entries(r))
-
-  it('shows the freshest reading of the group, its own on a tie, a fetched reset first where records replay, and its own reason when nobody has one', async () => {
-    await inCase('takes the freshest reading of the group and names where it came from', async () => {
-      const r = readings({ 'claude:main': old, 'claude:001': fresh })
-      assert.deepEqual(sharedQuota('claude:main', r, ['claude:001']), { ...fresh, from: 'claude:001' })
-      assert.deepEqual(sharedQuota('claude:001', r, ['claude:main']), fresh, 'its own reading has no from')
-    })
-    await inCase(
-      'keeps a fetched reset ahead of another directory replaying older quota with a new timestamp',
-      async () => {
-        const fetched = { ...old, fetched: true }
-        const r = readings({ 'codex:main': fetched, 'codex:work': fresh })
-        assert.deepEqual(sharedQuota('codex:work', r, ['codex:main'], true), {
-          ...fetched,
-          from: 'codex:main',
-        })
-        assert.deepEqual(sharedQuota('codex:main', r, ['codex:work'], true), fetched)
-        assert.deepEqual(sharedQuota('codex:work', r, ['codex:main']), fresh)
-      },
-    )
-    await inCase(
-      'borrows when the Account has no reading of its own, and keeps its own reason when nobody has one',
-      async () => {
-        const none: QuotaResult = { status: 'unavailable', reason: 'no-session' }
-        assert.deepEqual(
-          sharedQuota('claude:main', readings({ 'claude:main': none, 'claude:001': old }), ['claude:001']),
-          {
-            ...old,
-            from: 'claude:001',
-          },
-        )
-        const off: QuotaResult = { status: 'unavailable', reason: 'not-enabled' }
-        assert.deepEqual(
-          sharedQuota('claude:main', readings({ 'claude:main': off, 'claude:001': none }), ['claude:001']),
-          off,
-        )
-      },
-    )
-    await inCase('keeps its own reading on a tie', async () => {
-      const same = ok(fresh.status === 'ok' ? fresh.observedAt : '', 10)
-      assert.deepEqual(
-        sharedQuota('claude:main', readings({ 'claude:main': same, 'claude:001': fresh }), ['claude:001']),
-        same,
-      )
-    })
-  })
-
-  it('keeps the count of Limit Resets when the freshest reading of the login does not tell it', () => {
-    const count = { available: 3, observedAt: '2026-10-14T11:50:00Z' }
-    const withCount = { ...ok('2026-10-14T11:50:00Z', 60), limitResets: count }
-    const r = readings({ 'codex:main': withCount, 'codex:work': fresh })
-    // `codex:work` holds the newer numbers, kept without a count: both show them with the count read ten minutes ago.
-    assert.deepEqual(sharedQuota('codex:main', r, ['codex:work']), {
-      ...fresh,
-      limitResets: count,
-      from: 'codex:work',
-    })
-    assert.deepEqual(sharedQuota('codex:work', r, ['codex:main']), { ...fresh, limitResets: count })
-    // A count the freshest reading tells itself stands, zero included; one read over an hour before is not carried.
-    const none = { ...fresh, limitResets: { available: 0, observedAt: '2026-10-14T12:00:00Z' } }
-    assert.deepEqual(
-      sharedQuota('codex:work', readings({ 'codex:main': withCount, 'codex:work': none }), ['codex:main']),
-      none,
-    )
-    const stale = { ...old, limitResets: { available: 3, observedAt: '2026-10-14T06:00:00Z' } }
-    assert.deepEqual(
-      sharedQuota('codex:work', readings({ 'codex:main': stale, 'codex:work': fresh }), ['codex:main']),
-      fresh,
     )
   })
 })

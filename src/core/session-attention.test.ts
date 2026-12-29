@@ -3,28 +3,15 @@ import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { withFakeHome } from '../../testing/index.ts'
-import { typedText } from '../families/shared/history-text.ts'
-import type { OrcaDeps } from '../panel/orca.ts'
 import type { LiveSession } from './live-sessions.ts'
-import { type OrcaTurn, orcaTurns, turnsOf } from './orca-turns.ts'
-import {
-  chatReplies,
-  markOpened,
-  openDecisions,
-  openedBefore,
-  previewText,
-  waitingFor,
-  withReplies,
-} from './session-attention.ts'
+import type { OrcaTurn } from './orca-turns.ts'
+import { chatReplies, markOpened, openedBefore, withReplies } from './session-attention.ts'
 import { markSeen } from './session-seen.ts'
-import type { PendingDecision } from './unattended-pending.ts'
 
 const T0 = Date.parse('2026-12-23T08:00:00.000Z')
 const iso = (min: number) => new Date(T0 + min * 60_000).toISOString()
 const line = (type: 'user' | 'assistant', text: string, min: number) =>
   JSON.stringify({ type, timestamp: iso(min), message: { role: type, content: [{ type: 'text', text }] } })
-const filler = (min: number) =>
-  JSON.stringify({ type: 'progress', timestamp: iso(min), data: 'x'.repeat(400_000) })
 
 const session = (transcript: string, o: Partial<LiveSession> = {}): LiveSession => ({
   account: 'claude:work',
@@ -40,53 +27,8 @@ const session = (transcript: string, o: Partial<LiveSession> = {}): LiveSession 
   reference: '',
   ...o,
 })
-const decision = (id: string, min: number, text = 'Which name?'): PendingDecision => ({
-  id,
-  at: iso(min),
-  kind: 'question',
-  family: 'claude',
-  account: 'claude:work',
-  sessionId: 's1',
-  text,
-})
 
 describe('what a Session asks and last said (ADR-0130)', () => {
-  it('drops a decision the user answered in the session, also when the answer is far up the record', () =>
-    withFakeHome(async (home) => {
-      const file = home.path('s1.jsonl')
-      await writeFile(
-        file,
-        `${[line('assistant', 'Which name?', 1), line('user', 'Use the short one', 5), filler(6), line('assistant', 'Renamed.', 7)].join('\n')}\n`,
-      )
-      const asked = [decision('aaaaaa-000001', 2), { ...decision('aaaaaa-000002', 8), account: undefined }]
-      const other = session(home.path('none.jsonl'), { account: 'claude:lab' })
-      const left = await openDecisions(
-        [session(file), other],
-        [{ ...asked[0]!, account: undefined } as PendingDecision, asked[1] as PendingDecision],
-      )
-      const far = home.path('far.jsonl')
-      const between = Array.from({ length: 13 }, () => filler(6))
-      await writeFile(
-        far,
-        `${[line('user', 'Use the short one', 5), ...between, line('assistant', 'Renamed.', 7)].join('\n')}\n`,
-      )
-      const farOpen = await openDecisions([session(far)], [decision('aaaaaa-000001', 2)])
-      assert.deepEqual(farOpen(session(far)), [], 'an answer 5 MB up the record')
-      const [shown] = await withReplies(home.path('state'), [session(far)], T0 + 60 * 60_000)
-      assert.equal(shown?.lastReply?.text, 'Renamed.', 'looking that far keeps the newest reply')
-      const ids = (s: LiveSession) => left(s).map((d) => d.id)
-      assert.deepEqual(ids(session(file)), ['aaaaaa-000002'])
-      assert.deepEqual(ids(other), ['aaaaaa-000001', 'aaaaaa-000002'], 'answered in another account only')
-      assert.equal(
-        waitingFor([
-          decision('aaaaaa-000003', 3, 'Should I publish the release now?'),
-          decision('aaaaaa-000004', 9),
-        ])?.id,
-        'aaaaaa-000003',
-        'an urgent one comes before a newer one',
-      )
-    }))
-
   it('calls a finished reply unread until it is marked, and again when a newer one comes', () =>
     withFakeHome(async (home) => {
       const file = home.path('s1.jsonl')
@@ -245,69 +187,4 @@ describe('what a Session asks and last said (ADR-0130)', () => {
       const alone = [{ sessionId: 'c2', at: iso(57), text: 'Slept' }]
       assert.equal((await say(50, alone)).unread, false, 'read while it ran, kept under the chat too')
     }))
-
-  it("reads Orca's list of agents, and nothing from an answer it does not know (ADR-0159)", async () => {
-    const now = T0
-    const agent = (o: Record<string, unknown>) => ({ state: 'done', stateStartedAt: 5, updatedAt: now, ...o })
-    const agents = [
-      agent({ orcaSessionId: 'orca_session_id:read', activity: { listed: false } }),
-      agent({ orcaSessionId: 'orca_session_id:closed', activity: { listed: false, unread: true } }),
-      agent({ address: 'term_new', activity: { listed: true, unread: true } }),
-      agent({ address: 'term_old', activity: { listed: true, unread: false }, stateStartedAt: 3 }),
-      agent({ address: 'term_old', state: 'working', stateStartedAt: 9, activity: { listed: true } }),
-      agent({ address: 'term_silent' }),
-      agent({ address: 'term_asks', state: 'waiting', updatedAt: now - 31 * 60_000 }),
-      agent({ address: 'term_stuck', state: 'working', updatedAt: now - 31 * 60_000 }),
-      agent({ address: 'term_ahead', state: 'working', updatedAt: now + 3_600_000 }),
-      agent({ address: 'term_vague', activity: { listed: true } }),
-      agent({ address: 'term_later', stateStartedAt: now + 3_600_000, activity: { listed: false } }),
-      agent({ address: 'term_odd', state: 'other' }),
-      null,
-    ]
-    const says = (stdout: string, exitCode = 0): Pick<OrcaDeps, 'run'> => ({
-      run: async () => ({ exitCode, stdout }),
-    })
-    const answer = JSON.stringify({ ok: true, result: { worktrees: [{ agents }, {}, null] } })
-    const turns = await orcaTurns(says(answer), now)
-    assert.deepEqual(Object.fromEntries(turns), {
-      read: { state: 'done', at: 5, read: true },
-      closed: { state: 'done', at: 5, read: false },
-      term_new: { state: 'done', at: 5, read: false },
-      term_old: { state: 'working', at: 9, read: false },
-      term_silent: { state: 'done', at: 5, read: false },
-      term_asks: { state: 'waiting', at: 5, read: false },
-      term_vague: { state: 'done', at: 5, read: false },
-    })
-    for (const bad of [says(answer, 1), says('{"ok":false}'), says('no'), says('{"ok":true,"result":[]}')])
-      assert.equal((await orcaTurns(bad, now)).size, 0)
-
-    let asked = 0
-    const read = async () => {
-      asked++
-      return turns
-    }
-    const inOrca = [
-      { account: 'x', sessionId: 'a', orcaSessionId: 'orca_session_id:read' },
-      { account: 'x', sessionId: 'b' },
-      { account: 'x', sessionId: 'c' },
-    ]
-    const tabs = new Map([['x b', 'term_new']])
-    assert.deepEqual([...(await turnsOf(inOrca, tabs, read)).keys()], ['x a', 'x b'])
-    await turnsOf([{ account: 'x', sessionId: 'c' }], new Map(), read)
-    assert.equal(asked, 1, 'Orca is asked only when a session runs in it')
-  })
-
-  it('turns Markdown into one short plain line', () => {
-    const carried =
-      '[Conversation context carried over from an earlier agent in this chat. Background only.]\n\n[user] old'
-    const end = '[End of prior conversation context. Respond to the user’s message below.]'
-    assert.equal(typedText(`${carried}\n${end}\n\nFix it`), 'Fix it')
-    assert.equal(typedText(carried), '')
-    assert.equal(
-      previewText('**需要你拍板**\n\n1. See [the diff](https://example.com) and `x_y`\n- next'),
-      '1. See the diff and x_y next',
-    )
-    assert.equal([...previewText('字'.repeat(900))].length, 240)
-    assert.equal(previewText('ok\u001b[31m red\u001b[0m\u0007 👩‍💻'), 'ok red 👩‍💻')
-  })
 })

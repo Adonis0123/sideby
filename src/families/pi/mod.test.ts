@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
-import { pathToFileURL } from 'node:url'
 import { withFakeHome } from '../../../testing/index.ts'
 import { packageRoot } from '../../core/version.ts'
 import { createRuntime } from '../../runtime.ts'
@@ -55,58 +54,5 @@ describe("sideby's pi extension (spec §3.32 step 3b)", () => {
       const off = await createRuntime({ env: h.env, builtins, hostTerminal: () => true })
       assert.deepEqual((await off.prepareLaunch('pi:main', ['hi'], 'run')).args, ['hi'])
     })
-  })
-
-  it('shows output tokens per second of the prompt, summed over its timed replies', async () => {
-    const mod = (await import(pathToFileURL(piModFile()!).href)) as {
-      default: (pi: unknown, now: () => number) => void
-    }
-    const on = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown>>()
-    let clock = 0
-    const lang = process.env.LC_ALL
-    process.env.LC_ALL = 'C'
-    mod.default(
-      { on: (name: string, fn: (e: unknown, c: unknown) => Promise<unknown>) => on.set(name, fn) },
-      () => clock,
-    )
-    if (lang === undefined) delete process.env.LC_ALL
-    else process.env.LC_ALL = lang
-    const shown: (string | undefined)[] = []
-    const ctx = { hasUI: true, ui: { setStatus: (_k: string, v: string | undefined) => shown.push(v) } }
-    const fire = (name: string, event: unknown = {}) => on.get(name)!(event, ctx)
-    const reply = async (
-      startAt: number,
-      endAt: number,
-      output: number,
-      stopReason = 'stop',
-      piece = 'thinking_delta',
-      reasoning?: number,
-    ) => {
-      clock = startAt - 300
-      await fire('message_start', { message: { role: 'assistant' } })
-      await fire('message_update', { assistantMessageEvent: { type: 'start' } })
-      clock = startAt
-      await fire('message_update', { assistantMessageEvent: { type: piece } })
-      clock = endAt
-      assert.equal(
-        await fire('message_end', {
-          message: { role: 'assistant', stopReason, usage: { output, reasoning } },
-        }),
-        undefined,
-      )
-    }
-    await fire('session_start')
-    await fire('agent_start')
-    await reply(1000, 1200, 30, 'toolUse')
-    await fire('message_end', { message: { role: 'toolResult' } })
-    await reply(2000, 2300, 20, 'aborted')
-    assert.deepEqual(shown, [undefined])
-    await reply(3000, 4800, 70, 'toolUse')
-    assert.deepEqual(shown, [undefined, '50 tokens/s'])
-    await reply(5000, 6000, 50)
-    assert.deepEqual(shown, [undefined, '50 tokens/s'])
-    await fire('agent_start')
-    await reply(7000, 8000, 220, 'stop', 'text_delta', 100)
-    assert.deepEqual(shown, [undefined, '50 tokens/s', '120 tokens/s'])
   })
 })

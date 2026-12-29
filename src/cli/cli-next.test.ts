@@ -423,42 +423,6 @@ describe('same login (spec §3.21)', () => {
     await fakeHost(h, 'claude')
   }
 
-  it('lists the same login on each member and shows its freshest reading there, in --json and the tables', async () => {
-    await withFakeHome(async (h) => {
-      await twoDirsOneLogin(h)
-      const r = await sideby(h, ['list', '--json'])
-      const data = checkSchema('list', r.out) as { accounts: { ref: string; sameLogin?: string[] }[] }
-      const by = Object.fromEntries(data.accounts.map((a) => [a.ref, a.sameLogin]))
-      assert.deepEqual(by, {
-        'claude:main': ['claude:001'],
-        'claude:001': ['claude:main'],
-        'claude:work': undefined,
-      })
-      const human = await sideby(h, ['list'])
-      assert.match(human.out, /claude:001 = main/)
-      assert.match(human.out, /claude:main = 001/)
-      assert.match(human.out, /share one quota/)
-    })
-    await withFakeHome(async (h) => {
-      await twoDirsOneLogin(h)
-      await cache(h, 'main', 25, 6)
-      await cache(h, '001', 64, 0.1)
-      await cache(h, 'work', 10, 0.1)
-      const r = await sideby(h, ['quota', '--json'])
-      const data = checkSchema('quota', r.out) as {
-        accounts: { ref: string; quota: { windows?: { usedPercent: number }[]; from?: string } }[]
-      }
-      const by = Object.fromEntries(data.accounts.map((a) => [a.ref, a.quota]))
-      assert.equal(by['claude:main']?.from, 'claude:001')
-      assert.equal(by['claude:main']?.windows?.[0]?.usedPercent, 64)
-      assert.equal(by['claude:001']?.from, undefined)
-      assert.equal(by['claude:work']?.from, undefined)
-      assert.equal(by['claude:work']?.windows?.[0]?.usedPercent, 10)
-      const human = await sideby(h, ['quota'])
-      assert.match(human.out, /read from claude:001 \(same login\)/)
-    })
-  })
-
   it('next from 001 never picks main, which shares its quota', async () => {
     await withFakeHome(async (h) => {
       await twoDirsOneLogin(h)

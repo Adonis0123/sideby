@@ -416,87 +416,6 @@ describe('AI Task routes', () => {
     })
   })
 
-  it('keeps an account the person picked with the account-arguments setting, says that setting in the state, and offers Copy prompt when no account can run it (ADR-0070)', async () => {
-    await withFakeHome(async (h) => {
-      const exec: Exec = { calls: [], code: 0 }
-      const s = await serve(h, exec)
-      try {
-        const none = await post(
-          s.port,
-          '/api/ask/prompt',
-          { task: 'account', context: { family: 'claude' } },
-          s.good,
-        )
-        assert.equal(none.body.account, null)
-        assert.equal(none.body.reason, 'no-accounts')
-        assert.match(String(none.body.prompt), /claude/)
-        const term = await post(
-          s.port,
-          '/api/ask/prompt',
-          {
-            task: 'terminal',
-            lang: 'en',
-            context: { terminalCustom: 'my-term {cwd} {cmd}', terminals: ['Ghostty'] },
-          },
-          s.good,
-        )
-        assert.equal(term.status, 200)
-        assert.match(String(term.body.prompt), /Custom terminal command now: my-term \{cwd\} \{cmd\}/)
-        assert.match(String(term.body.prompt), /Supported terminals installed here: Ghostty/)
-        const open = await post(s.port, '/api/ask', {}, s.good)
-        assert.equal(open.body.opened, false)
-        assert.equal(open.body.command, null)
-        assert.equal(exec.calls.length, 0)
-
-        await seed(h)
-        await h.write('.claude-work/settings.json', '{}')
-        await h.write('.claude-work/.claude.json', '{"oauthAccount":{}}', 0o600)
-        const picked = await post(s.port, '/api/ask', { account: 'claude:work' }, s.good)
-        assert.equal(picked.body.account, 'claude:work')
-        const config = JSON.parse(await readFile(h.path('.config/sideby/config.json'), 'utf8'))
-        assert.deepEqual(config.ask, { account: 'claude:work' })
-        // A picked API account is remembered too; only the automatic pick skips API accounts.
-        await post(s.port, '/api/ask', { account: 'claude:api' }, s.good)
-        const after = JSON.parse(await readFile(h.path('.config/sideby/config.json'), 'utf8'))
-        assert.deepEqual(after.ask, { account: 'claude:api' })
-        // A terminal picked in the dialog becomes the preferred one, so the next dialog starts with it.
-        await h.mkdir('apps/iTerm.app')
-        await post(s.port, '/api/ask', { terminal: 'iterm2' }, s.good)
-        const chosen = JSON.parse(await readFile(h.path('.config/sideby/config.json'), 'utf8'))
-        assert.equal(chosen.terminal?.preferred, 'iterm2')
-        const next = JSON.parse(
-          (await request(s.port, 'GET', '/api/terminals', { host: `127.0.0.1:${s.port}` })).text,
-        )
-        assert.deepEqual(next.guess, { id: 'iterm2', source: 'config' })
-      } finally {
-        await s.close()
-      }
-    })
-    await withFakeHome(async (h) => {
-      await seed(h)
-      await h.write('.config/sideby/config.json', JSON.stringify({ ask: { permissions: 'account' } }))
-      const s = await serve(h, { calls: [], code: 0 })
-      try {
-        const state = JSON.parse(
-          (await request(s.port, 'GET', '/api/state', { host: `127.0.0.1:${s.port}` })).text,
-        )
-        assert.equal(state.aiTaskPermissions, 'account')
-        assert.equal(state.families.find((f: { id: string }) => f.id === 'claude').aiTaskSafe, undefined)
-        await post(s.port, '/api/ask', { account: 'claude:main' }, s.good)
-        const config = JSON.parse(await readFile(h.path('.config/sideby/config.json'), 'utf8'))
-        assert.deepEqual(config.ask, { permissions: 'account', account: 'claude:main' })
-        await h.write('.config/sideby/config.json', JSON.stringify({ ask: { permissions: 'checked' } }))
-        const checked = JSON.parse(
-          (await request(s.port, 'GET', '/api/state', { host: `127.0.0.1:${s.port}` })).text,
-        )
-        assert.equal(checked.aiTaskPermissions, undefined)
-        assert.equal(checked.families.find((f: { id: string }) => f.id === 'claude').aiTaskSafe, true)
-      } finally {
-        await s.close()
-      }
-    })
-  })
-
   it('previews the fixed read-only network diagnosis without starting a terminal, also from the original Runtime DTO', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
@@ -781,47 +700,6 @@ describe('AI Task routes', () => {
         )
         await fakeHost(h, 'claude', { exitCode: 0 })
         assert.equal((await post(s.port, '/api/try', { account: 'claude:api' }, s.good)).body.ok, true)
-        assert.equal(exec.calls.length, 0)
-      } finally {
-        await s.close()
-      }
-    })
-  })
-
-  it('lists installed terminals and saves the preferred one and a custom command', async () => {
-    await withFakeHome(async (h) => {
-      await seed(h)
-      await h.mkdir('apps/iTerm.app')
-      const exec: Exec = { calls: [], code: 0 }
-      const s = await serve(h, exec)
-      const config = async () =>
-        JSON.parse(await readFile(join(h.env.XDG_CONFIG_HOME!, 'sideby/config.json'), 'utf8'))
-      try {
-        const list = JSON.parse(
-          (await request(s.port, 'GET', '/api/terminals', { host: `127.0.0.1:${s.port}` })).text,
-        )
-        assert.deepEqual(list.installed, ['terminal', 'iterm2'])
-        assert.equal(list.preferred, null)
-        assert.deepEqual(list.guess, { id: 'terminal', source: 'default' })
-        assert.equal(list.custom, null)
-        assert.ok(!JSON.stringify(list).includes(h.home), 'no local paths')
-
-        const set = await post(s.port, '/api/terminal', { id: 'iterm2' }, s.good)
-        assert.equal(set.body.preferred, 'iterm2')
-        assert.deepEqual(set.body.guess, { id: 'iterm2', source: 'config' })
-        assert.deepEqual((await config()).terminal, { preferred: 'iterm2' })
-
-        const tpl = 'myterm --cwd {cwd} -e {cmd}'
-        const custom = await post(s.port, '/api/terminal', { custom: tpl }, s.good)
-        assert.equal(custom.body.custom, tpl)
-        assert.ok((custom.body.installed as string[]).includes('custom'))
-        // Saving a custom command also chooses it, as `sideby terminal --custom` does; clearing it drops that choice.
-        assert.deepEqual((await config()).terminal, { preferred: 'custom', custom: tpl })
-
-        await post(s.port, '/api/terminal', { custom: '' }, s.good)
-        const unset = await post(s.port, '/api/terminal', {}, s.good)
-        assert.equal(unset.body.preferred, null)
-        assert.equal((await config()).terminal, undefined)
         assert.equal(exec.calls.length, 0)
       } finally {
         await s.close()

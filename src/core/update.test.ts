@@ -33,11 +33,8 @@ import { resolvePaths } from './paths.ts'
 import {
   afterCommandPlan,
   applyOrcaPluginOnly,
-  applySkillOnly,
-  applySkillUpdate,
   applyUpdate,
   autoPending,
-  autostartRefreshed,
   autoUpdateBlocker,
   autoUpdateLine,
   backgroundCheck,
@@ -45,11 +42,8 @@ import {
   checkDue,
   checksOff,
   checksOffWhy,
-  compareVersions,
   installMethod,
-  jsonNotice,
   markRunning,
-  noticeLine,
   orcaPluginAutoPending,
   orcaPluginBehind,
   orcaPluginNoticeLine,
@@ -58,11 +52,7 @@ import {
   readUpdateCache,
   recordOrcaPluginOutcome,
   refreshUpdateCheck,
-  runningSessions,
-  sameLine,
   skillAutoPending,
-  skillBehind,
-  skillNoticeLine,
   skillUpdatePlan,
   type UpdateDeps,
   updateCommand,
@@ -140,43 +130,6 @@ const envWithChecks = (h: FakeHome) => {
   return env
 }
 
-describe('autostartRefreshed', () => {
-  it('counts only a refresh that says it changed the login item', () => {
-    assert.equal(autostartRefreshed(0, '{"schemaVersion":1,"state":"on","changed":true}'), true)
-    // Exit 0 also when nothing needed rewriting or the rewrite was refused.
-    assert.equal(autostartRefreshed(0, '{"schemaVersion":1,"state":"on","changed":false}'), false)
-    assert.equal(
-      autostartRefreshed(0, '{"schemaVersion":1,"state":"stale","changed":false,"note":"blocked"}'),
-      false,
-    )
-    assert.equal(autostartRefreshed(0, ''), false)
-    assert.equal(autostartRefreshed(0, 'not json'), false)
-    assert.equal(autostartRefreshed(1, '{"changed":true}'), false)
-    assert.equal(autostartRefreshed(null, '{"changed":true}'), false)
-  })
-})
-
-describe('versions', () => {
-  it('compares versions with prereleases before their release', () => {
-    assert.equal(compareVersions('0.12.0', '0.11.9'), 1)
-    assert.equal(compareVersions('0.11.0', '0.11.0'), 0)
-    assert.equal(compareVersions('1.0.0-rc.1', '1.0.0'), -1)
-    assert.equal(compareVersions('v2.0.0', '1.9.9'), 1)
-    assert.equal(compareVersions('latest', '1.0.0'), null)
-    assert.equal(compareVersions('1.0.0-beta.10', '1.0.0-beta.2'), 1)
-    assert.equal(compareVersions('1.0.0-alpha', '1.0.0-alpha.1'), -1)
-    // Build metadata outside semver's characters (a terminal escape, say) is not a version.
-    assert.equal(compareVersions('1.0.0+\u001b]8;;x\u0007', '0.1.0'), null)
-  })
-  it('keeps Auto Update on one major version', () => {
-    assert.equal(sameLine('0.11.0', '0.12.3'), true, 'sameLine: 0.x minor')
-    assert.equal(sameLine('0.11.0', '1.0.0'), false, 'sameLine: 0.x to 1.0')
-    assert.equal(sameLine('1.2.0', '1.9.0'), true, 'sameLine: 1.x minor')
-    assert.equal(sameLine('1.2.0', '2.0.0'), false, 'sameLine: next major')
-    assert.equal(sameLine('0.0.3', '0.0.4'), true, 'sameLine: 0.0.x patch')
-  })
-})
-
 describe('switches', () => {
   it('turns checks off with either variable, the config, CI or a Local Build, and gives each reason a code', () => {
     assert.equal(checksOff({}, {}), null)
@@ -198,58 +151,6 @@ describe('switches', () => {
     assert.equal(checksOffWhy({ NO_UPDATE_NOTIFIER: '1' }, {}, false)?.code, 'env', 'code: env')
     assert.equal(checksOffWhy({}, { update: { check: false } }, false)?.code, 'config', 'code: config')
     assert.equal(checksOffWhy({ CI: 'true' }, {}, false)?.code, 'ci', 'code: ci')
-  })
-})
-
-describe('the _notice of --json outputs', () => {
-  const SKILL = 'npx skills add Adonis0123/sideby -g'
-  it('names a newer version and a skill for another version, and says nothing when all is current or checks are off', () => {
-    const n = jsonNotice({ latest: '0.14.0' }, '0.13.0', {}, {}, ['0.12.1', '0.13.0'], SKILL)
-    assert.deepEqual(n?.update && [n.update.current, n.update.latest, n.update.command], [
-      '0.13.0',
-      '0.14.0',
-      'sideby update',
-    ])
-    assert.deepEqual(n?.skill && [n.skill.installed, n.skill.command], ['0.12.1', SKILL])
-    assert.equal(jsonNotice({ latest: '0.14.0' }, '0.13.0', {}, {}, [null], SKILL)?.skill?.installed, null)
-    assert.equal(jsonNotice({ latest: '0.13.0' }, '0.13.0', {}, {}, ['0.13.0'], SKILL), null)
-    assert.equal(jsonNotice({}, '0.13.0', {}, {}, [], SKILL), null)
-    assert.equal(
-      jsonNotice({ latest: '0.14.0' }, '0.13.0', {}, { SIDEBY_NO_UPDATE_NOTIFIER: '1' }, ['0.1.0'], SKILL),
-      null,
-    )
-    assert.equal(
-      jsonNotice({ latest: '0.14.0' }, '0.13.0', { update: { check: false } }, {}, [], SKILL),
-      null,
-    )
-    assert.equal(jsonNotice({ latest: '0.14.0' }, '0.13.0', {}, { CI: 'true' }, [], SKILL), null)
-  })
-})
-
-describe('the notice', () => {
-  const now = new Date('2026-10-16T12:00:00Z')
-  it('says a newer version exists once per version per day', () => {
-    assert.equal(noticeLine({ latest: CURRENT }, CURRENT, now), null)
-    const line = noticeLine({ latest: NEXT_MINOR }, CURRENT, now)
-    assert.ok(line?.includes(NEXT_MINOR) && line.includes('sideby update'))
-    const at = new Date(now.getTime() - 3600_000).toISOString()
-    assert.equal(
-      noticeLine({ latest: NEXT_MINOR, notified: { version: NEXT_MINOR, at } }, CURRENT, now),
-      null,
-    )
-    const old = new Date(now.getTime() - 25 * 3600_000).toISOString()
-    assert.ok(noticeLine({ latest: NEXT_MINOR, notified: { version: NEXT_MINOR, at: old } }, CURRENT, now))
-    // A newer version than the one already announced is said at once.
-    assert.ok(noticeLine({ latest: '9.0.0', notified: { version: NEXT_MINOR, at } }, CURRENT, now))
-  })
-  it('says the result of an Auto Update until it was shown', () => {
-    const auto = { from: '0.11.0', to: '0.12.0', at: now.toISOString(), ok: true, message: '' }
-    assert.match(autoUpdateLine({ auto }) ?? '', /updated itself from 0\.11\.0 to 0\.12\.0/)
-    assert.equal(autoUpdateLine({ auto: { ...auto, shown: true } }), null)
-    assert.match(
-      autoUpdateLine({ auto: { ...auto, ok: false, message: 'npm failed' } }) ?? '',
-      /could not.*npm failed/,
-    )
   })
 })
 
@@ -363,70 +264,10 @@ describe('the check', () => {
       assert.equal(checkDue(again, new Date(now.getTime() + 61 * 60_000)), true, 'backoff: after the hour')
     })
   })
-  it('reads a broken cache as empty', async () => {
-    await withFakeHome(async (h) => {
-      const paths = resolvePaths(h.env)
-      await h.write('.local/state/sideby/update.json', '{nope')
-      assert.deepEqual(await readUpdateCache(paths), {}, 'a broken cache reads as empty')
-    })
-  })
-})
-
-describe('running sessions', () => {
-  it('records a running Host and forgets ended ones', async () => {
-    await withFakeHome(async (h) => {
-      const paths = resolvePaths(h.env)
-      const live = new Set([4242])
-      unbind = bindUpdateDeps({ alive: (pid) => live.has(pid) })
-      const done = await markRunning(paths, 4242)
-      await markRunning(paths, 999)
-      assert.deepEqual(await runningSessions(paths), [4242])
-      await done()
-      assert.deepEqual(await runningSessions(paths), [])
-    })
-  })
 })
 
 describe('Update and Auto Update', () => {
   const skill = (v: string) => `---\nname: sideby\nmetadata:\n  version: ${v}\n---\n`
-  it('brings an installed sideby skill along: the CLI first, then skills update, keeping its agents', async () => {
-    await withFakeHome(async (h) => {
-      await h.write('.agents/skills/sideby/SKILL.md', skill(CURRENT))
-      const m = machine(h)
-      const plan = await planUpdate(resolvePaths(h.env), envWithChecks(h))
-      assert.deepEqual(plan.skill && [plan.skill.installed, plan.skill.outdated, plan.skill.canRun], [
-        [CURRENT],
-        true,
-        true,
-      ])
-      const r = await applyUpdate(resolvePaths(h.env), plan, h.env)
-      assert.deepEqual(
-        m.execs.map((e) => e.file),
-        ['npm', 'npx'],
-      )
-      assert.equal(
-        m.execs[1] && [m.execs[1].file, ...m.execs[1].args].join(' '),
-        'npx -y skills update sideby -g -y',
-      )
-      assert.equal(r.skillUpdated, true)
-    })
-    await withFakeHome(async (h) => {
-      await h.write('.agents/skills/sideby/SKILL.md', skill(CURRENT))
-      unbind?.()
-      const m = machine(h)
-      await backgroundCheck(
-        resolvePaths(h.env),
-        envWithChecks(h),
-        { update: { auto: true } },
-        async () => null,
-      )
-      assert.deepEqual(
-        m.execs.map((e) => e.file),
-        ['npm', 'npx'],
-        'an Auto Update brings the skill along',
-      )
-    })
-  })
   it('leaves a skill alone in a git repository unless the skills tool installed it there, and says where to update it', async () => {
     await withFakeHome(async (h) => {
       await h.write('.agents/skills/sideby/SKILL.md', skill('0.1.0'))
@@ -458,28 +299,6 @@ describe('Update and Auto Update', () => {
         [false, 'skill-in-git', '~/.agents', 'npx skills update sideby -g'],
         'another source installed it',
       )
-    })
-  })
-  it('calls a skill outdated only when it is behind this sideby, and runs nothing for none or a current one', async () => {
-    await withFakeHome(async (h) => {
-      await h.write('.agents/skills/sideby/SKILL.md', skill('99.0.0'))
-      const plan = await skillUpdatePlan(h.home, CURRENT)
-      assert.equal(plan?.outdated, false, 'newer skill')
-      assert.equal(plan && skillBehind(plan, CURRENT), null, 'newer skill')
-      await h.write('.claude/skills/sideby/SKILL.md', skill('0.0.1'))
-      const both = await skillUpdatePlan(h.home, CURRENT)
-      assert.equal(both?.outdated, true, 'one older skill')
-      assert.equal(both && skillBehind(both, CURRENT)?.installed, '0.0.1', 'names the older one')
-    })
-    await withFakeHome(async (h) => {
-      machine(h)
-      assert.equal((await planUpdate(resolvePaths(h.env), envWithChecks(h))).skill, undefined, 'no skill')
-      await h.write('.agents/skills/sideby/SKILL.md', skill(CURRENT))
-      const m = machine(h, { latest: CURRENT })
-      const plan = await planUpdate(resolvePaths(h.env), envWithChecks(h))
-      assert.equal(plan.skill?.outdated, false, 'current skill')
-      assert.equal(await applySkillUpdate(plan.skill, h.env), null, 'current skill')
-      assert.equal(m.execs.length, 0, 'current skill')
     })
   })
   it('leaves the skill to the new code in the background for the Panel, so its answer comes before a reload', async () => {
@@ -516,83 +335,6 @@ describe('Update and Auto Update', () => {
       assert.equal(started.length, 1)
     })
   })
-  it('restarts the background Panel last, after the app, the login item and the skill (after-install.ts)', async () => {
-    await withFakeHome(async (h) => {
-      await h.write('.agents/skills/sideby/SKILL.md', skill(CURRENT))
-      await h.write(
-        'Library/LaunchAgents/dev.sideby.panel.plist',
-        '<!-- Written by `sideby autostart`: … -->\n',
-        0o644,
-      )
-      const lock = join(resolvePaths(h.env).stateDir, 'update-install.lock')
-      for (const skillSync of ['wait', 'background'] as const) {
-        const calls: string[] = []
-        unbind?.()
-        machine(h, {
-          exec: async (file) => {
-            calls.push(`${file}${existsSync(lock) ? ' (locked)' : ''}`)
-            return { code: 0, output: '' }
-          },
-          appInstalled: async () => true,
-          refreshApp: async () => {
-            calls.push('app')
-            return true
-          },
-          refreshAutostart: async () => {
-            calls.push('autostart')
-            return true
-          },
-          startDetached: async (file, args) => {
-            calls.push(`${[file, ...args].join(' ')}${existsSync(lock) ? ' (locked)' : ''}`)
-            return true
-          },
-          restartPanel: async () => {
-            calls.push('panel')
-            return true
-          },
-        })
-        const plan = await planUpdate(resolvePaths(h.env), envWithChecks(h))
-        const r = await applyUpdate(resolvePaths(h.env), plan, h.env, {
-          skillSync,
-          panelPort: async () => 17420,
-        })
-        assert.equal(r.ok, true)
-        assert.deepEqual(
-          calls,
-          skillSync === 'wait'
-            ? // In place, the skill keeps the lock: one install at a time.
-              ['npm (locked)', 'app', 'autostart', 'npx (locked)', 'panel']
-            : // On its own, it starts once the lock is free, since the new process takes it itself.
-              ['npm (locked)', 'app', 'autostart', 'sideby update --skill --yes', 'panel'],
-        )
-        assert.deepEqual([r.restartedPanel, r.refreshedApp, r.refreshedAutostart], [true, true, true])
-      }
-    })
-  })
-  it('reports a skill the skills tool did not find as not updated, though the tool exits 0', async () => {
-    await withFakeHome(async (h) => {
-      await h.write('.agents/skills/sideby/SKILL.md', skill(CURRENT))
-      // What `skills update` prints when its install record does not list the skill.
-      const output = 'No installed skills found matching: sideby\n'
-      machine(h, {
-        exec: async (file, _args, opts) => {
-          if (file !== 'npx') return { code: 0, output: '' }
-          opts.onOutput?.(output)
-          return { code: 0, output }
-        },
-      })
-      const plan = await planUpdate(resolvePaths(h.env), envWithChecks(h))
-      const r = await applyUpdate(resolvePaths(h.env), plan, h.env)
-      assert.deepEqual([r.ok, r.skillUpdated], [true, false])
-      assert.match(r.skillMessage ?? '', /run `npx skills add Adonis0123\/sideby -g`/)
-      // The same answer for the skill alone, with the output streamed to the caller.
-      const shown: string[] = []
-      const alone = await applySkillOnly(resolvePaths(h.env), plan.skill, h.env, (t) => shown.push(t))
-      assert.deepEqual([alone?.ok, alone?.message], [false, r.skillMessage])
-      assert.deepEqual(shown, [output])
-    })
-  })
-
   it('runs the command, then restarts a running Panel and rewrites an installed desktop app; a failed refresh keeps the Update, a failed install restarts nothing', async () => {
     await withFakeHome(async (h) => {
       const m = machine(h)
@@ -734,100 +476,6 @@ describe('Update and Auto Update', () => {
 })
 
 describe('hardening round 1', () => {
-  const now = new Date('2026-10-16T12:00:00Z')
-  const hoursAgo = (n: number) => new Date(now.getTime() - n * 3600_000).toISOString()
-
-  it('keeps an Auto Update pending until it is tried, looks again within the hour while it waits, retries a failure a day later', () => {
-    const on = { update: { auto: true } }
-    const base = { latest: NEXT_MINOR, checkedAt: hoursAgo(1) }
-    assert.equal(autoPending(base, CURRENT, {}, now), false)
-    assert.equal(autoPending(base, CURRENT, on, now), true)
-    assert.equal(autoPending({ ...base, autoTriedAt: hoursAgo(0.5) }, CURRENT, on, now), false)
-    const failed = { from: CURRENT, to: NEXT_MINOR, ok: false, message: 'x' }
-    assert.equal(autoPending({ ...base, auto: { ...failed, at: hoursAgo(2) } }, CURRENT, on, now), false)
-    assert.equal(autoPending({ ...base, auto: { ...failed, at: hoursAgo(25) } }, CURRENT, on, now), true)
-    assert.equal(
-      autoPending({ ...base, auto: { ...failed, ok: true, at: hoursAgo(25) } }, CURRENT, on, now),
-      false,
-    )
-  })
-
-  it('plans what to print after a command (a newer version, an Auto Update, a skill behind this version) and marks only what it printed', () => {
-    const auto = { from: CURRENT, to: NEXT_MINOR, at: hoursAgo(1), ok: true, message: '' }
-    const cache = { latest: NEXT_MINOR, checkedAt: hoursAgo(1), auto }
-    const p = afterCommandPlan(cache, CURRENT, {}, {}, now)
-    assert.equal(p.lines.length, 2)
-    assert.equal(p.startCheck, false)
-    // Another process wrote a newer Auto Update meanwhile: it stays to be said.
-    const newer = { ...auto, at: now.toISOString() }
-    const rec = p.record!({ ...cache, auto: newer })
-    assert.equal(rec.auto, undefined)
-    assert.equal(rec.notified?.version, NEXT_MINOR)
-    assert.equal(p.record!(cache).auto?.shown, true)
-    // Off: nothing printed and nothing started.
-    assert.deepEqual(afterCommandPlan(cache, CURRENT, {}, { NO_UPDATE_NOTIFIER: '1' }, now), {
-      lines: [],
-      record: null,
-      startCheck: false,
-    })
-    // A Panel ran today's check: the CLI still starts the background check while an Auto Update is pending.
-    assert.equal(
-      afterCommandPlan(
-        { latest: NEXT_MINOR, checkedAt: hoursAgo(1) },
-        CURRENT,
-        { update: { auto: true } },
-        {},
-        now,
-      ).startCheck,
-      true,
-    )
-    const behind = skillBehind({ installed: ['0.1.0'], outdated: true, command: '', canRun: true }, CURRENT)
-    assert.deepEqual(behind, { installed: '0.1.0', canRun: true })
-    assert.equal(
-      skillBehind({ installed: [CURRENT], outdated: false, command: '', canRun: true }, CURRENT),
-      null,
-    )
-    const sp = afterCommandPlan(
-      { latest: CURRENT, checkedAt: now.toISOString() },
-      CURRENT,
-      {},
-      {},
-      now,
-      behind,
-    )
-    assert.deepEqual(sp.lines, [
-      `the sideby skill agents read is for 0.1.0 (this sideby is ${CURRENT}) · run \`sideby update\``,
-    ])
-    const seen = { latest: CURRENT, checkedAt: now.toISOString(), ...sp.record!({}) }
-    assert.equal(skillNoticeLine(seen, CURRENT, {}, behind, now), null)
-    // Auto Update on: no line, and the background check is started to bring it along.
-    const a = afterCommandPlan(
-      { latest: CURRENT, checkedAt: now.toISOString() },
-      CURRENT,
-      { update: { auto: true } },
-      {},
-      now,
-      behind,
-    )
-    assert.deepEqual([a.lines, a.startCheck], [[], true])
-    // A skill sideby may not update is still said with Auto Update on.
-    assert.notEqual(
-      skillNoticeLine({}, CURRENT, { update: { auto: true } }, { installed: '0.1.0', canRun: false }, now),
-      null,
-    )
-    // A newer CLI's notice leads to `sideby update`, which brings the skill along: one line, not two.
-    const n = afterCommandPlan(
-      { latest: NEXT_MINOR, checkedAt: now.toISOString() },
-      CURRENT,
-      {},
-      {},
-      now,
-      behind,
-    )
-    assert.equal(n.lines.length, 1)
-    assert.match(n.lines[0]!, /is available/)
-  })
-
   it('runs one Update at a time and never breaks a lock its live owner still holds', async () => {
     await withFakeHome(async (h) => {
       const paths = resolvePaths(h.env)

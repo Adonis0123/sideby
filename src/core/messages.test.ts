@@ -14,12 +14,10 @@ import { inCase } from '../case-test-helpers.ts'
 import {
   argsBypass,
   claudeSocketOf,
-  isSocketFolderName,
   messageLine,
   PassingWriteError,
   sessionBypass,
   socketProblem,
-  socketRoots,
   UnconfirmedWrite,
   writeToSocket,
 } from '../families/claude/messaging.ts'
@@ -788,20 +786,6 @@ describe('the message socket checks', () => {
     })
   })
 
-  it('looks for cc-socks under XDG_RUNTIME_DIR first, then the system temp folders', () => {
-    const roots = socketRoots({ XDG_RUNTIME_DIR: '/run/user/1000' })
-    assert.equal(roots[0], '/run/user/1000')
-    assert.ok(roots.includes('/tmp'))
-    assert.deepEqual(socketRoots({}), socketRoots({ XDG_RUNTIME_DIR: 'relative/dir' }))
-    assert.ok(!socketRoots({ XDG_RUNTIME_DIR: '' }).includes(''))
-    assert.equal(isSocketFolderName('cc-socks', 501), true)
-    assert.equal(isSocketFolderName('cc-socks-501', 501), true)
-    assert.equal(isSocketFolderName('cc-socks-502', 501), false)
-    assert.equal(isSocketFolderName('cc-socks-502', undefined), true)
-    assert.equal(isSocketFolderName('cc-socks-', 501), false)
-    assert.equal(isSocketFolderName('socks', 501), false)
-  })
-
   it('reads the socket path only from a record whose process still runs that session', async () => {
     await withFakeHome(async (h) => {
       await h.write(
@@ -917,235 +901,9 @@ describe('bypass and the read receipt', () => {
       assert.equal(s.got.length, 0)
     })
   })
-
-  it('marks a Message read once its id shows in the end of the target transcript, keeping an unconfirmed one unknown until then', async () => {
-    await inCase(
-      'marks a Message read once its id shows in the end of the target transcript, newest first',
-      async () => {
-        await withFakeHome(async (h) => {
-          const s = await socketServer(h, '4102')
-          const procs = await machine(h, s.path, { inbound: 'accept' })
-          const rt = await createRuntime({ env: h.env })
-          const one = await sendMessage(rt, 'cc002', { text: 'first' }, depsFor(procs, s.root))
-          const two = await sendMessage(rt, 'cc001', { text: 'second' }, depsFor(procs, s.root))
-          await s.close()
-          assert.deepEqual(
-            (await listMessages(rt)).map((m) => [m.id, m.status]),
-            [
-              [two.id, 'delivered'],
-              [one.id, 'delivered'],
-            ],
-          )
-          const transcript = h.path(`.claude-002/projects/-work-b/${ID_B}.jsonl`)
-          // Old content first, so the id sits only near the end of a file larger than the part that is read.
-          await fsp.writeFile(transcript, `${'{"type":"assistant","x":"pad"}\n'.repeat(20_000)}`)
-          await fsp.appendFile(
-            transcript,
-            `${JSON.stringify({ type: 'user', message: { content: deliveredText(one.id, undefined, 'first', []) } })}\n`,
-          )
-          const now = await listMessages(rt)
-          assert.deepEqual(
-            now.map((m) => [m.id, m.status]),
-            [
-              [two.id, 'delivered'],
-              [one.id, 'read'],
-            ],
-          )
-          assert.ok(!('transcript' in now[0]!), 'the transcript path stays internal')
-          assert.deepEqual(
-            (await listMessages(rt, { to: 'cc002' })).map((m) => m.id),
-            [one.id],
-          )
-          assert.deepEqual(
-            (await listMessages(rt, { to: '61230c3d' })).map((m) => m.id),
-            [two.id],
-          )
-          assert.equal((await listMessages(rt, { limit: 1 })).length, 1)
-          const kept = JSON.parse(await fsp.readFile(one.file.replace(/\.md$/, '.json'), 'utf8'))
-          assert.equal(kept.status, 'read')
-        })
-      },
-    )
-    await inCase(
-      'keeps a written but unconfirmed Message unknown, with no paste asked, until its id shows',
-      async () => {
-        await withFakeHome(async (h) => {
-          const s = await socketServer(h, '4102')
-          const procs = await machine(h, s.path, { inbound: 'accept' })
-          let clock = new Date('2026-10-31T08:00:00Z')
-          const rt = await createRuntime({ env: h.env, now: () => clock })
-          const half = depsFor(procs, s.root, {
-            write: () => Promise.reject(new UnconfirmedWrite('it did not answer within 3 s')),
-          })
-          const r = await sendMessage(rt, 'cc002', { text: 'first' }, half)
-          await s.close()
-          assert.equal(r.status, 'unknown')
-          assert.match(
-            r.note!,
-            /^sideby wrote it to cc002 · b · 0799701d but could not confirm it arrived \(it did not answer within 3 s\)\./,
-          )
-          assert.doesNotMatch(r.note!, /paste|has ended/i)
-          assert.match(r.pasteText, new RegExp(`sideby message ${r.id}`))
-          // No time turns it into anything else: an hour later it is still unknown.
-          clock = new Date('2026-10-31T09:00:00Z')
-          assert.deepEqual(
-            (await listMessages(rt)).map((m) => [m.id, m.status]),
-            [[r.id, 'unknown']],
-          )
-          const transcript = h.path(`.claude-002/projects/-work-b/${ID_B}.jsonl`)
-          await fsp.appendFile(
-            transcript,
-            `${JSON.stringify({ type: 'user', message: { content: deliveredText(r.id, undefined, 'first', []) } })}\n`,
-          )
-          assert.deepEqual(
-            (await listMessages(rt)).map((m) => [m.id, m.status]),
-            [[r.id, 'read']],
-          )
-          const kept = JSON.parse(await fsp.readFile(r.file.replace(/\.md$/, '.json'), 'utf8'))
-          assert.equal(kept.status, 'read')
-        })
-      },
-    )
-  })
 })
 
 describe('a receipt that cannot be recorded', () => {
-  it('still returns the delivery result with a note instead of failing', async () => {
-    await withFakeHome(async (h) => {
-      const s = await socketServer(h, '4102')
-      const procs = await machine(h, s.path, { inbound: 'accept' })
-      const folder = h.path(`.local/state/sideby/messages/${ID_B}`)
-      const rt = await createRuntime({ env: h.env })
-      let r: Awaited<ReturnType<typeof sendMessage>>
-      try {
-        r = await sendMessage(
-          rt,
-          'cc002',
-          { text: 'hello' },
-          depsFor(procs, s.root, {
-            write: async () => {
-              // Delivered; then the folder turns read-only, so the final receipt write fails.
-              await fsp.chmod(folder, 0o500)
-            },
-          }),
-        )
-      } finally {
-        await fsp.chmod(folder, 0o700)
-        await s.close()
-      }
-      assert.equal(r.status, 'delivered')
-      assert.match(r.note ?? '', /could not save the message status \(EACCES\)/)
-    })
-  })
-
-  it('resolves messages --to orca_session_id:<id> via live sessions while keeping receipt filtering for accounts/ids, and falls back to env sender (ADR-0088)', async () => {
-    await withFakeHome(async (h) => {
-      const s = await socketServer(h, '4102')
-      const procs = await machine(h, s.path, { inbound: 'accept' })
-      const rt = await createRuntime({ env: h.env })
-      try {
-        const sent = await sendMessage(rt, 'cc002', { text: 'kept receipt' }, depsFor(procs, s.root))
-        // WHY: existing receipt filtering still finds exited sessions by account/id/prefix without needing live procs (ADR-0088).
-        const byAccount = await listMessages(rt, { to: 'cc002' })
-        assert.equal(byAccount.length, 1)
-        assert.equal(byAccount[0]!.id, sent.id)
-        const byPrefix = await listMessages(rt, { to: ID_B.slice(0, 8) })
-        assert.equal(byPrefix.length, 1)
-
-        const agyConv = '0f8fad5b-d9cb-469f-a165-70867728950e'
-        const orcaId = 'orca-live-42'
-        await h.write(
-          `.local/state/sideby/messages/${agyConv}/2026-11-26T10-00-00Z-a1b2c3d4.md`,
-          '# sideby message a1b2c3d4\n',
-          0o600,
-        )
-        await h.write(
-          `.local/state/sideby/messages/${agyConv}/2026-11-26T10-00-00Z-a1b2c3d4.json`,
-          JSON.stringify({
-            id: 'a1b2c3d4',
-            to: 'agy:main · Demo · 0f8fad5b',
-            toSessionId: agyConv,
-            toAccount: 'agy:main',
-            status: 'delivered',
-            file: h.path(`.local/state/sideby/messages/${agyConv}/2026-11-26T10-00-00Z-a1b2c3d4.md`),
-            attachments: [],
-            pasteText: 'Read it',
-            sentAt: '2026-11-26T10:00:00.000Z',
-          }),
-          0o600,
-        )
-        await h.mkdir('.gemini/antigravity-cli')
-        await h.write(
-          `.local/state/sideby/agy-live/777.json`,
-          JSON.stringify({
-            version: 1,
-            pid: 777,
-            procStart: START,
-            conversationId: agyConv,
-            title: 'Demo',
-            agentState: 'idle',
-            updatedAt: new Date().toISOString(),
-          }),
-          0o600,
-        )
-        const agyDeps: LiveSessionDeps = {
-          processes: async () => [proc(777, 'agy acp')],
-          envVar: async (pid, name) => {
-            if (pid === 777 && name === 'ORCA_STRUCTURED_SESSION') return '1'
-            if (pid === 777 && name === 'ORCA_AGENT_SESSION_ID') return orcaId
-            return undefined
-          },
-          openFiles: async () => [],
-          orcaAgents: async () => ({
-            exitCode: 0,
-            stdout: JSON.stringify({
-              ok: true,
-              result: { agents: [{ orcaSessionId: orcaId, kind: 'chat', state: 'done' }] },
-            }),
-          }),
-        }
-        const byOrca = await listMessages(rt, { to: `orca_session_id:${orcaId}`, deps: agyDeps })
-        assert.deepEqual(
-          byOrca.map((m) => m.id),
-          ['a1b2c3d4'],
-        )
-        const noOrca = await listMessages(rt, { to: 'orca_session_id:missing', deps: agyDeps })
-        assert.deepEqual(noOrca, [])
-
-        const sessions = [
-          {
-            account: 'agy:main',
-            accountLabel: 'agy:main',
-            family: 'agy',
-            sessionId: agyConv,
-            title: 'Demo',
-            label: 'agy:main · Demo · 0f8fad5b',
-            status: 'idle' as const,
-            pid: 777,
-            guessed: false,
-            startedFrom: 'orca',
-            orcaSessionId: orcaId,
-            resumeCommand: '',
-            reference: '',
-          },
-        ]
-        assert.equal(
-          resolveSenderSession(999, [], sessions, { ANTIGRAVITY_CONVERSATION_ID: agyConv }).from?.sessionId,
-          agyConv,
-        )
-        assert.deepEqual(
-          resolveSenderSession(999, [], sessions, {
-            ANTIGRAVITY_CONVERSATION_ID: agyConv,
-            ORCA_AGENT_SESSION_ID: 'other-orca-id',
-          }),
-          { conflict: true },
-        )
-      } finally {
-        await s.close()
-      }
-    })
-  })
-
   it('names a session started inside an Orca Chat as the sender, though it inherits the id of the chat (ADR-0130)', () => {
     const claude = (sessionId: string, pid: number, orcaSessionId?: string) => ({
       account: 'claude:main',

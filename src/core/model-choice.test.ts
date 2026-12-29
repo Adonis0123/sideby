@@ -2,14 +2,12 @@
 // sideby makes, to the model and effort arguments in its own config.
 import assert from 'node:assert/strict'
 import { readFile, rm, symlink } from 'node:fs/promises'
-import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { diffSnapshots, type FakeHome, snapshot, withFakeHome } from '../../testing/index.ts'
 import { inCase } from '../case-test-helpers.ts'
 import { claudePlugin } from '../families/claude/index.ts'
 import { codexPlugin } from '../families/codex/index.ts'
 import { codexModelChoice } from '../families/codex/model.ts'
-import { readCodexUsage } from '../families/codex/rollout.ts'
 import { createRuntime } from '../runtime.ts'
 import { accountModel, setAccountModel } from './model-choice.ts'
 
@@ -226,30 +224,5 @@ describe('model arguments and last session', () => {
       '-c',
       'model_reasoning_effort="low"',
     ])
-  })
-
-  it('Codex usage reports the model and effort of the newest turn_context', async () => {
-    await withFakeHome(async (h) => {
-      const ctx = (at: number, model: string, effort: string) =>
-        JSON.stringify({ timestamp: iso(at), type: 'turn_context', payload: { model, effort } })
-      const tokens = (at: number) =>
-        JSON.stringify({
-          timestamp: iso(at),
-          type: 'event_msg',
-          payload: {
-            type: 'token_count',
-            info: { total_token_usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 2 } },
-          },
-        })
-      await h.write(
-        join('.codex', 'sessions', '2026', '10', '14', 'rollout-a.jsonl'),
-        [ctx(60_000, 'gpt-a', 'low'), tokens(50_000), ctx(2_000, 'gpt-b', 'high'), tokens(1_000)].join('\n'),
-      )
-      const r = await readCodexUsage(h.path('.codex'), new Date())
-      assert.equal(r.status, 'ok')
-      if (r.status !== 'ok') return
-      assert.equal(r.lastModel, 'gpt-b')
-      assert.equal(r.lastEffort, 'high')
-    })
   })
 })

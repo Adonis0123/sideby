@@ -151,18 +151,6 @@ async function parsedAll(h: FakeHome) {
 }
 
 describe('claude history reader', () => {
-  it('lists every session file and its subagents, and nothing for an account without projects', async () => {
-    await withFakeHome(async (h) => {
-      assert.deepEqual(await claudeHistory.list(account(h), []), [])
-      await seed(h)
-      const files = await claudeHistory.list(account(h), [])
-      assert.equal(files.length, 4)
-      const sub = files.find((f) => f.path.includes('/subagents/'))
-      assert.equal(sub?.parent, SID)
-      assert.ok(files.every((f) => /^\d+:[\d.]+:\d+$/.test(f.sig)))
-    })
-  })
-
   it('parses title, prompts, replies, place and times; marks Script Sessions; a user title wins; cuts a long title whole', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
@@ -192,6 +180,10 @@ describe('claude history reader', () => {
       assert.equal(sdk?.title, 'My own name', 'SDK session')
       assert.equal(sdk?.titleFrom, 'user', 'SDK session')
       assert.equal(all.filter((x) => x.s === undefined).length, 1, 'empty file')
+      assert.doesNotMatch(
+        JSON.stringify(all.map((x) => x.s)),
+        /TOOL_OUTPUT_MARKER|TOOL_INPUT_PATH|INJECTED_REMINDER|META_CONTEXT|LOCAL_STDOUT|SIDECHAIN_PROMPT|REASONING_SECRET/,
+      )
     })
     await withFakeHome(async (h) => {
       const id = '83450e5f-0000-4000-8000-000000000003'
@@ -215,23 +207,6 @@ describe('claude history reader', () => {
         /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/,
         'long title',
       )
-    })
-  })
-
-  it('keeps tool output, tool input, injected context, sidechains and reasoning out', async () => {
-    await withFakeHome(async (h) => {
-      await seed(h)
-      const text = JSON.stringify((await parsedAll(h)).map((x) => x.s))
-      for (const secret of [
-        'TOOL_OUTPUT_MARKER',
-        'TOOL_INPUT_PATH',
-        'INJECTED_REMINDER',
-        'META_CONTEXT',
-        'LOCAL_STDOUT',
-        'SIDECHAIN_PROMPT',
-        'REASONING_SECRET',
-      ])
-        assert.ok(!text.includes(secret), secret)
     })
   })
 
