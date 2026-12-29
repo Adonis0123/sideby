@@ -649,7 +649,7 @@ export const ConfigSchema = Type.Object(
           fillChat: Type.Optional(
             Type.Boolean({
               description:
-                'No longer used: in an Orca Chat a click on a skill copies its call (ADR-0158). Only an Orca plugin from before that decision still reads it. Defaults to `false`.',
+                'No longer used: in an Orca Chat a click on a skill copies its call (ADR-0160). Only an Orca plugin from before that decision still reads it. Defaults to `false`.',
             }),
           ),
           surface: Type.Optional(

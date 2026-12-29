@@ -2800,7 +2800,7 @@ test('normalizes WSL UNC and Windows paths, host ids, WSL PATH, and Orca CLI can
   assert.deepEqual(copiedTexts, ['sideby orca setup --yes'])
 })
 
-test('two WSL distributions with the same folder are never taken for one another (ADR-0158)', async () => {
+test('two WSL distributions with the same folder are never taken for one another (ADR-0160)', async () => {
   const unc = (distro) => `\\\\wsl.localhost\\${distro}\\work\\demo-repo`
   const row = (distro) => ({
     id: `repo::${unc(distro)}`,
@@ -2899,7 +2899,7 @@ test('two WSL distributions with the same folder are never taken for one another
   assert.deepEqual(asked, ['/work/demo-repo', '/work/demo-repo'])
 })
 
-test('a workspace is placed only once it is known where sideby runs (ADR-0158)', async () => {
+test('a workspace is placed only once it is known where sideby runs (ADR-0160)', async () => {
   const path = '\\\\wsl.localhost\\Debian\\work\\demo-repo'
   const id = `repo::${path}`
   let found
@@ -2937,7 +2937,7 @@ test('a workspace is placed only once it is known where sideby runs (ADR-0158)',
   assert.equal(workspaceElsewhere, true)
 })
 
-test('"Here" never lists the sessions of a folder here for a workspace elsewhere (ADR-0158)', async () => {
+test('"Here" never lists the sessions of a folder here for a workspace elsewhere (ADR-0160)', async () => {
   const inFront = async (hostId, path, listed = true) => {
     const asked = []
     let skillsOf
@@ -3004,7 +3004,7 @@ test('"Here" never lists the sessions of a folder here for a workspace elsewhere
   assert.deepEqual(await inFront('ssh:box', '/work/demo-repo', false), [false, 1], 'Orca did not list it')
 })
 
-test('a terminal Orca does not show opens the workspace of its pane, never the one of its folder (ADR-0158)', async () => {
+test('a terminal Orca does not show opens the workspace of its pane, never the one of its folder (ADR-0160)', async () => {
   const unc = (dir) => `\\\\wsl.localhost\\Ubuntu\\work\\${dir}`
   const ws = (dir) => ({
     id: `repo::${unc(dir)}`,
@@ -3036,7 +3036,7 @@ test('a terminal Orca does not show opens the workspace of its pane, never the o
     }),
     readOrcaCliAgents: async () => agents,
     readOrcaChats: async () => null,
-    // WHY: what is left to Orca once the terminal could not be put in front, as in WSL (ADR-0158).
+    // WHY: what is left to Orca once the terminal could not be put in front, as in WSL (ADR-0160).
     openInOrca: async (target, reveal) => {
       const call = async (method, params) => {
         if (method === 'workspace.list') return { workspaces }
@@ -3085,7 +3085,7 @@ test('a terminal Orca does not show opens the workspace of its pane, never the o
   )
 })
 
-test('a workspace Orca named for a session is never replaced by another one in its folder (ADR-0158)', async () => {
+test('a workspace Orca named for a session is never replaced by another one in its folder (ADR-0160)', async () => {
   const host = 'runtime:wsl%3Aubuntu'
   const ws = (id, kind = 'worktree') => ({
     id,
@@ -3118,7 +3118,7 @@ test('a workspace Orca named for a session is never replaced by another one in i
     }),
     readOrcaCliAgents: async () => agents,
     readOrcaChats: async () => null,
-    // WHY: what is left to Orca once the terminal could not be put in front, as in WSL (ADR-0158).
+    // WHY: what is left to Orca once the terminal could not be put in front, as in WSL (ADR-0160).
     openInOrca: async (target, reveal) => {
       const call = async (method, params) => {
         if (method === 'workspace.list') return { workspaces }
@@ -3183,7 +3183,7 @@ test('a workspace Orca named for a session is never replaced by another one in i
   )
 })
 
-test('a Chat of an older sideby starts only in a workspace Orca names at the click (ADR-0158)', async () => {
+test('a Chat of an older sideby starts only in a workspace Orca names at the click (ADR-0160)', async () => {
   const unc = (distro, dir) => `\\\\wsl.localhost\\${distro}\\work\\${dir}`
   const ws = (distro, dir, more) => ({
     id: `${dir}::${unc(distro, dir)}`,
@@ -3260,7 +3260,7 @@ test('a Chat of an older sideby starts only in a workspace Orca names at the cli
   assert.deepEqual(await start(), [false], 'no workspace in front')
 })
 
-test('a Chat of an older sideby is started in the workspace itself, never only in its folder (ADR-0158)', async () => {
+test('a Chat of an older sideby is started in the workspace itself, never only in its folder (ADR-0160)', async () => {
   const start = async (wslDistro, rows, front, input = {}) => {
     const started = []
     main.setWorkerDepsForTest({
@@ -3341,7 +3341,7 @@ test('a Chat of an older sideby is started in the workspace itself, never only i
   }
 })
 
-test('"Here" is the workspace in front at the click, not the one of the last list (ADR-0158)', async () => {
+test('"Here" is the workspace in front at the click, not the one of the last list (ADR-0160)', async () => {
   const ws = (id, distro) => ({
     id,
     kind: 'worktree',
@@ -3398,7 +3398,7 @@ test('"Here" is the workspace in front at the click, not the one of the last lis
   assert.deepEqual(asked, ['/work/repo'], 'a folder picked by its name is still listed')
 })
 
-test('a sideby in Windows itself keeps the distribution in a WSL folder (ADR-0158)', async () => {
+test('a sideby in Windows itself keeps the distribution in a WSL folder (ADR-0160)', async () => {
   const unc = (distro) => `\\\\wsl.localhost\\${distro}\\work\\demo-repo`
   for (const distro of ['Ubuntu', 'Debian']) {
     const asked = []
@@ -3459,7 +3459,7 @@ test('without sideby the snapshot says so, and one refresh after the install fin
   assert.ok(retries >= 1)
 })
 
-test('with both copies on, the panel is told and Orca is asked to change nothing (ADR-0158)', async () => {
+test('with both copies on, the panel is told and Orca is asked to change nothing (ADR-0160)', async () => {
   const run = async (status) => {
     main.setWorkerDepsForTest({
       readSessions: async () => ({ sessions: [], error: null }),

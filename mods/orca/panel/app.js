@@ -1454,7 +1454,7 @@ function effectiveProjectFilter() {
   return state.project
 }
 
-/** ADR-0158: what "Here" stands for, so a list read for another workspace is read again. */
+/** ADR-0160: what "Here" stands for, so a list read for another workspace is read again. */
 const hereKey = () =>
   JSON.stringify([state.onlyHere, effectiveProjectFilter(), state.snapshot.workspaceElsewhere === true])
 
@@ -1694,7 +1694,7 @@ function buildShell() {
   )
 
   const warnStrip = el('div', { class: 'sb-strip warn', hidden: true })
-  // ADR-0158: the plugin switches no other plugin off, so it says how to.
+  // ADR-0160: the plugin switches no other plugin off, so it says how to.
   const copiesStrip = el('div', { class: 'sb-strip warn', role: 'status', hidden: true }, STR.twoCopies)
   const indexStrip = el('div', { class: 'sb-strip info', hidden: true })
   const noticeStrip = el('div', { class: 'sb-strip err', hidden: true })
@@ -5525,7 +5525,7 @@ async function launchAgyOnce(accountValue, fallbackLabel) {
   state.agyLaunchError = ''
   if (state.openPopover === 'agy') renderPopover()
   try {
-    // WHY: the folder shown here is of the last list; the worker asks Orca which workspace is in front now (ADR-0158).
+    // WHY: the folder shown here is of the last list; the worker asks Orca which workspace is in front now (ADR-0160).
     const res = await orca.plugin.request('orca.launchChat', { account: accountValue, here: true })
     if (!res?.ok) {
       state.agyLaunchError = res?.detail || res?.error || 'Could not open Antigravity Chat in Orca.'

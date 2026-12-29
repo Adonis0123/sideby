@@ -1051,7 +1051,7 @@ export interface Runtime {
     resolvedRef?: string
     label?: string
   }>
-  /** Turns the retired config `orca.fillChat` off; refuses to turn it on, as the Orca plugin only copies in a Chat (ADR-0158). */
+  /** Turns the retired config `orca.fillChat` off; refuses to turn it on, as the Orca plugin only copies in a Chat (ADR-0160). */
   orcaFillChatPlan(enabled: boolean): Promise<{ current: boolean; fillChat: boolean; changed: boolean }>
   orcaFillChatApply(enabled: boolean): Promise<{ previous: boolean; fillChat: boolean; changed: boolean }>
   orcaAutoTagPlan(enabled: boolean): Promise<{

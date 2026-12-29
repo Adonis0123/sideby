@@ -592,7 +592,7 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
         return {
           families,
           ...(panel?.language ? { language: panel.language } : {}),
-          // WHY: a plugin from before ADR-0158 offers the switch only where this is given, and one that is on must go off.
+          // WHY: a plugin from before ADR-0160 offers the switch only where this is given, and one that is on must go off.
           ...(orca?.fillChat ? { fillChat: true } : {}),
           accounts: accounts.map((a) => ({
             ref: a.ref,
@@ -953,7 +953,7 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
       }
 
       case 'orca.fillChat': {
-        // ADR-0158: only a plugin from before it still asks. Read again from the config as this program runs for days.
+        // ADR-0160: only a plugin from before it still asks. Read again from the config as this program runs for days.
         // A config that cannot be read is an error here, which that plugin takes as off.
         if (params.enabled === undefined) {
           const { loadConfig } = await import('./config.ts')

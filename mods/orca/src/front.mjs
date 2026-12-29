@@ -1,4 +1,4 @@
-// ADR-0139, ADR-0158, spec §3.61: which tab the user has in front in Orca. It is asked at a click in the Skills tab or on
+// ADR-0139, ADR-0160, spec §3.61: which tab the user has in front in Orca. It is asked at a click in the Skills tab or on
 // Refresh, when the Skills tab or the Side chat tab opens, about every 2 seconds while the Skills tab shows, when the
 // pointer comes into the panel or the window gets the focus while the Side chat tab shows, and when the workspace in
 // front changes once the Skills tab has been opened.
