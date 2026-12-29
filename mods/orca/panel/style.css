@@ -3699,7 +3699,7 @@ mark {
 }
 
 .taken > .k-go {
-  padding-right: 32px;
+  padding-right: 46px;
 }
 
 .k-go.one {
@@ -4014,7 +4014,8 @@ mark {
   animation: k-in 160ms var(--sb-ease);
 }
 
-.k-foot-line > .k-btn {
+/* WHY: one class, so that `.sb-skills *` still stops it where the user wants less motion. */
+.k-over {
   flex-shrink: 0;
   animation: k-in 160ms var(--sb-ease);
 }
@@ -4029,11 +4030,13 @@ mark {
   position: absolute;
   top: 50%;
   right: 8px;
-  display: grid;
-  place-items: center;
-  min-width: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 32px;
   height: 18px;
-  padding: 0 5px;
+  padding: 0 6px 0 5px;
   margin-top: -9px;
   border-radius: 9px;
   font-size: 11px;

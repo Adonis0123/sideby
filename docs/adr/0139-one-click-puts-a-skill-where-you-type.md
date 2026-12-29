@@ -81,10 +81,12 @@ This changes how a click works in Orca, so it adds no CLI command: `sideby skill
 
 Search compared the first word with a name and let it win: `review zzz` found `review`, and `commit push` put `commit` above `commit-push`. The description of a skill was not searched at all, so with a hint file, whose short line takes its place, a word only in the description found nothing.
 
-Now every word has to match, and the whole query decides the order: the name itself, a name that starts with it, all words in the name, then with scene and steps, then with the short line and note, last with the description. Space, `-` and `_` are the same.
+Now every word has to match, and the whole query decides the order: the name itself, a name that starts with it, all words at the start of words in the name, its initials, all words anywhere in the name, then with scene and steps, then with the short line and note, last with the description. Space, `-`, `_` and `:` are the same.
 
 Compared on a list of 118 skills with 1,158 pieces of names, 2,753 words, 199 hyphenated words and 2,546 word pairs from their texts, and on made-up lists:
 
 - A description matched anywhere adds 7.5 rows to a search of 2 to 4 letters, from the start of a word 2.3. From the start of a word finds as many skills by their own words, so that is used.
 - `codereview` for `code-review`: written as one word it finds all 96 names of several words, before none, and moves nothing. As a part of a name anywhere (`coder`) it put a worse match first in 5 of 2,725 word searches, so a part counts only from the start of a word and comes after everything else.
-- Initials (`cr`) find all 96, before 3. Above the texts they pushed better rows down in 24 of 1,158 searches, so they come last too, where they push none.
+- Initials (`cr`) find all 96, before 3. At the end of the list they stood behind every name with those letters inside a word, at worst at place 44. Between the starts of words and the insides of words 95 of 96 are in the first three, at worst at place 4, and no name that starts a word with the query is below them.
+- A name with the query inside a word (`gate` in `delegate`) stood above one with it as a word in 79 of 717 searches by the start of a name's word, now in none.
+- One slip in a word of 5 letters or more, looked for only where nothing fits: of 1,392 names with a letter missing or two swapped it finds 1,389, before 8. Of 2,565 dictionary words that fit no skill it answers 35 with a name that looks alike.

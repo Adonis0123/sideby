@@ -4075,7 +4075,32 @@ describe('skills (ADR-0135)', () => {
     assert.deepEqual(best('codereview'), ['code-review', 'open-code-review'])
     assert.deepEqual(best('codeb'), ['codebase'])
     assert.deepEqual(best('cr'), ['create-app', 'code-review'], 'initials come after what is written so')
-    assert.deepEqual(best('/'), best(''), 'the sign alone looks for nothing yet')
+    for (const q of ['/', '(', '- /']) assert.deepEqual(best(q), best(''), 'signs alone look for nothing yet')
+    assert.deepEqual(best('/skill:commit'), best('commit'), 'a call as another AI writes it')
+
+    const names = [
+      row('delegate', { description: 'Weighs a second opinion' }),
+      row('describe', { hint: 'Tells' }),
+      row('skill:gate-keeper'),
+      row('goal-gate', { hint: 'Describe it', hintFrom: 'description', description: 'Describe it' }),
+      row('safe_gate', { tags: ['Opinion'] }),
+      row('code-review'),
+    ]
+    const by = (q: string) => findSkills(names, q).map((s) => s.name)
+    assert.deepEqual(
+      by('gate'),
+      ['skill:gate-keeper', 'goal-gate', 'safe_gate', 'delegate'],
+      'words, then inside',
+    )
+    assert.deepEqual(by('gate opinion'), ['safe_gate', 'delegate'])
+    assert.deepEqual(
+      by('cr'),
+      ['code-review', 'describe', 'goal-gate'].slice(0, 2),
+      'before the middle of a word',
+    )
+    assert.deepEqual(by('escribe'), ['describe'], 'a description shown as the short text is still one')
+    assert.deepEqual(by('reveiw'), ['code-review'], 'a slip, where nothing else fits')
+    assert.deepEqual(by('delegat gats'), [], 'short words have no slips')
   })
 
   it('takes the days of the hint file for new skills, and only without any the folders of 30 days', () => {

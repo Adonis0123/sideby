@@ -42,7 +42,7 @@ The first word of a row is the id of the workflow. You use the id in commands.
 
 From top to bottom, the tab shows:
 
-1. The search box. It finds a skill by its name, by what it is for, by the step you use it in, or by the skill's own description. Every word you type has to match, and the closest name comes first. `code review`, `code-review` and `codereview` find the same skill, and so do its first letters, `cr`.
+1. The search box. It finds a skill by its name, by what it is for, by the step you use it in, or by the skill's own description. Every word you type has to match, and the closest name comes first. `code review`, `code-review` and `codereview` find the same skill. Its first letters, `cr`, find it too, below names with a word that starts so. One wrong letter, as in `comit`, is forgiven when nothing else fits.
 2. **Most used**: the eight skills you call most. It appears once you have called three skills, or after the first one when no workflow is shown.
 3. **Only when you call it**: the skills [that the AI does not pick by itself](#only-when-you-call-it). It appears once there is one.
 4. **Workflow**, which switches the workflow, and under it the steps. A step shows the skill you call most there, and `+3` shows the other three.
@@ -326,9 +326,9 @@ In the panel, a click on a call copies it.
 
 ### Several skills in a Chat
 
-1. Click the skills in the order you want them. Each row shows its number. A second click on the same skill does not add it again.
+1. Click the skills in the order you want them. Each row gets a green mark with a check and its number. A second click on the same skill does not add it again.
 2. Click into the Chat's input and paste once: `/review /deploy`.
-3. In a Chat of Claude Code, Codex or Antigravity CLI, press Tab. Orca's list is open on the last skill, and Tab (or Enter) turns it into a skill label. Nothing is sent before you press Enter once more.
+3. In a Chat of Claude Code, Codex or Antigravity CLI, press Tab. When Orca's list is open and marks your last skill, Tab turns it into a skill label and sends nothing. Enter does the same only while that list is open: without it, Enter sends the message.
 
 When you leave the panel, to paste or for anything else, the next click starts a new set, so nothing is pasted twice. **Start over** at the bottom does the same without leaving.
 
@@ -336,8 +336,8 @@ Good to know:
 
 - Only the last skill becomes a label. The ones before it stay text. Codex loads every skill you name, label or not. Claude Code starts the skill at the very beginning of a message and hands it the rest as its text.
 - In Claude Code and Antigravity CLI, press Tab after every paste, or a second paste sticks to the first. Type a space before you paste behind a word. In an empty input, type nothing first: Claude Code starts a skill only at the very beginning. In Codex you need neither, as the text starts with a space of its own.
-- Names the Chat uses for its own commands, such as `plan` or `clear`, stay text too, as Tab would run that command. The line at the bottom leaves out Tab then.
-- A skill you added after the Chat started may be missing from Orca's list. Look at the entry it marks before you press Tab: it can be another skill whose name starts the same.
+- Names the Chat uses for its own commands, such as `plan` or `clear`, stay text too, as Tab would run that command. The line at the bottom leaves out Tab then. Enter runs the command when it stands alone in the input.
+- A skill you added after the Chat started may be missing from Orca's list. Look at the entry it marks before you press Tab or Enter: it can be another skill whose name starts the same. When no list opens, the skill stays text, and Enter sends it.
 
 On **Running** in Orca, a session that waits for your next prompt also offers up to three skills you use most at that point. One click there **sends** the skill to that session.
 

@@ -3948,11 +3948,12 @@ export default function activate(orca) {
     const rows = skills.flatMap((s) => {
       const hosts = Object.entries(s.families ?? {}).filter(([, f]) => able(f))
       if (!hosts.length) return []
-      const { name, hint, description, note, scene, installedAt, installedFrom } = s
+      const { name, hint, hintFrom, description, note, scene, installedAt, installedFrom } = s
       return {
         name,
         calls: Object.fromEntries(hosts.map(([id, f]) => [id, f.invocation])),
         hint,
+        hintFrom,
         description,
         note,
         scene,
@@ -4213,7 +4214,8 @@ export default function activate(orca) {
     if (!calls) return { say: 'not-copied' }
     const no = noKeysIn(at)
     const { say, front, back = front } = no ? { say: no, front: at } : await typeSkill(name, at, since)
-    const own = calls[front.family] ?? (front.family ? undefined : callOf(calls))
+    // WHY: where nobody says which AI it is, two skills can come in two ways to write a call, so each is copied alone.
+    const own = front.family && calls[front.family]
     if (say === 'chat' && own) return copyInChat(name, own, front, n, stay)
     await backToTerminal(back)
     const { family } = front
@@ -4241,15 +4243,21 @@ export default function activate(orca) {
   })
 
   // ADR-0139: the other AI's form of the call, only copied; the keyboard goes back as after any click.
-  orca.panels.handle('skills.copy', async (input) => {
+  // WHY: it waits for no slow terminal before it, and every click after it waits for it, so that its copy ends the set.
+  orca.panels.handle('skills.copy', (input) => {
     const n = ++copies
-    const at = await lookFront()
-    const call = (await callsOf(input?.name, at))?.[input?.family]
-    if (!call) return { say: 'not-copied', ...takenIn(stayOf(input), at) }
-    const copied = copyAs(n, () => ({ text: callText(call) }))
-    await backToTerminal(at)
-    const say = await copied
-    return { say, ...takenIn(stayOf(input), at) }
+    const copy = async () => {
+      const at = await lookFront()
+      const call = (await callsOf(input?.name, at))?.[input?.family]
+      if (!call) return { say: 'not-copied', ...takenIn(stayOf(input), at) }
+      const copied = copyAs(n, () => ({ text: callText(call) }))
+      await backToTerminal(at)
+      const say = await copied
+      return { say, ...takenIn(stayOf(input), at) }
+    }
+    const done = copy()
+    using = Promise.all([using, done.catch(() => {})])
+    return done
   })
   orca.panels.handle('skills.back', async () => {
     await backToTerminal(await lookFront())

@@ -2871,6 +2871,83 @@ test('what is taken is what the clipboard holds, whatever comes between the clic
   assert.deepEqual([(await use('ship', 'b')).taken, clip], [['ship'], '/ship'])
 })
 
+test('clicks in a Chat count in the order they were made, and a set holds one way to write a call (ADR-0162)', async () => {
+  let clip = ''
+  const copied = []
+  let write = Promise.resolve()
+  let look = null
+  let tab = { type: 'agent-session', id: 'chat_a', agent: 'claude' }
+  const call = (sign, name) => ({ state: 'listed', invocation: `${sign}${name}` })
+  const both = (name) => ({ name, families: { claude: call('/', name), codex: call('$', name) } })
+  main.setWorkerDepsForTest({
+    readSessions: async () => ({ sessions: [], error: null }),
+    readOrcaChats: async () => null,
+    readOrcaCliAgents: async () => [],
+    platform: 'darwin',
+    copyText: async (t) => {
+      await write
+      clip = t
+      copied.push(t)
+      return true
+    },
+    skillUsage: async () => ({ ok: true, data: { calls: {} } }),
+    listSkills: async () => ({
+      ok: true,
+      data: {
+        skills: [
+          ...['draft', 'plan', 'deploy'].map(both),
+          { name: 'sql', families: { codex: call('$', 'sql') } },
+        ],
+      },
+    }),
+    readTabs: async () => {
+      const mine = look
+      look = null
+      await mine
+      return inFront(tab)
+    },
+    pollIntervalMs: 0,
+  })
+  const context = { workspaceId: 'ws-1', branch: 'main', displayName: 'app', terminals: [] }
+  const host = mockHost({ results: { 'workspace.readContext': context, 'agents.list': { agents: [] } } })
+  activeWorker = await mountWorker(main, { host })
+  const use = (name, stay) => ask('skills.use', { name, stay })
+  const tick = () => new Promise((done) => setTimeout(done, 5))
+
+  await use('draft', 'a')
+  let go
+  look = new Promise((done) => {
+    go = done
+  })
+  const other = ask('skills.copy', { name: 'plan', family: 'codex', stay: 'a' })
+  await tick()
+  const third = use('deploy', 'a')
+  await tick()
+  go()
+  assert.equal((await other).say, 'copied')
+  assert.deepEqual([(await third).taken, copied], [['deploy'], ['/draft', '$plan', '/deploy']])
+
+  let done = false
+  write = new Promise((free) => {
+    go = free
+  })
+  const slow = use('draft', 'a').then((got) => {
+    done = true
+    return got
+  })
+  await tick()
+  assert.equal(done, false, 'no word before the clipboard has it')
+  assert.deepEqual((await ask('skills.front', { stay: 'a' })).taken, ['deploy'], 'and no number')
+  go()
+  assert.deepEqual((await slow).taken, ['deploy', 'draft'])
+
+  tab = { type: 'agent-session', id: 'chat_b' }
+  const alone = await use('draft', 'b')
+  assert.deepEqual([alone.say, alone.taken, clip], ['chat', [], '/draft '], 'an AI nobody names')
+  await use('sql', 'b')
+  assert.equal(clip, '$sql', 'never two ways in one text')
+})
+
 test('Orca is found in both of its plugin runtimes (ADR-0139)', () => {
   const env = { ORCA_APP_RESOURCES_PATH: '/Orca/Resources' }
   assert.equal(resourcesOf({ resourcesPath: '/Electron/Resources', env: {} }), '/Electron/Resources')

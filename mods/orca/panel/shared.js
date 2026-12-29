@@ -78,11 +78,13 @@ export function findSkills                      (list              , query      
   const plain = (text        ) =>
     text
       .toLowerCase()
-      .replace(/[\s_-]+/g, ' ')
+      .replace(/[\s_:-]+/g, ' ')
       .trim()
-  const whole = plain(query.replace(/(^|\s)[/$]/g, '$1'))
-  if (!whole) return [...list]
-  const words = whole.split(' ')
+  const words = plain(query.replace(/(^|\s)(?:\/skill:|[/$])/gi, '$1'))
+    .split(' ')
+    .filter((w) => /[\p{L}\p{N}]/u.test(w))
+  if (!words.length) return [...list]
+  const whole = words.join(' ')
   const joined = words.join('')
   const starts = words.map((w) => {
     const safe = w.replace(/[^\p{L}\p{N}]/gu, '\\$&')
@@ -94,21 +96,42 @@ export function findSkills                      (list              , query      
     const parts = name.split(' ')
     if (parts.join('') === joined) return 1
     if (name.startsWith(whole)) return 2
-    if (words.every((w) => name.includes(w))) return 3
-    const tags = [name, s.scene, ...(s.tags ?? [])].join('\n').toLowerCase()
-    if (words.every((w) => tags.includes(w))) return 4
-    const said = [tags, s.hint, s.note].join('\n').toLowerCase()
-    if (words.every((w) => said.includes(w))) return 5
-    const about = (s.description ?? '').toLowerCase()
-    if (words.every((w, i) => said.includes(w) || starts[i] .test(about))) return 6
-    const run = joined.length > 2 && parts.some((_, i) => parts.slice(i).join('').startsWith(joined))
-    return run || (parts.length > 1 && parts.map((p) => p[0]).join('') === joined) ? 7 : -1
+    const inside = words.some((w, i) => name.includes(w) && !starts[i] .test(name)) ? 0.5 : 0
+    if (words.every((w) => name.includes(w)) && !inside) return 3
+    if (parts.length > 1 && parts.map((p) => p[0]).join('') === joined) return 3.2
+    const own = s.hintFrom === 'description'
+    const texts = [name, [s.scene, ...(s.tags ?? [])].join('\n'), [own ? '' : s.hint, s.note].join('\n')]
+    for (let n = 1; n <= texts.length; n++) {
+      const said = texts.slice(0, n).join('\n').toLowerCase()
+      if (words.every((w) => said.includes(w))) return 2 + n + inside
+    }
+    const said = texts.join('\n').toLowerCase()
+    const about = `${s.description ?? ''}\n${own ? s.hint : ''}`.toLowerCase()
+    if (words.every((w, i) => said.includes(w) || starts[i] .test(about))) return 6 + inside
+    return joined.length > 2 && parts.some((_, i) => parts.slice(i).join('').startsWith(joined)) ? 7 : -1
   }
-  return list
+  const found = list
     .map((s) => ({ s, at: rank(s) }))
     .filter((x) => x.at >= 0)
     .sort((a, b) => a.at - b.at)
     .map((x) => x.s)
+  if (found.length) return found
+  const slip = (a        , b        ) => {
+    let i = 0
+    while (i < a.length && a[i] === b[i]) i++
+    const [x, y] = [a.slice(i), b.slice(i)]
+    const swapped = x[0] === y[1] && x[1] === y[0] && x.slice(2) === y.slice(2)
+    return x.slice(1) === y || x === y.slice(1) || x.slice(1) === y.slice(1) || swapped
+  }
+  const near = (w        , part        ) =>
+    part.startsWith(w) || (w.length > 4 && [-1, 0, 1].some((n) => slip(w, part.slice(0, w.length + n))))
+  return list.filter((s) =>
+    words.every((w) =>
+      plain(s.name)
+        .split(' ')
+        .some((part) => near(w, part)),
+    ),
+  )
 }
 
 export function highlightParts(text        , words                   )                                   {
