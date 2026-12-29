@@ -176,7 +176,7 @@ Finish by telling the user how to start it: the short command in a new terminal,
 - `sideby update --auto on|off [--json]`: saves Auto Update without checking/installing; JSON `auto`, `changed` (schemas/update-auto.json). Exit 0, no preview; enable only when asked.
 - `sideby handoff rules --json` (new, schemas/handoff-rules.json); `handoff status --json` adds `apiUndecided`; handoff settings add `otherFamilies`, `familyOrder`, `api` (ADR-0046); schemaVersion remains 1.
 - `sideby handoff status --json`: additive `overview` with `settings`, `takeover` decisions and `recent` hand-overs (schemas/handoff-status.json); schemaVersion remains 1.
-- `sideby handoff status --json`: additive `chats[{ state, account, from?, sessionId, project? }]`, the Orca Claude Chats that stand still (ADR-0157): `waiting` goes on by itself once another Claude account can take over, `not-started` needs one message in that chat; schemaVersion remains 1.
+- `sideby handoff status --json`: additive `chats[{ state, account, reason?, from?, sessionId, project? }]`, the Orca Claude Chats that stand still (ADR-0157): `waiting` goes on by itself once another Claude account can take over, `not-started` needs one message in that chat, `reason: "login"` means the sign-in of `account` is gone (ADR-0158); a recent handoff's `trigger` can be `login`; schemaVersion remains 1.
 - Agent instructions: skills/sideby/references/panel.md covers Display Order, pins, model, Remote Control and the Advisor; quota.md, update.md and handoff.md cover the other settings.
 
 AI Tasks (ADR-0027):

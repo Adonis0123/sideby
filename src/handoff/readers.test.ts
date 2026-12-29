@@ -105,3 +105,34 @@ describe('Codex hook reader', () => {
     })
   })
 })
+
+describe('claudeHookReader.loginLost (ADR-0158)', () => {
+  const lost = (last_assistant_message: string, error = 'authentication_failed', env = {}) =>
+    claudeHookReader.loginLost!({ error, last_assistant_message }, env)
+
+  it('takes only words that say the login is gone, never another refusal', () => {
+    for (const text of [
+      'Login reached its time limit · Please run /login',
+      'Failed to authenticate. API Error: 401 OAuth access token has expired. Re-authenticate to continue.',
+      'Failed to authenticate: OAuth session expired and could not be refreshed',
+      'Not logged in · Please run /login',
+    ])
+      assert.equal(lost(text), true, text)
+    for (const text of [
+      'API Error: 403 Request not allowed',
+      'Please run /login · API Error: 403 Attention Required! | Cloudflare',
+      'Failed to authenticate. API Error: 401 Invalid bearer token',
+      'Invalid API key · Please run /login',
+    ])
+      assert.equal(lost(text), false, text)
+    assert.equal(lost('Not logged in · Please run /login', 'rate_limit'), false)
+    const both = { error: 'authentication_failed', error_details: '403 Request not allowed' }
+    const said = { ...both, last_assistant_message: 'Not logged in · Please run /login' }
+    assert.equal(claudeHookReader.loginLost!(said, {}), false, 'the named cause wins')
+    assert.equal(
+      lost('Not logged in · Please run /login', undefined, { ANTHROPIC_API_KEY: 'x' }),
+      false,
+      'an API Account has no login to lose',
+    )
+  })
+})

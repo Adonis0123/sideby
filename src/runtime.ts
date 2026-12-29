@@ -87,6 +87,7 @@ import {
   activePicks,
   type HandoffCandidate,
   type HandoffPlan,
+  loginGone,
   loginLoad,
   type PickRecord,
   planHandoff,
@@ -142,7 +143,14 @@ import {
   writeLimitResetRecord,
 } from './core/limit-reset.ts'
 import { mapLimit } from './core/live-sessions-procs.ts'
-import { loginMarkFile, readLoginMark, writeLoginMark } from './core/login-mark.ts'
+import {
+  loginLostFile,
+  loginMarkFile,
+  readLoginLost,
+  readLoginMark,
+  writeLoginLost,
+  writeLoginMark,
+} from './core/login-mark.ts'
 import { memoStore } from './core/memo-store.ts'
 import {
   applyMergeAccount,
@@ -797,6 +805,10 @@ export interface Runtime {
   sameLogin(account: Account): Promise<string[]>
   /** The Account's Expired Login (ADR-0071), or undefined when it has none or its Family cannot tell. */
   loginProblem(account: Account): Promise<LoginProblem | undefined>
+  /** ADR-0158: a session just proved that this Account's sign-in is gone. Subscription Accounts only. */
+  loginLost(account: Account, at?: Date): Promise<void>
+  /** ADR-0158: one desktop notification for each time this Account's sign-in ended; nothing while it works. */
+  remindLogin(account: Account): Promise<void>
   /**
    * After a sign-in that sideby started finished with exit 0 (ADR-0071 Q9): remembers when, and asks the Account's
    * Quota once when Quota checks are on, so a good answer clears an Expired Login. Returns what is left of it.
@@ -979,6 +991,8 @@ export interface Runtime {
       ahead?: boolean
       to?: string
       manual?: boolean
+      /** ADR-0158: the origin's sign-in is gone: never wait, and its Same Login's other folders may take over. */
+      loginLost?: boolean
       picks?: 'read' | 'record'
       recorded?: (rec: PickRecord) => void
       /** The model the session's arguments name, which its next Account of the same Family starts with (ADR-0145). */
@@ -2154,17 +2168,23 @@ export async function createRuntime(
    * An Expired Login (ADR-0071): only for a signed-in Subscription Account of a Family that reads its Host's login
    * records. A reader that throws counts as nothing known.
    */
-  const loginProblemFor = async (
+  const loginEvidenceFor = async (
     a: Account,
     login?: LoginState | 'not-needed',
     pass?: PassCache,
-  ): Promise<LoginProblem | undefined> => {
+  ): Promise<{ problem?: LoginProblem; workedAt?: string } | undefined> => {
     const f = families.get(a.family)
     if (!f?.readLoginEvents || a.kind === 'api') return undefined
     // `unknown` too: a Host whose sign-in sideby cannot see (agy, ADR-0082) still says when it needs a new one.
     const state = login ?? (await cachedLogin(a, pass))
-    if (state !== 'logged-in' && state !== 'unknown') return undefined
     const ctx = readContext()
+    if (state === 'logged-out') {
+      // WHY: a sign-in that ended in a session is told and confirmed like an expired one, also when its file is gone too.
+      const at = await readLoginLost(loginLostFile(ctx.stateDir, a.family, a.name))
+      const problem = loginProblemOf(a.ref, undefined, null, undefined, at)
+      return problem && { problem }
+    }
+    if (state !== 'logged-in' && state !== 'unknown') return undefined
     const loginMemo = `${a.family}-login`
     const hasLoginMemo = persistedMemos.has(loginMemo)
     const readEvents = async (): Promise<LoginEvents | undefined> => {
@@ -2195,13 +2215,20 @@ export async function createRuntime(
       : pass?.finalKept.has(a.ref)
         ? Promise.resolve(pass.finalKept.get(a.ref) ?? null)
         : cachedStore(storeFile, pass)
-    const [events, kept, mark] = await Promise.all([
+    const [events, kept, mark, lost] = await Promise.all([
       eventsP,
       keptP,
       readLoginMark(loginMarkFile(ctx.stateDir, a.family, a.name)),
+      readLoginLost(loginLostFile(ctx.stateDir, a.family, a.name)),
     ])
-    return loginProblemOf(a.ref, events, kept, mark)
+    const problem = loginProblemOf(a.ref, events, kept, mark, lost)
+    const workedAt = [events?.workingAt, kept?.quota?.observedAt, mark]
+      .filter((t): t is string => Number.isFinite(Date.parse(t ?? '')))
+      .sort((x, y) => Date.parse(y) - Date.parse(x))[0]
+    return { ...(problem ? { problem } : {}), ...(workedAt ? { workedAt } : {}) }
   }
+  const loginProblemFor = async (a: Account, login?: LoginState | 'not-needed', pass?: PassCache) =>
+    (await loginEvidenceFor(a, login, pass))?.problem
 
   /** A Family's one-time setup bound to this Runtime; a setup that throws is reported, never crashes the caller. */
   const bindSetup = (f: FamilyDef, setup: QuotaSetup): BoundQuotaSetup => {
@@ -4201,6 +4228,28 @@ export async function createRuntime(
       return (await peersOf(account)).map((a) => a.ref)
     },
     loginProblem: (account) => loginProblemFor(account),
+    async loginLost(account, at) {
+      if (account.kind === 'api') return
+      writeLoginLost(paths.stateDir, account.family, account.name, at ?? now())
+    },
+    async remindLogin(account) {
+      // WHY: read again: a session can run for days after the setting changed.
+      const fresh = (await loadConfig(paths.configFile).catch(() => null)) ?? config
+      if (fresh.login?.remind === false || isAccountDisabled(account, fresh.disabled)) return
+      const e = await loginEvidenceFor(account)
+      if (!loginGone(e?.problem)) return
+      const [{ remindLogin }, { menubarLang }] = await Promise.all([
+        import('./core/login-reminder.ts'),
+        import('./menubar/unattended-fast.ts'),
+      ])
+      await remindLogin({
+        env,
+        stateDir: paths.stateDir,
+        ref: account.ref,
+        lang: menubarLang(config.panel?.language, env.LANG),
+        ...(e?.workedAt ? { workedAt: e.workedAt } : {}),
+      })
+    },
     async afterLogin(account) {
       const f = familyOf(account.family)
       const ctx = readContext()
@@ -5111,6 +5160,11 @@ export async function createRuntime(
       const candidates = (await buildHandoffCandidates(active, opts.fetch)).map((c) =>
         opts.model && c.family === origin.family ? { ...c, model: opts.model } : c,
       )
+      // WHY: this runs every minute beside a session, often the first to see that a sign-in ended (ADR-0158).
+      if (opts.ahead && opts.fetch !== 'never')
+        for (const c of candidates)
+          if (loginGone(c.loginProblem))
+            void rt.remindLogin(active.find((a) => a.ref === c.ref)!).catch(() => {})
       const self = candidates.find((c) => c.ref === origin.ref)
       if (!self) throw new UserError(`${origin.ref} is not an account sideby can find; run \`sideby list\``)
       try {
@@ -5130,6 +5184,7 @@ export async function createRuntime(
           ...(opts.ahead ? { ahead: true } : {}),
           ...(opts.to !== undefined ? { to: opts.to } : {}),
           ...(opts.manual ? { manual: true } : {}),
+          ...(opts.loginLost ? { loginLost: true } : {}),
           ...(picks ? { picks } : {}),
         })
       if (!opts.picks) return decide(candidates)

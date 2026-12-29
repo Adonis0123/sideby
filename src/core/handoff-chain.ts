@@ -16,7 +16,11 @@ export const HANDOFF_ENV = {
   dir: 'SIDEBY_HANDOFF_DIR',
 } as const
 
-export type HandoffTrigger = 'threshold' | 'limit' | 'manual'
+/** `login`: the Account's sign-in is gone (ADR-0158); like `limit`, the session stands still until it moves on. */
+export type HandoffTrigger = 'threshold' | 'limit' | 'login' | 'manual'
+
+/** ADR-0158: triggers after which the Host stands still, so no later turn would pick a request up. */
+export const stoppedBy = (t: HandoffTrigger | undefined) => t === 'limit' || t === 'login'
 
 /** The last line of a Brief the session finished (ADR-0032); a Brief without it is treated as unfinished. */
 export const BRIEF_DONE = '<!-- handoff brief complete -->'
@@ -48,6 +52,8 @@ export interface PlanFile {
   agentBrief?: boolean
   /** The parent reads `to` from a manual request; a parent from before 0.9.3 does not write it and ignores `to`. */
   acceptsTo?: true
+  /** ADR-0158: the run is in an API Account, which has no sign-in to lose. */
+  apiAccount?: true
   /** ADR-0157: this run is an Orca Claude Chat, which moves only between Accounts of its Family. */
   chat?: true
   /** An Orca Claude Chat's Quota, read by the parent: Claude Code runs no status line there (ADR-0157). */

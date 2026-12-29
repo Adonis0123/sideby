@@ -9,31 +9,11 @@ import { FileMemo } from '../../core/file-memo.ts'
 import { mapLimit } from '../../core/live-sessions-procs.ts'
 import type { Account, LoginEvents } from '../../types.ts'
 import { claudeTranscript } from './live-sessions.ts'
+import { saysLoginExpired } from './login-text.ts'
 import { readSessionRecord, tailLinesWith } from './session-files.ts'
 
 /** How many of the newest main transcripts are read. */
 export const LOGIN_SCAN_SESSIONS = 20
-
-/**
- * Phrases Claude Code is known to use for an expired login, compared in lower case with every run of spaces and
- * punctuation as one space. A `/login` hint or "Invalid API key" alone is not one: that is a different problem.
- */
-export const EXPIRY_PHRASES = [
-  'login reached its time limit',
-  'oauth session expired and could not be refreshed',
-] as const
-
-const plain = (text: string) =>
-  text
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim()
-
-/** Whether a Host message says the login expired, by the phrases above. */
-export function saysLoginExpired(text: string): boolean {
-  const t = ` ${plain(text)} `
-  return EXPIRY_PHRASES.some((p) => t.includes(` ${p} `))
-}
 
 interface Times {
   expiredAt?: number
@@ -342,7 +322,7 @@ export function clearLoginListings(): void {
 }
 
 // WHY: persisted in its own tiny (~20 KB) shard so cold CLI invocations avoid re-reading 140 transcript tails without loading multi-MB usage caches.
-export const claudeLoginMemo = new FileMemo<Times>({ name: 'claude-login', version: 2, shard: true })
+export const claudeLoginMemo = new FileMemo<Times>({ name: 'claude-login', version: 3, shard: true })
 
 const iso = (t: number | undefined) => (t === undefined ? undefined : new Date(t).toISOString())
 

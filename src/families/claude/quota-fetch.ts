@@ -14,7 +14,7 @@ import { IN_USE_MS } from '../../core/quota-fetch.ts'
 import { USAGE_DAYS } from '../../core/quota-levels.ts'
 import { API_ACCOUNT_DETAIL } from '../../core/quota-store.ts'
 import type { Account, QuotaFetch, QuotaFetchContext, QuotaResult, QuotaWindow } from '../../types.ts'
-import { saysLoginExpired } from './login-events.ts'
+import { saysLoginExpired } from './login-text.ts'
 import { TAIL_BYTES, tailLinesWith } from './session-files.ts'
 import { claudeFileUsageTimestamps, listJsonl } from './usage.ts'
 

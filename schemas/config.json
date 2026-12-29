@@ -396,6 +396,17 @@
       },
       "additionalProperties": false
     },
+    "login": {
+      "type": "object",
+      "properties": {
+        "remind": {
+          "type": "boolean",
+          "description": "Show one desktop notification when an account needs a new sign-in. On by default; `SIDEBY_NO_LOGIN_REMINDER` also turns it off."
+        }
+      },
+      "additionalProperties": false,
+      "description": "Expired sign-ins (ADR-0158)."
+    },
     "update": {
       "type": "object",
       "properties": {

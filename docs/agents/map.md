@@ -12,7 +12,7 @@ src/
 │                   create.ts (`sideby new`), remove.ts (trash move + cleanup, ADR-0087), trash.ts (`systemTrash`/`keepInState`),
 │                   merge.ts (`sideby merge`: a duplicate Claude folder into the Main Account, §3.66, ADR-0144), merge-fold.ts (one pass that gives each file a name in the Main Account), fold-files.ts (the no-overwrite file helpers it shares with the memory fold), merge-test-helpers.ts (what its tests share),
 │                   disabled.ts (paused Families/Accounts, ADR-0095), same-login.ts (Login Key & clustering, ADR-0016),
-│                   login-check.ts (before/after sign-in check, §3.21), login-mark.ts (post-login marker, ADR-0071),
+│                   login-check.ts (before/after sign-in check, §3.21), login-mark.ts (post-login and login-lost markers, ADR-0071, ADR-0158), login-reminder.ts (one notification per ended sign-in, ADR-0158),
 │                   private-browser.ts (sign-in in a private window, ADR-0123),
 │                   login-path.ts (login-shell PATH), windows-dirs.ts (WSL Windows paths), probe.ts (`sideby try`)
 │                 Share modes & doctor:

@@ -2,6 +2,7 @@
 // Quota told apart from a transient rate limit. Leaf module: the hook runs on every tool call.
 import { openWindows } from '../../core/quota-levels.ts'
 import { field, type HookReader } from '../../handoff/reader.ts'
+import { saysLoginLost } from './login-text.ts'
 import { accountNameFromEnv, cacheStateDir, readQuotaCache } from './quota-cache.ts'
 
 /**
@@ -28,5 +29,13 @@ export const claudeHookReader: HookReader = {
     if (pressure !== null && pressure >= threshold) return true
     const text = `${field(input, 'error_details', 'errorDetails') ?? ''} ${field(input, 'last_assistant_message', 'lastAssistantMessage') ?? ''}`
     return USED_UP.test(text)
+  },
+  loginLost(input, env) {
+    if (env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN) return false
+    if (field(input, 'error') !== 'authentication_failed') return false
+    return saysLoginLost(
+      field(input, 'error_details', 'errorDetails') ?? '',
+      field(input, 'last_assistant_message', 'lastAssistantMessage') ?? '',
+    )
   },
 }

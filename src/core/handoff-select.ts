@@ -2,7 +2,7 @@
 // Quota and identity, this decides. Each Account's state and the pressure ranking come from `planHandoff` (§3.13).
 import type { Account, AccountIdentity, LoginProblem, LoginState, QuotaResult } from '../types.ts'
 import type { HandoffSettings } from './config.ts'
-import { type HandoffEntry, type PickRecord, planHandoff } from './handoff.ts'
+import { type HandoffEntry, loginGone, type PickRecord, planHandoff } from './handoff.ts'
 import { quotaForModel, takeoverLimits, windowReset } from './quota-levels.ts'
 
 export interface SelectCandidate {
@@ -171,6 +171,8 @@ export function selectNext(input: {
   to?: string
   /** The user asked to hand over (`sideby handoff ready`): never wait for a reset (ADR-0018). */
   manual?: boolean
+  /** ADR-0158: the origin's sign-in is gone. */
+  loginLost?: boolean
   /** Pick Records: the unexpired ones count as Live Sessions of their login when ranking (ADR-0083). */
   picks?: readonly PickRecord[]
 }): HandoffDecision {
@@ -182,7 +184,8 @@ export function selectNext(input: {
     if (!target) return { kind: 'none', reason: `${input.to} is not an account sideby can find` }
     return toTarget(origin, target, s, new Set(s.crossOrganization.map(refOf)), now)
   }
-  const until = input.manual ? undefined : waitUntil(origin, s, now, input.ahead === true)
+  const lost = input.loginLost || loginGone(origin.loginProblem)
+  const until = input.manual || lost ? undefined : waitUntil(origin, s, now, input.ahead === true)
   if (until) return { kind: 'wait', until }
 
   const allowed = new Set(s.crossOrganization.map(refOf))
@@ -213,12 +216,13 @@ export function selectNext(input: {
   }
 
   // The same login shares the origin's Quota, so taking over there gains nothing (spec §3.21).
-  const sameLogin = new Set(origin.sameLogin ?? [])
+  // WHY: each folder holds a sign-in of its own, so when this one's is gone another of the same login helps (ADR-0158).
+  const sameLogin = new Set(lost ? [] : (origin.sameLogin ?? []))
   const skipped: SkippedAccount[] = list
     .filter((c) => sameLogin.has(c.ref))
     .map((c) => ({ ref: c.ref, reason: `same login as ${origin.ref}, so it shares the same quota` }))
   // An Expired Login cannot start a session, so it never takes over (ADR-0071).
-  const expired = (c: SelectCandidate) => c.loginProblem?.kind === 'expired'
+  const expired = (c: SelectCandidate) => loginGone(c.loginProblem)
   for (const c of list)
     if (expired(c) && !sameLogin.has(c.ref) && c.ref !== origin.ref)
       skipped.push({
@@ -289,9 +293,9 @@ function refusal(
   allowed: ReadonlySet<string>,
 ): string | null {
   if (target.ref === origin.ref) return 'it is the account this session runs in'
-  if (origin.sameLogin?.includes(target.ref))
+  if (!loginGone(origin.loginProblem) && origin.sameLogin?.includes(target.ref))
     return `it is the same login as ${origin.ref}, so it shares the same quota`
-  if (target.loginProblem?.kind === 'expired')
+  if (loginGone(target.loginProblem))
     return `its sign-in has expired; run \`sideby login ${target.ref}\` first`
   if (!target.installed) return 'its host is not installed'
   if (!target.receive) return 'it cannot take over a task'

@@ -13,6 +13,7 @@ import {
   type ReadyFile,
   type RunState,
   readJsonFile,
+  stoppedBy,
   type WaitingFile,
   writeJsonFile,
 } from '../core/handoff-chain.ts'
@@ -118,7 +119,7 @@ export async function decide(opts: {
     // WHY: a Chat's session can work again and run out again before sideby has looked at the first limit (ADR-0157). What
     // the user asked for stays, with its Account and Brief.
     const first = await readJsonFile<ReadyFile>(readyFile)
-    if (first && !(usable?.chat && r.trigger === 'limit' && first.trigger === 'limit')) return
+    if (first && !(usable?.chat && stoppedBy(r.trigger) && stoppedBy(first.trigger))) return
     await writeJsonFile(readyFile, { runId, at: now.toISOString(), ...session, ...r })
   }
 
@@ -153,6 +154,12 @@ export async function decide(opts: {
   }
 
   if (event === 'StopFailure') {
+    // WHY: kept past `ready.json`, which goes when nobody can take over; a handoff asked for later needs the session.
+    await save(st)
+    if (!usable?.apiAccount && reader.loginLost?.(input, env)) {
+      await ready({ trigger: 'login' })
+      return {}
+    }
     if (!reader.limitHit?.(input, pressure, threshold)) return {}
     const window = windows ? fullestWindow(windows) : undefined
     await ready({ trigger: 'limit', ...(window ? { window } : {}) })
@@ -176,7 +183,7 @@ export async function decide(opts: {
     // A finished turn means a Host kept at its limit has continued: a later `handoff ready` waits for the turn again.
     const waitingFile = join(dir, FILES.waiting)
     const held = await readJsonFile<WaitingFile>(waitingFile)
-    if (held && held.runId === runId && held.trigger === 'limit') await rm(waitingFile, { force: true })
+    if (held && held.runId === runId && stoppedBy(held.trigger)) await rm(waitingFile, { force: true })
     const request = await readJsonFile<ReadyFile>(join(dir, FILES.request))
     if (request && request.runId === runId) {
       await ready({ ...request, trigger: 'manual' })

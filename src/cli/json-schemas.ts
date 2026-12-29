@@ -813,6 +813,7 @@ const Overview = Type.Object({
       trigger: Type.Union([
         Type.Literal('threshold'),
         Type.Literal('limit'),
+        Type.Literal('login'),
         Type.Literal('manual'),
         Type.Null(),
       ]),
@@ -1919,9 +1920,14 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
         Type.Object({
           state: Type.Union([Type.Literal('waiting'), Type.Literal('not-started')], {
             description:
-              'waiting: an Orca Claude Chat is at its limit and goes on by itself once another Claude account can take over. not-started: it was handed over but Orca did not start it again; any message in it does.',
+              'waiting: an Orca Claude Chat is at its limit, or its sign-in is gone (`reason`), and goes on by itself once another Claude account can take over. not-started: it was handed over but Orca did not start it again; any message in it does.',
           }),
           account: Str,
+          reason: Type.Optional(
+            Type.Literal('login', {
+              description: 'It waits because the sign-in of `account` is gone, not because of a limit.',
+            }),
+          ),
           from: Type.Optional(Str),
           sessionId: Str,
           project: Type.Optional(Str),

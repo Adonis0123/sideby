@@ -59,7 +59,7 @@ describe('claude handoff', () => {
       const s = JSON.parse(await readFile(args[1]!, 'utf8'))
       assert.equal(s.hooks.PostToolUse[0].hooks[0].command, 'sideby handoff-hook claude PostToolUse')
       assert.equal(s.hooks.SessionStart[0].hooks[0].command, 'sideby handoff-hook claude SessionStart')
-      assert.equal(s.hooks.StopFailure[0].matcher, 'rate_limit')
+      assert.equal(s.hooks.StopFailure[0].matcher, 'rate_limit|authentication_failed')
       // The usual Stop hook, and the background one that wakes a session waiting on background work (ADR-0056).
       assert.deepEqual(s.hooks.Stop[0].hooks, [
         { type: 'command', command: 'sideby handoff-hook claude Stop' },

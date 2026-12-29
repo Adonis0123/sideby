@@ -104,7 +104,10 @@ export const claudeHandoff: FamilyHandoff = {
           },
         ],
         StopFailure: [
-          { matcher: 'rate_limit', hooks: [{ type: 'command', command: command('StopFailure') }] },
+          {
+            matcher: 'rate_limit|authentication_failed',
+            hooks: [{ type: 'command', command: command('StopFailure') }],
+          },
         ],
       },
     }

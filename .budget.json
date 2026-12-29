@@ -441,7 +441,7 @@
     }
   },
   "tests": {
-    "total": 1620,
+    "total": 1625,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 4,
@@ -506,7 +506,7 @@
       "src/core/fs-safe.test.ts": 2,
       "src/core/handoff-brief.test.ts": 3,
       "src/core/handoff-chain.test.ts": 3,
-      "src/core/handoff-chat.test.ts": 9,
+      "src/core/handoff-chat.test.ts": 12,
       "src/core/handoff-doctor.test.ts": 2,
       "src/core/handoff-enable.test.ts": 7,
       "src/core/handoff-rules.test.ts": 3,
@@ -533,6 +533,7 @@
       "src/core/lock.test.ts": 8,
       "src/core/login-check.test.ts": 4,
       "src/core/login-path.test.ts": 3,
+      "src/core/login-reminder.test.ts": 1,
       "src/core/mcp-merge.test.ts": 4,
       "src/core/memo-store.test.ts": 3,
       "src/core/merge-safety.test.ts": 10,
@@ -648,7 +649,7 @@
       "src/handoff/hook.test.ts": 15,
       "src/handoff/levels.test.ts": 3,
       "src/handoff/messages.test.ts": 3,
-      "src/handoff/readers.test.ts": 3,
+      "src/handoff/readers.test.ts": 4,
       "src/menubar/agent.test.ts": 7,
       "src/menubar/hotkey.test.ts": 4,
       "src/menubar/snapshot.test.ts": 22,
@@ -1307,6 +1308,12 @@
         "reason": "ADR-0159: Orca's read verdict decides whether a reply shows as new and writes read marks, and where Next goes is pure logic",
         "from": 1617,
         "to": 1620
+      },
+      {
+        "date": "2026-12-29",
+        "reason": "ADR-0158: a session moves on when its account's sign-in ends, and a 403 moves nothing",
+        "from": 1620,
+        "to": 1625
       }
     ]
   },
