@@ -19,7 +19,7 @@ const plain = (text: string) =>
 
 /** ADR-0158: refusals with another cause, whatever else the text says: a 403, a wrong key or token, no network. */
 const OTHER_CAUSE =
-  /\b403\b|invalid (?:api key|bearer token|x-api-key|token)|network|proxy|timed? ?out|fetch failed|\bE(?:CONN|NOTFOUND|TIMEDOUT|AI_AGAIN)/i
+  /\b403\b|invalid [\w -]{0,20}(?:key|token)|connection|network|proxy|timed? ?out|fetch failed|\bE(?:CONN|NOTFOUND|TIMEDOUT|AI_AGAIN)/i
 
 /** ADR-0071: whether a Host message says the login expired, by the phrases above. */
 export function saysLoginExpired(text: string): boolean {

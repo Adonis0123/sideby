@@ -129,6 +129,8 @@ describe('claudeHookReader.loginLost (ADR-0158)', () => {
     const both = { error: 'authentication_failed', error_details: '403 Request not allowed' }
     const said = { ...both, last_assistant_message: 'Not logged in · Please run /login' }
     assert.equal(claudeHookReader.loginLost!(said, {}), false, 'the named cause wins')
+    for (const cause of ['Connection refused', 'Invalid access token'])
+      assert.equal(claudeHookReader.loginLost!({ ...said, error_details: cause }, {}), false, cause)
     assert.equal(lost('403 forbidden: OAuth access token has expired'), false)
     assert.equal(
       lost('Not logged in · Please run /login', undefined, { ANTHROPIC_API_KEY: 'x' }),

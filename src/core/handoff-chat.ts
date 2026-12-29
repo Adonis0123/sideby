@@ -158,6 +158,7 @@ export function turnWatcher(onResult: (ok: boolean) => void, onNoLogin?: () => v
     running: () => open,
     /** Whether the session works again after it stopped at `iso`. */
     recoveredSince: (iso: string) => quota !== undefined && !quota.out && quota.at >= Date.parse(iso),
+    failedAt: () => failedAt,
     outAt: () => (quota?.out ? new Date(quota.at).toISOString() : undefined),
     /**
      * WHY: resolves once the turn that began before `iso` has given its `result` (waited for `resultMs` at most) and
@@ -505,8 +506,11 @@ export async function runChatWithHandoff(
       // again, since nothing else would.
       const at = turns.outAt() ?? (stuck && !turns.recoveredSince(stuck.at) ? stuck.at : undefined)
       if (!at || turns.running() || (await readJsonFile(join(dir, FILES.ready)))) return
-      const before = turns.outAt() && stuck?.trigger === 'login' ? undefined : stuck
-      const again: ReadyFile = { runId, trigger: 'limit', sessionId: chat.sessionId, ...before, at }
+      const lost = stuck?.trigger === 'login' ? stuck : undefined
+      const again: ReadyFile =
+        lost && lost.at >= (turns.outAt() ?? '')
+          ? lost
+          : { runId, trigger: 'limit', sessionId: chat.sessionId, ...(lost ? {} : stuck), at }
       await writeJsonFile(join(dir, FILES.ready), again).catch(() => {})
     }, PLAN_REFRESH_MS)
     const exited = host.exited.then((code) => ({ code }))
@@ -544,6 +548,7 @@ export async function runChatWithHandoff(
         }
         // WHY: dated by the failure itself: a look repeated for it must not outdate a sign-in made since.
         if (ready.trigger === 'login') await noteLoginLost(rt, account, ready.at)
+        const failed = turns.failedAt()
         const d = await pick(ready)
         if (d.kind !== 'pick') {
           if (!stuck) io.err(`sideby: ${account.ref} did not hand over: ${explain(d)}`)
@@ -562,6 +567,8 @@ export async function runChatWithHandoff(
         if (
           turns.running() ||
           recovered() ||
+          // Another failure came in: its hook says in a moment what it was (ADR-0158).
+          turns.failedAt() !== failed ||
           (stoppedBy(ready.trigger) && !stillReady(dir, ready)) ||
           !host.child.kill('SIGTERM')
         ) {

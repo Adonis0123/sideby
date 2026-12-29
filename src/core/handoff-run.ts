@@ -627,10 +627,12 @@ export async function runWithHandoff(
           continue
         }
         if (d.kind === 'pick') {
+          // The session is ready: end the Host, give it time to save, never kill it.
+          // WHY: nothing is awaited since the look above, so a turn that works again is never cut off.
+          host.child.kill('SIGTERM')
           outcome = { ...got, decision: d }
           break
         }
-        await rm(join(dir, FILES.ready), { force: true })
         // A session kept at its limit (or kept to wait) ends no turn until it continues, so a request would never be
         // picked up: `waiting.json` lets `handoff ready` hand over at once (ADR-0018). A `threshold` none is still in
         // its turns and gets none.
@@ -643,6 +645,12 @@ export async function runWithHandoff(
             at: new Date().toISOString(),
             trigger: got.ready.trigger,
           } satisfies WaitingFile)
+        // WHY: a turn that worked before `waiting.json` was there could not clear it; a later one does.
+        if (got.ready.trigger === 'login' && !stillReady(dir, got.ready)) {
+          await rm(join(dir, FILES.waiting), { force: true })
+          continue
+        }
+        await rm(join(dir, FILES.ready), { force: true })
         kept = d
       }
       clearInterval(refresh)
@@ -656,8 +664,6 @@ export async function runWithHandoff(
       }
       const decision = outcome.decision
 
-      // The session is ready: end the Host, give it time to save, never kill it.
-      host.child.kill('SIGTERM')
       const ended = await Promise.race([
         host.exited.then((code) => ({ code })),
         new Promise<null>((r) => setTimeout(() => r(null), grace).unref()),

@@ -60,6 +60,7 @@ const markFile = (stateDir: string, orcaSessionId: string) =>
 export async function readChatMark(stateDir: string, chat: OrcaClaudeChat): Promise<ChatMark | null> {
   const m = await readJsonFile<ChatMark>(markFile(stateDir, chat.orcaSessionId))
   if (m?.version !== 1 || m.sessionId !== chat.sessionId || typeof m.account !== 'string') return null
+  if (m.signIn !== undefined && !Array.isArray(m.signIn)) delete m.signIn
   return typeof m.chain === 'string' && /^[a-z0-9-]+$/.test(m.chain) ? m : null
 }
 

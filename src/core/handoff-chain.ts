@@ -179,7 +179,8 @@ export async function readJsonFile<T>(path: string): Promise<T | null> {
 /** ADR-0158: whether `ready` is still what the hook says, read at once so nothing happens between the look and a signal. */
 export function stillReady(dir: string, ready: ReadyFile): boolean {
   try {
-    return JSON.parse(readFileSync(join(dir, FILES.ready), 'utf8')).at === ready.at
+    const now = JSON.parse(readFileSync(join(dir, FILES.ready), 'utf8')) as ReadyFile
+    return now.at === ready.at && now.trigger === ready.trigger
   } catch {
     return false
   }

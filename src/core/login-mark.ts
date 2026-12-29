@@ -28,6 +28,7 @@ const lostTimes = (names: readonly string[], name: string): number[] =>
   names
     .filter((f) => f.startsWith(`${name}@`) && /^\d+$/.test(f.slice(name.length + 1)))
     .map((f) => Number(f.slice(name.length + 1)))
+    .filter((t) => t <= 8.64e15)
 
 /** ADR-0158: when a session sideby started was last told that this Account's sign-in is gone. */
 export async function readLoginLost(
