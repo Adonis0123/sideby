@@ -2284,6 +2284,7 @@ test('a click types the call of the AI in front and copies it after; anywhere el
   let screen = { source: 'screen', tail: [] }
   let whileAsking = () => {}
   let whileReading = () => {}
+  let whileTyping = () => {}
   const sessions = []
   const manual = new Set()
   const asked = []
@@ -2344,6 +2345,7 @@ test('a click types the call of the AI in front and copies it after; anywhere el
       },
       'terminal.sendText': ({ terminalId, text, enter }) => {
         done.push(`type ${terminalId} ${text}${enter ? '!' : ''}`)
+        whileTyping()
         if (refusal) throw hostError(refusal, 'injected')
         return { accepted: true }
       },
@@ -2401,6 +2403,25 @@ test('a click types the call of the AI in front and copies it after; anywhere el
   }
   refusal = 'capability_denied'
   assert.deepEqual(await click(), ['paste', ...tried])
+  // WHY: Orca can take seconds to answer the keys; the keyboard stays with the terminal the user went to meanwhile.
+  whileTyping = () => {
+    snap = inFront(orcaTab({ terminal: 'term_b' }))
+  }
+  for (const [code, say, typed] of [
+    ['', null, true],
+    ['capability_denied', 'paste', false],
+    ['timeout', 'no-answer', false],
+  ]) {
+    refusal = code
+    snap = inFront(orcaTab())
+    assert.deepEqual(
+      await click(),
+      [say, 'ask claude deploy', 'type term_a /deploy ', `typed ${typed}`, 'focus term_b', 'copy /deploy '],
+      `the user left while Orca answered: ${code || 'accepted'}`,
+    )
+  }
+  whileTyping = () => {}
+  snap = inFront(orcaTab())
   refusal = ''
   screen = null
   assert.deepEqual(await click(), ['paste', 'focus term_a', 'copy /deploy '], 'no screen, no keys')
@@ -2981,6 +3002,400 @@ test('"Here" never lists the sessions of a folder here for a workspace elsewhere
   assert.deepEqual(await inFront('runtime:wsl%3Aubuntu', '/work/demo-repo'), [false, 3])
   assert.deepEqual(await inFront('local', unc('Ubuntu')), [false, 3])
   assert.deepEqual(await inFront('ssh:box', '/work/demo-repo', false), [false, 1], 'Orca did not list it')
+})
+
+test('a terminal Orca does not show opens the workspace of its pane, never the one of its folder (ADR-0158)', async () => {
+  const unc = (dir) => `\\\\wsl.localhost\\Ubuntu\\work\\${dir}`
+  const ws = (dir) => ({
+    id: `repo::${unc(dir)}`,
+    kind: 'worktree',
+    name: dir,
+    path: unc(dir),
+    branch: 'main',
+    hostId: 'local',
+  })
+  const at = new Date().toISOString()
+  const id = SAMPLE_RAW[1].sessionId
+  let workspaces = [ws('b')]
+  let agents = [{ kind: 'terminal', paneKey: 'tab_9:leaf_9', hostId: 'local', worktreeId: ws('a').id }]
+  const opened = []
+  const marked = []
+  main.setWorkerDepsForTest({
+    readSessions: async () => ({
+      sessions: [
+        {
+          ...SAMPLE_RAW[1],
+          cwd: '/work/b/src',
+          orcaTerminal: 'term_9',
+          orcaPane: 'tab_9:leaf_9',
+          unread: !marked.length,
+          lastReply: { text: 'Done.', at },
+        },
+      ],
+      error: null,
+    }),
+    readOrcaCliAgents: async () => agents,
+    readOrcaChats: async () => null,
+    // WHY: what is left to Orca once the terminal could not be put in front, as in WSL (ADR-0158).
+    openInOrca: async (target, reveal) => {
+      const call = async (method, params) => {
+        if (method === 'workspace.list') return { workspaces }
+        opened.push(params.workspaceId)
+        return { opened: true }
+      }
+      return (await main.showWslWorkspace(target, reveal, call, 'Ubuntu'))
+        ? { ok: true, kind: 'workspace' }
+        : { ok: false, gone: false }
+    },
+    openPanel: async () => true,
+    markSeen: async (items) => void marked.push(...items.map((i) => i.sessionId)),
+    wslDistro: 'Ubuntu',
+    pollIntervalMs: 0,
+  })
+  activeWorker = await mountWorker(main, {
+    host: mockHost({
+      results: {
+        'workspace.readContext': { workspaceId: 'w', branch: 'main', displayName: 'w', terminals: [] },
+        'workspace.list': () => ({ workspaces, truncated: false }),
+        'agents.list': { agents: [] },
+        'statusBar.update': {},
+      },
+    }),
+  })
+  const open = async () => {
+    opened.length = 0
+    await ask('sessions.refresh')
+    const { ok } = await ask('sessions.open', { sessionId: id })
+    const { sessions } = await ask('sessions.refresh')
+    return [ok, sessions[0].unread, ...opened, ...marked]
+  }
+  assert.deepEqual(await open(), [false, true], 'Orca does not list the workspace of the pane')
+  workspaces = [ws('b'), ws('a')]
+  const [own] = agents
+  agents = [{ ...own, hostId: 'ssh:box', worktreeId: 'repo::/work/a' }]
+  assert.deepEqual(await open(), [false, true], 'the pane is of a workspace elsewhere')
+  agents = [own]
+  assert.deepEqual(await open(), [true, false, ws('a').id, id])
+  marked.length = 0
+  agents = []
+  assert.deepEqual(
+    await open(),
+    [true, false, ws('b').id, id],
+    'with no pane told, the folder is all there is',
+  )
+})
+
+test('a workspace Orca named for a session is never replaced by another one in its folder (ADR-0158)', async () => {
+  const host = 'runtime:wsl%3Aubuntu'
+  const ws = (id, kind = 'worktree') => ({
+    id,
+    kind,
+    name: id,
+    path: '/work/a',
+    branch: 'main',
+    hostId: host,
+  })
+  const [own, folder, other] = [ws('repo-a::/work/a'), ws('folder:another', 'folder'), ws('repo-b::/work/a')]
+  const at = new Date().toISOString()
+  const id = SAMPLE_RAW[1].sessionId
+  let workspaces = [own]
+  let agents = [{ kind: 'terminal', paneKey: 'tab_9:leaf_9', hostId: host, worktreeId: own.id }]
+  const opened = []
+  const marked = []
+  main.setWorkerDepsForTest({
+    readSessions: async () => ({
+      sessions: [
+        {
+          ...SAMPLE_RAW[1],
+          cwd: '/work/a',
+          orcaTerminal: 'term_9',
+          orcaPane: 'tab_9:leaf_9',
+          unread: !marked.length,
+          lastReply: { text: 'Done.', at },
+        },
+      ],
+      error: null,
+    }),
+    readOrcaCliAgents: async () => agents,
+    readOrcaChats: async () => null,
+    // WHY: what is left to Orca once the terminal could not be put in front, as in WSL (ADR-0158).
+    openInOrca: async (target, reveal) => {
+      const call = async (method, params) => {
+        if (method === 'workspace.list') return { workspaces }
+        opened.push(params.workspaceId)
+        return { opened: true }
+      }
+      return (await main.showWslWorkspace(target, reveal, call, 'Ubuntu'))
+        ? { ok: true, kind: 'workspace' }
+        : { ok: false, gone: false }
+    },
+    openPanel: async () => true,
+    markSeen: async (items) => void marked.push(...items.map((i) => i.sessionId)),
+    wslDistro: 'Ubuntu',
+    pollIntervalMs: 0,
+  })
+  activeWorker = await mountWorker(main, {
+    host: mockHost({
+      results: {
+        'workspace.readContext': { workspaceId: 'w', branch: 'main', displayName: 'w', terminals: [] },
+        'workspace.list': () => ({ workspaces, truncated: false }),
+        'agents.list': { agents: [] },
+        'statusBar.update': {},
+      },
+    }),
+  })
+  // WHY: the workspace goes after the list the row came from, and before the click.
+  const open = async (method, since) => {
+    opened.length = 0
+    workspaces = [own]
+    await ask('sessions.refresh')
+    workspaces = since
+    const { ok } = await ask(method, { sessionId: id, account: 'claude:work' })
+    const { sessions } = await ask('sessions.refresh')
+    return [ok, sessions[0].unread, ...opened, ...marked]
+  }
+  for (const method of ['sessions.open', 'history.open']) {
+    assert.deepEqual(await open(method, [folder]), [false, true], `${method}: a folder took its place`)
+    assert.deepEqual(await open(method, [other]), [false, true], `${method}: another repository did`)
+  }
+  const again = { ...own, id: 'identity:wtx:7' }
+  assert.deepEqual(
+    await open('sessions.open', [again, { ...own, id: 'identity:wtx:8' }]),
+    [false, true],
+    'two worktrees in the folder, and nothing says which one Orca named',
+  )
+  assert.deepEqual(
+    await open('sessions.open', [folder, again, other]),
+    [true, false, again.id, id],
+    'the same worktree, which the plugin API lists under an id of its own',
+  )
+  marked.length = 0
+  agents = []
+  assert.deepEqual(
+    await open('sessions.open', [folder]),
+    [false, true],
+    'no pane told, and only a folder is there',
+  )
+  assert.deepEqual(
+    await open('history.open', [other]),
+    [true, false, other.id, id],
+    'no pane told: the folder is all there is',
+  )
+})
+
+test('a Chat of an older sideby starts only in a workspace Orca names at the click (ADR-0158)', async () => {
+  const unc = (distro, dir) => `\\\\wsl.localhost\\${distro}\\work\\${dir}`
+  const ws = (distro, dir, more) => ({
+    id: `${dir}::${unc(distro, dir)}`,
+    kind: 'worktree',
+    name: dir,
+    path: unc(distro, dir),
+    branch: 'main',
+    hostId: 'local',
+    ...more,
+  })
+  const [a, b, far] = [ws('Ubuntu', 'a'), ws('Ubuntu', 'b'), ws('Debian', 'deb')]
+  let front = a.id
+  let workspaces = [a, b, far]
+  const started = []
+  main.setWorkerDepsForTest({
+    readSessions: async () => ({ sessions: [], error: null }),
+    readOrcaCliAgents: async () => [],
+    readOrcaChats: async () => null,
+    launchOrcaChat: async (p) => {
+      started.push(p.cwd ?? 'no folder')
+      return { ok: true, data: { ok: true } }
+    },
+    wslDistro: 'Ubuntu',
+    pollIntervalMs: 0,
+  })
+  activeWorker = await mountWorker(main, {
+    host: mockHost({
+      results: {
+        'workspace.readContext': () =>
+          front && { workspaceId: front, branch: 'main', displayName: 'w', terminals: [] },
+        'workspace.list': () => ({ workspaces, truncated: false }),
+        'agents.list': { agents: [] },
+        'statusBar.update': {},
+      },
+    }),
+  })
+  const start = async (input = {}) => {
+    started.length = 0
+    const { ok } = await ask('orca.launchChat', input)
+    return [ok, ...started]
+  }
+  // WHY: the panel holds the folder of the last list it was sent, whatever the worker has read since.
+  const shown = { cwd: '/work/a', here: true }
+  assert.equal((await ask('sessions.list')).workspacePath, '/work/a')
+  assert.deepEqual(await start(), [true, '/work/a'])
+  assert.deepEqual(await start(shown), [true, '/work/a'], 'the folder the panel shows is in front: once')
+  assert.deepEqual(await start({ cwd: '/work/b' }), [true, '/work/b'], 'named, and listed once on this side')
+  assert.deepEqual(await start({ cwd: '/work/gone' }), [false], 'named, and Orca lists no such workspace')
+  workspaces = [a, b, far, { ...b, id: 'folder:twin', kind: 'folder' }]
+  assert.deepEqual(await start({ cwd: '/work/b' }), [false], 'named, and two workspaces are in that folder')
+  workspaces = [a, b, far]
+
+  front = b.id
+  await ask('sessions.refresh')
+  assert.deepEqual(await start(shown), [true, '/work/b'], 'the panel is behind: the workspace in front')
+  front = far.id
+  await ask('sessions.refresh')
+  assert.deepEqual(await start(shown), [false], 'the panel is behind, and the other distribution is in front')
+  front = 'ghost'
+  await ask('sessions.refresh')
+  assert.deepEqual(
+    await start(shown),
+    [false],
+    'the panel is behind, and Orca does not list what is in front',
+  )
+
+  front = a.id
+  workspaces = [b, far]
+  await ask('sessions.refresh')
+  assert.deepEqual(await start(), [false], 'Orca cut its list short')
+  workspaces = [a, b, far]
+  front = null
+  await ask('sessions.refresh')
+  assert.deepEqual(await start(), [false], 'no workspace in front')
+})
+
+test('a Chat of an older sideby is started in the workspace itself, never only in its folder (ADR-0158)', async () => {
+  const start = async (wslDistro, rows, front, input = {}) => {
+    const started = []
+    main.setWorkerDepsForTest({
+      readSessions: async () => ({ sessions: [], error: null }),
+      readOrcaCliAgents: async () => [],
+      readOrcaChats: async () => null,
+      launchOrcaChat: async (p) => {
+        started.push(p)
+        return { ok: true, data: { ok: true } }
+      },
+      ...(wslDistro ? { wslDistro } : {}),
+      pollIntervalMs: 0,
+    })
+    const w = await mountWorker(main, {
+      host: mockHost({
+        results: {
+          'workspace.readContext': { workspaceId: front, branch: 'main', displayName: 'w', terminals: [] },
+          'workspace.list': { workspaces: rows, truncated: false },
+          'agents.list': { agents: [] },
+          'statusBar.update': {},
+        },
+      }),
+    })
+    const res = await w.request('orca.launchChat', input)
+    await w.deactivate()
+    return [res.ok ? 'started' : res.detail, ...started]
+  }
+  const row = (id, path, more) => ({
+    id,
+    kind: 'worktree',
+    name: id,
+    path,
+    branch: 'main',
+    hostId: 'local',
+    ...more,
+  })
+  const folder = { kind: 'folder' }
+  const mac = [
+    row('b::/work/b', '/work/b'),
+    row('folder:child', '/work/b/child', folder),
+    row('identity:wtx:1', '/work/b/inner'),
+  ]
+  const child = { cwd: '/work/b/child', worktree: 'id:folder:child', workspaceName: 'w' }
+  assert.deepEqual(await start('', mac, 'folder:child'), ['started', child], 'a folder inside a repository')
+  assert.deepEqual(await start('', mac, 'b::/work/b'), [
+    'started',
+    { cwd: '/work/b', worktree: 'id:b::/work/b', workspaceName: 'w' },
+  ])
+  assert.deepEqual(
+    await start('', mac, 'identity:wtx:1'),
+    ['started', { cwd: '/work/b/inner', worktree: 'identity:wtx:1', workspaceName: 'w' }],
+    'an id that is a selector already goes as it is',
+  )
+  assert.deepEqual(await start('', mac, 'folder:child', { worktree: 'id:folder:child' }), ['started', child])
+  const other = await start('', mac, 'folder:child', { worktree: 'id:b::/work/b' })
+  assert.deepEqual(other.slice(1), [], 'asked for another workspace than the one in front')
+  assert.match(other[0], /open it there, then try again/)
+
+  const unc = (dir) => `\\\\wsl.localhost\\Ubuntu\\work\\${dir}`
+  const hosted = { hostId: 'runtime:wsl%3Aubuntu' }
+  const wsl = [
+    row(`b::${unc('b')}`, unc('b')),
+    row('folder:child', unc('b\\child'), folder),
+    row('folder:solo', unc('solo'), folder),
+    row('b2::/work/b2', '/work/b2', hosted),
+    row('folder:far', '/work/far', { ...folder, ...hosted }),
+  ]
+  assert.deepEqual(await start('Ubuntu', wsl, 'folder:child'), ['started', child], 'the same in WSL')
+  assert.deepEqual(
+    await start('Ubuntu', wsl, 'folder:solo'),
+    ['started', { cwd: '/work/solo', worktree: 'id:folder:solo', workspaceName: 'w' }],
+    'a folder of its own in WSL',
+  )
+  for (const id of ['folder:far', 'b2::/work/b2']) {
+    const [why, ...sent] = await start('Ubuntu', wsl, id)
+    assert.deepEqual(sent, [], `${id}: an older sideby cannot name a workspace that runs inside WSL`)
+    assert.match(why, /Update sideby/)
+  }
+})
+
+test('"Here" is the workspace in front at the click, not the one of the last list (ADR-0158)', async () => {
+  const ws = (id, distro) => ({
+    id,
+    kind: 'worktree',
+    name: id,
+    path: '/work/repo',
+    branch: 'main',
+    hostId: `runtime:wsl%3A${distro}`,
+  })
+  let front = { workspaceId: 'near' }
+  const asked = []
+  const of = (q) => q.project ?? 'everywhere'
+  main.setWorkerDepsForTest({
+    readSessions: async () => ({ sessions: [], error: null }),
+    readOrcaCliAgents: async () => [],
+    readOrcaChats: async () => null,
+    listHistory: async (q) => {
+      asked.push(of(q))
+      return { ok: true, data: { sessions: [] } }
+    },
+    startToolScan: async (q) => {
+      asked.push(`tools of ${of(q)}`)
+      return { ok: true, data: { job: 'j' } }
+    },
+    wslDistro: 'Ubuntu',
+    pollIntervalMs: 0,
+  })
+  activeWorker = await mountWorker(main, {
+    host: mockHost({
+      results: {
+        'workspace.readContext': () => front && { ...front, branch: 'main', displayName: 'w', terminals: [] },
+        'workspace.list': { workspaces: [ws('near', 'ubuntu'), ws('far', 'debian')], truncated: false },
+        'agents.list': { agents: [] },
+        'statusBar.update': {},
+      },
+    }),
+  })
+  const here = async (project) => {
+    asked.length = 0
+    const input = { here: true, ...(project ? { project } : {}) }
+    const list = await ask('history.list', input)
+    const tools = await ask('history.tools.start', { q: 'x', ...input })
+    return [list.ok, list.elsewhere === true, tools.ok, ...asked]
+  }
+  const { workspacePath } = await ask('sessions.list')
+  assert.deepEqual(await here(workspacePath), [true, false, true, '/work/repo', 'tools of /work/repo'])
+  front = { workspaceId: 'far' }
+  assert.deepEqual(await here(workspacePath), [true, true, false], 'the same path in the other distribution')
+  front = null
+  assert.deepEqual(await here(workspacePath), [false, false, false], 'no workspace in front since')
+  front = {}
+  await ask('sessions.refresh')
+  assert.deepEqual(await here(), [false, false, false], 'never everywhere for "Here"')
+  await ask('history.list', { project: '/work/repo' })
+  assert.deepEqual(asked, ['/work/repo'], 'a folder picked by its name is still listed')
 })
 
 test('a sideby in Windows itself keeps the distribution in a WSL folder (ADR-0158)', async () => {

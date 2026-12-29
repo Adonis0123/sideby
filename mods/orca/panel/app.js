@@ -5525,11 +5525,8 @@ async function launchAgyOnce(accountValue, fallbackLabel) {
   state.agyLaunchError = ''
   if (state.openPopover === 'agy') renderPopover()
   try {
-    const res = await orca.plugin.request('orca.launchChat', {
-      account: accountValue,
-      ...(state.snapshot.workspacePath ? { cwd: state.snapshot.workspacePath } : {}),
-      ...(state.snapshot.workspaceName ? { workspaceName: state.snapshot.workspaceName } : {}),
-    })
+    // WHY: the folder shown here is of the last list; the worker asks Orca which workspace is in front now (ADR-0158).
+    const res = await orca.plugin.request('orca.launchChat', { account: accountValue, here: true })
     if (!res?.ok) {
       state.agyLaunchError = res?.detail || res?.error || 'Could not open Antigravity Chat in Orca.'
       if (state.openPopover === 'agy') renderPopover()

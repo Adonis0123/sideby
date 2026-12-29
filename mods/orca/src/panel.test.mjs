@@ -2312,10 +2312,12 @@ test('an Antigravity Chat takes the old call only from a sideby that has no New 
   const base = makeBaseResponses()
   const calls = []
   let choices = { error: 'The account list could not be read.' }
-  const { root } = await mountPanel(async (method) => {
+  let old
+  const { root } = await mountPanel(async (method, params) => {
     if (method in base) return base[method]
     if (method === 'start.choices') return choices
     if (method === 'start.open' || method === 'orca.launchChat') calls.push(method)
+    if (method === 'orca.launchChat') old = params
     return { ok: false, detail: 'no' }
   })
   const pop = root.querySelector('.popover')
@@ -2333,4 +2335,10 @@ test('an Antigravity Chat takes the old call only from a sideby that has no New 
   plus().click()
   await flushMicrotasks()
   assert.deepEqual(calls, ['start.open', 'orca.launchChat'])
+  assert.deepEqual(
+    Object.keys(old).sort(),
+    ['account', 'here'],
+    'the folder the panel shows is never sent as one',
+  )
+  assert.equal(old.here, true)
 })
