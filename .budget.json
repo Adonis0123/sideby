@@ -442,7 +442,7 @@
     }
   },
   "tests": {
-    "total": 1625,
+    "total": 1626,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 4,
@@ -513,7 +513,7 @@
       "src/core/handoff-rules.test.ts": 3,
       "src/core/handoff-run.test.ts": 15,
       "src/core/handoff-select.test.ts": 15,
-      "src/core/handoff-status.test.ts": 4,
+      "src/core/handoff-status.test.ts": 5,
       "src/core/handoff-title.test.ts": 2,
       "src/core/handoff.test.ts": 17,
       "src/core/history-group.test.ts": 2,
@@ -1315,6 +1315,12 @@
         "reason": "ADR-0158: a session moves on when its account's sign-in ends, and a 403 moves nothing",
         "from": 1620,
         "to": 1625
+      },
+      {
+        "date": "2026-12-29",
+        "reason": "pure logic callable without rendering: when the Orca account reminder applies (ADR-0157)",
+        "from": 1625,
+        "to": 1626
       }
     ]
   },

@@ -587,6 +587,8 @@ sideby 只推荐，账号由你启动；除非你打开下面的自动接力，�
 
 Orca 里的 Claude Chat 也会接力，更新后由 sideby 新启动的 Chat 开始生效：下一个账号在同一个 Chat 里接着做，先撞上限额、或者过后重新打开 Chat 也一样。sideby 会在 Chat 里加一条消息，说明任务从哪个账号接来。Orca 里其他 AI 的 Chat 暂不支持；Chat 只在 Claude 账号之间换。停住的 Chat 会列在面板的 **自动接力** 页和 `sideby handoff status` 里：要么在等能接手的账号，等到了会自动继续；要么需要你在里面发一条消息。
 
+Orca 自己也有一个开关「自动切换账户」（**Switch accounts automatically**，默认关闭），会在 Orca 里保存的账号之间换号。如果 Orca 里存了 Claude 账号，Claude 只用其中一种就好：关掉 Orca 的开关；想留给其他 AI 用，就在 Orca 里只暂停 Claude 账号。符合这种情况时，**自动接力** 页和 `sideby handoff status` 会提醒你。
+
 ```sh
 sideby handoff status
 sideby handoff rules                        # 用大白话列出每条规则，以及现在每个账号会交给谁

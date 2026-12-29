@@ -18,6 +18,7 @@ import { ensureChainDir, readJsonFile, writeJsonFile } from './handoff-chain.ts'
 import { type StoppedChat, stoppedChats } from './handoff-chat-mark.ts'
 import { hookEntryWorks } from './handoff-run.ts'
 import { sidebyBinProblem } from './launch.ts'
+import { orcaClaudeAccounts } from './orca-claude-accounts.ts'
 import { quotaPressure } from './quota-levels.ts'
 
 export interface HandoffFamilyStatus {
@@ -42,6 +43,8 @@ export interface HandoffStatus {
   families: HandoffFamilyStatus[]
   /** ADR-0157: Orca Claude Chats that stand still now. */
   chats: StoppedChat[]
+  /** ADR-0157: how many Claude accounts Orca keeps itself, between which it may move a chat too; left out when none. */
+  orcaClaudeAccounts?: number
   /** Commands still to run, in order. Setup commands show their change first (exit 10). */
   nextSteps: string[]
 }
@@ -58,6 +61,7 @@ export async function handoffStatus(rt: Runtime): Promise<HandoffStatus> {
     ((await hookEntryWorks(rt.env))
       ? undefined
       : 'the sideby on PATH is older than this one and has no `handoff-hook`; upgrade it with `npm i -g sideby`')
+  const inOrca = orcaClaudeAccounts(rt)
   const steps: string[] = []
   if (!s.auto) steps.push('sideby handoff enable')
   if (binProblem) steps.push('npm i -g sideby')
@@ -151,6 +155,7 @@ export async function handoffStatus(rt: Runtime): Promise<HandoffStatus> {
     sideby: binProblem ? { ok: false, problem: binProblem } : { ok: true },
     families,
     chats: await stoppedChats(rt.paths.stateDir),
+    ...((await inOrca) ? { orcaClaudeAccounts: await inOrca } : {}),
     nextSteps: steps,
   }
 }

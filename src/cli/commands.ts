@@ -2585,6 +2585,10 @@ async function cmdHandoffStatus(a: ParsedArgs, io: Io): Promise<number> {
         }`,
       ),
     )
+  if (st.orcaClaudeAccounts)
+    io.out(
+      'Orca has Claude accounts of its own. If "Switch accounts automatically" is on in Orca (Settings > AI Provider Accounts), Orca and sideby may both act on one chat at a limit: turn it off there, or keep it for other AIs and pause the Claude accounts.',
+    )
   if (st.nextSteps.length) {
     io.out('\nNext:')
     for (const [i, step] of st.nextSteps.entries()) io.out(`  ${i + 1}. ${step}`)

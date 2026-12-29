@@ -2170,6 +2170,8 @@ const en = {
     '{chat}: the sign-in of {account} expired, and no other Claude account can take over this Orca chat right now. Sign in to {account} again, then send any message in the chat.',
   'hp.chatNotStarted':
     '{chat}: this Orca chat was handed over from {from} to {account}, but Orca did not start it again. Send any message in that chat to go on.',
+  'hp.orcaAccounts':
+    'Orca has Claude accounts of its own. If “Switch accounts automatically” is on in Orca (Settings > AI Provider Accounts), both apps may act on the same chat at a limit. Turn it off there, or keep it for other AIs and pause the Claude accounts.',
   'ah.takesOver': 'Takes over only',
   'ah.steps': 'Still to do, in a terminal:',
   'ah.review': 'Review change',
@@ -5025,6 +5027,8 @@ const zh: Record<MessageKey, string> = {
     '{chat}：{account} 的登录过期了，现在也没有别的 Claude 账号能接手这个 Orca 聊天。重新登录 {account}，再到聊天里发一条消息即可。',
   'hp.chatNotStarted':
     '{chat}：这个 Orca Chat 已从 {from} 交给 {account}，但 Orca 没有重新启动它。在那个 Chat 里随便发一条消息就能继续。',
+  'hp.orcaAccounts':
+    'Orca 里也存了 Claude 账号。如果 Orca 的「自动切换账户」（Switch accounts automatically，在设置的「AI 提供商账户」里）开着，额度用完时两边可能同时处理同一个 Chat。请在 Orca 里关掉它；想留给其他 AI 用，就只暂停其中的 Claude 账号。',
   'ah.takesOver': '只能接手',
   'ah.steps': '还要在终端里做：',
   'ah.review': '查看改动',

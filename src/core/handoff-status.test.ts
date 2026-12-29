@@ -1,5 +1,6 @@
 // The Auto Handoff hint after a session (spec §3.17 "交给 AI 开启"): only when it would have helped, once a day.
 import assert from 'node:assert/strict'
+import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { type FakeHome, withFakeHome } from '../../testing/index.ts'
@@ -8,6 +9,7 @@ import { writeQuotaCache } from '../families/claude/quota-cache.ts'
 import { createRuntime } from '../runtime.ts'
 import type { Account } from '../types.ts'
 import { checkHandoffRefs, handoffHint, handoffUndo } from './handoff-status.ts'
+import { orcaClaudeAccounts } from './orca-claude-accounts.ts'
 
 const builtins = [claudePlugin].map((plugin) => ({
   plugin,
@@ -116,5 +118,41 @@ describe('checkHandoffRefs', () => {
       families: { claude: { policy: 'order' as const, order: ['gone'] } },
     }
     checkHandoffRefs(refs, before, { ...before, threshold: 90 })
+  })
+})
+
+describe('Claude accounts Orca keeps itself (ADR-0157)', () => {
+  it('counts them only while sideby may move Orca chats, for each Orca profile, and looks again after a failure', async () => {
+    const on = { auto: true, sameFamily: true }
+    const two = '{"ok":true,"result":{"accounts":[{"id":"a"},{"id":"b"}]}}'
+    const none = '{"ok":true,"result":{"accounts":[]}}'
+    const count = (handoff: object, usedOrca: boolean, answers: string[] = [], profile = 'XDG_CONFIG_HOME') =>
+      withFakeHome(async (h) => {
+        const rt = await setup(h, 10, handoff)
+        if (usedOrca) await h.write('.orca/agent-hooks/.keep', '')
+        await writeFile(join(h.bin, 'orca'), '#!/bin/sh\n', { mode: 0o755 })
+        const seen: number[] = []
+        let asked = 0
+        const run = async () => ({ exitCode: 0, stdout: answers[asked++]! })
+        for (const [dir, now] of [
+          ['/one', 0],
+          ['/two', 0],
+          ['/one', 59_000],
+          ['/one', 61_000],
+        ] as const) {
+          seen.push(await orcaClaudeAccounts({ ...rt, env: { ...rt.env, [profile]: dir } }, { now, run }))
+        }
+        return [...seen, asked]
+      })
+    for (const profile of ['XDG_CONFIG_HOME', 'ORCA_USER_DATA_PATH'])
+      assert.deepEqual(await count(on, true, [two, none], profile), [2, 0, 2, 2, 2])
+    assert.deepEqual(await count({ auto: true }, true), [0, 0, 0, 0, 0])
+    assert.deepEqual(await count(on, false), [0, 0, 0, 0, 0])
+    for (const bad of [
+      'no answer',
+      two.replace('true', 'false'),
+      '{"ok":true,"result":{"accounts":[null,0]}}',
+    ])
+      assert.deepEqual(await count(on, true, [bad, none, two]), [0, 0, 0, 2, 3])
   })
 })
