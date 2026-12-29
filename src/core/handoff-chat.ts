@@ -22,6 +22,7 @@ import {
   newId,
   type ReadyFile,
   readJsonFile,
+  stillReady,
   stoppedBy,
   type WaitingFile,
   writeJsonFile,
@@ -182,13 +183,9 @@ export function turnWatcher(onResult: (ok: boolean) => void, onNoLogin?: () => v
 }
 
 /** ADR-0158: what the next Account's session starts from: the Brief it has to read, and a sign-in to tell the user of. */
-function handOver(p: ChatMark['pending'], signIn: string | undefined): string {
-  const told = p?.trigger === 'login' && p.from === signIn
-  const parts = [
-    p && firstPrompt(p.from, p.brief, p.trigger),
-    signIn && !told && `sideby: ${signInNote(signIn)}`,
-  ]
-  return parts.filter(Boolean).join('\n\n')
+function handOver(p: ChatMark['pending'], signIn: readonly string[] = []): string {
+  if (p) return firstPrompt(p.from, p.brief, p.trigger, { signIn })
+  return signIn.length ? `sideby: ${signInNote(signIn)}` : ''
 }
 
 /** ADR-0157: Claude Code reads the last `--settings`. */
@@ -332,6 +329,15 @@ export async function runChatWithHandoff(
     marks = marks.then(() => writeChatMark(rt.paths.stateDir, chat, m))
     return marks
   }
+  /** ADR-0158: the Accounts this Chat left that still need a sign-in now; one made while it waited is not asked for again. */
+  const toSignIn = async (): Promise<string[]> => {
+    const out: string[] = []
+    for (const ref of new Set([...(mark?.signIn ?? []), account.ref])) {
+      const a = await rt.resolve(ref).catch(() => null)
+      if (a && loginGone(await rt.loginProblem(a).catch(() => undefined))) out.push(ref)
+    }
+    return out
+  }
   /** ADR-0157: Saves the Brief and marks the next Account; gives the message the next session starts from. */
   const moveTo = async (to: string, ready: ReadyFile, lateTurns = false): Promise<string> => {
     const hop = hops.hops.at(-1)!
@@ -350,14 +356,14 @@ export async function runChatWithHandoff(
     })
     await writeJsonFile(join(dir, FILES.chain), hops)
     const { sessionId } = chat
-    const signIn = ready.trigger === 'login' ? account.ref : mark?.signIn
+    const signIn = await toSignIn()
     await saveMark({
       version: 1,
       sessionId,
       account: to,
       chain,
       cwd: process.cwd(),
-      ...(signIn ? { signIn } : {}),
+      ...(signIn.length ? { signIn } : {}),
       pending: { ...pending, wake: wakeId },
     })
     // WHY: The next session starts from the mark, so its pick counts.
@@ -374,7 +380,7 @@ export async function runChatWithHandoff(
     Object.assign(hops.hops.at(-1)!, { trigger: 'login' })
     await writeJsonFile(join(dir, FILES.chain), hops)
     const at = { sessionId: chat.sessionId, account: to, chain, cwd: process.cwd() }
-    await saveMark({ version: 1, ...at, signIn: account.ref })
+    await saveMark({ version: 1, ...at, signIn: await toSignIn() })
     picked = undefined
     io.err(`sideby: starting this chat in ${to}, because the sign-in of ${account.ref} expired`)
   }
@@ -387,7 +393,7 @@ export async function runChatWithHandoff(
     const signedOut = login?.login === 'logged-out' || loginGone(login?.loginProblem)
     const begun = Boolean(mark?.pending) || (await savedIn(rt, account, chat.sessionId))
     if (signedOut) {
-      if (!login?.loginProblem) await rt.loginLost(account).catch(() => {})
+      if (!loginGone(login?.loginProblem)) await rt.loginLost(account).catch(() => {})
       void rt.remindLogin(account).catch(() => {})
     }
     if (signedOut || begun) {
@@ -499,7 +505,8 @@ export async function runChatWithHandoff(
       // again, since nothing else would.
       const at = turns.outAt() ?? (stuck && !turns.recoveredSince(stuck.at) ? stuck.at : undefined)
       if (!at || turns.running() || (await readJsonFile(join(dir, FILES.ready)))) return
-      const again: ReadyFile = { runId, trigger: 'limit', sessionId: chat.sessionId, ...stuck, at }
+      const before = turns.outAt() && stuck?.trigger === 'login' ? undefined : stuck
+      const again: ReadyFile = { runId, trigger: 'limit', sessionId: chat.sessionId, ...before, at }
       await writeJsonFile(join(dir, FILES.ready), again).catch(() => {})
     }, PLAN_REFRESH_MS)
     const exited = host.exited.then((code) => ({ code }))
@@ -552,7 +559,12 @@ export async function runChatWithHandoff(
         }
         // WHY: nothing is awaited between this look and SIGTERM. A turn that began, a session that works again or a Host
         // that ended while sideby picked goes through the loop once more.
-        if (turns.running() || recovered() || !host.child.kill('SIGTERM')) {
+        if (
+          turns.running() ||
+          recovered() ||
+          (stoppedBy(ready.trigger) && !stillReady(dir, ready)) ||
+          !host.child.kill('SIGTERM')
+        ) {
           await dropPicked()
           continue
         }

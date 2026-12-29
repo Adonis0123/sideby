@@ -1,10 +1,11 @@
 // One desktop notification when an Account needs a new sign-in (ADR-0158). It may fail without a word (the system can
 // hold notifications back), so the Panel, the Menu Bar Item and `sideby list` stay the places that always say it.
 import { spawn } from 'node:child_process'
-import { readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Env } from '../types.ts'
-import { ownedFolder } from './fs-safe.ts'
+import { ownedFolder, writeFileAtomic } from './fs-safe.ts'
+import { takeFileLock } from './lock.ts'
 
 const TEXT = {
   en: (ref: string) => ({
@@ -56,10 +57,18 @@ const systemNotify: Notify = (title, body) => {
 
 const RETRY_MS = 60 * 60_000
 
+/** ADR-0158: `workedAt`: which ending was told; `at`: when; `failed`: no notification could be started then. */
+interface Told {
+  workedAt: number
+  at: number
+  failed?: true
+}
+
 /**
- * ADR-0158: reminds once for each time the sign-in ended. `workedAt` is when it last worked, which stays the same until it works
- * again, so it names this one ending; whoever creates the file first shows the notification. A reader that knows only an
- * older time finds the newer file and stays quiet. Where no notification could be started, one more is tried an hour on.
+ * ADR-0158: reminds once for each time the sign-in ended. `workedAt` is when it last worked, which stays the same until it
+ * works again, so it names this one ending. Processes may know different times for the same ending, so nothing is said
+ * within an hour of the last notification, and an older time stays quiet. One that could not be started is tried again
+ * after that hour.
  */
 export async function remindLogin(o: {
   env: Env
@@ -72,24 +81,23 @@ export async function remindLogin(o: {
 }): Promise<boolean> {
   if (o.env.CI || o.env.SIDEBY_NO_LOGIN_REMINDER) return false
   const dir = (await ownedFolder(o.stateDir, ['login-reminded'], { create: true }))!
-  const prefix = `${o.ref.replace(/[^A-Za-z0-9._-]/g, '-')}@`
-  const stamp = Date.parse(o.workedAt ?? '') || 0
-  const now = o.now ?? Date.now()
-  const mine = join(dir, `${prefix}${stamp}`)
-  const others = (await readdir(dir)).filter(
-    (f) => f.startsWith(prefix) && /^\d+$/.test(f.slice(prefix.length)),
-  )
-  if (others.some((f) => Number(f.slice(prefix.length)) > stamp)) return false
-  const failed = await readFile(mine, 'utf8').catch(() => '')
-  if (failed && now - Number(failed) >= RETRY_MS) await rm(mine, { force: true })
+  const file = join(dir, `${o.ref.replace(/[^A-Za-z0-9._-]/g, '-')}.json`)
+  // WHY: whoever holds the lock is reminding right now, so there is nothing to wait for.
+  const release = await takeFileLock(`${file}.lock`, { staleMs: 30_000, beatMs: 5000 })
+  if (!release) return false
   try {
-    await writeFile(mine, '', { flag: 'wx', mode: 0o600 })
-  } catch {
-    return false
+    const now = o.now ?? Date.now()
+    const workedAt = Date.parse(o.workedAt ?? '') || 0
+    const told = await readFile(file, 'utf8')
+      .then((t) => JSON.parse(t) as Told)
+      .catch(() => null)
+    if (told && (now - told.at < RETRY_MS || (!told.failed && workedAt <= told.workedAt))) return false
+    const text = TEXT[o.lang ?? 'en'](o.ref)
+    const shown = await (o.notify ?? systemNotify)(text.title, text.body)
+    const next: Told = { workedAt, at: now, ...(shown ? {} : { failed: true }) }
+    await writeFileAtomic(file, `${JSON.stringify(next)}\n`, 0o600)
+    return shown
+  } finally {
+    await release()
   }
-  for (const f of others) if (Number(f.slice(prefix.length)) < stamp) await rm(join(dir, f), { force: true })
-  const text = TEXT[o.lang ?? 'en'](o.ref)
-  const shown = await (o.notify ?? systemNotify)(text.title, text.body)
-  if (!shown) await writeFile(mine, String(now))
-  return shown
 }

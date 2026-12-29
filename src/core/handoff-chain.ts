@@ -4,6 +4,7 @@
 // hook writes `run-<id>.json`, `ready.json` and, for Claude's background `IdleWatch`, `watch-<id>.json`; `sideby
 // handoff ready` writes `request.json` (`ready.json` while the session waits). Every file is mode 600 in a mode 700 directory.
 import { randomBytes } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { chmod, mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { QuotaWindow } from '../types.ts'
@@ -172,6 +173,15 @@ export async function readJsonFile<T>(path: string): Promise<T | null> {
     return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as T) : null
   } catch {
     return null
+  }
+}
+
+/** ADR-0158: whether `ready` is still what the hook says, read at once so nothing happens between the look and a signal. */
+export function stillReady(dir: string, ready: ReadyFile): boolean {
+  try {
+    return JSON.parse(readFileSync(join(dir, FILES.ready), 'utf8')).at === ready.at
+  } catch {
+    return false
   }
 }
 

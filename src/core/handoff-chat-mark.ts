@@ -21,8 +21,8 @@ export interface ChatMark {
   account: string
   chain: string
   cwd?: string
-  /** ADR-0158: an Account this Chat left because its sign-in is gone; told to the user, then dropped with `pending`. */
-  signIn?: string
+  /** ADR-0158: Accounts this Chat left because their sign-in is gone; told to the user, then dropped with `pending`. */
+  signIn?: string[]
   /** ADR-0157: the Brief the Account still has to read; gone once a turn there succeeded. `wake`: which receipt
    * is this hop's. `started`: its Host has begun. */
   pending?: { from: string; brief: string; trigger: HandoffTrigger; wake?: string; started?: true }

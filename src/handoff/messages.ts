@@ -66,8 +66,8 @@ const WHY = {
 } as const
 
 /** ADR-0158: the AI tells the user which Account to sign in to; signing in needs a person. */
-export const signInNote = (ref: string) =>
-  `Tell the user once that ${ref} needs a new sign-in with \`sideby login ${ref}\`; it opens a browser, so do not run it yourself.`
+export const signInNote = (refs: readonly string[]) =>
+  `Tell the user once to sign in again: ${refs.map((r) => `\`sideby login ${r}\``).join(', ')}. It opens a browser, so do not run it yourself.`
 
 /**
  * The next session's first prompt: the Brief's path only, never its text (it would show in a process list).
@@ -78,10 +78,10 @@ export function firstPrompt(
   fromRef: string,
   brief: string,
   trigger: keyof typeof WHY,
-  opts?: { taskTitle?: string },
+  opts?: { taskTitle?: string; signIn?: readonly string[] },
 ): string {
   const prefix = opts?.taskTitle ? `Task: ${opts.taskTitle}. ` : ''
-  const signIn = trigger === 'login' ? ` ${signInNote(fromRef)}` : ''
+  const signIn = opts?.signIn?.length ? ` ${signInNote(opts.signIn)}` : ''
   return `${prefix}This task was handed over from ${fromRef} by sideby because ${WHY[trigger]}. Read ${brief} first, then continue the task it describes. The previous session may have stopped mid-step: check the working tree, git history and any remote state before you repeat an outside action such as a push, a message or a pull request, and do not repeat one that already happened.${signIn} If the user asks to move the task to another account (back to ${fromRef}, say), run \`sideby handoff ready --to <account>\` and end your turn. ${ANSWER_IN_BRIEF_LANGUAGE}`
 }
 

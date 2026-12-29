@@ -208,7 +208,7 @@ export function claudeUsageAnswer(
   // Only an answer with a known expiry phrase is an Expired Login (ADR-0071, Q10); a `/login` hint, "Not logged in" or
   // an API key problem alone is not. The cost summary beside an earlier good answer is one too (`COST_SUMMARY`).
   // Only Claude Code's own error result counts as an expiry by phrase.
-  if (a.is_error === true && saysLoginExpired(text) && !/invalid api key/i.test(text))
+  if (a.is_error === true && saysLoginExpired(text))
     return {
       status: 'unavailable',
       reason: 'fetch-failed',

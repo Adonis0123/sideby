@@ -119,7 +119,9 @@ export async function decide(opts: {
     // WHY: a Chat's session can work again and run out again before sideby has looked at the first limit (ADR-0157). What
     // the user asked for stays, with its Account and Brief.
     const first = await readJsonFile<ReadyFile>(readyFile)
-    if (first && !(usable?.chat && stoppedBy(r.trigger) && stoppedBy(first.trigger))) return
+    // A sign-in that is gone is said even after a limit: the parent looks again before it ends the Host (ADR-0158).
+    const later = usable?.chat || r.trigger === 'login'
+    if (first && !(later && stoppedBy(r.trigger) && stoppedBy(first.trigger))) return
     await writeJsonFile(readyFile, { runId, at: now.toISOString(), ...session, ...r })
   }
 
@@ -156,7 +158,8 @@ export async function decide(opts: {
   if (event === 'StopFailure') {
     // WHY: kept past `ready.json`, which goes when nobody can take over; a handoff asked for later needs the session.
     await save(st)
-    if (!usable?.apiAccount && reader.loginLost?.(input, env)) {
+    // WHY: without a plan nothing says whether this Account has a sign-in at all.
+    if (usable && !usable.apiAccount && reader.loginLost?.(input, env)) {
       await ready({ trigger: 'login' })
       return {}
     }
@@ -184,6 +187,9 @@ export async function decide(opts: {
     const waitingFile = join(dir, FILES.waiting)
     const held = await readJsonFile<WaitingFile>(waitingFile)
     if (held && held.runId === runId && stoppedBy(held.trigger)) await rm(waitingFile, { force: true })
+    // WHY: a finished turn proves the sign-in works, also while the parent still picks (ADR-0158).
+    const lost = await readJsonFile<ReadyFile>(readyFile)
+    if (lost?.runId === runId && lost.trigger === 'login') await rm(readyFile, { force: true })
     const request = await readJsonFile<ReadyFile>(join(dir, FILES.request))
     if (request && request.runId === runId) {
       await ready({ ...request, trigger: 'manual' })

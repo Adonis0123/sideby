@@ -30,6 +30,7 @@ import {
   type PlanFile,
   type ReadyFile,
   readJsonFile,
+  stillReady,
   stoppedBy,
   type WaitingFile,
   writeJsonFile,
@@ -620,6 +621,11 @@ export async function runWithHandoff(
         const d = await decide(rt, account, hops.hops, got.ready.to, got.ready.trigger, hopModel, (r) => {
           picked = r
         })
+        // WHY: a turn that worked, or another failure, came in while sideby picked: look again.
+        if (stoppedBy(got.ready.trigger) && !stillReady(dir, got.ready)) {
+          await dropPicked()
+          continue
+        }
         if (d.kind === 'pick') {
           outcome = { ...got, decision: d }
           break
@@ -762,12 +768,10 @@ export async function runWithHandoff(
       hop = {
         ref: next.ref,
         args: next.family === account.family ? h.continueArgs(hop.args) : [],
-        prompt: firstPrompt(
-          account.ref,
-          done.path,
-          ready.trigger,
-          !usesTitleArgs && argTitle ? { taskTitle: argTitle } : undefined,
-        ),
+        prompt: firstPrompt(account.ref, done.path, ready.trigger, {
+          ...(!usesTitleArgs && argTitle ? { taskTitle: argTitle } : {}),
+          ...(ready.trigger === 'login' ? { signIn: [account.ref] } : {}),
+        }),
         ...(hops.title ? { title: hops.title } : {}),
         ...(usesTitleArgs && argTitle ? { launchTitle: argTitle } : {}),
       }

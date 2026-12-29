@@ -144,7 +144,6 @@ import {
 } from './core/limit-reset.ts'
 import { mapLimit } from './core/live-sessions-procs.ts'
 import {
-  loginLostFile,
   loginMarkFile,
   readLoginLost,
   readLoginMark,
@@ -2178,13 +2177,9 @@ export async function createRuntime(
     // `unknown` too: a Host whose sign-in sideby cannot see (agy, ADR-0082) still says when it needs a new one.
     const state = login ?? (await cachedLogin(a, pass))
     const ctx = readContext()
-    if (state === 'logged-out') {
-      // WHY: a sign-in that ended in a session is told and confirmed like an expired one, also when its file is gone too.
-      const at = await readLoginLost(loginLostFile(ctx.stateDir, a.family, a.name))
-      const problem = loginProblemOf(a.ref, undefined, null, undefined, at)
-      return problem && { problem }
-    }
-    if (state !== 'logged-in' && state !== 'unknown') return undefined
+    // WHY: signed out counts only when a session said so (`lost`): a sign-out the user made is not an expiry (ADR-0158).
+    const out = state === 'logged-out'
+    if (!out && state !== 'logged-in' && state !== 'unknown') return undefined
     const loginMemo = `${a.family}-login`
     const hasLoginMemo = persistedMemos.has(loginMemo)
     const readEvents = async (): Promise<LoginEvents | undefined> => {
@@ -2219,9 +2214,13 @@ export async function createRuntime(
       eventsP,
       keptP,
       readLoginMark(loginMarkFile(ctx.stateDir, a.family, a.name)),
-      readLoginLost(loginLostFile(ctx.stateDir, a.family, a.name)),
+      readLoginLost(ctx.stateDir, a.family, a.name),
     ])
-    const problem = loginProblemOf(a.ref, events, kept, mark, lost)
+    const { expiredAt: _, ...worked } = events ?? {}
+    const { loginExpiredAt: __, ...answer } = kept ?? {}
+    const problem = out
+      ? loginProblemOf(a.ref, worked, kept && (answer as QuotaStoreEntry), mark, lost)
+      : loginProblemOf(a.ref, events, kept, mark, lost)
     const workedAt = [events?.workingAt, kept?.quota?.observedAt, mark]
       .filter((t): t is string => Number.isFinite(Date.parse(t ?? '')))
       .sort((x, y) => Date.parse(y) - Date.parse(x))[0]

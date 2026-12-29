@@ -17,17 +17,19 @@ const plain = (text: string) =>
     .replace(/[^a-z0-9]+/g, ' ')
     .trim()
 
+/** ADR-0158: refusals with another cause, whatever else the text says: a 403, a wrong key or token, no network. */
+const OTHER_CAUSE =
+  /\b403\b|invalid (?:api key|bearer token|x-api-key|token)|network|proxy|timed? ?out|fetch failed|\bE(?:CONN|NOTFOUND|TIMEDOUT|AI_AGAIN)/i
+
 /** ADR-0071: whether a Host message says the login expired, by the phrases above. */
 export function saysLoginExpired(text: string): boolean {
+  if (OTHER_CAUSE.test(text)) return false
   const t = ` ${plain(text)} `
   return EXPIRY_PHRASES.some((p) => t.includes(` ${p} `))
 }
 
-/** ADR-0158: refusals with another cause, whatever else the message says: a 403, a wrong key or token. */
-const OTHER_REFUSAL = /\b403\b|invalid (?:api key|bearer token|x-api-key)/i
-
 /** ADR-0158: whether a failed turn says the sign-in is gone: expired, or none stored any more. */
 export function saysLoginLost(...texts: string[]): boolean {
-  if (texts.some((t) => OTHER_REFUSAL.test(t))) return false
+  if (texts.some((t) => OTHER_CAUSE.test(t))) return false
   return texts.some((t) => saysLoginExpired(t) || /^not logged in(?: please run login)?$/.test(plain(t)))
 }

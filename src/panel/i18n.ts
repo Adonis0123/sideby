@@ -532,7 +532,7 @@ const en = {
   'stat.needWhoMore': '{names} and {n} more',
   'acct.sameLogin': 'Same login as {names}',
   'acct.sameLoginHint':
-    'Signed in as the same login as {names}. The vendor counts one quota for all of them, so they show the same quota and a handoff never moves between them.',
+    'Signed in as the same login as {names}. The vendor counts one quota for all of them, so they show the same quota, and a handoff moves between them only when one folder’s sign-in is gone.',
   'acct.notInstalled': 'Tool missing',
   'acct.reading': 'Reading {host}…',
   'acct.readError': 'Could not read this account.',
@@ -3505,7 +3505,7 @@ const zh: Record<MessageKey, string> = {
   'stat.needWhoMore': '{names} 等 {n} 个',
   'acct.sameLogin': '与 {names} 同一登录',
   'acct.sameLoginHint':
-    '与 {names} 用同一个身份登录。供应商只算一份额度，所以它们显示同一份额度，接力也不会在它们之间进行。',
+    '与 {names} 用同一个身份登录。供应商只算一份额度，所以它们显示同一份额度；只有其中一个目录的登录没了，接力才会在它们之间进行。',
   'acct.notInstalled': '未安装工具',
   'acct.reading': '正在读取 {host}…',
   'acct.readError': '无法读取这个账号。',
