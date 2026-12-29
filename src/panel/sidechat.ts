@@ -5,13 +5,16 @@ import { randomBytes } from 'node:crypto'
 import { UserError } from '../core/errors.ts'
 import type { LiveSession } from '../core/live-sessions.ts'
 import type * as Core from '../core/sidechat.ts'
-import type { SideChat, SideEvent, SideTurn } from '../core/sidechat.ts'
+import type { SideAsk, SideChat, SideEvent, SideStep, SideTurn } from '../core/sidechat.ts'
+import { askingMark, SidechatStore, type SideReply } from '../core/sidechat-store.ts'
 import type { Runtime } from '../runtime.ts'
 
 const HOLD_MS = 25_000
 const OTHERS_MS = 1000
 const KEEP = 50
 const MAX_ATS = 4096
+/** WHY: ADR-0163: what moves the cursor on without touching the text. */
+const NO_TEXT = Number.POSITIVE_INFINITY
 
 interface Known {
   session: string
@@ -22,6 +25,12 @@ interface Known {
   ats: number[]
   /** WHY: How many of the oldest writes `ats` no longer holds; a cursor from before them gets the whole text. */
   dropped: number
+  /** ADR-0163: what the answer did, each with the count at its last change. */
+  steps: Map<string, { step: SideStep; n: number }>
+  leftOut: number
+  /** ADR-0163: the count after `leftOut` last changed. */
+  wentAt: number
+  ask?: { ask: SideAsk | null; n: number }
   end?: SideTurn
   /** WHY: Written by this process: its events arrive here, so its files are not read. */
   own: boolean
@@ -33,6 +42,12 @@ export interface SidePiece {
   at?: number
   text?: string
   cursor?: string
+  /** ADR-0163: those that are new or changed since the cursor, by id in the order they came. */
+  steps?: SideStep[]
+  oldest?: string
+  stepsLeftOut?: number
+  /** ADR-0163: only when it changed since the cursor; null: nothing more is waited for. */
+  ask?: SideAsk | null
   end?: Omit<SideTurn, 'answer'> & { length: number }
   gone?: true
   problem?: { code: string; message: string }
@@ -40,6 +55,8 @@ export interface SidePiece {
 
 export interface SideMark {
   answering?: number
+  /** ADR-0163: one of them waits for the user, whichever process answers it. */
+  asking?: true
   ended?: { chat: string; turn: string }[]
 }
 
@@ -58,8 +75,10 @@ export class SideFeed {
       this.begin(ev.chat, true)
     } else {
       const k = this.known.get(ev.chat)
-      if (!k || k.turn !== (ev.type === 'delta' ? ev.turn : ev.turn.id)) return
+      if (!k || k.turn !== (ev.type === 'end' ? ev.turn.id : ev.turn)) return
       if (ev.type === 'delta') this.write(k, ev.at, ev.text)
+      else if (ev.type === 'step') this.step(k, ev.step, ev.oldest, ev.stepsLeftOut)
+      else if (ev.type === 'ask') this.ask(k, ev.ask)
       else this.finish(k, ev.turn)
     }
     this.wake()
@@ -82,6 +101,14 @@ export class SideFeed {
     let at = 0
     while (at < k.text.length && at < last.answer.length && k.text[at] === last.answer[at]) at++
     if (at < k.text.length || at < last.answer.length) this.write(k, at, last.answer.slice(at))
+    const [oldest, leftOut] = [last.steps?.[0]?.id, last.stepsLeftOut ?? 0]
+    for (const step of last.steps ?? []) {
+      const had = k.steps.get(step.id)?.step
+      // WHY: ADR-0163: another process writes these; only what differs is news.
+      if (!had || JSON.stringify(had) !== JSON.stringify(step)) this.step(k, step, oldest, leftOut)
+    }
+    if (leftOut !== k.leftOut) this.step(k, undefined, oldest, leftOut)
+    if (last.ask?.id !== k.ask?.ask?.id) this.ask(k, last.ask ?? null)
     if (last.status !== 'answering') this.finish(k, last)
   }
 
@@ -105,15 +132,25 @@ export class SideFeed {
     const count = k.dropped + k.ats.length + (k.end ? 1 : 0)
     if (n === count) return undefined
     let at = 0
-    if (n >= k.dropped && n < count) {
+    const since = n >= k.dropped && n < count ? n : -1
+    if (since >= 0) {
       at = k.text.length
       for (let i = n - k.dropped; i < k.ats.length; i++) at = Math.min(at, k.ats[i]!)
     }
     const out: SidePiece = { chat, turn: k.turn, at, text: k.text.slice(at), cursor: `${k.key}.${count}` }
+    const steps = [...k.steps.values()].filter((x) => x.n > since).map((x) => x.step)
+    if (steps.length) out.steps = steps
+    // WHY: ADR-0163: a page keeps the steps from `oldest` on, also when nothing came but others went.
+    if (steps.length || (k.leftOut && k.wentAt > since)) {
+      const [oldest] = k.steps.keys()
+      if (oldest) out.oldest = oldest
+      out.stepsLeftOut = k.leftOut
+    }
     if (k.end) {
       const { answer, ...end } = k.end
       out.end = { ...end, length: answer.length }
-    }
+    } else if (since < 0) out.ask = k.ask?.ask ?? null
+    else if (k.ask && k.ask.n > since) out.ask = k.ask.ask
     return out
   }
 
@@ -132,7 +169,10 @@ export class SideFeed {
       if (!k.own) continue
       const m = out.get(k.session) ?? {}
       if (k.end) m.ended = [...(m.ended ?? []), { chat, turn: k.turn }]
-      else m.answering = (m.answering ?? 0) + 1
+      else {
+        m.answering = (m.answering ?? 0) + 1
+        if (k.ask?.ask) m.asking = true
+      }
       out.set(k.session, m)
     }
     return out
@@ -167,6 +207,9 @@ export class SideFeed {
       text: '',
       ats: [],
       dropped: 0,
+      steps: new Map(),
+      leftOut: 0,
+      wentAt: 0,
       own,
     }
     this.known.delete(chat.id)
@@ -180,8 +223,30 @@ export class SideFeed {
 
   private write(k: Known, at: number, text: string): void {
     k.text = k.text.slice(0, at) + text
+    this.moves(k, at)
+  }
+
+  /** ADR-0163: gives the count after it, which a cursor from before it does not have yet. */
+  private moves(k: Known, at: number): number {
     k.ats.push(at)
     if (k.ats.length > MAX_ATS * 2) k.dropped += k.ats.splice(0, MAX_ATS).length
+    return k.dropped + k.ats.length
+  }
+
+  /** ADR-0163: the steps before `oldest` are not kept any more where they come from; without one, none is. */
+  private step(k: Known, step: SideStep | undefined, oldest: string | undefined, leftOut: number): void {
+    const n = this.moves(k, NO_TEXT)
+    if (step) k.steps.set(step.id, { step, n })
+    for (const id of k.steps.keys()) {
+      if (id === oldest) break
+      k.steps.delete(id)
+    }
+    if (leftOut !== k.leftOut) k.wentAt = n
+    k.leftOut = leftOut
+  }
+
+  private ask(k: Known, ask: SideAsk | null): void {
+    k.ask = { ask, n: this.moves(k, NO_TEXT) }
   }
 
   private finish(k: Known, turn: SideTurn): void {
@@ -194,7 +259,8 @@ type Body = Record<string, unknown>
 interface SideRoute {
   writes?: (body: Body) => boolean
   queued: false
-  run(body: Body, gone: AbortSignal): Promise<unknown>
+  /** ADR-0163: `came`: when the request arrived, before its body was read. */
+  run(body: Body, gone: AbortSignal, came?: number): Promise<unknown>
 }
 
 type SideCore = Pick<
@@ -209,6 +275,7 @@ type SideCore = Pick<
   | 'keepSide'
   | 'listSide'
   | 'removeSide'
+  | 'replySide'
   | 'sideAccounts'
   | 'sideModels'
   | 'stopSide'
@@ -224,7 +291,7 @@ export interface SideRoutesOptions {
 
 export function sideChatRoutes(opts: SideRoutesOptions): {
   routes: Record<string, SideRoute>
-  marks(): (account: string, sessionId: string) => SideMark | undefined
+  marks(): Promise<(account: string, sessionId: string) => SideMark | undefined>
   close(): void
 } {
   const feed = new SideFeed()
@@ -274,6 +341,7 @@ export function sideChatRoutes(opts: SideRoutesOptions): {
             ...chat,
             questions: turns.length,
             status: turns.at(-1)?.status,
+            ...askingMark({ turns }),
           })),
           // WHY: The tabs that were open come whole with the list, so the view opens at its final size.
           open: all.filter(
@@ -424,6 +492,24 @@ export function sideChatRoutes(opts: SideRoutesOptions): {
         }
       },
     },
+    // ADR-0163: the user's yes, no or answers; the core gives them to the one run that waits for them, once.
+    '/api/sidechat/reply': {
+      queued: false,
+      async run(body, _gone, came = Date.now()) {
+        const [c, rt] = await ready()
+        return c.replySide(
+          rt,
+          {
+            chat: need(body, 'chat'),
+            turn: need(body, 'turn'),
+            ask: need(body, 'ask'),
+            allow: body.allow as boolean,
+            ...(body.answers == null ? {} : { answers: body.answers as SideReply['answers'] & object }),
+          },
+          came,
+        )
+      },
+    },
     '/api/sidechat/stop': {
       queued: false,
       async run(body) {
@@ -490,8 +576,17 @@ export function sideChatRoutes(opts: SideRoutesOptions): {
 
   return {
     routes,
-    marks: () => {
+    marks: async () => {
       const all = feed.marks()
+      // WHY: ADR-0163: an answer that waits for its user may be written by another process, whose events never come here.
+      const waiting = await opts
+        .runtime()
+        .then((rt) => new SidechatStore(rt.paths.stateDir).asking())
+        .catch(() => [])
+      for (const x of waiting) {
+        const key = sessionKey(x.account, x.sessionId)
+        all.set(key, { ...all.get(key), asking: true })
+      }
       return (account, sessionId) => all.get(sessionKey(account, sessionId))
     },
     close: () => closed.abort(),

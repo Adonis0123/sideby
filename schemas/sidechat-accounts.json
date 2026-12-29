@@ -20,7 +20,8 @@
           "label",
           "family",
           "familyTitle",
-          "canAnswer"
+          "canAnswer",
+          "tools"
         ],
         "properties": {
           "ref": {
@@ -37,6 +38,10 @@
           },
           "canAnswer": {
             "type": "boolean"
+          },
+          "tools": {
+            "type": "boolean",
+            "description": "Its answer can use the tools of the session (ADR-0163): Claude Code, for a session of its own service."
           },
           "why": {
             "type": "string",
@@ -74,6 +79,15 @@
           }
         }
       }
+    },
+    "mode": {
+      "type": "string",
+      "description": "With --session: its permission mode, which an answer with tools gets."
+    },
+    "toolsWhy": {
+      "type": "string",
+      "const": "folder-gone",
+      "description": "No tools: the folder of the session is gone."
     },
     "pin": {
       "type": "object",

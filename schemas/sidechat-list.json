@@ -222,6 +222,176 @@
                   ],
                   "description": "Answered from the whole conversation, or from the last part of it."
                 },
+                "tools": {
+                  "type": "boolean",
+                  "description": "This answer may use the tools of the session (ADR-0163)."
+                },
+                "mode": {
+                  "type": "string",
+                  "description": "With `tools`: the permission mode it runs in, such as default or plan."
+                },
+                "toolsWhy": {
+                  "type": "string",
+                  "const": "folder-gone",
+                  "description": "No tools: the folder of the session is gone."
+                },
+                "steps": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "id",
+                      "kind",
+                      "title",
+                      "status"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "const": "tool"
+                          },
+                          {
+                            "type": "string",
+                            "const": "note"
+                          }
+                        ]
+                      },
+                      "tool": {
+                        "type": "string"
+                      },
+                      "title": {
+                        "type": "string",
+                        "description": "What it does in one line; for a note, the words themselves."
+                      },
+                      "input": {
+                        "type": "string",
+                        "description": "What the tool was given, or its beginning."
+                      },
+                      "result": {
+                        "type": "string",
+                        "description": "The beginning of what it gave."
+                      },
+                      "status": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "const": "running"
+                          },
+                          {
+                            "type": "string",
+                            "const": "done"
+                          },
+                          {
+                            "type": "string",
+                            "const": "failed"
+                          },
+                          {
+                            "type": "string",
+                            "const": "denied"
+                          }
+                        ],
+                        "description": "`running` in an answer that ended: it did not come to its end."
+                      }
+                    },
+                    "description": "One thing an answer did, or words it wrote before it went on (ADR-0163); what looks like a key is taken out."
+                  }
+                },
+                "stepsLeftOut": {
+                  "type": "integer",
+                  "description": "How many of the first steps are not kept."
+                },
+                "ask": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "kind",
+                    "tool",
+                    "title"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "const": "tool"
+                        },
+                        {
+                          "type": "string",
+                          "const": "question"
+                        }
+                      ]
+                    },
+                    "tool": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "input": {
+                      "type": "string",
+                      "description": "What the tool would be given."
+                    },
+                    "reason": {
+                      "type": "string",
+                      "description": "The tool's own word for why it asks."
+                    },
+                    "questions": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "question",
+                          "options"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "question": {
+                            "type": "string"
+                          },
+                          "header": {
+                            "type": "string"
+                          },
+                          "multiSelect": {
+                            "type": "boolean"
+                          },
+                          "options": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": [
+                                "id",
+                                "label"
+                              ],
+                              "properties": {
+                                "id": {
+                                  "type": "string"
+                                },
+                                "label": {
+                                  "type": "string"
+                                },
+                                "description": {
+                                  "type": "string"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "description": "What an answer waits for: a yes of the user, or their answers (ADR-0163)."
+                },
                 "usage": {
                   "type": "object",
                   "required": [
@@ -237,7 +407,11 @@
                     },
                     "cachedTokens": {
                       "type": "integer",
-                      "description": "With `read: whole`: how many of the input tokens came from the cache."
+                      "description": "With `read: whole` or `tools`: how many of the input tokens came from the cache."
+                    },
+                    "cold": {
+                      "type": "boolean",
+                      "description": "With `tools`: the first request found little in the cache."
                     }
                   }
                 },
@@ -300,6 +474,9 @@
                             }
                           ],
                           "description": "Answered from the whole conversation, or from the last part of it."
+                        },
+                        "tools": {
+                          "type": "boolean"
                         }
                       },
                       "description": "With `cannot-answer`: what would answer now, after it changed."
@@ -361,6 +538,11 @@
           "keptRev": {
             "type": "integer",
             "description": "Goes up with every change of `kept`; `--rev` takes it."
+          },
+          "asking": {
+            "type": "boolean",
+            "const": true,
+            "description": "In a list: its answer waits for the user (ADR-0163)."
           }
         },
         "description": "A side chat (spec §3.64, ADR-0150)."

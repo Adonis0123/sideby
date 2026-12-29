@@ -1,14 +1,15 @@
 {
   "comments": {
-    "total": 9427,
+    "total": 9433,
     "files": {
       "mods/claude/hooks/register.js": 24,
       "mods/claude/hooks/register.test.ts": 16,
       "mods/orca/panel/app.js": 1,
       "mods/orca/panel/sidechat.js": 1,
-      "mods/orca/panel/skills.js": 2,
+      "mods/orca/panel/skills.js": 3,
       "mods/orca/src/front.mjs": 1,
-      "mods/orca/src/worker.mjs": 4,
+      "mods/orca/src/sidechat.test.mjs": 1,
+      "mods/orca/src/worker.mjs": 6,
       "scripts/check-families.ts": 3,
       "scripts/chrome.ts": 24,
       "scripts/demo-home.ts": 29,
@@ -209,6 +210,7 @@
       "src/core/shell-init.ts": 39,
       "src/core/shell-setup.ts": 14,
       "src/core/sidechat-safety.test.ts": 1,
+      "src/core/sidechat-tools.ts": 1,
       "src/core/skill-check.test.ts": 1,
       "src/core/skill-check.ts": 36,
       "src/core/skill-delivery.test.ts": 1,
@@ -383,7 +385,7 @@
       "src/panel/orca.test.ts": 2,
       "src/panel/orca.ts": 18,
       "src/panel/page-logic.test.ts": 22,
-      "src/panel/page-logic.ts": 473,
+      "src/panel/page-logic.ts": 474,
       "src/panel/page-script.ts": 1,
       "src/panel/page-styles.ts": 158,
       "src/panel/page.ts": 27,
@@ -420,7 +422,7 @@
     }
   },
   "tests": {
-    "total": 961,
+    "total": 969,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/leak-check.test.ts": 1,
@@ -448,7 +450,7 @@
       "src/cli/orca-cli.test.ts": 3,
       "src/cli/remote-control-cli.test.ts": 3,
       "src/cli/resume-handoff.test.ts": 2,
-      "src/cli/sidechat-cli.test.ts": 2,
+      "src/cli/sidechat-cli.test.ts": 3,
       "src/cli/skills-cli.test.ts": 2,
       "src/cli/trust-cli.test.ts": 1,
       "src/cli/unattended-cli.test.ts": 7,
@@ -531,8 +533,8 @@
       "src/core/sidechat-files.test.ts": 2,
       "src/core/sidechat-kept.test.ts": 5,
       "src/core/sidechat-safety.test.ts": 23,
-      "src/core/sidechat-whole.test.ts": 10,
-      "src/core/sidechat.test.ts": 2,
+      "src/core/sidechat-whole.test.ts": 14,
+      "src/core/sidechat.test.ts": 3,
       "src/core/skill-check.test.ts": 1,
       "src/core/skill-delivery.test.ts": 2,
       "src/core/skill-list.test.ts": 1,
@@ -610,7 +612,7 @@
       "src/panel/send.test.ts": 6,
       "src/panel/sessions.test.ts": 3,
       "src/panel/sidechat-client.test.ts": 12,
-      "src/panel/sidechat.test.ts": 5,
+      "src/panel/sidechat.test.ts": 7,
       "src/panel/unattended.test.ts": 4,
       "src/plugins/check.test.ts": 4,
       "src/plugins/plugins.test.ts": 9,
@@ -1271,11 +1273,17 @@
         "reason": "ADR-0161: attached files are user data written, moved and deleted, and a pin decides which company sees a session",
         "from": 1629,
         "to": 1634
+      },
+      {
+        "date": "2026-12-29",
+        "reason": "ADR-0163: side chats act with the session's permissions: who may say yes, what mode runs, and that nothing goes on after Stop",
+        "from": 1634,
+        "to": 1642
       }
     ]
   },
   "spawns": {
-    "total": 46,
+    "total": 47,
     "files": {
       "src/cli/ask-test-helpers.ts": 1,
       "src/cli/cli-commands.test.ts": 1,
@@ -1291,6 +1299,7 @@
       "src/cli/memory-cli.test.ts": 1,
       "src/cli/unattended-cli.test.ts": 5,
       "src/core/browser-profiles.test.ts": 3,
+      "src/core/sidechat-whole.test.ts": 1,
       "src/core/task-spec.test.ts": 3,
       "src/desktop/app.test.ts": 1,
       "src/families/codex/limit-reset-test-helpers.ts": 1,
@@ -1298,7 +1307,14 @@
       "src/panel/background.test.ts": 2,
       "src/plugins/plugins.test.ts": 1
     },
-    "history": []
+    "history": [
+      {
+        "date": "2026-12-29",
+        "reason": "ADR-0163: a side run must end with everything it started when sideby itself is killed (SIGKILL); only a real parent process shows it",
+        "from": 65,
+        "to": 66
+      }
+    ]
   },
   "waits": {
     "total": 0,

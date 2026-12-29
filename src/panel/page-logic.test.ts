@@ -932,7 +932,7 @@ describe('skills (ADR-0135)', () => {
   const on = { state: 'listed', invocation: '/x' }
   const row = (name: string, more = {}) => ({ name, families: { claude: on }, ...more })
 
-  it('finds skills by name, then by a scene or step, then by their text (ADR-0139)', () => {
+  it('finds skills by the whole query: name, scene or step, text, then a guess (ADR-0139)', () => {
     const said = [
       row('b', { hint: 'After a 审查' }),
       row('code-review', { tags: ['审查'] }),
@@ -944,5 +944,52 @@ describe('skills (ADR-0135)', () => {
     assert.deepEqual(find('审查'), ['code-review', 'b'])
     assert.deepEqual(find('review twice'), ['review'])
     assert.deepEqual(find('nothing'), [])
+
+    const more = [
+      row('commit', { hint: 'Save the change', description: 'Never pushes. Use before a push.' }),
+      row('commit-push', { hint: 'Save and send' }),
+      row('open-code-review', { hint: 'With a tool' }),
+      row('code-review', { hint: 'Look for bugs' }),
+      row('review', { hint: 'Read it once' }),
+      row('create-app', { hint: 'Start an app' }),
+      row('web_perf', { hint: 'Page speed', description: 'Measures Lighthouse scores' }),
+      row('codebase', { hint: 'Draw a map' }),
+    ]
+    const best = (q: string) => findSkills(more, q).map((s) => s.name)
+    assert.deepEqual(best('review zzz'), [], 'every word has to match, also behind an exact name')
+    assert.deepEqual(best('commit push'), ['commit-push', 'commit'], 'the whole name before its first word')
+    assert.deepEqual(best('/commit_push')[0], 'commit-push')
+    assert.deepEqual(best('web-perf'), ['web_perf'])
+    assert.deepEqual(best('lighthouse'), ['web_perf'], 'the description is found under a hint of the user')
+    assert.deepEqual(best('ighthouse'), [], 'and from the start of a word')
+    assert.deepEqual(best('codereview'), ['code-review', 'open-code-review'])
+    assert.deepEqual(best('codeb'), ['codebase'])
+    assert.deepEqual(best('cr'), ['create-app', 'code-review'], 'initials come after what is written so')
+    for (const q of ['/', '(', '- /']) assert.deepEqual(best(q), best(''), 'signs alone look for nothing yet')
+    assert.deepEqual(best('/skill:commit'), best('commit'), 'a call as another AI writes it')
+
+    const names = [
+      row('delegate', { description: 'Weighs a second opinion' }),
+      row('describe', { hint: 'Tells' }),
+      row('skill:gate-keeper'),
+      row('goal-gate', { hint: 'Describe it', hintFrom: 'description', description: 'Describe it' }),
+      row('safe_gate', { tags: ['Opinion'] }),
+      row('code-review'),
+    ]
+    const by = (q: string) => findSkills(names, q).map((s) => s.name)
+    assert.deepEqual(
+      by('gate'),
+      ['skill:gate-keeper', 'goal-gate', 'safe_gate', 'delegate'],
+      'words, then inside',
+    )
+    assert.deepEqual(by('gate opinion'), ['safe_gate', 'delegate'])
+    assert.deepEqual(
+      by('cr'),
+      ['code-review', 'describe', 'goal-gate'].slice(0, 2),
+      'before the middle of a word',
+    )
+    assert.deepEqual(by('escribe'), ['describe'], 'a description shown as the short text is still one')
+    assert.deepEqual(by('reveiw'), ['code-review'], 'a slip, where nothing else fits')
+    assert.deepEqual(by('delegat gats'), [], 'short words have no slips')
   })
 })

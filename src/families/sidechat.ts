@@ -7,6 +7,7 @@ import type { Account, FamilyDef, ModelChoice } from '../types.ts'
 import { transcriptForRecord, userPromptFrom } from './agy/history.ts'
 import { historyReader } from './history.ts'
 import { blockText, isoTime, jsonText, parseRecord, str, typedText } from './shared/history-text.ts'
+import { claudeMessage, claudeTools, type SideTools, sideMode, stricterMode } from './sidechat-tools.ts'
 
 export type RecordEntry =
   | { kind: 'user' | 'assistant' | 'message'; text: string; at?: string }
@@ -143,6 +144,43 @@ export async function wholeFacts(path: string): Promise<WholeFacts | undefined> 
     return { version, model, cacheMs, at, ...(effort ? { effort } : {}) }
   }
   return undefined
+}
+
+const typed = (rec: Obj): boolean => [...claudeEntries(rec, {})].some((e) => e.kind === 'user')
+
+/** ADR-0163: where a session works and what it may do unasked, as its record says. */
+export interface SessionPlace {
+  cwd?: string
+  mode: string
+}
+
+/**
+ * ADR-0163: a record names the permission mode twice: in lines of its own, and with each prompt. Seen with Claude Code
+ * 2.1.358: the first can still name the mode from before the user went to plan mode, and a run without a terminal writes
+ * none. So the stricter of the two counts, and `default` where there is neither. Only a prompt the user typed counts: a
+ * tool result, a note or a message of a program carries a mode too, which is not the user's choice.
+ */
+export async function sessionPlace(path: string): Promise<SessionPlace> {
+  const { size } = await stat(path)
+  let cwd: string | undefined
+  let line: string | undefined
+  let prompt: string | undefined
+  for (const bytes of [FACT_BYTES, FACT_BYTES * 4]) {
+    const start = Math.max(0, size - bytes)
+    for (const text of (await linesWithin(path, start, bytes)).reverse()) {
+      if (cwd && line && prompt) break
+      if (!text.includes('"permissionMode"') && (cwd || !text.includes('"cwd"'))) continue
+      const rec = parseRecord(text)
+      if (!rec || rec.isSidechain === true) continue
+      cwd ??= str(rec.cwd)
+      if (rec.permissionMode === undefined) continue
+      if (rec.type === 'permission-mode') line ??= sideMode(rec.permissionMode)
+      else if (!prompt && rec.type === 'user' && typed(rec)) prompt = sideMode(rec.permissionMode)
+    }
+    if (!start || (cwd && line && prompt)) break
+  }
+  const mode = stricterMode(line ?? prompt ?? 'default', prompt ?? line ?? 'default')
+  return { ...(cwd ? { cwd } : {}), mode }
 }
 
 const UUID_END = /-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i
@@ -285,7 +323,15 @@ export interface AnswerPart {
   error?: string
   /** WHY: ADR-0156: the run did something it must not be able to do, or its hooks did not report: it ends at once. */
   broke?: boolean
-  usage?: { inputTokens: number; outputTokens: number; cachedTokens?: number }
+  usage?: SideUsage
+}
+
+export interface SideUsage {
+  inputTokens: number
+  outputTokens: number
+  cachedTokens?: number
+  /** WHY: ADR-0163: the first request found little in the prompt cache; the sums over many requests no longer show it. */
+  cold?: true
 }
 
 /** ADR-0161: a picture of a question: where it is, and its bytes. */
@@ -320,6 +366,8 @@ export interface Answerer {
     reader(): (line: Obj) => AnswerPart | undefined
   }
   part(line: Obj): AnswerPart | undefined
+  /** ADR-0163: how it answers with the tools of the session; without it the Host has none in a side chat. */
+  tools?: SideTools
 }
 
 export interface SideModel {
@@ -476,24 +524,12 @@ function claudePart(j: Obj): AnswerPart | undefined {
 const claudeAnswerer: Answerer = {
   pictures: {
     args: () => ['--input-format', 'stream-json'],
-    prompt: (text, images) =>
-      `${JSON.stringify({
-        type: 'user',
-        message: {
-          role: 'user',
-          content: [
-            ...images.map((x) => ({
-              type: 'image',
-              source: { type: 'base64', media_type: x.type, data: x.data.toString('base64') },
-            })),
-            { type: 'text', text },
-          ],
-        },
-      })}\n`,
+    prompt: claudeMessage,
   },
   company: 'Anthropic',
   stdin: true,
   whole: claudeWhole,
+  tools: claudeTools,
   defaults: { model: 'sonnet', effort: 'low' },
   efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
   models: ['sonnet', 'opus', 'haiku', 'fable'],

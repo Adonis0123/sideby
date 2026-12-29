@@ -3494,8 +3494,7 @@ mark {
   background: var(--sb-surface);
 }
 
-.sb-skills[hidden],
-.k-foot[hidden] {
+.sb-skills[hidden] {
   display: none;
 }
 
@@ -3689,12 +3688,18 @@ mark {
 }
 
 .k-go {
+  position: relative;
   flex: 1;
   min-width: 0;
   display: block;
   padding: 6px 8px;
   border-radius: 6px;
   text-align: left;
+  transition: padding-right 160ms var(--sb-ease);
+}
+
+.taken > .k-go {
+  padding-right: 46px;
 }
 
 .k-go.one {
@@ -3795,7 +3800,8 @@ mark {
   color: var(--sb-fg);
 }
 
-.k-fold {
+.k-fold,
+.k-foot {
   display: grid;
   grid-template: 0fr / minmax(0, 1fr);
   visibility: hidden;
@@ -3806,7 +3812,8 @@ mark {
     visibility 160ms;
 }
 
-.k-fold.open {
+.k-fold.open,
+.k-foot.open {
   grid-template-rows: 1fr;
   visibility: inherit;
   opacity: 1;
@@ -3981,13 +3988,72 @@ mark {
 
 .k-foot {
   flex-shrink: 0;
-  margin: 0;
-  padding: 8px 12px;
+}
+
+/* ADR-0162: one height for every text, so a button that comes or goes moves nothing. */
+.k-foot-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 46px;
+  padding: 0 12px;
   font-size: 11.5px;
   line-height: 1.4;
   color: var(--sb-muted-fg);
   border-top: 1px solid var(--sb-border);
   background: var(--sb-chrome);
+}
+
+.k-foot-say > span {
+  display: block;
+}
+
+.k-foot-say {
+  flex: 1;
+  min-width: 0;
+  animation: k-in 160ms var(--sb-ease);
+}
+
+/* WHY: one class, so that `.sb-skills *` still stops it where the user wants less motion. */
+.k-over {
+  flex-shrink: 0;
+  animation: k-in 160ms var(--sb-ease);
+}
+
+@keyframes k-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.k-nth {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 32px;
+  height: 18px;
+  padding: 0 6px 0 5px;
+  margin-top: -9px;
+  border-radius: 9px;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--sb-primary-fg);
+  background: var(--sb-primary);
+  opacity: 0;
+  transform: scale(0.7);
+  transition:
+    opacity 160ms var(--sb-ease),
+    transform 160ms var(--sb-ease);
+}
+
+.k-row.taken .k-nth {
+  opacity: 1;
+  transform: none;
 }
 
 .k-go:focus-visible,
@@ -4538,6 +4604,22 @@ button.k-eye:hover,
   background: var(--sb-brand-text);
 }
 
+/* ADR-0163: an answer that waits for the user; also the number of a list whose tab has no room. */
+.c-needs {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--sb-warn-dot);
+  box-shadow: 0 0 0 2px var(--sb-warn-bg);
+}
+
+.c-count.needs {
+  background: var(--sb-warn-bg);
+  color: var(--sb-warn);
+}
+
+.c-tab:hover .c-needs,
 .c-tab:hover .c-spin,
 .c-tab:hover .c-fresh {
   visibility: hidden;
@@ -4620,7 +4702,8 @@ button.k-eye:hover,
   color: var(--sb-muted-fg);
 }
 
-.c-line.wait::before {
+.c-line.wait::before,
+.c-steps-head.wait::before {
   content: "";
   display: inline-block;
   width: 9px;
@@ -4631,6 +4714,257 @@ button.k-eye:hover,
   border-top-color: var(--sb-brand-text);
   border-radius: 50%;
   animation: sbSpin 800ms linear infinite;
+}
+
+/* ADR-0163: the line above the steps has the place and height of the one it follows, so the first step moves nothing. */
+.c-steps {
+  margin-top: 2px;
+}
+
+.c-steps[hidden] {
+  display: none;
+}
+
+.c-steps-head {
+  display: block;
+  max-width: 100%;
+  min-height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--sb-muted-fg);
+  font-size: 11.5px;
+  line-height: 18px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.c-steps-head:disabled {
+  cursor: default;
+}
+
+.c-steps-head:hover:not(:disabled) {
+  color: var(--sb-fg);
+}
+
+.c-steps-chev {
+  display: inline-block;
+  margin-left: 4px;
+  vertical-align: -1px;
+  transition: transform 160ms var(--sb-ease);
+}
+
+.c-steps-head[aria-expanded="false"] > .c-steps-chev {
+  transform: rotate(-90deg);
+}
+
+.c-step {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 22px;
+  padding: 0 4px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--sb-muted-fg);
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.c-step:hover {
+  background: var(--sb-hover);
+}
+
+.c-step > :is(svg) {
+  flex: none;
+}
+
+.c-step-word {
+  flex: none;
+  color: var(--sb-fg-secondary);
+}
+
+.c-step.other > .c-step-word {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.c-step-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.c-step:is(.run, .read, .change, .search):not(.told) > .c-step-title {
+  font-family: var(--sb-mono);
+  font-size: 11px;
+}
+
+.c-step-said {
+  flex: none;
+}
+
+.c-step.failed > .c-step-said {
+  color: var(--sb-err);
+}
+
+.c-step.denied > .c-step-said {
+  color: var(--sb-warn);
+}
+
+.c-step-now {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-right: 2px;
+  border-radius: 50%;
+  background: var(--sb-brand-text);
+  animation: sbPulse 1.3s ease-in-out infinite;
+}
+
+.c-step-more {
+  margin: 2px 0 6px 22px;
+  overflow: hidden;
+  border: 1px solid var(--sb-border);
+  border-radius: 6px;
+}
+
+.c-step-text,
+.c-want-what {
+  max-height: 180px;
+  margin: 0;
+  padding: 6px 8px;
+  overflow: auto;
+  scrollbar-width: thin;
+  font-family: var(--sb-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.c-step-text + .c-step-text {
+  border-top: 1px solid var(--sb-border);
+  color: var(--sb-muted-fg);
+}
+
+.c-step-more.note > .c-step-text {
+  font-family: inherit;
+  font-size: 11.5px;
+}
+
+/* WHY: the gap above the card is part of its height, so it grows and folds with it. */
+.c-want {
+  display: flow-root;
+}
+
+.c-want:empty {
+  display: none;
+}
+
+.c-want-card {
+  margin-top: 8px;
+  padding: 10px 11px;
+  border: 1px solid var(--sb-warn-border);
+  border-radius: 10px;
+  background: var(--sb-elevated);
+}
+
+.c-want-say {
+  margin: 6px 0 0;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.c-want-card.going {
+  opacity: 0.6;
+  transition: opacity 120ms var(--sb-ease);
+}
+
+.c-want-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.c-want-what {
+  margin-top: 7px;
+  border: 1px solid var(--sb-border);
+  border-radius: 6px;
+  background: var(--sb-muted);
+}
+
+.c-want-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 9px;
+}
+
+.c-want-q + .c-want-q {
+  margin-top: 12px;
+}
+
+.c-options {
+  display: grid;
+  gap: 4px;
+  margin-top: 7px;
+}
+
+.c-option {
+  display: block;
+  width: 100%;
+  padding: 6px 9px;
+  border: 1px solid var(--sb-border-strong);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--sb-fg);
+  font-size: 12px;
+  line-height: 1.45;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.c-option-why {
+  display: block;
+  color: var(--sb-muted-fg);
+  font-size: 11px;
+}
+
+.c-option:hover {
+  background: var(--sb-hover);
+}
+
+.c-option[aria-pressed="true"] {
+  border-color: var(--sb-brand-text);
+  background: var(--sb-brand-soft);
+}
+
+.c-want-text {
+  width: 100%;
+  height: 28px;
+  margin-top: 6px;
+  padding: 0 9px;
+  border: 1px solid var(--sb-input-border);
+  border-radius: 7px;
+  background: var(--sb-surface);
+  color: var(--sb-fg);
+  font: inherit;
+  font-size: 12px;
+}
+
+.c-want-text:focus-visible {
+  outline: 2px solid var(--sb-ring);
+  outline-offset: -1px;
 }
 
 .c-a.msg {

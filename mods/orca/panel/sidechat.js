@@ -24,6 +24,7 @@ const GAP_MS = 350
 const FRONT_QUIET_MS = 1_500
 const SAID_MS = 1_800
 const MOVE_MS = 160
+const FOLLOW_MS = 3_000
 /** WHY: where the focus goes when the button it stood on is not there after its press. */
 const GIVE_NEXT = { save: 'copy', drop: 'no', no: 'drop', yes: 'drop' }
 const MODELS_WAIT_MS = 150
@@ -94,6 +95,34 @@ const CURES = {
   any: ['again', 'other'],
 }
 const ANSWERS = ['claude', 'codex', 'grok', 'agy']
+/** ADR-0163: how many steps stand open while it works, and how many that went wrong stay in sight afterwards. */
+const LIVE_STEPS = 4
+const BAD_STEPS = 3
+/** ADR-0163: what the session's permission mode does without asking; of one not known here nothing is said. */
+const ACTS = { bypassPermissions: 'actsAlone', auto: 'actsAlone', acceptEdits: 'editsAlone' }
+/** ADR-0163: what a tool does, for its icon and its plain word. */
+const DOES = {
+  run: ['Bash', 'PowerShell'],
+  read: ['Read', 'NotebookRead'],
+  change: ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'],
+  search: ['Grep', 'Glob', 'LS', 'ToolSearch'],
+  web: ['WebFetch', 'WebSearch'],
+  skill: ['Skill', 'SlashCommand'],
+  helper: ['Task', 'Agent'],
+  question: ['AskUserQuestion'],
+}
+const STEP_ICONS = {
+  run: 'terminal',
+  read: 'file',
+  change: 'pencil',
+  search: 'search',
+  web: 'globe',
+  skill: 'spark',
+  helper: 'helper',
+  question: 'ask',
+  note: 'say',
+  other: 'plug',
+}
 const FIX = { old: 'sideby update', missing: 'npm install -g sideby' }
 
 export const SIDE_TEXT = {
@@ -104,6 +133,11 @@ export const SIDE_TEXT = {
     emptyTitle: 'Ask without interrupting it',
     emptyText:
       'It keeps working and never sees your question. One of your accounts reads its record and answers here.',
+    emptyTools:
+      'It keeps working and never sees your question. The side chat reads its record, and can look around with the same tools, skills and permissions. It changes something only when you ask for it.',
+    emptyToolsIdle:
+      'It never sees your question. The side chat reads its record, and can look around with the same tools, skills and permissions. It changes something only when you ask for it.',
+    exampleLook: 'What are my other sessions doing right now?',
     example1: 'What is it doing right now, in plain words?',
     example2: 'Why did it choose this way?',
     example3: 'What should I check when it is done?',
@@ -134,6 +168,56 @@ export const SIDE_TEXT = {
     slow: 'Taking longer than usual. You can wait or stop.',
     slowTool: '{tool} often takes up to a minute. You can wait or stop.',
     stopped: 'You stopped this answer.',
+    doneStays: 'What was already done stays done.',
+    stepsNow: 'Working on it…',
+    stepsMore: '{n} steps',
+    step: 'Took 1 step',
+    steps: 'Took {n} steps',
+    stepsFailed: '{n} failed',
+    stepsDenied: '{n} not allowed',
+    stepsLeftOut: 'The first {n} steps are not shown.',
+    stepFailed: 'Failed',
+    stepDenied: 'Not allowed',
+    stepStopped: 'Stopped',
+    stepRunning: 'Running',
+    stepInput: 'What it was given',
+    stepResult: 'Result',
+    does: {
+      run: 'Run',
+      read: 'Read',
+      change: 'Change',
+      search: 'Search',
+      web: 'Web',
+      skill: 'Use skill',
+      helper: 'Ask a helper',
+      question: 'Ask you',
+      note: '',
+      other: 'Use {tool}',
+    },
+    asks: {
+      run: 'It wants to run this command',
+      read: 'It wants to read this',
+      change: 'It wants to change this file',
+      search: 'It wants to search',
+      web: 'It wants to open this on the web',
+      skill: 'It wants to use this skill',
+      helper: 'It wants to start a helper',
+      question: 'It has a question for you',
+      other: 'It wants to use {tool}',
+    },
+    allow: 'Allow',
+    deny: "Don't allow",
+    askCut: 'This is only the beginning: it is too long to show whole.',
+    askGone: 'This no longer needs an answer.',
+    askOther: 'Another answer',
+    askAnswer: 'Answer',
+    askSkip: "Don't answer",
+    askFailed: 'Your answer did not get through: ',
+    askUnsure: 'sideby did not respond, so it is not known whether your answer arrived. You can press again.',
+    actsAlone: 'Acts without asking, like the session',
+    editsAlone: 'Changes files without asking, like the session',
+    recordOnly: 'Answers from the conversation only',
+    folderGone: "The session's folder is gone, so it answers from the conversation only.",
     answering: 'Answering',
     unread: 'New answer',
     newest: 'Newest',
@@ -293,7 +377,7 @@ export const SIDE_TEXT = {
       ],
       'who-changed': [
         'Who answers has changed',
-        'The account or model is another one now, or less of the conversation can be read, so nothing was sent. Look at it below, then ask.',
+        'The account, the model, or what it can read or use is another one now, so nothing was sent. Look at it below, then ask.',
       ],
       'other-company': [
         'Another company would see this',
@@ -348,10 +432,7 @@ export const SIDE_TEXT = {
       ],
       'kept-too-long': ['The conclusion is too long', 'Shorten it to 20,000 characters or less.'],
       'bad-value': ["Model or thinking level won't work", 'Pick a different option for {account}.'],
-      'whole-failed': [
-        'No answer from the whole conversation',
-        '{tool} could not do it this time. sideby kept nothing of it.',
-      ],
+      'whole-failed': ['No answer from the whole conversation', '{tool} could not do it this time.'],
       'no-images': [
         "{tool} can't see pictures",
         'Nothing was sent. Choose another account to answer, or remove the picture.',
@@ -361,6 +442,7 @@ export const SIDE_TEXT = {
         'Add a picture (PNG, JPEG, GIF, WebP) or a plain text file. For anything else, a screenshot works.',
       ],
       'file-too-big': ['This file is too big', 'A picture can have up to 4 MB, a text file up to 200 KB.'],
+      'answer-missing': ['Answer every question first', 'Nothing was sent.'],
       'too-many-files': ['A question takes up to 4 files', 'Remove one to add another.'],
       'file-gone': ["An added file can't be read any more", 'Remove it, then add it again.'],
       'no-capture': ["A screenshot can't be taken from here", 'Take one yourself, then paste it here.'],
@@ -382,6 +464,11 @@ export const SIDE_TEXT = {
     rowTip: '打开这个会话的侧聊',
     emptyTitle: '问一句，不打断它',
     emptyText: '它会继续工作，也看不到你的问题。你的一个账号会读它的记录，在这里回答。',
+    emptyTools:
+      '它会继续工作，也看不到你的问题。侧聊会读它的记录，也能用同样的工具、技能和权限去查看。你明确要求，它才会改东西。',
+    emptyToolsIdle:
+      '它看不到你的问题。侧聊会读它的记录，也能用同样的工具、技能和权限去查看。你明确要求，它才会改东西。',
+    exampleLook: '我的其他会话现在在做什么？',
     example1: '用大白话说，它现在在做什么？',
     example2: '它为什么选了这种做法？',
     example3: '它做完后我该检查哪些地方？',
@@ -412,6 +499,56 @@ export const SIDE_TEXT = {
     slow: '比平时久一些，可以再等等，或停止。',
     slowTool: '{tool} 常常要一分钟左右，可以再等等，或停止。',
     stopped: '你停止了这次回答。',
+    doneStays: '已经做完的部分不会撤回。',
+    stepsNow: '正在处理…',
+    stepsMore: '{n} 步',
+    step: '用了 1 步',
+    steps: '用了 {n} 步',
+    stepsFailed: '{n} 步失败',
+    stepsDenied: '{n} 步没有允许',
+    stepsLeftOut: '最早的 {n} 步没有显示。',
+    stepFailed: '失败',
+    stepDenied: '没有允许',
+    stepStopped: '已停止',
+    stepRunning: '正在运行',
+    stepInput: '给它的内容',
+    stepResult: '结果',
+    does: {
+      run: '运行',
+      read: '查看',
+      change: '修改',
+      search: '搜索',
+      web: '上网查',
+      skill: '用技能',
+      helper: '派助手',
+      question: '问你',
+      note: '',
+      other: '用 {tool}',
+    },
+    asks: {
+      run: '它想运行这条命令',
+      read: '它想查看这个内容',
+      change: '它想修改这个文件',
+      search: '它想搜索',
+      web: '它想打开这个网页',
+      skill: '它想用这个技能',
+      helper: '它想派一个助手',
+      question: '它有个问题要问你',
+      other: '它想用 {tool}',
+    },
+    allow: '允许',
+    deny: '不允许',
+    askCut: '内容太长，这里只是开头部分。',
+    askGone: '这个请求已经不需要回答了。',
+    askOther: '其他回答',
+    askAnswer: '回答',
+    askSkip: '不回答',
+    askFailed: '你的回答没有送到：',
+    askUnsure: 'sideby 没有响应，不知道你的回答有没有送到。可以再按一次。',
+    actsAlone: '和会话一样，不问就动手',
+    editsAlone: '和会话一样，改文件不问',
+    recordOnly: '只根据对话回答',
+    folderGone: '会话的文件夹已经不在了，所以只根据对话回答。',
     answering: '正在回答',
     unread: '有新回答',
     newest: '最新',
@@ -577,13 +714,14 @@ export const SIDE_TEXT = {
       'kept-changed': ['还没有保存', '这里存的结论刚刚变过。你写的文字还在，再点一次「保存」就换成它。'],
       'kept-too-long': ['结论太长了', '请精简到 20,000 字以内再保存。'],
       'bad-value': ['当前模型或思考强度不可用', '请为 {account} 换一个选项。'],
-      'whole-failed': ['没能用整段会话来回答', '{tool} 这次没有做到，sideby 没有保留任何内容。'],
+      'whole-failed': ['没能用整段会话来回答', '{tool} 这次没有做到。'],
       'no-images': ['{tool} 看不了图片', '问题还没有发出。换个账号来回答，或去掉图片。'],
       'file-type': [
         '不能添加这种文件',
         '可以添加图片（PNG、JPEG、GIF、WebP）或纯文本文件。别的内容可以截图。',
       ],
       'file-too-big': ['这个文件太大了', '图片最多 4 MB，文本文件最多 200 KB。'],
+      'answer-missing': ['请先回答每个问题', '还没有发出任何内容。'],
       'too-many-files': ['一个问题最多带 4 个文件', '先去掉一个，再加新的。'],
       'file-gone': ['有个文件已经读不到了', '去掉它，再重新添加。'],
       'no-capture': ['这里不能直接截图', '请自己截一张，再粘贴到这里。'],
@@ -628,6 +766,8 @@ export const serviceOf = ({ ref, family, api, known }) =>
  */
 export function sameAnswer(shown, now) {
   if (!shown) return now.service === now.source
+  // WHY: ADR-0163: an answer that may act is never started for someone who saw one that only reads.
+  if (Boolean(shown.tools) !== Boolean(now.tools)) return false
   return ['ref', 'service', 'source', 'model', 'effort', 'read'].every(
     (k) => (shown[k] ?? '') === (now[k] ?? ''),
   )
@@ -641,7 +781,18 @@ const modelsKey = (a) => `${serviceOf(a)} ${a.ref}`
  * now; only an answer meant for one Account (`fixed`) names it. `expect` is what is on screen: when that is not what
  * sideby finds, nothing starts. A choice is kept when it is made, so a question never makes one.
  */
-export function namedChoice({ ref, service, source, api, pinned, fixed, model = '', effort = '', read }) {
+export function namedChoice({
+  ref,
+  service,
+  source,
+  api,
+  pinned,
+  fixed,
+  model = '',
+  effort = '',
+  read,
+  tools,
+}) {
   const reads = read ? { read } : {}
   return {
     ...(fixed
@@ -651,7 +802,16 @@ export function namedChoice({ ref, service, source, api, pinned, fixed, model = 
         ? {}
         : { follow: true }),
     ...reads,
-    expect: { account: ref, service, source, model, effort, ...reads },
+    // WHY: ADR-0163: a sideby from before side chats had tools says nothing of them, and refuses what it does not know.
+    expect: {
+      account: ref,
+      service,
+      source,
+      model,
+      effort,
+      ...reads,
+      ...(tools === undefined ? {} : { tools }),
+    },
     remember: false,
     rememberRead: false,
   }
@@ -688,10 +848,54 @@ export function joinTurns(held = [], got = [], before = new Set()) {
   const joined = got.map((t) => {
     const h = mine.get(t.id)
     if (!h || t.status !== 'answering') return t
-    return h.status !== 'answering' || h.answer.startsWith(t.answer) ? h : t
+    if (h.status !== 'answering') return h
+    // WHY: ADR-0163: words written before a step leave the answer and become a step, so more steps are the later state.
+    // WHY: both numbers only ever grow, so of two with as many steps the one that dropped more is the later.
+    const more = stepCount(h) - stepCount(t) || (h.stepsLeftOut ?? 0) - (t.stepsLeftOut ?? 0)
+    const base = more > 0 || (!more && h.answer.startsWith(t.answer)) ? h : t
+    // WHY: the later of the two has the whole list; the other can only know that a step in it has ended.
+    const ended = new Map(
+      (base === h ? t : h).steps?.flatMap((x) => (x.status === 'running' ? [] : [[x.id, x]])),
+    )
+    const steps = base.steps?.map((x) => (x.status === 'running' && ended.get(x.id)) || x)
+    return same(steps, base.steps) ? base : { ...base, steps }
   })
   const known = new Set(got.map((t) => t.id))
   return [...joined, ...held.filter((t) => !known.has(t.id) && !before.has(t.id))]
+}
+
+const stepCount = ({ steps, stepsLeftOut = 0 }) => (steps?.length ?? 0) + stepsLeftOut
+/**
+ * ADR-0163: a step that came or changed, in its place. What goes is sideby's to say: `oldest` is the first step it still
+ * keeps, `stepsLeftOut` how many went before it. `late`: the event waited for a read, which can be the later of the two.
+ */
+export function withStep(
+  { steps = [], stepsLeftOut: left = 0 },
+  { step, oldest, stepsLeftOut },
+  late = false,
+) {
+  const now = stepsLeftOut ?? left
+  const was = step && steps.find((x) => x.id === step.id)
+  let next = steps
+  if (was)
+    next = steps.map((x) => (x === was && (step.status !== 'running' || x.status === 'running') ? step : x))
+  // WHY: a step the read left out was dropped since; it must not come back at the end of the list.
+  else if (step && !(late && now < left)) next = [...steps, step]
+  const at = next.findIndex((x) => x.id === oldest)
+  // WHY: a step not known here is newer than all that are, except for the one the event brings.
+  if (now >= left && at >= 0) next = next.slice(at)
+  else if (now > left) next = next.filter((x) => x.id === step?.id)
+  const count = Math.max(now, left)
+  return { steps: next, ...(count ? { stepsLeftOut: count } : {}) }
+}
+
+/** ADR-0163: what a step does as one of the kinds with a word of its own, and the name of any other tool as people read it. */
+export function stepDoes({ kind, tool = '' }) {
+  if (kind === 'note') return { does: 'note', tool: '' }
+  const does = Object.keys(DOES).find((k) => DOES[k].includes(tool)) ?? 'other'
+  const [, server, operation] = /^mcp__(.+?)__(.+)$/.exec(tool) ?? []
+  // WHY: this is what a user says yes to, so the name stands as it is: two tools never look like one.
+  return { does, tool: server ? `${server}: ${operation}` : tool }
 }
 
 /** WHY: two accounts can hold a session with the same id; a row of the panel names its account by the label. */
@@ -787,6 +991,15 @@ export function createSideView({
     const chat = chats.get(id)
     return (chat?.stale ? chat.status : (lastTurn(id)?.status ?? chat?.status)) === 'answering'
   }
+  /** ADR-0163: requests that were answered or withdrawn: a read that began before that must not bring one back. */
+  const over = new Set()
+  /** ADR-0163: what the answer of this chat waits for; of a chat that was never opened its events or its line in the list say it. */
+  const asking = (id) => {
+    if (!answering(id)) return null
+    const chat = chats.get(id)
+    const want = (!chat.stale && lastTurn(id)?.ask) || chat.asking
+    return want && !over.has(want.id) ? want : null
+  }
   const seen = (id) => shown && document.visibilityState !== 'hidden' && subject()?.on === id
   const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches
   const wide = () => node.clientWidth >= RAIL_PX
@@ -811,7 +1024,10 @@ export function createSideView({
   function tellBadge() {
     const busy = [...chats.keys()].some(answering)
     // WHY: while the view is open its own tabs and session names carry the marks.
-    badge(shown ? {} : { busy, fresh: [...wait].some((id) => chats.has(id) && !answering(id)) })
+    const waits = [...chats.keys()].some(asking)
+    badge(
+      shown ? {} : { busy, waits, fresh: waits || [...wait].some((id) => chats.has(id) && !answering(id)) },
+    )
     if (shown) {
       drawBar()
       if (wide()) drawRail()
@@ -1010,14 +1226,19 @@ export function createSideView({
                 el('span', { class: 'c-state-word' }, state.word),
               ),
             elsewhere() &&
-              el('span', { class: 'c-fresh', role: 'img', 'aria-label': t.unread, title: t.unread }),
+              (elsewhere() === 'needs'
+                ? el('span', { class: 'c-needs', role: 'img', 'aria-label': t.needsYou, title: t.needsYou })
+                : el('span', { class: 'c-fresh', role: 'img', 'aria-label': t.unread, title: t.unread })),
             el('span', { class: 'c-chev', 'aria-hidden': 'true' }, icon('chevDown', 12)),
           ),
       ),
     )
   }
-  const elsewhere = () =>
-    [...wait].some((id) => chats.has(id) && keyOf(chats.get(id).session) !== at && !answering(id))
+  const elsewhere = () => {
+    const away = [...chats.values()].filter((c) => keyOf(c.session) !== at).map((c) => c.id)
+    if (away.some(asking)) return 'needs'
+    return away.some((id) => wait.has(id) && !answering(id)) ? 'fresh' : ''
+  }
 
   function drawOffer() {
     const next = offer && !trouble ? offer : null
@@ -1065,7 +1286,8 @@ export function createSideView({
       const s = slotOf(id)
       const busy = s.sending || answering(id)
       const fresh = !busy && wait.has(id) && sub.on !== id
-      const state = busy ? t.answering : fresh ? t.unread : ''
+      const needs = Boolean(asking(id))
+      const state = needs ? t.needsYou : busy ? t.answering : fresh ? t.unread : ''
       const alone = sub.tabs.length === 1 && isDraft(id)
       return el(
         'div',
@@ -1087,7 +1309,8 @@ export function createSideView({
         el(
           'span',
           { class: 'c-tab-end' },
-          state && el('span', { class: busy ? 'c-spin' : 'c-fresh', 'aria-hidden': 'true' }),
+          state &&
+            el('span', { class: needs ? 'c-needs' : busy ? 'c-spin' : 'c-fresh', 'aria-hidden': 'true' }),
           el(
             'button',
             {
@@ -1145,6 +1368,8 @@ export function createSideView({
     const n = box.scrollWidth - box.clientWidth > 1 ? String(box.childElementCount) : ''
     if (count.textContent !== n) count.textContent = n
     count.hidden = !n
+    // WHY: ADR-0163: a tab that waits for the user can be one there is no room for.
+    count.classList.toggle('needs', Boolean(subject()?.tabs.some((id) => asking(id))))
     const all = strip.querySelector('[data-all]')
     if (all && count.parentNode !== all) all.append(count)
   }
@@ -1167,10 +1392,12 @@ export function createSideView({
       const left = Math.max(0, Math.min(EDGE_PX, box.clientWidth - on.offsetWidth - right))
       const to = Math.max(0, Math.min(Math.max(box.scrollLeft, least), on.offsetLeft - left))
       const k = atOnce ? 1 : Math.min(1, (performance.now() - start) / MOVE_MS)
-      const grows = on.getAnimations().length > 0
+      // WHY: a panel that is just opening can start these moves late, all tabs at once; the end is known only after them.
+      const grows = [...box.children].some((x) => x.getAnimations().length > 0)
       box.scrollLeft = grows ? to : from + (to - from) * (1 - (1 - k) ** 3)
       drawEdges()
-      if (performance.now() < followUntil && !atOnce) requestAnimationFrame(step)
+      const more = performance.now() < followUntil || (grows && performance.now() - start < FOLLOW_MS)
+      if (more && !atOnce) requestAnimationFrame(step)
       else {
         box.scrollLeft = to
         drawEdges()
@@ -1188,17 +1415,369 @@ export function createSideView({
     const q = el('div', { class: 'c-q' })
     const by = el('div', { class: 'c-by' })
     const line = el('div', { class: 'c-line' })
+    const steps = el('div', { class: 'c-steps', hidden: true })
     const answer = el('div', { class: 'msg assistant c-a' })
+    const want = el('div', { class: 'c-want' })
     const tail = el('div', { class: 'c-tail' })
     return {
-      node: el('div', { class: 'c-turn' }, q, el('div', { class: 'c-reply' }, by, line, answer, tail)),
+      node: el(
+        'div',
+        { class: 'c-turn' },
+        q,
+        el('div', { class: 'c-reply' }, by, line, steps, answer, want, tail),
+      ),
       q,
       by,
       line,
+      steps,
       answer,
+      want,
       tail,
       blocks: [],
+      rows: new Map(),
     }
+  }
+
+  const stepWords = (x) => {
+    const { does, tool } = stepDoes(x)
+    // WHY: a command can come with words of its own for what it does, which need no "Run" before them.
+    const told = does === 'run' && x.input && !x.input.includes(x.title.replace(/… \[cut\]$/, ''))
+    const word = told ? '' : fill(t.does[does], { tool })
+    return {
+      does: told ? 'run told' : does,
+      icon: STEP_ICONS[does],
+      word,
+      // WHY: a line cut at its end would show where a file is and never which one.
+      title:
+        x.title === x.tool
+          ? ''
+          : does === 'read' || does === 'change'
+            ? x.title.replace(/^.*\/(?=[^/]+\/[^/]+$)/, '')
+            : x.title,
+    }
+  }
+  /** ADR-0163: one step in one line; a click shows what it was given and what came of it. It holds text from anywhere, so only as text. */
+  function stepRow(v) {
+    const r = { open: false }
+    r.go = el('button', {
+      class: 'c-step',
+      type: 'button',
+      'aria-expanded': 'false',
+      onclick: () => {
+        r.open = !r.open
+        holdStill()
+        r.go.setAttribute('aria-expanded', String(r.open))
+        if (!r.fold) {
+          r.fold = el('div', { class: 'k-fold' }, el('div', { class: 'k-fold-in' }))
+          r.in.append(r.fold)
+          // WHY: a box that opens needs one state to open from.
+          void r.fold.offsetHeight
+        }
+        if (r.open) putDetail(r)
+        r.fold.inert = !r.open
+        r.fold.classList.toggle('open', r.open)
+      },
+    })
+    r.in = el('div', { class: 'k-item-in' }, r.go)
+    r.node = el('div', { class: 'k-item' }, r.in)
+    if (v.drawn) {
+      r.node.classList.add('came')
+      // WHY: a thread that is shown again would play it again.
+      r.node.addEventListener('animationend', () => r.node.classList.remove('came'))
+    }
+    return r
+  }
+  function putDetail(r) {
+    const { kind, title, input: given, result } = r.step
+    const part = (name, text) =>
+      text && el('pre', { class: 'c-step-text', role: 'group', 'aria-label': name, tabindex: '0' }, text)
+    const now = JSON.stringify([given, result, title])
+    if (r.detail === now) return
+    r.detail = now
+    r.fold.firstChild.replaceChildren(
+      el(
+        'div',
+        { class: `c-step-more${kind === 'note' ? ' note' : ''}` },
+        part(t.stepInput, given || title),
+        part(t.stepResult, result),
+      ),
+    )
+  }
+  function putStep(r, x, growing) {
+    // WHY: what was running when the answer was stopped has not come to an end anybody saw.
+    const status = !growing && x.status === 'running' ? 'stopped' : x.status
+    const now = JSON.stringify([x, status])
+    if (r.now === now) return
+    r.now = now
+    r.step = x
+    const { does, icon: name, word, title } = stepWords(x)
+    const said = { failed: t.stepFailed, denied: t.stepDenied, stopped: t.stepStopped }[status]
+    r.go.className = `c-step ${does} ${status}`
+    r.go.title = `${word} ${x.title}`.trim()
+    r.go.replaceChildren(
+      ...[
+        icon(name, 12),
+        word && el('span', { class: 'c-step-word' }, word),
+        el('span', { class: 'c-step-title' }, title),
+        said && el('span', { class: 'c-step-said' }, said),
+        status === 'running' && el('span', { class: 'c-step-now', role: 'img', 'aria-label': t.stepRunning }),
+      ].filter(Boolean),
+    )
+    if (r.open) putDetail(r)
+  }
+  /**
+   * ADR-0163: what the answer did. While it works the last steps stand open; afterwards one line stands for all of them,
+   * with what went wrong below it. The line has the place and the height of the one that says it is being read.
+   */
+  function putSteps(s, v, turn, growing, waits) {
+    const steps = turn.steps ?? []
+    v.steps.hidden = !steps.length
+    if (!steps.length) return
+    if (!v.head) {
+      v.head = el('button', {
+        class: 'c-steps-head',
+        type: 'button',
+        onclick: () => {
+          v.open = !v.open
+          holdStill()
+          drawThread()
+        },
+      })
+      v.list = el('div', { class: 'c-steps-list' })
+      v.left = el('p', { class: 'c-note', hidden: true })
+      v.steps.replaceChildren(v.head, v.left, v.list)
+    }
+    const did = steps.filter((x) => x.kind !== 'note')
+    const bad = did.filter((x) => x.status === 'failed' || x.status === 'denied')
+    // WHY: rows that fold away above what someone reads would move it, so they stay until the end is in sight again.
+    v.keeps = growing || Boolean(v.keeps && !s.stick)
+    const open = new Set(
+      v.open
+        ? steps
+        : [
+            ...(v.keeps
+              ? steps.filter((x, i) => i >= steps.length - LIVE_STEPS || v.rows.get(x.id)?.open)
+              : []),
+            ...bad.slice(-BAD_STEPS),
+            // WHY: what was cut off half way is what someone has to look at.
+            ...(growing ? [] : did.filter((x) => x.status === 'running')),
+          ],
+    )
+    const n = did.length + (turn.stepsLeftOut ?? 0)
+    const failed = bad.filter((x) => x.status === 'failed').length
+    const more = open.size < steps.length || v.open
+    const words = [
+      waits ? t.needsYou : growing ? t.stepsNow : n === 1 ? t.step : fill(t.steps, { n }),
+      growing && more && fill(t.stepsMore, { n }),
+      !growing && failed && fill(t.stepsFailed, { n: failed }),
+      !growing && bad.length > failed && fill(t.stepsDenied, { n: bad.length - failed }),
+    ].filter(Boolean)
+    const head = words.join(' · ')
+    if (v.headText !== `${head} ${more}`) {
+      v.headText = `${head} ${more}`
+      v.head.replaceChildren(
+        el('span', null, head),
+        ...(more ? [el('span', { class: 'c-steps-chev', 'aria-hidden': 'true' }, icon('chevDown', 11))] : []),
+      )
+    }
+    v.head.disabled = !more
+    v.head.classList.toggle('wait', growing && !waits)
+    v.head.setAttribute('aria-expanded', String(Boolean(v.open)))
+    v.left.hidden = !v.open || !turn.stepsLeftOut
+    if (!v.left.hidden) v.left.textContent = fill(t.stepsLeftOut, { n: turn.stepsLeftOut })
+    const known = new Set(steps.map((x) => x.id))
+    for (const [id, r] of v.rows)
+      if (!known.has(id)) {
+        r.node.remove()
+        v.rows.delete(id)
+      }
+    let place = v.list.firstChild
+    for (const x of steps) {
+      let r = v.rows.get(x.id)
+      // WHY: a chat can hold thousands of steps; one that was never looked at is not on the page.
+      if (!r && !open.has(x)) continue
+      if (!r) {
+        r = stepRow(v)
+        v.rows.set(x.id, r)
+      }
+      putStep(r, x, growing)
+      r.node.classList.toggle('gone', !open.has(x))
+      r.node.inert = !open.has(x)
+      if (r.node === place) place = place.nextSibling
+      else v.list.insertBefore(r.node, place)
+    }
+  }
+
+  /** ADR-0163: what the answer waits for, at the end of it. The card is made once, so what was picked or typed in it stays. */
+  function putWant(s, v, turn, want) {
+    const gone = !want && s.wantGone === turn.id
+    const now = want ? want.id : gone ? 'gone' : ''
+    if ((v.wants ?? '') === now) return
+    v.wants = now
+    // WHY: the button the user pressed goes with the card; what they do next is in the box.
+    if (v.want.contains(document.activeElement)) input.focus({ preventScroll: true })
+    const next = want ? wantCard(s, turn, want) : gone ? el('p', { class: 'c-note' }, t.askGone) : null
+    grow(v.want, v.drawn, () => v.want.replaceChildren(...(next ? [next] : [])), { empties: !next })
+  }
+  function wantCard(s, turn, want) {
+    const id = `want-${++seq}`
+    const questions = want.kind === 'question' ? (want.questions ?? []) : []
+    const { does, tool } = stepDoes(want)
+    const bad = el('p', { class: 'c-note warn', role: 'alert', hidden: true })
+    let going = false
+    // WHY: what stands on the card while an answer is on its way is that answer. The buttons keep the focus.
+    const hold = (on) => {
+      card.classList.toggle('going', on)
+      for (const b of card.querySelectorAll('button'))
+        if (on) b.setAttribute('aria-disabled', 'true')
+        else b.removeAttribute('aria-disabled')
+      for (const x of card.querySelectorAll('input')) x.readOnly = on
+    }
+    const reply = async (allow, answers) => {
+      if (going) return
+      going = true
+      hold(true)
+      const got = await ask('reply', {
+        chat: s.id,
+        turn: turn.id,
+        ask: want.id,
+        allow,
+        ...(answers ? { answers } : {}),
+      })
+      if (got.ok || got.code === 'ask-gone') {
+        const taken = got.ok && got.taken !== false
+        over.add(want.id)
+        if (chats.has(s.id)) chats.get(s.id).asking = null
+        s.wantGone = taken ? '' : turn.id
+        if (!taken) void load(s.id)
+        told()
+        return
+      }
+      going = false
+      hold(false)
+      bad.textContent = got.code === 'lost' ? t.askUnsure : `${t.askFailed}${sayWhy(got, turn.account)}`
+      bad.hidden = false
+      // WHY: an answer whose reply was lost can have been taken; what sideby has says so.
+      void load(s.id)
+    }
+    const button = (label, onclick, main = false) =>
+      el('button', { class: `btn btn-sm${main ? ' btn-primary' : ''}`, type: 'button', onclick }, label)
+    const what = want.input || want.title
+    const body = questions.length
+      ? askQuestions(questions, reply, button)
+      : [
+          want.input &&
+            want.title &&
+            !want.input.includes(want.title) &&
+            el('p', { class: 'c-want-say' }, want.title),
+          el('pre', { class: 'c-want-what', tabindex: '0' }, what),
+          want.cut && el('p', { class: 'c-note warn' }, t.askCut),
+          want.reason && el('p', { class: 'c-note' }, want.reason),
+          bad,
+          el(
+            'div',
+            { class: 'c-want-acts' },
+            button(t.allow, () => void reply(true), true),
+            button(t.deny, () => void reply(false)),
+          ),
+        ]
+    const card = el(
+      'div',
+      { class: 'c-want-card', role: 'group', 'aria-labelledby': id },
+      el('div', { class: 'c-want-title', id }, fill(t.asks[questions.length ? 'question' : does], { tool })),
+      ...body.filter(Boolean),
+      questions.length > 0 && bad,
+    )
+    return card
+  }
+  /** ADR-0163: one question with one answer is answered by the click on it; anything more is answered together. */
+  function askQuestions(questions, reply, button) {
+    const picks = questions.map(() => new Set())
+    const texts = []
+    const at = questions.length === 1 && !questions[0].multiSelect
+    const typed = (i) => texts[i].value.trim()
+    // WHY: by id: two questions, or two options, can read the same once they were cleaned to be shown.
+    const said = (i) => (typed(i) ? { text: typed(i) } : picks[i].size ? { options: [...picks[i]] } : null)
+    const send = () => {
+      if (questions.every((_, i) => said(i)))
+        void reply(true, Object.fromEntries(questions.map((q, i) => [q.id, said(i)])))
+    }
+    const done = button(t.askAnswer, send, true)
+    const look = () => {
+      done.disabled = !questions.every((_, i) => said(i))
+    }
+    const asked = questions.map((q, i) => {
+      const drawPicks = () => {
+        options.forEach((b, n) => {
+          b.setAttribute('aria-pressed', String(picks[i].has(q.options[n].id)))
+        })
+        look()
+      }
+      const options = (q.options ?? []).map((x) =>
+        el(
+          'button',
+          {
+            class: 'c-option',
+            type: 'button',
+            'aria-pressed': 'false',
+            onclick: (ev) => {
+              if (ev.currentTarget.getAttribute('aria-disabled')) return
+              if (at) return void reply(true, { [q.id]: { options: [x.id] } })
+              // WHY: what is on the screen is what is sent: a pick and own words are never both there.
+              texts[i].value = ''
+              const on = picks[i].has(x.id)
+              if (!q.multiSelect) picks[i].clear()
+              if (on) picks[i].delete(x.id)
+              else picks[i].add(x.id)
+              drawPicks()
+            },
+          },
+          el('span', null, x.label),
+          x.description && el('span', { class: 'c-option-why' }, x.description),
+        ),
+      )
+      texts[i] = el('input', {
+        class: 'c-want-text',
+        type: 'text',
+        placeholder: t.askOther,
+        'aria-label': `${t.askOther}: ${q.question}`,
+        oninput: () => {
+          if (typed(i)) picks[i].clear()
+          drawPicks()
+        },
+        onkeydown: (ev) => {
+          if (ev.key !== 'Enter' || ev.isComposing || ev.keyCode === 229) return
+          ev.preventDefault()
+          send()
+        },
+      })
+      return el(
+        'div',
+        { class: 'c-want-q', role: 'group', 'aria-label': q.question },
+        el('p', { class: 'c-want-say' }, q.question),
+        el('div', { class: 'c-options' }, options),
+        texts[i],
+      )
+    })
+    look()
+    return [
+      ...asked,
+      el(
+        'div',
+        { class: 'c-want-acts' },
+        done,
+        button(t.askSkip, () => void reply(false)),
+      ),
+    ]
+  }
+  /** ADR-0163: something began or stopped waiting for the user: every place that says so. */
+  function told() {
+    tellBadge()
+    if (!shown) return
+    drawStrip()
+    drawThread()
+    if (open?.kind === 'chats') redrawChats()
+    if (open?.kind === 'subjects') redraw(sessionLists())
   }
 
   function putAnswer(v, text, growing) {
@@ -1474,11 +2053,16 @@ export function createSideView({
         ),
       ),
     )
-    const line = lineOf(turn, phase)
+    const want = growing && turn.ask && !over.has(turn.ask.id) ? turn.ask : null
+    const line = turn.steps?.length ? '' : want ? t.needsYou : lineOf(turn, phase)
     v.line.hidden = !line
     if (v.line.textContent !== line) v.line.textContent = line
-    v.line.classList.toggle('wait', phase === 'reading' || phase === 'slow')
+    v.line.classList.toggle('wait', !want && (phase === 'reading' || phase === 'slow'))
+    putSteps(s, v, turn, growing, Boolean(want))
     putAnswer(v, turn.answer ?? '', phase === 'streaming')
+    putWant(s, v, turn, want)
+    v.drawn = true
+    const did = turn.steps?.some((x) => x.kind !== 'note')
     const copied = s.copied === turn.id
     const copy =
       turn.answer &&
@@ -1498,15 +2082,25 @@ export function createSideView({
           el('div', { class: 'c-note', key: 'from' }, turn.read === 'whole' ? t.fromWhole : t.fromPart),
         !growing &&
           turn.answer &&
+          turn.toolsWhy === 'folder-gone' &&
+          el('div', { class: 'c-note', key: 'folder' }, t.folderGone),
+        !growing &&
+          turn.answer &&
           turn.unseen?.length > 0 &&
           el('div', { class: 'c-note', key: 'unseen' }, fill(t.unseen, { names: turn.unseen.join(', ') })),
         !growing &&
           turn.answer &&
           turn.cut?.length > 0 &&
           el('div', { class: 'c-note', key: 'cut' }, fill(t.cutFiles, { names: turn.cut.join(', ') })),
-        phase === 'stopped' && el('div', { class: 'c-note', key: 'stopped' }, t.stopped),
+        phase === 'stopped' &&
+          el(
+            'div',
+            { class: 'c-note', key: 'stopped' },
+            did ? `${t.stopped}${t.fullStop.slice(1)}${t.doneStays}` : t.stopped,
+          ),
+        phase === 'failed' && did && el('div', { class: 'c-note', key: 'stays' }, t.doneStays),
         phase === 'failed' &&
-          (isLast || turn.answer) &&
+          (isLast || turn.answer || did) &&
           errorCard(s, {
             code: turn.error?.choice ? 'who-changed' : turn.error?.code,
             message: turn.error?.message,
@@ -1543,11 +2137,27 @@ export function createSideView({
   }
 
   const boxEmpty = (s) => !s.draft.trim() && !s.quotes.length && !s.files.length && !s.shooting
-  /** WHY: an example is a whole question of its own; beside words or files it could only replace or leave them out. */
-  function drawExamples(s) {
-    for (const b of s.empty?.querySelectorAll('.c-example') ?? []) b.disabled = !boxEmpty(s)
+  /** ADR-0163: what is promised here is what the one who would answer can do. */
+  const canLook = () => Boolean(answerer(current())?.tools)
+  const emptyWords = () => {
+    const works = stateOf(subject().session).tone === 'working'
+    return canLook() ? (works ? t.emptyTools : t.emptyToolsIdle) : works ? t.emptyText : t.emptyIdle
   }
-  const emptyWords = () => (stateOf(subject().session).tone === 'working' ? t.emptyText : t.emptyIdle)
+  /** WHY: an example is a whole question of its own; beside words or files it could only replace or leave them out. */
+  function drawEmpty(s) {
+    if (!s.empty) return
+    const examples = [...s.empty.querySelectorAll('.c-example')]
+    for (const b of examples) b.disabled = !boxEmpty(s)
+    const words = emptyWords()
+    if (s.empty._says === words) return
+    const text = s.empty.querySelector('.c-empty-text')
+    // WHY: who answers is known a moment after the view opened, and what it can do takes more lines to say.
+    grow(text, s.empty.isConnected && Boolean(s.empty._says), () => {
+      text.textContent = words
+    })
+    s.empty._says = words
+    examples[1].textContent = canLook() ? t.exampleLook : t.example2
+  }
   function empty() {
     return el(
       'div',
@@ -1564,8 +2174,8 @@ export function createSideView({
               class: 'c-example',
               key: q,
               type: 'button',
-              onclick: () => {
-                if (boxEmpty(current())) void send(current().id, { question: q })
+              onclick: (ev) => {
+                if (boxEmpty(current())) void send(current().id, { question: ev.currentTarget.textContent })
               },
             },
             q,
@@ -1626,11 +2236,14 @@ export function createSideView({
     const all = chat?.turns ?? []
     // WHY: a question asked again takes the place of the one that got no answer, instead of standing there twice.
     const list = all.filter(
-      (x, i) => x.status !== 'failed' || x.answer || !all[i + 1] || !sameAsk(all[i + 1], x),
+      // WHY: ADR-0163: what it did stays in sight, since it may have changed something.
+      (x, i) =>
+        x.status !== 'failed' || x.answer || x.steps?.length || !all[i + 1] || !sameAsk(all[i + 1], x),
     )
     if (s.sending) {
       const last = list.at(-1)
-      if (last?.status === 'failed' && !last.answer && sameAsk(last, s.sending)) list.pop()
+      if (last?.status === 'failed' && !last.answer && !last.steps?.length && sameAsk(last, s.sending))
+        list.pop()
       list.push({ ...s.sending, id: 'sending', status: 'answering', sending: true })
     }
     s.box ??= el('div', { class: 'c-turns' })
@@ -1654,9 +2267,8 @@ export function createSideView({
     const reads = !list.length && !s.error && !isDraft(s.id) && !chat?.turns
     if (!list.length && !s.error && !reads) {
       s.empty ??= empty()
-      drawExamples(s)
-      s.empty.querySelector('.c-empty-text').textContent = emptyWords()
       nodes.push(s.empty)
+      drawEmpty(s)
     }
     if (nodes.length !== s.box.childNodes.length || nodes.some((n, i) => s.box.childNodes[i] !== n))
       s.box.replaceChildren(...nodes)
@@ -1666,12 +2278,34 @@ export function createSideView({
       const top = thread.scrollTop
       thread._of = s
       thread.replaceChildren(s.box)
+      sized?.disconnect()
+      sized?.observe(s.box)
       thread.scrollTop = s.stick ? thread.scrollHeight : (s.top ?? 0)
       if (old) crossFade(old, top, parting)
-    } else if (s.stick) toEnd(false)
+    } else if (s.stick && !s.still) toEnd(false)
     newest.classList.toggle('on', !s.stick)
     watch(s)
     look(s.id)
+  }
+
+  /** WHY: ADR-0163: a step or a card grows after it was drawn, and the end stays in sight on every frame of it. */
+  const sized =
+    typeof ResizeObserver === 'function'
+      ? new ResizeObserver(() => {
+          if (thread._of?.stick && !thread._of.still) thread.scrollTop = thread.scrollHeight
+        })
+      : null
+  /** WHY: ADR-0163: what the user opens grows below their click; going to the end would take the line they clicked away. */
+  function holdStill() {
+    const s = thread._of
+    if (!s) return
+    clearTimeout(s.still)
+    s.still = setTimeout(() => {
+      s.still = null
+      if (thread._of !== s) return
+      s.stick = thread.scrollHeight - thread.scrollTop - thread.clientHeight < END_PX
+      newest.classList.toggle('on', !s.stick)
+    }, MOVE_MS + 60)
   }
 
   let parting = false
@@ -2235,7 +2869,8 @@ export function createSideView({
     const from = moves && !calm() ? box.getBoundingClientRect().height : null
     box._move?.cancel()
     box.inert = false
-    const size = (n) => ({ height: `${n}px`, overflow: 'clip' })
+    // WHY: a card that comes while another still opens can start below the gap above it, and no height is negative.
+    const size = (n) => ({ height: `${Math.max(0, n)}px`, overflow: 'clip' })
     if (card?.empties && from) {
       const move = box.animate([size(from), { ...size(0), opacity: 0 }], {
         duration: MOVE_MS,
@@ -2606,7 +3241,7 @@ export function createSideView({
     drawGive()
     drawQuotes(s)
     drawFiles()
-    drawExamples(s)
+    drawEmpty(s)
     if (input._of !== s) {
       input._of = s
       input.value = s.draft
@@ -2913,18 +3548,39 @@ export function createSideView({
     return held?.turn === turn ? held : { turn, n: 0, whole: true }
   }
 
-  function put(turn, ev) {
+  function put(turn, ev, late = false) {
     const place = placeOf(ev.chat, turn.id)
     const whole = place.whole && ev.n === place.n + 1
+    if (ev.type === 'step' || ev.type === 'ask') {
+      if (ev.type === 'step') Object.assign(turn, withStep(turn, ev, late))
+      else {
+        if (turn.ask && turn.ask.id !== ev.ask?.id) over.add(turn.ask.id)
+        turn.ask = ev.ask ?? undefined
+      }
+      // WHY: a step can stand in the row of the pieces or beside it; only one in the row can say that another was lost.
+      if (ev.n !== undefined) places.set(ev.chat, { turn: turn.id, n: ev.n, whole })
+      return true
+    }
     if (ev.end && !whole) return false
     const { answer, missed } = applySideProgress(turn.answer ?? '', ev.at, ev.text)
     if (missed || (ev.end && ev.end.length !== answer.length)) return false
     turn.answer = answer
     places.set(ev.chat, { turn: turn.id, n: ev.n, whole })
-    if (ev.end) Object.assign(turn, ev.end, { answer })
+    if (ev.end) {
+      Object.assign(turn, ev.end, { answer })
+      delete turn.ask
+    }
     return true
   }
   function progress(ev) {
+    if (ev.type === 'ask' && chats.has(ev.chat)) {
+      chats.get(ev.chat).asking = ev.ask
+      if (ev.ask && shown) live.textContent = `${t.needsYou}: ${nameOf(ev.chat)}`
+    }
+    takePiece(ev)
+    if (ev.type === 'ask') told()
+  }
+  function takePiece(ev) {
     const turn = lastTurn(ev.chat)
     if (turn?.id !== ev.turn || early.has(ev.chat) || !put(turn, ev)) {
       if (!early.has(ev.chat)) early.set(ev.chat, [])
@@ -2979,6 +3635,7 @@ export function createSideView({
     }
     misses.delete(id)
     if (chat.status === 'stopped') wait.delete(id)
+    chat.asking = null
     if (seen(id)) live.textContent = chat.status === 'done' ? t.unread : ''
     if (chat.status === 'failed') void readAnswerers(chat.session)
     look(id)
@@ -3044,6 +3701,15 @@ export function createSideView({
     // WHY: what sideby saved is a moment behind the events, so what follows it cannot be told from here.
     if (last?.status === 'answering' && !was.turns?.includes(last))
       places.set(id, { ...placeOf(id, last.id), whole: false })
+    if (last?.status === 'answering') {
+      const read = now.turns?.at(-1)
+      const held = was.turns?.find((x) => x.id === last.id)?.ask
+      // WHY: ADR-0163: with events, a request that came while this was read is only held here; without them, only the read knows.
+      const asks = [read?.id === last.id && read.ask, events !== false && held]
+      // WHY: a read from before an answered request must not hide the one that came after it.
+      last.ask = asks.find((x) => x && !over.has(x.id))
+    } else if (last) delete last.ask
+    chat.asking = last?.ask
     chat.status = last?.status
     chats.set(id, chat)
     s.events = events
@@ -3052,7 +3718,7 @@ export function createSideView({
     const pieces = early.get(id)
     early.delete(id)
     if (last?.status === 'answering' && pieces) {
-      const from = pieces.findIndex((ev) => ev.turn === last.id && !put(last, ev))
+      const from = pieces.findIndex((ev) => ev.turn === last.id && !put(last, ev, true))
       if (from >= 0) early.set(id, pieces.slice(from))
       chat.status = last.status
     }
@@ -3184,7 +3850,8 @@ export function createSideView({
         continue
       }
       const stale = Boolean(held) && (count !== c.questions || status !== c.status)
-      chats.set(c.id, { ...was, ...c, stale, ...keptNewer(was, c) })
+      // WHY: ADR-0163: a line of the list names a request only while there is one.
+      chats.set(c.id, { ...was, asking: null, ...c, stale, ...keptNewer(was, c) })
     }
   }
   const chatsOf = (key) =>
@@ -3455,11 +4122,13 @@ export function createSideView({
   const about = (row) =>
     [...chats.values()].flatMap((c) => (isRowOf(row, c.session) || row === c.session ? [c.id] : []))
   const mark = (session, busy) => {
+    if (about(session).some(asking))
+      return el('span', { class: 'c-needs', role: 'img', 'aria-label': t.needsYou, title: t.needsYou })
     if (about(session).some(answering))
       return el('span', { class: 'c-spin', role: 'img', 'aria-label': t.answering })
     return busy && el('span', { class: 'status-dot working', role: 'img', 'aria-label': t.working })
   }
-  const news = (session) => about(session).some((id) => wait.has(id) && !answering(id))
+  const news = (session) => about(session).some((id) => asking(id) || (wait.has(id) && !answering(id)))
   const titleOf = (session, title) =>
     el(
       'span',
@@ -3571,13 +4240,15 @@ export function createSideView({
               el(
                 'span',
                 { class: 'c-item-side' },
-                answering(c.id)
-                  ? t.answering
-                  : c.kept && !c.kept.taken
-                    ? t.giveMark
-                    : isOpen
-                      ? t.openMark
-                      : whenLabel(c.updatedAt),
+                asking(c.id)
+                  ? t.needsYou
+                  : answering(c.id)
+                    ? t.answering
+                    : c.kept && !c.kept.taken
+                      ? t.giveMark
+                      : isOpen
+                        ? t.openMark
+                        : whenLabel(c.updatedAt),
               ),
             ),
             iconButton('trash', `${t.remove}: ${c.title}`, () => askRemove(removing === c.id ? '' : c.id)),
@@ -3742,6 +4413,11 @@ export function createSideView({
           a.canAnswer &&
             blind(s, a) &&
             el('span', { class: 'c-item-why' }, fill(t.blind, { tool: familyName(a.family) })),
+          a.canAnswer &&
+            own(a) &&
+            a.tools === false &&
+            !got.toolsWhy &&
+            el('span', { class: 'c-item-why' }, t.recordOnly),
         ),
         a.canAnswer &&
           a.usedPercent !== undefined &&
@@ -3785,9 +4461,23 @@ export function createSideView({
         { class: 'c-picks', role: 'radiogroup', 'aria-label': t.who, key: 'list' },
         follow,
         all.filter(own).map(row),
+        got?.toolsWhy === 'folder-gone' &&
+          el('p', { class: 'c-none c-kept-note', key: 'folder' }, t.folderGone),
+        // WHY: ADR-0163: it holds for every account that can use the session's tools, and these are above it.
+        got?.mode &&
+          ACTS[got.mode] &&
+          all.some((a) => a.canAnswer && a.tools) &&
+          el('p', { class: 'c-none c-kept-note', key: 'mode' }, t[ACTS[got.mode]]),
         others.length > 0 && [
           el('div', { class: 'c-list-h', key: 'other' }, t.otherTools),
-          el('p', { class: 'c-none', key: 'note' }, t.otherNote),
+          el(
+            'p',
+            { class: 'c-none', key: 'note' },
+            // WHY: ADR-0163: no other service has tools yet, so it is said once for all of them.
+            others.some((a) => a.tools === false)
+              ? `${t.otherNote}${t.fullStop.slice(1)}${t.recordOnly}${t.fullStop.trim()}`
+              : t.otherNote,
+          ),
           others.map(row),
         ],
       ),

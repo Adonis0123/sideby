@@ -159,6 +159,14 @@ These continue the **Invariants** in `AGENTS.md`, and only hold what no check ca
 ## Side questions
 
 - Run `screencapture` only on the user's click, and write its picture only under `<state>/sidechat/files`.
+- With tools (ADR-0163), sideby itself still writes only under `<state>/sidechat`. What the run changes is what the user asked for.
+- The mode is the strictest one seen since the question was asked, and only a prompt the user typed counts for it. Ask nothing before the Host named a mode sideby knows that is no wider; each turn says it again, and one that names more, or acts first, ends the run.
+- An AI never answers for the user. Where no person can be asked (no terminal, `--json`), the mode is `default` at most and every ask is refused.
+- A yes counts once, for the run that asked, by the time it was given. The first decision stands, and a reply that cannot be read is not "no reply yet".
+- What cannot be shown whole to the user, or told apart in the answer, is a no. Never pass on a rule the Host suggests, only the call itself.
+- Everything the run started ends with it, also when sideby is killed. A process list that cannot be read never means that nothing is left, and a process a list showed gone or replaced is never signalled again.
+- A side run can neither ask nor answer a side question, and stays out of every list and count of sessions.
+- Remove secrets from steps, inputs and results before they are kept or shown.
 
 ## Pending Decision follow-ups
 

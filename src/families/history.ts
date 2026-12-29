@@ -53,7 +53,7 @@ const READERS: ReadonlyMap<string, HistoryReader> = new Map(
       // WHY: ADR-0150: Hosts that cannot leave a run unsaved keep the answer to a side question; it is not a session.
       parse: async (file: HistoryFile, account: Account) => {
         const s = await r.parse(file, account)
-        return isSideRun(s?.cwd) ? undefined : s
+        return isSideRun(s?.cwd, s?.sessionId) ? undefined : s
       },
     },
   ]),

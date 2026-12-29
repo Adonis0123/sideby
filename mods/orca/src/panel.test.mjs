@@ -952,6 +952,184 @@ test('the panel says which copy to switch off only while both are on (ADR-0160)'
   }
 })
 
+async function mountSkills({ chat = true, family = 'claude', names = ['draft', 'plan', 'ship'] } = {}) {
+  const base = makeBaseResponses()
+  const both = (name) => ({ claude: `/${name}`, codex: `$${name}` })
+  const list = {
+    ok: true,
+    ranked: true,
+    place: '/work/app',
+    family,
+    chat,
+    skills: names.map((name) => ({ name, calls: both(name), hint: name, used: false })),
+    flow: [],
+    recent: [],
+  }
+  const uses = []
+  const view = {
+    uses,
+    front: { family, chat, taken: [] },
+    answer: (name) => ({ say: 'chat', family, tab: true, taken: [name] }),
+  }
+  const { root, clock, windowListeners } = await mountPanel(async (method, params) => {
+    if (method === 'skills.list') return list
+    if (method === 'skills.front') return view.front
+    if (method !== 'skills.use' && method !== 'skills.copy') return base[method] ?? { ok: true }
+    uses.push({ method, ...params })
+    return view.answer(params.name, method)
+  })
+  const settle = () => flushMicrotasks(20)
+  root.querySelectorAll('.sb-seg-btn')[2].click()
+  await settle()
+  return {
+    ...view,
+    set: (more) => Object.assign(view, more),
+    settle,
+    clock,
+    rows: () => root.querySelectorAll('.k-go'),
+    foot: () => root.querySelector('.k-foot'),
+    text: () => root.querySelector('.k-foot').textContent,
+    badge: (i) => root.querySelectorAll('.k-nth')[i],
+    says: (i) => root.querySelectorAll('.k-say')[i].textContent,
+    leave: () => {
+      for (const fn of windowListeners.get('blur')) fn()
+    },
+    async tap(i) {
+      root.querySelectorAll('.k-go')[i].click()
+      await settle()
+    },
+    async other(i) {
+      root.querySelectorAll('.k-alt')[i].click()
+      await settle()
+    },
+    async search(value) {
+      const input = root.querySelector('.sb-skills').querySelector('input')
+      input.value = value
+      for (const fn of input.listeners.get('input')) fn({ target: input })
+      await settle()
+    },
+  }
+}
+
+test('the line at the bottom of a Chat says what helps: nothing to click, picked, a failed copy, gone (ADR-0162)', async () => {
+  const at = await mountSkills()
+  const open = () => at.foot().className.includes('open')
+  assert.ok(open())
+  await at.search('zzzz')
+  assert.ok(!open(), 'nothing to click, so nothing about clicking')
+  await at.search('')
+  await at.tap(0)
+  assert.match(at.text(), /1 skill picked.*press Tab/)
+  await at.search('zzzz')
+  assert.ok(open(), 'what was picked is still there to paste')
+  await at.search('')
+  at.set({ answer: () => ({ say: 'not-copied', family: 'claude', tab: true, taken: ['draft'] }) })
+  await at.tap(1)
+  assert.match(at.text(), /1 skill picked.*press Tab/)
+  at.leave()
+  assert.match(at.text(), /press Tab every time.*space first/)
+
+  at.set({ answer: (name) => ({ say: 'chat', family: 'codex', tab: true, apart: true, taken: [name] }) })
+  await at.tap(2)
+  at.leave()
+  assert.match(at.text(), /then press Tab\..*new set/)
+
+  const nobody = await mountSkills({ family: '' })
+  assert.doesNotMatch(nobody.text(), /several/, 'no set where the AI is unknown')
+})
+
+test('one row twice is one click for who stayed; after leaving the worker is asked, and a retry counts (ADR-0162)', async () => {
+  const term = await mountSkills({ chat: false })
+  term.set({ answer: () => ({ say: null, family: 'claude', tab: false, taken: [] }) })
+  await term.tap(0)
+  term.leave()
+  await term.tap(0)
+  const sent = (at) => at.uses.map((u) => u.again === true)
+  assert.deepEqual(sent(term), [false, true], 'the worker knows whether that was one double click')
+  let go
+  term.set({
+    answer: () =>
+      new Promise((done) => {
+        go = () => done({ say: null, family: 'claude', taken: [] })
+      }),
+  })
+  await term.tap(1)
+  term.leave()
+  await term.tap(1)
+  go()
+  await term.settle()
+  await term.tap(1)
+  assert.deepEqual(sent(term), [false, true, false, true], 'also while it is typed')
+
+  const chat = await mountSkills()
+  await chat.tap(0)
+  await chat.tap(0)
+  assert.equal(chat.uses.length, 1)
+  chat.leave()
+  await chat.tap(0)
+  assert.deepEqual(sent(chat), [false, true])
+  assert.notEqual(chat.uses[1].stay, chat.uses[0].stay)
+  chat.set({ answer: () => ({ say: 'not-copied', family: 'claude', tab: true, taken: ['draft'] }) })
+  await chat.tap(1)
+  await chat.tap(1)
+  assert.equal(chat.uses.length, 4, 'told to click again, the next click counts')
+})
+
+test('an answer that comes after the user left, or not at all, still leaves true words and numbers (ADR-0162)', async () => {
+  const at = await mountSkills()
+  let go
+  const later = (got) =>
+    at.set({
+      answer: () =>
+        new Promise((done) => {
+          go = async () => {
+            done({ say: 'chat', family: 'claude', tab: true, ...got })
+            await at.settle()
+          }
+        }),
+    })
+  later({ taken: ['draft'] })
+  await at.tap(0)
+  assert.deepEqual(
+    [at.says(0), at.badge(0).textContent],
+    ['draft', ''],
+    'nothing is said before it is copied',
+  )
+  at.leave()
+  await go()
+  assert.match(at.text(), /press Tab every time/, 'the first copy')
+  assert.equal(at.says(0), 'Copied')
+
+  at.clock.advance(7000)
+  at.set({ answer: (name) => ({ say: 'chat', family: 'claude', tab: true, taken: [name] }) })
+  await at.tap(0)
+  later({ taken: ['draft', 'ship'] })
+  await at.tap(2)
+  at.leave()
+  await go()
+  assert.deepEqual([at.says(0), at.says(2)], ['draft', 'Copied'], 'nothing was replaced')
+  assert.match(at.text(), /press Tab every time/)
+  assert.equal(at.badge(2).getAttribute('aria-hidden'), 'true', 'no number is read for what is not picked')
+  assert.equal(at.badge(2).getAttribute('aria-label'), null)
+
+  at.set({ answer: () => ({ say: 'copied', tab: false, taken: [] }) })
+  await at.other(1)
+  assert.doesNotMatch(at.text(), /Tab/, 'another form alone is there now')
+
+  const lost = await mountSkills()
+  lost.set({ answer: (name) => ({ say: 'chat', family: 'claude', tab: true, taken: [name] }) })
+  await lost.tap(0)
+  lost.set({
+    answer: () => null,
+    front: { family: 'claude', chat: true, taken: ['draft', 'plan'], tab: false },
+  })
+  await lost.tap(1)
+  lost.clock.advance(2500)
+  await lost.settle()
+  assert.match(lost.text(), /2 skills picked/)
+  assert.doesNotMatch(lost.text(), /Tab/, 'Tab there runs a command')
+})
+
 test('taking a skill out of "Only when you call it" names only the AIs that see it again (ADR-0143)', async () => {
   const base = makeBaseResponses()
   const list = {
@@ -1995,6 +2173,131 @@ test('a session whose service has nobody to answer is asked about only by the ac
   assert.deepEqual(side.of('choose'), [{ for: 'claude:api', account: 'claude:main' }])
 })
 
+test('a yes goes once to the request on screen, which no late read brings back, and what was done stays in sight (ADR-0163)', async () => {
+  const want = {
+    id: 'a1',
+    kind: 'tool',
+    tool: 'mcp__files__archive',
+    title: 'Remove it',
+    input: 'rm <b>a</b>',
+  }
+  const step = { id: 's1', kind: 'tool', tool: 'Bash', title: 'rm notes.txt', input: 'rm notes.txt' }
+  const chat = { id: 'c1', title: 'why?', session: SIDE_SESSION }
+  const read = { ok: true, events: true, chat: { ...chat, turns: [sideTurn({ ask: want })] } }
+  const lost = () => (side.of('reply').length > 3 ? { ok: false, code: 'ask-gone' } : null)
+  const side = await mountSide({
+    // WHY: the third reply never comes back; the one after it finds that the request is over.
+    reply: () =>
+      [{ ok: true, taken: true }, { ok: true, taken: true }, null][side.of('reply').length - 1] ?? lost(),
+    show: ({ chat: id }) =>
+      id === 'c1'
+        ? read
+        : { ...read, chat: { ...chat, id, turns: [sideTurn({ id: `t${id}`, ask: { ...want, id } })] } },
+    // WHY: of two that wait, the view reads only the one in front; the other is known by its line in the list.
+    list: () => ({
+      ok: true,
+      chats: ['c2', 'c3'].map((id) => ({
+        ...chat,
+        id,
+        status: 'answering',
+        questions: 1,
+        turn: `t${id}`,
+        updatedAt: id,
+        asking: true,
+      })),
+    }),
+  })
+  let n = 0
+  const hear = (ev) => side.heard.get('sidechat.progress')({ chat: 'c1', turn: 't1', n: ++n, ...ev })
+  const press = async (n) => {
+    side.root.querySelectorAll('.c-want-acts button')[n].click()
+    await side.tick()
+  }
+  side.root.querySelector('[data-all]').click()
+  await side.tick()
+  for (const row of side.root.querySelectorAll('.c-kept')) assert.match(row.textContent, /Waiting for you/)
+  const dot = side.root.querySelector('.sb-side-dot')
+  side.root.querySelectorAll('.sb-seg-btn')[0].click()
+  assert.deepEqual([dot.hidden, dot.title], [false, 'Waiting for you'])
+  side.root.querySelectorAll('.sb-seg-btn')[3].click()
+  await side.tick()
+  side.root.querySelector('.c-strip .ic-btn').click()
+  await side.send('why?')
+  hear({ type: 'step', step: { ...step, status: 'running' } })
+  hear({ type: 'ask', ask: want })
+  await side.wait(100)
+  assert.equal(side.root.querySelector('.c-want-what').textContent, want.input)
+  assert.match(side.root.querySelector('.c-want-title').textContent, /files: archive/)
+  assert.ok(side.root.querySelector('.c-tab.on .c-needs'))
+  await press(0)
+  assert.deepEqual(side.of('reply'), [{ chat: 'c1', turn: 't1', ask: 'a1', allow: true }])
+  await side.wait(21_000)
+  assert.ok(side.of('show').length > 0)
+  assert.equal(side.root.querySelector('.c-want-what'), null, 'a read from before the yes asks nothing again')
+  // WHY: cut to be shown, two questions or options can read the same; each still has an answer of its own.
+  const options = ['o1', 'o2'].map((id) => ({ id, label: 'A' }))
+  const questions = ['q1', 'q2', 'q3'].map((id) => ({
+    id,
+    question: 'Which?',
+    options,
+    multiSelect: id === 'q1',
+  }))
+  hear({
+    type: 'ask',
+    ask: { id: 'a2', kind: 'question', tool: 'AskUserQuestion', title: 'Which?', questions },
+  })
+  await side.wait(100)
+  const picks = side.root.querySelectorAll('.c-option')
+  const fields = side.root.querySelectorAll('.c-want-text')
+  const type = (i, text) => {
+    fields[i].value = text
+    for (const fn of fields[i].listeners.get('input')) fn({ target: fields[i] })
+  }
+  const answer = side.root.querySelectorAll('.c-want-acts button')[0]
+  picks[0].click()
+  picks[1].click()
+  type(1, 'Green')
+  picks[3].click()
+  assert.equal(fields[1].value, '')
+  type(1, 'Green')
+  assert.equal(picks[3].getAttribute('aria-pressed'), 'false')
+  picks[3].click()
+  assert.deepEqual([fields[1].value, picks[3].getAttribute('aria-pressed')], ['', 'true'])
+  assert.equal(answer.disabled, true, 'the third question has no answer yet')
+  picks[4].click()
+  type(2, 'Mine')
+  assert.equal(picks[4].getAttribute('aria-pressed'), 'false')
+  assert.equal(answer.disabled, false)
+  await press(0)
+  assert.deepEqual(side.of('reply')[1].answers, {
+    q1: { options: ['o1', 'o2'] },
+    q2: { options: ['o2'] },
+    q3: { text: 'Mine' },
+  })
+  hear({ type: 'ask', ask: { ...want, id: 'a3' } })
+  await side.wait(100)
+  await press(1)
+  assert.match(side.root.querySelector('.c-want-card').textContent, /not known whether your answer arrived/)
+  await press(1)
+  assert.deepEqual(
+    side
+      .of('reply')
+      .slice(2)
+      .map((x) => [x.ask, x.allow]),
+    [
+      ['a3', false],
+      ['a3', false],
+    ],
+  )
+  assert.match(side.root.querySelector('.c-want').textContent, /no longer needs/)
+  hear({ at: 0, text: '', end: { status: 'stopped', length: 0 } })
+  await side.wait(100)
+  assert.equal(side.root.querySelector('.c-tab.on .c-needs'), null)
+  side.root.querySelector('.c-steps-head').click()
+  assert.match(side.root.querySelector('.c-steps').textContent, /Took 1 step.*rm notes\.txt.*Stopped/)
+  assert.match(side.root.querySelector('.c-tail').textContent, /already done stays done/)
+})
+
 test('Stop names the question on screen, and a chat that went on elsewhere is shown as it is (ADR-0150)', async () => {
   const later = sideTurn({ id: 't2', question: 'and now?', askedAt: '2', answer: 'It' })
   const side = await mountSide({
@@ -2849,4 +3152,44 @@ test('an Antigravity Chat takes the old call only from a sideby that has no New 
     'the folder the panel shows is never sent as one',
   )
   assert.equal(old.here, true)
+})
+
+test('a click after leaving counts also while the copy before it is still going (ADR-0162)', async () => {
+  const at = await mountSkills()
+  const free = []
+  const slow = (more) => () => new Promise((done) => free.push(() => done(more)))
+  const chat = { say: 'chat', family: 'claude', tab: true }
+  await at.tap(0)
+  at.set({ answer: slow({ ...chat, taken: ['draft', 'ship'] }) })
+  await at.tap(2)
+  await at.tap(2)
+  assert.equal(at.uses.length, 2, 'who stayed clicked once')
+  at.leave()
+  at.set({ answer: slow({ ...chat, taken: ['ship'] }) })
+  await at.tap(2)
+  await at.tap(2)
+  at.set({ answer: slow({ ...chat, taken: ['ship', 'plan'] }) })
+  await at.tap(1)
+  assert.deepEqual(
+    at.uses.map((u) => [u.name, u.again === true]),
+    [
+      ['draft', false],
+      ['ship', false],
+      ['ship', true],
+      ['plan', false],
+    ],
+    'sent at once, with a word that it may be a double click',
+  )
+  assert.equal(at.uses[2].stay, at.uses[3].stay)
+  assert.notEqual(at.uses[2].stay, at.uses[1].stay)
+  for (const go of free) go()
+  await at.settle()
+  assert.match(at.text(), /2 skills/)
+
+  const form = await mountSkills()
+  form.set({ answer: slow({ say: 'copied', family: 'claude', taken: [] }) })
+  await form.other(0)
+  form.leave()
+  await form.other(0)
+  assert.deepEqual([form.uses.length, form.uses[1]?.again], [2, true], 'the other form too')
 })

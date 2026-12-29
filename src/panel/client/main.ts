@@ -659,6 +659,9 @@ const ICONS = {
   pause: 'M10 4H6v16h4V4zM18 4h-4v16h4V4z',
   play: 'M6 4l14 8-14 8V4z',
   trash: 'M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v6M14 11v6',
+  // WHY: Lucide "pencil", whose ISC license asks for the name.
+  pencil:
+    'M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497zM15 5l4 4',
 }
 function icon(name, cls = undefined) {
   const svg = document.createElementNS(SVG_NS, 'svg')
@@ -13822,6 +13825,12 @@ function sideTab(ss, chat) {
     // WHY: ADR-0155: the conclusion being written: `{ turns, put, text, rev, now, busy, error }`; `rev`: the kept one the user saw; `drop`: asked whether to delete it.
     keep: null,
     drop: false,
+    // ADR-0163: what the user opened of the steps: ids of turns, and of single steps; `opened` counts the clicks.
+    open: new Set(),
+    opened: 0,
+    // ADR-0163: the answer to what the side chat waits for: `{ ask, picks, own, busy, error }`; `replied`: ids that are over.
+    reply: null,
+    replied: new Set(),
   }
   ss.tabs.push(tab)
   return tab
@@ -14249,12 +14258,19 @@ function sidePiece(tab, p) {
   }
   tab.strange = ''
   const r = applySideProgress(turn.answer || '', p.at, p.text)
+  // WHY: ADR-0163: a cursor of another count stands for all there is, not for what came since.
+  const whole = tab.cursor.split('.')[0] !== p.cursor?.split('.')[0]
   tab.cursor = r.missed ? '' : p.cursor
   if (r.missed) return
   turn.answer = r.answer
   tab.low = Math.min(tab.low, p.at)
+  sideStepsIn(turn, p, whole)
+  const ask = sideAskOf(tab)
+  if (p.ask !== undefined && sideShown(tab))
+    tab.els.said.textContent = ask ? sideWants(ask) + '. ' + t('sc.waits') : ''
   if (p.end) {
     Object.assign(turn, p.end)
+    turn.ask = null
     tab.rev++
     tab.stopping = ''
     if (tab.error?.error.code === 'busy') tab.error = null
@@ -14677,7 +14693,15 @@ function sideRender() {
 function sideStrip(ss) {
   if (!ss.els) return
   const state = (x) =>
-    sideAnswering(x) ? 'busy' : sideLast(x)?.status === 'failed' ? 'failed' : sideUnread(x) ? 'new' : ''
+    sideAskOf(x)
+      ? 'asks'
+      : sideAnswering(x)
+        ? 'busy'
+        : sideLast(x)?.status === 'failed'
+          ? 'failed'
+          : sideUnread(x)
+            ? 'new'
+            : ''
   const named = ss.tabs.map((x) => x.title || x.asking?.question.trim() || t('sc.newTab'))
   const numbers = sideNumbers(named)
   drawIf(
@@ -14688,7 +14712,9 @@ function sideStrip(ss) {
         const title = named[i] + (numbers[i] ? ' · ' + numbers[i] : '')
         const on = x === ss.front
         const st = state(x)
-        const say = st ? t({ busy: 'sc.answering', failed: 'sc.failed', new: 'sc.ready' }[st]) : ''
+        const say = st
+          ? t({ asks: 'sc.waits', busy: 'sc.answering', failed: 'sc.failed', new: 'sc.ready' }[st])
+          : ''
         return h(
           'div',
           { class: 'sc-tab' + (on ? ' is-on' : ''), 'data-enter': x.n },
@@ -14710,9 +14736,11 @@ function sideStrip(ss) {
             },
             st === 'busy'
               ? spinner()
-              : st
-                ? h('span', { class: 'sc-dot' + (st === 'failed' ? ' is-failed' : ''), 'data-tip': say })
-                : null,
+              : st === 'asks'
+                ? sideAsksDot(say)
+                : st
+                  ? h('span', { class: 'sc-dot' + (st === 'failed' ? ' is-failed' : ''), 'data-tip': say })
+                  : null,
             h('span', { class: 'sc-tab-t' }, named[i]),
             numbers[i] ? h('span', { class: 'sc-tab-n' }, '· ' + numbers[i]) : null,
           ),
@@ -14768,7 +14796,16 @@ function sidePut(tab) {
   if (!tab.id || ss.removed.includes(tab.id) || ss.chats.some((c) => c.id === tab.id)) return
   const updatedAt = sideLast(tab)?.askedAt
   const { id, title, kept, keptRev } = tab
-  ss.chats.unshift({ id, title, kept, keptRev, questions: tab.turns.length, updatedAt, isNew: true })
+  ss.chats.unshift({
+    id,
+    title,
+    kept,
+    keptRev,
+    questions: tab.turns.length,
+    updatedAt,
+    isNew: true,
+    asking: Boolean(sideAskOf(tab)),
+  })
 }
 // WHY: The chat stays; only its tab goes. An answer still being written goes on.
 function sideDrop(tab) {
@@ -14929,7 +14966,13 @@ function sidePastRows(ss) {
             h(
               'span',
               { class: 'small muted' },
-              c.kept && !c.kept.taken ? t('sc.giveMark') : c.updatedAt ? whenText(c.updatedAt) : '',
+              c.asking
+                ? t('sc.waits')
+                : c.kept && !c.kept.taken
+                  ? t('sc.giveMark')
+                  : c.updatedAt
+                    ? whenText(c.updatedAt)
+                    : '',
             ),
           ),
           h(
@@ -14986,13 +15029,17 @@ function sideTurns(box) {
         root: h('div', { class: 'sc-turn' }),
         q: h('div', { class: 'hv-msg hv-user sc-q' }),
         now: h('div', { class: 'sc-now' }),
+        head: h('div', { class: 'sc-steps-head' }),
+        steps: h('ul', { class: 'sc-steps' }),
+        rows: new Map(),
         md: h('div', { class: 'hv-text hv-md sc-md' }),
+        ask: h('div', { class: 'sc-ask-box' }),
         foot: h('div', { class: 'sc-foot small muted' }),
         stable: 0,
         count: 0,
         keys: [],
       }
-      add(el.root, [el.q, el.now, el.md, el.foot])
+      add(el.root, [el.q, el.now, h('div', { class: 'sc-did' }, el.head, el.steps), el.md, el.ask, el.foot])
       box.append(el.root)
       els.set(id, el)
       return el
@@ -15003,6 +15050,13 @@ function sideTurns(box) {
           el.root.remove()
           els.delete(id)
         }
+    },
+    // WHY: ADR-0163: a question answered elsewhere can come in above the one that waits here, whose card stands last.
+    sort(ids) {
+      ids.forEach((id, i) => {
+        const { root } = els.get(id)
+        if (box.children[i] !== root) box.insertBefore(root, box.children[i])
+      })
     },
   }
 }
@@ -15138,8 +15192,12 @@ function sideView(tab) {
   )
   // WHY: what is below the answer grows and shrinks; the end of the answer stays in sight while it does.
   new ResizeObserver(() => {
-    if (tab.stick) log.scrollTop = log.scrollHeight
+    if (tab.stick) sideToEnd(tab)
   }).observe(log)
+  // ADR-0163: steps and what is asked grow in after they are drawn; the newest stays in sight while they do.
+  new ResizeObserver(() => {
+    if (tab.stick) sideToEnd(tab)
+  }).observe(list)
   jump.addEventListener('click', () => {
     tab.stick = true
     jump.hidden = true
@@ -15624,6 +15682,13 @@ function sideLight() {
   if (ranges.length) CSS.highlights.set('sc-quote', new Highlight(...ranges))
   else CSS.highlights.delete('sc-quote')
 }
+// ADR-0163: the end of the thread, or, when what it asks is taller than the thread, its first line.
+function sideToEnd(tab) {
+  const { log } = tab.els
+  const card = log.querySelector('.sc-ask')
+  const over = card ? card.getBoundingClientRect().height + 24 - log.clientHeight : 0
+  log.scrollTop = log.scrollHeight - log.clientHeight - Math.max(0, over)
+}
 function sideDraw(tab) {
   if (sc.cur !== tab.ss) return
   if (sideShown(tab)) {
@@ -15634,8 +15699,14 @@ function sideDraw(tab) {
     all.forEach((turn, i) => {
       grew = sideDrawTurn(tab, turn, i === all.length - 1) || grew
     })
+    e.turns.sort(all.map((x) => x.id))
     tab.low = Number.POSITIVE_INFINITY
-    drawIf(e.empty, JSON.stringify([lang, !all.length]), () => (all.length ? [] : sideEmpty(tab)))
+    const can = sideCan(tab)
+    const draw = () =>
+      drawIf(e.empty, JSON.stringify([lang, !all.length, can]), () => (all.length ? [] : sideEmpty(tab, can)))
+    // WHY: who answers can be known, or change, while the text stands there; it then grows by a line.
+    if (all.length || !e.empty._drawn) draw()
+    else sideFold(e.empty, draw)
     e.empty.hidden = all.length > 0
     const ph = t(tab.quotes.length ? 'sc.phQuote' : all.length ? 'sc.phMore' : 'sc.ph')
     if (e.input.placeholder !== ph) e.input.placeholder = ph
@@ -15645,7 +15716,7 @@ function sideDraw(tab) {
     sideNote(tab)
     sideGo(tab)
     sideWhoChip(tab)
-    if (tab.stick) e.log.scrollTop = e.log.scrollHeight
+    if (tab.stick) sideToEnd(tab)
     else if (grew) e.jump.hidden = false
     sideSee(tab)
   }
@@ -15666,8 +15737,8 @@ function sideGo(tab) {
     : !input.value.trim() || sideHeld(tab)
   tab.els.egs?.(input.value.trim())
 }
-function sideEmpty(tab) {
-  const egs = ['sc.eg1', 'sc.eg2', 'sc.eg3'].map((k) => t(k))
+function sideEmpty(tab, can) {
+  const egs = ['sc.eg1', 'sc.eg2', can === 'can' ? 'sc.egLook' : 'sc.eg3'].map((k) => t(k))
   // WHY: an example takes the place of what is typed, so it can be chosen only while no words of the user's stand there.
   const chips = egs.map((eg) =>
     h(
@@ -15691,6 +15762,7 @@ function sideEmpty(tab) {
   return [
     h('h3', null, t('sc.emptyTitle')),
     h('p', { class: 'muted' }, t('sc.emptyText')),
+    can ? h('p', { class: 'muted' }, t(can === 'can' ? 'sc.emptyTools' : 'sc.acts.folder')) : null,
     h('p', { class: 'muted' }, t('sc.emptySent')),
     h('div', { class: 'ask-chips' }, chips),
     h('p', { class: 'small muted' }, t('spage.askHint', { example })),
@@ -15698,6 +15770,7 @@ function sideEmpty(tab) {
 }
 function sideDrawTurn(tab, turn, last) {
   let el = tab.els.turns.get(turn.id)
+  const first = !el
   if (!el) {
     el = tab.els.turns.make(turn.id)
     setKids(
@@ -15719,9 +15792,16 @@ function sideDrawTurn(tab, turn, last) {
         ]
       : [],
   )
-  const grew = sideMd(el, turn.answer || '', last ? tab.low : Number.POSITIVE_INFINITY)
-  const phase = sidePhase(turn, Date.now())
-  const live = phase === 'reading' || phase === 'slow' || phase === 'streaming'
+  const written = sideMd(el, turn.answer || '', last ? tab.low : Number.POSITIVE_INFINITY)
+  const said = sidePhase(turn, Date.now())
+  const live = said === 'reading' || said === 'slow' || said === 'streaming'
+  const ask = last ? sideAskOf(tab) : null
+  const steps = turn.steps || []
+  const busy = steps.some((x) => x.status === 'running') || (steps.length && !turn.answer)
+  // ADR-0163: with a step there it no longer reads the record, however long the first words take.
+  const phase = live && ask ? 'waits' : live && busy ? 'working' : said
+  const did = sideDrawSteps(tab, turn, el, live, first)
+  const grew = sideDrawAsk(tab, ask, el.ask, first) || did || written
   el.root.classList.toggle('is-growing', live)
   if (last) {
     clearTimeout(tab.slow)
@@ -15731,27 +15811,386 @@ function sideDrawTurn(tab, turn, last) {
         Math.max(50, Date.parse(turn.askedAt) + SIDE_SLOW_MS - Date.now() + 20),
       )
   }
-  drawIf(
-    el.foot,
-    JSON.stringify(
-      [
-        lang,
-        phase,
-        last,
-        live && tab.stopping === turn.id,
-        turn.error?.message,
-        turn.account,
-        turn.unseen,
-        turn.cut,
-      ].concat(
-        phase === 'failed'
-          ? [sideChoice(tab)?.a.ref, sideTool(tab, turn), tab.tried, sideNamed(tab, turn)?.fullUntil]
-          : [],
-      ),
+  const key = JSON.stringify(
+    [
+      lang,
+      phase,
+      last,
+      live && tab.stopping === turn.id,
+      turn.error?.message,
+      turn.account,
+      turn.unseen,
+      turn.cut,
+      steps.length,
+      turn.toolsWhy,
+    ].concat(
+      phase === 'failed'
+        ? [sideChoice(tab)?.a.ref, sideTool(tab, turn), tab.tried, sideNamed(tab, turn)?.fullUntil]
+        : [],
     ),
-    () => sideFoot(tab, turn, phase, last),
   )
+  const foot = () => drawIf(el.foot, key, () => sideFoot(tab, turn, phase, last))
+  if (first) foot()
+  else if (el.foot._drawn !== key) sideFold(el.foot, foot)
   return grew
+}
+// ADR-0163: what the picker says of the session's mode; of one it does not know, nothing.
+const SIDE_FREE = new Map([
+  ['bypassPermissions', 'free'],
+  ['auto', 'free'],
+  ['acceptEdits', 'edits'],
+])
+// ADR-0163: `lost`: it would have tools, were the folder of the session still there.
+function sideCan(tab) {
+  const c = sideShownChoice(tab)
+  return c?.a.tools ? 'can' : c && sideLost(tab) ? 'lost' : ''
+}
+function sideLost(tab) {
+  const c = sideChoice(tab)
+  return Boolean(c && c.service === c.source && sideWhos(tab.ss).data.toolsWhy === 'folder-gone')
+}
+// ADR-0163: what the answer being written waits for, unless the user has answered it here.
+function sideAskOf(tab) {
+  const x = sideLast(tab)
+  return x?.status === 'answering' && x.ask && !tab.replied.has(x.ask.id) ? x.ask : null
+}
+function sideStepsIn(turn, p, whole) {
+  if (whole || p.steps || p.stepsLeftOut !== undefined) {
+    const all = whole ? [] : [...(turn.steps || [])]
+    for (const x of p.steps || []) {
+      const i = all.findIndex((y) => y.id === x.id)
+      if (i < 0) all.push(x)
+      else all[i] = x
+    }
+    // WHY: ADR-0163: which steps go and how many went is sideby's to say; with no step named, it keeps none.
+    const at = all.findIndex((x) => x.id === p.oldest)
+    turn.steps = p.oldest || p.steps?.length ? all.slice(Math.max(at, 0)) : []
+    turn.stepsLeftOut = p.stepsLeftOut ?? (whole ? 0 : turn.stepsLeftOut)
+  }
+  if (p.ask !== undefined) turn.ask = p.ask
+}
+const SIDE_ACTS = [
+  ['run', 'terminal', /^(Bash|PowerShell)/],
+  ['read', 'file', /^(Read|NotebookRead)$/],
+  ['change', 'pencil', /^(Edit|MultiEdit|Write|NotebookEdit)$/],
+  ['search', 'search', /^(Grep|Glob|LS)$/],
+  ['web', 'globe', /^Web(Fetch|Search)$/],
+  ['skill', 'tabSkills', /^Skill$/],
+  ['helper', 'bot', /^(Task|Agent)$/],
+  ['plan', 'list', /^(TodoWrite|Task(Create|Update|List|Get)|ExitPlanMode)$/],
+  ['ask', 'messages', /^AskUserQuestion$/],
+]
+/** ADR-0163: what a tool does in plain words; one sideby has no words for goes by its own name, an MCP server's by the server and what is done there. */
+function sideAct(tool = '') {
+  const [kind, ic] = SIDE_ACTS.find(([, , re]) => tool.match(re)) || ['other', 'sliders']
+  const mcp = /^mcp__(.+?)__(.+)$/.exec(tool)
+  // WHY: as it is spelled: two tools whose names differ in a sign only must not look the same when one is allowed.
+  return { kind, ic, name: mcp ? mcp[1] + ': ' + mcp[2] : tool || t('hv.ai') }
+}
+const sideAsksDot = (tip = null) =>
+  h('span', { class: 'sc-asks', 'data-tip': tip, 'aria-hidden': 'true' }, '?')
+const sideWants = (ask) => {
+  const { kind, name } = sideAct(ask.tool)
+  return t('sc.wants.' + (ask.kind === 'question' ? 'ask' : kind), { name })
+}
+const SIDE_STEPS_SHOWN = 4
+// ADR-0163: while it works the newest steps stand there, one line each; after that they fold into one line. What went wrong
+// or was not allowed stays in sight either way. The lines stay the same elements, so only what changed moves.
+function sideDrawSteps(tab, turn, el, live, first) {
+  const all = turn.steps || []
+  const asks = live && Boolean(sideAskOf(tab))
+  const key = JSON.stringify([lang, live, asks, tab.opened, turn.stepsLeftOut])
+  if (el.stepsKey === key && el.stepsAt === turn.steps) return false
+  const more = el.stepsAt !== turn.steps
+  el.stepsAt = turn.steps
+  el.stepsKey = key
+  const n = all.filter((x) => x.kind !== 'note').length + (turn.stepsLeftOut || 0)
+  const single = n < 2 && all.length < 2
+  const open = tab.open.has(turn.id)
+  const odd = (x) => x.status === 'failed' || x.status === 'denied' || (!live && x.status === 'running')
+  const from = live ? all.length - SIDE_STEPS_SHOWN : all.length
+  const shown = open || single || !n ? all : all.filter((x, i) => i >= from || odd(x))
+  const hidden = all.length - shown.length
+  const fold = first ? (_, draw) => draw() : sideFold
+  const flip = (id) => {
+    if (!tab.open.delete(id)) tab.open.add(id)
+    tab.opened++
+    sideDraw(tab)
+  }
+  const words =
+    single || !n || (live && !hidden && !(open && all.length > SIDE_STEPS_SHOWN))
+      ? ''
+      : live
+        ? t(open ? 'sc.stepsLess' : 'sc.stepsMore', { n: hidden })
+        : t(n === 1 ? 'sc.step1' : 'sc.steps', { n })
+  const top = JSON.stringify([words, open, turn.stepsLeftOut])
+  // WHY: a line on its way out gives the focus to the one line that is left for all of them.
+  const held = [...el.rows].some(
+    ([id, li]) => !shown.some((x) => x.id === id) && li.contains(document.activeElement),
+  )
+  if ((el.head._drawn || '') !== (words && top))
+    fold(
+      el.head,
+      () =>
+        drawIf(el.head, words && top, () =>
+          words
+            ? [
+                h(
+                  'button',
+                  {
+                    class: 'sc-step-go sc-steps-all',
+                    type: 'button',
+                    'aria-expanded': String(open),
+                    'data-key': 'sc-steps-' + turn.id,
+                    onclick: () => flip(turn.id),
+                  },
+                  icon('chevron'),
+                  h('span', null, words),
+                ),
+                open && turn.stepsLeftOut
+                  ? h('p', { class: 'small muted sc-step-left' }, t('sc.stepsLeft', { n: turn.stepsLeftOut }))
+                  : null,
+              ]
+            : [],
+        ),
+      { empties: !words },
+    )
+  if (held) el.head.querySelector('button')?.focus()
+  for (const [id, li] of el.rows)
+    if (!shown.some((x) => x.id === id)) {
+      el.rows.delete(id)
+      fold(li, () => li.remove(), { empties: true })
+    }
+  let at = null
+  for (const x of shown) {
+    let li = el.rows.get(x.id)
+    if (!li) {
+      li = h('li', null)
+      el.rows.set(x.id, li)
+      el.steps.insertBefore(li, at ? at.nextSibling : el.steps.firstChild)
+    }
+    at = li
+    const id = turn.id + ' ' + x.id
+    const row = JSON.stringify([lang, x, tab.open.has(id), live, asks])
+    if (li._drawn !== row)
+      fold(li, () => drawIf(li, row, () => sideStep(x, tab.open.has(id), live, asks, id, () => flip(id))))
+  }
+  return more
+}
+function sideStep(x, open, live, asks, id, flip) {
+  if (x.kind === 'note') return [h('p', { class: 'sc-step-note' }, x.title)]
+  const { kind, ic, name } = sideAct(x.tool)
+  const cut = x.status === 'running' && !live
+  const bad = cut ? 'cut' : x.status === 'failed' || x.status === 'denied' ? x.status : ''
+  const runs = x.status === 'running' && live
+  const face = h(
+    'span',
+    { class: 'sc-step-ic', 'aria-hidden': 'true' },
+    runs && !asks ? spinner() : icon(runs ? 'clock' : bad ? 'alert' : ic),
+  )
+  const line = [
+    face,
+    h('span', { class: 'sc-step-w', title: kind === 'other' ? name : null }, t('sc.act.' + kind, { name })),
+    h('span', { class: 'sc-tab-t sc-step-t', title: x.title }, x.title),
+    bad ? h('span', { class: 'sc-step-bad' }, t('sc.step.' + bad)) : null,
+    runs ? h('span', { class: 'sr-only' }, t(asks ? 'sc.waits' : 'sc.working')) : null,
+  ]
+  const cls = 'sc-step-go' + (bad ? ' is-bad' : '')
+  if (!x.input && !x.result) return [h('div', { class: cls }, line)]
+  const part = (label, text) =>
+    text
+      ? [
+          h('b', { class: 'small muted' }, t(label)),
+          h('pre', { tabindex: '0', 'aria-label': t(label) }, text),
+        ]
+      : null
+  return [
+    h(
+      'button',
+      {
+        class: cls,
+        type: 'button',
+        'aria-expanded': String(open),
+        'data-key': 'sc-step-' + id,
+        onclick: flip,
+      },
+      line,
+      icon('chevron'),
+    ),
+    open
+      ? h(
+          'div',
+          { class: 'sc-step-in' },
+          part('sc.stepIn', x.input),
+          // WHY: sideby keeps the first 1,000 characters of a result (ADR-0163).
+          part(x.result?.length >= 1000 ? 'sc.stepOutCut' : 'sc.stepOut', x.result),
+        )
+      : null,
+  ]
+}
+// ADR-0163: the card stands where the thread ends and takes no focus: the user may be typing the next question.
+function sideDrawAsk(tab, ask, box, first) {
+  if (ask && tab.reply?.ask !== ask.id)
+    tab.reply = { ask: ask.id, picks: {}, own: {}, busy: false, held: '', error: null }
+  const r = ask ? tab.reply : null
+  const key = r ? sideAskKey(ask, r) : ''
+  if ((box._drawn || '') === key) return false
+  const fresh = !box._drawn
+  const draw = () => drawIf(box, key, () => (r ? [sideAskCard(tab, ask, r)] : []))
+  if (first) draw()
+  else sideFold(box, draw, { empties: !r })
+  return Boolean(r && fresh)
+}
+const sideAskKey = (ask, r) => JSON.stringify([lang, ask, r.picks, r.busy, r.error?.message])
+function sideAskCard(tab, ask, r) {
+  const say = (allow, answers, key) => void sideReply(tab, ask, allow, answers, key)
+  const btn = (key, label, run, more = {}) =>
+    h(
+      'button',
+      Object.assign(
+        { class: 'btn btn-sm', type: 'button', 'data-key': 'sc-ask-' + key, disabled: r.busy, onclick: run },
+        more,
+      ),
+      h('span', null, label),
+    )
+  const main = { class: 'btn btn-sm btn-primary' }
+  const list = ask.kind === 'question' ? ask.questions || [] : []
+  const what = ask.input || ask.title
+  // WHY: one question with one choice is answered by the click; everything else is put together first.
+  const quick = list.length === 1 && !list[0].multiSelect
+  const answers = () =>
+    Object.fromEntries(
+      list.flatMap((q) => {
+        const text = (r.own[q.id] || '').trim()
+        const options = r.picks[q.id] || []
+        return text ? [[q.id, { text }]] : options.length ? [[q.id, { options }]] : []
+      }),
+    )
+  const whole = () => Object.keys(answers()).length === list.length
+  const send = btn('send', t('sc.askSend'), () => say(true, answers(), 'send'), main)
+  send.disabled = r.busy || !whole()
+  const asked = (q, i) => {
+    const picked = () => r.picks[q.id] || []
+    const pressed = (o) => (quick ? null : String(picked().includes(o.id)))
+    // WHY: what is typed takes the place of what was picked, and picking that of what was typed (ADR-0163). All that shows
+    // it changes here at once, and the card is not drawn again: that would cut off a word being composed.
+    const put = (options, text) => {
+      r.picks[q.id] = options
+      r.own[q.id] = text
+      if (own.value !== text) own.value = text
+      if (!quick) for (const [j, o] of q.options.entries()) opts[j].setAttribute('aria-pressed', pressed(o))
+      send.disabled = r.busy || !whole()
+      const box = own.closest('.sc-ask-box')
+      if (box) box._drawn = sideAskKey(ask, r)
+    }
+    const pick = (id, key) => {
+      if (quick) return say(true, { [q.id]: { options: [id] } }, key)
+      const now = picked()
+      put(now.includes(id) ? now.filter((x) => x !== id) : q.multiSelect ? now.concat(id) : [id], '')
+    }
+    const own = h('input', {
+      class: 'input sc-ask-own',
+      type: 'text',
+      maxlength: '1000',
+      placeholder: t('sc.askOwn'),
+      'aria-label': t('sc.askOwn') + ': ' + q.question,
+      'data-key': 'sc-ask-own-' + i,
+      disabled: r.busy,
+    })
+    own.value = r.own[q.id] || ''
+    own.addEventListener('input', () => put(own.value.trim() ? [] : picked(), own.value))
+    own.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return
+      e.preventDefault()
+      if (whole()) say(true, answers(), 'send')
+    })
+    const opts = q.options.map((o, j) =>
+      h(
+        'button',
+        {
+          class: 'btn sc-ask-opt',
+          type: 'button',
+          'aria-pressed': pressed(o),
+          'data-key': 'sc-ask-' + i + '-' + j,
+          disabled: r.busy,
+          onclick: () => pick(o.id, i + '-' + j),
+        },
+        h('span', null, o.label),
+        o.description ? h('span', { class: 'small muted' }, o.description) : null,
+      ),
+    )
+    return h(
+      'div',
+      { class: 'sc-ask-q', role: 'group', 'aria-label': q.question },
+      h('p', null, q.question),
+      q.multiSelect ? h('p', { class: 'small muted' }, t('sc.askMulti')) : null,
+      h('div', { class: 'sc-ask-opts' }, opts),
+      own,
+    )
+  }
+  return h(
+    'div',
+    { class: 'sc-ask', role: 'group', 'aria-label': sideWants(ask) },
+    h(
+      'b',
+      null,
+      icon(ask.kind === 'question' ? 'messages' : sideAct(ask.tool).ic),
+      h('span', null, sideWants(ask)),
+    ),
+    list.length
+      ? list.map(asked)
+      : [
+          ask.input && ask.title && ask.input !== ask.title ? h('p', null, ask.title) : null,
+          what ? h('pre', { tabindex: '0', 'aria-label': t('sc.stepIn') }, what) : null,
+          // WHY: ADR-0163: nobody should allow what they cannot see unawares.
+          ask.cut ? h('p', { class: 'small sc-ask-bad' }, t('sc.askCut')) : null,
+        ],
+    ask.reason ? h('p', { class: 'small muted' }, ask.reason) : null,
+    r.error ? h('p', { class: 'small sc-ask-bad', role: 'alert' }, t('sc.askFailed')) : null,
+    h(
+      'span',
+      { class: 'sc-acts' },
+      list.length ? send : btn('yes', t('sc.askYes'), () => say(true, undefined, 'yes'), main),
+      btn('no', t(list.length ? 'sc.askSkip' : 'sc.askNo'), () => say(false, undefined, 'no')),
+      r.busy ? spinner() : null,
+    ),
+  )
+}
+async function sideReply(tab, ask, allow, answers, key) {
+  const r = tab.reply
+  if (!r || r.ask !== ask.id || r.busy) return
+  Object.assign(r, { busy: true, error: null })
+  sideDraw(tab)
+  let over = false
+  try {
+    const got = await api(
+      '/api/sidechat/reply',
+      Object.assign(
+        { chat: tab.id, turn: sideLast(tab).id, ask: ask.id, allow },
+        answers ? { answers } : null,
+      ),
+    )
+    if (!got.taken) throw failure('', false, false, 0, 'ask-gone')
+    over = true
+  } catch (e) {
+    if (e.code === 'no-chat') return sideGone(tab)
+    r.busy = false
+    if (e.code === 'ask-gone') {
+      over = true
+      toast(t('sc.askGone'), { kind: 'info', key: 'sc-ask-gone' })
+      void sideReload(tab)
+    } else r.error = e
+  }
+  if (over) {
+    tab.replied.add(ask.id)
+    if (tab.els) tab.els.said.textContent = ''
+  }
+  sideDraw(tab)
+  // WHY: a button that goes grey gives the focus up. It comes back to it when the answer did not get through; else the
+  // thread takes it, never the question field, where a second Enter would do something else.
+  if (!sideShown(tab) || document.activeElement !== document.body) return
+  if (over) tab.els.log.focus({ preventScroll: true })
+  else tab.els.view.querySelector('[data-key="sc-ask-' + key + '"]')?.focus()
 }
 function sideTool(tab, turn) {
   const a = sideAccounts(tab.ss).find((x) => x.ref === turn.account)
@@ -15761,13 +16200,20 @@ function sideFail(tab, error, turn) {
   return h('div', { class: 'note note-warn sc-why' }, sideWhy(tab, error, turn), sideCommandRow(error))
 }
 function sideFoot(tab, turn, phase, last) {
-  if (phase === 'reading' || phase === 'slow' || phase === 'streaming')
+  const doing = {
+    reading: 'sc.reading',
+    slow: 'sc.reading',
+    streaming: 'sc.answering',
+    working: 'sc.working',
+    waits: 'sc.waits',
+  }[phase]
+  if (doing)
     return [
       h(
         'span',
         { class: 'sc-wait' },
-        spinner(),
-        t(tab.stopping === turn.id ? 'sc.stopping' : phase === 'streaming' ? 'sc.answering' : 'sc.reading'),
+        phase === 'waits' && tab.stopping !== turn.id ? null : spinner(),
+        t(tab.stopping === turn.id ? 'sc.stopping' : doing),
       ),
       phase === 'slow' && tab.stopping !== turn.id
         ? h('p', { class: 'sc-slow enter' }, t('sc.slow', { tool: sideTool(tab, turn) }))
@@ -15779,6 +16225,9 @@ function sideFoot(tab, turn, phase, last) {
     out.push(h('p', { class: 'small muted sc-part' }, t('sc.part')))
   if (phase === 'failed') out.push(sideFail(tab, turn.error, turn))
   if (phase === 'stopped') out.push(h('span', { class: 'sc-meta' }, t('sc.stopped')))
+  if (phase !== 'done' && turn.steps?.some((x) => x.kind !== 'note'))
+    out.push(h('p', { class: 'small muted sc-part' }, t('sc.stepsStay')))
+  if (turn.toolsWhy === 'folder-gone') out.push(h('p', { class: 'small muted sc-part' }, t('sc.acts.folder')))
   for (const [key, names] of [
     ['sc.cut', turn.cut],
     ['sc.unseen', turn.unseen],
@@ -15788,7 +16237,12 @@ function sideFoot(tab, turn, phase, last) {
         h('p', { class: 'small muted sc-part' }, t(key, { names: names.join(lang === 'zh' ? '、' : ', ') })),
       )
   if (phase === 'done') {
-    const took = turn.totalMs ? t('sc.took', { s: Math.max(1, Math.round(turn.totalMs / 1000)) }) : null
+    const s = Math.max(1, Math.round((turn.totalMs || 0) / 1000))
+    const took = turn.totalMs
+      ? s < 120
+        ? t('sc.took', { s })
+        : t('sc.tookMin', { m: Math.round(s / 60) })
+      : null
     out.push(
       h(
         'span',
@@ -16255,6 +16709,7 @@ const sideSent = (c) =>
         model: c.model,
         effort: c.a.api ? '' : c.effort,
         read: c.read,
+        ...(typeof c.a.tools === 'boolean' ? { tools: c.a.tools } : {}),
       },
     },
     c.fixed
@@ -16497,6 +16952,15 @@ function sideWhoKids(tab) {
       }),
     ),
   )
+  const how =
+    !c || typeof c.a.tools !== 'boolean'
+      ? ''
+      : sideLost(tab)
+        ? 'folder'
+        : !c.a.tools
+          ? 'none'
+          : SIDE_FREE.get(d.mode) || ''
+  if (how) out.push(h('p', { class: 'small muted sc-acts-how' }, t('sc.acts.' + how)))
   if (c) out.push(h('div', { class: 'sc-models' }, sideModelKids(tab, c)))
   if (c && d.whole) out.push(sideReadKids(tab, c, d.whole))
   return out
@@ -16707,22 +17171,23 @@ function sideAfterReload() {
 }
 function sideHint(s) {
   const mark = sideMark(s.side, sideKept.seen)
-  return mark ? t(mark === 'busy' ? 'sc.answering' : 'sc.ready') : ''
+  return mark ? t({ asking: 'sc.waits', busy: 'sc.answering', new: 'sc.ready' }[mark]) : ''
 }
 function askButton(s, cls) {
   const mark = sideMark(s.side, sideKept.seen)
   const label = t('sc.askLabel', { label: s.label || s.title || s.accountLabel })
+  const say = mark ? t({ asking: 'sc.askWaits', busy: 'sc.askBusy', new: 'sc.askNew' }[mark]) : ''
   return h(
     'button',
     {
       class: 'btn btn-sm ' + cls + (mark ? ' is-' + mark : ''),
       type: 'button',
       'data-key': 'sess-ask-' + s.sessionId,
-      'aria-label': mark ? label + '. ' + t(mark === 'busy' ? 'sc.askBusy' : 'sc.askNew') : label,
-      'data-tip': mark ? t(mark === 'busy' ? 'sc.askBusy' : 'sc.askNew') : null,
+      'aria-label': say ? label + '. ' + say : label,
+      'data-tip': say || null,
       onclick: () => openSideAsk(s),
     },
-    mark === 'busy' ? spinner() : icon('messages'),
+    mark === 'asking' ? sideAsksDot() : mark === 'busy' ? spinner() : icon('messages'),
     h('span', null, t('sc.ask')),
     mark === 'new' ? h('span', { class: 'sc-dot', 'aria-hidden': 'true' }) : null,
   )

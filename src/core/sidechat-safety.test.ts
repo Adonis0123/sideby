@@ -717,6 +717,28 @@ it('what a dead answering process left goes with its chat or the next cleanup, n
     assert.deepEqual(await left(chats), [`${live.id}.aaaa.live.json`, `${live.id}.json`])
     assert.deepEqual(await left(prompts), [`${live.id}.aaaa.${process.pid}.txt`])
     assert.equal((await st.get(live.id))?.turns[0]?.answer, 'so far')
+
+    // ADR-0163: what an answer waited for is of no use to anybody once its process is gone; the text it left still is.
+    const ask = { id: 'ab', kind: 'tool' as const, tool: 'Bash', title: 'x', input: 'ls' }
+    for (const [c, pid] of [
+      [dead, DEAD],
+      [live, process.pid],
+    ] as const) {
+      await writeFile(join(chats, `${c.id}.json`), J({ ...c, answering: { turn: 'aaaa', pid } }))
+      await st.writeLive(c.id, { turn: 'aaaa', answer: 'so far', ask })
+      await writeFile(join(chats, `${c.id}.aaaa.reply.json`), J({ ask: 'ab', allow: true }))
+      for (const e of ['live', 'reply']) await utimes(join(chats, `${c.id}.aaaa.${e}.json`), old, old)
+    }
+    await st.prune({ account: 'claude:main', sessionId: SID })
+    assert.deepEqual(await left(chats), [
+      `${dead.id}.aaaa.live.json`,
+      `${dead.id}.json`,
+      `${live.id}.aaaa.live.json`,
+      `${live.id}.aaaa.reply.json`,
+      `${live.id}.json`,
+    ])
+    assert.doesNotMatch(await readFile(join(chats, `${dead.id}.aaaa.live.json`), 'utf8'), /"ask"/)
+    assert.equal((await st.get(dead.id))?.turns[0]?.answer, 'so far')
   })
 })
 
@@ -845,8 +867,13 @@ it('a question starts nothing when what would answer is not what the user saw, a
         assert.deepEqual(
           e.choice,
           account === 'claude:api'
-            ? { account, ...own }
-            : { account, ...seen, ...(more === named ? {} : { model: 'sonnet', effort: 'low' }) },
+            ? { account, ...own, tools: false }
+            : {
+                account,
+                tools: false,
+                ...seen,
+                ...(more === named ? {} : { model: 'sonnet', effort: 'low' }),
+              },
         )
         return true
       })
@@ -896,7 +923,7 @@ it('what the user saw is looked at again after their choice was saved and right 
       await free()
       await assert.rejects(held, (e: Error & { code?: string; choice?: object }) => {
         assert.equal(e.code, 'cannot-answer')
-        assert.deepEqual(e.choice, { account: 'claude:work', ...asked.expect, ...choice })
+        assert.deepEqual(e.choice, { account: 'claude:work', tools: false, ...asked.expect, ...choice })
         return true
       })
       assert.deepEqual(await st.list(), [])
@@ -912,7 +939,7 @@ it('what the user saw is looked at again after their choice was saved and right 
       const a = await ask(asked, late)
       const { status, error } = await a.done
       assert.deepEqual([status, error?.code], ['failed', 'cannot-answer'])
-      assert.deepEqual(error?.choice, { account: 'claude:work', ...asked.expect, ...choice })
+      assert.deepEqual(error?.choice, { account: 'claude:work', tools: false, ...asked.expect, ...choice })
       await st.remove(a.chat.id)
       assert.equal(runs.length, 0)
     }

@@ -1,11 +1,12 @@
 // WHY: ADR-0150, spec §3.64. Side chats: a question about a session, answered by a headless run of one of the user's own
 // Hosts from that session's record. The process that asks runs the Host and writes the answer; any other reads it.
-import { execFile, spawn } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { realpath, rm, stat } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import { claudeSays } from '../families/claude/mod.ts'
 import { titleFromText } from '../families/shared/history-text.ts'
 import { MODEL_NAME } from '../families/shared/model-args.ts'
+import { sideRunId } from '../families/side-run.ts'
 import {
   type Answerer,
   type AnswerPart,
@@ -19,8 +20,10 @@ import {
   type SideImage,
   type SideModel,
   sessionChoice,
+  sessionPlace,
   wholeFacts,
 } from '../families/sidechat.ts'
+import { type HostAsk, stricterMode, type ToolPart } from '../families/sidechat-tools.ts'
 import { sideQuote } from '../panel/sidechat-page.ts'
 import type { Runtime } from '../runtime.ts'
 import type { Account, Env, ModelChoice, QuotaResult } from '../types.ts'
@@ -30,19 +33,26 @@ import { isAccountDisabled } from './disabled.ts'
 import { UserError } from './errors.ts'
 import { historyRows } from './history.ts'
 import { accountEnv, installHint, type PreparedLaunch, which } from './launch.ts'
+import { isPlainObject } from './leaf-util.ts'
 import { accountLabels, type LiveSession, listLiveSessions } from './live-sessions.ts'
 import type { LiveSessionDeps } from './live-sessions-procs.ts'
 import { redactSecrets } from './probe.ts'
 import { openWindows } from './quota-levels.ts'
 import { readSecretFile } from './secret-file.ts'
 import { selectSession } from './session-select.ts'
+import { SIDE_RUN_ENV } from './sidechat-end.ts'
 import { buildExcerpt, fitTexts, type PromptFiles, sidePrompt, wholePrompt } from './sidechat-excerpt.ts'
 import { isImage, MAX_FILES, type SideClaim, type SideFile, SideFiles } from './sidechat-files.ts'
+import { type HostSpawn, type HostTalk, spawnHost } from './sidechat-process.ts'
 import {
+  askingMark,
   chatTitle,
   INTERRUPTED,
+  isAnswer,
   isChatId,
   newId,
+  type SideAnswer,
+  type SideAsk,
   type SideChat,
   type SideChoice,
   SidechatStore,
@@ -50,11 +60,24 @@ import {
   type SidePin,
   type SidePrefs,
   type SideRead,
+  type SideReply,
+  type SideStep,
   type SideTurn,
 } from './sidechat-store.ts'
+import { SideActs, SideAsks, STEPS } from './sidechat-tools.ts'
 
 export type { SideFile } from './sidechat-files.ts'
-export type { SideChat, SideKept, SideRead, SideTurn } from './sidechat-store.ts'
+export type { HostRun, HostSpawn, HostTalk } from './sidechat-process.ts'
+export type {
+  SideAnswer,
+  SideAsk,
+  SideChat,
+  SideKept,
+  SideRead,
+  SideStep,
+  SideTurn,
+} from './sidechat-store.ts'
+export { askingMark }
 
 export const MAX_QUESTION = 8_000
 export const MAX_QUOTES = 4
@@ -65,10 +88,39 @@ const TAIL_BYTES = 8 * 1024 * 1024
 const HEAD_BYTES = 2 * 1024 * 1024
 const FLUSH_MS = 300
 const ANSWER_TIMEOUT_MS = 5 * 60_000
-const KILL_GRACE_MS = 3_000
+/** ADR-0163: looking something up can take many calls; waiting for the user is not counted. */
+const TOOLS_TIMEOUT_MS = 30 * 60_000
+const UNSURE_MS = 10_000
+/** ADR-0163: how long Claude Code may take to say how it runs, before the question goes. */
+const HELLO_MS = 60_000
+const UNSAID = 'sideby does not know yet what this run may do, so the answer is no.'
+/**
+ * WHY: ADR-0163: all that a line of the Host may cause outside a turn that said how it runs. Any other part is an act, also
+ * one that is added later.
+ */
+const HARMLESS = new Set<string>([
+  'hello',
+  'init',
+  'early',
+  'helper',
+  'withdrawn',
+  'send',
+  'error',
+  'usage',
+  'message',
+] satisfies (keyof ToolPart)[])
+const isAct = (part: ToolPart): boolean =>
+  Object.entries(part).some(
+    ([k, v]) => !HARMLESS.has(k) && v !== undefined && !(Array.isArray(v) && !v.length),
+  )
+/** ADR-0163: how long the question may take to follow a turn the Host ran before it. */
+const EARLY_MS = 15_000
+const REPLY_WAIT_MS = 30 * 60_000
 const MAX_ANSWER_CHARS = 200_000
 // WHY: ADR-0150: JSON takes up to 6 bytes for one character; the rest is the turn around the answer.
 const ANSWER_BYTES = MAX_ANSWER_CHARS * 6 + 64 * 1024
+// WHY: ADR-0163: steps hold no control characters, so a character takes at most 3 bytes; the rest is their other fields.
+const STEP_BYTES = STEPS.chars * 3 + STEPS.kept * (STEPS.title * 3 + 512)
 const MODELS_FRESH_MS = 10 * 60_000
 // WHY: ADR-0129: an answer to Orca's panel has at most 1 MiB, and base64 adds a third.
 const FILE_READ = 512 * 1024
@@ -111,6 +163,11 @@ export interface SideInput {
    * and the refusal carries what it is now. `service` and `source` are as `serviceName` writes them.
    */
   expect?: SideExpect
+  /**
+   * ADR-0163: whether the answerer may use tools where it has them. Left out, they are off, unless `expect.tools` shows that
+   * the caller knows of them: one that does not could show neither a step nor a request for a yes.
+   */
+  tools?: boolean
 }
 
 /** WHY: ADR-0150: whose service an Account is: `api <ref>` with its own key, else its Family; `? <ref>` when it is gone. */
@@ -123,6 +180,8 @@ export interface SideExpect {
   effort?: string
   /** ADR-0156: with it, a fork that is no longer possible is refused instead of answered from the excerpt. */
   read?: SideRead
+  /** ADR-0163: whether the answerer was shown to have tools. */
+  tools?: boolean
 }
 
 /** WHY: ADR-0150: another service than the session's own gets part of the session; `company` is not known behind an own key. */
@@ -137,20 +196,14 @@ export type SideEvent =
   | { type: 'start'; chat: SideChat; turn: SideTurn; receiver?: SideReceiver }
   /** WHY: The answer is what it was up to `at`, then `text`: an `at` below the end takes back what was written after it. */
   | { type: 'delta'; chat: string; turn: string; at: number; text: string }
+  /**
+   * ADR-0163: a step is new, or one with this id changed. `oldest` is the first step still kept (none: no step is),
+   * `stepsLeftOut` how many went so far. Without `step`, only these changed.
+   */
+  | { type: 'step'; chat: string; turn: string; step?: SideStep; oldest?: string; stepsLeftOut: number }
+  /** ADR-0163: what the answer waits for now; null: for nothing more. */
+  | { type: 'ask'; chat: string; turn: string; ask: SideAsk | null }
   | { type: 'end'; chat: string; turn: SideTurn }
-
-export interface HostRun {
-  bin: string
-  args: readonly string[]
-  env: Env
-  cwd: string
-  input?: string
-}
-
-export type HostSpawn = (
-  run: HostRun,
-  on: { line: (line: string) => void; signal: AbortSignal },
-) => Promise<{ code: number | null; stderr: string; missing?: boolean; cut?: boolean }>
 
 export interface SideDeps {
   spawn?: HostSpawn
@@ -161,71 +214,22 @@ export interface SideDeps {
   signal?: AbortSignal
   timeoutMs?: number
   flushMs?: number
+  /**
+   * ADR-0163: false where the user cannot be asked, as for a program that runs sideby: what needs a yes is then a no, and
+   * the session's permission mode counts for no more than `default`.
+   */
+  replies?: boolean
+  replyWaitMs?: number
+  unsureMs?: number
+  helloMs?: number
+  earlyMs?: number
 }
 
 /** WHY: ADR-0150: `command` is the one that solves it, as a field, so no caller has to find it in the sentence. */
 const fail = (code: string, message: string, command?: string, more: object = {}): UserError =>
   Object.assign(new UserError(message, { code }), command ? { command } : {}, more)
 
-export const spawnAnswer: HostSpawn = (run, on) =>
-  new Promise((resolve) => {
-    if (on.signal.aborted) return resolve({ code: null, stderr: '' })
-    const child = spawn(run.bin, [...run.args], {
-      cwd: run.cwd,
-      env: run.env as NodeJS.ProcessEnv,
-      stdio: [run.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
-      detached: true,
-    })
-    let buf = ''
-    let stderr = ''
-    let missing = false
-    let cut = false
-    let killer: NodeJS.Timeout | undefined
-    const kill = (sig: NodeJS.Signals) => {
-      try {
-        if (child.pid) process.kill(-child.pid, sig)
-      } catch {
-        child.kill(sig)
-      }
-    }
-    const stop = () => {
-      kill('SIGTERM')
-      killer = setTimeout(() => {
-        kill('SIGKILL')
-        child.stdout?.destroy()
-        child.stderr?.destroy()
-      }, KILL_GRACE_MS)
-    }
-    on.signal.addEventListener('abort', stop, { once: true })
-    child.stdout!.setEncoding('utf8').on('data', (d: string) => {
-      buf += d
-      const lines = buf.split('\n')
-      buf = lines.pop()!
-      for (const l of lines) on.line(l)
-      if (buf.length > MAX_ANSWER_CHARS * 8) {
-        buf = ''
-        cut = true
-      }
-    })
-    child.stderr!.setEncoding('utf8').on('data', (d: string) => {
-      stderr = (stderr + d).slice(-8_000)
-    })
-    child.on('error', (err: NodeJS.ErrnoException) => {
-      missing = err.code === 'ENOENT'
-      if (child.pid === undefined) done(null)
-    })
-    child.stdin?.on('error', () => {}).end(run.input)
-    let ended = false
-    const done = (code: number | null) => {
-      if (ended) return
-      ended = true
-      clearTimeout(killer)
-      on.signal.removeEventListener('abort', stop)
-      if (buf.trim()) on.line(buf)
-      resolve({ code, stderr, ...(missing ? { missing } : {}), ...(cut ? { cut } : {}) })
-    }
-    child.on('close', done)
-  })
+export const spawnAnswer = spawnHost(MAX_ANSWER_CHARS * 8)
 
 // WHY: a question asked from inside a session (a user's AI running sideby) must not look like that session to the
 // Host's hooks: Orca would show the run in its tab and Auto Handoff would count it.
@@ -566,6 +570,11 @@ function checkChoice(input: ModelChoice & { read?: string }): void {
     throw fail('bad-value', 'An effort is one word such as low, medium or high')
 }
 
+const hostWords = (said: string): string => {
+  const words = said.replace(/\s+/g, ' ').trim().slice(0, 300)
+  return words && ` (${words})`
+}
+
 export function hostProblem(
   said: string,
   label: string,
@@ -587,32 +596,57 @@ export function hostProblem(
       message: `${label} needs to sign in again: run \`sideby login ${label}\`, or choose another account to answer`,
       command: `sideby login ${ref}`,
     }
-  const words = said.replace(/\s+/g, ' ').trim().slice(0, 300)
   return {
     code: 'host-failed',
-    message: `${title} stopped without an answer${words ? ` (${words})` : ''}. Ask again, or choose another account or model`,
+    message: `${title} stopped without an answer${hostWords(said)}. Ask again, or choose another account or model`,
   }
 }
 
-const choiceNow = (a: Account, source: SideSource, shown: ModelChoice, read: SideRead): SideChoice => ({
+const choiceNow = (
+  a: Account,
+  source: SideSource,
+  shown: ModelChoice,
+  read: SideRead,
+  tools: boolean,
+): SideChoice => ({
   account: a.ref,
   service: serviceOf(a),
   source: serviceName(source),
   model: shown.model ?? '',
   effort: shown.effort ?? '',
   read,
+  tools,
 })
 
 function asSeen(seen: SideExpect | undefined, now: SideChoice): void {
-  const all = ['service', 'source', 'account', 'model', 'effort', 'read'] as const
+  const all = ['service', 'source', 'account', 'model', 'effort', 'read', 'tools'] as const
   if (all.every((k) => (seen?.[k] ?? now[k]) === now[k])) return
   const how = now.read === 'whole' ? 'the whole conversation' : 'the last part of the conversation'
   throw fail(
     'cannot-answer',
-    `Nothing was asked: what would answer is not what you saw. It is ${[now.account, now.model, now.effort].filter(Boolean).join(', ')}, from ${how}, now; look at it, then ask again`,
+    `Nothing was asked: what would answer is not what you saw. It is ${[now.account, now.model, now.effort].filter(Boolean).join(', ')}, from ${how}, ${now.tools ? 'with' : 'without'} tools, now; look at it, then ask again`,
     undefined,
     { choice: now },
   )
+}
+
+interface SideToolsNow {
+  can: boolean
+  why?: 'folder-gone'
+  mode: string
+  cwd?: string
+}
+
+/** ADR-0163: a Host that has tools in a side chat, of the service and the kind of tool the session itself uses. */
+const canTools = (a: Account, source: Service, t: Pick<SideTarget, 'family'>): boolean =>
+  Boolean(answererOf(a.family)?.tools) && sameService(a, source) && t.family === a.family
+
+/** ADR-0163: whether an answer about the session can use its tools, in its folder and with its permission mode. */
+async function toolsNow(t: Pick<SideTarget, 'family' | 'transcript'>): Promise<SideToolsNow> {
+  if (!answererOf(t.family)?.tools) return { can: false, mode: 'default' }
+  const { cwd, mode } = await sessionPlace(t.transcript).catch(() => ({ cwd: undefined, mode: 'default' }))
+  const there = cwd && isAbsolute(cwd) && (await stat(cwd).catch(() => undefined))?.isDirectory()
+  return there ? { can: true, mode, cwd } : { can: false, why: 'folder-gone', mode }
 }
 
 /** ADR-0156: why a fork cannot answer now. `old` and `cache`: it could, but would pay for the whole conversation again. */
@@ -670,8 +704,8 @@ async function wholeState(
   if (last?.error) return no('failed', own)
   const { inputTokens = 0, cachedTokens = 0 } = last?.usage ?? {}
   // WHY: a fork that read under half from the cache paid for the rest, so its request is not the session's own there. One
-  // that does not say what it read proves nothing, and the next may cost as much.
-  if (last && (!inputTokens || cachedTokens * 2 < inputTokens)) return no('cache', own)
+  // that does not say what it read proves nothing, and the next may cost as much. ADR-0163: with tools the first request says it.
+  if (last && (last.usage?.cold || !inputTokens || cachedTokens * 2 < inputTokens)) return no('cache', own)
   return { can: true, account: t.account, ...own }
 }
 const WHOLE_FAILED = 'whole-failed'
@@ -707,6 +741,7 @@ export async function askSide(
   if (!Array.isArray(files) || !files.every((x) => typeof x?.id === 'string' && typeof x.name === 'string'))
     throw fail('bad-value', 'Files are a list of an id and a name each')
   if (files.length > MAX_FILES) throw tooMany()
+  if (rt.env[SIDE_RUN_ENV]) throw onlyUser()
   const quotes = given.map((q) => sideQuote(q).text).filter(Boolean)
   checkChoice(input)
   if (running.size >= MAX_ANSWERS)
@@ -777,10 +812,22 @@ async function beginSide(
       ? await wholeState(rt, target)
       : undefined
   const read: SideRead = whole?.can && choice.model === whole.model ? 'whole' : 'part'
+  // WHY: ADR-0163: the answer may take the session's place only as far as its user can be asked.
+  const most = deps.replies === false ? 'default' : 'bypassPermissions'
+  const wants = input.tools ?? input.expect?.tools !== undefined
+  let strictest = 'bypassPermissions'
+  const look = async (a: Account, from: Service): Promise<SideToolsNow> => {
+    const got: SideToolsNow =
+      wants && canTools(a, from, target) ? await toolsNow(target) : { can: false, mode: 'default' }
+    // WHY: the session may change its mode at any time; what was the strictest since the question came is what holds.
+    strictest = stricterMode(strictest, stricterMode(got.mode, most))
+    return { ...got, mode: strictest }
+  }
+  const tools = await look(account, source)
   if (input.effort && choice.model && !choice.effort && answererOf(account.family)?.effortInModel)
     throw effortSaid(account, choice.model)
   const shown = await shownChoice(rt, account, choice)
-  const now = choiceNow(account, source, shown, read)
+  const now = choiceNow(account, source, shown, read, tools.can)
   asSeen(input.expect, now)
   // WHY: ADR-0150: files another process may change say all of this, and saving a choice or preparing a launch takes time.
   const again = async () => {
@@ -789,7 +836,10 @@ async function beginSide(
     // one who did not say what they saw is answered as it was when they asked.
     const newer = !input.expect ? own : await sessionChoice(target.family, target.transcript).catch(() => own)
     const next = await shownChoice(rt, a, pickedChoice(a, await baseChoice(rt, a, source, newer), pick))
-    asSeen(now, choiceNow(a, await sourceOf(rt, target.account), next, read))
+    const from = await sourceOf(rt, target.account)
+    const may = await look(a, from)
+    asSeen(now, choiceNow(a, from, next, read, may.can))
+    return { cwd: may.cwd, mode: may.mode }
   }
   if (account.kind === 'api' && (input.model || input.effort)) throw ownModel(account)
   goOn()
@@ -829,6 +879,8 @@ async function beginSide(
     accountLabel: accountLabels(rt, await rt.accounts()).get(account.ref) ?? account.ref,
     ...shown,
     read,
+    ...(tools.can ? { tools: true, mode: tools.mode } : {}),
+    ...(tools.why ? { toolsWhy: tools.why } : {}),
     status: 'answering',
     answer: '',
     excerpt: read === 'whole' ? { ...from, entries: 0, leftOut: 0, matched: 0 } : from,
@@ -843,18 +895,20 @@ async function beginSide(
     if (now?.turns.at(-1)?.status === 'answering')
       throw fail('busy', 'This side chat is still answering; wait for it, stop it, or start another one')
     if (before && !now) throw gone(chatId)
-    await again()
+    const { mode } = await again()
+    if (turn.tools) turn.mode = mode
     // WHY: ADR-0150: from the chat as the lock holds it: another question may have been answered meanwhile.
     const { busy, title } = target
-    const earlier = (now?.turns ?? []).filter((t) => t.status === 'done')
+    // WHY: ADR-0163: an answer that was cut off after it did something is part of what happened here.
+    const earlier = (now?.turns ?? []).filter((t) => t.status === 'done' || t.steps?.length)
     await files.claim(attached, chatId, taken)
     const given = await promptFiles(files, chatId, attached, earlier, Boolean(pictures))
     images = given.images
     if (given.files.unseen.length) turn.unseen = given.files.unseen
     if (given.cut.length) turn.cut = given.cut
-    const same = { question, quotes, busy, earlier, files: given.files }
+    const same = { question, quotes, busy, earlier, files: given.files, tools: tools.can }
     prompts.whole = wholePrompt({ ...same, running: excerpt.running })
-    prompts.part = sidePrompt({ ...same, excerpt, title })
+    prompts.part = sidePrompt({ ...same, excerpt, title, record: target.transcript })
     await st.writeLive(chatId, { turn: turn.id, answer: '' })
     const base = now ?? {
       id: chatId,
@@ -867,7 +921,7 @@ async function beginSide(
     return { ...base, updatedAt: askedAt, turns: [...base.turns, turn] }
   }
   const chat = (await st
-    .update(chatId, begin, ANSWER_BYTES, () => files.release(taken))
+    .update(chatId, begin, ANSWER_BYTES + (tools.can ? STEP_BYTES : 0), () => files.release(taken))
     .catch(async (err: unknown) => {
       await st.clearLive(chatId, turn.id).catch(() => {})
       throw err
@@ -923,7 +977,8 @@ async function answer(
     about: WholeAbout
     startedAt: number
     ctrl: AbortController
-    again: () => Promise<void>
+    /** ADR-0163: gives the folder and the permission mode as they are now. */
+    again: () => Promise<{ cwd?: string; mode: string }>
     lapsed?: () => void
   },
   on: (ev: SideEvent) => void,
@@ -939,13 +994,173 @@ async function answer(
   let ended = false
   let cut = false
   let written = ''
+  let saved: readonly SideStep[] = []
   let firstTextMs: number | undefined
   let end: AnswerPart = {}
+  // ADR-0163: with tools the answer is a run of its own kind: it does things, it may have to ask, and what it did is kept.
+  const tools = turn.tools ? answerer.tools : undefined
+  const runId = tools && sideRunId()
+  const acts = new SideActs()
+  let talk: HostTalk | undefined
+  let noted = { text: '', cut: false }
+  let row = Promise.resolve()
+  // WHY: the live file is written by one after the other, so none puts back what another has just changed.
+  const inRow = (fn: () => Promise<void>): Promise<void> => {
+    row = row.then(fn).catch(() => {})
+    return row
+  }
+  let left = 0
+  const did = (step: SideStep | undefined) => {
+    if (!step && acts.leftOut === left) return
+    left = acts.leftOut
+    const oldest = acts.steps[0]?.id
+    on({
+      type: 'step',
+      chat: chatId,
+      turn: turn.id,
+      ...(step ? { step } : {}),
+      ...(oldest ? { oldest } : {}),
+      stepsLeftOut: left,
+    })
+  }
+  const clear = () => {
+    if (text) on({ type: 'delta', chat: chatId, turn: turn.id, at: 0, text: '' })
+    text = ''
+  }
+  // WHY: ADR-0163: words before a step are not the answer. Only its last ones are, and these are not known until the end.
+  const toNote = () => {
+    if (text.trim()) {
+      noted = { text, cut }
+      did(acts.note(text))
+    }
+    clear()
+    cut = false
+  }
+  const kept = () => ({
+    ...(acts.steps.length ? { steps: acts.steps } : {}),
+    ...(acts.leftOut ? { stepsLeftOut: acts.leftOut } : {}),
+  })
+  const live = () => ({
+    turn: turn.id,
+    answer: text,
+    ...(firstTextMs ? { firstTextMs } : {}),
+    ...kept(),
+    ...(asks?.ask ? { ask: asks.ask, until: asks.until } : {}),
+  })
+  const refused = (host: HostAsk) =>
+    did(acts.put({ id: host.step ?? host.id, tool: host.tool, status: 'denied' }))
+  const clock = runClock(deps.timeoutMs ?? (tools ? TOOLS_TIMEOUT_MS : ANSWER_TIMEOUT_MS), () =>
+    stopRun(ctrl, 'timeout'),
+  )
+  // WHY: ADR-0163: a request that is over must not stay to be answered: after a write that failed, the next look writes again.
+  const writeAsk = () =>
+    st.writeAsk(chatId, live()).catch((err) => {
+      saved = []
+      throw err
+    })
+  const asks: SideAsks | undefined =
+    tools &&
+    new SideAsks({
+      open: deps.replies !== false,
+      waitMs: deps.replyWaitMs ?? REPLY_WAIT_MS,
+      unsureMs: deps.unsureMs ?? UNSURE_MS,
+      newId: () => newId(4),
+      answer(host, reply) {
+        talk?.send(tools.reply(host, reply))
+        if (!reply.allow) refused(host)
+      },
+      write: writeAsk,
+      replied: (ask) => st.replied(chatId, turn.id, ask),
+      expire: (ask) => st.expireAsk(chatId, { ...live(), ask: undefined, until: undefined }, ask),
+      on: (ask) => on({ type: 'ask', chat: chatId, turn: turn.id, ask }),
+      waiting: (wait) => (wait ? clock.pause() : clock.go()),
+    })
+  // WHY: ADR-0163: the question goes only after the Host said with which permissions it runs, and each of its turns says so
+  // again before a model is asked (`began`), also the one after an empty turn and one that a background command starts. Less
+  // than what sideby gave is the user's own settings; a mode it does not know is more.
+  let given = turn.mode ?? 'default'
+  const within = (mode: string) => stricterMode(mode, given) === mode
+  let began = false
+  /** ADR-0163: a turn that said it has ended, and its helpers go on. */
+  let between = false
+  let put = false
+  let early = false
+  let question = ''
+  let silent: NodeJS.Timeout | undefined
+  let over = false
+  let idle: NodeJS.Timeout | undefined
+  const finish = () => {
+    over = true
+    talk?.close()
+  }
+  if (asks)
+    ctrl.signal.addEventListener(
+      'abort',
+      () =>
+        void inRow(async () => {
+          const asked = asks.ask
+          asks.close()
+          // WHY: a yes given while the run is being ended must not look taken.
+          if (asked) await writeAsk()
+        }),
+      { once: true },
+    )
+  const act = (part: ToolPart) => {
+    // WHY: ADR-0163: a command left behind can start one more turn while the run is being ended; the answer stands.
+    if (over) return
+    if (!began && !(between && part.helper) && isAct(part)) {
+      if (part.ask) talk?.send(tools!.reply(part.ask, { allow: false, why: UNSAID }))
+      return stopRun(ctrl, 'broke')
+    }
+    clearTimeout(idle)
+    // WHY: ADR-0163: the question comes next; a Host that then says nothing took none, as when a hook refused it.
+    const wait = () => {
+      if (put && early) idle = setTimeout(finish, deps.earlyMs ?? EARLY_MS)
+    }
+    if (part.early !== undefined) {
+      end = part.early ? { error: part.early } : {}
+      early = true
+      began = between = false
+      return wait()
+    }
+    // WHY: ADR-0163: it runs as sideby said, or not at all; nothing was asked of a model yet.
+    if (part.hello) {
+      const { mode } = part.hello
+      if (!mode || !within(mode)) return stopRun(ctrl, 'broke')
+      clearTimeout(silent)
+      if (!put) {
+        put = true
+        talk?.send(question)
+      }
+      return wait()
+    }
+    if (part.init) {
+      const { session, mode } = part.init
+      if (session !== runId || !within(mode)) return stopRun(ctrl, 'broke')
+      if (put) turn.mode = stricterMode(turn.mode!, mode)
+      began = put
+    }
+    if (part.done) {
+      began = false
+      between = Boolean(part.goesOn)
+    }
+    if (part.send) talk?.send(part.send)
+    // WHY: a run that went on after an answer has not ended until it says so again.
+    if (part.text || part.steps?.length) end = {}
+    if (!part.helper && part.steps?.some((x) => x.tool)) toNote()
+    for (const x of part.steps ?? []) did(acts.put(x))
+    const { ask, withdrawn } = part
+    if (ask) void inRow(() => asks!.add(ask))
+    if (withdrawn) void inRow(() => asks!.withdraw(withdrawn))
+    if (part.text && part.message !== message) toNote()
+    message = part.text ? part.message : message
+    add({ ...part, message })
+    if ((part.done && !part.goesOn) || part.error) finish()
+  }
   const add = (part: AnswerPart) => {
     if (part.broke) {
       // WHY: ADR-0156: nothing of a run that could act is kept, also not on the screen.
-      if (text) on({ type: 'delta', chat: chatId, turn: turn.id, at: 0, text: '' })
-      text = ''
+      clear()
       return stopRun(ctrl, 'broke')
     }
     // WHY: A hook of the user can make the Host write its answer again; the last message is the answer.
@@ -967,13 +1182,19 @@ async function answer(
     if (part.done || part.error) end = part
     if (part.usage) end.usage = part.usage
   }
-  const timeout = setTimeout(() => stopRun(ctrl, 'timeout'), deps.timeoutMs ?? ANSWER_TIMEOUT_MS)
   let flushing: Promise<void> | undefined
   const flush = async () => {
-    if (await st.mustStop(chatId, turn.id)) stopRun(ctrl, 'stopped')
-    if (written === text) return
-    written = text
-    await st.writeLive(chatId, { turn: turn.id, answer: text, ...(firstTextMs ? { firstTextMs } : {}) })
+    if (await st.mustStop(chatId, turn.id).catch(() => false)) stopRun(ctrl, 'stopped')
+    await inRow(async () => {
+      if (written !== text || saved !== acts.steps) {
+        const [now, steps] = [text, acts.steps]
+        await st.writeLive(chatId, live())
+        written = now
+        saved = steps
+      }
+    })
+    // WHY: ADR-0163: apart from the write, so an ask is answered and its time ends also when nothing can be saved.
+    if (asks) await inRow(() => asks.look())
   }
   const tick = setInterval(() => {
     flushing ??= flush()
@@ -992,20 +1213,30 @@ async function answer(
   }
   const startFrom = async (how: SideRead) => {
     whole = how === 'whole' ? answerer.whole : undefined
-    const read = whole ? whole.reader() : answerer.part
-    const pictures = q.images.length ? answerer.pictures : undefined
-    const prompt = pictures?.prompt?.(q.prompts[how], q.images) ?? q.prompts[how]
+    const read = tools ? tools.reader() : whole ? whole.reader() : answerer.part
+    const pictures = q.images.length && !tools ? answerer.pictures : undefined
+    const prompt = tools
+      ? tools.prompt(q.prompts[how], q.images)
+      : (pictures?.prompt?.(q.prompts[how], q.images) ?? q.prompts[how])
     if (!answerer.stdin)
       promptFile = await st.writePrompt(chatId, turn.id, prompt, pictures?.prompt ? 'json' : 'txt')
-    const [first, ...rest] = whole
-      ? whole.args(q.about.transcript, q.choice)
-      : answerer.args(q.choice, promptFile)
+    const [first, ...rest] = tools
+      ? tools.args({
+          ...(whole ? { record: q.about.transcript } : {}),
+          choice: q.choice,
+          mode: turn.mode!,
+          id: runId!,
+        })
+      : whole
+        ? whole.args(q.about.transcript, q.choice)
+        : answerer.args(q.choice, promptFile)
     const args = [first!, ...(pictures?.args(q.images) ?? []), ...rest]
     const ready = await rt.prepareLaunch(account.ref, args, 'run', { sideAnswer: true })
     launch = ready
     const env: Env = { ...ready.env, ...answerer.env, SIDEBY_EVAL: '1' }
     for (const k of Object.keys(env)) if (INHERITED.test(k)) delete env[k]
-    const cwd = await runFolder(rt)
+    if (runId) env[SIDE_RUN_ENV] = runId
+    let cwd = await runFolder(rt)
     const start = () => {
       if (ctrl.signal.aborted) throw interrupted()
       return (deps.spawn ?? spawnAnswer)(
@@ -1014,10 +1245,17 @@ async function answer(
           args: ready.args,
           env,
           cwd,
-          ...(answerer.stdin ? { input: prompt } : {}),
+          ...(answerer.stdin && !tools ? { input: prompt } : {}),
+          ...(tools ? { tools: { mark: runId!, interrupt: tools.interrupt } } : {}),
         },
         {
           signal: ctrl.signal,
+          open: (t) => {
+            talk = t
+            if (!tools) return
+            silent = setTimeout(() => stopRun(ctrl, 'broke'), deps.helloMs ?? HELLO_MS)
+            t.send(tools.hello)
+          },
           line: (l) => {
             if (ctrl.signal.aborted || !l.startsWith('{')) return
             let j: unknown
@@ -1027,13 +1265,22 @@ async function answer(
               return
             }
             const part = read(j as Record<string, unknown>)
-            if (part) add(part)
+            if (part) (tools ? act : add)(part)
           },
         },
       )
     }
     const last = async () => {
-      await q.again()
+      const place = await q.again()
+      if (tools) {
+        cwd = place.cwd!
+        // WHY: ADR-0163: the session may do less than when the question came in.
+        const at = ready.args.indexOf('--permission-mode') + 1
+        if (at) ready.args[at] = place.mode
+        turn.mode = place.mode
+        given = place.mode
+        question = prompt.trimEnd()
+      }
       if (!whole) return
       // WHY: ADR-0156: preparing takes time, and a fork that lapsed meanwhile pays for the whole conversation, or runs on a
       // version nobody tried.
@@ -1061,6 +1308,11 @@ async function answer(
       throw interrupted()
     }
     const r = await started.ended
+    // WHY: ADR-0163: an answer can end with a step, as when a list of tasks is ticked off; its last words then stand before.
+    if (tools && end.done && !text.trim() && noted.text) {
+      ;({ text, cut } = noted)
+      on({ type: 'delta', chat: chatId, turn: turn.id, at: 0, text })
+    }
     if (r.missing)
       error = {
         code: 'not-installed',
@@ -1074,14 +1326,16 @@ async function answer(
         : []
       const said = redactSecrets(end.error ?? r.stderr.trim().split('\n').slice(-3).join(' '), secrets)
       error = hostProblem(said, turn.accountLabel, family.title, account.ref)
-      if (whole && error.code === 'host-failed') error = wholeFailed(family.title, 'did not answer', turn)
-    } else if (cut || r.cut)
-      error = whole
-        ? wholeFailed(family.title, `wrote more than ${MAX_ANSWER_CHARS} characters`, turn)
-        : {
-            code: 'answer-cut',
-            message: `The answer is over ${MAX_ANSWER_CHARS} characters, so its end is missing. Ask for a shorter one`,
-          }
+      if (whole && error.code === 'host-failed' && !(tools && (acts.steps.length || text)))
+        error = wholeFailed(family.title, `did not answer${hostWords(said)}`, turn)
+    } else if (cut || (r.cut && !tools))
+      error =
+        whole && !tools
+          ? wholeFailed(family.title, `wrote more than ${MAX_ANSWER_CHARS} characters`, turn)
+          : {
+              code: 'answer-cut',
+              message: `The answer is over ${MAX_ANSWER_CHARS} characters, so its end is missing. Ask for a shorter one`,
+            }
   } catch (err) {
     // WHY: A UserError says what to do (Network Guard, a paused account); anything else is named without its details.
     error =
@@ -1096,25 +1350,34 @@ async function answer(
             message: `The answer could not be started (${(err as NodeJS.ErrnoException).code ?? 'unexpected error'}); ask again`,
           }
   } finally {
-    clearTimeout(timeout)
+    for (const t of [idle, silent]) clearTimeout(t)
+    clock.pause()
     clearInterval(tick)
     await flushing
+    await row
+    clock.pause()
+    asks?.close()
     if (promptFile) await rm(promptFile, { force: true }).catch(() => {})
     await drop()
   }
   const why = ctrl.signal.aborted ? (ctrl.signal.reason as StopReason) : undefined
   if (why === 'closed') error = INTERRUPTED
-  if (why === 'broke') error = wholeFailed(family.title, 'did not refuse its tools as it should', turn)
+  if (why === 'broke')
+    error = tools
+      ? {
+          code: 'host-failed',
+          message: `${family.title} did not say that it runs with the permissions of the session, so sideby ended it. Ask again; if it stays so, update ${family.title} or choose another account`,
+        }
+      : wholeFailed(family.title, 'did not refuse its tools as it should', turn)
   if (why === 'timeout')
     error = {
       code: 'timeout',
-      message:
-        'No complete answer after 5 minutes, so sideby stopped it. Ask again, or choose a faster account or model',
+      message: `No complete answer after ${tools ? 30 : 5} minutes, so sideby stopped it. Ask again, or choose a faster account or model`,
     }
   // WHY: ADR-0156: a fork that did not answer to the end keeps nothing, whatever ended it: not in the chat, not on the screen.
-  if (whole && (error || why)) {
-    if (text) on({ type: 'delta', chat: chatId, turn: turn.id, at: 0, text: '' })
-    text = ''
+  // ADR-0163: one with tools may have changed something, so what it did and wrote stays.
+  if (whole && !tools && (error || why)) {
+    clear()
     firstTextMs = undefined
   }
   let finished: SideTurn = {
@@ -1124,6 +1387,7 @@ async function answer(
     ...(firstTextMs === undefined ? {} : { firstTextMs }),
     totalMs: Date.now() - q.startedAt,
     ...(end.usage ? { usage: end.usage } : {}),
+    ...kept(),
     ...(error && why !== 'stopped' ? { error } : {}),
   }
   const failed = await st.finish(chatId, finished)
@@ -1140,6 +1404,26 @@ async function answer(
   }
   on({ type: 'end', chat: chatId, turn: finished })
   return finished
+}
+
+/** ADR-0163: the time a run may take; it stands still while the user is asked. */
+function runClock(ms: number, out: () => void): { go(): void; pause(): void } {
+  let left = ms
+  let from = 0
+  let timer: NodeJS.Timeout | undefined
+  const go = () => {
+    if (timer) return
+    from = Date.now()
+    timer = setTimeout(out, left)
+  }
+  const pause = () => {
+    if (!timer) return
+    clearTimeout(timer)
+    timer = undefined
+    left = Math.max(0, left - (Date.now() - from))
+  }
+  go()
+  return { go, pause }
 }
 
 const LAPSED = Symbol('lapsed')
@@ -1300,6 +1584,68 @@ export async function listSide(
   session?: { account: string; sessionId: string },
 ): Promise<SideChat[]> {
   return store(rt).list(session)
+}
+
+const onlyUser = () =>
+  fail(
+    'needs-user',
+    'This is a side question itself, and only the user asks and answers those. Tell the user what you need instead',
+  )
+
+const MAX_REPLY = 4_000
+
+/** WHY: ADR-0163: a question left out would reach the Host as if the user had answered it. */
+function checkAnswers(
+  questions: NonNullable<SideAsk['questions']>,
+  answers: NonNullable<SideReply['answers']>,
+): void {
+  if (Object.keys(answers).some((id) => !questions.some((q) => q.id === id)))
+    throw fail('bad-value', 'An answer is for a question that was not asked')
+  for (const q of questions) {
+    const { options = [], text } = answers[q.id] ?? {}
+    if (!options.length && !text?.trim()) throw fail('answer-missing', 'Answer every question first')
+    const known = options.every((id) => q.options.some((o) => o.id === id))
+    if (!known || (options.length && text?.trim()) || (options.length > 1 && !q.multiSelect))
+      throw fail('bad-value', 'An answer is one of the options of its question, or a text of your own')
+  }
+}
+
+/** ADR-0163: the user's yes, no or answers to what an answer waits for, also when another process runs it. Counts once. */
+export async function replySide(
+  rt: Runtime,
+  input: { chat: string; turn: string; ask: string } & SideReply,
+  /** WHY: ADR-0163: a reply counts by when the user gave it, not by when sideby came to read what it is for. */
+  given = Date.now(),
+): Promise<{ taken: true }> {
+  const { chat, turn, ask, allow } = input
+  // WHY: a run that could say yes to itself would need nobody's.
+  if (rt.env[SIDE_RUN_ENV]) throw onlyUser()
+  const answers: Record<string, SideAnswer> = input.answers ?? {}
+  if (typeof allow !== 'boolean' || typeof ask !== 'string' || !ask || typeof turn !== 'string')
+    throw fail('bad-value', 'A reply names the question, what it is for, and yes or no')
+  if (!isPlainObject(answers) || !Object.values(answers).every(isAnswer))
+    throw fail('bad-value', 'An answer names options of its question, or is a text')
+  if (Object.values(answers).some((a) => (a.text?.length ?? 0) > MAX_REPLY))
+    throw fail('bad-value', `An answer is a text of at most ${MAX_REPLY} characters`)
+  const reply = {
+    allow,
+    ...(allow && Object.keys(answers).length ? { answers } : {}),
+  }
+  // WHY: judged by the ask as it stands under the lock: one read before could be missing, and nothing would be checked.
+  const taken = await store(rt).reply(
+    chat,
+    turn,
+    ask,
+    reply,
+    given,
+    (now) => allow && checkAnswers(now.questions ?? [], answers),
+  )
+  if (!taken)
+    throw fail(
+      'ask-gone',
+      `This is not waited for any more: it was answered, or the answer went on or ended. Look at it with \`sideby sidechat show ${chat}\``,
+    )
+  return { taken: true }
 }
 
 /** WHY: ADR-0150: `turn` is the question the user sees; when it is not the one being answered, nothing stops. */
@@ -1501,10 +1847,16 @@ export interface SideAccount {
   fullUntil?: string
   model?: string
   effort?: string
+  /** ADR-0163: whether its answer can use the tools of the session. Without `session`: as far as the Accounts say. */
+  tools: boolean
 }
 
 export interface SideAccounts {
   accounts: SideAccount[]
+  /** ADR-0163: only with `session`: the permission mode of the session, which its side chat gets. */
+  mode?: string
+  /** ADR-0163: no Account has tools here, because the folder of the session is gone. */
+  toolsWhy?: 'folder-gone'
   /** WHY: ADR-0150: only with `for`: the service that sees the session already. */
   source?: SideSource
   /** WHY: ADR-0150: who answers unasked: always of the same service as the session. */
@@ -1535,6 +1887,7 @@ export async function sideAccounts(
   const own = target ? await sessionChoice(target.family, target.transcript).catch(() => ({})) : {}
   const service: Service = source ?? { ref: '', family: about.family || 'claude', api: false, known: true }
   const held = await pinFor(rt, prefs, service)
+  const place = target ? await toolsNow(target) : undefined
   const accounts = await Promise.all(
     all
       .filter((a) => !isAccountDisabled(a, dis))
@@ -1546,6 +1899,7 @@ export async function sideAccounts(
           family: a.family,
           familyTitle: f.title,
           ...(a.kind === 'api' ? { api: true as const } : {}),
+          tools: false,
         }
         const never = cannotAnswer(a)
         if (never)
@@ -1571,6 +1925,7 @@ export async function sideAccounts(
         return {
           ...base,
           canAnswer: true,
+          tools: canTools(a, service, target ?? a) && (!place || place.can),
           ...(used.length ? { usedPercent: Math.round(Math.max(...used)) } : {}),
           ...(Number.isFinite(until) ? { fullUntil: new Date(until).toISOString() } : {}),
           ...(answererOf(a.family)!.pictures ? {} : { images: false as const }),
@@ -1588,6 +1943,8 @@ export async function sideAccounts(
     ...(source ? { source } : {}),
     ...(source && held ? { pin: held.pin } : {}),
     ...(whole ? { whole } : {}),
+    ...(place?.can ? { mode: place.mode } : {}),
+    ...(place?.why ? { toolsWhy: place.why } : {}),
   }
   // WHY: ADR-0161: how much is read depends on who answers: only the session's own Account and model can read all.
   const reads = (a?: { ref: string; model?: string }): { read?: SideRead } | undefined =>

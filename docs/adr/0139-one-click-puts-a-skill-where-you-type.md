@@ -1,6 +1,6 @@
 # ADR-0139: One click puts a skill's call where the user types
 
-Date: 2026-12-26. Status: accepted; §4 and the row for an Orca Chat are replaced by ADR-0140; §2 is narrowed by ADR-0160. Supersedes ADR-0138. Replaces ADR-0135 §3, §4, §7 and the panel part of §8, and ADR-0136 §2.
+Date: 2026-12-26. Status: accepted; §4 and the row for an Orca Chat are replaced by ADR-0140; §2 is narrowed by ADR-0160; "no stack" in §1 no longer holds in an Orca Chat (ADR-0162). Supersedes ADR-0138. Replaces ADR-0135 §3, §4, §7 and the panel part of §8, and ADR-0136 §2.
 
 Architecture snapshot: [docs/architecture/2026-12-26-orca-skills-panel.md](../architecture/2026-12-26-orca-skills-panel.md)
 
@@ -76,3 +76,17 @@ This changes how a click works in Orca, so it adds no CLI command: `sideby skill
 
 - Orca counts a new panel as more access (tried with `orca plugin update` on 2026-12-26), so this update asks the user to approve the plugin once more. The permissions are the same as before.
 - Typing needs a sideby and a plugin of this version. With an older one of either, a click copies and types nothing; a sideby without `skills.list` makes the panel say to update. **Try again** starts sideby anew, so an update needs no restart of Orca.
+
+## Amendment, 2026-12-29: search by the whole query
+
+Search compared the first word with a name and let it win: `review zzz` found `review`, and `commit push` put `commit` above `commit-push`. The description of a skill was not searched at all, so with a hint file, whose short line takes its place, a word only in the description found nothing.
+
+Now every word has to match, and the whole query decides the order: the name itself, a name that starts with it, all words at the start of words in the name, its initials, all words anywhere in the name, then with scene and steps, then with the short line and note, last with the description. Space, `-`, `_` and `:` are the same.
+
+Compared on a list of 118 skills with 1,158 pieces of names, 2,753 words, 199 hyphenated words and 2,546 word pairs from their texts, and on made-up lists:
+
+- A description matched anywhere adds 7.5 rows to a search of 2 to 4 letters, from the start of a word 2.3. From the start of a word finds as many skills by their own words, so that is used.
+- `codereview` for `code-review`: written as one word it finds all 96 names of several words, before none, and moves nothing. As a part of a name anywhere (`coder`) it put a worse match first in 5 of 2,725 word searches, so a part counts only from the start of a word and comes after everything else.
+- Initials (`cr`) find all 96, before 3. At the end of the list they stood behind every name with those letters inside a word, at worst at place 44. Between the starts of words and the insides of words 95 of 96 are in the first three, at worst at place 4, and no name that starts a word with the query is below them. In one search of the 96, `it`, they stand above a text that has the query as a word.
+- A name with the query inside a word (`gate` in `delegate`) stood above one with it as a word in 79 of 717 searches by the start of a name's word, now in none.
+- One slip in a word of 5 letters or more, looked for only where nothing fits: of 1,392 words of names with a letter missing or two swapped it finds 1,312, before 8; nearly all the others have only 4 letters left. Of 2,553 dictionary words that are in no text of a skill it answers 16 with a name that looks alike.

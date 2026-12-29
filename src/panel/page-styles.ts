@@ -1391,6 +1391,45 @@ ${UI_CSS}
 .sc-now > * { animation: fade-in var(--duration-base) var(--ease-out) backwards; }
 .sc-now .ic { flex: none; width: 13px; height: 13px; }
 .sc-md { contain: layout style; }
+.sc-did, .sc-ask-box { min-width: 0; margin-bottom: -12px; }
+.sc-did { transition: margin-bottom 160ms ease-out; }
+.sc-did:has(li, button) { margin-bottom: -4px; }
+.sc-steps-head, .sc-steps > li, .sc-ask-box { display: flow-root; }
+.sc-steps { margin: 0; padding: 0; list-style: none; }
+.sc-step-go { box-sizing: border-box; width: calc(100% + 8px); margin: 0 -4px; min-height: 28px; display: flex; align-items: center; gap: 8px; padding: 0 4px; border: 0; border-radius: var(--radius-md); background: none; color: var(--text); font: inherit; font-size: 12px; text-align: left; }
+button.sc-step-go { cursor: pointer; transition: background-color var(--duration-fast); }
+button.sc-step-go:hover { background: var(--hover); }
+button.sc-step-go:focus-visible { outline-offset: -2px; }
+.sc-step-go .ic { flex: none; width: 13px; height: 13px; color: var(--muted); }
+.sc-step-go > .ic, .sc-steps-all .ic { width: 11px; height: 11px; transition: transform var(--duration-fast); }
+.sc-step-go[aria-expanded=true] > .ic { transform: rotate(90deg); }
+.sc-steps-all { color: var(--muted); }
+.sc-steps-all > .ic { margin: 0 1px; }
+.sc-step-ic { flex: none; width: 13px; height: 13px; display: grid; place-items: center; }
+.sc-step-w { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sc-step-t { flex: 1; color: var(--muted); }
+.sc-step-bad { flex: none; }
+.sc-step-bad, .sc-step-go.is-bad .sc-step-ic .ic { color: var(--warn); }
+.sc-step-note { margin: 4px 4px 4px 21px; color: var(--muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.sc-step-left { margin: 4px 4px 4px 21px; }
+.sc-step-in { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; margin: 4px 4px 12px 21px; }
+.sc-step-in b { font-weight: 500; }
+.sc-step-in pre, .sc-ask pre { box-sizing: border-box; margin: 0; padding: 8px 12px; max-height: 180px; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); color: var(--text); font-family: var(--mono); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.sc-step-in pre + b { margin-top: 4px; }
+.sc-ask { display: flex; flex-direction: column; gap: 12px; margin: 4px 0 12px; padding: 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--surface-2); font-size: 13px; line-height: 1.5; }
+.sc-ask p { margin: 0; overflow-wrap: anywhere; }
+.sc-ask > b { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.sc-ask > b > span { min-width: 0; overflow-wrap: anywhere; }
+.sc-ask > b .ic { flex: none; width: 14px; height: 14px; }
+.sc-ask-bad { color: var(--warn); }
+.sc-ask-q { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.sc-ask-opts { display: grid; gap: 4px; }
+.sc-ask-opt { height: auto; min-height: var(--ctl-h); flex-direction: column; align-items: flex-start; justify-content: center; gap: 0; padding: 6px 12px; line-height: 1.4; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.sc-ask-opt .small { font-weight: 400; }
+.sc-ask-opt[aria-pressed=true], .sc-ask-opt[aria-pressed=true]:hover:not(:disabled) { border-color: var(--brand); background: var(--selected); color: var(--brand); }
+.sc-ask-own { width: 100%; box-sizing: border-box; }
+.sc-asks { flex: none; width: 16px; height: 16px; display: grid; place-items: center; border-radius: 50%; background: var(--primary); color: var(--on-primary); font-size: 11px; font-weight: 600; line-height: 1; animation: fade-in var(--duration-base) var(--ease-out); }
+.sc-acts-how { margin: 0; }
 .sc-md > .hv-h { font-size: 14px; }
 .sc-md > * + .hv-h { margin-top: 16px; }
 .sc-foot { min-height: var(--ctl-h-sm); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -1529,6 +1568,9 @@ ${UI_CSS}
   .sc-input, .sc-give-text { font-size: 16px; }
   .sc-give-pick { min-height: 40px; }
   .sc-quote { min-height: 36px; }
+  button.sc-step-go { min-height: 40px; }
+  .sc-ask .btn { min-height: 40px; }
+  .sc-ask-own { font-size: 16px; min-height: 40px; }
   .sc-bar > .sc-plus { width: 40px; height: 40px; }
   .sc-who { height: 40px; padding: 0 4px; }
   .sc-who > :first-child:not(.sc-who-t) { display: none; }
@@ -1918,8 +1960,8 @@ input.ua-time::placeholder { color: var(--faint); }
   .sk, .spin, .hidden-bar, .disabled-bar, .is-spinning svg, .toast, .toast.bump, .toast.toast-out, .view-in > *, .set-pane.view-in, .row.flash, .sess-row.flash, .sess-msg, .seg-badge, .card.flash, .pulse, .sess-busy .sess-dot, .menu, .menu.float-out, .dialog[open], .dialog[open]::backdrop, .enter, .fade-in, .hist-list.swap-in, .tip-body, .tip-float, .row-run.is-done .ic, .tab[aria-selected=true]::after { animation: none; }
   .skp-group::details-content { transition: none; }
   .skp-group > summary .ic, .bar > span, .chev, .row, .sess-row, .sess-copy, .hist-row, .hist-cont, .hist-proj, .hist-catbody, .hist-opt, .hist-list, .icon-btn, .seg-btn, .menu-item, .set-tab, .link-btn, .tag-btn, .email-btn, .btn, .chip-btn, .set-link .ic, .dialog, .dialog[open], .dialog::backdrop, .tab, .tab::before, .tab .ic, .hp-status { transition: none; }
-  .sc-tab.enter, .sc-file.enter, .sc-now > *, .sc-jump, .sc-in { animation: none; }
-  .sc-tab, .sc-box, .sc-offer, .sc-drop, .sc-file-img, .sc-file-bar { transition: none; }
+  .sc-tab.enter, .sc-file.enter, .sc-now > *, .sc-jump, .sc-in, .sc-asks { animation: none; }
+  .sc-tab, .sc-box, .sc-offer, .sc-drop, .sc-file-img, .sc-file-bar, .sc-did, button.sc-step-go, .sc-step-go .ic { transition: none; }
   .btn.sc-jump:active:not(:disabled) { transform: translateX(-50%); }
   :is(.btn, .icon-btn, .seg-btn, .set-tab, .chip-btn):active:not(:disabled), .set-link:hover .ic, .dialog:not([open]) { transform: none; }
 }
