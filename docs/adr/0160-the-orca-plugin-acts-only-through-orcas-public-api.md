@@ -46,6 +46,8 @@ What Orca's plugin API offers (Host API 1.10, in Orca 1.4.291, the oldest the pl
 - WSL: Orca's client answers for the tabs of a workspace in WSL only after changes inside that client, which are gone. A click there copies, and Side chat does not find the session in front by itself. Opening a session's terminal may show its workspace only. Not tried on Windows; the choice between distributions is covered by tests only.
 - A click into a terminal starts one `orca` command before the keys, 35 to 37 ms (4 reads, Orca 1.4.323, macOS, 2026-12-28), where ADR-0139 started none.
 - An Orca that changes `session.tabs.list` turns typing into copying.
+- WSL: where a session's worktree was removed and another was made in the same folder, Orca lists the folder under another `identity:` id, and a click on the session's row opens that one and counts the reply as read (#59). Found in review with a mocked host on 2026-12-29, not tried on Windows.
+- A Chat in a workspace that a WSL runtime hosts starts only with a sideby that takes the workspace's exact selector. An older sideby is told to update, and starts none there.
 
 ## Consequences
 

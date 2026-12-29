@@ -44,7 +44,7 @@
       "src/cli/cli-test-helpers.ts": 3,
       "src/cli/cli-tuning.test.ts": 3,
       "src/cli/cli-update.test.ts": 5,
-      "src/cli/commands.ts": 188,
+      "src/cli/commands.ts": 189,
       "src/cli/expired-login-cli.test.ts": 3,
       "src/cli/format.ts": 6,
       "src/cli/history-cli.test.ts": 6,
@@ -404,7 +404,7 @@
       "src/panel/orca.test.ts": 2,
       "src/panel/orca.ts": 18,
       "src/panel/page-logic.test.ts": 98,
-      "src/panel/page-logic.ts": 473,
+      "src/panel/page-logic.ts": 474,
       "src/panel/page-script-scope.test.ts": 12,
       "src/panel/page-script.ts": 1,
       "src/panel/page-styles.ts": 158,
@@ -442,7 +442,7 @@
     }
   },
   "tests": {
-    "total": 1626,
+    "total": 1629,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 4,
@@ -671,7 +671,7 @@
       "src/panel/portal-refresh.test.ts": 2,
       "src/panel/send.test.ts": 7,
       "src/panel/sessions.test.ts": 5,
-      "src/panel/sidechat-client.test.ts": 19,
+      "src/panel/sidechat-client.test.ts": 22,
       "src/panel/sidechat.test.ts": 20,
       "src/panel/unattended.test.ts": 7,
       "src/plugins/check.test.ts": 8,
@@ -1321,6 +1321,12 @@
         "reason": "pure logic callable without rendering: when the Orca account reminder applies (ADR-0157)",
         "from": 1625,
         "to": 1626
+      },
+      {
+        "date": "2026-12-28",
+        "reason": "three bugs of the side chat folds, each reproduced by a test that failed first: a Give editor opened again while its box closes was emptied, a removal answered late took the focus from another row, and a folded row stayed referenced with an empty list box",
+        "from": 1626,
+        "to": 1629
       }
     ]
   },

@@ -7,8 +7,40 @@ import { mdBlocks } from './page-logic.ts'
 import { PAGE_SCRIPT } from './page-script.ts'
 import * as pure from './sidechat-page.ts'
 
+/** WHY: a move ends when the test says so, and a cancelled one fails as in a browser, so no test waits for one. */
+class Move {
+  done: () => void = () => {}
+  fail: (e: unknown) => void = () => {}
+  finished = new Promise<void>((ok, no) => {
+    this.done = ok
+    this.fail = no
+  })
+  constructor() {
+    this.finished.catch(() => {})
+  }
+  cancel(): void {
+    this.fail(new Error('cancelled'))
+  }
+}
+const focus: { on: El | null } = { on: null }
+const matches = (x: El, sel: string): boolean => {
+  const m = /^([a-z]*)((?:\.[\w-]+)*)(?:\[([\w-]+)="([^"]*)"\])?(:not\(:disabled\))?$/.exec(sel)
+  if (!m) return false
+  const [, tag, classes, attr, value, able] = m
+  const has = new Set([...(x.attrs.class ?? '').split(' '), ...x.classes])
+  return (
+    (!tag || x.tag === tag) &&
+    classes!.split('.').every((c) => !c || has.has(c)) &&
+    (!attr || x.attrs[attr] === value) &&
+    !(able && x.disabled)
+  )
+}
+
 class El {
   tag = ''
+  moves: Move[] = []
+  inert = false
+  style: Record<string, string> = {}
   kids: (El | string)[] = []
   attrs: Record<string, string> = {}
   listeners: Record<string, ((e: unknown) => void)[]> = {}
@@ -62,6 +94,9 @@ class El {
   setAttribute(k: string, v: string): void {
     this.attrs[k] = v
   }
+  getAttribute(k: string): string | null {
+    return this.attrs[k] ?? null
+  }
   getClientRects(): unknown[] {
     return this.visible ? [1] : []
   }
@@ -76,10 +111,37 @@ class El {
   click(): void {
     for (const fn of this.listeners.click ?? []) fn({ currentTarget: this, preventDefault() {} })
   }
-  querySelector(tag: string): El | null {
-    return this.all().find((x) => x.tag === tag) ?? null
+  querySelector(sel: string): El | null {
+    return this.all().find((x) => matches(x, sel)) ?? null
   }
-  focus(): void {}
+  querySelectorAll(sel: string): El[] {
+    return this.all().filter((x) => matches(x, sel))
+  }
+  closest(sel: string): El | null {
+    return matches(this, sel) ? this : (this.parentNode?.closest(sel) ?? null)
+  }
+  contains(x: El | null): boolean {
+    return x === this || (x !== null && this.all().includes(x))
+  }
+  insertBefore(kid: El, before: El | null): void {
+    kid.remove()
+    const at = before ? this.kids.indexOf(before) : -1
+    this.set(at < 0 ? [...this.kids, kid] : [...this.kids.slice(0, at), kid, ...this.kids.slice(at)])
+  }
+  removeAttribute(k: string): void {
+    delete this.attrs[k]
+  }
+  getBoundingClientRect(): { height: number } {
+    return { height: this.kids.length ? 100 : 0 }
+  }
+  animate(): Move {
+    const move = new Move()
+    this.moves.push(move)
+    return move
+  }
+  focus(): void {
+    focus.on = this
+  }
   scrollIntoView(): void {}
   scrollTo(): void {}
   setSelectionRange(): void {}
@@ -195,7 +257,6 @@ async function page(answers: Record<string, Answer>, over: object = {}, more: ob
     el.set(kids)
     return el
   }
-  const drawn = new WeakMap<El, string>()
   const env: Record<string, unknown> = {
     ...pure,
     mdBlocks,
@@ -213,9 +274,9 @@ async function page(answers: Record<string, Answer>, over: object = {}, more: ob
     },
     failure: (message: string, _r: unknown, _n: unknown, _s: unknown, code = '') =>
       Object.assign(new Error(message), { code }),
-    drawIf: (el: El, key: string, kids: () => unknown[]) => {
-      if (drawn.get(el) === key) return
-      drawn.set(el, key)
+    drawIf: (el: El & { _drawn?: string }, key: string, kids: () => unknown[]) => {
+      if (el._drawn === key) return
+      el._drawn = key
       el.set(kids())
     },
     setKids: (el: El, kids: unknown[]) => el.set(kids),
@@ -244,6 +305,9 @@ async function page(answers: Record<string, Answer>, over: object = {}, more: ob
     clearTimeout: () => {},
     ...more,
   }
+  // WHY: the list of side chats folds a removed row away with the page's own helper, which lives outside this part.
+  const shrink = /\n {2}function uaShrink\(el\) \{[\s\S]*?\n {2}\}\n/.exec(PAGE_SCRIPT)?.[0]
+  assert.ok(shrink)
   const quiet = () => undefined
   const scope = new Proxy(env, {
     has: (_, k) => typeof k === 'string',
@@ -262,7 +326,7 @@ async function page(answers: Record<string, Answer>, over: object = {}, more: ob
     sideNew, sideFront, sidePiece`
   const run = new Function(
     'scope',
-    `with (scope) { return (() => { ${PAGE_SCRIPT.slice(start, end)}\nreturn { ${names} } })() }`,
+    `with (scope) { return (() => { ${shrink}\n${PAGE_SCRIPT.slice(start, end)}\nreturn { ${names} } })() }`,
   )
   const p = run(scope) as Page
   p.sideOpen(WORK)
@@ -861,4 +925,110 @@ it('removing a side chat names the conclusion that stood there when the user was
   button('btn-danger').click()
   await settle()
   assert.deepEqual([of('remove').map((x) => x.rev), removed], [[1, 2], 1])
+})
+
+/** WHY: these rules are about moves and the focus, so this page has both, and its list of earlier side chats is open. */
+async function moving(answers: Record<string, Answer>, REDUCED = false) {
+  const body = new El()
+  const pop = new El()
+  const anchor = new El()
+  focus.on = body
+  const menu = { el: pop, kind: 'sc-past', anchor, render: (): unknown[] => [] }
+  // WHY: as the page's swapKids does: what had the focus gets it again by its key, and a node that left loses it.
+  const refreshPopover = () => {
+    const key = focus.on && pop.contains(focus.on) ? focus.on.attrs['data-key'] : undefined
+    pop.set(menu.render())
+    if (!pop.contains(focus.on) && focus.on !== anchor) focus.on = body
+    if (key) pop.querySelector(`[data-key="${key}"]`)?.focus()
+  }
+  const got = await page(
+    answers,
+    {},
+    {
+      REDUCED,
+      menu,
+      refreshPopover,
+      toast: () => {},
+      folding: new Set(),
+      uaBox: () => ({}),
+      UA_FLAT: {},
+      CSS: { escape: (x: string) => x },
+      getComputedStyle: () => ({ rowGap: '8px' }),
+      document: {
+        visibilityState: 'visible',
+        body,
+        documentElement: { dataset: {} },
+        get activeElement() {
+          return focus.on
+        },
+      },
+    },
+  )
+  const ss = got.p.sc.cur as Side & { leaving?: unknown }
+  menu.render = () => got.p.sidePast(ss)
+  const chat = (id: string) => ({ id, title: id, questions: 1, updatedAt: '2026-12-28T00:00:00.000Z' })
+  /** WHY: a click or Enter leaves the focus on Delete, which gives it up to the page once it is disabled. */
+  const remove = (id: string) => {
+    pop.key(`sc-rm-${id}`).click()
+    const yes = pop.key(`sc-rm-${id}`).closest('.sc-past-row')!.querySelector('.btn-danger')!
+    yes.focus()
+    yes.click()
+    if (yes.disabled) focus.on = body
+  }
+  const title = (id: string) => pop.querySelectorAll('.sc-past-go').find((x) => x.attrs.title === id)!
+  return { ...got, ss, pop, anchor, body, chat, remove, title, open: refreshPopover }
+}
+
+it('a Give editor opened again while its box closes stays, and takes the focus', async () => {
+  const { p, tab } = await moving({})
+  const turn = turnOf('a', 'done', 'because')
+  tab.id = 'c1'
+  p.sideTake(tab, chatOf(turn))
+  p.sideGive(tab, turn)
+  const box = tab.els.give
+  box
+    .all()
+    .find((x) => x.textContent === MESSAGES.en['btn.cancel'])!
+    .click()
+  const closing = box.moves.at(-1)!
+  assert.equal(box.inert, true, 'the box closes with what it held, and takes no clicks')
+  p.sideGive(tab, turn)
+  closing.done()
+  await settle()
+  const field = box.querySelector('textarea')
+  assert.deepEqual(
+    [Boolean(field), field?.disabled, box.inert, focus.on === field],
+    [true, false, false, true],
+  )
+})
+
+it('a side chat whose removal is answered late takes the focus only from its own row', async () => {
+  for (const reduced of [false, true]) {
+    const wait = later<unknown>()
+    const { ss, chat, remove, title, open } = await moving({ remove: () => wait.promise }, reduced)
+    ss.chats = ['A', 'B', 'C'].map(chat)
+    open()
+    remove('A')
+    title('C').focus()
+    wait.done({ ok: true })
+    await settle()
+    assert.equal(focus.on?.attrs.title, 'C', `the row the user moved to keeps the focus (reduced ${reduced})`)
+    remove('B')
+    await settle()
+    assert.equal(focus.on?.attrs.title, 'C', `the row next to a removed one that had the focus gets it`)
+  }
+})
+
+it('a removed side chat leaves nothing behind once its row has folded away', async () => {
+  const { p, ss, pop, chat, remove, open } = await moving({ remove: () => ({ ok: true }) })
+  const shape = (kids: unknown[]) => (kids as El[]).flatMap((x) => [x, ...x.all()]).map((x) => x.attrs.class)
+  ss.chats = [chat('A')]
+  open()
+  remove('A')
+  await settle()
+  const row = pop.querySelector('.sc-past-row')!
+  assert.equal(row.moves.length, 1, 'the row folds away in its place')
+  row.moves[0]!.done()
+  await settle()
+  assert.deepEqual([shape(pop.children), ss.leaving ?? null], [shape(p.sidePast(ss)), null])
 })

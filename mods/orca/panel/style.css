@@ -4836,6 +4836,11 @@ button.k-eye:hover,
   padding: 7px 7px 0;
 }
 
+/* WHY: the gap under the box is part of its height, so a height that moves never drops or adds it in one step. */
+.c-give-box {
+  display: flow-root;
+}
+
 .c-give-box:empty,
 .c-quotes:empty {
   display: none;
@@ -5292,6 +5297,11 @@ button.k-eye:hover,
   flex: 0 0 12px;
   display: inline-flex;
   color: var(--sb-brand-text);
+}
+
+/* WHY: a removed side chat takes its whole row with it, a long way for the list below, so it goes at an even pace. */
+.c-kept.k-item {
+  transition-timing-function: ease-out;
 }
 
 .c-kept-row {

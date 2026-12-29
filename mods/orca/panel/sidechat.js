@@ -22,6 +22,8 @@ const GAP_MS = 350
 const FRONT_QUIET_MS = 1_500
 const SAID_MS = 1_800
 const MOVE_MS = 160
+/** WHY: where the focus goes when the button it stood on is not there after its press. */
+const GIVE_NEXT = { save: 'copy', drop: 'no', no: 'drop', yes: 'drop' }
 const MODELS_WAIT_MS = 150
 const ASK_MS = 100_000
 const END_PX = 32
@@ -158,7 +160,7 @@ export const SIDE_TEXT = {
     whyCodexApi: "Codex can't reach its API while its tools are off",
     swap: 'Ask {account} instead',
     other: 'Choose another account',
-    askNew: 'Ask in a new side chat',
+    askNew: 'Ask again in a new side chat',
     closeThis: 'Close this tab',
     edit: 'Edit the question',
     pickSession: 'Choose another session',
@@ -177,7 +179,7 @@ export const SIDE_TEXT = {
     giveText: 'Conclusion',
     giveHint: 'You can edit it. Nothing is sent: the session reads it when you ask it to.',
     giveYours: 'You changed this text, so unticking an answer takes nothing out of it.',
-    giveChanged: 'Nothing was deleted: the conclusion has changed. Look at it, then delete it again.',
+    giveChanged: 'Nothing was deleted: the conclusion changed. Check it, then click Delete again.',
     giveUnread: 'The conclusion saved here could not be read, so nothing was changed. Try again.',
     giveSave: 'Save',
     giveSaved: 'Saved. Paste this line into the session, and it reads the conclusion:',
@@ -195,25 +197,26 @@ export const SIDE_TEXT = {
     quoteNew: 'New side chat',
     quoteCut: 'First 1,000 characters only',
     quoteDrop: 'Leave out “{text}”',
-    quoteFull: 'A question can quote 4 texts. Remove one to add another.',
+    quoteFull: 'You can add up to 4 quotes per question. Remove one to add another.',
     quotePlaceholder: 'Ask about what you quoted',
     read: 'Reads',
     readWhole: 'Whole conversation',
     readPart: 'Last part',
     readWholeNote:
-      "This session's own account and model answer. One question uses about as much as one more step of the session.",
+      "This session's own account and model will answer. One question uses about as much quota as one more step of the session.",
     readPartNote: 'Quick, and any account can answer. Something said much earlier may be missing.',
     fromWhole: 'From the whole conversation',
     fromPart: 'From the last part of the conversation',
-    askPart: 'Answer from the last part instead',
+    askPart: 'Try last part',
     noWhole: {
       tool: 'Only Claude Code sessions can be read whole for now.',
       api: 'This session uses an account with its own key, so only its last part is read.',
       account: "This session's own account cannot answer now, so only the last part is read.",
       record: "This session's record lacks what is needed to read it whole.",
-      version: 'Reading it whole was not tried yet with this version of Claude Code.',
-      old: 'This session was quiet for a while. Reading it whole again would use a lot, so only the last part is read.',
-      cache: 'Last time it was not clear that reading it whole stays cheap, so only the last part is read.',
+      version: 'sideby has not tested reading the whole conversation on this version of Claude Code yet.',
+      old: 'This session was quiet for a while. Reading the whole conversation again would use a lot of quota, so only the last part is read.',
+      cache:
+        'Last time, reading the whole conversation may have used extra quota, so only the last part is read.',
       failed: 'Reading it whole did not work last time, so only the last part is read.',
     },
     errors: {
@@ -395,7 +398,7 @@ export const SIDE_TEXT = {
     whyCodexApi: '关掉工具后，Codex 连不上它的 API',
     swap: '改用 {account} 回答',
     other: '换个账号',
-    askNew: '新开一个侧聊',
+    askNew: '在新侧聊里再问一次',
     closeThis: '关闭这个标签',
     edit: '修改问题',
     pickSession: '换一个会话',
@@ -426,7 +429,7 @@ export const SIDE_TEXT = {
     giveTaken: '会话已读过这份结论（{when}）。',
     giveTakenBy: '{who} 已读过这份结论（{when}）。',
     giveTakenAny: '这份结论已被读过（{when}）。',
-    giveMark: '结论还没被读',
+    giveMark: '结论未读',
     offer: '就选中的文字提问',
     quote: '引用',
     quoteNew: '另开侧聊问',
@@ -437,19 +440,19 @@ export const SIDE_TEXT = {
     read: '读多少',
     readWhole: '整段会话',
     readPart: '最后一部分',
-    readWholeNote: '由这个会话自己的账号和模型回答。一个问题的用量，大约等于会话多走一步。',
+    readWholeNote: '用这个会话自己的账号和模型回答。一个问题消耗的额度，大约等于会话多走一步。',
     readPartNote: '更快，任何账号都能回答。很早说过的内容可能不在里面。',
-    fromWhole: '来自整段会话',
-    fromPart: '来自会话的最后一部分',
+    fromWhole: '读了整段会话',
+    fromPart: '只读了最后一部分',
     askPart: '用最后一部分来答',
     noWhole: {
       tool: '目前只有 Claude Code 的会话可以整段读。',
       api: '这个会话用的是自己带 key 的账号，只读最后一部分。',
       account: '这个会话自己的账号现在不能回答，只读最后一部分。',
       record: '这个会话的记录缺少需要的信息，不能整段读。',
-      version: '还没在这个版本的 Claude Code 上试过整段读。',
-      old: '这个会话停了一阵子。现在整段重读用量很大，所以只读最后一部分。',
-      cache: '上次整段读没能确认用量不大，所以只读最后一部分。',
+      version: 'sideby 还没在这个版本的 Claude Code 上测试过整段读取。',
+      old: '这个会话停了一阵子。现在重读整段会话会消耗很多额度，所以只读最后一部分。',
+      cache: '上次读取整段会话可能消耗较多额度，所以只读最后一部分。',
       failed: '上次整段读没有成功，所以只读最后一部分。',
     },
     errors: {
@@ -1341,7 +1344,11 @@ export function createSideView({
               isLast &&
               textButton(t.again, () => void send(s.id, turn), { key: 'again' }),
             phase === 'done' &&
-              textButton(t.give, () => void openGive(s, turn), { key: 'give', title: t.giveTip }),
+              textButton(t.give, () => void openGive(s, turn), {
+                key: 'give',
+                title: t.giveTip,
+                'data-give-open': '',
+              }),
           ]),
         growing &&
           s.stopFailed === turn.id &&
@@ -1845,13 +1852,26 @@ export function createSideView({
     if (giveBox._key === key) return
     const moves = giveBox._of === s
     const held = giveBox.contains(document.activeElement) ? document.activeElement : null
-    const name = held?.getAttribute('data-give')
+    // WHY: a button that goes grey while its request runs gives the focus up; it comes back to what stands there after.
+    const lost = document.activeElement === document.body ? giveBox._lost : null
+    const name = (held ? held.getAttribute('data-give') : lost) || null
     giveBox._key = key
     giveBox._of = s
-    const body = keep ? giveEdit(s) : chat?.kept ? giveKept(s, chat.kept) : ''
-    grow(giveBox, moves, () => giveBox.replaceChildren(body))
-    const back = keep && held === keep.area ? held : name && giveBox.querySelector(`[data-give="${name}"]`)
-    back?.focus({ preventScroll: true })
+    giveBox._lost = null
+    const empties = !keep && !chat?.kept
+    // WHY: the text field is one node, so the box is measured before the next body takes it away.
+    const body = () => (keep ? giveEdit(s) : empties ? '' : giveKept(s, chat.kept))
+    grow(giveBox, moves, () => giveBox.replaceChildren(body()), { empties })
+    // WHY: never the question field: a second Enter after the one on Delete would ask what stands there.
+    if (empties) {
+      if (name) [...thread.querySelectorAll('[data-give-open]')].at(-1)?.focus({ preventScroll: true })
+      return
+    }
+    if (keep && held === keep.area) return held.focus({ preventScroll: true })
+    const find = (x) => x && giveBox.querySelector(`[data-give="${x}"]:not(:disabled)`)
+    const back = find(name) ?? find(GIVE_NEXT[name])
+    if (back) back.focus({ preventScroll: true })
+    else if (keep?.busy) giveBox._lost = name
   }
 
   // ADR-0150, §3.64 item 19: asking from selected text.
@@ -1950,13 +1970,41 @@ export function createSideView({
     if (ranges.length) marks.set('sc-quote', new Highlight(...ranges))
     else marks.delete('sc-quote')
   }
-  /** WHY: what an answer stands above changes its height in one short move. */
-  function grow(box, moves, change) {
-    const from = moves && !calm() ? box.offsetHeight : null
-    change()
-    if (from === null || from === box.offsetHeight) return
+  /**
+   * WHY: what an answer stands above changes its height in one short move, which starts where the last one stood.
+   * `card`: the box holds one card. The card is what moves, so no bare band opens under it, and with `empties` what
+   * the box held stays until it has closed, since an empty box takes no room at all.
+   */
+  function grow(box, moves, change, card = null) {
+    const from = moves && !calm() ? box.getBoundingClientRect().height : null
+    box._move?.cancel()
+    box.inert = false
     const size = (n) => ({ height: `${n}px`, overflow: 'clip' })
-    box.animate([size(from), size(box.offsetHeight)], { duration: MOVE_MS, easing: 'ease-out' })
+    if (card?.empties && from) {
+      const move = box.animate([size(from), { ...size(0), opacity: 0 }], {
+        duration: MOVE_MS,
+        easing: 'ease-out',
+        fill: 'forwards',
+      })
+      box._move = move
+      box.inert = true
+      const end = () => {
+        if (box._move !== move) return
+        change()
+        move.cancel()
+        box.inert = false
+      }
+      return void move.finished.then(end, () => {})
+    }
+    change()
+    const to = box.getBoundingClientRect().height
+    if (from === null || from === to) return
+    const one = card && from && to ? box.firstElementChild : null
+    const under = one ? to - one.getBoundingClientRect().height : 0
+    box._move = (one ?? box).animate([size(from - under), size(to - under)], {
+      duration: MOVE_MS,
+      easing: 'ease-out',
+    })
   }
 
   function drawComposer() {
@@ -2788,17 +2836,30 @@ export function createSideView({
   let removing = ''
   let removeRev
   let removeError = ''
+  /** WHY: a removed side chat folds away in its place: its row, where it stood and whose list it was in. */
+  let leaving = null
+  const item = (key, state, ...kids) =>
+    el(
+      'div',
+      { class: `${key === 'none' ? '' : 'c-kept '}k-item${state}`, key, inert: state === ' gone' },
+      el('div', { class: 'k-item-in' }, kids),
+    )
   function chatRows() {
     const sub = subject()
     const rows = chatsOf(at)
+    const none = rows.length
+      ? []
+      : [item('none', leaving?.of === at ? ' came' : '', el('p', { class: 'c-none' }, t.noChats))]
+    if (leaving?.of === at) rows.splice(leaving.place, 0, leaving.chat)
     return [
       el('div', { class: 'c-list-h' }, t.allChats),
-      ...(rows.length ? [] : [el('p', { class: 'c-none' }, t.noChats)]),
+      ...none,
       ...rows.map((c) => {
         const isOpen = sub.tabs.includes(c.id)
-        return el(
-          'div',
-          { class: 'c-kept', key: c.id },
+        const goes = leaving?.chat === c
+        return item(
+          c.id,
+          goes ? ' gone' : '',
           el(
             'div',
             { class: `c-kept-row${sub.on === c.id ? ' on' : ''}` },
@@ -2832,21 +2893,25 @@ export function createSideView({
           ),
           el(
             'div',
-            { class: removing === c.id ? 'k-fold open' : 'k-fold' },
+            { class: removing === c.id || goes ? 'k-fold open' : 'k-fold' },
             el(
               'div',
               { class: 'k-fold-in' },
               el(
                 'div',
                 { class: 'c-sure' },
-                el('span', { role: 'status' }, (removing === c.id && removeError) || t.removeAsk),
+                el('span', { role: 'status' }, ((removing === c.id || goes) && removeError) || t.removeAsk),
                 el(
                   'button',
                   {
                     class: 'btn btn-sm',
                     type: 'button',
                     key: 'no',
-                    onclick: () => askRemove(''),
+                    onclick: (ev) => {
+                      const asked = ev.currentTarget.closest('.c-kept')?.querySelector('.ic-btn')
+                      askRemove('')
+                      asked?.focus({ preventScroll: true })
+                    },
                   },
                   t.cancel,
                 ),
@@ -2899,9 +2964,30 @@ export function createSideView({
       return
     }
     if (removing === id) removing = ''
+    const trip = { chat: chats.get(id), of: at, place: chatsOf(at).findIndex((c) => c.id === id) }
+    const listed = open?.kind === 'chats' && trip.place >= 0
+    // WHY: the answer may come late: a focus the user has moved to another row since stays where it is.
+    const held = listed && [...pop.children].find((x) => x._key === id)?.contains(document.activeElement)
     gone(id)
+    if (listed) {
+      leaving = trip
+      setTimeout(
+        () => {
+          if (leaving !== trip) return
+          leaving = null
+          if (open?.kind === 'chats') redrawChats()
+        },
+        calm() ? 0 : MOVE_MS,
+      )
+    }
     draw()
-    if (open?.kind === 'chats') redrawChats()
+    if (open?.kind !== 'chats') return
+    redrawChats()
+    if (!held) return
+    const row = [...pop.children].find((x) => x._key === id)
+    const near = row?.nextElementSibling ?? row?.previousElementSibling
+    // WHY: with no side chat left, the button of this list, never the question field, where Enter asks.
+    ;(near?.querySelector('.c-item') ?? strip.querySelector('[data-all]'))?.focus({ preventScroll: true })
   }
 
   let listing = false

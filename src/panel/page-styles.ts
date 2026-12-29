@@ -1407,8 +1407,11 @@ ${UI_CSS}
 .sc-jump[hidden] { display: none; }
 .sc-jump .ic { transform: rotate(90deg); }
 .sc-compose { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 12px 16px; border-top: 1px solid var(--border); }
+/* WHY: the gap under the box is part of its height, and what follows gives its own gap back, so a box that opens or closes never adds or drops a gap in one step. */
+.sc-give-box { display: flow-root; }
 .sc-give-box:empty { display: none; }
-.sc-give { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 12px; border-radius: var(--radius-lg); background: var(--surface-2); font-size: 13px; line-height: 1.5; }
+.sc-give-box:not(:empty) + .sc-note:not(:empty), .sc-give-box:not(:empty) + .sc-note:empty + .sc-box { margin-top: -8px; }
+.sc-give { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-bottom: 8px; padding: 12px; border-radius: var(--radius-lg); background: var(--surface-2); font-size: 13px; line-height: 1.5; }
 .sc-give > p { margin: 0; }
 .sc-give > b { font-weight: 600; }
 .sc-give.is-taken { flex-direction: row; flex-wrap: wrap; align-items: center; padding: 4px 4px 4px 12px; color: var(--muted); font-size: 12px; }
@@ -1422,7 +1425,7 @@ ${UI_CSS}
 .sc-box { display: flex; flex-direction: column; border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--surface); transition: border-color var(--duration-fast); }
 .sc-box:focus-within { border-color: var(--focus); }
 .sc-quotes:empty { display: none; }
-.sc-quotes { display: grid; gap: 4px; padding: 8px 8px 0; }
+.sc-quotes { display: grid; align-content: start; gap: 4px; padding: 8px 8px 0; }
 .sc-quotes > p { margin: 0; padding: 0 4px; }
 .sc-quote { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 28px; padding-left: 8px; border-left: 2px solid var(--accent); border-radius: 2px var(--radius-sm) var(--radius-sm) 2px; background: var(--surface-2); font-size: 12px; }
 .sc-quote > .sc-tab-t { flex: 1; }

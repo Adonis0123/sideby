@@ -1,4 +1,7 @@
-// ADR-0139, ADR-0160, spec §3.61: which tab the user has in front in Orca, asked at the click.
+// ADR-0139, ADR-0160, spec §3.61: which tab the user has in front in Orca. It is asked at a click in the Skills tab or on
+// Refresh, when the Skills tab or the Side chat tab opens, about every 2 seconds while the Skills tab shows, when the
+// pointer comes into the panel or the window gets the focus while the Side chat tab shows, and when the workspace in
+// front changes once the Skills tab has been opened.
 // Orca's plugin API does not name the tab in front, nor say that a terminal is drawn as a Chat. This asks for that one
 // thing, `session.tabs.list`, through the client Orca's own CLI uses, kept open: a call takes a few ms and starts no
 // program. The client keeps Orca's token to itself. It reads only, and no other method can be called from here.
