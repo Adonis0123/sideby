@@ -18612,6 +18612,8 @@ function renderHandoffPage() {
           ),
         ),
       )
+    if (d?.orcaClaudeAccounts)
+      kids.push(h('p', { class: 'note', 'data-enter': 'orca-accounts' }, t('hp.orcaAccounts')))
     if (d) {
       kids.push(h('h3', { class: 'page-sec' }, t('hp.takeover')), hpRows(d), hpNoneHint(d))
       kids.push(...(hpRules(d) || []))

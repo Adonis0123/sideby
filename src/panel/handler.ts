@@ -127,6 +127,7 @@ import {
   type NetworkOverview,
   setNetwork,
 } from '../core/network.ts'
+import { orcaClaudeAccounts } from '../core/orca-claude-accounts.ts'
 import {
   LAUNCH_AGENTS,
   launchedRecently,
@@ -4262,9 +4263,19 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         return coalesce('handoff:overview', async () => {
           const rt = await getRuntime()
           // The Handoff Rules and where work would go now, also while it is off (spec §3.17 "接力规则").
-          const overview = await handoffOverview(rt, { always: true })
+          const [overview, inOrca] = await Promise.all([
+            handoffOverview(rt, { always: true }),
+            orcaClaudeAccounts(rt),
+          ])
           const { rules, apiUndecided } = await handoffRulesView(rt, overview)
-          return { ...overview, rules, apiUndecided, chats: await stoppedChats(rt.paths.stateDir) }
+          const chats = await stoppedChats(rt.paths.stateDir)
+          return {
+            ...overview,
+            rules,
+            apiUndecided,
+            chats,
+            ...(inOrca ? { orcaClaudeAccounts: inOrca } : {}),
+          }
         })
       },
     },

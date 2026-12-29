@@ -1933,6 +1933,13 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
           project: Type.Optional(Str),
         }),
       ),
+      orcaClaudeAccounts: Type.Optional(
+        Type.Integer({
+          minimum: 1,
+          description:
+            'How many Claude accounts Orca keeps itself, given only while sideby may move Orca Claude Chats. If "Switch accounts automatically" is on in Orca, which sideby cannot see, both may act on one chat at a limit.',
+        }),
+      ),
       nextSteps: Type.Array(Str),
     },
     { title: 'sideby handoff status --json' },
