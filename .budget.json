@@ -442,7 +442,7 @@
     }
   },
   "tests": {
-    "total": 1616,
+    "total": 1620,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 4,
@@ -507,7 +507,7 @@
       "src/core/fs-safe.test.ts": 2,
       "src/core/handoff-brief.test.ts": 3,
       "src/core/handoff-chain.test.ts": 3,
-      "src/core/handoff-chat.test.ts": 8,
+      "src/core/handoff-chat.test.ts": 9,
       "src/core/handoff-doctor.test.ts": 2,
       "src/core/handoff-enable.test.ts": 7,
       "src/core/handoff-rules.test.ts": 3,
@@ -568,7 +568,7 @@
       "src/core/same-login.test.ts": 4,
       "src/core/search-catalog.test.ts": 5,
       "src/core/secret-file.test.ts": 6,
-      "src/core/session-attention.test.ts": 3,
+      "src/core/session-attention.test.ts": 5,
       "src/core/session-closed.test.ts": 4,
       "src/core/session-hooks.test.ts": 3,
       "src/core/session-restart.test.ts": 3,
@@ -664,7 +664,7 @@
       "src/panel/network-page.test.ts": 4,
       "src/panel/open-bridge.test.ts": 4,
       "src/panel/orca.test.ts": 3,
-      "src/panel/page-logic.test.ts": 113,
+      "src/panel/page-logic.test.ts": 114,
       "src/panel/page-script-scope.test.ts": 3,
       "src/panel/panel.test.ts": 45,
       "src/panel/portal-refresh.test.ts": 2,
@@ -1296,6 +1296,18 @@
         "reason": "Side chat (ADR-0155): removing a side chat with a conclusion that changed since the user was asked is refused; a review reproduced it",
         "from": 1615,
         "to": 1616
+      },
+      {
+        "date": "2026-12-28",
+        "reason": "a Chat standing still at its limit is listed for the user (pure logic callable without rendering)",
+        "from": 1616,
+        "to": 1617
+      },
+      {
+        "date": "2026-12-28",
+        "reason": "ADR-0159: Orca's read verdict decides whether a reply shows as new and writes read marks, and where Next goes is pure logic",
+        "from": 1617,
+        "to": 1620
       }
     ]
   },

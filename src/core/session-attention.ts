@@ -5,11 +5,21 @@ import { lstat } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import { historyReader } from '../families/history.ts'
+import type { OrcaDeps } from '../panel/orca.ts'
 import type { Runtime } from '../runtime.ts'
-import type { LiveSession, LiveSessionsResult } from './live-sessions.ts'
+import { type LiveSession, type LiveSessionsResult, sortSessions } from './live-sessions.ts'
 import { mapLimit, type ProcessInfo } from './live-sessions-procs.ts'
+import { orcaTerminals } from './orca-terminals.ts'
+import { type OrcaTurn, type OrcaTurns, orcaTurns, turnOf, turnsOf } from './orca-turns.ts'
 import { type UrgentCategory, urgentCategory } from './pending-urgent.ts'
-import { isUnread, readSeen, UNREAD_MAX_AGE_MS } from './session-seen.ts'
+import {
+  isNewAgain,
+  isUnread,
+  markSeen,
+  readSeen,
+  type SeenTarget,
+  UNREAD_MAX_AGE_MS,
+} from './session-seen.ts'
 import { typedReply } from './unattended-followup.ts'
 import type { PendingDecision, PendingKind } from './unattended-pending.ts'
 
@@ -168,7 +178,20 @@ export function waitingFor(decisions: readonly PendingDecision[]): WaitingFor | 
 export const ORCA_CHATS = 'orca'
 const CHAT_NEW_MS = 24 * 60 * 60 * 1000
 
-/** ADR-0130: what each chat Orca put to sleep said last, as the user reads it; its program and record are gone from the listing. */
+// WHY: the Host writes the reply a moment before Orca ends the turn, and the two clocks round differently.
+const TURN_SLACK_MS = 2_000
+/** ADR-0159: Orca has the turn this reply ended as read. A reply later than that turn is one Orca did not see yet. */
+const readInOrca = (turn: OrcaTurn | undefined, replyAt: number): boolean =>
+  Boolean(turn?.read && turn.at + TURN_SLACK_MS >= replyAt)
+
+/** WHY: kept as sideby's own mark, so the reply stays read when Orca is closed or has let go of the tab. */
+const keepRead = (stateDir: string, read: readonly SeenTarget[]) =>
+  read.length ? markSeen(stateDir, read, { fromOrca: true }).catch(() => {}) : undefined
+
+/**
+ * ADR-0130: what each chat Orca put to sleep said last, as the user reads it; its program and record are gone from the
+ * listing. `at` is when that turn ended, as Orca says, so a chat it stamps again later is not new again (ADR-0159).
+ */
 export async function chatReplies(
   stateDir: string,
   chats: readonly {
@@ -179,47 +202,131 @@ export async function chatReplies(
     was?: { account: string; sessionId: string; at: string; text: string }
   }[],
   now = Date.now(),
-): Promise<{ sessionId: string; text: string; unread: boolean }[]> {
+  turns: OrcaTurns = new Map(),
+): Promise<{ sessionId: string; text: string; unread: boolean; at: string; turn?: true }[]> {
   const seen = await readSeen(stateDir)
-  return chats.flatMap(({ sessionId, at, text, was }) => {
-    const time = Date.parse(at)
+  const readThere: SeenTarget[] = []
+  const out = chats.flatMap(({ sessionId, at, text, was }) => {
+    const turn = turns.get(sessionId)
+    const told = Date.parse(at)
+    // WHY: the text can be older than the turn, since the plugin keeps Orca's list of chats for a while: the time of a
+    // turn that ended after the text was told belongs to a reply that is not here yet, and is never marked for it.
+    const same = turn?.state === 'done' && turn.at <= told
+    const time = same ? turn.at : told
     const shown = previewText(text)
     if (!shown || shown === 'NO_REPLY' || !Number.isFinite(time)) return []
     const chat = { account: ORCA_CHATS, sessionId }
-    const read = was?.text === shown && !isUnread(seen, was, Date.parse(was.at))
+    const fresh = isUnread(seen, chat, time)
+    // WHY: a bot can say the same words again; a turn that ended after that reply is another one.
+    const still = was?.text === shown && !(same && time > Date.parse(was.at) + TURN_SLACK_MS)
+    const read = still && !isUnread(seen, was, Date.parse(was.at))
+    const again = isNewAgain(seen, chat, time) || (still && isNewAgain(seen, was, Date.parse(was.at)))
+    const there = Boolean(turn?.read) && !again
+    const when = new Date(time).toISOString()
+    if (same && (there || read) && fresh && now - time < UNREAD_MAX_AGE_MS)
+      readThere.push({ ...chat, at: when })
     return [
       {
         sessionId,
         text: shown,
-        unread: !read && now - time < CHAT_NEW_MS && isUnread(seen, chat, time),
+        unread: !read && !there && now - time < CHAT_NEW_MS && fresh,
+        at: when,
+        // WHY: the plugin tells replies of older Orcas apart by their words; one with a turn has its own time.
+        ...(same ? { turn: true as const } : {}),
       },
     ]
   })
+  await keepRead(stateDir, readThere)
+  return out
 }
 
 /** WHY: a script or an orchestrator reads its own Sessions' replies, so those are never the user's to read. */
 const readByUser = (s: LiveSession) => s.status === 'idle' && s.startedFrom !== 'script' && !s.run
 
+/**
+ * ADR-0159: a Host that does not say what it does (Codex, Grok, pi) is what Orca's own list says of it. `wentOn`: its
+ * record has a prompt or a reply from after that, so what Orca last heard is over.
+ */
+function stateInOrca(s: LiveSession, turn: OrcaTurn | undefined, wentOn: boolean): LiveSession {
+  if (s.status !== 'unknown' || !turn) return s
+  if (turn.state === 'working') return { ...s, status: 'busy' }
+  if (wentOn) return s
+  if (turn.state === 'done') return { ...s, status: 'idle' }
+  return { ...s, status: 'needs-you', reason: 'host-waits', updatedAt: new Date(turn.at).toISOString() }
+}
+
 export async function withReplies(
   stateDir: string,
   sessions: readonly LiveSession[],
   now = Date.now(),
+  turns: OrcaTurns = new Map(),
+  opts: { readOnly?: boolean } = {},
 ): Promise<LiveSession[]> {
   const seen = await readSeen(stateDir)
-  return mapLimit(sessions, 8, async (s) => {
-    const read = s.transcript ? readTail(s.family, s.transcript).catch(() => undefined) : undefined
+  const readThere: SeenTarget[] = []
+  const out = await mapLimit(sessions, 8, async (raw) => {
+    const read = raw.transcript ? readTail(raw.family, raw.transcript).catch(() => undefined) : undefined
     const tail = read ? await within(REPLY_WAIT_MS, read) : undefined
     const reply = tail?.reply
+    const at = reply?.at ? Date.parse(reply.at) : Number.NaN
+    const turn = turnOf(turns, raw)
+    // WHY: a prompt typed after the turn Orca knows of began another one, however soon its reply came.
+    const last = !(turn && (tail?.typedAt ?? 0) > turn.at)
+    const s = stateInOrca(raw, turn, !last || Boolean(turn && at > turn.at + TURN_SLACK_MS))
     // WHY: Orca bots end a turn with NO_REPLY when they have nothing to tell the user.
     if (!reply?.text || reply.text === 'NO_REPLY') return s
-    const at = reply.at ? Date.parse(reply.at) : Number.NaN
     const finished = readByUser(s) && at > (tail?.typedAt ?? 0)
-    return {
-      ...s,
-      lastReply: reply,
-      ...(finished && now - at < UNREAD_MAX_AGE_MS ? { unread: isUnread(seen, s, at) } : {}),
-    }
+    if (!finished || now - at >= UNREAD_MAX_AGE_MS) return { ...s, lastReply: reply }
+    const fresh = isUnread(seen, s, at)
+    const there = last && readInOrca(turn, at) && !isNewAgain(seen, s, at)
+    if (fresh && there) readThere.push({ account: s.account, sessionId: s.sessionId, at: reply.at! })
+    return { ...s, lastReply: reply, unread: fresh && !there }
   })
+  if (!opts.readOnly) await keepRead(stateDir, readThere)
+  return out
+}
+
+// WHY: a dialog of the Host has no time of its own; its state changed when the dialog came up, after the last reply.
+const saidAt = (s: LiveSession): number => {
+  const asked = s.waitingFor?.at ?? (s.status === 'needs-you' ? s.updatedAt : undefined)
+  return Math.max(Date.parse(asked ?? '') || 0, Date.parse(s.lastReply?.at ?? '') || 0)
+}
+
+/** ADR-0159: the user was brought to this Session, so what it shows is read. What it asks still waits for an answer. */
+export async function markOpened(stateDir: string, s: LiveSession): Promise<void> {
+  const at = saidAt(s)
+  if (!at || (!s.unread && s.status !== 'needs-you')) return
+  // WHY: going there is what was asked for; a mark that cannot be saved only leaves the reply new.
+  await markSeen(stateDir, [
+    { account: s.account, sessionId: s.sessionId, at: new Date(at).toISOString() },
+  ]).catch(() => {})
+}
+
+/** ADR-0159: the Sessions that still need the user though the user was brought to them, the longest ago first. */
+export async function openedBefore(
+  stateDir: string,
+  sessions: readonly LiveSession[],
+): Promise<LiveSession[]> {
+  const seen = await readSeen(stateDir)
+  const marks = [...seen.read.keys()]
+  const place = (s: LiveSession) => marks.indexOf(`${s.account} ${s.sessionId}`)
+  return sessions
+    .filter((s) => s.status === 'needs-you' && saidAt(s) > 0 && !isUnread(seen, s, saidAt(s)))
+    .sort((a, b) => place(a) - place(b))
+}
+
+/** ADR-0159: `withReplies`, with what Orca knows of the Sessions that run in it, and the terminal of each one in a tab. */
+export async function withAttention(
+  stateDir: string,
+  orca: OrcaDeps,
+  sessions: readonly LiveSession[],
+  opts: { read?: () => Promise<OrcaTurns>; readOnly?: boolean } = {},
+): Promise<{ sessions: LiveSession[]; tabs: Map<string, string>; turns: OrcaTurns }> {
+  const tabs = await orcaTerminals(orca, sessions).catch(() => new Map<string, string>())
+  const turns = await turnsOf(sessions, tabs, opts.read ?? (() => orcaTurns(orca)))
+  const heard = await withReplies(stateDir, sessions, Date.now(), turns, { readOnly: opts.readOnly })
+  // WHY: the listing was sorted before Orca said which of these wait for the user.
+  return { sessions: sortSessions(heard), tabs, turns }
 }
 
 /** ADR-0136: the running Sessions with their last replies, and the processes that listing saw. */

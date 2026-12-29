@@ -1077,9 +1077,10 @@ export interface GroupSession {
   project?: string
   projectName?: string
   bot?: string | boolean
-  waitingFor?: { at?: string }
+  waitingFor?: { at?: string; urgent?: unknown }
   lastReply?: { at?: string }
   startedAt?: string
+  updatedAt?: string
 }
 
 /**
@@ -1185,6 +1186,45 @@ export function projectGroups<T extends GroupSession>(
     g.asleep.sort(newest)
   }
   return out
+}
+
+/** ADR-0159: how many a running list says it has. A chat asleep with nothing new does not run and waits for nobody. */
+export function runningCount(list: readonly GroupSession[]): number {
+  return list.filter((s) => s.status !== 'sleeping' || s.unread).length
+}
+
+/** ADR-0159: one turn of a Session, so a Session that asks again counts as not visited. */
+export function turnKey(s: GroupSession): string {
+  const asks = s.status === 'needs-you' ? 'asks ' : ''
+  return `${groupRowId(s)} ${asks}${s.waitingFor?.at || s.lastReply?.at || ''}`
+}
+
+/**
+ * ADR-0159: where "Next" goes: what needs the user, then new replies, an Orca bot's after the user's own Sessions.
+ * `visited` holds the `turnKey` of what Next went to, oldest first: opening a Session answers nothing, so one that
+ * still asks comes again only after everything else, and never blocks the rest.
+ */
+export function nextUp<T extends GroupSession>(
+  list: readonly T[],
+  visited: readonly string[] = [],
+): T | undefined {
+  const went = (s: T) => visited.lastIndexOf(turnKey(s))
+  const rank = (s: T) => {
+    if (s.status !== 'needs-you' && !s.unread) return 4
+    return went(s) >= 0 ? 3 : s.status === 'needs-you' ? 0 : s.bot ? 2 : 1
+  }
+  // WHY: a dialog of the Host has no time of its own, and came after the last reply.
+  const asked = (s: T) => s.waitingFor?.at || (s.status === 'needs-you' ? s.updatedAt : '')
+  const at = (s: T) => Date.parse(asked(s) || s.lastReply?.at || '') || 0
+  return list
+    .filter((s) => rank(s) < 4)
+    .sort(
+      (a, b) =>
+        rank(a) - rank(b) ||
+        went(a) - went(b) ||
+        Number(Boolean(b.waitingFor?.urgent)) - Number(Boolean(a.waitingFor?.urgent)) ||
+        at(b) - at(a),
+    )[0]
 }
 
 /**

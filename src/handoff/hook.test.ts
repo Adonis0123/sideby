@@ -371,6 +371,20 @@ describe('handoff hook', () => {
         })
         await call(env, 'StopFailure', { error: 'rate_limit', error_details: 'Claude usage limit reached' })
         assert.equal((await readJsonFile<ReadyFile>(join(dir, FILES.ready)))?.at, NOW.toISOString())
+        const asked = {
+          runId: 'r1',
+          at: NOW.toISOString(),
+          trigger: 'manual',
+          to: 'claude:003',
+          brief: '/b.md',
+        }
+        await writeJsonFile(join(dir, FILES.ready), asked)
+        await call(env, 'StopFailure', { error: 'rate_limit', error_details: 'Claude usage limit reached' })
+        assert.deepEqual(
+          await readJsonFile(join(dir, FILES.ready)),
+          asked,
+          'but not of what the user asked for',
+        )
       })
     })
     await inCase(

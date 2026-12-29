@@ -35,11 +35,12 @@ import { systemDeps } from './live-sessions-procs.ts'
 import { sendMessage } from './messages.ts'
 import { launchBlankAgyInOrcaChat } from './orca-chat-launch.ts'
 import { startChoices, startInOrca } from './orca-start.ts'
-import { orcaPanes, orcaTerminals } from './orca-terminals.ts'
+import { orcaPanes, sessionKey } from './orca-terminals.ts'
+import { type OrcaTurns, orcaTurns, turnOf } from './orca-turns.ts'
 import { tildify } from './paths.ts'
 import type { ProjectCategories } from './project-categories.ts'
 import { withRuns } from './run-link.ts'
-import { chatReplies, withReplies } from './session-attention.ts'
+import { chatReplies, withAttention } from './session-attention.ts'
 import { readHandoffChains } from './session-handoffs.ts'
 import { restartChecks, restartSessions } from './session-restart.ts'
 import { markSeen } from './session-seen.ts'
@@ -76,6 +77,7 @@ const MAX_SINGLE_MSG_CHARS = 64_000
 const MAX_MESSAGE_TEXT = 8_000
 const MAX_LINE_BYTES = 256 * 1024
 const LIVE_IDS_TTL_MS = 5_000
+const TURNS_TTL_MS = 2_000
 const CLOSED_IDS_TTL_MS = 1_000
 const CATEGORIES_FRESH_MS = 60_000
 const CATEGORIES_MAX_MS = 300_000
@@ -475,6 +477,17 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
     return listed
   }
 
+  // WHY: one refresh of the panel asks for its sessions and then for the chats that sleep; both get one answer of Orca.
+  let turnsAsked: { at: number; p: Promise<OrcaTurns> } | undefined
+  function turnsNow(rt: Runtime): Promise<OrcaTurns> {
+    if (!turnsAsked || Date.now() - turnsAsked.at > TURNS_TTL_MS)
+      turnsAsked = {
+        at: Date.now(),
+        p: import('../panel/orca.ts').then((m) => orcaTurns(m.systemOrca(rt.env))),
+      }
+    return turnsAsked.p
+  }
+
   function noteChats(params: Record<string, unknown>): void {
     openChats = Array.isArray(params.openChats)
       ? new Set(params.openChats.filter((c): c is string => typeof c === 'string').slice(0, 500))
@@ -600,13 +613,17 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
           readHandoffChains(rt.paths.stateDir),
         ])
         const handed = await withResolvedHandoffs(chains, listed.sessions, () => rt.accounts())
-        const sessions = await withReplies(rt.paths.stateDir, await withRuns(rt.env, home, handed))
-        shown = { listed: { ...listed, sessions }, procs }
         const orca = systemOrca(rt.env)
-        const tabs = await orcaTerminals(orca, sessions)
+        const { sessions, tabs, turns } = await withAttention(
+          rt.paths.stateDir,
+          orca,
+          await withRuns(rt.env, home, handed),
+          { read: () => turnsNow(rt) },
+        )
+        shown = { listed: { ...listed, sessions }, procs }
         const panes = tabs.size ? await orcaPanes(orca) : new Map<string, string>()
-        const at = (id: string) => {
-          const orcaTerminal = tabs.get(id)
+        const at = (s: { account: string; sessionId: string }) => {
+          const orcaTerminal = tabs.get(sessionKey(s))
           if (!orcaTerminal) return {}
           const orcaPane = panes.get(orcaTerminal)
           return { orcaTerminal, ...(orcaPane ? { orcaPane } : {}) }
@@ -614,8 +631,11 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
         return {
           sessions: sessions.map((s) => ({
             ...s,
-            // WHY: two Accounts can run one session id; a chat never takes the other one's terminal (ADR-0130).
-            ...(s.orcaSessionId ? {} : at(s.sessionId)),
+            ...(s.orcaSessionId ? {} : at(s)),
+            // WHY: ADR-0159: a chat's read mark is kept at this time, the only one that stays once the chat sleeps.
+            ...(s.orcaSessionId && turnOf(turns, s)?.state === 'done'
+              ? { orcaTurnAt: new Date(turnOf(turns, s)!.at).toISOString() }
+              : {}),
             // WHY: an agy session in a data folder of its own resumes only with that folder named (ADR-0120).
             continueCommand: continueCommands(
               rt,
@@ -645,7 +665,8 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
               : {}
           return sessionId && at && text ? [{ sessionId, at, text, ...was }] : []
         })
-        return { replies: await chatReplies(rt.paths.stateDir, chats) }
+        const turns = chats.length ? await turnsNow(rt) : undefined
+        return { replies: await chatReplies(rt.paths.stateDir, chats, Date.now(), turns) }
       }
 
       case 'sessions.projects': {

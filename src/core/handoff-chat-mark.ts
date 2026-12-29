@@ -2,10 +2,17 @@
 // with the same session id, so the next `sideby run` reads the mark to know the Account and the Brief.
 import { createHash } from 'node:crypto'
 import { mkdir, readdir, stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { hasOption, optionValue } from '../families/shared/handoff-args.ts'
 import type { Env } from '../types.ts'
-import { chainDir, FILES, type HandoffTrigger, readJsonFile, writeJsonFile } from './handoff-chain.ts'
+import {
+  chainDir,
+  FILES,
+  type HandoffTrigger,
+  readJsonFile,
+  type WaitingFile,
+  writeJsonFile,
+} from './handoff-chain.ts'
 import { normalizeOrcaSessionId, ORCA_AGENT_SESSION_VAR, ORCA_STRUCTURED_VAR } from './orca-chat.ts'
 
 export interface ChatMark {
@@ -13,8 +20,10 @@ export interface ChatMark {
   sessionId: string
   account: string
   chain: string
-  /** ADR-0157: the Brief the Account still has to read; gone once a turn there succeeded. */
-  pending?: { from: string; brief: string; trigger: HandoffTrigger }
+  cwd?: string
+  /** ADR-0157: the Brief the Account still has to read; gone once a turn there succeeded. `wake`: which receipt
+   * is this hop's. `started`: its Host has begun. */
+  pending?: { from: string; brief: string; trigger: HandoffTrigger; wake?: string; started?: true }
 }
 
 export interface OrcaClaudeChat {
@@ -69,21 +78,49 @@ export function chatSessionArgs(args: readonly string[], sessionId: string, save
   return [...out, `${saved ? '--resume' : '--session-id'}=${sessionId}`]
 }
 
-/** ADR-0157: a line for each Chat of the last day that was handed over but whose wake-up Orca did not accept. */
-export async function unwokenChats(stateDir: string, now = Date.now()): Promise<string[]> {
+export interface StoppedChat {
+  /** ADR-0157: `waiting`: at its limit until an Account can take it; `not-started`: handed over, but Orca did not start it again. */
+  state: 'waiting' | 'not-started'
+  account: string
+  from?: string
+  sessionId: string
+  project?: string
+}
+
+/** ADR-0157: twice the time between two looks for an Account, and some: an older file is from a process that was killed. */
+const WAITING_FRESH_MS = 150_000
+
+const isText = (v: unknown): v is string => typeof v === 'string' && v !== ''
+const inFolder = (cwd: unknown) => (isText(cwd) && basename(cwd) ? { project: basename(cwd) } : {})
+
+/** ADR-0157: the Orca Claude Chats that stand still: at their limit now, or handed over within a day and not started. */
+export async function stoppedChats(stateDir: string, now = Date.now()): Promise<StoppedChat[]> {
+  const out: StoppedChat[] = []
+  const chains = await readdir(join(stateDir, 'handoffs')).catch(() => [])
+  for (const w of await Promise.all(
+    chains.map((c) => readJsonFile<WaitingFile>(join(chainDir(stateDir, c), FILES.waiting))),
+  )) {
+    const c = w?.chat
+    if (!isText(c?.account) || !isText(c.sessionId) || !isText(w?.at)) continue
+    if (!(now - Date.parse(w.at) < WAITING_FRESH_MS)) continue
+    out.push({ state: 'waiting', account: c.account, sessionId: c.sessionId, ...inFolder(c.cwd) })
+  }
   const dir = join(stateDir, 'orca-chat', 'claude')
-  const out: string[] = []
   for (const name of await readdir(dir).catch(() => [])) {
     const file = join(dir, name)
     const age = now - ((await stat(file).catch(() => null))?.mtimeMs ?? 0)
     if (!name.endsWith('.json') || age < 60_000 || age > 86_400_000) continue
     const m = await readJsonFile<ChatMark>(file)
-    if (!m?.pending || !/^[a-z0-9-]+$/.test(m.chain)) continue
-    const wake = await readJsonFile<{ ok?: boolean }>(join(chainDir(stateDir, m.chain), FILES.wake))
-    if (wake?.ok !== true)
-      out.push(
-        `an Orca chat was handed over from ${m.pending.from} to ${m.account} but did not start again; send any message in it (Claude session ${m.sessionId})`,
-      )
+    if (!isText(m?.account) || !isText(m.sessionId) || !isText(m.pending?.from) || m.pending.started) continue
+    if (!isText(m.chain) || !/^[a-z0-9-]+$/.test(m.chain)) continue
+    if (out.some((c) => c.sessionId === m.sessionId)) continue
+    const id = m.pending.wake
+    if (isText(id) && /^[a-z0-9-]+$/.test(id)) {
+      const wake = await readJsonFile<{ ok?: boolean }>(join(chainDir(stateDir, m.chain), FILES.wake(id)))
+      if (wake?.ok === true) continue
+    }
+    const { account, sessionId } = m
+    out.push({ state: 'not-started', account, from: m.pending.from, sessionId, ...inFolder(m.cwd) })
   }
   return out
 }

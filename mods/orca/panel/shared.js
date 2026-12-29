@@ -428,6 +428,37 @@ export function groupWords(
   return { name, marks: marks.filter((m) => m.n > 0) }
 }
 
+export function runningCount(list                         )         {
+  return list.filter((s) => s.status !== 'sleeping' || s.unread).length
+}
+
+export function turnKey(s              )         {
+  const asks = s.status === 'needs-you' ? 'asks ' : ''
+  return `${groupRowId(s)} ${asks}${s.waitingFor?.at || s.lastReply?.at || ''}`
+}
+
+export function nextUp                        (
+  list              ,
+  visited                    = [],
+)                {
+  const went = (s   ) => visited.lastIndexOf(turnKey(s))
+  const rank = (s   ) => {
+    if (s.status !== 'needs-you' && !s.unread) return 4
+    return went(s) >= 0 ? 3 : s.status === 'needs-you' ? 0 : s.bot ? 2 : 1
+  }
+  const asked = (s   ) => s.waitingFor?.at || (s.status === 'needs-you' ? s.updatedAt : '')
+  const at = (s   ) => Date.parse(asked(s) || s.lastReply?.at || '') || 0
+  return list
+    .filter((s) => rank(s) < 4)
+    .sort(
+      (a, b) =>
+        rank(a) - rank(b) ||
+        went(a) - went(b) ||
+        Number(Boolean(b.waitingFor?.urgent)) - Number(Boolean(a.waitingFor?.urgent)) ||
+        at(b) - at(a),
+    )[0]
+}
+
 export function sessionSaid(s              )                                                      {
   if (s.waitingFor) return s.waitingFor
   return s.status !== 'busy' && s.lastReply ? s.lastReply : null

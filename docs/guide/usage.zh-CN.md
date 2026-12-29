@@ -583,7 +583,7 @@ sideby 只推荐，账号由你启动；除非你打开下面的自动接力，�
 
 打开后，sideby 启动的会话（`sideby run`、短命令或 `sideby next`）在额度快用完时，会把任务交给下一个账号：旧会话写好接力说明（Brief），sideby 结束它，下一个账号在同一个终端里开一个新会话，从接力说明接着做。
 
-Orca 里的 Claude Chat 也会接力，更新后由 sideby 新启动的 Chat 开始生效：下一个账号在同一个 Chat 里接着做，先撞上限额、或者过后重新打开 Chat 也一样。sideby 会在 Chat 里加一条消息，说明任务从哪个账号接来。Orca 里其他 AI 的 Chat 暂不支持；Chat 只在 Claude 账号之间换。
+Orca 里的 Claude Chat 也会接力，更新后由 sideby 新启动的 Chat 开始生效：下一个账号在同一个 Chat 里接着做，先撞上限额、或者过后重新打开 Chat 也一样。sideby 会在 Chat 里加一条消息，说明任务从哪个账号接来。Orca 里其他 AI 的 Chat 暂不支持；Chat 只在 Claude 账号之间换。停住的 Chat 会列在面板的 **自动接力** 页和 `sideby handoff status` 里：要么在等能接手的账号，等到了会自动继续；要么需要你在里面发一条消息。
 
 ```sh
 sideby handoff status

@@ -115,6 +115,8 @@ declare function sortSessions(a0: any): any
 declare function projectGroups(a0: any, a1?: any): any
 declare function groupRowId(a0: any): any
 declare function groupWords(a0: any, a1: any): any
+declare function turnKey(a0: any): string
+declare function nextUp(a0: any, a1?: any): any
 declare function histFilters(a0: any): any
 declare function mdBlocks(a0: any): any
 declare function applySideProgress(a0: any, a1: any, a2: any): any

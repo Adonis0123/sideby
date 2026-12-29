@@ -16,6 +16,7 @@ import {
   panelLang,
   projectGroups,
   rowSkills,
+  runningCount,
   sessionSaid,
 } from './shared.js'
 import { createSideView, SIDE_TEXT } from './sidechat.js'
@@ -174,6 +175,11 @@ const STR = ZH
       histHits: '历史会话命中',
       liveAttn: '等你处理',
       liveNew: '新回复',
+      newReply: '新回复',
+      newWord: '新回复',
+      next: '先看',
+      nextTip: '先去等你处理的会话，没有就去下一条新回复（按 N 也行）',
+      nothingNext: '现在没有等你处理的会话，也没有新回复',
       markAllRead: '全部已读',
       markRead: '标为已读',
       markUnread: '标为未读',
@@ -413,6 +419,11 @@ const STR = ZH
       histHits: 'Past matches',
       liveAttn: 'Needs you',
       liveNew: 'New replies',
+      newReply: 'New reply',
+      newWord: 'New',
+      next: 'Next',
+      nextTip: 'Go to the session that needs you, then to the next new reply (or press N)',
+      nothingNext: 'No session needs you now, and there are no new replies',
       markAllRead: 'Mark all read',
       markRead: 'Mark as read',
       markUnread: 'Mark as unread',
@@ -953,6 +964,17 @@ function svgIcon(name, size = 13) {
       ],
     ],
     loader: [['path', { d: 'M21 12a9 9 0 1 1-6.219-8.56' }]],
+    asks: [
+      [
+        'path',
+        {
+          d: 'M12 2.5c5.2 0 9.5 3.7 9.5 8.6s-4.3 8.6-9.5 8.6c-1 0-2-.1-2.9-.4L4 21.5l1-4.3c-1.6-1.6-2.5-3.7-2.5-6.1C2.5 6.2 6.8 2.5 12 2.5z',
+          fill: 'currentColor',
+          stroke: 'none',
+        },
+      ],
+      ['path', { class: 'asks-mark', d: 'M9.6 8.9a2.5 2.5 0 1 1 3.5 2.4c-.7.4-1.1.8-1.1 1.6M12 15.6v.01' }],
+    ],
     ask: [
       ['path', { d: 'M21 11.5a8.4 8.4 0 0 1-12.2 7.5L3 21l2-5.8A8.4 8.4 0 1 1 21 11.5Z' }],
       ['path', { d: 'M9.9 9.2a2.2 2.2 0 0 1 4.2.8c0 1.4-2.1 1.7-2.1 3' }],
@@ -1886,7 +1908,13 @@ function buildShell() {
     activeFilterChip,
   )
 
-  const searchArea = el('div', { class: 'sb-search-area' }, searchBox, liveFilters, histFilters)
+  const nextBar = el('button', {
+    class: 'next-bar',
+    type: 'button',
+    title: STR.nextTip,
+    onclick: () => goNext(),
+  })
+  const searchArea = el('div', { class: 'sb-search-area' }, searchBox, liveFilters, histFilters, nextBar)
 
   const projPane = el('aside', { class: 'sb-proj-pane', 'aria-label': STR.allProjects })
   const listPane = el('main', { class: 'sb-list-pane', role: 'list' })
@@ -2044,6 +2072,7 @@ function buildShell() {
     kbdSlash,
     searchFilterBtn,
     searchFilterBadge,
+    nextBar,
     liveFilters,
     scopeAll,
     scopeAllN,
@@ -2659,6 +2688,34 @@ async function doCopy(kind, row, as = 'reference') {
   }
 }
 
+/** ADR-0159: the worker marks what it opened as read; the row stays under the pointer when that comes back. */
+function keepPlace(s) {
+  if (s?.unread) readHere.add(replyKey(s))
+}
+
+/** ADR-0159: the row "Next" goes to, as the worker says, so the panel and the status bar go to the same one. */
+function nextRow() {
+  const { next, sessions } = state.snapshot
+  return next ? sessions.find((s) => s.sessionId === next.sessionId && s.seenRef === next.ref) : undefined
+}
+
+function goNext() {
+  const s = nextRow()
+  if (!s) {
+    toast(STR.nothingNext)
+    return
+  }
+  if (state.busyKey) return
+  if (s.openKind) {
+    void doOpenLive(s)
+    return
+  }
+  toast(STR.outsidePreview)
+  void orca.plugin.request('sessions.pass', { sessionId: s.sessionId, ref: s.seenRef }).catch(() => {})
+  const key = `${s.account || ''}\u0000${s.sessionId}`
+  void selectAndRead({ ...s, key, accountLabel: s.account, _live: true }, true, true)
+}
+
 // ADR-0132: a session that ended is one click from running again, wherever that was noticed.
 function offerResume(row) {
   toast(STR.justEnded, {
@@ -2674,6 +2731,7 @@ async function doOpenLive(session) {
   const target = typeof session === 'object' ? { ...session } : null
   state.busyKey = `open:${sessionId}`
   state.jumpingKey = key
+  keepPlace(target)
   syncRowClassesInPlace()
   renderReader(false)
   try {
@@ -2691,7 +2749,6 @@ async function doOpenLive(session) {
     }
     const folder = typeof session === 'object' && session?.cwd ? shortFolder(session.cwd) : ''
     toast(res.kind === 'tab' ? STR.switchedTab : STR.switchedWs(folder))
-    if (res.kind === 'tab' && target) void markReplies([target])
   } catch (err) {
     toast(err instanceof Error ? err.message : 'Could not switch in Orca.')
   } finally {
@@ -2717,6 +2774,7 @@ async function doOpenOrResumeHistory(rawRow, surface, jumpOnly = false) {
   const target = match ? { ...match } : null
   state.busyKey = row.key
   if (isJump) state.jumpingKey = row.key
+  keepPlace(target)
   syncRowClassesInPlace()
   renderList(true)
   renderReader(false)
@@ -2734,7 +2792,6 @@ async function doOpenOrResumeHistory(rawRow, surface, jumpOnly = false) {
         })
     if (res?.ok) {
       if (isJump) {
-        if (res.kind === 'tab' && target) void markReplies([target])
         const folder = row.projectName || shortFolder(row.cwd)
         toast(res.kind === 'tab' ? STR.switchedTab : STR.switchedWs(folder))
       } else {
@@ -2818,6 +2875,7 @@ function renderHeader() {
   const sessions = state.snapshot.sessions || []
   const needsCount = sessions.filter((s) => s.status === 'needs-you').length
   const newCount = sessions.filter((s) => s.unread).length
+  const running = runningCount(sessions)
   const histTotal = historyCount(state.history)
   const oc = state.snapshot.orcaChat
   const compactHist = compactCount(histTotal)
@@ -2839,7 +2897,7 @@ function renderHeader() {
     start.family(startAi)?.accounts[0],
     state.mode,
     state.tab,
-    sessions.length,
+    running,
     needsCount,
     newCount,
     compactHist,
@@ -2868,7 +2926,7 @@ function renderHeader() {
   els.tabSkills.setAttribute('aria-selected', String(state.tab === 'skills'))
   els.tabSide.setAttribute('aria-selected', String(state.tab === 'side'))
   els.tabHistCount.textContent = compactHist
-  els.tabLiveCount.textContent = String(sessions.length)
+  els.tabLiveCount.textContent = String(running)
   const badge = needsCount || newCount
   const badgeTip = [
     needsCount ? `${STR.needsYou}: ${needsCount}` : '',
@@ -3106,6 +3164,43 @@ function renderIndexStrip() {
   }
 }
 
+/** ADR-0159: one line that names where the user is needed next, or says that nothing waits, so the list never moves. */
+function renderNext(liveOnly) {
+  const s = nextRow()
+  els.nextBar.hidden = !liveOnly || !state.snapshot.sessions.length
+  els.nextBar.disabled = !s
+  els.nextBar.classList.toggle('is-clear', !s)
+  if (!s) {
+    if (els.nextBar._sig === '') return
+    els.nextBar._sig = ''
+    els.nextBar.classList.remove('is-needs')
+    els.nextBar.removeAttribute('aria-label')
+    els.nextBar.title = STR.nextTip
+    els.nextBar.replaceChildren(
+      svgIcon('check', 12),
+      el('span', { class: 'next-title', text: STR.nothingNext }),
+    )
+    return
+  }
+  const needs = s.status === 'needs-you'
+  const why = [needs ? whyText(s) : STR.newReply, s.bot ? s.place : s.projectName].filter(Boolean)
+  const title = s.title || s.label
+  const sig = JSON.stringify([needs, title, why])
+  if (els.nextBar._sig === sig) return
+  els.nextBar._sig = sig
+  els.nextBar.classList.toggle('is-needs', needs)
+  els.nextBar.replaceChildren(
+    el('span', { class: 'next-word', text: STR.next }),
+    stateGlyph(needs ? 'needs' : 'new'),
+    el('span', { class: 'next-title', text: title }),
+    el('span', { class: 'next-why', text: why.join(' · ') }),
+    el('kbd', { class: 'next-key', 'aria-hidden': 'true', text: 'N' }),
+  )
+  els.nextBar.setAttribute('aria-label', `${STR.next}: ${title}, ${why.join(', ')}`)
+  // WHY: a narrow panel has no room for the reason on the line.
+  els.nextBar.title = `${title}\n${why.join(' · ')}\n${STR.nextTip}`
+}
+
 function renderFilters() {
   const liveOnly = isLiveViewOnly()
   root.classList.toggle('mode-live', liveOnly)
@@ -3127,7 +3222,7 @@ function renderFilters() {
   els.scopeNewN.textContent = String(newCount)
   els.scopeNew.classList.toggle('on', state.liveScope === 'new')
 
-  els.scopeAllN.textContent = String(sessions.length)
+  els.scopeAllN.textContent = String(runningCount(sessions))
   els.scopeAll.classList.toggle('on', state.liveScope === 'all')
 
   const ws = state.snapshot.workspaceName
@@ -3142,6 +3237,7 @@ function renderFilters() {
   els.scopeAttn.classList.toggle('on', state.liveScope === 'attn')
 
   els.liveByLabel.textContent = byProject ? STR.grpProject : STR.grpStatus
+  renderNext(liveOnly)
 
   els.chipHere.hidden = !ws
   if (ws) {
@@ -3295,13 +3391,25 @@ function whyText(s) {
   return STR.needsYou
 }
 
-function statusSignal(s) {
+/** ADR-0159: a state is told by its shape as well as its color: a bubble that asks, a full dot, a turning ring. */
+function stateGlyph(state) {
+  // WHY: "needs you" and "working" are words in the row; the word for a new reply goes away under the row's buttons.
+  const said = state === 'new' ? { role: 'img', 'aria-label': STR.newReply } : { 'aria-hidden': 'true' }
+  const glyph = el('span', { class: `state-glyph ${state}`, ...said })
+  if (state === 'needs') glyph.append(svgIcon('asks', 13))
+  return glyph
+}
+
+const glyphOf = (s) =>
+  s.status === 'needs-you' ? 'needs' : s.status === 'busy' ? 'busy' : s.unread ? 'new' : 'quiet'
+
+function statusSignal(s, { glyph = false } = {}) {
   const status = s.status
   if (status === 'needs-you') return el('span', { class: 's-status-warn', text: whyText(s) })
   // ADR-0130: the age beside the title says when a new reply came; hosts that give no state (Codex, Grok, pi) are not called idle.
   if (status === 'unknown' || isNewReply(s)) return null
   if (status === 'busy') {
-    return el('span', { class: 's-status-working' }, el('span', { class: 'status-dot working' }), STR.working)
+    return el('span', { class: 's-status-working' }, glyph ? stateGlyph('busy') : null, STR.working)
   }
   if (status === 'sleeping') return el('span', { class: 's-status-quiet', text: STR.sleeping })
   return el('span', { class: 's-status-quiet', text: STR.idle })
@@ -3548,6 +3656,7 @@ function buildLiveRow(s, words, inProject) {
   const attention = s.status === 'needs-you' || isNewReply(s)
   const said = sessionSaid(s)
   const age = said?.at ? el('span', { class: 's-time', 'data-age': said.at, text: whenLabel(said.at) }) : null
+  const fresh = s.unread ? el('span', { class: 's-new', 'aria-hidden': 'true', text: STR.newWord }) : null
   const jumpHint =
     !age && s.openKind && !s.isCurrent
       ? el('span', { class: 's-jump-hint', 'aria-hidden': 'true', text: '↗' })
@@ -3579,13 +3688,14 @@ function buildLiveRow(s, words, inProject) {
     el(
       'div',
       { class: 's-top' },
+      stateGlyph(glyphOf(s)),
       familyBadge(s.family, s.account),
       el(
         'span',
         { class: 's-title', title: s.title || s.label },
         ...highlightNodes(s.title || s.label, words),
       ),
-      s.unread ? el('span', { class: 's-new-dot', role: 'img', 'aria-label': STR.liveNew }) : null,
+      fresh,
       age,
       jumpHint,
       actions,
@@ -3611,7 +3721,7 @@ function buildHistoryRow(rawRow, words, hideProject) {
   const wide = isWide()
   const metaNodes = [
     r.accountLabel ? el('span', { class: 's-meta-acct', text: r.accountLabel }) : null,
-    r.live ? statusSignal(matchLiveSession(r) || { status: r.liveStatus || 'busy' }) : null,
+    r.live ? statusSignal(matchLiveSession(r) || { status: r.liveStatus || 'busy' }, { glyph: true }) : null,
     r.action === 'elsewhere' ? el('span', { class: 's-status-quiet', text: STR.outsideOrca }) : null,
     placeText(r, hideProject)
       ? el('span', {
@@ -6414,6 +6524,7 @@ function applySnapshot(snapshot, force = false) {
     workspacePath: nextWsPath,
     workspaceElsewhere: snapshot.workspaceElsewhere === true,
     project: snapshot.project || '',
+    next: snapshot.next || null,
     // WHY: one failed listing must not turn the open Antigravity list into another one under the pointer.
     orcaChat: (snapshot.error && state.snapshot.orcaChat) || snapshot.orcaChat || null,
     error: snapshot.error || null,
@@ -6631,6 +6742,11 @@ function wireGlobalEvents() {
 
     // WHY: the session lists under another tab keep their selection, and no key may open or resume one unseen.
     if (state.tab || inField || ev.target?.closest?.('.s-chip')) return
+    if (ev.key.toLowerCase() === 'n' && !ev.metaKey && !ev.ctrlKey && !ev.altKey && isLiveViewOnly()) {
+      ev.preventDefault()
+      goNext()
+      return
+    }
 
     const head = ev.target?.closest?.('.grp-head[data-group]')
     if (head && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) {

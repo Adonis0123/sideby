@@ -101,6 +101,8 @@ export interface WaitingFile {
   until: string
   at: string
   trigger?: HandoffTrigger
+  /** ADR-0157: the Orca Chat that waits, written again at every look for an account. */
+  chat?: { account: string; sessionId: string; cwd?: string }
 }
 
 export interface ChainHop {
@@ -131,7 +133,7 @@ export const FILES = {
   waiting: 'waiting.json',
   chain: 'chain.json',
   /** ADR-0157: what Orca answered to the message that wakes a Chat. */
-  wake: 'wake.json',
+  wake: (id: string) => `wake-${id}.json`,
   run: (runId: string) => `run-${runId}.json`,
   /** `{ id }` of the run's current `IdleWatch` (ADR-0056): a later one replaces it, and the earlier one then ends. */
   watch: (runId: string) => `watch-${runId}.json`,

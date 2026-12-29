@@ -2,7 +2,7 @@
 name: sideby
 description: "Manage multi-account AI CLIs (Claude/Codex/Grok/pi/agy): add accounts, check quota, find/message cross-account sessions, repair symlinks. Triggers: 多账号、查额度、用 cc00x 继续、找会话."
 metadata:
-  version: "0.87.0"
+  version: "0.89.0"
   requires:
     bins: [sideby, node]
   cliHelp: sideby --help
@@ -45,6 +45,7 @@ Account refs are `<family>:<name>`; a bare `<name>` works only when it is unique
 | Show which account a session is (`[cc001]` in the status line or tab title) | `sideby list --json` for the labels | `references/badge.md` |
 | Find which session an account is running now ("cc002 现在在干嘛"), or copy one for another AI ("复制 cc002 的会话 id"); which Run (dispatched task) a session works for ("cc002 在哪个任务里"); which account an Orca chat or another app's session runs in ("这个 Orca 对话用的是哪个账号") | `sideby sessions [<account>\|<family>] --json` … | `references/sessions.md` |
 | Switch to or open a running session in Orca ("切到 cc002 那个会话", "带我去那个会话", "open cc002's session") — only when the user asked to switch | `sideby sessions open <account\|session-id> --json` (`focused: tab` or `workspace`; exit 1 `not-in-orca` when it runs outside Orca) | `references/sessions.md` |
+| Take the user to what waits for them ("带我去等我的那个会话", "下一个", "take me to the session that needs me") | `sideby sessions next --json` (`next: null` when nothing waits; run again for the next one) | `references/sessions.md` |
 | See who waits for the user and what finished ("谁在等我", "哪些做完了", "what needs me"), or clear new replies ("全部标为已读") | `sideby sessions --json` (`waitingFor`, `lastReply`, `unread`); `sideby sessions seen --all --json` only when the user asked to clear them | `references/sessions.md` |
 | See what runs project by project, or which project waits for the user ("按项目看看都在跑什么", "哪个项目在等我", "what is running, by project") | `sideby sessions --group project --json` (`groups`: `needsYou`, `newReplies`, `working` per project; Orca bots in one group) | `references/sessions.md` |
 | Restart running sessions so they load a new plugin, hook, setting or sideby version ("帮我把这几个会话重启一下", "restart cc002") | `sideby sessions restart <session-id\|account\|family>... --json` (exits 10 with the plan), then `--yes` after the user agrees | `references/sessions.md` |
