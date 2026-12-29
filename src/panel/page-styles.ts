@@ -729,7 +729,12 @@ a.btn:hover { text-decoration: none; }
 .sess-status { display: inline-flex; align-items: center; gap: 8px; }
 .sess-needs-you .sess-status { color: var(--warn); font-weight: 600; }
 .sess-needs-you .sess-dot { background: var(--warn-bar); box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn-bar) 25%, transparent); }
-.sess-busy .sess-dot { background: var(--ok-bar); animation: pulse 1.4s ease-in-out infinite; }
+.sess-busy .sess-dot { box-sizing: border-box; width: 10px; height: 10px; background: transparent; border: 1.5px solid var(--border-strong); border-top-color: var(--muted); animation: spin 1.1s linear infinite; }
+.sess-unread .sess-dot { width: 9px; height: 9px; background: var(--accent); }
+.sess-fresh { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.sess-next { max-width: min(100%, 420px); }
+.sess-next-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sess-next.is-needs { background: var(--warn-soft); border-color: var(--warn-bar); color: var(--warn); }
 .sess-unknown .sess-dot { background: transparent; border: 1px solid var(--faint); }
 .sess-cwd { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sess-guessed, .sess-from { cursor: help; }

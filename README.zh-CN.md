@@ -118,7 +118,7 @@ cc-switch 自己的说明是：切换时把配置写进宿主正在用的文件�
 | 在 macOS 状态栏一眼看到额度 | 面板的「设置 › 启动」，或 `sideby menubar on` | [状态栏额度](docs/guide/usage.zh-CN.md#状态栏额度) |
 | 凭记得的内容找回任何账号以前的任何会话，按项目分组，查看对话并在原处继续 | 面板的「会话 › 历史」、[Orca 插件](mods/orca/README.md)的搜索框，或 `sideby history "fix login" --project .` | [历史](docs/guide/panel.zh-CN.md#历史) |
 | 账号撞上限额时换一个接着用 | `sideby next claude` | [接力](docs/guide/usage.zh-CN.md#账号撞上限额时) |
-| 额度快用完时，让正在跑的任务自己交给下一个账号（默认关闭，注意风险） | `sideby handoff enable`（或在面板里开启） | [自动接力](docs/guide/usage.zh-CN.md#自动接力auto-handoff) |
+| 额度快用完时，让正在跑的任务自己交给下一个账号，Orca 里的 Claude Chat 也行（默认关闭，注意风险） | `sideby handoff enable --same-family`（或在面板里开启） | [自动接力](docs/guide/usage.zh-CN.md#自动接力auto-handoff) |
 | 加一个 API key 账号（DeepSeek、网关等） | `sideby new claude deepseek --api` | [API 账号](docs/guide/usage.zh-CN.md#api-账号) |
 | 找出并修复账号之间的配置漂移 | `sideby doctor --fix` | [体检](docs/guide/usage.zh-CN.md#体检doctor) |
 | 用你自己的会话找出最省的自动压缩大小，一键使用 | `sideby tune`（或面板的「上下文调优」页签） | [上下文调优](docs/guide/usage.zh-CN.md#上下文调优) |

@@ -2,8 +2,8 @@
 // goes on in the next Account under the same session id, and no Account folder is written by sideby.
 import assert from 'node:assert/strict'
 import { rmSync } from 'node:fs'
-import { chmod, readFile, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { chmod, mkdir, readFile, rm, rmdir, writeFile } from 'node:fs/promises'
+import { basename, join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { describe, it } from 'node:test'
 import {
@@ -17,9 +17,10 @@ import {
 import { claudePlugin } from '../families/claude/index.ts'
 import { cacheStateDir, writeQuotaCache } from '../families/claude/quota-cache.ts'
 import { createRuntime } from '../runtime.ts'
+import type { Plugin } from '../types.ts'
 import { routeOrcaChat, turnWatcher } from './handoff-chat.ts'
-import { orcaClaudeChat, readChatMark, writeChatMark } from './handoff-chat-mark.ts'
-import { runWithHandoff } from './handoff-run.ts'
+import { orcaClaudeChat, readChatMark, stoppedChats, writeChatMark } from './handoff-chat-mark.ts'
+import { planWriter, runWithHandoff } from './handoff-run.ts'
 
 const ID = '11111111-2222-4333-8444-555555555555'
 const STREAM = [
@@ -29,7 +30,24 @@ const STREAM = [
   'stream-json',
   '--settings={"fastMode":false}',
 ]
-const builtins = [{ plugin: claudePlugin, version: '0.1.0', description: '', defaultEnabled: true }]
+/** WHY: a Plugin may change Orca's own `--settings` before the Launch; the Host must get what it left. */
+const settingsPlugin: Plugin = {
+  name: 'settings',
+  register(api) {
+    api.on('launch.before', (ctx) => {
+      const at = ctx.args.findIndex((a) => a.startsWith('--settings={'))
+      if (at === -1) return
+      if (ctx.env.DROP_SETTINGS) ctx.args.splice(at, 1)
+      else ctx.args[at] = '--settings={"fastMode":false,"fromPlugin":true}'
+    })
+  },
+}
+const builtins = [claudePlugin, settingsPlugin].map((plugin) => ({
+  plugin,
+  version: '0.1.0',
+  description: '',
+  defaultEnabled: true,
+}))
 
 /** WHY: the hook's file comes first and the turn's `result` a moment later, as in Claude Code. */
 const LIMIT = `
@@ -83,8 +101,10 @@ describe('Auto Handoff in an Orca Claude Chat', () => {
       const before = await snapshot(h.path('.claude-001'))
       const next = await snapshot(h.path('.claude-002'))
       const woken: string[] = []
-      const wake = async (_env: unknown, chat: { orcaSessionId: string }, text: string) => {
+      let receipt = ''
+      const wake = async (_env: unknown, chat: { orcaSessionId: string }, text: string, file: string) => {
         woken.push(chat.orcaSessionId, text)
+        receipt = file
         return true
       }
       const args = [...STREAM, `--session-id=${ID}`]
@@ -95,12 +115,18 @@ describe('Auto Handoff in an Orca Claude Chat', () => {
         ['start', 'result', 'SIGTERM'],
       )
       assert.equal(woken[0], 'chat-1')
+      const moved = await readChatMark(rt.paths.stateDir, { orcaSessionId: 'chat-1', sessionId: ID })
+      assert.ok(
+        moved?.pending?.wake && receipt.endsWith(`wake-${moved.pending.wake}.json`),
+        'its own receipt',
+      )
       assert.match(woken[1]!, /handed over from claude:001 .*Read .*1-claude-001\.md/)
       // WHY: Claude Code reads only the last `--settings`, so Orca's and sideby's must share one.
       const argv = log[0]!.argv
       assert.equal(argv.filter((a) => a.startsWith('--settings')).length, 1)
       const seen = JSON.parse(await readFile(join(log[0]!.env.SIDEBY_HANDOFF_DIR!, 'seen.json'), 'utf8'))
       assert.equal(seen.fastMode, false)
+      assert.equal(seen.fromPlugin, true)
       assert.ok(seen.hooks.StopFailure)
       // WHY: Orca asks to resume; the next Account never had the session, so it starts a new one with that id.
       const route = await routeOrcaChat(rt, [...STREAM, `--resume=${ID}`])
@@ -171,6 +197,24 @@ describe('Auto Handoff in an Orca Claude Chat', () => {
       await runWithHandoff(rt, 'claude:001', args, { err: () => {}, stdin: pipe() }, { wake })
       assert.equal(woken, 0)
       assert.equal((await routeOrcaChat(rt, args))?.ref, 'claude:002')
+      const chat = orcaClaudeChat(rt.env, args)!
+      await rm(join(h.bin, 'claude'))
+      await mkdir(join(h.bin, 'claude'))
+      await runWithHandoff(rt, 'claude:002', args, { err: () => {}, stdin: pipe() }, { wake })
+      const failed = await readChatMark(rt.paths.stateDir, chat)
+      assert.ok(
+        failed?.pending && !failed.pending.started && !failed.pending.wake,
+        'a Host that could not start',
+      )
+      await rmdir(join(h.bin, 'claude'))
+      await fakeHost(h, 'claude', { onStart: LIMIT.split('process.stdout')[0]! })
+      const env = { ...rt.env, DROP_SETTINGS: '1' }
+      const again = await createRuntime({ env, builtins })
+      await runWithHandoff(again, 'claude:002', args, { err: () => {}, stdin: pipe() }, { wake })
+      assert.equal((await readChatMark(rt.paths.stateDir, chat))?.pending?.started, true)
+      const dir = (await readHostLog(h, 'claude')).at(-1)!.env.SIDEBY_HANDOFF_DIR!
+      const seen = JSON.parse(await readFile(join(dir, 'seen.json'), 'utf8'))
+      assert.equal('fastMode' in seen, false, 'what a Plugin took out stays out')
     })
   })
 
@@ -204,6 +248,33 @@ describe('Auto Handoff in an Orca Claude Chat', () => {
       const named = { to: 'claude:002', manual: true, chat: true }
       const d = await again.handoffDecision(await again.resolve('claude:001'), [], named)
       assert.equal(d.kind, 'none', 'nor when it was named')
+      const handoff = (api: boolean, auto = true) =>
+        h.write('.config/sideby/config.json', JSON.stringify({ handoff: { auto, sameFamily: true, api } }))
+      const picks = async () =>
+        (await again.handoffDecision(await again.resolve('claude:001'), [], { chat: true })).kind
+      await handoff(true)
+      assert.equal(await picks(), 'pick')
+      await handoff(false)
+      assert.equal(await picks(), 'none', 'nor once the user takes the permission back while it runs')
+      await handoff(true, false)
+      assert.equal(await picks(), 'none', 'nor once Auto Handoff is off')
+      const origin = await again.resolve('claude:001')
+      const dir = h.path('plan')
+      await mkdir(dir)
+      const run = { runId: 'r1', brief: '/b.md', agentBrief: true, chat: {} }
+      await planWriter(again, origin, [], dir, run).write('never')
+      const plan = JSON.parse(await readFile(join(dir, 'plan.json'), 'utf8'))
+      assert.equal(plan.decision, 'none', 'and no session is told to stop for it')
+      await handoff(false)
+      const during = {
+        // WHY: read after the candidates are known: another check reads a changed config meanwhile.
+        get picks() {
+          again.config.handoff = { auto: true, sameFamily: true, api: true }
+          return undefined
+        },
+      }
+      const one = await again.handoffDecision(origin, [], during)
+      assert.equal(one.kind, 'none', 'nor when the rules change in the middle of one decision')
     })
   })
 
@@ -227,6 +298,36 @@ setTimeout(() => process.stdout.write('{"is_error":true,"type":"result"}\\n'), 1
       const args = [...STREAM, `--session-id=${ID}`]
       await runWithHandoff(rt, 'claude:001', args, { err: () => {}, stdin: pipe() }, { wake })
       assert.equal(woken, 1)
+    })
+  })
+
+  it('is listed while it stands at its limit with nobody to take over, and not once it ended', async () => {
+    await withFakeHome(async (h) => {
+      await fakeHost(h, 'claude', { sleep: 3, onStart: LIMIT })
+      const rt = await setup(h, ['001'])
+      let seen: Promise<unknown> | undefined
+      const err = (t: string) => {
+        if (t.includes('did not hand over'))
+          seen = new Promise((r) => setTimeout(r, 500)).then(() => stoppedChats(rt.paths.stateDir))
+      }
+      await runWithHandoff(rt, 'claude:001', [...STREAM, `--session-id=${ID}`], { err, stdin: pipe() })
+      const project = basename(process.cwd())
+      assert.deepEqual(await seen, [{ state: 'waiting', account: 'claude:001', sessionId: ID, project }])
+      assert.deepEqual(await stoppedChats(rt.paths.stateDir), [])
+      // ADR-0157: handed over: listed until its next Host begins, whatever else lies there.
+      const chat = { orcaSessionId: 'chat-1', sessionId: ID }
+      const mark = { version: 1 as const, sessionId: ID, account: 'claude:002', chain: 'c1' }
+      const pending = { from: 'claude:001', brief: '/b.md', trigger: 'limit' as const }
+      const later = Date.now() + 90_000
+      await h.write('.local/state/sideby/orca-chat/claude/broken.json', '{"pending":{"from":1},"chain":2}')
+      const odd = { at: { toString: 1 }, chat: { account: 'claude:001', sessionId: ID } }
+      await h.write('.local/state/sideby/handoffs/odd/waiting.json', JSON.stringify(odd))
+      await writeChatMark(rt.paths.stateDir, chat, { ...mark, pending })
+      assert.deepEqual(await stoppedChats(rt.paths.stateDir, later), [
+        { state: 'not-started', account: 'claude:002', from: 'claude:001', sessionId: ID },
+      ])
+      await writeChatMark(rt.paths.stateDir, chat, { ...mark, pending: { ...pending, started: true } })
+      assert.deepEqual(await stoppedChats(rt.paths.stateDir, later), [])
     })
   })
 

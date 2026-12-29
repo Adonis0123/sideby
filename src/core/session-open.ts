@@ -85,7 +85,9 @@ export async function focusSession(
   let ok = false
   try {
     const answer = await deps.run(['worktree', 'activate', '--worktree', `path:${workspace}`, '--json'])
-    ok = answer.exitCode === 0 && record(JSON.parse(answer.stdout))?.ok === true
+    const out = record(JSON.parse(answer.stdout))
+    const shown = record(out?.result)?.hostWindow
+    ok = answer.exitCode === 0 && out?.ok === true && shown !== 'none' && shown !== 'unavailable'
   } catch {}
   if (!ok)
     throw new UserError('Orca did not open the workspace of this session. Open Orca and try again.', {

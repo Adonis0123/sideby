@@ -3,14 +3,17 @@
 import { ORCA_HANDLE_VAR, type OrcaDeps, orcaTabs } from '../panel/orca.ts'
 import type { Env } from '../types.ts'
 
+/** WHY: two Accounts can run one Session id (ADR-0130), so the id alone does not say whose tab it is. */
+export const sessionKey = (s: { account: string; sessionId: string }): string => `${s.account} ${s.sessionId}`
+
 /**
- * The live Orca terminal handle (`term_<uuid>`) of each Session that runs in one, by Session id. ADR-0101: Orca is
+ * The live Orca terminal handle (`term_<uuid>`) of each Session that runs in one, by `sessionKey`. ADR-0101: Orca is
  * asked only when some Session's own process names a handle, so a listing with none starts no Orca CLI; `orcaTabs`
  * gets the handles already read, so each process's environment is read once.
  */
 export async function orcaTerminals(
   deps: OrcaDeps,
-  sessions: readonly { sessionId: string; pid?: number; orcaSessionId?: string }[],
+  sessions: readonly { account: string; sessionId: string; pid?: number; orcaSessionId?: string }[],
 ): Promise<Map<string, string>> {
   const handles = new Map<number, string>()
   await Promise.all(
@@ -28,7 +31,10 @@ export async function orcaTerminals(
     envVar: (pid, name) =>
       name === ORCA_HANDLE_VAR ? Promise.resolve(handles.get(pid)) : deps.envVar(pid, name),
   }
-  return orcaTabs(read, inOrca)
+  return orcaTabs(
+    read,
+    inOrca.map((s) => ({ ...s, sessionId: sessionKey(s) })),
+  )
 }
 
 /**

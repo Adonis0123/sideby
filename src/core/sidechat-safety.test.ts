@@ -81,7 +81,8 @@ it('no key reaches the prompt from the title, an earlier turn or a cut message, 
     earlier: [{ question: `e ${key}`, answer: `a ${key}` }],
   })
   assert.ok(!prompt.includes('sk-ant'), prompt.slice(-400))
-  const began = Date.now()
+  // WHY: CPU time: on a busy machine the clock alone runs past any limit.
+  const before = process.cpuUsage()
   const long = { question: 'q', answer: '中'.repeat(200_000) }
   sidePrompt({
     question: '中'.repeat(8_000),
@@ -90,7 +91,10 @@ it('no key reaches the prompt from the title, an earlier turn or a cut message, 
     busy: false,
     earlier: [long],
   })
-  assert.ok(Date.now() - began < 2_000, 'a long text without spaces does not hold up the process')
+  assert.ok(
+    process.cpuUsage(before).user < 2_000_000,
+    'a long text without spaces does not hold up the process',
+  )
 
   const entries = Array.from({ length: 460 }, (_, i) => [
     { kind: 'call' as const, id: `c${i}`, tool: 'Bash', input: i < 30 ? 'zebra' : 'ls' },

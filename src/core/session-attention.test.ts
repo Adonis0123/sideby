@@ -4,8 +4,18 @@ import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { withFakeHome } from '../../testing/index.ts'
 import { typedText } from '../families/shared/history-text.ts'
+import type { OrcaDeps } from '../panel/orca.ts'
 import type { LiveSession } from './live-sessions.ts'
-import { chatReplies, openDecisions, previewText, waitingFor, withReplies } from './session-attention.ts'
+import { type OrcaTurn, orcaTurns, turnsOf } from './orca-turns.ts'
+import {
+  chatReplies,
+  markOpened,
+  openDecisions,
+  openedBefore,
+  previewText,
+  waitingFor,
+  withReplies,
+} from './session-attention.ts'
 import { markSeen } from './session-seen.ts'
 import type { PendingDecision } from './unattended-pending.ts'
 
@@ -105,7 +115,7 @@ describe('what a Session asks and last said (ADR-0130)', () => {
 
       const chat = async (min: number, text = '**Done**') =>
         (await chatReplies(state, [{ sessionId: 'c1', at: iso(min), text }], at))[0]
-      assert.deepEqual(await chat(1), { sessionId: 'c1', text: 'Done', unread: true })
+      assert.deepEqual(await chat(1), { sessionId: 'c1', text: 'Done', unread: true, at: iso(1) })
       await markSeen(state, [{ account: 'orca', sessionId: 'c1', at: iso(1) }], { now: at })
       assert.equal((await chat(1))?.unread, false)
       assert.equal((await chat(2))?.unread, true, 'a reply a minute later is new')
@@ -134,6 +144,158 @@ describe('what a Session asks and last said (ADR-0130)', () => {
       await assert.rejects(markSeen(state, [newer], { now: at }), /move it away/)
       assert.equal(await readFile(seen, 'utf8'), '{ broken', 'a file it cannot read is left alone')
     }))
+
+  it('takes a reply as read once Orca does, keeps that, and never against the user or a newer reply (ADR-0159)', () =>
+    withFakeHome(async (home) => {
+      const file = home.path('s1.jsonl')
+      await writeFile(file, `${line('user', 'Go', 1)}\n${line('assistant', 'Done.', 2)}\n`)
+      const [state, now] = [home.path('state'), T0 + 60 * 60_000]
+      const turn = (min: number, o: Partial<OrcaTurn> = {}): OrcaTurn => ({
+        state: 'done',
+        at: T0 + min * 60_000,
+        read: true,
+        ...o,
+      })
+      const list = async (t?: OrcaTurn, o: Partial<LiveSession> = {}) =>
+        (await withReplies(state, [session(file, o)], now, new Map(t ? [['claude:work s1', t]] : [])))[0]!
+      const target = { account: 'claude:work', sessionId: 's1', at: iso(2) }
+
+      assert.equal((await list(turn(2, { read: false }))).unread, true)
+      assert.equal((await list(turn(1))).unread, true, 'Orca read the turn before this one')
+      assert.equal(
+        (await list({ ...turn(2), at: T0 + 60_000 - 1 }, {})).unread,
+        true,
+        'the prompt of this reply came after the turn Orca has as read',
+      )
+      const other = new Map([['claude:other s1', turn(2)]])
+      assert.equal(
+        (await withReplies(state, [session(file)], now, other))[0]!.unread,
+        true,
+        'another Account',
+      )
+      const looked = new Map([['claude:work s1', turn(2)]])
+      const only = await withReplies(state, [session(file)], now, looked, { readOnly: true })
+      assert.equal(only[0]!.unread, false)
+      assert.equal((await list()).unread, true, 'a read-only Panel keeps no mark')
+      assert.equal((await list(turn(2))).unread, false)
+      assert.equal((await list()).unread, false, 'also once Orca is closed')
+      await markSeen(state, [target], { undo: true, now })
+      assert.equal((await list(turn(2))).unread, true, 'the user made it new again')
+      await markSeen(state, [target], { fromOrca: true, now })
+      await markSeen(state, [{ ...target, at: iso(1) }], { now })
+      assert.equal(
+        (await list(turn(2))).unread,
+        true,
+        'nor does a listing read before that, or an older mark',
+      )
+      await markOpened(state, await list(turn(2)))
+      assert.equal((await list()).unread, false)
+
+      const unknown = { status: 'unknown' as const, family: 'claude', sessionId: 's1' }
+      assert.equal((await list(undefined, unknown)).unread, undefined, 'nothing says it ended')
+      await writeFile(file, `${line('user', 'Go', 3)}\n${line('assistant', 'More.', 4)}\n`)
+      const ended = await list(turn(4, { read: false }), unknown)
+      assert.deepEqual([ended.status, ended.unread], ['idle', true])
+      assert.equal((await list(turn(4, { state: 'working', read: false }), unknown)).status, 'busy')
+      const asks = await list(turn(4, { state: 'waiting', read: false }), unknown)
+      assert.deepEqual([asks.status, asks.reason], ['needs-you', 'host-waits'])
+      const past = await list(turn(3.5, { state: 'waiting', read: false }), unknown)
+      assert.equal(past.status, 'unknown', 'it went on since')
+      assert.deepEqual(await openedBefore(state, [asks]), [])
+      await markOpened(state, asks)
+      assert.deepEqual(await openedBefore(state, [asks]), [asks], 'it still asks, and was looked at')
+
+      const chat = async (min: number, t?: OrcaTurn) =>
+        (
+          await chatReplies(
+            state,
+            [{ sessionId: 'c1', at: iso(min), text: 'Slept' }],
+            now,
+            new Map(t ? [['c1', t]] : []),
+          )
+        )[0]!
+      const late = await chat(50, turn(5, { read: false }))
+      assert.deepEqual(
+        [late.unread, late.at],
+        [true, iso(5)],
+        'when the turn ended, not when the chat was stamped',
+      )
+      await markSeen(state, [{ account: 'orca', sessionId: 'c1', at: late.at }], { now })
+      assert.equal((await chat(59, turn(5, { read: false }))).unread, false, 'stamped again, still read')
+      assert.equal((await chat(59, turn(58, { read: false }))).unread, true, 'a new turn is new')
+      const early = await chat(30, turn(40, { read: false }))
+      assert.deepEqual(
+        [early.unread, early.at],
+        [true, iso(30)],
+        'the text of an earlier turn keeps its time',
+      )
+      const was = { account: 'claude:work', sessionId: 's2', at: iso(45), text: 'Slept' }
+      await markSeen(state, [was], { undo: true, now })
+      const undone = [{ sessionId: 'c1', at: iso(50), text: 'Slept', was }]
+      const slept = await chatReplies(state, undone, now, new Map([['c1', turn(45)]]))
+      assert.equal(slept[0]!.unread, true, 'made new again while its program ran')
+      const more = await chatReplies(state, undone, now, new Map([['c1', turn(48)]]))
+      assert.equal(more[0]!.unread, false, 'the same words in a later turn, read in Orca')
+      await markSeen(state, [{ ...was, at: iso(50) }], { now })
+      const again = [{ sessionId: 'c2', at: iso(57), text: 'Slept', was: { ...was, at: iso(50) } }]
+      const say = async (min: number, chats: Parameters<typeof chatReplies>[1] = again) =>
+        (await chatReplies(state, chats, now, new Map([['c2', turn(min, { read: false })]])))[0]!
+      assert.deepEqual([(await say(50)).unread, (await say(50)).turn], [false, true])
+      assert.equal((await say(55)).unread, true, 'the same words in a later turn, not read yet')
+      const alone = [{ sessionId: 'c2', at: iso(57), text: 'Slept' }]
+      assert.equal((await say(50, alone)).unread, false, 'read while it ran, kept under the chat too')
+    }))
+
+  it("reads Orca's list of agents, and nothing from an answer it does not know (ADR-0159)", async () => {
+    const now = T0
+    const agent = (o: Record<string, unknown>) => ({ state: 'done', stateStartedAt: 5, updatedAt: now, ...o })
+    const agents = [
+      agent({ orcaSessionId: 'orca_session_id:read', activity: { listed: false } }),
+      agent({ orcaSessionId: 'orca_session_id:closed', activity: { listed: false, unread: true } }),
+      agent({ address: 'term_new', activity: { listed: true, unread: true } }),
+      agent({ address: 'term_old', activity: { listed: true, unread: false }, stateStartedAt: 3 }),
+      agent({ address: 'term_old', state: 'working', stateStartedAt: 9, activity: { listed: true } }),
+      agent({ address: 'term_silent' }),
+      agent({ address: 'term_asks', state: 'waiting', updatedAt: now - 31 * 60_000 }),
+      agent({ address: 'term_stuck', state: 'working', updatedAt: now - 31 * 60_000 }),
+      agent({ address: 'term_ahead', state: 'working', updatedAt: now + 3_600_000 }),
+      agent({ address: 'term_vague', activity: { listed: true } }),
+      agent({ address: 'term_later', stateStartedAt: now + 3_600_000, activity: { listed: false } }),
+      agent({ address: 'term_odd', state: 'other' }),
+      null,
+    ]
+    const says = (stdout: string, exitCode = 0): Pick<OrcaDeps, 'run'> => ({
+      run: async () => ({ exitCode, stdout }),
+    })
+    const answer = JSON.stringify({ ok: true, result: { worktrees: [{ agents }, {}, null] } })
+    const turns = await orcaTurns(says(answer), now)
+    assert.deepEqual(Object.fromEntries(turns), {
+      read: { state: 'done', at: 5, read: true },
+      closed: { state: 'done', at: 5, read: false },
+      term_new: { state: 'done', at: 5, read: false },
+      term_old: { state: 'working', at: 9, read: false },
+      term_silent: { state: 'done', at: 5, read: false },
+      term_asks: { state: 'waiting', at: 5, read: false },
+      term_vague: { state: 'done', at: 5, read: false },
+    })
+    for (const bad of [says(answer, 1), says('{"ok":false}'), says('no'), says('{"ok":true,"result":[]}')])
+      assert.equal((await orcaTurns(bad, now)).size, 0)
+
+    let asked = 0
+    const read = async () => {
+      asked++
+      return turns
+    }
+    const inOrca = [
+      { account: 'x', sessionId: 'a', orcaSessionId: 'orca_session_id:read' },
+      { account: 'x', sessionId: 'b' },
+      { account: 'x', sessionId: 'c' },
+    ]
+    const tabs = new Map([['x b', 'term_new']])
+    assert.deepEqual([...(await turnsOf(inOrca, tabs, read)).keys()], ['x a', 'x b'])
+    await turnsOf([{ account: 'x', sessionId: 'c' }], new Map(), read)
+    assert.equal(asked, 1, 'Orca is asked only when a session runs in it')
+  })
 
   it('turns Markdown into one short plain line', () => {
     const carried =

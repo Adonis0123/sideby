@@ -2,7 +2,7 @@
 // bindUpdateDeps; nothing here installs anything or reaches the network.
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { lstat, mkdir, readFile, readlink, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, readFile, readlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, it } from 'node:test'
 import { type FakeHome, withFakeHome } from '../../testing/index.ts'
@@ -93,6 +93,18 @@ describe('Local Build switch', () => {
       assert.equal(on.running, 'local')
       assert.equal(on.restartedPanel, true)
       assert.equal(await readlink(globalPkg(d)), pkgDir(d))
+      await chmod(d.dev, 0o555)
+      const first = unbind
+      machine('0.16.0')
+      assert.match((await switchLocal(paths, d, 'npm', h.env)).message, /EACCES.*the local build stays/)
+      unbind?.()
+      unbind = first
+      assert.equal(
+        await readlink(globalPkg(d)),
+        pkgDir(d),
+        'a failed move back leaves the Local Build running',
+      )
+      await chmod(d.dev, 0o755)
       const off = await switchLocal(paths, d, 'npm', h.env)
       assert.equal(off.ok, true)
       assert.equal(off.running, 'npm')
@@ -225,9 +237,11 @@ describe('Local Build switch', () => {
       const d = dirsOf(h)
       machine('0.16.0')
       const envs = new Map<string, Env>()
+      let during: string | null = null
       bindUpdateDeps({
         exec: async (file, args, opts) => {
           envs.set([file, ...args].join(' '), opts.env)
+          if (args[0] === 'install') during = await versionAt(globalPkg(d)).catch(() => null)
           return { code: 0, output: '' }
         },
       })
@@ -245,6 +259,7 @@ describe('Local Build switch', () => {
       assert.equal(r.ok, true)
       const install = envs.get('npm install -g sideby@0.16.0')
       assert.ok(install, 'the install ran')
+      assert.equal(during, '0.15.0', '`sideby` keeps working while npm installs')
       assert.equal('npm_config_prefix' in install, false)
       assert.equal('npm_config_dir' in install, false)
       assert.equal(install.HOME, h.home, 'the rest of the environment stays')

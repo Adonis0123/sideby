@@ -9307,6 +9307,7 @@ const sp = {
   order: [],
   touchedAt: 0,
   anew: false,
+  visited: [],
 }
 // ADR-0154: the order holds while the list is in use; a new visit, Refresh or five quiet minutes order it anew.
 const SESS_HOLD_MS = 5 * 60_000
@@ -10829,9 +10830,12 @@ function copyForAi(btn, s) {
 // Orca brings the tab forward itself; only a refusal needs words here.
 async function jumpToOrca(s) {
   const shown = { ...s }
+  // ADR-0159: also when Orca refuses, or Next would stay on a session that cannot be shown.
+  sp.visited = [...sp.visited.filter((k) => k !== turnKey(s)), turnKey(s)].slice(-200)
   try {
-    await api('/api/sessions/orca', { sessionId: s.sessionId })
-    void markReplies([shown], false, true)
+    await api('/api/sessions/orca', { sessionId: s.sessionId, account: s.account })
+    if (shown.unread) void markReplies([shown], false, true)
+    else renderSessionsPage()
   } catch (e) {
     toast(e.message, { kind: 'fail' })
     loadSessions()
@@ -11364,6 +11368,29 @@ function liveGroup(g) {
   })
   return sec
 }
+// ADR-0159: the one Session the user is needed in next, of those Orca can show.
+const sessNext = () =>
+  nextUp(
+    (sp.data?.sessions || []).filter((s) => s.orca),
+    sp.visited,
+  )
+function nextButton(s) {
+  const p = sessionLabelParts(s)
+  const needs = s.status === 'needs-you'
+  const why = needs ? (s.reason ? t('spage.why.' + s.reason) : '') : t('spage.newReply')
+  return h(
+    'button',
+    {
+      class: 'btn btn-sm sess-next' + (needs ? ' is-needs' : ''),
+      type: 'button',
+      'data-key': 'sess-next',
+      'data-tip': [why, t('spage.nextTip')].filter(Boolean).join(' · '),
+      onclick: () => jumpToOrca(s),
+    },
+    h('span', { class: 'sess-next-name' }, t('spage.next', { name: p.title || p.account })),
+    h('kbd', { class: 'kbd-inline', 'aria-hidden': 'true' }, 'N'),
+  )
+}
 function renderSessionsPage() {
   const box = $('sessions-page')
   if (box.hidden) return
@@ -11386,6 +11413,7 @@ function renderSessionsPage() {
     list.map((s) => sessionRowShape(s, sp.msgs[s.sessionId])),
     list.map((s) => sideMark(s.side, sideKept.seen)),
     groups.map((g) => [g.key, groupWords(g, lang), prefs.collapsed['live:' + g.key] === true]),
+    sessNext()?.sessionId || '',
     inboundShape(),
   ])
   if (shape === sp.drawn) {
@@ -11445,23 +11473,31 @@ function renderSessionsPage() {
       ),
     )
   const fresh = list.filter((s) => s.unread)
-  if (fresh.length && !BOOT.readOnly)
+  const next = sessNext()
+  if ((fresh.length || next) && !BOOT.readOnly)
     kids.push(
       h(
-        'p',
+        'div',
         { class: 'small sess-fresh' },
-        t(fresh.length === 1 ? 'spage.freshOne' : 'spage.fresh', { n: fresh.length }),
-        ' ',
-        h(
-          'button',
-          {
-            class: 'link-btn small',
-            type: 'button',
-            'data-key': 'sess-read-all',
-            onclick: () => markReplies(fresh),
-          },
-          t('spage.markAllRead'),
-        ),
+        next ? nextButton(next) : null,
+        fresh.length
+          ? h(
+              'span',
+              null,
+              t(fresh.length === 1 ? 'spage.freshOne' : 'spage.fresh', { n: fresh.length }),
+              ' ',
+              h(
+                'button',
+                {
+                  class: 'link-btn small',
+                  type: 'button',
+                  'data-key': 'sess-read-all',
+                  onclick: () => markReplies(fresh),
+                },
+                t('spage.markAllRead'),
+              ),
+            )
+          : null,
       ),
     )
   for (const g of groups) kids.push(liveGroup(g))
@@ -17902,6 +17938,7 @@ function renderModel() {
 // still missing. Turning on is one plan shown first (hp.preview) and one confirmation; no commands to copy.
 const hp = {
   data: null,
+  at: 0,
   plan: null,
   loading: false,
   error: null,
@@ -17913,6 +17950,18 @@ const hp = {
   busyOff: false,
   askSame: false,
   askApi: false,
+}
+// WHY: while the page is open, and when it is opened again, a Chat that stops or goes on shows without a refresh. A look that
+// brings the same answer redraws nothing.
+const HP_LOOK_MS = 30_000
+async function hpLook() {
+  const busy = hp.loading || hp.preview || hp.previewing || hp.applying || hp.askSame || hp.askApi || uiBusy()
+  if (curPage !== 'handoff' || !hp.data || busy || conn.lost || Date.now() - hp.at < HP_LOOK_MS) return
+  hp.at = Date.now()
+  const data = await api('/api/handoff/overview', {}).catch(() => null)
+  if (!data || hp.loading || uiBusy() || JSON.stringify(data) === JSON.stringify(hp.data)) return
+  hp.data = data
+  renderHandoffPage()
 }
 async function loadHandoffPage() {
   // One read at a time: a second refresh while one runs would end its spinner early.
@@ -17928,6 +17977,7 @@ async function loadHandoffPage() {
     ])
     hp.data = data
     hp.plan = plan
+    hp.at = Date.now()
   } catch (e) {
     hp.error = e
   }
@@ -18540,6 +18590,18 @@ function renderHandoffPage() {
         ),
       ),
     )
+    for (const c of d?.chats || [])
+      kids.push(
+        h(
+          'p',
+          { class: c.state === 'waiting' ? 'note' : 'note note-warn', 'data-enter': 'chat-' + c.sessionId },
+          t(c.state === 'waiting' ? 'hp.chatWaiting' : 'hp.chatNotStarted', {
+            chat: (c.project ? c.project + ' · ' : '') + c.sessionId.slice(0, 8),
+            account: accountLabel(c.account),
+            from: c.from ? accountLabel(c.from) : '',
+          }),
+        ),
+      )
     if (d) {
       kids.push(h('h3', { class: 'page-sec' }, t('hp.takeover')), hpRows(d), hpNoneHint(d))
       kids.push(...(hpRules(d) || []))
@@ -23829,6 +23891,7 @@ const AI_ASKS = [
   'ai.ask.relogin',
   'ai.ask.expired',
   'ai.ask.fix',
+  'ai.ask.next',
   'ai.ask.handoff',
   'ai.ask.handoffRules',
   'ai.ask.session',
@@ -27532,6 +27595,7 @@ function tick() {
   if (document.visibilityState !== 'visible' || !S.state) return
   watchChanges()
   if (Date.now() - sc.kept >= SIDE_KEPT_MS) void sideKeptLook()
+  void hpLook()
   if (S.pending && !S.loading && !uiBusy()) {
     S.pending = false
     renderAll()
@@ -28552,6 +28616,16 @@ document.addEventListener('keydown', (e) => {
   if (menu.el) return
   e.preventDefault()
   openCommands()
+})
+// N goes to the session that needs the user, as in the Orca plugin (ADR-0159).
+document.addEventListener('keydown', (e) => {
+  if ((e.key !== 'n' && e.key !== 'N') || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return
+  if (e.target instanceof Element && e.target.closest('input, select, textarea, [contenteditable]')) return
+  if (curPage !== 'sessions' || hs.mode === 'history' || BOOT.readOnly || menu.el || dlg.el?.open) return
+  const next = sessNext()
+  if (!next) return
+  e.preventDefault()
+  void jumpToOrca(next)
 })
 // In a Portal that offers AI Tasks itself the Portal has the button; opened on its own, the Panel keeps it.
 $('ask-ai').hidden = askBridged(BOOT, window)

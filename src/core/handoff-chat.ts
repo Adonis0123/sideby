@@ -166,13 +166,19 @@ export function turnWatcher(onResult: (ok: boolean) => void) {
   }
 }
 
-/** ADR-0157: Claude Code reads the last `--settings`: its object, undefined without one, null when it is unreadable. */
-async function givenSettings(args: readonly string[]): Promise<Record<string, unknown> | null | undefined> {
+/** ADR-0157: Claude Code reads the last `--settings`. */
+function settingsArg(args: readonly string[]): string | undefined {
   let value: string | undefined
   for (let i = 0; i < args.length && args[i] !== '--'; i++) {
     if (args[i] === '--settings') value = args[++i] ?? ''
     else if (args[i]!.startsWith('--settings=')) value = args[i]!.slice('--settings='.length)
   }
+  return value
+}
+
+/** ADR-0157: the object `--settings` gives, undefined without one, null when it is unreadable. */
+async function givenSettings(args: readonly string[]): Promise<Record<string, unknown> | null | undefined> {
+  const value = settingsArg(args)
   if (value === undefined) return undefined
   try {
     const v = JSON.parse(value.trimStart().startsWith('{') ? value : await readFile(value, 'utf8'))
@@ -206,12 +212,17 @@ const OWN_IDENTITY =
  * WHY: Orca ends everything under the Chat's process with it, found by parent and by `ORCA_PROVIDER_TREE`, so the
  * sender gets another parent and loses that variable; the Chat's own identity goes too, or the Chat would write to itself.
  */
-export async function wakeChat(env: Env, chat: OrcaClaudeChat, text: string, dir: string): Promise<boolean> {
+export async function wakeChat(
+  env: Env,
+  chat: OrcaClaudeChat,
+  text: string,
+  receipt: string,
+): Promise<boolean> {
   const orca = env.ORCA_CLI_COMMAND || (await findOrcaBin(env))
   if (!orca) return false
   const clean = Object.fromEntries(Object.entries(env).filter(([k]) => !OWN_IDENTITY.test(k)))
   const to = `orca_session_id:${chat.orcaSessionId}`
-  const args = [String(process.pid), join(dir, FILES.wake), orca, 'agent', 'send', to, text, '--json']
+  const args = [String(process.pid), receipt, orca, 'agent', 'send', to, text, '--json']
   return new Promise((resolve) => {
     const sh = spawn('/bin/sh', ['-c', WAKE, 'sideby-wake', ...args], {
       detached: true,
@@ -246,7 +257,8 @@ export async function runChatWithHandoff(
     ...familyArgsOf(rt.config, account.family),
     ...(rt.config.accounts?.[account.ref]?.args ?? []),
   ]
-  const had = opts.settings ?? (await givenSettings([...configured, ...userArgs]))
+  const asked = [...configured, ...userArgs]
+  const had = opts.settings ?? (await givenSettings(asked))
   if (had === null) return off(BAD_SETTINGS)
   const settingsTyped = withoutSettings(userArgs).length < userArgs.length
   const binProblem = await sidebyBinProblem(rt.env, 'the Host runs `sideby handoff-hook` for Auto Handoff')
@@ -289,6 +301,7 @@ export async function runChatWithHandoff(
     picked = undefined
     if (rec) await rt.cancelPick(rec)
   }
+  const wakeId = newId()
   let marks = Promise.resolve()
   const saveMark = (m: ChatMark) => {
     marks = marks.then(() => writeChatMark(rt.paths.stateDir, chat, m))
@@ -298,7 +311,8 @@ export async function runChatWithHandoff(
   const moveTo = async (to: string, ready: ReadyFile, lateTurns = false): Promise<string> => {
     const hop = hops.hops.at(-1)!
     let pending = mark?.pending
-    if (!pending) {
+    if (pending) pending = { from: pending.from, brief: pending.brief, trigger: pending.trigger }
+    else {
       const cwd = process.cwd()
       const { done } = await saveBrief(h, account, ready, { dir, brief, runId, cwd, lateTurns })
       pending = { from: account.ref, brief: done.path, trigger: ready.trigger }
@@ -311,7 +325,14 @@ export async function runChatWithHandoff(
     })
     await writeJsonFile(join(dir, FILES.chain), hops)
     const { sessionId } = chat
-    await saveMark({ version: 1, sessionId, account: to, chain, pending })
+    await saveMark({
+      version: 1,
+      sessionId,
+      account: to,
+      chain,
+      cwd: process.cwd(),
+      pending: { ...pending, wake: wakeId },
+    })
     // WHY: The next session starts from the mark, so its pick counts.
     picked = undefined
     const why = `${WHY[ready.trigger]}${ready.window ? ` (${windowText(ready.window)})` : ''}`
@@ -354,8 +375,13 @@ export async function runChatWithHandoff(
     const own = withoutNetwork(launch)
     const elig = await h.eligibility(withoutSettings(own), account, launch.env)
     if (!elig.start) return null
-    const base = had
-      ? ['--settings', JSON.stringify(had)]
+    // WHY: a Plugin's `launch.before` may have changed or removed them; what was read before counts only where the same
+    // file is gone since.
+    const now = await givenSettings(own)
+    if (now === null && settingsArg(own) !== settingsArg(asked)) return off(BAD_SETTINGS)
+    const given = now === null ? had : now
+    const base = given
+      ? ['--settings', JSON.stringify(given)]
       : (launch.sessionHookArgs ?? launch.networkArgs ?? [])
     const hookFile = (await h.hookArgs(hookCommand(account.family), rt.paths.stateDir))[1]!
     const { hooks } = JSON.parse(await readFile(hookFile, 'utf8'))
@@ -389,6 +415,17 @@ export async function runChatWithHandoff(
     const args = beforeDashes(withoutSettings(own), settings)
     const host = spawnHost({ ...launch, args, env }, (chunk) => turns.read(chunk))
     void plan.write()
+    host.child.once('spawn', () => {
+      if (!mark?.pending || mark.pending.started) return
+      mark.pending.started = true
+      void saveMark({ ...mark }).catch(() => {})
+    })
+    // WHY: Orca took the message, but nothing runs: without the receipt the Chat is listed as not started.
+    host.child.once('error', () => {
+      if (!mark?.pending) return
+      delete mark.pending.wake
+      void saveMark({ ...mark }).catch(() => {})
+    })
     let stuck: ReadyFile | undefined
     const refresh = setInterval(async () => {
       void plan.write()
@@ -438,7 +475,8 @@ export async function runChatWithHandoff(
           if (ready.trigger === 'limit') {
             stuck = ready
             const body = { runId, until: limitUntil(ready), at: new Date().toISOString() }
-            const waiting: WaitingFile = { ...body, trigger: 'limit' }
+            const waitingChat = { account: account.ref, sessionId: chat.sessionId, cwd: process.cwd() }
+            const waiting: WaitingFile = { ...body, trigger: 'limit', chat: waitingChat }
             await writeJsonFile(join(dir, FILES.waiting), waiting)
           }
           continue
@@ -467,7 +505,7 @@ export async function runChatWithHandoff(
         )
         const skipped = skippedText(d)
         if (skipped) io.err(`sideby: ${skipped.slice(2)}`)
-        if (!(await (opts.wake ?? wakeChat)(rt.env, chat, text, dir)))
+        if (!(await (opts.wake ?? wakeChat)(rt.env, chat, text, join(dir, FILES.wake(wakeId)))))
           io.err('sideby: Orca could not be asked to go on; send any message in this chat to continue')
         return ended.code
       }

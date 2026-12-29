@@ -125,7 +125,7 @@ test('projects only minimal panel fields and stays on session count without host
   assert.equal(lastUpdate.id, 'current-session')
   assert.equal(lastUpdate.text, 'sideby · 1 session')
   assert.equal(lastUpdate.tone, 'neutral')
-  assert.match(lastUpdate.tooltip, /open the sideby Sessions panel/i)
+  assert.match(lastUpdate.tooltip, /open sideby Sessions/i)
 
   const focusedBar = main.buildStatusBarUpdate({
     sessions: [{ ...snapshot.sessions[0], isCurrent: true }],
@@ -176,7 +176,7 @@ test('falls back to session count when no Chat matches and handles sideby errors
     true,
   )
   const idleUpdate = host.callsOf('statusBar.update').at(-1)
-  assert.equal(idleUpdate.text, 'sideby · 3 sessions')
+  assert.equal(idleUpdate.text, 'sideby · 2 sessions', 'a chat asleep with nothing new does not run')
   const sleeping = snapshot.sessions.find((s) => s.status === 'sleeping')
   assert.ok(sleeping)
   assert.equal(sleeping.title, 'Sleeping chat tab')
@@ -350,7 +350,7 @@ test('does not guess current Chat when a workspace has both an active and an idl
   )
   const bar = host.callsOf('statusBar.update').at(-1)
   assert.equal(bar.text, 'sideby · 2 sessions')
-  assert.match(bar.tooltip, /open the sideby Sessions panel/i)
+  assert.match(bar.tooltip, /open sideby Sessions/i)
 
   await activeWorker.emit('agent.status.changed', {
     workspaceId: 'ws-1',
@@ -1789,6 +1789,7 @@ test('bot chats: a reply stays new after Orca puts the chat to sleep, opens its 
   const [opened, marked, undone] = [[], [], []]
   let gone = false
   let botsKnown = false
+  let withTurn = false
   let record = true
   let run = false
   let opens = true
@@ -1825,6 +1826,7 @@ test('bot chats: a reply stays new after Orca puts the chat to sleep, opens its 
         sessionId: i.sessionId,
         text: i.text.replaceAll('*', ''),
         unread: !marked.some((m) => m.account === 'orca' && m.sessionId === i.sessionId && m.at >= i.at),
+        ...(withTurn ? { turn: true } : {}),
       })),
     openInOrca: async (target) => {
       opened.push(target)
@@ -1890,10 +1892,10 @@ test('bot chats: a reply stays new after Orca puts the chat to sleep, opens its 
     sessionId: s.sessionId,
     at: s.lastReply.at,
   }))
-  assert.equal((await activeWorker.request('sessions.seen', { items })).ok, true)
   assert.deepEqual(
     marked.map((m) => `${m.account} ${m.sessionId}`),
     [`agy:work ${awake.sessionId}`, `orca ${live}`, `orca ${asleep}`],
+    'opening one reads it',
   )
 
   const liveRow = async () =>
@@ -1927,11 +1929,163 @@ test('bot chats: a reply stays new after Orca puts the chat to sleep, opens its 
     'the mark made while it ran is undone too',
   )
   agents = [agent(live, { updatedAt: at + 50_000, lastAssistantMessage: 'Another from live' })]
-  assert.equal((await liveRow()).unread, true, 'a different reply is new at once')
+  const another = await liveRow()
+  assert.equal(another.unread, true, 'a different reply is new at once')
+  marked.length = 0
+  assert.equal((await jump()).ok, true)
+  assert.deepEqual(
+    marked,
+    [{ account: 'orca', sessionId: live, at: another.lastReply.at }],
+    'a row from before the chat slept reads what the chat shows',
+  )
+  const said = (sec, turn) => ({ text: 'Done', at: new Date(at + sec * 1000).toISOString(), ...turn })
+  const turnAt = (sec) => ({ turnAt: new Date(at + sec * 1000).toISOString() })
+  assert.equal(main.sameReply(said(0, turnAt(1)), said(1, turnAt(1))), true)
+  assert.equal(main.sameReply(said(0), said(30, turnAt(30))), false, 'the same words, 30 seconds later')
+  assert.equal(main.sameReply(said(0), said(30)), true, 'without a turn the words are all there is')
+  assert.equal(main.sameReply(said(0), { ...said(0), text: 'More' }), false)
+  assert.equal(main.sameReply(undefined, said(0)), false)
+  withTurn = true
+  marked.length = 0
+  agents = [agent(live, { updatedAt: at + 52_000, lastAssistantMessage: 'Another from live' })]
+  assert.equal((await liveRow()).unread, true, 'the same words in a later turn are new too (ADR-0159)')
+  assert.deepEqual(marked, [])
   agents = [
     agent(live, { updatedAt: at + 55_000, lastAssistantMessage: 'Another from live', state: 'waiting' }),
   ]
-  assert.equal((await liveRow())?.unread, undefined)
+  const waits = (await activeWorker.request('sessions.refresh')).sessions.find(
+    (s) => s.status === 'needs-you',
+  )
+  assert.deepEqual([waits.unread, waits.updatedAt], [undefined, new Date(at + 55_000).toISOString()])
+})
+
+test('Next goes to what needs the user, then to new replies, bots last, and reads each one it opens (ADR-0159)', async () => {
+  const at = (min) => new Date(Date.now() - min * 60_000).toISOString()
+  const row = (id, x) => ({
+    ...SAMPLE_RAW[1],
+    sessionId: `${id}-2222-4222-8222-222222222222`,
+    title: id,
+    status: 'idle',
+    orcaTerminal: `term_${id}`,
+    lastReply: { text: 'Done', at: at(5) },
+    unread: false,
+    ...x,
+  })
+  const chat = 'c0c0c0c0-chat'
+  const turnAt = at(3)
+  const raw = [
+    row('new-old', { unread: true, lastReply: { text: 'Done', at: at(90) } }),
+    row('bot-chat', {
+      unread: true,
+      orcaTerminal: undefined,
+      orcaSessionId: chat,
+      orcaTurnAt: turnAt,
+      cwd: '/work/.orca/bots/ranger',
+    }),
+    row('read'),
+    row('asks', { status: 'needs-you', reason: 'host-waits', unread: undefined }),
+    row('elsewhere', { status: 'needs-you', reason: 'host-waits', orcaTerminal: undefined, cwd: '/other' }),
+    row('new', { unread: true }),
+  ]
+  const [opened, marked, panels] = [[], [], []]
+  let during = async () => {}
+  main.setWorkerDepsForTest({
+    readSessions: async () => ({
+      sessions: raw.map((s) => ({
+        ...s,
+        ...(marked.some((m) => m.sessionId === s.sessionId) ? { unread: false } : {}),
+      })),
+      error: null,
+    }),
+    readOrcaCliAgents: async () => [
+      {
+        orcaSessionId: chat,
+        kind: 'chat',
+        agent: 'claude',
+        state: 'done',
+        hostId: 'local',
+        worktreeId: 'folder:f1',
+        workspace: 'ranger',
+        title: 'ranger',
+        updatedAt: Date.parse(at(5)),
+        lastAssistantMessage: 'Done',
+      },
+    ],
+    readOrcaChats: async () => null,
+    readOrcaBots: async () => ['ranger'],
+    chatReplies: async () => [],
+    openInOrca: async (target) => {
+      opened.push(target.handle ?? target.chat)
+      await during()
+      return { ok: target.handle !== 'term_new' }
+    },
+    openPanel: async () => {
+      panels.push(1)
+      return true
+    },
+    markSeen: async (items) => void marked.push(...items),
+    pollIntervalMs: 0,
+  })
+  const host = mockHost({
+    results: {
+      'workspace.readContext': { workspaceId: 'ws-1', branch: 'main', displayName: 'x', terminals: [] },
+      'workspace.list': { workspaces: [], truncated: false },
+      'agents.list': { agents: [] },
+    },
+  })
+  activeWorker = await mountWorker(main, { host })
+  const next = () => activeWorker.command('sideby-sessions.next')
+  const listed = await activeWorker.request('sessions.list')
+  assert.equal(listed.sessions.find((s) => s.sessionId === listed.next.sessionId).title, 'asks')
+  const bar = host.callsOf('statusBar.update').findLast((u) => u.id === 'current-session')
+  assert.match(bar.tooltip, /Click to go to: asks/)
+
+  assert.equal(await next(), 'Needs you: asks')
+  assert.deepEqual(marked, [], 'going there answers nothing')
+  assert.match(await next(), /elsewhere does not run in Orca/)
+  assert.equal(panels.length, 1)
+  assert.equal(await next(), 'New reply: new-old', 'one that does not open is passed over')
+  assert.equal(await next(), 'New reply: bot-chat')
+  assert.deepEqual(opened, ['term_asks', 'term_new', 'term_new-old', chat])
+  assert.deepEqual(
+    marked.map((m) => [m.account, m.sessionId, m.at]),
+    [
+      ['claude:work', raw[0].sessionId, raw[0].lastReply.at],
+      ['claude:work', raw[1].sessionId, raw[1].lastReply.at],
+      ['orca', chat, turnAt],
+    ],
+    "a chat is read at Orca's time of the turn, the one it keeps when it sleeps",
+  )
+  await activeWorker.request('sessions.refresh')
+  assert.equal(await next(), 'Needs you: asks', 'what still asks comes round again')
+
+  await activeWorker.deactivate()
+  activeWorker = await mountWorker(main, { host })
+  const before = (i) => ({
+    sessionId: raw[i].sessionId,
+    ref: listed.sessions.find((s) => s.sessionId === raw[i].sessionId).seenRef,
+  })
+  assert.equal(
+    (await activeWorker.request('sessions.open', before(2))).ok,
+    true,
+    'a row from before a restart',
+  )
+  const other = { ...before(2), ref: 'of-another-account' }
+  assert.equal((await activeWorker.request('sessions.open', other)).ok, false)
+
+  marked.length = 0
+  await activeWorker.request('sessions.refresh')
+  const clicked = raw[0].lastReply.at
+  during = async () => {
+    raw[0] = { ...raw[0], lastReply: { text: 'Newer', at: at(0) } }
+    await activeWorker.request('sessions.refresh')
+  }
+  await activeWorker.request('sessions.open', before(0))
+  assert.deepEqual(
+    marked.map((m) => m.at),
+    [clicked],
+    'a reply that came while Orca switched stays new',
+  )
 })
 
 /** WHY: Orca refuses a panel answer that holds `undefined`, and the panel then shows an error instead of the answer. */
@@ -1957,6 +2111,7 @@ test('followUpMoment tells a reply that waited from one just seen, and says noth
   const of = (s, state = '') => main.followUpMoment(s, state, now)
   assert.equal(of(at(2)), 'turn-finished')
   assert.equal(of(at(40)), 'returned')
+  assert.equal(of(at(2, { family: 'codex', lastReply: undefined })), 'turn-finished')
   for (const more of [
     { status: 'busy' },
     { status: 'needs-you', hostStatus: 'idle' },

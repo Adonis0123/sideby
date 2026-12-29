@@ -51,7 +51,7 @@ src/
 │                   skill-list.ts (every Host's skills, the hint file, `skills list`, §3.61, ADR-0135; folders and call syntax in families/skill-hosts.ts),
 │                   skill-workflows.ts (the workflows a Skills list can show, §3.61, ADR-0141)
 │                 Sessions, history, messaging & Orca:
-│                   session-status.ts, session-attention.ts and session-seen.ts (what a session asks, its last reply, read marks, ADR-0130), session-closed.ts (when each session was closed, ADR-0133), session-select.ts, session-handoffs.ts, session-open.ts (`sessions open`, ADR-0113),
+│                   session-status.ts, session-attention.ts and session-seen.ts (what a session asks, its last reply, read marks, ADR-0130), orca-turns.ts (what Orca knows of each agent's last turn and whether it was read, ADR-0159), session-closed.ts (when each session was closed, ADR-0133), session-select.ts, session-handoffs.ts, session-open.ts (`sessions open`, ADR-0113),
 │                   orca-type.ts (what typing into a session's own Orca terminal needs: owner, lock, screen, send; ADR-0112, ADR-0136), session-restart.ts (`sessions restart`, ADR-0112), run-link.ts (orchestrator Run Board link, ADR-0041),
 │                   live-sessions-procs.ts, live-sessions-format.ts, live-sessions-title.ts, live-sessions-copy.ts (Live Sessions helpers, §3.32),
 │                   messages.ts (cross-session Messages, §3.32, ADR-0040), prompt-origin.ts (human vs injected prompt detection),
