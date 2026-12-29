@@ -1038,13 +1038,14 @@ test('the line at the bottom of a Chat says what helps: nothing to click, picked
   assert.doesNotMatch(nobody.text(), /several/, 'no set where the AI is unknown')
 })
 
-test('a double click is one click in a terminal, whose keyboard comes back between; in a Chat coming back counts, and so does a retry (ADR-0162)', async () => {
+test('one row twice is one click for who stayed; after leaving the worker is asked, and a retry counts (ADR-0162)', async () => {
   const term = await mountSkills({ chat: false })
   term.set({ answer: () => ({ say: null, family: 'claude', tab: false, taken: [] }) })
   await term.tap(0)
   term.leave()
   await term.tap(0)
-  assert.equal(term.uses.length, 1, 'typed once')
+  const sent = (at) => at.uses.map((u) => u.again === true)
+  assert.deepEqual(sent(term), [false, true], 'the worker knows whether that was one double click')
   let go
   term.set({
     answer: () =>
@@ -1058,14 +1059,7 @@ test('a double click is one click in a terminal, whose keyboard comes back betwe
   go()
   await term.settle()
   await term.tap(1)
-  assert.equal(term.uses.length, 2, 'also while it is typed')
-
-  const stale = await mountSkills()
-  stale.set({ answer: () => ({ say: null, family: 'claude', tab: false, taken: [] }) })
-  await stale.tap(0)
-  stale.leave()
-  await stale.tap(0)
-  assert.equal(stale.uses.length, 1, 'a terminal that came to the front since the last look')
+  assert.deepEqual(sent(term), [false, true, false, true], 'also while it is typed')
 
   const chat = await mountSkills()
   await chat.tap(0)
@@ -1073,7 +1067,7 @@ test('a double click is one click in a terminal, whose keyboard comes back betwe
   assert.equal(chat.uses.length, 1)
   chat.leave()
   await chat.tap(0)
-  assert.equal(chat.uses.length, 2)
+  assert.deepEqual(sent(chat), [false, true])
   assert.notEqual(chat.uses[1].stay, chat.uses[0].stay)
   chat.set({ answer: () => ({ say: 'not-copied', family: 'claude', tab: true, taken: ['draft'] }) })
   await chat.tap(1)
@@ -3033,4 +3027,44 @@ test('an Antigravity Chat takes the old call only from a sideby that has no New 
     'the folder the panel shows is never sent as one',
   )
   assert.equal(old.here, true)
+})
+
+test('a click after leaving counts also while the copy before it is still going (ADR-0162)', async () => {
+  const at = await mountSkills()
+  const free = []
+  const slow = (more) => () => new Promise((done) => free.push(() => done(more)))
+  const chat = { say: 'chat', family: 'claude', tab: true }
+  await at.tap(0)
+  at.set({ answer: slow({ ...chat, taken: ['draft', 'ship'] }) })
+  await at.tap(2)
+  await at.tap(2)
+  assert.equal(at.uses.length, 2, 'who stayed clicked once')
+  at.leave()
+  at.set({ answer: slow({ ...chat, taken: ['ship'] }) })
+  await at.tap(2)
+  await at.tap(2)
+  at.set({ answer: slow({ ...chat, taken: ['ship', 'plan'] }) })
+  await at.tap(1)
+  assert.deepEqual(
+    at.uses.map((u) => [u.name, u.again === true]),
+    [
+      ['draft', false],
+      ['ship', false],
+      ['ship', true],
+      ['plan', false],
+    ],
+    'sent at once, with a word that it may be a double click',
+  )
+  assert.equal(at.uses[2].stay, at.uses[3].stay)
+  assert.notEqual(at.uses[2].stay, at.uses[1].stay)
+  for (const go of free) go()
+  await at.settle()
+  assert.match(at.text(), /2 skills/)
+
+  const form = await mountSkills()
+  form.set({ answer: slow({ say: 'copied', family: 'claude', taken: [] }) })
+  await form.other(0)
+  form.leave()
+  await form.other(0)
+  assert.deepEqual([form.uses.length, form.uses[1]?.again], [2, true], 'the other form too')
 })

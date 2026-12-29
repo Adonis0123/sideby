@@ -4225,40 +4225,65 @@ export default function activate(orca) {
     if (got !== 'copied') return { say: got, family }
     return { say: !family || calls[family] || say === 'no-host' ? say : 'no-skill', family }
   }
-  // WHY: quick clicks land one after another, each where the user was when they clicked.
-  let using = Promise.resolve()
-  orca.panels.handle('skills.use', (input) => {
-    const n = ++copies
-    const since = performance.now()
+  /** The click before: the skill, the place in front at that moment, and its answer. */
+  let lastClick = null
+  /**
+   * One click, where the user was when they clicked. WHY: with `again` the panel lost the keyboard since the same row was
+   * pressed. A terminal takes it by itself, so the second press of a double click gets the answer of the first and does
+   * nothing; a Chat gets it only from the user, so there the click counts (ADR-0162).
+   */
+  function clicked(input, run) {
+    const before = lastClick
+    const name = typeof input?.name === 'string' ? input.name : ''
     const at = lookFront()
     at.catch(() => {})
-    const name = typeof input?.name === 'string' ? input.name : ''
-    const stay = stayOf(input)
-    const done = using.then(async () => {
-      const got = await useSkill(name, await at, since, n, stay)
-      return { ...takenIn(stay, await at), ...got }
+    const inChat = async (look) => (await look?.catch(() => null))?.kind === 'chat'
+    const mine = { name, at, done: null }
+    lastClick = mine
+    mine.done = run({ name, at, stay: stayOf(input), n: ++copies }, async () => {
+      if (input?.again !== true || (await inChat(at)) || (await inChat(before?.at))) return null
+      // WHY: a click that never got here may still have been typed by the worker before this one.
+      return before?.name === name ? before.done : { say: 'no-answer' }
     })
-    using = done.catch(() => {}).then(() => unheld)
-    return done
-  })
+    return mine.done
+  }
+
+  // WHY: quick clicks land one after another.
+  let using = Promise.resolve()
+  orca.panels.handle('skills.use', (input) =>
+    clicked(input, ({ name, at, stay, n }, sameClick) => {
+      const since = performance.now()
+      const done = using.then(async () => {
+        const same = await sameClick()
+        if (same) return same
+        const got = await useSkill(name, await at, since, n, stay)
+        return { ...takenIn(stay, await at), ...got }
+      })
+      using = done.catch(() => {}).then(() => unheld)
+      return done
+    }),
+  )
 
   // ADR-0139: the other AI's form of the call, only copied; the keyboard goes back as after any click.
   // WHY: it waits for no slow terminal before it, and every click after it waits for it, so that its copy ends the set.
-  orca.panels.handle('skills.copy', (input) => {
-    const n = ++copies
-    const copy = async () => {
-      const at = await lookFront()
-      const call = (await callsOf(input?.name, at))?.[input?.family]
-      if (!call) return { say: 'not-copied', ...takenIn(stayOf(input), at) }
-      const copied = copyAs(n, () => ({ text: callText(call) }))
-      await backToTerminal(at)
-      const say = await copied
-      return { say, ...takenIn(stayOf(input), at) }
-    }
-    const done = copy()
-    using = Promise.all([using, done.catch(() => {})])
-    return done
-  })
+  orca.panels.handle('skills.copy', (input) =>
+    clicked(input, ({ name, at: look, stay, n }, sameClick) => {
+      const copy = async () => {
+        const same = await sameClick()
+        if (same) return same
+        const at = await look
+        const call = (await callsOf(name, at))?.[input?.family]
+        if (!call) return { say: 'not-copied', ...takenIn(stay, at) }
+        const copied = copyAs(n, () => ({ text: callText(call) }))
+        await backToTerminal(at)
+        const say = await copied
+        return { say, ...takenIn(stay, at) }
+      }
+      const done = copy()
+      using = Promise.all([using, done.catch(() => {})])
+      return done
+    }),
+  )
   orca.panels.handle('skills.back', async () => {
     await backToTerminal(await lookFront())
     return {}

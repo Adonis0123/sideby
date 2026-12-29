@@ -378,10 +378,12 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
 
   let last = { id: '', row: '', at: 0, busy: false }
   async function ask(id, method, params, at, call = '') {
+    // WHY: after "Click again" the next click counts everywhere.
+    const twice = last.id === id && !last.failed && (last.busy || Date.now() - last.at < DOUBLE_MS)
     // WHY: typing gives the keyboard back to the terminal, so there leaving is part of the click; a Chat gets it only from
-    // the user, whose next click is a new one. After "Click again" the next click counts everywhere.
-    const anew = last.failed || (last.left && last.chat)
-    if (last.id === id && !anew && (last.busy || Date.now() - last.at < DOUBLE_MS)) {
+    // the user, whose next click is a new one. Only the worker knows where each click was, so it decides (ADR-0162).
+    const again = twice && last.left === true
+    if (twice && !again) {
       last.at = Date.now()
       return undefined
     }
@@ -396,10 +398,10 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
     const mine = { id, row: at, at: Date.now(), busy: true }
     last = mine
     const here = stay
-    const got = (await request(method, { ...params, stay }).catch(() => null)) ?? { say: 'no-answer' }
+    const asks = { ...params, stay, ...(again ? { again } : {}) }
+    const got = (await request(method, asks).catch(() => null)) ?? { say: 'no-answer' }
     mine.busy = false
     if (startedOver > mine.at) return got
-    mine.chat = got.say === 'chat'
     mine.failed = got.say === 'not-copied'
     know(got, here === stay)
     if (front.chat) settle()

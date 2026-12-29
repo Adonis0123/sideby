@@ -2645,6 +2645,41 @@ test('a click types the call of the AI in front and copies it after; anywhere el
     ['deploy', 'ship', 'deploy'].flatMap((name) => [`ask claude ${name}`, 'typed true']),
     'quick clicks land one after another',
   )
+  // ADR-0162: typing gives the keyboard back to the terminal, so the second press comes with `again`.
+  const twice = async (then = () => {}) => {
+    done.length = 0
+    const one = ask('skills.use', { name: 'deploy', stay: 'a' })
+    await new Promise((free) => setTimeout(free, 5))
+    then()
+    const two = ask('skills.use', { name: 'deploy', stay: 'b', again: true })
+    const three = ask('skills.use', { name: 'deploy', stay: 'c', again: true })
+    return [
+      (await one).say,
+      (await two).say,
+      (await three).say,
+      ...done.filter((d) => /^(type |copy)/.test(d)),
+    ]
+  }
+  const once = [null, null, null, 'type term_a /deploy ', 'copy /deploy ']
+  assert.deepEqual(await twice(), once, 'one double click is one call')
+  assert.deepEqual(
+    await twice(() => {
+      snap = inFront(orcaTab({ viewMode: 'chat' }))
+    }),
+    [null, 'chat', 'chat', 'type term_a /deploy ', 'copy /deploy ', 'copy /deploy', 'copy /deploy'],
+    'a Chat that came to the front since gets its own',
+  )
+  snap = inFront(orcaTab())
+  done.length = 0
+  const forms = [{}, { again: true }].map((more) =>
+    ask('skills.copy', { name: 'deploy', family: 'codex', ...more }),
+  )
+  assert.deepEqual(
+    [...(await Promise.all(forms)).map((got) => got.say), ...done],
+    ['copied', 'copied', 'copy $deploy', 'focus term_a'],
+  )
+  await ask('skills.use', { name: 'ship' })
+  assert.deepEqual(await click({ name: 'deploy', again: true }), ['no-answer'], 'the click before never came')
 
   assert.deepEqual(
     await click({ name: 'deploy', family: 'codex' }, 'skills.copy'),
@@ -2940,6 +2975,29 @@ test('clicks in a Chat count in the order they were made, and a set holds one wa
   assert.deepEqual((await ask('skills.front', { stay: 'a' })).taken, ['deploy'], 'and no number')
   go()
   assert.deepEqual((await slow).taken, ['deploy', 'draft'])
+
+  // ADR-0162: the copy is still going when the user has been to the Chat and clicks the same row once more.
+  const hold = () => {
+    write = new Promise((free) => {
+      go = free
+    })
+  }
+  const again = (name, stay) => ask('skills.use', { name, stay, again: true })
+  hold()
+  const quick = [use('draft', 'c'), use('deploy', 'c'), again('deploy', 'd'), use('plan', 'd')]
+  await tick()
+  go()
+  await Promise.all(quick)
+  assert.equal(clip, '/deploy /plan ', 'the click after leaving starts the new set')
+  hold()
+  const first = use('plan', 'e')
+  await tick()
+  tab = { type: 'agent-session', id: 'chat_x', agent: 'codex' }
+  const second = again('plan', 'f')
+  await tick()
+  go()
+  await Promise.all([first, second])
+  assert.equal(clip, ' $plan', 'as the Chat now in front writes it')
 
   tab = { type: 'agent-session', id: 'chat_b' }
   const alone = await use('draft', 'b')
