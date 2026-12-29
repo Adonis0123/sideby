@@ -91,7 +91,9 @@ function familyGaps(): string[] {
       (id) => has(CLI_COMMANDS.find((c) => c.id === 'new')?.help ?? '', id),
     ],
   ]
-  return families().flatMap(({ id, mainDir }) =>
+  const all = families()
+  if (all.length < 5) return [`only ${all.length} built-in Families are on by default; there were five`]
+  return all.flatMap(({ id, mainDir }) =>
     places.filter(([, ok]) => !ok(id, mainDir)).map(([place]) => `${id} is missing in ${place}`),
   )
 }
@@ -143,11 +145,14 @@ function commandListShape(): string[] {
 }
 
 function limitResetCallers(): string[] {
-  const only = (what: RegExp, allowed: string[]): string[] =>
-    minus(
-      SOURCES.filter((f) => what.test(read(f))),
-      allowed,
-    ).map((f) => `${f} matches ${what}`)
+  const all = FILES.filter((f) => f.startsWith('src/') && f.endsWith('.ts') && !TESTS.includes(f))
+  const only = (what: RegExp, allowed: string[]): string[] => {
+    const found = all.filter((f) => what.test(read(f)))
+    return [
+      ...minus(found, allowed).map((f) => `${f} matches ${what}`),
+      ...minus(allowed, found).map((f) => `${f} no longer matches ${what}; correct the list in this rule`),
+    ]
+  }
   const near = (file: string, needle: string, size: number): boolean => {
     const at = read(file).indexOf('.limitResetUse(')
     return (

@@ -3,6 +3,7 @@ import { posix } from 'node:path'
 import { BUILTIN_THEMES } from '../../src/panel/themes.ts'
 import { DEMO_HTML, markBetweenMarkers, outroMark } from '../demo-mark.ts'
 import { buildTokens } from '../design-system.ts'
+import { manifestText } from '../manifest.ts'
 import { exists, FILES, hits, minus, ROOT, type Rule, read, repeated } from './repo.ts'
 
 const under = (re: RegExp): string[] => FILES.filter((f) => re.test(f))
@@ -84,7 +85,7 @@ function staleTokens(): string[] {
 const SUBJECT =
   /^(\S+ )?(feat|fix|docs|test|refactor|chore|perf|style|build|ci|revert|merge)(\([^)]+\))?!?: \S/
 
-/** Commits not on origin/main yet; a shallow CI checkout has no such ref and nothing to check. */
+/** Commits not on origin/main yet. A shallow CI checkout has no such ref, so only a full clone checks them. */
 function subjects(): string[] {
   try {
     return execFileSync('git', ['log', '--no-merges', '--format=%s', 'origin/main..HEAD'], {
@@ -95,6 +96,7 @@ function subjects(): string[] {
       .split('\n')
       .filter((s) => s && !(SUBJECT.test(s) && /^\p{Extended_Pictographic}/u.test(s)))
   } catch {
+    console.warn('repo-lint commit-subjects: not checked, there is no origin/main here')
     return []
   }
 }
@@ -104,15 +106,15 @@ export const docRules: Rule[] = [
     id: 'pinned-actions',
     fix: 'Pin every action to a full commit SHA and write its version after it: `uses: owner/name@<40 hex> # v1.2.3`.',
     find: () =>
-      hits(WORKFLOWS, /^\s*(?:- )?uses:(?!\s*\.\/)/).filter((at) => {
+      hits(WORKFLOWS, /^(?!\s*#).*\buses['"]?\s*:(?!\s*['"]?\.\/)/).filter((at) => {
         const [file = '', line = '1'] = at.split(':')
-        return !/@[0-9a-f]{40} # v/.test(read(file).split('\n')[Number(line) - 1] ?? '')
+        return !/@[0-9a-f]{40}\b.* # v/.test(read(file).split('\n')[Number(line) - 1] ?? '')
       }),
   },
   {
     id: 'workflow-secrets',
     fix: 'Publish through trusted publishing: no `pull_request_target` and no npm token in a workflow.',
-    find: () => hits(WORKFLOWS, /^\s*pull_request_target:|NPM_TOKEN|NODE_AUTH_TOKEN/),
+    find: () => hits(WORKFLOWS, /^(?!\s*#).*(?:pull_request_target|NPM_TOKEN|NODE_AUTH_TOKEN)/),
   },
   {
     id: 'language-pairs',
@@ -173,15 +175,24 @@ export const docRules: Rule[] = [
   },
   {
     id: 'plugin-warning',
-    fix: "Keep saying that a plugin runs with the user's full permissions, in the template and in both guides.",
+    fix: "Keep saying that a plugin runs with the user's full permissions, in the template, in both outputs of `sideby plugins` and in both guides.",
     find: () =>
       Object.entries({
         'src/plugins/scaffold.ts': /full permissions/,
+        'src/cli/commands.ts': /(?:Plugins run as you, with your permissions[\s\S]*){2}/,
         'docs/guide/plugins.md': /with your full permissions/,
         'docs/guide/plugins.zh-CN.md': /权限/,
       })
         .filter(([f, re]) => !re.test(read(f)))
         .map(([f]) => f),
+  },
+  {
+    id: 'assets-manifest',
+    fix: 'Run `node scripts/readme-assets.ts --mark <id>` again, or fix manifestText in scripts/manifest.ts: it writes docs/assets/manifest.json other than biome wants it.',
+    find: () => {
+      const text = read('docs/assets/manifest.json')
+      return manifestText(JSON.parse(text)) === text ? [] : ['docs/assets/manifest.json']
+    },
   },
   {
     id: 'commit-subjects',

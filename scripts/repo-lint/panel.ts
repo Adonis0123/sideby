@@ -1,5 +1,6 @@
 // WHY: the Panel's page script and its words are strings to the compiler, so nothing else notices a missing word or a
 // function called out of scope before a person clicks.
+import { isDeepStrictEqual } from 'node:util'
 import { runInNewContext } from 'node:vm'
 import { COMMON_ENTRIES, SEARCH_CATALOG } from '../../src/core/search-catalog.ts'
 import { SKILL_INSTALL } from '../../src/core/skill-check.ts'
@@ -19,6 +20,9 @@ const holes = (s = ''): string =>
 
 function pairGaps(en: Words, zh: Words): string[] {
   return [
+    ...Object.keys(en)
+      .filter((k) => !en[k]?.trim() || zh[k]?.trim() === '')
+      .map((k) => `${k} is empty`),
     ...minus(Object.keys(en), Object.keys(zh)).map((k) => `${k} has no zh text`),
     ...minus(Object.keys(zh), Object.keys(en)).map((k) => `${k} has no en text`),
     ...Object.keys(en)
@@ -145,10 +149,8 @@ function presetGaps(): string[] {
   }
   const have = JSON.parse(read('ai-tasks.json')) as typeof want
   const want = { version: 1, tools: { accounts } }
-  if (JSON.stringify(have) === JSON.stringify(want)) return []
-  const stale = presets.filter(
-    (p, i) => JSON.stringify(have.tools?.accounts?.presets?.[i]) !== JSON.stringify(p),
-  )
+  if (isDeepStrictEqual(have, want)) return []
+  const stale = presets.filter((p, i) => !isDeepStrictEqual(have.tools?.accounts?.presets?.[i], p))
   return stale.length
     ? stale.map((p) => `the preset ${p.id} is stale`)
     : ['a field outside the presets is stale']

@@ -338,12 +338,14 @@ function fastPaths(): string[] {
   const start = main.indexOf('export async function main(')
   const end = main.indexOf('if (nodeTooOld())', start)
   if (start < 0 || end < start) throw new Error(`the fast-path section of ${MAIN} was not found`)
-  const found = extractRuntimeImports(main.slice(start, end)).specifiers.map((s) => posix.join('cli', s))
+  const early = extractRuntimeImports(main.slice(start, end))
+  const found = early.specifiers.map((s) => posix.join('cli', s))
   const known = FAST_PATH_ENTRIES.map((e) => e.entry)
   const out = [
     ...minus(found, known).map((f) => `${f} runs before the Node check but is not in FAST_PATH_ENTRIES`),
     ...minus(known, found).map((f) => `${f} is in FAST_PATH_ENTRIES but ${MAIN} no longer runs it early`),
   ]
+  if (early.dynamicExpr) out.push(`${MAIN} has an import() without a literal name before the Node check`)
   for (const e of FAST_PATH_ENTRIES) {
     const seen = new Set<string>()
     const walk = (f: string): void => {

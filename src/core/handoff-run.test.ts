@@ -9,6 +9,7 @@ import { type FakeHome, fakeHost, readHostLog, withFakeHome } from '../../testin
 import { claudePlugin } from '../families/claude/index.ts'
 import { cacheStateDir, writeQuotaCache } from '../families/claude/quota-cache.ts'
 import { codexPlugin } from '../families/codex/index.ts'
+import { firstPrompt } from '../handoff/messages.ts'
 import { createRuntime } from '../runtime.ts'
 import {
   type ChainFile,
@@ -22,6 +23,7 @@ import {
   writeJsonFile,
 } from './handoff-chain.ts'
 import { readyDecision, runWithHandoff } from './handoff-run.ts'
+import { isHandoffBoilerplatePrompt } from './handoff-title.ts'
 
 const builtins = [claudePlugin, codexPlugin].map((plugin) => ({
   plugin,
@@ -262,11 +264,10 @@ if (process.env.SIDEBY_HANDOFF_DIR) fs.writeFileSync(path.join(process.env.SIDEB
         const starts = (await readHostLog(h, 'claude')).filter((r) => r.argv)
         assert.equal(starts[1]?.env.CLAUDE_CONFIG_DIR, h.path('.claude-002'), c)
         assert.match(starts[1]!.argv.at(-1)!, /because its quota ran out/, c)
-        assert.match(
-          starts[1]!.argv.at(-1)!,
-          /handed over from claude:001 by sideby because .+\. Read .+ first\b/,
-          c,
-        )
+        // ADR-0121: Session History tells this prompt from what a person typed, also with the task's title before it.
+        assert.equal(isHandoffBoilerplatePrompt(starts[1]!.argv.at(-1)!), true, c)
+        const titled = firstPrompt('claude:001', '/b.md', 'limit', { taskTitle: '登录页收尾' })
+        assert.equal(isHandoffBoilerplatePrompt(titled), true, c)
         assert.match(starts[1]!.argv.at(-1)!, /check the working tree, git history and any remote state/, c)
         assert.match(starts[1]!.argv.at(-1)!, /do not repeat one that already happened/, c)
         assert.match(starts[1]!.argv.at(-1)!, /in the language the brief names or quotes them in\.$/, c)

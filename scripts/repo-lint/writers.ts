@@ -2,9 +2,9 @@
 // each list only grows by hand (AGENTS.md "Invariants").
 import { codeOf, minus, type Rule, read, SOURCES } from './repo.ts'
 
-const RAW =
-  /(?<![\w.#])(?:writeFile|appendFile|rename|copyFile|cp|rm|unlink|symlink|link|truncate|rmdir)(?:Sync)?\(/
-const SAFE = /\b(?:writeFileAtomic|writeIfUnchanged|replaceWithCopy|openWriteNoFollow)\(/
+const CALLS = '(?:writeFile|appendFile|rename|copyFile|cp|rm|unlink|symlink|link|truncate|rmdir)(?:Sync)?\\('
+const RAW = new RegExp(`(?<![\\w.#])${CALLS}`)
+const SAFE = /\b(?:writeFileAtomic|writeIfUnchanged|replaceWithCopy|openWriteNoFollow|writeJsonFile)\(/
 
 /** Modules that change files, below `src/`. */
 const WRITERS = new Set<string>([
@@ -27,9 +27,11 @@ const WRITERS = new Set<string>([
   'core/fs-safe.ts',
   'core/handoff-brief.ts',
   'core/handoff-chain.ts',
+  'core/handoff-chat-mark.ts',
   'core/handoff-chat.ts',
   'core/handoff-enable.ts',
   'core/handoff-run.ts',
+  'core/handoff-status.ts',
   'core/history-index.ts',
   'core/last-doctor.ts',
   'core/limit-reset.ts',
@@ -104,11 +106,18 @@ const WRITERS = new Set<string>([
 /** `fetch`, `http.request` and the like: the Update Check, and the Panel asking its own server. */
 const NETWORK = new Set(['src/core/update.ts', 'src/panel/launch-page.ts', 'src/panel/server.ts'])
 const REQUEST =
-  /(?<![\w.])fetch\((?!account)|\.fetch\(`|\bhttps?\.(?:request|get)\(|\btls\.connect\(|new WebSocket\(/
+  /(?<![\w.])fetch\((?!account)|\bglobalThis\.fetch\(|\.fetch\(`|\bhttps?\.(?:request|get)\(|\btls\.connect\(|new WebSocket\(/
 
 const writes = (f: string): boolean => {
   const code = codeOf(read(f))
-  return SAFE.test(code) || (RAW.test(code) && /from 'node:fs(?:\/promises)?'/.test(read(f)))
+  const names = [...read(f).matchAll(/import ([^'"]*?) from ['"](?:node:)?fs(?:\/promises)?['"]/g)]
+    .flatMap((m) => [...(m[1] ?? '').matchAll(/(?:^|\* as |promises as |default as )(\w+)|\b(promises)\b/g)])
+    .map((m) => m[1] ?? m[2])
+  const named =
+    names.length > 0 && new RegExp(`\\b(?:${names.join('|')})\\.(?:promises\\.)?${CALLS}`).test(code)
+  return (
+    SAFE.test(code) || named || (RAW.test(code) && /from ['"](?:node:)?fs(?:\/promises)?['"]/.test(read(f)))
+  )
 }
 
 export const writerRules: Rule[] = [
