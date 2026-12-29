@@ -43,7 +43,7 @@ A running session of that account keeps its old login until it is restarted.
 
 ## Sign in again after an expired login
 
-An account with `loginProblem.kind: "expired"` in `sideby list --json` (an Expired Login) still has its login file, but its Host said the login expired. sideby never picks it for `sideby next`, Auto Handoff or a pick command until it works again.
+An account with `loginProblem.kind: "expired"` in `sideby list --json` (an Expired Login) still has its login file, but its Host said the login expired. sideby never picks it for `sideby next`, Auto Handoff or a pick command until the user signs in again. With Auto Handoff on, a Claude session or Orca chat there moves to the next account by itself, and one desktop notification names the account (off: `sideby config set login.remind false --yes`, only when the user asks).
 
 1. Name the account and when it expired (`loginProblem.since`).
 2. Give the user one line to run in their own terminal: `sideby login <ref>` (Claude Code: `! sideby login <ref>`), or tell them to click **Sign in again** on that account in the Panel (it opens the same command in their terminal).

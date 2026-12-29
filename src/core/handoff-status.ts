@@ -103,6 +103,8 @@ export async function handoffStatus(rt: Runtime): Promise<HandoffStatus> {
     }
     if (f.id === 'claude' && starts.length)
       notes.push('a Claude chat in Orca goes on in the next account by itself, in the same chat')
+    if (f.id === 'claude' && starts.length)
+      notes.push('it also hands over when an account’s sign-in expires, and reminds you to sign in again')
     else if (starts.length)
       notes.push(
         `a ${f.title} chat in Orca does not move to another account by itself; when it stops at its limit, open a new chat`,
@@ -129,7 +131,7 @@ export async function handoffStatus(rt: Runtime): Promise<HandoffStatus> {
       if (!peers.length) continue
       for (const r of [a.ref, ...peers]) seen.add(r)
       notes.push(
-        `${[a.ref, ...peers].join(', ')} are signed in as the same login and share one quota; a handoff from one never goes to another`,
+        `${[a.ref, ...peers].join(', ')} are signed in as the same login and share one quota; a handoff goes from one to another only when the first one’s sign-in is gone`,
       )
     }
     families.push({

@@ -232,8 +232,11 @@ function entry(
   return withSkip(c, stateOfQuota(c, base, pressure, now, limits, lastResort, quotaGroup))
 }
 
+/** ADR-0158: a sign-in sideby saw finish since counts as good until the Host says otherwise again. */
+export const loginGone = (p: LoginProblem | undefined): boolean => p?.kind === 'expired' && !p.signedInAt
+
 function withSkip(c: HandoffCandidate, e: HandoffEntry): HandoffEntry {
-  return c.loginProblem?.kind === 'expired'
+  return loginGone(c.loginProblem)
     ? { ...e, skip: { reason: 'login-expired', command: `sideby login ${c.ref}` } }
     : e
 }

@@ -13,6 +13,8 @@ export interface HookReader {
   windows?(input: HookInput, env: Env, now: Date): Promise<QuotaWindow[] | null>
   /** Whether a `StopFailure` means the Quota is used up, not a transient rate limit or an overloaded server. */
   limitHit?(input: HookInput, pressure: number | null, threshold: number): boolean
+  /** ADR-0158: whether a `StopFailure` proves the Account's sign-in is gone; any other refusal is not that. */
+  loginLost?(input: HookInput, env: Env): boolean
 }
 
 /** The first string field among `names`, so one reader accepts both spellings. */

@@ -303,7 +303,7 @@ setTimeout(() => process.stdout.write('{"is_error":true,"type":"result"}\\n'), 1
 
   it('is listed while it stands at its limit with nobody to take over, and not once it ended', async () => {
     await withFakeHome(async (h) => {
-      await fakeHost(h, 'claude', { sleep: 3, onStart: LIMIT })
+      await fakeHost(h, 'claude', { sleep: 6, onStart: LIMIT })
       const rt = await setup(h, ['001'])
       let seen: Promise<unknown> | undefined
       const err = (t: string) => {
@@ -328,6 +328,76 @@ setTimeout(() => process.stdout.write('{"is_error":true,"type":"result"}\\n'), 1
       ])
       await writeChatMark(rt.paths.stateDir, chat, { ...mark, pending: { ...pending, started: true } })
       assert.deepEqual(await stoppedChats(rt.paths.stateDir, later), [])
+    })
+  })
+
+  it('opened in an Account whose login is gone, starts in the next one, and stays there only until a new sign-in', async () => {
+    await withFakeHome(async (h) => {
+      const none = `process.stdout.write('{"type":"control_response","response":{"subtype":"success","response":{"account":{"tokenSource":"none"}}}}\\n')`
+      await fakeHost(h, 'claude', { onStart: none })
+      const rt = await setup(h, ['001', '002'])
+      for (const a of ['001', '002'])
+        await h.write(`.claude-${a}/.claude.json`, '{"oauthAccount":{"emailAddress":"me@example.com"}}')
+      const before = await snapshot(h.path('.claude-001'))
+      const args = [...STREAM, `--session-id=${ID}`]
+      const run = () => runWithHandoff(rt, 'claude:001', args, { err: () => {}, stdin: pipe() })
+      // WHY: Orca ends a start that says so and tries once more; that second start must not end the same way (ADR-0158).
+      await run()
+      await run()
+      const starts = await readHostLog(h, 'claude')
+      assert.deepEqual(
+        starts.map((r) => r.env.CLAUDE_CONFIG_DIR),
+        [h.path('.claude-001'), h.path('.claude-002')],
+      )
+      const mark = await readChatMark(rt.paths.stateDir, { orcaSessionId: 'chat-1', sessionId: ID })
+      assert.equal(mark?.account, 'claude:002')
+      assert.equal(mark?.pending, undefined, 'a Chat without a turn has nothing to hand over')
+      assert.deepEqual(diffSnapshots(before, await snapshot(h.path('.claude-001'))), [])
+      const account = await rt.resolve('claude:001')
+      assert.equal((await rt.loginProblem(account))?.kind, 'expired')
+      const at = new Date(Date.now() + 1000).toISOString()
+      await h.write('.local/state/sideby/login/claude/001.json', JSON.stringify({ signedInAt: at }))
+      const d = await rt.handoffDecision(await rt.resolve('claude:002'), [], {
+        chat: true,
+        loginLost: true,
+      })
+      assert.equal(d.kind === 'pick' && d.ref, 'claude:001', 'signed in again: it takes part at once')
+      await rt.loginLost(account, new Date(Date.now() - 60_000))
+      assert.ok((await rt.loginProblem(account))?.signedInAt, 'an older failure does not outdate the sign-in')
+      await rt.loginLost(account, new Date(Date.now() + 5000))
+      assert.equal((await rt.loginProblem(account))?.signedInAt, undefined, 'a new one does')
+    })
+  })
+
+  it('opened in an Account that is signed out, starts in the next one', async () => {
+    await withFakeHome(async (h) => {
+      await fakeHost(h, 'claude')
+      const rt = await setup(h, ['001', '002'])
+      await h.write('.claude-001/.claude.json', '{}')
+      await runWithHandoff(rt, 'claude:001', [...STREAM, `--session-id=${ID}`], {
+        err: () => {},
+        stdin: pipe(),
+      })
+      const dirs = (await readHostLog(h, 'claude')).map((r) => r.env.CLAUDE_CONFIG_DIR)
+      assert.deepEqual(dirs, [h.path('.claude-002')])
+    })
+  })
+
+  it('goes on in the next Account when the login ends during a turn', async () => {
+    await withFakeHome(async (h) => {
+      await fakeHost(h, 'claude', { sleep: 20, onStart: LIMIT.replace("'limit'", "'login'") })
+      const rt = await setup(h, ['001', '002'])
+      await h.write('.claude-001/.claude.json', '{"oauthAccount":{"emailAddress":"me@example.com"}}')
+      let text = ''
+      const wake = async (_e: unknown, _c: unknown, t: string) => {
+        text = t
+        return true
+      }
+      const args = [...STREAM, `--session-id=${ID}`]
+      await runWithHandoff(rt, 'claude:001', args, { err: () => {}, stdin: pipe() }, { wake })
+      assert.match(text, /its sign-in expired/)
+      assert.match(text, /sideby login claude:001/, 'the user is told how to sign in again')
+      assert.equal((await routeOrcaChat(rt, args))?.ref, 'claude:002')
     })
   })
 

@@ -66,7 +66,7 @@ export function handoffRules(
       id: 'windows',
       params: {},
       settings: [],
-      text: 'Every quota window counts (5 hours, weekly, a billing period). The session hands over when its fullest window reaches the level above. No host has a daily quota.',
+      text: 'Every quota window counts (5 hours, weekly, a billing period). The session hands over when its fullest window reaches the level above. No host has a daily quota. A Claude session also hands over when its sign-in expires.',
     },
     {
       id: 'takeover',

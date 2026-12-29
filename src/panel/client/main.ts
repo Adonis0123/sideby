@@ -18465,12 +18465,22 @@ function renderHandoffPage() {
       kids.push(
         h(
           'p',
-          { class: c.state === 'waiting' ? 'note' : 'note note-warn', 'data-enter': 'chat-' + c.sessionId },
-          t(c.state === 'waiting' ? 'hp.chatWaiting' : 'hp.chatNotStarted', {
-            chat: (c.project ? c.project + ' · ' : '') + c.sessionId.slice(0, 8),
-            account: accountLabel(c.account),
-            from: c.from ? accountLabel(c.from) : '',
-          }),
+          {
+            class: c.state === 'waiting' && c.reason !== 'login' ? 'note' : 'note note-warn',
+            'data-enter': 'chat-' + c.sessionId,
+          },
+          t(
+            c.reason === 'login'
+              ? 'hp.chatSignedOut'
+              : c.state === 'waiting'
+                ? 'hp.chatWaiting'
+                : 'hp.chatNotStarted',
+            {
+              chat: (c.project ? c.project + ' · ' : '') + c.sessionId.slice(0, 8),
+              account: accountLabel(c.account),
+              from: c.from ? accountLabel(c.from) : '',
+            },
+          ),
         ),
       )
     if (d) {

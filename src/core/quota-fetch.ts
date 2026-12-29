@@ -656,6 +656,8 @@ export function loginProblemOf(
   events: LoginEvents | undefined,
   kept: QuotaStoreEntry | null,
   signedInAt?: string,
+  /** ADR-0158: when a session sideby started was told the sign-in is gone. */
+  lostAt?: string,
 ): LoginProblem | undefined {
   const t = (s: string | undefined) => (s ? Date.parse(s) : Number.NaN)
   const newest = (...xs: (string | undefined)[]) => {
@@ -663,7 +665,7 @@ export function loginProblemOf(
     for (const x of xs) if (Number.isFinite(t(x)) && (!best || t(x) > t(best))) best = x
     return best
   }
-  const expired = newest(events?.expiredAt, kept?.loginExpiredAt)
+  const expired = newest(events?.expiredAt, kept?.loginExpiredAt, lostAt)
   if (!expired) return undefined
   const working = newest(events?.workingAt, kept?.quota?.observedAt)
   if (working && t(working) >= t(expired)) return undefined

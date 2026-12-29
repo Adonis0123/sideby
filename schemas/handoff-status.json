@@ -290,6 +290,10 @@
                   },
                   {
                     "type": "string",
+                    "const": "login"
+                  },
+                  {
+                    "type": "string",
                     "const": "manual"
                   },
                   {
@@ -455,10 +459,15 @@
                 "const": "not-started"
               }
             ],
-            "description": "waiting: an Orca Claude Chat is at its limit and goes on by itself once another Claude account can take over. not-started: it was handed over but Orca did not start it again; any message in it does."
+            "description": "waiting: an Orca Claude Chat is at its limit, or its sign-in is gone (`reason`), and goes on by itself once another Claude account can take over. not-started: it was handed over but Orca did not start it again; any message in it does."
           },
           "account": {
             "type": "string"
+          },
+          "reason": {
+            "type": "string",
+            "const": "login",
+            "description": "It waits because the sign-in of `account` is gone, not because of a limit."
           },
           "from": {
             "type": "string"

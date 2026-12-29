@@ -21,6 +21,8 @@ export interface ChatMark {
   account: string
   chain: string
   cwd?: string
+  /** ADR-0158: Accounts this Chat left because their sign-in is gone; told to the user, then dropped with `pending`. */
+  signIn?: string[]
   /** ADR-0157: the Brief the Account still has to read; gone once a turn there succeeded. `wake`: which receipt
    * is this hop's. `started`: its Host has begun. */
   pending?: { from: string; brief: string; trigger: HandoffTrigger; wake?: string; started?: true }
@@ -58,6 +60,7 @@ const markFile = (stateDir: string, orcaSessionId: string) =>
 export async function readChatMark(stateDir: string, chat: OrcaClaudeChat): Promise<ChatMark | null> {
   const m = await readJsonFile<ChatMark>(markFile(stateDir, chat.orcaSessionId))
   if (m?.version !== 1 || m.sessionId !== chat.sessionId || typeof m.account !== 'string') return null
+  if (m.signIn !== undefined && !Array.isArray(m.signIn)) delete m.signIn
   return typeof m.chain === 'string' && /^[a-z0-9-]+$/.test(m.chain) ? m : null
 }
 
@@ -82,6 +85,8 @@ export interface StoppedChat {
   /** ADR-0157: `waiting`: at its limit until an Account can take it; `not-started`: handed over, but Orca did not start it again. */
   state: 'waiting' | 'not-started'
   account: string
+  /** ADR-0158: set when it waits because the Account's sign-in is gone, not because of a limit. */
+  reason?: 'login'
   from?: string
   sessionId: string
   project?: string
@@ -103,7 +108,13 @@ export async function stoppedChats(stateDir: string, now = Date.now()): Promise<
     const c = w?.chat
     if (!isText(c?.account) || !isText(c.sessionId) || !isText(w?.at)) continue
     if (!(now - Date.parse(w.at) < WAITING_FRESH_MS)) continue
-    out.push({ state: 'waiting', account: c.account, sessionId: c.sessionId, ...inFolder(c.cwd) })
+    out.push({
+      state: 'waiting',
+      account: c.account,
+      sessionId: c.sessionId,
+      ...(w?.trigger === 'login' ? { reason: 'login' as const } : {}),
+      ...inFolder(c.cwd),
+    })
   }
   const dir = join(stateDir, 'orca-chat', 'claude')
   for (const name of await readdir(dir).catch(() => [])) {
