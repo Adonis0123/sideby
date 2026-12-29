@@ -4196,6 +4196,7 @@ button.k-eye:hover,
 }
 
 .sb-side {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -4759,9 +4760,15 @@ button.k-eye:hover,
   line-height: 1.4;
   text-align: left;
   cursor: pointer;
+  transition: opacity 120ms var(--sb-ease);
 }
 
-.c-example:hover {
+.c-example:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.c-example:hover:not(:disabled) {
   border-color: var(--sb-brand-border);
   background: var(--sb-brand-soft);
 }
@@ -4833,17 +4840,205 @@ button.k-eye:hover,
 .c-quotes {
   display: grid;
   gap: 4px;
+}
+
+/* WHY: an empty one has no height but still stands there, so the last line in it folds away instead of vanishing. */
+.c-quotes:not(:empty),
+.c-files:not(:empty) {
   padding: 7px 7px 0;
 }
 
 /* WHY: the gap under the box is part of its height, so a height that moves never drops or adds it in one step. */
+.c-vendor-box,
 .c-give-box {
   display: flow-root;
 }
 
-.c-give-box:empty,
-.c-quotes:empty {
+.c-give-box:empty {
   display: none;
+}
+
+.c-say:not(:empty) {
+  padding: 0 4px 6px;
+}
+
+.c-say > .c-note {
+  margin: 0;
+}
+
+.c-blind {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--sb-warn);
+}
+
+.c-blind > .btn {
+  flex-shrink: 0;
+}
+
+.c-files > .c-note {
+  margin: 0 3px;
+}
+
+.c-file-row + .c-note {
+  margin-top: 4px;
+}
+
+.c-file-row,
+.c-sent {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+}
+
+.c-sent {
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.c-file {
+  position: relative;
+  flex: 0 1 auto;
+  min-width: 48px;
+  max-width: 150px;
+  height: 48px;
+  overflow: hidden;
+  border: 1px solid var(--sb-border-strong);
+  border-radius: 8px;
+  background: var(--sb-muted);
+}
+
+.c-file.own {
+  animation: c-file-in 140ms var(--sb-ease);
+}
+
+@keyframes c-file-in {
+  from {
+    opacity: 0;
+    scale: 0.92;
+  }
+}
+
+.c-file-img {
+  display: block;
+  width: 46px;
+  height: 46px;
+  object-fit: cover;
+  animation: c-file-in 140ms var(--sb-ease);
+}
+
+.c-file-name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 100%;
+  padding: 0 8px;
+  font-size: 11px;
+  color: var(--sb-fg-secondary);
+}
+
+.c-file.own > .c-file-name {
+  padding-right: 24px;
+}
+
+.c-file-name > :is(svg) {
+  flex-shrink: 0;
+}
+
+.c-file-name > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.c-file.busy > :is(.c-file-img, .c-file-name) {
+  opacity: 0.55;
+}
+
+.c-file-part {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  left: 4px;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--sb-border-strong);
+}
+
+.c-file-part > span {
+  display: block;
+  height: 100%;
+  background: var(--sb-brand-text);
+  transition: width 120ms linear;
+}
+
+/* WHY: the button is bigger than its mark, so it is hit on a small picture without covering it. */
+.c-file-x {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--sb-surface);
+  cursor: pointer;
+}
+
+.c-file-x::before {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  background: var(--sb-fg);
+  opacity: 0.78;
+}
+
+.c-file-x:hover::before {
+  opacity: 1;
+}
+
+.c-file-x > :is(svg) {
+  position: relative;
+}
+
+.c-drop {
+  position: absolute;
+  z-index: 40;
+  inset: 6px;
+  display: grid;
+  place-items: center;
+  border: 2px dashed var(--sb-brand-text);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--sb-chrome) 88%, transparent);
+  font-size: 13px;
+  font-weight: 600;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity 120ms var(--sb-ease),
+    visibility 120ms;
+}
+
+.c-drop > span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sb-side.dropping > .c-drop {
+  opacity: 1;
+  visibility: visible;
 }
 
 .c-quotes > .c-note {
@@ -5087,6 +5282,37 @@ button.k-eye:hover,
   padding: 0 6px 6px;
 }
 
+.c-tools-in {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.c-plus {
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--sb-muted-fg);
+  cursor: pointer;
+}
+
+.c-plus:hover,
+.c-plus[aria-expanded="true"] {
+  background: var(--sb-hover);
+  color: var(--sb-fg);
+}
+
+.c-plus.busy {
+  color: var(--sb-brand-text);
+}
+
 .c-who {
   display: flex;
   align-items: center;
@@ -5122,6 +5348,20 @@ button.k-eye:hover,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.c-who-mode {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--sb-muted);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.c-who-mode.pinned {
+  background: var(--sb-brand-soft-strong);
+  color: var(--sb-brand-text);
 }
 
 .c-go {
@@ -5199,6 +5439,22 @@ button.k-eye:hover,
   max-height: min(620px, calc(100% - 180px));
 }
 
+.c-pop-add {
+  right: auto;
+  width: auto;
+  min-width: 190px;
+  padding: 4px;
+}
+
+.c-pop-add .c-item > :is(svg) {
+  flex-shrink: 0;
+  color: var(--sb-muted-fg);
+}
+
+.c-pop .c-kept-note {
+  padding-top: 6px;
+}
+
 .c-pop-chats {
   left: auto;
   width: min(340px, calc(100% - 16px));
@@ -5272,6 +5528,10 @@ button.k-eye:hover,
   font-size: 11px;
   line-height: 1.4;
   white-space: normal;
+}
+
+.c-item:not(:disabled) .c-item-why {
+  color: var(--sb-muted-fg);
 }
 
 .c-news {
@@ -5533,7 +5793,7 @@ button.k-eye:hover,
     padding-inline: 25px 20px;
     text-align: left;
   }
-  .c-who > :not(.c-who-name, .c-who-model, .c-chev) {
+  .c-who > :not(.c-who-name, .c-who-model, .c-who-mode, .c-chev) {
     position: absolute;
     left: 6px;
   }

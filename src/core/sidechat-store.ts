@@ -16,7 +16,7 @@
 //    writes the chat again. `<id>.<turn>.stop` asks for a stop without a removal.
 // 6. Every file that holds the user's text goes with its chat: the answering process removes its own (live, prompt),
 //    `remove` those nobody answers from any more, and `sweep` what a crash left. A prompt is
-//    `prompts/<id>.<turn>.<pid>.txt`; while that process runs, or cannot be looked at, it is still needed.
+//    `prompts/<id>.<turn>.<pid>.txt` (`.json` with pictures); while that process runs, or cannot be looked at, it is still needed.
 // 7. Only names sideby writes itself (`ownFile`) are ever deleted; anything else in these folders is somebody else's.
 import { randomBytes } from 'node:crypto'
 import { lstat, readdir, rm, stat, writeFile } from 'node:fs/promises'
@@ -25,6 +25,7 @@ import { UserError } from './errors.ts'
 import { ownedFolder, readRegularFile, writeFileAtomic } from './fs-safe.ts'
 import { isPlainObject } from './leaf-util.ts'
 import { processAlive, takeFileLock } from './lock.ts'
+import { type SideFile, SideFiles } from './sidechat-files.ts'
 
 export type SideTurnStatus = 'answering' | 'done' | 'stopped' | 'failed'
 
@@ -45,6 +46,12 @@ export interface SideTurn {
   /** ADR-0150: the user's own words; what they quote stands beside them, never in them. */
   question: string
   quotes?: string[]
+  /** ADR-0161: what the user attached; the files themselves are in `SideFiles`. */
+  files?: SideFile[]
+  /** ADR-0161: names of files of earlier questions that this answer did not see. */
+  unseen?: string[]
+  /** ADR-0161: names of text files of which only the beginning fit. */
+  cut?: string[]
   askedAt: string
   account: string
   accountLabel: string
@@ -98,11 +105,19 @@ export interface SideChat {
   keptRev: number
 }
 
+/** ADR-0161: who the user wants to answer; `service` is that Account's own: when it changes, the pin holds no more. */
+export interface SidePin {
+  account: string
+  service: string
+  model?: string
+  effort?: string
+}
+
 export interface SidePrefs {
-  account?: string
-  /** ADR-0156: only what the user chose. */
-  read?: SideRead
-  choices?: Record<string, { model?: string; effort?: string }>
+  /** ADR-0161: by the service of the session asked about; without one a side chat follows its session. */
+  pins?: Record<string, SidePin>
+  /** ADR-0156: only when the user chose the last part. */
+  read?: 'part'
 }
 
 type StoredChat = Omit<SideChat, 'keptRev'> & { keptRev?: number } & {
@@ -134,6 +149,14 @@ const isTurn = (v: unknown): v is SideTurn =>
     id: (x) => text(x) && /^[a-f0-9]+$/.test(x),
     question: text,
     quotes: (x) => optional(x, (q) => Array.isArray(q) && q.every(text)),
+    cut: (x) => optional(x, (q) => Array.isArray(q) && q.every(text)),
+    unseen: (x) => optional(x, (q) => Array.isArray(q) && q.every(text)),
+    files: (x) =>
+      optional(
+        x,
+        (f) =>
+          Array.isArray(f) && f.every((y) => shape(y, { id: named, name: text, type: named, size: count })),
+      ),
     askedAt: time,
     account: named,
     accountLabel: text,
@@ -392,9 +415,10 @@ export class SidechatStore {
     id: string,
     change: (chat: SideChat | undefined) => SideChat | undefined | Promise<SideChat | undefined>,
     reserve = 0,
+    undo: () => Promise<void> = async () => {},
   ): Promise<SideChat | undefined> {
     const dir = (await this.folder('chats', true))!
-    return this.locked(join(dir, `${id}.lock`), async () => {
+    const save = async () => {
       const held = (await this.stored(dir, id))?.answering
       const next = await change(await this.get(id))
       if (!next) return undefined
@@ -416,7 +440,14 @@ export class SidechatStore {
       await writeFileAtomic(join(dir, `${id}.json`), text, 0o600)
       for (const t of next.turns) if (t.status !== 'answering') unsaved.delete(t.id)
       return next
-    })
+    }
+    // WHY: ADR-0161: undone in the same hold: after it, a retry may have taken the same files for good.
+    return this.locked(join(dir, `${id}.lock`), () =>
+      save().catch(async (err: unknown) => {
+        await undo()
+        throw err
+      }),
+    )
   }
 
   /** WHY: ADR-0150: resolves to the error when the answer could not be saved; the live file is then kept. */
@@ -530,12 +561,13 @@ export class SidechatStore {
       })
       await Promise.all(files.map((n) => rm(join(dir, n), { force: true })))
       await this.dropPrompts(id)
+      await new SideFiles(this.stateDir).drop({ chat: id })
       return chat
     })
   }
 
-  async writePrompt(id: string, turn: string, prompt: string): Promise<string> {
-    const file = join((await this.folder('prompts', true))!, `${id}.${turn}.${process.pid}.txt`)
+  async writePrompt(id: string, turn: string, prompt: string, ext: 'txt' | 'json' = 'txt'): Promise<string> {
+    const file = join((await this.folder('prompts', true))!, `${id}.${turn}.${process.pid}.${ext}`)
     try {
       await writeFile(file, prompt, { mode: 0o600 })
     } catch (err) {
@@ -551,7 +583,7 @@ export class SidechatStore {
     const dir = await this.folder('prompts', false)
     if (!dir) return
     for (const name of await readdir(dir)) {
-      const m = /^([a-f0-9]{16})\.[a-f0-9]+\.(\d+)\.txt$/.exec(name)
+      const m = /^([a-f0-9]{16})\.[a-f0-9]+\.(\d+)\.(?:txt|json)$/.exec(name)
       if (!m || (id && m[1] !== id)) continue
       if (!processAlive(Number(m[2]))) await rm(join(dir, name), { force: true })
     }
@@ -584,6 +616,7 @@ export class SidechatStore {
     await this.dropPrompts().catch(() => {})
     const dir = await this.folder('chats', false)
     if (!dir) return
+    await new SideFiles(this.stateDir).sweep((id) => exists(join(dir, `${id}.json`))).catch(() => {})
     for (const name of await readdir(dir)) {
       const own = ownFile(name)
       if (!own || (own.kind === 'json' && !own.temp)) continue
@@ -607,13 +640,16 @@ export class SidechatStore {
 
   async prefs(): Promise<SidePrefs> {
     const file = await this.prefsFile(false)
-    return (file && ((await this.json(file)) as SidePrefs | undefined)) || {}
+    const { v, pins, read } = ((file && (await this.json(file))) || {}) as SidePrefs & { v?: number }
+    // WHY: ADR-0161: what an older sideby remembered cannot be told from a choice one question left behind.
+    if (v !== 2) return {}
+    return { ...(isPlainObject(pins) ? { pins } : {}), ...(read === 'part' ? { read } : {}) }
   }
 
   async updatePrefs(change: (prefs: SidePrefs) => SidePrefs): Promise<void> {
     const file = (await this.prefsFile(true))!
     await this.locked(`${file}.lock`, async () => {
-      await writeFileAtomic(file, JSON.stringify(change(await this.prefs())), 0o600)
+      await writeFileAtomic(file, JSON.stringify({ v: 2, ...change(await this.prefs()) }), 0o600)
     })
   }
 }

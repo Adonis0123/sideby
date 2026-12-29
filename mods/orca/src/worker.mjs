@@ -2224,7 +2224,7 @@ const bridgeSkillTyped = (params) => bridgeSkills('skills.typed', params, undefi
 const bridgeSkillUsage = (names, signal) => bridgeSkills('skills.usage', { names }, signal, 20_000)
 
 const SIDE_MAX_CHARS = 200_000
-const SIDE_MS = { ask: 90_000, models: 25_000, accounts: 20_000 }
+const SIDE_MS = { ask: 90_000, models: 25_000, accounts: 20_000, capture: 125_000 }
 const bridgeSide = (what, params, signal) =>
   bridgeSkills(`sidechat.${what}`, params, signal, SIDE_MS[what] ?? COMMAND_TIMEOUT_MS)
 
@@ -4179,15 +4179,31 @@ export default function activate(orca) {
       ...pick(input?.chat ? ['chat'] : ['session', 'sessionAccount']),
       ...pick(['account', 'model', 'effort', 'read']),
       ...(input?.effort === '' ? { effort: '' } : {}),
+      ...(input?.follow === true ? { follow: true } : {}),
       ...(input?.remember === false ? { remember: false } : {}),
       ...(typeof input?.rememberRead === 'boolean' ? { rememberRead: input.rememberRead } : {}),
       ...(input?.expect ? { expect: input.expect } : {}),
       ...(input?.quotes === undefined ? {} : { quotes: input.quotes }),
+      ...(input?.files === undefined ? {} : { files: input.files }),
     }).finally(() => sideAsks--)
     if (res.ok && !sideEnded.delete(res.turn.id))
       sideAnswers.set(res.chat.id, { turn: res.turn.id, bridge: res.bridge })
     return res
   })
+  // ADR-0161: sideby judges what comes; here it only passes through.
+  orca.panels.handle('sidechat.choose', async (input) => {
+    const { for: about, follow, account, model, effort, read } = input ?? {}
+    return side('choose', { for: about, follow, account, model, effort, read })
+  })
+  orca.panels.handle('sidechat.attach', async (input) => {
+    const { id, at, data, name, last, drop } = input ?? {}
+    return side('attach', { id, at, data, name, last, drop })
+  })
+  orca.panels.handle('sidechat.file', async (input) => {
+    const { id, chat, at } = input ?? {}
+    return side('file', { id, chat, at })
+  })
+  orca.panels.handle('sidechat.capture', async () => side('capture', {}))
   orca.panels.handle('sidechat.stop', async (input) => {
     const turn = sideText(input?.turn)
     return side('stop', { chat: sideText(input?.chat), ...(turn ? { turn } : {}) })

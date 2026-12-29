@@ -124,6 +124,9 @@ declare function sidePhase(a0: any, a1: any): any
 declare function sideCut(a0: any, a1: any): any
 declare function selectOffer(a0: any): any
 declare function sideQuote(a0: any): any
+declare function sideNext(a0: any, a1?: any, a2?: any): any
+declare function sideShrink(a0: any): Promise<any>
+declare function sideUpload(a0: any, a1: any, a2: any, a3: any, a4: any): Promise<any>
 declare function sideRead(a0: any, a1: any, a2: any): any
 declare const Highlight: any
 declare function keptText(a0: any, a1: any): any

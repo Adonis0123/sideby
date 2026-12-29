@@ -58,6 +58,11 @@
             "type": "string",
             "description": "While its quota is used up: when it can be used again."
           },
+          "images": {
+            "type": "boolean",
+            "const": false,
+            "description": "Its tool can take no pictures in a side question."
+          },
           "usedPercent": {
             "type": "integer"
           },
@@ -69,6 +74,47 @@
           }
         }
       }
+    },
+    "pin": {
+      "type": "object",
+      "required": [
+        "account",
+        "service"
+      ],
+      "properties": {
+        "account": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string",
+          "description": "The account's own service when it was chosen."
+        },
+        "model": {
+          "type": "string"
+        },
+        "effort": {
+          "type": "string"
+        }
+      },
+      "description": "Who the user chose to answer; without a model, that of the session or the default."
+    },
+    "follow": {
+      "type": "object",
+      "required": [
+        "account"
+      ],
+      "properties": {
+        "account": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "effort": {
+          "type": "string"
+        }
+      },
+      "description": "Who answers when the session is followed, which is so while there is no `pin`."
     },
     "source": {
       "type": "object",
@@ -102,7 +148,7 @@
     },
     "next": {
       "type": "string",
-      "description": "The Account the next question goes to: of the same service as the session. Absent when the user has to choose."
+      "description": "The Account the next question goes to: the `pin`, else one of the same service as the session. Absent when the user has to choose."
     },
     "reason": {
       "type": "object",

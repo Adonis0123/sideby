@@ -40,7 +40,7 @@ class El {
   tag = ''
   moves: Move[] = []
   inert = false
-  style: Record<string, string> = {}
+  style: Record<string, unknown> = { setProperty() {} }
   kids: (El | string)[] = []
   attrs: Record<string, string> = {}
   listeners: Record<string, ((e: unknown) => void)[]> = {}
@@ -151,11 +151,14 @@ interface Tab {
   id: string | null
   text: string
   turns: { id: string; status: string; answer?: string }[]
+  chose?: string
   tried: boolean
   asking: unknown
-  error: { error: { code: string } } | null
-  els: Record<'who' | 'go' | 'sees' | 'view' | 'input' | 'give' | 'note', El>
+  error: { error: { code: string }; files?: { id: string }[] } | null
+  els: Record<'pics' | 'files' | 'who' | 'go' | 'sees' | 'view' | 'input' | 'give' | 'note', El>
   quotes: { text: string }[]
+  files: { id: string; name: string; ready: boolean }[]
+  fileNote: { code: string } | null
   kept: { text: string; turns: string[]; taken?: object } | null
   keptRev: number
   keep: { text: string; busy: boolean; rev: number; error: { code: string } | null } | null
@@ -169,14 +172,18 @@ interface Side {
 interface Page {
   sideOpen(s: object): void
   sideLoad(ss: Side): Promise<void>
-  sideAsk(tab: Tab, question: string, quotes?: string[]): Promise<void>
+  sideAsk(tab: Tab, question: string, quotes?: string[], files?: object[]): Promise<void>
+  sideAskTyped(tab: Tab): Promise<void> | undefined
+  sideAttach(tab: Tab, files: object[]): void
+  sideShoot(tab: Tab): Promise<void>
+  sideWhoKids(tab: Tab): (El | null)[]
   sideGive(tab: Tab, turn?: object | null): void
   sideKeep(tab: Tab): Promise<void>
   sideKeptLook(): Promise<void>
   sideChoice(tab: Tab): { a: { ref: string }; model: string; read: string } | null
   sideStop(tab: Tab): Promise<void>
   sideModelsLoad(ss: Side): Promise<void>
-  sidePick(tab: Tab, pick: object): void
+  sideChoose(tab: Tab, what: object): void
   sideTake(tab: Tab, chat: object): void
   sideDraw(tab: Tab): void
   sideReopen(ss: Side, chat: object): Promise<void>
@@ -188,7 +195,7 @@ interface Page {
   sideWho(ss: Side, again?: boolean): { loading: Promise<void> | null }
   sideUnread(tab: Tab): boolean
   sideKept: { seen: Record<string, string>; tabs: Record<string, object> }
-  sc: { read: string; cur: Side; picks: Map<string, object>; models: Map<string, object> }
+  sc: { cur: Side; models: Map<string, object> }
 }
 type Answer = (body: Record<string, unknown>) => unknown
 
@@ -211,7 +218,13 @@ const account = (ref: string, over = {}) => ({
 })
 const WORK = { account: 'claude:work', accountLabel: 'work', family: 'claude', sessionId: 's1' }
 const SOURCE = { ref: 'claude:work', family: 'claude', familyTitle: 'Claude Code', api: false, known: true }
-const ACCOUNTS = { source: SOURCE, next: 'claude:work', accounts: [account('claude:work')] }
+const FOLLOW = { account: 'claude:work' }
+const ACCOUNTS = {
+  source: SOURCE,
+  next: 'claude:work',
+  accounts: [account('claude:work')],
+  follow: FOLLOW as object,
+}
 const turnOf = (id: string, status: string, answer = '') => ({
   id,
   question: `Q ${id}`,
@@ -239,8 +252,15 @@ async function page(answers: Record<string, Answer>, over: object = {}, more: ob
     accounts: () => ACCOUNTS,
     list: () => ({ chats: [], open: [] }),
     models: () => ({ models: [], efforts: [] }),
+    // ADR-0161: sideby keeps a choice when it is made, and says it with the accounts from then on.
+    choose: ({ for: _, follow, ...what }) => {
+      if (what.read) read = what.read === 'part' ? { read: 'part' } : {}
+      else pin = follow ? {} : { pin: what }
+      return { ...pin, ...read }
+    },
     ...answers,
   }
+  let [pin, read]: object[] = [{}, {}]
   const store = {
     getItem: (k: string) => storage.get(k) ?? null,
     setItem: (k: string, v: string) => void storage.set(k, v),
@@ -270,14 +290,14 @@ async function page(answers: Record<string, Answer>, over: object = {}, more: ob
       asked.push([name, body])
       const got = await all[name]!(body)
       if (got instanceof Error) throw got
-      return got
+      return name === 'accounts' ? { ...(got as object), ...pin, ...read } : got
     },
     failure: (message: string, _r: unknown, _n: unknown, _s: unknown, code = '') =>
       Object.assign(new Error(message), { code }),
     drawIf: (el: El & { _drawn?: string }, key: string, kids: () => unknown[]) => {
       if (el._drawn === key) return
       el._drawn = key
-      el.set(kids())
+      el.set([kids()])
     },
     setKids: (el: El, kids: unknown[]) => el.set(kids),
     add: (el: El, kids: unknown[]) => el.append(...kids),
@@ -291,6 +311,7 @@ async function page(answers: Record<string, Answer>, over: object = {}, more: ob
     applySideProgress: () => ({ missed: true }),
     BOOT: { readOnly: false, basePath: '' },
     REDUCED: true,
+    toasts: [],
     S: { state: null },
     menu: { kind: '' },
     dlg: { el: new El(), kind: 'history' },
@@ -300,6 +321,9 @@ async function page(answers: Record<string, Answer>, over: object = {}, more: ob
     sessionStorage: store,
     setTimeout: () => 0,
     ResizeObserver: class {
+      observe() {}
+    },
+    IntersectionObserver: class {
       observe() {}
     },
     clearTimeout: () => {},
@@ -320,7 +344,7 @@ async function page(answers: Record<string, Answer>, over: object = {}, more: ob
             ? (globalThis as never)[k]
             : quiet,
   })
-  const names = `sideOpen, sideLoad, sideAsk, sideStop, sideModelsLoad, sidePick,
+  const names = `sideOpen, sideLoad, sideAsk, sideStop, sideModelsLoad, sideChoose, sideAskTyped, sideAttach, sideShoot, sideWhoKids,
     sideTake, sideDraw, sideWho, sideUnread, sideKept, sc,
     sideReopen, sidePast, sideWhoOpen, sideGive, sideKeep, sideKeptLook, sideChoice,
     sideNew, sideFront, sidePiece`
@@ -396,7 +420,8 @@ it('a Stop that waited for its question never stops the one that came after it (
 it('what the button says at the click is what goes: nobody shown sends to no new service, another model is not sent (ADR-0150)', async () => {
   let now: object = {
     ...ACCOUNTS,
-    accounts: [account('claude:work', { model: 'sonnet', effort: 'low' }), account('grok:main')],
+    follow: { ...FOLLOW, model: 'sonnet', effort: 'low' },
+    accounts: [account('claude:work'), account('grok:main')],
   }
   const own = account('grok:main', { api: true })
   let answer: unknown = refusal('none-signed-in')
@@ -404,20 +429,20 @@ it('what the button says at the click is what goes: nobody shown sends to no new
     accounts: () => now,
     ask: () => answer,
   })
-  p.sc.picks.set('claude', { account: 'grok:main' })
+  p.sideChoose(tab, { account: 'grok:main' })
   await say(p, tab, 'why?')
   assert.equal(of('ask').length, 1)
   await settle()
   assert.match(tab.els.who.textContent, /No account can answer/)
-  now = { ...ACCOUNTS, accounts: [account('claude:work', { model: 'sonnet', effort: 'low' }), own] }
+  now = { ...now, accounts: [account('claude:work'), own] }
   await say(p, tab, 'why?')
   assert.deepEqual([of('ask').length, tab.error?.error.code, tab.text], [1, 'who-changed', 'why?'])
   assert.match(tab.els.sees.textContent, /own key/)
 
-  p.sc.picks.clear()
-  p.sideDraw(tab)
+  p.sideChoose(tab, { follow: true })
+  await settle()
   assert.match(tab.els.who.textContent, /sonnet · Low/)
-  now = { ...ACCOUNTS, accounts: [account('claude:work', { model: 'opus', effort: 'high' })] }
+  now = { ...ACCOUNTS, follow: { ...FOLLOW, model: 'opus', effort: 'high' } }
   p.sideWho(p.sc.cur, true)
   await say(p, tab, 'why?')
   assert.deepEqual([of('ask').length, tab.error?.error.code], [1, 'who-changed'])
@@ -434,29 +459,32 @@ it('what the button says at the click is what goes: nobody shown sends to no new
   assert.deepEqual([tab.error?.error.code, tab.text], ['who-changed', 'why?'])
 })
 
-it('the model and effort beside the button are the ones that go, also when the list of models comes late (ADR-0150)', async () => {
-  for (const [efforts, name, effort] of [
-    [['high'], 'High', 'high'],
-    [[], '', ''],
-  ] as const) {
-    const wait = later<unknown>()
-    const { p, tab, of } = await page({
-      accounts: () => ({
-        ...ACCOUNTS,
-        accounts: [account('claude:work', { model: 'opus', effort: 'low' })],
-      }),
-      models: () => wait.promise,
-      ask: () => ({ chat: { id: 'c1', title: 'Q' }, turn: turnOf('t1', 'answering') }),
-    })
-    assert.match(tab.els.who.textContent, /opus · Low/)
-    const models = p.sideModelsLoad(p.sc.cur)
-    wait.done({ models: [{ id: 'opus', efforts }], efforts })
-    await models
-    const says = tab.els.who.textContent
-    await say(p, tab, 'why?')
-    assert.equal(of('ask')[0]!.effort, effort)
-    assert.equal(says, ['claude:work', 'opus', name].filter(Boolean).join(' · '))
-  }
+it('who follows the session or a pin is not named in the question, only what was shown, and a list of models that comes late changes nothing of it (ADR-0161)', async () => {
+  const wait = later<unknown>()
+  let answer: unknown = Object.assign(refusal('cannot-answer'), { choice: {} })
+  let model = 'opus'
+  const { p, tab, of } = await page({
+    accounts: () => ({ ...ACCOUNTS, follow: { ...FOLLOW, model, effort: 'low' } }),
+    models: () => wait.promise,
+    ask: () => answer,
+  })
+  const models = p.sideModelsLoad(p.sc.cur)
+  wait.done({ models: [{ id: 'opus', efforts: ['high'] }], efforts: ['high'] })
+  await models
+  assert.equal(tab.els.who.textContent, 'claude:work · opus · LowFollows session · reads the last part')
+  model = 'newer'
+  await say(p, tab, 'why?')
+  await settle()
+  const [sent] = of('ask') as [Record<string, unknown>]
+  assert.deepEqual(
+    [sent.follow, sent.account, sent.model, sent.effort],
+    [true, undefined, undefined, undefined],
+  )
+  assert.deepEqual([(sent.expect as { model: string }).model, tab.error?.error.code], ['opus', 'who-changed'])
+  assert.match(tab.els.who.textContent, /newer/, 'the accounts are read again')
+  answer = { chat: { id: 'c1', title: 'Q' }, turn: turnOf('t1', 'answering') }
+  await say(p, tab, 'why?')
+  assert.equal((of('ask')[1]!.expect as { model: string }).model, 'newer')
 })
 
 it('a question asked after a sign-in reads the accounts again, and an answer nobody could see stays new (ADR-0150)', async () => {
@@ -500,14 +528,14 @@ it('an account that became another service keeps no model, effort or list of the
     models: () => ({ models: [{ id: 'opus', efforts: ['high'] }], efforts: ['high'] }),
     ask: () => answer,
   })
-  p.sidePick(p.sc.cur.front, { account: 'claude:two', model: 'opus', effort: 'high' })
-  await p.sideModelsLoad(p.sc.cur)
+  p.sideChoose(tab, { account: 'claude:two', model: 'opus', effort: 'high' })
+  await settle()
   assert.match(tab.els.who.textContent, /claude:two · opus · High/)
   now = two({ api: true, model: 'own' })
   await say(p, tab, 'why?')
   await settle()
   assert.equal(tab.error?.error.code, 'who-changed')
-  assert.equal(tab.els.who.textContent, 'claude:two · own')
+  assert.match(tab.els.who.textContent, /^claude:two · ownYour choice/)
   await p.sideModelsLoad(p.sc.cur)
   assert.equal(of('models').length, 2)
   answer = { chat: { id: 'c1', title: 'Q' }, turn: turnOf('t1', 'answering') }
@@ -517,8 +545,7 @@ it('an account that became another service keeps no model, effort or list of the
     question: 'why?',
     session: 's1',
     sessionAccount: 'claude:work',
-    account: 'claude:two',
-    remember: true,
+    remember: false,
     read: 'part',
     rememberRead: false,
     expect: {
@@ -669,26 +696,240 @@ it('after a whole answer that failed, asking from the last part stays with the a
     error: { code: 'whole-failed', message: 'no' },
   }
   const accounts = [account('claude:work', { model: 'haiku' }), account('grok:main')]
+  const { account: ref, model, effort } = whole
+  const now = {
+    ...ACCOUNTS,
+    accounts,
+    whole,
+    read: 'whole',
+    follow: { account: ref, model, effort } as object,
+  }
+  let [full, lost, pinned]: [boolean, boolean, object] = [false, false, {}]
   const { p, tab, of } = await page({
-    accounts: () => ({ ...ACCOUNTS, accounts, whole, read: 'whole' }),
-    ask: () => ({ chat: { id: 'c1', title: 'Q', questions: 1 }, turn: failed }),
+    accounts: () => ({ ...now, ...pinned }),
+    ask: ({ chat }) =>
+      full
+        ? refusal('chat-full')
+        : { chat: { id: chat ?? `c${of('ask').length}`, title: 'Q', questions: 1 }, turn: failed },
+    choose: ({ for: _, follow, ...pin }) => {
+      if (lost) return refusal('unreadable')
+      pinned = follow ? {} : { pin }
+      return pinned
+    },
   })
-  p.sidePick(tab, { account: 'grok:main' })
-  p.sc.read = 'whole'
+  p.sideChoose(tab, { account: 'grok:main' })
+  await settle()
+  assert.equal(p.sideChoice(tab)?.read, 'part')
+  delete (now as { follow?: object }).follow
+  await p.sideWho(p.sc.cur, true).loading
+  const follow = p.sideWhoKids(tab).find((x) => x?.attrs['data-key'] === 'sc-follow')!
+  assert.equal(follow.disabled, false, 'a pin can be taken back when nobody of the service can answer')
+  now.follow = { account: ref, model, effort }
+  p.sideChoose(tab, { follow: true })
   await say(p, tab, 'why?')
   tab.els.view.key('sc-part').click()
   await settle()
   const sent = of('ask').map((x) => [x.account, x.model, x.effort, x.read, x.remember, x.rememberRead])
   assert.deepEqual(sent[1], ['claude:work', 'opus-x', 'high', 'part', false, false])
   assert.equal(p.sideChoice(tab)?.a.ref, 'claude:work')
-  p.sidePick(tab, { account: 'grok:main' })
-  assert.equal(p.sideChoice(tab)?.a.ref, 'grok:main', 'who is picked after that answers')
+  full = true
+  await say(p, tab, 'more?')
+  full = false
+  for (const how of ['refused', 'saved'] as const) {
+    lost = how === 'refused'
+    await p.sideWho(p.sc.cur, true).loading
+    p.sideChoose(tab, { account: 'grok:main' })
+    assert.equal(p.sideChoice(tab)?.a.ref, 'grok:main', 'who is picked after that answers')
+    await settle()
+    const { a, model } = p.sideChoice(tab)!
+    assert.deepEqual([a.ref, model], lost ? ['claude:work', 'opus-x'] : ['grok:main', ''], how)
+    if (!lost) break
+    pinned = { pin: { account: 'grok:main' } }
+    await p.sideWho(p.sc.cur, true).loading
+    tab.els.view.key('sc-fresh').click()
+    const next = p.sc.cur.front
+    assert.deepEqual([next === tab, next.text, of('ask').length], [false, 'more?', 3], 'a click sends it')
+    assert.match(next.els.who.textContent, /claude:work · opus-x · High/)
+    await p.sideAskTyped(next)
+    assert.deepEqual([of('ask')[3]!.account, of('ask')[3]!.model], ['claude:work', 'opus-x'])
+    p.sideFront(tab)
+    for (const kept of [false, true]) {
+      full = true
+      await say(p, tab, 'once more?')
+      full = false
+      lost = !kept
+      p.sideChoose(tab, { account: 'grok:main' })
+      tab.els.view.key('sc-fresh').click()
+      const moved = p.sc.cur.front
+      await settle()
+      assert.equal(p.sideChoice(moved)?.a.ref, kept ? 'grok:main' : 'claude:work', 'moved while it was saved')
+      p.sideFront(tab)
+      if (kept) tab.chose = undefined
+    }
+    lost = true
+  }
   tab.els.view.key('sc-part').click()
   await settle()
-  assert.deepEqual([of('ask')[2]!.account, of('ask')[2]!.read], ['grok:main', 'part'])
+  const last = of('ask').at(-1)!
+  const { account: to } = last.expect as { account: string }
+  assert.deepEqual([last.account, last.follow, to, last.read], [undefined, undefined, 'grok:main', 'part'])
 })
 
-it('a question goes with its quotes beside it, and comes back the same when it was refused (§3.64 item 19)', async () => {
+it('a choice is kept at once and holds in a new tab, a question waits for it, and one that was not kept is taken back (ADR-0161)', async () => {
+  let keeping: unknown = null
+  const models = { models: [{ id: 'haiku', efforts: ['low'] }], efforts: ['low'] }
+  const follow = { ...FOLLOW, model: 'opus', effort: 'high' }
+  const toasts: object[] = []
+  const { p, tab, of } = await page(
+    {
+      accounts: () => ({ ...ACCOUNTS, follow }),
+      models: () => models,
+      choose: () => keeping,
+      ask: () => refusal('record-empty'),
+    },
+    {},
+    {
+      toasts,
+      toast: (_: string, o: object) => toasts.push(o),
+      dismiss: (x: object) => toasts.splice(toasts.indexOf(x), 1),
+    },
+  )
+  const saved = later<unknown>()
+  keeping = saved.promise
+  const pin = { account: 'claude:work', model: 'haiku', effort: 'low' }
+  p.sideChoose(tab, pin)
+  assert.match(tab.els.who.textContent, /haiku · Low/)
+  const ask = say(p, tab, 'why?')
+  await settle()
+  assert.deepEqual([of('choose'), of('ask').length], [[{ for: 'claude:work', ...pin }], 0])
+  saved.done(refusal('unreadable'))
+  await ask
+  assert.deepEqual([of('ask').length, tab.error?.error.code, tab.text], [0, 'who-changed', 'why?'])
+  assert.match(tab.els.who.textContent, /opus · High/)
+  assert.equal(toasts.length, 1)
+  await say(p, tab, 'why?')
+  assert.equal((of('ask').at(-1)!.expect as { model: string }).model, 'opus')
+  keeping = { pin }
+  p.sideChoose(tab, pin)
+  await settle()
+  assert.equal(toasts.length, 0, 'the error goes once a later choice was kept')
+
+  const kept = await page({ accounts: () => ({ ...ACCOUNTS, follow }), models: () => models })
+  kept.p.sideChoose(kept.tab, pin)
+  await settle()
+  kept.tab.text = 'x'
+  assert.match(kept.p.sideNew(kept.p.sc.cur).els.who.textContent, /haiku · LowYour choice/)
+  kept.p.sideChoose(kept.tab, { follow: true })
+  await settle()
+  assert.match(kept.p.sc.cur.front.els.who.textContent, /opus · HighFollows session/)
+})
+
+it('a question goes with its quotes and files beside it, and comes back the same when it was refused (§3.64 items 19 and 21)', async () => {
+  const pic = { id: 'f1', name: 'a.png', type: 'image/png' }
+  let got = later<object>()
+  const up = { sideShrink: async (blob: object) => ({ blob, thumb: 'x' }), sideUpload: () => got.promise }
+  const shot = later<object>()
+  const box = await page(
+    { ask: () => refusal('record-empty'), capture: () => shot.promise, attach: () => ({}) },
+    {},
+    up,
+  )
+  await say(box.p, box.tab, 'why?')
+  // WHY: some systems name no type; what the bytes are is for the core to say (ADR-0161).
+  box.p.sideAttach(box.tab, [new File([new Uint8Array(300_000)], 'a.png')])
+  const again = box.p.sideAsk(box.tab, 'why?')
+  assert.equal(box.tab.files.length, 1, 'a retry leaves a file on its way')
+  await again
+  assert.equal(box.tab.text, 'why?')
+  await box.p.sideAskTyped(box.tab)
+  assert.deepEqual([box.of('ask').length, box.tab.els.go.disabled], [2, true], 'not while it is read')
+  got.done(pic)
+  await new Promise((done) => setImmediate(done))
+  await box.p.sideAskTyped(box.tab)
+  assert.deepEqual(box.of('ask')[2]!.files, [{ id: 'f1', name: 'a.png' }])
+  assert.deepEqual([box.tab.text, box.tab.files.map((x) => x.id)], ['why?', ['f1']])
+  box.tab.els.files
+    .all()
+    .find((x) => x.attrs.class?.includes('sc-x'))!
+    .click()
+  assert.deepEqual([box.tab.files, box.tab.error?.files], [[], []], 'what was taken out is not asked again')
+
+  const other = box.p.sideNew(box.p.sc.cur)
+  const late = box.p.sideShoot(other)
+  const [first] = box.p.sc.cur.tabs as [Tab]
+  other.text = 'x'
+  await box.p.sideAsk(other, 'x')
+  assert.equal(box.of('ask').length, 3, 'not while the user selects an area')
+  box.p.sc.cur.tabs = [first]
+  got = later()
+  shot.done({ file: { ...pic, id: 'f2' } })
+  await late
+  assert.deepEqual([first.files, box.of('attach').at(-1)], [[], { id: 'f2', drop: true }])
+
+  const taken = later<object>()
+  const two = await page({
+    ask: () => refusal('chat-full'),
+    capture: () => taken.promise,
+    attach: () => ({}),
+  })
+  const files = ['f1', 'f2', 'f3'].map((id) => ({ ...pic, id, key: id, ready: true }))
+  two.tab.files = files
+  const over = two.p.sideShoot(two.tab)
+  two.tab.files = files.concat({ ...pic, id: 'f4', key: 'f4', ready: true })
+  taken.done({ file: { ...pic, id: 'f5' } })
+  await over
+  assert.deepEqual([two.tab.files.length, two.tab.fileNote?.code], [4, 'too-many-files'])
+  assert.deepEqual(two.of('attach'), [{ id: 'f5', drop: true }], 'one that is not taken is not kept')
+  two.tab.files = files.slice(0, 1)
+  await two.p.sideAskTyped(Object.assign(two.tab, { text: 'why?' }))
+  two.tab.text = 'edited'
+  two.p.sideDraw(two.tab)
+  two.tab.els.view.key('sc-fresh').click()
+  const next = two.p.sc.cur.front
+  const drop = (at: Tab) => {
+    two.p.sideFront(at)
+    const x = at.els.files.all().find((y) => y.attrs.class?.includes('sc-x'))!
+    x.click()
+    return [two.tab.files.length, next.files.length, two.of('attach').length]
+  }
+  assert.deepEqual([two.tab.text, next.text, next.files.map((x) => x.id)], ['edited', 'why?', ['f1']])
+  assert.deepEqual(
+    [drop(next), drop(two.tab)],
+    [
+      [1, 0, 1],
+      [0, 0, 2],
+    ],
+    'gone once no side chat holds it',
+  )
+  const chip = (text: string) => {
+    next.els.input.value = text
+    two.p.sideFront(next)
+    two.p.sideDraw(next)
+    return next.els.view.all().find((x) => x.attrs.class?.includes('chip-btn'))!
+  }
+  assert.equal(chip('my own').disabled, true, 'an example takes the place of no words of the user')
+  chip('').click()
+  assert.equal(chip(next.text).disabled, false, 'another example can still be chosen')
+
+  const blind = await page({
+    accounts: () => ({ ...ACCOUNTS, accounts: [account('claude:work', { images: false })] }),
+    ask: () => refusal('record-empty'),
+  })
+  blind.p.sideTake(
+    blind.tab,
+    chatOf({
+      ...turnOf('t1', 'done', 'yes'),
+      unseen: ['old.png'],
+      cut: ['log.txt'],
+      files: [{ ...pic, type: 'image/png' }],
+    }),
+  )
+  blind.p.sideDraw(blind.tab)
+  assert.match(blind.tab.els.pics.textContent, /earlier questions/)
+  assert.match(blind.tab.els.view.textContent, /only the beginning of: log\.txt/)
+  assert.match(blind.tab.els.view.textContent, /This answer did not see: old\.png/)
+  await say(blind.p, blind.tab, 'and?')
+  assert.equal(blind.of('ask').length, 1, 'said, and no reason not to ask')
   const { p, tab, of } = await page({ ask: () => refusal('record-empty') })
   const typed = '>= 5\n\nis that the limit?'
   for (const n of [0, 4]) {
@@ -711,16 +952,16 @@ it('a question goes with its quotes beside it, and comes back the same when it w
   assert.deepEqual([slow.tab.text, slow.tab.quotes.map((x) => x.text)], ['why?', ['a', 'since']])
 })
 
-it('a side chat that fails behind another one changes nothing about who the other one asks (ADR-0156)', async () => {
+it('a side chat that fails behind another one changes nothing about who the other one asks, and goes on with the account and model that failed or with nobody (ADR-0156, ADR-0161)', async () => {
   const whole = { can: true, account: 'claude:work', model: 'opus-x', effort: 'high' }
   let known: object = whole
-  const accounts = [account('claude:work'), account('grok:main')]
+  let accounts = [account('claude:work'), account('grok:main')]
   const {
     p,
     tab: a,
     of,
   } = await page({
-    accounts: () => ({ ...ACCOUNTS, accounts, whole: known, read: 'whole' }),
+    accounts: () => ({ ...ACCOUNTS, accounts, whole: known, read: 'whole', follow: { ...whole } }),
     ask: ({ session }) => ({
       chat: { id: `c${of('ask').length}`, title: 'Q', questions: 1, session },
       turn: turnOf('t1', 'answering'),
@@ -728,8 +969,7 @@ it('a side chat that fails behind another one changes nothing about who the othe
   })
   await say(p, a, 'why?')
   const b = p.sideNew(p.sc.cur)
-  p.sidePick(b, { account: 'grok:main' })
-  p.sideDraw(b)
+  p.sideChoose(b, { account: 'grok:main' })
   known = { ...whole, can: false, why: 'failed' }
   const error = { code: 'whole-failed', message: 'no' }
   const end = { ...turnOf('t1', 'failed'), model: 'opus-x', effort: 'high', error }
@@ -739,8 +979,24 @@ it('a side chat that fails behind another one changes nothing about who the othe
   assert.match(b.els.who.textContent, /grok:main/)
   await say(p, b, 'another question')
   const sent = of('ask')[1]!
-  assert.deepEqual([sent.account, (sent.expect as { account: string }).account], ['grok:main', 'grok:main'])
-  assert.deepEqual([p.sideChoice(a)?.a.ref, p.sideChoice(a)?.model], ['claude:work', 'opus-x'])
+  assert.equal((sent.expect as { account: string }).account, 'grok:main')
+  p.sideChoose(b, { account: 'claude:work', model: 'haiku', effort: 'low' })
+  await settle()
+  p.sideFront(a)
+  assert.match(a.els.who.textContent, /claude:work · opus-x · HighSame as last time/)
+  const go = a.els.view.key('sc-part')
+  accounts = [account('claude:work', { canAnswer: false }), account('claude:spare'), account('grok:main')]
+  await p.sideWho(p.sc.cur, true).loading
+  p.sideDraw(a)
+  go.click()
+  await settle()
+  assert.deepEqual([p.sideChoice(a), of('ask').length], [null, 2], 'nobody else answers for it')
+  accounts = accounts.slice(1).concat(account('claude:work'))
+  await p.sideWho(p.sc.cur, true).loading
+  go.click()
+  await settle()
+  const { account: who, model } = of('ask')[2]!
+  assert.deepEqual([who, model], ['claude:work', 'opus-x'])
 })
 
 it('what was typed for a side chat that is gone moves to a new one, however the page learns of it (§3.64 item 19)', async () => {
@@ -760,7 +1016,8 @@ it('what was typed for a side chat that is gone moves to a new one, however the 
       const ss = p.sc.cur
       await p.sideReopen(ss, chats[1]!)
       const [first, second] = ss.tabs as [Tab, Tab]
-      Object.assign(first, { text, quotes: quotes.map((x) => ({ text: x })) })
+      const file = { key: 'k', id: 'f1', name: 'a.txt', type: 'text/plain', ready: true }
+      Object.assign(first, { text, quotes: quotes.map((x) => ({ text: x })), files: [file] })
       second.text = 'its own'
       p.sideFront(first)
       gone = true
@@ -772,11 +1029,12 @@ it('what was typed for a side chat that is gone moves to a new one, however the 
       const to = ss.tabs.find((x) => !x.id)!
       const asked = how === 'ask' ? 'why?' : text
       assert.deepEqual(
-        [to?.text, to?.quotes.map((x) => x.text), ss.front === to],
-        [asked, [...quotes], true],
+        [to?.text, to?.quotes.map((x) => x.text), to?.files.map((x) => x.id), ss.front === to],
+        [asked, [...quotes], ['f1'], true],
         why,
       )
       assert.deepEqual([second.text, second.quotes.length], ['its own', 0], why)
+      assert.equal(of('attach').length, 0, why)
       await p.sideAsk(to, 'now?', [...quotes])
       const sent = of('ask').at(-1)!
       assert.deepEqual([sent.chat, sent.session, sent.quotes], [undefined, 's1', [...quotes]], why)

@@ -148,6 +148,7 @@ import {
   withPinned,
 } from './page-logic.ts'
 import { selectOffer } from './select-offer.ts'
+import { sideShrink, sideUpload } from './side-upload.ts'
 import {
   keptEdited,
   keptNewer,
@@ -163,6 +164,7 @@ import {
   sideJoin,
   sideMark,
   sideMerge,
+  sideNext,
   sideNumbers,
   sideQuote,
   sideRead,
@@ -323,6 +325,9 @@ const LOGIC = [
   applySideProgress,
   sidePhase,
   selectOffer,
+  sideShrink,
+  sideUpload,
+  sideNext,
   sideBackIn,
   sideFailed,
   sideQuote,

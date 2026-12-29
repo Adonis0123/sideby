@@ -442,7 +442,7 @@
     }
   },
   "tests": {
-    "total": 1629,
+    "total": 1634,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 4,
@@ -578,9 +578,10 @@
       "src/core/share-modes.test.ts": 15,
       "src/core/shell-setup.test.ts": 3,
       "src/core/sidechat-excerpt.test.ts": 3,
+      "src/core/sidechat-files.test.ts": 3,
       "src/core/sidechat-kept.test.ts": 5,
       "src/core/sidechat-safety.test.ts": 29,
-      "src/core/sidechat-whole.test.ts": 11,
+      "src/core/sidechat-whole.test.ts": 12,
       "src/core/sidechat.test.ts": 6,
       "src/core/skill-check.test.ts": 5,
       "src/core/skill-delivery.test.ts": 3,
@@ -671,7 +672,7 @@
       "src/panel/portal-refresh.test.ts": 2,
       "src/panel/send.test.ts": 7,
       "src/panel/sessions.test.ts": 5,
-      "src/panel/sidechat-client.test.ts": 22,
+      "src/panel/sidechat-client.test.ts": 23,
       "src/panel/sidechat.test.ts": 20,
       "src/panel/unattended.test.ts": 7,
       "src/plugins/check.test.ts": 8,
@@ -1327,6 +1328,12 @@
         "reason": "three bugs of the side chat folds, each reproduced by a test that failed first: a Give editor opened again while its box closes was emptied, a removal answered late took the focus from another row, and a folded row stayed referenced with an empty list box",
         "from": 1626,
         "to": 1629
+      },
+      {
+        "date": "2026-12-29",
+        "reason": "ADR-0161: attached files are user data written, moved and deleted, and a pin decides which company sees a session",
+        "from": 1629,
+        "to": 1634
       }
     ]
   },

@@ -10,9 +10,11 @@ import {
   selectOffer,
   sideBackIn,
   sideFailed,
+  sideNext,
   sidePhase,
   sideQuote,
-  sideRead,
+  sideShrink,
+  sideUpload,
 } from './shared.js'
 
 const SLOW_MS = 15_000
@@ -26,6 +28,12 @@ const MOVE_MS = 160
 const GIVE_NEXT = { save: 'copy', drop: 'no', no: 'drop', yes: 'drop' }
 const MODELS_WAIT_MS = 150
 const ASK_MS = 100_000
+/** WHY: the user selects the area in this time; sideby itself gives up after 120 s. */
+const CAPTURE_MS = 130_000
+const MAX_FILES = 4
+const MAX_FILE_BYTES = 4 * 1024 * 1024
+const MAX_PIECES = 80
+const PIECES_MS = 10_500
 const END_PX = 32
 const EDGE_PX = 18
 const FADE_PX = 36
@@ -78,6 +86,11 @@ const CURES = {
   lost: ['again'],
   gap: ['again'],
   'whole-failed': ['part'],
+  'no-images': ['other', 'edit'],
+  'file-gone': ['edit'],
+  'file-type': ['edit'],
+  'file-too-big': ['edit'],
+  'too-many-files': ['edit'],
   any: ['again', 'other'],
 }
 const ANSWERS = ['claude', 'codex', 'grok', 'agy']
@@ -130,6 +143,27 @@ export const SIDE_TEXT = {
     copyFailed: "Couldn't copy. Try again.",
     who: 'Who answers',
     whoTip: 'Choose who answers',
+    follow: 'Follow this session',
+    followNote: 'Uses the model this session uses, and changes with it.',
+    following: 'Follows session',
+    pinned: 'Your choice',
+    pinnedNote: 'Kept for all sessions of this service, until you choose “Follow this session”.',
+    pickFailed: 'Your choice was not saved: ',
+    add: 'Add a picture or file',
+    addFile: 'Add image or file',
+    addShot: 'Take screenshot',
+    shooting: 'Select an area on the screen. Press Esc to cancel.',
+    dropHere: 'Drop to add it to your question',
+    files: 'Added files',
+    fileReading: 'Reading {name}',
+    fileReady: '{name} was added',
+    fileDrop: 'Remove {name}',
+    filePlaceholder: 'Ask about what you added',
+    blind: "{tool} can't see pictures",
+    blindBefore: "{tool} can't see the pictures of your earlier questions.",
+    unseen: 'This answer did not see: {names}',
+    cutFiles: 'Too long, so this answer saw only the beginning of: {names}',
+    blindText: "{tool} can't see pictures. Choose another account to answer, or remove the picture.",
     otherTools: 'Other services',
     otherNote: 'If you choose one of these, the company behind it sees the part of the session that is read.',
     used: '{n}% used',
@@ -218,6 +252,8 @@ export const SIDE_TEXT = {
       cache:
         'Last time, reading the whole conversation may have used extra quota, so only the last part is read.',
       failed: 'Reading it whole did not work last time, so only the last part is read.',
+      other:
+        'Only the account and model of this session can read it whole. Choose “Follow this session” for that.',
     },
     errors: {
       'quota-reached': ['{account} reached its limit', 'Switch to another account to ask right away.'],
@@ -316,6 +352,22 @@ export const SIDE_TEXT = {
         'No answer from the whole conversation',
         '{tool} could not do it this time. sideby kept nothing of it.',
       ],
+      'no-images': [
+        "{tool} can't see pictures",
+        'Nothing was sent. Choose another account to answer, or remove the picture.',
+      ],
+      'file-type': [
+        "This kind of file can't be added",
+        'Add a picture (PNG, JPEG, GIF, WebP) or a plain text file. For anything else, a screenshot works.',
+      ],
+      'file-too-big': ['This file is too big', 'A picture can have up to 4 MB, a text file up to 200 KB.'],
+      'too-many-files': ['A question takes up to 4 files', 'Remove one to add another.'],
+      'file-gone': ["An added file can't be read any more", 'Remove it, then add it again.'],
+      'no-capture': ["A screenshot can't be taken from here", 'Take one yourself, then paste it here.'],
+      'capture-failed': [
+        'macOS did not allow the screenshot',
+        'Allow screen recording for Orca in System Settings › Privacy & Security, or press ⌃⇧⌘4 and paste it here.',
+      ],
       lost: ["sideby didn't respond", 'Wait a moment, then try again.'],
       gap: [
         'Part of the answer is missing',
@@ -369,6 +421,27 @@ export const SIDE_TEXT = {
     copyFailed: '没复制成功，再试一次。',
     who: '谁来回答',
     whoTip: '选择谁来回答',
+    follow: '跟随这个会话',
+    followNote: '用这个会话正在用的模型，它换了也跟着换。',
+    following: '跟随会话',
+    pinned: '你选的',
+    pinnedNote: '对这家服务的所有会话都有效，直到你选「跟随这个会话」。',
+    pickFailed: '刚才的选择没有保存：',
+    add: '添加图片或文件',
+    addFile: '添加图片或文件',
+    addShot: '截图',
+    shooting: '在屏幕上框选一块区域，按 Esc 取消。',
+    dropHere: '松开，添加到问题里',
+    files: '已添加的文件',
+    fileReading: '正在读取 {name}',
+    fileReady: '已添加 {name}',
+    fileDrop: '去掉 {name}',
+    filePlaceholder: '就添加的内容提问',
+    blind: '{tool} 看不了图片',
+    blindBefore: '{tool} 看不到你前面问题里的图片。',
+    unseen: '这个回答没有看到：{names}',
+    cutFiles: '太长了，这个回答只看到开头部分：{names}',
+    blindText: '{tool} 看不了图片。换个账号来回答，或去掉图片。',
     otherTools: '其他服务',
     otherNote: '选下面的账号回答时，对应的公司会看到被读取的那部分会话。',
     used: '已用 {n}%',
@@ -454,6 +527,7 @@ export const SIDE_TEXT = {
       old: '这个会话停了一阵子。现在重读整段会话会消耗很多额度，所以只读最后一部分。',
       cache: '上次读取整段会话可能消耗较多额度，所以只读最后一部分。',
       failed: '上次整段读没有成功，所以只读最后一部分。',
+      other: '只有这个会话自己的账号和模型能整段读。要整段读，就选「跟随这个会话」。',
     },
     errors: {
       'quota-reached': ['{account} 的额度用完了', '换个账号就能继续问。'],
@@ -504,6 +578,19 @@ export const SIDE_TEXT = {
       'kept-too-long': ['结论太长了', '请精简到 20,000 字以内再保存。'],
       'bad-value': ['当前模型或思考强度不可用', '请为 {account} 换一个选项。'],
       'whole-failed': ['没能用整段会话来回答', '{tool} 这次没有做到，sideby 没有保留任何内容。'],
+      'no-images': ['{tool} 看不了图片', '问题还没有发出。换个账号来回答，或去掉图片。'],
+      'file-type': [
+        '不能添加这种文件',
+        '可以添加图片（PNG、JPEG、GIF、WebP）或纯文本文件。别的内容可以截图。',
+      ],
+      'file-too-big': ['这个文件太大了', '图片最多 4 MB，文本文件最多 200 KB。'],
+      'too-many-files': ['一个问题最多带 4 个文件', '先去掉一个，再加新的。'],
+      'file-gone': ['有个文件已经读不到了', '去掉它，再重新添加。'],
+      'no-capture': ['这里不能直接截图', '请自己截一张，再粘贴到这里。'],
+      'capture-failed': [
+        'macOS 没有允许截图',
+        '在「系统设置 › 隐私与安全性」里允许 Orca 录制屏幕，或按 ⌃⇧⌘4 截图后粘贴到这里。',
+      ],
       lost: ['sideby 没有响应', '请稍等一会儿，再试一次。'],
       gap: ['回答缺了一部分', '回答已经保存，只是没有全部加载出来。点“重试”会加载剩下的，不会再问一遍。'],
       any: ['没能得到回答', '稍等一下再问一次。'],
@@ -535,12 +622,6 @@ const leastUsed = (list) =>
 export const serviceOf = ({ ref, family, api, known }) =>
   known === false ? `? ${ref}` : api ? `api ${ref}` : family
 
-/** ADR-0150: who answers: what the user picked for this very service, else sideby's proposal, else nobody. */
-export function whoAnswers({ accounts = [], next, source, picked = {} } = {}) {
-  const find = (ref) => accounts.find((a) => a.ref === ref && a.canAnswer)
-  return (source && find(picked[serviceOf(source)])) ?? find(next) ?? null
-}
-
 /**
  * ADR-0150: whether what would answer `now` is what stood on the screen at the click. With nobody there, only the service
  * that sees the session already needs no look first.
@@ -552,48 +633,51 @@ export function sameAnswer(shown, now) {
   )
 }
 
-/** ADR-0150: the model and effort picked for this account, while it is still the service they were picked for. */
-const chosen = (choice, a) =>
-  choice.account === a.ref && choice.service === serviceOf(a)
-    ? { model: choice.model, effort: choice.effort }
-    : {}
 /** ADR-0150: what an account can be asked with belongs to its service too. */
 const modelsKey = (a) => `${serviceOf(a)} ${a.ref}`
 
-/** ADR-0150: the choice a request names: always the account on screen, so nobody else can answer; sideby remembers it only when the user picked it. */
-export function namedChoice({ shown, picked, choice = {}, read }) {
-  if (!shown) return {}
-  const reads = shown.read ? { read: shown.read, rememberRead: read === shown.read } : {}
-  const expect = {
-    account: shown.ref,
-    service: shown.service,
-    source: shown.source,
-    model: shown.model ?? '',
-    effort: shown.effort ?? '',
-    ...(shown.read ? { read: shown.read } : {}),
-  }
-  // WHY: ADR-0156: the session's own Account and model answer then, which is not a choice of who answers.
-  if (shown.read === 'whole' || shown.stays)
-    return {
-      ...reads,
-      account: shown.ref,
-      ...(shown.model ? { model: shown.model } : {}),
-      effort: shown.effort ?? '',
-      expect,
-      remember: false,
-    }
-  const { model, effort } = choice.account === shown.ref ? choice : {}
+/**
+ * ADR-0150, ADR-0161: how a request says who answers. sideby itself looks up whom the session or the user's choice means
+ * now; only an answer meant for one Account (`fixed`) names it. `expect` is what is on screen: when that is not what
+ * sideby finds, nothing starts. A choice is kept when it is made, so a question never makes one.
+ */
+export function namedChoice({ ref, service, source, api, pinned, fixed, model = '', effort = '', read }) {
+  const reads = read ? { read } : {}
   return {
+    ...(fixed
+      ? // WHY: an account with its own key takes no model; the one it has is only looked at.
+        { account: ref, ...(model && !api ? { model } : {}), effort: api ? '' : effort }
+      : pinned
+        ? {}
+        : { follow: true }),
     ...reads,
-    account: shown.ref,
-    ...(model ? { model } : {}),
-    // WHY: sideby looks at this once more; when what it would use is not this, nothing starts.
-    expect,
-    // WHY: '' asks with no effort at all, for a model that has none; left out, the remembered one would count.
-    ...(effort === undefined ? {} : { effort }),
-    ...(picked === shown.ref || model || effort ? {} : { remember: false }),
+    expect: { account: ref, service, source, model, effort, ...reads },
+    remember: false,
+    rememberRead: false,
   }
 }
+
+/** WHY: ADR-0161: a sideby from before it names only who is next; its own proposal is then what holds unasked. */
+export function followed(got) {
+  if (got.follow || got.pin || !got.next) return got
+  const from =
+    got.read === 'whole' && got.whole?.can ? got.whole : got.accounts.find((a) => a.ref === got.next)
+  if (!from) return got
+  return { ...got, follow: { account: from.account ?? got.next, model: from.model, effort: from.effort } }
+}
+
+/**
+ * ADR-0161: the files a paste brings, none when it is text: cells of a spreadsheet come with a picture of themselves, and a
+ * copied file comes with its name as text.
+ */
+export function pastedFiles(data) {
+  const files = [...(data?.files ?? [])]
+  const text = files.length ? data.getData('text/plain').trim() : ''
+  return !text || files.some((f) => f.name && text.includes(f.name)) ? files : []
+}
+
+/** ADR-0161: files beside words, as `sideBackIn` has quotes: what comes back goes before what was added since. */
+export const filesBack = (box, back) => [...back, ...box.filter((x) => !back.some((y) => y.id === x.id))]
 
 /**
  * ADR-0150: what a read brought, joined to what is held: a late read takes back neither a newer question nor an end.
@@ -634,6 +718,8 @@ function untilClosed(text) {
   return text.slice(0, from) + line
 }
 
+const MAC = /mac/i.test(globalThis.navigator?.platform ?? '')
+
 export function createSideView({
   el,
   svgIcon,
@@ -671,10 +757,15 @@ export function createSideView({
   let open = null
   let seq = 0
   const wait = new Set(kept().wait)
-  /** ADR-0150: by the service of the session asked about, so a choice made for one never sends another's session anywhere. */
-  const picked = { ...kept().who }
-  /** ADR-0156: how much is read, once the user chose it here: `whole` or `part`; sideby keeps the choice. */
-  let readChoice = ''
+  /**
+   * ADR-0161: by the service of the session asked about: what the user chose here and sideby has not confirmed yet. It is
+   * shown at once, and holds for every tab.
+   */
+  const picks = new Map()
+  /** WHY: ADR-0161: a read of the accounts that began before a choice was kept brings the one before it. */
+  let kepts = 0
+  /** ADR-0161: small pictures by file id, as `data:` addresses, the only ones Orca's frame shows. */
+  const thumbs = new Map()
 
   const subject = () => subjects.get(at)
   const slotOf = (id) => {
@@ -684,7 +775,7 @@ export function createSideView({
         uid: `s${++seq}`,
         draft: '',
         quotes: [],
-        choice: {},
+        files: [],
         stick: true,
         turns: new Map(),
       })
@@ -715,7 +806,6 @@ export function createSideView({
     keep({
       tabs: Object.fromEntries(Object.entries(tabs).slice(-MAX_KEPT_SESSIONS)),
       wait: [...wait],
-      who: { ...picked },
     })
   }
   function tellBadge() {
@@ -784,14 +874,58 @@ export function createSideView({
   })
   const go = el('button', { class: 'c-go', type: 'button', onclick: () => (busyHere() ? stop() : submit()) })
   const vendor = el('p', { class: 'c-note c-vendor', hidden: true })
+  const vendorBox = el('div', { class: 'c-vendor-box' }, vendor)
   const giveBox = el('div', { class: 'c-give-box' })
   const quoteBox = el('div', { class: 'c-quotes' })
+  const sayBox = el('div', { class: 'c-say' })
+  const fileBox = el('div', { class: 'c-files' })
+  const chooser = el('input', {
+    type: 'file',
+    multiple: true,
+    hidden: true,
+    tabindex: '-1',
+    'aria-hidden': 'true',
+    onchange: () => {
+      const files = [...chooser.files]
+      // WHY: the same file chosen again after it was removed must count as a change.
+      chooser.value = ''
+      const s = homeOf(chooseFor)
+      if (s) addFiles(s, files)
+    },
+  })
+  /** ADR-0161: the draft the open file dialog was asked for, whatever is in front when it closes. */
+  let chooseFor = null
+  const chooseFiles = () => {
+    chooseFor = current()
+    chooser.click()
+  }
+  const plus = el(
+    'button',
+    {
+      class: 'c-plus',
+      type: 'button',
+      title: t.add,
+      'aria-label': t.add,
+      onclick: () => (MAC ? togglePop('add', openAdd) : chooseFiles()),
+      ...(MAC ? { 'aria-haspopup': 'dialog', 'aria-expanded': 'false' } : {}),
+    },
+    icon('plus', 14),
+  )
   const composer = el(
     'div',
     { class: 'c-composer' },
     giveBox,
-    vendor,
-    el('div', { class: 'c-box' }, quoteBox, input, el('div', { class: 'c-tools' }, who, go)),
+    vendorBox,
+    sayBox,
+    el(
+      'div',
+      { class: 'c-box' },
+      quoteBox,
+      fileBox,
+      input,
+      el('div', { class: 'c-tools' }, el('div', { class: 'c-tools-in' }, plus, who), go),
+    ),
+    chooser,
   )
   const foot = el('div', { class: 'c-foot' }, composer)
   const pop = el('div', { class: 'popover c-pop', hidden: true })
@@ -805,7 +939,19 @@ export function createSideView({
     el('div', { class: 'c-stage' }, thread, newest),
     foot,
   )
-  const node = el('section', { class: 'sb-side', hidden: true, 'aria-label': t.tab }, rail, main, live)
+  const dropBox = el(
+    'div',
+    { class: 'c-drop', 'aria-hidden': 'true' },
+    el('span', null, icon('image', 16), t.dropHere),
+  )
+  const node = el(
+    'section',
+    { class: 'sb-side', hidden: true, 'aria-label': t.tab },
+    rail,
+    main,
+    dropBox,
+    live,
+  )
 
   const busyHere = () => {
     const s = current()
@@ -1155,8 +1301,13 @@ export function createSideView({
     )
   }
 
-  const sayAll = ({ code, error }) =>
-    t.errors[code]?.filter(Boolean).join(t.fullStop) ?? (error || t.errors.lost.join(t.fullStop))
+  const sayAll = ({ code, error }, ref = '') =>
+    t.errors[code]
+      ? fill(t.errors[code].filter(Boolean).join(t.fullStop), {
+          account: labelOf(ref),
+          tool: familyName(familyOf(ref)),
+        })
+      : error || t.errors.lost.join(t.fullStop)
 
   /** ADR-0150: what can be done about a problem: only what can work now, the cure first. */
   function cures(s, err) {
@@ -1168,7 +1319,7 @@ export function createSideView({
       again: () => [
         err.load ? t.retry : err.kind === 'other-company' ? t.askAnyway : t.again,
         () => {
-          if (!err.load) return void send(s.id, err)
+          if (!err.load) return void retry(s, err)
           misses.delete(s.id)
           void load(s.id)
         },
@@ -1176,14 +1327,20 @@ export function createSideView({
       swap: () =>
         spare && [
           fill(t.swap, { account: spare.label }),
-          () => {
-            pickAccount(s, spare.ref)
-            void send(s.id, err)
-          },
+          // WHY: ADR-0161: a way out of one failure is not a choice for every later question.
+          () => void retry(s, err, { ref: spare.ref, service: serviceOf(spare) }),
         ],
       other: () => able.some((a) => a !== spare || err.kind === 'any') && [t.other, () => openWho()],
       model: () => [t.pickModel, () => openWho()],
-      fresh: () => [t.askNew, () => fresh(err, true)],
+      fresh: () => [
+        t.askNew,
+        () =>
+          fresh(
+            s.error?.back && sameAsk(err, s.error) && s.draft.trim() ? inBox(s) : stillIn(s, err),
+            true,
+            s,
+          ),
+      ],
       close: () => [t.closeThis, () => close(s.id)],
       edit: () => [t.edit, () => input.focus({ preventScroll: true })],
       session: () => [
@@ -1193,11 +1350,11 @@ export function createSideView({
       part: () => [
         t.askPart,
         () => {
-          // WHY: ADR-0156: what the button below says goes: who failed, or whom the user chose since. When who failed
-          // cannot answer now, someone picked earlier may be of a company that has not seen the session yet.
-          const stay = failedIn(s)
-          if (stay && answerer(s)?.ref !== stay.account) return openWho()
-          void send(s.id, err)
+          // WHY: ADR-0156: what the button below says goes. Someone else than who failed may be of a company that has not
+          // seen the session yet, so the user looks first.
+          const failed = failedIn(s)
+          if (failed && answerer(s)?.ref !== failed.account) return openWho()
+          void retry(s, err)
         },
       ],
       copy: () => [
@@ -1245,7 +1402,13 @@ export function createSideView({
           list.map((x, i) =>
             el(
               'button',
-              { class: `btn btn-sm${i ? '' : ' btn-primary'}`, key: x.name, type: 'button', onclick: x.run },
+              {
+                class: `btn btn-sm${i ? '' : ' btn-primary'}`,
+                key: x.name,
+                type: 'button',
+                disabled: held(s) && !err.load && ['again', 'swap', 'part', 'fresh'].includes(x.name),
+                onclick: x.run,
+              },
               x.label,
             ),
           ),
@@ -1276,11 +1439,24 @@ export function createSideView({
   function putTurn(s, v, turn, isLast) {
     const phase = turn.sending ? 'reading' : sidePhase(turn, Date.now())
     const growing = phase === 'reading' || phase === 'slow' || phase === 'streaming'
-    const asks = JSON.stringify([turn.question, turn.quotes])
+    const files = turn.files ?? []
+    const asks = JSON.stringify([turn.question, turn.quotes, files.map((x) => x.id)])
     if (v.asks !== asks) {
       v.asks = asks
       const quoted = (turn.quotes ?? []).map((x) => el('div', { class: 'c-quoted', title: x }, x))
-      v.q.replaceChildren(...quoted, turn.question.trim())
+      v.q.replaceChildren(
+        ...quoted,
+        ...(files.length
+          ? [
+              el(
+                'div',
+                { class: 'c-sent' },
+                files.map((x) => sentFile(x, s)),
+              ),
+            ]
+          : []),
+        turn.question.trim(),
+      )
     }
     v.node.classList.toggle('growing', growing)
     const from = accountOf(turn.account)
@@ -1320,6 +1496,14 @@ export function createSideView({
           turn.answer &&
           turn.read &&
           el('div', { class: 'c-note', key: 'from' }, turn.read === 'whole' ? t.fromWhole : t.fromPart),
+        !growing &&
+          turn.answer &&
+          turn.unseen?.length > 0 &&
+          el('div', { class: 'c-note', key: 'unseen' }, fill(t.unseen, { names: turn.unseen.join(', ') })),
+        !growing &&
+          turn.answer &&
+          turn.cut?.length > 0 &&
+          el('div', { class: 'c-note', key: 'cut' }, fill(t.cutFiles, { names: turn.cut.join(', ') })),
         phase === 'stopped' && el('div', { class: 'c-note', key: 'stopped' }, t.stopped),
         phase === 'failed' &&
           (isLast || turn.answer) &&
@@ -1330,6 +1514,7 @@ export function createSideView({
             url: turn.error?.url,
             question: turn.question,
             quotes: turn.quotes,
+            files: turn.files,
             account: turn.account,
             accountLabel: turn.accountLabel,
             turn,
@@ -1342,7 +1527,7 @@ export function createSideView({
             copy,
             phase === 'stopped' &&
               isLast &&
-              textButton(t.again, () => void send(s.id, turn), { key: 'again' }),
+              textButton(t.again, () => void retry(s, turn), { key: 'again', disabled: held(s) }),
             phase === 'done' &&
               textButton(t.give, () => void openGive(s, turn), {
                 key: 'give',
@@ -1357,6 +1542,11 @@ export function createSideView({
     )
   }
 
+  const boxEmpty = (s) => !s.draft.trim() && !s.quotes.length && !s.files.length && !s.shooting
+  /** WHY: an example is a whole question of its own; beside words or files it could only replace or leave them out. */
+  function drawExamples(s) {
+    for (const b of s.empty?.querySelectorAll('.c-example') ?? []) b.disabled = !boxEmpty(s)
+  }
   const emptyWords = () => (stateOf(subject().session).tone === 'working' ? t.emptyText : t.emptyIdle)
   function empty() {
     return el(
@@ -1374,7 +1564,9 @@ export function createSideView({
               class: 'c-example',
               key: q,
               type: 'button',
-              onclick: () => void send(subject().on, { question: q }),
+              onclick: () => {
+                if (boxEmpty(current())) void send(current().id, { question: q })
+              },
             },
             q,
           ),
@@ -1462,6 +1654,7 @@ export function createSideView({
     const reads = !list.length && !s.error && !isDraft(s.id) && !chat?.turns
     if (!list.length && !s.error && !reads) {
       s.empty ??= empty()
+      drawExamples(s)
       s.empty.querySelector('.c-empty-text').textContent = emptyWords()
       nodes.push(s.empty)
     }
@@ -1528,61 +1721,114 @@ export function createSideView({
     }
     return undefined
   }
-  const proposal = (session = subject().session) => ({ ...answerers.get(whosKey(session)), picked })
-  const failedIn = (s) => sideFailed(chats.get(s.id)?.turns, s.chose)
-  /** ADR-0150: the one place that says who answers: the button shows it, and a click sends it. */
-  function answerer(s, session = subject()?.session) {
-    const failed = failedIn(s)
-    const a = session && whoAnswers(proposal(session))
+  /** WHY: ADR-0156: a choice on its way is shown in place of who failed, and only one that was saved ends that for good. */
+  const lockOf = (s) => sideFailed(chats.get(s.id)?.turns, s.chose) ?? s.after ?? null
+  const failedIn = (s) => (s.choosing?.size ? null : lockOf(s))
+  /** WHY: a draft can move while a choice is on its way: when that is not saved, it stays with who failed there too. */
+  function heir(s, to, after = lockOf(s)) {
+    to.after = after
+    to.choosing = new Set(s.choosing)
+    for (const x of to.choosing) x.add(to)
+  }
+  const settled = (s, turn) => Object.assign(s, { chose: turn, after: null })
+  const sourceOf = (session) => {
     const got = session && answerers.get(whosKey(session))
-    // WHY: sideby itself counts who was picked before, so `read` says what holds until the user chooses here.
-    const whole =
-      got?.whole && sideRead(got, failed ? 'part' : readChoice, false) === 'whole' ? got.whole : null
-    const its = whole && got.accounts.find((x) => x.ref === whole.account)
-    if (its)
-      return {
-        ...its,
-        model: whole.model,
-        effort: whole.effort,
-        service: serviceOf(its),
-        source: serviceOf(got.source),
-        read: 'whole',
-      }
-    // WHY: ADR-0156: when the whole conversation was wanted and cannot be read now, the session's own account goes on
-    // from the last part, and nobody who was picked for something else takes over unasked.
-    const why = readChoice === 'whole' && !whole && got?.whole?.why
-    const stay = session && (failed ?? (why && !['tool', 'api', 'account'].includes(why) ? got.whole : null))
-    const own = stay && got?.accounts?.find((x) => x.canAnswer && x.ref === stay.account)
-    if (own)
-      return {
-        ...own,
-        model: stay.model || own.model,
-        effort: stay.effort || own.effort,
-        service: serviceOf(own),
-        source: serviceOf(got.source),
-        read: 'part',
-        stays: true,
-      }
-    if (!a) return null
-    const mine = chosen(s.choice, a)
+    return got && serviceOf(got.source)
+  }
+  /**
+   * ADR-0150, ADR-0161: the one place that says who answers: the button shows it, and a click sends it. `only`: an Account
+   * of the same service that a button named for this one question: that one or nobody. After a whole answer that failed it
+   * is who failed, with the same model, until the user chooses.
+   */
+  function answerer(s, session = subject()?.session, only = null) {
+    const failed = only ? null : failedIn(s)
+    const now = wanted(session, only ? { pin: { account: only.ref }, read: 'part' } : {}, failed)
+    if (!now || (only && (now.ref !== only.ref || now.service !== only.service))) return null
+    return only ? { ...now, fixed: true } : now
+  }
+  /** ADR-0161: who answers by what the user set, before any failure. */
+  function wanted(session, mine = {}, failed = null) {
+    const got = session && answerers.get(whosKey(session))
+    const next = got && sideNext(got, { ...picks.get(sourceOf(session))?.want, ...mine }, failed ?? undefined)
+    if (!next) return null
+    const { a, pinned, fixed, model, effort, read } = next
     return {
       ...a,
-      model: mine.model ?? a.model,
-      effort: mine.effort ?? a.effort,
+      pinned,
+      fixed,
+      model,
+      effort,
       service: serviceOf(a),
       source: serviceOf(got.source),
-      ...(got.whole ? { read: 'part' } : {}),
+      ...(got.whole ? { read } : {}),
     }
   }
-  /** ADR-0150: a choice of an account holds for the sessions of this Family only, and stays. */
-  function pickAccount(s, ref) {
-    picked[serviceOf(answerers.get(whosKey(subject().session)).source)] = ref
-    s.choice = {}
-    s.chose = lastTurn(s.id)?.id
-    // WHY: ADR-0156: only the excerpt can be answered by whom the user picks.
-    if (answerers.get(whosKey(subject().session)).whole) readChoice = 'part'
-    remember()
+  /**
+   * ADR-0161: a choice is sent to sideby when it is made, one after the other; `next` is `{ account, model?, effort? }`,
+   * `{ follow: true }` or `{ read }`. When the last one is through, what sideby says counts again.
+   */
+  function choose(next) {
+    const s = current()
+    const { session } = subject()
+    const service = sourceOf(session)
+    const pick = picks.get(service) ?? { want: {}, left: 0, done: Promise.resolve() }
+    picks.set(service, pick)
+    Object.assign(pick.want, next.read ? { read: next.read } : { pin: next.follow ? null : next })
+    pick.left++
+    const by = new Set([s])
+    s.choosing = new Set(s.choosing).add(by)
+    const last = lastTurn(s.id)?.id
+    pick.done = pick.done.then(() => keepPick(s, by, session, service, next, last))
+    listing = false
+    const a = answerer(s)
+    if (a) void readModels(a)
+    drawWho()
+    drawComposer()
+    drawThread()
   }
+  /** WHY: ADR-0156: a click on what holds already is the look a question waited for after a whole answer failed. */
+  function stay() {
+    const s = current()
+    // WHY: one still on its way may not be saved.
+    const going = picks.get(sourceOf(subject().session))?.want.pin
+    if (going) return choose(going)
+    settled(s, lastTurn(s.id)?.id)
+    drawWho()
+    drawComposer()
+    drawThread()
+  }
+  async function keepPick(s, by, session, service, next, last) {
+    const pick = picks.get(service)
+    const got = await ask('choose', { for: session.account, ...next })
+    kepts++
+    const about = `${service} ${next.read ? 'read' : 'pin'}`
+    if (!got.ok) {
+      const text = `${t.pickFailed}${sayWhy(got, next.account ?? session.account)}`
+      s.pickError = { about, text }
+    } else {
+      for (const x of by) x.after = null
+      settled(s, last)
+      for (const x of slots.values()) if (x.pickError?.about === about) x.pickError = null
+      // WHY: the choice holds for every session of the service, also for those whose accounts were read before it.
+      for (const [key, held] of answerers)
+        if (serviceOf(held.source) === service)
+          answerers.set(key, {
+            ...held,
+            pin: got.pin,
+            read: got.read ?? (held.whole?.can ? 'whole' : 'part'),
+          })
+    }
+    if (pick.left === 1) await readAnswerers(session)
+    if (!--pick.left) picks.delete(service)
+    for (const x of by) x.choosing.delete(by)
+    if (!shown) return
+    drawComposer()
+    drawThread()
+    if (open?.kind === 'who') drawWho()
+  }
+  /** ADR-0161: a problem beside the box in one line; a sideby that is too old is named with what to run. */
+  const sayWhy = (got, ref) =>
+    got.code === 'old' ? `${t.oldTitle}${t.fullStop}${t.oldText} ${FIX.old}` : sayAll(got, ref)
 
   // ADR-0155: what a session should know. The user saves it here and gives the session one line; sideby sends nothing.
   /**
@@ -1876,13 +2122,17 @@ export function createSideView({
 
   // ADR-0150, §3.64 item 19: asking from selected text.
   /** ADR-0150: a question and what it quotes go side by side all the way, so words that look like a quote stay words. */
-  const inBox = (s) => ({ question: s.draft, quotes: s.quotes.map((x) => x.text) })
+  const inBox = (s) => ({ question: s.draft, quotes: s.quotes.map((x) => x.text), files: s.files })
   const sameAsk = (a, b) =>
     a.question.trim() === b.question.trim() &&
-    JSON.stringify(a.quotes ?? []) === JSON.stringify(b.quotes ?? [])
-  const draftOf = ({ question, quotes = [] }) => ({
+    JSON.stringify(a.quotes ?? []) === JSON.stringify(b.quotes ?? []) &&
+    filesOf(a).join() === filesOf(b).join()
+  /** WHY: a file on its way has no id of sideby's yet, and must not look like none. */
+  const filesOf = ({ files }) => (files ?? []).map((x) => x.id ?? x.key)
+  const draftOf = ({ question, quotes = [], files = [] }) => ({
     draft: question,
     quotes: quotes.map((x) => ({ text: x, cut: false, range: null })),
+    files: files.map((x) => ({ ...x, key: x.key ?? x.id })),
     full: false,
   })
   function quoteIn(s, x) {
@@ -2007,60 +2257,420 @@ export function createSideView({
     })
   }
 
+  // ADR-0161: files beside the question. One belongs to the draft it was added to, wherever that draft goes.
+  const isPicture = (x) => /^image\//.test(x.type ?? '')
+  /** WHY: ADR-0161: the slot a draft is in now; none once it is gone, so what was started there goes nowhere else. */
+  const homeOf = (s) => {
+    let at = s
+    while (at?.movedTo) at = at.movedTo
+    return [...slots.values()].includes(at) ? at : null
+  }
+  /** ADR-0161: nothing is asked while a file of the draft is still on its way. */
+  const held = (s) => waits(s) || Boolean(s.shooting)
+  const holderOf = (x) => [...slots.values()].find((s) => s.files.includes(x))
+  /** WHY: only what sideby read out of the bytes says what a file is; until then it has no type here. */
+  const blind = (s, a) => a?.images === false && s.files.some(isPicture)
+  /** ADR-0161: whether earlier questions, which go along with the next one, have pictures this account cannot see. */
+  const blindBefore = (s, a) =>
+    a?.images === false &&
+    (chats.get(s.id)?.turns ?? []).some((x) => x.status === 'done' && x.files?.some(isPicture))
+  const waits = (s) => s.files.some((x) => x.busy)
+  const placesIn = (s) => MAX_FILES - s.files.length
+
+  function addFiles(s, list) {
+    if (!list.length) return
+    const places = Math.max(0, placesIn(s))
+    s.fileError = list.length > places ? { code: 'too-many-files' } : null
+    const added = list.slice(0, places).map((file) => ({
+      key: `f${++seq}`,
+      name: file.name || 'image.png',
+      type: '',
+      part: 0,
+      busy: true,
+    }))
+    s.files = [...s.files, ...added]
+    drawComposer()
+    if (current() === s) input.focus({ preventScroll: true })
+    for (const [i, x] of added.entries()) void readFile(x, list[i])
+  }
+  const pieces = []
+  /** WHY: Orca refuses what a panel sends after 120 messages in 10 s (seen in 1.4.323), so a big file leaves room for the rest. */
+  async function room() {
+    for (;;) {
+      const now = Date.now()
+      while (pieces[0] <= now - PIECES_MS) pieces.shift()
+      if (pieces.length < MAX_PIECES) return pieces.push(now)
+      await new Promise((r) => setTimeout(r, pieces[0] + PIECES_MS - now))
+    }
+  }
+  async function readFile(x, file) {
+    const send = async (piece) => {
+      await room()
+      if (x.gone && !piece.drop) {
+        if (piece.id) void ask('attach', { id: piece.id, drop: true })
+        throw new Error('gone')
+      }
+      const got = await ask('attach', piece)
+      // WHY: `sideUpload` goes on until something is thrown.
+      if (!got.ok) throw Object.assign(new Error(got.code), { got })
+      return got
+    }
+    try {
+      const { blob, thumb } = await sideShrink(file).catch(() => ({ blob: file, thumb: '' }))
+      if (x.gone) return
+      x.thumb = thumb
+      drawFiles()
+      if (blob.size > MAX_FILE_BYTES)
+        throw Object.assign(new Error('too big'), { got: { code: 'file-too-big' } })
+      const got = await sideUpload(
+        blob,
+        x.name,
+        send,
+        (part) => {
+          x.part = part
+          drawPart(x)
+        },
+        () => Boolean(x.gone),
+      )
+      if (x.gone || !got) return
+      Object.assign(x, got, { busy: false })
+      if (x.thumb) thumbs.set(x.id, x.thumb)
+      else if (isPicture(x)) loadThumb(x, '')
+      live.textContent = fill(t.fileReady, { name: x.name })
+    } catch (err) {
+      if (x.gone) return
+      const s = holderOf(x)
+      if (!s) return
+      s.files = s.files.filter((y) => y !== x)
+      // WHY: a folder, or a file that went away, cannot be read at all; that has no code of sideby's.
+      s.fileError = { name: x.name, ...(err.got ?? { code: 'file-gone' }) }
+    }
+    drawComposer()
+  }
+  function dropFile(s, x) {
+    x.gone = true
+    s.files = s.files.filter((y) => y !== x)
+    s.fileError = null
+    if (!x.id || x.busy) return
+    s.out = [...(s.out ?? []), x.id]
+    // WHY: a question asked again in a new tab stands in both with the same files.
+    const used = [...slots.values()].some((o) => {
+      const mine = [o.sending, ...(o === s ? [] : [{ files: o.files }, o.error && stillIn(o, o.error)])]
+      return mine.some((y) => y?.files?.some((z) => z.id === x.id))
+    })
+    if (!used) void ask('attach', { id: x.id, drop: true })
+  }
+  async function shoot() {
+    const s = current()
+    closePop()
+    if (!s || s.shooting) return
+    if (placesIn(s) < 1) {
+      s.fileError = { code: 'too-many-files' }
+      return drawComposer()
+    }
+    s.fileError = null
+    s.shooting = true
+    live.textContent = t.shooting
+    drawComposer()
+    const got = await ask('capture', {}, CAPTURE_MS)
+    const to = homeOf(s)
+    for (const x of [s, to]) if (x) x.shooting = false
+    const taken = got.file && to && placesIn(to) > 0
+    if (got.file && !taken) void ask('attach', { id: got.file.id, drop: true })
+    live.textContent = taken ? fill(t.fileReady, { name: got.file.name }) : ''
+    if (!to) return
+    if (!got.ok) to.fileError = got
+    else if (taken) {
+      to.files = [...to.files, { ...got.file, key: got.file.id }]
+      loadThumb(got.file, '')
+    } else if (got.file) to.fileError = { code: 'too-many-files' }
+    drawComposer()
+    if (current() === to) input.focus({ preventScroll: true })
+  }
+
+  /** ADR-0161: one picture at a time is read back from sideby, only once it is in sight; it shows by its name until then. */
+  let thumbing = Promise.resolve()
+  const asked = new Set()
+  function loadThumb(x, chat) {
+    if (thumbs.has(x.id) || asked.has(x.id)) return
+    asked.add(x.id)
+    thumbing = thumbing.then(async () => {
+      const parts = []
+      for (let at = 0, size = 1; at < size; ) {
+        await room()
+        const got = await ask('file', { id: x.id, at, ...(chat ? { chat } : {}) })
+        if (!got.ok || !got.data) return void asked.delete(x.id)
+        const bytes = Uint8Array.from(atob(got.data), (c) => c.charCodeAt(0))
+        parts.push(bytes)
+        at += bytes.length
+        size = got.size
+      }
+      const { thumb } = await sideShrink(new Blob(parts, { type: x.type })).catch(() => ({ thumb: '' }))
+      if (!thumb) return
+      thumbs.set(x.id, thumb)
+      for (const img of node.querySelectorAll(`[data-file="${x.id}"]`)) img.replaceChildren(face(x))
+      drawFiles()
+    })
+  }
+  const inSight =
+    typeof IntersectionObserver === 'function'
+      ? new IntersectionObserver((all) => {
+          for (const { isIntersecting, target } of all) {
+            if (!isIntersecting) continue
+            inSight.unobserve(target)
+            target._load()
+          }
+        })
+      : null
+  const thumbOf = (x) => x.thumb || thumbs.get(x.id)
+  function face(x) {
+    const src = thumbOf(x)
+    return src
+      ? el('img', { class: 'c-file-img', key: 'img', src, alt: x.name, draggable: 'false' })
+      : el(
+          'span',
+          { class: 'c-file-name', key: 'name' },
+          icon(isPicture(x) ? 'image' : 'file', 13),
+          el('span', null, x.name),
+        )
+  }
+  /** ADR-0161: a file of a question that was sent. */
+  function sentFile(x, s) {
+    const box = el('span', { class: 'c-file', 'data-file': x.id, title: x.name }, face(x))
+    if (isPicture(x) && !thumbOf(x)) {
+      box._load = () => loadThumb(x, isDraft(s.id) ? '' : s.id)
+      if (inSight) inSight.observe(box)
+      else box._load()
+    }
+    return box
+  }
+  const fileChip = (s, x, i) =>
+    el(
+      'div',
+      { class: `c-file own${x.busy ? ' busy' : ''}`, key: x.key, role: 'listitem', title: x.name },
+      face(x),
+      x.busy &&
+        el(
+          'span',
+          {
+            class: 'c-file-part',
+            key: 'part',
+            'data-part': x.key,
+            role: 'progressbar',
+            'aria-label': fill(t.fileReading, { name: x.name }),
+          },
+          el('span', { style: `width:${Math.round(x.part * 100)}%` }),
+        ),
+      el(
+        'button',
+        {
+          class: 'c-file-x',
+          key: 'x',
+          type: 'button',
+          title: fill(t.fileDrop, { name: x.name }),
+          'aria-label': fill(t.fileDrop, { name: x.name }),
+          onclick: () => {
+            dropFile(s, x)
+            drawComposer()
+            ;(fileBox.querySelectorAll('.c-file-x')[i] ?? input).focus({ preventScroll: true })
+          },
+        },
+        icon('clear', 10),
+      ),
+    )
+  /** WHY: 90 pieces of a big file change one bar, not the row. */
+  function drawPart(x) {
+    const bar = fileBox.querySelector(`[data-part="${x.key}"]`)
+    if (!bar) return
+    bar.setAttribute('aria-valuenow', String(Math.round(x.part * 100)))
+    bar.firstChild.style.width = `${Math.round(x.part * 100)}%`
+  }
+  function drawFiles() {
+    const s = current()
+    if (!s) return
+    const { fileError: bad } = s
+    const key = JSON.stringify([s.uid, s.files.map((x) => [x.key, x.type, x.busy, Boolean(thumbOf(x))]), bad])
+    if (fileBox._key === key) return
+    const moves = fileBox._of === s
+    fileBox._key = key
+    fileBox._of = s
+    const said = bad && `${bad.name ? `${bad.name}: ` : ''}${sayWhy(bad)}`
+    const next = el(
+      'div',
+      { class: 'c-files' },
+      s.files.length > 0 &&
+        el(
+          'div',
+          { class: 'c-file-row', key: 'row', role: 'list', 'aria-label': t.files },
+          s.files.map((x, i) => fileChip(s, x, i)),
+        ),
+      said && el('p', { class: 'c-note warn', key: 'bad', role: 'alert' }, said),
+    )
+    const chips = () => [...fileBox.querySelectorAll('.c-file')]
+    const was = new Map(moves && !calm() ? chips().map((x) => [x._key, x.offsetLeft]) : [])
+    grow(fileBox, moves, () => (moves ? morph(fileBox, next) : fileBox.replaceChildren(...next.childNodes)))
+    for (const x of chips()) {
+      const by = (was.get(x._key) ?? x.offsetLeft) - x.offsetLeft
+      if (by)
+        x.animate([{ translate: `${by}px 0` }, { translate: '0 0' }], {
+          duration: MOVE_MS,
+          easing: 'ease-out',
+        })
+    }
+  }
+  /** ADR-0161: what stands in the way of the next question, above the box: a choice not kept, a picture nobody would see. */
+  function drawSay(s, a) {
+    const cannot = blind(s, a) ? fill(t.blindText, { tool: familyName(a.family) }) : ''
+    const before = !cannot && blindBefore(s, a) ? fill(t.blindBefore, { tool: familyName(a.family) }) : ''
+    const key = JSON.stringify([s.uid, s.pickError?.text, cannot, before])
+    if (sayBox._key === key) return
+    const moves = sayBox._of === s
+    sayBox._key = key
+    sayBox._of = s
+    const rows = [
+      s.pickError && el('p', { class: 'c-note warn', role: 'alert' }, s.pickError.text),
+      cannot &&
+        el(
+          'div',
+          { class: 'c-blind', role: 'alert' },
+          el('span', null, cannot),
+          el(
+            'button',
+            { class: 'btn btn-sm', type: 'button', 'aria-haspopup': 'dialog', onclick: () => openWho() },
+            t.other,
+          ),
+        ),
+      before && el('p', { class: 'c-note', role: 'status' }, before),
+    ].filter(Boolean)
+    grow(sayBox, moves, () => sayBox.replaceChildren(...rows))
+  }
+
+  const canTake = () => shown && Boolean(current()) && !trouble
+  // WHY: on the document: after a click beside the box nothing in this view has the focus, and the paste goes to the page.
+  document.addEventListener('paste', (ev) => {
+    if (!canTake() || (ev.target !== document.body && !node.contains(ev.target))) return
+    const files = pastedFiles(ev.clipboardData)
+    if (!files.length) return
+    ev.preventDefault()
+    addFiles(current(), files)
+  })
+  const brings = (ev) => [...(ev.dataTransfer?.types ?? [])].includes('Files')
+  const dropping = (on) => node.classList.toggle('dropping', on)
+  // WHY: a file dropped on a page that does not take it opens there in place of the panel.
+  for (const type of ['dragenter', 'dragover'])
+    node.addEventListener(type, (ev) => {
+      if (!brings(ev)) return
+      ev.preventDefault()
+      ev.dataTransfer.dropEffect = canTake() ? 'copy' : 'none'
+      dropping(canTake())
+    })
+  node.addEventListener('dragleave', (ev) => {
+    if (!node.contains(ev.relatedTarget)) dropping(false)
+  })
+  node.addEventListener('drop', (ev) => {
+    dropping(false)
+    if (!brings(ev)) return
+    ev.preventDefault()
+    if (canTake()) addFiles(current(), [...ev.dataTransfer.files])
+  })
+  function openAdd() {
+    const item = (name, label, onclick, disabled = false) =>
+      el(
+        'button',
+        { class: 'c-item', type: 'button', disabled, onclick },
+        icon(name, 14),
+        el('span', { class: 'c-item-title' }, label),
+      )
+    const rows = [
+      item('image', t.addFile, () => {
+        closePop()
+        chooseFiles()
+      }),
+      item('camera', t.addShot, () => void shoot(), Boolean(current().shooting)),
+    ]
+    openPop('add', rows, t.add, true)
+    plus.setAttribute('aria-expanded', 'true')
+    rows[0].focus({ preventScroll: true })
+  }
+
   function drawComposer() {
     const s = current()
     foot.hidden = !s || Boolean(trouble)
     if (foot.hidden) return
     drawGive()
     drawQuotes(s)
+    drawFiles()
+    drawExamples(s)
     if (input._of !== s) {
       input._of = s
       input.value = s.draft
     } else if (input.value !== s.draft) input.value = s.draft
-    const hint = s.quotes.length
-      ? t.quotePlaceholder
-      : lastTurn(s.id) || s.sending
-        ? t.followPlaceholder
-        : t.placeholder
+    const hint = s.files.length
+      ? t.filePlaceholder
+      : s.quotes.length
+        ? t.quotePlaceholder
+        : lastTurn(s.id) || s.sending
+          ? t.followPlaceholder
+          : t.placeholder
     if (input.placeholder !== hint) input.placeholder = hint
     const a = answerer(s)
     const got = answerers.get(whosKey(subject().session))
     const nobody = !a && Boolean(got)
+    drawSay(s, a)
+    plus.classList.toggle('busy', Boolean(s.shooting))
+    // WHY: the buttons that ask again stand in the thread and wait for the files too.
+    if (Boolean(s.waited) !== held(s)) {
+      s.waited = held(s)
+      drawThread()
+    }
+    if (MAC) plus.setAttribute('aria-expanded', String(open?.kind === 'add'))
     const next = el(
       'button',
       {
         class: `c-who${nobody ? ' warn' : ''}`,
         type: 'button',
-        title: t.whoTip,
+        title: a
+          ? [
+              t.whoTip,
+              `${a.label} · ${sayModel(a)}`,
+              a.read && (a.read === 'whole' ? t.fromWhole : t.fromPart),
+            ]
+              .filter(Boolean)
+              .join('\n')
+          : t.whoTip,
         'aria-haspopup': 'dialog',
       },
       a && familyBadge(a.family, a.ref),
       el('span', { class: 'c-who-name' }, a?.label ?? (nobody ? t.who : '')),
+      // WHY: beside the tool's own mark the vendor's name only takes the room the version needs.
+      a && el('span', { class: 'c-who-model' }, sayModel({ ...a, model: a.model.replace(/^claude-/, '') })),
+      // WHY: who failed goes on for one question, which is neither of the two.
       a &&
-        el(
-          'span',
-          { class: 'c-who-model' },
-          a.read === 'whole'
-            ? t.readWhole
-            : [a.model, a.effort && (t[a.effort] ?? a.effort)].filter(Boolean).join(' · '),
-        ),
+        !a.fixed &&
+        el('span', { class: `c-who-mode${a.pinned ? ' pinned' : ''}` }, a.pinned ? t.pinned : t.following),
       el('span', { class: 'c-chev', 'aria-hidden': 'true' }, icon('chevDown', 11)),
     )
     next._on = who._on
     morph(who, next)
     const away = a && a.service !== a.source
-    vendor.hidden = !away
-    if (away)
-      vendor.textContent = fill(a.api ? t.otherApi : t.otherUsed, {
-        tool: familyName(a.family),
-        account: a.label,
+    const warns = away
+      ? fill(a.api ? t.otherApi : t.otherUsed, { tool: familyName(a.family), account: a.label })
+      : ''
+    if (vendorBox._of !== s || vendorBox._key !== warns) {
+      const moves = vendorBox._of === s
+      vendorBox._of = s
+      vendorBox._key = warns
+      grow(vendorBox, moves, () => {
+        vendor.hidden = !away
+        vendor.textContent = warns
       })
+    }
     who.setAttribute('aria-expanded', String(open?.kind === 'who'))
     const busy = busyHere()
     const word = busy ? (stoppingNow(s) ? t.stopping : t.stop) : t.send
     // WHY: the card says what to do and asks again; the arrow could only show the same card again.
     const stuck = nobody && ['no-accounts', 'none-signed-in'].includes(s.error?.code)
-    go.disabled = busy ? stoppingNow(s) : stuck || !s.draft.trim()
+    go.disabled = busy ? stoppingNow(s) : stuck || !canSend(s, a)
     if (go._word !== word) {
       go._word = word
       go.title = word
@@ -2070,46 +2680,71 @@ export function createSideView({
     }
   }
 
+  const sayModel = ({ model, effort }) =>
+    [model || t.modelDefault, effort && (t[effort] ?? effort)].filter(Boolean).join(' · ')
+  const canSend = (s, a = answerer(s)) => Boolean(s.draft.trim()) && !held(s) && !blind(s, a)
   function submit() {
     const s = current()
-    if (s && !busyHere() && s.draft.trim()) void send(s.id, inBox(s))
+    if (s && !busyHere() && canSend(s)) void send(s.id, inBox(s))
   }
 
+  /**
+   * ADR-0161: asks again. A question that came back to the box is asked as the box says it now; a file the user took out is
+   * never sent again, whichever card still names it.
+   */
+  function retry(s, asks, only) {
+    if (s.error?.back && sameAsk(asks, s.error)) {
+      if (!s.draft.trim()) s.draft = asks.question
+      return send(s.id, inBox(s), only)
+    }
+    return send(s.id, stillIn(s, asks), only)
+  }
+  const stillIn = (s, asks) => ({ ...asks, files: (asks.files ?? []).filter((x) => !s.out?.includes(x.id)) })
   /** ADR-0150: every question goes through here: typed, an example, asked again, a follow-up, to another account. */
-  async function send(id, asks) {
+  async function send(id, asks, only = null) {
     const s = slotOf(id)
     const question = asks.question.trim()
     const quotes = asks.quotes ?? []
+    const files = asks.files ?? []
     const sub = [...subjects.values()].find((x) => x.tabs.includes(id))
-    if (!question || !sub || s.sending || answering(id)) return
+    if (!question || !sub || s.sending || answering(id) || held(s)) return
     const { session } = sub
-    const choice = { ...s.choice }
     // WHY: this is the account the user sees when they send, so it is the one the request is made for.
-    const shown = answerer(s, session)
+    const shown = answerer(s, session, only)
     let who = shown
-    const mine = { question, quotes, askedAt: new Date().toISOString(), asked: false, ...sayWho(who) }
+    const mine = { question, quotes, files, askedAt: new Date().toISOString(), asked: false, ...sayWho(who) }
     s.sending = mine
     s.error = null
+    s.pickError = null
     s.gap = false
     s.stopFailed = ''
     s.stick = true
     if (sameAsk(inBox(s), mine)) {
-      mine.typed = { draft: s.draft, quotes: s.quotes, full: false }
+      mine.typed = { draft: s.draft, quotes: s.quotes, files: s.files, full: false }
       s.draft = ''
       s.quotes = []
+      s.files = []
+      s.fileError = null
       s.full = false
     }
     closePop()
     draw()
     // WHY: ADR-0150: what is on screen is only as good as the last read of the accounts; when that failed, or is still
     // under way, nothing goes before it worked and says the same.
-    if (!who || answerers.get(whosKey(session))?.failed || reads.has(whosKey(session))) {
-      const read = await readAnswerers(session)
+    // WHY: ADR-0161: the same while a choice is on its way: one that was not kept must not send this to who answered before.
+    const pick = () => picks.get(sourceOf(session))
+    const picked = Boolean(pick())
+    while (pick()) await pick().done
+    const unsure = !who || answerers.get(whosKey(session))?.failed || reads.has(whosKey(session))
+    if (unsure || picked) {
+      const read = unsure ? await readAnswerers(session) : answerers.get(whosKey(session))
       // WHY: Stop or closing the tab took the question back while nothing had been asked.
       if (s.sending !== mine) return
       if (!read.ok) return refused(s, read)
-      who = answerer(s, session)
+      who = answerer(s, session, only)
       if (!who) {
+        // WHY: someone could answer, but not who this was for: the user looks and chooses, nobody takes over.
+        if (only || read.follow || read.pin) return refused(s, { code: 'who-changed' })
         const { code = 'no-accounts', message = '', command } = read.reason ?? {}
         return refused(s, { code: code === 'cannot-answer' ? 'choose' : code, error: message, command })
       }
@@ -2117,6 +2752,8 @@ export function createSideView({
       if (!sameAnswer(shown, who))
         return refused(s, { code: who.service === who.source ? 'who-changed' : 'other-company' })
     }
+    // WHY: ADR-0161: a question asked again does not come through the box, and no picture is ever left out unsaid.
+    if (who.images === false && files.some(isPicture)) return refused(s, { code: 'no-images' })
     mine.asked = true
     owed.delete(id)
     const about = isDraft(id)
@@ -2128,12 +2765,8 @@ export function createSideView({
         ...about,
         question,
         ...(quotes.length ? { quotes } : {}),
-        ...namedChoice({
-          shown: who,
-          picked: picked[who.source],
-          choice: { account: who.ref, ...chosen(choice, who) },
-          read: failedIn(s) ? '' : readChoice,
-        }),
+        ...(files.length ? { files: files.map(({ id: file, name }) => ({ id: file, name })) } : {}),
+        ...namedChoice(who),
       },
       ASK_MS,
     )
@@ -2150,6 +2783,7 @@ export function createSideView({
     // WHY: ADR-0150: the chat was removed before the answer to its question came; nothing may bring it back.
     if (removed.has(got.chat.id)) return slots.get(id) === s ? unsend(s) : undefined
     s.sending = null
+    s.after = null
     // WHY: ADR-0150: a list can have brought this very chat while the question was on its way: it stays one chat, one
     // tab and one place in the answer.
     const chat = chats.get(got.chat.id)
@@ -2164,7 +2798,11 @@ export function createSideView({
     })
     if (isDraft(id)) {
       const twin = slots.get(got.chat.id)
-      if (!s.draft && !s.quotes.length && twin) Object.assign(s, { draft: twin.draft, quotes: twin.quotes })
+      if (!s.draft && !s.quotes.length && !s.files.length && !s.shooting && twin) {
+        const { draft, quotes, files, shooting } = twin
+        Object.assign(s, { draft, quotes, files, shooting })
+        twin.movedTo = s
+      }
       slots.delete(id)
       s.id = got.chat.id
       slots.set(s.id, s)
@@ -2179,12 +2817,18 @@ export function createSideView({
     else if (early.has(s.id) || owed.has(s.id)) catchUp(s.id)
     draw()
     if (s.stopWanted) void stopChat(s, got.turn.id)
-    if (same(s.choice, choice)) s.choice = {}
     void readAnswerers(session)
   }
-  const joined = ({ draft, quotes }, back) => {
+  const joined = ({ draft, quotes, files }, back) => {
     const box = sideBackIn({ text: draft, quotes }, back && { text: back.draft, quotes: back.quotes })
-    return { draft: box.text, quotes: box.quotes }
+    const all = back && !draft.trim() ? filesBack(files, back.files) : files
+    // WHY: ADR-0161: files added while the question was on its way can be too many beside its own; the user is told.
+    return {
+      draft: box.text,
+      quotes: box.quotes,
+      files: all.slice(0, MAX_FILES),
+      ...(all.length > MAX_FILES ? { fileError: { code: 'too-many-files' } } : {}),
+    }
   }
   /** ADR-0150: the question goes back where it was typed; nothing was asked. */
   function unsend(s) {
@@ -2192,15 +2836,17 @@ export function createSideView({
     s.sending = null
     s.stopping = ''
     s.stopWanted = false
-    if (!s.draft.trim()) Object.assign(s, joined(s, back), { full: false })
+    const free = !s.draft.trim()
+    if (free) Object.assign(s, joined(s, back), { full: false })
     draw()
+    return free
   }
   function refused(s, got) {
-    const { question, quotes, account, accountLabel } = s.sending
-    unsend(s)
+    const { question, quotes, files, account, accountLabel } = s.sending
+    const back = unsend(s)
     if (FIX[got.code] && slots.get(s.id) === s) trouble = got.code
     const { code, error: message, command } = got
-    s.error = { code, message, command, question, quotes, account, accountLabel }
+    s.error = { code, message, command, question, quotes, files, account, accountLabel, back }
     draw()
   }
   const sayWho = (a) => (a ? { account: a.ref, accountLabel: a.label, model: a.model } : {})
@@ -2356,7 +3002,10 @@ export function createSideView({
     return loads.get(id)
   }
   /** ADR-0150: with words in the box the view stays: sending them says what is wrong, and they are never hidden by it. */
-  const writing = () => Boolean(current()?.draft.trim() || current()?.quotes.length || current()?.sending)
+  const writing = () => {
+    const s = current()
+    return Boolean(s && (s.draft.trim() || s.quotes.length || s.files.length || s.sending))
+  }
   async function read(id) {
     const before = heldIds(id)
     const got = await ask('show', { chat: id })
@@ -2440,18 +3089,28 @@ export function createSideView({
     const chat = isDraft(id) ? null : chats.get(id)
     if (chat && (!chat.turns || chat.stale)) void load(id)
   }
-  function fresh(asks = { question: '' }, now = false) {
+  /** `after`: the failed turn that says who answers where this question comes from: the new tab asks nobody else unseen. */
+  function fresh(asks = { question: '' }, now = false, from = null) {
     const sub = subject()
     if (!sub) return
     let id = sub.tabs.find(
       (x) =>
-        isDraft(x) && !slotOf(x).sending && !slotOf(x).draft && !slotOf(x).quotes.length && !slotOf(x).error,
+        isDraft(x) &&
+        !slotOf(x).sending &&
+        !slotOf(x).draft &&
+        !slotOf(x).quotes.length &&
+        !slotOf(x).files.length &&
+        !slotOf(x).shooting &&
+        !slotOf(x).after &&
+        !slotOf(x).choosing?.size &&
+        !slotOf(x).error,
     )
     if (!id) {
       id = `new${++seq}`
       sub.tabs.push(id)
     }
     Object.assign(slotOf(id), draftOf(asks))
+    if (from) heir(from, slotOf(id))
     pick(id)
     if (now) void send(id, asks)
   }
@@ -2461,7 +3120,10 @@ export function createSideView({
     sub.tabs.splice(i, 1)
     const s = slots.get(id)
     if (s?.sending && !s.sending.asked) unsend(s)
-    if (isDraft(id)) slots.delete(id)
+    if (isDraft(id)) {
+      for (const x of s?.files ?? []) dropFile(s, x)
+      slots.delete(id)
+    }
     if (!sub.tabs.length) sub.tabs.push(`new${++seq}`)
     if (sub.on === id) pick(sub.tabs[Math.min(i, sub.tabs.length - 1)])
     else {
@@ -2470,10 +3132,12 @@ export function createSideView({
     }
   }
   function gone(id) {
-    const { draft = '', quotes = [], sending } = slots.get(id) ?? {}
+    const was = slots.get(id)
+    const { draft = '', quotes = [], files = [], sending } = was ?? {}
     // WHY: what was typed for the removed chat is still the user's, quotes alone too, and belongs in no other chat's box.
-    const box = joined({ draft, quotes }, sending && (sending.typed ?? draftOf(sending)))
-    const left = box.draft.trim() || box.quotes.length ? box : null
+    const box = joined({ draft, quotes, files }, sending && (sending.typed ?? draftOf(sending)))
+    const left = box.draft.trim() || box.quotes.length || box.files.length ? box : null
+    const after = was && lockOf(was)
     removed.add(id)
     places.delete(id)
     chats.delete(id)
@@ -2483,7 +3147,14 @@ export function createSideView({
       if (!sub.tabs.includes(id)) continue
       sub.tabs = sub.tabs.filter((x) => x !== id)
       if (left || !sub.tabs.length) sub.tabs.push(`new${++seq}`)
-      if (left) Object.assign(slotOf(sub.tabs.at(-1)), left)
+      if (left) {
+        const to = slotOf(sub.tabs.at(-1))
+        Object.assign(to, left, { shooting: was?.shooting })
+        if (was) {
+          was.movedTo = to
+          heir(was, to, after)
+        }
+      }
       if (sub.on !== id) continue
       sub.on = sub.tabs.at(-1)
       if (sub === subject()) readIfOld(sub.on)
@@ -2604,13 +3275,15 @@ export function createSideView({
   /** ADR-0150: by the session's own account, which decides who is proposed. A read that failed marks what is held. */
   function readAnswerers({ account, family, sessionId }) {
     const key = whosKey({ account, sessionId })
-    if (!reads.has(key))
+    if (!reads.has(key)) {
+      const before = kepts
       reads.set(
         key,
         ask('accounts', { family, for: account, session: sessionId }).then((got) => {
           reads.delete(key)
+          if (before !== kepts) return readAnswerers({ account, family, sessionId })
           const held = answerers.get(key)
-          if (got.ok) answerers.set(key, { source: { ref: account, family, known: false }, ...got })
+          if (got.ok) answerers.set(key, { source: { ref: account, family, known: false }, ...followed(got) })
           else if (held) answerers.set(key, { ...held, failed: true })
           if (shown) {
             drawComposer()
@@ -2619,6 +3292,7 @@ export function createSideView({
           return got.ok ? answerers.get(key) : got
         }),
       )
+    }
     return reads.get(key)
   }
 
@@ -2629,8 +3303,11 @@ export function createSideView({
     draw()
     const mine = turnTo
     const words = current()?.draft
+    const files = current()?.files
     // WHY: ADR-0150: the box is there again while this is read, so what is typed meanwhile keeps the view here.
-    const still = at ? () => current()?.draft === words && !current()?.sending : undefined
+    const still = at
+      ? () => current()?.draft === words && current()?.files === files && !current()?.sending
+      : undefined
     await ask('list', { again: true })
     if (mine !== turnTo) return
     const session = pendingSession
@@ -2655,7 +3332,9 @@ export function createSideView({
   /** ADR-0150: nothing asked, typed or opened: only then may the view follow the AI in front in Orca by itself. */
   const idle = () => {
     const s = current()
-    return !s || (isDraft(s.id) && !s.draft && !s.quotes.length && !s.sending && !open)
+    if (!s) return true
+    const empty = !s.draft && !s.quotes.length && !s.files.length && !s.shooting
+    return isDraft(s.id) && empty && !s.sending && !open
   }
   /** ADR-0150: the tab was opened or refreshed: the AI in front in Orca is what the user means, unless they are reading here. */
   async function start() {
@@ -2724,12 +3403,18 @@ export function createSideView({
     drawBar()
     drawStrip()
     who.setAttribute('aria-expanded', 'false')
+    if (MAC) plus.setAttribute('aria-expanded', 'false')
   }
   function placePop() {
     if (!open) return
     const under = open.kind === 'chats' ? strip : bar
-    pop.style.bottom = open.kind === 'who' ? `${composer.offsetHeight + 6}px` : ''
-    pop.style.top = open.kind === 'who' ? '' : `${under.offsetTop + under.offsetHeight - 2}px`
+    const up =
+      open.kind === 'who' ? composer.offsetHeight + 6 : open.kind === 'add' ? plus.offsetHeight + 20 : 0
+    pop.style.bottom = up ? `${up}px` : ''
+    pop.style.top = up ? '' : `${under.offsetTop + under.offsetHeight - 2}px`
+    // WHY: in a wide panel the box stands in the middle, away from the edge the other lists open at.
+    const { left } = main.getBoundingClientRect()
+    pop.style.left = open.kind === 'add' ? `${plus.getBoundingClientRect().left - left}px` : ''
   }
   function openPop(kind, body, label, up = false) {
     clearTimeout(hideTimer)
@@ -3016,23 +3701,6 @@ export function createSideView({
     if (open?.kind === 'who') drawWho()
   }
   const drawWho = () => redraw(whoRows())
-  function choose(next) {
-    const s = current()
-    if (next.account) {
-      pickAccount(s, next.account)
-      listing = false
-      const a = answerer(s)
-      if (a) void readModels(a)
-    } else {
-      const a = answerer(s)
-      // WHY: ADR-0156: another model than the session's own reads the last part only, still of the account shown here.
-      if (a.read === 'whole' || a.stays) pickAccount(s, a.ref)
-      s.choice = { ...chosen(s.choice, a), account: a.ref, service: a.service, ...next }
-    }
-    drawWho()
-    drawComposer()
-    drawThread()
-  }
   const whyNot = (a) =>
     ({ 'not-signed-in': t.whyLogin, 'no-safe-way': t.whyTool, 'api-unsupported': t.whyCodexApi })[
       reasonOf(a)
@@ -3042,17 +3710,20 @@ export function createSideView({
     const { family } = subject().session
     const got = answerers.get(whosKey(subject().session))
     const now = answerer(s)
+    const set = wanted(subject().session)
+    const isOn = (a) => Boolean(set?.pinned) && a.ref === set.ref
     const row = (a) =>
       el(
         'button',
         {
-          class: `c-item c-pick${a.ref === now?.ref ? ' on' : ''}`,
+          class: `c-item c-pick${isOn(a) ? ' on' : ''}`,
           key: a.ref,
           type: 'button',
           role: 'radio',
-          'aria-checked': String(a.ref === now?.ref),
+          'aria-checked': String(isOn(a)),
           disabled: !a.canAnswer,
-          onclick: () => choose({ account: a.ref }),
+          // WHY: ADR-0161: an account alone goes on with the session's model; chosen already, its model stays.
+          onclick: () => (isOn(a) ? stay() : choose({ account: a.ref })),
         },
         familyBadge(a.family, a.ref),
         el(
@@ -3060,12 +3731,32 @@ export function createSideView({
           { class: 'c-item-title' },
           a.label,
           !a.canAnswer && el('span', { class: 'c-item-why' }, whyNot(a)),
+          a.canAnswer &&
+            blind(s, a) &&
+            el('span', { class: 'c-item-why' }, fill(t.blind, { tool: familyName(a.family) })),
         ),
         a.canAnswer &&
           a.usedPercent !== undefined &&
           el('span', { class: 'c-item-side' }, fill(t.used, { n: a.usedPercent })),
-        el('span', { class: 'c-tick', 'aria-hidden': 'true' }, a.ref === now?.ref && icon('check', 12)),
+        el('span', { class: 'c-tick', 'aria-hidden': 'true' }, isOn(a) && icon('check', 12)),
       )
+    const follows = Boolean(set && !set.pinned)
+    const follow = el(
+      'button',
+      {
+        class: `c-item c-pick c-follow${follows ? ' on' : ''}`,
+        key: 'follow',
+        type: 'button',
+        role: 'radio',
+        'aria-checked': String(follows),
+        disabled: !got?.follow && !got?.pin && !set?.pinned,
+        // WHY: a choice whose account cannot answer now looks like following, and would come back later.
+        onclick: () => choose({ follow: true }),
+      },
+      el('span', { class: 'c-item-title' }, t.follow, el('span', { class: 'c-item-why' }, t.followNote)),
+      got?.follow && el('span', { class: 'c-item-side' }, sayModel(got.follow)),
+      el('span', { class: 'c-tick', 'aria-hidden': 'true' }, follows && icon('check', 12)),
+    )
     const all = got?.accounts ?? []
     // WHY: ADR-0150: an API session's own tool is another service too; one that cannot answer stands with its tool.
     const own = (a) => (a.canAnswer ? serviceOf(a) === serviceOf(got.source) : a.family === family)
@@ -3084,6 +3775,7 @@ export function createSideView({
       el(
         'div',
         { class: 'c-picks', role: 'radiogroup', 'aria-label': t.who, key: 'list' },
+        follow,
         all.filter(own).map(row),
         others.length > 0 && [
           el('div', { class: 'c-list-h', key: 'other' }, t.otherTools),
@@ -3091,11 +3783,13 @@ export function createSideView({
           others.map(row),
         ],
       ),
-      now && modelRows(now, s),
+      set?.pinned && el('p', { class: 'c-none c-kept-note', key: 'pinned' }, t.pinnedNote),
+      now && modelRows(now),
       now && got.whole && readRows(now, got.whole),
     ].filter(Boolean)
   }
   function readRows(now, whole) {
+    const can = whole.can && now.ref === whole.account && now.model === whole.model
     const pickRead = (read, label) =>
       el(
         'button',
@@ -3105,20 +3799,18 @@ export function createSideView({
           type: 'button',
           role: 'radio',
           'aria-checked': String(now.read === read),
-          disabled: read === 'whole' && !whole.can,
-          onclick: () => {
-            readChoice = read
-            const s = current()
-            s.chose = lastTurn(s.id)?.id
-            const a = answerer(s)
-            if (a) void readModels(a)
-            drawWho()
-            drawComposer()
-          },
+          disabled: read === 'whole' && !can,
+          onclick: () => choose({ read }),
         },
         label,
       )
-    const note = !whole.can ? t.noWhole[whole.why] : now.read === 'whole' ? t.readWholeNote : t.readPartNote
+    const note = !whole.can
+      ? t.noWhole[whole.why]
+      : !can
+        ? t.noWhole.other
+        : now.read === 'whole'
+          ? t.readWholeNote
+          : t.readPartNote
     return el(
       'div',
       { class: 'c-model c-read', key: 'read' },
@@ -3140,7 +3832,12 @@ export function createSideView({
   const effortsOf = (got, model) =>
     got?.models?.find((m) => m.id === model)?.efforts ??
     (got?.effortInModel && model ? [] : (got?.efforts ?? []))
-  function modelRows(now, s) {
+  function modelRows(now) {
+    /** ADR-0161: a model or an effort is chosen together with the rest of what is on screen. */
+    const pin = (more) => {
+      const { model, effort } = { model: now.model, effort: now.effort, ...more }
+      choose({ account: now.ref, ...(model ? { model } : {}), effort })
+    }
     const got = models.get(modelsKey(now))
     const list = got?.models ?? []
     const efforts = effortsOf(got, now.model)
@@ -3171,7 +3868,7 @@ export function createSideView({
         el(
           'span',
           { class: 'c-field-value' },
-          list.find((m) => m.id === now.model)?.title ?? now.model ?? t.modelDefault,
+          list.find((m) => m.id === now.model)?.title ?? (now.model || t.modelDefault),
         ),
         el('span', { class: 'c-chev', 'aria-hidden': 'true' }, icon('chevDown', 11)),
       ),
@@ -3193,9 +3890,8 @@ export function createSideView({
                   type: 'button',
                   tabindex: listing ? null : '-1',
                   onclick: () => {
-                    listing = false
                     const fits = !m.efforts || m.efforts.includes(now.effort)
-                    choose({ model: m.id, ...(fits ? {} : { effort: '' }) })
+                    pin({ model: m.id, ...(fits ? {} : { effort: '' }) })
                   },
                 },
                 el('span', { class: 'c-item-title' }, m.title ?? m.id),
@@ -3214,12 +3910,12 @@ export function createSideView({
                 placeholder: t.modelType,
                 'aria-label': t.modelType,
                 spellcheck: 'false',
-                value: chosen(s.choice, now).model ?? '',
+                value: now.pinned || now.fixed ? now.model : '',
                 tabindex: listing ? null : '-1',
                 onchange: (ev) => {
                   const model = ev.target.value.trim()
                   // WHY: what an unlisted model can be asked with is unknown, so an effort shown before it is not sent along.
-                  if (model) choose({ model, ...(got?.ok && !got.effortInModel ? {} : { effort: '' }) })
+                  if (model) pin({ model, ...(got?.ok && !got.effortInModel ? {} : { effort: '' }) })
                 },
               }),
           ),
@@ -3242,7 +3938,7 @@ export function createSideView({
                   type: 'button',
                   role: 'radio',
                   'aria-checked': String(e === now.effort),
-                  onclick: () => choose({ effort: e }),
+                  onclick: () => pin({ effort: e }),
                 },
                 t[e] ?? e,
               ),

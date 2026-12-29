@@ -91,6 +91,48 @@
                 },
                 "description": "What the user selected to ask about."
               },
+              "files": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "name",
+                    "type",
+                    "size"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    },
+                    "size": {
+                      "type": "integer",
+                      "description": "Bytes."
+                    }
+                  }
+                },
+                "description": "What the user attached; sideby keeps the files beside the side chat."
+              },
+              "unseen": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Attached files that this answer did not see, by name."
+              },
+              "cut": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Text files of which this answer saw only the beginning."
+              },
               "askedAt": {
                 "type": "string"
               },

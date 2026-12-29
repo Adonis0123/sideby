@@ -33,6 +33,7 @@ import {
   updatedAge,
 } from '../src/panel/page-logic.ts'
 import { selectOffer } from '../src/panel/select-offer.ts'
+import { sideShrink, sideUpload } from '../src/panel/side-upload.ts'
 import {
   keptEdited,
   keptNewer,
@@ -41,6 +42,7 @@ import {
   keptText,
   sideBackIn,
   sideFailed,
+  sideNext,
   sideQuote,
   sideRead,
 } from '../src/panel/sidechat-page.ts'
@@ -84,6 +86,9 @@ const HELPERS = [
   sideBackIn,
   sideQuote,
   sideRead,
+  sideNext,
+  sideShrink,
+  sideUpload,
   selectOffer,
 ]
 

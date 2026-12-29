@@ -15,6 +15,7 @@ import { takeFileLock } from './lock.ts'
 import { runOrcaBridge } from './orca-bridge.ts'
 import {
   askSide,
+  chooseSide,
   getSide,
   type HostRun,
   type HostSpawn,
@@ -577,7 +578,6 @@ it('who answers unasked is of the service that sees the session already, also wh
     assert.deepEqual(await seen('claude:gone'), [false, false, undefined, 'cannot-answer'])
 
     const rt = await createRuntime({ env: h.env })
-    await new SidechatStore(rt.paths.stateDir).updatePrefs(() => ({ account: 'claude:main' }))
     const runs: HostRun[] = []
     const ask = (o: object) =>
       askSide(rt, { session: SID, sessionAccount: 'claude:api', question: 'q', ...o }, () => {}, {
@@ -612,7 +612,10 @@ it('the bridge hands on what the core takes for a question, and its command with
         method: 'sidechat.ask',
         params: { session: SID, question: 'q', account: 'codex:main', effort: '', remember: false },
       },
-      { method: 'sidechat.ask', params: { session: SID, question: 'q', account: 'codex:main' } },
+      {
+        method: 'sidechat.ask',
+        params: { session: SID, question: 'q', account: 'codex:main', follow: true, files: [] },
+      },
       { method: 'sidechat.accounts', params: {} },
       { method: 'sidechat.bring', params: { chat: 'x', apply: true, text: 'x' } },
     ]
@@ -629,7 +632,10 @@ it('the bridge hands on what the core takes for a question, and its command with
     stdin.end()
     await ended
     const plain = { question: 'q', session: SID, account: 'codex:main' }
-    assert.deepEqual(asked, [{ ...plain, effort: '', remember: false }, plain])
+    assert.deepEqual(asked, [
+      { ...plain, effort: '', remember: false },
+      { ...plain, follow: true, files: [] },
+    ])
     const [first, , list, send] = answers()
     assert.match(send.error, /unknown bridge method/)
     assert.deepEqual([first.code, first.command], ['login-needed', 'sideby login codex:main'])
@@ -1208,7 +1214,9 @@ it('an Antigravity model says its effort itself, so none is shown, kept or accep
     await h.write('.gemini/antigravity-cli/settings.json', '{}')
     const rt = await createRuntime({ env: h.env })
     const st = new SidechatStore(rt.paths.stateDir)
-    await st.updatePrefs(() => ({ choices: { 'agy:main': { model: 'gem-medium', effort: 'medium' } } }))
+    await st.updatePrefs(() => ({
+      pins: { claude: { account: 'agy:main', service: 'agy', model: 'gem-medium', effort: 'medium' } },
+    }))
     const shown = (await sideAccounts(rt, { family: 'claude' })).accounts.find((x) => x.ref === 'agy:main')
     assert.deepEqual([shown?.model, shown?.effort], ['gem-medium', undefined])
     const runs: HostRun[] = []
@@ -1217,6 +1225,9 @@ it('an Antigravity model says its effort itself, so none is shown, kept or accep
         spawn: says('x', runs),
       })
     await assert.rejects(ask({ effort: 'high' }), { code: 'bad-value' })
+    const said = { for: 'claude:main', account: 'agy:main', model: 'gem-high', effort: 'high' }
+    await assert.rejects(chooseSide(rt, said), { code: 'bad-value' })
+    assert.equal((await sideAccounts(rt, { for: 'claude:main' })).pin?.effort, undefined)
     const a = await ask({ expect: { model: 'gem-medium', effort: '' } })
     await a.done
     assert.equal(a.turn.effort, undefined)

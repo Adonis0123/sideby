@@ -8,7 +8,7 @@ import { type ParsedArgs, UsageError } from './args.ts'
 import { EXIT_PREVIEW, type Io, json } from './commands.ts'
 import { c } from './format.ts'
 
-const USAGE = `usage: sideby sidechat ask <session> "<question>"|- | list | show <chat> | stop <chat> [--turn <id>] | remove <chat> [--rev <n>] [--yes] | keep <chat> [--turn <id>,<id>] ["<text>"|-|--clear] [--rev <n>] [--yes] | take [<chat>] [--again] | accounts | models <account>`
+const USAGE = `usage: sideby sidechat ask <session> "<question>"|- | list | show <chat> | stop <chat> [--turn <id>] | remove <chat> [--rev <n>] [--yes] | keep <chat> [--turn <id>,<id>] ["<text>"|-|--clear] [--rev <n>] [--yes] | take [<chat>] [--again] | accounts | use --session-account <account> (--account <account> [--model <m>] [--effort <e>] | --follow) | models <account>`
 
 const flag = (a: ParsedArgs, name: string): string | undefined => {
   const v = a.flags.get(name)
@@ -27,7 +27,7 @@ function turnLine(t: SideTurn): string {
 }
 
 async function ask(a: ParsedArgs, words: string[], io: Io, rt: Runtime): Promise<number> {
-  const { askSide, stopSide } = await import('../core/sidechat.ts')
+  const { askSide, detachSide, stopSide, takeSideFiles } = await import('../core/sidechat.ts')
   const chat = flag(a, 'chat')
   const [session, ...rest] = chat ? [undefined, ...words] : words
   let question = [...rest, ...a.rest].join(' ')
@@ -45,6 +45,7 @@ async function ask(a: ParsedArgs, words: string[], io: Io, rt: Runtime): Promise
   const sessionAccount = holder ? (await rt.resolve(holder)).ref : undefined
   const live = !asJson && process.stdout.isTTY === true
   const quotes = a.every?.get('quote')
+  const files = await takeSideFiles(rt, a.every?.get('file') ?? [])
   let shown = 0
   let from: SideRead | undefined
   const asked = await askSide(
@@ -52,6 +53,8 @@ async function ask(a: ParsedArgs, words: string[], io: Io, rt: Runtime): Promise
     {
       question,
       ...(quotes ? { quotes } : {}),
+      ...(files.length ? { files } : {}),
+      ...(a.flags.has('follow') ? { follow: true } : {}),
       ...(chat ? { chat } : { session: session!, typed: true }),
       ...(sessionAccount ? { sessionAccount } : {}),
       ...(account ? { account } : {}),
@@ -64,6 +67,7 @@ async function ask(a: ParsedArgs, words: string[], io: Io, rt: Runtime): Promise
       else if (ev.type === 'start') {
         from = ev.turn.read
         const to = ev.receiver
+        for (const l of missedLines(ev.turn)) io.err(c.yellow(l))
         if (to)
           io.err(
             c.yellow(
@@ -88,7 +92,11 @@ async function ask(a: ParsedArgs, words: string[], io: Io, rt: Runtime): Promise
         shown = ev.at + ev.text.length
       }
     },
-  )
+  ).catch(async (err: unknown) => {
+    // WHY: ADR-0161: nobody else knows the copies made for this command.
+    for (const f of files) await detachSide(rt, f.id)
+    throw err
+  })
   const stop = () => void stopSide(rt, asked.chat.id, asked.turn.id).catch(() => {})
   process.on('SIGINT', stop)
   process.on('SIGTERM', stop)
@@ -109,13 +117,20 @@ async function ask(a: ParsedArgs, words: string[], io: Io, rt: Runtime): Promise
   }
 }
 
+const missedLines = (t: SideTurn): string[] => [
+  ...(t.cut?.length ? [`This answer sees only the beginning of: ${t.cut.join(', ')}.`] : []),
+  ...(t.unseen?.length ? [`This answer does not see: ${t.unseen.join(', ')}.`] : []),
+]
+
 function showChat(chat: SideChat, io: Io): void {
   io.out(`${c.bold(chat.title)}  ${c.dim(`about ${chat.session.accountLabel} · ${chat.session.title}`)}`)
   for (const t of chat.turns) {
     io.out('')
     if (t.quotes?.length) io.out(c.dim(quoteText(t.quotes)))
+    if (t.files?.length) io.out(c.dim(`with ${t.files.map((f) => f.name).join(', ')}`))
     io.out(`${c.bold('?')} ${t.question}`)
     if (t.answer) io.out(t.answer)
+    for (const l of missedLines(t)) io.out(c.dim(l))
     io.out(turnLine(t))
   }
   if (chat.kept) {
@@ -344,6 +359,25 @@ export async function cmdSidechat(a: ParsedArgs, io: Io, runtime?: Runtime): Pro
           )
         if (r.reason) io.err(r.reason.message)
       }
+      return 0
+    }
+    case 'use': {
+      const [holder, account] = [flag(a, 'session-account'), flag(a, 'account')]
+      const follow = a.flags.has('follow')
+      if (!holder || follow === Boolean(account)) throw new UsageError(USAGE)
+      const [model, effort] = [flag(a, 'model'), flag(a, 'effort')]
+      const about = await rt.resolve(holder)
+      const { pin } = await core.chooseSide(rt, {
+        for: about.ref,
+        ...(account ? { account, ...(model ? { model } : {}), ...(effort ? { effort } : {}) } : { follow }),
+      })
+      if (asJson) json(io, { for: about.ref, ...(pin ? { pin } : { follow: true }) })
+      else
+        io.out(
+          pin
+            ? `${[pin.account, pin.model, pin.effort].filter(Boolean).join(' · ')} answers side questions about sessions like those of ${about.ref} from now on. Undo: sideby sidechat use --session-account ${about.ref} --follow`
+            : `Side questions about sessions like those of ${about.ref} follow the session's own account and model.`,
+        )
       return 0
     }
     case 'models': {

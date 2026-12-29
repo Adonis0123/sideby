@@ -273,3 +273,57 @@ export function sideBackIn<Q extends { text: string }>(box: Draft<Q>, back: Draf
   const since = box.quotes.filter((x) => !back.quotes.some((y) => y.text === x.text))
   return { text: back.text, quotes: [...back.quotes, ...since].slice(0, 4) }
 }
+
+interface Row extends Answers {
+  model?: string
+  effort?: string
+}
+interface Pick {
+  account: string
+  model?: string
+  effort?: string
+}
+interface Who<A> {
+  accounts: readonly A[]
+  source: Service
+  follow?: Pick
+  pin?: Pick
+  whole?: { can: boolean; account: string; model?: string; effort?: string }
+  read?: string
+}
+
+/**
+ * ADR-0161: who answers the next question, and how: the user's pin, else the session is followed, else nobody. `mine` is what
+ * the user chose just now and sideby has not confirmed yet: `pin: null` follows. `failed`: the question whose answer from the
+ * whole conversation failed; its Account and model go on from the last part (`fixed`), or nobody does.
+ */
+export function sideNext<A extends Row>(
+  data: Who<A> | null | undefined,
+  mine: { pin?: Pick | null; read?: string } = {},
+  failed?: Pick | null,
+): { a: A; pinned: boolean; fixed?: true; model: string; effort: string; read: 'whole' | 'part' } | null {
+  if (!data) return null
+  const find = (ref?: string) => data.accounts.find((x) => x.canAnswer && x.ref === ref)
+  if (failed) {
+    const a = find(failed.account)
+    const { model = '', effort = '' } = failed
+    return a ? { a, pinned: false, fixed: true, model, effort, read: 'part' } : null
+  }
+  const pin = mine.pin === undefined ? data.pin : mine.pin
+  const held = pin ? find(pin.account) : undefined
+  const a = held ?? find(data.follow?.account)
+  if (!a) return null
+  const from = held ? { model: pin!.model ?? a.model, effort: pin!.effort ?? a.effort } : data.follow!
+  const own = a.api ? { model: a.model } : from
+  const model = own.model ?? ''
+  const { whole } = data
+  const all =
+    (mine.read ?? data.read) === 'whole' && whole?.can && whole.account === a.ref && whole.model === model
+  return {
+    a,
+    pinned: Boolean(held),
+    model,
+    effort: ('effort' in own && own.effort) || '',
+    read: all ? 'whole' : 'part',
+  }
+}

@@ -46,10 +46,15 @@ import { restartChecks, restartSessions } from './session-restart.ts'
 import { markSeen } from './session-seen.ts'
 import {
   askSide,
+  attachSide,
+  captureSide,
+  chooseSide,
   closeSide,
+  detachSide,
   getSide,
   keepSide,
   listSide,
+  readSideFile,
   removeSide,
   type SideEvent,
   sideAccounts,
@@ -1120,6 +1125,8 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
             ...(params.remember === false ? { remember: false } : {}),
             ...(typeof params.rememberRead === 'boolean' ? { rememberRead: params.rememberRead } : {}),
             ...(params.quotes == null ? {} : { quotes: params.quotes as string[] }),
+            ...(params.follow === true ? { follow: true } : {}),
+            ...(params.files == null ? {} : { files: params.files as { id: string; name: string }[] }),
             ...(params.expect ? { expect: params.expect } : {}),
           },
           side.on,
@@ -1127,6 +1134,45 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
         )
         return { chat: { ...chat, turns: undefined, questions: chat.turns.length }, turn }
       }
+
+      // ADR-0161: who answers is kept when it is chosen; a file comes in pieces that fit Orca's 64 KiB.
+      case 'sidechat.choose': {
+        const optional = Object.fromEntries(
+          (['account', 'model', 'effort', 'read'] as const).flatMap((k) => {
+            const v = str(params, k)
+            return v ? [[k, v]] : []
+          }),
+        )
+        return chooseSide(rt, {
+          for: str(params, 'for') ?? '',
+          ...optional,
+          ...(params.effort === '' ? { effort: '' } : {}),
+          ...(params.follow === true ? { follow: true } : {}),
+        })
+      }
+
+      case 'sidechat.attach': {
+        const id = str(params, 'id')
+        if (params.drop === true) return detachSide(rt, id ?? '').then(() => ({ dropped: true }))
+        return attachSide(rt, {
+          ...(id ? { id } : {}),
+          at: typeof params.at === 'number' ? params.at : 0,
+          data: str(params, 'data') ?? '',
+          name: str(params, 'name') ?? '',
+          last: params.last === true,
+        })
+      }
+
+      case 'sidechat.capture':
+        return captureSide(rt)
+
+      case 'sidechat.file':
+        return readSideFile(
+          rt,
+          str(params, 'id') ?? '',
+          str(params, 'chat'),
+          typeof params.at === 'number' ? params.at : 0,
+        )
 
       case 'sidechat.list': {
         const [account, sessionId] = [str(params, 'account'), str(params, 'sessionId')]

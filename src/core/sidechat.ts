@@ -16,7 +16,9 @@ import {
   recordEntries,
   recordFile,
   recordsNamed,
+  type SideImage,
   type SideModel,
+  sessionChoice,
   wholeFacts,
 } from '../families/sidechat.ts'
 import { sideQuote } from '../panel/sidechat-page.ts'
@@ -34,7 +36,8 @@ import { redactSecrets } from './probe.ts'
 import { openWindows } from './quota-levels.ts'
 import { readSecretFile } from './secret-file.ts'
 import { selectSession } from './session-select.ts'
-import { buildExcerpt, sidePrompt, wholePrompt } from './sidechat-excerpt.ts'
+import { buildExcerpt, fitTexts, type PromptFiles, sidePrompt, wholePrompt } from './sidechat-excerpt.ts'
+import { isImage, MAX_FILES, type SideClaim, type SideFile, SideFiles } from './sidechat-files.ts'
 import {
   chatTitle,
   INTERRUPTED,
@@ -44,11 +47,13 @@ import {
   type SideChoice,
   SidechatStore,
   type SideKept,
+  type SidePin,
   type SidePrefs,
   type SideRead,
   type SideTurn,
 } from './sidechat-store.ts'
 
+export type { SideFile } from './sidechat-files.ts'
 export type { SideChat, SideKept, SideRead, SideTurn } from './sidechat-store.ts'
 
 export const MAX_QUESTION = 8_000
@@ -65,6 +70,8 @@ const MAX_ANSWER_CHARS = 200_000
 // WHY: ADR-0150: JSON takes up to 6 bytes for one character; the rest is the turn around the answer.
 const ANSWER_BYTES = MAX_ANSWER_CHARS * 6 + 64 * 1024
 const MODELS_FRESH_MS = 10 * 60_000
+// WHY: ADR-0129: an answer to Orca's panel has at most 1 MiB, and base64 adds a third.
+const FILE_READ = 512 * 1024
 
 export interface SideTarget {
   account: string
@@ -89,6 +96,10 @@ export interface SideInput {
   model?: string
   /** WHY: ADR-0150: '' asks for no effort, for a model that has none; left out, the remembered one is used. */
   effort?: string
+  /** ADR-0161: a pin does not count for this question; remembered, it goes. */
+  follow?: boolean
+  /** ADR-0161: attached files, by the id `attachSide` gave; the name is what the user sees. */
+  files?: readonly { id: string; name: string }[]
   /** WHY: ADR-0150: false when the user did not choose these but was only shown them; nothing is then remembered. */
   remember?: boolean
   /** ADR-0156: how much of the session is read. `whole` that cannot be done now is answered as `part`, unless `expect` names it. */
@@ -398,21 +409,31 @@ async function shownChoice(rt: Runtime, a: Account, choice: ModelChoice): Promis
   return model ? { model } : {}
 }
 
-async function choiceFor(
+/**
+ * ADR-0161: what an Account is asked with when nobody chose a model: the session's own (`own`) where the same service
+ * answers, else the defaults.
+ */
+async function baseChoice(
   rt: Runtime,
   a: Account,
-  prefs: SidePrefs,
-  input: ModelChoice,
+  source?: Service,
+  own: ModelChoice = {},
 ): Promise<ModelChoice> {
-  // WHY: an API Account's vendor may know neither the alias nor the effort; its Secret File names the model, whatever
-  // was remembered.
+  // WHY: an API Account's vendor may know neither the alias nor the effort; its Secret File names the model.
   if (a.kind === 'api') return {}
-  const kept = prefs.choices?.[a.ref] ?? {}
-  const had = usableChoice(kept) ? kept : {}
   const base = await defaultChoice(rt, a)
-  const model = input.model ?? had.model ?? base.model
-  const own = Boolean(model && answererOf(a.family)?.effortInModel)
-  const effort = own ? undefined : (input.effort ?? had.effort ?? base.effort)
+  return source && own.model && sameService(a, source) ? { ...base, ...own } : base
+}
+
+/** WHY: ADR-0161: the session's effort goes with its model; another model starts from the default. An effort of '' is none. */
+function pickedChoice(a: Account, base: ModelChoice, pick: ModelChoice): ModelChoice {
+  if (a.kind === 'api') return {}
+  const { defaults, effortInModel } = answererOf(a.family)!
+  const model = pick.model ?? base.model
+  const effort =
+    model && effortInModel
+      ? undefined
+      : (pick.effort ?? (model === base.model ? base.effort : defaults.effort))
   return { ...(model ? { model } : {}), ...(effort ? { effort } : {}) }
 }
 
@@ -449,10 +470,35 @@ const sameService = (a: Account, s: Service): boolean =>
 
 const serviceName = (s: Service): string => (!s.known ? `? ${s.ref}` : s.api ? `api ${s.ref}` : s.family)
 
+const serviceOf = (a: Account): string => serviceName({ ...a, api: a.kind === 'api', known: true })
+
 const fullWindows = (quota: QuotaResult | undefined, now: Date) =>
   (openWindows(quota, now) ?? []).filter((w) => w.usedPercent >= 100)
 
-async function pickAnswerer(rt: Runtime, source: Service, named: string | undefined, prefs: SidePrefs) {
+async function answerState(rt: Runtime, a: Account): Promise<'usable' | 'full' | 'signed-out'> {
+  if (a.kind === 'api') return 'usable'
+  if ((await rt.status(a)).login === 'logged-out') return 'signed-out'
+  const quota = await rt.quota(a, { fetch: 'never' }).catch(() => undefined)
+  return fullWindows(quota, rt.readContext().now).length ? 'full' : 'usable'
+}
+
+/** ADR-0161: who the user wants to answer about sessions of this service, while that Account can and is what it was. */
+async function pinFor(
+  rt: Runtime,
+  prefs: SidePrefs,
+  source: Service,
+): Promise<{ a: Account; pin: SidePin } | undefined> {
+  const pin = prefs.pins?.[serviceName(source)]
+  if (!pin || !usableChoice(pin)) return undefined
+  const a = (await rt.accounts()).find((x) => x.ref === pin.account)
+  if (!a || isAccountDisabled(a, rt.disabled()) || cannotAnswer(a) || serviceOf(a) !== pin.service)
+    return undefined
+  if ((await answerState(rt, a)) !== 'usable') return undefined
+  const { effort: _said, ...plain } = pin
+  return { a, pin: pin.model && answererOf(a.family)!.effortInModel ? plain : pin }
+}
+
+async function pickAnswerer(rt: Runtime, source: Service, named?: string): Promise<Account> {
   if (named) {
     const a = await rt.resolve(named)
     const why = cannotAnswer(a)
@@ -472,16 +518,12 @@ async function pickAnswerer(rt: Runtime, source: Service, named: string | undefi
   }
   const dis = rt.disabled()
   const all = (await rt.accounts()).filter((a) => !isAccountDisabled(a, dis) && !cannotAnswer(a))
-  const now = rt.readContext().now
-  const state = async (a: Account): Promise<'usable' | 'full' | 'signed-out'> => {
-    if (a.kind === 'api') return 'usable'
-    if ((await rt.status(a)).login === 'logged-out') return 'signed-out'
-    const quota = await rt.quota(a, { fetch: 'never' }).catch(() => undefined)
-    return fullWindows(quota, now).length ? 'full' : 'usable'
-  }
+  const state = (a: Account) => answerState(rt, a)
   const mine = all.filter((a) => sameService(a, source))
-  const last = mine.find((a) => a.ref === prefs.account) ?? (source.api ? mine[0] : undefined)
-  if (last && (await state(last)) === 'usable') return last
+  // WHY: ADR-0161: the session's own Account has read it already, so it answers first.
+  const own = mine.find((a) => a.ref === source.ref)
+  const known = own && (own.kind === 'api' || (await rt.status(own)).login === 'logged-in')
+  if (known && (await state(own)) === 'usable') return own
   // WHY: ADR-0150: an Account set for AI Tasks is taken there whatever its quota; unasked, a used-up one cannot answer.
   const states = await Promise.all(mine.map(state))
   const room = mine.filter((_, i) => states[i] !== 'full')
@@ -554,7 +596,7 @@ export function hostProblem(
 
 const choiceNow = (a: Account, source: SideSource, shown: ModelChoice, read: SideRead): SideChoice => ({
   account: a.ref,
-  service: serviceName({ ...a, api: a.kind === 'api', known: true }),
+  service: serviceOf(a),
   source: serviceName(source),
   model: shown.model ?? '',
   effort: shown.effort ?? '',
@@ -634,10 +676,6 @@ async function wholeState(
 }
 const WHOLE_FAILED = 'whole-failed'
 
-/** ADR-0156: unasked, a user who chose another Account or model before keeps that choice, which the excerpt can follow. */
-const readUnasked = (prefs: SidePrefs, account: string): SideRead =>
-  prefs.read ?? ((prefs.account && prefs.account !== account) || prefs.choices?.[account] ? 'part' : 'whole')
-
 export interface Asked {
   chat: SideChat
   turn: SideTurn
@@ -665,6 +703,10 @@ export async function askSide(
   if (given.some((q) => q.length > MAX_QUOTE))
     throw fail('too-long', `A quote is over ${MAX_QUOTE} characters; shorten it`)
   if (!question) throw fail('empty-question', 'Type a question first')
+  const files: unknown = input.files ?? []
+  if (!Array.isArray(files) || !files.every((x) => typeof x?.id === 'string' && typeof x.name === 'string'))
+    throw fail('bad-value', 'Files are a list of an id and a name each')
+  if (files.length > MAX_FILES) throw tooMany()
   const quotes = given.map((q) => sideQuote(q).text).filter(Boolean)
   checkChoice(input)
   if (running.size >= MAX_ANSWERS)
@@ -718,59 +760,60 @@ async function beginSide(
   const source = await sourceOf(rt, target.account)
   const named = input.account ? (await rt.resolve(input.account)).ref : undefined
   const chose = Boolean(input.account || input.model || input.effort)
-  const wanted = input.read ?? (chose ? 'part' : readUnasked(prefs, target.account))
-  const whole = wanted === 'whole' ? await wholeState(rt, target) : undefined
-  const own =
-    whole?.model !== undefined &&
-    (named ?? whole.account) === whole.account &&
-    (input.model ?? whole.model) === whole.model
-  // WHY: ADR-0156: what lapsed since changes how much is read, never who answers; `asSeen` refuses it where the user saw more.
-  const read: SideRead = own && whole.can ? 'whole' : 'part'
-  const same = own && (whole.can || (input.read === 'whole' && whole.why !== 'failed'))
-  const account = await pickAnswerer(rt, source, same ? whole.account : input.account, prefs)
-  const effort = input.effort ?? whole?.effort
-  const choice = same
-    ? { model: whole.model, ...(effort ? { effort } : {}) }
-    : await choiceFor(rt, account, prefs, input)
+  const own = await sessionChoice(target.family, target.transcript).catch(() => ({}))
+  const held = input.follow ? undefined : await pinFor(rt, prefs, source)
+  const pin = held && (named ?? held.a.ref) === held.a.ref ? held : undefined
+  const account = pin?.a ?? (await pickAnswerer(rt, source, named))
+  const base = await baseChoice(rt, account, source, own)
+  const given = {
+    ...(input.model ? { model: input.model } : {}),
+    ...(input.effort === undefined ? {} : { effort: input.effort }),
+  }
+  const pick = input.model ? given : { model: pin?.pin.model, effort: pin?.pin.effort, ...given }
+  const choice = pickedChoice(account, base, pick)
+  // WHY: ADR-0156: a fork is only cheap with the session's own Account and model; whoever else answers reads the last part.
+  const whole =
+    (input.read ?? prefs.read ?? 'whole') === 'whole' && account.ref === target.account
+      ? await wholeState(rt, target)
+      : undefined
+  const read: SideRead = whole?.can && choice.model === whole.model ? 'whole' : 'part'
   if (input.effort && choice.model && !choice.effort && answererOf(account.family)?.effortInModel)
-    throw fail(
-      'bad-value',
-      `The name of the model ${choice.model} already says its effort; choose another of \`sideby sidechat models ${account.ref}\`, and give no effort`,
-    )
+    throw effortSaid(account, choice.model)
   const shown = await shownChoice(rt, account, choice)
   const now = choiceNow(account, source, shown, read)
   asSeen(input.expect, now)
   // WHY: ADR-0150: files another process may change say all of this, and saving a choice or preparing a launch takes time.
   const again = async () => {
     const a = await rt.resolve(account.ref)
-    const next = await shownChoice(rt, a, same ? choice : await choiceFor(rt, a, await st.prefs(), input))
+    // WHY: ADR-0161: the session may have changed its model since; one who saw what answers must not get the old one, and
+    // one who did not say what they saw is answered as it was when they asked.
+    const newer = !input.expect ? own : await sessionChoice(target.family, target.transcript).catch(() => own)
+    const next = await shownChoice(rt, a, pickedChoice(a, await baseChoice(rt, a, source, newer), pick))
     asSeen(now, choiceNow(a, await sourceOf(rt, target.account), next, read))
   }
-  if (account.kind === 'api' && (input.model || input.effort))
-    throw fail(
-      'bad-value',
-      `${account.ref} is an API account and always uses the model in its own settings; ask without a model and effort`,
-    )
+  if (account.kind === 'api' && (input.model || input.effort)) throw ownModel(account)
   goOn()
+  const files = new SideFiles(rt.paths.stateDir)
+  const attached = await files.look(input.files ?? [], before?.id)
+  const { pictures } = answererOf(account.family)!
+  if (!pictures && attached.some((f) => isImage(f.type)))
+    throw fail(
+      'no-images',
+      `${rt.families.get(account.family)!.title} cannot take pictures in a side question. Choose another account to answer, or leave the picture out`,
+    )
   const keepRead = input.read && (input.rememberRead ?? input.remember !== false)
-  // WHY: ADR-0156: a fork is always asked of the session's own Account and model, so that says nothing about the user's choice.
-  const keepWho = !same && input.remember !== false && chose
+  const keepWho = input.remember !== false && (chose || input.follow)
   if (keepWho || keepRead)
     await st.updatePrefs((now) => {
       goOn()
-      return {
-        ...now,
-        ...(keepRead ? { read: input.read } : {}),
-        ...(keepWho && input.account ? { account: account.ref } : {}),
-        ...(keepWho && (input.model || input.effort)
-          ? {
-              choices: {
-                ...now.choices,
-                [account.ref]: { ...choice, ...(input.effort === '' ? { effort: '' } : {}) },
-              },
-            }
-          : {}),
-      }
+      const kept = keepRead ? withRead(now, input.read!) : now
+      return keepWho
+        ? withPin(
+            kept,
+            source,
+            chose ? { a: account, ...(input.model ? {} : pin?.pin), ...given } : undefined,
+          )
+        : kept
     })
   const excerpt = buildExcerpt(record.entries, [question, ...quotes].join('\n'), record.first)
   const prompts = { whole: '', part: '' }
@@ -780,6 +823,7 @@ async function beginSide(
     id: newId(4),
     question,
     ...(quotes.length ? { quotes: [...quotes] } : {}),
+    ...(attached.length ? { files: attached } : {}),
     askedAt,
     account: account.ref,
     accountLabel: accountLabels(rt, await rt.accounts()).get(account.ref) ?? account.ref,
@@ -792,6 +836,8 @@ async function beginSide(
   const chatId = before?.id ?? newId()
   const { transcript: _t, busy: _b, ...session } = target
   goOn()
+  let images: SideImage[] = []
+  const taken: SideClaim[] = []
   const begin = async (now: SideChat | undefined): Promise<SideChat> => {
     goOn()
     if (now?.turns.at(-1)?.status === 'answering')
@@ -801,8 +847,14 @@ async function beginSide(
     // WHY: ADR-0150: from the chat as the lock holds it: another question may have been answered meanwhile.
     const { busy, title } = target
     const earlier = (now?.turns ?? []).filter((t) => t.status === 'done')
-    prompts.whole = wholePrompt({ question, quotes, busy, running: excerpt.running, earlier })
-    prompts.part = sidePrompt({ question, quotes, excerpt, title, busy, earlier })
+    await files.claim(attached, chatId, taken)
+    const given = await promptFiles(files, chatId, attached, earlier, Boolean(pictures))
+    images = given.images
+    if (given.files.unseen.length) turn.unseen = given.files.unseen
+    if (given.cut.length) turn.cut = given.cut
+    const same = { question, quotes, busy, earlier, files: given.files }
+    prompts.whole = wholePrompt({ ...same, running: excerpt.running })
+    prompts.part = sidePrompt({ ...same, excerpt, title })
     await st.writeLive(chatId, { turn: turn.id, answer: '' })
     const base = now ?? {
       id: chatId,
@@ -814,10 +866,12 @@ async function beginSide(
     }
     return { ...base, updatedAt: askedAt, turns: [...base.turns, turn] }
   }
-  const chat = (await st.update(chatId, begin, ANSWER_BYTES).catch(async (err: unknown) => {
-    await st.clearLive(chatId, turn.id).catch(() => {})
-    throw err
-  }))!
+  const chat = (await st
+    .update(chatId, begin, ANSWER_BYTES, () => files.release(taken))
+    .catch(async (err: unknown) => {
+      await st.clearLive(chatId, turn.id).catch(() => {})
+      throw err
+    }))!
   if (!before) void st.prune(session).catch(() => {})
   answering.set(chatId, ctrl)
   const receiver = sameService(account, source)
@@ -839,6 +893,7 @@ async function beginSide(
       account,
       choice,
       prompts,
+      images,
       excerpt: from,
       startedAt,
       ctrl,
@@ -862,6 +917,7 @@ async function answer(
     account: Account
     choice: ModelChoice
     prompts: Record<SideRead, string>
+    images: readonly SideImage[]
     /** ADR-0156: what the turn says it was answered from when a fork is no longer possible at the start. */
     excerpt: NonNullable<SideTurn['excerpt']>
     about: WholeAbout
@@ -937,9 +993,14 @@ async function answer(
   const startFrom = async (how: SideRead) => {
     whole = how === 'whole' ? answerer.whole : undefined
     const read = whole ? whole.reader() : answerer.part
-    const prompt = q.prompts[how]
-    if (!answerer.stdin) promptFile = await st.writePrompt(chatId, turn.id, prompt)
-    const args = whole ? whole.args(q.about.transcript, q.choice) : answerer.args(q.choice, promptFile)
+    const pictures = q.images.length ? answerer.pictures : undefined
+    const prompt = pictures?.prompt?.(q.prompts[how], q.images) ?? q.prompts[how]
+    if (!answerer.stdin)
+      promptFile = await st.writePrompt(chatId, turn.id, prompt, pictures?.prompt ? 'json' : 'txt')
+    const [first, ...rest] = whole
+      ? whole.args(q.about.transcript, q.choice)
+      : answerer.args(q.choice, promptFile)
+    const args = [first!, ...(pictures?.args(q.images) ?? []), ...rest]
     const ready = await rt.prepareLaunch(account.ref, args, 'run', { sideAnswer: true })
     launch = ready
     const env: Env = { ...ready.env, ...answerer.env, SIDEBY_EVAL: '1' }
@@ -1082,6 +1143,142 @@ async function answer(
 }
 
 const LAPSED = Symbol('lapsed')
+
+/** ADR-0161: the files of this question, then those of earlier ones, newest first, inside the limits of one question. */
+async function promptFiles(
+  files: SideFiles,
+  chat: string,
+  now: readonly SideFile[],
+  earlier: readonly SideTurn[],
+  canSee: boolean,
+): Promise<{ images: SideImage[]; files: PromptFiles & { unseen: string[] }; cut: string[] }> {
+  const old = [...earlier].reverse().flatMap((t) => t.files ?? [])
+  const fresh = new Set(now.map((f) => f.id))
+  const all = [...now, ...old.filter((f, i) => !fresh.has(f.id) && old.findIndex((x) => x.id === f.id) === i)]
+  const got = await files.read(all.filter((f) => canSee || !isImage(f.type)).slice(0, MAX_FILES), chat)
+  if (now.some((f) => !got.some((x) => x.file === f)))
+    throw fail('file-gone', 'An attached file is not there any more; attach it again')
+  const told = (f: SideFile) => ({ name: f.name, ...(fresh.has(f.id) ? {} : { earlier: true }) })
+  const images = got.filter((x) => isImage(x.type))
+  const fit = fitTexts(
+    got.filter((x) => !isImage(x.type)).map((x) => ({ ...told(x.file), text: x.data.toString('utf8') })),
+  )
+  return {
+    images,
+    cut: fit.cut,
+    files: {
+      texts: fit.texts,
+      pictures: images.map((x) => told(x.file)),
+      unseen: [...all.filter((f) => !got.some((x) => x.file === f)).map((f) => f.name), ...fit.out],
+    },
+  }
+}
+
+const withRead = ({ read: _was, ...prefs }: SidePrefs, read: SideRead): SidePrefs =>
+  read === 'part' ? { ...prefs, read } : prefs
+
+/** ADR-0161: only what the user chose is kept: a pin without a model goes on following the session's. */
+function withPin(prefs: SidePrefs, source: Service, pick?: ModelChoice & { a: Account }): SidePrefs {
+  const { [serviceName(source)]: _was, ...pins } = prefs.pins ?? {}
+  if (!pick) return { ...prefs, pins }
+  const { a, model, effort } = pick
+  const pin: SidePin = {
+    account: a.ref,
+    service: serviceOf(a),
+    ...(model && a.kind !== 'api' ? { model } : {}),
+    ...(effort === undefined || a.kind === 'api' ? {} : { effort }),
+  }
+  return { ...prefs, pins: { ...pins, [serviceName(source)]: pin } }
+}
+
+/** ADR-0161: a choice is kept when it is made. `for` is the Account of the session; without `account` its session is followed. */
+export async function chooseSide(
+  rt: Runtime,
+  input: {
+    for: string
+    follow?: boolean
+    account?: string
+    model?: string
+    effort?: string
+    read?: SideRead
+  },
+): Promise<{ pin?: SidePin; read?: 'part' }> {
+  checkChoice(input)
+  const source = await sourceOf(rt, input.for)
+  const a = input.account ? await rt.resolve(input.account) : undefined
+  if (!a && (input.model || input.effort))
+    throw fail('bad-value', 'Name the account together with its model and effort')
+  if (!a && !input.follow && !input.read)
+    throw fail('bad-value', 'Choose an account to answer, or `--follow` to follow the session')
+  const why = a && cannotAnswer(a)
+  if (why) throw fail('cannot-answer', `${a.ref} cannot answer: ${why}`)
+  if (a?.kind === 'api' && (input.model || input.effort)) throw ownModel(a)
+  if (a && input.model && input.effort && answererOf(a.family)!.effortInModel)
+    throw effortSaid(a, input.model)
+  let now: SidePrefs = {}
+  await store(rt).updatePrefs((was) => {
+    const kept = input.read ? withRead(was, input.read) : was
+    now =
+      a || input.follow ? withPin(kept, source, a && { a, model: input.model, effort: input.effort }) : kept
+    return now
+  })
+  const pin = now.pins?.[serviceName(source)]
+  return { ...(pin ? { pin } : {}), ...(now.read ? { read: now.read } : {}) }
+}
+
+const effortSaid = (a: Account, model: string) =>
+  fail(
+    'bad-value',
+    `The name of the model ${model} already says its effort; choose another of \`sideby sidechat models ${a.ref}\`, and give no effort`,
+  )
+
+const tooMany = () => fail('too-many-files', `A question takes at most ${MAX_FILES} files; leave some out`)
+
+const ownModel = (a: Account) =>
+  fail(
+    'bad-value',
+    `${a.ref} is an API account and always uses the model in its own settings; choose it without a model and effort`,
+  )
+
+export type SidePiece = { id: string; size: number; file?: SideFile }
+/** ADR-0161: a file on its way to a question, piece by piece: Orca and the web Panel carry 64 KiB at once. */
+export async function attachSide(
+  rt: Runtime,
+  input: { id?: string; at?: number; data: string; name: string; last?: boolean },
+): Promise<SidePiece> {
+  const { id = newId(), at = 0, name } = input
+  if (typeof input.data !== 'string' || typeof name !== 'string' || !name)
+    throw fail('bad-value', 'A piece of a file has `data` (base64) and a `name`')
+  const data = Buffer.from(input.data, 'base64')
+  const file = await new SideFiles(rt.paths.stateDir).piece(id, at, data, name, input.last === true)
+  return { id, size: at + data.length, ...(file ? { file } : {}) }
+}
+
+/** ADR-0161: all of them, or none is kept. */
+export async function takeSideFiles(rt: Runtime, paths: readonly string[]): Promise<SideFile[]> {
+  if (paths.length > MAX_FILES) throw tooMany()
+  const got: SideFile[] = []
+  try {
+    for (const path of paths) got.push(await new SideFiles(rt.paths.stateDir).take(newId(), path))
+    return got
+  } catch (err) {
+    for (const f of got) await detachSide(rt, f.id)
+    throw err
+  }
+}
+
+/** ADR-0161: only for a click of the user; `cancelled` when they selected nothing. */
+export async function captureSide(rt: Runtime): Promise<{ file: SideFile } | { cancelled: true }> {
+  const file = await new SideFiles(rt.paths.stateDir).capture(newId())
+  return file ? { file } : { cancelled: true }
+}
+
+/** ADR-0161: a file that was not sent goes at once when the user takes it out. */
+export const detachSide = (rt: Runtime, id: string): Promise<void> =>
+  new SideFiles(rt.paths.stateDir).drop({ id })
+
+export const readSideFile = (rt: Runtime, id: string, chat = '', at = 0, bytes = FILE_READ) =>
+  new SideFiles(rt.paths.stateDir).part(id, chat, at, Math.min(Math.max(1, bytes), FILE_READ))
 
 /** ADR-0156: names who was asked, so that asking again stays with that Account and model. */
 const wholeFailed = (title: string, what: string, turn: SideTurn): NonNullable<SideTurn['error']> => ({
@@ -1297,6 +1494,8 @@ export interface SideAccount {
   command?: string
   /** WHY: ADR-0150: it uses its own key and address, so the text goes to the service set up there. */
   api?: true
+  /** ADR-0161: only `false`: its Host can take no pictures. */
+  images?: false
   usedPercent?: number
   /** WHY: Only while a window is used up: when the Account can be used again. */
   fullUntil?: string
@@ -1314,6 +1513,10 @@ export interface SideAccounts {
   /** ADR-0156: only with `session`: whether a fork can answer now, and how much is read when the user does not say. */
   whole?: SideWhole
   read?: SideRead
+  /** ADR-0161: only with `for`: the user's own choice, while it holds; absent, the session is followed. */
+  pin?: SidePin
+  /** ADR-0161: who answers when the session is followed. */
+  follow?: { account: string; model?: string; effort?: string }
 }
 
 /** WHY: ADR-0150: `for` is the session's Account. Without it the answer is as for a subscription Account of `family`. */
@@ -1329,6 +1532,9 @@ export async function sideAccounts(
   const labels = accountLabels(rt, all)
   const dis = rt.disabled()
   const now = rt.readContext().now
+  const own = target ? await sessionChoice(target.family, target.transcript).catch(() => ({})) : {}
+  const service: Service = source ?? { ref: '', family: about.family || 'claude', api: false, known: true }
+  const held = await pinFor(rt, prefs, service)
   const accounts = await Promise.all(
     all
       .filter((a) => !isAccountDisabled(a, dis))
@@ -1367,19 +1573,38 @@ export async function sideAccounts(
           canAnswer: true,
           ...(used.length ? { usedPercent: Math.round(Math.max(...used)) } : {}),
           ...(Number.isFinite(until) ? { fullUntil: new Date(until).toISOString() } : {}),
-          ...(await shownChoice(rt, a, await choiceFor(rt, a, prefs, {}))),
+          ...(answererOf(a.family)!.pictures ? {} : { images: false as const }),
+          ...(await shownChoice(
+            rt,
+            a,
+            pickedChoice(a, await baseChoice(rt, a, service, own), held?.a.ref === a.ref ? held.pin : {}),
+          )),
         }
       }),
   )
   const whole = target && (await wholeState(rt, target))
-  const read: SideRead | undefined = whole && (whole.can ? readUnasked(prefs, whole.account) : 'part')
-  const got = { accounts, ...(source ? { source } : {}), ...(whole ? { whole, read } : {}) }
-  const service = source ?? { ref: '', family: about.family || 'claude', api: false, known: true }
+  const got: SideAccounts = {
+    accounts,
+    ...(source ? { source } : {}),
+    ...(source && held ? { pin: held.pin } : {}),
+    ...(whole ? { whole } : {}),
+  }
+  // WHY: ADR-0161: how much is read depends on who answers: only the session's own Account and model can read all.
+  const reads = (a?: { ref: string; model?: string }): { read?: SideRead } | undefined =>
+    whole && {
+      read:
+        whole.can && a?.ref === whole.account && a.model === whole.model ? (prefs.read ?? 'whole') : 'part',
+    }
+  const pinned = held && accounts.find((x) => x.ref === held.a.ref)
   try {
-    return { ...got, next: (await pickAnswerer(rt, service, undefined, prefs)).ref }
+    const a = await pickAnswerer(rt, service)
+    const { model, effort } = await shownChoice(rt, a, await baseChoice(rt, a, service, own))
+    got.follow = { account: a.ref, ...(model ? { model } : {}), ...(effort ? { effort } : {}) }
+    return { ...got, next: held?.a.ref ?? a.ref, ...reads(pinned ?? { ref: a.ref, model }) }
   } catch (err) {
     if (!(err instanceof UserError)) throw err
-    return { ...got, reason: { code: err.code ?? 'failed', message: err.message } }
+    if (held) return { ...got, next: held.a.ref, ...reads(pinned) }
+    return { ...got, ...reads(), reason: { code: err.code ?? 'failed', message: err.message } }
   }
 }
 
@@ -1406,7 +1631,7 @@ export async function sideModels(rt: Runtime, ref: string, signal?: AbortSignal)
     account: a.ref,
     efforts: a.kind === 'api' ? [] : [...answerer.efforts],
     ...(a.kind !== 'api' && answerer.effortInModel ? { effortInModel: true as const } : {}),
-    ...(await shownChoice(rt, a, await choiceFor(rt, a, await store(rt).prefs(), {}))),
+    ...(await shownChoice(rt, a, await baseChoice(rt, a))),
   }
   if (a.kind === 'api') return { ...base, models: base.model ? [{ id: base.model }] : [] }
   if (!answerer.listModels) return { ...base, models: answerer.models.map((id) => ({ id })) }

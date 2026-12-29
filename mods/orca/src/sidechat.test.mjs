@@ -1,13 +1,14 @@
 // ADR-0150: who answers, which late results count, and which session is in front (`orca plugin test mods/orca`).
 import { afterEach, assert, mockHost, mountWorker, test } from 'orca/testing'
 import {
+  followed,
   isRowOf,
   joinTurns,
   namedChoice,
+  pastedFiles,
   reasonOf,
   SIDE_TEXT,
   sameAnswer,
-  whoAnswers,
 } from '../panel/sidechat.js'
 import * as main from './worker.mjs'
 
@@ -18,23 +19,9 @@ afterEach(async () => {
   main.setWorkerDepsForTest(null)
 })
 
-const account = (ref, more) => ({ ref, family: ref.split(':')[0], canAnswer: true, ...more })
-const accounts = [account('claude:main', { usedPercent: 90 }), account('claude:work'), account('grok:main')]
-
-test('a choice for one service never decides who answers another', () => {
-  const source = { ref: 'claude:work', family: 'claude', api: false, known: true }
-  const next = 'claude:work'
-  const picked = { claude: 'claude:main', 'api claude:api': 'grok:main' }
-  const shown = whoAnswers({ accounts, next, source })
-  assert.equal(shown.ref, 'claude:work')
-  const mine = whoAnswers({ accounts, next, source, picked })
-  assert.equal(mine.ref, 'claude:main')
-  const api = { ...source, ref: 'claude:api', api: true }
-  assert.equal(whoAnswers({ accounts, source: api, picked }).ref, 'grok:main')
-  assert.equal(whoAnswers({ accounts, source: { ...api, ref: 'claude:other' }, picked }), null)
-  assert.equal(whoAnswers({ accounts, source: { ...source, known: false }, picked }), null)
-  const seen = { ...shown, model: 'opus', service: 'claude', source: 'claude' }
-  assert.equal(sameAnswer(seen, { ...seen, effort: '' }), true)
+test('a question names what is on screen, keeps no choice, and goes only while that is still so', () => {
+  const seen = { ref: 'claude:work', service: 'claude', source: 'claude', model: 'opus', effort: 'high' }
+  assert.equal(sameAnswer(seen, { ...seen }), true)
   assert.equal(sameAnswer(null, seen), true)
   assert.equal(sameAnswer(null, { ...seen, service: 'grok' }), false)
   for (const other of [
@@ -45,20 +32,39 @@ test('a choice for one service never decides who answers another', () => {
     { effort: 'low' },
   ])
     assert.equal(sameAnswer(seen, { ...seen, ...other }), false)
-  const expect = { account: 'claude:work', service: 'claude', source: 'claude', model: 'opus', effort: '' }
-  assert.deepEqual(namedChoice({ shown: seen }), { account: 'claude:work', remember: false, expect })
-  const choice = { account: 'claude:main', model: 'opus' }
-  assert.deepEqual(namedChoice({ shown: seen, picked: shown.ref, choice }), {
-    account: 'claude:work',
-    expect,
+  const how = { model: 'opus', effort: 'high' }
+  const expect = { account: 'claude:work', service: 'claude', source: 'claude', ...how }
+  const none = { remember: false, rememberRead: false }
+  assert.deepEqual(namedChoice(seen), { follow: true, ...none, expect })
+  assert.deepEqual(namedChoice({ ...seen, pinned: true, read: 'part' }), {
+    ...none,
+    read: 'part',
+    expect: { ...expect, read: 'part' },
   })
-  const own = { ...mine, model: 'opus', service: 'claude', source: 'claude' }
-  expect.account = 'claude:main'
-  assert.deepEqual(namedChoice({ shown: own, choice }), { ...choice, expect })
-  const plain = { ...choice, effort: '' }
-  assert.deepEqual(namedChoice({ shown: own, choice: plain }), { ...plain, expect })
-  const part = { ...own, read: 'part' }
-  assert.deepEqual(namedChoice({ shown: part, choice }).expect, { ...expect, read: 'part' })
+  const fixed = { ...seen, fixed: true }
+  assert.deepEqual(namedChoice(fixed), { account: 'claude:work', ...how, ...none, expect })
+  // WHY: sideby refuses a model for an account with its own key, and still compares the one that was shown.
+  const own = namedChoice({ ...fixed, api: true, effort: '' })
+  assert.deepEqual([own.model, own.effort, own.expect.model], [undefined, '', 'opus'])
+})
+
+test('a sideby from before a session was followed is taken at its own proposal (ADR-0161)', () => {
+  const accounts = [{ ref: 'claude:main', model: 'sonnet' }]
+  const whole = { can: true, account: 'claude:main', model: 'opus-x', effort: 'high' }
+  const old = { accounts, next: 'claude:main', whole, read: 'whole' }
+  assert.equal(followed(old).follow.model, 'opus-x')
+  assert.equal(followed({ ...old, read: 'part' }).follow.model, 'sonnet')
+  const pin = { account: 'grok:main' }
+  assert.equal(followed({ accounts, next: 'grok:main', pin }).follow, undefined)
+})
+
+test('a paste with text stays text, also when a picture of it comes along (ADR-0161)', () => {
+  const paste = (text, ...names) =>
+    pastedFiles({ files: names.map((name) => ({ name })), getData: () => text }).length
+  assert.equal(paste('', 'image.png'), 1)
+  assert.equal(paste('a\tb', 'image.png'), 0)
+  assert.equal(paste('notes.txt', 'notes.txt'), 1)
+  assert.equal(paste('only words'), 0)
 })
 
 test('a late read takes back neither a newer question nor an end', () => {
@@ -232,7 +238,15 @@ test('what a question and a refusal carry goes through the worker whole', async 
       return { ok: false, code: 'login-needed', error: 'x', command: 'sideby login claude:work' }
     },
   })
-  const choice = { account: 'claude:work', effort: '', remember: false, expect: { service: 'claude' } }
+  const files = [{ id: 'f1', name: 'a.png' }]
+  const choice = {
+    account: 'claude:work',
+    effort: '',
+    follow: true,
+    remember: false,
+    expect: { service: 'claude' },
+    files,
+  }
   const got = await worker.request('sidechat.ask', { chat: 'c1', question: 'why?', ...choice })
   assert.equal(got.command, 'sideby login claude:work')
   const about = { family: 'claude', for: 'claude:api' }
@@ -247,10 +261,14 @@ test('what a question and a refusal carry goes through the worker whole', async 
     ['keep', { chat: 'c1', text: long, turns: ['t1'], rev: 0 }],
     ['keep', { chat: 'c1', clear: true, rev: 3 }],
     ['remove', { chat: 'c1', rev: 3 }],
+    ['choose', { for: 'claude:work', account: 'claude:main', model: 'opus', effort: '' }],
+    ['choose', { for: 'claude:work', follow: true }],
+    ['attach', { id: 'f1', at: 45_000, data: 'QQ==', name: 'a.png', last: true }],
+    ['attach', { id: 'f1', drop: true }],
   ]
   for (const [name, params] of sent) await worker.request(`sidechat.${name}`, params)
   assert.deepEqual(
-    calls,
+    JSON.parse(JSON.stringify(calls)),
     sent.map(([, params]) => params),
   )
   const huge = 'x'.repeat(200_001)
@@ -259,5 +277,8 @@ test('what a question and a refusal carry goes through the worker whole', async 
     await worker.request('sidechat.ask', { chat: 'c1', question: 'why?', quotes: [huge] }),
     await worker.request('sidechat.keep', { chat: 'c1', text: huge, rev: 0 }),
   ]
-  assert.deepEqual([refused.map((x) => x.code), calls.length], [['too-long', 'too-long', 'kept-too-long'], 4])
+  assert.deepEqual(
+    [refused.map((x) => x.code), calls.length],
+    [['too-long', 'too-long', 'kept-too-long'], sent.length],
+  )
 })

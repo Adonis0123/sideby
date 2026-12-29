@@ -199,7 +199,19 @@ interface SideRoute {
 
 type SideCore = Pick<
   typeof Core,
-  'askSide' | 'getSide' | 'keepSide' | 'listSide' | 'removeSide' | 'sideAccounts' | 'sideModels' | 'stopSide'
+  | 'askSide'
+  | 'attachSide'
+  | 'captureSide'
+  | 'chooseSide'
+  | 'detachSide'
+  | 'readSideFile'
+  | 'getSide'
+  | 'keepSide'
+  | 'listSide'
+  | 'removeSide'
+  | 'sideAccounts'
+  | 'sideModels'
+  | 'stopSide'
 >
 
 export interface SideRoutesOptions {
@@ -295,6 +307,8 @@ export function sideChatRoutes(opts: SideRoutesOptions): {
             ...(typeof body.rememberRead === 'boolean' ? { rememberRead: body.rememberRead } : {}),
             // WHY: ADR-0150: as it came: the core refuses what is not a list of texts, nothing is left out here.
             ...(body.quotes == null ? {} : { quotes: body.quotes as string[] }),
+            ...(body.follow === true ? { follow: true } : {}),
+            ...(body.files == null ? {} : { files: body.files as { id: string; name: string }[] }),
             ...(body.expect ? { expect: body.expect } : {}),
           },
           feed.on,
@@ -304,6 +318,49 @@ export function sideChatRoutes(opts: SideRoutesOptions): {
         done.catch(() => feed.forget(chat.id))
         const { turns, ...rest } = chat
         return { chat: { ...rest, questions: turns.length }, turn }
+      },
+    },
+    // ADR-0161: a choice is kept when it is made, not when a question is sent.
+    '/api/sidechat/choose': {
+      queued: false,
+      async run(body) {
+        const [c, rt] = await ready()
+        return c.chooseSide(rt, {
+          for: need(body, 'for'),
+          ...some(body, ['account', 'model', 'effort', 'read']),
+          ...(body.effort === '' ? { effort: '' } : {}),
+          ...(body.follow === true ? { follow: true } : {}),
+        })
+      },
+    },
+    '/api/sidechat/attach': {
+      queued: false,
+      async run(body) {
+        const [c, rt] = await ready()
+        const id = str(body, 'id')
+        if (body.drop === true) return c.detachSide(rt, need(body, 'id')).then(() => ({ dropped: true }))
+        return c.attachSide(rt, {
+          ...(id ? { id } : {}),
+          at: typeof body.at === 'number' ? body.at : 0,
+          data: str(body, 'data') ?? '',
+          name: need(body, 'name'),
+          last: body.last === true,
+        })
+      },
+    },
+    '/api/sidechat/capture': {
+      queued: false,
+      async run() {
+        const [c, rt] = await ready()
+        return c.captureSide(rt)
+      },
+    },
+    '/api/sidechat/file': {
+      ...read,
+      async run(body) {
+        const [c, rt] = await ready()
+        const at = typeof body.at === 'number' ? body.at : 0
+        return c.readSideFile(rt, need(body, 'id'), str(body, 'chat'), at)
       },
     },
     '/api/sidechat/wait': {

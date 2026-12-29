@@ -583,6 +583,101 @@ export function sideRead(
   return want === 'whole' && data.whole?.can ? 'whole' : 'part'
 }
 
+export function sideNext               (
+  data                           ,
+  mine                                       = {},
+  failed              ,
+)                                                                                                        {
+  if (!data) return null
+  const find = (ref         ) => data.accounts.find((x) => x.canAnswer && x.ref === ref)
+  if (failed) {
+    const a = find(failed.account)
+    const { model = '', effort = '' } = failed
+    return a ? { a, pinned: false, fixed: true, model, effort, read: 'part' } : null
+  }
+  const pin = mine.pin === undefined ? data.pin : mine.pin
+  const held = pin ? find(pin.account) : undefined
+  const a = held ?? find(data.follow?.account)
+  if (!a) return null
+  const from = held ? { model: pin .model ?? a.model, effort: pin .effort ?? a.effort } : data.follow 
+  const own = a.api ? { model: a.model } : from
+  const model = own.model ?? ''
+  const { whole } = data
+  const all =
+    (mine.read ?? data.read) === 'whole' && whole?.can && whole.account === a.ref && whole.model === model
+  return {
+    a,
+    pinned: Boolean(held),
+    model,
+    effort: ('effort' in own && own.effort) || '',
+    read: all ? 'whole' : 'part',
+  }
+}
+
+export async function sideShrink(file     )                                        {
+  const g = globalThis       
+  if (/^text\//.test(file.type)) return { blob: file, thumb: '' }
+  const pic = await g.createImageBitmap(file).catch(() => null)
+  if (!pic) return { blob: file, thumb: '' }
+  const draw = (edge        , type        , q         )               => {
+    const k = Math.min(1, edge / Math.max(pic.width, pic.height))
+    const c = g.document.createElement('canvas')
+    c.width = Math.max(1, Math.round(pic.width * k))
+    c.height = Math.max(1, Math.round(pic.height * k))
+    const x = c.getContext('2d')
+    if (type === 'image/jpeg') {
+      x.fillStyle = '#fff'
+      x.fillRect(0, 0, c.width, c.height)
+    }
+    x.drawImage(pic, 0, 0, c.width, c.height)
+    return new Promise((done) => c.toBlob(done, type, q))
+  }
+  try {
+    const small = await draw(192, 'image/png')
+    const bytes = new Uint8Array(await small.arrayBuffer())
+    let raw = ''
+    for (const b of bytes) raw += String.fromCharCode(b)
+    const thumb = `data:image/png;base64,${g.btoa(raw)}`
+    const known = /^image\/(png|jpeg|gif|webp)$/.test(file.type)
+    if (known && file.size <= 1_200_000 && Math.max(pic.width, pic.height) <= 2_000)
+      return { blob: file, thumb }
+    const png = await draw(2_000, 'image/png')
+    return {
+      blob: png && png.size <= 1_200_000 ? png : ((await draw(2_000, 'image/jpeg', 0.88)) ?? file),
+      thumb,
+    }
+  } finally {
+    pic.close?.()
+  }
+}
+
+export async function sideUpload(
+  blob     ,
+  name        ,
+  send                              ,
+  on                        ,
+  gone               ,
+)               {
+  const PIECE = 45_000
+  let id                    
+  for (let at = 0; ; at += PIECE) {
+    const bytes = new Uint8Array(await blob.slice(at, at + PIECE).arrayBuffer())
+    let raw = ''
+    for (const b of bytes) raw += String.fromCharCode(b)
+    const last = at + PIECE >= blob.size
+    const drop = async () => {
+      if (id) await send({ id, drop: true }).catch(() => {})
+      return null
+    }
+    if (gone()) return drop()
+    const got = await send({ ...(id ? { id } : {}), at, name, last, data: (globalThis       ).btoa(raw) })
+    id = got.id
+    if (gone()) return drop()
+    on(last ? 1 : (at + PIECE) / blob.size)
+    if (last) return got.file
+  }
+}
+
 export function selectOffer(opts   
           
                                          

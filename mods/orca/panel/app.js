@@ -992,6 +992,24 @@ function svgIcon(name, size = 13) {
       ['path', { d: 'M12 19V5' }],
       ['polyline', { points: '6 11 12 5 18 11' }],
     ],
+    image: [
+      ['rect', { x: 3, y: 4, width: 18, height: 16, rx: 2 }],
+      ['circle', { cx: 8.5, cy: 9.5, r: 1.5 }],
+      ['path', { d: 'M21 16l-5-5L5 20' }],
+    ],
+    file: [
+      ['path', { d: 'M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z' }],
+      ['path', { d: 'M14 3v5h5' }],
+    ],
+    camera: [
+      [
+        'path',
+        {
+          d: 'M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2',
+        },
+      ],
+      ['circle', { cx: 12, cy: 12, r: 3 }],
+    ],
     stop: [['rect', { x: 7, y: 7, width: 10, height: 10, rx: 1.5, fill: 'currentColor' }]],
     terminal: [
       ['polyline', { points: '4 17 10 11 4 5' }],
@@ -1082,7 +1100,6 @@ function loadPrefs(held) {
       /** ADR-0150: ids only: the side chats open as tabs by session, and those whose answer was not looked at yet. */
       sideTabs: sideTabsOf(raw.sideTabs),
       sideWait: Array.isArray(raw.sideWait) ? raw.sideWait.slice(-100) : [],
-      sideWho: raw.sideWho && typeof raw.sideWho === 'object' ? raw.sideWho : {},
       /** ADR-0153: the AI the New session menu was left on. */
       startAi: typeof raw.startAi === 'string' ? raw.startAi : '',
       /** ADR-0141: which parts of the Skills list are open, by part, and the names used most last time. */
@@ -1113,7 +1130,6 @@ function loadPrefs(held) {
       tab: '',
       sideTabs: {},
       sideWait: [],
-      sideWho: {},
       startAi: '',
       skillsOpen: {},
       skillsUsed: [],
@@ -1983,14 +1999,11 @@ function buildShell() {
     kept: () => ({
       tabs: prefs.sideTabs,
       wait: prefs.sideWait,
-      who: prefs.sideWho,
     }),
-    keep: ({ tabs, wait, who }) => {
-      const next = JSON.stringify([tabs, wait, who])
-      if (next === JSON.stringify([prefs.sideTabs, prefs.sideWait, prefs.sideWho])) return
+    keep: ({ tabs, wait }) => {
+      if (JSON.stringify([tabs, wait]) === JSON.stringify([prefs.sideTabs, prefs.sideWait])) return
       prefs.sideTabs = tabs
       prefs.sideWait = wait
-      prefs.sideWho = who
       savePrefs()
     },
     sessions: () => state.snapshot.sessions,

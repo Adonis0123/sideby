@@ -1,8 +1,8 @@
 // WHY: ADR-0150. What a side question needs from each Host: the entries of a session's record with its tool calls, and
 // how the Host answers once without a terminal and without any tool. Internal, not part of the public FamilyDef.
 import { stat } from 'node:fs/promises'
-import { basename, dirname, extname } from 'node:path'
-import { openRegularFile } from '../core/fs-safe.ts'
+import { basename, dirname, extname, join } from 'node:path'
+import { openRegularFile, readSmallFile } from '../core/fs-safe.ts'
 import type { Account, FamilyDef, ModelChoice } from '../types.ts'
 import { transcriptForRecord, userPromptFrom } from './agy/history.ts'
 import { historyReader } from './history.ts'
@@ -99,6 +99,32 @@ export interface WholeFacts {
 }
 const CACHE_MS: Record<string, number> = { '5m': 300_000, '1h': 3_600_000 }
 const FACT_BYTES = 2 * 1024 * 1024
+
+/**
+ * ADR-0161: the model and effort of the session's newest request, for a side chat to follow. Unlike `wholeFacts` it takes
+ * what an older record says; nothing here decides whether a fork may run.
+ */
+export async function sessionChoice(family: string, path: string): Promise<ModelChoice> {
+  if (family === 'grok') {
+    const text = await readSmallFile(join(dirname(path), 'summary.json'), FACT_BYTES)
+    const model = str(parseRecord(text ?? '')?.current_model_id)
+    return model ? { model } : {}
+  }
+  if (family !== 'claude' && family !== 'codex') return {}
+  const { size } = await stat(path)
+  for (const line of (await linesWithin(path, Math.max(0, size - FACT_BYTES), FACT_BYTES)).reverse()) {
+    const rec = parseRecord(line)
+    const from = family === 'codex' ? (rec?.type === 'turn_context' ? obj(rec.payload) : undefined) : rec
+    if (!from || (family === 'claude' && (from.type !== 'assistant' || from.isSidechain === true))) continue
+    const model =
+      family === 'codex' ? str(from.model) : (str(from.requestedModel) ?? str(obj(from.message).model))
+    // WHY: Claude Code writes `<synthetic>` for words of its own.
+    if (!model || model.startsWith('<')) continue
+    const effort = str(from.effort)
+    return { model, ...(effort && answererOf(family)!.efforts.includes(effort) ? { effort } : {}) }
+  }
+  return {}
+}
 
 export async function wholeFacts(path: string): Promise<WholeFacts | undefined> {
   const { size } = await stat(path)
@@ -262,7 +288,19 @@ export interface AnswerPart {
   usage?: { inputTokens: number; outputTokens: number; cachedTokens?: number }
 }
 
+/** ADR-0161: a picture of a question: where it is, and its bytes. */
+export interface SideImage {
+  path: string
+  data: Buffer
+  type: string
+}
+
 export interface Answerer {
+  /** ADR-0161: how pictures go in; without it the Host can take none. `prompt`: what stdin or the prompt file then holds. */
+  pictures?: {
+    args(images: readonly SideImage[]): string[]
+    prompt?(prompt: string, images: readonly SideImage[]): string
+  }
   /** WHY: ADR-0150: who receives the excerpt when a subscription Account of this Family answers. */
   company: string
   args(choice: ModelChoice, promptFile: string): string[]
@@ -436,6 +474,23 @@ function claudePart(j: Obj): AnswerPart | undefined {
 }
 
 const claudeAnswerer: Answerer = {
+  pictures: {
+    args: () => ['--input-format', 'stream-json'],
+    prompt: (text, images) =>
+      `${JSON.stringify({
+        type: 'user',
+        message: {
+          role: 'user',
+          content: [
+            ...images.map((x) => ({
+              type: 'image',
+              source: { type: 'base64', media_type: x.type, data: x.data.toString('base64') },
+            })),
+            { type: 'text', text },
+          ],
+        },
+      })}\n`,
+  },
   company: 'Anthropic',
   stdin: true,
   whole: claudeWhole,
@@ -464,6 +519,8 @@ const claudeAnswerer: Answerer = {
 }
 
 const codexAnswerer: Answerer = {
+  // WHY: a path, never the picture itself: a command line can be read by every process of the user.
+  pictures: { args: (images) => images.map((x) => `--image=${x.path}`) },
   company: 'OpenAI',
   stdin: true,
   defaults: { effort: 'low' },
@@ -512,6 +569,14 @@ const codexAnswerer: Answerer = {
 }
 
 const grokAnswerer: Answerer = {
+  pictures: {
+    args: () => [],
+    prompt: (text, images) =>
+      JSON.stringify([
+        ...images.map((x) => ({ type: 'image', mimeType: x.type, data: x.data.toString('base64') })),
+        { type: 'text', text },
+      ]),
+  },
   company: 'xAI',
   stdin: false,
   env: GROK_ENV,

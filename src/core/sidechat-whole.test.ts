@@ -7,6 +7,7 @@ import { wholeTried } from '../families/sidechat.ts'
 import { createRuntime, type Runtime } from '../runtime.ts'
 import {
   askSide,
+  chooseSide,
   getSide,
   type HostRun,
   type HostSpawn,
@@ -147,7 +148,6 @@ it('the excerpt answers when Account, model, version or cache are not the ones a
     ['a cache that is gone', { timestamp: hour }, undefined, { read: 'whole' }],
     ['a record that does not say', { promptCacheRequested: undefined }, undefined, { read: 'whole' }],
     ['the user chose the last part', undefined, undefined, { read: 'part' }],
-    ['the user named who answers', undefined, undefined, { account: 'claude:main' }],
   ]
   for (const [why, record, installed, input] of cases)
     await withFakeHome(async (h) => {
@@ -183,7 +183,7 @@ it('a fork that could act, or whose hooks did not report, is ended with nothing 
   })
 })
 
-it('the choice of how much is read is remembered, and one of an Account made before is kept (ADR-0156)', async () => {
+it('the choice of how much is read is remembered, and picking who answers does not change it (ADR-0156, ADR-0161)', async () => {
   await withFakeHome(async (h) => {
     const rt = await setup(h)
     const now = async () => (await sideAccounts(rt, { for: 'claude:main', session: SID })).read
@@ -191,9 +191,51 @@ it('the choice of how much is read is remembered, and one of an Account made bef
     await ask(rt, good, { read: 'part', rememberRead: false, remember: false })
     assert.equal(await now(), 'whole', 'what was only shown is not remembered')
     await ask(rt, good, { account: 'claude:work' })
+    assert.equal(await now(), 'part', 'another Account cannot read the whole')
+    await chooseSide(rt, { for: 'claude:main', follow: true })
+    assert.equal(await now(), 'whole', 'who answered says nothing about how much is read (ADR-0161)')
+    await ask(rt, good, { read: 'part' })
     assert.equal(await now(), 'part')
     await ask(rt, good, { read: 'whole' })
     assert.equal(await now(), 'whole')
+  })
+})
+
+it("unasked, a side chat follows its session's model; a pin is kept when it is made and goes with `follow` (ADR-0161)", async () => {
+  await withFakeHome(async (h) => {
+    const rt = await setup(h)
+    const st = new SidechatStore(rt.paths.stateDir)
+    const file = join((await st.folder('chats', true))!, '..', 'prefs.json')
+    const old = { read: 'part', account: 'claude:work', choices: { 'claude:main': { model: 'haiku' } } }
+    await writeFile(file, JSON.stringify(old))
+    const next = async () => {
+      const { turn } = await ask(rt, good)
+      return [turn.account, turn.model, turn.effort, turn.read]
+    }
+    const followed = ['claude:main', 'claude-opus-5-6', 'high', 'whole']
+    assert.deepEqual(await next(), followed, 'what an older sideby remembered holds no more')
+    const about = { for: 'claude:main' }
+    const expect = { account: 'claude:main', model: followed[1]!, effort: 'high' }
+    await appendFile(join(h.home, RECORD), `${request({ requestedModel: 'claude-sonnet-5-6' })}\n`)
+    await assert.rejects(ask(rt, good, { follow: true, remember: false, expect }), { code: 'cannot-answer' })
+    await writeFile(join(h.home, RECORD), `${request()}\n`)
+    await chooseSide(rt, { ...about, account: 'claude:work' })
+    assert.equal(
+      (await sideAccounts(rt, { ...about, session: SID })).read,
+      'part',
+      'as the next answer reads',
+    )
+    assert.deepEqual(await next(), ['claude:work', 'claude-opus-5-6', 'high', 'part'], 'only who answers')
+    await chooseSide(rt, { ...about, account: 'claude:main', model: 'haiku', effort: 'low' })
+    const got = await sideAccounts(rt, { ...about, session: SID })
+    assert.deepEqual(
+      [got.pin?.model, got.next, got.follow],
+      ['haiku', 'claude:main', { account: 'claude:main', model: 'claude-opus-5-6', effort: 'high' }],
+    )
+    assert.deepEqual(await next(), ['claude:main', 'haiku', 'low', 'part'])
+    await assert.rejects(chooseSide(rt, { ...about, model: 'opus' }), { code: 'bad-value' })
+    await chooseSide(rt, { ...about, follow: true })
+    assert.deepEqual(await next(), followed)
   })
 })
 

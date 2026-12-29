@@ -300,13 +300,15 @@ Examples:
 Exit: 0 delivered, not confirmed, or kept for pasting; 1 no such running session, several to choose from, or a screenshot sideby
 refuses; 2 malformed command line.`,
   sidechat: `sideby sidechat ask <session> "<question>"|- [--account <a>] [--model <m>] [--effort <e>]
-                           [--read whole|part] [--quote "<text>"]... [--session-account <a>] [--json]
+                           [--read whole|part] [--quote "<text>"]... [--file <path>]... [--follow]
+                           [--session-account <a>] [--json]
        sideby sidechat ask --chat <chat> "<question>"|-
        sideby sidechat list [--session <session>] | show <chat> | stop <chat> [--turn <id>]
        sideby sidechat remove <chat> [--rev <n>] [--yes]
        sideby sidechat keep <chat> [--turn <id>,<id>] ["<text>"|-] [--rev <n>] [--yes]
        sideby sidechat keep <chat> --clear [--rev <n>] [--yes]
        sideby sidechat take [<chat>] [--again]
+       sideby sidechat use --session-account <a> (--account <a> [--model <m>] [--effort <e>] | --follow)
        sideby sidechat accounts [--family <family>] [--session <session>] [--session-account <a>] | models <account>
 
 Ask about a session while it works, without interrupting it. sideby reads that session's record and one of your own
@@ -316,9 +318,10 @@ files, change anything or run commands.
 <session> is a session id or its first 8 characters (\`sideby sessions\`, \`sideby history\`), or an account that runs
 one session now; --session-account says which account's session when two accounts have the same id. "-" reads the
 question from standard input.
-sideby picks a signed-in account with room of the service that sees the session already: the same tool's
-subscriptions, or the session's own API account. When none can answer it picks nobody; \`accounts\` lists the others.
---account, --model and --effort choose another and are remembered; an account of another service is used only when named. Claude Code, Codex subscriptions, Grok Build and Antigravity CLI can answer; any session sideby
+Unasked, the answer follows the session: its own account, model and effort, or another account of the same service when
+that one cannot answer. When none can, sideby picks nobody; \`accounts\` lists the others.
+--account, --model and --effort choose another and are remembered for sessions of that service, as \`use\` does without
+a question; --follow goes back to the session's own. An account of another service is used only when named. Claude Code, Codex subscriptions, Grok Build and Antigravity CLI can answer; any session sideby
 can read can be asked about. When another tool answers, its vendor gets the excerpt; things shaped like keys are
 taken out first.
 stop --turn <id> stops only that question.
@@ -327,6 +330,8 @@ it: only for Claude Code, with the session's own account and model, while its pr
 --read part, answers from the last part of it. The choice is remembered; \`accounts --session <session>\` says what is
 possible now.
 --quote gives text the question is about, beside it; up to 4, each of at most 1,000 characters.
+--file attaches a picture (PNG, JPEG, GIF, WebP, up to 4 MB) or a text file (up to 200 KB), up to 4; a follow-up still
+sees them. Antigravity CLI takes no pictures. sideby keeps a copy with the side chat and deletes it with it.
 keep saves a conclusion of a side chat for a session to read: the answers you name with --turn (the last one without
 it), or your own text. A side chat has one. To replace or delete it, or the side chat with it, add the --rev the
 preview gives: when it changed since, nothing is done. sideby sends it nowhere: tell the session to run
@@ -338,6 +343,8 @@ With --json, ask prints one JSON object per line: start, delta (\`at\` is where 
 Examples:
   sideby sidechat ask 61230c3d "what is it doing now, in plain words?"
   sideby sidechat ask 61230c3d "why did it change the config?" --account codex:team
+  sideby sidechat ask 61230c3d "is this error from its change?" --file screenshot.png
+  sideby sidechat use --session-account claude:work --account claude:work --model haiku
   sideby sidechat keep 5ade0c4a00000001 --yes
 Exit: 0 answered or done; 1 no answer (the message says what to do next); 2 malformed command line; 10 shown, waits
 for --yes.`,
@@ -986,7 +993,7 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
   // ADR-0134: `--lang` here and on `sessions copy` is taken and ignored, so a script that passes it still works.
   send: { flags: ['json'], valued: ['image', 'lang'] },
   sidechat: {
-    flags: ['json', 'yes', 'clear', 'again'],
+    flags: ['json', 'yes', 'clear', 'again', 'follow'],
     valued: [
       'chat',
       'account',
@@ -997,6 +1004,7 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
       'turn',
       'family',
       'quote',
+      'file',
       'read',
       'rev',
     ],

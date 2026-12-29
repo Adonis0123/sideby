@@ -77,6 +77,7 @@ Avoid: *profile* on its own (Codex already uses it for a config layer that does 
 - **Side Chat** (the command is `sideby sidechat`; 中文「侧聊」): questions the user asks about one Session, answered beside it (spec §3.64, ADR-0150). The Session asked about is only read: it never learns of the question. Kept in sideby's state folder, never in a Host's.
 - **Side Question** (中文「问题」，侧聊里的一问一答): one question of a Side Chat with its answer. It costs the Answerer one model call.
 - **Answerer** (中文「回答账号」): the Account whose Host answers a Side Question, in one headless run that can use no tool, from an excerpt of the Session's record that sideby puts in the prompt, or from a fork of the whole conversation (ADR-0156). It may be another Account or Family than the Session's.
+- **Follow the Session** / **Pin** (中文「跟随会话」/「固定选择」): unasked, a Side Question is answered with the Session's own Account, model and effort; a Pin is the user's choice of others, kept for all Sessions of that service from the moment it is made (ADR-0161).
 - **Kept Conclusion** (中文「结论」): what the user keeps of a Side Chat for a Session to read, one per Side Chat, saved until a Session takes it with `sideby sidechat take` (ADR-0155). sideby never sends it.
 - **Not Confirmed** (status `unknown`; the Panel says *Not confirmed*, 未确认送达): a Message sideby handed to the Host's channel without learning whether it arrived, so it may still show up. The user checks the target before sending or pasting it again; it becomes read once its id shows (ADR-0065).
 

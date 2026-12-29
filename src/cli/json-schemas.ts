@@ -1172,10 +1172,31 @@ const SpeedAccount = Type.Object({
 const SideReadJson = Type.Union([Type.Literal('whole'), Type.Literal('part')], {
   description: 'Answered from the whole conversation, or from the last part of it.',
 })
+const SidePinJson = Type.Object(
+  {
+    account: Str,
+    service: Type.String({ description: "The account's own service when it was chosen." }),
+    model: Type.Optional(Str),
+    effort: Type.Optional(Str),
+  },
+  { description: 'Who the user chose to answer; without a model, that of the session or the default.' },
+)
 const SideTurnJson = Type.Object({
   id: Str,
   question: Str,
   quotes: Type.Optional(Type.Array(Str, { description: 'What the user selected to ask about.' })),
+  files: Type.Optional(
+    Type.Array(
+      Type.Object({ id: Str, name: Str, type: Str, size: Type.Integer({ description: 'Bytes.' }) }),
+      { description: 'What the user attached; sideby keeps the files beside the side chat.' },
+    ),
+  ),
+  unseen: Type.Optional(
+    Type.Array(Str, { description: 'Attached files that this answer did not see, by name.' }),
+  ),
+  cut: Type.Optional(
+    Type.Array(Str, { description: 'Text files of which this answer saw only the beginning.' }),
+  ),
   askedAt: Str,
   account: Type.String({ description: 'The Account that answers.' }),
   accountLabel: Str,
@@ -2855,10 +2876,20 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
           fullUntil: Type.Optional(
             Type.String({ description: 'While its quota is used up: when it can be used again.' }),
           ),
+          images: Type.Optional(
+            Type.Literal(false, { description: 'Its tool can take no pictures in a side question.' }),
+          ),
           usedPercent: Type.Optional(Type.Integer()),
           model: Type.Optional(Str),
           effort: Type.Optional(Str),
         }),
+      ),
+      pin: Type.Optional(SidePinJson),
+      follow: Type.Optional(
+        Type.Object(
+          { account: Str, model: Type.Optional(Str), effort: Type.Optional(Str) },
+          { description: 'Who answers when the session is followed, which is so while there is no `pin`.' },
+        ),
       ),
       source: Type.Optional(
         Type.Object(
@@ -2877,7 +2908,7 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
       next: Type.Optional(
         Type.String({
           description:
-            'The Account the next question goes to: of the same service as the session. Absent when the user has to choose.',
+            'The Account the next question goes to: the `pin`, else one of the same service as the session. Absent when the user has to choose.',
         }),
       ),
       reason: Type.Optional(Type.Object({ code: Str, message: Str })),
@@ -2904,6 +2935,15 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
       read: Type.Optional(SideReadJson),
     },
     { title: 'sideby sidechat accounts --json' },
+  ),
+  'sidechat-use': Type.Object(
+    {
+      schemaVersion: Version,
+      for: Type.String({ description: 'The Account whose service of sessions this is for.' }),
+      pin: Type.Optional(SidePinJson),
+      follow: Type.Optional(Type.Literal(true, { description: 'The session is followed.' })),
+    },
+    { title: 'sideby sidechat use --json' },
   ),
   'sidechat-models': Type.Object(
     {
