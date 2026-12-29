@@ -2669,6 +2669,13 @@ test('a click types the call of the AI in front and copies it after; anywhere el
     [null, 'chat', 'chat', 'type term_a /deploy ', 'copy /deploy ', 'copy /deploy', 'copy /deploy'],
     'a Chat that came to the front since gets its own',
   )
+  assert.deepEqual(
+    await twice(() => {
+      snap = inFront(orcaTab())
+    }),
+    ['chat', null, null, 'copy /deploy', 'type term_a /deploy ', 'copy /deploy '],
+    'nobody left a Chat but the user, so the first press in the terminal is a new click',
+  )
   snap = inFront(orcaTab())
   done.length = 0
   const forms = [{}, { again: true }].map((more) =>
