@@ -41,8 +41,8 @@ What Orca's plugin API offers (Host API 1.10, in Orca 1.4.291, the oldest the pl
 ## Limits
 
 - `Mod+Alt+K` no longer opens the Skills tab until the user sets a shortcut. One set for the older copy does not carry over, as Orca keeps it by plugin.
-- Two copies that both claim it, such as a catalog copy of 0.89.0 beside a folder copy, are still stopped by Orca. `sideby orca plugin install --yes` or Orca's **Plugins** page puts that right.
-- A folder copy from 0.82.0 to 0.89.0 switches itself off once it sees the catalog copy, so the words can be gone before the user reads them.
+- Two copies that both claim it, such as a catalog copy of 0.90.0 beside a folder copy, are still stopped by Orca. `sideby orca plugin install --yes` or Orca's **Plugins** page puts that right.
+- A folder copy from 0.82.0 to 0.90.0 switches itself off once it sees the catalog copy, so the words can be gone before the user reads them.
 - WSL: Orca's client answers for the tabs of a workspace in WSL only after changes inside that client, which are gone. A click there copies, and Side chat does not find the session in front by itself. Opening a session's terminal may show its workspace only. Not tried on Windows; the choice between distributions is covered by tests only.
 - A click into a terminal starts one `orca` command before the keys, 35 to 37 ms (4 reads, Orca 1.4.323, macOS, 2026-12-28), where ADR-0139 started none.
 - An Orca that changes `session.tabs.list` turns typing into copying.

@@ -3071,7 +3071,7 @@ test('with both copies on, the panel is told and Orca is asked to change nothing
   assert.equal(await run(null), false, 'no answer is no reason to say so')
   // WHY: Orca stops every plugin that shares a shortcut with another, so a copy beside another one must claim none.
   const { contributes } = JSON.parse(readFileSync(new URL('../orca-plugin.json', import.meta.url), 'utf8'))
-  assert.deepEqual(contributes.keybindings ?? [], [], 'copies up to 0.89.0 claim Mod+Alt+K')
+  assert.deepEqual(contributes.keybindings ?? [], [], 'copies up to 0.90.0 claim Mod+Alt+K')
 })
 
 test('view choices are kept outside Orca, and nothing else is (ADR-0152)', async () => {

@@ -55,7 +55,7 @@ This takes the copy from Orca's catalog. When Orca cannot get it there, sideby s
 
 Nothing to do: that copy goes on and updates with sideby. If you prefer the one from Orca's catalog, keep only one of the two: `sideby orca plugin install` or **Remove the older copy** in `sideby ui` removes the older copy, after showing you. Your filters and view choices stay when the older copy was 0.82.0 or later.
 
-With both switched on, the panel says which one to switch off: in Orca, open **Plugins** and switch off or remove the older copy, `local.sideby-sessions`; or run `sideby orca plugin install --yes`. The plugin never switches another plugin on or off. If Orca shows "conflicts with another plugin" and stops both, both are 0.89.0 or older and use the same shortcut; the same steps put that right.
+With both switched on, the panel says which one to switch off: in Orca, open **Plugins** and switch off or remove the older copy, `local.sideby-sessions`; or run `sideby orca plugin install --yes`. The plugin never switches another plugin on or off. If Orca shows "conflicts with another plugin" and stops both, both are 0.90.0 or older and use the same shortcut; the same steps put that right.
 
 ### From a folder
 
