@@ -952,6 +952,71 @@ test('the panel says which copy to switch off only while both are on (ADR-0160)'
   }
 })
 
+test('coming back to the panel at once is a new click, and a copy that failed keeps the hint for the one before (ADR-0162)', async () => {
+  const base = makeBaseResponses()
+  const names = ['draft', 'plan']
+  const list = {
+    ok: true,
+    ranked: true,
+    place: '/work/app',
+    family: 'claude',
+    chat: true,
+    skills: names.map((name) => ({ name, calls: { claude: `/${name}` }, hint: name, used: false })),
+    flow: [],
+    recent: [],
+  }
+  const uses = []
+  let answer = (name) => ({ say: 'chat', family: 'claude', tab: true, taken: [name] })
+  const { root, windowListeners } = await mountPanel(async (method, params) => {
+    if (method === 'skills.list') return list
+    if (method !== 'skills.use') return base[method] ?? { ok: true }
+    uses.push(params)
+    return answer(params.name)
+  })
+  root.querySelectorAll('.sb-seg-btn')[2].click()
+  await flushMicrotasks(20)
+  const rows = () => root.querySelectorAll('.k-go')
+  const foot = () => root.querySelector('.k-foot').textContent
+  const tap = async (i) => {
+    rows()[i].click()
+    await flushMicrotasks(20)
+  }
+  const search = async (text) => {
+    const input = root.querySelector('.sb-skills').querySelector('input')
+    input.value = text
+    for (const fn of input.listeners.get('input')) fn({ target: input })
+    await flushMicrotasks(20)
+  }
+  const open = () => root.querySelector('.k-foot').className.includes('open')
+  assert.ok(open())
+  await search('zzzz')
+  assert.ok(!open(), 'nothing to click, so nothing about clicking')
+  await search('')
+  await tap(0)
+  assert.match(foot(), /1 skill picked.*press Tab/)
+  await search('zzzz')
+  assert.ok(open(), 'what was picked is still there to paste')
+  await search('')
+  await tap(0)
+  assert.equal(uses.length, 1, 'a double click is one')
+  answer = () => ({ say: 'not-copied', family: 'claude', tab: true, taken: ['draft'] })
+  await tap(1)
+  assert.match(foot(), /1 skill picked.*press Tab/)
+
+  answer = (name) => ({ say: 'chat', family: 'claude', tab: true, taken: [name] })
+  await tap(0)
+  for (const fn of windowListeners.get('blur')) fn()
+  assert.match(foot(), /press Tab every time.*space first/)
+  await tap(0)
+  assert.equal(uses.length, 4, 'the click after coming back counts')
+  assert.notEqual(uses[3].stay, uses[2].stay)
+
+  answer = (name) => ({ say: 'chat', family: 'codex', tab: true, apart: true, taken: [name] })
+  await tap(1)
+  for (const fn of windowListeners.get('blur')) fn()
+  assert.match(foot(), /then press Tab\..*new set/)
+})
+
 test('taking a skill out of "Only when you call it" names only the AIs that see it again (ADR-0143)', async () => {
   const base = makeBaseResponses()
   const list = {

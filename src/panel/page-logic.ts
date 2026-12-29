@@ -3375,6 +3375,7 @@ export function skillView<S extends SkillRow>(
 export interface FoundSkill {
   name: string
   hint?: string
+  description?: string
   note?: string
   scene?: string
   /** ADR-0139: the names of the scenes and steps the hint file puts it in. */
@@ -3383,22 +3384,41 @@ export interface FoundSkill {
   installedFrom?: string
 }
 
-/** ADR-0139: the skills every word fits: by name first, then by a scene or step, then by their text; else in the list's order. */
+/**
+ * ADR-0139, spec §3.61: the skills every word fits, best first by the whole query: the name itself, how it starts, words
+ * in it, then a scene or step, the short text, the skill's own description; last a guess. Equal ones keep the list's order.
+ */
 export function findSkills<S extends FoundSkill>(list: readonly S[], query: string): S[] {
+  const plain = (text: string) =>
+    text
+      .toLowerCase()
+      .replace(/[\s_-]+/g, ' ')
+      .trim()
   // WHY: people type the call as they know it, `/name` or `$name`.
-  const words = query
-    .toLowerCase()
-    .split(/\s+/)
-    .map((w) => w.replace(/^[/$](?=.)/, ''))
-    .filter(Boolean)
+  const whole = plain(query.replace(/(^|\s)[/$]/g, '$1'))
+  if (!whole) return [...list]
+  const words = whole.split(' ')
+  const joined = words.join('')
+  // WHY: a description is long, so a few letters in the middle of its words fit nearly every skill (ADR-0139).
+  const starts = words.map((w) => {
+    const safe = w.replace(/[^\p{L}\p{N}]/gu, '\\$&')
+    return new RegExp(/^[a-z0-9]/.test(w) ? `(?<![a-z0-9])${safe}` : safe)
+  })
   const rank = (s: S) => {
-    const name = s.name.toLowerCase()
+    const name = plain(s.name)
+    if (name === whole) return 0
+    const parts = name.split(' ')
+    if (parts.join('') === joined) return 1
+    if (name.startsWith(whole)) return 2
+    if (words.every((w) => name.includes(w))) return 3
     const tags = [name, s.scene, ...(s.tags ?? [])].join('\n').toLowerCase()
-    const all = [tags, s.hint, s.note].join('\n').toLowerCase()
-    if (name === words[0]) return 0
-    if (!words.every((w) => all.includes(w))) return -1
-    if (name.startsWith(words[0] ?? '')) return 1
-    return words.every((w) => name.includes(w)) ? 2 : words.every((w) => tags.includes(w)) ? 3 : 4
+    if (words.every((w) => tags.includes(w))) return 4
+    const said = [tags, s.hint, s.note].join('\n').toLowerCase()
+    if (words.every((w) => said.includes(w))) return 5
+    const about = (s.description ?? '').toLowerCase()
+    if (words.every((w, i) => said.includes(w) || starts[i]!.test(about))) return 6
+    const run = joined.length > 2 && parts.some((_, i) => parts.slice(i).join('').startsWith(joined))
+    return run || (parts.length > 1 && parts.map((p) => p[0]).join('') === joined) ? 7 : -1
   }
   return list
     .map((s) => ({ s, at: rank(s) }))

@@ -3494,8 +3494,7 @@ mark {
   background: var(--sb-surface);
 }
 
-.sb-skills[hidden],
-.k-foot[hidden] {
+.sb-skills[hidden] {
   display: none;
 }
 
@@ -3689,12 +3688,18 @@ mark {
 }
 
 .k-go {
+  position: relative;
   flex: 1;
   min-width: 0;
   display: block;
   padding: 6px 8px;
   border-radius: 6px;
   text-align: left;
+  transition: padding-right 160ms var(--sb-ease);
+}
+
+.taken > .k-go {
+  padding-right: 32px;
 }
 
 .k-go.one {
@@ -3795,7 +3800,8 @@ mark {
   color: var(--sb-fg);
 }
 
-.k-fold {
+.k-fold,
+.k-foot {
   display: grid;
   grid-template: 0fr / minmax(0, 1fr);
   visibility: hidden;
@@ -3806,7 +3812,8 @@ mark {
     visibility 160ms;
 }
 
-.k-fold.open {
+.k-fold.open,
+.k-foot.open {
   grid-template-rows: 1fr;
   visibility: inherit;
   opacity: 1;
@@ -3981,13 +3988,69 @@ mark {
 
 .k-foot {
   flex-shrink: 0;
-  margin: 0;
-  padding: 8px 12px;
+}
+
+/* ADR-0162: one height for every text, so a button that comes or goes moves nothing. */
+.k-foot-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 46px;
+  padding: 0 12px;
   font-size: 11.5px;
   line-height: 1.4;
   color: var(--sb-muted-fg);
   border-top: 1px solid var(--sb-border);
   background: var(--sb-chrome);
+}
+
+.k-foot-say > span {
+  display: block;
+}
+
+.k-foot-say {
+  flex: 1;
+  min-width: 0;
+  animation: k-in 160ms var(--sb-ease);
+}
+
+.k-foot-line > .k-btn {
+  flex-shrink: 0;
+  animation: k-in 160ms var(--sb-ease);
+}
+
+@keyframes k-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.k-nth {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  display: grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  margin-top: -9px;
+  border-radius: 9px;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--sb-primary-fg);
+  background: var(--sb-primary);
+  opacity: 0;
+  transform: scale(0.7);
+  transition:
+    opacity 160ms var(--sb-ease),
+    transform 160ms var(--sb-ease);
+}
+
+.k-row.taken .k-nth {
+  opacity: 1;
+  transform: none;
 }
 
 .k-go:focus-visible,

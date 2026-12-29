@@ -3928,6 +3928,7 @@ export default function activate(orca) {
       cwd: own?.cwd || folder,
       folder,
       place: folder || wsId || '',
+      tabId: tabs?.activeTabId,
     }
   }
 
@@ -4085,9 +4086,26 @@ export default function activate(orca) {
     shownSkills.clear()
     return { ok: true, changed: res.data?.changed !== false, list: await skillsNow() }
   })
-  orca.panels.handle('skills.front', async () => {
-    const { family, kind, cutOff } = await lookFront()
-    return { family, chat: kind === 'chat', cutOff }
+  // ADR-0162: the skills clicked one after another in one Chat, in one stay in the panel, as the clipboard holds them.
+  let together = null
+  // WHY: Orca does not always say which session a Chat shows, and its tab is always known.
+  const chatOf = ({ kind, place, tabId, family }) =>
+    kind === 'chat' && tabId ? JSON.stringify([place, tabId, family]) : ''
+  const setIn = (stay, at) =>
+    stay && together?.stay === stay && together.chat && together.chat === chatOf(at) ? together : null
+  const takenIn = (stay, at) => {
+    const set = setIn(stay, at)
+    return {
+      taken: set ? set.picks.map((p) => p.name) : [],
+      tab: set?.tab === true,
+      apart: set?.apart === true,
+    }
+  }
+  const stayOf = (input) => (typeof input?.stay === 'string' ? input.stay.slice(0, 80) : '')
+  orca.panels.handle('skills.front', async (input) => {
+    const at = await lookFront()
+    const { family, kind, cutOff } = at
+    return { family, chat: kind === 'chat', cutOff, ...takenIn(stayOf(input), at) }
   })
   /** ADR-0139: why this place gets no keys, as the word the row shows; undefined where the call can be typed. */
   const noKeysIn = ({ kind, family, asks }) => {
@@ -4149,29 +4167,57 @@ export default function activate(orca) {
   let copies = 0
   let newestCopy = 0
   let copying = Promise.resolve()
-  function copyAs(n, text) {
+  /** `make` says the text, and the set it is when it is one, once the copies before it are through. */
+  function copyAs(n, make) {
     const done = copying.then(async () => {
       if (n < newestCopy) return 'replaced'
+      const { text, set = null } = make()
       if (!(await deps.copyText(text))) return 'not-copied'
       newestCopy = n
+      together = set
       return 'copied'
     })
     copying = done.catch(() => {})
     return done
   }
-  const copyLast = async (text) => (await copyAs(++copies, text)) === 'copied'
+  const copyLast = async (text) => (await copyAs(++copies, () => ({ text }))) === 'copied'
+
+  // WHY: with no space after it, Orca's list opens on a pasted call and Tab makes it a skill (ADR-0162).
+  const TAB_TAKES = new Set(['claude', 'codex', 'agy'])
+  // WHY: a space in front keeps the text apart from a word or a paste before it. Codex finds `$name` anywhere; Claude
+  // Code runs a skill only as the very first character of a message, so it gets none (ADR-0162).
+  const SPACE_FIRST = new Set(['codex'])
+  // WHY: a skill of this name gives way to the Chat's own command there, and Tab or Enter runs that (ADR-0162).
+  const CHAT_COMMANDS =
+    /(?:^| )\/(?:btw|clear|compact|config|context|fork|goal|help|init|model|new|plan|resume|side|status|usage)$/
+  async function copyInChat(name, call, at, n, stay) {
+    const { family } = at
+    // WHY: worked out in the clipboard's own queue, from the calls as they were copied: another copy can end the set
+    // while this one waits, and a list read again can have lost a skill the rows still count.
+    const got = await copyAs(n, () => {
+      const had = setIn(stay, at)?.picks ?? []
+      const picks = had.some((p) => p.name === name) ? had : [...had, { name, call }]
+      const apart = SPACE_FIRST.has(family)
+      const text = `${apart ? ' ' : ''}${picks.map((p) => p.call).join(' ')}`
+      const tab = TAB_TAKES.has(family) && !CHAT_COMMANDS.test(text)
+      return { text: tab ? text : callText(text), set: { stay, chat: chatOf(at), picks, tab, apart } }
+    })
+    return { say: got === 'copied' ? 'chat' : got, family, ...takenIn(stay, at) }
+  }
 
   // ADR-0139: one click does one thing. The call goes to the AI's input in the terminal in front, and always to the
   // clipboard too, after it, so nothing waits for that. The panel names a skill, and never a text; the answer is what
   // to say in the row, where null says nothing.
-  async function useSkill(name, at, since, n) {
+  async function useSkill(name, at, since, n, stay) {
     const calls = await callsOf(name, at)
     if (!calls) return { say: 'not-copied' }
     const no = noKeysIn(at)
     const { say, front, back = front } = no ? { say: no, front: at } : await typeSkill(name, at, since)
+    const own = calls[front.family] ?? (front.family ? undefined : callOf(calls))
+    if (say === 'chat' && own) return copyInChat(name, own, front, n, stay)
     await backToTerminal(back)
     const { family } = front
-    const copied = copyAs(n, callText(calls[family] ?? callOf(calls)))
+    const copied = copyAs(n, () => ({ text: callText(calls[family] ?? callOf(calls)) }))
     if (!say || say === 'no-answer') return { say, family }
     const got = await copied
     if (got !== 'copied') return { say: got, family }
@@ -4185,7 +4231,11 @@ export default function activate(orca) {
     const at = lookFront()
     at.catch(() => {})
     const name = typeof input?.name === 'string' ? input.name : ''
-    const done = using.then(async () => useSkill(name, await at, since, n))
+    const stay = stayOf(input)
+    const done = using.then(async () => {
+      const got = await useSkill(name, await at, since, n, stay)
+      return { ...takenIn(stay, await at), ...got }
+    })
     using = done.catch(() => {}).then(() => unheld)
     return done
   })
@@ -4195,10 +4245,11 @@ export default function activate(orca) {
     const n = ++copies
     const at = await lookFront()
     const call = (await callsOf(input?.name, at))?.[input?.family]
-    if (!call) return { say: 'not-copied' }
-    const copied = copyAs(n, callText(call))
+    if (!call) return { say: 'not-copied', ...takenIn(stayOf(input), at) }
+    const copied = copyAs(n, () => ({ text: callText(call) }))
     await backToTerminal(at)
-    return { say: await copied }
+    const say = await copied
+    return { say, ...takenIn(stayOf(input), at) }
   })
   orca.panels.handle('skills.back', async () => {
     await backToTerminal(await lookFront())

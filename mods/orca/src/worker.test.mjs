@@ -2627,7 +2627,7 @@ test('a click types the call of the AI in front and copies it after; anywhere el
     [{ agentStatus: { state: 'done' } }, 'no-host', 'focus term_a', 'copy /deploy '],
     [{ agentStatus: { agentType: 'codex', state: 'done' } }, 'copied', 'focus term_a', 'copy $deploy'],
     [{ terminal: 'term_b' }, 'copied', 'focus term_b', 'copy /deploy '],
-    [{ viewMode: 'chat' }, 'chat', 'copy /deploy '],
+    [{ viewMode: 'chat' }, 'chat', 'copy /deploy'],
   ]
   for (const [more, say, ...then] of moves) {
     snap = inFront(orcaTab())
@@ -2674,9 +2674,9 @@ test('a click types the call of the AI in front and copies it after; anywhere el
     await ask('sessions.refresh')
     await only(orcaTab({ agentStatus: undefined }), want)
   }
-  await only(orcaTab({ viewMode: 'chat' }), ['chat', 'copy /deploy '])
+  await only(orcaTab({ viewMode: 'chat' }), ['chat', 'copy /deploy'])
   const chat = { type: 'agent-session', id: 'chat_a', agent: 'codex', isActive: true, sessionId: 's1' }
-  await only(chat, ['chat', 'copy $deploy'])
+  await only(chat, ['chat', 'copy  $deploy'])
   await only({ type: 'browser', id: 'web' }, ['copied', 'copy /deploy '])
   assert.equal((await ask('skills.front')).cutOff, false)
   await only(null, ['copied', 'copy /deploy '])
@@ -2695,6 +2695,180 @@ test('a click types the call of the AI in front and copies it after; anywhere el
     [],
     'the manifest names every access the clicks need',
   )
+})
+
+test('skills clicked one after another in a Chat are one text, until the user leaves (ADR-0162)', async () => {
+  let clip = 'nothing yet'
+  let works = true
+  let tab
+  const chat = (agent, sessionId) => {
+    tab = { type: 'agent-session', id: `tab_${sessionId}`, agent, isActive: true, sessionId }
+  }
+  chat('claude', 's1')
+  const call = (sign, name) => ({ state: 'listed', invocation: `${sign}${name}` })
+  const both = (name) => ({ name, families: { claude: call('/', name), codex: call('$', name) } })
+  const skills = [
+    both('draft'),
+    both('plan'),
+    both('deploy'),
+    both('ship'),
+    { name: 'sql', families: { codex: call('$', 'sql') } },
+    { name: 'draft-grok', families: { claude: call('/', 'draft-grok'), grok: call('/', 'draft-grok') } },
+  ]
+  main.setWorkerDepsForTest({
+    readSessions: async () => ({ sessions: [], error: null }),
+    readOrcaChats: async () => null,
+    readOrcaCliAgents: async () => [],
+    platform: 'darwin',
+    copyText: async (t) => {
+      if (works) clip = t
+      return works
+    },
+    readScreen: async () => null,
+    skillUsage: async () => ({ ok: true, data: { calls: {} } }),
+    listSkills: async () => ({ ok: true, data: { skills } }),
+    readTabs: async () => inFront(tab),
+    pollIntervalMs: 0,
+  })
+  const terminals = [{ id: 'term_a' }]
+  const host = mockHost({
+    results: {
+      'workspace.readContext': { workspaceId: 'ws-1', branch: 'main', displayName: 'app', terminals },
+      'agents.list': { agents: [] },
+      'terminal.focus': { focused: true },
+    },
+  })
+  activeWorker = await mountWorker(main, { host })
+  const click = async (name, stay = 'one') => {
+    const { say, taken } = await ask('skills.use', { name, stay })
+    return [say, clip, ...taken]
+  }
+  const three = await Promise.all(['ship', 'draft', 'deploy'].map((name) => click(name)))
+  assert.equal(clip, '/ship /draft /deploy', 'one text, in the order of the clicks')
+  assert.deepEqual(three[2], ['chat', clip, 'ship', 'draft', 'deploy'])
+  assert.deepEqual(
+    await click('draft'),
+    ['chat', '/ship /draft /deploy', 'ship', 'draft', 'deploy'],
+    'not twice',
+  )
+  assert.deepEqual((await ask('skills.front', { stay: 'one' })).taken, ['ship', 'draft', 'deploy'])
+  assert.deepEqual((await ask('skills.front', { stay: 'two' })).taken, [])
+
+  assert.deepEqual(await click('draft', 'two'), ['chat', '/draft', 'draft'], 'the user was away')
+  works = false
+  assert.deepEqual(await click('ship', 'two'), ['not-copied', '/draft', 'draft'], 'what failed is not taken')
+  works = true
+  assert.deepEqual(await click('deploy', 'two'), ['chat', '/draft /deploy', 'draft', 'deploy'])
+
+  chat('codex', 's2')
+  assert.deepEqual((await ask('skills.front', { stay: 'two' })).taken, [], 'another Chat')
+  assert.deepEqual(await click('ship', 'two'), ['chat', ' $ship', 'ship'], 'a space keeps it apart in Codex')
+  assert.deepEqual(await click('draft', 'two'), ['chat', ' $ship $draft', 'ship', 'draft'])
+  chat('claude', 's1')
+  assert.deepEqual(await click('draft', 'two'), ['chat', '/draft', 'draft'])
+  assert.deepEqual(await click('sql', 'two'), ['no-skill', '$sql'], 'not an AI that has it: copied alone')
+  assert.deepEqual(await click('draft', 'two'), ['chat', '/draft', 'draft'])
+  await ask('skills.copy', { name: 'ship', family: 'codex' })
+  assert.deepEqual((await ask('skills.front', { stay: 'two' })).taken, [], 'no longer on the clipboard')
+  assert.deepEqual(await click('deploy', null), ['chat', '/deploy'], 'an older panel gets one at a time')
+
+  const tabFor = async (name) => (await ask('skills.use', { name, stay: 'three' })).tab
+  assert.equal(await tabFor('draft'), true)
+  assert.deepEqual(
+    [await tabFor('plan'), clip],
+    [false, '/draft /plan '],
+    'Tab there runs the command of that name',
+  )
+  chat('codex', 's2')
+  assert.deepEqual([await tabFor('plan'), clip], [true, ' $plan'])
+
+  chat('grok', 's3')
+  assert.deepEqual(
+    await click('draft-grok', 'two'),
+    ['chat', '/draft-grok ', 'draft-grok'],
+    'not tried there',
+  )
+  tab = orcaTab()
+  assert.deepEqual(await click('draft', 'two'), ['paste', '/draft '], 'a terminal takes one at a time')
+})
+
+test('what is taken is what the clipboard holds, whatever comes between the clicks (ADR-0162)', async () => {
+  let clip = ''
+  let held = null
+  let works = true
+  let names = ['draft', 'ship', 'plan']
+  let reads = Number.POSITIVE_INFINITY
+  let tab = { type: 'agent-session', id: 'chat_a', agent: 'claude' }
+  const call = (sign, name) => ({ state: 'listed', invocation: `${sign}${name}` })
+  main.setWorkerDepsForTest({
+    readSessions: async () => ({ sessions: [], error: null }),
+    readOrcaChats: async () => null,
+    readOrcaCliAgents: async () => [],
+    platform: 'darwin',
+    copyText: async (t) => {
+      if (t.startsWith('$')) await held
+      if (works) clip = t
+      return works
+    },
+    skillUsage: async () => ({ ok: true, data: { calls: {} } }),
+    listSkills: async () =>
+      reads-- > 0
+        ? {
+            ok: true,
+            data: {
+              skills: names.map((name) => ({
+                name,
+                families: { claude: call('/', name), codex: call('$', name) },
+              })),
+            },
+          }
+        : { ok: false },
+    readTabs: async () => inFront(tab),
+    pollIntervalMs: 0,
+  })
+  const context = { workspaceId: 'ws-1', branch: 'main', displayName: 'app', terminals: [] }
+  const host = mockHost({ results: { 'workspace.readContext': context, 'agents.list': { agents: [] } } })
+  const start = async () => {
+    activeWorker = await mountWorker(main, { host })
+  }
+  const use = (name, stay) => ask('skills.use', { name, stay })
+
+  await start()
+  reads = 1
+  const cold = await use('draft', 'a')
+  assert.deepEqual([cold.say, clip, cold.taken], ['chat', '/draft', ['draft']], 'one look for one click')
+  const unread = await use('ship', 'a')
+  assert.deepEqual([unread.say, clip, unread.taken], ['not-copied', '/draft', ['draft']])
+  reads = Number.POSITIVE_INFINITY
+  await ask('skills.list')
+  names = ['ship', 'plan']
+  await ask('skills.list')
+  const kept = await use('ship', 'a')
+  assert.deepEqual([clip, kept.taken], ['/draft /ship', ['draft', 'ship']], 'as many as the rows count')
+
+  works = false
+  const failed = await use('plan', 'a')
+  assert.deepEqual([failed.say, failed.tab, clip], ['not-copied', true, '/draft /ship'], 'Tab still helps')
+  works = true
+
+  names = ['draft', 'ship', 'plan']
+  await ask('skills.list')
+  await use('ship', 'b')
+  let release
+  held = new Promise((done) => {
+    release = done
+  })
+  const other = ask('skills.copy', { name: 'plan', family: 'codex', stay: 'b' })
+  await new Promise((done) => setTimeout(done, 5))
+  const next = use('draft', 'b')
+  await new Promise((done) => setTimeout(done, 5))
+  release()
+  await other
+  assert.deepEqual([(await next).taken, clip], [['draft'], '/draft'], 'the other form ended the set')
+
+  tab = { type: 'agent-session', id: 'chat_b', agent: 'claude' }
+  assert.deepEqual((await ask('skills.front', { stay: 'b' })).taken, [], 'a Chat that names no session')
+  assert.deepEqual([(await use('ship', 'b')).taken, clip], [['ship'], '/ship'])
 })
 
 test('Orca is found in both of its plugin runtimes (ADR-0139)', () => {
@@ -2763,7 +2937,7 @@ test('the clipboard keeps the last click, and a skill of another workspace is no
   folder = 'b'
   assert.equal((await ask('skills.use', { name: 'mine' })).say, 'not-copied')
   assert.equal((await ask('skills.use', { name: 'both' })).say, 'chat')
-  assert.deepEqual(copied, ['$mine-a', '$both-b'])
+  assert.deepEqual(copied, ['$mine-a', ' $both-b'])
   folder = 'c'
   fails = true
   assert.equal((await ask('skills.use', { name: 'both' })).say, 'not-copied')
