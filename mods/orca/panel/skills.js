@@ -338,7 +338,9 @@ export function createSkillsView({ el, svgIcon, morph, request, zh, opened, most
     const word = now ? sayOf(now) : ''
     const about = !zh && CJK.test(line ?? '') ? (s.description ?? line) : line
     const note = s.manualBy && !mark ? (tag ?? markOf(s)) : ''
-    const say = (text) => el('span', { class: word ? 'k-say said' : 'k-say', key: 'say' }, text)
+    // WHY: what a click answered says what to do next; where the row is too narrow for it, its tooltip has the rest.
+    const say = (text) =>
+      el('span', { class: word ? 'k-say said' : 'k-say', key: 'say', title: word || null }, text)
     return el(
       'div',
       { class: sel ? 'k-row sel' : 'k-row', key: at },

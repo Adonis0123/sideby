@@ -166,6 +166,25 @@ export function startRow(el, svgIcon, r) {
   )
 }
 
+// WHY: a reason that comes or goes folds, so the rows under it never jump; the menu is drawn anew each time, so
+// `memo` holds what the last drawing showed. A note that is gone is drawn once more, to fold away.
+export function foldedNote(el, memo, text, build) {
+  const was = memo.text
+  memo.text = text
+  if (!text && !was) return null
+  const fold = el(
+    'div',
+    { class: was ? 'sb-fold open' : 'sb-fold' },
+    el('div', { class: 'sb-fold-in' }, build(text || was, Boolean(text))),
+  )
+  if (Boolean(text) !== Boolean(was))
+    requestAnimationFrame(() => {
+      void fold.offsetHeight
+      fold.classList.toggle('open', Boolean(text))
+    })
+  return fold
+}
+
 export function createStartView({
   el,
   svgIcon,
@@ -191,10 +210,50 @@ export function createStartView({
   let launching = ''
   let refreshing = ''
   let problem = null
+  const problemShown = { text: '' }
   let apiOpen = false
   let shown = ''
   let answers = 0
   let triedAt = 0
+
+  // WHY: an answer to a start is about the workspace and the opening of the menu it was asked in (ADR-0160). Each
+  // change of the workspace in front and each opening of the menu is one more step, and what was asked in an earlier
+  // step says nothing of this one, also when the same workspace is in front again by then.
+  let step = 0
+  let front = where().cwd ?? ''
+  let frontIs = where().id || front
+  let toldAt = -1
+  // WHY: two workspaces may show one folder, so the workspace is told by Orca's id for it where the list gives one.
+  function moved(cwd, id) {
+    const now = cwd || ''
+    const is = id || now
+    if (is === frontIs && now === front) return false
+    // WHY: the panel's own copy then says what Orca said a moment before, so that stands until a workspace is in front.
+    const stands = toldAt === step && !now
+    front = now
+    frontIs = is
+    step++
+    if (stands) toldAt = step
+    // WHY: why a start failed was said of a step before this workspace came to the front.
+    if (now) problem = null
+    return Boolean(now)
+  }
+  function asking() {
+    const at = where()
+    moved(at.cwd, at.id)
+    return step
+  }
+  // WHY: Orca said at a click that no workspace is in front, and the panel's own copy of it can be a second behind.
+  function answered(asked, res) {
+    if (!res?.none) return false
+    if (asked === asking()) toldAt = step
+    return true
+  }
+  // WHY: the one state every start control goes by. `none` shuts them all; `told` is Orca's own word for it.
+  function workspace() {
+    const told = toldAt === asking()
+    return { none: told || !front, told }
+  }
 
   const tabs = (agyChat) => startTabs(families, agyChat)
   const current = (agyChat) => {
@@ -241,10 +300,11 @@ export function createStartView({
   }
 
   async function open(target, label) {
-    if (launching || busyElsewhere()) return
+    if (launching || busyElsewhere() || workspace().none) return
     launching = target
     problem = null
     redraw()
+    const asked = asking()
     const res = await request('start.open', { target }).catch((err) => ({
       ok: false,
       detail: err instanceof Error ? err.message : '',
@@ -254,7 +314,7 @@ export function createStartView({
       close()
       popup(text.opened(res.accountLabel || label))
       void read(true)
-    } else problem = { text: res?.detail || res?.error || text.failed }
+    } else if (!answered(asked, res)) problem = { text: res?.detail || res?.error || text.failed }
     redraw()
   }
 
@@ -315,6 +375,15 @@ export function createStartView({
     )
   }
 
+  const problemNote = () =>
+    foldedNote(el, problemShown, problem?.text ?? '', (said, live) =>
+      el(
+        'div',
+        { class: 'agy-banner danger agy-err-banner', role: live ? 'alert' : null },
+        el('div', { class: 'agy-banner-msg', text: said }),
+      ),
+    )
+
   function failNote() {
     return el(
       'div',
@@ -339,7 +408,8 @@ export function createStartView({
     if (!f) return [failNote()]
     let idx = 0
     const busy = Boolean(launching) || busyElsewhere()
-    const folder = Boolean(where().cwd)
+    const { none, told } = workspace()
+    const folder = !none
     const row = (a) => {
       const out = a.state === 'signed-out'
       const full = a.state === 'full'
@@ -405,13 +475,7 @@ export function createStartView({
     const apiShown = apiOpen || !own.length
     return [
       failed ? failNote() : null,
-      problem
-        ? el(
-            'div',
-            { class: 'agy-banner danger agy-err-banner', role: 'alert' },
-            el('div', { class: 'agy-banner-msg', text: problem.text }),
-          )
-        : null,
+      problemNote(),
       el(
         'div',
         { class: 'agy-kb-box', tabindex: '-1', role: 'listbox', 'aria-label': text.title },
@@ -441,7 +505,11 @@ export function createStartView({
           ...(apiShown ? api.map(row) : []),
         ),
       ),
-      el('div', { class: 'agy-hint', text: folder ? text.hint : text.noWorkspace }),
+      el('div', {
+        class: told ? 'agy-hint told' : 'agy-hint',
+        role: told ? 'alert' : null,
+        text: folder ? text.hint : text.noWorkspace,
+      }),
     ].filter(Boolean)
   }
 
@@ -462,9 +530,15 @@ export function createStartView({
     open,
     signIn,
     launching: () => launching,
-    problem: () => problem?.text ?? '',
+    problemNote,
+    workspace,
+    moved,
+    asking,
+    answered,
     opened() {
+      step++
       problem = null
+      problemShown.text = ''
       shown = ''
       void read()
     },

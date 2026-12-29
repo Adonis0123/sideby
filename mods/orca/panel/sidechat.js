@@ -1667,24 +1667,30 @@ export function createSideView({
       thread._of = s
       thread.replaceChildren(s.box)
       thread.scrollTop = s.stick ? thread.scrollHeight : (s.top ?? 0)
-      if (old) crossFade(old, top)
+      if (old) crossFade(old, top, parting)
     } else if (s.stick) toEnd(false)
     newest.classList.toggle('on', !s.stick)
     watch(s)
     look(s.id)
   }
 
-  /** WHY: the old thread stays for the time the new one comes in, so no frame is empty. */
-  function crossFade(old, top) {
+  let parting = false
+  /**
+   * WHY: the old thread stays for the time the new one comes in, so no frame is empty. `apart` is for a side chat that
+   * was removed: what it said leaves first and the empty state comes after, since the two are words in the same place
+   * and would be read through each other.
+   */
+  function crossFade(old, top, apart) {
     const ghost = el('div', { class: 'c-thread c-ghost', 'aria-hidden': 'true', inert: true }, old)
     thread.after(ghost)
     ghost.scrollTop = top
-    const move = { duration: 140, easing: 'ease-out' }
-    ghost.animate([{ opacity: 1 }, { opacity: 0 }], move).finished.then(
+    const move = { duration: apart ? 160 : 140, easing: 'ease-out' }
+    const turn = apart ? [{ opacity: 0, offset: 0.45 }] : []
+    ghost.animate([{ opacity: 1 }, ...turn, { opacity: 0 }], move).finished.then(
       () => ghost.remove(),
       () => ghost.remove(),
     )
-    thread.firstElementChild.animate([{ opacity: 0 }, { opacity: 1 }], move)
+    thread.firstElementChild.animate([{ opacity: 0 }, ...turn, { opacity: 1 }], move)
   }
 
   thread.addEventListener('scroll', () => {
@@ -3665,7 +3671,9 @@ export function createSideView({
         calm() ? 0 : MOVE_MS,
       )
     }
+    parting = true
     draw()
+    parting = false
     if (open?.kind !== 'chats') return
     redrawChats()
     if (!held) return

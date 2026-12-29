@@ -636,6 +636,33 @@ button:active:not(:disabled) {
   display: none;
 }
 
+.sb-fold {
+  display: grid;
+  grid-template: 0fr / minmax(0, 1fr);
+  flex-shrink: 0;
+  visibility: hidden;
+  opacity: 0;
+  transition:
+    grid-template-rows 160ms var(--sb-ease),
+    opacity 160ms var(--sb-ease),
+    visibility 160ms;
+}
+
+.sb-fold.open {
+  grid-template-rows: 1fr;
+  visibility: inherit;
+  opacity: 1;
+}
+
+.sb-fold.at-once {
+  transition: none;
+}
+
+.sb-fold-in {
+  min-height: 0;
+  overflow: hidden;
+}
+
 .sb-strip.warn {
   background: var(--sb-warn-bg);
   color: var(--sb-warn);
@@ -2902,6 +2929,10 @@ mark {
   line-height: 1.35;
 }
 
+.agy-hint.told {
+  color: var(--sb-err);
+}
+
 .agy-foot {
   display: flex;
   align-items: center;
@@ -3712,9 +3743,10 @@ mark {
   flex-shrink: 1;
 }
 
+/* WHY: what a click answered says what to do next, so the name gives way to it; 8px is the gap between the two. */
 .k-go.one > .said {
   flex-shrink: 0;
-  max-width: 75%;
+  max-width: calc(100% - 8px);
 }
 
 .k-say.said {
