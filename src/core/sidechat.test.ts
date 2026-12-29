@@ -5,7 +5,7 @@ import { it } from 'node:test'
 import { diffSnapshots, type FakeHome, fakeHost, snapshot, withFakeHome } from '../../testing/index.ts'
 import { createRuntime } from '../runtime.ts'
 import type { BridgeEvent } from './orca-bridge.ts'
-import { sideEvents } from './orca-bridge.ts'
+import { sideEvents, trimSide } from './orca-bridge.ts'
 import {
   askSide,
   getSide,
@@ -16,7 +16,8 @@ import {
   type SideInput,
   stopSide,
 } from './sidechat.ts'
-import { SidechatStore } from './sidechat-store.ts'
+import { type SideChat, SidechatStore } from './sidechat-store.ts'
+import { SideActs } from './sidechat-tools.ts'
 
 const SID = '11111111-2222-4333-8444-555555555555'
 const LINE = (o: object) => JSON.stringify(o)
@@ -217,6 +218,165 @@ it('bridge events join the text of an answer, keep its order over a rewrite, and
   )
   assert.deepEqual((got[1] as unknown as { end: { length: number; status: string } }).end.length, 3)
   side.close()
+})
+
+it('a step is sent once as it is now, before the text after it, an ask before both, and all of it stays inside the limits (ADR-0163)', async () => {
+  const got: Record<string, unknown>[] = []
+  let flush: () => void = () => {}
+  let clock = 0
+  const side = sideEvents(
+    (e) => got.push(e as unknown as Record<string, unknown>),
+    () => clock,
+    (fn) => {
+      flush = fn
+      return {}
+    },
+  )
+  const at = { chat: 'c', turn: 't' }
+  const step = { id: 's1', kind: 'tool' as const, tool: 'Bash', title: 'x', status: 'running' as const }
+  const ask = { id: 'a1', kind: 'tool' as const, tool: 'Bash', title: 'x', input: 'ls' }
+  const all1 = { oldest: 's1', stepsLeftOut: 0 }
+  side.on({ type: 'step', ...at, step, ...all1 })
+  flush()
+  assert.deepEqual(got.splice(0), [{ event: 'sidechat.progress', ...at, n: 1, type: 'step', step, ...all1 }])
+  clock = 1_000
+  side.on({ type: 'step', ...at, step: { ...step, title: 'y' }, ...all1 })
+  side.on({ type: 'ask', ...at, ask })
+  side.on({ type: 'ask', ...at, ask: null })
+  side.on({ type: 'step', ...at, step: { ...step, status: 'done' }, ...all1 })
+  side.on({ type: 'delta', ...at, at: 0, text: 'It runs.' })
+  const base = { id: 't', question: 'q', askedAt: '', account: 'x', accountLabel: 'x' }
+  const steps = Array.from({ length: 200 }, (_, i) => ({ ...step, id: `s${i}`, input: 'x'.repeat(2_000) }))
+  side.on({ type: 'end', chat: 'c', turn: { ...base, status: 'done', answer: 'It runs.', steps } })
+  flush()
+  assert.deepEqual(
+    got.map((e) => [e.n, e.type, (e.step as { status?: string })?.status, e.text]),
+    [
+      [2, 'ask', undefined, undefined],
+      [3, 'step', 'done', undefined],
+      [4, undefined, undefined, 'It runs.'],
+    ],
+  )
+  assert.equal(got[0]!.ask, null)
+  assert.ok(
+    !JSON.stringify(got[2]!.end).includes('steps'),
+    'the steps do not come a second time in one frame',
+  )
+  // WHY: steps wait here for their turn; each event says what is kept when it goes out, and none that went is sent.
+  const next = { chat: 'd', turn: 't' }
+  got.length = 0
+  for (const id of ['a', 'b', 'c'])
+    side.on({ type: 'step', ...next, step: { ...step, id }, oldest: 'a', stepsLeftOut: 0 })
+  side.on({ type: 'step', ...next, step: { ...step, id: 'a', title: 'z' }, oldest: 'a', stepsLeftOut: 0 })
+  side.on({ type: 'step', ...next, oldest: 'b', stepsLeftOut: 1 })
+  const kept = () => got.splice(0).map((e) => [(e.step as { id?: string })?.id, e.oldest, e.stepsLeftOut])
+  clock = 2_000
+  flush()
+  assert.deepEqual(kept(), [
+    ['b', 'b', 1],
+    ['c', 'b', 1],
+  ])
+  side.on({ type: 'step', ...next, oldest: 'c', stepsLeftOut: 2 })
+  clock = 3_000
+  flush()
+  side.on({ type: 'step', ...next, stepsLeftOut: 3 })
+  clock = 4_000
+  flush()
+  assert.deepEqual(kept(), [
+    [undefined, 'c', 2],
+    [undefined, undefined, 3],
+  ])
+  side.close()
+
+  // WHY: many steps of one answer must not hold up what another waits for, nor its steps; an ask goes before its own.
+  let t = 0
+  const due: { at: number; fn: () => void }[] = []
+  const all: { chat: string; type?: string; at: number }[] = []
+  const busy = sideEvents(
+    (e) => all.push({ ...(e as unknown as { chat: string; type?: string }), at: t }),
+    () => t,
+    (fn, ms) => {
+      due.push({ at: t + ms, fn })
+      return {}
+    },
+  )
+  const many = (chat: string, n: number) => {
+    for (let i = 0; i < n; i++)
+      busy.on({
+        type: 'step',
+        chat,
+        turn: 't',
+        step: { ...step, id: `s${i}` },
+        oldest: 's0',
+        stepsLeftOut: 0,
+      })
+  }
+  many('a', 200)
+  for (; t < 15_000; t += 20) {
+    if (t === 400) {
+      many('b', 2)
+      busy.on({ type: 'ask', chat: 'b', turn: 't', ask })
+    }
+    const ready = due.filter((d) => d.at <= t)
+    for (const d of ready) due.splice(due.indexOf(d), 1)
+    for (const d of ready) d.fn()
+  }
+  const b = all.filter((e) => e.chat === 'b')
+  assert.deepEqual(
+    b.map((e) => e.type),
+    ['ask', 'step', 'step'],
+  )
+  assert.ok(b[0]!.at <= 520 && b[2]!.at <= 2_500, JSON.stringify(b))
+  for (const { at } of all)
+    assert.ok(all.filter((x) => x.at >= at && x.at < at + 10_000).length <= 115, 'inside the budget')
+
+  // WHY: of too many steps the first go, by number and by size, notes and titles included, and are counted.
+  const acts = new SideActs()
+  const put = (i: number) =>
+    acts.put({ id: `t${i}`, tool: 'Bash', input: '中'.repeat(3_000), status: 'done' })
+  put(0)
+  for (let i = 0; i < 230; i++) acts.note('中'.repeat(1_200))
+  const chars = () => acts.steps.reduce((n, x) => n + x.title.length + (x.input?.length ?? 0), 0)
+  assert.ok(chars() <= 160_000 && acts.steps.length < 200, `${chars()} ${acts.steps.length}`)
+  assert.equal(acts.steps.length + acts.leftOut, 231)
+  assert.equal(put(0), undefined, 'one that went does not come back')
+  assert.equal(acts.steps.length + acts.leftOut, 231)
+  put(1)
+  assert.deepEqual([acts.steps.at(-1)!.id, acts.steps.length + acts.leftOut], ['t1', 232])
+
+  // WHY: Orca takes at most 1 MiB in one answer, counted in bytes.
+  const session = { account: 'a', accountLabel: 'a', family: 'claude', sessionId: 's', title: 't' }
+  const chat = { id: 'c', session, title: 'q', createdAt: '', updatedAt: '', keptRev: 0 }
+  const turn = {
+    ...base,
+    status: 'done' as const,
+    answer: '中'.repeat(199_990),
+    steps: acts.steps,
+    stepsLeftOut: 3,
+  }
+  const shown = trimSide({ ...chat, turns: [turn, turn] })
+  const last = shown.turns.at(-1)!
+  assert.ok(Buffer.byteLength(JSON.stringify(shown)) <= 1_000_000)
+  assert.deepEqual([shown.omitted, last.answer], [1, turn.answer])
+  assert.equal(last.steps!.length + last.stepsLeftOut!, acts.steps.length + 3)
+  assert.equal(last.steps!.at(-1)!.id, 't1')
+  const { steps: _s, ...bare } = turn
+  // WHY: the ask is never cut here, however little is left for the rest; and what cannot fit must not be tried for ever.
+  const asked = { ...ask, input: '中'.repeat(60_000) }
+  const kept2 = { text: '中'.repeat(20_000), savedAt: '', turns: [] }
+  const most = {
+    ...turn,
+    question: '\u0001'.repeat(8_000),
+    quotes: Array(4).fill('\u0001'.repeat(1_000)),
+    ask: asked,
+  }
+  const full = trimSide({ ...chat, kept: kept2, turns: [most] } as unknown as SideChat)
+  assert.ok(Buffer.byteLength(JSON.stringify(full)) <= 1_000_000)
+  assert.ok(full.turns[0]!.ask?.input === asked.input && full.turns[0]!.answer.endsWith('… [cut]'))
+  const never = { ...turn, ask: { ...ask, input: 'x'.repeat(1_100_000) } }
+  assert.equal(trimSide({ ...chat, turns: [never] }).turns[0]!.answer, '… [cut]')
+  const odd = trimSide({ ...chat, turns: [{ ...bare, answer: '\u0001'.repeat(200_000) }] })
+  assert.ok(Buffer.byteLength(JSON.stringify(odd)) <= 1_000_000 && odd.turns[0]!.answer.endsWith('… [cut]'))
 })
 
 it('two answers at once both keep moving, and their events stay inside the budget', () => {

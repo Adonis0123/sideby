@@ -1,0 +1,186 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sideby/sidechat-reply.json",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "chat",
+    "turn",
+    "ask",
+    "taken"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "chat": {
+      "type": "string"
+    },
+    "turn": {
+      "type": "string"
+    },
+    "ask": {
+      "type": "object",
+      "required": [
+        "id",
+        "kind",
+        "tool",
+        "title"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "tool"
+            },
+            {
+              "type": "string",
+              "const": "question"
+            }
+          ]
+        },
+        "tool": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "input": {
+          "type": "string",
+          "description": "What the tool would be given."
+        },
+        "reason": {
+          "type": "string",
+          "description": "The tool's own word for why it asks."
+        },
+        "questions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "question",
+              "options"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "question": {
+                "type": "string"
+              },
+              "header": {
+                "type": "string"
+              },
+              "multiSelect": {
+                "type": "boolean"
+              },
+              "options": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "label"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "description": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "description": "What an answer waits for: a yes of the user, or their answers (ADR-0163)."
+    },
+    "taken": {
+      "type": "boolean"
+    },
+    "allow": {
+      "type": "boolean",
+      "description": "With `taken`: what was answered."
+    },
+    "code": {
+      "type": "string",
+      "const": "needs-user",
+      "description": "Nothing was taken: only a person at a terminal, or in a panel, can say yes."
+    },
+    "_notice": {
+      "type": "object",
+      "properties": {
+        "update": {
+          "type": "object",
+          "required": [
+            "current",
+            "latest",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "current": {
+              "type": "string"
+            },
+            "latest": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "Run it after the user agrees: it shows the plan and exits 10; then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        },
+        "skill": {
+          "type": "object",
+          "required": [
+            "installed",
+            "current",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "installed": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The skill's version; null when it has none."
+            },
+            "current": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "`sideby update`, which updates the skill with sideby: run it after the user agrees; it shows the plan and exits 10, then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "description": "Not the answer to the task: mention it briefly afterwards and offer to update."
+    }
+  },
+  "title": "sideby sidechat reply --json"
+}

@@ -9,6 +9,7 @@ import {
   reasonOf,
   SIDE_TEXT,
   sameAnswer,
+  withStep,
 } from '../panel/sidechat.js'
 import * as main from './worker.mjs'
 
@@ -30,6 +31,7 @@ test('a question names what is on screen, keeps no choice, and goes only while t
     { source: 'api claude:work' },
     { model: 'sonnet' },
     { effort: 'low' },
+    { tools: true },
   ])
     assert.equal(sameAnswer(seen, { ...seen, ...other }), false)
   const how = { model: 'opus', effort: 'high' }
@@ -41,6 +43,8 @@ test('a question names what is on screen, keeps no choice, and goes only while t
     read: 'part',
     expect: { ...expect, read: 'part' },
   })
+  // ADR-0163: a sideby that says nothing of tools is told nothing of them.
+  assert.equal(namedChoice({ ...seen, tools: false }).expect.tools, false)
   const fixed = { ...seen, fixed: true }
   assert.deepEqual(namedChoice(fixed), { account: 'claude:work', ...how, ...none, expect })
   // WHY: sideby refuses a model for an account with its own key, and still compares the one that was shown.
@@ -77,6 +81,32 @@ test('a late read takes back neither a newer question nor an end', () => {
   const longer = t('b', '2', 'answering', 'second and')
   assert.deepEqual(joinTurns([longer], [t('b', '2', 'answering', 'second')]), [longer])
   assert.deepEqual(joinTurns([longer], [next]), [next])
+  // ADR-0163: words that became a step left the answer, and a step that ended is not running again.
+  const step = (id, status) => ({ id, kind: 'tool', tool: 'Read', title: id, status })
+  const acts = (answer, ...steps) => ({ ...t('b', '2', 'answering', answer), steps })
+  const held = acts('', step('1', 'done'), step('2', 'running'))
+  assert.deepEqual(joinTurns([held], [acts('Let me look', step('1', 'running'))]), [held])
+  const [joined] = joinTurns([held], [acts('It', step('1', 'done'), step('2', 'done'), step('3', 'running'))])
+  assert.deepEqual([joined.answer, joined.steps.map((x) => x.status)], ['It', ['done', 'done', 'running']])
+  // ADR-0163: a read takes the place of the list held here, except one from before the last steps, or before some went.
+  const now = acts('It', step('2', 'done'))
+  assert.deepEqual(joinTurns([acts('Let', step('1', 'done'))], [now]), [now])
+  const all = ['s1', 's2', 's3'].map((id) => step(id, 'done'))
+  const some = { ...acts('', ...all.slice(1)), stepsLeftOut: 1 }
+  assert.deepEqual(joinTurns([some], [acts('', ...all)]), [some])
+  assert.deepEqual(joinTurns([acts('', ...all)], [some]), [some])
+  // What goes is what sideby says, however few there are; an event that waited for a read brings back nothing it left out.
+  const [s1, s2, s3] = all
+  const held3 = { steps: all, stepsLeftOut: 0 }
+  assert.deepEqual(withStep({ steps: [s1, s2] }, { step: s3, oldest: 's2', stepsLeftOut: 1 }), {
+    steps: [s2, s3],
+    stepsLeftOut: 1,
+  })
+  assert.deepEqual(withStep(held3, { oldest: 's3', stepsLeftOut: 2 }), { steps: [s3], stepsLeftOut: 2 })
+  assert.deepEqual(withStep(held3, { stepsLeftOut: 3 }), { steps: [], stepsLeftOut: 3 })
+  assert.deepEqual(withStep(held3, { oldest: 's9', stepsLeftOut: 8 }), { steps: [], stepsLeftOut: 8 })
+  const late = { step: s1, oldest: 's1', stepsLeftOut: 0 }
+  assert.deepEqual(withStep(some, late, true), { steps: [s2, s3], stepsLeftOut: 1 })
 })
 
 test('why an account cannot answer comes from its code, from the words only without one', () => {
@@ -227,6 +257,28 @@ test('the end of an old bridge leaves the answers of the new one alone', async (
   tell({ event: 'bridge.ended', bridge: 2 })
   await worker.request('sidechat.list', { again: true })
   assert.deepEqual([lost(), retried], [[{ chats: ['c1'] }], 1])
+  // ADR-0163: a step and an ask go on to the panels as they came; an ask of null is news too.
+  const at = { chat: 'c1', turn: 't1' }
+  const news = [
+    {
+      type: 'step',
+      ...at,
+      n: 1,
+      step: { id: 's1', title: 'x', status: 'done' },
+      oldest: 's1',
+      stepsLeftOut: 0,
+    },
+    { type: 'step', ...at, n: 2, oldest: 's2', stepsLeftOut: 1 },
+    { type: 'ask', ...at, n: 3, ask: null },
+  ]
+  for (const x of news) tell({ event: 'sidechat.progress', bridge: 2, ...x })
+  await worker.request('sidechat.list', {})
+  assert.deepEqual(
+    worker.posts
+      .filter((p) => p.event === 'sidechat.progress')
+      .map((p) => JSON.parse(JSON.stringify(p.payload))),
+    news,
+  )
 })
 
 test('what a question and a refusal carry goes through the worker whole', async () => {
@@ -265,6 +317,8 @@ test('what a question and a refusal carry goes through the worker whole', async 
     ['choose', { for: 'claude:work', follow: true }],
     ['attach', { id: 'f1', at: 45_000, data: 'QQ==', name: 'a.png', last: true }],
     ['attach', { id: 'f1', drop: true }],
+    ['reply', { chat: 'c1', turn: 't1', ask: 'a1', allow: true, answers: { q1: { options: ['o1'] } } }],
+    ['reply', { chat: 'c1', turn: 't1', ask: 'a1', allow: false }],
   ]
   for (const [name, params] of sent) await worker.request(`sidechat.${name}`, params)
   assert.deepEqual(

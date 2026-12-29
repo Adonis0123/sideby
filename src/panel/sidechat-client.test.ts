@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { it } from 'node:test'
 import { MESSAGES } from './i18n.ts'
-import { mdBlocks } from './page-logic.ts'
+import { applySideProgress, mdBlocks } from './page-logic.ts'
 import { PAGE_SCRIPT } from './page-script.ts'
 import * as pure from './sidechat-page.ts'
 
@@ -73,6 +73,13 @@ class El {
   }
   get lastChild(): El | undefined {
     return this.children.at(-1)
+  }
+  get firstChild(): El | null {
+    return this.children[0] ?? null
+  }
+  get nextSibling(): El | null {
+    const all = this.parentNode?.children ?? []
+    return all[all.indexOf(this) + 1] ?? null
   }
   get textContent(): string {
     return this.kids.map((k) => (typeof k === 'string' ? k : k.textContent)).join('')
@@ -191,6 +198,8 @@ interface Page {
   sideWhoOpen(tab: Tab): void
   sideNew(ss: Side): Tab
   sideFront(tab: Tab): void
+  askButton(s: object, cls: string): El
+  sideHint(s: object): string
   sidePiece(tab: Tab, piece: object): void
   sideWho(ss: Side, again?: boolean): { loading: Promise<void> | null }
   sideUnread(tab: Tab): boolean
@@ -347,7 +356,7 @@ async function page(answers: Record<string, Answer>, over: object = {}, more: ob
   const names = `sideOpen, sideLoad, sideAsk, sideStop, sideModelsLoad, sideChoose, sideAskTyped, sideAttach, sideShoot, sideWhoKids,
     sideTake, sideDraw, sideWho, sideUnread, sideKept, sc,
     sideReopen, sidePast, sideWhoOpen, sideGive, sideKeep, sideKeptLook, sideChoice,
-    sideNew, sideFront, sidePiece`
+    sideNew, sideFront, sidePiece, askButton, sideHint`
   const run = new Function(
     'scope',
     `with (scope) { return (() => { ${shrink}\n${PAGE_SCRIPT.slice(start, end)}\nreturn { ${names} } })() }`,
@@ -442,7 +451,11 @@ it('what the button says at the click is what goes: nobody shown sends to no new
   p.sideChoose(tab, { follow: true })
   await settle()
   assert.match(tab.els.who.textContent, /sonnet · Low/)
-  now = { ...ACCOUNTS, follow: { ...FOLLOW, model: 'opus', effort: 'high' } }
+  now = {
+    ...ACCOUNTS,
+    accounts: [account('claude:work', { tools: true })],
+    follow: { ...FOLLOW, model: 'opus', effort: 'high' },
+  }
   p.sideWho(p.sc.cur, true)
   await say(p, tab, 'why?')
   assert.deepEqual([of('ask').length, tab.error?.error.code], [1, 'who-changed'])
@@ -455,7 +468,25 @@ it('what the button says at the click is what goes: nobody shown sends to no new
     model: 'opus',
     effort: 'high',
     read: 'part',
+    tools: true,
   })
+  for (const [mode, says] of [
+    ['auto', /Acts without asking/],
+    ['acceptEdits', /Changes files without asking/],
+    ['constructor', /^(?!.*without asking)/],
+  ] as const) {
+    await settle()
+    now = { ...now, mode }
+    await p.sideWho(p.sc.cur, true).loading
+    assert.match(
+      p
+        .sideWhoKids(tab)
+        .map((x) => x?.textContent)
+        .join(' '),
+      says,
+      mode,
+    )
+  }
   assert.deepEqual([tab.error?.error.code, tab.text], ['who-changed', 'why?'])
 })
 
@@ -640,12 +671,21 @@ it('the list of models is asked again after ten minutes, and one that then fails
   }
 })
 
-it('a question answered elsewhere while this one was on its way comes on the screen too (ADR-0150)', async () => {
+it('a question answered elsewhere while this one was on its way comes on the screen too, and so do the steps of an answer and what it asks, once (ADR-0150, ADR-0163)', async () => {
   const [one, two, three] = [turnOf('t1', 'done', 'a'), turnOf('t2', 'done', 'b'), turnOf('t3', 'answering')]
-  const { p, tab } = await page({
-    ask: () => ({ chat: { id: 'c1', title: 'Q', questions: 3 }, turn: three }),
-    show: () => ({ chat: chatOf(one, two, three) }),
-  })
+  let reply: unknown = refusal('unreadable')
+  const { p, tab, of } = await page(
+    {
+      ask: () => ({ chat: { id: 'c1', title: 'Q', questions: 3 }, turn: three }),
+      show: () => ({ chat: chatOf(one, two, three) }),
+      reply: () => reply,
+    },
+    {},
+    {
+      applySideProgress,
+      sideMark: (side: { asking?: boolean }) => (side.asking ? 'asking' : 'busy'),
+    },
+  )
   tab.id = 'c1'
   p.sideTake(tab, chatOf(one))
   await say(p, tab, 'and?')
@@ -654,6 +694,99 @@ it('a question answered elsewhere while this one was on its way comes on the scr
     tab.turns.map((x) => x.id),
     ['t1', 't2', 't3'],
   )
+
+  const step = (id: string, more = {}) =>
+    Object.assign({ id, kind: 'tool', tool: 'Bash', title: `run ${id}`, status: 'done' }, more)
+  const piece = (more: object) => p.sidePiece(tab, { turn: 't3', at: 0, text: '', cursor: 'x', ...more })
+  const { view } = tab.els
+  const click = async (key: string) => {
+    view.key(`sc-ask-${key}`).click()
+    await settle()
+  }
+  const ask = { id: 'q1', kind: 'tool', tool: 'Bash', title: 'Run the tests', input: 'pnpm test' }
+  piece({ steps: [step('a', { status: 'running' })], ask })
+  assert.match(view.textContent, /Q t2.*run a.*It wants to run this command.*pnpm test/)
+  p.sideNew(p.sc.cur)
+  const { tabs } = (p.sc.cur as Side & { els: { tabs: El } }).els
+  const names = tabs.all().map((x) => x.attrs['aria-label'])
+  assert.ok(names.includes('Q, Waiting for you'), 'the tab says so while another one is open')
+  const row = { ...WORK, side: { answering: 1, asking: true } }
+  assert.match(p.askButton(row, '').attrs['aria-label']!, /Side chat: waiting for you$/)
+  assert.equal(p.sideHint(row), 'Waiting for you')
+  p.sideFront(tab)
+  await click('yes')
+  assert.match(view.textContent, /did not get through/)
+  reply = { taken: true }
+  await click('yes')
+  assert.deepEqual(of('reply')[1], { chat: 'c1', turn: 't3', ask: 'q1', allow: true })
+  piece({ steps: [step('a')], ask })
+  assert.doesNotMatch(view.textContent, /wants to/, 'an older piece asks nothing again')
+
+  const options = ['o1', 'o2', 'o3'].map((id, i) => ({ id, label: i ? 'y' : 'x' }))
+  const questions = [
+    { id: 'q1', question: 'Same?', options },
+    { id: 'q2', question: 'Same?', multiSelect: true, options },
+  ]
+  const type = (at: number, words: string) => {
+    const own = view.key(`sc-ask-own-${at}`)
+    own.value = words
+    for (const fn of own.listeners.input!) fn({})
+  }
+  piece({ ask: { id: 'q2', kind: 'question', tool: 'AskUserQuestion', title: 'Same?', questions } })
+  type(0, 'my own')
+  await click('0-1')
+  assert.equal(view.key('sc-ask-send').disabled, true, 'not before every question has an answer')
+  await click('1-0')
+  type(1, 'none of them')
+  await click('0-2')
+  const shown = (at: number) => [
+    [0, 1, 2].filter((j) => view.key(`sc-ask-${at}-${j}`).attrs['aria-pressed'] === 'true'),
+    view.key(`sc-ask-own-${at}`).value,
+    !view.key('sc-ask-send').disabled,
+  ]
+  assert.deepEqual(shown(1), [[], 'none of them', true])
+  await click('1-1')
+  assert.deepEqual(shown(1), [[1], '', true], 'a pick after typing brings no earlier one back')
+  await click('1-1')
+  assert.deepEqual(shown(1), [[], '', false])
+  type(0, 'my own')
+  await click('0-2')
+  type(1, 'none of them')
+  assert.deepEqual(shown(0), [[2], '', true], 'the same one again after typing is picked, not taken back')
+  await click('send')
+  assert.deepEqual(
+    of('reply')[2]!.answers,
+    { q1: { options: ['o3'] }, q2: { text: 'none of them' } },
+    'what stands there is what goes, by question and option',
+  )
+  reply = refusal('ask-gone')
+  piece({ ask: { ...ask, id: 'q3', tool: 'mcp__files__archive', cut: true } })
+  assert.match(view.textContent, /wants to use files: archive.*only the beginning/)
+  const shows = of('show').length
+  await click('no')
+  assert.deepEqual([of('show').length, /wants to/.test(view.textContent)], [shows + 1, false])
+
+  piece({ steps: Array.from({ length: 85 }, (_, i) => step(`s${i}`)), oldest: 's6', stepsLeftOut: 7 })
+  const last = () => tab.turns.at(-1) as unknown as { steps: { id: string }[]; stepsLeftOut: number }
+  const held = () => last().steps.map((x) => x.id)
+  const kept = () => [held().length, held()[0], last().stepsLeftOut]
+  assert.deepEqual(kept(), [79, 's6', 7], 'what sideby still keeps, and the count it gives')
+  piece({ oldest: 's9', stepsLeftOut: 11 })
+  assert.deepEqual(kept(), [76, 's9', 11], 'also when no step comes with it')
+  piece({ stepsLeftOut: 87 })
+  assert.deepEqual(kept(), [0, undefined, 87])
+  piece({ steps: [step('a')], cursor: 'y.1' })
+  assert.deepEqual(held(), ['a'], 'all there is takes the place of what stood there')
+
+  piece({
+    cursor: 'y.2',
+    steps: [step('b', { status: 'denied' }), step('c')],
+    end: { status: 'stopped', toolsWhy: 'folder-gone' },
+  })
+  assert.match(view.textContent, /Took 3 steps.*run b.*Not allowed.*stays done.*folder is gone/)
+  assert.doesNotMatch(view.textContent, /run a|run c/)
+  view.key('sc-steps-t3').click()
+  assert.match(view.textContent, /run a.*run b.*run c/)
 })
 
 it('a chat being removed is neither opened by an older click nor left open once it is gone (ADR-0150)', async () => {

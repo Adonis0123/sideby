@@ -442,7 +442,7 @@
     }
   },
   "tests": {
-    "total": 1634,
+    "total": 1642,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 4,
@@ -480,7 +480,7 @@
       "src/cli/remote-control-cli.test.ts": 3,
       "src/cli/resume-handoff.test.ts": 2,
       "src/cli/sessions-open-run.test.ts": 4,
-      "src/cli/sidechat-cli.test.ts": 4,
+      "src/cli/sidechat-cli.test.ts": 5,
       "src/cli/skill-coverage.test.ts": 5,
       "src/cli/skills-cli.test.ts": 4,
       "src/cli/trust-cli.test.ts": 2,
@@ -581,8 +581,8 @@
       "src/core/sidechat-files.test.ts": 3,
       "src/core/sidechat-kept.test.ts": 5,
       "src/core/sidechat-safety.test.ts": 29,
-      "src/core/sidechat-whole.test.ts": 12,
-      "src/core/sidechat.test.ts": 6,
+      "src/core/sidechat-whole.test.ts": 16,
+      "src/core/sidechat.test.ts": 7,
       "src/core/skill-check.test.ts": 5,
       "src/core/skill-delivery.test.ts": 3,
       "src/core/skill-list.test.ts": 5,
@@ -673,7 +673,7 @@
       "src/panel/send.test.ts": 7,
       "src/panel/sessions.test.ts": 5,
       "src/panel/sidechat-client.test.ts": 23,
-      "src/panel/sidechat.test.ts": 20,
+      "src/panel/sidechat.test.ts": 22,
       "src/panel/unattended.test.ts": 7,
       "src/plugins/check.test.ts": 8,
       "src/plugins/plugins.test.ts": 15,
@@ -1334,11 +1334,17 @@
         "reason": "ADR-0161: attached files are user data written, moved and deleted, and a pin decides which company sees a session",
         "from": 1629,
         "to": 1634
+      },
+      {
+        "date": "2026-12-29",
+        "reason": "ADR-0163: side chats act with the session's permissions: who may say yes, what mode runs, and that nothing goes on after Stop",
+        "from": 1634,
+        "to": 1642
       }
     ]
   },
   "spawns": {
-    "total": 65,
+    "total": 66,
     "files": {
       "src/cli/ask-test-helpers.ts": 1,
       "src/cli/cli-commands.test.ts": 3,
@@ -1358,6 +1364,7 @@
       "src/cli/trust-cli.test.ts": 1,
       "src/cli/unattended-cli.test.ts": 5,
       "src/core/browser-profiles.test.ts": 3,
+      "src/core/sidechat-whole.test.ts": 1,
       "src/core/task-spec.test.ts": 3,
       "src/core/unattended-ended.test.ts": 4,
       "src/core/unattended.test.ts": 1,
@@ -1367,7 +1374,14 @@
       "src/panel/background.test.ts": 4,
       "src/plugins/plugins.test.ts": 1
     },
-    "history": []
+    "history": [
+      {
+        "date": "2026-12-29",
+        "reason": "ADR-0163: a side run must end with everything it started when sideby itself is killed (SIGKILL); only a real parent process shows it",
+        "from": 65,
+        "to": 66
+      }
+    ]
   },
   "waits": {
     "total": 3,

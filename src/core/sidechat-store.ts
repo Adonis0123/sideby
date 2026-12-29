@@ -17,10 +17,15 @@
 // 6. Every file that holds the user's text goes with its chat: the answering process removes its own (live, prompt),
 //    `remove` those nobody answers from any more, and `sweep` what a crash left. A prompt is
 //    `prompts/<id>.<turn>.<pid>.txt` (`.json` with pictures); while that process runs, or cannot be looked at, it is still needed.
-// 7. Only names sideby writes itself (`ownFile`) are ever deleted; anything else in these folders is somebody else's.
+// 7. ADR-0163: what an answer waits for (`ask`) stands in its live file only. The answering process sets it and takes it
+//    back under `<id>.lock`; the user's reply is `<id>.<turn>.reply.json`, written once, under the same lock, by whoever
+//    was answered, and only while that very ask stands there. The next change of the ask removes it. The first one stands:
+//    while it is not certain that there is none (unreadable, broken), no other is taken.
+// 8. Only names sideby writes itself (`ownFile`) are ever deleted; anything else in these folders is somebody else's.
 import { randomBytes } from 'node:crypto'
 import { lstat, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { SideUsage } from '../families/sidechat.ts'
 import { UserError } from './errors.ts'
 import { ownedFolder, readRegularFile, writeFileAtomic } from './fs-safe.ts'
 import { isPlainObject } from './leaf-util.ts'
@@ -37,9 +42,54 @@ export interface SideChoice {
   model: string
   effort: string
   read: SideRead
+  /** ADR-0163 */
+  tools?: boolean
 }
 
 export type SideRead = 'whole' | 'part'
+
+/** ADR-0163: one thing an answer did, or (`note`) words it wrote before it went on; secrets removed. */
+export interface SideStep {
+  id: string
+  kind: 'tool' | 'note'
+  tool?: string
+  title: string
+  input?: string
+  result?: string
+  /** ADR-0163: `running` in an answer that ended: it was cut off, by a stop or because sideby was gone. */
+  status: 'running' | 'done' | 'failed' | 'denied'
+}
+
+/** ADR-0163: what an answer waits for: a yes to one call (`tool`), or answers to questions of the Host. */
+export interface SideAsk {
+  id: string
+  kind: 'tool' | 'question'
+  tool: string
+  title: string
+  input?: string
+  /** WHY: never set, as an input that cannot be shown whole is refused (ADR-0163); the pages still look for it. */
+  cut?: true
+  reason?: string
+  questions?: {
+    id: string
+    question: string
+    header?: string
+    multiSelect?: boolean
+    options: { id: string; label: string; description?: string }[]
+  }[]
+}
+
+/** ADR-0163: to one question: ids of its options, or the user's own words. */
+export interface SideAnswer {
+  options?: string[]
+  text?: string
+}
+
+export interface SideReply {
+  allow: boolean
+  /** ADR-0163: by the id of the question. */
+  answers?: Record<string, SideAnswer>
+}
 
 export interface SideTurn {
   id: string
@@ -63,9 +113,19 @@ export interface SideTurn {
   totalMs?: number
   excerpt?: { entries: number; leftOut: number; matched: number; running: string[] }
   /** WHY: ADR-0156: a fork's usage says how much of it came from the cache. */
-  usage?: { inputTokens: number; outputTokens: number; cachedTokens?: number }
+  usage?: SideUsage
   /** ADR-0156: answered from the whole conversation, by a fork of it, or from its last part, by the excerpt. */
   read?: SideRead
+  /** ADR-0163: this answer may use tools, in the permission mode `mode`. */
+  tools?: boolean
+  mode?: string
+  /** ADR-0163: why it may not, where the session's Host could: its folder is gone. */
+  toolsWhy?: 'folder-gone'
+  steps?: SideStep[]
+  /** ADR-0163: how many of the first steps are not kept. */
+  stepsLeftOut?: number
+  /** ADR-0163: only while it is answering and waits for the user; never in the chat's own file. */
+  ask?: SideAsk
   error?: {
     code: string
     message: string
@@ -128,6 +188,11 @@ interface LiveAnswer {
   turn: string
   answer: string
   firstTextMs?: number
+  steps?: SideStep[]
+  stepsLeftOut?: number
+  ask?: SideAsk
+  /** ADR-0163: a reply given after it does not count. */
+  until?: number
   end?: SideTurn
 }
 
@@ -143,6 +208,56 @@ const shape = (v: unknown, is: Record<string, (v: unknown) => boolean>): boolean
 
 const TURN_STATUS: Record<SideTurnStatus, true> = { answering: true, done: true, stopped: true, failed: true }
 const oneOf = (all: object) => (v: unknown) => text(v) && Object.hasOwn(all, v)
+
+const flag = (v: unknown): boolean => typeof v === 'boolean'
+const listOf = (is: Record<string, (v: unknown) => boolean>) => (v: unknown) =>
+  Array.isArray(v) && v.every((x) => shape(x, is))
+const STEP_STATUS: Record<SideStep['status'], true> = {
+  running: true,
+  done: true,
+  failed: true,
+  denied: true,
+}
+const isSteps = listOf({
+  id: named,
+  kind: oneOf({ tool: true, note: true }),
+  tool: (x) => optional(x, text),
+  title: text,
+  input: (x) => optional(x, text),
+  result: (x) => optional(x, text),
+  status: oneOf(STEP_STATUS),
+})
+export const isAnswer = (v: unknown): v is SideAnswer =>
+  shape(v, {
+    options: (x) => optional(x, (o) => Array.isArray(o) && o.every(text)),
+    text: (x) => optional(x, text),
+  })
+const isReply = (v: unknown): v is SideReply & { ask: string } =>
+  shape(v, {
+    ask: named,
+    allow: flag,
+    answers: (x) => optional(x, (a) => isPlainObject(a) && Object.values(a).every(isAnswer)),
+  })
+const isAsk = (v: unknown): boolean =>
+  shape(v, {
+    id: named,
+    kind: oneOf({ tool: true, question: true }),
+    tool: text,
+    title: text,
+    input: (x) => optional(x, text),
+    reason: (x) => optional(x, text),
+    questions: (x) =>
+      optional(
+        x,
+        listOf({
+          id: named,
+          question: text,
+          header: (h) => optional(h, text),
+          multiSelect: (m) => optional(m, flag),
+          options: listOf({ id: named, label: text, description: (d) => optional(d, text) }),
+        }),
+      ),
+  })
 
 const isTurn = (v: unknown): v is SideTurn =>
   shape(v, {
@@ -167,6 +282,11 @@ const isTurn = (v: unknown): v is SideTurn =>
     firstTextMs: (x) => optional(x, count),
     totalMs: (x) => optional(x, count),
     read: (x) => optional(x, (v) => v === 'whole' || v === 'part'),
+    tools: (x) => optional(x, flag),
+    mode: (x) => optional(x, text),
+    toolsWhy: (x) => optional(x, text),
+    steps: (x) => optional(x, isSteps),
+    stepsLeftOut: (x) => optional(x, count),
     excerpt: (x) =>
       optional(x, (e) =>
         shape(e, {
@@ -178,7 +298,12 @@ const isTurn = (v: unknown): v is SideTurn =>
       ),
     usage: (x) =>
       optional(x, (u) =>
-        shape(u, { inputTokens: count, outputTokens: count, cachedTokens: (n) => optional(n, count) }),
+        shape(u, {
+          inputTokens: count,
+          outputTokens: count,
+          cachedTokens: (n) => optional(n, count),
+          cold: (c) => optional(c, flag),
+        }),
       ),
     error: (x) =>
       optional(x, (e) =>
@@ -196,6 +321,7 @@ const isTurn = (v: unknown): v is SideTurn =>
                 model: text,
                 effort: text,
                 read: (r) => optional(r, (v) => v === 'whole' || v === 'part'),
+                tools: (t) => optional(t, flag),
               }),
             ),
         }),
@@ -246,6 +372,10 @@ const isLive = (v: unknown, turn: string): v is LiveAnswer =>
     turn: (x) => x === turn,
     answer: text,
     firstTextMs: (x) => optional(x, count),
+    steps: (x) => optional(x, isSteps),
+    stepsLeftOut: (x) => optional(x, count),
+    ask: (x) => optional(x, isAsk),
+    until: (x) => optional(x, count),
     end: (x) => optional(x, (e) => isTurn(e) && e.id === turn && e.status !== 'answering'),
   })
 
@@ -254,7 +384,7 @@ const isLive = (v: unknown, turn: string): v is LiveAnswer =>
  * Nothing reads a `<id>.<request>.sent.json`; it holds the user's words, so it still goes with its chat.
  */
 const OWN =
-  /^([a-f0-9]{16})\.(?:([a-f0-9]+)\.(?=live|stop)|([a-f0-9]{16,32})\.(?=sent))?(json|live\.json|stop|sent\.json)$/
+  /^([a-f0-9]{16})\.(?:([a-f0-9]+)\.(?=live|stop|reply)|([a-f0-9]{16,32})\.(?=sent))?(json|live\.json|stop|reply\.json|sent\.json)$/
 const TEMP = /^\.(.+)\.sideby-[a-f0-9]{12}\.tmp$/
 function ownFile(name: string): { id: string; key: string; kind: string; temp: boolean } | undefined {
   const temp = TEMP.exec(name)?.[1]
@@ -272,6 +402,10 @@ export const INTERRUPTED = {
   code: 'interrupted',
   message: 'The answer was cut off because sideby or Orca closed; ask the question again.',
 }
+
+/** ADR-0163: for a list, which leaves the questions themselves out. */
+export const askingMark = (chat: Pick<SideChat, 'turns'>): { asking?: true } =>
+  chat.turns.at(-1)?.ask ? { asking: true } : {}
 
 const unreadable = (what: string): UserError =>
   new UserError(
@@ -360,8 +494,12 @@ export class SidechatStore {
       const end = unsaved.get(last.id) ?? live?.end
       if (end) return { ...shown, turns: [...shown.turns.slice(0, -1), end] }
       if (live) {
-        // WHY: ADR-0156: a fork whose process is gone never ended, so nothing it wrote is kept.
-        const keeps = alive || last.read !== 'whole'
+        // WHY: ADR-0156: a fork whose process is gone never ended, so nothing it wrote is kept. ADR-0163: one with tools may
+        // have changed something, so what it did stays.
+        const keeps = alive || last.read !== 'whole' || last.tools === true
+        if (live.steps) last.steps = live.steps
+        if (live.stepsLeftOut) last.stepsLeftOut = live.stepsLeftOut
+        if (alive && live.ask) last.ask = live.ask
         last.answer = keeps ? live.answer : ''
         if (keeps && live.firstTextMs !== undefined) last.firstTextMs = live.firstTextMs
         if (alive) return shown
@@ -429,7 +567,8 @@ export class SidechatStore {
           : next
       // WHY: what could not be read back would be hidden from the list and could not be removed.
       if (!isChat(stored, id)) throw unreadable('refused to save an incomplete side chat')
-      const text = JSON.stringify(stored)
+      // WHY: ADR-0163: what is waited for stands in the live file only, and goes with it.
+      const text = JSON.stringify({ ...stored, turns: stored.turns.map(({ ask: _ask, ...t }) => t) })
       if (Buffer.byteLength(text, 'utf8') + reserve > MAX_BYTES)
         throw new UserError(
           'This side chat has become too long to go on; start a new one about the session',
@@ -493,8 +632,93 @@ export class SidechatStore {
     const dir = await this.folder('chats', false)
     if (dir)
       await Promise.all(
-        ['live.json', 'stop'].map((e) => rm(join(dir, `${id}.${turn}.${e}`), { force: true })),
+        ['live.json', 'stop', 'reply.json'].map((e) => rm(join(dir, `${id}.${turn}.${e}`), { force: true })),
       )
+  }
+
+  /** ADR-0163: what the answer waits for now, or nothing more: from here on no reply to an earlier ask counts. */
+  async writeAsk(id: string, live: LiveAnswer): Promise<void> {
+    const dir = (await this.folder('chats', true))!
+    await this.locked(join(dir, `${id}.lock`), async () => {
+      await this.writeLive(id, live)
+      await rm(join(dir, `${id}.${live.turn}.reply.json`), { force: true })
+    })
+  }
+
+  /**
+   * ADR-0163: false when that ask is answered, withdrawn or over, its time was up at `given`, or the answer was told to stop;
+   * judged and written in one hold of the lock. WHY: every file is read by `sure` here: what cannot be read may hold a
+   * decision of the user, which stands, so this one is refused. `check` throws where the reply does not fit the ask.
+   */
+  async reply(
+    id: string,
+    turn: string,
+    ask: string,
+    reply: SideReply,
+    given: number,
+    check: (ask: SideAsk) => void = () => {},
+  ): Promise<boolean> {
+    const dir = isChatId(id) ? await this.folder('chats', false) : null
+    if (!dir) return false
+    return this.locked(join(dir, `${id}.lock`), async () => {
+      const chat = await this.stored(dir, id)
+      const last = chat?.turns.at(-1)
+      if (last?.id !== turn || last.status !== 'answering' || unsaved.has(turn)) return false
+      if (chat?.answering?.turn !== turn || !processAlive(chat.answering.pid)) return false
+      const live = await this.sure(join(dir, `${id}.${turn}.live.json`), (v): v is LiveAnswer =>
+        isLive(v, turn),
+      )
+      if (!live?.ask || live.ask.id !== ask || live.end || given > (live.until ?? given)) return false
+      if ((await this.mustStop(id, turn)) || (await this.replied(id, turn, ask))) return false
+      check(live.ask)
+      await writeFileAtomic(join(dir, `${id}.${turn}.reply.json`), JSON.stringify({ ask, ...reply }), 0o600)
+      return true
+    })
+  }
+
+  /** ADR-0163: undefined when it is certain that nothing is there; what is there and cannot be read, or is broken, throws. */
+  private async sure<T>(file: string, is: (v: unknown) => v is T): Promise<T | undefined> {
+    const r = await this.read(file)
+    if (!r) return undefined
+    let v: unknown
+    try {
+      v = JSON.parse(r.text)
+    } catch {
+      // WHY: every write is a rename, so a broken file is not one that was never finished: it held something.
+    }
+    if (!is(v)) throw unreadable('unexpected content')
+    return v
+  }
+
+  /** ADR-0163: the user's reply, for the process that waits for it; throws when it cannot tell whether there is one. */
+  async replied(id: string, turn: string, ask: string): Promise<SideReply | undefined> {
+    const dir = await this.folder('chats', false)
+    const got = dir ? await this.sure(join(dir, `${id}.${turn}.reply.json`), isReply) : undefined
+    if (got?.ask !== ask) return undefined
+    return { allow: got.allow, ...(got.answers ? { answers: got.answers } : {}) }
+  }
+
+  /** WHY: ADR-0163: a reply given in time may have been written just now, so both are settled in one hold of the lock. */
+  async expireAsk(id: string, live: LiveAnswer, ask: string): Promise<SideReply | undefined> {
+    const dir = (await this.folder('chats', true))!
+    return this.locked(join(dir, `${id}.lock`), async () => {
+      const got = await this.replied(id, live.turn, ask)
+      if (!got) await this.writeLive(id, live)
+      return got
+    })
+  }
+
+  /** ADR-0163: the chats whose answer waits for the user, whoever answers them. Only one being answered has a live file. */
+  async asking(): Promise<{ account: string; sessionId: string }[]> {
+    const dir = await this.folder('chats', false)
+    if (!dir) return []
+    const ids = (await readdir(dir)).flatMap(
+      (n) => /^([a-f0-9]{16})\.[a-f0-9]+\.live\.json$/.exec(n)?.[1] ?? [],
+    )
+    const chats = await Promise.all(ids.map((id) => this.get(id).catch(() => undefined)))
+    return chats.flatMap((c) =>
+      c && askingMark(c).asking ? [{ account: c.session.account, sessionId: c.session.sessionId }] : [],
+    )
   }
 
   /** WHY: ADR-0150: the chat as it is when `turn` (any, when left out) is not being answered; judged and asked in one hold of the lock. */
@@ -628,7 +852,13 @@ export class SidechatStore {
         // WHY: a write cut off by a crash leaves its temporary file, with the same text and of no use to anybody.
         const used =
           !own.temp && (own.kind === 'sent.json' ? chat : last?.id === own.key && last.status === 'answering')
-        if (!used) await rm(join(dir, name), { force: true })
+        // WHY: ADR-0163: a process that is gone takes no reply and no stop; the text it left is still shown.
+        const gone = !chat?.answering || !processAlive(chat.answering.pid)
+        const kept = used && !(gone && ['reply.json', 'stop'].includes(own.kind))
+        if (!kept) return rm(join(dir, name), { force: true })
+        const live = gone && own.kind === 'live.json' ? await this.json(join(dir, name)) : undefined
+        if (isLive(live, own.key) && live.ask)
+          await this.writeLive(own.id, { ...live, ask: undefined, until: undefined })
       }).catch(() => {})
     }
   }

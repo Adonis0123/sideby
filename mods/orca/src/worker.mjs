@@ -3837,7 +3837,20 @@ export default function activate(orca) {
       if (lost.length) orca.panels.post('sidechat.lost', { chats: lost })
       return
     }
-    const { chat, turn, n, at, text, end } = ev
+    const { chat, turn, n, at, text, end, type, step, oldest, stepsLeftOut, ask } = ev
+    // ADR-0163: what the answer did, or what it waits for; an ask of null is news too.
+    if (type)
+      return orca.panels.post('sidechat.progress', {
+        type,
+        chat,
+        turn,
+        n,
+        ...(type === 'ask' ? { ask } : {}),
+        ...(step ? { step } : {}),
+        // WHY: steps can also go without a new one; an older sideby says nothing of it.
+        ...(oldest ? { oldest } : {}),
+        ...(stepsLeftOut === undefined ? {} : { stepsLeftOut }),
+      })
     if (end) {
       if (sideAnswers.get(chat)?.turn === turn) sideAnswers.delete(chat)
       // WHY: a short answer can end before the reply that names its turn is handled.
@@ -4429,6 +4442,11 @@ export default function activate(orca) {
     return side('file', { id, chat, at })
   })
   orca.panels.handle('sidechat.capture', async () => side('capture', {}))
+  // ADR-0163: sideby gives it to the answer that waits, once.
+  orca.panels.handle('sidechat.reply', async (input) => {
+    const { chat, turn, ask, allow, answers } = input ?? {}
+    return side('reply', { chat, turn, ask, allow, answers })
+  })
   orca.panels.handle('sidechat.stop', async (input) => {
     const turn = sideText(input?.turn)
     return side('stop', { chat: sideText(input?.chat), ...(turn ? { turn } : {}) })

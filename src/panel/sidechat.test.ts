@@ -7,6 +7,7 @@ import { it } from 'node:test'
 import { diffSnapshots, fakeHost, snapshot, withFakeHome } from '../../testing/index.ts'
 import { UserError } from '../core/errors.ts'
 import type { SideChat, SideEvent, SideTurn } from '../core/sidechat.ts'
+import { SidechatStore } from '../core/sidechat-store.ts'
 import { createRuntime, type Runtime } from '../runtime.ts'
 import { createPanelHandler } from './handler.ts'
 import { mdBlocks } from './page-logic.ts'
@@ -97,7 +98,7 @@ it('gives a page only what it does not hold, from where the answer was written a
   const awake = setInterval(() => {}, 100)
   assert.deepEqual((await p.wait('other.7')).pieces[0]!.text, 'It waits.')
   clearInterval(awake)
-  assert.deepEqual(p.side.marks()('claude:work', 's1'), { ended: [{ chat: ID, turn: 't1' }] })
+  assert.deepEqual((await p.side.marks())('claude:work', 's1'), { ended: [{ chat: ID, turn: 't1' }] })
 })
 
 it('an answer of this Panel that keeps moving is read at once, another process its file once a second, however long the first is (ADR-0150)', async () => {
@@ -470,10 +471,10 @@ it('a read that comes back after a newer question was asked here changes nothing
   assert.equal(asked.chat.questions, 1)
   done(chat(turn({ id: 't0', status: 'done', answer: 'old' })))
   assert.equal((await held).pieces[0]!.turn, 't1')
-  assert.deepEqual(p.side.marks()('claude:work', 's1'), { answering: 1 })
+  assert.deepEqual((await p.side.marks())('claude:work', 's1'), { answering: 1 })
   p.emit({ type: 'end', chat: ID, turn: turn({ status: 'done', answer: 'new' }) })
   clearInterval(awake)
-  assert.deepEqual(p.side.marks()('claude:work', 's1'), { ended: [{ chat: ID, turn: 't1' }] })
+  assert.deepEqual((await p.side.marks())('claude:work', 's1'), { ended: [{ chat: ID, turn: 't1' }] })
 })
 
 it('a read that failed after a newer question was asked here says nothing of it (ADR-0150)', async () => {
@@ -494,4 +495,82 @@ it('a read that failed after a newer question was asked here says nothing of it 
     assert.deepEqual([piece!.text, piece!.problem, piece!.gone], ['new', undefined, undefined])
   }
   clearInterval(awake)
+})
+
+it('a page gets the steps and the ask that are new to it, all of them with a new cursor, and none beside the end (ADR-0163)', async () => {
+  const awake = setInterval(() => {}, 100)
+  const p = panel()
+  await p.ask()
+  const step = (id: string, status: 'running' | 'done', title = id): SideEvent => ({
+    type: 'step',
+    chat: ID,
+    turn: 't1',
+    step: { id, kind: 'tool', tool: 'Bash', title, status },
+    oldest: 's1',
+    stepsLeftOut: 0,
+  })
+  const ask = { id: 'a1', kind: 'tool' as const, tool: 'Bash', title: 'x', input: 'ls' }
+  const asks = (x: typeof ask | null): SideEvent => ({ type: 'ask', chat: ID, turn: 't1', ask: x })
+  const ids = (x: SidePiece) => x.steps?.map((s) => `${s.id} ${s.status}`)
+  p.emit(delta(0, 'Let me look.'))
+  p.emit(step('s1', 'running'))
+  const [a] = (await p.wait('')).pieces
+  assert.deepEqual([a!.text, ids(a!), a!.ask], ['Let me look.', ['s1 running'], null])
+  const held = p.wait(a!.cursor!)
+  p.emit(step('s2', 'running'))
+  const [b] = (await held).pieces
+  assert.deepEqual([b!.at, b!.text, ids(b!), 'ask' in b!], [12, '', ['s2 running'], false])
+  assert.deepEqual([b!.oldest, b!.stepsLeftOut], ['s1', 0])
+  p.emit(delta(0, ''))
+  p.emit(step('s1', 'done'))
+  p.emit(asks(ask))
+  const [c] = (await p.wait(b!.cursor!)).pieces
+  assert.deepEqual([c!.at, c!.text, ids(c!), c!.ask], [0, '', ['s1 done'], ask])
+  assert.deepEqual((await p.side.marks())('claude:work', 's1'), { answering: 1, asking: true })
+  const [again] = (await p.wait('other.3')).pieces
+  assert.deepEqual([ids(again!), again!.ask], [['s1 done', 's2 running'], ask])
+  p.emit(asks(null))
+  const [d] = (await p.wait(c!.cursor!)).pieces
+  assert.deepEqual([d!.ask, d!.steps], [null, undefined])
+  // WHY: the first step was dropped where they are kept, so a page that comes new must not get it.
+  p.emit({ ...step('s3', 'done'), oldest: 's2', stepsLeftOut: 1 } as SideEvent)
+  const [e2] = (await p.wait('other.4')).pieces
+  assert.deepEqual([ids(e2!), e2!.oldest, e2!.stepsLeftOut], [['s2 running', 's3 done'], 's2', 1])
+  // WHY: a step can make others go, or itself, and leave nothing new to show.
+  p.emit({ type: 'step', chat: ID, turn: 't1', oldest: 's3', stepsLeftOut: 2 })
+  const [e3] = (await p.wait(e2!.cursor!)).pieces
+  assert.deepEqual([e3!.steps, e3!.oldest, e3!.stepsLeftOut], [undefined, 's3', 2])
+  const kept = (id: string) => ({
+    id,
+    kind: 'tool' as const,
+    tool: 'Bash',
+    title: id,
+    status: 'done' as const,
+  })
+  let now = chat(turn({ steps: [kept('s1'), kept('s2')] }))
+  const other = panel(async () => now)
+  const [f] = (await other.wait('')).pieces
+  now = chat(turn({ steps: [kept('s2')], stepsLeftOut: 1 }))
+  const [g] = (await other.wait(f!.cursor!)).pieces
+  assert.deepEqual([ids(f!), f!.oldest, f!.stepsLeftOut], [['s1 done', 's2 done'], 's1', 0])
+  assert.deepEqual([g!.steps, g!.oldest, g!.stepsLeftOut], [undefined, 's2', 1])
+  p.emit({ type: 'end', chat: ID, turn: turn({ status: 'done', answer: 'Done.', steps: [] }) })
+  const [e] = (await p.wait(d!.cursor!)).pieces
+  clearInterval(awake)
+  assert.deepEqual([e!.text, e!.end?.status, e!.end?.steps, 'ask' in e!], ['Done.', 'done', [], false])
+})
+
+it('a session whose answer another process writes is marked while it waits for its user (ADR-0163)', async () => {
+  await withFakeHome(async (h) => {
+    const rt = await createRuntime({ env: h.env })
+    const st = new SidechatStore(rt.paths.stateDir)
+    const waits = { ...chat(turn({ id: 'aaaaaaaa' })), id: 'bbbbbbbbbbbbbbbb' }
+    await st.update(waits.id, () => waits)
+    const ask = { id: 'bbbbbbbb', kind: 'tool' as const, tool: 'Bash', title: 'x', input: 'ls' }
+    await st.writeAsk(waits.id, { turn: 'aaaaaaaa', answer: '', ask })
+    const side = sideChatRoutes({ runtime: async () => rt })
+    assert.equal(sideMark((await side.marks())('claude:work', 's1'), {}), 'asking')
+    await st.writeAsk(waits.id, { turn: 'aaaaaaaa', answer: '' })
+    assert.equal((await side.marks())('claude:work', 's1'), undefined)
+  })
 })
