@@ -16,9 +16,9 @@
       "categories": ["panels", "commands", "integrations"],
       "releases": [
         {
-          "version": "0.90.0",
-          "commit": "70ea54eff2f06d5c6f29bf50a1ec7a902cf966f0",
-          "contentHash": "91138b9750af1a713a43c24cf04f66d1c436c6bfcf5b661f8ae929e6349c3b1a",
+          "version": "0.91.0",
+          "commit": "fd6523576ae3c64b08b902a813e62fe531a48315",
+          "contentHash": "22e77420b31019d56f189bb1d15d451f7c9ba7ea4be1b4b612aff9f5ebc63782",
           "execution": "trusted-worker",
           "minimumOrca": "1.4.291",
           "name": "sideby Sessions",
@@ -56,11 +56,6 @@
               "name": "workspace.changed"
             },
             {
-              "kind": "keybindings",
-              "name": "Mod+Alt+K",
-              "detail": "sideby-sessions.find-skill"
-            },
-            {
               "kind": "statusBarItems",
               "name": "sideby"
             },
@@ -69,7 +64,13 @@
               "name": "New Chat: Auto"
             }
           ],
-          "capabilities": ["agent:read", "workspace:read"],
+          "capabilities": [
+            "agent:read",
+            "workspace:read",
+            "workspace:write",
+            "terminal:read",
+            "terminal:send"
+          ],
           "images": {
             "icon": {
               "path": "mods/orca/assets/icon.png",
@@ -103,7 +104,7 @@
               {
                 "path": "mods/orca/assets/skills.webp",
                 "alt": "The Skills tab with the steps of a workflow and the skill for each step",
-                "sha256": "08c46a7e2df5c96698b0dc8c3bc0a2b987637df6c743a70babefcbb0e614820f",
+                "sha256": "9caed04dc3e97150532869f82fe6c8a1892d3aed738f1b1c5eced4e22ace87f5",
                 "width": 2560,
                 "height": 1778
               },
