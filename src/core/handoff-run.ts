@@ -25,10 +25,13 @@ import {
   ensureChainDir,
   FILES,
   HANDOFF_ENV,
+  type HandoffTrigger,
   newId,
   type PlanFile,
   type ReadyFile,
   readJsonFile,
+  stillReady,
+  stoppedBy,
   type WaitingFile,
   writeJsonFile,
 } from './handoff-chain.ts'
@@ -118,6 +121,7 @@ export function watchReady(dir: string, runId: string): { ready: Promise<ReadyFi
 export const WHY: Record<ReadyFile['trigger'], string> = {
   threshold: 'its quota reached the hand-over level',
   limit: 'it hit its usage limit',
+  login: 'its sign-in expired',
   manual: 'you asked to hand over',
 }
 
@@ -220,6 +224,7 @@ export function planWriter(
           threshold: settings.threshold,
           adaptive: settings.adaptive,
           ...(o.agentBrief ? {} : { agentBrief: false }),
+          ...(account.kind === 'api' ? { apiAccount: true as const } : {}),
           acceptsTo: true as const,
           ...(o.model ? { model: o.model } : {}),
           ...(o.chat ? { chat: true as const } : {}),
@@ -384,10 +389,18 @@ const LIMIT_WAIT_FALLBACK_MS = 5 * 60 * 60_000
  * one, `LIMIT_WAIT_FALLBACK_MS` from now (the hook also clears the file at the next finished turn).
  */
 export function limitUntil(ready: ReadyFile, now: Date = new Date()): string {
+  // WHY: a sign-in has no reset: the session stands still until a turn works again, which clears the file (ADR-0158).
+  if (ready.trigger === 'login') return new Date(now.getTime() + 365 * 86_400_000).toISOString()
   const at = ready.window ? Date.parse(ready.window.resetsAt) : Number.NaN
   return Number.isFinite(at) && at > now.getTime()
     ? new Date(at).toISOString()
     : new Date(now.getTime() + LIMIT_WAIT_FALLBACK_MS).toISOString()
+}
+
+/** ADR-0158: records that `account` lost its sign-in and reminds the user; neither may stop the handoff. */
+export async function noteLoginLost(rt: Runtime, account: Account, at?: string): Promise<void> {
+  await rt.loginLost(account, at ? new Date(at) : undefined).catch(() => {})
+  await rt.remindLogin(account).catch(() => {})
 }
 
 /**
@@ -399,7 +412,7 @@ export async function decide(
   account: Account,
   used: readonly UsedAccount[],
   to?: string,
-  manual = false,
+  trigger: HandoffTrigger = 'threshold',
   model?: string,
   /** Set when the handoff starts its pick: a Pick Record is written and given here. */
   recorded?: (rec: PickRecord) => void,
@@ -408,7 +421,8 @@ export async function decide(
   try {
     return await rt.handoffDecision(account, used, {
       ...(to !== undefined ? { to } : {}),
-      ...(manual ? { manual: true } : {}),
+      ...(trigger === 'manual' ? { manual: true } : {}),
+      ...(trigger === 'login' ? { loginLost: true } : {}),
       ...(chat ? { chat: true, ...chat } : {}),
       ...(model ? { model } : {}),
       picks: recorded ? 'record' : 'read',
@@ -603,27 +617,27 @@ export async function runWithHandoff(
         }
         // WHY: a refresh under way has marked its reset ask as made, so a pick beside it would read the older Quota.
         await plan.settled()
-        const d = await decide(
-          rt,
-          account,
-          hops.hops,
-          got.ready.to,
-          got.ready.trigger === 'manual',
-          hopModel,
-          (r) => {
-            picked = r
-          },
-        )
+        if (got.ready.trigger === 'login') await noteLoginLost(rt, account, got.ready.at)
+        const d = await decide(rt, account, hops.hops, got.ready.to, got.ready.trigger, hopModel, (r) => {
+          picked = r
+        })
+        // WHY: a turn that worked, or another failure, came in while sideby picked: look again.
+        if (stoppedBy(got.ready.trigger) && !stillReady(dir, got.ready)) {
+          await dropPicked()
+          continue
+        }
         if (d.kind === 'pick') {
+          // The session is ready: end the Host, give it time to save, never kill it.
+          // WHY: nothing is awaited since the look above, so a turn that works again is never cut off.
+          host.child.kill('SIGTERM')
           outcome = { ...got, decision: d }
           break
         }
-        await rm(join(dir, FILES.ready), { force: true })
         // A session kept at its limit (or kept to wait) ends no turn until it continues, so a request would never be
         // picked up: `waiting.json` lets `handoff ready` hand over at once (ADR-0018). A `threshold` none is still in
         // its turns and gets none.
         const until =
-          d.kind === 'wait' ? d.until : got.ready.trigger === 'limit' ? limitUntil(got.ready) : undefined
+          d.kind === 'wait' ? d.until : stoppedBy(got.ready.trigger) ? limitUntil(got.ready) : undefined
         if (until)
           await writeJsonFile(join(dir, FILES.waiting), {
             runId,
@@ -631,6 +645,12 @@ export async function runWithHandoff(
             at: new Date().toISOString(),
             trigger: got.ready.trigger,
           } satisfies WaitingFile)
+        // WHY: a turn that worked before `waiting.json` was there could not clear it; a later one does.
+        if (got.ready.trigger === 'login' && !stillReady(dir, got.ready)) {
+          await rm(join(dir, FILES.waiting), { force: true })
+          continue
+        }
+        await rm(join(dir, FILES.ready), { force: true })
         kept = d
       }
       clearInterval(refresh)
@@ -644,8 +664,6 @@ export async function runWithHandoff(
       }
       const decision = outcome.decision
 
-      // The session is ready: end the Host, give it time to save, never kill it.
-      host.child.kill('SIGTERM')
       const ended = await Promise.race([
         host.exited.then((code) => ({ code })),
         new Promise<null>((r) => setTimeout(() => r(null), grace).unref()),
@@ -756,12 +774,10 @@ export async function runWithHandoff(
       hop = {
         ref: next.ref,
         args: next.family === account.family ? h.continueArgs(hop.args) : [],
-        prompt: firstPrompt(
-          account.ref,
-          done.path,
-          ready.trigger,
-          !usesTitleArgs && argTitle ? { taskTitle: argTitle } : undefined,
-        ),
+        prompt: firstPrompt(account.ref, done.path, ready.trigger, {
+          ...(!usesTitleArgs && argTitle ? { taskTitle: argTitle } : {}),
+          ...(ready.trigger === 'login' ? { signIn: [account.ref] } : {}),
+        }),
         ...(hops.title ? { title: hops.title } : {}),
         ...(usesTitleArgs && argTitle ? { launchTitle: argTitle } : {}),
       }
@@ -815,5 +831,5 @@ export async function readyDecision(rt: Runtime, env: Env, to?: string): Promise
   const account = await rt.resolve(ref)
   const chain = await readJsonFile<ChainFile>(join(dir, FILES.chain))
   const chat = plan?.chat ? {} : undefined
-  return decide(rt, account, chain?.hops ?? [account.ref], to, true, plan?.model, undefined, chat)
+  return decide(rt, account, chain?.hops ?? [account.ref], to, 'manual', plan?.model, undefined, chat)
 }

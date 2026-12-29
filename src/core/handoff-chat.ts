@@ -6,12 +6,12 @@ import { spawn } from 'node:child_process'
 import { readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
-import { firstPrompt, windowText } from '../handoff/messages.ts'
+import { firstPrompt, signInNote, windowText } from '../handoff/messages.ts'
 import type { Runtime } from '../runtime.ts'
 import type { Account, Env } from '../types.ts'
 import { aliasArgs, familyArgsOf } from './config.ts'
 import { isAccountDisabled } from './disabled.ts'
-import type { PickRecord } from './handoff.ts'
+import { loginGone, type PickRecord } from './handoff.ts'
 import {
   briefPath,
   type ChainFile,
@@ -22,6 +22,8 @@ import {
   newId,
   type ReadyFile,
   readJsonFile,
+  stillReady,
+  stoppedBy,
   type WaitingFile,
   writeJsonFile,
 } from './handoff-chain.ts'
@@ -41,6 +43,7 @@ import {
   hookCommand,
   hookEntryWorks,
   limitUntil,
+  noteLoginLost,
   PLAN_REFRESH_MS,
   planWriter,
   saveBrief,
@@ -66,7 +69,7 @@ export interface ChatRunOptions {
 
 /** ADR-0157: how long the `result` of the turn that made the run ready may take; it follows its hooks at once. */
 const RESULT_MS = 30_000
-const LIMIT_HOOK_MS = 5000
+const FAILED_HOOK_MS = 5000
 
 async function savedIn(rt: Runtime, account: Account, sessionId: string): Promise<boolean> {
   const at = await rt.families.get(account.family)?.sessionWrittenAt?.(account, sessionId)
@@ -91,16 +94,29 @@ export async function routeOrcaChat(
   }
 }
 
+/** ADR-0158: Claude Code's answer to `initialize` when it has neither a sign-in nor a key (2.1.358). */
+function startsWithoutLogin(l: string): boolean {
+  if (!l.includes('"control_response"') || !l.includes('"tokenSource"')) return false
+  try {
+    const a = JSON.parse(l)?.response?.response?.account
+    return a?.tokenSource === 'none' && (a.apiKeySource ?? 'none') === 'none'
+  } catch {
+    return false
+  }
+}
+
 /** ADR-0157: follows the Host's stream-json output: whether a turn is running, and how turns ended. */
-export function turnWatcher(onResult: (ok: boolean) => void) {
+export function turnWatcher(onResult: (ok: boolean) => void, onNoLogin?: () => void) {
   const decoder = new StringDecoder('utf8')
   let rest = ''
   let open = false
   let ended: number[] = []
   // The last thing the turns said about the Quota: when it ran out, or that a turn succeeded since.
   let quota: { at: number; out: boolean } | undefined
+  let failedAt = 0
   let changed: (() => void)[] = []
   const line = (l: string) => {
+    if (onNoLogin && startsWithoutLogin(l)) onNoLogin()
     let type = /^\{"type":"(\w+)"/.exec(l)?.[1]
     let ok = true
     let out = false
@@ -119,6 +135,7 @@ export function turnWatcher(onResult: (ok: boolean) => void) {
       const at = Date.now()
       ended = [...ended.slice(-49), at]
       if (ok || out) quota = { at, out }
+      if (!ok) failedAt = at
       onResult(ok)
     } else if (
       (type === 'user' || type === 'assistant' || type === 'stream_event') &&
@@ -141,6 +158,7 @@ export function turnWatcher(onResult: (ok: boolean) => void) {
     running: () => open,
     /** Whether the session works again after it stopped at `iso`. */
     recoveredSince: (iso: string) => quota !== undefined && !quota.out && quota.at >= Date.parse(iso),
+    failedAt: () => failedAt,
     outAt: () => (quota?.out ? new Date(quota.at).toISOString() : undefined),
     /**
      * WHY: resolves once the turn that began before `iso` has given its `result` (waited for `resultMs` at most) and
@@ -148,9 +166,8 @@ export function turnWatcher(onResult: (ok: boolean) => void) {
      */
     async settled(iso: string, resultMs: number) {
       const until = Date.now() + resultMs
-      // WHY: at a limit Claude Code prints the `result` just before its hook runs, else after it (2.1.358).
-      const given = () =>
-        since(iso).length > 0 || (quota?.out === true && quota.at >= Date.parse(iso) - LIMIT_HOOK_MS)
+      // WHY: for a failed turn Claude Code prints the `result` just before its hook runs, else after it (2.1.358).
+      const given = () => since(iso).length > 0 || failedAt >= Date.parse(iso) - FAILED_HOOK_MS
       while (open || (!given() && Date.now() < until)) {
         if (open && !given() && Date.now() >= until) return
         await new Promise<void>((resolve) => {
@@ -164,6 +181,12 @@ export function turnWatcher(onResult: (ok: boolean) => void) {
       }
     },
   }
+}
+
+/** ADR-0158: what the next Account's session starts from: the Brief it has to read, and a sign-in to tell the user of. */
+function handOver(p: ChatMark['pending'], signIn: readonly string[] = []): string {
+  if (p) return firstPrompt(p.from, p.brief, p.trigger, { signIn })
+  return signIn.length ? `sideby: ${signInNote(signIn)}` : ''
 }
 
 /** ADR-0157: Claude Code reads the last `--settings`. */
@@ -293,7 +316,7 @@ export async function runChatWithHandoff(
     picked = rec
   }
   const pick = (r: ReadyFile, fetch?: 'never') =>
-    decide(rt, account, hops.hops, r.to, r.trigger === 'manual', model, recorded, {
+    decide(rt, account, hops.hops, r.to, r.trigger, model, recorded, {
       ...(fetch ? { fetch } : {}),
     })
   const dropPicked = async () => {
@@ -306,6 +329,15 @@ export async function runChatWithHandoff(
   const saveMark = (m: ChatMark) => {
     marks = marks.then(() => writeChatMark(rt.paths.stateDir, chat, m))
     return marks
+  }
+  /** ADR-0158: the Accounts this Chat left that still need a sign-in now; one made while it waited is not asked for again. */
+  const toSignIn = async (): Promise<string[]> => {
+    const out: string[] = []
+    for (const ref of new Set([...(mark?.signIn ?? []), account.ref])) {
+      const a = await rt.resolve(ref).catch(() => null)
+      if (a && loginGone(await rt.loginProblem(a).catch(() => undefined))) out.push(ref)
+    }
+    return out
   }
   /** ADR-0157: Saves the Brief and marks the next Account; gives the message the next session starts from. */
   const moveTo = async (to: string, ready: ReadyFile, lateTurns = false): Promise<string> => {
@@ -325,12 +357,14 @@ export async function runChatWithHandoff(
     })
     await writeJsonFile(join(dir, FILES.chain), hops)
     const { sessionId } = chat
+    const signIn = await toSignIn()
     await saveMark({
       version: 1,
       sessionId,
       account: to,
       chain,
       cwd: process.cwd(),
+      ...(signIn.length ? { signIn } : {}),
       pending: { ...pending, wake: wakeId },
     })
     // WHY: The next session starts from the mark, so its pick counts.
@@ -339,35 +373,66 @@ export async function runChatWithHandoff(
     io.err(
       `sideby: handing this chat over from ${account.ref} to ${to} because ${why}. Brief: ${pending.brief}`,
     )
-    return firstPrompt(pending.from, pending.brief, pending.trigger)
+    return handOver(pending, signIn)
+  }
+
+  /** ADR-0158: a Chat without a turn yet has nothing to hand over: only the Account it starts in changes. */
+  const startIn = async (to: string) => {
+    Object.assign(hops.hops.at(-1)!, { trigger: 'login' })
+    await writeJsonFile(join(dir, FILES.chain), hops)
+    const at = { sessionId: chat.sessionId, account: to, chain, cwd: process.cwd() }
+    await saveMark({ version: 1, ...at, signIn: await toSignIn() })
+    picked = undefined
+    io.err(`sideby: starting this chat in ${to}, because the sign-in of ${account.ref} expired`)
   }
 
   const chainSettings = join(rt.paths.stateDir, 'handoff', 'chains', `${chain}-claude.json`)
   try {
-    // WHY: A Chat opened again after its Account ran out goes on in the next one at once: nobody is there to move it.
-    if (mark?.pending || (await savedIn(rt, account, chat.sessionId))) {
+    // WHY: a Chat opened in an Account that cannot work goes on in the next one at once: nobody is there to move it, and
+    // Orca drops the message when the Host says it has no sign-in (ADR-0157, ADR-0158).
+    const login = await rt.status(account).catch(() => undefined)
+    const signedOut = login?.login === 'logged-out' || loginGone(login?.loginProblem)
+    const begun = Boolean(mark?.pending) || (await savedIn(rt, account, chat.sessionId))
+    if (signedOut) {
+      if (!loginGone(login?.loginProblem)) await rt.loginLost(account).catch(() => {})
+      void rt.remindLogin(account).catch(() => {})
+    }
+    if (signedOut || begun) {
       const now = new Date()
       const kept = quotaForModel(await rt.quota(account, { fetch: 'never' }), model)
-      const full = openWindows(kept, now)
-        ?.filter((w) => w.usedPercent >= 100)
-        .sort((a, b) => Date.parse(b.resetsAt) - Date.parse(a.resetsAt))[0]
-      if (full) {
-        const window = { label: full.label, usedPercent: full.usedPercent, resetsAt: full.resetsAt }
+      const full = signedOut
+        ? undefined
+        : openWindows(kept, now)
+            ?.filter((w) => w.usedPercent >= 100)
+            .sort((a, b) => Date.parse(b.resetsAt) - Date.parse(a.resetsAt))[0]
+      if (signedOut || full) {
+        const window = full && { label: full.label, usedPercent: full.usedPercent, resetsAt: full.resetsAt }
         const { sessionId } = chat
-        const ready: ReadyFile = { runId, at: now.toISOString(), trigger: 'limit', sessionId, window }
+        const trigger = signedOut ? 'login' : 'limit'
+        const ready: ReadyFile = {
+          runId,
+          at: now.toISOString(),
+          trigger,
+          sessionId,
+          ...(window && { window }),
+        }
         const d = await pick(ready)
         if (d.kind === 'pick') {
-          await moveTo(d.ref, ready)
+          if (begun) await moveTo(d.ref, ready)
+          else await startIn(d.ref)
           const next = await routeOrcaChat(rt, userArgs)
           if (next) {
             const code = await runChatWithHandoff(rt, next.ref, next.args, io, {
               ...opts,
               ...(settingsTyped && had ? { settings: had } : {}),
             })
-            // WHY: null means "start it as usual", and the caller would start the used-up Account.
+            // WHY: null means "start it as usual", and the caller would start the Account that cannot work.
             return code ?? (await runHost(await rt.prepareLaunch(next.ref, next.args, 'run', launchOpts)))
           }
-        }
+        } else if (signedOut)
+          io.err(
+            `sideby: ${account.ref} needs a new sign-in (\`sideby login ${account.ref}\`): ${explain(d)}`,
+          )
       }
     }
 
@@ -397,21 +462,25 @@ export async function runChatWithHandoff(
       [HANDOFF_ENV.dir]: dir,
     }
     if (launch.notice) io.err(launch.notice)
-    const todo = mark?.pending
+    const startNote = mark && handOver(mark.pending, mark.signIn)
     const plan = planWriter(rt, account, hops.hops, dir, {
       runId,
       brief,
       agentBrief: elig.agentBrief !== false,
       ...(model ? { model } : {}),
-      chat: todo ? { startNote: firstPrompt(todo.from, todo.brief, todo.trigger) } : {},
+      chat: startNote ? { startNote } : {},
     })
     await plan.write('never')
 
-    const turns = turnWatcher((ok) => {
-      if (!ok || !mark?.pending) return
-      delete mark.pending
-      void saveMark({ ...mark }).catch(() => {})
-    })
+    const turns = turnWatcher(
+      (ok) => {
+        if (!ok || !(mark?.pending || mark?.signIn)) return
+        delete mark.pending
+        delete mark.signIn
+        void saveMark({ ...mark }).catch(() => {})
+      },
+      account.kind === 'api' ? undefined : () => void noteLoginLost(rt, account),
+    )
     const args = beforeDashes(withoutSettings(own), settings)
     const host = spawnHost({ ...launch, args, env }, (chunk) => turns.read(chunk))
     void plan.write()
@@ -429,11 +498,19 @@ export async function runChatWithHandoff(
     let stuck: ReadyFile | undefined
     const refresh = setInterval(async () => {
       void plan.write()
+      if (stuck && turns.recoveredSince(stuck.at)) {
+        stuck = undefined
+        await rm(join(dir, FILES.waiting), { force: true })
+      }
       // WHY: stopped at the limit, and nobody could take over or its hook's file was cleared with an earlier limit: look
       // again, since nothing else would.
       const at = turns.outAt() ?? (stuck && !turns.recoveredSince(stuck.at) ? stuck.at : undefined)
       if (!at || turns.running() || (await readJsonFile(join(dir, FILES.ready)))) return
-      const again: ReadyFile = { runId, trigger: 'limit', sessionId: chat.sessionId, ...stuck, at }
+      const lost = stuck?.trigger === 'login' ? stuck : undefined
+      const again: ReadyFile =
+        lost && lost.at >= (turns.outAt() ?? '')
+          ? lost
+          : { runId, trigger: 'limit', sessionId: chat.sessionId, ...(lost ? {} : stuck), at }
       await writeJsonFile(join(dir, FILES.ready), again).catch(() => {})
     }, PLAN_REFRESH_MS)
     const exited = host.exited.then((code) => ({ code }))
@@ -446,8 +523,9 @@ export async function runChatWithHandoff(
           // WHY: a Host that ended by itself (Orca closed the Chat, say) is not woken, but the Chat goes on in the next
           // Account when it is opened again.
           const left = await readJsonFile<ReadyFile>(join(dir, FILES.ready))
-          if (left?.runId !== runId || (left.trigger === 'limit' && turns.recoveredSince(left.at)))
+          if (left?.runId !== runId || (stoppedBy(left.trigger) && turns.recoveredSince(left.at)))
             return got.code
+          if (left.trigger === 'login') await noteLoginLost(rt, account, left.at)
           const d = await pick(left, 'never')
           if (d.kind === 'pick') await moveTo(d.ref, left)
           return got.code
@@ -462,28 +540,38 @@ export async function runChatWithHandoff(
         // WHY: the Stop hook runs before the turn's `result` is out, and Orca may have sent a queued message since;
         // ending the Host inside a turn would lose both. A look repeated at the limit has no result to wait for.
         await Promise.race([turns.settled(ready.at, ready.at === stuck?.at ? 0 : RESULT_MS), exited])
-        const recovered = () => ready.trigger === 'limit' && turns.recoveredSince(ready.at)
+        const recovered = () => stoppedBy(ready.trigger) && turns.recoveredSince(ready.at)
         if (recovered()) {
           stuck = undefined
           await clear()
           continue
         }
+        // WHY: dated by the failure itself: a look repeated for it must not outdate a sign-in made since.
+        if (ready.trigger === 'login') await noteLoginLost(rt, account, ready.at)
+        const failed = turns.failedAt()
         const d = await pick(ready)
         if (d.kind !== 'pick') {
           if (!stuck) io.err(`sideby: ${account.ref} did not hand over: ${explain(d)}`)
           await clear()
-          if (ready.trigger === 'limit') {
+          if (stoppedBy(ready.trigger) && !recovered()) {
             stuck = ready
             const body = { runId, until: limitUntil(ready), at: new Date().toISOString() }
             const waitingChat = { account: account.ref, sessionId: chat.sessionId, cwd: process.cwd() }
-            const waiting: WaitingFile = { ...body, trigger: 'limit', chat: waitingChat }
+            const waiting: WaitingFile = { ...body, trigger: ready.trigger, chat: waitingChat }
             await writeJsonFile(join(dir, FILES.waiting), waiting)
           }
           continue
         }
         // WHY: nothing is awaited between this look and SIGTERM. A turn that began, a session that works again or a Host
         // that ended while sideby picked goes through the loop once more.
-        if (turns.running() || recovered() || !host.child.kill('SIGTERM')) {
+        if (
+          turns.running() ||
+          recovered() ||
+          // Another failure came in: its hook says in a moment what it was (ADR-0158).
+          turns.failedAt() !== failed ||
+          (stoppedBy(ready.trigger) && !stillReady(dir, ready)) ||
+          !host.child.kill('SIGTERM')
+        ) {
           await dropPicked()
           continue
         }
@@ -501,7 +589,7 @@ export async function runChatWithHandoff(
           d.ref,
           ready,
           // WHY: a Brief finished before the limit does not say what was done since.
-          ready.trigger === 'limit' || turns.endedSince(ready.at) > 1,
+          stoppedBy(ready.trigger) || turns.endedSince(ready.at) > 1,
         )
         const skipped = skippedText(d)
         if (skipped) io.err(`sideby: ${skipped.slice(2)}`)

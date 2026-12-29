@@ -351,6 +351,22 @@ describe('handoff hook', () => {
   })
 
   it('on StopFailure: marks ready only when the Quota is used up, with a desktop notification while the plan is to wait', async () => {
+    await inCase('a sign-in that is gone counts until a turn works, never in an API Account', async () => {
+      const lost = {
+        error: 'authentication_failed',
+        last_assistant_message: 'Not logged in · Please run /login',
+      }
+      for (const plan of [{ apiAccount: true as const }, { runId: 'old' }, {}])
+        await withFakeHome(async (h) => {
+          const { env, dir } = await setup(h, plan)
+          const trigger = async () =>
+            (await readJsonFile<{ trigger: string }>(join(dir, FILES.ready)))?.trigger
+          await call(env, 'StopFailure', lost)
+          assert.equal(await trigger(), Object.keys(plan).length ? undefined : 'login')
+          await call(env, 'Stop')
+          assert.equal(await trigger(), undefined)
+        })
+    })
     await inCase('marks ready on StopFailure only when the Quota is used up', async () => {
       await withFakeHome(async (h) => {
         const { env, dir } = await setup(h)

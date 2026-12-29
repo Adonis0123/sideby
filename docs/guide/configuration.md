@@ -142,6 +142,7 @@ After an update, a background panel (`sideby ui --background`) restarts itself a
 
 | Setting | Meaning |
 |---|---|
+| `"login": { "remind": false }` | No desktop notification when an account needs a new sign-in. `SIDEBY_NO_LOGIN_REMINDER=1` does the same. The panel, the menu bar and `sideby list` still show it. |
 | `"update": { "check": false }` | No daily check and no notice. `NO_UPDATE_NOTIFIER=1` or `SIDEBY_NO_UPDATE_NOTIFIER=1` do the same; CI turns it off by itself. `sideby update` still works. |
 | `"update": { "auto": true }` | Off by default; the panel's update dialog has the same switch. After the daily check sideby installs a newer version by itself, only for an npm, pnpm or bun global install, only when no `sideby run`, `next` or `resume` is running, and never a new major version (0.x to 1.0). It brings the sideby skill along, and brings a skill that is behind a current sideby up to date by itself. The next command says it updated, once. |
 

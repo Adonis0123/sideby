@@ -14,7 +14,7 @@ import { IN_USE_MS } from '../../core/quota-fetch.ts'
 import { USAGE_DAYS } from '../../core/quota-levels.ts'
 import { API_ACCOUNT_DETAIL } from '../../core/quota-store.ts'
 import type { Account, QuotaFetch, QuotaFetchContext, QuotaResult, QuotaWindow } from '../../types.ts'
-import { saysLoginExpired } from './login-events.ts'
+import { saysLoginExpired } from './login-text.ts'
 import { TAIL_BYTES, tailLinesWith } from './session-files.ts'
 import { claudeFileUsageTimestamps, listJsonl } from './usage.ts'
 
@@ -208,7 +208,7 @@ export function claudeUsageAnswer(
   // Only an answer with a known expiry phrase is an Expired Login (ADR-0071, Q10); a `/login` hint, "Not logged in" or
   // an API key problem alone is not. The cost summary beside an earlier good answer is one too (`COST_SUMMARY`).
   // Only Claude Code's own error result counts as an expiry by phrase.
-  if (a.is_error === true && saysLoginExpired(text) && !/invalid api key/i.test(text))
+  if (a.is_error === true && saysLoginExpired(text))
     return {
       status: 'unavailable',
       reason: 'fetch-failed',

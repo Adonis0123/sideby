@@ -430,6 +430,19 @@ export const ConfigSchema = Type.Object(
       }),
     ),
     handoff: Type.Optional(HandoffSchema),
+    login: Type.Optional(
+      Type.Object(
+        {
+          remind: Type.Optional(
+            Type.Boolean({
+              description:
+                'Show one desktop notification when an account needs a new sign-in. On by default; `SIDEBY_NO_LOGIN_REMINDER` also turns it off.',
+            }),
+          ),
+        },
+        { additionalProperties: false, description: 'Expired sign-ins (ADR-0158).' },
+      ),
+    ),
     update: Type.Optional(
       Type.Object(
         {

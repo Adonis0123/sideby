@@ -282,7 +282,7 @@ function botChatTarget(agent, chat, bots) {
   if (GROUP_CHAT.test(chat)) return { kind: 'workspace', path: '', isFolder: true, group: true }
   return { kind: 'chat', chat, bot }
 }
-/** The words tell, and Orca's time of the turn where both have it: a bot can say the same again. */
+/** ADR-0159: the words tell, and Orca's time of the turn where both have it: a bot can say the same again. */
 export function sameReply(before, now) {
   if (!before?.text || before.text !== now?.text) return false
   const [a, b] = [Date.parse(before.turnAt ?? before.at), Date.parse(now.turnAt ?? '')]
@@ -1314,7 +1314,7 @@ const orcaList = async (args, key, signal) => {
   return Array.isArray(list) ? list : null
 }
 
-/** ADR-0160: One field of what an Orca CLI command answers; null when it gives none. */
+/** One field of what an Orca CLI command answers; null when it gives none. */
 function orcaResult(args, key, signal) {
   const bins = orcaBins()
   const tryBin = (idx) => {
@@ -2034,7 +2034,7 @@ async function defaultOpenPanel() {
   return tryBin(0)
 }
 
-/** ADR-0160: Orca's plugin API as the running worker holds it; null for a call that was refused or got no answer. */
+/** Orca's plugin API as the running worker holds it; null for a call that was refused or got no answer. */
 let hostCall = async () => null
 
 /** ADR-0160: whether a row of Orca's list is a folder workspace; its id says so where the row does not. */
@@ -2093,8 +2093,7 @@ async function defaultOpenInOrca(target, reveal) {
     return { ok: true }
   const res = await openWithCli(target, wslInfo)
   if (res.ok || res.gone) return res
-  // WHY: the kind tells the panel that the workspace came to the front and the tab did not; the reply is read as after
-  // any other way there (ADR-0159). When no workspace could be shown the click failed, and the reply stays new.
+  // WHY: the kind says that only the workspace is in front, so the panel does not say that the tab is.
   return (await showWorkspace()) ? { ok: true, kind: 'workspace' } : res
 }
 
@@ -3475,9 +3474,9 @@ export default function activate(orca) {
     const chatsKnown = chatsInfo ?? lastOrcaChats
     const orcaChat =
       chatsKnown && !rawResult?.error ? projectOrcaChat(chatsKnown) : { supported: false, agyAccountCount: 0 }
-    const workspaceElsewhere = Boolean(orcaCtx.workspacePath) && !orcaCtx.workspaceLocal
     // WHY: a listing begun after the mark was saved says it all, also that the user made the reply new again elsewhere.
     for (const [k, o] of openedReply) if (o.saved && o.saved <= from) openedReply.delete(k)
+    const workspaceElsewhere = Boolean(orcaCtx.workspacePath) && !orcaCtx.workspaceLocal
     const snapshot = withNext({
       sessions,
       workspaceName: orcaCtx.workspaceName,

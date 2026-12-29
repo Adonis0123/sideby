@@ -532,7 +532,7 @@ const en = {
   'stat.needWhoMore': '{names} and {n} more',
   'acct.sameLogin': 'Same login as {names}',
   'acct.sameLoginHint':
-    'Signed in as the same login as {names}. The vendor counts one quota for all of them, so they show the same quota and a handoff never moves between them.',
+    'Signed in as the same login as {names}. The vendor counts one quota for all of them, so they show the same quota, and a handoff moves between them only when one folder’s sign-in is gone.',
   'acct.notInstalled': 'Tool missing',
   'acct.reading': 'Reading {host}…',
   'acct.readError': 'Could not read this account.',
@@ -1340,6 +1340,7 @@ const en = {
   'hp.noneYet': 'None yet. The next time an account runs low you will see it here.',
   'hp.why.threshold': 'quota reached the handoff level',
   'hp.why.limit': 'it hit its usage limit',
+  'hp.why.login': 'its sign-in expired',
   'hp.why.manual': 'handed over on request',
   'hp.missing': 'One step left',
   'hp.complete': 'Finish setting up',
@@ -1356,7 +1357,7 @@ const en = {
     'The AI writes a handoff note at {prepare}% used. Handoff starts at {p}% used until sideby learns how fast this session spends quota, then between {prepare}% and {max}%, earlier if recent turns used a lot.',
   'hp.rule.when': 'The AI writes a handoff note at {prepare}% used. Handoff starts at {p}% used.',
   'hp.rule.windows':
-    'Every quota window counts (5 hours, weekly, a billing period): the session hands over when its fullest window reaches the level above. No AI has a daily quota.',
+    'Every quota window counts (5 hours, weekly, a billing period): the session hands over when its fullest window reaches the level above. No AI has a daily quota. A Claude session also hands over when its sign-in expires.',
   'hp.rule.takeover':
     'An account will not take over once a 5-hour window is {limit}% used or a weekly window is {long}% used, so the next account has room to work. A 5-hour window costs only about a fifth of a week, so the weekly line sits higher: at the handoff level ({p}%), the 5-hour line 10 points below it. The account furthest from these lines goes first.',
   'hp.rule.wait':
@@ -2166,6 +2167,8 @@ const en = {
   'ah.notYet': 'Not ready',
   'hp.chatWaiting':
     '{chat}: this Orca chat hit its limit in {account}, and no other Claude account can take over right now. It goes on by itself as soon as one can.',
+  'hp.chatSignedOut':
+    '{chat}: the sign-in of {account} expired, and no other Claude account can take over this Orca chat right now. Sign in to {account} again, then send any message in the chat.',
   'hp.chatNotStarted':
     '{chat}: this Orca chat was handed over from {from} to {account}, but Orca did not start it again. Send any message in that chat to go on.',
   'ah.takesOver': 'Takes over only',
@@ -3497,7 +3500,7 @@ const zh: Record<MessageKey, string> = {
   'stat.needWhoMore': '{names} 等 {n} 个',
   'acct.sameLogin': '与 {names} 同一登录',
   'acct.sameLoginHint':
-    '与 {names} 用同一个身份登录。供应商只算一份额度，所以它们显示同一份额度，接力也不会在它们之间进行。',
+    '与 {names} 用同一个身份登录。供应商只算一份额度，所以它们显示同一份额度；只有其中一个目录的登录没了，接力才会在它们之间进行。',
   'acct.notInstalled': '未安装工具',
   'acct.reading': '正在读取 {host}…',
   'acct.readError': '无法读取这个账号。',
@@ -4254,6 +4257,7 @@ const zh: Record<MessageKey, string> = {
   'hp.noneYet': '还没有。下次有账号额度快用完时，这里会出现记录。',
   'hp.why.threshold': '用量达到了设定的接力比例',
   'hp.why.limit': '撞到了用量上限',
+  'hp.why.login': '登录过期了',
   'hp.why.manual': '按你的要求接力',
   'hp.missing': '还差一步',
   'hp.complete': '补全设置',
@@ -4269,7 +4273,7 @@ const zh: Record<MessageKey, string> = {
     '用量到 {prepare}% 时，AI 会写好接力笔记。sideby 了解本次会话的消耗速度前，会在用量到 {p}% 时接力；之后会在 {prepare}% 到 {max}% 之间接力，最近几轮用得多就更早接力。',
   'hp.rule.when': '用量到 {prepare}% 时，AI 会写好接力笔记；用量到 {p}% 时接力。',
   'hp.rule.windows':
-    '每个额度窗口都算（5 小时、每周、计费周期）：会话用得最多的窗口到上面的用量就接力。目前没有 AI 设日额度。',
+    '每个额度窗口都算（5 小时、每周、计费周期）：会话用得最多的窗口到上面的用量就接力。目前没有 AI 设日额度。Claude 会话登录过期时也会接力。',
   'hp.rule.takeover':
     '5 小时窗口用到 {limit}%、或每周窗口用到 {long}% 的账号不会接手，确保下一个账号有足够额度干活。一个 5 小时窗口只占一周额度的五分之一左右，所以每周的线更高：等于接力用量（{p}%），5 小时的线比它低 10 个百分点。离这两条线最远的账号先接手。',
   'hp.rule.wait':
@@ -5019,6 +5023,8 @@ const zh: Record<MessageKey, string> = {
   'ah.notYet': '未就绪',
   'hp.chatWaiting':
     '{chat}：这个 Orca Chat 用完了 {account} 的额度，暂时没有其他 Claude 账号能接手。有账号能接手时，它会自动继续。',
+  'hp.chatSignedOut':
+    '{chat}：{account} 的登录过期了，现在也没有别的 Claude 账号能接手这个 Orca 聊天。重新登录 {account}，再到聊天里发一条消息即可。',
   'hp.chatNotStarted':
     '{chat}：这个 Orca Chat 已从 {from} 交给 {account}，但 Orca 没有重新启动它。在那个 Chat 里随便发一条消息就能继续。',
   'ah.takesOver': '只能接手',

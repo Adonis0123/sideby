@@ -2580,7 +2580,7 @@ async function cmdHandoffStatus(a: ParsedArgs, io: Io): Promise<number> {
       c.yellow(
         `${chat.project ? `${chat.project}: ` : ''}${
           chat.state === 'waiting'
-            ? `Orca chat at its limit in ${chat.account}: no other Claude account can take over now. It goes on by itself as soon as one can (Claude session ${chat.sessionId})`
+            ? `Orca chat ${chat.reason === 'login' ? 'signed out' : 'at its limit'} in ${chat.account}: no other Claude account can take over now. It goes on by itself as soon as one can${chat.reason === 'login' ? `, or sign in again with \`sideby login ${chat.account}\`` : ''} (Claude session ${chat.sessionId})`
             : `Orca chat handed over from ${chat.from} to ${chat.account}, but Orca did not start it again: send any message in it (Claude session ${chat.sessionId})`
         }`,
       ),
@@ -2827,7 +2827,7 @@ export async function cmdHandoff(a: ParsedArgs, io: Io): Promise<number> {
       ...(request.now ? { now: true } : {}),
     })
   else if (request.now)
-    io.out(`This session was waiting for its quota; ${next ?? 'the next account'} takes over now.`)
+    io.out(`This session was standing still; ${next ?? 'the next account'} takes over now.`)
   else
     io.out(
       `${next ? `${next} takes over` : 'The next account starts'} when this turn ends; finish the turn now.`,
@@ -4408,6 +4408,7 @@ async function menubarFamilies(
               else if (kept?.error) refresh = 'failed'
             }
             // Usage is read only for a reading over an hour old, to tell whether this computer used the login since.
+            if (st?.loginProblem) void rt.remindLogin(x).catch(() => {})
             const old = quota.status === 'ok' && (await overAnHour(quota, now))
             const lastUseAt = old
               ? await lastLocalUse(rt, [x, ...accounts.filter((p) => sameLogin.includes(p.ref))])
@@ -5302,7 +5303,7 @@ async function sessionsOpen(a: ParsedArgs, args: string[], io: Io, runtime?: Run
 
 const NEXT_TRIES_MS = 10_000
 
-/** The listed Sessions with what the user acts on: their Runs, replies, read marks, Orca tabs, projects and bots. */
+/** ADR-0159: the listed Sessions with what the user acts on: Runs, replies, read marks, Orca tabs, projects, bots. */
 async function heardSessions(rt: Runtime, listed: readonly LiveSession[]) {
   const [{ withAttention }, { systemOrca }, { withRuns }, { readHandoffChains }, handoffs, { withProjects }] =
     await Promise.all([

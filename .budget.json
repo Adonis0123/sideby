@@ -1,13 +1,13 @@
 {
   "comments": {
-    "total": 9778,
+    "total": 9777,
     "files": {
       "mods/claude/hooks/register.js": 24,
       "mods/claude/hooks/register.test.ts": 16,
       "mods/orca/panel/app.js": 1,
       "mods/orca/panel/skills.js": 2,
       "mods/orca/src/front.mjs": 1,
-      "mods/orca/src/worker.mjs": 3,
+      "mods/orca/src/worker.mjs": 4,
       "scripts/check-families.ts": 3,
       "scripts/chrome.test.ts": 1,
       "scripts/chrome.ts": 24,
@@ -442,7 +442,7 @@
     }
   },
   "tests": {
-    "total": 1623,
+    "total": 1628,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 4,
@@ -507,7 +507,7 @@
       "src/core/fs-safe.test.ts": 2,
       "src/core/handoff-brief.test.ts": 3,
       "src/core/handoff-chain.test.ts": 3,
-      "src/core/handoff-chat.test.ts": 9,
+      "src/core/handoff-chat.test.ts": 12,
       "src/core/handoff-doctor.test.ts": 2,
       "src/core/handoff-enable.test.ts": 7,
       "src/core/handoff-rules.test.ts": 3,
@@ -534,6 +534,7 @@
       "src/core/lock.test.ts": 8,
       "src/core/login-check.test.ts": 4,
       "src/core/login-path.test.ts": 3,
+      "src/core/login-reminder.test.ts": 1,
       "src/core/mcp-merge.test.ts": 4,
       "src/core/memo-store.test.ts": 3,
       "src/core/merge-safety.test.ts": 10,
@@ -649,7 +650,7 @@
       "src/handoff/hook.test.ts": 15,
       "src/handoff/levels.test.ts": 3,
       "src/handoff/messages.test.ts": 3,
-      "src/handoff/readers.test.ts": 3,
+      "src/handoff/readers.test.ts": 4,
       "src/menubar/agent.test.ts": 7,
       "src/menubar/hotkey.test.ts": 4,
       "src/menubar/snapshot.test.ts": 22,
@@ -1310,10 +1311,16 @@
         "to": 1620
       },
       {
+        "date": "2026-12-29",
+        "reason": "ADR-0158: a session moves on when its account's sign-in ends, and a 403 moves nothing",
+        "from": 1620,
+        "to": 1625
+      },
+      {
         "date": "2026-12-28",
         "reason": "three bugs of the side chat folds, each reproduced by a test that failed first: a Give editor opened again while its box closes was emptied, a removal answered late took the focus from another row, and a folded row stayed referenced with an empty list box",
-        "from": 1620,
-        "to": 1623
+        "from": 1625,
+        "to": 1628
       }
     ]
   },

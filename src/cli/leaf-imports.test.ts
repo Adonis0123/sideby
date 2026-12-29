@@ -252,6 +252,7 @@ const FAST_PATH_ENTRIES: readonly FastPathEntry[] = [
       'handoff/messages.ts',
       'handoff/reader.ts',
       'families/claude/handoff-hook.ts',
+      'families/claude/login-text.ts',
       'families/claude/quota-cache.ts',
       'families/claude/layout.ts',
       'families/codex/handoff-hook.ts',
