@@ -44,7 +44,7 @@ Where each Host looks, checked on 2026-12-25:
 5. **Tried first and removed.** A list grouped by scene with filters and a "not tried yet" mark; then one flat list by use, which typed the skill into a session picked beforehand. Both started from the skill's name, and a user who knows what they are doing now does not start there. Picking a target cost more than the paste it saved, and a wrong target typed into the wrong session. Sending from the session's own row is ADR-0136.
 6. **Nothing is cached on disk.** Every folder and header is read again for each list. The use counts are kept by session in the bridge's memory (names and numbers).
 7. **When it reads.** The list: when the Skills view opens, when the pointer or the focus comes back to the open view, and on Refresh; at most once every 2 seconds. There is no timer. A list costs about 15 ms in the warm bridge; the first use counts about 100 ms, in slices of 8 ms.
-8. **A shortcut.** The plugin adds the command "sideby: Find a skill" with `Mod+Alt+K`: it opens the panel on Skills with the search box in focus. Orca has had shortcuts for plugin commands since 1.4.160.
+8. **A shortcut.** (No default one since ADR-0160.) The plugin adds the command "sideby: Find a skill" with `Mod+Alt+K`: it opens the panel on Skills with the search box in focus. Orca has had shortcuts for plugin commands since 1.4.160.
 
 ## Considered
 

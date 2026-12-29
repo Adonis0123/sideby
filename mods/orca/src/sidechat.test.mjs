@@ -112,25 +112,22 @@ async function mount({ sessions, agent, agents = [], tab, side, onBridgeEvent, r
     readSessions: async () => ({ sessions: list, error: null }),
     readOrcaCliAgents: async () => [],
     readOrcaChats: async () => null,
-    askOrca: async (method) =>
-      method === 'session.tabs.list'
-        ? {
-            worktree: 'repo::/repo/one',
-            activeTabId: 't',
-            activeTabType: tab?.type ?? 'terminal',
-            tabs: [
-              {
-                type: 'terminal',
-                id: 't',
-                terminal: 'term_a',
-                isActive: true,
-                parentLayout: {},
-                ...tab,
-                ...(agent ? { agentStatus: { agentType: agent, state: 'working' } } : {}),
-              },
-            ],
-          }
-        : null,
+    readTabs: async () => ({
+      worktree: 'repo::/repo/one',
+      activeTabId: 't',
+      activeTabType: tab?.type ?? 'terminal',
+      tabs: [
+        {
+          type: 'terminal',
+          id: 't',
+          terminal: 'term_a',
+          isActive: true,
+          parentLayout: {},
+          ...tab,
+          ...(agent ? { agentStatus: { agentType: agent, state: 'working' } } : {}),
+        },
+      ],
+    }),
     ...(side ? { side } : {}),
     ...(onBridgeEvent ? { onBridgeEvent } : {}),
     ...(retryBridge ? { retryBridge } : {}),

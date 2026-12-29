@@ -1193,7 +1193,7 @@ export function runningCount(list: readonly GroupSession[]): number {
   return list.filter((s) => s.status !== 'sleeping' || s.unread).length
 }
 
-/** One turn of a Session, so a Session that asks again counts as not visited. */
+/** ADR-0159: one turn of a Session, so a Session that asks again counts as not visited. */
 export function turnKey(s: GroupSession): string {
   const asks = s.status === 'needs-you' ? 'asks ' : ''
   return `${groupRowId(s)} ${asks}${s.waitingFor?.at || s.lastReply?.at || ''}`

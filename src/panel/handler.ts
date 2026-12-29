@@ -4762,7 +4762,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         return coalesce('orca:status', async () => {
           const rt = await getRuntime()
           const home = rt.paths.home
-          const [st, { orcaPluginStatus, resolveWslMount }, { ownPackageDir }] = await Promise.all([
+          const [st, { orcaPluginStatus }, { ownPackageDir }] = await Promise.all([
             rt.orcaStatus(),
             import('../core/orca-plugin.ts'),
             import('../core/update.ts'),
@@ -4786,11 +4786,6 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
             target: st.target,
             options: st.options,
             autoTag: st.autoTag,
-            fillChat: st.fillChat,
-            fillChatAvailable:
-              process.platform === 'darwin' ||
-              process.platform === 'win32' ||
-              Boolean(resolveWslMount(home, rt.env)),
             surface: st.surface,
             agyAccountCount: st.agyAccountCount,
             nonMainBoundCount: st.nonMainBoundCount,
@@ -4818,14 +4813,6 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         if (typeof body.enabled !== 'boolean') throw new HttpError(400, '"enabled" must be a boolean')
         const rt = await getRuntime()
         return await rt.orcaAutoTagApply(body.enabled)
-      },
-    },
-    '/api/orca/fill-chat': {
-      writes: () => true,
-      async run(body) {
-        if (typeof body.enabled !== 'boolean') throw new HttpError(400, '"enabled" must be a boolean')
-        const rt = await getRuntime()
-        return await rt.orcaFillChatApply(body.enabled)
       },
     },
     '/api/orca/surface': {

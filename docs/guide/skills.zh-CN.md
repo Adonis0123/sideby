@@ -24,7 +24,7 @@ skill 多到记不住时，流程就有用：你只看自己正在做的那一�
 
 | 在哪里 | 怎么打开 | 能看到什么 |
 |---|---|---|
-| Orca | **sideby Sessions** 侧栏的「**技能**」页，或按 `Cmd+Alt+K`（Windows 和 Linux 是 `Ctrl+Alt+K`）。要先装 [Orca 插件](../../mods/orca/README.md) | 各个步骤，以及每一步用的 skill |
+| Orca | **sideby Sessions** 侧栏的「**技能**」页，或用 Orca 命令 **sideby: Find a skill**（可以在 Orca 的设置里给它指定快捷键）。要先装 [Orca 插件](../../mods/orca/README.md) | 各个步骤，以及每一步用的 skill |
 | 面板 | 运行 `sideby ui`，打开 **Skills** 页 | 所有 skill，以及用来选流程的「**Orca 里的流程**」。步骤本身在 Orca 里看 |
 | 终端 | `sideby skills workflow` | 在这个文件夹里能选哪些流程，正在显示哪一套 |
 
@@ -314,8 +314,8 @@ AI 会用 `sideby skills list` 查你的 skill，在 `workflows/` 里写一个�
 
 在 Orca 面板里，任何地方的 skill 都能点。结果取决于前面是什么：
 
-- **终端里的 AI**：`/deploy` 这样的写法出现在光标处。sideby 不按回车，你接着打字。要用几个 skill 就点几个。
-- **Orca Chat** 默认只复制。macOS 和 Windows 用户可以打开技能页底部的 **点一下也直接填进 Chat**（或运行 `sideby orca fill-chat on --yes`）。点技能就能插到光标处。连点几个会按顺序插入，不会发送。看到「只填入了文字」时，请在 Chat 里选中技能。如果无法确定目标 Chat，sideby 只会复制。
+- **当前工作区终端里的 AI**：`/deploy` 这样的写法出现在光标处。sideby 不按回车，你接着打字。要用几个 skill 就点几个。
+- **Orca Chat**：只复制写法，到 Chat 的输入框里粘贴。
 - **别的内容**，比如文件或网页：只复制写法，由你粘贴到需要的地方。
 
 AI 正在问你，或 sideby 找不到输入的地方时，只复制，这一行会写明原因。

@@ -1,6 +1,6 @@
 # ADR-0140: Skills move back into the sessions panel, and a click can fill an Orca Chat
 
-Date: 2026-12-26. Status: accepted. Replaces ADR-0139 §4 and its row for an Orca Chat; the rest of ADR-0139 stands.
+Date: 2026-12-26. Status: accepted. Replaces ADR-0139 §4 and its row for an Orca Chat; the rest of ADR-0139 stands. §2 to §5 (filling a Chat) are replaced by ADR-0160: a click in a Chat copies.
 
 Architecture snapshot: [docs/architecture/2026-12-26-orca-one-panel.md](../architecture/2026-12-26-orca-one-panel.md)
 
@@ -26,7 +26,7 @@ Tried with Orca 1.4.323 on macOS on 2026-12-26, in an Orca with its own profile 
 
 ## Decision
 
-1. **One panel, three tabs**: History, Running and Skills. `Mod+Alt+K` opens the Skills tab. The components panel is gone; everything it did stays, and an HTML search box adds the arrow keys.
+1. **One panel, three tabs**: History, Running and Skills. `Mod+Alt+K` opens the Skills tab (no default shortcut since ADR-0160). The components panel is gone; everything it did stays, and an HTML search box adds the arrow keys.
 2. **Filling a Chat is a switch, off by default** (config `orca.fillChat`): at the bottom of the Skills tab, on the Panel's Orca card, and `sideby orca fill-chat on`. It exists on macOS and Windows (including WSL workspaces opened from Windows Orca), where it was tried. With it off, nothing of the helper is called. On Windows, UIA needs no OS permission prompt (`computer.permissionsStatus` reports `unsupported` when ready). To avoid multi-second full-tree PowerShell walks, the worker keeps one warm compiled .NET UIA helper (`mods/orca/src/win-fill.mjs`, torn down on `deactivate()`) that verifies Orca has one visible top-level window and holds foreground focus, locates the single enabled non-plugin `ControlType.Edit` composer via a targeted `FindAll(Edit)` + `CacheRequest` (~20 ms), focuses via `SetFocus()` without moving the pointer, sends the call without a trailing space via `SendInput(KEYEVENTF_UNICODE)` (using `TextPattern` / trailing-space inspection for exact spacing), matches the exact skill token in Orca's `native-chat-picker-*` listbox and confirms it with `Tab` (never `Enter`) so Orca renders its native skill pill, falling back cleanly to `Escape` + space when the skill is absent from Orca's picker.
 3. **The steps** (`fillChat` in `mods/orca/src/front.mjs`), any failure of which means copying:
    1. The switch is on, read from the config at the click and again before each step. The tab in front is an Orca Chat that names its session, and the helper is already allowed. A click never asks for the permission; the tab offers a button for it. No answer about the permission is not a missing permission: the button shows only when Orca says it is not given.

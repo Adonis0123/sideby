@@ -105,12 +105,6 @@
         "title": "sideby: Find a skill"
       }
     ],
-    "keybindings": [
-      {
-        "command": "sideby-sessions.find-skill",
-        "key": "Mod+Alt+K"
-      }
-    ],
     "events": [
       {
         "on": "agent.status.changed"
@@ -126,6 +120,15 @@
     },
     {
       "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "terminal:read"
+    },
+    {
+      "kind": "terminal:send"
     }
   ]
 }

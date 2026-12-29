@@ -1,8 +1,7 @@
 // ADR-0088: unit tests for the Orca worker (run via `orca plugin test mods/orca`).
-import { EventEmitter } from 'node:events'
-import { afterEach, assert, mockHost, mountWorker, test } from 'orca/testing'
-import { chatInput, fillChat, frontOf, listedCall, resourcesOf } from './front.mjs'
-import { createWinFillHelper, skillPillLabel } from './win-fill.mjs'
+import { readFileSync } from 'node:fs'
+import { afterEach, assert, hostError, mockHost, mountWorker, test } from 'orca/testing'
+import { frontOf, resourcesOf } from './front.mjs'
 import * as main from './worker.mjs'
 
 let activeWorker
@@ -716,7 +715,7 @@ test('opens a session in its Orca tab or workspace without sending the handle to
   const none = await activeWorker.request('sessions.open', { sessionId: raw[2].sessionId })
   assert.equal(none.ok, false)
   assert.deepEqual(opened, [
-    { kind: 'tab', handle: 'term_fake-1111' },
+    { kind: 'tab', handle: 'term_fake-1111', path: '/work/demo-repo' },
     { kind: 'workspace', path: '/work/demo-repo' },
   ])
 })
@@ -1211,6 +1210,7 @@ test('serves bootstrap, paged history.list, privacy-stripped history.show, and p
 })
 
 test('associates History rows with live Orca tabs/worktrees even when cold bridge omits live or workspace.list truncates', async () => {
+  let shownAs = ''
   const opened = []
   const closedTabs = new Set()
   let resumes = 0
@@ -1302,7 +1302,9 @@ test('associates History rows with live Orca tabs/worktrees even when cold bridg
     }),
     openInOrca: async (target) => {
       opened.push(target)
-      return closedTabs.has(target.handle) ? { ok: false, gone: true } : { ok: true }
+      return closedTabs.has(target.handle)
+        ? { ok: false, gone: true }
+        : { ok: true, ...(shownAs ? { kind: shownAs } : {}) }
     },
     resumeHistory: async () => ({
       ok: true,
@@ -1368,15 +1370,17 @@ test('associates History rows with live Orca tabs/worktrees even when cold bridg
   const openWs = await activeWorker.request('history.open', { key: rWs.key })
   assert.deepEqual(openWs, { ok: true, kind: 'workspace' })
   assert.deepEqual(opened, [
-    { kind: 'tab', handle: 'term_live-1111' },
+    { kind: 'tab', handle: 'term_live-1111', path: '/work/demo-repo' },
     { kind: 'workspace', path: '/work/truncated-wt' },
   ])
 
   // ADR-0116: a second press goes back to the tab the first one opened; once that tab is closed it starts again.
   const resume = () => activeWorker.request('history.resume', { key: rEnd.key })
   assert.deepEqual(await resume(), { ok: true, surface: 'terminal', hasTab: true })
-  assert.deepEqual(await resume(), { ok: true, switched: true })
+  assert.deepEqual(await resume(), { ok: true, switched: true, kind: 'tab' })
   assert.deepEqual(opened.at(-1), { kind: 'tab', handle: 'term_resumed-1' })
+  shownAs = 'workspace'
+  assert.deepEqual(await resume(), { ok: true, switched: true, kind: 'workspace' }, 'what was really opened')
   assert.equal(resumes, 1)
   closedTabs.add('term_resumed-1')
   assert.deepEqual(await resume(), { ok: true, surface: 'terminal', hasTab: true })
@@ -2276,11 +2280,10 @@ test('a click types the call of the AI in front and copies it after; anywhere el
   const done = []
   let snap = inFront(orcaTab())
   let hold = { text: '/deploy ' }
-  let send = { send: { accepted: true } }
-  let clear = false
-  let allowed = 'denied'
-  let fillOn = false
+  let refusal = ''
+  let screen = { source: 'screen', tail: [] }
   let whileAsking = () => {}
+  let whileReading = () => {}
   const sessions = []
   const manual = new Set()
   const asked = []
@@ -2316,16 +2319,10 @@ test('a click types the call of the AI in front and copies it after; anywhere el
         ],
       },
     }),
-    askOrca: async (method, params, onError) => {
-      if (method === 'session.tabs.list') return snap
-      if (method === 'terminal.read') return { terminal: { tail: [] } }
-      if (method === 'terminal.focus') return done.push(`focus ${params.terminal}`)
-      if (method === 'computer.permissionsStatus')
-        return allowed ? { permissions: [{ status: allowed }] } : null
-      if (method.startsWith('computer.')) return done.push(method) && null
-      done.push(`type ${params.terminal} ${params.text}${params.enter || params.interrupt ? '!' : ''}`)
-      if (!send) onError({ clear })
-      return send
+    readTabs: async () => snap,
+    readScreen: async () => {
+      whileReading()
+      return screen
     },
     addSkill: async (p) => {
       done.push(`ask ${p.family} ${p.name}`)
@@ -2333,12 +2330,6 @@ test('a click types the call of the AI in front and copies it after; anywhere el
       return { ok: true, data: hold }
     },
     skillTyped: async ({ typed }) => void done.push(`typed ${typed}`),
-    readMeta: async () => ({ ok: true, data: { fillChat: false } }),
-    readFillChat: async () => (fillOn === null ? { ok: false } : { ok: true, data: { fillChat: fillOn } }),
-    setFillChat: async (on) => {
-      fillOn = on
-      return { ok: true, data: { fillChat: on } }
-    },
     platform: 'darwin',
     pollIntervalMs: 0,
   })
@@ -2347,6 +2338,15 @@ test('a click types the call of the AI in front and copies it after; anywhere el
     results: {
       'workspace.readContext': { workspaceId: 'ws-1', branch: 'main', displayName: 'app', terminals },
       'agents.list': { agents: [] },
+      'terminal.focus': ({ terminalId }) => {
+        done.push(`focus ${terminalId}`)
+        return { focused: true }
+      },
+      'terminal.sendText': ({ terminalId, text, enter }) => {
+        done.push(`type ${terminalId} ${text}${enter ? '!' : ''}`)
+        if (refusal) throw hostError(refusal, 'injected')
+        return { accepted: true }
+      },
     },
   })
   activeWorker = await mountWorker(main, { host })
@@ -2395,16 +2395,31 @@ test('a click types the call of the AI in front and copies it after; anywhere el
   assert.deepEqual(await click({ name: 'deploy', text: 'rm -rf x', terminal: 'term_z' }), [null, ...ok])
 
   const tried = ['ask claude deploy', 'type term_a /deploy ', 'typed false', 'focus term_a', 'copy /deploy ']
-  send = null
-  assert.deepEqual(await click(), ['no-answer', ...tried], 'it may be there, so no second try')
-  clear = true
+  for (const code of ['action_failed', 'unavailable', 'timeout']) {
+    refusal = code
+    assert.deepEqual(await click(), ['no-answer', ...tried], 'it may be there, so no second try')
+  }
+  refusal = 'capability_denied'
   assert.deepEqual(await click(), ['paste', ...tried])
+  refusal = ''
+  screen = null
+  assert.deepEqual(await click(), ['paste', 'focus term_a', 'copy /deploy '], 'no screen, no keys')
+  whileReading = () => {
+    snap = inFront(orcaTab({ terminal: 'term_b' }))
+  }
+  assert.deepEqual(
+    await click(),
+    ['paste', 'focus term_b', 'copy /deploy '],
+    'the keyboard is not taken back',
+  )
+  whileReading = () => {}
+  snap = inFront(orcaTab())
+  screen = { source: 'screen', tail: [] }
   hold = { reason: 'screen-unreadable' }
   assert.deepEqual(await click(), ['screen-unreadable', 'ask claude deploy', 'focus term_a', 'copy /deploy '])
 
   // WHY: between the look and the keys the user may go on; a terminal nobody looks at any more gets none.
   hold = { text: '/deploy ' }
-  send = { send: { accepted: true } }
   const left = ['ask claude deploy', 'typed false']
   const moves = [
     [
@@ -2437,7 +2452,7 @@ test('a click types the call of the AI in front and copies it after; anywhere el
 
   assert.deepEqual(
     await click({ name: 'deploy', family: 'codex' }, 'skills.copy'),
-    ['copied', 'focus term_a', 'copy $deploy'],
+    ['copied', 'copy $deploy', 'focus term_a'],
     'the other form is never typed',
   )
 
@@ -2466,33 +2481,6 @@ test('a click types the call of the AI in front and copies it after; anywhere el
   await only(orcaTab({ viewMode: 'chat' }), ['chat', 'copy /deploy '])
   const chat = { type: 'agent-session', id: 'chat_a', agent: 'codex', isActive: true, sessionId: 's1' }
   await only(chat, ['chat', 'copy $deploy'])
-  allowed = undefined
-  assert.equal(
-    (await ask('skills.fill', { on: true })).fill.ready,
-    null,
-    'no answer is not a missing permission',
-  )
-  allowed = 'denied'
-  assert.deepEqual((await ask('skills.fill', { on: true })).fill, { on: true, ready: false })
-  await only(chat, ['chat', 'copy $deploy'])
-  allowed = 'granted'
-  fillOn = false
-  done.length = 0
-  snap = inFront(chat)
-  await ask('skills.front')
-  await new Promise((r) => setImmediate(r))
-  assert.ok(!done.includes('computer.getAppState'), 'turned off elsewhere, the window is not looked at')
-  fillOn = true
-  await only(chat, ['chat', 'computer.getAppState', 'computer.listWindows', 'copy $deploy'])
-  snap = { ...inFront(chat), worktree: 'folder:unknown' }
-  assert.deepEqual(await click(), ['chat', 'copy $deploy'], 'the folder of the project is not known yet')
-  await only(orcaTab({ viewMode: 'chat' }), ['chat', 'copy /deploy '])
-  for (const off of [false, null]) {
-    fillOn = off
-    await only(chat, ['chat', 'copy $deploy'])
-  }
-  assert.deepEqual((await ask('skills.fill', { on: false })).fill, { on: false, ready: false })
-  await only(chat, ['chat', 'copy $deploy'])
   await only({ type: 'browser', id: 'web' }, ['copied', 'copy /deploy '])
   assert.equal((await ask('skills.front')).cutOff, false)
   await only(null, ['copied', 'copy /deploy '])
@@ -2506,603 +2494,17 @@ test('a click types the call of the AI in front and copies it after; anywhere el
     assert.deepEqual(await click({ name }), ['not-copied'])
     assert.deepEqual(await click({ name, family: 'claude' }, 'skills.copy'), ['not-copied'])
   }
+  assert.deepEqual(
+    host.refusals.filter((r) => r.message !== 'injected'),
+    [],
+    'the manifest names every access the clicks need',
+  )
 })
 
 test('Orca is found in both of its plugin runtimes (ADR-0139)', () => {
   const env = { ORCA_APP_RESOURCES_PATH: '/Orca/Resources' }
   assert.equal(resourcesOf({ resourcesPath: '/Electron/Resources', env: {} }), '/Electron/Resources')
   assert.equal(resourcesOf({ resourcesPath: undefined, env }), '/Orca/Resources')
-})
-
-test('a click fills the Chat in front, takes its skill from the list Orca opens, and types again only when the first is known to be lost (ADR-0140, ADR-0142)', async () => {
-  const HINT = 'Ask anything'
-  const tree = (draft, { inputs = 1, number = 7, list, chooser } = {}) =>
-    [
-      '\t1 window Orca',
-      '\t\t2 search text field (settable) Search',
-      '\t\t3 tab (selected) /deploy',
-      '\t\t4 list box Worktrees',
-      '\t\t\t5 text (selected) $deploy',
-      ...(chooser ? ['\t\t6 combo box (expanded, settable) Search agents and files'] : []),
-      ...Array(inputs)
-        .fill([
-          `\t\t${number} text entry area (settable) ${HINT}${draft && ` ${draft}`}`,
-          `\t\t\t8 text ${draft || HINT}`,
-        ])
-        .flat(),
-      ...(list ? ['\t\t20 list box', ...list.map((l, n) => `\t\t\t${21 + n} text ${l}`)] : []),
-      '\t\t9 button Attach file',
-    ].join('\n')
-  const picker = (list, extra) => ({
-    snapshot: { treeText: tree('$deploy', { list }), focusedElementId: 21, ...extra },
-  })
-  const named = ['(selected) Release app $deploy Ships the app. Personal']
-  assert.equal(listedCall(picker(named), '$deploy'), true, 'a display name can precede the call')
-  const option = picker(named)
-  option.snapshot.treeText = option.snapshot.treeText.replace('21 text', '21 option')
-  assert.equal(listedCall(option, '$deploy'), true)
-  assert.equal(listedCall(picker(['(selected) Other $deploy-all Also calls $deploy']), '$deploy'), false)
-  assert.equal(listedCall(picker(named, { disabledElementIndexes: [21] }), '$deploy'), false)
-  assert.notEqual(listedCall(picker([...named, '(selected) $other']), '$deploy'), true)
-  assert.notEqual(listedCall(picker(named, { truncation: { truncated: true } }), '$deploy'), true)
-  assert.equal(chatInput(picker(named, { disabledElementIndexes: [7] })), null)
-  assert.ok(chatInput({ snapshot: { treeText: tree('explain text entry area (disabled)') } }))
-  const run = async (over = {}) => {
-    const did = []
-    let draft = over.draft ?? ''
-    let session = 'a'
-    let count = 0
-    let asked = 0
-    let reads = 0
-    let listed = false
-    let focused = over.focused
-    const call = over.call ?? '/deploy'
-    // WHY: Orca lists a skill with its description, which may name another one.
-    const entries = () =>
-      over.list === 'longer'
-        ? [`(selected) ${call}, and more. Runs ${call} too. Personal`]
-        : over.list === 'other'
-          ? [`(selected) ${call}-all Runs ${call} everywhere. Personal`, `${call} Ships it. Personal`]
-          : over.list === 'late' && reads < 5
-            ? []
-            : [`(selected) ${call} After /build, ships it. Personal`]
-    const state = (shift = 0) => {
-      const list = listed && over.list !== 'none' ? entries() : null
-      const treeText = tree(draft.trim(), {
-        inputs: over.inputs,
-        number: 7 + shift,
-        list,
-        chooser: over.chooser,
-      })
-      const focusedElementId = !focused ? 2 : listed && list?.length ? (over.pickerFocus ?? 21) : 7 + shift
-      return {
-        snapshot: { treeText, focusedElementId, window: { id: 10 }, truncation: { truncated: false } },
-      }
-    }
-    const seen = over.ahead
-      ? { index: over.ahead, text: HINT, draft: false, focused: over.aheadFocused, windowId: 10 }
-      : null
-    const say = await fillChat({
-      pid: 42,
-      front: { session: 'session' in over ? over.session : 'a', family: 'claude', place: 'project' },
-      call,
-      ahead: seen,
-      tail: over.tail,
-      keep: over.keep,
-      clicks: () => count,
-      tick: () => {},
-      on: async () => {
-        asked++
-        return over.off === undefined ? asked !== over.offAt : did.length < over.off
-      },
-      look: async () => ({
-        kind: 'chat',
-        session,
-        family: over.familyMoved && did.length ? 'codex' : 'claude',
-        place: over.placeMoved && did.length ? 'other' : 'project',
-      }),
-      ask: async (method, params, onError) => {
-        assert.ok(params.app === 'pid:42')
-        if (method === 'computer.listWindows')
-          return { windows: Array(over.windows ?? 1).fill({ id: over.windowMoves && did.length ? 11 : 10 }) }
-        assert.equal(params.session, 'sideby-skills')
-        if (method !== 'computer.getAppState') assert.equal(params.windowId, 10)
-        if (method === 'computer.getAppState') {
-          if (over.refused) return null
-          reads++
-          if (reads === over.lateAt) draft += `${call} `
-          return state(over.shifts ? did.length : 0)
-        }
-        if (method === 'computer.click') {
-          did.push(`click ${params.elementIndex}`)
-          if (over.moves) session = 'b'
-          if (over.again && did.length <= over.again) count++
-          if (over.noClick || params.elementIndex === over.gone) return null
-          focused =
-            !over.noFocus &&
-            params.elementIndex === 7 + (over.shifts ? did.length - 1 : 0) &&
-            !(over.again && did.length <= over.again)
-          if (over.focusLate) {
-            const r = state()
-            r.snapshot.focusedElementId = 2
-            return r
-          }
-          return over.answers ? state() : {}
-        }
-        if (method === 'computer.pressKey') {
-          did.push(`key ${params.key}`)
-          if (over.tabLost && !did.includes('lost')) {
-            did.push('lost')
-            count++
-            focused = false
-            return {}
-          }
-          if (over.tabMissing) return null
-          if (over.tabIgnored) return state()
-          if (over.tabMoves) session = 'b'
-          const label = over.wrongPill ? 'Deploy All' : skillPillLabel(call)
-          const at = draft.indexOf(call, over.caret ?? draft.length - call.length)
-          assert.ok(at >= 0)
-          draft = `${draft.slice(0, at)}${over.prefix ?? 'Skill: '}${label} ${draft.slice(at + call.length)}`
-          listed = false
-          return state()
-        }
-        assert.equal(method, 'computer.typeText')
-        did.push(`type ${params.text}`)
-        if (over.fails) {
-          onError({ clear: over.fails === 'clear' })
-          return null
-        }
-        if (over.during) {
-          count++
-          focused = false
-        }
-        if (params.text === ' ') listed = false
-        else listed = !over.lost && !(over.during && did.length === 2)
-        if (over.selected) draft = params.text
-        else if (!over.lost && !(over.during && did.length === 2)) {
-          const at = over.caret ?? draft.length
-          draft = draft.slice(0, at) + params.text + draft.slice(at)
-        }
-        return over.answers ? state(params.text === ' ' && over.shiftClosed ? 1 : 0) : {}
-      },
-    })
-    return [say, ...did.filter((d) => d !== 'lost'), ...(over.reads ? [`reads ${reads}`] : [])]
-  }
-  const TAB = 'key Tab'
-  const cases = [
-    ['an empty input', {}, [null, 'click 7', 'type /deploy', TAB]],
-    ['already focused', { focused: true }, [null, 'type /deploy', TAB]],
-    [
-      'focus arrives just after the click response',
-      { focusLate: true, reads: true, answers: true },
-      [null, 'click 7', 'type /deploy', TAB, 'reads 2'],
-    ],
-    [
-      'focus changed after hovering',
-      { ahead: 7, aheadFocused: true },
-      [null, 'click 7', 'type /deploy', TAB],
-    ],
-    ['window changed while typing', { focused: true, windowMoves: true }, ['no-answer', 'type /deploy']],
-    ['family changed while typing', { focused: true, familyMoved: true }, ['no-answer', 'type /deploy']],
-    ['folder changed while typing', { focused: true, placeMoved: true }, ['no-answer', 'type /deploy']],
-    ['a French label', { prefix: 'Skill\u00a0: ' }, [null, 'click 7', 'type /deploy', TAB]],
-    ['a file with the same name', { prefix: 'File: ' }, ['no-answer', 'click 7', 'type /deploy', TAB]],
-    ['focus did not move to the input', { noFocus: true }, ['chat', 'click 7']],
-    ['focus left the picker', { pickerFocus: 2 }, ['no-answer', 'click 7', 'type /deploy']],
-    [
-      'a missing Tab reply is not a confirmed skill',
-      { tabMissing: true },
-      ['no-answer', 'click 7', 'type /deploy', TAB],
-    ],
-    ['a lost Tab without another press', { tabIgnored: true }, ['no-answer', 'click 7', 'type /deploy', TAB]],
-    ['a different label', { wrongPill: true }, ['no-answer', 'click 7', 'type /deploy', TAB]],
-    ['switched during Tab', { tabMoves: true }, ['no-answer', 'click 7', 'type /deploy', TAB]],
-    [
-      'a second copy with a translated label',
-      { draft: '技能：Deploy', prefix: '技能：' },
-      [null, 'click 7', 'type  /deploy', TAB],
-    ],
-    ['a draft', { draft: 'see' }, [null, 'click 7', 'type  /deploy', TAB]],
-    [
-      'right after its own skill',
-      { draft: '[/ship] ', tail: 'Ask anything [/ship]' },
-      [null, 'click 7', 'type /deploy', TAB],
-    ],
-    ['Codex', { call: '$deploy' }, [null, 'click 7', 'type $deploy', TAB]],
-    [
-      'answers that show the window are not read again',
-      { answers: true, reads: true },
-      [null, 'click 7', 'type /deploy', TAB, 'reads 1'],
-    ],
-    [
-      'the window read ahead',
-      { ahead: 7, answers: true, reads: true },
-      [null, 'click 7', 'type /deploy', TAB, 'reads 0'],
-    ],
-    [
-      'read ahead, for an input that is gone',
-      { ahead: 5 },
-      [null, 'click 5', 'click 7', 'type /deploy', TAB],
-    ],
-    [
-      'read ahead, and changed since',
-      { ahead: 5, gone: 5 },
-      [null, 'click 5', 'click 7', 'type /deploy', TAB],
-    ],
-    [
-      'a list that comes late',
-      { list: 'late', reads: true },
-      [null, 'click 7', 'type /deploy', TAB, 'reads 5'],
-    ],
-    ['a longer name first in the list', { list: 'longer' }, ['text', 'click 7', 'type /deploy', 'type  ']],
-    ['another skill first in the list', { list: 'other' }, ['text', 'click 7', 'type /deploy', 'type  ']],
-    [
-      'the input number changes as the list closes',
-      { list: 'other', shiftClosed: true, answers: true },
-      ['text', 'click 7', 'type /deploy', 'type  '],
-    ],
-    ['no list', { list: 'none' }, ['text', 'click 7', 'type /deploy', 'type  ']],
-    [
-      'no list in Codex, whose own list a space would close',
-      { call: '$deploy', list: 'none' },
-      ['text', 'click 7', 'type $deploy'],
-    ],
-    ['a click during Tab', { tabLost: true }, [null, 'click 7', 'type /deploy', TAB, 'click 7', TAB]],
-    ['a click on the next skill', { again: 1 }, [null, 'click 7', 'click 7', 'type /deploy', TAB]],
-    ['clicks without end', { again: 9 }, ['chat', 'click 7', 'click 7', 'click 7', 'click 7']],
-    [
-      'new numbers after a click',
-      { again: 1, shifts: true },
-      [null, 'click 7', 'click 8', 'type /deploy', TAB],
-    ],
-    [
-      'the same call selected, and a click during the keys',
-      { draft: '/deploy', selected: true, during: true },
-      ['no-answer', 'click 7', 'type  /deploy'],
-    ],
-    [
-      'the first keys come late',
-      { during: true, lateAt: 4 },
-      ['no-answer', 'click 7', 'type /deploy', 'click 7'],
-    ],
-    ['turned off while the window is read', { offAt: 2 }, ['chat']],
-    ['turned off before', { off: 0 }, ['chat']],
-    ['turned off after the click', { off: 1 }, ['paste', 'click 7']],
-    ['turned off during the keys', { off: 2 }, ['no-answer', 'click 7', 'type /deploy']],
-    ['no session', { session: undefined }, ['chat']],
-    ['no permission', { refused: true }, ['chat']],
-    ['a dialog over it', { inputs: 0 }, ['chat']],
-    ['two Chats side by side', { inputs: 2 }, ['chat']],
-    ['another pane is choosing an agent', { chooser: true }, ['chat']],
-    ['a new pane since the hover', { chooser: true, ahead: 7 }, ['chat', 'click 7']],
-    ['a second window', { windows: 2 }, ['chat']],
-    ['a click that fails', { noClick: true }, ['chat', 'click 7']],
-    ['another Chat by now', { moves: true }, ['paste', 'click 7']],
-    ['typing refused', { fails: 'clear' }, ['paste', 'click 7', 'type /deploy']],
-    ['typing without an answer', { fails: 'late' }, ['no-answer', 'click 7', 'type /deploy']],
-    [
-      'a click during the keys',
-      { during: true },
-      [null, 'click 7', 'type /deploy', 'click 7', 'type /deploy', 'click 7', TAB],
-    ],
-    [
-      'and again, three times at most',
-      { during: true, lost: true },
-      ['no-answer', ...Array(4).fill(['click 7', 'type /deploy']).flat()],
-    ],
-    ['not seen there', { lost: true, draft: '/deploy' }, ['no-answer', 'click 7', 'type  /deploy']],
-  ]
-  for (const [what, over, want] of cases) assert.deepEqual(await run(over), want, what)
-
-  let tail
-  const keep = (text) => {
-    tail = text
-  }
-  await run({ keep })
-  assert.equal(tail, 'Ask anything Skill: Deploy')
-  assert.deepEqual(await run({ draft: 'edit this', caret: 4, keep }), [null, 'click 7', 'type  /deploy', TAB])
-  assert.deepEqual(
-    await run({ draft: 'edit Skill: Deploy  this', tail, call: '$ship' }),
-    [null, 'click 7', 'type  $ship', TAB],
-    'moving to the end of unchanged prose must not join the next call to the last word',
-  )
-
-  const winTree = (draft = '', opts = {}) => {
-    const role = opts.role ?? '编辑'
-    const textRole = opts.textRole ?? '文本'
-    const hint = opts.hint ?? '有问题尽管问，@ 或 /'
-    const searchLabel = opts.searchLabel ?? '搜索技能'
-    const disabled = opts.disabled ? ' (disabled)' : ''
-    const val = draft ? (role === 'edit' ? ` ${draft}` : `, Value: ${draft}`) : ''
-    const kids = opts.noKids
-      ? []
-      : draft
-        ? [`\t\t\t398 ${textRole} ${draft}`]
-        : [`\t\t\t398 ${textRole} ${hint}`, `\t\t\t399 ${textRole}`]
-    return {
-      snapshot: {
-        truncation: { truncated: false },
-        treeText: [
-          '0 window Orca',
-          '\t12 文档 Orca, Value: file:///app/index.html, Secondary Actions: SetValue, Scroll',
-          ...Array(opts.inputs ?? 1)
-            .fill([`\t\t397 ${role}${disabled} ${hint}${val}, Secondary Actions: SetValue`, ...kids])
-            .flat(),
-          '\t420 文档 sideby Sessions, Value: orca-plugin-frame://abc/panel/index.html, Secondary Actions: SetValue, Scroll',
-          `\t\t431 ${role} ${searchLabel}, Secondary Actions: SetValue`,
-        ].join('\n'),
-      },
-    }
-  }
-  assert.deepEqual(chatInput(winTree('')), { index: 397, text: '有问题尽管问，@ 或 /', draft: false })
-  assert.deepEqual(chatInput(winTree('hello')), {
-    index: 397,
-    text: '有问题尽管问，@ 或 /, Value: hello',
-    draft: true,
-  })
-  assert.deepEqual(
-    chatInput(
-      winTree('', {
-        role: 'edit',
-        textRole: 'text',
-        hint: 'Ask anything, @ or /',
-        searchLabel: 'Search skills',
-      }),
-    ),
-    {
-      index: 397,
-      text: 'Ask anything, @ or /',
-      draft: false,
-    },
-  )
-  assert.deepEqual(
-    chatInput(
-      winTree('hello', {
-        role: 'edit',
-        textRole: 'text',
-        hint: 'Ask anything, @ or /',
-        searchLabel: 'Search skills',
-      }),
-    ),
-    {
-      index: 397,
-      text: 'Ask anything, @ or / hello',
-      draft: true,
-    },
-  )
-  assert.deepEqual(
-    chatInput(
-      winTree('', { role: 'champ texte', textRole: 'texte', hint: 'Demander', searchLabel: 'Search skills' }),
-    ),
-    {
-      index: 397,
-      text: 'Demander',
-      draft: false,
-    },
-  )
-  assert.equal(chatInput(winTree('', { inputs: 2 })), null)
-  assert.equal(chatInput(winTree('', { disabled: true })), null)
-  assert.equal(chatInput(winTree('', { noKids: true })), null)
-
-  const winRun = async (over = {}) => {
-    const did = []
-    let draft = over.draft ?? ''
-    let count = 0
-    const say = await fillChat({
-      pid: 42,
-      platform: 'win32',
-      front: { session: 'a' },
-      call: over.call ?? '/deploy',
-      before: over.before ?? '',
-      clicks: () => count,
-      tick: () => did.push('tick'),
-      on: async () => true,
-      look: async () => ({ kind: 'chat', session: 'a' }),
-      ask: async (method, params) => {
-        if (method === 'computer.listWindows')
-          return { windows: [{ id: over.moves && did.some((s) => s.startsWith('type ')) ? 9 : 8 }] }
-        const snapshot = () => {
-          const state = winTree(draft.trim())
-          state.snapshot.window = { id: 8 }
-          return state
-        }
-        if (method === 'computer.getAppState') {
-          did.push('state')
-          return snapshot()
-        }
-        assert.equal(method, 'computer.typeText')
-        assert.equal(params.windowId, 8)
-        assert.equal(params.elementIndex, 397)
-        assert.equal(params.restoreWindow, true)
-        did.push(`type ${params.text}`)
-        if (over.during && did.filter((d) => d.startsWith('type ')).length === 1) count++
-        else draft += params.text
-        return snapshot()
-      },
-    })
-    return [say, ...did]
-  }
-  assert.deepEqual(await winRun(), ['text', 'tick', 'state', 'type /deploy '])
-  assert.deepEqual(await winRun({ draft: 'see' }), ['text', 'tick', 'state', 'type  /deploy '])
-  assert.deepEqual(await winRun({ draft: 'see /ship ', before: '/ship' }), [
-    'text',
-    'tick',
-    'state',
-    'type /deploy ',
-  ])
-  assert.deepEqual(await winRun({ during: true }), [
-    'text',
-    'tick',
-    'state',
-    'type /deploy ',
-    'tick',
-    'state',
-    'type /deploy ',
-  ])
-
-  assert.deepEqual(await winRun({ moves: true }), ['no-answer', 'tick', 'state', 'type /deploy '])
-
-  assert.equal(skillPillLabel('/workflow-gate'), 'Workflow Gate')
-  assert.equal(skillPillLabel('$goal-gate'), 'Goal Gate')
-  assert.equal(skillPillLabel('/skill:deploy_prod'), 'Deploy Prod')
-  assert.equal(skillPillLabel('/my-plugin:foo-bar'), 'Foo Bar (My Plugin)')
-
-  const fastRun = async (over = {}) => {
-    const calls = []
-    let session = 'a'
-    let count = 0
-    let onCalls = 0
-    const say = await fillChat({
-      pid: 42,
-      platform: 'win32',
-      front: { session: 'a' },
-      call: over.call ?? '/workflow-gate',
-      before: '',
-      clicks: () => count,
-      tick: () => calls.push('tick'),
-      on: async () => {
-        onCalls++
-        return over.offAt ? onCalls !== over.offAt : true
-      },
-      look: async () => ({ kind: 'chat', session }),
-      ask: async (method) => {
-        calls.push(`ask:${method}`)
-        return null
-      },
-      winFill: async ({ pid, call }) => {
-        calls.push(`winFill:${pid}:${call}`)
-        if (over.moves) session = 'b'
-        if (over.during && calls.filter((c) => c.startsWith('winFill:')).length === 1) {
-          count++
-          return {
-            ok: false,
-            verified: false,
-            formatted: false,
-            clear: false,
-            unchanged: true,
-            code: 'unverified',
-            ms: 12,
-          }
-        }
-        if (over.result) return over.result
-        return {
-          ok: true,
-          verified: true,
-          formatted: true,
-          clear: false,
-          unchanged: false,
-          code: 'ok',
-          ms: 42,
-        }
-      },
-    })
-    return [say, ...calls]
-  }
-  assert.deepEqual(await fastRun(), [null, 'tick', 'winFill:42:/workflow-gate'])
-  assert.deepEqual(await fastRun({ result: { ok: true, verified: true, formatted: false } }), [
-    'text',
-    'tick',
-    'winFill:42:/workflow-gate',
-  ])
-  assert.deepEqual(await fastRun({ offAt: 1 }), ['chat'])
-  assert.deepEqual(
-    await fastRun({
-      result: {
-        ok: false,
-        verified: false,
-        formatted: false,
-        clear: true,
-        unchanged: true,
-        code: 'not_focused',
-        ms: 2,
-      },
-    }),
-    ['chat', 'tick', 'winFill:42:/workflow-gate'],
-  )
-  assert.deepEqual(await fastRun({ moves: true }), ['no-answer', 'tick', 'winFill:42:/workflow-gate'])
-  assert.deepEqual(await fastRun({ during: true }), [
-    null,
-    'tick',
-    'winFill:42:/workflow-gate',
-    'winFill:42:/workflow-gate',
-  ])
-  assert.deepEqual(
-    await fastRun({
-      result: {
-        ok: false,
-        verified: false,
-        formatted: false,
-        clear: false,
-        unchanged: false,
-        code: 'unverified',
-        ms: 50,
-      },
-    }),
-    ['no-answer', 'tick', 'winFill:42:/workflow-gate'],
-  )
-
-  const nonWin = createWinFillHelper({ platform: 'darwin' })
-  assert.equal(await nonWin.warm(), false)
-  assert.equal((await nonWin.fill({ pid: 42, call: '/deploy' })).code, 'unsupported')
-
-  let killed = false
-  const written = []
-  const fakeProc = new EventEmitter()
-  fakeProc.stdout = new EventEmitter()
-  fakeProc.stdin = {
-    write: (chunk) => {
-      written.push(chunk)
-      if (written.length === 1)
-        queueMicrotask(() => fakeProc.stdout.emit('data', Buffer.from('{"ready":true}\n')))
-      else {
-        queueMicrotask(() =>
-          fakeProc.stdout.emit(
-            'data',
-            Buffer.from(
-              '{"ok":true,"verified":true,"formatted":true,"clear":false,"unchanged":false,"code":"ok","ms":31}\n',
-            ),
-          ),
-        )
-      }
-    },
-    end: () => {},
-  }
-  fakeProc.kill = () => {
-    killed = true
-  }
-  const helper = createWinFillHelper({ platform: 'win32', spawn: () => fakeProc })
-  assert.equal(await helper.warm(), true)
-  const csSource = Buffer.from(written[0].trim(), 'base64').toString('utf8')
-  assert.ok(csSource.includes('native-chat-appearance'), 'captures Orca picker portal host')
-  assert.ok(csSource.includes('FindPickerInTail(w, portalHost)'), 'checks portal host tail directly')
-  assert.ok(csSource.includes('pickerSeen || (pollCount % 3) == 0'), 'never false-nulls a seen picker')
-  assert.ok(csSource.includes('IsPickerLoading(picker)'), 'waits while Orca loads cold skills')
-  assert.ok(csSource.includes('IsPickerLoadingNode('), 'walks nested non-ListItem loading descendants')
-  assert.ok(
-    csSource.includes('aid.IndexOf("-option-", StringComparison.Ordinal) < 0'),
-    'never treats picker option descriptions as loading ellipsis',
-  )
-  assert.ok(
-    csSource.includes('IsComposerOrPickerFocused(edit)') &&
-      csSource.includes('AutomationElement.FocusedElement') &&
-      csSource.includes('aid.StartsWith("native-chat-picker-", StringComparison.Ordinal)'),
-    'accepts aria-activedescendant UIA focus on native-chat-picker-* options so Tab confirms pills',
-  )
-  assert.ok(
-    csSource.includes('EnsureComposerFocus(edit, hwnd, 10)') && !csSource.includes('EnsureEditFocus('),
-    'replaces edit-only focus check with composer-or-picker focus check without disturbing activedescendant',
-  )
-  assert.ok(
-    csSource.includes('FindPicker(portalHost, mainDoc, true) == null'),
-    'post-Tab checks deep fallback',
-  )
-  const filled = await helper.fill({ pid: 99, call: '/workflow-gate' })
-  assert.equal(filled.ok, true)
-  assert.equal(filled.formatted, true)
-  assert.equal(written[1], '99\t/workflow-gate\tWorkflow Gate\n')
-  helper.dispose()
-  assert.equal(killed, true)
 })
 
 test('the clipboard keeps the last click, and a skill of another workspace is not used (ADR-0140)', async () => {
@@ -3114,8 +2516,9 @@ test('the clipboard keeps the last click, and a skill of another workspace is no
   let folder = 'a'
   let fails = false
   let named = false
+  let tab = orcaTab({ agentStatus: { agentType: 'codex', state: 'done' } })
   const tabs = () => ({
-    ...inFront({ type: 'agent-session', id: 'chat', agent: 'codex', isActive: true, sessionId: folder }),
+    ...inFront(tab),
     worktree: named ? `folder:${folder}` : `repo::/work/${folder}`,
   })
   const skillsIn = (cwd) => {
@@ -3129,21 +2532,21 @@ test('the clipboard keeps the last click, and a skill of another workspace is no
     readSessions: async () => ({ sessions: [], error: null }),
     readOrcaChats: async () => null,
     readOrcaCliAgents: async () => [],
-    readMeta: async () => ({ ok: true, data: { fillChat: true } }),
-    readFillChat: async () => {
+    readScreen: async () => {
       await held
-      return { ok: true, data: { fillChat: false } }
+      return null
     },
     platform: 'darwin',
     copyText: async (t) => copied.push(t) > 0,
     skillUsage: async () => ({ ok: true, data: { calls: {} } }),
     listSkills: async ({ cwd }) => (fails ? { ok: false } : { ok: true, data: { skills: skillsIn(cwd) } }),
-    askOrca: async (method) => (method === 'session.tabs.list' ? tabs() : null),
+    readTabs: async () => tabs(),
     pollIntervalMs: 0,
   })
-  const context = { branch: 'main', displayName: 'app', terminals: [] }
+  const context = { branch: 'main', displayName: 'app', terminals: [{ id: 'term_a' }] }
   const host = mockHost({
     results: {
+      'terminal.focus': { focused: true },
       'workspace.readContext': { ...context, workspaceId: 'ws' },
       'workspace.list': {
         workspaces: [{ id: 'ws', kind: 'folder', name: 'app', branch: '', path: '/work/a', hostId: 'local' }],
@@ -3160,6 +2563,7 @@ test('the clipboard keeps the last click, and a skill of another workspace is no
   assert.equal((await slow).say, 'replaced')
   assert.deepEqual(copied, ['$mine-a'])
 
+  tab = { type: 'agent-session', id: 'chat', agent: 'codex', isActive: true, sessionId: 's1' }
   folder = 'b'
   assert.equal((await ask('skills.use', { name: 'mine' })).say, 'not-copied')
   assert.equal((await ask('skills.use', { name: 'both' })).say, 'chat')
@@ -3188,7 +2592,7 @@ test('a slow count or a slow folder never takes the place of the list in front (
     readSessions: async () => ({ sessions: [], error: null }),
     readOrcaCliAgents: async () => [],
     readOrcaChats: async () => null,
-    askOrca: async () => ({ worktree: `repo::${folder}`, tabs: [] }),
+    readTabs: async () => ({ worktree: `repo::${folder}`, tabs: [] }),
     skillUsage: later,
     listSkills: async ({ cwd }) => {
       if (cwd === '/repo/slow') await slow
@@ -3204,6 +2608,12 @@ test('a slow count or a slow folder never takes the place of the list in front (
   const host = mockHost({
     results: {
       'workspace.readContext': { workspaceId: 'ws-1', branch: 'main', displayName: 'app', terminals: [] },
+      'workspace.list': {
+        workspaces: [
+          { id: 'ws-1', kind: 'worktree', name: 'app', path: '/repo/one', branch: 'main', hostId: 'local' },
+        ],
+        truncated: false,
+      },
       'agents.list': { agents: [] },
     },
   })
@@ -3282,50 +2692,17 @@ test('normalizes WSL UNC and Windows paths, host ids, WSL PATH, and Orca CLI can
   assert.ok(winBins.some((b) => /Programs[\\/]orca[\\/]resources[\\/]bin[\\/]orca\.exe$/i.test(b)))
 
   const copiedTexts = []
-  const orcaCalls = []
-  let wslTabMode = 'chat'
+  let shownPanels = 0
   main.setWorkerDepsForTest({
     readSessions: async () => ({ sessions: [SAMPLE_RAW[0]], error: null }),
     readOrcaCliAgents: async () => [],
     readOrcaChats: async () => null,
-    resolveWslEnv: async () => 'Ubuntu (WSL)',
-    askOrca: async (method, params, _onError, env) => {
-      orcaCalls.push({ method, params, env: env ?? null })
-      if (method === 'session.tabs.list' && env === 'Ubuntu (WSL)') {
-        if (wslTabMode === 'terminal') {
-          return {
-            worktree: params.worktree,
-            activeTabId: 'tab-term',
-            activeTabType: 'terminal',
-            tabs: [
-              {
-                id: 'tab-term',
-                type: 'terminal',
-                terminal: 'term_wsl_1',
-                isActive: true,
-                parentLayout: {},
-                agentStatus: { agentType: 'codex', state: 'done' },
-              },
-            ],
-          }
-        }
-        return {
-          worktree: params.worktree,
-          activeTabId: 'tab-1',
-          activeTabType: 'agent-session',
-          tabs: [{ id: 'tab-1', type: 'agent-session', agent: 'claude' }],
-        }
-      }
-      if (method === 'terminal.list' && env === 'Ubuntu (WSL)') {
-        return { terminals: [{ handle: 'term_wsl_1' }] }
-      }
-      return null
-    },
     copyText: async (text) => {
       copiedTexts.push(text)
       return true
     },
     openInOrca: async () => ({ ok: true }),
+    openPanel: async () => ++shownPanels > 0,
     pollIntervalMs: 0,
   })
   const host = mockHost({
@@ -3358,276 +2735,289 @@ test('normalizes WSL UNC and Windows paths, host ids, WSL PATH, and Orca CLI can
   assert.equal(snapshot.sessions[0].inWorkspace, true)
   assert.equal(snapshot.sessions[0].openKind, 'workspace')
   const front = await activeWorker.request('skills.front')
-  assert.equal(front.family, 'claude')
-  assert.equal(front.cutOff, false)
-  assert.deepEqual(
-    orcaCalls.map((c) => [c.method, c.params?.worktree, c.env]),
-    [['session.tabs.list', 'ws-wsl::/work/demo-repo', 'Ubuntu (WSL)']],
-  )
-  wslTabMode = 'terminal'
-  orcaCalls.length = 0
-  const termFront = await activeWorker.request('skills.front')
-  assert.deepEqual([termFront.family, termFront.chat, termFront.cutOff], ['codex', false, false])
-  assert.deepEqual(
-    orcaCalls.map((c) => [c.method, c.params?.worktree, c.env]),
-    [
-      ['session.tabs.list', 'ws-wsl::/work/demo-repo', 'Ubuntu (WSL)'],
-      ['terminal.list', 'ws-wsl::/work/demo-repo', 'Ubuntu (WSL)'],
-    ],
-  )
+  assert.equal(front.cutOff, true, 'Orca does not say the tabs of a workspace in WSL')
   assert.deepEqual(main.parsePaneKey('structured-agent-session-abc:leaf-1'), {
     tabId: 'structured-agent-session-abc',
     leafId: 'leaf-1',
   })
   assert.equal(main.parsePaneKey('no-colon'), null)
-  assert.equal(main.runtimeExecutionHostId('wsl:ubuntu'), 'runtime:wsl%3Aubuntu')
 
-  const revealedCalls = []
-  const fakeAsk = async (method, params, _onError, env) => {
-    revealedCalls.push({ method, params, env: env ?? null })
-    if (method === 'terminal.reveal') return { reveal: { navigated: true } }
-    if (method === 'agent.list' && env === 'Ubuntu (WSL)') {
-      return {
-        agents: [
-          {
-            orcaSessionId: 'chat-1',
-            worktreeId: 'repo::/work/demo-repo',
-            paneKey: 'structured-agent-session-chat-1:leaf-9',
-          },
-        ],
-      }
-    }
-    if (method === 'terminal.show' && env === 'Ubuntu (WSL)') {
-      return { terminal: { worktreeId: 'repo::/work/demo-repo', tabId: 'tab-7', leafId: 'leaf-7' } }
-    }
-    return null
-  }
-  const wslInfo = { name: 'Ubuntu (WSL)', id: 'wsl:ubuntu' }
-  assert.equal(
-    await main.revealWslTarget(
-      { kind: 'chat', chat: 'bot-1', bot: 'helper' },
-      { worktreeId: 'folder:bot-1', tabId: 'structured-agent-session-bot-1', leafId: 'leaf-2' },
-      wslInfo,
-      fakeAsk,
-    ),
-    true,
-  )
-  assert.equal(
-    await main.revealWslTarget({ kind: 'workspace', path: '/work/demo-repo' }, null, wslInfo, fakeAsk),
-    true,
-  )
-  assert.equal(await main.revealWslTarget({ kind: 'tab', handle: 'term_7' }, null, wslInfo, fakeAsk), true)
+  const opened = []
+  const rows = [
+    { id: 'win', path: '\\\\wsl.localhost\\Ubuntu\\work\\demo-repo', hostId: 'local' },
+    { id: 'wsl', path: '/work/demo-repo', hostId: 'runtime:wsl%3Aubuntu' },
+    { id: 'folder:bot-1', path: '/work/bot', hostId: 'runtime:wsl%3Aubuntu' },
+    { id: 'far', path: '/work/far', hostId: 'ssh:box' },
+  ]
+  const show = (target, reveal) =>
+    main.showWslWorkspace(
+      target,
+      reveal,
+      async (method, params) => {
+        if (method === 'workspace.list') return { workspaces: rows }
+        opened.push([method, params.workspaceId])
+        return { opened: true }
+      },
+      'Ubuntu',
+    )
+  assert.equal(await show({ kind: 'workspace', path: '/work/demo-repo' }), true)
+  assert.equal(await show({ kind: 'chat', chat: 'bot-1' }, { worktreeId: 'folder:bot-1' }), true)
+  assert.equal(await show({ kind: 'tab', handle: 'term_7' }, { worktreeId: 'repo::/work/demo-repo' }), true)
+  assert.equal(await show({ kind: 'workspace', path: '/work/far' }), false, 'another machine')
+  assert.equal(await show({ kind: 'tab', handle: 'term_7' }), false, 'no place is known')
   assert.deepEqual(
-    revealedCalls
-      .filter((c) => c.method === 'terminal.reveal')
-      .map((c) => [c.params.worktreeId, c.params.tabId, c.params.leafId, c.params.executionHostId, c.env]),
-    [
-      ['folder:bot-1', 'structured-agent-session-bot-1', 'leaf-2', 'runtime:wsl%3Aubuntu', null],
-      ['repo::/work/demo-repo', 'structured-agent-session-chat-1', 'leaf-9', 'runtime:wsl%3Aubuntu', null],
-      ['repo::/work/demo-repo', 'tab-7', 'leaf-7', 'runtime:wsl%3Aubuntu', null],
-    ],
+    opened,
+    ['wsl', 'folder:bot-1', 'wsl'].map((id) => ['workspace.open', id]),
   )
 
-  orcaCalls.length = 0
   const jumped = await activeWorker.request('sessions.open', { sessionId: snapshot.sessions[0].sessionId })
   assert.deepEqual(jumped, { ok: true, kind: 'workspace' })
-  assert.deepEqual(
-    orcaCalls.map((c) => [c.method, c.params?.panelId]),
-    [['plugins.open', 'sessions']],
-  )
+  assert.equal(shownPanels, 1, 'the sidebar stays open')
 
   const clip = await activeWorker.request('clipboard.copy', { text: 'sideby orca setup --yes' })
   assert.deepEqual(clip, { ok: true, copied: true })
   assert.deepEqual(copiedTexts, ['sideby orca setup --yes'])
+})
 
-  await activeWorker.deactivate()
-  activeWorker = undefined
-  const winActions = []
-  let winDraft = ''
-  const winSnap = (draft) => ({
-    snapshot: {
-      truncation: { truncated: false },
-      treeText: [
-        '0 window Orca',
-        `\t10 编辑 有问题尽管问，@ 或 /${draft ? `, Value: ${draft}` : ''}, Secondary Actions: SetValue`,
-        ...(draft ? [`\t\t11 文本 ${draft}`] : ['\t\t11 文本 有问题尽管问，@ 或 /', '\t\t12 文本']),
-        '\t20 文档 sideby Sessions, Value: orca-plugin-frame://x/panel/index.html, Secondary Actions: SetValue, Scroll',
-        '\t\t21 编辑 搜索技能, Secondary Actions: SetValue',
-      ].join('\n'),
-    },
+test('two WSL distributions with the same folder are never taken for one another (ADR-0160)', async () => {
+  const unc = (distro) => `\\\\wsl.localhost\\${distro}\\work\\demo-repo`
+  const row = (distro) => ({
+    id: `repo::${unc(distro)}`,
+    kind: 'worktree',
+    name: distro,
+    path: unc(distro),
+    branch: 'main',
+    hostId: 'local',
   })
+  const far = { id: 'debian', path: '/work/demo-repo', hostId: 'runtime:wsl%3Adebian' }
+  const near = { id: 'ubuntu', path: '/work/demo-repo', hostId: 'runtime:wsl%3Aubuntu' }
+  const exact = { id: 'repo::/work/demo-repo', path: '/work/other', hostId: 'runtime:wsl%3Aubuntu' }
+  const asked = []
+  let revealed
+  const show = async (workspaces, target, reveal) => {
+    let opened = null
+    const ok = await main.showWslWorkspace(
+      target,
+      reveal,
+      async (method, params) => {
+        if (method === 'workspace.list') return { workspaces }
+        opened = params.workspaceId
+        return { opened: true }
+      },
+      'Ubuntu',
+    )
+    assert.equal(ok, opened !== null)
+    return opened
+  }
+  const here = { kind: 'workspace', path: '/work/demo-repo' }
+  assert.equal(await show([row('Debian'), row('Ubuntu')], here), row('Ubuntu').id)
+  assert.equal(await show([far, row('Debian'), near], here), 'ubuntu')
+  assert.equal(await show([far, row('Debian')], here), null, 'Debian alone is no answer for Ubuntu')
+  assert.equal(await show([near], { ...here, path: unc('Debian') }), null)
+  assert.equal(await show([near], here, { worktreeId: row('Debian').id }), null, 'the session is in Debian')
+  assert.equal(await show([near, exact], here, { worktreeId: exact.id }), exact.id, 'the exact id wins')
+  const tab = { kind: 'tab', handle: 'term_7', path: '/work/demo-repo' }
+  assert.equal(await show([far, near], tab), 'ubuntu', 'a tab Orca does not show leaves its folder')
+  assert.equal(await show([{ ...exact, hostId: far.hostId }, near], here, { worktreeId: exact.id }), null)
+
   main.setWorkerDepsForTest({
-    platform: 'win32',
-    readSessions: async () => ({ sessions: [], error: null }),
-    readOrcaCliAgents: async () => [],
-    readOrcaChats: async () => null,
-    resolveWslEnv: async () => 'Ubuntu (WSL)',
-    readMeta: async () => ({ ok: true, data: { fillChat: true } }),
-    readFillChat: async () => ({ ok: true, data: { fillChat: true } }),
-    listSkills: async () => ({
-      ok: true,
-      data: { skills: [{ name: 'deploy', families: { agy: { state: 'listed', invocation: '/deploy' } } }] },
-    }),
-    skillUsage: async () => ({ ok: true, data: { calls: {} } }),
-    copyText: async () => true,
-    askOrca: async (method, params, _onError, env) => {
-      winActions.push({
-        method,
-        env: env ?? null,
-        elementIndex: params?.elementIndex,
-        restoreWindow: params?.restoreWindow,
-      })
-      if (method === 'session.tabs.list' && env === 'Ubuntu (WSL)') {
-        return {
-          worktree: 'folder:bot-demo',
-          activeTabId: 'agent-session:s1',
-          activeTabType: 'agent-session',
-          tabs: [
-            {
-              id: 'agent-session:s1',
-              type: 'agent-session',
-              agent: 'antigravity',
-              sessionId: 's1',
-              isActive: true,
-            },
-          ],
-        }
-      }
-      if (method === 'worktree.show' && env === 'Ubuntu (WSL)' && params?.worktree === 'folder:bot-demo') {
-        return { worktree: { id: 'folder:bot-demo', path: '/work/demo-bot' } }
-      }
-      if (method === 'computer.permissionsStatus') {
-        return {
-          platform: 'win32',
-          helperUnavailableReason: null,
-          permissions: [
-            { id: 'accessibility', status: 'unsupported' },
-            { id: 'screenshots', status: 'unsupported' },
-          ],
-        }
-      }
-      if (method === 'computer.listWindows') return { windows: [{}] }
-      if (method === 'computer.getAppState') return winSnap(winDraft)
-      if (method === 'computer.typeText') {
-        winDraft = (winDraft + (params?.text ?? '')).trim()
-        return winSnap(winDraft)
-      }
-      return null
+    readSessions: async () => ({ sessions: [SAMPLE_RAW[0]], error: null }),
+    readOrcaCliAgents: async () => [
+      {
+        kind: 'chat',
+        orcaSessionId: 'chat-far',
+        hostId: 'local',
+        worktreeId: row('Debian').id,
+        title: 'Far',
+      },
+      { kind: 'chat', orcaSessionId: 'orca-chat-1', hostId: 'local', worktreeId: row('Ubuntu').id },
+    ],
+    openInOrca: async (_target, reveal) => {
+      revealed = reveal
+      return { ok: true }
     },
+    readOrcaChats: async () => null,
+    listHistory: async (q) => {
+      asked.push(q.project)
+      return { sessions: [] }
+    },
+    launchOrcaChat: async (p) => {
+      asked.push(p.cwd)
+      return { ok: true, data: { ok: true } }
+    },
+    wslDistro: 'Ubuntu',
     pollIntervalMs: 0,
   })
-  activeWorker = await mountWorker(main, { host })
-  const winFront = await activeWorker.request('skills.front')
-  assert.deepEqual(winFront.fill, { on: true, ready: true })
-  assert.equal(winFront.family, 'agy')
-  assert.equal(winFront.chat, true)
-  const used = await activeWorker.request('skills.use', { name: 'deploy' })
-  assert.deepEqual(used, { say: 'text', family: 'agy' })
-  assert.equal(winDraft, '/deploy')
-  assert.ok(
-    winActions.some(
-      (a) => a.method === 'computer.typeText' && a.elementIndex === 10 && a.restoreWindow === true,
-    ),
+  activeWorker = await mountWorker(main, {
+    host: mockHost({
+      results: {
+        'workspace.readContext': {
+          workspaceId: row('Debian').id,
+          branch: 'main',
+          displayName: 'Debian',
+          terminals: [],
+        },
+        'workspace.list': { workspaces: [row('Ubuntu'), row('Debian')], truncated: false },
+        'agents.list': { agents: [] },
+      },
+    }),
+  })
+  const { sessions } = await activeWorker.request('sessions.list')
+  assert.deepEqual(
+    sessions.map((s) => [s.sessionId, s.inWorkspace, s.place]),
+    [[SAMPLE_RAW[0].sessionId, false, 'Ubuntu']],
   )
+  await activeWorker.request('sessions.open', { sessionId: SAMPLE_RAW[0].sessionId })
+  assert.deepEqual(revealed, { worktreeId: row('Ubuntu').id }, 'the id is kept without a tab')
+  for (const distro of ['Debian', 'Ubuntu']) {
+    const listed = await activeWorker.request('history.list', { project: unc(distro) })
+    assert.equal(listed.elsewhere === true, distro === 'Debian')
+    const started = await activeWorker.request('orca.launchChat', { cwd: unc(distro) })
+    assert.equal(started.ok, distro === 'Ubuntu')
+  }
+  assert.deepEqual(asked, ['/work/demo-repo', '/work/demo-repo'])
+})
 
-  await activeWorker.deactivate()
-  activeWorker = undefined
-  const wslLocalCalls = []
-  let warmedFast = 0
-  const fastCalls = []
-  const wslHost = mockHost({
-    results: {
-      'workspace.readContext': {
-        workspaceId: 'folder:bot-demo',
-        branch: 'main',
-        displayName: 'demo-bot',
-        terminals: [],
-      },
-      'workspace.list': { workspaces: [], truncated: false },
-      'agents.list': { agents: [] },
-    },
+test('a workspace is placed only once it is known where sideby runs (ADR-0160)', async () => {
+  const path = '\\\\wsl.localhost\\Debian\\work\\demo-repo'
+  const id = `repo::${path}`
+  let found
+  const finding = new Promise((resolve) => {
+    found = resolve
   })
   main.setWorkerDepsForTest({
     platform: 'win32',
-    readSessions: async () => ({ sessions: [], error: null }),
+    findSideby: () => finding,
+    readSessions: async () => ({ sessions: [SAMPLE_RAW[0]], error: null }),
     readOrcaCliAgents: async () => [],
     readOrcaChats: async () => null,
-    resolveWslEnv: async () => 'Ubuntu (WSL)',
-    readMeta: async () => ({ ok: true, data: { fillChat: true } }),
-    readFillChat: async () => ({ ok: true, data: { fillChat: true } }),
-    listSkills: async () => ({
-      ok: true,
-      data: {
-        skills: [
-          { name: 'workflow-gate', families: { agy: { state: 'listed', invocation: '/workflow-gate' } } },
-        ],
-      },
-    }),
-    skillUsage: async () => ({ ok: true, data: { calls: {} } }),
-    copyText: async () => true,
-    winFill: {
-      warm: async () => {
-        warmedFast++
-        return true
-      },
-      fill: async (req) => {
-        fastCalls.push(req)
-        return {
-          ok: true,
-          verified: true,
-          formatted: true,
-          clear: false,
-          unchanged: false,
-          code: 'ok',
-          ms: 38,
-        }
-      },
-      dispose: () => {},
-    },
-    askOrca: async (method, _params, _onError, env) => {
-      if (method === 'session.tabs.list') wslLocalCalls.push(env ?? 'local')
-      if (method === 'session.tabs.list' && env === 'Ubuntu (WSL)') {
-        return {
-          worktree: 'folder:bot-demo',
-          activeTabId: 'agent-session:s2',
-          activeTabType: 'agent-session',
-          tabs: [
-            {
-              id: 'agent-session:s2',
-              type: 'agent-session',
-              agent: 'antigravity',
-              sessionId: 's2',
-              isActive: true,
-            },
-          ],
-        }
-      }
-      if (method === 'worktree.show' && env === 'Ubuntu (WSL)') {
-        return { worktree: { id: 'folder:bot-demo', path: '/work/demo-bot' } }
-      }
-      if (method === 'computer.permissionsStatus') {
-        return {
-          platform: 'win32',
-          helperUnavailableReason: null,
-          permissions: [{ id: 'accessibility', status: 'unsupported' }],
-        }
-      }
-      return null
-    },
     pollIntervalMs: 0,
   })
-  activeWorker = await mountWorker(main, { host: wslHost })
-  const fastFront = await activeWorker.request('skills.front')
-  await new Promise((r) => setTimeout(r, 10))
-  assert.equal(warmedFast, 1, JSON.stringify({ fastFront, wslLocalCalls }))
-  await activeWorker.request('skills.ahead')
-  assert.equal(warmedFast, 2)
-  const fastUsed = await activeWorker.request('skills.use', { name: 'workflow-gate' })
-  assert.deepEqual(fastUsed, { say: null, family: 'agy' })
-  assert.equal(fastCalls.length, 1)
-  assert.equal(fastCalls[0].call, '/workflow-gate')
-  // WHY: after the first WSL discovery for `folder:bot-demo`, subsequent `lookFront()` calls route straight to WSL without a wasted local round-trip.
-  assert.deepEqual(wslLocalCalls, ['local', 'Ubuntu (WSL)', 'Ubuntu (WSL)', 'Ubuntu (WSL)'])
+  activeWorker = await mountWorker(main, {
+    host: mockHost({
+      results: {
+        'workspace.readContext': { workspaceId: id, branch: 'main', displayName: 'far', terminals: [] },
+        'workspace.list': {
+          workspaces: [{ id, kind: 'worktree', name: 'far', path, branch: 'main', hostId: 'local' }],
+          truncated: false,
+        },
+        'agents.list': { agents: [] },
+      },
+    }),
+  })
+  const first = activeWorker.request('sessions.list')
+  await new Promise((r) => setImmediate(r))
+  found({ kind: 'wsl', distro: 'Ubuntu' })
+  const { sessions, workspaceElsewhere } = await first
+  assert.deepEqual(
+    sessions.map((s) => [s.inWorkspace, s.place]),
+    [[false, undefined]],
+  )
+  assert.equal(workspaceElsewhere, true)
+})
+
+test('"Here" never lists the sessions of a folder here for a workspace elsewhere (ADR-0160)', async () => {
+  const inFront = async (hostId, path, listed = true) => {
+    const asked = []
+    let skillsOf
+    let read
+    const reading = new Promise((resolve) => {
+      read = resolve
+    })
+    main.setWorkerDepsForTest({
+      readSessions: () => reading,
+      readTabs: async () => ({ worktree: `repo::${path}`, tabs: [] }),
+      readOrcaCliAgents: async () => [],
+      readOrcaChats: async () => null,
+      listHistory: async (q) => {
+        asked.push(q.project)
+        return { ok: true, data: { sessions: [] } }
+      },
+      listSkills: async (q) => {
+        skillsOf = q?.cwd ?? ''
+        return { ok: true, data: { skills: [] } }
+      },
+      startToolScan: async (q) => {
+        asked.push(q.project)
+        return { ok: true, data: { job: 'j' } }
+      },
+      wslDistro: 'Ubuntu',
+      pollIntervalMs: 0,
+    })
+    const w = await mountWorker(main, {
+      host: mockHost({
+        results: {
+          'workspace.readContext': { workspaceId: 'w', branch: 'main', displayName: 'w', terminals: [] },
+          'workspace.list': {
+            workspaces: listed
+              ? [{ id: 'w', kind: 'worktree', name: 'w', path, branch: 'main', hostId }]
+              : [],
+            truncated: !listed,
+          },
+          'agents.list': { agents: [] },
+        },
+      }),
+    })
+    await w.request('skills.list')
+    const early = skillsOf
+    read({ sessions: [SAMPLE_RAW[0]], error: null })
+    const { workspacePath, workspaceElsewhere = false } = await w.request('sessions.list')
+    const list = await w.request('history.list', { project: workspacePath, here: true })
+    await w.request('history.tools.start', { q: 'x', project: workspacePath, here: true })
+    assert.equal(list.ok, listed)
+    assert.equal(list.elsewhere === true, workspaceElsewhere)
+    // WHY: the same folder picked by its name is one of this side.
+    await w.request('history.list', { project: '/work/demo-repo' })
+    await w.request('skills.list')
+    const own = listed && !workspaceElsewhere ? '/work/demo-repo' : ''
+    assert.deepEqual([early, skillsOf], [own, own], 'before the first list as after it')
+    await w.deactivate()
+    return [workspaceElsewhere, asked.length]
+  }
+  const unc = (distro) => `\\\\wsl.localhost\\${distro}\\work\\demo-repo`
+  assert.deepEqual(await inFront('ssh:box', '/work/demo-repo'), [true, 1])
+  assert.deepEqual(await inFront('runtime:wsl%3Adebian', '/work/demo-repo'), [true, 1])
+  assert.deepEqual(await inFront('local', unc('Debian')), [true, 1])
+  assert.deepEqual(await inFront('runtime:wsl%3Aubuntu', '/work/demo-repo'), [false, 3])
+  assert.deepEqual(await inFront('local', unc('Ubuntu')), [false, 3])
+  assert.deepEqual(await inFront('ssh:box', '/work/demo-repo', false), [false, 1], 'Orca did not list it')
+})
+
+test('a sideby in Windows itself keeps the distribution in a WSL folder (ADR-0160)', async () => {
+  const unc = (distro) => `\\\\wsl.localhost\\${distro}\\work\\demo-repo`
+  for (const distro of ['Ubuntu', 'Debian']) {
+    const asked = []
+    const path = unc(distro)
+    main.setWorkerDepsForTest({
+      platform: 'win32',
+      findSideby: async () => ({ kind: 'native', file: 'sideby', prefixArgs: [] }),
+      readSessions: async () => ({ sessions: [{ ...SAMPLE_RAW[0], cwd: unc('Ubuntu') }], error: null }),
+      readOrcaCliAgents: async () => [],
+      readOrcaChats: async () => null,
+      listHistory: async (q) => {
+        asked.push(q.project)
+        return { ok: true, data: { sessions: [] } }
+      },
+      pollIntervalMs: 0,
+    })
+    const w = await mountWorker(main, {
+      host: mockHost({
+        results: {
+          'workspace.readContext': { workspaceId: 'w', branch: 'main', displayName: 'w', terminals: [] },
+          'workspace.list': {
+            workspaces: [{ id: 'w', kind: 'worktree', name: 'w', path, branch: 'main', hostId: 'local' }],
+            truncated: false,
+          },
+          'agents.list': { agents: [] },
+        },
+      }),
+    })
+    const { sessions, workspacePath } = await w.request('sessions.list')
+    assert.equal(sessions[0].inWorkspace, distro === 'Ubuntu')
+    await w.request('history.list', { project: workspacePath, here: true })
+    assert.deepEqual(asked, [path])
+    await w.deactivate()
+  }
 })
 
 test('without sideby the snapshot says so, and one refresh after the install finds it again (ADR-0152)', async () => {
@@ -3654,41 +3044,34 @@ test('without sideby the snapshot says so, and one refresh after the install fin
   assert.ok(retries >= 1)
 })
 
-test('of two copies the folder copy is switched off when Orca stops them, never beside a catalog copy the user switched off (ADR-0152)', async () => {
-  const run = async ({ pluginKey, other, atStart, status }) => {
-    let here = atStart
-    const calls = []
+test('with both copies on, the panel is told and Orca is asked to change nothing (ADR-0160)', async () => {
+  const run = async (status) => {
     main.setWorkerDepsForTest({
       readSessions: async () => ({ sessions: [], error: null }),
       readOrcaCliAgents: async () => [],
       readOrcaChats: async () => null,
-      pluginKey,
-      otherCopy: () => (here ? other : null),
-      askOrca: async (method, params) => {
-        if (method === 'plugins.list') return [{ pluginKey: other, status }]
-        if (method === 'plugins.setEnabled') calls.push(params)
-        return null
-      },
+      otherCopy: () => 'local.sideby-sessions',
+      listPlugins: async () => status && [{ pluginKey: 'local.sideby-sessions', status }],
       pollIntervalMs: 0,
     })
-    const w = await mountWorker(main, { host: mockHost({}) })
-    await new Promise((r) => setTimeout(r, 5))
-    const whileRunning = calls.length
-    here = true
+    const host = mockHost({})
+    const w = await mountWorker(main, { host })
+    const { twoCopies = false } = await w.request('sessions.refresh')
     await w.deactivate()
-    return [whileRunning, calls.length - whileRunning, calls[0]]
+    const reads = ['workspace.readContext', 'workspace.list', 'agents.list', 'statusBar.update']
+    assert.deepEqual(
+      host.calls.map((c) => c.method).filter((m) => !reads.includes(m)),
+      [],
+    )
+    return twoCopies
   }
-  const local = 'local.sideby-sessions'
-  const listed = 'adonis0123.sideby-sessions'
-  const off = { pluginKey: local, enabled: false }
-  assert.deepEqual(await run({ pluginKey: local, other: listed, atStart: false }), [0, 1, off])
-  assert.deepEqual(await run({ pluginKey: listed, other: local, atStart: false }), [0, 1, off])
-  assert.deepEqual(await run({ pluginKey: local, other: listed, atStart: true, status: 'disabled' }), [
-    0,
-    0,
-    undefined,
-  ])
-  assert.equal((await run({ pluginKey: local, other: listed, atStart: true, status: 'running' }))[0], 1)
+  assert.equal(await run('running'), true)
+  assert.equal(await run('idle'), true)
+  assert.equal(await run('disabled'), false)
+  assert.equal(await run(null), false, 'no answer is no reason to say so')
+  // WHY: Orca stops every plugin that shares a shortcut with another, so a copy beside another one must claim none.
+  const { contributes } = JSON.parse(readFileSync(new URL('../orca-plugin.json', import.meta.url), 'utf8'))
+  assert.deepEqual(contributes.keybindings ?? [], [], 'copies up to 0.90.0 claim Mod+Alt+K')
 })
 
 test('view choices are kept outside Orca, and nothing else is (ADR-0152)', async () => {

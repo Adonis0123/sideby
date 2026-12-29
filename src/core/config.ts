@@ -662,7 +662,7 @@ export const ConfigSchema = Type.Object(
           fillChat: Type.Optional(
             Type.Boolean({
               description:
-                "Let a click on a skill in Orca's sideby panel put its call into the Chat in front, through Orca's own computer-use helper on macOS; never sends it (ADR-0140). Defaults to `false`.",
+                'No longer used: in an Orca Chat a click on a skill copies its call (ADR-0160). Only an Orca plugin from before that decision still reads it. Defaults to `false`.',
             }),
           ),
           surface: Type.Optional(

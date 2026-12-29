@@ -24,7 +24,7 @@ A workflow only shows skills. It starts nothing, and it does not run the steps f
 
 | Where | How to open it | What you see |
 |---|---|---|
-| Orca | The **Skills** tab of the **sideby Sessions** sidebar, or `Cmd+Alt+K` (`Ctrl+Alt+K` on Windows and Linux). It needs the [Orca plugin](../../mods/orca/README.md) | The steps, and the skills for each |
+| Orca | The **Skills** tab of the **sideby Sessions** sidebar, or Orca's command **sideby: Find a skill**, which you can give a shortcut in Orca's settings. It needs the [Orca plugin](../../mods/orca/README.md) | The steps, and the skills for each |
 | Panel | Run `sideby ui`, then open **Skills** | Every skill, and **Workflow in Orca**, which chooses the workflow. The steps themselves show in Orca |
 | Terminal | `sideby skills workflow` | The workflows you can choose in this folder, and the one that is shown |
 
@@ -314,8 +314,8 @@ This workflow has the id `mine` and comes first in the list. Without `flowName`,
 
 In Orca, click a skill anywhere in the panel. What happens depends on what is in front:
 
-- **An AI in a terminal**: the call, such as `/deploy`, appears at your cursor. sideby does not press Enter, and you go on typing. Click more skills to add more.
-- **An Orca Chat** copies the call by default. On macOS and Windows, turn on **Click to fill in Chats too** at the bottom of Skills (or run `sideby orca fill-chat on --yes`). Click a skill to insert it at the cursor. You can add several in order. Nothing is sent. If the row says **Text only**, choose the skill in Chat. If sideby cannot tell which Chat to use, it just copies the call.
+- **An AI in a terminal** of the workspace in front: the call, such as `/deploy`, appears at your cursor. sideby does not press Enter, and you go on typing. Click more skills to add more.
+- **An Orca Chat**: the call is copied. Paste it in the Chat.
 - **Something else**, such as a file or a web page: the call is copied, and you paste it where you want it.
 
 When the AI is asking you something, or sideby finds no place to type, the call is copied and the row says why.

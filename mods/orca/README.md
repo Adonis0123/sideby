@@ -21,9 +21,9 @@ It brings sideby's unified Live Sessions, cross-account Session History, read-on
   - **Live actions**: hover-reveal row actions for **Open** / **Workspace** / **Resume** / **Chat** / **Copy for AI** / **Copy resume command** / **Restart idle session** / **Send message**.
   - **Warm stdio bridge (`sideby orca-bridge`)**: keeps one warm sideby `Runtime` and SQLite History Index open for tens-of-milliseconds responses, falling back automatically to one-shot `sideby` CLI calls on older sideby installs.
 - **Skills tab**: find a skill, click it, and its call is where you type.
-  - It opens on the skills you use most, the steps of your workflow and the skills you installed last; each part folds. **Workflow** switches between your own (`skill-hints.json`, `workflows/*.json` in sideby's config folder) and those that come with sideby and fit your skills ([how to switch and write one](../../docs/guide/skills.md)). The search box finds any skill by name, by what it is for, or by the step you use it in. `Mod+Alt+K` opens the tab; click the search box before you type, as Orca leaves the keyboard in the AI.
-  - With an AI in a terminal in front, a click types the call at your cursor, without Enter, and you go on typing. Click several to add several.
-  - In an Orca Chat, a click copies the call. On macOS and Windows, **Click to fill in Chats too** (or `sideby orca fill-chat on --yes`) also inserts it where you type. sideby chooses an exact match from Chat's list with Tab and never sends the draft (ADR-0142). If you see **Text only**, choose the skill in Chat. If access is missing or the target is unclear, the click only copies.
+  - It opens on the skills you use most, the steps of your workflow and the skills you installed last; each part folds. **Workflow** switches between your own (`skill-hints.json`, `workflows/*.json` in sideby's config folder) and those that come with sideby and fit your skills ([how to switch and write one](../../docs/guide/skills.md)). The search box finds any skill by name, by what it is for, or by the step you use it in. The command **sideby: Find a skill** opens the tab; give it a shortcut in Orca under **Settings -> Shortcuts** if you like. Click the search box before you type, as Orca leaves the keyboard in the AI.
+  - With an AI in a terminal in front, in the workspace you are in, a click types the call at your cursor, without Enter, and you go on typing. Click several to add several.
+  - In an Orca Chat, a click copies the call; paste it there. Orca has no way yet for a plugin to put text into a Chat.
   - **Only when you call it** lists the skills the AI does not pick by itself: yours first, then those whose own `SKILL.md` keeps the AI from calling them (**Set by the skill itself**). With more than 8 it starts folded. They stay in the other parts too, marked with a crossed eye. Point at any skill and click the eye at the end of its row to add it or take it out: the row first says what will change, and has **Undo** after. From the next session you open with sideby on, Claude Code no longer sees a skill you added, and a click on it works as before. Codex, Grok Build, pi and Antigravity CLI still see it. The same from a terminal: `sideby skills manual <name>`.
   - Every click also copies the call. A small grey `$` or `/` at the end of a row copies the form another AI uses.
   - When nothing was typed, the row says why.
@@ -53,9 +53,9 @@ This takes the copy from Orca's catalog. When Orca cannot get it there, sideby s
 
 ### If you installed it from sideby before
 
-Nothing to do: that copy goes on and updates with sideby. When you also install the one from Orca's catalog, that one runs and the older copy is switched off, not removed. `sideby orca plugin install` or **Remove the older copy** in `sideby ui` removes it, after showing you. Your filters and view choices stay when the older copy was 0.82.0 or later.
+Nothing to do: that copy goes on and updates with sideby. If you prefer the one from Orca's catalog, keep only one of the two: `sideby orca plugin install` or **Remove the older copy** in `sideby ui` removes the older copy, after showing you. Your filters and view choices stay when the older copy was 0.82.0 or later.
 
-Orca shows "conflicts with another plugin" on both when the older copy is from before 0.82.0. Update sideby (`sideby update --yes`), then run `sideby orca plugin install --yes`. Or switch off the older copy, `local.sideby-sessions`, in Orca under **Plugins**.
+With both switched on, the panel says which one to switch off: in Orca, open **Plugins** and switch off or remove the older copy, `local.sideby-sessions`; or run `sideby orca plugin install --yes`. The plugin never switches another plugin on or off. If Orca shows "conflicts with another plugin" and stops both, both are 0.90.0 or older and use the same shortcut; the same steps put that right.
 
 ### From a folder
 
@@ -66,7 +66,7 @@ For a checkout of sideby or an Orca without the catalog:
 - **Windows (PowerShell)**: `orca.exe plugin install "$(npm root -g)\sideby\mods\orca" --json`
 - **A checkout**: `orca plugin install ./mods/orca --json`
 
-Orca exits with `approval_required` (code `3`), lists the access (`trusted-worker`, `agent:read`, `workspace:read`) and prints the `--approve <fingerprint>` command. sideby keeps a copy installed from its own folder in step with `sideby update`, and asks you when a release wants more access.
+Orca exits with `approval_required` (code `3`), lists the access (`trusted-worker`, `agent:read`, `workspace:read`, `workspace:write`, `terminal:read`, `terminal:send`) and prints the `--approve <fingerprint>` command. sideby keeps a copy installed from its own folder in step with `sideby update`, and asks you when a release wants more access.
 
 ### Remove
 
@@ -74,8 +74,21 @@ Orca exits with `approval_required` (code `3`), lists the access (`trusted-worke
 
 ## Privacy and access
 
-- Runs `sideby orca-bridge` (falling back to one-shot `sideby` CLI commands on older installs; on Windows Orca with WSL, invokes `wsl.exe --exec /usr/bin/env PATH=... <sideby>` with no shell interpolation and targets the matching WSL Orca environment for chats, terminals, and worktrees) and, when you press Open, Workspace, or Open full panel, `orca terminal switch`, `orca worktree activate`, or `orca tab create`, locally without a shell. Copy buttons route through the worker's local clipboard command (`pbcopy` on macOS, UTF-8 PowerShell `Set-Clipboard` / `clip` on Windows, `wl-copy` / `xclip` on Linux). Clicking a skill types its call into the terminal in front, never with Enter, and copies it; with **Click to fill in Chats too** on, which is off until you turn it on, it does the same in the Chat in front through Orca Computer Use, which reads Orca's window to find the input (kept in memory only); clicking a follow-up skill on a waiting session types it and presses Enter. Every call is built from sideby's own skill list by skill name, never from panel text. To know which tab is in front, the worker uses the client that Orca's own CLI uses, from the running Orca; that client keeps Orca's access token to itself, and when it gives no clear answer a click only copies. The HTML panel runs in an Orca isolated frame with all network and loopback requests blocked at the session layer.
-- Reads only Orca's focused workspace context and agent status (`workspace:read`, `agent:read`) to match a uniquely active Chat by session id (`sessionId` or `orcaSessionId`).
+What Orca asks you to allow, and what the plugin does with it:
+
+| Access | Used for |
+|---|---|
+| `agent:read`, `workspace:read` | Which workspace is in front, its agents and terminals, to match a Chat or session by its id |
+| `workspace:write` | Giving the keyboard back to your terminal after a click in the panel, and showing the workspace of a session you open. It renames, hides and creates nothing |
+| `terminal:read` | Reading the screen of the terminal in front when you click a skill, to see that an AI's input is there |
+| `terminal:send` | Typing the skill you clicked |
+
+- **Typing a skill.** Only on your click, only into the AI terminal in front, through Orca's plugin API (`terminal.sendText`), never with Enter. The call is built from sideby's own skill list by the skill's name, never from panel text. Before that the plugin reads that terminal's screen with `orca terminal read --screen`, because Orca's plugin API gives what was printed and not the screen; the text goes to sideby on your computer, stays in memory and is not kept. Anything unclear only copies.
+- **One read outside Orca's plugin API.** The API does not say which tab is in front, or that a terminal is drawn as a Chat. The plugin asks for that through the client Orca's own CLI uses, loaded from the running Orca: the one method `session.tabs.list`, for the workspace in front. It only reads, no other method can be called from the code (`src/front.mjs`), nothing in that client is changed, and the client keeps Orca's access token to itself. Without an answer, as for workspaces in WSL, a click only copies.
+- **It does not** drive Orca's window or keyboard, put text into a Chat, or switch plugins on or off.
+- **Programs it starts**, without a shell: `sideby orca-bridge` (or one-shot `sideby` commands on older installs; on Windows with WSL, `wsl.exe --exec /usr/bin/env PATH=... <sideby>`), and documented `orca` commands: `agent list`, `bot list`, `host list` and `plugin list` to read, `terminal read --screen` as above, and, when you press Open, Workspace or Open full panel, `terminal switch`, `worktree activate`, `bot chats open`, `plugin open` or `tab create`. To show which sessions run in Orca, what state they are in and which replies you read there, sideby itself reads `agent list`, `terminal list` and `worktree ps`; of the last it keeps ids, states, times and whether a reply was read, never the text. It also uses `orca` commands for what you ask it there, such as starting a session or clicking a follow-up skill on a waiting session, which types it and presses Enter.
+- **Clipboard.** Copy buttons and every click on a skill copy with your system's own command (`pbcopy` on macOS, PowerShell `Set-Clipboard` or `clip` on Windows, `wl-copy` or `xclip` on Linux).
+- **Network.** The HTML panel runs in an Orca isolated frame with all network and loopback requests blocked.
 - Keeps your filters and view choices in `~/.local/state/sideby/orca-panel.json`, so they stay when the plugin is installed anew. No session text is in it.
 - Forwards only display, badge, target option, and in-memory reader fields to the panel. Search snippets and conversation messages stay strictly in memory (never written to `localStorage` or plugin storage); Markdown is built with DOM nodes only (never `innerHTML`). Side chats (your questions and the answers) are kept by sideby in its own state folder, mode 600; the plugin stores only which side chats are open, by id, never their text. Asking sends what is read of that session's record to the company behind the account that answers, and the tab says so before you send when that is another company than the session's own. Credentials, transcript file paths, PIDs, Orca terminal handles and `orcaSessionId` never leave the worker; a resume command is sent to the panel only on a failed Resume or unavailable clipboard so you can copy it manually.
 

@@ -223,6 +223,8 @@ const STR = ZH
       noScopeDesc: '切回「全部」查看其他工作区的运行中会话。',
       showAllLive: '查看全部',
       noHistTitle: '没有匹配的历史会话',
+      elsewhereTitle: '当前工作区不在 sideby 这一边',
+      elsewhereDesc: '它在另一台机器或另一个 WSL 发行版上，这里没有它的历史会话。清除筛选可以看其他会话。',
       noHistDesc: '在任意 AI 里开始对话，或放宽时间范围与筛选条件即可看到历史会话。',
       noAccountsTitle: '还没找到 AI 工具',
       noAccountsDesc:
@@ -270,6 +272,8 @@ const STR = ZH
       copySetup: '复制命令',
       copied: '已复制',
       retry: '重试',
+      twoCopies:
+        '这个插件装了两份，都开着。请在 Orca 的 Plugins 页关闭或移除旧的那份：local.sideby-sessions。',
       setupTitle: '先安装 sideby',
       setupWhat: 'sideby 是一个免费的命令行应用，让你的多个 AI 编程账号并排使用。这个面板显示它们的会话。',
       setupHow: '在终端里运行这条命令：',
@@ -463,6 +467,9 @@ const STR = ZH
       noScopeDesc: 'Switch back to All to see active sessions across other workspaces.',
       showAllLive: 'Show all',
       noHistTitle: 'No matching past sessions',
+      elsewhereTitle: 'This workspace is somewhere else',
+      elsewhereDesc:
+        'It is on another machine or WSL distribution than sideby, so its past sessions are not here. Clear the filters to see the others.',
       noHistDesc:
         'Start a session in any AI tool, or widen the time range and filters to browse past sessions here.',
       noAccountsTitle: 'No AI tools found yet',
@@ -511,6 +518,8 @@ const STR = ZH
       copySetup: 'Copy command',
       copied: 'Copied',
       retry: 'Try again',
+      twoCopies:
+        'Two copies of this plugin are on. In Orca, open Plugins and switch off or remove the older one: local.sideby-sessions.',
       setupTitle: 'Install sideby to start',
       setupWhat:
         'sideby is a free command-line app that runs all your AI coding accounts side by side. This panel shows their sessions.',
@@ -1446,6 +1455,10 @@ function effectiveProjectFilter() {
   return state.project
 }
 
+/** ADR-0160: what "Here" stands for, so a list read for another workspace is read again. */
+const hereKey = () =>
+  JSON.stringify([state.onlyHere, effectiveProjectFilter(), state.snapshot.workspaceElsewhere === true])
+
 function matchesLive(s, words) {
   const liveOnly = isLiveViewOnly()
   if (liveOnly) {
@@ -1682,6 +1695,8 @@ function buildShell() {
   )
 
   const warnStrip = el('div', { class: 'sb-strip warn', hidden: true })
+  // ADR-0160: the plugin switches no other plugin off, so it says how to.
+  const copiesStrip = el('div', { class: 'sb-strip warn', role: 'status', hidden: true }, STR.twoCopies)
   const indexStrip = el('div', { class: 'sb-strip info', hidden: true })
   const noticeStrip = el('div', { class: 'sb-strip err', hidden: true })
 
@@ -2007,6 +2022,7 @@ function buildShell() {
   const setup = el('main', { class: 'sb-setup', hidden: true })
   root.replaceChildren(
     head,
+    copiesStrip,
     warnStrip,
     indexStrip,
     noticeStrip,
@@ -2046,6 +2062,7 @@ function buildShell() {
     agyChev,
     btnRefresh,
     btnFull,
+    copiesStrip,
     warnStrip,
     indexStrip,
     noticeStrip,
@@ -2245,6 +2262,7 @@ async function loadHistory(append, { keep = false, need = 0 } = {}) {
   try {
     const _filter = filterKey()
     const project = effectiveProjectFilter()
+    if (!append) state.hereAsked = hereKey()
     const group = effectiveGroupBy()
     const folded = [...keysOf(group, histFold)]
     const query = {
@@ -2253,6 +2271,7 @@ async function loadHistory(append, { keep = false, need = 0 } = {}) {
       ...(state.family ? { family: state.family } : {}),
       ...(state.account ? { account: state.account } : {}),
       ...(project ? { project } : {}),
+      ...(state.onlyHere ? { here: true } : {}),
       ...(state.category ? { category: state.category } : {}),
       group,
       ...(folded.length ? { collapsed: folded } : {}),
@@ -2367,6 +2386,7 @@ async function startToolScan() {
       ...(state.family ? { family: state.family } : {}),
       ...(state.account ? { account: state.account } : {}),
       ...(project ? { project } : {}),
+      ...(state.onlyHere ? { here: true } : {}),
       ...(state.category ? { category: state.category } : {}),
       ...(state.scripts ? { scripts: true } : {}),
       skip,
@@ -2781,7 +2801,16 @@ async function doOpenOrResumeHistory(rawRow, surface, jumpOnly = false) {
           if (r.action === 'resume') r.action = 'started'
           if (!res.switched) r.hasTab = Boolean(res.hasTab)
         }
-        toast(res.switched ? STR.switchedTab : surface === 'chat' ? STR.openChat : STR.started)
+        const place = row.projectName || shortFolder(row.cwd)
+        toast(
+          res.switched
+            ? res.kind === 'workspace'
+              ? STR.switchedWs(place)
+              : STR.switchedTab
+            : surface === 'chat'
+              ? STR.openChat
+              : STR.started,
+        )
       }
       return
     }
@@ -3105,6 +3134,7 @@ function renderSetup() {
 function renderIndexStrip() {
   const h = state.history
   const building = h?.state === 'building'
+  els.copiesStrip.hidden = !state.snapshot.twoCopies
   els.indexStrip.hidden = !building
   if (building) {
     const done = Number(h.progress?.done) || 0
@@ -4414,18 +4444,21 @@ function drawList(force, ease = false) {
   const groups = Array.isArray(h?.groups) ? h.groups : null
   const by = h?._group || effectiveGroupBy()
 
-  const emptyInfo = h
-    ? historyEmpty({
-        q: state.query,
-        since: state.since,
-        state: h.state || 'ready',
-        total: h.total || 0,
-        tools: state.tools,
-        project: effectiveProjectFilter() || state.category,
-        accounts: (h.sources || []).length,
-        stored: (h.sources || []).reduce((n, x) => n + (Number(x.sessions) || 0), 0),
-      })
-    : null
+  const elsewhere = h?.elsewhere === true
+  const emptyInfo = elsewhere
+    ? { widen: false, tools: false }
+    : h
+      ? historyEmpty({
+          q: state.query,
+          since: state.since,
+          state: h.state || 'ready',
+          total: h.total || 0,
+          tools: state.tools,
+          project: effectiveProjectFilter() || state.category,
+          accounts: (h.sources || []).length,
+          stored: (h.sources || []).reduce((n, x) => n + (Number(x.sessions) || 0), 0),
+        })
+      : null
 
   if (emptyInfo && !groups?.length && shownLiveKeys.size === 0) {
     const acts = []
@@ -4489,17 +4522,25 @@ function drawList(force, ease = false) {
         { class: 'state-box' },
         el('div', {
           class: 'state-title',
-          text: emptyInfo.accounts
-            ? STR.noAccountsTitle
-            : !state.closed
-              ? STR.noHistTitle
-              : filtered
-                ? STR.closedNoMatch
-                : STR.closedNoneTitle,
+          text: elsewhere
+            ? STR.elsewhereTitle
+            : emptyInfo.accounts
+              ? STR.noAccountsTitle
+              : !state.closed
+                ? STR.noHistTitle
+                : filtered
+                  ? STR.closedNoMatch
+                  : STR.closedNoneTitle,
         }),
         el('div', {
           class: 'state-desc',
-          text: emptyInfo.accounts ? STR.noAccountsDesc : state.closed ? STR.closedNoneDesc : STR.noHistDesc,
+          text: elsewhere
+            ? STR.elsewhereDesc
+            : emptyInfo.accounts
+              ? STR.noAccountsDesc
+              : state.closed
+                ? STR.closedNoneDesc
+                : STR.noHistDesc,
         }),
         acts.length ? el('div', { class: 'state-actions' }, ...acts) : null,
       ),
@@ -6481,12 +6522,14 @@ function applySnapshot(snapshot, force = false) {
     sessions: Array.isArray(snapshot.sessions) ? snapshot.sessions : [],
     workspaceName: snapshot.workspaceName || null,
     workspacePath: nextWsPath,
+    workspaceElsewhere: snapshot.workspaceElsewhere === true,
     project: snapshot.project || '',
     next: snapshot.next || null,
     // WHY: one failed listing must not turn the open Antigravity list into another one under the pointer.
     orcaChat: (snapshot.error && state.snapshot.orcaChat) || snapshot.orcaChat || null,
     error: snapshot.error || null,
     missing: snapshot.missing === true,
+    twoCopies: snapshot.twoCopies === true,
     updatedAt: snapshot.updatedAt || Date.now(),
   }
   // ADR-0154: the user moved to another project, so that one opens; a fold they chose stays.
@@ -6501,6 +6544,11 @@ function applySnapshot(snapshot, force = false) {
   if (ranThen !== state.runningIds && state.mode === 'history' && !state.historyLoading && !state.keepLoading)
     reloadClosed()
   renderSetup()
+  if (state.onlyHere && state.hereAsked && state.hereAsked !== hereKey()) {
+    // WHY: its hits are of the workspace before this one, and more of them may be on their way.
+    if (state.toolScan) void stopToolScan()
+    void loadHistory(false)
+  }
   if (wasMissing && !state.snapshot.missing) {
     void loadHistory(false)
     void loadProjects()
@@ -6803,7 +6851,6 @@ async function init() {
     orca.plugin.on('agy.openPicker', () => openAgyPickerFromBar())
     orca.plugin.on('skills.open', () => openSkills(true))
     orca.plugin.on('skills.list', (list) => skills.take(list))
-    orca.plugin.on('skills.tick', () => skills.tick())
     orca.plugin.on('sidechat.progress', (ev) => side.progress(ev))
     orca.plugin.on('sidechat.lost', (ev) => side.lost(ev.chats))
     orca.plugin.on('history.tools', (ev) => {

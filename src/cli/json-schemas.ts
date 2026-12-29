@@ -5074,7 +5074,7 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
         }),
       ),
       autoTag: Type.Boolean(),
-      fillChat: Type.Boolean({ description: 'config `orca.fillChat` (ADR-0140).' }),
+      fillChat: Type.Boolean({ description: 'config `orca.fillChat`, no longer used (ADR-0160).' }),
       surface: Type.Union([Type.Literal('chat'), Type.Literal('terminal')]),
       agyAccountCount: Type.Integer(),
       nonMainBoundCount: Type.Integer(),

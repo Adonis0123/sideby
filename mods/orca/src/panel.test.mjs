@@ -854,84 +854,92 @@ test('a waiting row sends the skill of the chip once, to its own session, and of
   }
 })
 
-test('a quick copy cannot release a pending Chat fill into the search field (ADR-0142)', async () => {
+test('"Here" is read again when the workspace in front is one elsewhere with the same path, and says so (ADR-0160)', async () => {
   const base = makeBaseResponses()
-  const first = deferred()
-  const second = deferred()
-  const calls = []
-  const { root, windowListeners } = await mountPanel(async (method) => {
-    if (method === 'skills.ahead') calls.push(method)
-    if (method === 'skills.list')
-      return {
-        ok: true,
-        chat: true,
-        family: 'codex',
-        fill: { on: true, ready: true },
-        skills: ['deploy', 'build', 'ship'].map((name) => ({
-          name,
-          calls: { claude: `/${name}`, codex: `$${name}` },
-        })),
-        flow: [],
-        recent: [],
-      }
-    if (method === 'skills.use' || method === 'skills.copy') {
-      calls.push(method)
-      if (method === 'skills.copy') return { say: 'copied' }
-      return calls.length === 1 ? first.promise : second.promise
-    }
-    return base[method] ?? { ok: true }
+  base.bootstrap.snapshot = { ...base.bootstrap.snapshot, workspaceName: 'demo', workspacePath: '/work/demo' }
+  const asked = []
+  const { root, heard } = await mountPanel(async (method, params) => {
+    if (method !== 'history.list') return base[method] ?? { ok: true }
+    asked.push([params.here === true, params.project])
+    return asked.length > 2
+      ? { ok: true, rows: [], total: 0, state: 'ready', sources: [], elsewhere: true }
+      : base[method]
   })
-  root.querySelectorAll('.sb-seg-btn')[2].click()
-  await flushMicrotasks(20)
-  const input = root.querySelector('.sb-skills').querySelector('.sb-search-input')
-  for (const term of ['de', 'dep', '']) {
-    input.value = term
-    input._on.input()
-  }
-  assert.deepEqual(calls.splice(0), ['skills.ahead'])
-  const button = root.querySelector('button.k-go')
-  button._on.pointerdown({
-    button: 0,
-    pointerType: 'mouse',
-    preventDefault: () => {
-      throw new Error('let Orca move focus')
-    },
+  root.querySelector('.here-chip').click()
+  await flushMicrotasks()
+  assert.deepEqual(asked, [
+    [false, undefined],
+    [true, '/work/demo'],
+  ])
+  const update = heard.get('sessions.updated')
+  update({ ...base.bootstrap.snapshot })
+  await flushMicrotasks()
+  assert.equal(asked.length, 2, 'the same workspace asks nothing')
+  update({ ...base.bootstrap.snapshot, workspaceElsewhere: true })
+  await flushMicrotasks()
+  assert.deepEqual(asked[2], [true, '/work/demo'])
+  assert.match(root.querySelector('.state-box').textContent, /another machine or WSL distribution/)
+})
+
+test('hits of a tool search leave with the workspace they were found in, also those still on their way (ADR-0160)', async () => {
+  const base = makeBaseResponses()
+  base.bootstrap.snapshot = { ...base.bootstrap.snapshot, workspaceName: 'demo', workspacePath: '/work/demo' }
+  let tag
+  const { root, heard, clock } = await mountPanel(async (method, params) => {
+    if (method === 'history.tools.start') tag = params.tag
+    if (method === 'history.tools.start') return { ok: true, job: 'job-1' }
+    if (method !== 'history.list' || !params.q) return base[method] ?? { ok: true }
+    return { ok: true, rows: [], total: 0, state: 'ready', sources: [{ sessions: 2 }] }
   })
-  button._on.click({ detail: 1 })
-  root.querySelectorAll('button.k-alt')[1].click()
+  root.querySelector('.here-chip').click()
+  const input = root.querySelector('input')
+  input.value = 'needle'
+  for (const fn of input.listeners.get('input')) fn({ target: input })
+  clock.advance(200)
   await flushMicrotasks()
-  assert.deepEqual(calls, ['skills.use', 'skills.copy'])
-  const blocked = () => {
-    let stopped = false
-    for (const fn of windowListeners.get('keydown') ?? []) {
-      fn({
-        key: 'x',
-        target: button,
-        preventDefault() {},
-        stopImmediatePropagation: () => {
-          stopped = true
-        },
-      })
-      if (stopped) break
-    }
-    return stopped
+  root
+    .querySelectorAll('.btn')
+    .find((b) => b.textContent === 'Also search tool output')
+    .click()
+  await flushMicrotasks()
+  const hit = { ...base['history.list'].rows[0], title: 'Local hit' }
+  const found = () => heard.get('history.tools')({ tag, job: 'job-1', done: 1, total: 2, hits: [hit] })
+  found()
+  assert.match(root.querySelector('.tool-box').textContent, /Local hit/)
+  heard.get('sessions.updated')({ ...base.bootstrap.snapshot, workspaceElsewhere: true })
+  await flushMicrotasks()
+  assert.equal(root.querySelector('.tool-box'), null)
+  found()
+  assert.equal(root.querySelector('.tool-box'), null)
+})
+
+test('Resume says that the workspace was opened when the tab was not (ADR-0160)', async () => {
+  const base = makeBaseResponses()
+  base['history.list'].rows = [{ ...base['history.list'].rows[0], action: 'resume', cwd: '/work/demo' }]
+  const { root } = await mountPanel(async (method) =>
+    method === 'history.resume'
+      ? { ok: true, switched: true, kind: 'workspace' }
+      : (base[method] ?? { ok: true }),
+  )
+  root
+    .querySelectorAll('button')
+    .find((b) => /^Resume/.test(b.textContent))
+    .click()
+  await flushMicrotasks()
+  assert.match(root.querySelector('.sb-toast').textContent, /Switched to worktree/)
+})
+
+test('the panel says which copy to switch off only while both are on (ADR-0160)', async () => {
+  const base = makeBaseResponses()
+  const { root, heard } = await mountPanel(async (method) => base[method] ?? { ok: true })
+  const strip = () =>
+    root.querySelectorAll('.sb-strip').find((n) => /local\.sideby-sessions/.test(n.textContent))
+  assert.equal(strip().hidden, true)
+  for (const twoCopies of [true, false]) {
+    heard.get('sessions.updated')({ ...base.bootstrap.snapshot, twoCopies })
+    await flushMicrotasks()
+    assert.equal(strip().hidden, !twoCopies)
   }
-  assert.equal(blocked(), true)
-  assert.match(button.textContent, /Filling in/)
-  const next = root.querySelectorAll('button.k-go')[2]
-  next.click()
-  await flushMicrotasks()
-  assert.match(next.textContent, /Queued/)
-  assert.match(button.textContent, /Filling in/)
-  first.resolve({ say: 'text' })
-  await flushMicrotasks()
-  assert.match(button.textContent, /Text only/)
-  assert.equal(blocked(), true)
-  assert.match(next.textContent, /Filling in/)
-  second.resolve({ say: null })
-  await flushMicrotasks()
-  assert.equal(blocked(), false)
-  assert.doesNotMatch(next.textContent, /Filling in|Queued/)
 })
 
 test('taking a skill out of "Only when you call it" names only the AIs that see it again (ADR-0143)', async () => {

@@ -2418,7 +2418,13 @@ describe('panel updates (spec §3.23, ADR-0021)', () => {
           assert.equal(orcaSt.status, 200)
           assert.equal(plugin?.installed, true)
           assert.equal(plugin?.outdated, true)
-          const opRan = await post(on.port, '/api/update', { confirm: true, orcaPlugin: true }, good)
+          const runOrca = () => post(on.port, '/api/update', { confirm: true, orcaPlugin: true }, good)
+          let opRan = await runOrca()
+          // WHY: reading the state may have started the same sync in the background, which holds the lock for a moment.
+          for (let i = 0; i < 250 && /another sideby update is running/.test(String(opRan.body.error)); i++) {
+            await new Promise((r) => setTimeout(r, 20))
+            opRan = await runOrca()
+          }
           assert.deepEqual(
             [opRan.status, opRan.body.updated, opRan.body.orcaPluginStatus, opRan.body.orcaPluginUpdated],
             [200, false, 'updated', true],
