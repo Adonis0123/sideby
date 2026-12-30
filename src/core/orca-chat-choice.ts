@@ -1,8 +1,8 @@
 // WHY: ADR-0166 what a launch asked of one Orca Chat (its Account, and that it is an AI Task), kept under the Chat's id
 // from the first start until Antigravity accepts a session, so a start that failed is tried again as it was asked.
-import { unlink, writeFile } from 'node:fs/promises'
+import { lstat, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { lstatOrNull, ownedFolder, readRegularFile, sha256, writeFileAtomic } from './fs-safe.ts'
+import { ownedFolder, readRegularFile, sha256, writeFileAtomic } from './fs-safe.ts'
 import { normalizeOrcaSessionId } from './orca-chat.ts'
 
 const FOLDER = ['orca-chat', 'choices']
@@ -13,8 +13,10 @@ export interface OrcaChatChoice {
   /** ADR-0166: absent when the Chat may be an AI Task and its Account could not be told. */
   account?: string
   aiTask: boolean
-  /** ADR-0166: which folder `account` was, once a start used it: one made again under the same name is another Account. */
+  /** ADR-0166: which folder `account` was: one made again under the same name is another Account. */
   accountGen?: string
+  /** ADR-0166: read from signs by the shim, not said by the launcher. */
+  guess?: true
 }
 
 async function fileOf(stateDir: string, orcaSessionId: string, create: boolean): Promise<string | null> {
@@ -44,21 +46,34 @@ export async function writeOrcaChatChoice(
   }
 }
 
+async function missing(file: string): Promise<boolean> {
+  try {
+    await lstat(file)
+    return false
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return true
+    throw err
+  }
+}
+
 /** WHY: `'unreadable'` is not "none": the Chat may be an AI Task, so it must not start as if nothing was asked. */
 export async function readOrcaChatChoice(
   stateDir: string,
   orcaSessionId: string,
 ): Promise<OrcaChatChoice | 'unreadable' | null> {
   try {
-    const file = await fileOf(stateDir, orcaSessionId, false)
-    if (!file || !(await lstatOrNull(file))) return null
+    const id = normalizeOrcaSessionId(orcaSessionId)
+    if (!id) return null
+    const file = join(stateDir, ...FOLDER, `${sha256(id)}.json`)
+    if (await missing(file)) return null
+    if (!(await fileOf(stateDir, orcaSessionId, false))) return 'unreadable'
     const res = await readRegularFile(file, {
       maxBytes: MAX_BYTES,
       checkOwner: true,
       privateMode: true,
       encoding: 'utf8',
     })
-    if (!res.ok) return (await lstatOrNull(file)) ? 'unreadable' : null
+    if (!res.ok) return (await missing(file)) ? null : 'unreadable'
     const o = JSON.parse(res.data) as Record<string, unknown> | null
     const { account, accountGen, aiTask } = o ?? {}
     if (o?.version !== 1 || typeof aiTask !== 'boolean') return 'unreadable'
@@ -68,6 +83,7 @@ export async function readOrcaChatChoice(
       ...(account ? { account } : {}),
       aiTask,
       ...(typeof accountGen === 'string' ? { accountGen } : {}),
+      ...(o.guess === true ? { guess: true } : {}),
     }
   } catch {
     return 'unreadable'

@@ -9,7 +9,7 @@ import type { Account } from '../types.ts'
 import { depsFor } from './desktop-app.ts'
 import { ownedFolder, readRegularFile, sha256, writeFileAtomic } from './fs-safe.ts'
 import { findOrcaBin, normalizeOrcaSessionId } from './orca-chat.ts'
-import { bindOrcaChatIfAbsent, readOrcaChatBinding } from './orca-chat-bindings.ts'
+import { accountGeneration, bindOrcaChatIfAbsent, readOrcaChatBinding } from './orca-chat-bindings.ts'
 import { dropOrcaChatChoice, type OrcaChatChoice, writeOrcaChatChoice } from './orca-chat-choice.ts'
 import {
   type InstalledTerminal,
@@ -323,13 +323,18 @@ async function tryClaimIntentFile(file: string, nowMs: number): Promise<OrcaChat
 /**
  * WHY: atomically claims a one-shot prompt-hash launch intent in `agy-shim` so concurrent manual `+ New Chat`
  * clicks cannot steal the account selected by `sideby ask` or `sideby history open` (ADR-0098). `keep` runs before the
- * intent is taken, so nothing is lost when it cannot be saved. Where several launches fit the prompt equally well none is
+ * intent is taken, so nothing is lost when it cannot be saved, and `lost` when another Chat was faster. Where several launches fit the prompt equally well none is
  * taken (`shared`), or another Chat would find its own gone (ADR-0166).
  */
 export async function claimOrcaChatIntent(
   stateDir: string,
   promptText: string,
-  opts: { shortened?: boolean; now?: Date; keep?: (choice: OrcaChatChoice) => Promise<boolean> } = {},
+  opts: {
+    shortened?: boolean
+    now?: Date
+    keep?: (choice: OrcaChatChoice) => Promise<boolean>
+    lost?: () => Promise<void>
+  } = {},
 ): Promise<(OrcaChatChoice & { shared?: true }) | null> {
   const normalized = normalizeIntentPrompt(promptText)
   if (!normalized) return null
@@ -347,7 +352,7 @@ export async function claimOrcaChatIntent(
     if (intent && nowMs <= Date.parse(intent.expiresAt)) waiting.push({ file, intent })
   }
   const exactHash = sha256(normalized)
-  let fits = waiting.filter((w) => w.intent.promptHash === exactHash)
+  let fits = opts.shortened ? [] : waiting.filter((w) => w.intent.promptHash === exactHash)
   // WHY: Orca cuts the middle out of a long prompt, so only what stands before its mark is the prompt's own beginning,
   // and the longest beginning that still fits tells the tasks apart.
   const seen = opts.shortened ? prefixHashes(uncutBeginning(normalized)) : []
@@ -365,8 +370,9 @@ export async function claimOrcaChatIntent(
   }
   const { account, aiTask } = first.intent
   if (opts.keep && !(await opts.keep({ account, aiTask }))) return null
-  const taken = await tryClaimIntentFile(first.file, nowMs)
-  return taken || opts.keep ? { account, aiTask } : null
+  if (await tryClaimIntentFile(first.file, nowMs)) return { account, aiTask }
+  await opts.lost?.()
+  return null
 }
 
 const CUT_MARK = '[Orca: middle omitted]'
@@ -487,8 +493,9 @@ async function keepChoiceForChat(
     return
   }
   await removeOrcaChatIntent(intentPath)
-  // WHY: a Chat that started meanwhile has its Account, and nothing is left to try again.
-  if (await readOrcaChatBinding(stateDir, orcaSessionId, 'agy').catch(() => null))
+  // WHY: a Chat that started meanwhile has its Account and nothing is left to try again; one the user already gave another
+  // Account never started, and is still an AI Task.
+  if ((await readOrcaChatBinding(stateDir, orcaSessionId, 'agy').catch(() => null)) === choice.account)
     await dropOrcaChatChoice(stateDir, orcaSessionId)
 }
 
@@ -558,6 +565,8 @@ export async function launchAgyInOrcaChat(
   // WHY: write a one-shot prompt-hash intent whenever the shim is active (including `agy:main` so a pinned
   // `config.orca.target` cannot hijack a requested `agy:main` launch, ADR-0098).
   let intentPath: string | undefined
+  const folder = (await rt.accounts()).find((a) => a.ref === opts.account.ref)?.dir
+  const gen = folder && (await accountGeneration(folder))
   if (status.shim.active) {
     const written = await writeOrcaChatIntent(rt.paths.stateDir, {
       account: opts.account.ref,
@@ -607,6 +616,7 @@ export async function launchAgyInOrcaChat(
       await keepChoiceForChat(rt.paths.stateDir, parsed.orcaSessionId, intentPath, {
         account: opts.account.ref,
         aiTask: Boolean(opts.aiTask),
+        ...(gen ? { accountGen: gen } : {}),
       })
     const bundleId = TERMINALS.find((t) => t.id === 'orca')?.bundleId
     if (platform === 'darwin' && bundleId) {
@@ -739,10 +749,17 @@ export async function launchBlankAgyInOrcaChat(
       }
     }
   } else {
+    const main = agyAccounts.find((a) => a.isMain)?.ref
+    const fallback = chats.target.resolvedAccount
     const pickedRef =
-      requested === 'auto'
-        ? (chats.options.find((o) => o.autoPicked)?.ref ?? chats.target.resolvedAccount)
-        : chats.target.resolvedAccount
+      requested !== 'auto'
+        ? fallback
+        : (chats.options.find((o) => o.autoPicked)?.ref ??
+          // ADR-0166: a pinned `agy:main` that Orca found signed out is no answer to Auto.
+          (chats.chatAgySignedOut === true && fallback === main
+            ? chats.options.find((o) => o.ref && o.ref !== main && !o.disabled && o.state !== 'signed-out')
+                ?.ref
+            : fallback))
     chosen = pickedRef ? agyAccounts.find((a) => a.ref === pickedRef) : undefined
     const opt = chosen ? chats.options.find((o) => o.ref === chosen!.ref) : undefined
     if (!chosen || opt?.disabled || opt?.state === 'disabled' || opt?.state === 'signed-out') {

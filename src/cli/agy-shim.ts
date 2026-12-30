@@ -716,10 +716,20 @@ async function runUnboundChat(o: {
     if (c === 'unreadable') throw new Error(UNREADABLE_CHOICE(sessionId))
     return c
   }
-  const keep = (choice: OrcaChatChoice): Promise<boolean> =>
-    writeOrcaChatChoice(stateDir, sessionId, choice, { ifAbsent: true }).catch(() => {
+  const genOf = async (ref: string | undefined): Promise<string | undefined> => {
+    const dir = ref && allAccounts.find((a) => a.ref === ref)?.dir
+    return dir ? accountGeneration(dir) : undefined
+  }
+  const keep = async (choice: OrcaChatChoice): Promise<boolean> => {
+    const accountGen = await genOf(choice.account)
+    const full: OrcaChatChoice = { ...choice, ...(accountGen ? { accountGen } : {}), guess: true }
+    return writeOrcaChatChoice(stateDir, sessionId, full, { ifAbsent: true }).catch(() => {
       throw new Error(UNREADABLE_CHOICE(sessionId))
     })
+  }
+  const lost = async (): Promise<void> => {
+    if ((await readKept())?.guess) await dropOrcaChatChoice(stateDir, sessionId)
+  }
   /** WHY: `sideby ask` writes the choice under the Chat's id as soon as Orca names it, which beats any guess. */
   const choiceFromIntents = async (cwd: string | undefined): Promise<OrcaChatChoice | null> => {
     let hint = await hinted
@@ -730,14 +740,16 @@ async function runUnboundChat(o: {
           ...(read.shortened ? { shortened: true } : {}),
           now: now(),
           keep,
+          lost,
         })
       : null
     if (intent && !intent.shared) return intent
-    const named = await readKept()
-    if (named) return named
     // WHY: an AI Task runs without the user's own dangerous flags, so a Chat that may be one does too.
     const unsure = hint === 'unknown' || (read !== null && (!read.prompt || Boolean(read.shortened)))
     const maybeTask = unsure && (await aiTaskIntentWaits(stateDir, now()))
+    // WHY: read after the intents, because the launcher takes its intent away only once this is written.
+    const named = await readKept()
+    if (named) return named
     for (let i = 0; (intent || maybeTask) && i < CHOICE_POLLS; i++) {
       await new Promise((r) => setTimeout(r, deps.choicePollMs ?? CHOICE_POLL_MS))
       const late = await readKept()
@@ -765,14 +777,12 @@ async function runUnboundChat(o: {
     kept = (await readKept()) ?? (await choiceFromIntents(cwd))
     task = Boolean(kept?.aiTask)
     const asked = kept?.account
-    const gen = asked && (await accountGeneration(allAccounts.find((a) => a.ref === asked)?.dir ?? ''))
+    const gen = await genOf(asked)
     if (kept?.accountGen && gen && !sameAccountGeneration(kept.accountGen, gen))
       return {
         ok: false,
         error: `sideby: ${asked} was removed and made again since this Orca Chat was opened. ${REBIND(sessionId)}`,
       }
-    if (kept && gen && !kept.accountGen)
-      await writeOrcaChatChoice(stateDir, sessionId, { ...kept, accountGen: gen })
     const picked = await pick(asked ?? config.orca?.target ?? 'auto', asked !== undefined, true)
     if (picked.ok) return launchOf(picked.account, task)
     if (asked && !picked.noRoom) return { ok: false, error: `${picked.error} ${REBIND(sessionId)}` }

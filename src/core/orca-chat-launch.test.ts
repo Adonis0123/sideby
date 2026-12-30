@@ -28,6 +28,7 @@ import {
   writeOrcaChatIntent,
 } from './orca-chat-launch.ts'
 import { applyOrcaSetup, orcaShimDir } from './orca-shim.ts'
+import { startChoices } from './orca-start.ts'
 import { parseTaskSpec, taskChoices } from './task-spec.ts'
 
 async function seedAgyHistoryDb(
@@ -394,7 +395,13 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
       const shown = `${long.slice(0, 300)}${cut}${long.slice(-200)}`
       await writeOrcaChatIntent(stateDir, { account: 'agy:002', prompt: long, aiTask: true, now })
       await writeOrcaChatIntent(stateDir, { account: 'agy:main', prompt: `${shown} and more`, now })
+      await writeOrcaChatIntent(stateDir, { account: 'agy:main', prompt: shown, now })
       assert.equal((await start('chat-cut', shown)).last?.free, false)
+
+      // WHY: of two Chats after one intent, only the one that took it keeps its Account.
+      await writeOrcaChatIntent(stateDir, { account: 'agy:002', prompt: 'race', now })
+      const raced = await Promise.all(['chat-race-1', 'chat-race-2'].map((chat) => start(chat, 'race')))
+      assert.deepEqual(raced.map((x) => x.last?.account).sort(), ['agy:002', 'agy:main'])
 
       // WHY: what cannot be read may be an AI Task, and an Account made again under its name is another one.
       await writeOrcaChatIntent(stateDir, { account: 'agy:002', prompt: 'later', aiTask: true, now })
@@ -439,6 +446,9 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
         const view = await rt.orcaStatus()
         const picked = view.options.filter((x) => x.autoPicked).map((x) => x.ref)
         assert.deepEqual(picked, [signedOut ? 'agy:002' : 'agy:main'])
+        const agy = (await startChoices(rt)).families.find((f) => f.family === 'agy')
+        assert.equal(agy?.auto?.ref, signedOut ? 'agy:002' : 'agy:main')
+        assert.equal(agy?.accounts.find((a) => a.ref === 'agy:main')?.state === 'signed-out', signedOut)
       }
     })
   })

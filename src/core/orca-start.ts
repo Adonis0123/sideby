@@ -140,6 +140,21 @@ export function startFamily(
 const opensAs = (rt: Runtime, family: string): 'terminal' | 'chat' =>
   family === 'agy' ? orcaSurfaceOf(rt.config) : 'terminal'
 
+/**
+ * ADR-0166: Orca found `agy:main` signed out, which sideby cannot always tell: a new Chat is picked among the others that
+ * can start. Undefined when nothing has to be passed over.
+ */
+async function passOverMain(rt: Runtime, own: readonly Account[]): Promise<string[] | undefined> {
+  if (own.length < 2 || own[0]!.family !== 'agy' || opensAs(rt, 'agy') !== 'chat') return undefined
+  const { orca, options } = await rt.orcaStatus()
+  if (orca.chatAgySignedOut !== true || !own.some((a) => a.isMain)) return undefined
+  const others = own.filter((a) => !a.isMain).map((a) => a.ref)
+  const among = options.flatMap((o) =>
+    o.ref && others.includes(o.ref) && o.state !== 'signed-out' ? o.ref : [],
+  )
+  return among.length ? among : undefined
+}
+
 const mainOf = (accounts: readonly Account[]) =>
   accounts.find((a) => a.isMain && a.kind !== 'api')?.ref ?? null
 
@@ -161,11 +176,13 @@ export async function startChoices(rt: Runtime): Promise<StartChoices> {
       const own = all.filter((a) => a.family === f.id && !isAccountDisabled(a, dis))
       if (!own.length || f.noHandoff || (!f.readQuota && !f.fetchQuota)) return null
       try {
+        const among = await passOverMain(rt, own)
         const [plan, peers] = await Promise.all([
-          rt.handoff(f.id, { fetch: 'never', picks: 'read', live: reading }),
+          rt.handoff(f.id, { fetch: 'never', picks: 'read', live: reading, ...(among ? { among } : {}) }),
           Promise.all(own.map(async (a) => [a.ref, await rt.sameLogin(a)] as const)),
         ])
-        return startFamily(plan, {
+        const main = among && mainOf(own)
+        const shown = startFamily(plan, {
           title: f.title,
           opens: opensAs(rt, f.id),
           mainRef: mainOf(own),
@@ -173,6 +190,14 @@ export async function startChoices(rt: Runtime): Promise<StartChoices> {
           sameLogin: new Map(peers),
           live: await reading,
         })
+        if (main)
+          shown.accounts.push({
+            ref: main,
+            label: labels.get(main) ?? main,
+            state: 'signed-out',
+            command: `sideby login ${main}`,
+          })
+        return shown
       } catch (err) {
         if (!(err instanceof UserError)) throw err
         const live = await reading
@@ -284,10 +309,13 @@ export async function startInOrca(
           command: `sideby orca open ${account.family} --here --repo ${shellQuote(o.cwd)}`,
         }
     } else {
-      const main = mainOf(all.filter((a) => a.family === family && !isAccountDisabled(a, dis)))
+      const own = all.filter((a) => a.family === family && !isAccountDisabled(a, dis))
+      const main = mainOf(own)
+      const among = await passOverMain(rt, own)
       // WHY: the same kept answers the menu showed, so Auto starts what it said it would.
       const plan = await rt.handoff(family!, {
         fetch: 'never',
+        ...(among ? { among } : {}),
         picks: (p) => choosePick(p, main).ref,
         recorded: (r) => {
           rec = r
