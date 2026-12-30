@@ -184,6 +184,7 @@ describe('network Panel routes', () => {
           x.replaceAll(p.good['x-sideby-token'], 'T').replace(/nonce(-|=")[\w+/=]+/g, 'nonce$1N')
         return { status, text: plain(text), sent: plain(JSON.stringify(sent)) }
       }
+      const extras: Record<string, string>[] = [{}, { host: 'evil.test' }, { 'sec-fetch-site': 'cross-site' }]
       try {
         for (const method of ['GET', 'HEAD', 'PUT', 'POST'])
           for (const path of [
@@ -195,7 +196,7 @@ describe('network Panel routes', () => {
             '/api/session',
             '/x',
           ])
-            for (const extra of [{}, { host: 'evil.test' }, { 'sec-fetch-site': 'cross-site' }] as const)
+            for (const extra of extras)
               assert.deepEqual(
                 await seen(s, method, path, { host: s.host, ...extra }),
                 await seen(base, method, path, { host: base.host, ...extra }),
