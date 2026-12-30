@@ -25,6 +25,8 @@ const MAX_BYTES = 1024 * 1024
 const OWN = /^([a-f0-9]{16})\.json$/
 const TEMP = /^\.[a-f0-9]{16}\.json\.sideby-[a-f0-9]{12}\.tmp$/
 
+const tooOld = (at: number) => Date.now() - at > DRAFT_MS
+
 export const unreadable = (what: string): UserError =>
   new UserError(
     `sideby could not read what it saved for side chats (${what}), so it changed nothing. Try again in a moment; if it stays so, check the files in sidechat in sideby's state folder`,
@@ -92,9 +94,15 @@ export class SideDrafts {
     if (dir) await rm(join(dir, `${id}.json`), { force: true })
   }
 
+  /** ADR-0163: as `get`, for who shows it: one over its age is not shown, whether or not a sweep came by. */
+  async shown(id: string): Promise<StoredDraft | undefined> {
+    const at = await this.changed(id)
+    return at === undefined || tooOld(at) ? undefined : this.get(id)
+  }
+
   /** ADR-0163: those of side chats not asked yet, the last changed first; one that cannot be read hides no other. */
   async unsent(session: StoredDraft['session']): Promise<StoredDraft[]> {
-    const all = await Promise.all((await this.ids()).map((id) => this.get(id).catch(() => undefined)))
+    const all = await Promise.all((await this.ids()).map((id) => this.shown(id).catch(() => undefined)))
     return all
       .filter((d): d is StoredDraft => Boolean(d))
       .filter(
@@ -123,7 +131,7 @@ export class SideDrafts {
     const extra = new Set(
       session ? (await this.unsent(session)).slice(MAX_DRAFTS_PER_SESSION).map((d) => d.id) : [],
     )
-    return newest.filter((x, i) => i >= MAX_DRAFTS || Date.now() - x.at > DRAFT_MS || extra.has(x.id))
+    return newest.filter((x, i) => i >= MAX_DRAFTS || tooOld(x.at) || extra.has(x.id))
   }
 
   async changed(id: string): Promise<number | undefined> {

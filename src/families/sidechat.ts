@@ -1,10 +1,11 @@
 // WHY: ADR-0150. What a side question needs from each Host: the entries of a session's record with its tool calls, and
 // how the Host answers once without a terminal and without any tool. Internal, not part of the public FamilyDef.
 import { stat } from 'node:fs/promises'
-import { basename, dirname, extname, join } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join } from 'node:path'
 import { openRegularFile, readSmallFile } from '../core/fs-safe.ts'
 import type { Account, FamilyDef, ModelChoice } from '../types.ts'
-import { transcriptForRecord, userPromptFrom } from './agy/history.ts'
+import { readAgySummaries, transcriptForRecord, userPromptFrom } from './agy/history.ts'
+import { decodeCwd } from './grok/history.ts'
 import { historyReader } from './history.ts'
 import { blockText, isoTime, jsonText, parseRecord, str, typedText } from './shared/history-text.ts'
 
@@ -166,6 +167,36 @@ export async function recordsNamed(
     const sessionId = idInName(account.family, path)
     return sessionId && wanted(sessionId) ? [{ sessionId, path }] : []
   })
+}
+
+/**
+ * ADR-0163: the folder a session began in, where Session History finds it too, from the first part of its record alone.
+ * Undefined when that does not say; nothing is guessed.
+ */
+export async function recordFolder(
+  account: Account,
+  sessionId: string,
+  path: string,
+): Promise<string | undefined> {
+  const said = async (): Promise<string | undefined> => {
+    if (account.family === 'grok') return decodeCwd(basename(dirname(dirname(path))))
+    if (account.family === 'agy')
+      return (await readAgySummaries(account.dir, [sessionId])).get(sessionId)?.cwd
+    if (!['claude', 'codex', 'pi'].includes(account.family)) return undefined
+    for (const line of await linesWithin(path, 0, FACT_BYTES)) {
+      const rec = parseRecord(line)
+      const own =
+        account.family === 'claude'
+          ? (rec?.type === 'user' || rec?.type === 'assistant') && rec.isSidechain !== true && rec
+          : rec?.type === (account.family === 'codex' ? 'session_meta' : 'session') &&
+            (account.family === 'codex' ? obj(rec.payload) : rec)
+      const cwd = own ? str(own.cwd) : undefined
+      if (cwd) return cwd
+    }
+    return undefined
+  }
+  const cwd = await said().catch(() => undefined)
+  return cwd && isAbsolute(cwd) ? cwd : undefined
 }
 
 /** WHY: ADR-0150: Session History knows an Antigravity session by its database; what was said is in its transcript. */

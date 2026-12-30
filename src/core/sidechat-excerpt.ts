@@ -47,7 +47,8 @@ const clean = (s: string): string => fenceSafe(s.replace(/[ -~\s]+/g, (part) => 
 const CUT = '… [cut]'
 
 /** WHY: ADR-0150: cleaned before it is cut to `max`, since half a key has no shape; a key the first cut splits is dropped. */
-function cut(s: string, max: number): string {
+const cut = (s: string, max: number): string => fit(s, max).text
+function fit(s: string, max: number): { text: string; cut: boolean } {
   const all = s.trim()
   let raw = all.slice(0, max * 2)
   if (raw.length < all.length) {
@@ -56,7 +57,9 @@ function cut(s: string, max: number): string {
     raw = raw.slice(0, end)
   }
   const text = clean(raw)
-  return text.length > max || raw.length < all.length ? `${text.slice(0, max).trimEnd()}${CUT}` : text
+  return text.length > max || raw.length < all.length
+    ? { text: `${text.slice(0, max).trimEnd()}${CUT}`, cut: true }
+    : { text, cut: false }
 }
 
 const STOP = new Set(
@@ -235,10 +238,7 @@ export interface PromptMethod {
 
 export const METHOD_CHARS = 40_000
 /** ADR-0163: a skill's text as it goes in, and whether only its beginning fit. */
-export function fitMethod(raw: string): { text: string; cut: boolean } {
-  const text = cut(raw, METHOD_CHARS)
-  return { text, cut: text.endsWith(CUT) }
-}
+export const fitMethod = (raw: string): { text: string; cut: boolean } => fit(raw, METHOD_CHARS)
 
 const methodLines = (m: PromptMethod | undefined): string[] =>
   m

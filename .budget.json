@@ -442,7 +442,7 @@
     }
   },
   "tests": {
-    "total": 1644,
+    "total": 1647,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 4,
@@ -582,7 +582,7 @@
       "src/core/sidechat-files.test.ts": 3,
       "src/core/sidechat-kept.test.ts": 5,
       "src/core/sidechat-safety.test.ts": 29,
-      "src/core/sidechat-sources.test.ts": 8,
+      "src/core/sidechat-sources.test.ts": 11,
       "src/core/sidechat-whole.test.ts": 12,
       "src/core/sidechat.test.ts": 6,
       "src/core/skill-check.test.ts": 5,
@@ -1342,6 +1342,12 @@
         "reason": "Side chat: a skill's text never leaves its fence, reaches an argument or comes through a link; project files stay inside the project; drafts are written and removed with their chat; one network check decides one launch (permissions, data writes), stages and Claude's model list (pure logic)",
         "from": 1634,
         "to": 1644
+      },
+      {
+        "date": "2026-12-30",
+        "reason": "review of ADR-0163: three failing-first tests: which copy of a skill is read and none through a link, an upload keeps no folder in its name, a taken question takes its draft",
+        "from": 1644,
+        "to": 1647
       }
     ]
   },

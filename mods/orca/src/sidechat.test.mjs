@@ -250,6 +250,7 @@ test('what a question and a refusal carry goes through the worker whole', async 
     expect: { service: 'claude' },
     files,
     skills: [{ name: 'plan' }],
+    draft: '0123456789abcdef',
   }
   const got = await worker.request('sidechat.ask', { chat: 'c1', question: 'why?', ...choice })
   assert.equal(got.command, 'sideby login claude:work')

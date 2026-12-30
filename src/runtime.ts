@@ -689,9 +689,9 @@ export interface Runtime {
   ): Promise<PreparedLaunch>
   /**
    * WHY: spec §3.64 item 23, internal: begins Network Guard's check for a Launch of this Account that is prepared next, while the caller
-   * gets ready. It decides nothing: `prepareLaunch` does, with the same one request.
+   * gets ready. It decides nothing: `prepareLaunch` does, with the same one request. ADR-0006: a Portal may hold a Runtime without it.
    */
-  egressAhead(ref: string): EgressAhead
+  egressAhead?(ref: string): EgressAhead
   /** Network Guard's state (spec §3.35): the cached result per address, or with `check` one request per address. */
   networkStatus(opts?: { check?: boolean }): Promise<NetworkOverview>
   /** Offline route, TCP listener and cached Guard diagnosis; never sends a trace. */
@@ -913,7 +913,14 @@ export interface Runtime {
    * `all`, what that Host does not load is listed too, marked. Without either, every Host the user has an Account of,
    * by its Main Account. Reads only; starts no Host.
    */
-  skillList(o: { dir: string; family?: string; account?: string; all?: boolean }): Promise<SkillList>
+  skillList(o: {
+    dir: string
+    family?: string
+    account?: string
+    all?: boolean
+    /** ADR-0163: nothing is read through a SKILL.md that is a link. */
+    noLinks?: boolean
+  }): Promise<SkillList>
   /** The workflows usable in `dir`; with `id` (or `auto`) what choosing it changes, and with `apply` config `skillWorkflow` (ADR-0141). */
   skillWorkflow(o: {
     dir: string
@@ -1507,8 +1514,8 @@ export async function createRuntime(
   }
 
   /** ADR-0143: the folders of the manual skills a Claude Code session of one Account finds in `dir`; none on any doubt. */
-  const manualFolders = (names: readonly string[], account: string, dir: string) =>
-    skillFoldersNamed('claude', names, { home: paths.home, account, dir }).catch(() => [])
+  const manualFolders = (names: readonly string[], account: string, dir: string, noLinks = false) =>
+    skillFoldersNamed('claude', names, { home: paths.home, account, dir, noLinks }).catch(() => [])
 
   /** What Doctor's Shared Project Memory check and Fix use (spec §3.44, ADR-0081). */
   const memoryCtx = async (): Promise<MemoryDoctorContext> => {
@@ -3298,7 +3305,8 @@ export async function createRuntime(
     egressAhead(ref) {
       return egressAhead(opts.network?.fetcher ?? fetchTrace, async (fetcher) => {
         const a = await rt.resolve(ref)
-        if (isAccountDisabled(a, config.disabled)) return
+        // WHY: a Plugin can give this Launch another route, and a check over the wrong one would be a second request.
+        if (isAccountDisabled(a, config.disabled) || bus.has('launch.before', a.family)) return
         await guardLaunch({
           account: a,
           env: accountEnv(familyOf(a.family), a, env),
@@ -4527,7 +4535,7 @@ export async function createRuntime(
         }
       })
       const claude = hosts.find((x) => x.id === 'claude')
-      const folders = claude ? await manualFolders(manual, claude.accountDir, o.dir) : []
+      const folders = claude ? await manualFolders(manual, claude.accountDir, o.dir, o.noLinks) : []
       return listSkills({
         home: paths.home,
         configDir: paths.configDir,
@@ -4535,6 +4543,7 @@ export async function createRuntime(
         hosts,
         ...(only ? { only } : {}),
         ...(o.all ? { all: true } : {}),
+        ...(o.noLinks ? { noLinks: true } : {}),
         ...(workflow ? { workflow } : {}),
         manual,
         session: await sessionSkills(scopes, repos, o.dir, paths.home, folders),

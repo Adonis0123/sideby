@@ -1177,6 +1177,7 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
             ...(params.follow === true ? { follow: true } : {}),
             ...(params.files == null ? {} : { files: params.files as { id: string; name: string }[] }),
             ...(params.skills == null ? {} : { skills: params.skills as { name: string }[] }),
+            ...(params.draft == null ? {} : { draft: params.draft as string }),
             ...(params.expect ? { expect: params.expect } : {}),
           },
           side.on,

@@ -1,19 +1,25 @@
 import assert from 'node:assert/strict'
 import { mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { it } from 'node:test'
+import { it, mock } from 'node:test'
 import { diffSnapshots, type FakeHome, fakeHost, snapshot, withFakeHome } from '../../testing/index.ts'
 import { answererOf } from '../families/sidechat.ts'
 import { createRuntime } from '../runtime.ts'
 import type { LiveSession } from './live-sessions.ts'
 import {
   askSide,
+  attachSide,
   attachSidePath,
+  chooseSide,
   type HostRun,
   listSide,
+  listSideDrafts,
   type SideEvent,
+  type SideFile,
   type SideInput,
+  saveSideDraft,
   sideAccounts,
+  sideDraftOf,
   sideSessionFiles,
   sideSessionSkills,
 } from './sidechat.ts'
@@ -67,7 +73,8 @@ async function setup(h: FakeHome, network?: NonNullable<Parameters<typeof create
     promptCacheRequested: '1h',
     message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] },
   }
-  const asked = { type: 'user', sessionId: SID, message: { role: 'user', content: 'ship it' } }
+  const cwd = join(h.home, 'work/demo')
+  const asked = { type: 'user', sessionId: SID, cwd, message: { role: 'user', content: 'ship it' } }
   await h.write(RECORD, `${J(asked)}\n${J(last)}\n`)
   await mkdir(join(h.home, 'work/demo/.git'), { recursive: true })
   const at = (cwd: string) => ({
@@ -85,16 +92,16 @@ async function setup(h: FakeHome, network?: NonNullable<Parameters<typeof create
     ],
   })
   const rt = await createRuntime({ env: h.env, ...(network ? { network } : {}) })
-  const { live } = at(join(h.home, 'work/demo'))
-  const ask = async (o: Partial<SideInput>, lines?: string[]) => {
+  const { live } = at(cwd)
+  const ask = async (o: Partial<SideInput>, lines?: string[], as = { rt, live }) => {
     const runs: (HostRun & { prompt: string })[] = []
     const said: SideEvent[] = []
     const { turn, done } = await askSide(
-      rt,
+      as.rt,
       { session: SID, sessionAccount: 'claude:main', question: 'why?', remember: false, ...o },
       (ev) => said.push(ev),
       {
-        live,
+        live: as.live,
         spawn: async (run, on) => {
           const file = run.args[run.args.indexOf('--prompt-file') + 1]!
           runs.push({ ...run, prompt: run.input ?? (await readFile(file, 'utf8')) })
@@ -177,7 +184,7 @@ it("only a skill the session's Host offers its user is read, never through a lin
     await mkdir(join(h.home, 'work/demo/.claude/skills/linked'), { recursive: true })
     await symlink(join(h.home, '.claude.json'), join(h.home, 'work/demo/.claude/skills/linked/SKILL.md'))
     const names = async () => (await sideSessionSkills(rt, about, { live })).skills.map((s) => s.name).sort()
-    assert.deepEqual(await names(), ['big', 'linked', 'mine'])
+    assert.deepEqual(await names(), ['big', 'mine'])
     const state = join(rt.paths.stateDir, 'sidechat')
     for (const [name, code] of [
       ['linked', 'skill-unreadable'],
@@ -201,6 +208,58 @@ it("only a skill the session's Host offers its user is read, never through a lin
       known: false,
       skills: [],
     })
+  })
+})
+
+it('the text of a skill comes from the copy that is listed, and nothing of a SKILL.md that is a link is read (ADR-0163)', async () => {
+  await withFakeHome(async (h) => {
+    const { rt, ask, live } = await setup(h)
+    const turn = { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hi' }] }
+    await h.write('.codex/sessions/r.jsonl', J({ type: 'response_item', payload: turn }))
+    const transcript = join(h.home, '.codex/sessions/r.jsonl')
+    const codex = [{ ...live[0]!, account: 'codex:main', family: 'codex', transcript }]
+    const of = { session: SID, sessionAccount: 'codex:main' }
+    await h.write('.codex/skills/style/SKILL.md', 'Not a skill for Codex.')
+    await h.write('work/demo/.agents/skills/style/SKILL.md', skill('The one listed.'))
+    const { skills } = await sideSessionSkills(rt, of, { live: codex })
+    assert.deepEqual(skills, [
+      { name: 'style', call: '$style', hint: 'how to', hintFrom: 'description', project: true },
+    ])
+    const { run } = await ask({ ...of, skills: [{ name: 'style' }] }, undefined, { rt, live: codex })
+    assert.match(run.prompt, /<chosen-method name="style">\nThe one listed\.\n</)
+
+    await h.write('guide.md', '---\nname: other\ndescription: TARGET\n---\nTARGET')
+    for (const dir of ['work/demo/.claude/skills', '.claude/skills']) {
+      await mkdir(join(h.home, dir, 'linked'), { recursive: true })
+      await symlink(join(h.home, 'guide.md'), join(h.home, dir, 'linked/SKILL.md'))
+    }
+    assert.deepEqual(await sideSessionSkills(rt, about, { live }), { known: true, skills: [] })
+    const why = { code: 'skill-unreadable', message: /is a link/ }
+    await assert.rejects(ask({ skills: [{ name: 'linked' }] }), why)
+    await h.write('work/demo/.claude/skills/other/SKILL.md', skill('Found by its record.'))
+    const ended = await ask({ skills: [{ name: 'other' }] }, undefined, { rt, live: [] })
+    assert.match(ended.run.prompt, /Found by its record/, 'a session that ended, not in the History Index')
+  })
+})
+
+it('only a file taken by its path keeps folders in its name, also in a later question; an upload never does (ADR-0163)', async () => {
+  await withFakeHome(async (h) => {
+    const { rt, ask, live } = await setup(h)
+    await h.write('work/demo/docs/plan.md', 'by path')
+    const { file } = await attachSidePath(rt, { ...about, path: 'docs/plan.md' }, { live })
+    const { id } = await attachSide(rt, { data: 'eA==', name: 'docs/plan.md', last: true })
+    const named = async (files: Pick<SideFile, 'id' | 'name'>[]) => {
+      const { turn, run } = await ask({ files })
+      const told = [...run.prompt.matchAll(/<attached-file [^>]*name="([^"]+)"/g)].map((m) => m[1])
+      assert.deepEqual(
+        told,
+        turn.files?.map((f) => f.name),
+      )
+      return told
+    }
+    for (let i = 0; i < 2; i++)
+      assert.deepEqual(await named([file, { id, name: 'docs/plan.md' }]), ['docs/plan.md', 'plan.md'])
+    assert.deepEqual(await named([{ id: file.id, name: 'src/other.md' }]), ['other.md'])
   })
 })
 
@@ -248,11 +307,13 @@ it('a file outside the project, behind a link, in an Account, with the name of a
     ])
       await h.write(`work/demo/${f}`, `text of ${f}`)
     await writeFile(join(repo, 'src/new\nline.ts'), 'x')
+    const deep = `${'d'.repeat(130)}/deep.ts`
+    await h.write(`work/demo/${deep}`, 'x')
     await h.write('work/other.txt', 'out')
     await symlink(join(h.home, 'work'), join(repo, 'up'))
     await symlink(join(h.home, 'work/other.txt'), join(repo, 'out.txt'))
     const got = await sideSessionFiles(rt, about, at(join(repo, 'src/b')))
-    assert.deepEqual(got.files.map((f) => f.path).sort(), ['src/a.ts', 'src/b/a.ts'])
+    assert.deepEqual(got.files.map((f) => f.path).sort(), [deep, 'src/a.ts', 'src/b/a.ts'])
     assert.equal((await sideSessionFiles(rt, { ...about, q: 'B/A' }, { live })).files[0]!.path, 'src/b/a.ts')
     const take = (path: string) => attachSidePath(rt, { ...about, path }, { live })
     for (const p of [
@@ -268,6 +329,8 @@ it('a file outside the project, behind a link, in an Account, with the name of a
       await assert.rejects(take(p), { code: 'file-gone' }, p)
     for (const p of ['.env', 'prod.env', 'src/tls.KEY'])
       await assert.rejects(take(p), { code: 'file-private' }, p)
+    assert.equal((await take(deep)).file.name, deep)
+    await assert.rejects(take(`${'d/'.repeat(600)}x`), { code: 'path-too-long' })
     for (const cwd of [h.home, join(h.home, '..'), join(h.home, '.claude/projects'), join(h.home, 'gone')])
       await assert.rejects(sideSessionFiles(rt, about, at(cwd)), { code: 'no-folder' }, cwd)
     const files = [(await take('src/a.ts')).file, (await take('src/b/a.ts')).file]
@@ -300,6 +363,46 @@ it("Claude Code's own list gives the models: no default, none turned off, a name
   assert.deepEqual([parse('no json'), parse(`${says}\n${ENDS}`), of([])], [[], [], []])
 })
 
+it('a question that is taken takes its draft with it, not another one nor what was typed since, and an old draft is not shown (ADR-0163)', async () => {
+  await withFakeHome(async (h) => {
+    const { rt, ask } = await setup(h)
+    const session = { account: 'claude:main', sessionId: SID }
+    const draft = (question: string, o: object = {}) => saveSideDraft(rt, { ...about, question, ...o })
+    const left = async () => (await listSideDrafts(rt, session)).map((d) => d.question)
+    const { id } = await draft('wh')
+    const { id: same } = await draft('why?')
+    await draft('another')
+    await assert.rejects(ask({ draft: id!, skills: [{ name: 'none' }] }), { code: 'skill-gone' })
+    assert.deepEqual((await left()).sort(), ['another', 'wh', 'why?'], 'refused, so all stay')
+    await ask({ draft: id! })
+    assert.deepEqual((await left()).sort(), ['another', 'why?'])
+    await assert.rejects(ask({ draft: '../x' }), { code: 'bad-value' })
+    await ask({})
+    assert.deepEqual(await left(), ['another'], `${same} is that question, though nobody named it`)
+
+    const [chat] = await listSide(rt, session)
+    const next = async (o: object) => {
+      await ask({ chat: chat!.id, question: 'and then?', ...o })
+      return (await sideDraftOf(rt, chat!.id))?.question
+    }
+    await draft('and th', { chat: chat!.id })
+    assert.equal(await next({}), 'and th', 'only who sent it knows that this became the question')
+    assert.equal(await next({ draft: chat!.id }), undefined)
+    await draft('and then?', { chat: chat!.id })
+    assert.equal(await next({}), undefined)
+
+    mock.timers.enable({ apis: ['Date'], now: Date.now() + 60_000 })
+    await draft('later', { chat: chat!.id }).finally(() => mock.timers.reset())
+    assert.equal(await next({ draft: chat!.id }), 'later')
+    mock.timers.enable({ apis: ['Date'], now: Date.now() + 31 * 24 * 60 * 60_000 })
+    try {
+      assert.deepEqual([await left(), await sideDraftOf(rt, chat!.id)], [[], undefined])
+    } finally {
+      mock.timers.reset()
+    }
+  })
+})
+
 it('a network check begun with the question is the one its launch goes by: asked once, and no Host starts when it does not pass (spec §3.64 item 23)', async () => {
   for (const loc of ['US', 'FR', ''])
     await withFakeHome(async (h) => {
@@ -308,7 +411,7 @@ it('a network check begun with the question is the one its launch goes by: asked
         asked.push(url)
         return `ip=203.0.113.7\nloc=${loc}\n`
       }
-      const { ask } = await setup(h, { fetcher, print: 'p' })
+      const { rt, ask, live } = await setup(h, { fetcher, print: 'p' })
       await h.write('.config/network-guard/config.json', J({ schemaVersion: 1, guard: true, allow: ['US'] }))
       const { turn, runs } = await ask({ expect: { account: 'claude:main' } })
       assert.deepEqual(
@@ -321,5 +424,18 @@ it('a network check begun with the question is the one its launch goes by: asked
       if (loc !== 'US') return
       await ask({ account: 'codex:main' })
       assert.equal(asked.length, 2, 'another service is asked for by itself')
+      const begun: string[] = []
+      const egressAhead = (ref: string) => {
+        begun.push(ref)
+        return { ended: Promise.resolve(), fetcher }
+      }
+      const seen = { rt: Object.create(rt, { egressAhead: { value: egressAhead } }), live }
+      await chooseSide(rt, { for: 'claude:main', account: 'codex:main' })
+      for (const o of [{ skills: [{ name: 'none' }] }, { account: 'codex:main' }, {}])
+        await assert.rejects(ask({ expect: { account: 'claude:main' }, ...o }, undefined, seen))
+      assert.deepEqual(begun, ['claude:main'], 'refused: none without its skill, never one for each Account')
+      // ADR-0006: a Portal's Runtime of an older sideby has no such method.
+      const older = Object.create(rt, { egressAhead: { value: undefined } })
+      assert.equal((await ask({ read: 'part' }, undefined, { rt: older, live })).turn.status, 'done')
     })
 })

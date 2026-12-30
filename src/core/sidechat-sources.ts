@@ -1,8 +1,9 @@
 // WHY: ADR-0163, spec §3.64 item 23. What a side question can take beside the record, by the session it is about: the text of
 // a skill its Host offers there, and the files of its checkout. Only reads; no `git`, no link followed, and nothing of an
 // Account's folder or sideby's own.
-import { lstat, readdir, realpath } from 'node:fs/promises'
-import { basename, join, relative } from 'node:path'
+import { lstat, opendir, realpath } from 'node:fs/promises'
+import { basename, dirname, join, relative } from 'node:path'
+import { skillHostOf } from '../families/skill-hosts.ts'
 import type { Runtime } from '../runtime.ts'
 import { UserError } from './errors.ts'
 import { readRegularFile } from './fs-safe.ts'
@@ -11,7 +12,16 @@ import { shellQuote } from './leaf-util.ts'
 import { isInside } from './live-sessions-procs.ts'
 import { expandUserPath } from './paths.ts'
 import { fitMethod, type PromptMethod } from './sidechat-excerpt.ts'
-import { MAX_IMAGE_BYTES, pathName, type SideFile, SideFiles } from './sidechat-files.ts'
+import {
+  isPlainPath,
+  MAX_IMAGE_BYTES,
+  MAX_NAME,
+  MAX_PATH,
+  pathFits,
+  pathId,
+  type SideFile,
+  SideFiles,
+} from './sidechat-files.ts'
 import type { ListedSkill } from './skill-list.ts'
 import { checkoutOf } from './skill-scopes.ts'
 
@@ -44,21 +54,32 @@ export interface SideSkills {
   skills: SideSkill[]
 }
 
+interface Offered {
+  known: boolean
+  /** ADR-0163: `folder` is the copy that describes the skill, the only one whose text may be taken. */
+  rows: { skill: ListedSkill; call: string; folder: string; project: boolean }[]
+  /** ADR-0163: skills whose SKILL.md is a link: not read, so not offered. */
+  linked: string[]
+}
+
 /** ADR-0163: only what that Host offers its user there: not what is turned off, and not what only its AI can use. */
-async function offered(
-  rt: Runtime,
-  at: SidePlace,
-): Promise<{ known: boolean; rows: { skill: ListedSkill; call: string }[] }> {
-  if (!(await rt.accounts()).some((a) => a.ref === at.account)) return { known: false, rows: [] }
-  const list = await rt.skillList({ dir: at.cwd ?? rt.paths.home, account: at.account })
+async function offered(rt: Runtime, at: SidePlace): Promise<Offered> {
+  const account = (await rt.accounts()).find((a) => a.ref === at.account)
+  if (!account) return { known: false, rows: [], linked: [] }
+  const { home } = rt.paths
+  const dir = at.cwd ?? home
+  const list = await rt.skillList({ dir, account: at.account, all: true, noLinks: true })
+  const own = skillHostOf(at.family)?.user({ home, account: account.dir }) ?? []
+  const of = (skill: ListedSkill) => skill.families[at.family]
   return {
     known: list.families.some((f) => f.id === at.family && f.known),
     rows: list.skills.flatMap((skill) => {
-      const h = skill.families[at.family]
-      return h?.invocation && h.state !== 'off' && h.state !== 'missing'
-        ? [{ skill, call: h.invocation }]
-        : []
+      const h = of(skill)
+      if (!h?.invocation || h.state === 'off' || h.state === 'missing') return []
+      const folder = expandUserPath(skill.origins[0]!, home) ?? skill.origins[0]!
+      return [{ skill, call: h.invocation, folder, project: !own.includes(dirname(folder)) }]
     }),
+    linked: list.skills.filter((s) => of(s)?.why === 'link').map((s) => s.name),
   }
 }
 
@@ -86,14 +107,14 @@ export async function sideSkills(rt: Runtime, at: SidePlace): Promise<SideSkills
     known,
     skills: rows
       .toSorted((a, b) => score(b) - score(a))
-      .map(({ skill, call }) => {
+      .map(({ skill, call, project }) => {
         const hint = [...(skill.hint ?? '')]
         const short = hint.length > HINT_CHARS ? `${hint.slice(0, HINT_CHARS - 1).join('')}…` : skill.hint
         return {
           name: skill.name,
           call,
           ...(short ? { hint: short, hintFrom: skill.hintFrom } : {}),
-          ...(skill.inProject ? { project: true as const } : {}),
+          ...(project ? { project: true as const } : {}),
         }
       }),
   }
@@ -113,7 +134,14 @@ export async function skillMethod(
   at: SidePlace,
   name: string,
 ): Promise<PromptMethod & { cut: boolean }> {
-  const row = (await offered(rt, at)).rows.find((r) => r.skill.name === name)
+  const unreadable = (why: string) =>
+    fail(
+      'skill-unreadable',
+      `sideby did not read the skill "${name}": ${why}. Ask without it, or choose another skill`,
+    )
+  const { rows, linked } = await offered(rt, at)
+  const row = rows.find((r) => r.skill.name === name)
+  if (!row && linked.includes(name)) throw unreadable('its SKILL.md is a link')
   if (!row) {
     const command = `sideby skills list --account ${at.account} --dir ${shellQuote(at.cwd ?? rt.paths.home)}`
     const shown = [...name.replace(/[\p{Cc}\p{Cf}]/gu, ' ')].slice(0, 80).join('')
@@ -123,14 +151,8 @@ export async function skillMethod(
       command,
     )
   }
-  const unreadable = (why: string) =>
-    fail(
-      'skill-unreadable',
-      `sideby did not read the skill "${name}": ${why}. Ask without it, or choose another skill`,
-    )
-  const folder = expandUserPath(row.skill.origins[0] ?? '', rt.paths.home)
   // WHY: ADR-0163: a skill's folder is often a link the user made; its SKILL.md in place of a link could name a login.
-  const real = folder && (await realpath(folder).catch(() => undefined))
+  const real = await realpath(row.folder).catch(() => undefined)
   const r = real
     ? await readRegularFile(join(real, 'SKILL.md'), { maxBytes: SKILL_BYTES, encoding: 'utf8' })
     : undefined
@@ -189,39 +211,57 @@ interface Walked {
   more: boolean
 }
 
-async function walk({ root, closed }: FileRoot): Promise<Walked> {
-  const until = performance.now() + WALK_MS
-  const late = () => performance.now() > until
-  const found: string[] = []
+/** ADR-0163: `found` fills up as it goes, so what is there when the time is over is the answer. */
+async function search({ root, closed }: FileRoot, found: Walked, over: () => boolean): Promise<void> {
+  let left = MAX_WALKED
   const dirs = ['']
-  let more = false
-  while (dirs.length && !more) {
-    const batch = dirs.splice(0, 32)
-    const read = await Promise.all(
-      batch.map((d) => readdir(join(root, d), { withFileTypes: true }).catch(() => [])),
-    )
-    for (const [i, entries] of read.entries())
-      for (const e of entries) {
-        const path = batch[i] ? `${batch[i]}/${e.name}` : e.name
-        if (e.isDirectory()) {
-          if (!skipped(e.name) && !closed.includes(join(root, path))) dirs.push(path)
-        } else if (e.isFile() && !e.name.startsWith('.') && !KEYS.test(e.name) && pathName(path)) {
-          if (found.length < MAX_WALKED) found.push(path)
-          else more = true
-        }
+  let ended = false
+  const stop = () => {
+    if (over()) ended = true
+    if (ended) found.more = true
+    return ended
+  }
+  const list = async (dir: string): Promise<string[]> => {
+    const files: string[] = []
+    for await (const e of await opendir(join(root, dir), { bufferSize: 256 })) {
+      if (left <= 0) ended = true
+      if (stop()) break
+      left--
+      const path = dir ? `${dir}/${e.name}` : e.name
+      if (e.isDirectory()) {
+        if (!skipped(e.name) && !closed.includes(join(root, path))) dirs.push(path)
+      } else if (e.isFile() && !e.name.startsWith('.') && !KEYS.test(e.name) && isPlainPath(path)) {
+        if (pathFits(path)) files.push(path)
+        else found.more = true
       }
-    more ||= dirs.length > 0 && late()
+    }
+    return files
   }
-  const files: Walked['files'] = []
-  for (let i = 0; i < found.length; i += 256) {
-    if (i && late()) return { files, more: true }
-    const part = found.slice(i, i + 256)
-    const stats = await Promise.all(part.map((p) => lstat(join(root, p)).catch(() => undefined)))
-    for (const [k, st] of stats.entries())
-      if (st?.isFile() && st.size <= MAX_IMAGE_BYTES)
-        files.push({ path: part[k]!, size: st.size, at: st.mtimeMs })
+  while (dirs.length && !stop()) {
+    const read = await Promise.all(dirs.splice(0, 32).map((d) => list(d).catch(() => [])))
+    const names = read.flat()
+    for (let i = 0; i < names.length && !over(); i += 256) {
+      const part = names.slice(i, i + 256)
+      const stats = await Promise.all(part.map((p) => lstat(join(root, p)).catch(() => undefined)))
+      for (const [k, st] of stats.entries())
+        if (st?.isFile() && st.size <= MAX_IMAGE_BYTES)
+          found.files.push({ path: part[k]!, size: st.size, at: st.mtimeMs })
+    }
+    stop()
   }
-  return { files, more }
+}
+
+async function walk(r: FileRoot): Promise<Walked> {
+  const found: Walked = { files: [], more: false }
+  const until = performance.now() + WALK_MS
+  let timer: NodeJS.Timeout | undefined
+  // WHY: a disk that does not answer never gets to the next look at the clock.
+  const late = new Promise<true>((resolve) => {
+    timer = setTimeout(() => resolve(true), WALK_MS)
+  })
+  const cut = await Promise.race([search(r, found, () => performance.now() > until), late])
+  clearTimeout(timer)
+  return { files: [...found.files], more: found.more || cut === true }
 }
 
 const walks = new Map<string, { at: number; got: Promise<Walked> }>()
@@ -263,7 +303,7 @@ export interface SideProjectFiles {
 export async function sideFiles(rt: Runtime, at: SidePlace, q = ''): Promise<SideProjectFiles> {
   const { files, more } = await walked(await fileRoot(rt, at))
   return {
-    files: matchFiles(files, q)
+    files: matchFiles(files, q.slice(0, 200))
       .slice(0, MAX_FOUND)
       .map(({ path, size }) => ({ path, size })),
     ...(more ? { more: true as const } : {}),
@@ -271,17 +311,16 @@ export async function sideFiles(rt: Runtime, at: SidePlace, q = ''): Promise<Sid
 }
 
 /** ADR-0163: a file as `sideFiles` names it, looked at again by the same rules and copied for a question. */
-export async function takeProjectFile(
-  rt: Runtime,
-  at: SidePlace,
-  id: string,
-  given: string,
-): Promise<SideFile> {
+export async function takeProjectFile(rt: Runtime, at: SidePlace, name: string): Promise<SideFile> {
   const { root, closed } = await fileRoot(rt, at)
   const gone = () =>
     fail('file-gone', 'This is not a file of the project any more; choose another, or add it by itself')
-  const name = pathName(given)
-  if (!name) throw gone()
+  if (!isPlainPath(name)) throw gone()
+  if (!pathFits(name))
+    throw fail(
+      'path-too-long',
+      `sideby takes a file from the list when its name has at most ${MAX_NAME} characters and its path in the project ${MAX_PATH}. Add this one by itself`,
+    )
   const path = join(root, name)
   if (KEYS.test(basename(name)) || closed.some((c) => c === path || isInside(c, path)))
     throw fail(
@@ -292,5 +331,5 @@ export async function takeProjectFile(
   const folders = name.split('/').slice(0, -1)
   if (!real || relative(root, real) !== name || folders.some(skipped) || basename(name).startsWith('.'))
     throw gone()
-  return new SideFiles(rt.paths.stateDir).take(id, path, name, { under: root })
+  return new SideFiles(rt.paths.stateDir).take(pathId(name), path, name, { under: root })
 }

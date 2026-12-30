@@ -1,11 +1,12 @@
 // WHY: ADR-0161, spec §3.64 item 21. The files of side questions, in `<state>/sidechat/files`: `new.<id>` until a question
 // takes it, then `<chat>.<id>`. Only these names are ever read or removed.
 import { execFile } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { chmod, copyFile, readdir, rename, rm, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import type { SideImage } from '../families/sidechat.ts'
 import { UserError } from './errors.ts'
-import { openRegularFile, openWriteNoFollow, ownedFolder, readRegularFile } from './fs-safe.ts'
+import { openRegularFile, openWriteNoFollow, ownedFolder, readRegularFile, sha256 } from './fs-safe.ts'
 import { takeFileLock } from './lock.ts'
 import { SideDrafts } from './sidechat-drafts.ts'
 
@@ -58,24 +59,38 @@ export function fileType(buf: Buffer): SideFileType | undefined {
   }
 }
 
-/** WHY: a name is only shown and told to the model; no path, no line break and no control character gets that far. */
-export const fileName = (given: string): string => {
-  const plain = basename(given.replaceAll('\\', '/'))
+export const MAX_NAME = 120
+export const MAX_PATH = 1_024
+
+const plainName = (given: string): string =>
+  basename(given.replaceAll('\\', '/'))
     .replace(/[\p{Cc}\p{Cf}"<>]/gu, ' ')
     .trim()
-  return [...plain].slice(0, MAX_NAME).join('') || 'file'
-}
 
-const MAX_NAME = 120
+/** WHY: a name is only shown and told to the model; no path, no line break and no control character gets that far. */
+export const fileName = (given: string): string => [...plainName(given)].slice(0, MAX_NAME).join('') || 'file'
+
 /**
- * ADR-0163: `given` when it is a plain path inside a folder that `fileName` would keep part by part, else undefined. It
- * ends up in the prompt and may come from a cloned repository.
+ * ADR-0163: whether `given` is a path inside a folder with nothing in it that `fileName` takes out. It ends up in the
+ * prompt and may come from a cloned repository.
  */
-export function pathName(given: string): string | undefined {
-  const parts = given.split('/')
-  const plain = parts.every((p) => p !== '' && p !== '.' && p !== '..' && fileName(p) === p)
-  return plain && !/^(?:~|[a-z]:)/i.test(given) && [...given].length <= MAX_NAME ? given : undefined
-}
+export const isPlainPath = (given: string): boolean =>
+  !/^(?:~|[a-z]:)/i.test(given) &&
+  given.split('/').every((p) => p !== '' && p !== '.' && p !== '..' && plainName(p) === p)
+
+export const pathFits = (given: string): boolean =>
+  [...basename(given)].length <= MAX_NAME && [...given].length <= MAX_PATH
+
+const idFrom = (salt: string, path: string) => `${salt}${sha256(`${salt}\0${path}`).slice(0, 8)}`
+/**
+ * WHY: ADR-0163: only a file taken by its path keeps a path as its name. Half of its id is made from that path, so it is
+ * known as one in a draft, in a later question and in another process, with nothing more to store.
+ */
+export const pathId = (path: string): string => idFrom(randomBytes(4).toString('hex'), path)
+
+/** ADR-0163: the name a file goes by, whatever the caller says it is. */
+export const attachedName = ({ id, name }: { id: string; name: string }): string =>
+  isPlainPath(name) && pathFits(name) && idFrom(id.slice(0, 8), name) === id ? name : fileName(name)
 
 export class SideFiles {
   readonly stateDir: string
@@ -204,7 +219,7 @@ export class SideFiles {
   async look(given: readonly { id: string; name: string }[], chat = ''): Promise<SideFile[]> {
     return Promise.all(
       given.map(async (x) => {
-        const name = pathName(x.name) ?? fileName(x.name)
+        const name = attachedName(x)
         const at = await this.find(x.id, chat)
         if (!at) throw gone(name)
         return this.judge(await this.bytes(at.path, name), x.id, name)

@@ -102,12 +102,9 @@ it('a file waits as long as a draft names it, a day without one, and stays while
     )
     assert.deepEqual(await later(2), [`new.${named!.id}`])
     const [draft] = (await listSideDrafts(rt, session)).filter((d) => d.id === id)
-    assert.deepEqual(
-      [draft!.files?.[0]?.name, draft!.files?.[0]?.size, draft!.lost],
-      ['src/a.txt', 1, undefined],
-    )
+    assert.deepEqual([draft!.files?.[0]?.name, draft!.files?.[0]?.size, draft!.lost], ['a.txt', 1, undefined])
     await detachSide(rt, named!.id)
     const [after] = (await listSideDrafts(rt, session)).filter((d) => d.id === id)
-    assert.deepEqual([after!.files, after!.lost], [undefined, ['src/a.txt']])
+    assert.deepEqual([after!.files, after!.lost], [undefined, ['a.txt']])
   })
 })

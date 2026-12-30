@@ -684,6 +684,25 @@ export class SidechatStore {
     })
   }
 
+  /**
+   * ADR-0163: a question that was taken is no draft any more. `sent` says of a draft whether it is that question, asked
+   * in the lock, so what was typed since stays. Looked at are only `named`, else the one of `chat`, else the unsent ones.
+   */
+  async takeDraft(
+    { chat, named, session }: { chat?: string; named?: string; session: StoredDraft['session'] },
+    sent: (draft: StoredDraft) => boolean,
+  ): Promise<void> {
+    const drafts = new SideDrafts(this.stateDir)
+    const one = named ?? chat
+    const ids = one ? [one] : (await drafts.unsent(session)).filter(sent).map((d) => d.id)
+    for (const id of ids)
+      await this.dropDraft(id, async (d) => {
+        const now = await d.get(id)
+        const same = now?.chat ? now.chat === chat : now?.session.sessionId === session.sessionId
+        return Boolean(now && same && sent(now))
+      })
+  }
+
   /** ADR-0163: judged first and looked at again in the lock, so one that was changed meanwhile stays. */
   private async sweepDrafts(session?: StoredDraft['session']): Promise<void> {
     const drafts = new SideDrafts(this.stateDir)

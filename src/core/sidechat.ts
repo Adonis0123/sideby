@@ -3,6 +3,7 @@
 import { execFile, spawn } from 'node:child_process'
 import { realpath, rm, stat } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { claudeSays } from '../families/claude/mod.ts'
 import { titleFromText } from '../families/shared/history-text.ts'
 import { MODEL_NAME } from '../families/shared/model-args.ts'
@@ -15,6 +16,7 @@ import {
   RecordTooBig,
   recordEntries,
   recordFile,
+  recordFolder,
   recordsNamed,
   type SideImage,
   type SideModel,
@@ -41,10 +43,9 @@ import { selectSession } from './session-select.ts'
 import { MAX_DRAFTS_PER_SESSION, SideDrafts, type StoredDraft } from './sidechat-drafts.ts'
 import { buildExcerpt, fitTexts, type PromptFiles, sidePrompt, wholePrompt } from './sidechat-excerpt.ts'
 import {
-  fileName,
+  attachedName,
   isImage,
   MAX_FILES,
-  pathName,
   type SideClaim,
   type SideFile,
   SideFiles,
@@ -124,6 +125,8 @@ export interface SideInput {
   files?: readonly { id: string; name: string }[]
   /** ADR-0163: the skill the user chose for this question, by the name `sideSessionSkills` gives; never a path or a text. */
   skills?: readonly { name: string }[]
+  /** ADR-0163: the draft this question was sent from (`saveSideDraft`); it goes once the question is taken. */
+  draft?: string
   /** WHY: ADR-0150: false when the user did not choose these but was only shown them; nothing is then remembered. */
   remember?: boolean
   /** ADR-0156: how much of the session is read. `whole` that cannot be done now is answered as `part`, unless `expect` names it. */
@@ -302,11 +305,13 @@ export const sideTarget = async (
 
 type FoundSide = { target: SideTarget; cwd?: string }
 
-const placeOf = ({ target, cwd }: FoundSide): SidePlace => ({
-  account: target.account,
-  family: target.family,
-  ...(cwd ? { cwd } : {}),
-})
+/** ADR-0163: a session that ended may be known by its record alone, which then says where it worked. */
+async function placeOf(rt: Runtime, { target, cwd }: FoundSide): Promise<SidePlace> {
+  const { account, family, sessionId, transcript } = target
+  const a = cwd ? undefined : (await rt.accounts()).find((x) => x.ref === account)
+  const dir = cwd ?? (a && (await recordFolder(a, sessionId, transcript)))
+  return { account, family, ...(dir ? { cwd: dir } : {}) }
+}
 
 async function findSide(
   rt: Runtime,
@@ -408,7 +413,7 @@ type SeenLive = Pick<SideDeps, 'live' | 'procs'>
 
 /** ADR-0163: the session asked about, by its id and Account as sideby gave them. */
 const placeAt = async (rt: Runtime, about: SideAbout, deps: SeenLive) =>
-  placeOf(await findSide(rt, about.session, about.sessionAccount, deps))
+  placeOf(rt, await findSide(rt, about.session, about.sessionAccount, deps))
 
 /** ADR-0163: the skills the user can choose from for a question about this session. */
 export async function sideSessionSkills(
@@ -435,9 +440,8 @@ export async function attachSidePath(
   about: SideAbout & { path: string },
   deps: SeenLive = {},
 ): Promise<Required<SidePiece>> {
-  const id = newId()
-  const file = await takeProjectFile(rt, await placeAt(rt, about, deps), id, about.path)
-  return { id, size: file.size, file }
+  const file = await takeProjectFile(rt, await placeAt(rt, about, deps), about.path)
+  return { id: file.id, size: file.size, file }
 }
 
 async function readRecord(rt: Runtime, t: SideTarget): Promise<{ entries: RecordEntry[]; first?: string }> {
@@ -805,6 +809,8 @@ export async function askSide(
   if (!isNames(skills)) throw fail('bad-value', 'Skills are a list of a name each')
   if (skills.length > MAX_SKILLS)
     throw fail('too-many-skills', 'A question takes one skill; leave the others out')
+  if (input.draft !== undefined && !isChatId(input.draft))
+    throw fail('bad-value', 'A draft is named by the id sideby gave it')
   const quotes = given.map((q) => sideQuote(q).text).filter(Boolean)
   checkChoice(input)
   if (running.size >= MAX_ANSWERS)
@@ -839,9 +845,6 @@ async function beginSide(
     if (ctrl.signal.aborted) throw fail(INTERRUPTED.code, INTERRUPTED.message)
   }
   goOn()
-  // WHY: spec §3.64 item 23: who answers is what the user saw, or the question is refused, so its network check can begin here.
-  const seen = input.expect?.account
-  const early = seen ? { ref: seen, ...rt.egressAhead(seen) } : undefined
   const st = store(rt)
   const before = input.chat ? await getSide(rt, input.chat) : undefined
   if (before?.turns.at(-1)?.status === 'answering')
@@ -855,11 +858,15 @@ async function beginSide(
   })
   const { target } = about
   const chosen = input.skills?.[0]?.name
-  const [record, prefs, method] = await Promise.all([
-    readRecord(rt, target),
-    st.prefs(),
-    chosen === undefined ? undefined : skillMethod(rt, placeOf(about), chosen),
-  ])
+  // WHY: spec §3.64 item 23: who answers is what the user saw, or the question is refused, so its network check can begin
+  // beside the record. Never for a skill that is not there, and never twice: any other Account is refused by `asSeen`.
+  const seen = input.expect?.account
+  const ready = async () => {
+    const method = chosen === undefined ? undefined : await skillMethod(rt, await placeOf(rt, about), chosen)
+    const sure = seen && (!input.account || input.account === seen) && !ctrl.signal.aborted
+    return { method, early: sure ? rt.egressAhead?.(seen) : undefined }
+  }
+  const [record, prefs, { method, early }] = await Promise.all([readRecord(rt, target), st.prefs(), ready()])
   // WHY: ADR-0150: a record found by its name has no title yet; its first request is what Session History shows too.
   target.title ||=
     before?.session.title ||
@@ -871,7 +878,6 @@ async function beginSide(
   const held = input.follow ? undefined : await pinFor(rt, prefs, source)
   const pin = held && (named ?? held.a.ref) === held.a.ref ? held : undefined
   const account = pin?.a ?? (await pickAnswerer(rt, source, named))
-  const egress = early?.ref === account.ref ? early : rt.egressAhead(account.ref)
   const base = await baseChoice(rt, account, source, own)
   const given = {
     ...(input.model ? { model: input.model } : {}),
@@ -901,6 +907,7 @@ async function beginSide(
   }
   if (account.kind === 'api' && (input.model || input.effort)) throw ownModel(account)
   goOn()
+  const egress = early ?? rt.egressAhead?.(account.ref)
   const files = new SideFiles(rt.paths.stateDir)
   const attached = await files.look(input.files ?? [], before?.id)
   const { pictures } = answererOf(account.family)!
@@ -983,6 +990,21 @@ async function beginSide(
     }))!
   if (!before) void st.prune(session).catch(() => {})
   answering.set(chatId, ctrl)
+  // WHY: ADR-0163: a partial text saved while the user typed goes too, but not one that is about something newer.
+  const inBox = [question, quotes, attached.map((f) => f.id), input.skills?.map((s) => s.name) ?? []]
+  const undrafted = st
+    .takeDraft(
+      { session, ...(before ? { chat: chatId } : {}), ...(input.draft ? { named: input.draft } : {}) },
+      (d) =>
+        (input.draft !== undefined && Date.parse(d.savedAt) <= startedAt) ||
+        isDeepStrictEqual(inBox, [
+          d.question.trim(),
+          (d.quotes ?? []).map((q) => sideQuote(q).text).filter(Boolean),
+          (d.files ?? []).map((f) => f.id),
+          (d.skills ?? []).map((s) => s.name),
+        ]),
+    )
+    .catch(() => {})
   const receiver = sameService(account, source)
     ? undefined
     : {
@@ -1008,7 +1030,7 @@ async function beginSide(
       ctrl,
       again,
       about: target,
-      egress,
+      ...(egress ? { egress } : {}),
       ...lapse,
     },
     on,
@@ -1016,6 +1038,9 @@ async function beginSide(
   ).finally(() => {
     if (answering.get(chatId) === ctrl) answering.delete(chatId)
   })
+  // WHY: ADR-0163: a list read right after this must not show the draft; the Host need not wait for that.
+  done.catch(() => {})
+  await undrafted
   return { chat, turn, done }
 }
 
@@ -1031,7 +1056,7 @@ async function answer(
     /** ADR-0156: what the turn says it was answered from when a fork is no longer possible at the start. */
     excerpt: NonNullable<SideTurn['excerpt']>
     about: WholeAbout
-    egress: EgressAhead
+    egress?: EgressAhead
     startedAt: number
     ctrl: AbortController
     again: () => Promise<void>
@@ -1121,7 +1146,10 @@ async function answer(
       ? whole.args(q.about.transcript, q.choice)
       : answerer.args(q.choice, promptFile)
     const args = [first!, ...(pictures?.args(q.images) ?? []), ...rest]
-    const ready = await rt.prepareLaunch(account.ref, args, 'run', { sideAnswer: true, egress: q.egress })
+    const ready = await rt.prepareLaunch(account.ref, args, 'run', {
+      sideAnswer: true,
+      ...(q.egress ? { egress: q.egress } : {}),
+    })
     launch = ready
     const env: Env = { ...ready.env, ...answerer.env, SIDEBY_EVAL: '1' }
     for (const k of Object.keys(env)) if (INHERITED.test(k)) delete env[k]
@@ -1465,9 +1493,7 @@ export async function saveSideDraft(
     session: { account, sessionId },
     question,
     ...(quotes.length ? { quotes: [...quotes] } : {}),
-    ...(files.length
-      ? { files: files.map((f) => ({ id: f.id, name: pathName(f.name) ?? fileName(f.name) })) }
-      : {}),
+    ...(files.length ? { files: files.map((f) => ({ id: f.id, name: attachedName(f) })) } : {}),
     ...(skills.length ? { skills: skills.map((s) => ({ name: s.name.slice(0, 200) })) } : {}),
     savedAt: new Date().toISOString(),
   }
@@ -1501,7 +1527,7 @@ export async function listSideDrafts(
 
 /** ADR-0163: what waits in the box of this side chat; one that cannot be read must not hide the chat. */
 export async function sideDraftOf(rt: Runtime, chat: string): Promise<SideDraft | undefined> {
-  const draft = await new SideDrafts(rt.paths.stateDir).get(chat).catch(() => undefined)
+  const draft = await new SideDrafts(rt.paths.stateDir).shown(chat).catch(() => undefined)
   return draft && shownDraft(rt, draft)
 }
 

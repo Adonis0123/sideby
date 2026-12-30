@@ -46,6 +46,10 @@ export class HookBus {
     return this.entries.get(event)?.length ?? 0
   }
 
+  has(event: HookEvent, family: string): boolean {
+    return (this.entries.get(event) ?? []).some((e) => !e.filter.family || e.filter.family === family)
+  }
+
   /**
    * Runs matching handlers in registration order. Each gets the event's timeout.
    * Returns per-plugin results; the first failure stops the chain and is thrown as HookError.

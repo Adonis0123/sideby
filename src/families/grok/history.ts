@@ -51,7 +51,7 @@ const keepGrokMessages = (b: Buffer): boolean => isGrokTurn(b) && b.indexOf(SYNT
 const keepGrokTool = (b: Buffer): boolean =>
   b.indexOf(TYPE_TOOL) !== -1 || b.indexOf(SYNTHETIC_KEY) !== -1 || b.indexOf(TOOL_CALLS_KEY) !== -1
 
-function decodeCwd(name: string): string | undefined {
+export function decodeCwd(name: string): string | undefined {
   try {
     const d = decodeURIComponent(name)
     return d.startsWith('/') ? d : undefined

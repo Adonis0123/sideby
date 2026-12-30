@@ -4412,6 +4412,7 @@ export default function activate(orca) {
       ...(input?.quotes === undefined ? {} : { quotes: input.quotes }),
       ...(input?.files === undefined ? {} : { files: input.files }),
       ...(input?.skills === undefined ? {} : { skills: input.skills }),
+      ...(input?.draft === undefined ? {} : { draft: input.draft }),
     }).finally(() => sideAsks--)
     if (res.ok && !sideEnded.delete(res.turn.id))
       sideAnswers.set(res.chat.id, { turn: res.turn.id, bridge: res.bridge })
