@@ -2895,7 +2895,8 @@ export async function createRuntime(
                   account: 'agy',
                   item: 'orca',
                   code: 'orca.managed-conflict',
-                  message: 'Orca native Antigravity accounts are configured alongside sideby agy accounts',
+                  message:
+                    'Orca native Antigravity account switching is active alongside sideby agy accounts',
                   hint: 'Disconnect Orca managed Antigravity accounts in Orca or manage Chats with sideby only',
                   source: 'core',
                   fixable: false,

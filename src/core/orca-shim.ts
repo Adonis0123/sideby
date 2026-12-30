@@ -443,8 +443,10 @@ export function parseOrcaAntigravityInspect(
       typeof r.activeAccountId === 'string' && r.activeAccountId ? r.activeAccountId : null
     const selectedAccountId =
       typeof r.selectedAccountId === 'string' && r.selectedAccountId ? r.selectedAccountId : null
-    const managedActive = Boolean(activeAccountId || selectedAccountId)
-    const orcaManagedConflict = accounts.length > 0 || managedActive
+    // WHY: `activeAccountId` only names the saved account that matches agy's current login; Orca leaves a
+    // launch untouched until an account is selected (ADR-0096).
+    const managedActive = selectedAccountId !== null
+    const orcaManagedConflict = managedActive
     const chatAgySignedOut = typeof r.chatAgySignedOut === 'boolean' ? r.chatAgySignedOut : null
     const chatUsesAgy = typeof r.chatUsesAgy === 'boolean' ? r.chatUsesAgy : null
     return {

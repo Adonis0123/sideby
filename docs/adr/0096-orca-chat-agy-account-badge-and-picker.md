@@ -18,7 +18,8 @@ Users running multiple Antigravity CLI (`agy`) subscription accounts (`agy:main`
 1. **Domain separation & Orca native account boundary**:
    - Define **Orca Chat Target** (new-Chat default account: `auto` or a pinned `agy:<name>`) and **Sticky Chat Binding** (durable `ORCA_AGENT_SESSION_ID → account` association) in `CONTEXT.md`.
    - Keep isolation strictly inside sideby's `--app_data_dir` + `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` model (ADR-0090); never read or mutate Orca's managed Antigravity account vault or the OS Keychain.
-   - When Orca has managed Antigravity accounts configured (`orca account list --agent antigravity --json`), surface a conflict notice explaining what each switcher owns, and pause sideby routing when Orca's own managed switcher is actively controlling launches.
+   - When Orca's own managed switcher controls launches (`selectedAccountId` is set in `orca account list --agent antigravity --json`), surface a conflict notice explaining what each switcher owns, and pause sideby routing.
+   - Amended 2026-12-30: a saved account alone is not a conflict. `activeAccountId` only says which saved account matches agy's current login, and Orca 1.4.323 leaves a launch untouched while `selectedAccountId` is null. Treating either one as active refused every bound Chat as soon as one account was saved in Orca.
 
 2. **Opt-in sideby-owned PATH shim (`sideby orca setup|teardown|status`)**:
    - Provide an opt-in standalone executable shim in sideby's own bin directory (`~/.local/share/sideby/shims/agy`), leaving the real `agy` binary untouched in place.
