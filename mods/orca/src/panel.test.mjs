@@ -2851,10 +2851,14 @@ test('before Orca says what is in front nothing of the last side chat is shown, 
   )
 })
 
-test('without a last session nothing is read ahead (ADR-0129)', async () => {
+test('without a last session nothing is read ahead, and without a side chat to open meanwhile Orca is asked the whole question (ADR-0129)', async () => {
   const front = deferred()
   const side = await mountSide({ front: () => front.promise })
   assert.deepEqual([side.asked(), side.of('front')], [['front'], [{}]])
+  activeCleanup()
+  const kept = { sideTabs: { 'claude:main s': { tabs: [], on: '' } } }
+  const bare = await mountSide({ front: () => front.promise }, kept)
+  assert.deepEqual([bare.asked().toSorted(), bare.of('front')], [['front', 'list', 'list'], [{}]])
 })
 
 const BETA_SESSION = { ...SIDE_SESSION, sessionId: 'b', title: 'Beta' }

@@ -17534,9 +17534,9 @@ function createPlaces(side2) {
   async function start2() {
     const mine = ++turnTo;
     const [last, was] = !side2.now.at && Object.entries(kept().tabs).at(-1) || [];
-    if (last) readAhead(last, was);
+    const early = last && readAhead(last, was);
     try {
-      const { session } = await ask("front", last ? { soon: true } : {});
+      const { session } = await ask("front", early ? { soon: true } : {});
       if (mine !== turnTo) return;
       if (session && keyOf(session) !== last) ahead.clear();
       await open(session, last);
@@ -17552,6 +17552,7 @@ function createPlaces(side2) {
     ahead.set(`list ${key}`, ask("list", { account, sessionId }));
     const chat = tabs.includes(on2) ? on2 : tabs.at(-1);
     if (chat) ahead.set(`show ${chat}`, ask("show", { chat }));
+    return chat;
   }
   async function open(session, last) {
     if (session && keyOf(session) === side2.now.at) return openSubject(session);

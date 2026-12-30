@@ -255,9 +255,10 @@ export function createPlaces(side) {
   async function start() {
     const mine = ++turnTo
     const [last, was] = (!side.now.at && Object.entries(kept().tabs).at(-1)) || []
-    if (last) readAhead(last, was)
+    // WHY: ADR-0129: the quick answer is asked for only with a side chat to open meanwhile; else it would only end the search.
+    const early = last && readAhead(last, was)
     try {
-      const { session } = await ask('front', last ? { soon: true } : {})
+      const { session } = await ask('front', early ? { soon: true } : {})
       if (mine !== turnTo) return
       // WHY: what was read for another session, or for want of one, is not needed any more.
       if (session && keyOf(session) !== last) ahead.clear()
@@ -269,6 +270,7 @@ export function createPlaces(side) {
   /**
    * ADR-0129: what the last session's side chat needs, read while Orca is asked what is in front. Nothing of it is drawn,
    * restored or saved here: each read waits for the one who would have asked for it, and is dropped when nobody does.
+   * Gives the side chat that is read, if there is one.
    */
   function readAhead(key, { tabs, on }) {
     const cut = key.lastIndexOf(' ')
@@ -278,6 +280,7 @@ export function createPlaces(side) {
     ahead.set(`list ${key}`, ask('list', { account, sessionId }))
     const chat = tabs.includes(on) ? on : tabs.at(-1)
     if (chat) ahead.set(`show ${chat}`, ask('show', { chat }))
+    return chat
   }
   /** ADR-0129: with nobody in front, also when the worker only says so of a tab it searched in vain before, the last session opens. */
   async function open(session, last) {
