@@ -422,7 +422,7 @@
     }
   },
   "tests": {
-    "total": 971,
+    "total": 972,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/leak-check.test.ts": 1,
@@ -593,6 +593,7 @@
       "src/families/pi/history.test.ts": 1,
       "src/families/pi/index.test.ts": 2,
       "src/families/pi/mod.test.ts": 1,
+      "src/families/sidechat-tools.test.ts": 1,
       "src/handoff/hook.test.ts": 12,
       "src/handoff/readers.test.ts": 4,
       "src/menubar/agent.test.ts": 4,
@@ -1285,6 +1286,12 @@
         "reason": "ADR-0164: reproduce wrong quota numbers (a main account used in Orca read as idle; an old reading shown as 100% left)",
         "from": 969,
         "to": 971
+      },
+      {
+        "date": "2026-12-30",
+        "reason": "ADR-0163: failing first: no text of a prompt with tools opens a file of the user without a yes (permissions)",
+        "from": 971,
+        "to": 972
       }
     ]
   },
