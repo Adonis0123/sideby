@@ -273,7 +273,10 @@ export interface EarlierTurn extends SideAsk {
   answer: string
   /** ADR-0163 */
   steps?: readonly SideStep[]
+  /** WHY: ADR-0163: the user saw what a stopped answer had said and goes on from it, but it is not the whole of it. */
+  status?: string
 }
+const STOPPED = '\n(The user stopped this answer here, so it is not complete.)'
 
 const STEPS_TOLD = 30
 const ENDED: Record<SideStep['status'], string> = {
@@ -310,7 +313,7 @@ function earlierLines(turns: readonly EarlierTurn[]): string[] {
   for (const t of [...turns].reverse()) {
     if (t.question.length + t.answer.length > room) break
     const about = t.quotes?.length ? `The user selected:\n${clean(quoteText(t.quotes))}\n` : ''
-    const s = `${about}Question: ${clean(t.question)}\n${stepLines(t.steps)}Answer: ${clean(t.answer) || '(cut off)'}`
+    const s = `${about}Question: ${clean(t.question)}\n${stepLines(t.steps)}Answer: ${clean(t.answer) || '(cut off)'}${t.status === 'stopped' ? STOPPED : ''}`
     if (s.length > room) break
     room -= s.length
     out.unshift(s)

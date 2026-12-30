@@ -390,6 +390,17 @@ it('a fork keeps nothing unless it answered to the end, whatever stopped it, and
         [code, '', '', '', ''],
         why,
       )
+      if (code === 'stopped') {
+        let prompt = ''
+        const listens: HostSpawn = async (run) => {
+          prompt = run.input!
+          return { code: 1, stderr: '' }
+        }
+        const next = { chat: chat.id, question: 'and now?', read: 'part' as const }
+        await (await askSide(rt, next, () => {}, { spawn: listens })).done
+        assert.match(prompt, /and now\?/)
+        assert.doesNotMatch(prompt, /I will check|Earlier in this side chat|what runs/)
+      }
       if (code === 'whole-failed')
         assert.match(
           turn.error!.message,

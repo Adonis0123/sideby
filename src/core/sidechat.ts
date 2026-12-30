@@ -1020,8 +1020,11 @@ async function beginSide(
     if (turn.tools) turn.mode = mode
     // WHY: ADR-0150: from the chat as the lock holds it: another question may have been answered meanwhile.
     const { busy, title } = target
-    // WHY: ADR-0163: an answer that was cut off after it did something is part of what happened here.
-    const earlier = (now?.turns ?? []).filter((t) => t.status === 'done' || t.steps?.length)
+    // WHY: ADR-0163: an answer that was cut off after it did something is part of what happened here, and so is what
+    // one had said when the user stopped it. Of a fork without tools nothing is left then (ADR-0156).
+    const earlier = (now?.turns ?? []).filter(
+      (t) => t.status === 'done' || t.steps?.length || (t.status === 'stopped' && t.answer.trim()),
+    )
     await files.claim(attached, chatId, taken)
     const given = await promptFiles(files, chatId, attached, earlier, Boolean(pictures))
     images = given.images
