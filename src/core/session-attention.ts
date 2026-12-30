@@ -185,8 +185,8 @@ const readInOrca = (turn: OrcaTurn | undefined, replyAt: number): boolean =>
   Boolean(turn?.read && turn.at + TURN_SLACK_MS >= replyAt)
 
 /** WHY: kept as sideby's own mark, so the reply stays read when Orca is closed or has let go of the tab. */
-const keepRead = (stateDir: string, read: readonly SeenTarget[]) =>
-  read.length ? markSeen(stateDir, read, { fromOrca: true }).catch(() => {}) : undefined
+const keepRead = (stateDir: string, read: readonly SeenTarget[], now: number) =>
+  read.length ? markSeen(stateDir, read, { fromOrca: true, now }).catch(() => {}) : undefined
 
 /**
  * ADR-0130: what each chat Orca put to sleep said last, as the user reads it; its program and record are gone from the
@@ -236,7 +236,7 @@ export async function chatReplies(
       },
     ]
   })
-  await keepRead(stateDir, readThere)
+  await keepRead(stateDir, readThere, now)
   return out
 }
 
@@ -282,7 +282,7 @@ export async function withReplies(
     if (fresh && there) readThere.push({ account: s.account, sessionId: s.sessionId, at: reply.at! })
     return { ...s, lastReply: reply, unread: fresh && !there }
   })
-  if (!opts.readOnly) await keepRead(stateDir, readThere)
+  if (!opts.readOnly) await keepRead(stateDir, readThere, now)
   return out
 }
 
@@ -293,13 +293,13 @@ const saidAt = (s: LiveSession): number => {
 }
 
 /** ADR-0159: the user was brought to this Session, so what it shows is read. What it asks still waits for an answer. */
-export async function markOpened(stateDir: string, s: LiveSession): Promise<void> {
+export async function markOpened(stateDir: string, s: LiveSession, now = Date.now()): Promise<void> {
   const at = saidAt(s)
   if (!at || (!s.unread && s.status !== 'needs-you')) return
   // WHY: going there is what was asked for; a mark that cannot be saved only leaves the reply new.
-  await markSeen(stateDir, [
-    { account: s.account, sessionId: s.sessionId, at: new Date(at).toISOString() },
-  ]).catch(() => {})
+  await markSeen(stateDir, [{ account: s.account, sessionId: s.sessionId, at: new Date(at).toISOString() }], {
+    now,
+  }).catch(() => {})
 }
 
 /** ADR-0159: the Sessions that still need the user though the user was brought to them, the longest ago first. */
