@@ -119,6 +119,14 @@ export function joinTurns(held = [], got = [], before = new Set()) {
   const known = new Set(got.map((t) => t.id))
   return [...joined, ...held.filter((t) => !known.has(t.id) && !before.has(t.id))]
 }
+/** ADR-0163: how much of the time of an answer was the user's, up to now; `waitsAt` is when the wait still open was heard of. */
+export const waitedOf = ({ waitedMs = 0, waitsAt }) =>
+  waitedMs + (waitsAt === undefined ? 0 : performance.now() - waitsAt)
+export function putWait(turn, open) {
+  if (Boolean(open) === (turn.waitsAt !== undefined)) return
+  turn.waitedMs = waitedOf(turn)
+  turn.waitsAt = open ? performance.now() : undefined
+}
 /** ADR-0163: what an answer did may have changed something, so it stays in sight however the answer ended. */
 export const didThings = (turn) => Boolean(turn.steps?.some((x) => x.kind !== 'note'))
 const stepCount = ({ steps, stepsLeftOut = 0 }) => (steps?.length ?? 0) + stepsLeftOut

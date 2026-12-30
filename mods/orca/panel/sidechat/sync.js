@@ -1,5 +1,5 @@
 import { applySideProgress, keptNewer } from '../shared.js'
-import { FIX, joinTurns, withStep } from './rules.js'
+import { FIX, joinTurns, putWait, waitedOf, withStep } from './rules.js'
 
 const SLOW_MS = 15_000
 const POLL_MS = 1_000
@@ -59,6 +59,7 @@ export function createSync(side) {
       else {
         if (turn.ask && turn.ask.id !== ev.ask?.id) over.add(turn.ask.id)
         turn.ask = ev.ask ?? undefined
+        putWait(turn, turn.ask)
       }
       // WHY: a step can stand in the row of the pieces or beside it; only one in the row can say that another was lost.
       if (ev.n !== undefined) places.set(ev.chat, { turn: turn.id, n: ev.n, whole })
@@ -71,7 +72,8 @@ export function createSync(side) {
     putStage(turn, ev.stage, true)
     places.set(ev.chat, { turn: turn.id, n: ev.n, whole })
     if (ev.end) {
-      Object.assign(turn, ev.end, { answer })
+      // WHY: how long it waited is sideby's to say; what was counted here only stood in for it.
+      Object.assign(turn, { waitedMs: undefined, waitsAt: undefined }, ev.end, { answer })
       delete turn.ask
     }
     return true
@@ -217,11 +219,15 @@ export function createSync(side) {
       places.set(id, { ...placeOf(id, last.id), whole: false })
     if (last?.status === 'answering') {
       const read = now.turns?.at(-1)
-      const held = was.turns?.find((x) => x.id === last.id)?.ask
+      const old = was.turns?.find((x) => x.id === last.id)
+      const held = old?.ask
       // WHY: ADR-0163: with events, a request that came while this was read is only held here; without them, only the read knows.
       const asks = [read?.id === last.id && read.ask, events !== false && held]
       // WHY: a read from before an answered request must not hide the one that came after it.
       last.ask = asks.find((x) => x && !over.has(x.id))
+      // WHY: what sideby counted, the wait still open among it, holds up to this read; from here on it is counted here.
+      const waited = (read?.id === last.id ? read.waitedMs : undefined) ?? waitedOf(old ?? last)
+      Object.assign(last, { waitedMs: waited, waitsAt: last.ask ? performance.now() : undefined })
     } else if (last) delete last.ask
     chat.asking = last?.ask
     chat.status = last?.status
