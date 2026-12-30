@@ -9,6 +9,8 @@ const FINAL = ['old', 'no-folder']
 /** ADR-0165: sideby takes no longer one. */
 const MAX_QUERY = 200
 
+const AGAIN_MS = 150
+
 export default function complete(side) {
   const { el, text: t, familyName, copyText } = side.host
   const { current, subject, ask, whosKey } = side.state
@@ -133,7 +135,11 @@ export default function complete(side) {
   const acts = [
     act('new', t.completeNew, () => side.places.fresh()),
     act('chats', t.completeChats, () => void openList(side.history.openChats)),
-    act('model', t.completeModel, () => void openList(side.who.openWho)),
+    act('model', t.completeModel, () => {
+      // WHY: the list can be there at once, and the second Enter of two quick ones would choose what stands first in it.
+      const later = new Promise((r) => setTimeout(r, AGAIN_MS))
+      void openList(() => later.then(side.who.openWho))
+    }),
   ]
   const again = () => {
     if (now.sign === '@') askFiles()
