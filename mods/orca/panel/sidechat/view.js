@@ -37,6 +37,8 @@ export function createSideView({ reading = () => null, openReading = () => {}, .
       seq: 0,
       /** WHY: ADR-0161: a read of the accounts that began before a choice was kept brings the one before it. */
       kepts: 0,
+      /** How often the user went to a chat, also to the one already in front. */
+      goes: 0,
       parting: false,
       listing: false,
       timer: null,

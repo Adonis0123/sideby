@@ -9,8 +9,6 @@ const FINAL = ['old', 'no-folder']
 /** ADR-0165: sideby takes no longer one. */
 const MAX_QUERY = 200
 
-const AGAIN_MS = 150
-
 export default function complete(side) {
   const { el, text: t, familyName, copyText } = side.host
   const { current, subject, ask, whosKey } = side.state
@@ -103,7 +101,9 @@ export default function complete(side) {
   }
   /** WHY: a list opened with the keyboard has the keys until it closes; in the question field Enter would ask. */
   let listed = null
-  let opening = false
+  let opening = null
+  /** WHY: a list still on its way must not come up, and take the focus, after the user went on to something else. */
+  const leave = () => (opening = null)
   const hasKeys = () => opening || Boolean(listed && side.now.open === listed)
   function toList() {
     const { pop } = side.menus
@@ -111,12 +111,11 @@ export default function complete(side) {
     ;(row ?? side.tabs.strip.querySelector('[data-all]'))?.focus({ preventScroll: true })
   }
   async function openList(run) {
-    opening = true
-    try {
-      await run()
-    } finally {
-      opening = false
-    }
+    const mine = {}
+    opening = mine
+    await run(() => opening === mine)
+    if (opening !== mine) return
+    opening = null
     listed = side.now.open
     if (listed && document.activeElement === input) toList()
   }
@@ -135,11 +134,7 @@ export default function complete(side) {
   const acts = [
     act('new', t.completeNew, () => side.places.fresh()),
     act('chats', t.completeChats, () => void openList(side.history.openChats)),
-    act('model', t.completeModel, () => {
-      // WHY: the list can be there at once, and the second Enter of two quick ones would choose what stands first in it.
-      const later = new Promise((r) => setTimeout(r, AGAIN_MS))
-      void openList(() => later.then(side.who.openWho))
-    }),
+    act('model', t.completeModel, () => void openList(side.who.openWho)),
   ]
   const again = () => {
     if (now.sign === '@') askFiles()
@@ -417,6 +412,12 @@ export default function complete(side) {
     id: 'complete',
     order: 10,
     take(ev) {
+      if (opening && ev.key === 'Escape') {
+        leave()
+        ev.preventDefault()
+        ev.stopPropagation()
+        return true
+      }
       if (hasKeys() && (ev.key === 'Enter' || ev.key === 'Tab')) {
         ev.preventDefault()
         if (!opening) toList()
@@ -441,10 +442,14 @@ export default function complete(side) {
     },
   })
   side.on('typed', () => {
-    if (hasKeys() && !opening) side.menus.closePop()
+    if (opening) leave()
+    else if (hasKeys()) side.menus.closePop()
     look(true)
   })
-  side.on('tab', shut)
+  side.on('tab', () => {
+    leave()
+    shut()
+  })
   side.on('boxed', (s) => !s.draft && closedFor.delete(s))
   input.addEventListener('compositionstart', () => (composing = true))
   input.addEventListener('compositionend', () => {
