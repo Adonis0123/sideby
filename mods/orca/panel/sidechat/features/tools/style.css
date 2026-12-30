@@ -257,8 +257,8 @@
   position: absolute;
   top: 9px;
   left: 8px;
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   border: 1px solid var(--c-faint);
   border-radius: 50%;
 }
@@ -286,6 +286,23 @@
   border-color: var(--sb-primary);
   background: var(--sb-primary-fg);
   box-shadow: inset 0 0 0 4px var(--sb-primary);
+}
+
+.c-option.many[aria-pressed="true"]::before {
+  background: var(--sb-primary);
+  box-shadow: none;
+}
+
+.c-option.many[aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  top: 12px;
+  left: 14px;
+  width: 4px;
+  height: 8px;
+  border: solid var(--sb-primary-fg);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
 }
 
 .c-want-text {
